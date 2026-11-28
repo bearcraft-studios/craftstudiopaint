@@ -22,12 +22,32 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
 - The engine keeps each raster layer as premultiplied RGBA8 in 64-pixel tiles, shared between
   copies and copied on the first change (`raster.rs`), so an undo step is a cheap copy of the
   document (`history.rs`).
-- A stroke lays round stamps along the stabilized pen (`brush.rs`), gathers their coverage in a
-  mask of its own, and works its layer out again from the picture before the stroke wherever the
-  mask changed (`paint.rs`): a stroke never passes its opacity, however often it crosses itself.
+- **The tools** (`tools.rs`): tools, their groups and sub tools, each sub tool's settings now and
+  its defaults; our default set is `defaults.rs` (generated: our own names, pictures and papers).
+- **A sub tool's settings** (`subtool.rs`) follow the sub tool files' model category by category
+  (brush size, ink, colour jitter, anti-aliasing, brush tip, spraying effect, stroke, texture,
+  watercolour edge, starting and ending, correction, erase, the second brush), each enumeration
+  keeping its stored number. Settings with dynamics carry an effector (`dynamics.rs`: pressure,
+  tilt, velocity and random, each with a minimum and a curve, `curve.rs`).
+- **A stroke** (`stroke.rs`) turns the pen's samples into dabs: stabilization, the gap between
+  dabs, every per-dab setting from its dynamics and from starting and ending, the spray, the second
+  brush's own dabs, continuous spraying, and at the end the taper, the post correction and the
+  ending (which work the stroke out again whole). Random values come from a seeded generator
+  (`random.rs`), so redoing a stroke lays the same dabs.
+- **A dab's shape** (`tip.rs`): a circle with its hardness and anti-aliased rim, or one of our tip
+  pictures (`materials.rs`, drawn procedurally), squashed by the thickness and turned.
+- **Painting** (`paint.rs`): dabs build up in the stroke's own buffers (coverage, colours, the
+  strongest opacity, the second brush's mask), and the layer is worked out again from its picture
+  before the stroke wherever they changed, through the paper texture and the watercolour edge, by
+  the blending mode (`blend.rs`): a stroke never passes its opacity. Colour-mixing brushes (blend,
+  running colour) paint each dab straight onto a working copy of the layer instead.
 - The renderer sends only the tiles whose version changed to the GPU, composites the layers over
   the paper into a canvas texture with smaller copies for zooming out, and draws it through the
-  view (`crates/gpu`).
+  view (`crates/gpu`). Painting itself stays on the CPU (testable bit for bit).
 - On Android the core draws into the `SurfaceView`'s window on a render thread of its own
-  (`crates/core/src/render.rs`, `window.rs`); on the desktop the egui app draws the canvas with its
-  own device, then the interface over it.
+  (`crates/core/src/render.rs`, `window.rs`), which also keeps a continuously spraying stroke
+  going while the pen is held still; on the desktop the egui app draws the canvas with its own
+  device, then the interface over it.
+- **The stand-in panels** (`crates/core/src/panels.rs`): the tools, groups and sub tools, and the
+  sub tool's settings as its own list of shown items says, each row's label, control and range
+  decided in the core; both interfaces draw them generically.
