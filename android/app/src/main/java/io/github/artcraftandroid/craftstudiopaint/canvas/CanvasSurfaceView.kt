@@ -1,0 +1,103 @@
+package io.github.artcraftandroid.craftstudiopaint.canvas
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import io.github.artcraftandroid.craftstudiopaint.core.Phase
+import io.github.artcraftandroid.craftstudiopaint.core.SessionException
+
+/**
+ * The canvas: a surface the core's renderer draws into on its own thread, and the pointers as the
+ * system gives them, handed to the core as they come. What they mean (a stroke, a gesture, a tap
+ * to undo) is the core's to decide; so is where the canvas sits below the core's bar.
+ */
+@SuppressLint("ViewConstructor")
+class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : SurfaceView(context), SurfaceHolder.Callback {
+    private var attached = false
+
+    init {
+        holder.addCallback(this)
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        val s = vm.session
+        val density = resources.displayMetrics.density
+        s.setViewport(width.toFloat(), height.toFloat(), density, 0f, 0f, 0f, 0f)
+        // the bar's rows follow the screen's width
+        vm.changed()
+        if (attached) {
+            s.resizeWindow(width.toUInt(), height.toUInt())
+            return
+        }
+        val id = NativeWindows.acquire(holder.surface)
+        if (id == 0L) {
+            Log.e(TAG, "no native window for the surface")
+            return
+        }
+        try {
+            s.attachWindow(id.toULong(), width.toUInt(), height.toUInt())
+            attached = true
+        } catch (e: SessionException) {
+            NativeWindows.release(id)
+            Log.e(TAG, "attaching the window", e)
+        }
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        vm.session.detachWindow()
+        attached = false
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val phase = Input.phase(e.actionMasked) ?: return false
+        when (phase) {
+            Phase.DOWN -> {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
+                send(e, e.actionIndex, phase)
+            }
+            Phase.MOVE -> for (i in 0 until e.pointerCount) {
+                // the samples gathered since the last event first, for smooth strokes
+                for (h in 0 until e.historySize) {
+                    vm.session.pointerNow(
+                        e.getPointerId(i).toULong(), Phase.MOVE, Input.kind(e.getToolType(i)),
+                        e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
+                        e.getHistoricalTouchMajor(i, h) / 2f,
+                    )
+                }
+                send(e, i, phase)
+            }
+            Phase.UP -> send(e, e.actionIndex, phase)
+            Phase.CANCEL -> for (i in 0 until e.pointerCount) send(e, i, phase)
+        }
+        // the bar shows what a stroke or tap changed once it ends (undo, redo)
+        if (phase != Phase.MOVE) vm.changed()
+        return true
+    }
+
+    /** A mouse's wheel over the canvas (its meaning is the core's). */
+    override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e)
+        val notches = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        vm.session.wheel(e.x, e.y, notches, (e.metaState and KeyEvent.META_SHIFT_ON) != 0)
+        vm.changed()
+        return true
+    }
+
+    private fun send(e: MotionEvent, i: Int, phase: Phase) {
+        vm.session.pointerNow(
+            e.getPointerId(i).toULong(), phase, Input.kind(e.getToolType(i)),
+            e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
+        )
+    }
+
+    private companion object {
+        const val TAG = "CraftStudioPaint"
+    }
+}

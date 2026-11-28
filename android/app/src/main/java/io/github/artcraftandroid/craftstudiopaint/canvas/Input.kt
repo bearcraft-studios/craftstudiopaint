@@ -1,0 +1,40 @@
+package io.github.artcraftandroid.craftstudiopaint.canvas
+
+import android.view.KeyEvent
+import android.view.MotionEvent
+import io.github.artcraftandroid.craftstudiopaint.core.Phase
+import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
+
+/**
+ * The system's input as the core names it: which kind of pointer a tool type is, which phase an
+ * action is, and a key's name. Only translation; what they mean is the core's.
+ */
+object Input {
+    fun kind(toolType: Int): PointerKind = when (toolType) {
+        MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> PointerKind.PEN
+        MotionEvent.TOOL_TYPE_MOUSE -> PointerKind.MOUSE
+        else -> PointerKind.TOUCH
+    }
+
+    /** The phase of the pointer an action names, or null for an action that isn't a pointer's. */
+    fun phase(actionMasked: Int): Phase? = when (actionMasked) {
+        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> Phase.DOWN
+        MotionEvent.ACTION_MOVE -> Phase.MOVE
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> Phase.UP
+        MotionEvent.ACTION_CANCEL -> Phase.CANCEL
+        else -> null
+    }
+
+    /** A key's name as the core's shortcuts know it, or null. */
+    fun keyName(keyCode: Int): String? = when (keyCode) {
+        in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> ('A' + (keyCode - KeyEvent.KEYCODE_A)).toString()
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> ('0' + (keyCode - KeyEvent.KEYCODE_0)).toString()
+        KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> "Minus"
+        KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD -> "Plus"
+        KeyEvent.KEYCODE_SEMICOLON -> "Semicolon"
+        KeyEvent.KEYCODE_LEFT_BRACKET -> "BracketLeft"
+        KeyEvent.KEYCODE_RIGHT_BRACKET -> "BracketRight"
+        KeyEvent.KEYCODE_AT -> "At"
+        else -> null
+    }
+}

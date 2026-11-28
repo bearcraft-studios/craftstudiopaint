@@ -1,0 +1,75 @@
+package io.github.artcraftandroid.craftstudiopaint
+
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
+import io.github.artcraftandroid.craftstudiopaint.canvas.Input
+import io.github.artcraftandroid.craftstudiopaint.core.HeldKeys
+import io.github.artcraftandroid.craftstudiopaint.ui.EditorScreen
+
+/**
+ * The app's one screen, the editor: a thin Compose shell over the core's session (crates/core,
+ * through UniFFI). What happens is the core's; this draws what it says and hands it the input.
+ */
+class MainActivity : ComponentActivity() {
+    private val vm: CanvasViewModel by viewModels()
+    private var held = HeldKeys(space = false, shift = false, ctrl = false, alt = false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+        hideSystemBars()
+        val model = vm
+        // laid out left to right in every language: a right-to-left one would mirror the bar
+        setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                EditorScreen(model)
+            }
+        }
+    }
+
+    /** A hardware keyboard: the keys held (they change what the pen does) and each press. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val now = HeldKeys(
+            space = if (event.keyCode == KeyEvent.KEYCODE_SPACE) event.action == KeyEvent.ACTION_DOWN else held.space,
+            shift = event.isShiftPressed,
+            ctrl = event.isCtrlPressed || event.isMetaPressed,
+            alt = event.isAltPressed,
+        )
+        if (now != held) {
+            held = now
+            vm.session.setHeldKeys(now)
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val name = Input.keyName(event.keyCode)
+            if (name != null && vm.session.key(name, now.ctrl, now.shift, now.alt)) {
+                vm.changed()
+                return true
+            }
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_SPACE) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** The canvas uses the whole screen; the system's bars come back with a swipe from the edge. */
+    private fun hideSystemBars() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+}

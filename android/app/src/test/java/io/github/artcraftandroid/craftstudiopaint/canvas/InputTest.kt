@@ -1,0 +1,46 @@
+package io.github.artcraftandroid.craftstudiopaint.canvas
+
+import android.view.KeyEvent
+import android.view.MotionEvent
+import io.github.artcraftandroid.craftstudiopaint.core.Phase
+import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class InputTest {
+    @Test
+    fun toolTypesAreThePointersKinds() {
+        assertEquals(PointerKind.PEN, Input.kind(MotionEvent.TOOL_TYPE_STYLUS))
+        assertEquals(PointerKind.PEN, Input.kind(MotionEvent.TOOL_TYPE_ERASER))
+        assertEquals(PointerKind.MOUSE, Input.kind(MotionEvent.TOOL_TYPE_MOUSE))
+        assertEquals(PointerKind.TOUCH, Input.kind(MotionEvent.TOOL_TYPE_FINGER))
+        assertEquals(PointerKind.TOUCH, Input.kind(MotionEvent.TOOL_TYPE_UNKNOWN))
+    }
+
+    @Test
+    fun actionsAreThePointersPhases() {
+        assertEquals(Phase.DOWN, Input.phase(MotionEvent.ACTION_DOWN))
+        assertEquals(Phase.DOWN, Input.phase(MotionEvent.ACTION_POINTER_DOWN))
+        assertEquals(Phase.MOVE, Input.phase(MotionEvent.ACTION_MOVE))
+        assertEquals(Phase.UP, Input.phase(MotionEvent.ACTION_UP))
+        assertEquals(Phase.UP, Input.phase(MotionEvent.ACTION_POINTER_UP))
+        assertEquals(Phase.CANCEL, Input.phase(MotionEvent.ACTION_CANCEL))
+        assertNull(Input.phase(MotionEvent.ACTION_HOVER_MOVE))
+    }
+
+    @Test
+    fun keysAreNamedAsTheCoreNamesThem() {
+        assertEquals("A", Input.keyName(KeyEvent.KEYCODE_A))
+        assertEquals("Z", Input.keyName(KeyEvent.KEYCODE_Z))
+        assertEquals("0", Input.keyName(KeyEvent.KEYCODE_0))
+        assertEquals("9", Input.keyName(KeyEvent.KEYCODE_9))
+        assertEquals("Minus", Input.keyName(KeyEvent.KEYCODE_MINUS))
+        assertEquals("Plus", Input.keyName(KeyEvent.KEYCODE_NUMPAD_ADD))
+        assertEquals("Semicolon", Input.keyName(KeyEvent.KEYCODE_SEMICOLON))
+        assertEquals("At", Input.keyName(KeyEvent.KEYCODE_AT))
+        assertEquals("BracketLeft", Input.keyName(KeyEvent.KEYCODE_LEFT_BRACKET))
+        assertEquals("BracketRight", Input.keyName(KeyEvent.KEYCODE_RIGHT_BRACKET))
+        assertNull(Input.keyName(KeyEvent.KEYCODE_SPACE))
+    }
+}
