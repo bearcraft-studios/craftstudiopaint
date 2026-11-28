@@ -19,6 +19,14 @@ class InputTest {
     }
 
     @Test
+    fun aPensOrientationIsAScreenAngle() {
+        // pointing up the screen is a quarter turn back from the right
+        assertEquals((-Math.PI / 2).toFloat(), Input.azimuth(0f), 1e-6f)
+        assertEquals(0f, Input.azimuth((Math.PI / 2).toFloat()), 1e-6f)
+        assert(Input.azimuth(Float.NaN).isNaN())
+    }
+
+    @Test
     fun actionsAreThePointersPhases() {
         assertEquals(Phase.DOWN, Input.phase(MotionEvent.ACTION_DOWN))
         assertEquals(Phase.DOWN, Input.phase(MotionEvent.ACTION_POINTER_DOWN))

@@ -2,6 +2,7 @@ package io.github.artcraftandroid.craftstudiopaint.canvas
 
 import android.view.KeyEvent
 import android.view.MotionEvent
+import kotlin.math.PI
 import io.github.artcraftandroid.craftstudiopaint.core.Phase
 import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
 
@@ -24,6 +25,12 @@ object Input {
         MotionEvent.ACTION_CANCEL -> Phase.CANCEL
         else -> null
     }
+
+    /**
+     * A pen's orientation as the system gives it (0 pointing up the screen, clockwise positive) as
+     * the core takes it: a screen angle (0 to the right, clockwise positive).
+     */
+    fun azimuth(orientation: Float): Float = if (orientation.isNaN()) Float.NaN else orientation - (PI / 2).toFloat()
 
     /** A key's name as the core's shortcuts know it, or null. */
     fun keyName(keyCode: Int): String? = when (keyCode) {

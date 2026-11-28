@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import io.github.artcraftandroid.craftstudiopaint.core.Phase
+import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
 import io.github.artcraftandroid.craftstudiopaint.core.SessionException
 
 /**
@@ -65,10 +66,14 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             Phase.MOVE -> for (i in 0 until e.pointerCount) {
                 // the samples gathered since the last event first, for smooth strokes
                 for (h in 0 until e.historySize) {
-                    vm.session.pointerNow(
+                    val pen = Input.kind(e.getToolType(i)) == PointerKind.PEN
+                    vm.session.pointerSample(
                         e.getPointerId(i).toULong(), Phase.MOVE, Input.kind(e.getToolType(i)),
                         e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
                         e.getHistoricalTouchMajor(i, h) / 2f,
+                        if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else Float.NaN,
+                        if (pen) Input.azimuth(e.getHistoricalOrientation(i, h)) else Float.NaN,
+                        (e.eventTime - e.getHistoricalEventTime(h)) / 1000.0,
                     )
                 }
                 send(e, i, phase)
@@ -91,9 +96,14 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
     }
 
     private fun send(e: MotionEvent, i: Int, phase: Phase) {
-        vm.session.pointerNow(
-            e.getPointerId(i).toULong(), phase, Input.kind(e.getToolType(i)),
+        val kind = Input.kind(e.getToolType(i))
+        val pen = kind == PointerKind.PEN
+        vm.session.pointerSample(
+            e.getPointerId(i).toULong(), phase, kind,
             e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
+            if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else Float.NaN,
+            if (pen) Input.azimuth(e.getOrientation(i)) else Float.NaN,
+            0.0,
         )
     }
 
