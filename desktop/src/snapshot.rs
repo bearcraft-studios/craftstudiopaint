@@ -107,18 +107,19 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                 _ if i == n => Phase::Up,
                 _ => Phase::Move,
             };
-            session.pointer(PointerEvent {
-                id: 1,
+            session.pointer(PointerEvent::new(
+                1,
                 phase,
-                kind: PointerKind::Pen,
-                x: x0 + (x1 - x0) * t,
-                y: y0 + (y1 - y0) * t,
-                pressure: p0 + (p1 - p0) * t,
-                radius: 0.0,
-                time: f64::from(t),
-            });
+                PointerKind::Pen,
+                x0 + (x1 - x0) * t,
+                y0 + (y1 - y0) * t,
+                p0 + (p1 - p0) * t,
+                0.0,
+                f64::from(t),
+            ));
         }
     };
+    session.command(Command::Pen);
     session.set_brush_size(60.0);
     stroke(w * 0.3, h * 0.35, w * 0.7, h * 0.45, 0.05, 1.0);
     session.command(Command::Eraser);

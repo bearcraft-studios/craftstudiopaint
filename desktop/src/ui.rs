@@ -1,9 +1,10 @@
-//! The editor's interface in egui: the bar across the top and the canvas under it, which hands its
-//! pointers and keys to the core. The bar's buttons, sizes and colours come from the core's
-//! `chrome` module; what each one does is the core's.
+//! The editor's interface in egui: the bar across the top, the tool panel down the right and the
+//! canvas between, which hands its pointers and keys to the core. The bar's buttons, the panel's
+//! rows, their sizes and colours come from the core (`chrome`, `panels`); what each one does is
+//! the core's.
 
-use craftstudiopaint_core::chrome;
-use craftstudiopaint_core::{Bar, HeldKeys, Phase, PointerEvent, PointerKind, Session};
+use craftstudiopaint_core::{Bar, Control, HeldKeys, Phase, PointerEvent, PointerKind, Session};
+use craftstudiopaint_core::{chrome, panels};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 pub fn c(hex: u32) -> Color32 {
@@ -17,15 +18,7 @@ pub struct UiState {
     mouse_down: bool,
     /// Touches (and pens) held on the canvas.
     touches: Vec<u64>,
-    /// When the session started, for the pointers' time.
-    started: Option<std::time::Instant>,
     held: HeldKeys,
-}
-
-impl UiState {
-    fn now(&mut self) -> f64 {
-        self.started.get_or_insert_with(std::time::Instant::now).elapsed().as_secs_f64()
-    }
 }
 
 pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
@@ -35,10 +28,95 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     session.set_viewport(screen.width() * ppp, screen.height() * ppp, ppp, 0.0, 0.0, 0.0, 0.0);
     let layout = session.bar();
     let bar = Rect::from_min_size(screen.min, vec2(screen.width(), layout.height));
-    let canvas = Rect::from_min_max(pos2(screen.left(), bar.bottom()), screen.max);
+    let panel = Rect::from_min_max(pos2(screen.right() - panels::PANEL_WIDTH, bar.bottom()), screen.max);
+    let canvas = Rect::from_min_max(pos2(screen.left(), bar.bottom()), pos2(panel.left(), screen.bottom()));
     keys(ui, session, state);
     canvas_input(ui, session, state, canvas, ppp);
     top_bar(ui, session, bar, layout);
+    tool_panel(ui, session, panel);
+    // a stroke spraying while the pen is held still wants frames
+    if session.tick() {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The tool panel: the tools, the chosen tool's groups and sub tools, and the sub tool's settings,
+/// as the core lists them.
+fn tool_panel(ui: &mut Ui, session: &Session, rect: Rect) {
+    ui.painter().rect_filled(rect, 0, c(panels::BACKGROUND));
+    ui.painter().line_segment([rect.left_top(), rect.left_bottom()], (1.0, c(panels::DIVIDER)));
+    let list = session.tool_panel();
+    let rows = session.property_rows();
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
+        ui.visuals_mut().override_text_color = Some(c(chrome::TEXT));
+        ui.visuals_mut().selection.bg_fill = c(panels::SELECTED);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i, t) in list.tools.iter().enumerate() {
+                    if ui.selectable_label(t.selected, &t.name).clicked() {
+                        session.select_tool(i as u32);
+                    }
+                }
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                for (i, g) in list.groups.iter().enumerate() {
+                    if ui.selectable_label(g.selected, &g.name).clicked() {
+                        session.select_group(i as u32);
+                    }
+                }
+            });
+            for (i, s) in list.sub_tools.iter().enumerate() {
+                let r = ui.add_sized(
+                    [ui.available_width(), panels::ROW_HEIGHT],
+                    egui::Button::selectable(s.selected, s.name.as_str()),
+                );
+                if r.clicked() {
+                    session.select_sub_tool(i as u32);
+                }
+            }
+            ui.separator();
+            for row in rows {
+                property(ui, session, row);
+            }
+            if ui.button("Reset to default").clicked() {
+                session.reset_sub_tool();
+            }
+        });
+    });
+}
+
+/// One row of the sub tool's settings.
+fn property(ui: &mut Ui, session: &Session, row: craftstudiopaint_core::PropertyRow) {
+    ui.label(&row.label);
+    match row.control {
+        Control::Slider { min, max, step, value, unit, log } => {
+            let mut v = value;
+            let slider = egui::Slider::new(&mut v, min..=max).step_by(f64::from(step)).logarithmic(log).suffix(unit);
+            if ui.add_sized([ui.available_width(), 20.0], slider).changed() {
+                session.set_property(row.item, v);
+            }
+        }
+        Control::Toggle { on } => {
+            let mut v = on;
+            if ui.checkbox(&mut v, "").changed() {
+                session.set_property(row.item, if v { 1.0 } else { 0.0 });
+            }
+        }
+        Control::Choice { options, selected } => {
+            let mut v = selected as usize;
+            let shown = options.get(v).cloned().unwrap_or_default();
+            egui::ComboBox::from_id_salt(("property", row.item)).selected_text(shown).show_ui(ui, |ui| {
+                for (i, o) in options.iter().enumerate() {
+                    ui.selectable_value(&mut v, i, o);
+                }
+            });
+            if v != selected as usize {
+                session.set_property(row.item, v as f32);
+            }
+        }
+    }
+    ui.add_space(4.0);
 }
 
 /// The bar and its buttons, as the core lays them out.
@@ -120,11 +198,12 @@ fn keys(ui: &mut Ui, session: &Session, state: &mut UiState) {
 fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rect, ppp: f32) {
     let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
     let events = ui.input(|i| i.events.clone());
-    let now = state.now();
+    // the session's clock, as its continuous spraying keeps time by
+    let now = session.now();
     let px = |p: Pos2| (p.x * ppp, p.y * ppp);
     let send = |id: u64, phase: Phase, kind: PointerKind, at: Pos2, pressure: f32| {
         let (x, y) = px(at);
-        session.pointer(PointerEvent { id, phase, kind, x, y, pressure, radius: 0.0, time: now });
+        session.pointer(PointerEvent::new(id, phase, kind, x, y, pressure, 0.0, now));
     };
     for event in events {
         match event {
