@@ -29,7 +29,7 @@ use craftstudiopaint_engine::document::{DEFAULT_DPI, DEFAULT_SIZE, Document};
 use craftstudiopaint_gpu::{Renderer, wgpu};
 use parking_lot::{Condvar, Mutex};
 
-pub use chrome::BarButton;
+pub use chrome::{Bar, BarButton};
 pub use commands::Command;
 pub use craftstudiopaint_gpu as gpu;
 pub use editor::{Editor, Tool, Viewport};
@@ -218,9 +218,12 @@ impl Session {
     // ---- the screen ----
 
     /// The screen the canvas shows on, in screen units, `density` screen units per interface
-    /// unit, the bars covering `left`, `top`, `right` and `bottom`.
+    /// unit, anything of the system's covering `left`, `top`, `right` and `bottom`. The core's own
+    /// bar (see [`Session::bar`]) is added to the top.
     pub fn set_viewport(&self, width: f32, height: f32, density: f32, left: f32, top: f32, right: f32, bottom: f32) {
-        self.edit(|e| e.set_viewport(Viewport { width, height, density, insets: [left, top, right, bottom] }));
+        let units = if density.is_finite() && density > 0.0 { width / density } else { width };
+        let bar = chrome::bar_height(units) * density;
+        self.edit(|e| e.set_viewport(Viewport { width, height, density, insets: [left, top + bar, right, bottom] }));
     }
 
     /// The canvas-to-screen map `[a, b, c, d, e, f]`: `(a·x + c·y + e, b·x + d·y + f)`.
@@ -295,8 +298,8 @@ impl Session {
         }
     }
 
-    /// The bar's buttons as they show now.
-    pub fn bar(&self) -> Vec<BarButton> {
+    /// The bar as it shows now: its height and buttons, in interface units.
+    pub fn bar(&self) -> Bar {
         self.edit(|e| chrome::bar(e))
     }
 
@@ -415,7 +418,7 @@ mod tests {
     use super::*;
 
     fn pen(s: &Session, phase: Phase, x: f32, pressure: f32) {
-        s.pointer(PointerEvent { id: 1, phase, kind: PointerKind::Pen, x, y: 100.0, pressure, radius: 0.0, time: 0.0 });
+        s.pointer(PointerEvent { id: 1, phase, kind: PointerKind::Pen, x, y: 400.0, pressure, radius: 0.0, time: 0.0 });
     }
 
     #[test]
@@ -431,7 +434,7 @@ mod tests {
     #[test]
     fn the_session_draws_with_the_pen_undoes_and_redoes() {
         let s = Session::with_canvas(200, 100, 72);
-        s.set_viewport(300.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let r0 = s.revision();
         pen(&s, Phase::Down, 100.0, 0.5);
         pen(&s, Phase::Move, 150.0, 0.7);
@@ -458,7 +461,7 @@ mod tests {
         let t = s.tool_state();
         assert_eq!((t.tool, t.size, t.opacity, t.colour), (Tool::Pen, 33.0, 0.25, 0x123456));
         s.set_held_keys(HeldKeys { space: true, ..HeldKeys::default() });
-        s.set_viewport(300.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let before = s.view_map();
         pen(&s, Phase::Down, 100.0, 1.0);
         pen(&s, Phase::Up, 120.0, 1.0);
@@ -466,11 +469,23 @@ mod tests {
         assert!(!s.tool_state().can_undo);
         s.zoom_at(10.0, 10.0, 2.0);
         assert!((s.tool_state().zoom / (before[0]) - 2.0).abs() < 1e-3);
-        assert_eq!(s.bar().len(), 14);
+        let bar = s.bar();
+        assert_eq!((bar.buttons.len(), bar.height), (14, chrome::ROW_HEIGHT));
         let mut g = s.gesture_settings();
         g.finger_drawing = false;
         s.set_gesture_settings(g);
         assert!(!s.gesture_settings().finger_drawing);
+    }
+
+    #[test]
+    fn the_canvas_is_fitted_below_the_bar() {
+        let s = Session::with_canvas(100, 100, 72);
+        // a tablet held upright, 640 x 1000 units at 2.5 pixels a unit: the bar takes two rows
+        s.set_viewport(1600.0, 2500.0, 2.5, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(s.bar().height, 2.0 * chrome::ROW_HEIGHT);
+        let top = s.view_map()[5];
+        let bar_px = 2.0 * chrome::ROW_HEIGHT * 2.5;
+        assert!(top > bar_px, "{top} {bar_px}");
     }
 
     #[test]

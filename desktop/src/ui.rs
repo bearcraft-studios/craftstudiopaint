@@ -3,7 +3,7 @@
 //! `chrome` module; what each one does is the core's.
 
 use craftstudiopaint_core::chrome;
-use craftstudiopaint_core::{HeldKeys, Phase, PointerEvent, PointerKind, Session};
+use craftstudiopaint_core::{Bar, HeldKeys, Phase, PointerEvent, PointerKind, Session};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Ui, pos2, vec2};
 
 pub fn c(hex: u32) -> Color32 {
@@ -31,21 +31,23 @@ impl UiState {
 pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let screen = ui.max_rect();
     let ppp = ui.ctx().pixels_per_point();
-    let bar = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::BAR_HEIGHT));
+    // the core fits the canvas below its bar
+    session.set_viewport(screen.width() * ppp, screen.height() * ppp, ppp, 0.0, 0.0, 0.0, 0.0);
+    let layout = session.bar();
+    let bar = Rect::from_min_size(screen.min, vec2(screen.width(), layout.height));
     let canvas = Rect::from_min_max(pos2(screen.left(), bar.bottom()), screen.max);
-    session.set_viewport(screen.width() * ppp, screen.height() * ppp, ppp, 0.0, chrome::BAR_HEIGHT * ppp, 0.0, 0.0);
     keys(ui, session, state);
     canvas_input(ui, session, state, canvas, ppp);
-    top_bar(ui, session, bar);
+    top_bar(ui, session, bar, layout);
 }
 
 /// The bar and its buttons, as the core lays them out.
-fn top_bar(ui: &mut Ui, session: &Session, bar: Rect) {
+fn top_bar(ui: &mut Ui, session: &Session, bar: Rect, layout: Bar) {
     let p = ui.painter().clone();
     p.rect_filled(bar, 0, c(chrome::BAR));
-    for b in session.bar() {
-        let rect =
-            Rect::from_min_size(pos2(bar.left() + b.x, bar.top() + 6.0), vec2(b.width - 4.0, bar.height() - 12.0));
+    for b in layout.buttons {
+        let at = pos2(bar.left() + b.x, bar.top() + b.y + 6.0);
+        let rect = Rect::from_min_size(at, vec2(b.width - 4.0, b.height - 12.0));
         let response = ui.interact(rect, ui.scope_id().with(("bar", b.label.as_str())), Sense::click());
         if b.on {
             p.rect_filled(rect, 6, c(chrome::BUTTON_ON));
