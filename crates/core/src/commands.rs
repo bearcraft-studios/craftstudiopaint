@@ -1,7 +1,7 @@
 //! The commands both interfaces offer (from their buttons and the keyboard), and the keyboard's
 //! default shortcuts for them.
 
-use crate::editor::{Editor, ROTATION_STEP, Tool};
+use crate::editor::{Editor, ROTATION_STEP};
 
 /// Something to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -39,18 +39,22 @@ pub const SIZE_STEPS: [f32; 40] = [
 /// Does `command`; false when there was nothing to do (nothing to undo, say).
 pub fn run(e: &mut Editor, command: Command) -> bool {
     match command {
-        Command::Pen => e.set_tool(Tool::Pen),
-        Command::Eraser => e.set_tool(Tool::Eraser),
+        Command::Pen => {
+            e.select_tool_named("Pen");
+        }
+        Command::Eraser => {
+            e.select_tool_named("Eraser");
+        }
         Command::Undo => return e.undo(),
         Command::Redo => return e.redo(),
         Command::BrushSizeDown => {
-            let now = e.tip().size;
+            let now = e.settings().size_px();
             let next = SIZE_STEPS.iter().rev().copied().find(|s| *s < now - 1e-3);
             let Some(next) = next else { return false };
             e.set_brush_size(next);
         }
         Command::BrushSizeUp => {
-            let now = e.tip().size;
+            let now = e.settings().size_px();
             let Some(next) = SIZE_STEPS.iter().copied().find(|s| *s > now + 1e-3) else { return false };
             e.set_brush_size(next);
         }
@@ -64,6 +68,19 @@ pub fn run(e: &mut Editor, command: Command) -> bool {
         Command::ResetRotation => e.reset_rotation(),
         Command::FlipHorizontal => e.flip_horizontal(),
     }
+    true
+}
+
+/// A tool's key (a letter, no Ctrl, Shift or Alt) takes the next tool that has it in hand; true
+/// when it was one.
+pub fn tool_key(e: &mut Editor, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    let c = c.to_ascii_uppercase();
+    if ctrl || shift || alt || !c.is_ascii_uppercase() || !e.tools().tools.iter().any(|t| t.key == c) {
+        return false;
+    }
+    e.tools_mut().select_by_key(c);
     true
 }
 
@@ -124,12 +141,12 @@ mod tests {
     #[test]
     fn size_steps_go_through_the_presets_and_stop_at_the_ends() {
         let mut e = editor();
-        assert_eq!(e.tip().size, 10.0);
+        assert_eq!(e.settings().size_px(), 10.0);
         assert!(run(&mut e, Command::BrushSizeUp));
-        assert_eq!(e.tip().size, 12.0);
+        assert_eq!(e.settings().size_px(), 12.0);
         e.set_brush_size(11.0);
         assert!(run(&mut e, Command::BrushSizeDown));
-        assert_eq!(e.tip().size, 10.0);
+        assert_eq!(e.settings().size_px(), 10.0);
         e.set_brush_size(0.7);
         assert!(!run(&mut e, Command::BrushSizeDown));
         e.set_brush_size(2000.0);
@@ -140,7 +157,17 @@ mod tests {
     fn commands_pick_tools_undo_and_move_the_view() {
         let mut e = editor();
         assert!(run(&mut e, Command::Eraser));
-        assert_eq!(e.tool(), Tool::Eraser);
+        assert_eq!(e.tools().tool().unwrap().name, "Eraser");
+        // the tools' keys: P goes round the pen and the pencil
+        assert!(tool_key(&mut e, "p", false, false, false));
+        assert_eq!(e.tools().tool().unwrap().name, "Pen");
+        assert!(tool_key(&mut e, "P", false, false, false));
+        assert_eq!(e.tools().tool().unwrap().name, "Pencil");
+        assert!(tool_key(&mut e, "J", false, false, false));
+        assert_eq!(e.tools().tool().unwrap().name, "Blend");
+        assert!(!tool_key(&mut e, "P", true, false, false) && !tool_key(&mut e, "Q", false, false, false));
+        assert!(!tool_key(&mut e, "Plus", false, false, false));
+        run(&mut e, Command::Eraser);
         assert!(!run(&mut e, Command::Undo) && !run(&mut e, Command::Redo));
         run(&mut e, Command::RotateRight);
         assert!((e.rotation_degrees() - ROTATION_STEP).abs() < 1e-3);

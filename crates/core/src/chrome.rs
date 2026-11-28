@@ -148,8 +148,8 @@ pub fn bar(e: &Editor) -> Bar {
         .into_iter()
         .map(|(command, x, y)| {
             let on = match command {
-                Command::Pen => e.tool() == crate::Tool::Pen,
-                Command::Eraser => e.tool() == crate::Tool::Eraser,
+                Command::Pen => e.tools().tool().is_some_and(|t| t.name == "Pen"),
+                Command::Eraser => e.tools().tool().is_some_and(|t| t.name == "Eraser"),
                 Command::FlipHorizontal => e.flipped(),
                 _ => false,
             };
@@ -188,6 +188,7 @@ mod tests {
     #[test]
     fn the_bar_lights_the_tool_and_greys_what_cant_be_done() {
         let mut e = editor(1280.0, 1.0);
+        crate::commands::run(&mut e, Command::Pen);
         let b = bar(&e);
         assert_eq!((b.buttons.len(), b.height), (14, ROW_HEIGHT));
         let b = b.buttons;

@@ -14,6 +14,7 @@ uniffi::setup_scaffolding!();
 pub mod chrome;
 pub mod commands;
 pub mod editor;
+pub mod panels;
 pub mod touch;
 
 #[cfg(target_os = "android")]
@@ -32,7 +33,8 @@ use parking_lot::{Condvar, Mutex};
 pub use chrome::{Bar, BarButton};
 pub use commands::Command;
 pub use craftstudiopaint_gpu as gpu;
-pub use editor::{Editor, Tool, Viewport};
+pub use editor::{Editor, PenState, Viewport};
+pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, TouchOutcome};
 
 /// The app's name, as both apps show it. A working name: this is the one place to change it in
@@ -46,16 +48,18 @@ pub struct CanvasSize {
     pub height: u32,
 }
 
-/// The tool in hand and its settings, the colour, what undo can do, and the view.
-#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+/// The tool in hand and its main settings, the colours, what undo can do, and the view.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ToolState {
-    pub tool: Tool,
+    pub tool: String,
+    pub sub_tool: String,
     /// The brush size, pixels.
     pub size: f32,
     /// 0..1.
     pub opacity: f32,
-    /// `0xRRGGBB`.
+    /// `0xRRGGBB`, the main and sub colours.
     pub colour: u32,
+    pub sub_colour: u32,
     pub can_undo: bool,
     pub can_redo: bool,
     /// Screen pixels per canvas pixel.
@@ -219,11 +223,15 @@ impl Session {
 
     /// The screen the canvas shows on, in screen units, `density` screen units per interface
     /// unit, anything of the system's covering `left`, `top`, `right` and `bottom`. The core's own
-    /// bar (see [`Session::bar`]) is added to the top.
+    /// bar (see [`Session::bar`]) is added to the top and its tool panel (see
+    /// [`Session::tool_panel`]) to the right.
     pub fn set_viewport(&self, width: f32, height: f32, density: f32, left: f32, top: f32, right: f32, bottom: f32) {
         let units = if density.is_finite() && density > 0.0 { width / density } else { width };
         let bar = chrome::bar_height(units) * density;
-        self.edit(|e| e.set_viewport(Viewport { width, height, density, insets: [left, top + bar, right, bottom] }));
+        let panel = panels::PANEL_WIDTH * density;
+        self.edit(|e| {
+            e.set_viewport(Viewport { width, height, density, insets: [left, top + bar, right + panel, bottom] })
+        });
     }
 
     /// The canvas-to-screen map `[a, b, c, d, e, f]`: `(a·x + c·y + e, b·x + d·y + f)`.
@@ -252,7 +260,7 @@ impl Session {
         self.with(|st| st.touches.handle(&mut st.editor, event))
     }
 
-    /// A pointer event stamped with the session's clock.
+    /// A pointer event stamped with the session's clock (no tilt).
     pub fn pointer_now(
         &self,
         id: u64,
@@ -264,7 +272,43 @@ impl Session {
         radius: f32,
     ) -> Option<TouchOutcome> {
         let time = self.shared.now();
-        self.pointer(PointerEvent { id, phase, kind, x, y, pressure, radius, time })
+        self.pointer(PointerEvent::new(id, phase, kind, x, y, pressure, radius, time))
+    }
+
+    /// A pointer sample `age` seconds old (a pen's samples batched by the system come late), with a
+    /// pen's lean from upright (`tilt`, radians) and the way it leans on the screen (`azimuth`,
+    /// radians as screen angles go), either not a number when unknown.
+    pub fn pointer_sample(
+        &self,
+        id: u64,
+        phase: Phase,
+        kind: PointerKind,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        radius: f32,
+        tilt: f32,
+        azimuth: f32,
+        age: f64,
+    ) -> Option<TouchOutcome> {
+        let age = if age.is_finite() { age.clamp(0.0, 1.0) } else { 0.0 };
+        let time = self.shared.now() - age;
+        self.pointer(PointerEvent { tilt, azimuth, ..PointerEvent::new(id, phase, kind, x, y, pressure, radius, time) })
+    }
+
+    /// The session's clock, seconds (for pointer events' times).
+    pub fn now(&self) -> f64 {
+        self.shared.now()
+    }
+
+    /// Time passes with the pen held: a stroke that sprays continuously lays more. True while one
+    /// wants calling again.
+    pub fn tick(&self) -> bool {
+        let time = self.shared.now();
+        self.edit(|e| {
+            e.tick(time);
+            e.wants_ticks()
+        })
     }
 
     pub fn gesture_settings(&self) -> GestureSettings {
@@ -287,8 +331,12 @@ impl Session {
         self.edit(|e| commands::run(e, command))
     }
 
-    /// A key pressed (see [`commands::shortcut`] for the names); true when it did something.
+    /// A key pressed (a tool's letter, or see [`commands::shortcut`] for the names); true when it
+    /// did something.
     pub fn key(&self, key: String, ctrl: bool, shift: bool, alt: bool) -> bool {
+        if self.edit(|e| commands::tool_key(e, &key, ctrl, shift, alt)) {
+            return true;
+        }
         match commands::shortcut(&key, ctrl, shift, alt) {
             Some(c) => {
                 self.command(c);
@@ -307,12 +355,14 @@ impl Session {
 
     pub fn tool_state(&self) -> ToolState {
         self.edit(|e| {
-            let tip = e.tip();
+            let s = e.settings();
             ToolState {
-                tool: e.tool(),
-                size: tip.size,
-                opacity: tip.opacity,
+                tool: e.tools().tool().map_or(String::new(), |t| t.name.clone()),
+                sub_tool: e.tools().sub_tool().name.clone(),
+                size: s.size_px(),
+                opacity: s.ink.opacity / 100.0,
                 colour: e.colour().rgb_hex(),
+                sub_colour: e.sub_colour().rgb_hex(),
                 can_undo: e.can_undo(),
                 can_redo: e.can_redo(),
                 zoom: e.zoom(),
@@ -332,9 +382,52 @@ impl Session {
         self.edit(|e| e.set_opacity(opacity));
     }
 
-    /// The colour, `0xRRGGBB`.
+    /// The main colour, `0xRRGGBB`.
     pub fn set_colour(&self, rgb: u32) {
         self.edit(|e| e.set_colour(Rgba::from_rgb_hex(rgb)));
+    }
+
+    /// The sub colour, `0xRRGGBB`.
+    pub fn set_sub_colour(&self, rgb: u32) {
+        self.edit(|e| e.set_sub_colour(Rgba::from_rgb_hex(rgb)));
+    }
+
+    pub fn swap_colours(&self) {
+        self.edit(Editor::swap_colours);
+    }
+
+    // ---- the tool panel ----
+
+    /// The tools, the tool in hand's groups and its group's sub tools.
+    pub fn tool_panel(&self) -> ToolPanel {
+        self.edit(|e| panels::tool_panel(e))
+    }
+
+    pub fn select_tool(&self, index: u32) -> bool {
+        self.edit(|e| e.tools_mut().select_tool(index as usize))
+    }
+
+    pub fn select_group(&self, index: u32) -> bool {
+        self.edit(|e| e.tools_mut().select_group(index as usize))
+    }
+
+    pub fn select_sub_tool(&self, index: u32) -> bool {
+        self.edit(|e| e.tools_mut().select_sub_tool(index as usize))
+    }
+
+    /// The sub tool in hand's settings, as the panel shows them.
+    pub fn property_rows(&self) -> Vec<PropertyRow> {
+        self.edit(|e| panels::property_rows(e))
+    }
+
+    /// Sets a row of the panel (a slider's number, a toggle's 0 or 1, a choice's index).
+    pub fn set_property(&self, item: u32, value: f32) -> bool {
+        self.edit(|e| panels::set_property(e, item, value))
+    }
+
+    /// The sub tool in hand's settings back to its defaults.
+    pub fn reset_sub_tool(&self) {
+        self.edit(|e| e.tools_mut().reset_sub_tool());
     }
 
     pub fn undo(&self) -> bool {
@@ -418,7 +511,7 @@ mod tests {
     use super::*;
 
     fn pen(s: &Session, phase: Phase, x: f32, pressure: f32) {
-        s.pointer(PointerEvent { id: 1, phase, kind: PointerKind::Pen, x, y: 400.0, pressure, radius: 0.0, time: 0.0 });
+        s.pointer(PointerEvent::new(1, phase, PointerKind::Pen, x, 400.0, pressure, 0.0, 0.0));
     }
 
     #[test]
@@ -426,7 +519,8 @@ mod tests {
         let s = Session::new();
         assert_eq!(s.canvas_size(), CanvasSize { width: DEFAULT_SIZE.0, height: DEFAULT_SIZE.1 });
         let t = s.tool_state();
-        assert_eq!((t.tool, t.size, t.opacity, t.colour), (Tool::Pen, 10.0, 1.0, 0x000000));
+        assert_eq!((t.tool.as_str(), t.sub_tool.as_str(), t.size), ("Pencil", "Pencil", 10.0));
+        assert_eq!((t.opacity, t.colour, t.sub_colour), (0.9, 0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
     }
@@ -452,14 +546,16 @@ mod tests {
     fn keys_and_commands_reach_the_editor() {
         let s = Session::with_canvas(200, 100, 72);
         assert!(s.key("E".into(), false, false, false));
-        assert_eq!(s.tool_state().tool, Tool::Eraser);
+        assert_eq!(s.tool_state().tool, "Eraser");
         assert!(!s.key("Q".into(), false, false, false));
         assert!(s.command(Command::Pen));
         s.set_brush_size(33.0);
         s.set_opacity(0.25);
         s.set_colour(0x123456);
         let t = s.tool_state();
-        assert_eq!((t.tool, t.size, t.opacity, t.colour), (Tool::Pen, 33.0, 0.25, 0x123456));
+        assert_eq!((t.tool.as_str(), t.size, t.opacity, t.colour), ("Pen", 33.0, 0.25, 0x123456));
+        s.swap_colours();
+        assert_eq!(s.tool_state().colour, 0xFFFFFF);
         s.set_held_keys(HeldKeys { space: true, ..HeldKeys::default() });
         s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let before = s.view_map();
@@ -471,6 +567,17 @@ mod tests {
         assert!((s.tool_state().zoom / (before[0]) - 2.0).abs() < 1e-3);
         let bar = s.bar();
         assert_eq!((bar.buttons.len(), bar.height), (14, chrome::ROW_HEIGHT));
+        // the panel's lists and rows
+        assert!(s.select_tool(3) && s.tool_state().tool == "Eraser");
+        assert!(s.select_sub_tool(1) && s.tool_state().sub_tool == "Soft");
+        assert!(!s.select_group(4));
+        let rows = s.property_rows();
+        assert!(rows.iter().any(|r| r.label == "Brush size"));
+        assert!(s.set_property(1000, 120.0) && s.tool_state().size == 120.0);
+        s.reset_sub_tool();
+        assert_eq!(s.tool_state().size, 50.0);
+        assert_eq!(s.tool_panel().tools.len(), 7);
+        assert!(!s.tick());
         let mut g = s.gesture_settings();
         g.finger_drawing = false;
         s.set_gesture_settings(g);

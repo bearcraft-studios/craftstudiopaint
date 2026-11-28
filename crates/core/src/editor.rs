@@ -2,20 +2,38 @@
 //! every command the interfaces offer (drawing, erasing, undo and redo, moving the view), as plain
 //! Rust both apps and the tests drive.
 
-use craftstudiopaint_engine::brush::{AntiAliasing, Dab, RoundTip, Sample, StrokeBuilder};
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::document::{Document, LayerId};
 use craftstudiopaint_engine::geom::{Affine, Vec2};
 use craftstudiopaint_engine::history::History;
-use craftstudiopaint_engine::paint::{PaintMode, StrokePaint};
+use craftstudiopaint_engine::paint::StrokePaint;
+use craftstudiopaint_engine::stroke::{Dab, Sample, StrokeEngine};
+use craftstudiopaint_engine::subtool::{AntiAliasing, BrushSettings, MAX_STABILIZATION};
+use craftstudiopaint_engine::tools::ToolSet;
 use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
-/// The tools in hand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
-pub enum Tool {
-    Pen,
-    Eraser,
+/// The pen's state at a point of a stroke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PenState {
+    /// 0..1.
+    pub pressure: f32,
+    /// How far the pen leans from upright, radians (not a number: unknown, taken as upright).
+    pub tilt: f32,
+    /// Which way the pen leans on the screen, radians as screen angles go (0 to the right,
+    /// clockwise positive; not a number: unknown).
+    pub azimuth: f32,
+    /// The pen's turn about its own axis, radians.
+    pub twist: f32,
+    /// Seconds.
+    pub time: f64,
+}
+
+impl PenState {
+    /// A pen (or mouse) with `pressure` at `time`, upright.
+    pub fn new(pressure: f32, time: f64) -> PenState {
+        PenState { pressure, tilt: f32::NAN, azimuth: f32::NAN, twist: 0.0, time }
+    }
 }
 
 /// How many steps can be undone.
@@ -46,7 +64,7 @@ struct Snapshot {
 
 /// A stroke under way.
 struct Stroke {
-    builder: StrokeBuilder,
+    engine: StrokeEngine,
     paint: StrokePaint,
     layer: LayerId,
     /// The editor before the stroke.
@@ -74,10 +92,11 @@ pub struct Editor {
     document: Document,
     layer: LayerId,
     history: History<Snapshot>,
-    tool: Tool,
-    pen: RoundTip,
-    eraser: RoundTip,
+    tools: ToolSet,
     colour: Rgba,
+    sub_colour: Rgba,
+    /// Strokes begun, to seed each one's random values.
+    strokes: u64,
     view: View,
     /// The canvas is shown mirrored left to right.
     flipped: bool,
@@ -95,10 +114,10 @@ impl Editor {
             document,
             layer,
             history: History::new(UNDO_STEPS),
-            tool: Tool::Pen,
-            pen: RoundTip::PEN,
-            eraser: RoundTip::ERASER,
+            tools: ToolSet::defaults(),
             colour: Rgba::BLACK,
+            sub_colour: Rgba::WHITE,
+            strokes: 0,
             view: View::fit((1, 1), (1, 1)),
             flipped: false,
             viewport: Viewport::default(),
@@ -179,68 +198,75 @@ impl Editor {
 
     // ---- tools ----
 
-    pub fn tool(&self) -> Tool {
-        self.tool
+    pub fn tools(&self) -> &ToolSet {
+        &self.tools
     }
 
-    pub fn set_tool(&mut self, tool: Tool) {
-        if self.tool != tool {
-            self.end_stroke();
-            self.tool = tool;
-            self.changed();
+    /// Changes the tools (choosing, settings); a stroke under way ends first.
+    pub fn tools_mut(&mut self) -> &mut ToolSet {
+        self.end_stroke();
+        self.changed();
+        &mut self.tools
+    }
+
+    /// The settings in hand.
+    pub fn settings(&self) -> &BrushSettings {
+        self.tools.settings()
+    }
+
+    /// Takes the tool called `name` in hand; false if there is none or it already is.
+    pub fn select_tool_named(&mut self, name: &str) -> bool {
+        match self.tools.find(name) {
+            Some(i) if i != self.tools.current() => self.tools_mut().select_tool(i),
+            _ => false,
         }
     }
 
-    /// The settings of the tool in hand.
-    pub fn tip(&self) -> &RoundTip {
-        match self.tool {
-            Tool::Pen => &self.pen,
-            Tool::Eraser => &self.eraser,
-        }
-    }
-
-    fn tip_mut(&mut self) -> &mut RoundTip {
-        match self.tool {
-            Tool::Pen => &mut self.pen,
-            Tool::Eraser => &mut self.eraser,
-        }
-    }
-
-    /// The brush size of the tool in hand, pixels (kept within its limits).
+    /// The brush size in hand, pixels (kept within its limits).
     pub fn set_brush_size(&mut self, px: f32) {
         if px.is_finite() {
-            let tip = self.tip_mut();
-            *tip = RoundTip { size: px, ..*tip }.clamped();
-            self.changed();
+            self.tools_mut().settings_mut().set_size_px(px);
         }
     }
 
-    /// The opacity of the tool in hand, 0..1.
+    /// The opacity in hand, 0..1.
     pub fn set_opacity(&mut self, v: f32) {
         if v.is_finite() {
-            self.tip_mut().opacity = v.clamp(0.0, 1.0);
-            self.changed();
+            self.tools_mut().settings_mut().ink.opacity = v.clamp(0.0, 1.0) * 100.0;
         }
     }
 
     pub fn set_anti_aliasing(&mut self, aa: AntiAliasing) {
-        self.tip_mut().anti_aliasing = aa;
-        self.changed();
+        self.tools_mut().settings_mut().anti_aliasing = aa;
     }
 
-    /// The stabilization of the tool in hand.
+    /// The stabilization in hand.
     pub fn set_stabilization(&mut self, v: u32) {
-        let tip = self.tip_mut();
-        *tip = RoundTip { stabilization: v, ..*tip }.clamped();
-        self.changed();
+        self.tools_mut().settings_mut().correction.stabilization = v.min(u32::from(MAX_STABILIZATION)) as u8;
     }
 
+    /// The main colour.
     pub fn colour(&self) -> Rgba {
         self.colour
     }
 
     pub fn set_colour(&mut self, c: Rgba) {
         self.colour = c.clamped();
+        self.changed();
+    }
+
+    pub fn sub_colour(&self) -> Rgba {
+        self.sub_colour
+    }
+
+    pub fn set_sub_colour(&mut self, c: Rgba) {
+        self.sub_colour = c.clamped();
+        self.changed();
+    }
+
+    /// The main and sub colours change places.
+    pub fn swap_colours(&mut self) {
+        std::mem::swap(&mut self.colour, &mut self.sub_colour);
         self.changed();
     }
 
@@ -398,32 +424,64 @@ impl Editor {
 
     // ---- strokes ----
 
-    /// A stroke starts at screen point `at`, `pressure` 0..1. False when the layer can't be
-    /// painted (none, or hidden).
-    pub fn stroke_begin(&mut self, at: Vec2, pressure: f32) -> bool {
-        self.end_stroke();
-        let mode = match self.tool {
-            Tool::Pen => PaintMode::Paint,
-            Tool::Eraser => PaintMode::Erase,
+    /// The canvas sample under screen point `at` with the pen's state.
+    fn sample(&self, at: Vec2, pen: PenState) -> Option<Sample> {
+        let inv = self.to_screen().inverse()?;
+        let p = inv.apply(at);
+        let upright = if pen.tilt.is_finite() {
+            (1.0 - pen.tilt.abs() / std::f32::consts::FRAC_PI_2).clamp(0.0, 1.0)
+        } else {
+            1.0
         };
+        // the lean's direction on the canvas: the screen's direction taken back through the view
+        let azimuth = if pen.azimuth.is_finite() {
+            let (dx, dy) = (pen.azimuth.cos(), pen.azimuth.sin());
+            (inv.b * dx + inv.d * dy).atan2(inv.a * dx + inv.c * dy)
+        } else {
+            0.0
+        };
+        let twist = if pen.twist.is_finite() { pen.twist } else { 0.0 };
+        let time = if pen.time.is_finite() { pen.time } else { 0.0 };
+        Some(Sample { x: p.x, y: p.y, pressure: pen.pressure, tilt: upright, azimuth, twist, time })
+    }
+
+    /// A stroke starts at screen point `at`. False when the layer can't be painted (none, or
+    /// hidden).
+    pub fn stroke_begin(&mut self, at: Vec2, pen: PenState) -> bool {
+        self.end_stroke();
         let Some(target) = self.document.layer(self.layer) else { return false };
         if !target.visible {
             return false;
         }
-        let tip = *self.tip();
-        let paint = StrokePaint::new(&target.pixels, self.colour, &tip, mode);
+        let settings = self.tools.settings().clone();
+        self.strokes = self.strokes.wrapping_add(1);
+        let seed = self.strokes.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let engine = StrokeEngine::new(&settings, self.colour, self.sub_colour, self.zoom(), seed);
+        let paint = StrokePaint::new(&target.pixels, &settings, self.colour, seed as u32);
         let before = self.snapshot();
-        self.stroke = Some(Stroke { builder: StrokeBuilder::new(tip), paint, layer: self.layer, before });
-        self.stroke_to(at, pressure);
+        self.stroke = Some(Stroke { engine, paint, layer: self.layer, before });
+        self.stroke_to(at, pen);
         true
     }
 
     /// The stroke goes on to screen point `at`.
-    pub fn stroke_to(&mut self, at: Vec2, pressure: f32) {
-        let Some(p) = self.screen_to_canvas(at) else { return };
+    pub fn stroke_to(&mut self, at: Vec2, pen: PenState) {
+        let Some(sample) = self.sample(at, pen) else { return };
         let Some(stroke) = self.stroke.as_mut() else { return };
-        let dabs = stroke.builder.add(Sample { x: p.x, y: p.y, pressure });
+        let dabs = stroke.engine.add(sample);
         self.paint_dabs(&dabs);
+    }
+
+    /// Time passes with the pen held (continuous spraying lays more).
+    pub fn tick(&mut self, time: f64) {
+        let Some(stroke) = self.stroke.as_mut() else { return };
+        let dabs = stroke.engine.tick(time);
+        self.paint_dabs(&dabs);
+    }
+
+    /// Whether a stroke under way wants [`Editor::tick`] called while the pen is held.
+    pub fn wants_ticks(&self) -> bool {
+        self.stroke.as_ref().is_some_and(|s| s.engine.settings().stroke.continuous)
     }
 
     fn paint_dabs(&mut self, dabs: &[Dab]) {
@@ -431,27 +489,31 @@ impl Editor {
             return;
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
-        let rect = stroke.paint.add_dabs(dabs);
-        if rect.is_empty() {
-            return;
+        let Some(layer) = self.document.layer_mut(stroke.layer) else { return };
+        if !stroke.paint.paint(dabs, &mut layer.pixels).is_empty() {
+            self.changed();
         }
-        if let Some(layer) = self.document.layer_mut(stroke.layer) {
-            stroke.paint.apply(&mut layer.pixels, rect);
-        }
-        self.changed();
     }
 
-    /// The stroke ends: it becomes an undo step.
+    /// The stroke ends: its end is worked out (the stabilization's catch-up, the taper, the post
+    /// correction, the ending) and it becomes an undo step.
     pub fn stroke_end(&mut self) {
         let Some(mut stroke) = self.stroke.take() else { return };
-        let dabs = stroke.builder.finish();
-        let before = stroke.before.clone();
-        let touched = !stroke.paint.touched().is_empty() || !dabs.is_empty();
-        self.stroke = Some(stroke);
-        self.paint_dabs(&dabs);
-        self.stroke = None;
-        if touched && before.document != self.document {
-            self.history.record(before);
+        let end = stroke.engine.finish();
+        if let Some(layer) = self.document.layer_mut(stroke.layer) {
+            match &end.redo {
+                Some(all) => {
+                    stroke.paint.redo(all, &mut layer.pixels);
+                }
+                None => {
+                    stroke.paint.paint(&end.more, &mut layer.pixels);
+                }
+            }
+            stroke.paint.finish(&mut layer.pixels);
+            layer.pixels.drop_clear_tiles();
+        }
+        if stroke.before.document != self.document {
+            self.history.record(stroke.before);
         }
         self.changed();
     }
@@ -500,9 +562,21 @@ mod tests {
         e
     }
 
+    fn pen(p: f32) -> PenState {
+        PenState::new(p, 0.0)
+    }
+
+    /// A plain pen in hand: the G-pen without its pressure, stabilization or tilt.
+    fn plain(e: &mut Editor) {
+        e.select_tool_named("Pen");
+        let s = e.tools_mut().settings_mut();
+        s.size_effector = craftstudiopaint_engine::dynamics::Effector::off();
+        s.correction.stabilization = 0;
+    }
+
     fn line(e: &mut Editor, y: f32) {
-        e.stroke_begin(Vec2::new(50.0, y), 1.0);
-        e.stroke_to(Vec2::new(150.0, y), 1.0);
+        e.stroke_begin(Vec2::new(50.0, y), pen(1.0));
+        e.stroke_to(Vec2::new(150.0, y), pen(1.0));
         e.stroke_end();
     }
 
@@ -511,22 +585,25 @@ mod tests {
     }
 
     #[test]
-    fn a_new_editor_fits_the_canvas_with_the_pen_in_hand() {
+    fn a_new_editor_fits_the_canvas_with_the_pencil_in_hand() {
         let e = editor();
         // 200 x 100 in 232 x 132 less 16 all round: exactly its own size
         assert!((e.zoom() - 1.0).abs() < 1e-4);
         assert_eq!(e.to_screen().apply(Vec2::ZERO), Vec2::new(16.0, 16.0));
-        assert_eq!((e.tool(), e.tip().size, e.colour()), (Tool::Pen, 10.0, Rgba::BLACK));
+        assert_eq!(e.tools().sub_tool().name, "Pencil");
+        assert_eq!((e.settings().size_px(), e.colour(), e.sub_colour()), (10.0, Rgba::BLACK, Rgba::WHITE));
         assert!(!e.can_undo() && !e.can_redo());
     }
 
     #[test]
     fn the_pen_draws_the_eraser_erases_and_each_stroke_undoes() {
         let mut e = editor();
+        plain(&mut e);
         line(&mut e, 66.0);
         // screen (100, 66) is canvas (84, 50)
         assert_eq!(pixel(&e, 84, 50), [0, 0, 0, 255]);
-        e.set_tool(Tool::Eraser);
+        e.select_tool_named("Eraser");
+        e.tools_mut().settings_mut().size_effector = craftstudiopaint_engine::dynamics::Effector::off();
         line(&mut e, 66.0);
         assert_eq!(pixel(&e, 84, 50), [0, 0, 0, 0]);
         assert!(e.undo());
@@ -539,7 +616,7 @@ mod tests {
         assert!(!e.redo());
         // a new stroke drops what could be redone
         e.undo();
-        e.set_tool(Tool::Pen);
+        e.select_tool_named("Pen");
         line(&mut e, 30.0);
         assert!(!e.can_redo());
     }
@@ -547,8 +624,9 @@ mod tests {
     #[test]
     fn a_called_off_stroke_leaves_nothing_and_no_step() {
         let mut e = editor();
-        e.stroke_begin(Vec2::new(50.0, 50.0), 1.0);
-        e.stroke_to(Vec2::new(90.0, 50.0), 1.0);
+        plain(&mut e);
+        e.stroke_begin(Vec2::new(50.0, 50.0), pen(1.0));
+        e.stroke_to(Vec2::new(90.0, 50.0), pen(1.0));
         assert!(!e.document().layers[0].pixels.is_clear());
         e.cancel_stroke();
         assert!(e.document().layers[0].pixels.is_clear() && !e.can_undo() && !e.stroking());
@@ -557,7 +635,7 @@ mod tests {
     #[test]
     fn erasing_a_clear_layer_is_no_step() {
         let mut e = editor();
-        e.set_tool(Tool::Eraser);
+        e.select_tool_named("Eraser");
         line(&mut e, 50.0);
         assert!(!e.can_undo());
     }
@@ -567,16 +645,17 @@ mod tests {
         let mut e = editor();
         let id = e.layer();
         e.document.layer_mut(id).unwrap().visible = false;
-        assert!(!e.stroke_begin(Vec2::new(50.0, 50.0), 1.0));
+        assert!(!e.stroke_begin(Vec2::new(50.0, 50.0), pen(1.0)));
     }
 
     #[test]
     fn pressure_sets_the_pens_size() {
         let mut e = editor();
+        e.select_tool_named("Pen");
         e.set_brush_size(20.0);
-        e.stroke_begin(Vec2::new(30.0, 40.0), 1.0);
+        e.stroke_begin(Vec2::new(30.0, 40.0), pen(1.0));
         e.stroke_end();
-        e.stroke_begin(Vec2::new(130.0, 40.0), 0.25);
+        e.stroke_begin(Vec2::new(130.0, 40.0), pen(0.25));
         e.stroke_end();
         let layer = &e.document().layers[0].pixels;
         let width = |x0: u32| (x0..x0 + 40).filter(|&x| layer.pixel(x, 24)[3] > 127).count();
@@ -623,6 +702,7 @@ mod tests {
         assert!((left.x - 216.0).abs() < 1e-3, "{left:?}");
         assert!(e.to_screen().apply(under).distance(centre) < 1e-2);
         // drawing goes where the pen is on the mirrored canvas
+        plain(&mut e);
         line(&mut e, 66.0);
         assert_eq!(pixel(&e, 115, 50), [0, 0, 0, 255]);
         e.flip_horizontal();
@@ -657,21 +737,85 @@ mod tests {
     }
 
     #[test]
-    fn settings_of_each_tool_are_their_own() {
+    fn settings_of_each_sub_tool_are_their_own() {
         let mut e = editor();
+        e.select_tool_named("Pen");
         e.set_brush_size(55.0);
         e.set_opacity(0.4);
-        e.set_tool(Tool::Eraser);
-        assert_eq!(e.tip().size, RoundTip::ERASER.size);
+        e.select_tool_named("Eraser");
+        assert_eq!(e.settings().size_px(), 30.0);
         e.set_brush_size(f32::NAN);
         e.set_brush_size(1e9);
-        assert_eq!(e.tip().size, craftstudiopaint_engine::brush::MAX_SIZE);
-        e.set_tool(Tool::Pen);
-        assert_eq!((e.tip().size, e.tip().opacity), (55.0, 0.4));
+        assert_eq!(e.settings().size_px(), craftstudiopaint_engine::subtool::MAX_SIZE);
+        e.select_tool_named("Pen");
+        assert_eq!((e.settings().size_px(), e.settings().ink.opacity), (55.0, 40.0));
         e.set_stabilization(500);
-        assert_eq!(e.tip().stabilization, 100);
+        assert_eq!(e.settings().correction.stabilization, 100);
         e.set_anti_aliasing(AntiAliasing::None);
-        assert_eq!(e.tip().anti_aliasing, AntiAliasing::None);
+        assert_eq!(e.settings().anti_aliasing, AntiAliasing::None);
+        e.swap_colours();
+        assert_eq!((e.colour(), e.sub_colour()), (Rgba::WHITE, Rgba::BLACK));
+    }
+
+    #[test]
+    fn the_pens_lean_turns_with_the_view() {
+        let mut e = editor();
+        let p = PenState { tilt: std::f32::consts::FRAC_PI_4, azimuth: 0.0, ..PenState::new(1.0, 0.0) };
+        let s = e.sample(Vec2::new(100.0, 50.0), p).unwrap();
+        assert!((s.tilt - 0.5).abs() < 1e-5 && s.azimuth.abs() < 1e-5);
+        // the canvas turned a quarter clockwise: the screen's right is the canvas's up
+        e.rotate_by(90.0);
+        let s = e.sample(Vec2::new(100.0, 50.0), p).unwrap();
+        assert!((s.azimuth + std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{}", s.azimuth);
+        // unknown: upright
+        assert_eq!(e.sample(Vec2::new(10.0, 10.0), PenState::new(1.0, 0.0)).unwrap().tilt, 1.0);
+    }
+
+    #[test]
+    fn every_default_brush_paints_or_erases_a_stroke() {
+        let mut e = editor();
+        let names: Vec<(usize, usize, usize)> = e
+            .tools()
+            .tools
+            .iter()
+            .enumerate()
+            .flat_map(|(t, tool)| {
+                tool.groups
+                    .iter()
+                    .enumerate()
+                    .flat_map(move |(g, group)| (0..group.sub_tools.len()).map(move |s| (t, g, s)))
+            })
+            .collect();
+        for (t, g, s) in names {
+            // a stroke of solid black first, for the erasers and blenders to work on
+            e.select_tool_named("Pen");
+            plain(&mut e);
+            e.set_brush_size(60.0);
+            line(&mut e, 66.0);
+            let before = e.document().layers[0].pixels.clone();
+            {
+                let set = e.tools_mut();
+                set.select_tool(t);
+                set.select_group(g);
+                set.select_sub_tool(s);
+            }
+            let name = e.tools().sub_tool().name.clone();
+            let mut time = 0.0;
+            // full pressure, as a mouse gives (some blenders only blend when pressed hard)
+            e.stroke_begin(Vec2::new(40.0, 40.0), PenState::new(1.0, time));
+            for i in 1..=40 {
+                time += 0.01;
+                e.stroke_to(
+                    Vec2::new(40.0 + i as f32 * 3.0, 40.0 + (i as f32 * 0.2).sin() * 20.0),
+                    PenState::new(1.0, time),
+                );
+            }
+            e.tick(time + 0.2);
+            e.stroke_end();
+            assert!(e.document().layers[0].pixels != before, "{name} changed nothing");
+            e.undo();
+            e.undo();
+        }
     }
 
     #[test]

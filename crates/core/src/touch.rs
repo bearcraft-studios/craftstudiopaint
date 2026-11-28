@@ -11,7 +11,7 @@
 
 use craftstudiopaint_engine::geom::Vec2;
 
-use crate::editor::Editor;
+use crate::editor::{Editor, PenState};
 
 /// What kind of pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -42,7 +42,36 @@ pub struct PointerEvent {
     pub pressure: f32,
     /// The touch's larger radius in screen units, 0 when unknown.
     pub radius: f32,
+    /// A pen's lean from upright, radians (not a number when unknown).
+    pub tilt: f32,
+    /// Which way a pen leans on the screen, radians as screen angles go: 0 to the right,
+    /// clockwise positive (not a number when unknown).
+    pub azimuth: f32,
+    /// A pen's turn about its own axis, radians (0 when unknown).
+    pub twist: f32,
+    /// Seconds.
     pub time: f64,
+}
+
+impl PointerEvent {
+    /// An event without a pen's tilt.
+    pub fn new(
+        id: u64,
+        phase: Phase,
+        kind: PointerKind,
+        x: f32,
+        y: f32,
+        pressure: f32,
+        radius: f32,
+        time: f64,
+    ) -> PointerEvent {
+        PointerEvent { id, phase, kind, x, y, pressure, radius, tilt: f32::NAN, azimuth: f32::NAN, twist: 0.0, time }
+    }
+
+    /// The pen's state at this event, `pressure` as given.
+    fn pen_state(&self, pressure: f32) -> PenState {
+        PenState { pressure, tilt: self.tilt, azimuth: self.azimuth, twist: self.twist, time: self.time }
+    }
 }
 
 /// The keys held down that change what the pen and mouse do.
@@ -166,11 +195,11 @@ impl Touches {
                 if self.drawing.is_some() {
                     e.stroke_end();
                 }
-                self.drawing = e.stroke_begin(at, pressure).then_some((ev.id, ev.time));
+                self.drawing = e.stroke_begin(at, ev.pen_state(pressure)).then_some((ev.id, ev.time));
             }
-            Phase::Move if self.drawing.is_some_and(|(id, _)| id == ev.id) => e.stroke_to(at, pressure),
+            Phase::Move if self.drawing.is_some_and(|(id, _)| id == ev.id) => e.stroke_to(at, ev.pen_state(pressure)),
             Phase::Up if self.drawing.is_some_and(|(id, _)| id == ev.id) => {
-                e.stroke_to(at, pressure);
+                e.stroke_to(at, ev.pen_state(pressure));
                 e.stroke_end();
                 self.drawing = None;
             }
@@ -270,7 +299,7 @@ impl Touches {
                 }
                 if n == 1 {
                     if self.settings.finger_drawing && self.drawing.is_none() && !self.held {
-                        self.drawing = e.stroke_begin(at, 1.0).then_some((ev.id, ev.time));
+                        self.drawing = e.stroke_begin(at, ev.pen_state(1.0)).then_some((ev.id, ev.time));
                     }
                 } else if n == 2 {
                     if let Some((id, began)) = self.drawing
@@ -297,7 +326,7 @@ impl Touches {
                     t.moved = true;
                 }
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
-                    e.stroke_to(at, 1.0);
+                    e.stroke_to(at, ev.pen_state(1.0));
                 } else if self.gesture.is_some() {
                     self.move_gesture(e);
                 }
@@ -308,7 +337,7 @@ impl Touches {
                 self.fingers.retain(|f| f.id != ev.id);
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     if ev.phase == Phase::Up {
-                        e.stroke_to(at, 1.0);
+                        e.stroke_to(at, ev.pen_state(1.0));
                         e.stroke_end();
                     } else {
                         e.cancel_stroke();
@@ -397,7 +426,7 @@ mod tests {
     }
 
     fn ev(id: u64, phase: Phase, kind: PointerKind, x: f32, y: f32, time: f64) -> PointerEvent {
-        PointerEvent { id, phase, kind, x, y, pressure: 1.0, radius: 0.0, time }
+        PointerEvent::new(id, phase, kind, x, y, 1.0, 0.0, time)
     }
 
     fn touch(

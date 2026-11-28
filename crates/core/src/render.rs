@@ -31,7 +31,14 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
         let (size, reconfigure) = {
             let mut st = shared.state.lock();
             while !st.stop && !st.reconfigure && st.drawn == st.editor.revision() {
-                shared.wake.wait(&mut st);
+                if st.editor.wants_ticks() {
+                    // a stroke spraying while the pen is held still: more dabs each frame
+                    shared.wake.wait_for(&mut st, Duration::from_millis(16));
+                    let now = shared.now();
+                    st.editor.tick(now);
+                } else {
+                    shared.wake.wait(&mut st);
+                }
             }
             if st.stop {
                 break;

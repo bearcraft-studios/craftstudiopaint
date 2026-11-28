@@ -1,0 +1,542 @@
+//! The stand-in tool panels both interfaces draw (until the real palettes are laid out from their
+//! measurements): the tools, the chosen tool's groups and sub tools, and the chosen sub tool's
+//! settings as the tool settings palette shows them (the sub tool's own list of shown items).
+//!
+//! The core decides every row: its label, its control and range, its value; the interfaces draw
+//! them and hand changes back as [`set_property`].
+
+use craftstudiopaint_engine::materials::{PAPER_NAMES, paper};
+use craftstudiopaint_engine::subtool::{
+    AntiAliasing, BlendMode, BrushSettings, ColourMixing, Gap, JitterTarget, MAX_SIZE, MIN_SIZE, Repeat,
+    StabilizationMode, Texture, TextureMode, item,
+};
+
+use crate::editor::Editor;
+
+/// The panel's width, interface units (on the screen's right).
+pub const PANEL_WIDTH: f32 = 280.0;
+/// A list row's and a property row's height, interface units.
+pub const ROW_HEIGHT: f32 = 30.0;
+pub const PROPERTY_HEIGHT: f32 = 44.0;
+/// The panel's colours, `0xRRGGBB` (stand-ins).
+pub const BACKGROUND: u32 = 0x3F3F3F;
+pub const SELECTED: u32 = 0x4A6EA8;
+pub const DIVIDER: u32 = 0x2C2C2C;
+
+/// The panel's fixed numbers and colours, for an interface to read once.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct PanelLayout {
+    pub width: f32,
+    pub row_height: f32,
+    pub property_height: f32,
+    pub background: u32,
+    pub selected: u32,
+    pub divider: u32,
+}
+
+/// The panel's fixed numbers and colours.
+#[uniffi::export]
+pub fn panel_layout() -> PanelLayout {
+    PanelLayout {
+        width: PANEL_WIDTH,
+        row_height: ROW_HEIGHT,
+        property_height: PROPERTY_HEIGHT,
+        background: BACKGROUND,
+        selected: SELECTED,
+        divider: DIVIDER,
+    }
+}
+
+/// Where `value` sits along a slider row's track, 0..1 (a log slider by its value's logarithm).
+#[uniffi::export]
+pub fn slider_position(min: f32, max: f32, log: bool, value: f32) -> f32 {
+    if !(min.is_finite() && max.is_finite() && value.is_finite()) || max <= min {
+        return 0.0;
+    }
+    let v = value.clamp(min, max);
+    let t = if log && min > 0.0 { (v / min).ln() / (max / min).ln() } else { (v - min) / (max - min) };
+    t.clamp(0.0, 1.0)
+}
+
+/// The value at `position` (0..1) along a slider row's track, to its step.
+#[uniffi::export]
+pub fn slider_value(min: f32, max: f32, step: f32, log: bool, position: f32) -> f32 {
+    if !(min.is_finite() && max.is_finite()) || max <= min {
+        return min;
+    }
+    let t = if position.is_finite() { position.clamp(0.0, 1.0) } else { 0.0 };
+    let v = if log && min > 0.0 { min * (max / min).powf(t) } else { min + (max - min) * t };
+    let v = if step.is_finite() && step > 0.0 { (v / step).round() * step } else { v };
+    v.clamp(min, max)
+}
+
+/// A name in a list, and whether it is the chosen one.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PanelItem {
+    pub name: String,
+    pub selected: bool,
+}
+
+/// The tools, the tool in hand's groups and the chosen group's sub tools.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ToolPanel {
+    pub tools: Vec<PanelItem>,
+    pub groups: Vec<PanelItem>,
+    pub sub_tools: Vec<PanelItem>,
+}
+
+/// A property row's control.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum Control {
+    /// A number between `min` and `max` in steps of `step` (a log slider for sizes), shown with
+    /// `unit`.
+    Slider {
+        min: f32,
+        max: f32,
+        step: f32,
+        value: f32,
+        unit: String,
+        log: bool,
+    },
+    Toggle {
+        on: bool,
+    },
+    Choice {
+        options: Vec<String>,
+        selected: u32,
+    },
+}
+
+/// A row of the tool settings panel: the item it shows, its label and its control.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PropertyRow {
+    pub item: u32,
+    pub label: String,
+    pub control: Control,
+}
+
+/// The panel's lists as they stand.
+pub fn tool_panel(e: &Editor) -> ToolPanel {
+    let set = e.tools();
+    let tools = set
+        .tools
+        .iter()
+        .enumerate()
+        .map(|(i, t)| PanelItem { name: t.name.clone(), selected: i == set.current() })
+        .collect();
+    let (groups, sub_tools) = match set.tool() {
+        Some(t) => {
+            let groups =
+                t.groups.iter().enumerate().map(|(i, g)| PanelItem { name: g.name.clone(), selected: i == t.selected });
+            let subs = t.group().map_or(Vec::new(), |g| {
+                g.sub_tools
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| PanelItem { name: s.name.clone(), selected: i == g.selected })
+                    .collect()
+            });
+            (groups.collect(), subs)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    ToolPanel { tools, groups, sub_tools }
+}
+
+fn slider(min: f32, max: f32, step: f32, value: f32, unit: &str) -> Control {
+    Control::Slider { min, max, step, value: value.clamp(min, max), unit: unit.to_owned(), log: false }
+}
+
+fn choice<T: Copy + PartialEq>(all: &[T], now: T, name: impl Fn(T) -> &'static str) -> Control {
+    Control::Choice {
+        options: all.iter().map(|v| name(*v).to_owned()).collect(),
+        selected: all.iter().position(|v| *v == now).unwrap_or(0) as u32,
+    }
+}
+
+const AA_NAMES: [&str; 4] = ["None", "Weak", "Middle", "Strong"];
+const GAP_NAMES: [&str; 4] = ["Fixed", "Wide", "Normal", "Narrow"];
+const MIXING_NAMES: [&str; 4] = ["None", "Blend", "Running color", "Smear"];
+const REPEAT_NAMES: [&str; 6] = ["Repeat", "Reverse", "No repeat", "Random", "Once", "Random once"];
+const TEXTURE_MODE_NAMES: [&str; 10] = [
+    "Normal",
+    "Multiply",
+    "Subtract",
+    "Compare",
+    "Outline",
+    "Overlay",
+    "Color dodge",
+    "Color burn",
+    "Hard mix",
+    "Height",
+];
+const STAB_MODE_NAMES: [&str; 2] = ["Less when fast", "More when slow"];
+const TARGET_NAMES: [&str; 3] = ["Main and sub", "Main", "Sub"];
+const VECTOR_ERASER_NAMES: [&str; 4] = ["Off", "Touched areas", "Up to crossing", "Whole line"];
+
+fn paper_choice(t: &Texture) -> Control {
+    let mut options = vec!["None".to_owned()];
+    options.extend(PAPER_NAMES.iter().map(|n| (*n).to_owned()));
+    Control::Choice { options, selected: t.paper.map_or(0, |p| u32::from(p) + 1) }
+}
+
+/// The row for `id` with the settings `s`, if it is one this panel knows.
+fn row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
+    let (label, control) = match id {
+        item::SIZE => (
+            "Brush size",
+            Control::Slider {
+                min: MIN_SIZE,
+                max: MAX_SIZE,
+                step: 0.1,
+                value: s.size_px(),
+                unit: "px".into(),
+                log: true,
+            },
+        ),
+        item::OPACITY => ("Opacity", slider(0.0, 100.0, 1.0, s.ink.opacity, "%")),
+        item::ANTI_ALIASING => (
+            "Anti-aliasing",
+            choice(&AntiAliasing::ALL, s.anti_aliasing, |a| AA_NAMES.get(a.code() as usize).copied().unwrap_or("")),
+        ),
+        item::BLEND_MODE => ("Blending mode", choice(&BlendMode::ALL, s.ink.blend, BlendMode::name)),
+        item::STABILIZATION => ("Stabilization", slider(0.0, 100.0, 1.0, f32::from(s.correction.stabilization), "")),
+        item::STABILIZATION_BY_SPEED => ("Adjust by speed", Control::Toggle { on: s.correction.by_speed }),
+        item::STABILIZATION_MODE => (
+            "Stabilization mode",
+            choice(&[StabilizationMode::LessWhenFast, StabilizationMode::MoreWhenSlow], s.correction.mode, |m| {
+                if m == StabilizationMode::LessWhenFast { STAB_MODE_NAMES[0] } else { STAB_MODE_NAMES[1] }
+            }),
+        ),
+        item::TAPER => ("Taper", slider(0.0, 10.0, 1.0, s.correction.taper, "")),
+        item::TEXTURE => ("Texture", paper_choice(&s.texture)),
+        item::TEXTURE_DENSITY => ("Texture density", slider(0.0, 100.0, 1.0, s.texture.density, "")),
+        item::TEXTURE_MODE => ("Texture mode", texture_mode(s.texture.mode)),
+        item::SIZE_ON_SCREEN => ("Size on screen", Control::Toggle { on: s.size_on_screen }),
+        item::FLOW => ("Brush density", slider(1.0, 100.0, 1.0, s.tip.flow, "")),
+        item::HARDNESS => ("Hardness", slider(1.0, 100.0, 1.0, s.tip.hardness, "")),
+        item::GAP => {
+            ("Gap", choice(&Gap::ALL, s.stroke.gap, |g| GAP_NAMES.get(g.code() as usize).copied().unwrap_or("")))
+        }
+        item::INTERVAL => ("Interval", slider(0.1, 300.0, 0.1, s.stroke.interval, "%")),
+        item::CONTINUOUS => ("Continuous spraying", Control::Toggle { on: s.stroke.continuous }),
+        item::THICKNESS => ("Thickness", slider(1.0, 200.0, 1.0, s.tip.thickness, "%")),
+        item::THICKNESS_DIRECTION => (
+            "Direction",
+            Control::Choice {
+                options: vec!["Horizontal".into(), "Vertical".into()],
+                selected: u32::from(s.tip.vertical),
+            },
+        ),
+        item::ANGLE => ("Angle", slider(0.0, 360.0, 1.0, s.tip.direction.angle, "°")),
+        item::PARTICLE_ANGLE | item::PARTICLE_DIRECTION => {
+            ("Particle direction", slider(0.0, 360.0, 1.0, s.spray.direction.angle, "°"))
+        }
+        item::REPEAT => (
+            "Repeat method",
+            choice(&Repeat::ALL, s.stroke.repeat, |r| REPEAT_NAMES.get(r.code() as usize).copied().unwrap_or("")),
+        ),
+        item::MIXING => (
+            "Color mixing",
+            choice(&ColourMixing::ALL, s.ink.mixing, |m| {
+                MIXING_NAMES.get(ColourMixing::ALL.iter().position(|x| *x == m).unwrap_or(0)).copied().unwrap_or("")
+            }),
+        ),
+        item::PAINT_AMOUNT => ("Amount of paint", slider(0.0, 100.0, 1.0, s.ink.paint_amount, "")),
+        item::PAINT_DENSITY => ("Density of paint", slider(0.0, 100.0, 1.0, s.ink.paint_density, "")),
+        item::COLOUR_STRETCH => ("Color stretch", slider(0.0, 100.0, 1.0, s.ink.colour_stretch, "")),
+        item::BLUR_QUALITY => (
+            "Blending quality",
+            Control::Choice {
+                options: vec!["Normal".into(), "High quality".into()],
+                selected: u32::from(s.ink.high_quality_blur),
+            },
+        ),
+        item::BLUR => ("Intensity of blur", slider(0.0, 200.0, 0.1, s.ink.blur.pixels(), "px")),
+        item::JITTER => ("Change tip color", Control::Toggle { on: s.jitter.per_dab }),
+        item::HUE => ("Hue", slider(0.0, 360.0, 1.0, s.jitter.hue, "°")),
+        item::SATURATION => ("Saturation", slider(0.0, 100.0, 1.0, s.jitter.saturation, "%")),
+        item::LUMINOSITY => ("Luminosity", slider(0.0, 100.0, 1.0, s.jitter.luminosity, "%")),
+        item::SPRAY => ("Spraying effect", Control::Toggle { on: s.spray.on }),
+        item::PARTICLE_SIZE => (
+            "Particle size",
+            slider(0.1, 1000.0, 0.1, s.spray.size.pixels(), if s.spray.size_linked { "%" } else { "px" }),
+        ),
+        item::PARTICLE_DENSITY => ("Particle density", slider(1.0, 16.0, 1.0, s.spray.density, "")),
+        item::SPRAY_BIAS => ("Spray deviation", slider(-100.0, 100.0, 1.0, s.spray.bias, "")),
+        item::POST_CORRECTION => (
+            "Post correction",
+            slider(0.0, 100.0, 1.0, if s.correction.post { s.correction.post_strength } else { 0.0 }, ""),
+        ),
+        item::WATER_EDGE => ("Watercolor edge", Control::Toggle { on: s.water_edge.on }),
+        item::WATER_EDGE_WIDTH => ("Edge width", slider(0.1, 100.0, 0.1, s.water_edge.width.pixels(), "px")),
+        item::WATER_EDGE_OPACITY => ("Edge opacity", slider(0.0, 100.0, 1.0, s.water_edge.opacity, "")),
+        item::WATER_EDGE_DARKNESS => ("Edge darkness", slider(0.0, 100.0, 1.0, s.water_edge.darkness, "")),
+        item::WATER_EDGE_BLUR => ("Edge blur", slider(0.0, 50.0, 0.1, s.water_edge.blur.pixels(), "px")),
+        item::WATER_EDGE_STRENGTH => ("Edge strength", slider(0.0, 100.0, 1.0, s.water_edge.strength, "")),
+        item::WATER_EDGE_VIVIDNESS => ("Edge vividness", slider(0.0, 100.0, 1.0, s.water_edge.vividness, "")),
+        item::VECTOR_ERASER => (
+            "Vector eraser",
+            Control::Choice {
+                options: VECTOR_ERASER_NAMES.iter().map(|n| (*n).to_owned()).collect(),
+                selected: if s.erase.vector_eraser { (s.erase.vector_kind.clamp(0, 2) + 1) as u32 } else { 0 },
+            },
+        ),
+        item::ERASE_ALL_LAYERS => ("Erase all layers", Control::Toggle { on: s.erase.all_layers }),
+        item::VECTOR_MAGNET => ("Vector magnet", Control::Toggle { on: s.correction.vector_magnet }),
+        item::JITTER_TARGET => (
+            "Change",
+            choice(&[JitterTarget::Both, JitterTarget::Main, JitterTarget::Sub], s.jitter.target, |t| {
+                TARGET_NAMES.get(t.code() as usize).copied().unwrap_or("")
+            }),
+        ),
+        item::DUAL_TEXTURE => ("2 - Texture", paper_choice(&s.dual.texture)),
+        item::DUAL_TEXTURE_DENSITY => ("2 - Texture density", slider(0.0, 100.0, 1.0, s.dual.texture.density, "")),
+        item::DUAL_TEXTURE_MODE => ("2 - Texture mode", texture_mode(s.dual.texture.mode)),
+        item::DUAL_SIZE => (
+            "2 - Brush size",
+            slider(0.1, 1000.0, 0.1, s.dual.size.pixels(), if s.dual.size_linked { "%" } else { "px" }),
+        ),
+        item::DUAL_FLOW => ("2 - Brush density", slider(1.0, 100.0, 1.0, s.dual.tip.flow, "")),
+        item::DUAL_SPRAY => ("2 - Spraying effect", Control::Toggle { on: s.dual.spray.on }),
+        item::DUAL_PARTICLE_SIZE => ("2 - Particle size", slider(0.1, 1000.0, 0.1, s.dual.spray.size.pixels(), "px")),
+        item::DUAL_PARTICLE_DENSITY => ("2 - Particle density", slider(1.0, 16.0, 1.0, s.dual.spray.density, "")),
+        item::DUAL_SPRAY_BIAS => ("2 - Spray deviation", slider(-100.0, 100.0, 1.0, s.dual.spray.bias, "")),
+        item::DUAL_PARTICLE_DIRECTION => {
+            ("2 - Particle direction", slider(0.0, 360.0, 1.0, s.dual.spray.direction.angle, "°"))
+        }
+        _ => return None,
+    };
+    Some(PropertyRow { item: id, label: label.to_owned(), control })
+}
+
+fn texture_mode(m: TextureMode) -> Control {
+    choice(&TextureMode::ALL, m, |m| TEXTURE_MODE_NAMES.get(m.code() as usize).copied().unwrap_or(""))
+}
+
+/// The sub tool in hand's settings, as its shown items list them.
+pub fn property_rows(e: &Editor) -> Vec<PropertyRow> {
+    let s = e.settings();
+    let mut rows: Vec<PropertyRow> = s.shown.iter().filter_map(|&id| row(id, s)).collect();
+    // every sub tool can at least be sized
+    if !rows.iter().any(|r| r.item == item::SIZE) {
+        rows.extend(row(item::SIZE, s));
+    }
+    rows
+}
+
+/// Sets item `id` of the sub tool in hand to `value` (a slider's number, a toggle's 0 or 1, a
+/// choice's index). False when the item isn't one this panel knows.
+pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
+    // only the rows the sub tool shows
+    if !value.is_finite() || !property_rows(e).iter().any(|r| r.item == id) {
+        return false;
+    }
+    let on = value >= 0.5;
+    let index = value.round().max(0.0) as usize;
+    let pick = |all: &[_]| all.get(index).copied();
+    let s = e.tools_mut().settings_mut();
+    let unit = |v: f32, lo: f32, hi: f32| v.clamp(lo, hi);
+    match id {
+        item::SIZE => s.set_size_px(value),
+        item::OPACITY => s.ink.opacity = unit(value, 0.0, 100.0),
+        item::ANTI_ALIASING => s.anti_aliasing = AntiAliasing::from_code(index as i32),
+        item::BLEND_MODE => s.ink.blend = BlendMode::ALL.get(index).copied().unwrap_or(BlendMode::Normal),
+        item::STABILIZATION => s.correction.stabilization = unit(value, 0.0, 100.0).round() as u8,
+        item::STABILIZATION_BY_SPEED => s.correction.by_speed = on,
+        item::STABILIZATION_MODE => {
+            s.correction.mode =
+                if index == 0 { StabilizationMode::LessWhenFast } else { StabilizationMode::MoreWhenSlow }
+        }
+        item::TAPER => s.correction.taper = unit(value, 0.0, 10.0),
+        item::TEXTURE => s.texture.paper = paper_pick(index),
+        item::TEXTURE_DENSITY => s.texture.density = unit(value, 0.0, 100.0),
+        item::TEXTURE_MODE => s.texture.mode = TextureMode::from_code(index as i32),
+        item::SIZE_ON_SCREEN => s.size_on_screen = on,
+        item::FLOW => s.tip.flow = unit(value, 1.0, 100.0),
+        item::HARDNESS => s.tip.hardness = unit(value, 1.0, 100.0),
+        item::GAP => s.stroke.gap = Gap::from_code(index as i32),
+        item::INTERVAL => s.stroke.interval = unit(value, 0.1, 300.0),
+        item::CONTINUOUS => s.stroke.continuous = on,
+        item::THICKNESS => s.tip.thickness = unit(value, 1.0, 200.0),
+        item::THICKNESS_DIRECTION => s.tip.vertical = on,
+        item::ANGLE => s.tip.direction.angle = unit(value, 0.0, 360.0),
+        item::PARTICLE_ANGLE | item::PARTICLE_DIRECTION => s.spray.direction.angle = unit(value, 0.0, 360.0),
+        item::REPEAT => s.stroke.repeat = Repeat::from_code(index as i32),
+        item::MIXING => s.ink.mixing = pick(&ColourMixing::ALL).unwrap_or(ColourMixing::None),
+        item::PAINT_AMOUNT => s.ink.paint_amount = unit(value, 0.0, 100.0),
+        item::PAINT_DENSITY => s.ink.paint_density = unit(value, 0.0, 100.0),
+        item::COLOUR_STRETCH => s.ink.colour_stretch = unit(value, 0.0, 100.0),
+        item::BLUR_QUALITY => s.ink.high_quality_blur = on,
+        item::BLUR => {
+            s.ink.fixed_blur = true;
+            s.ink.blur = craftstudiopaint_engine::subtool::Length::px(unit(value, 0.0, 200.0));
+        }
+        item::JITTER => s.jitter.per_dab = on,
+        item::HUE => s.jitter.hue = unit(value, 0.0, 360.0),
+        item::SATURATION => s.jitter.saturation = unit(value, 0.0, 100.0),
+        item::LUMINOSITY => s.jitter.luminosity = unit(value, 0.0, 100.0),
+        item::SPRAY => s.spray.on = on,
+        item::PARTICLE_SIZE => {
+            s.spray.size.value = unit(value, 0.1, 1000.0) / if s.spray.size.tens { 10.0 } else { 1.0 }
+        }
+        item::PARTICLE_DENSITY => s.spray.density = unit(value, 1.0, 16.0).round(),
+        item::SPRAY_BIAS => s.spray.bias = unit(value, -100.0, 100.0),
+        item::POST_CORRECTION => {
+            s.correction.post = value > 0.0;
+            if value > 0.0 {
+                s.correction.post_strength = unit(value, 1.0, 100.0);
+            }
+        }
+        item::WATER_EDGE => s.water_edge.on = on,
+        item::WATER_EDGE_WIDTH => {
+            s.water_edge.width = craftstudiopaint_engine::subtool::Length::px(unit(value, 0.1, 100.0))
+        }
+        item::WATER_EDGE_OPACITY => s.water_edge.opacity = unit(value, 0.0, 100.0),
+        item::WATER_EDGE_DARKNESS => s.water_edge.darkness = unit(value, 0.0, 100.0),
+        item::WATER_EDGE_BLUR => {
+            s.water_edge.blur = craftstudiopaint_engine::subtool::Length::px(unit(value, 0.0, 50.0))
+        }
+        item::WATER_EDGE_STRENGTH => s.water_edge.strength = unit(value, 0.0, 100.0),
+        item::WATER_EDGE_VIVIDNESS => s.water_edge.vividness = unit(value, 0.0, 100.0),
+        item::VECTOR_ERASER => {
+            s.erase.vector_eraser = index > 0;
+            if index > 0 {
+                s.erase.vector_kind = (index.min(3) - 1) as i32;
+            }
+        }
+        item::ERASE_ALL_LAYERS => s.erase.all_layers = on,
+        item::VECTOR_MAGNET => s.correction.vector_magnet = on,
+        item::JITTER_TARGET => s.jitter.target = JitterTarget::from_code(index as i32),
+        item::DUAL_TEXTURE => s.dual.texture.paper = paper_pick(index),
+        item::DUAL_TEXTURE_DENSITY => s.dual.texture.density = unit(value, 0.0, 100.0),
+        item::DUAL_TEXTURE_MODE => s.dual.texture.mode = TextureMode::from_code(index as i32),
+        item::DUAL_SIZE => s.dual.size.value = unit(value, 0.1, 1000.0) / if s.dual.size.tens { 10.0 } else { 1.0 },
+        item::DUAL_FLOW => s.dual.tip.flow = unit(value, 1.0, 100.0),
+        item::DUAL_SPRAY => s.dual.spray.on = on,
+        item::DUAL_PARTICLE_SIZE => {
+            s.dual.spray.size.value = unit(value, 0.1, 1000.0) / if s.dual.spray.size.tens { 10.0 } else { 1.0 }
+        }
+        item::DUAL_PARTICLE_DENSITY => s.dual.spray.density = unit(value, 1.0, 16.0).round(),
+        item::DUAL_SPRAY_BIAS => s.dual.spray.bias = unit(value, -100.0, 100.0),
+        item::DUAL_PARTICLE_DIRECTION => s.dual.spray.direction.angle = unit(value, 0.0, 360.0),
+        _ => return false,
+    }
+    true
+}
+
+fn paper_pick(index: usize) -> Option<u16> {
+    (index > 0 && index <= paper::COUNT).then(|| (index - 1) as u16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::Viewport;
+    use craftstudiopaint_engine::document::Document;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Document::new(200, 100, 72));
+        e.set_viewport(Viewport { width: 800.0, height: 600.0, density: 1.0, insets: [0.0; 4] });
+        e
+    }
+
+    #[test]
+    fn the_lists_show_the_tools_groups_and_sub_tools_with_the_choice() {
+        let mut e = editor();
+        let p = tool_panel(&e);
+        assert_eq!(p.tools.len(), 7);
+        assert!(p.tools[1].selected && p.tools[1].name == "Pencil");
+        assert_eq!(p.groups.len(), 1);
+        assert_eq!(p.sub_tools.iter().filter(|s| s.selected).count(), 1);
+        e.tools_mut().select_tool(2);
+        let p = tool_panel(&e);
+        assert_eq!(p.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Watercolour", "Thick paint"]);
+        assert!(p.sub_tools[0].selected && p.sub_tools.len() == 11);
+    }
+
+    #[test]
+    fn the_rows_follow_the_sub_tools_shown_items() {
+        let mut e = editor();
+        e.select_tool_named("Pen");
+        let rows = property_rows(&e);
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        // the pen's own list: size, opacity, anti-aliasing, stabilization and its two options, and the
+        // vector magnet
+        assert_eq!(
+            labels,
+            [
+                "Brush size",
+                "Opacity",
+                "Anti-aliasing",
+                "Stabilization",
+                "Adjust by speed",
+                "Stabilization mode",
+                "Vector magnet"
+            ]
+        );
+        assert_eq!(
+            rows[0].control,
+            Control::Slider { min: MIN_SIZE, max: MAX_SIZE, step: 0.1, value: 10.0, unit: "px".into(), log: true }
+        );
+        assert_eq!(
+            rows[2].control,
+            Control::Choice { options: AA_NAMES.iter().map(|s| s.to_string()).collect(), selected: 2 }
+        );
+        // every default sub tool has rows, each with a label
+        let tools = e.tools().clone();
+        for (t, tool) in tools.tools.iter().enumerate() {
+            for (g, group) in tool.groups.iter().enumerate() {
+                for s in 0..group.sub_tools.len() {
+                    let set = e.tools_mut();
+                    set.select_tool(t);
+                    set.select_group(g);
+                    set.select_sub_tool(s);
+                    let rows = property_rows(&e);
+                    assert!(rows.iter().any(|r| r.item == item::SIZE));
+                    assert!(rows.iter().all(|r| !r.label.is_empty()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slider_tracks_map_both_ways() {
+        assert_eq!(slider_position(0.0, 100.0, false, 25.0), 0.25);
+        assert_eq!(slider_value(0.0, 100.0, 1.0, false, 0.256), 26.0);
+        // a log track: each tenfold the same way along
+        let p = slider_position(0.1, 1000.0, true, 10.0);
+        assert!((p - 0.5).abs() < 1e-5, "{p}");
+        assert!((slider_value(0.1, 1000.0, 0.1, true, 0.5) - 10.0).abs() < 1e-3);
+        assert_eq!(slider_value(1.0, 16.0, 1.0, false, 2.0), 16.0);
+        assert_eq!(slider_position(5.0, 5.0, false, 5.0), 0.0);
+        assert_eq!(slider_value(0.0, 10.0, 1.0, false, f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn setting_a_row_changes_the_sub_tool() {
+        let mut e = editor();
+        e.select_tool_named("Pen");
+        assert!(set_property(&mut e, item::SIZE, 25.0));
+        assert!(set_property(&mut e, item::OPACITY, 40.0));
+        assert!(set_property(&mut e, item::ANTI_ALIASING, 0.0));
+        assert!(set_property(&mut e, item::STABILIZATION, 250.0));
+        assert!(set_property(&mut e, item::STABILIZATION_BY_SPEED, 0.0));
+        let s = e.settings();
+        assert_eq!((s.size_px(), s.ink.opacity, s.anti_aliasing), (25.0, 40.0, AntiAliasing::None));
+        assert_eq!((s.correction.stabilization, s.correction.by_speed), (100, false));
+        // items the sub tool doesn't show, or not numbers, are refused
+        assert!(!set_property(&mut e, item::HARDNESS, 10.0));
+        assert!(!set_property(&mut e, item::SIZE, f32::NAN));
+        assert!(!set_property(&mut e, 99_999, 1.0));
+        // the blender's own rows
+        e.select_tool_named("Blend");
+        assert!(set_property(&mut e, item::COLOUR_STRETCH, 55.0));
+        assert_eq!(e.settings().ink.colour_stretch, 55.0);
+        // the round watercolour's paper
+        e.select_tool_named("Brush");
+        assert!(set_property(&mut e, item::TEXTURE, 0.0));
+        assert_eq!(e.settings().texture.paper, None);
+        assert!(set_property(&mut e, item::TEXTURE, 3.0));
+        assert_eq!(e.settings().texture.paper, Some(2));
+    }
+}
