@@ -1,0 +1,13 @@
+[package]
+name = "craftstudiopaint-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Craft Studio Paint's painting engine: the document model, sub tools and strokes (no GPU, no platform code)"
+
+[lints]
+workspace = true
+
+[dependencies]
