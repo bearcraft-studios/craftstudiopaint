@@ -137,3 +137,77 @@ fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
     let third = draw(&mut r, &cleared, 1);
     assert_eq!(at(&third, w, 129, 69), [0, 0, 0, 0]);
 }
+
+#[test]
+fn strokes_of_the_default_brushes_show_as_the_engine_painted_them() {
+    use craftstudiopaint_engine::colour::Rgba;
+    use craftstudiopaint_engine::paint::StrokePaint;
+    use craftstudiopaint_engine::stroke::{Sample, StrokeEngine};
+    use craftstudiopaint_engine::tools::ToolSet;
+
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (320, 240);
+    let mut layer = Raster::new(w, h);
+    let set = ToolSet::defaults();
+    // a stroke of each kind of brush: a hard pen, a textured pencil with its second brush, a
+    // multiplying watercolour with its edge, a soft airbrush, a picture tip, a blender, an eraser
+    let brushes = [
+        ("Pen", "G-pen"),
+        ("Pencil", "Pencil"),
+        ("Brush", "Round watercolour"),
+        ("Airbrush", "Soft"),
+        ("Decoration", "Leaves"),
+        ("Blend", "Blend"),
+        ("Eraser", "Soft"),
+    ];
+    for (k, (tool, sub)) in brushes.iter().enumerate() {
+        let t = &set.tools[set.find(tool).unwrap()];
+        let s = &t.groups.iter().flat_map(|g| &g.sub_tools).find(|s| s.name == *sub).unwrap().settings;
+        let colour = Rgba::from_hsv(k as f32 * 50.0, 0.8, 0.7, 1.0);
+        let mut paint = StrokePaint::new(&layer, s, colour, k as u32);
+        let mut e = StrokeEngine::new(s, colour, Rgba::WHITE, 1.0, k as u64);
+        let y = 20.0 + k as f32 * 30.0;
+        for i in 0..=60 {
+            let d =
+                e.add(Sample::new(20.0 + i as f32 * 4.5, y + (i as f32 * 0.3).sin() * 10.0, 0.9, f64::from(i) * 0.004));
+            paint.paint(&d, &mut layer);
+        }
+        let end = e.finish();
+        match &end.redo {
+            Some(all) => {
+                paint.redo(all, &mut layer);
+            }
+            None => {
+                paint.paint(&end.more, &mut layer);
+            }
+        }
+        paint.finish(&mut layer);
+    }
+    assert!(!layer.is_clear());
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let frame = Frame {
+        canvas: (w, h),
+        paper: Some([1.0, 1.0, 1.0]),
+        layers: vec![FrameLayer { id: 1, pixels: &layer, opacity: 1.0, tint: None }],
+        revision: 1,
+    };
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+    let px = r.read_canvas(&gpu).unwrap();
+    // every pixel as the layer's premultiplied colour over white
+    let (mut worst, mut painted) = (0u8, 0);
+    for y in 0..h {
+        for x in 0..w {
+            let [pr, pg, pb, pa] = layer.pixel(x, y);
+            let want = [pr, pg, pb].map(|c| (u16::from(c) + 255 - u16::from(pa)).min(255) as u8);
+            let got = at(&px, w, x, y);
+            painted += usize::from(pa > 0);
+            for (g, e) in got.iter().zip(want) {
+                worst = worst.max(g.abs_diff(e));
+            }
+        }
+    }
+    assert!(painted > 5000, "{painted}");
+    assert!(worst <= 3, "the GPU's canvas is off the engine's by {worst}");
+}
