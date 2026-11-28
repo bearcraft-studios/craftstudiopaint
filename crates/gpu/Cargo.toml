@@ -1,0 +1,26 @@
+[package]
+name = "craftstudiopaint-gpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Craft Studio Paint's GPU renderer (wgpu): layers, compositing and presenting the canvas"
+
+[lints]
+workspace = true
+
+[dependencies]
+craftstudiopaint-engine = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+pollster = { workspace = true }
+log = { workspace = true }
+
+# OpenGL ES where a device's Vulkan is missing or can't make a device
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu = { workspace = true, features = ["gles"] }
+
+# Metal on Apple's systems
+[target.'cfg(target_vendor = "apple")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
