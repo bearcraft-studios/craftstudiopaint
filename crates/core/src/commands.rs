@@ -1,0 +1,166 @@
+//! The commands both interfaces offer (from their buttons and the keyboard), and the keyboard's
+//! default shortcuts for them.
+
+use crate::editor::{Editor, ROTATION_STEP, Tool};
+
+/// Something to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum Command {
+    Pen,
+    Eraser,
+    Undo,
+    Redo,
+    /// The brush size one preset step down or up.
+    BrushSizeDown,
+    BrushSizeUp,
+    ZoomIn,
+    ZoomOut,
+    /// The whole canvas on the screen, turned and mirrored as it is.
+    Fit,
+    /// One canvas pixel a screen pixel.
+    ActualSize,
+    /// Upright, not mirrored, the whole canvas on the screen.
+    ResetDisplay,
+    RotateLeft,
+    RotateRight,
+    /// Upright again; a mirror stays.
+    ResetRotation,
+    /// The view mirrored left to right (the picture itself doesn't change).
+    FlipHorizontal,
+}
+
+/// The brush sizes the size steps go through, pixels.
+pub const SIZE_STEPS: [f32; 40] = [
+    0.7, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 15.0, 17.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0,
+    70.0, 80.0, 100.0, 120.0, 150.0, 170.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 1000.0, 1200.0,
+    1500.0, 1700.0, 2000.0,
+];
+
+/// Does `command`; false when there was nothing to do (nothing to undo, say).
+pub fn run(e: &mut Editor, command: Command) -> bool {
+    match command {
+        Command::Pen => e.set_tool(Tool::Pen),
+        Command::Eraser => e.set_tool(Tool::Eraser),
+        Command::Undo => return e.undo(),
+        Command::Redo => return e.redo(),
+        Command::BrushSizeDown => {
+            let now = e.tip().size;
+            let next = SIZE_STEPS.iter().rev().copied().find(|s| *s < now - 1e-3);
+            let Some(next) = next else { return false };
+            e.set_brush_size(next);
+        }
+        Command::BrushSizeUp => {
+            let now = e.tip().size;
+            let Some(next) = SIZE_STEPS.iter().copied().find(|s| *s > now + 1e-3) else { return false };
+            e.set_brush_size(next);
+        }
+        Command::ZoomIn => e.zoom_in(None),
+        Command::ZoomOut => e.zoom_out(None),
+        Command::Fit => e.fit(),
+        Command::ActualSize => e.actual_size(),
+        Command::ResetDisplay => e.reset_display(),
+        Command::RotateLeft => e.rotate_by(-ROTATION_STEP),
+        Command::RotateRight => e.rotate_by(ROTATION_STEP),
+        Command::ResetRotation => e.reset_rotation(),
+        Command::FlipHorizontal => e.flip_horizontal(),
+    }
+    true
+}
+
+/// The command a key gives by default, if any. `key` is the key's name as the interfaces send it:
+/// a letter or digit as itself ("Z", "0"), else "Plus" (the number pad's), "Minus", "Semicolon",
+/// "BracketLeft", "BracketRight", "Caret", "At". Ctrl stands for Command on a Mac.
+pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Command> {
+    let k = key.to_ascii_uppercase();
+    match (ctrl, shift, alt, k.as_str()) {
+        (true, false, false, "Z") => Some(Command::Undo),
+        (true, false, false, "Y") | (true, true, false, "Z") => Some(Command::Redo),
+        (true, false, false, "PLUS" | "SEMICOLON") => Some(Command::ZoomIn),
+        (true, false, false, "MINUS") => Some(Command::ZoomOut),
+        (true, false, false, "0") => Some(Command::Fit),
+        (true, false, true, "0") => Some(Command::ActualSize),
+        (true, false, false, "AT") => Some(Command::ResetDisplay),
+        (false, false, false, "P") => Some(Command::Pen),
+        (false, false, false, "E") => Some(Command::Eraser),
+        (false, false, false, "BRACKETLEFT") => Some(Command::BrushSizeDown),
+        (false, false, false, "BRACKETRIGHT") => Some(Command::BrushSizeUp),
+        (false, false, false, "MINUS") => Some(Command::RotateLeft),
+        (false, false, false, "CARET") => Some(Command::RotateRight),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::Viewport;
+    use craftstudiopaint_engine::document::Document;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Document::new(200, 100, 72));
+        e.set_viewport(Viewport { width: 232.0, height: 132.0, density: 1.0, insets: [0.0; 4] });
+        e
+    }
+
+    #[test]
+    fn keys_give_their_commands() {
+        assert_eq!(shortcut("z", true, false, false), Some(Command::Undo));
+        assert_eq!(shortcut("Y", true, false, false), Some(Command::Redo));
+        assert_eq!(shortcut("Z", true, true, false), Some(Command::Redo));
+        assert_eq!(shortcut("Semicolon", true, false, false), Some(Command::ZoomIn));
+        assert_eq!(shortcut("Plus", true, false, false), Some(Command::ZoomIn));
+        assert_eq!(shortcut("0", true, false, false), Some(Command::Fit));
+        assert_eq!(shortcut("At", true, false, false), Some(Command::ResetDisplay));
+        assert_eq!(shortcut("Caret", false, false, false), Some(Command::RotateRight));
+        assert_eq!(shortcut("P", false, false, false), Some(Command::Pen));
+        assert_eq!(shortcut("E", false, false, false), Some(Command::Eraser));
+        assert_eq!(shortcut("0", true, false, true), Some(Command::ActualSize));
+        assert_eq!(shortcut("Minus", false, false, false), Some(Command::RotateLeft));
+        assert_eq!(shortcut("Minus", true, false, false), Some(Command::ZoomOut));
+        assert_eq!(shortcut("Z", false, false, false), None);
+        assert_eq!(shortcut("Q", true, true, true), None);
+    }
+
+    #[test]
+    fn size_steps_go_through_the_presets_and_stop_at_the_ends() {
+        let mut e = editor();
+        assert_eq!(e.tip().size, 10.0);
+        assert!(run(&mut e, Command::BrushSizeUp));
+        assert_eq!(e.tip().size, 12.0);
+        e.set_brush_size(11.0);
+        assert!(run(&mut e, Command::BrushSizeDown));
+        assert_eq!(e.tip().size, 10.0);
+        e.set_brush_size(0.7);
+        assert!(!run(&mut e, Command::BrushSizeDown));
+        e.set_brush_size(2000.0);
+        assert!(!run(&mut e, Command::BrushSizeUp));
+    }
+
+    #[test]
+    fn commands_pick_tools_undo_and_move_the_view() {
+        let mut e = editor();
+        assert!(run(&mut e, Command::Eraser));
+        assert_eq!(e.tool(), Tool::Eraser);
+        assert!(!run(&mut e, Command::Undo) && !run(&mut e, Command::Redo));
+        run(&mut e, Command::RotateRight);
+        assert!((e.rotation_degrees() - ROTATION_STEP).abs() < 1e-3);
+        run(&mut e, Command::RotateLeft);
+        run(&mut e, Command::RotateLeft);
+        assert!((e.rotation_degrees() + ROTATION_STEP).abs() < 1e-3);
+        run(&mut e, Command::ResetRotation);
+        assert!(e.rotation_degrees().abs() < 1e-3);
+        run(&mut e, Command::ZoomIn);
+        assert!(e.zoom() > 1.0);
+        run(&mut e, Command::ActualSize);
+        assert!((e.zoom() - 1.0).abs() < 1e-4);
+        run(&mut e, Command::ZoomOut);
+        assert!(e.zoom() < 1.0);
+        run(&mut e, Command::FlipHorizontal);
+        assert!(e.flipped());
+        run(&mut e, Command::Fit);
+        assert!((e.zoom() - 1.0).abs() < 1e-4 && e.flipped());
+        run(&mut e, Command::RotateRight);
+        run(&mut e, Command::ResetDisplay);
+        assert!(!e.flipped() && e.rotation_degrees().abs() < 1e-3);
+    }
+}

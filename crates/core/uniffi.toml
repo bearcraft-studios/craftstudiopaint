@@ -1,0 +1,5 @@
+# UniFFI bindings of the `craftstudiopaint_core` library: Kotlin for the Android app.
+
+[bindings.kotlin]
+package_name = "io.github.artcraftandroid.craftstudiopaint.core"
+cdylib_name = "craftstudiopaint_core"
