@@ -47,6 +47,50 @@ impl Rgba {
         let byte = |v: f32| u32::from((v * 255.0).round() as u8);
         (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b)
     }
+
+    /// Hue (degrees, 0..360), saturation and value (0..1).
+    pub fn to_hsv(self) -> (f32, f32, f32) {
+        let c = self.clamped();
+        let max = c.r.max(c.g).max(c.b);
+        let min = c.r.min(c.g).min(c.b);
+        let d = max - min;
+        let h = if d <= 1e-6 {
+            0.0
+        } else if max == c.r {
+            60.0 * ((c.g - c.b) / d).rem_euclid(6.0)
+        } else if max == c.g {
+            60.0 * ((c.b - c.r) / d + 2.0)
+        } else {
+            60.0 * ((c.r - c.g) / d + 4.0)
+        };
+        (h, if max > 0.0 { d / max } else { 0.0 }, max)
+    }
+
+    /// The colour of hue `h` (degrees, any), saturation `s` and value `v` (0..1), alpha `a`.
+    pub fn from_hsv(h: f32, s: f32, v: f32, a: f32) -> Rgba {
+        let h = if h.is_finite() { h.rem_euclid(360.0) } else { 0.0 };
+        let s = if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.0 };
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let c = v * s;
+        let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+        let (r, g, b) = match (h / 60.0) as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        Rgba::new(r + m, g + m, b + m, a).clamped()
+    }
+
+    /// The colour `t` of the way to `other` (straight alpha, each part).
+    pub fn lerp(self, other: Rgba, t: f32) -> Rgba {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        Rgba::new(l(self.r, other.r), l(self.g, other.g), l(self.b, other.b), l(self.a, other.a))
+    }
 }
 
 #[cfg(test)]
@@ -59,5 +103,18 @@ mod tests {
         assert_eq!(c.rgb_hex(), 0xE5432B);
         assert_eq!(c.with_alpha(0.5).premultiplied_bytes(), [115, 34, 22, 128]);
         assert_eq!(Rgba::new(f32::NAN, 2.0, -1.0, 1.0).premultiplied_bytes(), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn hsv_round_trips() {
+        for hex in [0xE5432B, 0x2B8CE5, 0x00FF00, 0x808080, 0x000000, 0xFFFFFF] {
+            let c = Rgba::from_rgb_hex(hex);
+            let (h, s, v) = c.to_hsv();
+            assert_eq!(Rgba::from_hsv(h, s, v, 1.0).rgb_hex(), hex, "{hex:06X}");
+        }
+        assert_eq!(Rgba::from_hsv(120.0 + 360.0, 1.0, 1.0, 1.0).rgb_hex(), 0x00FF00);
+        let (h, _, _) = Rgba::from_rgb_hex(0x0000FF).to_hsv();
+        assert!((h - 240.0).abs() < 1e-3);
+        assert_eq!(Rgba::BLACK.lerp(Rgba::WHITE, 0.5).rgb_hex(), 0x808080);
     }
 }

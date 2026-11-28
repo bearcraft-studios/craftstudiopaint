@@ -2,11 +2,20 @@
 //! strokes they lay. No GPU and no platform code: `craftstudiopaint-gpu` draws what this crate
 //! describes, and `craftstudiopaint-core` drives it.
 
-pub mod brush;
+pub mod blend;
 pub mod colour;
+pub mod curve;
+pub mod defaults;
 pub mod document;
+pub mod dynamics;
 pub mod geom;
 pub mod history;
+pub mod materials;
 pub mod paint;
+pub mod random;
 pub mod raster;
+pub mod stroke;
+pub mod subtool;
+pub mod tip;
+pub mod tools;
 pub mod view;

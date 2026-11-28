@@ -1,0 +1,1418 @@
+//! A stroke: the pen's samples turned into dabs, as a sub tool's settings say.
+//!
+//! - **Stabilization** smooths the pen's path: the stroke follows the pen with a lag (less when
+//!   drawing fast, or more when slow, as the mode says) that the stroke's end catches up.
+//! - **Dabs** are laid along the smoothed path one gap apart: a share of the dab's size (the
+//!   automatic gaps), or the fixed interval's percentage of it. Each dab works out its size,
+//!   density, opacity, thickness, angle, picture, flips, texture density, colour (the jitter) and
+//!   paint mixing from the settings' dynamics and from starting and ending.
+//! - **The spraying effect** scatters particles over the brush's size in place of each dab.
+//! - **The second brush** (dual) lays its own dabs along the same path, flagged as its own.
+//! - **Continuous spraying** keeps laying dabs while the pen stays still ([`StrokeEngine::tick`]).
+//! - **When the stroke ends:** the taper carries a line on past the lift while its pressure was
+//!   falling; and when the post correction is on, or an ending (or a starting by percentage) has
+//!   something to drive, the stroke's dabs are worked out again whole ([`Finished::redo`]).
+//!
+//! Random values come from a generator seeded at the stroke's start, so working the stroke out
+//! again lays the same dabs.
+
+use crate::colour::Rgba;
+use crate::dynamics::{Effector, FULL_VELOCITY, Input};
+use crate::random::Random;
+use crate::subtool::{
+    BrushSettings, BrushTip, ColourJitter, Flip, InOutKind, JitterTarget, Repeat, Spray, StabilizationMode,
+    StrokeSettings, direction, target,
+};
+
+/// One input sample, in canvas pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    pub x: f32,
+    pub y: f32,
+    /// 0..1.
+    pub pressure: f32,
+    /// How upright the pen stands, 0 (flat) ..1 (upright).
+    pub tilt: f32,
+    /// Which way the pen leans on the canvas, radians.
+    pub azimuth: f32,
+    /// The pen's turn about its own axis, radians.
+    pub twist: f32,
+    /// Seconds.
+    pub time: f64,
+}
+
+impl Sample {
+    /// An upright pen at (`x`, `y`) with `pressure` at `time`.
+    pub fn new(x: f32, y: f32, pressure: f32, time: f64) -> Sample {
+        Sample { x, y, pressure, tilt: 1.0, azimuth: 0.0, twist: 0.0, time }
+    }
+
+    fn is_finite(&self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.pressure.is_finite() && self.time.is_finite()
+    }
+
+    /// Unknown numbers made safe: pressure, tilt within 0..1.
+    fn tidied(mut self) -> Sample {
+        self.pressure = self.pressure.clamp(0.0, 1.0);
+        self.tilt = if self.tilt.is_finite() { self.tilt.clamp(0.0, 1.0) } else { 1.0 };
+        if !self.azimuth.is_finite() {
+            self.azimuth = 0.0;
+        }
+        if !self.twist.is_finite() {
+            self.twist = 0.0;
+        }
+        self
+    }
+}
+
+/// A point of the smoothed path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathPoint {
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+    pub tilt: f32,
+    pub azimuth: f32,
+    pub twist: f32,
+    pub time: f64,
+    /// The stroke's speed here, canvas pixels a second.
+    pub speed: f32,
+}
+
+impl PathPoint {
+    fn lerp(&self, o: &PathPoint, t: f32) -> PathPoint {
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        PathPoint {
+            x: l(self.x, o.x),
+            y: l(self.y, o.y),
+            pressure: l(self.pressure, o.pressure),
+            tilt: l(self.tilt, o.tilt),
+            azimuth: l(self.azimuth, o.azimuth),
+            twist: l(self.twist, o.twist),
+            time: self.time + (o.time - self.time) * f64::from(t),
+            speed: l(self.speed, o.speed),
+        }
+    }
+
+    fn distance(&self, o: &PathPoint) -> f32 {
+        (o.x - self.x).hypot(o.y - self.y)
+    }
+}
+
+/// One dab, ready to paint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dab {
+    pub x: f32,
+    pub y: f32,
+    /// Half its size, pixels.
+    pub radius: f32,
+    /// The thickness's share.
+    pub thickness: f32,
+    /// Radians.
+    pub angle: f32,
+    /// The tip picture (none: a circle).
+    pub picture: Option<u16>,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    /// This dab's own opacity (brush density), 0..1.
+    pub flow: f32,
+    /// The stroke's most opacity here, 0..1.
+    pub opacity: f32,
+    /// The texture's density here, 0..1.
+    pub texture_density: f32,
+    /// The colour (the jitter applied).
+    pub colour: Rgba,
+    /// Colour mixing: how much of the brush's colour and opacity, 0..1, and the running colour's
+    /// blur, pixels.
+    pub paint_amount: f32,
+    pub paint_density: f32,
+    pub blur: f32,
+    /// How far the brush moved since its last dab (the running colour's smear), pixels.
+    pub dx: f32,
+    pub dy: f32,
+    /// Ribbon: the slice of the picture this dab lays.
+    pub ribbon: Option<Ribbon>,
+    /// A dab of the second brush.
+    pub dual: bool,
+}
+
+/// A ribbon dab's slice of its picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ribbon {
+    /// Where along the picture the dab's centre falls, 0..1.
+    pub u: f32,
+    /// How far along the line the slice reaches either side, pixels.
+    pub reach: f32,
+}
+
+/// Dabs a second (continuous spraying, when the pen stays still). (A placeholder until measured.)
+pub const CONTINUOUS_RATE: f64 = 30.0;
+/// The speed (canvas pixels a second) at which starting and ending by speed have their full
+/// effect. (A placeholder until measured.)
+pub const IN_OUT_FULL_SPEED: f32 = 600.0;
+/// The running colour's automatic blur: this share of the brush size. (A placeholder.)
+pub const AUTO_BLUR_SHARE: f32 = 0.1;
+
+/// How long the stabilization lags behind the pen at `level` (0..100), seconds. (A placeholder
+/// until measured: about 19 ms at the pen's 6, half a second at 100.)
+pub fn stabilization_time(level: u8) -> f32 {
+    let s = f32::from(level.min(100));
+    0.003 * s + 0.2 * (s / 100.0).powi(2)
+}
+
+/// What the end of a stroke adds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Finished {
+    /// Dabs to lay on top of what is there.
+    pub more: Vec<Dab>,
+    /// When the stroke must be worked out again: all its dabs, to be laid afresh from the picture
+    /// before it (then `more` is empty).
+    pub redo: Option<Vec<Dab>>,
+}
+
+/// A stroke being laid.
+#[derive(Clone, Debug)]
+pub struct StrokeEngine {
+    s: BrushSettings,
+    /// The colours after the stroke's own jitter.
+    main: Rgba,
+    sub: Rgba,
+    /// Screen pixels a canvas pixel.
+    zoom: f32,
+    seed: u64,
+    last_raw: Option<Sample>,
+    /// The stabilized pen.
+    pen: Option<PathPoint>,
+    /// The raw direction last moved (sharp angles).
+    raw_heading: Option<(f32, f32)>,
+    speed: f32,
+    path: Vec<PathPoint>,
+    main_walker: Walker,
+    dual_walker: Option<Walker>,
+    /// The time continuous spraying last laid a dab.
+    sprayed: f64,
+}
+
+impl StrokeEngine {
+    /// A stroke of `settings` in the colours `main` and `sub`, at `zoom` screen pixels a canvas
+    /// pixel, its random values seeded by `seed`.
+    pub fn new(settings: &BrushSettings, main: Rgba, sub: Rgba, zoom: f32, seed: u64) -> StrokeEngine {
+        let mut rng = Random::new(seed ^ 0x5EED_0FC0_10F5);
+        let (main, sub) = stroke_jitter(&settings.jitter, main.clamped(), sub.clamped(), &mut rng);
+        let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+        StrokeEngine {
+            s: settings.clone(),
+            main,
+            sub,
+            zoom,
+            seed,
+            last_raw: None,
+            pen: None,
+            raw_heading: None,
+            speed: 0.0,
+            path: Vec::new(),
+            main_walker: Walker::new(false, seed),
+            dual_walker: settings.dual.on.then(|| Walker::new(true, seed.wrapping_add(0xD0A1))),
+            sprayed: 0.0,
+        }
+    }
+
+    pub fn settings(&self) -> &BrushSettings {
+        &self.s
+    }
+
+    /// The smoothed path so far.
+    pub fn path(&self) -> &[PathPoint] {
+        &self.path
+    }
+
+    /// Takes the next sample and returns the dabs it lays (the first lays one at once).
+    pub fn add(&mut self, sample: Sample) -> Vec<Dab> {
+        if !sample.is_finite() {
+            return Vec::new();
+        }
+        let s = sample.tidied();
+        let speed = self.measure_speed(&s);
+        self.last_raw = Some(s);
+        let Some(point) = self.stabilize(&s, speed) else { return Vec::new() };
+        self.extend(point)
+    }
+
+    /// Time passes with the pen held: continuous spraying lays more dabs where it is.
+    pub fn tick(&mut self, time: f64) -> Vec<Dab> {
+        if !(self.s.stroke.continuous && time.is_finite()) {
+            return Vec::new();
+        }
+        let Some(at) = self.path.last().copied() else { return Vec::new() };
+        if self.sprayed <= 0.0 {
+            self.sprayed = at.time;
+        }
+        let n = ((time - self.sprayed) * CONTINUOUS_RATE).floor();
+        if n < 1.0 {
+            return Vec::new();
+        }
+        self.sprayed += n / CONTINUOUS_RATE;
+        let mut out = Vec::new();
+        for _ in 0..(n as usize).min(30) {
+            let still = PathPoint { speed: 0.0, ..at };
+            out.extend(self.main_walker.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom));
+            if let Some(w) = self.dual_walker.as_mut() {
+                out.extend(w.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom));
+            }
+        }
+        out
+    }
+
+    /// The stroke ends (see [`Finished`]).
+    pub fn finish(&mut self) -> Finished {
+        // the stabilized pen catches up with the last sample
+        let mut more = Vec::new();
+        if let (Some(pen), Some(raw)) = (self.pen, self.last_raw)
+            && (pen.x - raw.x).hypot(pen.y - raw.y) > 1e-3
+        {
+            let end = PathPoint { x: raw.x, y: raw.y, pressure: raw.pressure, ..pen };
+            self.pen = Some(end);
+            more = self.extend(end);
+        }
+        // the taper carries the line on
+        let tail = taper_tail(&self.path, self.s.correction.taper, self.s.size_px());
+        let redo = self.s.correction.post || self.ending_needs_length();
+        if !redo {
+            for p in tail {
+                more.extend(self.extend(p));
+            }
+            return Finished { more, redo: None };
+        }
+        let mut path = self.path.clone();
+        path.extend(tail);
+        if self.s.correction.post {
+            path = post_correct(&path, &self.s.correction, self.zoom);
+        }
+        Finished { more: Vec::new(), redo: Some(self.lay_whole(&path)) }
+    }
+
+    /// Whether the end needs the stroke's whole length (an ending, or a starting by percentage,
+    /// with something to drive).
+    fn ending_needs_length(&self) -> bool {
+        let se = &self.s.start_end;
+        se.any_target()
+            && match se.kind {
+                InOutKind::Length => se.end,
+                InOutKind::Percent => se.end || se.start,
+                InOutKind::Fade => false,
+            }
+    }
+
+    /// Every dab along `path` from the start, its length known.
+    fn lay_whole(&self, path: &[PathPoint]) -> Vec<Dab> {
+        let total = path_length(path);
+        let mut main = Walker::new(false, self.seed);
+        let mut dual = self.s.dual.on.then(|| Walker::new(true, self.seed.wrapping_add(0xD0A1)));
+        let mut out = Vec::new();
+        for p in path {
+            out.extend(main.feed(&self.s, p, Some(total), self.main, self.sub, self.zoom));
+            if let Some(w) = dual.as_mut() {
+                out.extend(w.feed(&self.s, p, Some(total), self.main, self.sub, self.zoom));
+            }
+        }
+        out
+    }
+
+    fn extend(&mut self, p: PathPoint) -> Vec<Dab> {
+        self.path.push(p);
+        let mut out = self.main_walker.feed(&self.s, &p, None, self.main, self.sub, self.zoom);
+        if let Some(w) = self.dual_walker.as_mut() {
+            out.extend(w.feed(&self.s, &p, None, self.main, self.sub, self.zoom));
+        }
+        out
+    }
+
+    /// The pen's speed from the last sample, smoothed (more when correcting the velocity input).
+    fn measure_speed(&mut self, s: &Sample) -> f32 {
+        let Some(prev) = self.last_raw else { return 0.0 };
+        let dt = (s.time - prev.time) as f32;
+        if dt <= 0.0 {
+            return self.speed;
+        }
+        let raw = (s.x - prev.x).hypot(s.y - prev.y) / dt;
+        let tau = if self.s.stroke.adjust_velocity { 0.06 } else { 0.01 };
+        let k = 1.0 - (-dt / tau).exp();
+        self.speed += (raw.min(FULL_VELOCITY * 4.0) - self.speed) * k;
+        self.speed
+    }
+
+    /// The next point of the smoothed path, if the pen moved.
+    fn stabilize(&mut self, s: &Sample, speed: f32) -> Option<PathPoint> {
+        let raw = PathPoint {
+            x: s.x,
+            y: s.y,
+            pressure: s.pressure,
+            tilt: s.tilt,
+            azimuth: s.azimuth,
+            twist: s.twist,
+            time: s.time,
+            speed,
+        };
+        let Some(pen) = self.pen else {
+            self.pen = Some(raw);
+            return Some(raw);
+        };
+        let (level, by_speed, mode, sharp) = {
+            let c = &self.s.correction;
+            (c.stabilization, c.by_speed, c.mode, c.sharp_corners)
+        };
+        let mut tau = stabilization_time(level);
+        if by_speed {
+            match mode {
+                StabilizationMode::LessWhenFast => tau /= 1.0 + speed / 1000.0,
+                StabilizationMode::MoreWhenSlow if level < 30 => {
+                    tau *= 1.0 + 2.0 * (1.0 - speed / 400.0).max(0.0);
+                }
+                StabilizationMode::MoreWhenSlow => {}
+            }
+        }
+        let dt = ((s.time - pen.time) as f32).clamp(1.0 / 480.0, 0.1);
+        let k = if tau <= 1e-6 { 1.0 } else { 1.0 - (-dt / tau).exp() };
+        let mut next = pen.lerp(&raw, k);
+        next.time = s.time;
+        next.speed = speed;
+        // sharp angles: a turn of more than a right angle snaps the smoothed pen to the corner
+        if sharp && self.turned_sharply(s) {
+            next = raw;
+        }
+        self.pen = Some(next);
+        (next.distance(&pen) > 1e-4 || self.path.is_empty()).then_some(next)
+    }
+
+    /// Whether the raw pen just turned by more than a right angle.
+    fn turned_sharply(&mut self, s: &Sample) -> bool {
+        let Some(prev) = self.path.last() else { return false };
+        let (dx, dy) = (s.x - prev.x, s.y - prev.y);
+        let len = dx.hypot(dy);
+        if len < 2.0 {
+            return false;
+        }
+        let heading = (dx / len, dy / len);
+        let turned = self.raw_heading.is_some_and(|(hx, hy)| hx * heading.0 + hy * heading.1 < 0.0);
+        self.raw_heading = Some(heading);
+        turned
+    }
+}
+
+/// Lays one brush's dabs (the main one's or the second one's) along the path.
+#[derive(Clone, Debug)]
+struct Walker {
+    dual: bool,
+    last: Option<PathPoint>,
+    /// Distance along the path since the last dab.
+    since: f32,
+    /// Distance along the path.
+    distance: f32,
+    /// Dabs laid (for the picture order).
+    count: usize,
+    order: Vec<usize>,
+    rng: Random,
+    previous: Option<(f32, f32)>,
+}
+
+impl Walker {
+    fn new(dual: bool, seed: u64) -> Walker {
+        Walker {
+            dual,
+            last: None,
+            since: 0.0,
+            distance: 0.0,
+            count: 0,
+            order: Vec::new(),
+            rng: Random::new(seed),
+            previous: None,
+        }
+    }
+
+    fn tip<'a>(&self, s: &'a BrushSettings) -> &'a BrushTip {
+        if self.dual { &s.dual.tip } else { &s.tip }
+    }
+
+    fn stroke<'a>(&self, s: &'a BrushSettings) -> &'a StrokeSettings {
+        if self.dual { &s.dual.stroke } else { &s.stroke }
+    }
+
+    fn spray<'a>(&self, s: &'a BrushSettings) -> &'a Spray {
+        if self.dual { &s.dual.spray } else { &s.spray }
+    }
+
+    /// A starting-and-ending target's number for this brush.
+    fn target(&self, id: u32) -> u32 {
+        if self.dual { id + target::DUAL } else { id }
+    }
+
+    /// The size (diameter) here before random and starting and ending, pixels.
+    fn base_size(&self, s: &BrushSettings, zoom: f32) -> f32 {
+        let main = if s.size_on_screen { s.size_px() / zoom } else { s.size_px() };
+        if !self.dual {
+            return main;
+        }
+        let d = &s.dual;
+        let size = if d.size_linked { main * d.size.pixels() / 100.0 } else { d.size.pixels() };
+        size.clamp(crate::subtool::MIN_SIZE, crate::subtool::MAX_SIZE)
+    }
+
+    fn size_effector<'a>(&self, s: &'a BrushSettings) -> &'a Effector {
+        if self.dual { &s.dual.size_effector } else { &s.size_effector }
+    }
+
+    /// The gap's share of the dab's size.
+    fn gap_share(&self, s: &BrushSettings, input: &Input, inout: f32) -> f32 {
+        let st = self.stroke(s);
+        let share = match st.gap.automatic_share() {
+            Some(v) => v,
+            None => st.interval / 100.0 * st.interval_effector.factor(input) * inout,
+        };
+        if share.is_finite() { share.max(0.001) } else { 0.1 }
+    }
+
+    /// Takes the next path point; returns the dabs laid on the way to it.
+    fn feed(
+        &mut self,
+        s: &BrushSettings,
+        p: &PathPoint,
+        total: Option<f32>,
+        main: Rgba,
+        sub: Rgba,
+        zoom: f32,
+    ) -> Vec<Dab> {
+        let Some(from) = self.last else {
+            self.last = Some(*p);
+            self.since = 0.0;
+            return self.dabs_at(s, p, total, main, sub, zoom);
+        };
+        self.last = Some(*p);
+        let length = from.distance(p);
+        if !(length.is_finite() && length > 0.0) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut at = 0.0;
+        let start = self.distance;
+        // bounded: each step moves on at least a twentieth of a pixel
+        for _ in 0..200_000 {
+            let here = from.lerp(p, at / length);
+            let input = Input { pressure: here.pressure, tilt: here.tilt, velocity: velocity(here.speed), random: 1.0 };
+            let size_inout = inout_factor(s, self.target(target::SIZE), start + at, total, here.speed);
+            let size = self.base_size(s, zoom) * self.size_effector(s).factor(&input) * size_inout;
+            let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, here.speed);
+            let step = (self.gap_share(s, &input, interval_inout) * size).max(0.05);
+            let next = at + (step - self.since);
+            if next > length {
+                self.since += length - at;
+                break;
+            }
+            at = next.max(at);
+            self.since = 0.0;
+            self.distance = start + at;
+            let point = from.lerp(p, at / length);
+            out.extend(self.dabs_at(s, &point, total, main, sub, zoom));
+        }
+        self.distance = start + length;
+        out
+    }
+
+    /// The dabs laid at `p` (one, a spray's particles, or none when the pictures have run out).
+    fn dabs_at(
+        &mut self,
+        s: &BrushSettings,
+        p: &PathPoint,
+        total: Option<f32>,
+        main: Rgba,
+        sub: Rgba,
+        zoom: f32,
+    ) -> Vec<Dab> {
+        let tip = self.tip(s);
+        let stroke = self.stroke(s);
+        let spray = self.spray(s);
+        let at = self.distance;
+        let speed = p.speed;
+        // the same number of draws each dab, whatever is on, so redoing a stroke draws the same
+        let r: [f32; 12] = std::array::from_fn(|_| self.rng.unit());
+        let [_, _, _, _, _, r_angle, _, _, r_sat, r_val, _, _] = r;
+        let input = |k: usize| Input {
+            pressure: p.pressure,
+            tilt: p.tilt,
+            velocity: velocity(speed),
+            random: r.get(k).copied().unwrap_or(1.0),
+        };
+        let dual = self.dual;
+        let io = |id: u32| inout_factor(s, if dual { id + target::DUAL } else { id }, at, total, speed);
+        let mut size = self.base_size(s, zoom) * self.size_effector(s).factor(&input(0)) * io(target::SIZE);
+        if s.at_least_one_pixel {
+            size = size.max(1.0);
+        }
+        let share = self.gap_share(s, &input(1), io(target::INTERVAL));
+        let mut flow = tip.flow / 100.0 * tip.flow_effector.factor(&input(2)) * io(target::FLOW);
+        if tip.adjust_flow_by_gap {
+            // as many dabs build up as at the normal gap would
+            let f = flow.clamp(0.0, 1.0);
+            flow = flow.min(1.0 - (1.0 - f).powf((share / 0.1).min(1.0)));
+        }
+        let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) };
+        let thickness = tip.thickness / 100.0 * tip.thickness_effector.factor(&input(4)) * io(target::THICKNESS);
+        let line = self.previous.map_or(0.0, |(px, py)| (p.y - py).atan2(p.x - px));
+        let (dx, dy) = self.previous.map_or((0.0, 0.0), |(px, py)| (p.x - px, p.y - py));
+        let line = if dx == 0.0 && dy == 0.0 { self.last_line(p) } else { line };
+        let angle = turn(&tip.direction, p, line, r_angle);
+        let texture = if self.dual { &s.dual.texture } else { &s.texture };
+        let texture_density =
+            texture.density / 100.0 * texture.density_effector.factor(&input(6)) * io(target::TEXTURE_DENSITY);
+        let colour = dab_colour(&s.jitter, main, sub, &input(7), r_sat, r_val, &io);
+        let ink = &s.ink;
+        let paint_amount =
+            ink.paint_amount / 100.0 * ink.paint_amount_effector.factor(&input(10)) * io(target::PAINT_AMOUNT);
+        let paint_density =
+            ink.paint_density / 100.0 * ink.paint_density_effector.factor(&input(11)) * io(target::PAINT_DENSITY);
+        let blur_base = if ink.fixed_blur { ink.blur.pixels() } else { size * AUTO_BLUR_SHARE };
+        let blur = blur_base * ink.blur_effector.factor(&input(10)) * io(target::BLUR);
+        self.previous = Some((p.x, p.y));
+        let base = Dab {
+            x: p.x,
+            y: p.y,
+            radius: size / 2.0,
+            thickness,
+            angle,
+            picture: None,
+            flip_x: false,
+            flip_y: false,
+            flow: flow.clamp(0.0, 1.0),
+            opacity: opacity.clamp(0.0, 1.0),
+            texture_density: texture_density.clamp(0.0, 1.0),
+            colour,
+            paint_amount: paint_amount.clamp(0.0, 1.0),
+            paint_density: paint_density.clamp(0.0, 1.0),
+            blur: blur.max(0.0),
+            dx,
+            dy,
+            ribbon: None,
+            dual: self.dual,
+        };
+        if spray.on {
+            return self.spray_particles(spray, tip, stroke, base, p, line, &io);
+        }
+        let Some((picture, reversed)) = self.pick(tip, stroke) else { return Vec::new() };
+        let (flip_x, flip_y) = (self.flip(tip.flip_horizontal, reversed), self.flip(tip.flip_vertical, reversed));
+        let ribbon = (stroke.ribbon && picture.is_some()).then(|| {
+            let length = (size * thickness.max(0.01)).max(1.0);
+            Ribbon { u: (at / length).rem_euclid(1.0), reach: share * size / 2.0 + 0.75 }
+        });
+        let angle = if ribbon.is_some() { line + tip.direction.angle.to_radians() } else { angle };
+        vec![Dab { picture, flip_x, flip_y, ribbon, angle, ..base }]
+    }
+
+    /// The way the line ran last, from the path.
+    fn last_line(&self, p: &PathPoint) -> f32 {
+        self.last.map_or(0.0, |l| if l.distance(p) > 1e-4 { (p.y - l.y).atan2(p.x - l.x) } else { 0.0 })
+    }
+
+    /// The next picture by the repeat method, and whether the order runs back; none when it has
+    /// run out.
+    fn pick(&mut self, tip: &BrushTip, stroke: &StrokeSettings) -> Option<(Option<u16>, bool)> {
+        let n = tip.pictures.len();
+        if n == 0 {
+            return Some((None, false));
+        }
+        let k = self.count;
+        self.count += 1;
+        let (i, back) = match stroke.repeat {
+            Repeat::Repeat => (k % n, false),
+            Repeat::Reverse => {
+                if n == 1 {
+                    (0, false)
+                } else {
+                    let period = 2 * n - 2;
+                    let i = k % period;
+                    if i >= n { (period - i, true) } else { (i, false) }
+                }
+            }
+            Repeat::NoRepeat => (k.min(n - 1), false),
+            Repeat::Random => (self.rng.below(n), false),
+            Repeat::Once => {
+                if k >= n {
+                    return None;
+                }
+                (k, false)
+            }
+            Repeat::RandomOnce => {
+                if self.order.is_empty() {
+                    self.order = (0..n).collect();
+                    for j in (1..n).rev() {
+                        let r = self.rng.below(j + 1);
+                        self.order.swap(j, r);
+                    }
+                }
+                (*self.order.get(k)?, false)
+            }
+        };
+        Some((tip.pictures.get(i).copied(), back))
+    }
+
+    fn flip(&mut self, f: Flip, reversed: bool) -> bool {
+        match f {
+            Flip::Off => false,
+            Flip::On => true,
+            Flip::Random => self.rng.unit() < 0.5,
+            Flip::OnReversed => reversed,
+        }
+    }
+
+    /// The spraying effect: particles scattered over the dab's size.
+    fn spray_particles(
+        &mut self,
+        spray: &Spray,
+        tip: &BrushTip,
+        stroke: &StrokeSettings,
+        base: Dab,
+        p: &PathPoint,
+        line: f32,
+        io: &dyn Fn(u32) -> f32,
+    ) -> Vec<Dab> {
+        let input = Input { pressure: p.pressure, tilt: p.tilt, velocity: velocity(p.speed), random: self.rng.unit() };
+        let size = base.radius * 2.0;
+        let particle = if spray.size_linked { size * spray.size.pixels() / 100.0 } else { spray.size.pixels() };
+        let density = spray.density * spray.density_effector.factor(&input) * io(target::PARTICLE_DENSITY);
+        // a fraction of a particle comes or not by chance
+        let whole = density.max(0.0).floor();
+        let count = (whole as usize + usize::from(self.rng.unit() < density - whole)).min(64);
+        // the fixed spray scatters the same way at every dab
+        let mut scatter = if spray.fixed { Random::new(0xF1ED) } else { Random::new(self.rng.next_u64()) };
+        let spread = 0.5 * 4f32.powf((spray.bias / 100.0).clamp(-1.0, 1.0));
+        let mut out = Vec::new();
+        for _ in 0..count {
+            let input = Input { random: scatter.unit(), ..input };
+            let psize = particle * spray.size_effector.factor(&input) * io(target::PARTICLE_SIZE);
+            let a = scatter.unit() * std::f32::consts::TAU;
+            let d = base.radius * scatter.unit().powf(spread);
+            let (ox, oy) = (a.cos() * d, a.sin() * d);
+            let dir = &spray.direction;
+            let mut angle = dir.angle.to_radians();
+            if dir.sources & direction::LINE != 0 {
+                angle += line;
+            }
+            if dir.sources & direction::RANDOM != 0 {
+                angle += scatter.signed() * dir.random / 100.0 * std::f32::consts::PI;
+            }
+            if dir.sources & direction::WHOLE_SPRAY != 0 {
+                angle += base.angle;
+            }
+            if dir.sources & direction::TOWARD_CENTRE != 0 {
+                angle += a;
+            }
+            let Some((picture, reversed)) = self.pick(tip, stroke) else { break };
+            let (flip_x, flip_y) = (self.flip(tip.flip_horizontal, reversed), self.flip(tip.flip_vertical, reversed));
+            out.push(Dab {
+                x: base.x + ox,
+                y: base.y + oy,
+                radius: (psize / 2.0).max(0.0),
+                angle,
+                picture,
+                flip_x,
+                flip_y,
+                ..base
+            });
+        }
+        out
+    }
+}
+
+/// The velocity input (0..1) at `speed` canvas pixels a second.
+fn velocity(speed: f32) -> f32 {
+    if speed.is_finite() { (speed / FULL_VELOCITY).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// The tip's angle: its set angle and what turns it.
+fn turn(d: &crate::subtool::Direction, p: &PathPoint, line: f32, r: f32) -> f32 {
+    let mut a = d.angle.to_radians();
+    if d.sources & direction::PEN_DIRECTION != 0 {
+        a += p.azimuth;
+    }
+    if d.sources & direction::PEN_ROTATION != 0 {
+        a += p.twist;
+    }
+    if d.sources & direction::LINE != 0 {
+        a += line;
+    }
+    if d.sources & direction::RANDOM != 0 {
+        a += (r * 2.0 - 1.0) * d.random / 100.0 * std::f32::consts::PI;
+    }
+    if a.is_finite() { a } else { 0.0 }
+}
+
+/// Starting and ending's factor for target `id` at `at` pixels along the stroke (`total` its
+/// length when known).
+fn inout_factor(s: &BrushSettings, id: u32, at: f32, total: Option<f32>, speed: f32) -> f32 {
+    let se = &s.start_end;
+    let Some(min) = se.target(id) else { return 1.0 };
+    let ramp = |d: f32, len: f32| if len > 0.0 && d < len { min + (1.0 - min) * (d / len).max(0.0) } else { 1.0 };
+    let f = match se.kind {
+        InOutKind::Fade => {
+            let len = se.end_length.pixels();
+            if len > 0.0 && at < len { 1.0 + (min - 1.0) * (at / len) } else { min }
+        }
+        InOutKind::Length => {
+            let mut f = if se.start { ramp(at, se.start_length.pixels()) } else { 1.0 };
+            if se.end
+                && let Some(t) = total
+            {
+                f *= ramp(t - at, se.end_length.pixels());
+            }
+            f
+        }
+        InOutKind::Percent => {
+            let Some(t) = total else { return 1.0 };
+            let mut f = if se.start { ramp(at, t * se.start_percent / 100.0) } else { 1.0 };
+            if se.end {
+                f *= ramp(t - at, t * se.end_percent / 100.0);
+            }
+            f
+        }
+    };
+    if se.by_speed {
+        // weaker on slow strokes
+        let k = (speed / IN_OUT_FULL_SPEED).clamp(0.0, 1.0);
+        1.0 + (f - 1.0) * k
+    } else {
+        f
+    }
+}
+
+/// The stroke's own colour jitter: the colours changed once for the whole stroke.
+fn stroke_jitter(j: &ColourJitter, main: Rgba, sub: Rgba, rng: &mut Random) -> (Rgba, Rgba) {
+    let [d_hue, d_sat, d_val, d_sub]: [f32; 4] = std::array::from_fn(|_| rng.signed());
+    if !j.per_stroke {
+        return (main, sub);
+    }
+    let change = |c: Rgba| {
+        let (h, s, v) = c.to_hsv();
+        Rgba::from_hsv(
+            h + j.stroke_hue * d_hue,
+            s + j.stroke_saturation / 100.0 * d_sat,
+            v + j.stroke_luminosity / 100.0 * d_val,
+            c.a,
+        )
+    };
+    let (m, s) = match j.target {
+        JitterTarget::Both => (change(main), change(sub)),
+        JitterTarget::Main => (change(main), sub),
+        JitterTarget::Sub => (main, change(sub)),
+    };
+    let toward = (j.stroke_sub_colour / 100.0 * d_sub.abs()).clamp(0.0, 1.0);
+    (m.lerp(s, toward), s)
+}
+
+/// A dab's colour: the jitter's changes and the blend toward the sub colour.
+fn dab_colour(
+    j: &ColourJitter,
+    main: Rgba,
+    sub: Rgba,
+    input: &Input,
+    r_sat: f32,
+    r_val: f32,
+    io: &dyn Fn(u32) -> f32,
+) -> Rgba {
+    if !j.per_dab {
+        return main;
+    }
+    let with = |r: f32| Input { random: r, ..*input };
+    let hue = j.hue * j.hue_effector.factor(input) * io(target::HUE);
+    let sat = j.saturation / 100.0 * j.saturation_effector.factor(&with(r_sat)) * io(target::SATURATION);
+    let val = j.luminosity / 100.0 * j.luminosity_effector.factor(&with(r_val)) * io(target::LUMINOSITY);
+    let change = |c: Rgba| {
+        let (h, s, v) = c.to_hsv();
+        Rgba::from_hsv(h + hue, s + sat, v + val, c.a)
+    };
+    let (m, s) = match j.target {
+        JitterTarget::Both => (change(main), change(sub)),
+        JitterTarget::Main => (change(main), sub),
+        JitterTarget::Sub => (main, change(sub)),
+    };
+    let toward = j.sub_colour / 100.0 * j.sub_colour_effector.factor(input) * io(target::SUB_COLOUR);
+    m.lerp(s, toward)
+}
+
+/// The length of a path, pixels.
+pub fn path_length(path: &[PathPoint]) -> f32 {
+    path.windows(2)
+        .map(|w| match w {
+            [a, b] => a.distance(b),
+            _ => 0.0,
+        })
+        .sum()
+}
+
+/// The taper: where pressure was falling at the stroke's end, the line carries on past the lift,
+/// thinning to nothing, by up to `taper` / 10 of the length the fall would take (and at most four
+/// brush sizes). (The scale is a placeholder until measured.)
+pub fn taper_tail(path: &[PathPoint], taper: f32, size: f32) -> Vec<PathPoint> {
+    let n = path.len();
+    if !(taper.is_finite() && taper > 0.0) || n < 2 {
+        return Vec::new();
+    }
+    let (Some(last), Some(first)) = (path.last(), path.get(n.saturating_sub(6))) else { return Vec::new() };
+    let run = path_length(path.get(n.saturating_sub(6)..).unwrap_or(&[]));
+    if run < 1.0 {
+        return Vec::new();
+    }
+    let fall = (first.pressure - last.pressure) / run;
+    if fall <= 1e-4 || last.pressure <= 0.0 {
+        return Vec::new();
+    }
+    let reach = (last.pressure / fall).min(size.max(1.0) * 4.0) * (taper / 10.0).min(1.0);
+    let (dx, dy) = (last.x - first.x, last.y - first.y);
+    let len = dx.hypot(dy).max(1e-6);
+    let (ux, uy) = (dx / len, dy / len);
+    let steps = reach.ceil().clamp(1.0, 4000.0) as usize;
+    (1..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            PathPoint {
+                x: last.x + ux * reach * t,
+                y: last.y + uy * reach * t,
+                pressure: last.pressure * (1.0 - t),
+                time: last.time + f64::from(t) * 0.02,
+                ..*last
+            }
+        })
+        .collect()
+}
+
+/// The post correction: the path smoothed after the stroke (a Gaussian over a 1-pixel resampling,
+/// as wide as the strength says, wider on fast strokes and when zoomed out as the options say),
+/// then thinned to its turning points and drawn through them again as a quadratic B-spline (the
+/// Bézier option) or a Catmull-Rom spline. Its ends stay put. (The scale is a placeholder until
+/// measured.)
+pub fn post_correct(path: &[PathPoint], c: &crate::subtool::Correction, zoom: f32) -> Vec<PathPoint> {
+    let even = resample(path, 1.0);
+    if even.len() < 3 {
+        return path.to_vec();
+    }
+    let mut sigma = c.post_strength.clamp(0.0, 200.0) * 0.25;
+    if c.post_by_scale && zoom.is_finite() && zoom > 0.0 {
+        sigma /= zoom;
+    }
+    if c.post_by_speed {
+        let mean = even.iter().map(|p| p.speed).sum::<f32>() / even.len() as f32;
+        sigma *= (mean / 500.0).clamp(0.5, 2.0);
+    }
+    let smooth = gaussian(&even, sigma);
+    let keep = simplify(&smooth, (c.post_strength * 0.02).max(0.1));
+    let curve = if c.post_bezier { chaikin(&keep, 3) } else { catmull_rom(&keep) };
+    resample(&curve, 1.0)
+}
+
+/// The path with a point every `step` pixels (its ends kept).
+fn resample(path: &[PathPoint], step: f32) -> Vec<PathPoint> {
+    let mut out = Vec::new();
+    let Some(&first) = path.first() else { return out };
+    out.push(first);
+    let mut carry = 0.0;
+    for w in path.windows(2) {
+        let [a, b] = w else { continue };
+        let len = a.distance(b);
+        if len <= 0.0 {
+            continue;
+        }
+        let mut at = step - carry;
+        while at <= len {
+            out.push(a.lerp(b, at / len));
+            at += step;
+        }
+        carry = len - (at - step);
+    }
+    if let (Some(last), Some(end)) = (path.last(), out.last())
+        && last.distance(end) > 1e-3
+    {
+        out.push(*last);
+    }
+    out
+}
+
+fn gaussian(points: &[PathPoint], sigma: f32) -> Vec<PathPoint> {
+    if sigma < 0.3 {
+        return points.to_vec();
+    }
+    let reach = (sigma * 3.0).ceil() as isize;
+    let weights: Vec<f32> = (-reach..=reach).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let n = points.len() as isize;
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let i = i as isize;
+            // fewer neighbours near the ends, so they stay put
+            let r = reach.min(i).min(n - 1 - i);
+            let (mut x, mut y, mut w) = (0.0, 0.0, 0.0);
+            for k in -r..=r {
+                let (Some(q), Some(&wk)) = (points.get((i + k) as usize), weights.get((k + reach) as usize)) else {
+                    continue;
+                };
+                x += q.x * wk;
+                y += q.y * wk;
+                w += wk;
+            }
+            if w > 0.0 { PathPoint { x: x / w, y: y / w, ..*p } } else { *p }
+        })
+        .collect()
+}
+
+/// The path thinned to the points it can't do without (Ramer, Douglas and Peucker).
+fn simplify(points: &[PathPoint], tolerance: f32) -> Vec<PathPoint> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    if let Some(f) = keep.first_mut() {
+        *f = true;
+    }
+    if let Some(l) = keep.last_mut() {
+        *l = true;
+    }
+    let mut stack = vec![(0usize, points.len() - 1)];
+    while let Some((a, b)) = stack.pop() {
+        let (Some(pa), Some(pb)) = (points.get(a), points.get(b)) else { continue };
+        let (ex, ey) = (pb.x - pa.x, pb.y - pa.y);
+        let len = ex.hypot(ey).max(1e-6);
+        let mut worst = (0.0f32, a);
+        for (i, p) in points.iter().enumerate().take(b).skip(a + 1) {
+            let d = ((p.x - pa.x) * ey - (p.y - pa.y) * ex).abs() / len;
+            if d > worst.0 {
+                worst = (d, i);
+            }
+        }
+        if worst.0 > tolerance {
+            if let Some(k) = keep.get_mut(worst.1) {
+                *k = true;
+            }
+            stack.push((a, worst.1));
+            stack.push((worst.1, b));
+        }
+    }
+    points.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
+}
+
+/// Corner cutting: each pass replaces each segment's middle by points a quarter and three quarters
+/// along it (toward a quadratic B-spline), the ends kept.
+fn chaikin(points: &[PathPoint], passes: usize) -> Vec<PathPoint> {
+    let mut pts = points.to_vec();
+    for _ in 0..passes {
+        if pts.len() < 3 {
+            break;
+        }
+        let mut next = Vec::with_capacity(pts.len() * 2);
+        if let Some(f) = pts.first() {
+            next.push(*f);
+        }
+        for w in pts.windows(2) {
+            let [a, b] = w else { continue };
+            next.push(a.lerp(b, 0.25));
+            next.push(a.lerp(b, 0.75));
+        }
+        if let Some(l) = pts.last() {
+            next.push(*l);
+        }
+        pts = next;
+    }
+    pts
+}
+
+/// A Catmull-Rom spline through the points, 8 pieces a segment.
+fn catmull_rom(points: &[PathPoint]) -> Vec<PathPoint> {
+    let n = points.len();
+    if n < 3 {
+        return points.to_vec();
+    }
+    let at = |i: isize| points.get(i.clamp(0, n as isize - 1) as usize).copied();
+    let mut out = Vec::new();
+    for i in 0..n as isize - 1 {
+        let (Some(p0), Some(p1), Some(p2), Some(p3)) = (at(i - 1), at(i), at(i + 1), at(i + 2)) else { continue };
+        for k in 0..8 {
+            let t = k as f32 / 8.0;
+            let (t2, t3) = (t * t, t * t * t);
+            let cr = |a: f32, b: f32, c: f32, d: f32| {
+                0.5 * (2.0 * b
+                    + (-a + c) * t
+                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                    + (-a + 3.0 * b - 3.0 * c + d) * t3)
+            };
+            let base = p1.lerp(&p2, t);
+            out.push(PathPoint { x: cr(p0.x, p1.x, p2.x, p3.x), y: cr(p0.y, p1.y, p2.y, p3.y), ..base });
+        }
+    }
+    if let Some(l) = points.last() {
+        out.push(*l);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dynamics::{Effector, RANDOM};
+    use crate::subtool::{BrushSettings, Direction, Gap, Length};
+
+    fn flat(size: f32) -> BrushSettings {
+        BrushSettings::round(size)
+    }
+
+    fn engine(s: &BrushSettings) -> StrokeEngine {
+        StrokeEngine::new(s, Rgba::BLACK, Rgba::WHITE, 1.0, 1)
+    }
+
+    /// A straight stroke from (x0, y) to (x1, y) at `speed` pixels a second, a sample every
+    /// `step` pixels, pressure `p`.
+    fn line(e: &mut StrokeEngine, x0: f32, x1: f32, y: f32, step: f32, speed: f32, p: f32) -> Vec<Dab> {
+        let mut out = Vec::new();
+        let n = ((x1 - x0) / step).abs().round() as usize;
+        for i in 0..=n {
+            let x = x0 + (x1 - x0) * i as f32 / n as f32;
+            out.extend(e.add(Sample::new(x, y, p, f64::from((x - x0).abs() / speed))));
+        }
+        out
+    }
+
+    #[test]
+    fn dabs_are_a_tenth_of_their_size_apart_at_the_normal_gap() {
+        let mut e = engine(&flat(50.0));
+        let dabs = line(&mut e, 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0);
+        // 50 px dabs every 5 px: one at 0, then 20 more up to 100
+        assert_eq!(dabs.len(), 21);
+        assert!((dabs[1].x - 5.0).abs() < 1e-3 && (dabs[20].x - 100.0).abs() < 1e-2);
+        assert!((dabs[0].radius - 25.0).abs() < 1e-4);
+        // the narrow and wide gaps, and a fixed interval of 50 %
+        let gaps = |gap: Gap, interval: f32| {
+            let mut s = flat(50.0);
+            s.stroke.gap = gap;
+            s.stroke.interval = interval;
+            line(&mut engine(&s), 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0).len()
+        };
+        assert_eq!(gaps(Gap::Narrow, 0.0), 41);
+        assert_eq!(gaps(Gap::Wide, 0.0), 11);
+        assert_eq!(gaps(Gap::Fixed, 50.0), 5);
+    }
+
+    #[test]
+    fn pressure_sets_the_size_from_its_minimum() {
+        let mut s = flat(20.0);
+        s.size_effector = Effector::pressure(0.25);
+        let at = |p: f32| engine(&s).add(Sample::new(0.0, 0.0, p, 0.0))[0].radius * 2.0;
+        assert!((at(1.0) - 20.0).abs() < 1e-4);
+        assert!((at(0.0) - 5.0).abs() < 1e-4);
+        assert!((at(0.5) - 12.5).abs() < 1e-3);
+        // the size on screen: half as big on the canvas at twice the zoom
+        s.size_on_screen = true;
+        let zoomed = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 2.0, 1).add(Sample::new(0.0, 0.0, 1.0, 0.0));
+        assert!((zoomed[0].radius - 5.0).abs() < 1e-4);
+        // at least one pixel
+        s.size_on_screen = false;
+        s.at_least_one_pixel = true;
+        assert!(engine(&s).add(Sample::new(0.0, 0.0, 0.0, 0.0))[0].radius >= 0.5);
+    }
+
+    #[test]
+    fn opacity_flow_and_thickness_follow_their_dynamics() {
+        let mut s = flat(10.0);
+        s.ink.opacity = 80.0;
+        s.ink.opacity_effector = Effector::pressure(0.5);
+        s.tip.flow = 60.0;
+        s.tip.thickness = 50.0;
+        let d = engine(&s).add(Sample::new(0.0, 0.0, 0.0, 0.0))[0];
+        assert!((d.opacity - 0.4).abs() < 1e-4 && (d.flow - 0.6).abs() < 1e-4 && (d.thickness - 0.5).abs() < 1e-4);
+        // adjusting the density by the gap lowers it at a narrow gap
+        s.stroke.gap = Gap::Narrow;
+        s.tip.adjust_flow_by_gap = true;
+        let d = engine(&s).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0];
+        let expected = 1.0 - (1.0f32 - 0.6).powf(0.5);
+        assert!((d.flow - expected).abs() < 1e-4, "{}", d.flow);
+    }
+
+    #[test]
+    fn stabilization_lags_and_the_end_catches_up() {
+        let mut s = flat(4.0);
+        s.correction.stabilization = 40;
+        s.correction.by_speed = false;
+        let mut e = engine(&s);
+        // a 200 px line at 1000 px/s, a sample every 2 px
+        let dabs = line(&mut e, 0.0, 200.0, 0.0, 2.0, 1000.0, 1.0);
+        let lag = 200.0 - dabs.last().unwrap().x;
+        // steady lag at constant speed is about the speed times the time constant
+        let expected = 1000.0 * stabilization_time(40);
+        assert!((lag - expected).abs() < expected * 0.35 + 4.0, "{lag} {expected}");
+        let end = e.finish();
+        assert!(end.redo.is_none() && end.more.last().unwrap().x > 199.0);
+        // no stabilization: the stroke is where the pen is
+        let mut plain = engine(&flat(4.0));
+        let d = line(&mut plain, 0.0, 50.0, 0.0, 2.0, 1000.0, 1.0);
+        assert!(d.last().unwrap().x > 49.0);
+        // adjusting by speed (less when fast) shortens the lag of a fast stroke
+        let mut fast = flat(4.0);
+        fast.correction.stabilization = 40;
+        let mut e = engine(&fast);
+        let quick = 200.0 - line(&mut e, 0.0, 200.0, 0.0, 2.0, 1000.0, 1.0).last().unwrap().x;
+        assert!(quick < lag * 0.8, "{quick} {lag}");
+        assert!(stabilization_time(0) == 0.0 && stabilization_time(100) > stabilization_time(6));
+    }
+
+    #[test]
+    fn starting_and_ending_taper_their_targets() {
+        let mut s = flat(20.0);
+        s.start_end.set_target(target::SIZE, true, 0.0);
+        s.start_end.by_speed = false;
+        s.start_end.start_length = Length::px(40.0);
+        s.start_end.end_length = Length::px(40.0);
+        let mut e = engine(&s);
+        let live = line(&mut e, 0.0, 200.0, 0.0, 4.0, 1000.0, 1.0);
+        // the start grows over its 40 px as the stroke goes
+        let at = |dabs: &[Dab], x: f32| {
+            dabs.iter().min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs())).unwrap().radius * 2.0
+        };
+        assert!(at(&live, 10.0) < 8.0 && (at(&live, 100.0) - 20.0).abs() < 1e-3);
+        // the end needs the stroke's length: it is worked out again whole
+        let end = e.finish();
+        let redo = end.redo.expect("the ending redoes the stroke");
+        assert!(at(&redo, 190.0) < 8.0 && (at(&redo, 100.0) - 20.0).abs() < 1e-3 && at(&redo, 10.0) < 8.0);
+        // fade: from all of it down to its minimum, then held
+        s.start_end.kind = InOutKind::Fade;
+        s.start_end.set_target(target::SIZE, true, 50.0);
+        let mut e = engine(&s);
+        let fade = line(&mut e, 0.0, 200.0, 0.0, 4.0, 1000.0, 1.0);
+        assert!((at(&fade, 0.0) - 20.0).abs() < 0.5 && (at(&fade, 150.0) - 10.0).abs() < 1e-3);
+        assert!(e.finish().redo.is_none());
+        // by speed: a slow stroke barely tapers
+        s.start_end.kind = InOutKind::Length;
+        s.start_end.set_target(target::SIZE, true, 0.0);
+        s.start_end.by_speed = true;
+        let mut e = engine(&s);
+        let slow = line(&mut e, 0.0, 100.0, 0.0, 4.0, 30.0, 1.0);
+        assert!(at(&slow, 10.0) > 15.0, "{}", at(&slow, 10.0));
+    }
+
+    #[test]
+    fn the_picture_order_follows_the_repeat_method() {
+        let order = |repeat: Repeat, n: usize| {
+            let mut s = flat(10.0);
+            s.tip.pictures = (0..3).collect();
+            s.stroke.repeat = repeat;
+            s.stroke.gap = Gap::Fixed;
+            s.stroke.interval = 100.0;
+            let mut e = engine(&s);
+            line(&mut e, 0.0, (n as f32 - 1.0) * 10.0, 0.0, 10.0, 1000.0, 1.0)
+                .iter()
+                .map(|d| d.picture.unwrap())
+                .collect::<Vec<u16>>()
+        };
+        assert_eq!(order(Repeat::Repeat, 7), vec![0, 1, 2, 0, 1, 2, 0]);
+        assert_eq!(order(Repeat::Reverse, 7), vec![0, 1, 2, 1, 0, 1, 2]);
+        assert_eq!(order(Repeat::NoRepeat, 5), vec![0, 1, 2, 2, 2]);
+        assert_eq!(order(Repeat::Once, 6), vec![0, 1, 2]);
+        let mut once = order(Repeat::RandomOnce, 6);
+        assert_eq!(once.len(), 3);
+        once.sort();
+        assert_eq!(once, vec![0, 1, 2]);
+        let random = order(Repeat::Random, 60);
+        assert!((0..3).all(|i| random.contains(&i)));
+    }
+
+    #[test]
+    fn the_angle_follows_the_line_the_pen_and_chance() {
+        let mut s = flat(10.0);
+        s.tip.direction = Direction { angle: 90.0, sources: direction::BASE | direction::LINE, random: 0.0 };
+        let mut e = engine(&s);
+        // drawing straight down: the line's direction (90°) plus the set 90°
+        let mut dabs = Vec::new();
+        for i in 0..10 {
+            dabs.extend(e.add(Sample::new(0.0, i as f32 * 5.0, 1.0, f64::from(i) * 0.01)));
+        }
+        let a = dabs.last().unwrap().angle;
+        assert!((a - std::f32::consts::PI).abs() < 1e-3, "{a}");
+        // the pen's lean and turn
+        s.tip.direction = Direction { angle: 0.0, sources: direction::BASE | direction::PEN_DIRECTION, random: 0.0 };
+        let d = engine(&s).add(Sample { azimuth: 0.7, ..Sample::new(0.0, 0.0, 1.0, 0.0) })[0];
+        assert!((d.angle - 0.7).abs() < 1e-5);
+        s.tip.direction = Direction { angle: 0.0, sources: direction::BASE | direction::RANDOM, random: 100.0 };
+        let mut e = engine(&s);
+        let angles: Vec<f32> = line(&mut e, 0.0, 100.0, 0.0, 5.0, 1000.0, 1.0).iter().map(|d| d.angle).collect();
+        assert!(angles.iter().any(|a| *a > 1.0) && angles.iter().any(|a| *a < -1.0));
+    }
+
+    #[test]
+    fn the_spray_scatters_particles_over_the_brush() {
+        let mut s = flat(100.0);
+        s.spray.on = true;
+        s.spray.density = 8.0;
+        s.spray.size = Length::px(4.0);
+        let dabs = engine(&s).add(Sample::new(0.0, 0.0, 1.0, 0.0));
+        assert_eq!(dabs.len(), 8);
+        assert!(dabs.iter().all(|d| d.x.hypot(d.y) <= 50.0 + 1e-3 && (d.radius - 2.0).abs() < 1e-4));
+        // linked to the brush size: a percentage of it
+        s.spray.size_linked = true;
+        s.spray.size = Length::px(10.0);
+        assert!((engine(&s).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0].radius - 5.0).abs() < 1e-4);
+        // the deviation packs them in the middle or out to the rim
+        let mean = |bias: f32| {
+            let mut s = s.clone();
+            s.spray.bias = bias;
+            s.spray.density = 16.0;
+            let mut e = engine(&s);
+            let d = line(&mut e, 0.0, 400.0, 0.0, 5.0, 1000.0, 1.0);
+            let ys: Vec<f32> = d.iter().map(|d| d.y.abs()).collect();
+            ys.iter().sum::<f32>() / ys.len() as f32
+        };
+        assert!(mean(100.0) < mean(0.0) && mean(0.0) < mean(-100.0), "{} {} {}", mean(100.0), mean(0.0), mean(-100.0));
+    }
+
+    #[test]
+    fn colour_jitter_changes_each_dab_and_the_stroke() {
+        let mut s = flat(10.0);
+        s.jitter.per_dab = true;
+        s.jitter.hue = 60.0;
+        let mut e = StrokeEngine::new(&s, Rgba::from_rgb_hex(0xFF0000), Rgba::WHITE, 1.0, 3);
+        let colours: Vec<u32> =
+            line(&mut e, 0.0, 100.0, 0.0, 5.0, 1000.0, 1.0).iter().map(|d| d.colour.rgb_hex()).collect();
+        assert!(colours.iter().any(|c| *c != 0xFF0000));
+        // never past the hue's reach: red stays between magenta and yellow
+        assert!(colours.iter().all(|c| c & 0xFF0000 == 0xFF0000), "{colours:X?}");
+        // blending with the sub colour
+        let mut s = flat(10.0);
+        s.jitter.per_dab = true;
+        s.jitter.sub_colour = 100.0;
+        let d = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 1.0, 3).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0];
+        assert_eq!(d.colour.rgb_hex(), 0xFFFFFF);
+        // per stroke: one change for the whole stroke
+        let mut s = flat(10.0);
+        s.jitter.per_stroke = true;
+        s.jitter.stroke_luminosity = 50.0;
+        let mut e = StrokeEngine::new(&s, Rgba::from_rgb_hex(0x808080), Rgba::WHITE, 1.0, 9);
+        let colours: Vec<u32> =
+            line(&mut e, 0.0, 50.0, 0.0, 5.0, 1000.0, 1.0).iter().map(|d| d.colour.rgb_hex()).collect();
+        assert!(colours.windows(2).all(|w| w[0] == w[1]) && colours[0] != 0x808080);
+    }
+
+    #[test]
+    fn the_same_seed_lays_the_same_dabs() {
+        let mut s = flat(20.0);
+        s.size_effector = Effector { on: RANDOM, random_min: 0.2, ..Effector::off() };
+        let run = |seed| {
+            let mut e = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 1.0, seed);
+            line(&mut e, 0.0, 100.0, 0.0, 3.0, 1000.0, 1.0)
+        };
+        assert_eq!(run(5), run(5));
+        assert!(run(5) != run(6));
+    }
+
+    #[test]
+    fn the_taper_carries_a_falling_line_on() {
+        let mut s = flat(10.0);
+        s.correction.taper = 10.0;
+        s.size_effector = Effector::pressure(0.0);
+        let mut e = engine(&s);
+        // pressure falling from 1 to 0.5 over the stroke's last part
+        for i in 0..=20 {
+            let p = if i < 10 { 1.0 } else { 1.0 - (i - 10) as f32 * 0.05 };
+            e.add(Sample::new(i as f32 * 2.0, 0.0, p, f64::from(i) * 0.01));
+        }
+        let end = e.finish();
+        let reach = end.more.iter().map(|d| d.x).fold(0.0f32, f32::max);
+        assert!(reach > 45.0, "{reach}");
+        // the tail thins
+        assert!(end.more.last().unwrap().radius < 1.0);
+        // steady pressure (a mouse): no tail
+        let mut e = engine(&s);
+        line(&mut e, 0.0, 40.0, 0.0, 2.0, 1000.0, 1.0);
+        assert!(e.finish().more.iter().all(|d| d.x <= 40.0 + 1e-3));
+        // taper 0: none
+        s.correction.taper = 0.0;
+        assert!(taper_tail(e.path(), 0.0, 10.0).is_empty());
+    }
+
+    #[test]
+    fn post_correction_smooths_the_stroke_after_it_ends() {
+        let mut s = flat(4.0);
+        s.correction.post = true;
+        s.correction.post_strength = 40.0;
+        s.correction.post_by_speed = false;
+        s.correction.post_by_scale = false;
+        let mut e = engine(&s);
+        // a wobbly line
+        for i in 0..=100 {
+            let y = if i % 2 == 0 { 3.0 } else { -3.0 };
+            e.add(Sample::new(i as f32 * 2.0, y, 1.0, f64::from(i) * 0.01));
+        }
+        let redo = e.finish().redo.expect("post correction redoes the stroke");
+        let mid: Vec<&Dab> = redo.iter().filter(|d| d.x > 30.0 && d.x < 170.0).collect();
+        assert!(mid.iter().all(|d| d.y.abs() < 1.0), "{:?}", mid.iter().map(|d| d.y).collect::<Vec<_>>());
+        // its ends stay put
+        assert!(redo.first().unwrap().x < 1.0 && redo.last().unwrap().x > 199.0);
+        // the Bézier option too
+        s.correction.post_bezier = true;
+        let mut e = engine(&s);
+        for i in 0..=100 {
+            e.add(Sample::new(i as f32 * 2.0, if i % 2 == 0 { 3.0 } else { -3.0 }, 1.0, f64::from(i) * 0.01));
+        }
+        assert!(e.finish().redo.unwrap().iter().filter(|d| d.x > 30.0 && d.x < 170.0).all(|d| d.y.abs() < 1.0));
+    }
+
+    #[test]
+    fn continuous_spraying_lays_dabs_while_the_pen_stays_still() {
+        let mut s = flat(10.0);
+        s.stroke.continuous = true;
+        let mut e = engine(&s);
+        e.add(Sample::new(5.0, 5.0, 1.0, 0.0));
+        let held = e.tick(1.0);
+        assert_eq!(held.len(), 30);
+        assert!(held.iter().all(|d| d.x == 5.0 && d.y == 5.0));
+        s.stroke.continuous = false;
+        let mut e = engine(&s);
+        e.add(Sample::new(5.0, 5.0, 1.0, 0.0));
+        assert!(e.tick(1.0).is_empty());
+    }
+
+    #[test]
+    fn the_second_brush_lays_its_own_dabs() {
+        let mut s = flat(20.0);
+        s.dual.on = true;
+        s.dual.size_linked = true;
+        s.dual.size = Length::px(50.0);
+        s.dual.stroke.gap = Gap::Wide;
+        let mut e = engine(&s);
+        let dabs = line(&mut e, 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0);
+        let (dual, main): (Vec<Dab>, Vec<Dab>) = dabs.into_iter().partition(|d| d.dual);
+        assert_eq!(main.len(), 51);
+        // 10 px dabs (half the main size) every 2 px (the wide gap)
+        assert!((dual[0].radius - 5.0).abs() < 1e-4);
+        assert_eq!(dual.len(), 51);
+        // the main dabs carry the opacity; the second's are masks
+        assert!(dual.iter().all(|d| d.opacity == 1.0));
+    }
+
+    #[test]
+    fn a_ribbon_lays_slices_of_its_picture_along_the_line() {
+        let mut s = flat(20.0);
+        s.tip.pictures = vec![3];
+        s.stroke.ribbon = true;
+        let mut e = engine(&s);
+        let dabs = line(&mut e, 0.0, 40.0, 0.0, 2.0, 1000.0, 1.0);
+        let slices: Vec<f32> = dabs.iter().filter_map(|d| d.ribbon.map(|r| r.u)).collect();
+        assert_eq!(slices.len(), dabs.len());
+        // the picture repeats every brush size along the line
+        assert!(slices.iter().all(|u| (0.0..1.0).contains(u)));
+        assert!(slices.windows(2).any(|w| w[1] < w[0]));
+        // a round tip has no ribbon
+        let mut round = flat(20.0);
+        round.stroke.ribbon = true;
+        assert!(engine(&round).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0].ribbon.is_none());
+    }
+
+    #[test]
+    fn bad_samples_lay_nothing() {
+        let mut e = engine(&flat(10.0));
+        assert!(e.add(Sample::new(f32::NAN, 0.0, 1.0, 0.0)).is_empty());
+        assert!(e.add(Sample { tilt: f32::NAN, ..Sample::new(1.0, 1.0, 2.0, 0.0) }).len() == 1);
+        assert_eq!(e.finish(), Finished::default());
+    }
+}

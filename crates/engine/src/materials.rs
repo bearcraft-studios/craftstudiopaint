@@ -1,0 +1,697 @@
+//! The brush tip pictures and paper textures: our own, drawn here procedurally the first time
+//! each is used. Tips are greyscale squares (white = paint) with smaller copies for small dabs;
+//! papers are greyscale squares that tile without seams (white = where paint holds).
+
+use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
+
+/// A tip picture's side, pixels.
+pub const TIP_SIZE: usize = 128;
+/// A paper's side, pixels.
+pub const PAPER_SIZE: usize = 256;
+
+/// The tip pictures, by index (a sub tool's tip lists these).
+pub mod tip {
+    pub const PENCIL_A: u16 = 0;
+    pub const PENCIL_B: u16 = 1;
+    pub const PENCIL_C: u16 = 2;
+    pub const ROUGH_LINE: u16 = 3;
+    pub const FLAT_BRISTLE: u16 = 4;
+    pub const SOFT_BLOT: u16 = 5;
+    pub const SOFT_BLOT_B: u16 = 6;
+    pub const SPLASH_A: u16 = 7;
+    pub const SPLASH_B: u16 = 8;
+    pub const SPLASH_C: u16 = 9;
+    pub const SPLASH_D: u16 = 10;
+    pub const BRUSH_PEN_A: u16 = 11;
+    pub const BRUSH_PEN_B: u16 = 12;
+    pub const DRY_STREAK: u16 = 13;
+    pub const INK_SHADE: u16 = 14;
+    pub const INK_BLOT: u16 = 15;
+    pub const GOUACHE: u16 = 16;
+    pub const INKED_NIB: u16 = 17;
+    pub const FINE_BRISTLE: u16 = 18;
+    pub const OIL_A: u16 = 19;
+    pub const OIL_B: u16 = 20;
+    pub const STIPPLE: u16 = 21;
+    pub const BLENDER_BLOT: u16 = 22;
+    pub const CHARCOAL_A: u16 = 23;
+    pub const CHARCOAL_B: u16 = 24;
+    pub const CHALK: u16 = 25;
+    pub const COLOUR_PENCIL: u16 = 26;
+    pub const SPATTER_A: u16 = 27;
+    pub const SPATTER_B: u16 = 28;
+    pub const SPATTER_C: u16 = 29;
+    pub const SPATTER_D: u16 = 30;
+    pub const SPATTER_E: u16 = 31;
+    pub const NOISE: u16 = 32;
+    pub const SPRAY_BLEED: u16 = 33;
+    pub const SCRAPE: u16 = 34;
+    pub const FIBRE: u16 = 35;
+    pub const SPARKLE: u16 = 36;
+    pub const SOFT_GLOW: u16 = 37;
+    pub const FEATHER: u16 = 38;
+    pub const PETAL: u16 = 39;
+    pub const LEAF_A: u16 = 40;
+    pub const LEAF_B: u16 = 41;
+    pub const LEAF_C: u16 = 42;
+    pub const GRASS: u16 = 43;
+    pub const CLOUD: u16 = 44;
+    pub const STONE_A: u16 = 45;
+    pub const STONE_B: u16 = 46;
+    pub const STONE_C: u16 = 47;
+    pub const STONE_D: u16 = 48;
+    pub const CRACK: u16 = 49;
+    pub const GAUZE: u16 = 50;
+    pub const HATCH_ONE: u16 = 51;
+    pub const HATCH_FOUR: u16 = 52;
+    pub const HATCH_SOFT: u16 = 53;
+    pub const SOOT: u16 = 54;
+    pub const STAR: u16 = 55;
+    pub const DASH: u16 = 56;
+    pub const WAVE: u16 = 57;
+    pub const JAGGED: u16 = 58;
+    /// How many there are.
+    pub const COUNT: usize = 59;
+}
+
+/// The papers, by index.
+pub mod paper {
+    pub const WATERCOLOUR: u16 = 0;
+    pub const ROUGH: u16 = 1;
+    pub const FINE_GRAIN: u16 = 2;
+    pub const DRAWING: u16 = 3;
+    pub const COARSE: u16 = 4;
+    pub const SAND: u16 = 5;
+    pub const IMPASTO: u16 = 6;
+    pub const CLOUD_A: u16 = 7;
+    pub const CLOUD_B: u16 = 8;
+    pub const CANVAS: u16 = 9;
+    pub const COUNT: usize = 10;
+}
+
+/// Each tip picture's name, as the interfaces show it.
+pub const TIP_NAMES: [&str; tip::COUNT] = [
+    "Pencil grain 1",
+    "Pencil grain 2",
+    "Pencil grain 3",
+    "Rough line",
+    "Flat bristles",
+    "Soft blot",
+    "Soft blot 2",
+    "Splash 1",
+    "Splash 2",
+    "Splash 3",
+    "Splash 4",
+    "Brush pen 1",
+    "Brush pen 2",
+    "Dry streak",
+    "Ink shade",
+    "Ink blot",
+    "Gouache",
+    "Inked nib",
+    "Fine bristles",
+    "Oil 1",
+    "Oil 2",
+    "Stipple",
+    "Blender blot",
+    "Charcoal 1",
+    "Charcoal 2",
+    "Chalk",
+    "Coloured pencil",
+    "Spatter 1",
+    "Spatter 2",
+    "Spatter 3",
+    "Spatter 4",
+    "Spatter 5",
+    "Noise",
+    "Spray bleed",
+    "Scrape",
+    "Fibre",
+    "Sparkle",
+    "Soft glow",
+    "Feather",
+    "Petal",
+    "Leaf 1",
+    "Leaf 2",
+    "Leaf 3",
+    "Grass",
+    "Cloud",
+    "Stone 1",
+    "Stone 2",
+    "Stone 3",
+    "Stone 4",
+    "Crack",
+    "Gauze",
+    "Hatching",
+    "Cross-hatching",
+    "Soft hatching",
+    "Soot",
+    "Star",
+    "Dash",
+    "Wave",
+    "Jagged",
+];
+
+/// Each paper's name.
+pub const PAPER_NAMES: [&str; paper::COUNT] = [
+    "Watercolour paper",
+    "Rough paper",
+    "Fine grain",
+    "Drawing paper",
+    "Coarse",
+    "Sand",
+    "Impasto",
+    "Clouds 1",
+    "Clouds 2",
+    "Canvas",
+];
+
+/// A tip picture and its smaller copies (each half the last, down to one pixel).
+#[derive(Debug)]
+pub struct TipImage {
+    levels: Vec<(usize, Vec<u8>)>,
+}
+
+impl TipImage {
+    fn new(pixels: Vec<u8>) -> TipImage {
+        let mut levels = vec![(TIP_SIZE, pixels)];
+        while let Some((n, px)) = levels.last()
+            && *n > 1
+        {
+            let h = n / 2;
+            let mut down = vec![0u8; h * h];
+            for y in 0..h {
+                for x in 0..h {
+                    let at =
+                        |dx: usize, dy: usize| u32::from(px.get((2 * y + dy) * n + 2 * x + dx).copied().unwrap_or(0));
+                    if let Some(d) = down.get_mut(y * h + x) {
+                        *d = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8;
+                    }
+                }
+            }
+            levels.push((h, down));
+        }
+        TipImage { levels }
+    }
+
+    /// The picture at `u`, `v` (0..1 across it), read from the copy whose pixels are about
+    /// `footprint` of the picture's width each (bilinear; 0 outside).
+    pub fn sample(&self, u: f32, v: f32, footprint: f32) -> f32 {
+        if !(u.is_finite() && v.is_finite()) || !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return 0.0;
+        }
+        let want = if footprint.is_finite() && footprint > 0.0 { (1.0 / footprint).max(1.0) } else { TIP_SIZE as f32 };
+        let (n, px) = self
+            .levels
+            .iter()
+            .find(|(n, _)| (*n as f32) <= want * 1.5)
+            .or(self.levels.last())
+            .map_or((0, &[][..]), |(n, p)| (*n, &p[..]));
+        if n == 0 {
+            return 0.0;
+        }
+        let (fx, fy) = (u * n as f32 - 0.5, v * n as f32 - 0.5);
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let at = |x: f32, y: f32| -> f32 {
+            if x < 0.0 || y < 0.0 || x >= n as f32 || y >= n as f32 {
+                return 0.0;
+            }
+            px.get(y as usize * n + x as usize).map_or(0.0, |&p| f32::from(p) / 255.0)
+        };
+        let top = at(x0, y0) + (at(x0 + 1.0, y0) - at(x0, y0)) * tx;
+        let bottom = at(x0, y0 + 1.0) + (at(x0 + 1.0, y0 + 1.0) - at(x0, y0 + 1.0)) * tx;
+        top + (bottom - top) * ty
+    }
+
+    /// The full-size picture, row by row.
+    pub fn pixels(&self) -> &[u8] {
+        self.levels.first().map_or(&[], |(_, p)| &p[..])
+    }
+}
+
+/// A paper texture that tiles.
+#[derive(Debug)]
+pub struct PaperImage {
+    pixels: Vec<u8>,
+}
+
+impl PaperImage {
+    /// The paper at texel (`x`, `y`), wrapping round, bilinear.
+    pub fn sample(&self, x: f32, y: f32) -> f32 {
+        if !(x.is_finite() && y.is_finite()) {
+            return 1.0;
+        }
+        let n = PAPER_SIZE as i64;
+        let (fx, fy) = (x - 0.5, y - 0.5);
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - x0, fy - y0);
+        let at = |x: i64, y: i64| -> f32 {
+            let i = (y.rem_euclid(n) * n + x.rem_euclid(n)) as usize;
+            self.pixels.get(i).map_or(1.0, |&p| f32::from(p) / 255.0)
+        };
+        let (ix, iy) = (x0 as i64, y0 as i64);
+        let top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * tx;
+        let bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * tx;
+        top + (bottom - top) * ty
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+}
+
+static TIPS: [OnceLock<TipImage>; tip::COUNT] = [const { OnceLock::new() }; tip::COUNT];
+static PAPERS: [OnceLock<PaperImage>; paper::COUNT] = [const { OnceLock::new() }; paper::COUNT];
+
+/// Tip picture `id`, drawn the first time it is asked for (none past the last).
+pub fn tip_image(id: u16) -> Option<&'static TipImage> {
+    let slot = TIPS.get(usize::from(id))?;
+    Some(slot.get_or_init(|| TipImage::new(draw_tip(id))))
+}
+
+/// Paper `id`, drawn the first time it is asked for.
+pub fn paper_image(id: u16) -> Option<&'static PaperImage> {
+    let slot = PAPERS.get(usize::from(id))?;
+    Some(slot.get_or_init(|| PaperImage { pixels: draw_paper(id) }))
+}
+
+// ---- drawing the tips ----
+
+fn draw_tip(id: u16) -> Vec<u8> {
+    use tip::*;
+    match id {
+        PENCIL_A | PENCIL_B | PENCIL_C => {
+            let seed = 11 + u32::from(id) * 13;
+            field(TIP_SIZE, |x, y| {
+                let edge = smooth((1.0 - radius(x, y)) * 4.0);
+                let n = fbm(x * 14.0, y * 14.0, 14, 3, seed);
+                edge * contrast(n, 2.2).max(0.15)
+            })
+        }
+        ROUGH_LINE => field(TIP_SIZE, |x, y| {
+            let n = fbm(x * 5.0, y * 5.0, 5, 3, 19);
+            let r = radius(x, y) + (n - 0.5) * 0.5;
+            smooth((1.0 - r) * 6.0) * (0.7 + 0.3 * fbm(x * 20.0, y * 20.0, 20, 2, 3))
+        }),
+        FLAT_BRISTLE | FINE_BRISTLE | OIL_A | OIL_B => {
+            let (hairs, seed) = match id {
+                FLAT_BRISTLE => (48.0, 5),
+                FINE_BRISTLE => (24.0, 9),
+                OIL_A => (36.0, 21),
+                _ => (60.0, 27),
+            };
+            field(TIP_SIZE, |x, y| {
+                let across = (x - 0.5).abs() * 2.0;
+                let along = (y - 0.5).abs() * 2.0;
+                let wobble = fbm(x * 6.0, y * 2.0, 6, 2, seed) * 5.0;
+                let h = 0.5 + 0.5 * (x * hairs + wobble).sin();
+                let body = smooth((1.0 - across) * 4.0) * smooth((1.0 - along) * 2.0);
+                body * (0.3 + 0.7 * h)
+            })
+        }
+        SOFT_BLOT | SOFT_BLOT_B | BLENDER_BLOT => {
+            let seed = 41 + u32::from(id);
+            field(TIP_SIZE, |x, y| {
+                let n = fbm(x * 4.0, y * 4.0, 4, 4, seed);
+                let r = radius(x, y) + (n - 0.5) * 0.4;
+                smooth((1.0 - r) * 1.8) * (0.75 + 0.25 * n)
+            })
+        }
+        SPLASH_A | SPLASH_B | SPLASH_C | SPLASH_D => {
+            let drops = scatter_points(31 + u32::from(id) * 7, 18 + i32::from(id - SPLASH_A) * 6);
+            field(TIP_SIZE, move |x, y| {
+                drops.iter().fold(0.0f32, |acc, &(cx, cy, r)| {
+                    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / (r * 1.4);
+                    acc.max(smooth((1.0 - d) * 3.0) * 0.85)
+                })
+            })
+        }
+        BRUSH_PEN_A | BRUSH_PEN_B => {
+            let seed = 61 + u32::from(id);
+            field(TIP_SIZE, move |x, y| {
+                // a drop shape, round at the bottom and pointed at the top, with fine hairs
+                let (dx, dy) = (x - 0.5, y - 0.55);
+                let w = 0.42 * (1.0 - (-dy * 1.6).max(0.0)).max(0.0);
+                let inside = 1.0 - dx.abs() / w.max(1e-3);
+                let bottom = 1.0 - (dy / 0.4).max(0.0);
+                let hairs = 0.8 + 0.2 * (x * 70.0 + fbm(x * 8.0, y * 3.0, 8, 2, seed) * 4.0).sin();
+                smooth(inside * 4.0) * smooth(bottom * 4.0) * hairs
+            })
+        }
+        DRY_STREAK => field(TIP_SIZE, |x, y| {
+            let streaks = contrast(fbm(x * 3.0, y * 40.0, 3, 3, 71), 3.0);
+            let edge = smooth((1.0 - radius(x, y)) * 3.0);
+            edge * streaks
+        }),
+        INK_SHADE => field(TIP_SIZE, |x, y| {
+            let edge = smooth((1.0 - radius(x, y) - (fbm(x * 6.0, y * 6.0, 6, 3, 73) - 0.5) * 0.3) * 5.0);
+            edge * (0.35 + 0.65 * x)
+        }),
+        INK_BLOT => field(TIP_SIZE, |x, y| {
+            let n = fbm(x * 5.0, y * 5.0, 5, 4, 79);
+            smooth((1.0 - radius(x, y) - (n - 0.5) * 0.45) * 6.0)
+        }),
+        GOUACHE => field(TIP_SIZE, |x, y| {
+            let n = fbm(x * 4.0, y * 4.0, 4, 4, 83);
+            let r = radius(x, y) + (n - 0.5) * 0.55;
+            smooth((1.0 - r) * 5.0) * (0.6 + 0.4 * fbm(x * 16.0, y * 16.0, 16, 2, 7))
+        }),
+        INKED_NIB => field(TIP_SIZE, |x, y| {
+            let n = fbm(x * 9.0, y * 9.0, 9, 2, 89);
+            smooth((1.0 - radius(x, y) - (n - 0.5) * 0.12) * 10.0)
+        }),
+        STIPPLE => field(TIP_SIZE, |x, y| {
+            smooth((1.0 - radius(x, y)) * 3.0) * (0.8 + 0.2 * fbm(x * 10.0, y * 10.0, 10, 2, 97))
+        }),
+        CHARCOAL_A | CHARCOAL_B | CHALK | COLOUR_PENCIL => {
+            let (seed, block) = match id {
+                CHARCOAL_A => (101, 0.0),
+                CHARCOAL_B => (103, 0.2),
+                CHALK => (107, 0.35),
+                _ => (109, 0.0),
+            };
+            field(TIP_SIZE, move |x, y| {
+                let n = fbm(x * 6.0, y * 6.0, 6, 4, seed);
+                let round = 1.0 - radius(x, y);
+                let square = 1.0 - ((x - 0.5).abs() * 2.0).max((y - 0.5).abs() * 2.0);
+                let shape = round * (1.0 - block) + square * block;
+                let edge = smooth((shape - 0.05 + (n - 0.5) * 0.4) * 5.0);
+                edge * contrast(fbm(x * 30.0, y * 30.0, 30, 3, seed + 1), 2.0).max(0.2)
+            })
+        }
+        SPATTER_A | SPATTER_B | SPATTER_C | SPATTER_D | SPATTER_E => {
+            let k = f32::from(id - SPATTER_A);
+            let drops = scatter_points(131 + u32::from(id), 6 + (k as i32) * 3);
+            field(TIP_SIZE, move |x, y| {
+                drops.iter().fold(0.0f32, |acc, &(cx, cy, r)| {
+                    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / (r * (1.6 - k * 0.2));
+                    acc.max(smooth((1.0 - d) * 6.0))
+                })
+            })
+        }
+        NOISE => field(TIP_SIZE, |x, y| {
+            let edge = smooth((1.0 - radius(x, y)) * 2.0);
+            edge * if hash((x * 128.0) as i32, (y * 128.0) as i32, 137) > 0.6 { 1.0 } else { 0.0 }
+        }),
+        SPRAY_BLEED => field(TIP_SIZE, |x, y| {
+            let edge = smooth((1.0 - radius(x, y)) * 1.5);
+            edge * contrast(fbm(x * 12.0, y * 12.0, 12, 3, 139), 1.6)
+        }),
+        SCRAPE => field(TIP_SIZE, |x, y| {
+            let streaks = contrast(fbm(x * 2.0, y * 24.0, 2, 4, 149), 2.4);
+            smooth((1.0 - (x - 0.5).abs() * 2.0) * 3.0) * smooth((1.0 - (y - 0.5).abs() * 2.0) * 3.0) * streaks
+        }),
+        FIBRE => field(TIP_SIZE, |x, y| {
+            let fibres = 0.5 + 0.5 * (y * 50.0 + fbm(x * 4.0, y * 4.0, 4, 3, 151) * 8.0).sin();
+            smooth((1.0 - radius(x, y)) * 1.5) * (0.4 + 0.6 * fibres)
+        }),
+        SPARKLE => field(TIP_SIZE, |x, y| {
+            let (dx, dy) = (x - 0.5, y - 0.5);
+            let r = (dx * dx + dy * dy).sqrt() * 2.0;
+            let a = dy.atan2(dx);
+            let rays = (a * 2.0).cos().abs().powf(40.0) + (a * 2.0 + PI / 2.0).cos().abs().powf(40.0) * 0.5;
+            ((1.0 - r).max(0.0).powf(1.5) * (0.4 + rays) + (1.0 - r * 6.0).max(0.0)).min(1.0)
+        }),
+        SOFT_GLOW => field(TIP_SIZE, |x, y| (1.0 - radius(x, y)).max(0.0).powf(1.8)),
+        FEATHER => field(TIP_SIZE, |x, y| {
+            let (dx, dy) = (x - 0.5, y - 0.5);
+            let width = 0.22 * (1.0 - (dy * 2.0).abs()).max(0.0).sqrt();
+            let vane = 1.0 - dx.abs() / width.max(1e-3);
+            let barbs = 0.6 + 0.4 * ((dy * 2.0 + dx.abs()) * 60.0).sin();
+            let shaft = smooth((1.0 - dx.abs() / 0.012) * 2.0) * smooth((1.0 - (dy * 2.0).abs()) * 8.0);
+            (smooth(vane * 3.0) * barbs).max(shaft)
+        }),
+        PETAL => field(TIP_SIZE, |x, y| {
+            let (dx, dy) = ((x - 0.5) / 0.32, (y - 0.5) / 0.45);
+            let notch = if dy < -0.6 { (dx.abs() * 3.0).min(1.0) } else { 1.0 };
+            smooth((1.0 - (dx * dx + dy * dy).sqrt()) * 6.0) * notch * (0.75 + 0.25 * y)
+        }),
+        LEAF_A | LEAF_B | LEAF_C => {
+            let (w, curl) = match id {
+                LEAF_A => (0.28, 0.0),
+                LEAF_B => (0.2, 0.12),
+                _ => (0.34, -0.08),
+            };
+            field(TIP_SIZE, move |x, y| {
+                let t = (y - 0.08) / 0.84;
+                let mid = 0.5 + curl * (t * PI).sin();
+                let half = w * (t * PI).sin().max(0.0);
+                let d = (x - mid).abs() / half.max(1e-3);
+                let vein = smooth((1.0 - (x - mid).abs() / 0.01) * 2.0) * 0.4;
+                (smooth((1.0 - d) * 6.0) * (1.0 - vein)).clamp(0.0, 1.0)
+            })
+        }
+        GRASS => field(TIP_SIZE, |x, y| {
+            (0..9).fold(0.0f32, |acc, i| {
+                let base = 0.15 + 0.7 * hash(i, 1, 163);
+                let lean = (hash(i, 2, 163) - 0.5) * 0.5;
+                let top = 0.1 + 0.4 * hash(i, 3, 163);
+                if y < top || y > 0.98 {
+                    return acc;
+                }
+                let t = (0.98 - y) / (0.98 - top);
+                let cx = base + lean * t * t;
+                let w = 0.025 * (1.0 - t);
+                acc.max(smooth((1.0 - (x - cx).abs() / w.max(1e-3)) * 3.0))
+            })
+        }),
+        CLOUD => field(TIP_SIZE, |x, y| {
+            let n = fbm(x * 3.0, y * 3.0, 3, 5, 167);
+            smooth((1.0 - radius(x, y) * 1.1 + (n - 0.5) * 0.6) * 1.5) * (0.6 + 0.4 * n)
+        }),
+        STONE_A | STONE_B | STONE_C | STONE_D => {
+            let seed = 171 + u32::from(id) * 3;
+            let corners: Vec<(f32, f32)> = (0..7)
+                .map(|i| {
+                    let a = i as f32 / 7.0 * TAU + hash(i, 0, seed) * 0.6;
+                    let r = 0.3 + 0.15 * hash(i, 1, seed);
+                    (0.5 + a.cos() * r, 0.5 + a.sin() * r)
+                })
+                .collect();
+            field(TIP_SIZE, move |x, y| {
+                let (d, inside) = polygon(&corners, x, y);
+                if inside { (0.7 + 0.3 * fbm(x * 8.0, y * 8.0, 8, 3, seed)) * smooth(d * 30.0) } else { 0.0 }
+            })
+        }
+        CRACK => field(TIP_SIZE, |x, y| {
+            let path = (fbm(y * 4.0, 0.5, 4, 4, 181) - 0.5) * 0.5 + 0.5;
+            let branch = (fbm(y * 6.0 + 3.0, 0.2, 6, 3, 183) - 0.5) * 0.6 + 0.5;
+            let a = smooth((1.0 - (x - path).abs() / 0.03) * 2.0);
+            let b = smooth((1.0 - (x - branch).abs() / 0.015) * 2.0) * if y > 0.4 { 1.0 } else { 0.0 };
+            a.max(b) * smooth((1.0 - (y - 0.5).abs() * 2.0) * 8.0)
+        }),
+        GAUZE | HATCH_ONE | HATCH_FOUR | HATCH_SOFT => {
+            let (lines, cross, soft) = match id {
+                GAUZE => (14.0, true, 0.5),
+                HATCH_ONE => (8.0, false, 0.0),
+                HATCH_FOUR => (8.0, true, 0.0),
+                _ => (8.0, true, 0.6),
+            };
+            field(TIP_SIZE, move |x, y| {
+                let a = (0.5 + 0.5 * ((x + y) * lines * PI).cos()).powf(6.0);
+                let b = if cross { (0.5 + 0.5 * ((x - y) * lines * PI).cos()).powf(6.0) } else { 0.0 };
+                let edge = smooth((1.0 - radius(x, y)) * (4.0 - soft * 3.0));
+                edge * a.max(b) * (1.0 - soft * 0.3 * fbm(x * 6.0, y * 6.0, 6, 2, 191))
+            })
+        }
+        SOOT => field(TIP_SIZE, |x, y| {
+            let edge = smooth((1.0 - radius(x, y)) * 2.0);
+            edge * if hash((x * 64.0) as i32, (y * 64.0) as i32, 193) > 0.75 { 1.0 } else { 0.0 }
+        }),
+        STAR => field(TIP_SIZE, |x, y| {
+            let corners: Vec<(f32, f32)> = (0..10)
+                .map(|i| {
+                    let a = i as f32 / 10.0 * TAU - PI / 2.0;
+                    let r = if i % 2 == 0 { 0.46 } else { 0.19 };
+                    (0.5 + a.cos() * r, 0.5 + a.sin() * r)
+                })
+                .collect();
+            let (d, inside) = polygon(&corners, x, y);
+            if inside { smooth(d * 60.0) } else { 0.0 }
+        }),
+        DASH => field(TIP_SIZE, |x, y| {
+            smooth((1.0 - (x - 0.5).abs() / 0.35) * 8.0) * smooth((1.0 - (y - 0.5).abs() / 0.12) * 8.0)
+        }),
+        WAVE => field(TIP_SIZE, |x, y| {
+            let mid = 0.5 + 0.2 * (x * TAU).sin();
+            smooth((1.0 - (y - mid).abs() / 0.08) * 3.0)
+        }),
+        JAGGED => field(TIP_SIZE, |x, y| {
+            let mid = 0.5 + 0.2 * (1.0 - 4.0 * ((x * 2.0).fract() - 0.5).abs());
+            smooth((1.0 - (y - mid).abs() / 0.07) * 3.0)
+        }),
+        _ => field(TIP_SIZE, |x, y| smooth((1.0 - radius(x, y)) * 8.0)),
+    }
+}
+
+// ---- drawing the papers ----
+
+fn draw_paper(id: u16) -> Vec<u8> {
+    use paper::*;
+    let n = PAPER_SIZE as i32;
+    match id {
+        WATERCOLOUR => field(PAPER_SIZE, |x, y| {
+            let big = fbm(x * 8.0, y * 8.0, 8, 4, 211);
+            let fine = fbm(x * 32.0, y * 32.0, 32, 2, 213);
+            contrast(big * 0.7 + fine * 0.3, 1.6)
+        }),
+        ROUGH => field(PAPER_SIZE, |x, y| contrast(fbm(x * 24.0, y * 24.0, 24, 3, 217), 2.2)),
+        FINE_GRAIN => field(PAPER_SIZE, |x, y| contrast(fbm(x * 64.0, y * 64.0, 64, 2, 219), 2.0)),
+        DRAWING => field(PAPER_SIZE, |x, y| {
+            let tooth = fbm(x * 40.0, y * 40.0, 40, 2, 223);
+            let fibre = 0.5 + 0.5 * ((x * 3.0 + y) * 90.0 + fbm(x * 4.0, y * 4.0, 4, 2, 227) * 10.0).sin();
+            contrast(tooth * 0.75 + fibre * 0.25, 1.8)
+        }),
+        COARSE => field(PAPER_SIZE, |x, y| contrast(fbm(x * 12.0, y * 12.0, 12, 4, 229), 2.6)),
+        SAND => field(PAPER_SIZE, move |x, y| {
+            let (i, j) = ((x * n as f32) as i32, (y * n as f32) as i32);
+            0.35 + 0.65 * hash(i.rem_euclid(n), j.rem_euclid(n), 233)
+        }),
+        IMPASTO => field(PAPER_SIZE, |x, y| {
+            let ridges = 0.5 + 0.5 * ((x + fbm(x * 3.0, y * 3.0, 3, 3, 239) * 0.6) * 18.0 * PI).sin();
+            contrast(ridges * 0.6 + fbm(x * 16.0, y * 16.0, 16, 3, 241) * 0.4, 1.5)
+        }),
+        CLOUD_A => field(PAPER_SIZE, |x, y| contrast(fbm(x * 4.0, y * 4.0, 4, 5, 251), 1.8)),
+        CLOUD_B => field(PAPER_SIZE, |x, y| contrast(fbm(x * 6.0, y * 6.0, 6, 5, 257), 2.4)),
+        CANVAS => field(PAPER_SIZE, |x, y| {
+            let warp = 0.5 + 0.5 * (x * 48.0 * PI).sin();
+            let weft = 0.5 + 0.5 * (y * 48.0 * PI).sin();
+            let checker = if ((x * 24.0) as i32 + (y * 24.0) as i32) % 2 == 0 { warp } else { weft };
+            contrast(checker * 0.7 + fbm(x * 32.0, y * 32.0, 32, 2, 263) * 0.3, 1.4)
+        }),
+        _ => vec![255; PAPER_SIZE * PAPER_SIZE],
+    }
+}
+
+// ---- helpers ----
+
+/// A square greyscale picture of side `n` from `f` over 0..1 × 0..1 (pixel centres).
+fn field(n: usize, f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
+    let mut out = vec![0u8; n * n];
+    for (k, px) in out.iter_mut().enumerate() {
+        let (i, j) = (k % n, k / n);
+        let v = f((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
+        *px = (if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 } * 255.0).round() as u8;
+    }
+    out
+}
+
+/// Distance from the centre, 1 at the inscribed circle.
+fn radius(x: f32, y: f32) -> f32 {
+    ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt() * 2.0
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn contrast(v: f32, k: f32) -> f32 {
+    ((v - 0.5) * k + 0.5).clamp(0.0, 1.0)
+}
+
+/// A hash of a lattice point to 0..1.
+fn hash(x: i32, y: i32, seed: u32) -> f32 {
+    crate::random::pixel_hash(x, y, seed)
+}
+
+/// Value noise on a lattice that repeats every `period` cells (so a picture of it tiles).
+fn value_noise(x: f32, y: f32, period: i32, seed: u32) -> f32 {
+    let (xi, yi) = (x.floor() as i32, y.floor() as i32);
+    let (fx, fy) = (smooth(x - xi as f32), smooth(y - yi as f32));
+    let p = period.max(1);
+    let at = |i: i32, j: i32| hash(i.rem_euclid(p), j.rem_euclid(p), seed);
+    let top = at(xi, yi) + (at(xi + 1, yi) - at(xi, yi)) * fx;
+    let bottom = at(xi, yi + 1) + (at(xi + 1, yi + 1) - at(xi, yi + 1)) * fx;
+    top + (bottom - top) * fy
+}
+
+/// Fractal value noise: `octaves` layers, each at twice the frequency (and period) of the last.
+fn fbm(x: f32, y: f32, period: i32, octaves: u32, seed: u32) -> f32 {
+    let (mut sum, mut amp, mut norm, mut f) = (0.0, 0.5, 0.0, 1.0f32);
+    for o in 0..octaves {
+        sum += amp * value_noise(x * f, y * f, period * f as i32, seed.wrapping_add(o * 7919));
+        norm += amp;
+        amp *= 0.5;
+        f *= 2.0;
+    }
+    sum / norm
+}
+
+/// Drops scattered round the middle: (x, y, radius), all in 0..1.
+fn scatter_points(seed: u32, count: i32) -> Vec<(f32, f32, f32)> {
+    (0..count)
+        .map(|i| {
+            let a = hash(i, 1, seed) * TAU;
+            let d = hash(i, 2, seed).sqrt() * 0.38;
+            (0.5 + a.cos() * d, 0.5 + a.sin() * d, 0.02 + 0.07 * hash(i, 3, seed).powi(2))
+        })
+        .collect()
+}
+
+/// The distance from (`x`, `y`) to the nearest edge of the polygon `corners`, and whether the
+/// point is inside it.
+fn polygon(corners: &[(f32, f32)], x: f32, y: f32) -> (f32, bool) {
+    let mut inside = false;
+    let mut best = f32::MAX;
+    let n = corners.len();
+    for i in 0..n {
+        let (Some(&a), Some(&b)) = (corners.get(i), corners.get((i + 1) % n)) else { continue };
+        if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+            inside = !inside;
+        }
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let len2 = (ex * ex + ey * ey).max(1e-12);
+        let t = (((x - a.0) * ex + (y - a.1) * ey) / len2).clamp(0.0, 1.0);
+        let (px, py) = (a.0 + ex * t - x, a.1 + ey * t - y);
+        best = best.min((px * px + py * py).sqrt());
+    }
+    (best, inside)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tip_is_drawn_with_paint_in_it_and_ink_off_its_corners() {
+        for id in 0..tip::COUNT as u16 {
+            let t = tip_image(id).unwrap();
+            let px = t.pixels();
+            assert_eq!(px.len(), TIP_SIZE * TIP_SIZE);
+            let painted = px.iter().filter(|&&p| p > 32).count();
+            assert!(painted > 40, "tip {id} ({}) is nearly empty: {painted}", TIP_NAMES[id as usize]);
+            // no paint in the very corners, so a turned tip has no square edges
+            assert!(px[0] < 40 && px[TIP_SIZE * TIP_SIZE - 1] < 40, "tip {id}");
+        }
+        assert!(tip_image(tip::COUNT as u16).is_none());
+    }
+
+    #[test]
+    fn tips_read_back_at_any_size_and_zero_outside() {
+        let t = tip_image(tip::SOFT_GLOW).unwrap();
+        assert!(t.sample(0.5, 0.5, 1.0 / 128.0) > 0.9);
+        // a small dab reads a smaller copy: softer, but still paint in the middle
+        let small = t.sample(0.5, 0.5, 1.0 / 4.0);
+        assert!(small > 0.2 && small < t.sample(0.5, 0.5, 1.0 / 128.0), "{small}");
+        assert_eq!(t.sample(-0.1, 0.5, 0.01), 0.0);
+        assert_eq!(t.sample(f32::NAN, 0.5, 0.01), 0.0);
+        assert!(t.sample(0.98, 0.5, 0.01) < 0.05);
+    }
+
+    #[test]
+    fn papers_tile_and_vary() {
+        for id in 0..paper::COUNT as u16 {
+            let p = paper_image(id).unwrap();
+            assert_eq!(p.pixels().len(), PAPER_SIZE * PAPER_SIZE);
+            let (lo, hi) = p.pixels().iter().fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            assert!(hi - lo > 80, "paper {id} is flat: {lo}..{hi}");
+            // the same a whole tile along
+            assert!((p.sample(3.3, 7.7) - p.sample(3.3 + PAPER_SIZE as f32, 7.7 - PAPER_SIZE as f32)).abs() < 1e-5);
+        }
+        assert!(paper_image(paper::COUNT as u16).is_none());
+        assert_eq!(TIP_NAMES.len(), tip::COUNT);
+    }
+}
