@@ -81,6 +81,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
             if st.window_size != size {
                 continue;
             }
+            st.editor.flush();
             st.drawn = st.editor.revision();
             crate::draw(&st.editor, r, &gpu.device, &gpu.queue, &view, (c.width, c.height))
         };

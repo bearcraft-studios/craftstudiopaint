@@ -489,9 +489,19 @@ impl Editor {
             return;
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
-        let Some(layer) = self.document.layer_mut(stroke.layer) else { return };
-        if !stroke.paint.paint(dabs, &mut layer.pixels).is_empty() {
+        let Some(layer) = self.document.layer(stroke.layer) else { return };
+        // into the stroke's buffers now; into the layer when it is next shown (see `flush`)
+        if !stroke.paint.add(dabs, &layer.pixels).is_empty() {
             self.changed();
+        }
+    }
+
+    /// Works the layer under a stroke out again from the dabs laid since the last time: once a
+    /// frame, before the canvas is drawn (and whenever the picture is read mid-stroke).
+    pub fn flush(&mut self) {
+        let Some(stroke) = self.stroke.as_mut() else { return };
+        if let Some(layer) = self.document.layer_mut(stroke.layer) {
+            stroke.paint.flush(&mut layer.pixels);
         }
     }
 
@@ -627,6 +637,7 @@ mod tests {
         plain(&mut e);
         e.stroke_begin(Vec2::new(50.0, 50.0), pen(1.0));
         e.stroke_to(Vec2::new(90.0, 50.0), pen(1.0));
+        e.flush();
         assert!(!e.document().layers[0].pixels.is_clear());
         e.cancel_stroke();
         assert!(e.document().layers[0].pixels.is_clear() && !e.can_undo() && !e.stroking());

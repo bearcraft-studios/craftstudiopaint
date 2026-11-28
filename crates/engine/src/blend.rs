@@ -345,6 +345,12 @@ pub fn from_oklab(c: [f32; 3]) -> [f32; 3] {
 /// raised toward the lighter of the two by `correction` (0..4) quarters.
 pub fn mix(a: [f32; 3], b: [f32; 3], t: f32, perceptual: bool, correction: u8) -> [f32; 3] {
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 && correction == 0 {
+        return b;
+    }
     if !perceptual {
         return zip3(a, b, |x, y| x + (y - x) * t);
     }

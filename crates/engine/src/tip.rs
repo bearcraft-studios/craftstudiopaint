@@ -48,12 +48,17 @@ impl Shape<'_> {
 
     /// How much of the pixel whose centre is (`dx`, `dy`) from the dab's centre the dab covers.
     pub fn coverage(&self, dx: f32, dy: f32) -> f32 {
+        let (s, c) = self.angle.sin_cos();
+        self.coverage_turned(dx, dy, s, c)
+    }
+
+    /// [`Shape::coverage`] with the angle's sine `s` and cosine `c` worked out once for the dab.
+    pub fn coverage_turned(&self, dx: f32, dy: f32, s: f32, c: f32) -> f32 {
         if !(dx.is_finite() && dy.is_finite() && self.radius.is_finite() && self.radius > 0.0) {
             return 0.0;
         }
         // a dab under a pixel wide covers part of one pixel
         let (r, area) = if self.radius < 0.5 { (0.5, (self.radius * 2.0).powi(2)) } else { (self.radius, 1.0) };
-        let (s, c) = self.angle.sin_cos();
         let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
         let (su, sv) = self.scales();
         let (u, v) = (u * su, v * sv);

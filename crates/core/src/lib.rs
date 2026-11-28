@@ -144,7 +144,8 @@ impl Session {
         target: &wgpu::TextureView,
         size: (u32, u32),
     ) -> wgpu::CommandBuffer {
-        let st = self.shared.state.lock();
+        let mut st = self.shared.state.lock();
+        st.editor.flush();
         draw(&st.editor, renderer, device, queue, target, size)
     }
 

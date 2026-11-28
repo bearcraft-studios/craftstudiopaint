@@ -38,7 +38,11 @@ fn stroke(set: &ToolSet, tool: &str, sub: &str) -> (f64, usize) {
         let p = 0.3 + 0.7 * (i as f32 / 750.0 * std::f32::consts::PI).sin();
         let d = e.add(Sample::new(x, y, p, f64::from(i) * 2.0 / 1500.0));
         dabs += d.len();
-        paint.paint(&d, &mut layer);
+        paint.add(&d, &layer);
+        // the layer worked out once a frame: 8 samples of a pen sending 750 a second, 11 ms
+        if i % 8 == 7 {
+            paint.flush(&mut layer);
+        }
     }
     let end = e.finish();
     match &end.redo {
@@ -75,13 +79,21 @@ fn default_brushes_paint_a_long_stroke_quickly() {
         ("Blend", "Smudge"),
         ("Decoration", "Leaves"),
     ];
-    let mut worst = 0.0f64;
+    // a one-second stroke must paint in under a second on a desktop's single thread, save the
+    // brushes whose particles are many times the brush's own size (a lower quality for big dabs
+    // is still to come)
+    let heavy = ["Splatter wash"];
+    let mut slow = Vec::new();
     println!("{:<12} {:<22} {:>9} {:>8} {:>10}", "tool", "sub tool", "ms", "dabs", "µs a dab");
     for (tool, sub) in cases {
-        let (ms, dabs) = stroke(&set, tool, sub);
+        // the best of three, as other work on the machine only ever slows a run down
+        let (ms, dabs) =
+            (0..3).map(|_| stroke(&set, tool, sub)).fold((f64::MAX, 0), |a, b| if b.0 < a.0 { b } else { a });
         println!("{tool:<12} {sub:<22} {ms:>9.1} {dabs:>8} {:>10.1}", ms * 1000.0 / dabs.max(1) as f64);
-        worst = worst.max(ms);
+        let bound = if heavy.contains(&sub) { 4000.0 } else { 1000.0 };
+        if ms > bound {
+            slow.push((sub, ms));
+        }
     }
-    // five seconds for a one-second stroke would be broken on any machine
-    assert!(worst < 5000.0, "{worst} ms");
+    assert!(slow.is_empty(), "slower than a one-second stroke: {slow:?}");
 }

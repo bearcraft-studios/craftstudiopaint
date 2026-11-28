@@ -136,6 +136,9 @@ pub struct Dab {
     pub dual: bool,
 }
 
+/// The smallest step between dabs, pixels (tiny dabs at narrow gaps would otherwise crowd).
+pub const MIN_STEP: f32 = 0.25;
+
 /// A ribbon dab's slice of its picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ribbon {
@@ -494,14 +497,14 @@ impl Walker {
         let mut out = Vec::new();
         let mut at = 0.0;
         let start = self.distance;
-        // bounded: each step moves on at least a twentieth of a pixel
+        // bounded: each step moves on at least a quarter pixel
         for _ in 0..200_000 {
             let here = from.lerp(p, at / length);
             let input = Input { pressure: here.pressure, tilt: here.tilt, velocity: velocity(here.speed), random: 1.0 };
             let size_inout = inout_factor(s, self.target(target::SIZE), start + at, total, here.speed);
             let size = self.base_size(s, zoom) * self.size_effector(s).factor(&input) * size_inout;
             let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, here.speed);
-            let step = (self.gap_share(s, &input, interval_inout) * size).max(0.05);
+            let step = (self.gap_share(s, &input, interval_inout) * size).max(MIN_STEP);
             let next = at + (step - self.since);
             if next > length {
                 self.since += length - at;

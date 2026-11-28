@@ -441,7 +441,8 @@ mod tests {
         t.handle(e, ev(id, phase, PointerKind::Touch, x, y, time))
     }
 
-    fn painted(e: &Editor) -> bool {
+    fn painted(e: &mut Editor) -> bool {
+        e.flush();
         e.document().layers.iter().any(|l| !l.pixels.is_clear())
     }
 
@@ -451,7 +452,7 @@ mod tests {
         t.handle(&mut e, ev(1, Phase::Down, PointerKind::Pen, 100.0, 100.0, 0.0));
         t.handle(&mut e, ev(1, Phase::Move, PointerKind::Pen, 150.0, 100.0, 0.1));
         t.handle(&mut e, ev(1, Phase::Up, PointerKind::Pen, 160.0, 100.0, 0.2));
-        assert!(painted(&e) && e.can_undo() && !e.stroking());
+        assert!(painted(&mut e) && e.can_undo() && !e.stroking());
     }
 
     #[test]
@@ -460,7 +461,7 @@ mod tests {
         t.handle(&mut e, ev(1, Phase::Down, PointerKind::Pen, 100.0, 100.0, 0.0));
         t.handle(&mut e, ev(1, Phase::Move, PointerKind::Pen, 150.0, 100.0, 0.1));
         t.handle(&mut e, ev(1, Phase::Cancel, PointerKind::Pen, 150.0, 100.0, 0.2));
-        assert!(!painted(&e) && !e.can_undo());
+        assert!(!painted(&mut e) && !e.can_undo());
     }
 
     #[test]
@@ -468,9 +469,9 @@ mod tests {
         let (mut e, mut t) = (editor(), Touches::default());
         touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 0.0);
         touch(&mut t, &mut e, 1, Phase::Move, 110.0, 100.0, 0.05);
-        assert!(painted(&e));
+        assert!(painted(&mut e));
         touch(&mut t, &mut e, 2, Phase::Down, 200.0, 100.0, 0.1);
-        assert!(!painted(&e) && !e.can_undo());
+        assert!(!painted(&mut e) && !e.can_undo());
         let before = e.zoom();
         // spread from 90 to 180 apart: twice the zoom
         touch(&mut t, &mut e, 2, Phase::Move, 290.0, 100.0, 0.5);
@@ -479,7 +480,7 @@ mod tests {
         // the finger left behind doesn't draw
         touch(&mut t, &mut e, 1, Phase::Move, 50.0, 50.0, 0.7);
         touch(&mut t, &mut e, 1, Phase::Up, 50.0, 50.0, 0.8);
-        assert!(!painted(&e));
+        assert!(!painted(&mut e));
     }
 
     #[test]
@@ -506,7 +507,7 @@ mod tests {
         touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 0.0);
         touch(&mut t, &mut e, 1, Phase::Move, 150.0, 100.0, 0.5);
         touch(&mut t, &mut e, 2, Phase::Down, 200.0, 150.0, 1.0);
-        assert!(painted(&e) && e.can_undo());
+        assert!(painted(&mut e) && e.can_undo());
     }
 
     #[test]
@@ -514,19 +515,19 @@ mod tests {
         let (mut e, mut t) = (editor(), Touches::default());
         t.handle(&mut e, ev(9, Phase::Down, PointerKind::Pen, 100.0, 100.0, 0.0));
         t.handle(&mut e, ev(9, Phase::Up, PointerKind::Pen, 120.0, 100.0, 0.1));
-        assert!(painted(&e));
+        assert!(painted(&mut e));
         touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 1.0);
         touch(&mut t, &mut e, 2, Phase::Down, 150.0, 100.0, 1.02);
         touch(&mut t, &mut e, 1, Phase::Up, 100.0, 100.0, 1.1);
         assert_eq!(touch(&mut t, &mut e, 2, Phase::Up, 150.0, 100.0, 1.12), Some(TouchOutcome::Undo));
-        assert!(!painted(&e));
+        assert!(!painted(&mut e));
         for (id, x) in [(1, 100.0), (2, 150.0), (3, 200.0)] {
             touch(&mut t, &mut e, id, Phase::Down, x, 100.0, 2.0);
         }
         touch(&mut t, &mut e, 1, Phase::Up, 100.0, 100.0, 2.1);
         touch(&mut t, &mut e, 2, Phase::Up, 150.0, 100.0, 2.1);
         assert_eq!(touch(&mut t, &mut e, 3, Phase::Up, 200.0, 100.0, 2.15), Some(TouchOutcome::Redo));
-        assert!(painted(&e));
+        assert!(painted(&mut e));
         // too slow for a tap
         touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 3.0);
         touch(&mut t, &mut e, 2, Phase::Down, 150.0, 100.0, 3.0);
@@ -538,7 +539,7 @@ mod tests {
         touch(&mut t, &mut e, 2, Phase::Down, 150.0, 100.0, 5.0);
         touch(&mut t, &mut e, 1, Phase::Up, 100.0, 100.0, 5.1);
         assert_eq!(touch(&mut t, &mut e, 2, Phase::Up, 150.0, 100.0, 5.1), None);
-        assert!(painted(&e));
+        assert!(painted(&mut e));
     }
 
     #[test]
@@ -552,7 +553,7 @@ mod tests {
         touch(&mut t, &mut e, 1, Phase::Down, 100.0, 100.0, 1.0);
         touch(&mut t, &mut e, 1, Phase::Move, 150.0, 100.0, 1.1);
         touch(&mut t, &mut e, 1, Phase::Up, 150.0, 100.0, 1.2);
-        assert!(!painted(&e));
+        assert!(!painted(&mut e));
     }
 
     #[test]
@@ -567,7 +568,7 @@ mod tests {
         t.keys = HeldKeys::default();
         t.handle(&mut e, ev(0, Phase::Up, PointerKind::Mouse, 140.0, 90.0, 0.2));
         assert!(e.to_screen().apply(Vec2::ZERO).distance(start + Vec2::new(40.0, -10.0)) < 1e-3);
-        assert!(!painted(&e));
+        assert!(!painted(&mut e));
         // Shift + Space: a quarter turn round the middle
         t.keys = HeldKeys { space: true, shift: true, ..HeldKeys::default() };
         let c = e.view_centre();
@@ -586,12 +587,12 @@ mod tests {
         t.handle(&mut e, ev(0, Phase::Down, PointerKind::Mouse, 100.0, 100.0, 3.0));
         t.handle(&mut e, ev(0, Phase::Up, PointerKind::Mouse, 100.0, 100.0, 3.1));
         assert!(e.zoom() < zoomed);
-        assert!(!painted(&e) && !e.can_undo());
+        assert!(!painted(&mut e) && !e.can_undo());
         // keys up: the pen draws again
         t.keys = HeldKeys::default();
         t.handle(&mut e, ev(0, Phase::Down, PointerKind::Pen, 100.0, 100.0, 4.0));
         t.handle(&mut e, ev(0, Phase::Up, PointerKind::Pen, 120.0, 100.0, 4.1));
-        assert!(painted(&e));
+        assert!(painted(&mut e));
     }
 
     #[test]
