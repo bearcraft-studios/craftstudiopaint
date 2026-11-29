@@ -164,6 +164,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                 sep(),
                 item("Expand selected area...", "", Action::ExpandSelection, selected),
                 item("Shrink selected area...", "", Action::ShrinkSelection, selected),
+                sep(),
+                checked("Quick Mask", "", Action::QuickMask, true, e.quick_mask_on()),
             ]
         }
         6 => vec![

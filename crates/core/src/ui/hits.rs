@@ -67,6 +67,12 @@ pub enum Action {
     CopyPaste,
     /// A new tone layer in the selection's shape.
     ToneFromSelection,
+    /// Quick Mask on or off.
+    QuickMask,
+    /// The canvas cut to the selection's bounds.
+    CropToSelection,
+    /// The canvas window's bottom bar's tools folded away or back (the mouse sizes).
+    FoldBar,
     /// The text typed on the canvas kept, or called off.
     TextDone,
     TextCancel,

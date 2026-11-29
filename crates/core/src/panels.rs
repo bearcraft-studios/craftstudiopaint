@@ -415,6 +415,10 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 (OpSettings::Select(s), op::MAGNETIC) => {
                     PropertyRow::new(id, "Magnetic lasso", Control::Toggle { on: s.magnetic }).greyed()
                 }
+                // the selection pens: their brush's size, tip, density and stabilization
+                (OpSettings::Select(_), item::SIZE | item::HARDNESS | item::FLOW | item::STABILIZATION) => {
+                    return row(id, e.settings());
+                }
                 (OpSettings::Select(s), op::LASSO_MODE) => PropertyRow::new(
                     id,
                     "Lasso selection mode",
@@ -506,6 +510,26 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 }
                 (OpSettings::Gradient(g), item::BLEND_MODE) => {
                     PropertyRow::new(id, "Blending mode", choice(&BlendMode::ALL, g.blend, BlendMode::name))
+                }
+                (OpSettings::LassoFill(t), op::MAGNETIC) => {
+                    PropertyRow::new(id, "Magnetic lasso", Control::Toggle { on: t.magnetic }).greyed()
+                }
+                (OpSettings::LassoFill(t), op::LASSO_MODE) => PropertyRow::new(
+                    id,
+                    "Lasso selection mode",
+                    buttons(&[Icon::LassoSingle, Icon::LassoMulti], usize::from(t.lasso_multi)),
+                ),
+                (OpSettings::LassoFill(t), item::OPACITY) => {
+                    PropertyRow::new(id, "Opacity", slider(0.0, 100.0, 1.0, t.opacity, ""))
+                }
+                (OpSettings::LassoFill(t), item::BLEND_MODE) => {
+                    PropertyRow::new(id, "Blending mode", choice(&BlendMode::ALL, t.blend, BlendMode::name)).greyed()
+                }
+                (OpSettings::LassoFill(t), item::ANTI_ALIASING) => {
+                    PropertyRow::new(id, "Anti-aliasing", buttons(&AA_ICONS, t.anti_aliasing.code() as usize))
+                }
+                (OpSettings::LassoFill(t), item::STABILIZATION) => {
+                    PropertyRow::new(id, "Stabilization", slider(0.0, 100.0, 1.0, f32::from(t.stabilization), ""))
                 }
                 (OpSettings::Text(_), op::APPLY_TO) => {
                     PropertyRow::new(id, "Apply to", buttons(&[Icon::ToolText, Icon::Border], 0)).greyed()
@@ -637,6 +661,10 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
             }
         }
         (OpSettings::Text(_), op::DRAG | op::FONT | op::TEXT_SELECT_MODE) => {}
+        (OpSettings::LassoFill(t), op::LASSO_MODE) => t.lasso_multi = index == 1,
+        (OpSettings::LassoFill(t), item::OPACITY) => t.opacity = value.clamp(0.0, 100.0).round(),
+        (OpSettings::LassoFill(t), item::ANTI_ALIASING) => t.anti_aliasing = AntiAliasing::from_code(index as i32),
+        (OpSettings::LassoFill(t), item::STABILIZATION) => t.stabilization = value.clamp(0.0, 100.0).round() as u8,
         _ => return false,
     }
     true
@@ -738,7 +766,11 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         });
     }
     if let Some(op) = e.tools_mut().op_mut() {
-        return set_op(op, id, value);
+        // the selection pens' brush rows are set as a brush's
+        let pen = matches!(op, OpSettings::Select(s) if s.shape == craftstudiopaint_engine::optools::SelectShape::Pen);
+        if !(pen && matches!(id, item::SIZE | item::HARDNESS | item::FLOW | item::STABILIZATION)) {
+            return set_op(op, id, value);
+        }
     }
     let on = value >= 0.5;
     let index = value.round().max(0.0) as usize;

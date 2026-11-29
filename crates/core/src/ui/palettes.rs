@@ -304,10 +304,10 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                             Some(OpSettings::Gradient(gt)) => Some(gradient_colours(gt, e, true)),
                             _ => None,
                         });
-                        // a tool that lays no strokes shows its icon, not a stroke
-                        let preview = sub
-                            .op
-                            .is_none()
+                        // a tool that lays no strokes shows its icon, not a stroke (the selection
+                        // pens their stroke, as measured)
+                        let pen = matches!(&sub.op, Some(OpSettings::Select(st)) if st.shape == SelectShape::Pen);
+                        let preview = (sub.op.is_none() || pen)
                             .then_some(images::PREVIEW | ((t as u64) << 16) | ((g as u64) << 8) | s as u64);
                         (sub.name.clone(), preview, sub_tool_icon(sub.op.as_ref(), icon))
                     })
@@ -368,8 +368,10 @@ fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
             SelectShape::Rectangle => Icon::ToolSelection,
             SelectShape::Ellipse => Icon::GradEllipse,
             SelectShape::Polyline => Icon::ToolCorrectLine,
+            SelectShape::Pen => Icon::PenEdit,
         },
         Some(OpSettings::Fill(_)) => Icon::ToolFill,
+        Some(OpSettings::LassoFill(_)) => Icon::LassoSingle,
         Some(OpSettings::Gradient(_)) => Icon::ToolGradient,
         Some(OpSettings::Text(_)) => Icon::ToolText,
         None => tool,

@@ -93,6 +93,8 @@ struct Snapshot {
     on_mask: bool,
     /// What was selected (none: nothing, so everything can be painted).
     selection: Option<Selected>,
+    /// Quick Mask: its layer, and the layer chosen before it.
+    quick_mask: Option<(LayerId, LayerId)>,
 }
 
 /// A stroke under way.
@@ -171,6 +173,8 @@ pub struct Editor {
     /// What is selected (none: nothing, so everything can be painted), and what was last.
     selection: Option<Selected>,
     last_selection: Option<Selected>,
+    /// Quick Mask: its layer, and the layer chosen before it.
+    quick_mask: Option<(LayerId, LayerId)>,
     /// A selection, gradient or polyline being drawn.
     job: Option<ops::Job>,
     /// A text being typed on the canvas.
@@ -212,6 +216,7 @@ impl Editor {
             stroke: None,
             selection: None,
             last_selection: None,
+            quick_mask: None,
             job: None,
             text_edit: None,
             held: (false, false),
@@ -269,14 +274,20 @@ impl Editor {
             layer: self.layer,
             on_mask: self.on_mask,
             selection: self.selection.clone(),
+            quick_mask: self.quick_mask,
         }
     }
 
     fn restore(&mut self, s: Snapshot) {
+        // a step that changed the canvas's size (a crop) brings its picture's size back too
+        if s.document.size() != self.document.size() {
+            self.composite = Composite::new(s.document.width, s.document.height);
+        }
         self.document = s.document;
         self.layer = s.layer;
         self.on_mask = s.on_mask;
         self.selection = s.selection.filter(|sel| sel.fits(self.document.size()));
+        self.quick_mask = s.quick_mask.filter(|(id, _)| self.document.layer(*id).is_some());
         if self.document.layer(self.layer).is_none() {
             self.layer = self.document.layers.last().map_or(0, |l| l.id);
         }
@@ -552,6 +563,7 @@ impl Editor {
         self.document = document;
         self.selection = None;
         self.last_selection = None;
+        self.quick_mask = None;
         self.text_edit = None;
         self.history.clear();
         self.flipped = false;

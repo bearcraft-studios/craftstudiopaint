@@ -409,18 +409,47 @@ fn canvas_bars(out: &mut Out, ui: &Ui, e: &Editor, f: &layout::Frame, th: &Theme
         out.hit(r, Hit::Slider(id));
     };
     let row = R::new(b.x, b.y + 1.5, b.w, b.h - 3.0);
-    field(out, R::new(row.x + 2.0, row.y, 40.0, row.h), format!("{:.1}", e.zoom() * 100.0), super::hits::FieldId::Zoom);
-    wedge(out, R::new(row.x + 44.0, row.y, 30.0, row.h), zoom_position(e.zoom()), SliderId::Zoom);
-    field(
-        out,
-        R::new(row.x + 78.0, row.y, 32.0, row.h),
-        format!("{:.1}", e.rotation_degrees()),
-        super::hits::FieldId::Angle,
-    );
-    wedge(out, R::new(row.x + 112.0, row.y, 30.0, row.h), (e.rotation_degrees() + 180.0) / 360.0, SliderId::Angle);
+    let zoom_text = format!("{:.1}", e.zoom() * 100.0);
+    let angle_text = format!("{:.1}", e.rotation_degrees());
+    let angle_at = (e.rotation_degrees() + 180.0) / 360.0;
+    let scroll_from = if ui.work.size == layout::InterfaceSize::Mouse {
+        // the mouse sizes (measured at 150 %): wider fields and wedges, and buttons beside them
+        // (zoom out, in, 100 %; turn left, right, back), then a button folding them away
+        let px = |v: f32| v / 1.5;
+        let mut x = row.x;
+        if !ui.bar_folded {
+            field(out, R::new(x + px(1.0), row.y, px(84.0), row.h), zoom_text, super::hits::FieldId::Zoom);
+            wedge(out, R::new(x + px(85.0), row.y, px(63.0), row.h), zoom_position(e.zoom()), SliderId::Zoom);
+            let button = |out: &mut Out, centre: f32, icon: Icon, action: Action| {
+                let r = R::new(x + px(centre) - 10.0, b.y, 20.0, b.h);
+                out.icon(r, icon, 11.0, th.icon);
+                out.hit(r, Hit::Act(action));
+            };
+            button(out, 164.5, Icon::ZoomOut, Action::Cmd(Command::ZoomOut));
+            button(out, 194.5, Icon::ZoomIn, Action::Cmd(Command::ZoomIn));
+            button(out, 224.5, Icon::ActualSize, Action::Cmd(Command::ActualSize));
+            field(out, R::new(x + px(242.0), row.y, px(70.0), row.h), angle_text, super::hits::FieldId::Angle);
+            wedge(out, R::new(x + px(312.0), row.y, px(76.0), row.h), angle_at, SliderId::Angle);
+            button(out, 405.0, Icon::RotateLeft, Action::Cmd(Command::RotateLeft));
+            button(out, 433.0, Icon::RotateRight, Action::Cmd(Command::RotateRight));
+            button(out, 464.0, Icon::ResetRotation, Action::RotateTo(0));
+            x += px(480.0);
+        }
+        let fold = R::new(x, b.y, px(18.0), b.h);
+        out.rect(fold, th.scroll_thumb);
+        out.icon(fold, if ui.bar_folded { Icon::ChevronRight } else { Icon::ChevronLeft }, 9.0, th.icon);
+        out.hit(fold, Hit::Act(Action::FoldBar));
+        fold.right() - row.x
+    } else {
+        field(out, R::new(row.x + 2.0, row.y, 40.0, row.h), zoom_text, super::hits::FieldId::Zoom);
+        wedge(out, R::new(row.x + 44.0, row.y, 30.0, row.h), zoom_position(e.zoom()), SliderId::Zoom);
+        field(out, R::new(row.x + 78.0, row.y, 32.0, row.h), angle_text, super::hits::FieldId::Angle);
+        wedge(out, R::new(row.x + 112.0, row.y, 30.0, row.h), angle_at, SliderId::Angle);
+        150.0
+    };
     // the scroll bars: where the window sits along all the view can scroll over
     let (cw, ch) = e.canvas_size();
-    let track = R::new(row.x + 150.0, b.y, (f.vscroll.x - row.x - 150.0).max(0.0), b.h);
+    let track = R::new(row.x + scroll_from, b.y, (f.vscroll.x - row.x - scroll_from).max(0.0), b.h);
     let (h0, h1, v0, v1) = scroll_thumbs(e, f.canvas, ui.density, cw, ch);
     out.rect(track, th.scroll_track);
     let thumb = R::new(track.x + track.w * h0, track.y + 2.0, (track.w * (h1 - h0)).max(8.0), track.h - 4.0);
@@ -443,7 +472,7 @@ const MAX_DASHED: usize = 20_000;
 /// built yet, shown greyed); the last stands after a separator.
 const LAUNCHER: [(Icon, Option<Action>); 13] = [
     (Icon::Deselect, Some(Action::Deselect)),
-    (Icon::Crop, None),
+    (Icon::Crop, Some(Action::CropToSelection)),
     (Icon::Invert, Some(Action::InvertSelection)),
     (Icon::Expand, Some(Action::ExpandSelection)),
     (Icon::Shrink, Some(Action::ShrinkSelection)),

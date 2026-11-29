@@ -551,3 +551,139 @@ fn the_font_list_opens_on_the_font_row_and_chooses_a_face() {
     r.click(Hit::PopupItem(0));
     assert_eq!(crate::panels::text_font(&r.e), craftstudiopaint_engine::fonts::faces()[0].info.postscript);
 }
+
+/// Takes sub tool `name` of tool `tool` in hand.
+fn take_sub(e: &mut Editor, tool: &str, name: &str) {
+    e.select_tool_named(tool);
+    let i = e.tools().group().and_then(|g| g.sub_tools.iter().position(|s| s.name == name)).expect("the sub tool");
+    e.tools_mut().select_sub_tool(i);
+}
+
+#[test]
+fn the_selection_pen_paints_a_selection_and_erase_selection_takes_it_away() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    take_sub(&mut r.e, "Selection area", "Selection pen");
+    // its rows as measured, and its size in the strip's brush size
+    let rows: Vec<String> = crate::panels::property_rows(&r.e).into_iter().map(|row| row.label).collect();
+    assert_eq!(rows, ["Selection mode", "Brush size", "Anti-aliasing", "Hardness", "Brush density", "Stabilization"]);
+    assert_eq!(r.e.settings().size_px(), 30.0);
+    let c = r.ui.canvas_rect();
+    let (x0, y) = (c.x + 200.0, c.y + 200.0);
+    r.ev(Phase::Down, x0, y);
+    for k in 1..=10 {
+        r.ev(Phase::Move, x0 + k as f32 * 20.0, y);
+    }
+    r.ev(Phase::Up, x0 + 200.0, y);
+    let sel = r.e.selection().expect("a selection painted").bounds;
+    // about the pen's width tall (30 canvas px at the fitted zoom's scale)
+    let tall = (sel.y1 - sel.y0) as f32 * r.e.zoom();
+    assert!((tall - 30.0 * r.e.zoom().max(0.0) / r.e.zoom()).abs() < 40.0, "{sel:?}");
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Selection area/Selection area/Selection pen"));
+    // the erase pen across the middle cuts it in two
+    take_sub(&mut r.e, "Selection area", "Erase selection");
+    r.ev(Phase::Down, x0 + 100.0, y - 60.0);
+    r.ev(Phase::Move, x0 + 100.0, y);
+    r.ev(Phase::Up, x0 + 100.0, y + 60.0);
+    let s = r.e.selection().expect("still a selection");
+    let mid = r.e.screen_to_canvas(Vec2::new(x0 + 100.0, y)).expect("on the canvas");
+    assert_eq!(s.selection.at(mid.x as i32, mid.y as i32), 0);
+}
+
+#[test]
+fn quick_mask_turns_the_selection_into_a_red_layer_and_back() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let base = r.e.layer();
+    r.e.select_all();
+    r.e.shrink_selection(100.0, false, true);
+    let had = r.e.selection().expect("selected").selection.clone();
+    r.ui.act(&mut r.e, &mut r.t, Action::QuickMask);
+    assert!(r.e.quick_mask_on() && r.e.selection().is_none());
+    let l = r.e.document().layer(r.e.layer()).expect("the quick mask layer").clone();
+    assert_eq!((l.name.as_str(), l.opacity), ("Quick Mask", 0.5));
+    assert!(l.colour.on && l.colour.main.rgb_hex() == 0xFF0000);
+    assert_eq!((l.pixels.pixel(800, 600)[3], l.pixels.pixel(10, 10)[3]), (255, 0));
+    // the menu shows it ticked
+    let select = menus::items(5, &r.e, LayoutKind::Desktop, true);
+    assert!(select.iter().any(|i| i.label == "Quick Mask" && i.checked));
+    // painting on it adds to what will be selected
+    r.e.select_tool_named("Pen");
+    // outside what was selected: canvas (50, 50)
+    let at = r.e.to_screen().apply(Vec2::new(50.0, 50.0));
+    r.ev(Phase::Down, at.x, at.y);
+    r.ev(Phase::Move, at.x + 5.0, at.y);
+    r.ev(Phase::Up, at.x + 10.0, at.y);
+    r.ui.act(&mut r.e, &mut r.t, Action::QuickMask);
+    assert!(!r.e.quick_mask_on());
+    assert_eq!(r.e.layer(), base);
+    assert!(r.e.document().all().iter().all(|l| l.name != "Quick Mask"));
+    let back = r.e.selection().expect("selected again").selection.clone();
+    assert_eq!(back.at(800, 600), had.at(800, 600));
+    assert_eq!(had.at(52, 50), 0);
+    assert!(back.at(52, 50) > 0);
+    // both are undo steps
+    assert!(r.e.undo() && r.e.undo() && r.e.quick_mask_on());
+}
+
+#[test]
+fn the_lasso_fill_fills_the_shape_drawn_and_the_launcher_crops_to_the_selection() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    take_sub(&mut r.e, "Fill", "Lasso fill");
+    let rows: Vec<String> = crate::panels::property_rows(&r.e).into_iter().map(|row| row.label).collect();
+    assert_eq!(
+        rows,
+        ["Magnetic lasso", "Lasso selection mode", "Opacity", "Blending mode", "Anti-aliasing", "Stabilization"]
+    );
+    r.e.set_colour(Rgba::from_rgb_hex(0x00FF00));
+    let c = r.ui.canvas_rect();
+    // round a square, a move every 10 units (the pointer's samples)
+    let pts = [(200.0f32, 200.0f32), (400.0, 200.0), (400.0, 400.0), (200.0, 400.0), (200.0, 210.0)];
+    r.ev(Phase::Down, c.x + pts[0].0, c.y + pts[0].1);
+    for w in pts.windows(2) {
+        for k in 1..=20 {
+            let t = k as f32 / 20.0;
+            r.ev(Phase::Move, c.x + w[0].0 + (w[1].0 - w[0].0) * t, c.y + w[0].1 + (w[1].1 - w[0].1) * t);
+        }
+    }
+    r.ev(Phase::Up, c.x + 200.0, c.y + 210.0);
+    let inside = r.e.screen_to_canvas(Vec2::new(c.x + 300.0, c.y + 300.0)).expect("on the canvas");
+    let outside = r.e.screen_to_canvas(Vec2::new(c.x + 100.0, c.y + 100.0)).expect("on the canvas");
+    let px =
+        |e: &Editor, p: Vec2| e.document().layer(e.layer()).map_or([0; 4], |l| l.pixels.pixel(p.x as u32, p.y as u32));
+    assert_eq!(px(&r.e, inside), [0, 255, 0, 255]);
+    assert_eq!(px(&r.e, outside)[3], 0);
+    // crop: the canvas becomes the selection's box, the paint moved with it
+    r.e.select_all();
+    r.e.shrink_selection(300.0, false, true);
+    let b = r.e.selection().expect("selected").bounds;
+    r.ui.act(&mut r.e, &mut r.t, Action::CropToSelection);
+    assert_eq!(r.e.canvas_size(), ((b.x1 - b.x0) as u32, (b.y1 - b.y0) as u32));
+    assert!(r.e.selection().is_none());
+    let moved = Vec2::new(inside.x - b.x0 as f32, inside.y - b.y0 as f32);
+    assert_eq!(px(&r.e, moved), [0, 255, 0, 255]);
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Crop"));
+    assert!(r.e.undo());
+    assert_eq!(r.e.canvas_size(), (1600, 1200));
+}
+
+#[test]
+fn the_mouse_sizes_bottom_bar_has_zoom_and_turn_buttons_that_fold_away() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    // the touch sizes: no buttons in the bar
+    assert!(r.find(Hit::Act(Action::FoldBar)).is_none());
+    r.ui.set_touch_screen(&mut r.e, false);
+    let z = r.e.zoom();
+    r.click(Hit::Act(Action::Cmd(Command::ZoomIn)));
+    assert!(r.e.zoom() > z);
+    r.click(Hit::Act(Action::Cmd(Command::RotateLeft)));
+    assert!((r.e.rotation_degrees() + 5.0).abs() < 1e-3);
+    r.click(Hit::Act(Action::RotateTo(0)));
+    assert!(r.e.rotation_degrees().abs() < 1e-3);
+    // measured at 150 %: the zoom field 84 px wide, the angle field 242 px from the bar's left
+    let zf = r.rect(Hit::Field(FieldId::Zoom));
+    let af = r.rect(Hit::Field(FieldId::Angle));
+    assert!(((zf.w * 1.5) - 84.0).abs() < 0.01 && ((af.x - zf.x + 1.0 / 1.5) * 1.5 - 242.0).abs() < 0.01);
+    let track = r.rect(Hit::Slider(SliderId::HScroll));
+    r.click(Hit::Act(Action::FoldBar));
+    assert!(r.find(Hit::Field(FieldId::Zoom)).is_none());
+    assert!(r.rect(Hit::Slider(SliderId::HScroll)).w > track.w);
+}

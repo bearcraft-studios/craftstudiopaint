@@ -50,9 +50,26 @@ impl Selected {
 /// A selection, polyline or gradient being drawn (canvas pixels).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Job {
-    Shape { shape: SelectShape, mode: SelectMode, from: Vec2, to: Vec2, points: Vec<Vec2> },
-    Polyline { mode: SelectMode, points: Vec<Vec2>, last: f64 },
-    Gradient { from: Vec2, to: Vec2 },
+    Shape {
+        shape: SelectShape,
+        mode: SelectMode,
+        from: Vec2,
+        to: Vec2,
+        points: Vec<Vec2>,
+    },
+    Polyline {
+        mode: SelectMode,
+        points: Vec<Vec2>,
+        last: f64,
+    },
+    Gradient {
+        from: Vec2,
+        to: Vec2,
+    },
+    /// The lasso fill's shape being drawn.
+    LassoFill {
+        points: Vec<Vec2>,
+    },
 }
 
 /// A text being typed: its layer and the editor before it was made.
@@ -125,6 +142,7 @@ impl Editor {
                 Some(Overlay { points: p, closed: false })
             }
             Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false }),
+            Job::LassoFill { points } => Some(Overlay { points: points.clone(), closed: false }),
         }
     }
 
@@ -180,6 +198,95 @@ impl Editor {
             None => self.canvas_selection(Selection::all),
         };
         self.change_selection(Some(new))
+    }
+
+    /// The canvas cut to the selection's bounds (the launcher's crop): one undo step; nothing
+    /// is selected after.
+    pub fn crop_to_selection(&mut self) -> bool {
+        let Some(sel) = self.selection.as_ref() else { return false };
+        let b = sel.bounds;
+        if b.is_empty() || (b.x0, b.y0, b.x1, b.y1) == (0, 0, self.document.width as i32, self.document.height as i32) {
+            return false;
+        }
+        self.end_stroke();
+        self.name_step("Crop");
+        let before = self.snapshot();
+        let doc = self.document.cropped(b);
+        self.composite = Composite::new(doc.width, doc.height);
+        self.document = doc;
+        self.selection = None;
+        self.last_selection = None;
+        self.quick_mask = None;
+        if self.document.layer(self.layer).is_none() {
+            self.layer = self.document.layers.last().map_or(0, |l| l.id);
+        }
+        self.record(before);
+        self.fit();
+        true
+    }
+
+    /// Whether Quick Mask is on.
+    pub fn quick_mask_on(&self) -> bool {
+        self.quick_mask.is_some()
+    }
+
+    /// Quick Mask on: the selection becomes a layer of its own ("Quick Mask", at 50 %, its layer
+    /// colour red: the selected area shows red), chosen to paint more of it or erase some, and
+    /// nothing is selected meanwhile; off: the layer's pixels become the selection again and the
+    /// layer goes (measured). Each an undo step.
+    pub fn toggle_quick_mask(&mut self) -> bool {
+        self.end_stroke();
+        let before = self.snapshot();
+        self.name_step("Quick Mask");
+        let (w, h) = self.canvas_size();
+        match self.quick_mask.take() {
+            None => {
+                let sel = self.selection.take();
+                let prev = self.layer;
+                let id = self.document.add_above(Some(self.layer), LayerKind::Raster);
+                if let Some(l) = self.document.layer_mut(id) {
+                    l.name = "Quick Mask".to_owned();
+                    l.opacity = 0.5;
+                    l.colour.on = true;
+                    l.colour.main = Rgba::new(1.0, 0.0, 0.0, 1.0);
+                    if let Some(s) = sel.as_ref() {
+                        for y in 0..h {
+                            for x in 0..w {
+                                let a = s.selection.at(x as i32, y as i32);
+                                if a > 0 {
+                                    l.pixels.set_pixel(x, y, [0, 0, 0, a]);
+                                }
+                            }
+                        }
+                    }
+                    l.pixels.drop_clear_tiles();
+                }
+                if sel.is_some() {
+                    self.last_selection = sel;
+                }
+                self.layer = id;
+                self.on_mask = false;
+                self.quick_mask = Some((id, prev));
+            }
+            Some((id, prev)) => {
+                let cover: Vec<u8> = match self.document.layer(id) {
+                    Some(l) => {
+                        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| l.pixels.pixel(x, y)[3]).collect()
+                    }
+                    None => vec![0; w as usize * h as usize],
+                };
+                self.document.remove(id);
+                self.selection = Selection::from_cover(w, h, cover).and_then(Selected::new);
+                if self.document.layer(prev).is_some() {
+                    self.layer = prev;
+                } else if self.document.layer(self.layer).is_none() {
+                    self.layer = self.document.layers.last().map_or(0, |l| l.id);
+                }
+                self.on_mask = false;
+            }
+        }
+        self.record(before);
+        true
     }
 
     /// The selection grown by `px` pixels, its corners square or `round`.
@@ -241,6 +348,11 @@ impl Editor {
                 self.mark_changed();
                 true
             }
+            OpSettings::LassoFill(_) => {
+                self.job = Some(Job::LassoFill { points: vec![p] });
+                self.mark_changed();
+                true
+            }
             OpSettings::Text(t) => {
                 if self.text_edit.is_some() {
                     self.text_commit();
@@ -297,6 +409,11 @@ impl Editor {
                 }
             }
             Some(Job::Gradient { to, .. }) => *to = p,
+            Some(Job::LassoFill { points }) => {
+                if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
+                    points.push(p);
+                }
+            }
             Some(Job::Polyline { .. }) => self.hover = Some(p),
             None => return,
         }
@@ -324,6 +441,11 @@ impl Editor {
                         Some(Selection::ellipse(w, h, from, to, smooth))
                     }
                     SelectShape::Lasso if points.len() >= 3 => Some(Selection::polygon(w, h, &points, smooth)),
+                    SelectShape::Pen if !points.is_empty() => {
+                        let s = self.tools.settings();
+                        let steady = steadied(&points, usize::from(s.correction.stabilization));
+                        Some(Selection::pen(w, h, &steady, s.size_px(), smooth, s.tip.hardness, s.tip.flow))
+                    }
                     _ => None,
                 };
                 match shape_sel {
@@ -343,7 +465,36 @@ impl Editor {
                 self.gradient_between(from, to);
                 self.mark_changed();
             }
+            Job::LassoFill { points } => {
+                self.lasso_fill(&points);
+                self.mark_changed();
+            }
         }
+    }
+
+    /// Fills the shape drawn through `points` (closed back to the first) on the chosen layer
+    /// with the main colour, as the lasso fill's settings say; inside the selection when there
+    /// is one.
+    fn lasso_fill(&mut self, points: &[Vec2]) -> bool {
+        let Some(OpSettings::LassoFill(t)) = self.tools.op().cloned() else { return false };
+        if points.len() < 3 {
+            return false;
+        }
+        let Some(id) = self.paintable_raster() else { return false };
+        let (w, h) = self.canvas_size();
+        let steady = steadied(points, usize::from(t.stabilization));
+        let shape = Selection::polygon(w, h, &steady, t.anti_aliasing != AntiAliasing::None);
+        let before = self.snapshot();
+        let colour = self.colour;
+        let sel = self.selection.as_ref().map(|s| s.selection.clone());
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let keep = l.lock_alpha;
+        let changed = flood::apply_cover(&mut l.pixels, shape.cover(), colour, t.opacity / 100.0, keep, sel.as_ref());
+        if changed.is_empty() {
+            return false;
+        }
+        self.record(before);
+        true
     }
 
     /// The polyline under way is closed and becomes the selection (Enter, a double press, or a
@@ -681,6 +832,25 @@ impl Editor {
         self.restore(te.before);
         true
     }
+}
+
+/// `points` steadied as the brushes' stabilization steadies a pen: each the mean of the `level`
+/// points round it (measured on strokes), the ends kept.
+fn steadied(points: &[Vec2], level: usize) -> Vec<Vec2> {
+    if level <= 1 || points.len() < 3 {
+        return points.to_vec();
+    }
+    let half = level / 2;
+    let n = points.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (i.saturating_sub(half), (i + half).min(n - 1));
+            let span = points.get(a..=b).unwrap_or_default();
+            let k = span.len().max(1) as f32;
+            let sum = span.iter().fold(Vec2::ZERO, |s, p| Vec2::new(s.x + p.x, s.y + p.y));
+            Vec2::new(sum.x / k, sum.y / k)
+        })
+        .collect()
 }
 
 /// The corners of the box from `a` to `b`.

@@ -198,6 +198,8 @@ pub struct Ui {
     pending: Option<Pending>,
     /// The New dialog's values when last OK'd.
     pub(crate) last_new: Option<NewCanvas>,
+    /// The bottom bar's tools folded away (the mouse sizes).
+    pub(crate) bar_folded: bool,
 }
 
 impl Ui {
@@ -236,6 +238,7 @@ impl Ui {
             app_density: 1.0,
             pending: None,
             last_new: None,
+            bar_folded: false,
         }
     }
 
@@ -1072,6 +1075,17 @@ impl Ui {
             }
             Action::ToneFromSelection => {
                 e.tone_from_selection();
+            }
+            Action::QuickMask => {
+                e.toggle_quick_mask();
+            }
+            Action::FoldBar => self.bar_folded = !self.bar_folded,
+            Action::CropToSelection => {
+                if e.crop_to_selection() {
+                    self.images.clear();
+                    self.sync_viewport(e);
+                    e.fit();
+                }
             }
             Action::TextDone => {
                 self.field = None;
