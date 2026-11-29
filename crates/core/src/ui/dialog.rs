@@ -1,9 +1,10 @@
 //! The dialogs: New (the canvas's name, size, resolution and paper), Preferences (the interface's
-//! colours and layout), About, and messages. Each is drawn over the window, the rest of it held.
+//! colours, its touch or mouse sizes and layout), Expand and Shrink selected area, About, and
+//! messages. Each is drawn over the window, the rest of it held.
 
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
-use super::layout::{LayoutKind, TEXT};
+use super::layout::{InterfaceSize, LayoutKind, TEXT};
 use super::theme::{Theme, ThemeKind};
 
 /// The New dialog's size list: name, width and height in millimetres (none: Custom).
@@ -38,11 +39,33 @@ pub struct NewCanvas {
     pub size: usize,
 }
 
+/// The Expand / Shrink selected area dialog's values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionChange {
+    /// Shrinking (else expanding).
+    pub shrink: bool,
+    /// Pixels.
+    pub width: f32,
+    /// Round corners (else square).
+    pub round: bool,
+    /// Shrinks from the canvas's edge too.
+    pub at_edge: bool,
+}
+
+/// The widths a selection may grow or shrink by, pixels.
+pub const MAX_SELECTION_CHANGE: f32 = 1000.0;
+
 /// An open dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     NewCanvas(NewCanvas),
-    Preferences { theme: ThemeKind, kind: LayoutKind },
+    /// `size` is the touch option's (none where the option isn't offered: always touch-sized).
+    Preferences {
+        theme: ThemeKind,
+        kind: LayoutKind,
+        size: Option<InterfaceSize>,
+    },
+    Selection(SelectionChange),
     About,
     Message(String),
 }
@@ -71,8 +94,14 @@ impl Dialog {
         Dialog::NewCanvas(NewCanvas { name, width, height, dpi, paper: true, size: SIZES.len() - 1 })
     }
 
-    pub fn preferences(theme: ThemeKind, kind: LayoutKind) -> Dialog {
-        Dialog::Preferences { theme, kind }
+    pub fn preferences(theme: ThemeKind, kind: LayoutKind, size: Option<InterfaceSize>) -> Dialog {
+        Dialog::Preferences { theme, kind, size }
+    }
+
+    /// Expand (or `shrink`) selected area, as it starts (measured: 1 px, square corners, the
+    /// canvas's edge shrinking too).
+    pub fn selection_change(shrink: bool) -> Dialog {
+        Dialog::Selection(SelectionChange { shrink, width: 1.0, round: false, at_edge: true })
     }
 
     pub fn about() -> Dialog {
@@ -86,12 +115,19 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.width.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
+            (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
             _ => String::new(),
         }
     }
 
     /// A field typed in.
     pub fn set_field(&mut self, id: FieldId, text: &str) {
+        if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
+            if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+                c.width = v.clamp(1.0, MAX_SELECTION_CHANGE);
+            }
+            return;
+        }
         let Dialog::NewCanvas(n) = self else { return };
         let number = text.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as u32);
         let side =
@@ -136,6 +172,11 @@ impl Dialog {
             (Dialog::Preferences { kind, .. }, ToggleId::TabletLayout) => {
                 *kind = if *kind == LayoutKind::Tablet { LayoutKind::Desktop } else { LayoutKind::Tablet };
             }
+            (Dialog::Preferences { size: Some(size), .. }, ToggleId::TouchSize) => {
+                *size = if *size == InterfaceSize::Touch { InterfaceSize::Mouse } else { InterfaceSize::Touch };
+            }
+            (Dialog::Selection(c), ToggleId::DialogEdge) => c.at_edge = !c.at_edge,
+            (Dialog::Selection(c), ToggleId::DialogRound(round)) => c.round = round,
             _ => {}
         }
     }
@@ -188,6 +229,8 @@ impl Dialog {
         match self {
             Dialog::NewCanvas(_) => "New",
             Dialog::Preferences { .. } => "Preferences",
+            Dialog::Selection(c) if c.shrink => "Shrink selected area",
+            Dialog::Selection(_) => "Expand selected area",
             Dialog::About => "About",
             Dialog::Message(_) => crate::APP_NAME,
         }
@@ -197,7 +240,11 @@ impl Dialog {
     fn size(&self) -> (f32, f32) {
         match self {
             Dialog::NewCanvas(_) => (560.0, 330.0),
+            Dialog::Preferences { size: Some(_), .. } => (500.0, 270.0),
             Dialog::Preferences { .. } => (500.0, 200.0),
+            // measured: 364 × 136 and 364 × 156
+            Dialog::Selection(c) if c.shrink => (364.0, 156.0),
+            Dialog::Selection(_) => (364.0, 136.0),
             Dialog::About | Dialog::Message(_) => (380.0, 150.0),
         }
     }
@@ -293,7 +340,7 @@ impl Dialog {
                 out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
                 out.outline(shape, th.separator, 1.0, 0.0);
             }
-            Dialog::Preferences { theme, kind } => {
+            Dialog::Preferences { theme, kind, size } => {
                 let (buttons, form) = body.split_right(96.0);
                 button(out, R::new(buttons.x + 8.0, buttons.y, 88.0, 26.0), "OK", Action::DialogOk, true);
                 button(
@@ -308,16 +355,70 @@ impl Dialog {
                 label(out, R::new(form.x, form.y + 30.0, 130.0, 24.0), "Interface color:");
                 let name = if *theme == ThemeKind::Dark { "Dark mode" } else { "Light mode" };
                 dropdown(out, R::new(form.x + 138.0, form.y + 30.0, 120.0, 24.0), name.to_owned(), ChoiceId::Theme);
-                out.text(R::new(form.x, form.y + 70.0, 200.0, 20.0), "Layout", TEXT, th.text, Align::Left);
-                out.hline(form.x + 52.0, form.right() - 4.0, form.y + 80.0, th.separator);
+                let mut y = form.y + 70.0;
+                if let Some(size) = size {
+                    out.text(R::new(form.x, y, 200.0, 20.0), "Touch Operations", TEXT, th.text, Align::Left);
+                    out.hline(form.x + 112.0, form.right() - 4.0, y + 10.0, th.separator);
+                    checkbox(
+                        out,
+                        form.x + 16.0,
+                        y + 32.0,
+                        *size == InterfaceSize::Touch,
+                        "Adjust interface for touch operations",
+                        ToggleId::TouchSize,
+                    );
+                    y += 70.0;
+                }
+                out.text(R::new(form.x, y, 200.0, 20.0), "Layout", TEXT, th.text, Align::Left);
+                out.hline(form.x + 52.0, form.right() - 4.0, y + 10.0, th.separator);
                 checkbox(
                     out,
                     form.x + 16.0,
-                    form.y + 102.0,
+                    y + 32.0,
                     *kind == LayoutKind::Tablet,
                     "Switch to tablet interface",
                     ToggleId::TabletLayout,
                 );
+            }
+            Dialog::Selection(c) => {
+                let (buttons, form) = body.split_right(96.0);
+                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 8.0, buttons.y + 32.0, 80.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                let (width, kind) = if c.shrink {
+                    ("Shrinking width:", "Shrinking type:")
+                } else {
+                    ("Expansion width:", "Expansion type:")
+                };
+                label(out, R::new(form.x, form.y, 116.0, 24.0), width);
+                value_box(
+                    out,
+                    R::new(form.x + 124.0, form.y, 64.0, 24.0),
+                    format!("{}", c.width),
+                    FieldId::DialogAmount,
+                );
+                out.text(R::new(form.x + 210.0, form.y, 30.0, 24.0), "px", TEXT, th.text, Align::Left);
+                label(out, R::new(form.x, form.y + 40.0, 116.0, 24.0), kind);
+                for (i, (icon, round)) in
+                    [(super::icons::Icon::CornerSquare, false), (super::icons::Icon::CornerRound, true)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let b = R::new(form.x + 124.0 + i as f32 * 48.0, form.y + 32.0, 40.0, 40.0);
+                    if c.round == round {
+                        out.rect(b, th.chosen);
+                    }
+                    out.icon(b, icon, 22.0, th.icon);
+                    out.hit(b, Hit::Toggle(ToggleId::DialogRound(round)));
+                }
+                if c.shrink {
+                    checkbox(out, form.x, form.y + 86.0, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
+                }
             }
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
@@ -372,11 +473,32 @@ mod tests {
 
     #[test]
     fn preferences_choose_the_colours_and_layout() {
-        let mut d = Dialog::preferences(ThemeKind::Dark, LayoutKind::Desktop);
+        let mut d = Dialog::preferences(ThemeKind::Dark, LayoutKind::Desktop, Some(InterfaceSize::Touch));
         assert_eq!(d.choices(ChoiceId::Theme), (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(1)));
         d.choose(ChoiceId::Theme, 0);
         d.toggle(ToggleId::TabletLayout);
-        assert_eq!(d, Dialog::Preferences { theme: ThemeKind::Light, kind: LayoutKind::Tablet });
+        d.toggle(ToggleId::TouchSize);
+        assert_eq!(
+            d,
+            Dialog::Preferences { theme: ThemeKind::Light, kind: LayoutKind::Tablet, size: Some(InterfaceSize::Mouse) }
+        );
+        // where the option isn't offered, nothing to switch
+        let mut t = Dialog::preferences(ThemeKind::Dark, LayoutKind::Tablet, None);
+        t.toggle(ToggleId::TouchSize);
+        assert_eq!(t, Dialog::Preferences { theme: ThemeKind::Dark, kind: LayoutKind::Tablet, size: None });
         assert_eq!(today().len(), 8);
+    }
+
+    #[test]
+    fn the_selection_dialogs_start_as_measured_and_take_their_width() {
+        let mut d = Dialog::selection_change(true);
+        assert_eq!(d.field(FieldId::DialogAmount), "1");
+        d.set_field(FieldId::DialogAmount, "12,5");
+        d.set_field(FieldId::DialogAmount, "nonsense");
+        d.toggle(ToggleId::DialogRound(true));
+        d.toggle(ToggleId::DialogEdge);
+        assert_eq!(d, Dialog::Selection(SelectionChange { shrink: true, width: 12.5, round: true, at_edge: false }));
+        d.set_field(FieldId::DialogAmount, "-4");
+        assert_eq!(d.field(FieldId::DialogAmount), "1");
     }
 }

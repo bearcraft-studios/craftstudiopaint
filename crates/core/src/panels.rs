@@ -11,7 +11,12 @@ use craftstudiopaint_engine::subtool::{
     Repeat, StabilizationMode, Texture, TextureMode, hardness_step, item,
 };
 
+use craftstudiopaint_engine::flood::{GAP_STEPS, MAX_GAP, MIN_GAP, ScaleMode, gap_cells};
+use craftstudiopaint_engine::optools::{EdgeProcess, GradientForm, OpSettings, Refer, TextColour, item as op};
+use craftstudiopaint_engine::selection::SelectMode;
+
 use crate::editor::Editor;
+use crate::ui::icons::Icon;
 
 /// The panel's width, interface units (on the screen's right).
 pub const PANEL_WIDTH: f32 = 280.0;
@@ -116,6 +121,31 @@ pub enum Control {
         options: Vec<String>,
         selected: u32,
     },
+    /// A row of icon buttons, one chosen.
+    Buttons {
+        icons: Vec<Icon>,
+        selected: u32,
+    },
+    /// Icon buttons each on or off.
+    Flags {
+        icons: Vec<Icon>,
+        on: Vec<bool>,
+    },
+    /// Cells lit up to a level, and the number they stand for (typed after the arrow).
+    Levels {
+        cells: u32,
+        lit: u32,
+        value: f32,
+    },
+    /// A gradient's look: its colours along it (`0xAARRGGBB`, evenly spaced).
+    Gradient {
+        colours: Vec<u32>,
+    },
+    /// Colour swatches (`0xRRGGBB`), one chosen.
+    Swatches {
+        colours: Vec<u32>,
+        selected: u32,
+    },
 }
 
 /// A row of the tool settings panel: the item it shows, its label and its control.
@@ -124,6 +154,29 @@ pub struct PropertyRow {
     pub item: u32,
     pub label: String,
     pub control: Control,
+    /// The checkbox before the label that turns the setting on (none: it has none).
+    pub check: Option<bool>,
+    /// Greyed when false (off, or not something the app does yet).
+    pub enabled: bool,
+}
+
+impl PropertyRow {
+    fn new(item: u32, label: &str, control: Control) -> PropertyRow {
+        PropertyRow { item, label: label.to_owned(), control, check: None, enabled: true }
+    }
+
+    fn checked(self, on: bool) -> PropertyRow {
+        PropertyRow { check: Some(on), enabled: on, ..self }
+    }
+
+    fn greyed(self) -> PropertyRow {
+        PropertyRow { enabled: false, ..self }
+    }
+
+    /// Whether the row shows a slider (such rows stand taller in the mouse sizes).
+    pub fn has_slider(&self) -> bool {
+        matches!(self.control, Control::Slider { .. })
+    }
 }
 
 /// The panel's lists as they stand.
@@ -325,7 +378,286 @@ fn row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         }
         _ => return None,
     };
-    Some(PropertyRow { item: id, label: label.to_owned(), control })
+    Some(PropertyRow::new(id, label, control))
+}
+
+fn buttons(icons: &[Icon], selected: usize) -> Control {
+    Control::Buttons { icons: icons.to_vec(), selected: selected as u32 }
+}
+
+const AA_ICONS: [Icon; 4] = [Icon::AaNone, Icon::AaWeak, Icon::AaMiddle, Icon::AaStrong];
+
+/// A `0xRRGGBB` of `c`.
+fn rgb(c: craftstudiopaint_engine::colour::Rgba) -> u32 {
+    c.rgb_hex()
+}
+
+/// The rows of a tool that lays no strokes.
+fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
+    op.shown()
+        .into_iter()
+        .filter_map(|id| {
+            let row = match (op, id) {
+                (OpSettings::Select(s), op::SELECT_MODE) => PropertyRow::new(
+                    id,
+                    "Selection mode",
+                    buttons(&[Icon::SelNew, Icon::SelAdd, Icon::SelRemove, Icon::SelIntersect], s.mode.code() as usize),
+                ),
+                (OpSettings::Select(s), op::ASPECT) => {
+                    PropertyRow::new(id, "Aspect type", buttons(&[Icon::AspectRatio, Icon::AspectLength], 0))
+                        .checked(s.fixed_aspect)
+                }
+                (OpSettings::Select(s), op::ADJUST_ANGLE) => {
+                    PropertyRow::new(id, "Adjust angle after fixed", Control::Toggle { on: s.adjust_angle }).greyed()
+                }
+                (OpSettings::Select(s), op::MAGNETIC) => {
+                    PropertyRow::new(id, "Magnetic lasso", Control::Toggle { on: s.magnetic }).greyed()
+                }
+                (OpSettings::Select(s), op::LASSO_MODE) => PropertyRow::new(
+                    id,
+                    "Lasso selection mode",
+                    buttons(&[Icon::LassoSingle, Icon::LassoMulti], usize::from(s.lasso_multi)),
+                ),
+                (OpSettings::Select(s), item::ANTI_ALIASING) => {
+                    PropertyRow::new(id, "Anti-aliasing", buttons(&AA_ICONS, s.anti_aliasing.code() as usize))
+                }
+                (OpSettings::Fill(f), op::CONNECTED) => {
+                    PropertyRow::new(id, "Apply to connected pixels only", Control::Toggle { on: f.connected })
+                }
+                (OpSettings::Fill(f), op::CLOSE_GAP) => PropertyRow::new(
+                    id,
+                    "Close gap",
+                    Control::Levels {
+                        cells: GAP_STEPS.len() as u32,
+                        lit: gap_cells(f.close_gap) as u32,
+                        value: f.close_gap,
+                    },
+                )
+                .checked(f.close_gap_on),
+                (OpSettings::Fill(f), op::TOLERANCE) => {
+                    PropertyRow::new(id, "Tolerance", slider(0.0, 100.0, 0.1, f.tolerance, ""))
+                }
+                (OpSettings::Fill(f), op::AREA_SCALING) => {
+                    PropertyRow::new(id, "Area scaling", slider(-100.0, 100.0, 1.0, f.scaling, "px"))
+                        .checked(f.scaling_on)
+                }
+                (OpSettings::Fill(f), op::REFER_MULTIPLE) => PropertyRow::new(
+                    id,
+                    "Refer multiple",
+                    buttons(
+                        &[Icon::ReferAll, Icon::ReferReference, Icon::ReferSelected, Icon::ReferFolder],
+                        Refer::ALL.iter().position(|r| *r == f.refer).unwrap_or(0),
+                    ),
+                )
+                .checked(f.refer_multiple),
+                (OpSettings::Fill(f), op::VECTOR_PATH) => {
+                    PropertyRow::new(id, "Fill up to vector path", Control::Toggle { on: f.vector_path }).greyed()
+                }
+                (OpSettings::Fill(f), item::OPACITY) => {
+                    PropertyRow::new(id, "Opacity", slider(0.0, 100.0, 1.0, f.opacity, ""))
+                }
+                (OpSettings::Fill(f), op::FILL_ANTI_ALIASING) => {
+                    PropertyRow::new(id, "Anti-aliasing", Control::Toggle { on: f.anti_aliasing })
+                }
+                (OpSettings::Gradient(g), op::GRADIENT) => {
+                    let grad = g.gradient(e.colour(), e.sub_colour(), (0.0, 0.0), (1.0, 0.0));
+                    let colours = (0..16)
+                        .map(|i| {
+                            let c = grad.colour_at(i as f32 / 15.0);
+                            ((c.a.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | c.rgb_hex()
+                        })
+                        .collect();
+                    PropertyRow::new(id, "", Control::Gradient { colours })
+                }
+                (OpSettings::Gradient(g), op::SHAPE) => PropertyRow::new(
+                    id,
+                    "Shape",
+                    buttons(
+                        &[Icon::GradLine, Icon::GradCircle, Icon::GradEllipse],
+                        [GradientForm::Line, GradientForm::Circle, GradientForm::Ellipse]
+                            .iter()
+                            .position(|f| *f == g.form)
+                            .unwrap_or(0),
+                    ),
+                ),
+                (OpSettings::Gradient(g), op::EDGE) => PropertyRow::new(
+                    id,
+                    "Edge process",
+                    buttons(
+                        &[Icon::EdgeNone, Icon::EdgeRepeat, Icon::EdgeReverse, Icon::EdgeNotDraw],
+                        EdgeProcess::ALL.iter().position(|x| *x == g.edge).unwrap_or(0),
+                    ),
+                ),
+                (OpSettings::Gradient(g), op::SNAP_ANGLE) => {
+                    PropertyRow::new(id, "Snap angle", slider(1.0, 180.0, 1.0, g.snap_step, "°")).checked(g.snap)
+                }
+                (OpSettings::Gradient(g), op::WHERE) => PropertyRow::new(
+                    id,
+                    "Where to create",
+                    Control::Choice {
+                        options: vec!["Draw on editing layer".into(), "Create gradient layer".into()],
+                        selected: u32::from(g.new_layer),
+                    },
+                ),
+                (OpSettings::Gradient(g), item::OPACITY) => {
+                    PropertyRow::new(id, "Opacity", slider(0.0, 100.0, 1.0, g.opacity, ""))
+                }
+                (OpSettings::Gradient(g), item::BLEND_MODE) => {
+                    PropertyRow::new(id, "Blending mode", choice(&BlendMode::ALL, g.blend, BlendMode::name))
+                }
+                (OpSettings::Text(_), op::APPLY_TO) => {
+                    PropertyRow::new(id, "Apply to", buttons(&[Icon::ToolText, Icon::Border], 0)).greyed()
+                }
+                (OpSettings::Text(_), op::DRAG) => PropertyRow::new(
+                    id,
+                    "Drag",
+                    Control::Choice { options: vec!["Create text box".into()], selected: 0 },
+                ),
+                (OpSettings::Text(_), op::TEXT_SELECT_MODE) => {
+                    PropertyRow::new(id, "Selection mode", buttons(&[Icon::SelNew, Icon::SelAdd, Icon::Invert], 0))
+                }
+                (OpSettings::Text(_), op::FONT) => {
+                    PropertyRow::new(id, "Font", Control::Choice { options: vec!["Inter Regular".into()], selected: 0 })
+                }
+                (OpSettings::Text(t), op::FONT_SIZE) => PropertyRow::new(
+                    id,
+                    "Size",
+                    Control::Slider {
+                        min: craftstudiopaint_engine::text::MIN_SIZE,
+                        max: craftstudiopaint_engine::text::MAX_SIZE,
+                        step: 0.1,
+                        value: t.size,
+                        unit: "pt".into(),
+                        log: true,
+                    },
+                ),
+                (OpSettings::Text(t), op::STYLE) => PropertyRow::new(
+                    id,
+                    "Style",
+                    Control::Flags {
+                        icons: vec![Icon::Bold, Icon::Italic, Icon::Underline, Icon::Strike],
+                        on: vec![t.bold, t.italic, t.underline, t.strike],
+                    },
+                )
+                .greyed(),
+                (OpSettings::Text(t), op::ALIGNMENT) => PropertyRow::new(
+                    id,
+                    "Alignment",
+                    buttons(&[Icon::AlignLeft, Icon::AlignCentre, Icon::AlignRight], usize::from(t.alignment)),
+                )
+                .greyed(),
+                (OpSettings::Text(t), op::WRAP) => {
+                    PropertyRow::new(id, "Wrap text at frame", Control::Toggle { on: t.wrap }).greyed()
+                }
+                (OpSettings::Text(t), op::DIRECTION) => PropertyRow::new(
+                    id,
+                    "Text direction",
+                    buttons(&[Icon::TextHorizontal, Icon::TextVertical], usize::from(t.vertical)),
+                )
+                .greyed(),
+                (OpSettings::Text(t), op::TEXT_COLOUR) => PropertyRow::new(
+                    id,
+                    "Text color",
+                    Control::Swatches {
+                        colours: vec![rgb(e.colour()), rgb(e.sub_colour()), rgb(t.own)],
+                        selected: match t.colour {
+                            TextColour::Main => 0,
+                            TextColour::Sub => 1,
+                            TextColour::Own => 2,
+                        },
+                    },
+                ),
+                (OpSettings::Text(_), op::TEXT_MODE) => {
+                    PropertyRow::new(id, "Mode", Control::Choice { options: vec!["Scale/Rotate".into()], selected: 0 })
+                        .greyed()
+                }
+                (OpSettings::Text(t), op::KEEP_ASPECT) => {
+                    PropertyRow::new(id, "Keep aspect ratio", Control::Toggle { on: t.keep_aspect }).greyed()
+                }
+                _ => return None,
+            };
+            Some(row)
+        })
+        .collect()
+}
+
+/// Sets item `id` of a tool that lays no strokes to `value` (a slider's number, a toggle's 0 or
+/// 1, a choice's or button's index).
+fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
+    let on = value >= 0.5;
+    let index = value.round().max(0.0) as usize;
+    match (op, id) {
+        (OpSettings::Select(s), op::SELECT_MODE) => s.mode = SelectMode::from_code(index as i32),
+        (OpSettings::Select(s), op::LASSO_MODE) => s.lasso_multi = index == 1,
+        (OpSettings::Select(s), item::ANTI_ALIASING) => s.anti_aliasing = AntiAliasing::from_code(index as i32),
+        (OpSettings::Select(_), op::ASPECT) => {}
+        (OpSettings::Fill(f), op::CONNECTED) => f.connected = on,
+        (OpSettings::Fill(f), op::CLOSE_GAP) => f.close_gap = value.clamp(MIN_GAP, MAX_GAP),
+        (OpSettings::Fill(f), op::TOLERANCE) => f.tolerance = value.clamp(0.0, 100.0),
+        (OpSettings::Fill(f), op::AREA_SCALING) => f.scaling = value.clamp(-100.0, 100.0).round(),
+        (OpSettings::Fill(f), op::SCALING_MODE) => f.scale_mode = ScaleMode::from_code(index as i32),
+        (OpSettings::Fill(f), op::REFER_MULTIPLE) => f.refer = Refer::ALL.get(index).copied().unwrap_or(Refer::All),
+        (OpSettings::Fill(f), item::OPACITY) => f.opacity = value.clamp(0.0, 100.0).round(),
+        (OpSettings::Fill(f), op::FILL_ANTI_ALIASING) => f.anti_aliasing = on,
+        (OpSettings::Gradient(g), op::SHAPE) => {
+            // the ellipse isn't built: it stays as it was
+            g.form = match index {
+                0 => GradientForm::Line,
+                1 => GradientForm::Circle,
+                _ => return false,
+            }
+        }
+        (OpSettings::Gradient(g), op::EDGE) => {
+            g.edge = EdgeProcess::ALL.get(index).copied().unwrap_or(EdgeProcess::NoRepeat)
+        }
+        (OpSettings::Gradient(g), op::SNAP_ANGLE) => g.snap_step = value.clamp(1.0, 180.0).round(),
+        (OpSettings::Gradient(g), op::WHERE) => g.new_layer = index == 1,
+        (OpSettings::Gradient(g), item::OPACITY) => g.opacity = value.clamp(0.0, 100.0).round(),
+        (OpSettings::Gradient(g), item::BLEND_MODE) => {
+            g.blend = BlendMode::ALL.get(index).copied().unwrap_or(BlendMode::Normal)
+        }
+        (OpSettings::Text(t), op::FONT_SIZE) => {
+            t.size = value.clamp(craftstudiopaint_engine::text::MIN_SIZE, craftstudiopaint_engine::text::MAX_SIZE)
+        }
+        (OpSettings::Text(t), op::TEXT_COLOUR) => {
+            t.colour = match index {
+                0 => TextColour::Main,
+                1 => TextColour::Sub,
+                _ => TextColour::Own,
+            }
+        }
+        (OpSettings::Text(_), op::DRAG | op::FONT | op::TEXT_SELECT_MODE) => {}
+        _ => return false,
+    }
+    true
+}
+
+/// Turns the checkbox of row `id` on or off.
+pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
+    let Some(op) = e.tools_mut().op_mut() else { return false };
+    match (op, id) {
+        (OpSettings::Select(s), op::ASPECT) => s.fixed_aspect = on,
+        (OpSettings::Fill(f), op::CLOSE_GAP) => f.close_gap_on = on,
+        (OpSettings::Fill(f), op::AREA_SCALING) => f.scaling_on = on,
+        (OpSettings::Fill(f), op::REFER_MULTIPLE) => f.refer_multiple = on,
+        (OpSettings::Gradient(g), op::SNAP_ANGLE) => g.snap = on,
+        _ => return false,
+    }
+    true
+}
+
+/// Button `i` of row `id` pressed: a button chosen, a flag turned over, a level cell's value set.
+pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
+    let rows = property_rows(e);
+    let Some(row) = rows.iter().find(|r| r.item == id && r.enabled) else { return false };
+    match &row.control {
+        Control::Levels { .. } => match GAP_STEPS.get(i as usize) {
+            Some(v) => set_property(e, id, *v),
+            None => false,
+        },
+        Control::Buttons { .. } | Control::Swatches { .. } => set_property(e, id, f32::from(i)),
+        _ => false,
+    }
 }
 
 fn texture_mode(m: TextureMode) -> Control {
@@ -334,6 +666,9 @@ fn texture_mode(m: TextureMode) -> Control {
 
 /// The sub tool in hand's settings, as its shown items list them.
 pub fn property_rows(e: &Editor) -> Vec<PropertyRow> {
+    if let Some(op) = e.tools().op() {
+        return op_rows(op, e);
+    }
     let s = e.settings();
     let mut rows: Vec<PropertyRow> = s.shown.iter().filter_map(|&id| row(id, s)).collect();
     // every sub tool can at least be sized
@@ -346,9 +681,12 @@ pub fn property_rows(e: &Editor) -> Vec<PropertyRow> {
 /// Sets item `id` of the sub tool in hand to `value` (a slider's number, a toggle's 0 or 1, a
 /// choice's index). False when the item isn't one this panel knows.
 pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
-    // only the rows the sub tool shows
-    if !value.is_finite() || !property_rows(e).iter().any(|r| r.item == id) {
+    // only the rows the sub tool shows, when they can be changed
+    if !value.is_finite() || !property_rows(e).iter().any(|r| r.item == id && r.enabled) {
         return false;
+    }
+    if let Some(op) = e.tools_mut().op_mut() {
+        return set_op(op, id, value);
     }
     let on = value >= 0.5;
     let index = value.round().max(0.0) as usize;
@@ -465,7 +803,7 @@ mod tests {
     fn the_lists_show_the_tools_groups_and_sub_tools_with_the_choice() {
         let mut e = editor();
         let p = tool_panel(&e);
-        assert_eq!(p.tools.len(), 7);
+        assert_eq!(p.tools.len(), 11);
         assert!(p.tools[1].selected && p.tools[1].name == "Pencil");
         assert_eq!(p.groups.len(), 1);
         assert_eq!(p.sub_tools.iter().filter(|s| s.selected).count(), 1);
@@ -513,8 +851,10 @@ mod tests {
                     set.select_group(g);
                     set.select_sub_tool(s);
                     let rows = property_rows(&e);
-                    assert!(rows.iter().any(|r| r.item == item::SIZE));
-                    assert!(rows.iter().all(|r| !r.label.is_empty()));
+                    // a brush can be sized; a gradient's bar alone has no label
+                    assert!(e.tools().op().is_some() || rows.iter().any(|r| r.item == item::SIZE));
+                    assert!(rows.iter().all(|r| !r.label.is_empty() || r.item == op::GRADIENT));
+                    assert!(!rows.is_empty());
                 }
             }
         }

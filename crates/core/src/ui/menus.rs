@@ -154,6 +154,18 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
             sep(),
             checked("Show Paper", "", Action::Layer(LayerAction::Paper), true, doc.paper.visible),
         ],
+        5 => {
+            let selected = e.selection().is_some();
+            vec![
+                item("Select All", "Ctrl+A", Action::SelectAll, true),
+                item("Deselect", "Ctrl+D", Action::Deselect, selected),
+                item("Reselect", "Ctrl+Shift+D", Action::Reselect, e.can_reselect()),
+                item("Invert selected area", "Ctrl+Shift+I", Action::InvertSelection, true),
+                sep(),
+                item("Expand selected area...", "", Action::ExpandSelection, selected),
+                item("Shrink selected area...", "", Action::ShrinkSelection, selected),
+            ]
+        }
         6 => vec![
             item("Zoom In", "Ctrl+;", Action::Cmd(Command::ZoomIn), true),
             item("Zoom Out", "Ctrl+-", Action::Cmd(Command::ZoomOut), true),
@@ -208,6 +220,10 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (false, false, false, "DELETE" | "BACKSPACE") | (true, false, false, "DELETE" | "BACKSPACE") => Action::Clear,
         (false, false, true, "DELETE" | "BACKSPACE") => Action::Fill,
         (false, false, false, "X") => Action::SwapColours,
+        (true, false, false, "A") => Action::SelectAll,
+        (true, false, false, "D") => Action::Deselect,
+        (true, true, false, "D") => Action::Reselect,
+        (true, true, false, "I") => Action::InvertSelection,
         _ => return None,
     })
 }
@@ -232,6 +248,11 @@ mod tests {
         assert!(layer.iter().any(|i| i.label == "Delete Layer" && !i.enabled));
         // a menu the app has nothing for yet says so, greyed
         assert!(items(2, &e, LayoutKind::Desktop, true).iter().all(|i| !i.enabled));
+        // the Select menu: nothing selected yet, so nothing to let go or grow
+        let select = items(5, &e, LayoutKind::Desktop, true);
+        let labels: Vec<&str> = select.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+        assert_eq!(labels[..4], ["Select All", "Deselect", "Reselect", "Invert selected area"]);
+        assert!(select[0].enabled && !select[1].enabled && !select[2].enabled);
         assert_eq!(TITLES.len(), 10);
     }
 
@@ -243,5 +264,9 @@ mod tests {
         assert_eq!(shortcut("Delete", false, false, true), Some(Action::Fill));
         assert_eq!(shortcut("N", true, true, false), Some(Action::Layer(LayerAction::NewLayer)));
         assert_eq!(shortcut("Z", true, false, false), None);
+        assert_eq!(shortcut("a", true, false, false), Some(Action::SelectAll));
+        assert_eq!(shortcut("D", true, false, false), Some(Action::Deselect));
+        assert_eq!(shortcut("D", true, true, false), Some(Action::Reselect));
+        assert_eq!(shortcut("I", true, true, false), Some(Action::InvertSelection));
     }
 }

@@ -50,6 +50,24 @@ pub enum Action {
     SliderHsv(bool),
     /// The chosen layer's tone effect on or off.
     ToggleTone,
+    /// The Select menu's and the selection launcher's commands.
+    SelectAll,
+    Deselect,
+    Reselect,
+    InvertSelection,
+    /// The Expand / Shrink selected area dialogs.
+    ExpandSelection,
+    ShrinkSelection,
+    /// The chosen layer's pixels outside the selection deleted.
+    ClearOutside,
+    /// The selected pixels onto a new layer, taken off the chosen one (cut) or not.
+    CutPaste,
+    CopyPaste,
+    /// A new tone layer in the selection's shape.
+    ToneFromSelection,
+    /// The text typed on the canvas kept, or called off.
+    TextDone,
+    TextCancel,
     /// Nothing (a control that can't be used yet).
     Nothing,
 }
@@ -106,8 +124,15 @@ pub enum ChoiceId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToggleId {
     Prop(u32),
+    /// A tool setting row's checkbox (the setting on or off).
+    Check(u32),
     DialogPaper,
     TabletLayout,
+    /// Preferences: the interface in the touch sizes.
+    TouchSize,
+    /// The Shrink dialog's "at the canvas's edge", and either dialog's corner shape.
+    DialogEdge,
+    DialogRound(bool),
 }
 
 /// A text field.
@@ -120,6 +145,12 @@ pub enum FieldId {
     Zoom,
     Angle,
     LayerText,
+    /// The Expand / Shrink selected area dialog's width.
+    DialogAmount,
+    /// A tool setting's number typed (the close gap's).
+    Prop(u32),
+    /// The text being typed on the canvas.
+    CanvasText,
 }
 
 /// What a rectangle of the interface does when pressed.
@@ -170,6 +201,8 @@ pub enum Hit {
     Slider(SliderId),
     /// A setting's spin arrows.
     Spin(SliderId, bool),
+    /// A tool setting row's button (one of a row of icon buttons, a level cell, a swatch).
+    PropButton(u32, u8),
     Toggle(ToggleId),
     Choice(ChoiceId),
     /// An item of the open list.

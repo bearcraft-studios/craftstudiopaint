@@ -26,7 +26,7 @@ pub use draw::{Align, R, Shape};
 pub use hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
 pub use icons::{Icon, icon_mask};
 pub use images::UiImage;
-pub use layout::{LayoutKind, Palette, Side, Workspace};
+pub use layout::{InterfaceSize, LayoutKind, Metrics, Palette, Side, Workspace};
 pub use theme::ThemeKind;
 
 use crate::commands::{self, Command};
@@ -83,6 +83,9 @@ pub struct TextField {
     pub numeric: bool,
     pub colour: u32,
     pub background: u32,
+    /// The caret's colour (a text typed on the canvas shows there, not in the field: the field's
+    /// own text is clear).
+    pub caret: u32,
 }
 
 /// One frame of the interface: its shapes in painting order, the canvas window's place and the
@@ -175,8 +178,12 @@ pub struct Ui {
     pub(crate) area: R,
     pub(crate) density: f32,
     window: (f32, f32),
-    /// Whether this is the desktop app (it has a Quit).
+    /// Whether this is the desktop app (it has a Quit, and the touch option).
     pub(crate) desktop: bool,
+    /// The interface's sizes chosen (the desktop workspace's; the tablet's are always touch).
+    pub(crate) size: InterfaceSize,
+    /// The selection border's march, steps since the session began.
+    pub(crate) ants: u64,
 }
 
 impl Ui {
@@ -208,7 +215,54 @@ impl Ui {
             density: 1.0,
             window: (1.0, 1.0),
             desktop,
+            size: InterfaceSize::Touch,
+            ants: 0,
         }
+    }
+
+    /// Whether the device has a touch screen: the interface's sizes follow (the measured rule),
+    /// the workspace laid out again in them.
+    pub fn set_touch_screen(&mut self, e: &mut Editor, touch: bool) {
+        let size = InterfaceSize::default_for(touch);
+        if size != self.size {
+            self.size = size;
+            self.work = Workspace::sized(self.work.kind, size);
+            self.sync_viewport(e);
+            self.bump();
+        }
+    }
+
+    /// The interface's sizes chosen.
+    pub fn interface_size(&self) -> InterfaceSize {
+        self.size
+    }
+
+    /// The session's clock (seconds): the selection's border marches on with it.
+    pub fn set_clock(&mut self, now: f64) {
+        if now.is_finite() && now >= 0.0 {
+            self.ants = (now / build::ANTS_STEP) as u64;
+        }
+    }
+
+    /// A number that changes whenever what shows over the canvas changes on its own (the
+    /// selection's border marching, a shape being drawn, the view moving under a selection):
+    /// the apps read the frame again when it does.
+    pub fn overlay_key(&self, e: &Editor) -> u64 {
+        let live = e.job_overlay().is_some() || e.editing_text().is_some();
+        match (e.selection().is_some(), live) {
+            (true, _) => e.revision().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.ants,
+            (false, true) => e.revision().wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            (false, false) => 0,
+        }
+    }
+
+    /// Seconds until what shows over the canvas changes on its own (none: it won't).
+    pub fn wake_after(&self, e: &Editor, now: f64) -> Option<f64> {
+        if e.selection().is_none() || !now.is_finite() {
+            return None;
+        }
+        let next = (self.ants + 1) as f64 * build::ANTS_STEP;
+        Some((next - now).clamp(0.01, build::ANTS_STEP))
     }
 
     fn bump(&mut self) {
@@ -297,6 +351,12 @@ impl Ui {
 
     /// The frame as it stands.
     pub fn frame(&mut self, e: &Editor, t: &Touches) -> UiFrame {
+        // a text typed on the canvas takes the keyboard; its field goes when it is done
+        match (&self.field, e.editing_text()) {
+            (None, Some((_, _, _, text))) => self.field = Some((FieldId::CanvasText, text)),
+            (Some((FieldId::CanvasText, _)), None) => self.field = None,
+            _ => {}
+        }
         let out = build::build(self, e, t);
         self.hits = out.hits;
         let c = self.canvas_rect();
@@ -344,9 +404,15 @@ impl Ui {
                 }
                 self.relayout(e, t);
                 let Some((rect, hit)) = draw::Out::hit_at(&self.hits, x, y) else {
-                    // off the interface: a field being typed in is done, the press goes to the canvas
+                    // off the interface: a field being typed in is done, the press goes to the
+                    // canvas (a text typed on the canvas is kept, the press taken: measured)
                     if self.field.is_some() {
+                        let canvas_text = self.field.as_ref().is_some_and(|f| f.0 == FieldId::CanvasText);
                         self.field_done(e, true);
+                        if canvas_text {
+                            self.bump();
+                            return true;
+                        }
                     }
                     return false;
                 };
@@ -429,10 +495,14 @@ impl Ui {
         }
     }
 
-    /// The mouse moved with no button down (screen pixels): what it is over lights up.
-    pub fn hover(&mut self, x: f32, y: f32) {
+    /// The mouse moved with no button down (screen pixels): what it is over lights up (over the
+    /// canvas, a polyline's next side follows it).
+    pub fn hover(&mut self, e: &mut Editor, x: f32, y: f32) {
+        let (sx, sy) = (x, y);
         let (x, y) = (x / self.density, y / self.density);
         let now = draw::Out::hit_at(&self.hits, x, y).map(|h| h.1);
+        let on_canvas = now.is_none() || now == Some(Hit::Field(FieldId::CanvasText));
+        e.hover_at(on_canvas.then_some(Vec2::new(sx, sy)));
         if self.menu.is_some() {
             self.hover_menu(x, y);
         }
@@ -495,6 +565,15 @@ impl Ui {
     /// A key pressed; true when the interface took it.
     pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let k = key.to_ascii_uppercase();
+        if k == "ESCAPE" && self.field.is_none() && self.dialog.is_none() && e.cancel_job() {
+            self.bump();
+            return true;
+        }
+        if k == "ENTER" && self.field.is_none() && self.dialog.is_none() && e.drawing_polyline() {
+            e.polyline_done();
+            self.bump();
+            return true;
+        }
         if k == "ESCAPE" {
             let open = self.menu.is_some() || self.popup.is_some() || self.dialog.is_some() || self.field.is_some();
             self.menu = None;
@@ -531,9 +610,13 @@ impl Ui {
         }
     }
 
-    /// The text in the field being typed in changed (the app's field).
-    pub fn set_field_text(&mut self, text: String) {
-        if let Some((_, t)) = self.field.as_mut() {
+    /// The text in the field being typed in changed (the app's field); a text typed on the
+    /// canvas shows there as it is typed.
+    pub fn set_field_text(&mut self, e: &mut Editor, text: String) {
+        if let Some((id, t)) = self.field.as_mut() {
+            if *id == FieldId::CanvasText {
+                e.set_editing_text(&text);
+            }
             *t = text;
             self.bump();
         }
@@ -543,6 +626,15 @@ impl Ui {
     pub fn field_done(&mut self, e: &mut Editor, commit: bool) {
         let Some((id, text)) = self.field.take() else { return };
         self.bump();
+        if id == FieldId::CanvasText {
+            if commit {
+                e.set_editing_text(&text);
+                e.text_commit();
+            } else {
+                e.text_cancel();
+            }
+            return;
+        }
         if !commit {
             return;
         }
@@ -563,7 +655,17 @@ impl Ui {
             FieldId::LayerText => {
                 e.set_layer_text(&text);
             }
-            FieldId::DialogName | FieldId::DialogWidth | FieldId::DialogHeight | FieldId::DialogDpi => {
+            FieldId::Prop(item) => {
+                if let Some(v) = number {
+                    panels::set_property(e, item, v);
+                }
+            }
+            FieldId::CanvasText => {}
+            FieldId::DialogName
+            | FieldId::DialogWidth
+            | FieldId::DialogHeight
+            | FieldId::DialogDpi
+            | FieldId::DialogAmount => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.set_field(id, &text);
                 }
@@ -576,7 +678,28 @@ impl Ui {
         let (id, text) = self.field.as_ref()?;
         let r = self.hits.iter().find_map(|(r, h)| (*h == Hit::Field(*id)).then_some(*r))?;
         let th = self.theme.colours();
-        let _ = e;
+        if *id == FieldId::CanvasText {
+            // the text shows on the canvas as typed: the field's own text clear, its caret in the
+            // text's colour at its size
+            let colour = e
+                .editing_text()
+                .and_then(|(layer, ..)| {
+                    e.document().layer(layer).and_then(|l| l.text.as_ref()).map(|t| t.colour.rgb_hex())
+                })
+                .unwrap_or(0);
+            return Some(TextField {
+                x: r.x,
+                y: r.y,
+                w: r.w.max(120.0),
+                h: r.h,
+                text: text.clone(),
+                size: ((r.h - 4.0) / 1.25).max(4.0),
+                numeric: false,
+                colour: 0,
+                background: 0,
+                caret: theme::opaque(colour),
+            });
+        }
         Some(TextField {
             x: r.x,
             y: r.y,
@@ -587,6 +710,7 @@ impl Ui {
             numeric: !matches!(id, FieldId::DialogName | FieldId::LayerText),
             colour: theme::opaque(th.text),
             background: theme::opaque(th.list),
+            caret: theme::opaque(th.text),
         })
     }
 
@@ -597,6 +721,15 @@ impl Ui {
             FieldId::Angle => format!("{:.1}", e.rotation_degrees()),
             FieldId::LayerText => {
                 e.document().layer(e.layer()).and_then(|l| l.text.as_ref()).map_or(String::new(), |t| t.text.clone())
+            }
+            FieldId::CanvasText => e.editing_text().map_or(String::new(), |t| t.3),
+            FieldId::Prop(item) => {
+                panels::property_rows(e).into_iter().find(|r| r.item == item).map_or(String::new(), |r| {
+                    match r.control {
+                        Control::Levels { value, .. } | Control::Slider { value, .. } => format!("{value:.1}"),
+                        _ => String::new(),
+                    }
+                })
             }
             _ => self.dialog.as_ref().map_or(String::new(), |d| d.field(id)),
         }
@@ -685,6 +818,9 @@ impl Ui {
                 self.field = Some((id, text));
             }
             Hit::Spin(s, up) => self.spin(e, s, up),
+            Hit::PropButton(item, i) => {
+                panels::press_button(e, item, i);
+            }
             Hit::MenuItem(i, sub) => self.menu_item(e, t, i, sub),
             Hit::Backdrop => {
                 self.menu = None;
@@ -751,7 +887,9 @@ impl Ui {
                 kind: FileKind::Psd,
                 ask: true,
             }),
-            Action::Preferences => self.dialog = Some(Dialog::preferences(self.theme, self.work.kind)),
+            Action::Preferences => {
+                self.dialog = Some(Dialog::preferences(self.theme, self.work.kind, self.desktop.then_some(self.size)))
+            }
             Action::About => self.dialog = Some(Dialog::about()),
             Action::Quit => self.requests.push(UiRequest::Quit),
             Action::Clear => {
@@ -791,7 +929,7 @@ impl Ui {
                 e.swap_colours();
             }
             Action::ResetLayout => {
-                self.work = Workspace::new(self.work.kind);
+                self.work = Workspace::sized(self.work.kind, self.size);
                 self.sync_viewport(e);
             }
             Action::Theme(k) => {
@@ -799,8 +937,50 @@ impl Ui {
                 e.mark_changed();
             }
             Action::Layout(k) => {
-                self.work = Workspace::new(k);
+                self.work = Workspace::sized(k, self.size);
                 self.sync_viewport(e);
+            }
+            Action::SelectAll => {
+                e.select_all();
+            }
+            Action::Deselect => {
+                e.deselect();
+            }
+            Action::Reselect => {
+                e.reselect();
+            }
+            Action::InvertSelection => {
+                e.invert_selection();
+            }
+            Action::ExpandSelection => {
+                if e.selection().is_some() {
+                    self.dialog = Some(Dialog::selection_change(false));
+                }
+            }
+            Action::ShrinkSelection => {
+                if e.selection().is_some() {
+                    self.dialog = Some(Dialog::selection_change(true));
+                }
+            }
+            Action::ClearOutside => {
+                e.clear_selected(true);
+            }
+            Action::CutPaste => {
+                e.paste_selected(true);
+            }
+            Action::CopyPaste => {
+                e.paste_selected(false);
+            }
+            Action::ToneFromSelection => {
+                e.tone_from_selection();
+            }
+            Action::TextDone => {
+                self.field = None;
+                e.text_commit();
+            }
+            Action::TextCancel => {
+                self.field = None;
+                e.text_cancel();
             }
             Action::DialogOk => self.dialog_ok(e),
             Action::DialogCancel => self.dialog = None,
@@ -836,12 +1016,22 @@ impl Ui {
                 self.sync_viewport(e);
                 e.fit();
             }
-            Dialog::Preferences { theme, kind } => {
+            Dialog::Preferences { theme, kind, size } => {
                 self.theme = theme;
                 e.mark_changed();
-                if kind != self.work.kind {
-                    self.work = Workspace::new(kind);
+                let size = size.unwrap_or(self.size);
+                // a new size resets the palettes' layout (as the reference does on its next start)
+                if kind != self.work.kind || size != self.size {
+                    self.size = size;
+                    self.work = Workspace::sized(kind, size);
                     self.sync_viewport(e);
+                }
+            }
+            Dialog::Selection(c) => {
+                if c.shrink {
+                    e.shrink_selection(c.width, c.round, c.at_edge);
+                } else {
+                    e.expand_selection(c.width, c.round);
                 }
             }
             Dialog::About | Dialog::Message(_) => {}
@@ -896,6 +1086,11 @@ impl Ui {
     // ---- tools and colours ----
 
     fn select_slot(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        if e.editing_text().is_some() {
+            self.field = None;
+            e.text_commit();
+        }
+        e.cancel_job();
         match palettes::SLOTS.get(i as usize) {
             Some(s) if s.mode != ToolMode::Draw => {
                 self.slot = i;
@@ -966,12 +1161,13 @@ impl Ui {
                 self.sync_viewport(e);
             }
             Hit::BoothSplit { side, col, booth } => {
+                let tab = self.work.metrics().tab_row;
                 if let Some(c) = self.work.column_mut(side, col) {
                     let n = booth as usize;
                     if let Some(h) = c.booths.get_mut(n).and_then(|b| b.height.as_mut()) {
-                        *h = (*h + dy).max(layout::TAB_ROW * 2.0);
+                        *h = (*h + dy).max(tab * 2.0);
                     } else if let Some(h) = c.booths.get_mut(n + 1).and_then(|b| b.height.as_mut()) {
-                        *h = (*h - dy).max(layout::TAB_ROW * 2.0);
+                        *h = (*h - dy).max(tab * 2.0);
                     }
                 }
             }
@@ -1129,7 +1325,18 @@ impl Ui {
                     panels::set_property(e, item, if on { 0.0 } else { 1.0 });
                 }
             }
-            ToggleId::DialogPaper | ToggleId::TabletLayout => {
+            ToggleId::Check(item) => {
+                if let Some(row) = panels::property_rows(e).into_iter().find(|r| r.item == item)
+                    && let Some(on) = row.check
+                {
+                    panels::set_check(e, item, !on);
+                }
+            }
+            ToggleId::DialogPaper
+            | ToggleId::TabletLayout
+            | ToggleId::TouchSize
+            | ToggleId::DialogEdge
+            | ToggleId::DialogRound(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }

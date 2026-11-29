@@ -19,6 +19,9 @@ use craftstudiopaint_engine::vector::{self, VectorErase, VectorStroke};
 use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
+mod ops;
+pub use ops::{Overlay, Selected};
+
 /// The pen's state at a point of a stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PenState {
@@ -88,6 +91,8 @@ struct Snapshot {
     document: Document,
     layer: LayerId,
     on_mask: bool,
+    /// What was selected (none: nothing, so everything can be painted).
+    selection: Option<Selected>,
 }
 
 /// A stroke under way.
@@ -163,6 +168,17 @@ pub struct Editor {
     /// The gap kept round a fitted canvas, interface units.
     fit_margin: f32,
     stroke: Option<Stroke>,
+    /// What is selected (none: nothing, so everything can be painted), and what was last.
+    selection: Option<Selected>,
+    last_selection: Option<Selected>,
+    /// A selection, gradient or polyline being drawn.
+    job: Option<ops::Job>,
+    /// A text being typed on the canvas.
+    text_edit: Option<ops::TextEdit>,
+    /// Shift and Alt held (they add to or take from a selection, square a shape).
+    held: (bool, bool),
+    /// Where the pointer hovers over the canvas (canvas pixels), for a polyline's next side.
+    hover: Option<Vec2>,
     revision: u64,
     /// Counts the document's changes (edits, strokes, undo and redo), for knowing whether it was
     /// saved as it stands.
@@ -190,6 +206,12 @@ impl Editor {
             fitted: true,
             fit_margin: FIT_MARGIN,
             stroke: None,
+            selection: None,
+            last_selection: None,
+            job: None,
+            text_edit: None,
+            held: (false, false),
+            hover: None,
             revision: 1,
             edits: 0,
         };
@@ -236,13 +258,19 @@ impl Editor {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot { document: self.document.clone(), layer: self.layer, on_mask: self.on_mask }
+        Snapshot {
+            document: self.document.clone(),
+            layer: self.layer,
+            on_mask: self.on_mask,
+            selection: self.selection.clone(),
+        }
     }
 
     fn restore(&mut self, s: Snapshot) {
         self.document = s.document;
         self.layer = s.layer;
         self.on_mask = s.on_mask;
+        self.selection = s.selection.filter(|sel| sel.fits(self.document.size()));
         if self.document.layer(self.layer).is_none() {
             self.layer = self.document.layers.last().map_or(0, |l| l.id);
         }
@@ -359,6 +387,9 @@ impl Editor {
 
     /// Clears the chosen layer's pixels (a vector layer's lines; on its mask, shows all again).
     pub fn clear_layer(&mut self) -> bool {
+        if self.selection.is_some() {
+            return self.clear_selected(false);
+        }
         let (id, on_mask) = (self.layer, self.on_mask);
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(id) else { return false };
@@ -391,6 +422,9 @@ impl Editor {
     /// Fills the chosen raster layer with `colour` (keeping each pixel's opacity when its
     /// transparency is locked); on its mask, hides all.
     pub fn fill_layer(&mut self, colour: Rgba) -> bool {
+        if self.selection.is_some() {
+            return self.fill_selected(colour);
+        }
         let (id, on_mask) = (self.layer, self.on_mask);
         let c = colour.clamped().with_alpha(1.0).premultiplied_bytes();
         self.edit_document(None, |e| {
@@ -458,6 +492,9 @@ impl Editor {
         self.on_mask = false;
         self.composite = Composite::new(document.width, document.height);
         self.document = document;
+        self.selection = None;
+        self.last_selection = None;
+        self.text_edit = None;
         self.history.clear();
         self.flipped = false;
         self.view = View::fit((1, 1), (1, 1));
@@ -961,7 +998,14 @@ impl Editor {
 
     /// A stroke starts, stabilized or not (a mouse's isn't: measured).
     pub fn stroke_begin_as(&mut self, at: Vec2, pen: PenState, stabilized: bool) -> bool {
+        if self.tools.op().is_some() {
+            if self.stroke.is_some() {
+                self.stroke_end();
+            }
+            return self.op_begin(at, pen.time);
+        }
         self.end_stroke();
+        self.job = None;
         let Some(target) = self.document.layer(self.layer) else { return false };
         let on_mask = self.on_mask && target.mask.is_some();
         if !(if on_mask { target.mask_paintable() } else { target.paintable() }) {
@@ -985,6 +1029,7 @@ impl Editor {
         let engine = if stabilized { engine } else { engine.unstabilized() };
         let mut paint = StrokePaint::new(pixels, &settings, colour, seed as u32);
         paint.lock_alpha(target.lock_alpha && !on_mask);
+        paint.select(self.selection.as_ref().map(|s| s.selection.clone()));
         let before = self.snapshot();
         let layer = self.layer;
         self.stroke = Some(Stroke { engine, paint, layer, on_mask, kind, tail: IRect::EMPTY, before });
@@ -999,6 +1044,10 @@ impl Editor {
 
     /// The stroke goes on to screen point `at`.
     pub fn stroke_to(&mut self, at: Vec2, pen: PenState) {
+        if self.stroke.is_none() && self.job.is_some() {
+            self.op_to(at);
+            return;
+        }
         let Some(sample) = self.sample(at, pen) else { return };
         let Some(stroke) = self.stroke.as_mut() else { return };
         let dabs = stroke.engine.add(sample);
@@ -1061,6 +1110,10 @@ impl Editor {
     /// The stroke ends: its end is worked out (the stabilization's catch-up, the taper, the post
     /// correction, the ending) and it becomes an undo step.
     pub fn stroke_end(&mut self) {
+        if self.stroke.is_none() && self.job.is_some() {
+            self.op_end();
+            return;
+        }
         let Some(mut stroke) = self.stroke.take() else { return };
         let end = stroke.engine.finish();
         if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
@@ -1090,6 +1143,10 @@ impl Editor {
     fn end_stroke(&mut self) {
         if self.stroke.is_some() {
             self.stroke_end();
+        }
+        // a selection or polyline under way is let go (the work goes on elsewhere)
+        if self.job.take().is_some() {
+            self.mark_changed();
         }
     }
 
@@ -1148,6 +1205,9 @@ impl Editor {
     pub fn cancel_stroke(&mut self) {
         if let Some(stroke) = self.stroke.take() {
             self.restore(stroke.before);
+        }
+        if self.job.take().is_some() {
+            self.mark_changed();
         }
     }
 
@@ -1425,6 +1485,10 @@ mod tests {
                 set.select_sub_tool(s);
             }
             let name = e.tools().sub_tool().name.clone();
+            // the tools laying no strokes are tried on their own
+            if e.tools().op().is_some() {
+                continue;
+            }
             let mut time = 0.0;
             // full pressure, as a mouse gives (some blenders only blend when pressed hard)
             e.stroke_begin(Vec2::new(40.0, 40.0), PenState::new(1.0, time));

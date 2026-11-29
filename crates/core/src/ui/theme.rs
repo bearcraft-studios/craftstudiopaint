@@ -55,6 +55,15 @@ pub struct Theme {
     /// The checkerboard's two colours (transparent areas).
     pub checker_a: u32,
     pub checker_b: u32,
+    /// A row of icon buttons in the tool settings: its ground and rim, the chosen one's.
+    pub segment: u32,
+    pub segment_rim: u32,
+    pub segment_chosen: u32,
+    pub segment_chosen_rim: u32,
+    /// The selection launcher: its ground, its rim, its grip.
+    pub launcher: u32,
+    pub launcher_rim: u32,
+    pub launcher_grip: u32,
 }
 
 /// The dark theme (the default).
@@ -86,6 +95,13 @@ pub const DARK: Theme = Theme {
     track_fill: 0xB2B2B2,
     checker_a: 0xFFFFFF,
     checker_b: 0xCCCCCC,
+    segment: 0x585858,
+    segment_rim: 0x7B7B7B,
+    segment_chosen: 0x798DB9,
+    segment_chosen_rim: 0x848994,
+    launcher: 0x6B6B6B,
+    launcher_rim: 0x313131,
+    launcher_grip: 0x8B8B8B,
 };
 
 /// The light theme.
@@ -117,6 +133,14 @@ pub const LIGHT: Theme = Theme {
     track_fill: 0x4D4D4D,
     checker_a: 0xFFFFFF,
     checker_b: 0xCCCCCC,
+    // not measured in the light theme: its own greys and chosen colour
+    segment: 0xDCDCDC,
+    segment_rim: 0xB8B8B8,
+    segment_chosen: 0xB8D0E5,
+    segment_chosen_rim: 0x9DB4CC,
+    launcher: 0xDCDCDC,
+    launcher_rim: 0xB8B8B8,
+    launcher_grip: 0x8B8B8B,
 };
 
 impl ThemeKind {

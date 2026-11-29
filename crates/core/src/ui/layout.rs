@@ -38,6 +38,106 @@ pub const FIT_MARGIN: f32 = 20.0 / 3.0;
 /// The narrowest a column may be dragged.
 pub const MIN_COLUMN: f32 = 30.0;
 
+/// The interface's sizes: made for fingers (the touch option on, as on tablets and touch screens)
+/// or for a mouse (measured: smaller bars, slots and rows; see [`Metrics`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum InterfaceSize {
+    #[default]
+    Touch,
+    Mouse,
+}
+
+impl InterfaceSize {
+    /// The size the interface starts in (the measured rule: the touch sizes on a device with a
+    /// touch screen, the mouse sizes on one without).
+    pub fn default_for(touch_screen: bool) -> InterfaceSize {
+        if touch_screen { InterfaceSize::Touch } else { InterfaceSize::Mouse }
+    }
+}
+
+/// The sizes that differ between the touch and mouse interfaces (interface units; measured at
+/// 150 %, the mouse sizes as screen pixels / 1.5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub command_bar: f32,
+    pub command_button: f32,
+    /// The command bar's narrow list button and the room round each of its separators.
+    pub command_drop: f32,
+    pub command_gap: f32,
+    pub tab_row: f32,
+    /// The desktop's tool palette and tool slider strip.
+    pub tool_column: f32,
+    pub slider_column: f32,
+    /// The tool palette's slot pitch, its chosen square and the separator line's length.
+    pub slot: f32,
+    pub slot_square: f32,
+    pub slot_line: f32,
+    /// A tool settings row without a slider, and one with.
+    pub settings_row: f32,
+    pub settings_slider_row: f32,
+    /// The navigator's preview and its control rows.
+    pub nav_preview: f32,
+    pub nav_row: f32,
+    /// The layer palette's rows over the list (mode and opacity, flags, actions).
+    pub layer_head_row: f32,
+    /// A collapsed column's icon strip and its buttons.
+    pub strip: f32,
+    pub strip_button: f32,
+    /// The canvas window's bottom bar.
+    pub bottom_bar: f32,
+    /// The colour set's swatches.
+    pub swatch: f32,
+}
+
+impl Metrics {
+    pub fn of(size: InterfaceSize) -> Metrics {
+        match size {
+            InterfaceSize::Touch => Metrics {
+                command_bar: COMMAND_BAR,
+                command_button: COMMAND_BUTTON,
+                command_drop: 20.0,
+                command_gap: 8.0,
+                tab_row: TAB_ROW,
+                tool_column: 42.0,
+                slider_column: 42.0,
+                slot: 38.0,
+                slot_square: 37.0,
+                slot_line: 35.0,
+                settings_row: 98.0 / 3.0,
+                settings_slider_row: 98.0 / 3.0,
+                nav_preview: 150.0,
+                nav_row: 25.0,
+                layer_head_row: 24.0,
+                strip: STRIP,
+                strip_button: STRIP_BUTTON,
+                bottom_bar: BOTTOM_BAR,
+                swatch: 24.0,
+            },
+            InterfaceSize::Mouse => Metrics {
+                command_bar: 37.0 / 1.5,
+                command_button: 24.0,
+                command_drop: 14.0,
+                command_gap: 8.0,
+                tab_row: TAB_ROW - 4.0,
+                tool_column: 61.0 / 1.5,
+                slider_column: 52.0 / 1.5,
+                slot: 38.2 / 1.5,
+                slot_square: 37.0 / 1.5,
+                slot_line: 50.0 / 1.5,
+                settings_row: 43.0 / 1.5,
+                settings_slider_row: 98.0 / 3.0,
+                nav_preview: 162.0,
+                nav_row: 21.0,
+                layer_head_row: 31.0 / 1.5,
+                strip: STRIP - 4.0,
+                strip_button: 47.0 / 1.5,
+                bottom_bar: 12.0,
+                swatch: 35.0 / 1.5,
+            },
+        }
+    }
+}
+
 /// Which of the two default workspaces the window starts in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum LayoutKind {
@@ -130,12 +230,12 @@ impl Column {
         Column { width, collapsed: false, strip: true, pinned_strip: false, booths }
     }
 
-    /// Its width as it shows.
-    pub fn shown_width(&self) -> f32 {
+    /// Its width as it shows with the sizes `m`.
+    pub fn shown_width(&self, m: &Metrics) -> f32 {
         match (self.collapsed, self.strip) {
-            (false, _) if self.pinned_strip => self.width + STRIP,
+            (false, _) if self.pinned_strip => self.width + m.strip,
             (false, _) => self.width,
-            (true, true) => STRIP,
+            (true, true) => m.strip,
             (true, false) => COLLAPSED,
         }
     }
@@ -145,6 +245,8 @@ impl Column {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
     pub kind: LayoutKind,
+    /// Touch or mouse sizes.
+    pub size: InterfaceSize,
     /// Left to right from the window's left edge.
     pub left: Vec<Column>,
     /// Right to left from the window's right edge.
@@ -169,17 +271,26 @@ fn tool_group_column(width: f32) -> Column {
 
 impl Workspace {
     pub fn new(kind: LayoutKind) -> Workspace {
+        Workspace::sized(kind, InterfaceSize::Touch)
+    }
+
+    /// The workspace `kind` in the sizes `size` (the tablet's always in the touch sizes, as
+    /// measured).
+    pub fn sized(kind: LayoutKind, size: InterfaceSize) -> Workspace {
+        let size = if kind == LayoutKind::Tablet { InterfaceSize::Touch } else { size };
+        let m = Metrics::of(size);
         match kind {
             LayoutKind::Desktop => Workspace {
                 kind,
+                size,
                 left: vec![
-                    Column::new(42.0, vec![Booth::new(&[Palette::Tool], None)]),
+                    Column::new(m.tool_column, vec![Booth::new(&[Palette::Tool], None)]),
                     tool_group_column(209.0),
-                    Column::new(42.0, vec![Booth::new(&[Palette::ToolSlider], None)]),
+                    Column::new(m.slider_column, vec![Booth::new(&[Palette::ToolSlider], None)]),
                 ],
                 right: vec![
                     // the collapsed strip at the window's edge (its palettes aren't built yet)
-                    Column { width: STRIP, collapsed: true, strip: true, pinned_strip: false, booths: Vec::new() },
+                    Column { width: m.strip, collapsed: true, strip: true, pinned_strip: false, booths: Vec::new() },
                     Column::new(
                         240.0,
                         vec![
@@ -194,6 +305,7 @@ impl Workspace {
                 group.collapsed = true;
                 Workspace {
                     kind,
+                    size,
                     left: vec![
                         Column::new(41.0, vec![Booth::new(&[Palette::Tool], None)]),
                         group,
@@ -209,6 +321,11 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// The sizes this workspace is laid out in.
+    pub fn metrics(&self) -> Metrics {
+        Metrics::of(self.size)
     }
 
     pub fn column(&self, side: Side, col: u8) -> Option<&Column> {
@@ -265,31 +382,32 @@ pub struct Frame {
 
 /// The window's parts in `area`.
 pub fn frame(w: &Workspace, area: R) -> Frame {
+    let m = w.metrics();
     let (menu_bar, body) = area.split_top(MENU_BAR);
     let mut rest = body;
     let mut left = Vec::new();
     for col in &w.left {
-        let (c, r) = rest.split_left(col.shown_width());
+        let (c, r) = rest.split_left(col.shown_width(&m));
         let (s, r) = r.split_left(SPLITTER);
         left.push((c, s));
         rest = r;
     }
     let mut right = Vec::new();
     for col in &w.right {
-        let (c, r) = rest.split_right(col.shown_width());
+        let (c, r) = rest.split_right(col.shown_width(&m));
         let (s, r) = r.split_right(SPLITTER);
         right.push((c, s));
         rest = r;
     }
-    let (command_bar, r) = rest.split_top(COMMAND_BAR);
+    let (command_bar, r) = rest.split_top(m.command_bar);
     let (_, window) = r.split_top(COMMAND_LINE);
-    let (bottom_bar, r) = window.split_bottom(BOTTOM_BAR);
+    let (bottom_bar, r) = window.split_bottom(m.bottom_bar);
     let (vscroll, canvas) = r.split_right(SCROLL_BAR);
     Frame { menu_bar, command_bar, canvas, bottom_bar, vscroll, left, right }
 }
 
 /// A column's booths in `r` (under its header): each booth's rectangle and the splitter under it.
-pub fn booths(col: &Column, r: R) -> Vec<(R, R)> {
+pub fn booths(col: &Column, r: R, m: &Metrics) -> Vec<(R, R)> {
     let (_, body) = r.split_top(HEADER + HEADER_LINE);
     let n = col.booths.len();
     if n == 0 {
@@ -300,7 +418,7 @@ pub fn booths(col: &Column, r: R) -> Vec<(R, R)> {
     let fixed: f32 = col.booths.iter().filter_map(|b| b.height).sum();
     let flexible = col.booths.iter().filter(|b| b.height.is_none()).count();
     // the booths keeping heights shrink together when there isn't room for them and the rest
-    let min_rest = if flexible > 0 { TAB_ROW * 2.0 * flexible as f32 } else { 0.0 };
+    let min_rest = if flexible > 0 { m.tab_row * 2.0 * flexible as f32 } else { 0.0 };
     let scale =
         if fixed > 0.0 && fixed > room - min_rest { ((room - min_rest).max(0.0) / fixed).min(1.0) } else { 1.0 };
     let shared = if flexible > 0 { ((room - fixed * scale) / flexible as f32).max(0.0) } else { 0.0 };
@@ -356,16 +474,37 @@ mod tests {
     }
 
     #[test]
+    fn the_mouse_sizes_are_smaller_where_measured_and_the_tablet_stays_touch_sized() {
+        let w = Workspace::sized(LayoutKind::Desktop, InterfaceSize::Mouse);
+        let f = frame(&w, R::new(0.0, 0.0, 1707.0, 1019.0));
+        // measured at 150 %: tool palette 61 px, slider strip 52 px, command bar 37 px, bottom bar 18 px
+        let widths: Vec<f32> = f.left.iter().map(|(c, _)| (c.w * 1.5).round()).collect();
+        assert_eq!(widths, vec![61.0, 314.0, 52.0]);
+        assert_eq!(((f.command_bar.h * 1.5).round(), (f.bottom_bar.h * 1.5).round()), (37.0, 18.0));
+        let touch = Workspace::sized(LayoutKind::Desktop, InterfaceSize::Touch);
+        assert_eq!(touch, Workspace::new(LayoutKind::Desktop));
+        let (m, t) = (Metrics::of(InterfaceSize::Mouse), Metrics::of(InterfaceSize::Touch));
+        assert!(m.slot < t.slot && m.settings_row < t.settings_row && m.settings_slider_row == t.settings_slider_row);
+        assert!(m.tab_row < t.tab_row && m.strip < t.strip && m.command_button < t.command_button);
+        assert_eq!(Workspace::sized(LayoutKind::Tablet, InterfaceSize::Mouse).size, InterfaceSize::Touch);
+        assert_eq!(
+            (InterfaceSize::default_for(true), InterfaceSize::default_for(false)),
+            (InterfaceSize::Touch, InterfaceSize::Mouse)
+        );
+    }
+
+    #[test]
     fn booths_keep_their_heights_and_share_the_rest() {
         let col = tool_group_column(209.0);
-        let b = booths(&col, R::new(0.0, 24.0, 209.0, 995.0));
+        let m = Metrics::of(InterfaceSize::Touch);
+        let b = booths(&col, R::new(0.0, 24.0, 209.0, 995.0), &m);
         assert_eq!(b.len(), 3);
         assert!((b[1].0.h - 229.0).abs() < 1e-3 && (b[2].0.h - 228.0).abs() < 1e-3);
         let top = 24.0 + HEADER + HEADER_LINE;
         assert!((b[0].0.y - top).abs() < 1e-3);
         assert!((b[2].0.bottom() - 1019.0).abs() < 1e-3);
         // too short a column squeezes the fixed booths, never below nothing
-        let squeezed = booths(&col, R::new(0.0, 0.0, 209.0, 300.0));
+        let squeezed = booths(&col, R::new(0.0, 0.0, 209.0, 300.0), &m);
         assert!(squeezed.iter().all(|(r, _)| r.h >= 0.0));
         assert!(squeezed[0].0.h >= TAB_ROW * 2.0 - 1e-3);
     }

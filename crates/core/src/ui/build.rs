@@ -29,9 +29,6 @@ const SEPARATOR: f32 = 5.0;
 const LABEL_X: f32 = 39.0;
 const KEYS_RIGHT: f32 = 40.0;
 const MENU_PAD: f32 = 2.0;
-/// The gap between the command bar's groups (its line in the middle) and its list button's width.
-const COMMAND_GAP: f32 = 10.0;
-const COMMAND_DROP: f32 = 18.0;
 
 /// The frame.
 pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
@@ -45,6 +42,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     command_bar(&mut out, ui, e, t, f.command_bar, th);
     out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
     canvas_bars(&mut out, ui, e, &f, th);
+    canvas_overlay(&mut out, ui, e, f.canvas, th);
     for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
         for (i, (rect, split)) in list.iter().enumerate() {
             let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
@@ -284,6 +282,7 @@ const COMMANDS: [&[CommandButton]; 5] = [
 ];
 
 fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &Theme) {
+    let m = ui.work.metrics();
     out.rect(bar, th.bar);
     out.hit(bar, Hit::Block);
     out.clip(bar);
@@ -291,11 +290,11 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     let mut x = bar.x;
     for (g, group) in COMMANDS.iter().enumerate() {
         if g > 0 {
-            out.vline(x + COMMAND_GAP / 2.0 - 0.5, bar.y + 1.0, bar.bottom(), th.separator);
-            x += COMMAND_GAP;
+            out.vline(x + m.command_gap / 2.0 - 0.5, bar.y + 1.0, bar.bottom(), th.separator);
+            x += m.command_gap;
         }
         for b in group.iter() {
-            let w = if b.list.is_some() && b.icon == Icon::ChevronDown { COMMAND_DROP } else { layout::COMMAND_BUTTON };
+            let w = if b.list.is_some() && b.icon == Icon::ChevronDown { m.command_drop } else { m.command_button };
             let r = R::new(x, bar.y, w, bar.h);
             let (hit, lit, enabled) = match (b.list, b.action) {
                 (Some(m), _) => (Hit::MenuTitle(m), ui.menu.is_some_and(|o| o.menu == m), true),
@@ -319,7 +318,7 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
             } else if enabled && ui.hover == Some(hit) {
                 out.rect(r, th.hover);
             }
-            let size = if w < layout::COMMAND_BUTTON { layout::SMALL_ICON } else { layout::ICON };
+            let size = if w < m.command_button { layout::SMALL_ICON } else { layout::ICON.min(m.command_bar - 6.0) };
             out.icon(r, b.icon, size, if enabled { th.icon } else { th.icon_disabled });
             if enabled {
                 out.hit(r, hit);
@@ -372,6 +371,174 @@ fn canvas_bars(out: &mut Out, ui: &Ui, e: &Editor, f: &layout::Frame, th: &Theme
     let vthumb = R::new(vt.x + 2.0, vt.y + vt.h * v0, vt.w - 4.0, (vt.h * (v1 - v0)).max(8.0));
     out.round(vthumb, th.scroll_thumb, 2.0);
     out.hit(vt, Hit::Slider(SliderId::VScroll));
+}
+
+/// The selection border's dashes and the step they march by, screen pixels (measured: 4 black,
+/// 4 white, one pixel every 0.2 s).
+pub const DASH: f32 = 4.0;
+pub const ANTS_STEP: f64 = 0.2;
+/// The most border segments drawn dashed (more: drawn plain).
+const MAX_DASHED: usize = 20_000;
+
+/// The selection launcher's buttons, left to right (measured), and what each does (none: not
+/// built yet, shown greyed); the last stands after a separator.
+const LAUNCHER: [(Icon, Option<Action>); 13] = [
+    (Icon::Deselect, Some(Action::Deselect)),
+    (Icon::Crop, None),
+    (Icon::Invert, Some(Action::InvertSelection)),
+    (Icon::Expand, Some(Action::ExpandSelection)),
+    (Icon::Shrink, Some(Action::ShrinkSelection)),
+    (Icon::Clear, Some(Action::Clear)),
+    (Icon::DeleteOutside, Some(Action::ClearOutside)),
+    (Icon::CutPaste, Some(Action::CutPaste)),
+    (Icon::CopyPaste, Some(Action::CopyPaste)),
+    (Icon::ScaleRotate, None),
+    (Icon::ToolFill, Some(Action::Fill)),
+    (Icon::Tone, Some(Action::ToneFromSelection)),
+    (Icon::LauncherSettings, None),
+];
+
+/// The launcher's size and button pitch, and how far under the selection it sits (measured:
+/// 560 × 41 px, 42 px a button, 25 px under it, at 150 %).
+pub const LAUNCHER_W: f32 = 560.0 / 1.5;
+pub const LAUNCHER_H: f32 = 41.0 / 1.5;
+const LAUNCHER_PITCH: f32 = 28.0;
+const LAUNCHER_GAP: f32 = 25.0 / 1.5;
+
+/// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
+/// being drawn, the selection launcher under the selection, the text being typed.
+fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
+    let d = ui.density.max(1e-3);
+    let m = e.to_screen();
+    let at = |p: Vec2| {
+        let s = m.apply(p);
+        (s.x / d, s.y / d)
+    };
+    let job = e.job_overlay();
+    out.clip(canvas);
+    if let Some(sel) = e.selection() {
+        let phase = (ui.ants % 8) as f32;
+        let dashed = sel.outline.len() <= MAX_DASHED;
+        for seg in sel.outline.iter() {
+            let a = at(Vec2::new(seg[0], seg[1]));
+            let b = at(Vec2::new(seg[2], seg[3]));
+            dashes(out, a, b, d, phase, dashed);
+        }
+    }
+    if let Some(o) = &job {
+        let pts: Vec<(f32, f32)> = o.points.iter().map(|p| at(*p)).collect();
+        let n = pts.len();
+        for i in 0..n {
+            if i + 1 == n && !o.closed {
+                break;
+            }
+            let (Some(a), Some(b)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
+            dashes(out, *a, *b, d, 0.0, true);
+        }
+    }
+    out.unclip();
+    // the launcher, centred under the selection, kept in the canvas window
+    if let Some(sel) = e.selection()
+        && job.is_none()
+        && e.editing_text().is_none()
+    {
+        let b = sel.bounds;
+        let corners =
+            [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)].map(|(x, y)| at(Vec2::new(x as f32, y as f32)));
+        let (x0, x1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, c), p| (a.min(p.0), c.max(p.0)));
+        let bottom = corners.iter().fold(f32::NEG_INFINITY, |a, p| a.max(p.1));
+        let w = LAUNCHER_W.min(canvas.w);
+        let x = ((x0 + x1) / 2.0 - w / 2.0).clamp(canvas.x, (canvas.right() - w).max(canvas.x));
+        let y = (bottom + LAUNCHER_GAP).clamp(canvas.y, (canvas.bottom() - LAUNCHER_H - 12.0).max(canvas.y));
+        if x.is_finite() && y.is_finite() {
+            launcher(out, ui, e, R::new(x, y, w, LAUNCHER_H), th);
+        }
+    }
+    // the text being typed: its box takes the typing, a small bar under it keeps or drops it
+    if let Some((_, corner, height, text)) = e.editing_text() {
+        let (x, y) = at(corner);
+        let zoom = e.zoom();
+        let h = (height * zoom / d).max(6.0);
+        let w = (text_width(&text, h) + h).max(h * 2.0);
+        let field = R::new(x - 4.0, y - 2.0, w + 8.0, h * 1.25 + 4.0);
+        out.outline(R::new(x - 1.0, y - 1.0, w + 2.0, h * 1.25 + 2.0), 0x2E9BF0, 1.0, 0.0);
+        out.hit(field, Hit::Field(super::hits::FieldId::CanvasText));
+        let bar = R::new(x, field.bottom() + 24.0, 92.0, 29.0);
+        out.round(bar, th.launcher, 2.0);
+        for (i, (icon, action)) in
+            [(Icon::PenEdit, None), (Icon::Check, Some(Action::TextDone)), (Icon::Close, Some(Action::TextCancel))]
+                .into_iter()
+                .enumerate()
+        {
+            let b = R::new(bar.x + i as f32 * 30.0 + 1.0, bar.y, 30.0, bar.h);
+            out.icon(b, icon, 18.0, if action.is_some() { th.icon } else { th.icon_disabled });
+            match action {
+                Some(a) => out.hit(b, Hit::Act(a)),
+                None => out.hit(b, Hit::Block),
+            }
+        }
+    }
+}
+
+/// A border line from `a` to `b` (units): white under black dashes of [`DASH`] screen pixels
+/// (`density` a unit), moved on by `phase` pixels; plain black when not `dashed`.
+fn dashes(out: &mut Out, a: (f32, f32), b: (f32, f32), density: f32, phase: f32, dashed: bool) {
+    let width = 1.0 / density;
+    let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    if !(len.is_finite() && len > 0.0) {
+        return;
+    }
+    if !dashed {
+        out.line(a.0, a.1, b.0, b.1, 0x000000, width);
+        return;
+    }
+    out.line(a.0, a.1, b.0, b.1, 0xFFFFFF, width);
+    let px = len * density;
+    let (ux, uy) = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+    // where the pattern stands at `a`: by its place on the screen, so joined lines run on
+    let start = ((a.0 + a.1) * density - phase).rem_euclid(2.0 * DASH);
+    let mut s = -start;
+    while s < px {
+        let (s0, s1) = (s.max(0.0), (s + DASH).min(px));
+        if s1 > s0 {
+            let (t0, t1) = (s0 / density, s1 / density);
+            out.line(a.0 + ux * t0, a.1 + uy * t0, a.0 + ux * t1, a.1 + uy * t1, 0x000000, width);
+        }
+        s += 2.0 * DASH;
+    }
+}
+
+/// The selection launcher in `r`.
+fn launcher(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.launcher_rim);
+    out.rect(r.inset(1.0 / 1.5), th.launcher);
+    out.hit(r, Hit::Block);
+    let paintable = e.document().layer(e.layer()).is_some_and(|l| l.paintable());
+    let mut x = r.x + 2.0;
+    for (i, (icon, action)) in LAUNCHER.iter().enumerate() {
+        if i + 1 == LAUNCHER.len() {
+            out.vline(x + 3.0, r.y + 4.0, r.bottom() - 4.0, th.splitter);
+            x += 6.0;
+        }
+        let b = R::new(x, r.y, LAUNCHER_PITCH, r.h);
+        x += LAUNCHER_PITCH;
+        let enabled = match action {
+            Some(Action::Clear | Action::ClearOutside | Action::CutPaste | Action::Fill) => paintable,
+            Some(_) => true,
+            None => false,
+        };
+        let hit = action.map(Hit::Act);
+        if enabled && hit.is_some() && ui.hover == hit {
+            out.rect(b.inset(1.0), th.hover);
+        }
+        out.icon(b, *icon, 18.0, if enabled { th.icon } else { th.icon_disabled });
+        if enabled && let Some(h) = hit {
+            out.hit(b, h);
+        }
+    }
+    // the grip under it
+    let grip = R::new(r.x + r.w / 2.0 - 70.0 / 3.0, r.bottom() + 16.0 / 1.5, 140.0 / 3.0, 8.0 / 1.5);
+    out.round(grip, th.launcher_grip, grip.h / 2.0);
 }
 
 /// Where the zoom sits along the zoom wedge, 0..1 (log scale over the zoom steps).
@@ -437,8 +604,11 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     let collapse = Hit::Collapse { side, col: c };
     // a strip kept while open sits at the column's outer edge, the column beside it
     let r = if col.pinned_strip && !col.collapsed {
-        let (strip_r, rest) =
-            if side == Side::Right { r.split_right(layout::STRIP) } else { r.split_left(layout::STRIP) };
+        let (strip_r, rest) = if side == Side::Right {
+            r.split_right(ui.work.metrics().strip)
+        } else {
+            r.split_left(ui.work.metrics().strip)
+        };
         strip(out, ui, side, c, col, strip_r, th);
         out.rect(
             R::new(if side == Side::Right { strip_r.x - 1.0 } else { strip_r.right() }, r.y, 1.0, r.h),
@@ -474,7 +644,8 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
         R::new(head.x + 2.0, head.y, 12.0, head.h)
     };
     out.icon(grip, Icon::Grip, 12.0, th.separator);
-    for (i, (booth_r, split)) in layout::booths(col, r).into_iter().enumerate() {
+    let m = ui.work.metrics();
+    for (i, (booth_r, split)) in layout::booths(col, r, &m).into_iter().enumerate() {
         let Some(booth) = col.booths.get(i) else { continue };
         let content = tab_row(out, ui, side, c, i as u8, booth, booth_r, th);
         if let Some(p) = booth.palette() {
@@ -493,7 +664,7 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
 /// A booth's tab row; returns the room left for its palette.
 #[allow(clippy::too_many_arguments)]
 fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Booth, r: R, th: &Theme) -> R {
-    let (row, content) = r.split_top(layout::TAB_ROW);
+    let (row, content) = r.split_top(ui.work.metrics().tab_row);
     out.rect(row, th.header);
     out.rect(R::new(row.x, row.bottom() - layout::TAB_BAND, row.w, layout::TAB_BAND), th.bar);
     let menu = R::new(row.x + 1.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
@@ -527,16 +698,16 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         x += w + 2.0;
     }
     out.unclip();
-    let _ = ui;
     content
 }
 
 /// A collapsed column's icon strip: a button a palette, grouped by booth.
 fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &Theme) {
+    let step = ui.work.metrics().strip_button;
     let mut y = r.y + layout::HEADER + layout::HEADER_LINE + 2.0;
     for (b, booth) in col.booths.iter().enumerate() {
         for (i, p) in booth.tabs.iter().enumerate() {
-            let button = R::new(r.x + 2.0, y, r.w - 4.0, layout::STRIP_BUTTON);
+            let button = R::new(r.x + 2.0, y, r.w - 4.0, step);
             let hit = Hit::StripIcon { side, col: c, booth: b as u8, tab: i as u8 };
             let shown = !col.collapsed && booth.front == i;
             out.rect(
@@ -552,7 +723,7 @@ fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &The
             out.outline(button, th.splitter, 1.0, 0.0);
             out.icon(button, palettes::tab_icon(*p), layout::ICON, th.icon);
             out.hit(button, hit);
-            y += layout::STRIP_BUTTON;
+            y += step;
         }
         y += layout::STRIP_GAP;
     }

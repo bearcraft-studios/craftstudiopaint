@@ -1,0 +1,883 @@
+//! The editor's tools that lay no strokes: drawing selections (rectangle, ellipse, lasso,
+//! polyline; added to, taken from or kept where they overlap the last), the Select menu's
+//! commands and the selection launcher's (deselect, invert, grow, shrink, delete inside or outside,
+//! fill, cut or copy to a new layer, a new tone in its shape), the fill tool, the gradient tool
+//! and typing text on the canvas. Every change is an undo step.
+
+use std::sync::Arc;
+
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::compose::Composite;
+use craftstudiopaint_engine::document::{Layer, LayerBlend, LayerId, LayerKind};
+use craftstudiopaint_engine::flood;
+use craftstudiopaint_engine::geom::{IRect, Vec2};
+use craftstudiopaint_engine::optools::{
+    self, FillTool, OpSettings, Refer, SelectShape, SelectTool, TextColour, TextTool,
+};
+use craftstudiopaint_engine::raster::{Raster, TILE};
+use craftstudiopaint_engine::selection::{SelectMode, Selection, ellipse_points};
+use craftstudiopaint_engine::subtool::AntiAliasing;
+use craftstudiopaint_engine::text::TextBox;
+
+use super::{Editor, Snapshot};
+
+/// A selection with its border and bounds worked out once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selected {
+    pub selection: Selection,
+    /// The border's segments, canvas pixels (x0, y0, x1, y1).
+    pub outline: Arc<Vec<[f32; 4]>>,
+    pub bounds: IRect,
+}
+
+impl Selected {
+    /// None when nothing is selected.
+    fn new(selection: Selection) -> Option<Selected> {
+        let bounds = selection.bounds();
+        if bounds.is_empty() {
+            return None;
+        }
+        let outline = Arc::new(selection.outline());
+        Some(Selected { selection, outline, bounds })
+    }
+
+    /// Whether it belongs to a canvas of `size`.
+    pub(super) fn fits(&self, size: (u32, u32)) -> bool {
+        self.selection.size() == size
+    }
+}
+
+/// A selection, polyline or gradient being drawn (canvas pixels).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Job {
+    Shape { shape: SelectShape, mode: SelectMode, from: Vec2, to: Vec2, points: Vec<Vec2> },
+    Polyline { mode: SelectMode, points: Vec<Vec2>, last: f64 },
+    Gradient { from: Vec2, to: Vec2 },
+}
+
+/// A text being typed: its layer and the editor before it was made.
+#[derive(Clone, Debug)]
+pub(super) struct TextEdit {
+    layer: LayerId,
+    before: Snapshot,
+}
+
+/// What a job in hand shows over the canvas: its outline (canvas pixels), closed or not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlay {
+    pub points: Vec<Vec2>,
+    pub closed: bool,
+}
+
+/// How near (interface units) a polyline's press must come to its first corner to close it, and
+/// how soon a second press must follow to close it there.
+const CLOSE_REACH: f32 = 8.0;
+const DOUBLE_PRESS: f64 = 0.4;
+
+impl Editor {
+    /// Shift and Alt held now (from the app's keys).
+    pub fn set_held(&mut self, shift: bool, alt: bool) {
+        self.held = (shift, alt);
+    }
+
+    /// The selection, if anything is selected.
+    pub fn selection(&self) -> Option<&Selected> {
+        self.selection.as_ref()
+    }
+
+    /// Whether there was a selection to bring back.
+    pub fn can_reselect(&self) -> bool {
+        self.last_selection.is_some() && self.selection.is_none()
+    }
+
+    /// The pointer hovers at screen point `at` (none: it left): a polyline's next side follows it.
+    /// True when what shows changed.
+    pub fn hover_at(&mut self, at: Option<Vec2>) -> bool {
+        let p = at.and_then(|a| self.screen_to_canvas(a));
+        if self.hover == p {
+            return false;
+        }
+        self.hover = p;
+        if matches!(self.job, Some(Job::Polyline { .. })) {
+            self.mark_changed();
+            return true;
+        }
+        false
+    }
+
+    /// The job in hand's outline, to show over the canvas.
+    pub fn job_overlay(&self) -> Option<Overlay> {
+        match self.job.as_ref()? {
+            Job::Shape { shape, from, to, points, .. } => match shape {
+                SelectShape::Rectangle => {
+                    let to = self.constrained(*from, *to);
+                    Some(Overlay { points: corners(*from, to), closed: true })
+                }
+                SelectShape::Ellipse => {
+                    let to = self.constrained(*from, *to);
+                    Some(Overlay { points: ellipse_points(*from, to), closed: true })
+                }
+                _ => Some(Overlay { points: points.clone(), closed: false }),
+            },
+            Job::Polyline { points, .. } => {
+                let mut p = points.clone();
+                p.extend(self.hover);
+                Some(Overlay { points: p, closed: false })
+            }
+            Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false }),
+        }
+    }
+
+    /// A change to what is selected, as an undo step (nothing selected when `new` is empty).
+    fn change_selection(&mut self, new: Option<Selection>) -> bool {
+        let new = new.and_then(Selected::new);
+        if new == self.selection {
+            return false;
+        }
+        self.end_stroke();
+        let before = self.snapshot();
+        if self.selection.is_some() {
+            self.last_selection.clone_from(&self.selection);
+        }
+        self.selection = new;
+        self.history.record(before);
+        self.changed();
+        true
+    }
+
+    fn canvas_selection(&self, f: impl FnOnce(u32, u32) -> Selection) -> Selection {
+        let (w, h) = self.canvas_size();
+        f(w, h)
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        let all = self.canvas_selection(Selection::all);
+        self.change_selection(Some(all))
+    }
+
+    pub fn deselect(&mut self) -> bool {
+        self.change_selection(None)
+    }
+
+    /// The selection last let go, back.
+    pub fn reselect(&mut self) -> bool {
+        match self.last_selection.clone() {
+            Some(s) if self.selection.is_none() && s.fits(self.canvas_size()) => {
+                self.change_selection(Some(s.selection))
+            }
+            _ => false,
+        }
+    }
+
+    pub fn invert_selection(&mut self) -> bool {
+        let new = match &self.selection {
+            Some(s) => s.selection.inverted(),
+            None => self.canvas_selection(Selection::all),
+        };
+        self.change_selection(Some(new))
+    }
+
+    /// The selection grown by `px` pixels, its corners square or `round`.
+    pub fn expand_selection(&mut self, px: f32, round: bool) -> bool {
+        let Some(s) = &self.selection else { return false };
+        let new = s.selection.grown(px, round);
+        self.change_selection(Some(new))
+    }
+
+    /// The selection shrunk by `px` pixels; the canvas's edge shrinks it too when `at_edge`.
+    pub fn shrink_selection(&mut self, px: f32, round: bool, at_edge: bool) -> bool {
+        let Some(s) = &self.selection else { return false };
+        let new = s.selection.shrunk(px, round, at_edge);
+        self.change_selection(Some(new))
+    }
+
+    /// The selection tool's mode with the held keys: Shift adds, Alt takes away, both keep the
+    /// overlap.
+    fn held_mode(&self, mode: SelectMode) -> SelectMode {
+        match self.held {
+            (true, true) => SelectMode::Intersect,
+            (true, false) => SelectMode::Add,
+            (false, true) => SelectMode::Remove,
+            _ => mode,
+        }
+    }
+
+    /// The far corner of a rectangle or ellipse dragged from `from` to `to`: square with Shift
+    /// held, else at the tool's fixed ratio when it keeps one.
+    fn constrained(&self, from: Vec2, to: Vec2) -> Vec2 {
+        let ratio = match self.tools.op() {
+            Some(OpSettings::Select(s)) if s.fixed_aspect => Some(s.aspect),
+            _ => None,
+        };
+        let ratio = if self.held.0 { Some((1.0, 1.0)) } else { ratio };
+        let Some((rw, rh)) = ratio.filter(|(w, h)| *w > 0.0 && *h > 0.0) else { return to };
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        let k = (dx.abs() / rw).max(dy.abs() / rh);
+        Vec2::new(from.x + k * rw * dx.signum(), from.y + k * rh * dy.signum())
+    }
+
+    /// A tool that lays no strokes is pressed at screen point `at`: true when it goes on with the
+    /// pointer (a selection, polyline or gradient being drawn).
+    pub(super) fn op_begin(&mut self, at: Vec2, time: f64) -> bool {
+        let Some(p) = self.screen_to_canvas(at) else { return false };
+        let Some(op) = self.tools.op().cloned() else { return false };
+        match op {
+            OpSettings::Select(s) => self.select_press(&s, at, p, time),
+            OpSettings::Fill(f) => {
+                self.fill_at(p, &f);
+                false
+            }
+            OpSettings::Gradient(_) => {
+                self.job = Some(Job::Gradient { from: p, to: p });
+                self.mark_changed();
+                true
+            }
+            OpSettings::Text(t) => {
+                if self.text_edit.is_some() {
+                    self.text_commit();
+                } else {
+                    self.text_begin(p, &t);
+                }
+                false
+            }
+        }
+    }
+
+    fn select_press(&mut self, s: &SelectTool, at: Vec2, p: Vec2, time: f64) -> bool {
+        let mode = self.held_mode(s.mode);
+        if s.shape != SelectShape::Polyline {
+            self.job = Some(Job::Shape { shape: s.shape, mode, from: p, to: p, points: vec![p] });
+            self.mark_changed();
+            return true;
+        }
+        let reach = CLOSE_REACH * self.viewport().density;
+        let m = self.to_screen();
+        let close = match &self.job {
+            Some(Job::Polyline { points, last, .. }) => {
+                let near_first = points.first().is_some_and(|f| m.apply(*f).distance(at) <= reach);
+                let double =
+                    time - *last <= DOUBLE_PRESS && points.last().is_some_and(|l| m.apply(*l).distance(at) <= reach);
+                points.len() >= 3 && (near_first || double)
+            }
+            _ => false,
+        };
+        if close {
+            self.polyline_done();
+            return false;
+        }
+        match self.job.as_mut() {
+            Some(Job::Polyline { points, last, .. }) => {
+                points.push(p);
+                *last = time;
+            }
+            _ => self.job = Some(Job::Polyline { mode, points: vec![p], last: time }),
+        }
+        self.hover = Some(p);
+        self.mark_changed();
+        true
+    }
+
+    /// The pointer moves on to screen point `at` while pressed.
+    pub(super) fn op_to(&mut self, at: Vec2) {
+        let Some(p) = self.screen_to_canvas(at) else { return };
+        match self.job.as_mut() {
+            Some(Job::Shape { to, points, .. }) => {
+                *to = p;
+                if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
+                    points.push(p);
+                }
+            }
+            Some(Job::Gradient { to, .. }) => *to = p,
+            Some(Job::Polyline { .. }) => self.hover = Some(p),
+            None => return,
+        }
+        self.mark_changed();
+    }
+
+    /// The pointer lifts: a shape becomes the selection, a gradient is laid; a polyline waits for
+    /// its next corner.
+    pub(super) fn op_end(&mut self) {
+        let Some(job) = self.job.take() else { return };
+        match job {
+            Job::Shape { shape, mode, from, to, points } => {
+                let smooth = match self.tools.op() {
+                    Some(OpSettings::Select(s)) => s.anti_aliasing != AntiAliasing::None,
+                    _ => true,
+                };
+                let to = self.constrained(from, to);
+                let (w, h) = self.canvas_size();
+                let shape_sel = match shape {
+                    SelectShape::Rectangle if (to.x - from.x).abs() >= 1.0 && (to.y - from.y).abs() >= 1.0 => {
+                        Some(Selection::rectangle(w, h, from, to, smooth))
+                    }
+                    SelectShape::Ellipse if (to.x - from.x).abs() >= 1.0 && (to.y - from.y).abs() >= 1.0 => {
+                        Some(Selection::ellipse(w, h, from, to, smooth))
+                    }
+                    SelectShape::Lasso if points.len() >= 3 => Some(Selection::polygon(w, h, &points, smooth)),
+                    _ => None,
+                };
+                match shape_sel {
+                    Some(sel) => {
+                        self.apply_shape(sel, mode);
+                    }
+                    // a press without a drag lets the selection go
+                    None if mode == SelectMode::New => {
+                        self.deselect();
+                    }
+                    None => {}
+                }
+                self.mark_changed();
+            }
+            Job::Polyline { .. } => self.job = Some(job),
+            Job::Gradient { from, to } => {
+                self.gradient_between(from, to);
+                self.mark_changed();
+            }
+        }
+    }
+
+    /// The polyline under way is closed and becomes the selection (Enter, a double press, or a
+    /// press on its first corner).
+    pub fn polyline_done(&mut self) -> bool {
+        let Some(Job::Polyline { mode, points, .. }) = self.job.take() else { return false };
+        self.mark_changed();
+        if points.len() < 3 {
+            return false;
+        }
+        let smooth = match self.tools.op() {
+            Some(OpSettings::Select(s)) => s.anti_aliasing != AntiAliasing::None,
+            _ => true,
+        };
+        let (w, h) = self.canvas_size();
+        let sel = Selection::polygon(w, h, &points, smooth);
+        self.apply_shape(sel, mode)
+    }
+
+    /// A job under way is called off (Esc). True when there was one.
+    pub fn cancel_job(&mut self) -> bool {
+        let had = self.job.take().is_some();
+        if had {
+            self.mark_changed();
+        }
+        had
+    }
+
+    /// Whether a polyline is being drawn.
+    pub fn drawing_polyline(&self) -> bool {
+        matches!(self.job, Some(Job::Polyline { .. }))
+    }
+
+    fn apply_shape(&mut self, new: Selection, mode: SelectMode) -> bool {
+        let combined = match (&self.selection, mode) {
+            (None, SelectMode::New | SelectMode::Add) => new,
+            (None, _) => self.canvas_selection(Selection::none),
+            (Some(s), m) => s.selection.combine(&new, m),
+        };
+        self.change_selection(Some(combined))
+    }
+
+    // ---- the pixels inside the selection ----
+
+    /// The chosen raster layer's pixels, for changing (none when it can't be painted).
+    fn paintable_raster(&self) -> Option<LayerId> {
+        let l = self.document.layer(self.layer)?;
+        (l.kind == LayerKind::Raster && l.paintable() && !self.on_mask).then_some(l.id)
+    }
+
+    /// Deletes the chosen layer's pixels inside the selection (outside it with `outside`).
+    pub fn clear_selected(&mut self, outside: bool) -> bool {
+        let Some(sel) = self.selection.clone() else { return false };
+        let Some(id) = self.paintable_raster() else { return false };
+        let before = self.snapshot();
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        // what stays: outside the selection (deleting inside), or inside it
+        let kept = masked(&l.pixels, &sel.selection, !outside);
+        if kept == l.pixels {
+            return false;
+        }
+        l.pixels = kept;
+        self.record(before);
+        true
+    }
+
+    /// Fills the selection on the chosen layer with `colour`.
+    pub fn fill_selected(&mut self, colour: Rgba) -> bool {
+        let Some(sel) = self.selection.clone() else { return false };
+        let Some(id) = self.paintable_raster() else { return false };
+        let before = self.snapshot();
+        let (w, h) = self.canvas_size();
+        let cover = vec![255u8; w as usize * h as usize];
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let keep = l.lock_alpha;
+        let changed = flood::apply_cover(&mut l.pixels, &cover, colour, 1.0, keep, Some(&sel.selection));
+        if changed.is_empty() {
+            return false;
+        }
+        self.record(before);
+        true
+    }
+
+    /// The selected pixels of the chosen layer onto a new layer above it, chosen (taken off the
+    /// layer too when `cut`).
+    pub fn paste_selected(&mut self, cut: bool) -> bool {
+        let Some(sel) = self.selection.clone() else { return false };
+        let Some(source) = self.document.layer(self.layer) else { return false };
+        if !matches!(source.kind, LayerKind::Raster | LayerKind::Vector | LayerKind::Text) {
+            return false;
+        }
+        let copied = masked(&source.pixels, &sel.selection, false);
+        let cut_from = if cut { self.paintable_raster() } else { None };
+        let below = self.layer;
+        self.add_with(
+            |e| {
+                if let Some(id) = cut_from
+                    && let Some(l) = e.document.layer_mut(id)
+                {
+                    l.pixels = masked(&l.pixels, &sel.selection, true);
+                }
+                let id = e.document.add_above(Some(below), LayerKind::Raster);
+                if let Some(l) = e.document.layer_mut(id) {
+                    l.pixels = copied;
+                }
+                id
+            },
+            false,
+        );
+        true
+    }
+
+    /// A new tone layer showing only inside the selection.
+    pub fn tone_from_selection(&mut self) -> bool {
+        let Some(sel) = self.selection.clone() else { return false };
+        self.add_with(
+            |e| {
+                let id = e.document.add_tone(Some(e.layer));
+                if let Some(m) = e.document.layer_mut(id).and_then(|l| l.mask.as_mut()) {
+                    m.hidden = hidden_outside(&sel.selection);
+                }
+                id
+            },
+            true,
+        );
+        true
+    }
+
+    /// The step `before` goes on the undo list and the document counts as changed.
+    fn record(&mut self, before: Snapshot) {
+        self.history.record(before);
+        self.edits += 1;
+        self.changed();
+    }
+
+    // ---- fill ----
+
+    /// What a fill referring to other layers looks at: the layers worked out together without
+    /// the paper and the draft layers (only the reference layers, when that is asked and there
+    /// are some).
+    fn reference_picture(&self, refer: Refer) -> Raster {
+        let mut doc = self.document.clone();
+        doc.paper.visible = false;
+        fn drop_drafts(list: &mut Vec<Layer>) {
+            list.retain(|l| !l.draft);
+            for l in list.iter_mut() {
+                drop_drafts(&mut l.children);
+            }
+        }
+        drop_drafts(&mut doc.layers);
+        if refer == Refer::Reference && doc.all().iter().any(|l| l.reference) {
+            fn keep_reference(list: &mut Vec<Layer>) {
+                list.retain(|l| l.reference || (l.is_folder() && has_reference(&l.children)));
+                for l in list.iter_mut().filter(|l| !l.reference) {
+                    keep_reference(&mut l.children);
+                }
+            }
+            fn has_reference(list: &[Layer]) -> bool {
+                list.iter().any(|l| l.reference || has_reference(&l.children))
+            }
+            keep_reference(&mut doc.layers);
+        }
+        let mut c = Composite::new(doc.width, doc.height);
+        c.update(&doc);
+        c.picture().clone()
+    }
+
+    /// Fills from canvas point `p` with the fill tool's settings in the main colour.
+    pub(super) fn fill_at(&mut self, p: Vec2, f: &FillTool) -> bool {
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return false;
+        }
+        let Some(id) = self.paintable_raster() else { return false };
+        let reference = if f.refer_multiple {
+            self.reference_picture(f.refer)
+        } else {
+            match self.document.layer(id) {
+                Some(l) => l.pixels.clone(),
+                None => return false,
+            }
+        };
+        let Some(cover) = flood::region(&reference, p.x as u32, p.y as u32, &f.fill_settings()) else { return false };
+        let before = self.snapshot();
+        let colour = self.colour;
+        let sel = self.selection.as_ref().map(|s| s.selection.clone());
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let keep = l.lock_alpha;
+        let changed = flood::apply_cover(&mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
+        if changed.is_empty() {
+            return false;
+        }
+        self.record(before);
+        true
+    }
+
+    // ---- gradient ----
+
+    /// Lays the gradient tool's gradient from `from` to `to` (canvas pixels): on the chosen layer,
+    /// or as a new gradient layer.
+    fn gradient_between(&mut self, from: Vec2, to: Vec2) -> bool {
+        let Some(OpSettings::Gradient(g)) = self.tools.op().cloned() else { return false };
+        if from.distance(to) < 1.0 {
+            return false;
+        }
+        let end = if g.snap { optools::snap_angle((from.x, from.y), (to.x, to.y), g.snap_step) } else { (to.x, to.y) };
+        let grad = g.gradient(self.colour, self.sub_colour, (from.x, from.y), end);
+        let sel = self.selection.as_ref().map(|s| s.selection.clone());
+        if g.new_layer {
+            let (opacity, blend) = (g.opacity / 100.0, g.blend);
+            self.add_with(
+                |e| {
+                    let id = e.document.add_gradient(Some(e.layer), e.colour, e.sub_colour);
+                    if let Some(l) = e.document.layer_mut(id) {
+                        l.gradient = Some(grad);
+                        l.opacity = opacity.clamp(0.0, 1.0);
+                        l.blend = LayerBlend::Mode(blend);
+                        if let (Some(m), Some(s)) = (l.mask.as_mut(), sel.as_ref()) {
+                            m.hidden = hidden_outside(s);
+                        }
+                    }
+                    id
+                },
+                true,
+            );
+            return true;
+        }
+        let Some(id) = self.paintable_raster() else { return false };
+        let before = self.snapshot();
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let keep = l.lock_alpha;
+        let changed = optools::paint_gradient(&mut l.pixels, &grad, g.opacity / 100.0, g.blend, keep, sel.as_ref());
+        if changed.is_empty() {
+            return false;
+        }
+        self.record(before);
+        true
+    }
+
+    // ---- text ----
+
+    /// A text starts at canvas point `p`: a new text layer above the chosen one.
+    fn text_begin(&mut self, p: Vec2, t: &TextTool) {
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return;
+        }
+        let before = self.snapshot();
+        let colour = match t.colour {
+            TextColour::Main => self.colour,
+            TextColour::Sub => self.sub_colour,
+            TextColour::Own => t.own,
+        };
+        let text = TextBox { text: String::new(), x: p.x, y: p.y, size: t.size, colour };
+        let id = self.document.add_text(Some(self.layer), text);
+        self.layer = id;
+        self.on_mask = false;
+        self.text_edit = Some(TextEdit { layer: id, before });
+        self.changed();
+    }
+
+    /// The text being typed: its layer, its box's corner (canvas pixels) and its line height.
+    pub fn editing_text(&self) -> Option<(LayerId, Vec2, f32, String)> {
+        let te = self.text_edit.as_ref()?;
+        let l = self.document.layer(te.layer)?;
+        let t = l.text.as_ref()?;
+        Some((te.layer, Vec2::new(t.x, t.y), t.size_px(self.document.dpi), t.text.clone()))
+    }
+
+    /// The text being typed now reads `text`.
+    pub fn set_editing_text(&mut self, text: &str) -> bool {
+        let Some(id) = self.text_edit.as_ref().map(|t| t.layer) else { return false };
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let Some(t) = l.text.as_mut().filter(|t| t.text != text) else { return false };
+        t.text = text.to_owned();
+        l.name = t.name();
+        self.document.redraw(id);
+        self.changed();
+        true
+    }
+
+    /// The text is done: it stays as one undo step (an empty one goes).
+    pub fn text_commit(&mut self) -> bool {
+        let Some(te) = self.text_edit.take() else { return false };
+        let empty =
+            self.document.layer(te.layer).and_then(|l| l.text.as_ref()).is_none_or(|t| t.text.trim().is_empty());
+        if empty {
+            self.restore(te.before);
+            return false;
+        }
+        self.record(te.before);
+        true
+    }
+
+    /// The text is called off: it and its layer go.
+    pub fn text_cancel(&mut self) -> bool {
+        let Some(te) = self.text_edit.take() else { return false };
+        self.restore(te.before);
+        true
+    }
+}
+
+/// The corners of the box from `a` to `b`.
+fn corners(a: Vec2, b: Vec2) -> Vec<Vec2> {
+    vec![Vec2::new(a.x, a.y), Vec2::new(b.x, a.y), Vec2::new(b.x, b.y), Vec2::new(a.x, b.y)]
+}
+
+/// `r` kept where `sel` selects it (where it doesn't, with `outside`), by how much.
+fn masked(r: &Raster, sel: &Selection, outside: bool) -> Raster {
+    let mut out = r.clone();
+    let (cols, rows) = r.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            if r.tile(tx, ty).is_none() {
+                continue;
+            }
+            let Some(tile) = out.tile_mut(tx, ty) else { continue };
+            for (i, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = ((tx * TILE + i as u32 % TILE) as i32, (ty * TILE + i as u32 / TILE) as i32);
+                let s = u32::from(sel.at(x, y));
+                let k = if outside { 255 - s } else { s };
+                if k < 255 {
+                    *p = p.map(|v| ((u32::from(v) * k + 127) / 255) as u8);
+                }
+            }
+        }
+    }
+    out.drop_clear_tiles();
+    out
+}
+
+/// A mask hiding what `sel` doesn't select.
+fn hidden_outside(sel: &Selection) -> Raster {
+    let (w, h) = sel.size();
+    let mut r = Raster::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let a = 255 - sel.at(x as i32, y as i32);
+            if a > 0 {
+                r.set_pixel(x, y, [0, 0, 0, a]);
+            }
+        }
+    }
+    r.drop_clear_tiles();
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{PenState, Viewport};
+    use craftstudiopaint_engine::document::Document;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Document::new(200, 100, 72));
+        // one screen pixel a canvas pixel: the canvas at the window's top left
+        e.set_viewport(Viewport { width: 200.0, height: 100.0, density: 1.0, insets: [0.0; 4] });
+        e.actual_size();
+        e
+    }
+
+    /// Takes tool `name`'s sub tool `sub` in hand.
+    fn take(e: &mut Editor, name: &str, sub: usize) {
+        let here = e.tools().tool().is_some_and(|t| t.name == name);
+        assert!(here || e.select_tool_named(name), "{name}");
+        e.tools_mut().select_sub_tool(sub);
+    }
+
+    fn drag(e: &mut Editor, from: (f32, f32), to: (f32, f32)) -> bool {
+        let at = |p: (f32, f32)| e.to_screen().apply(Vec2::new(p.0, p.1));
+        let (a, b) = (at(from), at(to));
+        let began = e.stroke_begin(a, PenState::new(1.0, 0.0));
+        e.stroke_to(b, PenState::new(1.0, 0.01));
+        e.stroke_end();
+        began
+    }
+
+    fn selected(e: &Editor) -> usize {
+        e.selection().map_or(0, |s| s.selection.cover().iter().filter(|v| **v >= 128).count())
+    }
+
+    #[test]
+    fn rectangles_and_ellipses_select_and_keys_add_or_take_away() {
+        let mut e = editor();
+        take(&mut e, "Selection area", 1);
+        assert!(drag(&mut e, (10.0, 10.0), (50.0, 40.0)));
+        assert_eq!(selected(&e), 40 * 30);
+        assert_eq!(e.selection().unwrap().bounds, IRect::new(10, 10, 50, 40));
+        // Shift adds a second one, Alt takes a part away
+        e.set_held(true, false);
+        drag(&mut e, (100.0, 10.0), (110.0, 20.0));
+        // Shift squares the shape too: 10 × 10
+        assert_eq!(selected(&e), 40 * 30 + 100);
+        e.set_held(false, true);
+        drag(&mut e, (10.0, 10.0), (30.0, 40.0));
+        assert_eq!(selected(&e), 20 * 30 + 100);
+        e.set_held(false, false);
+        // each change undoes, the last undo bringing back nothing selected
+        assert!(e.undo() && selected(&e) == 40 * 30 + 100);
+        assert!(e.undo() && e.undo() && e.selection().is_none());
+        // a press without a drag lets go
+        drag(&mut e, (10.0, 10.0), (50.0, 40.0));
+        drag(&mut e, (5.0, 5.0), (5.0, 5.0));
+        assert!(e.selection().is_none() && e.can_reselect());
+        assert!(e.reselect() && selected(&e) == 1200);
+        // an ellipse, smoothed
+        take(&mut e, "Selection area", 2);
+        drag(&mut e, (100.0, 0.0), (200.0, 100.0));
+        let n = selected(&e) as f32;
+        assert!((n - std::f32::consts::PI * 2500.0).abs() < 60.0, "{n}");
+    }
+
+    #[test]
+    fn the_lasso_and_the_polyline_select_what_they_go_round() {
+        let mut e = editor();
+        take(&mut e, "Selection area", 0);
+        let at = |e: &Editor, x: f32, y: f32| e.to_screen().apply(Vec2::new(x, y));
+        let a = at(&e, 10.0, 10.0);
+        e.stroke_begin(a, PenState::new(1.0, 0.0));
+        for (x, y) in [(50.0, 10.0), (50.0, 50.0), (10.0, 50.0)] {
+            let p = at(&e, x, y);
+            e.stroke_to(p, PenState::new(1.0, 0.0));
+        }
+        e.stroke_end();
+        let n = selected(&e);
+        assert!((1550..=1650).contains(&n), "{n}");
+        // the polyline: a corner a press, closed on the first corner
+        e.deselect();
+        take(&mut e, "Selection area", 3);
+        for (i, (x, y)) in [(10.0, 10.0), (60.0, 10.0), (60.0, 60.0), (10.0, 60.0)].into_iter().enumerate() {
+            let p = at(&e, x, y);
+            assert!(e.stroke_begin(p, PenState::new(1.0, i as f64)));
+            e.stroke_end();
+            assert!(e.drawing_polyline() && e.selection().is_none());
+        }
+        assert_eq!(e.job_overlay().unwrap().points.len(), 5);
+        let first = at(&e, 11.0, 11.0);
+        assert!(!e.stroke_begin(first, PenState::new(1.0, 9.0)));
+        assert!(!e.drawing_polyline());
+        assert_eq!(selected(&e), 50 * 50);
+        // Esc calls one off
+        let p = at(&e, 5.0, 5.0);
+        e.stroke_begin(p, PenState::new(1.0, 20.0));
+        assert!(e.cancel_job() && !e.drawing_polyline());
+    }
+
+    #[test]
+    fn strokes_fill_and_clear_keep_inside_the_selection() {
+        let mut e = editor();
+        e.add_layer();
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (0.0, 0.0), (100.0, 100.0));
+        // the pen across the whole canvas paints only the left half
+        take(&mut e, "Pen", 0);
+        drag(&mut e, (5.0, 50.0), (195.0, 50.0));
+        let l = e.document().layer(e.layer()).unwrap();
+        assert!(l.pixels.pixel(50, 50)[3] > 200 && l.pixels.pixel(150, 50)[3] == 0);
+        // fill: the selection only; delete outside clears the rest, delete clears inside
+        assert!(e.fill_layer(Rgba::BLACK));
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!((l.pixels.pixel(10, 10)[3], l.pixels.pixel(150, 10)[3]), (255, 0));
+        assert!(e.paste_selected(false));
+        let copy = e.document().layer(e.layer()).unwrap();
+        assert_eq!((copy.pixels.pixel(10, 10)[3], copy.pixels.pixel(150, 10)[3]), (255, 0));
+        assert!(e.clear_selected(false));
+        assert!(e.document().layer(e.layer()).unwrap().pixels.is_clear());
+        assert!(e.invert_selection() && selected(&e) == 100 * 100);
+        assert!(e.expand_selection(10.0, false) && selected(&e) == 110 * 100);
+        assert!(e.shrink_selection(10.0, false, true) && selected(&e) == 90 * 80);
+        assert!(e.tone_from_selection());
+        let tone = e.document().layer(e.layer()).unwrap();
+        assert!(tone.mask.as_ref().is_some_and(|m| m.hidden.pixel(0, 0)[3] == 255 && m.hidden.pixel(150, 50)[3] == 0));
+    }
+
+    #[test]
+    fn the_fill_tool_fills_the_area_pressed_on_the_layer_or_all_layers() {
+        let mut e = editor();
+        let lines = e.add_layer();
+        // a box drawn on one layer, filled on another referring to all layers
+        if let Some(l) = e.document.layer_mut(lines) {
+            for i in 20..80 {
+                for (x, y) in [(i, 20), (i, 79), (20, i), (79, i)] {
+                    l.pixels.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        let paint = e.add_layer();
+        take(&mut e, "Fill", 0);
+        let at = e.to_screen().apply(Vec2::new(50.0, 50.0));
+        assert!(!e.stroke_begin(at, PenState::new(1.0, 0.0)));
+        let l = e.document().layer(paint).unwrap();
+        assert!(l.pixels.pixel(50, 50)[3] == 255 && l.pixels.pixel(10, 10)[3] == 0);
+        // grown onto the line (to the darkest pixel)
+        assert_eq!(l.pixels.pixel(20, 50)[3], 255);
+        assert!(e.undo());
+        // referring only to the empty editing layer: the whole layer
+        take(&mut e, "Fill", 1);
+        e.stroke_begin(at, PenState::new(1.0, 0.0));
+        let l = e.document().layer(paint).unwrap();
+        assert_eq!((l.pixels.pixel(10, 10)[3], l.pixels.pixel(199, 99)[3]), (255, 255));
+    }
+
+    #[test]
+    fn gradients_go_on_the_layer_or_make_their_own() {
+        let mut e = editor();
+        let id = e.add_layer();
+        take(&mut e, "Gradient", 0);
+        assert!(drag(&mut e, (0.0, 0.0), (100.0, 0.0)));
+        let l = e.document().layer(id).unwrap();
+        assert!(l.pixels.pixel(1, 50)[3] > 240 && l.pixels.pixel(60, 50)[3] < 120 && l.pixels.pixel(150, 50)[3] == 0);
+        assert!(e.can_undo());
+        if let Some(OpSettings::Gradient(g)) = e.tools_mut().op_mut() {
+            g.new_layer = true;
+        }
+        let n = e.document().all().len();
+        drag(&mut e, (0.0, 0.0), (0.0, 100.0));
+        assert_eq!(e.document().all().len(), n + 1);
+        assert!(e.document().layer(e.layer()).unwrap().gradient.is_some());
+        // a click lays nothing
+        let before = e.document().clone();
+        drag(&mut e, (5.0, 5.0), (5.0, 5.0));
+        assert_eq!(e.document(), &before);
+    }
+
+    #[test]
+    fn text_is_typed_at_the_press_and_kept_or_called_off() {
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        let n = e.document().all().len();
+        let at = e.to_screen().apply(Vec2::new(30.0, 20.0));
+        assert!(!e.stroke_begin(at, PenState::new(1.0, 0.0)));
+        let (id, corner, height, text) = e.editing_text().unwrap();
+        assert_eq!((corner, height, text.as_str()), (Vec2::new(30.0, 20.0), 30.0, ""));
+        assert!(e.set_editing_text("Hi"));
+        assert_eq!(e.document().layer(id).unwrap().name, "Hi");
+        assert!(e.text_commit() && e.document().all().len() == n + 1);
+        assert!(e.undo() && e.document().all().len() == n);
+        // called off: nothing left, no step
+        e.stroke_begin(at, PenState::new(1.0, 1.0));
+        e.set_editing_text("Gone");
+        assert!(e.text_cancel());
+        assert_eq!(e.document().all().len(), n);
+        // done with nothing typed: nothing left
+        e.stroke_begin(at, PenState::new(1.0, 2.0));
+        assert!(!e.text_commit() && e.document().all().len() == n);
+    }
+}

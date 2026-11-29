@@ -4,6 +4,7 @@
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::optools::{GradientTool, OpSettings, SelectShape};
 use craftstudiopaint_engine::subtool::{MAX_SIZE, MIN_SIZE};
 
 use super::Ui;
@@ -46,13 +47,13 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolDecoration, "Decoration", Some("Decoration"), ToolMode::Draw, false),
     slot(Icon::ToolBlend, "Blend", Some("Blend"), ToolMode::Draw, false),
     slot(Icon::ToolLiquify, "Liquify", None, ToolMode::Draw, true),
-    slot(Icon::ToolSelection, "Selection area", None, ToolMode::Draw, false),
+    slot(Icon::ToolSelection, "Selection area", Some("Selection area"), ToolMode::Draw, false),
     slot(Icon::ToolAutoSelect, "Auto select", None, ToolMode::Draw, false),
-    slot(Icon::ToolFill, "Fill", None, ToolMode::Draw, false),
-    slot(Icon::ToolGradient, "Gradient", None, ToolMode::Draw, true),
+    slot(Icon::ToolFill, "Fill", Some("Fill"), ToolMode::Draw, false),
+    slot(Icon::ToolGradient, "Gradient", Some("Gradient"), ToolMode::Draw, true),
     slot(Icon::ToolOperation, "Operation", None, ToolMode::Draw, false),
     slot(Icon::ToolFigure, "Figure", None, ToolMode::Draw, false),
-    slot(Icon::ToolText, "Text", None, ToolMode::Draw, false),
+    slot(Icon::ToolText, "Text", Some("Text"), ToolMode::Draw, false),
     slot(Icon::ToolBalloon, "Comic", None, ToolMode::Draw, false),
     slot(Icon::ToolRuler, "Ruler", None, ToolMode::Draw, false),
     slot(Icon::ToolCorrectLine, "Correct line", None, ToolMode::Draw, false),
@@ -60,9 +61,7 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolEyedropper, "Eyedropper", None, ToolMode::Eyedropper, false),
 ];
 
-/// A slot's pitch and its chosen square, the separator's room, units.
-const SLOT: f32 = 38.0;
-const SLOT_SQUARE: f32 = 37.0;
+/// The room a separator between the tool palette's groups takes, units.
 const SLOT_SEPARATOR: f32 = 4.0 / 3.0;
 
 /// The view tools' and the eyedropper's sub tools.
@@ -197,13 +196,16 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, x: f32, y: f32, th: &Theme) 
 
 fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
-    let content: f32 = SLOTS.iter().map(|s| SLOT + if s.group_end { SLOT_SEPARATOR } else { 0.0 }).sum::<f32>() + 60.0;
+    let m = ui.work.metrics();
+    let (slot_h, square_s) = (m.slot, m.slot_square);
+    let content: f32 =
+        SLOTS.iter().map(|s| slot_h + if s.group_end { SLOT_SEPARATOR } else { 0.0 }).sum::<f32>() + 60.0;
     let offset = scroll_list(out, ui, ScrollId::Tools, r, content, th);
     let mut y = r.y - offset;
     let cx = r.x + (r.w - if content > r.h { 8.0 } else { 0.0 }) / 2.0;
     for (i, s) in SLOTS.iter().enumerate() {
-        let cell = R::new(r.x, y, r.w, SLOT);
-        let square = R::new(cx - SLOT_SQUARE / 2.0, y + (SLOT - SLOT_SQUARE) / 2.0, SLOT_SQUARE, SLOT_SQUARE);
+        let cell = R::new(r.x, y, r.w, slot_h);
+        let square = R::new(cx - square_s / 2.0, y + (slot_h - square_s) / 2.0, square_s, square_s);
         let available = s.tool.is_some() || s.mode != ToolMode::Draw;
         let hit = Hit::Tool(i as u8);
         if ui.slot == i as u8 {
@@ -212,13 +214,13 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         } else if available && ui.hover == Some(hit) {
             out.rect(square, th.hover);
         }
-        out.icon(square, s.icon, ICON, if available { th.icon } else { th.icon_disabled });
+        out.icon(square, s.icon, ICON.min(square_s - 6.0), if available { th.icon } else { th.icon_disabled });
         if available {
             out.hit(cell, hit);
         }
-        y += SLOT;
+        y += slot_h;
         if s.group_end {
-            out.hline(cx - 17.5, cx + 17.5, y, th.separator);
+            out.hline(cx - m.slot_line / 2.0, cx + m.slot_line / 2.0, y, th.separator);
             y += SLOT_SEPARATOR;
         }
     }
@@ -286,6 +288,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         x += w + 2.0;
     }
     let view = R::new(list_r.x, list_r.y + head, list_r.w, (list_r.h - head).max(0.0));
+    let mut gradients: Vec<Option<Vec<u32>>> = Vec::new();
     let names: Vec<(String, Option<u64>, Icon)> = match mode {
         ToolMode::Draw => {
             let set = e.tools();
@@ -295,11 +298,16 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                     .iter()
                     .enumerate()
                     .map(|(s, sub)| {
-                        (
-                            sub.name.clone(),
-                            Some(images::PREVIEW | ((t as u64) << 16) | ((g as u64) << 8) | s as u64),
-                            icon,
-                        )
+                        gradients.push(match &sub.op {
+                            Some(OpSettings::Gradient(gt)) => Some(gradient_colours(gt, e)),
+                            _ => None,
+                        });
+                        // a tool that lays no strokes shows its icon, not a stroke
+                        let preview = sub
+                            .op
+                            .is_none()
+                            .then_some(images::PREVIEW | ((t as u64) << 16) | ((g as u64) << 8) | s as u64);
+                        (sub.name.clone(), preview, sub_tool_icon(sub.op.as_ref(), icon))
                     })
                     .collect()
             })
@@ -327,13 +335,17 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(row, th.hover);
         }
         out.hline(row.x, row.right(), row.bottom(), th.divider);
-        match preview {
-            Some(id) => {
+        match (preview, gradients.get(i).cloned().flatten()) {
+            (_, Some(colours)) => {
+                let bar = R::new(row.x + 1.0, row.y + 1.0, (row.w * 0.63).min(128.0), row.h * 0.64);
+                gradient_bar(out, bar, &colours, th);
+            }
+            (Some(id), None) => {
                 let p = R::new(row.x + 6.0, row.y + 2.0, (row.w - 70.0).clamp(20.0, 150.0), row.h - 4.0);
                 let v = ui.images.want(id, p.w, p.h, ui.density, 1, 0.0);
                 out.image(p, id, v);
             }
-            None => out.icon(R::new(row.x + 6.0, row.y, 30.0, row.h), icon, ICON, th.icon),
+            (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
         }
         let tw = text_width(&name, TEXT);
         let label = R::new(row.right() - tw - 10.0, row.y + 16.0, tw + 6.0, 17.0);
@@ -346,78 +358,265 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.unclip();
 }
 
+/// The icon a sub tool's row shows (a tool that lays no strokes), else `tool`'s.
+fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
+    match op {
+        Some(OpSettings::Select(s)) => match s.shape {
+            SelectShape::Lasso => Icon::LassoSingle,
+            SelectShape::Rectangle => Icon::ToolSelection,
+            SelectShape::Ellipse => Icon::GradEllipse,
+            SelectShape::Polyline => Icon::ToolCorrectLine,
+        },
+        Some(OpSettings::Fill(_)) => Icon::ToolFill,
+        Some(OpSettings::Gradient(_)) => Icon::ToolGradient,
+        Some(OpSettings::Text(_)) => Icon::ToolText,
+        None => tool,
+    }
+}
+
+/// A gradient sub tool's colours along it, `0xAARRGGBB` (as the list pictures them: the main
+/// colour red, the sub colour white, as measured).
+fn gradient_colours(g: &GradientTool, e: &Editor) -> Vec<u32> {
+    let _ = e;
+    let grad = g.gradient(Rgba::new(1.0, 0.0, 0.0, 1.0), Rgba::WHITE, (0.0, 0.0), (1.0, 0.0));
+    (0..24)
+        .map(|i| {
+            let c = grad.colour_at(i as f32 / 23.0);
+            ((c.a.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | c.rgb_hex()
+        })
+        .collect()
+}
+
+/// A gradient drawn across `r` in slices over a checkerboard (its clear parts showing it).
+fn gradient_bar(out: &mut Out, r: R, colours: &[u32], th: &Theme) {
+    out.clip(r);
+    out.checker(r, 5.0, th.checker_a, th.checker_b);
+    let n = colours.len().max(1) as f32;
+    for (i, c) in colours.iter().enumerate() {
+        let x = r.x + r.w * i as f32 / n;
+        out.rect_a(R::new(x, r.y, r.w / n + 0.6, r.h), *c, 0.0);
+    }
+    out.unclip();
+}
+
+/// A row of `icons` as segmented buttons ending in its list arrow, right-aligned at `right`;
+/// `on(i)` lights button `i`. Each takes the row item's press.
+#[allow(clippy::too_many_arguments)]
+fn segments(
+    out: &mut Out,
+    right: f32,
+    y: f32,
+    icons: &[Icon],
+    on: impl Fn(usize) -> bool,
+    item: u32,
+    enabled: bool,
+    th: &Theme,
+) {
+    // measured: buttons 31 px, the arrow 21 px, the group 36 px tall at 150 %
+    let (bw, arrow, h) = (31.0 / 1.5, 14.0, 24.0);
+    let w = icons.len() as f32 * bw + arrow;
+    let g = R::new(right - w, y, w, h);
+    out.rect(g, th.segment);
+    out.outline(g, th.segment_rim, 1.0, 0.0);
+    for (i, icon) in icons.iter().enumerate() {
+        let b = R::new(g.x + i as f32 * bw, g.y, bw, h);
+        if on(i) {
+            out.rect(b, th.segment_chosen);
+            out.outline(b, th.segment_chosen_rim, 1.0, 0.0);
+        }
+        out.icon(b.inset(2.0), *icon, 15.0, if enabled { th.icon } else { th.icon_disabled });
+        if enabled {
+            out.hit(b, Hit::PropButton(item, i as u8));
+        }
+    }
+    out.icon(R::new(g.right() - arrow, g.y, arrow, h), Icon::ChevronDown, 11.0, th.icon_disabled);
+}
+
 fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
+    let m = ui.work.metrics();
     let (foot, list_r) = r.split_bottom(24.0);
     let reset = R::new(foot.right() - 26.0, foot.y, 24.0, foot.h);
     out.icon(reset, Icon::ResetRotation, SMALL_ICON, th.icon);
     out.hit(reset, Hit::Act(Action::ResetSubTool));
-    // the sub tool's name over its stroke
+    let drawing = slot_mode(ui.slot) == ToolMode::Draw;
+    let op = e.tools().op().cloned();
+    // the sub tool's name over its stroke (a tool laying no strokes: over a plain band, the lock
+    // at its right)
     let (head, body) = list_r.split_top(38.0);
     let band = R::new(head.x, head.y, head.w - 26.0, head.h - 1.0);
-    if slot_mode(ui.slot) == ToolMode::Draw {
-        let v = ui.images.want(images::SETTINGS_PREVIEW, band.w, band.h, ui.density, e.revision() / 64, 0.0);
-        out.image(band, images::SETTINGS_PREVIEW, v);
-    } else {
-        out.rect(band, 0xE6E6E6);
+    match (drawing, &op) {
+        (true, None) => {
+            let v = ui.images.want(images::SETTINGS_PREVIEW, band.w, band.h, ui.density, e.revision() / 64, 0.0);
+            out.image(band, images::SETTINGS_PREVIEW, v);
+        }
+        (true, Some(OpSettings::Gradient(g))) => {
+            out.rect(band, th.bar);
+            let bar = R::new(band.x, band.y + 18.0, band.w * 0.55, band.h - 18.0);
+            gradient_bar(out, bar, &gradient_colours(g, e), th);
+        }
+        (true, Some(_)) => out.rect(band, th.bar),
+        (false, _) => out.rect(band, 0xE6E6E6),
     }
-    let name = match slot_mode(ui.slot) {
-        ToolMode::Draw => e.tools().sub_tool().name.clone(),
-        _ => SLOTS.get(ui.slot as usize).map_or(String::new(), |s| s.name.to_owned()),
+    out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
+    out.icon(R::new(head.right() - 22.0, head.bottom() - 20.0, 18.0, 18.0), Icon::Unlocked, 13.0, th.icon);
+    let name = if drawing {
+        e.tools().sub_tool().name.clone()
+    } else {
+        SLOTS.get(ui.slot as usize).map_or(String::new(), |s| s.name.to_owned())
     };
-    let chip = R::new(head.x + 1.0, head.y + 1.0, text_width(&name, TEXT) + 8.0, 16.0);
-    out.rect(chip, th.bar);
-    out.text(chip, name, TEXT, th.text, Align::Centre);
-    if slot_mode(ui.slot) != ToolMode::Draw {
+    if op.is_some() {
+        out.text(R::new(head.x + 2.0, head.y + 1.0, head.w - 30.0, 17.0), name, TEXT, th.text, Align::Left);
+    } else {
+        let chip = R::new(head.x + 1.0, head.y + 1.0, text_width(&name, TEXT) + 8.0, 16.0);
+        out.rect(chip, th.bar);
+        out.text(chip, name, TEXT, th.text, Align::Centre);
+    }
+    if !drawing {
         return;
     }
     let rows = panels::property_rows(e);
-    let row_h = 33.0;
+    let height = |row: &panels::PropertyRow| match row.control {
+        Control::Slider { .. } => m.settings_slider_row,
+        Control::Gradient { .. } => 44.0,
+        _ => m.settings_row,
+    };
+    let content: f32 = rows.iter().map(height).sum::<f32>() + 4.0;
+    out.rect(body, th.list);
     out.clip(body);
-    let offset = scroll_list(out, ui, ScrollId::Settings, body, rows.len() as f32 * row_h + 4.0, th);
+    let offset = scroll_list(out, ui, ScrollId::Settings, body, content, th);
     let w = body.w - 8.0;
-    for (i, row) in rows.into_iter().enumerate() {
-        let y = body.y + 2.0 + i as f32 * row_h - offset;
-        if y + row_h < body.y || y > body.bottom() {
+    let mut y = body.y + 2.0 - offset;
+    for row in rows {
+        let row_h = height(&row);
+        let top = y;
+        y += row_h;
+        if top + row_h < body.y || top > body.bottom() {
             continue;
         }
         let x = body.x;
-        match row.control {
-            Control::Slider { min, max, step, value, unit, log } => {
-                out.text(R::new(x + 16.0, y + 1.0, w * 0.6, 17.0), row.label.clone(), TEXT, th.text, Align::Left);
-                let track = R::new(x + 16.0, y + 21.0, w * 0.48, 5.0);
-                out.rect(track, th.track);
-                let t = panels::slider_position(min, max, log, value);
-                out.rect(R::new(track.x, track.y, track.w * t, track.h), th.icon);
-                out.hit(R::new(track.x, y + 14.0, track.w, 19.0), Hit::Slider(SliderId::Prop(row.item)));
-                let shown = if step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
-                let _ = unit;
-                out.text(R::new(x, y, w - 30.0, row_h), shown, TEXT, th.text, Align::Right);
-                let up = R::new(x + w - 28.0, y + 5.0, 14.0, 11.0);
-                let down = R::new(x + w - 28.0, y + 17.0, 14.0, 11.0);
-                out.icon(up, Icon::ChevronUp, 10.0, th.icon);
-                out.icon(down, Icon::ChevronDown, 10.0, th.icon);
-                out.hit(up, Hit::Spin(SliderId::Prop(row.item), true));
-                out.hit(down, Hit::Spin(SliderId::Prop(row.item), false));
-            }
-            Control::Toggle { on } => {
-                let b = R::new(x + 16.0, y + 9.0, 15.0, 15.0);
-                out.rect(b, th.list);
-                out.outline(b, th.separator, 1.0, 0.0);
+        let text_c = if row.enabled { th.text } else { th.text_disabled };
+        // the separator under each row
+        out.hline(x + 10.0, x + w - 4.0, top + row_h - 0.5, th.separator);
+        // a checkbox turning the setting on, before its label
+        let label_x = match row.check {
+            Some(on) => {
+                let b = R::new(x + 14.0, top + 8.0, 15.0, 15.0);
+                out.rect(b, th.segment);
+                out.outline(b, th.segment_rim, 1.0, 0.0);
                 if on {
                     out.icon(b, Icon::Check, 13.0, th.text);
                 }
-                out.text(R::new(x + 37.0, y, w - 40.0, row_h), row.label.clone(), TEXT, th.text, Align::Left);
-                out.hit(R::new(x, y, w, row_h), Hit::Toggle(ToggleId::Prop(row.item)));
+                out.hit(R::new(x + 10.0, top, 24.0, row_h.min(32.0)), Hit::Toggle(ToggleId::Check(row.item)));
+                x + 34.0
+            }
+            None => x + 16.0,
+        };
+        let label_y = if row.has_slider() { top + 1.0 } else { top };
+        let label_h = if row.has_slider() { 17.0 } else { row_h };
+        match row.control {
+            Control::Slider { min, max, step, value, unit, log } => {
+                out.text(R::new(label_x, label_y, w * 0.6, label_h), row.label.clone(), TEXT, text_c, Align::Left);
+                let track = R::new(label_x, top + 21.0, w * 0.48 - (label_x - x - 16.0), 5.0);
+                out.rect(track, th.track);
+                let t = panels::slider_position(min, max, log, value);
+                if row.enabled {
+                    out.rect(R::new(track.x, track.y, track.w * t, track.h), th.icon);
+                    out.hit(R::new(track.x, top + 14.0, track.w, 19.0), Hit::Slider(SliderId::Prop(row.item)));
+                }
+                let shown = if step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
+                let _ = unit;
+                if row.enabled {
+                    out.text(R::new(x, top, w - 30.0, row_h), shown, TEXT, th.text, Align::Right);
+                    let up = R::new(x + w - 28.0, top + 5.0, 14.0, 11.0);
+                    let down = R::new(x + w - 28.0, top + 17.0, 14.0, 11.0);
+                    out.icon(up, Icon::ChevronUp, 10.0, th.icon);
+                    out.icon(down, Icon::ChevronDown, 10.0, th.icon);
+                    out.hit(up, Hit::Spin(SliderId::Prop(row.item), true));
+                    out.hit(down, Hit::Spin(SliderId::Prop(row.item), false));
+                }
+            }
+            Control::Toggle { on } => {
+                let b = R::new(x + 16.0, top + (row_h - 15.0) / 2.0, 15.0, 15.0);
+                out.rect(b, th.segment);
+                out.outline(b, th.segment_rim, 1.0, 0.0);
+                if on {
+                    out.icon(b, Icon::Check, 13.0, text_c);
+                }
+                out.text(R::new(x + 37.0, top, w - 40.0, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+                if row.enabled {
+                    out.hit(R::new(x, top, w, row_h), Hit::Toggle(ToggleId::Prop(row.item)));
+                }
             }
             Control::Choice { options, selected } => {
-                out.text(R::new(x + 16.0, y, w * 0.42, row_h), row.label.clone(), TEXT, th.text, Align::Left);
-                let field = R::new(x + w * 0.45, y + 5.0, w * 0.55 - 6.0, 23.0);
+                out.text(R::new(label_x, top, w * 0.42, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+                let field = R::new(x + w * 0.45, top + (row_h - 23.0) / 2.0, w * 0.55 - 6.0, 23.0);
                 out.round(field, th.field, 2.0);
                 let shown = options.get(selected as usize).cloned().unwrap_or_default();
-                out.text(R::new(field.x + 4.0, field.y, field.w - 22.0, field.h), shown, TEXT, th.text, Align::Centre);
+                out.text(R::new(field.x + 4.0, field.y, field.w - 22.0, field.h), shown, TEXT, text_c, Align::Centre);
                 out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
-                out.hit(field, Hit::Choice(ChoiceId::Prop(row.item)));
+                if row.enabled {
+                    out.hit(field, Hit::Choice(ChoiceId::Prop(row.item)));
+                }
+            }
+            Control::Buttons { icons, selected } => {
+                out.text(R::new(label_x, top, w * 0.5, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+                let gy = top + (row_h - 24.0) / 2.0;
+                segments(out, x + w - 4.0, gy, &icons, |i| i == selected as usize, row.item, row.enabled, th);
+            }
+            Control::Flags { icons, on } => {
+                out.text(R::new(label_x, top, w * 0.5, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+                let gy = top + (row_h - 24.0) / 2.0;
+                let lit = |i: usize| on.get(i).copied().unwrap_or(false);
+                segments(out, x + w - 4.0, gy, &icons, lit, row.item, row.enabled, th);
+            }
+            Control::Levels { cells, lit, value } => {
+                out.text(R::new(label_x, top, w * 0.4, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+                // measured: five cells of 28 px, then the arrow opening the number
+                let (cw, ch) = (28.0 / 1.5, 24.0);
+                let more = R::new(x + w - 4.0 - 16.0, top + (row_h - ch) / 2.0, 16.0, ch);
+                let x0 = more.x - 1.0 - cells as f32 * cw;
+                for i in 0..cells {
+                    let c = R::new(x0 + i as f32 * cw, more.y, cw - 1.0, ch);
+                    out.rect(c, if i < lit && row.enabled { th.segment_chosen } else { th.segment });
+                    out.outline(c, th.segment_rim, 1.0, 0.0);
+                    if row.enabled {
+                        out.hit(c, Hit::PropButton(row.item, i as u8));
+                    }
+                }
+                out.rect(more, th.segment);
+                out.outline(more, th.segment_rim, 1.0, 0.0);
+                out.icon(more, Icon::ChevronRight, 11.0, th.icon);
+                if row.enabled {
+                    out.hit(more, Hit::Field(FieldId::Prop(row.item)));
+                }
+                if ui.field.as_ref().is_some_and(|f| f.0 == FieldId::Prop(row.item)) {
+                    let _ = value;
+                }
+            }
+            Control::Gradient { colours } => {
+                let bar = R::new(x + 26.0, top + 10.0, w - 34.0, row_h - 22.0);
+                gradient_bar(out, bar, &colours, th);
+                out.outline(bar, th.segment_rim, 1.0, 0.0);
+            }
+            Control::Swatches { colours, selected } => {
+                out.text(R::new(label_x, top, w * 0.42, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+                let bw = 31.0;
+                let gw = colours.len() as f32 * bw + 14.0;
+                let g = R::new(x + w - 4.0 - gw, top + (row_h - 24.0) / 2.0, gw, 24.0);
+                out.rect(g, th.segment);
+                for (i, c) in colours.iter().enumerate() {
+                    let b = R::new(g.x + i as f32 * bw, g.y, bw, g.h);
+                    if i == selected as usize {
+                        out.rect(b, th.segment_chosen);
+                    }
+                    out.rect(b.centred(14.0, 14.0), *c);
+                    out.outline(b.centred(14.0, 14.0), th.segment_rim, 1.0, 0.0);
+                    if row.enabled {
+                        out.hit(b, Hit::PropButton(row.item, i as u8));
+                    }
+                }
+                out.icon(R::new(g.right() - 14.0, g.y, 14.0, g.h), Icon::ChevronDown, 11.0, th.icon_disabled);
             }
         }
     }
@@ -578,7 +777,7 @@ fn colour_set(out: &mut Out, ui: &mut Ui, r: R, th: &Theme) {
     out.round(field, th.field, 2.0);
     out.text(R::new(field.x, field.y, field.w - 18.0, field.h), "Basic colors", TEXT, th.text, Align::Centre);
     out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
-    let cell = 24.0;
+    let cell = ui.work.metrics().swatch;
     let gap = 2.0 / 3.0;
     let rows = SWATCHES.len().div_ceil(8);
     let offset = scroll_list(out, ui, ScrollId::ColourSet, body, rows as f32 * (cell + gap) + 4.0, th);
@@ -636,7 +835,8 @@ type NavRow<'a> = (String, f32, SliderId, &'a [(Icon, Action, bool)]);
 
 fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
-    let (rows, preview) = r.split_bottom(52.0);
+    let nav_row = ui.work.metrics().nav_row;
+    let (rows, preview) = r.split_bottom(2.0 * nav_row + 2.0);
     out.rect(preview, th.surround);
     let img = preview.inset(3.0);
     let v = ui.images.want(images::NAVIGATOR, img.w, img.h, ui.density, e.revision(), 0.0);
@@ -658,7 +858,7 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.unclip();
     }
     // zoom and angle: a number, a wedge, buttons
-    let row = |i: f32| R::new(rows.x, rows.y + 2.0 + i * 25.0, rows.w, 24.0);
+    let row = |i: f32| R::new(rows.x, rows.y + 2.0 + i * nav_row, rows.w, nav_row - 1.0);
     let flipped = e.flipped();
     let lines: [NavRow<'_>; 2] = [
         (
@@ -688,17 +888,17 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     ];
     for (i, (value, t, slider, buttons)) in lines.into_iter().enumerate() {
         let r = row(i as f32);
-        let field = R::new(r.x + 4.0, r.y + 3.0, 50.0, 18.0);
+        let field = R::new(r.x + 4.0, r.y + (r.h - 18.0) / 2.0, 50.0, 18.0);
         out.rect(field, th.list);
         out.text(R::new(field.x + 3.0, field.y, field.w - 4.0, field.h), value, TEXT - 1.0, th.text, Align::Left);
-        let wedge = R::new(field.right() + 2.0, r.y + 3.0, 44.0, 18.0);
+        let wedge = R::new(field.right() + 2.0, field.y, 44.0, 18.0);
         out.rect(wedge, th.track);
         out.rect(R::new(wedge.x, wedge.y + 8.0, wedge.w * t.clamp(0.0, 1.0), 10.0), th.scroll_thumb);
         out.rect(R::new(wedge.x + wedge.w * t.clamp(0.0, 1.0) - 1.0, wedge.y, 2.0, wedge.h), th.icon);
         out.hit(wedge, Hit::Slider(slider));
         let mut x = r.right() - 2.0 - buttons.len() as f32 * 23.0;
         for (icon, action, lights) in buttons.iter() {
-            let b = R::new(x, r.y, 22.0, 24.0);
+            let b = R::new(x, r.y, 22.0, r.h);
             let hit = Hit::Act(*action);
             if *lights && flipped {
                 out.rect(b, th.chosen);
@@ -714,6 +914,7 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 
 fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
+    let pitch = ui.work.metrics().layer_head_row + 1.0;
     let p = layers::layer_panel(e);
     let doc = e.document();
     // the mode and the opacity
@@ -772,10 +973,10 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         (Icon::Delete, Some(LayerAction::Delete)),
     ];
     for (row, list, right) in [(1.0, &flags[..], false), (2.0, &actions[..], true)] {
-        let y = r.y + 2.0 + row * 25.0;
+        let y = r.y + 2.0 + row * pitch;
         let mut x = if right { r.right() - 4.0 - list.len() as f32 * 25.0 } else { r.x + 4.0 + 8.0 };
         for (icon, a) in list {
-            let b = R::new(x, y, 24.0, 23.0);
+            let b = R::new(x, y, 24.0, pitch - 2.0);
             x += 25.0;
             let Some(a) = *a else {
                 out.icon(b, *icon, 16.0, th.icon_disabled);
@@ -794,7 +995,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             }
         }
     }
-    let list_top = r.y + 2.0 + 3.0 * 25.0;
+    let list_top = r.y + 2.0 + 3.0 * pitch;
     out.hline(r.x, r.right(), list_top, th.splitter);
     let view = R::new(r.x, list_top + 1.0, r.w, (r.bottom() - list_top - 1.0).max(0.0));
     out.rect(view, th.list);

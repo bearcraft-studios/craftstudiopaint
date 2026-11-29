@@ -278,7 +278,7 @@ impl Session {
 
     /// The mouse moved over the window with no button down (screen pixels).
     pub fn hover(&self, x: f32, y: f32) {
-        self.with(|st| st.ui.hover(x, y));
+        self.with(|st| st.ui.hover(&mut st.editor, x, y));
     }
 
     /// Zooms by `scale` round screen point (`x`, `y`): a trackpad's pinch.
@@ -392,7 +392,9 @@ impl Session {
 
     /// The interface as it shows now: its shapes, the canvas window's place, the field typed in.
     pub fn ui_frame(&self) -> UiFrame {
+        let now = self.shared.now();
         self.with(|st| {
+            st.ui.set_clock(now);
             st.editor.flush();
             st.ui.frame(&st.editor, &st.touches)
         })
@@ -406,7 +408,25 @@ impl Session {
     /// Changes whenever the interface's own state changes (not with every stroke): an app redraws
     /// the interface when it does, and when a press ends.
     pub fn ui_revision(&self) -> u64 {
-        self.with(|st| st.ui.revision())
+        let now = self.shared.now();
+        self.with(|st| {
+            st.ui.set_clock(now);
+            st.ui.revision() ^ st.ui.overlay_key(&st.editor)
+        })
+    }
+
+    /// Seconds until the interface changes on its own (a selection's border marching): an app
+    /// reads the frame again then. Negative: it won't.
+    pub fn ui_wake_after(&self) -> f64 {
+        let now = self.shared.now();
+        self.with(|st| st.ui.wake_after(&st.editor, now).unwrap_or(-1.0))
+    }
+
+    /// Whether the device has a touch screen (the desktop app asks the system at start): the
+    /// interface takes the touch sizes on one, the mouse sizes on one without (the measured
+    /// rule; Preferences can change it).
+    pub fn set_touch_screen(&self, touch: bool) {
+        self.with(|st| st.ui.set_touch_screen(&mut st.editor, touch));
     }
 
     /// What the interface asked of the app since the last call (files, leaving).
@@ -421,7 +441,7 @@ impl Session {
 
     /// The text in the field being typed in changed.
     pub fn set_field_text(&self, text: String) {
-        self.with(|st| st.ui.set_field_text(text));
+        self.with(|st| st.ui.set_field_text(&mut st.editor, text));
     }
 
     /// The field being typed in is done: its text taken (`commit`) or dropped.
@@ -761,7 +781,7 @@ mod tests {
         assert!(s.set_property(1000, 120.0) && s.tool_state().size == 120.0);
         s.reset_sub_tool();
         assert_eq!(s.tool_state().size, 50.0);
-        assert_eq!(s.tool_panel().tools.len(), 7);
+        assert_eq!(s.tool_panel().tools.len(), 11);
         assert!(!s.tick());
         let mut g = s.gesture_settings();
         g.finger_drawing = false;

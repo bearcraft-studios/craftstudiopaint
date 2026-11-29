@@ -208,6 +208,8 @@ impl Touches {
         if self.tool_job(e, ev, at) {
             return;
         }
+        // Shift and Alt add to or take from a selection, and square a shape
+        e.set_held(self.keys.shift, self.keys.alt);
         match ev.phase {
             Phase::Down => {
                 // the pen takes over from a finger drawing

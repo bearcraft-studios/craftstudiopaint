@@ -103,7 +103,7 @@ fn the_tool_palette_picks_tools_and_view_tools() {
     r.click(Hit::Tool(4));
     assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Eraser"));
     // a tool not built yet can't be picked
-    assert!(r.find(Hit::Tool(11)).is_none() && r.find(Hit::Tool(0)).is_none());
+    assert!(r.find(Hit::Tool(10)).is_none() && r.find(Hit::Tool(0)).is_none());
     // the hand drags the view, without drawing
     r.click(Hit::Tool(19));
     assert_eq!(r.t.mode, ToolMode::Hand);
@@ -232,14 +232,14 @@ fn menus_open_run_and_close() {
     assert_eq!(r.ui.menu.map(|m| m.menu), Some(6));
     // moving over another title opens it
     let (x, y) = r.find(Hit::MenuTitle(0)).expect("File");
-    r.ui.hover(x, y);
+    r.ui.hover(&mut r.e, x, y);
     assert_eq!(r.ui.menu.map(|m| m.menu), Some(0));
     // File > New: the dialog, OK makes a new canvas of its size
     r.click(Hit::MenuItem(0, None));
     assert!(matches!(r.ui.dialog, Some(Dialog::NewCanvas(_))));
     assert!(r.ui.menu.is_none());
     r.click(Hit::Field(FieldId::DialogWidth));
-    r.ui.set_field_text("800".into());
+    r.ui.set_field_text(&mut r.e, "800".into());
     r.ui.field_done(&mut r.e, true);
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.canvas_size(), (800, 1200));
@@ -341,16 +341,16 @@ fn the_view_fields_take_typed_numbers() {
     r.click(Hit::Field(FieldId::Zoom));
     let f = r.frame().field.expect("a field to type in");
     assert!(f.numeric && f.text.parse::<f32>().is_ok());
-    r.ui.set_field_text("50".into());
+    r.ui.set_field_text(&mut r.e, "50".into());
     r.ui.field_done(&mut r.e, true);
     assert!((r.e.zoom() - 0.5).abs() < 1e-4);
     r.click(Hit::Field(FieldId::Angle));
-    r.ui.set_field_text("-30".into());
+    r.ui.set_field_text(&mut r.e, "-30".into());
     r.ui.field_done(&mut r.e, true);
     assert!((r.e.rotation_degrees() + 30.0).abs() < 1e-3);
     // nonsense changes nothing
     r.click(Hit::Field(FieldId::Zoom));
-    r.ui.set_field_text("abc".into());
+    r.ui.set_field_text(&mut r.e, "abc".into());
     r.ui.field_done(&mut r.e, true);
     assert!((r.e.zoom() - 0.5).abs() < 1e-4);
 }
