@@ -264,6 +264,8 @@ private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
         onValueChange = {
             text = it
             vm.session.setFieldText(it)
+            // a text typed on the canvas grows its box as it goes: the frame is read again
+            vm.changedIfInterface()
         },
         // a text typed on the canvas: Enter makes a new line
         singleLine = !f.multiline,
