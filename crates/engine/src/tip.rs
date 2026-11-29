@@ -107,20 +107,28 @@ impl Shape<'_> {
     }
 }
 
-/// Where a circle of `hardness` 0..1 fades, as shares of its radius: full inside the first, nothing
-/// past the second (hard: both 1). Measured at the five steps of the hardness control (taken as 1,
-/// 25, 50, 75 and 100 %), straight lines between.
+/// Where a circle of `hardness` 0..1 (the stored 1..100 over 100) fades, as shares of its radius:
+/// full inside the first, nothing past the second (hard: both 1). Measured at stored hardness 1,
+/// 15, 30, 45, 60, 80, 95 (and 100, hard); straight lines between.
 pub fn soft_band(hardness: f32) -> (f32, f32) {
-    const STEPS: [(f32, f32, f32); 5] =
-        [(0.01, -0.16, 1.36), (0.25, 0.16, 1.30), (0.5, 0.60, 1.16), (0.75, 0.96, 1.02), (1.0, 1.0, 1.0)];
+    const POINTS: [(f32, f32, f32); 8] = [
+        (0.01, -0.16, 1.36),
+        (0.15, -0.04, 1.34),
+        (0.30, 0.18, 1.28),
+        (0.45, 0.40, 1.24),
+        (0.60, 0.60, 1.18),
+        (0.80, 0.82, 1.08),
+        (0.95, 0.96, 1.02),
+        (1.0, 1.0, 1.0),
+    ];
     let h = if hardness.is_finite() { hardness.clamp(0.0, 1.0) } else { 1.0 };
-    let mut prev = (0.0, -0.16, 1.36);
-    for step in STEPS {
-        if h <= step.0 {
-            let t = (h - prev.0) / (step.0 - prev.0).max(1e-6);
-            return (prev.1 + (step.1 - prev.1) * t, prev.2 + (step.2 - prev.2) * t);
+    let mut prev = POINTS[0];
+    for p in POINTS {
+        if h <= p.0 {
+            let t = (h - prev.0) / (p.0 - prev.0).max(1e-6);
+            return (prev.1 + (p.1 - prev.1) * t, prev.2 + (p.2 - prev.2) * t);
         }
-        prev = step;
+        prev = p;
     }
     (1.0, 1.0)
 }
@@ -133,7 +141,8 @@ pub fn soft_band(hardness: f32) -> (f32, f32) {
 fn circle(u: f32, v: f32, su: f32, sv: f32, r: f32, hardness: f32, edge: f32) -> f32 {
     let d = (u * u + v * v).sqrt();
     let (a, b) = soft_band(hardness);
-    if b - a > 1e-3 {
+    // a band narrower than a pixel draws as the hard rim with its anti-aliasing
+    if (b - a) * r >= 1.0 {
         let t = ((d / r - a) / (b - a)).clamp(0.0, 1.0);
         return 0.5 + 0.5 * (std::f32::consts::PI * t).cos();
     }
@@ -206,8 +215,8 @@ mod tests {
 
     #[test]
     fn a_soft_circle_fades_as_measured() {
-        // the soft airbrush's 150 px clicks at the first three hardness steps, every 5 px out
-        // from the middle, as a share of the middle's coverage (within 0.05)
+        // the soft airbrush's 150 px clicks at the first three hardness steps (stored 1, 30, 60),
+        // every 5 px out from the middle, as a share of the middle's coverage (within 0.05)
         let measured: [(f32, [f32; 19]); 3] = [
             (
                 0.01,
@@ -217,14 +226,14 @@ mod tests {
                 ],
             ),
             (
-                0.25,
+                0.30,
                 [
                     1.000, 0.992, 0.992, 0.984, 0.962, 0.929, 0.885, 0.829, 0.761, 0.679, 0.589, 0.486, 0.385, 0.295,
                     0.216, 0.149, 0.096, 0.052, 0.022,
                 ],
             ),
             (
-                0.5,
+                0.60,
                 [
                     1.000, 0.995, 0.996, 0.997, 0.996, 0.996, 0.996, 0.996, 0.996, 0.989, 0.947, 0.857, 0.722, 0.540,
                     0.340, 0.183, 0.074, 0.010, 0.000,

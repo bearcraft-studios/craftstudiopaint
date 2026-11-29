@@ -285,16 +285,50 @@ impl Gap {
         }
     }
 
-    /// The gap as a share of the dab's size for the automatic settings: normal is measured (8 %,
-    /// never under [`AUTO_MIN_STEP`]); wide and narrow keep the same ratio to it until measured.
+    /// The gap as a share of a hard dab's size for the automatic settings (measured: wide 12 %,
+    /// normal 8 %, narrow 4 %, never under [`AUTO_MIN_STEP`]); soft tips space them wider (see
+    /// [`soft_gap_factor`]).
     pub fn automatic_share(self) -> Option<f32> {
         match self {
             Gap::Fixed => None,
-            Gap::Wide => Some(0.16),
+            Gap::Wide => Some(0.12),
             Gap::Normal => Some(0.08),
             Gap::Narrow => Some(0.04),
         }
     }
+}
+
+/// How much wider a round tip of `hardness` (1..100) spaces its dabs at the automatic gaps than a
+/// hard one (measured: the period of a 150 px soft tip's dabs at 100, 95, 60, 30 and 1; straight
+/// lines between). The fixed gap isn't widened.
+pub fn soft_gap_factor(hardness: f32) -> f32 {
+    const POINTS: [(f32, f32); 5] = [(1.0, 3.0), (30.0, 2.75), (60.0, 2.0), (95.0, 1.125), (100.0, 1.0)];
+    let h = if hardness.is_finite() { hardness.clamp(1.0, 100.0) } else { 100.0 };
+    let mut prev = POINTS[0];
+    for p in POINTS {
+        if h <= p.0 {
+            let t = (h - prev.0) / (p.0 - prev.0).max(1e-6);
+            return prev.1 + (p.1 - prev.1) * t;
+        }
+        prev = p;
+    }
+    1.0
+}
+
+/// "Adjust brush density by gap": each dab's density is the brush density times three times the
+/// gap's share of the dab's size, never more than the brush density (measured at densities 20 to
+/// 100 and every gap: a hard 150 px tip at density 50 lays 0.06, 0.12, 0.15 and 0.18 at gaps of 4,
+/// 8, 10 and 12 %).
+pub const DENSITY_PER_GAP: f32 = 3.0;
+
+/// The stored hardness of the tool settings' five hardness steps (measured).
+pub const HARDNESS_STEPS: [f32; 5] = [1.0, 30.0, 60.0, 95.0, 100.0];
+
+/// Which of the five hardness steps (0..4) a stored hardness shows as: the first whose stored
+/// value reaches it (measured: 15 shows as the second, 45 the third, 80 the fourth).
+pub fn hardness_step(hardness: f32) -> usize {
+    let h = if hardness.is_finite() { hardness } else { 100.0 };
+    HARDNESS_STEPS.iter().position(|s| h <= *s + 1e-3).unwrap_or(HARDNESS_STEPS.len() - 1)
 }
 
 /// The smallest step between dabs at the automatic gaps, pixels (measured at the normal gap: a
@@ -462,25 +496,27 @@ impl InOutKind {
     }
 }
 
-/// How the stabilization follows the speed.
+/// How the stabilization follows the speed ("adjust by speed"'s two buttons, in their order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StabilizationMode {
+    /// More smoothing when drawing slowly (only below a stabilization of 30). The default.
+    MoreWhenSlow,
     /// Less smoothing when drawing fast, so quick lines don't lag.
     LessWhenFast,
-    /// More smoothing when drawing slowly (only below a stabilization of 30).
-    MoreWhenSlow,
 }
 
 impl StabilizationMode {
+    /// The stored number (measured: 1, the left button and the default, increases the smoothing
+    /// when drawing slowly; 0 reduces it when drawing quickly).
     pub fn code(self) -> i32 {
         match self {
-            StabilizationMode::LessWhenFast => 1,
-            StabilizationMode::MoreWhenSlow => 0,
+            StabilizationMode::MoreWhenSlow => 1,
+            StabilizationMode::LessWhenFast => 0,
         }
     }
 
     pub fn from_code(c: i32) -> StabilizationMode {
-        if c == 0 { StabilizationMode::MoreWhenSlow } else { StabilizationMode::LessWhenFast }
+        if c == 0 { StabilizationMode::LessWhenFast } else { StabilizationMode::MoreWhenSlow }
     }
 }
 
@@ -976,7 +1012,7 @@ impl Correction {
             sharp_corners: false,
             stabilization: 6,
             by_speed: true,
-            mode: StabilizationMode::LessWhenFast,
+            mode: StabilizationMode::MoreWhenSlow,
             post: false,
             post_strength: 10.0,
             post_by_speed: true,
@@ -1180,6 +1216,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hardness_steps_gaps_and_density_by_gap_follow_the_measurements() {
+        // the five steps store 1, 30, 60, 95, 100; typed values show as the first step reaching them
+        assert_eq!(HARDNESS_STEPS, [1.0, 30.0, 60.0, 95.0, 100.0]);
+        let shown: Vec<usize> = [1.0, 15.0, 30.0, 45.0, 60.0, 80.0, 95.0, 100.0].map(hardness_step).to_vec();
+        assert_eq!(shown, vec![0, 1, 1, 2, 2, 3, 3, 4]);
+        // the automatic gaps of a hard tip, and how a soft one widens them (dab periods of a
+        // 150 px tip at the normal gap: 12.0, 13.5, about 24, 33 and 36 px)
+        assert_eq!(
+            [Gap::Wide, Gap::Normal, Gap::Narrow].map(|g| g.automatic_share()),
+            [Some(0.12), Some(0.08), Some(0.04)]
+        );
+        for (h, period) in [(100.0, 12.0), (95.0, 13.5), (60.0, 24.0), (30.0, 33.0), (1.0, 36.0)] {
+            let ours = 150.0 * 0.08 * soft_gap_factor(h);
+            assert!((ours - period).abs() < 0.6, "{h}: {ours} vs {period}");
+        }
+        assert_eq!(soft_gap_factor(f32::NAN), 1.0);
+    }
+
+    #[test]
     fn stored_numbers_round_trip() {
         for m in BlendMode::ALL {
             assert_eq!(BlendMode::from_code(m.code()), m);
@@ -1208,7 +1263,7 @@ mod tests {
         for r in Repeat::ALL {
             assert_eq!(Repeat::from_code(r.code()), r);
         }
-        assert_eq!(StabilizationMode::from_code(1), StabilizationMode::LessWhenFast);
+        assert_eq!(StabilizationMode::from_code(1), StabilizationMode::MoreWhenSlow);
         assert_eq!(InOutKind::from_code(2), InOutKind::Fade);
     }
 

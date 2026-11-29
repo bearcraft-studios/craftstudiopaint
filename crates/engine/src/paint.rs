@@ -12,6 +12,8 @@
 //! of the layer, mixing the brush's colour with what they pick up there; opacity and the blending
 //! mode don't apply to them.
 
+use std::sync::Arc;
+
 use crate::blend::{self, Px};
 use crate::colour::Rgba;
 use crate::geom::{IRect, Vec2};
@@ -30,7 +32,8 @@ struct Plane {
     channels: usize,
     cols: u32,
     rows: u32,
-    tiles: Vec<Option<Box<[f32]>>>,
+    /// Shared until changed, so a copy of the stroke (its shown tail, say) is cheap.
+    tiles: Vec<Option<Arc<Vec<f32>>>>,
 }
 
 impl Plane {
@@ -43,7 +46,7 @@ impl Plane {
     }
 
     fn tile(&self, tx: u32, ty: u32) -> Option<&[f32]> {
-        self.index(tx, ty).and_then(|i| self.tiles.get(i)).and_then(|t| t.as_deref())
+        self.index(tx, ty).and_then(|i| self.tiles.get(i)).and_then(|t| t.as_deref()).map(|v| v.as_slice())
     }
 
     /// The tile to change, made (by `init`, else zeros) the first time.
@@ -52,11 +55,11 @@ impl Plane {
         let n = TILE_PX * self.channels;
         let slot = self.tiles.get_mut(i)?;
         if slot.is_none() {
-            let mut t = vec![0.0; n].into_boxed_slice();
+            let mut t = vec![0.0; n];
             init(&mut t);
-            *slot = Some(t);
+            *slot = Some(Arc::new(t));
         }
-        slot.as_deref_mut()
+        slot.as_mut().map(|t| Arc::make_mut(t).as_mut_slice())
     }
 
     /// Pixel (`x`, `y`)'s numbers (none where nothing was painted).
@@ -160,7 +163,8 @@ impl StrokePaint {
     }
 
     /// Keeps each pixel's opacity as it was before the stroke (the layer's transparent pixels
-    /// locked): the stroke changes colours only, and nothing where the layer is clear.
+    /// locked): painting changes colours only, and nothing where the layer is clear; erasing still
+    /// erases.
     pub fn lock_alpha(&mut self, on: bool) {
         self.lock_alpha = on;
     }
@@ -183,6 +187,12 @@ impl StrokePaint {
         }
         self.pending = self.pending.union(changed);
         changed
+    }
+
+    /// Has `region` worked out again at the next [`StrokePaint::flush`] from the stroke's own
+    /// buffers (where a copy of the stroke showed more, say).
+    pub fn refresh(&mut self, region: IRect) {
+        self.pending = self.pending.union(region);
     }
 
     /// Works `target` (the layer) out again wherever dabs went since the last time; returns those
@@ -632,7 +642,10 @@ impl StrokePaint {
     fn write_work(&self, target: &mut Raster, rect: IRect) {
         let Some(work) = &self.work else { return };
         for (tx, ty) in self.before.tiles_in(rect) {
-            let Some(src) = work.tile(tx, ty) else { continue };
+            let Some(src) = work.tile(tx, ty) else {
+                target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
+                continue;
+            };
             let before = self.before.tile(tx, ty).cloned();
             let Some(tile) = target.tile_mut(tx, ty) else { continue };
             for (i, (o, v)) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0).enumerate() {
@@ -651,8 +664,12 @@ impl StrokePaint {
 }
 
 /// The premultiplied pixel `px` at the opacity `was` had (the colour `was` had where `px` has
-/// none left).
+/// none left), except where `px` has less: erasing still erases (measured: the eraser takes
+/// opacity away on a layer whose transparent pixels are locked; paint only recolours).
 fn keep_alpha(px: Px, was: Px) -> Px {
+    if px[3] < was[3] - 1e-6 {
+        return px;
+    }
     if was[3] <= 0.0 {
         return [0.0; 4];
     }
@@ -966,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn locked_transparency_keeps_each_pixels_opacity() {
+    fn locked_transparency_keeps_each_pixels_opacity_but_erasing_erases() {
         let s = pen(100.0, AntiAliasing::None);
         let mut layer = Raster::new(100, 40);
         // half of the layer painted half see-through red
@@ -981,13 +998,14 @@ mod tests {
         // black where there was paint, at its opacity; nothing where the layer was clear
         assert_eq!(layer.pixel(30, 20), [0, 0, 0, 128]);
         assert_eq!(layer.pixel(70, 20), [0, 0, 0, 0]);
-        // an eraser takes nothing away
+        // an eraser still erases (measured)
         let mut eraser = pen(100.0, AntiAliasing::None);
         eraser.ink.blend = crate::subtool::BlendMode::Erase;
         let mut p = StrokePaint::new(&layer, &eraser, Rgba::BLACK, 1);
         p.lock_alpha(true);
         p.paint(&[dab(30.0, 20.0, 8.0)], &mut layer);
-        assert_eq!(layer.pixel(30, 20), [0, 0, 0, 128]);
+        assert_eq!(layer.pixel(30, 20), [0, 0, 0, 0]);
+        assert_eq!(layer.pixel(10, 20), [128, 0, 0, 128]);
     }
 
     #[test]

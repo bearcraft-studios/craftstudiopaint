@@ -21,6 +21,7 @@ fn pen(size: f32, aa: AntiAliasing) -> BrushSettings {
     let mut s = BrushSettings::round(size);
     s.anti_aliasing = aa;
     s.correction.stabilization = 0;
+    s.correction.by_speed = false;
     s
 }
 

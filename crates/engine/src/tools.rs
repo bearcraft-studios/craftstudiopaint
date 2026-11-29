@@ -261,7 +261,7 @@ mod tests {
         assert!((g.size_effector.tilt_max - 1.5).abs() < 1e-6);
         assert_eq!(
             (g.kind, g.correction.mode, g.correction.taper),
-            (ToolKind::Pen, StabilizationMode::LessWhenFast, 4.0)
+            (ToolKind::Pen, StabilizationMode::MoreWhenSlow, 4.0)
         );
         assert_eq!(g.shown, vec![1000, 10, 20, 40, 41, 42, 1241]);
         // the pencil: opacity 90 from pressure, a three-picture tip, a paper at 10 %, a second brush
