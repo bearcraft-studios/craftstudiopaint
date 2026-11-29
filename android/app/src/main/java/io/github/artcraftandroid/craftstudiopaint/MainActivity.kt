@@ -1,5 +1,6 @@
 package io.github.artcraftandroid.craftstudiopaint
 
+import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -43,6 +44,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /** A hardware keyboard: the keys held (they change what the pen does) and each press. */
+    // Activity's own public method; androidx's ComponentActivity only marks its override restricted
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val now = HeldKeys(
             space = if (event.keyCode == KeyEvent.KEYCODE_SPACE) event.action == KeyEvent.ACTION_DOWN else held.space,
