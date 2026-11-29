@@ -93,7 +93,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// Sets the document up for a scene: `drawn` draws a pen stroke pressed harder as it goes and
 /// erases across it; `turned` does that, then zooms in, turns and mirrors the view; `layers` does
-/// it, then paints an orange layer clipped to it over it, and adds a folder.
+/// it, then paints an orange layer clipped to it over it, and adds a folder; `kinds` does it, then
+/// adds a gradient, a tone, a vector line in the layer colour and a text.
 fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     if scene == "fresh" {
         return;
@@ -139,5 +140,18 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         stroke(w * 0.25, h * 0.4, w * 0.75, h * 0.4, 1.0, 1.0);
         session.layer_action(LayerAction::Clip);
         session.layer_action(LayerAction::NewFolder);
+    }
+    if scene == "kinds" {
+        // a gradient, a tone over it, a vector line in the layer colour and a text
+        session.set_colour(0x2864D2);
+        session.layer_action(LayerAction::NewGradient);
+        session.layer_action(LayerAction::NewTone);
+        session.layer_action(LayerAction::NewVector);
+        session.set_colour(0x000000);
+        session.set_brush_size(40.0);
+        stroke(w * 0.2, h * 0.7, w * 0.8, h * 0.75, 1.0, 1.0);
+        session.layer_action(LayerAction::LayerColour);
+        session.layer_action(LayerAction::NewText);
+        session.set_layer_text("Craft".into());
     }
 }

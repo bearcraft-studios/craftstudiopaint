@@ -125,6 +125,14 @@ fn layer_panel(ui: &mut Ui, session: &Session, rect: Rect) {
                 }
             }
         });
+        // the chosen text layer's text
+        if let Some(text) = &p.text {
+            let mut edited = text.clone();
+            let field = egui::TextEdit::multiline(&mut edited).desired_rows(2).desired_width(f32::INFINITY);
+            if ui.add(field).changed() {
+                session.set_layer_text(edited);
+            }
+        }
         ui.separator();
         egui::ScrollArea::vertical().id_salt("layers").auto_shrink([false, false]).show(ui, |ui| {
             for row in &p.rows {
