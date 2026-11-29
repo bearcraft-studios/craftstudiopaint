@@ -663,6 +663,26 @@ impl Editor {
             }
             keep_reference(&mut doc.layers);
         }
+        // the selected layers (one chosen at a time: the editing layer), or those in its folder;
+        // the folders holding them kept round them
+        fn keep_within(list: &mut Vec<Layer>, keep: LayerId) {
+            list.retain(|l| l.id == keep || (l.is_folder() && holds(&l.children, keep)));
+            for l in list.iter_mut().filter(|l| l.id != keep) {
+                keep_within(&mut l.children, keep);
+            }
+        }
+        fn holds(list: &[Layer], id: LayerId) -> bool {
+            list.iter().any(|l| l.id == id || holds(&l.children, id))
+        }
+        match refer {
+            Refer::Selected => keep_within(&mut doc.layers, self.layer),
+            Refer::Folder => {
+                if let Some(folder) = self.document.place(self.layer).and_then(|p| p.parent) {
+                    keep_within(&mut doc.layers, folder);
+                }
+            }
+            Refer::All | Refer::Reference => {}
+        }
         let mut c = Composite::new(doc.width, doc.height);
         c.update(&doc);
         c.picture().clone()

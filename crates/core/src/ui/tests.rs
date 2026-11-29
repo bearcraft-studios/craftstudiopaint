@@ -687,3 +687,33 @@ fn the_mouse_sizes_bottom_bar_has_zoom_and_turn_buttons_that_fold_away() {
     assert!(r.find(Hit::Field(FieldId::Zoom)).is_none());
     assert!(r.rect(Hit::Slider(SliderId::HScroll)).w > track.w);
 }
+
+#[test]
+fn the_fill_refers_to_the_selected_layer_or_its_folder_when_asked() {
+    use craftstudiopaint_engine::optools::{Refer, item};
+    let mut r = Rig::new(LayoutKind::Desktop);
+    // a box drawn on the first layer, a new layer above it to fill on
+    let lines = r.e.layer();
+    r.e.select_layer(lines);
+    r.e.select_all();
+    r.e.shrink_selection(500.0, false, true);
+    r.e.fill_layer(Rgba::BLACK);
+    r.e.deselect();
+    let target = r.e.add_layer();
+    take_sub(&mut r.e, "Fill", "Refer other layers");
+    let fill_at = |r: &mut Rig, x: f32, y: f32| {
+        let at = r.e.to_screen().apply(Vec2::new(x, y));
+        r.ev(Phase::Down, at.x, at.y);
+        r.ev(Phase::Up, at.x, at.y);
+    };
+    let filled = |r: &Rig, x: u32, y: u32| r.e.document().layer(target).map_or(0, |l| l.pixels.pixel(x, y)[3]);
+    // all layers: the black block stops the fill from outside
+    fill_at(&mut r, 10.0, 10.0);
+    assert!(filled(&r, 10, 10) > 0 && filled(&r, 800, 600) == 0);
+    r.e.undo();
+    // the selected layer alone (the empty one): everything fills
+    let refer = Refer::ALL.iter().position(|x| *x == Refer::Selected).unwrap_or(0) as f32;
+    assert!(crate::panels::set_property(&mut r.e, item::REFER_MULTIPLE, refer));
+    fill_at(&mut r, 10.0, 10.0);
+    assert!(filled(&r, 10, 10) > 0 && filled(&r, 800, 600) > 0);
+}
