@@ -14,6 +14,7 @@ uniffi::setup_scaffolding!();
 pub mod chrome;
 pub mod commands;
 pub mod editor;
+pub mod layers;
 pub mod panels;
 pub mod touch;
 
@@ -33,7 +34,8 @@ use parking_lot::{Condvar, Mutex};
 pub use chrome::{Bar, BarButton};
 pub use commands::Command;
 pub use craftstudiopaint_gpu as gpu;
-pub use editor::{Editor, PenState, Viewport};
+pub use editor::{Editor, LayerFlag, PenState, Viewport};
+pub use layers::{LayerAction, LayerButton, LayerPanel, LayerRow};
 pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, TouchOutcome};
 
@@ -429,6 +431,43 @@ impl Session {
     /// The sub tool in hand's settings back to its defaults.
     pub fn reset_sub_tool(&self) {
         self.edit(|e| e.tools_mut().reset_sub_tool());
+    }
+
+    // ---- the layer panel ----
+
+    /// The layers, top first, and the buttons for the chosen one.
+    pub fn layer_panel(&self) -> LayerPanel {
+        self.edit(|e| layers::layer_panel(e))
+    }
+
+    /// Chooses layer `id` to work on.
+    pub fn select_layer(&self, id: u64) -> bool {
+        self.edit(|e| layers::select(e, id))
+    }
+
+    /// Runs a layer panel button.
+    pub fn layer_action(&self, action: LayerAction) -> bool {
+        self.edit(|e| layers::layer_action(e, action))
+    }
+
+    /// Shows or hides layer `id`.
+    pub fn set_layer_visible(&self, id: u64, visible: bool) -> bool {
+        self.edit(|e| e.set_layer_visible(id, visible))
+    }
+
+    /// Opens or closes folder `id` in the list.
+    pub fn set_folder_open(&self, id: u64, open: bool) -> bool {
+        self.edit(|e| e.set_folder_open(id, open))
+    }
+
+    /// The chosen layer's opacity, percent.
+    pub fn set_layer_opacity(&self, percent: f32) -> bool {
+        self.edit(|e| e.set_layer_opacity(percent / 100.0))
+    }
+
+    /// Gives the chosen layer the blending mode at `index` of the panel's list.
+    pub fn set_layer_mode(&self, index: u32) -> bool {
+        self.edit(|e| layers::set_layer_mode(e, index))
     }
 
     pub fn undo(&self) -> bool {

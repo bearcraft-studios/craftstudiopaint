@@ -1,14 +1,16 @@
 //! The editor: a document open with a layer chosen, a tool in hand, the view onto the canvas, and
-//! every command the interfaces offer (drawing, erasing, undo and redo, moving the view), as plain
-//! Rust both apps and the tests drive.
+//! every command the interfaces offer (drawing, erasing, undo and redo, the layers, moving the
+//! view), as plain Rust both apps and the tests drive.
 
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::document::{Document, LayerId};
+use craftstudiopaint_engine::compose::Composite;
+use craftstudiopaint_engine::document::{Document, LayerBlend, LayerId, LayerKind, Mask};
 use craftstudiopaint_engine::geom::{Affine, Vec2};
 use craftstudiopaint_engine::history::History;
 use craftstudiopaint_engine::paint::StrokePaint;
+use craftstudiopaint_engine::raster::Raster;
 use craftstudiopaint_engine::stroke::{Dab, Sample, StrokeEngine};
-use craftstudiopaint_engine::subtool::{AntiAliasing, BrushSettings, MAX_STABILIZATION};
+use craftstudiopaint_engine::subtool::{AntiAliasing, BlendMode, BrushSettings, ColourMixing, MAX_STABILIZATION};
 use craftstudiopaint_engine::tools::ToolSet;
 use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
@@ -55,11 +57,16 @@ pub const MAX_ZOOM_STEP: f32 = 32.0;
 /// How far the rotate commands (and a notch of the wheel with Shift) turn the canvas, degrees.
 pub const ROTATION_STEP: f32 = 5.0;
 
-/// What an undo step puts back: the document and the layer chosen in it.
+/// The id the canvas's worked-out picture goes to the renderer under.
+pub const COMPOSITE_ID: u64 = u64::MAX;
+
+/// What an undo step puts back: the document, the layer chosen in it and whether its mask is
+/// being edited.
 #[derive(Clone, Debug, PartialEq)]
 struct Snapshot {
     document: Document,
     layer: LayerId,
+    on_mask: bool,
 }
 
 /// A stroke under way.
@@ -67,8 +74,27 @@ struct Stroke {
     engine: StrokeEngine,
     paint: StrokePaint,
     layer: LayerId,
+    /// Painting the layer's mask (else its picture).
+    on_mask: bool,
     /// The editor before the stroke.
     before: Snapshot,
+}
+
+/// A layer property changed by a run of edits that make one undo step together (a slider
+/// dragged).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edit {
+    Opacity(LayerId),
+}
+
+/// The flags the layer palette turns over on the chosen layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerFlag {
+    Clip,
+    Lock,
+    LockAlpha,
+    Reference,
+    Draft,
 }
 
 /// The screen the canvas shows on: its size and the interface's parts over it.
@@ -91,6 +117,12 @@ impl Default for Viewport {
 pub struct Editor {
     document: Document,
     layer: LayerId,
+    /// The chosen layer's mask is painted on, not its picture.
+    on_mask: bool,
+    /// The document worked out for showing.
+    composite: Composite,
+    /// The last edit, when it may run on into the next (see [`Edit`]).
+    last_edit: Option<Edit>,
     history: History<Snapshot>,
     tools: ToolSet,
     colour: Rgba,
@@ -110,9 +142,13 @@ pub struct Editor {
 impl Editor {
     pub fn new(document: Document) -> Editor {
         let layer = document.layers.last().map_or(0, |l| l.id);
+        let composite = Composite::new(document.width, document.height);
         let mut e = Editor {
             document,
             layer,
+            on_mask: false,
+            composite,
+            last_edit: None,
             history: History::new(UNDO_STEPS),
             tools: ToolSet::defaults(),
             colour: Rgba::BLACK,
@@ -131,6 +167,7 @@ impl Editor {
 
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.last_edit = None;
     }
 
     /// Changes whenever anything shown changes.
@@ -151,17 +188,233 @@ impl Editor {
         self.layer
     }
 
+    /// Whether the chosen layer's mask is painted on (else its picture).
+    pub fn on_mask(&self) -> bool {
+        self.on_mask
+    }
+
     fn snapshot(&self) -> Snapshot {
-        Snapshot { document: self.document.clone(), layer: self.layer }
+        Snapshot { document: self.document.clone(), layer: self.layer, on_mask: self.on_mask }
     }
 
     fn restore(&mut self, s: Snapshot) {
         self.document = s.document;
         self.layer = s.layer;
+        self.on_mask = s.on_mask;
         if self.document.layer(self.layer).is_none() {
             self.layer = self.document.layers.last().map_or(0, |l| l.id);
         }
+        self.on_mask &= self.document.layer(self.layer).is_some_and(|l| l.mask.is_some());
         self.changed();
+    }
+
+    // ---- layers ----
+
+    /// Chooses layer `id` to work on (its picture, not its mask); false if there is none.
+    pub fn select_layer(&mut self, id: LayerId) -> bool {
+        if self.document.layer(id).is_none() {
+            return false;
+        }
+        self.end_stroke();
+        self.layer = id;
+        self.on_mask = false;
+        self.changed();
+        true
+    }
+
+    /// A change to the document: what it was goes on the undo list (unless `run` continues the
+    /// last edit of the same kind), then `f` changes it. False when `f` changes nothing.
+    fn edit_document(&mut self, run: Option<Edit>, f: impl FnOnce(&mut Editor) -> bool) -> bool {
+        self.end_stroke();
+        let continues = run.is_some() && self.last_edit == run;
+        let before = self.snapshot();
+        if !f(self) {
+            return false;
+        }
+        if !continues {
+            self.history.record(before);
+        }
+        self.changed();
+        self.last_edit = run;
+        true
+    }
+
+    /// A new raster layer just above the chosen one, chosen.
+    pub fn add_layer(&mut self) -> LayerId {
+        self.add_kind(LayerKind::Raster)
+    }
+
+    /// A new folder just above the chosen layer, chosen.
+    pub fn add_folder(&mut self) -> LayerId {
+        self.add_kind(LayerKind::Folder)
+    }
+
+    fn add_kind(&mut self, kind: LayerKind) -> LayerId {
+        let mut id = 0;
+        self.edit_document(None, |e| {
+            id = e.document.add_above(Some(e.layer), kind);
+            e.layer = id;
+            e.on_mask = false;
+            true
+        });
+        id
+    }
+
+    /// Deletes the chosen layer (the last raster layer stays); the next one down the list is
+    /// chosen (else the one above).
+    pub fn delete_layer(&mut self) -> bool {
+        self.edit_document(None, |e| {
+            let next = {
+                let listed = e.document.listed();
+                listed.iter().position(|(_, l)| l.id == e.layer).and_then(|i| {
+                    let depth = listed.get(i).map_or(0, |(d, _)| *d);
+                    listed
+                        .iter()
+                        .skip(i + 1)
+                        .find(|(d, _)| *d <= depth)
+                        .or_else(|| i.checked_sub(1).and_then(|j| listed.get(j)))
+                        .map(|(_, l)| l.id)
+                })
+            };
+            if e.document.remove(e.layer).is_none() {
+                return false;
+            }
+            e.layer = next.or_else(|| e.document.layers.last().map(|l| l.id)).unwrap_or(0);
+            e.on_mask = false;
+            true
+        })
+    }
+
+    /// Moves the chosen layer one place up or down (into and out of folders as it meets them).
+    pub fn move_layer(&mut self, up: bool) -> bool {
+        self.edit_document(None, |e| e.document.shift(e.layer, up))
+    }
+
+    /// Shows or hides layer `id`.
+    pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> bool {
+        self.edit_document(None, |e| match e.document.layer_mut(id) {
+            Some(l) if l.visible != visible => {
+                l.visible = visible;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Opens or closes folder `id` in the list (not an undo step).
+    pub fn set_folder_open(&mut self, id: LayerId, open: bool) -> bool {
+        match self.document.layer_mut(id) {
+            Some(l) if l.is_folder() && l.open != open => {
+                l.open = open;
+                self.changed();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The chosen layer's opacity, 0..1 (a run of changes is one undo step).
+    pub fn set_layer_opacity(&mut self, opacity: f32) -> bool {
+        if !opacity.is_finite() {
+            return false;
+        }
+        let id = self.layer;
+        let v = opacity.clamp(0.0, 1.0);
+        self.edit_document(Some(Edit::Opacity(id)), |e| match e.document.layer_mut(id) {
+            Some(l) if l.opacity != v => {
+                l.opacity = v;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// The chosen layer's blending mode (through only for folders).
+    pub fn set_layer_blend(&mut self, blend: LayerBlend) -> bool {
+        let id = self.layer;
+        self.edit_document(None, |e| match e.document.layer_mut(id) {
+            Some(l) if l.blend != blend && (l.is_folder() || blend != LayerBlend::Through) => {
+                l.blend = blend;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Turns one of the chosen layer's flags over (a folder has no locked transparency or draft).
+    pub fn toggle_layer_flag(&mut self, flag: LayerFlag) -> bool {
+        let id = self.layer;
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(id) else { return false };
+            let raster = !l.is_folder();
+            let f = match flag {
+                LayerFlag::Clip => &mut l.clip,
+                LayerFlag::Lock => &mut l.locked,
+                LayerFlag::LockAlpha if raster => &mut l.lock_alpha,
+                LayerFlag::Reference => &mut l.reference,
+                LayerFlag::Draft if raster => &mut l.draft,
+                _ => return false,
+            };
+            *f = !*f;
+            true
+        })
+    }
+
+    /// Gives the chosen layer a mask showing everything, and edits it.
+    pub fn add_mask(&mut self) -> bool {
+        let (w, h) = self.canvas_size();
+        self.edit_document(None, |e| match e.document.layer_mut(e.layer) {
+            Some(l) if l.mask.is_none() => {
+                l.mask = Some(Mask { hidden: Raster::new(w, h), enabled: true });
+                e.on_mask = true;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Takes the chosen layer's mask away.
+    pub fn delete_mask(&mut self) -> bool {
+        self.edit_document(None, |e| match e.document.layer_mut(e.layer) {
+            Some(l) if l.mask.is_some() => {
+                l.mask = None;
+                e.on_mask = false;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Turns the chosen layer's mask on or off.
+    pub fn toggle_mask(&mut self) -> bool {
+        self.edit_document(None, |e| match e.document.layer_mut(e.layer).and_then(|l| l.mask.as_mut()) {
+            Some(m) => {
+                m.enabled = !m.enabled;
+                true
+            }
+            None => false,
+        })
+    }
+
+    /// Paints on the chosen layer's mask (`true`) or its picture.
+    pub fn edit_mask(&mut self, on: bool) -> bool {
+        let has = self.document.layer(self.layer).is_some_and(|l| l.mask.is_some());
+        if on == self.on_mask || (on && !has) {
+            return false;
+        }
+        self.end_stroke();
+        self.on_mask = on;
+        self.changed();
+        true
+    }
+
+    /// Shows or hides the paper.
+    pub fn set_paper_visible(&mut self, visible: bool) -> bool {
+        self.edit_document(None, |e| {
+            let changed = e.document.paper.visible != visible;
+            e.document.paper.visible = visible;
+            changed
+        })
     }
 
     // ---- undo ----
@@ -445,23 +698,37 @@ impl Editor {
         Some(Sample { x: p.x, y: p.y, pressure: pen.pressure, tilt: upright, azimuth, twist, time })
     }
 
-    /// A stroke starts at screen point `at`. False when the layer can't be painted (none, or
-    /// hidden).
+    /// A stroke starts at screen point `at`. False when the layer can't be painted (none, a
+    /// folder, hidden or locked).
     pub fn stroke_begin(&mut self, at: Vec2, pen: PenState) -> bool {
         self.end_stroke();
-        let Some(target) = self.document.layer(self.layer) else { return false };
-        if !target.visible {
-            return false;
-        }
-        let settings = self.tools.settings().clone();
+        let Some(target) = self.document.layer(self.layer).filter(|l| l.paintable()) else { return false };
+        let mut settings = self.tools.settings().clone();
+        let on_mask = self.on_mask && target.mask.is_some();
+        let (pixels, colour) = match (&target.mask, on_mask) {
+            (Some(m), true) => {
+                // the mask keeps what it hides: drawing shows, erasing hides
+                let erasing = matches!(settings.ink.blend, BlendMode::Erase | BlendMode::EraseCompare);
+                settings.ink.blend = if erasing { BlendMode::Normal } else { BlendMode::Erase };
+                settings.ink.mixing = ColourMixing::None;
+                (&m.hidden, Rgba::BLACK)
+            }
+            _ => (&target.pixels, self.colour),
+        };
         self.strokes = self.strokes.wrapping_add(1);
         let seed = self.strokes.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let engine = StrokeEngine::new(&settings, self.colour, self.sub_colour, self.zoom(), seed);
-        let paint = StrokePaint::new(&target.pixels, &settings, self.colour, seed as u32);
+        let engine = StrokeEngine::new(&settings, colour, self.sub_colour, self.zoom(), seed);
+        let mut paint = StrokePaint::new(pixels, &settings, colour, seed as u32);
+        paint.lock_alpha(target.lock_alpha && !on_mask);
         let before = self.snapshot();
-        self.stroke = Some(Stroke { engine, paint, layer: self.layer, before });
+        self.stroke = Some(Stroke { engine, paint, layer: self.layer, on_mask, before });
         self.stroke_to(at, pen);
         true
+    }
+
+    fn target_mut(&mut self, id: LayerId, on_mask: bool) -> Option<&mut Raster> {
+        let l = self.document.layer_mut(id)?;
+        if on_mask { l.mask.as_mut().map(|m| &mut m.hidden) } else { Some(&mut l.pixels) }
     }
 
     /// The stroke goes on to screen point `at`.
@@ -489,20 +756,29 @@ impl Editor {
             return;
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
-        let Some(layer) = self.document.layer(stroke.layer) else { return };
+        let Some(pixels) = find_target(&self.document, stroke.layer, stroke.on_mask) else { return };
         // into the stroke's buffers now; into the layer when it is next shown (see `flush`)
-        if !stroke.paint.add(dabs, &layer.pixels).is_empty() {
+        if !stroke.paint.add(dabs, pixels).is_empty() {
             self.changed();
         }
     }
 
-    /// Works the layer under a stroke out again from the dabs laid since the last time: once a
-    /// frame, before the canvas is drawn (and whenever the picture is read mid-stroke).
+    /// Works the layer under a stroke out again from the dabs laid since the last time, then the
+    /// canvas's picture where its layers changed: once a frame, before the canvas is drawn (and
+    /// whenever the picture is read mid-stroke).
     pub fn flush(&mut self) {
-        let Some(stroke) = self.stroke.as_mut() else { return };
-        if let Some(layer) = self.document.layer_mut(stroke.layer) {
-            stroke.paint.flush(&mut layer.pixels);
+        if let Some(mut stroke) = self.stroke.take() {
+            if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
+                stroke.paint.flush(pixels);
+            }
+            self.stroke = Some(stroke);
         }
+        self.composite.update(&self.document);
+    }
+
+    /// The canvas's picture as last worked out (see [`Editor::flush`]).
+    pub fn composite(&self) -> &Raster {
+        self.composite.picture()
     }
 
     /// The stroke ends: its end is worked out (the stabilization's catch-up, the taper, the post
@@ -510,17 +786,17 @@ impl Editor {
     pub fn stroke_end(&mut self) {
         let Some(mut stroke) = self.stroke.take() else { return };
         let end = stroke.engine.finish();
-        if let Some(layer) = self.document.layer_mut(stroke.layer) {
+        if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
             match &end.redo {
                 Some(all) => {
-                    stroke.paint.redo(all, &mut layer.pixels);
+                    stroke.paint.redo(all, pixels);
                 }
                 None => {
-                    stroke.paint.paint(&end.more, &mut layer.pixels);
+                    stroke.paint.paint(&end.more, pixels);
                 }
             }
-            stroke.paint.finish(&mut layer.pixels);
-            layer.pixels.drop_clear_tiles();
+            stroke.paint.finish(pixels);
+            pixels.drop_clear_tiles();
         }
         if stroke.before.document != self.document {
             self.history.record(stroke.before);
@@ -548,18 +824,18 @@ impl Editor {
 
     // ---- drawing ----
 
-    /// What the canvas shows, for the renderer.
+    /// What the canvas shows, for the renderer: its picture worked out with the paper (see
+    /// [`Editor::flush`]).
     pub fn render_frame(&self) -> Frame<'_> {
-        let d = &self.document;
-        let paper = d.paper.visible.then_some([d.paper.colour.r, d.paper.colour.g, d.paper.colour.b]);
-        let layers = d
-            .layers
-            .iter()
-            .filter(|l| l.visible)
-            .map(|l| FrameLayer { id: l.id, pixels: &l.pixels, opacity: l.opacity, tint: None })
-            .collect();
-        Frame { canvas: d.size(), paper, layers, revision: self.revision }
+        let layer = FrameLayer { id: COMPOSITE_ID, pixels: self.composite.picture(), opacity: 1.0, tint: None };
+        Frame { canvas: self.document.size(), paper: None, layers: vec![layer], revision: self.revision }
     }
+}
+
+/// The picture a stroke paints: layer `id`'s, or its mask's.
+fn find_target(d: &Document, id: LayerId, on_mask: bool) -> Option<&Raster> {
+    let l = d.layer(id)?;
+    if on_mask { l.mask.as_ref().map(|m| &m.hidden) } else { Some(&l.pixels) }
 }
 
 #[cfg(test)]
@@ -670,9 +946,9 @@ mod tests {
         e.stroke_end();
         let layer = &e.document().layers[0].pixels;
         let width = |x0: u32| (x0..x0 + 40).filter(|&x| layer.pixel(x, 24)[3] > 127).count();
-        // a 20 px dot at full pressure, 5 px at a quarter
-        assert!((19..=21).contains(&width(0)), "{}", width(0));
-        assert!((4..=6).contains(&width(100)), "{}", width(100));
+        // a 20 px dot at full pressure, 5 px at a quarter, their edges fading inside the rim
+        assert!((16..=19).contains(&width(0)), "{}", width(0));
+        assert!((2..=4).contains(&width(100)), "{}", width(100));
     }
 
     #[test]
@@ -830,14 +1106,145 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_shows_the_visible_layers_over_the_paper() {
+    fn the_frame_shows_the_layers_worked_out_over_the_paper() {
         let mut e = editor();
+        plain(&mut e);
+        line(&mut e, 66.0);
+        e.flush();
         let f = e.render_frame();
-        assert_eq!((f.canvas, f.paper, f.layers.len()), ((200, 100), Some([1.0, 1.0, 1.0]), 1));
+        assert_eq!((f.canvas, f.paper, f.layers.len(), f.layers[0].id), ((200, 100), None, 1, COMPOSITE_ID));
+        assert_eq!(e.composite().pixel(84, 50), [0, 0, 0, 255]);
+        assert_eq!(e.composite().pixel(84, 90), [255, 255, 255, 255]);
         let id = e.layer();
-        e.document.layer_mut(id).unwrap().visible = false;
-        e.document.paper.visible = false;
-        let f = e.render_frame();
-        assert_eq!((f.paper, f.layers.len()), (None, 0));
+        e.set_layer_visible(id, false);
+        e.set_paper_visible(false);
+        e.flush();
+        assert_eq!((e.composite().pixel(84, 50), e.composite().pixel(84, 90)), ([0; 4], [0; 4]));
+    }
+
+    #[test]
+    fn layers_are_added_moved_and_deleted_and_each_change_undoes() {
+        let mut e = editor();
+        let one = e.layer();
+        let two = e.add_layer();
+        assert_eq!((e.layer(), e.document().layer(two).unwrap().name.as_str()), (two, "Layer 2"));
+        let folder = e.add_folder();
+        assert!(e.document().layer(folder).unwrap().is_folder());
+        // a folder can't be painted
+        assert!(!e.stroke_begin(Vec2::new(50.0, 50.0), pen(1.0)));
+        // layer 2 into the folder: chosen, moved up into it
+        e.select_layer(two);
+        assert!(e.move_layer(true));
+        assert_eq!(e.document().place(two).unwrap().parent, Some(folder));
+        // deleting chooses the next one down the list
+        e.select_layer(folder);
+        assert!(e.delete_layer());
+        assert_eq!((e.layer(), e.document().raster_count()), (one, 1));
+        // the last raster layer stays
+        assert!(!e.delete_layer());
+        // every change undoes, the chosen layer with it
+        assert!(e.undo());
+        assert_eq!((e.layer(), e.document().raster_count()), (folder, 2));
+        assert!(e.undo() && e.undo() && e.undo());
+        assert_eq!((e.layer(), e.document().all().len()), (one, 1));
+        assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn layer_properties_change_the_picture_and_a_dragged_opacity_is_one_step() {
+        let mut e = editor();
+        plain(&mut e);
+        line(&mut e, 66.0);
+        let steps = |e: &mut Editor| {
+            let mut n = 0;
+            while e.undo() {
+                n += 1;
+            }
+            while e.redo() {}
+            n
+        };
+        for v in [0.9, 0.7, 0.5] {
+            assert!(e.set_layer_opacity(v));
+        }
+        assert_eq!(steps(&mut e), 2);
+        e.flush();
+        assert_eq!(e.composite().pixel(84, 50), [128, 128, 128, 255]);
+        assert!(e.set_layer_blend(LayerBlend::Mode(BlendMode::Screen)));
+        // through is only for folders
+        assert!(!e.set_layer_blend(LayerBlend::Through));
+        e.flush();
+        assert_eq!(e.composite().pixel(84, 50), [255, 255, 255, 255]);
+        // flags turn over and undo
+        assert!(e.toggle_layer_flag(LayerFlag::Reference) && e.toggle_layer_flag(LayerFlag::Draft));
+        let l = e.document().layer(e.layer()).unwrap();
+        assert!(l.reference && l.draft);
+        e.undo();
+        assert!(!e.document().layer(e.layer()).unwrap().draft);
+        // a locked layer can't be painted
+        assert!(e.toggle_layer_flag(LayerFlag::Lock));
+        assert!(!e.stroke_begin(Vec2::new(50.0, 30.0), pen(1.0)));
+    }
+
+    #[test]
+    fn a_clipped_layer_shows_only_over_the_one_under_it() {
+        let mut e = editor();
+        plain(&mut e);
+        line(&mut e, 66.0);
+        e.add_layer();
+        e.set_colour(Rgba::new(1.0, 0.0, 0.0, 1.0));
+        e.set_brush_size(40.0);
+        line(&mut e, 66.0);
+        e.flush();
+        // red over the black line and round it
+        assert_eq!(e.composite().pixel(84, 50), [255, 0, 0, 255]);
+        assert_eq!(e.composite().pixel(84, 40), [255, 0, 0, 255]);
+        assert!(e.toggle_layer_flag(LayerFlag::Clip));
+        e.flush();
+        assert_eq!(e.composite().pixel(84, 50), [255, 0, 0, 255]);
+        assert_eq!(e.composite().pixel(84, 40), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn the_mask_hides_where_erased_and_shows_where_drawn() {
+        let mut e = editor();
+        plain(&mut e);
+        e.set_brush_size(60.0);
+        line(&mut e, 66.0);
+        assert!(e.add_mask() && e.on_mask());
+        // erasing on the mask hides; the layer's own pixels stay
+        e.select_tool_named("Eraser");
+        e.tools_mut().settings_mut().size_effector = craftstudiopaint_engine::dynamics::Effector::off();
+        e.set_brush_size(10.0);
+        line(&mut e, 66.0);
+        e.flush();
+        assert_eq!(e.composite().pixel(84, 50), [255, 255, 255, 255]);
+        assert_eq!(pixel(&e, 84, 50), [0, 0, 0, 255]);
+        assert_eq!(e.composite().pixel(84, 30), [0, 0, 0, 255]);
+        // the mask off shows everything; drawing on the mask shows again
+        assert!(e.toggle_mask());
+        e.flush();
+        assert_eq!(e.composite().pixel(84, 50), [0, 0, 0, 255]);
+        assert!(e.toggle_mask());
+        e.select_tool_named("Pen");
+        e.tools_mut().settings_mut().correction.stabilization = 0;
+        line(&mut e, 66.0);
+        e.flush();
+        assert_eq!(e.composite().pixel(84, 50), [0, 0, 0, 255]);
+        // back to the picture; the mask goes away whole
+        assert!(e.edit_mask(false) && !e.on_mask());
+        assert!(e.delete_mask() && e.document().layer(e.layer()).unwrap().mask.is_none());
+    }
+
+    #[test]
+    fn locked_transparency_paints_only_where_there_is_paint() {
+        let mut e = editor();
+        plain(&mut e);
+        line(&mut e, 66.0);
+        assert!(e.toggle_layer_flag(LayerFlag::LockAlpha));
+        e.set_colour(Rgba::new(1.0, 0.0, 0.0, 1.0));
+        e.set_brush_size(40.0);
+        line(&mut e, 66.0);
+        assert_eq!(pixel(&e, 84, 50), [255, 0, 0, 255]);
+        assert_eq!(pixel(&e, 84, 40), [0, 0, 0, 0]);
     }
 }

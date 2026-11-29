@@ -18,6 +18,11 @@ pub const PANEL_WIDTH: f32 = 280.0;
 /// A list row's and a property row's height, interface units.
 pub const ROW_HEIGHT: f32 = 30.0;
 pub const PROPERTY_HEIGHT: f32 = 44.0;
+/// The share of the panel's height the tool panel takes (the layer panel has the rest).
+pub const TOOL_SHARE: f32 = 0.55;
+/// A layer row's height and how far each folder level indents it, interface units.
+pub const LAYER_ROW_HEIGHT: f32 = 40.0;
+pub const LAYER_INDENT: f32 = 14.0;
 /// The panel's colours, `0xRRGGBB` (stand-ins).
 pub const BACKGROUND: u32 = 0x3F3F3F;
 pub const SELECTED: u32 = 0x4A6EA8;
@@ -29,6 +34,9 @@ pub struct PanelLayout {
     pub width: f32,
     pub row_height: f32,
     pub property_height: f32,
+    pub tool_share: f32,
+    pub layer_row_height: f32,
+    pub layer_indent: f32,
     pub background: u32,
     pub selected: u32,
     pub divider: u32,
@@ -41,6 +49,9 @@ pub fn panel_layout() -> PanelLayout {
         width: PANEL_WIDTH,
         row_height: ROW_HEIGHT,
         property_height: PROPERTY_HEIGHT,
+        tool_share: TOOL_SHARE,
+        layer_row_height: LAYER_ROW_HEIGHT,
+        layer_indent: LAYER_INDENT,
         background: BACKGROUND,
         selected: SELECTED,
         divider: DIVIDER,
