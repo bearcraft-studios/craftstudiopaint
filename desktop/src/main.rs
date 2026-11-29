@@ -57,6 +57,7 @@ impl ApplicationHandler for App {
         }
         let attributes = Window::default_attributes()
             .with_title(APP_NAME)
+            .with_window_icon(blank_icon())
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(LogicalSize::new(640.0, 480.0));
         let window = match event_loop.create_window(attributes) {
@@ -105,4 +106,11 @@ impl ApplicationHandler for App {
             }
         }
     }
+}
+
+/// The window's icon for now: a plain black square, until the app has its own.
+fn blank_icon() -> Option<winit::window::Icon> {
+    const SIDE: u32 = 32;
+    let pixels = [0u8, 0, 0, 255].repeat((SIDE * SIDE) as usize);
+    winit::window::Icon::from_rgba(pixels, SIDE, SIDE).ok()
 }
