@@ -24,6 +24,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -226,6 +228,20 @@ private fun LayerPanelView(vm: CanvasViewModel, layout: ChromeLayout, panel: Pan
                         Text(b.label, color = if (b.enabled) text else rgb(layout.textDisabled), fontSize = 13.sp)
                     }
                 }
+            }
+            // the chosen text layer's text
+            p.text?.let { current ->
+                var typed by remember(version) { mutableStateOf(current) }
+                OutlinedTextField(
+                    value = typed,
+                    onValueChange = {
+                        typed = it
+                        vm.session.setLayerText(it)
+                        vm.changed()
+                    },
+                    textStyle = TextStyle(color = text, fontSize = layout.textSize.sp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                )
             }
             HorizontalDivider(Modifier.padding(vertical = 4.dp), color = rgb(panel.divider))
         }
