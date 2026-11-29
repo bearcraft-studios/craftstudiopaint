@@ -1,0 +1,311 @@
+//! What the interface draws, as a list of plain shapes both apps paint in order (interface units
+//! from the window's top left; colours `0xAARRGGBB`), and the rectangles that take the pointer.
+
+use super::hits::Hit;
+use super::icons::Icon;
+use super::theme::opaque;
+
+/// How a text sits in its box across (it is always centred up and down).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum Align {
+    Left,
+    Centre,
+    Right,
+}
+
+/// One thing to paint.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum Shape {
+    /// A filled rectangle, its corners rounded by `radius`.
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        colour: u32,
+        radius: f32,
+    },
+    /// A rectangle's outline `width` thick, inside its bounds.
+    Outline {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        colour: u32,
+        width: f32,
+        radius: f32,
+    },
+    Line {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        colour: u32,
+        width: f32,
+    },
+    Disc {
+        x: f32,
+        y: f32,
+        r: f32,
+        colour: u32,
+    },
+    /// A circle's outline, `width` thick, centred on radius `r`.
+    Ring {
+        x: f32,
+        y: f32,
+        r: f32,
+        colour: u32,
+        width: f32,
+    },
+    /// Text in the interface's font, `size` units tall (its em), in its box.
+    Text {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        text: String,
+        size: f32,
+        colour: u32,
+        align: Align,
+    },
+    /// An icon (see `icon_mask`) tinted `colour`, filling its square box.
+    Glyph {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        icon: Icon,
+        colour: u32,
+    },
+    /// A picture the core made (see `Session::ui_image`), stretched to its box.
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        id: u64,
+        version: u64,
+    },
+    /// A checkerboard of `cell`-unit squares (transparent areas).
+    Checker {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        cell: f32,
+        a: u32,
+        b: u32,
+    },
+    /// What follows is cut to this rectangle (inside any clip already set) until `Unclip`.
+    Clip {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    Unclip,
+}
+
+/// A rectangle, interface units.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct R {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl R {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> R {
+        R { x, y, w, h }
+    }
+
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+
+    /// Shrunk by `d` on every side.
+    pub fn inset(&self, d: f32) -> R {
+        R::new(self.x + d, self.y + d, (self.w - 2.0 * d).max(0.0), (self.h - 2.0 * d).max(0.0))
+    }
+
+    /// The part of this rectangle inside `o`.
+    pub fn intersect(&self, o: &R) -> R {
+        let (x0, y0) = (self.x.max(o.x), self.y.max(o.y));
+        let (x1, y1) = (self.right().min(o.right()), self.bottom().min(o.bottom()));
+        R::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+    }
+
+    /// The top `h` of it, and the rest under.
+    pub fn split_top(&self, h: f32) -> (R, R) {
+        let h = h.clamp(0.0, self.h);
+        (R::new(self.x, self.y, self.w, h), R::new(self.x, self.y + h, self.w, self.h - h))
+    }
+
+    /// The bottom `h` of it, and the rest above.
+    pub fn split_bottom(&self, h: f32) -> (R, R) {
+        let h = h.clamp(0.0, self.h);
+        (R::new(self.x, self.bottom() - h, self.w, h), R::new(self.x, self.y, self.w, self.h - h))
+    }
+
+    /// The left `w` of it, and the rest beside.
+    pub fn split_left(&self, w: f32) -> (R, R) {
+        let w = w.clamp(0.0, self.w);
+        (R::new(self.x, self.y, w, self.h), R::new(self.x + w, self.y, self.w - w, self.h))
+    }
+
+    /// The right `w` of it, and the rest beside.
+    pub fn split_right(&self, w: f32) -> (R, R) {
+        let w = w.clamp(0.0, self.w);
+        (R::new(self.right() - w, self.y, w, self.h), R::new(self.x, self.y, self.w - w, self.h))
+    }
+
+    /// A `w` × `h` rectangle centred in this one.
+    pub fn centred(&self, w: f32, h: f32) -> R {
+        R::new(self.x + (self.w - w) / 2.0, self.y + (self.h - h) / 2.0, w, h)
+    }
+}
+
+/// The shapes of a frame being built and the rectangles that take the pointer (later ones on
+/// top).
+#[derive(Debug, Default)]
+pub struct Out {
+    pub shapes: Vec<Shape>,
+    pub hits: Vec<(R, Hit)>,
+    /// The clips set, innermost last.
+    clips: Vec<R>,
+}
+
+impl Out {
+    pub fn rect(&mut self, r: R, rgb: u32) {
+        self.rect_a(r, opaque(rgb), 0.0);
+    }
+
+    pub fn round(&mut self, r: R, rgb: u32, radius: f32) {
+        self.rect_a(r, opaque(rgb), radius);
+    }
+
+    /// A rectangle in an `0xAARRGGBB` colour.
+    pub fn rect_a(&mut self, r: R, argb: u32, radius: f32) {
+        if r.w > 0.0 && r.h > 0.0 {
+            self.shapes.push(Shape::Rect { x: r.x, y: r.y, w: r.w, h: r.h, colour: argb, radius });
+        }
+    }
+
+    pub fn outline(&mut self, r: R, rgb: u32, width: f32, radius: f32) {
+        self.shapes.push(Shape::Outline { x: r.x, y: r.y, w: r.w, h: r.h, colour: opaque(rgb), width, radius });
+    }
+
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: u32, width: f32) {
+        self.line_a(x0, y0, x1, y1, opaque(rgb), width);
+    }
+
+    pub fn line_a(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, argb: u32, width: f32) {
+        self.shapes.push(Shape::Line { x0, y0, x1, y1, colour: argb, width });
+    }
+
+    /// A horizontal line one unit thick along the top of `y`.
+    pub fn hline(&mut self, x0: f32, x1: f32, y: f32, rgb: u32) {
+        self.rect(R::new(x0, y, x1 - x0, 1.0), rgb);
+    }
+
+    /// A vertical line one unit thick along the left of `x`.
+    pub fn vline(&mut self, x: f32, y0: f32, y1: f32, rgb: u32) {
+        self.rect(R::new(x, y0, 1.0, y1 - y0), rgb);
+    }
+
+    pub fn disc(&mut self, x: f32, y: f32, r: f32, rgb: u32) {
+        self.shapes.push(Shape::Disc { x, y, r, colour: opaque(rgb) });
+    }
+
+    pub fn ring(&mut self, x: f32, y: f32, r: f32, rgb: u32, width: f32) {
+        self.shapes.push(Shape::Ring { x, y, r, colour: opaque(rgb), width });
+    }
+
+    pub fn text(&mut self, r: R, text: impl Into<String>, size: f32, rgb: u32, align: Align) {
+        self.shapes.push(Shape::Text {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            text: text.into(),
+            size,
+            colour: opaque(rgb),
+            align,
+        });
+    }
+
+    /// `icon` `size` units square, centred in `r`.
+    pub fn icon(&mut self, r: R, icon: Icon, size: f32, rgb: u32) {
+        let b = r.centred(size, size);
+        self.shapes.push(Shape::Glyph { x: b.x, y: b.y, w: b.w, h: b.h, icon, colour: opaque(rgb) });
+    }
+
+    pub fn image(&mut self, r: R, id: u64, version: u64) {
+        self.shapes.push(Shape::Image { x: r.x, y: r.y, w: r.w, h: r.h, id, version });
+    }
+
+    pub fn checker(&mut self, r: R, cell: f32, a: u32, b: u32) {
+        self.shapes.push(Shape::Checker { x: r.x, y: r.y, w: r.w, h: r.h, cell, a: opaque(a), b: opaque(b) });
+    }
+
+    /// Cuts what follows to `r` (within the clip already set).
+    pub fn clip(&mut self, r: R) {
+        let r = self.clips.last().map_or(r, |c| r.intersect(c));
+        self.clips.push(r);
+        self.shapes.push(Shape::Clip { x: r.x, y: r.y, w: r.w, h: r.h });
+    }
+
+    pub fn unclip(&mut self) {
+        self.clips.pop();
+        match self.clips.last() {
+            Some(c) => self.shapes.push(Shape::Clip { x: c.x, y: c.y, w: c.w, h: c.h }),
+            None => self.shapes.push(Shape::Unclip),
+        }
+    }
+
+    /// `r` takes the pointer for `hit` (only the part inside the clip set).
+    pub fn hit(&mut self, r: R, hit: Hit) {
+        let r = self.clips.last().map_or(r, |c| r.intersect(c));
+        if r.w > 0.0 && r.h > 0.0 {
+            self.hits.push((r, hit));
+        }
+    }
+
+    /// The topmost hit at (`x`, `y`) and its rectangle.
+    pub fn hit_at(hits: &[(R, Hit)], x: f32, y: f32) -> Option<(R, Hit)> {
+        hits.iter().rev().find(|(r, _)| r.contains(x, y)).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rectangles_split_and_clip() {
+        let r = R::new(10.0, 20.0, 100.0, 50.0);
+        let (top, rest) = r.split_top(20.0);
+        assert_eq!((top, rest), (R::new(10.0, 20.0, 100.0, 20.0), R::new(10.0, 40.0, 100.0, 30.0)));
+        let (right, left) = r.split_right(30.0);
+        assert_eq!((right.x, left.w), (80.0, 70.0));
+        assert_eq!(r.centred(10.0, 10.0), R::new(55.0, 40.0, 10.0, 10.0));
+        assert!(r.contains(10.0, 20.0) && !r.contains(110.0, 20.0));
+        let mut out = Out::default();
+        out.clip(R::new(0.0, 0.0, 50.0, 50.0));
+        out.hit(r, Hit::Block);
+        out.unclip();
+        assert_eq!(out.hits[0].0, R::new(10.0, 20.0, 40.0, 30.0));
+        assert_eq!(out.shapes.last(), Some(&Shape::Unclip));
+        assert_eq!(Out::hit_at(&out.hits, 20.0, 30.0).map(|h| h.1), Some(Hit::Block));
+        assert_eq!(Out::hit_at(&out.hits, 60.0, 30.0), None);
+    }
+}

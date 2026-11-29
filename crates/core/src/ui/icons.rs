@@ -1,0 +1,187 @@
+//! The interface's icons: shapes on a 24-unit grid (`icon_data.rs`, drawn by
+//! `tools/icons/draw_icons.py`), turned here into an alpha mask at any size, so both apps show the
+//! same pixels: each tints the mask with the icon's colour.
+
+pub use super::icon_data::Icon;
+
+/// A shape's kind; its numbers (`v`) are, on the 24-unit grid:
+/// - `Cap`: a line from (v0, v1) to (v2, v3), `r` each side, round ends;
+/// - `Disc`: centre (v0, v1), radius `r`;
+/// - `Ring`: centre (v0, v1), radius v2 to the middle of its line, `r` each side;
+/// - `Arc`: centre (v0, v1), radius v2, from angle v3 to v4 (degrees, clockwise on the screen
+///   from +x), `r` each side, round ends;
+/// - `Poly`: a polygon's corners (x, y pairs), grown by `r` (its corners rounded).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Cap,
+    Disc,
+    Ring,
+    Arc,
+    Poly,
+}
+
+/// One shape of an icon; a cut takes away from what was drawn before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Prim {
+    pub kind: Kind,
+    pub cut: bool,
+    pub r: f32,
+    pub v: &'static [f32],
+}
+
+/// The biggest mask made, pixels a side.
+pub const MAX_ICON_PX: u32 = 512;
+
+fn at(v: &[f32], i: usize) -> f32 {
+    v.get(i).copied().unwrap_or(0.0)
+}
+
+fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let (cx, cy) = (ax + dx * t - px, ay + dy * t - py);
+    (cx * cx + cy * cy).sqrt()
+}
+
+/// The signed distance from (x, y) to the shape's edge (negative inside), grid units.
+fn distance(p: &Prim, x: f32, y: f32) -> f32 {
+    let v = p.v;
+    match p.kind {
+        Kind::Cap => segment_distance(x, y, at(v, 0), at(v, 1), at(v, 2), at(v, 3)) - p.r,
+        Kind::Disc => ((x - at(v, 0)).powi(2) + (y - at(v, 1)).powi(2)).sqrt() - p.r,
+        Kind::Ring => (((x - at(v, 0)).powi(2) + (y - at(v, 1)).powi(2)).sqrt() - at(v, 2)).abs() - p.r,
+        Kind::Arc => {
+            let (cx, cy, r) = (at(v, 0), at(v, 1), at(v, 2));
+            let (a0, a1) = (at(v, 3).min(at(v, 4)), at(v, 3).max(at(v, 4)));
+            let mut a = (y - cy).atan2(x - cx).to_degrees();
+            // the point's angle brought into the arc's turn where it can be
+            while a < a0 {
+                a += 360.0;
+            }
+            while a > a0 + 360.0 {
+                a -= 360.0;
+            }
+            let d = if a <= a1 {
+                (((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - r).abs()
+            } else {
+                let end = |deg: f32| {
+                    let t = deg.to_radians();
+                    ((x - cx - r * t.cos()).powi(2) + (y - cy - r * t.sin()).powi(2)).sqrt()
+                };
+                end(a0).min(end(a1))
+            };
+            d - p.r
+        }
+        Kind::Poly => {
+            let n = v.len() / 2;
+            if n < 2 {
+                return f32::INFINITY;
+            }
+            let mut best = f32::INFINITY;
+            let mut inside = false;
+            for i in 0..n {
+                let j = (i + n - 1) % n;
+                let (xi, yi, xj, yj) = (at(v, 2 * i), at(v, 2 * i + 1), at(v, 2 * j), at(v, 2 * j + 1));
+                best = best.min(segment_distance(x, y, xj, yj, xi, yi));
+                if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+                    inside = !inside;
+                }
+            }
+            (if inside { -best } else { best }) - p.r
+        }
+    }
+}
+
+/// How much of a pixel (one pixel `px` grid units across) at (x, y) the icon covers, 0..1.
+fn coverage(shapes: &[Prim], x: f32, y: f32, px: f32) -> f32 {
+    let mut c = 0.0f32;
+    for p in shapes {
+        let d = distance(p, x, y);
+        let a = (0.5 - d / px).clamp(0.0, 1.0);
+        c = if p.cut { c.min(1.0 - a) } else { c.max(a) };
+    }
+    c
+}
+
+/// `icon` as an alpha mask `size` × `size` pixels, row by row (0 clear, 255 solid), for an app to
+/// tint with the colour a frame gives it.
+#[uniffi::export]
+pub fn icon_mask(icon: Icon, size: u32) -> Vec<u8> {
+    mask(icon, size)
+}
+
+/// `icon` as an alpha mask `size` × `size` pixels, row by row (0 clear, 255 solid).
+pub fn mask(icon: Icon, size: u32) -> Vec<u8> {
+    let size = size.clamp(1, MAX_ICON_PX);
+    let shapes = super::icon_data::shapes(icon);
+    let px = 24.0 / size as f32;
+    let mut out = Vec::with_capacity((size * size) as usize);
+    for j in 0..size {
+        for i in 0..size {
+            let (x, y) = ((i as f32 + 0.5) * px, (j as f32 + 0.5) * px);
+            out.push((coverage(shapes, x, y, px) * 255.0).round() as u8);
+        }
+    }
+    out
+}
+
+/// Where `icon`'s ink sits on its 24-unit grid: left, top, right, bottom (its shapes' extent).
+pub fn ink_box(icon: Icon) -> [f32; 4] {
+    let m = mask(icon, 96);
+    let (mut l, mut t, mut r, mut b) = (96u32, 96u32, 0u32, 0u32);
+    for (k, a) in m.iter().enumerate() {
+        if *a > 64 {
+            let (x, y) = (k as u32 % 96, k as u32 / 96);
+            (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+        }
+    }
+    let s = 24.0 / 96.0;
+    [l as f32 * s, t as f32 * s, r as f32 * s, b as f32 * s]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_draws_something_inside_its_live_area() {
+        for icon in Icon::ALL {
+            let [l, t, r, b] = ink_box(icon);
+            assert!(r > l && b > t, "{icon:?} is empty");
+            // the drawing keeps within the grid's live area (2..22), a little leeway for rounding
+            assert!(l >= 0.75 && t >= 0.75 && r <= 23.25 && b <= 23.25, "{icon:?} spills: {l} {t} {r} {b}");
+            // and is big enough to read: at least 8 units across one way
+            assert!((r - l).max(b - t) >= 8.0, "{icon:?} too small: {l} {t} {r} {b}");
+        }
+    }
+
+    #[test]
+    fn masks_are_antialiased_and_sized() {
+        let m = mask(Icon::ZoomIn, 27);
+        assert_eq!(m.len(), 27 * 27);
+        // solid somewhere, clear somewhere, and edges in between
+        assert!(m.contains(&255) && m.contains(&0) && m.iter().any(|a| *a > 20 && *a < 235));
+        // the plus's middle is solid; the ring's inside between them is clear
+        assert_eq!(m[13 * 27 + 13], 255);
+        assert_eq!(mask(Icon::ActualSize, 24)[6 * 24 + 12], 0);
+        // nonsense sizes are kept within bounds
+        assert_eq!(mask(Icon::Menu, 0).len(), 1);
+        assert_eq!(mask(Icon::Menu, 100_000).len(), (MAX_ICON_PX * MAX_ICON_PX) as usize);
+    }
+
+    #[test]
+    fn cuts_take_away_and_redo_mirrors_undo() {
+        // the lock's keyhole is cut out of its body
+        let m = mask(Icon::Lock, 24);
+        assert!(m[15 * 24 + 12] < 40 && m[18 * 24 + 8] > 200);
+        // redo is undo mirrored left to right
+        let (u, r) = (mask(Icon::Undo, 48), mask(Icon::Redo, 48));
+        for y in 0..48 {
+            for x in 0..48 {
+                let (a, b) = (i32::from(u[y * 48 + x]), i32::from(r[y * 48 + 47 - x]));
+                assert!((a - b).abs() <= 2, "({x}, {y}) {a} {b}");
+            }
+        }
+    }
+}

@@ -45,17 +45,34 @@ impl PenState {
 /// How many steps can be undone.
 pub const UNDO_STEPS: usize = 200;
 
-/// The gap kept round the canvas when it is fitted to the screen, interface units.
+/// The gap kept round the canvas when it is fitted to the screen, interface units, until the
+/// interface sets its own (`Editor::set_fit_margin`; the window's measured one is
+/// `ui::layout::FIT_MARGIN`).
 pub const FIT_MARGIN: f32 = 16.0;
 
-/// The zoom steps of zooming in and out (screen pixels per canvas pixel), smallest first.
-pub const ZOOM_STEPS: [f32; 28] = [
-    0.01, 0.015, 0.02, 0.03, 0.04, 0.05, 0.0625, 0.0833, 0.10, 0.125, 0.167, 0.20, 0.25, 0.333, 0.40, 0.50, 0.667, 1.0,
-    1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0,
+/// The zoom steps of zooming in and out (screen pixels per canvas pixel), smallest first: the
+/// default scale list, as measured (1/128 to 32).
+pub const ZOOM_STEPS: [f32; 16] = [
+    1.0 / 128.0,
+    1.0 / 64.0,
+    1.0 / 32.0,
+    1.0 / 16.0,
+    1.0 / 8.0,
+    1.0 / 4.0,
+    1.0 / 3.0,
+    1.0 / 2.0,
+    2.0 / 3.0,
+    1.0,
+    1.5,
+    2.0,
+    4.0,
+    8.0,
+    16.0,
+    32.0,
 ];
 
 /// The first and last zoom steps.
-pub const MIN_ZOOM_STEP: f32 = 0.01;
+pub const MIN_ZOOM_STEP: f32 = 1.0 / 128.0;
 pub const MAX_ZOOM_STEP: f32 = 32.0;
 
 /// How far the rotate commands (and a notch of the wheel with Shift) turn the canvas, degrees.
@@ -143,8 +160,13 @@ pub struct Editor {
     viewport: Viewport,
     /// The view is the fitted one, and follows the screen's changes.
     fitted: bool,
+    /// The gap kept round a fitted canvas, interface units.
+    fit_margin: f32,
     stroke: Option<Stroke>,
     revision: u64,
+    /// Counts the document's changes (edits, strokes, undo and redo), for knowing whether it was
+    /// saved as it stands.
+    edits: u64,
 }
 
 impl Editor {
@@ -166,8 +188,10 @@ impl Editor {
             flipped: false,
             viewport: Viewport::default(),
             fitted: true,
+            fit_margin: FIT_MARGIN,
             stroke: None,
             revision: 1,
+            edits: 0,
         };
         e.fit();
         e
@@ -176,6 +200,16 @@ impl Editor {
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.last_edit = None;
+    }
+
+    /// Something shown changed outside the document (the interface's colours round the canvas).
+    pub fn mark_changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Changes whenever the document changes (not the view).
+    pub fn edits(&self) -> u64 {
+        self.edits
     }
 
     /// Changes whenever anything shown changes.
@@ -242,6 +276,7 @@ impl Editor {
         if !continues {
             self.history.record(before);
         }
+        self.edits += 1;
         self.changed();
         self.last_edit = run;
         true
@@ -319,6 +354,134 @@ impl Editor {
             l.name = t.name();
             e.document.redraw(id);
             true
+        })
+    }
+
+    /// Clears the chosen layer's pixels (a vector layer's lines; on its mask, shows all again).
+    pub fn clear_layer(&mut self) -> bool {
+        let (id, on_mask) = (self.layer, self.on_mask);
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(id) else { return false };
+            if l.locked {
+                return false;
+            }
+            if on_mask {
+                let Some(m) = l.mask.as_mut() else { return false };
+                if m.hidden.is_clear() {
+                    return false;
+                }
+                m.hidden.clear();
+                return true;
+            }
+            match l.kind {
+                LayerKind::Raster if !l.pixels.is_clear() => {
+                    l.pixels.clear();
+                    true
+                }
+                LayerKind::Vector if !l.strokes.is_empty() => {
+                    l.strokes.clear();
+                    l.pixels.clear();
+                    true
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// Fills the chosen raster layer with `colour` (keeping each pixel's opacity when its
+    /// transparency is locked); on its mask, hides all.
+    pub fn fill_layer(&mut self, colour: Rgba) -> bool {
+        let (id, on_mask) = (self.layer, self.on_mask);
+        let c = colour.clamped().with_alpha(1.0).premultiplied_bytes();
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(id) else { return false };
+            if l.locked {
+                return false;
+            }
+            let (target, keep_alpha) = if on_mask {
+                match l.mask.as_mut() {
+                    Some(m) => (&mut m.hidden, false),
+                    None => return false,
+                }
+            } else if l.kind == LayerKind::Raster {
+                (&mut l.pixels, l.lock_alpha)
+            } else {
+                return false;
+            };
+            let px = if on_mask { [0, 0, 0, 255] } else { c };
+            let (cols, rows) = target.grid();
+            for ty in 0..rows {
+                for tx in 0..cols {
+                    if keep_alpha {
+                        let Some(tile) = target.tile_mut(tx, ty) else { continue };
+                        for p in tile.px.as_chunks_mut::<4>().0 {
+                            let a = u32::from(p[3]);
+                            let s = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
+                            *p = [s(c[0]), s(c[1]), s(c[2]), p[3]];
+                        }
+                    } else {
+                        let mut tile = craftstudiopaint_engine::raster::Tile::transparent();
+                        for p in tile.px.as_chunks_mut::<4>().0 {
+                            *p = px;
+                        }
+                        target.set_tile(tx, ty, Some(Arc::new(tile)));
+                    }
+                }
+            }
+            true
+        })
+    }
+
+    /// Takes the colour shown at screen point `at` as the main colour; false off the canvas or
+    /// where nothing shows.
+    pub fn pick_colour(&mut self, at: Vec2) -> bool {
+        let Some(p) = self.screen_to_canvas(at) else { return false };
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return false;
+        }
+        self.flush();
+        let [r, g, b, a] = self.composite.picture().pixel(p.x as u32, p.y as u32);
+        if a == 0 {
+            return false;
+        }
+        let un = |v: u8| (f32::from(v) / f32::from(a)).min(1.0);
+        self.set_colour(Rgba::new(un(r), un(g), un(b), 1.0));
+        true
+    }
+
+    /// A new document in place of this one: its history gone, its top layer chosen, the view
+    /// fitted again; the tools and colours stay.
+    pub fn replace_document(&mut self, document: Document) {
+        self.end_stroke();
+        self.layer = document.layers.last().map_or(0, |l| l.id);
+        self.on_mask = false;
+        self.composite = Composite::new(document.width, document.height);
+        self.document = document;
+        self.history.clear();
+        self.flipped = false;
+        self.view = View::fit((1, 1), (1, 1));
+        self.fit_turned(0.0);
+        self.changed();
+    }
+
+    /// Turns the chosen layer's tone effect on (60 lpi circles at 45°, as a new tone starts) or
+    /// off.
+    pub fn toggle_tone(&mut self) -> bool {
+        let id = self.layer;
+        self.edit_document(None, |e| match e.document.layer_mut(id) {
+            Some(l) if !l.is_folder() => {
+                l.tone = match l.tone {
+                    Some(_) => None,
+                    None => Some(craftstudiopaint_engine::fills::Tone {
+                        frequency: craftstudiopaint_engine::fills::TONE_FREQUENCY,
+                        angle: craftstudiopaint_engine::fills::TONE_ANGLE,
+                        shape: craftstudiopaint_engine::fills::ToneShape::Circle,
+                    }),
+                };
+                true
+            }
+            _ => false,
         })
     }
 
@@ -498,6 +661,7 @@ impl Editor {
         let mut current = self.snapshot();
         if self.history.undo(&mut current) {
             self.restore(current);
+            self.edits += 1;
             true
         } else {
             false
@@ -509,6 +673,7 @@ impl Editor {
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
             self.restore(current);
+            self.edits += 1;
             true
         } else {
             false
@@ -644,6 +809,16 @@ impl Editor {
         }
     }
 
+    /// The gap kept round a fitted canvas, interface units (a fitted view fits again).
+    pub fn set_fit_margin(&mut self, margin: f32) {
+        if margin.is_finite() && margin >= 0.0 && margin != self.fit_margin {
+            self.fit_margin = margin;
+            if self.fitted {
+                self.fit();
+            }
+        }
+    }
+
     /// The middle of the screen clear of the bars, screen units.
     pub fn view_centre(&self) -> Vec2 {
         let vp = self.viewport;
@@ -659,7 +834,7 @@ impl Editor {
 
     fn fit_turned(&mut self, rotation: f32) {
         let vp = self.viewport;
-        let m = FIT_MARGIN * vp.density;
+        let m = self.fit_margin * vp.density;
         let [l, t, r, b] = vp.insets;
         let screen = (vp.width.round().max(1.0) as u32, vp.height.round().max(1.0) as u32);
         self.view = View::fit_rotated(self.canvas_size(), screen, [l + m, t + m, r + m, b + m], rotation);
@@ -747,6 +922,12 @@ impl Editor {
         }
         self.fitted = false;
         self.changed();
+    }
+
+    /// Mirrors the canvas on the screen top to bottom: a left-to-right mirror and a half turn.
+    pub fn flip_vertical(&mut self) {
+        self.flip_horizontal();
+        self.rotate_by(180.0);
     }
 
     // ---- strokes ----
@@ -901,6 +1082,7 @@ impl Editor {
         }
         if stroke.before.document != self.document {
             self.history.record(stroke.before);
+            self.edits += 1;
         }
         self.changed();
     }
@@ -1031,7 +1213,7 @@ mod tests {
         let e = editor();
         // 200 x 100 in 232 x 132 less 16 all round: exactly its own size
         assert!((e.zoom() - 1.0).abs() < 1e-4);
-        assert_eq!(e.to_screen().apply(Vec2::ZERO), Vec2::new(16.0, 16.0));
+        assert_eq!(e.to_screen().apply(Vec2::ZERO), Vec2::new(FIT_MARGIN, FIT_MARGIN));
         assert_eq!(e.tools().sub_tool().name, "Pencil");
         assert_eq!((e.settings().size_px(), e.colour(), e.sub_colour()), (10.0, Rgba::BLACK, Rgba::WHITE));
         assert!(!e.can_undo() && !e.can_redo());
@@ -1120,7 +1302,7 @@ mod tests {
         assert!((e.zoom() - 1.5).abs() < 1e-4);
         e.zoom_out(None);
         e.zoom_out(None);
-        assert!((e.zoom() - 0.667).abs() < 1e-4);
+        assert!((e.zoom() - 2.0 / 3.0).abs() < 1e-4);
         e.actual_size();
         assert!((e.zoom() - 1.0).abs() < 1e-4);
         for _ in 0..200 {
@@ -1165,7 +1347,7 @@ mod tests {
         e.reset_display();
         assert!(e.rotation_degrees().abs() < 1e-3 && !e.flipped());
         assert!((e.zoom() - 1.0).abs() < 1e-4);
-        assert_eq!(e.to_screen().apply(Vec2::ZERO), Vec2::new(16.0, 16.0));
+        assert_eq!(e.to_screen().apply(Vec2::ZERO), Vec2::new(FIT_MARGIN, FIT_MARGIN));
     }
 
     #[test]

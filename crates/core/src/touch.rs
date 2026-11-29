@@ -140,6 +140,22 @@ struct Tap {
     moved: bool,
 }
 
+/// What the pen, the mouse and a drawing finger do on the canvas: draw with the tool in hand, or
+/// a view tool's or the eyedropper's job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolMode {
+    #[default]
+    Draw,
+    /// Drags the canvas along.
+    Hand,
+    /// Turns it round the screen's middle.
+    Rotate,
+    /// A click zooms in a step (with Alt out).
+    Zoom,
+    /// Takes the colour under the pointer.
+    Eyedropper,
+}
+
 /// A pen or mouse drag moving the view while keys are held.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ViewDrag {
@@ -162,10 +178,13 @@ pub struct Touches {
     held: bool,
     tap: Option<Tap>,
     view_drag: Option<ViewDrag>,
+    /// The pointer taking colours with the eyedropper.
+    picking: Option<u64>,
     /// Wheel notches turned but not yet acted on (a trackpad turns it a little at a time).
     wheel: f32,
     pub keys: HeldKeys,
     pub settings: GestureSettings,
+    pub mode: ToolMode,
 }
 
 impl Touches {
@@ -186,8 +205,7 @@ impl Touches {
     }
 
     fn pen(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2, pressure: f32) {
-        if self.view_drag.is_some() || (ev.phase == Phase::Down && self.keys.space) {
-            self.drag_view(e, ev, at);
+        if self.tool_job(e, ev, at) {
             return;
         }
         match ev.phase {
@@ -211,6 +229,31 @@ impl Touches {
                 self.drawing = None;
             }
             _ => {}
+        }
+    }
+
+    /// A view tool's or the eyedropper's part of the pointer (or Space held); true when it took
+    /// the event.
+    fn tool_job(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) -> bool {
+        let viewing = matches!(self.mode, ToolMode::Hand | ToolMode::Rotate | ToolMode::Zoom);
+        if self.view_drag.is_some() || (ev.phase == Phase::Down && (self.keys.space || viewing)) {
+            self.drag_view(e, ev, at);
+            return true;
+        }
+        if ev.phase == Phase::Down && self.mode == ToolMode::Eyedropper {
+            self.picking = Some(ev.id);
+        }
+        match self.picking {
+            Some(id) if id == ev.id => {
+                if matches!(ev.phase, Phase::Down | Phase::Move | Phase::Up) {
+                    e.pick_colour(at);
+                }
+                if matches!(ev.phase, Phase::Up | Phase::Cancel) {
+                    self.picking = None;
+                }
+                true
+            }
+            _ => false,
         }
     }
 
@@ -256,7 +299,14 @@ impl Touches {
         match (ev.phase, self.view_drag) {
             (Phase::Down, _) => {
                 let k = self.keys;
-                self.view_drag = Some(match (k.ctrl, k.alt, k.shift) {
+                // without Space held, the view tool in hand says what the drag does
+                let (ctrl, alt, shift) = match (k.space, self.mode) {
+                    (true, _) => (k.ctrl, k.alt, k.shift),
+                    (false, ToolMode::Zoom) => (!k.alt, k.alt, false),
+                    (false, ToolMode::Rotate) => (false, false, true),
+                    _ => (false, false, false),
+                };
+                self.view_drag = Some(match (ctrl, alt, shift) {
                     (true, false, false) => {
                         e.zoom_in(Some(at));
                         ViewDrag::Zoom { id: ev.id }
@@ -300,11 +350,17 @@ impl Touches {
                     Some(t) => t.fingers = t.fingers.max(n),
                     None => self.tap = Some(Tap { started: ev.time, fingers: n, moved: false }),
                 }
-                if n == 1 {
+                if n == 1 && self.mode != ToolMode::Draw {
+                    if self.settings.finger_drawing && !self.held {
+                        self.tool_job(e, ev, at);
+                    }
+                } else if n == 1 {
                     if self.settings.finger_drawing && self.drawing.is_none() && !self.held {
                         self.drawing = e.stroke_begin(at, ev.pen_state(1.0)).then_some((ev.id, ev.time));
                     }
                 } else if n == 2 {
+                    self.view_drag = None;
+                    self.picking = None;
                     if let Some((id, began)) = self.drawing
                         && self.fingers.iter().any(|f| f.id == id)
                     {
@@ -330,6 +386,8 @@ impl Touches {
                 }
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     e.stroke_to(at, ev.pen_state(1.0));
+                } else if self.gesture.is_none() && (self.view_drag.is_some() || self.picking == Some(ev.id)) {
+                    self.tool_job(e, ev, at);
                 } else if self.gesture.is_some() {
                     self.move_gesture(e);
                 }
@@ -337,6 +395,9 @@ impl Touches {
             }
             Phase::Up | Phase::Cancel => {
                 let known = self.fingers.iter().any(|f| f.id == ev.id);
+                if self.gesture.is_none() && (self.view_drag.is_some() || self.picking == Some(ev.id)) {
+                    self.tool_job(e, ev, at);
+                }
                 self.fingers.retain(|f| f.id != ev.id);
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     if ev.phase == Phase::Up {

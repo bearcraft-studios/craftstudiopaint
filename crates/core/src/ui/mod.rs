@@ -1,0 +1,1177 @@
+//! The window's interface, laid out and run by the core: the menu bar and its menus, the command
+//! bar, the docks with their palettes (tools, tool groups, tool settings, brush sizes, the colour
+//! wheel, sliders and set, the tool slider strip, the navigator, layers), the canvas window's bars
+//! and the dialogs, as measured. Both apps paint the frame's shapes and hand over the pointer; a
+//! press that lands on the interface is taken here, anything else goes to the canvas.
+
+mod build;
+mod dialog;
+pub mod draw;
+pub mod hits;
+mod icon_data;
+pub mod icons;
+pub mod images;
+pub mod layout;
+pub mod menus;
+mod palettes;
+pub mod theme;
+
+use std::collections::HashMap;
+
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::geom::Vec2;
+
+pub use dialog::Dialog;
+pub use draw::{Align, R, Shape};
+pub use hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
+pub use icons::{Icon, icon_mask};
+pub use images::UiImage;
+pub use layout::{LayoutKind, Palette, Side, Workspace};
+pub use theme::ThemeKind;
+
+use crate::commands::{self, Command};
+use crate::editor::{Editor, Viewport};
+use crate::layers::{self, LayerAction};
+use crate::panels::{self, Control};
+use crate::touch::{Phase, PointerEvent, ToolMode, Touches};
+
+/// A file the interface writes or reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FileKind {
+    /// The app's own project file (every layer kept).
+    Project,
+    Png,
+    Psd,
+}
+
+impl FileKind {
+    pub fn extension(self) -> &'static str {
+        match self {
+            FileKind::Project => crate::files::EXTENSION,
+            FileKind::Png => "png",
+            FileKind::Psd => "psd",
+        }
+    }
+}
+
+/// Something only the app can do (a system dialog, leaving), asked for by the interface.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum UiRequest {
+    /// Pick a file to open and hand its bytes to `Session::open_file`.
+    Open,
+    /// Write `Session::file_bytes(kind)` to a file: the one this document was last saved to, when
+    /// `ask` is false and there is one, else one the user picks (named `name` to start with).
+    Save {
+        name: String,
+        kind: FileKind,
+        ask: bool,
+    },
+    Quit,
+}
+
+/// A text field the app shows over the frame (its own, so typing and the system's keyboard work
+/// as they do everywhere), with what it holds now.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TextField {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub text: String,
+    pub size: f32,
+    /// Numbers only (the system's number keyboard).
+    pub numeric: bool,
+    pub colour: u32,
+    pub background: u32,
+}
+
+/// One frame of the interface: its shapes in painting order, the canvas window's place and the
+/// text field being typed in (interface units).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct UiFrame {
+    pub shapes: Vec<Shape>,
+    pub canvas_x: f32,
+    pub canvas_y: f32,
+    pub canvas_w: f32,
+    pub canvas_h: f32,
+    pub field: Option<TextField>,
+    /// The interface's colours' background (the window's own, under everything).
+    pub background: u32,
+    pub revision: u64,
+}
+
+/// A press on the interface being followed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Press {
+    id: u64,
+    hit: Hit,
+    rect: R,
+    start: (f32, f32),
+    last: (f32, f32),
+    /// It became a drag of the list under it.
+    scrolling: Option<ScrollId>,
+    under: Option<ScrollId>,
+}
+
+/// An open dropdown list.
+#[derive(Clone, Debug)]
+pub(crate) struct Popup {
+    choice: ChoiceId,
+    anchor: R,
+    items: Vec<String>,
+    selected: Option<usize>,
+}
+
+/// The open menu: the menu bar's entry (or the command bar's own lists) and its open submenu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OpenMenu {
+    menu: u8,
+    sub: Option<u8>,
+    /// Where it hangs from (the title's or the button's rectangle).
+    anchor: R,
+}
+
+/// The command bar's save button's list and the menu button's: menus not on the menu bar.
+pub(crate) const SAVE_MENU: u8 = 100;
+pub(crate) const APP_MENU: u8 = 101;
+
+/// A drag of this many units turns a press on a list into scrolling it.
+const SCROLL_SLOP: f32 = 8.0;
+
+/// The interface's state.
+pub struct Ui {
+    pub(crate) theme: ThemeKind,
+    pub(crate) work: Workspace,
+    pub(crate) hover: Option<Hit>,
+    press: Option<Press>,
+    pub(crate) menu: Option<OpenMenu>,
+    pub(crate) popup: Option<Popup>,
+    pub(crate) dialog: Option<Dialog>,
+    /// The field typed in and what it holds.
+    pub(crate) field: Option<(FieldId, String)>,
+    pub(crate) scroll: HashMap<ScrollId, f32>,
+    /// How tall each list's content was when last drawn, and its view's height.
+    pub(crate) extents: HashMap<ScrollId, (f32, f32)>,
+    hits: Vec<(R, Hit)>,
+    requests: Vec<UiRequest>,
+    pub(crate) images: images::Images,
+    revision: u64,
+    /// The tool palette's slot in hand.
+    pub(crate) slot: u8,
+    /// The view tools' and eyedropper's sub tool in hand.
+    pub(crate) mode_sub: u8,
+    /// The sub colour is the one drawn with (its icon chosen).
+    pub(crate) sub_active: bool,
+    /// The colour wheel's hue, kept while the colour is grey.
+    pub(crate) hue: f32,
+    /// The colour slider tab shows hue, saturation and value (red, green and blue at first).
+    pub(crate) slider_hsv: bool,
+    /// The document's name, the editor's count of edits when it was last saved or opened, and
+    /// whether it has a file (Save asks for one when it hasn't).
+    pub(crate) name: String,
+    saved: Option<u64>,
+    on_disk: bool,
+    /// The window's area for the interface (inside the system's bars) and units' size in pixels.
+    pub(crate) area: R,
+    pub(crate) density: f32,
+    window: (f32, f32),
+    /// Whether this is the desktop app (it has a Quit).
+    pub(crate) desktop: bool,
+}
+
+impl Ui {
+    pub fn new(kind: LayoutKind, desktop: bool) -> Ui {
+        Ui {
+            theme: ThemeKind::Dark,
+            work: Workspace::new(kind),
+            hover: None,
+            press: None,
+            menu: None,
+            popup: None,
+            dialog: None,
+            field: None,
+            scroll: HashMap::new(),
+            extents: HashMap::new(),
+            hits: Vec::new(),
+            requests: Vec::new(),
+            images: images::Images::default(),
+            revision: 1,
+            slot: palettes::slot_of_tool("Pencil"),
+            mode_sub: 0,
+            sub_active: false,
+            hue: 0.0,
+            slider_hsv: false,
+            name: "Illustration".to_owned(),
+            saved: None,
+            on_disk: false,
+            area: R::new(0.0, 0.0, 1.0, 1.0),
+            density: 1.0,
+            window: (1.0, 1.0),
+            desktop,
+        }
+    }
+
+    fn bump(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Changes whenever the interface's own state changes (the document's changes are the
+    /// editor's revision).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn theme(&self) -> ThemeKind {
+        self.theme
+    }
+
+    pub fn workspace(&self) -> &Workspace {
+        &self.work
+    }
+
+    /// The window: `width` × `height` pixels, `density` pixels a unit, the system's bars over
+    /// `insets` (left, top, right, bottom pixels).
+    pub fn set_window(&mut self, e: &mut Editor, width: f32, height: f32, density: f32, insets: [f32; 4]) {
+        let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+        let ok = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let [l, t, r, b] = insets.map(ok);
+        let area = R::new(l / d, t / d, ((ok(width) - l - r) / d).max(1.0), ((ok(height) - t - b) / d).max(1.0));
+        let window = (ok(width), ok(height));
+        if (d, window, area) == (self.density, self.window, self.area) {
+            return;
+        }
+        self.density = d;
+        self.window = window;
+        self.area = area;
+        self.sync_viewport(e);
+        self.bump();
+    }
+
+    /// Tells the editor where the canvas window is, so the view fits and centres in it.
+    pub(crate) fn sync_viewport(&self, e: &mut Editor) {
+        let f = layout::frame(&self.work, self.area);
+        let d = self.density;
+        let (w, h) = self.window;
+        let c = f.canvas;
+        e.set_fit_margin(layout::FIT_MARGIN);
+        e.set_viewport(Viewport {
+            width: w.max(1.0),
+            height: h.max(1.0),
+            density: d,
+            insets: [c.x * d, c.y * d, (w - c.right() * d).max(0.0), (h - c.bottom() * d).max(0.0)],
+        });
+    }
+
+    /// Opens menu `menu` of the menu bar (as a press on its title does).
+    pub fn open_menu(&mut self, menu: u8) {
+        let bar = layout::frame(&self.work, self.area).menu_bar;
+        let mut x = bar.x + 4.0;
+        for (i, t) in menus::TITLES.iter().enumerate() {
+            let w = build::text_width(t, layout::TEXT) + 22.0;
+            if i == menu as usize {
+                self.menu = Some(OpenMenu { menu, sub: None, anchor: R::new(x, bar.y, w, bar.h) });
+            }
+            x += w;
+        }
+        self.bump();
+    }
+
+    /// Brings `palette` to the front of its booth, opening its column.
+    pub fn show_palette(&mut self, e: &mut Editor, palette: Palette) {
+        if let Some((side, c, b, tab)) = self.work.find(palette)
+            && let Some(col) = self.work.column_mut(side, c)
+        {
+            col.collapsed = false;
+            if let Some(booth) = col.booths.get_mut(b as usize) {
+                booth.front = tab as usize;
+            }
+        }
+        self.sync_viewport(e);
+        self.bump();
+    }
+
+    /// The canvas window's rectangle, units.
+    pub fn canvas_rect(&self) -> R {
+        layout::frame(&self.work, self.area).canvas
+    }
+
+    /// The frame as it stands.
+    pub fn frame(&mut self, e: &Editor, t: &Touches) -> UiFrame {
+        let out = build::build(self, e, t);
+        self.hits = out.hits;
+        let c = self.canvas_rect();
+        let field = self.text_field(e);
+        UiFrame {
+            shapes: out.shapes,
+            canvas_x: c.x,
+            canvas_y: c.y,
+            canvas_w: c.w,
+            canvas_h: c.h,
+            field,
+            background: self.theme.colours().surround,
+            revision: self.revision,
+        }
+    }
+
+    /// The hits of the interface as it stands (laid out again, without keeping the shapes).
+    fn relayout(&mut self, e: &Editor, t: &Touches) {
+        self.hits = build::build(self, e, t).hits;
+    }
+
+    /// The requests made since the last call.
+    pub fn take_requests(&mut self) -> Vec<UiRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// A picture a frame named.
+    pub fn image(&mut self, id: u64, e: &Editor) -> Option<UiImage> {
+        self.images.get(id, e)
+    }
+
+    // ---- the pointer ----
+
+    /// A pointer event (screen pixels); true when the interface took it.
+    pub fn pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
+        let (x, y) = (ev.x / self.density, ev.y / self.density);
+        if !(x.is_finite() && y.is_finite()) {
+            return false;
+        }
+        match ev.phase {
+            Phase::Down => {
+                if self.press.is_some() {
+                    // a second finger while one is on the interface: nothing
+                    return true;
+                }
+                self.relayout(e, t);
+                let Some((rect, hit)) = draw::Out::hit_at(&self.hits, x, y) else {
+                    // off the interface: a field being typed in is done, the press goes to the canvas
+                    if self.field.is_some() {
+                        self.field_done(e, true);
+                    }
+                    return false;
+                };
+                let under = self.hits.iter().rev().find_map(|(r, h)| match h {
+                    Hit::Scroll(s) if r.contains(x, y) => Some(*s),
+                    _ => None,
+                });
+                if self.field.is_some() && !matches!(hit, Hit::Field(_)) {
+                    self.field_done(e, true);
+                }
+                self.press = Some(Press { id: ev.id, hit, rect, start: (x, y), last: (x, y), scrolling: None, under });
+                match hit {
+                    Hit::MenuTitle(i) => self.toggle_menu(i, rect),
+                    Hit::Backdrop => {
+                        self.menu = None;
+                        self.popup = None;
+                        self.press = None;
+                    }
+                    h if h.drags() => self.drag(e, t, x, y),
+                    _ => {}
+                }
+                self.bump();
+                true
+            }
+            Phase::Move => {
+                let Some(mut p) = self.press else { return false };
+                if p.id != ev.id {
+                    return true;
+                }
+                if p.hit.drags() {
+                    self.drag(e, t, x, y);
+                } else if let Some(s) = p.scrolling {
+                    self.scroll_by(s, p.last.1 - y);
+                } else if let Some(s) = p.under
+                    && (y - p.start.1).abs() > SCROLL_SLOP
+                {
+                    p.scrolling = Some(s);
+                    self.scroll_by(s, p.last.1 - y);
+                } else if self.menu.is_some() {
+                    self.hover_menu(x, y);
+                }
+                p.last = (x, y);
+                if let Some(q) = self.press.as_mut() {
+                    q.last = p.last;
+                    q.scrolling = p.scrolling;
+                }
+                self.bump();
+                true
+            }
+            Phase::Up => {
+                let Some(p) = self.press else { return false };
+                if p.id != ev.id {
+                    return true;
+                }
+                self.press = None;
+                if !p.hit.drags() && p.scrolling.is_none() {
+                    // it acts when let go over what it pressed (a menu's item: over any item)
+                    self.relayout(e, t);
+                    let now = draw::Out::hit_at(&self.hits, x, y).map(|h| h.1);
+                    match (p.hit, now) {
+                        (_, Some(h @ Hit::MenuItem(..))) => self.activate(e, t, h),
+                        (h, Some(n)) if h == n && !matches!(h, Hit::MenuTitle(_)) => self.activate(e, t, h),
+                        _ => {}
+                    }
+                } else if matches!(p.hit, Hit::Slider(_)) {
+                    self.drag_done(e);
+                }
+                self.sync_viewport(e);
+                self.bump();
+                true
+            }
+            Phase::Cancel => {
+                let took = self.press.is_some_and(|p| p.id == ev.id);
+                if took {
+                    self.press = None;
+                    self.bump();
+                }
+                took
+            }
+        }
+    }
+
+    /// The mouse moved with no button down (screen pixels): what it is over lights up.
+    pub fn hover(&mut self, x: f32, y: f32) {
+        let (x, y) = (x / self.density, y / self.density);
+        let now = draw::Out::hit_at(&self.hits, x, y).map(|h| h.1);
+        if self.menu.is_some() {
+            self.hover_menu(x, y);
+        }
+        if now != self.hover {
+            self.hover = now;
+            self.bump();
+        }
+    }
+
+    /// The wheel turned `notches` over (x, y) (screen pixels); true when a list took it.
+    pub fn wheel(&mut self, x: f32, y: f32, notches: f32) -> bool {
+        let (x, y) = (x / self.density, y / self.density);
+        if !notches.is_finite() {
+            return false;
+        }
+        let over: Vec<Hit> = self.hits.iter().rev().filter(|(r, _)| r.contains(x, y)).map(|h| h.1).collect();
+        if over.is_empty() {
+            return false;
+        }
+        if let Some(s) = over.iter().find_map(|h| if let Hit::Scroll(s) = h { Some(*s) } else { None }) {
+            self.scroll_by(s, -notches * 40.0);
+            self.bump();
+        }
+        // the interface keeps the wheel from the canvas under it
+        true
+    }
+
+    fn scroll_by(&mut self, s: ScrollId, dy: f32) {
+        let (content, view) = self.extents.get(&s).copied().unwrap_or((0.0, 0.0));
+        let max = (content - view).max(0.0);
+        let v = self.scroll.entry(s).or_insert(0.0);
+        *v = (*v + dy).clamp(0.0, max);
+    }
+
+    fn toggle_menu(&mut self, i: u8, anchor: R) {
+        self.popup = None;
+        self.menu =
+            if self.menu.is_some_and(|m| m.menu == i) { None } else { Some(OpenMenu { menu: i, sub: None, anchor }) };
+    }
+
+    /// With a menu open, moving over another title opens it; over an item with a submenu opens
+    /// that.
+    fn hover_menu(&mut self, x: f32, y: f32) {
+        let Some(m) = self.menu else { return };
+        match draw::Out::hit_at(&self.hits, x, y) {
+            Some((r, Hit::MenuTitle(i))) if i != m.menu && m.menu < SAVE_MENU => {
+                self.menu = Some(OpenMenu { menu: i, sub: None, anchor: r });
+                self.bump();
+            }
+            Some((_, Hit::MenuItem(i, None))) if m.sub != Some(i) => {
+                self.menu = Some(OpenMenu { sub: Some(i), ..m });
+                self.bump();
+            }
+            _ => {}
+        }
+    }
+
+    // ---- keys and fields ----
+
+    /// A key pressed; true when the interface took it.
+    pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+        let k = key.to_ascii_uppercase();
+        if k == "ESCAPE" {
+            let open = self.menu.is_some() || self.popup.is_some() || self.dialog.is_some() || self.field.is_some();
+            self.menu = None;
+            self.popup = None;
+            if self.field.is_some() {
+                self.field_done(e, false);
+            } else {
+                self.dialog = None;
+            }
+            self.bump();
+            return open;
+        }
+        if self.field.is_some() {
+            if k == "ENTER" {
+                self.field_done(e, true);
+                self.bump();
+                return true;
+            }
+            // the app's own field takes the typing
+            return true;
+        }
+        if self.dialog.is_some() {
+            if k == "ENTER" {
+                self.act(e, t, Action::DialogOk);
+            }
+            return true;
+        }
+        match menus::shortcut(&k, ctrl, shift, alt) {
+            Some(a) => {
+                self.act(e, t, a);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The text in the field being typed in changed (the app's field).
+    pub fn set_field_text(&mut self, text: String) {
+        if let Some((_, t)) = self.field.as_mut() {
+            *t = text;
+            self.bump();
+        }
+    }
+
+    /// The field is done: its text is taken (`commit`) or dropped.
+    pub fn field_done(&mut self, e: &mut Editor, commit: bool) {
+        let Some((id, text)) = self.field.take() else { return };
+        self.bump();
+        if !commit {
+            return;
+        }
+        let number = text.trim().trim_end_matches('%').trim().replace(',', ".").parse::<f32>().ok();
+        match id {
+            FieldId::Zoom => {
+                if let Some(z) = number.filter(|z| z.is_finite() && *z > 0.0) {
+                    let c = e.view_centre();
+                    e.zoom_to((z / 100.0).clamp(crate::editor::MIN_ZOOM_STEP, crate::editor::MAX_ZOOM_STEP), c);
+                }
+            }
+            FieldId::Angle => {
+                if let Some(a) = number.filter(|a| a.is_finite()) {
+                    let now = e.rotation_degrees();
+                    e.rotate_by(a - now);
+                }
+            }
+            FieldId::LayerText => {
+                e.set_layer_text(&text);
+            }
+            FieldId::DialogName | FieldId::DialogWidth | FieldId::DialogHeight | FieldId::DialogDpi => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.set_field(id, &text);
+                }
+            }
+        }
+    }
+
+    /// The field being typed in, where it shows.
+    fn text_field(&self, e: &Editor) -> Option<TextField> {
+        let (id, text) = self.field.as_ref()?;
+        let r = self.hits.iter().find_map(|(r, h)| (*h == Hit::Field(*id)).then_some(*r))?;
+        let th = self.theme.colours();
+        let _ = e;
+        Some(TextField {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            text: text.clone(),
+            size: layout::TEXT,
+            numeric: !matches!(id, FieldId::DialogName | FieldId::LayerText),
+            colour: theme::opaque(th.text),
+            background: theme::opaque(th.list),
+        })
+    }
+
+    /// What a field holds when typing starts.
+    fn field_text(&self, e: &Editor, id: FieldId) -> String {
+        match id {
+            FieldId::Zoom => format!("{:.1}", e.zoom() * 100.0),
+            FieldId::Angle => format!("{:.1}", e.rotation_degrees()),
+            FieldId::LayerText => {
+                e.document().layer(e.layer()).and_then(|l| l.text.as_ref()).map_or(String::new(), |t| t.text.clone())
+            }
+            _ => self.dialog.as_ref().map_or(String::new(), |d| d.field(id)),
+        }
+    }
+
+    // ---- what presses do ----
+
+    fn activate(&mut self, e: &mut Editor, t: &mut Touches, hit: Hit) {
+        match hit {
+            Hit::Act(a) => self.act(e, t, a),
+            Hit::Tool(i) => self.select_slot(e, t, i),
+            Hit::MainColour => self.set_sub_active(e, false),
+            Hit::SubColour => self.set_sub_active(e, true),
+            Hit::Group(i) => {
+                if palettes::slot_mode(self.slot) == ToolMode::Draw {
+                    e.tools_mut().select_group(i as usize);
+                }
+            }
+            Hit::SubTool(i) => {
+                if palettes::slot_mode(self.slot) == ToolMode::Draw {
+                    e.tools_mut().select_sub_tool(i as usize);
+                } else {
+                    self.mode_sub = i;
+                    t.mode = palettes::slot_sub_mode(self.slot, i);
+                }
+            }
+            Hit::Tab { side, col, booth, tab } => {
+                if let Some(b) = self.work.column_mut(side, col).and_then(|c| c.booths.get_mut(booth as usize)) {
+                    b.front = tab as usize;
+                }
+            }
+            Hit::Collapse { side, col } => {
+                if let Some(c) = self.work.column_mut(side, col) {
+                    c.collapsed = !c.collapsed;
+                }
+                self.sync_viewport(e);
+            }
+            Hit::StripIcon { side, col, booth, tab } => {
+                if let Some(c) = self.work.column_mut(side, col) {
+                    let showing = !c.collapsed && c.booths.get(booth as usize).is_some_and(|b| b.front == tab as usize);
+                    c.collapsed = showing;
+                    if let Some(b) = c.booths.get_mut(booth as usize) {
+                        b.front = tab as usize;
+                    }
+                }
+                self.sync_viewport(e);
+            }
+            Hit::Toggle(id) => self.toggle(e, id),
+            Hit::Choice(id) => {
+                let anchor = self.hits.iter().find_map(|(r, h)| (*h == hit).then_some(*r)).unwrap_or_default();
+                let (items, selected) = self.choices(e, id);
+                self.menu = None;
+                self.popup = Some(Popup { choice: id, anchor, items, selected });
+            }
+            Hit::PopupItem(i) => {
+                if let Some(p) = self.popup.take() {
+                    self.choose(e, p.choice, i as usize);
+                }
+            }
+            Hit::BrushPreset(i) => {
+                if let Some(s) = commands::SIZE_STEPS.get(i as usize) {
+                    e.set_brush_size(*s);
+                }
+            }
+            Hit::Swatch(i) => {
+                if let Some(c) = palettes::SWATCHES.get(i as usize) {
+                    self.set_colour(e, Rgba::from_rgb_hex(*c));
+                }
+            }
+            Hit::LayerRow(id) => {
+                layers::select(e, id);
+            }
+            Hit::LayerEye(id) => {
+                let shown = e.document().layer(id).is_some_and(|l| l.visible);
+                e.set_layer_visible(id, !shown);
+            }
+            Hit::LayerFolder(id) => {
+                let open = e.document().layer(id).is_some_and(|l| l.open);
+                e.set_folder_open(id, !open);
+            }
+            Hit::PaperEye => {
+                layers::layer_action(e, LayerAction::Paper);
+            }
+            Hit::Field(id) => {
+                let text = self.field_text(e, id);
+                self.field = Some((id, text));
+            }
+            Hit::Spin(s, up) => self.spin(e, s, up),
+            Hit::MenuItem(i, sub) => self.menu_item(e, t, i, sub),
+            Hit::Backdrop => {
+                self.menu = None;
+                self.popup = None;
+            }
+            _ => {}
+        }
+        self.bump();
+    }
+
+    fn menu_item(&mut self, e: &mut Editor, t: &mut Touches, i: u8, sub: Option<u8>) {
+        let Some(m) = self.menu else { return };
+        let list = build::menu_items(self, e, m.menu);
+        let Some(item) = list.get(i as usize) else { return };
+        let item = match sub {
+            Some(s) => match item.sub.get(s as usize) {
+                Some(it) => it.clone(),
+                None => return,
+            },
+            None => item.clone(),
+        };
+        if !item.sub.is_empty() {
+            self.menu = Some(OpenMenu { sub: Some(i), ..m });
+            return;
+        }
+        if !item.enabled {
+            return;
+        }
+        self.menu = None;
+        if let Some(a) = item.action {
+            self.act(e, t, a);
+        }
+    }
+
+    /// Runs an action.
+    pub fn act(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
+        self.bump();
+        match a {
+            Action::Cmd(c) => {
+                commands::run(e, c);
+                if matches!(c, Command::Pen | Command::Eraser) {
+                    self.follow_tool(e, t);
+                }
+            }
+            Action::New => self.dialog = Some(Dialog::new_canvas(&self.name)),
+            Action::Open => self.requests.push(UiRequest::Open),
+            Action::Save => self.requests.push(UiRequest::Save {
+                name: self.file_name(FileKind::Project),
+                kind: FileKind::Project,
+                ask: !self.on_disk,
+            }),
+            Action::SaveAs => self.requests.push(UiRequest::Save {
+                name: self.file_name(FileKind::Project),
+                kind: FileKind::Project,
+                ask: true,
+            }),
+            Action::ExportPng => self.requests.push(UiRequest::Save {
+                name: self.file_name(FileKind::Png),
+                kind: FileKind::Png,
+                ask: true,
+            }),
+            Action::ExportPsd => self.requests.push(UiRequest::Save {
+                name: self.file_name(FileKind::Psd),
+                kind: FileKind::Psd,
+                ask: true,
+            }),
+            Action::Preferences => self.dialog = Some(Dialog::preferences(self.theme, self.work.kind)),
+            Action::About => self.dialog = Some(Dialog::about()),
+            Action::Quit => self.requests.push(UiRequest::Quit),
+            Action::Clear => {
+                e.clear_layer();
+            }
+            Action::Fill => {
+                let c = e.colour();
+                e.fill_layer(c);
+            }
+            Action::FlipVertical => e.flip_vertical(),
+            Action::FitNavigator => e.fit(),
+            Action::Zoom200 => {
+                let c = e.view_centre();
+                e.zoom_to(2.0, c);
+            }
+            Action::RotateTo(deg) => {
+                let now = e.rotation_degrees();
+                e.rotate_by(f32::from(deg) - now);
+            }
+            Action::Layer(l) => {
+                layers::layer_action(e, l);
+                if l == LayerAction::NewText {
+                    // its text is typed in the layer properties
+                    if let Some((side, c, b, tab)) = self.work.find(Palette::LayerProperty)
+                        && let Some(col) = self.work.column_mut(side, c)
+                    {
+                        col.collapsed = false;
+                        if let Some(booth) = col.booths.get_mut(b as usize) {
+                            booth.front = tab as usize;
+                        }
+                    }
+                    self.sync_viewport(e);
+                }
+            }
+            Action::TouchGestures => t.settings.finger_drawing = !t.settings.finger_drawing,
+            Action::SwapColours => {
+                e.swap_colours();
+            }
+            Action::ResetLayout => {
+                self.work = Workspace::new(self.work.kind);
+                self.sync_viewport(e);
+            }
+            Action::Theme(k) => {
+                self.theme = k;
+                e.mark_changed();
+            }
+            Action::Layout(k) => {
+                self.work = Workspace::new(k);
+                self.sync_viewport(e);
+            }
+            Action::DialogOk => self.dialog_ok(e),
+            Action::DialogCancel => self.dialog = None,
+            Action::DialogSwap => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.swap();
+                }
+            }
+            Action::EditText => {
+                let text = self.field_text(e, FieldId::LayerText);
+                self.field = Some((FieldId::LayerText, text));
+            }
+            Action::ResetSubTool => e.tools_mut().reset_sub_tool(),
+            Action::SliderHsv(on) => self.slider_hsv = on,
+            Action::ToggleTone => {
+                e.toggle_tone();
+            }
+            Action::Nothing => {}
+        }
+    }
+
+    fn dialog_ok(&mut self, e: &mut Editor) {
+        let Some(d) = self.dialog.take() else { return };
+        match d {
+            Dialog::NewCanvas(n) => {
+                let mut doc = craftstudiopaint_engine::document::Document::new(n.width, n.height, n.dpi);
+                doc.paper.visible = n.paper;
+                e.replace_document(doc);
+                self.name = n.name.clone();
+                self.saved = Some(e.edits());
+                self.on_disk = false;
+                self.images.clear();
+                self.sync_viewport(e);
+                e.fit();
+            }
+            Dialog::Preferences { theme, kind } => {
+                self.theme = theme;
+                e.mark_changed();
+                if kind != self.work.kind {
+                    self.work = Workspace::new(kind);
+                    self.sync_viewport(e);
+                }
+            }
+            Dialog::About | Dialog::Message(_) => {}
+        }
+    }
+
+    /// The document's file name with `kind`'s extension.
+    fn file_name(&self, kind: FileKind) -> String {
+        format!("{}.{}", self.name, kind.extension())
+    }
+
+    /// A file was saved as `name` (the app wrote it): the document is clean.
+    pub fn saved(&mut self, e: &Editor, name: &str, kind: FileKind) {
+        if kind == FileKind::Project {
+            self.saved = Some(e.edits());
+            self.on_disk = true;
+            self.set_name(name);
+        }
+        self.bump();
+    }
+
+    /// The document now open is named after `file`.
+    pub fn set_name(&mut self, file: &str) {
+        let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file);
+        if !stem.is_empty() {
+            self.name = stem.to_owned();
+        }
+        self.bump();
+    }
+
+    /// A document was opened from `file`.
+    pub fn opened(&mut self, e: &mut Editor, file: &str) {
+        self.set_name(file);
+        self.saved = Some(e.edits());
+        self.on_disk = true;
+        self.images.clear();
+        self.sync_viewport(e);
+        e.fit();
+    }
+
+    /// Something went wrong that the user should know.
+    pub fn tell(&mut self, message: String) {
+        self.dialog = Some(Dialog::Message(message));
+        self.bump();
+    }
+
+    /// Whether the document changed since it was saved.
+    pub fn unsaved(&self, e: &Editor) -> bool {
+        self.saved.unwrap_or(0) != e.edits()
+    }
+
+    // ---- tools and colours ----
+
+    fn select_slot(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        match palettes::SLOTS.get(i as usize) {
+            Some(s) if s.mode != ToolMode::Draw => {
+                self.slot = i;
+                self.mode_sub = 0;
+                t.mode = palettes::slot_sub_mode(i, 0);
+            }
+            Some(s) => {
+                if let Some(name) = s.tool
+                    && e.select_tool_named(name)
+                {
+                    self.slot = i;
+                    t.mode = ToolMode::Draw;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The slot follows the tool in hand (after a key or command picked another).
+    pub(crate) fn follow_tool(&mut self, e: &Editor, t: &mut Touches) {
+        if let Some(tool) = e.tools().tool() {
+            self.slot = palettes::slot_of_tool(&tool.name);
+            t.mode = ToolMode::Draw;
+            self.bump();
+        }
+    }
+
+    fn set_sub_active(&mut self, e: &mut Editor, sub: bool) {
+        if sub != self.sub_active {
+            // the colour drawn with is always the editor's main one: the two change places
+            e.swap_colours();
+            self.sub_active = sub;
+        }
+    }
+
+    /// The colours as their icons show them: (main, sub).
+    pub(crate) fn shown_colours(&self, e: &Editor) -> (Rgba, Rgba) {
+        if self.sub_active { (e.sub_colour(), e.colour()) } else { (e.colour(), e.sub_colour()) }
+    }
+
+    /// Sets the colour drawn with, keeping the wheel's hue while it is grey.
+    pub(crate) fn set_colour(&mut self, e: &mut Editor, c: Rgba) {
+        let (h, s, v) = c.to_hsv();
+        if s > 1e-3 && v > 1e-3 {
+            self.hue = h;
+        }
+        e.set_colour(c);
+    }
+
+    // ---- dragging ----
+
+    fn drag(&mut self, e: &mut Editor, t: &mut Touches, x: f32, y: f32) {
+        let Some(p) = self.press else { return };
+        let r = p.rect;
+        let tx = if r.w > 0.0 { ((x - r.x) / r.w).clamp(0.0, 1.0) } else { 0.0 };
+        let ty = if r.h > 0.0 { ((y - r.y) / r.h).clamp(0.0, 1.0) } else { 0.0 };
+        let (dx, dy) = (x - p.last.0, y - p.last.1);
+        let _ = t;
+        match p.hit {
+            Hit::Slider(s) => self.slide(e, s, tx, ty, dx, dy, r),
+            Hit::ColumnSplit { side, col } => {
+                let d = if side == Side::Left { dx } else { -dx };
+                if let Some(c) = self.work.column_mut(side, col)
+                    && !c.collapsed
+                {
+                    c.width = (c.width + d).clamp(layout::MIN_COLUMN, 800.0);
+                }
+                self.sync_viewport(e);
+            }
+            Hit::BoothSplit { side, col, booth } => {
+                if let Some(c) = self.work.column_mut(side, col) {
+                    let n = booth as usize;
+                    if let Some(h) = c.booths.get_mut(n).and_then(|b| b.height.as_mut()) {
+                        *h = (*h + dy).max(layout::TAB_ROW * 2.0);
+                    } else if let Some(h) = c.booths.get_mut(n + 1).and_then(|b| b.height.as_mut()) {
+                        *h = (*h - dy).max(layout::TAB_ROW * 2.0);
+                    }
+                }
+            }
+            Hit::ColourRing => {
+                let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                let hue = images::ring_hue((y - cy).atan2(x - cx).to_degrees());
+                self.hue = hue;
+                let (_, s, v) = e.colour().to_hsv();
+                e.set_colour(Rgba::from_hsv(hue, s, v, 1.0));
+            }
+            Hit::ColourSquare => e.set_colour(Rgba::from_hsv(self.hue, tx, 1.0 - ty, 1.0)),
+            Hit::NavPreview => {
+                let (cw, ch) = e.canvas_size();
+                let (s, ox, oy) = images::fit(cw, ch, r.w, r.h);
+                if s > 0.0 {
+                    let canvas = Vec2::new((x - r.x - ox) / s, (y - r.y - oy) / s);
+                    let now = e.to_screen().apply(canvas);
+                    let centre = e.view_centre();
+                    e.gesture(Vec2::ZERO, centre - now, 1.0, 0.0);
+                }
+            }
+            Hit::Scroll(s) => self.scroll_by(s, -dy),
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn slide(&mut self, e: &mut Editor, s: SliderId, tx: f32, ty: f32, dx: f32, dy: f32, r: R) {
+        match s {
+            SliderId::BrushSize => {
+                e.set_brush_size(panels::slider_value(
+                    craftstudiopaint_engine::subtool::MIN_SIZE,
+                    craftstudiopaint_engine::subtool::MAX_SIZE,
+                    0.1,
+                    true,
+                    1.0 - ty,
+                ));
+            }
+            SliderId::Opacity => e.set_opacity(((1.0 - ty) * 100.0).round() / 100.0),
+            SliderId::Prop(item) => {
+                if let Some(row) = panels::property_rows(e).into_iter().find(|row| row.item == item)
+                    && let Control::Slider { min, max, step, log, .. } = row.control
+                {
+                    panels::set_property(e, item, panels::slider_value(min, max, step, log, tx));
+                }
+            }
+            SliderId::LayerOpacity => {
+                e.set_layer_opacity((tx * 100.0).round() / 100.0);
+            }
+            SliderId::Zoom => {
+                let (lo, hi) = (crate::editor::MIN_ZOOM_STEP, crate::editor::MAX_ZOOM_STEP);
+                let z = lo * (hi / lo).powf(tx);
+                let c = e.view_centre();
+                e.zoom_to(z, c);
+            }
+            SliderId::Angle => {
+                let a = (tx * 360.0 - 180.0).round();
+                let now = e.rotation_degrees();
+                e.rotate_by(a - now);
+            }
+            SliderId::HScroll | SliderId::VScroll => {
+                let (cw, ch) = e.canvas_size();
+                let extent = build::scroll_extent(e, self.canvas_rect(), self.density, cw, ch);
+                let d = self.density;
+                if s == SliderId::HScroll && r.w > 0.0 {
+                    e.gesture(Vec2::ZERO, Vec2::new(-dx * extent.0 / r.w * d, 0.0), 1.0, 0.0);
+                } else if r.h > 0.0 {
+                    e.gesture(Vec2::ZERO, Vec2::new(0.0, -dy * extent.1 / r.h * d), 1.0, 0.0);
+                }
+            }
+            SliderId::Hue => {
+                self.hue = tx * 360.0;
+                let (_, sat, val) = e.colour().to_hsv();
+                e.set_colour(Rgba::from_hsv(self.hue, sat, val, 1.0));
+            }
+            SliderId::Saturation => {
+                let (_, _, val) = e.colour().to_hsv();
+                e.set_colour(Rgba::from_hsv(self.hue, tx, val, 1.0));
+            }
+            SliderId::Value => {
+                let (_, sat, _) = e.colour().to_hsv();
+                e.set_colour(Rgba::from_hsv(self.hue, sat, tx, 1.0));
+            }
+            SliderId::Red | SliderId::Green | SliderId::Blue => {
+                let c = e.colour();
+                let v = (tx * 255.0).round() / 255.0;
+                let c = match s {
+                    SliderId::Red => Rgba::new(v, c.g, c.b, 1.0),
+                    SliderId::Green => Rgba::new(c.r, v, c.b, 1.0),
+                    _ => Rgba::new(c.r, c.g, v, 1.0),
+                };
+                self.set_colour(e, c);
+            }
+            SliderId::List(list) => {
+                let (content, view) = self.extents.get(&list).copied().unwrap_or((0.0, 0.0));
+                if r.h > 0.0 {
+                    self.scroll_by(list, dy * content.max(view) / r.h);
+                }
+            }
+        }
+    }
+
+    /// A slider let go.
+    fn drag_done(&mut self, _e: &mut Editor) {}
+
+    /// A setting's spin arrow: a step up or down.
+    fn spin(&mut self, e: &mut Editor, s: SliderId, up: bool) {
+        let sign = if up { 1.0 } else { -1.0 };
+        match s {
+            SliderId::Prop(item) => {
+                if let Some(row) = panels::property_rows(e).into_iter().find(|row| row.item == item)
+                    && let Control::Slider { min, max, step, value, .. } = row.control
+                {
+                    let step = if item == craftstudiopaint_engine::subtool::item::SIZE {
+                        // the brush size goes through its presets
+                        let next = if up {
+                            commands::SIZE_STEPS.iter().copied().find(|v| *v > value + 1e-3)
+                        } else {
+                            commands::SIZE_STEPS.iter().rev().copied().find(|v| *v < value - 1e-3)
+                        };
+                        if let Some(n) = next {
+                            panels::set_property(e, item, n);
+                        }
+                        return;
+                    } else {
+                        step.max(1e-3)
+                    };
+                    panels::set_property(e, item, (value + sign * step).clamp(min, max));
+                }
+            }
+            SliderId::LayerOpacity => {
+                let now = e.document().layer(e.layer()).map_or(1.0, |l| l.opacity);
+                e.set_layer_opacity((now + sign * 0.01).clamp(0.0, 1.0));
+            }
+            SliderId::Red | SliderId::Green | SliderId::Blue => {
+                let c = e.colour();
+                let step = |v: f32| ((v * 255.0).round() + sign).clamp(0.0, 255.0) / 255.0;
+                let c = match s {
+                    SliderId::Red => Rgba::new(step(c.r), c.g, c.b, 1.0),
+                    SliderId::Green => Rgba::new(c.r, step(c.g), c.b, 1.0),
+                    _ => Rgba::new(c.r, c.g, step(c.b), 1.0),
+                };
+                self.set_colour(e, c);
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle(&mut self, e: &mut Editor, id: ToggleId) {
+        match id {
+            ToggleId::Prop(item) => {
+                if let Some(row) = panels::property_rows(e).into_iter().find(|r| r.item == item)
+                    && let Control::Toggle { on } = row.control
+                {
+                    panels::set_property(e, item, if on { 0.0 } else { 1.0 });
+                }
+            }
+            ToggleId::DialogPaper | ToggleId::TabletLayout => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.toggle(id);
+                }
+            }
+        }
+    }
+
+    /// A dropdown's items and which is chosen.
+    fn choices(&self, e: &Editor, id: ChoiceId) -> (Vec<String>, Option<usize>) {
+        match id {
+            ChoiceId::Prop(item) => {
+                match panels::property_rows(e).into_iter().find(|r| r.item == item).map(|r| r.control) {
+                    Some(Control::Choice { options, selected }) => (options, Some(selected as usize)),
+                    _ => (Vec::new(), None),
+                }
+            }
+            ChoiceId::LayerBlend => {
+                let p = layers::layer_panel(e);
+                (p.modes, Some(p.mode as usize))
+            }
+            ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme => {
+                self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id))
+            }
+        }
+    }
+
+    fn choose(&mut self, e: &mut Editor, id: ChoiceId, i: usize) {
+        match id {
+            ChoiceId::Prop(item) => {
+                panels::set_property(e, item, i as f32);
+            }
+            ChoiceId::LayerBlend => {
+                layers::set_layer_mode(e, i as u32);
+            }
+            ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme => {
+                if let Some(d) = self.dialog.as_mut() {
+                    d.choose(id, i);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -11,12 +11,13 @@
 
 uniffi::setup_scaffolding!();
 
-pub mod chrome;
 pub mod commands;
 pub mod editor;
+pub mod files;
 pub mod layers;
 pub mod panels;
 pub mod touch;
+pub mod ui;
 
 #[cfg(target_os = "android")]
 mod render;
@@ -31,13 +32,13 @@ use craftstudiopaint_engine::document::{DEFAULT_DPI, DEFAULT_SIZE, Document};
 use craftstudiopaint_gpu::{Renderer, wgpu};
 use parking_lot::{Condvar, Mutex};
 
-pub use chrome::{Bar, BarButton};
 pub use commands::Command;
 pub use craftstudiopaint_gpu as gpu;
 pub use editor::{Editor, LayerFlag, PenState, Viewport};
 pub use layers::{LayerAction, LayerButton, LayerPanel, LayerRow};
 pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
-pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, TouchOutcome};
+pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, TouchOutcome};
+pub use ui::{FileKind, Icon, LayoutKind, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage, UiRequest};
 
 /// The app's name, as both apps show it. A working name: this is the one place to change it in
 /// the code (the Android app's label and the desktop's window title read it or match it).
@@ -75,18 +76,21 @@ pub struct ToolState {
 #[derive(Debug, uniffi::Error)]
 pub enum SessionError {
     Window { reason: String },
+    File { reason: String },
 }
 
 impl std::fmt::Display for SessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SessionError::Window { reason } => write!(f, "window: {reason}"),
+            SessionError::File { reason } => write!(f, "file: {reason}"),
         }
     }
 }
 
 pub(crate) struct State {
     pub(crate) editor: Editor,
+    pub(crate) ui: Ui,
     touches: touch::Touches,
     /// The window drawn into (Android), in pixels.
     pub(crate) window_size: (u32, u32),
@@ -148,7 +152,13 @@ impl Session {
     ) -> wgpu::CommandBuffer {
         let mut st = self.shared.state.lock();
         st.editor.flush();
-        draw(&st.editor, renderer, device, queue, target, size)
+        let surround = st.ui.theme().colours().surround;
+        draw(&st.editor, surround, renderer, device, queue, target, size)
+    }
+
+    /// Runs `f` on the interface and the editor (the desktop's headless snapshot and tests).
+    pub fn with_ui<T>(&self, f: impl FnOnce(&mut Ui, &mut Editor, &mut touch::Touches) -> T) -> T {
+        self.with(|st| f(&mut st.ui, &mut st.editor, &mut st.touches))
     }
 
     /// Runs `f` on the editor (the desktop's headless snapshot and tests).
@@ -157,9 +167,16 @@ impl Session {
     }
 }
 
+/// What the canvas's picture depends on: the document and view, and the surround's colour.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn canvas_key(st: &State) -> u64 {
+    st.editor.revision() ^ (u64::from(st.ui.theme() == ThemeKind::Light) << 63)
+}
+
 /// Draws the editor's canvas through its view.
 pub(crate) fn draw(
     editor: &Editor,
+    surround: u32,
     renderer: &mut Renderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -168,7 +185,7 @@ pub(crate) fn draw(
 ) -> wgpu::CommandBuffer {
     let frame = editor.render_frame();
     let m = editor.to_screen();
-    let surround = Rgba::from_rgb_hex(chrome::SURROUND);
+    let surround = Rgba::from_rgb_hex(surround);
     renderer.render(
         device,
         queue,
@@ -182,10 +199,19 @@ pub(crate) fn draw(
 
 #[uniffi::export]
 impl Session {
-    /// A session on a new document of the default size.
+    /// A session on a new document of the default size, in the desktop's workspace.
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
-        Session::with_canvas(DEFAULT_SIZE.0, DEFAULT_SIZE.1, DEFAULT_DPI)
+        Session::for_app(LayoutKind::Desktop, true)
+    }
+
+    /// A session for an app: the workspace it starts in, and whether it is the desktop app (it
+    /// has a Quit).
+    #[uniffi::constructor]
+    pub fn for_app(kind: LayoutKind, desktop: bool) -> Arc<Self> {
+        let s = Session::with_canvas(DEFAULT_SIZE.0, DEFAULT_SIZE.1, DEFAULT_DPI);
+        s.with(|st| st.ui = Ui::new(kind, desktop));
+        s
     }
 
     /// A session on a new document of `width` × `height` pixels at `dpi`.
@@ -197,6 +223,7 @@ impl Session {
         log::info!("session on a {}×{} canvas at {} dpi", document.width, document.height, document.dpi);
         let state = State {
             editor: Editor::new(document),
+            ui: Ui::new(LayoutKind::Desktop, true),
             touches: touch::Touches::default(),
             window_size: (1, 1),
             reconfigure: true,
@@ -217,24 +244,18 @@ impl Session {
         })
     }
 
-    /// Changes whenever anything shown changes.
+    /// Changes whenever anything shown changes (the document or the interface).
     pub fn revision(&self) -> u64 {
-        self.edit(|e| e.revision())
+        self.with(|st| st.editor.revision().wrapping_add(st.ui.revision().wrapping_mul(0x1_0000_0001)))
     }
 
     // ---- the screen ----
 
-    /// The screen the canvas shows on, in screen units, `density` screen units per interface
-    /// unit, anything of the system's covering `left`, `top`, `right` and `bottom`. The core's own
-    /// bar (see [`Session::bar`]) is added to the top and its tool panel (see
-    /// [`Session::tool_panel`]) to the right.
+    /// The window, `width` × `height` pixels, `density` pixels an interface unit, the system's
+    /// bars over `left`, `top`, `right` and `bottom` pixels. The interface is laid out inside it
+    /// and the canvas fitted into the canvas window.
     pub fn set_viewport(&self, width: f32, height: f32, density: f32, left: f32, top: f32, right: f32, bottom: f32) {
-        let units = if density.is_finite() && density > 0.0 { width / density } else { width };
-        let bar = chrome::bar_height(units) * density;
-        let panel = panels::PANEL_WIDTH * density;
-        self.edit(|e| {
-            e.set_viewport(Viewport { width, height, density, insets: [left, top + bar, right + panel, bottom] })
-        });
+        self.with(|st| st.ui.set_window(&mut st.editor, width, height, density, [left, top, right, bottom]));
     }
 
     /// The canvas-to-screen map `[a, b, c, d, e, f]`: `(a·x + c·y + e, b·x + d·y + f)`.
@@ -249,8 +270,15 @@ impl Session {
     /// (`x`, `y`), Shift held or not.
     pub fn wheel(&self, x: f32, y: f32, notches: f32, shift: bool) {
         self.with(|st| {
-            st.touches.wheel(&mut st.editor, craftstudiopaint_engine::geom::Vec2::new(x, y), notches, shift);
+            if !st.ui.wheel(x, y, notches) {
+                st.touches.wheel(&mut st.editor, craftstudiopaint_engine::geom::Vec2::new(x, y), notches, shift);
+            }
         });
+    }
+
+    /// The mouse moved over the window with no button down (screen pixels).
+    pub fn hover(&self, x: f32, y: f32) {
+        self.with(|st| st.ui.hover(x, y));
     }
 
     /// Zooms by `scale` round screen point (`x`, `y`): a trackpad's pinch.
@@ -260,7 +288,12 @@ impl Session {
 
     /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas.
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
-        self.with(|st| st.touches.handle(&mut st.editor, event))
+        self.with(|st| {
+            if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
+                return None;
+            }
+            st.touches.handle(&mut st.editor, event)
+        })
     }
 
     /// A pointer event stamped with the session's clock (no tilt).
@@ -337,21 +370,129 @@ impl Session {
     /// A key pressed (a tool's letter, or see [`commands::shortcut`] for the names); true when it
     /// did something.
     pub fn key(&self, key: String, ctrl: bool, shift: bool, alt: bool) -> bool {
-        if self.edit(|e| commands::tool_key(e, &key, ctrl, shift, alt)) {
-            return true;
-        }
-        match commands::shortcut(&key, ctrl, shift, alt) {
-            Some(c) => {
-                self.command(c);
-                true
+        self.with(|st| {
+            if st.ui.key(&mut st.editor, &mut st.touches, &key, ctrl, shift, alt) {
+                return true;
             }
-            None => false,
-        }
+            if commands::tool_key(&mut st.editor, &key, ctrl, shift, alt) {
+                st.ui.follow_tool(&st.editor, &mut st.touches);
+                return true;
+            }
+            match commands::shortcut(&key, ctrl, shift, alt) {
+                Some(c) => {
+                    st.ui.act(&mut st.editor, &mut st.touches, ui::Action::Cmd(c));
+                    true
+                }
+                None => false,
+            }
+        })
     }
 
-    /// The bar as it shows now: its height and buttons, in interface units.
-    pub fn bar(&self) -> Bar {
-        self.edit(|e| chrome::bar(e))
+    // ---- the interface ----
+
+    /// The interface as it shows now: its shapes, the canvas window's place, the field typed in.
+    pub fn ui_frame(&self) -> UiFrame {
+        self.with(|st| {
+            st.editor.flush();
+            st.ui.frame(&st.editor, &st.touches)
+        })
+    }
+
+    /// A picture the last frame named (`Shape::Image`), at the size it named.
+    pub fn ui_image(&self, id: u64) -> Option<UiImage> {
+        self.with(|st| st.ui.image(id, &st.editor))
+    }
+
+    /// Changes whenever the interface's own state changes (not with every stroke): an app redraws
+    /// the interface when it does, and when a press ends.
+    pub fn ui_revision(&self) -> u64 {
+        self.with(|st| st.ui.revision())
+    }
+
+    /// What the interface asked of the app since the last call (files, leaving).
+    pub fn take_requests(&self) -> Vec<UiRequest> {
+        self.with(|st| st.ui.take_requests())
+    }
+
+    /// Whether a text field is being typed in (its keys are the field's, not shortcuts).
+    pub fn typing(&self) -> bool {
+        self.with(|st| st.ui.field.is_some())
+    }
+
+    /// The text in the field being typed in changed.
+    pub fn set_field_text(&self, text: String) {
+        self.with(|st| st.ui.set_field_text(text));
+    }
+
+    /// The field being typed in is done: its text taken (`commit`) or dropped.
+    pub fn field_done(&self, commit: bool) {
+        self.with(|st| st.ui.field_done(&mut st.editor, commit));
+    }
+
+    /// The document as a file of `kind`.
+    pub fn file_bytes(&self, kind: FileKind) -> Result<Vec<u8>, SessionError> {
+        self.with(|st| {
+            st.editor.flush();
+            let doc = st.editor.document();
+            match kind {
+                FileKind::Project => Ok(files::project_bytes(doc, st.editor.layer())),
+                FileKind::Png => files::png_bytes(doc).map_err(|reason| SessionError::File { reason }),
+                FileKind::Psd => Ok(files::psd_bytes(doc)),
+            }
+        })
+    }
+
+    /// The file of `kind` was written as `name`.
+    pub fn saved(&self, name: String, kind: FileKind) {
+        self.with(|st| st.ui.saved(&st.editor, &name, kind));
+    }
+
+    /// Something went wrong with a file: the user is told `reason`.
+    pub fn tell(&self, reason: String) {
+        self.with(|st| st.ui.tell(reason));
+    }
+
+    /// Opens project file `name` from its bytes; false (the user told why) when it can't be read.
+    pub fn open_file(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.with(|st| match files::read_project(&bytes) {
+            Ok((doc, chosen)) => {
+                st.editor.replace_document(doc);
+                st.editor.select_layer(chosen);
+                st.ui.opened(&mut st.editor, &name);
+                true
+            }
+            Err(e) => {
+                st.ui.tell(e.to_string());
+                false
+            }
+        })
+    }
+
+    /// Whether the document changed since it was last saved or opened.
+    pub fn unsaved(&self) -> bool {
+        self.with(|st| st.ui.unsaved(&st.editor))
+    }
+
+    /// The window's title: the document's name (a star when unsaved), its size, resolution and
+    /// zoom, and the app's name.
+    pub fn title(&self) -> String {
+        self.with(|st| {
+            let d = st.editor.document();
+            let star = if st.ui.unsaved(&st.editor) { "*" } else { "" };
+            format!(
+                "{}{star} ({} x {}px {}dpi {:.1}%) - {APP_NAME}",
+                st.ui.name,
+                d.width,
+                d.height,
+                d.dpi,
+                st.editor.zoom() * 100.0
+            )
+        })
+    }
+
+    /// The document's name (its file's, without the extension).
+    pub fn document_name(&self) -> String {
+        self.with(|st| st.ui.name.clone())
     }
 
     // ---- tools ----
@@ -575,9 +716,10 @@ mod tests {
         let s = Session::with_canvas(200, 100, 72);
         s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let r0 = s.revision();
-        pen(&s, Phase::Down, 100.0, 0.5);
-        pen(&s, Phase::Move, 150.0, 0.7);
-        pen(&s, Phase::Up, 200.0, 0.9);
+        // inside the canvas window (the docks take the window's sides)
+        pen(&s, Phase::Down, 560.0, 0.5);
+        pen(&s, Phase::Move, 600.0, 0.7);
+        pen(&s, Phase::Up, 640.0, 0.9);
         assert!(s.revision() != r0);
         let painted = || s.with_editor(|e| !e.document().layers[0].pixels.is_clear());
         assert!(painted() && s.tool_state().can_undo);
@@ -604,14 +746,12 @@ mod tests {
         s.set_held_keys(HeldKeys { space: true, ..HeldKeys::default() });
         s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         let before = s.view_map();
-        pen(&s, Phase::Down, 100.0, 1.0);
-        pen(&s, Phase::Up, 120.0, 1.0);
+        pen(&s, Phase::Down, 600.0, 1.0);
+        pen(&s, Phase::Up, 620.0, 1.0);
         assert_eq!(s.view_map()[4], before[4] + 20.0);
         assert!(!s.tool_state().can_undo);
         s.zoom_at(10.0, 10.0, 2.0);
         assert!((s.tool_state().zoom / (before[0]) - 2.0).abs() < 1e-3);
-        let bar = s.bar();
-        assert_eq!((bar.buttons.len(), bar.height), (14, chrome::ROW_HEIGHT));
         // the panel's lists and rows
         assert!(s.select_tool(3) && s.tool_state().tool == "Eraser");
         assert!(s.select_sub_tool(1) && s.tool_state().sub_tool == "Soft");
@@ -630,14 +770,25 @@ mod tests {
     }
 
     #[test]
-    fn the_canvas_is_fitted_below_the_bar() {
+    fn the_canvas_is_fitted_in_the_canvas_window_and_files_round_trip() {
         let s = Session::with_canvas(100, 100, 72);
-        // a tablet held upright, 640 x 1000 units at 2.5 pixels a unit: the bar takes two rows
-        s.set_viewport(1600.0, 2500.0, 2.5, 0.0, 0.0, 0.0, 0.0);
-        assert_eq!(s.bar().height, 2.0 * chrome::ROW_HEIGHT);
-        let top = s.view_map()[5];
-        let bar_px = 2.0 * chrome::ROW_HEIGHT * 2.5;
-        assert!(top > bar_px, "{top} {bar_px}");
+        // a tablet at 2.5 pixels a unit, its status bar 60 pixels over the top
+        s.set_viewport(3200.0, 2000.0, 2.5, 0.0, 60.0, 0.0, 0.0);
+        let f = s.ui_frame();
+        let top = s.view_map()[5] / 2.5;
+        assert!(top >= f.canvas_y && f.canvas_y > 24.0 + 60.0 / 2.5, "{top} {}", f.canvas_y);
+        assert!(!f.shapes.is_empty());
+        // a press on the menu bar is the interface's; the canvas's starts no stroke
+        s.pointer(PointerEvent::new(1, Phase::Down, PointerKind::Pen, 20.0, 60.0 + 10.0 * 2.5, 1.0, 0.0, 0.0));
+        s.pointer(PointerEvent::new(1, Phase::Up, PointerKind::Pen, 20.0, 60.0 + 10.0 * 2.5, 1.0, 0.0, 0.0));
+        assert!(!s.tool_state().can_undo);
+        // the project's bytes open again; a PNG and a PSD can be had
+        let bytes = s.file_bytes(FileKind::Project).expect("project");
+        assert!(s.open_file("Test.craftpaint".into(), bytes));
+        assert_eq!(s.document_name(), "Test");
+        assert!(!s.unsaved());
+        assert!(!s.open_file("x".into(), b"nope".to_vec()));
+        assert!(s.file_bytes(FileKind::Png).is_ok() && s.file_bytes(FileKind::Psd).is_ok());
     }
 
     #[test]

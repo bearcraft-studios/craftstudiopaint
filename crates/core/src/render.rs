@@ -30,7 +30,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
     loop {
         let (size, reconfigure) = {
             let mut st = shared.state.lock();
-            while !st.stop && !st.reconfigure && st.drawn == st.editor.revision() {
+            while !st.stop && !st.reconfigure && st.drawn == crate::canvas_key(&st) {
                 if st.editor.wants_ticks() {
                     // a stroke spraying while the pen is held still: more dabs each frame
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
@@ -82,8 +82,9 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
                 continue;
             }
             st.editor.flush();
-            st.drawn = st.editor.revision();
-            crate::draw(&st.editor, r, &gpu.device, &gpu.queue, &view, (c.width, c.height))
+            st.drawn = crate::canvas_key(&st);
+            let surround = st.ui.theme().colours().surround;
+            crate::draw(&st.editor, surround, r, &gpu.device, &gpu.queue, &view, (c.width, c.height))
         };
         gpu.queue.submit([commands]);
         gpu.queue.present(frame);

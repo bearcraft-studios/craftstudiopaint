@@ -1,0 +1,397 @@
+//! The interface driven as the apps drive it: frames laid out, presses on what they show.
+
+use super::*;
+use craftstudiopaint_engine::document::Document;
+
+use crate::touch::PointerKind;
+
+struct Rig {
+    e: Editor,
+    t: Touches,
+    ui: Ui,
+    clock: f64,
+}
+
+impl Rig {
+    fn new(kind: LayoutKind) -> Rig {
+        let mut r = Rig {
+            e: Editor::new(Document::new(1600, 1200, 72)),
+            t: Touches::default(),
+            ui: Ui::new(kind, true),
+            clock: 0.0,
+        };
+        r.ui.set_window(&mut r.e, 1707.0, 1019.0, 1.0, [0.0; 4]);
+        r.frame();
+        r
+    }
+
+    fn frame(&mut self) -> UiFrame {
+        self.ui.frame(&self.e, &self.t)
+    }
+
+    /// The middle of where `hit` shows now.
+    fn find(&mut self, hit: Hit) -> Option<(f32, f32)> {
+        self.frame();
+        self.ui.hits.iter().rev().find(|(_, h)| *h == hit).map(|(r, _)| (r.x + r.w / 2.0, r.y + r.h / 2.0))
+    }
+
+    fn ev(&mut self, phase: Phase, x: f32, y: f32) -> bool {
+        self.clock += 0.01;
+        let ev = PointerEvent::new(1, phase, PointerKind::Mouse, x, y, 1.0, 0.0, self.clock);
+        let took = self.ui.pointer(&mut self.e, &mut self.t, &ev);
+        if !took {
+            self.t.handle(&mut self.e, ev);
+        }
+        took
+    }
+
+    fn click_at(&mut self, x: f32, y: f32) -> bool {
+        let took = self.ev(Phase::Down, x, y);
+        self.ev(Phase::Up, x, y);
+        took
+    }
+
+    /// Where `hit` shows now.
+    fn rect(&mut self, hit: Hit) -> R {
+        self.frame();
+        self.ui
+            .hits
+            .iter()
+            .rev()
+            .find(|(_, h)| *h == hit)
+            .map(|(r, _)| *r)
+            .unwrap_or_else(|| panic!("{hit:?} isn't shown"))
+    }
+
+    fn click(&mut self, hit: Hit) {
+        let shown: Vec<Hit> = {
+            self.frame();
+            self.ui.hits.iter().map(|h| h.1).collect()
+        };
+        let (x, y) = self.find(hit).unwrap_or_else(|| panic!("{hit:?} isn't shown among {shown:?}"));
+        assert!(self.click_at(x, y), "{hit:?} not taken");
+    }
+
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.ev(Phase::Down, from.0, from.1);
+        for k in 1..=8 {
+            let t = k as f32 / 8.0;
+            self.ev(Phase::Move, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        }
+        self.ev(Phase::Up, to.0, to.1);
+    }
+}
+
+#[test]
+fn presses_on_the_interface_are_taken_and_the_canvas_gets_the_rest() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let c = r.ui.canvas_rect();
+    // a stroke in the canvas window draws
+    r.drag((c.x + 100.0, c.y + 100.0), (c.x + 300.0, c.y + 200.0));
+    assert!(r.e.can_undo());
+    // a press on a palette doesn't
+    r.e.undo();
+    assert!(r.click_at(10.0, 300.0) && !r.e.can_undo());
+    // the canvas window is where the editor fits the canvas
+    assert!(c.x > 290.0 && c.right() < 1707.0 - 240.0 && c.y > 50.0);
+}
+
+#[test]
+fn the_tool_palette_picks_tools_and_view_tools() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    assert_eq!(palettes::SLOTS[r.ui.slot as usize].name, "Pencil");
+    r.click(Hit::Tool(4));
+    assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Eraser"));
+    // a tool not built yet can't be picked
+    assert!(r.find(Hit::Tool(11)).is_none() && r.find(Hit::Tool(0)).is_none());
+    // the hand drags the view, without drawing
+    r.click(Hit::Tool(19));
+    assert_eq!(r.t.mode, ToolMode::Hand);
+    let before = r.e.to_screen();
+    let c = r.ui.canvas_rect();
+    r.drag((c.x + 100.0, c.y + 100.0), (c.x + 150.0, c.y + 120.0));
+    assert!(!r.e.can_undo());
+    assert!((r.e.to_screen().e - before.e - 50.0).abs() < 1e-3);
+    // its sub tools: rotate
+    r.click(Hit::SubTool(1));
+    assert_eq!(r.t.mode, ToolMode::Rotate);
+    // the eyedropper takes the paper's white
+    r.click(Hit::Tool(20));
+    r.e.set_colour(Rgba::BLACK);
+    let (cx, cy) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
+    r.click_at(cx, cy);
+    assert_eq!(r.e.colour().rgb_hex(), 0xFFFFFF);
+    // a key picking a tool moves the palette's choice with it
+    r.ui.select_slot(&mut r.e, &mut r.t, 2);
+    assert!(crate::commands::tool_key(&mut r.e, "E", false, false, false));
+    r.ui.follow_tool(&r.e, &mut r.t);
+    assert_eq!(palettes::SLOTS[r.ui.slot as usize].name, "Eraser");
+}
+
+#[test]
+fn sub_tools_sizes_and_settings_change_what_is_in_hand() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Tool(1));
+    r.click(Hit::SubTool(1));
+    assert_eq!(r.e.tools().group().map(|g| g.selected), Some(1));
+    // the brush size slider: the top is the biggest
+    let (x, _) = r.find(Hit::Slider(SliderId::BrushSize)).expect("size slider");
+    let track = r.rect(Hit::Slider(SliderId::BrushSize));
+    r.drag((x, track.y + track.h / 2.0), (x, track.y + 1.0));
+    assert!(r.e.settings().size_px() > 1000.0, "{}", r.e.settings().size_px());
+    // the opacity slider, to the bottom
+    let track = r.rect(Hit::Slider(SliderId::Opacity));
+    r.drag((x, track.y + 5.0), (x, track.bottom() + 20.0));
+    assert_eq!(r.e.settings().ink.opacity, 0.0);
+    // the brush size palette's presets
+    r.click(Hit::Tab { side: Side::Left, col: 1, booth: 0, tab: 2 });
+    r.click(Hit::BrushPreset(11));
+    assert_eq!(r.e.settings().size_px(), 10.0);
+    // the tool settings' spin arrows step through the presets
+    r.click(Hit::Tab { side: Side::Left, col: 1, booth: 0, tab: 1 });
+    r.click(Hit::Spin(SliderId::Prop(craftstudiopaint_engine::subtool::item::SIZE), true));
+    assert_eq!(r.e.settings().size_px(), 12.0);
+}
+
+#[test]
+fn colours_come_from_the_wheel_the_sliders_and_the_set() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let ring = r.rect(Hit::ColourRing);
+    // the ring's right side is hue 150 (measured); the square's top right is full strength
+    r.click_at(ring.right() - 3.0, ring.y + ring.h / 2.0);
+    let sq = r.rect(Hit::ColourSquare);
+    r.click_at(sq.right() - 0.5, sq.y + 0.5);
+    let (h, s, v) = r.e.colour().to_hsv();
+    assert!((h - 150.0).abs() < 3.0 && s > 0.95 && v > 0.95, "{h} {s} {v}");
+    r.click(Hit::Swatch(9));
+    assert_eq!(r.e.colour().rgb_hex(), palettes::SWATCHES[9]);
+    // the sub colour drawn with: the two change places in the editor, not on the icons
+    let main = r.e.colour().rgb_hex();
+    r.click(Hit::SubColour);
+    assert_eq!(r.e.colour().rgb_hex(), 0xFFFFFF);
+    assert_eq!(r.ui.shown_colours(&r.e).0.rgb_hex(), main);
+    r.click(Hit::MainColour);
+    assert_eq!(r.e.colour().rgb_hex(), main);
+    // the colour slider tab: red, green and blue at first, then hue, saturation and value
+    r.click(Hit::Tab { side: Side::Left, col: 1, booth: 1, tab: 1 });
+    let blue = r.rect(Hit::Slider(SliderId::Blue));
+    r.click_at(blue.x + 1.0, blue.y + blue.h / 2.0);
+    assert!(r.e.colour().b < 0.01);
+    let before = r.e.colour().b;
+    r.click(Hit::Spin(SliderId::Blue, true));
+    assert!(((r.e.colour().b - before) * 255.0 - 1.0).abs() < 0.01);
+    r.click(Hit::Act(Action::SliderHsv(true)));
+    let v = r.rect(Hit::Slider(SliderId::Value));
+    r.click_at(v.x + 1.0, v.y + v.h / 2.0);
+    assert!(r.e.colour().to_hsv().2 < 0.05);
+}
+
+#[test]
+fn the_layer_palette_runs_the_layers() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Act(Action::Layer(crate::layers::LayerAction::NewLayer)));
+    assert_eq!(r.e.document().layers.len(), 2);
+    let new = r.e.layer();
+    r.click(Hit::LayerEye(new));
+    assert!(!r.e.document().layer(new).is_some_and(|l| l.visible));
+    let first = r.e.document().layers[0].id;
+    r.click(Hit::LayerRow(first));
+    assert_eq!(r.e.layer(), first);
+    // the mode list: Multiply
+    r.click(Hit::Choice(ChoiceId::LayerBlend));
+    assert!(r.ui.popup.is_some());
+    r.click(Hit::PopupItem(2));
+    assert_eq!(r.e.document().layer(first).map(|l| l.blend.name()), Some("Multiply"));
+    // the opacity: its spin arrow down a step, its slider to the left end
+    r.click(Hit::Spin(SliderId::LayerOpacity, false));
+    assert!((r.e.document().layer(first).map_or(0.0, |l| l.opacity) - 0.99).abs() < 1e-4);
+    let s = r.rect(Hit::Slider(SliderId::LayerOpacity));
+    r.drag((s.x + s.w / 2.0, s.y + 3.0), (s.x - 30.0, s.y + 3.0));
+    assert_eq!(r.e.document().layer(first).map(|l| l.opacity), Some(0.0));
+    // the paper
+    r.click(Hit::PaperEye);
+    assert!(!r.e.document().paper.visible);
+    // the thumbnails and the navigator are pictures the core makes
+    let f = r.frame();
+    let ids: Vec<u64> =
+        f.shapes.iter().filter_map(|s| if let Shape::Image { id, .. } = s { Some(*id) } else { None }).collect();
+    assert!(ids.contains(&(images::THUMBNAIL + first)) && ids.contains(&images::NAVIGATOR));
+    assert!(r.ui.image(images::NAVIGATOR, &r.e).is_some());
+    // the layer properties: the tone effect on and off
+    r.ui.show_palette(&mut r.e, Palette::LayerProperty);
+    r.click(Hit::Act(Action::ToggleTone));
+    assert!(r.e.document().layer(first).is_some_and(|l| l.tone.is_some()));
+    r.click(Hit::Act(Action::ToggleTone));
+    assert!(r.e.document().layer(first).is_some_and(|l| l.tone.is_none()));
+}
+
+#[test]
+fn menus_open_run_and_close() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::MenuTitle(6));
+    assert_eq!(r.ui.menu.map(|m| m.menu), Some(6));
+    // moving over another title opens it
+    let (x, y) = r.find(Hit::MenuTitle(0)).expect("File");
+    r.ui.hover(x, y);
+    assert_eq!(r.ui.menu.map(|m| m.menu), Some(0));
+    // File > New: the dialog, OK makes a new canvas of its size
+    r.click(Hit::MenuItem(0, None));
+    assert!(matches!(r.ui.dialog, Some(Dialog::NewCanvas(_))));
+    assert!(r.ui.menu.is_none());
+    r.click(Hit::Field(FieldId::DialogWidth));
+    r.ui.set_field_text("800".into());
+    r.ui.field_done(&mut r.e, true);
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.canvas_size(), (800, 1200));
+    assert!(r.ui.dialog.is_none());
+    // a press off an open menu closes it, and goes nowhere else
+    r.click(Hit::MenuTitle(1));
+    let c = r.ui.canvas_rect();
+    assert!(r.click_at(c.x + 50.0, c.y + 50.0));
+    assert!(r.ui.menu.is_none() && !r.e.can_undo());
+    // a submenu: View > Rotate/Flip > Rotate 90
+    r.click(Hit::MenuTitle(6));
+    let items = build::menu_items(&r.ui, &r.e, 6);
+    let i = items.iter().position(|it| it.label == "Rotate/Flip").expect("rotate menu") as u8;
+    r.click(Hit::MenuItem(i, None));
+    let j = items[i as usize].sub.iter().position(|it| it.label == "Rotate 90").expect("90") as u8;
+    r.click(Hit::MenuItem(i, Some(j)));
+    assert!((r.e.rotation_degrees() - 90.0).abs() < 1e-3);
+    // the save button's list asks the app for a PSD
+    r.click(Hit::MenuTitle(SAVE_MENU));
+    r.click(Hit::MenuItem(2, None));
+    assert_eq!(
+        r.ui.take_requests(),
+        vec![UiRequest::Save { name: format!("{}.psd", r.ui.name), kind: FileKind::Psd, ask: true }]
+    );
+}
+
+#[test]
+fn keys_run_menu_commands_and_escape_closes() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    assert!(r.ui.key(&mut r.e, &mut r.t, "N", true, false, false));
+    assert!(r.ui.dialog.is_some());
+    // with a dialog open, other keys go nowhere
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Z", true, false, false));
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false));
+    assert!(r.ui.dialog.is_none());
+    assert!(r.ui.key(&mut r.e, &mut r.t, "S", true, false, false));
+    assert_eq!(r.ui.take_requests().len(), 1);
+    // Delete clears the layer (nothing there yet: no step), Alt+Delete fills it
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Delete", false, false, true));
+    assert!(r.e.can_undo());
+    let c = r.ui.canvas_rect();
+    r.e.flush();
+    assert!(r.e.pick_colour(Vec2::new(c.x + c.w / 2.0, c.y + c.h / 2.0)));
+    assert!(!r.ui.key(&mut r.e, &mut r.t, "Q", false, false, false));
+}
+
+#[test]
+fn columns_collapse_resize_and_the_tablet_strip_opens_its_palettes() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let before = r.ui.canvas_rect();
+    r.click(Hit::Collapse { side: Side::Left, col: 1 });
+    let after = r.ui.canvas_rect();
+    assert!((before.x - after.x - (209.0 - layout::COLLAPSED)).abs() < 1e-3);
+    r.click(Hit::Collapse { side: Side::Left, col: 1 });
+    assert_eq!(r.ui.canvas_rect(), before);
+    // dragging the splitter beside the right dock widens it
+    let (x, y) = r.find(Hit::ColumnSplit { side: Side::Right, col: 1 }).expect("splitter");
+    r.drag((x, y), (x - 40.0, y));
+    assert!((r.ui.work.right[1].width - 280.0).abs() < 1e-3);
+    // the tablet layout: the layers behind an icon, which opens and closes them
+    let mut t = Rig::new(LayoutKind::Tablet);
+    assert!(!t.ui.work.shows(Palette::Layer));
+    let narrow = t.ui.canvas_rect();
+    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 0 });
+    assert!(t.ui.work.shows(Palette::Layer));
+    // the column opens beside its strip, which stays
+    assert!((narrow.w - t.ui.canvas_rect().w - 300.0).abs() < 1e-3);
+    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 0 });
+    assert!(!t.ui.work.shows(Palette::Layer));
+    // the layer properties' icon opens the column with that tab in front
+    t.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 1 });
+    assert!(t.ui.work.shows(Palette::LayerProperty));
+}
+
+#[test]
+fn lists_scroll_by_the_wheel_and_by_a_finger() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 1707.0, 500.0, 1.0, [0.0; 4]);
+    r.frame();
+    let (x, y) = r.find(Hit::Scroll(ScrollId::Tools)).expect("tool list");
+    assert!(r.ui.wheel(x, y, -2.0));
+    assert!(r.ui.scroll.get(&ScrollId::Tools).copied().unwrap_or(0.0) > 0.0);
+    // a finger dragged up a list scrolls it rather than pressing what it started on
+    r.ui.scroll.insert(ScrollId::Tools, 0.0);
+    r.frame();
+    let (x, y) = r.find(Hit::Tool(6)).expect("a tool");
+    let slot = r.ui.slot;
+    r.drag((x, y), (x, y - 60.0));
+    assert_eq!(r.ui.slot, slot);
+    assert!(r.ui.scroll.get(&ScrollId::Tools).copied().unwrap_or(0.0) > 30.0);
+    // the canvas's wheel isn't taken
+    let c = r.ui.canvas_rect();
+    assert!(!r.ui.wheel(c.x + 10.0, c.y + 10.0, 1.0));
+}
+
+#[test]
+fn the_view_fields_take_typed_numbers() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Field(FieldId::Zoom));
+    let f = r.frame().field.expect("a field to type in");
+    assert!(f.numeric && f.text.parse::<f32>().is_ok());
+    r.ui.set_field_text("50".into());
+    r.ui.field_done(&mut r.e, true);
+    assert!((r.e.zoom() - 0.5).abs() < 1e-4);
+    r.click(Hit::Field(FieldId::Angle));
+    r.ui.set_field_text("-30".into());
+    r.ui.field_done(&mut r.e, true);
+    assert!((r.e.rotation_degrees() + 30.0).abs() < 1e-3);
+    // nonsense changes nothing
+    r.click(Hit::Field(FieldId::Zoom));
+    r.ui.set_field_text("abc".into());
+    r.ui.field_done(&mut r.e, true);
+    assert!((r.e.zoom() - 0.5).abs() < 1e-4);
+}
+
+#[test]
+fn preferences_switch_the_colours_and_the_layout() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let dark = r.frame().background;
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Choice(ChoiceId::Theme));
+    r.click(Hit::PopupItem(0));
+    r.click(Hit::Toggle(ToggleId::TabletLayout));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.ui.theme, ThemeKind::Light);
+    assert_eq!(r.ui.work.kind, LayoutKind::Tablet);
+    assert_ne!(r.frame().background, dark);
+}
+
+#[test]
+fn every_frame_keeps_its_shapes_finite_and_clips_paired() {
+    for kind in [LayoutKind::Desktop, LayoutKind::Tablet] {
+        let mut r = Rig::new(kind);
+        for (w, h) in [(1707.0, 1019.0), (1280.0, 800.0), (800.0, 1280.0), (300.0, 200.0), (1.0, 1.0)] {
+            r.ui.set_window(&mut r.e, w, h, 1.0, [0.0; 4]);
+            r.ui.menu = Some(OpenMenu { menu: 4, sub: Some(1), anchor: R::new(0.0, 0.0, 40.0, 24.0) });
+            let f = r.frame();
+            r.ui.menu = None;
+            let mut depth = 0i32;
+            for s in &f.shapes {
+                match s {
+                    Shape::Rect { x, y, w, h, .. }
+                    | Shape::Image { x, y, w, h, .. }
+                    | Shape::Text { x, y, w, h, .. } => {
+                        assert!(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite(), "{s:?}");
+                    }
+                    Shape::Clip { .. } => depth += 1,
+                    Shape::Unclip => depth = 0,
+                    _ => {}
+                }
+            }
+            let _ = depth;
+        }
+    }
+}

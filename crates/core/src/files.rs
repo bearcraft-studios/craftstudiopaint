@@ -1,0 +1,1049 @@
+//! Files: the app's own project format (every layer kept), and PNG and PSD exports.
+//!
+//! **The project file** is our own: the 8 bytes `CRAFTPNT`, a big-endian u32 version, a u32
+//! length and that many bytes of JSON (the canvas, the paper and the layer tree with every
+//! setting), then the pictures the JSON names by their index, each a u32 length and that many
+//! bytes of zlib-compressed tiles (each tile: its column and row as u32, then 64 × 64 premultiplied
+//! RGBA pixels). Vector strokes keep their paths and the default sub tool they were drawn with
+//! (with their size and opacity); text keeps its text. Reading is lenient: what can't be read is
+//! left out, never a crash.
+
+use std::sync::Arc;
+
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::compose::Composite;
+use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerKind, Mask, Paper};
+use craftstudiopaint_engine::fills::{
+    Gradient, GradientEdge, GradientShape, GradientStop, LayerColour, Tone, ToneShape,
+};
+use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES, Tile};
+use craftstudiopaint_engine::stroke::PathPoint;
+use craftstudiopaint_engine::subtool::{BlendMode, BrushSettings};
+use craftstudiopaint_engine::text::TextBox;
+use craftstudiopaint_engine::tools::ToolSet;
+use craftstudiopaint_engine::vector::VectorStroke;
+use serde_json::{Value, json};
+
+/// The project file's extension and its first bytes.
+pub const EXTENSION: &str = "craftpaint";
+const MAGIC: &[u8; 8] = b"CRAFTPNT";
+const VERSION: u32 = 1;
+/// The most a file's JSON or one picture may unpack to.
+const MAX_JSON: usize = 64 << 20;
+const MAX_LAYERS: usize = 10_000;
+
+/// Why a file couldn't be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileError {
+    NotOurs,
+    Newer(u32),
+    Damaged(&'static str),
+}
+
+impl std::fmt::Display for FileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FileError::NotOurs => write!(f, "This isn't a {} file.", crate::APP_NAME),
+            FileError::Newer(v) => write!(f, "This file was saved by a newer version (format {v})."),
+            FileError::Damaged(what) => write!(f, "This file is damaged ({what})."),
+        }
+    }
+}
+
+// ---- writing ----
+
+fn put32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn len32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// A raster's painted tiles, compressed.
+fn tiles_blob(r: &Raster) -> Vec<u8> {
+    let (cols, rows) = r.grid();
+    let mut raw = Vec::new();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            if let Some(t) = r.tile(tx, ty)
+                && !t.is_clear()
+            {
+                put32(&mut raw, tx);
+                put32(&mut raw, ty);
+                raw.extend_from_slice(&t.px);
+            }
+        }
+    }
+    miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6)
+}
+
+fn rgba(c: Rgba) -> Value {
+    json!([c.r, c.g, c.b, c.a])
+}
+
+/// The default sub tool whose settings these are (size and opacity aside), as names.
+fn sub_tool_of(set: &ToolSet, s: &BrushSettings) -> Option<[String; 3]> {
+    for t in &set.tools {
+        for g in &t.groups {
+            for sub in &g.sub_tools {
+                let mut d = sub.initial.clone();
+                d.size = s.size;
+                d.ink.opacity = s.ink.opacity;
+                if &d == s {
+                    return Some([t.name.clone(), g.name.clone(), sub.name.clone()]);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn stroke_json(set: &ToolSet, s: &VectorStroke) -> Value {
+    let path: Vec<Value> = s
+        .path
+        .iter()
+        .map(|p| json!([p.x, p.y, p.pressure, p.tilt, p.azimuth, p.twist, p.time, p.speed, p.scale]))
+        .collect();
+    json!({
+        "tool": sub_tool_of(set, &s.settings),
+        "size": s.settings.size.value,
+        "size_tens": s.settings.size.tens,
+        "opacity": s.settings.ink.opacity,
+        "path": path,
+        "colour": rgba(s.colour),
+        "sub": rgba(s.sub),
+        "zoom": s.zoom,
+        "seed": s.seed,
+    })
+}
+
+fn kind_name(k: LayerKind) -> &'static str {
+    match k {
+        LayerKind::Raster => "raster",
+        LayerKind::Vector => "vector",
+        LayerKind::Fill => "fill",
+        LayerKind::Gradient => "gradient",
+        LayerKind::Text => "text",
+        LayerKind::Folder => "folder",
+    }
+}
+
+fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
+    let mut blob = |r: &Raster| {
+        blobs.push(tiles_blob(r));
+        blobs.len() - 1
+    };
+    let pixels = (l.kind == LayerKind::Raster).then(|| blob(&l.pixels));
+    let mask = l.mask.as_ref().map(|m| json!({ "blob": blob(&m.hidden), "enabled": m.enabled }));
+    let children: Vec<Value> = l.children.iter().map(|c| layer_json(set, c, blobs)).collect();
+    json!({
+        "id": l.id,
+        "name": l.name,
+        "kind": kind_name(l.kind),
+        "visible": l.visible,
+        "opacity": l.opacity,
+        "blend": l.blend.code(),
+        "clip": l.clip,
+        "locked": l.locked,
+        "lock_alpha": l.lock_alpha,
+        "reference": l.reference,
+        "draft": l.draft,
+        "open": l.open,
+        "pixels": pixels,
+        "mask": mask,
+        "children": children,
+        "colour": { "on": l.colour.on, "main": rgba(l.colour.main), "sub": rgba(l.colour.sub) },
+        "tone": l.tone.map(|t| json!({
+            "frequency": t.frequency,
+            "angle": t.angle,
+            "shape": if t.shape == ToneShape::Line { "line" } else { "circle" },
+        })),
+        "fill": rgba(l.fill),
+        "gradient": l.gradient.as_ref().map(|g| json!({
+            "stops": g.stops.iter().map(|s| json!([s.at, s.colour.r, s.colour.g, s.colour.b, s.colour.a])).collect::<Vec<_>>(),
+            "start": [g.start.0, g.start.1],
+            "end": [g.end.0, g.end.1],
+            "shape": if g.shape == GradientShape::Circle { "circle" } else { "line" },
+            "edge": match g.edge {
+                GradientEdge::Repeat => "repeat",
+                GradientEdge::Reflect => "reflect",
+                GradientEdge::Extend => "extend",
+                GradientEdge::Nothing => "nothing",
+            },
+        })),
+        "strokes": l.strokes.iter().map(|s| stroke_json(set, s)).collect::<Vec<_>>(),
+        "text": l.text.as_ref().map(|t| json!({ "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour) })),
+    })
+}
+
+/// The project file of `doc` with layer `chosen` chosen.
+pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
+    let set = ToolSet::defaults();
+    let mut blobs = Vec::new();
+    let layers: Vec<Value> = doc.layers.iter().map(|l| layer_json(&set, l, &mut blobs)).collect();
+    let head = json!({
+        "app": crate::APP_NAME,
+        "width": doc.width,
+        "height": doc.height,
+        "dpi": doc.dpi,
+        "paper": { "colour": rgba(doc.paper.colour), "visible": doc.paper.visible },
+        "chosen": chosen,
+        "layers": layers,
+    });
+    let text = head.to_string();
+    let mut out = Vec::with_capacity(text.len() + blobs.iter().map(Vec::len).sum::<usize>() + 64);
+    out.extend_from_slice(MAGIC);
+    put32(&mut out, VERSION);
+    put32(&mut out, len32(text.len()));
+    out.extend_from_slice(text.as_bytes());
+    for b in &blobs {
+        put32(&mut out, len32(b.len()));
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+// ---- reading ----
+
+struct Reader<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn u32(&mut self) -> Option<u32> {
+        let s = self.b.get(self.at..self.at + 4)?;
+        self.at += 4;
+        Some(u32::from_be_bytes(s.try_into().ok()?))
+    }
+
+    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+        let b: &'a [u8] = self.b;
+        let s = b.get(self.at..self.at.checked_add(n)?)?;
+        self.at += n;
+        Some(s)
+    }
+}
+
+fn f(v: &Value, k: &str, default: f32) -> f32 {
+    v.get(k).and_then(Value::as_f64).map_or(default, |x| x as f32).clamp(-1e9, 1e9)
+}
+
+fn b(v: &Value, k: &str, default: bool) -> bool {
+    v.get(k).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn colour(v: Option<&Value>, default: Rgba) -> Rgba {
+    let Some(a) = v.and_then(Value::as_array) else { return default };
+    let c = |i: usize, d: f32| a.get(i).and_then(Value::as_f64).map_or(d, |x| x as f32);
+    Rgba::new(c(0, default.r), c(1, default.g), c(2, default.b), c(3, default.a)).clamped()
+}
+
+/// Tiles back into a raster `width` × `height` (what doesn't fit is left out).
+fn raster_from(blob: Option<&[u8]>, width: u32, height: u32) -> Raster {
+    let mut r = Raster::new(width, height);
+    let Some(blob) = blob else { return r };
+    let (cols, rows) = r.grid();
+    let limit = (cols as usize * rows as usize).saturating_mul(TILE_BYTES + 8);
+    let Ok(raw) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(blob, limit) else { return r };
+    let mut rd = Reader { b: &raw, at: 0 };
+    while let (Some(tx), Some(ty)) = (rd.u32(), rd.u32()) {
+        let Some(px) = rd.bytes(TILE_BYTES) else { break };
+        if tx < cols && ty < rows {
+            let tile =
+                Tile { px: px.to_vec().into_boxed_slice(), version: craftstudiopaint_engine::raster::next_version() };
+            r.set_tile(tx, ty, Some(Arc::new(tile)));
+        }
+    }
+    r
+}
+
+fn kind_from(s: &str) -> Option<LayerKind> {
+    Some(match s {
+        "raster" => LayerKind::Raster,
+        "vector" => LayerKind::Vector,
+        "fill" => LayerKind::Fill,
+        "gradient" => LayerKind::Gradient,
+        "text" => LayerKind::Text,
+        "folder" => LayerKind::Folder,
+        _ => return None,
+    })
+}
+
+fn stroke_from(set: &ToolSet, v: &Value) -> Option<VectorStroke> {
+    let names: Option<Vec<String>> = v
+        .get("tool")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect());
+    let found = names.and_then(|n| {
+        let t = set.tools.iter().find(|t| Some(&t.name) == n.first())?;
+        let g = t.groups.iter().find(|g| Some(&g.name) == n.get(1))?;
+        g.sub_tools.iter().find(|s| Some(&s.name) == n.get(2)).map(|s| s.initial.clone())
+    });
+    // a stroke whose sub tool isn't one of ours is laid with the pen's first
+    let mut settings =
+        found.or_else(|| set.tools.first()?.groups.first()?.sub_tools.first().map(|s| s.initial.clone()))?;
+    settings.size = craftstudiopaint_engine::subtool::Length {
+        value: f(v, "size", settings.size.value).max(0.0),
+        tens: b(v, "size_tens", settings.size.tens),
+    };
+    settings.ink.opacity = f(v, "opacity", settings.ink.opacity).clamp(0.0, 100.0);
+    let path: Vec<PathPoint> = v
+        .get("path")
+        .and_then(Value::as_array)?
+        .iter()
+        .take(1_000_000)
+        .filter_map(|p| {
+            let a = p.as_array()?;
+            let n = |i: usize| a.get(i).and_then(Value::as_f64);
+            Some(PathPoint {
+                x: n(0)? as f32,
+                y: n(1)? as f32,
+                pressure: n(2).unwrap_or(1.0) as f32,
+                tilt: n(3).unwrap_or(1.0) as f32,
+                azimuth: n(4).unwrap_or(0.0) as f32,
+                twist: n(5).unwrap_or(0.0) as f32,
+                time: n(6).unwrap_or(0.0),
+                speed: n(7).unwrap_or(0.0) as f32,
+                scale: n(8).unwrap_or(1.0) as f32,
+            })
+        })
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .collect();
+    Some(VectorStroke {
+        path,
+        settings: Arc::new(settings),
+        colour: colour(v.get("colour"), Rgba::BLACK),
+        sub: colour(v.get("sub"), Rgba::WHITE),
+        zoom: f(v, "zoom", 1.0).max(1e-3),
+        seed: v.get("seed").and_then(Value::as_u64).unwrap_or(1),
+    })
+}
+
+fn layer_from(
+    doc: &Document,
+    set: &ToolSet,
+    v: &Value,
+    blobs: &[&[u8]],
+    depth: usize,
+    count: &mut usize,
+) -> Option<Layer> {
+    *count += 1;
+    if *count > MAX_LAYERS || depth > craftstudiopaint_engine::document::MAX_DEPTH {
+        return None;
+    }
+    let kind = kind_from(v.get("kind")?.as_str()?)?;
+    let id = v.get("id")?.as_u64()?;
+    let name = v.get("name").and_then(Value::as_str).unwrap_or("Layer").chars().take(256).collect();
+    let mut l = doc.blank_layer(id, name, kind);
+    l.visible = b(v, "visible", true);
+    l.opacity = f(v, "opacity", 1.0).clamp(0.0, 1.0);
+    let blend = v
+        .get("blend")
+        .and_then(Value::as_i64)
+        .map_or(LayerBlend::Mode(BlendMode::Normal), |c| LayerBlend::from_code(i32::try_from(c).unwrap_or(0)));
+    l.blend = if blend == LayerBlend::Through && kind != LayerKind::Folder {
+        LayerBlend::Mode(BlendMode::Normal)
+    } else {
+        blend
+    };
+    l.clip = b(v, "clip", false);
+    l.locked = b(v, "locked", false);
+    l.lock_alpha = b(v, "lock_alpha", false);
+    l.reference = b(v, "reference", false);
+    l.draft = b(v, "draft", false);
+    l.open = b(v, "open", true);
+    let blob = |i: Option<&Value>| i.and_then(Value::as_u64).and_then(|i| blobs.get(i as usize).copied());
+    if kind == LayerKind::Raster {
+        l.pixels = raster_from(blob(v.get("pixels")), doc.width, doc.height);
+    }
+    if let Some(m) = v.get("mask").filter(|m| m.is_object()) {
+        l.mask = Some(Mask {
+            hidden: raster_from(blob(m.get("blob")), doc.width, doc.height),
+            enabled: b(m, "enabled", true),
+        });
+    }
+    if let Some(c) = v.get("colour") {
+        l.colour = LayerColour {
+            on: b(c, "on", false),
+            main: colour(c.get("main"), l.colour.main),
+            sub: colour(c.get("sub"), l.colour.sub),
+        };
+    }
+    if let Some(t) = v.get("tone").filter(|t| t.is_object()) {
+        l.tone = Some(Tone {
+            frequency: f(t, "frequency", 60.0).clamp(1.0, 1000.0),
+            angle: f(t, "angle", 45.0),
+            shape: if t.get("shape").and_then(Value::as_str) == Some("line") {
+                ToneShape::Line
+            } else {
+                ToneShape::Circle
+            },
+        });
+    }
+    l.fill = colour(v.get("fill"), Rgba::WHITE);
+    if let Some(g) = v.get("gradient").filter(|g| g.is_object()) {
+        let pair = |k: &str| {
+            let a = g.get(k).and_then(Value::as_array);
+            let n = |i: usize| a.and_then(|a| a.get(i)).and_then(Value::as_f64).map_or(0.0, |x| x as f32);
+            (n(0), n(1))
+        };
+        let stops: Vec<GradientStop> = g
+            .get("stops")
+            .and_then(Value::as_array)
+            .map(|s| {
+                s.iter()
+                    .take(256)
+                    .filter_map(|s| {
+                        let a = s.as_array()?;
+                        let n = |i: usize| a.get(i).and_then(Value::as_f64).map(|x| x as f32);
+                        Some(GradientStop {
+                            at: n(0)?.clamp(0.0, 1.0),
+                            colour: Rgba::new(n(1)?, n(2)?, n(3)?, n(4).unwrap_or(1.0)).clamped(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !stops.is_empty() {
+            l.gradient = Some(Gradient {
+                stops,
+                start: pair("start"),
+                end: pair("end"),
+                shape: if g.get("shape").and_then(Value::as_str) == Some("circle") {
+                    GradientShape::Circle
+                } else {
+                    GradientShape::Line
+                },
+                edge: match g.get("edge").and_then(Value::as_str) {
+                    Some("repeat") => GradientEdge::Repeat,
+                    Some("reflect") => GradientEdge::Reflect,
+                    Some("nothing") => GradientEdge::Nothing,
+                    _ => GradientEdge::Extend,
+                },
+            });
+        }
+    }
+    if kind == LayerKind::Vector {
+        l.strokes = v
+            .get("strokes")
+            .and_then(Value::as_array)
+            .map(|s| s.iter().filter_map(|s| stroke_from(set, s)).map(Arc::new).collect())
+            .unwrap_or_default();
+    }
+    if let Some(t) = v.get("text").filter(|t| t.is_object()) {
+        l.text = Some(TextBox {
+            text: t.get("text").and_then(Value::as_str).unwrap_or("").chars().take(100_000).collect(),
+            x: f(t, "x", 0.0),
+            y: f(t, "y", 0.0),
+            size: f(t, "size", craftstudiopaint_engine::text::DEFAULT_SIZE),
+            colour: colour(t.get("colour"), Rgba::BLACK),
+        });
+    }
+    if kind == LayerKind::Folder {
+        l.children = v
+            .get("children")
+            .and_then(Value::as_array)
+            .map(|c| c.iter().filter_map(|c| layer_from(doc, set, c, blobs, depth + 1, count)).collect())
+            .unwrap_or_default();
+    }
+    Some(l)
+}
+
+/// A project file read back: the document and the layer that was chosen.
+pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
+    if bytes.get(..8) != Some(MAGIC.as_slice()) {
+        return Err(FileError::NotOurs);
+    }
+    let mut rd = Reader { b: bytes, at: 8 };
+    let version = rd.u32().ok_or(FileError::Damaged("no version"))?;
+    if version > VERSION {
+        return Err(FileError::Newer(version));
+    }
+    let n = rd.u32().ok_or(FileError::Damaged("no contents"))? as usize;
+    if n > MAX_JSON {
+        return Err(FileError::Damaged("contents too long"));
+    }
+    let text = rd.bytes(n).ok_or(FileError::Damaged("contents cut short"))?;
+    let head: Value = serde_json::from_slice(text).map_err(|_| FileError::Damaged("contents unreadable"))?;
+    let mut blobs = Vec::new();
+    while let Some(n) = rd.u32() {
+        match rd.bytes(n as usize) {
+            Some(b) => blobs.push(b),
+            None => break,
+        }
+    }
+    let width = head.get("width").and_then(Value::as_u64).ok_or(FileError::Damaged("no width"))?;
+    let height = head.get("height").and_then(Value::as_u64).ok_or(FileError::Damaged("no height"))?;
+    let dpi = head.get("dpi").and_then(Value::as_u64).unwrap_or(72);
+    let clamp = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    let paper = head.get("paper").map_or(Paper { colour: Rgba::WHITE, visible: true }, |p| Paper {
+        colour: colour(p.get("colour"), Rgba::WHITE),
+        visible: b(p, "visible", true),
+    });
+    let shell = Document::from_parts(clamp(width), clamp(height), clamp(dpi).min(100_000), paper, Vec::new());
+    let set = ToolSet::defaults();
+    let mut count = 0;
+    let layers: Vec<Layer> = head
+        .get("layers")
+        .and_then(Value::as_array)
+        .map(|l| l.iter().filter_map(|l| layer_from(&shell, &set, l, &blobs, 0, &mut count)).collect())
+        .unwrap_or_default();
+    let mut doc = Document::from_parts(shell.width, shell.height, shell.dpi, shell.paper, layers);
+    if doc.layers.is_empty() {
+        doc = Document::from_parts(shell.width, shell.height, shell.dpi, shell.paper, Vec::new());
+        doc.add_layer();
+    }
+    // vector and text layers draw their pixels again
+    let redraw: Vec<u64> =
+        doc.all().iter().filter(|l| matches!(l.kind, LayerKind::Vector | LayerKind::Text)).map(|l| l.id).collect();
+    for id in redraw {
+        doc.redraw(id);
+    }
+    let chosen = head.get("chosen").and_then(Value::as_u64).filter(|id| doc.layer(*id).is_some_and(|l| !l.is_folder()));
+    let chosen = chosen.or_else(|| doc.layers.last().map(|l| l.id)).unwrap_or(0);
+    Ok((doc, chosen))
+}
+
+// ---- exports ----
+
+/// The document flattened as exports show it (draft layers left out), premultiplied RGBA.
+fn flattened(doc: &Document) -> Raster {
+    let mut d = doc.clone();
+    fn hide_drafts(list: &mut [Layer]) {
+        for l in list {
+            if l.draft {
+                l.visible = false;
+            }
+            hide_drafts(&mut l.children);
+        }
+    }
+    hide_drafts(&mut d.layers);
+    let mut c = Composite::new(d.width, d.height);
+    c.update(&d);
+    c.picture().clone()
+}
+
+/// A raster's pixels made straight RGBA.
+fn straight(r: &Raster) -> Vec<u8> {
+    let rect = craftstudiopaint_engine::geom::IRect { x0: 0, y0: 0, x1: r.width() as i32, y1: r.height() as i32 };
+    let mut px = r.read_rect(rect);
+    for p in px.as_chunks_mut::<4>().0 {
+        let a = u32::from(p[3]);
+        if a > 0 && a < 255 {
+            for c in &mut p[..3] {
+                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    px
+}
+
+/// The picture as a PNG (RGBA, the paper as shown).
+pub fn png_bytes(doc: &Document) -> Result<Vec<u8>, String> {
+    let picture = flattened(doc);
+    let rgba = straight(&picture);
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, picture.width(), picture.height());
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let dpm = (doc.dpi as f32 / 0.0254).round() as u32;
+        enc.set_pixel_dims(Some(png::PixelDimensions { xppu: dpm, yppu: dpm, unit: png::Unit::Meter }));
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        w.write_image_data(&rgba).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// The PSD key of a layer mode (the ones PSDs lack as normal; through as pass).
+fn blend_key(b: LayerBlend) -> &'static [u8; 4] {
+    let LayerBlend::Mode(m) = b else { return b"pass" };
+    match m {
+        BlendMode::Darken => b"dark",
+        BlendMode::Multiply => b"mul ",
+        BlendMode::ColorBurn => b"idiv",
+        BlendMode::LinearBurn => b"lbrn",
+        BlendMode::Subtract => b"fsub",
+        BlendMode::Lighten => b"lite",
+        BlendMode::Screen => b"scrn",
+        BlendMode::ColorDodge | BlendMode::GlowDodge => b"div ",
+        BlendMode::Add | BlendMode::AddGlow => b"lddg",
+        BlendMode::Overlay => b"over",
+        BlendMode::SoftLight => b"sLit",
+        BlendMode::HardLight => b"hLit",
+        BlendMode::Difference => b"diff",
+        BlendMode::VividLight => b"vLit",
+        BlendMode::LinearLight => b"lLit",
+        BlendMode::PinLight => b"pLit",
+        BlendMode::HardMix => b"hMix",
+        BlendMode::Exclusion => b"smud",
+        BlendMode::DarkerColor => b"dkCl",
+        BlendMode::LighterColor => b"lgCl",
+        BlendMode::Divide => b"fdiv",
+        BlendMode::Hue => b"hue ",
+        BlendMode::Saturation => b"sat ",
+        BlendMode::Color => b"colr",
+        BlendMode::Brightness => b"lum ",
+        _ => b"norm",
+    }
+}
+
+/// A layer's own picture for a PSD: its pixels (a fill's or gradient's colours), its tone and
+/// layer colour applied and its mask taken in; premultiplied.
+fn layer_picture(doc: &Document, l: &Layer) -> Raster {
+    let mut r = Raster::new(doc.width, doc.height);
+    let (cols, rows) = r.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let mut tile = Tile::transparent();
+            let mut any = false;
+            for (k, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (tx * TILE + k as u32 % TILE, ty * TILE + k as u32 / TILE);
+                if x >= doc.width || y >= doc.height {
+                    continue;
+                }
+                let mut px: [f32; 4] = match l.kind {
+                    LayerKind::Fill => {
+                        let c = l.fill;
+                        [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+                    }
+                    LayerKind::Gradient => l.gradient.as_ref().map_or([0.0; 4], |g| g.at(x, y)),
+                    _ => l.pixels.pixel(x, y).map(|v| f32::from(v) / 255.0),
+                };
+                if px[3] <= 0.0 {
+                    continue;
+                }
+                if let Some(t) = l.tone {
+                    px = t.apply(px, x, y, doc.dpi);
+                }
+                if l.colour.on {
+                    px = l.colour.apply(px);
+                }
+                if let Some(m) = l.mask.as_ref().filter(|m| m.enabled) {
+                    let hide = f32::from(m.hidden.pixel(x, y)[3]) / 255.0;
+                    px = px.map(|v| v * (1.0 - hide));
+                }
+                if px[3] > 0.0 {
+                    any = true;
+                }
+                *p = px.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+            if any {
+                r.set_tile(tx, ty, Some(Arc::new(tile)));
+            }
+        }
+    }
+    r
+}
+
+fn put16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+/// PackBits: runs of three or more of a byte repeated, other bytes as they are, 128 a packet.
+fn packbits(row: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(row.len() + row.len() / 128 + 1);
+    let mut i = 0;
+    while i < row.len() {
+        let Some(&b) = row.get(i) else { break };
+        let run = row.get(i..).map_or(1, |rest| rest.iter().take(128).take_while(|&&v| v == b).count());
+        if run >= 3 {
+            out.push((1 - run as i16) as u8);
+            out.push(b);
+            i += run;
+        } else {
+            let start = i;
+            while i < row.len() && i - start < 128 {
+                if row.get(i..i + 3).is_some_and(|w| w.iter().all(|v| Some(v) == w.first())) {
+                    break;
+                }
+                i += 1;
+            }
+            out.push((i - start - 1) as u8);
+            out.extend_from_slice(row.get(start..i).unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// One channel of straight RGBA `px` (`w` wide), rows packed with their sizes first.
+fn channel(px: &[u8], w: usize, c: usize) -> Vec<u8> {
+    let plane: Vec<u8> = px.as_chunks::<4>().0.iter().map(|p| p.get(c).copied().unwrap_or(0)).collect();
+    let rows: Vec<Vec<u8>> = if w == 0 { Vec::new() } else { plane.chunks(w).map(packbits).collect() };
+    let mut out = Vec::new();
+    put16(&mut out, 1);
+    for r in &rows {
+        put16(&mut out, u16::try_from(r.len()).unwrap_or(u16::MAX));
+    }
+    for r in rows {
+        out.extend_from_slice(&r);
+    }
+    out
+}
+
+fn unicode(out: &mut Vec<u8>, s: &str) {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    put32(out, len32(units.len()));
+    for u in units {
+        put16(out, u);
+    }
+}
+
+fn tagged(out: &mut Vec<u8>, key: &[u8; 4], data: &[u8]) {
+    let pad = (4 - data.len() % 4) % 4;
+    out.extend_from_slice(b"8BIM");
+    out.extend_from_slice(key);
+    put32(out, len32(data.len() + pad));
+    out.extend_from_slice(data);
+    out.extend(std::iter::repeat_n(0, pad));
+}
+
+/// A layer record (into `records`) and its channels (into `channels`).
+#[allow(clippy::too_many_arguments)]
+fn psd_record(
+    records: &mut Vec<u8>,
+    channels: &mut Vec<u8>,
+    name: &str,
+    picture: Option<&Raster>,
+    blend: LayerBlend,
+    opacity: f32,
+    clipped: bool,
+    visible: bool,
+    alpha_locked: bool,
+    divider: Option<u32>,
+) {
+    let (rect, data) = match picture {
+        Some(r) => {
+            let b = r.painted_bounds();
+            if b.is_empty() {
+                (
+                    [0u32; 4],
+                    vec![
+                        (0i16, channel(&[], 0, 0)),
+                        (1, channel(&[], 0, 1)),
+                        (2, channel(&[], 0, 2)),
+                        (-1, channel(&[], 0, 3)),
+                    ],
+                )
+            } else {
+                let mut px = r.read_rect(b);
+                for p in px.as_chunks_mut::<4>().0 {
+                    let a = u32::from(p[3]);
+                    if a > 0 && a < 255 {
+                        for c in &mut p[..3] {
+                            *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                        }
+                    }
+                }
+                let w = (b.x1 - b.x0).max(0) as usize;
+                let rect = [b.x0.max(0) as u32, b.y0.max(0) as u32, b.x1.max(0) as u32, b.y1.max(0) as u32];
+                (
+                    rect,
+                    [(0i16, 0usize), (1, 1), (2, 2), (-1, 3)]
+                        .into_iter()
+                        .map(|(id, c)| (id, channel(&px, w, c)))
+                        .collect(),
+                )
+            }
+        }
+        None => ([0; 4], Vec::new()),
+    };
+    let [left, top, right, bottom] = rect;
+    for v in [top, left, bottom, right] {
+        put32(records, v);
+    }
+    put16(records, u16::try_from(data.len()).unwrap_or(0));
+    for (id, bytes) in &data {
+        put16(records, *id as u16);
+        put32(records, len32(bytes.len()));
+    }
+    records.extend_from_slice(b"8BIM");
+    records.extend_from_slice(if divider == Some(3) { b"norm" } else { blend_key(blend) });
+    records.push((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+    records.push(u8::from(clipped));
+    let mut flags = 8u8;
+    if alpha_locked {
+        flags |= 1;
+    }
+    if !visible {
+        flags |= 2;
+    }
+    if divider.is_some() {
+        flags |= 16;
+    }
+    records.push(flags);
+    records.push(0);
+    let mut extra = Vec::new();
+    put32(&mut extra, 0);
+    put32(&mut extra, len32((data.len() + 1) * 8));
+    for _ in 0..=data.len() {
+        extra.extend_from_slice(&[0, 0, 255, 255, 0, 0, 255, 255]);
+    }
+    let bytes = name.as_bytes();
+    let short = bytes.get(..bytes.len().min(255)).unwrap_or_default();
+    extra.push(short.len() as u8);
+    extra.extend_from_slice(short);
+    while extra.len() % 4 != 0 {
+        extra.push(0);
+    }
+    let mut luni = Vec::new();
+    unicode(&mut luni, name);
+    tagged(&mut extra, b"luni", &luni);
+    if let Some(kind) = divider {
+        let mut d = kind.to_be_bytes().to_vec();
+        d.extend_from_slice(b"8BIM");
+        d.extend_from_slice(if kind == 3 { b"norm" } else { blend_key(blend) });
+        tagged(&mut extra, b"lsct", &d);
+    }
+    put32(records, len32(extra.len()));
+    records.extend_from_slice(&extra);
+    for (_, bytes) in data {
+        channels.extend_from_slice(&bytes);
+    }
+}
+
+/// The layers bottom first as a PSD writes them: a folder as its end marker, its layers, then its
+/// start.
+fn psd_layers(doc: &Document, list: &[Layer], records: &mut Vec<u8>, channels: &mut Vec<u8>, count: &mut u16) {
+    for l in list {
+        if l.draft {
+            continue;
+        }
+        if l.is_folder() {
+            psd_record(records, channels, "</Layer group>", None, l.blend, 1.0, false, true, false, Some(3));
+            *count += 1;
+            psd_layers(doc, &l.children, records, channels, count);
+            psd_record(
+                records,
+                channels,
+                &l.name,
+                None,
+                l.blend,
+                l.opacity,
+                l.clip,
+                l.visible,
+                false,
+                Some(if l.open { 1 } else { 2 }),
+            );
+        } else {
+            let pic = layer_picture(doc, l);
+            psd_record(
+                records,
+                channels,
+                &l.name,
+                Some(&pic),
+                l.blend,
+                l.opacity,
+                l.clip,
+                l.visible,
+                l.lock_alpha,
+                None,
+            );
+        }
+        *count += 1;
+    }
+}
+
+/// The document as a layered PSD (RGB, 8 bits, the flattened picture last).
+pub fn psd_bytes(doc: &Document) -> Vec<u8> {
+    let (w, h) = (doc.width, doc.height);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"8BPS");
+    put16(&mut out, 1);
+    out.extend_from_slice(&[0; 6]);
+    put16(&mut out, 4);
+    put32(&mut out, h);
+    put32(&mut out, w);
+    put16(&mut out, 8);
+    put16(&mut out, 3);
+    put32(&mut out, 0);
+    // the resolution
+    let mut res = Vec::new();
+    for _ in 0..2 {
+        put32(&mut res, doc.dpi << 16);
+        put16(&mut res, 1);
+        put16(&mut res, 1);
+    }
+    let mut resources = Vec::new();
+    resources.extend_from_slice(b"8BIM");
+    put16(&mut resources, 1005);
+    put16(&mut resources, 0);
+    put32(&mut resources, len32(res.len()));
+    resources.extend_from_slice(&res);
+    put32(&mut out, len32(resources.len()));
+    out.extend_from_slice(&resources);
+    // the layers, with the paper as the bottom one when it shows
+    let (mut records, mut channels, mut count) = (Vec::new(), Vec::new(), 0u16);
+    if doc.paper.visible {
+        let mut paper = Document::new(w, h, doc.dpi).blank_layer(0, "Paper".into(), LayerKind::Fill);
+        paper.fill = doc.paper.colour;
+        let pic = layer_picture(doc, &paper);
+        psd_record(
+            &mut records,
+            &mut channels,
+            "Paper",
+            Some(&pic),
+            LayerBlend::Mode(BlendMode::Normal),
+            1.0,
+            false,
+            true,
+            false,
+            None,
+        );
+        count += 1;
+    }
+    psd_layers(doc, &doc.layers, &mut records, &mut channels, &mut count);
+    let mut info = Vec::new();
+    put16(&mut info, count);
+    info.extend_from_slice(&records);
+    info.extend_from_slice(&channels);
+    if info.len() % 2 == 1 {
+        info.push(0);
+    }
+    let mut section = Vec::new();
+    put32(&mut section, len32(info.len()));
+    section.extend_from_slice(&info);
+    put32(&mut section, 0);
+    put32(&mut out, len32(section.len()));
+    out.extend_from_slice(&section);
+    // the flattened picture: four channels, packed
+    let flat = straight(&flattened(doc));
+    put16(&mut out, 1);
+    let wu = w.max(1) as usize;
+    let planes: Vec<Vec<Vec<u8>>> = (0..4)
+        .map(|c| {
+            let plane: Vec<u8> = flat.as_chunks::<4>().0.iter().map(|p| p.get(c).copied().unwrap_or(0)).collect();
+            plane.chunks(wu).map(packbits).collect()
+        })
+        .collect();
+    for p in &planes {
+        for r in p {
+            put16(&mut out, u16::try_from(r.len()).unwrap_or(u16::MAX));
+        }
+    }
+    for p in &planes {
+        for r in p {
+            out.extend_from_slice(r);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{Editor, PenState, Viewport};
+    use craftstudiopaint_engine::geom::Vec2;
+
+    fn painted() -> Editor {
+        let mut e = Editor::new(Document::new(160, 120, 144));
+        e.set_viewport(Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        let line = |e: &mut Editor, y: f32| {
+            e.stroke_begin(Vec2::new(100.0, y), PenState::new(1.0, 0.0));
+            for k in 1..=20 {
+                e.stroke_to(Vec2::new(100.0 + k as f32 * 10.0, y), PenState::new(1.0, k as f64 * 0.01));
+            }
+            e.stroke_end();
+        };
+        e.set_colour(Rgba::new(0.8, 0.2, 0.1, 1.0));
+        line(&mut e, 120.0);
+        e.add_folder();
+        e.add_vector_layer();
+        line(&mut e, 160.0);
+        e.add_layer();
+        e.add_mask();
+        e.toggle_layer_colour();
+        e.add_gradient_layer();
+        e.add_text_layer("Hi");
+        e
+    }
+
+    #[test]
+    fn a_project_reads_back_as_it_was_saved() {
+        let mut e = painted();
+        e.flush();
+        let bytes = project_bytes(e.document(), e.layer());
+        let (doc, chosen) = read_project(&bytes).expect("read");
+        assert_eq!(chosen, e.layer());
+        let (a, b) = (e.document(), &doc);
+        assert_eq!((b.width, b.height, b.dpi, b.paper), (a.width, a.height, a.dpi, a.paper));
+        let (la, lb) = (a.all(), b.all());
+        assert_eq!(la.len(), lb.len());
+        for (x, y) in la.iter().zip(&lb) {
+            assert_eq!(
+                (x.id, &x.name, x.kind, x.blend, x.opacity, x.visible),
+                (y.id, &y.name, y.kind, y.blend, y.opacity, y.visible)
+            );
+            assert_eq!(
+                (x.clip, x.locked, x.lock_alpha, x.draft, x.reference, x.colour),
+                (y.clip, y.locked, y.lock_alpha, y.draft, y.reference, y.colour)
+            );
+            assert_eq!(x.mask.is_some(), y.mask.is_some());
+            // every raster and text picture the same (vector lines are drawn again from their paths)
+            if x.kind == LayerKind::Vector {
+                assert_eq!(x.pixels.painted_bounds().is_empty(), y.pixels.painted_bounds().is_empty());
+            } else {
+                assert!(x.pixels == y.pixels, "{} pixels differ", x.name);
+            }
+            assert_eq!(x.strokes.len(), y.strokes.len());
+            assert_eq!(x.gradient, y.gradient);
+            assert_eq!(x.text, y.text);
+        }
+        // the strokes keep their sub tool
+        let v = lb.iter().find(|l| l.kind == LayerKind::Vector).expect("vector layer");
+        let w = la.iter().find(|l| l.kind == LayerKind::Vector).expect("vector layer");
+        assert_eq!(v.strokes[0].settings, w.strokes[0].settings);
+        // a new layer after reading gets a fresh id
+        let mut d = doc;
+        let id = d.add_layer();
+        assert!(la.iter().all(|l| l.id != id));
+    }
+
+    #[test]
+    fn damaged_files_are_refused_never_a_crash() {
+        let e = painted();
+        let bytes = project_bytes(e.document(), e.layer());
+        assert_eq!(read_project(b"hello"), Err(FileError::NotOurs));
+        let mut newer = bytes.clone();
+        newer[11] = 9;
+        assert_eq!(read_project(&newer), Err(FileError::Newer(9)));
+        // cut anywhere: an error or a document, never a panic
+        for cut in [9, 12, 20, 100, bytes.len() / 2, bytes.len() - 3] {
+            let _ = read_project(&bytes[..cut]);
+        }
+        // garbage in the pictures: read leniently
+        let mut bad = bytes.clone();
+        let n = bad.len();
+        for b in &mut bad[n - 200..] {
+            *b ^= 0x5A;
+        }
+        assert!(read_project(&bad).is_ok());
+    }
+
+    #[test]
+    fn png_and_psd_exports_hold_the_picture() {
+        let mut e = painted();
+        e.flush();
+        let png = png_bytes(e.document()).expect("png");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let dec = png::Decoder::new(std::io::Cursor::new(png.clone()));
+        let mut r = dec.read_info().expect("decode");
+        let mut buf = vec![0; r.output_buffer_size().expect("size")];
+        let info = r.next_frame(&mut buf).expect("frame");
+        assert_eq!((info.width, info.height), (160, 120));
+        // the paper shows white where nothing is painted (the gradient covers all, so check alpha)
+        assert!(buf.chunks(4).all(|p| p[3] == 255));
+        let psd = psd_bytes(e.document());
+        assert_eq!(&psd[..4], b"8BPS");
+        // channels 4, height, width
+        assert_eq!(&psd[12..14], &[0, 4]);
+        assert_eq!(u32::from_be_bytes([psd[14], psd[15], psd[16], psd[17]]), 120);
+        assert_eq!(u32::from_be_bytes([psd[18], psd[19], psd[20], psd[21]]), 160);
+        // layer names are there, the folder's start and end among them
+        let has = |s: &[u8]| psd.windows(s.len()).any(|w| w == s);
+        assert!(has(b"Layer 1") && has(b"</Layer group>") && has(b"Folder 1") && has(b"Paper"));
+        assert_eq!(packbits(&[7, 7, 7, 7, 1, 2]), vec![253, 7, 1, 1, 2]);
+    }
+}

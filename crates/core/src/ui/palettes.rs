@@ -1,0 +1,976 @@
+//! Each palette's inside, laid out as measured: the tool palette, the tool group, tool settings
+//! and brush size palettes, the colour wheel, sliders and set, the tool slider strip, the
+//! navigator, the layer palette and the layer properties.
+
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::subtool::{MAX_SIZE, MIN_SIZE};
+
+use super::Ui;
+use super::build::text_width;
+use super::draw::{Align, Out, R};
+use super::hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
+use super::icons::Icon;
+use super::images;
+use super::layout::{ICON, Palette, SMALL_ICON, TEXT};
+use super::theme::{Theme, with_alpha};
+use crate::commands::{Command, SIZE_STEPS};
+use crate::editor::Editor;
+use crate::layers::{self, LayerAction};
+use crate::panels::{self, Control};
+use crate::touch::{ToolMode, Touches};
+
+/// A slot of the tool palette: its icon, its name, the tool it holds (none: not built yet) and
+/// what the pointer does with it; whether a separator follows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    pub icon: Icon,
+    pub name: &'static str,
+    pub tool: Option<&'static str>,
+    pub mode: ToolMode,
+    pub group_end: bool,
+}
+
+const fn slot(icon: Icon, name: &'static str, tool: Option<&'static str>, mode: ToolMode, group_end: bool) -> Slot {
+    Slot { icon, name, tool, mode, group_end }
+}
+
+/// The tool palette, top to bottom, as measured (the first slot, downloads, isn't built: greyed).
+pub const SLOTS: [Slot; 21] = [
+    slot(Icon::Save, "Downloads", None, ToolMode::Draw, true),
+    slot(Icon::ToolPen, "Pen", Some("Pen"), ToolMode::Draw, false),
+    slot(Icon::ToolPencil, "Pencil", Some("Pencil"), ToolMode::Draw, false),
+    slot(Icon::ToolBrush, "Brush", Some("Brush"), ToolMode::Draw, false),
+    slot(Icon::ToolEraser, "Eraser", Some("Eraser"), ToolMode::Draw, false),
+    slot(Icon::ToolAirbrush, "Airbrush", Some("Airbrush"), ToolMode::Draw, false),
+    slot(Icon::ToolDecoration, "Decoration", Some("Decoration"), ToolMode::Draw, false),
+    slot(Icon::ToolBlend, "Blend", Some("Blend"), ToolMode::Draw, false),
+    slot(Icon::ToolLiquify, "Liquify", None, ToolMode::Draw, true),
+    slot(Icon::ToolSelection, "Selection area", None, ToolMode::Draw, false),
+    slot(Icon::ToolAutoSelect, "Auto select", None, ToolMode::Draw, false),
+    slot(Icon::ToolFill, "Fill", None, ToolMode::Draw, false),
+    slot(Icon::ToolGradient, "Gradient", None, ToolMode::Draw, true),
+    slot(Icon::ToolOperation, "Operation", None, ToolMode::Draw, false),
+    slot(Icon::ToolFigure, "Figure", None, ToolMode::Draw, false),
+    slot(Icon::ToolText, "Text", None, ToolMode::Draw, false),
+    slot(Icon::ToolBalloon, "Comic", None, ToolMode::Draw, false),
+    slot(Icon::ToolRuler, "Ruler", None, ToolMode::Draw, false),
+    slot(Icon::ToolCorrectLine, "Correct line", None, ToolMode::Draw, false),
+    slot(Icon::ToolMove, "Move", None, ToolMode::Hand, false),
+    slot(Icon::ToolEyedropper, "Eyedropper", None, ToolMode::Eyedropper, false),
+];
+
+/// A slot's pitch and its chosen square, the separator's room, units.
+const SLOT: f32 = 38.0;
+const SLOT_SQUARE: f32 = 37.0;
+const SLOT_SEPARATOR: f32 = 4.0 / 3.0;
+
+/// The view tools' and the eyedropper's sub tools.
+const MOVE_SUBS: [(&str, ToolMode, Icon); 3] = [
+    ("Hand", ToolMode::Hand, Icon::ToolMove),
+    ("Rotate", ToolMode::Rotate, Icon::RotateRight),
+    ("Zoom", ToolMode::Zoom, Icon::ZoomIn),
+];
+const EYEDROPPER_SUBS: [(&str, ToolMode, Icon); 1] =
+    [("Obtain display color", ToolMode::Eyedropper, Icon::ToolEyedropper)];
+
+/// Our own default colour set: 48 colours, eight to a row.
+pub const SWATCHES: [u32; 48] = [
+    0x000000, 0x404040, 0x808080, 0xB0B0B0, 0xD8D8D8, 0xFFFFFF, 0x6B4A2E, 0xC8A27A, //
+    0x7A1010, 0xC0392B, 0xE74C3C, 0xF1948A, 0xE67E22, 0xF5B041, 0xF7DC6F, 0xFDEBD0, //
+    0x145A32, 0x1E8449, 0x27AE60, 0x82E0AA, 0x0E6655, 0x17A589, 0x48C9B0, 0xA3E4D7, //
+    0x1B2631, 0x1A5276, 0x2471A3, 0x5DADE2, 0x154360, 0x2E86C1, 0x85C1E9, 0xD6EAF8, //
+    0x4A235A, 0x7D3C98, 0xAF7AC5, 0xD7BDE2, 0x78281F, 0xC2185B, 0xF06292, 0xF8BBD0, //
+    0x5D4037, 0x8D6E63, 0xBCAAA4, 0xF5CBA7, 0xFAD7A0, 0xFFE0B2, 0xD4AC0D, 0x7D6608, //
+];
+
+/// The slot holding tool `name` (the pencil's when there is none).
+pub fn slot_of_tool(name: &str) -> u8 {
+    SLOTS
+        .iter()
+        .position(|s| s.tool == Some(name))
+        .or_else(|| SLOTS.iter().position(|s| s.tool == Some("Pencil")))
+        .unwrap_or(0) as u8
+}
+
+/// What the pointer does with slot `i`.
+pub fn slot_mode(i: u8) -> ToolMode {
+    SLOTS.get(i as usize).map_or(ToolMode::Draw, |s| s.mode)
+}
+
+/// What the pointer does with slot `i`'s sub tool `sub`.
+pub fn slot_sub_mode(i: u8, sub: u8) -> ToolMode {
+    match slot_mode(i) {
+        ToolMode::Draw => ToolMode::Draw,
+        ToolMode::Eyedropper => ToolMode::Eyedropper,
+        _ => MOVE_SUBS.get(sub as usize).map_or(ToolMode::Hand, |s| s.1),
+    }
+}
+
+/// A palette's tab icon.
+pub fn tab_icon(p: Palette) -> Icon {
+    match p {
+        Palette::Tool => Icon::ToolPen,
+        Palette::ToolGroup => Icon::TabToolGroup,
+        Palette::ToolSettings => Icon::TabToolSettings,
+        Palette::BrushSize => Icon::TabBrushSize,
+        Palette::ColourWheel => Icon::TabColourWheel,
+        Palette::ColourSlider => Icon::TabColourSlider,
+        Palette::ColourSet => Icon::TabColourSet,
+        Palette::ToolSlider => Icon::TabToolSettings,
+        Palette::Navigator => Icon::TabNavigator,
+        Palette::Layer => Icon::TabLayer,
+        Palette::LayerProperty => Icon::TabLayerProperty,
+    }
+}
+
+/// Draws palette `p` in `r`.
+pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: R, th: &Theme) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    out.hit(r, Hit::Block);
+    out.clip(r);
+    match p {
+        Palette::Tool => tool_palette(out, ui, e, r, th),
+        Palette::ToolGroup => tool_group(out, ui, e, r, th),
+        Palette::ToolSettings => tool_settings(out, ui, e, r, th),
+        Palette::BrushSize => brush_sizes(out, ui, e, r, th),
+        Palette::ColourWheel => colour_wheel(out, ui, e, r, th),
+        Palette::ColourSlider => colour_slider(out, ui, e, r, th),
+        Palette::ColourSet => colour_set(out, ui, r, th),
+        Palette::ToolSlider => tool_slider(out, ui, e, r, th),
+        Palette::Navigator => navigator(out, ui, e, r, th),
+        Palette::Layer => layer_palette(out, ui, e, r, th),
+        Palette::LayerProperty => layer_property(out, ui, e, r, th),
+    }
+    let _ = t;
+    out.unclip();
+}
+
+/// A list scrolled in `view` (content `content` tall): records its extent, draws its scroll bar
+/// at the right (when it scrolls) and takes drags; returns the offset.
+fn scroll_list(out: &mut Out, ui: &mut Ui, id: ScrollId, view: R, content: f32, th: &Theme) -> f32 {
+    ui.extents.insert(id, (content, view.h));
+    let max = (content - view.h).max(0.0);
+    let offset = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, max);
+    ui.scroll.insert(id, offset);
+    out.hit(view, Hit::Scroll(id));
+    if max > 0.0 {
+        let bar = R::new(view.right() - 8.0, view.y, 8.0, view.h);
+        out.rect(bar, th.scroll_track);
+        let h = (view.h * view.h / content).max(16.0);
+        let y = bar.y + (bar.h - h) * offset / max;
+        out.round(R::new(bar.x + 1.5, y, 5.0, h), th.scroll_thumb, 2.0);
+        out.hit(bar, Hit::Slider(SliderId::List(id)));
+    }
+    offset
+}
+
+/// The main and sub colour icons, the main one's middle at (x, y); the clear colour's chip under
+/// them.
+fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, x: f32, y: f32, th: &Theme) {
+    let (main, sub) = ui.shown_colours(e);
+    let (mr, sr) = (11.5, 8.0);
+    let (sx, sy) = (x + 8.5, y + 8.5);
+    let draw_disc = |out: &mut Out, cx: f32, cy: f32, r: f32, c: Rgba, active: bool| {
+        out.disc(cx, cy, r + 1.5, if active { th.focus } else { th.separator });
+        out.disc(cx, cy, r, c.rgb_hex());
+    };
+    // the one in use in front
+    if ui.sub_active {
+        draw_disc(out, x, y, mr, main, false);
+        draw_disc(out, sx, sy, sr, sub, true);
+    } else {
+        draw_disc(out, sx, sy, sr, sub, false);
+        draw_disc(out, x, y, mr, main, true);
+    }
+    out.hit(R::new(x - mr, y - mr, 2.0 * mr, 2.0 * mr), Hit::MainColour);
+    // the sub colour's part showing below and right of the main one's
+    out.hit(R::new(sx - sr * 0.2, sy - sr * 0.2, sr * 1.2, sr * 1.2), Hit::SubColour);
+    let chip = R::new(x - 11.0, y + 19.0, 28.0, 9.0);
+    out.round(chip, th.icon, 4.5);
+    out.clip(chip.inset(1.5));
+    out.checker(chip.inset(1.5), 3.0, 0xFFFFFF, 0x9A9A9A);
+    out.unclip();
+}
+
+fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.list);
+    let content: f32 = SLOTS.iter().map(|s| SLOT + if s.group_end { SLOT_SEPARATOR } else { 0.0 }).sum::<f32>() + 60.0;
+    let offset = scroll_list(out, ui, ScrollId::Tools, r, content, th);
+    let mut y = r.y - offset;
+    let cx = r.x + (r.w - if content > r.h { 8.0 } else { 0.0 }) / 2.0;
+    for (i, s) in SLOTS.iter().enumerate() {
+        let cell = R::new(r.x, y, r.w, SLOT);
+        let square = R::new(cx - SLOT_SQUARE / 2.0, y + (SLOT - SLOT_SQUARE) / 2.0, SLOT_SQUARE, SLOT_SQUARE);
+        let available = s.tool.is_some() || s.mode != ToolMode::Draw;
+        let hit = Hit::Tool(i as u8);
+        if ui.slot == i as u8 {
+            out.rect(square, th.chosen_row);
+            out.outline(square, th.focus, 1.0, 0.0);
+        } else if available && ui.hover == Some(hit) {
+            out.rect(square, th.hover);
+        }
+        out.icon(square, s.icon, ICON, if available { th.icon } else { th.icon_disabled });
+        if available {
+            out.hit(cell, hit);
+        }
+        y += SLOT;
+        if s.group_end {
+            out.hline(cx - 17.5, cx + 17.5, y, th.separator);
+            y += SLOT_SEPARATOR;
+        }
+    }
+    // the colours at the foot
+    out.rect(R::new(r.x, y, r.w, (r.bottom() - y).max(0.0) + 400.0), th.bar);
+    colour_icons(out, ui, e, cx - 4.0, y + 17.0, th);
+    let _ = e;
+}
+
+fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.list);
+    let (foot, list_r) = r.split_bottom(24.0);
+    out.rect(foot, th.bar);
+    let reset = R::new(foot.right() - 26.0, foot.y, 24.0, foot.h);
+    out.icon(reset, Icon::ResetRotation, SMALL_ICON, th.icon);
+    out.hit(reset, Hit::Act(Action::ResetSubTool));
+    let slot = ui.slot;
+    let mode = slot_mode(slot);
+    // the group buttons: the tool's groups (a view tool's one group)
+    let (groups, chosen_group): (Vec<String>, usize) = match mode {
+        ToolMode::Draw => e
+            .tools()
+            .tool()
+            .map_or((Vec::new(), 0), |tool| (tool.groups.iter().map(|g| g.name.clone()).collect(), tool.selected)),
+        _ => (vec![SLOTS.get(slot as usize).map_or("", |s| s.name).to_owned()], 0),
+    };
+    let icon = SLOTS.get(slot as usize).map_or(Icon::ToolPen, |s| s.icon);
+    // the group row's height: its buttons wrap into rows
+    let widths: Vec<f32> = groups.iter().map(|n| (text_width(n, TEXT) + 40.0).max(148.0).min(r.w - 4.0)).collect();
+    let mut rows = 1.0;
+    let mut x = r.x + 2.0;
+    for w in &widths {
+        if x + w > r.right() - 2.0 && x > r.x + 2.0 {
+            x = r.x + 2.0;
+            rows += 1.0;
+        }
+        x += w + 2.0;
+    }
+    let head = 30.0 + (rows - 1.0) * 27.0;
+    out.rect(R::new(r.x, r.y, r.w, head), th.bar);
+    out.hline(r.x, r.right(), r.y + head - 1.0, th.splitter);
+    let mut x = r.x + 2.0;
+    let mut y = r.y + 2.5;
+    for (i, (name, w)) in groups.iter().zip(widths).enumerate() {
+        if x + w > r.right() - 2.0 && x > r.x + 2.0 {
+            x = r.x + 2.0;
+            y += 27.0;
+        }
+        let b = R::new(x, y, w, 25.0);
+        let hit = Hit::Group(i as u8);
+        out.round(
+            b,
+            if i == chosen_group {
+                th.chosen
+            } else if ui.hover == Some(hit) {
+                th.hover
+            } else {
+                th.bar
+            },
+            2.0,
+        );
+        out.icon(R::new(b.x + 3.0, b.y, 20.0, b.h), icon, SMALL_ICON, th.icon);
+        out.text(R::new(b.x + 26.0, b.y, b.w - 28.0, b.h), name.clone(), TEXT, th.text, Align::Left);
+        out.hit(b, hit);
+        x += w + 2.0;
+    }
+    let view = R::new(list_r.x, list_r.y + head, list_r.w, (list_r.h - head).max(0.0));
+    let names: Vec<(String, Option<u64>, Icon)> = match mode {
+        ToolMode::Draw => {
+            let set = e.tools();
+            let (t, g) = (set.current(), set.tool().map_or(0, |tool| tool.selected));
+            set.group().map_or(Vec::new(), |grp| {
+                grp.sub_tools
+                    .iter()
+                    .enumerate()
+                    .map(|(s, sub)| {
+                        (
+                            sub.name.clone(),
+                            Some(images::PREVIEW | ((t as u64) << 16) | ((g as u64) << 8) | s as u64),
+                            icon,
+                        )
+                    })
+                    .collect()
+            })
+        }
+        ToolMode::Eyedropper => EYEDROPPER_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), None, *i)).collect(),
+        _ => MOVE_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), None, *i)).collect(),
+    };
+    let chosen = match mode {
+        ToolMode::Draw => e.tools().group().map_or(0, |g| g.selected),
+        _ => ui.mode_sub as usize,
+    };
+    let row_h = 36.0;
+    out.clip(view);
+    let offset = scroll_list(out, ui, ScrollId::SubTools, view, names.len() as f32 * row_h, th);
+    let w = view.w - if names.len() as f32 * row_h > view.h { 8.0 } else { 0.0 };
+    for (i, (name, preview, icon)) in names.into_iter().enumerate() {
+        let row = R::new(view.x, view.y + i as f32 * row_h - offset, w, row_h - 1.0);
+        if row.bottom() < view.y || row.y > view.bottom() {
+            continue;
+        }
+        let hit = Hit::SubTool(i as u8);
+        if i == chosen {
+            out.rect(row, th.chosen_row);
+        } else if ui.hover == Some(hit) {
+            out.rect(row, th.hover);
+        }
+        out.hline(row.x, row.right(), row.bottom(), th.divider);
+        match preview {
+            Some(id) => {
+                let p = R::new(row.x + 6.0, row.y + 2.0, (row.w - 70.0).clamp(20.0, 150.0), row.h - 4.0);
+                let v = ui.images.want(id, p.w, p.h, ui.density, 1, 0.0);
+                out.image(p, id, v);
+            }
+            None => out.icon(R::new(row.x + 6.0, row.y, 30.0, row.h), icon, ICON, th.icon),
+        }
+        let tw = text_width(&name, TEXT);
+        let label = R::new(row.right() - tw - 10.0, row.y + 16.0, tw + 6.0, 17.0);
+        if i == chosen {
+            out.rect_a(label, with_alpha(0x000000, 0.18), 0.0);
+        }
+        out.text(R::new(label.x + 3.0, label.y, label.w - 3.0, label.h), name, TEXT, th.text, Align::Left);
+        out.hit(row, hit);
+    }
+    out.unclip();
+}
+
+fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    let (foot, list_r) = r.split_bottom(24.0);
+    let reset = R::new(foot.right() - 26.0, foot.y, 24.0, foot.h);
+    out.icon(reset, Icon::ResetRotation, SMALL_ICON, th.icon);
+    out.hit(reset, Hit::Act(Action::ResetSubTool));
+    // the sub tool's name over its stroke
+    let (head, body) = list_r.split_top(38.0);
+    let band = R::new(head.x, head.y, head.w - 26.0, head.h - 1.0);
+    if slot_mode(ui.slot) == ToolMode::Draw {
+        let v = ui.images.want(images::SETTINGS_PREVIEW, band.w, band.h, ui.density, e.revision() / 64, 0.0);
+        out.image(band, images::SETTINGS_PREVIEW, v);
+    } else {
+        out.rect(band, 0xE6E6E6);
+    }
+    let name = match slot_mode(ui.slot) {
+        ToolMode::Draw => e.tools().sub_tool().name.clone(),
+        _ => SLOTS.get(ui.slot as usize).map_or(String::new(), |s| s.name.to_owned()),
+    };
+    let chip = R::new(head.x + 1.0, head.y + 1.0, text_width(&name, TEXT) + 8.0, 16.0);
+    out.rect(chip, th.bar);
+    out.text(chip, name, TEXT, th.text, Align::Centre);
+    if slot_mode(ui.slot) != ToolMode::Draw {
+        return;
+    }
+    let rows = panels::property_rows(e);
+    let row_h = 33.0;
+    out.clip(body);
+    let offset = scroll_list(out, ui, ScrollId::Settings, body, rows.len() as f32 * row_h + 4.0, th);
+    let w = body.w - 8.0;
+    for (i, row) in rows.into_iter().enumerate() {
+        let y = body.y + 2.0 + i as f32 * row_h - offset;
+        if y + row_h < body.y || y > body.bottom() {
+            continue;
+        }
+        let x = body.x;
+        match row.control {
+            Control::Slider { min, max, step, value, unit, log } => {
+                out.text(R::new(x + 16.0, y + 1.0, w * 0.6, 17.0), row.label.clone(), TEXT, th.text, Align::Left);
+                let track = R::new(x + 16.0, y + 21.0, w * 0.48, 5.0);
+                out.rect(track, th.track);
+                let t = panels::slider_position(min, max, log, value);
+                out.rect(R::new(track.x, track.y, track.w * t, track.h), th.icon);
+                out.hit(R::new(track.x, y + 14.0, track.w, 19.0), Hit::Slider(SliderId::Prop(row.item)));
+                let shown = if step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
+                let _ = unit;
+                out.text(R::new(x, y, w - 30.0, row_h), shown, TEXT, th.text, Align::Right);
+                let up = R::new(x + w - 28.0, y + 5.0, 14.0, 11.0);
+                let down = R::new(x + w - 28.0, y + 17.0, 14.0, 11.0);
+                out.icon(up, Icon::ChevronUp, 10.0, th.icon);
+                out.icon(down, Icon::ChevronDown, 10.0, th.icon);
+                out.hit(up, Hit::Spin(SliderId::Prop(row.item), true));
+                out.hit(down, Hit::Spin(SliderId::Prop(row.item), false));
+            }
+            Control::Toggle { on } => {
+                let b = R::new(x + 16.0, y + 9.0, 15.0, 15.0);
+                out.rect(b, th.list);
+                out.outline(b, th.separator, 1.0, 0.0);
+                if on {
+                    out.icon(b, Icon::Check, 13.0, th.text);
+                }
+                out.text(R::new(x + 37.0, y, w - 40.0, row_h), row.label.clone(), TEXT, th.text, Align::Left);
+                out.hit(R::new(x, y, w, row_h), Hit::Toggle(ToggleId::Prop(row.item)));
+            }
+            Control::Choice { options, selected } => {
+                out.text(R::new(x + 16.0, y, w * 0.42, row_h), row.label.clone(), TEXT, th.text, Align::Left);
+                let field = R::new(x + w * 0.45, y + 5.0, w * 0.55 - 6.0, 23.0);
+                out.round(field, th.field, 2.0);
+                let shown = options.get(selected as usize).cloned().unwrap_or_default();
+                out.text(R::new(field.x + 4.0, field.y, field.w - 22.0, field.h), shown, TEXT, th.text, Align::Centre);
+                out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
+                out.hit(field, Hit::Choice(ChoiceId::Prop(row.item)));
+            }
+        }
+    }
+    out.unclip();
+}
+
+fn brush_sizes(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.list);
+    let cols = 6usize;
+    let cell_h = 33.0;
+    let rows = SIZE_STEPS.len().div_ceil(cols);
+    let offset = scroll_list(out, ui, ScrollId::BrushSizes, r, rows as f32 * cell_h, th);
+    let w = (r.w - if rows as f32 * cell_h > r.h { 8.0 } else { 0.0 }) / cols as f32;
+    let now = e.settings().size_px();
+    for (i, size) in SIZE_STEPS.iter().enumerate() {
+        let (c, row) = (i % cols, i / cols);
+        let cell = R::new(r.x + c as f32 * w, r.y + row as f32 * cell_h - offset, w, cell_h);
+        if cell.bottom() < r.y || cell.y > r.bottom() {
+            continue;
+        }
+        let hit = Hit::BrushPreset(i as u8);
+        let chosen = (size - now).abs() < 1e-3;
+        out.rect(
+            cell,
+            if chosen {
+                th.chosen_row
+            } else if ui.hover == Some(hit) {
+                th.hover
+            } else {
+                th.bar
+            },
+        );
+        out.outline(cell, th.surround, 1.0, 0.0);
+        let d = (size * 0.6).clamp(1.0, 26.0);
+        out.disc(cell.x + w / 2.0, cell.y + 3.0 + d.min(16.0) / 2.0 + (16.0 - d.min(16.0)) / 2.0, d / 2.0, 0xFFFFFF);
+        let label = if size.fract() == 0.0 { format!("{size:.0}") } else { format!("{size}") };
+        out.text(R::new(cell.x, cell.y + 18.0, w, 14.0), label, TEXT, th.text, Align::Centre);
+        out.hit(cell, hit);
+    }
+}
+
+fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    let size = 183.0f32.min(r.w - 20.0).min(r.h - 24.0).max(40.0);
+    let ring = R::new(r.x + (r.w - size) / 2.0, r.y + 7.0, size, size);
+    let thickness = 14.0 / 183.0;
+    let v = ui.images.want(images::RING, ring.w, ring.h, ui.density, 1, thickness);
+    out.image(ring, images::RING, v);
+    out.hit(ring, Hit::ColourRing);
+    let side = size * 100.0 / 183.0;
+    let square = ring.centred(side, side);
+    let hue = ui.hue;
+    let v = ui.images.want(images::SQUARE, square.w, square.h, ui.density, (hue * 10.0) as u64, hue);
+    out.image(square, images::SQUARE, v);
+    out.hit(square, Hit::ColourSquare);
+    // the markers: the hue on the ring, the colour in the square
+    let (_, s, val) = e.colour().to_hsv();
+    let a = images::hue_angle(hue).to_radians();
+    let mid = size / 2.0 * (1.0 - thickness / 2.0);
+    let (hx, hy) = (ring.x + size / 2.0 + mid * a.cos(), ring.y + size / 2.0 + mid * a.sin());
+    out.ring(hx, hy, 4.5, 0x000000, 1.5);
+    out.ring(hx, hy, 3.0, 0xFFFFFF, 1.5);
+    let (mx, my) = (square.x + s * square.w, square.y + (1.0 - val) * square.h);
+    out.ring(mx, my, 4.5, 0x000000, 1.0);
+    out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
+    colour_icons(out, ui, e, r.x + 20.0, r.bottom() - 46.0, th);
+    // H, S and V under the wheel
+    let (h, s, v) = ui.shown_colours(e).0.to_hsv();
+    let mut x = r.x + 76.0;
+    let y = r.bottom() - 18.0;
+    for (letter, value) in [("H", h.round()), ("S", (s * 100.0).round()), ("V", (v * 100.0).round())] {
+        let b = R::new(x, y + 2.0, 11.0, 11.0);
+        out.round(b, th.icon, 1.5);
+        out.text(b, letter, 9.0, th.bar, Align::Centre);
+        out.text(R::new(x + 12.0, y, 26.0, 15.0), format!("{value:.0}"), TEXT, th.text, Align::Right);
+        x += 42.0;
+    }
+}
+
+/// The colour pills under the colour sliders: the main and sub colours (the one in use rimmed),
+/// the clear colour.
+fn colour_pills(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
+    let (main, sub) = ui.shown_colours(e);
+    let w = ((r.w - 16.0) / 3.0).max(10.0);
+    let pills = [(main, Hit::MainColour, !ui.sub_active), (sub, Hit::SubColour, ui.sub_active)];
+    for (i, (c, hit, active)) in pills.into_iter().enumerate() {
+        let p = R::new(r.x + 4.0 + i as f32 * (w + 4.0), r.y, w, r.h);
+        out.round(p, if active { th.focus } else { th.separator }, r.h / 2.0);
+        out.round(p.inset(2.0), c.rgb_hex(), r.h / 2.0 - 2.0);
+        out.hit(p, hit);
+    }
+    let p = R::new(r.x + 4.0 + 2.0 * (w + 4.0), r.y, w, r.h);
+    out.round(p, th.separator, r.h / 2.0);
+    out.clip(p.inset(2.0));
+    out.checker(p.inset(2.0), 4.0, 0xFFFFFF, 0x9A9A9A);
+    out.unclip();
+}
+
+fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    // the mode's tabs down the left: RGB (the first shown), HSV
+    let strip = R::new(r.x + 2.0, r.y + 4.0, 18.0, 96.0);
+    out.rect(strip, th.header);
+    for (i, (label, hsv)) in [("RGB", false), ("HSV", true)].into_iter().enumerate() {
+        let b = R::new(strip.x, strip.y + i as f32 * 38.0, strip.w, 36.0);
+        if ui.slider_hsv == hsv {
+            out.rect(b, th.bar);
+        }
+        out.text(b, label, 8.0, if ui.slider_hsv == hsv { th.text } else { th.text_disabled }, Align::Centre);
+        out.hit(b, Hit::Act(Action::SliderHsv(hsv)));
+    }
+    let c = e.colour();
+    let (_, s, v) = c.to_hsv();
+    let rows: [(f32, &str, u64, SliderId, f32); 3] = if ui.slider_hsv {
+        [
+            (ui.hue / 360.0, "H", images::HUE_TRACK, SliderId::Hue, ui.hue.round()),
+            (s, "S", images::SATURATION_TRACK, SliderId::Saturation, (s * 100.0).round()),
+            (v, "V", images::VALUE_TRACK, SliderId::Value, (v * 100.0).round()),
+        ]
+    } else {
+        [
+            (c.r, "R", images::RED_TRACK, SliderId::Red, (c.r * 255.0).round()),
+            (c.g, "G", images::GREEN_TRACK, SliderId::Green, (c.g * 255.0).round()),
+            (c.b, "B", images::BLUE_TRACK, SliderId::Blue, (c.b * 255.0).round()),
+        ]
+    };
+    let left = strip.right() + 4.0;
+    for (i, (t, letter, id, slider, shown)) in rows.into_iter().enumerate() {
+        let y = r.y + 6.0 + i as f32 * 32.0;
+        out.text(R::new(left, y, 14.0, 22.0), letter, TEXT, th.text, Align::Left);
+        let track = R::new(left + 16.0, y + 7.0, (r.right() - left - 70.0).max(10.0), 9.0);
+        let key = (u64::from(c.rgb_hex()) << 16) | (ui.hue as u64);
+        let ver = ui.images.want(id, track.w, track.h, ui.density, key, 0.0);
+        out.image(track, id, ver);
+        out.outline(track, th.splitter, 1.0, 0.0);
+        // the marker: a small wedge under the track
+        let mx = track.x + track.w * t.clamp(0.0, 1.0);
+        out.line(mx - 3.0, track.bottom() + 5.0, mx, track.bottom() + 1.0, th.text, 1.0);
+        out.line(mx, track.bottom() + 1.0, mx + 3.0, track.bottom() + 5.0, th.text, 1.0);
+        out.hit(R::new(track.x, y, track.w, 22.0), Hit::Slider(slider));
+        out.text(R::new(track.right(), y, 36.0, 22.0), format!("{shown:.0}"), TEXT, th.text, Align::Right);
+        let up = R::new(r.right() - 16.0, y + 1.0, 12.0, 10.0);
+        let down = R::new(r.right() - 16.0, y + 11.0, 12.0, 10.0);
+        out.icon(up, Icon::ChevronUp, 9.0, th.icon);
+        out.icon(down, Icon::ChevronDown, 9.0, th.icon);
+        if !ui.slider_hsv {
+            out.hit(up, Hit::Spin(slider, true));
+            out.hit(down, Hit::Spin(slider, false));
+        }
+    }
+    colour_pills(out, ui, e, R::new(r.x, r.y + 112.0, r.w, 22.0), th);
+}
+
+fn colour_set(out: &mut Out, ui: &mut Ui, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    let (head, body) = r.split_top(28.0);
+    let field = R::new(head.x + 4.0, head.y + 3.0, (head.w * 0.72).min(160.0), 22.0);
+    out.round(field, th.field, 2.0);
+    out.text(R::new(field.x, field.y, field.w - 18.0, field.h), "Basic colors", TEXT, th.text, Align::Centre);
+    out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
+    let cell = 24.0;
+    let gap = 2.0 / 3.0;
+    let rows = SWATCHES.len().div_ceil(8);
+    let offset = scroll_list(out, ui, ScrollId::ColourSet, body, rows as f32 * (cell + gap) + 4.0, th);
+    out.clip(body);
+    for (i, c) in SWATCHES.iter().enumerate() {
+        let (col, row) = (i % 8, i / 8);
+        let b = R::new(
+            body.x + 2.0 + col as f32 * (cell + gap),
+            body.y + 2.0 + row as f32 * (cell + gap) - offset,
+            cell,
+            cell,
+        );
+        out.rect(b, *c);
+        out.hit(b, Hit::Swatch(i as u8));
+    }
+    out.unclip();
+}
+
+fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    let cx = r.x + r.w / 2.0;
+    let disc_r = (r.w / 2.0 - 2.0).min(16.5);
+    let readout = |out: &mut Out, y: f32, top: String, bottom: &str| {
+        out.disc(cx, y, disc_r, th.readout);
+        out.text(R::new(cx - disc_r, y - 12.0, 2.0 * disc_r, 13.0), top, TEXT - 0.5, th.readout_text, Align::Centre);
+        out.text(R::new(cx - disc_r, y, 2.0 * disc_r, 13.0), bottom, TEXT - 0.5, th.readout_text, Align::Centre);
+    };
+    let split = r.y + r.h * 0.47;
+    // the brush size: its readout and a slider (the top the biggest)
+    let size = e.settings().size_px();
+    let y0 = r.y + 6.0 + disc_r;
+    readout(out, y0, if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") }, "px");
+    let track = R::new(cx - 1.5, y0 + disc_r + 10.0, 3.0, (split - y0 - disc_r - 20.0).max(10.0));
+    let t = panels::slider_position(MIN_SIZE, MAX_SIZE, true, size);
+    let ky = track.bottom() - t * track.h;
+    out.rect(track, th.track);
+    out.rect(R::new(track.x, ky, track.w, track.bottom() - ky), th.track_fill);
+    out.disc(cx, ky, 10.0, th.track_fill);
+    out.hit(R::new(r.x, track.y, r.w, track.h), Hit::Slider(SliderId::BrushSize));
+    // the opacity
+    let opacity = e.settings().ink.opacity;
+    let y1 = split + 6.0 + disc_r;
+    readout(out, y1, format!("{opacity:.0}"), "%");
+    let track = R::new(cx - 3.0, y1 + disc_r + 10.0, 6.0, (r.bottom() - y1 - disc_r - 20.0).max(10.0));
+    let v = ui.images.want(images::OPACITY_TRACK, track.w, track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
+    out.image(track, images::OPACITY_TRACK, v);
+    let ky = track.bottom() - opacity / 100.0 * track.h;
+    out.disc(cx, ky, 10.0, th.track_fill);
+    out.hit(R::new(r.x, track.y, r.w, track.h), Hit::Slider(SliderId::Opacity));
+}
+
+/// A navigator row: its number, where its wedge stands, its slider, its buttons (icon, what it
+/// does, whether it lights while the view is mirrored).
+type NavRow<'a> = (String, f32, SliderId, &'a [(Icon, Action, bool)]);
+
+fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    let (rows, preview) = r.split_bottom(52.0);
+    out.rect(preview, th.surround);
+    let img = preview.inset(3.0);
+    let v = ui.images.want(images::NAVIGATOR, img.w, img.h, ui.density, e.revision(), 0.0);
+    out.image(img, images::NAVIGATOR, v);
+    out.hit(img, Hit::NavPreview);
+    // the part in view, framed in red
+    let (cw, ch) = e.canvas_size();
+    let (s, ox, oy) = images::fit(cw, ch, img.w, img.h);
+    let c = ui.canvas_rect();
+    let d = ui.density;
+    if let Some(inv) = e.to_screen().inverse() {
+        let corners = [(c.x, c.y), (c.right(), c.y), (c.right(), c.bottom()), (c.x, c.bottom())]
+            .map(|(x, y)| inv.apply(Vec2::new(x * d, y * d)))
+            .map(|p| (img.x + ox + p.x * s, img.y + oy + p.y * s));
+        out.clip(preview);
+        for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+            out.line(a.0, a.1, b.0, b.1, 0xFF0000, 1.5);
+        }
+        out.unclip();
+    }
+    // zoom and angle: a number, a wedge, buttons
+    let row = |i: f32| R::new(rows.x, rows.y + 2.0 + i * 25.0, rows.w, 24.0);
+    let flipped = e.flipped();
+    let lines: [NavRow<'_>; 2] = [
+        (
+            format!("{:.1}", e.zoom() * 100.0),
+            super::build::zoom_position(e.zoom()),
+            SliderId::Zoom,
+            &[
+                (Icon::ZoomOut, Action::Cmd(Command::ZoomOut), false),
+                (Icon::ZoomIn, Action::Cmd(Command::ZoomIn), false),
+                (Icon::ActualSize, Action::Cmd(Command::ActualSize), false),
+                (Icon::FitNavigator, Action::FitNavigator, false),
+                (Icon::Fit, Action::Cmd(Command::Fit), false),
+            ],
+        ),
+        (
+            format!("{:.1}", e.rotation_degrees()),
+            (e.rotation_degrees() + 180.0) / 360.0,
+            SliderId::Angle,
+            &[
+                (Icon::RotateLeft, Action::Cmd(Command::RotateLeft), false),
+                (Icon::RotateRight, Action::Cmd(Command::RotateRight), false),
+                (Icon::ResetRotation, Action::Cmd(Command::ResetRotation), false),
+                (Icon::FlipHorizontal, Action::Cmd(Command::FlipHorizontal), true),
+                (Icon::FlipVertical, Action::FlipVertical, false),
+            ],
+        ),
+    ];
+    for (i, (value, t, slider, buttons)) in lines.into_iter().enumerate() {
+        let r = row(i as f32);
+        let field = R::new(r.x + 4.0, r.y + 3.0, 50.0, 18.0);
+        out.rect(field, th.list);
+        out.text(R::new(field.x + 3.0, field.y, field.w - 4.0, field.h), value, TEXT - 1.0, th.text, Align::Left);
+        let wedge = R::new(field.right() + 2.0, r.y + 3.0, 44.0, 18.0);
+        out.rect(wedge, th.track);
+        out.rect(R::new(wedge.x, wedge.y + 8.0, wedge.w * t.clamp(0.0, 1.0), 10.0), th.scroll_thumb);
+        out.rect(R::new(wedge.x + wedge.w * t.clamp(0.0, 1.0) - 1.0, wedge.y, 2.0, wedge.h), th.icon);
+        out.hit(wedge, Hit::Slider(slider));
+        let mut x = r.right() - 2.0 - buttons.len() as f32 * 23.0;
+        for (icon, action, lights) in buttons.iter() {
+            let b = R::new(x, r.y, 22.0, 24.0);
+            let hit = Hit::Act(*action);
+            if *lights && flipped {
+                out.rect(b, th.chosen);
+            } else if ui.hover == Some(hit) {
+                out.rect(b, th.hover);
+            }
+            out.icon(b, *icon, 16.0, th.icon);
+            out.hit(b, hit);
+            x += 23.0;
+        }
+    }
+}
+
+fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    let p = layers::layer_panel(e);
+    let doc = e.document();
+    // the mode and the opacity
+    let top = R::new(r.x, r.y + 2.0, r.w, 22.0);
+    // the palette's own colour (not built yet: shown, not usable)
+    let colour_b = R::new(top.x + 3.0, top.y, 26.0, 21.0);
+    out.round(colour_b, th.field, 2.0);
+    out.outline(R::new(colour_b.x + 5.0, colour_b.y + 5.0, 11.0, 11.0), th.icon_disabled, 1.0, 0.0);
+    let mode = R::new(colour_b.right() + 3.0, top.y, 84.0, 21.0);
+    out.round(mode, th.field, 2.0);
+    let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
+    out.text(R::new(mode.x + 4.0, mode.y, mode.w - 20.0, mode.h), mode_name, TEXT, th.text, Align::Centre);
+    out.icon(R::new(mode.right() - 17.0, mode.y, 16.0, mode.h), Icon::ChevronDown, 12.0, th.icon);
+    out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
+    let value_w = 40.0;
+    let slider = R::new(mode.right() + 6.0, top.y + 2.0, (top.right() - mode.right() - 12.0 - value_w).max(10.0), 17.0);
+    out.checker(slider, 4.0, th.checker_a, th.checker_b);
+    let t = p.opacity / 100.0;
+    out.rect_a(R::new(slider.x, slider.y, slider.w * t, slider.h), with_alpha(th.track_fill, 0.85), 0.0);
+    out.rect(R::new(slider.x + slider.w * t - 1.0, slider.y, 2.0, slider.h), th.text);
+    out.hit(slider, Hit::Slider(SliderId::LayerOpacity));
+    out.text(
+        R::new(slider.right(), top.y, value_w - 12.0, top.h),
+        format!("{:.0}", p.opacity),
+        TEXT,
+        th.text,
+        Align::Right,
+    );
+    let up = R::new(top.right() - 13.0, top.y, 12.0, 10.0);
+    let down = R::new(top.right() - 13.0, top.y + 10.0, 12.0, 10.0);
+    out.icon(up, Icon::ChevronUp, 9.0, th.icon);
+    out.icon(down, Icon::ChevronDown, 9.0, th.icon);
+    out.hit(up, Hit::Spin(SliderId::LayerOpacity, true));
+    out.hit(down, Hit::Spin(SliderId::LayerOpacity, false));
+    // the flags, then the actions
+    let button_of = |a: LayerAction| p.buttons.iter().find(|b| b.action == a);
+    // as measured, left to right (none: a button whose job isn't built yet, shown greyed)
+    let flags = [
+        (Icon::Clip, Some(LayerAction::Clip)),
+        (Icon::Reference, Some(LayerAction::Reference)),
+        (Icon::Draft, Some(LayerAction::Draft)),
+        (Icon::Lock, Some(LayerAction::Lock)),
+        (Icon::LockAlpha, Some(LayerAction::LockAlpha)),
+        (Icon::Mask, Some(LayerAction::MaskOnOff)),
+        (Icon::ToolRuler, None),
+        (Icon::LayerColour, Some(LayerAction::LayerColour)),
+    ];
+    let actions = [
+        (Icon::NewRaster, Some(LayerAction::NewLayer)),
+        (Icon::NewVector, Some(LayerAction::NewVector)),
+        (Icon::NewFolder, Some(LayerAction::NewFolder)),
+        (Icon::TransferDown, None),
+        (Icon::MergeDown, None),
+        (Icon::Mask, Some(LayerAction::Mask)),
+        (Icon::ApplyMask, None),
+        (Icon::Delete, Some(LayerAction::Delete)),
+    ];
+    for (row, list, right) in [(1.0, &flags[..], false), (2.0, &actions[..], true)] {
+        let y = r.y + 2.0 + row * 25.0;
+        let mut x = if right { r.right() - 4.0 - list.len() as f32 * 25.0 } else { r.x + 4.0 + 8.0 };
+        for (icon, a) in list {
+            let b = R::new(x, y, 24.0, 23.0);
+            x += 25.0;
+            let Some(a) = *a else {
+                out.icon(b, *icon, 16.0, th.icon_disabled);
+                continue;
+            };
+            let (on, enabled) = button_of(a).map_or((false, true), |b| (b.on && !right, b.enabled));
+            let hit = Hit::Act(Action::Layer(a));
+            if on {
+                out.rect(b, th.chosen);
+            } else if enabled && ui.hover == Some(hit) {
+                out.rect(b, th.hover);
+            }
+            out.icon(b, *icon, 16.0, if enabled { th.icon } else { th.icon_disabled });
+            if enabled {
+                out.hit(b, hit);
+            }
+        }
+    }
+    let list_top = r.y + 2.0 + 3.0 * 25.0;
+    out.hline(r.x, r.right(), list_top, th.splitter);
+    let view = R::new(r.x, list_top + 1.0, r.w, (r.bottom() - list_top - 1.0).max(0.0));
+    out.rect(view, th.list);
+    let row_h = 34.0;
+    let n = p.rows.len() + 1;
+    out.clip(view);
+    let offset = scroll_list(out, ui, ScrollId::Layers, view, n as f32 * row_h, th);
+    let w = view.w - if n as f32 * row_h > view.h { 8.0 } else { 0.0 };
+    let mut y = view.y - offset;
+    for row in &p.rows {
+        let rr = R::new(view.x, y, w, row_h - 2.0);
+        y += row_h;
+        if rr.bottom() < view.y || rr.y > view.bottom() {
+            continue;
+        }
+        let indent = row.depth as f32 * 12.0;
+        let body = R::new(rr.x + 46.0, rr.y, rr.w - 46.0, rr.h);
+        if row.selected {
+            out.rect(body, th.chosen_row);
+        }
+        out.rect(R::new(rr.x, rr.bottom(), rr.w, 2.0), th.divider);
+        out.vline(rr.x + 24.0, rr.y, rr.bottom(), th.divider);
+        out.vline(rr.x + 46.0, rr.y, rr.bottom(), th.divider);
+        let eye = R::new(rr.x, rr.y, 24.0, rr.h);
+        if row.visible {
+            out.icon(eye, Icon::Eye, 16.0, th.icon);
+        }
+        out.hit(eye, Hit::LayerEye(row.id));
+        let target = R::new(rr.x + 24.0, rr.y, 22.0, rr.h);
+        if row.selected {
+            let icon = if e.on_mask() { Icon::Mask } else { Icon::PenEdit };
+            out.icon(target, icon, 15.0, th.icon);
+        }
+        let text_colour = if row.selected { th.text_chosen } else { th.text };
+        let mut x = body.x + 4.0 + indent;
+        if row.folder {
+            let arrow = R::new(x, rr.y, 14.0, rr.h);
+            out.icon(arrow, if row.open { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0, th.icon);
+            out.hit(arrow, Hit::LayerFolder(row.id));
+            x += 14.0;
+            out.icon(R::new(x, rr.y + 5.0, 32.0, 24.0), Icon::Folder, 20.0, th.icon);
+        } else {
+            let thumb = R::new(x, rr.y + 5.0, 32.0, 23.0);
+            let id = images::THUMBNAIL + row.id;
+            let v = ui.images.want(id, thumb.w, thumb.h, ui.density, e.revision(), 0.0);
+            out.rect(thumb, th.divider);
+            out.image(thumb, id, v);
+            if doc.layer(row.id).is_some_and(|l| l.clip) {
+                out.rect(R::new(thumb.x - 3.0, thumb.y, 2.0, thumb.h), 0xD03030);
+            }
+        }
+        let tx = x + 38.0;
+        out.text(
+            R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0),
+            row.summary.clone(),
+            TEXT - 1.0,
+            text_colour,
+            Align::Left,
+        );
+        out.text(
+            R::new(tx, rr.y + 16.0, rr.right() - tx - 2.0, 16.0),
+            row.name.clone(),
+            TEXT,
+            text_colour,
+            Align::Left,
+        );
+        out.hit(R::new(body.x, rr.y, body.w, rr.h), Hit::LayerRow(row.id));
+        if row.folder {
+            out.hit(R::new(body.x + 4.0 + indent, rr.y, 14.0, rr.h), Hit::LayerFolder(row.id));
+        }
+    }
+    // the paper
+    let rr = R::new(view.x, y, w, row_h - 2.0);
+    out.rect(R::new(rr.x, rr.bottom(), rr.w, 2.0), th.divider);
+    out.vline(rr.x + 24.0, rr.y, rr.bottom(), th.divider);
+    out.vline(rr.x + 46.0, rr.y, rr.bottom(), th.divider);
+    let eye = R::new(rr.x, rr.y, 24.0, rr.h);
+    if doc.paper.visible {
+        out.icon(eye, Icon::Eye, 16.0, th.icon);
+    }
+    out.hit(eye, Hit::PaperEye);
+    let thumb = R::new(rr.x + 50.0, rr.y + 5.0, 32.0, 23.0);
+    out.rect(thumb, doc.paper.colour.rgb_hex());
+    out.icon(R::new(thumb.right() + 2.0, rr.y, 18.0, rr.h), Icon::Paper, 15.0, th.icon);
+    out.text(R::new(thumb.right() + 22.0, rr.y + 10.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
+    out.unclip();
+}
+
+fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    let layer = e.document().layer(e.layer());
+    let group = |out: &mut Out, y: f32, title: &str| {
+        let w = text_width(title, TEXT);
+        out.text(R::new(r.x + 10.0, y, w + 4.0, 18.0), title, TEXT, th.text, Align::Left);
+        out.hline(r.x + 14.0 + w, r.right() - 6.0, y + 9.0, th.separator);
+    };
+    // the effects: border (not built yet), layer colour, tone
+    group(out, r.y + 4.0, "Effect");
+    let buttons = R::new(r.right() - 6.0 - 3.0 * 25.0 - 6.0, r.y + 24.0, 3.0 * 25.0 + 6.0, 24.0);
+    out.round(buttons, th.field, 2.0);
+    let effects = [
+        (Icon::Border, None, false),
+        (Icon::LayerColour, Some(Action::Layer(LayerAction::LayerColour)), layer.is_some_and(|l| l.colour.on)),
+        (Icon::Tone, Some(Action::ToggleTone), layer.is_some_and(|l| l.tone.is_some())),
+    ];
+    for (i, (icon, action, on)) in effects.into_iter().enumerate() {
+        let b = R::new(buttons.x + 3.0 + i as f32 * 25.0, buttons.y, 24.0, 24.0);
+        if on {
+            out.rect(b, th.chosen);
+        }
+        out.icon(b, icon, 16.0, if action.is_some() { th.icon } else { th.icon_disabled });
+        if let Some(a) = action {
+            out.hit(b, Hit::Act(a));
+        }
+    }
+    let mut y = r.y + 56.0;
+    if let Some(l) = layer.filter(|l| l.colour.on) {
+        out.text(R::new(r.x + 14.0, y, 120.0, 22.0), "Layer color", TEXT, th.text, Align::Left);
+        let sw = R::new(r.right() - 64.0, y + 3.0, 24.0, 17.0);
+        out.rect(sw, l.colour.main.rgb_hex());
+        out.outline(sw, th.splitter, 1.0, 0.0);
+        let sw2 = R::new(sw.right() + 8.0, sw.y, 24.0, 17.0);
+        out.rect(sw2, l.colour.sub.rgb_hex());
+        out.outline(sw2, th.splitter, 1.0, 0.0);
+        y += 28.0;
+    }
+    if let Some(tone) = layer.and_then(|l| l.tone) {
+        out.text(
+            R::new(r.x + 14.0, y, r.w - 28.0, 22.0),
+            format!("Frequency  {:.1}    Angle  {:.0}", tone.frequency, tone.angle),
+            TEXT,
+            th.text,
+            Align::Left,
+        );
+        y += 28.0;
+    }
+    // the expression colour (colour only for now)
+    group(out, y, "Expression color");
+    let field = R::new(r.x + 14.0, y + 22.0, (r.w - 28.0).min(160.0), 24.0);
+    out.round(field, th.field, 2.0);
+    out.text(R::new(field.x, field.y, field.w - 18.0, field.h), "Color", TEXT, th.text_disabled, Align::Centre);
+    out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon_disabled);
+    let y = y + 56.0;
+    if let Some(text) = layer.and_then(|l| l.text.as_ref()) {
+        group(out, y, "Text");
+        let f = R::new(r.x + 10.0, y + 22.0, r.w - 20.0, 24.0);
+        out.rect(f, th.list);
+        out.outline(f, th.splitter, 1.0, 0.0);
+        if ui.field.as_ref().is_none_or(|(id, _)| *id != FieldId::LayerText) {
+            let first = text.text.lines().next().unwrap_or("").to_owned();
+            out.text(R::new(f.x + 5.0, f.y, f.w - 8.0, f.h), first, TEXT, th.text, Align::Left);
+        }
+        out.hit(f, Hit::Field(FieldId::LayerText));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slots_hold_the_tools_in_the_measured_order() {
+        let names: Vec<&str> = SLOTS.iter().map(|s| s.name).collect();
+        assert_eq!(&names[1..9], &["Pen", "Pencil", "Brush", "Eraser", "Airbrush", "Decoration", "Blend", "Liquify"]);
+        assert_eq!((names[0], names.last()), ("Downloads", Some(&"Eyedropper")));
+        // separators after the downloads, Liquify and Gradient
+        let ends: Vec<usize> = SLOTS.iter().enumerate().filter(|(_, s)| s.group_end).map(|(i, _)| i).collect();
+        assert_eq!(ends, vec![0, 8, 12]);
+        // every brush tool of the default set has its slot
+        for t in craftstudiopaint_engine::tools::ToolSet::defaults().tools {
+            assert!(SLOTS.iter().any(|s| s.tool == Some(t.name.as_str())), "{}", t.name);
+        }
+        assert_eq!(SLOTS[slot_of_tool("Pencil") as usize].name, "Pencil");
+        assert_eq!(slot_mode(19), ToolMode::Hand);
+        assert_eq!(slot_sub_mode(19, 1), ToolMode::Rotate);
+        assert_eq!(slot_sub_mode(20, 0), ToolMode::Eyedropper);
+        assert_eq!(SWATCHES.len() % 8, 0);
+    }
+}

@@ -1,0 +1,247 @@
+//! The menu bar's menus: what each holds (only what the app can do), its keys and its state.
+
+use super::hits::Action;
+use super::layout::LayoutKind;
+use crate::commands::Command;
+use crate::editor::Editor;
+use crate::layers::LayerAction;
+
+/// The menu bar's titles, left to right.
+pub const TITLES: [&str; 10] =
+    ["File", "Edit", "Story", "Animation", "Layer", "Select", "View", "Filter", "Window", "Help"];
+
+/// One line of a menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub label: String,
+    pub keys: &'static str,
+    pub action: Option<Action>,
+    pub enabled: bool,
+    /// Shows a tick.
+    pub checked: bool,
+    /// A submenu's lines.
+    pub sub: Vec<Item>,
+    /// A separator line (nothing else of it shows).
+    pub separator: bool,
+}
+
+fn item(label: &str, keys: &'static str, action: Action, enabled: bool) -> Item {
+    Item {
+        label: label.to_owned(),
+        keys,
+        action: Some(action),
+        enabled,
+        checked: false,
+        sub: Vec::new(),
+        separator: false,
+    }
+}
+
+fn checked(label: &str, keys: &'static str, action: Action, enabled: bool, on: bool) -> Item {
+    Item { checked: on, ..item(label, keys, action, enabled) }
+}
+
+fn sub(label: &str, items: Vec<Item>) -> Item {
+    let enabled = items.iter().any(|i| i.enabled);
+    Item { label: label.to_owned(), keys: "", action: None, enabled, checked: false, sub: items, separator: false }
+}
+
+fn sep() -> Item {
+    Item {
+        label: String::new(),
+        keys: "",
+        action: None,
+        enabled: false,
+        checked: false,
+        sub: Vec::new(),
+        separator: true,
+    }
+}
+
+/// A menu with nothing the app can do yet.
+fn nothing_yet() -> Vec<Item> {
+    vec![item("(Nothing here yet)", "", Action::Nothing, false)]
+}
+
+/// The lines of menu `index` for the editor as it stands; `desktop` adds Quit.
+pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<Item> {
+    let doc = e.document();
+    let layer = doc.layer(e.layer());
+    let raster = layer.is_some_and(|l| !l.is_folder());
+    let paintable = layer.is_some_and(|l| l.paintable());
+    let has_mask = layer.is_some_and(|l| l.mask.is_some());
+    let flag = |f: fn(&craftstudiopaint_engine::document::Layer) -> bool| layer.is_some_and(f);
+    match index {
+        0 => {
+            let mut v = vec![
+                item("New...", "Ctrl+N", Action::New, true),
+                item("Open...", "Ctrl+O", Action::Open, true),
+                sep(),
+                item("Save", "Ctrl+S", Action::Save, true),
+                item("Save as...", "Shift+Alt+S", Action::SaveAs, true),
+                sep(),
+                sub(
+                    "Export (Single Layer)",
+                    vec![
+                        item(".png (PNG)", "", Action::ExportPng, true),
+                        item(".psd (Photoshop Document)", "", Action::ExportPsd, true),
+                    ],
+                ),
+                sep(),
+                item("Preferences...", "Ctrl+K", Action::Preferences, true),
+            ];
+            if desktop {
+                v.push(sep());
+                v.push(item("Quit", "Ctrl+Q", Action::Quit, true));
+            }
+            v
+        }
+        1 => vec![
+            item("Undo", "Ctrl+Z", Action::Cmd(Command::Undo), e.can_undo()),
+            item("Redo", "Ctrl+Y", Action::Cmd(Command::Redo), e.can_redo()),
+            sep(),
+            item("Clear", "Del", Action::Clear, paintable),
+            item("Fill", "Alt+Del", Action::Fill, paintable),
+        ],
+        4 => vec![
+            item("New Raster Layer", "Shift+Ctrl+N", Action::Layer(LayerAction::NewLayer), true),
+            sub(
+                "New Layer",
+                vec![
+                    item("Raster Layer", "", Action::Layer(LayerAction::NewLayer), true),
+                    item("Vector Layer", "", Action::Layer(LayerAction::NewVector), true),
+                    item("Gradient", "", Action::Layer(LayerAction::NewGradient), true),
+                    item("Fill", "", Action::Layer(LayerAction::NewFill), true),
+                    item("Tone", "", Action::Layer(LayerAction::NewTone), true),
+                    item("Text", "", Action::Layer(LayerAction::NewText), true),
+                ],
+            ),
+            item("New Layer Folder", "", Action::Layer(LayerAction::NewFolder), true),
+            sep(),
+            item("Delete Layer", "", Action::Layer(LayerAction::Delete), doc.raster_count() > 1 || !raster),
+            sep(),
+            sub(
+                "Layer Mask",
+                vec![
+                    item("Create Layer Mask", "", Action::Layer(LayerAction::Mask), !has_mask),
+                    item("Delete Mask", "", Action::Layer(LayerAction::Mask), has_mask),
+                    checked(
+                        "Enable Mask",
+                        "",
+                        Action::Layer(LayerAction::MaskOnOff),
+                        has_mask,
+                        flag(|l| l.mask.as_ref().is_some_and(|m| m.enabled)),
+                    ),
+                    checked("Edit Mask", "", Action::Layer(LayerAction::EditMask), has_mask && paintable, e.on_mask()),
+                ],
+            ),
+            sep(),
+            checked("Clip to Layer Below", "Ctrl+Alt+G", Action::Layer(LayerAction::Clip), true, flag(|l| l.clip)),
+            checked("Set as Reference Layer", "", Action::Layer(LayerAction::Reference), true, flag(|l| l.reference)),
+            checked("Set as Draft Layer", "", Action::Layer(LayerAction::Draft), raster, flag(|l| l.draft)),
+            checked("Lock Layer", "", Action::Layer(LayerAction::Lock), true, flag(|l| l.locked)),
+            checked(
+                "Lock Transparent Pixels",
+                "",
+                Action::Layer(LayerAction::LockAlpha),
+                raster,
+                flag(|l| l.lock_alpha),
+            ),
+            checked("Layer Color", "Ctrl+B", Action::Layer(LayerAction::LayerColour), true, flag(|l| l.colour.on)),
+            sep(),
+            item("Move Up", "", Action::Layer(LayerAction::MoveUp), true),
+            item("Move Down", "", Action::Layer(LayerAction::MoveDown), true),
+            sep(),
+            checked("Show Paper", "", Action::Layer(LayerAction::Paper), true, doc.paper.visible),
+        ],
+        6 => vec![
+            item("Zoom In", "Ctrl+;", Action::Cmd(Command::ZoomIn), true),
+            item("Zoom Out", "Ctrl+-", Action::Cmd(Command::ZoomOut), true),
+            item("100%", "Ctrl+Alt+0", Action::Cmd(Command::ActualSize), true),
+            item("200%", "", Action::Zoom200, true),
+            item("Fit To Screen", "Ctrl+0", Action::Cmd(Command::Fit), true),
+            item("Reset Display", "Ctrl+@", Action::Cmd(Command::ResetDisplay), true),
+            sep(),
+            sub(
+                "Rotate/Flip",
+                vec![
+                    item("Rotate Left", "-", Action::Cmd(Command::RotateLeft), true),
+                    item("Rotate Right", "^", Action::Cmd(Command::RotateRight), true),
+                    item("Reset rotation", "", Action::Cmd(Command::ResetRotation), true),
+                    item("Rotate 90", "", Action::RotateTo(90), true),
+                    item("Rotate 180", "", Action::RotateTo(180), true),
+                    item("Rotate 270", "", Action::RotateTo(270), true),
+                    sep(),
+                    checked("Flip Horizontal", "", Action::Cmd(Command::FlipHorizontal), true, e.flipped()),
+                    item("Flip Vertical", "", Action::FlipVertical, true),
+                ],
+            ),
+        ],
+        8 => vec![sub(
+            "Workspace",
+            vec![
+                item("Reset to Default", "", Action::ResetLayout, true),
+                sep(),
+                checked("Desktop layout", "", Action::Layout(LayoutKind::Desktop), true, kind == LayoutKind::Desktop),
+                checked("Tablet layout", "", Action::Layout(LayoutKind::Tablet), true, kind == LayoutKind::Tablet),
+            ],
+        )],
+        9 => vec![item("About...", "", Action::About, true)],
+        _ => nothing_yet(),
+    }
+}
+
+/// The menu action a key gives (Ctrl stands for Command on a Mac), checked before the tools'
+/// keys and the view's.
+pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action> {
+    let k = key.to_ascii_uppercase();
+    Some(match (ctrl, shift, alt, k.as_str()) {
+        (true, false, false, "N") => Action::New,
+        (true, false, false, "O") => Action::Open,
+        (true, false, false, "S") => Action::Save,
+        (false, true, true, "S") | (true, true, false, "S") | (true, false, true, "S") => Action::SaveAs,
+        (true, false, false, "K") => Action::Preferences,
+        (true, false, false, "Q") => Action::Quit,
+        (true, true, false, "N") => Action::Layer(LayerAction::NewLayer),
+        (true, false, true, "G") => Action::Layer(LayerAction::Clip),
+        (true, false, false, "B") => Action::Layer(LayerAction::LayerColour),
+        (false, false, false, "DELETE" | "BACKSPACE") | (true, false, false, "DELETE" | "BACKSPACE") => Action::Clear,
+        (false, false, true, "DELETE" | "BACKSPACE") => Action::Fill,
+        (false, false, false, "X") => Action::SwapColours,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craftstudiopaint_engine::document::Document;
+
+    #[test]
+    fn menus_hold_what_can_be_done_with_its_state() {
+        let e = Editor::new(Document::new(100, 100, 72));
+        let file = items(0, &e, LayoutKind::Desktop, true);
+        assert_eq!(file.first().map(|i| i.label.as_str()), Some("New..."));
+        assert!(file.iter().any(|i| i.action == Some(Action::Quit)));
+        assert!(!items(0, &e, LayoutKind::Tablet, false).iter().any(|i| i.action == Some(Action::Quit)));
+        // nothing to undo yet
+        let edit = items(1, &e, LayoutKind::Desktop, true);
+        assert!(!edit[0].enabled && !edit[1].enabled);
+        // the one layer can't be deleted
+        let layer = items(4, &e, LayoutKind::Desktop, true);
+        assert!(layer.iter().any(|i| i.label == "Delete Layer" && !i.enabled));
+        // a menu the app has nothing for yet says so, greyed
+        assert!(items(2, &e, LayoutKind::Desktop, true).iter().all(|i| !i.enabled));
+        assert_eq!(TITLES.len(), 10);
+    }
+
+    #[test]
+    fn menu_keys_give_their_actions() {
+        assert_eq!(shortcut("n", true, false, false), Some(Action::New));
+        assert_eq!(shortcut("S", false, true, true), Some(Action::SaveAs));
+        assert_eq!(shortcut("Delete", false, false, false), Some(Action::Clear));
+        assert_eq!(shortcut("Delete", false, false, true), Some(Action::Fill));
+        assert_eq!(shortcut("N", true, true, false), Some(Action::Layer(LayerAction::NewLayer)));
+        assert_eq!(shortcut("Z", true, false, false), None);
+    }
+}

@@ -1,0 +1,154 @@
+//! The interface's colours in its two themes, as measured (`0xRRGGBB`).
+
+/// Which colours the interface shows in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum ThemeKind {
+    #[default]
+    Dark,
+    Light,
+}
+
+/// Every colour the interface draws with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    /// The menu bar, the command bar, palette frames and bars, the front tab.
+    pub bar: u32,
+    /// Dock headers, tab rows, collapsed icon strips.
+    pub header: u32,
+    /// List content (the tool palette, the tool and layer lists).
+    pub list: u32,
+    /// The canvas window round the canvas, and the navigator's preview.
+    pub surround: u32,
+    /// The chosen row (sub tool, layer, tool).
+    pub chosen_row: u32,
+    /// A chosen button, group, tab of a project or menu title; a hovered menu item.
+    pub chosen: u32,
+    /// The rim round the chosen tool and the colour in use.
+    pub focus: u32,
+    /// Splitters between columns and booths, frames round icon strip buttons.
+    pub splitter: u32,
+    /// Separators inside palettes and menus.
+    pub separator: u32,
+    /// Dividers between list rows.
+    pub divider: u32,
+    /// Dropdown and number fields.
+    pub field: u32,
+    /// A menu panel's rim.
+    pub menu_rim: u32,
+    pub scroll_track: u32,
+    pub scroll_thumb: u32,
+    pub text: u32,
+    pub text_dim: u32,
+    pub text_disabled: u32,
+    /// The chosen layer's text.
+    pub text_chosen: u32,
+    pub icon: u32,
+    pub icon_disabled: u32,
+    /// A hovered button.
+    pub hover: u32,
+    /// The tool slider strip's readout discs.
+    pub readout: u32,
+    pub readout_text: u32,
+    /// The slider tracks and their filled parts.
+    pub track: u32,
+    pub track_fill: u32,
+    /// The checkerboard's two colours (transparent areas).
+    pub checker_a: u32,
+    pub checker_b: u32,
+}
+
+/// The dark theme (the default).
+pub const DARK: Theme = Theme {
+    bar: 0x4E4E4E,
+    header: 0x383838,
+    list: 0x3F3F3F,
+    surround: 0x2D2D2D,
+    chosen_row: 0x606A80,
+    chosen: 0x677187,
+    focus: 0x7C91C0,
+    splitter: 0x313131,
+    separator: 0x727272,
+    divider: 0x222222,
+    field: 0x676767,
+    menu_rim: 0x383838,
+    scroll_track: 0x434343,
+    scroll_thumb: 0x5A5A5A,
+    text: 0xDADADA,
+    text_dim: 0xA1A1A1,
+    text_disabled: 0x989898,
+    text_chosen: 0xFFFFFF,
+    icon: 0xB2B2B2,
+    icon_disabled: 0x6E6E6E,
+    hover: 0x5A5A5A,
+    readout: 0x2D2D2D,
+    readout_text: 0xFFFFFF,
+    track: 0x313131,
+    track_fill: 0xB2B2B2,
+    checker_a: 0xFFFFFF,
+    checker_b: 0xCCCCCC,
+};
+
+/// The light theme.
+pub const LIGHT: Theme = Theme {
+    bar: 0xF0F0F0,
+    header: 0xE0E0E0,
+    list: 0xE6E6E6,
+    surround: 0xC7C7C7,
+    chosen_row: 0xB3CBE0,
+    chosen: 0xB8D0E5,
+    focus: 0x7C91C0,
+    splitter: 0xB8B8B8,
+    separator: 0xBDBDBD,
+    divider: 0xAEAEAE,
+    field: 0xFFFFFF,
+    menu_rim: 0xB8B8B8,
+    scroll_track: 0xEFEFEF,
+    scroll_thumb: 0xD9D9D9,
+    text: 0x333333,
+    text_dim: 0x4D4D4D,
+    text_disabled: 0x9A9A9A,
+    text_chosen: 0x1E1E1E,
+    icon: 0x4D4D4D,
+    icon_disabled: 0xAAAAAA,
+    hover: 0xDCDCDC,
+    readout: 0x2D2D2D,
+    readout_text: 0xFFFFFF,
+    track: 0xB8B8B8,
+    track_fill: 0x4D4D4D,
+    checker_a: 0xFFFFFF,
+    checker_b: 0xCCCCCC,
+};
+
+impl ThemeKind {
+    pub fn colours(self) -> &'static Theme {
+        match self {
+            ThemeKind::Dark => &DARK,
+            ThemeKind::Light => &LIGHT,
+        }
+    }
+}
+
+/// `0xRRGGBB` made opaque `0xAARRGGBB`.
+pub const fn opaque(rgb: u32) -> u32 {
+    0xFF00_0000 | (rgb & 0x00FF_FFFF)
+}
+
+/// `0xRRGGBB` at `alpha` (0..1) as `0xAARRGGBB`.
+pub fn with_alpha(rgb: u32, alpha: f32) -> u32 {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (a << 24) | (rgb & 0x00FF_FFFF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_themes_keep_their_measured_greys() {
+        assert_eq!((DARK.bar, DARK.header, DARK.list, DARK.surround), (0x4E4E4E, 0x383838, 0x3F3F3F, 0x2D2D2D));
+        assert_eq!((LIGHT.bar, LIGHT.header, LIGHT.list, LIGHT.surround), (0xF0F0F0, 0xE0E0E0, 0xE6E6E6, 0xC7C7C7));
+        assert_eq!(ThemeKind::default().colours(), &DARK);
+        assert_eq!(opaque(0x123456), 0xFF12_3456);
+        assert_eq!(with_alpha(0x123456, 0.5), 0x8012_3456);
+    }
+}

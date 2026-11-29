@@ -15,7 +15,8 @@ pub enum Command {
     BrushSizeUp,
     ZoomIn,
     ZoomOut,
-    /// The whole canvas on the screen, turned and mirrored as it is.
+    /// The whole canvas on the screen, turned and mirrored as it is, never past 100 % (measured:
+    /// a small canvas stays at its own size).
     Fit,
     /// One canvas pixel a screen pixel.
     ActualSize,
@@ -60,7 +61,13 @@ pub fn run(e: &mut Editor, command: Command) -> bool {
         }
         Command::ZoomIn => e.zoom_in(None),
         Command::ZoomOut => e.zoom_out(None),
-        Command::Fit => e.fit(),
+        Command::Fit => {
+            e.fit();
+            if e.zoom() > 1.0 {
+                let c = e.view_centre();
+                e.zoom_to(1.0, c);
+            }
+        }
         Command::ActualSize => e.actual_size(),
         Command::ResetDisplay => e.reset_display(),
         Command::RotateLeft => e.rotate_by(-ROTATION_STEP),
