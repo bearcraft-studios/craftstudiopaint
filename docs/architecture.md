@@ -22,6 +22,9 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
 - The engine keeps each raster layer as premultiplied RGBA8 in 64-pixel tiles, shared between
   copies and copied on the first change (`raster.rs`), so an undo step is a cheap copy of the
   document (`history.rs`).
+- **The layers** (`document.rs`) are a tree: folders hold layers, bottom to top. Each layer has a
+  blending mode (a folder may pass through), an opacity, flags (hidden, clipped to the layer under
+  it, locked, transparency locked, reference, draft) and maybe a mask, which keeps what it hides.
 - **The tools** (`tools.rs`): tools, their groups and sub tools, each sub tool's settings now and
   its defaults; our default set is `defaults.rs` (generated: our own names, pictures and papers).
 - **A sub tool's settings** (`subtool.rs`) follow the sub tool files' model category by category
@@ -40,14 +43,19 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   strongest opacity, the second brush's mask), and the layer is worked out again from its picture
   before the stroke wherever they changed, through the paper texture and the watercolour edge, by
   the blending mode (`blend.rs`): a stroke never passes its opacity. Colour-mixing brushes (blend,
-  running colour) paint each dab straight onto a working copy of the layer instead.
-- The renderer sends only the tiles whose version changed to the GPU, composites the layers over
-  the paper into a canvas texture with smaller copies for zooming out, and draws it through the
-  view (`crates/gpu`). Painting itself stays on the CPU (testable bit for bit).
+  running colour) paint each dab straight onto a working copy of the layer instead. A layer with
+  its transparency locked keeps each pixel's opacity.
+- **Compositing** (`compose.rs`): the paper and the layers are worked out into one picture tile by
+  tile (folders on their own or through, clipping groups, masks, every layer mode in `blend.rs`),
+  again only where a layer's tiles or the layers' properties changed.
+- The renderer sends only the tiles whose version changed to the GPU, into a canvas texture with
+  smaller copies for zooming out, and draws it through the view (`crates/gpu`). Painting and
+  compositing stay on the CPU (testable bit for bit).
 - On Android the core draws into the `SurfaceView`'s window on a render thread of its own
   (`crates/core/src/render.rs`, `window.rs`), which also keeps a continuously spraying stroke
   going while the pen is held still; on the desktop the egui app draws the canvas with its own
   device, then the interface over it.
-- **The stand-in panels** (`crates/core/src/panels.rs`): the tools, groups and sub tools, and the
-  sub tool's settings as its own list of shown items says, each row's label, control and range
-  decided in the core; both interfaces draw them generically.
+- **The stand-in panels** (`crates/core/src/panels.rs`, `layers.rs`): the tools, groups and sub
+  tools, and the sub tool's settings as its own list of shown items says, each row's label,
+  control and range decided in the core; the layers top first with their summaries and flags, and
+  the buttons for the chosen layer. Both interfaces draw them generically.
