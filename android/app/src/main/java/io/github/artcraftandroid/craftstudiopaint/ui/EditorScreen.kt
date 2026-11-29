@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -43,6 +44,7 @@ import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
 import io.github.artcraftandroid.craftstudiopaint.core.ChromeLayout
 import io.github.artcraftandroid.craftstudiopaint.core.Control
+import io.github.artcraftandroid.craftstudiopaint.core.LayerPanel
 import io.github.artcraftandroid.craftstudiopaint.core.PanelItem
 import io.github.artcraftandroid.craftstudiopaint.core.PanelLayout
 import io.github.artcraftandroid.craftstudiopaint.core.PropertyRow
@@ -56,7 +58,8 @@ fun rgb(hex: UInt): Color = Color(0xFF000000.toInt() or hex.toInt())
 
 /**
  * The editor: the canvas filling the screen, the bar over its top and the tool panel down its
- * right, all as the core lays them out. A tap on a button or a row runs it in the core.
+ * right with the layer panel under it, all as the core lays them out. A tap on a button or a row
+ * runs it in the core.
  */
 @Composable
 fun EditorScreen(vm: CanvasViewModel) {
@@ -78,7 +81,11 @@ fun EditorScreen(vm: CanvasViewModel) {
                 .fillMaxHeight()
                 .background(rgb(panel.background)),
         ) {
-            ToolPanel(vm, layout, panel)
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxWidth().weight(panel.toolShare)) { ToolPanel(vm, layout, panel) }
+                HorizontalDivider(color = rgb(panel.divider))
+                Box(Modifier.fillMaxWidth().weight(1f - panel.toolShare)) { LayerPanelView(vm, layout, panel) }
+            }
         }
         Box(Modifier.fillMaxWidth().height(bar.height.dp).background(rgb(layout.bar))) {
             for (b in bar.buttons) {
@@ -157,6 +164,106 @@ private fun ToolPanel(vm: CanvasViewModel, layout: ChromeLayout, panel: PanelLay
                         vm.changed()
                     },
             )
+        }
+    }
+}
+
+/** The chosen layer's mode and opacity, the layer buttons, and the layers top first. */
+@Composable
+private fun LayerPanelView(vm: CanvasViewModel, layout: ChromeLayout, panel: PanelLayout) {
+    val version = vm.version
+    val p: LayerPanel = remember(version) { vm.session.layerPanel() }
+    val text = rgb(layout.text)
+    LazyColumn(Modifier.fillMaxSize().padding(8.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                var open by remember { mutableStateOf(false) }
+                Box {
+                    Text(
+                        p.modes.getOrElse(p.mode.toInt()) { "" } + "  ▾",
+                        color = text,
+                        fontSize = layout.textSize.sp,
+                        modifier = Modifier.clickable { open = true }.padding(vertical = 6.dp),
+                    )
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        p.modes.forEachIndexed { i, m ->
+                            DropdownMenuItem(text = { Text(m) }, onClick = {
+                                open = false
+                                vm.session.setLayerMode(i.toUInt())
+                                vm.changed()
+                            })
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                var opacity by remember(version) { mutableFloatStateOf(p.opacity) }
+                Text("${Math.round(opacity)} %", color = text, fontSize = layout.textSize.sp)
+                Slider(
+                    value = opacity,
+                    valueRange = 0f..100f,
+                    onValueChange = {
+                        opacity = it
+                        vm.session.setLayerOpacity(Math.round(it).toFloat())
+                    },
+                    onValueChangeFinished = { vm.changed() },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (b in p.buttons) {
+                    Box(
+                        Modifier
+                            .height(panel.rowHeight.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (b.on) rgb(panel.selected) else Color.Transparent)
+                            .clickable(enabled = b.enabled) {
+                                vm.session.layerAction(b.action)
+                                vm.changed()
+                            }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(b.label, color = if (b.enabled) text else rgb(layout.textDisabled), fontSize = 13.sp)
+                    }
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = rgb(panel.divider))
+        }
+        itemsIndexed(p.rows, key = { _, r -> r.id.toString() }) { _, row ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(panel.layerRowHeight.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (row.selected) rgb(panel.selected) else Color.Transparent)
+                    .clickable {
+                        vm.session.selectLayer(row.id)
+                        vm.changed()
+                    }
+                    .padding(start = (row.depth.toFloat() * panel.layerIndent).dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = row.visible, onCheckedChange = {
+                    vm.session.setLayerVisible(row.id, it)
+                    vm.changed()
+                })
+                if (row.folder) {
+                    Text(
+                        if (row.open) "▾" else "▸",
+                        color = text,
+                        fontSize = layout.textSize.sp,
+                        modifier = Modifier.clickable {
+                            vm.session.setFolderOpen(row.id, !row.open)
+                            vm.changed()
+                        }.padding(horizontal = 6.dp),
+                    )
+                }
+                Column {
+                    val top = if (row.flags.isEmpty()) row.summary else "${row.summary}  ${row.flags}"
+                    Text(top, color = text, fontSize = 11.sp)
+                    Text(row.name, color = text, fontSize = layout.textSize.sp)
+                }
+            }
         }
     }
 }
