@@ -3,7 +3,8 @@
 //! turned, layers, kinds, menu, new, prefs, light, settings, sizes, sliders, tablet, tablet-layers,
 //! select, select-settings, select-menu, expand, shrink, lasso, rectangle, ellipse, polyline,
 //! selection-tools, fill, fill-other, fill-tools, gradient, gradient-tools, text, text-tools,
-//! text-typing, text-lines, text-vertical, font-list, history, save-prompt, large; any of them
+//! text-typing, text-lines, text-vertical, font-list, history, save-prompt, large, selection-pen,
+//! quick-mask, lasso-fill; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -215,6 +216,23 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         }
         "tablet" => {
             act(Action::Layout(LayoutKind::Tablet));
+            return;
+        }
+        "selection-pen" => {
+            tool("M", 1, 4);
+            show(Palette::ToolSettings);
+            mouse(700.0, 400.0, 1200.0, 500.0);
+            return;
+        }
+        "quick-mask" => {
+            tool("M", 1, 1);
+            mouse(800.0, 364.0, 1400.0, 864.0);
+            act(Action::QuickMask);
+            return;
+        }
+        "lasso-fill" => {
+            tool("G", 1, 2);
+            show(Palette::ToolSettings);
             return;
         }
         "large" => {
