@@ -1,0 +1,752 @@
+"""Draws Craft Studio Paint's own interface icons from plain geometry (docs/icons/STYLE_GUIDE.md) and
+puts them in place: an SVG master per icon (assets/icons/craftstudiopaint/<name>.svg, a 24-unit
+grid) and the core's table of the same shapes (crates/core/src/ui/icon_data.rs), which both apps
+draw through the core. Needs nothing beyond Python 3. Run from anywhere:
+
+    python tools/icons/draw_icons.py
+"""
+
+import math
+import os
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MASTERS = os.path.join(ROOT, 'assets', 'icons', 'craftstudiopaint')
+TABLE = os.path.join(ROOT, 'crates', 'core', 'src', 'ui', 'icon_data.rs')
+
+W = 0.8  # half a line's width (lines are 1.6 units)
+GAP = 1.2  # a knockout's width
+
+
+# ---- primitives: each a dict; 'cut' ones take away from what was drawn before them ----
+
+def cap(a, b, r=W):
+    """A line from a to b, r each side, round ends."""
+    return {'k': 'cap', 'p': [a[0], a[1], b[0], b[1]], 'r': r}
+
+
+def dot(c, r):
+    return {'k': 'disc', 'p': [c[0], c[1]], 'r': r}
+
+
+def ring(c, r, w=W):
+    """A circle's outline: radius r to the middle of its line, w each side."""
+    return {'k': 'ring', 'p': [c[0], c[1], r], 'r': w}
+
+
+def arc(c, r, a0, a1, w=W):
+    """Part of a circle's outline from angle a0 to a1 (degrees, clockwise on the screen from +x),
+    round ends."""
+    return {'k': 'arc', 'p': [c[0], c[1], r, a0, a1], 'r': w}
+
+
+def poly(pts, r=0.0):
+    """A filled polygon, its corners rounded by r (it grows by r)."""
+    return {'k': 'poly', 'p': [v for p in pts for v in p], 'r': r}
+
+
+def line(pts, r=W, closed=False):
+    """A polyline of capsules."""
+    seq = list(pts) + ([pts[0]] if closed else [])
+    return [cap(a, b, r) for a, b in zip(seq, seq[1:])]
+
+
+def box(x0, y0, x1, y1, r=0.0):
+    """A filled rectangle with corners rounded by r (inside its bounds)."""
+    return poly([(x0 + r, y0 + r), (x1 - r, y0 + r), (x1 - r, y1 - r), (x0 + r, y1 - r)], r)
+
+
+def frame(x0, y0, x1, y1, w=W):
+    """A rectangle's outline, its line centred on the bounds."""
+    return line([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], w, True)
+
+
+def cut(prims):
+    prims = prims if isinstance(prims, list) else [prims]
+    return [dict(p, cut=True) for p in prims]
+
+
+def flat(items):
+    out = []
+    for it in items:
+        if isinstance(it, list):
+            out.extend(flat(it))
+        else:
+            out.append(it)
+    return out
+
+
+def moved(prims, dx, dy):
+    out = []
+    for p in flat(prims):
+        q = dict(p)
+        v = list(p['p'])
+        if p['k'] in ('cap', 'poly'):
+            v = [x + (dx if i % 2 == 0 else dy) for i, x in enumerate(v)]
+        else:
+            v[0] += dx
+            v[1] += dy
+        q['p'] = v
+        out.append(q)
+    return out
+
+
+def turned(prims, deg, about=(12, 12)):
+    """Turned clockwise on the screen by deg round `about`."""
+    a = math.radians(deg)
+    ca, sa = math.cos(a), math.sin(a)
+
+    def tp(x, y):
+        x, y = x - about[0], y - about[1]
+        return (about[0] + x * ca - y * sa, about[1] + x * sa + y * ca)
+    out = []
+    for p in flat(prims):
+        q = dict(p)
+        v = list(p['p'])
+        if p['k'] in ('cap', 'poly'):
+            pts = [tp(v[i], v[i + 1]) for i in range(0, len(v), 2)]
+            v = [c for pt in pts for c in pt]
+        else:
+            v[0], v[1] = tp(v[0], v[1])
+            if p['k'] == 'arc':
+                v[3] += deg
+                v[4] += deg
+        q['p'] = v
+        out.append(q)
+    return out
+
+
+def mirrored(prims, axis=12):
+    """Mirrored left to right across x = axis."""
+    out = []
+    for p in flat(prims):
+        q = dict(p)
+        v = list(p['p'])
+        if p['k'] in ('cap', 'poly'):
+            v = [2 * axis - x if i % 2 == 0 else x for i, x in enumerate(v)]
+            if p['k'] == 'poly':
+                pts = [(v[i], v[i + 1]) for i in range(0, len(v), 2)][::-1]
+                v = [c for pt in pts for c in pt]
+        else:
+            v[0] = 2 * axis - v[0]
+            if p['k'] == 'arc':
+                v[3], v[4] = 180 - v[4], 180 - v[3]
+        q['p'] = v
+        out.append(q)
+    return out
+
+
+def scaled(prims, s, about=(12, 12)):
+    out = []
+    for p in flat(prims):
+        q = dict(p)
+        v = list(p['p'])
+        if p['k'] in ('cap', 'poly'):
+            v = [about[i % 2] + (x - about[i % 2]) * s for i, x in enumerate(v)]
+        else:
+            v[0] = about[0] + (v[0] - about[0]) * s
+            v[1] = about[1] + (v[1] - about[1]) * s
+            if p['k'] in ('ring', 'arc'):
+                v[2] *= s
+        q['p'] = v
+        q['r'] = p['r'] * s
+        out.append(q)
+    return out
+
+
+def along(prims, tip=(4.5, 19.5)):
+    """A drawing made along +x (its working end at the origin) laid on the diagonal from lower
+    left to upper right, its working end at `tip`."""
+    return moved(turned(prims, -45, (0, 0)), tip[0], tip[1])
+
+
+def arrowhead(tip, direction, size=3.2):
+    dx, dy = direction
+    n = math.hypot(dx, dy) or 1.0
+    dx, dy = dx / n, dy / n
+    bx, by = tip[0] - dx * size, tip[1] - dy * size
+    return poly([tip, (bx - dy * size * 0.75, by + dx * size * 0.75), (bx + dy * size * 0.75, by - dx * size * 0.75)], 0.3)
+
+
+def arc_arrow(c, r, a0, a1, w=W, head=3.0):
+    """An arc from a0 to a1 with an arrowhead at a1 pointing along it."""
+    a = math.radians(a1)
+    tip_angle = a1 + (8 if a1 > a0 else -8)
+    t = math.radians(tip_angle)
+    tip = (c[0] + r * math.cos(t), c[1] + r * math.sin(t))
+    sgn = 1 if a1 > a0 else -1
+    direction = (-math.sin(a) * sgn, math.cos(a) * sgn)
+    return [arc(c, r, a0, a1, w), arrowhead(tip, direction, head)]
+
+
+# ---- the icons (our own ideas: see the style guide's tables) ----
+
+def sheet(x0, y0, x1, y1, fold=3.5):
+    """A page's outline with its top right corner folded."""
+    return line([(x0, y0), (x1 - fold, y0), (x1, y0 + fold), (x1, y1), (x0, y1)], W, True) + [cap((x1 - fold, y0), (x1 - fold, y0 + fold)), cap((x1 - fold, y0 + fold), (x1, y0 + fold))]
+
+
+def plus_at(c, s=3.0, r=W):
+    return [cap((c[0] - s, c[1]), (c[0] + s, c[1]), r), cap((c[0], c[1] - s), (c[0], c[1] + s), r)]
+
+
+def plus_badge(c, s=3.2):
+    """A plus with a knockout round it, for a corner."""
+    return cut(dot(c, s + 1.4)) + plus_at(c, s, W)
+
+
+def folder(x0=3, y0=6, x1=21, y1=19):
+    return line([(x0, y0), (x0 + 6, y0), (x0 + 8, y0 + 2), (x1, y0 + 2), (x1, y1), (x0, y1)], W, True)
+
+
+def bin_icon():
+    return [cap((5, 6.5), (19, 6.5)), cap((10, 4), (14, 4)), cap((10, 4), (10, 6.5)), cap((14, 4), (14, 6.5))] + \
+        line([(6.5, 6.5), (7.5, 20), (16.5, 20), (17.5, 6.5)]) + [cap((10.2, 10), (10.4, 16.5)), cap((13.8, 10), (13.6, 16.5))]
+
+
+def tool_pen():
+    nib = [poly([(0, 0), (5.5, -3.2), (10, -3.2), (10, 3.2), (5.5, 3.2)], 0.5)]
+    slit = cut([cap((0.8, 0), (6.6, 0), GAP / 2), dot((6.8, 0), 1.1)])
+    body = [cap((11.5, 0), (19, 0), 2.2)]
+    gapcut = cut(cap((10.9, -3.4), (10.9, 3.4), 0.35))
+    return along(nib + slit + body + gapcut, (4.0, 20.0))
+
+
+def tool_pencil():
+    body = line([(5.5, -2.6), (17.5, -2.6), (17.5, 2.6), (5.5, 2.6)], W)
+    tip = [poly([(0, 0), (5.5, -2.6), (5.5, 2.6)], 0.25)]
+    lead = cut(poly([(0.6, 0), (2.4, -0.85), (2.4, 0.85)], 0.1))
+    band = [cap((15, -2.6), (15, 2.6))]
+    return along(body + tip + lead + band, (4.0, 20.0))
+
+
+def tool_brush():
+    bristles = [poly([(0, 0), (4, -2.8), (7.2, -2.6), (7.2, 2.6), (4, 2.8)], 0.6)]
+    ferrule = [box(8.2, -2.3, 11.2, 2.3, 0.4)]
+    handle = [cap((12.6, 0), (19.5, 0), 1.3)]
+    return along(bristles + ferrule + handle, (4.0, 20.0))
+
+
+def tool_eraser():
+    block = line([(0, -3.6), (15, -3.6), (15, 3.6), (0, 3.6)], W, True)
+    worn = [box(0, -3.6, 5.2, 3.6, 0.6)]
+    shape = moved(turned(moved(block + worn, -7.5, 0), -45, (0, 0)), 12.5, 10.5)
+    return shape + [cap((4, 20.5), (20, 20.5))]
+
+
+def tool_airbrush():
+    can = line([(8, 9), (17, 9), (17, 21), (8, 21)], W, True)
+    cap_top = [box(10, 5.5, 15, 9, 0.6)]
+    nozzle = [cap((10.5, 5.5), (8.5, 5.5), 0.9)]
+    mist = [dot((4.5, 3.8), 0.9), dot((3.4, 6.6), 0.9), dot((5.6, 7.6), 0.8), dot((2.6, 9.6), 0.7)]
+    band = [cap((8, 13), (17, 13))]
+    return can + cap_top + nozzle + mist + band
+
+
+def sparkle(c, r, inner=0.28):
+    pts = []
+    for k in range(8):
+        a = math.pi / 4 * k - math.pi / 2
+        rr = r if k % 2 == 0 else r * inner
+        pts.append((c[0] + rr * math.cos(a), c[1] + rr * math.sin(a)))
+    return poly(pts, 0.2)
+
+
+def tool_decoration():
+    return [sparkle((10.5, 13), 8.2), sparkle((18.5, 5.5), 3.6)]
+
+
+def drop(c, r, h):
+    """A drop, its point up, its round part of radius r centred at c, h tall above it."""
+    pts = [(c[0], c[1] - h)]
+    for k in range(0, 13):
+        a = math.radians(-30 + 240 * k / 12)
+        pts.append((c[0] + r * math.cos(a), c[1] + r * math.sin(a)))
+    return pts
+
+
+def tool_blend():
+    left = poly(drop((9, 15), 5, 10.5), 0.3)
+    right_pts = drop((15.5, 15.5), 4.6, 9.5)
+    right = line(right_pts, W, True)
+    return [left] + cut(poly(drop((15.5, 15.5), 4.6, 9.5), 1.0)) + right
+
+
+def tool_liquify():
+    pts = []
+    for k in range(0, 60):
+        t = k / 59
+        a = t * 3.2 * math.pi
+        rr = 1.2 + 7.8 * t
+        pts.append((12 + rr * math.cos(a), 12 + rr * math.sin(a)))
+    return line(pts)
+
+
+def dashed_rect(x0, y0, x1, y1, n=3):
+    out = []
+    for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        for k in range(n):
+            t0, t1 = (k + 0.15) / n, (k + 0.65) / n
+            out.append(cap((ax + (bx - ax) * t0, ay + (by - ay) * t0), (ax + (bx - ax) * t1, ay + (by - ay) * t1)))
+    return out
+
+
+def tool_selection():
+    return dashed_rect(3.5, 5, 20.5, 19)
+
+
+def tool_auto_select():
+    shaft = [cap((4, 20), (14.5, 9.5), 1.1)]
+    return shaft + [sparkle((17.5, 6.5), 4.2), dot((11, 4.5), 0.9), dot((20.5, 12.5), 0.9)]
+
+
+def tool_fill():
+    bucket = turned(line([(5, 8), (15, 8), (14, 19), (6, 19)], W, True) + [box(5, 8, 15, 11)], -35, (10, 13))
+    return bucket + [poly(drop((19, 18), 2.2, 4.8), 0.2)]
+
+
+def tool_gradient():
+    out = frame(4, 4, 20, 20)
+    xs = [(5.2, 9.6), (10.6, 13.6), (14.4, 16.4), (17.0, 18.2)]
+    for a, b in xs:
+        out.append(box(a, 5, b, 19))
+    return out
+
+
+def tool_operation():
+    corner = line([(3.5, 12), (3.5, 3.5), (12, 3.5)])
+    pointer = [poly([(8, 8), (20, 13), (14.5, 14.5), (13, 20)], 0.4)]
+    return corner + pointer
+
+
+def tool_figure():
+    return [cap((5.5, 18.5), (18.5, 5.5)), dot((5, 19), 2.4), dot((19, 5), 2.4)] + cut([dot((5, 19), 1.0), dot((19, 5), 1.0)])
+
+
+def tool_text():
+    return [cap((5, 5), (19, 5), 1.1), cap((12, 5), (12, 20), 1.2), cap((9, 20), (15, 20), 0.9), cap((5, 5), (5, 7.5), 0.9), cap((19, 5), (19, 7.5), 0.9)]
+
+
+def tool_balloon():
+    body = line([(4, 5), (20, 5), (20, 15), (11, 15), (6.5, 19.5), (7.5, 15), (4, 15)], W, True)
+    return body
+
+
+def tool_ruler():
+    shape = line([(0, -3.5), (20, -3.5), (20, 3.5), (0, 3.5)], W, True)
+    ticks = [cap((x, -3.5), (x, -3.5 + (3.2 if i % 2 == 0 else 1.8)), 0.6) for i, x in enumerate([4, 7, 10, 13, 16])]
+    return moved(turned(moved(shape + ticks, -10, 0), -45, (0, 0)), 12, 12)
+
+
+def tool_correct_line():
+    pts = [(4 + 16 * t, 17 - 10 * math.sin(t * math.pi * 0.85)) for t in [k / 24 for k in range(25)]]
+    return line(pts) + [box(10.2, 5.4, 13.8, 9.0, 0.3)] + cut(box(11.2, 6.4, 12.8, 8.0)) + [cap((12, 7.2), (12, 7.2), 0.5)]
+
+
+def tool_move():
+    out = [cap((12, 4.5), (12, 19.5)), cap((4.5, 12), (19.5, 12))]
+    for tip, d in (((12, 2.5), (0, -1)), ((12, 21.5), (0, 1)), ((2.5, 12), (-1, 0)), ((21.5, 12), (1, 0))):
+        out.append(arrowhead(tip, d, 3.4))
+    return out
+
+
+def tool_eyedropper():
+    tube = [cap((0.8, 0), (8.5, 0), 1.0)]
+    collar = [box(9, -2.6, 11, 2.6, 0.3)]
+    bulb = [cap((12.5, 0), (17.5, 0), 2.6)]
+    return along(tube + collar + bulb, (4.0, 20.0))
+
+
+def menu():
+    return [cap((5, 6.5), (19, 6.5), 1.0), cap((5, 12), (19, 12), 1.0), cap((5, 17.5), (19, 17.5), 1.0)]
+
+
+def touch():
+    return [dot((12, 13), 2.6), arc((12, 13), 6.0, 200, 340), arc((12, 13), 9.5, 205, 335)]
+
+
+def new_doc():
+    return sheet(5, 3, 17, 21) + plus_badge((17.5, 17.5))
+
+
+def open_folder():
+    back = line([(3, 19), (3, 5), (9, 5), (11, 7), (18, 7), (18, 10)])
+    front = line([(3, 19), (6.5, 10), (21.5, 10), (18, 19)], W, True)
+    return back + front
+
+
+def save():
+    tray = line([(4, 13), (4, 20), (20, 20), (20, 13)])
+    return tray + [cap((12, 3), (12, 13.5))] + [arrowhead((12, 16.5), (0, 1), 4.0)]
+
+
+def chevron(direction, size=4.0, c=(12, 12), r=W):
+    dx, dy = direction
+    tip = (c[0] + dx * size / 2, c[1] + dy * size / 2)
+    a = (c[0] - dx * size / 2 - dy * size, c[1] - dy * size / 2 + dx * size)
+    b = (c[0] - dx * size / 2 + dy * size, c[1] - dy * size / 2 - dx * size)
+    return [cap(a, tip, r), cap(tip, b, r)]
+
+
+def user_arrow():
+    """The user's own arrow (an Android vector drawable on a 216-unit grid, 20-unit lines with
+    round ends): a line back, a half circle up, a line on to an arrowhead pointing left."""
+    s = 24 / 216
+    r = 10 * s
+    p = lambda x, y: (x * s, y * s)
+    out = [cap(p(42, 175), p(139, 175), r), arc(p(139, 124.5), 50.5 * s, -90, 90, r), cap(p(139, 74), p(82, 74), r)]
+    out.append(poly([p(28 + 7, 74), p(80 - 3, 43 + 8), p(80 - 3, 105 - 8)], 10 * s))
+    return out
+
+
+def undo():
+    return user_arrow()
+
+
+def redo():
+    return mirrored(user_arrow())
+
+
+def clear():
+    return sheet(5, 3, 19, 21) + [cap((9, 10), (15, 16)), cap((15, 10), (9, 16))]
+
+
+def flip_h():
+    left = [poly([(3, 6), (10, 12), (3, 18)], 0.4)]
+    right = line([(21, 6), (14, 12), (21, 18)], W, True)
+    axis = [cap((12, 3), (12, 5.5), 0.7), cap((12, 8.5), (12, 11), 0.7), cap((12, 13), (12, 15.5), 0.7), cap((12, 18.5), (12, 21), 0.7)]
+    return left + right + axis
+
+
+def flip_v():
+    return turned(flip_h(), 90)
+
+
+def chevrons(direction):
+    dx, _ = direction
+    return chevron(direction, 3.6, (12 - dx * 2.6, 12)) + chevron(direction, 3.6, (12 + dx * 2.6, 12))
+
+
+def grip():
+    return [cap((8, 5), (8, 19), 0.6), cap((12, 5), (12, 19), 0.6), cap((16, 5), (16, 19), 0.6)]
+
+
+def tab_tool_group():
+    rows = []
+    for y in (6, 12, 18):
+        rows += [dot((5.5, y), 1.5), cap((9.5, y), (19.5, y))]
+    return rows
+
+
+def tab_tool_settings():
+    return [cap((4, 8), (20, 8)), cap((4, 16), (20, 16)), dot((9, 8), 2.6), dot((15, 16), 2.6)] + cut([dot((9, 8), 1.2), dot((15, 16), 1.2)])
+
+
+def tab_brush_size():
+    return [dot((5, 12), 1.4), dot((10.5, 12), 2.4), dot((17.5, 12), 3.8)]
+
+
+def tab_colour_wheel():
+    return [ring((12, 12), 7.5, 1.6), dot((12, 12), 2.2)]
+
+
+def tab_colour_slider():
+    out = []
+    for y, x in ((6, 8), (12, 15), (18, 11)):
+        out += [cap((4, y), (20, y), 0.6), box(x - 1.4, y - 2.2, x + 1.4, y + 2.2, 0.5)]
+    return out
+
+
+def tab_colour_set():
+    out = []
+    for i in range(3):
+        for j in range(3):
+            x, y = 4.5 + i * 5.5, 4.5 + j * 5.5
+            out.append(box(x, y, x + 4, y + 4, 0.5))
+    return out
+
+
+def tab_colour_history():
+    return [ring((12, 12), 8, W), cap((12, 12), (12, 7)), cap((12, 12), (15.5, 14))]
+
+
+def tab_navigator():
+    return frame(3.5, 5, 20.5, 19) + [box(9, 9, 16, 15, 0.6)]
+
+
+def sheets():
+    top = poly([(12, 3.5), (20.5, 8.5), (12, 13.5), (3.5, 8.5)], 0.6)
+    mid = line([(3.5, 12.5), (12, 17.5), (20.5, 12.5)])
+    return [top] + mid
+
+
+def tab_layer():
+    return sheets() + line([(3.5, 16.5), (12, 21), (20.5, 16.5)])
+
+
+def tab_layer_property():
+    return sheets() + [dot((7, 19), 1.4), dot((12, 21), 1.4), dot((17, 19), 1.4)]
+
+
+def tab_history():
+    return [arc((12, 12), 7.5, -60, 230), arrowhead((5.3, 8.0), (-0.35, -1), 3.2), cap((12, 12), (12, 8)), cap((12, 12), (15, 13.5))]
+
+
+def zoom_out():
+    return [ring((12, 12), 8.5)] + [cap((8, 12), (16, 12))]
+
+
+def zoom_in():
+    return [ring((12, 12), 8.5)] + plus_at((12, 12), 4)
+
+
+def actual_size():
+    return [ring((12, 12), 8.5), dot((12, 12), 4.2)]
+
+
+def fit():
+    out = []
+    for (x, y), (dx, dy) in (((4, 4), (1, 1)), ((20, 4), (-1, 1)), ((4, 20), (1, -1)), ((20, 20), (-1, -1))):
+        out += [cap((x, y), (x + 5 * dx, y)), cap((x, y), (x, y + 5 * dy))]
+    return out + [box(9, 9, 15, 15, 0.8)]
+
+
+def rotate_left():
+    return arc_arrow((12, 13), 7.5, 20, 250, W, 3.4)[::-1]
+
+
+def rotate_right():
+    return mirrored(rotate_left())
+
+
+def reset_rotation():
+    return [ring((12, 12), 8.5), poly([(12, 4.5), (14.2, 12), (9.8, 12)], 0.3), dot((12, 12), 1.6)]
+
+
+def new_raster():
+    return sheet(4, 3, 16, 19) + plus_badge((17.5, 17.5))
+
+
+def new_vector():
+    pts = [(4 + 13 * t, 16 - 9 * math.sin(t * math.pi)) for t in [k / 20 for k in range(21)]]
+    return line(pts) + [box(2.5, 14.5, 5.5, 17.5, 0.3), box(15.5, 14.5, 18.5, 17.5, 0.3)] + plus_badge((18, 6.5))
+
+
+def new_folder():
+    return folder(3, 5, 19, 18) + plus_badge((18, 17.5))
+
+
+def clip():
+    return sheet(5, 3, 17, 13, 3) + [cap((11, 13), (11, 18)), cap((11, 18), (15.5, 18)), arrowhead((19, 18), (1, 0), 3.4)]
+
+
+def reference():
+    return [ring((12, 12), 8), ring((12, 12), 4), dot((12, 12), 1.4)]
+
+
+def draft():
+    out = frame(4, 4, 20, 20)
+    for k in range(3):
+        o = 6 + k * 5
+        out.append(cap((4.5, o + 4), (o + 4, 4.5), 0.6))
+    return out
+
+
+def lock():
+    return [box(5, 11, 19, 20, 1.2), arc((12, 11), 4.2, 180, 360)] + cut(dot((12, 15.5), 1.4))
+
+
+def lock_alpha():
+    out = frame(4, 4, 20, 20)
+    for i in range(4):
+        for j in range(4):
+            if (i + j) % 2 == 0:
+                x, y = 4 + i * 4, 4 + j * 4
+                out.append(box(x, y, x + 4, y + 4))
+    return out
+
+
+def mask():
+    return frame(4, 4, 20, 20) + [dot((12, 12), 4.8)]
+
+
+def layer_colour():
+    return [box(3.5, 3.5, 14.5, 14.5, 1.0)] + cut(box(8.3, 8.3, 21.5, 21.5, 1.0)) + frame(9.5, 9.5, 20.5, 20.5)
+
+
+def delete():
+    return bin_icon()
+
+
+def eye():
+    upper = arc((12, 19), 11, 220, 320)
+    lower = arc((12, 5), 11, 40, 140)
+    return [upper, lower, dot((12, 12), 3.2)]
+
+
+def pen_edit():
+    return scaled(tool_pencil(), 0.85)
+
+
+def paper():
+    return sheet(5, 3, 19, 21)
+
+
+def duplicate():
+    return line([(4, 8), (4, 20), (14, 20)]) + frame(8, 4, 20, 16) + plus_at((14, 10), 2.6, 0.7)
+
+
+def transfer_down():
+    return sheet(6, 2.5, 18, 12, 3) + [cap((12, 12), (12, 16.5)), arrowhead((12, 20), (0, 1), 3.4), cap((4, 21.2), (20, 21.2))]
+
+
+def merge_down():
+    return frame(3.5, 3.5, 14.5, 11) + [box(9.5, 13, 20.5, 20.5, 0.8)] + [cap((7, 11), (7, 14.5)), arrowhead((9.8, 16.6), (1, 0), 3.0)]
+
+
+def apply_mask():
+    return frame(3, 6, 12.5, 15.5) + [dot((7.75, 10.75), 2.4), cap((13.5, 10.75), (17.5, 10.75)), arrowhead((21, 10.75), (1, 0), 3.2), cap((3, 19.5), (21, 19.5))]
+
+
+def fit_navigator():
+    return frame(3.5, 5, 20.5, 19) + frame(8.5, 9, 15.5, 15)
+
+
+def tone():
+    out = []
+    for i in range(4):
+        for j in range(4):
+            out.append(dot((4.5 + i * 5, 4.5 + j * 5), 0.7 + 0.45 * (i + j) / 2))
+    return out
+
+
+def border():
+    return [ring((12, 12), 8.3, 1.0), dot((12, 12), 4.6)]
+
+
+def check():
+    return [cap((5, 12.5), (10, 17.5), 1.1), cap((10, 17.5), (19, 6.5), 1.1)]
+
+
+def close():
+    return [cap((6, 6), (18, 18), 0.9), cap((18, 6), (6, 18), 0.9)]
+
+
+def swap():
+    return arc_arrow((12, 12), 7, 200, 340, W, 3.0) + arc_arrow((12, 12), 7, 20, 160, W, 3.0)
+
+
+ICONS = [
+    # the tool palette
+    ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
+    ('ToolAirbrush', tool_airbrush), ('ToolDecoration', tool_decoration), ('ToolBlend', tool_blend),
+    ('ToolLiquify', tool_liquify), ('ToolSelection', tool_selection), ('ToolAutoSelect', tool_auto_select),
+    ('ToolFill', tool_fill), ('ToolGradient', tool_gradient), ('ToolOperation', tool_operation),
+    ('ToolFigure', tool_figure), ('ToolText', tool_text), ('ToolBalloon', tool_balloon), ('ToolRuler', tool_ruler),
+    ('ToolCorrectLine', tool_correct_line), ('ToolMove', tool_move), ('ToolEyedropper', tool_eyedropper),
+    # the command bar
+    ('Menu', menu), ('Touch', touch), ('New', new_doc), ('Open', open_folder), ('Save', save),
+    ('Undo', undo), ('Redo', redo), ('Clear', clear), ('FlipHorizontal', flip_h), ('FlipVertical', flip_v),
+    # small controls
+    ('ChevronLeft', lambda: chevron((-1, 0))), ('ChevronRight', lambda: chevron((1, 0))),
+    ('ChevronUp', lambda: chevron((0, -1))), ('ChevronDown', lambda: chevron((0, 1))),
+    ('ChevronsLeft', lambda: chevrons((-1, 0))), ('ChevronsRight', lambda: chevrons((1, 0))),
+    ('Grip', grip), ('Check', check), ('Close', close), ('Swap', swap),
+    # palette tabs
+    ('TabToolGroup', tab_tool_group), ('TabToolSettings', tab_tool_settings), ('TabBrushSize', tab_brush_size),
+    ('TabColourWheel', tab_colour_wheel), ('TabColourSlider', tab_colour_slider), ('TabColourSet', tab_colour_set),
+    ('TabColourHistory', tab_colour_history), ('TabNavigator', tab_navigator), ('TabLayer', tab_layer),
+    ('TabLayerProperty', tab_layer_property), ('TabHistory', tab_history),
+    # the navigator
+    ('ZoomOut', zoom_out), ('ZoomIn', zoom_in), ('ActualSize', actual_size), ('Fit', fit),
+    ('RotateLeft', rotate_left), ('RotateRight', rotate_right), ('ResetRotation', reset_rotation),
+    # the layer palette
+    ('NewRaster', new_raster), ('NewVector', new_vector), ('NewFolder', new_folder), ('Clip', clip),
+    ('Reference', reference), ('Draft', draft), ('Lock', lock), ('LockAlpha', lock_alpha), ('Mask', mask),
+    ('LayerColour', layer_colour), ('Delete', delete), ('Eye', eye), ('PenEdit', pen_edit), ('Folder', folder),
+    ('Paper', paper), ('Duplicate', duplicate), ('TransferDown', transfer_down), ('MergeDown', merge_down),
+    ('ApplyMask', apply_mask), ('FitNavigator', fit_navigator), ('Tone', tone), ('Border', border),
+]
+
+
+# ---- output ----
+
+def svg_prim(p):
+    v, r = p['p'], p['r']
+    k = p['k']
+    if k == 'cap':
+        return f'<line x1="{v[0]:.3f}" y1="{v[1]:.3f}" x2="{v[2]:.3f}" y2="{v[3]:.3f}" stroke-width="{2 * r:.3f}" stroke-linecap="round"/>'
+    if k == 'disc':
+        return f'<circle cx="{v[0]:.3f}" cy="{v[1]:.3f}" r="{r:.3f}" stroke="none"/>'
+    if k == 'ring':
+        return f'<circle cx="{v[0]:.3f}" cy="{v[1]:.3f}" r="{v[2]:.3f}" fill="none" stroke-width="{2 * r:.3f}"/>'
+    if k == 'arc':
+        cx, cy, rr, a0, a1 = v
+        x0, y0 = cx + rr * math.cos(math.radians(a0)), cy + rr * math.sin(math.radians(a0))
+        x1, y1 = cx + rr * math.cos(math.radians(a1)), cy + rr * math.sin(math.radians(a1))
+        large = 1 if abs(a1 - a0) % 360 > 180 else 0
+        sweep = 1 if a1 > a0 else 0
+        return f'<path d="M{x0:.3f},{y0:.3f} A{rr:.3f},{rr:.3f} 0 {large},{sweep} {x1:.3f},{y1:.3f}" fill="none" stroke-width="{2 * r:.3f}" stroke-linecap="round"/>'
+    pts = ' '.join(f'{v[i]:.3f},{v[i + 1]:.3f}' for i in range(0, len(v), 2))
+    return f'<polygon points="{pts}" stroke-width="{2 * r:.3f}" stroke-linejoin="round"/>'
+
+
+def svg(prims):
+    """Shapes in order; a cut takes away from everything before it (an SVG mask)."""
+    body = ''
+    n = 0
+    for p in prims:
+        if p.get('cut'):
+            n += 1
+            body = (f'<mask id="m{n}" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">'
+                    f'<rect width="24" height="24" fill="white"/><g fill="black" stroke="black">{svg_prim(p)}</g></mask>'
+                    f'<g mask="url(#m{n})">{body}</g>')
+        else:
+            body += svg_prim(p)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor">\n'
+            f'  {body}\n</svg>\n')
+
+
+def rust_prim(p):
+    v = p['p']
+    nums = ', '.join(f'{x:.3f}' for x in v)
+    cut_ = 'true' if p.get('cut') else 'false'
+    k = {'cap': 'Cap', 'disc': 'Disc', 'ring': 'Ring', 'arc': 'Arc', 'poly': 'Poly'}[p['k']]
+    return f'        Prim {{ kind: Kind::{k}, cut: {cut_}, r: {p["r"]:.3f}, v: &[{nums}] }},'
+
+
+def main():
+    os.makedirs(MASTERS, exist_ok=True)
+    out = ['//! The icons\' shapes on a 24-unit grid, as `tools/icons/draw_icons.py` drew them (our own',
+           '//! drawings, docs/icons/STYLE_GUIDE.md). Generated: change the script and run it again rather',
+           '//! than editing this file.',
+           '',
+           '#![allow(clippy::excessive_precision)]',
+           '',
+           'use super::icons::{Kind, Prim};',
+           '',
+           '/// Every icon the interface shows.',
+           '#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]',
+           'pub enum Icon {']
+    for name, _ in ICONS:
+        out.append(f'    {name},')
+    out += ['}', '', 'impl Icon {', '    /// Every icon, in the table\'s order.', '    pub const ALL: [Icon; %d] = [' % len(ICONS)]
+    for name, _ in ICONS:
+        out.append(f'        Icon::{name},')
+    out += ['    ];', '}', '', '/// The shapes of `icon`, in order (a cut takes away from what is drawn before it).',
+            'pub(super) fn shapes(icon: Icon) -> &\'static [Prim] {', '    match icon {']
+    for name, fn in ICONS:
+        prims = flat(fn())
+        snake = ''.join('_' + c.lower() if c.isupper() else c for c in name).lstrip('_')
+        with open(os.path.join(MASTERS, f'{snake}.svg'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write(svg(prims))
+        out.append(f'        Icon::{name} => &[')
+        out += [rust_prim(p) for p in prims]
+        out.append('        ],')
+    out += ['    }', '}', '']
+    with open(TABLE, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(out))
+    print(f'{len(ICONS)} icons drawn')
+
+
+if __name__ == '__main__':
+    main()
