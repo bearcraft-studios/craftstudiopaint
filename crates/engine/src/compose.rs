@@ -1,0 +1,399 @@
+//! Compositing: the document's layers worked out into one picture over the paper, tile by tile.
+//!
+//! - The paper, when shown, is the bottom of everything (blending modes work against it).
+//! - A layer goes onto what is under it by its blending mode, at its opacity times its pixels'
+//!   times what its mask doesn't hide.
+//! - A folder works out its layers on their own, then goes on as one layer; a folder passing
+//!   through puts its layers straight onto what is under it, faded by its opacity and mask.
+//! - Layers clipped to the one under them (the first not clipped) change its picture only where it
+//!   has paint, keeping its opacity; the clipping layer and the ones clipped to it then go on
+//!   together by its mode and opacity. Hidden layers show nothing, nor do the ones clipped to them.
+//!
+//! [`Composite`] keeps the result and works out again only the tiles whose layers changed.
+
+use std::sync::Arc;
+
+use crate::blend::{self, Px};
+use crate::document::{Document, Layer, LayerBlend, LayerKind};
+use crate::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
+use crate::subtool::BlendMode;
+
+const TILE_PX: usize = (TILE * TILE) as usize;
+
+/// One tile's pixels being worked out, premultiplied 0..1.
+type Buf = Vec<Px>;
+
+/// The document worked out into one picture, kept between frames.
+#[derive(Clone, Debug)]
+pub struct Composite {
+    picture: Raster,
+    /// What each tile was worked out from (0: never).
+    keys: Vec<u64>,
+    /// The paper's tile, shared by every tile nothing is painted on.
+    paper: Option<(u32, Arc<Tile>)>,
+}
+
+impl Composite {
+    pub fn new(width: u32, height: u32) -> Composite {
+        let picture = Raster::new(width, height);
+        let (cols, rows) = picture.grid();
+        Composite { picture, keys: vec![0; (cols * rows) as usize], paper: None }
+    }
+
+    /// The picture as last worked out.
+    pub fn picture(&self) -> &Raster {
+        &self.picture
+    }
+
+    /// Works out again the tiles whose layers changed since the last time; returns how many.
+    pub fn update(&mut self, doc: &Document) -> usize {
+        if (self.picture.width(), self.picture.height()) != doc.size() {
+            *self = Composite::new(doc.width, doc.height);
+        }
+        let props = properties_key(doc);
+        let (cols, rows) = self.picture.grid();
+        let mut done = 0;
+        for ty in 0..rows {
+            for tx in 0..cols {
+                let (key, painted) = tile_key(doc, props, tx, ty);
+                let i = (ty * cols + tx) as usize;
+                if self.keys.get(i) == Some(&key) {
+                    continue;
+                }
+                if let Some(k) = self.keys.get_mut(i) {
+                    *k = key;
+                }
+                done += 1;
+                if !painted {
+                    // nothing painted here: the paper (or nothing) shows
+                    let paper = self.paper_tile(doc);
+                    self.picture.set_tile(tx, ty, paper);
+                    continue;
+                }
+                let buf = compose_tile(doc, tx, ty);
+                if let Some(tile) = self.picture.tile_mut(tx, ty) {
+                    for (out, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(&buf) {
+                        *out = to_bytes(*p);
+                    }
+                }
+            }
+        }
+        done
+    }
+
+    /// The paper's own tile (none when it is hidden), made once per colour.
+    fn paper_tile(&mut self, doc: &Document) -> Option<Arc<Tile>> {
+        if !doc.paper.visible {
+            return None;
+        }
+        let bytes = doc.paper.colour.with_alpha(1.0).premultiplied_bytes();
+        let key = u32::from_le_bytes(bytes);
+        if let Some((k, t)) = &self.paper
+            && *k == key
+        {
+            return Some(t.clone());
+        }
+        let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+        for p in px.as_chunks_mut::<4>().0 {
+            *p = bytes;
+        }
+        let tile = Arc::new(Tile { px, version: next_version() });
+        self.paper = Some((key, tile.clone()));
+        Some(tile)
+    }
+}
+
+/// A premultiplied pixel as bytes, rounded.
+fn to_bytes(p: Px) -> [u8; 4] {
+    p.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// A tile's pixels as worked out from the document: the paper, then the layers.
+pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
+    let paper = if doc.paper.visible {
+        let c = doc.paper.colour;
+        [c.r, c.g, c.b, 1.0].map(|v| v.clamp(0.0, 1.0))
+    } else {
+        [0.0; 4]
+    };
+    let mut buf = vec![paper; TILE_PX];
+    compose_list(&doc.layers, &mut buf, tx, ty);
+    buf
+}
+
+/// The pixel at (`x`, `y`) of the document worked out, premultiplied 0..1.
+pub fn pixel(doc: &Document, x: u32, y: u32) -> Px {
+    let buf = compose_tile(doc, x / TILE, y / TILE);
+    buf.get(((y % TILE) * TILE + x % TILE) as usize).copied().unwrap_or([0.0; 4])
+}
+
+/// `layers` (bottom to top) worked onto `back`.
+fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32) {
+    let mut i = 0;
+    while let Some(base) = layers.get(i) {
+        // the layers clipped to this one: those right above it with the flag
+        let mut j = i + 1;
+        while layers.get(j).is_some_and(|l| l.clip) {
+            j += 1;
+        }
+        let clipped = layers.get(i + 1..j).unwrap_or(&[]);
+        i = j;
+        if !base.visible {
+            continue;
+        }
+        let shown: Vec<&Layer> = clipped.iter().filter(|l| l.visible).collect();
+        if base.is_folder() && base.blend == LayerBlend::Through && shown.is_empty() {
+            through(base, back, tx, ty);
+            continue;
+        }
+        let mut own = content(base, tx, ty);
+        for c in shown {
+            let theirs = content(c, tx, ty);
+            let fade = c.opacity.clamp(0.0, 1.0);
+            let mode = mode_of(c);
+            for ((o, s), k) in own.iter_mut().zip(&theirs).zip(mask_factors(c, tx, ty)) {
+                if s[3] > 0.0 && o[3] > 0.0 {
+                    *o = blend::layer_over(mode, *o, blend::straight(*s), s[3] * fade * k, true);
+                }
+            }
+        }
+        place(base, &own, back, tx, ty);
+    }
+}
+
+/// A layer's own pixels in a tile (a folder's layers worked out on their own), before its
+/// opacity and mask.
+fn content(layer: &Layer, tx: u32, ty: u32) -> Buf {
+    match layer.kind {
+        LayerKind::Raster => match layer.pixels.tile(tx, ty) {
+            Some(t) => t.px.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect(),
+            None => vec![[0.0; 4]; TILE_PX],
+        },
+        LayerKind::Folder => {
+            let mut buf = vec![[0.0; 4]; TILE_PX];
+            compose_list(&layer.children, &mut buf, tx, ty);
+            buf
+        }
+    }
+}
+
+/// How much of each pixel a layer's mask lets through (all of it without a mask, or with it off).
+fn mask_factors(layer: &Layer, tx: u32, ty: u32) -> Vec<f32> {
+    match layer.mask.as_ref().filter(|m| m.enabled).and_then(|m| m.hidden.tile(tx, ty)) {
+        Some(t) => t.px.as_chunks::<4>().0.iter().map(|p| 1.0 - f32::from(p[3]) / 255.0).collect(),
+        None => vec![1.0; TILE_PX],
+    }
+}
+
+fn mode_of(layer: &Layer) -> BlendMode {
+    match layer.blend {
+        LayerBlend::Mode(m) => m,
+        LayerBlend::Through => BlendMode::Normal,
+    }
+}
+
+/// `own` (a layer's or a clipping group's pixels) onto `back` by the layer's mode, opacity and
+/// mask.
+fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32) {
+    let fade = layer.opacity.clamp(0.0, 1.0);
+    let mode = mode_of(layer);
+    for ((b, s), k) in back.iter_mut().zip(own).zip(mask_factors(layer, tx, ty)) {
+        let a = s[3] * fade * k;
+        if a > 0.0 {
+            *b = blend::layer_over(mode, *b, blend::straight(*s), a, false);
+        }
+    }
+}
+
+/// A folder passing through: its layers straight onto `back`, the change faded by the folder's
+/// opacity and mask.
+fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32) {
+    let before = back.clone();
+    compose_list(&folder.children, back, tx, ty);
+    let fade = folder.opacity.clamp(0.0, 1.0);
+    let factors = mask_factors(folder, tx, ty);
+    if fade >= 1.0 && factors.iter().all(|k| *k >= 1.0) {
+        return;
+    }
+    for ((b, was), k) in back.iter_mut().zip(&before).zip(factors) {
+        *b = blend::lerp4(*was, *b, fade * k);
+    }
+}
+
+/// A number standing for every layer property that changes the picture (not the pixels).
+fn properties_key(doc: &Document) -> u64 {
+    let mut h = Hasher::new();
+    h.add(u64::from(doc.paper.visible));
+    h.add(u64::from(u32::from_le_bytes(doc.paper.colour.premultiplied_bytes())));
+    fn go(list: &[Layer], h: &mut Hasher) {
+        h.add(list.len() as u64);
+        for l in list {
+            h.add(l.id);
+            h.add(u64::from(l.visible) | u64::from(l.clip) << 1 | u64::from(l.is_folder()) << 2);
+            h.add(u64::from(l.opacity.to_bits()));
+            h.add(l.blend.code() as u64);
+            h.add(l.mask.as_ref().map_or(0, |m| 1 + u64::from(m.enabled)));
+            go(&l.children, h);
+        }
+    }
+    go(&doc.layers, &mut h);
+    h.0
+}
+
+/// What tile (`tx`, `ty`) is worked out from: the properties and every picture's version there;
+/// and whether anything is painted there at all.
+fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
+    let mut h = Hasher::new();
+    h.add(props);
+    let mut painted = false;
+    fn go(list: &[Layer], h: &mut Hasher, painted: &mut bool, tx: u32, ty: u32) {
+        for l in list {
+            let v = l.pixels.tile_version(tx, ty);
+            let m = l.mask.as_ref().map_or(0, |m| m.hidden.tile_version(tx, ty));
+            *painted |= v != 0;
+            h.add(v);
+            h.add(m);
+            go(&l.children, h, painted, tx, ty);
+        }
+    }
+    go(&doc.layers, &mut h, &mut painted, tx, ty);
+    (h.0.max(1), painted)
+}
+
+/// FNV-1a over 64-bit words.
+struct Hasher(u64);
+
+impl Hasher {
+    fn new() -> Hasher {
+        Hasher(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn add(&mut self, v: u64) {
+        for b in v.to_le_bytes() {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::colour::Rgba;
+    use crate::document::{LayerKind, Mask};
+    use crate::geom::IRect;
+
+    /// A document of `w` × `h` on white paper with its first layer filled with `rgba` (straight
+    /// bytes) over `rect`.
+    fn fill(raster: &mut Raster, rect: IRect, rgba: [u8; 4]) {
+        let a = f32::from(rgba[3]) / 255.0;
+        let px = [0, 1, 2].map(|i| (f32::from(rgba[i]) * a).round() as u8);
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                raster.set_pixel(x as u32, y as u32, [px[0], px[1], px[2], rgba[3]]);
+            }
+        }
+    }
+
+    fn bytes(doc: &Document, x: u32, y: u32) -> [u8; 4] {
+        to_bytes(pixel(doc, x, y))
+    }
+
+    #[test]
+    fn layers_go_over_the_paper_by_their_modes_and_opacities() {
+        let mut d = Document::new(100, 100, 72);
+        let one = d.layers[0].id;
+        fill(&mut d.layer_mut(one).unwrap().pixels, IRect::new(0, 0, 50, 100), [160, 160, 160, 255]);
+        let two = d.add_layer();
+        fill(&mut d.layer_mut(two).unwrap().pixels, IRect::new(0, 0, 100, 50), [100, 100, 100, 255]);
+        d.layer_mut(two).unwrap().blend = LayerBlend::Mode(BlendMode::Multiply);
+        // multiply: 160 × 100 / 255 = 63; over the paper alone: 100
+        assert_eq!(bytes(&d, 10, 10), [63, 63, 63, 255]);
+        assert_eq!(bytes(&d, 80, 10), [100, 100, 100, 255]);
+        assert_eq!(bytes(&d, 10, 80), [160, 160, 160, 255]);
+        assert_eq!(bytes(&d, 80, 80), [255, 255, 255, 255]);
+        // half opacity
+        d.layer_mut(two).unwrap().opacity = 0.5;
+        assert_eq!(bytes(&d, 10, 10), [111, 111, 111, 255]);
+        // hidden: nothing
+        d.layer_mut(two).unwrap().visible = false;
+        assert_eq!(bytes(&d, 10, 10), [160, 160, 160, 255]);
+        // no paper: the layers alone
+        d.paper.visible = false;
+        assert_eq!(bytes(&d, 80, 80), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn clipped_layers_show_only_over_the_layer_under_them() {
+        let mut d = Document::new(64, 64, 72);
+        let base = d.layers[0].id;
+        fill(&mut d.layer_mut(base).unwrap().pixels, IRect::new(0, 0, 32, 64), [0, 0, 255, 128]);
+        let top = d.add_layer();
+        fill(&mut d.layer_mut(top).unwrap().pixels, IRect::new(0, 0, 64, 64), [255, 0, 0, 255]);
+        d.layer_mut(top).unwrap().clip = true;
+        d.paper.visible = false;
+        // red only where the base is, keeping the base's opacity
+        assert_eq!(bytes(&d, 10, 10), [128, 0, 0, 128]);
+        assert_eq!(bytes(&d, 40, 10), [0, 0, 0, 0]);
+        // the base's opacity fades the group
+        d.layer_mut(base).unwrap().opacity = 0.5;
+        assert_eq!(bytes(&d, 10, 10), [64, 0, 0, 64]);
+        // a hidden base hides what is clipped to it
+        d.layer_mut(base).unwrap().visible = false;
+        assert_eq!(bytes(&d, 10, 10), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn masks_hide_and_folders_go_on_whole_or_through() {
+        let mut d = Document::new(64, 64, 72);
+        let one = d.layers[0].id;
+        fill(&mut d.layer_mut(one).unwrap().pixels, IRect::new(0, 0, 64, 64), [200, 200, 200, 255]);
+        // a mask hiding the left half (fully) and half of the next quarter
+        let mut hidden = Raster::new(64, 64);
+        fill(&mut hidden, IRect::new(0, 0, 32, 64), [0, 0, 0, 255]);
+        fill(&mut hidden, IRect::new(32, 0, 48, 64), [0, 0, 0, 128]);
+        d.layer_mut(one).unwrap().mask = Some(Mask { hidden, enabled: true });
+        assert_eq!(bytes(&d, 10, 10), [255, 255, 255, 255]);
+        assert_eq!(bytes(&d, 40, 10), [228, 228, 228, 255]);
+        assert_eq!(bytes(&d, 60, 10), [200, 200, 200, 255]);
+        // a mask turned off hides nothing
+        d.layer_mut(one).unwrap().mask.as_mut().unwrap().enabled = false;
+        assert_eq!(bytes(&d, 10, 10), [200, 200, 200, 255]);
+        // a folder holding a multiply layer: through, it multiplies with the layer under the
+        // folder; on its own (normal), with nothing, so it just goes over
+        let folder = d.add_above(Some(one), LayerKind::Folder);
+        let inner = d.add_above(Some(folder), LayerKind::Raster);
+        assert!(d.shift(inner, false));
+        fill(&mut d.layer_mut(inner).unwrap().pixels, IRect::new(0, 0, 64, 64), [100, 100, 100, 255]);
+        d.layer_mut(inner).unwrap().blend = LayerBlend::Mode(BlendMode::Multiply);
+        assert_eq!(bytes(&d, 10, 10), [78, 78, 78, 255]);
+        d.layer_mut(folder).unwrap().blend = LayerBlend::Mode(BlendMode::Normal);
+        assert_eq!(bytes(&d, 10, 10), [100, 100, 100, 255]);
+        // through at half the folder's opacity: half way to the multiplied colour
+        d.layer_mut(folder).unwrap().blend = LayerBlend::Through;
+        d.layer_mut(folder).unwrap().opacity = 0.5;
+        assert_eq!(bytes(&d, 10, 10), [139, 139, 139, 255]);
+    }
+
+    #[test]
+    fn only_tiles_whose_layers_changed_are_worked_out_again() {
+        let mut d = Document::new(200, 130, 72);
+        let mut c = Composite::new(200, 130);
+        // 4 × 3 tiles the first time, every one the paper's shared tile
+        assert_eq!(c.update(&d), 12);
+        assert_eq!(c.update(&d), 0);
+        assert_eq!(c.picture().pixel(150, 100), [255, 255, 255, 255]);
+        let one = d.layers[0].id;
+        d.layer_mut(one).unwrap().pixels.set_pixel(70, 70, [0, 0, 0, 255]);
+        assert_eq!(c.update(&d), 1);
+        assert_eq!(c.picture().pixel(70, 70), [0, 0, 0, 255]);
+        // a property change works everything out again
+        d.layer_mut(one).unwrap().opacity = 0.5;
+        assert_eq!(c.update(&d), 12);
+        assert_eq!(c.picture().pixel(70, 70), [128, 128, 128, 255]);
+        // the paper's colour shows where nothing is painted
+        d.paper.colour = Rgba::BLACK;
+        c.update(&d);
+        assert_eq!(c.picture().pixel(10, 10), [0, 0, 0, 255]);
+    }
+}

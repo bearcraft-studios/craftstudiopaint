@@ -79,14 +79,37 @@ pub fn composite(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, noise: f32) ->
         }
         _ => {}
     }
-    // the layer modes: the blended colour where both are, the source alone where the layer is
-    // clear, the layer alone outside the source
+    layer_over(mode, dst, rgb, a, false)
+}
+
+/// `src` (straight colour `rgb`, alpha `a`) onto the premultiplied pixel `dst` by a layer mode
+/// (measured: every mode within 1.5 / 255 of the reference over opaque colours, opaque and half
+/// see-through). `atop`: only where `dst` has paint, keeping its alpha (a clipped layer).
+///
+/// The blended colour goes where both are, the source alone where `dst` is clear, `dst` alone
+/// outside the source. The glow modes don't fade their result by the source's opacity: they
+/// dodge or add the source's colour times its opacity.
+pub fn layer_over(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, atop: bool) -> Px {
+    let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
+    if a <= 0.0 {
+        return dst;
+    }
     let cb = straight(dst);
-    let mixed = blend_colour(mode, cb, rgb);
-    let out_a = a + da * (1.0 - a);
-    let own = zip3(rgb, mixed, |s, m| a * (1.0 - da) * s + a * da * m);
-    let [d0, d1, d2, _] = dst;
-    let [o0, o1, o2] = zip3(own, [d0, d1, d2], |o, d| o + (1.0 - a) * d);
+    let [d0, d1, d2, da] = dst;
+    let own_share = if atop { 0.0 } else { a * (1.0 - da) };
+    let out_a = if atop { da } else { a + da * (1.0 - a) };
+    let [o0, o1, o2] = match mode {
+        BlendMode::GlowDodge | BlendMode::AddGlow => {
+            let dodge = mode == BlendMode::GlowDodge;
+            let glow = zip3(cb, rgb, |b, s| if dodge { color_dodge(b, a * s) } else { (b + a * s).min(1.0) });
+            zip3(rgb, glow, |s, g| own_share * s + da * g)
+        }
+        _ => {
+            let mixed = blend_colour(mode, cb, rgb);
+            let own = zip3(rgb, mixed, |s, m| own_share * s + a * da * m);
+            zip3(own, [d0, d1, d2], |o, d| o + (1.0 - a) * d)
+        }
+    };
     [o0, o1, o2, out_a]
 }
 
@@ -107,12 +130,10 @@ pub fn blend_colour(mode: BlendMode, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
         BlendMode::Subtract => sep(&|b, s| (b - s).max(0.0)),
         BlendMode::Lighten => sep(&|b, s| b.max(s)),
         BlendMode::Screen => sep(&|b, s| b + s - b * s),
-        BlendMode::ColorDodge => sep(&color_dodge),
-        // stronger than colour dodge: the dodge applied twice over
-        BlendMode::GlowDodge => sep(&|b, s| color_dodge(color_dodge(b, s), s)),
-        BlendMode::Add => sep(&|b, s| (b + s).min(1.0)),
-        // stronger than add: the source added with its light doubled where it is bright
-        BlendMode::AddGlow => sep(&|b, s| (b + s + s * s).min(1.0)),
+        // the glow modes are their plain ones at full opacity (they differ in how opacity works:
+        // see `composite`)
+        BlendMode::ColorDodge | BlendMode::GlowDodge => sep(&color_dodge),
+        BlendMode::Add | BlendMode::AddGlow => sep(&|b, s| (b + s).min(1.0)),
         BlendMode::Overlay => sep(&|b, s| hard_light(s, b)),
         BlendMode::SoftLight => sep(&soft_light),
         BlendMode::HardLight => sep(&hard_light),

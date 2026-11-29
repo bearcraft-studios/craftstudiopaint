@@ -4,6 +4,7 @@
 
 pub mod blend;
 pub mod colour;
+pub mod compose;
 pub mod curve;
 pub mod defaults;
 pub mod document;

@@ -1,0 +1,176 @@
+//! Our strokes and layer blends against the numbers measured in the app we match (in the
+//! workspace's measurement notes): line widths and edges per size and anti-aliasing, widths by
+//! pressure, opacity where strokes cross, and every layer blending mode.
+
+mod measured {
+    pub mod blends;
+}
+
+use craftstudiopaint_engine::blend;
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::document::LAYER_MODES;
+use craftstudiopaint_engine::dynamics::Effector;
+use craftstudiopaint_engine::paint::StrokePaint;
+use craftstudiopaint_engine::raster::Raster;
+use craftstudiopaint_engine::stroke::{Sample, StrokeEngine};
+use craftstudiopaint_engine::subtool::{AntiAliasing, BrushSettings};
+use measured::blends::{BACKDROPS, RESULTS, SOURCES};
+
+/// A pen of `size` with `aa`, full pressure, no stabilization.
+fn pen(size: f32, aa: AntiAliasing) -> BrushSettings {
+    let mut s = BrushSettings::round(size);
+    s.anti_aliasing = aa;
+    s.correction.stabilization = 0;
+    s
+}
+
+/// A straight stroke of `s` from (x0, y) to (x1, y) on a clear layer, a sample every 2 px at
+/// 400 px/s with `pressure` (as the measurement's mouse and pen drew them), in `colour`.
+fn stroke_on(layer: &mut Raster, s: &BrushSettings, (x0, x1, y): (f32, f32, f32), pressure: f32, colour: Rgba) {
+    let mut e = StrokeEngine::new(s, colour, Rgba::WHITE, 1.0, 1);
+    let mut p = StrokePaint::new(layer, s, colour, 1);
+    let n = ((x1 - x0).abs() / 2.0).round() as usize;
+    for i in 0..=n {
+        let x = x0 + (x1 - x0) * i as f32 / n as f32;
+        let dabs = e.add(Sample::new(x, y, pressure, f64::from((x - x0).abs() / 400.0)));
+        p.paint(&dabs, layer);
+    }
+    let end = e.finish();
+    match end.redo {
+        Some(all) => {
+            p.redo(&all, layer);
+        }
+        None => {
+            p.paint(&end.more, layer);
+        }
+    }
+    p.finish(layer);
+}
+
+/// A horizontal line's width across x = 80..160: its summed coverage, averaged.
+fn line_width(s: &BrushSettings, pressure: f32) -> f32 {
+    let mut layer = Raster::new(240, 120);
+    stroke_on(&mut layer, s, (20.0, 220.0, 60.0), pressure, Rgba::BLACK);
+    let cols: Vec<f32> =
+        (80..160).map(|x| (0..120).map(|y| f32::from(layer.pixel(x, y)[3]) / 255.0).sum::<f32>()).collect();
+    cols.iter().sum::<f32>() / cols.len() as f32
+}
+
+#[test]
+fn line_widths_by_size_and_anti_aliasing() {
+    // (anti-aliasing, size, measured width as summed coverage)
+    let measured = [
+        (AntiAliasing::Middle, 1.0, 0.541),
+        (AntiAliasing::Middle, 2.0, 0.996),
+        (AntiAliasing::Middle, 4.0, 2.588),
+        (AntiAliasing::Middle, 10.0, 8.894),
+        (AntiAliasing::Middle, 40.0, 38.518),
+        (AntiAliasing::Weak, 10.0, 9.357),
+        (AntiAliasing::Weak, 40.0, 39.024),
+        (AntiAliasing::Strong, 10.0, 8.533),
+        (AntiAliasing::Strong, 40.0, 38.084),
+        (AntiAliasing::None, 10.0, 10.0),
+        (AntiAliasing::None, 40.0, 40.0),
+    ];
+    for (aa, size, want) in measured {
+        let got = line_width(&pen(size, aa), 1.0);
+        assert!((got - want).abs() < 0.1, "{aa:?} {size} px: {got} (measured {want})");
+    }
+}
+
+#[test]
+fn a_lines_edge_rows_match() {
+    // the 40 px middle line's two outer rows each side, and the 10 px one's
+    for (size, rows) in [(40.0, [0.341, 0.929]), (10.0, [0.471, 0.976])] {
+        let mut layer = Raster::new(240, 120);
+        stroke_on(&mut layer, &pen(size, AntiAliasing::Middle), (20.0, 220.0, 60.0), 1.0, Rgba::BLACK);
+        let top = 60 - (size / 2.0) as u32;
+        for (k, want) in rows.iter().enumerate() {
+            let got = (80..160).map(|x| f32::from(layer.pixel(x, top + k as u32)[3]) / 255.0).sum::<f32>() / 80.0;
+            assert!((got - want).abs() < 0.03, "{size} px row {k}: {got} (measured {want})");
+        }
+    }
+}
+
+#[test]
+fn width_follows_pressure() {
+    // a 40 px pen, size by pressure from 0: measured widths at fixed pressures
+    let mut s = pen(40.0, AntiAliasing::Middle);
+    s.size_effector = Effector::pressure(0.0);
+    for (p, want) in [
+        (0.05, 0.996),
+        (0.1, 2.580),
+        (0.2, 6.808),
+        (0.3, 10.957),
+        (0.5, 18.806),
+        (0.7, 26.680),
+        (0.9, 34.580),
+        (1.0, 38.517),
+    ] {
+        let got = line_width(&s, p);
+        assert!((got - want).abs() < 0.15, "pressure {p}: {got} (measured {want})");
+    }
+}
+
+#[test]
+fn opacity_where_strokes_cross() {
+    // over white paper: one stroke never passes its opacity where it crosses itself; two strokes
+    // build up (measured 50 %: 128 and 64; 30 %: 179 and 125; 80 %: 51 and 10)
+    for (opacity, once, twice) in [(50.0, 128u8, 64u8), (30.0, 179, 125), (80.0, 51, 10)] {
+        let mut s = pen(20.0, AntiAliasing::Middle);
+        s.ink.opacity = opacity;
+        let mut layer = Raster::new(200, 200);
+        // one stroke there and back over itself
+        let mut e = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 1.0, 1);
+        let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
+        let path: Vec<(f32, f32)> = (0..=60)
+            .map(|i| (20.0 + 2.0 * i as f32, 40.0))
+            .chain((0..=30).map(|i| (140.0, 40.0 + 2.0 * i as f32)))
+            .chain((0..=60).map(|i| (140.0 - 2.0 * i as f32, 100.0)))
+            .chain((0..=50).map(|i| (60.0, 100.0 - 2.0 * i as f32)))
+            .collect();
+        for (i, (x, y)) in path.iter().enumerate() {
+            let dabs = e.add(Sample::new(*x, *y, 1.0, i as f64 * 0.005));
+            p.paint(&dabs, &mut layer);
+        }
+        let end = e.finish();
+        p.paint(&end.more, &mut layer);
+        p.finish(&mut layer);
+        // a second stroke across the first
+        stroke_on(&mut layer, &s, (100.0, 180.0, 160.0), 1.0, Rgba::BLACK);
+        stroke_on(&mut layer, &s, (100.0, 180.0, 160.0), 1.0, Rgba::BLACK);
+        let over_white = |px: [u8; 4]| (255.0 - f32::from(px[3])).round() as u8;
+        let near = |got: u8, want: u8| (i32::from(got) - i32::from(want)).abs() <= 1;
+        let single = over_white(layer.pixel(100, 40));
+        let crossing = over_white(layer.pixel(60, 40));
+        let double = over_white(layer.pixel(140, 160));
+        assert!(near(single, once) && near(crossing, once), "{opacity}: {single} {crossing} (measured {once})");
+        assert!(near(double, twice), "{opacity}: {double} (measured {twice})");
+    }
+}
+
+#[test]
+fn every_layer_mode_matches_within_two_levels() {
+    // each mode of a source band (straight colour, opacity) over each opaque backdrop: the
+    // measured colours, 28 modes × 7 × 7, every channel within 2 / 255
+    let mut worst = 0.0f32;
+    for (m, mode) in LAYER_MODES.iter().enumerate() {
+        for (j, (src, alpha)) in SOURCES.iter().enumerate() {
+            for (i, back) in BACKDROPS.iter().enumerate() {
+                let b = back.map(|v| f32::from(v) / 255.0);
+                let s = src.map(|v| f32::from(v) / 255.0);
+                let out = blend::layer_over(*mode, [b[0], b[1], b[2], 1.0], s, f32::from(*alpha) / 100.0, false);
+                let want = RESULTS[m][j][i];
+                for c in 0..3 {
+                    let err = (out[c] * 255.0 - f32::from(want[c])).abs();
+                    worst = worst.max(err);
+                    assert!(
+                        err <= 2.0,
+                        "{mode:?} source {src:?} at {alpha} % over {back:?}: {out:?} (measured {want:?})"
+                    );
+                }
+            }
+        }
+    }
+    assert!(worst <= 2.0, "{worst}");
+}
