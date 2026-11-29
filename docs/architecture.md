@@ -22,9 +22,13 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
 - The engine keeps each raster layer as premultiplied RGBA8 in 64-pixel tiles, shared between
   copies and copied on the first change (`raster.rs`), so an undo step is a cheap copy of the
   document (`history.rs`).
-- **The layers** (`document.rs`) are a tree: folders hold layers, bottom to top. Each layer has a
-  blending mode (a folder may pass through), an opacity, flags (hidden, clipped to the layer under
-  it, locked, transparency locked, reference, draft) and maybe a mask, which keeps what it hides.
+- **The layers** (`document.rs`) are a tree: folders hold layers, bottom to top. A layer is a
+  raster layer, a vector layer (its strokes kept as paths with their settings, its pixels drawn
+  from them: `vector.rs`, with the vector eraser), a fill or gradient layer (`fills.rs`), a text
+  layer (`text.rs`, drawn in a built-in open font) or a folder. Each has a blending mode (a folder
+  may pass through), an opacity, flags (hidden, clipped to the layer under it, locked,
+  transparency locked, reference, draft), maybe a mask, which keeps what it hides, a layer colour
+  and a tone (screentone) effect (`fills.rs`).
 - **The tools** (`tools.rs`): tools, their groups and sub tools, each sub tool's settings now and
   its defaults; our default set is `defaults.rs` (generated: our own names, pictures and papers).
 - **A sub tool's settings** (`subtool.rs`) follow the sub tool files' model category by category
@@ -32,10 +36,11 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   watercolour edge, starting and ending, correction, erase, the second brush), each enumeration
   keeping its stored number. Settings with dynamics carry an effector (`dynamics.rs`: pressure,
   tilt, velocity and random, each with a minimum and a curve, `curve.rs`).
-- **A stroke** (`stroke.rs`) turns the pen's samples into dabs: stabilization, the gap between
-  dabs, every per-dab setting from its dynamics and from starting and ending, the spray, the second
-  brush's own dabs, continuous spraying, and at the end the taper, the post correction and the
-  ending (which work the stroke out again whole). Random values come from a seeded generator
+- **A stroke** (`stroke.rs`) turns the pen's samples into dabs: stabilization (its tail tapering to
+  the pen, shown while the pen is held; a mouse isn't stabilized), the gap between dabs, every
+  per-dab setting from its dynamics and from starting and ending, the spray, the second brush's
+  own dabs, continuous spraying, and at the end the taper, the post correction and the ending
+  (which work the stroke out again whole). Random values come from a seeded generator
   (`random.rs`), so redoing a stroke lays the same dabs.
 - **A dab's shape** (`tip.rs`): a circle with its hardness and anti-aliased rim, or one of our tip
   pictures (`materials.rs`, drawn procedurally), squashed by the thickness and turned.
@@ -44,10 +49,11 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   before the stroke wherever they changed, through the paper texture and the watercolour edge, by
   the blending mode (`blend.rs`): a stroke never passes its opacity. Colour-mixing brushes (blend,
   running colour) paint each dab straight onto a working copy of the layer instead. A layer with
-  its transparency locked keeps each pixel's opacity.
+  its transparency locked keeps each pixel's opacity (erasing still erases).
 - **Compositing** (`compose.rs`): the paper and the layers are worked out into one picture tile by
-  tile (folders on their own or through, clipping groups, masks, every layer mode in `blend.rs`),
-  again only where a layer's tiles or the layers' properties changed.
+  tile (folders on their own or through, clipping groups, masks, fills and gradients, tones and
+  layer colours, every layer mode in `blend.rs`), again only where a layer's tiles or the layers'
+  properties changed.
 - The renderer sends only the tiles whose version changed to the GPU, into a canvas texture with
   smaller copies for zooming out, and draws it through the view (`crates/gpu`). Painting and
   compositing stay on the CPU (testable bit for bit).
