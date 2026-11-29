@@ -21,11 +21,14 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
 
 - The engine keeps each raster layer as premultiplied RGBA8 in 64-pixel tiles, shared between
   copies and copied on the first change (`raster.rs`), so an undo step is a cheap copy of the
-  document (`history.rs`).
+  document (`history.rs`, each step named: the History palette lists them and goes back to any).
+  Showing or hiding a layer is no step: it stays as it is whichever step is gone to.
 - **The layers** (`document.rs`) are a tree: folders hold layers, bottom to top. A layer is a
   raster layer, a vector layer (its strokes kept as paths with their settings, its pixels drawn
   from them: `vector.rs`, with the vector eraser), a fill or gradient layer (`fills.rs`), a text
-  layer (`text.rs`, drawn in a built-in open font) or a folder. Each has a blending mode (a folder
+  layer (`text.rs`: lines across, lined up left, centred or right, or columns down the page; set
+  in the built-in open font or any of the system's fonts, listed by `fonts.rs` from the files'
+  name tables, read whole only when drawn) or a folder. Each has a blending mode (a folder
   may pass through), an opacity, flags (hidden, clipped to the layer under it, locked,
   transparency locked, reference, draft), maybe a mask, which keeps what it hides, a layer colour
   and a tone (screentone) effect (`fills.rs`).
@@ -89,6 +92,10 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   where the core asks for one (their own, for the system's keyboard), and run the system's file
   dialogs when it asks (`UiRequest`).
 - **Files** (`crates/core/src/files.rs`): the app's own project file (every layer and setting,
-  pictures as compressed tiles), PNG and layered PSD exports.
+  pictures as compressed tiles), PNG and layered PSD exports; `imports.rs` opens PNG and PSD files
+  as documents (a picture's layers, names, modes, opacity and folders, no paper).
+- **Settings** (`crates/core/src/settings.rs`): what is kept between launches (the preferences, the
+  palettes' layout, the colours, the New dialog's values, the tool in hand and every changed sub
+  tool's rows) as JSON in a folder the app names, written whole whenever it changes, read leniently.
 - `panels.rs` and `layers.rs` decide the tool settings' rows (label, control, range) and the layer
   panel's rows and buttons, which the palettes draw.
