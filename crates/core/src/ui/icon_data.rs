@@ -49,6 +49,7 @@ pub enum Icon {
     Check,
     Close,
     Swap,
+    Question,
     TabToolGroup,
     TabToolSettings,
     TabBrushSize,
@@ -144,7 +145,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 131] = [
+    pub const ALL: [Icon; 132] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -185,6 +186,7 @@ impl Icon {
         Icon::Check,
         Icon::Close,
         Icon::Swap,
+        Icon::Question,
         Icon::TabToolGroup,
         Icon::TabToolSettings,
         Icon::TabBrushSize,
@@ -775,6 +777,14 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[18.847, 10.545, 15.707, 8.495, 19.935, 6.956] },
             Prim { kind: Kind::Arc, cut: false, r: 0.800, v: &[12.000, 12.000, 7.000, 20.000, 160.000] },
             Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[5.153, 13.455, 8.293, 15.505, 4.065, 17.044] },
+        ],
+        Icon::Question => &[
+            Prim { kind: Kind::Disc, cut: false, r: 9.000, v: &[12.500, 11.000] },
+            Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[5.200, 15.000, 3.000, 21.500, 10.500, 18.800] },
+            Prim { kind: Kind::Arc, cut: true, r: 1.150, v: &[12.500, 8.400, 3.000, 180.000, 400.000] },
+            Prim { kind: Kind::Cap, cut: true, r: 1.150, v: &[14.800, 10.300, 12.500, 12.200] },
+            Prim { kind: Kind::Cap, cut: true, r: 1.150, v: &[12.500, 12.200, 12.500, 13.600] },
+            Prim { kind: Kind::Disc, cut: true, r: 1.350, v: &[12.500, 16.600] },
         ],
         Icon::TabToolGroup => &[
             Prim { kind: Kind::Disc, cut: false, r: 1.500, v: &[5.500, 6.000] },

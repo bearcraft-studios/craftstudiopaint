@@ -635,6 +635,14 @@ def swap():
     return arc_arrow((12, 12), 7, 200, 340, W, 3.0) + arc_arrow((12, 12), 7, 20, 160, W, 3.0)
 
 
+def question():
+    # a round speech bubble, its tail at the lower left, a question mark cut out of it
+    bubble = [dot((12.5, 11), 9.0), poly([(5.2, 15.0), (3.0, 21.5), (10.5, 18.8)])]
+    mark = cut([arc((12.5, 8.4), 3.0, 180, 400, 1.15)] + line([(14.8, 10.3), (12.5, 12.2), (12.5, 13.6)], 1.15)
+               + [dot((12.5, 16.6), 1.35)])
+    return bubble + mark
+
+
 # ---- selection, fill, gradient and text settings; the selection launcher ----
 
 def minus_at(c, s=3.0, r=W):
@@ -897,7 +905,7 @@ ICONS = [
     ('ChevronLeft', lambda: chevron((-1, 0))), ('ChevronRight', lambda: chevron((1, 0))),
     ('ChevronUp', lambda: chevron((0, -1))), ('ChevronDown', lambda: chevron((0, 1))),
     ('ChevronsLeft', lambda: chevrons((-1, 0))), ('ChevronsRight', lambda: chevrons((1, 0))),
-    ('Grip', grip), ('Check', check), ('Close', close), ('Swap', swap),
+    ('Grip', grip), ('Check', check), ('Close', close), ('Swap', swap), ('Question', question),
     # palette tabs
     ('TabToolGroup', tab_tool_group), ('TabToolSettings', tab_tool_settings), ('TabBrushSize', tab_brush_size),
     ('TabColourWheel', tab_colour_wheel), ('TabColourSlider', tab_colour_slider), ('TabColourSet', tab_colour_set),
