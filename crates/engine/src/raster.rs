@@ -126,6 +126,18 @@ impl Raster {
         }
     }
 
+    /// Sets the pixel at `x`, `y` (premultiplied); nothing outside the picture.
+    pub fn set_pixel(&mut self, x: u32, y: u32, px: [u8; 4]) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let Some(tile) = self.tile_mut(x / TILE, y / TILE) else { return };
+        let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
+        if let Some(p) = tile.px.get_mut(at..at + 4) {
+            p.copy_from_slice(&px);
+        }
+    }
+
     /// Whether nothing is painted.
     pub fn is_clear(&self) -> bool {
         self.tiles.iter().flatten().all(|t| t.is_clear())

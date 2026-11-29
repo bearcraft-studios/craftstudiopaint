@@ -1,7 +1,9 @@
 //! One dab's shape: how much of each pixel round it the tip covers.
 //!
-//! A circle is solid out to its hardness's share of its radius and fades smoothly beyond, its rim
-//! blended over the anti-aliasing's width (none: each pixel in or out by its centre). A picture tip
+//! A hard circle is solid to its rim, faded over the anti-aliasing's width just inside it (none:
+//! each pixel in or out by its centre); a soft one fades along a band round its rim that widens as
+//! the hardness falls (both measured). A dab under two pixels wide is drawn two pixels wide, its
+//! coverage scaled by its size. A picture tip
 //! is read from its picture, scaled so the picture's side is the brush size. Either may be squashed
 //! by the thickness (across or up and down, before turning) and turned by the angle.
 
@@ -33,11 +35,11 @@ pub struct Shape<'a> {
 impl Shape<'_> {
     /// How far from its centre the dab may reach, pixels.
     pub fn reach(&self) -> f32 {
-        let r = self.radius.max(0.5);
+        let r = self.radius.max(1.0);
         let t = if self.thickness.is_finite() { self.thickness.max(1.0) } else { 1.0 };
-        // a picture's corners reach out to its diagonal
-        let corner = if self.picture.is_some() { std::f32::consts::SQRT_2 } else { 1.0 };
-        r * t * corner + self.edge + 1.0
+        // a picture's corners reach out to its diagonal; a soft circle's band past its rim
+        let out = if self.picture.is_some() { std::f32::consts::SQRT_2 } else { soft_band(self.hardness).1 };
+        r * t * out + 1.0
     }
 
     /// The scale of each axis in the tip's own frame (across, up and down).
@@ -57,8 +59,17 @@ impl Shape<'_> {
         if !(dx.is_finite() && dy.is_finite() && self.radius.is_finite() && self.radius > 0.0) {
             return 0.0;
         }
-        // a dab under a pixel wide covers part of one pixel
-        let (r, area) = if self.radius < 0.5 { (0.5, (self.radius * 2.0).powi(2)) } else { (self.radius, 1.0) };
+        // a dab under two pixels wide: drawn two pixels wide, its coverage scaled by its size
+        // (measured); without anti-aliasing, all or nothing (nothing at a pixel or less)
+        let (r, area) = if self.radius >= 1.0 {
+            (self.radius, 1.0)
+        } else if self.edge > 0.0 {
+            (1.0, self.radius)
+        } else if self.radius > 0.5 {
+            (1.0, 1.0)
+        } else {
+            return 0.0;
+        };
         let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
         let (su, sv) = self.scales();
         let (u, v) = (u * su, v * sv);
@@ -96,35 +107,46 @@ impl Shape<'_> {
     }
 }
 
+/// Where a circle of `hardness` 0..1 fades, as shares of its radius: full inside the first, nothing
+/// past the second (hard: both 1). Measured at the five steps of the hardness control (taken as 1,
+/// 25, 50, 75 and 100 %), straight lines between.
+pub fn soft_band(hardness: f32) -> (f32, f32) {
+    const STEPS: [(f32, f32, f32); 5] =
+        [(0.01, -0.16, 1.36), (0.25, 0.16, 1.30), (0.5, 0.60, 1.16), (0.75, 0.96, 1.02), (1.0, 1.0, 1.0)];
+    let h = if hardness.is_finite() { hardness.clamp(0.0, 1.0) } else { 1.0 };
+    let mut prev = (0.0, -0.16, 1.36);
+    for step in STEPS {
+        if h <= step.0 {
+            let t = (h - prev.0) / (step.0 - prev.0).max(1e-6);
+            return (prev.1 + (step.1 - prev.1) * t, prev.2 + (step.2 - prev.2) * t);
+        }
+        prev = step;
+    }
+    (1.0, 1.0)
+}
+
 /// A circle of radius `r` at (`u`, `v`) in its own squashed frame (`su`, `sv` the squash).
+///
+/// Hard: full to `edge` inside the rim, falling straight to nothing at the rim (the edge never
+/// wider than the radius). Soft: a cosine fall across its [`soft_band`] (the anti-aliasing doesn't
+/// change it).
 fn circle(u: f32, v: f32, su: f32, sv: f32, r: f32, hardness: f32, edge: f32) -> f32 {
     let d = (u * u + v * v).sqrt();
+    let (a, b) = soft_band(hardness);
+    if b - a > 1e-3 {
+        let t = ((d / r - a) / (b - a)).clamp(0.0, 1.0);
+        return 0.5 + 0.5 * (std::f32::consts::PI * t).cos();
+    }
     // the distance to the rim in canvas pixels: the squashed distance over its gradient
-    let grad = if d > 1e-6 { ((su * su * u).powi(2) + (sv * sv * v).powi(2)).sqrt() / d } else { su.max(sv) };
+    let grad = if d > 1e-6 { ((su * u).powi(2) + (sv * v).powi(2)).sqrt() / d } else { su.max(sv) };
     let to_rim = (d - r) / grad.max(1e-6);
-    let rim = if edge > 0.0 {
-        (-to_rim / edge + 0.5).clamp(0.0, 1.0)
-    } else if to_rim <= 0.0 {
+    if edge > 0.0 {
+        (-to_rim / edge.min(r)).clamp(0.0, 1.0)
+    } else if to_rim < 0.0 {
         1.0
     } else {
         0.0
-    };
-    if rim <= 0.0 {
-        return 0.0;
     }
-    let h = if hardness.is_finite() { hardness.clamp(0.0, 1.0) } else { 1.0 };
-    let soft = if h >= 1.0 {
-        1.0
-    } else {
-        let rho = d / r;
-        if rho <= h {
-            1.0
-        } else {
-            let t = ((rho - h) / (1.0 - h).max(1e-6)).clamp(0.0, 1.0);
-            1.0 - t * t * (3.0 - 2.0 * t)
-        }
-    };
-    rim * soft
 }
 
 #[cfg(test)]
@@ -153,18 +175,75 @@ mod tests {
         let hard = circle_shape(10.0, 1.0, 0.0);
         assert_eq!(hard.coverage(9.9, 0.0), 1.0);
         assert_eq!(hard.coverage(10.1, 0.0), 0.0);
-        // anti-aliased: half at the rim, over the edge's width
-        assert!((circle_shape(10.0, 1.0, 1.0).coverage(10.0, 0.0) - 0.5).abs() < 1e-5);
-        assert!(circle_shape(10.0, 1.0, 2.5).coverage(10.5, 0.0) > 0.0);
-        assert_eq!(circle_shape(10.0, 1.0, 1.0).coverage(10.5, 0.0), 0.0);
-        // soft: fading from the solid middle out
-        let soft = circle_shape(10.0, 0.5, 0.0);
-        assert_eq!(soft.coverage(2.0, 0.0), 1.0);
-        let mid = soft.coverage(7.5, 0.0);
-        assert!(mid > 0.4 && mid < 0.6, "{mid}");
-        // a dab under a pixel wide covers part of one pixel
-        assert!((circle_shape(0.25, 1.0, 1.0).coverage(0.0, 0.0) - 0.25).abs() < 1e-5);
+        // anti-aliased: the measured dabs (a 40 px click) fade straight to nothing at the rim from
+        // 1.5, 2.5 and 3.5 px inside it, within 0.03
+        for (edge, d, want) in [
+            (2.5, 19.5, 0.196),
+            (2.5, 18.5, 0.596),
+            (2.5, 17.5, 1.0),
+            (2.5, 20.0, 0.0),
+            (1.5, 19.25, 0.50),
+            (1.5, 18.75, 0.85),
+            (3.5, 18.25, 0.50),
+            (3.5, 17.0, 0.84),
+        ] {
+            let got = circle_shape(20.0, 1.0, edge).coverage(d, 0.0);
+            assert!((got - want).abs() < 0.03, "edge {edge} at {d}: {got} (measured {want})");
+        }
+        // the edge is never wider than the radius (a 3 px dab: 0.53 measured at every level)
+        for edge in [1.5, 2.5, 3.5] {
+            let got = circle_shape(1.5, 1.0, edge).coverage(0.5, 0.5);
+            assert!((got - 0.53).abs() < 0.02, "{got}");
+        }
+        // under two pixels: two pixels wide, its coverage scaled by its size (1 px: 0.15, 1.5 px:
+        // 0.22, measured); without anti-aliasing all or nothing, nothing at one pixel
+        assert!((circle_shape(0.5, 1.0, 2.5).coverage(0.5, 0.5) - 0.15).abs() < 0.01);
+        assert!((circle_shape(0.75, 1.0, 2.5).coverage(0.5, 0.5) - 0.22).abs() < 0.01);
+        assert_eq!(circle_shape(0.75, 1.0, 0.0).coverage(0.5, 0.5), 1.0);
+        assert_eq!(circle_shape(0.5, 1.0, 0.0).coverage(0.5, 0.5), 0.0);
         assert_eq!(circle_shape(3.0, 1.0, 1.0).coverage(f32::NAN, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_soft_circle_fades_as_measured() {
+        // the soft airbrush's 150 px clicks at the first three hardness steps, every 5 px out
+        // from the middle, as a share of the middle's coverage (within 0.05)
+        let measured: [(f32, [f32; 19]); 3] = [
+            (
+                0.01,
+                [
+                    1.000, 0.961, 0.919, 0.870, 0.816, 0.756, 0.693, 0.623, 0.546, 0.471, 0.402, 0.339, 0.281, 0.229,
+                    0.181, 0.138, 0.101, 0.070, 0.045,
+                ],
+            ),
+            (
+                0.25,
+                [
+                    1.000, 0.992, 0.992, 0.984, 0.962, 0.929, 0.885, 0.829, 0.761, 0.679, 0.589, 0.486, 0.385, 0.295,
+                    0.216, 0.149, 0.096, 0.052, 0.022,
+                ],
+            ),
+            (
+                0.5,
+                [
+                    1.000, 0.995, 0.996, 0.997, 0.996, 0.996, 0.996, 0.996, 0.996, 0.989, 0.947, 0.857, 0.722, 0.540,
+                    0.340, 0.183, 0.074, 0.010, 0.000,
+                ],
+            ),
+        ];
+        for (h, row) in measured {
+            let s = circle_shape(75.0, h, 2.5);
+            for (k, want) in row.iter().enumerate() {
+                let d = 0.5 + 5.0 * k as f32;
+                let got = s.coverage(d, 0.0);
+                assert!((got - want).abs() < 0.05, "hardness {h} at {d}: {got} (measured {want})");
+            }
+            // it reaches past its rim
+            assert!(s.reach() >= 75.0 * soft_band(h).1);
+        }
+        // harder steps: a sharp rim
+        let (a, b) = soft_band(1.0);
+        assert_eq!((a, b), (1.0, 1.0));
     }
 
     #[test]
@@ -180,9 +259,9 @@ mod tests {
         // turned a quarter: the long side runs up and down
         let turned = Shape { angle: std::f32::consts::FRAC_PI_2, ..flat };
         assert_eq!((turned.coverage(0.0, 9.0), turned.coverage(6.0, 0.0)), (1.0, 0.0));
-        // the anti-aliased rim is measured in canvas pixels along the short side too
+        // the anti-aliased edge is measured in canvas pixels along the short side too
         let aa = Shape { edge: 1.0, ..flat };
-        assert!((aa.coverage(0.0, 5.0) - 0.5).abs() < 0.02, "{}", aa.coverage(0.0, 5.0));
+        assert!((aa.coverage(0.0, 4.5) - 0.5).abs() < 0.02, "{}", aa.coverage(0.0, 4.5));
         assert!(flat.reach() >= 11.0);
     }
 

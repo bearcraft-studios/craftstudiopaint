@@ -59,13 +59,15 @@ impl AntiAliasing {
         }
     }
 
-    /// The width of a stamp's blended edge, pixels: 0 for none. (Placeholders until measured.)
+    /// The width of a hard stamp's blended edge, pixels, inside its rim: the stamp fades from full
+    /// at this far inside the rim to nothing at the rim (measured: 1.5, 2.5 and 3.5 px; never more
+    /// than the stamp's radius). 0 for none: each pixel is in or out by its centre.
     pub fn edge_width(self) -> f32 {
         match self {
             AntiAliasing::None => 0.0,
-            AntiAliasing::Weak => 1.0,
-            AntiAliasing::Middle => 1.5,
-            AntiAliasing::Strong => 2.5,
+            AntiAliasing::Weak => 1.5,
+            AntiAliasing::Middle => 2.5,
+            AntiAliasing::Strong => 3.5,
         }
     }
 }
@@ -283,17 +285,21 @@ impl Gap {
         }
     }
 
-    /// The gap as a share of the dab's size for the automatic settings. (Placeholders until
-    /// measured.)
+    /// The gap as a share of the dab's size for the automatic settings: normal is measured (8 %,
+    /// never under [`AUTO_MIN_STEP`]); wide and narrow keep the same ratio to it until measured.
     pub fn automatic_share(self) -> Option<f32> {
         match self {
             Gap::Fixed => None,
-            Gap::Wide => Some(0.2),
-            Gap::Normal => Some(0.1),
-            Gap::Narrow => Some(0.05),
+            Gap::Wide => Some(0.16),
+            Gap::Normal => Some(0.08),
+            Gap::Narrow => Some(0.04),
         }
     }
 }
+
+/// The smallest step between dabs at the automatic gaps, pixels (measured at the normal gap: a
+/// small brush's dabs are a pixel apart).
+pub const AUTO_MIN_STEP: f32 = 1.0;
 
 /// Which picture of a multi-picture tip each dab takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
