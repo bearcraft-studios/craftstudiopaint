@@ -7,6 +7,7 @@
 
 mod screen;
 mod snapshot;
+mod touch_screen;
 mod ui;
 
 use std::sync::Arc;
@@ -70,7 +71,10 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        self.session = Some(Session::new());
+        let session = Session::new();
+        // the interface's sizes follow whether there is a touch screen (the core's rule)
+        session.set_touch_screen(touch_screen::present());
+        self.session = Some(session);
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
             Ok(screen) => {
                 screen.window.request_redraw();

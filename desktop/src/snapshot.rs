@@ -1,6 +1,9 @@
 //! A frame of the interface drawn without a window, to a PNG, for checking by eye:
 //! `craftstudiopaint --snapshot out.png [WIDTHxHEIGHT] [SCALE] [SCENE]`, the scene one of fresh, drawn,
-//! turned, layers, kinds, menu, new, prefs, light, settings, sizes, sliders, tablet, tablet-layers.
+//! turned, layers, kinds, menu, new, prefs, light, settings, sizes, sliders, tablet, tablet-layers,
+//! select, select-settings, select-menu, expand, shrink, lasso, rectangle, ellipse, polyline,
+//! selection-tools, fill, fill-other, fill-tools, gradient, gradient-tools, text, text-tools,
+//! text-typing; any of them prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
 use craftstudiopaint_core::gpu::{Gpu, Renderer, read_texture, wgpu};
@@ -101,8 +104,102 @@ pub fn run(args: &[String]) -> Result<(), String> {
 fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     let act = |a: Action| session.with_ui(|ui, e, t| ui.act(e, t, a));
     let show = |p: Palette| session.with_ui(|ui, e, _| ui.show_palette(e, p));
+    // the mouse-sized interface (as on a computer without a touch screen)
+    let scene = match scene.strip_prefix("mouse-") {
+        Some(rest) => {
+            session.set_touch_screen(false);
+            rest
+        }
+        None if scene == "mouse" => {
+            session.set_touch_screen(false);
+            "fresh"
+        }
+        None => scene,
+    };
+    // a click (mouse) at (x, y), or a drag on to (x1, y1), screen pixels
+    let mouse = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let n = 20;
+        for i in 0..=n {
+            let t = i as f32 / n as f32;
+            let phase = match i {
+                0 => Phase::Down,
+                _ if i == n => Phase::Up,
+                _ => Phase::Move,
+            };
+            session.pointer(PointerEvent::new(
+                7,
+                phase,
+                PointerKind::Mouse,
+                x0 + (x1 - x0) * t,
+                y0 + (y1 - y0) * t,
+                1.0,
+                0.0,
+                f64::from(t) * 0.3,
+            ));
+        }
+    };
+    // a tool by its key, then its sub tool
+    let tool = |key: &str, presses: usize, sub: u32| {
+        for _ in 0..presses {
+            session.key(key.to_owned(), false, false, false);
+        }
+        session.select_sub_tool(sub);
+    };
     match scene {
         "fresh" => return,
+        "select" | "select-settings" => {
+            tool("M", 1, 1);
+            mouse(800.0, 364.0, 1400.0, 864.0);
+            if scene == "select-settings" {
+                show(Palette::ToolSettings);
+            }
+            return;
+        }
+        "select-menu" => {
+            session.with_ui(|ui, _, _| ui.open_menu(5));
+            return;
+        }
+        "expand" | "shrink" => {
+            tool("M", 1, 1);
+            mouse(800.0, 364.0, 1400.0, 864.0);
+            act(if scene == "shrink" { Action::ShrinkSelection } else { Action::ExpandSelection });
+            return;
+        }
+        "lasso" | "rectangle" | "ellipse" | "polyline" => {
+            let sub = ["lasso", "rectangle", "ellipse", "polyline"].iter().position(|n| *n == scene).unwrap_or(0);
+            tool("M", 1, sub as u32);
+            show(Palette::ToolSettings);
+            return;
+        }
+        "selection-tools" => {
+            tool("M", 1, 0);
+            return;
+        }
+        "fill" | "fill-other" | "fill-tools" => {
+            tool("G", 1, if scene == "fill" { 1 } else { 0 });
+            if scene != "fill-tools" {
+                show(Palette::ToolSettings);
+            }
+            return;
+        }
+        "gradient" | "gradient-tools" => {
+            tool("G", 2, 0);
+            if scene == "gradient" {
+                show(Palette::ToolSettings);
+            }
+            return;
+        }
+        "text" | "text-tools" | "text-typing" => {
+            tool("T", 1, 0);
+            if scene == "text" {
+                show(Palette::ToolSettings);
+            }
+            if scene == "text-typing" {
+                mouse(1000.0, 564.0, 1000.0, 564.0);
+                session.with_editor(|e| e.set_editing_text("Hello"));
+            }
+            return;
+        }
         "menu" => {
             session.with_ui(|ui, _, _| ui.open_menu(0));
             return;

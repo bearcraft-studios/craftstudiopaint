@@ -67,9 +67,13 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     paint(ui, session, state, &frame);
     field(ui, session, state, &frame);
     requests(session, state);
-    // a stroke spraying while the pen is held still wants frames
+    // a stroke spraying while the pen is held still wants frames; a selection's border marches
     if session.tick() {
         ui.ctx().request_repaint();
+    }
+    let wake = session.ui_wake_after();
+    if wake >= 0.0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wake));
     }
 }
 
@@ -175,6 +179,7 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     egui::Area::new(egui::Id::unique("core field")).fixed_pos(rect.min).order(egui::Order::Foreground).show(
         ui.ctx(),
         |ui| {
+            ui.visuals_mut().text_cursor.stroke.color = argb(f.caret);
             let edit = egui::TextEdit::singleline(&mut text)
                 .desired_width(rect.width() - 8.0)
                 .font(FontId::proportional(f.size))
