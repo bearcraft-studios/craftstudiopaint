@@ -116,6 +116,63 @@ impl Selection {
         if x0 > x1 { IRect::EMPTY } else { IRect::new(x0, y0, x1, y1) }
     }
 
+    /// The area a pen of `size` pixels paints along `points` (the selection pen): round dabs a
+    /// tenth of the size apart, each wholly in or out by its pixel's centre unless `smooth` (a
+    /// pixel-wide edge), softened inward as `hardness` (1..100) falls, as dense as `density`
+    /// (1..100). A press without a move paints one dab.
+    pub fn pen(
+        width: u32,
+        height: u32,
+        points: &[Vec2],
+        size: f32,
+        smooth: bool,
+        hardness: f32,
+        density: f32,
+    ) -> Selection {
+        let mut cover = vec![0u8; width as usize * height as usize];
+        let pts: Vec<Vec2> = points.iter().copied().filter(|p| p.is_finite()).collect();
+        let r = if size.is_finite() { (size / 2.0).clamp(0.25, 2500.0) } else { 0.5 };
+        let top = (if density.is_finite() { density.clamp(1.0, 100.0) } else { 100.0 }) / 100.0;
+        let hard = (if hardness.is_finite() { hardness.clamp(1.0, 100.0) } else { 100.0 }) / 100.0;
+        // where the dabs fall: every tenth of the size along the path
+        let step = (r * 0.2).max(0.5);
+        let mut dabs: Vec<Vec2> = Vec::new();
+        for (i, p) in pts.iter().enumerate() {
+            match pts.get(i + 1) {
+                Some(q) => {
+                    let len = p.distance(*q);
+                    let n = (len / step).ceil().max(1.0) as usize;
+                    for k in 0..n {
+                        let t = k as f32 / n as f32;
+                        dabs.push(Vec2::new(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t));
+                    }
+                }
+                None => dabs.push(*p),
+            }
+        }
+        let soft = (1.0 - hard) * r;
+        for d in dabs {
+            let x0 = (d.x - r - 1.0).floor().max(0.0) as u32;
+            let y0 = (d.y - r - 1.0).floor().max(0.0) as u32;
+            let x1 = ((d.x + r + 1.0).ceil().max(0.0) as u32).min(width);
+            let y1 = ((d.y + r + 1.0).ceil().max(0.0) as u32).min(height);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let dist = Vec2::new(x as f32 + 0.5, y as f32 + 0.5).distance(d);
+                    // the rim: each pixel in or out by its centre, or a pixel-wide smoothed edge;
+                    // inside it, a soft tip's fall over its soft band
+                    let edge = if smooth { (r - dist + 0.5).clamp(0.0, 1.0) } else { f32::from(u8::from(dist <= r)) };
+                    let inner = if soft > 0.0 { ((r - dist) / soft).clamp(0.0, 1.0) } else { 1.0 };
+                    let v = (edge * inner * top * 255.0).round() as u8;
+                    if let Some(c) = cover.get_mut(y as usize * width as usize + x as usize) {
+                        *c = (*c).max(v);
+                    }
+                }
+            }
+        }
+        Selection { width, height, cover: Arc::new(cover) }
+    }
+
     /// The area inside the outline through `points` (closed back to the first; parts it winds
     /// round more than once count once), its edges smoothed when `smooth`, else each pixel in or
     /// out by its centre.
@@ -481,6 +538,27 @@ fn transform_1d(f: &[f32], out: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pen_paints_round_dabs_along_its_path() {
+        let pts = [Vec2::new(10.0, 20.0), Vec2::new(50.0, 20.0)];
+        let hard = Selection::pen(80, 40, &pts, 10.0, false, 100.0, 100.0);
+        // a band 10 px tall from x 5 to 55, each pixel in or out
+        assert_eq!((hard.at(30, 20), hard.at(30, 16), hard.at(30, 14)), (255, 255, 0));
+        assert_eq!((hard.at(6, 20), hard.at(3, 20), hard.at(54, 20), hard.at(57, 20)), (255, 0, 255, 0));
+        assert!(hard.cover().iter().all(|v| *v == 0 || *v == 255));
+        let b = hard.bounds();
+        assert!((b.x0, b.y0, b.x1, b.y1) == (5, 15, 55, 25), "{b:?}");
+        // smoothed: partial pixels at the rim; softer: less inside the rim; thinner: less over all
+        let smooth = Selection::pen(80, 40, &pts, 10.0, true, 100.0, 100.0);
+        assert!(smooth.cover().iter().any(|v| *v > 0 && *v < 255));
+        let soft = Selection::pen(80, 40, &pts, 10.0, true, 30.0, 100.0);
+        assert!(soft.at(30, 17) < smooth.at(30, 17) && soft.at(30, 20) == 255);
+        assert_eq!(Selection::pen(80, 40, &pts, 10.0, false, 100.0, 50.0).at(30, 20), 128);
+        // one press: one dab
+        let dot = Selection::pen(80, 40, &pts[..1], 6.0, false, 100.0, 100.0);
+        assert_eq!((dot.at(10, 20), dot.at(10, 25)), (255, 0));
+    }
 
     fn count(s: &Selection) -> usize {
         s.cover().iter().filter(|v| **v >= 128).count()

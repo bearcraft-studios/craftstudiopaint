@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::colour::Rgba;
 use crate::fills::{Gradient, LayerColour, TONE_DENSITY, Tone};
+use crate::geom::IRect;
 use crate::raster::Raster;
 use crate::subtool::BlendMode;
 use crate::text::TextBox;
@@ -280,6 +281,42 @@ impl Document {
     /// one back (its other settings to be filled in).
     pub fn blank_layer(&self, id: LayerId, name: String, kind: LayerKind) -> Layer {
         Layer::new(id, name, kind, self.width, self.height)
+    }
+
+    /// The canvas cut to `rect` (its size kept within the limits): every layer's pictures and
+    /// mask cut alike, and what is kept as shapes (vector strokes, gradients, text) moved with it.
+    pub fn cropped(&self, rect: IRect) -> Document {
+        fn cut(list: &[Layer], rect: IRect) -> Vec<Layer> {
+            let (dx, dy) = (rect.x0 as f32, rect.y0 as f32);
+            list.iter()
+                .map(|l| {
+                    let mut l = l.clone();
+                    l.pixels = l.pixels.cropped(rect);
+                    if let Some(m) = l.mask.as_mut() {
+                        m.hidden = m.hidden.cropped(rect);
+                    }
+                    for s in &mut l.strokes {
+                        let s = Arc::make_mut(s);
+                        for p in &mut s.path {
+                            p.x -= dx;
+                            p.y -= dy;
+                        }
+                    }
+                    if let Some(g) = l.gradient.as_mut() {
+                        g.start = (g.start.0 - dx, g.start.1 - dy);
+                        g.end = (g.end.0 - dx, g.end.1 - dy);
+                    }
+                    if let Some(t) = l.text.as_mut() {
+                        t.x -= dx;
+                        t.y -= dy;
+                    }
+                    l.children = cut(&l.children, rect);
+                    l
+                })
+                .collect()
+        }
+        let (w, h) = (rect.width().max(1), rect.height().max(1));
+        Document::from_parts(w, h, self.dpi, self.paper, cut(&self.layers, rect))
     }
 
     /// The canvas's size in pixels.

@@ -63,12 +63,15 @@ impl ToolSet {
             let sub_tools = t
                 .sub_tools
                 .into_iter()
-                .map(|s| SubTool {
-                    name: s.name.to_owned(),
-                    settings: optools::carrier(),
-                    initial: optools::carrier(),
-                    op_initial: Some(s.settings.clone()),
-                    op: Some(s.settings),
+                .map(|s| {
+                    let carried = s.carrier.unwrap_or_else(optools::carrier);
+                    SubTool {
+                        name: s.name.to_owned(),
+                        initial: carried.clone(),
+                        settings: carried,
+                        op_initial: Some(s.settings.clone()),
+                        op: Some(s.settings),
+                    }
                 })
                 .collect();
             set.tools.push(Tool {

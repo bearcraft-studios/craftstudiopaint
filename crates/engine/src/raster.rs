@@ -185,6 +185,23 @@ impl Raster {
         out
     }
 
+    /// The part inside `rect` as a picture of its own (`rect`'s size; what lies off this picture
+    /// clear).
+    pub fn cropped(&self, rect: IRect) -> Raster {
+        let (w, h) = (rect.width().max(1), rect.height().max(1));
+        let mut out = Raster::new(w, h);
+        let inside = rect.intersect(self.bounds());
+        for y in inside.y0..inside.y1 {
+            for x in inside.x0..inside.x1 {
+                let p = self.pixel(x as u32, y as u32);
+                if p != [0; 4] {
+                    out.set_pixel((x - rect.x0) as u32, (y - rect.y0) as u32, p);
+                }
+            }
+        }
+        out
+    }
+
     /// The smallest rectangle holding every painted pixel, empty when nothing is.
     pub fn painted_bounds(&self) -> IRect {
         let mut out = IRect::EMPTY;

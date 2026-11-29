@@ -57,6 +57,9 @@ pub enum SelectShape {
     Lasso,
     /// A corner at each press, closed on the first corner or a double press.
     Polyline,
+    /// Painted like a brush (the selection pen; the erase selection pen takes away): its size,
+    /// hardness, density and stabilization are the sub tool's brush settings.
+    Pen,
 }
 
 /// A selection sub tool's settings.
@@ -244,6 +247,19 @@ pub struct TextTool {
     pub font: String,
 }
 
+/// The lasso fill's settings (it fills the shape drawn with the main colour).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LassoFillTool {
+    pub magnetic: bool,
+    /// The lasso takes several strokes (else one).
+    pub lasso_multi: bool,
+    /// 0..100.
+    pub opacity: f32,
+    pub blend: BlendMode,
+    pub anti_aliasing: AntiAliasing,
+    pub stabilization: u8,
+}
+
 /// A sub tool's settings when it isn't a brush.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OpSettings {
@@ -251,6 +267,7 @@ pub enum OpSettings {
     Fill(FillTool),
     Gradient(GradientTool),
     Text(TextTool),
+    LassoFill(LassoFillTool),
 }
 
 impl OpSettings {
@@ -264,6 +281,14 @@ impl OpSettings {
                 }
                 SelectShape::Lasso => vec![SELECT_MODE, MAGNETIC, LASSO_MODE, crate::subtool::item::ANTI_ALIASING],
                 SelectShape::Polyline => vec![SELECT_MODE, crate::subtool::item::ANTI_ALIASING],
+                SelectShape::Pen => vec![
+                    SELECT_MODE,
+                    crate::subtool::item::SIZE,
+                    crate::subtool::item::ANTI_ALIASING,
+                    crate::subtool::item::HARDNESS,
+                    crate::subtool::item::FLOW,
+                    crate::subtool::item::STABILIZATION,
+                ],
             },
             OpSettings::Fill(f) => {
                 let mut v = vec![CONNECTED, CLOSE_GAP, TOLERANCE, AREA_SCALING, REFER_MULTIPLE];
@@ -281,6 +306,14 @@ impl OpSettings {
                 WHERE,
                 crate::subtool::item::OPACITY,
                 crate::subtool::item::BLEND_MODE,
+            ],
+            OpSettings::LassoFill(_) => vec![
+                MAGNETIC,
+                LASSO_MODE,
+                crate::subtool::item::OPACITY,
+                crate::subtool::item::BLEND_MODE,
+                crate::subtool::item::ANTI_ALIASING,
+                crate::subtool::item::STABILIZATION,
             ],
             OpSettings::Text(_) => vec![
                 APPLY_TO,
@@ -300,11 +333,35 @@ impl OpSettings {
     }
 }
 
-/// A default sub tool of these tools.
+/// A default sub tool of these tools: its name, its settings, and the brush settings it carries
+/// (none: [`carrier`]; the selection pens keep their size and tip there).
 #[derive(Clone, Debug)]
 pub struct OpSubToolDef {
     pub name: &'static str,
     pub settings: OpSettings,
+    pub carrier: Option<BrushSettings>,
+}
+
+/// The selection pens' brush (measured: 30 px, hardness and density full, stabilization 2).
+pub fn pen_carrier() -> BrushSettings {
+    let mut s = carrier();
+    s.set_size_px(30.0);
+    s.correction.stabilization = 2;
+    s.anti_aliasing = AntiAliasing::None;
+    s
+}
+
+fn pen(mode: SelectMode) -> OpSettings {
+    OpSettings::Select(SelectTool {
+        shape: SelectShape::Pen,
+        mode,
+        anti_aliasing: AntiAliasing::None,
+        fixed_aspect: false,
+        aspect: (1.0, 1.0),
+        adjust_angle: false,
+        magnetic: false,
+        lasso_multi: false,
+    })
 }
 
 /// A default tool of these: its name, key, group name, sub tools and the one first chosen.
@@ -381,7 +438,8 @@ pub fn text_defaults() -> TextTool {
 /// Our default selection, fill, gradient and text tools (in the measured order of their sub
 /// tools, each starting on the measured one).
 pub fn tools() -> Vec<OpToolDef> {
-    let sub = |name, settings| OpSubToolDef { name, settings };
+    let sub = |name, settings| OpSubToolDef { name, settings, carrier: None };
+    let pen_sub = |name, mode| OpSubToolDef { name, settings: pen(mode), carrier: Some(pen_carrier()) };
     vec![
         OpToolDef {
             name: "Selection area",
@@ -393,6 +451,8 @@ pub fn tools() -> Vec<OpToolDef> {
                 sub("Rectangle", select(SelectShape::Rectangle, AntiAliasing::None)),
                 sub("Ellipse", select(SelectShape::Ellipse, AntiAliasing::Middle)),
                 sub("Polyline", select(SelectShape::Polyline, AntiAliasing::Middle)),
+                pen_sub("Selection pen", SelectMode::Add),
+                pen_sub("Erase selection", SelectMode::Remove),
             ],
         },
         OpToolDef {
@@ -400,7 +460,22 @@ pub fn tools() -> Vec<OpToolDef> {
             key: 'G',
             group: "Fill",
             selected: 0,
-            sub_tools: vec![sub("Refer other layers", fill(true)), sub("Refer only to editing layer", fill(false))],
+            sub_tools: vec![
+                sub("Refer other layers", fill(true)),
+                sub("Refer only to editing layer", fill(false)),
+                // measured: opacity 100, normal, anti-aliasing middle, stabilization 6
+                sub(
+                    "Lasso fill",
+                    OpSettings::LassoFill(LassoFillTool {
+                        magnetic: false,
+                        lasso_multi: false,
+                        opacity: 100.0,
+                        blend: BlendMode::Normal,
+                        anti_aliasing: AntiAliasing::Middle,
+                        stabilization: 6,
+                    }),
+                ),
+            ],
         },
         OpToolDef {
             name: "Gradient",
@@ -493,7 +568,7 @@ mod tests {
         let names: Vec<&str> = t.iter().map(|t| t.name).collect();
         assert_eq!(names, ["Selection area", "Fill", "Gradient", "Text"]);
         let subs: Vec<&str> = t[0].sub_tools.iter().map(|s| s.name).collect();
-        assert_eq!(subs, ["Lasso", "Rectangle", "Ellipse", "Polyline"]);
+        assert_eq!(subs, ["Lasso", "Rectangle", "Ellipse", "Polyline", "Selection pen", "Erase selection"]);
         // the rectangle hard-edged, the others smoothed (measured)
         let aa: Vec<AntiAliasing> = t[0]
             .sub_tools
@@ -503,9 +578,35 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(aa, [AntiAliasing::Middle, AntiAliasing::None, AntiAliasing::Middle, AntiAliasing::Middle]);
+        assert_eq!(
+            aa,
+            [
+                AntiAliasing::Middle,
+                AntiAliasing::None,
+                AntiAliasing::Middle,
+                AntiAliasing::Middle,
+                AntiAliasing::None,
+                AntiAliasing::None
+            ]
+        );
+        // the pens: adding and taking away, a 30 px brush steadied at 2 (measured)
+        let modes: Vec<SelectMode> = t[0].sub_tools[4..]
+            .iter()
+            .filter_map(|s| match &s.settings {
+                OpSettings::Select(s) => Some(s.mode),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(modes, [SelectMode::Add, SelectMode::Remove]);
+        let pen = t[0].sub_tools[4].carrier.clone().unwrap();
+        assert_eq!(
+            (pen.size_px(), pen.correction.stabilization, pen.tip.hardness, pen.tip.flow),
+            (30.0, 2, 100.0, 100.0)
+        );
+        // the lasso fill after the two flood fills
+        assert!(matches!(t[1].sub_tools[2].settings, OpSettings::LassoFill(LassoFillTool { stabilization: 6, .. })));
         // the fills: tolerance 10, gap 2 on, area scaling on only when referring to other layers
-        for (s, multi) in t[1].sub_tools.iter().zip([true, false]) {
+        for (s, multi) in t[1].sub_tools.iter().take(2).zip([true, false]) {
             let OpSettings::Fill(f) = &s.settings else { panic!() };
             assert_eq!(
                 (f.tolerance, f.close_gap_on, f.close_gap, f.scaling_on, f.refer_multiple),
