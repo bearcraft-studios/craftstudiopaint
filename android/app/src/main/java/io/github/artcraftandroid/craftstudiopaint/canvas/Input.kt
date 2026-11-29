@@ -42,6 +42,10 @@ object Input {
         KeyEvent.KEYCODE_LEFT_BRACKET -> "BracketLeft"
         KeyEvent.KEYCODE_RIGHT_BRACKET -> "BracketRight"
         KeyEvent.KEYCODE_AT -> "At"
+        KeyEvent.KEYCODE_ESCAPE -> "Escape"
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "Enter"
+        KeyEvent.KEYCODE_FORWARD_DEL -> "Delete"
+        KeyEvent.KEYCODE_DEL -> "Backspace"
         else -> null
     }
 }

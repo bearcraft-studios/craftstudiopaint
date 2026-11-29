@@ -186,6 +186,8 @@ androidComponents {
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdkBuild::outputDir)
         variant.sources.java?.addGeneratedSourceDirectory(bindgen, UniffiBindgen::outputDir)
+        // the interface's font (the core measures its text with the same one), with its licence
+        variant.sources.assets?.addStaticSourceDirectory(cargoWorkspaceDir.resolve("assets/fonts").absolutePath)
     }
 }
 

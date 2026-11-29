@@ -1,351 +1,318 @@
 package io.github.artcraftandroid.craftstudiopaint.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
-import io.github.artcraftandroid.craftstudiopaint.core.ChromeLayout
-import io.github.artcraftandroid.craftstudiopaint.core.Control
-import io.github.artcraftandroid.craftstudiopaint.core.LayerPanel
-import io.github.artcraftandroid.craftstudiopaint.core.PanelItem
-import io.github.artcraftandroid.craftstudiopaint.core.PanelLayout
-import io.github.artcraftandroid.craftstudiopaint.core.PropertyRow
-import io.github.artcraftandroid.craftstudiopaint.core.chromeLayout
-import io.github.artcraftandroid.craftstudiopaint.core.panelLayout
-import io.github.artcraftandroid.craftstudiopaint.core.sliderPosition
-import io.github.artcraftandroid.craftstudiopaint.core.sliderValue
+import io.github.artcraftandroid.craftstudiopaint.core.Align
+import io.github.artcraftandroid.craftstudiopaint.core.FileKind
+import io.github.artcraftandroid.craftstudiopaint.core.Icon
+import io.github.artcraftandroid.craftstudiopaint.core.SessionException
+import io.github.artcraftandroid.craftstudiopaint.core.Shape
+import io.github.artcraftandroid.craftstudiopaint.core.TextField
+import io.github.artcraftandroid.craftstudiopaint.core.UiFrame
+import io.github.artcraftandroid.craftstudiopaint.core.UiRequest
+import io.github.artcraftandroid.craftstudiopaint.core.iconMask
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/** An `0xRRGGBB` colour from the core. */
-fun rgb(hex: UInt): Color = Color(0xFF000000.toInt() or hex.toInt())
+/** An `0xAARRGGBB` colour from the core. */
+fun argb(c: UInt): Color = Color(c.toInt())
+
+/** The pictures the core made, sent to the GPU once a version. */
+private class Pictures {
+    val icons = HashMap<Pair<Icon, Int>, ImageBitmap>()
+    val images = HashMap<ULong, Pair<ULong, ImageBitmap>>()
+}
 
 /**
- * The editor: the canvas filling the screen, the bar over its top and the tool panel down its
- * right with the layer panel under it, all as the core lays them out. A tap on a button or a row
- * runs it in the core.
+ * The editor: the canvas's surface filling the screen and, over it, the whole interface as the
+ * core lays it out (`Session.uiFrame`): this only paints its shapes. The pointers go to the
+ * surface, which hands them all to the core; a text field the core asks for is the system's own,
+ * and so are the file pickers.
  */
 @Composable
 fun EditorScreen(vm: CanvasViewModel) {
-    val layout = remember { chromeLayout() }
-    val panel = remember { panelLayout() }
-    Box(Modifier.fillMaxSize().background(rgb(layout.surround))) {
-        AndroidView(
-            factory = { context -> CanvasSurfaceView(context, vm) },
-            modifier = Modifier.fillMaxSize(),
-        )
-        // read again whenever the session may have changed
-        val version = vm.version
-        val bar = remember(version) { vm.session.bar() }
-        Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                .offset(y = bar.height.dp)
-                .width(panel.width.dp)
-                .fillMaxHeight()
-                .background(rgb(panel.background)),
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxWidth().weight(panel.toolShare)) { ToolPanel(vm, layout, panel) }
-                HorizontalDivider(color = rgb(panel.divider))
-                Box(Modifier.fillMaxWidth().weight(1f - panel.toolShare)) { LayerPanelView(vm, layout, panel) }
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(bar.height.dp).background(rgb(layout.bar))) {
-            for (b in bar.buttons) {
-                val colour = if (b.enabled) rgb(layout.text) else rgb(layout.textDisabled)
-                Box(
-                    Modifier
-                        .offset(x = b.x.dp, y = (b.y + 6f).dp)
-                        .size(width = (b.width - 4f).dp, height = (b.height - 12f).dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (b.on) rgb(layout.buttonOn) else Color.Transparent)
-                        .clickable(enabled = b.enabled) {
-                            vm.session.command(b.command)
-                            vm.changed()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(b.label, color = colour, fontSize = layout.textSize.sp)
+    val context = LocalContext.current
+    val version = vm.version
+    val frame = remember(version) { vm.session.uiFrame() }
+    val measurer = rememberTextMeasurer(cacheSize = 256)
+    val pictures = remember { Pictures() }
+    val inter = remember {
+        FontFamily(androidx.compose.ui.text.font.Typeface(android.graphics.Typeface.createFromAsset(context.assets, "Inter-Regular.ttf")))
+    }
+
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.viewModelScope.launch { openFile(context, vm, uri) }
+    }
+    val saveProject = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PROJECT) }
+    }
+    val savePng = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PNG) }
+    }
+    val savePsd = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/vnd.adobe.photoshop")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PSD) }
+    }
+    // what the core asked for: a file to open, a file to write
+    LaunchedEffect(version) {
+        for (r in vm.session.takeRequests()) {
+            when (r) {
+                is UiRequest.Open -> open.launch(arrayOf("*/*"))
+                is UiRequest.Save -> {
+                    val known = vm.projectUri
+                    if (r.kind == FileKind.PROJECT && !r.ask && known != null) {
+                        saveFile(context, vm, known, FileKind.PROJECT)
+                    } else {
+                        when (r.kind) {
+                            FileKind.PROJECT -> saveProject.launch(r.name)
+                            FileKind.PNG -> savePng.launch(r.name)
+                            FileKind.PSD -> savePsd.launch(r.name)
+                        }
+                    }
                 }
+                is UiRequest.Quit -> Unit
             }
         }
     }
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { c -> CanvasSurfaceView(c, vm) }, modifier = Modifier.fillMaxSize())
+        Canvas(Modifier.fillMaxSize()) { paint(frame, vm, measurer, pictures, inter) }
+        frame.field?.let { Field(it, vm, inter) }
+    }
 }
 
-/** The tools, the tool's groups and sub tools, and the sub tool's settings, as the core lists them. */
-@Composable
-private fun ToolPanel(vm: CanvasViewModel, layout: ChromeLayout, panel: PanelLayout) {
-    val version = vm.version
-    val list = remember(version) { vm.session.toolPanel() }
-    val rows = remember(version) { vm.session.propertyRows() }
-    val text = rgb(layout.text)
-    LazyColumn(Modifier.fillMaxSize().padding(8.dp)) {
-        item {
-            Chips(list.tools, panel, text) { i ->
-                vm.session.selectTool(i.toUInt())
-                vm.changed()
-            }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = rgb(panel.divider))
-            Chips(list.groups, panel, text) { i ->
-                vm.session.selectGroup(i.toUInt())
-                vm.changed()
-            }
-        }
-        itemsIndexed(list.subTools) { i, s ->
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(panel.rowHeight.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (s.selected) rgb(panel.selected) else Color.Transparent)
-                    .clickable {
-                        vm.session.selectSubTool(i.toUInt())
-                        vm.changed()
-                    }
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(s.name, color = text, fontSize = layout.textSize.sp)
-            }
-        }
-        item { HorizontalDivider(Modifier.padding(vertical = 4.dp), color = rgb(panel.divider)) }
-        itemsIndexed(rows, key = { _, r -> "$version-${r.item}" }) { _, row ->
-            Property(row, text, layout) { v ->
-                vm.session.setProperty(row.item, v)
-                vm.changed()
-            }
-        }
-        item {
-            Text(
-                "Reset to default",
-                color = text,
-                fontSize = layout.textSize.sp,
-                modifier = Modifier
-                    .padding(vertical = 8.dp)
-                    .clickable {
-                        vm.session.resetSubTool()
-                        vm.changed()
-                    },
+/** Paints the frame's shapes in order. */
+private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextMeasurer, pictures: Pictures, inter: FontFamily) {
+    val d = density
+    var clipped = false
+    for (s in frame.shapes) {
+        when (s) {
+            is Shape.Rect -> drawRoundRect(
+                argb(s.colour), Offset(s.x * d, s.y * d), Size(s.w * d, s.h * d), CornerRadius(s.radius * d),
             )
-        }
-    }
-}
-
-/** The chosen layer's mode and opacity, the layer buttons, and the layers top first. */
-@Composable
-private fun LayerPanelView(vm: CanvasViewModel, layout: ChromeLayout, panel: PanelLayout) {
-    val version = vm.version
-    val p: LayerPanel = remember(version) { vm.session.layerPanel() }
-    val text = rgb(layout.text)
-    LazyColumn(Modifier.fillMaxSize().padding(8.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                var open by remember { mutableStateOf(false) }
-                Box {
-                    Text(
-                        p.modes.getOrElse(p.mode.toInt()) { "" } + "  ▾",
-                        color = text,
-                        fontSize = layout.textSize.sp,
-                        modifier = Modifier.clickable { open = true }.padding(vertical = 6.dp),
-                    )
-                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                        p.modes.forEachIndexed { i, m ->
-                            DropdownMenuItem(text = { Text(m) }, onClick = {
-                                open = false
-                                vm.session.setLayerMode(i.toUInt())
-                                vm.changed()
-                            })
+            is Shape.Outline -> {
+                val w = s.width * d
+                drawRoundRect(
+                    argb(s.colour), Offset(s.x * d + w / 2, s.y * d + w / 2), Size(s.w * d - w, s.h * d - w),
+                    CornerRadius(s.radius * d), style = Stroke(w),
+                )
+            }
+            is Shape.Line -> drawLine(argb(s.colour), Offset(s.x0 * d, s.y0 * d), Offset(s.x1 * d, s.y1 * d), s.width * d)
+            is Shape.Disc -> drawCircle(argb(s.colour), s.r * d, Offset(s.x * d, s.y * d))
+            is Shape.Ring -> drawCircle(argb(s.colour), s.r * d, Offset(s.x * d, s.y * d), style = Stroke(s.width * d))
+            is Shape.Text -> {
+                val style = TextStyle(color = argb(s.colour), fontSize = s.size.dp.toSp(), fontFamily = inter)
+                val layout: TextLayoutResult = measurer.measure(s.text, style, overflow = TextOverflow.Clip, softWrap = false, maxLines = 1)
+                val tw = layout.size.width.toFloat()
+                val th = layout.size.height.toFloat()
+                val x = when (s.align) {
+                    Align.LEFT -> s.x * d
+                    Align.CENTRE -> (s.x + s.w / 2) * d - tw / 2
+                    Align.RIGHT -> (s.x + s.w) * d - tw
+                }
+                val y = (s.y + s.h / 2) * d - th / 2
+                clipRect(s.x * d - d, s.y * d - d, (s.x + s.w) * d + d, (s.y + s.h) * d + d) {
+                    drawText(layout, topLeft = Offset(x, y))
+                }
+            }
+            is Shape.Glyph -> {
+                val px = (s.w * d).toInt().coerceIn(1, 512)
+                val bitmap = pictures.icons.getOrPut(s.icon to px) { iconBitmap(s.icon, px) }
+                drawImage(
+                    bitmap, IntOffset.Zero, IntSize(px, px), IntOffset((s.x * d).toInt(), (s.y * d).toInt()), IntSize(px, px),
+                    colorFilter = ColorFilter.tint(argb(s.colour), BlendMode.SrcIn), filterQuality = FilterQuality.Medium,
+                )
+            }
+            is Shape.Image -> {
+                val have = pictures.images[s.id]
+                if (have == null || have.first != s.version) {
+                    vm.session.uiImage(s.id)?.let { img ->
+                        val pixels = IntArray((img.width * img.height).toInt())
+                        val b = img.rgba
+                        for (i in pixels.indices) {
+                            val k = i * 4
+                            pixels[i] = ((b[k + 3].toInt() and 0xFF) shl 24) or ((b[k].toInt() and 0xFF) shl 16) or
+                                ((b[k + 1].toInt() and 0xFF) shl 8) or (b[k + 2].toInt() and 0xFF)
                         }
+                        val bm = Bitmap.createBitmap(pixels, img.width.toInt(), img.height.toInt(), Bitmap.Config.ARGB_8888)
+                        pictures.images[s.id] = img.version to bm.asImageBitmap()
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                var opacity by remember(version) { mutableFloatStateOf(p.opacity) }
-                Text("${Math.round(opacity)} %", color = text, fontSize = layout.textSize.sp)
-                Slider(
-                    value = opacity,
-                    valueRange = 0f..100f,
-                    onValueChange = {
-                        opacity = it
-                        vm.session.setLayerOpacity(Math.round(it).toFloat())
-                    },
-                    onValueChangeFinished = { vm.changed() },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (b in p.buttons) {
-                    Box(
-                        Modifier
-                            .height(panel.rowHeight.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (b.on) rgb(panel.selected) else Color.Transparent)
-                            .clickable(enabled = b.enabled) {
-                                vm.session.layerAction(b.action)
-                                vm.changed()
-                            }
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(b.label, color = if (b.enabled) text else rgb(layout.textDisabled), fontSize = 13.sp)
-                    }
-                }
-            }
-            // the chosen text layer's text
-            p.text?.let { current ->
-                var typed by remember(version) { mutableStateOf(current) }
-                OutlinedTextField(
-                    value = typed,
-                    onValueChange = {
-                        typed = it
-                        vm.session.setLayerText(it)
-                        vm.changed()
-                    },
-                    textStyle = TextStyle(color = text, fontSize = layout.textSize.sp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                )
-            }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp), color = rgb(panel.divider))
-        }
-        itemsIndexed(p.rows, key = { _, r -> r.id.toString() }) { _, row ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(panel.layerRowHeight.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (row.selected) rgb(panel.selected) else Color.Transparent)
-                    .clickable {
-                        vm.session.selectLayer(row.id)
-                        vm.changed()
-                    }
-                    .padding(start = (row.depth.toFloat() * panel.layerIndent).dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Checkbox(checked = row.visible, onCheckedChange = {
-                    vm.session.setLayerVisible(row.id, it)
-                    vm.changed()
-                })
-                if (row.folder) {
-                    Text(
-                        if (row.open) "▾" else "▸",
-                        color = text,
-                        fontSize = layout.textSize.sp,
-                        modifier = Modifier.clickable {
-                            vm.session.setFolderOpen(row.id, !row.open)
-                            vm.changed()
-                        }.padding(horizontal = 6.dp),
+                pictures.images[s.id]?.second?.let { bm ->
+                    drawImage(
+                        bm, IntOffset.Zero, IntSize(bm.width, bm.height), IntOffset((s.x * d).toInt(), (s.y * d).toInt()),
+                        IntSize((s.w * d).toInt().coerceAtLeast(1), (s.h * d).toInt().coerceAtLeast(1)),
+                        filterQuality = FilterQuality.Medium,
                     )
                 }
-                Column {
-                    val top = if (row.flags.isEmpty()) row.summary else "${row.summary}  ${row.flags}"
-                    Text(top, color = text, fontSize = 11.sp)
-                    Text(row.name, color = text, fontSize = layout.textSize.sp)
-                }
             }
-        }
-    }
-}
-
-@Composable
-private fun Chips(items: List<PanelItem>, panel: PanelLayout, text: Color, pick: (Int) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        items.forEachIndexed { i, item ->
-            Box(
-                Modifier
-                    .height(panel.rowHeight.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (item.selected) rgb(panel.selected) else Color.Transparent)
-                    .clickable { pick(i) }
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(item.name, color = text, fontSize = 13.sp)
-            }
-        }
-    }
-}
-
-/** One row of the sub tool's settings: its label and its control. */
-@Composable
-private fun Property(row: PropertyRow, text: Color, layout: ChromeLayout, set: (Float) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        when (val c = row.control) {
-            is Control.Slider -> {
-                var position by remember { mutableFloatStateOf(sliderPosition(c.min, c.max, c.log, c.value)) }
-                val shown = sliderValue(c.min, c.max, c.step, c.log, position)
-                Text("${row.label}  ${format(shown)}${c.unit}", color = text, fontSize = layout.textSize.sp)
-                Slider(
-                    value = position,
-                    onValueChange = { position = it },
-                    onValueChangeFinished = { set(sliderValue(c.min, c.max, c.step, c.log, position)) },
-                )
-            }
-            is Control.Toggle -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(row.label, color = text, fontSize = layout.textSize.sp, modifier = Modifier.weight(1f))
-                Switch(checked = c.on, onCheckedChange = { set(if (it) 1f else 0f) })
-            }
-            is Control.Choice -> {
-                var open by remember { mutableStateOf(false) }
-                Text(row.label, color = text, fontSize = layout.textSize.sp)
-                Box {
-                    Text(
-                        c.options.getOrElse(c.selected.toInt()) { "" } + "  ▾",
-                        color = text,
-                        fontSize = layout.textSize.sp,
-                        modifier = Modifier.clickable { open = true }.padding(vertical = 6.dp),
-                    )
-                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                        c.options.forEachIndexed { i, o ->
-                            DropdownMenuItem(text = { Text(o) }, onClick = {
-                                open = false
-                                set(i.toFloat())
-                            })
+            is Shape.Checker -> {
+                drawRect(argb(s.a), Offset(s.x * d, s.y * d), Size(s.w * d, s.h * d))
+                val cell = s.cell.coerceAtLeast(1f)
+                val cols = kotlin.math.ceil(s.w / cell).toInt().coerceAtMost(400)
+                val rows = kotlin.math.ceil(s.h / cell).toInt().coerceAtMost(400)
+                clipRect(s.x * d, s.y * d, (s.x + s.w) * d, (s.y + s.h) * d) {
+                    for (j in 0 until rows) for (i in 0 until cols) {
+                        if ((i + j) % 2 == 1) {
+                            drawRect(argb(s.b), Offset((s.x + i * cell) * d, (s.y + j * cell) * d), Size(cell * d, cell * d))
                         }
                     }
                 }
             }
+            is Shape.Clip -> {
+                if (clipped) drawContext.canvas.restore()
+                drawContext.canvas.save()
+                drawContext.canvas.clipRect(s.x * d, s.y * d, (s.x + s.w) * d, (s.y + s.h) * d)
+                clipped = true
+            }
+            is Shape.Unclip -> if (clipped) {
+                drawContext.canvas.restore()
+                clipped = false
+            }
         }
-        Spacer(Modifier.height(2.dp))
     }
+    if (clipped) drawContext.canvas.restore()
 }
 
-/** A slider's number as shown: whole numbers without a fraction. */
-private fun format(v: Float): String = if (v == Math.round(v).toFloat()) Math.round(v).toString() else "%.1f".format(v)
+/** An icon's mask as a white picture with its alpha, to tint. */
+private fun iconBitmap(icon: Icon, px: Int): ImageBitmap {
+    val mask = iconMask(icon, px.toUInt())
+    val pixels = IntArray(px * px) { i -> ((mask.getOrElse(i) { 0 }.toInt() and 0xFF) shl 24) or 0xFFFFFF }
+    return Bitmap.createBitmap(pixels, px, px, Bitmap.Config.ARGB_8888).asImageBitmap()
+}
+
+/** The text field the core asks for, over its box, with the system's keyboard. */
+@Composable
+private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
+    var text by remember(f.x, f.y) { mutableStateOf(f.text) }
+    val focus = remember { FocusRequester() }
+    val done = { commit: Boolean ->
+        vm.session.fieldDone(commit)
+        vm.changed()
+    }
+    BasicTextField(
+        value = text,
+        onValueChange = {
+            text = it
+            vm.session.setFieldText(it)
+        },
+        singleLine = true,
+        textStyle = TextStyle(color = argb(f.colour), fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { f.size.dp.toSp() }, fontFamily = inter),
+        cursorBrush = SolidColor(argb(f.colour)),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (f.numeric) KeyboardType.Decimal else KeyboardType.Text,
+            imeAction = ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(onDone = { done(true) }),
+        modifier = Modifier
+            .offset(f.x.dp, f.y.dp)
+            .size(f.w.dp, f.h.dp)
+            .focusRequester(focus),
+        decorationBox = { inner ->
+            Box(Modifier.size(f.w.dp, f.h.dp).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                Canvas(Modifier.fillMaxSize()) { drawRect(argb(f.background)) }
+                inner()
+            }
+        },
+    )
+    LaunchedEffect(f.x, f.y) { focus.requestFocus() }
+}
+
+/** A document's display name (its file's). */
+private fun displayName(context: Context, uri: Uri): String {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) return c.getString(0) ?: ""
+    }
+    return uri.lastPathSegment ?: ""
+}
+
+private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val name = displayName(context, uri)
+    val bytes = withContext(Dispatchers.IO) {
+        runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+    }
+    if (bytes == null) {
+        vm.session.tell("$name couldn't be read.")
+    } else if (vm.session.openFile(name, bytes)) {
+        vm.projectUri = uri
+    }
+    vm.changed()
+}
+
+private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, kind: FileKind) {
+    val name = displayName(context, uri)
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val bytes = vm.session.fileBytes(kind)
+            // written whole: the old contents cut away first
+            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
+            null
+        } catch (e: SessionException) {
+            e.message
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: SecurityException) {
+            e.message
+        }
+    }
+    if (error == null) {
+        vm.session.saved(name, kind)
+        if (kind == FileKind.PROJECT) vm.projectUri = uri
+    } else {
+        vm.session.tell("$name couldn't be saved ($error).")
+    }
+    vm.changed()
+}

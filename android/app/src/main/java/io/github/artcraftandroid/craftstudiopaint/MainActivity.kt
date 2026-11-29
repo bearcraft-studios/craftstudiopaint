@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         hideSystemBars()
         val model = vm
-        // laid out left to right in every language: a right-to-left one would mirror the bar
+        // laid out left to right in every language, as the core lays it out
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 EditorScreen(model)
@@ -47,6 +47,8 @@ class MainActivity : ComponentActivity() {
     // Activity's own public method; androidx's ComponentActivity only marks its override restricted
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // a field being typed in takes the keys
+        if (vm.session.typing()) return super.dispatchKeyEvent(event)
         val now = HeldKeys(
             space = if (event.keyCode == KeyEvent.KEYCODE_SPACE) event.action == KeyEvent.ACTION_DOWN else held.space,
             shift = event.isShiftPressed,

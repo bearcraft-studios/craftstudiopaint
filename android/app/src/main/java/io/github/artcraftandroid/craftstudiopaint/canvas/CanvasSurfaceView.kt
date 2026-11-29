@@ -13,8 +13,9 @@ import io.github.artcraftandroid.craftstudiopaint.core.SessionException
 
 /**
  * The canvas: a surface the core's renderer draws into on its own thread, and the pointers as the
- * system gives them, handed to the core as they come. What they mean (a stroke, a gesture, a tap
- * to undo) is the core's to decide; so is where the canvas sits below the core's bar.
+ * system gives them, handed to the core as they come, over the whole window. What they mean (a
+ * press on the interface, a stroke, a gesture, a tap to undo) is the core's to decide; so is where
+ * the canvas window sits among the palettes.
  */
 @SuppressLint("ViewConstructor")
 class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : SurfaceView(context), SurfaceHolder.Callback {
@@ -30,7 +31,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         val s = vm.session
         val density = resources.displayMetrics.density
         s.setViewport(width.toFloat(), height.toFloat(), density, 0f, 0f, 0f, 0f)
-        // the bar's rows follow the screen's width
+        // the interface is laid out for the window's size
         vm.changed()
         if (attached) {
             s.resizeWindow(width.toUInt(), height.toUInt())
@@ -81,13 +82,19 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             Phase.UP -> send(e, e.actionIndex, phase)
             Phase.CANCEL -> for (i in 0 until e.pointerCount) send(e, i, phase)
         }
-        // the bar shows what a stroke or tap changed once it ends (undo, redo)
-        if (phase != Phase.MOVE) vm.changed()
+        // the interface shows what a stroke or tap changed once it ends (undo, redo, thumbnails);
+        // while a press moves, only when it moved the interface itself (a slider)
+        if (phase != Phase.MOVE) vm.changed() else vm.changedIfInterface()
         return true
     }
 
     /** A mouse's wheel over the canvas (its meaning is the core's). */
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
+            vm.session.hover(e.x, e.y)
+            vm.changedIfInterface()
+            return true
+        }
         if (e.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e)
         val notches = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
         vm.session.wheel(e.x, e.y, notches, (e.metaState and KeyEvent.META_SHIFT_ON) != 0)

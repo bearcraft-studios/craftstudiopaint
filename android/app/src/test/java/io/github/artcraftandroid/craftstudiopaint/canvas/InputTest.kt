@@ -49,6 +49,10 @@ class InputTest {
         assertEquals("At", Input.keyName(KeyEvent.KEYCODE_AT))
         assertEquals("BracketLeft", Input.keyName(KeyEvent.KEYCODE_LEFT_BRACKET))
         assertEquals("BracketRight", Input.keyName(KeyEvent.KEYCODE_RIGHT_BRACKET))
+        assertEquals("Escape", Input.keyName(KeyEvent.KEYCODE_ESCAPE))
+        assertEquals("Enter", Input.keyName(KeyEvent.KEYCODE_ENTER))
+        assertEquals("Delete", Input.keyName(KeyEvent.KEYCODE_FORWARD_DEL))
+        assertEquals("Backspace", Input.keyName(KeyEvent.KEYCODE_DEL))
         assertNull(Input.keyName(KeyEvent.KEYCODE_SPACE))
     }
 }
