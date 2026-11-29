@@ -81,7 +81,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         }
     }
     if let Some(p) = ui.popup.clone() {
-        popup(&mut out, ui, &p, th);
+        if p.fonts {
+            font_list(&mut out, ui, &p, th);
+        } else {
+            popup(&mut out, ui, &p, th);
+        }
     }
     out
 }
@@ -251,6 +255,61 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     }
 }
 
+/// The font list (measured: 200 units wide under the Font row, a face a row, each named in its
+/// own face, the chosen one lit, scrolled; above the row when there's no room below).
+fn font_list(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
+    let rows = p.items.len().clamp(1, FONT_LIST_ROWS);
+    let (width, height) = (FONT_LIST_W, rows as f32 * FONT_ROW + 2.0 * MENU_PAD);
+    let a = ui.area;
+    let below = p.anchor.bottom() + height <= a.bottom();
+    let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
+    let x = p.anchor.x.min(a.right() - width).max(a.x);
+    let panel = R::new(x, y, width, height);
+    out.rect_a(R::new(x + 3.0, y + 3.0, width, height), 0x4000_0000, 0.0);
+    out.rect(panel, th.header);
+    out.hit(panel, Hit::Block);
+    let view = R::new(x + MENU_PAD, y + MENU_PAD, width - 2.0 * MENU_PAD, height - 2.0 * MENU_PAD);
+    out.rect(view, th.list);
+    let content = p.items.len() as f32 * FONT_ROW;
+    ui.extents.insert(super::hits::ScrollId::Fonts, (content, view.h));
+    let max = (content - view.h).max(0.0);
+    let offset = ui.scroll.get(&super::hits::ScrollId::Fonts).copied().unwrap_or(0.0).clamp(0.0, max);
+    ui.scroll.insert(super::hits::ScrollId::Fonts, offset);
+    out.hit(view, Hit::Scroll(super::hits::ScrollId::Fonts));
+    let bar_w = if max > 0.0 { 8.0 } else { 0.0 };
+    out.clip(view);
+    let first = (offset / FONT_ROW) as usize;
+    let faces = craftstudiopaint_engine::fonts::faces();
+    for i in first..(first + rows + 1).min(p.items.len()) {
+        let r = R::new(view.x, view.y + i as f32 * FONT_ROW - offset, view.w - bar_w, FONT_ROW - 1.0 / 1.5);
+        let hit = Hit::PopupItem(i.min(u16::MAX as usize) as u16);
+        if p.selected == Some(i) {
+            out.rect(r, th.font_chosen);
+        } else if ui.hover == Some(hit) {
+            out.rect(r, th.hover);
+        }
+        out.rect(R::new(r.x, r.bottom(), r.w, 1.0 / 1.5), th.divider);
+        // the name in its own face: a picture the core draws
+        let label = R::new(r.x + 2.0, r.y, r.w - 4.0, r.h);
+        let colour = th.text;
+        if faces.get(i).is_some() {
+            let id = super::images::FONT_NAME + i as u64;
+            let version = ui.images.want(id, label.w, label.h, ui.density, u64::from(colour), colour as f32);
+            out.image(label, id, version);
+        }
+        out.hit(r, hit);
+    }
+    out.unclip();
+    if max > 0.0 {
+        let bar = R::new(view.right() - bar_w, view.y, bar_w, view.h);
+        out.rect(bar, th.scroll_track);
+        let h = (view.h * view.h / content).max(16.0);
+        let ty = bar.y + (bar.h - h) * offset / max;
+        out.round(R::new(bar.x + 1.5, ty, 5.0, h), th.scroll_thumb, 2.0);
+        out.hit(bar, Hit::Slider(SliderId::List(super::hits::ScrollId::Fonts)));
+    }
+}
+
 /// One button of the command bar.
 #[derive(Clone, Copy)]
 struct CommandButton {
@@ -403,6 +462,15 @@ const LAUNCHER: [(Icon, Option<Action>); 13] = [
 pub const LAUNCHER_W: f32 = 560.0 / 1.5;
 pub const LAUNCHER_H: f32 = 41.0 / 1.5;
 const LAUNCHER_PITCH: f32 = 28.0;
+/// The text being typed: its box's colour and its room round the text (canvas pixels), and the
+/// gap from the box to the bar under it (measured: 59 px at 150 %).
+const TEXT_BOX: u32 = 0x0097FF;
+const TEXT_BOX_PAD: f32 = 5.0;
+const TEXT_BAR_GAP: f32 = 59.0 / 1.5;
+/// The font list's rows (measured 36 px at 150 %), its width and how many rows show.
+pub const FONT_ROW: f32 = 24.0;
+const FONT_LIST_W: f32 = 200.0;
+const FONT_LIST_ROWS: usize = 9;
 const LAUNCHER_GAP: f32 = 25.0 / 1.5;
 
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
@@ -454,16 +522,24 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             launcher(out, ui, e, R::new(x, y, w, LAUNCHER_H), th);
         }
     }
-    // the text being typed: its box takes the typing, a small bar under it keeps or drops it
-    if let Some((_, corner, height, text)) = e.editing_text() {
-        let (x, y) = at(corner);
-        let zoom = e.zoom();
-        let h = (height * zoom / d).max(6.0);
-        let w = (text_width(&text, h) + h).max(h * 2.0);
-        let field = R::new(x - 4.0, y - 2.0, w + 8.0, h * 1.25 + 4.0);
-        out.outline(R::new(x - 1.0, y - 1.0, w + 2.0, h * 1.25 + 2.0), 0x2E9BF0, 1.0, 0.0);
+    // the text being typed: its box (5 canvas pixels round the text, measured) takes the typing,
+    // a small bar centred under it keeps or drops it
+    if let Some(b) = e.editing_text_bounds() {
+        let corners = [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])].map(|(x, y)| at(Vec2::new(x, y)));
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for (x, y) in corners {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let pad = TEXT_BOX_PAD * e.zoom() / d;
+        let line = e.editing_text_box().map_or(12.0, |t| t.size_px(e.document().dpi)) * e.zoom() / d;
+        let w = (x1 - x0).max(line.max(6.0));
+        let field = R::new(x0 - pad, y0 - pad, w + 2.0 * pad, (y1 - y0).max(line) + 2.0 * pad);
+        if !field.x.is_finite() || !field.y.is_finite() {
+            return;
+        }
+        out.outline(field, TEXT_BOX, 1.0 / d, 0.0);
         out.hit(field, Hit::Field(super::hits::FieldId::CanvasText));
-        let bar = R::new(x, field.bottom() + 24.0, 92.0, 29.0);
+        let bar = R::new(field.x + field.w / 2.0 - 46.0, field.bottom() + TEXT_BAR_GAP, 92.0, 28.0);
         out.round(bar, th.launcher, 2.0);
         for (i, (icon, action)) in
             [(Icon::PenEdit, None), (Icon::Check, Some(Action::TextDone)), (Icon::Close, Some(Action::TextCancel))]

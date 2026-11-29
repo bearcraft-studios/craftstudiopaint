@@ -55,6 +55,25 @@ impl InterfaceSize {
     }
 }
 
+/// Preferences > Interface > Interface Scaling (offered with the touch sizes; measured on the
+/// desktop: Default and Large, Large drawing the whole interface 4/3 as big).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum Scaling {
+    #[default]
+    Default,
+    Large,
+}
+
+impl Scaling {
+    /// How much bigger the interface is drawn.
+    pub fn factor(self) -> f32 {
+        match self {
+            Scaling::Default => 1.0,
+            Scaling::Large => 4.0 / 3.0,
+        }
+    }
+}
+
 /// The sizes that differ between the touch and mouse interfaces (interface units; measured at
 /// 150 %, the mouse sizes as screen pixels / 1.5).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,6 +191,7 @@ pub enum Palette {
     Navigator,
     Layer,
     LayerProperty,
+    History,
 }
 
 impl Palette {
@@ -189,6 +209,7 @@ impl Palette {
             Palette::Navigator => "Navigator",
             Palette::Layer => "Layer",
             Palette::LayerProperty => "Layer Properties",
+            Palette::History => "History",
         }
     }
 }
@@ -295,7 +316,7 @@ impl Workspace {
                         240.0,
                         vec![
                             Booth::new(&[Palette::Navigator], Some(228.0)),
-                            Booth::new(&[Palette::Layer, Palette::LayerProperty], None),
+                            Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None),
                         ],
                     ),
                 ],
@@ -316,7 +337,7 @@ impl Workspace {
                         collapsed: true,
                         strip: true,
                         pinned_strip: true,
-                        booths: vec![Booth::new(&[Palette::Layer, Palette::LayerProperty], None)],
+                        booths: vec![Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None)],
                     }],
                 }
             }

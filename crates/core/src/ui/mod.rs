@@ -5,7 +5,7 @@
 //! press that lands on the interface is taken here, anything else goes to the canvas.
 
 mod build;
-mod dialog;
+pub mod dialog;
 pub mod draw;
 pub mod hits;
 mod icon_data;
@@ -21,12 +21,12 @@ use std::collections::HashMap;
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::geom::Vec2;
 
-pub use dialog::Dialog;
+pub use dialog::{Dialog, NewCanvas, Pending};
 pub use draw::{Align, R, Shape};
 pub use hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
 pub use icons::{Icon, icon_mask};
 pub use images::UiImage;
-pub use layout::{InterfaceSize, LayoutKind, Metrics, Palette, Side, Workspace};
+pub use layout::{InterfaceSize, LayoutKind, Metrics, Palette, Scaling, Side, Workspace};
 pub use theme::ThemeKind;
 
 use crate::commands::{self, Command};
@@ -86,6 +86,8 @@ pub struct TextField {
     /// The caret's colour (a text typed on the canvas shows there, not in the field: the field's
     /// own text is clear).
     pub caret: u32,
+    /// Enter makes a new line (a text typed on the canvas) rather than finishing.
+    pub multiline: bool,
 }
 
 /// One frame of the interface: its shapes in painting order, the canvas window's place and the
@@ -123,6 +125,8 @@ pub(crate) struct Popup {
     anchor: R,
     items: Vec<String>,
     selected: Option<usize>,
+    /// The font list: each row's name drawn in its own face, scrolled.
+    pub(crate) fonts: bool,
 }
 
 /// The open menu: the menu bar's entry (or the command bar's own lists) and its open submenu.
@@ -178,12 +182,22 @@ pub struct Ui {
     pub(crate) area: R,
     pub(crate) density: f32,
     window: (f32, f32),
+    /// The system's bars over the window's edges (left, top, right, bottom pixels).
+    insets: [f32; 4],
     /// Whether this is the desktop app (it has a Quit, and the touch option).
     pub(crate) desktop: bool,
     /// The interface's sizes chosen (the desktop workspace's; the tablet's are always touch).
     pub(crate) size: InterfaceSize,
     /// The selection border's march, steps since the session began.
     pub(crate) ants: u64,
+    /// Interface Scaling (with the touch sizes on the desktop).
+    pub(crate) scaling: Scaling,
+    /// Pixels a unit as the app gave them (the interface's units are these times the scaling).
+    app_density: f32,
+    /// What waits on a save the prompt asked for.
+    pending: Option<Pending>,
+    /// The New dialog's values when last OK'd.
+    pub(crate) last_new: Option<NewCanvas>,
 }
 
 impl Ui {
@@ -214,10 +228,60 @@ impl Ui {
             area: R::new(0.0, 0.0, 1.0, 1.0),
             density: 1.0,
             window: (1.0, 1.0),
+            insets: [0.0; 4],
             desktop,
             size: InterfaceSize::Touch,
             ants: 0,
+            scaling: Scaling::Default,
+            app_density: 1.0,
+            pending: None,
+            last_new: None,
         }
+    }
+
+    /// How much bigger than the app's units the interface is drawn: Interface Scaling, offered
+    /// with the touch sizes on the desktop.
+    pub fn zoom(&self) -> f32 {
+        if self.desktop && self.work.size == InterfaceSize::Touch { self.scaling.factor() } else { 1.0 }
+    }
+
+    /// Interface Scaling: the whole interface drawn bigger (Large) or not.
+    pub fn set_scaling(&mut self, e: &mut Editor, scaling: Scaling) {
+        if scaling != self.scaling {
+            self.scaling = scaling;
+            self.lay_out_again(e);
+        }
+    }
+
+    /// The window laid out again (kept settings put back).
+    pub(crate) fn relaid(&mut self, e: &mut Editor) {
+        self.lay_out_again(e);
+    }
+
+    /// Whether a press on the interface is under way (a slider dragged).
+    pub fn pressing(&self) -> bool {
+        self.press.is_some()
+    }
+
+    /// Something shown changed (the font list's faces).
+    pub(crate) fn bump_revision(&mut self) {
+        self.bump();
+    }
+
+    /// The window's area and units worked out again (the scaling changed).
+    fn lay_out_again(&mut self, e: &mut Editor) {
+        let d = self.app_density * self.zoom();
+        let (w, h) = self.window;
+        let insets = self.insets;
+        self.density = d;
+        self.area = R::new(
+            insets[0] / d,
+            insets[1] / d,
+            ((w - insets[0] - insets[2]) / d).max(1.0),
+            ((h - insets[1] - insets[3]) / d).max(1.0),
+        );
+        self.sync_viewport(e);
+        self.bump();
     }
 
     /// Whether the device has a touch screen: the interface's sizes follow (the measured rule),
@@ -227,8 +291,7 @@ impl Ui {
         if size != self.size {
             self.size = size;
             self.work = Workspace::sized(self.work.kind, size);
-            self.sync_viewport(e);
-            self.bump();
+            self.lay_out_again(e);
         }
     }
 
@@ -286,19 +349,17 @@ impl Ui {
     /// The window: `width` × `height` pixels, `density` pixels a unit, the system's bars over
     /// `insets` (left, top, right, bottom pixels).
     pub fn set_window(&mut self, e: &mut Editor, width: f32, height: f32, density: f32, insets: [f32; 4]) {
-        let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+        let app = if density.is_finite() && density > 0.0 { density } else { 1.0 };
         let ok = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        let [l, t, r, b] = insets.map(ok);
-        let area = R::new(l / d, t / d, ((ok(width) - l - r) / d).max(1.0), ((ok(height) - t - b) / d).max(1.0));
+        let insets = insets.map(ok);
         let window = (ok(width), ok(height));
-        if (d, window, area) == (self.density, self.window, self.area) {
+        if (app, window, insets) == (self.app_density, self.window, self.insets) {
             return;
         }
-        self.density = d;
+        self.app_density = app;
         self.window = window;
-        self.area = area;
-        self.sync_viewport(e);
-        self.bump();
+        self.insets = insets;
+        self.lay_out_again(e);
     }
 
     /// Tells the editor where the canvas window is, so the view fits and centres in it.
@@ -328,6 +389,12 @@ impl Ui {
             x += w;
         }
         self.bump();
+    }
+
+    /// Opens dropdown `id`'s list, as a press on it does (the apps' snapshots).
+    pub fn open_choice(&mut self, e: &mut Editor, t: &mut Touches, id: ChoiceId) {
+        self.relayout(e, t);
+        self.activate(e, t, Hit::Choice(id));
     }
 
     /// Brings `palette` to the front of its booth, opening its column.
@@ -360,13 +427,24 @@ impl Ui {
         let out = build::build(self, e, t);
         self.hits = out.hits;
         let c = self.canvas_rect();
-        let field = self.text_field(e);
+        let mut field = self.text_field(e);
+        // the interface's units to the app's (Interface Scaling)
+        let z = self.zoom();
+        let mut shapes = out.shapes;
+        if z != 1.0 {
+            for s in &mut shapes {
+                s.scale(z);
+            }
+            if let Some(f) = field.as_mut() {
+                (f.x, f.y, f.w, f.h, f.size) = (f.x * z, f.y * z, f.w * z, f.h * z, f.size * z);
+            }
+        }
         UiFrame {
-            shapes: out.shapes,
-            canvas_x: c.x,
-            canvas_y: c.y,
-            canvas_w: c.w,
-            canvas_h: c.h,
+            shapes,
+            canvas_x: c.x * z,
+            canvas_y: c.y * z,
+            canvas_w: c.w * z,
+            canvas_h: c.h * z,
             field,
             background: self.theme.colours().surround,
             revision: self.revision,
@@ -587,7 +665,8 @@ impl Ui {
             return open;
         }
         if self.field.is_some() {
-            if k == "ENTER" {
+            // Enter ends a field's typing; in a text typed on the canvas it makes a new line
+            if k == "ENTER" && !self.field.as_ref().is_some_and(|f| f.0 == FieldId::CanvasText) {
                 self.field_done(e, true);
                 self.bump();
                 return true;
@@ -693,11 +772,16 @@ impl Ui {
                 w: r.w.max(120.0),
                 h: r.h,
                 text: text.clone(),
-                size: ((r.h - 4.0) / 1.25).max(4.0),
+                // a line's size on the screen
+                size: e
+                    .editing_text_box()
+                    .map_or(12.0, |t| t.size_px(e.document().dpi) * e.zoom() / self.density.max(1e-3))
+                    .max(4.0),
                 numeric: false,
                 colour: 0,
                 background: 0,
                 caret: theme::opaque(colour),
+                multiline: true,
             });
         }
         Some(TextField {
@@ -711,6 +795,7 @@ impl Ui {
             colour: theme::opaque(th.text),
             background: theme::opaque(th.list),
             caret: theme::opaque(th.text),
+            multiline: false,
         })
     }
 
@@ -782,7 +867,13 @@ impl Ui {
                 let anchor = self.hits.iter().find_map(|(r, h)| (*h == hit).then_some(*r)).unwrap_or_default();
                 let (items, selected) = self.choices(e, id);
                 self.menu = None;
-                self.popup = Some(Popup { choice: id, anchor, items, selected });
+                let fonts = id == ChoiceId::Prop(craftstudiopaint_engine::optools::item::FONT);
+                if fonts {
+                    // the chosen face in sight, a few rows down
+                    let top = selected.unwrap_or(0).saturating_sub(3) as f32 * build::FONT_ROW;
+                    self.scroll.insert(ScrollId::Fonts, top);
+                }
+                self.popup = Some(Popup { choice: id, anchor, items, selected, fonts });
             }
             Hit::PopupItem(i) => {
                 if let Some(p) = self.popup.take() {
@@ -801,6 +892,9 @@ impl Ui {
             }
             Hit::LayerRow(id) => {
                 layers::select(e, id);
+            }
+            Hit::HistoryRow(i) => {
+                e.go_to_step(usize::from(i));
             }
             Hit::LayerEye(id) => {
                 let shown = e.document().layer(id).is_some_and(|l| l.visible);
@@ -865,8 +959,8 @@ impl Ui {
                     self.follow_tool(e, t);
                 }
             }
-            Action::New => self.dialog = Some(Dialog::new_canvas(&self.name)),
-            Action::Open => self.requests.push(UiRequest::Open),
+            Action::New => self.close_then(e, Pending::New),
+            Action::Open => self.close_then(e, Pending::Open),
             Action::Save => self.requests.push(UiRequest::Save {
                 name: self.file_name(FileKind::Project),
                 kind: FileKind::Project,
@@ -888,10 +982,15 @@ impl Ui {
                 ask: true,
             }),
             Action::Preferences => {
-                self.dialog = Some(Dialog::preferences(self.theme, self.work.kind, self.desktop.then_some(self.size)))
+                self.dialog = Some(Dialog::preferences(
+                    self.theme,
+                    self.work.kind,
+                    self.desktop.then_some(self.size),
+                    self.desktop.then_some(self.scaling),
+                ))
             }
             Action::About => self.dialog = Some(Dialog::about()),
-            Action::Quit => self.requests.push(UiRequest::Quit),
+            Action::Quit => self.close_then(e, Pending::Quit),
             Action::Clear => {
                 e.clear_layer();
             }
@@ -938,7 +1037,7 @@ impl Ui {
             }
             Action::Layout(k) => {
                 self.work = Workspace::sized(k, self.size);
-                self.sync_viewport(e);
+                self.lay_out_again(e);
             }
             Action::SelectAll => {
                 e.select_all();
@@ -984,6 +1083,11 @@ impl Ui {
             }
             Action::DialogOk => self.dialog_ok(e),
             Action::DialogCancel => self.dialog = None,
+            Action::DialogDiscard => {
+                if let Some(Dialog::SavePrompt { then, .. }) = self.dialog.take() {
+                    self.proceed(then);
+                }
+            }
             Action::DialogSwap => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.swap();
@@ -1006,6 +1110,7 @@ impl Ui {
         let Some(d) = self.dialog.take() else { return };
         match d {
             Dialog::NewCanvas(n) => {
+                self.last_new = Some(n.clone());
                 let mut doc = craftstudiopaint_engine::document::Document::new(n.width, n.height, n.dpi);
                 doc.paper.visible = n.paper;
                 e.replace_document(doc);
@@ -1016,16 +1121,27 @@ impl Ui {
                 self.sync_viewport(e);
                 e.fit();
             }
-            Dialog::Preferences { theme, kind, size } => {
+            Dialog::Preferences { theme, kind, size, scaling } => {
                 self.theme = theme;
                 e.mark_changed();
                 let size = size.unwrap_or(self.size);
-                // a new size lays the palettes out afresh (measured: their layout resets)
-                if kind != self.work.kind || size != self.size {
+                let scaling = scaling.unwrap_or(self.scaling);
+                // a new size or scaling lays the palettes out afresh (measured: their layout resets)
+                if kind != self.work.kind || size != self.size || scaling != self.scaling {
                     self.size = size;
+                    self.scaling = scaling;
                     self.work = Workspace::sized(kind, size);
-                    self.sync_viewport(e);
+                    self.lay_out_again(e);
                 }
+            }
+            Dialog::SavePrompt { then, .. } => {
+                // saved first (the app asks where when it has no file yet), then on with it
+                self.pending = Some(then);
+                self.requests.push(UiRequest::Save {
+                    name: self.file_name(FileKind::Project),
+                    kind: FileKind::Project,
+                    ask: !self.on_disk,
+                });
             }
             Dialog::Selection(c) => {
                 if c.shrink {
@@ -1043,12 +1159,46 @@ impl Ui {
         format!("{}.{}", self.name, kind.extension())
     }
 
-    /// A file was saved as `name` (the app wrote it): the document is clean.
+    /// A file was saved as `name` (the app wrote it): the document is clean, and what waited on
+    /// the save goes on.
     pub fn saved(&mut self, e: &Editor, name: &str, kind: FileKind) {
         if kind == FileKind::Project {
             self.saved = Some(e.edits());
             self.on_disk = true;
             self.set_name(name);
+            if let Some(then) = self.pending.take() {
+                self.proceed(then);
+            }
+        }
+        self.bump();
+    }
+
+    /// The save the prompt asked for was called off (its file dialog cancelled): what waited
+    /// stays undone.
+    pub fn save_cancelled(&mut self) {
+        self.pending = None;
+        self.bump();
+    }
+
+    /// `then` closes the document: asked first whether to save it when it changed since it was
+    /// last saved (measured: an unchanged one closes at once).
+    pub fn close_then(&mut self, e: &Editor, then: Pending) {
+        self.menu = None;
+        self.popup = None;
+        if self.unsaved(e) {
+            self.dialog = Some(Dialog::save_prompt(&self.name, then));
+        } else {
+            self.proceed(then);
+        }
+        self.bump();
+    }
+
+    /// What closed the document goes on.
+    fn proceed(&mut self, then: Pending) {
+        match then {
+            Pending::New => self.dialog = Some(Dialog::new_canvas(&self.name, self.last_new.as_ref())),
+            Pending::Open => self.requests.push(UiRequest::Open),
+            Pending::Quit => self.requests.push(UiRequest::Quit),
         }
         self.bump();
     }
@@ -1062,11 +1212,12 @@ impl Ui {
         self.bump();
     }
 
-    /// A document was opened from `file`.
-    pub fn opened(&mut self, e: &mut Editor, file: &str) {
+    /// A document was opened from `file` (our own project file when `ours`: saving goes back to
+    /// it; a picture from elsewhere is saved as a project of its own).
+    pub fn opened(&mut self, e: &mut Editor, file: &str, ours: bool) {
         self.set_name(file);
         self.saved = Some(e.edits());
-        self.on_disk = true;
+        self.on_disk = ours;
         self.images.clear();
         self.sync_viewport(e);
         e.fit();
@@ -1074,6 +1225,7 @@ impl Ui {
 
     /// Something went wrong that the user should know.
     pub fn tell(&mut self, message: String) {
+        self.pending = None;
         self.dialog = Some(Dialog::Message(message));
         self.bump();
     }
@@ -1336,7 +1488,8 @@ impl Ui {
             | ToggleId::TabletLayout
             | ToggleId::TouchSize
             | ToggleId::DialogEdge
-            | ToggleId::DialogRound(_) => {
+            | ToggleId::DialogRound(_)
+            | ToggleId::Scaling(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }
@@ -1347,6 +1500,11 @@ impl Ui {
     /// A dropdown's items and which is chosen.
     fn choices(&self, e: &Editor, id: ChoiceId) -> (Vec<String>, Option<usize>) {
         match id {
+            ChoiceId::Prop(item) if item == craftstudiopaint_engine::optools::item::FONT => {
+                let faces = craftstudiopaint_engine::fonts::faces();
+                let now = craftstudiopaint_engine::fonts::chosen(&panels::text_font(e)).info.postscript.clone();
+                (faces.iter().map(|f| f.info.display()).collect(), faces.iter().position(|f| f.info.postscript == now))
+            }
             ChoiceId::Prop(item) => {
                 match panels::property_rows(e).into_iter().find(|r| r.item == item).map(|r| r.control) {
                     Some(Control::Choice { options, selected }) => (options, Some(selected as usize)),
@@ -1365,6 +1523,11 @@ impl Ui {
 
     fn choose(&mut self, e: &mut Editor, id: ChoiceId, i: usize) {
         match id {
+            ChoiceId::Prop(item) if item == craftstudiopaint_engine::optools::item::FONT => {
+                if let Some(f) = craftstudiopaint_engine::fonts::faces().get(i) {
+                    panels::set_text_font(e, &f.info.postscript);
+                }
+            }
             ChoiceId::Prop(item) => {
                 panels::set_property(e, item, i as f32);
             }

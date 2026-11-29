@@ -173,7 +173,10 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             },
         })),
         "strokes": l.strokes.iter().map(|s| stroke_json(set, s)).collect::<Vec<_>>(),
-        "text": l.text.as_ref().map(|t| json!({ "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour) })),
+        "text": l.text.as_ref().map(|t| json!({
+            "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour),
+            "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
+        })),
     })
 }
 
@@ -439,6 +442,13 @@ fn layer_from(
             y: f(t, "y", 0.0),
             size: f(t, "size", craftstudiopaint_engine::text::DEFAULT_SIZE),
             colour: colour(t.get("colour"), Rgba::BLACK),
+            // a face this system lacks is drawn in the built-in one, its name kept
+            font: t.get("font").and_then(Value::as_str).unwrap_or("").chars().take(256).collect(),
+            align: craftstudiopaint_engine::text::TextAlign::from_code(
+                t.get("align").and_then(Value::as_u64).unwrap_or(0).min(2) as u8,
+            ),
+            vertical: b(t, "vertical", false),
+            line_space: f(t, "lineSpace", craftstudiopaint_engine::text::DEFAULT_LINE_SPACE),
         });
     }
     if kind == LayerKind::Folder {

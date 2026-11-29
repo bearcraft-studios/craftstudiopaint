@@ -14,8 +14,10 @@ uniffi::setup_scaffolding!();
 pub mod commands;
 pub mod editor;
 pub mod files;
+pub mod imports;
 pub mod layers;
 pub mod panels;
+pub mod settings;
 pub mod touch;
 pub mod ui;
 
@@ -38,7 +40,7 @@ pub use editor::{Editor, LayerFlag, PenState, Viewport};
 pub use layers::{LayerAction, LayerButton, LayerPanel, LayerRow};
 pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, TouchOutcome};
-pub use ui::{FileKind, Icon, LayoutKind, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage, UiRequest};
+pub use ui::{FileKind, Icon, LayoutKind, Scaling, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage, UiRequest};
 
 /// The app's name, as both apps show it. A working name: this is the one place to change it in
 /// the code (the Android app's label and the desktop's window title read it or match it).
@@ -100,6 +102,46 @@ pub(crate) struct State {
     /// The revision last drawn into the window.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) drawn: u64,
+    /// Where the settings are kept (none: not kept), what was last kept, and the state they
+    /// were last looked at in.
+    settings_dir: Option<std::path::PathBuf>,
+    kept: Option<serde_json::Value>,
+    kept_key: u64,
+}
+
+impl State {
+    /// A number that changes whenever what the kept settings hold may have changed.
+    fn settings_key(&self) -> u64 {
+        let e = &self.editor;
+        self.ui
+            .revision()
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(e.setting_changes().wrapping_mul(0xC2B2_AE3D_27D4_EB4F))
+            .wrapping_add(u64::from(self.touches.settings.finger_drawing))
+    }
+
+    /// Keeps the settings when they changed (not while a press or stroke is under way: once it
+    /// ends).
+    fn keep_if_changed(&mut self, force: bool) {
+        if self.settings_dir.is_none() || (!force && (self.ui.pressing() || self.editor.stroking())) {
+            return;
+        }
+        let key = self.settings_key();
+        if !force && key == self.kept_key {
+            return;
+        }
+        self.kept_key = key;
+        let now = settings::snapshot(self);
+        if self.kept.as_ref() == Some(&now) {
+            return;
+        }
+        if let Some(dir) = &self.settings_dir
+            && let Err(e) = settings::save(dir, &now)
+        {
+            log::warn!("keeping the settings in {}: {e}", dir.display());
+        }
+        self.kept = Some(now);
+    }
 }
 
 pub(crate) struct Shared {
@@ -132,6 +174,7 @@ impl Session {
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.shared.state.lock();
         let out = f(&mut st);
+        st.keep_if_changed(false);
         self.shared.wake.notify_all();
         out
     }
@@ -229,6 +272,9 @@ impl Session {
             reconfigure: true,
             stop: false,
             drawn: 0,
+            settings_dir: None,
+            kept: None,
+            kept_key: 0,
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -429,6 +475,48 @@ impl Session {
         self.with(|st| st.ui.set_touch_screen(&mut st.editor, touch));
     }
 
+    /// Reads the settings kept in folder `path` (made when first kept) and puts them back, and
+    /// keeps them there from now on. Call it once, after `set_touch_screen` (a kept choice of the
+    /// interface's sizes beats the touch screen's rule).
+    pub fn set_settings_folder(&self, path: String) {
+        let dir = std::path::PathBuf::from(path);
+        let kept = settings::load(&dir);
+        self.with(|st| {
+            if let Some(v) = &kept {
+                settings::apply(st, v);
+            }
+            st.settings_dir = Some(dir);
+            st.kept = kept;
+            st.kept_key = st.settings_key().wrapping_add(1);
+        });
+    }
+
+    /// Keeps the settings now if they changed (the app going to the background, or closing).
+    pub fn keep_settings(&self) {
+        self.with(|st| st.keep_if_changed(true));
+    }
+
+    /// Lists the system's fonts (folders the platform keeps them in; the app names them): the
+    /// text tool's font list holds them. Returns how many faces were new.
+    pub fn use_font_folders(&self, folders: Vec<String>) -> u32 {
+        let dirs: Vec<std::path::PathBuf> = folders.into_iter().map(std::path::PathBuf::from).collect();
+        let n = craftstudiopaint_engine::fonts::register_folders(&dirs, 4);
+        self.with(|st| st.ui.bump_revision());
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// The save the prompt asked for was called off (its file dialog cancelled): what it was
+    /// for (a new canvas, opening, quitting) stays undone.
+    pub fn save_cancelled(&self) {
+        self.with(|st| st.ui.save_cancelled());
+    }
+
+    /// The app is asked to close (its window's close button): the prompt to save first when the
+    /// document changed; `UiRequest::Quit` once it may.
+    pub fn request_quit(&self) {
+        self.with(|st| st.ui.close_then(&st.editor, ui::Pending::Quit));
+    }
+
     /// What the interface asked of the app since the last call (files, leaving).
     pub fn take_requests(&self) -> Vec<UiRequest> {
         self.with(|st| st.ui.take_requests())
@@ -472,17 +560,23 @@ impl Session {
         self.with(|st| st.ui.tell(reason));
     }
 
-    /// Opens project file `name` from its bytes; false (the user told why) when it can't be read.
+    /// Opens file `name` from its bytes: a project file, a PNG or a PSD (by what the bytes are);
+    /// false (the user told why) when it can't be read.
     pub fn open_file(&self, name: String, bytes: Vec<u8>) -> bool {
-        self.with(|st| match files::read_project(&bytes) {
-            Ok((doc, chosen)) => {
+        let read = match imports::format_of(&bytes) {
+            Some(imports::Format::Png) => imports::read_png(&name, &bytes).map(|d| (d, false)),
+            Some(imports::Format::Psd) => imports::read_psd(&name, &bytes).map(|d| (d, false)),
+            _ => files::read_project(&bytes).map(|d| (d, true)).map_err(|e| e.to_string()),
+        };
+        self.with(|st| match read {
+            Ok(((doc, chosen), ours)) => {
                 st.editor.replace_document(doc);
                 st.editor.select_layer(chosen);
-                st.ui.opened(&mut st.editor, &name);
+                st.ui.opened(&mut st.editor, &name, ours);
                 true
             }
             Err(e) => {
-                st.ui.tell(e.to_string());
+                st.ui.tell(e);
                 false
             }
         })
@@ -710,6 +804,38 @@ pub fn core_version() -> String {
 #[uniffi::export]
 pub fn app_name() -> String {
     APP_NAME.to_owned()
+}
+
+/// The project file's extension (without its dot).
+#[uniffi::export]
+pub fn project_extension() -> String {
+    files::EXTENSION.to_owned()
+}
+
+/// The folders the platform keeps its fonts in that apps may read (for `Session::use_font_folders`).
+#[uniffi::export]
+pub fn system_font_folders() -> Vec<String> {
+    let var = |k: &str| std::env::var_os(k).map(std::path::PathBuf::from);
+    let home = var("HOME");
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    if cfg!(target_os = "android") {
+        out.extend(["/system/fonts", "/product/fonts"].map(std::path::PathBuf::from));
+    } else if cfg!(target_os = "windows") {
+        out.extend(var("WINDIR").or_else(|| var("SystemRoot")).map(|w| w.join("Fonts")));
+        out.extend(var("LOCALAPPDATA").map(|l| l.join("Microsoft").join("Windows").join("Fonts")));
+    } else if cfg!(target_os = "macos") {
+        out.extend(["/System/Library/Fonts", "/Library/Fonts"].map(std::path::PathBuf::from));
+        out.extend(home.map(|h| h.join("Library").join("Fonts")));
+    } else {
+        out.extend(["/usr/share/fonts", "/usr/local/share/fonts"].map(std::path::PathBuf::from));
+        out.extend(
+            var("XDG_DATA_HOME")
+                .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")))
+                .map(|d| d.join("fonts")),
+        );
+        out.extend(home.map(|h| h.join(".fonts")));
+    }
+    out.into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
 #[cfg(test)]

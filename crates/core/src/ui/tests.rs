@@ -395,3 +395,159 @@ fn every_frame_keeps_its_shapes_finite_and_clips_paired() {
         }
     }
 }
+
+#[test]
+fn new_open_and_quit_ask_to_save_a_changed_document_first() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    // unchanged: straight on
+    r.ui.act(&mut r.e, &mut r.t, Action::Open);
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::Open]);
+    r.e.add_layer();
+    // changed: the prompt, and nothing asked of the app yet
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::New, .. })));
+    assert!(r.ui.take_requests().is_empty());
+    // Cancel: nothing happens
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none() && r.ui.take_requests().is_empty());
+    // Do Not Save: on to the New dialog
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    r.click(Hit::Act(Action::DialogDiscard));
+    assert!(matches!(r.ui.dialog, Some(Dialog::NewCanvas(_))));
+    r.ui.dialog = None;
+    // Save (Enter presses it): the app is asked where (no file yet); once saved, on to quitting
+    r.ui.act(&mut r.e, &mut r.t, Action::Quit);
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Enter", false, false, false));
+    let name = format!("{}.{}", r.ui.name, FileKind::Project.extension());
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::Save { name, kind: FileKind::Project, ask: true }]);
+    r.ui.saved(&r.e, "Kept.craftpaint", FileKind::Project);
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::Quit]);
+    assert_eq!(r.ui.name, "Kept");
+    // a save called off leaves what waited undone
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Open);
+    r.click(Hit::Act(Action::DialogOk));
+    // known file now: saved there without asking
+    assert_eq!(
+        r.ui.take_requests(),
+        vec![UiRequest::Save { name: "Kept.craftpaint".into(), kind: FileKind::Project, ask: false }]
+    );
+    r.ui.save_cancelled();
+    r.ui.saved(&r.e, "Kept.craftpaint", FileKind::Project);
+    assert!(r.ui.take_requests().is_empty());
+}
+
+#[test]
+fn the_history_palette_lists_the_steps_and_goes_to_one_pressed() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::History);
+    r.e.add_layer();
+    r.e.select_all();
+    r.e.deselect();
+    let id = r.e.layer();
+    // hiding a layer is no step (measured)
+    r.e.set_layer_visible(id, false);
+    let (done, undone) = r.e.history_names();
+    assert_eq!(done, vec!["New Raster Layer", "Select All", "Deselect"]);
+    assert!(undone.is_empty());
+    // the first row is the document as it began: everything undone, listed greyed after it
+    r.click(Hit::HistoryRow(0));
+    assert_eq!(r.e.history_done(), 0);
+    assert_eq!(r.e.document().layers.len(), 1);
+    let (done, undone) = r.e.history_names();
+    assert!(done.is_empty() && undone.len() == 3);
+    // a later row redoes up to it; the layer stays hidden whichever step is shown
+    r.click(Hit::HistoryRow(2));
+    assert_eq!(r.e.history_done(), 2);
+    assert!(r.e.document().layer(id).is_some_and(|l| !l.visible));
+    assert!(r.e.selection().is_some());
+    // a new step drops the ones undone
+    r.e.add_folder();
+    assert_eq!(r.e.history_names().0, vec!["New Raster Layer", "Select All", "New Layer Folder"]);
+    // a stroke is named by its tool, group and sub tool (on a layer it can paint)
+    r.e.select_layer(id);
+    r.e.set_layer_visible(id, true);
+    let c = r.ui.canvas_rect();
+    r.ev(Phase::Down, c.x + 100.0, c.y + 100.0);
+    r.ev(Phase::Move, c.x + 160.0, c.y + 120.0);
+    r.ev(Phase::Up, c.x + 200.0, c.y + 140.0);
+    let last = r.e.history_names().0.last().cloned().unwrap_or_default();
+    assert_eq!(last, r.e.tool_step_name());
+    assert_eq!(last.matches('/').count(), 2, "{last}");
+}
+
+#[test]
+fn large_scaling_draws_the_whole_interface_a_third_bigger_and_reads_presses_so() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let normal = r.frame();
+    let menu_h = |f: &UiFrame| {
+        f.shapes.iter().find_map(|s| match s {
+            Shape::Rect { y, h, .. } if *y == 0.0 && (*h - layout::MENU_BAR).abs() < 1e-3 => Some(*h),
+            _ => None,
+        })
+    };
+    assert_eq!(menu_h(&normal), Some(layout::MENU_BAR));
+    r.ui.set_scaling(&mut r.e, Scaling::Large);
+    let large = r.frame();
+    // the canvas window's place and every shape grow by 4/3 in the app's units
+    assert!((large.canvas_y - normal.canvas_y * 4.0 / 3.0).abs() < 0.01, "{} {}", large.canvas_y, normal.canvas_y);
+    let tallest_menu =
+        large.shapes.iter().any(|s| matches!(s, Shape::Rect { y, h, .. } if *y == 0.0 && (*h - 32.0).abs() < 1e-3));
+    assert!(tallest_menu);
+    // a press where File shows now (in the app's units) opens it
+    let file = r.rect(Hit::MenuTitle(0));
+    let k = 4.0 / 3.0;
+    assert!(r.click_at((file.x + file.w / 2.0) * k, (file.y + file.h / 2.0) * k));
+    assert_eq!(r.ui.menu.map(|m| m.menu), Some(0));
+    // the mouse sizes have no scaling
+    r.ui.menu = None;
+    r.ui.set_touch_screen(&mut r.e, false);
+    assert_eq!(r.ui.zoom(), 1.0);
+}
+
+#[test]
+fn enter_makes_a_new_line_in_a_text_typed_on_the_canvas() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Text");
+    let c = r.ui.canvas_rect();
+    r.click_at(c.x + 200.0, c.y + 200.0);
+    let f = r.frame().field.expect("the canvas's text field");
+    assert!(f.multiline);
+    r.ui.set_field_text(&mut r.e, "Ab".into());
+    // Enter is the field's (a new line), not the end of the text
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Enter", false, false, false));
+    assert!(r.e.editing_text().is_some());
+    r.ui.set_field_text(&mut r.e, "Ab\nCd".into());
+    let one = r.e.editing_text_bounds().expect("bounds");
+    // the alignment row while typing: that text alone changes
+    r.ui.act(&mut r.e, &mut r.t, Action::Nothing);
+    assert!(crate::panels::set_property(&mut r.e, craftstudiopaint_engine::optools::item::ALIGNMENT, 2.0));
+    assert_eq!(r.e.editing_text_box().map(|b| b.align), Some(craftstudiopaint_engine::text::TextAlign::Right));
+    match r.e.tools().op() {
+        Some(craftstudiopaint_engine::optools::OpSettings::Text(t)) => assert_eq!(t.alignment, 0),
+        _ => panic!("not the text tool"),
+    }
+    assert_eq!(r.e.editing_text_bounds(), Some(one));
+    // two lines 1.2 × 30 pt apart
+    assert!(one[3] - one[1] > 36.0);
+    r.ui.field_done(&mut r.e, true);
+    assert!(r.e.document().all().iter().any(|l| l.text.as_ref().is_some_and(|t| t.text == "Ab\nCd")));
+}
+
+#[test]
+fn the_font_list_opens_on_the_font_row_and_chooses_a_face() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Text");
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    r.click(Hit::Choice(ChoiceId::Prop(craftstudiopaint_engine::optools::item::FONT)));
+    let p = r.ui.popup.clone().expect("the font list");
+    assert!(p.fonts && !p.items.is_empty());
+    // the built-in face is listed first; each row a picture of its name
+    assert_eq!(p.items[0], craftstudiopaint_engine::fonts::faces()[0].info.display());
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Image { id, .. } if *id == images::FONT_NAME)));
+    let img = r.ui.image(images::FONT_NAME, &r.e).expect("the name's picture");
+    assert!(img.rgba.chunks(4).any(|p| p[3] > 128));
+    r.click(Hit::PopupItem(0));
+    assert_eq!(crate::panels::text_font(&r.e), craftstudiopaint_engine::fonts::faces()[0].info.postscript);
+}

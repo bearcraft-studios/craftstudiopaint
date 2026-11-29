@@ -120,6 +120,7 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::Navigator => Icon::TabNavigator,
         Palette::Layer => Icon::TabLayer,
         Palette::LayerProperty => Icon::TabLayerProperty,
+        Palette::History => Icon::TabHistory,
     }
 }
 
@@ -142,6 +143,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::Navigator => navigator(out, ui, e, r, th),
         Palette::Layer => layer_palette(out, ui, e, r, th),
         Palette::LayerProperty => layer_property(out, ui, e, r, th),
+        Palette::History => history(out, ui, e, r, th),
     }
     let _ = t;
     out.unclip();
@@ -1092,6 +1094,43 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.icon(R::new(thumb.right() + 2.0, rr.y, 18.0, rr.h), Icon::Paper, 15.0, th.icon);
     out.text(R::new(thumb.right() + 22.0, rr.y + 10.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
     out.unclip();
+}
+
+/// The History palette's rows (measured 32 screen px at 150 % with their 1 px divider) and its
+/// text's inset.
+pub const HISTORY_ROW: f32 = 32.0 / 1.5;
+const HISTORY_INSET: f32 = 7.0 / 1.5;
+
+/// The History palette: the document's name (as it began), then each step, oldest first; the
+/// state shown chosen, the steps undone greyed under it. A press goes to that state.
+fn history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.list);
+    let (done, undone) = e.history_names();
+    let current = done.len();
+    let rows: Vec<(String, bool)> = std::iter::once((ui.name.clone(), true))
+        .chain(done.into_iter().map(|n| (n, true)))
+        .chain(undone.into_iter().map(|n| (n, false)))
+        .collect();
+    let content = rows.len() as f32 * HISTORY_ROW;
+    let offset = scroll_list(out, ui, ScrollId::History, r, content, th);
+    let width = if content > r.h { r.w - 8.0 } else { r.w };
+    for (i, (name, taken)) in rows.iter().enumerate() {
+        let y = r.y + i as f32 * HISTORY_ROW - offset;
+        if y + HISTORY_ROW < r.y || y > r.bottom() {
+            continue;
+        }
+        // a screen pixel's divider under each (at 150 %)
+        let px = 1.0 / 1.5;
+        let row = R::new(r.x, y, width, HISTORY_ROW - px);
+        if i == current {
+            out.rect(row, th.chosen_row);
+        }
+        let colour = if *taken { th.text } else { th.text_disabled };
+        let label = R::new(r.x + HISTORY_INSET, y, width - HISTORY_INSET - 4.0, row.h);
+        out.text(label, name.clone(), TEXT, colour, Align::Left);
+        out.rect(R::new(r.x, row.bottom(), width, px), th.divider);
+        out.hit(row, Hit::HistoryRow(i.min(u16::MAX as usize) as u16));
+    }
 }
 
 fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {

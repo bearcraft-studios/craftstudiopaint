@@ -1,0 +1,484 @@
+//! What the app keeps between launches (as measured, in a folder of its own):
+//! the preferences (interface colour, touch or mouse sizes, Interface Scaling, the tablet layout,
+//! finger drawing), the palettes' layout, the main and sub colours, the New dialog's last values,
+//! the tool in hand and every sub tool's settings as last used. Kept as JSON in a settings folder
+//! the app names, written whole (beside the file, then over it) whenever they change, read
+//! leniently: anything missing or unreadable keeps its default.
+
+use std::path::Path;
+
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::optools::OpSettings;
+use serde_json::{Map, Value, json};
+
+use crate::State;
+use crate::editor::Editor;
+use crate::panels::{self, Control};
+use crate::ui::{InterfaceSize, LayoutKind, NewCanvas, Palette, Scaling, ThemeKind, Ui, Workspace};
+
+/// The settings file's name in its folder.
+pub const FILE: &str = "settings.json";
+
+/// The version written.
+const VERSION: u64 = 1;
+
+/// Writes `bytes` to `path` whole: into a file beside it first, then over it, so that a write cut
+/// short leaves the old file as it was.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".saving");
+    let beside = std::path::PathBuf::from(beside);
+    let written = (|| {
+        let mut f = std::fs::File::create(&beside)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&beside, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
+}
+
+/// The settings kept in folder `dir` (none: no file, or one that can't be read).
+pub fn load(dir: &Path) -> Option<Value> {
+    let bytes = std::fs::read(dir.join(FILE)).ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)
+}
+
+/// Keeps `v` in folder `dir` (made if missing), written whole.
+pub fn save(dir: &Path, v: &Value) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let bytes = serde_json::to_vec_pretty(v).map_err(std::io::Error::other)?;
+    write_whole(&dir.join(FILE), &bytes)
+}
+
+fn hex(c: Rgba) -> String {
+    format!("{:06X}", c.rgb_hex())
+}
+
+fn colour_of(v: Option<&Value>) -> Option<Rgba> {
+    let s = v?.as_str()?;
+    u32::from_str_radix(s.trim_start_matches('#'), 16).ok().filter(|c| *c <= 0xFF_FFFF).map(Rgba::from_rgb_hex)
+}
+
+fn num(v: Option<&Value>) -> Option<f64> {
+    v.and_then(Value::as_f64).filter(|x| x.is_finite())
+}
+
+/// The palettes' layout: each column's width and whether it is collapsed, each booth's front tab
+/// and height.
+fn workspace_json(w: &Workspace) -> Value {
+    let side = |cols: &[crate::ui::layout::Column]| -> Value {
+        cols.iter()
+            .map(|c| {
+                json!({
+                    "width": c.width,
+                    "collapsed": c.collapsed,
+                    "booths": c.booths.iter().map(|b| json!({
+                        "tabs": b.tabs.iter().map(|p| p.name()).collect::<Vec<_>>(),
+                        "front": b.front,
+                        "height": b.height,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect()
+    };
+    json!({ "left": side(&w.left), "right": side(&w.right) })
+}
+
+/// The kept layout over workspace `w` (laid out afresh in its kind and sizes): only where its
+/// columns and booths are the same ones, so a layout of another version never misplaces anything.
+fn apply_workspace(w: &mut Workspace, v: &Value) {
+    let apply_side = |cols: &mut [crate::ui::layout::Column], list: Option<&Vec<Value>>| {
+        let Some(list) = list else { return };
+        if list.len() != cols.len() {
+            return;
+        }
+        for (c, cv) in cols.iter_mut().zip(list) {
+            let booths = cv.get("booths").and_then(Value::as_array);
+            let same = booths.is_some_and(|b| {
+                b.len() == c.booths.len()
+                    && b.iter().zip(&c.booths).all(|(bv, booth)| {
+                        let tabs: Vec<&str> = bv
+                            .get("tabs")
+                            .and_then(Value::as_array)
+                            .map_or(Vec::new(), |t| t.iter().filter_map(Value::as_str).collect());
+                        tabs == booth.tabs.iter().map(|p: &Palette| p.name()).collect::<Vec<_>>()
+                    })
+            });
+            if !same {
+                continue;
+            }
+            if let Some(wd) = num(cv.get("width")) {
+                c.width = (wd as f32).clamp(crate::ui::layout::MIN_COLUMN, 800.0);
+            }
+            if let Some(col) = cv.get("collapsed").and_then(Value::as_bool) {
+                c.collapsed = col;
+            }
+            for (booth, bv) in c.booths.iter_mut().zip(booths.into_iter().flatten()) {
+                if let Some(f) = bv.get("front").and_then(Value::as_u64) {
+                    booth.front = (f as usize).min(booth.tabs.len().saturating_sub(1));
+                }
+                if booth.height.is_some()
+                    && let Some(h) = num(bv.get("height"))
+                {
+                    booth.height = Some((h as f32).clamp(20.0, 2000.0));
+                }
+            }
+        }
+    };
+    apply_side(&mut w.left, v.get("left").and_then(Value::as_array));
+    apply_side(&mut w.right, v.get("right").and_then(Value::as_array));
+}
+
+/// A row's value as `panels::set_property` takes it back (none: a control it can't set).
+fn row_value(c: &Control) -> Option<f32> {
+    Some(match c {
+        Control::Slider { value, .. } | Control::Levels { value, .. } => *value,
+        Control::Toggle { on } => f32::from(u8::from(*on)),
+        Control::Choice { selected, .. } | Control::Buttons { selected, .. } | Control::Swatches { selected, .. } => {
+            *selected as f32
+        }
+        Control::Flags { .. } | Control::Gradient { .. } => return None,
+    })
+}
+
+/// Every sub tool whose settings differ from its defaults: where it is, by names, and its rows'
+/// values (the panel's own, so they go back through it), its checkboxes, its size and opacity.
+/// The tools' choices are put back as they were.
+fn tools_json(e: &mut Editor) -> Value {
+    let set = e.tools();
+    let current = set.current();
+    let chosen: Vec<(usize, Vec<usize>)> =
+        set.tools.iter().map(|t| (t.selected, t.groups.iter().map(|g| g.selected).collect())).collect();
+    let mut changed = Vec::new();
+    let mut places = Vec::new();
+    for (ti, t) in set.tools.iter().enumerate() {
+        for (gi, g) in t.groups.iter().enumerate() {
+            for (si, s) in g.sub_tools.iter().enumerate() {
+                if s.settings != s.initial || s.op != s.op_initial {
+                    places.push((ti, gi, si, t.name.clone(), g.name.clone(), s.name.clone()));
+                }
+            }
+        }
+    }
+    let selected = json!({
+        "tool": set.tool().map(|t| t.name.clone()),
+        "tools": set.tools.iter().map(|t| json!({
+            "name": t.name,
+            "group": t.selected,
+            "subs": t.groups.iter().map(|g| g.selected).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+    for (ti, gi, si, tool, group, sub) in places {
+        e.with_tools_quiet(|set| {
+            set.select_tool(ti);
+            if let Some(t) = set.tools.get_mut(ti) {
+                t.selected = gi;
+                if let Some(g) = t.groups.get_mut(gi) {
+                    g.selected = si;
+                }
+            }
+        });
+        let rows = panels::property_rows(e);
+        let values: Vec<Value> =
+            rows.iter().filter_map(|r| row_value(&r.control).map(|v| json!([r.item, v]))).collect();
+        let checks: Vec<Value> = rows.iter().filter_map(|r| r.check.map(|on| json!([r.item, on]))).collect();
+        let s = e.settings();
+        let mut entry = json!({
+            "tool": tool, "group": group, "sub": sub,
+            "rows": values, "checks": checks,
+            "size": s.size_px(), "opacity": s.ink.opacity,
+        });
+        if let (Some(OpSettings::Text(t)), Some(m)) = (e.tools().op(), entry.as_object_mut()) {
+            m.insert("font".into(), json!(t.font));
+        }
+        changed.push(entry);
+    }
+    // the tools' choices back as they were
+    e.with_tools_quiet(|set| {
+        for (t, (g, subs)) in set.tools.iter_mut().zip(&chosen) {
+            t.selected = *g;
+            for (group, s) in t.groups.iter_mut().zip(subs) {
+                group.selected = *s;
+            }
+        }
+        set.select_tool(current);
+    });
+    json!({ "selected": selected, "changed": changed })
+}
+
+/// Puts the kept sub tools' settings and the tools' choices back.
+fn apply_tools(e: &mut Editor, v: &Value) {
+    let find = |e: &Editor, tool: &str| e.tools().tools.iter().position(|t| t.name == tool);
+    for entry in v.get("changed").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(tool), Some(group), Some(sub)) = (
+            entry.get("tool").and_then(Value::as_str),
+            entry.get("group").and_then(Value::as_str),
+            entry.get("sub").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let Some(ti) = find(e, tool) else { continue };
+        let place = e.tools().tools.get(ti).and_then(|t| {
+            let gi = t.groups.iter().position(|g| g.name == group)?;
+            let si = t.groups.get(gi)?.sub_tools.iter().position(|s| s.name == sub)?;
+            Some((gi, si))
+        });
+        let Some((gi, si)) = place else { continue };
+        e.with_tools_quiet(|set| {
+            set.select_tool(ti);
+            if let Some(t) = set.tools.get_mut(ti) {
+                t.selected = gi;
+                if let Some(g) = t.groups.get_mut(gi) {
+                    g.selected = si;
+                }
+            }
+        });
+        let pairs = |key: &str| -> Vec<(u32, Value)> {
+            entry
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((u32::try_from(p.get(0)?.as_u64()?).ok()?, p.get(1)?.clone())))
+                .collect()
+        };
+        let checks = pairs("checks");
+        // checks on first (a row greyed by its checkbox takes no value), then the values, then the
+        // checks as kept
+        for (item, _) in &checks {
+            panels::set_check(e, *item, true);
+        }
+        if let Some(px) = num(entry.get("size")) {
+            e.set_brush_size(px as f32);
+        }
+        if let Some(o) = num(entry.get("opacity")) {
+            let o = (o as f32 / 100.0).clamp(0.0, 1.0);
+            e.set_opacity(o);
+        }
+        for (item, value) in pairs("rows") {
+            if let Some(x) = value.as_f64().filter(|x| x.is_finite()) {
+                panels::set_property(e, item, x as f32);
+            }
+        }
+        for (item, on) in checks {
+            panels::set_check(e, item, on.as_bool().unwrap_or(false));
+        }
+        if let Some(font) = entry.get("font").and_then(Value::as_str) {
+            panels::set_text_font(e, font);
+        }
+    }
+    // the tools' choices
+    let sel = v.get("selected");
+    for tv in sel.and_then(|s| s.get("tools")).and_then(Value::as_array).into_iter().flatten() {
+        let Some(name) = tv.get("name").and_then(Value::as_str) else { continue };
+        let Some(ti) = find(e, name) else { continue };
+        let g = tv.get("group").and_then(Value::as_u64).map(|g| g as usize);
+        let subs: Vec<Option<usize>> = tv
+            .get("subs")
+            .and_then(Value::as_array)
+            .map_or(Vec::new(), |s| s.iter().map(|x| x.as_u64().map(|x| x as usize)).collect());
+        e.with_tools_quiet(|set| {
+            let Some(t) = set.tools.get_mut(ti) else { return };
+            if let Some(g) = g.filter(|g| *g < t.groups.len()) {
+                t.selected = g;
+            }
+            for (group, s) in t.groups.iter_mut().zip(&subs) {
+                if let Some(s) = s.filter(|s| *s < group.sub_tools.len()) {
+                    group.selected = s;
+                }
+            }
+        });
+    }
+    if let Some(tool) = sel.and_then(|s| s.get("tool")).and_then(Value::as_str)
+        && let Some(ti) = find(e, tool)
+    {
+        e.with_tools_quiet(|set| {
+            set.select_tool(ti);
+        });
+    }
+    e.mark_changed();
+}
+
+/// Everything kept, as it stands now.
+pub(crate) fn snapshot(st: &mut State) -> Value {
+    let ui = &st.ui;
+    let mut m = Map::new();
+    m.insert("version".into(), json!(VERSION));
+    m.insert("theme".into(), json!(if ui.theme == ThemeKind::Light { "light" } else { "dark" }));
+    m.insert("layout".into(), json!(if ui.work.kind == LayoutKind::Tablet { "tablet" } else { "desktop" }));
+    if ui.desktop {
+        m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
+        m.insert("scaling".into(), json!(if ui.scaling == Scaling::Large { "large" } else { "default" }));
+    }
+    m.insert("fingerDrawing".into(), json!(st.touches.settings.finger_drawing));
+    m.insert("sliderHsv".into(), json!(ui.slider_hsv));
+    m.insert("subColourActive".into(), json!(ui.sub_active));
+    m.insert("colour".into(), json!(hex(st.editor.colour())));
+    m.insert("subColour".into(), json!(hex(st.editor.sub_colour())));
+    if let Some(n) = &ui.last_new {
+        m.insert(
+            "newCanvas".into(),
+            json!({ "width": n.width, "height": n.height, "dpi": n.dpi, "paper": n.paper, "size": n.size }),
+        );
+    }
+    m.insert("workspace".into(), workspace_json(&ui.work));
+    m.insert("tools".into(), tools_json(&mut st.editor));
+    Value::Object(m)
+}
+
+/// Puts kept settings `v` back (each that is there and readable).
+pub(crate) fn apply(st: &mut State, v: &Value) {
+    let ui: &mut Ui = &mut st.ui;
+    let e = &mut st.editor;
+    match v.get("theme").and_then(Value::as_str) {
+        Some("light") => ui.theme = ThemeKind::Light,
+        Some("dark") => ui.theme = ThemeKind::Dark,
+        _ => {}
+    }
+    let kind = match v.get("layout").and_then(Value::as_str) {
+        Some("tablet") => LayoutKind::Tablet,
+        Some("desktop") => LayoutKind::Desktop,
+        _ => ui.work.kind,
+    };
+    if ui.desktop {
+        if let Some(t) = v.get("touch").and_then(Value::as_bool) {
+            ui.size = if t { InterfaceSize::Touch } else { InterfaceSize::Mouse };
+        }
+        match v.get("scaling").and_then(Value::as_str) {
+            Some("large") => ui.scaling = Scaling::Large,
+            Some("default") => ui.scaling = Scaling::Default,
+            _ => {}
+        }
+    }
+    ui.work = Workspace::sized(kind, ui.size);
+    if let Some(w) = v.get("workspace") {
+        apply_workspace(&mut ui.work, w);
+    }
+    if let Some(f) = v.get("fingerDrawing").and_then(Value::as_bool) {
+        st.touches.settings.finger_drawing = f;
+    }
+    if let Some(h) = v.get("sliderHsv").and_then(Value::as_bool) {
+        ui.slider_hsv = h;
+    }
+    if let Some(c) = colour_of(v.get("colour")) {
+        e.set_colour(c);
+    }
+    if let Some(c) = colour_of(v.get("subColour")) {
+        e.set_sub_colour(c);
+    }
+    if let Some(s) = v.get("subColourActive").and_then(Value::as_bool) {
+        ui.sub_active = s;
+    }
+    if let Some(n) = v.get("newCanvas").filter(|n| n.is_object()) {
+        let side = |k: &str, d: u32| {
+            n.get(k).and_then(Value::as_u64).map_or(d, |x| {
+                (x.min(u64::from(u32::MAX)) as u32)
+                    .clamp(craftstudiopaint_engine::document::MIN_SIDE, craftstudiopaint_engine::document::MAX_SIDE)
+            })
+        };
+        let (w, h, dpi) = crate::ui::dialog::DEFAULT_CANVAS;
+        ui.last_new = Some(NewCanvas {
+            name: String::new(),
+            width: side("width", w),
+            height: side("height", h),
+            dpi: n.get("dpi").and_then(Value::as_u64).map_or(dpi, |d| d.clamp(1, 9_999) as u32),
+            paper: n.get("paper").and_then(Value::as_bool).unwrap_or(true),
+            size: n
+                .get("size")
+                .and_then(Value::as_u64)
+                .map_or(crate::ui::dialog::SIZES.len() - 1, |s| (s as usize).min(crate::ui::dialog::SIZES.len() - 1)),
+        });
+    }
+    if let Some(t) = v.get("tools") {
+        apply_tools(e, t);
+    }
+    ui.follow_tool(e, &mut st.touches);
+    ui.relaid(e);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Session;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("craftpaint-settings-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn settings_are_kept_whole_and_come_back_in_a_new_session() {
+        let dir = temp("round");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_touch_screen(false);
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        // nothing kept yet: the defaults stand
+        s.with_ui(|ui, _, _| assert_eq!(ui.interface_size(), InterfaceSize::Mouse));
+        s.with_ui(|ui, e, t| {
+            ui.act(e, t, crate::ui::Action::Theme(ThemeKind::Light));
+            ui.set_scaling(e, Scaling::Large);
+            e.set_colour(Rgba::from_rgb_hex(0x123456));
+            // the pen's size, and the fill's tolerance and close gap's checkbox
+            e.select_tool_named("Pen");
+            e.set_brush_size(33.0);
+            e.select_tool_named("Fill");
+            crate::panels::set_property(e, craftstudiopaint_engine::optools::item::TOLERANCE, 42.0);
+            crate::panels::set_check(e, craftstudiopaint_engine::optools::item::CLOSE_GAP, false);
+            ui.last_new =
+                Some(NewCanvas { name: String::new(), width: 640, height: 480, dpi: 300, paper: false, size: 9 });
+            if let Some(c) = ui.work.column_mut(crate::ui::Side::Left, 1) {
+                c.width = 250.0;
+            }
+        });
+        s.keep_settings();
+        let file = dir.join(FILE);
+        assert!(file.exists() && !dir.join("settings.json.saving").exists());
+        // a new session (a new launch) on another machine of the same kind
+        let back = Session::new();
+        back.set_touch_screen(true);
+        back.set_settings_folder(dir.to_string_lossy().into_owned());
+        back.with_ui(|ui, e, _| {
+            assert_eq!(ui.theme(), ThemeKind::Light);
+            // the kept choice beats the touch screen's rule
+            assert_eq!(ui.interface_size(), InterfaceSize::Mouse);
+            assert_eq!(ui.scaling, Scaling::Large);
+            assert_eq!(e.colour().rgb_hex(), 0x123456);
+            assert_eq!(e.tools().tool().map(|t| t.name.as_str()), Some("Fill"));
+            let rows = crate::panels::property_rows(e);
+            let tol = rows.iter().find(|r| r.item == craftstudiopaint_engine::optools::item::TOLERANCE).unwrap();
+            assert!(matches!(tol.control, Control::Slider { value, .. } if (value - 42.0).abs() < 1e-3));
+            let gap = rows.iter().find(|r| r.item == craftstudiopaint_engine::optools::item::CLOSE_GAP).unwrap();
+            assert_eq!(gap.check, Some(false));
+            assert_eq!(ui.last_new.as_ref().map(|n| (n.width, n.height, n.dpi, n.paper)), Some((640, 480, 300, false)));
+            assert_eq!(ui.workspace().column(crate::ui::Side::Left, 1).map(|c| c.width), Some(250.0));
+            e.select_tool_named("Pen");
+            assert_eq!(e.settings().size_px(), 33.0);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_or_odd_file_keeps_the_defaults() {
+        let dir = temp("odd");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(FILE), b"{not json");
+        assert!(load(&dir).is_none());
+        let _ = std::fs::write(
+            dir.join(FILE),
+            br#"{"theme": 7, "colour": "zzz", "touch": "yes", "workspace": {"left": [1, 2]}, "tools": {"changed": [{"tool": "Nope"}]}}"#,
+        );
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        s.with_ui(|ui, e, _| {
+            assert_eq!(ui.theme(), ThemeKind::Dark);
+            assert_eq!(e.colour().rgb_hex(), 0);
+            assert_eq!(*ui.workspace(), Workspace::new(LayoutKind::Desktop));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

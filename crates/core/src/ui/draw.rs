@@ -106,6 +106,35 @@ pub enum Shape {
     Unclip,
 }
 
+impl Shape {
+    /// The shape `k` times as big (from the window's top left).
+    pub fn scale(&mut self, k: f32) {
+        match self {
+            Shape::Rect { x, y, w, h, radius, .. } => {
+                (*x, *y, *w, *h, *radius) = (*x * k, *y * k, *w * k, *h * k, *radius * k);
+            }
+            Shape::Outline { x, y, w, h, width, radius, .. } => {
+                (*x, *y, *w, *h, *width, *radius) = (*x * k, *y * k, *w * k, *h * k, *width * k, *radius * k);
+            }
+            Shape::Line { x0, y0, x1, y1, width, .. } => {
+                (*x0, *y0, *x1, *y1, *width) = (*x0 * k, *y0 * k, *x1 * k, *y1 * k, *width * k);
+            }
+            Shape::Disc { x, y, r, .. } => (*x, *y, *r) = (*x * k, *y * k, *r * k),
+            Shape::Ring { x, y, r, width, .. } => (*x, *y, *r, *width) = (*x * k, *y * k, *r * k, *width * k),
+            Shape::Text { x, y, w, h, size, .. } => {
+                (*x, *y, *w, *h, *size) = (*x * k, *y * k, *w * k, *h * k, *size * k);
+            }
+            Shape::Glyph { x, y, w, h, .. } | Shape::Image { x, y, w, h, .. } | Shape::Clip { x, y, w, h } => {
+                (*x, *y, *w, *h) = (*x * k, *y * k, *w * k, *h * k);
+            }
+            Shape::Checker { x, y, w, h, cell, .. } => {
+                (*x, *y, *w, *h, *cell) = (*x * k, *y * k, *w * k, *h * k, *cell * k);
+            }
+            Shape::Unclip => {}
+        }
+    }
+}
+
 /// A rectangle, interface units.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct R {

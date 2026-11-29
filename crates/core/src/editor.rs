@@ -183,6 +183,10 @@ pub struct Editor {
     /// Counts the document's changes (edits, strokes, undo and redo), for knowing whether it was
     /// saved as it stands.
     edits: u64,
+    /// The name of the step being made (none: the tool in hand's, as a stroke's).
+    step_name: Option<&'static str>,
+    /// Counts changes to the tools and colours (what the kept settings hold).
+    setting_changes: u64,
 }
 
 impl Editor {
@@ -214,6 +218,8 @@ impl Editor {
             hover: None,
             revision: 1,
             edits: 0,
+            step_name: None,
+            setting_changes: 0,
         };
         e.fit();
         e
@@ -296,13 +302,14 @@ impl Editor {
     /// last edit of the same kind), then `f` changes it. False when `f` changes nothing.
     fn edit_document(&mut self, run: Option<Edit>, f: impl FnOnce(&mut Editor) -> bool) -> bool {
         self.end_stroke();
+        let name = self.take_step_name();
         let continues = run.is_some() && self.last_edit == run;
         let before = self.snapshot();
         if !f(self) {
             return false;
         }
         if !continues {
-            self.history.record(before);
+            self.history.record(before, name);
         }
         self.edits += 1;
         self.changed();
@@ -310,18 +317,68 @@ impl Editor {
         true
     }
 
+    /// The next step is called `name` (else it takes the tool in hand's).
+    pub(crate) fn name_step(&mut self, name: &'static str) {
+        self.step_name = Some(name);
+    }
+
+    /// The name of the step being made: the one asked for, else the tool in hand's ("tool /
+    /// group / sub tool", as a stroke's).
+    fn take_step_name(&mut self) -> String {
+        match self.step_name.take() {
+            Some(n) => n.to_owned(),
+            None => self.tool_step_name(),
+        }
+    }
+
+    /// The tool in hand's step name: its tool, group and sub tool.
+    pub fn tool_step_name(&self) -> String {
+        let t = &self.tools;
+        let tool = t.tool().map_or("", |x| x.name.as_str());
+        let group = t.group().map_or("", |g| g.name.as_str());
+        format!("{tool}/{group}/{}", t.sub_tool().name)
+    }
+
+    /// The steps' names in the order they were made: those made, then those undone (the next to
+    /// redo first).
+    pub fn history_names(&self) -> (Vec<String>, Vec<String>) {
+        let (done, undone) = self.history.names();
+        (done.into_iter().map(str::to_owned).collect(), undone.into_iter().map(str::to_owned).collect())
+    }
+
+    /// How many steps are made (and could be undone).
+    pub fn history_done(&self) -> usize {
+        self.history.done()
+    }
+
+    /// Goes to the document as it was after `steps` steps (0: as it began), undoing or redoing as
+    /// many; false when it is there already.
+    pub fn go_to_step(&mut self, steps: usize) -> bool {
+        let mut moved = false;
+        while self.history.done() > steps && self.undo() {
+            moved = true;
+        }
+        while self.history.done() < steps && self.redo() {
+            moved = true;
+        }
+        moved
+    }
+
     /// A new raster layer just above the chosen one, chosen.
     pub fn add_layer(&mut self) -> LayerId {
+        self.name_step("New Raster Layer");
         self.add_kind(LayerKind::Raster)
     }
 
     /// A new folder just above the chosen layer, chosen.
     pub fn add_folder(&mut self) -> LayerId {
+        self.name_step("New Layer Folder");
         self.add_kind(LayerKind::Folder)
     }
 
     /// A new vector layer just above the chosen one, chosen.
     pub fn add_vector_layer(&mut self) -> LayerId {
+        self.name_step("New vector layer");
         self.add_kind(LayerKind::Vector)
     }
 
@@ -345,16 +402,19 @@ impl Editor {
     /// A new fill layer of the main colour just above the chosen one, chosen with its mask to
     /// paint on.
     pub fn add_fill_layer(&mut self) -> LayerId {
+        self.name_step("New Fill Layer");
         self.add_with(|e| e.document.add_fill(Some(e.layer), e.colour), true)
     }
 
     /// A new gradient layer from the main colour to the sub colour, down the canvas.
     pub fn add_gradient_layer(&mut self) -> LayerId {
+        self.name_step("New Gradient Layer");
         self.add_with(|e| e.document.add_gradient(Some(e.layer), e.colour, e.sub_colour), true)
     }
 
     /// A new tone layer (a 40 % fill turned into 60 lpi dots).
     pub fn add_tone_layer(&mut self) -> LayerId {
+        self.name_step("New Tone Layer");
         self.add_with(|e| e.document.add_tone(Some(e.layer)), true)
     }
 
@@ -362,19 +422,15 @@ impl Editor {
     /// canvas. (Where a tap would put it comes with the text tool.)
     pub fn add_text_layer(&mut self, text: &str) -> LayerId {
         let (w, h) = self.canvas_size();
-        let t = TextBox {
-            text: text.to_owned(),
-            x: w as f32 / 10.0,
-            y: h as f32 / 10.0,
-            size: DEFAULT_SIZE,
-            colour: self.colour,
-        };
+        let t = TextBox::new(text, w as f32 / 10.0, h as f32 / 10.0, DEFAULT_SIZE, self.colour);
+        self.name_step("New Text Layer");
         self.add_with(|e| e.document.add_text(Some(e.layer), t), false)
     }
 
     /// The chosen text layer's text becomes `text` (and its name with it).
     pub fn set_layer_text(&mut self, text: &str) -> bool {
         let id = self.layer;
+        self.name_step("Edit Text");
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(id) else { return false };
             let Some(t) = l.text.as_mut().filter(|t| t.text != text) else { return false };
@@ -391,6 +447,7 @@ impl Editor {
             return self.clear_selected(false);
         }
         let (id, on_mask) = (self.layer, self.on_mask);
+        self.name_step("Delete");
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(id) else { return false };
             if l.locked {
@@ -427,6 +484,7 @@ impl Editor {
         }
         let (id, on_mask) = (self.layer, self.on_mask);
         let c = colour.clamped().with_alpha(1.0).premultiplied_bytes();
+        self.name_step("Fill");
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(id) else { return false };
             if l.locked {
@@ -506,6 +564,7 @@ impl Editor {
     /// off.
     pub fn toggle_tone(&mut self) -> bool {
         let id = self.layer;
+        self.name_step("Tone");
         self.edit_document(None, |e| match e.document.layer_mut(id) {
             Some(l) if !l.is_folder() => {
                 l.tone = match l.tone {
@@ -525,6 +584,7 @@ impl Editor {
     /// Turns the chosen layer's layer colour on or off.
     pub fn toggle_layer_colour(&mut self) -> bool {
         let id = self.layer;
+        self.name_step("Layer Color");
         self.edit_document(None, |e| match e.document.layer_mut(id) {
             Some(l) => {
                 l.colour.on = !l.colour.on;
@@ -537,6 +597,7 @@ impl Editor {
     /// Deletes the chosen layer (the last raster layer stays); the next one down the list is
     /// chosen (else the one above).
     pub fn delete_layer(&mut self) -> bool {
+        self.name_step("Delete Layer");
         self.edit_document(None, |e| {
             let next = {
                 let listed = e.document.listed();
@@ -561,18 +622,26 @@ impl Editor {
 
     /// Moves the chosen layer one place up or down (into and out of folders as it meets them).
     pub fn move_layer(&mut self, up: bool) -> bool {
+        self.name_step("Move Layer");
         self.edit_document(None, |e| e.document.shift(e.layer, up))
     }
 
-    /// Shows or hides layer `id`.
+    /// Shows or hides layer `id`: not an undo step (measured), so it stays as it is whichever
+    /// step is gone to.
     pub fn set_layer_visible(&mut self, id: LayerId, visible: bool) -> bool {
-        self.edit_document(None, |e| match e.document.layer_mut(id) {
-            Some(l) if l.visible != visible => {
+        match self.document.layer_mut(id) {
+            Some(l) if l.visible != visible => l.visible = visible,
+            _ => return false,
+        }
+        self.end_stroke();
+        self.history.each_snapshot(|s| {
+            if let Some(l) = s.document.layer_mut(id) {
                 l.visible = visible;
-                true
             }
-            _ => false,
-        })
+        });
+        self.edits += 1;
+        self.changed();
+        true
     }
 
     /// Opens or closes folder `id` in the list (not an undo step).
@@ -594,6 +663,7 @@ impl Editor {
         }
         let id = self.layer;
         let v = opacity.clamp(0.0, 1.0);
+        self.name_step("Change layer opacity");
         self.edit_document(Some(Edit::Opacity(id)), |e| match e.document.layer_mut(id) {
             Some(l) if l.opacity != v => {
                 l.opacity = v;
@@ -606,6 +676,7 @@ impl Editor {
     /// The chosen layer's blending mode (through only for folders).
     pub fn set_layer_blend(&mut self, blend: LayerBlend) -> bool {
         let id = self.layer;
+        self.name_step("Change blending mode");
         self.edit_document(None, |e| match e.document.layer_mut(id) {
             Some(l) if l.blend != blend && (l.is_folder() || blend != LayerBlend::Through) => {
                 l.blend = blend;
@@ -618,6 +689,13 @@ impl Editor {
     /// Turns one of the chosen layer's flags over (a folder has no locked transparency or draft).
     pub fn toggle_layer_flag(&mut self, flag: LayerFlag) -> bool {
         let id = self.layer;
+        self.name_step(match flag {
+            LayerFlag::Clip => "Clip at Layer Below",
+            LayerFlag::Lock => "Lock Layer",
+            LayerFlag::LockAlpha => "Lock Transparent Pixels",
+            LayerFlag::Reference => "Set as Reference Layer",
+            LayerFlag::Draft => "Set as Draft Layer",
+        });
         self.edit_document(None, |e| {
             let Some(l) = e.document.layer_mut(id) else { return false };
             let raster = !l.is_folder();
@@ -637,6 +715,7 @@ impl Editor {
     /// Gives the chosen layer a mask showing everything, and edits it.
     pub fn add_mask(&mut self) -> bool {
         let (w, h) = self.canvas_size();
+        self.name_step("Create Layer Mask");
         self.edit_document(None, |e| match e.document.layer_mut(e.layer) {
             Some(l) if l.mask.is_none() => {
                 l.mask = Some(Mask { hidden: Raster::new(w, h), enabled: true });
@@ -649,6 +728,7 @@ impl Editor {
 
     /// Takes the chosen layer's mask away.
     pub fn delete_mask(&mut self) -> bool {
+        self.name_step("Delete Mask");
         self.edit_document(None, |e| match e.document.layer_mut(e.layer) {
             Some(l) if l.mask.is_some() => {
                 l.mask = None;
@@ -661,6 +741,7 @@ impl Editor {
 
     /// Turns the chosen layer's mask on or off.
     pub fn toggle_mask(&mut self) -> bool {
+        self.name_step("Enable Mask");
         self.edit_document(None, |e| match e.document.layer_mut(e.layer).and_then(|l| l.mask.as_mut()) {
             Some(m) => {
                 m.enabled = !m.enabled;
@@ -682,13 +763,17 @@ impl Editor {
         true
     }
 
-    /// Shows or hides the paper.
+    /// Shows or hides the paper (as a layer's eye: not an undo step).
     pub fn set_paper_visible(&mut self, visible: bool) -> bool {
-        self.edit_document(None, |e| {
-            let changed = e.document.paper.visible != visible;
-            e.document.paper.visible = visible;
-            changed
-        })
+        if self.document.paper.visible == visible {
+            return false;
+        }
+        self.end_stroke();
+        self.document.paper.visible = visible;
+        self.history.each_snapshot(|s| s.document.paper.visible = visible);
+        self.edits += 1;
+        self.changed();
+        true
     }
 
     // ---- undo ----
@@ -735,7 +820,19 @@ impl Editor {
     pub fn tools_mut(&mut self) -> &mut ToolSet {
         self.end_stroke();
         self.changed();
+        self.setting_changes += 1;
         &mut self.tools
+    }
+
+    /// Runs `f` on the tools without counting it as a change (reading every sub tool's rows for
+    /// the kept settings, its choices put back after).
+    pub(crate) fn with_tools_quiet<T>(&mut self, f: impl FnOnce(&mut ToolSet) -> T) -> T {
+        f(&mut self.tools)
+    }
+
+    /// Changes whenever the tools' settings or the colours change.
+    pub fn setting_changes(&self) -> u64 {
+        self.setting_changes
     }
 
     /// The settings in hand.
@@ -781,6 +878,7 @@ impl Editor {
 
     pub fn set_colour(&mut self, c: Rgba) {
         self.colour = c.clamped();
+        self.setting_changes += 1;
         self.changed();
     }
 
@@ -790,12 +888,14 @@ impl Editor {
 
     pub fn set_sub_colour(&mut self, c: Rgba) {
         self.sub_colour = c.clamped();
+        self.setting_changes += 1;
         self.changed();
     }
 
     /// The main and sub colours change places.
     pub fn swap_colours(&mut self) {
         std::mem::swap(&mut self.colour, &mut self.sub_colour);
+        self.setting_changes += 1;
         self.changed();
     }
 
@@ -1134,7 +1234,9 @@ impl Editor {
             self.keep_vector_stroke(stroke.layer, &stroke.engine, end.path);
         }
         if stroke.before.document != self.document {
-            self.history.record(stroke.before);
+            self.step_name = None;
+            let name = self.tool_step_name();
+            self.history.record(stroke.before, name);
             self.edits += 1;
         }
         self.changed();

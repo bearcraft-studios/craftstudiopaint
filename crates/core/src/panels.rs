@@ -12,8 +12,10 @@ use craftstudiopaint_engine::subtool::{
 };
 
 use craftstudiopaint_engine::flood::{GAP_STEPS, MAX_GAP, MIN_GAP, ScaleMode, gap_cells};
+use craftstudiopaint_engine::fonts;
 use craftstudiopaint_engine::optools::{EdgeProcess, GradientForm, OpSettings, Refer, TextColour, item as op};
 use craftstudiopaint_engine::selection::SelectMode;
+use craftstudiopaint_engine::text::TextAlign;
 
 use crate::editor::Editor;
 use crate::ui::icons::Icon;
@@ -517,7 +519,8 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     PropertyRow::new(id, "Selection mode", buttons(&[Icon::SelNew, Icon::SelAdd, Icon::Invert], 0))
                 }
                 (OpSettings::Text(_), op::FONT) => {
-                    PropertyRow::new(id, "Font", Control::Choice { options: vec!["Inter Regular".into()], selected: 0 })
+                    let name = fonts::chosen(&text_font(e)).info.display();
+                    PropertyRow::new(id, "Font", Control::Choice { options: vec![name], selected: 0 })
                 }
                 (OpSettings::Text(t), op::FONT_SIZE) => PropertyRow::new(
                     id,
@@ -526,7 +529,8 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                         min: craftstudiopaint_engine::text::MIN_SIZE,
                         max: craftstudiopaint_engine::text::MAX_SIZE,
                         step: 0.1,
-                        value: t.size,
+                        // while a text is typed, its own (as the rows then show it)
+                        value: e.editing_text_box().map_or(t.size, |b| b.size),
                         unit: "pt".into(),
                         log: true,
                     },
@@ -543,18 +547,22 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 (OpSettings::Text(t), op::ALIGNMENT) => PropertyRow::new(
                     id,
                     "Alignment",
-                    buttons(&[Icon::AlignLeft, Icon::AlignCentre, Icon::AlignRight], usize::from(t.alignment)),
-                )
-                .greyed(),
+                    buttons(
+                        &[Icon::AlignLeft, Icon::AlignCentre, Icon::AlignRight],
+                        usize::from(e.editing_text_box().map_or(t.alignment, |b| b.align.code())),
+                    ),
+                ),
                 (OpSettings::Text(t), op::WRAP) => {
                     PropertyRow::new(id, "Wrap text at frame", Control::Toggle { on: t.wrap }).greyed()
                 }
                 (OpSettings::Text(t), op::DIRECTION) => PropertyRow::new(
                     id,
                     "Text direction",
-                    buttons(&[Icon::TextHorizontal, Icon::TextVertical], usize::from(t.vertical)),
-                )
-                .greyed(),
+                    buttons(
+                        &[Icon::TextHorizontal, Icon::TextVertical],
+                        usize::from(e.editing_text_box().map_or(t.vertical, |b| b.vertical)),
+                    ),
+                ),
                 (OpSettings::Text(t), op::TEXT_COLOUR) => PropertyRow::new(
                     id,
                     "Text color",
@@ -619,6 +627,8 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         (OpSettings::Text(t), op::FONT_SIZE) => {
             t.size = value.clamp(craftstudiopaint_engine::text::MIN_SIZE, craftstudiopaint_engine::text::MAX_SIZE)
         }
+        (OpSettings::Text(t), op::ALIGNMENT) => t.alignment = index.min(2) as u8,
+        (OpSettings::Text(t), op::DIRECTION) => t.vertical = index == 1,
         (OpSettings::Text(t), op::TEXT_COLOUR) => {
             t.colour = match index {
                 0 => TextColour::Main,
@@ -664,6 +674,37 @@ fn texture_mode(m: TextureMode) -> Control {
     choice(&TextureMode::ALL, m, |m| TEXTURE_MODE_NAMES.get(m.code() as usize).copied().unwrap_or(""))
 }
 
+/// The text tool's rows that take a font and a direction (for the apps' snapshots).
+pub const TEXT_FONT: u32 = op::FONT;
+pub const TEXT_DIRECTION: u32 = op::DIRECTION;
+
+/// The text tool's font (a face's PostScript name; empty: the system's text font), or the one of
+/// the text being typed.
+pub fn text_font(e: &Editor) -> String {
+    if let Some(b) = e.editing_text_box() {
+        return b.font.clone();
+    }
+    match e.tools().op() {
+        Some(OpSettings::Text(t)) => t.font.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Sets the text tool's font to the face called `postscript` (the text being typed's alone while
+/// one is typed).
+pub fn set_text_font(e: &mut Editor, postscript: &str) -> bool {
+    if e.editing_text_box().is_some() {
+        return e.style_editing_text(|b| b.font = postscript.to_owned());
+    }
+    match e.tools_mut().op_mut() {
+        Some(OpSettings::Text(t)) => {
+            t.font = postscript.to_owned();
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The sub tool in hand's settings, as its shown items list them.
 pub fn property_rows(e: &Editor) -> Vec<PropertyRow> {
     if let Some(op) = e.tools().op() {
@@ -684,6 +725,17 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     // only the rows the sub tool shows, when they can be changed
     if !value.is_finite() || !property_rows(e).iter().any(|r| r.item == id && r.enabled) {
         return false;
+    }
+    // while a text is typed, its size, alignment and direction change on it alone (measured)
+    if e.editing_text_box().is_some() && matches!(id, op::FONT_SIZE | op::ALIGNMENT | op::DIRECTION) {
+        let index = value.round().max(0.0) as usize;
+        return e.style_editing_text(|b| match id {
+            op::FONT_SIZE => {
+                b.size = value.clamp(craftstudiopaint_engine::text::MIN_SIZE, craftstudiopaint_engine::text::MAX_SIZE)
+            }
+            op::ALIGNMENT => b.align = TextAlign::from_code(index.min(2) as u8),
+            _ => b.vertical = index == 1,
+        });
     }
     if let Some(op) = e.tools_mut().op_mut() {
         return set_op(op, id, value);

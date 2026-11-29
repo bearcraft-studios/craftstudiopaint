@@ -1,10 +1,11 @@
 //! The dialogs: New (the canvas's name, size, resolution and paper), Preferences (the interface's
-//! colours, its touch or mouse sizes and layout), Expand and Shrink selected area, About, and
-//! messages. Each is drawn over the window, the rest of it held.
+//! colours, its touch or mouse sizes, scaling and layout), Expand and Shrink selected area, the
+//! prompt to save before a document is closed, About, and messages. Each is drawn over the window,
+//! the rest of it held.
 
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
-use super::layout::{InterfaceSize, LayoutKind, TEXT};
+use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
 
 /// The New dialog's size list: name, width and height in millimetres (none: Custom).
@@ -52,6 +53,14 @@ pub struct SelectionChange {
     pub at_edge: bool,
 }
 
+/// What waits on the save prompt: the document is closed for it once saved or let go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pending {
+    New,
+    Open,
+    Quit,
+}
+
 /// The widths a selection may grow or shrink by, pixels.
 pub const MAX_SELECTION_CHANGE: f32 = 1000.0;
 
@@ -59,11 +68,18 @@ pub const MAX_SELECTION_CHANGE: f32 = 1000.0;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     NewCanvas(NewCanvas),
-    /// `size` is the touch option's (none where the option isn't offered: always touch-sized).
+    /// `size` is the touch option's and `scaling` Interface Scaling (none where the option isn't
+    /// offered: always touch-sized, default scale).
     Preferences {
         theme: ThemeKind,
         kind: LayoutKind,
         size: Option<InterfaceSize>,
+        scaling: Option<Scaling>,
+    },
+    /// Whether to save document `name`'s changes before `then` closes it.
+    SavePrompt {
+        name: String,
+        then: Pending,
     },
     Selection(SelectionChange),
     About,
@@ -87,15 +103,31 @@ fn today() -> String {
 }
 
 impl Dialog {
-    pub fn new_canvas(current: &str) -> Dialog {
+    /// The New dialog, with the values it was last OK'd with (else the measured defaults) and a
+    /// fresh name.
+    pub fn new_canvas(current: &str, last: Option<&NewCanvas>) -> Dialog {
         let base = format!("Illustration {}", today());
         let name = if current == base { format!("{base} 2") } else { base };
         let (width, height, dpi) = DEFAULT_CANVAS;
-        Dialog::NewCanvas(NewCanvas { name, width, height, dpi, paper: true, size: SIZES.len() - 1 })
+        let n = match last {
+            Some(l) => NewCanvas { name, ..l.clone() },
+            None => NewCanvas { name, width, height, dpi, paper: true, size: SIZES.len() - 1 },
+        };
+        Dialog::NewCanvas(n)
     }
 
-    pub fn preferences(theme: ThemeKind, kind: LayoutKind, size: Option<InterfaceSize>) -> Dialog {
-        Dialog::Preferences { theme, kind, size }
+    pub fn preferences(
+        theme: ThemeKind,
+        kind: LayoutKind,
+        size: Option<InterfaceSize>,
+        scaling: Option<Scaling>,
+    ) -> Dialog {
+        Dialog::Preferences { theme, kind, size, scaling }
+    }
+
+    /// The prompt to save `name` before `then`.
+    pub fn save_prompt(name: &str, then: Pending) -> Dialog {
+        Dialog::SavePrompt { name: name.to_owned(), then }
     }
 
     /// Expand (or `shrink`) selected area, as it starts (measured: 1 px, square corners, the
@@ -175,6 +207,13 @@ impl Dialog {
             (Dialog::Preferences { size: Some(size), .. }, ToggleId::TouchSize) => {
                 *size = if *size == InterfaceSize::Touch { InterfaceSize::Mouse } else { InterfaceSize::Touch };
             }
+            // greyed while the touch option is off (measured)
+            (
+                Dialog::Preferences { size: Some(InterfaceSize::Touch), scaling: Some(s), .. },
+                ToggleId::Scaling(large),
+            ) => {
+                *s = if large { Scaling::Large } else { Scaling::Default };
+            }
             (Dialog::Selection(c), ToggleId::DialogEdge) => c.at_edge = !c.at_edge,
             (Dialog::Selection(c), ToggleId::DialogRound(round)) => c.round = round,
             _ => {}
@@ -232,7 +271,7 @@ impl Dialog {
             Dialog::Selection(c) if c.shrink => "Shrink selected area",
             Dialog::Selection(_) => "Expand selected area",
             Dialog::About => "About",
-            Dialog::Message(_) => crate::APP_NAME,
+            Dialog::Message(_) | Dialog::SavePrompt { .. } => crate::APP_NAME,
         }
     }
 
@@ -240,8 +279,13 @@ impl Dialog {
     fn size(&self) -> (f32, f32) {
         match self {
             Dialog::NewCanvas(_) => (560.0, 330.0),
-            Dialog::Preferences { size: Some(_), .. } => (500.0, 270.0),
+            Dialog::Preferences { size: Some(_), .. } => (500.0, 306.0),
             Dialog::Preferences { .. } => (500.0, 200.0),
+            // measured: 564 × 164 px at 150 % (its title bar included), wider for a longer line
+            Dialog::SavePrompt { name, .. } => {
+                let text = super::build::text_width(&prompt_text(name), TEXT);
+                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(376.0), 164.0 / 1.5)
+            }
             // measured: 364 × 136 and 364 × 156
             Dialog::Selection(c) if c.shrink => (364.0, 156.0),
             Dialog::Selection(_) => (364.0, 136.0),
@@ -254,6 +298,10 @@ impl Dialog {
         out.hit(area, Hit::Block);
         let (w, h) = self.size();
         let r = area.centred(w.min(area.w), h.min(area.h));
+        if let Dialog::SavePrompt { name, .. } = self {
+            save_prompt(out, r, name, th);
+            return;
+        }
         // a soft shadow, the frame, its title bar
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
         out.rect(r, th.bar);
@@ -340,7 +388,7 @@ impl Dialog {
                 out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
                 out.outline(shape, th.separator, 1.0, 0.0);
             }
-            Dialog::Preferences { theme, kind, size } => {
+            Dialog::Preferences { theme, kind, size, scaling } => {
                 let (buttons, form) = body.split_right(96.0);
                 button(out, R::new(buttons.x + 8.0, buttons.y, 88.0, 26.0), "OK", Action::DialogOk, true);
                 button(
@@ -367,7 +415,27 @@ impl Dialog {
                         "Adjust interface for touch operations",
                         ToggleId::TouchSize,
                     );
-                    y += 70.0;
+                    // Interface Scaling: two buttons, greyed with the touch option off (measured)
+                    let on = *size == InterfaceSize::Touch;
+                    let now = scaling.unwrap_or_default();
+                    let lx = form.x + 60.0;
+                    let lw = super::build::text_width("Interface Scaling:", TEXT) + 6.0;
+                    let colour = if on { th.text } else { th.text_disabled };
+                    out.text(R::new(lx, y + 60.0, lw, 22.0), "Interface Scaling:", TEXT, colour, Align::Left);
+                    let mut x = lx + lw;
+                    for (name, large) in [("Default", false), ("Large", true)] {
+                        let w = super::build::text_width(name, TEXT) + if large { 26.0 } else { 6.0 };
+                        let h = if large { 26.0 } else { 20.0 };
+                        let b = R::new(x, y + 71.0 - h / 2.0, w, h);
+                        let chosen = (now == Scaling::Large) == large;
+                        out.round(b, if chosen && on { th.chosen } else { th.field }, 2.0);
+                        out.text(b, name, TEXT, colour, Align::Centre);
+                        if on {
+                            out.hit(b, Hit::Toggle(ToggleId::Scaling(large)));
+                        }
+                        x += w + 6.0;
+                    }
+                    y += 106.0;
                 }
                 out.text(R::new(form.x, y, 200.0, 20.0), "Layout", TEXT, th.text, Align::Left);
                 out.hline(form.x + 52.0, form.right() - 4.0, y + 10.0, th.separator);
@@ -420,6 +488,7 @@ impl Dialog {
                     checkbox(out, form.x, form.y + 86.0, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
                 }
             }
+            Dialog::SavePrompt { .. } => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
                 out.text(
@@ -447,13 +516,62 @@ impl Dialog {
     }
 }
 
+/// The save prompt's line (our own words) naming document `name`.
+pub fn prompt_text(name: &str) -> String {
+    format!("Save the changes to {name}?")
+}
+
+/// The save prompt's measured places (screen px at 150 % / 1.5): its line from the window's left,
+/// the room after it, the icon's corner and size, the buttons' size, gap and margins, the frame.
+const PROMPT_TEXT_X: f32 = 82.0 / 1.5;
+const PROMPT_PAD: f32 = 18.0 / 1.5;
+const PROMPT_ICON: (f32, f32, f32) = (21.0 / 1.5, 18.0 / 1.5, 42.0 / 1.5);
+const PROMPT_BUTTON: (f32, f32) = (80.0, 29.0 / 1.5);
+const PROMPT_GAP: f32 = 15.0 / 1.5;
+const PROMPT_MARGIN: f32 = 16.0 / 1.5;
+const PROMPT_FRAME: f32 = 2.0;
+
+/// The prompt to save before a document is closed (measured: its own window's dark title bar and
+/// frame, a question icon, the line, and Save (the default), Do Not Save, Cancel).
+fn save_prompt(out: &mut Out, r: R, name: &str, th: &Theme) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.header);
+    let (title, rest) = r.split_top(24.0);
+    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    let body = R::new(rest.x + PROMPT_FRAME, rest.y, rest.w - 2.0 * PROMPT_FRAME, rest.h - PROMPT_FRAME);
+    out.rect(body, th.bar);
+    let (ix, iy, is) = PROMPT_ICON;
+    let icon = R::new(r.x + ix, body.y + iy, is, is);
+    out.icon(icon, super::icons::Icon::Question, is, th.icon);
+    let line = R::new(r.x + PROMPT_TEXT_X, icon.y, body.right() - r.x - PROMPT_TEXT_X, is);
+    out.text(line, prompt_text(name), TEXT, th.text, Align::Left);
+    let (bw, bh) = PROMPT_BUTTON;
+    let mut x = body.right() - PROMPT_MARGIN - 3.0 * bw - 2.0 * PROMPT_GAP;
+    let y = body.bottom() - PROMPT_MARGIN - bh;
+    for (label, action, default) in [
+        ("Save", Action::DialogOk, true),
+        ("Do Not Save", Action::DialogDiscard, false),
+        ("Cancel", Action::DialogCancel, false),
+    ] {
+        let b = R::new(x, y, bw, bh);
+        out.rect(b, if default { th.default_button_rim } else { th.button_rim });
+        out.rect(b.inset(1.0 / 1.5), if default { th.default_button } else { th.field });
+        out.text(b, label, TEXT, th.text, Align::Centre);
+        out.hit(b, Hit::Act(action));
+        x += bw + PROMPT_GAP;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_new_dialog_starts_as_measured_and_takes_sizes() {
-        let Dialog::NewCanvas(n) = Dialog::new_canvas("x") else { panic!("not new") };
+        let Dialog::NewCanvas(n) = Dialog::new_canvas("x", None) else { panic!("not new") };
         assert_eq!((n.width, n.height, n.dpi, n.paper), (1600, 1200, 72, true));
         assert!(n.name.starts_with("Illustration 20") && n.name.len() == "Illustration 20261129".len());
         let mut d = Dialog::NewCanvas(n);
@@ -469,24 +587,69 @@ mod tests {
         assert_eq!(d.choices(ChoiceId::DialogSize).1, Some(SIZES.len() - 1));
         d.toggle(ToggleId::DialogPaper);
         assert!(matches!(d, Dialog::NewCanvas(NewCanvas { paper: false, .. })));
+        // the next New starts from these values (a fresh name)
+        let Dialog::NewCanvas(last) = d else { panic!("not new") };
+        let Dialog::NewCanvas(again) = Dialog::new_canvas("y", Some(&last)) else { panic!("not new") };
+        assert_eq!((again.width, again.height, again.dpi, again.paper), (4093, 800, 350, false));
+        assert!(again.name.starts_with("Illustration "));
     }
 
     #[test]
     fn preferences_choose_the_colours_and_layout() {
-        let mut d = Dialog::preferences(ThemeKind::Dark, LayoutKind::Desktop, Some(InterfaceSize::Touch));
+        let mut d = Dialog::preferences(
+            ThemeKind::Dark,
+            LayoutKind::Desktop,
+            Some(InterfaceSize::Touch),
+            Some(Scaling::Default),
+        );
         assert_eq!(d.choices(ChoiceId::Theme), (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(1)));
         d.choose(ChoiceId::Theme, 0);
         d.toggle(ToggleId::TabletLayout);
+        // Large while the touch option is on; greyed (unchanged) once it is off
+        d.toggle(ToggleId::Scaling(true));
         d.toggle(ToggleId::TouchSize);
+        d.toggle(ToggleId::Scaling(false));
         assert_eq!(
             d,
-            Dialog::Preferences { theme: ThemeKind::Light, kind: LayoutKind::Tablet, size: Some(InterfaceSize::Mouse) }
+            Dialog::Preferences {
+                theme: ThemeKind::Light,
+                kind: LayoutKind::Tablet,
+                size: Some(InterfaceSize::Mouse),
+                scaling: Some(Scaling::Large)
+            }
         );
         // where the option isn't offered, nothing to switch
-        let mut t = Dialog::preferences(ThemeKind::Dark, LayoutKind::Tablet, None);
+        let mut t = Dialog::preferences(ThemeKind::Dark, LayoutKind::Tablet, None, None);
         t.toggle(ToggleId::TouchSize);
-        assert_eq!(t, Dialog::Preferences { theme: ThemeKind::Dark, kind: LayoutKind::Tablet, size: None });
+        t.toggle(ToggleId::Scaling(true));
+        assert_eq!(
+            t,
+            Dialog::Preferences { theme: ThemeKind::Dark, kind: LayoutKind::Tablet, size: None, scaling: None }
+        );
         assert_eq!(today().len(), 8);
+    }
+
+    #[test]
+    fn the_save_prompt_is_as_measured_and_widens_for_a_long_name() {
+        let d = Dialog::save_prompt("Illustration 20261129", Pending::Quit);
+        let (w, h) = d.size();
+        assert!((w - 376.0).abs() < 1e-3 && (h * 1.5 - 164.0).abs() < 1e-3, "{w} {h}");
+        let long = Dialog::save_prompt(&"x".repeat(120), Pending::New);
+        assert!(long.size().0 > 376.0);
+        assert_eq!(d.title(), crate::APP_NAME);
+        // the buttons: 120 × 29 px, 15 px apart, 16 px from the body's right and bottom edges
+        let mut out = Out::default();
+        let area = R::new(0.0, 0.0, 1000.0, 800.0);
+        d.draw(&mut out, area, ThemeKind::Dark.colours(), None);
+        let hits: Vec<R> = out
+            .hits
+            .iter()
+            .filter(|(_, h)| matches!(h, Hit::Act(Action::DialogOk | Action::DialogDiscard)))
+            .map(|(r, _)| *r)
+            .collect();
+        assert_eq!(hits.len(), 2);
+        assert!(((hits[0].w * 1.5) - 120.0).abs() < 0.01 && ((hits[0].h * 1.5) - 29.0).abs() < 0.01);
+        assert!(((hits[1].x - hits[0].right()) * 1.5 - 15.0).abs() < 0.01);
     }
 
     #[test]

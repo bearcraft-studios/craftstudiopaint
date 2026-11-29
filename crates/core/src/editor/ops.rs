@@ -140,7 +140,8 @@ impl Editor {
             self.last_selection.clone_from(&self.selection);
         }
         self.selection = new;
-        self.history.record(before);
+        let name = self.take_step_name();
+        self.history.record(before, name);
         self.changed();
         true
     }
@@ -151,16 +152,19 @@ impl Editor {
     }
 
     pub fn select_all(&mut self) -> bool {
+        self.name_step("Select All");
         let all = self.canvas_selection(Selection::all);
         self.change_selection(Some(all))
     }
 
     pub fn deselect(&mut self) -> bool {
+        self.name_step("Deselect");
         self.change_selection(None)
     }
 
     /// The selection last let go, back.
     pub fn reselect(&mut self) -> bool {
+        self.name_step("Reselect");
         match self.last_selection.clone() {
             Some(s) if self.selection.is_none() && s.fits(self.canvas_size()) => {
                 self.change_selection(Some(s.selection))
@@ -170,6 +174,7 @@ impl Editor {
     }
 
     pub fn invert_selection(&mut self) -> bool {
+        self.name_step("Invert selected area");
         let new = match &self.selection {
             Some(s) => s.selection.inverted(),
             None => self.canvas_selection(Selection::all),
@@ -179,6 +184,7 @@ impl Editor {
 
     /// The selection grown by `px` pixels, its corners square or `round`.
     pub fn expand_selection(&mut self, px: f32, round: bool) -> bool {
+        self.name_step("Expand selected area");
         let Some(s) = &self.selection else { return false };
         let new = s.selection.grown(px, round);
         self.change_selection(Some(new))
@@ -186,6 +192,7 @@ impl Editor {
 
     /// The selection shrunk by `px` pixels; the canvas's edge shrinks it too when `at_edge`.
     pub fn shrink_selection(&mut self, px: f32, round: bool, at_edge: bool) -> bool {
+        self.name_step("Shrink selected area");
         let Some(s) = &self.selection else { return false };
         let new = s.selection.shrunk(px, round, at_edge);
         self.change_selection(Some(new))
@@ -219,6 +226,8 @@ impl Editor {
     /// A tool that lays no strokes is pressed at screen point `at`: true when it goes on with the
     /// pointer (a selection, polyline or gradient being drawn).
     pub(super) fn op_begin(&mut self, at: Vec2, time: f64) -> bool {
+        // what the tool makes takes the tool's name
+        self.step_name = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let Some(op) = self.tools.op().cloned() else { return false };
         match op {
@@ -297,6 +306,7 @@ impl Editor {
     /// The pointer lifts: a shape becomes the selection, a gradient is laid; a polyline waits for
     /// its next corner.
     pub(super) fn op_end(&mut self) {
+        self.step_name = None;
         let Some(job) = self.job.take() else { return };
         match job {
             Job::Shape { shape, mode, from, to, points } => {
@@ -339,6 +349,7 @@ impl Editor {
     /// The polyline under way is closed and becomes the selection (Enter, a double press, or a
     /// press on its first corner).
     pub fn polyline_done(&mut self) -> bool {
+        self.step_name = None;
         let Some(Job::Polyline { mode, points, .. }) = self.job.take() else { return false };
         self.mark_changed();
         if points.len() < 3 {
@@ -386,6 +397,7 @@ impl Editor {
 
     /// Deletes the chosen layer's pixels inside the selection (outside it with `outside`).
     pub fn clear_selected(&mut self, outside: bool) -> bool {
+        self.name_step(if outside { "Delete Outside Selection" } else { "Delete" });
         let Some(sel) = self.selection.clone() else { return false };
         let Some(id) = self.paintable_raster() else { return false };
         let before = self.snapshot();
@@ -402,6 +414,7 @@ impl Editor {
 
     /// Fills the selection on the chosen layer with `colour`.
     pub fn fill_selected(&mut self, colour: Rgba) -> bool {
+        self.name_step("Fill");
         let Some(sel) = self.selection.clone() else { return false };
         let Some(id) = self.paintable_raster() else { return false };
         let before = self.snapshot();
@@ -420,6 +433,7 @@ impl Editor {
     /// The selected pixels of the chosen layer onto a new layer above it, chosen (taken off the
     /// layer too when `cut`).
     pub fn paste_selected(&mut self, cut: bool) -> bool {
+        self.name_step(if cut { "Cut and paste" } else { "Copy and paste" });
         let Some(sel) = self.selection.clone() else { return false };
         let Some(source) = self.document.layer(self.layer) else { return false };
         if !matches!(source.kind, LayerKind::Raster | LayerKind::Vector | LayerKind::Text) {
@@ -448,6 +462,7 @@ impl Editor {
 
     /// A new tone layer showing only inside the selection.
     pub fn tone_from_selection(&mut self) -> bool {
+        self.name_step("New Tone");
         let Some(sel) = self.selection.clone() else { return false };
         self.add_with(
             |e| {
@@ -464,7 +479,8 @@ impl Editor {
 
     /// The step `before` goes on the undo list and the document counts as changed.
     fn record(&mut self, before: Snapshot) {
-        self.history.record(before);
+        let name = self.take_step_name();
+        self.history.record(before, name);
         self.edits += 1;
         self.changed();
     }
@@ -587,7 +603,11 @@ impl Editor {
             TextColour::Sub => self.sub_colour,
             TextColour::Own => t.own,
         };
-        let text = TextBox { text: String::new(), x: p.x, y: p.y, size: t.size, colour };
+        let mut text = TextBox::new("", p.x, p.y, t.size, colour);
+        // the tool's font (its first: the system's text font), alignment and direction
+        text.font = craftstudiopaint_engine::fonts::chosen(&t.font).info.postscript.clone();
+        text.align = craftstudiopaint_engine::text::TextAlign::from_code(t.alignment);
+        text.vertical = t.vertical;
         let id = self.document.add_text(Some(self.layer), text);
         self.layer = id;
         self.on_mask = false;
@@ -601,6 +621,32 @@ impl Editor {
         let l = self.document.layer(te.layer)?;
         let t = l.text.as_ref()?;
         Some((te.layer, Vec2::new(t.x, t.y), t.size_px(self.document.dpi), t.text.clone()))
+    }
+
+    /// The text being typed, as it is set.
+    pub fn editing_text_box(&self) -> Option<&TextBox> {
+        let te = self.text_edit.as_ref()?;
+        self.document.layer(te.layer)?.text.as_ref()
+    }
+
+    /// The box the text being typed fills on the canvas (x0, y0, x1, y1, canvas pixels).
+    pub fn editing_text_bounds(&self) -> Option<[f32; 4]> {
+        self.editing_text_box().map(|t| t.bounds(self.document.dpi))
+    }
+
+    /// Changes how the text being typed is set (its font, size, alignment or direction): that
+    /// text alone, the tool's settings staying as they are (measured).
+    pub fn style_editing_text(&mut self, f: impl FnOnce(&mut TextBox)) -> bool {
+        let Some(id) = self.text_edit.as_ref().map(|t| t.layer) else { return false };
+        let Some(t) = self.document.layer_mut(id).and_then(|l| l.text.as_mut()) else { return false };
+        let before = t.clone();
+        f(t);
+        if *t == before {
+            return false;
+        }
+        self.document.redraw(id);
+        self.changed();
+        true
     }
 
     /// The text being typed now reads `text`.
@@ -617,6 +663,7 @@ impl Editor {
 
     /// The text is done: it stays as one undo step (an empty one goes).
     pub fn text_commit(&mut self) -> bool {
+        self.step_name = None;
         let Some(te) = self.text_edit.take() else { return false };
         let empty =
             self.document.layer(te.layer).and_then(|l| l.text.as_ref()).is_none_or(|t| t.text.trim().is_empty());

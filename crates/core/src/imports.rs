@@ -1,0 +1,602 @@
+//! Opening pictures made elsewhere as documents (File > Open), as measured: a **PNG** becomes one
+//! raster layer named after the file, at the file's resolution (72 dpi without one), with no paper;
+//! a **PSD** keeps its layers (names, opacity, blending modes, visibility, clipping, locked
+//! transparency and folders) with no paper, at its resolution (72 dpi without one), its top layer
+//! chosen. Reading is lenient: what can't be read is left out, never a crash.
+
+use std::sync::Arc;
+
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, MAX_SIDE, Paper};
+use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
+use craftstudiopaint_engine::subtool::BlendMode;
+
+/// What a file is, by its first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Project,
+    Png,
+    Psd,
+}
+
+/// The kind of file `bytes` hold (none: not one we open).
+pub fn format_of(bytes: &[u8]) -> Option<Format> {
+    match bytes.get(..8)? {
+        b"CRAFTPNT" => Some(Format::Project),
+        [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] => Some(Format::Png),
+        b if b.starts_with(b"8BPS") => Some(Format::Psd),
+        _ => None,
+    }
+}
+
+/// The most pixels a picture opened may have (a canvas this big takes 4 GB as it is painted).
+const MAX_PIXELS: u64 = 1 << 30;
+/// The resolution a file without one opens at.
+const DEFAULT_DPI: u32 = 72;
+
+/// A file's name without its folder or ending.
+pub fn stem(name: &str) -> String {
+    let s = std::path::Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    if s.is_empty() { "Layer 1".to_owned() } else { s.to_owned() }
+}
+
+/// A picture from straight RGBA rows (`w` × `h`), premultiplied into tiles; tiles with nothing in
+/// them are left out.
+fn raster_from_straight(w: u32, h: u32, rgba: &[u8]) -> Raster {
+    let mut r = Raster::new(w, h);
+    let (cols, rows) = r.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let mut tile = Tile::transparent();
+            let mut any = false;
+            for (k, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (tx * TILE + k as u32 % TILE, ty * TILE + k as u32 / TILE);
+                if x >= w || y >= h {
+                    continue;
+                }
+                let at = (y as usize * w as usize + x as usize) * 4;
+                let Some(&[cr, cg, cb, ca]) = rgba.get(at..at + 4) else { continue };
+                if ca == 0 {
+                    continue;
+                }
+                any = true;
+                let a = u32::from(ca);
+                let pm = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
+                *p = [pm(cr), pm(cg), pm(cb), ca];
+            }
+            if any {
+                r.set_tile(tx, ty, Some(Arc::new(tile)));
+            }
+        }
+    }
+    r
+}
+
+fn check_size(w: u32, h: u32) -> Result<(), String> {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(format!("The picture is too big to open ({w} × {h})."));
+    }
+    Ok(())
+}
+
+// ---- PNG ----
+
+/// A PNG as a document: one raster layer named after the file `name`, no paper.
+pub fn read_png(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = d.read_info().map_err(|e| format!("The PNG couldn't be read ({e})."))?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    check_size(w, h)?;
+    let dpi = reader
+        .info()
+        .pixel_dims
+        .filter(|p| p.unit == png::Unit::Meter && p.xppu > 0)
+        .map_or(DEFAULT_DPI, |p| ((p.xppu as f32 * 0.0254).round() as u32).clamp(1, 9_999));
+    let size = reader.output_buffer_size().ok_or("The PNG is too big to open.")?;
+    let mut buf = vec![0; size];
+    let frame = reader.next_frame(&mut buf).map_err(|e| format!("The PNG couldn't be read ({e})."))?;
+    let (colour, _) = reader.output_color_type();
+    let px = (w as usize) * (h as usize);
+    let src = buf.get(..frame.buffer_size()).unwrap_or_default();
+    let mut rgba = vec![0u8; px * 4];
+    for (i, out) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let get = |k: usize| src.get(k).copied().unwrap_or(0);
+        *out = match colour {
+            png::ColorType::Rgba => [get(i * 4), get(i * 4 + 1), get(i * 4 + 2), get(i * 4 + 3)],
+            png::ColorType::Rgb => [get(i * 3), get(i * 3 + 1), get(i * 3 + 2), 255],
+            png::ColorType::GrayscaleAlpha => [get(i * 2), get(i * 2), get(i * 2), get(i * 2 + 1)],
+            png::ColorType::Grayscale => [get(i), get(i), get(i), 255],
+            png::ColorType::Indexed => [0, 0, 0, 0],
+        };
+    }
+    let mut layer = Document::new(w, h, dpi).blank_layer(1, stem(name), LayerKind::Raster);
+    layer.pixels = raster_from_straight(w, h, &rgba);
+    let doc = Document::from_parts(w, h, dpi, Paper { colour: Rgba::WHITE, visible: false }, vec![layer]);
+    Ok((doc, 1))
+}
+
+// ---- PSD ----
+
+struct Rd<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Rd<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let b: &'a [u8] = self.b;
+        let s = b.get(self.at..self.at.checked_add(n)?)?;
+        self.at += n;
+        Some(s)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).and_then(|s| s.first().copied())
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_be_bytes(self.take(2)?.try_into().ok()?))
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_be_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn i32(&mut self) -> Option<i32> {
+        Some(i32::from_be_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn skip(&mut self, n: usize) -> Option<()> {
+        self.take(n).map(|_| ())
+    }
+}
+
+/// A layer mode from its PSD key (the ones we lack as normal).
+fn blend_of(key: &[u8]) -> LayerBlend {
+    let m = match key {
+        b"pass" => return LayerBlend::Through,
+        b"dark" => BlendMode::Darken,
+        b"mul " => BlendMode::Multiply,
+        b"idiv" => BlendMode::ColorBurn,
+        b"lbrn" => BlendMode::LinearBurn,
+        b"fsub" => BlendMode::Subtract,
+        b"lite" => BlendMode::Lighten,
+        b"scrn" => BlendMode::Screen,
+        b"div " => BlendMode::ColorDodge,
+        b"lddg" => BlendMode::Add,
+        b"over" => BlendMode::Overlay,
+        b"sLit" => BlendMode::SoftLight,
+        b"hLit" => BlendMode::HardLight,
+        b"diff" => BlendMode::Difference,
+        b"vLit" => BlendMode::VividLight,
+        b"lLit" => BlendMode::LinearLight,
+        b"pLit" => BlendMode::PinLight,
+        b"hMix" => BlendMode::HardMix,
+        b"smud" => BlendMode::Exclusion,
+        b"dkCl" => BlendMode::DarkerColor,
+        b"lgCl" => BlendMode::LighterColor,
+        b"fdiv" => BlendMode::Divide,
+        b"hue " => BlendMode::Hue,
+        b"sat " => BlendMode::Saturation,
+        b"colr" => BlendMode::Color,
+        b"lum " => BlendMode::Brightness,
+        _ => BlendMode::Normal,
+    };
+    LayerBlend::Mode(m)
+}
+
+/// PackBits rows into `out` (`len` bytes wanted).
+fn unpack(src: &[u8], len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut i = 0;
+    while out.len() < len {
+        let Some(&n) = src.get(i) else { break };
+        i += 1;
+        let n = n as i8;
+        if n >= 0 {
+            let count = n as usize + 1;
+            out.extend_from_slice(src.get(i..i + count).unwrap_or_default());
+            i += count;
+        } else if n != -128 {
+            let count = (1 - i16::from(n)) as usize;
+            let Some(&v) = src.get(i) else { break };
+            i += 1;
+            out.extend(std::iter::repeat_n(v, count));
+        }
+    }
+    out.truncate(len);
+    out.resize(len, 0);
+    out
+}
+
+/// One channel's plane (`w` × `h`) from its data (its compression first).
+fn plane(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    let mut rd = Rd { b: data, at: 0 };
+    let n = w * h;
+    match rd.u16()? {
+        0 => {
+            let mut p = rd.take(n).map_or_else(|| data.get(2..).unwrap_or_default().to_vec(), <[u8]>::to_vec);
+            p.resize(n, 0);
+            Some(p)
+        }
+        1 => {
+            let mut sizes = Vec::with_capacity(h);
+            for _ in 0..h {
+                sizes.push(rd.u16()? as usize);
+            }
+            let mut p = Vec::with_capacity(n);
+            for s in sizes {
+                let row = rd.take(s).unwrap_or_default();
+                p.extend(unpack(row, w));
+            }
+            p.resize(n, 0);
+            Some(p)
+        }
+        // zip-compressed channels: not read (left clear)
+        _ => None,
+    }
+}
+
+/// A layer read from a PSD before its folders are made.
+struct Record {
+    name: String,
+    rect: (i32, i32, i32, i32),
+    channels: Vec<(i16, usize)>,
+    blend: LayerBlend,
+    opacity: u8,
+    clip: bool,
+    flags: u8,
+    /// Section divider: 1 open folder, 2 closed folder, 3 a folder's end.
+    divider: u32,
+}
+
+fn record(rd: &mut Rd) -> Option<Record> {
+    let (top, left, bottom, right) = (rd.i32()?, rd.i32()?, rd.i32()?, rd.i32()?);
+    let n = rd.u16()?;
+    let mut channels = Vec::new();
+    for _ in 0..n.min(56) {
+        let id = rd.u16()? as i16;
+        let len = rd.u32()? as usize;
+        channels.push((id, len));
+    }
+    rd.skip(4)?;
+    let key = rd.take(4)?.to_vec();
+    let (opacity, clip, flags) = (rd.u8()?, rd.u8()? != 0, rd.u8()?);
+    rd.skip(1)?;
+    let extra_len = rd.u32()? as usize;
+    let extra = rd.take(extra_len)?;
+    let mut ex = Rd { b: extra, at: 0 };
+    let mask = ex.u32()? as usize;
+    ex.skip(mask)?;
+    let ranges = ex.u32()? as usize;
+    ex.skip(ranges)?;
+    let nlen = ex.u8()? as usize;
+    let mut name = String::from_utf8_lossy(ex.take(nlen)?).into_owned();
+    let padded = (nlen + 1).div_ceil(4) * 4;
+    ex.skip(padded - nlen - 1)?;
+    let mut divider = 0;
+    let mut blend = blend_of(&key);
+    while ex.at + 12 <= extra.len() {
+        let sig = ex.take(4)?;
+        if sig != b"8BIM" && sig != b"8B64" {
+            break;
+        }
+        let k = ex.take(4)?.to_vec();
+        let len = ex.u32()? as usize;
+        let data = ex.take(len)?;
+        let mut d = Rd { b: data, at: 0 };
+        match k.as_slice() {
+            b"luni" => {
+                let count = d.u32().unwrap_or(0) as usize;
+                let units: Vec<u16> = (0..count.min(1024)).filter_map(|_| d.u16()).collect();
+                let s = String::from_utf16_lossy(&units);
+                let s = s.trim_end_matches('\0');
+                if !s.is_empty() {
+                    name = s.to_owned();
+                }
+            }
+            b"lsct" => {
+                divider = d.u32().unwrap_or(0);
+                if d.take(4).is_some_and(|s| s == b"8BIM")
+                    && let Some(k) = d.take(4)
+                {
+                    blend = blend_of(k);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(Record { name, rect: (left, top, right, bottom), channels, blend, opacity, clip, flags, divider })
+}
+
+/// A PSD as a document: its layers, no paper.
+pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String> {
+    let bad = |what: &str| format!("The PSD couldn't be read ({what}).");
+    let mut rd = Rd { b: bytes, at: 0 };
+    if rd.take(4) != Some(b"8BPS".as_slice()) {
+        return Err(bad("not a PSD"));
+    }
+    if rd.u16() != Some(1) {
+        return Err(bad("a large-document file"));
+    }
+    rd.skip(6).ok_or_else(|| bad("its header"))?;
+    let nch = rd.u16().ok_or_else(|| bad("its header"))?;
+    let h = rd.u32().ok_or_else(|| bad("its header"))?;
+    let w = rd.u32().ok_or_else(|| bad("its header"))?;
+    let depth = rd.u16().ok_or_else(|| bad("its header"))?;
+    let mode = rd.u16().ok_or_else(|| bad("its header"))?;
+    if depth != 8 {
+        return Err(bad("only 8 bits a channel are read"));
+    }
+    if mode != 3 && mode != 1 {
+        return Err(bad("only RGB and greyscale are read"));
+    }
+    check_size(w, h)?;
+    let grey = mode == 1;
+    let cm = rd.u32().ok_or_else(|| bad("its colours"))? as usize;
+    rd.skip(cm).ok_or_else(|| bad("its colours"))?;
+    // the resolution among its resources
+    let res_len = rd.u32().ok_or_else(|| bad("its resources"))? as usize;
+    let res = rd.take(res_len).ok_or_else(|| bad("its resources"))?;
+    let mut dpi = DEFAULT_DPI;
+    let mut r = Rd { b: res, at: 0 };
+    while r.at + 12 <= res.len() {
+        if r.take(4) != Some(b"8BIM".as_slice()) {
+            break;
+        }
+        let Some(id) = r.u16() else { break };
+        let Some(nlen) = r.u8() else { break };
+        let pad = (usize::from(nlen) + 1) % 2;
+        if r.skip(usize::from(nlen) + pad).is_none() {
+            break;
+        }
+        let Some(len) = r.u32() else { break };
+        let Some(data) = r.take(len as usize) else { break };
+        if len % 2 == 1 {
+            r.skip(1);
+        }
+        if id == 1005
+            && let Some(fixed) = data.get(..4).and_then(|s| s.try_into().ok()).map(u32::from_be_bytes)
+        {
+            dpi = ((fixed as f32 / 65536.0).round() as u32).clamp(1, 9_999);
+        }
+    }
+    // the layers
+    let lmi_len = rd.u32().ok_or_else(|| bad("its layers"))? as usize;
+    let lmi = rd.take(lmi_len).unwrap_or_default();
+    let mut lr = Rd { b: lmi, at: 0 };
+    let mut list: Vec<(Record, Raster)> = Vec::new();
+    if let Some(info_len) = lr.u32().filter(|n| *n > 0) {
+        let info = lr.take(info_len as usize).unwrap_or_default();
+        let mut ir = Rd { b: info, at: 0 };
+        let count = ir.u16().map_or(0, |c| (c as i16).unsigned_abs() as usize);
+        let mut recs = Vec::new();
+        for _ in 0..count.min(10_000) {
+            match record(&mut ir) {
+                Some(r) => recs.push(r),
+                None => break,
+            }
+        }
+        for rec in recs {
+            let (left, top, right, bottom) = rec.rect;
+            let (lw, lh) = ((right - left).max(0) as usize, (bottom - top).max(0) as usize);
+            let mut planes: Vec<(i16, Option<Vec<u8>>)> = Vec::new();
+            for &(id, len) in &rec.channels {
+                let data = ir.take(len).unwrap_or_default();
+                // the layer mask's channel has its own size: not read
+                planes.push((id, if id >= -1 && lw * lh > 0 { plane(data, lw, lh) } else { None }));
+            }
+            let get = |want: i16| planes.iter().find(|(id, _)| *id == want).and_then(|(_, p)| p.as_ref());
+            let mut pic = Raster::new(w, h);
+            if lw * lh > 0 && rec.divider == 0 {
+                let mut rgba = vec![0u8; w as usize * h as usize * 4];
+                let (r_, g_, b_) = if grey { (get(0), get(0), get(0)) } else { (get(0), get(1), get(2)) };
+                let a_ = get(-1);
+                for y in 0..lh {
+                    for x in 0..lw {
+                        let (cx, cy) = (left + x as i32, top + y as i32);
+                        if cx < 0 || cy < 0 || cx >= w as i32 || cy >= h as i32 {
+                            continue;
+                        }
+                        let k = y * lw + x;
+                        let v = |p: Option<&Vec<u8>>, d: u8| p.and_then(|p| p.get(k).copied()).unwrap_or(d);
+                        let at = (cy as usize * w as usize + cx as usize) * 4;
+                        if let Some(px) = rgba.get_mut(at..at + 4) {
+                            px.copy_from_slice(&[v(r_, 0), v(g_, 0), v(b_, 0), v(a_, 255)]);
+                        }
+                    }
+                }
+                pic = raster_from_straight(w, h, &rgba);
+            }
+            list.push((rec, pic));
+        }
+    }
+    // folders: an end marker opens a list (read bottom up), its folder record closes it
+    let doc0 = Document::new(w, h, dpi);
+    let mut next: LayerId = 1;
+    let mut stack: Vec<Vec<Layer>> = vec![Vec::new()];
+    for (rec, pic) in list {
+        let make = |kind: LayerKind, next: &mut LayerId| {
+            let mut l = doc0.blank_layer(*next, rec.name.clone(), kind);
+            *next += 1;
+            l.opacity = f32::from(rec.opacity) / 255.0;
+            l.blend = if kind == LayerKind::Folder || rec.blend != LayerBlend::Through {
+                rec.blend
+            } else {
+                LayerBlend::Mode(BlendMode::Normal)
+            };
+            l.clip = rec.clip;
+            l.visible = rec.flags & 2 == 0;
+            l
+        };
+        match rec.divider {
+            3 => stack.push(Vec::new()),
+            1 | 2 => {
+                let children = if stack.len() > 1 { stack.pop().unwrap_or_default() } else { Vec::new() };
+                let mut f = make(LayerKind::Folder, &mut next);
+                f.open = rec.divider == 1;
+                f.children = children;
+                if let Some(top) = stack.last_mut() {
+                    top.push(f);
+                }
+            }
+            _ => {
+                let mut l = make(LayerKind::Raster, &mut next);
+                l.lock_alpha = rec.flags & 1 != 0;
+                l.pixels = pic;
+                if let Some(top) = stack.last_mut() {
+                    top.push(l);
+                }
+            }
+        }
+    }
+    // unclosed folders' layers go to the top
+    while stack.len() > 1 {
+        let inner = stack.pop().unwrap_or_default();
+        if let Some(top) = stack.last_mut() {
+            top.extend(inner);
+        }
+    }
+    let mut layers = stack.pop().unwrap_or_default();
+    if layers.is_empty() {
+        // no layers: the flattened picture as one
+        let mut l = doc0.blank_layer(next, stem(name), LayerKind::Raster);
+        l.pixels = composite(&mut rd, w, h, nch, grey).unwrap_or_else(|| Raster::new(w, h));
+        layers.push(l);
+    }
+    let chosen = layers.last().map_or(1, |l| l.id);
+    let doc = Document::from_parts(w, h, dpi, Paper { colour: Rgba::WHITE, visible: false }, layers);
+    Ok((doc, chosen))
+}
+
+/// The flattened picture at the end of a PSD.
+fn composite(rd: &mut Rd, w: u32, h: u32, nch: u16, grey: bool) -> Option<Raster> {
+    let (wu, hu) = (w as usize, h as usize);
+    let n = wu * hu;
+    let compression = rd.u16()?;
+    let channels = usize::from(nch).min(5);
+    let planes: Vec<Vec<u8>> = match compression {
+        0 => (0..channels).map(|_| rd.take(n).map(<[u8]>::to_vec).unwrap_or_else(|| vec![0; n])).collect(),
+        1 => {
+            let mut sizes = Vec::with_capacity(channels * hu);
+            for _ in 0..channels * hu {
+                sizes.push(rd.u16()? as usize);
+            }
+            let mut planes = Vec::new();
+            for c in 0..channels {
+                let mut p = Vec::with_capacity(n);
+                for row in 0..hu {
+                    let s = sizes.get(c * hu + row).copied().unwrap_or(0);
+                    p.extend(unpack(rd.take(s).unwrap_or_default(), wu));
+                }
+                planes.push(p);
+            }
+            planes
+        }
+        _ => return None,
+    };
+    let at = |c: usize, k: usize| planes.get(c).and_then(|p| p.get(k).copied());
+    let mut rgba = vec![0u8; n * 4];
+    for (k, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *px = if grey {
+            let g = at(0, k).unwrap_or(0);
+            [g, g, g, at(1, k).unwrap_or(255)]
+        } else {
+            [at(0, k).unwrap_or(0), at(1, k).unwrap_or(0), at(2, k).unwrap_or(0), at(3, k).unwrap_or(255)]
+        };
+    }
+    Some(raster_from_straight(w, h, &rgba))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png_of(w: u32, h: u32, dpi: Option<u32>, px: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Some(d) = dpi {
+                let dpm = (d as f32 / 0.0254).round() as u32;
+                enc.set_pixel_dims(Some(png::PixelDimensions { xppu: dpm, yppu: dpm, unit: png::Unit::Meter }));
+            }
+            let mut wr = enc.write_header().unwrap();
+            wr.write_image_data(px).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn a_png_opens_as_one_layer_named_after_it_at_its_resolution_with_no_paper() {
+        // 3 × 2: red, clear, half-clear blue; then three whites
+        let px =
+            [255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255, 128, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255];
+        let bytes = png_of(3, 2, Some(150), &px);
+        assert_eq!(format_of(&bytes), Some(Format::Png));
+        let (doc, chosen) = read_png("C:/pics/probe.png", &bytes).unwrap();
+        assert_eq!((doc.width, doc.height, doc.dpi, doc.paper.visible), (3, 2, 150, false));
+        assert_eq!(doc.layers.len(), 1);
+        let l = &doc.layers[0];
+        assert_eq!((l.name.as_str(), l.kind, l.id, chosen), ("probe", LayerKind::Raster, 1, 1));
+        assert_eq!(l.pixels.pixel(0, 0), [255, 0, 0, 255]);
+        assert_eq!(l.pixels.pixel(1, 0), [0, 0, 0, 0]);
+        // premultiplied
+        assert_eq!(l.pixels.pixel(2, 0), [0, 0, 128, 128]);
+        // no resolution: 72 dpi
+        let (doc, _) = read_png("x.png", &png_of(3, 2, None, &px)).unwrap();
+        assert_eq!(doc.dpi, 72);
+        assert!(read_png("x.png", b"\x89PNG\r\n\x1a\nnope").is_err());
+    }
+
+    #[test]
+    fn our_own_psd_comes_back_with_its_layers_modes_and_folders() {
+        let mut d = Document::new(40, 30, 300);
+        let base = d.layers[0].id;
+        d.layer_mut(base).unwrap().pixels.set_pixel(1, 1, [200, 10, 10, 255]);
+        let folder = d.add_above(Some(base), LayerKind::Folder);
+        let inner = d.add_above(Some(folder), LayerKind::Raster);
+        // move the new layer into the folder
+        let moved = d.remove(inner).unwrap();
+        d.layer_mut(folder).unwrap().children.push(moved);
+        let top = d.add_above(Some(folder), LayerKind::Raster);
+        {
+            let l = d.layer_mut(top).unwrap();
+            l.name = "Top".into();
+            l.opacity = 0.6;
+            l.blend = LayerBlend::Mode(BlendMode::Multiply);
+            l.visible = false;
+            l.pixels.set_pixel(5, 6, [0, 0, 100, 100]);
+        }
+        let bytes = crate::files::psd_bytes(&d);
+        assert_eq!(format_of(&bytes), Some(Format::Psd));
+        let (back, chosen) = read_psd("ours.psd", &bytes).unwrap();
+        assert_eq!((back.width, back.height, back.dpi, back.paper.visible), (40, 30, 300, false));
+        // the paper came as a layer of its own at the bottom
+        let names: Vec<&str> = back.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, vec!["Paper", "Layer 1", "Folder 1", "Top"]);
+        let f = &back.layers[2];
+        assert!(f.is_folder() && f.children.len() == 1);
+        let t = &back.layers[3];
+        assert_eq!(chosen, t.id);
+        assert!((t.opacity - 0.6).abs() < 0.01 && !t.visible);
+        assert_eq!(t.blend, LayerBlend::Mode(BlendMode::Multiply));
+        assert_eq!(t.pixels.pixel(5, 6), [0, 0, 100, 100]);
+        assert_eq!(back.layers[1].pixels.pixel(1, 1), [200, 10, 10, 255]);
+        assert!(read_psd("x", b"8BPS\x00\x02").is_err());
+        assert!(read_psd("x", b"nope").is_err());
+    }
+
+    #[test]
+    fn packbits_runs_unpack() {
+        // 3 literal bytes, then 4 of 9
+        assert_eq!(unpack(&[2, 1, 2, 3, 0xFD, 9], 7), vec![1, 2, 3, 9, 9, 9, 9]);
+        // short input pads with clear
+        assert_eq!(unpack(&[0, 5], 3), vec![5, 0, 0]);
+        assert_eq!(format_of(b"CRAFTPNTxxxx"), Some(Format::Project));
+        assert_eq!(format_of(b"GIF89a.."), None);
+        assert_eq!(stem("dir/My Picture.png"), "My Picture");
+    }
+}

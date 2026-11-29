@@ -30,6 +30,8 @@ pub const VALUE_TRACK: u64 = 8;
 pub const RED_TRACK: u64 = 9;
 pub const GREEN_TRACK: u64 = 10;
 pub const BLUE_TRACK: u64 = 11;
+/// A face's name drawn in that face (the font list): this plus its place in the list.
+pub const FONT_NAME: u64 = 1 << 36;
 /// A sub tool's stroke preview: this plus its tool, group and place (8 bits each).
 pub const PREVIEW: u64 = 1 << 40;
 /// A layer's thumbnail: this plus its id.
@@ -111,6 +113,7 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         OPACITY_TRACK => opacity_track(e.colour(), width, height),
         HUE_TRACK | SATURATION_TRACK | VALUE_TRACK => hsv_track(id, e, width, height),
         RED_TRACK | GREEN_TRACK | BLUE_TRACK => rgb_track(id, e.colour(), width, height),
+        _ if (FONT_NAME..PREVIEW).contains(&id) => font_name((id - FONT_NAME) as usize, w.value as u32, width, height)?,
         _ if id >= THUMBNAIL => {
             let layer = e.document().all().into_iter().find(|l| l.id == id - THUMBNAIL)?;
             thumbnail(layer, e.document().paper.colour, width, height)
@@ -123,6 +126,31 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         }
         _ => return None,
     })
+}
+
+/// Face `i`'s name drawn in its own face, `colour` (`0xRRGGBB`) on clear, its em 55 % of the
+/// height, from the left.
+fn font_name(i: usize, colour: u32, width: u32, height: u32) -> Option<Vec<u8>> {
+    let face = craftstudiopaint_engine::fonts::faces().get(i).copied()?;
+    let px = height as f32 * 0.55;
+    let mut t =
+        craftstudiopaint_engine::text::TextBox::new(&face.info.display(), 2.0, 0.0, px, Rgba::from_rgb_hex(colour));
+    t.font = face.info.postscript.clone();
+    // the line's middle on the picture's
+    let b = t.bounds(72);
+    t.y = (height as f32 - (b[3] - b[1])) / 2.0;
+    let r = t.render(width, height, 72);
+    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let [pr, pg, pb, pa] = r.pixel(x, y);
+            let un = |v: u8| {
+                if pa == 0 { 0 } else { ((u32::from(v) * 255 + u32::from(pa) / 2) / u32::from(pa)).min(255) as u8 }
+            };
+            out.extend_from_slice(&[un(pr), un(pg), un(pb), pa]);
+        }
+    }
+    Some(out)
 }
 
 /// The ring's colour at screen angle `theta` (degrees clockwise from +x): red at 210°, the hue

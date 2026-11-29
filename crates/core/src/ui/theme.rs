@@ -64,6 +64,12 @@ pub struct Theme {
     pub launcher: u32,
     pub launcher_rim: u32,
     pub launcher_grip: u32,
+    /// The font list's chosen face.
+    pub font_chosen: u32,
+    /// A message's buttons: the one Enter presses and its rim, and the others' rim.
+    pub default_button: u32,
+    pub default_button_rim: u32,
+    pub button_rim: u32,
 }
 
 /// The dark theme (the default).
@@ -102,6 +108,10 @@ pub const DARK: Theme = Theme {
     launcher: 0x6B6B6B,
     launcher_rim: 0x313131,
     launcher_grip: 0x8B8B8B,
+    font_chosen: 0x4C515C,
+    default_button: 0x6879A0,
+    default_button_rim: 0x8B8F99,
+    button_rim: 0x8A8A8A,
 };
 
 /// The light theme.
@@ -141,6 +151,10 @@ pub const LIGHT: Theme = Theme {
     launcher: 0xDCDCDC,
     launcher_rim: 0xB8B8B8,
     launcher_grip: 0x8B8B8B,
+    font_chosen: 0xB3CBE0,
+    default_button: 0xB8D0E5,
+    default_button_rim: 0x9DB4CC,
+    button_rim: 0xB8B8B8,
 };
 
 impl ThemeKind {

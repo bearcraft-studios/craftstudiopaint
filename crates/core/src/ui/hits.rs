@@ -42,6 +42,8 @@ pub enum Action {
     DialogOk,
     DialogCancel,
     DialogSwap,
+    /// The save prompt's Do Not Save: what was asked for goes on without saving.
+    DialogDiscard,
     /// The text layer's text edited in its field.
     EditText,
     /// The sub tool in hand back to its defaults.
@@ -107,6 +109,9 @@ pub enum ScrollId {
     BrushSizes,
     ColourSet,
     Layers,
+    History,
+    /// The font list.
+    Fonts,
 }
 
 /// A dropdown that opens a list.
@@ -133,6 +138,8 @@ pub enum ToggleId {
     /// The Shrink dialog's "at the canvas's edge", and either dialog's corner shape.
     DialogEdge,
     DialogRound(bool),
+    /// Preferences: Interface Scaling Large (else Default).
+    Scaling(bool),
 }
 
 /// A text field.
@@ -212,6 +219,8 @@ pub enum Hit {
     ColourRing,
     ColourSquare,
     LayerRow(u64),
+    /// A row of the History palette: the state after that many steps.
+    HistoryRow(u16),
     LayerEye(u64),
     LayerFolder(u64),
     PaperEye,
