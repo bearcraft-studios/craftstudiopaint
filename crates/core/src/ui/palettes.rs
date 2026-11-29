@@ -299,7 +299,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                     .enumerate()
                     .map(|(s, sub)| {
                         gradients.push(match &sub.op {
-                            Some(OpSettings::Gradient(gt)) => Some(gradient_colours(gt, e)),
+                            Some(OpSettings::Gradient(gt)) => Some(gradient_colours(gt, e, true)),
                             _ => None,
                         });
                         // a tool that lays no strokes shows its icon, not a stroke
@@ -374,11 +374,11 @@ fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
     }
 }
 
-/// A gradient sub tool's colours along it, `0xAARRGGBB` (as the list pictures them: the main
-/// colour red, the sub colour white, as measured).
-fn gradient_colours(g: &GradientTool, e: &Editor) -> Vec<u32> {
-    let _ = e;
-    let grad = g.gradient(Rgba::new(1.0, 0.0, 0.0, 1.0), Rgba::WHITE, (0.0, 0.0), (1.0, 0.0));
+/// A gradient sub tool's colours along it, `0xAARRGGBB`: in the drawing colours, or (`listed`)
+/// as the list pictures them, the main colour red and the sub colour white (measured).
+fn gradient_colours(g: &GradientTool, e: &Editor, listed: bool) -> Vec<u32> {
+    let (main, sub) = if listed { (Rgba::new(1.0, 0.0, 0.0, 1.0), Rgba::WHITE) } else { (e.colour(), e.sub_colour()) };
+    let grad = g.gradient(main, sub, (0.0, 0.0), (1.0, 0.0));
     (0..24)
         .map(|i| {
             let c = grad.colour_at(i as f32 / 23.0);
@@ -453,7 +453,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         (true, Some(OpSettings::Gradient(g))) => {
             out.rect(band, th.bar);
             let bar = R::new(band.x, band.y + 18.0, band.w * 0.55, band.h - 18.0);
-            gradient_bar(out, bar, &gradient_colours(g, e), th);
+            gradient_bar(out, bar, &gradient_colours(g, e, false), th);
         }
         (true, Some(_)) => out.rect(band, th.bar),
         (false, _) => out.rect(band, 0xE6E6E6),
@@ -495,7 +495,10 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             continue;
         }
         let x = body.x;
-        let text_c = if row.enabled { th.text } else { th.text_disabled };
+        // a row with a checkbox keeps its label lit; only its control greys while off
+        let text_c = if row.enabled || row.check.is_some() { th.text } else { th.text_disabled };
+        // the label keeps clear of the control at the right
+        let label_w = |control_x: f32, from: f32| (control_x - from - 4.0).max(10.0);
         // the separator under each row
         out.hline(x + 10.0, x + w - 4.0, top + row_h - 0.5, th.separator);
         // a checkbox turning the setting on, before its label
@@ -526,8 +529,9 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 }
                 let shown = if step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
                 let _ = unit;
+                let value_c = if row.enabled { th.text } else { th.text_disabled };
+                out.text(R::new(x, top, w - 30.0, row_h), shown, TEXT, value_c, Align::Right);
                 if row.enabled {
-                    out.text(R::new(x, top, w - 30.0, row_h), shown, TEXT, th.text, Align::Right);
                     let up = R::new(x + w - 28.0, top + 5.0, 14.0, 11.0);
                     let down = R::new(x + w - 28.0, top + 17.0, 14.0, 11.0);
                     out.icon(up, Icon::ChevronUp, 10.0, th.icon);
@@ -549,8 +553,9 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 }
             }
             Control::Choice { options, selected } => {
-                out.text(R::new(label_x, top, w * 0.42, row_h), row.label.clone(), TEXT, text_c, Align::Left);
                 let field = R::new(x + w * 0.45, top + (row_h - 23.0) / 2.0, w * 0.55 - 6.0, 23.0);
+                let lw = label_w(field.x, label_x);
+                out.text(R::new(label_x, top, lw, row_h), row.label.clone(), TEXT, text_c, Align::Left);
                 out.round(field, th.field, 2.0);
                 let shown = options.get(selected as usize).cloned().unwrap_or_default();
                 out.text(R::new(field.x + 4.0, field.y, field.w - 22.0, field.h), shown, TEXT, text_c, Align::Centre);
@@ -560,22 +565,27 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 }
             }
             Control::Buttons { icons, selected } => {
-                out.text(R::new(label_x, top, w * 0.5, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+                let group_x = x + w - 4.0 - (icons.len() as f32 * 31.0 / 1.5 + 14.0);
+                let lw = label_w(group_x, label_x);
+                out.text(R::new(label_x, top, lw, row_h), row.label.clone(), TEXT, text_c, Align::Left);
                 let gy = top + (row_h - 24.0) / 2.0;
                 segments(out, x + w - 4.0, gy, &icons, |i| i == selected as usize, row.item, row.enabled, th);
             }
             Control::Flags { icons, on } => {
-                out.text(R::new(label_x, top, w * 0.5, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+                let group_x = x + w - 4.0 - (icons.len() as f32 * 31.0 / 1.5 + 14.0);
+                let lw = label_w(group_x, label_x);
+                out.text(R::new(label_x, top, lw, row_h), row.label.clone(), TEXT, text_c, Align::Left);
                 let gy = top + (row_h - 24.0) / 2.0;
                 let lit = |i: usize| on.get(i).copied().unwrap_or(false);
                 segments(out, x + w - 4.0, gy, &icons, lit, row.item, row.enabled, th);
             }
             Control::Levels { cells, lit, value } => {
-                out.text(R::new(label_x, top, w * 0.4, row_h), row.label.clone(), TEXT, text_c, Align::Left);
                 // measured: five cells of 28 px, then the arrow opening the number
                 let (cw, ch) = (28.0 / 1.5, 24.0);
                 let more = R::new(x + w - 4.0 - 16.0, top + (row_h - ch) / 2.0, 16.0, ch);
                 let x0 = more.x - 1.0 - cells as f32 * cw;
+                let lw = label_w(x0, label_x);
+                out.text(R::new(label_x, top, lw, row_h), row.label.clone(), TEXT, text_c, Align::Left);
                 for i in 0..cells {
                     let c = R::new(x0 + i as f32 * cw, more.y, cw - 1.0, ch);
                     out.rect(c, if i < lit && row.enabled { th.segment_chosen } else { th.segment });

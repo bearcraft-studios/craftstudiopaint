@@ -1020,7 +1020,7 @@ impl Ui {
                 self.theme = theme;
                 e.mark_changed();
                 let size = size.unwrap_or(self.size);
-                // a new size resets the palettes' layout (as the reference does on its next start)
+                // a new size lays the palettes out afresh (measured: their layout resets)
                 if kind != self.work.kind || size != self.size {
                     self.size = size;
                     self.work = Workspace::sized(kind, size);

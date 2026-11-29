@@ -517,7 +517,7 @@ fn launcher(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
     let mut x = r.x + 2.0;
     for (i, (icon, action)) in LAUNCHER.iter().enumerate() {
         if i + 1 == LAUNCHER.len() {
-            out.vline(x + 3.0, r.y + 4.0, r.bottom() - 4.0, th.splitter);
+            out.vline(x + 3.0, r.y + 4.0, r.bottom() - 4.0, th.hover);
             x += 6.0;
         }
         let b = R::new(x, r.y, LAUNCHER_PITCH, r.h);
@@ -531,7 +531,8 @@ fn launcher(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
         if enabled && hit.is_some() && ui.hover == hit {
             out.rect(b.inset(1.0), th.hover);
         }
-        out.icon(b, *icon, 18.0, if enabled { th.icon } else { th.icon_disabled });
+        // greyed (not built, or nothing to work on): dimmer than the rest, still seen on the bar
+        out.icon(b, *icon, 18.0, if enabled { th.icon } else { th.text_disabled });
         if enabled && let Some(h) = hit {
             out.hit(b, h);
         }
