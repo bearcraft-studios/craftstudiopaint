@@ -64,6 +64,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.UiFrame
 import io.github.artcraftandroid.craftstudiopaint.core.UiRequest
 import io.github.artcraftandroid.craftstudiopaint.core.iconMask
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -124,6 +125,15 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
                 is UiRequest.Quit -> Unit
             }
+        }
+    }
+
+    // what shows over the canvas may change on its own (a selection's border marching)
+    LaunchedEffect(version) {
+        val wake = vm.session.uiWakeAfter()
+        if (wake >= 0.0) {
+            delay((wake * 1000.0).toLong().coerceAtLeast(10L))
+            vm.changedIfInterface()
         }
     }
 
@@ -251,7 +261,7 @@ private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
         },
         singleLine = true,
         textStyle = TextStyle(color = argb(f.colour), fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { f.size.dp.toSp() }, fontFamily = inter),
-        cursorBrush = SolidColor(argb(f.colour)),
+        cursorBrush = SolidColor(argb(f.caret)),
         keyboardOptions = KeyboardOptions(
             keyboardType = if (f.numeric) KeyboardType.Decimal else KeyboardType.Text,
             imeAction = ImeAction.Done,
