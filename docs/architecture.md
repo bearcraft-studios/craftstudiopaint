@@ -50,6 +50,16 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   the blending mode (`blend.rs`): a stroke never passes its opacity. Colour-mixing brushes (blend,
   running colour) paint each dab straight onto a working copy of the layer instead. A layer with
   its transparency locked keeps each pixel's opacity (erasing still erases).
+- **Selections** (`selection.rs`): how much of each canvas pixel is chosen, made by rectangles,
+  ellipses and outlines (smoothed or hard), combined with the last (new, add, remove, overlap),
+  grown, shrunk and inverted (exact distance transforms), with its border worked out as segments.
+  Strokes, fills, gradients and the clear and fill commands keep inside it. The editor keeps it
+  in its undo steps (`crates/core/src/editor/ops.rs`).
+- **The tools that lay no strokes** (`optools.rs`): the selection, fill, gradient and text sub
+  tools' settings and our defaults (set from the measured ones), and laying a gradient. The fill's
+  area (`flood.rs`): the pixels within the tolerance of the one pressed, joined to it or not, gaps
+  in the lines up to a width closed, grown or shrunk (square, round, or onto the lines' darkest
+  pixels), its edge smoothed; it looks at the editing layer or at the layers worked out together.
 - **Compositing** (`compose.rs`): the paper and the layers are worked out into one picture tile by
   tile (folders on their own or through, clipping groups, masks, fills and gradients, tones and
   layer colours, every layer mode in `blend.rs`), again only where a layer's tiles or the layers'
