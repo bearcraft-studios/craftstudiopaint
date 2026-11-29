@@ -1,9 +1,9 @@
-//! The editor's interface in egui: the bar across the top, the tool panel down the right and the
-//! canvas between, which hands its pointers and keys to the core. The bar's buttons, the panel's
-//! rows, their sizes and colours come from the core (`chrome`, `panels`); what each one does is
-//! the core's.
+//! The editor's interface in egui: the bar across the top, the tool panel down the right with the
+//! layer panel under it, and the canvas between, which hands its pointers and keys to the core.
+//! The bar's buttons, the panels' rows, their sizes and colours come from the core (`chrome`,
+//! `panels`, `layers`); what each one does is the core's.
 
-use craftstudiopaint_core::{Bar, Control, HeldKeys, Phase, PointerEvent, PointerKind, Session};
+use craftstudiopaint_core::{Bar, Control, HeldKeys, LayerPanel, Phase, PointerEvent, PointerKind, Session};
 use craftstudiopaint_core::{chrome, panels};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Ui, pos2, vec2};
 
@@ -33,7 +33,9 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     keys(ui, session, state);
     canvas_input(ui, session, state, canvas, ppp);
     top_bar(ui, session, bar, layout);
-    tool_panel(ui, session, panel);
+    let split = panel.top() + panel.height() * panels::TOOL_SHARE;
+    tool_panel(ui, session, Rect::from_min_max(panel.min, pos2(panel.right(), split)));
+    layer_panel(ui, session, Rect::from_min_max(pos2(panel.left(), split), panel.max));
     // a stroke spraying while the pen is held still wants frames
     if session.tick() {
         ui.ctx().request_repaint();
@@ -81,6 +83,71 @@ fn tool_panel(ui: &mut Ui, session: &Session, rect: Rect) {
             }
             if ui.button("Reset to default").clicked() {
                 session.reset_sub_tool();
+            }
+        });
+    });
+}
+
+/// The layer panel: the chosen layer's mode and opacity, the buttons, and the layers top first.
+fn layer_panel(ui: &mut Ui, session: &Session, rect: Rect) {
+    ui.painter().rect_filled(rect, 0, c(panels::BACKGROUND));
+    ui.painter().line_segment([rect.left_top(), rect.right_top()], (1.0, c(panels::DIVIDER)));
+    ui.painter().line_segment([rect.left_top(), rect.left_bottom()], (1.0, c(panels::DIVIDER)));
+    let p: LayerPanel = session.layer_panel();
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
+        ui.visuals_mut().override_text_color = Some(c(chrome::TEXT));
+        ui.visuals_mut().selection.bg_fill = c(panels::SELECTED);
+        ui.horizontal(|ui| {
+            let mut mode = p.mode as usize;
+            let shown = p.modes.get(mode).cloned().unwrap_or_default();
+            egui::ComboBox::from_id_salt("layer mode").selected_text(shown).width(110.0).show_ui(ui, |ui| {
+                for (i, m) in p.modes.iter().enumerate() {
+                    ui.selectable_value(&mut mode, i, m);
+                }
+            });
+            if mode != p.mode as usize {
+                session.set_layer_mode(mode as u32);
+            }
+            let mut opacity = p.opacity;
+            if ui.add(egui::Slider::new(&mut opacity, 0.0..=100.0).step_by(1.0).suffix(" %")).changed() {
+                session.set_layer_opacity(opacity);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for b in &p.buttons {
+                if ui.add_enabled(b.enabled, egui::Button::selectable(b.on, b.label.as_str())).clicked() {
+                    session.layer_action(b.action);
+                }
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt("layers").auto_shrink([false, false]).show(ui, |ui| {
+            for row in &p.rows {
+                ui.horizontal(|ui| {
+                    ui.add_space(row.depth as f32 * panels::LAYER_INDENT);
+                    let mut visible = row.visible;
+                    if ui.checkbox(&mut visible, "").changed() {
+                        session.set_layer_visible(row.id, visible);
+                    }
+                    if row.folder {
+                        let arrow = if row.open { "v" } else { ">" };
+                        if ui.small_button(arrow).clicked() {
+                            session.set_folder_open(row.id, !row.open);
+                        }
+                    }
+                    let text = if row.flags.is_empty() {
+                        format!("{}\n{}", row.summary, row.name)
+                    } else {
+                        format!("{}  {}\n{}", row.summary, row.flags, row.name)
+                    };
+                    let r = ui.add_sized(
+                        [ui.available_width(), panels::LAYER_ROW_HEIGHT],
+                        egui::Button::selectable(row.selected, text),
+                    );
+                    if r.clicked() {
+                        session.select_layer(row.id);
+                    }
+                });
             }
         });
     });

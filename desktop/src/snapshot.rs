@@ -1,9 +1,9 @@
 //! A frame of the interface drawn without a window, to a PNG, for checking by eye:
-//! `craftstudiopaint --snapshot out.png [WIDTHxHEIGHT] [SCALE] [fresh|drawn|turned]`. Sizes in
+//! `craftstudiopaint --snapshot out.png [WIDTHxHEIGHT] [SCALE] [fresh|drawn|turned|layers]`. Sizes in
 //! interface units; the picture is SCALE pixels per unit (1 by default).
 
 use craftstudiopaint_core::gpu::{Gpu, Renderer, read_texture, wgpu};
-use craftstudiopaint_core::{Command, Phase, PointerEvent, PointerKind, Session};
+use craftstudiopaint_core::{Command, LayerAction, Phase, PointerEvent, PointerKind, Session};
 
 use crate::ui::{self, UiState};
 
@@ -92,7 +92,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// Sets the document up for a scene: `drawn` draws a pen stroke pressed harder as it goes and
-/// erases across it; `turned` does that, then zooms in, turns and mirrors the view.
+/// erases across it; `turned` does that, then zooms in, turns and mirrors the view; `layers` does
+/// it, then paints an orange layer over it in multiply clipped to it, and adds a folder.
 fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     if scene == "fresh" {
         return;
@@ -130,5 +131,14 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         session.command(Command::RotateRight);
         session.command(Command::RotateRight);
         session.command(Command::FlipHorizontal);
+    }
+    if scene == "layers" {
+        session.layer_action(LayerAction::NewLayer);
+        session.set_colour(0xE07020);
+        session.set_brush_size(120.0);
+        stroke(w * 0.25, h * 0.4, w * 0.75, h * 0.4, 1.0, 1.0);
+        session.set_layer_mode(2);
+        session.layer_action(LayerAction::Clip);
+        session.layer_action(LayerAction::NewFolder);
     }
 }
