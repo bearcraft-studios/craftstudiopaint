@@ -635,6 +635,253 @@ def swap():
     return arc_arrow((12, 12), 7, 200, 340, W, 3.0) + arc_arrow((12, 12), 7, 20, 160, W, 3.0)
 
 
+# ---- selection, fill, gradient and text settings; the selection launcher ----
+
+def minus_at(c, s=3.0, r=W):
+    return [cap((c[0] - s, c[1]), (c[0] + s, c[1]), r)]
+
+
+def sel_new():
+    return [box(5, 5, 19, 19, 1.0)]
+
+
+def sel_add():
+    return frame(3.5, 3.5, 14.5, 14.5) + [box(8, 8, 20.5, 20.5, 0.8)] + cut(dot((16.5, 16.5), 3.6)) + plus_at((16.5, 16.5), 2.6, 0.8)
+
+
+def sel_remove():
+    return frame(3.5, 3.5, 14.5, 14.5) + [box(8, 8, 20.5, 20.5, 0.8)] + cut(dot((16.5, 16.5), 3.6)) + minus_at((16.5, 16.5), 2.6, 0.8)
+
+
+def sel_intersect():
+    return frame(3.5, 3.5, 15, 15) + frame(9, 9, 20.5, 20.5) + [box(9, 9, 15, 15)]
+
+
+def aa_none():
+    pts = [(7, 4), (17, 4), (17, 7), (20, 7), (20, 17), (17, 17), (17, 20), (7, 20), (7, 17), (4, 17), (4, 7), (7, 7)]
+    return [poly(pts)]
+
+
+def aa_weak():
+    return [dot((12, 12), 8.0)]
+
+
+def aa_middle():
+    return [dot((12, 12), 6.8), ring((12, 12), 8.2, 0.5)]
+
+
+def aa_strong():
+    return [dot((12, 12), 5.4), ring((12, 12), 7.4, 0.6), ring((12, 12), 9.2, 0.35)]
+
+
+def lasso_single():
+    pts = [(12 + 8 * math.cos(t) - 1.5 * math.sin(2 * t), 11 + 6.5 * math.sin(t)) for t in [k / 24 * 2 * math.pi for k in range(25)]]
+    return line(pts, W)
+
+
+def lasso_multi():
+    pts = [(10 + 7 * math.cos(t), 10 + 6 * math.sin(t)) for t in [k / 20 * 1.6 * math.pi for k in range(21)]]
+    return line(pts, W) + [cap((16, 17), (20.5, 17), 0.7), cap((16, 20.5), (20.5, 20.5), 0.7), cap((16, 17), (16, 20.5), 0.7), cap((20.5, 17), (20.5, 20.5), 0.7)]
+
+
+def aspect_ratio():
+    return frame(3.5, 6, 20.5, 18) + [cap((9, 15), (15, 9), 0.7), dot((9.5, 9.5), 1.1), dot((14.5, 14.5), 1.1)]
+
+
+def aspect_length():
+    return frame(3.5, 6, 20.5, 18) + [cap((6.5, 12), (17.5, 12), 0.7), arrowhead((5.5, 12), (-1, 0), 2.4), arrowhead((18.5, 12), (1, 0), 2.4)]
+
+
+def refer_all():
+    out = []
+    for i, y in enumerate((6, 11, 16)):
+        out += line([(12, y - 3.5), (20, y), (12, y + 3.5), (4, y)], 0.7, True)
+    return out
+
+
+def refer_reference():
+    return [cap((12, 4), (12, 20)), cap((6, 20), (18, 20)), cap((5, 8), (19, 8)), cap((7, 8), (5, 14)), cap((7, 8), (9, 14)), cap((5, 14), (9, 14), 0.6), cap((17, 8), (15, 14)), cap((17, 8), (19, 14)), cap((15, 14), (19, 14), 0.6)]
+
+
+def refer_selected():
+    return frame(4, 4, 20, 20) + [cap((8, 12.5), (11, 15.5), 1.0), cap((11, 15.5), (16.5, 8.5), 1.0)]
+
+
+def refer_folder():
+    return folder(3, 6, 21, 19)
+
+
+def scale_rect():
+    return [cap((5, 5), (13, 13)), arrowhead((5, 5), (-1, -1), 3.2), box(13, 13, 20, 20)]
+
+
+def quarter(c, r):
+    pts = [c] + [(c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a))) for a in range(180, 271, 10)]
+    return poly(pts)
+
+
+def scale_round():
+    return [cap((5, 5), (10, 10)), arrowhead((5, 5), (-1, -1), 3.2), quarter((20, 20), 8)]
+
+
+def scale_darkest():
+    return [cap((5, 5), (11, 11)), arrowhead((5, 5), (-1, -1), 3.2), box(13, 13, 20, 20), box(17, 9, 21, 13), box(9, 17, 13, 21)]
+
+
+def grad_line():
+    return frame(4, 4, 20, 20) + [cap((7, 12), (17, 12)), arrowhead((18.5, 12), (1, 0), 2.6)]
+
+
+def grad_circle():
+    return [ring((12, 12), 8.5), dot((12, 12), 1.6), cap((12, 12), (17, 12), 0.7)]
+
+
+def grad_ellipse():
+    pts = [(12 + 9 * math.cos(t), 12 + 6 * math.sin(t)) for t in [k / 32 * 2 * math.pi for k in range(33)]]
+    return line(pts, W) + [dot((12, 12), 1.6)]
+
+
+def edge_bands(pattern):
+    out = frame(3.5, 5, 20.5, 19)
+    for i, v in enumerate(pattern):
+        x = 4.5 + i * 3.75
+        if v:
+            out.append(box(x, 6, x + 3.0 * v, 18))
+    return out
+
+
+def edge_none():
+    return edge_bands([1, 0.75, 0.5, 0.25])
+
+
+def edge_repeat():
+    return edge_bands([1, 0.5, 1, 0.5])
+
+
+def edge_reverse():
+    return edge_bands([1, 0.5, 0.5, 1])
+
+
+def edge_not_draw():
+    return edge_bands([1, 0.5, 0, 0]) + [cap((15, 7), (19, 17), 0.6)]
+
+
+def letter_b():
+    return [cap((8, 5), (8, 19), 1.3)] + [arc((11.5, 8.5), 3.5, -90, 90, 1.3), arc((12, 15.5), 3.5, -90, 90, 1.3), cap((8, 5), (11.5, 5), 1.3), cap((8, 12), (12, 12), 1.3), cap((8, 19), (12, 19), 1.3)]
+
+
+def letter_i():
+    return [cap((13, 5), (10, 19), 1.0), cap((10.5, 5), (16, 5), 0.8), cap((7.5, 19), (13, 19), 0.8)]
+
+
+def letter_u():
+    return [cap((7, 4), (7, 13)), cap((17, 4), (17, 13)), arc((12, 13), 5, 0, 180), cap((5, 20.5), (19, 20.5))]
+
+
+def letter_s():
+    return [arc((12, 8.5), 4, 190, 450), arc((12, 15.5), 4, 10, 270), cap((4, 12), (20, 12), 0.7)]
+
+
+def align_rows(xs):
+    return [cap((x0, y), (x1, y)) for (x0, x1), y in zip(xs, (5, 9.5, 14, 18.5))]
+
+
+def align_left():
+    return align_rows([(4, 20), (4, 14), (4, 18), (4, 12)])
+
+
+def align_centre():
+    return align_rows([(4, 20), (7, 17), (5, 19), (8, 16)])
+
+
+def align_right():
+    return align_rows([(4, 20), (10, 20), (6, 20), (12, 20)])
+
+
+def text_horizontal():
+    return scaled(tool_text(), 0.7, (8, 9)) + [cap((4, 19.5), (18, 19.5)), arrowhead((20.5, 19.5), (1, 0), 2.4)]
+
+
+def text_vertical():
+    return scaled(tool_text(), 0.7, (9, 8)) + [cap((19.5, 4), (19.5, 18)), arrowhead((19.5, 20.5), (0, 1), 2.4)]
+
+
+def corner_square():
+    return [cap((5, 5), (12, 12)), arrowhead((5, 5), (-1, -1), 3.2), box(12, 12, 20, 20)]
+
+
+def corner_round():
+    return [cap((5, 5), (10, 10)), arrowhead((5, 5), (-1, -1), 3.2), quarter((20, 20), 8)]
+
+
+def deselect():
+    return dashed_rect(4, 4, 20, 20) + [cap((5, 5), (19, 19), 0.9)]
+
+
+def crop():
+    return [cap((7, 3), (7, 17)), cap((7, 17), (21, 17)), cap((3, 7), (17, 7)), cap((17, 7), (17, 21))]
+
+
+def invert():
+    return dashed_rect(4, 4, 20, 20) + [poly([(20, 4), (20, 20), (4, 20)])]
+
+
+def expand():
+    return dashed_rect(8, 8, 16, 16, 2) + [cap((6.5, 6.5), (4.5, 4.5)), arrowhead((3, 3), (-1, -1), 2.8), cap((17.5, 17.5), (19.5, 19.5)), arrowhead((21, 21), (1, 1), 2.8)]
+
+
+def shrink():
+    return dashed_rect(3, 3, 21, 21) + [cap((6, 6), (8.5, 8.5)), arrowhead((10.5, 10.5), (1, 1), 2.8), cap((18, 18), (15.5, 15.5)), arrowhead((13.5, 13.5), (-1, -1), 2.8)]
+
+
+def delete_outside():
+    out = dashed_rect(7, 7, 17, 17)
+    for a in range(0, 360, 45):
+        t = math.radians(a)
+        out.append(cap((12 + 8.5 * math.cos(t), 12 + 8.5 * math.sin(t)), (12 + 10.5 * math.cos(t), 12 + 10.5 * math.sin(t)), 0.7))
+    return out
+
+
+def cut_paste():
+    return [ring((7, 17.5), 2.6, 0.7), ring((14, 17.5), 2.6, 0.7), cap((8.5, 15.5), (15, 4), 0.8), cap((12.5, 15.5), (6, 4), 0.8)] + sheet(15.5, 11, 22, 20, 2)
+
+
+def copy_paste():
+    return frame(3.5, 3.5, 13, 15) + [box(6, 6, 10.5, 12.5)] + sheet(12, 9, 21, 21, 2.5)
+
+
+def scale_rotate():
+    out = frame(5, 5, 19, 19)
+    for x, y in ((5, 5), (19, 5), (5, 19), (19, 19), (12, 5), (12, 19), (5, 12), (19, 12)):
+        out.append(dot((x, y), 1.6))
+    return out
+
+
+def launcher_settings():
+    out = dashed_rect(3, 4, 17, 14, 2)
+    out += [ring((17, 17), 3.0, 0.9)]
+    for a in range(0, 360, 60):
+        t = math.radians(a)
+        out.append(cap((17 + 3.8 * math.cos(t), 17 + 3.8 * math.sin(t)), (17 + 5.2 * math.cos(t), 17 + 5.2 * math.sin(t)), 0.9))
+    return out
+
+
+def unlocked():
+    return [box(5, 11, 19, 20, 1.2), arc((12, 11), 4.2, 180, 300)] + cut(dot((12, 15.5), 1.4))
+
+
+def colour_main():
+    return [box(3, 3, 15, 15, 0.5)] + cut(box(12, 12, 22, 22)) + frame(13, 13, 20.5, 20.5, 0.6)
+
+
+def colour_sub():
+    return frame(3.5, 3.5, 14.5, 14.5, 0.6) + cut(box(9, 9, 22, 22)) + [box(10, 10, 21, 21, 0.5)]
+
+
+def colour_own():
+    return [box(4, 4, 20, 20, 0.8)]
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -665,6 +912,24 @@ ICONS = [
     ('LayerColour', layer_colour), ('Delete', delete), ('Eye', eye), ('PenEdit', pen_edit), ('Folder', folder),
     ('Paper', paper), ('Duplicate', duplicate), ('TransferDown', transfer_down), ('MergeDown', merge_down),
     ('ApplyMask', apply_mask), ('FitNavigator', fit_navigator), ('Tone', tone), ('Border', border),
+    # the selection, fill, gradient and text tools' settings
+    ('SelNew', sel_new), ('SelAdd', sel_add), ('SelRemove', sel_remove), ('SelIntersect', sel_intersect),
+    ('AaNone', aa_none), ('AaWeak', aa_weak), ('AaMiddle', aa_middle), ('AaStrong', aa_strong),
+    ('LassoSingle', lasso_single), ('LassoMulti', lasso_multi), ('AspectRatio', aspect_ratio),
+    ('AspectLength', aspect_length), ('ReferAll', refer_all), ('ReferReference', refer_reference),
+    ('ReferSelected', refer_selected), ('ReferFolder', refer_folder), ('ScaleRect', scale_rect),
+    ('ScaleRound', scale_round), ('ScaleDarkest', scale_darkest), ('GradLine', grad_line),
+    ('GradCircle', grad_circle), ('GradEllipse', grad_ellipse), ('EdgeNone', edge_none),
+    ('EdgeRepeat', edge_repeat), ('EdgeReverse', edge_reverse), ('EdgeNotDraw', edge_not_draw),
+    ('Bold', letter_b), ('Italic', letter_i), ('Underline', letter_u), ('Strike', letter_s),
+    ('AlignLeft', align_left), ('AlignCentre', align_centre), ('AlignRight', align_right),
+    ('TextHorizontal', text_horizontal), ('TextVertical', text_vertical), ('CornerSquare', corner_square),
+    ('CornerRound', corner_round), ('ColourMain', colour_main), ('ColourSub', colour_sub), ('ColourOwn', colour_own),
+    ('Unlocked', unlocked),
+    # the selection launcher
+    ('Deselect', deselect), ('Crop', crop), ('Invert', invert), ('Expand', expand), ('Shrink', shrink),
+    ('DeleteOutside', delete_outside), ('CutPaste', cut_paste), ('CopyPaste', copy_paste),
+    ('ScaleRotate', scale_rotate), ('LauncherSettings', launcher_settings),
 ]
 
 

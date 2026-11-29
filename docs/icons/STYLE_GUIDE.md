@@ -113,3 +113,24 @@ The rules for the interface's icons. Every one is our own drawing.
 | Tone (effect) | a grid of dots growing across it |
 | Border (effect) | a disc inside a ring |
 | Check / Close / Swap | a tick / a cross / two arcs chasing each other |
+| Selection mode: new / add / remove / overlap | a solid square / an outlined square under a solid one with a plus / with a minus / two outlined squares, their overlap solid |
+| Anti-aliasing: none / weak / middle / strong | a stepped cross / a disc / a disc with a thin ring / a smaller disc with two rings |
+| Lasso: one stroke / several | a closed loop / an open loop and a small square |
+| Aspect: ratio / length | a frame with a slash between two dots / a frame with a two-headed arrow |
+| Refer: all / reference / selected / folder | three stacked diamonds / a balance / a ticked box / a folder |
+| Scaling: rectangle / round / darkest | an arrow out of a square corner / out of a rounded one / out of a square with two more beside it |
+| Gradient shape: line / circle / ellipse | a frame with an arrow / a ring with a radius / an ellipse with its middle |
+| Edge: no repeat / repeat / reverse / not drawn | four bands narrowing / alternating / mirrored / two bands and a slash |
+| Style: bold / italic / underline / strike | our own letter strokes |
+| Alignment: left / centre / right | four lines of lengths ragged right / centred / ragged left |
+| Direction: across / down | a small T with an arrow across / down |
+| Corners: square / round | an arrow out of a square / a quarter disc |
+| Text colour: main / sub / own | a solid square before an outlined one / behind it / a solid square |
+| Unlocked | the padlock with its shackle open |
+| Deselect / Invert | a dashed square struck through / with its lower half solid |
+| Crop | two corner brackets crossing |
+| Expand / Shrink | a small dashed square with arrows out / a big one with arrows in |
+| Delete outside | a dashed square with rays round it |
+| Cut and paste / Copy and paste | scissors and a page / two frames and a page |
+| Scale/Rotate | a frame with eight handles |
+| Launcher settings | a dashed frame and a cog |
