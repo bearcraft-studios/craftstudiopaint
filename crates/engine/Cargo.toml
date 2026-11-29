@@ -13,3 +13,5 @@ workspace = true
 [dependencies]
 # Text layers' glyphs: their outlines and coverage.
 ab_glyph = "0.2"
+# Font files' names (the font list), read from their tables alone.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

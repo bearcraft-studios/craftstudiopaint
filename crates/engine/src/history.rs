@@ -1,11 +1,11 @@
 //! Undo and redo by snapshots. A snapshot of a document is cheap: pictures share their tiles, so
-//! only what a step changed takes new memory.
+//! only what a step changed takes new memory. Each step keeps its name, for the history's list.
 
-/// The steps that can be undone and redone, oldest first.
+/// The steps that can be undone and redone, oldest first, each with its name.
 #[derive(Clone, Debug)]
 pub struct History<T> {
-    undo: Vec<T>,
-    redo: Vec<T>,
+    undo: Vec<(T, String)>,
+    redo: Vec<(T, String)>,
     limit: usize,
 }
 
@@ -15,9 +15,10 @@ impl<T> History<T> {
         History { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1) }
     }
 
-    /// A step was taken: `before` is how things were. Whatever could be redone is gone.
-    pub fn record(&mut self, before: T) {
-        self.undo.push(before);
+    /// A step called `name` was taken: `before` is how things were. Whatever could be redone is
+    /// gone.
+    pub fn record(&mut self, before: T, name: impl Into<String>) {
+        self.undo.push((before, name.into()));
         if self.undo.len() > self.limit {
             self.undo.remove(0);
         }
@@ -26,15 +27,15 @@ impl<T> History<T> {
 
     /// Puts `current` back as it was before the last step; false when there is nothing to undo.
     pub fn undo(&mut self, current: &mut T) -> bool {
-        let Some(before) = self.undo.pop() else { return false };
-        self.redo.push(std::mem::replace(current, before));
+        let Some((before, name)) = self.undo.pop() else { return false };
+        self.redo.push((std::mem::replace(current, before), name));
         true
     }
 
     /// Takes the last undone step again; false when there is nothing to redo.
     pub fn redo(&mut self, current: &mut T) -> bool {
-        let Some(after) = self.redo.pop() else { return false };
-        self.undo.push(std::mem::replace(current, after));
+        let Some((after, name)) = self.redo.pop() else { return false };
+        self.undo.push((std::mem::replace(current, after), name));
         true
     }
 
@@ -44,6 +45,27 @@ impl<T> History<T> {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// How many steps are taken (and can be undone).
+    pub fn done(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// The steps' names in the order they were taken: those taken, then those undone (the next
+    /// to redo first).
+    pub fn names(&self) -> (Vec<&str>, Vec<&str>) {
+        let done = self.undo.iter().map(|(_, n)| n.as_str()).collect();
+        let undone = self.redo.iter().rev().map(|(_, n)| n.as_str()).collect();
+        (done, undone)
+    }
+
+    /// Changes every step's snapshot (both ways) with `f`: for what isn't undone (a layer shown
+    /// or hidden), which then stays as it is now whichever step is gone to.
+    pub fn each_snapshot(&mut self, mut f: impl FnMut(&mut T)) {
+        for (s, _) in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            f(s);
+        }
     }
 
     /// Forgets every step.
@@ -62,18 +84,24 @@ mod tests {
         let mut h = History::new(2);
         let mut doc = 0;
         for next in 1..=3 {
-            h.record(doc);
+            h.record(doc, format!("step {next}"));
             doc = next;
         }
         // only two steps kept
+        assert_eq!(h.names(), (vec!["step 2", "step 3"], vec![]));
         assert!(h.undo(&mut doc) && doc == 2);
+        assert_eq!(h.names(), (vec!["step 2"], vec!["step 3"]));
         assert!(h.undo(&mut doc) && doc == 1);
         assert!(!h.undo(&mut doc) && doc == 1);
+        assert_eq!((h.done(), h.names().1), (0, vec!["step 2", "step 3"]));
         assert!(h.redo(&mut doc) && doc == 2);
-        h.record(doc);
+        h.record(doc, "other");
         doc = 9;
         assert!(!h.can_redo() && h.can_undo());
         assert!(!h.redo(&mut doc));
+        assert_eq!(h.names(), (vec!["step 2", "other"], vec![]));
+        h.each_snapshot(|s| *s += 100);
+        assert!(h.undo(&mut doc) && doc == 102);
         h.clear();
         assert!(!h.can_undo());
     }

@@ -451,7 +451,7 @@ mod tests {
         assert!((inked as f32 / 4096.0 - 0.4).abs() < 0.05, "{inked}");
         d.layer_mut(tone).unwrap().visible = false;
         // a text layer's drawn pixels
-        let text = crate::text::TextBox { text: "W".into(), x: 0.0, y: 0.0, size: 9.0, colour: Rgba::BLACK };
+        let text = crate::text::TextBox::new("W", 0.0, 0.0, 9.0, Rgba::BLACK);
         let t = d.add_text(Some(tone), text);
         assert_eq!(d.layer(t).unwrap().name, "W");
         assert!((0..120).any(|y| (0..120).any(|x| bytes(&d, x, y)[0] < 50)));

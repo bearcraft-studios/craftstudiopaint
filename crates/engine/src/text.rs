@@ -1,39 +1,84 @@
-//! Text layers (basic): a block of text drawn in one font, size and colour, its lines from a top
-//! left corner. Its picture is drawn again whenever the text changes. Drawn in Inter (SIL Open Font
-//! License, `assets/fonts`) until fonts can be chosen.
+//! Text layers: a text of one or more lines set in one face, size and colour, across (lines top to
+//! bottom, each lined up left, centred or right in the box as wide as the longest) or down (lines
+//! as columns right to left, characters top to bottom: runs of up to two half-width characters
+//! stand upright side by side, longer ones lie on their side). Lines stand 1.2 × the size apart
+//! as text starts (the stored percentage). Its picture is drawn again whenever the text changes.
 
-use ab_glyph::{Font, FontRef, ScaleFont, point};
+use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
 
 use crate::colour::Rgba;
+use crate::fonts;
 use crate::raster::Raster;
 
-/// The font text layers are drawn in.
-static FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+/// How a text's lines line up in its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Centre,
+    Right,
+}
+
+impl TextAlign {
+    pub const ALL: [TextAlign; 3] = [TextAlign::Left, TextAlign::Centre, TextAlign::Right];
+
+    pub fn code(self) -> u8 {
+        match self {
+            TextAlign::Left => 0,
+            TextAlign::Centre => 1,
+            TextAlign::Right => 2,
+        }
+    }
+
+    pub fn from_code(c: u8) -> TextAlign {
+        match c {
+            1 => TextAlign::Centre,
+            2 => TextAlign::Right,
+            _ => TextAlign::Left,
+        }
+    }
+}
 
 /// A text layer's text and how it is set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBox {
     pub text: String,
-    /// The top left corner, canvas pixels.
+    /// Across: the first line's top left (its ascent line). Down: the press that made it (the
+    /// first column's top, a little right of its middle).
     pub x: f32,
     pub y: f32,
     /// The font size, points (at the document's resolution).
     pub size: f32,
     pub colour: Rgba,
+    /// The face's PostScript name (empty: the built-in one).
+    pub font: String,
+    pub align: TextAlign,
+    pub vertical: bool,
+    /// The lines' spacing, percent of the size.
+    pub line_space: f32,
 }
 
 /// How wide one line of `text` is set in the built-in font at `size` (its em, as the apps' text
 /// sizes go), the same units.
 pub fn advance(text: &str, size: f32) -> f32 {
-    let Ok(font) = FontRef::try_from_slice(FONT_BYTES) else { return 0.0 };
+    let Ok(font) = FontRef::try_from_slice(fonts::BUILT_IN) else { return 0.0 };
     if !(size.is_finite() && size > 0.0) {
         return 0.0;
     }
-    // the glyph scale is the font's height (ascent to descent), not its em
+    let scaled = font.as_scaled(em_scale(&font, size));
+    line_advance(&scaled, text)
+}
+
+/// The glyph scale that makes a face's em `px` (ab_glyph's scale is its height, ascent to
+/// descent).
+fn em_scale(font: &impl Font, px: f32) -> PxScale {
     let em = font.units_per_em().unwrap_or(1.0).max(1.0);
-    let scaled = font.as_scaled(size * font.height_unscaled() / em);
+    PxScale::from(px * font.height_unscaled() / em)
+}
+
+fn line_advance<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, text: &str) -> f32 {
     let mut x = 0.0;
-    let mut prev = None;
+    let mut prev: Option<GlyphId> = None;
     for ch in text.chars() {
         let id = scaled.glyph_id(ch);
         if let Some(p) = prev {
@@ -45,14 +90,56 @@ pub fn advance(text: &str, size: f32) -> f32 {
     x
 }
 
-/// The font size a new text starts at, points. (A placeholder until measured.)
-pub const DEFAULT_SIZE: f32 = 12.0;
+/// The font size a new text starts at, points: the text tool's stored default (measured 30).
+pub const DEFAULT_SIZE: f32 = 30.0;
 
 /// The size limits, points.
 pub const MIN_SIZE: f32 = 0.5;
 pub const MAX_SIZE: f32 = 2000.0;
 
+/// The lines' spacing a text starts with, percent of the size (stored).
+pub const DEFAULT_LINE_SPACE: f32 = 120.0;
+
+/// Down: how far right of the first column's middle the press is, ems (measured once, at 30 pt).
+const DOWN_PRESS_RIGHT: f32 = 0.25;
+
+/// Runs of this many half-width characters or fewer stand upright in a column (stored 2).
+pub const UPRIGHT_RUN: usize = 2;
+
+/// Whether `c` is set half-width (Latin and its kin; narrow forms), as opposed to the full-width
+/// characters that stand upright in a column.
+fn half_width(c: char) -> bool {
+    let u = c as u32;
+    !(matches!(u, 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F)
+        || matches!(u, 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x2_0000..=0x3_FFFD))
+}
+
+/// A glyph placed: across (its baseline origin) or lying on its side (turned a quarter clockwise
+/// about its baseline origin, its baseline running down the page).
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    id: GlyphId,
+    x: f32,
+    y: f32,
+    turned: bool,
+}
+
 impl TextBox {
+    /// A text across at (x, y), left-aligned, in the built-in face, lines at the stored spacing.
+    pub fn new(text: &str, x: f32, y: f32, size: f32, colour: Rgba) -> TextBox {
+        TextBox {
+            text: text.to_owned(),
+            x,
+            y,
+            size,
+            colour,
+            font: String::new(),
+            align: TextAlign::Left,
+            vertical: false,
+            line_space: DEFAULT_LINE_SPACE,
+        }
+    }
+
     /// A layer's name for this text: its first line (a text layer is named by what it says).
     pub fn name(&self) -> String {
         let first = self.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
@@ -65,48 +152,150 @@ impl TextBox {
         pt * dpi.max(1) as f32 / 72.0
     }
 
+    /// The distance between lines, pixels at `dpi`.
+    pub fn pitch(&self, dpi: u32) -> f32 {
+        let space = if self.line_space.is_finite() { self.line_space.clamp(1.0, 1000.0) } else { DEFAULT_LINE_SPACE };
+        self.size_px(dpi) * space / 100.0
+    }
+
+    /// The face's bytes and place in its file.
+    fn face_data(&self) -> (&'static [u8], u32) {
+        fonts::find(&self.font).data().or_else(|| fonts::built_in().data()).unwrap_or((fonts::BUILT_IN, 0))
+    }
+
+    /// Sets the text out: the glyphs placed, and the box they fill (x0, y0, x1, y1), canvas
+    /// pixels.
+    fn set_out<F: Font>(&self, font: &F, dpi: u32) -> (Vec<Placed>, [f32; 4]) {
+        let px = self.size_px(dpi);
+        let scaled = font.as_scaled(em_scale(font, px));
+        let (ascent, descent) = (scaled.ascent(), -scaled.descent());
+        let pitch = self.pitch(dpi);
+        let lines: Vec<&str> = self.text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+        let mut out = Vec::new();
+        let place_run = |out: &mut Vec<Placed>, run: &str, mut x: f32, y: f32, turned: bool| -> f32 {
+            let start = if turned { y } else { x };
+            let mut along = start;
+            let mut prev: Option<GlyphId> = None;
+            for ch in run.chars() {
+                let id = scaled.glyph_id(ch);
+                if let Some(p) = prev {
+                    along += scaled.kern(p, id);
+                }
+                prev = Some(id);
+                if turned {
+                    out.push(Placed { id, x, y: along, turned });
+                } else {
+                    x = along;
+                    out.push(Placed { id, x, y, turned });
+                }
+                along += scaled.h_advance(id);
+            }
+            along - start
+        };
+        if !self.vertical {
+            let widths: Vec<f32> = lines.iter().map(|l| line_advance(&scaled, l)).collect();
+            let wide = widths.iter().copied().fold(0.0f32, f32::max);
+            for (i, (line, w)) in lines.iter().zip(&widths).enumerate() {
+                let x = self.x
+                    + match self.align {
+                        TextAlign::Left => 0.0,
+                        TextAlign::Centre => (wide - w) / 2.0,
+                        TextAlign::Right => wide - w,
+                    };
+                place_run(&mut out, line, x, self.y + ascent + i as f32 * pitch, false);
+            }
+            let tall = (lines.len().max(1) - 1) as f32 * pitch + ascent + descent;
+            return (out, [self.x, self.y, self.x + wide, self.y + tall]);
+        }
+        // down: columns right to left, each as long as it runs from the top
+        let first_axis = self.x - DOWN_PRESS_RIGHT * px;
+        let mut longest = 0.0f32;
+        for (i, line) in lines.iter().enumerate() {
+            let axis = first_axis - i as f32 * pitch;
+            let mut y = self.y;
+            let chars: Vec<char> = line.chars().collect();
+            let mut k = 0;
+            while let Some(&c) = chars.get(k) {
+                let half = half_width(c);
+                let end = if half {
+                    chars.iter().skip(k).position(|c| !half_width(*c)).map_or(chars.len(), |n| k + n)
+                } else {
+                    k + 1
+                };
+                let run: String = chars.get(k..end).map_or_else(String::new, |s| s.iter().collect());
+                if half && end - k > UPRIGHT_RUN {
+                    // on its side, its height (ascent and descent) centred on the column
+                    y += place_run(&mut out, &run, axis - (ascent - descent) / 2.0, y, true);
+                } else {
+                    // upright, side by side in an em-tall cell centred on the column
+                    let w = line_advance(&scaled, &run);
+                    place_run(&mut out, &run, axis - w / 2.0, y + ascent, false);
+                    y += px;
+                }
+                k = end;
+            }
+            longest = longest.max(y - self.y);
+        }
+        let n = lines.len().max(1) as f32;
+        let right = first_axis + pitch / 2.0;
+        let left = first_axis - (n - 1.0) * pitch - pitch / 2.0;
+        (out, [left, self.y, right, self.y + longest.max(px)])
+    }
+
+    /// The box the text fills, canvas pixels at `dpi`: (x0, y0, x1, y1).
+    pub fn bounds(&self, dpi: u32) -> [f32; 4] {
+        let (data, index) = self.face_data();
+        match FontRef::try_from_slice_and_index(data, index) {
+            Ok(font) => self.set_out(&font, dpi).1,
+            Err(_) => [self.x, self.y, self.x, self.y],
+        }
+    }
+
     /// The text drawn onto a clear `width` × `height` raster at `dpi`.
     pub fn render(&self, width: u32, height: u32, dpi: u32) -> Raster {
         let mut r = Raster::new(width, height);
-        let Ok(font) = FontRef::try_from_slice(FONT_BYTES) else { return r };
-        let px = self.size_px(dpi);
-        let scaled = font.as_scaled(px);
-        let line_height = scaled.ascent() - scaled.descent() + scaled.line_gap();
+        let (data, index) = self.face_data();
+        let Ok(font) = FontRef::try_from_slice_and_index(data, index) else { return r };
+        let scale = em_scale(&font, self.size_px(dpi));
         let c = self.colour.clamped();
-        let mut baseline = self.y + scaled.ascent();
-        for line in self.text.lines() {
-            let mut x = self.x;
-            let mut prev = None;
-            for ch in line.chars() {
-                let id = scaled.glyph_id(ch);
-                if let Some(p) = prev {
-                    x += scaled.kern(p, id);
-                }
-                prev = Some(id);
-                let glyph = id.with_scale_and_position(px, point(x, baseline));
-                x += scaled.h_advance(id);
-                let Some(outlined) = font.outline_glyph(glyph) else { continue };
-                let b = outlined.px_bounds();
-                outlined.draw(|gx, gy, cover| {
-                    let (cx, cy) = (b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy));
-                    if cx < 0 || cy < 0 || cx >= i64::from(width) || cy >= i64::from(height) {
-                        return;
-                    }
-                    let a = (cover.clamp(0.0, 1.0) * c.a).clamp(0.0, 1.0);
-                    if a <= 0.0 {
-                        return;
-                    }
-                    let (cx, cy) = (cx as u32, cy as u32);
-                    // glyphs of one line may overlap a little: the stronger coverage wins
-                    let was = r.pixel(cx, cy);
-                    if f32::from(was[3]) / 255.0 >= a {
-                        return;
-                    }
-                    let byte = |v: f32| (v * a * 255.0).round().clamp(0.0, 255.0) as u8;
-                    r.set_pixel(cx, cy, [byte(c.r), byte(c.g), byte(c.b), (a * 255.0).round() as u8]);
-                });
+        let (placed, _) = self.set_out(&font, dpi);
+        let mut plot = |cx: i64, cy: i64, cover: f32| {
+            if cx < 0 || cy < 0 || cx >= i64::from(width) || cy >= i64::from(height) {
+                return;
             }
-            baseline += line_height;
+            let a = (cover.clamp(0.0, 1.0) * c.a).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                return;
+            }
+            let (cx, cy) = (cx as u32, cy as u32);
+            // glyphs may overlap a little: the stronger coverage wins
+            let was = r.pixel(cx, cy);
+            if f32::from(was[3]) / 255.0 >= a {
+                return;
+            }
+            let byte = |v: f32| (v * a * 255.0).round().clamp(0.0, 255.0) as u8;
+            r.set_pixel(cx, cy, [byte(c.r), byte(c.g), byte(c.b), (a * 255.0).round() as u8]);
+        };
+        for p in placed {
+            if p.turned {
+                // drawn across from the origin, then turned a quarter clockwise about it: right
+                // becomes down, down becomes left
+                let (ox, oy) = (p.x.round() as i64, p.y.round() as i64);
+                let Some(o) = font.outline_glyph(p.id.with_scale_and_position(scale, point(0.0, 0.0))) else {
+                    continue;
+                };
+                let b = o.px_bounds();
+                o.draw(|gx, gy, cover| {
+                    let (u, v) = (b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy));
+                    plot(ox - v - 1, oy + u, cover);
+                });
+            } else {
+                let Some(o) = font.outline_glyph(p.id.with_scale_and_position(scale, point(p.x, p.y))) else {
+                    continue;
+                };
+                let b = o.px_bounds();
+                o.draw(|gx, gy, cover| plot(b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy), cover));
+            }
         }
         r.drop_clear_tiles();
         r
@@ -117,13 +306,17 @@ impl TextBox {
 mod tests {
     use super::*;
 
+    fn ink(r: &Raster) -> crate::geom::IRect {
+        r.painted_bounds()
+    }
+
     #[test]
     fn text_is_drawn_in_its_colour_from_its_corner() {
-        let t = TextBox { text: "Hello\nHi".into(), x: 10.0, y: 10.0, size: 24.0, colour: Rgba::BLACK };
+        let t = TextBox::new("Hello\nHi", 10.0, 10.0, 24.0, Rgba::BLACK);
         // 24 pt at 72 dpi: 24 px
         assert_eq!(t.size_px(72), 24.0);
         let r = t.render(200, 100, 72);
-        let painted = r.painted_bounds();
+        let painted = ink(&r);
         assert!(!painted.is_empty());
         // within its box: from its corner, two lines
         assert!(painted.x0 >= 10 && painted.y0 >= 10 && painted.y1 < 10 + 24 * 3, "{painted:?}");
@@ -135,12 +328,98 @@ mod tests {
         let w = advance("File", 12.0);
         assert!(w > 17.0 && w < 24.0, "{w}");
         assert_eq!((advance("", 12.0), advance("x", f32::NAN)), (0.0, 0.0));
-        assert_eq!(
-            (t.name(), TextBox { text: "  \n".into(), ..t.clone() }.name()),
-            ("Hello".to_owned(), "Text".to_owned())
-        );
+        let blank = TextBox::new("  \n", 0.0, 0.0, 9.0, Rgba::BLACK);
+        assert_eq!((t.name(), blank.name()), ("Hello".to_owned(), "Text".to_owned()));
         // nothing outside the canvas
         let off = TextBox { x: 500.0, ..t };
         assert!(off.render(200, 100, 72).is_clear());
+    }
+
+    #[test]
+    fn lines_stand_the_stored_spacing_apart_and_the_em_is_the_size() {
+        // 30 pt at 72 dpi: lines 36 px apart (120 %), as measured
+        let one = TextBox::new("H", 10.0, 10.0, 30.0, Rgba::BLACK);
+        let two = TextBox::new("H\nH", 10.0, 10.0, 30.0, Rgba::BLACK);
+        assert_eq!(one.pitch(72), 36.0);
+        let (a, b) = (ink(&one.render(200, 200, 72)), ink(&two.render(200, 200, 72)));
+        assert_eq!(b.y1 - a.y1, 36, "{a:?} {b:?}");
+        // the em is the size: Inter's capital H stands about 0.73 em (22 px at 30)
+        let cap = a.y1 - a.y0;
+        assert!((20..=24).contains(&cap), "{cap}");
+        // its top sits under the press by the face's ascent less the cap height
+        assert!(a.y0 > 10 && a.y0 < 22, "{a:?}");
+        // an empty line still takes its place
+        let gap = TextBox::new("H\n\nH", 10.0, 10.0, 30.0, Rgba::BLACK);
+        assert_eq!(ink(&gap.render(200, 200, 72)).y1 - a.y1, 72);
+    }
+
+    #[test]
+    fn lines_line_up_left_centred_or_right_in_the_box() {
+        let mut t = TextBox::new("Wide line\nI", 10.0, 10.0, 30.0, Rgba::BLACK);
+        let bounds = t.bounds(72);
+        let short_x = |t: &TextBox| {
+            let r = t.render(400, 200, 72);
+            // the second line's ink, alone in its band of rows
+            (50..80u32)
+                .flat_map(|y| (0..400u32).map(move |x| (x, y)))
+                .filter(|(x, y)| r.pixel(*x, *y)[3] > 128)
+                .map(|(x, _)| x)
+                .min()
+                .unwrap_or(0)
+        };
+        let left = short_x(&t);
+        t.align = TextAlign::Centre;
+        let centre = short_x(&t);
+        t.align = TextAlign::Right;
+        let right = short_x(&t);
+        assert!(left < centre && centre < right, "{left} {centre} {right}");
+        // the box stays put whatever the alignment
+        assert_eq!(t.bounds(72), bounds);
+        assert!((bounds[0] - 10.0).abs() < 1e-3 && bounds[2] > 100.0);
+        assert!((right as f32 - (bounds[2] - 12.0)).abs() < 8.0, "{right} {bounds:?}");
+    }
+
+    #[test]
+    fn down_columns_run_right_to_left_with_short_runs_upright_and_long_ones_on_their_side() {
+        // measured: a press at 30 pt: "Ab" upright side by side in the first column, "Cdefgh" on
+        // its side in the next one, 36 px to the left
+        let mut t = TextBox::new("Ab\nCdefgh", 300.0, 100.0, 30.0, Rgba::BLACK);
+        t.vertical = true;
+        let r = t.render(400, 400, 72);
+        let col_ink = |x0: u32, x1: u32| {
+            let mut b = (u32::MAX, 0u32, u32::MAX, 0u32);
+            for y in 0..400u32 {
+                for x in x0..x1 {
+                    if r.pixel(x, y)[3] > 128 {
+                        b = (b.0.min(x), b.1.max(x), b.2.min(y), b.3.max(y));
+                    }
+                }
+            }
+            b
+        };
+        // the first column, centred 7.5 px left of the press: "Ab" a line tall
+        let first = col_ink(272, 330);
+        assert!(first.0 < first.1, "{first:?}");
+        assert!(first.3 - first.2 <= 26, "upright: {first:?}");
+        assert!(first.2 >= 100 && first.2 < 112, "{first:?}");
+        // the second: as wide as an ascent and descent, as long as the run's advance
+        let second = col_ink(220, 272);
+        assert!(second.1 - second.0 >= 24 && second.1 - second.0 <= 34, "{second:?}");
+        assert!(second.3 - second.2 > 70, "on its side: {second:?}");
+        let mid1 = (first.0 + first.1) as f32 / 2.0;
+        let mid2 = (second.0 + second.1) as f32 / 2.0;
+        assert!((mid1 - mid2 - 36.0).abs() < 4.0, "{mid1} {mid2}");
+        assert!((mid1 - (300.0 - 7.5)).abs() < 4.0, "{mid1}");
+        // the box: from the last column's left to the first's right
+        let b = t.bounds(72);
+        assert!(b[2] > mid1 && b[0] < mid2 && b[1] == 100.0 && b[3] > 170.0, "{b:?}");
+    }
+
+    #[test]
+    fn half_and_full_width_are_told_apart() {
+        assert!(half_width('A') && half_width('é') && half_width(' '));
+        assert!(!half_width('漢') && !half_width('あ') && !half_width('Ａ'));
+        assert_eq!(TextAlign::from_code(TextAlign::Right.code()), TextAlign::Right);
+        assert_eq!(TextAlign::from_code(9), TextAlign::Left);
     }
 }

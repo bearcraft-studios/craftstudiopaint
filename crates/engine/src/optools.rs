@@ -240,6 +240,8 @@ pub struct TextTool {
     pub colour: TextColour,
     pub own: Rgba,
     pub keep_aspect: bool,
+    /// The face's PostScript name (empty: the system's text font, as the tool starts).
+    pub font: String,
 }
 
 /// A sub tool's settings when it isn't a brush.
@@ -372,6 +374,7 @@ pub fn text_defaults() -> TextTool {
         colour: TextColour::Main,
         own: Rgba::BLACK,
         keep_aspect: false,
+        font: String::new(),
     }
 }
 

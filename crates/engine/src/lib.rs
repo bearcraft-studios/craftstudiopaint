@@ -11,6 +11,7 @@ pub mod document;
 pub mod dynamics;
 pub mod fills;
 pub mod flood;
+pub mod fonts;
 pub mod geom;
 pub mod history;
 pub mod materials;
