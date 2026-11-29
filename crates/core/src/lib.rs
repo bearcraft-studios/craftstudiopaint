@@ -450,6 +450,11 @@ impl Session {
         self.edit(|e| layers::layer_action(e, action))
     }
 
+    /// The chosen text layer's text.
+    pub fn set_layer_text(&self, text: String) -> bool {
+        self.edit(|e| layers::set_text(e, &text))
+    }
+
     /// Shows or hides layer `id`.
     pub fn set_layer_visible(&self, id: u64, visible: bool) -> bool {
         self.edit(|e| e.set_layer_visible(id, visible))

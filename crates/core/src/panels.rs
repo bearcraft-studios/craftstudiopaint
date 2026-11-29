@@ -7,8 +7,8 @@
 
 use craftstudiopaint_engine::materials::{PAPER_NAMES, paper};
 use craftstudiopaint_engine::subtool::{
-    AntiAliasing, BlendMode, BrushSettings, ColourMixing, Gap, JitterTarget, MAX_SIZE, MIN_SIZE, Repeat,
-    StabilizationMode, Texture, TextureMode, item,
+    AntiAliasing, BlendMode, BrushSettings, ColourMixing, Gap, HARDNESS_STEPS, JitterTarget, MAX_SIZE, MIN_SIZE,
+    Repeat, StabilizationMode, Texture, TextureMode, hardness_step, item,
 };
 
 use crate::editor::Editor;
@@ -180,7 +180,9 @@ const TEXTURE_MODE_NAMES: [&str; 10] = [
     "Hard mix",
     "Height",
 ];
-const STAB_MODE_NAMES: [&str; 2] = ["Less when fast", "More when slow"];
+const STAB_MODE_NAMES: [&str; 2] = ["More when slow", "Less when fast"];
+/// The hardness control's five steps.
+const HARDNESS_STEP_NAMES: [&str; 5] = ["1", "2", "3", "4", "5"];
 const TARGET_NAMES: [&str; 3] = ["Main and sub", "Main", "Sub"];
 const VECTOR_ERASER_NAMES: [&str; 4] = ["Off", "Touched areas", "Up to crossing", "Whole line"];
 
@@ -214,8 +216,8 @@ fn row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         item::STABILIZATION_BY_SPEED => ("Adjust by speed", Control::Toggle { on: s.correction.by_speed }),
         item::STABILIZATION_MODE => (
             "Stabilization mode",
-            choice(&[StabilizationMode::LessWhenFast, StabilizationMode::MoreWhenSlow], s.correction.mode, |m| {
-                if m == StabilizationMode::LessWhenFast { STAB_MODE_NAMES[0] } else { STAB_MODE_NAMES[1] }
+            choice(&[StabilizationMode::MoreWhenSlow, StabilizationMode::LessWhenFast], s.correction.mode, |m| {
+                if m == StabilizationMode::MoreWhenSlow { STAB_MODE_NAMES[0] } else { STAB_MODE_NAMES[1] }
             }),
         ),
         item::TAPER => ("Taper", slider(0.0, 10.0, 1.0, s.correction.taper, "")),
@@ -224,7 +226,13 @@ fn row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         item::TEXTURE_MODE => ("Texture mode", texture_mode(s.texture.mode)),
         item::SIZE_ON_SCREEN => ("Size on screen", Control::Toggle { on: s.size_on_screen }),
         item::FLOW => ("Brush density", slider(1.0, 100.0, 1.0, s.tip.flow, "")),
-        item::HARDNESS => ("Hardness", slider(1.0, 100.0, 1.0, s.tip.hardness, "")),
+        item::HARDNESS => (
+            "Hardness",
+            Control::Choice {
+                options: HARDNESS_STEP_NAMES.iter().map(|n| (*n).to_owned()).collect(),
+                selected: hardness_step(s.tip.hardness) as u32,
+            },
+        ),
         item::GAP => {
             ("Gap", choice(&Gap::ALL, s.stroke.gap, |g| GAP_NAMES.get(g.code() as usize).copied().unwrap_or("")))
         }
@@ -356,7 +364,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         item::STABILIZATION_BY_SPEED => s.correction.by_speed = on,
         item::STABILIZATION_MODE => {
             s.correction.mode =
-                if index == 0 { StabilizationMode::LessWhenFast } else { StabilizationMode::MoreWhenSlow }
+                if index == 0 { StabilizationMode::MoreWhenSlow } else { StabilizationMode::LessWhenFast }
         }
         item::TAPER => s.correction.taper = unit(value, 0.0, 10.0),
         item::TEXTURE => s.texture.paper = paper_pick(index),
@@ -364,7 +372,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         item::TEXTURE_MODE => s.texture.mode = TextureMode::from_code(index as i32),
         item::SIZE_ON_SCREEN => s.size_on_screen = on,
         item::FLOW => s.tip.flow = unit(value, 1.0, 100.0),
-        item::HARDNESS => s.tip.hardness = unit(value, 1.0, 100.0),
+        item::HARDNESS => {
+            s.tip.hardness = HARDNESS_STEPS.get(index.min(4) as usize).copied().unwrap_or(100.0);
+        }
         item::GAP => s.stroke.gap = Gap::from_code(index as i32),
         item::INTERVAL => s.stroke.interval = unit(value, 0.1, 300.0),
         item::CONTINUOUS => s.stroke.continuous = on,

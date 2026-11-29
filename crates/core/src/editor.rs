@@ -2,16 +2,20 @@
 //! every command the interfaces offer (drawing, erasing, undo and redo, the layers, moving the
 //! view), as plain Rust both apps and the tests drive.
 
+use std::sync::Arc;
+
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, LayerBlend, LayerId, LayerKind, Mask};
-use craftstudiopaint_engine::geom::{Affine, Vec2};
+use craftstudiopaint_engine::geom::{Affine, IRect, Vec2};
 use craftstudiopaint_engine::history::History;
 use craftstudiopaint_engine::paint::StrokePaint;
 use craftstudiopaint_engine::raster::Raster;
-use craftstudiopaint_engine::stroke::{Dab, Sample, StrokeEngine};
+use craftstudiopaint_engine::stroke::{Dab, Sample, StrokeEngine, lay_path};
 use craftstudiopaint_engine::subtool::{AntiAliasing, BlendMode, BrushSettings, ColourMixing, MAX_STABILIZATION};
+use craftstudiopaint_engine::text::{DEFAULT_SIZE, TextBox};
 use craftstudiopaint_engine::tools::ToolSet;
+use craftstudiopaint_engine::vector::{self, VectorErase, VectorStroke};
 use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
@@ -76,6 +80,10 @@ struct Stroke {
     layer: LayerId,
     /// Painting the layer's mask (else its picture).
     on_mask: bool,
+    /// What the layer is (a vector layer keeps the stroke, or has it erase its lines).
+    kind: LayerKind,
+    /// Where the stroke's tail (its stabilization still waiting) was last shown.
+    tail: IRect,
     /// The editor before the stroke.
     before: Snapshot,
 }
@@ -249,15 +257,81 @@ impl Editor {
         self.add_kind(LayerKind::Folder)
     }
 
+    /// A new vector layer just above the chosen one, chosen.
+    pub fn add_vector_layer(&mut self) -> LayerId {
+        self.add_kind(LayerKind::Vector)
+    }
+
     fn add_kind(&mut self, kind: LayerKind) -> LayerId {
+        self.add_with(|e| e.document.add_above(Some(e.layer), kind), false)
+    }
+
+    /// Adds a layer by `make` (given the editor, returning its id) as one undo step and chooses
+    /// it, painting its mask when `on_mask`.
+    fn add_with(&mut self, make: impl FnOnce(&mut Editor) -> LayerId, on_mask: bool) -> LayerId {
         let mut id = 0;
         self.edit_document(None, |e| {
-            id = e.document.add_above(Some(e.layer), kind);
+            id = make(e);
             e.layer = id;
-            e.on_mask = false;
+            e.on_mask = on_mask && e.document.layer(id).is_some_and(|l| l.mask.is_some());
             true
         });
         id
+    }
+
+    /// A new fill layer of the main colour just above the chosen one, chosen with its mask to
+    /// paint on.
+    pub fn add_fill_layer(&mut self) -> LayerId {
+        self.add_with(|e| e.document.add_fill(Some(e.layer), e.colour), true)
+    }
+
+    /// A new gradient layer from the main colour to the sub colour, down the canvas.
+    pub fn add_gradient_layer(&mut self) -> LayerId {
+        self.add_with(|e| e.document.add_gradient(Some(e.layer), e.colour, e.sub_colour), true)
+    }
+
+    /// A new tone layer (a 40 % fill turned into 60 lpi dots).
+    pub fn add_tone_layer(&mut self) -> LayerId {
+        self.add_with(|e| e.document.add_tone(Some(e.layer)), true)
+    }
+
+    /// A new text layer saying `text` in the main colour, its corner a tenth of the way into the
+    /// canvas. (Where a tap would put it comes with the text tool.)
+    pub fn add_text_layer(&mut self, text: &str) -> LayerId {
+        let (w, h) = self.canvas_size();
+        let t = TextBox {
+            text: text.to_owned(),
+            x: w as f32 / 10.0,
+            y: h as f32 / 10.0,
+            size: DEFAULT_SIZE,
+            colour: self.colour,
+        };
+        self.add_with(|e| e.document.add_text(Some(e.layer), t), false)
+    }
+
+    /// The chosen text layer's text becomes `text` (and its name with it).
+    pub fn set_layer_text(&mut self, text: &str) -> bool {
+        let id = self.layer;
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(id) else { return false };
+            let Some(t) = l.text.as_mut().filter(|t| t.text != text) else { return false };
+            t.text = text.to_owned();
+            l.name = t.name();
+            e.document.redraw(id);
+            true
+        })
+    }
+
+    /// Turns the chosen layer's layer colour on or off.
+    pub fn toggle_layer_colour(&mut self) -> bool {
+        let id = self.layer;
+        self.edit_document(None, |e| match e.document.layer_mut(id) {
+            Some(l) => {
+                l.colour.on = !l.colour.on;
+                true
+            }
+            None => false,
+        })
     }
 
     /// Deletes the chosen layer (the last raster layer stays); the next one down the list is
@@ -699,12 +773,21 @@ impl Editor {
     }
 
     /// A stroke starts at screen point `at`. False when the layer can't be painted (none, a
-    /// folder, hidden or locked).
+    /// folder, a fill, hidden or locked; any layer's mask can be).
     pub fn stroke_begin(&mut self, at: Vec2, pen: PenState) -> bool {
+        self.stroke_begin_as(at, pen, true)
+    }
+
+    /// A stroke starts, stabilized or not (a mouse's isn't: measured).
+    pub fn stroke_begin_as(&mut self, at: Vec2, pen: PenState, stabilized: bool) -> bool {
         self.end_stroke();
-        let Some(target) = self.document.layer(self.layer).filter(|l| l.paintable()) else { return false };
-        let mut settings = self.tools.settings().clone();
+        let Some(target) = self.document.layer(self.layer) else { return false };
         let on_mask = self.on_mask && target.mask.is_some();
+        if !(if on_mask { target.mask_paintable() } else { target.paintable() }) {
+            return false;
+        }
+        let kind = target.kind;
+        let mut settings = self.tools.settings().clone();
         let (pixels, colour) = match (&target.mask, on_mask) {
             (Some(m), true) => {
                 // the mask keeps what it hides: drawing shows, erasing hides
@@ -718,10 +801,12 @@ impl Editor {
         self.strokes = self.strokes.wrapping_add(1);
         let seed = self.strokes.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let engine = StrokeEngine::new(&settings, colour, self.sub_colour, self.zoom(), seed);
+        let engine = if stabilized { engine } else { engine.unstabilized() };
         let mut paint = StrokePaint::new(pixels, &settings, colour, seed as u32);
         paint.lock_alpha(target.lock_alpha && !on_mask);
         let before = self.snapshot();
-        self.stroke = Some(Stroke { engine, paint, layer: self.layer, on_mask, before });
+        let layer = self.layer;
+        self.stroke = Some(Stroke { engine, paint, layer, on_mask, kind, tail: IRect::EMPTY, before });
         self.stroke_to(at, pen);
         true
     }
@@ -766,10 +851,21 @@ impl Editor {
     /// Works the layer under a stroke out again from the dabs laid since the last time, then the
     /// canvas's picture where its layers changed: once a frame, before the canvas is drawn (and
     /// whenever the picture is read mid-stroke).
+    ///
+    /// The stroke's tail (the part its stabilization is still waiting on, tapering to the pen) is
+    /// shown too, from a copy of the stroke, and taken away again at the next flush.
     pub fn flush(&mut self) {
         if let Some(mut stroke) = self.stroke.take() {
             if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
+                stroke.paint.refresh(stroke.tail);
                 stroke.paint.flush(pixels);
+                let tail = stroke.engine.tail();
+                stroke.tail = if tail.is_empty() {
+                    IRect::EMPTY
+                } else {
+                    let mut shown = stroke.paint.clone();
+                    shown.paint(&tail, pixels)
+                };
             }
             self.stroke = Some(stroke);
         }
@@ -787,6 +883,8 @@ impl Editor {
         let Some(mut stroke) = self.stroke.take() else { return };
         let end = stroke.engine.finish();
         if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
+            // the tail shown goes; the end lays it for good
+            stroke.paint.refresh(stroke.tail);
             match &end.redo {
                 Some(all) => {
                     stroke.paint.redo(all, pixels);
@@ -798,6 +896,9 @@ impl Editor {
             stroke.paint.finish(pixels);
             pixels.drop_clear_tiles();
         }
+        if stroke.kind == LayerKind::Vector && !stroke.on_mask {
+            self.keep_vector_stroke(stroke.layer, &stroke.engine, end.path);
+        }
         if stroke.before.document != self.document {
             self.history.record(stroke.before);
         }
@@ -808,6 +909,56 @@ impl Editor {
         if self.stroke.is_some() {
             self.stroke_end();
         }
+    }
+
+    /// A stroke on a vector layer ends: kept as a line, or (an eraser) taking lines away as its
+    /// vector eraser says (any other eraser takes away the parts it touched), the layer drawn
+    /// again from its lines.
+    fn keep_vector_stroke(
+        &mut self,
+        id: LayerId,
+        engine: &StrokeEngine,
+        path: Vec<craftstudiopaint_engine::stroke::PathPoint>,
+    ) {
+        let s = engine.settings();
+        let erasing = matches!(s.ink.blend, BlendMode::Erase | BlendMode::EraseCompare);
+        if !erasing {
+            let (colour, sub) = engine.colours();
+            let line = VectorStroke {
+                path,
+                settings: Arc::new(s.clone()),
+                colour,
+                sub,
+                zoom: engine.zoom(),
+                seed: engine.seed(),
+            };
+            if let Some(l) = self.document.layer_mut(id) {
+                l.strokes.push(Arc::new(line));
+            }
+            return;
+        }
+        let kind =
+            if s.erase.vector_eraser { VectorErase::from_code(s.erase.vector_kind) } else { VectorErase::TouchedAreas };
+        let (main, sub) = engine.colours();
+        let footprint: Vec<(f32, f32, f32)> = lay_path(s, &path, main, sub, engine.zoom(), engine.seed())
+            .iter()
+            .filter(|d| !d.dual)
+            .map(|d| (d.x, d.y, d.radius))
+            .collect();
+        let others: Vec<Arc<VectorStroke>> = if kind == VectorErase::UpToIntersection && s.erase.refer_all_layers {
+            self.document
+                .all()
+                .into_iter()
+                .filter(|l| l.id != id && l.kind == LayerKind::Vector)
+                .flat_map(|l| l.strokes.iter().cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(l) = self.document.layer_mut(id) {
+            l.strokes = vector::erase(&l.strokes, &footprint, kind, &others);
+        }
+        self.document.redraw(id);
     }
 
     /// The stroke is called off (a second finger came: a gesture, not a stroke): the document goes
@@ -852,17 +1003,22 @@ mod tests {
         PenState::new(p, 0.0)
     }
 
-    /// A plain pen in hand: the G-pen without its pressure, stabilization or tilt.
+    /// A plain pen in hand: the G-pen without its pressure, stabilization (not even the slow
+    /// pen's) or tilt.
     fn plain(e: &mut Editor) {
         e.select_tool_named("Pen");
         let s = e.tools_mut().settings_mut();
         s.size_effector = craftstudiopaint_engine::dynamics::Effector::off();
         s.correction.stabilization = 0;
+        s.correction.by_speed = false;
     }
 
+    /// A line across the screen at `y` from x 50 to 150, a sample every 2 px at 400 px/s.
     fn line(e: &mut Editor, y: f32) {
         e.stroke_begin(Vec2::new(50.0, y), pen(1.0));
-        e.stroke_to(Vec2::new(150.0, y), pen(1.0));
+        for i in 1..=50 {
+            e.stroke_to(Vec2::new(50.0 + 2.0 * i as f32, y), PenState::new(1.0, f64::from(i) * 0.005));
+        }
         e.stroke_end();
     }
 
@@ -1246,5 +1402,89 @@ mod tests {
         line(&mut e, 66.0);
         assert_eq!(pixel(&e, 84, 50), [255, 0, 0, 255]);
         assert_eq!(pixel(&e, 84, 40), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_tail_shows_while_held_and_the_end_lays_it_as_shown() {
+        let mut e = editor();
+        e.select_tool_named("Pen");
+        let s = e.tools_mut().settings_mut();
+        s.size_effector = craftstudiopaint_engine::dynamics::Effector::off();
+        s.correction.stabilization = 30;
+        s.correction.by_speed = false;
+        s.start_end.start = false;
+        s.start_end.end = false;
+        // a line held at its end: the stroke reaches the pen, tapering to it
+        e.stroke_begin(Vec2::new(30.0, 66.0), pen(1.0));
+        for i in 1..=60 {
+            e.stroke_to(Vec2::new(30.0 + 2.0 * i as f32, 66.0), PenState::new(1.0, f64::from(i) * 0.005));
+        }
+        e.flush();
+        let held: Vec<[u8; 4]> = (0..200).map(|x| pixel(&e, x, 50)).collect();
+        // drawn up to near the pen (canvas x 134) while held
+        assert!(held.get(125).is_some_and(|p| p[3] > 0), "{:?}", held.get(120..136));
+        e.flush();
+        assert_eq!((0..200).map(|x| pixel(&e, x, 50)).collect::<Vec<_>>(), held);
+        e.stroke_end();
+        assert_eq!((0..200).map(|x| pixel(&e, x, 50)).collect::<Vec<_>>(), held);
+        // a mouse's line isn't stabilized: full width to its end
+        let mut e = editor();
+        e.select_tool_named("Pen");
+        e.tools_mut().settings_mut().correction.stabilization = 30;
+        e.stroke_begin_as(Vec2::new(30.0, 66.0), pen(1.0), false);
+        e.stroke_to(Vec2::new(150.0, 66.0), PenState::new(1.0, 0.1));
+        e.stroke_end();
+        let col = |x: u32| (40..60).filter(|y| pixel(&e, x, *y)[3] > 128).count();
+        assert_eq!(col(60), col(120));
+    }
+
+    #[test]
+    fn vector_layers_keep_their_lines_and_the_vector_eraser_takes_whole_ones() {
+        let mut e = editor();
+        plain(&mut e);
+        let v = e.add_vector_layer();
+        assert_eq!(e.document().layer(v).unwrap().kind, LayerKind::Vector);
+        line(&mut e, 66.0);
+        line(&mut e, 90.0);
+        let l = e.document().layer(v).unwrap();
+        assert_eq!(l.strokes.len(), 2);
+        // its picture is the lines drawn again
+        let again = vector::render(&l.strokes, 200, 100);
+        assert_eq!(again.read_rect(again.bounds()), l.pixels.read_rect(l.pixels.bounds()));
+        // the eraser with "whole line" touching the first line takes it all
+        e.select_tool_named("Eraser");
+        {
+            let s = e.tools_mut().settings_mut();
+            s.erase.vector_eraser = true;
+            s.erase.vector_kind = 2;
+            s.correction.stabilization = 0;
+        }
+        e.stroke_begin(Vec2::new(100.0, 60.0), pen(1.0));
+        e.stroke_to(Vec2::new(100.0, 70.0), pen(1.0));
+        e.stroke_end();
+        let l = e.document().layer(v).unwrap();
+        assert_eq!(l.strokes.len(), 1);
+        // all of the first line went, the second stayed
+        assert_eq!(pixel(&e, 40, 50), [0, 0, 0, 0]);
+        assert_eq!(pixel(&e, 40, 74)[3], 255);
+        assert!(e.undo());
+        assert_eq!(e.document().layer(v).unwrap().strokes.len(), 2);
+    }
+
+    #[test]
+    fn a_fill_layers_mask_is_painted_and_its_layer_cant_be() {
+        let mut e = editor();
+        plain(&mut e);
+        let f = e.add_fill_layer();
+        assert!(e.on_mask());
+        // erasing on its mask hides the fill there
+        e.select_tool_named("Eraser");
+        e.tools_mut().settings_mut().correction.stabilization = 0;
+        line(&mut e, 66.0);
+        let m = e.document().layer(f).unwrap().mask.as_ref().unwrap();
+        assert!(m.hidden.pixel(84, 50)[3] > 200);
+        // the fill itself takes no strokes
+        assert!(e.edit_mask(false));
+        assert!(!e.stroke_begin(Vec2::new(50.0, 50.0), pen(1.0)));
     }
 }

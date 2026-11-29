@@ -1,8 +1,9 @@
 //! The canvas's pointers as the system gives them, turned into what they mean.
 //!
-//! - The pen (or a mouse) draws with the tool in hand. While keys are held it moves the view
-//!   instead: Space drags the canvas along, Shift + Space turns it round the screen's middle,
-//!   Ctrl + Space clicks zoom in a step at the pointer and Alt + Space out.
+//! - The pen (or a mouse) draws with the tool in hand (a mouse's strokes aren't stabilized). While
+//!   keys are held it moves the view instead: Space drags the canvas along, Shift + Space turns it
+//!   round the screen's middle, Ctrl + Space clicks zoom in a step at the pointer and Alt + Space
+//!   out.
 //! - The mouse's wheel zooms a step a notch round the pointer; with Shift it turns the canvas.
 //! - One finger draws (when finger drawing is on).
 //! - Two fingers move, zoom and turn the canvas; a second finger soon after the first calls the
@@ -195,7 +196,9 @@ impl Touches {
                 if self.drawing.is_some() {
                     e.stroke_end();
                 }
-                self.drawing = e.stroke_begin(at, ev.pen_state(pressure)).then_some((ev.id, ev.time));
+                // a mouse's strokes aren't stabilized (measured)
+                let stabilized = ev.kind != PointerKind::Mouse;
+                self.drawing = e.stroke_begin_as(at, ev.pen_state(pressure), stabilized).then_some((ev.id, ev.time));
             }
             Phase::Move if self.drawing.is_some_and(|(id, _)| id == ev.id) => e.stroke_to(at, ev.pen_state(pressure)),
             Phase::Up if self.drawing.is_some_and(|(id, _)| id == ev.id) => {

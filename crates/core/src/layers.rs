@@ -4,7 +4,7 @@
 //!
 //! The core decides every row and button; the interfaces draw them and hand taps back.
 
-use craftstudiopaint_engine::document::{LAYER_MODES, Layer, LayerBlend, LayerId};
+use craftstudiopaint_engine::document::{LAYER_MODES, Layer, LayerBlend, LayerId, LayerKind};
 
 use crate::editor::{Editor, LayerFlag};
 
@@ -13,6 +13,17 @@ use crate::editor::{Editor, LayerFlag};
 pub enum LayerAction {
     NewLayer,
     NewFolder,
+    NewVector,
+    /// A fill layer of the main colour.
+    NewFill,
+    /// A gradient layer from the main colour to the sub colour.
+    NewGradient,
+    /// A tone (screentone) layer.
+    NewTone,
+    /// A text layer ("Text" until its text is typed in the panel's field).
+    NewText,
+    /// Turns the chosen layer's layer colour on or off.
+    LayerColour,
     Delete,
     MoveUp,
     MoveDown,
@@ -70,6 +81,8 @@ pub struct LayerPanel {
     /// The chosen layer's opacity, percent.
     pub opacity: f32,
     pub buttons: Vec<LayerButton>,
+    /// The chosen text layer's text, for the panel's text field (none: not a text layer).
+    pub text: Option<String>,
 }
 
 /// The modes `layer` can take, in the list's order.
@@ -84,7 +97,12 @@ pub fn summary(layer: &Layer) -> String {
 }
 
 fn flags(layer: &Layer) -> String {
-    let mut out = Vec::new();
+    // what the layer is, unless a plain raster layer or a folder
+    let mut out: Vec<&str> =
+        (!matches!(layer.kind, LayerKind::Raster | LayerKind::Folder)).then(|| layer.kind.name()).into_iter().collect();
+    if layer.tone.is_some() {
+        out.push("tone");
+    }
     for (on, name) in [
         (layer.clip, "clip"),
         (layer.reference, "ref"),
@@ -93,6 +111,7 @@ fn flags(layer: &Layer) -> String {
         (layer.lock_alpha, "alpha lock"),
         (layer.mask.as_ref().is_some_and(|m| m.enabled), "mask"),
         (layer.mask.as_ref().is_some_and(|m| !m.enabled), "mask off"),
+        (layer.colour.on, "layer colour"),
     ] {
         if on {
             out.push(name);
@@ -130,11 +149,17 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
         None => (Vec::new(), 0, 100.0),
     };
     let raster = layer.is_some_and(|l| !l.is_folder());
+    let paintable = layer.is_some_and(|l| l.paintable());
     let has_mask = layer.is_some_and(|l| l.mask.is_some());
     let flag = |f: fn(&Layer) -> bool| layer.is_some_and(f);
     let b = |action, label: &str, on, enabled| LayerButton { action, label: label.to_owned(), on, enabled };
     let buttons = vec![
         b(LayerAction::NewLayer, "New layer", false, true),
+        b(LayerAction::NewVector, "New vector", false, true),
+        b(LayerAction::NewFill, "New fill", false, true),
+        b(LayerAction::NewGradient, "New gradient", false, true),
+        b(LayerAction::NewTone, "New tone", false, true),
+        b(LayerAction::NewText, "New text", false, true),
         b(LayerAction::NewFolder, "New folder", false, true),
         b(LayerAction::Delete, "Delete", false, d.raster_count() > 1 || !raster),
         b(LayerAction::MoveUp, "Up", false, true),
@@ -146,10 +171,12 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
         b(LayerAction::LockAlpha, "Lock transparency", flag(|l| l.lock_alpha), raster),
         b(LayerAction::Mask, if has_mask { "Delete mask" } else { "Add mask" }, has_mask, true),
         b(LayerAction::MaskOnOff, "Mask on", flag(|l| l.mask.as_ref().is_some_and(|m| m.enabled)), has_mask),
-        b(LayerAction::EditMask, "Edit mask", e.on_mask(), has_mask && raster),
+        b(LayerAction::EditMask, "Edit mask", e.on_mask(), has_mask && paintable),
+        b(LayerAction::LayerColour, "Layer colour", flag(|l| l.colour.on), true),
         b(LayerAction::Paper, "Paper", d.paper.visible, true),
     ];
-    LayerPanel { rows, modes, mode, opacity, buttons }
+    let text = layer.and_then(|l| l.text.as_ref()).map(|t| t.text.clone());
+    LayerPanel { rows, modes, mode, opacity, buttons, text }
 }
 
 /// Runs a panel button on the chosen layer; false when nothing changed.
@@ -164,6 +191,27 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
             e.add_folder();
             true
         }
+        LayerAction::NewVector => {
+            e.add_vector_layer();
+            true
+        }
+        LayerAction::NewFill => {
+            e.add_fill_layer();
+            true
+        }
+        LayerAction::NewGradient => {
+            e.add_gradient_layer();
+            true
+        }
+        LayerAction::NewTone => {
+            e.add_tone_layer();
+            true
+        }
+        LayerAction::NewText => {
+            e.add_text_layer(NEW_TEXT);
+            true
+        }
+        LayerAction::LayerColour => e.toggle_layer_colour(),
         LayerAction::Delete => e.delete_layer(),
         LayerAction::MoveUp => e.move_layer(true),
         LayerAction::MoveDown => e.move_layer(false),
@@ -184,6 +232,14 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
             e.set_paper_visible(!shown)
         }
     }
+}
+
+/// What a new text layer says until its text is typed.
+pub const NEW_TEXT: &str = "Text";
+
+/// The chosen text layer's text becomes `text`.
+pub fn set_text(e: &mut Editor, text: &str) -> bool {
+    e.set_layer_text(text)
 }
 
 /// Gives the chosen layer the mode at `index` of its list of modes.
@@ -222,11 +278,11 @@ mod tests {
         let p = layer_panel(&e);
         let names: Vec<(&str, u32)> = p.rows.iter().map(|r| (r.name.as_str(), r.depth)).collect();
         assert_eq!(names, vec![("Layer 2", 0), ("Folder 1", 0), ("Layer 1", 0)]);
-        // a folder's modes start with through
+        // a folder's modes start with through; a new folder is normal (measured)
         let folder = p.rows[1].id;
         assert!(select(&mut e, folder));
         let p = layer_panel(&e);
-        assert_eq!((p.modes.len(), p.modes[0].as_str(), p.mode), (29, "Through", 0));
+        assert_eq!((p.modes.len(), p.modes[0].as_str(), p.mode), (29, "Through", 1));
         assert!(set_layer_mode(&mut e, 3));
         assert_eq!(layer_panel(&e).rows[1].summary, "100 % Multiply");
     }
@@ -248,5 +304,39 @@ mod tests {
         assert!(layer_action(&mut e, LayerAction::Mask));
         assert!(!layer_panel(&e).rows[0].flags.contains("mask"));
         assert!(layer_action(&mut e, LayerAction::Paper) && !e.document().paper.visible);
+    }
+
+    #[test]
+    fn the_other_layer_kinds_come_from_their_buttons() {
+        let mut e = Editor::new(Document::new(100, 100, 72));
+        for a in [LayerAction::NewVector, LayerAction::NewFill, LayerAction::NewGradient, LayerAction::NewTone] {
+            assert!(layer_action(&mut e, a), "{a:?}");
+        }
+        let p = layer_panel(&e);
+        let rows: Vec<(&str, &str)> = p.rows.iter().map(|r| (r.name.as_str(), r.flags.as_str())).collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("Fill 2", "fill · tone · mask"),
+                ("Gradient 1", "gradient · mask"),
+                ("Fill 1", "fill · mask"),
+                ("Layer 2", "vector"),
+                ("Layer 1", ""),
+            ]
+        );
+        // a fill's mask is painted on; the layer colour turns on and off
+        assert!(e.on_mask() && p.text.is_none());
+        assert!(layer_action(&mut e, LayerAction::LayerColour));
+        assert!(layer_panel(&e).rows[0].flags.ends_with("layer colour"));
+        // a text layer: named by its text, which the panel's field changes
+        assert!(layer_action(&mut e, LayerAction::NewText));
+        let p = layer_panel(&e);
+        assert_eq!((p.rows[0].name.as_str(), p.text.as_deref()), ("Text", Some("Text")));
+        assert!(set_text(&mut e, "Hello"));
+        let p = layer_panel(&e);
+        assert_eq!((p.rows[0].name.as_str(), p.text.as_deref()), ("Hello", Some("Hello")));
+        assert!(!set_text(&mut e, "Hello"));
+        assert!(e.undo());
+        assert_eq!(layer_panel(&e).rows[0].name, "Text");
     }
 }
