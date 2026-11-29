@@ -21,9 +21,10 @@ use crate::vector::VectorStroke;
 pub const MIN_SIDE: u32 = 1;
 pub const MAX_SIDE: u32 = 30_000;
 
-/// A new document's canvas: pixels and pixels per inch.
-pub const DEFAULT_SIZE: (u32, u32) = (2894, 4093);
-pub const DEFAULT_DPI: u32 = 350;
+/// A new document's canvas: pixels and pixels per inch (measured: the new canvas dialog's and
+/// the first canvas's 1600 × 1200 at 72 dpi).
+pub const DEFAULT_SIZE: (u32, u32) = (1600, 1200);
+pub const DEFAULT_DPI: u32 = 72;
 
 /// How deep folders may nest.
 pub const MAX_DEPTH: usize = 32;
@@ -258,6 +259,27 @@ impl Document {
         };
         d.add_layer();
         d
+    }
+
+    /// A document from its parts (a file read back): the next new layer's id after the highest
+    /// there; sizes kept within the limits.
+    pub fn from_parts(width: u32, height: u32, dpi: u32, paper: Paper, layers: Vec<Layer>) -> Document {
+        let mut top = 0;
+        visit(&layers, 0, &mut |_, l| top = top.max(l.id));
+        Document {
+            width: width.clamp(MIN_SIDE, MAX_SIDE),
+            height: height.clamp(MIN_SIDE, MAX_SIDE),
+            dpi: dpi.max(1),
+            paper,
+            layers,
+            next_id: top + 1,
+        }
+    }
+
+    /// A clear layer of `kind` named `name` with id `id`, the document's size, as a file reads
+    /// one back (its other settings to be filled in).
+    pub fn blank_layer(&self, id: LayerId, name: String, kind: LayerKind) -> Layer {
+        Layer::new(id, name, kind, self.width, self.height)
     }
 
     /// The canvas's size in pixels.
@@ -549,14 +571,14 @@ mod tests {
     #[test]
     fn a_new_document_has_white_paper_and_one_clear_layer() {
         let d = Document::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1, DEFAULT_DPI);
-        assert_eq!((d.width, d.height, d.dpi), (2894, 4093, 350));
+        assert_eq!((d.width, d.height, d.dpi), (1600, 1200, 72));
         assert_eq!(d.paper, Paper { colour: Rgba::WHITE, visible: true });
         assert_eq!(d.layers.len(), 1);
         let l = &d.layers[0];
         assert_eq!((l.name.as_str(), l.visible, l.opacity), ("Layer 1", true, 1.0));
         assert_eq!(l.blend, LayerBlend::Mode(BlendMode::Normal));
         assert!(!l.clip && !l.locked && !l.lock_alpha && !l.reference && !l.draft && l.mask.is_none());
-        assert!(l.pixels.is_clear() && l.pixels.width() == 2894);
+        assert!(l.pixels.is_clear() && l.pixels.width() == 1600);
     }
 
     #[test]

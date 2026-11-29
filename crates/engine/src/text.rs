@@ -22,6 +22,29 @@ pub struct TextBox {
     pub colour: Rgba,
 }
 
+/// How wide one line of `text` is set in the built-in font at `size` (its em, as the apps' text
+/// sizes go), the same units.
+pub fn advance(text: &str, size: f32) -> f32 {
+    let Ok(font) = FontRef::try_from_slice(FONT_BYTES) else { return 0.0 };
+    if !(size.is_finite() && size > 0.0) {
+        return 0.0;
+    }
+    // the glyph scale is the font's height (ascent to descent), not its em
+    let em = font.units_per_em().unwrap_or(1.0).max(1.0);
+    let scaled = font.as_scaled(size * font.height_unscaled() / em);
+    let mut x = 0.0;
+    let mut prev = None;
+    for ch in text.chars() {
+        let id = scaled.glyph_id(ch);
+        if let Some(p) = prev {
+            x += scaled.kern(p, id);
+        }
+        prev = Some(id);
+        x += scaled.h_advance(id);
+    }
+    x
+}
+
 /// The font size a new text starts at, points. (A placeholder until measured.)
 pub const DEFAULT_SIZE: f32 = 12.0;
 
@@ -108,6 +131,10 @@ mod tests {
         // the H's upright is solid black
         let solid = (0..100).flat_map(|y| (0..200).map(move |x| (x, y))).any(|(x, y)| r.pixel(x, y) == [0, 0, 0, 255]);
         assert!(solid);
+        // a line's width at an em: Inter's "File" at 12 about 20 wide
+        let w = advance("File", 12.0);
+        assert!(w > 17.0 && w < 24.0, "{w}");
+        assert_eq!((advance("", 12.0), advance("x", f32::NAN)), (0.0, 0.0));
         assert_eq!(
             (t.name(), TextBox { text: "  \n".into(), ..t.clone() }.name()),
             ("Hello".to_owned(), "Text".to_owned())
