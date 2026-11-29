@@ -93,7 +93,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// Sets the document up for a scene: `drawn` draws a pen stroke pressed harder as it goes and
 /// erases across it; `turned` does that, then zooms in, turns and mirrors the view; `layers` does
-/// it, then paints an orange layer over it in multiply clipped to it, and adds a folder.
+/// it, then paints an orange layer clipped to it over it, and adds a folder.
 fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     if scene == "fresh" {
         return;
@@ -137,7 +137,6 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         session.set_colour(0xE07020);
         session.set_brush_size(120.0);
         stroke(w * 0.25, h * 0.4, w * 0.75, h * 0.4, 1.0, 1.0);
-        session.set_layer_mode(2);
         session.layer_action(LayerAction::Clip);
         session.layer_action(LayerAction::NewFolder);
     }

@@ -94,9 +94,13 @@ fn layer_panel(ui: &mut Ui, session: &Session, rect: Rect) {
     ui.painter().line_segment([rect.left_top(), rect.right_top()], (1.0, c(panels::DIVIDER)));
     ui.painter().line_segment([rect.left_top(), rect.left_bottom()], (1.0, c(panels::DIVIDER)));
     let p: LayerPanel = session.layer_panel();
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
+    let inner = rect.shrink(8.0);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        ui.set_max_width(inner.width());
         ui.visuals_mut().override_text_color = Some(c(chrome::TEXT));
         ui.visuals_mut().selection.bg_fill = c(panels::SELECTED);
+        // the mode's list and the opacity's number take their room; the slider the rest
+        ui.spacing_mut().slider_width = (inner.width() - 110.0 - 90.0).max(40.0);
         ui.horizontal(|ui| {
             let mut mode = p.mode as usize;
             let shown = p.modes.get(mode).cloned().unwrap_or_default();
@@ -109,7 +113,8 @@ fn layer_panel(ui: &mut Ui, session: &Session, rect: Rect) {
                 session.set_layer_mode(mode as u32);
             }
             let mut opacity = p.opacity;
-            if ui.add(egui::Slider::new(&mut opacity, 0.0..=100.0).step_by(1.0).suffix(" %")).changed() {
+            let slider = egui::Slider::new(&mut opacity, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix(" %");
+            if ui.add(slider).changed() {
                 session.set_layer_opacity(opacity);
             }
         });
