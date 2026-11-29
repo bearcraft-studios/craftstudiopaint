@@ -37,7 +37,7 @@ fn main() {
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App { session: None, screen: None, ui: ui::UiState::default() };
+    let mut app = App { session: None, screen: None, ui: ui::UiState::default(), title: String::new() };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("the window's event loop stopped: {e}");
     }
@@ -48,6 +48,8 @@ struct App {
     session: Option<Arc<Session>>,
     screen: Option<screen::Screen>,
     ui: ui::UiState,
+    /// The window's title as last set.
+    title: String,
 }
 
 impl ApplicationHandler for App {
@@ -96,6 +98,15 @@ impl ApplicationHandler for App {
                     screen.frame(session, &mut self.ui);
                     if session.revision() != before {
                         screen.window.request_redraw();
+                    }
+                    // the title follows the document (its name, size and zoom)
+                    let title = session.title();
+                    if title != self.title {
+                        screen.window.set_title(&title);
+                        self.title = title;
+                    }
+                    if self.ui.quit {
+                        event_loop.exit();
                     }
                 }
             }

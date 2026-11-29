@@ -1,8 +1,10 @@
 //! A frame of the interface drawn without a window, to a PNG, for checking by eye:
-//! `craftstudiopaint --snapshot out.png [WIDTHxHEIGHT] [SCALE] [fresh|drawn|turned|layers]`. Sizes in
-//! interface units; the picture is SCALE pixels per unit (1 by default).
+//! `craftstudiopaint --snapshot out.png [WIDTHxHEIGHT] [SCALE] [SCENE]`, the scene one of fresh, drawn,
+//! turned, layers, kinds, menu, new, prefs, light, settings, sizes, sliders, tablet, tablet-layers.
+//! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
 use craftstudiopaint_core::gpu::{Gpu, Renderer, read_texture, wgpu};
+use craftstudiopaint_core::ui::{Action, LayoutKind, Palette, ThemeKind};
 use craftstudiopaint_core::{Command, LayerAction, Phase, PointerEvent, PointerKind, Session};
 
 use crate::ui::{self, UiState};
@@ -20,6 +22,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let session = Session::new();
     let ctx = egui::Context::default();
     let mut state = UiState::default();
+    state.headless = true;
     let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
     let input = || {
         let mut raw = egui::RawInput {
@@ -96,8 +99,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// it, then paints an orange layer clipped to it over it, and adds a folder; `kinds` does it, then
 /// adds a gradient, a tone, a vector line in the layer colour and a text.
 fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
-    if scene == "fresh" {
-        return;
+    let act = |a: Action| session.with_ui(|ui, e, t| ui.act(e, t, a));
+    let show = |p: Palette| session.with_ui(|ui, e, _| ui.show_palette(e, p));
+    match scene {
+        "fresh" => return,
+        "menu" => {
+            session.with_ui(|ui, _, _| ui.open_menu(0));
+            return;
+        }
+        "new" => {
+            act(Action::New);
+            return;
+        }
+        "prefs" => {
+            act(Action::Preferences);
+            return;
+        }
+        "tablet" => {
+            act(Action::Layout(LayoutKind::Tablet));
+            return;
+        }
+        _ => {}
     }
     let (w, h) = screen;
     let stroke = |x0: f32, y0: f32, x1: f32, y1: f32, p0: f32, p1: f32| {
@@ -140,6 +162,17 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         stroke(w * 0.25, h * 0.4, w * 0.75, h * 0.4, 1.0, 1.0);
         session.layer_action(LayerAction::Clip);
         session.layer_action(LayerAction::NewFolder);
+    }
+    match scene {
+        "light" => act(Action::Theme(ThemeKind::Light)),
+        "settings" => show(Palette::ToolSettings),
+        "sizes" => show(Palette::BrushSize),
+        "sliders" => show(Palette::ColourSlider),
+        "tablet-layers" => {
+            act(Action::Layout(LayoutKind::Tablet));
+            show(Palette::Layer);
+        }
+        _ => {}
     }
     if scene == "kinds" {
         // a gradient, a tone over it, a vector line in the layer colour and a text

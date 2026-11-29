@@ -1,234 +1,218 @@
-//! The editor's interface in egui: the bar across the top, the tool panel down the right with the
-//! layer panel under it, and the canvas between, which hands its pointers and keys to the core.
-//! The bar's buttons, the panels' rows, their sizes and colours come from the core (`chrome`,
-//! `panels`, `layers`); what each one does is the core's.
+//! The editor's interface in egui: the core lays the whole window out (`Session::ui_frame`) and
+//! this paints its shapes, hands it the pointer, the wheel and the keys, shows the text field it
+//! asks for, and runs the system's file dialogs when it asks.
 
-use craftstudiopaint_core::{Bar, Control, HeldKeys, LayerPanel, Phase, PointerEvent, PointerKind, Session};
-use craftstudiopaint_core::{chrome, panels};
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Ui, pos2, vec2};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-pub fn c(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+use craftstudiopaint_core::{
+    FileKind, HeldKeys, Icon, Phase, PointerEvent, PointerKind, Session, Shape, UiFrame, UiRequest, ui::Align,
+};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2};
+
+/// The interface's font (the core measures its text with the same one).
+static INTER: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+
+/// An `0xAARRGGBB` colour from the core.
+pub fn argb(c: u32) -> Color32 {
+    Color32::from_rgba_unmultiplied((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8)
 }
 
-/// What the interface itself keeps: the pointers held on the canvas.
+/// What the interface itself keeps: the pointers held, the window's last size, the pictures sent
+/// to the GPU, the file last written.
 #[derive(Default)]
 pub struct UiState {
-    /// The mouse's button is held on the canvas.
+    /// The mouse's button is held.
     mouse_down: bool,
-    /// Touches (and pens) held on the canvas.
+    /// Touches (and pens) held.
     touches: Vec<u64>,
     held: HeldKeys,
+    /// The window's size and scale the core was last told.
+    viewport: Option<(f32, f32, f32)>,
+    fonts: bool,
+    icons: HashMap<(Icon, u32), TextureHandle>,
+    images: HashMap<u64, (u64, TextureHandle)>,
+    /// The field shown last frame (to focus a new one).
+    field_open: bool,
+    /// The file the document was last saved to or opened from.
+    pub path: Option<PathBuf>,
+    /// The app should close.
+    pub quit: bool,
+    /// No system dialogs (the headless snapshot).
+    pub headless: bool,
 }
 
 pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
+    if !state.fonts {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("inter".into(), egui::FontData::from_static(INTER).into());
+        if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            family.insert(0, "inter".into());
+        }
+        ui.ctx().set_fonts(fonts);
+        state.fonts = true;
+    }
     let screen = ui.max_rect();
     let ppp = ui.ctx().pixels_per_point();
-    // the core fits the canvas below its bar
-    session.set_viewport(screen.width() * ppp, screen.height() * ppp, ppp, 0.0, 0.0, 0.0, 0.0);
-    let layout = session.bar();
-    let bar = Rect::from_min_size(screen.min, vec2(screen.width(), layout.height));
-    let panel = Rect::from_min_max(pos2(screen.right() - panels::PANEL_WIDTH, bar.bottom()), screen.max);
-    let canvas = Rect::from_min_max(pos2(screen.left(), bar.bottom()), pos2(panel.left(), screen.bottom()));
-    keys(ui, session, state);
-    canvas_input(ui, session, state, canvas, ppp);
-    top_bar(ui, session, bar, layout);
-    let split = panel.top() + panel.height() * panels::TOOL_SHARE;
-    tool_panel(ui, session, Rect::from_min_max(panel.min, pos2(panel.right(), split)));
-    layer_panel(ui, session, Rect::from_min_max(pos2(panel.left(), split), panel.max));
+    let size = (screen.width() * ppp, screen.height() * ppp, ppp);
+    if state.viewport != Some(size) {
+        session.set_viewport(size.0, size.1, ppp, 0.0, 0.0, 0.0, 0.0);
+        state.viewport = Some(size);
+    }
+    if !state.field_open {
+        keys(ui, session, state);
+    }
+    pointers(ui, session, state, ppp);
+    let frame = session.ui_frame();
+    paint(ui, session, state, &frame);
+    field(ui, session, state, &frame);
+    requests(session, state);
     // a stroke spraying while the pen is held still wants frames
     if session.tick() {
         ui.ctx().request_repaint();
     }
 }
 
-/// The tool panel: the tools, the chosen tool's groups and sub tools, and the sub tool's settings,
-/// as the core lists them.
-fn tool_panel(ui: &mut Ui, session: &Session, rect: Rect) {
-    ui.painter().rect_filled(rect, 0, c(panels::BACKGROUND));
-    ui.painter().line_segment([rect.left_top(), rect.left_bottom()], (1.0, c(panels::DIVIDER)));
-    let list = session.tool_panel();
-    let rows = session.property_rows();
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
-        ui.visuals_mut().override_text_color = Some(c(chrome::TEXT));
-        ui.visuals_mut().selection.bg_fill = c(panels::SELECTED);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (i, t) in list.tools.iter().enumerate() {
-                    if ui.selectable_label(t.selected, &t.name).clicked() {
-                        session.select_tool(i as u32);
-                    }
-                }
-            });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                for (i, g) in list.groups.iter().enumerate() {
-                    if ui.selectable_label(g.selected, &g.name).clicked() {
-                        session.select_group(i as u32);
-                    }
-                }
-            });
-            for (i, s) in list.sub_tools.iter().enumerate() {
-                let r = ui.add_sized(
-                    [ui.available_width(), panels::ROW_HEIGHT],
-                    egui::Button::selectable(s.selected, s.name.as_str()),
-                );
-                if r.clicked() {
-                    session.select_sub_tool(i as u32);
-                }
+/// Paints the frame's shapes in order.
+fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
+    let full = ui.max_rect();
+    let mut painter = ui.painter().with_clip_rect(full);
+    let ctx = ui.ctx().clone();
+    let ppp = ctx.pixels_per_point();
+    let o = full.min.to_vec2();
+    let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y) + o, vec2(w, h));
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    for s in &frame.shapes {
+        match s {
+            Shape::Rect { x, y, w, h, colour, radius } => {
+                painter.rect_filled(r(*x, *y, *w, *h), *radius, argb(*colour));
             }
-            ui.separator();
-            for row in rows {
-                property(ui, session, row);
+            Shape::Outline { x, y, w, h, colour, width, radius } => {
+                let stroke = Stroke::new(*width, argb(*colour));
+                painter.rect_stroke(r(*x, *y, *w, *h), *radius, stroke, egui::StrokeKind::Inside);
             }
-            if ui.button("Reset to default").clicked() {
-                session.reset_sub_tool();
+            Shape::Line { x0, y0, x1, y1, colour, width } => {
+                painter.line_segment([pos2(*x0, *y0) + o, pos2(*x1, *y1) + o], Stroke::new(*width, argb(*colour)));
             }
-        });
-    });
-}
-
-/// The layer panel: the chosen layer's mode and opacity, the buttons, and the layers top first.
-fn layer_panel(ui: &mut Ui, session: &Session, rect: Rect) {
-    ui.painter().rect_filled(rect, 0, c(panels::BACKGROUND));
-    ui.painter().line_segment([rect.left_top(), rect.right_top()], (1.0, c(panels::DIVIDER)));
-    ui.painter().line_segment([rect.left_top(), rect.left_bottom()], (1.0, c(panels::DIVIDER)));
-    let p: LayerPanel = session.layer_panel();
-    let inner = rect.shrink(8.0);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-        ui.set_max_width(inner.width());
-        ui.visuals_mut().override_text_color = Some(c(chrome::TEXT));
-        ui.visuals_mut().selection.bg_fill = c(panels::SELECTED);
-        // the mode's list and the opacity's number take their room; the slider the rest
-        ui.spacing_mut().slider_width = (inner.width() - 110.0 - 90.0).max(40.0);
-        ui.horizontal(|ui| {
-            let mut mode = p.mode as usize;
-            let shown = p.modes.get(mode).cloned().unwrap_or_default();
-            egui::ComboBox::from_id_salt("layer mode").selected_text(shown).width(110.0).show_ui(ui, |ui| {
-                for (i, m) in p.modes.iter().enumerate() {
-                    ui.selectable_value(&mut mode, i, m);
-                }
-            });
-            if mode != p.mode as usize {
-                session.set_layer_mode(mode as u32);
+            Shape::Disc { x, y, r: rad, colour } => {
+                painter.circle_filled(pos2(*x, *y) + o, *rad, argb(*colour));
             }
-            let mut opacity = p.opacity;
-            let slider = egui::Slider::new(&mut opacity, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix(" %");
-            if ui.add(slider).changed() {
-                session.set_layer_opacity(opacity);
+            Shape::Ring { x, y, r: rad, colour, width } => {
+                painter.circle_stroke(pos2(*x, *y) + o, *rad, Stroke::new(*width, argb(*colour)));
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for b in &p.buttons {
-                if ui.add_enabled(b.enabled, egui::Button::selectable(b.on, b.label.as_str())).clicked() {
-                    session.layer_action(b.action);
-                }
+            Shape::Text { x, y, w, h, text, size, colour, align } => {
+                let b = r(*x, *y, *w, *h);
+                let (at, anchor) = match align {
+                    Align::Left => (pos2(b.left(), b.center().y), Align2::LEFT_CENTER),
+                    Align::Centre => (b.center(), Align2::CENTER_CENTER),
+                    Align::Right => (pos2(b.right(), b.center().y), Align2::RIGHT_CENTER),
+                };
+                let clip = painter.clip_rect().intersect(b.expand(1.0));
+                painter.with_clip_rect(clip).text(at, anchor, text, FontId::proportional(*size), argb(*colour));
             }
-        });
-        // the chosen text layer's text
-        if let Some(text) = &p.text {
-            let mut edited = text.clone();
-            let field = egui::TextEdit::multiline(&mut edited).desired_rows(2).desired_width(f32::INFINITY);
-            if ui.add(field).changed() {
-                session.set_layer_text(edited);
+            Shape::Glyph { x, y, w, h, icon, colour } => {
+                let px = (w * ppp).round().clamp(1.0, 512.0) as u32;
+                let tex = state.icons.entry((*icon, px)).or_insert_with(|| {
+                    let mask = craftstudiopaint_core::ui::icons::mask(*icon, px);
+                    let rgba: Vec<u8> = mask.iter().flat_map(|a| [255, 255, 255, *a]).collect();
+                    let img = egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], &rgba);
+                    ctx.load_texture(format!("icon {icon:?} {px}"), img, TextureOptions::LINEAR)
+                });
+                painter.image(tex.id(), r(*x, *y, *w, *h), whole, argb(*colour));
             }
-        }
-        ui.separator();
-        egui::ScrollArea::vertical().id_salt("layers").auto_shrink([false, false]).show(ui, |ui| {
-            for row in &p.rows {
-                ui.horizontal(|ui| {
-                    ui.add_space(row.depth as f32 * panels::LAYER_INDENT);
-                    let mut visible = row.visible;
-                    if ui.checkbox(&mut visible, "").changed() {
-                        session.set_layer_visible(row.id, visible);
-                    }
-                    if row.folder {
-                        let arrow = if row.open { "v" } else { ">" };
-                        if ui.small_button(arrow).clicked() {
-                            session.set_folder_open(row.id, !row.open);
+            Shape::Image { x, y, w, h, id, version } => {
+                let current = state.images.get(id).is_some_and(|(v, _)| v == version);
+                if !current && let Some(img) = session.ui_image(*id) {
+                    let size = [img.width as usize, img.height as usize];
+                    let picture = egui::ColorImage::from_rgba_unmultiplied(size, &img.rgba);
+                    match state.images.get_mut(id) {
+                        Some((v, tex)) => {
+                            tex.set(picture, TextureOptions::LINEAR);
+                            *v = img.version;
+                        }
+                        None => {
+                            let tex = ctx.load_texture(format!("image {id}"), picture, TextureOptions::LINEAR);
+                            state.images.insert(*id, (img.version, tex));
                         }
                     }
-                    let text = if row.flags.is_empty() {
-                        format!("{}\n{}", row.summary, row.name)
-                    } else {
-                        format!("{}  {}\n{}", row.summary, row.flags, row.name)
-                    };
-                    let r = ui.add_sized(
-                        [ui.available_width(), panels::LAYER_ROW_HEIGHT],
-                        egui::Button::selectable(row.selected, text),
-                    );
-                    if r.clicked() {
-                        session.select_layer(row.id);
-                    }
-                });
-            }
-        });
-    });
-}
-
-/// One row of the sub tool's settings.
-fn property(ui: &mut Ui, session: &Session, row: craftstudiopaint_core::PropertyRow) {
-    ui.label(&row.label);
-    match row.control {
-        Control::Slider { min, max, step, value, unit, log } => {
-            let mut v = value;
-            let slider = egui::Slider::new(&mut v, min..=max).step_by(f64::from(step)).logarithmic(log).suffix(unit);
-            if ui.add_sized([ui.available_width(), 20.0], slider).changed() {
-                session.set_property(row.item, v);
-            }
-        }
-        Control::Toggle { on } => {
-            let mut v = on;
-            if ui.checkbox(&mut v, "").changed() {
-                session.set_property(row.item, if v { 1.0 } else { 0.0 });
-            }
-        }
-        Control::Choice { options, selected } => {
-            let mut v = selected as usize;
-            let shown = options.get(v).cloned().unwrap_or_default();
-            egui::ComboBox::from_id_salt(("property", row.item)).selected_text(shown).show_ui(ui, |ui| {
-                for (i, o) in options.iter().enumerate() {
-                    ui.selectable_value(&mut v, i, o);
                 }
-            });
-            if v != selected as usize {
-                session.set_property(row.item, v as f32);
+                if let Some((_, tex)) = state.images.get(id) {
+                    painter.image(tex.id(), r(*x, *y, *w, *h), whole, Color32::WHITE);
+                }
             }
-        }
-    }
-    ui.add_space(4.0);
-}
-
-/// The bar and its buttons, as the core lays them out.
-fn top_bar(ui: &mut Ui, session: &Session, bar: Rect, layout: Bar) {
-    let p = ui.painter().clone();
-    p.rect_filled(bar, 0, c(chrome::BAR));
-    for b in layout.buttons {
-        let at = pos2(bar.left() + b.x, bar.top() + b.y + 6.0);
-        let rect = Rect::from_min_size(at, vec2(b.width - 4.0, b.height - 12.0));
-        let response = ui.interact(rect, ui.scope_id().with(("bar", b.label.as_str())), Sense::click());
-        if b.on {
-            p.rect_filled(rect, 6, c(chrome::BUTTON_ON));
-        } else if response.hovered() && b.enabled {
-            p.rect_filled(rect, 6, c(chrome::BAR).gamma_multiply(1.6));
-        }
-        let colour = if b.enabled { c(chrome::TEXT) } else { c(chrome::TEXT_DISABLED) };
-        p.text(rect.center(), Align2::CENTER_CENTER, &b.label, FontId::proportional(chrome::TEXT_SIZE), colour);
-        if response.clicked() && b.enabled {
-            session.command(b.command);
+            Shape::Checker { x, y, w, h, cell, a, b } => {
+                let area = r(*x, *y, *w, *h);
+                painter.rect_filled(area, 0.0, argb(*a));
+                let cell = cell.max(1.0);
+                let (cols, rows) = ((w / cell).ceil() as i32, (h / cell).ceil() as i32);
+                let checker = painter.with_clip_rect(painter.clip_rect().intersect(area));
+                for j in 0..rows.min(400) {
+                    for i in 0..cols.min(400) {
+                        if (i + j) % 2 == 1 {
+                            let p = area.min + vec2(i as f32 * cell, j as f32 * cell);
+                            checker.rect_filled(Rect::from_min_size(p, vec2(cell, cell)), 0.0, argb(*b));
+                        }
+                    }
+                }
+            }
+            Shape::Clip { x, y, w, h } => painter = ui.painter().with_clip_rect(r(*x, *y, *w, *h).intersect(full)),
+            Shape::Unclip => painter = ui.painter().with_clip_rect(full),
         }
     }
 }
 
-/// A key's name as the core's shortcuts know it.
+/// The text field the core asks for, over its box: typing goes to it, Enter or a press elsewhere
+/// takes it, Escape drops it.
+fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
+    let Some(f) = &frame.field else {
+        state.field_open = false;
+        return;
+    };
+    let origin = ui.max_rect().min;
+    let rect = Rect::from_min_size(origin + vec2(f.x, f.y), vec2(f.w, f.h));
+    let mut text = f.text.clone();
+    let mut done = None;
+    egui::Area::new(egui::Id::unique("core field")).fixed_pos(rect.min).order(egui::Order::Foreground).show(
+        ui.ctx(),
+        |ui| {
+            let edit = egui::TextEdit::singleline(&mut text)
+                .desired_width(rect.width() - 8.0)
+                .font(FontId::proportional(f.size))
+                .text_color(argb(f.colour))
+                .background_color(argb(f.background))
+                .margin(egui::Margin::symmetric(4, 2));
+            let response = ui.add_sized(rect.size(), edit);
+            if !state.field_open {
+                response.request_focus();
+                state.field_open = true;
+            }
+            if response.changed() {
+                session.set_field_text(text.clone());
+            }
+            if response.lost_focus() {
+                done = Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
+            }
+        },
+    );
+    if let Some(commit) = done {
+        session.field_done(commit);
+        state.field_open = false;
+    }
+}
+
+/// A key's name as the core knows it.
 fn key_name(key: egui::Key) -> Option<&'static str> {
     use egui::Key;
     Some(match key {
         Key::Minus => "Minus",
-        Key::Plus => "Plus",
+        Key::Plus | Key::Equals => "Plus",
         Key::Semicolon => "Semicolon",
         Key::OpenBracket => "BracketLeft",
         Key::CloseBracket => "BracketRight",
+        Key::Escape => "Escape",
+        Key::Enter => "Enter",
+        Key::Delete => "Delete",
+        Key::Backspace => "Backspace",
         Key::Num0 => "0",
         Key::Num1 => "1",
         Key::Num2 => "2",
@@ -274,13 +258,13 @@ fn keys(ui: &mut Ui, session: &Session, state: &mut UiState) {
     }
 }
 
-/// Hands the canvas's pointers to the core, in screen pixels.
-fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rect, ppp: f32) {
-    let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
+/// Hands the pointers to the core, in screen pixels: it decides what is the interface's and what
+/// the canvas's.
+fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
     let events = ui.input(|i| i.events.clone());
-    // the session's clock, as its continuous spraying keeps time by
+    let origin = ui.max_rect().min;
     let now = session.now();
-    let px = |p: Pos2| (p.x * ppp, p.y * ppp);
+    let px = |p: Pos2| ((p.x - origin.x) * ppp, (p.y - origin.y) * ppp);
     let send = |id: u64, phase: Phase, kind: PointerKind, at: Pos2, pressure: f32| {
         let (x, y) = px(at);
         session.pointer(PointerEvent::new(id, phase, kind, x, y, pressure, 0.0, now));
@@ -291,9 +275,6 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                 let key = id.0;
                 let phase = match phase {
                     egui::TouchPhase::Start => {
-                        if !canvas.contains(pos) {
-                            continue;
-                        }
                         state.touches.push(key);
                         Phase::Down
                     }
@@ -316,22 +297,27 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. }
                 if state.touches.is_empty() =>
             {
-                if pressed && canvas.contains(pos) {
+                if pressed {
                     state.mouse_down = true;
                     send(0, Phase::Down, PointerKind::Mouse, pos, 1.0);
-                } else if !pressed && state.mouse_down {
+                } else if state.mouse_down {
                     state.mouse_down = false;
                     send(0, Phase::Up, PointerKind::Mouse, pos, 1.0);
                 }
             }
-            egui::Event::PointerMoved(pos) if state.mouse_down && state.touches.is_empty() => {
-                send(0, Phase::Move, PointerKind::Mouse, pos, 1.0);
+            egui::Event::PointerMoved(pos) if state.touches.is_empty() => {
+                if state.mouse_down {
+                    send(0, Phase::Move, PointerKind::Mouse, pos, 1.0);
+                } else {
+                    let (x, y) = px(pos);
+                    session.hover(x, y);
+                }
             }
             egui::Event::PointerGone if state.mouse_down => {
                 state.mouse_down = false;
-                send(0, Phase::Cancel, PointerKind::Mouse, canvas.center(), 1.0);
+                send(0, Phase::Cancel, PointerKind::Mouse, origin, 1.0);
             }
-            egui::Event::MouseWheel { delta, unit, modifiers, .. } if response.hovered() => {
+            egui::Event::MouseWheel { delta, unit, modifiers, .. } => {
                 // with Shift some systems turn the wheel sideways
                 let d = if delta.y == 0.0 && modifiers.shift { delta.x } else { delta.y };
                 let notches = match unit {
@@ -339,11 +325,82 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     egui::MouseWheelUnit::Line => d / 3.0,
                     egui::MouseWheelUnit::Page => d,
                 };
-                let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(canvas.center());
+                let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(origin);
                 let (x, y) = px(at);
                 session.wheel(x, y, notches, modifiers.shift);
             }
             _ => {}
+        }
+    }
+}
+
+/// Writes `bytes` whole: to a file beside the target, then over it.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".partial");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned()
+}
+
+/// Runs what the core asked for: the system's open and save dialogs, leaving.
+fn requests(session: &Session, state: &mut UiState) {
+    for r in session.take_requests() {
+        match r {
+            UiRequest::Quit => state.quit = true,
+            _ if state.headless => {}
+            UiRequest::Open => {
+                let ext = FileKind::Project.extension();
+                let picked = rfd::FileDialog::new().add_filter(craftstudiopaint_core::APP_NAME, &[ext]).pick_file();
+                let Some(path) = picked else { continue };
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        if session.open_file(file_name(&path), bytes) {
+                            state.path = Some(path);
+                        }
+                    }
+                    Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
+                }
+            }
+            UiRequest::Save { name, kind, ask } => {
+                let known = if kind == FileKind::Project && !ask { state.path.clone() } else { None };
+                let path = match known {
+                    Some(p) => p,
+                    None => {
+                        let filter = match kind {
+                            FileKind::Project => craftstudiopaint_core::APP_NAME,
+                            FileKind::Png => "PNG",
+                            FileKind::Psd => "Photoshop Document",
+                        };
+                        let dialog =
+                            rfd::FileDialog::new().add_filter(filter, &[kind.extension()]).set_file_name(&name);
+                        let Some(p) = dialog.save_file() else { continue };
+                        p
+                    }
+                };
+                let bytes = match session.file_bytes(kind) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        session.tell(e.to_string());
+                        continue;
+                    }
+                };
+                match write_whole(&path, &bytes) {
+                    Ok(()) => {
+                        session.saved(file_name(&path), kind);
+                        if kind == FileKind::Project {
+                            state.path = Some(path);
+                        }
+                    }
+                    Err(e) => session.tell(format!("{} couldn't be saved: {e}", file_name(&path))),
+                }
+            }
         }
     }
 }

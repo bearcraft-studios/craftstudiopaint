@@ -6,7 +6,8 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 Third-party material
 
 The Inter typeface by The Inter Project Authors (SIL Open Font License 1.1, assets/fonts/Inter-OFL.txt)
-is built into crates/engine as the font text layers are drawn in. Every asset added goes in
+is built into crates/engine as the font text layers are drawn in, and both apps draw their interface
+text in it (the Android app carries it as an asset). Every asset added goes in
 ATTRIBUTION.md with its author, source and licence.
 
 The desktop app draws its interface text in egui's default fonts (epaint_default_fonts,
@@ -31,3 +32,8 @@ Both apps (crates/engine) use ab_glyph and ab_glyph_rasterizer (Apache-2.0,
 https://github.com/alexheretic/ab-glyph) with owned_ttf_parser (Apache-2.0,
 https://github.com/alexheretic/owned-ttf-parser) and ttf-parser (MIT OR Apache-2.0,
 https://github.com/harfbuzz/ttf-parser) to draw text layers' glyphs.
+
+Both apps (crates/core) use serde_json (MIT OR Apache-2.0, https://github.com/serde-rs/json),
+miniz_oxide (MIT OR Zlib OR Apache-2.0, https://github.com/Frommi/miniz_oxide) and png (MIT OR
+Apache-2.0, https://github.com/image-rs/image-png) for project files and exports. The desktop app
+uses rfd (MIT, https://github.com/PolyMeilex/rfd) for the system's file dialogs.
