@@ -180,7 +180,13 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
         ui.ctx(),
         |ui| {
             ui.visuals_mut().text_cursor.stroke.color = argb(f.caret);
-            let edit = egui::TextEdit::singleline(&mut text)
+            // a text typed on the canvas: Enter makes a new line
+            let edit = if f.multiline {
+                egui::TextEdit::multiline(&mut text).desired_rows(1)
+            } else {
+                egui::TextEdit::singleline(&mut text)
+            };
+            let edit = edit
                 .desired_width(rect.width() - 8.0)
                 .font(FontId::proportional(f.size))
                 .text_color(argb(f.colour))
@@ -361,13 +367,24 @@ fn requests(session: &Session, state: &mut UiState) {
             UiRequest::Quit => state.quit = true,
             _ if state.headless => {}
             UiRequest::Open => {
+                // our project files, and pictures made elsewhere
                 let ext = FileKind::Project.extension();
-                let picked = rfd::FileDialog::new().add_filter(craftstudiopaint_core::APP_NAME, &[ext]).pick_file();
+                let picked = rfd::FileDialog::new()
+                    .add_filter("All supported files", &[ext, "png", "psd"])
+                    .add_filter(craftstudiopaint_core::APP_NAME, &[ext])
+                    .add_filter("PNG", &["png"])
+                    .add_filter("Photoshop Document", &["psd"])
+                    .pick_file();
                 let Some(path) = picked else { continue };
                 match std::fs::read(&path) {
                     Ok(bytes) => {
+                        let ours = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case(FileKind::Project.extension()));
                         if session.open_file(file_name(&path), bytes) {
-                            state.path = Some(path);
+                            // a picture from elsewhere is saved as a project of its own
+                            state.path = ours.then_some(path);
                         }
                     }
                     Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
@@ -385,7 +402,11 @@ fn requests(session: &Session, state: &mut UiState) {
                         };
                         let dialog =
                             rfd::FileDialog::new().add_filter(filter, &[kind.extension()]).set_file_name(&name);
-                        let Some(p) = dialog.save_file() else { continue };
+                        let Some(p) = dialog.save_file() else {
+                            // what waited on this save (a prompt's) stays undone
+                            session.save_cancelled();
+                            continue;
+                        };
                         p
                     }
                 };
@@ -398,10 +419,10 @@ fn requests(session: &Session, state: &mut UiState) {
                 };
                 match write_whole(&path, &bytes) {
                     Ok(()) => {
-                        session.saved(file_name(&path), kind);
                         if kind == FileKind::Project {
-                            state.path = Some(path);
+                            state.path = Some(path.clone());
                         }
+                        session.saved(file_name(&path), kind);
                     }
                     Err(e) => session.tell(format!("{} couldn't be saved: {e}", file_name(&path))),
                 }

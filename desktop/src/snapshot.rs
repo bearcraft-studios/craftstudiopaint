@@ -3,7 +3,8 @@
 //! turned, layers, kinds, menu, new, prefs, light, settings, sizes, sliders, tablet, tablet-layers,
 //! select, select-settings, select-menu, expand, shrink, lasso, rectangle, ellipse, polyline,
 //! selection-tools, fill, fill-other, fill-tools, gradient, gradient-tools, text, text-tools,
-//! text-typing; any of them prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
+//! text-typing, text-lines, text-vertical, font-list, history, save-prompt, large; any of them
+//! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
 use craftstudiopaint_core::gpu::{Gpu, Renderer, read_texture, wgpu};
@@ -216,6 +217,34 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::Layout(LayoutKind::Tablet));
             return;
         }
+        "large" => {
+            session.with_ui(|ui, e, _| ui.set_scaling(e, craftstudiopaint_core::Scaling::Large));
+            return;
+        }
+        "text-lines" | "text-vertical" => {
+            tool("T", 1, 0);
+            show(Palette::ToolSettings);
+            if scene == "text-vertical" {
+                // the text direction's second button
+                session.set_property(craftstudiopaint_core::panels::TEXT_DIRECTION, 1.0);
+            }
+            mouse(1000.0, 464.0, 1000.0, 464.0);
+            session.with_editor(|e| e.set_editing_text("Ab\nCdefgh"));
+            return;
+        }
+        "font-list" => {
+            session.use_font_folders(craftstudiopaint_core::system_font_folders());
+            tool("T", 1, 0);
+            show(Palette::ToolSettings);
+            session.with_ui(|ui, e, t| {
+                ui.open_choice(
+                    e,
+                    t,
+                    craftstudiopaint_core::ui::ChoiceId::Prop(craftstudiopaint_core::panels::TEXT_FONT),
+                )
+            });
+            return;
+        }
         _ => {}
     }
     let (w, h) = screen;
@@ -270,6 +299,16 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             show(Palette::Layer);
         }
         _ => {}
+    }
+    if scene == "history" {
+        // a few steps more, the last undone, the History palette in front
+        session.layer_action(LayerAction::NewLayer);
+        session.layer_action(LayerAction::NewFolder);
+        session.undo();
+        show(Palette::History);
+    }
+    if scene == "save-prompt" {
+        act(Action::New);
     }
     if scene == "kinds" {
         // a gradient, a tone over it, a vector line in the layer colour and a text

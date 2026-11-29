@@ -72,8 +72,16 @@ impl ApplicationHandler for App {
             }
         };
         let session = Session::new();
-        // the interface's sizes follow whether there is a touch screen (the core's rule)
+        // the interface's sizes follow whether there is a touch screen (the core's rule), unless
+        // the kept settings say otherwise
         session.set_touch_screen(touch_screen::present());
+        session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
+        // the system's fonts for the text tool, listed while the window opens
+        let fonts = Arc::clone(&session);
+        let _ = std::thread::Builder::new().name("fonts".into()).spawn(move || {
+            let n = fonts.use_font_folders(craftstudiopaint_core::system_font_folders());
+            log::info!("{n} font faces listed");
+        });
         self.session = Some(session);
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
             Ok(screen) => {
@@ -91,7 +99,13 @@ impl ApplicationHandler for App {
         let Some(screen) = self.screen.as_mut() else { return };
         let response = screen.egui.on_window_event(&screen.window, &event);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            // closing asks to save a changed document first (the core says when it may go)
+            WindowEvent::CloseRequested => {
+                if let Some(session) = &self.session {
+                    session.request_quit();
+                }
+                screen.window.request_redraw();
+            }
             WindowEvent::Resized(size) => {
                 screen.resize(size.width, size.height);
                 screen.window.request_redraw();
@@ -110,6 +124,7 @@ impl ApplicationHandler for App {
                         self.title = title;
                     }
                     if self.ui.quit {
+                        session.keep_settings();
                         event_loop.exit();
                     }
                 }
@@ -121,6 +136,23 @@ impl ApplicationHandler for App {
             }
         }
     }
+}
+
+/// Where the settings are kept: the system's folder for an app's settings, in a folder named
+/// after the app.
+fn settings_folder() -> std::path::PathBuf {
+    use std::path::PathBuf;
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let home = var("HOME");
+    let base = if cfg!(windows) {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Library").join("Application Support"))
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| home.map(|h| h.join(".config")))
+    };
+    let name: String = APP_NAME.chars().filter(|c| !c.is_whitespace()).collect();
+    base.unwrap_or_else(|| PathBuf::from(".")).join(name).join("settings")
 }
 
 /// The window's icon for now: a plain black square, until the app has its own.
