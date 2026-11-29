@@ -35,6 +35,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         hideSystemBars()
         val model = vm
+        // the settings kept between launches, in the app's own files
+        model.start(java.io.File(filesDir, "settings"))
         // laid out left to right in every language, as the core lays it out
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -68,6 +70,12 @@ class MainActivity : ComponentActivity() {
         }
         if (event.keyCode == KeyEvent.KEYCODE_SPACE) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    /** Leaving the app (or turning the screen off) keeps the settings as they stand. */
+    override fun onStop() {
+        vm.session.keepSettings()
+        super.onStop()
     }
 
     /** The canvas uses the whole screen; the system's bars come back with a swipe from the edge. */

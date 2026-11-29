@@ -5,9 +5,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.core.FileKind
 import io.github.artcraftandroid.craftstudiopaint.core.LayoutKind
 import io.github.artcraftandroid.craftstudiopaint.core.Session
+import io.github.artcraftandroid.craftstudiopaint.core.systemFontFolders
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Keeps the core's session across configuration changes (turning the tablet, a new density), and
@@ -27,6 +32,23 @@ class CanvasViewModel : ViewModel() {
     /** The file the document was last saved to or opened from, and what a save dialog is for. */
     var projectUri: Uri? = null
     var pendingSave: FileKind? = null
+
+    /** Whether the kept settings were read (once a session) and the system's fonts listed. */
+    private var started = false
+
+    /**
+     * Reads the settings kept in [settings] (a folder of the app's own) and keeps them there from
+     * now on, and lists the system's fonts for the text tool in the background: once a session.
+     */
+    fun start(settings: java.io.File) {
+        if (started) return
+        started = true
+        session.setSettingsFolder(settings.absolutePath)
+        viewModelScope.launch(Dispatchers.IO) {
+            session.useFontFolders(systemFontFolders())
+            withContext(Dispatchers.Main) { changedIfInterface() }
+        }
+    }
 
     fun changed() {
         uiSeen = session.uiRevision()

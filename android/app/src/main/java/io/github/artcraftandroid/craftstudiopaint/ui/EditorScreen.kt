@@ -98,7 +98,13 @@ fun EditorScreen(vm: CanvasViewModel) {
         if (uri != null) vm.viewModelScope.launch { openFile(context, vm, uri) }
     }
     val saveProject = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PROJECT) }
+        if (uri != null) {
+            vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PROJECT) }
+        } else {
+            // what waited on this save (the prompt's) stays undone
+            vm.session.saveCancelled()
+            vm.changed()
+        }
     }
     val savePng = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
         if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PNG) }
@@ -259,12 +265,13 @@ private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
             text = it
             vm.session.setFieldText(it)
         },
-        singleLine = true,
+        // a text typed on the canvas: Enter makes a new line
+        singleLine = !f.multiline,
         textStyle = TextStyle(color = argb(f.colour), fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { f.size.dp.toSp() }, fontFamily = inter),
         cursorBrush = SolidColor(argb(f.caret)),
         keyboardOptions = KeyboardOptions(
             keyboardType = if (f.numeric) KeyboardType.Decimal else KeyboardType.Text,
-            imeAction = ImeAction.Done,
+            imeAction = if (f.multiline) ImeAction.Default else ImeAction.Done,
         ),
         keyboardActions = KeyboardActions(onDone = { done(true) }),
         modifier = Modifier
@@ -297,7 +304,9 @@ private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
     if (bytes == null) {
         vm.session.tell("$name couldn't be read.")
     } else if (vm.session.openFile(name, bytes)) {
-        vm.projectUri = uri
+        // a picture from elsewhere (PNG, PSD) is saved as a project of its own
+        val ours = name.endsWith(".${io.github.artcraftandroid.craftstudiopaint.core.projectExtension()}", ignoreCase = true)
+        vm.projectUri = if (ours) uri else null
     }
     vm.changed()
 }
@@ -319,8 +328,8 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, ki
         }
     }
     if (error == null) {
-        vm.session.saved(name, kind)
         if (kind == FileKind.PROJECT) vm.projectUri = uri
+        vm.session.saved(name, kind)
     } else {
         vm.session.tell("$name couldn't be saved ($error).")
     }
