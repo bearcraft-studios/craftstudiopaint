@@ -61,7 +61,24 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   (`crates/core/src/render.rs`, `window.rs`), which also keeps a continuously spraying stroke
   going while the pen is held still; on the desktop the egui app draws the canvas with its own
   device, then the interface over it.
-- **The stand-in panels** (`crates/core/src/panels.rs`, `layers.rs`): the tools, groups and sub
-  tools, and the sub tool's settings as its own list of shown items says, each row's label,
-  control and range decided in the core; the layers top first with their summaries and flags, and
-  the buttons for the chosen layer. Both interfaces draw them generically.
+- **The interface** (`crates/core/src/ui/`) is laid out and run by the core, for both apps:
+  - `layout.rs`: the window's rows and the docks (columns of booths of tabbed palettes; columns
+    collapse to a header or an icon strip, widen and their booths resize); the desktop's and the
+    tablet's default workspaces.
+  - `build.rs`, `palettes.rs`, `dialog.rs`: a frame as a list of plain shapes (rectangles,
+    lines, discs, text, icons, pictures, clips) with the rectangles that take the pointer; menus,
+    the command bar, every palette, the dialogs.
+  - `mod.rs`: the interface's state and what presses, drags, the wheel, keys and typed text do; a
+    press on the interface is the interface's, the rest goes to the canvas (`touch.rs`).
+  - `icons.rs` + `icon_data.rs`: the icons as shapes on a 24-unit grid (drawn by
+    `tools/icons/draw_icons.py`, `docs/icons/STYLE_GUIDE.md`), made into alpha masks at any size.
+  - `images.rs`: the pictures the core makes (the colour wheel, the navigator's preview, layer
+    thumbnails, sub tools' stroke previews), each named by an id and a version.
+  - `theme.rs`: the dark and light colours.
+  The apps paint the shapes in order (egui's painter; Compose's `DrawScope`), show a text field
+  where the core asks for one (their own, for the system's keyboard), and run the system's file
+  dialogs when it asks (`UiRequest`).
+- **Files** (`crates/core/src/files.rs`): the app's own project file (every layer and setting,
+  pictures as compressed tiles), PNG and layered PSD exports.
+- `panels.rs` and `layers.rs` decide the tool settings' rows (label, control, range) and the layer
+  panel's rows and buttons, which the palettes draw.
