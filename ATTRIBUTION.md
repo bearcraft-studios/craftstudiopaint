@@ -12,3 +12,4 @@ them.
 |---|---|---|---|---|
 | `android/app/src/main/res/mipmap-anydpi/ic_launcher.xml`, `android/app/src/main/res/drawable/ic_launcher_foreground.xml` | Placeholder app icon: a plain black tile | Craft Studio Paint contributors | Original work | MIT OR Apache-2.0 |
 | `assets/fonts/Inter-Regular.ttf` | Inter 4.1 (built into `crates/engine`: the font text layers are drawn in) | The Inter Project Authors | <https://github.com/rsms/inter/releases/tag/v4.1> (`Inter-4.1.zip`, `extras/ttf/`; `SOURCE.md` beside it) | SIL OFL 1.1, [`Inter-OFL.txt`](assets/fonts/Inter-OFL.txt) |
+| `crates/engine/src/materials.rs` (drawn in code at run time; no picture files) | Brush tip pictures (59) and paper textures (10) | Craft Studio Paint contributors | Original work: procedural noise and geometry | MIT OR Apache-2.0 |
