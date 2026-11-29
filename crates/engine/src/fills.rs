@@ -1,0 +1,327 @@
+//! What layers that aren't painted show, and the effects that change how a layer shows:
+//!
+//! - **Fill layers** show one colour everywhere (their mask says where).
+//! - **Gradient layers** show a gradient along a line: colour stops from its start to its end,
+//!   straight across (a line) or round its start (a circle), and past its ends either the end
+//!   colours, the gradient again, the gradient mirrored, or nothing.
+//! - **Layer colour** shows a layer's pixels in two colours by their brightness: dark ones in the
+//!   layer colour, light ones in its sub colour, their opacity kept (measured: the colour plus
+//!   (sub − colour) × the pixel's luma; the default colour (62, 140, 236) and white).
+//! - **Tone** (screentone) turns a layer's darkness into black dots on a screen of its frequency
+//!   (lines per inch at the document's resolution) and angle: a pixel is inked where the dot of
+//!   its screen cell covers it, nothing elsewhere (measured: binary dots, black, the rest clear).
+//!
+//! Pixels here are premultiplied 0..1.
+
+use crate::blend::Px;
+use crate::colour::Rgba;
+
+/// The layer colour effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerColour {
+    pub on: bool,
+    /// What dark pixels show as.
+    pub main: Rgba,
+    /// What light pixels show as.
+    pub sub: Rgba,
+}
+
+/// The layer colour a layer starts with (measured: (62, 140, 236)) and its sub colour (white).
+pub const LAYER_COLOUR: Rgba = Rgba::new(62.0 / 255.0, 140.0 / 255.0, 236.0 / 255.0, 1.0);
+
+impl Default for LayerColour {
+    fn default() -> LayerColour {
+        LayerColour { on: false, main: LAYER_COLOUR, sub: Rgba::WHITE }
+    }
+}
+
+impl LayerColour {
+    /// A premultiplied pixel shown in the layer colour (when on).
+    pub fn apply(&self, px: Px) -> Px {
+        let a = px[3];
+        if !self.on || a <= 0.0 {
+            return px;
+        }
+        let [r, g, b] = [px[0] / a, px[1] / a, px[2] / a].map(|v| v.clamp(0.0, 1.0));
+        let t = luma(r, g, b);
+        let mix = |m: f32, s: f32| (m + (s - m) * t).clamp(0.0, 1.0) * a;
+        [mix(self.main.r, self.sub.r), mix(self.main.g, self.sub.g), mix(self.main.b, self.sub.b), a]
+    }
+}
+
+/// A colour's brightness, 0..1 (the luma the layer colour and tone read).
+pub fn luma(r: f32, g: f32, b: f32) -> f32 {
+    0.299 * r + 0.587 * g + 0.114 * b
+}
+
+/// The shape a gradient spreads in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GradientShape {
+    /// Straight across, along the line from its start to its end.
+    Line,
+    /// Round its start, reaching its end at the line's length.
+    Circle,
+}
+
+/// What a gradient shows past its ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GradientEdge {
+    /// The gradient again.
+    Repeat,
+    /// The gradient mirrored, back and forth.
+    Reflect,
+    /// The end colours, on and on.
+    Extend,
+    /// Nothing.
+    Nothing,
+}
+
+/// One colour stop of a gradient: where along it (0..1) and its colour (with its opacity).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientStop {
+    pub at: f32,
+    pub colour: Rgba,
+}
+
+/// A gradient layer's settings. Its colours mix straight between neighbouring stops (the
+/// perceptual mixing the dialog offers is a placeholder until measured).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    /// In order of where they are.
+    pub stops: Vec<GradientStop>,
+    /// The line it runs along, canvas pixels.
+    pub start: (f32, f32),
+    pub end: (f32, f32),
+    pub shape: GradientShape,
+    pub edge: GradientEdge,
+}
+
+impl Gradient {
+    /// A gradient from `from` to `to` down the middle of a `width` × `height` canvas, from its top
+    /// to its bottom (measured: what a new gradient layer starts with, the main drawing colour to
+    /// the sub one).
+    pub fn new_layer(from: Rgba, to: Rgba, width: u32, height: u32) -> Gradient {
+        let x = width as f32 / 2.0;
+        Gradient {
+            stops: vec![
+                GradientStop { at: 0.0, colour: from.clamped() },
+                GradientStop { at: 1.0, colour: to.clamped() },
+            ],
+            start: (x, 0.0),
+            end: (x, height as f32),
+            shape: GradientShape::Line,
+            edge: GradientEdge::Extend,
+        }
+    }
+
+    /// The colour at the centre of pixel (`x`, `y`), premultiplied.
+    pub fn at(&self, x: u32, y: u32) -> Px {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let (dx, dy) = (self.end.0 - self.start.0, self.end.1 - self.start.1);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 <= 1e-6 {
+            0.0
+        } else {
+            match self.shape {
+                GradientShape::Line => ((px - self.start.0) * dx + (py - self.start.1) * dy) / len2,
+                GradientShape::Circle => (px - self.start.0).hypot(py - self.start.1) / len2.sqrt(),
+            }
+        };
+        let t = match self.edge {
+            GradientEdge::Extend => t.clamp(0.0, 1.0),
+            GradientEdge::Repeat => t.rem_euclid(1.0),
+            GradientEdge::Reflect => {
+                let m = t.rem_euclid(2.0);
+                if m > 1.0 { 2.0 - m } else { m }
+            }
+            GradientEdge::Nothing if !(0.0..=1.0).contains(&t) => return [0.0; 4],
+            GradientEdge::Nothing => t,
+        };
+        let c = self.colour_at(t);
+        [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+    }
+
+    /// The colour `t` (0..1) of the way along.
+    pub fn colour_at(&self, t: f32) -> Rgba {
+        let (Some(first), Some(last)) = (self.stops.first(), self.stops.last()) else { return Rgba::TRANSPARENT };
+        if t <= first.at {
+            return first.colour;
+        }
+        for w in self.stops.windows(2) {
+            if let [a, b] = w
+                && t <= b.at
+            {
+                let span = (b.at - a.at).max(1e-6);
+                return a.colour.lerp(b.colour, ((t - a.at) / span).clamp(0.0, 1.0));
+            }
+        }
+        last.colour
+    }
+
+    /// A number standing for the settings (for knowing when to work the layer out again).
+    pub fn key(&self) -> u64 {
+        let mut k: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut add = |v: u32| {
+            for b in v.to_le_bytes() {
+                k ^= u64::from(b);
+                k = k.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for s in &self.stops {
+            add(s.at.to_bits());
+            add(u32::from_le_bytes(s.colour.premultiplied_bytes()));
+        }
+        for v in [self.start.0, self.start.1, self.end.0, self.end.1] {
+            add(v.to_bits());
+        }
+        add(self.shape as u32);
+        add(self.edge as u32);
+        k
+    }
+}
+
+/// The dots a tone draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToneShape {
+    Circle,
+    /// Lines across the screen's angle.
+    Line,
+}
+
+/// A layer's tone (screentone) effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
+    /// Screen lines per inch.
+    pub frequency: f32,
+    /// The screen's angle, degrees.
+    pub angle: f32,
+    pub shape: ToneShape,
+}
+
+/// What a new tone starts with (measured: 60 lines per inch, a density of 40 %, circles at 45°).
+pub const TONE_FREQUENCY: f32 = 60.0;
+pub const TONE_DENSITY: f32 = 0.4;
+pub const TONE_ANGLE: f32 = 45.0;
+
+impl Default for Tone {
+    fn default() -> Tone {
+        Tone { frequency: TONE_FREQUENCY, angle: TONE_ANGLE, shape: ToneShape::Circle }
+    }
+}
+
+impl Tone {
+    /// The pixel at (`x`, `y`) of a layer at `dpi` turned into the tone: black where its cell's
+    /// dot covers it (the dot as big as the pixel is dark, times its opacity), else nothing.
+    pub fn apply(&self, px: Px, x: u32, y: u32, dpi: u32) -> Px {
+        let a = px[3];
+        if a <= 0.0 {
+            return [0.0; 4];
+        }
+        let [r, g, b] = [px[0] / a, px[1] / a, px[2] / a].map(|v| v.clamp(0.0, 1.0));
+        let ink = (1.0 - luma(r, g, b)) * a;
+        if ink <= 0.0 {
+            return [0.0; 4];
+        }
+        let freq = if self.frequency.is_finite() { self.frequency.clamp(1.0, 1000.0) } else { TONE_FREQUENCY };
+        // the screen cell in pixels, never under two
+        let cell = (dpi.max(1) as f32 / freq).max(2.0);
+        let (s, c) = self.angle.to_radians().sin_cos();
+        let (px_, py_) = (x as f32 + 0.5, y as f32 + 0.5);
+        let (u, v) = ((px_ * c + py_ * s) / cell, (-px_ * s + py_ * c) / cell);
+        let (fu, fv) = (u - u.floor() - 0.5, v - v.floor() - 0.5);
+        let threshold = match self.shape {
+            ToneShape::Line => fv.abs() * 2.0,
+            ToneShape::Circle => {
+                // dots grow from the cell's middle; past touching, holes shrink to its corners
+                let d2 = fu * fu + fv * fv;
+                let corner = (0.5 - fu.abs()).powi(2) + (0.5 - fv.abs()).powi(2);
+                let quarter = std::f32::consts::FRAC_PI_4;
+                if d2 <= 0.25 { std::f32::consts::PI * d2 } else { (1.0 - std::f32::consts::PI * corner).max(quarter) }
+            }
+        };
+        if ink > threshold { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] }
+    }
+
+    pub fn key(&self) -> u64 {
+        (u64::from(self.frequency.to_bits()) << 32) ^ u64::from(self.angle.to_bits()) ^ ((self.shape as u64) << 63)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(p: Px) -> [u8; 4] {
+        p.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+
+    #[test]
+    fn layer_colour_shows_pixels_by_their_brightness_as_measured() {
+        let lc = LayerColour { on: true, ..LayerColour::default() };
+        // grey 160, the green and the blue of the measurement, opaque
+        for (c, want) in [
+            ([160u8, 160, 160], [183u8, 212, 248]),
+            ([90, 200, 80], [178, 209, 247]),
+            ([40, 100, 210], [133, 182, 243]),
+        ] {
+            let px = [c[0], c[1], c[2]].map(|v| f32::from(v) / 255.0);
+            let got = bytes(lc.apply([px[0], px[1], px[2], 1.0]));
+            for i in 0..3 {
+                assert!((i16::from(got[i]) - i16::from(want[i])).abs() <= 1, "{c:?}: {got:?} vs {want:?}");
+            }
+        }
+        // its opacity kept (grey 160 at half: (219, 234, 252) over white, measured)
+        let half = lc.apply([160.0 / 255.0 * 0.5, 160.0 / 255.0 * 0.5, 160.0 / 255.0 * 0.5, 0.5]);
+        let over_white = [0, 1, 2].map(|i| ((half[i] + (1.0 - half[3])) * 255.0).round() as i16);
+        for (got, want) in over_white.into_iter().zip([219, 234, 252]) {
+            assert!((got - want).abs() <= 1, "{over_white:?}");
+        }
+        // off: unchanged
+        assert_eq!(LayerColour::default().apply([0.2, 0.3, 0.4, 1.0]), [0.2, 0.3, 0.4, 1.0]);
+    }
+
+    #[test]
+    fn a_new_gradient_runs_down_the_canvas_from_the_main_colour_to_the_sub() {
+        let blue = Rgba::from_rgb_hex(0x2864D2);
+        let g = Gradient::new_layer(blue, Rgba::WHITE, 1600, 1200);
+        assert_eq!(g.start, (800.0, 0.0));
+        assert_eq!(g.end, (800.0, 1200.0));
+        assert_eq!(bytes(g.at(1500, 0)), [40, 100, 210, 255]);
+        assert_eq!(bytes(g.at(10, 1199)), [255, 255, 255, 255]);
+        // straight mixing half way (the measured perceptual mixing is darker: not yet modelled)
+        let mid = bytes(g.at(0, 600));
+        assert!((i16::from(mid[0]) - 148).abs() <= 1, "{mid:?}");
+        // edges: repeat, reflect and nothing past the end; a circle round its start
+        let mut e = Gradient { start: (0.0, 0.0), end: (100.0, 0.0), ..g.clone() };
+        e.edge = GradientEdge::Repeat;
+        assert_eq!(bytes(e.at(110, 0))[0], bytes(e.at(10, 0))[0]);
+        e.edge = GradientEdge::Reflect;
+        assert_eq!(bytes(e.at(189, 0))[0], bytes(e.at(10, 0))[0]);
+        e.edge = GradientEdge::Nothing;
+        assert_eq!(e.at(150, 0), [0.0; 4]);
+        e.shape = GradientShape::Circle;
+        assert_eq!(bytes(e.at(0, 49)), bytes(e.at(49, 0)));
+        assert_ne!(g.key(), e.key());
+    }
+
+    #[test]
+    fn a_tone_turns_darkness_into_black_dots() {
+        let t = Tone::default();
+        // a 40 % grey (the new tone layer's fill) at 600 dpi: cells of 10 px, about 40 % inked
+        let grey = 1.0 - TONE_DENSITY;
+        let mut inked = 0;
+        for y in 0..200 {
+            for x in 0..200 {
+                let p = t.apply([grey, grey, grey, 1.0], x, y, 600);
+                assert!(p == [0.0; 4] || p == [0.0, 0.0, 0.0, 1.0]);
+                inked += usize::from(p[3] > 0.0);
+            }
+        }
+        let share = inked as f32 / 40_000.0;
+        assert!((share - 0.4).abs() < 0.03, "{share}");
+        // white and clear pixels draw nothing; black draws everywhere
+        assert_eq!(t.apply([1.0; 4], 3, 3, 600), [0.0; 4]);
+        assert_eq!(t.apply([0.0; 4], 3, 3, 600), [0.0; 4]);
+        assert_eq!(t.apply([0.0, 0.0, 0.0, 1.0], 3, 3, 600), [0.0, 0.0, 0.0, 1.0]);
+    }
+}

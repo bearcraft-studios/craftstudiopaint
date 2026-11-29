@@ -656,6 +656,9 @@ dependencies = [
 [[package]]
 name = "craftstudiopaint-engine"
 version = "0.0.1"
+dependencies = [
+ "ab_glyph",
+]
 
 [[package]]
 name = "craftstudiopaint-gpu"

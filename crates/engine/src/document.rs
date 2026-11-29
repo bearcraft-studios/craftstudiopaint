@@ -1,14 +1,21 @@
 //! A document: one canvas of a size and resolution, its paper, and its layers bottom to top, some
 //! of them folders holding more layers.
 //!
-//! A layer has a blending mode (a folder may also pass through), an opacity, and flags: hidden,
-//! clipped to the layer under it, locked, its transparent pixels locked, a reference layer, a draft
-//! layer. It may have a mask. A copy is cheap (the pictures share their tiles), which is how undo
-//! keeps its steps.
+//! A layer is a raster layer (painted pixels), a vector layer (strokes kept as paths, its pixels
+//! drawn from them), a fill layer (one colour), a gradient layer, a text layer, or a folder. It has
+//! a blending mode (a folder may also pass through), an opacity, and flags: hidden, clipped to the
+//! layer under it, locked, its transparent pixels locked, a reference layer, a draft layer. It may
+//! have a mask, a layer colour and a tone effect. A copy is cheap (the pictures share their tiles,
+//! the vector strokes are shared), which is how undo keeps its steps.
+
+use std::sync::Arc;
 
 use crate::colour::Rgba;
+use crate::fills::{Gradient, LayerColour, TONE_DENSITY, Tone};
 use crate::raster::Raster;
 use crate::subtool::BlendMode;
+use crate::text::TextBox;
+use crate::vector::VectorStroke;
 
 /// The canvas's size limits, pixels each way.
 pub const MIN_SIDE: u32 = 1;
@@ -61,6 +68,27 @@ pub const LAYER_MODES: [BlendMode; 28] = [
 pub enum LayerKind {
     Raster,
     Folder,
+    /// Strokes kept as paths; its pixels are drawn from them.
+    Vector,
+    /// One colour everywhere (its mask says where).
+    Fill,
+    Gradient,
+    /// A block of text; its pixels are drawn from it.
+    Text,
+}
+
+impl LayerKind {
+    /// A short name of the kind, as the stand-in panel shows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            LayerKind::Raster => "raster",
+            LayerKind::Folder => "folder",
+            LayerKind::Vector => "vector",
+            LayerKind::Fill => "fill",
+            LayerKind::Gradient => "gradient",
+            LayerKind::Text => "text",
+        }
+    }
 }
 
 /// How a layer goes onto what is under it.
@@ -121,11 +149,24 @@ pub struct Layer {
     pub draft: bool,
     /// A folder shows its layers in the layer palette.
     pub open: bool,
-    /// A raster layer's picture (a folder's stays clear).
+    /// A raster layer's picture; a vector or text layer's drawn from its strokes or text (a
+    /// folder's, a fill's and a gradient's stay clear).
     pub pixels: Raster,
     pub mask: Option<Mask>,
     /// A folder's layers, bottom to top.
     pub children: Vec<Layer>,
+    /// Shows the layer in two colours by brightness (when on).
+    pub colour: LayerColour,
+    /// Turns the layer's darkness into screentone dots.
+    pub tone: Option<Tone>,
+    /// A fill layer's colour.
+    pub fill: Rgba,
+    /// A gradient layer's gradient.
+    pub gradient: Option<Gradient>,
+    /// A vector layer's strokes, bottom to top.
+    pub strokes: Vec<Arc<VectorStroke>>,
+    /// A text layer's text.
+    pub text: Option<TextBox>,
 }
 
 impl Layer {
@@ -136,7 +177,7 @@ impl Layer {
             kind,
             visible: true,
             opacity: 1.0,
-            blend: if kind == LayerKind::Folder { LayerBlend::Through } else { LayerBlend::Mode(BlendMode::Normal) },
+            blend: LayerBlend::Mode(BlendMode::Normal),
             clip: false,
             locked: false,
             lock_alpha: false,
@@ -146,6 +187,12 @@ impl Layer {
             pixels: Raster::new(width, height),
             mask: None,
             children: Vec::new(),
+            colour: LayerColour::default(),
+            tone: None,
+            fill: Rgba::WHITE,
+            gradient: None,
+            strokes: Vec::new(),
+            text: None,
         }
     }
 
@@ -153,9 +200,20 @@ impl Layer {
         self.kind == LayerKind::Folder
     }
 
-    /// Whether strokes can go onto this layer (or its mask): a visible, unlocked raster layer.
+    /// Whether strokes can go onto this layer: a visible, unlocked raster or vector layer.
     pub fn paintable(&self) -> bool {
-        self.kind == LayerKind::Raster && self.visible && !self.locked
+        matches!(self.kind, LayerKind::Raster | LayerKind::Vector) && self.visible && !self.locked
+    }
+
+    /// Whether strokes can go onto this layer's mask: any visible, unlocked layer with one.
+    pub fn mask_paintable(&self) -> bool {
+        self.mask.is_some() && self.visible && !self.locked
+    }
+
+    /// Whether the layer shows something everywhere (a fill or a gradient), not only where it
+    /// has pixels.
+    pub fn covers_all(&self) -> bool {
+        matches!(self.kind, LayerKind::Fill | LayerKind::Gradient)
     }
 }
 
@@ -207,12 +265,17 @@ impl Document {
         (self.width, self.height)
     }
 
-    /// A new layer of `kind`, not yet placed, named with the next free number ("Layer n",
-    /// "Folder n").
+    /// A new layer of `kind`, not yet placed, named with the next free number ("Layer n" for
+    /// raster and vector layers, "Folder n", "Fill n", "Gradient n"; measured).
     fn make(&mut self, kind: LayerKind) -> Layer {
         let id = self.next_id;
         self.next_id += 1;
-        let prefix = if kind == LayerKind::Folder { "Folder" } else { "Layer" };
+        let prefix = match kind {
+            LayerKind::Folder => "Folder",
+            LayerKind::Fill => "Fill",
+            LayerKind::Gradient => "Gradient",
+            LayerKind::Raster | LayerKind::Vector | LayerKind::Text => "Layer",
+        };
         let mut names = Vec::new();
         visit(&self.layers, 0, &mut |_, l| names.push(l.name.clone()));
         let n = (1..).find(|n| !names.contains(&format!("{prefix} {n}"))).unwrap_or(1);
@@ -231,8 +294,13 @@ impl Document {
     /// such layer); returns its id.
     pub fn add_above(&mut self, above: Option<LayerId>, kind: LayerKind) -> LayerId {
         let layer = self.make(kind);
-        let id = layer.id;
         // never deeper than the folders may nest
+        self.place_above(above, layer)
+    }
+
+    /// Puts `layer` just above `above` (as [`Document::add_above`] places a new one); its id.
+    fn place_above(&mut self, above: Option<LayerId>, layer: Layer) -> LayerId {
+        let id = layer.id;
         let place = above.and_then(|a| self.place(a)).filter(|p| self.depth_of(p.parent) < MAX_DEPTH);
         match place.and_then(|p| self.list_mut(p.parent).map(|list| (p, list))) {
             Some((p, list)) => {
@@ -242,6 +310,60 @@ impl Document {
             None => self.layers.push(layer),
         }
         id
+    }
+
+    /// Adds a fill layer of `colour` above `above`, with a mask showing all of it (measured: a
+    /// new fill layer comes with its mask).
+    pub fn add_fill(&mut self, above: Option<LayerId>, colour: Rgba) -> LayerId {
+        let mut l = self.make(LayerKind::Fill);
+        l.fill = colour.clamped().with_alpha(1.0);
+        l.mask = Some(Mask { hidden: Raster::new(self.width, self.height), enabled: true });
+        self.place_above(above, l)
+    }
+
+    /// Adds a gradient layer from `main` to `sub` down the canvas above `above`, with a mask
+    /// (measured).
+    pub fn add_gradient(&mut self, above: Option<LayerId>, main: Rgba, sub: Rgba) -> LayerId {
+        let mut l = self.make(LayerKind::Gradient);
+        l.gradient = Some(Gradient::new_layer(main, sub, self.width, self.height));
+        l.mask = Some(Mask { hidden: Raster::new(self.width, self.height), enabled: true });
+        self.place_above(above, l)
+    }
+
+    /// Adds a tone layer above `above`: a fill layer of the tone's density (40 % grey) with the
+    /// tone effect on, and a mask (measured: named as a fill layer).
+    pub fn add_tone(&mut self, above: Option<LayerId>) -> LayerId {
+        let grey = 1.0 - TONE_DENSITY;
+        let id = self.add_fill(above, Rgba::new(grey, grey, grey, 1.0));
+        if let Some(l) = self.layer_mut(id) {
+            l.tone = Some(Tone::default());
+        }
+        id
+    }
+
+    /// Adds a text layer of `text` above `above`, named by what it says; its pixels drawn.
+    pub fn add_text(&mut self, above: Option<LayerId>, text: TextBox) -> LayerId {
+        let mut l = self.make(LayerKind::Text);
+        l.name = text.name();
+        l.pixels = text.render(self.width, self.height, self.dpi);
+        l.text = Some(text);
+        self.place_above(above, l)
+    }
+
+    /// Draws a vector or text layer's pixels again from its strokes or text.
+    pub fn redraw(&mut self, id: LayerId) {
+        let (w, h, dpi) = (self.width, self.height, self.dpi);
+        if let Some(l) = self.layer_mut(id) {
+            match l.kind {
+                LayerKind::Vector => l.pixels = crate::vector::render(&l.strokes, w, h),
+                LayerKind::Text => {
+                    if let Some(t) = &l.text {
+                        l.pixels = t.render(w, h, dpi);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
@@ -455,7 +577,8 @@ mod tests {
         let one = d.layers[0].id;
         let folder = d.add_above(Some(one), LayerKind::Folder);
         let f = d.layer(folder).unwrap();
-        assert_eq!((f.name.as_str(), f.blend, f.is_folder()), ("Folder 1", LayerBlend::Through, true));
+        // a new folder is Normal (measured), not passing through
+        assert_eq!((f.name.as_str(), f.blend, f.is_folder()), ("Folder 1", LayerBlend::Mode(BlendMode::Normal), true));
         // a layer added above the folder, then moved down into it
         let two = d.add_above(Some(folder), LayerKind::Raster);
         assert_eq!(d.place(two), Some(Place { parent: None, index: 2 }));
@@ -481,6 +604,28 @@ mod tests {
         assert!(d.remove(three).is_some());
         assert!(d.remove(one).is_none());
         assert_eq!(d.raster_count(), 1);
+    }
+
+    #[test]
+    fn layers_of_every_kind_take_their_names_and_fills_and_gradients_their_masks() {
+        let mut d = Document::new(64, 64, 72);
+        let one = d.layers[0].id;
+        let vector = d.add_above(Some(one), LayerKind::Vector);
+        let fill = d.add_fill(Some(vector), Rgba::BLACK);
+        let gradient = d.add_gradient(Some(fill), Rgba::BLACK, Rgba::WHITE);
+        let tone = d.add_tone(Some(gradient));
+        let names: Vec<&str> = d.listed().into_iter().map(|(_, l)| l.name.as_str()).collect();
+        // measured: a vector layer counts as a layer, a tone layer as a fill
+        assert_eq!(names, vec!["Fill 2", "Gradient 1", "Fill 1", "Layer 2", "Layer 1"]);
+        for id in [fill, gradient, tone] {
+            let l = d.layer(id).unwrap();
+            assert!(l.mask.as_ref().is_some_and(|m| m.enabled && m.hidden.is_clear()));
+            assert!(l.covers_all() && !l.paintable() && l.mask_paintable());
+        }
+        assert!(d.layer(tone).unwrap().tone.is_some() && d.layer(fill).unwrap().tone.is_none());
+        assert!(d.layer(vector).unwrap().paintable());
+        let grey = d.layer(tone).unwrap().fill;
+        assert!((grey.r - 0.6).abs() < 1e-6 && grey.r == grey.b && grey.a == 1.0, "{grey:?}");
     }
 
     #[test]

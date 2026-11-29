@@ -7,7 +7,10 @@
 //!   through puts its layers straight onto what is under it, faded by its opacity and mask.
 //! - Layers clipped to the one under them (the first not clipped) change its picture only where it
 //!   has paint, keeping its opacity; the clipping layer and the ones clipped to it then go on
-//!   together by its mode and opacity. Hidden layers show nothing, nor do the ones clipped to them.
+//!   together by its mode, opacity and mask (all measured). Hidden layers show nothing, nor do the
+//!   ones clipped to them.
+//! - A fill or gradient layer shows its colours everywhere; a vector or text layer its drawn
+//!   pixels. A layer's tone turns its own pixels into dots, then its layer colour recolours them.
 //!
 //! [`Composite`] keeps the result and works out again only the tiles whose layers changed.
 
@@ -117,7 +120,7 @@ pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
         [0.0; 4]
     };
     let mut buf = vec![paper; TILE_PX];
-    compose_list(&doc.layers, &mut buf, tx, ty);
+    compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi);
     buf
 }
 
@@ -127,8 +130,8 @@ pub fn pixel(doc: &Document, x: u32, y: u32) -> Px {
     buf.get(((y % TILE) * TILE + x % TILE) as usize).copied().unwrap_or([0.0; 4])
 }
 
-/// `layers` (bottom to top) worked onto `back`.
-fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32) {
+/// `layers` (bottom to top) worked onto `back` (at the document's `dpi`, for tones).
+fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
     let mut i = 0;
     while let Some(base) = layers.get(i) {
         // the layers clipped to this one: those right above it with the flag
@@ -142,13 +145,13 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32) {
             continue;
         }
         let shown: Vec<&Layer> = clipped.iter().filter(|l| l.visible).collect();
-        if base.is_folder() && base.blend == LayerBlend::Through && shown.is_empty() {
-            through(base, back, tx, ty);
+        if base.is_folder() && base.blend == LayerBlend::Through && shown.is_empty() && plain(base) {
+            through(base, back, tx, ty, dpi);
             continue;
         }
-        let mut own = content(base, tx, ty);
+        let mut own = content(base, tx, ty, dpi);
         for c in shown {
-            let theirs = content(c, tx, ty);
+            let theirs = content(c, tx, ty, dpi);
             let fade = c.opacity.clamp(0.0, 1.0);
             let mode = mode_of(c);
             for ((o, s), k) in own.iter_mut().zip(&theirs).zip(mask_factors(c, tx, ty)) {
@@ -161,20 +164,45 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32) {
     }
 }
 
-/// A layer's own pixels in a tile (a folder's layers worked out on their own), before its
-/// opacity and mask.
-fn content(layer: &Layer, tx: u32, ty: u32) -> Buf {
-    match layer.kind {
-        LayerKind::Raster => match layer.pixels.tile(tx, ty) {
+/// Whether a layer has no effect of its own (a tone or a layer colour).
+fn plain(layer: &Layer) -> bool {
+    layer.tone.is_none() && !layer.colour.on
+}
+
+/// A layer's own pixels in a tile (a folder's layers worked out on their own), its tone and layer
+/// colour applied, before its opacity and mask.
+fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32) -> Buf {
+    let mut buf = match layer.kind {
+        LayerKind::Raster | LayerKind::Vector | LayerKind::Text => match layer.pixels.tile(tx, ty) {
             Some(t) => t.px.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect(),
             None => vec![[0.0; 4]; TILE_PX],
         },
         LayerKind::Folder => {
             let mut buf = vec![[0.0; 4]; TILE_PX];
-            compose_list(&layer.children, &mut buf, tx, ty);
+            compose_list(&layer.children, &mut buf, tx, ty, dpi);
             buf
         }
+        LayerKind::Fill => {
+            let c = layer.fill.clamped();
+            vec![[c.r * c.a, c.g * c.a, c.b * c.a, c.a]; TILE_PX]
+        }
+        LayerKind::Gradient => match &layer.gradient {
+            Some(g) => (0..TILE_PX as u32).map(|i| g.at(tx * TILE + i % TILE, ty * TILE + i / TILE)).collect(),
+            None => vec![[0.0; 4]; TILE_PX],
+        },
+    };
+    if let Some(tone) = &layer.tone {
+        for (i, p) in buf.iter_mut().enumerate() {
+            let i = i as u32;
+            *p = tone.apply(*p, tx * TILE + i % TILE, ty * TILE + i / TILE, dpi);
+        }
     }
+    if layer.colour.on {
+        for p in buf.iter_mut() {
+            *p = layer.colour.apply(*p);
+        }
+    }
+    buf
 }
 
 /// How much of each pixel a layer's mask lets through (all of it without a mask, or with it off).
@@ -207,9 +235,9 @@ fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32) {
 
 /// A folder passing through: its layers straight onto `back`, the change faded by the folder's
 /// opacity and mask.
-fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32) {
+fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
     let before = back.clone();
-    compose_list(&folder.children, back, tx, ty);
+    compose_list(&folder.children, back, tx, ty, dpi);
     let fade = folder.opacity.clamp(0.0, 1.0);
     let factors = mask_factors(folder, tx, ty);
     if fade >= 1.0 && factors.iter().all(|k| *k >= 1.0) {
@@ -229,10 +257,15 @@ fn properties_key(doc: &Document) -> u64 {
         h.add(list.len() as u64);
         for l in list {
             h.add(l.id);
-            h.add(u64::from(l.visible) | u64::from(l.clip) << 1 | u64::from(l.is_folder()) << 2);
+            h.add(u64::from(l.visible) | u64::from(l.clip) << 1 | (l.kind as u64) << 2);
             h.add(u64::from(l.opacity.to_bits()));
             h.add(l.blend.code() as u64);
             h.add(l.mask.as_ref().map_or(0, |m| 1 + u64::from(m.enabled)));
+            h.add(u64::from(u32::from_le_bytes(l.fill.premultiplied_bytes())));
+            h.add(l.gradient.as_ref().map_or(0, |g| g.key()));
+            h.add(l.tone.as_ref().map_or(0, |t| t.key()));
+            let c = &l.colour;
+            h.add(u64::from(c.on) << 63 | u64::from(c.main.rgb_hex()) << 24 | u64::from(c.sub.rgb_hex()));
             go(&l.children, h);
         }
     }
@@ -250,7 +283,7 @@ fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
         for l in list {
             let v = l.pixels.tile_version(tx, ty);
             let m = l.mask.as_ref().map_or(0, |m| m.hidden.tile_version(tx, ty));
-            *painted |= v != 0;
+            *painted |= v != 0 || l.covers_all();
             h.add(v);
             h.add(m);
             go(&l.children, h, painted, tx, ty);
@@ -282,6 +315,10 @@ mod tests {
     use crate::colour::Rgba;
     use crate::document::{LayerKind, Mask};
     use crate::geom::IRect;
+
+    fn fill_rect(raster: &mut Raster, rect: IRect, rgba: [u8; 4]) {
+        fill(raster, rect, rgba);
+    }
 
     /// A document of `w` × `h` on white paper with its first layer filled with `rgba` (straight
     /// bytes) over `rect`.
@@ -362,6 +399,7 @@ mod tests {
         // a folder holding a multiply layer: through, it multiplies with the layer under the
         // folder; on its own (normal), with nothing, so it just goes over
         let folder = d.add_above(Some(one), LayerKind::Folder);
+        d.layer_mut(folder).unwrap().blend = LayerBlend::Through;
         let inner = d.add_above(Some(folder), LayerKind::Raster);
         assert!(d.shift(inner, false));
         fill(&mut d.layer_mut(inner).unwrap().pixels, IRect::new(0, 0, 64, 64), [100, 100, 100, 255]);
@@ -373,6 +411,50 @@ mod tests {
         d.layer_mut(folder).unwrap().blend = LayerBlend::Through;
         d.layer_mut(folder).unwrap().opacity = 0.5;
         assert_eq!(bytes(&d, 10, 10), [139, 139, 139, 255]);
+    }
+
+    #[test]
+    fn fill_gradient_tone_text_and_vector_layers_show_with_their_effects() {
+        let mut d = Document::new(128, 128, 72);
+        let one = d.layers[0].id;
+        // a fill layer of blue, its mask hiding the right half
+        let fill = d.add_fill(Some(one), Rgba::from_rgb_hex(0x2864D2));
+        assert_eq!(bytes(&d, 10, 10), [40, 100, 210, 255]);
+        if let Some(m) = d.layer_mut(fill).and_then(|l| l.mask.as_mut()) {
+            fill_rect(&mut m.hidden, IRect::new(64, 0, 128, 128), [0, 0, 0, 255]);
+        }
+        assert_eq!(bytes(&d, 100, 10), [255, 255, 255, 255]);
+        // the layer colour shows it by its brightness (measured: blue (40, 100, 210) as
+        // (133, 182, 243))
+        d.layer_mut(fill).unwrap().colour.on = true;
+        let c = bytes(&d, 10, 10);
+        assert!((i16::from(c[0]) - 133).abs() <= 1 && (i16::from(c[2]) - 243).abs() <= 1, "{c:?}");
+        d.layer_mut(fill).unwrap().visible = false;
+        // a gradient from black at the top to white at the bottom
+        let grad = d.add_gradient(Some(fill), Rgba::BLACK, Rgba::WHITE);
+        assert_eq!(d.layer(grad).unwrap().name, "Gradient 1");
+        let (top, bottom) = (bytes(&d, 64, 0), bytes(&d, 64, 127));
+        assert!(top[0] < 5 && bottom[0] > 250, "{top:?} {bottom:?}");
+        d.layer_mut(grad).unwrap().visible = false;
+        // a tone layer: black dots and clear, nothing grey (at 600 dpi to see the cells)
+        d.dpi = 600;
+        let tone = d.add_tone(Some(grad));
+        assert_eq!(d.layer(tone).unwrap().name, "Fill 2");
+        let mut inked = 0;
+        for y in 0..64 {
+            for x in 0..64 {
+                let p = bytes(&d, x, y);
+                assert!(p == [0, 0, 0, 255] || p == [255, 255, 255, 255], "{p:?}");
+                inked += usize::from(p[0] == 0);
+            }
+        }
+        assert!((inked as f32 / 4096.0 - 0.4).abs() < 0.05, "{inked}");
+        d.layer_mut(tone).unwrap().visible = false;
+        // a text layer's drawn pixels
+        let text = crate::text::TextBox { text: "W".into(), x: 0.0, y: 0.0, size: 9.0, colour: Rgba::BLACK };
+        let t = d.add_text(Some(tone), text);
+        assert_eq!(d.layer(t).unwrap().name, "W");
+        assert!((0..120).any(|y| (0..120).any(|x| bytes(&d, x, y)[0] < 50)));
     }
 
     #[test]

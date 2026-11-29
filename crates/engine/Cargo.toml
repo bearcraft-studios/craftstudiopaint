@@ -11,3 +11,5 @@ description = "Craft Studio Paint's painting engine: the document model, sub too
 workspace = true
 
 [dependencies]
+# Text layers' glyphs: their outlines and coverage.
+ab_glyph = "0.2"
