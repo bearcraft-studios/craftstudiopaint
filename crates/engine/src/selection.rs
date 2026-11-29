@@ -1,0 +1,582 @@
+//! A selection: how much of each canvas pixel is chosen (0..255). The shapes that make one
+//! (rectangles, ellipses, freehand and straight-sided outlines, with or without smoothed edges),
+//! how a new one goes with the last (replacing it, added, taken away, or only their overlap kept),
+//! and growing, shrinking and inverting it. Painting, filling and clearing keep inside it.
+
+use std::sync::Arc;
+
+use crate::geom::{IRect, Vec2};
+
+/// How a new selection goes with the one there is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SelectMode {
+    /// It replaces it.
+    #[default]
+    New,
+    Add,
+    Remove,
+    /// Only where both are.
+    Intersect,
+}
+
+impl SelectMode {
+    pub const ALL: [SelectMode; 4] = [SelectMode::New, SelectMode::Add, SelectMode::Remove, SelectMode::Intersect];
+
+    /// The number the sub tool files keep.
+    pub fn code(self) -> i32 {
+        match self {
+            SelectMode::New => 0,
+            SelectMode::Add => 1,
+            SelectMode::Remove => 2,
+            SelectMode::Intersect => 3,
+        }
+    }
+
+    pub fn from_code(c: i32) -> SelectMode {
+        match c {
+            1 => SelectMode::Add,
+            2 => SelectMode::Remove,
+            3 => SelectMode::Intersect,
+            _ => SelectMode::New,
+        }
+    }
+}
+
+/// Sub-rows sampled in each pixel row when edges are smoothed.
+const SUB: usize = 4;
+
+/// How much of each pixel of a `width` × `height` canvas is selected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selection {
+    width: u32,
+    height: u32,
+    /// Row by row, 0 (not at all) to 255 (wholly). Shared between copies (undo steps).
+    cover: Arc<Vec<u8>>,
+}
+
+impl Selection {
+    fn filled(width: u32, height: u32, v: u8) -> Selection {
+        let n = width as usize * height as usize;
+        Selection { width, height, cover: Arc::new(vec![v; n]) }
+    }
+
+    /// Nothing selected.
+    pub fn none(width: u32, height: u32) -> Selection {
+        Selection::filled(width, height, 0)
+    }
+
+    /// The whole canvas.
+    pub fn all(width: u32, height: u32) -> Selection {
+        Selection::filled(width, height, 255)
+    }
+
+    /// From a coverage list (row by row); none when its length doesn't fit.
+    pub fn from_cover(width: u32, height: u32, cover: Vec<u8>) -> Option<Selection> {
+        (cover.len() == width as usize * height as usize).then(|| Selection { width, height, cover: Arc::new(cover) })
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub fn cover(&self) -> &[u8] {
+        &self.cover
+    }
+
+    /// How much pixel (`x`, `y`) is selected, 0..255 (none off the canvas).
+    pub fn at(&self, x: i32, y: i32) -> u8 {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return 0;
+        }
+        self.cover.get(y as usize * self.width as usize + x as usize).copied().unwrap_or(0)
+    }
+
+    /// How much pixel (`x`, `y`) is selected, 0..1.
+    pub fn amount(&self, x: i32, y: i32) -> f32 {
+        f32::from(self.at(x, y)) / 255.0
+    }
+
+    /// Whether nothing at all is selected.
+    pub fn is_empty(&self) -> bool {
+        self.cover.iter().all(|v| *v == 0)
+    }
+
+    /// The pixels touched by the selection.
+    pub fn bounds(&self) -> IRect {
+        let w = self.width as usize;
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for (y, row) in self.cover.chunks(w.max(1)).enumerate() {
+            let Some(first) = row.iter().position(|v| *v > 0) else { continue };
+            let last = row.iter().rposition(|v| *v > 0).unwrap_or(first);
+            x0 = x0.min(first as i32);
+            x1 = x1.max(last as i32 + 1);
+            y0 = y0.min(y as i32);
+            y1 = y1.max(y as i32 + 1);
+        }
+        if x0 > x1 { IRect::EMPTY } else { IRect::new(x0, y0, x1, y1) }
+    }
+
+    /// The area inside the outline through `points` (closed back to the first; parts it winds
+    /// round more than once count once), its edges smoothed when `smooth`, else each pixel in or
+    /// out by its centre.
+    pub fn polygon(width: u32, height: u32, points: &[Vec2], smooth: bool) -> Selection {
+        let mut cover = vec![0.0f32; width as usize * height as usize];
+        let pts: Vec<Vec2> = points.iter().copied().filter(|p| p.is_finite()).collect();
+        if pts.len() >= 3 {
+            let (lo, hi) = pts.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), p| (a.min(p.y), b.max(p.y)));
+            let y0 = lo.floor().max(0.0) as u32;
+            let y1 = (hi.ceil().max(0.0) as u32).min(height);
+            let samples: Vec<f32> =
+                if smooth { (0..SUB).map(|s| (s as f32 + 0.5) / SUB as f32).collect() } else { vec![0.5] };
+            let weight = 1.0 / samples.len() as f32;
+            let mut crossings: Vec<(f32, i32)> = Vec::new();
+            for y in y0..y1 {
+                let row = y as usize * width as usize;
+                for s in &samples {
+                    let sy = y as f32 + s;
+                    crossings.clear();
+                    for (i, a) in pts.iter().enumerate() {
+                        let b = pts.get((i + 1) % pts.len()).copied().unwrap_or(*a);
+                        if (a.y <= sy) == (b.y <= sy) {
+                            continue;
+                        }
+                        let t = (sy - a.y) / (b.y - a.y);
+                        crossings.push((a.x + (b.x - a.x) * t, if b.y > a.y { 1 } else { -1 }));
+                    }
+                    crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
+                    let mut winding = 0;
+                    for k in 0..crossings.len() {
+                        let Some(&(xa, d)) = crossings.get(k) else { break };
+                        let was = winding;
+                        winding += d;
+                        if was != 0 || winding == 0 {
+                            continue;
+                        }
+                        // inside from xa to where the winding comes back to nothing
+                        let mut w = winding;
+                        let mut xb = xa;
+                        for &(x, d2) in crossings.iter().skip(k + 1) {
+                            w += d2;
+                            xb = x;
+                            if w == 0 {
+                                break;
+                            }
+                        }
+                        span(&mut cover, row, width, xa, xb, weight, smooth);
+                    }
+                }
+            }
+        }
+        let cover = cover.into_iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+        Selection { width, height, cover: Arc::new(cover) }
+    }
+
+    /// The rectangle with corners `a` and `b`.
+    pub fn rectangle(width: u32, height: u32, a: Vec2, b: Vec2, smooth: bool) -> Selection {
+        let pts = [Vec2::new(a.x, a.y), Vec2::new(b.x, a.y), Vec2::new(b.x, b.y), Vec2::new(a.x, b.y)];
+        Selection::polygon(width, height, &pts, smooth)
+    }
+
+    /// The ellipse inside the box with corners `a` and `b`.
+    pub fn ellipse(width: u32, height: u32, a: Vec2, b: Vec2, smooth: bool) -> Selection {
+        Selection::polygon(width, height, &ellipse_points(a, b), smooth)
+    }
+
+    /// This selection with `new` brought in by `mode`.
+    pub fn combine(&self, new: &Selection, mode: SelectMode) -> Selection {
+        if mode == SelectMode::New || new.size() != self.size() {
+            return new.clone();
+        }
+        let f = |a: u8, b: u8| -> u8 {
+            match mode {
+                SelectMode::New => b,
+                SelectMode::Add => a.max(b),
+                SelectMode::Remove => ((u32::from(a) * (255 - u32::from(b)) + 127) / 255) as u8,
+                SelectMode::Intersect => a.min(b),
+            }
+        };
+        let cover = self.cover.iter().zip(new.cover.iter()).map(|(a, b)| f(*a, *b)).collect();
+        Selection { width: self.width, height: self.height, cover: Arc::new(cover) }
+    }
+
+    /// Everything not selected, selected.
+    pub fn inverted(&self) -> Selection {
+        let cover = self.cover.iter().map(|v| 255 - v).collect();
+        Selection { width: self.width, height: self.height, cover: Arc::new(cover) }
+    }
+
+    /// Whether pixel `i` counts as selected for growing and shrinking (at least half).
+    fn solid(&self) -> Vec<bool> {
+        self.cover.iter().map(|v| *v >= 128).collect()
+    }
+
+    /// The selection grown by `px` pixels all round, its corners square or `round`.
+    pub fn grown(&self, px: f32, round: bool) -> Selection {
+        if !(px.is_finite() && px > 0.0) {
+            return self.clone();
+        }
+        let d = distance_to(&self.solid(), self.width, self.height, round, false);
+        let cover =
+            self.cover.iter().zip(d).map(|(v, dist)| if dist > 0.0 && dist <= px + 1e-3 { 255 } else { *v }).collect();
+        Selection { width: self.width, height: self.height, cover: Arc::new(cover) }
+    }
+
+    /// The selection shrunk by `px` pixels all round, its corners square or `round`; the
+    /// canvas's edge counts as an edge of the selection when `at_edge`.
+    pub fn shrunk(&self, px: f32, round: bool, at_edge: bool) -> Selection {
+        if !(px.is_finite() && px > 0.0) {
+            return self.clone();
+        }
+        let outside: Vec<bool> = self.solid().into_iter().map(|s| !s).collect();
+        let d = distance_to(&outside, self.width, self.height, round, at_edge);
+        let cover =
+            self.cover.iter().zip(d).map(|(v, dist)| if dist <= px + 1e-3 && *v > 0 { 0 } else { *v }).collect();
+        Selection { width: self.width, height: self.height, cover: Arc::new(cover) }
+    }
+
+    /// The selection's border: the edges between pixels selected at least half and the rest
+    /// (the canvas's edge included), as segments (x0, y0, x1, y1) in canvas pixels, joined along
+    /// their rows and columns.
+    pub fn outline(&self) -> Vec<[f32; 4]> {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let on = |x: i32, y: i32| self.at(x, y) >= 128;
+        let mut out = Vec::new();
+        // across: the edge above each row
+        for y in 0..=h {
+            let mut start: Option<i32> = None;
+            for x in 0..=w {
+                let edge = x < w && on(x, y) != on(x, y - 1);
+                match (edge, start) {
+                    (true, None) => start = Some(x),
+                    (false, Some(s)) => {
+                        out.push([s as f32, y as f32, x as f32, y as f32]);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // down: the edge left of each column
+        for x in 0..=w {
+            let mut start: Option<i32> = None;
+            for y in 0..=h {
+                let edge = y < h && on(x, y) != on(x - 1, y);
+                match (edge, start) {
+                    (true, None) => start = Some(y),
+                    (false, Some(s)) => {
+                        out.push([x as f32, s as f32, x as f32, y as f32]);
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+}
+
+/// An ellipse's outline inside the box with corners `a` and `b`, as many corners as keep it round.
+pub fn ellipse_points(a: Vec2, b: Vec2) -> Vec<Vec2> {
+    let c = Vec2::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    let (rx, ry) = ((b.x - a.x).abs() / 2.0, (b.y - a.y).abs() / 2.0);
+    let n = ((rx + ry) * 1.5).clamp(24.0, 2048.0) as usize;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32 * std::f32::consts::TAU;
+            Vec2::new(c.x + rx * t.cos(), c.y + ry * t.sin())
+        })
+        .collect()
+}
+
+/// Adds the span from `xa` to `xb` of one sample row into `cover`'s row at `row`: whole pixels by
+/// `weight`, the end pixels by the part covered (smooth), or the pixels whose centres are inside.
+fn span(cover: &mut [f32], row: usize, width: u32, xa: f32, xb: f32, weight: f32, smooth: bool) {
+    let (xa, xb) = (xa.max(0.0), xb.min(width as f32));
+    if xb <= xa {
+        return;
+    }
+    if !smooth {
+        let first = (xa - 0.5).ceil().max(0.0) as usize;
+        let last = ((xb - 0.5).ceil().max(0.0) as usize).min(width as usize);
+        for x in first..last {
+            if let Some(c) = cover.get_mut(row + x) {
+                *c += weight;
+            }
+        }
+        return;
+    }
+    let (fa, fb) = (xa.floor() as usize, xb.floor() as usize);
+    if fa == fb {
+        if let Some(c) = cover.get_mut(row + fa) {
+            *c += (xb - xa) * weight;
+        }
+        return;
+    }
+    if let Some(c) = cover.get_mut(row + fa) {
+        *c += (fa as f32 + 1.0 - xa) * weight;
+    }
+    for x in fa + 1..fb.min(width as usize) {
+        if let Some(c) = cover.get_mut(row + x) {
+            *c += weight;
+        }
+    }
+    if fb < width as usize
+        && let Some(c) = cover.get_mut(row + fb)
+    {
+        *c += (xb - fb as f32) * weight;
+    }
+}
+
+/// Each pixel's distance to the nearest pixel that is `on` (0 on them), in pixels: straight-line
+/// (`round`) or the larger of across and down (square). With `edge`, the canvas's border counts as
+/// `on` just outside it. Nothing on: infinite everywhere.
+pub fn distance_to(on: &[bool], width: u32, height: u32, round: bool, edge: bool) -> Vec<f32> {
+    let (w, h) = (width as usize, height as usize);
+    let n = w * h;
+    if on.len() != n || n == 0 {
+        return vec![f32::INFINITY; n];
+    }
+    let big = (w + h + 2) as f32;
+    if !round {
+        // square: two passes over the 8 neighbours
+        let mut d: Vec<f32> = on.iter().map(|o| if *o { 0.0 } else { big }).collect();
+        if edge {
+            for y in 0..h {
+                for x in 0..w {
+                    let border = (x + 1).min(y + 1).min(w - x).min(h - y) as f32;
+                    if let Some(v) = d.get_mut(y * w + x) {
+                        *v = v.min(border);
+                    }
+                }
+            }
+        }
+        let get = |d: &[f32], x: isize, y: isize| -> f32 {
+            if x < 0 || y < 0 || x >= w as isize || y >= h as isize {
+                big
+            } else {
+                d.get(y as usize * w + x as usize).copied().unwrap_or(big)
+            }
+        };
+        for y in 0..h as isize {
+            for x in 0..w as isize {
+                let m = [(-1, -1), (0, -1), (1, -1), (-1, 0)].iter().map(|(dx, dy)| get(&d, x + dx, y + dy) + 1.0);
+                let best = m.fold(f32::INFINITY, f32::min);
+                if let Some(v) = d.get_mut(y as usize * w + x as usize) {
+                    *v = v.min(best);
+                }
+            }
+        }
+        for y in (0..h as isize).rev() {
+            for x in (0..w as isize).rev() {
+                let m = [(1, 1), (0, 1), (-1, 1), (1, 0)].iter().map(|(dx, dy)| get(&d, x + dx, y + dy) + 1.0);
+                let best = m.fold(f32::INFINITY, f32::min);
+                if let Some(v) = d.get_mut(y as usize * w + x as usize) {
+                    *v = v.min(best);
+                }
+            }
+        }
+        return d.into_iter().map(|v| if v >= big { f32::INFINITY } else { v }).collect();
+    }
+    // round: the squared distance worked down the columns, then along the rows (lower envelope
+    // of parabolas), exact
+    let inf = 1e20f32;
+    let mut f: Vec<f32> = on.iter().map(|o| if *o { 0.0 } else { inf }).collect();
+    if edge {
+        // the border just outside, as a ring of on pixels: padded by one
+        let (pw, ph) = (w + 2, h + 2);
+        let mut padded = vec![true; pw * ph];
+        for y in 0..h {
+            for x in 0..w {
+                if let (Some(p), Some(o)) = (padded.get_mut((y + 1) * pw + x + 1), on.get(y * w + x)) {
+                    *p = *o;
+                }
+            }
+        }
+        let d = distance_to(&padded, pw as u32, ph as u32, true, false);
+        let mut out = vec![0.0; n];
+        for y in 0..h {
+            for x in 0..w {
+                if let (Some(o), Some(v)) = (out.get_mut(y * w + x), d.get((y + 1) * pw + x + 1)) {
+                    *o = *v;
+                }
+            }
+        }
+        return out;
+    }
+    let mut col = vec![0.0f32; h.max(w)];
+    let mut res = vec![0.0f32; h.max(w)];
+    for x in 0..w {
+        for y in 0..h {
+            if let (Some(c), Some(v)) = (col.get_mut(y), f.get(y * w + x)) {
+                *c = *v;
+            }
+        }
+        transform_1d(col.get(..h).unwrap_or(&[]), res.get_mut(..h).unwrap_or(&mut []));
+        for y in 0..h {
+            if let (Some(v), Some(r)) = (f.get_mut(y * w + x), res.get(y)) {
+                *v = *r;
+            }
+        }
+    }
+    for y in 0..h {
+        let row = f.get(y * w..(y + 1) * w).map(<[f32]>::to_vec).unwrap_or_default();
+        transform_1d(&row, res.get_mut(..w).unwrap_or(&mut []));
+        for x in 0..w {
+            if let (Some(v), Some(r)) = (f.get_mut(y * w + x), res.get(x)) {
+                *v = *r;
+            }
+        }
+    }
+    f.into_iter().map(|v| if v >= inf * 0.5 { f32::INFINITY } else { v.sqrt() }).collect()
+}
+
+/// The squared distance transform of one line: `out[q]` = min over p of (q − p)² + f[p] (the
+/// lower envelope of parabolas rooted at each p).
+fn transform_1d(f: &[f32], out: &mut [f32]) {
+    let n = f.len().min(out.len());
+    if n == 0 {
+        return;
+    }
+    let fv = |i: usize| f64::from(f.get(i).copied().unwrap_or(f32::INFINITY));
+    // the parabolas kept (their roots) and where each starts to be the lowest
+    let mut v: Vec<usize> = Vec::with_capacity(n);
+    let mut z: Vec<f64> = Vec::with_capacity(n + 1);
+    v.push(0);
+    z.push(f64::NEG_INFINITY);
+    for q in 1..n {
+        let fq = fv(q) + (q * q) as f64;
+        loop {
+            let p = v.last().copied().unwrap_or(0);
+            let s = (fq - (fv(p) + (p * p) as f64)) / (2.0 * (q as f64 - p as f64));
+            let start = z.last().copied().unwrap_or(f64::NEG_INFINITY);
+            if s <= start && v.len() > 1 {
+                v.pop();
+                z.pop();
+                continue;
+            }
+            if s <= start {
+                // lower than the only one kept, everywhere
+                v.clear();
+                z.clear();
+                v.push(q);
+                z.push(f64::NEG_INFINITY);
+            } else {
+                v.push(q);
+                z.push(s);
+            }
+            break;
+        }
+    }
+    let mut k = 0usize;
+    for (q, o) in out.iter_mut().enumerate().take(n) {
+        while z.get(k + 1).is_some_and(|b| *b < q as f64) {
+            k += 1;
+        }
+        let p = v.get(k).copied().unwrap_or(0);
+        let d = q as f64 - p as f64;
+        *o = (d * d + fv(p)) as f32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count(s: &Selection) -> usize {
+        s.cover().iter().filter(|v| **v >= 128).count()
+    }
+
+    #[test]
+    fn a_rectangle_selects_its_pixels_whole_and_its_edges_in_part_when_smoothed() {
+        let s = Selection::rectangle(20, 10, Vec2::new(2.0, 3.0), Vec2::new(8.0, 7.0), false);
+        assert_eq!(count(&s), 6 * 4);
+        assert_eq!(s.bounds(), IRect::new(2, 3, 8, 7));
+        assert_eq!((s.at(2, 3), s.at(7, 6), s.at(8, 6), s.at(1, 3)), (255, 255, 0, 0));
+        // half a pixel in: smoothed, half; hard, in or out by the centre
+        let soft = Selection::rectangle(20, 10, Vec2::new(2.5, 3.0), Vec2::new(8.0, 7.0), true);
+        assert!((i32::from(soft.at(2, 4)) - 128).abs() <= 1, "{}", soft.at(2, 4));
+        assert_eq!(soft.at(3, 4), 255);
+        // the corners either way round
+        let back = Selection::rectangle(20, 10, Vec2::new(8.0, 7.0), Vec2::new(2.0, 3.0), false);
+        assert_eq!(back, s);
+        assert!(Selection::none(4, 4).is_empty() && !Selection::all(4, 4).is_empty());
+        assert_eq!(Selection::all(4, 3).bounds(), IRect::new(0, 0, 4, 3));
+        assert_eq!(Selection::none(4, 3).bounds(), IRect::EMPTY);
+    }
+
+    #[test]
+    fn an_ellipse_and_a_freehand_outline_select_what_they_enclose() {
+        let e = Selection::ellipse(100, 100, Vec2::new(10.0, 10.0), Vec2::new(90.0, 90.0), true);
+        // a circle of radius 40: about π·40² pixels
+        let area: f32 = e.cover().iter().map(|v| f32::from(*v) / 255.0).sum();
+        assert!((area - std::f32::consts::PI * 1600.0).abs() < 30.0, "{area}");
+        assert_eq!((e.at(50, 50), e.at(12, 12)), (255, 0));
+        // a figure of eight crossing itself: both loops selected
+        let eight = [Vec2::new(10.0, 10.0), Vec2::new(30.0, 30.0), Vec2::new(30.0, 10.0), Vec2::new(10.0, 30.0)];
+        let f = Selection::polygon(40, 40, &eight, false);
+        assert_eq!((f.at(15, 20), f.at(25, 20), f.at(20, 12)), (255, 255, 0));
+        // too few points or off the canvas: nothing
+        assert!(Selection::polygon(10, 10, &eight[..2], true).is_empty());
+        assert!(Selection::rectangle(10, 10, Vec2::new(20.0, 20.0), Vec2::new(30.0, 30.0), true).is_empty());
+    }
+
+    #[test]
+    fn modes_add_take_away_and_keep_the_overlap() {
+        let a = Selection::rectangle(20, 10, Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0), false);
+        let b = Selection::rectangle(20, 10, Vec2::new(5.0, 0.0), Vec2::new(15.0, 10.0), false);
+        assert_eq!(count(&a.combine(&b, SelectMode::New)), 100);
+        assert_eq!(count(&a.combine(&b, SelectMode::Add)), 150);
+        assert_eq!(count(&a.combine(&b, SelectMode::Remove)), 50);
+        assert_eq!(count(&a.combine(&b, SelectMode::Intersect)), 50);
+        assert_eq!(count(&a.inverted()), 100);
+        for m in SelectMode::ALL {
+            assert_eq!(SelectMode::from_code(m.code()), m);
+        }
+    }
+
+    #[test]
+    fn growing_and_shrinking_go_by_the_width_square_or_round() {
+        let dot = Selection::rectangle(41, 41, Vec2::new(20.0, 20.0), Vec2::new(21.0, 21.0), false);
+        // square: a 2k+1 square; round: a disc
+        assert_eq!(count(&dot.grown(3.0, false)), 49);
+        let disc = dot.grown(10.0, true);
+        let n = count(&disc) as f32;
+        assert!((n - std::f32::consts::PI * 100.0).abs() < 25.0, "{n}");
+        assert_eq!((disc.at(30, 20), disc.at(28, 28)), (255, 0));
+        // shrinking takes the same back off
+        let sq = Selection::rectangle(41, 41, Vec2::new(10.0, 10.0), Vec2::new(31.0, 31.0), false);
+        assert_eq!(count(&sq.shrunk(2.0, false, true)), 17 * 17);
+        // at the canvas's edge: shrinks from it only when asked
+        let all = Selection::all(20, 20);
+        assert_eq!(count(&all.shrunk(1.0, false, true)), 18 * 18);
+        assert_eq!(count(&all.shrunk(1.0, false, false)), 400);
+        assert_eq!(count(&all.shrunk(2.0, true, true)), 16 * 16);
+        // nothing to grow from stays nothing
+        assert!(Selection::none(5, 5).grown(3.0, true).is_empty());
+    }
+
+    #[test]
+    fn the_outline_runs_round_the_selected_pixels() {
+        let s = Selection::rectangle(10, 10, Vec2::new(2.0, 3.0), Vec2::new(6.0, 5.0), false);
+        let mut o = s.outline();
+        o.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(o, vec![[2.0, 3.0, 2.0, 5.0], [2.0, 3.0, 6.0, 3.0], [2.0, 5.0, 6.0, 5.0], [6.0, 3.0, 6.0, 5.0]]);
+        // the canvas's edge closes a selection reaching it
+        assert_eq!(Selection::all(3, 2).outline().len(), 4);
+        assert!(Selection::none(3, 2).outline().is_empty());
+    }
+
+    #[test]
+    fn distances_are_exact_both_ways() {
+        let mut on = vec![false; 7 * 5];
+        on[2 * 7 + 3] = true;
+        let round = distance_to(&on, 7, 5, true, false);
+        let square = distance_to(&on, 7, 5, false, false);
+        assert_eq!(round[2 * 7 + 3], 0.0);
+        assert!((round[0] - (9.0f32 + 4.0).sqrt()).abs() < 1e-4);
+        assert_eq!(square[0], 3.0);
+        assert!(distance_to(&[false; 4], 2, 2, true, false).iter().all(|d| d.is_infinite()));
+        let edge = distance_to(&[false; 9], 3, 3, true, true);
+        assert_eq!((edge[0], edge[4]), (1.0, 2.0));
+    }
+}

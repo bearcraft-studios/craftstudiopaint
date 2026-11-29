@@ -20,6 +20,7 @@ use crate::geom::{IRect, Vec2};
 use crate::materials::{paper_image, tip_image};
 use crate::random::pixel_hash;
 use crate::raster::{Raster, TILE};
+use crate::selection::Selection;
 use crate::stroke::Dab;
 use crate::subtool::{BrushSettings, ColourMixing, Texture};
 use crate::tip::Shape;
@@ -117,6 +118,8 @@ pub struct StrokePaint {
     seed: u32,
     /// The layer's transparent pixels are locked: each pixel keeps its opacity.
     lock_alpha: bool,
+    /// Paint lands only inside this selection.
+    selection: Option<Selection>,
 }
 
 impl StrokePaint {
@@ -142,6 +145,7 @@ impl StrokePaint {
             scratch: Vec::new(),
             seed,
             lock_alpha: false,
+            selection: None,
             s,
         }
     }
@@ -167,6 +171,26 @@ impl StrokePaint {
     /// erases.
     pub fn lock_alpha(&mut self, on: bool) {
         self.lock_alpha = on;
+    }
+
+    /// Paint lands only inside `selection` (as much as each pixel is selected).
+    pub fn select(&mut self, selection: Option<Selection>) {
+        self.selection = selection;
+    }
+
+    /// `out` where the pixel is selected, `was` where it isn't, mixed by how much it is.
+    fn keep_outside(&self, x: i32, y: i32, out: Px, was: Px) -> Px {
+        match &self.selection {
+            Some(sel) => {
+                let k = sel.amount(x, y);
+                let mut mixed = out;
+                for (m, w) in mixed.iter_mut().zip(was) {
+                    *m = w + (*m - w) * k;
+                }
+                mixed
+            }
+            None => out,
+        }
     }
 
     /// Paints `dabs` and works `target` (the layer) out again where they changed it; returns
@@ -452,6 +476,7 @@ impl StrokePaint {
                         if self.lock_alpha {
                             out = keep_alpha(out, was);
                         }
+                        out = self.keep_outside(x, y, out, was);
                     }
                     if let Some(px) = tile.px.get_mut(i * 4..i * 4 + 4) {
                         for (o, v) in px.iter_mut().zip(out) {
@@ -650,12 +675,17 @@ impl StrokePaint {
             let Some(tile) = target.tile_mut(tx, ty) else { continue };
             for (i, (o, v)) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0).enumerate() {
                 let mut px = *v;
-                if self.lock_alpha {
+                if self.lock_alpha || self.selection.is_some() {
                     let was: Px = match before.as_ref().and_then(|t| t.px.get(i * 4..i * 4 + 4)) {
                         Some(&[r, g, b, a]) => [r, g, b, a].map(|c| f32::from(c) / 255.0),
                         _ => [0.0; 4],
                     };
-                    px = keep_alpha(px, was);
+                    if self.lock_alpha {
+                        px = keep_alpha(px, was);
+                    }
+                    let (x, y) =
+                        ((tx * TILE) as i32 + (i as u32 % TILE) as i32, (ty * TILE) as i32 + (i as u32 / TILE) as i32);
+                    px = self.keep_outside(x, y, px, was);
                 }
                 *o = px.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
             }

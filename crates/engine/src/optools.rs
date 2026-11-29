@@ -1,0 +1,556 @@
+//! The tools that don't lay strokes: the selection area (rectangle, ellipse, lasso, polyline), the
+//! fill (referring to the editing layer or to the other layers too), the gradient and the text
+//! tool. Their sub tools' settings, each row's item number as the tool settings palette shows them
+//! (the numbers sub tool files keep), our defaults (set from the measured ones), and laying a
+//! gradient onto a layer.
+
+use crate::blend;
+use crate::colour::Rgba;
+use crate::fills::{Gradient, GradientEdge, GradientShape, GradientStop};
+use crate::flood::{FillSettings, ScaleMode};
+use crate::geom::IRect;
+use crate::raster::Raster;
+use crate::selection::{SelectMode, Selection};
+use crate::subtool::{AntiAliasing, BlendMode, BrushSettings};
+
+/// The items (rows) these tools show, by the numbers their files keep.
+pub mod item {
+    pub const SELECT_MODE: u32 = 3000;
+    pub const ASPECT: u32 = 3310;
+    pub const ADJUST_ANGLE: u32 = 3212;
+    pub const MAGNETIC: u32 = 3700;
+    pub const LASSO_MODE: u32 = 3600;
+    pub const CONNECTED: u32 = 5200;
+    pub const CLOSE_GAP: u32 = 5101;
+    pub const TOLERANCE: u32 = 5120;
+    pub const AREA_SCALING: u32 = 5111;
+    pub const SCALING_MODE: u32 = 5112;
+    pub const REFER_MULTIPLE: u32 = 5001;
+    pub const VECTOR_PATH: u32 = 5020;
+    pub const FILL_ANTI_ALIASING: u32 = 5130;
+    pub const GRADIENT: u32 = 5400;
+    pub const SHAPE: u32 = 5402;
+    pub const EDGE: u32 = 5401;
+    pub const SNAP_ANGLE: u32 = 3231;
+    pub const WHERE: u32 = 5430;
+    pub const APPLY_TO: u32 = 7052;
+    pub const DRAG: u32 = 7051;
+    pub const TEXT_SELECT_MODE: u32 = 7053;
+    pub const FONT: u32 = 7000;
+    pub const FONT_SIZE: u32 = 7001;
+    pub const STYLE: u32 = 7002;
+    pub const ALIGNMENT: u32 = 7004;
+    pub const WRAP: u32 = 7032;
+    pub const DIRECTION: u32 = 7003;
+    pub const TEXT_COLOUR: u32 = 7025;
+    pub const TEXT_MODE: u32 = 7043;
+    pub const KEEP_ASPECT: u32 = 7044;
+}
+
+/// The shape a selection sub tool draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SelectShape {
+    /// Dragged from corner to corner.
+    Rectangle,
+    Ellipse,
+    /// Drawn freehand, closed when let go.
+    Lasso,
+    /// A corner at each press, closed on the first corner or a double press.
+    Polyline,
+}
+
+/// A selection sub tool's settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectTool {
+    pub shape: SelectShape,
+    pub mode: SelectMode,
+    pub anti_aliasing: AntiAliasing,
+    /// The rectangle or ellipse keeps a width-to-height ratio (1:1 at first).
+    pub fixed_aspect: bool,
+    pub aspect: (f32, f32),
+    pub adjust_angle: bool,
+    pub magnetic: bool,
+    /// The lasso takes several strokes (else one).
+    pub lasso_multi: bool,
+}
+
+/// Which layers "refer multiple" looks at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Refer {
+    #[default]
+    All,
+    Reference,
+    Selected,
+    Folder,
+}
+
+impl Refer {
+    pub const ALL: [Refer; 4] = [Refer::All, Refer::Reference, Refer::Selected, Refer::Folder];
+}
+
+/// A fill sub tool's settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillTool {
+    pub connected: bool,
+    pub close_gap_on: bool,
+    pub close_gap: f32,
+    /// 0..100.
+    pub tolerance: f32,
+    pub scaling_on: bool,
+    pub scaling: f32,
+    pub scale_mode: ScaleMode,
+    /// Looks at the other layers (by `refer`), else the editing layer only.
+    pub refer_multiple: bool,
+    pub refer: Refer,
+    pub vector_path: bool,
+    /// 0..100.
+    pub opacity: f32,
+    pub anti_aliasing: bool,
+}
+
+impl FillTool {
+    /// The settings the area is worked out with.
+    pub fn fill_settings(&self) -> FillSettings {
+        FillSettings {
+            connected: self.connected,
+            close_gap: self.close_gap_on.then_some(self.close_gap),
+            tolerance: self.tolerance,
+            scaling: self.scaling_on.then_some((self.scaling, self.scale_mode)),
+            smooth: self.anti_aliasing,
+        }
+    }
+}
+
+/// Which colours a gradient sub tool runs between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GradientColours {
+    /// The drawing colour to clear.
+    MainToClear,
+    /// The main colour to the sub colour.
+    MainToSub,
+    /// Bands of the drawing colour and clear.
+    Stripe,
+    /// Bands of the main and sub colours.
+    SubStripe,
+}
+
+/// How a gradient sub tool spreads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GradientForm {
+    Line,
+    Circle,
+    Ellipse,
+}
+
+/// What a gradient sub tool shows past its ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EdgeProcess {
+    /// The end colours on and on.
+    NoRepeat,
+    Repeat,
+    /// Mirrored, back and forth.
+    Reverse,
+    /// Nothing past them.
+    NotDraw,
+}
+
+impl EdgeProcess {
+    pub const ALL: [EdgeProcess; 4] =
+        [EdgeProcess::NoRepeat, EdgeProcess::Repeat, EdgeProcess::Reverse, EdgeProcess::NotDraw];
+
+    fn edge(self) -> GradientEdge {
+        match self {
+            EdgeProcess::NoRepeat => GradientEdge::Extend,
+            EdgeProcess::Repeat => GradientEdge::Repeat,
+            EdgeProcess::Reverse => GradientEdge::Reflect,
+            EdgeProcess::NotDraw => GradientEdge::Nothing,
+        }
+    }
+}
+
+/// A gradient sub tool's settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GradientTool {
+    pub colours: GradientColours,
+    pub form: GradientForm,
+    pub edge: EdgeProcess,
+    pub snap: bool,
+    /// Degrees.
+    pub snap_step: f32,
+    /// Makes a gradient layer (else draws on the editing layer).
+    pub new_layer: bool,
+    /// 0..100.
+    pub opacity: f32,
+    pub blend: BlendMode,
+}
+
+impl GradientTool {
+    /// The gradient from `start` to `end` (canvas pixels) in `main` and `sub`.
+    pub fn gradient(&self, main: Rgba, sub: Rgba, start: (f32, f32), end: (f32, f32)) -> Gradient {
+        let main = main.clamped();
+        let sub = sub.clamped();
+        let stop = |at: f32, colour: Rgba| GradientStop { at, colour };
+        let (stops, forced) = match self.colours {
+            GradientColours::MainToClear => (vec![stop(0.0, main), stop(1.0, main.with_alpha(0.0))], None),
+            GradientColours::MainToSub => (vec![stop(0.0, main), stop(1.0, sub)], None),
+            GradientColours::Stripe => (
+                vec![
+                    stop(0.0, main),
+                    stop(0.5, main),
+                    stop(0.5, main.with_alpha(0.0)),
+                    stop(1.0, main.with_alpha(0.0)),
+                ],
+                Some(GradientEdge::Repeat),
+            ),
+            GradientColours::SubStripe => {
+                (vec![stop(0.0, main), stop(0.5, main), stop(0.5, sub), stop(1.0, sub)], Some(GradientEdge::Repeat))
+            }
+        };
+        let shape = match self.form {
+            GradientForm::Line => GradientShape::Line,
+            GradientForm::Circle | GradientForm::Ellipse => GradientShape::Circle,
+        };
+        let edge =
+            if self.edge == EdgeProcess::NoRepeat { forced.unwrap_or(self.edge.edge()) } else { self.edge.edge() };
+        Gradient { stops, start, end, shape, edge }
+    }
+}
+
+/// Where the text tool's colour comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextColour {
+    Main,
+    Sub,
+    Own,
+}
+
+/// The text tool's settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextTool {
+    /// Points.
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    /// 0 left, 1 centre, 2 right.
+    pub alignment: u8,
+    pub wrap: bool,
+    pub vertical: bool,
+    pub colour: TextColour,
+    pub own: Rgba,
+    pub keep_aspect: bool,
+}
+
+/// A sub tool's settings when it isn't a brush.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OpSettings {
+    Select(SelectTool),
+    Fill(FillTool),
+    Gradient(GradientTool),
+    Text(TextTool),
+}
+
+impl OpSettings {
+    /// The rows the tool settings palette shows, in order (the sub tool's own list).
+    pub fn shown(&self) -> Vec<u32> {
+        use item::*;
+        match self {
+            OpSettings::Select(s) => match s.shape {
+                SelectShape::Rectangle | SelectShape::Ellipse => {
+                    vec![SELECT_MODE, ASPECT, ADJUST_ANGLE, crate::subtool::item::ANTI_ALIASING]
+                }
+                SelectShape::Lasso => vec![SELECT_MODE, MAGNETIC, LASSO_MODE, crate::subtool::item::ANTI_ALIASING],
+                SelectShape::Polyline => vec![SELECT_MODE, crate::subtool::item::ANTI_ALIASING],
+            },
+            OpSettings::Fill(f) => {
+                let mut v = vec![CONNECTED, CLOSE_GAP, TOLERANCE, AREA_SCALING, REFER_MULTIPLE];
+                if f.refer_multiple {
+                    v.push(VECTOR_PATH);
+                }
+                v.extend([crate::subtool::item::OPACITY, FILL_ANTI_ALIASING]);
+                v
+            }
+            OpSettings::Gradient(_) => vec![
+                GRADIENT,
+                SHAPE,
+                EDGE,
+                SNAP_ANGLE,
+                WHERE,
+                crate::subtool::item::OPACITY,
+                crate::subtool::item::BLEND_MODE,
+            ],
+            OpSettings::Text(_) => vec![
+                APPLY_TO,
+                DRAG,
+                TEXT_SELECT_MODE,
+                FONT,
+                FONT_SIZE,
+                STYLE,
+                ALIGNMENT,
+                WRAP,
+                DIRECTION,
+                TEXT_COLOUR,
+                TEXT_MODE,
+                KEEP_ASPECT,
+            ],
+        }
+    }
+}
+
+/// A default sub tool of these tools.
+#[derive(Clone, Debug)]
+pub struct OpSubToolDef {
+    pub name: &'static str,
+    pub settings: OpSettings,
+}
+
+/// A default tool of these: its name, key, group name, sub tools and the one first chosen.
+#[derive(Clone, Debug)]
+pub struct OpToolDef {
+    pub name: &'static str,
+    pub key: char,
+    pub group: &'static str,
+    pub selected: usize,
+    pub sub_tools: Vec<OpSubToolDef>,
+}
+
+fn select(shape: SelectShape, anti_aliasing: AntiAliasing) -> OpSettings {
+    OpSettings::Select(SelectTool {
+        shape,
+        mode: SelectMode::New,
+        anti_aliasing,
+        fixed_aspect: false,
+        aspect: (1.0, 1.0),
+        adjust_angle: false,
+        magnetic: false,
+        lasso_multi: false,
+    })
+}
+
+fn fill(refer_multiple: bool) -> OpSettings {
+    OpSettings::Fill(FillTool {
+        connected: true,
+        close_gap_on: true,
+        close_gap: 2.0,
+        tolerance: 10.0,
+        scaling_on: refer_multiple,
+        scaling: 10.0,
+        scale_mode: ScaleMode::Darkest,
+        refer_multiple,
+        refer: Refer::All,
+        vector_path: false,
+        opacity: 100.0,
+        anti_aliasing: true,
+    })
+}
+
+fn gradient(colours: GradientColours) -> OpSettings {
+    OpSettings::Gradient(GradientTool {
+        colours,
+        form: GradientForm::Line,
+        edge: EdgeProcess::NoRepeat,
+        snap: false,
+        snap_step: 45.0,
+        new_layer: false,
+        opacity: 100.0,
+        blend: BlendMode::Normal,
+    })
+}
+
+/// The text tool's defaults (measured: 30 pt, the main colour).
+pub fn text_defaults() -> TextTool {
+    TextTool {
+        size: 30.0,
+        bold: false,
+        italic: false,
+        underline: false,
+        strike: false,
+        alignment: 0,
+        wrap: false,
+        vertical: false,
+        colour: TextColour::Main,
+        own: Rgba::BLACK,
+        keep_aspect: false,
+    }
+}
+
+/// Our default selection, fill, gradient and text tools (in the measured order of their sub
+/// tools, each starting on the measured one).
+pub fn tools() -> Vec<OpToolDef> {
+    let sub = |name, settings| OpSubToolDef { name, settings };
+    vec![
+        OpToolDef {
+            name: "Selection area",
+            key: 'M',
+            group: "Selection area",
+            selected: 0,
+            sub_tools: vec![
+                sub("Lasso", select(SelectShape::Lasso, AntiAliasing::Middle)),
+                sub("Rectangle", select(SelectShape::Rectangle, AntiAliasing::None)),
+                sub("Ellipse", select(SelectShape::Ellipse, AntiAliasing::Middle)),
+                sub("Polyline", select(SelectShape::Polyline, AntiAliasing::Middle)),
+            ],
+        },
+        OpToolDef {
+            name: "Fill",
+            key: 'G',
+            group: "Fill",
+            selected: 0,
+            sub_tools: vec![sub("Refer other layers", fill(true)), sub("Refer only to editing layer", fill(false))],
+        },
+        OpToolDef {
+            name: "Gradient",
+            key: 'G',
+            group: "Gradient",
+            selected: 0,
+            sub_tools: vec![
+                sub("Foreground to transparent", gradient(GradientColours::MainToClear)),
+                sub("Foreground to background", gradient(GradientColours::MainToSub)),
+                sub("Stripe", gradient(GradientColours::Stripe)),
+                sub("Background color stripe", gradient(GradientColours::SubStripe)),
+            ],
+        },
+        OpToolDef {
+            name: "Text",
+            key: 'T',
+            group: "Text",
+            selected: 0,
+            sub_tools: vec![sub("Text", OpSettings::Text(text_defaults()))],
+        },
+    ]
+}
+
+/// The brush settings these sub tools carry alongside (none of their rows show).
+pub fn carrier() -> BrushSettings {
+    let mut s = BrushSettings::round(10.0);
+    s.shown = Vec::new();
+    s
+}
+
+/// Lays `g` onto `target` at `opacity` (0..1) by `mode`, only inside `selection` when there is
+/// one; each pixel keeps its opacity when `keep_alpha`. Returns the pixels changed.
+pub fn paint_gradient(
+    target: &mut Raster,
+    g: &Gradient,
+    opacity: f32,
+    mode: BlendMode,
+    keep_alpha: bool,
+    selection: Option<&Selection>,
+) -> IRect {
+    let (w, h) = (target.width(), target.height());
+    let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
+    let area = selection.map_or(IRect::from_size(w, h), Selection::bounds);
+    let mut changed = IRect::EMPTY;
+    for y in area.y0.max(0)..area.y1.min(h as i32) {
+        for x in area.x0.max(0)..area.x1.min(w as i32) {
+            let sel = selection.map_or(1.0, |s| s.amount(x, y));
+            let p = g.at(x as u32, y as u32);
+            let a = p[3] * opacity * sel;
+            if a <= 0.0 {
+                continue;
+            }
+            let was_b = target.pixel(x as u32, y as u32);
+            let was = was_b.map(|v| f32::from(v) / 255.0);
+            let rgb = blend::straight(p);
+            let mut out = blend::composite(mode, was, rgb, a, 0.0);
+            if keep_alpha {
+                let k = if out[3] > 0.0 { was[3] / out[3] } else { 0.0 };
+                out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
+            }
+            let bytes = out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            if bytes != was_b {
+                target.set_pixel(x as u32, y as u32, bytes);
+                changed = changed.union(IRect::new(x, y, x + 1, y + 1));
+            }
+        }
+    }
+    changed
+}
+
+/// The angle (degrees) a drag from `a` to `b` snaps to with steps of `step`: `b` moved onto it.
+pub fn snap_angle(a: (f32, f32), b: (f32, f32), step: f32) -> (f32, f32) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx.hypot(dy);
+    if !(step.is_finite() && step > 0.0) || len <= 0.0 {
+        return b;
+    }
+    let angle = dy.atan2(dx).to_degrees();
+    let snapped = ((angle / step).round() * step).to_radians();
+    (a.0 + len * snapped.cos(), a.1 + len * snapped.sin())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tools_hold_the_measured_sub_tools_and_defaults() {
+        let t = tools();
+        let names: Vec<&str> = t.iter().map(|t| t.name).collect();
+        assert_eq!(names, ["Selection area", "Fill", "Gradient", "Text"]);
+        let subs: Vec<&str> = t[0].sub_tools.iter().map(|s| s.name).collect();
+        assert_eq!(subs, ["Lasso", "Rectangle", "Ellipse", "Polyline"]);
+        // the rectangle hard-edged, the others smoothed (measured)
+        let aa: Vec<AntiAliasing> = t[0]
+            .sub_tools
+            .iter()
+            .filter_map(|s| match &s.settings {
+                OpSettings::Select(s) => Some(s.anti_aliasing),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(aa, [AntiAliasing::Middle, AntiAliasing::None, AntiAliasing::Middle, AntiAliasing::Middle]);
+        // the fills: tolerance 10, gap 2 on, area scaling on only when referring to other layers
+        for (s, multi) in t[1].sub_tools.iter().zip([true, false]) {
+            let OpSettings::Fill(f) = &s.settings else { panic!() };
+            assert_eq!(
+                (f.tolerance, f.close_gap_on, f.close_gap, f.scaling_on, f.refer_multiple),
+                (10.0, true, 2.0, multi, multi)
+            );
+            assert_eq!(f.scale_mode, ScaleMode::Darkest);
+        }
+        let OpSettings::Text(tx) = &t[3].sub_tools[0].settings else { panic!() };
+        assert_eq!(tx.size, 30.0);
+        // the shown rows, in the measured order
+        assert_eq!(t[0].sub_tools[3].settings.shown(), [item::SELECT_MODE, crate::subtool::item::ANTI_ALIASING]);
+        assert_eq!(t[1].sub_tools[1].settings.shown().len(), 7);
+        assert_eq!(t[1].sub_tools[0].settings.shown().len(), 8);
+        assert_eq!(t[2].sub_tools[0].settings.shown().len(), 7);
+        assert_eq!(t[3].sub_tools[0].settings.shown().len(), 12);
+    }
+
+    #[test]
+    fn a_gradient_runs_from_the_colour_to_clear_inside_the_selection() {
+        let OpSettings::Gradient(g) = gradient(GradientColours::MainToClear) else { panic!() };
+        let grad = g.gradient(Rgba::new(1.0, 0.0, 0.0, 1.0), Rgba::WHITE, (0.0, 0.0), (10.0, 0.0));
+        let mut r = Raster::new(12, 2);
+        let changed = paint_gradient(&mut r, &grad, 1.0, BlendMode::Normal, false, None);
+        assert_eq!(changed, IRect::new(0, 0, 10, 2));
+        let a: Vec<u8> = (0..12).map(|x| r.pixel(x, 0)[3]).collect();
+        assert!(a.windows(2).take(9).all(|w| w[0] > w[1]), "{a:?}");
+        assert_eq!((a[0] > 240, a[10], a[11]), (true, 0, 0));
+        // inside a selection only
+        let sel =
+            Selection::rectangle(12, 2, crate::geom::Vec2::new(0.0, 1.0), crate::geom::Vec2::new(12.0, 2.0), false);
+        let mut s = Raster::new(12, 2);
+        paint_gradient(&mut s, &grad, 1.0, BlendMode::Normal, false, Some(&sel));
+        assert_eq!((s.pixel(0, 0)[3], s.pixel(0, 1)[3] > 240), (0, true));
+        // stripes repeat in bands
+        let OpSettings::Gradient(st) = gradient(GradientColours::Stripe) else { panic!() };
+        let bands = st.gradient(Rgba::BLACK, Rgba::WHITE, (0.0, 0.0), (4.0, 0.0));
+        let mut b = Raster::new(8, 1);
+        paint_gradient(&mut b, &bands, 1.0, BlendMode::Normal, false, None);
+        let on: Vec<bool> = (0..8).map(|x| b.pixel(x, 0)[3] > 128).collect();
+        assert_eq!(on, [true, true, false, false, true, true, false, false]);
+    }
+
+    #[test]
+    fn snapping_turns_the_drag_to_the_nearest_step() {
+        let (x, y) = snap_angle((0.0, 0.0), (10.0, 1.0), 45.0);
+        assert!((x - 10.05).abs() < 0.01 && y.abs() < 1e-4, "{x} {y}");
+        let (x, y) = snap_angle((0.0, 0.0), (10.0, 9.0), 45.0);
+        assert!((x - y).abs() < 1e-3);
+        assert_eq!(snap_angle((0.0, 0.0), (3.0, 4.0), 0.0), (3.0, 4.0));
+    }
+}

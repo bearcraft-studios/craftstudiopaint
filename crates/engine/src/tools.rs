@@ -3,14 +3,18 @@
 //! and each group its chosen sub tool.
 
 use crate::defaults::{self, ToolDef};
+use crate::optools::{self, OpSettings};
 use crate::subtool::BrushSettings;
 
-/// A sub tool: its name, its settings now, and its default settings.
+/// A sub tool: its name, its settings now, and its default settings; a tool that lays no strokes
+/// (selection, fill, gradient, text) keeps its own settings beside them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubTool {
     pub name: String,
     pub settings: BrushSettings,
     pub initial: BrushSettings,
+    pub op: Option<OpSettings>,
+    pub op_initial: Option<OpSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,9 +55,30 @@ pub struct ToolSet {
 }
 
 impl ToolSet {
-    /// Our default tools, the pencil in hand.
+    /// Our default tools (the drawing tools, then the selection, fill, gradient and text tools),
+    /// the pencil in hand.
     pub fn defaults() -> ToolSet {
-        ToolSet::from_defs(defaults::TOOLS, defaults::START_TOOL)
+        let mut set = ToolSet::from_defs(defaults::TOOLS, defaults::START_TOOL);
+        for t in optools::tools() {
+            let sub_tools = t
+                .sub_tools
+                .into_iter()
+                .map(|s| SubTool {
+                    name: s.name.to_owned(),
+                    settings: optools::carrier(),
+                    initial: optools::carrier(),
+                    op_initial: Some(s.settings.clone()),
+                    op: Some(s.settings),
+                })
+                .collect();
+            set.tools.push(Tool {
+                name: t.name.to_owned(),
+                key: t.key,
+                selected: 0,
+                groups: vec![ToolGroup { name: t.group.to_owned(), selected: t.selected, sub_tools }],
+            });
+        }
+        set
     }
 
     pub fn from_defs(defs: &[ToolDef], current: usize) -> ToolSet {
@@ -74,7 +99,13 @@ impl ToolSet {
                             .iter()
                             .map(|s| {
                                 let settings = (s.settings)();
-                                SubTool { name: s.name.to_owned(), initial: settings.clone(), settings }
+                                SubTool {
+                                    name: s.name.to_owned(),
+                                    initial: settings.clone(),
+                                    settings,
+                                    op: None,
+                                    op_initial: None,
+                                }
                             })
                             .collect(),
                     })
@@ -83,7 +114,17 @@ impl ToolSet {
             .collect();
         let current = current.min(tools.len().saturating_sub(1));
         let round = BrushSettings::round(10.0);
-        ToolSet { tools, current, fallback: SubTool { name: String::new(), initial: round.clone(), settings: round } }
+        ToolSet {
+            tools,
+            current,
+            fallback: SubTool {
+                name: String::new(),
+                initial: round.clone(),
+                settings: round,
+                op: None,
+                op_initial: None,
+            },
+        }
     }
 
     /// The tool in hand's index.
@@ -123,6 +164,15 @@ impl ToolSet {
 
     pub fn settings_mut(&mut self) -> &mut BrushSettings {
         &mut self.sub_tool_mut().settings
+    }
+
+    /// The sub tool in hand's own settings when it lays no strokes.
+    pub fn op(&self) -> Option<&OpSettings> {
+        self.sub_tool().op.as_ref()
+    }
+
+    pub fn op_mut(&mut self) -> Option<&mut OpSettings> {
+        self.sub_tool_mut().op.as_mut()
     }
 
     /// Takes tool `i` in hand (with the group and sub tool it last had).
@@ -181,12 +231,14 @@ impl ToolSet {
     pub fn reset_sub_tool(&mut self) {
         let s = self.sub_tool_mut();
         s.settings = s.initial.clone();
+        s.op.clone_from(&s.op_initial);
     }
 
     /// The sub tool in hand's settings become its defaults.
     pub fn save_as_default(&mut self) {
         let s = self.sub_tool_mut();
         s.initial = s.settings.clone();
+        s.op_initial.clone_from(&s.op);
     }
 }
 
@@ -205,7 +257,31 @@ mod tests {
         let mut set = ToolSet::defaults();
         assert_eq!((set.tool().unwrap().name.as_str(), set.sub_tool().name.as_str()), ("Pencil", "Pencil"));
         let names: Vec<&str> = set.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["Pen", "Pencil", "Brush", "Eraser", "Airbrush", "Decoration", "Blend"]);
+        assert_eq!(
+            names,
+            [
+                "Pen",
+                "Pencil",
+                "Brush",
+                "Eraser",
+                "Airbrush",
+                "Decoration",
+                "Blend",
+                "Selection area",
+                "Fill",
+                "Gradient",
+                "Text"
+            ]
+        );
+        // the drawing tools carry no settings of their own; the others do, reset with the rest
+        assert!(set.op().is_none());
+        assert!(set.select_by_key('G') && set.tool().unwrap().name == "Fill" && set.op().is_some());
+        assert!(set.select_by_key('G') && set.tool().unwrap().name == "Gradient");
+        if let Some(crate::optools::OpSettings::Gradient(g)) = set.op_mut() {
+            g.opacity = 40.0;
+        }
+        set.reset_sub_tool();
+        assert!(matches!(set.op(), Some(crate::optools::OpSettings::Gradient(g)) if g.opacity == 100.0));
         assert!(set.select_tool(0));
         assert_eq!(set.sub_tool().name, "G-pen");
         assert!(set.select_sub_tool(2));
@@ -291,8 +367,9 @@ mod tests {
             for g in &t.groups {
                 assert!(!g.sub_tools.is_empty());
                 for s in &g.sub_tools {
-                    assert!(!s.name.is_empty() && !s.settings.shown.is_empty(), "{}", s.name);
-                    assert_eq!(s.settings, s.initial);
+                    let shown = s.op.as_ref().map_or(s.settings.shown.len(), |o| o.shown().len());
+                    assert!(!s.name.is_empty() && shown > 0, "{}", s.name);
+                    assert_eq!((&s.settings, &s.op), (&s.initial, &s.op_initial));
                 }
             }
         }

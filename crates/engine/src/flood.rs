@@ -1,0 +1,426 @@
+//! The fill tool's area: from the pixel pressed, the pixels of about its colour (within the
+//! tolerance), joined to it or anywhere; gaps in the lines round it up to a width closed; the area
+//! grown or shrunk (square, round, or onto the darkest pixels of the lines round it); its edge
+//! smoothed. Then laid onto a layer in a colour.
+
+use crate::colour::Rgba;
+use crate::geom::IRect;
+use crate::raster::Raster;
+use crate::selection::{Selection, distance_to};
+
+/// How the area is grown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScaleMode {
+    Rectangle,
+    Round,
+    /// Onto the lines' darkest pixels (under their smoothed edges), no further.
+    #[default]
+    Darkest,
+}
+
+impl ScaleMode {
+    pub const ALL: [ScaleMode; 3] = [ScaleMode::Rectangle, ScaleMode::Round, ScaleMode::Darkest];
+
+    /// The number the sub tool files keep.
+    pub fn code(self) -> i32 {
+        match self {
+            ScaleMode::Rectangle => 0,
+            ScaleMode::Round => 1,
+            ScaleMode::Darkest => 2,
+        }
+    }
+
+    pub fn from_code(c: i32) -> ScaleMode {
+        match c {
+            0 => ScaleMode::Rectangle,
+            1 => ScaleMode::Round,
+            _ => ScaleMode::Darkest,
+        }
+    }
+}
+
+/// The close gap's limits and the five steps its cells set (measured), pixels.
+pub const MIN_GAP: f32 = 0.1;
+pub const MAX_GAP: f32 = 50.0;
+pub const GAP_STEPS: [f32; 5] = [1.0, 3.0, 5.0, 10.0, 20.0];
+
+/// How many of the close gap's five cells show lit for `gap` (measured: one more than the steps
+/// below it).
+pub fn gap_cells(gap: f32) -> usize {
+    (1 + GAP_STEPS.iter().filter(|s| **s < gap).count()).min(GAP_STEPS.len())
+}
+
+/// The fill's settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FillSettings {
+    /// Only the pixels joined to the one pressed (else every pixel of about its colour).
+    pub connected: bool,
+    /// Gaps up to this wide (pixels) in the lines round the area count as closed.
+    pub close_gap: Option<f32>,
+    /// How far a colour may be from the one pressed and still count as it, 0..100.
+    pub tolerance: f32,
+    /// The area grown (shrunk when negative) by this many pixels, and how.
+    pub scaling: Option<(f32, ScaleMode)>,
+    /// The area's edge smoothed.
+    pub smooth: bool,
+}
+
+/// The area a fill pressed at (`x`, `y`) on `reference` (the picture it looks at) covers, 0..255 a
+/// pixel, row by row; none when the point is off the picture.
+pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Vec<u8>> {
+    let (w, h) = (reference.width(), reference.height());
+    if x >= w || y >= h || w == 0 || h == 0 {
+        return None;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let bytes = reference.read_rect(IRect::from_size(w, h));
+    let px = |i: usize| -> [u8; 4] {
+        let k = i * 4;
+        [0, 1, 2, 3].map(|c| bytes.get(k + c).copied().unwrap_or(0))
+    };
+    let seed_i = y as usize * wu + x as usize;
+    let seed = px(seed_i);
+    let limit = (s.tolerance.clamp(0.0, 100.0) / 100.0 * 255.0).round() as i32;
+    let similar: Vec<bool> = (0..wu * hu)
+        .map(|i| {
+            let p = px(i);
+            p.iter().zip(seed).all(|(a, b)| (i32::from(*a) - i32::from(b)).abs() <= limit)
+        })
+        .collect();
+    let mut area: Vec<bool> = if s.connected {
+        // the walls (what isn't the colour) thickened to close the gaps between them
+        let reach = s.close_gap.filter(|g| g.is_finite() && *g > 0.0).map(|g| g.clamp(MIN_GAP, MAX_GAP) / 2.0);
+        let walls: Vec<bool> = similar.iter().map(|v| !v).collect();
+        let thick = reach.map(|r| {
+            let d = distance_to(&walls, w, h, true, false);
+            (d, r)
+        });
+        let open: Vec<bool> = match &thick {
+            Some((d, r)) => similar.iter().zip(d).map(|(s, dist)| *s && *dist > *r).collect(),
+            None => similar.clone(),
+        };
+        let start_open = open.get(seed_i).copied().unwrap_or(false);
+        let core = flood(if start_open { &open } else { &similar }, wu, hu, seed_i);
+        match (&thick, start_open) {
+            (Some((_, r)), true) => {
+                // back out to the lines again, as far as they were thickened
+                let d = distance_to(&core, w, h, true, false);
+                let grown: Vec<bool> = similar.iter().zip(d).map(|(s, dist)| *s && dist <= *r + 0.5).collect();
+                // only what joins the area
+                flood(&grown, wu, hu, seed_i)
+            }
+            _ => core,
+        }
+    } else {
+        similar.clone()
+    };
+    if let Some((by, mode)) = s.scaling.filter(|(by, _)| by.is_finite() && *by != 0.0) {
+        area = scale(&area, &bytes, w, h, by, mode);
+    }
+    let mut cover: Vec<u8> = area.iter().map(|a| if *a { 255 } else { 0 }).collect();
+    if s.smooth {
+        // a soft rim just outside the area: half at most, by how much of it is round each pixel
+        for yy in 0..hu {
+            for xx in 0..wu {
+                let i = yy * wu + xx;
+                if area.get(i).copied().unwrap_or(true) {
+                    continue;
+                }
+                let mut n = 0u32;
+                for (dx, dy) in [(-1i32, -1i32), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (nx, ny) = (xx as i32 + dx, yy as i32 + dy);
+                    if nx >= 0
+                        && ny >= 0
+                        && (nx as usize) < wu
+                        && (ny as usize) < hu
+                        && area.get(ny as usize * wu + nx as usize).copied().unwrap_or(false)
+                    {
+                        n += 1;
+                    }
+                }
+                if n > 0
+                    && let Some(c) = cover.get_mut(i)
+                {
+                    *c = ((n * 255 + 8) / 16).min(128) as u8;
+                }
+            }
+        }
+    }
+    Some(cover)
+}
+
+/// The pixels joined (across and down) to `seed` among `open`.
+fn flood(open: &[bool], w: usize, h: usize, seed: usize) -> Vec<bool> {
+    let mut out = vec![false; w * h];
+    if !open.get(seed).copied().unwrap_or(false) {
+        return out;
+    }
+    let mut stack = vec![seed];
+    if let Some(o) = out.get_mut(seed) {
+        *o = true;
+    }
+    while let Some(i) = stack.pop() {
+        let (x, y) = (i % w, i / w);
+        let mut go = |j: usize| {
+            if open.get(j).copied().unwrap_or(false)
+                && let Some(o) = out.get_mut(j)
+                && !*o
+            {
+                *o = true;
+                stack.push(j);
+            }
+        };
+        if x > 0 {
+            go(i - 1);
+        }
+        if x + 1 < w {
+            go(i + 1);
+        }
+        if y > 0 {
+            go(i - w);
+        }
+        if y + 1 < h {
+            go(i + w);
+        }
+    }
+    out
+}
+
+/// How dark a premultiplied pixel shows (0 clear or white, 1 opaque black).
+fn darkness(p: [u8; 4]) -> f32 {
+    let a = f32::from(p[3]) / 255.0;
+    if a <= 0.0 {
+        return 0.0;
+    }
+    let luma = (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])) / 255.0 / a;
+    a * (1.0 - luma.clamp(0.0, 1.0))
+}
+
+/// `area` grown (or shrunk) by `by` pixels.
+fn scale(area: &[bool], bytes: &[u8], w: u32, h: u32, by: f32, mode: ScaleMode) -> Vec<bool> {
+    let (wu, hu) = (w as usize, h as usize);
+    if by < 0.0 {
+        let outside: Vec<bool> = area.iter().map(|a| !a).collect();
+        let d = distance_to(&outside, w, h, mode != ScaleMode::Rectangle, false);
+        return area.iter().zip(d).map(|(a, dist)| *a && dist > -by).collect();
+    }
+    match mode {
+        ScaleMode::Rectangle | ScaleMode::Round => {
+            let d = distance_to(area, w, h, mode == ScaleMode::Round, false);
+            d.into_iter().map(|dist| dist <= by + 1e-3).collect()
+        }
+        ScaleMode::Darkest => {
+            let dark: Vec<f32> = (0..wu * hu)
+                .map(|i| {
+                    let k = i * 4;
+                    darkness([0, 1, 2, 3].map(|c| bytes.get(k + c).copied().unwrap_or(0)))
+                })
+                .collect();
+            let mut out = area.to_vec();
+            let mut front: Vec<usize> = (0..wu * hu).filter(|i| area.get(*i).copied().unwrap_or(false)).collect();
+            for _ in 0..by.round().max(1.0) as usize {
+                let mut next = Vec::new();
+                for &i in &front {
+                    let (x, y) = (i % wu, i / wu);
+                    let here = dark.get(i).copied().unwrap_or(0.0);
+                    // the darkest reached: no further from it
+                    if here >= 0.999 && area.get(i).copied() != Some(true) {
+                        continue;
+                    }
+                    let mut look = |j: usize| {
+                        let there = dark.get(j).copied().unwrap_or(0.0);
+                        if !out.get(j).copied().unwrap_or(true) && there > here + 1e-3 {
+                            if let Some(o) = out.get_mut(j) {
+                                *o = true;
+                            }
+                            next.push(j);
+                        }
+                    };
+                    if x > 0 {
+                        look(i - 1);
+                    }
+                    if x + 1 < wu {
+                        look(i + 1);
+                    }
+                    if y > 0 {
+                        look(i - wu);
+                    }
+                    if y + 1 < hu {
+                        look(i + wu);
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                front = next;
+            }
+            out
+        }
+    }
+}
+
+/// Lays `colour` at `opacity` (0..1) onto `target` where `cover` says (0..255 a pixel, row by
+/// row), only inside `selection` when there is one; each pixel keeps its opacity when
+/// `keep_alpha`. Returns the pixels changed.
+pub fn apply_cover(
+    target: &mut Raster,
+    cover: &[u8],
+    colour: Rgba,
+    opacity: f32,
+    keep_alpha: bool,
+    selection: Option<&Selection>,
+) -> IRect {
+    let (w, h) = (target.width(), target.height());
+    if cover.len() != w as usize * h as usize {
+        return IRect::EMPTY;
+    }
+    let c = colour.clamped();
+    let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
+    let mut changed = IRect::EMPTY;
+    for (i, v) in cover.iter().enumerate() {
+        if *v == 0 {
+            continue;
+        }
+        let (x, y) = ((i % w as usize) as u32, (i / w as usize) as u32);
+        let sel = selection.map_or(1.0, |s| s.amount(x as i32, y as i32));
+        let a = f32::from(*v) / 255.0 * opacity * c.a * sel;
+        if a <= 0.0 {
+            continue;
+        }
+        let was = target.pixel(x, y).map(|b| f32::from(b) / 255.0);
+        let mut out = [
+            c.r * a + was[0] * (1.0 - a),
+            c.g * a + was[1] * (1.0 - a),
+            c.b * a + was[2] * (1.0 - a),
+            a + was[3] * (1.0 - a),
+        ];
+        if keep_alpha {
+            let k = if out[3] > 0.0 { was[3] / out[3] } else { 0.0 };
+            out = [out[0] * k, out[1] * k, out[2] * k, was[3]];
+        }
+        let bytes = out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        if bytes != target.pixel(x, y) {
+            target.set_pixel(x, y, bytes);
+            changed = changed.union(IRect::new(x as i32, y as i32, x as i32 + 1, y as i32 + 1));
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A clear `w` × `h` picture with a black box outline of `line` pixels round (x0, y0)–(x1, y1),
+    /// a gap `gap` pixels tall in its right side.
+    fn boxed(w: u32, h: u32, (x0, y0, x1, y1): (u32, u32, u32, u32), line: u32, gap: u32) -> Raster {
+        let mut r = Raster::new(w, h);
+        let mid = (y0 + y1) / 2;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let edge = x < x0 + line || y < y0 + line || x >= x1 - line || y >= y1 - line;
+                let in_gap = x >= x1 - line && y + gap / 2 >= mid && y < mid + gap.div_ceil(2);
+                if edge && !in_gap {
+                    r.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        r
+    }
+
+    fn settings() -> FillSettings {
+        FillSettings { connected: true, close_gap: None, tolerance: 10.0, scaling: None, smooth: false }
+    }
+
+    fn filled(c: &[u8]) -> usize {
+        c.iter().filter(|v| **v >= 128).count()
+    }
+
+    #[test]
+    fn a_closed_box_fills_inside_only_and_a_gap_lets_it_out() {
+        let r = boxed(60, 60, (10, 10, 50, 50), 4, 0);
+        let c = region(&r, 30, 30, &settings()).unwrap();
+        assert_eq!(filled(&c), 32 * 32);
+        // a gap of 6 leaks to the whole clear canvas
+        let leaky = boxed(60, 60, (10, 10, 50, 50), 4, 6);
+        let all_clear = 60 * 60 - (40 * 40 - 32 * 32) + 4 * 6;
+        assert_eq!(filled(&region(&leaky, 30, 30, &settings()).unwrap()), all_clear);
+        // off the picture: nothing
+        assert!(region(&r, 60, 0, &settings()).is_none());
+    }
+
+    #[test]
+    fn closing_gaps_holds_a_gap_up_to_its_width_and_not_wider() {
+        let leaky = boxed(80, 80, (10, 10, 60, 60), 4, 6);
+        let closed = FillSettings { close_gap: Some(10.0), ..settings() };
+        let c = region(&leaky, 35, 35, &closed).unwrap();
+        let n = filled(&c);
+        // about the inside (42 × 42), not the whole canvas
+        assert!(n > 42 * 42 - 200 && n < 42 * 42 + 200, "{n}");
+        assert_eq!(c[5 * 80 + 5], 0);
+        // too small a setting leaks
+        let small = FillSettings { close_gap: Some(2.0), ..settings() };
+        assert!(filled(&region(&leaky, 35, 35, &small).unwrap()) > 3000);
+        // the cells: one more than the steps below (measured: 2.0 lights two, 50 all five)
+        assert_eq!((gap_cells(0.1), gap_cells(2.0), gap_cells(4.0), gap_cells(7.0), gap_cells(50.0)), (1, 2, 3, 4, 5));
+    }
+
+    #[test]
+    fn tolerance_and_joined_pixels_decide_what_counts() {
+        let mut r = Raster::new(10, 1);
+        for x in 0..10 {
+            let v = (x * 10) as u8;
+            r.set_pixel(x, 0, [v, v, v, 255]);
+        }
+        // from black: within 10 % (25.5) of it, the first three
+        let c = region(&r, 0, 0, &FillSettings { tolerance: 10.0, ..settings() }).unwrap();
+        assert_eq!(filled(&c), 3);
+        let c = region(&r, 0, 0, &FillSettings { tolerance: 100.0, ..settings() }).unwrap();
+        assert_eq!(filled(&c), 10);
+        // not joined: two separate dots of a colour both fill
+        let mut dots = Raster::new(5, 1);
+        dots.set_pixel(0, 0, [0, 0, 0, 255]);
+        dots.set_pixel(4, 0, [0, 0, 0, 255]);
+        let apart = region(&dots, 0, 0, &FillSettings { connected: false, ..settings() }).unwrap();
+        assert_eq!(filled(&apart), 2);
+        assert_eq!(filled(&region(&dots, 0, 0, &settings()).unwrap()), 1);
+    }
+
+    #[test]
+    fn scaling_grows_onto_the_darkest_pixels_or_by_its_width() {
+        // a soft-edged line: clear, grey, black, black, grey, clear
+        let mut r = Raster::new(12, 1);
+        for (x, a) in [(4u32, 128u8), (5, 255), (6, 255), (7, 128)] {
+            r.set_pixel(x, 0, [0, 0, 0, a]);
+        }
+        let s = FillSettings { scaling: Some((10.0, ScaleMode::Darkest)), ..settings() };
+        let c = region(&r, 0, 0, &s).unwrap();
+        // the clear pixels, then the grey edge and the first black one, no further
+        assert_eq!((c[3], c[4], c[5], c[6]), (255, 255, 255, 0));
+        let sq = FillSettings { scaling: Some((2.0, ScaleMode::Rectangle)), ..settings() };
+        assert_eq!(filled(&region(&r, 0, 0, &sq).unwrap()), 6);
+        let shrink = FillSettings { scaling: Some((-1.0, ScaleMode::Round)), ..settings() };
+        assert_eq!(filled(&region(&r, 0, 0, &shrink).unwrap()), 3);
+    }
+
+    #[test]
+    fn the_fill_lays_its_colour_inside_the_selection() {
+        let mut t = Raster::new(4, 1);
+        let cover = vec![255, 255, 255, 0];
+        let sel = Selection::rectangle(4, 1, crate::geom::Vec2::new(1.0, 0.0), crate::geom::Vec2::new(4.0, 1.0), false);
+        let changed = apply_cover(&mut t, &cover, Rgba::new(1.0, 0.0, 0.0, 1.0), 1.0, false, Some(&sel));
+        assert_eq!(changed, IRect::new(1, 0, 3, 1));
+        assert_eq!((t.pixel(0, 0), t.pixel(1, 0), t.pixel(3, 0)), ([0; 4], [255, 0, 0, 255], [0; 4]));
+        // half opacity over it, keeping the layer's opacity where locked
+        let mut half = Raster::new(1, 1);
+        half.set_pixel(0, 0, [0, 0, 255, 255]);
+        apply_cover(&mut half, &[255], Rgba::new(1.0, 0.0, 0.0, 1.0), 0.5, true, None);
+        assert_eq!(half.pixel(0, 0), [128, 0, 128, 255]);
+        let mut clear = Raster::new(1, 1);
+        apply_cover(&mut clear, &[255], Rgba::WHITE, 1.0, true, None);
+        assert_eq!(clear.pixel(0, 0), [0; 4]);
+        for m in ScaleMode::ALL {
+            assert_eq!(ScaleMode::from_code(m.code()), m);
+        }
+    }
+}
