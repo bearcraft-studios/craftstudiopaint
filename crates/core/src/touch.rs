@@ -163,6 +163,8 @@ pub enum ToolMode {
     Correct(u8),
     /// The comic tool's frame border sub tools (see `editor::frames::FRAME_SUBS`).
     Frame(u8),
+    /// The figure tool's direct draw sub tools (see `editor::figures::FIGURE_SUBS`).
+    Figure(u8),
 }
 
 /// A pen or mouse drag moving the view while keys are held.
@@ -280,12 +282,19 @@ impl Touches {
         if ev.phase == Phase::Down && self.mode == ToolMode::Eyedropper {
             self.picking = Some(ev.id);
         }
-        // the ruler tool drags out a ruler
+        // the ruler tool drags out a ruler; the figure tool a figure, laid as a stroke
         if let ToolMode::Ruler(kind) = self.mode
             && ev.phase == Phase::Down
             && self.ruling.is_none()
         {
             self.ruling = e.ruler_begin(at, kind).then_some(ev.id);
+            return true;
+        }
+        if let ToolMode::Figure(sub) = self.mode
+            && ev.phase == Phase::Down
+            && self.ruling.is_none()
+        {
+            self.ruling = e.figure_begin(at, sub).then_some(ev.id);
             return true;
         }
         if self.ruling == Some(ev.id) {
@@ -305,7 +314,7 @@ impl Touches {
             }
             return true;
         }
-        if matches!(self.mode, ToolMode::Ruler(_)) {
+        if matches!(self.mode, ToolMode::Ruler(_) | ToolMode::Figure(_)) {
             return true;
         }
         // the object tool's moment with Ctrl held: its drag goes on

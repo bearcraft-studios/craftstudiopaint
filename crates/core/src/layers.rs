@@ -69,6 +69,8 @@ pub enum LayerAction {
     Flatten,
     /// Links the chosen layer's mask to it, or unlinks it.
     MaskLink,
+    /// A copy of the chosen layer right above it.
+    Duplicate,
 }
 
 /// A button of the panel: its action, label, whether it is on and whether it can be used.
@@ -279,6 +281,7 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
         LayerAction::Group => e.group_selected(),
         LayerAction::MergeVisibleNew => e.merge_visible_to_new(),
         LayerAction::Flatten => e.flatten(),
+        LayerAction::Duplicate => e.duplicate_layer(),
         LayerAction::MaskLink => {
             let id = e.layer();
             e.toggle_mask_link(id)

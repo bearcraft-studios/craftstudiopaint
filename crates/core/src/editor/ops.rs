@@ -361,6 +361,10 @@ impl Editor {
                 self.fill_at(p, &f);
                 false
             }
+            OpSettings::Fill(f) if f.kind == FillKind::Select => {
+                self.auto_select_at(p, &f);
+                false
+            }
             OpSettings::Fill(f) => {
                 self.job = Some(Job::LassoFill { points: vec![p], closed: Some(f) });
                 self.mark_changed();
@@ -688,7 +692,7 @@ impl Editor {
     // ---- the pixels inside the selection ----
 
     /// The chosen raster layer's pixels, for changing (none when it can't be painted).
-    fn paintable_raster(&self) -> Option<LayerId> {
+    pub(super) fn paintable_raster(&self) -> Option<LayerId> {
         let l = self.document.layer(self.layer)?;
         (l.kind == LayerKind::Raster && l.paintable() && !self.on_mask).then_some(l.id)
     }
@@ -862,6 +866,28 @@ impl Editor {
         }
         self.record(before);
         true
+    }
+
+    /// The auto select tool pressed at canvas point `p`: the area the fill tool's settings find
+    /// there (on the layers it refers to) joins the selection by its mode (Shift adds, Alt takes
+    /// away). Measured: the area of the fill tool's, up to the lines' darkest pixels.
+    pub(super) fn auto_select_at(&mut self, p: Vec2, f: &FillTool) -> bool {
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return false;
+        }
+        let reference = if f.refer_multiple {
+            self.reference_picture(f.refer)
+        } else {
+            match self.document.layer(self.layer) {
+                Some(l) => l.pixels.clone(),
+                None => return false,
+            }
+        };
+        let Some(cover) = flood::region(&reference, p.x as u32, p.y as u32, &f.fill_settings()) else { return false };
+        let Some(new) = Selection::from_cover(w, h, cover) else { return false };
+        let mode = self.held_mode(f.mode);
+        self.apply_shape(new, mode)
     }
 
     // ---- gradient ----
@@ -1065,7 +1091,7 @@ fn corners(a: Vec2, b: Vec2) -> Vec<Vec2> {
 }
 
 /// `r` kept where `sel` selects it (where it doesn't, with `outside`), by how much.
-fn masked(r: &Raster, sel: &Selection, outside: bool) -> Raster {
+pub(super) fn masked(r: &Raster, sel: &Selection, outside: bool) -> Raster {
     let mut out = r.clone();
     let (cols, rows) = r.grid();
     for ty in 0..rows {
@@ -1299,6 +1325,41 @@ mod tests {
         e.stroke_begin(at, PenState::new(1.0, 0.0));
         let l = e.document().layer(paint).unwrap();
         assert_eq!((l.pixels.pixel(10, 10)[3], l.pixels.pixel(199, 99)[3]), (255, 255));
+    }
+
+    #[test]
+    fn auto_select_selects_the_area_pressed_up_to_the_lines() {
+        let mut e = editor();
+        let lines = e.add_layer();
+        if let Some(l) = e.document.layer_mut(lines) {
+            for i in 20..80 {
+                for (x, y) in [(i, 20), (i, 79), (20, i), (79, i)] {
+                    l.pixels.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        e.add_layer();
+        // measured: the area the fill finds, up to the line's darkest pixels; one step named
+        // after the sub tool
+        take(&mut e, "Auto select", 0);
+        let at = e.to_screen().apply(Vec2::new(50.0, 50.0));
+        assert!(!e.stroke_begin(at, PenState::new(1.0, 0.0)));
+        let sel = &e.selection().expect("selected").selection;
+        assert!(sel.at(50, 50) == 255 && sel.at(20, 50) == 255 && sel.at(10, 10) == 0 && sel.at(90, 50) == 0);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Auto select/Auto select/Refer to all layers"));
+        // with Shift the outside joins it
+        e.set_held(true, false);
+        let out = e.to_screen().apply(Vec2::new(5.0, 5.0));
+        e.stroke_begin(out, PenState::new(1.0, 0.0));
+        e.set_held(false, false);
+        let sel = &e.selection().expect("selected").selection;
+        assert!(sel.at(50, 50) == 255 && sel.at(5, 5) == 255);
+        // referring to the empty editing layer only: everything
+        e.deselect();
+        take(&mut e, "Auto select", 1);
+        e.stroke_begin(at, PenState::new(1.0, 0.0));
+        let sel = &e.selection().expect("selected").selection;
+        assert!(sel.at(5, 5) == 255 && sel.at(199, 99) == 255);
     }
 
     #[test]

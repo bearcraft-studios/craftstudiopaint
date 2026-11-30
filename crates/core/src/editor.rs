@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
-use craftstudiopaint_engine::document::{Document, LayerBlend, LayerId, LayerKind, Mask};
+use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask};
 use craftstudiopaint_engine::fills;
 use craftstudiopaint_engine::geom::{Affine, IRect, Vec2};
 use craftstudiopaint_engine::history::History;
@@ -21,7 +21,9 @@ use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 pub mod adjusting;
+mod clipboard;
 pub mod correct;
+pub mod figures;
 pub mod frames;
 mod layering;
 pub mod object;
@@ -131,6 +133,8 @@ struct Stroke {
     /// A perspective ruler (on the screen) and where the stroke started, until the stroke's way
     /// along it is chosen.
     aim: Option<(craftstudiopaint_engine::rulers::Ruler, Vec2)>,
+    /// Its undo step's name (none: the tool in hand's).
+    name: Option<String>,
 }
 
 /// A layer property changed by a run of edits that make one undo step together (a slider
@@ -255,6 +259,12 @@ pub struct Editor {
     setting_changes: u64,
     /// The colour sets and the colours drawn with.
     colours: crate::colours::Colours,
+    /// What Edit › Copy or Cut took last (a layer with its settings).
+    clipboard: Option<Layer>,
+    /// The figure tool's sub tool making a figure (with the ruler tool's machinery), and the
+    /// direct draw sub tools' settings.
+    figure: Option<u8>,
+    figure_settings: figures::FigureSettings,
 }
 
 impl Editor {
@@ -312,6 +322,9 @@ impl Editor {
             step_name: None,
             setting_changes: 0,
             colours: crate::colours::Colours::default(),
+            clipboard: None,
+            figure: None,
+            figure_settings: figures::FigureSettings::default(),
         };
         e.fit();
         e
@@ -1050,6 +1063,11 @@ impl Editor {
     pub fn set_colour(&mut self, c: Rgba) {
         self.colour = c.clamped();
         self.setting_changes += 1;
+        // a text being typed: its selected characters take it (measured), or the whole text
+        if let Some((from, to)) = self.text_selection() {
+            let c = self.colour;
+            self.style_editing_text(|t| t.set_colour(from, to, c));
+        }
         self.changed();
     }
 
@@ -1328,8 +1346,19 @@ impl Editor {
         let snap = self.ruler_for(at);
         let copies = self.symmetry_for();
         let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at)) } else { None };
-        self.stroke =
-            Some(Stroke { engine, paint, layer, on_mask, kind, tail: IRect::EMPTY, before, snap, copies, aim });
+        self.stroke = Some(Stroke {
+            engine,
+            paint,
+            layer,
+            on_mask,
+            kind,
+            tail: IRect::EMPTY,
+            before,
+            snap,
+            copies,
+            aim,
+            name: None,
+        });
         self.stroke_to(at, pen);
         true
     }
@@ -1463,7 +1492,7 @@ impl Editor {
         }
         if stroke.before.document != self.document {
             self.step_name = None;
-            let name = self.tool_step_name();
+            let name = stroke.name.clone().unwrap_or_else(|| self.tool_step_name());
             self.history.record(stroke.before, name);
             self.edits += 1;
             // a colour drawn with goes into the colour history (measured: not one only chosen)

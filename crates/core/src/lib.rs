@@ -916,7 +916,7 @@ mod tests {
         assert!(s.set_property(1000, 120.0) && s.tool_state().size == 120.0);
         s.reset_sub_tool();
         assert_eq!(s.tool_state().size, 50.0);
-        assert_eq!(s.tool_panel().tools.len(), 11);
+        assert_eq!(s.tool_panel().tools.len(), 12);
         assert!(!s.tick());
         let mut g = s.gesture_settings();
         g.finger_drawing = false;

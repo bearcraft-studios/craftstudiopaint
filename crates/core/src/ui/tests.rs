@@ -103,7 +103,7 @@ fn the_tool_palette_picks_tools_and_view_tools() {
     r.click(Hit::Tool(4));
     assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Eraser"));
     // a tool not built yet can't be picked
-    assert!(r.find(Hit::Tool(10)).is_none() && r.find(Hit::Tool(0)).is_none());
+    assert!(r.find(Hit::Tool(8)).is_none() && r.find(Hit::Tool(0)).is_none());
     // the hand drags the view, without drawing
     r.click(Hit::Tool(19));
     assert_eq!(r.t.mode, ToolMode::Hand);

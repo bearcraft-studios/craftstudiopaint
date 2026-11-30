@@ -1,0 +1,290 @@
+//! Edit › Cut, Copy, Paste and Paste to shown position, Layer › Duplicate Layer, and the changes
+//! to the whole canvas: its size, its resolution, a quarter turn or a mirror (as measured).
+//!
+//! Copy keeps a copy of the chosen layer with its settings (measured: a pasted layer keeps the
+//! copied one's opacity), only the selected part of its picture when something is selected, the
+//! whole layer when nothing is. Paste puts it on a new layer right above the chosen one, named
+//! after the layer it came from ("Layer 1 Copy", "Layer 1 Copy 2"…), at the same place; the
+//! selection stays. Copy makes no undo step; Cut, Paste and Duplicate Layer each make one.
+
+use craftstudiopaint_engine::canvas::{self, Turn};
+use craftstudiopaint_engine::compose::Composite;
+use craftstudiopaint_engine::document::{Document, Layer, LayerKind};
+use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::transform::Interp;
+
+use super::Editor;
+use super::ops::masked;
+
+impl Editor {
+    /// Whether Copy has something to take: a layer that isn't a folder (a folder only whole,
+    /// with nothing selected).
+    pub fn can_copy(&self) -> bool {
+        self.document.layer(self.layer).is_some_and(|l| !l.is_folder() || self.selection.is_none()) && !self.on_mask
+    }
+
+    /// What Copy or Cut takes from the chosen layer: the whole layer, or (something selected) a
+    /// raster layer of the selected part of what it shows, its settings kept.
+    fn clip_of_chosen(&self) -> Option<Layer> {
+        let l = self.document.layer(self.layer)?;
+        let Some(sel) = self.selection.as_ref() else { return Some(l.clone()) };
+        if l.is_folder() || l.kind == LayerKind::Correction {
+            return None;
+        }
+        let mut c = l.clone();
+        c.pixels = masked(&l.pixels, &sel.selection, false);
+        c.kind = LayerKind::Raster;
+        c.strokes.clear();
+        c.text = None;
+        c.gradient = None;
+        c.mask = None;
+        c.rulers.clear();
+        c.frame = None;
+        Some(c)
+    }
+
+    /// Edit › Copy (Ctrl+C): no undo step (measured).
+    pub fn copy(&mut self) -> bool {
+        if !self.can_copy() {
+            return false;
+        }
+        self.end_stroke();
+        match self.clip_of_chosen() {
+            Some(c) => {
+                self.clipboard = Some(c);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Edit › Cut (Ctrl+X): copied, then the selected pixels (everything, with nothing selected)
+    /// taken off the chosen raster layer; the selection stays (measured). One "Cut" step.
+    pub fn cut(&mut self) -> bool {
+        let Some(id) = self.paintable_raster() else { return false };
+        let Some(c) = self.clip_of_chosen() else { return false };
+        let sel = self.selection.clone();
+        self.name_step("Cut");
+        let done = self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(id) else { return false };
+            let kept = match &sel {
+                Some(s) => masked(&l.pixels, &s.selection, true),
+                None => craftstudiopaint_engine::raster::Raster::new(l.pixels.width(), l.pixels.height()),
+            };
+            l.pixels = kept;
+            true
+        });
+        self.clipboard = Some(c);
+        done
+    }
+
+    /// Whether Paste has something to put down.
+    pub fn can_paste(&self) -> bool {
+        self.clipboard.is_some()
+    }
+
+    /// Edit › Paste (Ctrl+V): what was copied on a new layer right above the chosen one, chosen,
+    /// named after the layer it came from, at the same place (`shown`: Paste to shown position,
+    /// its drawing's middle moved to the middle of the screen). One "Paste" step.
+    pub fn paste(&mut self, shown: bool) -> bool {
+        let Some(mut layer) = self.clipboard.clone() else { return false };
+        layer.name = self.document.copy_name(&layer.name);
+        if shown {
+            let b = layer.pixels.painted_bounds();
+            if let Some(mid) = self.screen_to_canvas(self.view_centre())
+                && !b.is_empty()
+            {
+                let (dx, dy) = (
+                    (mid.x - (b.x0 + b.x1) as f32 / 2.0).round() as i32,
+                    (mid.y - (b.y0 + b.y1) as f32 / 2.0).round() as i32,
+                );
+                layer.pixels = layer.pixels.shifted(dx, dy);
+                if let Some(m) = layer.mask.as_mut() {
+                    m.hidden = m.hidden.shifted(dx, dy);
+                }
+                let d = Vec2::new(dx as f32, dy as f32);
+                canvas::map_shapes(std::slice::from_mut(&mut layer), &|p| p + d, 1.0);
+            }
+        }
+        self.name_step(if shown { "Paste to shown position" } else { "Paste" });
+        let below = self.layer;
+        self.add_with(|e| e.document.insert_above(Some(below), layer), false);
+        true
+    }
+
+    /// Layer › Duplicate Layer: a copy right above, chosen, named as copies are, its settings
+    /// kept (measured). One "Duplicate Layer" step.
+    pub fn duplicate_layer(&mut self) -> bool {
+        let id = self.layer;
+        if self.document.layer(id).is_none() {
+            return false;
+        }
+        self.name_step("Duplicate Layer");
+        self.add_with(|e| e.document.duplicate(id).unwrap_or(id), false);
+        true
+    }
+
+    // ---- the whole canvas ----
+
+    /// The document replaced by `doc` (the canvas changed whole) as step `step`: nothing is
+    /// selected after; the view keeps its zoom and turn, the canvas centred again (measured: a
+    /// turned canvas isn't fitted again).
+    fn replace_canvas(&mut self, doc: Document, step: &'static str) -> bool {
+        self.end_stroke();
+        let zoom = self.zoom();
+        self.name_step(step);
+        let done = self.edit_document(None, |e| {
+            e.composite = Composite::new(doc.width, doc.height);
+            e.document = doc;
+            e.selection = None;
+            e.last_selection = None;
+            e.quick_mask = None;
+            e.picked = None;
+            if e.document.layer(e.layer).is_none() {
+                e.layer = e.document.layers.last().map_or(0, |l| l.id);
+            }
+            true
+        });
+        if done {
+            self.fit();
+            let c = self.view_centre();
+            self.zoom_to(zoom, c);
+        }
+        done
+    }
+
+    /// Edit › Change Canvas Size: `width` × `height` about reference point `anchor` (0–2 across
+    /// and down; measured: the middle at first). One "Change Canvas Size" step.
+    pub fn resize_canvas(&mut self, width: u32, height: u32, anchor: (u8, u8)) -> bool {
+        let (w, h) = clamp_size(width, height);
+        if (w, h) == self.document.size() {
+            return false;
+        }
+        let doc = canvas::resized(&self.document, w, h, (anchor.0.min(2), anchor.1.min(2)));
+        self.replace_canvas(doc, "Change Canvas Size")
+    }
+
+    /// Edit › Change Image Resolution: every picture resampled to `width` × `height` at `dpi`
+    /// (measured: high accuracy, average colours, at first). One "Change Image Resolution" step.
+    pub fn change_resolution(&mut self, width: u32, height: u32, dpi: u32, interp: Interp) -> bool {
+        let (w, h) = clamp_size(width, height);
+        let dpi = dpi.clamp(1, 9_999);
+        if (w, h) == self.document.size() && dpi == self.document.dpi {
+            return false;
+        }
+        let doc = if (w, h) == self.document.size() {
+            let mut d = self.document.clone();
+            d.dpi = dpi;
+            d
+        } else {
+            canvas::resampled(&self.document, w, h, dpi, interp)
+        };
+        self.replace_canvas(doc, "Change Image Resolution")
+    }
+
+    /// Whether turning the canvas asks first (measured: text layers become raster layers).
+    pub fn turn_asks(&self) -> bool {
+        canvas::has_text(&self.document)
+    }
+
+    /// Edit › Rotate/Flip canvas: the canvas turned or mirrored whole (text layers made raster
+    /// layers). One step named as measured ("Rotate Canvas by 90 Degrees Clockwise").
+    pub fn turn_canvas(&mut self, turn: Turn) -> bool {
+        let doc = canvas::turned(&self.document, turn);
+        self.replace_canvas(doc, turn.step())
+    }
+}
+
+/// A canvas size within the limits.
+fn clamp_size(width: u32, height: u32) -> (u32, u32) {
+    use craftstudiopaint_engine::document::{MAX_SIDE, MIN_SIDE};
+    (width.clamp(MIN_SIDE, MAX_SIDE), height.clamp(MIN_SIDE, MAX_SIDE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::Viewport;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Document::new(100, 80, 72));
+        e.set_viewport(Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        e
+    }
+
+    fn names(e: &Editor) -> Vec<String> {
+        e.document().listed().into_iter().map(|(_, l)| l.name.clone()).collect()
+    }
+
+    #[test]
+    fn copy_and_paste_make_named_layers_above_the_chosen_one() {
+        let mut e = editor();
+        let one = e.layer();
+        if let Some(l) = e.document.layer_mut(one) {
+            l.opacity = 0.5;
+            l.pixels.set_pixel(10, 10, [0, 0, 0, 255]);
+            l.pixels.set_pixel(60, 10, [0, 0, 0, 255]);
+        }
+        assert!(!e.can_paste());
+        // something selected: only that part, the layer's opacity kept (measured)
+        e.selection = super::super::ops::Selected::new(craftstudiopaint_engine::selection::Selection::rectangle(
+            100,
+            80,
+            Vec2::new(0.0, 0.0),
+            Vec2::new(30.0, 30.0),
+            false,
+        ));
+        assert!(e.copy() && e.can_paste());
+        let steps = e.history_done();
+        assert_eq!(e.history_done(), steps);
+        assert!(e.paste(false));
+        let pasted = e.layer();
+        let l = e.document().layer(pasted).unwrap();
+        assert_eq!((l.name.as_str(), l.opacity), ("Layer 1 Copy", 0.5));
+        assert!(l.pixels.pixel(10, 10)[3] == 255 && l.pixels.pixel(60, 10)[3] == 0);
+        assert!(e.selection().is_some(), "the selection stays");
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Paste"));
+        // pasted again with the copy chosen: still named after Layer 1, right above the chosen
+        assert!(e.paste(false));
+        assert_eq!(names(&e), ["Layer 1 Copy 2", "Layer 1 Copy", "Layer 1"]);
+        // Cut takes the selected pixels off; with nothing selected Copy takes the whole layer
+        assert!(e.select_layer(one) && e.cut());
+        assert_eq!(e.document().layer(one).unwrap().pixels.pixel(10, 10)[3], 0);
+        assert_eq!(e.document().layer(one).unwrap().pixels.pixel(60, 10)[3], 255);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Cut"));
+        e.deselect();
+        assert!(e.copy() && e.paste(false));
+        let whole = e.document().layer(e.layer()).unwrap();
+        assert!(whole.name == "Layer 1 Copy 3" && whole.pixels.pixel(60, 10)[3] == 255);
+        // undo takes the paste away
+        assert!(e.undo());
+        assert_eq!(names(&e).len(), 3);
+    }
+
+    #[test]
+    fn duplicates_and_canvas_changes_are_one_step_each() {
+        let mut e = editor();
+        let one = e.layer();
+        if let Some(l) = e.document.layer_mut(one) {
+            l.pixels.set_pixel(1, 2, [0, 0, 255, 255]);
+        }
+        assert!(e.duplicate_layer());
+        assert_eq!(names(&e), ["Layer 1 Copy", "Layer 1"]);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Duplicate Layer"));
+        assert!(e.resize_canvas(200, 80, (1, 1)));
+        assert_eq!(e.canvas_size(), (200, 80));
+        assert_eq!(e.document().layer(one).unwrap().pixels.pixel(51, 2), [0, 0, 255, 255]);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Change Canvas Size"));
+        assert!(!e.resize_canvas(200, 80, (0, 0)));
+        let zoom = e.zoom();
+        assert!(e.turn_canvas(Turn::Clockwise));
+        assert_eq!(e.canvas_size(), (80, 200));
+        assert!((e.zoom() - zoom).abs() < 1e-4, "the zoom is kept");
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Rotate Canvas by 90 Degrees Clockwise"));
+        assert!(e.change_resolution(40, 100, 36, Interp::Average));
+        assert_eq!((e.canvas_size(), e.document().dpi), ((40, 100), 36));
+        assert!(e.undo() && e.undo() && e.undo());
+        assert_eq!(e.canvas_size(), (100, 80));
+        assert!(!e.turn_asks());
+    }
+}

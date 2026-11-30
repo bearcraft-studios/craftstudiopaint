@@ -104,6 +104,75 @@ pub enum Dialog {
         points: u8,
         new_layer: bool,
     },
+    /// Edit › Change Image Resolution.
+    Resolution(Resolution),
+    /// Edit › Change Canvas Size.
+    CanvasSize(CanvasSize),
+    /// Asked before the canvas is turned with text layers in it (they become raster layers).
+    TurnAsk(u8),
+}
+
+/// Change Image Resolution's values (measured: the canvas's size, scale 1.00, its resolution,
+/// high accuracy (average colours), the number of pixels changing with the resolution).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolution {
+    /// The canvas as it is: width, height, dpi.
+    pub from: (u32, u32, u32),
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+    /// "Don't change number of pixels": a new resolution leaves the size in pixels alone.
+    pub keep_pixels: bool,
+    pub interp: craftstudiopaint_engine::transform::Interp,
+}
+
+impl Resolution {
+    pub fn new(width: u32, height: u32, dpi: u32) -> Resolution {
+        Resolution {
+            from: (width, height, dpi),
+            width,
+            height,
+            dpi,
+            keep_pixels: false,
+            interp: craftstudiopaint_engine::transform::Interp::Average,
+        }
+    }
+
+    /// The size against the canvas's (across).
+    pub fn scale(&self) -> f32 {
+        self.width as f32 / self.from.0.max(1) as f32
+    }
+
+    /// Both sides at `scale` times the canvas's (the shape kept).
+    pub fn set_scale(&mut self, scale: f32) {
+        if !(scale.is_finite() && scale > 0.0) {
+            return;
+        }
+        let side = |v: u32| {
+            ((v as f32 * scale).round() as u32)
+                .clamp(craftstudiopaint_engine::document::MIN_SIDE, craftstudiopaint_engine::document::MAX_SIDE)
+        };
+        self.width = side(self.from.0);
+        self.height = side(self.from.1);
+    }
+}
+
+/// The interpolation methods in their measured order (the dialog's list), and their names.
+pub const INTERPS: [(craftstudiopaint_engine::transform::Interp, &str); 4] = [
+    (craftstudiopaint_engine::transform::Interp::Nearest, "Hard edges (nearest neighbor)"),
+    (craftstudiopaint_engine::transform::Interp::Bilinear, "Smooth edges (bilinear)"),
+    (craftstudiopaint_engine::transform::Interp::Bicubic, "Clear edges (bicubic)"),
+    (craftstudiopaint_engine::transform::Interp::Average, "High accuracy (average colors)"),
+];
+
+/// Change Canvas Size's values (measured: the canvas's size, the middle reference point).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasSize {
+    pub from: (u32, u32),
+    pub width: u32,
+    pub height: u32,
+    /// The reference point, 0–8 row by row (4 the middle).
+    pub anchor: u8,
 }
 
 /// The new frame folder dialog's values (measured: "Frame n", Draw border on, 5 px).
@@ -200,6 +269,12 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
+            (Dialog::Resolution(r), FieldId::DialogWidth) => r.width.to_string(),
+            (Dialog::Resolution(r), FieldId::DialogHeight) => r.height.to_string(),
+            (Dialog::Resolution(r), FieldId::DialogAmount) => format!("{:.2}", r.scale()),
+            (Dialog::Resolution(r), FieldId::DialogDpi) => r.dpi.to_string(),
+            (Dialog::CanvasSize(c), FieldId::DialogWidth) => c.width.to_string(),
+            (Dialog::CanvasSize(c), FieldId::DialogHeight) => c.height.to_string(),
             (Dialog::FrameFolder(f), FieldId::DialogName) => f.name.clone(),
             (Dialog::FrameFolder(f), FieldId::DialogAmount) => format!("{:.2}", f.width),
             (Dialog::Adjust(a), FieldId::Adjust(i)) => a.field(usize::from(i)),
@@ -220,6 +295,40 @@ impl Dialog {
         if let (Dialog::ColourSets(d), FieldId::DialogName) = (&mut *self, id) {
             let name: String = text.chars().filter(|c| !c.is_control()).take(64).collect();
             d.colours.rename_set(&name);
+            return;
+        }
+        let number = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        let side = |v: f32| {
+            (v.round() as u32)
+                .clamp(craftstudiopaint_engine::document::MIN_SIDE, craftstudiopaint_engine::document::MAX_SIDE)
+        };
+        if let Dialog::Resolution(r) = &mut *self {
+            let Some(v) = number else { return };
+            match id {
+                // the shape kept: either side sets the scale
+                FieldId::DialogWidth => r.set_scale(side(v) as f32 / r.from.0.max(1) as f32),
+                FieldId::DialogHeight => r.set_scale(side(v) as f32 / r.from.1.max(1) as f32),
+                FieldId::DialogAmount => r.set_scale(v),
+                FieldId::DialogDpi => {
+                    let dpi = (v.round() as u32).clamp(1, 9_999);
+                    if !r.keep_pixels {
+                        // the printed size kept: the pixels follow the resolution
+                        let k = dpi as f32 / r.dpi.max(1) as f32 * r.scale();
+                        r.set_scale(k);
+                    }
+                    r.dpi = dpi;
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Dialog::CanvasSize(c) = &mut *self {
+            let Some(v) = number else { return };
+            match id {
+                FieldId::DialogWidth => c.width = side(v),
+                FieldId::DialogHeight => c.height = side(v),
+                _ => {}
+            }
             return;
         }
         if let (Dialog::ToolProps(t), FieldId::DialogName) = (&mut *self, id) {
@@ -303,6 +412,8 @@ impl Dialog {
             ) => {
                 *s = if large { Scaling::Large } else { Scaling::Default };
             }
+            (Dialog::Resolution(r), ToggleId::KeepPixels) => r.keep_pixels = !r.keep_pixels,
+            (Dialog::CanvasSize(c), ToggleId::Anchor(a)) => c.anchor = a.min(8),
             (Dialog::FrameFolder(f), ToggleId::FrameDraw) => f.draw = !f.draw,
             (Dialog::Perspective { points, .. }, ToggleId::PerspectiveType(n)) => *points = n.clamp(1, 3),
             (Dialog::Perspective { new_layer, .. }, ToggleId::PerspectiveLayer) => *new_layer = !*new_layer,
@@ -334,6 +445,13 @@ impl Dialog {
                 (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(usize::from(*theme == ThemeKind::Dark)))
             }
             (Dialog::Adjust(a), id) => a.choices(id),
+            (Dialog::Resolution(r), ChoiceId::Interp) => (
+                INTERPS.iter().map(|(_, n)| (*n).to_owned()).collect(),
+                INTERPS.iter().position(|(i, _)| *i == r.interp),
+            ),
+            (Dialog::Resolution(r), ChoiceId::DialogDpi) => {
+                (RESOLUTIONS.iter().map(|d| d.to_string()).collect(), RESOLUTIONS.iter().position(|d| *d == r.dpi))
+            }
             _ => (Vec::new(), None),
         }
     }
@@ -363,6 +481,16 @@ impl Dialog {
                 *theme = if i == 0 { ThemeKind::Light } else { ThemeKind::Dark };
             }
             (Dialog::Adjust(a), id) => a.choose(id, i),
+            (Dialog::Resolution(r), ChoiceId::Interp) => {
+                if let Some((m, _)) = INTERPS.get(i) {
+                    r.interp = *m;
+                }
+            }
+            (d @ Dialog::Resolution(_), ChoiceId::DialogDpi) => {
+                if let Some(v) = RESOLUTIONS.get(i) {
+                    d.set_field(FieldId::DialogDpi, &v.to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -381,7 +509,11 @@ impl Dialog {
             Dialog::ColourSets(_) => "Edit color sets",
             Dialog::FrameFolder(_) => "New frame folder",
             Dialog::Perspective { .. } => "Create Perspective Ruler",
-            Dialog::Message(_) | Dialog::SavePrompt { .. } | Dialog::Confirm { .. } => crate::APP_NAME,
+            Dialog::Resolution(_) => "Change Image Resolution",
+            Dialog::CanvasSize(_) => "Change Canvas Size",
+            Dialog::Message(_) | Dialog::SavePrompt { .. } | Dialog::Confirm { .. } | Dialog::TurnAsk(_) => {
+                crate::APP_NAME
+            }
         }
     }
 
@@ -411,6 +543,11 @@ impl Dialog {
             Dialog::FrameFolder(_) => (681.0 / 1.5, 227.0 / 1.5),
             // measured: 486 × 257 px at 150 %
             Dialog::Perspective { .. } => (486.0 / 1.5, 257.0 / 1.5),
+            // measured: about 471 × 377 and 621 × 294 px at 150 % (their frames included)
+            Dialog::Resolution(_) => (471.0 / 1.5, 377.0 / 1.5),
+            Dialog::CanvasSize(_) => (621.0 / 1.5, 294.0 / 1.5),
+            // measured: 626 × 164 px at 150 %
+            Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
         }
     }
 
@@ -425,6 +562,10 @@ impl Dialog {
         }
         if let Dialog::Confirm { delete, name } = self {
             confirm(out, r, *delete, name, th);
+            return;
+        }
+        if let Dialog::TurnAsk(_) = self {
+            turn_ask(out, r, th);
             return;
         }
         if let Dialog::ToolProps(t) = self {
@@ -689,10 +830,120 @@ impl Dialog {
                 );
                 checkbox(out, form.x + 8.0, form.y + 112.0, *new_layer, "Create new layer", ToggleId::PerspectiveLayer);
             }
+            Dialog::Resolution(rs) => {
+                // measured: Width, Height and Scale with › buttons, OK and Cancel at the right;
+                // the interpolation method's list, Don't change number of pixels, Resolution with
+                // its list, Unit px
+                let (buttons, form) = body.split_right(112.0);
+                button(out, R::new(buttons.x + 12.0, buttons.y, 96.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 12.0, buttons.y + 32.0, 96.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                let rows: [(&str, String, FieldId); 3] = [
+                    ("Width:", rs.width.to_string(), FieldId::DialogWidth),
+                    ("Height:", rs.height.to_string(), FieldId::DialogHeight),
+                    ("Scale:", format!("{:.2}", rs.scale()), FieldId::DialogAmount),
+                ];
+                for (i, (name, value, id)) in rows.into_iter().enumerate() {
+                    let y = form.y + i as f32 * 32.0;
+                    out.text(R::new(form.x, y, 70.0, 26.0), name, TEXT, th.text, Align::Right);
+                    value_box(out, R::new(form.x + 76.0, y, 66.0, 26.0), value, id);
+                    out.icon(R::new(form.x + 150.0, y, 18.0, 26.0), super::icons::Icon::ChevronRight, 12.0, th.icon);
+                }
+                let y = form.y + 98.0;
+                out.text(R::new(form.x - 4.0, y, 70.0, 26.0), "Interpolation", TEXT, th.text, Align::Left);
+                let name = INTERPS.iter().find(|(m, _)| *m == rs.interp).map_or("", |(_, n)| n);
+                dropdown(
+                    out,
+                    R::new(form.x + 70.0, y, buttons.right() - form.x - 70.0, 26.0),
+                    name.to_owned(),
+                    ChoiceId::Interp,
+                );
+                checkbox(
+                    out,
+                    form.x - 4.0,
+                    y + 36.0,
+                    rs.keep_pixels,
+                    "Don't change number of pixels",
+                    ToggleId::KeepPixels,
+                );
+                let y = y + 64.0;
+                out.text(R::new(form.x, y, 70.0, 26.0), "Resolution:", TEXT, th.text, Align::Right);
+                value_box(out, R::new(form.x + 76.0, y, 66.0, 26.0), rs.dpi.to_string(), FieldId::DialogDpi);
+                let list = R::new(form.x + 144.0, y, 22.0, 26.0);
+                out.round(list, th.field, 2.0);
+                out.icon(list, super::icons::Icon::ChevronDown, 14.0, th.icon);
+                out.hit(list, Hit::Choice(ChoiceId::DialogDpi));
+                let y = y + 34.0;
+                out.text(R::new(form.x, y, 70.0, 26.0), "Unit:", TEXT, th.text, Align::Right);
+                let unit = R::new(form.x + 76.0, y, buttons.right() - form.x - 76.0, 26.0);
+                out.round(unit, th.field, 2.0);
+                out.text(unit, "px", TEXT, th.text, Align::Centre);
+            }
+            Dialog::CanvasSize(cs) => {
+                // measured: Width and Height with › buttons, Unit px, the reference point's nine
+                // boxes (the chosen one filled); OK, Cancel and Reset at the right
+                let (buttons, form) = body.split_right(96.0);
+                button(out, R::new(buttons.x + 4.0, buttons.y, 86.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 4.0, buttons.y + 30.0, 86.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                button(out, R::new(buttons.x + 4.0, buttons.y + 60.0, 86.0, 26.0), "Reset", Action::DialogReset, false);
+                for (i, (name, value, id)) in [
+                    ("Width:", cs.width.to_string(), FieldId::DialogWidth),
+                    ("Height:", cs.height.to_string(), FieldId::DialogHeight),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = form.y + i as f32 * 30.0;
+                    out.text(R::new(form.x, y, 62.0, 26.0), name, TEXT, th.text, Align::Right);
+                    value_box(out, R::new(form.x + 68.0, y, 64.0, 26.0), value, id);
+                    out.icon(R::new(form.x + 138.0, y, 18.0, 26.0), super::icons::Icon::ChevronRight, 12.0, th.icon);
+                }
+                out.text(R::new(form.x + 172.0, form.y + 30.0, 36.0, 26.0), "Unit:", TEXT, th.text, Align::Right);
+                let unit = R::new(form.x + 212.0, form.y + 30.0, 64.0, 26.0);
+                out.round(unit, th.field, 2.0);
+                out.text(unit, "px", TEXT, th.text, Align::Centre);
+                out.text(
+                    R::new(form.x - 10.0, form.y + 96.0, 100.0, 26.0),
+                    "Reference point:",
+                    TEXT,
+                    th.text,
+                    Align::Right,
+                );
+                let (gx, gy, pitch, b) = (form.x + 104.0, form.y + 62.0, 32.0, 14.0);
+                for k in 0..9u8 {
+                    let (cx, cy) = (gx + f32::from(k % 3) * pitch, gy + f32::from(k / 3) * pitch);
+                    if k % 3 < 2 {
+                        out.line(cx + b / 2.0, cy, cx + pitch - b / 2.0, cy, th.text, 1.0);
+                    }
+                    if k / 3 < 2 {
+                        out.line(cx, cy + b / 2.0, cx, cy + pitch - b / 2.0, th.text, 1.0);
+                    }
+                    let r = R::new(cx - b / 2.0, cy - b / 2.0, b, b);
+                    if cs.anchor == k {
+                        out.rect(r.inset(1.0), th.text);
+                    } else {
+                        out.rect(r, th.bar);
+                        out.outline(r, th.text, 1.0, 0.0);
+                    }
+                    out.hit(R::new(cx - pitch / 2.0, cy - pitch / 2.0, pitch, pitch), Hit::Toggle(ToggleId::Anchor(k)));
+                }
+            }
             Dialog::SavePrompt { .. }
             | Dialog::Adjust(_)
             | Dialog::ToolProps(_)
             | Dialog::Confirm { .. }
+            | Dialog::TurnAsk(_)
             | Dialog::ColourSets(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
@@ -794,6 +1045,40 @@ fn confirm(out: &mut Out, r: R, delete: bool, name: &str, th: &Theme) {
     let cancel = R::new(r.right() - PROMPT_MARGIN - bw, by, bw, bh);
     let ok = R::new(cancel.x - PROMPT_GAP - bw, by, bw, bh);
     super::adjust::button(out, ok, if delete { "Delete" } else { "OK" }, Some(Action::DialogOk), true, th);
+    super::adjust::button(out, cancel, "Cancel", Some(Action::DialogCancel), false, th);
+    let b = R::new(r.x + 12.0, by + 3.0, 14.0, 14.0);
+    out.rect(b, th.field);
+    out.outline(b, th.button_rim, 0.7, 0.0);
+    out.text(R::new(b.right() + 4.0, by, 120.0, bh), "Do not show again", TEXT, th.text_disabled, Align::Left);
+}
+
+/// The question before the canvas is turned with text layers in it (measured: its own window
+/// with a question icon, "Do not show again", OK (the default) and Cancel).
+fn turn_ask(out: &mut Out, r: R, th: &Theme) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.header);
+    let (title, rest) = r.split_top(24.0);
+    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    let body = R::new(rest.x + PROMPT_FRAME, rest.y, rest.w - 2.0 * PROMPT_FRAME, rest.h - PROMPT_FRAME);
+    out.rect(body, th.bar);
+    let (ix, iy, is) = PROMPT_ICON;
+    out.icon(R::new(r.x + ix, body.y + iy, is, is), super::icons::Icon::Question, is, th.icon);
+    let text_w = r.w - PROMPT_TEXT_X - 8.0;
+    out.text(
+        R::new(r.x + PROMPT_TEXT_X, body.y + iy, text_w, is),
+        "Text layers will be made raster layers first. Go on?",
+        TEXT,
+        th.text,
+        Align::Left,
+    );
+    let (bw, bh) = PROMPT_BUTTON;
+    let by = r.bottom() - PROMPT_MARGIN - bh;
+    let cancel = R::new(r.right() - PROMPT_MARGIN - bw, by, bw, bh);
+    let ok = R::new(cancel.x - PROMPT_GAP - bw, by, bw, bh);
+    super::adjust::button(out, ok, "OK", Some(Action::DialogOk), true, th);
     super::adjust::button(out, cancel, "Cancel", Some(Action::DialogCancel), false, th);
     let b = R::new(r.x + 12.0, by + 3.0, 14.0, 14.0);
     out.rect(b, th.field);

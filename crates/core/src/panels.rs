@@ -413,6 +413,11 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     "Selection mode",
                     buttons(&[Icon::SelNew, Icon::SelAdd, Icon::SelRemove, Icon::SelIntersect], s.mode.code() as usize),
                 ),
+                (OpSettings::Fill(f), op::SELECT_MODE) => PropertyRow::new(
+                    id,
+                    "Selection mode",
+                    buttons(&[Icon::SelNew, Icon::SelAdd, Icon::SelRemove, Icon::SelIntersect], f.mode.code() as usize),
+                ),
                 (OpSettings::Select(s), op::ASPECT) => {
                     PropertyRow::new(id, "Aspect type", buttons(&[Icon::AspectRatio, Icon::AspectLength], 0))
                         .checked(s.fixed_aspect)
@@ -617,7 +622,10 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                         max: craftstudiopaint_engine::text::MAX_SIZE,
                         step: 0.1,
                         // while a text is typed, its own (as the rows then show it)
-                        value: e.editing_text_box().map_or(t.size, |b| b.size),
+                        value: e.editing_text_box().map_or(t.size, |b| {
+                            let (from, to) = e.text_selection().unwrap_or((0, 0));
+                            b.size_of(from, to)
+                        }),
                         unit: "pt".into(),
                         log: true,
                     },
@@ -697,6 +705,7 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         (OpSettings::Select(s), item::ANTI_ALIASING) => s.anti_aliasing = AntiAliasing::from_code(index as i32),
         (OpSettings::Select(_), op::ASPECT) => {}
         (OpSettings::Fill(f), op::CONNECTED) => f.connected = on,
+        (OpSettings::Fill(f), op::SELECT_MODE) => f.mode = SelectMode::from_code(index as i32),
         (OpSettings::Fill(f), op::LASSO_MODE) => f.lasso_multi = index == 1,
         (OpSettings::Fill(f), item::SIZE) => f.size = value.clamp(1.0, 1000.0),
         (OpSettings::Fill(f), op::CLOSE_GAP) => f.close_gap = value.clamp(MIN_GAP, MAX_GAP),
@@ -831,7 +840,8 @@ pub const TEXT_DIRECTION: u32 = op::DIRECTION;
 /// the text being typed.
 pub fn text_font(e: &Editor) -> String {
     if let Some(b) = e.editing_text_box() {
-        return b.font.clone();
+        let (from, to) = e.text_selection().unwrap_or((0, 0));
+        return b.font_of(from, to).to_owned();
     }
     match e.tools().op() {
         Some(OpSettings::Text(t)) => t.font.clone(),
@@ -843,7 +853,9 @@ pub fn text_font(e: &Editor) -> String {
 /// one is typed).
 pub fn set_text_font(e: &mut Editor, postscript: &str) -> bool {
     if e.editing_text_box().is_some() {
-        return e.style_editing_text(|b| b.font = postscript.to_owned());
+        // the selected characters alone (measured), or the whole text
+        let (from, to) = e.text_selection().unwrap_or((0, 0));
+        return e.style_editing_text(|b| b.set_font(from, to, postscript));
     }
     match e.tools_mut().op_mut() {
         Some(OpSettings::Text(t)) => {
@@ -887,7 +899,172 @@ pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
     if (frame_item::DRAW..=frame_item::LAST).contains(&id) {
         return (0..4).flat_map(|k| frame_rows(e, k)).find(|r| r.item == id);
     }
+    if (figure_item::BASE..figure_item::END).contains(&id) {
+        return figure_rows(e, figure_item::sub_of(id)).into_iter().find(|r| r.item == id);
+    }
     property_rows(e).into_iter().find(|r| r.item == id).or_else(|| crate::detail::find(e, id))
+}
+
+/// The figure tool's rows: sub tool k's row r is `BASE + 16 k + r`.
+pub mod figure_item {
+    pub const BASE: u32 = 9600;
+    pub const END: u32 = BASE + 16 * 8;
+    pub const SIZE: u32 = 0;
+    pub const OPACITY: u32 = 1;
+    pub const ANTI_ALIASING: u32 = 2;
+    pub const SHAPE: u32 = 3;
+    pub const MAGNET: u32 = 4;
+    pub const START_END: u32 = 5;
+    pub const LINE_FILL: u32 = 6;
+    pub const CLOSE: u32 = 7;
+    pub const CURVE: u32 = 8;
+    pub const SHARP: u32 = 9;
+    pub const ROUND: u32 = 10;
+    pub const ASPECT: u32 = 11;
+    pub const ADJUST: u32 = 12;
+    pub const FIGURE: u32 = 13;
+    pub const CORNERS: u32 = 14;
+
+    /// Sub tool `sub`'s row `row`.
+    pub fn id(sub: u8, row: u32) -> u32 {
+        BASE + 16 * u32::from(sub) + row
+    }
+
+    /// The sub tool a row belongs to.
+    pub fn sub_of(id: u32) -> u8 {
+        (id.saturating_sub(BASE) / 16).min(7) as u8
+    }
+}
+
+/// Figure sub tool `sub`'s rows, as measured: a line's brush size, opacity, anti-aliasing (and
+/// greyed: brush shape, vector magnet, starting and ending); the curves' Line/Fill (lines only),
+/// Close line and the continuous curve's Curve; the figures' Adjust angle after fixed, the
+/// polygon's corners.
+pub fn figure_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
+    use crate::editor::figures as f;
+    use figure_item::*;
+    let s = e.figure_settings();
+    let Some(t) = s.subs.get(usize::from(sub)).copied() else { return Vec::new() };
+    let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let row = |r: u32| id(sub, r);
+    let line_fill = || {
+        PropertyRow::new(row(LINE_FILL), "Line/Fill", Control::Choice { options: names(&["Create line"]), selected: 0 })
+            .greyed()
+    };
+    let close = || PropertyRow::new(row(CLOSE), "Close line", Control::Toggle { on: t.close });
+    let aspect = || PropertyRow::new(row(ASPECT), "Aspect type", Control::Toggle { on: false }).greyed();
+    let adjust = || PropertyRow::new(row(ADJUST), "Adjust angle after fixed", Control::Toggle { on: t.adjust_angle });
+    let brush = |rows: &mut Vec<PropertyRow>, shape: bool| {
+        rows.push(PropertyRow::new(row(SIZE), "Brush Size", slider(0.1, 2000.0, 0.1, t.size, "")));
+        rows.push(PropertyRow::new(row(OPACITY), "Opacity", slider(1.0, 100.0, 1.0, t.opacity, "")));
+        rows.push(PropertyRow::new(
+            row(ANTI_ALIASING),
+            "Anti-aliasing",
+            buttons(&AA_ICONS, t.anti_aliasing.code() as usize),
+        ));
+        if shape {
+            rows.push(
+                PropertyRow::new(
+                    row(SHAPE),
+                    "Brush shape",
+                    Control::Choice { options: names(&["Round"]), selected: 0 },
+                )
+                .greyed(),
+            );
+        }
+    };
+    let mut rows = Vec::new();
+    match sub {
+        f::STRAIGHT | f::BEND => {
+            brush(&mut rows, true);
+            rows.push(PropertyRow::new(row(MAGNET), "Vector magnet", Control::Toggle { on: false }).greyed());
+            rows.push(
+                PropertyRow::new(
+                    row(START_END),
+                    "Starting and ending",
+                    Control::Choice { options: names(&["None"]), selected: 0 },
+                )
+                .greyed(),
+            );
+        }
+        f::POLYLINE => {
+            rows.extend([line_fill(), close()]);
+            brush(&mut rows, true);
+        }
+        f::CONTINUOUS | f::BEZIER => {
+            rows.push(line_fill());
+            let curve = if sub == f::BEZIER { crate::editor::rulers::CURVE_BEZIER } else { s.curve };
+            let r = PropertyRow::new(
+                row(CURVE),
+                "Curve",
+                Control::Choice { options: names(&crate::editor::rulers::CURVES), selected: u32::from(curve) },
+            );
+            rows.push(if sub == f::BEZIER { r.greyed() } else { r });
+            rows.push(close());
+            brush(&mut rows, true);
+            if sub == f::BEZIER {
+                rows.push(PropertyRow::new(row(SHARP), "Sharp angles", Control::Toggle { on: false }).greyed());
+            }
+        }
+        f::RECTANGLE => {
+            rows.push(PropertyRow::new(row(ROUND), "Roundness of corner", Control::Toggle { on: false }).greyed());
+            rows.extend([line_fill(), aspect(), adjust()]);
+            brush(&mut rows, true);
+        }
+        f::ELLIPSE => {
+            rows.extend([line_fill(), aspect(), adjust()]);
+            brush(&mut rows, true);
+        }
+        _ => {
+            rows.push(
+                PropertyRow::new(
+                    row(FIGURE),
+                    "Figure",
+                    Control::Choice { options: names(&crate::editor::rulers::FIGURES), selected: 2 },
+                )
+                .greyed(),
+            );
+            rows.push(PropertyRow::new(
+                row(CORNERS),
+                "Number of corners",
+                slider(
+                    f32::from(craftstudiopaint_engine::rulers::MIN_CORNERS),
+                    f32::from(craftstudiopaint_engine::rulers::MAX_CORNERS),
+                    1.0,
+                    f32::from(s.corners),
+                    "",
+                ),
+            ));
+            rows.push(PropertyRow::new(row(ROUND), "Roundness of corner", Control::Toggle { on: false }).greyed());
+            rows.extend([line_fill(), aspect(), adjust()]);
+            brush(&mut rows, false);
+        }
+    }
+    rows
+}
+
+/// Sets a figure sub tool's row `id` to `value`.
+fn set_figure(e: &mut Editor, item: u32, value: f32) -> bool {
+    use figure_item::*;
+    let sub = sub_of(item);
+    let row = item.saturating_sub(BASE) % 16;
+    let on = value >= 0.5;
+    let index = value.round().max(0.0) as usize;
+    e.edit_figure_settings(|s| {
+        let curve = &mut s.curve;
+        let corners = &mut s.corners;
+        let Some(t) = s.subs.get_mut(usize::from(sub)) else { return };
+        match row {
+            SIZE => t.size = value,
+            OPACITY => t.opacity = value.round(),
+            ANTI_ALIASING => t.anti_aliasing = craftstudiopaint_engine::subtool::AntiAliasing::from_code(index as i32),
+            CLOSE => t.close = on,
+            ADJUST => t.adjust_angle = on,
+            CURVE => *curve = index.min(crate::editor::rulers::CURVES.len() - 1) as u8,
+            CORNERS => *corners = value.round().clamp(0.0, 255.0) as u8,
+            _ => {}
+        }
+    })
 }
 
 /// The correct line tool's rows.
@@ -1315,6 +1492,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     if (ruler_item::LINES..=ruler_item::LAST).contains(&id) {
         return set_ruler(e, id, value);
     }
+    if (figure_item::BASE..figure_item::END).contains(&id) {
+        return set_figure(e, id, value);
+    }
     if (operation_item::TRANSPARENT..=operation_item::LAST).contains(&id) {
         return set_operation(e, id, value);
     }
@@ -1327,10 +1507,10 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     // while a text is typed, its size, alignment and direction change on it alone (measured)
     if e.editing_text_box().is_some() && matches!(id, op::FONT_SIZE | op::ALIGNMENT | op::DIRECTION) {
         let index = value.round().max(0.0) as usize;
+        let (from, to) = e.text_selection().unwrap_or((0, 0));
         return e.style_editing_text(|b| match id {
-            op::FONT_SIZE => {
-                b.size = value.clamp(craftstudiopaint_engine::text::MIN_SIZE, craftstudiopaint_engine::text::MAX_SIZE)
-            }
+            // the selected characters alone (measured), or the whole text
+            op::FONT_SIZE => b.set_size(from, to, value),
             op::ALIGNMENT => b.align = TextAlign::from_code(index.min(2) as u8),
             _ => b.vertical = index == 1,
         });
@@ -1635,7 +1815,7 @@ mod tests {
     fn the_lists_show_the_tools_groups_and_sub_tools_with_the_choice() {
         let mut e = editor();
         let p = tool_panel(&e);
-        assert_eq!(p.tools.len(), 11);
+        assert_eq!(p.tools.len(), 12);
         assert!(p.tools[1].selected && p.tools[1].name == "Pencil");
         assert_eq!(p.groups.len(), 1);
         assert_eq!(p.sub_tools.iter().filter(|s| s.selected).count(), 1);

@@ -1238,6 +1238,40 @@ impl Ui {
                 let c = e.colour();
                 e.fill_layer(c);
             }
+            Action::Cut => {
+                e.cut();
+            }
+            Action::Copy => {
+                e.copy();
+            }
+            Action::Paste => {
+                e.paste(false);
+            }
+            Action::PasteShown => {
+                e.paste(true);
+            }
+            Action::CanvasSize => {
+                let (w, h) = e.canvas_size();
+                self.dialog =
+                    Some(Dialog::CanvasSize(dialog::CanvasSize { from: (w, h), width: w, height: h, anchor: 4 }));
+            }
+            Action::ImageResolution => {
+                let (w, h) = e.canvas_size();
+                self.dialog = Some(Dialog::Resolution(dialog::Resolution::new(w, h, e.document().dpi)));
+            }
+            Action::TurnCanvas(i) => {
+                // measured: asked first when text layers would become raster layers
+                if e.turn_asks() {
+                    self.dialog = Some(Dialog::TurnAsk(i));
+                } else if let Some(t) = craftstudiopaint_engine::canvas::Turn::ALL.get(usize::from(i)) {
+                    e.turn_canvas(*t);
+                }
+            }
+            Action::DialogReset => {
+                if let Some(Dialog::CanvasSize(c)) = self.dialog.as_mut() {
+                    (c.width, c.height, c.anchor) = (c.from.0, c.from.1, 4);
+                }
+            }
             Action::FlipVertical => e.flip_vertical(),
             Action::FitNavigator => e.fit(),
             Action::Zoom200 => {
@@ -1558,6 +1592,17 @@ impl Ui {
             }
             Dialog::Perspective { points, new_layer } => {
                 e.create_perspective(points, new_layer);
+            }
+            Dialog::Resolution(r) => {
+                e.change_resolution(r.width, r.height, r.dpi, r.interp);
+            }
+            Dialog::CanvasSize(c) => {
+                e.resize_canvas(c.width, c.height, (c.anchor % 3, c.anchor / 3));
+            }
+            Dialog::TurnAsk(i) => {
+                if let Some(t) = craftstudiopaint_engine::canvas::Turn::ALL.get(usize::from(i)) {
+                    e.turn_canvas(*t);
+                }
             }
             Dialog::Selection(c) => {
                 if c.shrink {
@@ -2125,7 +2170,9 @@ impl Ui {
             | ToggleId::IconColour
             | ToggleId::FrameDraw
             | ToggleId::PerspectiveType(_)
-            | ToggleId::PerspectiveLayer => {
+            | ToggleId::PerspectiveLayer
+            | ToggleId::KeepPixels
+            | ToggleId::Anchor(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }
@@ -2150,9 +2197,11 @@ impl Ui {
                 let p = layers::layer_panel(e);
                 (p.modes, Some(p.mode as usize))
             }
-            ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme | ChoiceId::AdjustList(_) => {
-                self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id))
-            }
+            ChoiceId::DialogSize
+            | ChoiceId::DialogDpi
+            | ChoiceId::Theme
+            | ChoiceId::AdjustList(_)
+            | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
             ChoiceId::ColourSet => {
                 let c = e.colours();
@@ -2178,7 +2227,11 @@ impl Ui {
             ChoiceId::LayerBlend => {
                 layers::set_layer_mode(e, i as u32);
             }
-            ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme | ChoiceId::AdjustList(_) => {
+            ChoiceId::DialogSize
+            | ChoiceId::DialogDpi
+            | ChoiceId::Theme
+            | ChoiceId::AdjustList(_)
+            | ChoiceId::Interp => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.choose(id, i);
                 }

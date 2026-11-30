@@ -133,6 +133,18 @@ pub enum Action {
     NewCorrection(super::adjust::AdjustKind),
     /// Nothing (a control that can't be used yet).
     Nothing,
+    /// Edit › Cut, Copy, Paste and Paste to shown position.
+    Cut,
+    Copy,
+    Paste,
+    PasteShown,
+    /// Edit › Change Canvas Size... and Change Image Resolution... (their dialogs).
+    CanvasSize,
+    ImageResolution,
+    /// Edit › Rotate/Flip canvas: the turn's place in its list (asked first with text layers).
+    TurnCanvas(u8),
+    /// The canvas size dialog's Reset.
+    DialogReset,
 }
 
 /// A value dragged along a track.
@@ -205,6 +217,8 @@ pub enum ChoiceId {
     CopyValue(u32),
     /// The colour set shown.
     ColourSet,
+    /// The image resolution dialog's interpolation method.
+    Interp,
 }
 
 /// A checkbox.
@@ -240,6 +254,10 @@ pub enum ToggleId {
     /// The perspective ruler dialog's type (1, 2 or 3 points) and "Create new layer".
     PerspectiveType(u8),
     PerspectiveLayer,
+    /// The image resolution dialog's "Don't change number of pixels".
+    KeepPixels,
+    /// The canvas size dialog's reference point (0–8, row by row).
+    Anchor(u8),
 }
 
 /// A text field.

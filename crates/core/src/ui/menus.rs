@@ -75,6 +75,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
     let flag = |f: fn(&craftstudiopaint_engine::document::Layer) -> bool| layer.is_some_and(f);
     let selected = e.selection().is_some();
     let editable = layer.is_some_and(|l| !l.locked);
+    let raster_kind = layer.is_some_and(|l| l.kind == craftstudiopaint_engine::document::LayerKind::Raster);
     match index {
         0 => {
             let mut v = vec![
@@ -104,9 +105,34 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
             item("Undo", "Ctrl+Z", Action::Cmd(Command::Undo), e.can_undo()),
             item("Redo", "Ctrl+Y", Action::Cmd(Command::Redo), e.can_redo()),
             sep(),
-            item("Clear", "Del", Action::Clear, paintable),
+            item("Cut", "Ctrl+X", Action::Cut, e.selection().is_some() && paintable && raster_kind),
+            item("Copy", "Ctrl+C", Action::Copy, e.can_copy()),
+            item("Paste", "Ctrl+V", Action::Paste, e.can_paste()),
+            item("Paste to shown position", "Ctrl+Shift+V", Action::PasteShown, e.can_paste()),
+            sep(),
+            item("Delete", "Del", Action::Clear, paintable),
+            item("Delete Outside Selection", "Shift+Del", Action::ClearOutside, selected && paintable && raster_kind),
             item("Fill", "Alt+Del", Action::Fill, paintable),
             sep(),
+            sub(
+                "Tonal Correction",
+                vec![
+                    item("Brightness/Contrast...", "", Action::Adjust(AdjustKind::BrightnessContrast), adjustable),
+                    item(
+                        "Hue/Saturation/Luminosity...",
+                        "Ctrl+U",
+                        Action::Adjust(AdjustKind::HueSaturation),
+                        adjustable,
+                    ),
+                    item("Posterization...", "", Action::Adjust(AdjustKind::Posterize), adjustable),
+                    item("Reverse Gradient", "Ctrl+I", Action::Adjust(AdjustKind::Reverse), adjustable),
+                    item("Level Correction...", "", Action::Adjust(AdjustKind::Levels), adjustable),
+                    item("Tone Curve...", "", Action::Adjust(AdjustKind::ToneCurve), adjustable),
+                    item("Color balance...", "", Action::Adjust(AdjustKind::ColourBalance), adjustable),
+                    item("Binarization...", "", Action::Adjust(AdjustKind::Binarize), adjustable),
+                    item("Gradient map...", "", Action::Adjust(AdjustKind::GradientMap), adjustable),
+                ],
+            ),
             sub(
                 "Transform",
                 vec![
@@ -126,24 +152,17 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                     item("Cancel", "", Action::TransformCancel, e.transforming()),
                 ],
             ),
+            sep(),
+            item("Change Image Resolution...", "", Action::ImageResolution, !e.transforming()),
+            item("Change Canvas Size...", "", Action::CanvasSize, !e.transforming()),
+            item("Crop", "", Action::CropToSelection, selected && !e.transforming()),
             sub(
-                "Tonal Correction",
-                vec![
-                    item("Brightness/Contrast...", "", Action::Adjust(AdjustKind::BrightnessContrast), adjustable),
-                    item(
-                        "Hue/Saturation/Luminosity...",
-                        "Ctrl+U",
-                        Action::Adjust(AdjustKind::HueSaturation),
-                        adjustable,
-                    ),
-                    item("Posterization...", "", Action::Adjust(AdjustKind::Posterize), adjustable),
-                    item("Reverse Gradient", "Ctrl+I", Action::Adjust(AdjustKind::Reverse), adjustable),
-                    item("Level Correction...", "", Action::Adjust(AdjustKind::Levels), adjustable),
-                    item("Tone Curve...", "", Action::Adjust(AdjustKind::ToneCurve), adjustable),
-                    item("Color balance...", "", Action::Adjust(AdjustKind::ColourBalance), adjustable),
-                    item("Binarization...", "", Action::Adjust(AdjustKind::Binarize), adjustable),
-                    item("Gradient map...", "", Action::Adjust(AdjustKind::GradientMap), adjustable),
-                ],
+                "Rotate/Flip canvas",
+                craftstudiopaint_engine::canvas::Turn::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| item(t.label(), "", Action::TurnCanvas(i as u8), !e.transforming()))
+                    .collect(),
             ),
         ],
         4 => vec![
@@ -176,6 +195,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
             ),
             item("New Layer Folder", "", Action::Layer(LayerAction::NewFolder), true),
             item("Create folder and insert layer", "Ctrl+G", Action::Layer(LayerAction::Group), true),
+            item("Duplicate Layer", "", Action::Layer(LayerAction::Duplicate), layer.is_some()),
             sep(),
             item("Delete Layer", "", Action::Layer(LayerAction::Delete), doc.raster_count() > 1 || !raster),
             sep(),
@@ -343,6 +363,11 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (true, true, false, "E") => Action::Layer(LayerAction::MergeVisible),
         (false, false, false, "DELETE" | "BACKSPACE") | (true, false, false, "DELETE" | "BACKSPACE") => Action::Clear,
         (false, false, true, "DELETE" | "BACKSPACE") => Action::Fill,
+        (false, true, false, "DELETE" | "BACKSPACE") => Action::ClearOutside,
+        (true, false, false, "X") => Action::Cut,
+        (true, false, false, "C") => Action::Copy,
+        (true, false, false, "V") => Action::Paste,
+        (true, true, false, "V") => Action::PasteShown,
         (false, false, false, "X") => Action::SwapColours,
         (true, false, false, "A") => Action::SelectAll,
         (true, false, false, "D") => Action::Deselect,

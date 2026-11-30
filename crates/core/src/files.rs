@@ -303,6 +303,9 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             Ruler::Polyline { points } => json!({
                 "kind": "polyline", "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
             }),
+            Ruler::Quadratic { points } => json!({
+                "kind": "quadratic", "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+            }),
             Ruler::Bezier { anchors } => json!({
                 "kind": "bezier",
                 "points": anchors.iter().map(|(a, h)| [a.x, a.y, h.x, h.y]).collect::<Vec<_>>(),
@@ -336,13 +339,26 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             },
         })),
         "strokes": l.strokes.iter().map(|s| stroke_json(set, s)).collect::<Vec<_>>(),
-        "text": l.text.as_ref().map(|t| json!({
-            "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour),
-            "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
-            "bold": t.bold, "italic": t.italic, "underline": t.underline, "strike": t.strike,
-            "styles": t.styles.iter().map(|c| c.bits()).collect::<Vec<_>>(),
-        })),
+        "text": l.text.as_ref().map(text_json),
     })
+}
+
+/// A text layer's text as kept: the text and its own look, then each character's look (its
+/// styles' bits, size, colour and face) when they differ.
+fn text_json(t: &TextBox) -> Value {
+    let mut v = json!({
+        "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour),
+        "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
+        "bold": t.bold, "italic": t.italic, "underline": t.underline, "strike": t.strike,
+    });
+    if let Some(o) = v.as_object_mut() {
+        o.insert("styles".into(), json!(t.styles.iter().map(|c| c.bits()).collect::<Vec<_>>()));
+        o.insert("charSizes".into(), json!(t.styles.iter().map(|c| c.size).collect::<Vec<_>>()));
+        o.insert("charColours".into(), Value::Array(t.styles.iter().map(|c| rgba(c.colour)).collect()));
+        o.insert("charFonts".into(), json!(t.styles.iter().map(|c| c.font).collect::<Vec<_>>()));
+        o.insert("faces".into(), json!(t.faces));
+    }
+    v
 }
 
 /// The project file of `doc` with layer `chosen` chosen.
@@ -598,6 +614,13 @@ fn layer_from(
                 }
                 continue;
             }
+            Some("quadratic") => {
+                let points: Vec<_> = list().filter_map(pair).collect();
+                if points.len() >= 2 {
+                    l.rulers.push(Ruler::Quadratic { points });
+                }
+                continue;
+            }
             Some("bezier") => {
                 let anchors: Vec<_> = list()
                     .filter_map(|q| {
@@ -771,23 +794,41 @@ fn layer_from(
             italic: b(t, "italic", false),
             underline: b(t, "underline", false),
             strike: b(t, "strike", false),
-            styles: t
-                .get("styles")
+            styles: Vec::new(),
+            faces: t
+                .get("faces")
                 .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .take(100_000)
-                        .map(|v| craftstudiopaint_engine::text::CharStyle::from_bits(v.as_u64().unwrap_or(0) as u8))
-                        .collect()
-                })
+                .map(|a| a.iter().take(1000).map(|v| v.as_str().unwrap_or("").chars().take(256).collect()).collect())
                 .unwrap_or_default(),
         });
-        // styles that don't fit the text are dropped (each character then in the text's own)
-        if let Some(t) = l.text.as_mut()
-            && !t.styles.is_empty()
-            && t.styles.len() != t.text.chars().count()
-        {
-            t.styles.clear();
+        // each character's look: its styles' bits, its size, colour and face (the text's own
+        // where a file has none)
+        if let Some(tb) = l.text.as_mut() {
+            let base = tb.base_style();
+            let list = |key: &str| t.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+            let (bits, sizes, colours, fonts) =
+                (list("styles"), list("charSizes"), list("charColours"), list("charFonts"));
+            let faces = tb.faces.len();
+            tb.styles = bits
+                .iter()
+                .take(100_000)
+                .enumerate()
+                .map(|(i, v)| {
+                    let mut s =
+                        craftstudiopaint_engine::text::CharStyle::from_bits(v.as_u64().unwrap_or(0) as u8, base);
+                    if let Some(z) = sizes.get(i).and_then(Value::as_f64).filter(|z| z.is_finite() && *z > 0.0) {
+                        s.size = z as f32;
+                    }
+                    s.colour = colour(colours.get(i), base.colour);
+                    s.font =
+                        fonts.get(i).and_then(Value::as_u64).filter(|k| *k as usize <= faces).map_or(0, |k| k as u16);
+                    s
+                })
+                .collect();
+            // styles that don't fit the text are dropped (each character then in the text's own)
+            if !tb.styles.is_empty() && tb.styles.len() != tb.text.chars().count() {
+                tb.styles.clear();
+            }
         }
     }
     if kind == LayerKind::Folder {

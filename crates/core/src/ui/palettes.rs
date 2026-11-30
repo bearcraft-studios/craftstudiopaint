@@ -48,11 +48,11 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolBlend, "Blend", Some("Blend"), ToolMode::Draw, false),
     slot(Icon::ToolLiquify, "Liquify", None, ToolMode::Draw, true),
     slot(Icon::ToolSelection, "Selection area", Some("Selection area"), ToolMode::Draw, false),
-    slot(Icon::ToolAutoSelect, "Auto select", None, ToolMode::Draw, false),
+    slot(Icon::ToolAutoSelect, "Auto select", Some("Auto select"), ToolMode::Draw, false),
     slot(Icon::ToolFill, "Fill", Some("Fill"), ToolMode::Draw, false),
     slot(Icon::ToolGradient, "Gradient", Some("Gradient"), ToolMode::Draw, true),
     slot(Icon::ToolOperation, "Operation", None, ToolMode::Operation(0), false),
-    slot(Icon::ToolFigure, "Figure", None, ToolMode::Draw, false),
+    slot(Icon::ToolFigure, "Figure", None, ToolMode::Figure(0), false),
     slot(Icon::ToolText, "Text", Some("Text"), ToolMode::Draw, false),
     slot(Icon::ToolBalloon, "Comic", None, ToolMode::Frame(0), false),
     slot(Icon::ToolRuler, "Ruler", None, ToolMode::Ruler(0), false),
@@ -97,6 +97,7 @@ pub fn slot_sub_mode(i: u8, sub: u8) -> ToolMode {
         ToolMode::Draw => ToolMode::Draw,
         ToolMode::Eyedropper => ToolMode::Eyedropper,
         ToolMode::Ruler(_) => ToolMode::Ruler(sub.min(7)),
+        ToolMode::Figure(_) => ToolMode::Figure(sub.min(crate::editor::figures::FIGURE_SUBS.len() as u8 - 1)),
         ToolMode::Operation(_) => ToolMode::Operation(sub.min(OPERATION_SUBS.len() as u8 - 1)),
         ToolMode::Correct(_) => ToolMode::Correct(sub.min(CORRECT_SUBS.len() as u8 - 1)),
         ToolMode::Frame(_) => ToolMode::Frame(sub.min(crate::editor::frames::FRAME_SUBS.len() as u8 - 1)),
@@ -354,6 +355,9 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Ruler(_) => {
             crate::editor::rulers::RULER_KINDS.iter().map(|n| ((*n).to_owned(), None, Icon::ToolRuler)).collect()
         }
+        ToolMode::Figure(_) => {
+            crate::editor::figures::FIGURE_SUBS.iter().map(|n| ((*n).to_owned(), None, Icon::ToolFigure)).collect()
+        }
         ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
         ToolMode::Correct(_) => CORRECT_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
         ToolMode::Frame(_) => crate::editor::frames::FRAME_SUBS
@@ -440,6 +444,7 @@ fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
             craftstudiopaint_engine::optools::FillKind::Enclose => Icon::LassoSingle,
             craftstudiopaint_engine::optools::FillKind::Leftover => Icon::PenEdit,
             craftstudiopaint_engine::optools::FillKind::Press => Icon::ToolFill,
+            craftstudiopaint_engine::optools::FillKind::Select => Icon::ToolAutoSelect,
         },
         Some(OpSettings::LassoFill(_)) => Icon::LassoSingle,
         Some(OpSettings::Gradient(_)) => Icon::ToolGradient,
@@ -537,7 +542,12 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         (true, Some(_)) => out.rect(band, th.bar),
         // the ruler and correct line tools: a plain band (measured), the others a light one
-        (false, _) if matches!(slot_mode(ui.slot), ToolMode::Ruler(_) | ToolMode::Correct(_) | ToolMode::Frame(_)) => {
+        (false, _)
+            if matches!(
+                slot_mode(ui.slot),
+                ToolMode::Ruler(_) | ToolMode::Correct(_) | ToolMode::Frame(_) | ToolMode::Figure(_)
+            ) =>
+        {
             out.rect(band, th.bar)
         }
         (false, _) => out.rect(band, 0xE6E6E6),
@@ -563,6 +573,9 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Ruler(kind) => {
             crate::editor::rulers::RULER_KINDS.get(usize::from(kind)).copied().unwrap_or("Ruler").to_owned()
         }
+        ToolMode::Figure(sub) => {
+            crate::editor::figures::FIGURE_SUBS.get(usize::from(sub)).copied().unwrap_or("").to_owned()
+        }
         _ => SLOTS.get(ui.slot as usize).map_or(String::new(), |s| s.name.to_owned()),
     };
     // what is being worked on, under the name (measured: "[Editing Vector]" with vector lines
@@ -573,8 +586,11 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         _ if drawing && e.editing_text().is_some() => Some("[Editing Text]"),
         _ => None,
     };
-    let plain_band =
-        op.is_some() || matches!(slot_mode(ui.slot), ToolMode::Ruler(_) | ToolMode::Correct(_) | ToolMode::Frame(_));
+    let plain_band = op.is_some()
+        || matches!(
+            slot_mode(ui.slot),
+            ToolMode::Ruler(_) | ToolMode::Correct(_) | ToolMode::Frame(_) | ToolMode::Figure(_)
+        );
     if plain_band && editing.is_none() {
         out.text(R::new(head.x + 2.0, head.y + 1.0, head.w - 30.0, 17.0), name, TEXT, th.text, Align::Left);
     } else {
@@ -590,6 +606,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Operation(_) => panels::operation_rows(e, ui.mode_sub),
         ToolMode::Correct(_) => panels::correct_rows(e),
         ToolMode::Frame(_) => panels::frame_rows(e, ui.mode_sub),
+        ToolMode::Figure(_) => panels::figure_rows(e, ui.mode_sub),
         _ if !drawing => return,
         _ => panels::property_rows(e),
     };
