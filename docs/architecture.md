@@ -74,8 +74,14 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   correction set in its dialog on the layer as it was and keeps it as one undo step
   (`crates/core/src/editor/adjusting.rs`).
 - **Transforms** (`transform.rs`): the drawn or selected part taken off, scaled, turned and moved
-  about its box, resampled four ways and laid back over what stayed; the editor runs the box and
-  its handles (`crates/core/src/editor/transforming.rs`).
+  about its box, or its four corners placed one by one (a projective map), resampled four ways and
+  laid back over what stayed; the editor runs the box, its handles and the modes (free transform,
+  distort, skew, perspective; `crates/core/src/editor/transforming.rs`).
+- **Rulers** (`rulers.rs`): a layer's straight and symmetry rulers; strokes started near a straight
+  ruler follow its line, and a symmetry ruler lays each dab again in each of its copies
+  (`crates/core/src/editor/rulers.rs`).
+- **Correction layers**: a layer holding a colour correction, worked on what is under it in its
+  folder as the layers are composited, by its opacity and mask.
 - **Compositing** (`compose.rs`): the paper and the layers are worked out into one picture tile by
   tile (folders on their own or through, clipping groups, masks, fills and gradients, tones,
   borders (read across the tiles round each tile), expression and layer colours, every layer mode
@@ -112,4 +118,6 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   palettes' layout, the colours, the New dialog's values, the tool in hand and every changed sub
   tool's rows) as JSON in a folder the app names, written whole whenever it changes, read leniently.
 - `panels.rs` and `layers.rs` decide the tool settings' rows (label, control, range) and the layer
-  panel's rows and buttons, which the palettes draw.
+  panel's rows and buttons, which the palettes draw; `detail.rs` lays out every setting of a
+  drawing sub tool by category for the advanced tool settings, with which rows the tool settings
+  show.
