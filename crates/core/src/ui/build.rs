@@ -525,6 +525,9 @@ const LAUNCHER_PITCH: f32 = 28.0;
 /// The text being typed: its box's colour and its room round the text (canvas pixels), and the
 /// gap from the box to the bar under it (measured: 59 px at 150 %).
 const TEXT_BOX: u32 = 0x0097FF;
+/// Selected characters: a blue so faint it shows `#F3F8FF` over white (measured), and its frame.
+const TEXT_SELECTION_FILL: u32 = 0x0C00_6AFF;
+const TEXT_SELECTION_FRAME: u32 = 0xA0C8FF;
 const TEXT_BOX_PAD: f32 = 5.0;
 const TEXT_BAR_GAP: f32 = 59.0 / 1.5;
 /// The font list's rows (measured 36 px at 150 %), its width and how many rows show.
@@ -816,6 +819,29 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         let field = R::new(x0 - pad, y0 - pad, w + 2.0 * pad, (y1 - y0).max(line) + 2.0 * pad);
         if !field.x.is_finite() || !field.y.is_finite() {
             return;
+        }
+        // the selected characters: a pale blue band framed blue round each line's run (measured
+        // `#F3F8FF` over white, a 1 px `#A0C8FF` frame), the text showing through
+        let mut runs: Vec<[f32; 4]> = Vec::new();
+        for c in e.text_selection_boxes() {
+            match runs.iter_mut().find(|r| (r[1] - c[1]).abs() < 0.5 && (r[3] - c[3]).abs() < 0.5 && c[0] <= r[2] + 0.5)
+            {
+                Some(r) => r[2] = r[2].max(c[2]),
+                None => runs.push(c),
+            }
+        }
+        for r in runs {
+            let pts = [(r[0], r[1]), (r[2], r[3])].map(|(x, y)| at(Vec2::new(x, y)));
+            let band = R::new(
+                pts[0].0.min(pts[1].0),
+                pts[0].1.min(pts[1].1),
+                (pts[1].0 - pts[0].0).abs(),
+                (pts[1].1 - pts[0].1).abs(),
+            );
+            if band.w.is_finite() && band.h.is_finite() {
+                out.rect_a(band, TEXT_SELECTION_FILL, 0.0);
+                out.outline(band, TEXT_SELECTION_FRAME, 1.0 / d, 0.0);
+            }
         }
         out.outline(field, TEXT_BOX, 1.0 / d, 0.0);
         out.hit(field, Hit::Field(super::hits::FieldId::CanvasText));

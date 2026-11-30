@@ -319,6 +319,7 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour),
             "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
             "bold": t.bold, "italic": t.italic, "underline": t.underline, "strike": t.strike,
+            "styles": t.styles.iter().map(|c| c.bits()).collect::<Vec<_>>(),
         })),
     })
 }
@@ -654,7 +655,24 @@ fn layer_from(
             italic: b(t, "italic", false),
             underline: b(t, "underline", false),
             strike: b(t, "strike", false),
+            styles: t
+                .get("styles")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .take(100_000)
+                        .map(|v| craftstudiopaint_engine::text::CharStyle::from_bits(v.as_u64().unwrap_or(0) as u8))
+                        .collect()
+                })
+                .unwrap_or_default(),
         });
+        // styles that don't fit the text are dropped (each character then in the text's own)
+        if let Some(t) = l.text.as_mut()
+            && !t.styles.is_empty()
+            && t.styles.len() != t.text.chars().count()
+        {
+            t.styles.clear();
+        }
     }
     if kind == LayerKind::Folder {
         l.children = v

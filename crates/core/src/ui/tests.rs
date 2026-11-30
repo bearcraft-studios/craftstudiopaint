@@ -553,6 +553,47 @@ fn enter_makes_a_new_line_in_a_text_typed_on_the_canvas() {
 }
 
 #[test]
+fn a_style_set_while_characters_are_selected_is_theirs_alone() {
+    use craftstudiopaint_engine::optools::item;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Text");
+    let c = r.ui.canvas_rect();
+    r.click_at(c.x + 200.0, c.y + 200.0);
+    assert!(r.frame().field.is_some());
+    r.ui.set_field_text(&mut r.e, "Hillside".into());
+    // the field reports three characters selected (measured: bold makes only them bold)
+    r.ui.set_field_selection(&mut r.e, 5, 2);
+    assert_eq!(r.e.text_selection(), Some((2, 5)));
+    assert_eq!(r.e.text_selection_boxes().len(), 3);
+    // they show framed in the measured blue
+    let frame = r.frame();
+    assert!(frame.shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour == 0x0C00_6AFF)));
+    assert!(crate::panels::press_button(&mut r.e, item::STYLE, 0));
+    let t = r.e.editing_text_box().expect("typing").clone();
+    assert!(!t.style_at(1).bold && t.style_at(2).bold && t.style_at(4).bold && !t.style_at(5).bold);
+    assert_eq!(r.e.text_style_on(0), Some(true));
+    // the tool's own style stays for the next text
+    match r.e.tools().op() {
+        Some(craftstudiopaint_engine::optools::OpSettings::Text(t)) => assert!(!t.bold),
+        _ => panic!("not the text tool"),
+    }
+    // typed after the bold run: bold; the caret alone: the B lit only if the whole text is
+    r.ui.set_field_text(&mut r.e, "HillsXide".into());
+    r.ui.set_field_selection(&mut r.e, 6, 6);
+    let t = r.e.editing_text_box().expect("typing").clone();
+    assert!(t.style_at(5).bold && !t.style_at(6).bold);
+    assert_eq!(r.e.text_style_on(0), Some(false));
+    // kept as typed: the styles go into the file and come back
+    r.ui.field_done(&mut r.e, true);
+    let doc = r.e.document().clone();
+    let bytes = crate::files::project_bytes(&doc, 0);
+    let back = crate::files::read_project(&bytes).expect("reads").0;
+    let kept = back.all().iter().find_map(|l| l.text.clone()).expect("text layer");
+    assert_eq!(kept.styles.len(), 9);
+    assert!(kept.style_at(2).bold && !kept.style_at(0).bold);
+}
+
+#[test]
 fn the_font_list_opens_on_the_font_row_and_chooses_a_face() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.e.select_tool_named("Text");

@@ -820,6 +820,15 @@ impl Ui {
         }
     }
 
+    /// The characters selected in the field being typed in changed (from, to, in characters):
+    /// a text typed on the canvas styles them.
+    pub fn set_field_selection(&mut self, e: &mut Editor, from: usize, to: usize) {
+        if self.field.as_ref().is_some_and(|(id, _)| *id == FieldId::CanvasText) {
+            e.set_text_selection(from, to);
+            self.bump();
+        }
+    }
+
     /// The field is done: its text is taken (`commit`) or dropped.
     pub fn field_done(&mut self, e: &mut Editor, commit: bool) {
         let Some((id, text)) = self.field.take() else { return };

@@ -621,14 +621,14 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     Control::Flags {
                         icons: vec![Icon::Bold, Icon::Italic, Icon::Underline, Icon::Strike],
                         on: {
-                            // while a text is typed: its styles
-                            let b = e.editing_text_box();
-                            vec![
-                                b.map_or(t.bold, |b| b.bold),
-                                b.map_or(t.italic, |b| b.italic),
-                                b.map_or(t.underline, |b| b.underline),
-                                b.map_or(t.strike, |b| b.strike),
-                            ]
+                            // while a text is typed: the selected characters' styles (nothing
+                            // selected: the whole text's)
+                            let tool = [t.bold, t.italic, t.underline, t.strike];
+                            (0..4u8)
+                                .map(|i| {
+                                    e.text_style_on(i).unwrap_or(tool.get(usize::from(i)).copied().unwrap_or(false))
+                                })
+                                .collect()
                         },
                     },
                 ),
@@ -791,15 +791,13 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
         // the text's styles: each turns over (on the text being typed, and the tool's for the next)
         Control::Flags { on, .. } if id == op::STYLE => {
             let now = on.get(usize::from(i)).copied().unwrap_or(false);
-            let flip = |b: &mut bool| *b = !now;
-            let set = |t: &mut craftstudiopaint_engine::text::TextBox| match i {
-                0 => flip(&mut t.bold),
-                1 => flip(&mut t.italic),
-                2 => flip(&mut t.underline),
-                _ => flip(&mut t.strike),
-            };
+            // the selected characters (nothing selected: the whole text)
             if e.editing_text_box().is_some() {
-                e.style_editing_text(set);
+                e.set_text_style(i, !now);
+            }
+            // a style set on selected characters stays theirs alone
+            if e.text_selection().is_some_and(|(a, b)| a != b) {
+                return true;
             }
             if let Some(OpSettings::Text(t)) = e.tools_mut().op_mut() {
                 match i {

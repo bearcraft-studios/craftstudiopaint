@@ -40,11 +40,13 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -253,17 +255,28 @@ private fun iconBitmap(icon: Icon, px: Int): ImageBitmap {
 /** The text field the core asks for, over its box, with the system's keyboard. */
 @Composable
 private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
-    var text by remember(f.x, f.y) { mutableStateOf(f.text) }
+    var value by remember(f.x, f.y) { mutableStateOf(TextFieldValue(f.text, TextRange(f.text.length))) }
     val focus = remember { FocusRequester() }
     val done = { commit: Boolean ->
         vm.session.fieldDone(commit)
         vm.changed()
     }
     BasicTextField(
-        value = text,
-        onValueChange = {
-            text = it
-            vm.session.setFieldText(it)
+        value = value,
+        onValueChange = { v ->
+            val was = value
+            value = v
+            if (v.text != was.text) {
+                vm.session.setFieldText(v.text)
+            }
+            // the characters selected (counted in characters, as the core counts them): a text
+            // typed on the canvas styles them
+            if (v.selection != was.selection || v.text != was.text) {
+                val n = v.text.length
+                val from = v.text.codePointCount(0, v.selection.min.coerceIn(0, n))
+                val to = v.text.codePointCount(0, v.selection.max.coerceIn(0, n))
+                vm.session.setFieldSelection(from.toUInt(), to.toUInt())
+            }
             // a text typed on the canvas grows its box as it goes: the frame is read again
             vm.changedIfInterface()
         },

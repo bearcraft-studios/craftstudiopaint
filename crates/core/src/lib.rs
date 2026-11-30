@@ -535,6 +535,12 @@ impl Session {
         self.with(|st| st.ui.set_field_text(&mut st.editor, text));
     }
 
+    /// The characters selected in the field being typed in (from, to, counted in characters;
+    /// equal when only the caret shows), as the app's field reports them.
+    pub fn set_field_selection(&self, from: u32, to: u32) {
+        self.with(|st| st.ui.set_field_selection(&mut st.editor, from as usize, to as usize));
+    }
+
     /// The field being typed in is done: its text taken (`commit`) or dropped.
     pub fn field_done(&self, commit: bool) {
         self.with(|st| st.ui.field_done(&mut st.editor, commit));

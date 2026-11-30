@@ -34,6 +34,8 @@ pub struct UiState {
     images: HashMap<u64, (u64, TextureHandle)>,
     /// The field shown last frame (to focus a new one).
     field_open: bool,
+    /// The characters last reported selected in it.
+    field_selection: Option<(u32, u32)>,
     /// The file the document was last saved to or opened from.
     pub path: Option<PathBuf>,
     /// The app should close.
@@ -170,6 +172,7 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
 fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     let Some(f) = &frame.field else {
         state.field_open = false;
+        state.field_selection = None;
         return;
     };
     let origin = ui.max_rect().min;
@@ -191,14 +194,25 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                 .font(FontId::proportional(f.size))
                 .text_color(argb(f.colour))
                 .background_color(argb(f.background))
-                .margin(egui::Margin::symmetric(4, 2));
-            let response = ui.add_sized(rect.size(), edit);
+                .margin(egui::Margin::symmetric(4, 2))
+                .min_size(rect.size());
+            let output = ui.allocate_ui(rect.size(), |ui| edit.show(ui)).inner;
+            let response = output.response.response;
             if !state.field_open {
                 response.request_focus();
                 state.field_open = true;
             }
             if response.changed() {
                 session.set_field_text(text.clone());
+            }
+            // the characters selected (a text typed on the canvas styles them)
+            if let Some(range) = output.cursor_range {
+                let (a, b) = (range.primary.index.0, range.secondary.index.0);
+                let sel = (a.min(b) as u32, a.max(b) as u32);
+                if state.field_selection != Some(sel) {
+                    state.field_selection = Some(sel);
+                    session.set_field_selection(sel.0, sel.1);
+                }
             }
             if response.lost_focus() {
                 done = Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
@@ -208,6 +222,7 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     if let Some(commit) = done {
         session.field_done(commit);
         state.field_open = false;
+        state.field_selection = None;
     }
 }
 

@@ -79,6 +79,8 @@ pub(super) enum Job {
 pub(super) struct TextEdit {
     layer: LayerId,
     before: Snapshot,
+    /// The characters selected in the typing field (from, to; equal: just the caret).
+    selection: (usize, usize),
 }
 
 /// What a job in hand shows over the canvas: its outline (canvas pixels), closed or not.
@@ -847,7 +849,7 @@ impl Editor {
         let id = self.document.add_text(Some(self.layer), text);
         self.layer = id;
         self.on_mask = false;
-        self.text_edit = Some(TextEdit { layer: id, before });
+        self.text_edit = Some(TextEdit { layer: id, before, selection: (0, 0) });
         self.changed();
     }
 
@@ -890,11 +892,49 @@ impl Editor {
         let Some(id) = self.text_edit.as_ref().map(|t| t.layer) else { return false };
         let Some(l) = self.document.layer_mut(id) else { return false };
         let Some(t) = l.text.as_mut().filter(|t| t.text != text) else { return false };
-        t.text = text.to_owned();
+        // the characters kept keep their own styles; those typed take the one before's
+        t.replace_text(text);
         l.name = t.name();
         self.document.redraw(id);
         self.changed();
         true
+    }
+
+    /// The characters selected in the typing field changed (from, to, in characters).
+    pub fn set_text_selection(&mut self, from: usize, to: usize) {
+        let n = self.editing_text_box().map_or(0, |t| t.text.chars().count());
+        let Some(te) = self.text_edit.as_mut() else { return };
+        let sel = (from.min(to).min(n), from.max(to).min(n));
+        if te.selection != sel {
+            te.selection = sel;
+            self.mark_changed();
+        }
+    }
+
+    /// The characters selected in the text being typed (from, to; equal: nothing selected).
+    pub fn text_selection(&self) -> Option<(usize, usize)> {
+        self.text_edit.as_ref().map(|t| t.selection)
+    }
+
+    /// The boxes of the selected characters of the text being typed, canvas pixels (x0, y0, x1,
+    /// y1).
+    pub fn text_selection_boxes(&self) -> Vec<[f32; 4]> {
+        let Some((a, b)) = self.text_selection().filter(|(a, b)| a != b) else { return Vec::new() };
+        self.editing_text_box().map_or_else(Vec::new, |t| t.char_boxes(a, b, self.document.dpi))
+    }
+
+    /// Whether style `which` (0 bold, 1 italic, 2 underline, 3 strike) is on for the selected
+    /// characters of the text being typed (nothing selected: the whole text).
+    pub fn text_style_on(&self, which: u8) -> Option<bool> {
+        let (a, b) = self.text_selection()?;
+        self.editing_text_box().map(|t| t.style_on(a, b, which))
+    }
+
+    /// Turns style `which` on or off for the selected characters of the text being typed, or the
+    /// whole text when nothing is selected (measured).
+    pub fn set_text_style(&mut self, which: u8, on: bool) -> bool {
+        let Some((a, b)) = self.text_selection() else { return false };
+        self.style_editing_text(|t| t.set_style(a, b, which, on))
     }
 
     /// The text is done: it stays as one undo step (an empty one goes).
