@@ -5,7 +5,8 @@
 //! selection-tools, fill, fill-other, fill-tools, gradient, gradient-tools, text, text-tools,
 //! text-typing, text-lines, text-vertical, font-list, history, save-prompt, large, selection-pen,
 //! quick-mask, lasso-fill, bc, hsl, posterize, levels, curve, balance, binarize, gauss, motion,
-//! radial, line-width, border, mono, transform; any of them
+//! radial, line-width, border, mono, transform, gradient-map, points, editing-vector,
+//! curve-ruler, figure-ruler, mask-link, flatten; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -348,6 +349,11 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         if let Some(k) = kind {
             act(Action::Adjust(k));
         }
+        if scene == "gradient-map" {
+            // a gradient map layer's dialog over the drawing, one of our gradients taken
+            act(Action::NewCorrection(AdjustKind::GradientMap));
+            act(Action::MapPreset(0));
+        }
     }
     if scene == "transform" {
         // the drawing turned 30 degrees and a little bigger, waiting to be kept
@@ -493,6 +499,78 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                 ui.show_layer_drag(moving, 0.0);
             }
         });
+    }
+    if scene == "points" || scene == "editing-vector" {
+        // two vector lines; the control point tool over the first (its points shown), or both
+        // picked with the object tool (Shift adds the second)
+        session.layer_action(LayerAction::NewVector);
+        session.set_brush_size(10.0);
+        stroke(w * 0.25, h * 0.6, w * 0.65, h * 0.5, 1.0, 1.0);
+        stroke(w * 0.3, h * 0.75, w * 0.6, h * 0.8, 1.0, 1.0);
+        session.with_ui(|ui, e, t| {
+            use craftstudiopaint_core::engine::geom::Vec2;
+            let first = Vec2::new(w * 0.45, h * 0.55);
+            if scene == "points" {
+                let slot = craftstudiopaint_core::ui::slot_named("Correct line");
+                ui.take_slot(e, t, slot as u8);
+                ui.show_palette(e, Palette::ToolSettings);
+                ui.hover(e, first.x, first.y);
+            } else {
+                let slot = craftstudiopaint_core::ui::operation_slot();
+                ui.take_slot(e, t, slot as u8);
+                ui.show_palette(e, Palette::ToolSettings);
+                e.object_press(first);
+                e.object_release();
+                e.set_object_select_mode(1);
+                e.object_press(Vec2::new(w * 0.45, h * 0.775));
+                e.set_object_select_mode(0);
+            }
+        });
+    }
+    if scene == "curve-ruler" || scene == "figure-ruler" {
+        // a curve ruler through four points, or an ellipse figure ruler turned a little, and a
+        // stroke along it
+        session.with_ui(|ui, e, t| {
+            let slot = craftstudiopaint_core::ui::slot_named("Ruler");
+            ui.take_slot(e, t, slot as u8);
+            ui.take_sub_tool(e, t, if scene == "curve-ruler" { 1 } else { 2 });
+        });
+        session.with_editor(|e| {
+            use craftstudiopaint_core::engine::geom::Vec2;
+            let c = e.view_centre();
+            if scene == "curve-ruler" {
+                for (x, y) in [(-300.0, -50.0), (-100.0, 100.0), (100.0, -50.0), (300.0, 100.0), (300.5, 100.0)] {
+                    e.ruler_begin(c + Vec2::new(x, y), 1);
+                    e.ruler_end();
+                }
+                let pts: Vec<Vec2> =
+                    (0..=20).map(|k| c + Vec2::new(-280.0 + 9.0 * k as f32, -10.0 + 4.0 * k as f32)).collect();
+                if let Some(first) = pts.first() {
+                    e.stroke_begin(*first, craftstudiopaint_core::PenState::new(1.0, 0.0));
+                }
+                for (k, p) in pts.iter().enumerate() {
+                    e.stroke_to(*p, craftstudiopaint_core::PenState::new(1.0, k as f64 * 0.01));
+                }
+                e.stroke_end();
+            } else {
+                e.ruler_begin(c + Vec2::new(-150.0, -120.0), 2);
+                e.ruler_to(c + Vec2::new(150.0, 120.0));
+                e.ruler_end();
+                e.hover_at(Some(c + Vec2::new(150.0, 150.0)));
+            }
+        });
+        show(Palette::ToolSettings);
+    }
+    if scene == "mask-link" || scene == "flatten" {
+        // a second layer with a mask unlinked; or everything flattened (no paper row)
+        session.layer_action(LayerAction::NewLayer);
+        session.set_colour(0xFF3264);
+        stroke(w * 0.45, h * 0.2, w * 0.5, h * 0.7, 1.0, 1.0);
+        session.layer_action(LayerAction::Mask);
+        session.layer_action(LayerAction::MaskLink);
+        if scene == "flatten" {
+            session.layer_action(LayerAction::Flatten);
+        }
     }
     if scene == "kinds" {
         // a gradient, a tone over it, a vector line in the layer colour and a text
