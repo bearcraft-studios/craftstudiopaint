@@ -33,7 +33,12 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   transparency locked, reference, draft), maybe a mask, which keeps what it hides, a layer colour,
   a tone (screentone) effect, a border round its drawing and an expression colour (in colour, in
   grey or in black and white) (`fills.rs`). Text may be bold, italic (the family's faces, else
-  thickened or slanted), underlined and struck through.
+  thickened or slanted), underlined and struck through, the whole text or each character on its
+  own (the typing field tells the core which characters are selected).
+- **Frame borders** (`frames.rs`): a frame folder holds frames (outlines); what is in it shows only
+  inside them (its mask) and their border line is drawn over it, centred on the outline; a line
+  dragged across frames divides each with the gutter between (`crates/core/src/editor/frames.rs`
+  runs the frame tools).
 - **The tools** (`tools.rs`): tools, their groups and sub tools, each sub tool's settings now and
   its defaults; our default set is `defaults.rs` (generated: our own names, pictures and papers).
 - **A sub tool's settings** (`subtool.rs`) follow the sub tool files' model category by category
@@ -71,20 +76,24 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   and contrast, hue / saturation / luminosity, posterization, reverse, level correction, a tone
   curve through control points, colour balance, binarization, the gradient map of `gradmap.rs`:
   a pixel's brightness picking a colour along a gradient), `filters.rs` the ones that look at
-  neighbours (blurs, sharpens, line width); both keep inside the selection. The editor shows a
+  neighbours (blurs, sharpens, the unsharp mask, line width); both keep inside the selection. The editor shows a
   correction set in its dialog on the layer as it was and keeps it as one undo step
   (`crates/core/src/editor/adjusting.rs`).
 - **Transforms** (`transform.rs`): the drawn or selected part taken off, scaled, turned and moved
   about its box, or its four corners placed one by one (a projective map), resampled four ways and
   laid back over what stayed; the editor runs the box, its handles and the modes (free transform,
   distort, skew, perspective; `crates/core/src/editor/transforming.rs`).
-- **Rulers** (`rulers.rs`): a layer's straight, curve (a smooth curve through its points), ellipse
-  and symmetry rulers; strokes started near one of the first three follow it, and a symmetry ruler
-  lays each dab again in each of its copies (`crates/core/src/editor/rulers.rs`).
+- **Rulers** (`rulers.rs`): a layer's straight, curve (a smooth curve through its points, straight
+  pieces, or cubic Bézier pieces), figure (an ellipse, a rectangle or a polygon), perspective and
+  symmetry rulers; strokes started near a straight, curve or figure ruler follow it, every stroke
+  on a perspective ruler's layer runs toward the vanishing point (or across or down) its first
+  heading is nearest, and a symmetry ruler lays each dab again in each of its copies
+  (`crates/core/src/editor/rulers.rs`).
 - **Vector lines' control points** (`vector.rs`): a line's points are places along its kept path
-  (its ends, its turns, one every few pixels and any added by hand); a point moved bends the path
-  to it, one taken away straightens the line between its neighbours, a line is widened or faded at
-  a point (the path's own size and opacity shares) or cut in two there
+  (its ends, its turns, one every few pixels and any added by hand), each smooth or a corner; a
+  smooth point moved bends the path through it along cubic pieces, a corner's runs straight to it,
+  one taken away straightens the line between its neighbours, a line is widened or faded at a point
+  (the path's own size and dab density shares) or cut in two there
   (`crates/core/src/editor/object.rs`, `correct.rs`).
 - **Correction layers**: a layer holding a colour correction, worked on what is under it in its
   folder as the layers are composited, by its opacity and mask; its settings changed again in its
