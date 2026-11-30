@@ -887,12 +887,12 @@ impl Dialog {
                     ("Scale:", format!("{:.2}", rs.scale()), FieldId::DialogAmount),
                 ];
                 for (i, (name, value, id)) in rows.into_iter().enumerate() {
-                    let y = form.y + i as f32 * 32.0;
+                    let y = form.y + i as f32 * 29.0;
                     out.text(R::new(form.x, y, 70.0, 26.0), name, TEXT, th.text, Align::Right);
                     value_box(out, R::new(form.x + 76.0, y, 66.0, 26.0), value, id);
                     out.icon(R::new(form.x + 150.0, y, 18.0, 26.0), super::icons::Icon::ChevronRight, 12.0, th.icon);
                 }
-                let y = form.y + 98.0;
+                let y = form.y + 88.0;
                 out.text(R::new(form.x - 4.0, y, 70.0, 26.0), "Interpolation", TEXT, th.text, Align::Left);
                 let name = INTERPS.iter().find(|(m, _)| *m == rs.interp).map_or("", |(_, n)| n);
                 dropdown(
@@ -904,19 +904,19 @@ impl Dialog {
                 checkbox(
                     out,
                     form.x - 4.0,
-                    y + 36.0,
+                    y + 31.0,
                     rs.keep_pixels,
                     "Don't change number of pixels",
                     ToggleId::KeepPixels,
                 );
-                let y = y + 64.0;
+                let y = y + 52.0;
                 out.text(R::new(form.x, y, 70.0, 26.0), "Resolution:", TEXT, th.text, Align::Right);
                 value_box(out, R::new(form.x + 76.0, y, 66.0, 26.0), rs.dpi.to_string(), FieldId::DialogDpi);
                 let list = R::new(form.x + 144.0, y, 22.0, 26.0);
                 out.round(list, th.field, 2.0);
                 out.icon(list, super::icons::Icon::ChevronDown, 14.0, th.icon);
                 out.hit(list, Hit::Choice(ChoiceId::DialogDpi));
-                let y = y + 34.0;
+                let y = y + 29.0;
                 out.text(R::new(form.x, y, 70.0, 26.0), "Unit:", TEXT, th.text, Align::Right);
                 let unit = R::new(form.x + 76.0, y, buttons.right() - form.x - 76.0, 26.0);
                 out.round(unit, th.field, 2.0);
@@ -1015,9 +1015,9 @@ impl Dialog {
                     th.text_disabled,
                     Align::Left,
                 );
-                out.text(R::new(form.x, form.y + 96.0, 90.0, 22.0), "Divide folder:", TEXT, th.text, Align::Right);
+                out.text(R::new(form.x, form.y + 90.0, 90.0, 22.0), "Divide folder:", TEXT, th.text, Align::Right);
                 for (i, name) in ["Duplicate Layer", "Create empty folder", "Do not change"].iter().enumerate() {
-                    let row = R::new(form.x + 96.0, form.y + 96.0 + i as f32 * 22.0, 150.0, 22.0);
+                    let row = R::new(form.x + 96.0, form.y + 90.0 + i as f32 * 20.0, 150.0, 20.0);
                     out.ring(row.x + 8.0, row.y + 11.0, 7.0, th.icon, 1.0);
                     if usize::from(dv.mode) == i {
                         out.disc(row.x + 8.0, row.y + 11.0, 4.0, th.text);
