@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerKind, Mask, Paper};
@@ -18,6 +19,7 @@ use craftstudiopaint_engine::fills::{
     LayerColour, MONO_THRESHOLD, Tone, ToneShape,
 };
 use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES, Tile};
+use craftstudiopaint_engine::rulers::Ruler;
 use craftstudiopaint_engine::stroke::PathPoint;
 use craftstudiopaint_engine::subtool::{BlendMode, BrushSettings};
 use craftstudiopaint_engine::text::TextBox;
@@ -119,6 +121,101 @@ fn stroke_json(set: &ToolSet, s: &VectorStroke) -> Value {
     })
 }
 
+/// A correction layer's correction as kept.
+fn correction_json(c: &Correction) -> Value {
+    match c {
+        Correction::BrightnessContrast { brightness, contrast } => {
+            json!({ "kind": "brightness", "brightness": brightness, "contrast": contrast })
+        }
+        Correction::HueSaturation { hue, saturation, luminosity } => {
+            json!({ "kind": "hue", "hue": hue, "saturation": saturation, "luminosity": luminosity })
+        }
+        Correction::Posterize { levels } => json!({ "kind": "posterize", "levels": levels }),
+        Correction::Reverse => json!({ "kind": "reverse" }),
+        Correction::Levels(ls) => json!({
+            "kind": "levels",
+            "levels": ls.iter().map(|l| [l.shadow, l.middle, l.highlight, l.out_low, l.out_high]).collect::<Vec<_>>(),
+        }),
+        Correction::ToneCurve(cs) => json!({
+            "kind": "curve",
+            "curves": cs.iter().map(|c| c.points.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        }),
+        Correction::ColourBalance { levels, keep } => json!({ "kind": "balance", "levels": levels, "keep": keep }),
+        Correction::Binarize { threshold, keep_alpha } => {
+            json!({ "kind": "binarize", "threshold": threshold, "keep": keep_alpha })
+        }
+    }
+}
+
+/// A kept correction read back (none when it can't be read).
+fn correction_from(v: &Value) -> Option<Correction> {
+    let n = |k: &str, lo: f32, hi: f32| v.get(k).and_then(Value::as_f64).map_or(0.0, |x| (x as f32).clamp(lo, hi));
+    let nums = |x: &Value| -> Vec<f32> {
+        x.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .map(|f| f as f32)
+            .filter(|f| f.is_finite())
+            .collect()
+    };
+    Some(match v.get("kind")?.as_str()? {
+        "brightness" => Correction::BrightnessContrast {
+            brightness: n("brightness", -100.0, 100.0),
+            contrast: n("contrast", -100.0, 100.0),
+        },
+        "hue" => Correction::HueSaturation {
+            hue: n("hue", -180.0, 180.0),
+            saturation: n("saturation", -100.0, 100.0),
+            luminosity: n("luminosity", -100.0, 100.0),
+        },
+        "posterize" => Correction::Posterize { levels: n("levels", 2.0, 20.0) as u32 },
+        "reverse" => Correction::Reverse,
+        "levels" => {
+            let mut out = [Levels::default(); 4];
+            for (o, l) in out.iter_mut().zip(v.get("levels")?.as_array()?) {
+                if let [shadow, middle, highlight, out_low, out_high] = nums(l)[..] {
+                    *o = Levels { shadow, middle, highlight, out_low, out_high };
+                }
+            }
+            Correction::Levels(out)
+        }
+        "curve" => {
+            let mut out: [Curve; 4] = Default::default();
+            for (o, c) in out.iter_mut().zip(v.get("curves")?.as_array()?) {
+                let points: Vec<(f32, f32)> = c
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| match nums(p)[..] {
+                        [x, y] => Some((x.clamp(0.0, 255.0), y.clamp(0.0, 255.0))),
+                        _ => None,
+                    })
+                    .take(64)
+                    .collect();
+                if points.len() >= 2 {
+                    *o = Curve { points };
+                }
+            }
+            Correction::ToneCurve(out)
+        }
+        "balance" => {
+            let mut levels = [[0.0f32; 3]; 3];
+            for (o, l) in levels.iter_mut().zip(v.get("levels")?.as_array()?) {
+                for (x, y) in o.iter_mut().zip(nums(l)) {
+                    *x = y.clamp(-100.0, 100.0);
+                }
+            }
+            Correction::ColourBalance { levels, keep: v.get("keep").and_then(Value::as_bool).unwrap_or(true) }
+        }
+        "binarize" => Correction::Binarize {
+            threshold: n("threshold", 1.0, 255.0) as u32,
+            keep_alpha: v.get("keep").and_then(Value::as_bool).unwrap_or(false),
+        },
+        _ => return None,
+    })
+}
+
 fn kind_name(k: LayerKind) -> &'static str {
     match k {
         LayerKind::Raster => "raster",
@@ -127,6 +224,7 @@ fn kind_name(k: LayerKind) -> &'static str {
         LayerKind::Gradient => "gradient",
         LayerKind::Text => "text",
         LayerKind::Folder => "folder",
+        LayerKind::Correction => "correction",
     }
 }
 
@@ -161,6 +259,13 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             "shape": if t.shape == ToneShape::Line { "line" } else { "circle" },
         })),
         "border": { "on": l.border.on, "thickness": l.border.thickness, "colour": rgba(l.border.colour) },
+        "correction": l.correction.as_ref().map(correction_json),
+        "rulers": l.rulers.iter().map(|r| match *r {
+            Ruler::Line { a, b } => json!({ "kind": "line", "a": [a.x, a.y], "b": [b.x, b.y] }),
+            Ruler::Symmetry { a, b, lines, mirror } => json!({
+                "kind": "symmetry", "a": [a.x, a.y], "b": [b.x, b.y], "lines": lines, "mirror": mirror,
+            }),
+        }).collect::<Vec<_>>(),
         "expression": match l.expression {
             Expression::Colour => json!({ "kind": "colour" }),
             Expression::Grey => json!({ "kind": "grey" }),
@@ -278,6 +383,7 @@ fn kind_from(s: &str) -> Option<LayerKind> {
         "gradient" => LayerKind::Gradient,
         "text" => LayerKind::Text,
         "folder" => LayerKind::Folder,
+        "correction" => LayerKind::Correction,
         _ => return None,
     })
 }
@@ -399,6 +505,26 @@ fn layer_from(
             thickness: f(bd, "thickness", BORDER_THICKNESS).clamp(BORDER_MIN, BORDER_MAX),
             colour: colour(bd.get("colour"), Rgba::WHITE),
         };
+    }
+    if l.kind == LayerKind::Correction {
+        l.correction = v.get("correction").and_then(correction_from);
+    }
+    for r in v.get("rulers").and_then(Value::as_array).into_iter().flatten().take(64) {
+        let point = |k: &str| {
+            let p = r.get(k)?.as_array()?;
+            let (x, y) = (p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32);
+            (x.is_finite() && y.is_finite()).then(|| craftstudiopaint_engine::geom::Vec2::new(x, y))
+        };
+        let (Some(a), Some(bb)) = (point("a"), point("b")) else { continue };
+        l.rulers.push(match r.get("kind").and_then(Value::as_str) {
+            Some("symmetry") => Ruler::Symmetry {
+                a,
+                b: bb,
+                lines: r.get("lines").and_then(Value::as_u64).map_or(2, |n| n.clamp(2, 20) as u8),
+                mirror: r.get("mirror").and_then(Value::as_bool).unwrap_or(true),
+            },
+            _ => Ruler::Line { a, b: bb },
+        });
     }
     if let Some(x) = v.get("expression").filter(|x| x.is_object()) {
         let level = |k: &str| f(x, k, f32::from(MONO_THRESHOLD)).clamp(0.0, 255.0) as u8;

@@ -19,6 +19,7 @@ use craftstudiopaint_engine::text::TextAlign;
 use craftstudiopaint_engine::transform::{Interp, Placement};
 
 use crate::editor::Editor;
+use crate::editor::transforming::TransformMode;
 use crate::ui::icons::Icon;
 
 /// The panel's width, interface units (on the screen's right).
@@ -249,7 +250,7 @@ fn paper_choice(t: &Texture) -> Control {
 }
 
 /// The row for `id` with the settings `s`, if it is one this panel knows.
-fn row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
+pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
     let (label, control) = match id {
         item::SIZE => (
             "Brush size",
@@ -418,7 +419,7 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 }
                 // the selection pens: their brush's size, tip, density and stabilization
                 (OpSettings::Select(_), item::SIZE | item::HARDNESS | item::FLOW | item::STABILIZATION) => {
-                    return row(id, e.settings());
+                    return palette_row(id, e.settings());
                 }
                 (OpSettings::Select(s), op::LASSO_MODE) => PropertyRow::new(
                     id,
@@ -731,6 +732,9 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
 
 /// Turns the checkbox of row `id` on or off.
 pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
+    if crate::detail::set_check(e, id, on) {
+        return true;
+    }
     let Some(op) = e.tools_mut().op_mut() else { return false };
     match (op, id) {
         (OpSettings::Select(s), op::ASPECT) => s.fixed_aspect = on,
@@ -745,8 +749,7 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
 
 /// Button `i` of row `id` pressed: a button chosen, a flag turned over, a level cell's value set.
 pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
-    let rows = property_rows(e);
-    let Some(row) = rows.iter().find(|r| r.item == id && r.enabled) else { return false };
+    let Some(row) = find_row(e, id).filter(|r| r.enabled) else { return false };
     match &row.control {
         Control::Levels { .. } => match GAP_STEPS.get(i as usize) {
             Some(v) => set_property(e, id, *v),
@@ -839,20 +842,112 @@ pub fn property_rows(e: &Editor) -> Vec<PropertyRow> {
         return op_rows(op, e);
     }
     let s = e.settings();
-    let mut rows: Vec<PropertyRow> = s.shown.iter().filter_map(|&id| row(id, s)).collect();
+    // the palette's own rows, then any the advanced settings' eyes added
+    let mut rows: Vec<PropertyRow> =
+        s.shown.iter().filter_map(|&id| palette_row(id, s).or_else(|| crate::detail::find(e, id))).collect();
     // every sub tool can at least be sized
     if !rows.iter().any(|r| r.item == item::SIZE) {
-        rows.extend(row(item::SIZE, s));
+        rows.extend(palette_row(item::SIZE, s));
     }
     rows
+}
+
+/// Row `id` as the tool settings show it, else as the advanced settings do (or the ruler tool's).
+pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
+    if (ruler_item::LINES..=ruler_item::LAST).contains(&id) {
+        return (0..8).flat_map(|k| ruler_rows(e, k)).find(|r| r.item == id);
+    }
+    property_rows(e).into_iter().find(|r| r.item == id).or_else(|| crate::detail::find(e, id))
+}
+
+/// The ruler tool's rows (measured, per sub tool).
+pub mod ruler_item {
+    pub const LINES: u32 = 9200;
+    pub const MIRROR: u32 = 9201;
+    pub const ON_LAYER: u32 = 9202;
+    pub const SCALE: u32 = 9203;
+    pub const CURVE: u32 = 9204;
+    pub const SNAP_ANGLE: u32 = 9205;
+    pub const CLOSE: u32 = 9206;
+    pub const FIGURE: u32 = 9207;
+    pub const PROCESS: u32 = 9208;
+    pub const LAST: u32 = 9208;
+}
+
+/// The ruler tool's sub tool `kind`'s rows (measured): the symmetry ruler's number of lines and
+/// line symmetry work; the rest show as measured, greyed until built.
+pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
+    use ruler_item::*;
+    let (lines, mirror) = e.symmetry_settings();
+    let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let on_layer = |on: bool| PropertyRow::new(ON_LAYER, "Create at editing layer", Control::Toggle { on }).greyed();
+    let snap = PropertyRow::new(SNAP_ANGLE, "Snap angle", slider(1.0, 180.0, 1.0, 45.0, "")).checked(false).greyed();
+    match kind {
+        0 => vec![
+            on_layer(true),
+            PropertyRow::new(SCALE, "Scale", Control::Choice { options: names(&["mm"]), selected: 0 })
+                .checked(false)
+                .greyed(),
+            PropertyRow::new(CURVE, "Curve", Control::Choice { options: names(&["Straight line"]), selected: 0 })
+                .greyed(),
+            snap,
+        ],
+        1 => vec![
+            on_layer(true),
+            PropertyRow::new(CURVE, "Curve", Control::Choice { options: names(&["Spline"]), selected: 0 }).greyed(),
+            PropertyRow::new(CLOSE, "Close line", Control::Toggle { on: false }).greyed(),
+        ],
+        2 => vec![
+            on_layer(true),
+            PropertyRow::new(FIGURE, "Figure", Control::Choice { options: names(&["Ellipse"]), selected: 0 }).greyed(),
+        ],
+        6 => vec![
+            PropertyRow::new(
+                PROCESS,
+                "Process",
+                Control::Choice { options: names(&["Add vanishing point"]), selected: 0 },
+            )
+            .greyed(),
+            on_layer(false),
+        ],
+        7 => vec![
+            PropertyRow::new(LINES, "Number of lines", slider(2.0, 20.0, 1.0, f32::from(lines), "")),
+            PropertyRow::new(MIRROR, "Line symmetry", Control::Toggle { on: mirror }),
+            snap,
+            on_layer(true),
+        ],
+        _ => vec![on_layer(true)],
+    }
+}
+
+fn set_ruler(e: &mut Editor, id: u32, value: f32) -> bool {
+    let (lines, mirror) = e.symmetry_settings();
+    match id {
+        ruler_item::LINES => e.set_symmetry_settings(value.round().clamp(2.0, 20.0) as u8, mirror),
+        ruler_item::MIRROR => e.set_symmetry_settings(lines, value >= 0.5),
+        _ => return false,
+    }
+    true
+}
+
+/// Sets item `id` as a kept setting comes back: the advanced settings' own rows whether or not
+/// they are enabled now (their switch may come later in the list), the rest as a press would.
+pub fn set_kept(e: &mut Editor, id: u32, value: f32) -> bool {
+    if (8000..8200).contains(&id) { crate::detail::set(e, id, value) } else { set_property(e, id, value) }
 }
 
 /// Sets item `id` of the sub tool in hand to `value` (a slider's number, a toggle's 0 or 1, a
 /// choice's index). False when the item isn't one this panel knows.
 pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
-    // only the rows the sub tool shows, when they can be changed
-    if !value.is_finite() || !property_rows(e).iter().any(|r| r.item == id && r.enabled) {
+    // only the rows the sub tool shows (or the advanced settings do), when they can be changed
+    if !value.is_finite() || !find_row(e, id).is_some_and(|r| r.enabled) {
         return false;
+    }
+    if (8000..8200).contains(&id) {
+        return crate::detail::set(e, id, value);
+    }
+    if (ruler_item::LINES..=ruler_item::LAST).contains(&id) {
+        return set_ruler(e, id, value);
     }
     if e.transforming() {
         return set_transform(e, id, value);
@@ -996,6 +1091,8 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
     use transform_item::*;
     let Some((p, interp, keep)) = e.transform_state() else { return Vec::new() };
     let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    // the corners placed one by one: the scale, the aspect and the angle no longer apply
+    let free = p.quad.is_some();
     vec![
         PropertyRow::new(
             BUTTONS,
@@ -1018,18 +1115,20 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
                     "Skew",
                     "Perspective",
                 ]),
-                selected: 0,
+                selected: TransformMode::ALL.iter().position(|m| Some(*m) == e.transform_mode()).unwrap_or(0) as u32,
             },
-        )
-        .greyed(),
+        ),
         PropertyRow::new(REFERENCE, "Reference point", Control::Choice { options: names(&["Center"]), selected: 0 })
             .greyed(),
         PropertyRow::new(VECTOR_WIDTH, "Change vector width", Control::Toggle { on: true }).greyed(),
         PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
-        PropertyRow::new(SCALE_W, "Scale ratio W", slider(-1000.0, 1000.0, 1.0, (p.scale.0 * 100.0).round(), "")),
-        PropertyRow::new(SCALE_H, "H", slider(-1000.0, 1000.0, 1.0, (p.scale.1 * 100.0).round(), "")),
-        PropertyRow::new(KEEP_ASPECT, "Keep aspect ratio", Control::Toggle { on: keep }),
-        PropertyRow::new(ANGLE, "Rotation angle", slider(-360.0, 360.0, 0.1, p.angle, "")),
+        grey_if(
+            PropertyRow::new(SCALE_W, "Scale ratio W", slider(-1000.0, 1000.0, 1.0, (p.scale.0 * 100.0).round(), "")),
+            free,
+        ),
+        grey_if(PropertyRow::new(SCALE_H, "H", slider(-1000.0, 1000.0, 1.0, (p.scale.1 * 100.0).round(), "")), free),
+        grey_if(PropertyRow::new(KEEP_ASPECT, "Keep aspect ratio", Control::Toggle { on: keep }), free),
+        grey_if(PropertyRow::new(ANGLE, "Rotation angle", slider(-360.0, 360.0, 0.1, p.angle, "")), free),
         PropertyRow::new(
             ADJUST,
             "Adjust position",
@@ -1047,6 +1146,10 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
     ]
 }
 
+fn grey_if(r: PropertyRow, off: bool) -> PropertyRow {
+    if off { r.greyed() } else { r }
+}
+
 /// A transform row set: the scale across or down (percent; the other follows with the aspect
 /// kept), the angle, the aspect kept, the resampling.
 fn set_transform(e: &mut Editor, id: u32, value: f32) -> bool {
@@ -1059,6 +1162,10 @@ fn set_transform(e: &mut Editor, id: u32, value: f32) -> bool {
             p.scale = if id == SCALE_W { (v, follow) } else { (follow, v) };
         }),
         ANGLE => e.transform_set(|p, _, _| p.angle = value.clamp(-360.0, 360.0)),
+        MODE => {
+            let m = TransformMode::ALL.get(value.round().max(0.0) as usize).copied().unwrap_or_default();
+            e.set_transform_mode(m);
+        }
         KEEP_ASPECT => e.transform_set(|_, _, keep| *keep = value >= 0.5),
         INTERP => e.transform_set(|_, i, _| {
             *i = Interp::ALL.get(value.round().max(0.0) as usize).copied().unwrap_or_default()
@@ -1166,8 +1273,10 @@ mod tests {
         let s = e.settings();
         assert_eq!((s.size_px(), s.ink.opacity, s.anti_aliasing), (25.0, 40.0, AntiAliasing::None));
         assert_eq!((s.correction.stabilization, s.correction.by_speed), (100, false));
-        // items the sub tool doesn't show, or not numbers, are refused
-        assert!(!set_property(&mut e, item::HARDNESS, 10.0));
+        // items it doesn't show are set through the advanced settings (enabled there: the pen's
+        // hardness, its tip being a circle); not numbers and unknown items are refused
+        assert!(set_property(&mut e, item::HARDNESS, 1.0));
+        assert_eq!(e.settings().tip.hardness, 30.0);
         assert!(!set_property(&mut e, item::SIZE, f32::NAN));
         assert!(!set_property(&mut e, 99_999, 1.0));
         // the blender's own rows

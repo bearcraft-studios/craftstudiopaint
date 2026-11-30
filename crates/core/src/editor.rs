@@ -20,9 +20,10 @@ use craftstudiopaint_engine::vector::{self, VectorErase, VectorStroke};
 use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
-mod adjusting;
+pub mod adjusting;
 mod ops;
-mod transforming;
+pub mod rulers;
+pub mod transforming;
 
 pub use adjusting::Change;
 pub use ops::{Overlay, Selected};
@@ -115,6 +116,9 @@ struct Stroke {
     tail: IRect,
     /// The editor before the stroke.
     before: Snapshot,
+    /// The straight ruler it follows, and the symmetry ruler copying it.
+    snap: Option<craftstudiopaint_engine::rulers::Ruler>,
+    copies: Option<craftstudiopaint_engine::rulers::Ruler>,
 }
 
 /// A layer property changed by a run of edits that make one undo step together (a slider
@@ -191,6 +195,12 @@ pub struct Editor {
     preview: Option<adjusting::Preview>,
     /// A transform under way.
     transform: Option<transforming::Transforming>,
+    /// A ruler being dragged out; strokes snap to rulers; the symmetry ruler's lines and line
+    /// symmetry.
+    ruler_drag: Option<rulers::RulerDrag>,
+    snap_rulers: bool,
+    ruler_lines: u8,
+    ruler_mirror: bool,
     /// Shift and Alt held (they add to or take from a selection, square a shape).
     held: (bool, bool),
     /// Where the pointer hovers over the canvas (canvas pixels), for a polyline's next side.
@@ -233,6 +243,10 @@ impl Editor {
             text_edit: None,
             preview: None,
             transform: None,
+            ruler_drag: None,
+            snap_rulers: true,
+            ruler_lines: 2,
+            ruler_mirror: true,
             held: (false, false),
             hover: None,
             revision: 1,
@@ -1226,7 +1240,10 @@ impl Editor {
         paint.select(self.selection.as_ref().map(|s| s.selection.clone()));
         let before = self.snapshot();
         let layer = self.layer;
-        self.stroke = Some(Stroke { engine, paint, layer, on_mask, kind, tail: IRect::EMPTY, before });
+        // a ruler near the start takes the stroke along it; a symmetry ruler copies it
+        let snap = self.ruler_for(at);
+        let copies = self.symmetry_for();
+        self.stroke = Some(Stroke { engine, paint, layer, on_mask, kind, tail: IRect::EMPTY, before, snap, copies });
         self.stroke_to(at, pen);
         true
     }
@@ -1246,6 +1263,10 @@ impl Editor {
             self.op_to(at);
             return;
         }
+        let at = match self.stroke.as_ref().and_then(|s| s.snap) {
+            Some(r) => self.onto_ruler(&r, at),
+            None => at,
+        };
         let Some(sample) = self.sample(at, pen) else { return };
         let Some(stroke) = self.stroke.as_mut() else { return };
         let dabs = stroke.engine.add(sample);
@@ -1270,8 +1291,9 @@ impl Editor {
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
         let Some(pixels) = find_target(&self.document, stroke.layer, stroke.on_mask) else { return };
+        let dabs = rulers::with_copies(stroke.copies.as_ref(), dabs);
         // into the stroke's buffers now; into the layer when it is next shown (see `flush`)
-        if !stroke.paint.add(dabs, pixels).is_empty() {
+        if !stroke.paint.add(&dabs, pixels).is_empty() {
             self.changed();
         }
     }
@@ -1292,7 +1314,7 @@ impl Editor {
                     IRect::EMPTY
                 } else {
                     let mut shown = stroke.paint.clone();
-                    shown.paint(&tail, pixels)
+                    shown.paint(&rulers::with_copies(stroke.copies.as_ref(), &tail), pixels)
                 };
             }
             self.stroke = Some(stroke);
@@ -1323,10 +1345,10 @@ impl Editor {
             stroke.paint.refresh(stroke.tail);
             match &end.redo {
                 Some(all) => {
-                    stroke.paint.redo(all, pixels);
+                    stroke.paint.redo(&rulers::with_copies(stroke.copies.as_ref(), all), pixels);
                 }
                 None => {
-                    stroke.paint.paint(&end.more, pixels);
+                    stroke.paint.paint(&rulers::with_copies(stroke.copies.as_ref(), &end.more), pixels);
                 }
             }
             stroke.paint.finish(pixels);

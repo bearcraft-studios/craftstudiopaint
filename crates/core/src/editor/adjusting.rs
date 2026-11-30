@@ -30,6 +30,8 @@ pub(crate) struct Preview {
     before: Snapshot,
     layer: LayerId,
     original: Raster,
+    /// A new correction layer is being set (the layer it was made above chosen before it).
+    correction_layer: Option<LayerId>,
 }
 
 impl Editor {
@@ -47,7 +49,37 @@ impl Editor {
         }
         self.end_stroke();
         let Some(original) = self.document.layer(self.layer).map(|l| l.pixels.clone()) else { return false };
-        self.preview = Some(Preview { before: self.snapshot(), layer: self.layer, original });
+        self.preview = Some(Preview { before: self.snapshot(), layer: self.layer, original, correction_layer: None });
+        true
+    }
+
+    /// Begins a new correction layer set in its dialog: the layer made above the chosen one (in
+    /// its folder) and chosen, working `correction` on what is under it (measured).
+    pub fn correction_layer_begin(&mut self, correction: Correction) -> bool {
+        if self.on_mask || self.document.layer(self.layer).is_none() {
+            return false;
+        }
+        self.end_stroke();
+        let before = self.snapshot();
+        let was = self.layer;
+        let id = self.document.add_correction(Some(was), correction);
+        self.layer = id;
+        let original = Raster::new(1, 1);
+        self.preview = Some(Preview { before, layer: id, original, correction_layer: Some(was) });
+        self.changed();
+        true
+    }
+
+    /// A correction layer made at once (one with no dialog): one undo step.
+    pub fn add_correction_layer(&mut self, correction: Correction) -> bool {
+        let name = correction.name();
+        if !self.correction_layer_begin(correction) {
+            return false;
+        }
+        let Some(p) = self.preview.take() else { return false };
+        self.history.record(p.before, name.to_owned());
+        self.edits += 1;
+        self.changed();
         true
     }
 
@@ -64,6 +96,18 @@ impl Editor {
     /// Shows `change` worked on the layer as it was (or the layer as it was, with none).
     pub fn adjust_show(&mut self, change: Option<&Change>) {
         let Some(p) = &self.preview else { return };
+        if p.correction_layer.is_some() {
+            // a correction layer: its correction (none while Preview is off)
+            let id = p.layer;
+            if let Some(l) = self.document.layer_mut(id) {
+                l.correction = match change {
+                    Some(Change::Correction(c)) => Some(c.clone()),
+                    _ => None,
+                };
+            }
+            self.changed();
+            return;
+        }
         let pixels = match change {
             Some(c) => self.worked(c, &p.original),
             None => p.original.clone(),
@@ -79,6 +123,15 @@ impl Editor {
     /// was).
     pub fn adjust_keep(&mut self, change: &Change) {
         let Some(p) = self.preview.take() else { return };
+        if p.correction_layer.is_some() {
+            if let (Some(l), Change::Correction(c)) = (self.document.layer_mut(p.layer), change) {
+                l.correction = Some(c.clone());
+            }
+            self.history.record(p.before, change.name().to_owned());
+            self.edits += 1;
+            self.changed();
+            return;
+        }
         let same = self.document.layer(p.layer).is_some_and(|l| l.pixels == p.original);
         if same {
             return;
@@ -91,6 +144,13 @@ impl Editor {
     /// Puts the layer back as it was.
     pub fn adjust_cancel(&mut self) {
         let Some(p) = self.preview.take() else { return };
+        if let Some(was) = p.correction_layer {
+            // the new correction layer goes again
+            self.document.remove(p.layer);
+            self.layer = was;
+            self.changed();
+            return;
+        }
         if let Some(l) = self.document.layer_mut(p.layer) {
             l.pixels = p.original;
         }

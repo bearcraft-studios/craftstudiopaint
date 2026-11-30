@@ -920,3 +920,114 @@ fn scale_rotate_shows_handles_takes_the_settings_and_is_kept_by_enter() {
     assert!(r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false));
     assert!(!r.e.transforming());
 }
+
+#[test]
+fn the_advanced_settings_change_any_setting_and_show_rows_in_the_tool_settings() {
+    use crate::detail::item as detail;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Tab { side: Side::Left, col: 1, booth: 0, tab: 1 });
+    r.click(Hit::Act(Action::Advanced));
+    let win = r.rect(Hit::AdvancedMove);
+    assert!((win.w - 405.3).abs() < 0.1, "{win:?}");
+    // the texture's category: its scale ratio's spin arrows reach the settings
+    r.click(Hit::AdvancedCategory(8));
+    let before = r.e.settings().clone();
+    if r.e.settings().texture.paper.is_none() {
+        // a paper first (its list), so the texture's rows can be used
+        crate::panels::set_property(&mut r.e, craftstudiopaint_engine::subtool::item::TEXTURE, 1.0);
+    }
+    r.click(Hit::Spin(SliderId::Prop(detail::SCALE), true));
+    assert_eq!(r.e.settings().texture.scale, before.texture.scale + 1.0);
+    // its eye puts the row in the tool settings palette, which then can set it
+    r.click(Hit::AdvancedEye(detail::SCALE));
+    r.frame();
+    assert!(r.ui.hits.iter().filter(|h| h.1 == Hit::Spin(SliderId::Prop(detail::SCALE), true)).count() >= 2);
+    // the window moves by its title bar, leaves the canvas to the pen, and closes
+    let at = r.rect(Hit::AdvancedMove);
+    r.drag((at.x + 50.0, at.y + 5.0), (at.x + 10.0, at.y + 40.0));
+    let moved = r.rect(Hit::AdvancedMove);
+    assert!((moved.x - (at.x - 40.0)).abs() < 1.0 && (moved.y - (at.y + 35.0)).abs() < 1.0);
+    r.click(Hit::Act(Action::AdvancedClose));
+    r.frame();
+    assert!(r.ui.advanced.is_none());
+    // Show category heads the palette's rows
+    r.click(Hit::Act(Action::Advanced));
+    r.click(Hit::Toggle(ToggleId::ShowCategory));
+    assert!(r.ui.show_category);
+}
+
+#[test]
+fn sub_tools_are_copied_renamed_deleted_and_dragged_along_their_list() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let n = r.e.tools().group().unwrap().sub_tools.len();
+    let first = r.e.tools().sub_tool().name.clone();
+    // the copy: its dialog named after it, OK puts it last, chosen
+    r.click(Hit::Act(Action::DuplicateSubTool));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ToolProps(t)) if t.duplicate && t.name == format!("{first} 2")));
+    r.click(Hit::Toggle(ToggleId::IconColour));
+    r.click(Hit::Act(Action::DialogOk));
+    let g = r.e.tools().group().unwrap();
+    assert_eq!((g.sub_tools.len(), g.selected), (n + 1, n));
+    assert_eq!(r.e.tools().sub_tool().icon_colour, Some(0));
+    // dragged by the mouse from the last row to the top
+    let last = r.rect(Hit::SubTool(n as u8));
+    let top = r.rect(Hit::SubTool(0));
+    r.drag((last.x + 30.0, last.y + last.h / 2.0), (top.x + 30.0, top.y + 3.0));
+    let g = r.e.tools().group().unwrap();
+    assert_eq!(g.sub_tools[0].name, format!("{first} 2"));
+    assert_eq!(g.selected, 0);
+    // deleted after asking; the one above is chosen (here the first stays first)
+    r.click(Hit::Act(Action::AskDelete));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Confirm { delete: true, .. })));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.tools().group().unwrap().sub_tools.len(), n);
+    assert_eq!(r.e.tools().sub_tool().name, first);
+    // reset (the tool settings' foot) asks first, Cancel leaves the settings
+    crate::panels::set_property(&mut r.e, craftstudiopaint_engine::subtool::item::OPACITY, 40.0);
+    r.click(Hit::Tab { side: Side::Left, col: 1, booth: 0, tab: 1 });
+    r.click(Hit::Act(Action::AskReset));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(r.e.settings().ink.opacity, 40.0);
+    r.click(Hit::Act(Action::AskReset));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_ne!(r.e.settings().ink.opacity, 40.0);
+}
+
+#[test]
+fn a_correction_layer_is_made_from_its_dialog_and_cancel_takes_it_away() {
+    use craftstudiopaint_engine::document::LayerKind;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let layers = r.e.document().all().len();
+    r.ui.act(&mut r.e, &mut r.t, Action::NewCorrection(adjust::AdjustKind::BrightnessContrast));
+    assert!(matches!(r.ui.dialog, Some(Dialog::Adjust(_))));
+    assert_eq!(r.e.document().all().len(), layers + 1);
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(r.e.document().all().len(), layers);
+    // OK keeps it, chosen, as one step
+    r.ui.act(&mut r.e, &mut r.t, Action::NewCorrection(adjust::AdjustKind::BrightnessContrast));
+    r.click(Hit::Act(Action::DialogOk));
+    let l = r.e.document().layer(r.e.layer()).unwrap();
+    assert_eq!((l.kind, l.name.as_str()), (LayerKind::Correction, "Brightness/Contrast 1"));
+    assert!(r.e.can_undo());
+    // one with no dialog is made at once
+    r.ui.act(&mut r.e, &mut r.t, Action::NewCorrection(adjust::AdjustKind::Reverse));
+    assert_eq!(r.e.document().all().len(), layers + 2);
+}
+
+#[test]
+fn the_ruler_tool_drags_out_rulers_and_the_snap_menu_turns_snapping_off() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let slot = palettes::SLOTS.iter().position(|s| s.name == "Ruler").unwrap() as u8;
+    r.click(Hit::Tool(slot));
+    r.click(Hit::SubTool(7));
+    assert_eq!(r.t.mode, ToolMode::Ruler(7));
+    // its rows: the number of lines works
+    r.click(Hit::Tab { side: Side::Left, col: 1, booth: 0, tab: 1 });
+    r.click(Hit::Spin(SliderId::Prop(crate::panels::ruler_item::LINES), true));
+    assert_eq!(r.e.symmetry_settings().0, 3);
+    let c = r.ui.canvas_rect();
+    r.drag((c.x + 300.0, c.y + 100.0), (c.x + 300.0, c.y + 400.0));
+    assert_eq!(r.e.rulers_shown().len(), 1);
+    r.ui.act(&mut r.e, &mut r.t, Action::SnapRulers);
+    assert!(!r.e.snap_rulers());
+}

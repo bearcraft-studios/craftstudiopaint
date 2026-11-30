@@ -12,6 +12,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod commands;
+pub mod detail;
 pub mod editor;
 pub mod files;
 pub mod imports;

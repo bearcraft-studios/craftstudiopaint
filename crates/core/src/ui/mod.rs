@@ -5,6 +5,7 @@
 //! press that lands on the interface is taken here, anything else goes to the canvas.
 
 pub mod adjust;
+mod advanced;
 mod build;
 pub mod dialog;
 pub mod draw;
@@ -35,7 +36,7 @@ use crate::commands::{self, Command};
 use crate::editor::{Editor, Viewport};
 use crate::layers::{self, LayerAction};
 use crate::panels::{self, Control};
-use crate::touch::{Phase, PointerEvent, ToolMode, Touches};
+use crate::touch::{Phase, PointerEvent, PointerKind, ToolMode, Touches};
 
 /// A file the interface writes or reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -206,6 +207,12 @@ pub struct Ui {
     adjust_at: HashMap<adjust::AdjustKind, (f32, f32)>,
     /// What the font list's search holds.
     pub(crate) font_search: String,
+    /// The advanced tool settings window, when open.
+    pub(crate) advanced: Option<advanced::Advanced>,
+    /// The tool settings palette heads its rows with their categories.
+    pub(crate) show_category: bool,
+    /// A sub tool being dragged along its list: which, and where the pointer is.
+    pub(crate) reorder: Option<(usize, f32)>,
 }
 
 impl Ui {
@@ -247,6 +254,9 @@ impl Ui {
             bar_folded: false,
             adjust_at: HashMap::new(),
             font_search: String::new(),
+            advanced: None,
+            show_category: false,
+            reorder: None,
         }
     }
 
@@ -535,6 +545,16 @@ impl Ui {
                 }
                 if p.hit.drags() {
                     self.drag(e, t, x, y);
+                } else if let Hit::SubTool(i) = p.hit
+                    && ev.kind != PointerKind::Touch
+                    && palettes::slot_mode(self.slot) == ToolMode::Draw
+                    && (self.reorder.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
+                {
+                    // measured: the row follows the pointer, a red line where it will land
+                    if self.reorder.is_none() {
+                        e.tools_mut().select_sub_tool(usize::from(i));
+                    }
+                    self.reorder = Some((usize::from(i), y));
                 } else if let Some(s) = p.scrolling {
                     self.scroll_by(s, p.last.1 - y);
                 } else if let Some(s) = p.under
@@ -559,7 +579,10 @@ impl Ui {
                     return true;
                 }
                 self.press = None;
-                if !p.hit.drags() && p.scrolling.is_none() {
+                if let Some((from, _)) = self.reorder.take() {
+                    let to = self.drop_slot(y);
+                    e.tools_mut().move_sub_tool(from, to);
+                } else if !p.hit.drags() && p.scrolling.is_none() {
                     // it acts when let go over what it pressed (a menu's item: over any item)
                     self.relayout(e, t);
                     let now = draw::Out::hit_at(&self.hits, x, y).map(|h| h.1);
@@ -579,6 +602,7 @@ impl Ui {
                 let took = self.press.is_some_and(|p| p.id == ev.id);
                 if took {
                     self.press = None;
+                    self.reorder = None;
                     self.bump();
                 }
                 took
@@ -850,14 +874,10 @@ impl Ui {
                 e.document().layer(e.layer()).and_then(|l| l.text.as_ref()).map_or(String::new(), |t| t.text.clone())
             }
             FieldId::CanvasText => e.editing_text().map_or(String::new(), |t| t.3),
-            FieldId::Prop(item) => {
-                panels::property_rows(e).into_iter().find(|r| r.item == item).map_or(String::new(), |r| {
-                    match r.control {
-                        Control::Levels { value, .. } | Control::Slider { value, .. } => format!("{value:.1}"),
-                        _ => String::new(),
-                    }
-                })
-            }
+            FieldId::Prop(item) => panels::find_row(e, item).map_or(String::new(), |r| match r.control {
+                Control::Levels { value, .. } | Control::Slider { value, .. } => format!("{value:.1}"),
+                _ => String::new(),
+            }),
             FieldId::LayerProp(i) => format!("{:.*}", usize::from(i == 0), layer_prop(e, i)),
             FieldId::FontSearch => self.font_search.clone(),
             _ => self.dialog.as_ref().map_or(String::new(), |d| d.field(id)),
@@ -960,6 +980,15 @@ impl Ui {
                 self.field = Some((id, text));
             }
             Hit::Spin(s, up) => self.spin(e, s, up),
+            Hit::AdvancedCategory(c) => {
+                if let Some(a) = self.advanced.as_mut() {
+                    a.category = c;
+                }
+                self.scroll.insert(ScrollId::Advanced, 0.0);
+            }
+            Hit::AdvancedEye(item) => {
+                crate::detail::toggle_shown(e, item);
+            }
             Hit::PropButton(item, i) => {
                 panels::press_button(e, item, i);
             }
@@ -1156,6 +1185,10 @@ impl Ui {
             Action::Transform(k) => {
                 if !e.transform_begin((k == 1, k == 2)) {
                     self.tell("There is nothing to transform on this layer.".to_owned());
+                } else if k >= 3 {
+                    // Free Transform, Distort, Skew, Perspective
+                    let mode = crate::editor::transforming::TransformMode::ALL.get(usize::from(k)).copied();
+                    e.set_transform_mode(mode.unwrap_or_default());
                 }
             }
             Action::TransformOk => {
@@ -1187,6 +1220,48 @@ impl Ui {
                 self.field = Some((FieldId::LayerText, text));
             }
             Action::ResetSubTool => e.tools_mut().reset_sub_tool(),
+            Action::Advanced => {
+                self.advanced = match self.advanced {
+                    Some(_) => None,
+                    None => Some(advanced::Advanced::new(self.area)),
+                };
+            }
+            Action::AdvancedClose => self.advanced = None,
+            Action::SnapRulers => e.set_snap_rulers(!e.snap_rulers()),
+            Action::NewCorrection(kind) => {
+                let at = self.adjust_at.get(&kind).copied().unwrap_or((0.0, 0.0));
+                let dialog = adjust::AdjustDialog::new(kind, at, None);
+                if let crate::editor::adjusting::Change::Correction(c) = dialog.change() {
+                    if !kind.has_dialog() {
+                        e.add_correction_layer(c);
+                    } else if e.correction_layer_begin(c) {
+                        self.dialog = Some(Dialog::Adjust(Box::new(dialog)));
+                        self.adjust_preview(e);
+                    }
+                }
+            }
+            Action::AskReset => {
+                self.dialog = Some(Dialog::Confirm { delete: false, name: e.tools().sub_tool().name.clone() });
+            }
+            Action::AskDelete => {
+                if e.tools().group().is_some_and(|g| g.sub_tools.len() > 1) {
+                    self.dialog = Some(Dialog::Confirm { delete: true, name: e.tools().sub_tool().name.clone() });
+                }
+            }
+            Action::SaveSubToolDefault => e.tools_mut().save_as_default(),
+            Action::DuplicateSubTool | Action::ToolProperties => {
+                let duplicate = a == Action::DuplicateSubTool;
+                self.dialog = Some(Dialog::ToolProps(self.tool_props(e, duplicate)));
+                self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+            }
+            Action::IconMainColour => {
+                let c = e.colour().rgb_hex();
+                if let Some(Dialog::ToolProps(t)) = self.dialog.as_mut()
+                    && t.colour.is_some()
+                {
+                    t.colour = Some(c);
+                }
+            }
             Action::SliderHsv(on) => self.slider_hsv = on,
             Action::ToggleTone => {
                 e.toggle_tone();
@@ -1247,6 +1322,48 @@ impl Ui {
                 self.adjust_at.insert(a.kind, a.at);
             }
             Dialog::About | Dialog::Message(_) => {}
+            Dialog::ToolProps(t) => {
+                if t.duplicate {
+                    e.tools_mut().duplicate_sub_tool(&t.name, t.colour);
+                } else {
+                    e.tools_mut().set_properties(&t.name, t.colour);
+                }
+            }
+            Dialog::Confirm { delete: true, .. } => {
+                e.tools_mut().delete_sub_tool();
+            }
+            Dialog::Confirm { .. } => e.tools_mut().reset_sub_tool(),
+        }
+    }
+
+    /// The advanced tool settings show category `c` (when open).
+    pub fn show_advanced_category(&mut self, c: u8) {
+        if let Some(a) = self.advanced.as_mut() {
+            a.category = c.min(crate::detail::CATEGORIES.len() as u8 - 1);
+        }
+    }
+
+    /// The tool properties dialog for the sub tool in hand (its copy's, `duplicate`: named after
+    /// it with the next free number, measured).
+    fn tool_props(&self, e: &Editor, duplicate: bool) -> dialog::ToolProps {
+        let sub = e.tools().sub_tool();
+        let name = if duplicate { e.tools().free_name(&format!("{} 2", sub.name)) } else { sub.name.clone() };
+        let (output, input) = match (&sub.op, sub.settings.kind) {
+            (Some(_), _) => ("Operation", "Pointer"),
+            (None, craftstudiopaint_engine::subtool::ToolKind::Pen) => ("Direct draw", "Pen"),
+            (None, craftstudiopaint_engine::subtool::ToolKind::Brush) => ("Brush", "Pen"),
+            (None, craftstudiopaint_engine::subtool::ToolKind::Eraser) => ("Eraser", "Pen"),
+        };
+        let slot = palettes::SLOTS.get(usize::from(self.slot));
+        dialog::ToolProps {
+            duplicate,
+            name,
+            colour: sub.icon_colour,
+            swatch: 0x000000,
+            output,
+            input,
+            icon: slot.map_or(icons::Icon::ToolPen, |s| s.icon),
+            tool: e.tools().tool().map_or(String::new(), |t| t.name.clone()),
         }
     }
 
@@ -1424,6 +1541,20 @@ impl Ui {
 
     // ---- dragging ----
 
+    /// Where a sub tool dragged along its list to `y` would land: before the row whose upper half
+    /// holds `y`, else after the last.
+    pub(crate) fn drop_slot(&self, y: f32) -> usize {
+        let mut rows: Vec<(u8, R)> =
+            self.hits.iter().filter_map(|(r, h)| if let Hit::SubTool(i) = h { Some((*i, *r)) } else { None }).collect();
+        rows.sort_by_key(|(i, _)| *i);
+        for (i, r) in &rows {
+            if y < r.y + r.h / 2.0 {
+                return usize::from(*i);
+            }
+        }
+        rows.last().map_or(0, |(i, _)| usize::from(*i) + 1)
+    }
+
     fn drag(&mut self, e: &mut Editor, t: &mut Touches, x: f32, y: f32) {
         let Some(p) = self.press else { return };
         let r = p.rect;
@@ -1477,6 +1608,11 @@ impl Ui {
                     a.at = (a.at.0 + dx, a.at.1 + dy);
                 }
             }
+            Hit::AdvancedMove => {
+                if let Some(a) = self.advanced.as_mut() {
+                    a.at = (a.at.0 + dx, a.at.1 + dy);
+                }
+            }
             _ => {}
         }
     }
@@ -1495,7 +1631,7 @@ impl Ui {
             }
             SliderId::Opacity => e.set_opacity(((1.0 - ty) * 100.0).round() / 100.0),
             SliderId::Prop(item) => {
-                if let Some(row) = panels::property_rows(e).into_iter().find(|row| row.item == item)
+                if let Some(row) = panels::find_row(e, item)
                     && let Control::Slider { min, max, step, log, .. } = row.control
                 {
                     panels::set_property(e, item, panels::slider_value(min, max, step, log, tx));
@@ -1592,7 +1728,7 @@ impl Ui {
         let sign = if up { 1.0 } else { -1.0 };
         match s {
             SliderId::Prop(item) => {
-                if let Some(row) = panels::property_rows(e).into_iter().find(|row| row.item == item)
+                if let Some(row) = panels::find_row(e, item)
                     && let Control::Slider { min, max, step, value, .. } = row.control
                 {
                     let step = if item == craftstudiopaint_engine::subtool::item::SIZE {
@@ -1641,15 +1777,16 @@ impl Ui {
 
     fn toggle(&mut self, e: &mut Editor, id: ToggleId) {
         match id {
+            ToggleId::ShowCategory => self.show_category = !self.show_category,
             ToggleId::Prop(item) => {
-                if let Some(row) = panels::property_rows(e).into_iter().find(|r| r.item == item)
+                if let Some(row) = panels::find_row(e, item)
                     && let Control::Toggle { on } = row.control
                 {
                     panels::set_property(e, item, if on { 0.0 } else { 1.0 });
                 }
             }
             ToggleId::Check(item) => {
-                if let Some(row) = panels::property_rows(e).into_iter().find(|r| r.item == item)
+                if let Some(row) = panels::find_row(e, item)
                     && let Some(on) = row.check
                 {
                     panels::set_check(e, item, !on);
@@ -1663,7 +1800,8 @@ impl Ui {
             | ToggleId::Scaling(_)
             | ToggleId::AdjustPreview
             | ToggleId::AdjustCheck
-            | ToggleId::AdjustRange(_) => {
+            | ToggleId::AdjustRange(_)
+            | ToggleId::IconColour => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }
@@ -1680,12 +1818,10 @@ impl Ui {
                 let now = craftstudiopaint_engine::fonts::chosen(&panels::text_font(e)).info.postscript.clone();
                 (faces.iter().map(|f| f.info.display()).collect(), faces.iter().position(|f| f.info.postscript == now))
             }
-            ChoiceId::Prop(item) => {
-                match panels::property_rows(e).into_iter().find(|r| r.item == item).map(|r| r.control) {
-                    Some(Control::Choice { options, selected }) => (options, Some(selected as usize)),
-                    _ => (Vec::new(), None),
-                }
-            }
+            ChoiceId::Prop(item) => match panels::find_row(e, item).map(|r| r.control) {
+                Some(Control::Choice { options, selected }) => (options, Some(selected as usize)),
+                _ => (Vec::new(), None),
+            },
             ChoiceId::LayerBlend => {
                 let p = layers::layer_panel(e);
                 (p.modes, Some(p.mode as usize))

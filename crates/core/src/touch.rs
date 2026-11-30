@@ -154,6 +154,8 @@ pub enum ToolMode {
     Zoom,
     /// Takes the colour under the pointer.
     Eyedropper,
+    /// Drags out a ruler of this kind (the ruler tool's sub tools, in order).
+    Ruler(u8),
 }
 
 /// A pen or mouse drag moving the view while keys are held.
@@ -180,6 +182,8 @@ pub struct Touches {
     view_drag: Option<ViewDrag>,
     /// The pointer taking colours with the eyedropper.
     picking: Option<u64>,
+    /// The pointer dragging out a ruler.
+    ruling: Option<u64>,
     /// Wheel notches turned but not yet acted on (a trackpad turns it a little at a time).
     wheel: f32,
     pub keys: HeldKeys,
@@ -244,6 +248,34 @@ impl Touches {
         }
         if ev.phase == Phase::Down && self.mode == ToolMode::Eyedropper {
             self.picking = Some(ev.id);
+        }
+        // the ruler tool drags out a ruler
+        if let ToolMode::Ruler(kind) = self.mode
+            && ev.phase == Phase::Down
+            && self.ruling.is_none()
+        {
+            self.ruling = e.ruler_begin(at, kind).then_some(ev.id);
+            return true;
+        }
+        if self.ruling == Some(ev.id) {
+            match ev.phase {
+                Phase::Move => e.ruler_to(at),
+                Phase::Up => {
+                    e.ruler_to(at);
+                    e.ruler_end();
+                    self.ruling = None;
+                }
+                Phase::Cancel => {
+                    self.ruling = None;
+                    e.ruler_to(at);
+                    e.ruler_end();
+                }
+                Phase::Down => {}
+            }
+            return true;
+        }
+        if matches!(self.mode, ToolMode::Ruler(_)) {
+            return true;
         }
         match self.picking {
             Some(id) if id == ev.id => {

@@ -1,7 +1,9 @@
 //! Edit › Transform › Scale/Rotate (and the flips, and the selection launcher's scale/rotate):
 //! the chosen layer's drawing (or the selected part of it) in a box with handles, scaled, turned
 //! and moved by dragging them or by the tool settings' numbers, shown as it goes, kept as one
-//! undo step (Enter or ✓) or put back (Esc or ✕), as measured.
+//! undo step (Enter or ✓) or put back (Esc or ✕), as measured. The free modes move the box's
+//! corners one by one (measured): free transform anywhere, distort along a side, skew a whole side
+//! along itself, perspective a side's two corners opposite ways.
 
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
@@ -18,14 +20,57 @@ pub const STEP: &str = "Scale/Rotate";
 const REACH: f32 = 9.0;
 pub const TURN_HANDLE: f32 = 30.0;
 
+/// The transform's modes, in the tool settings' measured order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransformMode {
+    #[default]
+    ScaleRotate,
+    Scale,
+    Rotate,
+    Free,
+    Distort,
+    Skew,
+    Perspective,
+}
+
+impl TransformMode {
+    pub const ALL: [TransformMode; 7] = [
+        TransformMode::ScaleRotate,
+        TransformMode::Scale,
+        TransformMode::Rotate,
+        TransformMode::Free,
+        TransformMode::Distort,
+        TransformMode::Skew,
+        TransformMode::Perspective,
+    ];
+    pub const NAMES: [&'static str; 7] =
+        ["Scale/Rotate", "Scale", "Rotate", "Free Transform", "Distort", "Skew", "Perspective"];
+
+    /// Whether its handles move the corners one by one.
+    pub fn free(self) -> bool {
+        matches!(self, TransformMode::Free | TransformMode::Distort | TransformMode::Skew | TransformMode::Perspective)
+    }
+
+    /// The undo step's name.
+    pub fn step(self) -> &'static str {
+        match self {
+            TransformMode::Free => "Free Transform",
+            TransformMode::Distort => "Distort",
+            TransformMode::Skew => "Skew",
+            TransformMode::Perspective => "Perspective",
+            _ => STEP,
+        }
+    }
+}
+
 /// What a press took.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grab {
     /// One of the eight handles (0 top left, then clockwise: top, top right, right, bottom
-    /// right, bottom, bottom left, left).
-    Handle(usize, Placement),
-    /// The turning handle, or outside the box: turns about the middle.
-    Turn { start: f32, was: Placement },
+    /// right, bottom, bottom left, left), where it was pressed (canvas).
+    Handle(usize, Placement, Vec2),
+    /// The turning handle, or outside the box: turns about the middle (pressed at `from`).
+    Turn { start: f32, was: Placement, from: Vec2 },
     /// Inside the box: moves it.
     Move { from: Vec2, was: Placement },
 }
@@ -39,6 +84,7 @@ pub(crate) struct Transforming {
     pub(crate) placement: Placement,
     pub(crate) interp: Interp,
     pub(crate) keep_aspect: bool,
+    pub(crate) mode: TransformMode,
     grab: Option<Grab>,
 }
 
@@ -79,6 +125,7 @@ impl Editor {
             placement,
             interp: Interp::default(),
             keep_aspect: true,
+            mode: TransformMode::ScaleRotate,
             grab: None,
         });
         self.show_transform();
@@ -93,6 +140,21 @@ impl Editor {
     /// The transform's placement and settings.
     pub fn transform_state(&self) -> Option<(Placement, Interp, bool)> {
         self.transform.as_ref().map(|t| (t.placement, t.interp, t.keep_aspect))
+    }
+
+    /// The transform's mode.
+    pub fn transform_mode(&self) -> Option<TransformMode> {
+        self.transform.as_ref().map(|t| t.mode)
+    }
+
+    /// Changes the transform's mode (a free mode takes the box's corners where they are now).
+    pub fn set_transform_mode(&mut self, mode: TransformMode) {
+        if let Some(t) = self.transform.as_mut() {
+            t.mode = mode;
+            if mode.free() && t.placement.quad.is_none() {
+                t.placement.quad = Some(t.placement.corners());
+            }
+        }
     }
 
     /// The layer shown as the transform stands.
@@ -133,7 +195,7 @@ impl Editor {
             return false;
         }
         // a selection moves with the pixels it held (its border shows where they went)
-        self.history.record(t.before, STEP.to_owned());
+        self.history.record(t.before, t.mode.step().to_owned());
         if let Some(sel) = self.selection.take() {
             let moved = transform::place(
                 &selection_raster(&sel.selection),
@@ -193,14 +255,15 @@ impl Editor {
             top + (bottom - top) * ((sy + 1.0) / 2.0)
         };
         let was = t.placement;
-        t.grab = if turn.distance(at) <= reach {
-            Some(Grab::Turn { start: angle_of(was, p), was })
+        let mode = t.mode;
+        t.grab = if mode == TransformMode::Rotate || (mode != TransformMode::Scale && turn.distance(at) <= reach) {
+            Some(Grab::Turn { start: angle_of(was, p), was, from: p })
         } else if let Some(i) = (0..8).find(|i| handle_at(*i).distance(at) <= reach) {
-            Some(Grab::Handle(i, was))
-        } else if inside(&corners, at) {
+            Some(Grab::Handle(i, was, p))
+        } else if inside(&corners, at) || mode == TransformMode::Scale {
             Some(Grab::Move { from: p, was })
         } else {
-            Some(Grab::Turn { start: angle_of(was, p), was })
+            Some(Grab::Turn { start: angle_of(was, p), was, from: p })
         };
     }
 
@@ -210,13 +273,34 @@ impl Editor {
         let Some(t) = self.transform.as_mut() else { return };
         let Some(grab) = t.grab else { return };
         let keep = t.keep_aspect;
+        let mode = t.mode;
         let next = match grab {
-            Grab::Move { from, was } => Placement { offset: was.offset + (p - from), ..was },
-            Grab::Turn { start, was } => {
-                let a = was.angle + (angle_of(was, p) - start);
-                Placement { angle: (a + 180.0).rem_euclid(360.0) - 180.0, ..was }
-            }
-            Grab::Handle(i, was) => scaled_by_handle(was, i, p, keep),
+            Grab::Move { from, was } => match was.quad {
+                Some(q) => Placement { quad: Some(q.map(|c| c + (p - from))), ..was },
+                None => Placement { offset: was.offset + (p - from), ..was },
+            },
+            Grab::Turn { start, was, from } => match was.quad {
+                // turned about the corners' middle
+                Some(q) => {
+                    let [c0, c1, c2, c3] = q;
+                    let mid = (c0 + c1 + c2 + c3) * 0.25;
+                    let angle = |v: Vec2| (v.y - mid.y).atan2(v.x - mid.x);
+                    let (sin, cos) = (angle(p) - angle(from)).sin_cos();
+                    let turn = |v: Vec2| {
+                        let d = v - mid;
+                        mid + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
+                    };
+                    Placement { quad: Some(q.map(turn)), ..was }
+                }
+                None => {
+                    let a = was.angle + (angle_of(was, p) - start);
+                    Placement { angle: (a + 180.0).rem_euclid(360.0) - 180.0, ..was }
+                }
+            },
+            Grab::Handle(i, was, from) => match was.quad {
+                Some(q) => Placement { quad: Some(moved_corners(mode, q, i, p - from)), ..was },
+                None => scaled_by_handle(was, i, p, keep),
+            },
         };
         t.placement = next;
         self.show_transform();
@@ -233,6 +317,66 @@ impl Editor {
     pub(super) fn transform_held(&self) -> bool {
         self.transform.as_ref().is_some_and(|t| t.grab.is_some())
     }
+}
+
+/// The corners `q` (top left, top right, bottom right, bottom left) after handle `i` is dragged by
+/// `d` in a free mode (measured):
+/// - free transform: a corner goes with the pointer; a side handle moves both its corners;
+/// - distort: a corner slides along whichever of its sides points most nearly the drag's way;
+/// - skew: that whole side slides along itself;
+/// - perspective: that side's two corners slide opposite ways;
+/// - in distort, skew and perspective a side handle slides its side along itself.
+pub(crate) fn moved_corners(mode: TransformMode, q: [Vec2; 4], i: usize, d: Vec2) -> [Vec2; 4] {
+    let mut out = q;
+    let get = |k: usize| q.get(k % 4).copied().unwrap_or(Vec2::ZERO);
+    let unit = |v: Vec2| {
+        let l = v.length();
+        if l > 1e-6 { v * (1.0 / l) } else { Vec2::ZERO }
+    };
+    let dot = |a: Vec2, b: Vec2| a.x * b.x + a.y * b.y;
+    let mut shift = |k: usize, by: Vec2| {
+        if let Some(c) = out.get_mut(k % 4) {
+            *c = *c + by;
+        }
+    };
+    if i.is_multiple_of(2) {
+        // a corner: 0, 2, 4, 6 are corners 0..3
+        let k = i / 2;
+        if mode == TransformMode::Free {
+            shift(k, d);
+            return out;
+        }
+        // its two sides, to the next corner and to the one before
+        let (next, prev) = ((k + 1) % 4, (k + 3) % 4);
+        let (u1, u2) = (unit(get(next) - get(k)), unit(get(prev) - get(k)));
+        let (t1, t2) = (dot(d, u1), dot(d, u2));
+        let (u, t, other) = if t1.abs() >= t2.abs() { (u1, t1, next) } else { (u2, t2, prev) };
+        let by = u * t;
+        match mode {
+            TransformMode::Skew => {
+                shift(k, by);
+                shift(other, by);
+            }
+            TransformMode::Perspective => {
+                shift(k, by);
+                shift(other, by * -1.0);
+            }
+            _ => shift(k, by),
+        }
+    } else {
+        // a side: 1 top (0, 1), 3 right (1, 2), 5 bottom (2, 3), 7 left (3, 0)
+        let a = i / 2;
+        let b = (a + 1) % 4;
+        let by = if mode == TransformMode::Free {
+            d
+        } else {
+            let u = unit(get(b) - get(a));
+            u * dot(d, u)
+        };
+        shift(a, by);
+        shift(b, by);
+    }
+    out
 }
 
 /// The selection as a raster's opacity (to move it as the pixels move).
@@ -374,5 +518,47 @@ mod tests {
         // nothing drawn: nothing to transform
         let mut empty = Editor::new(Document::new(50, 50, 72));
         assert!(!empty.transform_begin((false, false)));
+    }
+
+    #[test]
+    fn the_free_modes_move_the_corners_as_measured() {
+        let q = [Vec2::new(0.0, 0.0), Vec2::new(370.0, 0.0), Vec2::new(370.0, 310.0), Vec2::new(0.0, 310.0)];
+        let near = |a: Vec2, b: Vec2| a.distance(b) < 1e-3;
+        // free transform: a corner goes with the pointer, a side carries both its corners
+        let f = moved_corners(TransformMode::Free, q, 0, Vec2::new(86.0, 56.0));
+        assert!(near(f[0], Vec2::new(86.0, 56.0)) && near(f[1], q[1]));
+        let f = moved_corners(TransformMode::Free, q, 3, Vec2::new(56.0, 42.0));
+        assert!(near(f[1], Vec2::new(426.0, 42.0)) && near(f[2], Vec2::new(426.0, 352.0)));
+        // distort: the corner slides along the side nearest the drag's way, alone
+        let d = moved_corners(TransformMode::Distort, q, 0, Vec2::new(86.0, 56.0));
+        assert!(near(d[0], Vec2::new(86.0, 0.0)) && near(d[1], q[1]));
+        let d = moved_corners(TransformMode::Distort, q, 4, Vec2::new(20.0, 60.0));
+        assert!(near(d[2], Vec2::new(370.0, 370.0)));
+        // a side slides along itself in distort, skew and perspective
+        for m in [TransformMode::Distort, TransformMode::Skew, TransformMode::Perspective] {
+            let d = moved_corners(m, q, 3, Vec2::new(56.0, 42.0));
+            assert!(near(d[1], Vec2::new(370.0, 42.0)) && near(d[2], Vec2::new(370.0, 352.0)), "{m:?}");
+        }
+        // skew: the corner's side slides whole; perspective: its corners go opposite ways
+        let s = moved_corners(TransformMode::Skew, q, 0, Vec2::new(86.0, 56.0));
+        assert!(near(s[0], Vec2::new(86.0, 0.0)) && near(s[1], Vec2::new(456.0, 0.0)));
+        let p = moved_corners(TransformMode::Perspective, q, 0, Vec2::new(86.0, 56.0));
+        assert!(near(p[0], Vec2::new(86.0, 0.0)) && near(p[1], Vec2::new(284.0, 0.0)));
+    }
+
+    #[test]
+    fn a_free_transform_is_kept_as_its_own_step() {
+        let mut e = boxed();
+        assert!(e.transform_begin((false, false)));
+        e.set_transform_mode(TransformMode::Free);
+        let q = e.transform_state().unwrap().0.quad.unwrap();
+        e.transform_set(|p, _, _| {
+            if let Some(c) = p.quad.as_mut() {
+                c[0] = c[0] + Vec2::new(10.0, 8.0);
+            }
+        });
+        assert!(e.transform_state().unwrap().0.quad.unwrap()[0].distance(q[0] + Vec2::new(10.0, 8.0)) < 1e-3);
+        assert!(e.transform_commit());
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Free Transform"));
     }
 }

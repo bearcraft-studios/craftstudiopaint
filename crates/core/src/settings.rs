@@ -6,9 +6,11 @@
 //! leniently: anything missing or unreadable keeps its default.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::optools::OpSettings;
+use craftstudiopaint_engine::tools::{SubTool, ToolSet};
 use serde_json::{Map, Value, json};
 
 use crate::State;
@@ -146,6 +148,97 @@ fn row_value(c: &Control) -> Option<f32> {
     })
 }
 
+/// Our default tools, made once: the lists the groups start with, and what kept copies are made
+/// from.
+fn default_set() -> &'static ToolSet {
+    static SET: OnceLock<ToolSet> = OnceLock::new();
+    SET.get_or_init(ToolSet::defaults)
+}
+
+/// Each group whose sub tools aren't the default ones in their default order (copies, deleted
+/// ones, a new order, new names, icon colours): its tool and group by name and each sub tool's
+/// name, the default it was made from and its icon colour.
+fn groups_json(e: &Editor) -> Value {
+    let defaults = default_set();
+    let mut out = Vec::new();
+    for t in &e.tools().tools {
+        for g in &t.groups {
+            let first = defaults
+                .tools
+                .iter()
+                .find(|d| d.name == t.name)
+                .and_then(|d| d.groups.iter().find(|dg| dg.name == g.name))
+                .map(|dg| dg.sub_tools.iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
+            let now: Vec<&str> = g.sub_tools.iter().map(|s| s.name.as_str()).collect();
+            let plain = g.sub_tools.iter().all(|s| s.origin == s.name && s.icon_colour.is_none());
+            if plain && first.as_deref() == Some(&now[..]) {
+                continue;
+            }
+            let subs: Vec<Value> = g
+                .sub_tools
+                .iter()
+                .map(
+                    |s| json!({ "name": s.name, "from": s.origin, "icon": s.icon_colour.map(|c| format!("#{c:06X}")) }),
+                )
+                .collect();
+            out.push(json!({ "tool": t.name, "group": g.name, "subs": subs }));
+        }
+    }
+    Value::Array(out)
+}
+
+/// Puts the kept groups' sub tools back: each made from the default it came from (by name in its
+/// group), renamed and coloured as kept; a group with none left keeps its defaults.
+fn apply_groups(e: &mut Editor, v: &Value) {
+    let defaults = default_set();
+    for entry in v.as_array().into_iter().flatten() {
+        let (Some(tool), Some(group)) =
+            (entry.get("tool").and_then(Value::as_str), entry.get("group").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        let Some(origin_group) =
+            defaults.tools.iter().find(|d| d.name == tool).and_then(|d| d.groups.iter().find(|g| g.name == group))
+        else {
+            continue;
+        };
+        let mut subs: Vec<SubTool> = Vec::new();
+        for sv in entry.get("subs").and_then(Value::as_array).into_iter().flatten() {
+            let (Some(name), Some(from)) =
+                (sv.get("name").and_then(Value::as_str), sv.get("from").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            let Some(base) = origin_group.sub_tools.iter().find(|s| s.name == from) else { continue };
+            if name.trim().is_empty() || subs.iter().any(|s| s.name == name) {
+                continue;
+            }
+            let mut sub = base.clone();
+            sub.name = name.chars().filter(|c| !c.is_control()).take(64).collect();
+            sub.icon_colour = sv
+                .get("icon")
+                .and_then(Value::as_str)
+                .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
+                .map(|c| c & 0xFF_FFFF);
+            subs.push(sub);
+        }
+        if subs.is_empty() {
+            continue;
+        }
+        e.with_tools_quiet(|set| {
+            if let Some(g) = set
+                .tools
+                .iter_mut()
+                .find(|t| t.name == tool)
+                .and_then(|t| t.groups.iter_mut().find(|g| g.name == group))
+            {
+                g.selected = g.selected.min(subs.len() - 1);
+                g.sub_tools = subs;
+            }
+        });
+    }
+}
+
 /// Every sub tool whose settings differ from its defaults: where it is, by names, and its rows'
 /// values (the panel's own, so they go back through it), its checkboxes, its size and opacity.
 /// The tools' choices are put back as they were.
@@ -183,7 +276,15 @@ fn tools_json(e: &mut Editor) -> Value {
                 }
             }
         });
-        let rows = panels::property_rows(e);
+        // the palette's rows, then every advanced setting (a drawing sub tool's)
+        let mut rows = panels::property_rows(e);
+        for id in crate::detail::all_items() {
+            if !rows.iter().any(|r| r.item == id)
+                && let Some(r) = crate::detail::find(e, id)
+            {
+                rows.push(r);
+            }
+        }
         let values: Vec<Value> =
             rows.iter().filter_map(|r| row_value(&r.control).map(|v| json!([r.item, v]))).collect();
         let checks: Vec<Value> = rows.iter().filter_map(|r| r.check.map(|on| json!([r.item, on]))).collect();
@@ -192,6 +293,7 @@ fn tools_json(e: &mut Editor) -> Value {
             "tool": tool, "group": group, "sub": sub,
             "rows": values, "checks": checks,
             "size": s.size_px(), "opacity": s.ink.opacity,
+            "shown": s.shown,
         });
         if let (Some(OpSettings::Text(t)), Some(m)) = (e.tools().op(), entry.as_object_mut()) {
             m.insert("font".into(), json!(t.font));
@@ -208,11 +310,14 @@ fn tools_json(e: &mut Editor) -> Value {
         }
         set.select_tool(current);
     });
-    json!({ "selected": selected, "changed": changed })
+    json!({ "selected": selected, "changed": changed, "groups": groups_json(e) })
 }
 
 /// Puts the kept sub tools' settings and the tools' choices back.
 fn apply_tools(e: &mut Editor, v: &Value) {
+    if let Some(g) = v.get("groups") {
+        apply_groups(e, g);
+    }
     let find = |e: &Editor, tool: &str| e.tools().tools.iter().position(|t| t.name == tool);
     for entry in v.get("changed").and_then(Value::as_array).into_iter().flatten() {
         let (Some(tool), Some(group), Some(sub)) = (
@@ -260,9 +365,16 @@ fn apply_tools(e: &mut Editor, v: &Value) {
             let o = (o as f32 / 100.0).clamp(0.0, 1.0);
             e.set_opacity(o);
         }
+        // the shown list (the advanced settings' eyes), then the rows in their order
+        if let Some(shown) = entry.get("shown").and_then(Value::as_array) {
+            let list: Vec<u32> = shown.iter().filter_map(|x| u32::try_from(x.as_u64()?).ok()).take(200).collect();
+            if e.tools().op().is_none() {
+                e.tools_mut().settings_mut().shown = list;
+            }
+        }
         for (item, value) in pairs("rows") {
             if let Some(x) = value.as_f64().filter(|x| x.is_finite()) {
-                panels::set_property(e, item, x as f32);
+                panels::set_kept(e, item, x as f32);
             }
         }
         for (item, on) in checks {

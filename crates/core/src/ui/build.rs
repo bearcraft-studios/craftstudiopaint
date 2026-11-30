@@ -57,6 +57,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             }
         }
     }
+    // the advanced tool settings float over the palettes, under any dialog or menu
+    super::advanced::draw(&mut out, ui, e, th);
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
     if let Some(d) = ui.dialog.clone() {
         let field = ui.field.as_ref().map(|f| f.0);
@@ -582,6 +584,9 @@ fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Vec2, canvas:
     }
 }
 
+/// A ruler's colour (measured).
+const RULER: u32 = 0xCD9AFF;
+
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
 /// being drawn, the selection launcher under the selection, the text being typed.
 fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
@@ -593,6 +598,23 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     };
     let job = e.job_overlay();
     out.clip(canvas);
+    // the chosen layer's rulers: thin lilac lines (measured), a symmetry ruler across the whole
+    // canvas window with a small cross at its first point
+    for r in e.rulers_shown() {
+        let (a, b) = r.ends();
+        let (pa, pb) = (at(a), at(b));
+        match r {
+            craftstudiopaint_engine::rulers::Ruler::Line { .. } => out.line(pa.0, pa.1, pb.0, pb.1, RULER, 1.0),
+            craftstudiopaint_engine::rulers::Ruler::Symmetry { .. } => {
+                let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+                let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+                let far = (canvas.w + canvas.h) * 2.0 / len;
+                out.line(pa.0 - dx * far, pa.1 - dy * far, pa.0 + dx * far, pa.1 + dy * far, RULER, 1.0);
+                out.line(pa.0 - 5.0, pa.1, pa.0 + 5.0, pa.1, RULER, 1.0);
+                out.line(pa.0, pa.1 - 5.0, pa.0, pa.1 + 5.0, RULER, 1.0);
+            }
+        }
+    }
     if let Some(sel) = e.selection() {
         let phase = (ui.ants % 8) as f32;
         let dashed = sel.outline.len() <= MAX_DASHED;

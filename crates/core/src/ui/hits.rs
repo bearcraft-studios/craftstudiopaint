@@ -89,6 +89,22 @@ pub enum Action {
     TransformCancel,
     TransformReset,
     TransformFlip(bool),
+    /// The advanced tool settings window opened (or closed again), and closed.
+    Advanced,
+    AdvancedClose,
+    /// The sub tool in hand: back to its defaults (asked first), its settings made its defaults,
+    /// a copy made (its dialog first), deleted (asked first), its properties' dialog.
+    AskReset,
+    SaveSubToolDefault,
+    DuplicateSubTool,
+    AskDelete,
+    ToolProperties,
+    /// The tool properties dialog's icon colour takes the main colour.
+    IconMainColour,
+    /// View › Snap › Snap to rulers on or off.
+    SnapRulers,
+    /// Layer › New Correction Layer: its dialog opened (or the layer made at once).
+    NewCorrection(super::adjust::AdjustKind),
     /// Nothing (a control that can't be used yet).
     Nothing,
 }
@@ -137,6 +153,8 @@ pub enum ScrollId {
     History,
     /// The font list.
     Fonts,
+    /// The advanced tool settings' rows.
+    Advanced,
 }
 
 /// A dropdown that opens a list.
@@ -173,6 +191,11 @@ pub enum ToggleId {
     AdjustPreview,
     AdjustCheck,
     AdjustRange(u8),
+    /// The advanced settings' "Show category": the tool settings palette heads its rows with
+    /// their categories.
+    ShowCategory,
+    /// The tool properties dialog's icon colour on or off.
+    IconColour,
 }
 
 /// A text field.
@@ -270,6 +293,11 @@ pub enum Hit {
     Scroll(ScrollId),
     /// A dialog's title bar: dragged, it moves the dialog.
     DialogMove,
+    /// The advanced tool settings' title bar (dragged, it moves the window), a category, a
+    /// row's eye.
+    AdvancedMove,
+    AdvancedCategory(u8),
+    AdvancedEye(u32),
 }
 
 impl Hit {
@@ -286,6 +314,7 @@ impl Hit {
                 | Hit::NavPreview
                 | Hit::Scroll(_)
                 | Hit::DialogMove
+                | Hit::AdvancedMove
         )
     }
 }

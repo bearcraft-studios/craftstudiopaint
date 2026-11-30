@@ -87,6 +87,31 @@ pub enum Dialog {
     Adjust(Box<AdjustDialog>),
     About,
     Message(String),
+    /// A sub tool's properties, or the copy about to be made of it.
+    ToolProps(ToolProps),
+    /// Asked before the sub tool `name` is deleted or reset to its defaults.
+    Confirm {
+        delete: bool,
+        name: String,
+    },
+}
+
+/// The tool properties dialog's values (measured: name, its processes, its icon, its icon colour).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolProps {
+    /// Making a copy (the duplicate tool dialog) rather than changing the sub tool.
+    pub duplicate: bool,
+    pub name: String,
+    /// The icon colour, `0xRRGGBB`, when ticked.
+    pub colour: Option<u32>,
+    /// The colour the swatch holds while unticked (black at first, measured).
+    pub swatch: u32,
+    /// What the sub tool lays and how it takes the pen (our words for the kinds).
+    pub output: &'static str,
+    pub input: &'static str,
+    /// The tool's icon and name.
+    pub icon: super::icons::Icon,
+    pub tool: String,
 }
 
 /// Today's date as YYYYMMDD (UTC), for a new canvas's name.
@@ -152,6 +177,7 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
             (Dialog::Adjust(a), FieldId::Adjust(i)) => a.field(usize::from(i)),
+            (Dialog::ToolProps(t), FieldId::DialogName) => t.name.clone(),
             _ => String::new(),
         }
     }
@@ -162,6 +188,10 @@ impl Dialog {
             if let Ok(v) = text.trim().replace(',', ".").parse::<f32>() {
                 a.set(usize::from(i), v);
             }
+            return;
+        }
+        if let (Dialog::ToolProps(t), FieldId::DialogName) = (&mut *self, id) {
+            t.name = text.chars().filter(|c| !c.is_control()).take(64).collect();
             return;
         }
         if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
@@ -227,6 +257,15 @@ impl Dialog {
             (Dialog::Selection(c), ToggleId::DialogEdge) => c.at_edge = !c.at_edge,
             (Dialog::Selection(c), ToggleId::DialogRound(round)) => c.round = round,
             (Dialog::Adjust(a), id) => a.toggle(id),
+            (Dialog::ToolProps(t), ToggleId::IconColour) => {
+                t.colour = match t.colour {
+                    Some(c) => {
+                        t.swatch = c;
+                        None
+                    }
+                    None => Some(t.swatch),
+                }
+            }
             _ => {}
         }
     }
@@ -285,7 +324,9 @@ impl Dialog {
             Dialog::Selection(_) => "Expand selected area",
             Dialog::Adjust(a) => a.kind.title(),
             Dialog::About => "About",
-            Dialog::Message(_) | Dialog::SavePrompt { .. } => crate::APP_NAME,
+            Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
+            Dialog::ToolProps(_) => "Tool Properties",
+            Dialog::Message(_) | Dialog::SavePrompt { .. } | Dialog::Confirm { .. } => crate::APP_NAME,
         }
     }
 
@@ -305,6 +346,10 @@ impl Dialog {
             Dialog::Selection(_) => (364.0, 136.0),
             Dialog::Adjust(a) => a.kind.size(),
             Dialog::About | Dialog::Message(_) => (380.0, 150.0),
+            // measured: 711 × 324, 474 × 174 (delete), 566 × 174 (reset) px at 150 %
+            Dialog::ToolProps(_) => (474.0, 216.0),
+            Dialog::Confirm { delete: true, .. } => (316.0, 116.0),
+            Dialog::Confirm { .. } => (377.3, 116.0),
         }
     }
 
@@ -315,6 +360,14 @@ impl Dialog {
         let r = area.centred(w.min(area.w), h.min(area.h));
         if let Dialog::SavePrompt { name, .. } = self {
             save_prompt(out, r, name, th);
+            return;
+        }
+        if let Dialog::Confirm { delete, name } = self {
+            confirm(out, r, *delete, name, th);
+            return;
+        }
+        if let Dialog::ToolProps(t) = self {
+            tool_props(out, r, t, self.title(), th, field);
             return;
         }
         if let Dialog::Adjust(a) = self {
@@ -507,7 +560,7 @@ impl Dialog {
                     checkbox(out, form.x, form.y + 86.0, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
                 }
             }
-            Dialog::SavePrompt { .. } | Dialog::Adjust(_) => {}
+            Dialog::SavePrompt { .. } | Dialog::Adjust(_) | Dialog::ToolProps(_) | Dialog::Confirm { .. } => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
                 out.text(
@@ -582,6 +635,111 @@ fn save_prompt(out: &mut Out, r: R, name: &str, th: &Theme) {
         out.hit(b, Hit::Act(action));
         x += bw + PROMPT_GAP;
     }
+}
+
+/// The question before a sub tool is deleted or reset (measured: its own window with a question
+/// icon, the sub tool's name in quotes, "Do not show again" (not built: greyed), then Delete or OK
+/// (the default) and Cancel).
+fn confirm(out: &mut Out, r: R, delete: bool, name: &str, th: &Theme) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.header);
+    let (title, rest) = r.split_top(24.0);
+    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    let body = R::new(rest.x + PROMPT_FRAME, rest.y, rest.w - 2.0 * PROMPT_FRAME, rest.h - PROMPT_FRAME);
+    out.rect(body, th.bar);
+    let (ix, iy, is) = PROMPT_ICON;
+    out.icon(R::new(r.x + ix, body.y + iy, is, is), super::icons::Icon::Question, is, th.icon);
+    let line = if delete { "Delete this tool?" } else { "Put this tool back to its default settings?" };
+    let text_w = r.w - PROMPT_TEXT_X - 8.0;
+    out.text(R::new(r.x + PROMPT_TEXT_X, body.y + 6.0, text_w, 20.0), line, TEXT, th.text, Align::Left);
+    out.text(R::new(r.x + PROMPT_TEXT_X, body.y + 32.0, text_w, 20.0), format!("'{name}'"), TEXT, th.text, Align::Left);
+    let (bw, bh) = PROMPT_BUTTON;
+    let by = r.bottom() - PROMPT_MARGIN - bh;
+    let cancel = R::new(r.right() - PROMPT_MARGIN - bw, by, bw, bh);
+    let ok = R::new(cancel.x - PROMPT_GAP - bw, by, bw, bh);
+    super::adjust::button(out, ok, if delete { "Delete" } else { "OK" }, Some(Action::DialogOk), true, th);
+    super::adjust::button(out, cancel, "Cancel", Some(Action::DialogCancel), false, th);
+    let b = R::new(r.x + 12.0, by + 3.0, 14.0, 14.0);
+    out.rect(b, th.field);
+    out.outline(b, th.button_rim, 0.7, 0.0);
+    out.text(R::new(b.right() + 4.0, by, 120.0, bh), "Do not show again", TEXT, th.text_disabled, Align::Left);
+}
+
+/// The tool properties (and duplicate tool) dialog, as measured: its name, the processes it uses,
+/// its icon, and its icon colour, with OK and Cancel at the right.
+fn tool_props(out: &mut Out, r: R, t: &ToolProps, title_text: &str, th: &Theme, field: Option<FieldId>) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.header);
+    let (title, rest) = r.split_top(24.0);
+    out.text(title, title_text.to_owned(), TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    let body = R::new(rest.x + PROMPT_FRAME, rest.y, rest.w - 2.0 * PROMPT_FRAME, rest.h - PROMPT_FRAME);
+    out.rect(body, th.bar);
+    // the labels end at 168 px, the values start at 176 px (measured)
+    let label = |out: &mut Out, y: f32, text: &str| {
+        out.text(R::new(r.x, r.y + y - 10.0, 112.0, 20.0), text.to_owned(), TEXT, th.text, Align::Right);
+    };
+    let value = |out: &mut Out, y: f32, text: &str| {
+        out.text(R::new(r.x + 117.3, r.y + y - 10.0, 200.0, 20.0), text.to_owned(), TEXT, th.text, Align::Left);
+    };
+    label(out, 46.7, "Name:");
+    let name = R::new(r.x + 117.3, r.y + 34.7, 199.3, 24.0);
+    out.rect(name, th.button_rim);
+    out.rect(name.inset(1.0 / 1.5), th.field);
+    if field != Some(FieldId::DialogName) {
+        out.text(R::new(name.x + 4.0, name.y, name.w - 8.0, name.h), t.name.clone(), TEXT, th.text, Align::Left);
+    }
+    out.hit(name, Hit::Field(FieldId::DialogName));
+    label(out, 77.3, "Output process:");
+    value(out, 77.3, t.output);
+    label(out, 106.7, "Input process:");
+    value(out, 106.7, t.input);
+    label(out, 136.7, "Tool icon:");
+    // the icon as it shows (on its colour when one is set)
+    let shown = R::new(r.x + 120.0, r.y + 126.7, 20.0, 20.0);
+    if let Some(c) = t.colour {
+        out.rect(shown, c);
+        out.icon(shown, t.icon, 16.0, 0x202020);
+    } else {
+        out.icon(shown, t.icon, 16.0, th.icon);
+    }
+    out.disc(r.x + 160.0, r.y + 136.7, 7.0, th.field);
+    out.disc(r.x + 160.0, r.y + 136.7, 3.0, th.text);
+    let list = R::new(r.x + 172.0, r.y + 124.0, 199.3, 24.7);
+    out.round(list, th.field, 2.0);
+    out.icon(R::new(list.x + 60.0, list.y, 20.0, list.h), t.icon, 14.0, th.icon);
+    out.text(R::new(list.x + 84.0, list.y, list.w - 104.0, list.h), t.tool.clone(), TEXT, th.text, Align::Left);
+    out.icon(R::new(list.right() - 18.0, list.y, 16.0, list.h), super::icons::Icon::ChevronDown, 12.0, th.icon);
+    out.disc(r.x + 160.0, r.y + 166.7, 7.0, th.field);
+    let custom = R::new(r.x + 172.0, r.y + 155.3, 199.3, 24.7);
+    out.rect(custom, 0x484848);
+    out.text(custom, "Custom image", TEXT, th.text_disabled, Align::Centre);
+    // the icon colour: its check and its swatch (a press takes the main colour)
+    let b = R::new(r.x + 52.0, r.y + 189.3, 15.3, 15.3);
+    out.rect(b, th.field);
+    out.outline(b, th.button_rim, 0.7, 0.0);
+    if t.colour.is_some() {
+        out.icon(b, super::icons::Icon::Check, 13.0, th.text);
+    }
+    out.text(R::new(b.right() + 3.0, b.y - 2.0, 80.0, 20.0), "Icon color", TEXT, th.text, Align::Left);
+    out.hit(R::new(b.x - 2.0, b.y - 3.0, 100.0, 21.0), Hit::Toggle(ToggleId::IconColour));
+    let swatch = R::new(r.x + 217.3, r.y + 185.3, 90.0, 23.3);
+    out.rect(swatch, th.button_rim);
+    match t.colour {
+        Some(c) => {
+            out.rect(swatch.inset(3.0), c);
+            out.hit(swatch, Hit::Act(Action::IconMainColour));
+        }
+        None => out.rect(swatch.inset(3.0), 0x484848),
+    }
+    let bx = r.right() - 14.7 - 80.0;
+    super::adjust::button(out, R::new(bx, r.y + 34.7, 80.0, 24.0), "OK", Some(Action::DialogOk), true, th);
+    super::adjust::button(out, R::new(bx, r.y + 64.7, 80.0, 24.0), "Cancel", Some(Action::DialogCancel), false, th);
 }
 
 #[cfg(test)]

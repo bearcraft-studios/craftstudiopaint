@@ -610,7 +610,7 @@ fn direction(i: usize) -> Direction {
 
 /// A button: the default one in the chosen blue with its rim (measured), the others grey; none
 /// greyed (a button not built).
-fn button(out: &mut Out, r: R, label: &str, action: Option<Action>, default: bool, th: &Theme) {
+pub(super) fn button(out: &mut Out, r: R, label: &str, action: Option<Action>, default: bool, th: &Theme) {
     out.rect(r, if default { th.default_button_rim } else { th.button_rim });
     out.rect(r.inset(1.0 / 1.5), if default { th.default_button } else { th.field });
     let colour = if action.is_some() { th.text } else { th.text_disabled };
@@ -620,7 +620,7 @@ fn button(out: &mut Out, r: R, label: &str, action: Option<Action>, default: boo
     }
 }
 
-fn checkbox(out: &mut Out, x: f32, y: f32, on: bool, label: &str, id: ToggleId, th: &Theme) {
+pub(super) fn checkbox(out: &mut Out, x: f32, y: f32, on: bool, label: &str, id: ToggleId, th: &Theme) {
     let b = R::new(x, y, 14.0, 14.0);
     out.rect(b, th.field);
     out.outline(b, th.button_rim, 0.7, 0.0);
@@ -632,7 +632,7 @@ fn checkbox(out: &mut Out, x: f32, y: f32, on: bool, label: &str, id: ToggleId, 
     out.hit(R::new(x - 2.0, y - 3.0, w + 22.0, 20.0), Hit::Toggle(id));
 }
 
-fn value_field(out: &mut Out, r: R, text: String, id: FieldId, typing: Option<FieldId>, th: &Theme) {
+pub(super) fn value_field(out: &mut Out, r: R, text: String, id: FieldId, typing: Option<FieldId>, th: &Theme) {
     out.rect(r, th.button_rim);
     out.rect(r.inset(1.0 / 1.5), th.field);
     if typing != Some(id) {

@@ -20,6 +20,8 @@ pub const SQUARE: u64 = 2;
 pub const NAVIGATOR: u64 = 3;
 /// The tool settings palette's stroke preview of the sub tool in hand.
 pub const SETTINGS_PREVIEW: u64 = 4;
+/// The advanced tool settings' stroke (its left half on light grey, measured).
+pub const ADVANCED_PREVIEW: u64 = 12;
 /// The opacity slider's track: the main colour fading out over a checker.
 pub const OPACITY_TRACK: u64 = 5;
 /// The colour slider tab's hue, saturation and value tracks.
@@ -110,6 +112,7 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         SQUARE => square(width, height, w.value),
         NAVIGATOR => navigator(e, width, height),
         SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, 0x202020, Some(0xE6E6E6)),
+        ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, 0x202020, None),
         OPACITY_TRACK => opacity_track(e.colour(), width, height),
         HUE_TRACK | SATURATION_TRACK | VALUE_TRACK => hsv_track(id, e, width, height),
         RED_TRACK | GREEN_TRACK | BLUE_TRACK => rgb_track(id, e.colour(), width, height),
