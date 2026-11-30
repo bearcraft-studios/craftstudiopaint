@@ -51,7 +51,7 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolAutoSelect, "Auto select", None, ToolMode::Draw, false),
     slot(Icon::ToolFill, "Fill", Some("Fill"), ToolMode::Draw, false),
     slot(Icon::ToolGradient, "Gradient", Some("Gradient"), ToolMode::Draw, true),
-    slot(Icon::ToolOperation, "Operation", None, ToolMode::Draw, false),
+    slot(Icon::ToolOperation, "Operation", None, ToolMode::Operation(0), false),
     slot(Icon::ToolFigure, "Figure", None, ToolMode::Draw, false),
     slot(Icon::ToolText, "Text", Some("Text"), ToolMode::Draw, false),
     slot(Icon::ToolBalloon, "Comic", None, ToolMode::Draw, false),
@@ -70,18 +70,10 @@ const MOVE_SUBS: [(&str, ToolMode, Icon); 3] = [
     ("Rotate", ToolMode::Rotate, Icon::RotateRight),
     ("Zoom", ToolMode::Zoom, Icon::ZoomIn),
 ];
+/// The operation tool's sub tools (built: object and select layer).
+pub const OPERATION_SUBS: [(&str, Icon); 2] = [("Object", Icon::ToolOperation), ("Select layer", Icon::ToolOperation)];
 const EYEDROPPER_SUBS: [(&str, ToolMode, Icon); 1] =
     [("Obtain display color", ToolMode::Eyedropper, Icon::ToolEyedropper)];
-
-/// Our own default colour set: 48 colours, eight to a row.
-pub const SWATCHES: [u32; 48] = [
-    0x000000, 0x404040, 0x808080, 0xB0B0B0, 0xD8D8D8, 0xFFFFFF, 0x6B4A2E, 0xC8A27A, //
-    0x7A1010, 0xC0392B, 0xE74C3C, 0xF1948A, 0xE67E22, 0xF5B041, 0xF7DC6F, 0xFDEBD0, //
-    0x145A32, 0x1E8449, 0x27AE60, 0x82E0AA, 0x0E6655, 0x17A589, 0x48C9B0, 0xA3E4D7, //
-    0x1B2631, 0x1A5276, 0x2471A3, 0x5DADE2, 0x154360, 0x2E86C1, 0x85C1E9, 0xD6EAF8, //
-    0x4A235A, 0x7D3C98, 0xAF7AC5, 0xD7BDE2, 0x78281F, 0xC2185B, 0xF06292, 0xF8BBD0, //
-    0x5D4037, 0x8D6E63, 0xBCAAA4, 0xF5CBA7, 0xFAD7A0, 0xFFE0B2, 0xD4AC0D, 0x7D6608, //
-];
 
 /// The slot holding tool `name` (the pencil's when there is none).
 pub fn slot_of_tool(name: &str) -> u8 {
@@ -103,6 +95,7 @@ pub fn slot_sub_mode(i: u8, sub: u8) -> ToolMode {
         ToolMode::Draw => ToolMode::Draw,
         ToolMode::Eyedropper => ToolMode::Eyedropper,
         ToolMode::Ruler(_) => ToolMode::Ruler(sub.min(7)),
+        ToolMode::Operation(_) => ToolMode::Operation(sub.min(OPERATION_SUBS.len() as u8 - 1)),
         _ => MOVE_SUBS.get(sub as usize).map_or(ToolMode::Hand, |s| s.1),
     }
 }
@@ -117,6 +110,7 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::ColourWheel => Icon::TabColourWheel,
         Palette::ColourSlider => Icon::TabColourSlider,
         Palette::ColourSet => Icon::TabColourSet,
+        Palette::ColourHistory => Icon::TabColourHistory,
         Palette::ToolSlider => Icon::TabToolSettings,
         Palette::Navigator => Icon::TabNavigator,
         Palette::Layer => Icon::TabLayer,
@@ -139,7 +133,8 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::BrushSize => brush_sizes(out, ui, e, r, th),
         Palette::ColourWheel => colour_wheel(out, ui, e, r, th),
         Palette::ColourSlider => colour_slider(out, ui, e, r, th),
-        Palette::ColourSet => colour_set(out, ui, r, th),
+        Palette::ColourSet => colour_set(out, ui, e, r, th),
+        Palette::ColourHistory => colour_history(out, ui, e, r, th),
         Palette::ToolSlider => tool_slider(out, ui, e, r, th),
         Palette::Navigator => navigator(out, ui, e, r, th),
         Palette::Layer => layer_palette(out, ui, e, r, th),
@@ -355,6 +350,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Ruler(_) => {
             crate::editor::rulers::RULER_KINDS.iter().map(|n| ((*n).to_owned(), None, Icon::ToolRuler)).collect()
         }
+        ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
         _ => MOVE_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), None, *i)).collect(),
     };
     let chosen = match mode {
@@ -530,10 +526,14 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     }
     out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
     out.icon(R::new(head.right() - 22.0, head.bottom() - 20.0, 18.0, 18.0), Icon::Unlocked, 13.0, th.icon);
-    let name = if drawing {
-        e.tools().sub_tool().name.clone()
-    } else {
-        SLOTS.get(ui.slot as usize).map_or(String::new(), |s| s.name.to_owned())
+    let name = match slot_mode(ui.slot) {
+        _ if drawing => e.tools().sub_tool().name.clone(),
+        // the object tool with a line picked: the layer's name (measured), else the sub tool's
+        ToolMode::Operation(sub) => match e.picked().and_then(|p| e.document().layer(p.layer)) {
+            Some(l) if sub == 0 => l.name.clone(),
+            _ => OPERATION_SUBS.get(usize::from(sub)).map_or("", |s| s.0).to_owned(),
+        },
+        _ => SLOTS.get(ui.slot as usize).map_or(String::new(), |s| s.name.to_owned()),
     };
     if op.is_some() {
         out.text(R::new(head.x + 2.0, head.y + 1.0, head.w - 30.0, 17.0), name, TEXT, th.text, Align::Left);
@@ -544,6 +544,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     }
     let rows = match slot_mode(ui.slot) {
         ToolMode::Ruler(_) => panels::ruler_rows(e, ui.mode_sub),
+        ToolMode::Operation(_) => panels::operation_rows(e, ui.mode_sub),
         _ if !drawing => return,
         _ => panels::property_rows(e),
     };
@@ -672,7 +673,12 @@ pub(super) fn setting_row(
             }
         }
         Control::Choice { options, selected } => {
-            let field = R::new(x + w * 0.45, top + (row_h - 23.0) / 2.0, w * 0.55 - 6.0, 23.0);
+            // a list with no label of its own spans the row (a folded section's head)
+            let field = if row.label.is_empty() {
+                R::new(x + w * 0.1, top + (row_h - 23.0) / 2.0, w * 0.9 - 6.0, 23.0)
+            } else {
+                R::new(x + w * 0.45, top + (row_h - 23.0) / 2.0, w * 0.55 - 6.0, 23.0)
+            };
             let lw = label_w(field.x, label_x);
             out.text(R::new(label_x, top, lw, row_h), row.label.clone(), TEXT, text_c, Align::Left);
             out.round(field, th.field, 2.0);
@@ -897,19 +903,86 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     colour_pills(out, ui, e, R::new(r.x, r.y + 112.0, r.w, 22.0), th);
 }
 
-fn colour_set(out: &mut Out, ui: &mut Ui, r: R, th: &Theme) {
+/// The colour set palette (measured): the set's list, the wrench (the Edit color sets dialog) and
+/// the add-set button (downloads: not built, greyed); the tiles, the chosen one framed red, white
+/// and grey; the foot with the chosen colour's R G B and Replace, Add and Delete color.
+fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
-    let (head, body) = r.split_top(28.0);
-    let field = R::new(head.x + 4.0, head.y + 3.0, (head.w * 0.72).min(160.0), 22.0);
+    let (head, rest) = r.split_top(28.0);
+    let (foot, body) = rest.split_bottom(COLOUR_FOOT);
+    let colours = e.colours();
+    let field = R::new(head.x + 4.0, head.y + 3.0, (head.w - 60.0).clamp(40.0, 160.0), 22.0);
     out.round(field, th.field, 2.0);
-    out.text(R::new(field.x, field.y, field.w - 18.0, field.h), "Basic colors", TEXT, th.text, Align::Centre);
+    let name = colours.set().map_or(String::new(), |s| s.name.clone());
+    out.text(R::new(field.x, field.y, field.w - 18.0, field.h), name, TEXT, th.text, Align::Centre);
     out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
+    out.hit(field, Hit::Choice(ChoiceId::ColourSet));
+    let wrench = R::new(field.right() + 4.0, head.y + 3.0, 24.0, 22.0);
+    out.icon(wrench, Icon::Wrench, SMALL_ICON, th.icon);
+    out.hit(wrench, Hit::Act(Action::ColourSetsDialog));
+    out.icon(R::new(wrench.right() + 2.0, head.y + 3.0, 24.0, 22.0), Icon::DownloadTray, SMALL_ICON, th.icon_disabled);
+    let tiles: Vec<u32> = colours.set().map_or(Vec::new(), |s| s.colours.clone());
+    swatches(out, ui, body, &tiles, colours.chosen, ScrollId::ColourSet, Hit::Swatch, th);
+    // the foot
+    out.rect(foot, th.bar);
+    let chosen = colours.chosen.and_then(|i| tiles.get(i)).copied();
+    rgb_readout(out, foot, chosen, th);
+    let has = chosen.is_some();
+    for (i, (icon, action, on)) in [
+        (Icon::ColourReplace, Action::ColourReplace, has),
+        (Icon::ColourAdd, Action::ColourAdd, true),
+        (Icon::Delete, Action::ColourDelete, has),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = R::new(foot.right() - 3.0 * 28.0 + i as f32 * 28.0, foot.y, 26.0, foot.h);
+        out.icon(b, icon, SMALL_ICON, if on { th.icon } else { th.icon_disabled });
+        if on {
+            out.hit(b, Hit::Act(action));
+        }
+    }
+}
+
+/// The colour history palette (measured): the colours drawn with, newest first, as the set's
+/// tiles; the foot's R G B.
+fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    out.rect(r, th.list);
+    let (foot, body) = r.split_bottom(COLOUR_FOOT);
+    let tiles = e.colours().history.clone();
+    let chosen = (!tiles.is_empty()).then_some(0);
+    swatches(out, ui, body, &tiles, chosen, ScrollId::ColourHistory, Hit::HistorySwatch, th);
+    out.rect(foot, th.bar);
+    rgb_readout(out, foot, tiles.first().copied(), th);
+}
+
+/// The colour palettes' foot height (measured 24 lp).
+const COLOUR_FOOT: f32 = 24.0;
+
+/// A grid of colour tiles, eight to a row on rows of the bar's colour, the chosen one framed
+/// (measured: 1 px red, 1 px white, 1 px grey inside).
+#[allow(clippy::too_many_arguments)]
+fn swatches(
+    out: &mut Out,
+    ui: &mut Ui,
+    body: R,
+    tiles: &[u32],
+    chosen: Option<usize>,
+    scroll: ScrollId,
+    hit: fn(u16) -> Hit,
+    th: &Theme,
+) {
     let cell = ui.work.metrics().swatch;
     let gap = 2.0 / 3.0;
-    let rows = SWATCHES.len().div_ceil(8);
-    let offset = scroll_list(out, ui, ScrollId::ColourSet, body, rows as f32 * (cell + gap) + 4.0, th);
+    let rows = tiles.len().div_ceil(8).max(1);
+    let offset = scroll_list(out, ui, scroll, body, rows as f32 * (cell + gap) + 4.0, th);
     out.clip(body);
-    for (i, c) in SWATCHES.iter().enumerate() {
+    let px = 1.0 / 1.5;
+    for row in 0..rows {
+        let y = body.y + 2.0 + row as f32 * (cell + gap) - offset;
+        out.rect(R::new(body.x, y - px, body.w, cell + 2.0 * px), th.bar);
+    }
+    for (i, c) in tiles.iter().enumerate() {
         let (col, row) = (i % 8, i / 8);
         let b = R::new(
             body.x + 2.0 + col as f32 * (cell + gap),
@@ -918,9 +991,28 @@ fn colour_set(out: &mut Out, ui: &mut Ui, r: R, th: &Theme) {
             cell,
         );
         out.rect(b, *c);
-        out.hit(b, Hit::Swatch(i as u8));
+        if chosen == Some(i) {
+            out.outline(b, 0xFF0000, px, 0.0);
+            out.outline(b.inset(px), 0xFFFFFF, px, 0.0);
+            out.outline(b.inset(2.0 * px), 0x7F7F7F, px, 0.0);
+        }
+        out.hit(b, hit(i.min(u16::MAX as usize) as u16));
     }
     out.unclip();
+}
+
+/// The colour palettes' readout: small red, green and blue squares, each with its number.
+fn rgb_readout(out: &mut Out, foot: R, colour: Option<u32>, th: &Theme) {
+    let mut x = foot.x + 4.0;
+    for (i, c) in [0xE00000u32, 0x00B000, 0x0000E0].into_iter().enumerate() {
+        out.rect(R::new(x, foot.y + foot.h / 2.0 - 3.0, 6.0, 6.0), c);
+        x += 8.0;
+        if let Some(v) = colour {
+            let n = (v >> (16 - 8 * i)) & 0xFF;
+            out.text(R::new(x, foot.y, 24.0, foot.h), n.to_string(), TEXT, th.text, Align::Left);
+        }
+        x += 24.0;
+    }
 }
 
 fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
@@ -1127,9 +1219,9 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         (Icon::NewVector, Some(LayerAction::NewVector)),
         (Icon::NewFolder, Some(LayerAction::NewFolder)),
         (Icon::TransferDown, None),
-        (Icon::MergeDown, None),
+        (Icon::MergeDown, Some(LayerAction::MergeDown)),
         (Icon::Mask, Some(LayerAction::Mask)),
-        (Icon::ApplyMask, None),
+        (Icon::ApplyMask, Some(LayerAction::ApplyMask)),
         (Icon::Delete, Some(LayerAction::Delete)),
     ];
     for (row, list, right) in [(1.0, &flags[..], false), (2.0, &actions[..], true)] {
@@ -1190,9 +1282,28 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         out.hit(eye, Hit::LayerEye(row.id));
         let target = R::new(rr.x + 24.0, rr.y, 22.0, rr.h);
+        let with = !row.selected && e.is_selected(row.id);
         if row.selected {
             let icon = if e.on_mask() { Icon::Mask } else { Icon::PenEdit };
             out.icon(target, icon, 15.0, th.icon);
+        } else {
+            // measured: the other layers selected with it show a tick, the rest an empty box; a
+            // press there selects the layer with the others, or takes it out
+            if with {
+                out.icon(target, Icon::Check, 13.0, LAYER_TICK);
+            } else {
+                let b = R::new(
+                    target.x + (target.w - TICK_BOX) / 2.0,
+                    target.y + (target.h - TICK_BOX) / 2.0,
+                    TICK_BOX,
+                    TICK_BOX,
+                );
+                out.outline(b, th.tick_box, 4.0 / 3.0, 0.0);
+            }
+            out.hit(target, Hit::LayerTick(row.id));
+        }
+        if with {
+            out.rect(body, th.selected_row);
         }
         let text_colour = if row.selected { th.text_chosen } else { th.text };
         let mut x = body.x + 4.0 + indent;
@@ -1204,6 +1315,29 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.icon(R::new(x, rr.y + 5.0, 32.0, 24.0), Icon::Folder, 20.0, th.icon);
         } else {
             let thumb = R::new(x, rr.y + 5.0, 32.0, 23.0);
+            let layer = doc.layer(row.id);
+            let masked = layer.and_then(|l| l.mask.as_ref());
+            if let Some(m) = masked {
+                // the mask's own thumbnail after the layer's, a link mark between (the manual: white
+                // shows, black hides; a mask turned off crossed out in red); a press on either
+                // works on it
+                let mt = R::new(thumb.right() + 8.0, thumb.y, thumb.w, thumb.h);
+                let id = images::MASK_THUMBNAIL + row.id;
+                let v = ui.images.want(id, mt.w, mt.h, ui.density, e.revision(), 0.0);
+                out.rect(mt, th.divider);
+                out.image(mt, id, v);
+                if row.selected && e.on_mask() {
+                    out.outline(R::new(mt.x - 1.0, mt.y - 1.0, mt.w + 2.0, mt.h + 2.0), 0xFFFFFF, 1.0, 0.0);
+                }
+                out.icon(R::new(thumb.right(), thumb.y, 8.0, thumb.h), Icon::Check, 8.0, LAYER_TICK);
+                if !m.enabled {
+                    out.line(mt.x, mt.y, mt.right(), mt.bottom(), 0xE03030, 1.5);
+                    out.line(mt.right(), mt.y, mt.x, mt.bottom(), 0xE03030, 1.5);
+                }
+                out.hit(thumb, Hit::LayerThumb(row.id, false));
+                out.hit(mt, Hit::LayerThumb(row.id, true));
+                x += mt.right() - thumb.right();
+            }
             let correction =
                 doc.layer(row.id).is_some_and(|l| l.kind == craftstudiopaint_engine::document::LayerKind::Correction);
             if correction {
@@ -1215,6 +1349,11 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 let v = ui.images.want(id, thumb.w, thumb.h, ui.density, e.revision(), 0.0);
                 out.rect(thumb, th.divider);
                 out.image(thumb, id, v);
+            }
+            if layer.is_some_and(|l| l.kind == craftstudiopaint_engine::document::LayerKind::Vector) {
+                // measured: a vector layer's mark beside its thumbnail
+                out.icon(R::new(x + 34.0, rr.y + 4.0, 14.0, 14.0), Icon::NewVector, 12.0, th.icon);
+                x += 16.0;
             }
             if doc.layer(row.id).is_some_and(|l| l.clip) {
                 out.rect(R::new(thumb.x - 3.0, thumb.y, 2.0, thumb.h), 0xD03030);
@@ -1240,6 +1379,32 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.hit(R::new(body.x + 4.0 + indent, rr.y, 14.0, rr.h), Hit::LayerFolder(row.id));
         }
     }
+    // a row dragged along the list (measured): a red frame round a folder it goes into, a red
+    // line where it lands between rows, its copy at the pointer
+    if let Some((id, py)) = ui.layer_drag
+        && let Some((target, drop)) = ui.layer_drop(e, py)
+        && let Some(i) = p.rows.iter().position(|r| r.id == target)
+    {
+        use craftstudiopaint_engine::document::Drop;
+        let ty = view.y + i as f32 * row_h - offset;
+        let t = R::new(view.x, ty, w, row_h - 2.0);
+        match drop {
+            Drop::Into => out.outline(t, LAYER_DROP, 2.0, 0.0),
+            Drop::Above => out.rect(R::new(t.x, t.y - 2.0, t.w, 2.0), LAYER_DROP),
+            Drop::Below => out.rect(R::new(t.x, t.bottom(), t.w, 2.0), LAYER_DROP),
+        }
+        if let Some(r) = p.rows.iter().find(|r| r.id == id) {
+            let ghost = R::new(view.x, py - row_h / 2.0, w, row_h - 2.0);
+            out.rect_a(ghost, 0x80606A80, 0.0);
+            out.text(
+                R::new(ghost.x + 84.0, ghost.y + 16.0, ghost.w - 88.0, 16.0),
+                r.name.clone(),
+                TEXT,
+                th.text,
+                Align::Left,
+            );
+        }
+    }
     // the paper
     let rr = R::new(view.x, y, w, row_h - 2.0);
     out.rect(R::new(rr.x, rr.bottom(), rr.w, 2.0), th.divider);
@@ -1250,12 +1415,21 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.icon(eye, Icon::Eye, 16.0, th.icon);
     }
     out.hit(eye, Hit::PaperEye);
+    // its tick column's empty box (measured)
+    let tick = R::new(rr.x + 24.0 + (22.0 - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
+    out.outline(tick, th.tick_box, 4.0 / 3.0, 0.0);
     let thumb = R::new(rr.x + 50.0, rr.y + 5.0, 32.0, 23.0);
     out.rect(thumb, doc.paper.colour.rgb_hex());
     out.icon(R::new(thumb.right() + 2.0, rr.y, 18.0, rr.h), Icon::Paper, 15.0, th.icon);
     out.text(R::new(thumb.right() + 22.0, rr.y + 10.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
     out.unclip();
 }
+
+/// The layer rows' tick (measured `#B2B2B2`), the empty tick box's side (17 px at 150 %), and the
+/// red of a dragged row's landing place.
+const LAYER_TICK: u32 = 0xB2B2B2;
+const TICK_BOX: f32 = 17.0 / 1.5;
+const LAYER_DROP: u32 = 0xFF0000;
 
 /// The History palette's rows (measured 32 screen px at 150 % with their 1 px divider) and its
 /// text's inset.
@@ -1459,6 +1633,6 @@ mod tests {
         assert_eq!(slot_mode(19), ToolMode::Hand);
         assert_eq!(slot_sub_mode(19, 1), ToolMode::Rotate);
         assert_eq!(slot_sub_mode(20, 0), ToolMode::Eyedropper);
-        assert_eq!(SWATCHES.len() % 8, 0);
+        assert_eq!(crate::colours::BASIC.len() % 8, 0);
     }
 }

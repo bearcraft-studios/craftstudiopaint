@@ -1,0 +1,467 @@
+//! The operation tool's object sub tool (measured): a press on a vector line picks it (its control
+//! points, a box round its path and a box with handles round it shown), a picked line's control
+//! point is dragged (the line runs straight to it from its neighbours; the point shows green), the
+//! box moves, scales (its handles, from the opposite side) and turns (the handle above it) the
+//! picked lines, each drag one "Edit vector" step; a press on another layer's drawing picks that
+//! layer, and a drag on a raster layer's drawing moves its pixels ("Move").
+
+use std::sync::Arc;
+
+use craftstudiopaint_engine::document::{LayerId, LayerKind};
+use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::vector::{self, VectorStroke};
+
+use super::layering::Picked;
+use super::{Editor, Snapshot};
+
+/// How far (interface units) a press may land from a line, a point or a handle and still take it.
+pub const OBJECT_REACH: f32 = 8.0;
+/// How far above the box's top its turning handle sits, interface units.
+pub const OBJECT_TURN: f32 = 30.0;
+
+/// What a drag with the object tool is doing.
+#[derive(Clone, Debug)]
+pub(super) enum ObjDrag {
+    /// Control point `k` of line `line`.
+    Point { line: usize, k: usize, from: Vec2 },
+    /// The picked lines moved.
+    Move { from: Vec2 },
+    /// Scaled by handle `h` (0..8 round the box from the top left, as the transform's).
+    Scale { h: usize, from: Vec2, bounds: (f32, f32, f32, f32) },
+    /// Turned about the box's middle.
+    Turn { centre: Vec2, from_angle: f32 },
+    /// A raster layer's pixels moved, from the layer as it was.
+    Pixels { layer: LayerId, from: Vec2, was: Box<craftstudiopaint_engine::document::Layer> },
+}
+
+/// The object tool's drag under way: what it does, the lines as they were and the document
+/// before it.
+pub(super) struct ObjectDrag {
+    kind: ObjDrag,
+    originals: Vec<(usize, Arc<VectorStroke>)>,
+    before: Snapshot,
+}
+
+/// The handles' places round a box, as shares of its width and height from its middle (−1..1),
+/// clockwise from the top left (as the transform's).
+const HANDLES: [(f32, f32); 8] =
+    [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)];
+
+/// What the object tool shows on the canvas (screen pixels): the box's corners (top left, top
+/// right, bottom right, bottom left), its turning handle, the box round the paths alone, the
+/// picked lines' paths and control points, and which point was last pressed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectFrame {
+    pub corners: [Vec2; 4],
+    pub turn: Vec2,
+    pub inner: [Vec2; 4],
+    pub paths: Vec<Vec<Vec2>>,
+    pub points: Vec<Vec2>,
+    pub chosen: Option<usize>,
+}
+
+/// How far the box with handles stands off the paths' box, interface units (measured 37 px at
+/// 150 %).
+pub const OBJECT_MARGIN: f32 = 25.0;
+
+impl Editor {
+    /// The lines picked by the object tool.
+    pub fn picked(&self) -> Option<&Picked> {
+        self.picked.as_ref()
+    }
+
+    /// Forgets the picked lines (another tool taken up).
+    pub fn unpick(&mut self) {
+        if self.picked.take().is_some() {
+            self.mark_changed();
+        }
+    }
+
+    fn picked_lines(&self) -> Vec<(usize, Arc<VectorStroke>)> {
+        let Some(p) = &self.picked else { return Vec::new() };
+        let Some(l) = self.document.layer(p.layer) else { return Vec::new() };
+        p.lines.iter().filter_map(|i| l.strokes.get(*i).map(|s| (*i, s.clone()))).collect()
+    }
+
+    /// The object tool's box and points on the screen (none when nothing is picked).
+    pub fn object_frame(&self) -> Option<ObjectFrame> {
+        let lines = self.picked_lines();
+        let (x0, y0, x1, y1) = lines.iter().filter_map(|(_, s)| s.bounds()).fold(None, |acc, b| {
+            Some(match acc {
+                None => b,
+                Some((a0, a1, a2, a3)) => (b.0.min(a0), b.1.min(a1), b.2.max(a2), b.3.max(a3)),
+            })
+        })?;
+        let m = self.to_screen();
+        let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
+        let inner = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+        // the outer box stands off the paths' box by a margin on the screen
+        let k = OBJECT_MARGIN * self.viewport.density / self.zoom().max(1e-3);
+        let corners = [at(x0 - k, y0 - k), at(x1 + k, y0 - k), at(x1 + k, y1 + k), at(x0 - k, y1 + k)];
+        let top = (corners[0] + corners[1]) * 0.5;
+        let side = corners[1] - corners[2];
+        let len = side.length().max(1e-3);
+        let turn = top + side * (OBJECT_TURN * self.viewport.density / len);
+        let paths = lines.iter().map(|(_, s)| s.path.iter().map(|p| at(p.x, p.y)).collect()).collect();
+        let mut points = Vec::new();
+        let mut chosen = None;
+        let pressed = self.picked.as_ref().and_then(|p| p.point);
+        for (li, s) in &lines {
+            for (k, i) in s.controls().into_iter().enumerate() {
+                if pressed == Some((*li, k)) {
+                    chosen = Some(points.len());
+                }
+                if let Some(p) = s.path.get(i) {
+                    points.push(at(p.x, p.y));
+                }
+            }
+        }
+        Some(ObjectFrame { corners, turn, inner, paths, points, chosen })
+    }
+
+    /// The box round the picked lines with its margin (canvas pixels).
+    fn picked_box(&self) -> Option<(f32, f32, f32, f32)> {
+        let f = self.object_frame()?;
+        let inv = self.to_screen().inverse()?;
+        let a = inv.apply(f.corners[0]);
+        let b = inv.apply(f.corners[2]);
+        Some((a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)))
+    }
+
+    /// A press with the object tool at screen point `at`; true when it took it.
+    pub fn object_press(&mut self, at: Vec2) -> bool {
+        self.end_stroke();
+        self.object_drag = None;
+        let Some(p) = self.screen_to_canvas(at) else { return false };
+        let reach_screen = OBJECT_REACH * self.viewport.density.max(0.1);
+        let reach = reach_screen / self.zoom().max(1e-3);
+        // the picked lines: a control point, a handle, the turning handle, or inside the box
+        if let Some(frame) = self.object_frame() {
+            let lines = self.picked_lines();
+            // the nearest control point within reach
+            let mut best: Option<(f32, usize, usize)> = None;
+            let mut k_all = 0;
+            for (li, s) in &lines {
+                for k in 0..s.controls().len() {
+                    if let Some(d) = frame.points.get(k_all).map(|q| q.distance(at)).filter(|d| *d <= reach_screen)
+                        && best.is_none_or(|b| d < b.0)
+                    {
+                        best = Some((d, *li, k));
+                    }
+                    k_all += 1;
+                }
+            }
+            if let Some((_, li, k)) = best {
+                if let Some(pk) = self.picked.as_mut() {
+                    pk.point = Some((li, k));
+                }
+                return self.object_start(ObjDrag::Point { line: li, k, from: p }, lines);
+            }
+            // on a picked line itself: it moves (before the handles, which crowd a thin line)
+            if lines.iter().any(|(_, s)| s.distance_to(p.x, p.y) <= reach) {
+                return self.object_start(ObjDrag::Move { from: p }, lines);
+            }
+            if frame.turn.distance(at) <= reach_screen * 1.5 {
+                let (x0, y0, x1, y1) = self.picked_box().unwrap_or_default();
+                let centre = Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                let d = p - centre;
+                return self.object_start(ObjDrag::Turn { centre, from_angle: d.y.atan2(d.x) }, lines);
+            }
+            for (h, (sx, sy)) in HANDLES.iter().enumerate() {
+                let [tl, tr, br, bl] = frame.corners;
+                let top = tl + (tr - tl) * ((sx + 1.0) / 2.0);
+                let bottom = bl + (br - bl) * ((sx + 1.0) / 2.0);
+                if (top + (bottom - top) * ((sy + 1.0) / 2.0)).distance(at) <= reach_screen {
+                    let bounds = self.picked_box().unwrap_or_default();
+                    return self.object_start(ObjDrag::Scale { h, from: p, bounds }, lines);
+                }
+            }
+            if inside_quad(&frame.corners, at) {
+                return self.object_start(ObjDrag::Move { from: p }, lines);
+            }
+        }
+        // a line of the chosen vector layer, else of the top vector layer with one there, else
+        // the top layer drawn there
+        let chosen = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible);
+        let hit = chosen
+            .and_then(|l| vector::line_at(&l.strokes, p.x, p.y, reach).map(|i| (l.id, i)))
+            .or_else(|| self.vector_line_at(p, reach));
+        if let Some((layer, line)) = hit {
+            if layer != self.layer {
+                self.select_layer(layer);
+            }
+            self.picked = Some(Picked { layer, lines: vec![line], point: None });
+            self.mark_changed();
+            return true;
+        }
+        self.unpick();
+        // the chosen layer's drawing, else the top layer drawn there (it is chosen); a raster
+        // layer's drawing is dragged along
+        let (px, py) = (p.x.floor() as i32, p.y.floor() as i32);
+        let own = self
+            .document
+            .layer(self.layer)
+            .is_some_and(|l| l.visible && px >= 0 && py >= 0 && l.pixels.pixel(px as u32, py as u32)[3] > 0);
+        let id = if own { Some(self.layer) } else { self.document.layer_at(px, py) };
+        let Some(id) = id else { return false };
+        if id != self.layer {
+            self.select_layer(id);
+        }
+        match self.document.layer(id).filter(|l| l.kind == LayerKind::Raster && !l.locked).cloned() {
+            Some(was) => self.object_start(ObjDrag::Pixels { layer: id, from: p, was: Box::new(was) }, Vec::new()),
+            None => true,
+        }
+    }
+
+    /// The top shown vector layer's line within `reach` of canvas point `p`.
+    fn vector_line_at(&self, p: Vec2, reach: f32) -> Option<(LayerId, usize)> {
+        self.document
+            .all()
+            .into_iter()
+            .rev()
+            .filter(|l| l.kind == LayerKind::Vector && l.visible)
+            .find_map(|l| vector::line_at(&l.strokes, p.x, p.y, reach).map(|i| (l.id, i)))
+    }
+
+    fn object_start(&mut self, kind: ObjDrag, originals: Vec<(usize, Arc<VectorStroke>)>) -> bool {
+        self.object_drag = Some(ObjectDrag { kind, originals, before: self.snapshot() });
+        true
+    }
+
+    /// The object tool's drag goes on to screen point `at`.
+    pub fn object_to(&mut self, at: Vec2) {
+        let Some(p) = self.screen_to_canvas(at) else { return };
+        let Some(d) = self.object_drag.as_ref() else { return };
+        if let ObjDrag::Pixels { layer, from, was } = &d.kind {
+            let (dx, dy) = ((p.x - from.x).round() as i32, (p.y - from.y).round() as i32);
+            let (layer, was) = (*layer, was.clone());
+            self.document.shift_pixels(layer, &was, dx, dy);
+            self.changed();
+            return;
+        }
+        let Some(layer) = self.picked.as_ref().map(|x| x.layer) else { return };
+        let changed: Vec<(usize, VectorStroke)> = match &d.kind {
+            ObjDrag::Point { line, k, from } => d
+                .originals
+                .iter()
+                .filter(|(i, _)| i == line)
+                .map(|(i, s)| (*i, s.with_control_moved(*k, p.x - from.x, p.y - from.y)))
+                .collect(),
+            ObjDrag::Move { from } => {
+                let (dx, dy) = (p.x - from.x, p.y - from.y);
+                d.originals.iter().map(|(i, s)| (*i, s.mapped(|x, y| (x + dx, y + dy), 1.0))).collect()
+            }
+            ObjDrag::Scale { h, from, bounds } => {
+                let (x0, y0, x1, y1) = *bounds;
+                let (sx, sy) = HANDLES.get(*h).copied().unwrap_or((0.0, 0.0));
+                // the opposite side stays; this side follows the pointer
+                let (ax, ay) = (if sx < 0.0 { x1 } else { x0 }, if sy < 0.0 { y1 } else { y0 });
+                let (w, hgt) = ((x1 - x0).max(1e-3), (y1 - y0).max(1e-3));
+                let kx = if sx == 0.0 { 1.0 } else { ((w + (p.x - from.x) * sx) / w).max(0.01) };
+                let ky = if sy == 0.0 { 1.0 } else { ((hgt + (p.y - from.y) * sy) / hgt).max(0.01) };
+                let width = if self.object_thickness { (kx * ky).sqrt() } else { 1.0 };
+                d.originals
+                    .iter()
+                    .map(|(i, s)| (*i, s.mapped(|x, y| (ax + (x - ax) * kx, ay + (y - ay) * ky), width)))
+                    .collect()
+            }
+            ObjDrag::Pixels { .. } => Vec::new(),
+            ObjDrag::Turn { centre, from_angle } => {
+                let v = p - *centre;
+                let a = v.y.atan2(v.x) - from_angle;
+                let (sn, cs) = a.sin_cos();
+                let c = *centre;
+                d.originals
+                    .iter()
+                    .map(|(i, s)| {
+                        (
+                            *i,
+                            s.mapped(
+                                |x, y| (c.x + (x - c.x) * cs - (y - c.y) * sn, c.y + (x - c.x) * sn + (y - c.y) * cs),
+                                1.0,
+                            ),
+                        )
+                    })
+                    .collect()
+            }
+        };
+        if let Some(l) = self.document.layer_mut(layer) {
+            for (i, s) in changed {
+                if let Some(slot) = l.strokes.get_mut(i) {
+                    *slot = Arc::new(s);
+                }
+            }
+        }
+        self.document.redraw(layer);
+        self.changed();
+    }
+
+    /// The object tool's drag ends: one undo step when it changed anything.
+    pub fn object_release(&mut self) {
+        let Some(d) = self.object_drag.take() else { return };
+        if d.before.document != self.document {
+            // measured: a vector line's changes are "Edit vector", a layer's pixels moved "Move"
+            let name = match d.kind {
+                ObjDrag::Pixels { .. } => "Move",
+                _ => "Edit vector",
+            };
+            self.history.record(d.before, name.to_owned());
+            self.edits += 1;
+            self.changed();
+        }
+    }
+
+    /// Whether scaling the picked lines changes their thickness too (the tool settings' row).
+    pub fn object_thickness(&self) -> bool {
+        self.object_thickness
+    }
+
+    pub fn set_object_thickness(&mut self, on: bool) {
+        self.object_thickness = on;
+        self.mark_changed();
+    }
+
+    /// Changes every picked line by `f` as one "Edit vector" step (its colour or size from the
+    /// tool settings).
+    pub fn edit_picked_lines(&mut self, f: impl Fn(&mut VectorStroke)) -> bool {
+        let Some(p) = self.picked.clone() else { return false };
+        self.name_step("Edit vector");
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(p.layer) else { return false };
+            let mut changed = false;
+            for i in &p.lines {
+                if let Some(s) = l.strokes.get_mut(*i) {
+                    let mut line = (**s).clone();
+                    f(&mut line);
+                    if line != **s {
+                        *s = Arc::new(line);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                e.document.redraw(p.layer);
+            }
+            changed
+        })
+    }
+
+    /// Whether a drag with the object tool is under way.
+    pub fn object_dragging(&self) -> bool {
+        self.object_drag.is_some()
+    }
+}
+
+/// Whether `p` is inside the four-cornered shape `q`.
+fn inside_quad(q: &[Vec2; 4], p: Vec2) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..4 {
+        let (Some(&a), Some(&b)) = (q.get(i), q.get((i + 1) % 4)) else { continue };
+        let c = (b - a).cross(p - a);
+        if c.abs() < 1e-6 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = c.signum();
+        } else if c.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::PenState;
+    use craftstudiopaint_engine::document::Document;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Document::new(200, 200, 72));
+        e.set_viewport(crate::editor::Viewport { width: 200.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e.actual_size();
+        e
+    }
+
+    fn line(e: &mut Editor, from: Vec2, to: Vec2) {
+        e.select_tool_named("Pen");
+        let pen = |t: f64| PenState::new(1.0, t);
+        let a = e.to_screen().apply(from);
+        let b = e.to_screen().apply(to);
+        e.stroke_begin_as(a, pen(0.0), false);
+        for k in 1..=20 {
+            e.stroke_to(a.lerp(b, k as f32 / 20.0), pen(f64::from(k) * 0.01));
+        }
+        e.stroke_end();
+    }
+
+    #[test]
+    fn a_press_picks_a_vector_line_and_its_box_moves_it() {
+        let mut e = editor();
+        e.add_vector_layer();
+        line(&mut e, Vec2::new(20.0, 100.0), Vec2::new(180.0, 100.0));
+        let id = e.layer();
+        let m = e.to_screen();
+        // a press beside it picks nothing, on it picks it
+        assert!(!e.object_press(m.apply(Vec2::new(100.0, 160.0))) || e.picked().is_none());
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 101.0))));
+        e.object_release();
+        assert_eq!(e.picked().map(|p| (p.layer, p.lines.clone())), Some((id, vec![0])));
+        let f = e.object_frame().unwrap();
+        assert!(f.points.len() >= 2);
+        // dragged from inside the box off the line, down 30: the line moves with it, as one step
+        let steps = e.history_done();
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 115.0))));
+        e.object_to(m.apply(Vec2::new(100.0, 145.0)));
+        e.object_release();
+        let y = e.document().layer(id).unwrap().strokes[0].path[0].y;
+        assert!((y - 130.0).abs() < 1.0, "{y}");
+        assert_eq!(e.history_done(), steps + 1);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Edit vector"));
+        assert!(e.undo());
+        let y = e.document().layer(id).unwrap().strokes[0].path[0].y;
+        assert!((y - 100.0).abs() < 1.0, "{y}");
+    }
+
+    #[test]
+    fn a_control_point_dragged_bends_the_line() {
+        let mut e = editor();
+        e.add_vector_layer();
+        line(&mut e, Vec2::new(20.0, 100.0), Vec2::new(180.0, 100.0));
+        let id = e.layer();
+        let m = e.to_screen();
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 100.0))));
+        e.object_release();
+        // the line's last control point is its end; drag it down 40
+        let end = *e.object_frame().unwrap().points.last().unwrap();
+        assert!(e.object_press(end));
+        e.object_to(end + Vec2::new(0.0, 40.0));
+        e.object_release();
+        let s = &e.document().layer(id).unwrap().strokes[0];
+        let (first, last) = (s.path[0], s.path[s.path.len() - 1]);
+        assert!((first.y - 100.0).abs() < 1.0 && (last.y - 140.0).abs() < 1.5, "{} {}", first.y, last.y);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Edit vector"));
+        let f = e.object_frame().unwrap();
+        assert_eq!(f.chosen, Some(f.points.len() - 1));
+    }
+
+    #[test]
+    fn a_drag_on_a_raster_layers_drawing_moves_it() {
+        let mut e = editor();
+        let id = e.layer();
+        if let Some(l) = e.document.layer_mut(id) {
+            for x in 50..60 {
+                l.pixels.set_pixel(x, 50, [0, 0, 0, 255]);
+            }
+        }
+        let m = e.to_screen();
+        assert!(e.object_press(m.apply(Vec2::new(55.5, 50.5))));
+        e.object_to(m.apply(Vec2::new(75.5, 60.5)));
+        e.object_release();
+        let l = e.document().layer(id).unwrap();
+        assert_eq!((l.pixels.pixel(55, 50)[3], l.pixels.pixel(75, 60)[3]), (0, 255));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Move"));
+        // a press on nothing picks nothing and moves nothing
+        assert!(!e.object_press(m.apply(Vec2::new(150.5, 150.5))));
+    }
+}

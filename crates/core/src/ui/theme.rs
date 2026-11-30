@@ -21,6 +21,10 @@ pub struct Theme {
     pub surround: u32,
     /// The chosen row (sub tool, layer, tool).
     pub chosen_row: u32,
+    /// A layer row selected with the chosen one (measured dark; light by eye).
+    pub selected_row: u32,
+    /// The empty tick box of a layer row that isn't selected (measured dark; light by eye).
+    pub tick_box: u32,
     /// A chosen button, group, tab of a project or menu title; a hovered menu item.
     pub chosen: u32,
     /// The rim round the chosen tool and the colour in use.
@@ -79,6 +83,8 @@ pub const DARK: Theme = Theme {
     list: 0x3F3F3F,
     surround: 0x2D2D2D,
     chosen_row: 0x606A80,
+    selected_row: 0x4F545F,
+    tick_box: 0x2A2A2A,
     chosen: 0x677187,
     focus: 0x7C91C0,
     splitter: 0x313131,
@@ -121,6 +127,8 @@ pub const LIGHT: Theme = Theme {
     list: 0xE6E6E6,
     surround: 0xC7C7C7,
     chosen_row: 0xB3CBE0,
+    selected_row: 0xCDD8E3,
+    tick_box: 0x9A9A9A,
     chosen: 0xB8D0E5,
     focus: 0x7C91C0,
     splitter: 0xB8B8B8,

@@ -461,7 +461,42 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     }
     m.insert("workspace".into(), workspace_json(&ui.work));
     m.insert("tools".into(), tools_json(&mut st.editor));
+    m.insert("colourSets".into(), colours_json(st.editor.colours()));
     Value::Object(m)
+}
+
+/// The colour sets (each's name and tiles), the one shown and the colour history.
+fn colours_json(c: &crate::colours::Colours) -> Value {
+    let tiles = |v: &[u32]| v.iter().map(|x| json!(format!("{x:06X}"))).collect::<Vec<_>>();
+    json!({
+        "sets": c.sets.iter().map(|s| json!({ "name": s.name, "colours": tiles(&s.colours) })).collect::<Vec<_>>(),
+        "current": c.current,
+        "history": tiles(&c.history),
+    })
+}
+
+/// The colour sets as kept (unreadable parts left out; at least one set).
+fn colours_of(v: &Value) -> Option<crate::colours::Colours> {
+    let tiles = |v: Option<&Value>, max: usize| -> Vec<u32> {
+        v.and_then(Value::as_array)
+            .map_or(Vec::new(), |a| a.iter().filter_map(|x| colour_of(Some(x)).map(Rgba::rgb_hex)).take(max).collect())
+    };
+    let sets: Vec<crate::colours::ColourSet> = v
+        .get("sets")?
+        .as_array()?
+        .iter()
+        .filter_map(|s| {
+            let name = s.get("name")?.as_str()?.chars().filter(|c| !c.is_control()).take(64).collect::<String>();
+            (!name.trim().is_empty())
+                .then(|| crate::colours::ColourSet { name, colours: tiles(s.get("colours"), crate::colours::MAX_SET) })
+        })
+        .collect();
+    if sets.is_empty() {
+        return None;
+    }
+    let current = v.get("current").and_then(Value::as_u64).map_or(0, |c| c as usize).min(sets.len() - 1);
+    let history = tiles(v.get("history"), crate::colours::MAX_HISTORY);
+    Some(crate::colours::Colours { sets, current, chosen: None, history })
 }
 
 /// Puts kept settings `v` back (each that is there and readable).
@@ -503,6 +538,12 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(c) = colour_of(v.get("subColour")) {
         e.set_sub_colour(c);
+    }
+    if let Some(c) = v.get("colourSets").and_then(colours_of) {
+        e.edit_colours(|now, _| {
+            *now = c;
+            true
+        });
     }
     if let Some(s) = v.get("subColourActive").and_then(Value::as_bool) {
         ui.sub_active = s;
@@ -561,6 +602,8 @@ mod tests {
             ui.act(e, t, crate::ui::Action::Theme(ThemeKind::Light));
             ui.set_scaling(e, Scaling::Large);
             e.set_colour(Rgba::from_rgb_hex(0x123456));
+            // a new colour set with the colour in it, and the history
+            e.edit_colours(|c, main| c.new_set("Mine") && c.add(main) && c.record(main));
             // the pen's size, and the fill's tolerance and close gap's checkbox
             e.select_tool_named("Pen");
             e.set_brush_size(33.0);
@@ -607,6 +650,9 @@ mod tests {
             assert_eq!(ui.interface_size(), InterfaceSize::Mouse);
             assert_eq!(ui.scaling, Scaling::Large);
             assert_eq!(e.colour().rgb_hex(), 0x123456);
+            let c = e.colours();
+            assert_eq!((c.sets.len(), c.current, c.history.clone()), (2, 1, vec![0x123456]));
+            assert_eq!(c.set().map(|s| (s.name.as_str(), s.colours.clone())), Some(("Mine", vec![0x123456])));
             assert_eq!(e.tools().tool().map(|t| t.name.as_str()), Some("Fill"));
             let rows = crate::panels::property_rows(e);
             let tol = rows.iter().find(|r| r.item == craftstudiopaint_engine::optools::item::TOLERANCE).unwrap();

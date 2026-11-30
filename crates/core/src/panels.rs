@@ -861,6 +861,9 @@ pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
     if (ruler_item::LINES..=ruler_item::LAST).contains(&id) {
         return (0..8).flat_map(|k| ruler_rows(e, k)).find(|r| r.item == id);
     }
+    if (operation_item::TRANSPARENT..=operation_item::LAST).contains(&id) {
+        return operation_rows(e, 0).into_iter().find(|r| r.item == id);
+    }
     property_rows(e).into_iter().find(|r| r.item == id).or_else(|| crate::detail::find(e, id))
 }
 
@@ -924,6 +927,113 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
     }
 }
 
+/// The operation tool's rows (measured, per sub tool and what is picked).
+pub mod operation_item {
+    pub const TRANSPARENT: u32 = 9300;
+    pub const SELECTABLE: u32 = 9301;
+    pub const SELECTION_MODE: u32 = 9302;
+    pub const MAIN_COLOUR: u32 = 9303;
+    pub const SUB_COLOUR: u32 = 9304;
+    pub const SIZE: u32 = 9305;
+    pub const SHAPE: u32 = 9306;
+    pub const THICKNESS: u32 = 9307;
+    pub const MODE: u32 = 9308;
+    pub const LAST: u32 = 9308;
+}
+
+/// The object sub tool's rows (measured): its two folded sections and the selection mode; with a
+/// vector line picked, the line's main colour (a press gives it the main colour), sub colour,
+/// brush size (it changes the picked lines), brush shape, whether scaling changes the lines'
+/// thickness, and the mode. The select layer sub tool shows none.
+pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
+    use operation_item::*;
+    if sub != 0 {
+        return Vec::new();
+    }
+    let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let mut rows = vec![
+        PropertyRow::new(
+            TRANSPARENT,
+            "",
+            Control::Choice { options: names(&["Operation of transparent part"]), selected: 0 },
+        )
+        .greyed(),
+        PropertyRow::new(SELECTABLE, "", Control::Choice { options: names(&["Selectable object"]), selected: 0 })
+            .greyed(),
+        PropertyRow::new(
+            SELECTION_MODE,
+            "Selection mode",
+            Control::Buttons {
+                icons: vec![Icon::SelNew, Icon::SelAdd, Icon::SelRemove, Icon::SelIntersect],
+                selected: 0,
+            },
+        )
+        .greyed(),
+    ];
+    let line = e.picked().and_then(|p| {
+        e.document().layer(p.layer).and_then(|l| p.lines.first().and_then(|i| l.strokes.get(*i))).cloned()
+    });
+    if let Some(line) = line {
+        rows.push(PropertyRow::new(
+            MAIN_COLOUR,
+            "Main color",
+            Control::Swatches { colours: vec![rgb(line.colour)], selected: 0 },
+        ));
+        rows.push(
+            PropertyRow::new(SUB_COLOUR, "Sub color", Control::Swatches { colours: vec![rgb(line.sub)], selected: 0 })
+                .greyed(),
+        );
+        rows.push(PropertyRow::new(
+            SIZE,
+            "Brush Size",
+            slider(
+                craftstudiopaint_engine::subtool::MIN_SIZE,
+                craftstudiopaint_engine::subtool::MAX_SIZE,
+                0.1,
+                line.settings.size_px(),
+                "",
+            ),
+        ));
+        rows.push(
+            PropertyRow::new(SHAPE, "Brush shape", Control::Choice { options: vec![String::new()], selected: 0 })
+                .greyed(),
+        );
+        rows.push(PropertyRow::new(
+            THICKNESS,
+            "Adjust line thickness when scaling",
+            Control::Toggle { on: e.object_thickness() },
+        ));
+        rows.push(
+            PropertyRow::new(
+                MODE,
+                "Mode",
+                Control::Choice { options: names(&["Move control points & Scale/Rotate"]), selected: 0 },
+            )
+            .greyed(),
+        );
+    }
+    rows
+}
+
+fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
+    match id {
+        operation_item::MAIN_COLOUR => {
+            let c = e.colour();
+            e.edit_picked_lines(|l| l.colour = c)
+        }
+        operation_item::SIZE => e.edit_picked_lines(|l| {
+            let mut s = (*l.settings).clone();
+            s.set_size_px(value);
+            l.settings = std::sync::Arc::new(s);
+        }),
+        operation_item::THICKNESS => {
+            e.set_object_thickness(value >= 0.5);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn set_ruler(e: &mut Editor, id: u32, value: f32) -> bool {
     let (lines, mirror) = e.symmetry_settings();
     match id {
@@ -952,6 +1062,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     }
     if (ruler_item::LINES..=ruler_item::LAST).contains(&id) {
         return set_ruler(e, id, value);
+    }
+    if (operation_item::TRANSPARENT..=operation_item::LAST).contains(&id) {
+        return set_operation(e, id, value);
     }
     if e.transforming() {
         return set_transform(e, id, value);

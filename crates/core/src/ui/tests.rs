@@ -163,8 +163,8 @@ fn colours_come_from_the_wheel_the_sliders_and_the_set() {
     r.click_at(sq.right() - 0.5, sq.y + 0.5);
     let (h, s, v) = r.e.colour().to_hsv();
     assert!((h - 150.0).abs() < 3.0 && s > 0.95 && v > 0.95, "{h} {s} {v}");
-    r.click(Hit::Swatch(9));
-    assert_eq!(r.e.colour().rgb_hex(), palettes::SWATCHES[9]);
+    r.click(Hit::Swatch(3));
+    assert_eq!(r.e.colour().rgb_hex(), crate::colours::BASIC[3]);
     // the sub colour drawn with: the two change places in the editor, not on the icons
     let main = r.e.colour().rgb_hex();
     r.click(Hit::SubColour);
@@ -1071,4 +1071,98 @@ fn a_settings_dynamics_popup_turns_inputs_on_and_sets_their_minimums() {
     // a press outside closes it
     r.click_at(5.0, 5.0);
     assert_eq!(r.ui.dynamics, None);
+}
+
+#[test]
+fn the_object_tool_picks_a_vector_line_and_select_layer_picks_a_layer() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let raster = r.e.layer();
+    // a red line on the raster layer, a black vector line above
+    r.e.set_colour(craftstudiopaint_engine::colour::Rgba::new(1.0, 0.0, 0.0, 1.0));
+    r.click(Hit::Tool(1));
+    drag_canvas(&mut r, &[(300.0, 100.0), (300.0, 500.0)]);
+    r.click(Hit::Act(Action::Layer(LayerAction::NewVector)));
+    let vector = r.e.layer();
+    r.e.set_colour(craftstudiopaint_engine::colour::Rgba::BLACK);
+    drag_canvas(&mut r, &[(100.0, 700.0), (900.0, 700.0)]);
+    // the operation tool: its sub tools as built, the object first
+    let slot = palettes::SLOTS.iter().position(|s| s.name == "Operation").unwrap() as u8;
+    r.click(Hit::Tool(slot));
+    assert_eq!(r.t.mode, ToolMode::Operation(0));
+    let p = r.e.to_screen().apply(Vec2::new(500.0, 700.0));
+    r.click_at(p.x, p.y);
+    assert_eq!(r.e.picked().map(|p| (p.layer, p.lines.clone())), Some((vector, vec![0])));
+    // its rows: the line's main colour and size among them
+    let rows = crate::panels::operation_rows(&r.e, 0);
+    assert!(rows.iter().any(|row| row.label == "Brush Size" && row.enabled));
+    // a press where only the raster layer is drawn chooses it
+    let q = r.e.to_screen().apply(Vec2::new(300.0, 300.0));
+    r.click_at(q.x, q.y);
+    assert_eq!(r.e.layer(), raster);
+    // select layer: a press on the vector line chooses its layer
+    r.click(Hit::SubTool(1));
+    assert_eq!(r.t.mode, ToolMode::Operation(1));
+    r.click_at(p.x, p.y);
+    assert_eq!(r.e.layer(), vector);
+    // with the pen, Ctrl + Shift and a press choose the layer drawn there (measured)
+    r.click(Hit::Tool(1));
+    r.t.keys.ctrl = true;
+    r.t.keys.shift = true;
+    r.click_at(q.x, q.y);
+    r.t.keys = Default::default();
+    assert_eq!(r.e.layer(), raster);
+}
+
+#[test]
+fn colours_drawn_with_go_into_the_history_and_the_set_takes_new_ones() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Tool(1));
+    r.e.set_colour(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x336699));
+    // chosen but not drawn with: not in the history (measured)
+    assert!(r.e.colours().history.is_empty());
+    drag_canvas(&mut r, &[(300.0, 300.0), (600.0, 300.0)]);
+    assert_eq!(r.e.colours().history, vec![0x336699]);
+    r.ui.show_palette(&mut r.e, Palette::ColourHistory);
+    r.click(Hit::HistorySwatch(0));
+    assert_eq!(r.e.colour().rgb_hex(), 0x336699);
+    // the set: a tile chosen, the main colour added in front of it, then deleted
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    r.click(Hit::Swatch(2));
+    r.e.set_colour(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x123456));
+    r.click(Hit::Act(Action::ColourAdd));
+    assert_eq!(r.e.colours().set().map(|s| s.colours[2]), Some(0x123456));
+    r.click(Hit::Act(Action::ColourDelete));
+    assert_eq!(r.e.colours().set().map(|s| s.colours.len()), Some(crate::colours::BASIC.len()));
+    // the edit dialog: a new set, kept by OK
+    r.click(Hit::Act(Action::ColourSetsDialog));
+    r.click(Hit::Act(Action::ColourSetsNew));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.colours().sets.len(), 2);
+}
+
+#[test]
+fn layer_rows_select_together_merge_and_drag_into_folders() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let one = r.e.layer();
+    let two = r.e.add_layer();
+    // Ctrl and a press on a row selects it with the chosen one; the selected merge
+    r.t.keys.ctrl = true;
+    r.click(Hit::LayerRow(one));
+    r.t.keys.ctrl = false;
+    assert_eq!(r.e.selected_layers(), vec![one, two]);
+    assert!(r.ui.key(&mut r.e, &mut r.t, "E", false, true, true));
+    assert_eq!((r.e.document().layers.len(), r.e.layer()), (1, two));
+    // a folder, and a layer dragged onto its row goes in
+    let three = r.e.add_layer();
+    let folder = r.e.add_folder();
+    r.e.select_layer(three);
+    let from = r.find(Hit::LayerRow(three)).unwrap();
+    let to = r.find(Hit::LayerRow(folder)).unwrap();
+    r.drag(from, to);
+    assert_eq!(r.e.document().place(three).and_then(|p| p.parent), Some(folder));
+    // Ctrl+E merges down into the layer under it
+    assert!(r.e.undo());
+    r.e.select_layer(three);
+    assert!(r.ui.key(&mut r.e, &mut r.t, "E", true, false, false));
+    assert!(r.e.document().layer(three).is_none());
 }

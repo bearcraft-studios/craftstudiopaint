@@ -216,6 +216,7 @@ pub enum Palette {
     ColourWheel,
     ColourSlider,
     ColourSet,
+    ColourHistory,
     ToolSlider,
     Navigator,
     Layer,
@@ -234,6 +235,7 @@ impl Palette {
             Palette::ColourWheel => "Color Wheel",
             Palette::ColourSlider => "Color Slider",
             Palette::ColourSet => "Color Set",
+            Palette::ColourHistory => "Color History",
             Palette::ToolSlider => "Tool Slider",
             Palette::Navigator => "Navigator",
             Palette::Layer => "Layer",
@@ -313,7 +315,7 @@ fn tool_group_column(width: f32) -> Column {
         vec![
             Booth::new(&[Palette::ToolGroup, Palette::ToolSettings, Palette::BrushSize], None),
             Booth::new(&[Palette::ColourWheel, Palette::ColourSlider], Some(229.0)),
-            Booth::new(&[Palette::ColourSet], Some(228.0)),
+            Booth::new(&[Palette::ColourSet, Palette::ColourHistory], Some(228.0)),
         ],
     );
     // collapsed, only its header shows (measured in the tablet interface)

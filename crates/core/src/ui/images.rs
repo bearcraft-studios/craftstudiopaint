@@ -38,6 +38,8 @@ pub const FONT_NAME: u64 = 1 << 36;
 pub const PREVIEW: u64 = 1 << 40;
 /// A layer's thumbnail: this plus its id.
 pub const THUMBNAIL: u64 = 1 << 48;
+/// A layer's mask thumbnail (plus the layer's id): white where it shows, black where hidden.
+pub const MASK_THUMBNAIL: u64 = 1 << 56;
 
 /// A picture for the interface: straight (not premultiplied) RGBA, row by row.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -117,6 +119,10 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         HUE_TRACK | SATURATION_TRACK | VALUE_TRACK => hsv_track(id, e, width, height),
         RED_TRACK | GREEN_TRACK | BLUE_TRACK => rgb_track(id, e.colour(), width, height),
         _ if (FONT_NAME..PREVIEW).contains(&id) => font_name((id - FONT_NAME) as usize, w.value as u32, width, height)?,
+        _ if id >= MASK_THUMBNAIL => {
+            let layer = e.document().all().into_iter().find(|l| l.id == id - MASK_THUMBNAIL)?;
+            mask_thumbnail(layer.mask.as_ref()?, width, height)
+        }
         _ if id >= THUMBNAIL => {
             let layer = e.document().all().into_iter().find(|l| l.id == id - THUMBNAIL)?;
             thumbnail(layer, e.document().paper.colour, width, height)
@@ -325,6 +331,25 @@ fn thumbnail(layer: &Layer, paper: Rgba, width: u32, height: u32) -> Vec<u8> {
             let check = ((i as f32 / cell) as u32 + (j as f32 / cell) as u32).is_multiple_of(2);
             let bg = if check { 1.0 } else { 0.8 } * (1.0 - a);
             put(&mut out, [r + bg, g + bg, b + bg, 1.0]);
+        }
+    }
+    out
+}
+
+/// A mask's thumbnail: white where the layer shows, black where it is hidden.
+fn mask_thumbnail(mask: &craftstudiopaint_engine::document::Mask, width: u32, height: u32) -> Vec<u8> {
+    let (cw, ch) = (mask.hidden.width(), mask.hidden.height());
+    let (s, ox, oy) = fit(cw, ch, width as f32, height as f32);
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for j in 0..height {
+        for i in 0..width {
+            let (x, y) = ((i as f32 + 0.5 - ox) / s, (j as f32 + 0.5 - oy) / s);
+            if !(x >= 0.0 && y >= 0.0 && x < cw as f32 && y < ch as f32) {
+                put(&mut out, [0.0; 4]);
+                continue;
+            }
+            let v = 1.0 - sample(&mask.hidden, x, y)[3];
+            put(&mut out, [v, v, v, 1.0]);
         }
     }
     out

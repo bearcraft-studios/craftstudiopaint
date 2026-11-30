@@ -21,6 +21,8 @@ use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 pub mod adjusting;
+mod layering;
+pub mod object;
 mod ops;
 pub mod rulers;
 pub mod transforming;
@@ -89,6 +91,9 @@ pub const ROTATION_STEP: f32 = 5.0;
 
 /// The id the canvas's worked-out picture goes to the renderer under.
 pub const COMPOSITE_ID: u64 = u64::MAX;
+/// The id the masked area shown tinted goes under, and its opacity (measured 75 / 255).
+pub const MASK_AREA_ID: u64 = u64::MAX - 1;
+pub const MASK_AREA_OPACITY: f32 = 0.294;
 
 /// What an undo step puts back: the document, the layer chosen in it and whether its mask is
 /// being edited.
@@ -163,6 +168,15 @@ pub struct Editor {
     layer: LayerId,
     /// The chosen layer's mask is painted on, not its picture.
     on_mask: bool,
+    /// The other layers selected with it in the layer palette (Ctrl or Shift and a press).
+    others: Vec<LayerId>,
+    /// The chosen layer's masked area is shown tinted over the canvas (Layer › Layer Mask).
+    show_mask_area: bool,
+    /// The vector lines picked by the object tool (their layer and places in it).
+    picked: Option<layering::Picked>,
+    /// The object tool's drag under way, and whether scaling lines changes their thickness.
+    object_drag: Option<object::ObjectDrag>,
+    object_thickness: bool,
     /// The document worked out for showing.
     composite: Composite,
     /// The last edit, when it may run on into the next (see [`Edit`]).
@@ -213,6 +227,8 @@ pub struct Editor {
     step_name: Option<&'static str>,
     /// Counts changes to the tools and colours (what the kept settings hold).
     setting_changes: u64,
+    /// The colour sets and the colours drawn with.
+    colours: crate::colours::Colours,
 }
 
 impl Editor {
@@ -223,6 +239,11 @@ impl Editor {
             document,
             layer,
             on_mask: false,
+            others: Vec::new(),
+            show_mask_area: false,
+            picked: None,
+            object_drag: None,
+            object_thickness: false,
             composite,
             last_edit: None,
             history: History::new(UNDO_STEPS),
@@ -253,6 +274,7 @@ impl Editor {
             edits: 0,
             step_name: None,
             setting_changes: 0,
+            colours: crate::colours::Colours::default(),
         };
         e.fit();
         e
@@ -320,6 +342,9 @@ impl Editor {
             self.layer = self.document.layers.last().map_or(0, |l| l.id);
         }
         self.on_mask &= self.document.layer(self.layer).is_some_and(|l| l.mask.is_some());
+        let (doc, chosen) = (&self.document, self.layer);
+        self.others.retain(|id| *id != chosen && doc.layer(*id).is_some());
+        self.picked = None;
         self.changed();
     }
 
@@ -333,6 +358,8 @@ impl Editor {
         self.end_stroke();
         self.layer = id;
         self.on_mask = false;
+        self.others.clear();
+        self.picked = None;
         self.changed();
         true
     }
@@ -432,6 +459,7 @@ impl Editor {
         self.edit_document(None, |e| {
             id = make(e);
             e.layer = id;
+            e.others.clear();
             e.on_mask = on_mask && e.document.layer(id).is_some_and(|l| l.mask.is_some());
             true
         });
@@ -587,6 +615,8 @@ impl Editor {
         self.end_stroke();
         self.layer = document.layers.last().map_or(0, |l| l.id);
         self.on_mask = false;
+        self.others.clear();
+        self.picked = None;
         self.composite = Composite::new(document.width, document.height);
         self.document = document;
         self.selection = None;
@@ -985,6 +1015,22 @@ impl Editor {
         self.changed();
     }
 
+    /// The colour sets and the colour history.
+    pub fn colours(&self) -> &crate::colours::Colours {
+        &self.colours
+    }
+
+    /// Changes the colour sets or history by `f`; true (and kept) when it changed them.
+    pub fn edit_colours(&mut self, f: impl FnOnce(&mut crate::colours::Colours, Rgba) -> bool) -> bool {
+        let main = self.colour;
+        if !f(&mut self.colours, main) {
+            return false;
+        }
+        self.setting_changes += 1;
+        self.mark_changed();
+        true
+    }
+
     pub fn sub_colour(&self) -> Rgba {
         self.sub_colour
     }
@@ -1362,6 +1408,14 @@ impl Editor {
             let name = self.tool_step_name();
             self.history.record(stroke.before, name);
             self.edits += 1;
+            // a colour drawn with goes into the colour history (measured: not one only chosen)
+            let blend = stroke.engine.settings().ink.blend;
+            if !stroke.on_mask && !matches!(blend, BlendMode::Erase | BlendMode::EraseCompare) {
+                let c = self.colour;
+                if self.colours.record(c) {
+                    self.setting_changes += 1;
+                }
+            }
         }
         self.changed();
     }
@@ -1448,7 +1502,19 @@ impl Editor {
     /// [`Editor::flush`]).
     pub fn render_frame(&self) -> Frame<'_> {
         let layer = FrameLayer { id: COMPOSITE_ID, pixels: self.composite.picture(), opacity: 1.0, tint: None };
-        Frame { canvas: self.document.size(), paper: None, layers: vec![layer], revision: self.revision }
+        let mut layers = vec![layer];
+        // Show Mask Area: what the chosen layer's mask hides, tinted blue at 29.4 % (measured)
+        if self.show_mask_area
+            && let Some(m) = self.document.layer(self.layer).and_then(|l| l.mask.as_ref())
+        {
+            layers.push(FrameLayer {
+                id: MASK_AREA_ID,
+                pixels: &m.hidden,
+                opacity: MASK_AREA_OPACITY,
+                tint: Some([0.0, 0.0, 1.0]),
+            });
+        }
+        Frame { canvas: self.document.size(), paper: None, layers, revision: self.revision }
     }
 }
 

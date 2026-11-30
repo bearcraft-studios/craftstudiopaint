@@ -536,6 +536,54 @@ const LAUNCHER_GAP: f32 = 25.0 / 1.5;
 /// The transform's box (measured: a 1 px `#0097FF` line, discs `#52A3D9` with a white rim at the
 /// corners and the sides' middles, the turning handle above the top's middle on a line, a "+" in
 /// the middle) and its bar under the box (settings, OK, Cancel).
+/// The object tool's picked lines (measured): a thin red line along each path, its control points
+/// (white discs with a red rim, the one last pressed green), a thin box round the paths and the
+/// box with its handles and turning handle round them, as the transform's.
+fn object_box(out: &mut Out, d: f32, f: &crate::editor::object::ObjectFrame, canvas: R) {
+    out.clip(canvas);
+    for path in &f.paths {
+        for w in path.windows(2) {
+            if let [a, b] = w {
+                out.line(a.x / d, a.y / d, b.x / d, b.y / d, OBJECT_PATH, 1.0 / d.max(1.0));
+            }
+        }
+    }
+    let quad = |out: &mut Out, q: &[Vec2; 4]| {
+        for i in 0..4 {
+            let (Some(&a), Some(&b)) = (q.get(i), q.get((i + 1) % 4)) else { continue };
+            out.line(a.x / d, a.y / d, b.x / d, b.y / d, OBJECT_BOX, 1.0 / d.max(1.0) * 1.5);
+        }
+    };
+    quad(out, &f.inner);
+    quad(out, &f.corners);
+    let p: Vec<(f32, f32)> = f.corners.iter().map(|c| (c.x / d, c.y / d)).collect();
+    if let (Some(&tl), Some(&tr), Some(&br), Some(&bl)) = (p.first(), p.get(1), p.get(2), p.get(3)) {
+        let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let top = mid(tl, tr);
+        let (tx, ty) = (f.turn.x / d, f.turn.y / d);
+        out.line(top.0, top.1, tx, ty, OBJECT_BOX, 1.0);
+        for (x, y) in [tl, top, tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)] {
+            out.disc(x, y, 4.0, 0xFFFFFF);
+            out.disc(x, y, 3.4, 0x52A3D9);
+        }
+        out.disc(tx, ty, 4.0, 0x5CA8DB);
+        out.disc(tx, ty, 3.3, 0xFFFFFF);
+    }
+    for (i, q) in f.points.iter().enumerate() {
+        let (x, y) = (q.x / d, q.y / d);
+        out.disc(x, y, 3.7, OBJECT_POINT_RIM);
+        out.disc(x, y, 3.0, if f.chosen == Some(i) { OBJECT_POINT_CHOSEN } else { 0xFFFFFF });
+    }
+    out.unclip();
+}
+
+/// The object tool's colours (measured): the boxes, the path line, the points' rim and the point
+/// last pressed.
+const OBJECT_BOX: u32 = 0x0097FF;
+const OBJECT_PATH: u32 = 0xFF4433;
+const OBJECT_POINT_RIM: u32 = 0xFF4433;
+const OBJECT_POINT_CHOSEN: u32 = 0x00D123;
+
 fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Vec2, canvas: R, th: &Theme) {
     let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
     let (tx, ty) = (turn.x / d, turn.y / d);
@@ -660,6 +708,9 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         }
     }
     out.unclip();
+    if let Some(f) = e.object_frame() {
+        object_box(out, d, &f, canvas);
+    }
     if let Some((corners, turn)) = e.transform_frame() {
         transform_box(out, d, &corners, turn, canvas, th);
         if let Some((cols, rows, pts)) = e.transform_mesh_screen() {

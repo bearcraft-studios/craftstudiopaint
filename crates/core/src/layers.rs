@@ -43,6 +43,22 @@ pub enum LayerAction {
     EditMask,
     /// Shows or hides the paper.
     Paper,
+    /// Merges the chosen layer into the one under it.
+    MergeDown,
+    /// Merges the layers selected.
+    MergeSelected,
+    /// Merges every shown layer and the paper.
+    MergeVisible,
+    /// Makes the chosen layer a raster layer.
+    Rasterize,
+    /// Works the mask into the layer.
+    ApplyMask,
+    /// A mask hiding what is outside the selection.
+    MaskOutside,
+    /// A mask hiding what is selected.
+    MaskSelection,
+    /// Shows the masked area tinted.
+    ShowMaskArea,
 }
 
 /// A button of the panel: its action, label, whether it is on and whether it can be used.
@@ -176,6 +192,8 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
         b(LayerAction::EditMask, "Edit mask", e.on_mask(), has_mask && paintable),
         b(LayerAction::LayerColour, "Layer colour", flag(|l| l.colour.on), true),
         b(LayerAction::Paper, "Paper", d.paper.visible, true),
+        b(LayerAction::MergeDown, "Merge with layer below", false, e.can_merge_down()),
+        b(LayerAction::ApplyMask, "Apply mask to layer", false, has_mask && !layer.is_some_and(|l| l.locked)),
     ];
     let text = layer.and_then(|l| l.text.as_ref()).map(|t| t.text.clone());
     LayerPanel { rows, modes, mode, opacity, buttons, text }
@@ -233,6 +251,18 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
         LayerAction::Paper => {
             let shown = e.document().paper.visible;
             e.set_paper_visible(!shown)
+        }
+        LayerAction::MergeDown => e.merge_down(),
+        LayerAction::MergeSelected => e.merge_selected(),
+        LayerAction::MergeVisible => e.merge_visible(),
+        LayerAction::Rasterize => e.rasterize_layer(),
+        LayerAction::ApplyMask => e.apply_mask(),
+        LayerAction::MaskOutside => e.mask_selection(true),
+        LayerAction::MaskSelection => e.mask_selection(false),
+        LayerAction::ShowMaskArea => {
+            let on = !e.show_mask_area();
+            e.set_show_mask_area(on);
+            true
         }
     }
 }

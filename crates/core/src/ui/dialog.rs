@@ -94,6 +94,14 @@ pub enum Dialog {
         delete: bool,
         name: String,
     },
+    /// The colour sets being edited (OK keeps them, Cancel drops the changes).
+    ColourSets(ColourSets),
+}
+
+/// The Edit color sets dialog's sets as they are being edited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColourSets {
+    pub colours: crate::colours::Colours,
 }
 
 /// The tool properties dialog's values (measured: name, its processes, its icon, its icon colour).
@@ -178,6 +186,7 @@ impl Dialog {
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
             (Dialog::Adjust(a), FieldId::Adjust(i)) => a.field(usize::from(i)),
             (Dialog::ToolProps(t), FieldId::DialogName) => t.name.clone(),
+            (Dialog::ColourSets(d), FieldId::DialogName) => d.colours.set().map_or(String::new(), |s| s.name.clone()),
             _ => String::new(),
         }
     }
@@ -188,6 +197,11 @@ impl Dialog {
             if let Ok(v) = text.trim().replace(',', ".").parse::<f32>() {
                 a.set(usize::from(i), v);
             }
+            return;
+        }
+        if let (Dialog::ColourSets(d), FieldId::DialogName) = (&mut *self, id) {
+            let name: String = text.chars().filter(|c| !c.is_control()).take(64).collect();
+            d.colours.rename_set(&name);
             return;
         }
         if let (Dialog::ToolProps(t), FieldId::DialogName) = (&mut *self, id) {
@@ -326,6 +340,7 @@ impl Dialog {
             Dialog::About => "About",
             Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
             Dialog::ToolProps(_) => "Tool Properties",
+            Dialog::ColourSets(_) => "Edit color sets",
             Dialog::Message(_) | Dialog::SavePrompt { .. } | Dialog::Confirm { .. } => crate::APP_NAME,
         }
     }
@@ -350,6 +365,8 @@ impl Dialog {
             Dialog::ToolProps(_) => (474.0, 216.0),
             Dialog::Confirm { delete: true, .. } => (316.0, 116.0),
             Dialog::Confirm { .. } => (377.3, 116.0),
+            // measured: 571 × 494 px at 150 %
+            Dialog::ColourSets(_) => (571.0 / 1.5, 494.0 / 1.5),
         }
     }
 
@@ -368,6 +385,10 @@ impl Dialog {
         }
         if let Dialog::ToolProps(t) = self {
             tool_props(out, r, t, self.title(), th, field);
+            return;
+        }
+        if let Dialog::ColourSets(d) = self {
+            colour_sets(out, r, d, th, field);
             return;
         }
         if let Dialog::Adjust(a) = self {
@@ -560,7 +581,11 @@ impl Dialog {
                     checkbox(out, form.x, form.y + 86.0, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
                 }
             }
-            Dialog::SavePrompt { .. } | Dialog::Adjust(_) | Dialog::ToolProps(_) | Dialog::Confirm { .. } => {}
+            Dialog::SavePrompt { .. }
+            | Dialog::Adjust(_)
+            | Dialog::ToolProps(_)
+            | Dialog::Confirm { .. }
+            | Dialog::ColourSets(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
                 out.text(
@@ -740,6 +765,63 @@ fn tool_props(out: &mut Out, r: R, t: &ToolProps, title_text: &str, th: &Theme, 
     let bx = r.right() - 14.7 - 80.0;
     super::adjust::button(out, R::new(bx, r.y + 34.7, 80.0, 24.0), "OK", Some(Action::DialogOk), true, th);
     super::adjust::button(out, R::new(bx, r.y + 64.7, 80.0, 24.0), "Cancel", Some(Action::DialogCancel), false, th);
+}
+
+/// The Edit color sets dialog (measured, units = px / 1.5): a 24-unit title bar and a 5.3-unit
+/// frame; the sets' list at the left (from 15.3, 179 wide with its scroll bar, 279 tall, rows 34.7
+/// with a ≡ handle at the right, the shown set chosen); at the right buttons 158.7 × 24, 30 apart:
+/// OK, Cancel | Create new set, Add standard set, Duplicate set, Delete | Rename. A set's name is
+/// renamed in its row's field.
+fn colour_sets(out: &mut Out, r: R, d: &ColourSets, th: &Theme, field: Option<FieldId>) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.header);
+    let (title, rest) = r.split_top(24.0);
+    out.text(title, "Edit color sets", TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    let body = R::new(rest.x + PROMPT_FRAME, rest.y, rest.w - 2.0 * PROMPT_FRAME, rest.h - PROMPT_FRAME);
+    out.rect(body, th.bar);
+    let list = R::new(r.x + 15.3, r.y + 34.7, 179.3, 279.3);
+    out.rect(list, th.list);
+    out.rect(R::new(list.right() - 8.0, list.y, 8.0, list.h), th.scroll_track);
+    let row_h = 34.7;
+    out.clip(list);
+    for (i, s) in d.colours.sets.iter().enumerate() {
+        let row = R::new(list.x, list.y + i as f32 * (row_h + 1.0), list.w - 9.0, row_h);
+        if row.y > list.bottom() {
+            break;
+        }
+        if i == d.colours.current {
+            out.rect(row, th.chosen_row);
+        }
+        if i == d.colours.current && field == Some(FieldId::DialogName) {
+            let f = R::new(row.x + 3.0, row.y + 6.0, row.w - 30.0, row.h - 12.0);
+            out.rect(f, th.field);
+            out.hit(f, Hit::Field(FieldId::DialogName));
+        } else {
+            out.text(R::new(row.x + 6.0, row.y, row.w - 34.0, row.h), s.name.clone(), TEXT, th.text, Align::Left);
+        }
+        for k in 0..3 {
+            let y = row.y + row.h / 2.0 - 3.0 + k as f32 * 3.0;
+            out.rect(R::new(row.right() - 22.0, y, 9.0, 1.0), 0xBBBBBB);
+        }
+        out.hit(row, Hit::ColourSetRow(i.min(255) as u8));
+    }
+    out.unclip();
+    let bx = r.right() - PROMPT_FRAME - 15.3 - 158.7;
+    let button = |out: &mut Out, y: f32, label: &str, action: Action, default: bool, on: bool| {
+        let b = R::new(bx, r.y + y, 158.7, 24.0);
+        super::adjust::button(out, b, label, on.then_some(action), default, th);
+    };
+    let many = d.colours.sets.len() > 1;
+    button(out, 34.7, "OK", Action::DialogOk, true, true);
+    button(out, 64.7, "Cancel", Action::DialogCancel, false, true);
+    button(out, 100.0, "Create new set", Action::ColourSetsNew, false, true);
+    button(out, 130.0, "Add standard set", Action::ColourSetsStandard, false, true);
+    button(out, 160.0, "Duplicate set", Action::ColourSetsDuplicate, false, true);
+    button(out, 190.0, "Delete", Action::ColourSetsDelete, false, many);
+    button(out, 224.7, "Rename", Action::ColourSetsRename, false, true);
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod colours;
 pub mod commands;
 pub mod detail;
 pub mod editor;

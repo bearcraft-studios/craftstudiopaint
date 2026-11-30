@@ -148,6 +148,11 @@ pub(crate) const APP_MENU: u8 = 101;
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
 
+/// The tool palette's slot holding the operation tool.
+pub fn operation_slot() -> usize {
+    palettes::SLOTS.iter().position(|s| s.name == "Operation").unwrap_or(0)
+}
+
 /// The interface's state.
 pub struct Ui {
     pub(crate) theme: ThemeKind,
@@ -213,6 +218,8 @@ pub struct Ui {
     pub(crate) show_category: bool,
     /// A sub tool being dragged along its list: which, and where the pointer is.
     pub(crate) reorder: Option<(usize, f32)>,
+    /// A layer row dragged along the layer list: its layer and where the pointer is.
+    pub(crate) layer_drag: Option<(u64, f32)>,
     /// The dynamics popup open for this setting.
     pub(crate) dynamics: Option<u32>,
     /// The starting and ending targets' popup open.
@@ -261,6 +268,7 @@ impl Ui {
             advanced: None,
             show_category: false,
             reorder: None,
+            layer_drag: None,
             dynamics: None,
             targets: false,
         }
@@ -418,6 +426,16 @@ impl Ui {
         self.bump();
     }
 
+    /// Takes up the tool palette's slot `i` (as a press on it does; the apps' snapshots).
+    pub fn take_slot(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        self.select_slot(e, t, i);
+    }
+
+    /// Shows layer `id`'s row dragged to `y` (as a drag along the list does; the snapshots).
+    pub fn show_layer_drag(&mut self, id: u64, y: f32) {
+        self.layer_drag = Some((id, y));
+    }
+
     /// Opens dropdown `id`'s list, as a press on it does (the apps' snapshots).
     pub fn open_choice(&mut self, e: &mut Editor, t: &mut Touches, id: ChoiceId) {
         self.relayout(e, t);
@@ -561,6 +579,11 @@ impl Ui {
                         e.tools_mut().select_sub_tool(usize::from(i));
                     }
                     self.reorder = Some((usize::from(i), y));
+                } else if let Hit::LayerRow(id) = p.hit
+                    && ev.kind != PointerKind::Touch
+                    && (self.layer_drag.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
+                {
+                    self.layer_drag = Some((id, y));
                 } else if let Some(s) = p.scrolling {
                     self.scroll_by(s, p.last.1 - y);
                 } else if let Some(s) = p.under
@@ -588,6 +611,10 @@ impl Ui {
                 if let Some((from, _)) = self.reorder.take() {
                     let to = self.drop_slot(y);
                     e.tools_mut().move_sub_tool(from, to);
+                } else if let Some((id, _)) = self.layer_drag.take() {
+                    if let Some((target, drop)) = self.layer_drop(e, y) {
+                        e.move_layer_to(id, target, drop);
+                    }
                 } else if !p.hit.drags() && p.scrolling.is_none() {
                     // it acts when let go over what it pressed (a menu's item: over any item)
                     self.relayout(e, t);
@@ -609,6 +636,7 @@ impl Ui {
                 if took {
                     self.press = None;
                     self.reorder = None;
+                    self.layer_drag = None;
                     self.bump();
                 }
                 took
@@ -907,6 +935,12 @@ impl Ui {
                 if palettes::slot_mode(self.slot) == ToolMode::Draw {
                     e.tools_mut().select_sub_tool(i as usize);
                 } else {
+                    if matches!(t.mode, ToolMode::Operation(0)) {
+                        e.unpick();
+                        if e.transforming() {
+                            e.transform_commit();
+                        }
+                    }
                     self.mode_sub = i;
                     t.mode = palettes::slot_sub_mode(self.slot, i);
                 }
@@ -961,12 +995,43 @@ impl Ui {
                 }
             }
             Hit::Swatch(i) => {
-                if let Some(c) = palettes::SWATCHES.get(i as usize) {
-                    self.set_colour(e, Rgba::from_rgb_hex(*c));
+                let mut chosen = None;
+                e.edit_colours(|c, _| {
+                    chosen = c.choose(usize::from(i));
+                    chosen.is_some()
+                });
+                if let Some(c) = chosen {
+                    self.set_colour(e, Rgba::from_rgb_hex(c));
+                }
+            }
+            Hit::HistorySwatch(i) => {
+                if let Some(c) = e.colours().history.get(usize::from(i)).copied() {
+                    self.set_colour(e, Rgba::from_rgb_hex(c));
+                }
+            }
+            Hit::ColourSetRow(i) => {
+                if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
+                    d.colours.show_set(usize::from(i));
                 }
             }
             Hit::LayerRow(id) => {
-                layers::select(e, id);
+                // Ctrl adds the layer to those selected (or takes it out), Shift selects the run
+                if t.keys.ctrl {
+                    e.toggle_selected(id);
+                } else if t.keys.shift {
+                    e.select_range(id);
+                } else {
+                    layers::select(e, id);
+                }
+            }
+            Hit::LayerTick(id) => {
+                e.toggle_selected(id);
+            }
+            Hit::LayerThumb(id, mask) => {
+                if id != e.layer() {
+                    layers::select(e, id);
+                }
+                e.edit_mask(mask);
             }
             Hit::HistoryRow(i) => {
                 e.go_to_step(usize::from(i));
@@ -1269,6 +1334,45 @@ impl Ui {
                 self.dialog = Some(Dialog::ToolProps(self.tool_props(e, duplicate)));
                 self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
             }
+            Action::ColourAdd => {
+                e.edit_colours(|c, main| c.add(main));
+            }
+            Action::ColourReplace => {
+                e.edit_colours(|c, main| c.replace(main));
+            }
+            Action::ColourDelete => {
+                e.edit_colours(|c, _| c.delete());
+            }
+            Action::ColourSetsDialog => {
+                self.dialog = Some(Dialog::ColourSets(dialog::ColourSets { colours: e.colours().clone() }));
+            }
+            Action::ColourSetsNew
+            | Action::ColourSetsStandard
+            | Action::ColourSetsDuplicate
+            | Action::ColourSetsDelete
+            | Action::ColourSetsRename => {
+                if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
+                    let c = &mut d.colours;
+                    match a {
+                        Action::ColourSetsNew => {
+                            let n =
+                                (1..).find(|n| !c.sets.iter().any(|s| s.name == format!("Color set {n}"))).unwrap_or(1);
+                            c.new_set(&format!("Color set {n}"));
+                        }
+                        Action::ColourSetsStandard => c.add_basic_set(),
+                        Action::ColourSetsDuplicate => {
+                            c.duplicate_set();
+                        }
+                        Action::ColourSetsDelete => {
+                            c.delete_set();
+                        }
+                        _ => {
+                            let name = c.set().map_or(String::new(), |s| s.name.clone());
+                            self.field = Some((FieldId::DialogName, name));
+                        }
+                    }
+                }
+            }
             Action::IconMainColour => {
                 let c = e.colour().rgb_hex();
                 if let Some(Dialog::ToolProps(t)) = self.dialog.as_mut()
@@ -1288,6 +1392,13 @@ impl Ui {
     fn dialog_ok(&mut self, e: &mut Editor) {
         let Some(d) = self.dialog.take() else { return };
         match d {
+            Dialog::ColourSets(d) => {
+                e.edit_colours(|c, _| {
+                    let changed = *c != d.colours;
+                    *c = d.colours;
+                    changed
+                });
+            }
             Dialog::NewCanvas(n) => {
                 self.last_new = Some(n.clone());
                 let mut doc = craftstudiopaint_engine::document::Document::new(n.width, n.height, n.dpi);
@@ -1510,6 +1621,13 @@ impl Ui {
             e.text_commit();
         }
         e.cancel_job();
+        // leaving the object tool: its lines let go, a layer it put in the transform box kept
+        if matches!(t.mode, ToolMode::Operation(_)) {
+            e.unpick();
+            if e.transforming() {
+                e.transform_commit();
+            }
+        }
         match palettes::SLOTS.get(i as usize) {
             Some(s) if s.mode != ToolMode::Draw => {
                 self.slot = i;
@@ -1575,6 +1693,35 @@ impl Ui {
             }
         }
         rows.last().map_or(0, |(i, _)| usize::from(*i) + 1)
+    }
+
+    /// Where a layer row dragged to `y` lands: beside the row under it (above in its top half,
+    /// below in its bottom half) or, in a folder's middle third, into the folder.
+    pub(crate) fn layer_drop(&self, e: &Editor, y: f32) -> Option<(u64, craftstudiopaint_engine::document::Drop)> {
+        use craftstudiopaint_engine::document::Drop;
+        let mut rows: Vec<(u64, R)> = self
+            .hits
+            .iter()
+            .filter_map(|(r, h)| if let Hit::LayerRow(i) = h { Some((*i, *r)) } else { None })
+            .collect();
+        rows.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+        let first = rows.first().copied()?;
+        if y < first.1.y {
+            return Some((first.0, Drop::Above));
+        }
+        for (id, r) in &rows {
+            if y < r.y || y >= r.bottom() + 2.0 {
+                continue;
+            }
+            let folder = e.document().layer(*id).is_some_and(|l| l.is_folder());
+            let t = (y - r.y) / r.h.max(1.0);
+            return Some(match (folder, t) {
+                (true, t) if (1.0 / 3.0..2.0 / 3.0).contains(&t) => (*id, Drop::Into),
+                (_, t) if t < 0.5 => (*id, Drop::Above),
+                _ => (*id, Drop::Below),
+            });
+        }
+        rows.last().map(|(id, _)| (*id, Drop::Below))
     }
 
     fn drag(&mut self, e: &mut Editor, t: &mut Touches, x: f32, y: f32) {
@@ -1877,6 +2024,10 @@ impl Ui {
                 self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id))
             }
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
+            ChoiceId::ColourSet => {
+                let c = e.colours();
+                (c.sets.iter().map(|s| s.name.clone()).collect(), Some(c.current))
+            }
             ChoiceId::Expression => {
                 let now = e.document().layer(e.layer()).map_or(0, |l| l.expression.index());
                 (craftstudiopaint_engine::fills::Expression::NAMES.iter().map(|n| (*n).to_owned()).collect(), Some(now))
@@ -1908,6 +2059,9 @@ impl Ui {
             }
             ChoiceId::CopyValue(item) => {
                 crate::detail::copy_value(e, item, i);
+            }
+            ChoiceId::ColourSet => {
+                e.edit_colours(|c, _| c.show_set(i));
             }
         }
     }

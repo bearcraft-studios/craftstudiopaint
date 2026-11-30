@@ -101,6 +101,18 @@ pub enum Action {
     ToolProperties,
     /// The tool properties dialog's icon colour takes the main colour.
     IconMainColour,
+    /// The colour set's foot: the main colour added in front of the chosen tile, put in the chosen
+    /// tile, or the chosen tile deleted.
+    ColourAdd,
+    ColourReplace,
+    ColourDelete,
+    /// The Edit color sets dialog, and its buttons.
+    ColourSetsDialog,
+    ColourSetsNew,
+    ColourSetsStandard,
+    ColourSetsDuplicate,
+    ColourSetsDelete,
+    ColourSetsRename,
     /// View › Snap › Snap to rulers on or off.
     SnapRulers,
     /// The dynamics popup closed (a press outside it), and the starting and ending targets'.
@@ -156,6 +168,7 @@ pub enum ScrollId {
     Settings,
     BrushSizes,
     ColourSet,
+    ColourHistory,
     Layers,
     History,
     /// The font list.
@@ -179,6 +192,8 @@ pub enum ChoiceId {
     Expression,
     /// An advanced setting's ▶ menu: where its value is copied to.
     CopyValue(u32),
+    /// The colour set shown.
+    ColourSet,
 }
 
 /// A checkbox.
@@ -290,13 +305,21 @@ pub enum Hit {
     /// An item of the open list.
     PopupItem(u16),
     BrushPreset(u8),
-    Swatch(u8),
+    Swatch(u16),
+    /// A tile of the colour history.
+    HistorySwatch(u16),
+    /// A set's row in the Edit color sets dialog.
+    ColourSetRow(u8),
     ColourRing,
     ColourSquare,
     LayerRow(u64),
     /// A row of the History palette: the state after that many steps.
     HistoryRow(u16),
     LayerEye(u64),
+    /// The tick box of a row: the layer joins the layers selected, or leaves them.
+    LayerTick(u64),
+    /// A row's thumbnail: the layer's picture (false) or its mask (true) is worked on.
+    LayerThumb(u64, bool),
     LayerFolder(u64),
     PaperEye,
     /// The navigator's preview: the view goes where it is pressed.

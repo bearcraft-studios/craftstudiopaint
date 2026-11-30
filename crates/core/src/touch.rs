@@ -156,6 +156,9 @@ pub enum ToolMode {
     Eyedropper,
     /// Drags out a ruler of this kind (the ruler tool's sub tools, in order).
     Ruler(u8),
+    /// The operation tool's sub tools, in order: 0 object (picks and changes lines and
+    /// layers), 1 select layer (a press chooses the layer drawn there).
+    Operation(u8),
 }
 
 /// A pen or mouse drag moving the view while keys are held.
@@ -184,6 +187,8 @@ pub struct Touches {
     picking: Option<u64>,
     /// The pointer dragging out a ruler.
     ruling: Option<u64>,
+    /// The pointer working the object tool.
+    operating: Option<u64>,
     /// Wheel notches turned but not yet acted on (a trackpad turns it a little at a time).
     wheel: f32,
     pub keys: HeldKeys,
@@ -215,6 +220,12 @@ impl Touches {
         // Shift and Alt add to or take from a selection, and square a shape
         e.set_held(self.keys.shift, self.keys.alt);
         match ev.phase {
+            Phase::Down if self.keys.ctrl && self.keys.shift && self.mode == ToolMode::Draw => {
+                // Ctrl + Shift and a press chooses the layer drawn there (measured)
+                if let Some(p) = e.screen_to_canvas(at) {
+                    e.pick_layer_at(p);
+                }
+            }
             Phase::Down => {
                 // the pen takes over from a finger drawing
                 if self.drawing.is_some() {
@@ -275,6 +286,28 @@ impl Touches {
             return true;
         }
         if matches!(self.mode, ToolMode::Ruler(_)) {
+            return true;
+        }
+        if let ToolMode::Operation(sub) = self.mode {
+            match (sub, ev.phase) {
+                (0, Phase::Down) if self.operating.is_none() => {
+                    self.operating = e.object_press(at).then_some(ev.id);
+                }
+                (1, Phase::Down) => {
+                    if let Some(p) = e.screen_to_canvas(at) {
+                        e.pick_layer_at(p);
+                    }
+                }
+                (_, Phase::Move) if self.operating == Some(ev.id) => e.object_to(at),
+                (_, Phase::Up | Phase::Cancel) if self.operating == Some(ev.id) => {
+                    if ev.phase == Phase::Up {
+                        e.object_to(at);
+                    }
+                    e.object_release();
+                    self.operating = None;
+                }
+                _ => {}
+            }
             return true;
         }
         match self.picking {
@@ -399,6 +432,10 @@ impl Touches {
                     if self.ruling.take().is_some() {
                         e.ruler_cancel();
                     }
+                    // and the object tool's drag ends where it got to
+                    if self.operating.take().is_some() {
+                        e.object_release();
+                    }
                     if let Some((id, began)) = self.drawing
                         && self.fingers.iter().any(|f| f.id == id)
                     {
@@ -425,7 +462,10 @@ impl Touches {
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     e.stroke_to(at, ev.pen_state(1.0));
                 } else if self.gesture.is_none()
-                    && (self.view_drag.is_some() || self.picking == Some(ev.id) || self.ruling == Some(ev.id))
+                    && (self.view_drag.is_some()
+                        || self.picking == Some(ev.id)
+                        || self.ruling == Some(ev.id)
+                        || self.operating == Some(ev.id))
                 {
                     self.tool_job(e, ev, at);
                 } else if self.gesture.is_some() {
@@ -436,7 +476,10 @@ impl Touches {
             Phase::Up | Phase::Cancel => {
                 let known = self.fingers.iter().any(|f| f.id == ev.id);
                 if self.gesture.is_none()
-                    && (self.view_drag.is_some() || self.picking == Some(ev.id) || self.ruling == Some(ev.id))
+                    && (self.view_drag.is_some()
+                        || self.picking == Some(ev.id)
+                        || self.ruling == Some(ev.id)
+                        || self.operating == Some(ev.id))
                 {
                     self.tool_job(e, ev, at);
                 }

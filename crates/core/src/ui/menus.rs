@@ -73,6 +73,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
     let has_mask = layer.is_some_and(|l| l.mask.is_some());
     let adjustable = e.can_adjust();
     let flag = |f: fn(&craftstudiopaint_engine::document::Layer) -> bool| layer.is_some_and(f);
+    let selected = e.selection().is_some();
+    let editable = layer.is_some_and(|l| !l.locked);
     match index {
         0 => {
             let mut v = vec![
@@ -177,8 +179,13 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
             sub(
                 "Layer Mask",
                 vec![
-                    item("Create Layer Mask", "", Action::Layer(LayerAction::Mask), !has_mask),
+                    item("Mask Outside Selection", "", Action::Layer(LayerAction::MaskOutside), selected && editable),
+                    item("Mask Selection", "", Action::Layer(LayerAction::MaskSelection), selected && editable),
+                    sep(),
+                    item("Create Layer Mask", "", Action::Layer(LayerAction::Mask), !has_mask && editable),
                     item("Delete Mask", "", Action::Layer(LayerAction::Mask), has_mask),
+                    item("Apply Mask to Layer", "", Action::Layer(LayerAction::ApplyMask), has_mask && editable),
+                    sep(),
                     checked(
                         "Enable Mask",
                         "",
@@ -186,9 +193,26 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                         has_mask,
                         flag(|l| l.mask.as_ref().is_some_and(|m| m.enabled)),
                     ),
+                    checked(
+                        "Show Mask Area",
+                        "",
+                        Action::Layer(LayerAction::ShowMaskArea),
+                        has_mask,
+                        e.show_mask_area(),
+                    ),
                     checked("Edit Mask", "", Action::Layer(LayerAction::EditMask), has_mask && paintable, e.on_mask()),
                 ],
             ),
+            item("Rasterize", "", Action::Layer(LayerAction::Rasterize), e.can_rasterize()),
+            sep(),
+            item("Merge with layer below", "Ctrl+E", Action::Layer(LayerAction::MergeDown), e.can_merge_down()),
+            item(
+                "Merge selected layers",
+                "Shift+Alt+E",
+                Action::Layer(LayerAction::MergeSelected),
+                e.can_merge_selected(),
+            ),
+            item("Merge visible layers", "Ctrl+Shift+E", Action::Layer(LayerAction::MergeVisible), true),
             sep(),
             checked("Clip to Layer Below", "Ctrl+Alt+G", Action::Layer(LayerAction::Clip), true, flag(|l| l.clip)),
             checked("Set as Reference Layer", "", Action::Layer(LayerAction::Reference), true, flag(|l| l.reference)),
@@ -298,6 +322,9 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (true, true, false, "N") => Action::Layer(LayerAction::NewLayer),
         (true, false, true, "G") => Action::Layer(LayerAction::Clip),
         (true, false, false, "B") => Action::Layer(LayerAction::LayerColour),
+        (true, false, false, "E") => Action::Layer(LayerAction::MergeDown),
+        (false, true, true, "E") => Action::Layer(LayerAction::MergeSelected),
+        (true, true, false, "E") => Action::Layer(LayerAction::MergeVisible),
         (false, false, false, "DELETE" | "BACKSPACE") | (true, false, false, "DELETE" | "BACKSPACE") => Action::Clear,
         (false, false, true, "DELETE" | "BACKSPACE") => Action::Fill,
         (false, false, false, "X") => Action::SwapColours,
