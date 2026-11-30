@@ -21,6 +21,7 @@ pub mod optools;
 pub mod paint;
 pub mod random;
 pub mod raster;
+pub mod rulers;
 pub mod selection;
 pub mod stroke;
 pub mod subtool;

@@ -11,6 +11,11 @@ use crate::subtool::BrushSettings;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubTool {
     pub name: String,
+    /// The default sub tool it was made from (its own name for a default one): copies and renamed
+    /// ones are kept by it.
+    pub origin: String,
+    /// The colour its icon is drawn on (`0xRRGGBB`), if one was set.
+    pub icon_colour: Option<u32>,
     pub settings: BrushSettings,
     pub initial: BrushSettings,
     pub op: Option<OpSettings>,
@@ -67,6 +72,8 @@ impl ToolSet {
                     let carried = s.carrier.unwrap_or_else(optools::carrier);
                     SubTool {
                         name: s.name.to_owned(),
+                        origin: s.name.to_owned(),
+                        icon_colour: None,
                         initial: carried.clone(),
                         settings: carried,
                         op_initial: Some(s.settings.clone()),
@@ -104,6 +111,8 @@ impl ToolSet {
                                 let settings = (s.settings)();
                                 SubTool {
                                     name: s.name.to_owned(),
+                                    origin: s.name.to_owned(),
+                                    icon_colour: None,
                                     initial: settings.clone(),
                                     settings,
                                     op: None,
@@ -122,6 +131,8 @@ impl ToolSet {
             current,
             fallback: SubTool {
                 name: String::new(),
+                origin: String::new(),
+                icon_colour: None,
                 initial: round.clone(),
                 settings: round,
                 op: None,
@@ -243,6 +254,75 @@ impl ToolSet {
         s.initial = s.settings.clone();
         s.op_initial.clone_from(&s.op);
     }
+
+    fn group_mut(&mut self) -> Option<&mut ToolGroup> {
+        self.tools.get_mut(self.current).and_then(|t| t.groups.get_mut(t.selected))
+    }
+
+    /// `base` if no sub tool of the group in hand has that name, else `base 2`, `base 3`...
+    pub fn free_name(&self, base: &str) -> String {
+        let taken = |n: &str| self.group().is_some_and(|g| g.sub_tools.iter().any(|s| s.name == n));
+        let base = base.trim();
+        let base = if base.is_empty() { "Tool" } else { base };
+        if !taken(base) {
+            return base.to_owned();
+        }
+        (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_default()
+    }
+
+    /// A copy of the sub tool in hand called `name` (made free in its group) at the end of its
+    /// group, chosen (measured); its settings now are the copy's defaults too.
+    pub fn duplicate_sub_tool(&mut self, name: &str, icon_colour: Option<u32>) -> bool {
+        let name = self.free_name(name);
+        let mut copy = self.sub_tool().clone();
+        copy.name = name;
+        copy.icon_colour = icon_colour;
+        let Some(g) = self.group_mut() else { return false };
+        g.sub_tools.push(copy);
+        g.selected = g.sub_tools.len() - 1;
+        true
+    }
+
+    /// The sub tool in hand taken out of its group (never its last one); the one above it is
+    /// chosen (measured).
+    pub fn delete_sub_tool(&mut self) -> bool {
+        let Some(g) = self.group_mut() else { return false };
+        if g.sub_tools.len() < 2 || g.selected >= g.sub_tools.len() {
+            return false;
+        }
+        g.sub_tools.remove(g.selected);
+        g.selected = g.selected.saturating_sub(1).min(g.sub_tools.len() - 1);
+        true
+    }
+
+    /// Moves the group in hand's sub tool `from` to stand before the one now at `to` (`to` past the
+    /// end: last); it is chosen.
+    pub fn move_sub_tool(&mut self, from: usize, to: usize) -> bool {
+        let Some(g) = self.group_mut() else { return false };
+        let n = g.sub_tools.len();
+        if from >= n || to > n || to == from || to == from + 1 {
+            if from < n {
+                g.selected = from;
+            }
+            return false;
+        }
+        let s = g.sub_tools.remove(from);
+        let at = if to > from { to - 1 } else { to };
+        g.sub_tools.insert(at, s);
+        g.selected = at;
+        true
+    }
+
+    /// The sub tool in hand's name (made free in its group) and icon colour.
+    pub fn set_properties(&mut self, name: &str, icon_colour: Option<u32>) -> bool {
+        let now = self.sub_tool().name.clone();
+        let name = if name.trim() == now { now } else { self.free_name(name) };
+        let s = self.sub_tool_mut();
+        let changed = s.name != name || s.icon_colour != icon_colour;
+        s.name = name;
+        s.icon_colour = icon_colour;
+        changed
+    }
 }
 
 #[cfg(test)]
@@ -253,6 +333,40 @@ mod tests {
     fn named<'a>(set: &'a ToolSet, tool: &str, sub: &str) -> &'a BrushSettings {
         let t = &set.tools[set.find(tool).unwrap()];
         &t.groups.iter().flat_map(|g| &g.sub_tools).find(|s| s.name == sub).unwrap().settings
+    }
+
+    #[test]
+    fn sub_tools_are_copied_deleted_moved_and_renamed_in_their_group() {
+        let mut set = ToolSet::defaults();
+        let n = set.group().unwrap().sub_tools.len();
+        let first = set.sub_tool().name.clone();
+        // a copy goes last, chosen, with a free name and the same settings
+        assert!(set.duplicate_sub_tool(&first, Some(0xE03030)));
+        let g = set.group().unwrap();
+        assert_eq!((g.sub_tools.len(), g.selected), (n + 1, n));
+        assert_eq!(set.sub_tool().name, format!("{first} 2"));
+        assert_eq!(set.sub_tool().origin, first);
+        assert_eq!(set.sub_tool().icon_colour, Some(0xE03030));
+        assert_eq!(set.sub_tool().settings, set.group().unwrap().sub_tools[0].settings);
+        assert!(set.duplicate_sub_tool(&first, None));
+        assert_eq!(set.sub_tool().name, format!("{first} 3"));
+        // deleting chooses the one above
+        assert!(set.delete_sub_tool());
+        assert_eq!(set.group().unwrap().selected, n);
+        // moving the last to the top
+        assert!(set.move_sub_tool(n, 0));
+        let g = set.group().unwrap();
+        assert_eq!((g.selected, g.sub_tools[0].name.as_str()), (0, format!("{first} 2").as_str()));
+        // dropped where it already is: nothing moves
+        assert!(!set.move_sub_tool(0, 1) && !set.move_sub_tool(0, 0) && !set.move_sub_tool(99, 0));
+        // renamed to a taken name: made free
+        assert!(set.set_properties(&first, None));
+        assert_eq!(set.sub_tool().name, format!("{first} 3"));
+        // a group's last sub tool stays
+        while set.group().unwrap().sub_tools.len() > 1 {
+            assert!(set.delete_sub_tool());
+        }
+        assert!(!set.delete_sub_tool());
     }
 
     #[test]

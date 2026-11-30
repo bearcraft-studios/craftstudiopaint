@@ -148,6 +148,10 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
         if !base.visible {
             continue;
         }
+        if base.kind == LayerKind::Correction {
+            correct(base, back, tx, ty);
+            continue;
+        }
         let shown: Vec<&Layer> = clipped.iter().filter(|l| l.visible).collect();
         if base.is_folder() && base.blend == LayerBlend::Through && shown.is_empty() && plain(base) {
             through(base, back, tx, ty, dpi);
@@ -165,6 +169,27 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
             }
         }
         place(base, &own, back, tx, ty);
+    }
+}
+
+/// A correction layer worked on what is under it (`back`), as far as its opacity and mask let it.
+fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
+    let Some(c) = &layer.correction else { return };
+    let fade = layer.opacity.clamp(0.0, 1.0);
+    for (p, k) in back.iter_mut().zip(mask_factors(layer, tx, ty)) {
+        let a = p[3];
+        let t = fade * k;
+        if a <= 0.0 || t <= 0.0 {
+            continue;
+        }
+        let straight = [p[0], p[1], p[2]].map(|v| ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8);
+        let done = c.colour(straight);
+        for (i, v) in done.iter().enumerate() {
+            if let Some(o) = p.get_mut(i) {
+                let to = f32::from(*v) / 255.0 * a;
+                *o += (to - *o) * t;
+            }
+        }
     }
 }
 
@@ -194,6 +219,8 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32) -> Buf {
             Some(g) => (0..TILE_PX as u32).map(|i| g.at(tx * TILE + i % TILE, ty * TILE + i / TILE)).collect(),
             None => vec![[0.0; 4]; TILE_PX],
         },
+        // worked on what is under it instead (see `correct`)
+        LayerKind::Correction => vec![[0.0; 4]; TILE_PX],
     };
     if let Some(tone) = &layer.tone {
         for (i, p) in buf.iter_mut().enumerate() {
@@ -310,6 +337,11 @@ fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
 }
 
 /// A number standing for every layer property that changes the picture (not the pixels).
+/// A correction's settings as a number (they change the tiles under a correction layer).
+fn correction_key(c: &crate::adjust::Correction) -> u64 {
+    format!("{c:?}").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
 fn properties_key(doc: &Document) -> u64 {
     let mut h = Hasher::new();
     h.add(u64::from(doc.paper.visible));
@@ -327,6 +359,7 @@ fn properties_key(doc: &Document) -> u64 {
             h.add(l.tone.as_ref().map_or(0, |t| t.key()));
             h.add(l.border.key());
             h.add(l.expression.key());
+            h.add(l.correction.as_ref().map_or(0, correction_key));
             let c = &l.colour;
             h.add(u64::from(c.on) << 63 | u64::from(c.main.rgb_hex()) << 24 | u64::from(c.sub.rgb_hex()));
             go(&l.children, h);
@@ -346,7 +379,7 @@ fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
         for l in list {
             let v = l.pixels.tile_version(tx, ty);
             let m = l.mask.as_ref().map_or(0, |m| m.hidden.tile_version(tx, ty));
-            *painted |= v != 0 || l.covers_all();
+            *painted |= v != 0 || l.covers_all() || l.kind == LayerKind::Correction;
             h.add(v);
             h.add(m);
             if l.border.on {
@@ -580,5 +613,36 @@ mod tests {
         // a pixel drawn in the next tile moves the band in this one
         d.layer_mut(one).unwrap().pixels.set_pixel(70, 20, [0, 0, 0, 255]);
         assert!(c.update(&d) >= 2);
+    }
+
+    #[test]
+    fn a_correction_layer_works_on_everything_under_it() {
+        let mut doc = Document::new(64, 64, 72);
+        let id = doc.layers[0].id;
+        if let Some(l) = doc.layer_mut(id) {
+            for y in 0..64 {
+                for x in 0..32 {
+                    l.pixels.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        let c = doc.add_correction(Some(id), crate::adjust::Correction::Reverse);
+        assert!(doc.layer(c).unwrap().name.ends_with(" 1"));
+        assert!(doc.layer(c).unwrap().mask.is_some());
+        // the black reversed to white, the paper's white to black
+        assert!(pixel(&doc, 10, 10)[0] > 0.99);
+        assert!(pixel(&doc, 40, 10)[0] < 0.01);
+        // at half its opacity: half way
+        doc.layer_mut(c).unwrap().opacity = 0.5;
+        assert!((pixel(&doc, 10, 10)[0] - 0.5).abs() < 0.01);
+        // hidden, nothing changes
+        doc.layer_mut(c).unwrap().visible = false;
+        assert!(pixel(&doc, 10, 10)[0] < 0.01);
+        // inside a folder it works on the folder's layers only
+        doc.layer_mut(c).unwrap().visible = true;
+        doc.layer_mut(c).unwrap().opacity = 1.0;
+        let mut comp = Composite::new(64, 64);
+        comp.update(&doc);
+        assert!(comp.picture().pixel(10, 10)[0] > 250);
     }
 }

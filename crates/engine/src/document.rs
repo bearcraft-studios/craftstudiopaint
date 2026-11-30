@@ -77,6 +77,8 @@ pub enum LayerKind {
     Gradient,
     /// A block of text; its pixels are drawn from it.
     Text,
+    /// A colour correction worked on everything under it (in its folder).
+    Correction,
 }
 
 impl LayerKind {
@@ -88,6 +90,7 @@ impl LayerKind {
             LayerKind::Vector => "vector",
             LayerKind::Fill => "fill",
             LayerKind::Gradient => "gradient",
+            LayerKind::Correction => "correction",
             LayerKind::Text => "text",
         }
     }
@@ -171,6 +174,10 @@ pub struct Layer {
     pub gradient: Option<Gradient>,
     /// A vector layer's strokes, bottom to top.
     pub strokes: Vec<Arc<VectorStroke>>,
+    /// A correction layer's correction.
+    pub correction: Option<crate::adjust::Correction>,
+    /// Its rulers (strokes on it follow them).
+    pub rulers: Vec<crate::rulers::Ruler>,
     /// A text layer's text.
     pub text: Option<TextBox>,
 }
@@ -200,6 +207,8 @@ impl Layer {
             fill: Rgba::WHITE,
             gradient: None,
             strokes: Vec::new(),
+            correction: None,
+            rulers: Vec::new(),
             text: None,
         }
     }
@@ -339,6 +348,7 @@ impl Document {
             LayerKind::Folder => "Folder",
             LayerKind::Fill => "Fill",
             LayerKind::Gradient => "Gradient",
+            LayerKind::Correction => "Correction",
             LayerKind::Raster | LayerKind::Vector | LayerKind::Text => "Layer",
         };
         let mut names = Vec::new();
@@ -404,6 +414,20 @@ impl Document {
             l.tone = Some(Tone::default());
         }
         id
+    }
+
+    /// Adds a correction layer working `correction` above `above`, named after it with the next
+    /// free number, with a mask (measured: "Brightness/Contrast 1").
+    pub fn add_correction(&mut self, above: Option<LayerId>, correction: crate::adjust::Correction) -> LayerId {
+        let mut l = self.make(LayerKind::Correction);
+        let mut names = Vec::new();
+        visit(&self.layers, 0, &mut |_, x| names.push(x.name.clone()));
+        let base = correction.name();
+        let n = (1..).find(|n| !names.contains(&format!("{base} {n}"))).unwrap_or(1);
+        l.name = format!("{base} {n}");
+        l.correction = Some(correction);
+        l.mask = Some(Mask { hidden: Raster::new(self.width, self.height), enabled: true });
+        self.place_above(above, l)
     }
 
     /// Adds a text layer of `text` above `above`, named by what it says; its pixels drawn.
