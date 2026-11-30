@@ -139,6 +139,43 @@ impl FrameBorder {
         divided
     }
 
+    /// Each frame cut into `cols` columns and `rows` rows of equal shares of its bounding box,
+    /// the parts standing the gutters apart (Layer › Ruler/Frame › Divide frame border equally,
+    /// measured: the cuts at the box's even shares, straight across and down). Each frame's parts
+    /// in order, row by row.
+    pub fn divided_equally(&self, cols: u32, rows: u32, across: f32, down: f32) -> Vec<Vec<Vec<Vec2>>> {
+        self.frames
+            .iter()
+            .map(|f| {
+                let one = FrameBorder { frames: vec![f.clone()], ..self.clone() };
+                let Some((x0, y0, x1, y1)) = one.bounds() else { return vec![f.clone()] };
+                let mut parts = one;
+                for c in 1..cols.max(1) {
+                    let x = x0 + (x1 - x0) * c as f32 / cols as f32;
+                    parts.divide(Vec2::new(x, y0 - 1.0), Vec2::new(x, y1 + 1.0), across, down);
+                }
+                for r in 1..rows.max(1) {
+                    let y = y0 + (y1 - y0) * r as f32 / rows as f32;
+                    parts.divide(Vec2::new(x0 - 1.0, y), Vec2::new(x1 + 1.0, y), across, down);
+                }
+                // row by row, left to right
+                let mut frames = parts.frames;
+                let key = |p: &Vec<Vec2>| {
+                    let n = p.len().max(1) as f32;
+                    let c = p.iter().fold(Vec2::ZERO, |a, q| a + *q) * (1.0 / n);
+                    let row = ((c.y - y0) / ((y1 - y0) / rows.max(1) as f32).max(1e-3)).floor();
+                    (row, c.x)
+                };
+                frames.sort_by(|a, b| {
+                    let (ra, xa) = key(a);
+                    let (rb, xb) = key(b);
+                    ra.total_cmp(&rb).then(xa.total_cmp(&xb))
+                });
+                frames
+            })
+            .collect()
+    }
+
     /// What a division along `a` to `b` would cut (see [`FrameBorder::divide`]): the gutter's two
     /// edges inside each frame it crosses from side to side (measured: shown while dragging).
     pub fn cut_edges(&self, a: Vec2, b: Vec2, across: f32, down: f32) -> Vec<(Vec2, Vec2)> {

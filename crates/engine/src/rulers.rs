@@ -276,6 +276,87 @@ impl Ruler {
         Ruler::Perspective { points, guides }
     }
 
+    /// The same perspective ruler with guide `g`'s line turned about its vanishing point to run
+    /// through `to` (the guide's white handle, as the manual says).
+    pub fn with_guide_through(&self, g: usize, to: Vec2) -> Ruler {
+        let Ruler::Perspective { points, guides } = self else { return self.clone() };
+        let mut guides = guides.clone();
+        if let Some(slot) = guides.get_mut(g) {
+            slot.1 = to;
+        }
+        Ruler::Perspective { points: points.clone(), guides }
+    }
+
+    /// The same perspective ruler with guide `g`'s vanishing point slid along the guide to where
+    /// `p` falls on it (its blue handles), the point's other guides keeping their ways.
+    pub fn with_point_along_guide(&self, g: usize, p: Vec2) -> Ruler {
+        let Ruler::Perspective { points, guides } = self else { return self.clone() };
+        let Some((k, through)) = guides.get(g).copied() else { return self.clone() };
+        let Some(vp) = points.get(usize::from(k)).copied() else { return self.clone() };
+        let d = through - vp;
+        let len2 = d.x * d.x + d.y * d.y;
+        if len2 < 1e-9 {
+            return self.clone();
+        }
+        let t = ((p - vp).x * d.x + (p - vp).y * d.y) / len2;
+        // the guide's own point stays where it is (the line through it is the same)
+        let moved = self.with_point_moved(usize::from(k), vp + d * t);
+        moved.with_guide_through(g, through)
+    }
+
+    /// The same perspective ruler without vanishing point `k` and its guides (none left: no
+    /// ruler; measured by the manual: three points become two, two one, one none).
+    pub fn without_point(&self, k: usize) -> Option<Ruler> {
+        let Ruler::Perspective { points, guides } = self else { return Some(self.clone()) };
+        if k >= points.len() {
+            return Some(self.clone());
+        }
+        let mut points = points.clone();
+        points.remove(k);
+        if points.is_empty() {
+            return None;
+        }
+        let guides = guides
+            .iter()
+            .filter(|(i, _)| usize::from(*i) != k)
+            .map(|(i, g)| (if usize::from(*i) > k { i - 1 } else { *i }, *g))
+            .collect();
+        Some(Ruler::Perspective { points, guides })
+    }
+
+    /// The same perspective ruler without guide `g`.
+    pub fn without_guide(&self, g: usize) -> Ruler {
+        let Ruler::Perspective { points, guides } = self else { return self.clone() };
+        let mut guides = guides.clone();
+        if g < guides.len() {
+            guides.remove(g);
+        }
+        Ruler::Perspective { points: points.clone(), guides }
+    }
+
+    /// The same perspective ruler with a guide added along the line from `a` to `b`: to the
+    /// vanishing point that line points at most nearly, through the end farther from it.
+    pub fn with_guide_along(&self, a: Vec2, b: Vec2) -> Ruler {
+        let Ruler::Perspective { points, guides } = self else { return self.clone() };
+        let line = Ruler::Line { a, b };
+        let Some(k) = (0..points.len()).min_by(|x, y| {
+            let d = |i: usize| points.get(i).map_or(f32::INFINITY, |p| line.distance(*p));
+            d(*x).total_cmp(&d(*y))
+        }) else {
+            return self.clone();
+        };
+        let vp = points.get(k).copied().unwrap_or(a);
+        let through = if a.distance(vp) > b.distance(vp) { a } else { b };
+        let mut guides = guides.clone();
+        guides.push((k as u8, through));
+        Ruler::Perspective { points: points.clone(), guides }
+    }
+
+    /// The same ruler moved by `d`.
+    pub fn moved_by(&self, d: Vec2) -> Ruler {
+        self.mapped(|p| p + d)
+    }
+
     /// The same perspective ruler with its eye level moved square to itself by `by` (its first two
     /// points and their guides with it).
     pub fn with_eye_level_moved(&self, by: f32) -> Ruler {
