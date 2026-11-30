@@ -1030,6 +1030,24 @@ fn the_ruler_tool_drags_out_rulers_and_the_snap_menu_turns_snapping_off() {
     assert_eq!(r.e.rulers_shown().len(), 1);
     r.ui.act(&mut r.e, &mut r.t, Action::SnapRulers);
     assert!(!r.e.snap_rulers());
+    // a finger drags one out too (the tablet)
+    let mut t = r.clock;
+    let mut finger = |r: &mut Rig, phase: Phase, x: f32, y: f32| {
+        t += 0.02;
+        let ev = PointerEvent::new(7, phase, PointerKind::Touch, x, y, 1.0, 0.0, t);
+        if !r.ui.pointer(&mut r.e, &mut r.t, &ev) {
+            r.t.handle(&mut r.e, ev);
+        }
+    };
+    finger(&mut r, Phase::Down, c.x + 100.0, c.y + 300.0);
+    for k in 1..=6 {
+        finger(&mut r, Phase::Move, c.x + 100.0 + 50.0 * k as f32, c.y + 310.0);
+    }
+    finger(&mut r, Phase::Up, c.x + 400.0, c.y + 310.0);
+    assert_eq!(r.e.rulers_shown().len(), 2);
+    // back to the drawing tool that was in hand all along: it draws again
+    r.click(Hit::Tool(palettes::slot_of_tool(&r.e.tools().tool().unwrap().name.clone())));
+    assert_eq!(r.t.mode, ToolMode::Draw);
 }
 
 #[test]

@@ -1512,11 +1512,13 @@ impl Ui {
                 t.mode = palettes::slot_sub_mode(i, 0);
             }
             Some(s) => {
-                if let Some(name) = s.tool
-                    && e.select_tool_named(name)
-                {
-                    self.slot = i;
-                    t.mode = ToolMode::Draw;
+                // the tool in hand already (after a view tool or the ruler) takes the slot back too
+                if let Some(name) = s.tool {
+                    e.select_tool_named(name);
+                    if e.tools().tool().is_some_and(|tool| tool.name == name) {
+                        self.slot = i;
+                        t.mode = ToolMode::Draw;
+                    }
                 }
             }
             None => {}

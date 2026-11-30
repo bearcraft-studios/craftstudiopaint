@@ -395,6 +395,10 @@ impl Touches {
                 } else if n == 2 {
                     self.view_drag = None;
                     self.picking = None;
+                    // a second finger calls a ruler being dragged out off
+                    if self.ruling.take().is_some() {
+                        e.ruler_cancel();
+                    }
                     if let Some((id, began)) = self.drawing
                         && self.fingers.iter().any(|f| f.id == id)
                     {
@@ -420,7 +424,9 @@ impl Touches {
                 }
                 if self.drawing.is_some_and(|(id, _)| id == ev.id) {
                     e.stroke_to(at, ev.pen_state(1.0));
-                } else if self.gesture.is_none() && (self.view_drag.is_some() || self.picking == Some(ev.id)) {
+                } else if self.gesture.is_none()
+                    && (self.view_drag.is_some() || self.picking == Some(ev.id) || self.ruling == Some(ev.id))
+                {
                     self.tool_job(e, ev, at);
                 } else if self.gesture.is_some() {
                     self.move_gesture(e);
@@ -429,7 +435,9 @@ impl Touches {
             }
             Phase::Up | Phase::Cancel => {
                 let known = self.fingers.iter().any(|f| f.id == ev.id);
-                if self.gesture.is_none() && (self.view_drag.is_some() || self.picking == Some(ev.id)) {
+                if self.gesture.is_none()
+                    && (self.view_drag.is_some() || self.picking == Some(ev.id) || self.ruling == Some(ev.id))
+                {
                     self.tool_job(e, ev, at);
                 }
                 self.fingers.retain(|f| f.id != ev.id);

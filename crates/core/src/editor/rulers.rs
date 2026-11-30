@@ -81,6 +81,13 @@ impl Editor {
         }
     }
 
+    /// The ruler being dragged out is called off.
+    pub fn ruler_cancel(&mut self) {
+        if self.ruler_drag.take().is_some() {
+            self.mark_changed();
+        }
+    }
+
     /// The ruler is let go: it goes on the chosen layer as an undo step named after its kind
     /// (a press without a drag makes none).
     pub fn ruler_end(&mut self) -> bool {
