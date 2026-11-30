@@ -30,8 +30,10 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   in the built-in open font or any of the system's fonts, listed by `fonts.rs` from the files'
   name tables, read whole only when drawn) or a folder. Each has a blending mode (a folder
   may pass through), an opacity, flags (hidden, clipped to the layer under it, locked,
-  transparency locked, reference, draft), maybe a mask, which keeps what it hides, a layer colour
-  and a tone (screentone) effect (`fills.rs`).
+  transparency locked, reference, draft), maybe a mask, which keeps what it hides, a layer colour,
+  a tone (screentone) effect, a border round its drawing and an expression colour (in colour, in
+  grey or in black and white) (`fills.rs`). Text may be bold, italic (the family's faces, else
+  thickened or slanted), underlined and struck through.
 - **The tools** (`tools.rs`): tools, their groups and sub tools, each sub tool's settings now and
   its defaults; our default set is `defaults.rs` (generated: our own names, pictures and papers).
 - **A sub tool's settings** (`subtool.rs`) follow the sub tool files' model category by category
@@ -63,10 +65,21 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   area (`flood.rs`): the pixels within the tolerance of the one pressed, joined to it or not, gaps
   in the lines up to a width closed, grown or shrunk (square, round, or onto the lines' darkest
   pixels), its edge smoothed; it looks at the editing layer or at the layers worked out together.
+  The closed areas inside a lasso or under a stroke (Enclose and fill, the Leftover pen, Shrink
+  selection) are the areas between the lines that lie wholly inside the shape.
+- **Colour corrections and filters**: `adjust.rs` works a correction pixel by pixel (brightness
+  and contrast, hue / saturation / luminosity, posterization, reverse, level correction, a tone
+  curve through control points, colour balance, binarization), `filters.rs` the ones that look at
+  neighbours (blurs, sharpens, line width); both keep inside the selection. The editor shows a
+  correction set in its dialog on the layer as it was and keeps it as one undo step
+  (`crates/core/src/editor/adjusting.rs`).
+- **Transforms** (`transform.rs`): the drawn or selected part taken off, scaled, turned and moved
+  about its box, resampled four ways and laid back over what stayed; the editor runs the box and
+  its handles (`crates/core/src/editor/transforming.rs`).
 - **Compositing** (`compose.rs`): the paper and the layers are worked out into one picture tile by
-  tile (folders on their own or through, clipping groups, masks, fills and gradients, tones and
-  layer colours, every layer mode in `blend.rs`), again only where a layer's tiles or the layers'
-  properties changed.
+  tile (folders on their own or through, clipping groups, masks, fills and gradients, tones,
+  borders (read across the tiles round each tile), expression and layer colours, every layer mode
+  in `blend.rs`), again only where a layer's tiles or the layers' properties changed.
 - The renderer sends only the tiles whose version changed to the GPU, into a canvas texture with
   smaller copies for zooming out, and draws it through the view (`crates/gpu`). Painting and
   compositing stay on the CPU (testable bit for bit).
@@ -80,7 +93,8 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
     tablet's default workspaces.
   - `build.rs`, `palettes.rs`, `dialog.rs`: a frame as a list of plain shapes (rectangles,
     lines, discs, text, icons, pictures, clips) with the rectangles that take the pointer; menus,
-    the command bar, every palette, the dialogs.
+    the command bar, every palette, the dialogs; `adjust.rs` the colour correction and filter
+    dialogs (their settings, drawn as measured, moved by their title bars).
   - `mod.rs`: the interface's state and what presses, drags, the wheel, keys and typed text do; a
     press on the interface is the interface's, the rest goes to the canvas (`touch.rs`).
   - `icons.rs` + `icon_data.rs`: the icons as shapes on a 24-unit grid (drawn by
