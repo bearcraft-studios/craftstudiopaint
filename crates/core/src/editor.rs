@@ -22,6 +22,7 @@ use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 mod adjusting;
 mod ops;
+mod transforming;
 
 pub use adjusting::Change;
 pub use ops::{Overlay, Selected};
@@ -188,6 +189,8 @@ pub struct Editor {
     text_edit: Option<ops::TextEdit>,
     /// A colour correction or filter being set in its dialog.
     preview: Option<adjusting::Preview>,
+    /// A transform under way.
+    transform: Option<transforming::Transforming>,
     /// Shift and Alt held (they add to or take from a selection, square a shape).
     held: (bool, bool),
     /// Where the pointer hovers over the canvas (canvas pixels), for a polyline's next side.
@@ -229,6 +232,7 @@ impl Editor {
             job: None,
             text_edit: None,
             preview: None,
+            transform: None,
             held: (false, false),
             hover: None,
             revision: 1,
@@ -860,6 +864,10 @@ impl Editor {
     // ---- undo ----
 
     pub fn undo(&mut self) -> bool {
+        // undo while transforming calls the transform off
+        if self.transform_cancel() {
+            return true;
+        }
         self.end_stroke();
         let mut current = self.snapshot();
         if self.history.undo(&mut current) {
@@ -1179,6 +1187,11 @@ impl Editor {
 
     /// A stroke starts, stabilized or not (a mouse's isn't: measured).
     pub fn stroke_begin_as(&mut self, at: Vec2, pen: PenState, stabilized: bool) -> bool {
+        if self.transform.is_some() {
+            // while transforming, the canvas takes the box's handles
+            self.transform_press(at);
+            return true;
+        }
         if self.tools.op().is_some() {
             if self.stroke.is_some() {
                 self.stroke_end();
@@ -1225,6 +1238,10 @@ impl Editor {
 
     /// The stroke goes on to screen point `at`.
     pub fn stroke_to(&mut self, at: Vec2, pen: PenState) {
+        if self.transform_held() {
+            self.transform_drag(at);
+            return;
+        }
         if self.stroke.is_none() && self.job.is_some() {
             self.op_to(at);
             return;
@@ -1291,6 +1308,10 @@ impl Editor {
     /// The stroke ends: its end is worked out (the stabilization's catch-up, the taper, the post
     /// correction, the ending) and it becomes an undo step.
     pub fn stroke_end(&mut self) {
+        if self.transform_held() {
+            self.transform_release();
+            return;
+        }
         if self.stroke.is_none() && self.job.is_some() {
             self.op_end();
             return;
@@ -1386,6 +1407,7 @@ impl Editor {
     /// The stroke is called off (a second finger came: a gesture, not a stroke): the document goes
     /// back to how it was before it.
     pub fn cancel_stroke(&mut self) {
+        self.transform_release();
         if let Some(stroke) = self.stroke.take() {
             self.restore(stroke.before);
         }

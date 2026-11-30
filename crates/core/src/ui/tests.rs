@@ -868,3 +868,55 @@ fn correction_dialogs_preview_keep_and_cancel() {
     r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Reverse));
     assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Reverse Gradient"));
 }
+
+#[test]
+fn scale_rotate_shows_handles_takes_the_settings_and_is_kept_by_enter() {
+    use crate::panels::transform_item;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_all();
+    r.e.shrink_selection(500.0, false, true);
+    r.e.fill_layer(Rgba::BLACK);
+    let id = r.e.layer();
+    // from the launcher's scale/rotate: the selected part
+    r.click(Hit::Act(Action::Transform(0)));
+    assert!(r.e.transforming());
+    let rows: Vec<String> = crate::panels::property_rows(&r.e).into_iter().map(|row| row.label).collect();
+    assert_eq!(
+        rows,
+        [
+            "",
+            "Mode",
+            "Reference point",
+            "Change vector width",
+            "Keep original image",
+            "Scale ratio W",
+            "H",
+            "Keep aspect ratio",
+            "Rotation angle",
+            "Adjust position",
+            "Interpolation method"
+        ]
+    );
+    // W 50 % with the aspect kept: H follows
+    assert!(crate::panels::set_property(&mut r.e, transform_item::SCALE_W, 50.0));
+    let (p, _, _) = r.e.transform_state().expect("transforming");
+    assert_eq!(p.scale, (0.5, 0.5));
+    let b = r.e.document().layer(id).unwrap().pixels.painted_bounds();
+    // (the clear-edged resampling softens a pixel round it)
+    assert!(((b.x1 - b.x0) - 300).abs() <= 2 && ((b.y1 - b.y0) - 100).abs() <= 2, "{b:?}");
+    // dragging inside the box moves it
+    let c = r.e.to_screen().apply(Vec2::new(800.0, 600.0));
+    let to = r.e.to_screen().apply(Vec2::new(900.0, 600.0));
+    r.drag((c.x, c.y), (to.x, to.y));
+    let (p, _, _) = r.e.transform_state().expect("transforming");
+    assert!((p.offset.x - 100.0).abs() < 1.0, "{p:?}");
+    // Enter keeps it: one step
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Enter", false, false, false));
+    assert!(!r.e.transforming());
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Scale/Rotate"));
+    // flip horizontal from the menu waits mirrored; Esc calls it off
+    r.ui.act(&mut r.e, &mut r.t, Action::Transform(1));
+    assert_eq!(r.e.transform_state().map(|s| s.0.scale), Some((-1.0, 1.0)));
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false));
+    assert!(!r.e.transforming());
+}

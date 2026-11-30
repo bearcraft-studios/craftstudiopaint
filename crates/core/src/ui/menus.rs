@@ -106,6 +106,18 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
             item("Fill", "Alt+Del", Action::Fill, paintable),
             sep(),
             sub(
+                "Transform",
+                vec![
+                    item("Scale/Rotate...", "Ctrl+T", Action::Transform(0), adjustable && !e.transforming()),
+                    sep(),
+                    item("Flip Horizontal...", "", Action::Transform(1), adjustable && !e.transforming()),
+                    item("Flip Vertical...", "", Action::Transform(2), adjustable && !e.transforming()),
+                    sep(),
+                    item("OK", "", Action::TransformOk, e.transforming()),
+                    item("Cancel", "", Action::TransformCancel, e.transforming()),
+                ],
+            ),
+            sub(
                 "Tonal Correction",
                 vec![
                     item("Brightness/Contrast...", "", Action::Adjust(AdjustKind::BrightnessContrast), adjustable),
@@ -271,6 +283,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (true, true, false, "D") => Action::Reselect,
         (true, true, false, "I") => Action::InvertSelection,
         (true, false, false, "U") => Action::Adjust(AdjustKind::HueSaturation),
+        (true, false, false, "T") => Action::Transform(0),
         (true, false, false, "I") => Action::Adjust(AdjustKind::Reverse),
         _ => return None,
     })

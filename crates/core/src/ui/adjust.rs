@@ -442,15 +442,16 @@ impl AdjustDialog {
                 let right = slider_right;
                 let list_row = |out: &mut Out, k: usize, y: f32, label_w: f32| {
                     let Some((label, list)) = options(self.kind).get(k) else { return };
-                    out.text(R::new(r.x + 9.3, y, label_w, 22.0), *label, TEXT, th.text, Align::Left);
-                    let d = R::new(r.x + 9.3 + label_w, y, right - (r.x + 9.3 + label_w), 22.0);
+                    // the label from the frame's edge, the list from 56 units (measured)
+                    out.text(R::new(r.x + 6.0, y, label_w + 10.0, 22.0), *label, TEXT, th.text, Align::Left);
+                    let d = R::new(r.x + 6.0 + label_w, y, right - (r.x + 6.0 + label_w), 22.0);
                     let chosen = self.options.get(k).and_then(|i| list.get(*i)).copied().unwrap_or("");
                     dropdown(out, d, chosen, ChoiceId::AdjustList(k as u8), th);
                 };
                 let mut y = top;
                 if self.kind == AdjustKind::LineWidth {
                     // its Process list first (measured)
-                    list_row(out, 0, y, 46.0);
+                    list_row(out, 0, y, 50.0);
                     y += 30.0;
                 }
                 for (i, n) in numbers(self.kind).iter().enumerate() {
@@ -468,7 +469,7 @@ impl AdjustDialog {
                 if matches!(self.kind, AdjustKind::Motion | AdjustKind::Radial) {
                     // Direction and Mode under the numbers, the list from the label's end (measured)
                     for k in 0..2 {
-                        list_row(out, k, y - 8.0, 46.0);
+                        list_row(out, k, y - 2.7, 50.0);
                         y += 29.3;
                     }
                 }
@@ -509,9 +510,9 @@ impl AdjustDialog {
         group(out, R::new(r.x + 8.0, r.y + 248.0, 278.7, 28.7), "Output", th);
         let bar = R::new(hb.x, r.y + 266.0, hb.w, 9.3);
         // black to white in steps
-        for s in 0..32 {
-            let g = (s * 255 / 31) as u32;
-            out.rect(R::new(bar.x + s as f32 * bar.w / 32.0, bar.y, bar.w / 32.0 + 0.5, bar.h), g << 16 | g << 8 | g);
+        for s in 0..128 {
+            let g = (s * 255 / 127) as u32;
+            out.rect(R::new(bar.x + s as f32 * bar.w / 128.0, bar.y, bar.w / 128.0 + 0.3, bar.h), g << 16 | g << 8 | g);
         }
         for (k, v) in [l.out_low, l.out_high].into_iter().enumerate() {
             wedge(out, at(v), bar.bottom() + 2.0, th.icon);
@@ -642,8 +643,8 @@ fn value_field(out: &mut Out, r: R, text: String, id: FieldId, typing: Option<Fi
 
 fn spin(out: &mut Out, r: R, i: u8, th: &Theme) {
     let (up, down) = r.split_top(r.h / 2.0);
-    out.icon(up, Icon::ChevronUp, 10.0, th.icon);
-    out.icon(down, Icon::ChevronDown, 10.0, th.icon);
+    out.icon(up, Icon::ChevronUp, 14.0, th.icon);
+    out.icon(down, Icon::ChevronDown, 14.0, th.icon);
     out.hit(up, Hit::Spin(SliderId::Adjust(i), true));
     out.hit(down, Hit::Spin(SliderId::Adjust(i), false));
 }

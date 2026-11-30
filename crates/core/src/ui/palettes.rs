@@ -905,8 +905,41 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             ],
         ),
     ];
+    let mouse = ui.work.size == super::layout::InterfaceSize::Mouse;
     for (i, (value, t, slider, buttons)) in lines.into_iter().enumerate() {
         let r = row(i as f32);
+        if mouse {
+            // the mouse sizes (measured at 150 %): the wedge first (135 px), the value with no
+            // box, the buttons 30 px apart from the right with a line before the last two
+            let wedge = R::new(r.x + 4.0, r.y + (r.h - 14.7) / 2.0, 90.0, 14.7);
+            out.rect(wedge, th.button_rim);
+            out.rect(wedge.inset(1.0 / 1.5), th.track);
+            let kx = wedge.x + wedge.w * t.clamp(0.0, 1.0);
+            out.rect(R::new(kx - 2.0, wedge.y - 1.0, 4.0, wedge.h + 2.0), th.field);
+            out.hit(wedge, Hit::Slider(slider));
+            let right = r.right();
+            out.text(
+                R::new(wedge.right() + 4.0, r.y, right - 102.0 - wedge.right() - 4.0, r.h),
+                value,
+                TEXT,
+                th.text,
+                Align::Right,
+            );
+            let lefts = [99.3, 78.7, 58.7, 36.7, 15.3];
+            for ((icon, action, lights), from_right) in buttons.iter().zip(lefts) {
+                let b = R::new(right - from_right, r.y, 15.3, r.h);
+                let hit = Hit::Act(*action);
+                if *lights && flipped {
+                    out.rect(b, th.chosen);
+                } else if ui.hover == Some(hit) {
+                    out.rect(b, th.hover);
+                }
+                out.icon(b, *icon, 14.0, th.icon);
+                out.hit(b, hit);
+            }
+            out.vline(right - 40.0, r.y + 3.0, r.bottom() - 3.0, th.separator);
+            continue;
+        }
         let field = R::new(r.x + 4.0, r.y + (r.h - 18.0) / 2.0, 50.0, 18.0);
         out.rect(field, th.list);
         out.text(R::new(field.x + 3.0, field.y, field.w - 4.0, field.h), value, TEXT - 1.0, th.text, Align::Left);
@@ -993,6 +1026,11 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     ];
     for (row, list, right) in [(1.0, &flags[..], false), (2.0, &actions[..], true)] {
         let y = r.y + 2.0 + row * pitch;
+        if right && ui.work.size == super::layout::InterfaceSize::Mouse {
+            // the mouse sizes' actions row starts with the layer list's own button (measured;
+            // not built: greyed)
+            out.icon(R::new(r.x + 4.0, y, 24.0, pitch - 2.0), Icon::TabLayer, 16.0, th.icon_disabled);
+        }
         let mut x = if right { r.right() - 4.0 - list.len() as f32 * 25.0 } else { r.x + 4.0 + 8.0 };
         for (icon, a) in list {
             let b = R::new(x, y, 24.0, pitch - 2.0);

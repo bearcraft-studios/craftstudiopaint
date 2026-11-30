@@ -21,6 +21,7 @@ use std::collections::HashMap;
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::transform::Placement;
 
 pub use dialog::{Dialog, NewCanvas, Pending};
 pub use draw::{Align, R, Shape};
@@ -655,6 +656,22 @@ impl Ui {
     /// A key pressed; true when the interface took it.
     pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let k = key.to_ascii_uppercase();
+        // a transform under way: Enter keeps it, Esc calls it off (measured)
+        if e.transforming() && self.field.is_none() && self.dialog.is_none() {
+            match k.as_str() {
+                "ENTER" => {
+                    e.transform_commit();
+                    self.bump();
+                    return true;
+                }
+                "ESCAPE" => {
+                    e.transform_cancel();
+                    self.bump();
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if k == "ESCAPE" && self.field.is_none() && self.dialog.is_none() && e.cancel_job() {
             self.bump();
             return true;
@@ -1136,6 +1153,25 @@ impl Ui {
                 let c = e.colour();
                 e.set_border_colour(c);
             }
+            Action::Transform(k) => {
+                if !e.transform_begin((k == 1, k == 2)) {
+                    self.tell("There is nothing to transform on this layer.".to_owned());
+                }
+            }
+            Action::TransformOk => {
+                e.transform_commit();
+            }
+            Action::TransformCancel => {
+                e.transform_cancel();
+            }
+            Action::TransformReset => e.transform_set(|p, _, _| *p = Placement::new(p.from)),
+            Action::TransformFlip(down) => e.transform_set(|p, _, _| {
+                if down {
+                    p.scale.1 = -p.scale.1;
+                } else {
+                    p.scale.0 = -p.scale.0;
+                }
+            }),
             Action::DialogDiscard => {
                 if let Some(Dialog::SavePrompt { then, .. }) = self.dialog.take() {
                     self.proceed(then);

@@ -16,6 +16,7 @@ use craftstudiopaint_engine::fonts;
 use craftstudiopaint_engine::optools::{EdgeProcess, GradientForm, OpSettings, Refer, TextColour, item as op};
 use craftstudiopaint_engine::selection::SelectMode;
 use craftstudiopaint_engine::text::TextAlign;
+use craftstudiopaint_engine::transform::{Interp, Placement};
 
 use crate::editor::Editor;
 use crate::ui::icons::Icon;
@@ -751,6 +752,21 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
             Some(v) => set_property(e, id, *v),
             None => false,
         },
+        // the transform's buttons: set back, mirror across or down, keep, call off
+        Control::Buttons { .. } if id == transform_item::BUTTONS => {
+            match i {
+                0 => e.transform_set(|p, _, _| *p = Placement::new(p.from)),
+                1 => e.transform_set(|p, _, _| p.scale.0 = -p.scale.0),
+                2 => e.transform_set(|p, _, _| p.scale.1 = -p.scale.1),
+                3 => {
+                    e.transform_commit();
+                }
+                _ => {
+                    e.transform_cancel();
+                }
+            }
+            true
+        }
         Control::Buttons { .. } | Control::Swatches { .. } => set_property(e, id, f32::from(i)),
         // the text's styles: each turns over (on the text being typed, and the tool's for the next)
         Control::Flags { on, .. } if id == op::STYLE => {
@@ -816,6 +832,9 @@ pub fn set_text_font(e: &mut Editor, postscript: &str) -> bool {
 
 /// The sub tool in hand's settings, as its shown items list them.
 pub fn property_rows(e: &Editor) -> Vec<PropertyRow> {
+    if e.transforming() {
+        return transform_rows(e);
+    }
     if let Some(op) = e.tools().op() {
         return op_rows(op, e);
     }
@@ -834,6 +853,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     // only the rows the sub tool shows, when they can be changed
     if !value.is_finite() || !property_rows(e).iter().any(|r| r.item == id && r.enabled) {
         return false;
+    }
+    if e.transforming() {
+        return set_transform(e, id, value);
     }
     // while a text is typed, its size, alignment and direction change on it alone (measured)
     if e.editing_text_box().is_some() && matches!(id, op::FONT_SIZE | op::ALIGNMENT | op::DIRECTION) {
@@ -950,6 +972,100 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
 
 fn paper_pick(index: usize) -> Option<u16> {
     (index > 0 && index <= paper::COUNT).then(|| (index - 1) as u16)
+}
+
+/// The rows the tool settings show while a transform is under way (measured order).
+pub mod transform_item {
+    pub const BUTTONS: u32 = 9100;
+    pub const MODE: u32 = 9101;
+    pub const REFERENCE: u32 = 9102;
+    pub const VECTOR_WIDTH: u32 = 9103;
+    pub const KEEP_ORIGINAL: u32 = 9104;
+    pub const SCALE_W: u32 = 9105;
+    pub const SCALE_H: u32 = 9106;
+    pub const KEEP_ASPECT: u32 = 9107;
+    pub const ANGLE: u32 = 9108;
+    pub const ADJUST: u32 = 9109;
+    pub const INTERP: u32 = 9110;
+}
+
+/// The transform's rows: its buttons, mode, reference point, the vector and original image
+/// options (not built: greyed), the scale across and down with the aspect kept, the angle, where
+/// it may go (greyed) and how it resamples (measured).
+fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
+    use transform_item::*;
+    let Some((p, interp, keep)) = e.transform_state() else { return Vec::new() };
+    let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    vec![
+        PropertyRow::new(
+            BUTTONS,
+            "",
+            Control::Buttons {
+                icons: vec![Icon::ResetRotation, Icon::FlipHorizontal, Icon::FlipVertical, Icon::Check, Icon::Close],
+                selected: u32::MAX,
+            },
+        ),
+        PropertyRow::new(
+            MODE,
+            "Mode",
+            Control::Choice {
+                options: names(&[
+                    "Scale/Rotate",
+                    "Scale",
+                    "Rotate",
+                    "Free Transform",
+                    "Distort",
+                    "Skew",
+                    "Perspective",
+                ]),
+                selected: 0,
+            },
+        )
+        .greyed(),
+        PropertyRow::new(REFERENCE, "Reference point", Control::Choice { options: names(&["Center"]), selected: 0 })
+            .greyed(),
+        PropertyRow::new(VECTOR_WIDTH, "Change vector width", Control::Toggle { on: true }).greyed(),
+        PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
+        PropertyRow::new(SCALE_W, "Scale ratio W", slider(-1000.0, 1000.0, 1.0, (p.scale.0 * 100.0).round(), "")),
+        PropertyRow::new(SCALE_H, "H", slider(-1000.0, 1000.0, 1.0, (p.scale.1 * 100.0).round(), "")),
+        PropertyRow::new(KEEP_ASPECT, "Keep aspect ratio", Control::Toggle { on: keep }),
+        PropertyRow::new(ANGLE, "Rotation angle", slider(-360.0, 360.0, 0.1, p.angle, "")),
+        PropertyRow::new(
+            ADJUST,
+            "Adjust position",
+            Control::Choice { options: names(&["Canvas", "Free position"]), selected: 1 },
+        )
+        .greyed(),
+        PropertyRow::new(
+            INTERP,
+            "Interpolation method",
+            Control::Choice {
+                options: names(&["Smooth edges", "Hard edges", "Clear edges", "High accuracy"]),
+                selected: Interp::ALL.iter().position(|i| *i == interp).unwrap_or(2) as u32,
+            },
+        ),
+    ]
+}
+
+/// A transform row set: the scale across or down (percent; the other follows with the aspect
+/// kept), the angle, the aspect kept, the resampling.
+fn set_transform(e: &mut Editor, id: u32, value: f32) -> bool {
+    use transform_item::*;
+    match id {
+        SCALE_W | SCALE_H => e.transform_set(|p, _, keep| {
+            let v = (value / 100.0).clamp(-10.0, 10.0);
+            let (now, other) = if id == SCALE_W { (p.scale.0, p.scale.1) } else { (p.scale.1, p.scale.0) };
+            let follow = if *keep && now.abs() > 1e-6 { other * v / now } else { other };
+            p.scale = if id == SCALE_W { (v, follow) } else { (follow, v) };
+        }),
+        ANGLE => e.transform_set(|p, _, _| p.angle = value.clamp(-360.0, 360.0)),
+        KEEP_ASPECT => e.transform_set(|_, _, keep| *keep = value >= 0.5),
+        INTERP => e.transform_set(|_, i, _| {
+            *i = Interp::ALL.get(value.round().max(0.0) as usize).copied().unwrap_or_default()
+        }),
+        _ => return false,
+    }
+    true
 }
 
 #[cfg(test)]

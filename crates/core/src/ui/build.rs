@@ -507,7 +507,7 @@ const LAUNCHER: [(Icon, Option<Action>); 13] = [
     (Icon::DeleteOutside, Some(Action::ClearOutside)),
     (Icon::CutPaste, Some(Action::CutPaste)),
     (Icon::CopyPaste, Some(Action::CopyPaste)),
-    (Icon::ScaleRotate, None),
+    (Icon::ScaleRotate, Some(Action::Transform(0))),
     (Icon::ToolFill, Some(Action::Fill)),
     (Icon::Tone, Some(Action::ToneFromSelection)),
     (Icon::LauncherSettings, None),
@@ -528,6 +528,59 @@ pub const FONT_ROW: f32 = 24.0;
 const FONT_LIST_W: f32 = 200.0;
 const FONT_LIST_ROWS: usize = 9;
 const LAUNCHER_GAP: f32 = 25.0 / 1.5;
+
+/// The transform's box (measured: a 1 px `#0097FF` line, discs `#52A3D9` with a white rim at the
+/// corners and the sides' middles, the turning handle above the top's middle on a line, a "+" in
+/// the middle) and its bar under the box (settings, OK, Cancel).
+fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Vec2, canvas: R, th: &Theme) {
+    let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
+    let (tx, ty) = (turn.x / d, turn.y / d);
+    out.clip(canvas);
+    for i in 0..4 {
+        let (Some(a), Some(b)) = (p.get(i), p.get((i + 1) % 4)) else { continue };
+        out.line(a.0, a.1, b.0, b.1, 0x0097FF, 1.0 / d.max(1.0) * 1.5);
+    }
+    let (Some(&tl), Some(&tr), Some(&br), Some(&bl)) = (p.first(), p.get(1), p.get(2), p.get(3)) else {
+        out.unclip();
+        return;
+    };
+    let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let top = mid(tl, tr);
+    out.line(top.0, top.1, tx, ty, 0x0097FF, 1.0);
+    let handles = [tl, top, tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)];
+    for (x, y) in handles {
+        out.disc(x, y, 5.0, 0xFFFFFF);
+        out.disc(x, y, 4.0, 0x52A3D9);
+    }
+    out.disc(tx, ty, 5.0, 0x87BFE4);
+    out.disc(tx, ty, 4.0, 0xFFFFFF);
+    let c = mid(tl, br);
+    out.line(c.0 - 5.0, c.1, c.0 + 5.0, c.1, 0x555555, 1.0);
+    out.line(c.0, c.1 - 5.0, c.0, c.1 + 5.0, 0x555555, 1.0);
+    out.unclip();
+    // the bar, centred under the box, kept in the canvas window
+    let bottom = p.iter().fold(f32::NEG_INFINITY, |a, q| a.max(q.1));
+    let (x0, x1) = p.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), q| (a.min(q.0), b.max(q.0)));
+    let w = 112.0;
+    let x = ((x0 + x1) / 2.0 - w / 2.0).clamp(canvas.x, (canvas.right() - w).max(canvas.x));
+    let y = (bottom + TEXT_BAR_GAP).clamp(canvas.y, (canvas.bottom() - 30.0).max(canvas.y));
+    if !(x.is_finite() && y.is_finite()) {
+        return;
+    }
+    let bar = R::new(x, y, w, 28.0);
+    out.round(bar, th.launcher, 2.0);
+    for (i, (icon, action)) in
+        [(Icon::PenEdit, None), (Icon::Check, Some(Action::TransformOk)), (Icon::Close, Some(Action::TransformCancel))]
+            .into_iter()
+            .enumerate()
+    {
+        let b = R::new(bar.x + 4.0 + i as f32 * 36.0, bar.y, 34.0, bar.h);
+        out.icon(b, icon, 16.0, if action.is_some() { th.icon } else { th.icon_disabled });
+        if let Some(a) = action {
+            out.hit(b, Hit::Act(a));
+        }
+    }
+}
 
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
 /// being drawn, the selection launcher under the selection, the text being typed.
@@ -561,6 +614,10 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         }
     }
     out.unclip();
+    if let Some((corners, turn)) = e.transform_frame() {
+        transform_box(out, d, &corners, turn, canvas, th);
+        return;
+    }
     // the launcher, centred under the selection, kept in the canvas window
     if let Some(sel) = e.selection()
         && job.is_none()

@@ -32,7 +32,7 @@ pub struct Selected {
 
 impl Selected {
     /// None when nothing is selected.
-    fn new(selection: Selection) -> Option<Selected> {
+    pub(super) fn new(selection: Selection) -> Option<Selected> {
         let bounds = selection.bounds();
         if bounds.is_empty() {
             return None;

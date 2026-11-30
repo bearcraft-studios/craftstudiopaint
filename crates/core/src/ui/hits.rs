@@ -82,6 +82,13 @@ pub enum Action {
     AdjustReset,
     /// The chosen layer's border takes the main colour.
     BorderMainColour,
+    /// Edit › Transform: Scale/Rotate (0), Flip Horizontal (1), Flip Vertical (2); and the
+    /// transform under way kept, called off, set back, mirrored across or down.
+    Transform(u8),
+    TransformOk,
+    TransformCancel,
+    TransformReset,
+    TransformFlip(bool),
     /// Nothing (a control that can't be used yet).
     Nothing,
 }
