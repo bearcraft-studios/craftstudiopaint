@@ -901,6 +901,16 @@ def select_check():
     return frame(4, 4, 20, 20) + [cap((8, 12.5), (11, 15.5), 0.9), cap((11, 15.5), (16.5, 9), 0.9)]
 
 
+def colour_add():
+    # a colour tile and a plus at its lower right
+    return [box(4, 4, 15, 15, 0.8)] + plus_at((17.5, 17.5), 3.6, 0.9)
+
+
+def colour_replace():
+    # a colour tile and an arrow coming into it
+    return [box(10, 10, 20, 20, 0.8), cap((4, 4), (8.6, 8.6)), arrowhead((10.2, 10.2), (1, 1), 3.2)]
+
+
 def correction():
     out = [dot((12, 12), 6.5)] + cut(poly([(3, 3), (21, 21), (3, 21)])) + [ring((12, 12), 6.5, 0.8)]
     for a in range(0, 360, 45):
@@ -959,6 +969,8 @@ ICONS = [
     ('ScaleRotate', scale_rotate), ('LauncherSettings', launcher_settings),
     # the advanced settings, sub tool management, correction layers, rulers
     ('Wrench', wrench), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
+    # the colour set's foot
+    ('ColourAdd', colour_add), ('ColourReplace', colour_replace),
 ]
 
 

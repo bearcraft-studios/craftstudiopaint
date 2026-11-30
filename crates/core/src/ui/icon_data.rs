@@ -145,11 +145,13 @@ pub enum Icon {
     DownloadTray,
     SelectCheck,
     Correction,
+    ColourAdd,
+    ColourReplace,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 136] = [
+    pub const ALL: [Icon; 138] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -286,6 +288,8 @@ impl Icon {
         Icon::DownloadTray,
         Icon::SelectCheck,
         Icon::Correction,
+        Icon::ColourAdd,
+        Icon::ColourReplace,
     ];
 }
 
@@ -1985,6 +1989,26 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[5.919, 5.919, 4.788, 4.788] },
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 3.400, 12.000, 1.800] },
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[18.081, 5.919, 19.212, 4.788] },
+        ],
+        Icon::ColourAdd => &[
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.800,
+                v: &[4.800, 4.800, 14.200, 4.800, 14.200, 14.200, 4.800, 14.200],
+            },
+            Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[13.900, 17.500, 21.100, 17.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[17.500, 13.900, 17.500, 21.100] },
+        ],
+        Icon::ColourReplace => &[
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.800,
+                v: &[10.800, 10.800, 19.200, 10.800, 19.200, 19.200, 10.800, 19.200],
+            },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[4.000, 4.000, 8.600, 8.600] },
+            Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[10.200, 10.200, 6.240, 9.634, 9.634, 6.240] },
         ],
     }
 }
