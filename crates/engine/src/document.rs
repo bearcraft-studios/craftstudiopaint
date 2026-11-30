@@ -317,11 +317,11 @@ impl Document {
         Layer::new(id, name, kind, self.width, self.height)
     }
 
-    /// The canvas cut to `rect` (its size kept within the limits): every layer's pictures and
-    /// mask cut alike, and what is kept as shapes (vector strokes, gradients, text) moved with it.
+    /// The canvas cut to `rect` (its size kept within the limits; a rect reaching past the
+    /// canvas grows it, clear there): every layer's pictures and mask cut alike, and what is kept
+    /// as shapes (vector strokes, gradients, text, rulers, frames) moved with it.
     pub fn cropped(&self, rect: IRect) -> Document {
         fn cut(list: &[Layer], rect: IRect) -> Vec<Layer> {
-            let (dx, dy) = (rect.x0 as f32, rect.y0 as f32);
             list.iter()
                 .map(|l| {
                     let mut l = l.clone();
@@ -329,28 +329,75 @@ impl Document {
                     if let Some(m) = l.mask.as_mut() {
                         m.hidden = m.hidden.cropped(rect);
                     }
-                    for s in &mut l.strokes {
-                        let s = Arc::make_mut(s);
-                        for p in &mut s.path {
-                            p.x -= dx;
-                            p.y -= dy;
-                        }
-                    }
-                    if let Some(g) = l.gradient.as_mut() {
-                        g.start = (g.start.0 - dx, g.start.1 - dy);
-                        g.end = (g.end.0 - dx, g.end.1 - dy);
-                    }
-                    if let Some(t) = l.text.as_mut() {
-                        t.x -= dx;
-                        t.y -= dy;
-                    }
                     l.children = cut(&l.children, rect);
                     l
                 })
                 .collect()
         }
+        let (dx, dy) = (rect.x0 as f32, rect.y0 as f32);
         let (w, h) = (rect.width().max(1), rect.height().max(1));
-        Document::from_parts(w, h, self.dpi, self.paper, cut(&self.layers, rect))
+        let mut layers = cut(&self.layers, rect);
+        crate::canvas::map_shapes(&mut layers, &|p| crate::geom::Vec2::new(p.x - dx, p.y - dy), 1.0);
+        let mut out = Document::from_parts(w, h, self.dpi, self.paper, layers);
+        // a frame folder's mask and line drawn again for the new edges
+        let mut frames = Vec::new();
+        visit(&out.layers, 0, &mut |_, l| {
+            if l.frame.is_some() {
+                frames.push(l.id);
+            }
+        });
+        for id in frames {
+            out.refresh_frame(id);
+        }
+        out
+    }
+
+    /// The name a copy of a layer named `base` takes: "<base> Copy", then "<base> Copy 2",
+    /// "<base> Copy 3" while those are taken (measured: pasting and Duplicate Layer).
+    pub fn copy_name(&self, base: &str) -> String {
+        let mut names = Vec::new();
+        visit(&self.layers, 0, &mut |_, l| names.push(l.name.clone()));
+        let first = format!("{base} Copy");
+        if !names.contains(&first) {
+            return first;
+        }
+        (2..).map(|n| format!("{base} Copy {n}")).find(|n| !names.contains(n)).unwrap_or(first)
+    }
+
+    /// `layer` (a copy of one, or one from elsewhere) given this document's next ids, its
+    /// folder's layers too, its pictures fitted to the canvas, and put just above `above`; its id.
+    pub fn insert_above(&mut self, above: Option<LayerId>, mut layer: Layer) -> LayerId {
+        fn renumber(l: &mut Layer, next: &mut LayerId) {
+            l.id = *next;
+            *next += 1;
+            for c in &mut l.children {
+                renumber(c, next);
+            }
+        }
+        fn fit(l: &mut Layer, w: u32, h: u32) {
+            if (l.pixels.width(), l.pixels.height()) != (w, h) {
+                l.pixels = l.pixels.cropped(IRect::from_size(w, h));
+            }
+            if let Some(m) = l.mask.as_mut()
+                && (m.hidden.width(), m.hidden.height()) != (w, h)
+            {
+                m.hidden = m.hidden.cropped(IRect::from_size(w, h));
+            }
+            for c in &mut l.children {
+                fit(c, w, h);
+            }
+        }
+        renumber(&mut layer, &mut self.next_id);
+        fit(&mut layer, self.width, self.height);
+        self.place_above(above, layer)
+    }
+
+    /// Layer › Duplicate Layer: a copy of layer `id` (and what it holds) just above it, named as
+    /// copies are, its settings kept (measured); its id.
+    pub fn duplicate(&mut self, id: LayerId) -> Option<LayerId> {
+        let mut copy = self.layer(id)?.clone();
+        copy.name = self.copy_name(&copy.name);
+        Some(self.insert_above(Some(id), copy))
     }
 
     /// The canvas's size in pixels.
@@ -1167,6 +1214,31 @@ mod tests {
         assert!(d.layer(vector).unwrap().paintable());
         let grey = d.layer(tone).unwrap().fill;
         assert!((grey.r - 0.6).abs() < 1e-6 && grey.r == grey.b && grey.a == 1.0, "{grey:?}");
+    }
+
+    #[test]
+    fn copies_are_named_after_their_layer_and_duplicates_keep_its_settings() {
+        // measured: "Layer 1 Copy", then "Layer 1 Copy 2", "Layer 1 Copy 3"
+        let mut d = Document::new(64, 64, 72);
+        let one = d.layers[0].id;
+        d.layer_mut(one).unwrap().opacity = 0.5;
+        d.layer_mut(one).unwrap().pixels.set_pixel(1, 1, [9, 9, 9, 255]);
+        assert_eq!(d.copy_name("Layer 1"), "Layer 1 Copy");
+        let a = d.duplicate(one).unwrap();
+        let b = d.duplicate(one).unwrap();
+        let (la, lb) = (d.layer(a).unwrap(), d.layer(b).unwrap());
+        assert_eq!((la.name.as_str(), lb.name.as_str()), ("Layer 1 Copy", "Layer 1 Copy 2"));
+        assert!(la.opacity == 0.5 && la.pixels.pixel(1, 1) == [9, 9, 9, 255]);
+        // each copy right above the layer copied (the newest nearest it), with ids of its own
+        let names: Vec<&str> = d.listed().into_iter().map(|(_, l)| l.name.as_str()).collect();
+        assert_eq!(names, ["Layer 1 Copy", "Layer 1 Copy 2", "Layer 1"]);
+        let folder = d.add_above(Some(one), LayerKind::Folder);
+        let inner = d.add_above(Some(folder), LayerKind::Raster);
+        assert!(d.move_to(inner, folder, Drop::Into));
+        let copy = d.duplicate(folder).unwrap();
+        let ids: Vec<LayerId> = d.layer(copy).unwrap().children.iter().map(|l| l.id).collect();
+        assert!(ids.len() == 1 && ids[0] != inner && d.layer(ids[0]).is_some());
+        assert_eq!(d.copy_name("Layer 1 Copy"), "Layer 1 Copy Copy");
     }
 
     #[test]

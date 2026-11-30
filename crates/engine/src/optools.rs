@@ -113,6 +113,8 @@ pub enum FillKind {
     Enclose,
     /// The closed areas a stroke covers all of (the Leftover pen).
     Leftover,
+    /// The area joined to the press made the selection (the auto select tool).
+    Select,
 }
 
 /// A fill sub tool's settings.
@@ -138,6 +140,8 @@ pub struct FillTool {
     /// 0..100.
     pub opacity: f32,
     pub anti_aliasing: bool,
+    /// How the area joins what is selected (the auto select tool).
+    pub mode: SelectMode,
 }
 
 impl FillTool {
@@ -340,6 +344,15 @@ impl OpSettings {
                 ],
             },
             OpSettings::Fill(f) => match f.kind {
+                // measured
+                FillKind::Select => {
+                    let mut v = vec![SELECT_MODE, CONNECTED, CLOSE_GAP, TOLERANCE, AREA_SCALING, REFER_MULTIPLE];
+                    if f.refer == Refer::Reference {
+                        v.push(VECTOR_PATH);
+                    }
+                    v.push(FILL_ANTI_ALIASING);
+                    v
+                }
                 FillKind::Press => {
                     let mut v = vec![CONNECTED, CLOSE_GAP, TOLERANCE, AREA_SCALING, REFER_MULTIPLE];
                     if f.refer_multiple {
@@ -486,6 +499,7 @@ fn fill(refer_multiple: bool) -> OpSettings {
         vector_path: false,
         opacity: 100.0,
         anti_aliasing: true,
+        mode: SelectMode::New,
     })
 }
 
@@ -509,7 +523,21 @@ fn closed(kind: FillKind) -> OpSettings {
         vector_path: false,
         opacity: 100.0,
         anti_aliasing: true,
+        mode: SelectMode::New,
     })
+}
+
+/// The auto select tool's sub tools (their stored settings: those of the fill tool's referring
+/// ones; the third refers to the reference layers up to vector paths, without area scaling).
+fn auto_select(refer_multiple: bool, referred: bool) -> OpSettings {
+    let OpSettings::Fill(mut f) = fill(refer_multiple && !referred) else { return fill(false) };
+    f.kind = FillKind::Select;
+    f.refer_multiple = refer_multiple;
+    if referred {
+        f.refer = Refer::Reference;
+        f.vector_path = true;
+    }
+    OpSettings::Fill(f)
 }
 
 /// Shrink selection's own fixed settings (measured: close gap 2, tolerance 0, all layers, no
@@ -615,6 +643,18 @@ pub fn tools() -> Vec<OpToolDef> {
             group: "Text",
             selected: 0,
             sub_tools: vec![sub("Text", OpSettings::Text(text_defaults()))],
+        },
+        // measured: three sub tools, the first chosen
+        OpToolDef {
+            name: "Auto select",
+            key: 'W',
+            group: "Auto select",
+            selected: 0,
+            sub_tools: vec![
+                sub("Refer to all layers", auto_select(true, false)),
+                sub("Refer to editing layer only", auto_select(false, false)),
+                sub("Selection for referred layers", auto_select(true, true)),
+            ],
         },
     ]
 }

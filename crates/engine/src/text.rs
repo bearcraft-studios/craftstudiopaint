@@ -3,9 +3,10 @@
 //! as columns right to left, characters top to bottom: runs of up to two half-width characters
 //! stand upright side by side, longer ones lie on their side). Lines stand 1.2 × the size apart
 //! as text starts (the stored percentage). Its picture is drawn again whenever the text changes.
-//! Characters may carry their own styles (bold, italic, underlined, struck): those set on a
-//! selection while the text was typed (measured: only the selected characters change, and what is
-//! typed after a character takes its style).
+//! Characters may carry their own styles (bold, italic, underlined, struck), size, colour and face:
+//! those set on a selection while the text was typed (measured: only the selected characters
+//! change, a line's characters share one baseline at its biggest characters' ascent, and what is
+//! typed after a character takes its look).
 
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
 
@@ -42,13 +43,17 @@ impl TextAlign {
     }
 }
 
-/// A character's styles: bold, italic, underlined, struck through.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// A character's look: bold, italic, underlined, struck through, its size (points), its colour
+/// and its face (0 the text's own, n the text's `faces[n - 1]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CharStyle {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    pub size: f32,
+    pub colour: Rgba,
+    pub font: u16,
 }
 
 impl CharStyle {
@@ -57,8 +62,9 @@ impl CharStyle {
         u8::from(self.bold) | u8::from(self.italic) << 1 | u8::from(self.underline) << 2 | u8::from(self.strike) << 3
     }
 
-    pub fn from_bits(b: u8) -> CharStyle {
-        CharStyle { bold: b & 1 != 0, italic: b & 2 != 0, underline: b & 4 != 0, strike: b & 8 != 0 }
+    /// The four styles from their bits (size, colour and face left as `like`'s).
+    pub fn from_bits(b: u8, like: CharStyle) -> CharStyle {
+        CharStyle { bold: b & 1 != 0, italic: b & 2 != 0, underline: b & 4 != 0, strike: b & 8 != 0, ..like }
     }
 
     /// Style `which` (0 bold, 1 italic, 2 underline, 3 strike).
@@ -69,7 +75,7 @@ impl CharStyle {
     /// The same with style `which` on or off.
     pub fn with(self, which: u8, on: bool) -> CharStyle {
         let bit = 1u8 << which.min(3);
-        CharStyle::from_bits(if on { self.bits() | bit } else { self.bits() & !bit })
+        CharStyle::from_bits(if on { self.bits() | bit } else { self.bits() & !bit }, self)
     }
 }
 
@@ -96,9 +102,12 @@ pub struct TextBox {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
-    /// Each character's own styles (one per character of `text`, line breaks included), or empty
-    /// when every character is set in the styles above.
+    /// Each character's own look (one per character of `text`, line breaks included), or empty
+    /// when every character is set as the text above.
     pub styles: Vec<CharStyle>,
+    /// The other faces characters are set in (PostScript names; a character's `font` n is
+    /// `faces[n - 1]`).
+    pub faces: Vec<String>,
 }
 
 /// The underline's and the strike's thickness, and the underline's gap under the baseline, ems
@@ -149,6 +158,12 @@ pub const DEFAULT_SIZE: f32 = 30.0;
 pub const MIN_SIZE: f32 = 0.5;
 pub const MAX_SIZE: f32 = 2000.0;
 
+/// Points at `dpi` as pixels (an unusable size read as the default).
+fn points_px(pt: f32, dpi: u32) -> f32 {
+    let pt = if pt.is_finite() { pt.clamp(MIN_SIZE, MAX_SIZE) } else { DEFAULT_SIZE };
+    pt * dpi.max(1) as f32 / 72.0
+}
+
 /// The lines' spacing a text starts with, percent of the size (stored).
 pub const DEFAULT_LINE_SPACE: f32 = 120.0;
 
@@ -174,21 +189,22 @@ struct Placed {
     x: f32,
     y: f32,
     turned: bool,
-    /// Its face (see [`face_slot`]) and its character's place in the text.
+    /// Its face (see [`face_slot`]), its character's place in the text and its size, pixels.
     face: usize,
     index: usize,
+    px: f32,
 }
 
-/// A face's slot by its styles: regular, bold, italic, bold italic.
-fn face_slot(bold: bool, italic: bool) -> usize {
-    usize::from(bold) | usize::from(italic) << 1
+/// A face's slot by its family (0 the text's own) and styles: regular, bold, italic, bold italic.
+fn face_slot(font: u16, bold: bool, italic: bool) -> usize {
+    usize::from(font) * 4 + (usize::from(bold) | usize::from(italic) << 1)
 }
 
 /// The faces a text is set in, by slot: each with what of its style it lacks (a bold or italic
 /// face its family hasn't, drawn thickened or slanted).
 struct Faces<'a> {
-    fonts: [Option<(FontRef<'a>, bool, bool)>; 4],
-    /// The slot whose face gives the lines' ascent and descent (the text's own styles).
+    fonts: Vec<Option<(FontRef<'a>, bool, bool)>>,
+    /// The slot of the text's own face and styles (what an empty line is measured in).
     main: usize,
 }
 
@@ -224,6 +240,7 @@ impl TextBox {
             underline: false,
             strike: false,
             styles: Vec::new(),
+            faces: Vec::new(),
         }
     }
 
@@ -235,8 +252,7 @@ impl TextBox {
 
     /// The font size in pixels at `dpi`.
     pub fn size_px(&self, dpi: u32) -> f32 {
-        let pt = if self.size.is_finite() { self.size.clamp(MIN_SIZE, MAX_SIZE) } else { DEFAULT_SIZE };
-        pt * dpi.max(1) as f32 / 72.0
+        points_px(self.size, dpi)
     }
 
     /// The distance between lines, pixels at `dpi`.
@@ -247,7 +263,122 @@ impl TextBox {
 
     /// The text's own styles (what a character without its own is set in).
     pub fn base_style(&self) -> CharStyle {
-        CharStyle { bold: self.bold, italic: self.italic, underline: self.underline, strike: self.strike }
+        CharStyle {
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            strike: self.strike,
+            size: self.size,
+            colour: self.colour,
+            font: 0,
+        }
+    }
+
+    /// The name of face `k` (0 the text's own).
+    pub fn face_name(&self, k: u16) -> &str {
+        match k {
+            0 => &self.font,
+            _ => self.faces.get(usize::from(k) - 1).map_or(&self.font, String::as_str),
+        }
+    }
+
+    /// Face `name`'s number for a character (added to the text's faces when new).
+    fn face_number(&mut self, name: &str) -> u16 {
+        if name == self.font {
+            return 0;
+        }
+        if let Some(k) = self.faces.iter().position(|f| f == name) {
+            return k as u16 + 1;
+        }
+        self.faces.push(name.to_owned());
+        self.faces.len() as u16
+    }
+
+    /// Changes the look of the characters from `start` to `end` (a selection) by `f`, or the
+    /// whole text's (its own and every character's) with nothing selected.
+    fn change_look(&mut self, start: usize, end: usize, f: impl Fn(&mut CharStyle)) {
+        let n = self.text.chars().count();
+        let (a, b) = (start.min(end).min(n), start.max(end).min(n));
+        if a == b {
+            let mut base = self.base_style();
+            f(&mut base);
+            self.set_base(base);
+            for st in &mut self.styles {
+                f(st);
+            }
+        } else {
+            if self.styles.len() != n {
+                self.styles = vec![self.base_style(); n];
+            }
+            for st in self.styles.iter_mut().take(b).skip(a) {
+                f(st);
+            }
+        }
+        self.tidy_styles();
+    }
+
+    /// The text's own look set to `s` (a face other than its own becomes its own; characters
+    /// in the old one keep it).
+    fn set_base(&mut self, s: CharStyle) {
+        (self.bold, self.italic, self.underline, self.strike) = (s.bold, s.italic, s.underline, s.strike);
+        self.size = s.size;
+        self.colour = s.colour;
+        if s.font != 0 {
+            let name = self.face_name(s.font).to_owned();
+            let old = std::mem::replace(&mut self.font, name);
+            let old_k = self.face_number(&old);
+            let new_k = s.font;
+            for st in &mut self.styles {
+                st.font = match st.font {
+                    0 => old_k,
+                    k if k == new_k => 0,
+                    k => k,
+                };
+            }
+        }
+    }
+
+    /// The size (points) of the characters from `start` to `end`, or of the whole text with
+    /// nothing selected (measured: only the selected characters grow).
+    pub fn set_size(&mut self, start: usize, end: usize, size: f32) {
+        let size = if size.is_finite() { size.clamp(MIN_SIZE, MAX_SIZE) } else { DEFAULT_SIZE };
+        self.change_look(start, end, |s| s.size = size);
+    }
+
+    /// The colour of the characters from `start` to `end`, or of the whole text.
+    pub fn set_colour(&mut self, start: usize, end: usize, colour: Rgba) {
+        self.change_look(start, end, |s| s.colour = colour);
+    }
+
+    /// The face of the characters from `start` to `end`, or of the whole text.
+    pub fn set_font(&mut self, start: usize, end: usize, name: &str) {
+        let n = self.text.chars().count();
+        if start.min(end).min(n) == start.max(end).min(n) {
+            // the whole text: its own face, every character's too
+            self.font = name.to_owned();
+            for st in &mut self.styles {
+                st.font = 0;
+            }
+            self.tidy_styles();
+            return;
+        }
+        let k = self.face_number(name);
+        self.change_look(start, end, |s| s.font = k);
+    }
+
+    /// The size the characters from `start` to `end` are set in (the first's), or the text's own
+    /// with nothing selected.
+    pub fn size_of(&self, start: usize, end: usize) -> f32 {
+        if start == end || self.styles.is_empty() { self.size } else { self.style_at(start.min(end)).size }
+    }
+
+    /// The face the characters from `start` to `end` are set in (the first's), or the text's own.
+    pub fn font_of(&self, start: usize, end: usize) -> &str {
+        if start == end || self.styles.is_empty() {
+            &self.font
+        } else {
+            self.face_name(self.style_at(start.min(end)).font)
+        }
     }
 
     /// The styles of the character at `index` (its own, or the text's).
@@ -274,8 +405,7 @@ impl TextBox {
         let (a, b) = (start.min(end).min(n), start.max(end).min(n));
         if a == b {
             let base = self.base_style().with(which, on);
-            (self.bold, self.italic, self.underline, self.strike) =
-                (base.bold, base.italic, base.underline, base.strike);
+            self.set_base(base);
             for st in &mut self.styles {
                 *st = st.with(which, on);
             }
@@ -299,9 +429,11 @@ impl TextBox {
         if let Some(first) = self.styles.first().copied()
             && self.styles.iter().all(|s| *s == first)
         {
-            (self.bold, self.italic, self.underline, self.strike) =
-                (first.bold, first.italic, first.underline, first.strike);
+            self.set_base(first);
             self.styles.clear();
+        }
+        if self.styles.is_empty() {
+            self.faces.clear();
         }
     }
 
@@ -328,24 +460,25 @@ impl TextBox {
         self.tidy_styles();
     }
 
-    /// The faces the text is set in: its family's, for each mix of bold and italic it uses.
+    /// The faces the text is set in: each family's, for each mix of bold and italic it uses.
     fn faces(&self) -> Faces<'static> {
-        let base = fonts::find(&self.font);
-        let main = face_slot(self.bold, self.italic);
-        let mut used = [false; 4];
+        let main = face_slot(0, self.bold, self.italic);
+        let slots = (self.faces.len() + 1) * 4;
+        let mut used = vec![false; slots];
         if let Some(u) = used.get_mut(main) {
             *u = true;
         }
         for st in &self.styles {
-            if let Some(u) = used.get_mut(face_slot(st.bold, st.italic)) {
+            if let Some(u) = used.get_mut(face_slot(st.font, st.bold, st.italic)) {
                 *u = true;
             }
         }
-        let mut fonts: [Option<(FontRef<'static>, bool, bool)>; 4] = [None, None, None, None];
+        let mut fonts: Vec<Option<(FontRef<'static>, bool, bool)>> = vec![None; slots];
         for (slot, f) in fonts.iter_mut().enumerate() {
             if !used.get(slot).copied().unwrap_or(false) {
                 continue;
             }
+            let base = fonts::find(self.face_name((slot / 4) as u16));
             let (bold, italic) = (slot & 1 != 0, slot & 2 != 0);
             let styled = if bold || italic { fonts::styled(base, bold, italic) } else { None };
             let face = styled.unwrap_or(base);
@@ -361,21 +494,26 @@ impl TextBox {
         Faces { fonts, main }
     }
 
-    /// Each character's face slot (the text's styles where it has none of its own).
-    fn slots(&self) -> Vec<usize> {
+    /// Each character's face slot and size in pixels (the text's own where it has none).
+    fn slots(&self, dpi: u32) -> Vec<(usize, f32)> {
         let n = self.text.chars().count();
-        (0..n).map(|i| self.style_at(i)).map(|s| face_slot(s.bold, s.italic)).collect()
+        (0..n)
+            .map(|i| self.style_at(i))
+            .map(|s| (face_slot(s.font, s.bold, s.italic), points_px(s.size, dpi)))
+            .collect()
     }
 
     /// Sets the text out: the glyphs placed, and the box they fill (x0, y0, x1, y1), canvas
-    /// pixels.
+    /// pixels. A line's characters share one baseline, as far under its top as its biggest
+    /// characters' ascent (measured); lines stand the spacing of their biggest size apart.
     fn set_out(&self, faces: &Faces, dpi: u32) -> (Vec<Placed>, [f32; 4]) {
         let px = self.size_px(dpi);
         let Some(main) = faces.font(faces.main) else { return (Vec::new(), [self.x, self.y, self.x, self.y]) };
         let scaled_main = main.as_scaled(em_scale(main, px));
         let (ascent, descent) = (scaled_main.ascent(), -scaled_main.descent());
         let pitch = self.pitch(dpi);
-        let slots = self.slots();
+        let space = self.pitch(dpi) / px.max(1e-3);
+        let slots = self.slots(dpi);
         // the lines, each with its first character's place in the text
         let mut lines: Vec<(usize, Vec<char>)> = Vec::new();
         let mut at = 0usize;
@@ -386,7 +524,23 @@ impl TextBox {
             lines.push((at, chars.into_iter().take(kept).collect()));
             at += n + 1;
         }
-        let slot_of = |i: usize| slots.get(i).copied().unwrap_or(faces.main);
+        let slot_of = |i: usize| slots.get(i).copied().unwrap_or((faces.main, px));
+        // a line's ascent, descent and biggest size (the text's own for an empty line)
+        let metrics = |first: usize, n: usize| -> (f32, f32, f32) {
+            if n == 0 {
+                return (ascent, descent, px);
+            }
+            (first..first + n).fold((0.0f32, 0.0f32, 0.0f32), |(a, d, s), i| {
+                let (face, cpx) = slot_of(i);
+                match faces.font(face) {
+                    Some(f) => {
+                        let m = f.as_scaled(em_scale(f, cpx));
+                        (a.max(m.ascent()), d.max(-m.descent()), s.max(cpx))
+                    }
+                    None => (a, d, s.max(cpx)),
+                }
+            })
+        };
         // a run of characters (from text place `first`) placed along a line: its length
         let place_run = |out: &mut Vec<Placed>, run: &[char], first: usize, mut x: f32, y: f32, turned: bool| -> f32 {
             let start = if turned { y } else { x };
@@ -394,9 +548,9 @@ impl TextBox {
             let mut prev: Option<(usize, GlyphId)> = None;
             for (k, ch) in run.iter().enumerate() {
                 let index = first + k;
-                let face = slot_of(index);
+                let (face, cpx) = slot_of(index);
                 let Some(font) = faces.font(face) else { continue };
-                let scaled = font.as_scaled(em_scale(font, px));
+                let scaled = font.as_scaled(em_scale(font, cpx));
                 let id = scaled.glyph_id(*ch);
                 if let Some((pf, p)) = prev
                     && pf == face
@@ -405,10 +559,10 @@ impl TextBox {
                 }
                 prev = Some((face, id));
                 if turned {
-                    out.push(Placed { id, x, y: along, turned, face, index });
+                    out.push(Placed { id, x, y: along, turned, face, index, px: cpx });
                 } else {
                     x = along;
-                    out.push(Placed { id, x, y, turned, face, index });
+                    out.push(Placed { id, x, y, turned, face, index, px: cpx });
                 }
                 along += scaled.h_advance(id);
             }
@@ -422,17 +576,22 @@ impl TextBox {
         if !self.vertical {
             let widths: Vec<f32> = lines.iter().map(|(first, l)| width_of(l, *first)).collect();
             let wide = widths.iter().copied().fold(0.0f32, f32::max);
+            let mut baseline = self.y;
+            let mut last_descent = descent;
             for (i, ((first, line), w)) in lines.iter().zip(&widths).enumerate() {
+                let (a, d, biggest) = metrics(*first, line.len());
+                baseline = if i == 0 { self.y + a } else { baseline + biggest * space };
+                last_descent = d;
                 let x = self.x
                     + match self.align {
                         TextAlign::Left => 0.0,
                         TextAlign::Centre => (wide - w) / 2.0,
                         TextAlign::Right => wide - w,
                     };
-                place_run(&mut out, line, *first, x, self.y + ascent + i as f32 * pitch, false);
+                place_run(&mut out, line, *first, x, baseline, false);
             }
-            let tall = (lines.len().max(1) - 1) as f32 * pitch + ascent + descent;
-            return (out, [self.x, self.y, self.x + wide, self.y + tall]);
+            let bottom = if lines.is_empty() { self.y + ascent + descent } else { baseline + last_descent };
+            return (out, [self.x, self.y, self.x + wide, bottom]);
         }
         // down: columns right to left, each as long as it runs from the top
         let first_axis = self.x - DOWN_PRESS_RIGHT * px;
@@ -478,17 +637,14 @@ impl TextBox {
     pub fn char_boxes(&self, start: usize, end: usize, dpi: u32) -> Vec<[f32; 4]> {
         let (a, b) = (start.min(end), start.max(end));
         let faces = self.faces();
-        let Some(main) = faces.font(faces.main) else { return Vec::new() };
-        let px = self.size_px(dpi);
-        let m = main.as_scaled(em_scale(main, px));
-        let (ascent, descent) = (m.ascent(), -m.descent());
         let (placed, _) = self.set_out(&faces, dpi);
         placed
             .iter()
             .filter(|p| p.index >= a && p.index < b)
             .filter_map(|p| {
                 let font = faces.font(p.face)?;
-                let adv = font.as_scaled(em_scale(font, px)).h_advance(p.id);
+                let m = font.as_scaled(em_scale(font, p.px));
+                let (ascent, descent, adv) = (m.ascent(), -m.descent(), m.h_advance(p.id));
                 Some(if p.turned {
                     [p.x - descent, p.y, p.x + ascent, p.y + adv]
                 } else {
@@ -502,10 +658,8 @@ impl TextBox {
     pub fn render(&self, width: u32, height: u32, dpi: u32) -> Raster {
         let mut r = Raster::new(width, height);
         let faces = self.faces();
-        let px = self.size_px(dpi);
-        let c = self.colour.clamped();
         let (placed, _) = self.set_out(&faces, dpi);
-        let mut plot = |cx: i64, cy: i64, cover: f32| {
+        let mut plot = |c: Rgba, cx: i64, cy: i64, cover: f32| {
             if cx < 0 || cy < 0 || cx >= i64::from(width) || cy >= i64::from(height) {
                 return;
             }
@@ -524,6 +678,8 @@ impl TextBox {
         };
         for p in placed.iter().copied() {
             let Some(font) = faces.font(p.face) else { continue };
+            let px = p.px;
+            let c = self.style_at(p.index).colour.clamped();
             let scale = em_scale(font, px);
             let (fake_bold, fake_italic) = faces.fakes(p.face);
             if p.turned {
@@ -536,7 +692,7 @@ impl TextBox {
                 let b = o.px_bounds();
                 o.draw(|gx, gy, cover| {
                     let (u, v) = (b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy));
-                    plot(ox - v - 1, oy + u, cover);
+                    plot(c, ox - v - 1, oy + u, cover);
                 });
             } else {
                 // a bold the face lacks: each glyph drawn again a little to the right
@@ -553,10 +709,10 @@ impl TextBox {
                             // slanted about the baseline, split between the two pixels it falls on
                             let dx = SLANT * (p.y - (y as f32 + 0.5));
                             let (whole, part) = (dx.floor(), dx - dx.floor());
-                            plot(x + whole as i64, y, cover * (1.0 - part));
-                            plot(x + whole as i64 + 1, y, cover * part);
+                            plot(c, x + whole as i64, y, cover * (1.0 - part));
+                            plot(c, x + whole as i64 + 1, y, cover * part);
                         } else {
-                            plot(x, y, cover);
+                            plot(c, x, y, cover);
                         }
                     });
                 }
@@ -565,12 +721,14 @@ impl TextBox {
         // underline and strike: a line under (or through) each character that has it (across
         // only), the characters' pieces joining up
         if !self.vertical {
-            let thick = (px * STYLE_LINE).round().max(1.0);
             for p in placed.iter().filter(|p| !p.turned) {
                 let st = self.style_at(p.index);
                 if !(st.underline || st.strike) {
                     continue;
                 }
+                let px = p.px;
+                let thick = (px * STYLE_LINE).round().max(1.0);
+                let c = st.colour.clamped();
                 let Some(font) = faces.font(p.face) else { continue };
                 let end = p.x + font.as_scaled(em_scale(font, px)).h_advance(p.id);
                 let mut tops = Vec::new();
@@ -583,7 +741,7 @@ impl TextBox {
                 for top in tops {
                     for y in top as i64..(top + thick) as i64 {
                         for x in p.x.round() as i64..end.round() as i64 {
-                            plot(x, y, 1.0);
+                            plot(c, x, y, 1.0);
                         }
                     }
                 }
@@ -755,9 +913,63 @@ mod tests {
         t.set_style(0, 7, 2, true);
         assert!(t.styles.is_empty() && t.underline);
         // the bits as files keep them
-        let s = CharStyle { bold: true, italic: false, underline: true, strike: true };
-        assert_eq!(CharStyle::from_bits(s.bits()), s);
+        let s = CharStyle { bold: true, italic: false, underline: true, strike: true, ..t.base_style() };
+        assert_eq!(CharStyle::from_bits(s.bits(), t.base_style()), s);
         assert_eq!(s.bits(), 13);
+    }
+
+    #[test]
+    fn selected_characters_take_their_own_size_colour_and_face() {
+        // measured: size 60 on three of eight characters grows only those, one baseline for the
+        // line at the biggest characters' ascent, the box's top kept and its bottom lower
+        let mut t = TextBox::new("ABCDEFGH", 10.0, 10.0, 30.0, Rgba::BLACK);
+        let before = t.bounds(72);
+        let small = t.char_boxes(0, 8, 72);
+        t.set_size(5, 8, 60.0);
+        assert_eq!(t.styles.len(), 8);
+        assert!((t.size_of(5, 8) - 60.0).abs() < 1e-6 && (t.size_of(0, 2) - 30.0).abs() < 1e-6);
+        assert!((t.size_of(0, 0) - 30.0).abs() < 1e-6, "nothing selected: the text's own");
+        let after = t.bounds(72);
+        assert!((after[1] - before[1]).abs() < 1e-3 && after[3] > before[3] + 25.0, "{before:?} {after:?}");
+        let boxes = t.char_boxes(0, 8, 72);
+        // the big characters twice as tall; every character on one baseline (their boxes' bottoms
+        // a descent apart, the small ones' bottom below the line's baseline only by theirs)
+        let tall = |b: &[f32; 4]| b[3] - b[1];
+        assert!((tall(&boxes[6]) / tall(&boxes[1]) - 2.0).abs() < 0.01);
+        let font = FontRef::try_from_slice(fonts::BUILT_IN).expect("built in");
+        let (a30, a60) =
+            (font.as_scaled(em_scale(&font, 30.0)).ascent(), font.as_scaled(em_scale(&font, 60.0)).ascent());
+        let baseline_small = boxes[1][1] + a30;
+        let baseline_big = boxes[6][1] + a60;
+        assert!((baseline_small - baseline_big).abs() < 0.01 && (baseline_big - (10.0 + a60)).abs() < 0.01);
+        assert!(boxes[1][1] > small[1][1] + 20.0, "the small ones moved down with the baseline");
+        // colour: only the selected ones
+        t.set_colour(0, 2, Rgba::new(1.0, 0.0, 0.0, 1.0));
+        let r = t.render(400, 120, 72);
+        let reds = |x0: f32, x1: f32| {
+            (0..120u32)
+                .flat_map(|y| (x0 as u32..x1 as u32).map(move |x| (x, y)))
+                .filter(|(x, y)| {
+                    let p = r.pixel(*x, *y);
+                    p[3] > 200 && p[0] > 200 && p[1] < 40
+                })
+                .count()
+        };
+        assert!(reds(boxes[0][0], boxes[1][2]) > 20 && reds(boxes[3][0], boxes[7][2]) == 0);
+        // a face: kept by number, the text's own staying
+        t.set_font(2, 3, "NoSuchFace");
+        assert_eq!((t.font_of(2, 3), t.font_of(0, 1), t.faces.len()), ("NoSuchFace", "", 1));
+        // nothing selected: the whole text, its characters' own looks made one
+        t.set_size(0, 0, 40.0);
+        assert!(t.styles.iter().all(|s| (s.size - 40.0).abs() < 1e-6) && (t.size - 40.0).abs() < 1e-6);
+        t.set_colour(0, 0, Rgba::BLACK);
+        t.set_font(0, 0, "");
+        assert!(t.styles.is_empty() && t.faces.is_empty(), "{:?}", t.styles.first());
+        // typed after a big character: big
+        let mut u = TextBox::new("ab", 0.0, 0.0, 30.0, Rgba::BLACK);
+        u.set_size(1, 2, 50.0);
+        u.replace_text("abc");
+        assert!((u.style_at(2).size - 50.0).abs() < 1e-6);
     }
 
     #[test]

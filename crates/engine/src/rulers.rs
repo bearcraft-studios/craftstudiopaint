@@ -27,6 +27,10 @@ pub enum Ruler {
     /// the curve leaves an anchor toward its handle and comes into it from the handle mirrored
     /// (measured).
     Bezier { anchors: Vec<(Vec2, Vec2)> },
+    /// A quadratic Bézier curve ruler: its first point an anchor, each later one a control
+    /// point; the curve runs through the middle of each two neighbouring control points and ends
+    /// at the last point (measured).
+    Quadratic { points: Vec<Vec2> },
     /// A figure ruler's rectangle (`corners` 4, `rect`) or polygon (a corner at the top, stretched
     /// to its box: measured), its middle and half sizes, turned by `angle` radians.
     Polygon { centre: Vec2, radii: Vec2, angle: f32, corners: u8, rect: bool },
@@ -47,6 +51,30 @@ const ONE_POINT_UPRIGHT: f32 = 100.0;
 /// ellipse all round.
 const SPAN_STEPS: usize = 24;
 const ELLIPSE_STEPS: usize = 180;
+
+/// The line through quadratic Bézier points (see [`Ruler::Quadratic`]): from the first point,
+/// each control point bending the piece to the middle between it and the next (the last piece
+/// ending at the last point); two points make a straight line.
+pub fn quadratic_path(points: &[Vec2]) -> Vec<Vec2> {
+    let n = points.len();
+    if n < 3 {
+        return points.to_vec();
+    }
+    let mut out = Vec::with_capacity(n * SPAN_STEPS + 1);
+    let mut start = points.first().copied().unwrap_or(Vec2::ZERO);
+    for i in 1..n - 1 {
+        let (Some(c), Some(next)) = (points.get(i).copied(), points.get(i + 1).copied()) else { break };
+        let end = if i == n - 2 { next } else { (c + next) * 0.5 };
+        for k in 0..SPAN_STEPS {
+            let t = k as f32 / SPAN_STEPS as f32;
+            let u = 1.0 - t;
+            out.push(start * (u * u) + c * (2.0 * u * t) + end * (t * t));
+        }
+        start = end;
+    }
+    out.push(start);
+    out
+}
 
 /// The point `t` (0..1) of the way from `p1` to `p2` on a smooth curve through `p0`, `p1`, `p2`,
 /// `p3` (Catmull-Rom).
@@ -92,7 +120,7 @@ impl Ruler {
     pub fn ends(&self) -> (Vec2, Vec2) {
         match self {
             Ruler::Line { a, b } | Ruler::Symmetry { a, b, .. } => (*a, *b),
-            Ruler::Curve { points } | Ruler::Polyline { points } => {
+            Ruler::Curve { points } | Ruler::Polyline { points } | Ruler::Quadratic { points } => {
                 let first = points.first().copied().unwrap_or(Vec2::ZERO);
                 (first, points.last().copied().unwrap_or(first))
             }
@@ -296,6 +324,7 @@ impl Ruler {
     pub fn path(&self) -> Vec<Vec2> {
         match self {
             Ruler::Polyline { points } => points.clone(),
+            Ruler::Quadratic { points } => quadratic_path(points),
             Ruler::Bezier { anchors } => {
                 let mut out = Vec::with_capacity(anchors.len() * SPAN_STEPS + 1);
                 for w in anchors.windows(2) {
@@ -366,6 +395,7 @@ impl Ruler {
             }
             Ruler::Curve { points } => Ruler::Curve { points: points.iter().map(|p| f(*p)).collect() },
             Ruler::Polyline { points } => Ruler::Polyline { points: points.iter().map(|p| f(*p)).collect() },
+            Ruler::Quadratic { points } => Ruler::Quadratic { points: points.iter().map(|p| f(*p)).collect() },
             Ruler::Bezier { anchors } => {
                 Ruler::Bezier { anchors: anchors.iter().map(|(a, h)| (f(*a), f(*h))).collect() }
             }
@@ -622,5 +652,28 @@ mod tests {
         let turns = Ruler::Symmetry { a, b, lines: 6, mirror: false };
         let (q, _) = turns.place(turns.copies()[3], Vec2::new(110.0, 0.0), 0.0);
         assert!(q.distance(Vec2::new(90.0, 0.0)) < 1e-3);
+    }
+    #[test]
+    fn a_quadratic_curve_runs_through_the_middles_of_its_control_points() {
+        // measured: points (1050, 300), (1150, 150), (1250, 300), (1350, 150), (1450, 300); the
+        // ruler at x 1150 y 201.6, x 1200 y 225.5, x 1250 y 262.9, x 1400 y 235.7
+        let pts: Vec<Vec2> = [(1050.0, 300.0), (1150.0, 150.0), (1250.0, 300.0), (1350.0, 150.0), (1450.0, 300.0)]
+            .iter()
+            .map(|(x, y)| Vec2::new(*x, *y))
+            .collect();
+        let r = Ruler::Quadratic { points: pts.clone() };
+        let path = r.path();
+        let y_at = |x: f32| {
+            path.windows(2)
+                .find(|w| (w[0].x - x) * (w[1].x - x) <= 0.0 && w[0].x != w[1].x)
+                .map(|w| w[0].y + (w[1].y - w[0].y) * (x - w[0].x) / (w[1].x - w[0].x))
+                .unwrap_or(f32::NAN)
+        };
+        for (x, y) in [(1150.0, 201.6), (1200.0, 225.5), (1250.0, 262.9), (1400.0, 235.7)] {
+            assert!((y_at(x) - y).abs() < 1.6, "x {x}: {} for {y}", y_at(x));
+        }
+        assert_eq!((path.first().copied(), path.last().copied()), (pts.first().copied(), pts.last().copied()));
+        assert_eq!(quadratic_path(&pts[..2]), pts[..2].to_vec());
+        assert_eq!(r.mapped(|p| p * 2.0).ends().1, Vec2::new(2900.0, 600.0));
     }
 }
