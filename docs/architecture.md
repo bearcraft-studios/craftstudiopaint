@@ -69,7 +69,8 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   selection) are the areas between the lines that lie wholly inside the shape.
 - **Colour corrections and filters**: `adjust.rs` works a correction pixel by pixel (brightness
   and contrast, hue / saturation / luminosity, posterization, reverse, level correction, a tone
-  curve through control points, colour balance, binarization), `filters.rs` the ones that look at
+  curve through control points, colour balance, binarization, the gradient map of `gradmap.rs`:
+  a pixel's brightness picking a colour along a gradient), `filters.rs` the ones that look at
   neighbours (blurs, sharpens, line width); both keep inside the selection. The editor shows a
   correction set in its dialog on the layer as it was and keeps it as one undo step
   (`crates/core/src/editor/adjusting.rs`).
@@ -77,11 +78,20 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   about its box, or its four corners placed one by one (a projective map), resampled four ways and
   laid back over what stayed; the editor runs the box, its handles and the modes (free transform,
   distort, skew, perspective; `crates/core/src/editor/transforming.rs`).
-- **Rulers** (`rulers.rs`): a layer's straight and symmetry rulers; strokes started near a straight
-  ruler follow its line, and a symmetry ruler lays each dab again in each of its copies
-  (`crates/core/src/editor/rulers.rs`).
+- **Rulers** (`rulers.rs`): a layer's straight, curve (a smooth curve through its points), ellipse
+  and symmetry rulers; strokes started near one of the first three follow it, and a symmetry ruler
+  lays each dab again in each of its copies (`crates/core/src/editor/rulers.rs`).
+- **Vector lines' control points** (`vector.rs`): a line's points are places along its kept path
+  (its ends, its turns, one every few pixels and any added by hand); a point moved bends the path
+  to it, one taken away straightens the line between its neighbours, a line is widened or faded at
+  a point (the path's own size and opacity shares) or cut in two there
+  (`crates/core/src/editor/object.rs`, `correct.rs`).
 - **Correction layers**: a layer holding a colour correction, worked on what is under it in its
-  folder as the layers are composited, by its opacity and mask.
+  folder as the layers are composited, by its opacity and mask; its settings changed again in its
+  dialog.
+- **Merging and the paper**: layers merged, transferred into the one below or flattened as they
+  show (`document.rs`); merging the paper in takes it away (a document may have none, as an opened
+  picture). A mask moves with its layer unless unlinked.
 - **Compositing** (`compose.rs`): the paper and the layers are worked out into one picture tile by
   tile (folders on their own or through, clipping groups, masks, fills and gradients, tones,
   borders (read across the tiles round each tile), expression and layer colours, every layer mode
