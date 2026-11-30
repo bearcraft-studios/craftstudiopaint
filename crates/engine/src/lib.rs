@@ -27,5 +27,6 @@ pub mod subtool;
 pub mod text;
 pub mod tip;
 pub mod tools;
+pub mod transform;
 pub mod vector;
 pub mod view;
