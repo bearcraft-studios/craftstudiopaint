@@ -430,6 +430,70 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         });
         show(Palette::LayerProperty);
     }
+    if scene == "merge" {
+        // a second layer with a stroke, both selected (Ctrl and a press on the first's row)
+        session.layer_action(LayerAction::NewLayer);
+        session.set_colour(0xFF3264);
+        stroke(w * 0.45, h * 0.2, w * 0.5, h * 0.7, 1.0, 1.0);
+        session.with_editor(|e| {
+            if let Some(first) = e.document().layers.first().map(|l| l.id) {
+                e.toggle_selected(first);
+            }
+        });
+    }
+    if scene == "mask" {
+        // a mask hiding a band across the stroke, the masked area shown
+        session.layer_action(LayerAction::Mask);
+        session.command(Command::Eraser);
+        stroke(w * 0.3, h * 0.42, w * 0.72, h * 0.42, 1.0, 1.0);
+        session.command(Command::Pen);
+        session.with_editor(|e| e.set_show_mask_area(true));
+    }
+    if scene == "object" {
+        // a vector line drawn slowly, picked with the object tool, a point of it pressed
+        session.layer_action(LayerAction::NewVector);
+        session.set_brush_size(10.0);
+        stroke(w * 0.25, h * 0.6, w * 0.65, h * 0.5, 1.0, 1.0);
+        session.with_ui(|ui, e, t| {
+            let slot = craftstudiopaint_core::ui::operation_slot();
+            ui.take_slot(e, t, slot as u8);
+            ui.show_palette(e, Palette::ToolSettings);
+            use craftstudiopaint_core::engine::geom::Vec2;
+            let p = Vec2::new(w * 0.45, h * 0.55);
+            e.object_press(p);
+            e.object_release();
+            if let Some(q) = e.object_frame().and_then(|f| f.points.get(f.points.len() / 3).copied()) {
+                e.object_press(q);
+                e.object_release();
+            }
+        });
+    }
+    if scene == "colour-set" || scene == "colour-history" || scene == "colour-sets" {
+        // colours drawn with (the history), a tile chosen, or the sets' dialog
+        session.with_editor(|e| {
+            for c in [0xFF3264, 0x2D6EDC, 0x000000] {
+                e.edit_colours(|cs, _| cs.record(craftstudiopaint_core::engine::colour::Rgba::from_rgb_hex(c)));
+            }
+            e.edit_colours(|cs, _| cs.choose(10).is_some());
+        });
+        match scene {
+            "colour-history" => show(Palette::ColourHistory),
+            "colour-sets" => act(Action::ColourSetsDialog),
+            _ => show(Palette::ColourSet),
+        }
+    }
+    if scene == "folder-drag" {
+        // a layer dragged onto a folder's row
+        session.layer_action(LayerAction::NewLayer);
+        session.layer_action(LayerAction::NewFolder);
+        session.with_ui(|ui, e, _| {
+            let rows = e.document().listed().iter().map(|(_, l)| l.id).collect::<Vec<_>>();
+            if let (Some(&folder), Some(&moving)) = (rows.first(), rows.get(1)) {
+                let _ = folder;
+                ui.show_layer_drag(moving, 0.0);
+            }
+        });
+    }
     if scene == "kinds" {
         // a gradient, a tone over it, a vector line in the layer colour and a text
         session.set_colour(0x2864D2);
