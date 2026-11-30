@@ -1,0 +1,517 @@
+//! Filters: changes that look at each pixel's neighbours (as measured):
+//!
+//! - **Blur**: a 3 × 3 binomial (1 2 1 across and down); **blur (strong)**: (1 2 2 2 1) / 8 across
+//!   and down; both rounded down.
+//! - **Gaussian blur**: a gaussian of σ = 0.3 × the strength (at least 0.6).
+//! - **Motion blur**: an even (or a tapering) smear along a direction, 5 × the strength pixels long,
+//!   centred on the pixel or behind or ahead of it.
+//! - **Radial blur**: a smear along the line to the canvas's middle, longer with the distance from
+//!   it.
+//! - **Sharpen**: each pixel pushed away from its four neighbours' mean (by a quarter of the
+//!   difference times 4, or 0.8 of it for **sharpen more**), rounded down.
+//! - **Adjust line width**: the drawn pixels grown or thinned by half the scale (rounded up) on
+//!   every side, hard edged, new pixels taking the colour of the drawing next to them.
+//!
+//! Filters work on premultiplied pixels; inside a selection the change goes only as far as each
+//! pixel is selected. Off the picture's edges the edge pixels repeat.
+
+use crate::raster::Raster;
+use crate::selection::Selection;
+
+/// Which way a motion blur smears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Both,
+    Forward,
+    Backward,
+}
+
+/// A filter with its settings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Filter {
+    Blur,
+    BlurStrong,
+    /// Strength 0..200.
+    Gaussian {
+        strength: f32,
+    },
+    /// Strength, angle in degrees (clockwise on the screen), which way, and whether the smear
+    /// tapers (Smooth) rather than being even (Box).
+    Motion {
+        strength: f32,
+        angle: f32,
+        direction: Direction,
+        smooth: bool,
+    },
+    /// Strength, which way (towards or away from the middle), tapering.
+    Radial {
+        strength: f32,
+        direction: Direction,
+        smooth: bool,
+    },
+    Sharpen,
+    SharpenMore,
+    /// Thicken (else thin) by `scale` pixels across; `at_least_one` keeps every line at least a
+    /// pixel wide.
+    LineWidth {
+        thicken: bool,
+        scale: f32,
+        at_least_one: bool,
+    },
+}
+
+impl Filter {
+    /// The undo step's name (the menu item's).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Filter::Blur => "Blur",
+            Filter::BlurStrong => "Blur (strong)",
+            Filter::Gaussian { .. } => "Gaussian blur",
+            Filter::Motion { .. } => "Motion blur",
+            Filter::Radial { .. } => "Radial blur",
+            Filter::Sharpen => "Sharpen",
+            Filter::SharpenMore => "Sharpen more",
+            Filter::LineWidth { .. } => "Adjust line width",
+        }
+    }
+
+    /// `src` filtered (only as far as `selection` selects each pixel, when there is one).
+    pub fn apply(&self, src: &Raster, selection: Option<&Selection>) -> Raster {
+        if src.is_clear() {
+            return src.clone();
+        }
+        let (w, h) = (src.width() as usize, src.height() as usize);
+        let px = src.read_rect(src.bounds());
+        let img = Image { w, h, px };
+        let out = match self {
+            Filter::Blur => img.kernel(&[1, 2, 1], 4),
+            Filter::BlurStrong => img.kernel(&[1, 2, 2, 2, 1], 8),
+            Filter::Gaussian { strength } => img.gaussian((0.3 * strength.clamp(0.0, 200.0)).max(0.6)),
+            Filter::Motion { strength, angle, direction, smooth } => {
+                let len = 5.0 * strength.clamp(0.0, 1000.0);
+                let a = angle.to_radians();
+                img.smear(*direction, *smooth, |_, _| (a.cos() * len, a.sin() * len))
+            }
+            Filter::Radial { strength, direction, smooth } => {
+                let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+                let k = strength.clamp(0.0, 100.0) / 50.0;
+                img.smear(*direction, *smooth, |x, y| ((x - cx) * k, (y - cy) * k))
+            }
+            Filter::Sharpen => img.sharpen(0.25),
+            Filter::SharpenMore => img.sharpen(0.8),
+            Filter::LineWidth { thicken, scale, at_least_one } => {
+                img.line_width(*thicken, (scale.clamp(0.0, 100.0) / 2.0).ceil() as usize, *at_least_one)
+            }
+        };
+        let mut r = src.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let (Some(a), Some(b)) = (img.px.get(i..i + 4), out.get(i..i + 4)) else { continue };
+                if a == b {
+                    continue;
+                }
+                let k = selection.map_or(1.0, |s| s.amount(x as i32, y as i32));
+                if k <= 0.0 {
+                    continue;
+                }
+                let mut p = [0u8; 4];
+                for (j, v) in p.iter_mut().enumerate() {
+                    let (o, n) = (f32::from(a.get(j).copied().unwrap_or(0)), f32::from(b.get(j).copied().unwrap_or(0)));
+                    *v = (o + (n - o) * k).round().clamp(0.0, 255.0) as u8;
+                }
+                // premultiplied: no colour past the opacity
+                p = [p[0].min(p[3]), p[1].min(p[3]), p[2].min(p[3]), p[3]];
+                r.set_pixel(x as u32, y as u32, p);
+            }
+        }
+        r.drop_clear_tiles();
+        r
+    }
+}
+
+/// A whole picture as premultiplied bytes, row by row.
+struct Image {
+    w: usize,
+    h: usize,
+    px: Vec<u8>,
+}
+
+impl Image {
+    fn at(&self, x: isize, y: isize, c: usize) -> f32 {
+        let x = x.clamp(0, self.w as isize - 1) as usize;
+        let y = y.clamp(0, self.h as isize - 1) as usize;
+        f32::from(self.px.get((y * self.w + x) * 4 + c).copied().unwrap_or(0))
+    }
+
+    /// Bilinear sample at (x, y) (pixel centres at whole numbers).
+    fn sample(&self, x: f32, y: f32, c: usize) -> f32 {
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let (x0, y0) = (x0 as isize, y0 as isize);
+        let a = self.at(x0, y0, c) * (1.0 - fx) + self.at(x0 + 1, y0, c) * fx;
+        let b = self.at(x0, y0 + 1, c) * (1.0 - fx) + self.at(x0 + 1, y0 + 1, c) * fx;
+        a * (1.0 - fy) + b * fy
+    }
+
+    /// A separable integer kernel (the same across and down) over `norm` each way, rounded down.
+    fn kernel(&self, k: &[u32], norm: u32) -> Vec<u8> {
+        let r = (k.len() / 2) as isize;
+        let (w, h) = (self.w, self.h);
+        let mut across = vec![0u32; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let mut s = 0u32;
+                    for (i, kv) in k.iter().enumerate() {
+                        s += kv * self.at(x as isize + i as isize - r, y as isize, c) as u32;
+                    }
+                    if let Some(v) = across.get_mut((y * w + x) * 4 + c) {
+                        *v = s;
+                    }
+                }
+            }
+        }
+        let get = |x: usize, y: isize, c: usize| {
+            let y = y.clamp(0, h as isize - 1) as usize;
+            across.get((y * w + x) * 4 + c).copied().unwrap_or(0)
+        };
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let mut s = 0u32;
+                    for (i, kv) in k.iter().enumerate() {
+                        s += kv * get(x, y as isize + i as isize - r, c);
+                    }
+                    if let Some(v) = out.get_mut((y * w + x) * 4 + c) {
+                        *v = (s / (norm * norm)).min(255) as u8;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// A gaussian blur of `sigma` pixels: exact for small ones, three box blurs for big ones.
+    fn gaussian(&self, sigma: f32) -> Vec<u8> {
+        let mut planes: Vec<Vec<f32>> = (0..4)
+            .map(|c| (0..self.w * self.h).map(|i| f32::from(self.px.get(i * 4 + c).copied().unwrap_or(0))).collect())
+            .collect();
+        if sigma <= 4.0 {
+            let r = (3.0 * sigma).ceil() as isize;
+            let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+            let sum: f32 = k.iter().sum();
+            for v in &mut k {
+                *v /= sum;
+            }
+            for p in &mut planes {
+                *p = convolve(p, self.w, self.h, &k, true);
+                *p = convolve(p, self.w, self.h, &k, false);
+            }
+        } else {
+            // three box blurs of these widths make a gaussian of sigma
+            let n = 3.0;
+            let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
+            let mut wl = ideal.floor() as i32;
+            if wl % 2 == 0 {
+                wl -= 1;
+            }
+            let wu = wl + 2;
+            let m = ((12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n)
+                / (-4.0 * wl as f32 - 4.0))
+                .round() as i32;
+            for i in 0..3 {
+                let r = (if i < m { wl } else { wu } - 1) / 2;
+                for p in &mut planes {
+                    *p = box_pass(p, self.w, self.h, r.max(0) as usize, true);
+                    *p = box_pass(p, self.w, self.h, r.max(0) as usize, false);
+                }
+            }
+        }
+        let mut out = vec![0u8; self.w * self.h * 4];
+        for (c, p) in planes.iter().enumerate() {
+            for (i, v) in p.iter().enumerate() {
+                if let Some(o) = out.get_mut(i * 4 + c) {
+                    *o = v.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        out
+    }
+
+    /// Each pixel the mean of samples along `towards(x, y)` (the smear's full length and
+    /// direction): centred on it, or behind or ahead.
+    fn smear(&self, direction: Direction, smooth: bool, towards: impl Fn(f32, f32) -> (f32, f32)) -> Vec<u8> {
+        let mut out = vec![0u8; self.w * self.h * 4];
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let (dx, dy) = towards(x as f32, y as f32);
+                let len = (dx * dx + dy * dy).sqrt();
+                let i = (y * self.w + x) * 4;
+                if len < 1.0 {
+                    if let (Some(o), Some(s)) = (out.get_mut(i..i + 4), self.px.get(i..i + 4)) {
+                        o.copy_from_slice(s);
+                    }
+                    continue;
+                }
+                let n = (len.ceil() as usize).clamp(2, 256);
+                let (t0, t1) = match direction {
+                    Direction::Both => (-0.5, 0.5),
+                    Direction::Forward => (0.0, 1.0),
+                    Direction::Backward => (-1.0, 0.0),
+                };
+                let mut acc = [0.0f32; 4];
+                let mut wsum = 0.0;
+                for k in 0..n {
+                    let t = t0 + (t1 - t0) * (k as f32 + 0.5) / n as f32;
+                    let wgt = if smooth { 1.0 - ((t - (t0 + t1) / 2.0) / ((t1 - t0) / 2.0)).abs() * 0.9 } else { 1.0 };
+                    for (c, a) in acc.iter_mut().enumerate() {
+                        *a += wgt * self.sample(x as f32 + dx * t, y as f32 + dy * t, c);
+                    }
+                    wsum += wgt;
+                }
+                for (c, a) in acc.iter().enumerate() {
+                    if let Some(o) = out.get_mut(i + c) {
+                        *o = (a / wsum).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Each pixel pushed from its four neighbours by `k` × (4 × it − their sum), rounded down.
+    fn sharpen(&self, k: f32) -> Vec<u8> {
+        let mut out = vec![0u8; self.w * self.h * 4];
+        for y in 0..self.h as isize {
+            for x in 0..self.w as isize {
+                for c in 0..4 {
+                    let v = self.at(x, y, c);
+                    let n = self.at(x - 1, y, c) + self.at(x + 1, y, c) + self.at(x, y - 1, c) + self.at(x, y + 1, c);
+                    let r = (v + k * (4.0 * v - n)).floor().clamp(0.0, 255.0);
+                    if let Some(o) = out.get_mut((y as usize * self.w + x as usize) * 4 + c) {
+                        *o = r as u8;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The drawn (not clear) pixels grown or thinned by `r` pixels on every side.
+    fn line_width(&self, thicken: bool, r: usize, at_least_one: bool) -> Vec<u8> {
+        let (w, h) = (self.w, self.h);
+        let mut px = self.px.clone();
+        let drawn = |px: &[u8], x: usize, y: usize| px.get((y * w + x) * 4 + 3).is_some_and(|a| *a > 0);
+        for step in 0..r {
+            // a cross, then a square, in turn: an octagon close to a disc
+            let diag = step % 2 == 1;
+            let mut next = px.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    let here = drawn(&px, x, y);
+                    if here == thicken {
+                        continue;
+                    }
+                    let mut found: Option<usize> = None;
+                    let mut any_clear = false;
+                    for (dx, dy) in NEIGHBOURS.iter().filter(|(dx, dy)| diag || *dx == 0 || *dy == 0) {
+                        let (nx, ny) = (x as isize + dx, y as isize + dy);
+                        if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
+                            continue;
+                        }
+                        let (nx, ny) = (nx as usize, ny as usize);
+                        if drawn(&px, nx, ny) {
+                            found.get_or_insert((ny * w + nx) * 4);
+                        } else {
+                            any_clear = true;
+                        }
+                    }
+                    let i = (y * w + x) * 4;
+                    if thicken {
+                        if let Some(j) = found {
+                            let src: [u8; 4] = [0, 1, 2, 3].map(|c| px.get(j + c).copied().unwrap_or(0));
+                            if let Some(o) = next.get_mut(i..i + 4) {
+                                o.copy_from_slice(&src);
+                            }
+                        }
+                    } else if any_clear {
+                        // a pixel that would leave its line empty stays when asked
+                        let alone = at_least_one && found.is_none();
+                        if !alone && let Some(o) = next.get_mut(i..i + 4) {
+                            o.fill(0);
+                        }
+                    }
+                }
+            }
+            px = next;
+        }
+        px
+    }
+}
+
+const NEIGHBOURS: [(isize, isize); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
+
+/// One pass of a float kernel across (`across`) or down a plane, edges repeating.
+fn convolve(p: &[f32], w: usize, h: usize, k: &[f32], across: bool) -> Vec<f32> {
+    let r = (k.len() / 2) as isize;
+    let mut out = vec![0.0; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut s = 0.0;
+            for (i, kv) in k.iter().enumerate() {
+                let d = i as isize - r;
+                let (sx, sy) = if across {
+                    ((x as isize + d).clamp(0, w as isize - 1) as usize, y)
+                } else {
+                    (x, (y as isize + d).clamp(0, h as isize - 1) as usize)
+                };
+                s += kv * p.get(sy * w + sx).copied().unwrap_or(0.0);
+            }
+            if let Some(o) = out.get_mut(y * w + x) {
+                *o = s;
+            }
+        }
+    }
+    out
+}
+
+/// One box blur pass of radius `r` across or down a plane (a running sum), edges repeating.
+fn box_pass(p: &[f32], w: usize, h: usize, r: usize, across: bool) -> Vec<f32> {
+    let mut out = vec![0.0; w * h];
+    let (len, lines) = if across { (w, h) } else { (h, w) };
+    let idx = |line: usize, i: usize| if across { line * w + i } else { i * w + line };
+    let n = (2 * r + 1) as f32;
+    for line in 0..lines {
+        let get = |i: isize| p.get(idx(line, i.clamp(0, len as isize - 1) as usize)).copied().unwrap_or(0.0);
+        let mut s: f32 = (-(r as isize)..=r as isize).map(get).sum();
+        for i in 0..len {
+            if let Some(o) = out.get_mut(idx(line, i)) {
+                *o = s / n;
+            }
+            s += get(i as isize + r as isize + 1) - get(i as isize - r as isize);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A black opaque picture with a white dot at (8, 8), a white edge from x 24 and a white line
+    /// along row 30.
+    fn probe() -> Raster {
+        let mut r = Raster::new(48, 40);
+        for y in 0..40 {
+            for x in 0..48 {
+                let white = (x, y) == (8, 8) || x >= 24 || y == 30;
+                r.set_pixel(x, y, if white { [255; 4] } else { [0, 0, 0, 255] });
+            }
+        }
+        r
+    }
+
+    fn row(r: &Raster, y: u32, xs: std::ops::Range<u32>) -> Vec<u8> {
+        xs.map(|x| r.pixel(x, y)[0]).collect()
+    }
+
+    fn col(r: &Raster, x: u32, ys: std::ops::Range<u32>) -> Vec<u8> {
+        ys.map(|y| r.pixel(x, y)[0]).collect()
+    }
+
+    #[test]
+    fn blurs_as_measured() {
+        let b = Filter::Blur.apply(&probe(), None);
+        assert_eq!(row(&b, 8, 6..11), [0, 31, 63, 31, 0]);
+        assert_eq!(row(&b, 7, 6..11), [0, 15, 31, 15, 0]);
+        assert_eq!(row(&b, 15, 21..26), [0, 0, 63, 191, 255]);
+        assert_eq!(col(&b, 4, 28..33), [0, 63, 127, 63, 0]);
+        let s = Filter::BlurStrong.apply(&probe(), None);
+        assert_eq!(row(&s, 8, 5..12), [0, 7, 15, 15, 15, 7, 0]);
+        assert_eq!(row(&s, 6, 5..12), [0, 3, 7, 7, 7, 3, 0]);
+        assert_eq!(row(&s, 15, 21..27), [0, 31, 95, 159, 223, 255]);
+    }
+
+    #[test]
+    fn gaussian_blur_as_measured() {
+        // a 1 px line: strength 6 (sigma 1.8) and 3 (0.9), the least (0.6)
+        let line = |strength: f32| col(&Filter::Gaussian { strength }.apply(&probe(), None), 4, 25..36);
+        let near = |a: Vec<u8>, b: [u8; 11]| a.iter().zip(b).all(|(x, y)| (i32::from(*x) - i32::from(y)).abs() <= 2);
+        assert!(near(line(6.0), [1, 4, 14, 30, 48, 56, 48, 30, 14, 4, 1]), "{:?}", line(6.0));
+        assert!(near(line(3.0), [0, 0, 0, 9, 60, 112, 60, 9, 0, 0, 0]), "{:?}", line(3.0));
+        assert_eq!(line(0.0), line(2.0));
+        assert!(near(line(1.0), [0, 0, 0, 0, 42, 169, 42, 0, 0, 0, 0]), "{:?}", line(1.0));
+        // big ones by box passes keep the total and spread wide
+        let big = Filter::Gaussian { strength: 60.0 }.apply(&probe(), None);
+        assert!(big.pixel(23, 15)[0] > 100 && big.pixel(23, 15)[0] < 160);
+    }
+
+    #[test]
+    fn motion_and_radial_blur_smear_as_measured() {
+        // strength 2: 10 px long, centred, across
+        let m = Filter::Motion { strength: 2.0, angle: 0.0, direction: Direction::Both, smooth: false }
+            .apply(&probe(), None);
+        let r = row(&m, 8, 2..15);
+        assert!(r.iter().filter(|v| **v > 0).count() >= 9 && r.iter().all(|v| *v < 40), "{r:?}");
+        assert_eq!(col(&m, 8, 6..11)[0], 0);
+        // at 45 degrees the smear runs down to the right (clockwise on the screen)
+        let d = Filter::Motion { strength: 2.0, angle: 45.0, direction: Direction::Both, smooth: false }
+            .apply(&probe(), None);
+        assert!(d.pixel(10, 10)[0] > 0 && d.pixel(10, 6)[0] == 0);
+        let rad = Filter::Radial { strength: 5.0, direction: Direction::Both, smooth: false }.apply(&probe(), None);
+        assert_ne!(rad, probe());
+    }
+
+    #[test]
+    fn sharpen_as_measured() {
+        let mut r = Raster::new(8, 3);
+        for y in 0..3 {
+            for x in 0..8 {
+                let v = if x < 4 { 128 } else { 64 };
+                r.set_pixel(x, y, [v, v, v, 255]);
+            }
+        }
+        assert_eq!(row(&Filter::Sharpen.apply(&r, None), 1, 2..6), [128, 144, 48, 64]);
+        assert_eq!(row(&Filter::SharpenMore.apply(&r, None), 1, 2..6), [128, 179, 12, 64]);
+    }
+
+    #[test]
+    fn line_width_grows_and_thins_drawn_pixels() {
+        let mut r = Raster::new(30, 10);
+        for y in 0..10 {
+            for x in 10..20 {
+                r.set_pixel(x, y, [200, 20, 20, 255]);
+            }
+        }
+        let span = |r: &Raster| {
+            let xs: Vec<u32> = (0..30).filter(|x| r.pixel(*x, 5)[3] > 0).collect();
+            (xs.first().copied(), xs.last().copied())
+        };
+        let thick = |s: f32| Filter::LineWidth { thicken: true, scale: s, at_least_one: false }.apply(&r, None);
+        let thin = |s: f32| Filter::LineWidth { thicken: false, scale: s, at_least_one: false }.apply(&r, None);
+        // scale 2 → a pixel each side, 5 → three; the new pixels the line's colour
+        assert_eq!(span(&thick(2.0)), (Some(9), Some(20)));
+        assert_eq!(span(&thick(5.0)), (Some(7), Some(22)));
+        assert_eq!(thick(2.0).pixel(9, 5), [200, 20, 20, 255]);
+        assert_eq!(span(&thin(1.0)), (Some(11), Some(18)));
+        assert_eq!(span(&thin(5.0)), (Some(13), Some(16)));
+        // an opaque picture doesn't change
+        assert_eq!(Filter::LineWidth { thicken: true, scale: 4.0, at_least_one: false }.apply(&probe(), None), probe());
+    }
+
+    #[test]
+    fn filters_stay_inside_the_selection() {
+        let mut cover = vec![0u8; 48 * 40];
+        for y in 0..40 {
+            for x in 0..12 {
+                cover[y * 48 + x] = 255;
+            }
+        }
+        let sel = Selection::from_cover(48, 40, cover).unwrap();
+        let b = Filter::Blur.apply(&probe(), Some(&sel));
+        assert_eq!(b.pixel(8, 7)[0], 31);
+        assert_eq!(row(&b, 15, 21..26), [0, 0, 0, 255, 255]);
+    }
+}
