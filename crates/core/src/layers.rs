@@ -24,6 +24,8 @@ pub enum LayerAction {
     NewText,
     /// Turns the chosen layer's layer colour on or off.
     LayerColour,
+    /// Turns the chosen layer's border effect on or off.
+    Border,
     Delete,
     MoveUp,
     MoveDown,
@@ -212,6 +214,7 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
             true
         }
         LayerAction::LayerColour => e.toggle_layer_colour(),
+        LayerAction::Border => e.toggle_border(),
         LayerAction::Delete => e.delete_layer(),
         LayerAction::MoveUp => e.move_layer(true),
         LayerAction::MoveDown => e.move_layer(false),

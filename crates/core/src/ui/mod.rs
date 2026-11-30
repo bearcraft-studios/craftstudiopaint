@@ -4,6 +4,7 @@
 //! and the dialogs, as measured. Both apps paint the frame's shapes and hand over the pointer; a
 //! press that lands on the interface is taken here, anything else goes to the canvas.
 
+pub mod adjust;
 mod build;
 pub mod dialog;
 pub mod draw;
@@ -200,6 +201,10 @@ pub struct Ui {
     pub(crate) last_new: Option<NewCanvas>,
     /// The bottom bar's tools folded away (the mouse sizes).
     pub(crate) bar_folded: bool,
+    /// Where each correction and filter dialog was last moved to (from its place over the canvas).
+    adjust_at: HashMap<adjust::AdjustKind, (f32, f32)>,
+    /// What the font list's search holds.
+    pub(crate) font_search: String,
 }
 
 impl Ui {
@@ -239,6 +244,8 @@ impl Ui {
             pending: None,
             last_new: None,
             bar_folded: false,
+            adjust_at: HashMap::new(),
+            font_search: String::new(),
         }
     }
 
@@ -421,6 +428,8 @@ impl Ui {
 
     /// The frame as it stands.
     pub fn frame(&mut self, e: &Editor, t: &Touches) -> UiFrame {
+        let large = self.zoom() > 1.0;
+        self.work.set_large(large);
         // a text typed on the canvas takes the keyboard; its field goes when it is done
         match (&self.field, e.editing_text()) {
             (None, Some((_, _, _, text))) => self.field = Some((FieldId::CanvasText, text)),
@@ -662,7 +671,7 @@ impl Ui {
             if self.field.is_some() {
                 self.field_done(e, false);
             } else {
-                self.dialog = None;
+                self.close_dialog(e);
             }
             self.bump();
             return open;
@@ -698,6 +707,11 @@ impl Ui {
         if let Some((id, t)) = self.field.as_mut() {
             if *id == FieldId::CanvasText {
                 e.set_editing_text(&text);
+            }
+            if *id == FieldId::FontSearch {
+                // the list follows the typing
+                self.font_search.clone_from(&text);
+                self.scroll.insert(ScrollId::Fonts, 0.0);
             }
             *t = text;
             self.bump();
@@ -743,13 +757,21 @@ impl Ui {
                 }
             }
             FieldId::CanvasText => {}
+            FieldId::FontSearch => self.font_search = text,
             FieldId::DialogName
             | FieldId::DialogWidth
             | FieldId::DialogHeight
             | FieldId::DialogDpi
-            | FieldId::DialogAmount => {
+            | FieldId::DialogAmount
+            | FieldId::Adjust(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.set_field(id, &text);
+                }
+                self.adjust_preview(e);
+            }
+            FieldId::LayerProp(i) => {
+                if let Some(v) = number {
+                    layer_prop_set(e, i, v);
                 }
             }
         }
@@ -794,7 +816,7 @@ impl Ui {
             h: r.h,
             text: text.clone(),
             size: layout::TEXT,
-            numeric: !matches!(id, FieldId::DialogName | FieldId::LayerText),
+            numeric: !matches!(id, FieldId::DialogName | FieldId::LayerText | FieldId::FontSearch),
             colour: theme::opaque(th.text),
             background: theme::opaque(th.list),
             caret: theme::opaque(th.text),
@@ -819,6 +841,8 @@ impl Ui {
                     }
                 })
             }
+            FieldId::LayerProp(i) => format!("{:.*}", usize::from(i == 0), layer_prop(e, i)),
+            FieldId::FontSearch => self.font_search.clone(),
             _ => self.dialog.as_ref().map_or(String::new(), |d| d.field(id)),
         }
     }
@@ -872,13 +896,17 @@ impl Ui {
                 self.menu = None;
                 let fonts = id == ChoiceId::Prop(craftstudiopaint_engine::optools::item::FONT);
                 if fonts {
-                    // the chosen face in sight, a few rows down
+                    // the chosen face in sight, a few rows down; nothing searched for
                     let top = selected.unwrap_or(0).saturating_sub(3) as f32 * build::FONT_ROW;
                     self.scroll.insert(ScrollId::Fonts, top);
+                    self.font_search.clear();
                 }
                 self.popup = Some(Popup { choice: id, anchor, items, selected, fonts });
             }
             Hit::PopupItem(i) => {
+                if self.field.as_ref().is_some_and(|f| f.0 == FieldId::FontSearch) {
+                    self.field = None;
+                }
                 if let Some(p) = self.popup.take() {
                     self.choose(e, p.choice, i as usize);
                 }
@@ -1096,7 +1124,18 @@ impl Ui {
                 e.text_cancel();
             }
             Action::DialogOk => self.dialog_ok(e),
-            Action::DialogCancel => self.dialog = None,
+            Action::DialogCancel => self.close_dialog(e),
+            Action::Adjust(kind) => self.adjust(e, kind),
+            Action::AdjustReset => {
+                if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+                    a.reset();
+                }
+                self.adjust_preview(e);
+            }
+            Action::BorderMainColour => {
+                let c = e.colour();
+                e.set_border_colour(c);
+            }
             Action::DialogDiscard => {
                 if let Some(Dialog::SavePrompt { then, .. }) = self.dialog.take() {
                     self.proceed(then);
@@ -1164,7 +1203,48 @@ impl Ui {
                     e.expand_selection(c.width, c.round);
                 }
             }
+            Dialog::Adjust(a) => {
+                // kept as set (shown first, in case Preview was off)
+                let change = a.change();
+                e.adjust_show(Some(&change));
+                e.adjust_keep(&change);
+                self.adjust_at.insert(a.kind, a.at);
+            }
             Dialog::About | Dialog::Message(_) => {}
+        }
+    }
+
+    /// The open dialog closed without its OK: a correction or filter puts the layer back.
+    fn close_dialog(&mut self, e: &mut Editor) {
+        if let Some(Dialog::Adjust(a)) = self.dialog.take() {
+            e.adjust_cancel();
+            self.adjust_at.insert(a.kind, a.at);
+        }
+    }
+
+    /// A correction or filter: its dialog opened over the canvas (where it was last moved to), or
+    /// worked at once when it has none.
+    fn adjust(&mut self, e: &mut Editor, kind: adjust::AdjustKind) {
+        let at = self.adjust_at.get(&kind).copied().unwrap_or((0.0, 0.0));
+        if !kind.has_dialog() {
+            let change = adjust::AdjustDialog::new(kind, at, None).change();
+            e.apply_change(&change);
+            return;
+        }
+        if !e.adjust_begin() {
+            return;
+        }
+        let histogram = if kind == adjust::AdjustKind::Levels { e.adjust_histogram() } else { None };
+        self.dialog = Some(Dialog::Adjust(Box::new(adjust::AdjustDialog::new(kind, at, histogram))));
+        self.adjust_preview(e);
+    }
+
+    /// The correction or filter being set shown on the canvas (the layer as it was, with Preview
+    /// off).
+    fn adjust_preview(&mut self, e: &mut Editor) {
+        if let Some(Dialog::Adjust(a)) = &self.dialog {
+            let change = a.change();
+            e.adjust_show(a.preview.then_some(&change));
         }
     }
 
@@ -1356,6 +1436,11 @@ impl Ui {
                 }
             }
             Hit::Scroll(s) => self.scroll_by(s, -dy),
+            Hit::DialogMove => {
+                if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+                    a.at = (a.at.0 + dx, a.at.1 + dy);
+                }
+            }
             _ => {}
         }
     }
@@ -1433,11 +1518,38 @@ impl Ui {
                     self.scroll_by(list, dy * content.max(view) / r.h);
                 }
             }
+            SliderId::Adjust(id) => {
+                let canvas = self.canvas_rect();
+                let (x, y) = (r.x + tx * r.w, r.y + ty * r.h);
+                if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+                    let (t, u) = if (adjust::WEDGE..adjust::CURVE).contains(&id) {
+                        // the level wedges along the histogram's width
+                        let hb = adjust::AdjustDialog::histogram_track(a.rect(canvas));
+                        (if hb.w > 0.0 { (x - hb.x) / hb.w } else { 0.0 }, 0.0)
+                    } else {
+                        // the hit is the track (or graph) widened by 4 units each side
+                        let along =
+                            |p: f32, o: f32, len: f32| if len > 8.0 { (p - o - 4.0) / (len - 8.0) } else { 0.0 };
+                        (along(x, r.x, r.w), 1.0 - along(y, r.y, r.h))
+                    };
+                    a.slide(id, t.clamp(0.0, 1.0), u.clamp(0.0, 1.0));
+                }
+                self.adjust_preview(e);
+            }
+            SliderId::LayerProp(i) => {
+                let (min, max) = layer_prop_range(i);
+                let v = min + ((tx * r.w - 4.0) / (r.w - 8.0).max(1.0)).clamp(0.0, 1.0) * (max - min);
+                layer_prop_set(e, i, v.round());
+            }
         }
     }
 
     /// A slider let go.
-    fn drag_done(&mut self, _e: &mut Editor) {}
+    fn drag_done(&mut self, _e: &mut Editor) {
+        if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+            a.grab = None;
+        }
+    }
 
     /// A setting's spin arrow: a step up or down.
     fn spin(&mut self, e: &mut Editor, s: SliderId, up: bool) {
@@ -1467,6 +1579,15 @@ impl Ui {
             SliderId::LayerOpacity => {
                 let now = e.document().layer(e.layer()).map_or(1.0, |l| l.opacity);
                 e.set_layer_opacity((now + sign * 0.01).clamp(0.0, 1.0));
+            }
+            SliderId::Adjust(i) => {
+                if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+                    a.spin(usize::from(i), up);
+                }
+                self.adjust_preview(e);
+            }
+            SliderId::LayerProp(i) => {
+                layer_prop_set(e, i, layer_prop(e, i) + sign);
             }
             SliderId::Red | SliderId::Green | SliderId::Blue => {
                 let c = e.colour();
@@ -1503,10 +1624,14 @@ impl Ui {
             | ToggleId::TouchSize
             | ToggleId::DialogEdge
             | ToggleId::DialogRound(_)
-            | ToggleId::Scaling(_) => {
+            | ToggleId::Scaling(_)
+            | ToggleId::AdjustPreview
+            | ToggleId::AdjustCheck
+            | ToggleId::AdjustRange(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }
+                self.adjust_preview(e);
             }
         }
     }
@@ -1529,8 +1654,12 @@ impl Ui {
                 let p = layers::layer_panel(e);
                 (p.modes, Some(p.mode as usize))
             }
-            ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme => {
+            ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme | ChoiceId::AdjustList(_) => {
                 self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id))
+            }
+            ChoiceId::Expression => {
+                let now = e.document().layer(e.layer()).map_or(0, |l| l.expression.index());
+                (craftstudiopaint_engine::fills::Expression::NAMES.iter().map(|n| (*n).to_owned()).collect(), Some(now))
             }
         }
     }
@@ -1548,13 +1677,58 @@ impl Ui {
             ChoiceId::LayerBlend => {
                 layers::set_layer_mode(e, i as u32);
             }
-            ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme => {
+            ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme | ChoiceId::AdjustList(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.choose(id, i);
                 }
+                self.adjust_preview(e);
+            }
+            ChoiceId::Expression => {
+                e.set_expression(craftstudiopaint_engine::fills::Expression::from_index(i));
             }
         }
     }
+}
+
+/// The layer properties' numbers: 0 the border's thickness, 1 the black and white expression's
+/// colour threshold, 2 its opacity threshold.
+pub(crate) fn layer_prop(e: &Editor, i: u8) -> f32 {
+    use craftstudiopaint_engine::fills::Expression;
+    let Some(l) = e.document().layer(e.layer()) else { return 0.0 };
+    match (i, l.expression) {
+        (0, _) => l.border.thickness,
+        (1, Expression::Mono { threshold, .. }) => f32::from(threshold),
+        (2, Expression::Mono { alpha, .. }) => f32::from(alpha),
+        _ => f32::from(craftstudiopaint_engine::fills::MONO_THRESHOLD),
+    }
+}
+
+/// A layer properties number's range.
+pub(crate) fn layer_prop_range(i: u8) -> (f32, f32) {
+    if i == 0 {
+        (craftstudiopaint_engine::fills::BORDER_MIN, craftstudiopaint_engine::fills::BORDER_MAX)
+    } else {
+        (0.0, 255.0)
+    }
+}
+
+fn layer_prop_set(e: &mut Editor, i: u8, v: f32) {
+    use craftstudiopaint_engine::fills::Expression;
+    if !v.is_finite() {
+        return;
+    }
+    let (min, max) = layer_prop_range(i);
+    let v = v.clamp(min, max);
+    if i == 0 {
+        e.set_border_thickness(v);
+        return;
+    }
+    let Some(Expression::Mono { threshold, alpha }) = e.document().layer(e.layer()).map(|l| l.expression) else {
+        return;
+    };
+    let n = v.round() as u8;
+    let x = if i == 1 { Expression::Mono { threshold: n, alpha } } else { Expression::Mono { threshold, alpha: n } };
+    e.set_expression(x);
 }
 
 #[cfg(test)]

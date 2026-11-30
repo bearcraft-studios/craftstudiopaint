@@ -427,6 +427,54 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 (OpSettings::Select(s), item::ANTI_ALIASING) => {
                     PropertyRow::new(id, "Anti-aliasing", buttons(&AA_ICONS, s.anti_aliasing.code() as usize))
                 }
+                // the target colour's list isn't built: shown greyed with what it starts on
+                (OpSettings::Fill(_), op::TARGET_COLOUR) => PropertyRow::new(
+                    id,
+                    "Target color",
+                    Control::Choice { options: vec!["Clear and part clear".to_owned()], selected: 0 },
+                )
+                .greyed(),
+                (OpSettings::Select(_), op::TARGET_COLOUR) => PropertyRow::new(
+                    id,
+                    "Target color",
+                    Control::Choice { options: vec!["Closed areas but clear".to_owned()], selected: 0 },
+                )
+                .greyed(),
+                // Shrink selection's settings, fixed as they start (not yet settable)
+                (OpSettings::Select(_), op::CLOSE_GAP) => PropertyRow::new(
+                    id,
+                    "Close gap",
+                    Control::Levels { cells: GAP_STEPS.len() as u32, lit: gap_cells(2.0) as u32, value: 2.0 },
+                )
+                .checked(true)
+                .greyed(),
+                (OpSettings::Select(_), op::TOLERANCE) => {
+                    PropertyRow::new(id, "Tolerance", slider(0.0, 100.0, 0.1, 0.0, "")).greyed()
+                }
+                (OpSettings::Select(_), op::AREA_SCALING) => {
+                    PropertyRow::new(id, "Area scaling", slider(-100.0, 100.0, 1.0, 10.0, "px")).checked(false).greyed()
+                }
+                (OpSettings::Select(_), op::REFER_MULTIPLE) => PropertyRow::new(
+                    id,
+                    "Refer multiple",
+                    buttons(&[Icon::ReferAll, Icon::ReferReference, Icon::ReferSelected, Icon::ReferFolder], 0),
+                )
+                .checked(true)
+                .greyed(),
+                (OpSettings::Select(_), op::VECTOR_PATH) => {
+                    PropertyRow::new(id, "Fill up to vector path", Control::Toggle { on: false }).greyed()
+                }
+                (OpSettings::Select(_), op::FILL_ANTI_ALIASING) => {
+                    PropertyRow::new(id, "Anti-aliasing", Control::Toggle { on: false }).greyed()
+                }
+                (OpSettings::Fill(f), op::LASSO_MODE) => PropertyRow::new(
+                    id,
+                    "Lasso selection mode",
+                    buttons(&[Icon::LassoSingle, Icon::LassoMulti], usize::from(f.lasso_multi)),
+                ),
+                (OpSettings::Fill(f), item::SIZE) => {
+                    PropertyRow::new(id, "Brush Size", slider(1.0, 1000.0, 0.1, f.size, ""))
+                }
                 (OpSettings::Fill(f), op::CONNECTED) => {
                     PropertyRow::new(id, "Apply to connected pixels only", Control::Toggle { on: f.connected })
                 }
@@ -564,10 +612,18 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     "Style",
                     Control::Flags {
                         icons: vec![Icon::Bold, Icon::Italic, Icon::Underline, Icon::Strike],
-                        on: vec![t.bold, t.italic, t.underline, t.strike],
+                        on: {
+                            // while a text is typed: its styles
+                            let b = e.editing_text_box();
+                            vec![
+                                b.map_or(t.bold, |b| b.bold),
+                                b.map_or(t.italic, |b| b.italic),
+                                b.map_or(t.underline, |b| b.underline),
+                                b.map_or(t.strike, |b| b.strike),
+                            ]
+                        },
                     },
-                )
-                .greyed(),
+                ),
                 (OpSettings::Text(t), op::ALIGNMENT) => PropertyRow::new(
                     id,
                     "Alignment",
@@ -624,6 +680,8 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         (OpSettings::Select(s), item::ANTI_ALIASING) => s.anti_aliasing = AntiAliasing::from_code(index as i32),
         (OpSettings::Select(_), op::ASPECT) => {}
         (OpSettings::Fill(f), op::CONNECTED) => f.connected = on,
+        (OpSettings::Fill(f), op::LASSO_MODE) => f.lasso_multi = index == 1,
+        (OpSettings::Fill(f), item::SIZE) => f.size = value.clamp(1.0, 1000.0),
         (OpSettings::Fill(f), op::CLOSE_GAP) => f.close_gap = value.clamp(MIN_GAP, MAX_GAP),
         (OpSettings::Fill(f), op::TOLERANCE) => f.tolerance = value.clamp(0.0, 100.0),
         (OpSettings::Fill(f), op::AREA_SCALING) => f.scaling = value.clamp(-100.0, 100.0).round(),
@@ -694,6 +752,29 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
             None => false,
         },
         Control::Buttons { .. } | Control::Swatches { .. } => set_property(e, id, f32::from(i)),
+        // the text's styles: each turns over (on the text being typed, and the tool's for the next)
+        Control::Flags { on, .. } if id == op::STYLE => {
+            let now = on.get(usize::from(i)).copied().unwrap_or(false);
+            let flip = |b: &mut bool| *b = !now;
+            let set = |t: &mut craftstudiopaint_engine::text::TextBox| match i {
+                0 => flip(&mut t.bold),
+                1 => flip(&mut t.italic),
+                2 => flip(&mut t.underline),
+                _ => flip(&mut t.strike),
+            };
+            if e.editing_text_box().is_some() {
+                e.style_editing_text(set);
+            }
+            if let Some(OpSettings::Text(t)) = e.tools_mut().op_mut() {
+                match i {
+                    0 => t.bold = !now,
+                    1 => t.italic = !now,
+                    2 => t.underline = !now,
+                    _ => t.strike = !now,
+                }
+            }
+            true
+        }
         _ => false,
     }
 }

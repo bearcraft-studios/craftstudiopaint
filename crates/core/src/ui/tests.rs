@@ -499,6 +499,24 @@ fn large_scaling_draws_the_whole_interface_a_third_bigger_and_reads_presses_so()
     let k = 4.0 / 3.0;
     assert!(r.click_at((file.x + file.w / 2.0) * k, (file.y + file.h / 2.0) * k));
     assert_eq!(r.ui.menu.map(|m| m.menu), Some(0));
+    // inside, the lists grow less (measured at 150 %: menu items 42 px, settings rows 62, sub
+    // tool rows 64, layer rows 54, the slider strip 71, strip buttons 74, the bottom bar 33)
+    let m = r.ui.work.metrics();
+    let px = |units: f32| units * k * 1.5;
+    for (got, want) in [
+        (m.menu_item, 42.0),
+        (m.settings_row, 62.0),
+        (m.sub_row, 64.0),
+        (m.layer_row, 54.0),
+        (m.slider_column, 71.0),
+        (m.strip_button, 74.0),
+        (m.bottom_bar, 33.0),
+    ] {
+        assert!((px(got) - want).abs() < 0.01, "{} not {want}", px(got));
+    }
+    // the slider strip's column took its width
+    let strip = r.ui.work.left.iter().find(|c| c.booths.iter().any(|b| b.tabs.contains(&Palette::ToolSlider)));
+    assert!(strip.is_some_and(|c| (px(c.width) - 71.0).abs() < 0.01));
     // the mouse sizes have no scaling
     r.ui.menu = None;
     r.ui.set_touch_screen(&mut r.e, false);
@@ -716,4 +734,137 @@ fn the_fill_refers_to_the_selected_layer_or_its_folder_when_asked() {
     assert!(crate::panels::set_property(&mut r.e, item::REFER_MULTIPLE, refer));
     fill_at(&mut r, 10.0, 10.0);
     assert!(filled(&r, 10, 10) > 0 && filled(&r, 800, 600) > 0);
+}
+
+/// A ring (outer radius 120, 12 px thick) drawn on the first layer round canvas (800, 600), and a
+/// new layer above it chosen.
+fn ring(r: &mut Rig) -> u64 {
+    let lines = r.e.layer();
+    r.e.select_layer(lines);
+    take_sub(&mut r.e, "Selection area", "Ellipse");
+    drag_canvas(r, &[(680.0, 480.0), (920.0, 720.0)]);
+    r.e.fill_layer(Rgba::BLACK);
+    drag_canvas(r, &[(692.0, 492.0), (908.0, 708.0)]);
+    r.e.clear_layer();
+    r.e.deselect();
+    r.e.add_layer()
+}
+
+/// A drag along `pts` (canvas pixels), a move every few pixels.
+fn drag_canvas(r: &mut Rig, pts: &[(f32, f32)]) {
+    let at = |r: &Rig, p: (f32, f32)| r.e.to_screen().apply(Vec2::new(p.0, p.1));
+    let Some(first) = pts.first() else { return };
+    let a = at(r, *first);
+    r.ev(Phase::Down, a.x, a.y);
+    for w in pts.windows(2) {
+        for k in 1..=24 {
+            let t = k as f32 / 24.0;
+            let p = at(r, (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t));
+            r.ev(Phase::Move, p.x, p.y);
+        }
+    }
+    let l = at(r, *pts.last().unwrap_or(first));
+    r.ev(Phase::Up, l.x, l.y);
+}
+
+#[test]
+fn enclose_and_fill_the_leftover_pen_and_shrink_selection_find_closed_areas() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let target = ring(&mut r);
+    let filled = |r: &Rig, x: u32, y: u32| r.e.document().layer(target).map_or(0, |l| l.pixels.pixel(x, y)[3]);
+    // the rows as measured
+    take_sub(&mut r.e, "Fill", "Enclose and fill");
+    let rows: Vec<String> = crate::panels::property_rows(&r.e).into_iter().map(|row| row.label).collect();
+    assert_eq!(
+        rows,
+        [
+            "Target color",
+            "Close gap",
+            "Tolerance",
+            "Area scaling",
+            "Refer multiple",
+            "Fill up to vector path",
+            "Lasso selection mode",
+            "Opacity"
+        ]
+    );
+    // a lasso round the ring: its inside filled, the space between lasso and ring not
+    let round: Vec<(f32, f32)> = (0..=40)
+        .map(|k| {
+            let a = k as f32 / 40.0 * std::f32::consts::TAU;
+            (800.0 + 170.0 * a.cos(), 600.0 + 170.0 * a.sin())
+        })
+        .collect();
+    drag_canvas(&mut r, &round);
+    assert!(filled(&r, 800, 600) > 0, "inside");
+    assert_eq!(filled(&r, 800, 450), 0);
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Fill/Fill/Enclose and fill"));
+    r.e.undo();
+    // the leftover pen: a stroke over part of the inside fills nothing, over all of it the inside
+    take_sub(&mut r.e, "Fill", "Leftover pen");
+    let rows: Vec<String> = crate::panels::property_rows(&r.e).into_iter().map(|row| row.label).collect();
+    assert_eq!(rows, ["Target color", "Tolerance", "Area scaling", "Refer multiple", "Brush Size"]);
+    drag_canvas(&mut r, &[(780.0, 600.0), (820.0, 600.0)]);
+    assert_eq!(filled(&r, 800, 600), 0);
+    let mut zig = Vec::new();
+    for (k, y) in (480..=720).step_by(30).enumerate() {
+        let y = y as f32;
+        if k % 2 == 0 {
+            zig.extend([(675.0, y), (925.0, y)]);
+        } else {
+            zig.extend([(925.0, y), (675.0, y)]);
+        }
+    }
+    drag_canvas(&mut r, &zig);
+    assert!(filled(&r, 800, 600) > 0);
+    assert_eq!(filled(&r, 700, 470), 0);
+    // shrink selection round the ring: the ring and its inside, not the clear round it
+    take_sub(&mut r.e, "Selection area", "Shrink selection");
+    drag_canvas(&mut r, &round);
+    let sel = r.e.selection().expect("selected").selection.clone();
+    assert!(sel.at(800, 600) > 0 && sel.at(800, 485) > 0);
+    assert_eq!(sel.at(800, 450), 0);
+}
+
+#[test]
+fn correction_dialogs_preview_keep_and_cancel() {
+    use super::adjust::AdjustKind;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.fill_layer(Rgba::from_rgb_hex(0x808080));
+    let id = r.e.layer();
+    let px = |r: &Rig| r.e.document().layer(id).map_or([0; 4], |l| l.pixels.pixel(10, 10));
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::BrightnessContrast));
+    assert!(matches!(r.ui.dialog, Some(Dialog::Adjust(_))));
+    // typed into the brightness field: shown at once
+    r.click(Hit::Field(FieldId::Adjust(0)));
+    r.ui.set_field_text(&mut r.e, "50".to_owned());
+    r.ui.field_done(&mut r.e, true);
+    assert_eq!(px(&r), [178, 178, 178, 255]);
+    // Preview off shows it as it was; Cancel puts it back
+    r.click(Hit::Toggle(ToggleId::AdjustPreview));
+    assert_eq!(px(&r), [128, 128, 128, 255]);
+    r.click(Hit::Toggle(ToggleId::AdjustPreview));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(px(&r), [128, 128, 128, 255]);
+    assert!(r.ui.dialog.is_none());
+    // OK keeps it as one step named after it
+    let steps = r.e.history_done();
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Posterize));
+    r.click(Hit::Spin(SliderId::Adjust(0), false));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.history_done(), steps + 1);
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Posterization"));
+    // the dialog moves by its title bar and opens there again
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Posterize));
+    let title = r.rect(Hit::DialogMove);
+    r.drag((title.x + 20.0, title.y + 5.0), (title.x + 120.0, title.y + 45.0));
+    let moved = r.rect(Hit::DialogMove);
+    assert!((moved.x - title.x - 100.0).abs() < 1.0 && (moved.y - title.y - 40.0).abs() < 1.0);
+    r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false);
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Posterize));
+    assert!((r.rect(Hit::DialogMove).x - moved.x).abs() < 1.0);
+    r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false);
+    // filters with no dialog work at once
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Reverse));
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Reverse Gradient"));
 }

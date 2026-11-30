@@ -7,6 +7,7 @@ use std::sync::Arc;
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, LayerBlend, LayerId, LayerKind, Mask};
+use craftstudiopaint_engine::fills;
 use craftstudiopaint_engine::geom::{Affine, IRect, Vec2};
 use craftstudiopaint_engine::history::History;
 use craftstudiopaint_engine::paint::StrokePaint;
@@ -19,7 +20,10 @@ use craftstudiopaint_engine::vector::{self, VectorErase, VectorStroke};
 use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
+mod adjusting;
 mod ops;
+
+pub use adjusting::Change;
 pub use ops::{Overlay, Selected};
 
 /// The pen's state at a point of a stroke.
@@ -117,6 +121,9 @@ struct Stroke {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Edit {
     Opacity(LayerId),
+    /// The border's thickness, the black and white expression's thresholds.
+    Border(LayerId),
+    Threshold(LayerId),
 }
 
 /// The flags the layer palette turns over on the chosen layer.
@@ -179,6 +186,8 @@ pub struct Editor {
     job: Option<ops::Job>,
     /// A text being typed on the canvas.
     text_edit: Option<ops::TextEdit>,
+    /// A colour correction or filter being set in its dialog.
+    preview: Option<adjusting::Preview>,
     /// Shift and Alt held (they add to or take from a selection, square a shape).
     held: (bool, bool),
     /// Where the pointer hovers over the canvas (canvas pixels), for a polyline's next side.
@@ -219,6 +228,7 @@ impl Editor {
             quick_mask: None,
             job: None,
             text_edit: None,
+            preview: None,
             held: (false, false),
             hover: None,
             revision: 1,
@@ -603,6 +613,65 @@ impl Editor {
                 true
             }
             None => false,
+        })
+    }
+
+    /// Turns the chosen layer's border effect on or off.
+    pub fn toggle_border(&mut self) -> bool {
+        let id = self.layer;
+        self.name_step("Switch use of border effect");
+        self.edit_document(None, |e| match e.document.layer_mut(id) {
+            Some(l) => {
+                l.border.on = !l.border.on;
+                true
+            }
+            None => false,
+        })
+    }
+
+    /// The chosen layer's border thickness, pixels (a run of changes is one undo step).
+    pub fn set_border_thickness(&mut self, thickness: f32) -> bool {
+        if !thickness.is_finite() {
+            return false;
+        }
+        let id = self.layer;
+        let t = ((thickness * 10.0).round() / 10.0).clamp(fills::BORDER_MIN, fills::BORDER_MAX);
+        self.name_step("Change edge thickness");
+        self.edit_document(Some(Edit::Border(id)), |e| match e.document.layer_mut(id) {
+            Some(l) if l.border.thickness != t => {
+                l.border.thickness = t;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// The chosen layer's border colour.
+    pub fn set_border_colour(&mut self, colour: Rgba) -> bool {
+        let id = self.layer;
+        let c = colour.clamped().with_alpha(1.0);
+        self.name_step("Change edge color");
+        self.edit_document(None, |e| match e.document.layer_mut(id) {
+            Some(l) if l.border.colour != c => {
+                l.border.colour = c;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// How the chosen layer's colours show.
+    pub fn set_expression(&mut self, expression: fills::Expression) -> bool {
+        let id = self.layer;
+        let run = matches!(expression, fills::Expression::Mono { .. })
+            && self.document.layer(id).is_some_and(|l| matches!(l.expression, fills::Expression::Mono { .. }));
+        self.name_step("Change expression color");
+        self.edit_document(run.then_some(Edit::Threshold(id)), |e| match e.document.layer_mut(id) {
+            Some(l) if l.expression != expression => {
+                l.expression = expression;
+                true
+            }
+            _ => false,
         })
     }
 

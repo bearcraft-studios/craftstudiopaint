@@ -1,5 +1,6 @@
 //! The menu bar's menus: what each holds (only what the app can do), its keys and its state.
 
+use super::adjust::AdjustKind;
 use super::hits::Action;
 use super::layout::LayoutKind;
 use crate::commands::Command;
@@ -70,6 +71,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
     let raster = layer.is_some_and(|l| !l.is_folder());
     let paintable = layer.is_some_and(|l| l.paintable());
     let has_mask = layer.is_some_and(|l| l.mask.is_some());
+    let adjustable = e.can_adjust();
     let flag = |f: fn(&craftstudiopaint_engine::document::Layer) -> bool| layer.is_some_and(f);
     match index {
         0 => {
@@ -102,6 +104,25 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
             sep(),
             item("Clear", "Del", Action::Clear, paintable),
             item("Fill", "Alt+Del", Action::Fill, paintable),
+            sep(),
+            sub(
+                "Tonal Correction",
+                vec![
+                    item("Brightness/Contrast...", "", Action::Adjust(AdjustKind::BrightnessContrast), adjustable),
+                    item(
+                        "Hue/Saturation/Luminosity...",
+                        "Ctrl+U",
+                        Action::Adjust(AdjustKind::HueSaturation),
+                        adjustable,
+                    ),
+                    item("Posterization...", "", Action::Adjust(AdjustKind::Posterize), adjustable),
+                    item("Reverse Gradient", "Ctrl+I", Action::Adjust(AdjustKind::Reverse), adjustable),
+                    item("Level Correction...", "", Action::Adjust(AdjustKind::Levels), adjustable),
+                    item("Tone Curve...", "", Action::Adjust(AdjustKind::ToneCurve), adjustable),
+                    item("Color balance...", "", Action::Adjust(AdjustKind::ColourBalance), adjustable),
+                    item("Binarization...", "", Action::Adjust(AdjustKind::Binarize), adjustable),
+                ],
+            ),
         ],
         4 => vec![
             item("New Raster Layer", "Shift+Ctrl+N", Action::Layer(LayerAction::NewLayer), true),
@@ -191,6 +212,29 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                 ],
             ),
         ],
+        7 => vec![
+            sub(
+                "Blur",
+                vec![
+                    item("Blur", "", Action::Adjust(AdjustKind::Blur), adjustable),
+                    item("Blur (strong)", "", Action::Adjust(AdjustKind::BlurStrong), adjustable),
+                    item("Gaussian blur...", "", Action::Adjust(AdjustKind::Gaussian), adjustable),
+                    item("Motion blur...", "", Action::Adjust(AdjustKind::Motion), adjustable),
+                    item("Radial blur...", "", Action::Adjust(AdjustKind::Radial), adjustable),
+                ],
+            ),
+            sub(
+                "Correction",
+                vec![item("Adjust line width...", "", Action::Adjust(AdjustKind::LineWidth), adjustable)],
+            ),
+            sub(
+                "Sharpen",
+                vec![
+                    item("Sharpen", "", Action::Adjust(AdjustKind::Sharpen), adjustable),
+                    item("Sharpen more", "", Action::Adjust(AdjustKind::SharpenMore), adjustable),
+                ],
+            ),
+        ],
         8 => vec![sub(
             "Workspace",
             vec![
@@ -226,6 +270,8 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (true, false, false, "D") => Action::Deselect,
         (true, true, false, "D") => Action::Reselect,
         (true, true, false, "I") => Action::InvertSelection,
+        (true, false, false, "U") => Action::Adjust(AdjustKind::HueSaturation),
+        (true, false, false, "I") => Action::Adjust(AdjustKind::Reverse),
         _ => return None,
     })
 }
@@ -250,6 +296,16 @@ mod tests {
         assert!(layer.iter().any(|i| i.label == "Delete Layer" && !i.enabled));
         // a menu the app has nothing for yet says so, greyed
         assert!(items(2, &e, LayoutKind::Desktop, true).iter().all(|i| !i.enabled));
+        // the corrections and filters as measured, usable on the raster layer
+        let tonal = edit.iter().find(|i| i.label == "Tonal Correction").expect("tonal");
+        let labels: Vec<&str> = tonal.sub.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels[..4],
+            ["Brightness/Contrast...", "Hue/Saturation/Luminosity...", "Posterization...", "Reverse Gradient"]
+        );
+        assert!(tonal.enabled);
+        let filter = items(7, &e, LayoutKind::Desktop, true);
+        assert_eq!(filter.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Blur", "Correction", "Sharpen"]);
         // the Select menu: nothing selected yet, so nothing to let go or grow
         let select = items(5, &e, LayoutKind::Desktop, true);
         let labels: Vec<&str> = select.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
@@ -270,5 +326,7 @@ mod tests {
         assert_eq!(shortcut("D", true, false, false), Some(Action::Deselect));
         assert_eq!(shortcut("D", true, true, false), Some(Action::Reselect));
         assert_eq!(shortcut("I", true, true, false), Some(Action::InvertSelection));
+        assert_eq!(shortcut("U", true, false, false), Some(Action::Adjust(AdjustKind::HueSaturation)));
+        assert_eq!(shortcut("I", true, false, false), Some(Action::Adjust(AdjustKind::Reverse)));
     }
 }

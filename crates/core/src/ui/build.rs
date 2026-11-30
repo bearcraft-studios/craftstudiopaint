@@ -5,7 +5,7 @@
 use craftstudiopaint_engine::geom::Vec2;
 
 use super::draw::{Align, Out, R};
-use super::hits::{Action, Hit, SliderId};
+use super::hits::{Action, FieldId, Hit, SliderId};
 use super::icons::Icon;
 use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
@@ -24,7 +24,6 @@ pub fn text_width(text: &str, size: f32) -> f32 {
 const TITLE_PAD: f32 = 11.0;
 const TITLE_START: f32 = 4.0;
 /// A menu's lines: their height, a separator's, where the label and keys sit.
-const ITEM: f32 = 22.0;
 const SEPARATOR: f32 = 5.0;
 const LABEL_X: f32 = 39.0;
 const KEYS_RIGHT: f32 = 40.0;
@@ -61,7 +60,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
     if let Some(d) = ui.dialog.clone() {
         let field = ui.field.as_ref().map(|f| f.0);
-        d.draw(&mut out, ui.area, th, field);
+        match &d {
+            // the corrections and filters open over the canvas (measured)
+            super::Dialog::Adjust(a) => a.draw(&mut out, ui.area, ui.canvas_rect(), th, field),
+            _ => d.draw(&mut out, ui.area, th, field),
+        }
     }
     if ui.menu.is_some() || ui.popup.is_some() {
         out.hit(ui.area, Hit::Backdrop);
@@ -76,7 +79,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             && let Some(item) = items.get(s as usize)
             && !item.sub.is_empty()
         {
-            let y = item_top(&items, s as usize) + panel.y;
+            let y = item_top(&items, s as usize, ui.work.metrics().menu_item) + panel.y;
             menu_panel(&mut out, ui, &item.sub, panel.right() - 2.0, y - MENU_PAD, Some(s), th);
         }
     }
@@ -176,8 +179,8 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
 }
 
 /// Where line `i` of a menu starts below its panel's top.
-fn item_top(items: &[Item], i: usize) -> f32 {
-    MENU_PAD + items.iter().take(i).map(|it| if it.separator { SEPARATOR } else { ITEM }).sum::<f32>()
+fn item_top(items: &[Item], i: usize, item: f32) -> f32 {
+    MENU_PAD + items.iter().take(i).map(|it| if it.separator { SEPARATOR } else { item }).sum::<f32>()
 }
 
 /// A menu's panel hanging from (x, y), kept inside the window; `parent` is the line of the menu
@@ -190,7 +193,8 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
             LABEL_X + text_width(&it.label, layout::TEXT) + keys + KEYS_RIGHT
         })
         .fold(180.0f32, f32::max);
-    let height = item_top(items, items.len()) + MENU_PAD;
+    let item = ui.work.metrics().menu_item;
+    let height = item_top(items, items.len(), item) + MENU_PAD;
     let a = ui.area;
     let x = x.min(a.right() - width).max(a.x);
     let y = y.min(a.bottom() - height).max(a.y);
@@ -201,12 +205,12 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
     out.hit(panel, Hit::Block);
     let open_sub = ui.menu.and_then(|m| m.sub);
     for (i, it) in items.iter().enumerate() {
-        let top = y + item_top(items, i);
+        let top = y + item_top(items, i, item);
         if it.separator {
             out.hline(x + LABEL_X - 5.0, panel.right() - 3.0, top + SEPARATOR / 2.0 - 0.5, th.separator);
             continue;
         }
-        let r = R::new(x + 1.0, top, width - 2.0, ITEM);
+        let r = R::new(x + 1.0, top, width - 2.0, item);
         let hit = match parent {
             Some(p) => Hit::MenuItem(p, Some(i as u8)),
             None => Hit::MenuItem(i as u8, None),
@@ -217,14 +221,14 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
         }
         let colour = if it.enabled { th.text } else { th.text_disabled };
         if it.checked {
-            out.icon(R::new(x + 12.0, top, 18.0, ITEM), Icon::Check, 13.0, colour);
+            out.icon(R::new(x + 12.0, top, 18.0, item), Icon::Check, 13.0, colour);
         }
-        out.text(R::new(x + LABEL_X, top, width - LABEL_X, ITEM), it.label.clone(), layout::TEXT, colour, Align::Left);
+        out.text(R::new(x + LABEL_X, top, width - LABEL_X, item), it.label.clone(), layout::TEXT, colour, Align::Left);
         if !it.keys.is_empty() {
-            out.text(R::new(x, top, width - KEYS_RIGHT, ITEM), it.keys, layout::TEXT, colour, Align::Right);
+            out.text(R::new(x, top, width - KEYS_RIGHT, item), it.keys, layout::TEXT, colour, Align::Right);
         }
         if !it.sub.is_empty() {
-            out.icon(R::new(panel.right() - 20.0, top, 14.0, ITEM), Icon::ChevronRight, 12.0, colour);
+            out.icon(R::new(panel.right() - 20.0, top, 14.0, item), Icon::ChevronRight, 12.0, colour);
         }
         out.hit(r, hit);
     }
@@ -234,7 +238,8 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
 /// An open dropdown's list under its field (above it when there's no room below).
 fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     let width = p.items.iter().map(|s| text_width(s, layout::TEXT) + 30.0).fold(p.anchor.w, f32::max);
-    let height = p.items.len() as f32 * ITEM + 2.0 * MENU_PAD;
+    let item = ui.work.metrics().menu_item;
+    let height = p.items.len() as f32 * item + 2.0 * MENU_PAD;
     let a = ui.area;
     let below = p.anchor.bottom() + height <= a.bottom();
     let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
@@ -245,7 +250,7 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     out.outline(panel, th.menu_rim, 1.0, 0.0);
     out.hit(panel, Hit::Block);
     for (i, label) in p.items.iter().enumerate() {
-        let r = R::new(x + 1.0, y + MENU_PAD + i as f32 * ITEM, width - 2.0, ITEM);
+        let r = R::new(x + 1.0, y + MENU_PAD + i as f32 * item, width - 2.0, item);
         let hit = Hit::PopupItem(i as u16);
         if p.selected == Some(i) || ui.hover == Some(hit) {
             out.rect(r, th.chosen_row);
@@ -258,8 +263,15 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
 /// The font list (measured: 200 units wide under the Font row, a face a row, each named in its
 /// own face, the chosen one lit, scrolled; above the row when there's no room below).
 fn font_list(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
-    let rows = p.items.len().clamp(1, FONT_LIST_ROWS);
-    let (width, height) = (FONT_LIST_W, rows as f32 * FONT_ROW + 2.0 * MENU_PAD);
+    // the faces whose names hold what is searched for, any case (measured: "ari" lists 20 of
+    // 462)
+    let query = ui.font_search.to_lowercase();
+    let shown: Vec<usize> = (0..p.items.len())
+        .filter(|i| query.is_empty() || p.items.get(*i).is_some_and(|n| n.to_lowercase().contains(&query)))
+        .collect();
+    let rows = shown.len().clamp(1, FONT_LIST_ROWS);
+    let (search_h, foot_h) = (FONT_ROW, 18.0);
+    let (width, height) = (FONT_LIST_W, rows as f32 * FONT_ROW + 2.0 * MENU_PAD + search_h + foot_h);
     let a = ui.area;
     let below = p.anchor.bottom() + height <= a.bottom();
     let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
@@ -268,9 +280,21 @@ fn font_list(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
     out.rect_a(R::new(x + 3.0, y + 3.0, width, height), 0x4000_0000, 0.0);
     out.rect(panel, th.header);
     out.hit(panel, Hit::Block);
-    let view = R::new(x + MENU_PAD, y + MENU_PAD, width - 2.0 * MENU_PAD, height - 2.0 * MENU_PAD);
+    // the search field on top, its hint while empty
+    let search = R::new(x + MENU_PAD, y + MENU_PAD, width - 2.0 * MENU_PAD, search_h - 2.0);
+    out.rect(search, th.field);
+    out.icon(R::new(search.x, search.y, 20.0, search.h), Icon::ZoomIn, 13.0, th.icon);
+    let typing = ui.field.as_ref().is_some_and(|f| f.0 == FieldId::FontSearch);
+    let text_r = R::new(search.x + 22.0, search.y, search.w - 26.0, search.h);
+    if ui.font_search.is_empty() && !typing {
+        out.text(text_r, "Font name", layout::TEXT, th.text_disabled, Align::Left);
+    } else if !typing {
+        out.text(text_r, ui.font_search.clone(), layout::TEXT, th.text, Align::Left);
+    }
+    out.hit(text_r, Hit::Field(FieldId::FontSearch));
+    let view = R::new(x + MENU_PAD, search.bottom() + 2.0, width - 2.0 * MENU_PAD, rows as f32 * FONT_ROW);
     out.rect(view, th.list);
-    let content = p.items.len() as f32 * FONT_ROW;
+    let content = shown.len() as f32 * FONT_ROW;
     ui.extents.insert(super::hits::ScrollId::Fonts, (content, view.h));
     let max = (content - view.h).max(0.0);
     let offset = ui.scroll.get(&super::hits::ScrollId::Fonts).copied().unwrap_or(0.0).clamp(0.0, max);
@@ -280,8 +304,8 @@ fn font_list(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
     out.clip(view);
     let first = (offset / FONT_ROW) as usize;
     let faces = craftstudiopaint_engine::fonts::faces();
-    for i in first..(first + rows + 1).min(p.items.len()) {
-        let r = R::new(view.x, view.y + i as f32 * FONT_ROW - offset, view.w - bar_w, FONT_ROW - 1.0 / 1.5);
+    for (row, i) in shown.iter().copied().enumerate().skip(first).take(rows + 1) {
+        let r = R::new(view.x, view.y + row as f32 * FONT_ROW - offset, view.w - bar_w, FONT_ROW - 1.0 / 1.5);
         let hit = Hit::PopupItem(i.min(u16::MAX as usize) as u16);
         if p.selected == Some(i) {
             out.rect(r, th.font_chosen);
@@ -308,6 +332,9 @@ fn font_list(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
         out.round(R::new(bar.x + 1.5, ty, 5.0, h), th.scroll_thumb, 2.0);
         out.hit(bar, Hit::Slider(SliderId::List(super::hits::ScrollId::Fonts)));
     }
+    // the count shown of all (measured "(20 / 462)")
+    let foot = R::new(x + MENU_PAD, view.bottom(), width - 2.0 * MENU_PAD - 4.0, foot_h);
+    out.text(foot, format!("({} / {})", shown.len(), p.items.len()), layout::TEXT, th.text, Align::Right);
 }
 
 /// One button of the command bar.

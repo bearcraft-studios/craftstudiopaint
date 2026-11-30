@@ -12,7 +12,7 @@ use craftstudiopaint_engine::document::{Layer, LayerBlend, LayerId, LayerKind};
 use craftstudiopaint_engine::flood;
 use craftstudiopaint_engine::geom::{IRect, Vec2};
 use craftstudiopaint_engine::optools::{
-    self, FillTool, OpSettings, Refer, SelectShape, SelectTool, TextColour, TextTool,
+    self, FillKind, FillTool, OpSettings, Refer, SelectShape, SelectTool, TextColour, TextTool,
 };
 use craftstudiopaint_engine::raster::{Raster, TILE};
 use craftstudiopaint_engine::selection::{SelectMode, Selection, ellipse_points};
@@ -66,9 +66,11 @@ pub(super) enum Job {
         from: Vec2,
         to: Vec2,
     },
-    /// The lasso fill's shape being drawn.
+    /// The lasso fill's shape being drawn, or Enclose and fill's lasso, or the Leftover pen's
+    /// stroke (`closed`: which of those two).
     LassoFill {
         points: Vec<Vec2>,
+        closed: Option<FillTool>,
     },
 }
 
@@ -142,7 +144,7 @@ impl Editor {
                 Some(Overlay { points: p, closed: false })
             }
             Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false }),
-            Job::LassoFill { points } => Some(Overlay { points: points.clone(), closed: false }),
+            Job::LassoFill { points, .. } => Some(Overlay { points: points.clone(), closed: false }),
         }
     }
 
@@ -339,9 +341,14 @@ impl Editor {
         let Some(op) = self.tools.op().cloned() else { return false };
         match op {
             OpSettings::Select(s) => self.select_press(&s, at, p, time),
-            OpSettings::Fill(f) => {
+            OpSettings::Fill(f) if f.kind == FillKind::Press => {
                 self.fill_at(p, &f);
                 false
+            }
+            OpSettings::Fill(f) => {
+                self.job = Some(Job::LassoFill { points: vec![p], closed: Some(f) });
+                self.mark_changed();
+                true
             }
             OpSettings::Gradient(_) => {
                 self.job = Some(Job::Gradient { from: p, to: p });
@@ -349,7 +356,7 @@ impl Editor {
                 true
             }
             OpSettings::LassoFill(_) => {
-                self.job = Some(Job::LassoFill { points: vec![p] });
+                self.job = Some(Job::LassoFill { points: vec![p], closed: None });
                 self.mark_changed();
                 true
             }
@@ -409,7 +416,7 @@ impl Editor {
                 }
             }
             Some(Job::Gradient { to, .. }) => *to = p,
-            Some(Job::LassoFill { points }) => {
+            Some(Job::LassoFill { points, .. }) => {
                 if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
                     points.push(p);
                 }
@@ -441,6 +448,7 @@ impl Editor {
                         Some(Selection::ellipse(w, h, from, to, smooth))
                     }
                     SelectShape::Lasso if points.len() >= 3 => Some(Selection::polygon(w, h, &points, smooth)),
+                    SelectShape::Shrink if points.len() >= 3 => self.shrunk_to_drawing(&points),
                     SelectShape::Pen if !points.is_empty() => {
                         let s = self.tools.settings();
                         let steady = steadied(&points, usize::from(s.correction.stabilization));
@@ -465,8 +473,12 @@ impl Editor {
                 self.gradient_between(from, to);
                 self.mark_changed();
             }
-            Job::LassoFill { points } => {
+            Job::LassoFill { points, closed: None } => {
                 self.lasso_fill(&points);
+                self.mark_changed();
+            }
+            Job::LassoFill { points, closed: Some(f) } => {
+                self.closed_fill(&points, &f);
                 self.mark_changed();
             }
         }
@@ -495,6 +507,55 @@ impl Editor {
         }
         self.record(before);
         true
+    }
+
+    /// Enclose and fill (`points` a lasso: the closed areas wholly inside it) or the Leftover pen
+    /// (`points` a stroke of its size: the closed areas it covers all of), filled on the chosen
+    /// layer with the main colour (measured).
+    fn closed_fill(&mut self, points: &[Vec2], f: &FillTool) -> bool {
+        let Some(id) = self.paintable_raster() else { return false };
+        let (w, h) = self.canvas_size();
+        let shape = match f.kind {
+            FillKind::Leftover if !points.is_empty() => {
+                Selection::pen(w, h, points, f.size.clamp(1.0, 1000.0), false, 100.0, 100.0)
+            }
+            _ if points.len() >= 3 => Selection::polygon(w, h, points, false),
+            _ => return false,
+        };
+        let within: Vec<bool> = shape.cover().iter().map(|v| *v >= 128).collect();
+        let reference = if f.refer_multiple {
+            self.reference_picture(f.refer)
+        } else {
+            match self.document.layer(id) {
+                Some(l) => l.pixels.clone(),
+                None => return false,
+            }
+        };
+        let (kept, _) = flood::closed_areas(&reference, &within, &f.fill_settings());
+        let cover: Vec<u8> = kept.iter().map(|k| if *k { 255 } else { 0 }).collect();
+        let before = self.snapshot();
+        let colour = self.colour;
+        let sel = self.selection.as_ref().map(|s| s.selection.clone());
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let keep = l.lock_alpha;
+        let changed = flood::apply_cover(&mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
+        if changed.is_empty() {
+            return false;
+        }
+        self.record(before);
+        true
+    }
+
+    /// Shrink selection: the lassoed shape less the clear area reaching its edge (measured),
+    /// looking at every layer.
+    fn shrunk_to_drawing(&self, points: &[Vec2]) -> Option<Selection> {
+        let (w, h) = self.canvas_size();
+        let shape = Selection::polygon(w, h, points, false);
+        let within: Vec<bool> = shape.cover().iter().map(|v| *v >= 128).collect();
+        let reference = self.reference_picture(Refer::All);
+        let (_, outside) = flood::closed_areas(&reference, &within, &optools::shrink_settings());
+        let cover: Vec<u8> = within.iter().zip(&outside).map(|(i, o)| if *i && !*o { 255 } else { 0 }).collect();
+        Selection::from_cover(w, h, cover)
     }
 
     /// The polyline under way is closed and becomes the selection (Enter, a double press, or a
@@ -779,6 +840,7 @@ impl Editor {
         text.font = craftstudiopaint_engine::fonts::chosen(&t.font).info.postscript.clone();
         text.align = craftstudiopaint_engine::text::TextAlign::from_code(t.alignment);
         text.vertical = t.vertical;
+        (text.bold, text.italic, text.underline, text.strike) = (t.bold, t.italic, t.underline, t.strike);
         let id = self.document.add_text(Some(self.layer), text);
         self.layer = id;
         self.on_mask = false;

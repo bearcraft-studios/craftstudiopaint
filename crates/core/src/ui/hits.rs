@@ -76,6 +76,12 @@ pub enum Action {
     /// The text typed on the canvas kept, or called off.
     TextDone,
     TextCancel,
+    /// A colour correction or filter: its dialog opened, or (with none) worked at once.
+    Adjust(super::adjust::AdjustKind),
+    /// The tone curve's dialog: its curves back to straight.
+    AdjustReset,
+    /// The chosen layer's border takes the main colour.
+    BorderMainColour,
     /// Nothing (a control that can't be used yet).
     Nothing,
 }
@@ -104,6 +110,12 @@ pub enum SliderId {
     Blue,
     /// The scroll bar of a list.
     List(ScrollId),
+    /// A correction or filter dialog's slider (its numbers by index, the level wedges, the tone
+    /// curve's graph: see `adjust`).
+    Adjust(u8),
+    /// The layer properties' sliders: the border's thickness, the black and white expression's
+    /// thresholds.
+    LayerProp(u8),
 }
 
 /// A list that scrolls.
@@ -129,6 +141,10 @@ pub enum ChoiceId {
     DialogSize,
     DialogDpi,
     Theme,
+    /// A correction or filter dialog's list (the channel, the direction, the mode, the process).
+    AdjustList(u8),
+    /// The layer properties' expression colour.
+    Expression,
 }
 
 /// A checkbox.
@@ -146,6 +162,10 @@ pub enum ToggleId {
     DialogRound(bool),
     /// Preferences: Interface Scaling Large (else Default).
     Scaling(bool),
+    /// A correction or filter dialog's Preview, its own check box, the colour balance's range.
+    AdjustPreview,
+    AdjustCheck,
+    AdjustRange(u8),
 }
 
 /// A text field.
@@ -164,6 +184,12 @@ pub enum FieldId {
     Prop(u32),
     /// The text being typed on the canvas.
     CanvasText,
+    /// A correction or filter dialog's number.
+    Adjust(u8),
+    /// The layer properties' numbers (see `SliderId::LayerProp`).
+    LayerProp(u8),
+    /// The font list's search: the faces whose names hold it are listed.
+    FontSearch,
 }
 
 /// What a rectangle of the interface does when pressed.
@@ -235,6 +261,8 @@ pub enum Hit {
     Field(FieldId),
     /// A list's area (dragged by a finger, scrolled by the wheel).
     Scroll(ScrollId),
+    /// A dialog's title bar: dragged, it moves the dialog.
+    DialogMove,
 }
 
 impl Hit {
@@ -250,6 +278,7 @@ impl Hit {
                 | Hit::ColourSquare
                 | Hit::NavPreview
                 | Hit::Scroll(_)
+                | Hit::DialogMove
         )
     }
 }

@@ -3,6 +3,7 @@
 //! prompt to save before a document is closed, About, and messages. Each is drawn over the window,
 //! the rest of it held.
 
+use super::adjust::AdjustDialog;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
@@ -82,6 +83,8 @@ pub enum Dialog {
         then: Pending,
     },
     Selection(SelectionChange),
+    /// A colour correction or filter (drawn and run by `adjust`).
+    Adjust(Box<AdjustDialog>),
     About,
     Message(String),
 }
@@ -148,12 +151,19 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
+            (Dialog::Adjust(a), FieldId::Adjust(i)) => a.field(usize::from(i)),
             _ => String::new(),
         }
     }
 
     /// A field typed in.
     pub fn set_field(&mut self, id: FieldId, text: &str) {
+        if let (Dialog::Adjust(a), FieldId::Adjust(i)) = (&mut *self, id) {
+            if let Ok(v) = text.trim().replace(',', ".").parse::<f32>() {
+                a.set(usize::from(i), v);
+            }
+            return;
+        }
         if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
             if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
                 c.width = v.clamp(1.0, MAX_SELECTION_CHANGE);
@@ -216,6 +226,7 @@ impl Dialog {
             }
             (Dialog::Selection(c), ToggleId::DialogEdge) => c.at_edge = !c.at_edge,
             (Dialog::Selection(c), ToggleId::DialogRound(round)) => c.round = round,
+            (Dialog::Adjust(a), id) => a.toggle(id),
             _ => {}
         }
     }
@@ -231,6 +242,7 @@ impl Dialog {
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(usize::from(*theme == ThemeKind::Dark)))
             }
+            (Dialog::Adjust(a), id) => a.choices(id),
             _ => (Vec::new(), None),
         }
     }
@@ -259,6 +271,7 @@ impl Dialog {
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 *theme = if i == 0 { ThemeKind::Light } else { ThemeKind::Dark };
             }
+            (Dialog::Adjust(a), id) => a.choose(id, i),
             _ => {}
         }
     }
@@ -270,6 +283,7 @@ impl Dialog {
             Dialog::Preferences { .. } => "Preferences",
             Dialog::Selection(c) if c.shrink => "Shrink selected area",
             Dialog::Selection(_) => "Expand selected area",
+            Dialog::Adjust(a) => a.kind.title(),
             Dialog::About => "About",
             Dialog::Message(_) | Dialog::SavePrompt { .. } => crate::APP_NAME,
         }
@@ -289,6 +303,7 @@ impl Dialog {
             // measured: 364 × 136 and 364 × 156
             Dialog::Selection(c) if c.shrink => (364.0, 156.0),
             Dialog::Selection(_) => (364.0, 136.0),
+            Dialog::Adjust(a) => a.kind.size(),
             Dialog::About | Dialog::Message(_) => (380.0, 150.0),
         }
     }
@@ -300,6 +315,10 @@ impl Dialog {
         let r = area.centred(w.min(area.w), h.min(area.h));
         if let Dialog::SavePrompt { name, .. } = self {
             save_prompt(out, r, name, th);
+            return;
+        }
+        if let Dialog::Adjust(a) = self {
+            a.draw(out, area, area, th, field);
             return;
         }
         // a soft shadow, the frame, its title bar
@@ -488,7 +507,7 @@ impl Dialog {
                     checkbox(out, form.x, form.y + 86.0, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
                 }
             }
-            Dialog::SavePrompt { .. } => {}
+            Dialog::SavePrompt { .. } | Dialog::Adjust(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
                 out.text(

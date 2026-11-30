@@ -321,7 +321,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Draw => e.tools().group().map_or(0, |g| g.selected),
         _ => ui.mode_sub as usize,
     };
-    let row_h = 36.0;
+    let row_h = ui.work.metrics().sub_row;
     out.clip(view);
     let offset = scroll_list(out, ui, ScrollId::SubTools, view, names.len() as f32 * row_h, th);
     let w = view.w - if names.len() as f32 * row_h > view.h { 8.0 } else { 0.0 };
@@ -369,8 +369,13 @@ fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
             SelectShape::Ellipse => Icon::GradEllipse,
             SelectShape::Polyline => Icon::ToolCorrectLine,
             SelectShape::Pen => Icon::PenEdit,
+            SelectShape::Shrink => Icon::LassoSingle,
         },
-        Some(OpSettings::Fill(_)) => Icon::ToolFill,
+        Some(OpSettings::Fill(f)) => match f.kind {
+            craftstudiopaint_engine::optools::FillKind::Enclose => Icon::LassoSingle,
+            craftstudiopaint_engine::optools::FillKind::Leftover => Icon::PenEdit,
+            craftstudiopaint_engine::optools::FillKind::Press => Icon::ToolFill,
+        },
         Some(OpSettings::LassoFill(_)) => Icon::LassoSingle,
         Some(OpSettings::Gradient(_)) => Icon::ToolGradient,
         Some(OpSettings::Text(_)) => Icon::ToolText,
@@ -1013,7 +1018,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.hline(r.x, r.right(), list_top, th.splitter);
     let view = R::new(r.x, list_top + 1.0, r.w, (r.bottom() - list_top - 1.0).max(0.0));
     out.rect(view, th.list);
-    let row_h = 34.0;
+    let row_h = ui.work.metrics().layer_row;
     let n = p.rows.len() + 1;
     out.clip(view);
     let offset = scroll_list(out, ui, ScrollId::Layers, view, n as f32 * row_h, th);
@@ -1136,62 +1141,139 @@ fn history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 }
 
 fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    use craftstudiopaint_engine::fills::Expression;
     out.rect(r, th.bar);
     let layer = e.document().layer(e.layer());
     let group = |out: &mut Out, y: f32, title: &str| {
         let w = text_width(title, TEXT);
-        out.text(R::new(r.x + 10.0, y, w + 4.0, 18.0), title, TEXT, th.text, Align::Left);
-        out.hline(r.x + 14.0 + w, r.right() - 6.0, y + 9.0, th.separator);
+        out.text(R::new(r.x + 10.0, y - 9.0, w + 4.0, 18.0), title, TEXT, th.text, Align::Left);
+        out.hline(r.x + 14.0 + w, r.right() - 6.0, y, th.separator);
     };
-    // the effects: border (not built yet), layer colour, tone
-    group(out, r.y + 4.0, "Effect");
-    let buttons = R::new(r.right() - 6.0 - 3.0 * 25.0 - 6.0, r.y + 24.0, 3.0 * 25.0 + 6.0, 24.0);
+    let label = |out: &mut Out, y: f32, text: &str, colour: u32| {
+        out.text(R::new(r.x + 16.0, y - 10.0, r.w - 32.0, 20.0), text, TEXT, colour, Align::Left);
+    };
+    let check = |out: &mut Out, y: f32, on: bool, text: &str| {
+        // shown as the reference has it, not built: greyed
+        let b = R::new(r.x + 16.0, y - 7.0, 14.0, 14.0);
+        out.rect(b, th.field);
+        if on {
+            out.icon(b, Icon::Check, 13.0, th.icon_disabled);
+        }
+        out.text(R::new(b.right() + 4.0, y - 10.0, r.w - 50.0, 20.0), text, TEXT, th.text_disabled, Align::Left);
+    };
+    // a number: its slider under the label, the value and spin arrows at the right (measured)
+    let number = |out: &mut Out, ui: &Ui, y: f32, text: &str, i: u8| {
+        label(out, y, text, th.text);
+        let (min, max) = super::layer_prop_range(i);
+        let v = super::layer_prop(e, i);
+        let track = R::new(r.x + 37.3, y + 8.0, 117.3, 7.3);
+        out.rect(track, th.track);
+        let t = if i == 0 { ((v - min) / (max - min)).sqrt() } else { (v - min) / (max - min) };
+        out.rect(R::new(track.x, track.y, track.w * t.clamp(0.0, 1.0), track.h), th.track_fill);
+        out.hit(
+            R::new(track.x - 4.0, track.y - 4.0, track.w + 8.0, track.h + 8.0),
+            Hit::Slider(SliderId::LayerProp(i)),
+        );
+        let field = R::new(r.x + 160.0, y - 2.0, 39.0, 20.0);
+        if ui.field.as_ref().is_none_or(|(id, _)| *id != FieldId::LayerProp(i)) {
+            out.text(field, format!("{:.*}", usize::from(i == 0), v), TEXT, th.text, Align::Right);
+        }
+        out.hit(field, Hit::Field(FieldId::LayerProp(i)));
+        let spin = R::new(field.right() + 2.0, field.y, 10.0, field.h);
+        let (up, down) = spin.split_top(spin.h / 2.0);
+        out.icon(up, Icon::ChevronUp, 9.0, th.icon);
+        out.icon(down, Icon::ChevronDown, 9.0, th.icon);
+        out.hit(up, Hit::Spin(SliderId::LayerProp(i), true));
+        out.hit(down, Hit::Spin(SliderId::LayerProp(i), false));
+    };
+    // the effects: border, layer colour, tone (measured order)
+    group(out, r.y + 10.0, "Effect");
+    let buttons = R::new(r.right() - 6.0 - 3.0 * 25.0 - 6.0, r.y + 16.0, 3.0 * 25.0 + 6.0, 23.3);
     out.round(buttons, th.field, 2.0);
     let effects = [
-        (Icon::Border, None, false),
-        (Icon::LayerColour, Some(Action::Layer(LayerAction::LayerColour)), layer.is_some_and(|l| l.colour.on)),
-        (Icon::Tone, Some(Action::ToggleTone), layer.is_some_and(|l| l.tone.is_some())),
+        (Icon::Border, Action::Layer(LayerAction::Border), layer.is_some_and(|l| l.border.on)),
+        (Icon::LayerColour, Action::Layer(LayerAction::LayerColour), layer.is_some_and(|l| l.colour.on)),
+        (Icon::Tone, Action::ToggleTone, layer.is_some_and(|l| l.tone.is_some())),
     ];
     for (i, (icon, action, on)) in effects.into_iter().enumerate() {
-        let b = R::new(buttons.x + 3.0 + i as f32 * 25.0, buttons.y, 24.0, 24.0);
+        let b = R::new(buttons.x + 3.0 + i as f32 * 25.0, buttons.y, 24.0, 23.3);
         if on {
             out.rect(b, th.chosen);
         }
-        out.icon(b, icon, 16.0, if action.is_some() { th.icon } else { th.icon_disabled });
-        if let Some(a) = action {
-            out.hit(b, Hit::Act(a));
+        out.icon(b, icon, 16.0, th.icon);
+        out.hit(b, Hit::Act(action));
+    }
+    let mut y = r.y + 51.3;
+    if let Some(l) = layer.filter(|l| l.border.on) {
+        // Border effect: its kind (edge; the watercolour edge not built), thickness, colour
+        label(out, r.y + 55.3, "Border effect", th.text);
+        let kinds = R::new(r.right() - 6.0 - 2.0 * 25.0 - 4.0, r.y + 44.0, 2.0 * 25.0 + 4.0, 22.7);
+        out.round(kinds, th.field, 2.0);
+        out.rect(R::new(kinds.x + 2.0, kinds.y, 24.0, kinds.h), th.chosen);
+        out.icon(R::new(kinds.x + 2.0, kinds.y, 24.0, kinds.h), Icon::Border, 15.0, th.icon);
+        out.icon(R::new(kinds.x + 27.0, kinds.y, 24.0, kinds.h), Icon::Tone, 15.0, th.icon_disabled);
+        number(out, ui, r.y + 78.0, "Thickness of edges", 0);
+        label(out, r.y + 110.0, "Edge color", th.text);
+        let sw = R::new(r.x + 89.3, r.y + 100.0, 114.0, 20.7);
+        out.rect(sw, th.button_rim);
+        out.rect(sw.inset(1.0), l.border.colour.rgb_hex());
+        let take = R::new(sw.right() + 3.3, sw.y, 21.3, sw.h);
+        out.round(take, th.field, 2.0);
+        out.icon(take, Icon::ToolFill, 15.0, th.icon);
+        out.hit(take, Hit::Act(Action::BorderMainColour));
+        check(out, r.y + 136.0, true, "Reflect opacity");
+        check(out, r.y + 158.7, false, "Anti-aliasing on border effect");
+        y = r.y + 180.0;
+    } else {
+        // the effects' own rows: layer colour and tone
+        let mut yy = r.y + 51.3;
+        if let Some(l) = layer.filter(|l| l.colour.on) {
+            label(out, yy + 4.0, "Layer color", th.text);
+            let sw = R::new(r.right() - 64.0, yy - 4.0, 24.0, 17.0);
+            out.rect(sw, l.colour.main.rgb_hex());
+            out.outline(sw, th.splitter, 1.0, 0.0);
+            let sw2 = R::new(sw.right() + 8.0, sw.y, 24.0, 17.0);
+            out.rect(sw2, l.colour.sub.rgb_hex());
+            out.outline(sw2, th.splitter, 1.0, 0.0);
+            yy += 28.0;
         }
+        if let Some(tone) = layer.and_then(|l| l.tone) {
+            label(out, yy + 4.0, &format!("Frequency  {:.1}    Angle  {:.0}", tone.frequency, tone.angle), th.text);
+            yy += 28.0;
+        }
+        y = y.max(yy);
     }
-    let mut y = r.y + 56.0;
-    if let Some(l) = layer.filter(|l| l.colour.on) {
-        out.text(R::new(r.x + 14.0, y, 120.0, 22.0), "Layer color", TEXT, th.text, Align::Left);
-        let sw = R::new(r.right() - 64.0, y + 3.0, 24.0, 17.0);
-        out.rect(sw, l.colour.main.rgb_hex());
-        out.outline(sw, th.splitter, 1.0, 0.0);
-        let sw2 = R::new(sw.right() + 8.0, sw.y, 24.0, 17.0);
-        out.rect(sw2, l.colour.sub.rgb_hex());
-        out.outline(sw2, th.splitter, 1.0, 0.0);
-        y += 28.0;
-    }
-    if let Some(tone) = layer.and_then(|l| l.tone) {
-        out.text(
-            R::new(r.x + 14.0, y, r.w - 28.0, 22.0),
-            format!("Frequency  {:.1}    Angle  {:.0}", tone.frequency, tone.angle),
-            TEXT,
-            th.text,
-            Align::Left,
-        );
-        y += 28.0;
-    }
-    // the expression colour (colour only for now)
-    group(out, y, "Expression color");
-    let field = R::new(r.x + 14.0, y + 22.0, (r.w - 28.0).min(160.0), 24.0);
+    // the expression colour: colour, grey, black and white (measured)
+    let expression = layer.map_or(Expression::Colour, |l| l.expression);
+    let previewed = expression != Expression::Colour;
+    group(out, y, if previewed { "Expression color (preview)" } else { "Expression color" });
+    let field = R::new(r.x + 16.0, y + 10.0, 161.3, 23.3);
     out.round(field, th.field, 2.0);
-    out.text(R::new(field.x, field.y, field.w - 18.0, field.h), "Color", TEXT, th.text_disabled, Align::Centre);
-    out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon_disabled);
-    let y = y + 56.0;
+    let name = Expression::NAMES.get(expression.index()).copied().unwrap_or("Color");
+    out.text(R::new(field.x, field.y, field.w - 18.0, field.h), name, TEXT, th.text, Align::Centre);
+    out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
+    out.hit(field, Hit::Choice(ChoiceId::Expression));
+    let mut y = y + 46.0;
+    if previewed {
+        // which shows (black, white) and making it the layer's pixels: not built, greyed
+        for (k, colour) in [0x000000u32, 0xFFFFFF].into_iter().enumerate() {
+            let b = R::new(field.right() + 2.0 + k as f32 * 24.0, field.y, 22.0, field.h);
+            out.rect(b, th.chosen);
+            out.rect(b.inset(5.0), colour);
+        }
+        if let Expression::Mono { .. } = expression {
+            number(out, ui, y + 4.0, "Color threshold", 1);
+            number(out, ui, y + 32.0, "Alpha threshold", 2);
+            check(out, y + 58.0, true, "Reflect layer opacity");
+            y += 72.0;
+        }
+        let apply = R::new(r.x + 34.0, y - 4.0, 197.3, 22.0);
+        out.round(apply, th.field, 2.0);
+        out.text(apply, "Apply expression color of preview", TEXT, th.text_disabled, Align::Centre);
+        y += 30.0;
+    }
     if let Some(text) = layer.and_then(|l| l.text.as_ref()) {
-        group(out, y, "Text");
+        group(out, y + 9.0, "Text");
         let f = R::new(r.x + 10.0, y + 22.0, r.w - 20.0, 24.0);
         out.rect(f, th.list);
         out.outline(f, th.splitter, 1.0, 0.0);

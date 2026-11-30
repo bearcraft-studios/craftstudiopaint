@@ -106,6 +106,10 @@ pub struct Metrics {
     pub bottom_bar: f32,
     /// The colour set's swatches.
     pub swatch: f32,
+    /// A menu's item, a sub tool row's pitch, a layer row's pitch.
+    pub menu_item: f32,
+    pub sub_row: f32,
+    pub layer_row: f32,
 }
 
 impl Metrics {
@@ -131,6 +135,9 @@ impl Metrics {
                 strip_button: STRIP_BUTTON,
                 bottom_bar: BOTTOM_BAR,
                 swatch: 24.0,
+                menu_item: 22.0,
+                sub_row: 36.0,
+                layer_row: 34.0,
             },
             InterfaceSize::Mouse => Metrics {
                 command_bar: 37.0 / 1.5,
@@ -152,7 +159,29 @@ impl Metrics {
                 strip_button: 47.0 / 1.5,
                 bottom_bar: 12.0,
                 swatch: 35.0 / 1.5,
+                menu_item: 22.0,
+                sub_row: 36.0,
+                layer_row: 34.0,
             },
+        }
+    }
+
+    /// The sizes under Interface Scaling Large: the window's frame grows 4/3 with everything, but
+    /// these parts grow less (measured at 150 %: menu items 42 px, tool settings rows 62, sub
+    /// tool rows 64, layer rows 54, the tool slider strip 71, the icon strip's buttons 74, the
+    /// canvas's bottom bar 33), so they are kept smaller here by as much.
+    pub fn large(self) -> Metrics {
+        let unit = |px: f32| px / 1.5 * 0.75;
+        Metrics {
+            menu_item: unit(42.0),
+            settings_row: unit(62.0),
+            settings_slider_row: unit(62.0),
+            sub_row: unit(64.0),
+            layer_row: unit(54.0),
+            slider_column: unit(71.0),
+            strip_button: unit(74.0),
+            bottom_bar: unit(33.0),
+            ..self
         }
     }
 }
@@ -272,6 +301,8 @@ pub struct Workspace {
     pub left: Vec<Column>,
     /// Right to left from the window's right edge.
     pub right: Vec<Column>,
+    /// Interface Scaling Large is in effect (its inner rows grow less than the frame).
+    pub large: bool,
 }
 
 /// The tool group column's booths (as measured: the colour wheel and colour set booths keep
@@ -320,6 +351,7 @@ impl Workspace {
                         ],
                     ),
                 ],
+                large: false,
             },
             LayoutKind::Tablet => {
                 let mut group = tool_group_column(209.0);
@@ -339,6 +371,7 @@ impl Workspace {
                         pinned_strip: true,
                         booths: vec![Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None)],
                     }],
+                    large: false,
                 }
             }
         }
@@ -346,7 +379,22 @@ impl Workspace {
 
     /// The sizes this workspace is laid out in.
     pub fn metrics(&self) -> Metrics {
-        Metrics::of(self.size)
+        let m = Metrics::of(self.size);
+        if self.large { m.large() } else { m }
+    }
+
+    /// Interface Scaling Large on or off: the tool slider strip takes its width for it.
+    pub fn set_large(&mut self, large: bool) {
+        if self.large == large {
+            return;
+        }
+        self.large = large;
+        let w = self.metrics().slider_column;
+        for c in self.left.iter_mut().chain(self.right.iter_mut()) {
+            if c.booths.iter().any(|b| b.tabs.contains(&Palette::ToolSlider)) {
+                c.width = w;
+            }
+        }
     }
 
     pub fn column(&self, side: Side, col: u8) -> Option<&Column> {

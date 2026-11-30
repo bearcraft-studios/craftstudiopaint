@@ -14,7 +14,8 @@ use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerKind, Mask, Paper};
 use craftstudiopaint_engine::fills::{
-    Gradient, GradientEdge, GradientShape, GradientStop, LayerColour, Tone, ToneShape,
+    BORDER_MAX, BORDER_MIN, BORDER_THICKNESS, Border, Expression, Gradient, GradientEdge, GradientShape, GradientStop,
+    LayerColour, MONO_THRESHOLD, Tone, ToneShape,
 };
 use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES, Tile};
 use craftstudiopaint_engine::stroke::PathPoint;
@@ -159,6 +160,12 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             "angle": t.angle,
             "shape": if t.shape == ToneShape::Line { "line" } else { "circle" },
         })),
+        "border": { "on": l.border.on, "thickness": l.border.thickness, "colour": rgba(l.border.colour) },
+        "expression": match l.expression {
+            Expression::Colour => json!({ "kind": "colour" }),
+            Expression::Grey => json!({ "kind": "grey" }),
+            Expression::Mono { threshold, alpha } => json!({ "kind": "mono", "threshold": threshold, "alpha": alpha }),
+        },
         "fill": rgba(l.fill),
         "gradient": l.gradient.as_ref().map(|g| json!({
             "stops": g.stops.iter().map(|s| json!([s.at, s.colour.r, s.colour.g, s.colour.b, s.colour.a])).collect::<Vec<_>>(),
@@ -176,6 +183,7 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         "text": l.text.as_ref().map(|t| json!({
             "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour),
             "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
+            "bold": t.bold, "italic": t.italic, "underline": t.underline, "strike": t.strike,
         })),
     })
 }
@@ -385,6 +393,21 @@ fn layer_from(
             },
         });
     }
+    if let Some(bd) = v.get("border").filter(|x| x.is_object()) {
+        l.border = Border {
+            on: b(bd, "on", false),
+            thickness: f(bd, "thickness", BORDER_THICKNESS).clamp(BORDER_MIN, BORDER_MAX),
+            colour: colour(bd.get("colour"), Rgba::WHITE),
+        };
+    }
+    if let Some(x) = v.get("expression").filter(|x| x.is_object()) {
+        let level = |k: &str| f(x, k, f32::from(MONO_THRESHOLD)).clamp(0.0, 255.0) as u8;
+        l.expression = match x.get("kind").and_then(Value::as_str) {
+            Some("grey") => Expression::Grey,
+            Some("mono") => Expression::Mono { threshold: level("threshold"), alpha: level("alpha") },
+            _ => Expression::Colour,
+        };
+    }
     l.fill = colour(v.get("fill"), Rgba::WHITE);
     if let Some(g) = v.get("gradient").filter(|g| g.is_object()) {
         let pair = |k: &str| {
@@ -449,6 +472,10 @@ fn layer_from(
             ),
             vertical: b(t, "vertical", false),
             line_space: f(t, "lineSpace", craftstudiopaint_engine::text::DEFAULT_LINE_SPACE),
+            bold: b(t, "bold", false),
+            italic: b(t, "italic", false),
+            underline: b(t, "underline", false),
+            strike: b(t, "strike", false),
         });
     }
     if kind == LayerKind::Folder {

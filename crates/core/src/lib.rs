@@ -35,6 +35,7 @@ use craftstudiopaint_gpu::{Renderer, wgpu};
 use parking_lot::{Condvar, Mutex};
 
 pub use commands::Command;
+pub use craftstudiopaint_engine as engine;
 pub use craftstudiopaint_gpu as gpu;
 pub use editor::{Editor, LayerFlag, PenState, Viewport};
 pub use layers::{LayerAction, LayerButton, LayerPanel, LayerRow};
