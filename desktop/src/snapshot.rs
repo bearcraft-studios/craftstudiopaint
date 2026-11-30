@@ -4,7 +4,8 @@
 //! select, select-settings, select-menu, expand, shrink, lasso, rectangle, ellipse, polyline,
 //! selection-tools, fill, fill-other, fill-tools, gradient, gradient-tools, text, text-tools,
 //! text-typing, text-lines, text-vertical, font-list, history, save-prompt, large, selection-pen,
-//! quick-mask, lasso-fill; any of them
+//! quick-mask, lasso-fill, bc, hsl, posterize, levels, curve, balance, binarize, gauss, motion,
+//! radial, line-width, border, mono; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -327,6 +328,37 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     }
     if scene == "save-prompt" {
         act(Action::New);
+    }
+    {
+        use craftstudiopaint_core::ui::adjust::AdjustKind;
+        let kind = match scene {
+            "bc" => Some(AdjustKind::BrightnessContrast),
+            "hsl" => Some(AdjustKind::HueSaturation),
+            "posterize" => Some(AdjustKind::Posterize),
+            "levels" => Some(AdjustKind::Levels),
+            "curve" => Some(AdjustKind::ToneCurve),
+            "balance" => Some(AdjustKind::ColourBalance),
+            "binarize" => Some(AdjustKind::Binarize),
+            "gauss" => Some(AdjustKind::Gaussian),
+            "motion" => Some(AdjustKind::Motion),
+            "radial" => Some(AdjustKind::Radial),
+            "line-width" => Some(AdjustKind::LineWidth),
+            _ => None,
+        };
+        if let Some(k) = kind {
+            act(Action::Adjust(k));
+        }
+    }
+    if scene == "border" || scene == "mono" {
+        // the stroke's border, black, 3 px; black and white for "mono"
+        session.layer_action(LayerAction::Border);
+        session.with_editor(|e| {
+            e.set_border_colour(craftstudiopaint_core::engine::colour::Rgba::BLACK);
+            if scene == "mono" {
+                e.set_expression(craftstudiopaint_core::engine::fills::Expression::from_index(2));
+            }
+        });
+        show(Palette::LayerProperty);
     }
     if scene == "kinds" {
         // a gradient, a tone over it, a vector line in the layer colour and a text
