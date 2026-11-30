@@ -1,13 +1,17 @@
 //! The ruler tool and drawing along rulers (as measured): a ruler is dragged out on the chosen
 //! layer (a straight ruler between the press and the release, a symmetry ruler's line through
-//! them), a curve ruler pressed out point by point (a double press ends it), an ellipse figure
-//! ruler dragged out in its box and then turned by the pointer until a press fixes it; they show
-//! as thin lilac lines (thin black while being made); a stroke started within about 50 screen
-//! pixels of a straight, curve or ellipse ruler is drawn along it (View › Snap › Snap to rulers),
-//! and every stroke on a layer with a symmetry ruler is drawn again in each of its copies.
+//! them), a curve ruler pressed out point by point (a spline through them, or straight pieces;
+//! a cubic Bézier's anchors pressed and dragged out to their handles; a double press ends it), a
+//! figure ruler (an ellipse, a rectangle or a polygon) dragged out in its box and then turned by
+//! the pointer until a press fixes it, a perspective ruler's vanishing point where two dragged
+//! guides meet; they show as thin lilac lines (thin black while being made); a stroke started
+//! within about 50 screen pixels of a straight, curve or figure ruler is drawn along it (View ›
+//! Snap › Snap to rulers), every stroke on a layer with a perspective ruler runs toward the
+//! vanishing point (or across or down) its first heading is nearest, and every stroke on a layer
+//! with a symmetry ruler is drawn again in each of its copies.
 
 use craftstudiopaint_engine::geom::Vec2;
-use craftstudiopaint_engine::rulers::{MAX_LINES, Ruler};
+use craftstudiopaint_engine::rulers::{DEFAULT_CORNERS, MAX_CORNERS, MAX_LINES, MIN_CORNERS, Ruler};
 use craftstudiopaint_engine::stroke::Dab;
 
 use super::Editor;
@@ -15,6 +19,9 @@ use super::Editor;
 /// How near (screen pixels at 150 %) a stroke must start to a ruler to follow it (measured: 48
 /// snapped, 55 didn't).
 pub const SNAP_REACH: f32 = 50.0 / 1.5;
+/// How far (interface units) a stroke on a perspective ruler's layer goes before its way is
+/// chosen (its first heading; ours).
+pub const AIM_REACH: f32 = 4.0;
 
 /// The ruler kinds the tool makes (its sub tools in the measured order; the ones not built yet
 /// make nothing).
@@ -32,26 +39,43 @@ pub const RULER_KINDS: [&str; 8] = [
 pub const LINEAR: u8 = 0;
 pub const CURVE: u8 = 1;
 pub const FIGURE: u8 = 2;
+pub const PERSPECTIVE: u8 = 6;
 pub const SYMMETRY: u8 = 7;
+/// The curve ruler's curves (measured list, quadratic Bézier not built) and the figure ruler's
+/// figures, in order; the ones each starts with (measured).
+pub const CURVES: [&str; 3] = ["Polyline", "Spline", "Cubic Bezier"];
+pub const CURVE_POLYLINE: u8 = 0;
+pub const CURVE_SPLINE: u8 = 1;
+pub const CURVE_BEZIER: u8 = 2;
+pub const FIGURES: [&str; 3] = ["Rectangle", "Ellipse", "Polygon"];
+pub const FIGURE_RECTANGLE: u8 = 0;
+pub const FIGURE_ELLIPSE: u8 = 1;
+pub const FIGURE_POLYGON: u8 = 2;
 /// How near (screen pixels) a press must land on a curve ruler's last point to end it (the second
 /// press of a double press).
 pub const CURVE_END_REACH: f32 = 4.0;
 
-/// A ruler being made over several presses: a curve ruler's points so far, or a figure ruler's
-/// ellipse turned by the pointer until a press fixes it (the pointer's angle round its middle
-/// when it was let go).
+/// A ruler being made over several presses: a curve ruler's points so far, a Bézier's anchors
+/// (the last one's handle still being dragged out or not), a figure ruler turned by the pointer
+/// until a press fixes it (the pointer's angle round its middle when it was let go), or a
+/// perspective ruler's first guide waiting for the second.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RulerMaking {
     Curve(Vec<Vec2>),
+    Bezier { anchors: Vec<(Vec2, Vec2)>, dragging: bool },
     Turning { ellipse: Ruler, from_angle: f32 },
+    Guide(Vec2, Vec2),
 }
 
 /// What shows of a ruler being made (canvas): the points pressed so far and the line through
-/// them on to the pointer, or the ellipse with a cross at its middle.
+/// them on to the pointer, a Bézier's anchors with their handles, the figure with a cross at its
+/// middle, or a perspective guide's line running on without end.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RulerSketch {
     Curve { points: Vec<Vec2>, path: Vec<Vec2> },
+    Bezier { anchors: Vec<(Vec2, Vec2)>, path: Vec<Vec2> },
     Ellipse { centre: Vec2, path: Vec<Vec2> },
+    Guide { a: Vec2, b: Vec2 },
 }
 
 /// A ruler being dragged out: its kind, where it was pressed and where the pointer is (canvas).
@@ -60,6 +84,27 @@ pub(crate) struct RulerDrag {
     pub kind: u8,
     pub from: Vec2,
     pub to: Vec2,
+}
+
+/// The curve and figure rulers' settings (measured defaults: spline, ellipse, six corners), and
+/// whether a perspective ruler goes on the chosen layer (else a new one: measured off).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RulerShapes {
+    pub curve: u8,
+    pub figure: u8,
+    pub corners: u8,
+    pub perspective_on_layer: bool,
+}
+
+impl Default for RulerShapes {
+    fn default() -> RulerShapes {
+        RulerShapes {
+            curve: CURVE_SPLINE,
+            figure: FIGURE_ELLIPSE,
+            corners: DEFAULT_CORNERS,
+            perspective_on_layer: false,
+        }
+    }
 }
 
 impl Editor {
@@ -84,21 +129,60 @@ impl Editor {
         self.mark_changed();
     }
 
+    /// The curve and figure rulers' settings.
+    pub fn ruler_shapes(&self) -> RulerShapes {
+        self.ruler_shapes
+    }
+
+    pub fn set_ruler_shapes(&mut self, s: RulerShapes) {
+        let s = RulerShapes {
+            curve: s.curve.min(CURVE_BEZIER),
+            figure: s.figure.min(FIGURE_POLYGON),
+            corners: s.corners.clamp(MIN_CORNERS, MAX_CORNERS),
+            ..s
+        };
+        if s != self.ruler_shapes {
+            // a curve being made the other way is dropped
+            if s.curve != self.ruler_shapes.curve {
+                self.ruler_making = None;
+            }
+            self.ruler_shapes = s;
+            self.mark_changed();
+        }
+    }
+
     /// A ruler of kind `kind` starts at screen point `at` (false: the kind isn't built, or the
     /// layer takes none). A curve ruler takes another point (or, pressed on its last point,
     /// ends); a figure ruler being turned is fixed.
     pub fn ruler_begin(&mut self, at: Vec2, kind: u8) -> bool {
-        if !matches!(kind, LINEAR | CURVE | FIGURE | SYMMETRY) || self.document.layer(self.layer).is_none() {
+        if !matches!(kind, LINEAR | CURVE | FIGURE | PERSPECTIVE | SYMMETRY)
+            || self.document.layer(self.layer).is_none()
+        {
             return false;
         }
         let Some(p) = self.screen_to_canvas(at) else { return false };
         self.end_stroke();
+        let reach = CURVE_END_REACH * self.viewport.density.max(0.1);
+        let m = self.to_screen();
+        let bezier = self.ruler_shapes.curve == CURVE_BEZIER;
         match (kind, self.ruler_making.take()) {
+            (CURVE, Some(RulerMaking::Bezier { mut anchors, .. })) if bezier => {
+                if anchors.last().is_some_and(|q| m.apply(q.0).distance(at) <= reach) {
+                    // a double press: done at the last anchor (measured)
+                    self.ruler_add(Ruler::Bezier { anchors }, CURVE);
+                } else {
+                    anchors.push((p, p));
+                    self.ruler_making = Some(RulerMaking::Bezier { anchors, dragging: true });
+                }
+            }
+            (CURVE, _) if bezier => {
+                self.ruler_making = Some(RulerMaking::Bezier { anchors: vec![(p, p)], dragging: true });
+            }
             (CURVE, Some(RulerMaking::Curve(mut points))) => {
-                let last = points.last().map(|q| self.to_screen().apply(*q));
-                if last.is_some_and(|q| q.distance(at) <= CURVE_END_REACH * self.viewport.density.max(0.1)) {
+                if points.last().is_some_and(|q| m.apply(*q).distance(at) <= reach) {
                     // a double press: the curve is done
-                    self.ruler_add(Ruler::Curve { points }, CURVE);
+                    let r = self.curve_of(points);
+                    self.ruler_add(r, CURVE);
                 } else {
                     points.push(p);
                     self.ruler_making = Some(RulerMaking::Curve(points));
@@ -108,16 +192,31 @@ impl Editor {
             (FIGURE, Some(RulerMaking::Turning { ellipse, .. })) => {
                 self.ruler_add(ellipse, FIGURE);
             }
+            (PERSPECTIVE, Some(g @ RulerMaking::Guide(..))) => {
+                self.ruler_making = Some(g);
+                self.ruler_drag = Some(RulerDrag { kind, from: p, to: p });
+            }
             _ => self.ruler_drag = Some(RulerDrag { kind, from: p, to: p }),
         }
         self.mark_changed();
         true
     }
 
+    /// The curve ruler of `points` the curve setting makes (straight pieces or a spline).
+    fn curve_of(&self, points: Vec<Vec2>) -> Ruler {
+        if self.ruler_shapes.curve == CURVE_POLYLINE { Ruler::Polyline { points } } else { Ruler::Curve { points } }
+    }
+
     /// A curve ruler being made is done (Enter): kept when it has two points or more.
     pub fn ruler_curve_done(&mut self) -> bool {
         match self.ruler_making.take() {
-            Some(RulerMaking::Curve(points)) if points.len() >= 2 => self.ruler_add(Ruler::Curve { points }, CURVE),
+            Some(RulerMaking::Curve(points)) if points.len() >= 2 => {
+                let r = self.curve_of(points);
+                self.ruler_add(r, CURVE)
+            }
+            Some(RulerMaking::Bezier { anchors, .. }) if anchors.len() >= 2 => {
+                self.ruler_add(Ruler::Bezier { anchors }, CURVE)
+            }
             Some(other) => {
                 self.ruler_making = Some(other);
                 false
@@ -134,14 +233,20 @@ impl Editor {
     /// The figure ruler being turned follows the pointer at canvas point `p` (its hover).
     pub(super) fn ruler_hover(&mut self, p: Option<Vec2>) {
         match (&mut self.ruler_making, p) {
-            (Some(RulerMaking::Turning { ellipse: Ruler::Ellipse { centre, angle, .. }, from_angle }), Some(p)) => {
+            (
+                Some(RulerMaking::Turning {
+                    ellipse: Ruler::Ellipse { centre, angle, .. } | Ruler::Polygon { centre, angle, .. },
+                    from_angle,
+                }),
+                Some(p),
+            ) => {
                 let d = p - *centre;
                 if d.length() > 1e-3 {
                     *angle = d.y.atan2(d.x) - *from_angle;
                 }
                 self.mark_changed();
             }
-            (Some(RulerMaking::Curve(_)), _) => self.mark_changed(),
+            (Some(RulerMaking::Curve(_) | RulerMaking::Bezier { .. }), _) => self.mark_changed(),
             _ => {}
         }
     }
@@ -158,31 +263,92 @@ impl Editor {
         true
     }
 
-    /// The ellipse inscribed in the box from `a` to `b`, upright.
-    fn ellipse_in(a: Vec2, b: Vec2) -> Ruler {
-        Ruler::Ellipse {
-            centre: (a + b) * 0.5,
-            radii: Vec2::new((b.x - a.x).abs() / 2.0, (b.y - a.y).abs() / 2.0),
-            angle: 0.0,
+    /// A perspective ruler goes in: onto the chosen layer when it asks for one or already has a
+    /// perspective ruler, else onto a new layer "Perspective ruler n" right above the paper,
+    /// chosen (measured). One step.
+    pub fn perspective_add(&mut self, ruler: Ruler, on_layer: bool) -> bool {
+        let before = self.snapshot();
+        let has = self
+            .document
+            .layer(self.layer)
+            .and_then(|l| l.rulers.iter().position(|r| matches!(r, Ruler::Perspective { .. })));
+        match has {
+            Some(i) => {
+                if let Some(slot) = self.document.layer_mut(self.layer).and_then(|l| l.rulers.get_mut(i)) {
+                    *slot = ruler;
+                }
+            }
+            None if on_layer && self.document.layer(self.layer).is_some() => {
+                if let Some(l) = self.document.layer_mut(self.layer) {
+                    l.rulers.push(ruler);
+                }
+            }
+            None => {
+                let id = self.document.add_layer_at_bottom();
+                let names: Vec<String> = self.document.all().iter().map(|l| l.name.clone()).collect();
+                let n = (1..).find(|n| !names.contains(&format!("Perspective ruler {n}"))).unwrap_or(1);
+                if let Some(l) = self.document.layer_mut(id) {
+                    l.name = format!("Perspective ruler {n}");
+                    l.rulers.push(ruler);
+                }
+                self.layer = id;
+                self.on_mask = false;
+            }
+        }
+        self.history.record(before, "Perspective ruler".to_owned());
+        self.edits += 1;
+        self.changed();
+        true
+    }
+
+    /// Layer › Ruler/Frame › Create Perspective Ruler: a perspective ruler of `points` vanishing
+    /// points as measured, on a new layer (or the chosen one).
+    pub fn create_perspective(&mut self, points: u8, new_layer: bool) -> bool {
+        let (w, h) = self.document.size();
+        self.perspective_add(Ruler::perspective(points.clamp(1, 3), w, h), !new_layer)
+    }
+
+    /// The figure the figure ruler makes in the box from `a` to `b`, upright.
+    fn figure_in(&self, a: Vec2, b: Vec2) -> Ruler {
+        let centre = (a + b) * 0.5;
+        let radii = Vec2::new((b.x - a.x).abs() / 2.0, (b.y - a.y).abs() / 2.0);
+        match self.ruler_shapes.figure {
+            FIGURE_RECTANGLE => Ruler::Polygon { centre, radii, angle: 0.0, corners: 4, rect: true },
+            FIGURE_POLYGON => {
+                Ruler::Polygon { centre, radii, angle: 0.0, corners: self.ruler_shapes.corners, rect: false }
+            }
+            _ => Ruler::Ellipse { centre, radii, angle: 0.0 },
         }
     }
 
     /// What shows of a ruler being made over several presses (canvas).
     pub fn ruler_sketch(&self) -> Option<RulerSketch> {
         if let Some(d) = self.ruler_drag.filter(|d| d.kind == FIGURE) {
-            let e = Editor::ellipse_in(d.from, d.to);
+            let e = self.figure_in(d.from, d.to);
             return Some(RulerSketch::Ellipse { centre: (d.from + d.to) * 0.5, path: e.path() });
+        }
+        if let Some(d) = self.ruler_drag.filter(|d| d.kind == PERSPECTIVE) {
+            return Some(RulerSketch::Guide { a: d.from, b: d.to });
         }
         match &self.ruler_making {
             Some(RulerMaking::Curve(points)) => {
                 let mut through = points.clone();
                 through.extend(self.hover);
-                let path = if through.len() >= 2 { Ruler::Curve { points: through }.path() } else { Vec::new() };
+                let path = if through.len() >= 2 { self.curve_of(through).path() } else { Vec::new() };
                 Some(RulerSketch::Curve { points: points.clone(), path })
+            }
+            Some(RulerMaking::Bezier { anchors, dragging }) => {
+                let mut through = anchors.clone();
+                if !dragging && let Some(h) = self.hover {
+                    through.push((h, h));
+                }
+                let path = if through.len() >= 2 { Ruler::Bezier { anchors: through }.path() } else { Vec::new() };
+                Some(RulerSketch::Bezier { anchors: anchors.clone(), path })
             }
             Some(RulerMaking::Turning { ellipse, .. }) => {
                 Some(RulerSketch::Ellipse { centre: ellipse.ends().0, path: ellipse.path() })
             }
+            Some(RulerMaking::Guide(a, b)) => Some(RulerSketch::Guide { a: *a, b: *b }),
             None => None,
         }
     }
@@ -191,6 +357,11 @@ impl Editor {
         let Some(p) = self.screen_to_canvas(at) else { return };
         if let Some(d) = self.ruler_drag.as_mut() {
             d.to = p;
+            self.mark_changed();
+        } else if let Some(RulerMaking::Bezier { anchors, dragging: true }) = self.ruler_making.as_mut()
+            && let Some(last) = anchors.last_mut()
+        {
+            last.1 = p;
             self.mark_changed();
         }
     }
@@ -207,6 +378,12 @@ impl Editor {
     /// The ruler is let go: it goes on the chosen layer as an undo step named after its kind
     /// (a press without a drag makes none).
     pub fn ruler_end(&mut self) -> bool {
+        // a Bézier anchor's handle is set: the next press makes the next anchor
+        if let Some(RulerMaking::Bezier { dragging, .. }) = self.ruler_making.as_mut() {
+            *dragging = false;
+            self.mark_changed();
+            return false;
+        }
         let Some(d) = self.ruler_drag.take() else { return false };
         self.mark_changed();
         if d.from.distance(d.to) < 1.0 {
@@ -215,12 +392,29 @@ impl Editor {
         let ruler = match d.kind {
             SYMMETRY => Ruler::Symmetry { a: d.from, b: d.to, lines: self.ruler_lines, mirror: self.ruler_mirror },
             FIGURE => {
-                // measured: let go, the ellipse turns with the pointer until a press fixes it
-                let e = Editor::ellipse_in(d.from, d.to);
+                // measured: let go, the figure turns with the pointer until a press fixes it
+                let e = self.figure_in(d.from, d.to);
                 let centre = (d.from + d.to) * 0.5;
                 let v = d.to - centre;
                 self.ruler_making = Some(RulerMaking::Turning { ellipse: e, from_angle: v.y.atan2(v.x) });
                 return false;
+            }
+            PERSPECTIVE => {
+                // the first guide waits for the second; where they meet is the vanishing point
+                // (added to the chosen layer's perspective ruler, else a new one)
+                let Some(RulerMaking::Guide(a, b)) = self.ruler_making.take() else {
+                    self.ruler_making = Some(RulerMaking::Guide(d.from, d.to));
+                    return false;
+                };
+                let base = self
+                    .document
+                    .layer(self.layer)
+                    .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })))
+                    .cloned()
+                    .unwrap_or(Ruler::Perspective { points: Vec::new(), guides: Vec::new() });
+                let Some(r) = base.with_vanishing_point((a, b), (d.from, d.to)) else { return false };
+                let on_layer = self.ruler_shapes.perspective_on_layer;
+                return self.perspective_add(r, on_layer);
             }
             _ => Ruler::Line { a: d.from, b: d.to },
         };
@@ -235,7 +429,7 @@ impl Editor {
                 SYMMETRY => {
                     out.push(Ruler::Symmetry { a: d.from, b: d.to, lines: self.ruler_lines, mirror: self.ruler_mirror })
                 }
-                FIGURE => {}
+                FIGURE | PERSPECTIVE => {}
                 _ => out.push(Ruler::Line { a: d.from, b: d.to }),
             }
         }
@@ -262,6 +456,38 @@ impl Editor {
             .filter(|(d, _)| *d <= reach)
             .min_by(|x, y| x.0.total_cmp(&y.0))
             .map(|(_, r)| r)
+    }
+
+    /// The chosen layer's perspective ruler as it shows on the screen (every stroke on its layer
+    /// takes one of its ways), when snapping is on.
+    pub(super) fn perspective_for(&self) -> Option<Ruler> {
+        if !self.snap_rulers {
+            return None;
+        }
+        let m = self.to_screen();
+        self.document
+            .layer(self.layer)?
+            .rulers
+            .iter()
+            .find(|r| matches!(r, Ruler::Perspective { .. }))
+            .map(|r| r.mapped(|p| m.apply(p)))
+    }
+
+    /// The straight line a stroke from screen point `start` heading to `now` takes on perspective
+    /// ruler `r` (on the screen): along the way nearest its heading (measured); none until it has
+    /// gone [`AIM_REACH`].
+    pub(super) fn perspective_line(&self, r: &Ruler, start: Vec2, now: Vec2) -> Option<Ruler> {
+        let d = now - start;
+        let len = d.length();
+        if len < AIM_REACH * self.viewport.density.max(0.1) {
+            return None;
+        }
+        let h = d * (1.0 / len);
+        let way = r
+            .perspective_ways(start)
+            .into_iter()
+            .max_by(|a, b| (a.x * h.x + a.y * h.y).abs().total_cmp(&(b.x * h.x + b.y * h.y).abs()))?;
+        Some(Ruler::Line { a: start, b: start + way * 100.0 })
     }
 
     /// The chosen layer's symmetry ruler, if it has one (its last).
@@ -412,6 +638,81 @@ mod tests {
         // Esc calls one being made off
         press(&mut e, CURVE, 10.0, 10.0);
         assert!(e.ruler_cancel() && !e.ruler_making());
+    }
+
+    #[test]
+    fn a_perspective_rulers_strokes_run_toward_its_point_across_or_down() {
+        let mut e = editor();
+        assert!(e.create_perspective(1, true));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Perspective ruler"));
+        let layer = e.document().layer(e.layer()).expect("layer").clone();
+        assert_eq!(layer.name, "Perspective ruler 1");
+        // right above the paper (measured)
+        assert_eq!(e.document().layers.first().map(|l| l.id), Some(layer.id));
+        // the point is the canvas's middle: a stroke from up left heading roughly to it runs
+        // straight at it; one roughly across runs across
+        let vp = e.to_screen().apply(Vec2::new(200.0, 150.0));
+        let start = vp + Vec2::new(-120.0, -60.0);
+        stroke(&mut e, &[(start.x, start.y), (start.x + 30.0, start.y + 20.0), (start.x + 80.0, start.y + 35.0)]);
+        let px = e.document().layer(e.layer()).unwrap().pixels.clone();
+        let on = canvas(&e, start.x + 50.0, start.y + 25.0);
+        let off = canvas(&e, start.x + 50.0, start.y + 25.0 + 12.0);
+        assert!(px.pixel(on.x as u32, on.y as u32)[3] > 0, "along the line to the point");
+        assert_eq!(px.pixel(off.x as u32, off.y as u32)[3], 0);
+        stroke(&mut e, &[(60.0, 250.0), (100.0, 255.0), (160.0, 262.0)]);
+        let px = e.document().layer(e.layer()).unwrap().pixels.clone();
+        let across = canvas(&e, 150.0, 250.0);
+        assert!(px.pixel(across.x as u32, across.y as u32)[3] > 0, "across");
+        // two dragged guides make a vanishing point on a new layer when none is chosen
+        let mut e = editor();
+        for (a, b) in [((50.0, 250.0), (150.0, 200.0)), ((50.0, 50.0), (150.0, 90.0))] {
+            assert!(e.ruler_begin(Vec2::new(a.0, a.1), PERSPECTIVE));
+            e.ruler_to(Vec2::new(b.0, b.1));
+            e.ruler_end();
+        }
+        let r = e.document().layer(e.layer()).and_then(|l| l.rulers.first().cloned());
+        assert!(matches!(r, Some(Ruler::Perspective { ref points, .. }) if points.len() == 1), "{r:?}");
+        // the object tool drags its vanishing point (one step)
+        let Some(Ruler::Perspective { points, .. }) = r else { return };
+        let vp = e.to_screen().apply(points[0]);
+        assert_eq!(e.perspective_handles().len(), 1);
+        assert!(e.object_press(vp));
+        e.object_to(vp + Vec2::new(-20.0, 10.0));
+        e.object_release();
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Perspective ruler"));
+        let moved = e.document().layer(e.layer()).and_then(|l| l.rulers.first().cloned());
+        let Some(Ruler::Perspective { points: after, .. }) = moved else { panic!() };
+        assert!(e.to_screen().apply(after[0]).distance(vp + Vec2::new(-20.0, 10.0)) < 0.5);
+    }
+
+    #[test]
+    fn polyline_and_bezier_curve_rulers_and_polygon_figures_are_made() {
+        let mut e = editor();
+        e.set_ruler_shapes(RulerShapes { curve: CURVE_POLYLINE, ..RulerShapes::default() });
+        press(&mut e, CURVE, 50.0, 50.0);
+        press(&mut e, CURVE, 150.0, 120.0);
+        press(&mut e, CURVE, 250.0, 50.0);
+        press(&mut e, CURVE, 250.5, 50.0);
+        assert!(matches!(e.rulers_shown().last(), Some(Ruler::Polyline { points }) if points.len() == 3));
+        // the Bézier: anchors pressed and dragged to their handles, a double press ends it
+        e.set_ruler_shapes(RulerShapes { curve: CURVE_BEZIER, ..RulerShapes::default() });
+        for (a, h) in [((50.0, 200.0), (100.0, 160.0)), ((250.0, 250.0), (300.0, 290.0))] {
+            assert!(e.ruler_begin(Vec2::new(a.0, a.1), CURVE));
+            e.ruler_to(Vec2::new(h.0, h.1));
+            e.ruler_end();
+        }
+        assert!(matches!(e.ruler_sketch(), Some(RulerSketch::Bezier { ref anchors, .. }) if anchors.len() == 2));
+        assert!(e.ruler_begin(Vec2::new(250.5, 250.0), CURVE));
+        e.ruler_end();
+        assert!(matches!(e.rulers_shown().last(), Some(Ruler::Bezier { anchors }) if anchors.len() == 2));
+        // a hexagon dragged out and fixed where it was let go
+        e.set_ruler_shapes(RulerShapes { figure: FIGURE_POLYGON, ..RulerShapes::default() });
+        assert!(e.ruler_begin(Vec2::new(100.0, 100.0), FIGURE));
+        e.ruler_to(Vec2::new(200.0, 200.0));
+        e.ruler_end();
+        assert!(e.ruler_begin(Vec2::new(200.0, 200.0), FIGURE));
+        e.ruler_end();
+        assert!(matches!(e.rulers_shown().last(), Some(Ruler::Polygon { corners: 6, rect: false, .. })));
     }
 
     #[test]

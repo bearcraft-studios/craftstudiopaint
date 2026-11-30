@@ -115,6 +115,7 @@ fn stroke_json(set: &ToolSet, s: &VectorStroke) -> Value {
         "opacity": s.settings.ink.opacity,
         "path": path,
         "pins": s.pins,
+        "corners": s.corners,
         "colour": rgba(s.colour),
         "sub": rgba(s.sub),
         "zoom": s.zoom,
@@ -284,6 +285,10 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         })),
         "border": { "on": l.border.on, "thickness": l.border.thickness, "colour": rgba(l.border.colour) },
         "correction": l.correction.as_ref().map(correction_json),
+        "frame": l.frame.as_ref().map(|f| json!({
+            "frames": f.frames.iter().map(|p| p.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            "width": f.width, "colour": rgba(f.colour), "draw": f.draw,
+        })),
         "rulers": l.rulers.iter().map(|r| match r {
             Ruler::Line { a, b } => json!({ "kind": "line", "a": [a.x, a.y], "b": [b.x, b.y] }),
             Ruler::Symmetry { a, b, lines, mirror } => json!({
@@ -294,6 +299,22 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             }),
             Ruler::Ellipse { centre, radii, angle } => json!({
                 "kind": "ellipse", "a": [centre.x, centre.y], "b": [radii.x, radii.y], "angle": angle,
+            }),
+            Ruler::Polyline { points } => json!({
+                "kind": "polyline", "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+            }),
+            Ruler::Bezier { anchors } => json!({
+                "kind": "bezier",
+                "points": anchors.iter().map(|(a, h)| [a.x, a.y, h.x, h.y]).collect::<Vec<_>>(),
+            }),
+            Ruler::Polygon { centre, radii, angle, corners, rect } => json!({
+                "kind": "polygon", "a": [centre.x, centre.y], "b": [radii.x, radii.y], "angle": angle,
+                "corners": corners, "rect": rect,
+            }),
+            Ruler::Perspective { points, guides } => json!({
+                "kind": "perspective",
+                "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+                "guides": guides.iter().map(|(k, g)| json!([k, g.x, g.y])).collect::<Vec<_>>(),
             }),
         }).collect::<Vec<_>>(),
         "expression": match l.expression {
@@ -465,9 +486,15 @@ fn stroke_from(set: &ToolSet, v: &Value) -> Option<VectorStroke> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_u64).map(|i| i as usize).filter(|i| *i < path.len()).collect())
         .unwrap_or_default();
+    let corners = v
+        .get("corners")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_u64).map(|i| i as usize).filter(|i| *i < path.len()).collect())
+        .unwrap_or_default();
     Some(VectorStroke {
         path,
         pins,
+        corners,
         settings: Arc::new(settings),
         colour: colour(v.get("colour"), Rgba::BLACK),
         sub: colour(v.get("sub"), Rgba::WHITE),
@@ -555,13 +582,58 @@ fn layer_from(
             (x.is_finite() && y.is_finite()).then(|| craftstudiopaint_engine::geom::Vec2::new(x, y))
         };
         let point = |k: &str| r.get(k).and_then(pair);
-        if r.get("kind").and_then(Value::as_str) == Some("curve") {
-            let points: Vec<_> =
-                r.get("points").and_then(Value::as_array).into_iter().flatten().take(4096).filter_map(pair).collect();
-            if points.len() >= 2 {
-                l.rulers.push(Ruler::Curve { points });
+        let list = || r.get("points").and_then(Value::as_array).into_iter().flatten().take(4096);
+        match r.get("kind").and_then(Value::as_str) {
+            Some("curve") => {
+                let points: Vec<_> = list().filter_map(pair).collect();
+                if points.len() >= 2 {
+                    l.rulers.push(Ruler::Curve { points });
+                }
+                continue;
             }
-            continue;
+            Some("polyline") => {
+                let points: Vec<_> = list().filter_map(pair).collect();
+                if points.len() >= 2 {
+                    l.rulers.push(Ruler::Polyline { points });
+                }
+                continue;
+            }
+            Some("bezier") => {
+                let anchors: Vec<_> = list()
+                    .filter_map(|q| {
+                        let q = q.as_array()?;
+                        let n = |i: usize| q.get(i).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite());
+                        let v = craftstudiopaint_engine::geom::Vec2::new;
+                        Some((v(n(0)?, n(1)?), v(n(2)?, n(3)?)))
+                    })
+                    .collect();
+                if anchors.len() >= 2 {
+                    l.rulers.push(Ruler::Bezier { anchors });
+                }
+                continue;
+            }
+            Some("perspective") => {
+                let points: Vec<_> = list().filter_map(pair).take(3).collect();
+                let guides: Vec<_> = r
+                    .get("guides")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .take(64)
+                    .filter_map(|g| {
+                        let g = g.as_array()?;
+                        let k = g.first()?.as_u64()?.min(2) as u8;
+                        let p = pair(&Value::Array(g.get(1..3)?.to_vec()))?;
+                        Some((k, p))
+                    })
+                    .filter(|(k, _)| usize::from(*k) < points.len())
+                    .collect();
+                if !points.is_empty() {
+                    l.rulers.push(Ruler::Perspective { points, guides });
+                }
+                continue;
+            }
+            _ => {}
         }
         let (Some(a), Some(bb)) = (point("a"), point("b")) else { continue };
         l.rulers.push(match r.get("kind").and_then(Value::as_str) {
@@ -569,6 +641,18 @@ fn layer_from(
                 centre: a,
                 radii: craftstudiopaint_engine::geom::Vec2::new(bb.x.abs(), bb.y.abs()),
                 angle: f(r, "angle", 0.0),
+            },
+            Some("polygon") => Ruler::Polygon {
+                centre: a,
+                radii: craftstudiopaint_engine::geom::Vec2::new(bb.x.abs(), bb.y.abs()),
+                angle: f(r, "angle", 0.0),
+                corners: r.get("corners").and_then(Value::as_u64).map_or(6, |n| {
+                    n.clamp(
+                        u64::from(craftstudiopaint_engine::rulers::MIN_CORNERS),
+                        u64::from(craftstudiopaint_engine::rulers::MAX_CORNERS),
+                    ) as u8
+                }),
+                rect: b(r, "rect", false),
             },
             Some("symmetry") => Ruler::Symmetry {
                 a,
@@ -578,6 +662,38 @@ fn layer_from(
             },
             _ => Ruler::Line { a, b: bb },
         });
+    }
+    if let Some(fr) = v.get("frame").filter(|x| x.is_object() && kind == LayerKind::Folder) {
+        let pair = |p: &Value| {
+            let p = p.as_array()?;
+            let (x, y) = (p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32);
+            (x.is_finite() && y.is_finite()).then(|| craftstudiopaint_engine::geom::Vec2::new(x, y))
+        };
+        let frames: Vec<Vec<craftstudiopaint_engine::geom::Vec2>> = fr
+            .get("frames")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .take(1024)
+            .map(|f| f.as_array().into_iter().flatten().take(65_536).filter_map(pair).collect::<Vec<_>>())
+            .filter(|f| f.len() >= 3)
+            .collect();
+        let border = craftstudiopaint_engine::frames::FrameBorder {
+            frames,
+            width: craftstudiopaint_engine::frames::clean_width(f(
+                fr,
+                "width",
+                craftstudiopaint_engine::frames::DEFAULT_WIDTH,
+            )),
+            colour: colour(fr.get("colour"), Rgba::BLACK),
+            draw: b(fr, "draw", true),
+        };
+        // the lines drawn again; a mask kept as it was saved (else the frames' insides)
+        l.pixels = border.lines(doc.width, doc.height);
+        if l.mask.is_none() {
+            l.mask = Some(Mask { hidden: border.hidden(doc.width, doc.height), enabled: true, linked: true });
+        }
+        l.frame = Some(border);
     }
     if let Some(x) = v.get("expression").filter(|x| x.is_object()) {
         let level = |k: &str| f(x, k, f32::from(MONO_THRESHOLD)).clamp(0.0, 255.0) as u8;

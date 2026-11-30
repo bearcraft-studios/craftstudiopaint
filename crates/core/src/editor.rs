@@ -22,6 +22,7 @@ use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 pub mod adjusting;
 pub mod correct;
+pub mod frames;
 mod layering;
 pub mod object;
 mod ops;
@@ -95,6 +96,8 @@ pub const COMPOSITE_ID: u64 = u64::MAX;
 /// The id the masked area shown tinted goes under, and its opacity (measured 75 / 255).
 pub const MASK_AREA_ID: u64 = u64::MAX - 1;
 pub const MASK_AREA_OPACITY: f32 = 0.294;
+/// The id the area outside a frame folder's frames goes under, tinted (see `editor::frames`).
+pub const FRAME_AREA_ID: u64 = u64::MAX - 2;
 
 /// What an undo step puts back: the document, the layer chosen in it and whether its mask is
 /// being edited.
@@ -125,6 +128,9 @@ struct Stroke {
     /// The straight ruler it follows, and the symmetry ruler copying it.
     snap: Option<craftstudiopaint_engine::rulers::Ruler>,
     copies: Option<craftstudiopaint_engine::rulers::Ruler>,
+    /// A perspective ruler (on the screen) and where the stroke started, until the stroke's way
+    /// along it is chosen.
+    aim: Option<(craftstudiopaint_engine::rulers::Ruler, Vec2)>,
 }
 
 /// A layer property changed by a run of edits that make one undo step together (a slider
@@ -228,6 +234,10 @@ pub struct Editor {
     ruler_drag: Option<rulers::RulerDrag>,
     /// A ruler being made over several presses (a curve's points, a figure being turned).
     ruler_making: Option<rulers::RulerMaking>,
+    ruler_shapes: rulers::RulerShapes,
+    /// The frame border tools' settings and the frame being made.
+    frame_settings: frames::FrameSettings,
+    frame_making: Option<frames::FrameMaking>,
     snap_rulers: bool,
     ruler_lines: u8,
     ruler_mirror: bool,
@@ -289,6 +299,9 @@ impl Editor {
             transform: None,
             ruler_drag: None,
             ruler_making: None,
+            ruler_shapes: rulers::RulerShapes::default(),
+            frame_settings: frames::FrameSettings::default(),
+            frame_making: None,
             snap_rulers: true,
             ruler_lines: 2,
             ruler_mirror: true,
@@ -1314,7 +1327,9 @@ impl Editor {
         // a ruler near the start takes the stroke along it; a symmetry ruler copies it
         let snap = self.ruler_for(at);
         let copies = self.symmetry_for();
-        self.stroke = Some(Stroke { engine, paint, layer, on_mask, kind, tail: IRect::EMPTY, before, snap, copies });
+        let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at)) } else { None };
+        self.stroke =
+            Some(Stroke { engine, paint, layer, on_mask, kind, tail: IRect::EMPTY, before, snap, copies, aim });
         self.stroke_to(at, pen);
         true
     }
@@ -1333,6 +1348,24 @@ impl Editor {
         if self.stroke.is_none() && self.job.is_some() {
             self.op_to(at);
             return;
+        }
+        // on a perspective ruler's layer: held at the start until its way is chosen
+        if let Some((r, start)) = self.stroke.as_ref().and_then(|s| s.aim.clone()) {
+            match self.perspective_line(&r, start, at) {
+                Some(line) => {
+                    if let Some(s) = self.stroke.as_mut() {
+                        s.snap = Some(line);
+                        s.aim = None;
+                    }
+                }
+                None => {
+                    let Some(sample) = self.sample(start, pen) else { return };
+                    let Some(stroke) = self.stroke.as_mut() else { return };
+                    let dabs = stroke.engine.add(sample);
+                    self.paint_dabs(&dabs);
+                    return;
+                }
+            }
         }
         let at = match self.stroke.as_ref().and_then(|s| s.snap.as_ref()) {
             Some(r) => self.onto_ruler(r, at),
@@ -1471,6 +1504,7 @@ impl Editor {
             let line = VectorStroke {
                 path,
                 pins: Vec::new(),
+                corners: Vec::new(),
                 settings: Arc::new(s.clone()),
                 colour,
                 sub,
@@ -1539,6 +1573,13 @@ impl Editor {
                 opacity: MASK_AREA_OPACITY,
                 tint: Some([0.0, 0.0, 1.0]),
             });
+        }
+        // outside the chosen layer's frame folder's frames: tinted blue (measured)
+        if let Some((folder, k)) = self.frame_outside()
+            && !(self.show_mask_area && folder == self.layer)
+            && let Some(m) = self.document.layer(folder).and_then(|l| l.mask.as_ref())
+        {
+            layers.push(FrameLayer { id: FRAME_AREA_ID, pixels: &m.hidden, opacity: k, tint: Some([0.0, 0.0, 1.0]) });
         }
         Frame { canvas: self.document.size(), paper: None, layers, revision: self.revision }
     }

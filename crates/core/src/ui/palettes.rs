@@ -54,7 +54,7 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolOperation, "Operation", None, ToolMode::Operation(0), false),
     slot(Icon::ToolFigure, "Figure", None, ToolMode::Draw, false),
     slot(Icon::ToolText, "Text", Some("Text"), ToolMode::Draw, false),
-    slot(Icon::ToolBalloon, "Comic", None, ToolMode::Draw, false),
+    slot(Icon::ToolBalloon, "Comic", None, ToolMode::Frame(0), false),
     slot(Icon::ToolRuler, "Ruler", None, ToolMode::Ruler(0), false),
     slot(Icon::ToolCorrectLine, "Correct line", None, ToolMode::Correct(0), false),
     slot(Icon::ToolMove, "Move", None, ToolMode::Hand, false),
@@ -99,6 +99,7 @@ pub fn slot_sub_mode(i: u8, sub: u8) -> ToolMode {
         ToolMode::Ruler(_) => ToolMode::Ruler(sub.min(7)),
         ToolMode::Operation(_) => ToolMode::Operation(sub.min(OPERATION_SUBS.len() as u8 - 1)),
         ToolMode::Correct(_) => ToolMode::Correct(sub.min(CORRECT_SUBS.len() as u8 - 1)),
+        ToolMode::Frame(_) => ToolMode::Frame(sub.min(crate::editor::frames::FRAME_SUBS.len() as u8 - 1)),
         _ => MOVE_SUBS.get(sub as usize).map_or(ToolMode::Hand, |s| s.1),
     }
 }
@@ -355,6 +356,15 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
         ToolMode::Correct(_) => CORRECT_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
+        ToolMode::Frame(_) => crate::editor::frames::FRAME_SUBS
+            .iter()
+            .enumerate()
+            .map(|(k, n)| {
+                let icon =
+                    if k == usize::from(crate::editor::frames::DIVIDE) { Icon::FrameDivide } else { Icon::FramePanels };
+                ((*n).to_owned(), None, icon)
+            })
+            .collect(),
         _ => MOVE_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), None, *i)).collect(),
     };
     let chosen = match mode {
@@ -527,7 +537,9 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         (true, Some(_)) => out.rect(band, th.bar),
         // the ruler and correct line tools: a plain band (measured), the others a light one
-        (false, _) if matches!(slot_mode(ui.slot), ToolMode::Ruler(_) | ToolMode::Correct(_)) => out.rect(band, th.bar),
+        (false, _) if matches!(slot_mode(ui.slot), ToolMode::Ruler(_) | ToolMode::Correct(_) | ToolMode::Frame(_)) => {
+            out.rect(band, th.bar)
+        }
         (false, _) => out.rect(band, 0xE6E6E6),
     }
     out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
@@ -537,9 +549,16 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         // the object tool with a line picked: the layer's name (measured), else the sub tool's
         ToolMode::Operation(sub) => match e.picked().and_then(|p| e.document().layer(p.layer)) {
             Some(l) if sub == 0 => l.name.clone(),
+            // a frame folder chosen: its name (measured)
+            _ if sub == 0 && e.chosen_frame().is_some() => {
+                e.document().layer(e.layer()).map_or(String::new(), |l| l.name.clone())
+            }
             _ => OPERATION_SUBS.get(usize::from(sub)).map_or("", |s| s.0).to_owned(),
         },
         ToolMode::Correct(sub) => CORRECT_SUBS.get(usize::from(sub)).map_or("", |s| s.0).to_owned(),
+        ToolMode::Frame(sub) => {
+            crate::editor::frames::FRAME_SUBS.get(usize::from(sub)).copied().unwrap_or("").to_owned()
+        }
         // the ruler tool: its sub tool's name (measured: "Curve ruler", "Figure ruler")
         ToolMode::Ruler(kind) => {
             crate::editor::rulers::RULER_KINDS.get(usize::from(kind)).copied().unwrap_or("Ruler").to_owned()
@@ -550,10 +569,12 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // picked, "[Editing Text]" while a text is typed)
     let editing = match slot_mode(ui.slot) {
         ToolMode::Operation(0) if e.picked().is_some() => Some("[Editing Vector]"),
+        ToolMode::Operation(0) if e.chosen_frame().is_some() => Some("[Editing Frame Border]"),
         _ if drawing && e.editing_text().is_some() => Some("[Editing Text]"),
         _ => None,
     };
-    let plain_band = op.is_some() || matches!(slot_mode(ui.slot), ToolMode::Ruler(_) | ToolMode::Correct(_));
+    let plain_band =
+        op.is_some() || matches!(slot_mode(ui.slot), ToolMode::Ruler(_) | ToolMode::Correct(_) | ToolMode::Frame(_));
     if plain_band && editing.is_none() {
         out.text(R::new(head.x + 2.0, head.y + 1.0, head.w - 30.0, 17.0), name, TEXT, th.text, Align::Left);
     } else {
@@ -568,6 +589,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Ruler(_) => panels::ruler_rows(e, ui.mode_sub),
         ToolMode::Operation(_) => panels::operation_rows(e, ui.mode_sub),
         ToolMode::Correct(_) => panels::correct_rows(e),
+        ToolMode::Frame(_) => panels::frame_rows(e, ui.mode_sub),
         _ if !drawing => return,
         _ => panels::property_rows(e),
     };
@@ -1357,7 +1379,26 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.icon(arrow, if row.open { Icon::ChevronDown } else { Icon::ChevronRight }, 11.0, th.icon);
             out.hit(arrow, Hit::LayerFolder(row.id));
             x += 14.0;
-            out.icon(R::new(x, rr.y + 5.0, 32.0, 24.0), Icon::Folder, 20.0, th.icon);
+            let frame = doc.layer(row.id).filter(|l| l.frame.is_some());
+            match frame.and_then(|l| l.mask.as_ref()) {
+                // a frame folder (measured): its mark on white, the link and the frames' mask
+                Some(m) => {
+                    let tile = R::new(x, rr.y + 5.0, 32.0, 23.0);
+                    out.rect(tile, 0xFFFFFF);
+                    out.icon(tile, Icon::FramePanels, 18.0, 0x404040);
+                    let mt = R::new(tile.right() + 8.0, tile.y, tile.w, tile.h);
+                    let id = images::MASK_THUMBNAIL + row.id;
+                    let v = ui.images.want(id, mt.w, mt.h, ui.density, e.revision(), 0.0);
+                    out.rect(mt, th.divider);
+                    out.image(mt, id, v);
+                    if m.linked {
+                        out.icon(R::new(tile.right(), tile.y, 8.0, tile.h), Icon::Check, 8.0, LAYER_TICK);
+                    }
+                    out.hit(mt, Hit::LayerThumb(row.id, true));
+                    x += mt.right() - tile.right();
+                }
+                None => out.icon(R::new(x, rr.y + 5.0, 32.0, 24.0), Icon::Folder, 20.0, th.icon),
+            }
         } else {
             let thumb = R::new(x, rr.y + 5.0, 32.0, 23.0);
             let layer = doc.layer(row.id);

@@ -161,6 +161,8 @@ pub enum ToolMode {
     Operation(u8),
     /// The correct line tool's sub tools (built: 0 control point).
     Correct(u8),
+    /// The comic tool's frame border sub tools (see `editor::frames::FRAME_SUBS`).
+    Frame(u8),
 }
 
 /// A pen or mouse drag moving the view while keys are held.
@@ -318,6 +320,22 @@ impl Touches {
                     self.operating = None;
                 }
                 Phase::Down => {}
+            }
+            return true;
+        }
+        // the frame border tools: a frame dragged, pressed corner by corner or drawn, a division
+        if let ToolMode::Frame(sub) = self.mode {
+            match ev.phase {
+                Phase::Down if self.operating.is_none() => {
+                    self.operating = e.frame_begin(at, sub).then_some(ev.id);
+                }
+                Phase::Move if self.operating == Some(ev.id) => e.frame_to(at),
+                Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
+                    e.frame_to(at);
+                    e.frame_release();
+                    self.operating = None;
+                }
+                _ => {}
             }
             return true;
         }

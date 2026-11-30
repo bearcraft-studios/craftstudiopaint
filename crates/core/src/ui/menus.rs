@@ -157,6 +157,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                     item("Fill", "", Action::Layer(LayerAction::NewFill), true),
                     item("Tone", "", Action::Layer(LayerAction::NewTone), true),
                     item("Text", "", Action::Layer(LayerAction::NewText), true),
+                    item("Frame Border folder...", "", Action::NewFrameFolder, true),
                 ],
             ),
             sub(
@@ -212,6 +213,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                     checked("Edit Mask", "", Action::Layer(LayerAction::EditMask), has_mask && paintable, e.on_mask()),
                 ],
             ),
+            sub("Ruler/Frame", vec![item("Create Perspective Ruler...", "", Action::NewPerspectiveRuler, true)]),
             item("Rasterize", "", Action::Layer(LayerAction::Rasterize), e.can_rasterize()),
             sep(),
             item("Transfer To Lower Layer", "", Action::Layer(LayerAction::TransferDown), e.can_transfer_down()),
@@ -303,6 +305,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                 vec![
                     item("Sharpen", "", Action::Adjust(AdjustKind::Sharpen), adjustable),
                     item("Sharpen more", "", Action::Adjust(AdjustKind::SharpenMore), adjustable),
+                    item("Unsharp mask...", "", Action::Adjust(AdjustKind::UnsharpMask), adjustable),
                 ],
             ),
         ],

@@ -57,10 +57,15 @@ pub(super) enum Job {
         to: Vec2,
         points: Vec<Vec2>,
     },
+    /// A polyline's corners, or a lasso taking several presses (`freehand`: drags add their
+    /// path too); each point's snap onto a vector line kept (the magnetic lasso: the line and the
+    /// place on its path).
     Polyline {
         mode: SelectMode,
         points: Vec<Vec2>,
         last: f64,
+        freehand: bool,
+        snaps: Vec<Option<(usize, usize)>>,
     },
     Gradient {
         from: Vec2,
@@ -88,7 +93,13 @@ pub(super) struct TextEdit {
 pub struct Overlay {
     pub points: Vec<Vec2>,
     pub closed: bool,
+    /// Drawn as a plain line of this colour (a lasso taking several presses: measured 2 px
+    /// `#00CCFF`) rather than marching.
+    pub solid: Option<u32>,
 }
+
+/// A lasso taking several presses: its live line (measured 2 px `#00CCFF`).
+pub const LASSO_LINE: u32 = 0x00CCFF;
 
 /// How near (interface units) a polyline's press must come to its first corner to close it, and
 /// how soon a second press must follow to close it there.
@@ -121,7 +132,8 @@ impl Editor {
         self.hover = p;
         self.point_hover_moved();
         self.ruler_hover(p);
-        if matches!(self.job, Some(Job::Polyline { .. })) {
+        // a polyline (or a frame or ruler made press by press) runs on to the pointer
+        if matches!(self.job, Some(Job::Polyline { .. })) || self.frame_making() {
             self.mark_changed();
             return true;
         }
@@ -134,21 +146,21 @@ impl Editor {
             Job::Shape { shape, from, to, points, .. } => match shape {
                 SelectShape::Rectangle => {
                     let to = self.constrained(*from, *to);
-                    Some(Overlay { points: corners(*from, to), closed: true })
+                    Some(Overlay { points: corners(*from, to), closed: true, solid: None })
                 }
                 SelectShape::Ellipse => {
                     let to = self.constrained(*from, *to);
-                    Some(Overlay { points: ellipse_points(*from, to), closed: true })
+                    Some(Overlay { points: ellipse_points(*from, to), closed: true, solid: None })
                 }
-                _ => Some(Overlay { points: points.clone(), closed: false }),
+                _ => Some(Overlay { points: points.clone(), closed: false, solid: None }),
             },
-            Job::Polyline { points, .. } => {
+            Job::Polyline { points, freehand, .. } => {
                 let mut p = points.clone();
                 p.extend(self.hover);
-                Some(Overlay { points: p, closed: false })
+                Some(Overlay { points: p, closed: false, solid: freehand.then_some(LASSO_LINE) })
             }
-            Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false }),
-            Job::LassoFill { points, .. } => Some(Overlay { points: points.clone(), closed: false }),
+            Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false, solid: None }),
+            Job::LassoFill { points, .. } => Some(Overlay { points: points.clone(), closed: false, solid: None }),
         }
     }
 
@@ -377,7 +389,9 @@ impl Editor {
 
     fn select_press(&mut self, s: &SelectTool, at: Vec2, p: Vec2, time: f64) -> bool {
         let mode = self.held_mode(s.mode);
-        if s.shape != SelectShape::Polyline {
+        // a lasso taking several presses goes as a polyline whose drags add their path
+        let multi = s.shape == SelectShape::Lasso && s.lasso_multi;
+        if s.shape != SelectShape::Polyline && !multi {
             self.job = Some(Job::Shape { shape: s.shape, mode, from: p, to: p, points: vec![p] });
             self.mark_changed();
             return true;
@@ -397,12 +411,33 @@ impl Editor {
             self.polyline_done();
             return false;
         }
+        // the magnetic lasso's press: onto the nearest vector line's path within reach; between
+        // two presses on the same line, along it (measured)
+        let magnet = multi && s.magnetic && s.magnet_vectors;
+        let snap = if magnet { self.magnet(p) } else { None };
+        let p = snap.map_or(p, |(_, _, q)| q);
+        let snap = snap.map(|(line, i, _)| (line, i));
+        let prev = match &self.job {
+            Some(Job::Polyline { snaps, .. }) => snaps.last().copied().flatten(),
+            _ => None,
+        };
+        let along = match (snap, prev) {
+            (Some((line, i)), Some((pl, pi))) if line == pl => self.magnet_path(line, pi, i),
+            _ => Vec::new(),
+        };
         match self.job.as_mut() {
-            Some(Job::Polyline { points, last, .. }) => {
+            Some(Job::Polyline { points, last, snaps, .. }) => {
+                for q in along {
+                    points.push(q);
+                    snaps.push(None);
+                }
                 points.push(p);
+                snaps.push(snap);
                 *last = time;
             }
-            _ => self.job = Some(Job::Polyline { mode, points: vec![p], last: time }),
+            _ => {
+                self.job = Some(Job::Polyline { mode, points: vec![p], last: time, freehand: multi, snaps: vec![snap] })
+            }
         }
         self.hover = Some(p);
         self.mark_changed();
@@ -424,6 +459,14 @@ impl Editor {
                 if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
                     points.push(p);
                 }
+            }
+            // a lasso taking several presses: a drag adds its path
+            Some(Job::Polyline { points, freehand: true, snaps, .. }) => {
+                if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
+                    points.push(p);
+                    snaps.push(None);
+                }
+                self.hover = Some(p);
             }
             Some(Job::Polyline { .. }) => self.hover = Some(p),
             None => return,
@@ -580,14 +623,52 @@ impl Editor {
         self.apply_shape(sel, mode)
     }
 
+    /// The magnetic lasso's snap for canvas point `p`: the nearest point of a vector line's path
+    /// within [`optools::MAGNET_REACH`] on the reference layer (else the chosen one): the line,
+    /// the place on its path and the point.
+    fn magnet(&self, p: Vec2) -> Option<(usize, usize, Vec2)> {
+        let layer = self
+            .document
+            .all()
+            .into_iter()
+            .find(|l| l.reference && l.kind == craftstudiopaint_engine::document::LayerKind::Vector && l.visible)
+            .or_else(|| self.document.layer(self.layer))?;
+        let mut best: Option<(usize, usize, Vec2, f32)> = None;
+        for (k, s) in layer.strokes.iter().enumerate() {
+            for (i, q) in s.path.iter().enumerate() {
+                let d = Vec2::new(q.x, q.y).distance(p);
+                if d <= optools::MAGNET_REACH && best.is_none_or(|b| d < b.3) {
+                    best = Some((k, i, Vec2::new(q.x, q.y), d));
+                }
+            }
+        }
+        best.map(|(k, i, q, _)| (k, i, q))
+    }
+
+    /// The points of line `line`'s path strictly between places `from` and `to` (either way),
+    /// on the layer the magnetic lasso snaps to.
+    fn magnet_path(&self, line: usize, from: usize, to: usize) -> Vec<Vec2> {
+        let layer = self
+            .document
+            .all()
+            .into_iter()
+            .find(|l| l.reference && l.kind == craftstudiopaint_engine::document::LayerKind::Vector && l.visible)
+            .or_else(|| self.document.layer(self.layer));
+        let Some(s) = layer.and_then(|l| l.strokes.get(line)) else { return Vec::new() };
+        let pts = |r: &mut dyn Iterator<Item = usize>| -> Vec<Vec2> {
+            r.filter_map(|i| s.path.get(i)).map(|q| Vec2::new(q.x, q.y)).collect()
+        };
+        if from < to { pts(&mut (from + 1..to)) } else { pts(&mut (to + 1..from).rev()) }
+    }
+
     /// A job under way is called off (Esc). True when there was one.
     pub fn cancel_job(&mut self) -> bool {
         let had = self.job.take().is_some();
         if had {
             self.mark_changed();
         }
-        // a ruler being made over several presses goes too
-        had | (self.ruler_making() && self.ruler_cancel())
+        // a ruler or frame being made over several presses goes too
+        had | (self.ruler_making() && self.ruler_cancel()) | self.frame_cancel()
     }
 
     /// Whether a polyline is being drawn.
@@ -1055,6 +1136,48 @@ mod tests {
 
     fn selected(e: &Editor) -> usize {
         e.selection().map_or(0, |s| s.selection.cover().iter().filter(|v| **v >= 128).count())
+    }
+
+    #[test]
+    fn the_magnetic_lasso_snaps_its_presses_onto_vector_lines() {
+        let mut e = Editor::new(Document::new(600, 600, 72));
+        e.set_viewport(Viewport { width: 600.0, height: 600.0, density: 1.0, insets: [0.0; 4] });
+        e.actual_size();
+        // a vector line across at y 50
+        e.add_vector_layer();
+        e.select_tool_named("Pen");
+        let at = |e: &Editor, p: (f32, f32)| e.to_screen().apply(Vec2::new(p.0, p.1));
+        let (a, b) = (at(&e, (10.0, 50.0)), at(&e, (190.0, 50.0)));
+        e.stroke_begin_as(a, PenState::new(1.0, 0.0), false);
+        for k in 1..=60 {
+            e.stroke_to(a.lerp(b, k as f32 / 60.0), PenState::new(1.0, f64::from(k) * 0.01));
+        }
+        e.stroke_end();
+        // the magnetic lasso: the last sub tool, several presses (measured)
+        let n = e.tools().group().map_or(0, |g| g.sub_tools.len());
+        assert!(e.select_tool_named("Selection area"));
+        let n = e.tools().group().map_or(n, |g| g.sub_tools.len());
+        e.tools_mut().select_sub_tool(n - 1);
+        assert!(matches!(e.tools().op(), Some(OpSettings::Select(s)) if s.magnetic && s.lasso_multi));
+        let press = |e: &mut Editor, p: (f32, f32), t: f64| {
+            let q = at(e, p);
+            e.stroke_begin(q, PenState::new(1.0, t));
+            e.stroke_end();
+        };
+        // two presses 12 px over the line go onto it, the edge between follows it; two far below
+        // stay where pressed; a press on the first corner closes
+        press(&mut e, (40.0, 38.0), 0.0);
+        press(&mut e, (160.0, 38.0), 1.0);
+        assert!(matches!(e.job_overlay(), Some(Overlay { solid: Some(LASSO_LINE), .. })));
+        press(&mut e, (160.0, 300.0), 2.0);
+        press(&mut e, (40.0, 300.0), 3.0);
+        let first = e.job_overlay().and_then(|o| o.points.first().copied()).expect("corners");
+        assert!((first.y - 50.0).abs() < 1.0, "snapped: {first:?}");
+        press(&mut e, (first.x, first.y), 4.0);
+        let sel = e.selection().expect("selected").selection.clone();
+        let cover = sel.cover();
+        let at_px = |x: usize, y: usize| cover.get(y * 600 + x).copied().unwrap_or(0);
+        assert!(at_px(100, 60) > 128 && at_px(100, 45) < 128, "from the line down");
     }
 
     #[test]

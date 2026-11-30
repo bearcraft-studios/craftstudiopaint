@@ -26,8 +26,8 @@ pub const POINT_PROCESSES: [&str; 7] = [
 pub const POINT_PROCESS_DEFAULT: u8 = 1;
 /// The step every process makes (measured: the tool, its group and the sub tool).
 pub const POINT_STEP: &str = "Correct line/Correct line/Control point";
-/// How far (interface units) a drag across moves a line's width or opacity by a whole share (a
-/// placeholder: the reference's rate wasn't measured).
+/// How far (interface units) a drag across moves a line's width or opacity by a whole share
+/// (measured: 0.011 a screen pixel at 150 %, the drags adding up).
 pub const POINT_DRAG_SCALE: f32 = 60.0;
 
 /// What a drag with the control point tool is doing.
@@ -48,6 +48,8 @@ pub(super) struct PointDrag {
 pub struct PointFrame {
     pub path: Vec<Vec2>,
     pub points: Vec<Vec2>,
+    /// Which points are corners (drawn as squares: the ends and corners).
+    pub corners: Vec<bool>,
 }
 
 impl Editor {
@@ -111,7 +113,8 @@ impl Editor {
         let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
         let path = s.path.iter().map(|p| at(p.x, p.y)).collect();
         let points = s.controls().into_iter().filter_map(|c| s.path.get(c)).map(|p| at(p.x, p.y)).collect();
-        Some(PointFrame { path, points })
+        let corners = (0..s.controls().len()).map(|k| s.corner_at(k)).collect();
+        Some(PointFrame { path, points, corners })
     }
 
     /// The control point of `line` nearest screen point `at` within reach.
@@ -144,8 +147,10 @@ impl Editor {
             // adds a point where the line passes nearest
             1 => s.with_control_added(p.x, p.y).map(|(l, _)| vec![l]),
             2 => self.point_nearest(&s, at).and_then(|k| s.with_control_removed(k)).map(|l| vec![l]),
+            // a corner made smooth, or back (the ends stay corners)
+            3 => self.point_nearest(&s, at).map(|k| s.with_corner_switched(k)).filter(|l| *l != *s).map(|l| vec![l]),
             6 => self.point_nearest(&s, at).and_then(|k| s.split_at(k)).map(|(a, b)| vec![a, b]),
-            // the drags: a point to move, widen or fade (switch corner isn't built)
+            // the drags: a point to move, widen or fade
             0 | 4 | 5 => {
                 let Some(k) = self.point_nearest(&s, at) else { return false };
                 self.point_drag = Some(PointDrag { layer, line, k, process, from: at, original: s, before });
@@ -177,13 +182,13 @@ impl Editor {
                 d.original.with_control_moved(d.k, b.x - a.x, b.y - a.y)
             }
             process => {
-                // across the screen: right widens or strengthens, left narrows or fades
+                // across the screen: right widens or strengthens, left narrows or fades, by a
+                // share added for each 60 units (measured)
                 let share = (at.x - d.from.x) / (POINT_DRAG_SCALE * self.viewport.density.max(0.1));
-                let factor = (1.0 + share).max(0.0);
                 if process == 4 {
-                    d.original.with_width_at(d.k, factor)
+                    d.original.with_width_added(d.k, share)
                 } else {
-                    d.original.with_opacity_at(d.k, factor)
+                    d.original.with_opacity_added(d.k, share)
                 }
             }
         };
@@ -210,6 +215,75 @@ mod tests {
     use super::*;
     use crate::editor::PenState;
     use craftstudiopaint_engine::document::Document;
+    use craftstudiopaint_engine::stroke::PathPoint;
+
+    /// A straight vector line from (300, 600) to (1300, 600) with its ends only for control points
+    /// (a figure's straight line, as measured).
+    fn straight() -> VectorStroke {
+        let mut path = Vec::new();
+        for i in 0..=1000 {
+            path.push(PathPoint {
+                x: 300.0 + i as f32,
+                y: 600.0,
+                pressure: 1.0,
+                tilt: 1.0,
+                azimuth: 0.0,
+                twist: 0.0,
+                time: f64::from(i) * 0.001,
+                speed: 100.0,
+                scale: 1.0,
+                opacity: 1.0,
+            });
+        }
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        VectorStroke {
+            path,
+            pins: Vec::new(),
+            corners: Vec::new(),
+            settings: std::sync::Arc::new(set.tools[0].groups[0].sub_tools[0].settings.clone()),
+            colour: craftstudiopaint_engine::colour::Rgba::BLACK,
+            sub: craftstudiopaint_engine::colour::Rgba::WHITE,
+            zoom: 1.0,
+            seed: 1,
+        }
+    }
+
+    #[test]
+    fn an_added_point_is_a_corner_and_switched_it_bends_the_line() {
+        let s = straight();
+        let (s, k) = s.with_control_added(800.4, 600.0).expect("added");
+        let idx = s.controls()[k];
+        let num = |l: &VectorStroke| l.controls().iter().position(|c| *c == idx).expect("still a point");
+        // added by hand: a corner (a square, as the ends); the drawn ones are smooth
+        assert!(s.corner_at(k) && s.corner_at(0) && !s.corner_at(k + 3));
+        // moved up 30, then made smooth: the line bends through it; back: a corner again
+        let moved = s.with_control_moved(k, 0.0, -30.0);
+        let smooth = moved.with_corner_switched(num(&moved));
+        assert!(!smooth.corner_at(num(&smooth)) && smooth != moved);
+        let back = smooth.with_corner_switched(num(&smooth));
+        assert!(back.corner_at(num(&back)) && back != smooth);
+        // the ends can't be switched
+        assert_eq!(s.with_corner_switched(0), s);
+    }
+
+    #[test]
+    fn width_drags_add_up_and_fall_off_straight_to_the_neighbours() {
+        // measured: 50 px right ×1.55, 100 px ×2.1; a drag back takes off what was added
+        let (s, k) = straight().with_control_added(800.4, 600.0).expect("added");
+        let at = |l: &VectorStroke, x: f32| {
+            l.path.iter().min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs())).map_or(f32::NAN, |p| p.scale)
+        };
+        let wide = s.with_width_added(k, 50.0 * 0.011);
+        assert!((at(&wide, 800.4) - 1.55).abs() < 1e-3);
+        assert!((at(&wide, 900.0) - 1.0).abs() < 1e-3, "only to the neighbours");
+        assert!(
+            (s.with_width_added(k, 100.0 * 0.011).path.iter().map(|p| p.scale).fold(0.0, f32::max) - 2.1).abs() < 1e-3
+        );
+        let back = wide.with_width_added(k, -50.0 * 0.011);
+        assert!((at(&back, 800.4) - 1.0).abs() < 1e-3);
+        let narrow = back.with_width_added(k, -50.0 * 0.011);
+        assert!((at(&narrow, 800.4) - 0.45).abs() < 1e-3);
+    }
 
     fn editor_with_line() -> (Editor, LayerId) {
         let mut e = Editor::new(Document::new(200, 200, 72));
@@ -283,6 +357,11 @@ mod tests {
         e.point_to(at + Vec2::new(POINT_DRAG_SCALE, 0.0));
         e.point_release();
         assert!(line(&e, id, 0).path.iter().any(|p| (p.scale - 2.0).abs() < 1e-3));
+        // measured: a drag back the other way takes off what the first added
+        assert!(e.point_press(at));
+        e.point_to(at - Vec2::new(POINT_DRAG_SCALE / 2.0, 0.0));
+        e.point_release();
+        assert!(line(&e, id, 0).path.iter().any(|p| (p.scale - 1.5).abs() < 1e-3));
         e.set_point_process(5);
         assert!(e.point_press(at));
         e.point_to(at - Vec2::new(POINT_DRAG_SCALE / 2.0, 0.0));
@@ -292,7 +371,7 @@ mod tests {
         e.set_point_process(6);
         assert!(e.point_press(m.apply(Vec2::new(150.0, 100.0))));
         assert_eq!(e.document().layer(id).unwrap().strokes.len(), 2);
-        assert_eq!(e.history_done(), steps + 6);
+        assert_eq!(e.history_done(), steps + 7);
         // a press off the line does nothing
         assert!(!e.point_press(m.apply(Vec2::new(100.0, 170.0))));
         assert!(e.undo() && e.document().layer(id).unwrap().strokes.len() == 1);

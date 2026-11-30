@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::rulers::Ruler;
 use craftstudiopaint_engine::vector::{self, VectorStroke};
 
 use super::layering::Picked;
@@ -32,6 +33,9 @@ pub(super) enum ObjDrag {
     Turn { centre: Vec2, from_angle: f32 },
     /// A raster layer's pixels moved, from the layer as it was.
     Pixels { layer: LayerId, from: Vec2, was: Box<craftstudiopaint_engine::document::Layer> },
+    /// A perspective ruler's vanishing point `k` (or, with none, its eye level) dragged, from the
+    /// ruler as it was (its place among the layer's rulers).
+    Perspective { ruler: usize, k: Option<usize>, from: Vec2, was: Ruler },
 }
 
 /// The object tool's drag under way: what it does, the lines as they were and the document
@@ -171,6 +175,15 @@ impl Editor {
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let reach_screen = OBJECT_REACH * self.viewport.density.max(0.1);
         let reach = reach_screen / self.zoom().max(1e-3);
+        // the chosen layer's perspective ruler: a vanishing point, or its eye level, dragged
+        if !lines_only && let Some((ruler, k, was)) = self.perspective_handle_at(at) {
+            self.object_drag = Some(ObjectDrag {
+                kind: ObjDrag::Perspective { ruler, k, from: p, was },
+                originals: Vec::new(),
+                before: self.snapshot(),
+            });
+            return true;
+        }
         // Shift adds the line pressed (measured), as the selection mode's add does
         let mode = if self.held.0 { 1 } else { self.object_select };
         if mode != 0 {
@@ -297,6 +310,29 @@ impl Editor {
     pub fn object_to(&mut self, at: Vec2) {
         let Some(p) = self.screen_to_canvas(at) else { return };
         let Some(d) = self.object_drag.as_ref() else { return };
+        if let ObjDrag::Perspective { ruler, k, from, was } = &d.kind {
+            let moved = match k {
+                Some(k) => {
+                    let to = match was {
+                        Ruler::Perspective { points, .. } => points.get(*k).map_or(p, |q| *q + (p - *from)),
+                        _ => p,
+                    };
+                    was.with_point_moved(*k, to)
+                }
+                None => {
+                    // square to the eye level
+                    let way = was.eye_level().map_or(Vec2::new(1.0, 0.0), |(_, u)| u);
+                    let d = p - *from;
+                    was.with_eye_level_moved(-way.y * d.x + way.x * d.y)
+                }
+            };
+            let id = self.layer;
+            if let Some(slot) = self.document.layer_mut(id).and_then(|l| l.rulers.get_mut(*ruler)) {
+                *slot = moved;
+            }
+            self.changed();
+            return;
+        }
         if let ObjDrag::Pixels { layer, from, was } = &d.kind {
             let (dx, dy) = ((p.x - from.x).round() as i32, (p.y - from.y).round() as i32);
             let (layer, was) = (*layer, was.clone());
@@ -331,7 +367,7 @@ impl Editor {
                     .map(|(i, s)| (*i, s.mapped(|x, y| (ax + (x - ax) * kx, ay + (y - ay) * ky), width)))
                     .collect()
             }
-            ObjDrag::Pixels { .. } => Vec::new(),
+            ObjDrag::Pixels { .. } | ObjDrag::Perspective { .. } => Vec::new(),
             ObjDrag::Turn { centre, from_angle } => {
                 let v = p - *centre;
                 let a = v.y.atan2(v.x) - from_angle;
@@ -369,12 +405,44 @@ impl Editor {
             // measured: a vector line's changes are "Edit vector", a layer's pixels moved "Move"
             let name = match d.kind {
                 ObjDrag::Pixels { .. } => "Move",
+                ObjDrag::Perspective { .. } => "Perspective ruler",
                 _ => "Edit vector",
             };
             self.history.record(d.before, name.to_owned());
             self.edits += 1;
             self.changed();
         }
+    }
+
+    /// The chosen layer's perspective ruler's handle under screen point `at`: the ruler's place,
+    /// the vanishing point (none: the eye level) and the ruler as it is.
+    fn perspective_handle_at(&self, at: Vec2) -> Option<(usize, Option<usize>, Ruler)> {
+        let reach = OBJECT_REACH * self.viewport.density.max(0.1);
+        let m = self.to_screen();
+        let layer = self.document.layer(self.layer)?;
+        let (i, r) = layer.rulers.iter().enumerate().find(|(_, r)| matches!(r, Ruler::Perspective { .. }))?;
+        let Ruler::Perspective { points, .. } = r else { return None };
+        if let Some(k) = points.iter().position(|q| m.apply(*q).distance(at) <= reach) {
+            return Some((i, Some(k), r.clone()));
+        }
+        let (o, way) = r.eye_level()?;
+        let line = Ruler::Line { a: m.apply(o), b: m.apply(o + way * 100.0) };
+        (line.distance(at) <= reach / 2.0).then(|| (i, None, r.clone()))
+    }
+
+    /// The chosen layer's perspective ruler's handles on the screen, when the object tool is in
+    /// hand (measured: a circle on each vanishing point, the eye level's dots).
+    pub fn perspective_handles(&self) -> Vec<Vec2> {
+        let m = self.to_screen();
+        self.document
+            .layer(self.layer)
+            .and_then(|l| {
+                l.rulers.iter().find_map(|r| match r {
+                    Ruler::Perspective { points, .. } => Some(points.iter().map(|q| m.apply(*q)).collect()),
+                    _ => None,
+                })
+            })
+            .unwrap_or_default()
     }
 
     /// Whether scaling the picked lines changes their thickness too (the tool settings' row).

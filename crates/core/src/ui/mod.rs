@@ -766,6 +766,11 @@ impl Ui {
             self.bump();
             return true;
         }
+        if k == "ENTER" && self.field.is_none() && self.dialog.is_none() && e.frame_making() {
+            e.frame_done();
+            self.bump();
+            return true;
+        }
         if k == "ESCAPE" {
             let open = self.menu.is_some() || self.popup.is_some() || self.dialog.is_some() || self.field.is_some();
             self.menu = None;
@@ -1260,6 +1265,16 @@ impl Ui {
             Action::InvertSelection => {
                 e.invert_selection();
             }
+            Action::NewPerspectiveRuler => {
+                self.dialog = Some(Dialog::Perspective { points: 3, new_layer: true });
+            }
+            Action::NewFrameFolder => {
+                self.dialog = Some(Dialog::FrameFolder(dialog::FrameFolder {
+                    name: e.next_frame_name(),
+                    draw: true,
+                    width: craftstudiopaint_engine::frames::DEFAULT_WIDTH,
+                }));
+            }
             Action::ExpandSelection => {
                 if e.selection().is_some() {
                     self.dialog = Some(Dialog::selection_change(false));
@@ -1511,6 +1526,12 @@ impl Ui {
                     kind: FileKind::Project,
                     ask: !self.on_disk,
                 });
+            }
+            Dialog::FrameFolder(f) => {
+                e.new_frame_folder(&f.name, f.draw, f.width);
+            }
+            Dialog::Perspective { points, new_layer } => {
+                e.create_perspective(points, new_layer);
             }
             Dialog::Selection(c) => {
                 if c.shrink {
@@ -2075,7 +2096,10 @@ impl Ui {
             | ToggleId::AdjustPreview
             | ToggleId::AdjustCheck
             | ToggleId::AdjustRange(_)
-            | ToggleId::IconColour => {
+            | ToggleId::IconColour
+            | ToggleId::FrameDraw
+            | ToggleId::PerspectiveType(_)
+            | ToggleId::PerspectiveLayer => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }

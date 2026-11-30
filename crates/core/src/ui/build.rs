@@ -551,7 +551,7 @@ fn point_line(out: &mut Out, d: f32, f: &crate::editor::correct::PointFrame, can
     let last = f.points.len().saturating_sub(1);
     for (i, q) in f.points.iter().enumerate() {
         let (x, y) = (q.x / d, q.y / d);
-        if i == 0 || i == last {
+        if i == 0 || i == last || f.corners.get(i).copied().unwrap_or(false) {
             let sq = R::new(x - 3.7, y - 3.7, 7.4, 7.4);
             out.rect(sq, 0xFFFFFF);
             out.outline(sq, OBJECT_POINT_RIM, 1.0, 0.0);
@@ -683,10 +683,16 @@ fn mesh_grid(out: &mut Out, d: f32, cols: usize, rows: usize, pts: &[Vec2], canv
     out.unclip();
 }
 
-/// A ruler's colour (measured).
+/// A ruler's colour (measured), and a perspective ruler's eye level's.
 const RULER: u32 = 0xCD9AFF;
+const EYE_LEVEL: u32 = 0x9ACDFF;
+/// A perspective ruler's handles (measured blue).
+const PERSPECTIVE_HANDLE: u32 = 0x3C9BE0;
 /// A ruler being made: thin black (measured).
 const RULER_SKETCH: u32 = 0x000000;
+/// A frame being made: a thin dark grey outline, its corners 11 px squares (measured at 150 %).
+const FRAME_SKETCH: u32 = 0x555555;
+const FRAME_CORNER: f32 = 11.0 / 1.5;
 
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
 /// being drawn, the selection launcher under the selection, the text being typed.
@@ -704,8 +710,40 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     for r in e.rulers_shown() {
         let (a, b) = r.ends();
         let (pa, pb) = (at(a), at(b));
-        match r {
+        match &r {
             craftstudiopaint_engine::rulers::Ruler::Line { .. } => out.line(pa.0, pa.1, pb.0, pb.1, RULER, 1.0),
+            craftstudiopaint_engine::rulers::Ruler::Perspective { points, guides } => {
+                // measured: the eye level light blue across, each guide lilac from its point on
+                // past the window, the upright line, a small lilac cross on each point
+                let far = canvas.w + canvas.h;
+                let endless = |out: &mut Out, p: (f32, f32), q: (f32, f32), colour: u32| {
+                    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+                    let len = (dx * dx + dy * dy).sqrt();
+                    if len > 1e-3 {
+                        let k = far * 2.0 / len;
+                        out.line(p.0 - dx * k, p.1 - dy * k, p.0 + dx * k, p.1 + dy * k, colour, 1.0);
+                    }
+                };
+                if let Some((o, way)) = r.eye_level() {
+                    endless(out, at(o), at(o + way * 100.0), EYE_LEVEL);
+                }
+                if let Some((o, way)) = r.upright() {
+                    endless(out, at(o), at(o + way * 100.0), RULER);
+                }
+                for (k, g) in guides {
+                    let Some(vp) = points.get(usize::from(*k)) else { continue };
+                    let (p, q) = (at(*vp), at(*g));
+                    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+                    let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+                    let k = far * 2.0 / len;
+                    out.line(p.0, p.1, p.0 + dx * k, p.1 + dy * k, RULER, 1.0);
+                }
+                for vp in points {
+                    let (x, y) = at(*vp);
+                    out.line(x - 5.0, y, x + 5.0, y, RULER, 2.0);
+                    out.line(x, y - 5.0, x, y + 5.0, RULER, 2.0);
+                }
+            }
             craftstudiopaint_engine::rulers::Ruler::Symmetry { .. } => {
                 let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
                 let len = (dx * dx + dy * dy).sqrt().max(1e-3);
@@ -739,6 +777,38 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 out.ring(x, y, 3.5, RULER_SKETCH, 0.7);
             }
         }
+        Some(crate::editor::rulers::RulerSketch::Bezier { anchors, path }) => {
+            // measured: the curve thin black, each anchor a small circle with a line to its
+            // handle's grey dot (and the handle mirrored)
+            for w in path.windows(2) {
+                if let [p, q] = w {
+                    let (p, q) = (at(*p), at(*q));
+                    out.line(p.0, p.1, q.0, q.1, RULER_SKETCH, 1.0);
+                }
+            }
+            for (i, (a, h)) in anchors.iter().enumerate() {
+                let (x, y) = at(*a);
+                let (hx, hy) = at(*h);
+                out.line(x, y, hx, hy, RULER_SKETCH, 0.7);
+                out.disc(hx, hy, 3.0, 0x555555);
+                if i > 0 {
+                    let (mx, my) = (2.0 * x - hx, 2.0 * y - hy);
+                    out.line(x, y, mx, my, RULER_SKETCH, 0.7);
+                    out.disc(mx, my, 3.0, 0x555555);
+                }
+                out.ring(x, y, 3.5, RULER_SKETCH, 0.7);
+            }
+        }
+        Some(crate::editor::rulers::RulerSketch::Guide { a, b }) => {
+            // measured: a thin dark line through the drag's ends across the view
+            let (p, q) = (at(a), at(b));
+            let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+            let len = (dx * dx + dy * dy).sqrt();
+            if len > 1e-3 {
+                let k = (canvas.w + canvas.h) * 2.0 / len;
+                out.line(p.0 - dx * k, p.1 - dy * k, p.0 + dx * k, p.1 + dy * k, 0x555555, 1.0);
+            }
+        }
         Some(crate::editor::rulers::RulerSketch::Ellipse { centre, path }) => {
             for w in path.windows(2) {
                 if let [p, q] = w {
@@ -749,6 +819,50 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             let (x, y) = at(centre);
             out.line(x - 5.0, y, x + 5.0, y, RULER_SKETCH, 1.0);
             out.line(x, y - 5.0, x, y + 5.0, RULER_SKETCH, 1.0);
+        }
+        None => {}
+    }
+    // a frame being made (measured): its outline thin dark grey (a cross at a rectangle's
+    // middle, squares at a polyline's corners), the pen's line as wide as the frame's, or the
+    // gutter's edges inside the frames a division crosses
+    match e.frame_sketch() {
+        Some(crate::editor::frames::FrameSketch::Outline { points, closed, centre, corners }) => {
+            let pts: Vec<(f32, f32)> = points.iter().map(|p| at(*p)).collect();
+            let n = pts.len();
+            for i in 0..n {
+                if i + 1 == n && !closed {
+                    break;
+                }
+                let (Some(a), Some(b)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
+                out.line(a.0, a.1, b.0, b.1, FRAME_SKETCH, 1.0 / d);
+            }
+            if let Some(c) = centre {
+                let (x, y) = at(c);
+                out.line(x - 5.0, y, x + 5.0, y, FRAME_SKETCH, 1.0 / d);
+                out.line(x, y - 5.0, x, y + 5.0, FRAME_SKETCH, 1.0 / d);
+            }
+            if corners {
+                // the corners pressed (the last point is the pointer)
+                for (x, y) in pts.iter().take(n.saturating_sub(1)) {
+                    let h = FRAME_CORNER / 2.0;
+                    out.outline(R::new(x - h, y - h, FRAME_CORNER, FRAME_CORNER), FRAME_SKETCH, 1.0 / d, 0.0);
+                }
+            }
+        }
+        Some(crate::editor::frames::FrameSketch::Pen { points, width }) => {
+            let w = (width * e.zoom() / d).max(1.0 / d);
+            for pair in points.windows(2) {
+                if let [p, q] = pair {
+                    let (p, q) = (at(*p), at(*q));
+                    out.line(p.0, p.1, q.0, q.1, 0x000000, w);
+                }
+            }
+        }
+        Some(crate::editor::frames::FrameSketch::Cuts(cuts)) => {
+            for (p, q) in cuts {
+                let (p, q) = (at(p), at(q));
+                out.line(p.0, p.1, q.0, q.1, FRAME_SKETCH, 1.0 / d);
+            }
         }
         None => {}
     }
@@ -769,12 +883,24 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 break;
             }
             let (Some(a), Some(b)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
-            dashes(out, *a, *b, d, 0.0, true);
+            match o.solid {
+                Some(colour) => out.line(a.0, a.1, b.0, b.1, colour, 2.0 / d),
+                None => dashes(out, *a, *b, d, 0.0, true),
+            }
         }
     }
     out.unclip();
     if let Some(f) = e.object_frame() {
         object_box(out, d, &f, canvas);
+    }
+    // with the object tool, a perspective ruler's vanishing points as blue circles (measured)
+    if matches!(super::palettes::slot_mode(ui.slot), crate::touch::ToolMode::Operation(0)) {
+        out.clip(canvas);
+        for q in e.perspective_handles() {
+            out.disc(q.x / d, q.y / d, 4.5, 0xFFFFFF);
+            out.ring(q.x / d, q.y / d, 4.5, PERSPECTIVE_HANDLE, 1.2);
+        }
+        out.unclip();
     }
     if matches!(super::palettes::slot_mode(ui.slot), crate::touch::ToolMode::Correct(_))
         && let Some(f) = e.point_frame()

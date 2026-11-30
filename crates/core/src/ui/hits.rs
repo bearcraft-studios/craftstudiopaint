@@ -57,6 +57,10 @@ pub enum Action {
     Deselect,
     Reselect,
     InvertSelection,
+    /// Layer › New Layer › Frame Border folder (its dialog).
+    NewFrameFolder,
+    /// Layer › Ruler/Frame › Create Perspective Ruler (its dialog).
+    NewPerspectiveRuler,
     /// The Expand / Shrink selected area dialogs.
     ExpandSelection,
     ShrinkSelection,
@@ -231,6 +235,11 @@ pub enum ToggleId {
     DynInput(u32, u32),
     /// A starting and ending target on or off.
     Target(u32),
+    /// The new frame folder dialog's "Draw border".
+    FrameDraw,
+    /// The perspective ruler dialog's type (1, 2 or 3 points) and "Create new layer".
+    PerspectiveType(u8),
+    PerspectiveLayer,
 }
 
 /// A text field.

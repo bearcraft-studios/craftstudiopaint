@@ -421,7 +421,14 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     PropertyRow::new(id, "Adjust angle after fixed", Control::Toggle { on: s.adjust_angle }).greyed()
                 }
                 (OpSettings::Select(s), op::MAGNETIC) => {
-                    PropertyRow::new(id, "Magnetic lasso", Control::Toggle { on: s.magnetic }).greyed()
+                    PropertyRow::new(id, "Magnetic lasso", Control::Toggle { on: s.magnetic })
+                }
+                // its strength's five cells (measured three lit; the others' reach not measured)
+                (OpSettings::Select(_), op::MAGNET_LEVEL) => {
+                    PropertyRow::new(id, "", Control::Levels { cells: 5, lit: 3, value: 3.0 }).greyed()
+                }
+                (OpSettings::Select(s), op::MAGNET_VECTOR) => {
+                    PropertyRow::new(id, "Snap to vector paths", Control::Toggle { on: s.magnet_vectors })
                 }
                 // the selection pens: their brush's size, tip, density and stabilization
                 (OpSettings::Select(_), item::SIZE | item::HARDNESS | item::FLOW | item::STABILIZATION) => {
@@ -685,6 +692,8 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
     match (op, id) {
         (OpSettings::Select(s), op::SELECT_MODE) => s.mode = SelectMode::from_code(index as i32),
         (OpSettings::Select(s), op::LASSO_MODE) => s.lasso_multi = index == 1,
+        (OpSettings::Select(s), op::MAGNETIC) => s.magnetic = value >= 0.5,
+        (OpSettings::Select(s), op::MAGNET_VECTOR) => s.magnet_vectors = value >= 0.5,
         (OpSettings::Select(s), item::ANTI_ALIASING) => s.anti_aliasing = AntiAliasing::from_code(index as i32),
         (OpSettings::Select(_), op::ASPECT) => {}
         (OpSettings::Fill(f), op::CONNECTED) => f.connected = on,
@@ -781,12 +790,9 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
             true
         }
         Control::Buttons { .. } | Control::Swatches { .. } => set_property(e, id, f32::from(i)),
-        // switch corner isn't built
         Control::Radio { .. } if id == correct_item::PROCESS => {
-            if i != 3 {
-                e.set_point_process(i);
-            }
-            i != 3
+            e.set_point_process(i);
+            true
         }
         // the text's styles: each turns over (on the text being typed, and the tool's for the next)
         Control::Flags { on, .. } if id == op::STYLE => {
@@ -878,6 +884,9 @@ pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
     if id == correct_item::PROCESS {
         return correct_rows(e).into_iter().find(|r| r.item == id);
     }
+    if (frame_item::DRAW..=frame_item::LAST).contains(&id) {
+        return (0..4).flat_map(|k| frame_rows(e, k)).find(|r| r.item == id);
+    }
     property_rows(e).into_iter().find(|r| r.item == id).or_else(|| crate::detail::find(e, id))
 }
 
@@ -895,7 +904,7 @@ pub fn correct_rows(e: &Editor) -> Vec<PropertyRow> {
         Control::Radio {
             options: crate::editor::correct::POINT_PROCESSES.iter().map(|s| (*s).to_owned()).collect(),
             selected: u32::from(e.point_process()),
-            off: vec![3],
+            off: Vec::new(),
         },
     )]
 }
@@ -914,7 +923,12 @@ pub mod ruler_item {
     pub const ROUNDNESS: u32 = 9209;
     pub const ASPECT: u32 = 9210;
     pub const ADJUST_ANGLE: u32 = 9211;
-    pub const LAST: u32 = 9211;
+    pub const CURVE_KIND: u32 = 9212;
+    pub const CORNERS: u32 = 9213;
+    pub const PERSPECTIVE_LAYER: u32 = 9214;
+    pub const CHANGE_TYPE: u32 = 9215;
+    pub const FISHEYE: u32 = 9216;
+    pub const LAST: u32 = 9216;
 }
 
 /// The ruler tool's sub tool `kind`'s rows (measured): the symmetry ruler's number of lines and
@@ -937,17 +951,47 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
         ],
         1 => vec![
             on_layer(true),
-            PropertyRow::new(CURVE, "Curve", Control::Choice { options: names(&["Spline"]), selected: 0 }).greyed(),
+            PropertyRow::new(
+                CURVE_KIND,
+                "Curve",
+                Control::Choice {
+                    options: names(&crate::editor::rulers::CURVES),
+                    selected: u32::from(e.ruler_shapes().curve),
+                },
+            ),
             PropertyRow::new(CLOSE, "Close line", Control::Toggle { on: false }).greyed(),
         ],
-        // measured: the ellipse, turned by the pointer once dragged (the only figure built)
-        2 => vec![
-            on_layer(true),
-            PropertyRow::new(FIGURE, "Figure", Control::Choice { options: names(&["Ellipse"]), selected: 0 }).greyed(),
-            PropertyRow::new(ROUNDNESS, "Roundness of corner", slider(0.0, 100.0, 1.0, 0.0, "")).greyed(),
-            PropertyRow::new(ASPECT, "Aspect type", Control::Toggle { on: false }).greyed(),
-            PropertyRow::new(ADJUST_ANGLE, "Adjust angle after fixed", Control::Toggle { on: true }).greyed(),
-        ],
+        // measured: dragged out in its box, turned by the pointer once let go
+        2 => {
+            let s = e.ruler_shapes();
+            let mut rows = vec![
+                on_layer(true),
+                PropertyRow::new(
+                    FIGURE,
+                    "Figure",
+                    Control::Choice { options: names(&crate::editor::rulers::FIGURES), selected: u32::from(s.figure) },
+                ),
+            ];
+            if s.figure == crate::editor::rulers::FIGURE_POLYGON {
+                rows.push(PropertyRow::new(
+                    CORNERS,
+                    "Number of corners",
+                    slider(
+                        f32::from(craftstudiopaint_engine::rulers::MIN_CORNERS),
+                        f32::from(craftstudiopaint_engine::rulers::MAX_CORNERS),
+                        1.0,
+                        f32::from(s.corners),
+                        "",
+                    ),
+                ));
+            }
+            rows.extend([
+                PropertyRow::new(ROUNDNESS, "Roundness of corner", slider(0.0, 100.0, 1.0, 0.0, "")).greyed(),
+                PropertyRow::new(ASPECT, "Aspect type", Control::Toggle { on: false }).greyed(),
+                PropertyRow::new(ADJUST_ANGLE, "Adjust angle after fixed", Control::Toggle { on: true }).greyed(),
+            ]);
+            rows
+        }
         6 => vec![
             PropertyRow::new(
                 PROCESS,
@@ -955,7 +999,13 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
                 Control::Choice { options: names(&["Add vanishing point"]), selected: 0 },
             )
             .greyed(),
-            on_layer(false),
+            PropertyRow::new(CHANGE_TYPE, "Change perspective type", Control::Toggle { on: true }).greyed(),
+            PropertyRow::new(FISHEYE, "Add fisheye", Control::Toggle { on: false }).greyed(),
+            PropertyRow::new(
+                PERSPECTIVE_LAYER,
+                "Create at editing layer",
+                Control::Toggle { on: e.ruler_shapes().perspective_on_layer },
+            ),
         ],
         7 => vec![
             PropertyRow::new(LINES, "Number of lines", slider(2.0, 20.0, 1.0, f32::from(lines), "")),
@@ -965,6 +1015,107 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
         ],
         _ => vec![on_layer(true)],
     }
+}
+
+/// The frame border tools' rows (measured).
+pub mod frame_item {
+    pub const DRAW: u32 = 9500;
+    pub const HOW: u32 = 9501;
+    pub const RASTER: u32 = 9502;
+    pub const FILL: u32 = 9503;
+    pub const ASPECT: u32 = 9504;
+    pub const SIZE: u32 = 9505;
+    pub const ANTI_ALIASING: u32 = 9506;
+    pub const SHAPE: u32 = 9507;
+    pub const CURVE: u32 = 9508;
+    pub const SHARP: u32 = 9509;
+    pub const POST: u32 = 9510;
+    pub const DIVISION: u32 = 9511;
+    pub const PREFERENCES: u32 = 9512;
+    pub const VERTICAL: u32 = 9513;
+    pub const HORIZONTAL: u32 = 9514;
+    pub const LAST: u32 = 9514;
+}
+
+/// Frame border sub tool `sub`'s rows (measured): the frame makers' draw border, how to add,
+/// raster layer, fill inside, brush size (the line's width) and the division's two gutters work;
+/// the rest show as measured, greyed until built.
+pub fn frame_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
+    use frame_item::*;
+    let s = e.frame_settings();
+    let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    if sub == crate::editor::frames::DIVIDE {
+        return vec![
+            PropertyRow::new(
+                DIVISION,
+                "Shape of division",
+                Control::Choice { options: names(&["Straight line"]), selected: 0 },
+            )
+            .greyed(),
+            PropertyRow::new(PREFERENCES, "Space of frame border in Preferences", Control::Toggle { on: false })
+                .greyed(),
+            PropertyRow::new(VERTICAL, "Vertical gutter", slider(0.0, 1000.0, 1.0, s.vertical_gutter, "")),
+            PropertyRow::new(HORIZONTAL, "Horizontal gutter", slider(0.0, 1000.0, 1.0, s.horizontal_gutter, "")),
+        ];
+    }
+    let mut rows = vec![
+        PropertyRow::new(DRAW, "Draw border", Control::Toggle { on: s.draw }),
+        PropertyRow::new(
+            HOW,
+            "How to add",
+            Control::Choice {
+                options: names(&["Create a new folder", "Add to selected folder"]),
+                selected: u32::from(!s.new_folder),
+            },
+        ),
+        PropertyRow::new(RASTER, "Raster layer", Control::Toggle { on: s.raster }),
+        PropertyRow::new(FILL, "Fill inside the frame", Control::Toggle { on: s.fill }),
+    ];
+    match sub {
+        crate::editor::frames::RECTANGLE => {
+            rows.push(PropertyRow::new(ASPECT, "Aspect type", Control::Toggle { on: false }).greyed());
+        }
+        crate::editor::frames::POLYLINE => rows.push(
+            PropertyRow::new(CURVE, "Curve", Control::Choice { options: names(&["Polyline"]), selected: 0 }).greyed(),
+        ),
+        _ => {}
+    }
+    rows.push(PropertyRow::new(
+        SIZE,
+        "Brush Size",
+        slider(0.1, craftstudiopaint_engine::frames::MAX_WIDTH, 0.1, s.width, ""),
+    ));
+    rows.push(
+        PropertyRow::new(ANTI_ALIASING, "Anti-aliasing", Control::Choice { options: names(&["None"]), selected: 0 })
+            .greyed(),
+    );
+    if sub == crate::editor::frames::PEN {
+        rows.push(PropertyRow::new(SHARP, "Sharp angles", Control::Toggle { on: true }).greyed());
+        rows.push(PropertyRow::new(POST, "Post correction", Control::Toggle { on: true }).greyed());
+    } else {
+        rows.push(
+            PropertyRow::new(SHAPE, "Brush shape", Control::Choice { options: names(&["Square"]), selected: 0 })
+                .greyed(),
+        );
+    }
+    rows
+}
+
+fn set_frame(e: &mut Editor, id: u32, value: f32) -> bool {
+    let mut s = e.frame_settings();
+    let on = value >= 0.5;
+    match id {
+        frame_item::DRAW => s.draw = on,
+        frame_item::HOW => s.new_folder = value < 0.5,
+        frame_item::RASTER => s.raster = on,
+        frame_item::FILL => s.fill = on,
+        frame_item::SIZE => s.width = value,
+        frame_item::VERTICAL => s.vertical_gutter = value.round(),
+        frame_item::HORIZONTAL => s.horizontal_gutter = value.round(),
+        _ => return false,
+    }
+    e.set_frame_settings(s);
+    true
 }
 
 /// The operation tool's rows (measured, per sub tool and what is picked).
@@ -978,7 +1129,11 @@ pub mod operation_item {
     pub const SHAPE: u32 = 9306;
     pub const THICKNESS: u32 = 9307;
     pub const MODE: u32 = 9308;
-    pub const LAST: u32 = 9308;
+    pub const FRAME_SNAP: u32 = 9309;
+    pub const FRAME_GUTTERS: u32 = 9310;
+    pub const FRAME_DRAW: u32 = 9311;
+    pub const FRAME_LINES: u32 = 9312;
+    pub const LAST: u32 = 9312;
 }
 
 /// The object sub tool's rows (measured): its two folded sections and the selection mode; with a
@@ -1009,6 +1164,36 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             },
         ),
     ];
+    // a frame folder chosen (measured): its frames' settings
+    if let Some(f) = e.chosen_frame() {
+        rows.extend([
+            PropertyRow::new(FRAME_SNAP, "Snap to other frame borders", Control::Toggle { on: true }).greyed(),
+            PropertyRow::new(
+                FRAME_GUTTERS,
+                "Keep gutters aligned",
+                Control::Choice { options: names(&["Horizontal & vertical"]), selected: 0 },
+            )
+            .greyed(),
+            PropertyRow::new(FRAME_DRAW, "Draw border", Control::Toggle { on: f.draw }),
+            PropertyRow::new(
+                MAIN_COLOUR,
+                "Main color",
+                Control::Swatches { colours: vec![rgb(f.colour)], selected: 0 },
+            ),
+            PropertyRow::new(SUB_COLOUR, "Sub color", Control::Swatches { colours: vec![0xFFFFFF], selected: 0 })
+                .greyed(),
+            PropertyRow::new(FRAME_LINES, "Snap lines to selected frame borders", Control::Toggle { on: true })
+                .greyed(),
+            PropertyRow::new(
+                SIZE,
+                "Brush Size",
+                slider(0.1, craftstudiopaint_engine::frames::MAX_WIDTH, 0.1, f.width, ""),
+            ),
+            PropertyRow::new(SHAPE, "Brush shape", Control::Choice { options: names(&["Square"]), selected: 0 })
+                .greyed(),
+        ]);
+        return rows;
+    }
     let line = e.picked().and_then(|p| {
         e.document().layer(p.layer).and_then(|l| p.lines.first().and_then(|i| l.strokes.get(*i))).cloned()
     });
@@ -1060,6 +1245,12 @@ fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
             e.set_object_select_mode(value.round().clamp(0.0, 3.0) as u8);
             true
         }
+        operation_item::FRAME_DRAW => e.edit_chosen_frame(|f| f.draw = value >= 0.5),
+        operation_item::MAIN_COLOUR if e.chosen_frame().is_some() => {
+            let c = e.colour();
+            e.edit_chosen_frame(|f| f.colour = c)
+        }
+        operation_item::SIZE if e.chosen_frame().is_some() => e.edit_chosen_frame(|f| f.width = value),
         operation_item::MAIN_COLOUR => {
             let c = e.colour();
             e.edit_picked_lines(|l| l.colour = c)
@@ -1079,9 +1270,27 @@ fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
 
 fn set_ruler(e: &mut Editor, id: u32, value: f32) -> bool {
     let (lines, mirror) = e.symmetry_settings();
+    let mut s = e.ruler_shapes();
+    let index = value.round().clamp(0.0, 255.0) as u8;
     match id {
         ruler_item::LINES => e.set_symmetry_settings(value.round().clamp(2.0, 20.0) as u8, mirror),
         ruler_item::MIRROR => e.set_symmetry_settings(lines, value >= 0.5),
+        ruler_item::CURVE_KIND => {
+            s.curve = index;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::FIGURE => {
+            s.figure = index;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::CORNERS => {
+            s.corners = index;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::PERSPECTIVE_LAYER => {
+            s.perspective_on_layer = value >= 0.5;
+            e.set_ruler_shapes(s);
+        }
         _ => return false,
     }
     true
@@ -1108,6 +1317,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     }
     if (operation_item::TRANSPARENT..=operation_item::LAST).contains(&id) {
         return set_operation(e, id, value);
+    }
+    if (frame_item::DRAW..=frame_item::LAST).contains(&id) {
+        return set_frame(e, id, value);
     }
     if e.transforming() {
         return set_transform(e, id, value);
@@ -1473,7 +1685,9 @@ mod tests {
                     let rows = property_rows(&e);
                     // a brush can be sized; a gradient's bar alone has no label
                     assert!(e.tools().op().is_some() || rows.iter().any(|r| r.item == item::SIZE));
-                    assert!(rows.iter().all(|r| !r.label.is_empty() || r.item == op::GRADIENT));
+                    assert!(
+                        rows.iter().all(|r| !r.label.is_empty() || matches!(r.item, op::GRADIENT | op::MAGNET_LEVEL))
+                    );
                     assert!(!rows.is_empty());
                 }
             }

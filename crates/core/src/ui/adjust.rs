@@ -39,6 +39,7 @@ pub enum AdjustKind {
     Sharpen,
     SharpenMore,
     LineWidth,
+    UnsharpMask,
 }
 
 impl AdjustKind {
@@ -74,6 +75,7 @@ impl AdjustKind {
             AdjustKind::Sharpen => "Sharpen",
             AdjustKind::SharpenMore => "Sharpen more",
             AdjustKind::LineWidth => "Adjust line width",
+            AdjustKind::UnsharpMask => "Unsharp mask",
         }
     }
 
@@ -93,6 +95,8 @@ impl AdjustKind {
             AdjustKind::Radial => px(906.0, 216.0),
             AdjustKind::LineWidth => px(906.0, 206.0),
             AdjustKind::GradientMap => px(771.0, 711.0),
+            // measured: 570 × 288 px
+            AdjustKind::UnsharpMask => px(570.0, 288.0),
             _ => px(456.0, 159.0),
         }
     }
@@ -132,6 +136,12 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     const RADIAL: [Number; 1] = [num("Strength:", 0.0, 100.0, 5.0, 2)];
     const WIDTH: [Number; 1] = [num("Scale(V):", 0.0, 100.0, 2.0, 2)];
     const MAP: [Number; 1] = [num("Position:", 0.0, 100.0, 0.0, 0)];
+    // measured: each 0 … 255, 0 at first
+    const UNSHARP: [Number; 3] = [
+        num("Radius:", 0.0, 255.0, 0.0, 0),
+        num("Strength:", 0.0, 255.0, 0.0, 0),
+        num("Threshold:", 0.0, 255.0, 0.0, 0),
+    ];
     match kind {
         AdjustKind::GradientMap => &MAP,
         AdjustKind::BrightnessContrast => &BC,
@@ -142,6 +152,7 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         AdjustKind::Motion => &MOTION,
         AdjustKind::Radial => &RADIAL,
         AdjustKind::LineWidth => &WIDTH,
+        AdjustKind::UnsharpMask => &UNSHARP,
         _ => &[],
     }
 }
@@ -421,6 +432,9 @@ impl AdjustDialog {
                 scale: v(0),
                 at_least_one: self.check,
             }),
+            AdjustKind::UnsharpMask => {
+                Change::Filter(Filter::Unsharp { radius: v(0), strength: v(1), threshold: v(2) })
+            }
         }
     }
 

@@ -96,6 +96,22 @@ pub enum Dialog {
     },
     /// The colour sets being edited (OK keeps them, Cancel drops the changes).
     ColourSets(ColourSets),
+    /// A new frame folder: its name, whether its border is drawn and the line's width.
+    FrameFolder(FrameFolder),
+    /// Create Perspective Ruler: how many vanishing points and whether on a new layer (measured:
+    /// three points and a new layer at first).
+    Perspective {
+        points: u8,
+        new_layer: bool,
+    },
+}
+
+/// The new frame folder dialog's values (measured: "Frame n", Draw border on, 5 px).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameFolder {
+    pub name: String,
+    pub draw: bool,
+    pub width: f32,
 }
 
 /// The Edit color sets dialog's sets as they are being edited.
@@ -184,6 +200,8 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
+            (Dialog::FrameFolder(f), FieldId::DialogName) => f.name.clone(),
+            (Dialog::FrameFolder(f), FieldId::DialogAmount) => format!("{:.2}", f.width),
             (Dialog::Adjust(a), FieldId::Adjust(i)) => a.field(usize::from(i)),
             (Dialog::ToolProps(t), FieldId::DialogName) => t.name.clone(),
             (Dialog::ColourSets(d), FieldId::DialogName) => d.colours.set().map_or(String::new(), |s| s.name.clone()),
@@ -206,6 +224,23 @@ impl Dialog {
         }
         if let (Dialog::ToolProps(t), FieldId::DialogName) = (&mut *self, id) {
             t.name = text.chars().filter(|c| !c.is_control()).take(64).collect();
+            return;
+        }
+        if let Dialog::FrameFolder(f) = &mut *self {
+            match id {
+                FieldId::DialogName => {
+                    let t: String = text.chars().filter(|c| !c.is_control()).take(256).collect();
+                    if !t.trim().is_empty() {
+                        f.name = t;
+                    }
+                }
+                FieldId::DialogAmount => {
+                    if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+                        f.width = craftstudiopaint_engine::frames::clean_width(v);
+                    }
+                }
+                _ => {}
+            }
             return;
         }
         if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
@@ -268,6 +303,9 @@ impl Dialog {
             ) => {
                 *s = if large { Scaling::Large } else { Scaling::Default };
             }
+            (Dialog::FrameFolder(f), ToggleId::FrameDraw) => f.draw = !f.draw,
+            (Dialog::Perspective { points, .. }, ToggleId::PerspectiveType(n)) => *points = n.clamp(1, 3),
+            (Dialog::Perspective { new_layer, .. }, ToggleId::PerspectiveLayer) => *new_layer = !*new_layer,
             (Dialog::Selection(c), ToggleId::DialogEdge) => c.at_edge = !c.at_edge,
             (Dialog::Selection(c), ToggleId::DialogRound(round)) => c.round = round,
             (Dialog::Adjust(a), id) => a.toggle(id),
@@ -341,6 +379,8 @@ impl Dialog {
             Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
             Dialog::ToolProps(_) => "Tool Properties",
             Dialog::ColourSets(_) => "Edit color sets",
+            Dialog::FrameFolder(_) => "New frame folder",
+            Dialog::Perspective { .. } => "Create Perspective Ruler",
             Dialog::Message(_) | Dialog::SavePrompt { .. } | Dialog::Confirm { .. } => crate::APP_NAME,
         }
     }
@@ -367,6 +407,10 @@ impl Dialog {
             Dialog::Confirm { .. } => (377.3, 116.0),
             // measured: 571 × 494 px at 150 %
             Dialog::ColourSets(_) => (571.0 / 1.5, 494.0 / 1.5),
+            // measured: 681 × 227 px at 150 %
+            Dialog::FrameFolder(_) => (681.0 / 1.5, 227.0 / 1.5),
+            // measured: 486 × 257 px at 150 %
+            Dialog::Perspective { .. } => (486.0 / 1.5, 257.0 / 1.5),
         }
     }
 
@@ -580,6 +624,70 @@ impl Dialog {
                 if c.shrink {
                     checkbox(out, form.x, form.y + 86.0, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
                 }
+            }
+            Dialog::FrameFolder(f) => {
+                // measured: the name's box, Draw border, Line width with "px", Anti-aliasing; OK
+                // and Cancel at the right
+                let (buttons, form) = body.split_right(96.0);
+                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 8.0, buttons.y + 32.0, 80.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                label(out, R::new(form.x, form.y, 100.0, 24.0), "Name:");
+                value_box(out, R::new(form.x + 108.0, form.y, 200.0, 24.0), f.name.clone(), FieldId::DialogName);
+                checkbox(out, form.x + 8.0, form.y + 36.0, f.draw, "Draw border", ToggleId::FrameDraw);
+                label(out, R::new(form.x + 100.0, form.y + 34.0, 100.0, 24.0), "Line width:");
+                value_box(
+                    out,
+                    R::new(form.x + 208.0, form.y + 34.0, 64.0, 24.0),
+                    format!("{:.2}", f.width),
+                    FieldId::DialogAmount,
+                );
+                out.text(R::new(form.x + 292.0, form.y + 34.0, 30.0, 24.0), "px", TEXT, th.text, Align::Left);
+                label(out, R::new(form.x + 100.0, form.y + 68.0, 100.0, 24.0), "Anti-aliasing:");
+                let aa = R::new(form.x + 208.0, form.y + 68.0, 80.0, 24.0);
+                out.rect(aa, th.list);
+                out.text(aa.inset(4.0), "None", TEXT, th.text_disabled, Align::Left);
+            }
+            Dialog::Perspective { points, new_layer } => {
+                // measured: Type with three choices, Fisheye perspective (greyed), Create new layer;
+                // OK and Cancel at the right
+                let (buttons, form) = body.split_right(90.0);
+                button(out, R::new(buttons.x + 4.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 4.0, buttons.y + 32.0, 80.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                label(out, R::new(form.x, form.y, 52.0, 22.0), "Type:");
+                for (i, name) in
+                    ["1-point perspective", "2-point perspective", "3-point perspective"].iter().enumerate()
+                {
+                    let n = i as u8 + 1;
+                    let row = R::new(form.x + 60.0, form.y + i as f32 * 25.0, 170.0, 22.0);
+                    out.ring(row.x + 8.0, row.y + 11.0, 7.0, th.icon, 1.0);
+                    if *points == n {
+                        out.disc(row.x + 8.0, row.y + 11.0, 4.0, th.text);
+                    }
+                    out.text(R::new(row.x + 22.0, row.y, row.w - 22.0, row.h), *name, TEXT, th.text, Align::Left);
+                    out.hit(row, Hit::Toggle(ToggleId::PerspectiveType(n)));
+                }
+                let fisheye = R::new(form.x + 8.0, form.y + 84.0, 14.0, 14.0);
+                out.outline(fisheye, th.icon_disabled, 1.0, 0.0);
+                out.text(
+                    R::new(fisheye.x + 20.0, fisheye.y - 4.0, 160.0, 22.0),
+                    "Fisheye perspective",
+                    TEXT,
+                    th.text_disabled,
+                    Align::Left,
+                );
+                checkbox(out, form.x + 8.0, form.y + 112.0, *new_layer, "Create new layer", ToggleId::PerspectiveLayer);
             }
             Dialog::SavePrompt { .. }
             | Dialog::Adjust(_)
