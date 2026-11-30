@@ -33,12 +33,20 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   transparency locked, reference, draft), maybe a mask, which keeps what it hides, a layer colour,
   a tone (screentone) effect, a border round its drawing and an expression colour (in colour, in
   grey or in black and white) (`fills.rs`). Text may be bold, italic (the family's faces, else
-  thickened or slanted), underlined and struck through, the whole text or each character on its
-  own (the typing field tells the core which characters are selected).
+  thickened or slanted), underlined and struck through, and set in its own size, colour and face,
+  the whole text or each character on its own (the typing field tells the core which characters
+  are selected); a line's characters share one baseline at its biggest characters' ascent.
+- **The whole canvas** (`canvas.rs`): its size changed about a reference point (the paper growing
+  with it), its resolution changed (every picture resampled, every shape scaled), turned by quarter
+  turns or mirrored; every layer's pictures, masks and shapes (vector lines, gradients, text,
+  rulers, frames) go with it. Copies of layers (`Document::duplicate`, pasting) are named after the
+  layer they came from ("Layer 1 Copy", "Layer 1 Copy 2"); `crates/core/src/editor/clipboard.rs`
+  runs cut, copy, paste and these canvas changes as undo steps.
 - **Frame borders** (`frames.rs`): a frame folder holds frames (outlines); what is in it shows only
   inside them (its mask) and their border line is drawn over it, centred on the outline; a line
-  dragged across frames divides each with the gutter between (`crates/core/src/editor/frames.rs`
-  runs the frame tools).
+  dragged across frames divides each with the gutter between, or a frame is cut into equal parts
+  of its box (`crates/core/src/editor/frames.rs` runs the frame tools and the object tool's frame
+  handles: a corner or a side dragged, a side sent out past the canvas's edge).
 - **The tools** (`tools.rs`): tools, their groups and sub tools, each sub tool's settings now and
   its defaults; our default set is `defaults.rs` (generated: our own names, pictures and papers).
 - **A sub tool's settings** (`subtool.rs`) follow the sub tool files' model category by category
@@ -75,7 +83,9 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
 - **Colour corrections and filters**: `adjust.rs` works a correction pixel by pixel (brightness
   and contrast, hue / saturation / luminosity, posterization, reverse, level correction, a tone
   curve through control points, colour balance, binarization, the gradient map of `gradmap.rs`:
-  a pixel's brightness picking a colour along a gradient), `filters.rs` the ones that look at
+  a pixel's brightness picking a colour along a gradient; Color Match of `colormatch.rs`: each
+  pixel's a, b carried onto a source picture's by the map between their spreads, its lightness
+  kept, or the source's colour at the pixel's rank of lightness), `filters.rs` the ones that look at
   neighbours (blurs, sharpens, the unsharp mask, line width); both keep inside the selection. The editor shows a
   correction set in its dialog on the layer as it was and keeps it as one undo step
   (`crates/core/src/editor/adjusting.rs`).
@@ -84,11 +94,13 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   laid back over what stayed; the editor runs the box, its handles and the modes (free transform,
   distort, skew, perspective; `crates/core/src/editor/transforming.rs`).
 - **Rulers** (`rulers.rs`): a layer's straight, curve (a smooth curve through its points, straight
-  pieces, or cubic Bézier pieces), figure (an ellipse, a rectangle or a polygon), perspective and
-  symmetry rulers; strokes started near a straight, curve or figure ruler follow it, every stroke
-  on a perspective ruler's layer runs toward the vanishing point (or across or down) its first
-  heading is nearest, and a symmetry ruler lays each dab again in each of its copies
-  (`crates/core/src/editor/rulers.rs`).
+  pieces, or quadratic or cubic Bézier pieces), figure (an ellipse, a rectangle or a polygon),
+  perspective and symmetry rulers; strokes started near a straight, curve or figure ruler follow
+  it, every stroke on a perspective ruler's layer runs toward the vanishing point (or across or
+  down) its first heading is nearest, and a symmetry ruler lays each dab again in each of its
+  copies (`crates/core/src/editor/rulers.rs`, which also runs a perspective ruler's handles and
+  processes). The figure tool makes the same shapes and lays each as one stroke with its own brush
+  (`crates/core/src/editor/figures.rs`).
 - **Vector lines' control points** (`vector.rs`): a line's points are places along its kept path
   (its ends, its turns, one every few pixels and any added by hand), each smooth or a corner; a
   smooth point moved bends the path through it along cubic pieces, a corner's runs straight to it,
