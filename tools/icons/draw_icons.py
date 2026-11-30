@@ -889,6 +889,25 @@ def colour_sub():
 def colour_own():
     return [box(4, 4, 20, 20, 0.8)]
 
+def wrench():
+    return [cap((5.5, 18.5), (13.2, 10.8), 1.5), ring((16, 8), 4.3, 1.4)] + cut(poly([(16, 8), (23, 1), (23, 8.5)]))
+
+
+def download_tray():
+    return [cap((12, 3), (12, 12.5)), arrowhead((12, 15.5), (0, 1), 3.4)] + line([(4, 14), (4, 20), (20, 20), (20, 14)])
+
+
+def select_check():
+    return frame(4, 4, 20, 20) + [cap((8, 12.5), (11, 15.5), 0.9), cap((11, 15.5), (16.5, 9), 0.9)]
+
+
+def correction():
+    out = [dot((12, 12), 6.5)] + cut(poly([(3, 3), (21, 21), (3, 21)])) + [ring((12, 12), 6.5, 0.8)]
+    for a in range(0, 360, 45):
+        t = math.radians(a)
+        out.append(cap((12 + 8.6 * math.cos(t), 12 + 8.6 * math.sin(t)), (12 + 10.2 * math.cos(t), 12 + 10.2 * math.sin(t)), 0.8))
+    return out
+
 
 ICONS = [
     # the tool palette
@@ -938,6 +957,8 @@ ICONS = [
     ('Deselect', deselect), ('Crop', crop), ('Invert', invert), ('Expand', expand), ('Shrink', shrink),
     ('DeleteOutside', delete_outside), ('CutPaste', cut_paste), ('CopyPaste', copy_paste),
     ('ScaleRotate', scale_rotate), ('LauncherSettings', launcher_settings),
+    # the advanced settings, sub tool management, correction layers, rulers
+    ('Wrench', wrench), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
 ]
 
 

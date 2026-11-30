@@ -141,11 +141,15 @@ pub enum Icon {
     CopyPaste,
     ScaleRotate,
     LauncherSettings,
+    Wrench,
+    DownloadTray,
+    SelectCheck,
+    Correction,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 132] = [
+    pub const ALL: [Icon; 136] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -278,6 +282,10 @@ impl Icon {
         Icon::CopyPaste,
         Icon::ScaleRotate,
         Icon::LauncherSettings,
+        Icon::Wrench,
+        Icon::DownloadTray,
+        Icon::SelectCheck,
+        Icon::Correction,
     ];
 }
 
@@ -1944,6 +1952,39 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[13.200, 17.000, 11.800, 17.000] },
             Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[15.100, 13.709, 14.400, 12.497] },
             Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[18.900, 13.709, 19.600, 12.497] },
+        ],
+        Icon::Wrench => &[
+            Prim { kind: Kind::Cap, cut: false, r: 1.500, v: &[5.500, 18.500, 13.200, 10.800] },
+            Prim { kind: Kind::Ring, cut: false, r: 1.400, v: &[16.000, 8.000, 4.300] },
+            Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[16.000, 8.000, 23.000, 1.000, 23.000, 8.500] },
+        ],
+        Icon::DownloadTray => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 3.000, 12.000, 12.500] },
+            Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[12.000, 15.500, 9.450, 12.100, 14.550, 12.100] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[4.000, 14.000, 4.000, 20.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[4.000, 20.000, 20.000, 20.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[20.000, 20.000, 20.000, 14.000] },
+        ],
+        Icon::SelectCheck => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[4.000, 4.000, 20.000, 4.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[20.000, 4.000, 20.000, 20.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[20.000, 20.000, 4.000, 20.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[4.000, 20.000, 4.000, 4.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[8.000, 12.500, 11.000, 15.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[11.000, 15.500, 16.500, 9.000] },
+        ],
+        Icon::Correction => &[
+            Prim { kind: Kind::Disc, cut: false, r: 6.500, v: &[12.000, 12.000] },
+            Prim { kind: Kind::Poly, cut: true, r: 0.000, v: &[3.000, 3.000, 21.000, 21.000, 3.000, 21.000] },
+            Prim { kind: Kind::Ring, cut: false, r: 0.800, v: &[12.000, 12.000, 6.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[20.600, 12.000, 22.200, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[18.081, 18.081, 19.212, 19.212] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 20.600, 12.000, 22.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[5.919, 18.081, 4.788, 19.212] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[3.400, 12.000, 1.800, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[5.919, 5.919, 4.788, 4.788] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 3.400, 12.000, 1.800] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[18.081, 5.919, 19.212, 4.788] },
         ],
     }
 }
