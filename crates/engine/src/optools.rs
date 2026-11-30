@@ -45,6 +45,7 @@ pub mod item {
     pub const TEXT_COLOUR: u32 = 7025;
     pub const TEXT_MODE: u32 = 7043;
     pub const KEEP_ASPECT: u32 = 7044;
+    pub const TARGET_COLOUR: u32 = 5300;
 }
 
 /// The shape a selection sub tool draws.
@@ -60,6 +61,9 @@ pub enum SelectShape {
     /// Painted like a brush (the selection pen; the erase selection pen takes away): its size,
     /// hardness, density and stabilization are the sub tool's brush settings.
     Pen,
+    /// Drawn freehand round a drawing: the shape less the clear area reaching its edge (Shrink
+    /// selection, measured).
+    Shrink,
 }
 
 /// A selection sub tool's settings.
@@ -91,9 +95,25 @@ impl Refer {
     pub const ALL: [Refer; 4] = [Refer::All, Refer::Reference, Refer::Selected, Refer::Folder];
 }
 
+/// How a fill sub tool finds its area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FillKind {
+    /// The area joined to the press.
+    Press,
+    /// The closed areas lying wholly inside a lasso (Enclose and fill).
+    Enclose,
+    /// The closed areas a stroke covers all of (the Leftover pen).
+    Leftover,
+}
+
 /// A fill sub tool's settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FillTool {
+    pub kind: FillKind,
+    /// The lasso takes several strokes (Enclose and fill).
+    pub lasso_multi: bool,
+    /// The Leftover pen's width, pixels.
+    pub size: f32,
     pub connected: bool,
     pub close_gap_on: bool,
     pub close_gap: f32,
@@ -281,6 +301,17 @@ impl OpSettings {
                 }
                 SelectShape::Lasso => vec![SELECT_MODE, MAGNETIC, LASSO_MODE, crate::subtool::item::ANTI_ALIASING],
                 SelectShape::Polyline => vec![SELECT_MODE, crate::subtool::item::ANTI_ALIASING],
+                // measured
+                SelectShape::Shrink => vec![
+                    SELECT_MODE,
+                    TARGET_COLOUR,
+                    CLOSE_GAP,
+                    TOLERANCE,
+                    AREA_SCALING,
+                    REFER_MULTIPLE,
+                    VECTOR_PATH,
+                    FILL_ANTI_ALIASING,
+                ],
                 SelectShape::Pen => vec![
                     SELECT_MODE,
                     crate::subtool::item::SIZE,
@@ -290,14 +321,30 @@ impl OpSettings {
                     crate::subtool::item::STABILIZATION,
                 ],
             },
-            OpSettings::Fill(f) => {
-                let mut v = vec![CONNECTED, CLOSE_GAP, TOLERANCE, AREA_SCALING, REFER_MULTIPLE];
-                if f.refer_multiple {
-                    v.push(VECTOR_PATH);
+            OpSettings::Fill(f) => match f.kind {
+                FillKind::Press => {
+                    let mut v = vec![CONNECTED, CLOSE_GAP, TOLERANCE, AREA_SCALING, REFER_MULTIPLE];
+                    if f.refer_multiple {
+                        v.push(VECTOR_PATH);
+                    }
+                    v.extend([crate::subtool::item::OPACITY, FILL_ANTI_ALIASING]);
+                    v
                 }
-                v.extend([crate::subtool::item::OPACITY, FILL_ANTI_ALIASING]);
-                v
-            }
+                // measured (the stored shown items 5300, 5101, 5120, 5111, 5001, 5020, 3600, 10)
+                FillKind::Enclose => vec![
+                    TARGET_COLOUR,
+                    CLOSE_GAP,
+                    TOLERANCE,
+                    AREA_SCALING,
+                    REFER_MULTIPLE,
+                    VECTOR_PATH,
+                    LASSO_MODE,
+                    crate::subtool::item::OPACITY,
+                ],
+                FillKind::Leftover => {
+                    vec![TARGET_COLOUR, TOLERANCE, AREA_SCALING, REFER_MULTIPLE, crate::subtool::item::SIZE]
+                }
+            },
             OpSettings::Gradient(_) => vec![
                 GRADIENT,
                 SHAPE,
@@ -389,6 +436,9 @@ fn select(shape: SelectShape, anti_aliasing: AntiAliasing) -> OpSettings {
 
 fn fill(refer_multiple: bool) -> OpSettings {
     OpSettings::Fill(FillTool {
+        kind: FillKind::Press,
+        lasso_multi: false,
+        size: 50.0,
         connected: true,
         close_gap_on: true,
         close_gap: 2.0,
@@ -402,6 +452,35 @@ fn fill(refer_multiple: bool) -> OpSettings {
         opacity: 100.0,
         anti_aliasing: true,
     })
+}
+
+/// Enclose and fill and the Leftover pen (their stored settings: close gap 2 for the lasso only,
+/// tolerance 30 / 70, area scaling 10 px to the darkest pixel for the lasso only, all layers).
+fn closed(kind: FillKind) -> OpSettings {
+    let enclose = kind == FillKind::Enclose;
+    OpSettings::Fill(FillTool {
+        kind,
+        lasso_multi: false,
+        size: 50.0,
+        connected: true,
+        close_gap_on: enclose,
+        close_gap: 2.0,
+        tolerance: if enclose { 30.0 } else { 70.0 },
+        scaling_on: enclose,
+        scaling: 10.0,
+        scale_mode: ScaleMode::Darkest,
+        refer_multiple: true,
+        refer: Refer::All,
+        vector_path: false,
+        opacity: 100.0,
+        anti_aliasing: true,
+    })
+}
+
+/// Shrink selection's own fixed settings (measured: close gap 2, tolerance 0, all layers, no
+/// area scaling).
+pub fn shrink_settings() -> FillSettings {
+    FillSettings { connected: true, close_gap: Some(2.0), tolerance: 0.0, scaling: None, smooth: false }
 }
 
 fn gradient(colours: GradientColours) -> OpSettings {
@@ -453,6 +532,7 @@ pub fn tools() -> Vec<OpToolDef> {
                 sub("Polyline", select(SelectShape::Polyline, AntiAliasing::Middle)),
                 pen_sub("Selection pen", SelectMode::Add),
                 pen_sub("Erase selection", SelectMode::Remove),
+                sub("Shrink selection", select(SelectShape::Shrink, AntiAliasing::None)),
             ],
         },
         OpToolDef {
@@ -463,6 +543,8 @@ pub fn tools() -> Vec<OpToolDef> {
             sub_tools: vec![
                 sub("Refer other layers", fill(true)),
                 sub("Refer only to editing layer", fill(false)),
+                // measured: tolerance 30, area scaling 10 to the darkest pixel, all layers
+                sub("Enclose and fill", closed(FillKind::Enclose)),
                 // measured: opacity 100, normal, anti-aliasing middle, stabilization 6
                 sub(
                     "Lasso fill",
@@ -475,6 +557,8 @@ pub fn tools() -> Vec<OpToolDef> {
                         stabilization: 6,
                     }),
                 ),
+                // measured: tolerance 70, no area scaling, all layers, 50 px
+                sub("Leftover pen", closed(FillKind::Leftover)),
             ],
         },
         OpToolDef {
@@ -568,7 +652,10 @@ mod tests {
         let names: Vec<&str> = t.iter().map(|t| t.name).collect();
         assert_eq!(names, ["Selection area", "Fill", "Gradient", "Text"]);
         let subs: Vec<&str> = t[0].sub_tools.iter().map(|s| s.name).collect();
-        assert_eq!(subs, ["Lasso", "Rectangle", "Ellipse", "Polyline", "Selection pen", "Erase selection"]);
+        assert_eq!(
+            subs,
+            ["Lasso", "Rectangle", "Ellipse", "Polyline", "Selection pen", "Erase selection", "Shrink selection"]
+        );
         // the rectangle hard-edged, the others smoothed (measured)
         let aa: Vec<AntiAliasing> = t[0]
             .sub_tools
@@ -586,11 +673,12 @@ mod tests {
                 AntiAliasing::Middle,
                 AntiAliasing::Middle,
                 AntiAliasing::None,
+                AntiAliasing::None,
                 AntiAliasing::None
             ]
         );
         // the pens: adding and taking away, a 30 px brush steadied at 2 (measured)
-        let modes: Vec<SelectMode> = t[0].sub_tools[4..]
+        let modes: Vec<SelectMode> = t[0].sub_tools[4..6]
             .iter()
             .filter_map(|s| match &s.settings {
                 OpSettings::Select(s) => Some(s.mode),
@@ -603,8 +691,18 @@ mod tests {
             (pen.size_px(), pen.correction.stabilization, pen.tip.hardness, pen.tip.flow),
             (30.0, 2, 100.0, 100.0)
         );
-        // the lasso fill after the two flood fills
-        assert!(matches!(t[1].sub_tools[2].settings, OpSettings::LassoFill(LassoFillTool { stabilization: 6, .. })));
+        // Enclose and fill after the two flood fills, then the lasso fill and the Leftover pen
+        // (measured order and settings)
+        let fills: Vec<&str> = t[1].sub_tools.iter().map(|s| s.name).collect();
+        assert_eq!(
+            fills,
+            ["Refer other layers", "Refer only to editing layer", "Enclose and fill", "Lasso fill", "Leftover pen"]
+        );
+        assert!(matches!(t[1].sub_tools[3].settings, OpSettings::LassoFill(LassoFillTool { stabilization: 6, .. })));
+        let OpSettings::Fill(enclose) = &t[1].sub_tools[2].settings else { panic!() };
+        assert_eq!((enclose.kind, enclose.tolerance, enclose.scaling_on), (FillKind::Enclose, 30.0, true));
+        let OpSettings::Fill(left) = &t[1].sub_tools[4].settings else { panic!() };
+        assert_eq!((left.kind, left.tolerance, left.scaling_on, left.size), (FillKind::Leftover, 70.0, false, 50.0));
         // the fills: tolerance 10, gap 2 on, area scaling on only when referring to other layers
         for (s, multi) in t[1].sub_tools.iter().take(2).zip([true, false]) {
             let OpSettings::Fill(f) = &s.settings else { panic!() };

@@ -149,6 +149,96 @@ pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Ve
     Some(cover)
 }
 
+/// What a closed-area tool works out from the drawing (`reference`) and the shape drawn
+/// (`within`, row by row): the lines are the pixels more opaque than the tolerance (gaps up to the
+/// close gap's width counting as closed); every area of the other pixels lying wholly inside the
+/// shape is kept (measured: Enclose and fill fills the closed areas inside its lasso, the
+/// Leftover pen those its stroke covers all of, Shrink selection keeps the shape less the clear
+/// area reaching its edge). Returns, row by row, whether each pixel is in a kept area (backed out
+/// to the lines and scaled as asked) and whether it is in an area that reaches outside.
+pub fn closed_areas(reference: &Raster, within: &[bool], s: &FillSettings) -> (Vec<bool>, Vec<bool>) {
+    let (w, h) = (reference.width(), reference.height());
+    let (wu, hu) = (w as usize, h as usize);
+    let n = wu * hu;
+    if within.len() != n || n == 0 {
+        return (vec![false; n], vec![false; n]);
+    }
+    let bytes = reference.read_rect(IRect::from_size(w, h));
+    let limit = (s.tolerance.clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8;
+    let line: Vec<bool> = (0..n).map(|i| bytes.get(i * 4 + 3).is_some_and(|a| *a > limit)).collect();
+    let reach = s.close_gap.filter(|g| g.is_finite() && *g > 0.0).map(|g| g.clamp(MIN_GAP, MAX_GAP) / 2.0);
+    let open: Vec<bool> = match reach {
+        Some(r) => {
+            let d = distance_to(&line, w, h, true, false);
+            line.iter().zip(&d).map(|(l, dist)| !*l && *dist > r).collect()
+        }
+        None => line.iter().map(|l| !*l).collect(),
+    };
+    // each area of open pixels (joined across and down), kept when none of it lies outside the
+    // shape
+    let mut seen = vec![false; n];
+    let mut kept = vec![false; n];
+    let mut outside = vec![false; n];
+    let mut members = Vec::new();
+    let mut stack = Vec::new();
+    for seed in 0..n {
+        if !open.get(seed).copied().unwrap_or(false) || seen.get(seed).copied().unwrap_or(true) {
+            continue;
+        }
+        members.clear();
+        stack.push(seed);
+        if let Some(v) = seen.get_mut(seed) {
+            *v = true;
+        }
+        let mut inside = true;
+        while let Some(i) = stack.pop() {
+            members.push(i);
+            inside &= within.get(i).copied().unwrap_or(false);
+            let (x, y) = (i % wu, i / wu);
+            let mut go = |j: usize| {
+                if open.get(j).copied().unwrap_or(false)
+                    && let Some(v) = seen.get_mut(j)
+                    && !*v
+                {
+                    *v = true;
+                    stack.push(j);
+                }
+            };
+            if x > 0 {
+                go(i - 1);
+            }
+            if x + 1 < wu {
+                go(i + 1);
+            }
+            if y > 0 {
+                go(i - wu);
+            }
+            if y + 1 < hu {
+                go(i + wu);
+            }
+        }
+        let target = if inside { &mut kept } else { &mut outside };
+        for i in &members {
+            if let Some(k) = target.get_mut(*i) {
+                *k = true;
+            }
+        }
+    }
+    if let Some(r) = reach {
+        // back out to the lines, as far as they were thickened
+        let back = |core: &[bool]| -> Vec<bool> {
+            let d = distance_to(core, w, h, true, false);
+            line.iter().zip(d).map(|(l, dist)| !*l && dist <= r + 0.5).collect()
+        };
+        kept = back(&kept);
+        outside = back(&outside);
+    }
+    if let Some((by, mode)) = s.scaling.filter(|(by, _)| by.is_finite() && *by != 0.0) {
+        kept = scale(&kept, &bytes, w, h, by, mode);
+    }
+    (kept, outside)
+}
+
 /// The pixels joined (across and down) to `seed` among `open`.
 fn flood(open: &[bool], w: usize, h: usize, seed: usize) -> Vec<bool> {
     let mut out = vec![false; w * h];
@@ -422,5 +512,32 @@ mod tests {
         for m in ScaleMode::ALL {
             assert_eq!(ScaleMode::from_code(m.code()), m);
         }
+    }
+
+    #[test]
+    fn closed_areas_inside_a_shape_are_found() {
+        // two boxes: one wholly inside the shape, one half out
+        let mut r = boxed(60, 30, (2, 2, 22, 22), 2, 0);
+        let other = boxed(60, 30, (30, 2, 50, 22), 2, 0);
+        for y in 0..30 {
+            for x in 30..60 {
+                let p = other.pixel(x, y);
+                if p[3] > 0 {
+                    r.set_pixel(x, y, p);
+                }
+            }
+        }
+        let within: Vec<bool> = (0..60 * 30).map(|i| (i % 60) < 40).collect();
+        let s = FillSettings { connected: true, close_gap: None, tolerance: 30.0, scaling: None, smooth: false };
+        let (kept, outside) = closed_areas(&r, &within, &s);
+        // the first box's inside kept, the second's (reaching past x 40) not, nor the clear round
+        assert!(kept[10 * 60 + 10]);
+        assert!(!kept[10 * 60 + 35] && outside[10 * 60 + 35]);
+        assert!(!kept[26 * 60 + 10] && outside[26 * 60 + 10]);
+        // the lines themselves are in neither
+        assert!(!kept[2 * 60 + 10] && !outside[2 * 60 + 10]);
+        // grown under the lines by the area scaling
+        let grow = FillSettings { scaling: Some((2.0, ScaleMode::Round)), ..s };
+        assert!(closed_areas(&r, &within, &grow).0[3 * 60 + 10]);
     }
 }

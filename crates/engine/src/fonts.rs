@@ -236,6 +236,25 @@ pub fn chosen(postscript: &str) -> &'static Face {
     if postscript.is_empty() { default_face() } else { find(postscript) }
 }
 
+/// The face of `face`'s family that is bold and / or italic as asked (none when the family has no
+/// such face).
+pub fn styled(face: &Face, bold: bool, italic: bool) -> Option<&'static Face> {
+    let list = registry().read().unwrap_or_else(PoisonError::into_inner);
+    let slanted = |s: &str| s.contains("Italic") || s.contains("Oblique");
+    let wanted: &[&str] = match (bold, italic) {
+        (true, true) => &["Bold Italic", "BoldItalic", "Bold Oblique"],
+        (true, false) => &["Bold"],
+        (false, true) => &["Italic", "Oblique"],
+        (false, false) => &["Regular"],
+    };
+    let family = list.iter().filter(|f| f.info.family == face.info.family);
+    family
+        .clone()
+        .find(|f| wanted.contains(&f.info.style.as_str()))
+        .or_else(|| family.clone().find(|f| f.info.style.contains("Bold") == bold && slanted(&f.info.style) == italic))
+        .copied()
+}
+
 /// The built-in face.
 pub fn built_in() -> &'static Face {
     static FACE: OnceLock<&'static Face> = OnceLock::new();

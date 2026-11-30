@@ -56,7 +56,22 @@ pub struct TextBox {
     pub vertical: bool,
     /// The lines' spacing, percent of the size.
     pub line_space: f32,
+    /// Bold (the family's bold face, else thickened), italic (its italic face, else slanted),
+    /// underlined, struck through (measured: see [`STYLE_LINE`]).
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
 }
+
+/// The underline's and the strike's thickness, and the underline's gap under the baseline, ems
+/// (measured at 30 px: a 2 px line from 1 px under the baseline; the strike's top 0.4 em above
+/// it).
+pub const STYLE_LINE: f32 = 1.0 / 15.0;
+const UNDERLINE_GAP: f32 = 1.0 / 30.0;
+const STRIKE_TOP: f32 = 0.4;
+/// The slant of a face drawn italic without an italic face: across per down (measured about 0.2).
+pub const SLANT: f32 = 0.2;
 
 /// How wide one line of `text` is set in the built-in font at `size` (its em, as the apps' text
 /// sizes go), the same units.
@@ -137,6 +152,10 @@ impl TextBox {
             align: TextAlign::Left,
             vertical: false,
             line_space: DEFAULT_LINE_SPACE,
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
         }
     }
 
@@ -158,9 +177,17 @@ impl TextBox {
         self.size_px(dpi) * space / 100.0
     }
 
-    /// The face's bytes and place in its file.
-    fn face_data(&self) -> (&'static [u8], u32) {
-        fonts::find(&self.font).data().or_else(|| fonts::built_in().data()).unwrap_or((fonts::BUILT_IN, 0))
+    /// The face drawn with, its bytes and place in its file, and what of the style it lacks (a
+    /// bold or italic face its family hasn't, drawn thickened or slanted).
+    fn face_data(&self) -> ((&'static [u8], u32), bool, bool) {
+        let base = fonts::find(&self.font);
+        let styled = if self.bold || self.italic { fonts::styled(base, self.bold, self.italic) } else { None };
+        let face = styled.unwrap_or(base);
+        let data = face.data().or_else(|| fonts::built_in().data()).unwrap_or((fonts::BUILT_IN, 0));
+        let has = |word: &str| styled.is_some_and(|f| f.info.style.contains(word));
+        let fake_bold = self.bold && !has("Bold");
+        let fake_italic = self.italic && !(has("Italic") || has("Oblique"));
+        (data, fake_bold, fake_italic)
     }
 
     /// Sets the text out: the glyphs placed, and the box they fill (x0, y0, x1, y1), canvas
@@ -244,7 +271,7 @@ impl TextBox {
 
     /// The box the text fills, canvas pixels at `dpi`: (x0, y0, x1, y1).
     pub fn bounds(&self, dpi: u32) -> [f32; 4] {
-        let (data, index) = self.face_data();
+        let ((data, index), ..) = self.face_data();
         match FontRef::try_from_slice_and_index(data, index) {
             Ok(font) => self.set_out(&font, dpi).1,
             Err(_) => [self.x, self.y, self.x, self.y],
@@ -254,11 +281,14 @@ impl TextBox {
     /// The text drawn onto a clear `width` × `height` raster at `dpi`.
     pub fn render(&self, width: u32, height: u32, dpi: u32) -> Raster {
         let mut r = Raster::new(width, height);
-        let (data, index) = self.face_data();
+        let ((data, index), fake_bold, fake_italic) = self.face_data();
         let Ok(font) = FontRef::try_from_slice_and_index(data, index) else { return r };
-        let scale = em_scale(&font, self.size_px(dpi));
+        let px = self.size_px(dpi);
+        let scale = em_scale(&font, px);
         let c = self.colour.clamped();
         let (placed, _) = self.set_out(&font, dpi);
+        // a bold the face lacks: each glyph drawn again a little to the right
+        let bold_shift = if fake_bold { (px / 30.0).max(0.5) } else { 0.0 };
         let mut plot = |cx: i64, cy: i64, cover: f32| {
             if cx < 0 || cy < 0 || cx >= i64::from(width) || cy >= i64::from(height) {
                 return;
@@ -276,7 +306,7 @@ impl TextBox {
             let byte = |v: f32| (v * a * 255.0).round().clamp(0.0, 255.0) as u8;
             r.set_pixel(cx, cy, [byte(c.r), byte(c.g), byte(c.b), (a * 255.0).round() as u8]);
         };
-        for p in placed {
+        for p in placed.iter().copied() {
             if p.turned {
                 // drawn across from the origin, then turned a quarter clockwise about it: right
                 // becomes down, down becomes left
@@ -290,11 +320,57 @@ impl TextBox {
                     plot(ox - v - 1, oy + u, cover);
                 });
             } else {
-                let Some(o) = font.outline_glyph(p.id.with_scale_and_position(scale, point(p.x, p.y))) else {
-                    continue;
-                };
-                let b = o.px_bounds();
-                o.draw(|gx, gy, cover| plot(b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy), cover));
+                for shift in if bold_shift > 0.0 { vec![0.0, bold_shift] } else { vec![0.0] } {
+                    let Some(o) = font.outline_glyph(p.id.with_scale_and_position(scale, point(p.x + shift, p.y)))
+                    else {
+                        continue;
+                    };
+                    let b = o.px_bounds();
+                    o.draw(|gx, gy, cover| {
+                        let (x, y) = (b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy));
+                        if fake_italic {
+                            // slanted about the baseline, split between the two pixels it falls on
+                            let dx = SLANT * (p.y - (y as f32 + 0.5));
+                            let (whole, part) = (dx.floor(), dx - dx.floor());
+                            plot(x + whole as i64, y, cover * (1.0 - part));
+                            plot(x + whole as i64 + 1, y, cover * part);
+                        } else {
+                            plot(x, y, cover);
+                        }
+                    });
+                }
+            }
+        }
+        // underline and strike: a line along each line of text (across only)
+        if (self.underline || self.strike) && !self.vertical {
+            let thick = (px * STYLE_LINE).round().max(1.0);
+            let scaled = font.as_scaled(scale);
+            let mut lines: Vec<(f32, f32, f32)> = Vec::new();
+            for p in placed.iter().filter(|p| !p.turned) {
+                let end = p.x + scaled.h_advance(p.id);
+                match lines.iter_mut().find(|l| (l.0 - p.y).abs() < 0.5) {
+                    Some(l) => {
+                        l.1 = l.1.min(p.x);
+                        l.2 = l.2.max(end);
+                    }
+                    None => lines.push((p.y, p.x, end)),
+                }
+            }
+            for (base, x0, x1) in lines {
+                let mut tops = Vec::new();
+                if self.underline {
+                    tops.push((base + px * UNDERLINE_GAP).round());
+                }
+                if self.strike {
+                    tops.push((base - px * STRIKE_TOP).round());
+                }
+                for top in tops {
+                    for y in top as i64..(top + thick) as i64 {
+                        for x in x0.round() as i64..x1.round() as i64 {
+                            plot(x, y, 1.0);
+                        }
+                    }
+                }
             }
         }
         r.drop_clear_tiles();
@@ -421,5 +497,37 @@ mod tests {
         assert!(!half_width('漢') && !half_width('あ') && !half_width('Ａ'));
         assert_eq!(TextAlign::from_code(TextAlign::Right.code()), TextAlign::Right);
         assert_eq!(TextAlign::from_code(9), TextAlign::Left);
+    }
+
+    #[test]
+    fn styles_thicken_slant_and_line_the_text() {
+        let plain = TextBox::new("Hill", 10.0, 10.0, 30.0, Rgba::BLACK);
+        let ink_of = |t: &TextBox| {
+            let r = t.render(200, 80, 72);
+            (0..80).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| u32::from(r.pixel(x, y)[3])).sum::<u32>()
+        };
+        let base = ink_of(&plain);
+        // bold (the built-in face has no bold: thickened) inks more
+        let bold = TextBox { bold: true, ..plain.clone() };
+        assert!(ink_of(&bold) > base + base / 10);
+        // italic slants: the top of the H's left stroke moves right, its foot stays
+        let italic = TextBox { italic: true, ..plain.clone() };
+        let first_x = |r: &Raster, y: u32| (0..200).find(|x| r.pixel(*x, y)[3] > 128);
+        let (pr, ir) = (plain.render(200, 80, 72), italic.render(200, 80, 72));
+        let top = ink(&pr).y0 as u32 + 1;
+        let foot = ink(&pr).y1 as u32 - 1;
+        assert!(first_x(&ir, top).unwrap_or(0) > first_x(&pr, top).unwrap_or(0) + 2);
+        assert!(first_x(&ir, foot).unwrap_or(0) <= first_x(&pr, foot).unwrap_or(0) + 1);
+        // underline: a 2 px line from 1 px under the baseline at 30 px; strike 0.4 em above it
+        let under = TextBox { underline: true, ..plain.clone() };
+        let ur = under.render(200, 80, 72);
+        let font = FontRef::try_from_slice(fonts::BUILT_IN).expect("built in");
+        let ascent = font.as_scaled(em_scale(&font, 30.0)).ascent();
+        let baseline = (10.0 + ascent).round() as u32;
+        let solid_row = |r: &Raster, y: u32| (12..36).all(|x| r.pixel(x, y)[3] == 255);
+        assert!(solid_row(&ur, baseline + 1) && solid_row(&ur, baseline + 2) && !solid_row(&ur, baseline + 3));
+        let strike = TextBox { strike: true, ..plain };
+        let sr = strike.render(200, 80, 72);
+        assert!(solid_row(&sr, baseline - 12) && solid_row(&sr, baseline - 11));
     }
 }
