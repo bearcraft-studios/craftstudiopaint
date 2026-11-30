@@ -567,7 +567,33 @@ impl Ui {
                     Hit::Scroll(s) if r.contains(x, y) => Some(*s),
                     _ => None,
                 });
-                if self.field.is_some() && !matches!(hit, Hit::Field(_)) {
+                // a text typed on the canvas stays while its settings, the palettes' tabs and the
+                // colours are used (measured: bold on the selected characters); anything else
+                // keeps it and ends its typing
+                let canvas_text = self.field.as_ref().is_some_and(|f| f.0 == FieldId::CanvasText);
+                let keeps = canvas_text
+                    && matches!(
+                        hit,
+                        Hit::Block
+                            | Hit::Slider(_)
+                            | Hit::Spin(..)
+                            | Hit::PropButton(..)
+                            | Hit::Toggle(_)
+                            | Hit::Choice(_)
+                            | Hit::PopupItem(_)
+                            | Hit::Tab { .. }
+                            | Hit::Collapse { .. }
+                            | Hit::StripIcon { .. }
+                            | Hit::Scroll(_)
+                            | Hit::MainColour
+                            | Hit::SubColour
+                            | Hit::Swatch(_)
+                            | Hit::HistorySwatch(_)
+                            | Hit::ColourRing
+                            | Hit::ColourSquare
+                            | Hit::Act(Action::TextDone | Action::TextCancel)
+                    );
+                if self.field.is_some() && !matches!(hit, Hit::Field(_)) && !keeps {
                     self.field_done(e, true);
                 }
                 self.press = Some(Press { id: ev.id, hit, rect, start: (x, y), last: (x, y), scrolling: None, under });

@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -261,45 +264,54 @@ private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
         vm.session.fieldDone(commit)
         vm.changed()
     }
-    BasicTextField(
-        value = value,
-        onValueChange = { v ->
-            val was = value
-            value = v
-            if (v.text != was.text) {
-                vm.session.setFieldText(v.text)
-            }
-            // the characters selected (counted in characters, as the core counts them): a text
-            // typed on the canvas styles them
-            if (v.selection != was.selection || v.text != was.text) {
-                val n = v.text.length
-                val from = v.text.codePointCount(0, v.selection.min.coerceIn(0, n))
-                val to = v.text.codePointCount(0, v.selection.max.coerceIn(0, n))
-                vm.session.setFieldSelection(from.toUInt(), to.toUInt())
-            }
-            // a text typed on the canvas grows its box as it goes: the frame is read again
-            vm.changedIfInterface()
-        },
-        // a text typed on the canvas: Enter makes a new line
-        singleLine = !f.multiline,
-        textStyle = TextStyle(color = argb(f.colour), fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { f.size.dp.toSp() }, fontFamily = inter),
-        cursorBrush = SolidColor(argb(f.caret)),
-        keyboardOptions = KeyboardOptions(
-            keyboardType = if (f.numeric) KeyboardType.Decimal else KeyboardType.Text,
-            imeAction = if (f.multiline) ImeAction.Default else ImeAction.Done,
-        ),
-        keyboardActions = KeyboardActions(onDone = { done(true) }),
-        modifier = Modifier
-            .offset(f.x.dp, f.y.dp)
-            .size(f.w.dp, f.h.dp)
-            .focusRequester(focus),
-        decorationBox = { inner ->
-            Box(Modifier.size(f.w.dp, f.h.dp).padding(horizontal = 4.dp, vertical = 2.dp)) {
-                Canvas(Modifier.fillMaxSize()) { drawRect(argb(f.background)) }
-                inner()
-            }
-        },
-    )
+    // a text typed on the canvas shows its selected characters itself (the core draws them):
+    // the field's own highlight stays clear
+    val selection = if (f.multiline) {
+        TextSelectionColors(handleColor = argb(f.caret), backgroundColor = Color.Transparent)
+    } else {
+        LocalTextSelectionColors.current
+    }
+    CompositionLocalProvider(LocalTextSelectionColors provides selection) {
+        BasicTextField(
+            value = value,
+            onValueChange = { v ->
+                val was = value
+                value = v
+                if (v.text != was.text) {
+                    vm.session.setFieldText(v.text)
+                }
+                // the characters selected (counted in characters, as the core counts them): a text
+                // typed on the canvas styles them
+                if (v.selection != was.selection || v.text != was.text) {
+                    val n = v.text.length
+                    val from = v.text.codePointCount(0, v.selection.min.coerceIn(0, n))
+                    val to = v.text.codePointCount(0, v.selection.max.coerceIn(0, n))
+                    vm.session.setFieldSelection(from.toUInt(), to.toUInt())
+                }
+                // a text typed on the canvas grows its box as it goes: the frame is read again
+                vm.changedIfInterface()
+            },
+            // a text typed on the canvas: Enter makes a new line
+            singleLine = !f.multiline,
+            textStyle = TextStyle(color = argb(f.colour), fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { f.size.dp.toSp() }, fontFamily = inter),
+            cursorBrush = SolidColor(argb(f.caret)),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (f.numeric) KeyboardType.Decimal else KeyboardType.Text,
+                imeAction = if (f.multiline) ImeAction.Default else ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(onDone = { done(true) }),
+            modifier = Modifier
+                .offset(f.x.dp, f.y.dp)
+                .size(f.w.dp, f.h.dp)
+                .focusRequester(focus),
+            decorationBox = { inner ->
+                Box(Modifier.size(f.w.dp, f.h.dp).padding(horizontal = 4.dp, vertical = 2.dp)) {
+                    Canvas(Modifier.fillMaxSize()) { drawRect(argb(f.background)) }
+                    inner()
+                }
+            },
+        )
+    }
     LaunchedEffect(f.x, f.y) { focus.requestFocus() }
 }
 

@@ -183,6 +183,10 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
         ui.ctx(),
         |ui| {
             ui.visuals_mut().text_cursor.stroke.color = argb(f.caret);
+            if f.multiline {
+                // a text typed on the canvas: the core draws its selected characters
+                ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
+            }
             // a text typed on the canvas: Enter makes a new line
             let edit = if f.multiline {
                 egui::TextEdit::multiline(&mut text).desired_rows(1)
@@ -215,7 +219,14 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                 }
             }
             if response.lost_focus() {
-                done = Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if f.multiline && !escape {
+                    // a text typed on the canvas stays while the palettes are used: the core ends
+                    // it (a press on the canvas, its keep or drop buttons)
+                    response.request_focus();
+                } else {
+                    done = Some(!escape);
+                }
             }
         },
     );

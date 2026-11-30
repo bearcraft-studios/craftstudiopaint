@@ -568,7 +568,11 @@ fn a_style_set_while_characters_are_selected_is_theirs_alone() {
     // they show framed in the measured blue
     let frame = r.frame();
     assert!(frame.shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour == 0x0C00_6AFF)));
-    assert!(crate::panels::press_button(&mut r.e, item::STYLE, 0));
+    // B pressed in the tool settings while typing: the text stays typed, its selection bold
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    r.frame();
+    r.click(Hit::PropButton(item::STYLE, 0));
+    assert!(r.e.editing_text().is_some() && r.frame().field.is_some(), "still typing");
     let t = r.e.editing_text_box().expect("typing").clone();
     assert!(!t.style_at(1).bold && t.style_at(2).bold && t.style_at(4).bold && !t.style_at(5).bold);
     assert_eq!(r.e.text_style_on(0), Some(true));
