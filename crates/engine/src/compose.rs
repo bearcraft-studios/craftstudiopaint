@@ -10,7 +10,8 @@
 //!   together by its mode, opacity and mask (all measured). Hidden layers show nothing, nor do the
 //!   ones clipped to them.
 //! - A fill or gradient layer shows its colours everywhere; a vector or text layer its drawn
-//!   pixels. A layer's tone turns its own pixels into dots, then its layer colour recolours them.
+//!   pixels. A layer's tone turns its own pixels into dots, its border goes round them, its
+//!   expression colour shows them in grey or black and white, then its layer colour recolours them.
 //!
 //! [`Composite`] keeps the result and works out again only the tiles whose layers changed.
 
@@ -18,7 +19,10 @@ use std::sync::Arc;
 
 use crate::blend::{self, Px};
 use crate::document::{Document, Layer, LayerBlend, LayerKind};
+use crate::fills::Expression;
+use crate::geom::IRect;
 use crate::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
+use crate::selection::distance_to;
 use crate::subtool::BlendMode;
 
 const TILE_PX: usize = (TILE * TILE) as usize;
@@ -166,7 +170,7 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
 
 /// Whether a layer has no effect of its own (a tone or a layer colour).
 fn plain(layer: &Layer) -> bool {
-    layer.tone.is_none() && !layer.colour.on
+    layer.tone.is_none() && !layer.colour.on && !layer.border.on && layer.expression == Expression::Colour
 }
 
 /// A layer's own pixels in a tile (a folder's layers worked out on their own), its tone and layer
@@ -197,12 +201,69 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32) -> Buf {
             *p = tone.apply(*p, tx * TILE + i % TILE, ty * TILE + i / TILE, dpi);
         }
     }
+    if layer.border.on && matches!(layer.kind, LayerKind::Raster | LayerKind::Vector | LayerKind::Text) {
+        border(layer, &mut buf, tx, ty);
+    }
+    if layer.expression != Expression::Colour {
+        for p in buf.iter_mut() {
+            *p = layer.expression.apply(*p);
+        }
+    }
     if layer.colour.on {
         for p in buf.iter_mut() {
             *p = layer.colour.apply(*p);
         }
     }
     buf
+}
+
+/// A layer's border band put under its pixels in tile (`tx`, `ty`): each pixel covered by how far
+/// it is from the nearest drawn pixel (within the band's reach, across the tiles round it).
+fn border(layer: &Layer, buf: &mut Buf, tx: u32, ty: u32) {
+    let b = &layer.border;
+    let reach = b.reach() as i32;
+    let size = TILE as i32 + 2 * reach;
+    let (x0, y0) = ((tx * TILE) as i32 - reach, (ty * TILE) as i32 - reach);
+    let area = IRect::new(x0, y0, x0 + size, y0 + size);
+    let n = size as usize;
+    let mut on = vec![false; n * n];
+    let mut any = false;
+    for (cx, cy) in layer.pixels.tiles_in(area) {
+        let Some(tile) = layer.pixels.tile(cx, cy) else { continue };
+        for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
+            if p[3] == 0 {
+                continue;
+            }
+            let (x, y) = (
+                (cx * TILE) as i32 + (i as u32 % TILE) as i32 - x0,
+                (cy * TILE) as i32 + (i as u32 / TILE) as i32 - y0,
+            );
+            if x >= 0
+                && y >= 0
+                && x < size
+                && y < size
+                && let Some(o) = on.get_mut(y as usize * n + x as usize)
+            {
+                *o = true;
+                any = true;
+            }
+        }
+    }
+    if !any {
+        return;
+    }
+    let d = distance_to(&on, size as u32, size as u32, true, false);
+    let c = b.colour.clamped();
+    for (i, p) in buf.iter_mut().enumerate() {
+        let (x, y) = ((i as u32 % TILE) as usize + reach as usize, (i as u32 / TILE) as usize + reach as usize);
+        let k = d.get(y * n + x).map_or(0.0, |d| b.cover(*d));
+        if k <= 0.0 {
+            continue;
+        }
+        let under = [c.r * k, c.g * k, c.b * k, k];
+        let rest = 1.0 - p[3];
+        *p = [p[0] + under[0] * rest, p[1] + under[1] * rest, p[2] + under[2] * rest, p[3] + under[3] * rest];
+    }
 }
 
 /// How much of each pixel a layer's mask lets through (all of it without a mask, or with it off).
@@ -264,6 +325,8 @@ fn properties_key(doc: &Document) -> u64 {
             h.add(u64::from(u32::from_le_bytes(l.fill.premultiplied_bytes())));
             h.add(l.gradient.as_ref().map_or(0, |g| g.key()));
             h.add(l.tone.as_ref().map_or(0, |t| t.key()));
+            h.add(l.border.key());
+            h.add(l.expression.key());
             let c = &l.colour;
             h.add(u64::from(c.on) << 63 | u64::from(c.main.rgb_hex()) << 24 | u64::from(c.sub.rgb_hex()));
             go(&l.children, h);
@@ -286,6 +349,21 @@ fn tile_key(doc: &Document, props: u64, tx: u32, ty: u32) -> (u64, bool) {
             *painted |= v != 0 || l.covers_all();
             h.add(v);
             h.add(m);
+            if l.border.on {
+                // the band reaches in from the tiles round this one
+                let r = i64::from(l.border.reach().div_ceil(TILE));
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        let (nx, ny) = (i64::from(tx) + dx, i64::from(ty) + dy);
+                        if (dx, dy) == (0, 0) || nx < 0 || ny < 0 {
+                            continue;
+                        }
+                        let v = l.pixels.tile_version(nx as u32, ny as u32);
+                        *painted |= v != 0;
+                        h.add(v);
+                    }
+                }
+            }
             go(&l.children, h, painted, tx, ty);
         }
     }
@@ -477,5 +555,30 @@ mod tests {
         d.paper.colour = Rgba::BLACK;
         c.update(&d);
         assert_eq!(c.picture().pixel(10, 10), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn the_border_goes_round_drawn_pixels_across_tiles_and_expressions_show() {
+        let mut d = Document::new(200, 130, 72);
+        let one = d.layers[0].id;
+        // a red box ending at x 64, the next tile's edge (the band reaches across)
+        fill_rect(&mut d.layer_mut(one).unwrap().pixels, IRect::new(40, 40, 64, 64), [220, 30, 30, 255]);
+        let mut c = Composite::new(200, 130);
+        c.update(&d);
+        let l = d.layer_mut(one).unwrap();
+        l.border = crate::fills::Border { on: true, thickness: 3.0, colour: Rgba::BLACK };
+        assert!(c.update(&d) > 0);
+        // 3 px black right of the box, the fourth half (over the white paper), then nothing
+        let px = |c: &Composite, x: u32, y: u32| c.picture().pixel(x, y)[0];
+        assert_eq!([64, 65, 66, 67, 68].map(|x| px(&c, x, 50)), [0, 0, 0, 128, 255]);
+        assert_eq!([39, 36, 35].map(|x| px(&c, x, 50)), [0, 128, 255]);
+        // the box itself unchanged; grey shows its luma
+        assert_eq!(c.picture().pixel(50, 50), [220, 30, 30, 255]);
+        d.layer_mut(one).unwrap().expression = crate::fills::Expression::Grey;
+        c.update(&d);
+        assert_eq!(c.picture().pixel(50, 50), [86, 86, 86, 255]);
+        // a pixel drawn in the next tile moves the band in this one
+        d.layer_mut(one).unwrap().pixels.set_pixel(70, 20, [0, 0, 0, 255]);
+        assert!(c.update(&d) >= 2);
     }
 }

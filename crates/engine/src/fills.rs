@@ -11,6 +11,13 @@
 //!   (lines per inch at the document's resolution) and angle: a pixel is inked where the dot of
 //!   its screen cell covers it, nothing elsewhere (measured: binary dots, black, the rest clear).
 //!
+//! - **Border** (edge) draws a band of a colour round a layer's drawn pixels, under them: a pixel
+//!   is covered by T + 1.5 − D (clamped to 0..1), D its distance to the nearest drawn pixel and T
+//!   the thickness (measured at 1, 3 and 10).
+//! - **Expression colour** shows a layer in colour, in grey (each pixel its luma) or in black and
+//!   white (black where the luma is under a threshold, white elsewhere, clear where the opacity is
+//!   under another; measured).
+//!
 //! Pixels here are premultiplied 0..1.
 
 use crate::blend::Px;
@@ -247,6 +254,116 @@ impl Tone {
     }
 }
 
+/// The border effect: a band round the layer's drawn pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Border {
+    pub on: bool,
+    /// Pixels, 1..250 (3 at first, measured).
+    pub thickness: f32,
+    pub colour: Rgba,
+}
+
+/// The border's thickness limits and what it starts with (measured).
+pub const BORDER_MIN: f32 = 1.0;
+pub const BORDER_MAX: f32 = 250.0;
+pub const BORDER_THICKNESS: f32 = 3.0;
+
+impl Default for Border {
+    fn default() -> Border {
+        Border { on: false, thickness: BORDER_THICKNESS, colour: Rgba::WHITE }
+    }
+}
+
+impl Border {
+    /// How far past the drawn pixels the band can reach, whole pixels.
+    pub fn reach(&self) -> u32 {
+        (self.thickness.clamp(BORDER_MIN, BORDER_MAX) + 1.5).ceil() as u32
+    }
+
+    /// How much of a pixel `distance` pixels (centre to centre) from the nearest drawn one the
+    /// band covers.
+    pub fn cover(&self, distance: f32) -> f32 {
+        (self.thickness.clamp(BORDER_MIN, BORDER_MAX) + 1.5 - distance).clamp(0.0, 1.0)
+    }
+
+    pub fn key(&self) -> u64 {
+        if !self.on {
+            return 0;
+        }
+        (u64::from(self.thickness.to_bits()) << 32)
+            ^ u64::from(u32::from_le_bytes(self.colour.premultiplied_bytes()))
+            ^ 1
+    }
+}
+
+/// How a layer's colours show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Expression {
+    #[default]
+    Colour,
+    Grey,
+    /// Black where the luma is under `threshold`, white elsewhere; nothing where the opacity is
+    /// under `alpha` (both 0..255, 128 at first, measured).
+    Mono {
+        threshold: u8,
+        alpha: u8,
+    },
+}
+
+/// The black and white expression's thresholds at first (measured).
+pub const MONO_THRESHOLD: u8 = 128;
+
+impl Expression {
+    /// The list's names, in order (measured).
+    pub const NAMES: [&'static str; 3] = ["Color", "Gray", "Monochrome"];
+
+    pub fn index(self) -> usize {
+        match self {
+            Expression::Colour => 0,
+            Expression::Grey => 1,
+            Expression::Mono { .. } => 2,
+        }
+    }
+
+    pub fn from_index(i: usize) -> Expression {
+        match i {
+            1 => Expression::Grey,
+            2 => Expression::Mono { threshold: MONO_THRESHOLD, alpha: MONO_THRESHOLD },
+            _ => Expression::Colour,
+        }
+    }
+
+    /// A premultiplied pixel as the expression shows it.
+    pub fn apply(&self, px: Px) -> Px {
+        let a = px[3];
+        if a <= 0.0 || *self == Expression::Colour {
+            return px;
+        }
+        let [r, g, b] = [px[0] / a, px[1] / a, px[2] / a].map(|v| v.clamp(0.0, 1.0));
+        // the luma in whole levels, rounded down (measured: (220, 30, 30) shows as 86)
+        let l = (luma(r, g, b) * 255.0 + 1e-3).floor() / 255.0;
+        match self {
+            Expression::Colour => px,
+            Expression::Grey => [l * a, l * a, l * a, a],
+            Expression::Mono { threshold, alpha } => {
+                if a * 255.0 < f32::from(*alpha) - 1e-3 {
+                    return [0.0; 4];
+                }
+                let v = if l * 255.0 < f32::from(*threshold) - 1e-3 { 0.0 } else { 1.0 };
+                [v, v, v, 1.0]
+            }
+        }
+    }
+
+    pub fn key(&self) -> u64 {
+        match self {
+            Expression::Colour => 0,
+            Expression::Grey => 1,
+            Expression::Mono { threshold, alpha } => 2 | u64::from(*threshold) << 8 | u64::from(*alpha) << 16,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +440,29 @@ mod tests {
         assert_eq!(t.apply([1.0; 4], 3, 3, 600), [0.0; 4]);
         assert_eq!(t.apply([0.0; 4], 3, 3, 600), [0.0; 4]);
         assert_eq!(t.apply([0.0, 0.0, 0.0, 1.0], 3, 3, 600), [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn the_border_covers_by_distance_and_expressions_recolour_as_measured() {
+        let b = Border { on: true, ..Border::default() };
+        // thickness 3: 3 px whole, the fourth half; a corner pixel at 4.24 a quarter
+        assert_eq!([1.0, 3.0, 4.0, 5.0].map(|d| b.cover(d)), [1.0, 1.0, 0.5, 0.0]);
+        assert!((b.cover(18f32.sqrt()) - 0.257).abs() < 0.01);
+        assert_eq!(b.reach(), 5);
+        let ten = Border { thickness: 10.0, ..b };
+        assert_eq!([10.0, 11.0, 12.0].map(|d| ten.cover(d)), [1.0, 0.5, 0.0]);
+        assert_eq!(Border { thickness: 900.0, ..b }.reach(), 252);
+        assert_ne!(b.key(), Border::default().key());
+        // grey: the luma, rounded down (red (220, 30, 30) → 86)
+        let red = [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
+        assert_eq!(bytes(Expression::Grey.apply(red)), [86, 86, 86, 255]);
+        let mono = Expression::from_index(2);
+        assert_eq!(bytes(mono.apply(red)), [0, 0, 0, 255]);
+        assert_eq!(bytes(mono.apply([0.9, 0.9, 0.9, 1.0])), [255; 4]);
+        // under the opacity threshold: nothing; over it: whole
+        assert_eq!(mono.apply([0.0, 0.0, 0.0, 0.4]), [0.0; 4]);
+        assert_eq!(bytes(mono.apply([0.0, 0.0, 0.0, 0.6])), [0, 0, 0, 255]);
+        assert_eq!(Expression::Colour.apply(red), red);
+        assert_eq!(Expression::from_index(mono.index()), mono);
     }
 }

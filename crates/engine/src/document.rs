@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::colour::Rgba;
-use crate::fills::{Gradient, LayerColour, TONE_DENSITY, Tone};
+use crate::fills::{Border, Expression, Gradient, LayerColour, TONE_DENSITY, Tone};
 use crate::geom::IRect;
 use crate::raster::Raster;
 use crate::subtool::BlendMode;
@@ -161,6 +161,10 @@ pub struct Layer {
     pub colour: LayerColour,
     /// Turns the layer's darkness into screentone dots.
     pub tone: Option<Tone>,
+    /// A band round the layer's drawn pixels.
+    pub border: Border,
+    /// How the layer's colours show (colour, grey, black and white).
+    pub expression: Expression,
     /// A fill layer's colour.
     pub fill: Rgba,
     /// A gradient layer's gradient.
@@ -191,6 +195,8 @@ impl Layer {
             children: Vec::new(),
             colour: LayerColour::default(),
             tone: None,
+            border: Border::default(),
+            expression: Expression::default(),
             fill: Rgba::WHITE,
             gradient: None,
             strokes: Vec::new(),
