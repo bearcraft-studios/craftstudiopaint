@@ -360,6 +360,42 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         });
         show(Palette::ToolSettings);
     }
+    if scene == "free-transform" {
+        // the drawing with its top left corner pulled in, as measured
+        act(Action::Transform(3));
+        session.with_editor(|e| {
+            e.transform_set(|p, _, _| {
+                if let Some(q) = p.quad.as_mut() {
+                    q[0] = q[0] + craftstudiopaint_core::engine::geom::Vec2::new(60.0, 40.0);
+                }
+            })
+        });
+        show(Palette::ToolSettings);
+    }
+    if scene == "advanced" || scene == "advanced-texture" {
+        // the advanced tool settings over the window (the pencil's brush size, or its texture)
+        show(Palette::ToolSettings);
+        act(Action::Advanced);
+        if scene == "advanced-texture" {
+            session.with_ui(|ui, _, _| ui.show_advanced_category(8));
+        }
+    }
+    if scene == "tool-props" || scene == "delete-tool" {
+        act(if scene == "delete-tool" { Action::AskDelete } else { Action::DuplicateSubTool });
+    }
+    if scene == "rulers" {
+        // a straight ruler and a symmetry ruler, a stroke along the first and one mirrored
+        session.with_editor(|e| {
+            use craftstudiopaint_core::engine::geom::Vec2;
+            let c = e.view_centre();
+            e.ruler_begin(c + Vec2::new(-300.0, -150.0), 0);
+            e.ruler_to(c + Vec2::new(300.0, -100.0));
+            e.ruler_end();
+            e.ruler_begin(c + Vec2::new(0.0, -50.0), 7);
+            e.ruler_to(c + Vec2::new(0.0, 250.0));
+            e.ruler_end();
+        });
+    }
     if scene == "border" || scene == "mono" {
         // the stroke's border, black, 3 px; black and white for "mono"
         session.layer_action(LayerAction::Border);
