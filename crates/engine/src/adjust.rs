@@ -208,6 +208,8 @@ pub enum Correction {
     },
     /// Each pixel's brightness picks a colour along a gradient.
     GradientMap(crate::gradmap::GradientMap),
+    /// The colours carried over to a source picture's (Edit › Tonal Correction only).
+    ColorMatch(crate::colormatch::ColorMatch),
 }
 
 /// A level rounded into 0..255.
@@ -350,6 +352,7 @@ impl Correction {
             Correction::ColourBalance { .. } => "Color balance",
             Correction::Binarize { .. } => "Binarization",
             Correction::GradientMap(_) => "Gradient map",
+            Correction::ColorMatch(_) => "Color Match",
         }
     }
 
@@ -384,7 +387,10 @@ impl Correction {
                     }
                     Correction::ToneCurve(_) => 0,
                     Correction::ColourBalance { levels, keep } => level(balance(x, c, levels, *keep)),
-                    Correction::HueSaturation { .. } | Correction::Binarize { .. } | Correction::GradientMap(_) => {
+                    Correction::HueSaturation { .. }
+                    | Correction::Binarize { .. }
+                    | Correction::GradientMap(_)
+                    | Correction::ColorMatch(_) => {
                         return None;
                     }
                 };
@@ -433,6 +439,7 @@ impl Correction {
                 let t = (*threshold).clamp(1, 255) as f32;
                 if luma >= t - 1e-3 { [255; 3] } else { [0; 3] }
             }
+            Correction::ColorMatch(m) => m.colour(c.map(level)),
             _ => c.map(level),
         }
     }

@@ -726,7 +726,14 @@ mod tests {
     fn the_tools_hold_the_measured_sub_tools_and_defaults() {
         let t = tools();
         let names: Vec<&str> = t.iter().map(|t| t.name).collect();
-        assert_eq!(names, ["Selection area", "Fill", "Gradient", "Text"]);
+        assert_eq!(names, ["Selection area", "Fill", "Gradient", "Text", "Auto select"]);
+        // measured: auto select's three sub tools with the fill's settings and a selection mode
+        let auto: Vec<&str> = t[4].sub_tools.iter().map(|s| s.name).collect();
+        assert_eq!(auto, ["Refer to all layers", "Refer to editing layer only", "Selection for referred layers"]);
+        assert!(matches!(&t[4].sub_tools[0].settings, OpSettings::Fill(f) if f.kind == FillKind::Select
+            && f.refer_multiple && f.scaling_on && f.tolerance == 10.0 && f.close_gap_on));
+        assert!(matches!(&t[4].sub_tools[2].settings, OpSettings::Fill(f) if f.refer == Refer::Reference
+            && f.vector_path && !f.scaling_on));
         let subs: Vec<&str> = t[0].sub_tools.iter().map(|s| s.name).collect();
         assert_eq!(
             subs,

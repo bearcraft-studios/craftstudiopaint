@@ -387,7 +387,8 @@ mod tests {
                 "Selection area",
                 "Fill",
                 "Gradient",
-                "Text"
+                "Text",
+                "Auto select"
             ]
         );
         // the drawing tools carry no settings of their own; the others do, reset with the rest

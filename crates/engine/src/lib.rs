@@ -5,6 +5,7 @@
 pub mod adjust;
 pub mod blend;
 pub mod canvas;
+pub mod colormatch;
 pub mod colour;
 pub mod compose;
 pub mod curve;
