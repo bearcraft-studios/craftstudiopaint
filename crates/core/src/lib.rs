@@ -579,6 +579,7 @@ impl Session {
         let read = match imports::format_of(&bytes) {
             Some(imports::Format::Png) => imports::read_png(&name, &bytes).map(|d| (d, false)),
             Some(imports::Format::Psd) => imports::read_psd(&name, &bytes).map(|d| (d, false)),
+            Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes).map(|d| (d, false)),
             _ => files::read_project(&bytes).map(|d| (d, true)).map_err(|e| e.to_string()),
         };
         self.with(|st| match read {
@@ -593,6 +594,11 @@ impl Session {
                 false
             }
         })
+    }
+
+    /// A picture (PNG or JPEG) added to Color Match's sources, as `UiRequest::OpenPicture` asked.
+    pub fn add_picture(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.with(|st| st.ui.add_match_picture(&mut st.editor, &name, &bytes))
     }
 
     /// Whether the document changed since it was last saved or opened.

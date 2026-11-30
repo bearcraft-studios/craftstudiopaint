@@ -1302,3 +1302,46 @@ fn a_gradient_map_layer_is_made_and_opened_again_by_a_double_press() {
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Gradient map"));
 }
+
+#[test]
+fn color_match_carries_the_layers_colours_to_the_chosen_source() {
+    use super::adjust::AdjustKind;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.fill_layer(Rgba::from_rgb_hex(0x808080));
+    let id = r.e.layer();
+    let px = |r: &Rig| r.e.document().layer(id).map_or([0; 4], |l| l.pixels.pixel(10, 10));
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::ColorMatch));
+    // measured: our eight pictures offered, the first chosen, maintain brightness on
+    let Some(Dialog::Adjust(a)) = &r.ui.dialog else { panic!("no dialog") };
+    assert_eq!(a.sources.as_ref().map(|s| s.pictures.len()), Some(8));
+    assert!(a.check && a.options[0] == 0);
+    // a press on the "Sea" picture: the grey takes the sea's blue, its lightness kept
+    r.click(Hit::Act(Action::MatchSource(1)));
+    let p = px(&r);
+    assert!(p[2] > p[0] + 10, "{p:?}");
+    let l = craftstudiopaint_engine::colormatch::lab([p[0], p[1], p[2]])[0];
+    assert!((l - craftstudiopaint_engine::colormatch::lab([128, 128, 128])[0]).abs() < 1.5);
+    let steps = r.e.history_done();
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.history_done(), steps + 1);
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Color Match"));
+    // the folder button asks the app for a picture; one handed back joins the list, chosen
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::ColorMatch));
+    r.click(Hit::Act(Action::MatchAdd));
+    assert!(r.ui.take_requests().contains(&UiRequest::OpenPicture));
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 2, 1);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().expect("header");
+        w.write_image_data(&[255, 0, 0, 0, 255, 0]).expect("data");
+    }
+    assert!(r.ui.add_match_picture(&mut r.e, "mine.png", &png));
+    let Some(Dialog::Adjust(a)) = &r.ui.dialog else { panic!("no dialog") };
+    assert_eq!((a.sources.as_ref().map(|s| s.pictures.len()), a.options[0]), (Some(9), 8));
+    r.click(Hit::Act(Action::MatchDelete));
+    let Some(Dialog::Adjust(a)) = &r.ui.dialog else { panic!("no dialog") };
+    assert_eq!(a.sources.as_ref().map(|s| s.pictures.len()), Some(8));
+    assert!(!r.ui.add_match_picture(&mut r.e, "x.png", b"nope"));
+}

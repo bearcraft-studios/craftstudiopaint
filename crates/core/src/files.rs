@@ -146,6 +146,8 @@ fn correction_json(c: &Correction) -> Value {
         Correction::Binarize { threshold, keep_alpha } => {
             json!({ "kind": "binarize", "threshold": threshold, "keep": keep_alpha })
         }
+        // made only by Edit › Tonal Correction, never a layer's
+        Correction::ColorMatch(_) => json!({ "kind": "color_match" }),
         Correction::GradientMap(m) => json!({
             "kind": "gradient_map",
             "stops": m.stops.iter().map(|(at, c)| json!([at, c[0], c[1], c[2]])).collect::<Vec<_>>(),
@@ -1554,6 +1556,11 @@ mod tests {
         let jpg = jpeg_bytes(doc).expect("jpeg");
         assert_eq!(&jpg[..2], &[0xFF, 0xD8]);
         assert_eq!(&jpg[jpg.len() - 2..], &[0xFF, 0xD9]);
+        // a JPEG opens again as a picture: its size, its resolution, no paper, one layer
+        let (back, id) = crate::imports::read_jpeg("Shot.jpg", &jpg).expect("opens");
+        assert_eq!((back.size(), back.dpi, back.paper.present), ((w, h), doc.dpi, false));
+        assert_eq!(back.layer(id).map(|l| l.name.as_str()), Some("Shot"));
+        assert_eq!(crate::imports::format_of(&jpg), Some(crate::imports::Format::Jpeg));
         let bmp = bmp_bytes(doc);
         assert_eq!(&bmp[..2], b"BM");
         let row = (w as usize * 3).div_ceil(4) * 4;

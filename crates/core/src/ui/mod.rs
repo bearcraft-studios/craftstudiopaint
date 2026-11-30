@@ -70,6 +70,9 @@ impl FileKind {
 pub enum UiRequest {
     /// Pick a file to open and hand its bytes to `Session::open_file`.
     Open,
+    /// Pick a picture (PNG or JPEG) and hand its bytes to `Session::add_picture` (a Color Match
+    /// source).
+    OpenPicture,
     /// Write `Session::file_bytes(kind)` to a file: the one this document was last saved to, when
     /// `ask` is false and there is one, else one the user picks (named `name` to start with).
     Save {
@@ -223,6 +226,8 @@ pub struct Ui {
     pub(crate) bar_folded: bool,
     /// Where each correction and filter dialog was last moved to (from its place over the canvas).
     adjust_at: HashMap<adjust::AdjustKind, (f32, f32)>,
+    /// Color Match's source pictures (ours, then those added from files).
+    match_pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
     /// What the font list's search holds.
     pub(crate) font_search: String,
     /// The advanced tool settings window, when open.
@@ -286,6 +291,7 @@ impl Ui {
             last_new: None,
             bar_folded: false,
             adjust_at: HashMap::new(),
+            match_pictures: craftstudiopaint_engine::colormatch::our_pictures(),
             font_search: String::new(),
             advanced: None,
             show_category: false,
@@ -1276,6 +1282,28 @@ impl Ui {
                     e.turn_canvas(*t);
                 }
             }
+            Action::MatchSource(i) => {
+                if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+                    a.options[0] = usize::from(i);
+                }
+                self.adjust_preview(e);
+            }
+            Action::MatchAdd => self.requests.push(UiRequest::OpenPicture),
+            Action::MatchDelete => {
+                let chosen = match self.dialog.as_ref() {
+                    Some(Dialog::Adjust(a)) if a.kind == adjust::AdjustKind::ColorMatch => a.options[0],
+                    _ => return,
+                };
+                if self.match_pictures.len() > 1 && chosen < self.match_pictures.len() {
+                    self.match_pictures.remove(chosen);
+                    let sources = std::sync::Arc::new(self.match_sources(e));
+                    if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+                        a.options[0] = chosen.min(sources.pictures.len() - 1);
+                        a.sources = Some(sources);
+                    }
+                    self.adjust_preview(e);
+                }
+            }
             Action::DivideEqually => {
                 if e.document().frame_folder_of(e.layer()).is_some() {
                     self.dialog = Some(Dialog::DivideEqually(dialog::DivideEqually::default()));
@@ -1687,6 +1715,41 @@ impl Ui {
     }
 
     /// The open dialog closed without its OK: a correction or filter puts the layer back.
+    /// Color Match's sources with what they and the chosen layer come to.
+    fn match_sources(&self, e: &Editor) -> adjust::MatchSources {
+        let layer = e.document().layer(e.layer()).and_then(|l| {
+            craftstudiopaint_engine::colormatch::stats(&craftstudiopaint_engine::colormatch::colours_of(&l.pixels))
+        });
+        adjust::MatchSources::new(self.match_pictures.clone(), layer)
+    }
+
+    /// A picture added to Color Match's sources (kept at 256 × 192, as measured), chosen; false
+    /// when it couldn't be read.
+    pub fn add_match_picture(&mut self, e: &mut Editor, name: &str, bytes: &[u8]) -> bool {
+        let (w, h, rgba) = match crate::imports::picture_rgba(name, bytes) {
+            Ok(p) => p,
+            Err(err) => {
+                self.tell(err);
+                return false;
+            }
+        };
+        let (kw, kh) = craftstudiopaint_engine::colormatch::KEPT_SIZE;
+        self.match_pictures.push(craftstudiopaint_engine::colormatch::Picture {
+            name: crate::imports::stem(name),
+            width: kw,
+            height: kh,
+            rgb: craftstudiopaint_engine::colormatch::resized(w, h, &rgba, kw, kh),
+        });
+        let sources = std::sync::Arc::new(self.match_sources(e));
+        if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
+            a.options[0] = sources.pictures.len() - 1;
+            a.sources = Some(sources);
+        }
+        self.adjust_preview(e);
+        self.bump();
+        true
+    }
+
     fn close_dialog(&mut self, e: &mut Editor) {
         if let Some(Dialog::Adjust(a)) = self.dialog.take() {
             e.adjust_cancel();
@@ -1707,7 +1770,11 @@ impl Ui {
             return;
         }
         let histogram = if kind == adjust::AdjustKind::Levels { e.adjust_histogram() } else { None };
-        self.dialog = Some(Dialog::Adjust(Box::new(adjust::AdjustDialog::new(kind, at, histogram))));
+        let mut d = adjust::AdjustDialog::new(kind, at, histogram);
+        if kind == adjust::AdjustKind::ColorMatch {
+            d.sources = Some(std::sync::Arc::new(self.match_sources(e)));
+        }
+        self.dialog = Some(Dialog::Adjust(Box::new(d)));
         self.adjust_preview(e);
     }
 

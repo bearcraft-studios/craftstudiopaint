@@ -40,6 +40,7 @@ pub enum AdjustKind {
     SharpenMore,
     LineWidth,
     UnsharpMask,
+    ColorMatch,
 }
 
 impl AdjustKind {
@@ -76,6 +77,7 @@ impl AdjustKind {
             AdjustKind::SharpenMore => "Sharpen more",
             AdjustKind::LineWidth => "Adjust line width",
             AdjustKind::UnsharpMask => "Unsharp mask",
+            AdjustKind::ColorMatch => "Color Match",
         }
     }
 
@@ -97,6 +99,8 @@ impl AdjustKind {
             AdjustKind::GradientMap => px(771.0, 711.0),
             // measured: 570 × 288 px
             AdjustKind::UnsharpMask => px(570.0, 288.0),
+            // measured: 729 × 547 px
+            AdjustKind::ColorMatch => px(729.0, 547.0),
             _ => px(456.0, 159.0),
         }
     }
@@ -142,7 +146,10 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         num("Strength:", 0.0, 255.0, 0.0, 0),
         num("Threshold:", 0.0, 255.0, 0.0, 0),
     ];
+    // measured: Intensity 100
+    const MATCH: [Number; 1] = [num("Intensity:", 0.0, 100.0, 100.0, 0)];
     match kind {
+        AdjustKind::ColorMatch => &MATCH,
         AdjustKind::GradientMap => &MAP,
         AdjustKind::BrightnessContrast => &BC,
         AdjustKind::HueSaturation => &HSL,
@@ -175,6 +182,7 @@ fn check(kind: AdjustKind) -> Option<(&'static str, bool)> {
         AdjustKind::ColourBalance => Some(("Keep brightness(V)", true)),
         AdjustKind::Binarize => Some(("Leave transparency(U)", false)),
         AdjustKind::LineWidth => Some(("At least 1 pixel(R)", false)),
+        AdjustKind::ColorMatch => Some(("Maintain brightness(L)", true)),
         _ => None,
     }
 }
@@ -245,7 +253,34 @@ pub struct AdjustDialog {
     pub grab: Option<usize>,
     /// Moved this far from where it opens (by its title bar).
     pub at: (f32, f32),
+    /// Color Match's source pictures and what they and the layer come to (the chosen source is
+    /// `options[0]`).
+    pub sources: Option<Arc<MatchSources>>,
 }
+
+/// Color Match's source pictures, each with what its colours come to, and the layer's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchSources {
+    pub pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
+    pub stats: Vec<Option<craftstudiopaint_engine::colormatch::Stats>>,
+    pub layer: Option<craftstudiopaint_engine::colormatch::Stats>,
+}
+
+impl MatchSources {
+    pub fn new(
+        pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
+        layer: Option<craftstudiopaint_engine::colormatch::Stats>,
+    ) -> MatchSources {
+        let stats = pictures.iter().map(|p| craftstudiopaint_engine::colormatch::stats(&p.rgb)).collect();
+        MatchSources { pictures, stats, layer }
+    }
+}
+
+/// Color Match's grid of sources (measured at 150 %: three across in a 539 × 331 px box, cells
+/// 175 × 105 px, pictures 128 × 85 px), units.
+pub const MATCH_GRID: (f32, f32, f32, f32) = (17.0 / 1.5, 156.0 / 1.5, 539.0 / 1.5, 331.0 / 1.5);
+pub const MATCH_CELL: (f32, f32) = (175.0 / 1.5, 105.0 / 1.5);
+pub const MATCH_PICTURE: (f32, f32) = (128.0 / 1.5, 85.0 / 1.5);
 
 impl AdjustDialog {
     pub fn new(kind: AdjustKind, at: (f32, f32), histogram: Option<[[u32; 256]; 4]>) -> AdjustDialog {
@@ -266,6 +301,7 @@ impl AdjustDialog {
             histogram: histogram.map(Arc::new),
             grab: None,
             at,
+            sources: None,
         }
     }
 
@@ -281,6 +317,7 @@ impl AdjustDialog {
             Correction::ColourBalance { .. } => AdjustKind::ColourBalance,
             Correction::Binarize { .. } => AdjustKind::Binarize,
             Correction::GradientMap(_) => AdjustKind::GradientMap,
+            Correction::ColorMatch(_) => AdjustKind::ColorMatch,
         };
         let mut d = AdjustDialog::new(kind, at, None);
         match c {
@@ -303,9 +340,88 @@ impl AdjustDialog {
                 d.map = m.clone();
                 d.node_kinds = vec![2; m.stops.len()];
             }
-            Correction::Reverse => {}
+            Correction::Reverse | Correction::ColorMatch(_) => {}
         }
         d
+    }
+
+    /// Color Match's page (measured): Source with Image chosen (Gradient greyed: not built),
+    /// Intensity's slider with its value, Maintain brightness, the grid of source pictures (the
+    /// chosen one's cell lit) with the add and delete buttons under it.
+    fn draw_match(&self, out: &mut Out, r: R, slider_right: f32, th: &Theme, field: Option<FieldId>) {
+        let top = r.y + 30.0;
+        out.text(R::new(r.x + 10.7, top + 5.0, 70.0, 20.0), "Source:", TEXT, th.text, Align::Left);
+        let seg = R::new(r.x + 91.3, top + 5.0, slider_right - r.x - 91.3, 29.3);
+        let (img, grad) = seg.split_left(seg.w / 2.0);
+        out.rect(img, th.chosen);
+        out.text(R::new(img.x + 2.0, img.y, img.w, img.h), "Image", TEXT, th.text, Align::Left);
+        out.rect(grad, th.field);
+        out.text(R::new(grad.x + 2.0, grad.y, grad.w, grad.h), "Gradient", TEXT, th.text_disabled, Align::Left);
+        // Intensity: the slider, its value with spin arrows, then the check box
+        let y = top + 44.0;
+        out.text(R::new(r.x + 10.7, y, 70.0, 20.0), "Intensity:", TEXT, th.text, Align::Left);
+        let track = R::new(r.x + 96.7, y + 5.0, 90.0, 10.0);
+        let n = numbers(self.kind).first().copied();
+        let t = n.map_or(1.0, |n| (self.value(0) - n.min) / (n.max - n.min).max(1e-3));
+        slider(out, track, t, 0, th);
+        value_field(
+            out,
+            R::new(track.right() + 6.0, y - 2.0, 34.0, 22.0),
+            self.field(0),
+            FieldId::Adjust(0),
+            field,
+            th,
+        );
+        spin(out, R::new(track.right() + 41.0, y - 2.0, 12.0, 22.0), 0, th);
+        if let Some((label, _)) = check(self.kind) {
+            checkbox(out, r.x + 247.3, y + 1.0, self.check, label, ToggleId::AdjustCheck, th);
+        }
+        // the grid of pictures
+        let (gx, gy, gw, gh) = MATCH_GRID;
+        let grid = R::new(r.x + gx, r.y + gy, gw, gh);
+        out.rect(grid, th.list);
+        let Some(s) = self.sources.as_ref() else { return };
+        let (cw, ch) = MATCH_CELL;
+        let (pw, ph) = MATCH_PICTURE;
+        out.clip(grid);
+        for (i, p) in s.pictures.iter().enumerate() {
+            let cell =
+                R::new(grid.x + 2.0 + (i % 3) as f32 * cw, grid.y + 1.0 + (i / 3) as f32 * ch, cw - 2.0, ch - 2.0);
+            if cell.y > grid.bottom() {
+                break;
+            }
+            if i == self.options[0] {
+                out.rect(cell, th.chosen);
+            }
+            let pic = R::new(cell.x + (cell.w - pw) / 2.0, cell.y + (cell.h - ph) / 2.0, pw, ph);
+            // the picture in 16 × 12 blocks of its colours
+            let (bx, by) = (16u32, 12u32);
+            for yy in 0..by {
+                for xx in 0..bx {
+                    let sx = (xx * p.width / bx + p.width / (2 * bx)).min(p.width.saturating_sub(1));
+                    let sy = (yy * p.height / by + p.height / (2 * by)).min(p.height.saturating_sub(1));
+                    let c = p.rgb.get((sy * p.width + sx) as usize).copied().unwrap_or([0; 3]);
+                    let rgb = u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]);
+                    let block = R::new(
+                        pic.x + xx as f32 * pic.w / bx as f32,
+                        pic.y + yy as f32 * pic.h / by as f32,
+                        pic.w / bx as f32 + 0.3,
+                        pic.h / by as f32 + 0.3,
+                    );
+                    out.rect(block, rgb);
+                }
+            }
+            out.hit(cell, Hit::Act(Action::MatchSource(i as u8)));
+        }
+        out.unclip();
+        // under the grid: add a picture from a file, delete the chosen one
+        let foot = grid.bottom() + 6.0;
+        let add = R::new(grid.right() - 48.0, foot, 20.0, 20.0);
+        let del = R::new(grid.right() - 22.0, foot, 20.0, 20.0);
+        out.icon(add, Icon::Open, 16.0, th.icon);
+        out.hit(add, Hit::Act(Action::MatchAdd));
+        out.icon(del, Icon::Delete, 16.0, th.icon);
+        out.hit(del, Hit::Act(Action::MatchDelete));
     }
 
     /// The gradient map's node `i`'s place and colour.
@@ -411,6 +527,17 @@ impl AdjustDialog {
                 Change::Correction(Correction::Binarize { threshold: v(0).round() as u32, keep_alpha: self.check })
             }
             AdjustKind::GradientMap => Change::Correction(Correction::GradientMap(self.map.clone())),
+            AdjustKind::ColorMatch => {
+                let s = self.sources.as_ref();
+                let to = s.and_then(|s| s.stats.get(self.options[0]).cloned().flatten());
+                match (s.and_then(|s| s.layer.as_ref()), to) {
+                    (Some(from), Some(to)) => Change::Correction(Correction::ColorMatch(
+                        craftstudiopaint_engine::colormatch::ColorMatch::new(from, &to, self.check, v(0)),
+                    )),
+                    // nothing to match (a clear layer, no source): as it is
+                    _ => Change::Correction(Correction::Levels([Levels::default(); 4])),
+                }
+            }
             AdjustKind::Blur => Change::Filter(Filter::Blur),
             AdjustKind::BlurStrong => Change::Filter(Filter::BlurStrong),
             AdjustKind::Gaussian => Change::Filter(Filter::Gaussian { strength: v(0) }),
@@ -660,6 +787,7 @@ impl AdjustDialog {
         let slider_right = bx - 12.7;
         match self.kind {
             AdjustKind::GradientMap => self.draw_map(out, r, th, field),
+            AdjustKind::ColorMatch => self.draw_match(out, r, slider_right, th, field),
             AdjustKind::Levels => self.draw_levels(out, r, th),
             AdjustKind::ToneCurve => self.draw_curve(out, r, th),
             AdjustKind::ColourBalance => self.draw_balance(out, r, th, field),

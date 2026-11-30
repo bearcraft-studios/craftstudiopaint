@@ -149,6 +149,10 @@ pub enum Action {
     Export(super::FileKind),
     /// Layer › Ruler/Frame › Divide frame border equally... (its dialog).
     DivideEqually,
+    /// Color Match: a source picture chosen, one added from a file, the chosen one deleted.
+    MatchSource(u8),
+    MatchAdd,
+    MatchDelete,
 }
 
 /// A value dragged along a track.

@@ -396,9 +396,10 @@ fn requests(session: &Session, state: &mut UiState) {
                 // our project files, and pictures made elsewhere
                 let ext = FileKind::Project.extension();
                 let picked = rfd::FileDialog::new()
-                    .add_filter("All supported files", &[ext, "png", "psd"])
+                    .add_filter("All supported files", &[ext, "png", "psd", "jpg", "jpeg"])
                     .add_filter(craftstudiopaint_core::APP_NAME, &[ext])
                     .add_filter("PNG", &["png"])
+                    .add_filter("JPEG", &["jpg", "jpeg"])
                     .add_filter("Photoshop Document", &["psd"])
                     .pick_file();
                 let Some(path) = picked else { continue };
@@ -412,6 +413,17 @@ fn requests(session: &Session, state: &mut UiState) {
                             // a picture from elsewhere is saved as a project of its own
                             state.path = ours.then_some(path);
                         }
+                    }
+                    Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
+                }
+            }
+            UiRequest::OpenPicture => {
+                // a Color Match source
+                let picked = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file();
+                let Some(path) = picked else { continue };
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        session.add_picture(file_name(&path), bytes);
                     }
                     Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
                 }

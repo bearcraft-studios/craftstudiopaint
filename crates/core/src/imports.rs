@@ -2,7 +2,8 @@
 //! raster layer named after the file, at the file's resolution (72 dpi without one), with no paper;
 //! a **PSD** keeps its layers (names, opacity, blending modes, visibility, clipping, locked
 //! transparency and folders) with no paper, at its resolution (72 dpi without one), its top layer
-//! chosen. Reading is lenient: what can't be read is left out, never a crash.
+//! chosen. A **JPEG** opens as a PNG does. Reading is lenient: what can't be read is left out,
+//! never a crash.
 
 use std::sync::Arc;
 
@@ -16,6 +17,7 @@ pub enum Format {
     Project,
     Png,
     Psd,
+    Jpeg,
 }
 
 /// The kind of file `bytes` hold (none: not one we open).
@@ -24,6 +26,7 @@ pub fn format_of(bytes: &[u8]) -> Option<Format> {
         b"CRAFTPNT" => Some(Format::Project),
         [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] => Some(Format::Png),
         b if b.starts_with(b"8BPS") => Some(Format::Psd),
+        [0xFF, 0xD8, 0xFF, ..] => Some(Format::Jpeg),
         _ => None,
     }
 }
@@ -113,6 +116,71 @@ pub fn read_png(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
     layer.pixels = raster_from_straight(w, h, &rgba);
     let doc = Document::from_parts(w, h, dpi, Paper::NONE, vec![layer]);
     Ok((doc, 1))
+}
+
+/// A JPEG as a document, as a PNG opens: one raster layer named after the file, no paper, at its
+/// resolution (72 dpi without one).
+pub fn read_jpeg(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String> {
+    let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    let px = d.decode().map_err(|e| format!("The JPEG couldn't be read ({e})."))?;
+    let info = d.info().ok_or("The JPEG couldn't be read.")?;
+    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    check_size(w, h)?;
+    let n = w as usize * h as usize;
+    let mut rgba = vec![0u8; n * 4];
+    let get = |k: usize| px.get(k).copied().unwrap_or(0);
+    for (i, out) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *out = match info.pixel_format {
+            jpeg_decoder::PixelFormat::RGB24 => [get(i * 3), get(i * 3 + 1), get(i * 3 + 2), 255],
+            jpeg_decoder::PixelFormat::L8 => [get(i), get(i), get(i), 255],
+            jpeg_decoder::PixelFormat::L16 => [get(i * 2), get(i * 2), get(i * 2), 255],
+            jpeg_decoder::PixelFormat::CMYK32 => {
+                // stored inverted by the decoder's convention: plain ink amounts
+                let (c, m, y, k) = (get(i * 4), get(i * 4 + 1), get(i * 4 + 2), get(i * 4 + 3));
+                let f = |v: u8| ((u16::from(v) * u16::from(k)) / 255) as u8;
+                [f(c), f(m), f(y), 255]
+            }
+        };
+    }
+    let dpi = jfif_dpi(bytes).unwrap_or(DEFAULT_DPI);
+    let mut layer = Document::new(w, h, dpi).blank_layer(1, stem(name), LayerKind::Raster);
+    layer.pixels = raster_from_straight(w, h, &rgba);
+    Ok((Document::from_parts(w, h, dpi, Paper::NONE, vec![layer]), 1))
+}
+
+/// A JPEG's resolution from its JFIF header, when it gives one in dots per inch or centimetre.
+fn jfif_dpi(bytes: &[u8]) -> Option<u32> {
+    let app0 = bytes.get(2..20)?;
+    if app0.get(..2)? != [0xFF, 0xE0] || app0.get(4..9)? != b"JFIF\0" {
+        return None;
+    }
+    let unit = *app0.get(11)?;
+    let x = u32::from(u16::from_be_bytes([*app0.get(12)?, *app0.get(13)?]));
+    match unit {
+        1 if x > 0 => Some(x.min(9_999)),
+        2 if x > 0 => Some(((x as f32 * 2.54).round() as u32).clamp(1, 9_999)),
+        _ => None,
+    }
+}
+
+/// A picture's straight RGBA pixels and size (a PNG or a JPEG), to use as it is (a Color Match
+/// source).
+pub fn picture_rgba(name: &str, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let (doc, id) = match format_of(bytes) {
+        Some(Format::Png) => read_png(name, bytes)?,
+        Some(Format::Jpeg) => read_jpeg(name, bytes)?,
+        _ => return Err("Only PNG and JPEG pictures can be used.".to_owned()),
+    };
+    let l = doc.layer(id).ok_or("The picture couldn't be read.")?;
+    let (w, h) = doc.size();
+    let raw = l.pixels.read_rect(l.pixels.bounds());
+    let mut out = Vec::with_capacity(raw.len());
+    for [r, g, b, a] in raw.as_chunks::<4>().0 {
+        let un =
+            |v: u8| if *a == 0 { 0 } else { ((u32::from(v) * 255 + u32::from(*a) / 2) / u32::from(*a)).min(255) as u8 };
+        out.extend_from_slice(&[un(*r), un(*g), un(*b), *a]);
+    }
+    Ok((w, h, out))
 }
 
 // ---- PSD ----

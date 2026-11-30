@@ -102,6 +102,9 @@ fun EditorScreen(vm: CanvasViewModel) {
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { openFile(context, vm, uri) }
     }
+    val openPicture = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.viewModelScope.launch { addPicture(context, vm, uri) }
+    }
     val saveProject = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
             vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PROJECT) }
@@ -134,6 +137,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         for (r in vm.session.takeRequests()) {
             when (r) {
                 is UiRequest.Open -> open.launch(arrayOf("*/*"))
+                is UiRequest.OpenPicture -> openPicture.launch(arrayOf("image/png", "image/jpeg"))
                 is UiRequest.Save -> {
                     val known = vm.projectUri
                     if (r.kind == FileKind.PROJECT && !r.ask && known != null) {
@@ -351,6 +355,16 @@ private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
         val ours = name.endsWith(".${io.github.artcraftandroid.craftstudiopaint.core.projectExtension()}", ignoreCase = true)
         vm.projectUri = if (ours) uri else null
     }
+    vm.changed()
+}
+
+/** A picture the user picked, handed to the core as a Color Match source. */
+private suspend fun addPicture(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val name = displayName(context, uri)
+    val bytes = withContext(Dispatchers.IO) {
+        runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+    }
+    if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.addPicture(name, bytes)
     vm.changed()
 }
 

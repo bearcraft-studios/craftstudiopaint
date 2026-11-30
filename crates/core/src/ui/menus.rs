@@ -136,6 +136,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                     item("Color balance...", "", Action::Adjust(AdjustKind::ColourBalance), adjustable),
                     item("Binarization...", "", Action::Adjust(AdjustKind::Binarize), adjustable),
                     item("Gradient map...", "", Action::Adjust(AdjustKind::GradientMap), adjustable),
+                    sep(),
+                    item("Color Match...", "", Action::Adjust(AdjustKind::ColorMatch), adjustable),
                 ],
             ),
             sub(
