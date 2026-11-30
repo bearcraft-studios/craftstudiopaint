@@ -6,7 +6,8 @@
 //! text-typing, text-lines, text-vertical, font-list, history, save-prompt, large, selection-pen,
 //! quick-mask, lasso-fill, bc, hsl, posterize, levels, curve, balance, binarize, gauss, motion,
 //! radial, line-width, border, mono, transform, gradient-map, points, editing-vector,
-//! curve-ruler, figure-ruler, mask-link, flatten; any of them
+//! curve-ruler, figure-ruler, mask-link, flatten, frames, frame-object, frame-dialog, perspective,
+//! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -571,6 +572,138 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         if scene == "flatten" {
             session.layer_action(LayerAction::Flatten);
         }
+    }
+    if scene == "frames" || scene == "frame-object" {
+        // a rectangle frame divided across and then down its lower half, a stroke over it
+        // clipped to the frames; or the frame folder chosen with the object tool
+        session.with_ui(|ui, e, t| {
+            use craftstudiopaint_core::engine::geom::Vec2;
+            let slot = craftstudiopaint_core::ui::slot_named("Comic");
+            ui.take_slot(e, t, slot as u8);
+            ui.show_palette(e, Palette::ToolSettings);
+            let c = e.view_centre();
+            let drag = |e: &mut craftstudiopaint_core::Editor, sub: u8, a: Vec2, b: Vec2| {
+                e.frame_begin(a, sub);
+                e.frame_to(b);
+                e.frame_release();
+            };
+            drag(e, 0, c + Vec2::new(-330.0, -220.0), c + Vec2::new(330.0, 220.0));
+            drag(e, 3, c + Vec2::new(-400.0, 10.0), c + Vec2::new(400.0, 10.0));
+            drag(e, 3, c + Vec2::new(0.0, 0.0), c + Vec2::new(0.0, 300.0));
+        });
+        session.with_editor(|e| {
+            use craftstudiopaint_core::engine::geom::Vec2;
+            let c = e.view_centre();
+            // the frame folder's raster layer: the one under the frames' folder
+            if let Some(inner) = e.document().layers.last().and_then(|l| l.children.last()).map(|l| l.id) {
+                e.select_layer(inner);
+            }
+            e.stroke_begin(c + Vec2::new(-420.0, -100.0), craftstudiopaint_core::PenState::new(1.0, 0.0));
+            for k in 1..=40 {
+                let t = k as f32 / 40.0;
+                e.stroke_to(
+                    c + Vec2::new(-420.0 + 840.0 * t, -100.0 + 40.0 * t),
+                    craftstudiopaint_core::PenState::new(1.0, k as f64 * 0.01),
+                );
+            }
+            e.stroke_end();
+        });
+        if scene == "frame-object" {
+            session.with_ui(|ui, e, t| {
+                if let Some(folder) = e.document().layers.last().map(|l| l.id) {
+                    e.select_layer(folder);
+                }
+                let slot = craftstudiopaint_core::ui::operation_slot();
+                ui.take_slot(e, t, slot as u8);
+                ui.show_palette(e, Palette::ToolSettings);
+            });
+        }
+    }
+    if scene == "frame-dialog" {
+        act(Action::NewFrameFolder);
+    }
+    if scene == "perspective" || scene == "perspective-dialog" {
+        // a one-point perspective ruler and strokes along its ways, or the dialog
+        if scene == "perspective-dialog" {
+            act(Action::NewPerspectiveRuler);
+        } else {
+            session.with_editor(|e| {
+                use craftstudiopaint_core::engine::geom::Vec2;
+                e.create_perspective(1, true);
+                let c = e.view_centre();
+                for (a, b) in [
+                    ((-300.0, -200.0), (-150.0, -95.0)),
+                    ((-350.0, 150.0), (-100.0, 160.0)),
+                    ((150.0, 40.0), (160.0, 260.0)),
+                ] {
+                    let (a, b) = (c + Vec2::new(a.0, a.1), c + Vec2::new(b.0, b.1));
+                    e.stroke_begin(a, craftstudiopaint_core::PenState::new(1.0, 0.0));
+                    for k in 1..=20 {
+                        e.stroke_to(
+                            a.lerp(b, k as f32 / 20.0),
+                            craftstudiopaint_core::PenState::new(1.0, k as f64 * 0.01),
+                        );
+                    }
+                    e.stroke_end();
+                }
+            });
+        }
+    }
+    if scene == "bezier-ruler" || scene == "polygon-ruler" {
+        // a cubic Bézier curve ruler being made (two anchors with their handles), or a hexagon
+        // figure ruler dragged out
+        session.with_ui(|ui, e, t| {
+            let slot = craftstudiopaint_core::ui::slot_named("Ruler");
+            ui.take_slot(e, t, slot as u8);
+            ui.take_sub_tool(e, t, if scene == "bezier-ruler" { 1 } else { 2 });
+            ui.show_palette(e, Palette::ToolSettings);
+        });
+        session.with_editor(|e| {
+            use craftstudiopaint_core::engine::geom::Vec2;
+            let c = e.view_centre();
+            let mut shapes = e.ruler_shapes();
+            if scene == "bezier-ruler" {
+                shapes.curve = 2;
+                e.set_ruler_shapes(shapes);
+                for (a, h) in [((-300.0, 0.0), (-200.0, -80.0)), ((100.0, 100.0), (200.0, 180.0))] {
+                    e.ruler_begin(c + Vec2::new(a.0, a.1), 1);
+                    e.ruler_to(c + Vec2::new(h.0, h.1));
+                    e.ruler_end();
+                }
+                e.hover_at(Some(c + Vec2::new(300.0, 0.0)));
+            } else {
+                shapes.figure = 2;
+                e.set_ruler_shapes(shapes);
+                e.ruler_begin(c + Vec2::new(-150.0, -150.0), 2);
+                e.ruler_to(c + Vec2::new(150.0, 150.0));
+                e.ruler_end();
+                e.ruler_begin(c + Vec2::new(150.0, 150.0), 2);
+                e.ruler_end();
+            }
+        });
+    }
+    if scene == "magnetic" {
+        // a vector line and the magnetic lasso's presses snapped onto it, two more under it
+        session.layer_action(LayerAction::NewVector);
+        session.set_brush_size(10.0);
+        stroke(w * 0.25, h * 0.45, w * 0.75, h * 0.45, 1.0, 1.0);
+        session.with_ui(|ui, e, t| {
+            use craftstudiopaint_core::engine::geom::Vec2;
+            let slot = craftstudiopaint_core::ui::slot_named("Selection area");
+            ui.take_slot(e, t, slot as u8);
+            let n = e.tools().group().map_or(1, |g| g.sub_tools.len());
+            ui.take_sub_tool(e, t, n.saturating_sub(1) as u8);
+            ui.show_palette(e, Palette::ToolSettings);
+            for (k, (x, y)) in [(0.35, 0.42), (0.65, 0.42), (0.65, 0.75)].into_iter().enumerate() {
+                let p = Vec2::new(w * x, h * y);
+                e.stroke_begin(p, craftstudiopaint_core::PenState::new(1.0, k as f64));
+                e.stroke_end();
+            }
+            e.hover_at(Some(Vec2::new(w * 0.35, h * 0.75)));
+        });
+    }
+    if scene == "unsharp" {
+        act(Action::Adjust(craftstudiopaint_core::ui::adjust::AdjustKind::UnsharpMask));
     }
     if scene == "kinds" {
         // a gradient, a tone over it, a vector line in the layer colour and a text
