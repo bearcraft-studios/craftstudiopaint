@@ -1,6 +1,10 @@
-//! Rulers on a layer (the ruler tool, as measured): a straight ruler, a curve ruler (a smooth
-//! curve through the points pressed) and an ellipse figure ruler that strokes started near them
-//! follow, and a symmetry ruler whose line every stroke is mirrored (or turned) about.
+//! Rulers on a layer (the ruler tool, as measured): a straight ruler, curve rulers (a smooth
+//! curve through the points pressed, straight pieces between them, or cubic Bézier pieces between
+//! anchors with handles) and figure rulers (an ellipse, a rectangle or a polygon inscribed in a
+//! box and turned) that strokes started near them follow; a symmetry ruler whose line every
+//! stroke is mirrored (or turned) about; and a perspective ruler: one to three vanishing points, a
+//! stroke anywhere on its layer running toward the one its first heading is nearest (or, with one
+//! point, across or down; with two, down).
 
 use crate::geom::Vec2;
 
@@ -17,7 +21,27 @@ pub enum Ruler {
     /// A figure ruler's ellipse: its middle, its half widths across and down, turned by `angle`
     /// radians.
     Ellipse { centre: Vec2, radii: Vec2, angle: f32 },
+    /// A curve ruler of straight pieces through its points (measured: the polyline).
+    Polyline { points: Vec<Vec2> },
+    /// A cubic Bézier curve ruler: each anchor with its handle (where its press was dragged to);
+    /// the curve leaves an anchor toward its handle and comes into it from the handle mirrored
+    /// (measured).
+    Bezier { anchors: Vec<(Vec2, Vec2)> },
+    /// A figure ruler's rectangle (`corners` 4, `rect`) or polygon (a corner at the top, stretched
+    /// to its box: measured), its middle and half sizes, turned by `angle` radians.
+    Polygon { centre: Vec2, radii: Vec2, angle: f32, corners: u8, rect: bool },
+    /// A perspective ruler: its vanishing points (one to three; the first two on the eye level)
+    /// and its guides, each a point the line from its vanishing point runs through.
+    Perspective { points: Vec<Vec2>, guides: Vec<(u8, Vec2)> },
 }
+
+/// The most corners a polygon figure ruler takes, and the fewest.
+pub const MAX_CORNERS: u8 = 64;
+pub const MIN_CORNERS: u8 = 3;
+/// A polygon figure ruler's corners at first (measured).
+pub const DEFAULT_CORNERS: u8 = 6;
+/// How far right of a one-point perspective's vanishing point its upright line stands (measured).
+const ONE_POINT_UPRIGHT: f32 = 100.0;
 
 /// How many pieces a curve ruler's span between two points is drawn and followed in, and an
 /// ellipse all round.
@@ -63,31 +87,236 @@ pub struct Copy {
 }
 
 impl Ruler {
-    /// Its two points (a curve's first and last, an ellipse's middle and the end of its first
-    /// half width).
+    /// Its two points (a curve's first and last, an ellipse's or polygon's middle and the end of
+    /// its first half width, a perspective's first two vanishing points).
     pub fn ends(&self) -> (Vec2, Vec2) {
         match self {
             Ruler::Line { a, b } | Ruler::Symmetry { a, b, .. } => (*a, *b),
-            Ruler::Curve { points } => {
+            Ruler::Curve { points } | Ruler::Polyline { points } => {
                 let first = points.first().copied().unwrap_or(Vec2::ZERO);
                 (first, points.last().copied().unwrap_or(first))
             }
-            Ruler::Ellipse { centre, radii, angle } => {
+            Ruler::Bezier { anchors } => {
+                let first = anchors.first().map_or(Vec2::ZERO, |a| a.0);
+                (first, anchors.last().map_or(first, |a| a.0))
+            }
+            Ruler::Ellipse { centre, radii, angle } | Ruler::Polygon { centre, radii, angle, .. } => {
                 let (s, c) = angle.sin_cos();
                 (*centre, *centre + Vec2::new(c, s) * radii.x)
+            }
+            Ruler::Perspective { points, .. } => {
+                let first = points.first().copied().unwrap_or(Vec2::ZERO);
+                (first, points.get(1).copied().unwrap_or(first + Vec2::new(1.0, 0.0)))
             }
         }
     }
 
-    /// Whether strokes started near it follow it (the symmetry ruler copies them instead).
+    /// Whether strokes started near it follow it (the symmetry ruler copies them instead; a
+    /// perspective ruler takes every stroke on its layer its own way: see
+    /// [`Ruler::perspective_ways`]).
     pub fn snaps(&self) -> bool {
-        !matches!(self, Ruler::Symmetry { .. })
+        !matches!(self, Ruler::Symmetry { .. } | Ruler::Perspective { .. })
     }
 
-    /// The line it draws and strokes follow, as points (none for straight and symmetry rulers,
-    /// whose lines run on without end).
+    /// A perspective ruler of `points` vanishing points as the Create Perspective Ruler dialog
+    /// makes it on a `width` × `height` canvas (measured on 1600 × 1200): one point at the middle
+    /// with guides 45° down either side; two at the left and right edges on the eye level across
+    /// the middle, their guides crossing a quarter of the width above and below the middle; three
+    /// adds one a width above the middle, its guides through the left and right edges a quarter
+    /// of the width under the eye level.
+    pub fn perspective(points: u8, width: u32, height: u32) -> Ruler {
+        let (w, h) = (width as f32, height as f32);
+        let mid = Vec2::new(w / 2.0, h / 2.0);
+        let q = w / 4.0;
+        match points {
+            1 => Ruler::Perspective {
+                points: vec![mid],
+                guides: vec![(0, mid + Vec2::new(-q, q)), (0, mid + Vec2::new(q, q))],
+            },
+            2 => Ruler::Perspective {
+                points: vec![Vec2::new(0.0, mid.y), Vec2::new(w, mid.y)],
+                guides: vec![
+                    (0, mid + Vec2::new(0.0, -q)),
+                    (0, mid + Vec2::new(0.0, q)),
+                    (1, mid + Vec2::new(0.0, -q)),
+                    (1, mid + Vec2::new(0.0, q)),
+                ],
+            },
+            _ => Ruler::Perspective {
+                points: vec![Vec2::new(0.0, mid.y), Vec2::new(w, mid.y), Vec2::new(mid.x, mid.y - w)],
+                guides: vec![
+                    (0, mid + Vec2::new(0.0, -q)),
+                    (0, mid + Vec2::new(0.0, q)),
+                    (1, mid + Vec2::new(0.0, -q)),
+                    (1, mid + Vec2::new(0.0, q)),
+                    (2, Vec2::new(0.0, mid.y + q)),
+                    (2, Vec2::new(w, mid.y + q)),
+                ],
+            },
+        }
+    }
+
+    /// The vanishing point where the lines through `a0`–`a1` and `b0`–`b1` meet (none for lines
+    /// running alike).
+    pub fn meeting(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> Option<Vec2> {
+        let (d, e) = (a1 - a0, b1 - b0);
+        let den = d.x * e.y - d.y * e.x;
+        if den.abs() < 1e-6 * d.length().max(1e-6) * e.length().max(1e-6) {
+            return None;
+        }
+        let t = ((b0.x - a0.x) * e.y - (b0.y - a0.y) * e.x) / den;
+        let p = a0 + d * t;
+        (p.x.is_finite() && p.y.is_finite()).then_some(p)
+    }
+
+    /// The ways a stroke from `p` may run on a perspective ruler: toward each vanishing point,
+    /// and along the eye level and square to it with one point, square to it with two (the
+    /// measured snapping). Unit vectors.
+    pub fn perspective_ways(&self, p: Vec2) -> Vec<Vec2> {
+        let Ruler::Perspective { points, .. } = self else { return Vec::new() };
+        let unit = |v: Vec2| {
+            let l = v.length();
+            (l > 1e-6).then(|| v * (1.0 / l))
+        };
+        let mut out: Vec<Vec2> = points.iter().filter_map(|vp| unit(*vp - p)).collect();
+        let level = self.eye_level().map_or(Vec2::new(1.0, 0.0), |(_, u)| u);
+        let up = Vec2::new(-level.y, level.x);
+        match points.len() {
+            1 => out.extend([level, up]),
+            2 => out.push(up),
+            _ => {}
+        }
+        out
+    }
+
+    /// A perspective ruler's eye level: a point on it and its way (across through the first
+    /// point with one, through the first two with more).
+    pub fn eye_level(&self) -> Option<(Vec2, Vec2)> {
+        let Ruler::Perspective { points, .. } = self else { return None };
+        let a = *points.first()?;
+        let way = match points.get(1) {
+            Some(b) if b.distance(a) > 1e-3 => (*b - a) * (1.0 / b.distance(a)),
+            _ => Vec2::new(1.0, 0.0),
+        };
+        Some((a, way))
+    }
+
+    /// A perspective ruler's upright line, square to the eye level (measured: 100 px right of a
+    /// single point; halfway between two; none with three): a point on it and its way.
+    pub fn upright(&self) -> Option<(Vec2, Vec2)> {
+        let Ruler::Perspective { points, .. } = self else { return None };
+        let (_, level) = self.eye_level()?;
+        let up = Vec2::new(-level.y, level.x);
+        match points.as_slice() {
+            [a] => Some((*a + level * ONE_POINT_UPRIGHT, up)),
+            [a, b] => Some(((*a + *b) * 0.5, up)),
+            _ => None,
+        }
+    }
+
+    /// The same perspective ruler with another vanishing point where two guides meet (up to
+    /// three), the guides kept; none when they don't meet or it has three.
+    pub fn with_vanishing_point(&self, a: (Vec2, Vec2), b: (Vec2, Vec2)) -> Option<Ruler> {
+        let vp = Ruler::meeting(a.0, a.1, b.0, b.1)?;
+        let (mut points, mut guides) = match self {
+            Ruler::Perspective { points, guides } => (points.clone(), guides.clone()),
+            _ => (Vec::new(), Vec::new()),
+        };
+        if points.len() >= 3 {
+            return None;
+        }
+        let k = points.len() as u8;
+        points.push(vp);
+        // each guide through the end of its drag farther from the point
+        for (p, q) in [a, b] {
+            guides.push((k, if p.distance(vp) > q.distance(vp) { p } else { q }));
+        }
+        Some(Ruler::Perspective { points, guides })
+    }
+
+    /// The same perspective ruler with vanishing point `k` moved to `to` (its guides keeping their
+    /// ways: their points moved with it).
+    pub fn with_point_moved(&self, k: usize, to: Vec2) -> Ruler {
+        let Ruler::Perspective { points, guides } = self else { return self.clone() };
+        let Some(from) = points.get(k).copied() else { return self.clone() };
+        let d = to - from;
+        let mut points = points.clone();
+        if let Some(p) = points.get_mut(k) {
+            *p = to;
+        }
+        let guides = guides.iter().map(|(i, g)| (*i, if usize::from(*i) == k { *g + d } else { *g })).collect();
+        Ruler::Perspective { points, guides }
+    }
+
+    /// The same perspective ruler with its eye level moved square to itself by `by` (its first two
+    /// points and their guides with it).
+    pub fn with_eye_level_moved(&self, by: f32) -> Ruler {
+        let Some((_, level)) = self.eye_level() else { return self.clone() };
+        let Ruler::Perspective { points, .. } = self else { return self.clone() };
+        let shift = Vec2::new(-level.y, level.x) * by;
+        let mut out = self.clone();
+        for k in 0..points.len().min(2) {
+            if let Some(p) = points.get(k) {
+                out = out.with_point_moved(k, *p + shift);
+            }
+        }
+        out
+    }
+
+    /// A polygon figure ruler's corners (canvas): a rectangle's box corners, or a regular polygon
+    /// with a corner at the top stretched to fill its box (measured), turned.
+    fn polygon_corners(centre: Vec2, radii: Vec2, angle: f32, corners: u8, rect: bool) -> Vec<Vec2> {
+        let unit: Vec<Vec2> = if rect {
+            vec![Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)]
+        } else {
+            let n = corners.clamp(MIN_CORNERS, MAX_CORNERS);
+            let raw: Vec<Vec2> = (0..n)
+                .map(|k| {
+                    let t = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * f32::from(k) / f32::from(n);
+                    Vec2::new(t.cos(), t.sin())
+                })
+                .collect();
+            let (x0, x1, y0, y1) = raw.iter().fold((f32::MAX, f32::MIN, f32::MAX, f32::MIN), |(a, b, c, d), p| {
+                (a.min(p.x), b.max(p.x), c.min(p.y), d.max(p.y))
+            });
+            let fit = |v: f32, lo: f32, hi: f32| if hi - lo > 1e-6 { 2.0 * (v - lo) / (hi - lo) - 1.0 } else { 0.0 };
+            raw.iter().map(|p| Vec2::new(fit(p.x, x0, x1), fit(p.y, y0, y1))).collect()
+        };
+        let (s, c) = angle.sin_cos();
+        unit.iter()
+            .map(|u| {
+                let (x, y) = (u.x * radii.x, u.y * radii.y);
+                centre + Vec2::new(x * c - y * s, x * s + y * c)
+            })
+            .collect()
+    }
+
+    /// The line it draws and strokes follow, as points (none for straight, symmetry and
+    /// perspective rulers, whose lines run on without end).
     pub fn path(&self) -> Vec<Vec2> {
         match self {
+            Ruler::Polyline { points } => points.clone(),
+            Ruler::Bezier { anchors } => {
+                let mut out = Vec::with_capacity(anchors.len() * SPAN_STEPS + 1);
+                for w in anchors.windows(2) {
+                    let [(a0, h0), (a1, h1)] = w else { continue };
+                    let into = *a1 * 2.0 - *h1;
+                    for k in 0..SPAN_STEPS {
+                        let t = k as f32 / SPAN_STEPS as f32;
+                        let u = 1.0 - t;
+                        out.push(
+                            *a0 * (u * u * u) + *h0 * (3.0 * u * u * t) + into * (3.0 * u * t * t) + *a1 * (t * t * t),
+                        );
+                    }
+                }
+                out.extend(anchors.last().map(|a| a.0));
+                out
+            }
+            Ruler::Polygon { centre, radii, angle, corners, rect } => {
+                let mut c = Ruler::polygon_corners(*centre, *radii, *angle, *corners, *rect);
+                c.extend(c.first().copied());
+                c
+            }
             Ruler::Curve { points } => {
                 let n = points.len();
                 let at = |i: isize| points.get(i.clamp(0, n as isize - 1) as usize).copied().unwrap_or(Vec2::ZERO);
@@ -122,6 +351,7 @@ impl Ruler {
                 let q = self.project(p);
                 (q, q.distance(p))
             }
+            Ruler::Perspective { .. } => (p, f32::INFINITY),
             _ => nearest_on(&self.path(), p).unwrap_or((p, f32::INFINITY)),
         }
     }
@@ -135,6 +365,27 @@ impl Ruler {
                 Ruler::Symmetry { a: f(*a), b: f(*b), lines: *lines, mirror: *mirror }
             }
             Ruler::Curve { points } => Ruler::Curve { points: points.iter().map(|p| f(*p)).collect() },
+            Ruler::Polyline { points } => Ruler::Polyline { points: points.iter().map(|p| f(*p)).collect() },
+            Ruler::Bezier { anchors } => {
+                Ruler::Bezier { anchors: anchors.iter().map(|(a, h)| (f(*a), f(*h))).collect() }
+            }
+            Ruler::Perspective { points, guides } => Ruler::Perspective {
+                points: points.iter().map(|p| f(*p)).collect(),
+                guides: guides.iter().map(|(k, g)| (*k, f(*g))).collect(),
+            },
+            Ruler::Polygon { centre, radii, angle, corners, rect } => {
+                let (s, c) = angle.sin_cos();
+                let o = f(*centre);
+                let ax = f(*centre + Vec2::new(c, s) * radii.x) - o;
+                let ay = f(*centre + Vec2::new(-s, c) * radii.y) - o;
+                Ruler::Polygon {
+                    centre: o,
+                    radii: Vec2::new(ax.length(), ay.length()),
+                    angle: ax.y.atan2(ax.x),
+                    corners: *corners,
+                    rect: *rect,
+                }
+            }
             Ruler::Ellipse { centre, radii, angle } => {
                 let (s, c) = angle.sin_cos();
                 let o = f(*centre);
@@ -259,6 +510,97 @@ mod tests {
         if let Ruler::Ellipse { centre, radii, .. } = r.mapped(|p| p * 2.0) {
             assert!(centre.distance(Vec2::new(200.0, 200.0)) < 1e-3 && (radii.x - 120.0).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn polyline_bezier_and_polygon_rulers_draw_as_measured() {
+        let pts = vec![Vec2::new(200.0, 150.0), Vec2::new(500.0, 300.0), Vec2::new(800.0, 150.0)];
+        let poly = Ruler::Polyline { points: pts.clone() };
+        assert_eq!(poly.path(), pts);
+        let (q, d) = poly.nearest(Vec2::new(350.0, 300.0));
+        assert!(d < 70.0 && q.y < 300.0);
+        // the Bézier leaves its first anchor toward its handle, comes into the next from the
+        // mirror of its handle (measured)
+        let b = Ruler::Bezier {
+            anchors: vec![
+                (Vec2::new(200.0, 500.0), Vec2::new(300.0, 420.0)),
+                (Vec2::new(600.0, 600.0), Vec2::new(700.0, 680.0)),
+            ],
+        };
+        let path = b.path();
+        assert_eq!(path.first().copied(), Some(Vec2::new(200.0, 500.0)));
+        assert_eq!(path.last().copied(), Some(Vec2::new(600.0, 600.0)));
+        let early = path[2] - path[0];
+        assert!(early.x > 0.0 && early.y < 0.0, "toward the handle: {early:?}");
+        let late = path[path.len() - 1] - path[path.len() - 3];
+        assert!(late.x > 0.0 && late.y > 0.0, "{late:?}");
+        // the measured hexagon: a corner at the top, stretched to its box
+        let hex = Ruler::Polygon {
+            centre: Vec2::new(1250.0, 850.0),
+            radii: Vec2::new(150.0, 150.0),
+            angle: 0.0,
+            corners: 6,
+            rect: false,
+        };
+        let c = hex.path();
+        assert_eq!(c.len(), 7);
+        for (got, want) in c.iter().zip([(1250.0, 700.0), (1400.0, 775.0), (1400.0, 925.0), (1250.0, 1000.0)]) {
+            assert!(got.distance(Vec2::new(want.0, want.1)) < 0.5, "{got:?} {want:?}");
+        }
+        let rect = Ruler::Polygon {
+            centre: Vec2::new(0.0, 0.0),
+            radii: Vec2::new(10.0, 5.0),
+            angle: 0.0,
+            corners: 4,
+            rect: true,
+        };
+        assert_eq!(rect.path()[0], Vec2::new(-10.0, -5.0));
+    }
+
+    #[test]
+    fn perspective_rulers_are_set_as_measured_and_give_their_ways() {
+        // one point: the middle; strokes toward it, across or down
+        let one = Ruler::perspective(1, 1600, 1200);
+        let Ruler::Perspective { points, guides } = &one else { panic!() };
+        assert_eq!(points, &vec![Vec2::new(800.0, 600.0)]);
+        assert_eq!(guides.len(), 2);
+        assert!(!one.snaps());
+        let ways = one.perspective_ways(Vec2::new(300.0, 300.0));
+        assert_eq!(ways.len(), 3);
+        assert!((ways[0].y / ways[0].x - 0.6).abs() < 1e-4, "toward the point: {ways:?}");
+        assert_eq!(one.upright().map(|u| u.0), Some(Vec2::new(900.0, 600.0)));
+        // two points at the edges on the eye level; strokes toward either or down
+        let two = Ruler::perspective(2, 1600, 1200);
+        assert_eq!(two.ends(), (Vec2::new(0.0, 600.0), Vec2::new(1600.0, 600.0)));
+        assert_eq!(two.perspective_ways(Vec2::new(800.0, 900.0)).len(), 3);
+        assert_eq!(two.upright().map(|u| u.0), Some(Vec2::new(800.0, 600.0)));
+        // three: one more a width above the middle, no plain ways
+        let three = Ruler::perspective(3, 1600, 1200);
+        let Ruler::Perspective { points, .. } = &three else { panic!() };
+        assert_eq!(points[2], Vec2::new(800.0, -1000.0));
+        assert_eq!(three.perspective_ways(Vec2::new(10.0, 10.0)).len(), 3);
+        // a point where two guides meet (measured (885, 556) for these drags)
+        let vp = Ruler::meeting(
+            Vec2::new(200.0, 900.0),
+            Vec2::new(600.0, 700.0),
+            Vec2::new(200.0, 300.0),
+            Vec2::new(600.0, 450.0),
+        )
+        .expect("they meet");
+        assert!(vp.distance(Vec2::new(885.7, 557.1)) < 0.5, "{vp:?}");
+        let added = Ruler::Perspective { points: Vec::new(), guides: Vec::new() }
+            .with_vanishing_point(
+                (Vec2::new(200.0, 900.0), Vec2::new(600.0, 700.0)),
+                (Vec2::new(200.0, 300.0), Vec2::new(600.0, 450.0)),
+            )
+            .expect("added");
+        assert_eq!(added.perspective_ways(Vec2::ZERO).len(), 3);
+        // moved: the point and its guides; the eye level moves both points
+        let moved = two.with_eye_level_moved(-50.0);
+        assert_eq!(moved.ends(), (Vec2::new(0.0, 550.0), Vec2::new(1600.0, 550.0)));
+        let m = one.with_point_moved(0, Vec2::new(700.0, 500.0));
+        assert_eq!(m.ends().0, Vec2::new(700.0, 500.0));
+        assert!(Ruler::meeting(Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0)).is_none());
     }
 
     #[test]

@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use crate::colour::Rgba;
+use crate::geom::Vec2;
 use crate::paint::StrokePaint;
 use crate::raster::Raster;
 use crate::stroke::{PathPoint, lay_path};
@@ -23,6 +24,9 @@ pub struct VectorStroke {
     pub path: Vec<PathPoint>,
     /// Places along the path (indices into it) made control points by hand.
     pub pins: Vec<usize>,
+    /// Control points (path indices) that are corners: the line runs straight into them (one
+    /// added by hand starts as a corner, measured); the others are smooth.
+    pub corners: Vec<usize>,
     pub settings: Arc<BrushSettings>,
     /// Its colours, its own jitter applied.
     pub colour: Rgba,
@@ -42,17 +46,15 @@ impl VectorStroke {
     /// Paints the stroke onto `target`.
     pub fn paint(&self, target: &mut Raster) {
         let dabs = lay_path(&self.settings, &self.path, self.colour, self.sub, self.zoom, self.seed);
+        // a line faded at its control points lays fainter dabs that build up (measured)
         let mut p = StrokePaint::new(target, &self.settings, self.colour, self.seed as u32);
-        if self.path.iter().any(|q| q.opacity < 1.0) {
-            p.cap_each_pixel();
-        }
         p.paint(&dabs, target);
         p.finish(target);
     }
 
     /// The same stroke along part of its path (its own control points dropped).
     fn with_path(&self, path: Vec<PathPoint>) -> VectorStroke {
-        VectorStroke { path, pins: Vec::new(), ..self.clone() }
+        VectorStroke { path, pins: Vec::new(), corners: Vec::new(), ..self.clone() }
     }
 }
 
@@ -61,6 +63,11 @@ impl VectorStroke {
 /// kept sample, dense where the line was drawn slowly).
 pub const CONTROL_TOLERANCE: f32 = 1.5;
 pub const CONTROL_SPACING: f32 = 6.0;
+/// A smooth control point's handles, each a share of the span from its previous to its next
+/// point; a corner's, a share of the line to its neighbour (fitted to the measured bend: mean
+/// 0.9 px over a 500 px span).
+pub const SMOOTH_HANDLE: f32 = 0.235;
+pub const CORNER_HANDLE: f32 = 0.2;
 
 impl VectorStroke {
     /// Its control points: the places along its path (indices into it) the line runs through:
@@ -158,12 +165,106 @@ impl VectorStroke {
         }))
     }
 
+    /// Whether control point `k` (of `controls`) is a corner: an end, or one made a corner.
+    fn is_corner(&self, controls: &[usize], k: usize) -> bool {
+        k == 0 || k + 1 >= controls.len() || controls.get(k).is_some_and(|c| self.corners.contains(c))
+    }
+
+    /// Control point `k`'s handles (coming in, going out), canvas pixels: a smooth point's along
+    /// the way from its previous to its next point, each [`SMOOTH_HANDLE`] of that span; a
+    /// corner's along the line to each neighbour, [`CORNER_HANDLE`] of it (fitted to the measured
+    /// bend).
+    fn handles(&self, controls: &[usize], k: usize) -> (Vec2, Vec2) {
+        let at = |j: usize| controls.get(j).and_then(|i| self.path.get(*i)).map(|p| Vec2::new(p.x, p.y));
+        let Some(p) = at(k) else { return (Vec2::ZERO, Vec2::ZERO) };
+        let prev = k.checked_sub(1).and_then(at);
+        let next = at(k + 1);
+        if !self.is_corner(controls, k)
+            && let (Some(a), Some(b)) = (prev, next)
+        {
+            let d = (b - a) * SMOOTH_HANDLE;
+            return (p - d, p + d);
+        }
+        let toward = |q: Option<Vec2>| q.map_or(p, |q| p + (q - p) * CORNER_HANDLE);
+        (toward(prev), toward(next))
+    }
+
+    /// The path between control points `k` and `k + 1` laid again along the cubic curve their
+    /// handles make, as many samples as it had (their widths and fades running evenly between).
+    fn reshape_span(&mut self, controls: &[usize], k: usize) {
+        let (Some(&a), Some(&b)) = (controls.get(k), controls.get(k + 1)) else { return };
+        if b <= a + 1 {
+            return;
+        }
+        let (Some(pa), Some(pb)) = (self.path.get(a).copied(), self.path.get(b).copied()) else { return };
+        let p0 = Vec2::new(pa.x, pa.y);
+        let p3 = Vec2::new(pb.x, pb.y);
+        let p1 = self.handles(controls, k).1;
+        let p2 = self.handles(controls, k + 1).0;
+        let n = (b - a) as f32;
+        for i in a + 1..b {
+            let t = (i - a) as f32 / n;
+            let u = 1.0 - t;
+            let q = p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t);
+            let mut s = pa.lerp(&pb, t);
+            if let Some(old) = self.path.get(i) {
+                // what was set along the line (its widths and fades) stays
+                s.scale = old.scale;
+                s.opacity = old.opacity;
+            }
+            s.x = q.x;
+            s.y = q.y;
+            if let Some(slot) = self.path.get_mut(i) {
+                *slot = s;
+            }
+        }
+    }
+
+    /// The same line with control point `k` turned from a corner into a smooth point or back (the
+    /// control point tool's Switch corner): the line bends smoothly through a smooth point, runs
+    /// straight into a corner (measured). The ends stay as they are.
+    pub fn with_corner_switched(&self, k: usize) -> VectorStroke {
+        let controls = self.controls();
+        let Some(&at) = controls.get(k) else { return self.clone() };
+        if k == 0 || k + 1 >= controls.len() {
+            return self.clone();
+        }
+        let mut out = self.clone();
+        if let Some(i) = out.corners.iter().position(|c| *c == at) {
+            out.corners.remove(i);
+        } else {
+            out.corners.push(at);
+        }
+        if !out.pins.contains(&at) {
+            // a point switched by hand stays a point
+            out.pins.push(at);
+        }
+        let controls = out.controls();
+        if let Some(k) = controls.iter().position(|c| *c == at) {
+            for span in k.saturating_sub(1)..=k {
+                out.reshape_span(&controls, span);
+            }
+        }
+        out
+    }
+
     /// The same line with control point `k` (of [`VectorStroke::controls`]) moved by (`dx`,
-    /// `dy`): the path runs straight from its neighbouring control points to it, the neighbours
-    /// staying put (measured).
+    /// `dy`): a corner's line runs straight from its neighbouring control points to it; a smooth
+    /// point's bends smoothly through it (measured); the neighbours stay put.
     pub fn with_control_moved(&self, k: usize, dx: f32, dy: f32) -> VectorStroke {
         let controls = self.controls();
         let Some(&at) = controls.get(k) else { return self.clone() };
+        if !self.is_corner(&controls, k) {
+            let mut out = self.clone();
+            if let Some(p) = out.path.get_mut(at) {
+                p.x += dx;
+                p.y += dy;
+            }
+            for span in k.saturating_sub(1)..=k {
+                out.reshape_span(&controls, span);
+            }
+            return out;
+        }
         let from = k.checked_sub(1).and_then(|j| controls.get(j)).copied().unwrap_or(at);
         let to = controls.get(k + 1).copied().unwrap_or(at);
         let mut out = self.clone();
@@ -216,7 +317,7 @@ impl VectorStroke {
             i + 1
         } else {
             out.path.insert(i + 1, a.lerp(b, t));
-            for p in &mut out.pins {
+            for p in out.pins.iter_mut().chain(out.corners.iter_mut()) {
                 if *p > i {
                     *p += 1;
                 }
@@ -225,6 +326,10 @@ impl VectorStroke {
         };
         if !out.pins.contains(&at) {
             out.pins.push(at);
+        }
+        // added by hand: a corner (measured: drawn as a square)
+        if !out.corners.contains(&at) {
+            out.corners.push(at);
         }
         let k = out.controls().iter().position(|c| *c == at)?;
         Some((out, k))
@@ -251,8 +356,11 @@ impl VectorStroke {
         let mut out = self.clone();
         out.path.drain(lo..hi.min(out.path.len()));
         let gone = hi - lo;
-        out.pins =
-            out.pins.iter().filter(|p| **p < lo || **p >= hi).map(|p| if *p >= hi { *p - gone } else { *p }).collect();
+        let keep = |v: &[usize]| -> Vec<usize> {
+            v.iter().filter(|p| **p < lo || **p >= hi).map(|p| if *p >= hi { *p - gone } else { *p }).collect()
+        };
+        out.pins = keep(&out.pins);
+        out.corners = keep(&out.corners);
         (out.path.len() >= 2).then_some(out)
     }
 
@@ -281,18 +389,30 @@ impl VectorStroke {
         out
     }
 
-    /// The same line `factor` times as wide at control point `k`, tapering to its neighbours
-    /// (the control point tool's Adjust line width).
-    pub fn with_width_at(&self, k: usize, factor: f32) -> VectorStroke {
-        let factor = if factor.is_finite() { factor.max(0.0) } else { 1.0 };
-        self.with_near_control(k, |p, w| p.scale = (p.scale * (1.0 + (factor - 1.0) * w)).clamp(0.0, 10.0))
+    /// The same line widened at control point `k` by `by` (a share of its size; less than 0
+    /// narrows), tapering straight to its neighbouring points (the control point tool's Adjust
+    /// line width: measured, the drags add up).
+    pub fn with_width_added(&self, k: usize, by: f32) -> VectorStroke {
+        let by = if by.is_finite() { by } else { 0.0 };
+        let base = self.controls().get(k).and_then(|i| self.path.get(*i)).map_or(1.0, |p| p.scale);
+        let to = (base + by).clamp(0.0, 10.0);
+        self.with_near_control(k, |p, w| p.scale = (p.scale + (to - base) * w).clamp(0.0, 10.0))
     }
 
-    /// The same line `factor` times as opaque at control point `k`, tapering to its neighbours
-    /// (the control point tool's Adjust opacity).
-    pub fn with_opacity_at(&self, k: usize, factor: f32) -> VectorStroke {
-        let factor = if factor.is_finite() { factor.max(0.0) } else { 1.0 };
-        self.with_near_control(k, |p, w| p.opacity = (p.opacity * (1.0 + (factor - 1.0) * w)).clamp(0.0, 1.0))
+    /// The same line strengthened at control point `k` by `by` (a share of its opacity; less than
+    /// 0 fades), tapering straight to its neighbouring points (the control point tool's Adjust
+    /// opacity: measured).
+    pub fn with_opacity_added(&self, k: usize, by: f32) -> VectorStroke {
+        let by = if by.is_finite() { by } else { 0.0 };
+        let base = self.controls().get(k).and_then(|i| self.path.get(*i)).map_or(1.0, |p| p.opacity);
+        let to = (base + by).clamp(0.0, 1.0);
+        self.with_near_control(k, |p, w| p.opacity = (p.opacity + (to - base) * w).clamp(0.0, 1.0))
+    }
+
+    /// Whether control point `k` (of [`VectorStroke::controls`]) is drawn as a corner (a square):
+    /// an end or a corner.
+    pub fn corner_at(&self, k: usize) -> bool {
+        self.is_corner(&self.controls(), k)
     }
 
     /// The line cut in two at control point `k` (the control point tool's Split line): the part
@@ -302,8 +422,13 @@ impl VectorStroke {
         if at == 0 || at + 1 >= self.path.len() {
             return None;
         }
-        let first = self.with_path(self.path.get(..=at)?.to_vec());
-        let second = self.with_path(self.path.get(at..)?.to_vec());
+        let mut first = self.with_path(self.path.get(..=at)?.to_vec());
+        let mut second = self.with_path(self.path.get(at..)?.to_vec());
+        // the points set by hand stay with their halves
+        first.pins = self.pins.iter().copied().filter(|p| *p < at).collect();
+        first.corners = self.corners.iter().copied().filter(|p| *p < at).collect();
+        second.pins = self.pins.iter().filter(|p| **p > at).map(|p| p - at).collect();
+        second.corners = self.corners.iter().filter(|p| **p > at).map(|p| p - at).collect();
         Some((first, second))
     }
 
@@ -574,6 +699,7 @@ mod tests {
         Arc::new(VectorStroke {
             path,
             pins: Vec::new(),
+            corners: Vec::new(),
             settings: Arc::new(settings),
             colour: Rgba::BLACK,
             sub: Rgba::WHITE,
@@ -605,11 +731,11 @@ mod tests {
         assert!(short.with_control_removed(0).is_none());
         // wider and fainter at a point, falling off to its neighbours
         let c = s.controls();
-        let wide = s.with_width_at(7, 2.0);
+        let wide = s.with_width_added(7, 1.0);
         assert_eq!((wide.path[c[7]].scale, wide.path[c[6]].scale, wide.path[c[8]].scale), (2.0, 1.0, 1.0));
-        let faint = s.with_opacity_at(7, 0.5);
-        assert_eq!(faint.path[c[7]].opacity, 0.5);
-        assert!(faint.path[c[7] + 1].opacity > 0.5 && faint.path[c[7] + 1].opacity < 1.0 || c[8] == c[7] + 1);
+        let faint = s.with_opacity_added(7, -0.95);
+        assert!((faint.path[c[7]].opacity - 0.05).abs() < 1e-5);
+        assert!(faint.path[c[7] + 1].opacity > 0.05 && faint.path[c[7] + 1].opacity < 1.0 || c[8] == c[7] + 1);
         // and its picture shows it: fainter there than elsewhere
         let mut plain = Raster::new(120, 100);
         s.paint(&mut plain);
@@ -659,6 +785,42 @@ mod tests {
         assert_eq!((m.path[40].x, m.path[40].y), (200.0, 51.0));
         assert!((m.settings.size_px() - s.settings.size_px() * 2.0).abs() < 1e-4);
         assert_eq!(s.bounds(), Some((0.0, 50.0, 100.0, 50.0)));
+    }
+
+    #[test]
+    fn a_smooth_point_bends_its_line_as_measured() {
+        // measured: a 1000 px line, its middle point moved up 150 and made smooth, the ends
+        // corners; the bend's height every 50 to 100 px along (±3 px)
+        let mut s = (*stroke((300.0, 600.0), (1300.0, 600.0))).clone();
+        s.path = (0..=1000).map(|i| point(300.0 + i as f32, 600.0)).collect();
+        if let Some(p) = s.path.get_mut(500) {
+            p.y -= 150.0;
+        }
+        let controls = vec![0, 500, 1000];
+        s.reshape_span(&controls, 0);
+        s.reshape_span(&controls, 1);
+        let y_at =
+            |x: f32| s.path.iter().min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs())).map_or(f32::NAN, |p| p.y);
+        for (x, y) in [
+            (360.0, 573.7),
+            (415.0, 550.9),
+            (515.0, 508.1),
+            (620.0, 472.7),
+            (725.0, 453.0),
+            (835.0, 450.9),
+            (940.0, 463.5),
+            (1050.0, 494.9),
+            (1155.0, 538.2),
+            (1260.0, 582.6),
+        ] {
+            assert!((y_at(x) - y).abs() < 3.0, "at {x}: {} not {y}", y_at(x));
+        }
+        // made a corner, the line runs straight into it
+        s.corners.push(500);
+        let mut straight = s.clone();
+        straight.reshape_span(&controls, 0);
+        let mid = straight.path.iter().find(|p| (p.x - 550.0).abs() < 0.5).map_or(f32::NAN, |p| p.y);
+        assert!((mid - 525.0).abs() < 1.0, "{mid}");
     }
 
     #[test]

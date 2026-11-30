@@ -188,6 +188,9 @@ pub struct Layer {
     pub rulers: Vec<crate::rulers::Ruler>,
     /// A text layer's text.
     pub text: Option<TextBox>,
+    /// A frame folder's frames (its mask their insides, its pixels their border lines, drawn over
+    /// what it holds).
+    pub frame: Option<crate::frames::FrameBorder>,
 }
 
 impl Layer {
@@ -218,6 +221,7 @@ impl Layer {
             correction: None,
             rulers: Vec::new(),
             text: None,
+            frame: None,
         }
     }
 
@@ -380,6 +384,14 @@ impl Document {
         id
     }
 
+    /// Adds a clear raster layer at the very bottom (right above the paper); returns its id.
+    pub fn add_layer_at_bottom(&mut self) -> LayerId {
+        let layer = self.make(LayerKind::Raster);
+        let id = layer.id;
+        self.layers.insert(0, layer);
+        id
+    }
+
     /// Adds a new layer of `kind` just above `above` (in its folder; at the top when there is no
     /// such layer); returns its id.
     pub fn add_above(&mut self, above: Option<LayerId>, kind: LayerKind) -> LayerId {
@@ -443,6 +455,61 @@ impl Document {
         l.correction = Some(correction);
         l.mask = Some(Mask::clear(self.width, self.height));
         self.place_above(above, l)
+    }
+
+    /// Adds a frame folder holding `border`'s frames above `above` (measured: "Frame n", 100 %
+    /// Normal, open), with a raster layer inside when `raster` (the one to draw on) over a white
+    /// fill layer "Frame background n" when `background`. Its id and the raster layer's.
+    pub fn add_frame_folder(
+        &mut self,
+        above: Option<LayerId>,
+        border: crate::frames::FrameBorder,
+        raster: bool,
+        background: bool,
+    ) -> (LayerId, Option<LayerId>) {
+        let mut names = Vec::new();
+        visit(&self.layers, 0, &mut |_, x| names.push(x.name.clone()));
+        let next = |base: &str| (1..).find(|n| !names.contains(&format!("{base} {n}"))).unwrap_or(1);
+        let mut folder = self.make(LayerKind::Folder);
+        folder.name = format!("Frame {}", next("Frame"));
+        if background {
+            let mut back = self.make(LayerKind::Fill);
+            back.name = format!("Frame background {}", next("Frame background"));
+            back.fill = Rgba::WHITE;
+            folder.children.push(back);
+        }
+        let inner = raster.then(|| self.make(LayerKind::Raster));
+        let inner_id = inner.as_ref().map(|l| l.id);
+        folder.children.extend(inner);
+        folder.frame = Some(border);
+        let id = self.place_above(above, folder);
+        self.refresh_frame(id);
+        (id, inner_id)
+    }
+
+    /// A frame folder's mask and border lines drawn again from its frames.
+    pub fn refresh_frame(&mut self, id: LayerId) {
+        let (w, h) = (self.width, self.height);
+        let Some(l) = self.layer_mut(id) else { return };
+        let Some(f) = l.frame.as_ref() else { return };
+        let (hidden, lines) = (f.hidden(w, h), f.lines(w, h));
+        l.pixels = lines;
+        match l.mask.as_mut() {
+            Some(m) => m.hidden = hidden,
+            None => l.mask = Some(Mask { hidden, enabled: true, linked: true }),
+        }
+    }
+
+    /// The frame folder holding layer `id`, or `id` itself when it is one (the nearest).
+    pub fn frame_folder_of(&self, id: LayerId) -> Option<LayerId> {
+        let mut at = Some(id);
+        while let Some(i) = at {
+            if self.layer(i).is_some_and(|l| l.frame.is_some()) {
+                return Some(i);
+            }
+            at = self.place(i).and_then(|p| p.parent);
+        }
+        None
     }
 
     /// Adds a text layer of `text` above `above`, named by what it says; its pixels drawn.

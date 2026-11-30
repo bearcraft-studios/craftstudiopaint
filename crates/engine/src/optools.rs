@@ -19,6 +19,8 @@ pub mod item {
     pub const ASPECT: u32 = 3310;
     pub const ADJUST_ANGLE: u32 = 3212;
     pub const MAGNETIC: u32 = 3700;
+    pub const MAGNET_LEVEL: u32 = 3701;
+    pub const MAGNET_VECTOR: u32 = 3702;
     pub const LASSO_MODE: u32 = 3600;
     pub const CONNECTED: u32 = 5200;
     pub const CLOSE_GAP: u32 = 5101;
@@ -76,10 +78,17 @@ pub struct SelectTool {
     pub fixed_aspect: bool,
     pub aspect: (f32, f32),
     pub adjust_angle: bool,
+    /// The lasso snaps (the magnetic lasso, measured: onto vector lines' paths).
     pub magnetic: bool,
     /// The lasso takes several strokes (else one).
     pub lasso_multi: bool,
+    /// The magnetic lasso snaps onto vector paths (measured: on at first).
+    pub magnet_vectors: bool,
 }
+
+/// How far (canvas pixels) the magnetic lasso's presses snap onto a vector line's path (measured:
+/// 140 px snapped, 350 didn't; stored 200).
+pub const MAGNET_REACH: f32 = 200.0;
 
 /// Which layers "refer multiple" looks at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -299,6 +308,15 @@ impl OpSettings {
                 SelectShape::Rectangle | SelectShape::Ellipse => {
                     vec![SELECT_MODE, ASPECT, ADJUST_ANGLE, crate::subtool::item::ANTI_ALIASING]
                 }
+                // the magnetic lasso's section open, the lasso's folded (measured)
+                SelectShape::Lasso if s.magnetic => vec![
+                    SELECT_MODE,
+                    MAGNETIC,
+                    MAGNET_LEVEL,
+                    MAGNET_VECTOR,
+                    LASSO_MODE,
+                    crate::subtool::item::ANTI_ALIASING,
+                ],
                 SelectShape::Lasso => vec![SELECT_MODE, MAGNETIC, LASSO_MODE, crate::subtool::item::ANTI_ALIASING],
                 SelectShape::Polyline => vec![SELECT_MODE, crate::subtool::item::ANTI_ALIASING],
                 // measured
@@ -408,6 +426,7 @@ fn pen(mode: SelectMode) -> OpSettings {
         adjust_angle: false,
         magnetic: false,
         lasso_multi: false,
+        magnet_vectors: true,
     })
 }
 
@@ -431,6 +450,22 @@ fn select(shape: SelectShape, anti_aliasing: AntiAliasing) -> OpSettings {
         adjust_angle: false,
         magnetic: false,
         lasso_multi: false,
+        magnet_vectors: true,
+    })
+}
+
+/// The magnetic lasso (measured: snapping on, several presses, anti-aliasing middle).
+fn magnetic_lasso() -> OpSettings {
+    OpSettings::Select(SelectTool {
+        shape: SelectShape::Lasso,
+        mode: SelectMode::New,
+        anti_aliasing: AntiAliasing::Middle,
+        fixed_aspect: false,
+        aspect: (1.0, 1.0),
+        adjust_angle: false,
+        magnetic: true,
+        lasso_multi: true,
+        magnet_vectors: true,
     })
 }
 
@@ -533,6 +568,7 @@ pub fn tools() -> Vec<OpToolDef> {
                 pen_sub("Selection pen", SelectMode::Add),
                 pen_sub("Erase selection", SelectMode::Remove),
                 sub("Shrink selection", select(SelectShape::Shrink, AntiAliasing::None)),
+                sub("Magnetic lasso", magnetic_lasso()),
             ],
         },
         OpToolDef {
@@ -654,7 +690,16 @@ mod tests {
         let subs: Vec<&str> = t[0].sub_tools.iter().map(|s| s.name).collect();
         assert_eq!(
             subs,
-            ["Lasso", "Rectangle", "Ellipse", "Polyline", "Selection pen", "Erase selection", "Shrink selection"]
+            [
+                "Lasso",
+                "Rectangle",
+                "Ellipse",
+                "Polyline",
+                "Selection pen",
+                "Erase selection",
+                "Shrink selection",
+                "Magnetic lasso"
+            ]
         );
         // the rectangle hard-edged, the others smoothed (measured)
         let aa: Vec<AntiAliasing> = t[0]
@@ -674,7 +719,8 @@ mod tests {
                 AntiAliasing::Middle,
                 AntiAliasing::None,
                 AntiAliasing::None,
-                AntiAliasing::None
+                AntiAliasing::None,
+                AntiAliasing::Middle
             ]
         );
         // the pens: adding and taking away, a 30 px brush steadied at 2 (measured)

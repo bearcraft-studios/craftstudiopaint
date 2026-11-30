@@ -14,6 +14,7 @@ pub mod fills;
 pub mod filters;
 pub mod flood;
 pub mod fonts;
+pub mod frames;
 pub mod geom;
 pub mod gradmap;
 pub mod history;

@@ -219,6 +219,23 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
             }
         }
         place(base, &own, back, tx, ty);
+        if base.frame.as_ref().is_some_and(|f| f.draw) {
+            frame_lines(base, back, tx, ty);
+        }
+    }
+}
+
+/// A frame folder's border lines (its own pixels) over what it shows, by its opacity, outside
+/// its mask too (measured: the line centred on the frame's edge shows whole).
+fn frame_lines(folder: &Layer, back: &mut Buf, tx: u32, ty: u32) {
+    let Some(tile) = folder.pixels.tile(tx, ty) else { return };
+    let fade = folder.opacity.clamp(0.0, 1.0);
+    for (b, p) in back.iter_mut().zip(tile.px.as_chunks::<4>().0) {
+        let s = p.map(|v| f32::from(v) / 255.0);
+        let a = s[3] * fade;
+        if a > 0.0 {
+            *b = blend::layer_over(BlendMode::Normal, *b, blend::straight(s), a, false);
+        }
     }
 }
 
@@ -250,7 +267,11 @@ fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
 
 /// Whether a layer has no effect of its own (a tone or a layer colour).
 fn plain(layer: &Layer) -> bool {
-    layer.tone.is_none() && !layer.colour.on && !layer.border.on && layer.expression == Expression::Colour
+    layer.tone.is_none()
+        && !layer.colour.on
+        && !layer.border.on
+        && layer.expression == Expression::Colour
+        && layer.frame.is_none()
 }
 
 /// A layer's own pixels in a tile (a folder's layers worked out on their own), its tone and layer

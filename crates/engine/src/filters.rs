@@ -9,6 +9,9 @@
 //!   it.
 //! - **Sharpen**: each pixel pushed away from its four neighbours' mean (by a quarter of the
 //!   difference times 4, or 0.8 of it for **sharpen more**), rounded down.
+//! - **Unsharp mask**: each channel pushed from its gaussian blur (σ = 0.3 × the radius) by the
+//!   strength / 100, only where it differs from the blur by more than the threshold (fitted to
+//!   the measured pixels within a level).
 //! - **Adjust line width**: the drawn pixels grown or thinned by half the scale (rounded up) on
 //!   every side, hard edged, new pixels taking the colour of the drawing next to them.
 //!
@@ -51,6 +54,12 @@ pub enum Filter {
     },
     Sharpen,
     SharpenMore,
+    /// Radius, strength and threshold, each 0..255.
+    Unsharp {
+        radius: f32,
+        strength: f32,
+        threshold: f32,
+    },
     /// Thicken (else thin) by `scale` pixels across; `at_least_one` keeps every line at least a
     /// pixel wide.
     LineWidth {
@@ -71,6 +80,7 @@ impl Filter {
             Filter::Radial { .. } => "Radial blur",
             Filter::Sharpen => "Sharpen",
             Filter::SharpenMore => "Sharpen more",
+            Filter::Unsharp { .. } => "Unsharp mask",
             Filter::LineWidth { .. } => "Adjust line width",
         }
     }
@@ -99,6 +109,11 @@ impl Filter {
             }
             Filter::Sharpen => img.sharpen(0.25),
             Filter::SharpenMore => img.sharpen(0.8),
+            Filter::Unsharp { radius, strength, threshold } => img.unsharp(
+                0.3 * radius.clamp(0.0, 255.0),
+                strength.clamp(0.0, 255.0) / 100.0,
+                threshold.clamp(0.0, 255.0),
+            ),
             Filter::LineWidth { thicken, scale, at_least_one } => {
                 img.line_width(*thicken, (scale.clamp(0.0, 100.0) / 2.0).ceil() as usize, *at_least_one)
             }
@@ -193,8 +208,43 @@ impl Image {
         out
     }
 
+    /// Each channel pushed from its gaussian blur of `sigma` by `amount` × the difference, where
+    /// that differs by more than `threshold` (the unsharp mask, measured).
+    fn unsharp(&self, sigma: f32, amount: f32, threshold: f32) -> Vec<u8> {
+        if sigma <= 0.0 || amount <= 0.0 {
+            return self.px.clone();
+        }
+        let blurred = self.gaussian_planes(sigma);
+        let mut out = self.px.clone();
+        for (c, plane) in blurred.iter().enumerate() {
+            for (i, b) in plane.iter().enumerate() {
+                let Some(o) = out.get_mut(i * 4 + c) else { continue };
+                let v = f32::from(*o);
+                let d = v - b;
+                if d.abs() > threshold {
+                    *o = (v + amount * d).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        out
+    }
+
     /// A gaussian blur of `sigma` pixels: exact for small ones, three box blurs for big ones.
     fn gaussian(&self, sigma: f32) -> Vec<u8> {
+        let planes = self.gaussian_planes(sigma);
+        let mut out = vec![0u8; self.w * self.h * 4];
+        for (c, p) in planes.iter().enumerate() {
+            for (i, v) in p.iter().enumerate() {
+                if let Some(o) = out.get_mut(i * 4 + c) {
+                    *o = v.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        out
+    }
+
+    /// Each channel blurred by a gaussian of `sigma` pixels, unrounded.
+    fn gaussian_planes(&self, sigma: f32) -> Vec<Vec<f32>> {
         let mut planes: Vec<Vec<f32>> = (0..4)
             .map(|c| (0..self.w * self.h).map(|i| f32::from(self.px.get(i * 4 + c).copied().unwrap_or(0))).collect())
             .collect();
@@ -229,15 +279,7 @@ impl Image {
                 }
             }
         }
-        let mut out = vec![0u8; self.w * self.h * 4];
-        for (c, p) in planes.iter().enumerate() {
-            for (i, v) in p.iter().enumerate() {
-                if let Some(o) = out.get_mut(i * 4 + c) {
-                    *o = v.round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
-        out
+        planes
     }
 
     /// Each pixel the mean of samples along `towards(x, y)` (the smear's full length and
@@ -419,6 +461,37 @@ mod tests {
 
     fn col(r: &Raster, x: u32, ys: std::ops::Range<u32>) -> Vec<u8> {
         ys.map(|y| r.pixel(x, y)[0]).collect()
+    }
+
+    #[test]
+    fn the_unsharp_mask_matches_the_measured_edges() {
+        // measured on a step from 96 to 160 (radius 5, strength 100): 94 87 73 | 184 170 163
+        let mut r = Raster::new(128, 8);
+        for y in 0..8 {
+            for x in 0..128 {
+                let v = if x < 64 { 96 } else { 160 };
+                r.set_pixel(x, y, [v, v, v, 255]);
+            }
+        }
+        let f = Filter::Unsharp { radius: 5.0, strength: 100.0, threshold: 0.0 };
+        let out = f.apply(&r, None);
+        let row: Vec<i32> = (61..67).map(|x| i32::from(out.pixel(x, 4)[0])).collect();
+        for (got, want) in row.iter().zip([94, 87, 73, 184, 170, 163]) {
+            assert!((got - want).abs() <= 1, "{row:?}");
+        }
+        // a threshold above the difference: nothing changes
+        let none = Filter::Unsharp { radius: 5.0, strength: 100.0, threshold: 40.0 }.apply(&r, None);
+        assert_eq!(none.pixel(63, 4), r.pixel(63, 4));
+        // radius 0 or strength 0: nothing
+        assert_eq!(
+            Filter::Unsharp { radius: 0.0, strength: 100.0, threshold: 0.0 }.apply(&r, None).pixel(63, 4),
+            r.pixel(63, 4)
+        );
+        assert_eq!(
+            Filter::Unsharp { radius: 5.0, strength: 0.0, threshold: 0.0 }.apply(&r, None).pixel(63, 4),
+            r.pixel(63, 4)
+        );
+        assert_eq!(f.name(), "Unsharp mask");
     }
 
     #[test]

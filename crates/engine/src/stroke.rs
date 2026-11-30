@@ -86,8 +86,8 @@ pub struct PathPoint {
     /// The stabilization's end taper, or a vector line's width set at a control point: a share
     /// of the size (1: none).
     pub scale: f32,
-    /// A share of the stroke's opacity here (1: as set; a vector line's opacity set at a control
-    /// point).
+    /// A share of the dabs' density here (1: as set; a vector line's opacity set at a control
+    /// point: its dabs build up).
     pub opacity: f32,
 }
 
@@ -675,18 +675,16 @@ impl Walker {
             size = size.max(1.0);
         }
         let share = self.gap_share(s, &input(1), io(target::INTERVAL));
-        let mut flow = tip.flow / 100.0 * tip.flow_effector.factor(&input(2)) * io(target::FLOW);
+        // a vector line faded at a control point lays fainter dabs that build up (measured)
+        let mut flow =
+            tip.flow / 100.0 * tip.flow_effector.factor(&input(2)) * io(target::FLOW) * p.opacity.clamp(0.0, 1.0);
         if tip.adjust_flow_by_gap {
             // each dab's density follows the gap actually laid (measured)
             let floor = if stroke.gap.automatic_share().is_some() { AUTO_MIN_STEP } else { MIN_STEP };
             let laid = share.max(floor / size.max(1e-3));
             flow *= (DENSITY_PER_GAP * laid).min(1.0);
         }
-        let opacity = if self.dual {
-            1.0
-        } else {
-            s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) * p.opacity.clamp(0.0, 1.0)
-        };
+        let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) };
         let thickness = tip.thickness / 100.0 * tip.thickness_effector.factor(&input(4)) * io(target::THICKNESS);
         let line = self.previous.map_or(0.0, |(px, py)| (p.y - py).atan2(p.x - px));
         let (dx, dy) = self.previous.map_or((0.0, 0.0), |(px, py)| (p.x - px, p.y - py));
