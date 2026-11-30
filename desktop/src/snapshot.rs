@@ -5,7 +5,7 @@
 //! selection-tools, fill, fill-other, fill-tools, gradient, gradient-tools, text, text-tools,
 //! text-typing, text-lines, text-vertical, font-list, history, save-prompt, large, selection-pen,
 //! quick-mask, lasso-fill, bc, hsl, posterize, levels, curve, balance, binarize, gauss, motion,
-//! radial, line-width, border, mono; any of them
+//! radial, line-width, border, mono, transform; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -348,6 +348,17 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         if let Some(k) = kind {
             act(Action::Adjust(k));
         }
+    }
+    if scene == "transform" {
+        // the drawing turned 30 degrees and a little bigger, waiting to be kept
+        act(Action::Transform(0));
+        session.with_editor(|e| {
+            e.transform_set(|p, _, _| {
+                p.angle = 30.0;
+                p.scale = (1.14, 1.14);
+            })
+        });
+        show(Palette::ToolSettings);
     }
     if scene == "border" || scene == "mono" {
         // the stroke's border, black, 3 px; black and white for "mono"
