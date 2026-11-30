@@ -1031,3 +1031,26 @@ fn the_ruler_tool_drags_out_rulers_and_the_snap_menu_turns_snapping_off() {
     r.ui.act(&mut r.e, &mut r.t, Action::SnapRulers);
     assert!(!r.e.snap_rulers());
 }
+
+#[test]
+fn a_settings_dynamics_popup_turns_inputs_on_and_sets_their_minimums() {
+    use craftstudiopaint_engine::dynamics::{PRESSURE, VELOCITY};
+    use craftstudiopaint_engine::subtool::item::SIZE;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Tab { side: Side::Left, col: 1, booth: 0, tab: 1 });
+    // the tool settings' own row has the button too
+    r.click(Hit::DynamicsButton(SIZE));
+    assert_eq!(r.ui.dynamics, Some(SIZE));
+    let was = r.e.settings().size_effector.clone();
+    r.click(Hit::Toggle(ToggleId::DynInput(SIZE, VELOCITY)));
+    assert_eq!(r.e.settings().size_effector.uses(VELOCITY), !was.uses(VELOCITY));
+    if !r.e.settings().size_effector.uses(PRESSURE) {
+        r.click(Hit::Toggle(ToggleId::DynInput(SIZE, PRESSURE)));
+    }
+    let min = r.e.settings().size_effector.pressure_min;
+    r.click(Hit::Spin(SliderId::Dyn(SIZE, crate::detail::DynNumber::Min(PRESSURE)), true));
+    assert!((r.e.settings().size_effector.pressure_min - (min * 100.0).round() / 100.0 - 0.01).abs() < 1e-4);
+    // a press outside closes it
+    r.click_at(5.0, 5.0);
+    assert_eq!(r.ui.dynamics, None);
+}

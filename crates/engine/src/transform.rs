@@ -275,6 +275,176 @@ pub fn place(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp) -> Ra
     out
 }
 
+/// A mesh over the box (Mesh Transformation, as measured: 4 × 4 points at first): its points row
+/// by row, where they are now. The picture follows a smooth curve through the points (moving one
+/// bends the cells round it a little, as measured), not straight cells.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mesh {
+    pub cols: usize,
+    pub rows: usize,
+    pub points: Vec<Vec2>,
+}
+
+/// The most points a mesh has across or down.
+pub const MAX_MESH: usize = 30;
+
+impl Mesh {
+    /// `cols` × `rows` points spread evenly over box `from`.
+    pub fn new(from: [f32; 4], cols: usize, rows: usize) -> Mesh {
+        let (cols, rows) = (cols.clamp(2, MAX_MESH), rows.clamp(2, MAX_MESH));
+        let [x0, y0, x1, y1] = from;
+        let points = (0..rows)
+            .flat_map(|r| {
+                (0..cols).map(move |c| {
+                    Vec2::new(
+                        x0 + (x1 - x0) * c as f32 / (cols - 1) as f32,
+                        y0 + (y1 - y0) * r as f32 / (rows - 1) as f32,
+                    )
+                })
+            })
+            .collect();
+        Mesh { cols, rows, points }
+    }
+
+    /// Point (`c`, `r`) of the grid within its edges.
+    fn get(&self, c: isize, r: isize) -> Vec2 {
+        let (cols, rows) = (self.cols as isize, self.rows as isize);
+        self.points.get((r.clamp(0, rows - 1) * cols + c.clamp(0, cols - 1)) as usize).copied().unwrap_or(Vec2::ZERO)
+    }
+
+    /// Point (`c`, `r`); past an edge, carried on in a straight line from the last two.
+    fn at(&self, c: isize, r: isize) -> Vec2 {
+        let (cols, rows) = (self.cols as isize, self.rows as isize);
+        let cc = c.clamp(0, cols - 1);
+        let rr = r.clamp(0, rows - 1);
+        let mut p = self.get(cc, rr);
+        if c < 0 {
+            p = p + (self.get(0, rr) - self.get(1, rr)) * (-c) as f32;
+        } else if c >= cols {
+            p = p + (self.get(cols - 1, rr) - self.get(cols - 2, rr)) * (c - cols + 1) as f32;
+        }
+        if r < 0 {
+            p = p + (self.get(cc, 0) - self.get(cc, 1)) * (-r) as f32;
+        } else if r >= rows {
+            p = p + (self.get(cc, rows - 1) - self.get(cc, rows - 2)) * (r - rows + 1) as f32;
+        }
+        p
+    }
+
+    /// Where box point (`u`, `v`) (0..1 across and down) goes.
+    pub fn map(&self, u: f32, v: f32) -> Vec2 {
+        let gu = u.clamp(0.0, 1.0) * (self.cols - 1) as f32;
+        let gv = v.clamp(0.0, 1.0) * (self.rows - 1) as f32;
+        let i = (gu.floor() as isize).min(self.cols as isize - 2);
+        let j = (gv.floor() as isize).min(self.rows as isize - 2);
+        let (t, s) = (gu - i as f32, gv - j as f32);
+        let across = |r: isize| catmull(self.at(i - 1, r), self.at(i, r), self.at(i + 1, r), self.at(i + 2, r), t);
+        catmull(across(j - 1), across(j), across(j + 1), across(j + 2), s)
+    }
+
+    /// Whether every point is where it started on box `from`.
+    pub fn is_identity(&self, from: [f32; 4]) -> bool {
+        let start = Mesh::new(from, self.cols, self.rows);
+        self.points.iter().zip(&start.points).all(|(a, b)| a.distance(*b) < 1e-3)
+    }
+}
+
+/// The Catmull-Rom curve through `b` and `c` (with `a` and `d` beside them) at `t`.
+fn catmull(a: Vec2, b: Vec2, c: Vec2, d: Vec2, t: f32) -> Vec2 {
+    let (t2, t3) = (t * t, t * t * t);
+    let wa = -0.5 * t3 + t2 - 0.5 * t;
+    let wb = 1.5 * t3 - 2.5 * t2 + 1.0;
+    let wc = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
+    let wd = 0.5 * t3 - 0.5 * t2;
+    a * wa + b * wb + c * wc + d * wd
+}
+
+/// Where `p` lies in the quad `q` (corners top left, top right, bottom right, bottom left) as a
+/// bilinear blend (u across, v down), if it lies in it.
+fn inside_bilinear(p: Vec2, q: [Vec2; 4]) -> Option<(f32, f32)> {
+    let [a, b, c, d] = q;
+    let cross = |x: Vec2, y: Vec2| x.x * y.y - x.y * y.x;
+    let (e, f, g, h) = (b - a, d - a, a - b + c - d, p - a);
+    let (k2, k1, k0) = (cross(g, f), cross(e, f) + cross(h, g), cross(h, e));
+    let v = if k2.abs() < 1e-6 {
+        if k1.abs() < 1e-9 {
+            return None;
+        }
+        -k0 / k1
+    } else {
+        let w = k1 * k1 - 4.0 * k0 * k2;
+        if w < 0.0 {
+            return None;
+        }
+        let w = w.sqrt();
+        let (v1, v2) = ((-k1 - w) / (2.0 * k2), (-k1 + w) / (2.0 * k2));
+        if (-1e-4..=1.0 + 1e-4).contains(&v1) { v1 } else { v2 }
+    };
+    let (dx, dy) = (e.x + g.x * v, e.y + g.y * v);
+    let u = if dx.abs() >= dy.abs() { (h.x - f.x * v) / dx } else { (h.y - f.y * v) / dy };
+    let ok = |x: f32| (-1e-4..=1.0 + 1e-4).contains(&x);
+    (u.is_finite() && v.is_finite() && ok(u) && ok(v)).then_some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
+}
+
+/// `taken` (inside box `from`) bent by `mesh` and laid over `rest`: each cell cut into small quads
+/// followed one by one.
+pub fn place_mesh(taken: &Raster, rest: &Raster, from: [f32; 4], mesh: &Mesh, interp: Interp) -> Raster {
+    const SPLIT: usize = 8;
+    let mut out = rest.clone();
+    let (w, h) = (rest.width() as i32, rest.height() as i32);
+    let (nu, nv) = ((mesh.cols - 1) * SPLIT, (mesh.rows - 1) * SPLIT);
+    let fine: Vec<Vec2> = (0..=nv)
+        .flat_map(|b| (0..=nu).map(move |a| (a, b)))
+        .map(|(a, b)| mesh.map(a as f32 / nu as f32, b as f32 / nv as f32))
+        .collect();
+    let at = |a: usize, b: usize| fine.get(b * (nu + 1) + a).copied().unwrap_or(Vec2::ZERO);
+    let src = Grid::of(taken, from);
+    let [x0, y0, x1, y1] = from;
+    let mut done = std::collections::HashSet::new();
+    let use_interp = if interp == Interp::Average { Interp::Bicubic } else { interp };
+    for b in 0..nv {
+        for a in 0..nu {
+            let q = [at(a, b), at(a + 1, b), at(a + 1, b + 1), at(a, b + 1)];
+            let (mut lx, mut ly, mut hx, mut hy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for c in q {
+                lx = lx.min(c.x);
+                ly = ly.min(c.y);
+                hx = hx.max(c.x);
+                hy = hy.max(c.y);
+            }
+            if !(lx.is_finite() && ly.is_finite() && hx.is_finite() && hy.is_finite()) {
+                continue;
+            }
+            for y in (ly.floor() as i32).max(0)..((hy.ceil() as i32 + 1).min(h)) {
+                for x in (lx.floor() as i32).max(0)..((hx.ceil() as i32 + 1).min(w)) {
+                    if done.contains(&(x, y)) {
+                        continue;
+                    }
+                    let Some((u, v)) = inside_bilinear(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), q) else {
+                        continue;
+                    };
+                    done.insert((x, y));
+                    let (su, sv) = ((a as f32 + u) / nu as f32, (b as f32 + v) / nv as f32);
+                    let s = src.sample(x0 + (x1 - x0) * su - 0.5, y0 + (y1 - y0) * sv - 0.5, use_interp);
+                    let alpha = s[3].clamp(0.0, 255.0);
+                    if alpha < 0.5 {
+                        continue;
+                    }
+                    let src_px = [s[0].clamp(0.0, alpha), s[1].clamp(0.0, alpha), s[2].clamp(0.0, alpha), alpha]
+                        .map(|v| v / 255.0);
+                    let was = out.pixel(x as u32, y as u32).map(|v| f32::from(v) / 255.0);
+                    let k = 1.0 - src_px[3];
+                    let over = [0, 1, 2, 3]
+                        .map(|i| src_px.get(i).copied().unwrap_or(0.0) + was.get(i).copied().unwrap_or(0.0) * k);
+                    out.set_pixel(x as u32, y as u32, over.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8));
+                }
+            }
+        }
+    }
+    out.drop_clear_tiles();
+    out
+}
+
 /// The taken pixels inside their box, read once (premultiplied, as floats).
 struct Grid {
     x0: i32,
@@ -473,5 +643,47 @@ mod tests {
         // the corners where they started: nothing moves
         p.quad = Some(p.box_corners());
         assert!(p.is_identity());
+    }
+
+    #[test]
+    fn a_mesh_starts_flat_and_bends_smoothly_round_a_moved_point() {
+        let from = [0.0, 0.0, 300.0, 300.0];
+        let mut m = Mesh::new(from, 4, 4);
+        assert_eq!(m.points.len(), 16);
+        assert!(m.is_identity(from));
+        // untouched, it maps the box onto itself
+        for (u, v) in [(0.0, 0.0), (0.37, 0.81), (1.0, 1.0), (0.5, 0.25)] {
+            assert!(m.map(u, v).distance(Vec2::new(300.0 * u, 300.0 * v)) < 1e-3, "{u} {v}");
+        }
+        // an inner point moved: the curve goes through it, and the far corner stays
+        m.points[2 * 4 + 1] = Vec2::new(140.0, 230.0);
+        assert!(m.map(1.0 / 3.0, 2.0 / 3.0).distance(Vec2::new(140.0, 230.0)) < 1e-3);
+        assert!(m.map(1.0, 0.0).distance(Vec2::new(300.0, 0.0)) < 1e-3);
+        // the next cell over bends a little, not straight (as measured)
+        let far = m.map(0.83, 2.0 / 3.0);
+        let d = far.distance(Vec2::new(249.0, 200.0));
+        assert!(d > 0.05 && d < 10.0, "{d}");
+        assert!(!m.is_identity(from));
+    }
+
+    #[test]
+    fn a_bent_mesh_lays_the_pixels_where_its_points_went() {
+        let mut src = Raster::new(64, 64);
+        for y in 0..64 {
+            for x in 0..32 {
+                src.set_pixel(x, y, [0, 0, 255, 255]);
+            }
+        }
+        let (taken, rest, b) = split(&src, None);
+        let from = b.unwrap();
+        let flat = Mesh::new(from, 4, 4);
+        let same = place_mesh(&taken, &rest, from, &flat, Interp::Nearest);
+        assert_eq!(same.pixel(10, 10), src.pixel(10, 10));
+        assert_eq!(same.pixel(40, 10)[3], 0);
+        // the whole mesh moved right by 20: the picture with it
+        let moved = Mesh { points: flat.points.iter().map(|p| *p + Vec2::new(20.0, 0.0)).collect(), ..flat.clone() };
+        let out = place_mesh(&taken, &rest, from, &moved, Interp::Nearest);
+        assert_eq!(out.pixel(10, 10)[3], 0);
+        assert_eq!(out.pixel(40, 10)[3], 255);
     }
 }

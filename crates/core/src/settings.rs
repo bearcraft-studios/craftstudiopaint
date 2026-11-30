@@ -294,6 +294,13 @@ fn tools_json(e: &mut Editor) -> Value {
             "rows": values, "checks": checks,
             "size": s.size_px(), "opacity": s.ink.opacity,
             "shown": s.shown,
+            // the starting and ending targets, and every setting's dynamics
+            "targets": s.start_end.targets.iter().map(|(t, on, min)| json!([t, on, min])).collect::<Vec<_>>(),
+            "dynamics": crate::detail::all_items()
+                .filter_map(|id| crate::detail::effector(s, id).map(|f| json!([
+                    id, f.on, f.pressure_min, f.tilt_min, f.velocity_min, f.random_min, f.tilt_max,
+                ])))
+                .collect::<Vec<_>>(),
         });
         if let (Some(OpSettings::Text(t)), Some(m)) = (e.tools().op(), entry.as_object_mut()) {
             m.insert("font".into(), json!(t.font));
@@ -366,6 +373,20 @@ fn apply_tools(e: &mut Editor, v: &Value) {
             e.set_opacity(o);
         }
         // the shown list (the advanced settings' eyes), then the rows in their order
+        for t in entry.get("targets").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(id), Some(on), Some(min)) = (
+                t.get(0).and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok()),
+                t.get(1).and_then(Value::as_bool),
+                t.get(2).and_then(Value::as_f64),
+            ) {
+                crate::detail::set_target(e, id, Some(on), Some(min as f32));
+            }
+        }
+        for d in entry.get("dynamics").and_then(Value::as_array).into_iter().flatten() {
+            let n = |i: usize| d.get(i).and_then(Value::as_f64).filter(|x| x.is_finite());
+            let (Some(id), Some(on)) = (n(0).map(|x| x as u32), n(1).map(|x| x as u32)) else { continue };
+            crate::detail::set_dynamics_kept(e, id, on, [n(2), n(3), n(4), n(5), n(6)].map(|x| x.map(|v| v as f32)));
+        }
         if let Some(shown) = entry.get("shown").and_then(Value::as_array) {
             let list: Vec<u32> = shown.iter().filter_map(|x| u32::try_from(x.as_u64()?).ok()).take(200).collect();
             if e.tools().op().is_none() {
@@ -522,6 +543,11 @@ mod tests {
         std::env::temp_dir().join(format!("craftpaint-settings-{name}-{}", std::process::id()))
     }
 
+    /// The group in hand's index in its tool.
+    fn g_index(e: &Editor) -> usize {
+        e.tools().tool().map_or(0, |t| t.selected)
+    }
+
     #[test]
     fn settings_are_kept_whole_and_come_back_in_a_new_session() {
         let dir = temp("round");
@@ -538,6 +564,27 @@ mod tests {
             // the pen's size, and the fill's tolerance and close gap's checkbox
             e.select_tool_named("Pen");
             e.set_brush_size(33.0);
+            // the advanced settings: a row with no shown form, its eye, a dynamics, a target
+            use crate::detail::{self, item as d};
+            detail::set(e, d::AT_LEAST_ONE_PIXEL, 1.0);
+            detail::set(e, d::DUAL, 1.0);
+            detail::set(e, d::DUAL_MODE, 3.0);
+            detail::toggle_shown(e, d::RIBBON);
+            detail::set_dynamics_input(e, craftstudiopaint_engine::subtool::item::OPACITY, 0x10, true);
+            detail::set_dynamics_number(
+                e,
+                craftstudiopaint_engine::subtool::item::OPACITY,
+                detail::DynNumber::Min(0x10),
+                35.0,
+            );
+            detail::set_target(e, craftstudiopaint_engine::subtool::target::SIZE, Some(true), Some(20.0));
+            // a copy with an icon colour, moved to the top; the group's last default deleted
+            e.tools_mut().duplicate_sub_tool("My pen", Some(0x3366CC));
+            let n = e.tools().group().map_or(0, |g| g.sub_tools.len());
+            e.tools_mut().move_sub_tool(n - 1, 0);
+            e.tools_mut().select_sub_tool(n - 1);
+            e.tools_mut().delete_sub_tool();
+            e.tools_mut().select_sub_tool(0);
             e.select_tool_named("Fill");
             crate::panels::set_property(e, craftstudiopaint_engine::optools::item::TOLERANCE, 42.0);
             crate::panels::set_check(e, craftstudiopaint_engine::optools::item::CLOSE_GAP, false);
@@ -569,7 +616,25 @@ mod tests {
             assert_eq!(ui.last_new.as_ref().map(|n| (n.width, n.height, n.dpi, n.paper)), Some((640, 480, 300, false)));
             assert_eq!(ui.workspace().column(crate::ui::Side::Left, 1).map(|c| c.width), Some(250.0));
             e.select_tool_named("Pen");
-            assert_eq!(e.settings().size_px(), 33.0);
+            let g = e.tools().group().unwrap();
+            assert_eq!(g.sub_tools[0].name, "My pen");
+            assert_eq!(g.sub_tools[0].icon_colour, Some(0x3366CC));
+            let defaults = crate::settings::default_set();
+            let first = &defaults.tools.iter().find(|t| t.name == "Pen").unwrap().groups[g_index(e)];
+            assert_eq!(g.sub_tools.len(), first.sub_tools.len());
+            assert!(!g.sub_tools.iter().any(|x| Some(&x.name) == first.sub_tools.last().map(|l| &l.name)));
+            // the copy took the pen's changed settings with it, the pen keeps them too
+            for i in [0, 1] {
+                e.tools_mut().select_sub_tool(i);
+                let st = e.settings();
+                assert_eq!(st.size_px(), 33.0);
+                assert!(st.at_least_one_pixel && st.dual.on);
+                assert_eq!(st.dual.mode, craftstudiopaint_engine::subtool::DualMode::Subtract);
+                assert!(st.shown.contains(&crate::detail::item::RIBBON));
+                assert!(st.ink.opacity_effector.uses(0x10));
+                assert!((st.ink.opacity_effector.pressure_min - 0.35).abs() < 1e-4);
+                assert_eq!(st.start_end.target(craftstudiopaint_engine::subtool::target::SIZE), Some(0.2));
+            }
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

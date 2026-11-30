@@ -4,6 +4,7 @@
 //! The rows the tool settings palette already knew keep their item numbers (the ones the sub
 //! tools' shown lists hold); the rest have numbers of our own from 8000 up.
 
+use craftstudiopaint_engine::dynamics::{self, Effector};
 use craftstudiopaint_engine::subtool::{
     BrushSettings, ColourMixing, DualMode, Flip, InOutKind, Length, Quality, Spray, StrokeSettings, Texture, ToolKind,
     item as shown, target,
@@ -849,6 +850,253 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
     true
 }
 
+/// The dynamics (an effector) of setting `id`, if it has a dynamics button.
+pub fn effector(s: &BrushSettings, id: u32) -> Option<&Effector> {
+    Some(match id {
+        shown::SIZE => &s.size_effector,
+        shown::OPACITY => &s.ink.opacity_effector,
+        shown::FLOW => &s.tip.flow_effector,
+        shown::THICKNESS => &s.tip.thickness_effector,
+        shown::INTERVAL => &s.stroke.interval_effector,
+        shown::PARTICLE_SIZE => &s.spray.size_effector,
+        shown::PARTICLE_DENSITY => &s.spray.density_effector,
+        shown::TEXTURE_DENSITY => &s.texture.density_effector,
+        shown::PAINT_AMOUNT => &s.ink.paint_amount_effector,
+        shown::PAINT_DENSITY => &s.ink.paint_density_effector,
+        shown::BLUR => &s.ink.blur_effector,
+        shown::HUE => &s.jitter.hue_effector,
+        shown::SATURATION => &s.jitter.saturation_effector,
+        shown::LUMINOSITY => &s.jitter.luminosity_effector,
+        SUB_COLOUR => &s.jitter.sub_colour_effector,
+        shown::DUAL_SIZE => &s.dual.size_effector,
+        shown::DUAL_FLOW => &s.dual.tip.flow_effector,
+        DUAL_THICKNESS => &s.dual.tip.thickness_effector,
+        DUAL_INTERVAL => &s.dual.stroke.interval_effector,
+        shown::DUAL_PARTICLE_SIZE => &s.dual.spray.size_effector,
+        shown::DUAL_PARTICLE_DENSITY => &s.dual.spray.density_effector,
+        shown::DUAL_TEXTURE_DENSITY => &s.dual.texture.density_effector,
+        _ => return None,
+    })
+}
+
+fn effector_mut(s: &mut BrushSettings, id: u32) -> Option<&mut Effector> {
+    Some(match id {
+        shown::SIZE => &mut s.size_effector,
+        shown::OPACITY => &mut s.ink.opacity_effector,
+        shown::FLOW => &mut s.tip.flow_effector,
+        shown::THICKNESS => &mut s.tip.thickness_effector,
+        shown::INTERVAL => &mut s.stroke.interval_effector,
+        shown::PARTICLE_SIZE => &mut s.spray.size_effector,
+        shown::PARTICLE_DENSITY => &mut s.spray.density_effector,
+        shown::TEXTURE_DENSITY => &mut s.texture.density_effector,
+        shown::PAINT_AMOUNT => &mut s.ink.paint_amount_effector,
+        shown::PAINT_DENSITY => &mut s.ink.paint_density_effector,
+        shown::BLUR => &mut s.ink.blur_effector,
+        shown::HUE => &mut s.jitter.hue_effector,
+        shown::SATURATION => &mut s.jitter.saturation_effector,
+        shown::LUMINOSITY => &mut s.jitter.luminosity_effector,
+        SUB_COLOUR => &mut s.jitter.sub_colour_effector,
+        shown::DUAL_SIZE => &mut s.dual.size_effector,
+        shown::DUAL_FLOW => &mut s.dual.tip.flow_effector,
+        DUAL_THICKNESS => &mut s.dual.tip.thickness_effector,
+        DUAL_INTERVAL => &mut s.dual.stroke.interval_effector,
+        shown::DUAL_PARTICLE_SIZE => &mut s.dual.spray.size_effector,
+        shown::DUAL_PARTICLE_DENSITY => &mut s.dual.spray.density_effector,
+        shown::DUAL_TEXTURE_DENSITY => &mut s.dual.texture.density_effector,
+        _ => return None,
+    })
+}
+
+/// The dynamics popup's inputs in the measured order: pen pressure, tilt, velocity, random.
+pub const INPUTS: [(u32, &str); 4] = [
+    (dynamics::PRESSURE, "Pen pressure"),
+    (dynamics::TILT, "Tilt"),
+    (dynamics::VELOCITY, "Velocity"),
+    (dynamics::RANDOM, "Random"),
+];
+
+/// The dynamics popup's numbers: each input's minimum and tilt's maximum, in percent (minimums
+/// 0..100, random's -100..100, tilt's maximum 100..500).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DynNumber {
+    Min(u32),
+    TiltMax,
+}
+
+impl DynNumber {
+    pub fn range(self) -> (f32, f32) {
+        match self {
+            DynNumber::Min(dynamics::RANDOM) => (-100.0, 100.0),
+            DynNumber::Min(_) => (0.0, 100.0),
+            DynNumber::TiltMax => (100.0, 100.0 * dynamics::MAX_TILT_MAX),
+        }
+    }
+
+    /// Its value now (percent).
+    pub fn value(self, f: &Effector) -> f32 {
+        100.0
+            * match self {
+                DynNumber::Min(dynamics::PRESSURE) => f.pressure_min,
+                DynNumber::Min(dynamics::TILT) => f.tilt_min,
+                DynNumber::Min(dynamics::VELOCITY) => f.velocity_min,
+                DynNumber::Min(_) => f.random_min,
+                DynNumber::TiltMax => f.tilt_max,
+            }
+    }
+}
+
+/// Turns input `input` of setting `id`'s dynamics on or off (only an input it may use).
+pub fn set_dynamics_input(e: &mut Editor, id: u32, input: u32, on: bool) -> bool {
+    if !drawing(e) || effector(e.settings(), id).is_none_or(|f| f.available & input == 0) {
+        return false;
+    }
+    let Some(f) = effector_mut(e.tools_mut().settings_mut(), id) else { return false };
+    if on {
+        f.on |= input;
+    } else {
+        f.on &= !input;
+    }
+    true
+}
+
+/// Sets one of setting `id`'s dynamics numbers (percent, kept within its range).
+pub fn set_dynamics_number(e: &mut Editor, id: u32, n: DynNumber, value: f32) -> bool {
+    if !value.is_finite() || !drawing(e) || effector(e.settings(), id).is_none() {
+        return false;
+    }
+    let (lo, hi) = n.range();
+    let v = value.clamp(lo, hi) / 100.0;
+    let Some(f) = effector_mut(e.tools_mut().settings_mut(), id) else { return false };
+    match n {
+        DynNumber::Min(dynamics::PRESSURE) => f.pressure_min = v,
+        DynNumber::Min(dynamics::TILT) => f.tilt_min = v,
+        DynNumber::Min(dynamics::VELOCITY) => f.velocity_min = v,
+        DynNumber::Min(_) => f.random_min = v,
+        DynNumber::TiltMax => f.tilt_max = v,
+    }
+    true
+}
+
+/// A setting's dynamics as kept: the inputs on (only those it may use) and the numbers (pressure,
+/// tilt, velocity and random minimums, tilt's maximum, as shares), each within its range.
+pub fn set_dynamics_kept(e: &mut Editor, id: u32, on: u32, numbers: [Option<f32>; 5]) -> bool {
+    if !drawing(e) || effector(e.settings(), id).is_none() {
+        return false;
+    }
+    let Some(f) = effector_mut(e.tools_mut().settings_mut(), id) else { return false };
+    f.on = on & f.available;
+    let [p, t, v, r, m] = numbers;
+    f.pressure_min = p.unwrap_or(f.pressure_min);
+    f.tilt_min = t.unwrap_or(f.tilt_min);
+    f.velocity_min = v.unwrap_or(f.velocity_min);
+    f.random_min = r.unwrap_or(f.random_min);
+    f.tilt_max = m.unwrap_or(f.tilt_max);
+    *f = f.clone().clamped();
+    true
+}
+
+/// The ▶ menu's lines (measured): where a row's value is copied to.
+pub const COPY_TO: [&str; 3] =
+    ["Copy to all tools within this group", "Copy to all tools within this tool", "Copy to all tools"];
+
+/// A row's value as a number its setter takes back (a slider's value, a toggle's 0 or 1, a list's
+/// index), and its checkbox.
+pub fn row_value(r: &PropertyRow) -> (Option<f32>, Option<bool>) {
+    let v = match &r.control {
+        Control::Slider { value, .. } | Control::Levels { value, .. } => Some(*value),
+        Control::Toggle { on } => Some(f32::from(u8::from(*on))),
+        Control::Choice { selected, .. } | Control::Buttons { selected, .. } | Control::Swatches { selected, .. } => {
+            Some(*selected as f32)
+        }
+        Control::Flags { .. } | Control::Gradient { .. } => None,
+    };
+    (v, r.check)
+}
+
+/// Row `id`'s value (and checkbox, and dynamics) copied from the sub tool in hand to every other
+/// drawing sub tool of its group (`scope` 0), its tool (1) or all tools (2); the one in hand stays
+/// chosen. How many took it.
+pub fn copy_value(e: &mut Editor, id: u32, scope: usize) -> usize {
+    let Some(row) = find(e, id) else { return 0 };
+    let (value, check) = row_value(&row);
+    let dynamics = effector(e.settings(), id).cloned();
+    let set = e.tools();
+    let (tool, group) = (set.current(), set.tool().map_or(0, |t| t.selected));
+    let chosen: Vec<(usize, Vec<usize>)> =
+        set.tools.iter().map(|t| (t.selected, t.groups.iter().map(|g| g.selected).collect())).collect();
+    let mut places = Vec::new();
+    for (ti, t) in set.tools.iter().enumerate() {
+        for (gi, g) in t.groups.iter().enumerate() {
+            for (si, s) in g.sub_tools.iter().enumerate() {
+                let here = ti == tool && gi == group && si == g.selected;
+                let inside = match scope {
+                    0 => ti == tool && gi == group,
+                    1 => ti == tool,
+                    _ => true,
+                };
+                if inside && !here && s.op.is_none() {
+                    places.push((ti, gi, si));
+                }
+            }
+        }
+    }
+    let mut n = 0;
+    for (ti, gi, si) in places {
+        e.with_tools_quiet(|set| {
+            set.select_tool(ti);
+            if let Some(t) = set.tools.get_mut(ti) {
+                t.selected = gi;
+                if let Some(g) = t.groups.get_mut(gi) {
+                    g.selected = si;
+                }
+            }
+        });
+        let mut took = false;
+        if let Some(on) = check {
+            took |= set_check(e, id, on) || crate::panels::set_check(e, id, on);
+        }
+        if let Some(v) = value {
+            took |= crate::panels::set_kept(e, id, v);
+        }
+        if let Some(f) = &dynamics {
+            set_dynamics_kept(
+                e,
+                id,
+                f.on,
+                [Some(f.pressure_min), Some(f.tilt_min), Some(f.velocity_min), Some(f.random_min), Some(f.tilt_max)],
+            );
+        }
+        n += usize::from(took);
+    }
+    e.with_tools_quiet(|set| {
+        for (t, (g, subs)) in set.tools.iter_mut().zip(&chosen) {
+            t.selected = *g;
+            for (group, s) in t.groups.iter_mut().zip(subs) {
+                group.selected = *s;
+            }
+        }
+        set.select_tool(tool);
+    });
+    e.mark_changed();
+    n
+}
+
+/// Starting and ending target `t`: whether it is on and its minimum (percent).
+pub fn target_state(s: &BrushSettings, t: u32) -> (bool, f32) {
+    s.start_end.targets.iter().find(|x| x.0 == t).map_or((false, 0.0), |x| (x.1, x.2))
+}
+
+/// Turns starting and ending target `t` on or off, or sets its minimum (percent, 0..100).
+pub fn set_target(e: &mut Editor, t: u32, on: Option<bool>, min: Option<f32>) -> bool {
+    if !drawing(e) || !TARGETS_LIST.iter().any(|x| x.0 == t) {
+        return false;
+    }
+    let (was_on, was_min) = target_state(e.settings(), t);
+    let min = min.filter(|m| m.is_finite()).map_or(was_min, |m| m.clamp(0.0, 100.0));
+    e.tools_mut().settings_mut().start_end.set_target(t, on.unwrap_or(was_on), min);
+    true
+}
+
 /// Turns row `id`'s eye over: the tool settings palette shows it or stops showing it, in the
 /// advanced settings' order among the rows it shows.
 pub fn toggle_shown(e: &mut Editor, id: u32) -> bool {
@@ -944,5 +1192,39 @@ mod tests {
         toggle_shown(&mut e, SCALE);
         toggle_shown(&mut e, POST);
         assert_eq!(crate::panels::property_rows(&e).len(), before);
+    }
+
+    #[test]
+    fn the_dynamics_of_a_setting_take_inputs_and_minimums() {
+        let mut e = editor();
+        e.select_tool_named("Pen");
+        assert!(effector(e.settings(), shown::SIZE).is_some());
+        assert!(effector(e.settings(), shown::ANTI_ALIASING).is_none());
+        assert!(set_dynamics_input(&mut e, shown::OPACITY, dynamics::PRESSURE, true));
+        assert!(e.settings().ink.opacity_effector.uses(dynamics::PRESSURE));
+        assert!(set_dynamics_number(&mut e, shown::OPACITY, DynNumber::Min(dynamics::PRESSURE), 40.0));
+        assert_eq!(e.settings().ink.opacity_effector.pressure_min, 0.4);
+        assert!(set_dynamics_number(&mut e, shown::OPACITY, DynNumber::TiltMax, 900.0));
+        assert_eq!(e.settings().ink.opacity_effector.tilt_max, dynamics::MAX_TILT_MAX);
+        assert!(set_dynamics_input(&mut e, shown::OPACITY, dynamics::PRESSURE, false));
+        assert!(!e.settings().ink.opacity_effector.is_on());
+        assert!(!set_dynamics_number(&mut e, shown::ANTI_ALIASING, DynNumber::TiltMax, 200.0));
+        assert!(!set_dynamics_number(&mut e, shown::SIZE, DynNumber::TiltMax, f32::NAN));
+    }
+
+    #[test]
+    fn a_rows_value_is_copied_to_the_other_sub_tools_of_its_group() {
+        let mut e = editor();
+        e.select_tool_named("Pen");
+        let first = e.tools().group().unwrap().selected;
+        set(&mut e, AT_LEAST_ONE_PIXEL, 1.0);
+        let n = copy_value(&mut e, AT_LEAST_ONE_PIXEL, 0);
+        let g = e.tools().group().unwrap();
+        assert_eq!(n, g.sub_tools.len() - 1);
+        assert!(g.sub_tools.iter().all(|s| s.settings.at_least_one_pixel));
+        // the one in hand stays chosen; other tools keep theirs
+        assert_eq!(g.selected, first);
+        e.select_tool_named("Brush");
+        assert!(!e.settings().at_least_one_pixel);
     }
 }

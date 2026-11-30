@@ -213,6 +213,10 @@ pub struct Ui {
     pub(crate) show_category: bool,
     /// A sub tool being dragged along its list: which, and where the pointer is.
     pub(crate) reorder: Option<(usize, f32)>,
+    /// The dynamics popup open for this setting.
+    pub(crate) dynamics: Option<u32>,
+    /// The starting and ending targets' popup open.
+    pub(crate) targets: bool,
 }
 
 impl Ui {
@@ -257,6 +261,8 @@ impl Ui {
             advanced: None,
             show_category: false,
             reorder: None,
+            dynamics: None,
+            targets: false,
         }
     }
 
@@ -927,6 +933,7 @@ impl Ui {
                 self.sync_viewport(e);
             }
             Hit::Toggle(id) => self.toggle(e, id),
+            Hit::Choice(ChoiceId::Prop(crate::detail::item::TARGETS)) => self.targets = true,
             Hit::Choice(id) => {
                 let anchor = self.hits.iter().find_map(|(r, h)| (*h == hit).then_some(*r)).unwrap_or_default();
                 let (items, selected) = self.choices(e, id);
@@ -989,6 +996,7 @@ impl Ui {
             Hit::AdvancedEye(item) => {
                 crate::detail::toggle_shown(e, item);
             }
+            Hit::DynamicsButton(item) => self.dynamics = Some(item),
             Hit::PropButton(item, i) => {
                 panels::press_button(e, item, i);
             }
@@ -1182,6 +1190,11 @@ impl Ui {
                 let c = e.colour();
                 e.set_border_colour(c);
             }
+            Action::Transform(7) => {
+                if !e.transform_begin_mesh() {
+                    self.tell("There is nothing to transform on this layer.".to_owned());
+                }
+            }
             Action::Transform(k) => {
                 if !e.transform_begin((k == 1, k == 2)) {
                     self.tell("There is nothing to transform on this layer.".to_owned());
@@ -1228,6 +1241,8 @@ impl Ui {
             }
             Action::AdvancedClose => self.advanced = None,
             Action::SnapRulers => e.set_snap_rulers(!e.snap_rulers()),
+            Action::DynamicsClose => self.dynamics = None,
+            Action::TargetsClose => self.targets = false,
             Action::NewCorrection(kind) => {
                 let at = self.adjust_at.get(&kind).copied().unwrap_or((0.0, 0.0));
                 let dialog = adjust::AdjustDialog::new(kind, at, None);
@@ -1640,6 +1655,13 @@ impl Ui {
             SliderId::LayerOpacity => {
                 e.set_layer_opacity((tx * 100.0).round() / 100.0);
             }
+            SliderId::TargetMin(t) => {
+                crate::detail::set_target(e, t, None, Some((tx * 100.0).round()));
+            }
+            SliderId::Dyn(item, n) => {
+                let (lo, hi) = n.range();
+                crate::detail::set_dynamics_number(e, item, n, (lo + (hi - lo) * tx).round());
+            }
             SliderId::Zoom => {
                 let (lo, hi) = (crate::editor::MIN_ZOOM_STEP, crate::editor::MAX_ZOOM_STEP);
                 let z = lo * (hi / lo).powf(tx);
@@ -1761,6 +1783,16 @@ impl Ui {
             SliderId::LayerProp(i) => {
                 layer_prop_set(e, i, layer_prop(e, i) + sign);
             }
+            SliderId::TargetMin(t) => {
+                let now = crate::detail::target_state(e.settings(), t).1;
+                crate::detail::set_target(e, t, None, Some(now.round() + sign));
+            }
+            SliderId::Dyn(item, n) => {
+                if let Some(f) = crate::detail::effector(e.settings(), item) {
+                    let v = n.value(f).round() + sign;
+                    crate::detail::set_dynamics_number(e, item, n, v);
+                }
+            }
             SliderId::Red | SliderId::Green | SliderId::Blue => {
                 let c = e.colour();
                 let step = |v: f32| ((v * 255.0).round() + sign).clamp(0.0, 255.0) / 255.0;
@@ -1778,6 +1810,14 @@ impl Ui {
     fn toggle(&mut self, e: &mut Editor, id: ToggleId) {
         match id {
             ToggleId::ShowCategory => self.show_category = !self.show_category,
+            ToggleId::Target(t) => {
+                let on = crate::detail::target_state(e.settings(), t).0;
+                crate::detail::set_target(e, t, Some(!on), None);
+            }
+            ToggleId::DynInput(item, input) => {
+                let on = crate::detail::effector(e.settings(), item).is_some_and(|f| f.uses(input));
+                crate::detail::set_dynamics_input(e, item, input, !on);
+            }
             ToggleId::Prop(item) => {
                 if let Some(row) = panels::find_row(e, item)
                     && let Control::Toggle { on } = row.control
@@ -1829,6 +1869,7 @@ impl Ui {
             ChoiceId::DialogSize | ChoiceId::DialogDpi | ChoiceId::Theme | ChoiceId::AdjustList(_) => {
                 self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id))
             }
+            ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
             ChoiceId::Expression => {
                 let now = e.document().layer(e.layer()).map_or(0, |l| l.expression.index());
                 (craftstudiopaint_engine::fills::Expression::NAMES.iter().map(|n| (*n).to_owned()).collect(), Some(now))
@@ -1857,6 +1898,9 @@ impl Ui {
             }
             ChoiceId::Expression => {
                 e.set_expression(craftstudiopaint_engine::fills::Expression::from_index(i));
+            }
+            ChoiceId::CopyValue(item) => {
+                crate::detail::copy_value(e, item, i);
             }
         }
     }

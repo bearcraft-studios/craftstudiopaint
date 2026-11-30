@@ -758,6 +758,10 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
         // the transform's buttons: set back, mirror across or down, keep, call off
         Control::Buttons { .. } if id == transform_item::BUTTONS => {
             match i {
+                0 if e.transform_mesh().is_some() => {
+                    let (cols, rows) = e.transform_mesh().map_or((4, 4), |m| (m.cols, m.rows));
+                    e.set_mesh_points(cols, rows);
+                }
                 0 => e.transform_set(|p, _, _| *p = Placement::new(p.from)),
                 1 => e.transform_set(|p, _, _| p.scale.0 = -p.scale.0),
                 2 => e.transform_set(|p, _, _| p.scale.1 = -p.scale.1),
@@ -1082,6 +1086,11 @@ pub mod transform_item {
     pub const ANGLE: u32 = 9108;
     pub const ADJUST: u32 = 9109;
     pub const INTERP: u32 = 9110;
+    pub const MESH_COLS: u32 = 9111;
+    pub const MESH_ROWS: u32 = 9112;
+    pub const MESH_TAP: u32 = 9113;
+    pub const MESH_DRAG: u32 = 9114;
+    pub const DRAG_MODE: u32 = 9115;
 }
 
 /// The transform's rows: its buttons, mode, reference point, the vector and original image
@@ -1091,6 +1100,65 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
     use transform_item::*;
     let Some((p, interp, keep)) = e.transform_state() else { return Vec::new() };
     let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    if let Some(m) = e.transform_mesh() {
+        // Mesh Transformation's rows (measured)
+        let smooth = interp != Interp::Nearest;
+        return vec![
+            PropertyRow::new(
+                BUTTONS,
+                "",
+                Control::Buttons {
+                    icons: vec![
+                        Icon::ResetRotation,
+                        Icon::FlipHorizontal,
+                        Icon::FlipVertical,
+                        Icon::Check,
+                        Icon::Close,
+                    ],
+                    selected: u32::MAX,
+                },
+            ),
+            PropertyRow::new(
+                REFERENCE,
+                "Reference point",
+                Control::Choice { options: names(&["Center"]), selected: 0 },
+            )
+            .greyed(),
+            PropertyRow::new(VECTOR_WIDTH, "Change vector width", Control::Toggle { on: true }).greyed(),
+            PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
+            PropertyRow::new(MESH_COLS, "Horizontal grid points", slider(2.0, 30.0, 1.0, m.cols as f32, "")),
+            PropertyRow::new(MESH_ROWS, "Vertical grid points", slider(2.0, 30.0, 1.0, m.rows as f32, "")),
+            PropertyRow::new(
+                MESH_TAP,
+                "Select grid points (tap)",
+                Control::Choice { options: names(&["New"]), selected: 0 },
+            )
+            .greyed(),
+            PropertyRow::new(
+                MESH_DRAG,
+                "Select grid points (drag)",
+                Control::Choice { options: names(&["New"]), selected: 0 },
+            )
+            .greyed(),
+            PropertyRow::new(
+                DRAG_MODE,
+                "Drag mode",
+                Control::Choice {
+                    options: names(&["Drag entire area", "Drag segment", "Select grid points"]),
+                    selected: 0,
+                },
+            )
+            .greyed(),
+            PropertyRow::new(
+                INTERP,
+                "Interpolation method",
+                Control::Choice {
+                    options: names(&["Smooth (oversampling)", "Hard edges (nearest neighbor)"]),
+                    selected: u32::from(!smooth),
+                },
+            ),
+        ];
+    }
     // the corners placed one by one: the scale, the aspect and the angle no longer apply
     let free = p.quad.is_some();
     vec![
@@ -1167,6 +1235,14 @@ fn set_transform(e: &mut Editor, id: u32, value: f32) -> bool {
             e.set_transform_mode(m);
         }
         KEEP_ASPECT => e.transform_set(|_, _, keep| *keep = value >= 0.5),
+        INTERP if e.transform_mesh().is_some() => {
+            e.transform_set(|_, i, _| *i = if value >= 0.5 { Interp::Nearest } else { Interp::Bilinear })
+        }
+        MESH_COLS | MESH_ROWS => {
+            let (cols, rows) = e.transform_mesh().map_or((4, 4), |m| (m.cols, m.rows));
+            let n = value.round().clamp(2.0, 30.0) as usize;
+            if id == MESH_COLS { e.set_mesh_points(n, rows) } else { e.set_mesh_points(cols, n) }
+        }
         INTERP => e.transform_set(|_, i, _| {
             *i = Interp::ALL.get(value.round().max(0.0) as usize).copied().unwrap_or_default()
         }),

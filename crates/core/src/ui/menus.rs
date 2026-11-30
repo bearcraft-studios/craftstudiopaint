@@ -118,6 +118,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                     item("Flip Horizontal...", "", Action::Transform(1), adjustable && !e.transforming()),
                     item("Flip Vertical...", "", Action::Transform(2), adjustable && !e.transforming()),
                     sep(),
+                    item("Mesh Transformation...", "", Action::Transform(7), adjustable && !e.transforming()),
+                    sep(),
                     item("OK", "", Action::TransformOk, e.transforming()),
                     item("Cancel", "", Action::TransformCancel, e.transforming()),
                 ],

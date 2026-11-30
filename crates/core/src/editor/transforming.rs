@@ -8,12 +8,13 @@
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::raster::Raster;
-use craftstudiopaint_engine::transform::{self, Interp, Placement};
+use craftstudiopaint_engine::transform::{self, Interp, Mesh, Placement};
 
 use super::{Editor, Snapshot};
 
 /// The undo step's name (measured).
 pub const STEP: &str = "Scale/Rotate";
+pub const MESH_STEP: &str = "Mesh Transformation";
 
 /// How far (screen pixels at 150 %: about 12) a press may land from a handle and still take it;
 /// how far above the box's top the turning handle sits (measured 45 px).
@@ -73,6 +74,10 @@ enum Grab {
     Turn { start: f32, was: Placement, from: Vec2 },
     /// Inside the box: moves it.
     Move { from: Vec2, was: Placement },
+    /// A mesh's point (its index, where it was, where it was pressed).
+    MeshPoint(usize, Vec2, Vec2),
+    /// Inside a mesh, off its points: the whole mesh moves (from where the pointer last was).
+    MeshAll(Vec2),
 }
 
 /// A transform under way.
@@ -85,6 +90,8 @@ pub(crate) struct Transforming {
     pub(crate) interp: Interp,
     pub(crate) keep_aspect: bool,
     pub(crate) mode: TransformMode,
+    /// Mesh Transformation's points (none for the other transforms).
+    pub(crate) mesh: Option<Mesh>,
     grab: Option<Grab>,
 }
 
@@ -126,6 +133,7 @@ impl Editor {
             interp: Interp::default(),
             keep_aspect: true,
             mode: TransformMode::ScaleRotate,
+            mesh: None,
             grab: None,
         });
         self.show_transform();
@@ -140,6 +148,40 @@ impl Editor {
     /// The transform's placement and settings.
     pub fn transform_state(&self) -> Option<(Placement, Interp, bool)> {
         self.transform.as_ref().map(|t| (t.placement, t.interp, t.keep_aspect))
+    }
+
+    /// Starts Mesh Transformation of the chosen layer (4 × 4 points over its drawing, measured).
+    pub fn transform_begin_mesh(&mut self) -> bool {
+        if self.transform.is_some() || !self.transform_begin((false, false)) {
+            return false;
+        }
+        if let Some(t) = self.transform.as_mut() {
+            t.mesh = Some(Mesh::new(t.placement.from, 4, 4));
+        }
+        self.show_transform();
+        true
+    }
+
+    /// The mesh being bent, if Mesh Transformation is under way.
+    pub fn transform_mesh(&self) -> Option<&Mesh> {
+        self.transform.as_ref().and_then(|t| t.mesh.as_ref())
+    }
+
+    /// A new number of mesh points across and down (the points start again, evenly spread).
+    pub fn set_mesh_points(&mut self, cols: usize, rows: usize) {
+        if let Some(t) = self.transform.as_mut()
+            && t.mesh.is_some()
+        {
+            t.mesh = Some(Mesh::new(t.placement.from, cols, rows));
+            self.show_transform();
+        }
+    }
+
+    /// The mesh's points on the screen (screen pixels), with its size.
+    pub fn transform_mesh_screen(&self) -> Option<(usize, usize, Vec<Vec2>)> {
+        let m = self.transform_mesh()?;
+        let s = self.to_screen();
+        Some((m.cols, m.rows, m.points.iter().map(|p| s.apply(*p)).collect()))
     }
 
     /// The transform's mode.
@@ -160,7 +202,10 @@ impl Editor {
     /// The layer shown as the transform stands.
     fn show_transform(&mut self) {
         let Some(t) = &self.transform else { return };
-        let pixels = transform::place(&t.taken, &t.rest, &t.placement, t.interp);
+        let pixels = match &t.mesh {
+            Some(m) => transform::place_mesh(&t.taken, &t.rest, t.placement.from, m, t.interp),
+            None => transform::place(&t.taken, &t.rest, &t.placement, t.interp),
+        };
         let id = t.layer;
         if let Some(l) = self.document.layer_mut(id) {
             l.pixels = pixels;
@@ -185,7 +230,11 @@ impl Editor {
     /// Keeps the transform as one undo step.
     pub fn transform_commit(&mut self) -> bool {
         let Some(t) = self.transform.take() else { return false };
-        if t.placement.is_identity() {
+        let unchanged = match &t.mesh {
+            Some(m) => m.is_identity(t.placement.from),
+            None => t.placement.is_identity(),
+        };
+        if unchanged {
             // nothing changed: the layer as it was
             let was = t.before.document.layer(t.layer).map(|b| b.pixels.clone());
             if let (Some(was), Some(l)) = (was, self.document.layer_mut(t.layer)) {
@@ -195,14 +244,15 @@ impl Editor {
             return false;
         }
         // a selection moves with the pixels it held (its border shows where they went)
-        self.history.record(t.before, t.mode.step().to_owned());
+        let step = if t.mesh.is_some() { MESH_STEP } else { t.mode.step() };
+        self.history.record(t.before, step.to_owned());
         if let Some(sel) = self.selection.take() {
-            let moved = transform::place(
-                &selection_raster(&sel.selection),
-                &Raster::new(self.document.width, self.document.height),
-                &t.placement,
-                t.interp,
-            );
+            let blank = Raster::new(self.document.width, self.document.height);
+            let held = selection_raster(&sel.selection);
+            let moved = match &t.mesh {
+                Some(m) => transform::place_mesh(&held, &blank, t.placement.from, m, t.interp),
+                None => transform::place(&held, &blank, &t.placement, t.interp),
+            };
             let (w, h) = self.canvas_size();
             let cover: Vec<u8> =
                 (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| moved.pixel(x, y)[3]).collect();
@@ -232,7 +282,15 @@ impl Editor {
     pub fn transform_frame(&self) -> Option<([Vec2; 4], Vec2)> {
         let t = self.transform.as_ref()?;
         let m = self.to_screen();
-        let c = t.placement.corners().map(|p| m.apply(p));
+        let c = match &t.mesh {
+            Some(mesh) => {
+                let last = mesh.points.len().saturating_sub(1);
+                let corner = |i: usize| mesh.points.get(i).copied().unwrap_or(Vec2::ZERO);
+                [corner(0), corner(mesh.cols - 1), corner(last), corner(last + 1 - mesh.cols)]
+            }
+            None => t.placement.corners(),
+        }
+        .map(|p| m.apply(p));
         let top = (c[0] + c[1]) * 0.5;
         let side = c[1] - c[2];
         let len = side.length().max(1e-3);
@@ -245,6 +303,10 @@ impl Editor {
     pub(super) fn transform_press(&mut self, at: Vec2) {
         let Some((corners, turn)) = self.transform_frame() else { return };
         let Some(p) = self.screen_to_canvas(at) else { return };
+        let mesh_pts: Option<Vec<(Vec2, Vec2)>> = self.transform_mesh().map(|m| {
+            let s = self.to_screen();
+            m.points.iter().map(|q| (s.apply(*q), *q)).collect()
+        });
         let Some(t) = self.transform.as_mut() else { return };
         let reach = REACH * self.viewport.density.max(0.1) * 1.5;
         let handle_at = |i: usize| {
@@ -256,6 +318,21 @@ impl Editor {
         };
         let was = t.placement;
         let mode = t.mode;
+        if let Some(pts) = mesh_pts {
+            // a mesh: its nearest point within reach, else inside it the whole mesh moves
+            let near = pts
+                .iter()
+                .enumerate()
+                .map(|(i, (screen, q))| (i, screen.distance(at), *q))
+                .filter(|(_, d, _)| *d <= reach)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            t.grab = match near {
+                Some((i, _, q)) => Some(Grab::MeshPoint(i, q, p)),
+                None if inside(&corners, at) => Some(Grab::MeshAll(p)),
+                None => None,
+            };
+            return;
+        }
         t.grab = if mode == TransformMode::Rotate || (mode != TransformMode::Scale && turn.distance(at) <= reach) {
             Some(Grab::Turn { start: angle_of(was, p), was, from: p })
         } else if let Some(i) = (0..8).find(|i| handle_at(*i).distance(at) <= reach) {
@@ -274,6 +351,26 @@ impl Editor {
         let Some(grab) = t.grab else { return };
         let keep = t.keep_aspect;
         let mode = t.mode;
+        match grab {
+            Grab::MeshPoint(i, was, from) => {
+                if let Some(q) = t.mesh.as_mut().and_then(|m| m.points.get_mut(i)) {
+                    *q = was + (p - from);
+                }
+                self.show_transform();
+                return;
+            }
+            Grab::MeshAll(last) => {
+                if let Some(m) = t.mesh.as_mut() {
+                    for q in &mut m.points {
+                        *q = *q + (p - last);
+                    }
+                }
+                t.grab = Some(Grab::MeshAll(p));
+                self.show_transform();
+                return;
+            }
+            _ => {}
+        }
         let next = match grab {
             Grab::Move { from, was } => match was.quad {
                 Some(q) => Placement { quad: Some(q.map(|c| c + (p - from))), ..was },
@@ -301,6 +398,8 @@ impl Editor {
                 Some(q) => Placement { quad: Some(moved_corners(mode, q, i, p - from)), ..was },
                 None => scaled_by_handle(was, i, p, keep),
             },
+            // taken by the mesh above
+            Grab::MeshPoint(..) | Grab::MeshAll(_) => return,
         };
         t.placement = next;
         self.show_transform();
@@ -560,5 +659,28 @@ mod tests {
         assert!(e.transform_state().unwrap().0.quad.unwrap()[0].distance(q[0] + Vec2::new(10.0, 8.0)) < 1e-3);
         assert!(e.transform_commit());
         assert_eq!(e.history_names().0.last().map(String::as_str), Some("Free Transform"));
+    }
+
+    #[test]
+    fn a_mesh_transformation_bends_the_drawing_and_is_its_own_step() {
+        let mut e = boxed();
+        assert!(e.transform_begin_mesh());
+        let m = e.transform_mesh().unwrap();
+        assert_eq!((m.cols, m.rows), (4, 4));
+        // nothing moved: kept, it makes no step
+        e.set_mesh_points(5, 3);
+        assert_eq!(e.transform_mesh().map(|m| (m.cols, m.rows)), Some((5, 3)));
+        if let Some(m) = e.transform.as_mut().and_then(|t| t.mesh.as_mut()) {
+            for q in &mut m.points {
+                *q = *q + Vec2::new(30.0, 0.0);
+            }
+        }
+        e.show_transform();
+        assert!(e.transform_commit());
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(MESH_STEP));
+        // the drawing moved right with the mesh
+        let px = &e.document().layer(e.layer()).unwrap().pixels;
+        assert_eq!(px.pixel(110, 150)[3], 0);
+        assert_eq!(px.pixel(320, 150)[3], 255);
     }
 }

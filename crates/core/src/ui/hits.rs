@@ -103,6 +103,9 @@ pub enum Action {
     IconMainColour,
     /// View › Snap › Snap to rulers on or off.
     SnapRulers,
+    /// The dynamics popup closed (a press outside it), and the starting and ending targets'.
+    DynamicsClose,
+    TargetsClose,
     /// Layer › New Correction Layer: its dialog opened (or the layer made at once).
     NewCorrection(super::adjust::AdjustKind),
     /// Nothing (a control that can't be used yet).
@@ -139,6 +142,10 @@ pub enum SliderId {
     /// The layer properties' sliders: the border's thickness, the black and white expression's
     /// thresholds.
     LayerProp(u8),
+    /// A setting's dynamics number (its item, which number).
+    Dyn(u32, crate::detail::DynNumber),
+    /// A starting and ending target's minimum.
+    TargetMin(u32),
 }
 
 /// A list that scrolls.
@@ -170,6 +177,8 @@ pub enum ChoiceId {
     AdjustList(u8),
     /// The layer properties' expression colour.
     Expression,
+    /// An advanced setting's ▶ menu: where its value is copied to.
+    CopyValue(u32),
 }
 
 /// A checkbox.
@@ -196,6 +205,10 @@ pub enum ToggleId {
     ShowCategory,
     /// The tool properties dialog's icon colour on or off.
     IconColour,
+    /// A setting's dynamics input on or off (its item, the input's bit).
+    DynInput(u32, u32),
+    /// A starting and ending target on or off.
+    Target(u32),
 }
 
 /// A text field.
@@ -298,6 +311,8 @@ pub enum Hit {
     AdvancedMove,
     AdvancedCategory(u8),
     AdvancedEye(u32),
+    /// A setting's dynamics button: its popup opened.
+    DynamicsButton(u32),
 }
 
 impl Hit {

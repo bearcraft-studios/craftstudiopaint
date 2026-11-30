@@ -591,7 +591,13 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         // the separator under each row
         out.hline(body.x + 10.0, body.x + w - 4.0, top + row_h - 0.5, th.separator);
-        setting_row(out, ui, &row, body.x, top, w, row_h, th);
+        let dynamic = crate::detail::effector(e.settings(), row.item).is_some() && e.tools().op().is_none();
+        let dyn_w = if dynamic { super::advanced::DYN_BUTTON + 2.0 } else { 0.0 };
+        setting_row(out, ui, &row, body.x, top, w - dyn_w, row_h, th);
+        if dynamic {
+            let b = R::new(body.x + w - dyn_w, top + (row_h - 22.7) / 2.0, super::advanced::DYN_BUTTON, 22.7);
+            super::advanced::dynamics_button(out, e, row.item, b, row.enabled, th);
+        }
     }
     out.unclip();
 }

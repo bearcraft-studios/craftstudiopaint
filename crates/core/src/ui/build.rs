@@ -59,6 +59,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     }
     // the advanced tool settings float over the palettes, under any dialog or menu
     super::advanced::draw(&mut out, ui, e, th);
+    super::advanced::draw_dynamics(&mut out, ui, e, th);
+    super::advanced::draw_targets(&mut out, ui, e, th);
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
     if let Some(d) = ui.dialog.clone() {
         let field = ui.field.as_ref().map(|f| f.0);
@@ -584,6 +586,28 @@ fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Vec2, canvas:
     }
 }
 
+/// A mesh's grid lines and square points (measured: blue lines, white squares with a blue rim).
+fn mesh_grid(out: &mut Out, d: f32, cols: usize, rows: usize, pts: &[Vec2], canvas: R) {
+    out.clip(canvas);
+    let at = |c: usize, r: usize| pts.get(r * cols + c).map(|p| (p.x / d, p.y / d));
+    for r in 0..rows {
+        for c in 0..cols {
+            let Some(a) = at(c, r) else { continue };
+            for b in
+                [at(c + 1, r).filter(|_| c + 1 < cols), at(c, r + 1).filter(|_| r + 1 < rows)].into_iter().flatten()
+            {
+                out.line(a.0, a.1, b.0, b.1, 0x0097FF, 1.0);
+            }
+        }
+    }
+    for p in pts {
+        let s = R::new(p.x / d - 4.0, p.y / d - 4.0, 8.0, 8.0);
+        out.rect(s, 0xFFFFFF);
+        out.outline(s, 0x0097FF, 1.0, 0.0);
+    }
+    out.unclip();
+}
+
 /// A ruler's colour (measured).
 const RULER: u32 = 0xCD9AFF;
 
@@ -638,6 +662,9 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     out.unclip();
     if let Some((corners, turn)) = e.transform_frame() {
         transform_box(out, d, &corners, turn, canvas, th);
+        if let Some((cols, rows, pts)) = e.transform_mesh_screen() {
+            mesh_grid(out, d, cols, rows, &pts, canvas);
+        }
         return;
     }
     // the launcher, centred under the selection, kept in the canvas window
