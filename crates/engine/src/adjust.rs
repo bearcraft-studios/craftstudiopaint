@@ -284,7 +284,8 @@ fn turn_hue(c: [f32; 3], deg: f32) -> [f32; 3] {
 fn saturate(c: [f32; 3], s: f32) -> [f32; 3] {
     let [r, g, b] = c;
     let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
-    if mx <= 0.0 || s == 0.0 {
+    // greys have no colour to take away or add (measured: 128 stays 128)
+    if mx <= 0.0 || s == 0.0 || mx - mn <= 1e-6 {
         return c;
     }
     let sat = (mx - mn) / mx;
@@ -304,6 +305,24 @@ fn saturate(c: [f32; 3], s: f32) -> [f32; 3] {
     let span = mx - mn;
     let place = |v: f32| if span > 1e-6 { (v - mn) / span } else { 0.0 };
     [r, g, b].map(|v| lo + place(v) * (v2 - lo))
+}
+
+/// The luminosity changed by `l` (−1..1), 0..1 colour: darker scales the colour towards black;
+/// lighter takes its value (largest channel) towards white and its saturation down by as much,
+/// its hue kept (measured: (46, 34, 10) at +50 shows (150, 130, 91), not a mix with white).
+fn lighten(c: [f32; 3], l: f32) -> [f32; 3] {
+    if l < 0.0 {
+        return c.map(|v| v * (1.0 + l));
+    }
+    let [r, g, b] = c;
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    if mx - mn <= 1e-6 {
+        return c.map(|v| v + (1.0 - v) * l);
+    }
+    let sat = (mx - mn) / mx;
+    let (v2, s2) = (mx + (1.0 - mx) * l, sat * (1.0 - l));
+    let lo = v2 * (1.0 - s2);
+    c.map(|v| lo + (v - mn) / (mx - mn) * (v2 - lo))
 }
 
 /// A gamma curve that brings input level `127.5 − d` to the middle.
@@ -384,11 +403,12 @@ impl Correction {
     fn pixel_colour(&self, c: [f32; 3]) -> [u8; 3] {
         match self {
             Correction::HueSaturation { hue, saturation, luminosity } => {
+                // the hue, then the luminosity, then the saturation (measured on combined
+                // settings: within 2 levels over 128 colours)
                 let mut x = c.map(|v| v / 255.0);
                 x = turn_hue(x, hue.clamp(-180.0, 180.0));
+                x = lighten(x, luminosity.clamp(-100.0, 100.0) / 100.0);
                 x = saturate(x, saturation.clamp(-100.0, 100.0));
-                let l = luminosity.clamp(-100.0, 100.0) / 100.0;
-                x = x.map(|v| if l >= 0.0 { v + (1.0 - v) * l } else { v * (1.0 + l) });
                 x.map(|v| level(v * 255.0))
             }
             Correction::Binarize { threshold, .. } => {
@@ -576,6 +596,14 @@ mod tests {
         assert!(near(hsl(0.0, 0.0, -50.0, [200, 150, 100]), [100, 75, 50], 1));
         assert_eq!(hsl(0.0, 0.0, 100.0, [30, 60, 90]), [255; 3]);
         assert_eq!(hsl(0.0, 0.0, -100.0, [30, 60, 90]), [0; 3]);
+        // lighter: the value up and the saturation down by as much, not a mix with white
+        assert!(near(hsl(0.0, 0.0, 50.0, [46, 34, 10]), [150, 130, 91], 1));
+        // greys keep under more saturation
+        assert_eq!(hsl(0.0, 50.0, 0.0, [128, 128, 128]), [128, 128, 128]);
+        // all three: the hue, the luminosity, then the saturation (measured)
+        assert!(near(hsl(30.0, 40.0, -20.0, [240, 200, 210]), [255, 161, 130], 2));
+        assert!(near(hsl(-45.0, -30.0, 30.0, [255, 0, 0]), [229, 116, 200], 2));
+        assert!(near(hsl(-45.0, -30.0, 30.0, [46, 34, 10]), [100, 61, 64], 2));
     }
 
     #[test]
