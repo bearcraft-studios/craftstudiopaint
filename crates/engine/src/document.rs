@@ -125,12 +125,20 @@ impl LayerBlend {
     }
 }
 
-/// A layer mask: what it hides, as the coverage of a picture (clear hides nothing), and whether
-/// it is on.
+/// A layer mask: what it hides, as the coverage of a picture (clear hides nothing), whether it is
+/// on, and whether it moves with its layer (linked) or on its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mask {
     pub hidden: Raster,
     pub enabled: bool,
+    pub linked: bool,
+}
+
+impl Mask {
+    /// A mask showing everything, on and linked (as a new mask starts).
+    pub fn clear(width: u32, height: u32) -> Mask {
+        Mask { hidden: Raster::new(width, height), enabled: true, linked: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,11 +242,25 @@ impl Layer {
     }
 }
 
-/// The paper under the layers: a plain colour, shown or hidden.
+/// The paper under the layers: a plain colour, shown or hidden; a document may have none (an
+/// opened picture, or one flattened or merged with its paper: no paper row).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Paper {
     pub colour: Rgba,
     pub visible: bool,
+    pub present: bool,
+}
+
+impl Paper {
+    /// White paper, shown.
+    pub const WHITE: Paper = Paper { colour: Rgba::WHITE, visible: true, present: true };
+    /// No paper at all.
+    pub const NONE: Paper = Paper { colour: Rgba::WHITE, visible: false, present: false };
+
+    /// Whether the paper shows under the layers.
+    pub fn shows(&self) -> bool {
+        self.present && self.visible
+    }
 }
 
 /// Where a layer sits: its folder (none: the top level) and its place among its neighbours,
@@ -265,14 +287,7 @@ impl Document {
     /// clear layer, "Layer 1".
     pub fn new(width: u32, height: u32, dpi: u32) -> Document {
         let (width, height) = (width.clamp(MIN_SIDE, MAX_SIDE), height.clamp(MIN_SIDE, MAX_SIDE));
-        let mut d = Document {
-            width,
-            height,
-            dpi: dpi.max(1),
-            paper: Paper { colour: Rgba::WHITE, visible: true },
-            layers: Vec::new(),
-            next_id: 1,
-        };
+        let mut d = Document { width, height, dpi: dpi.max(1), paper: Paper::WHITE, layers: Vec::new(), next_id: 1 };
         d.add_layer();
         d
     }
@@ -392,7 +407,7 @@ impl Document {
     pub fn add_fill(&mut self, above: Option<LayerId>, colour: Rgba) -> LayerId {
         let mut l = self.make(LayerKind::Fill);
         l.fill = colour.clamped().with_alpha(1.0);
-        l.mask = Some(Mask { hidden: Raster::new(self.width, self.height), enabled: true });
+        l.mask = Some(Mask::clear(self.width, self.height));
         self.place_above(above, l)
     }
 
@@ -401,7 +416,7 @@ impl Document {
     pub fn add_gradient(&mut self, above: Option<LayerId>, main: Rgba, sub: Rgba) -> LayerId {
         let mut l = self.make(LayerKind::Gradient);
         l.gradient = Some(Gradient::new_layer(main, sub, self.width, self.height));
-        l.mask = Some(Mask { hidden: Raster::new(self.width, self.height), enabled: true });
+        l.mask = Some(Mask::clear(self.width, self.height));
         self.place_above(above, l)
     }
 
@@ -426,7 +441,7 @@ impl Document {
         let n = (1..).find(|n| !names.contains(&format!("{base} {n}"))).unwrap_or(1);
         l.name = format!("{base} {n}");
         l.correction = Some(correction);
-        l.mask = Some(Mask { hidden: Raster::new(self.width, self.height), enabled: true });
+        l.mask = Some(Mask::clear(self.width, self.height));
         self.place_above(above, l)
     }
 
@@ -796,7 +811,7 @@ impl Document {
             .filter(|id| ids.contains(id))
             .filter(|id| !ids.iter().any(|f| *f != *id && self.is_within(*id, *f)))
             .collect();
-        if !order.contains(&keep) || order.len() + usize::from(paper && self.paper.visible) < 2 {
+        if !order.contains(&keep) || order.len() + usize::from(paper && self.paper.shows()) < 2 {
             return false;
         }
         let mut list: Vec<Layer> = order.iter().filter_map(|id| self.layer(*id).cloned()).collect();
@@ -804,12 +819,10 @@ impl Document {
         if let Some(first) = list.first_mut() {
             first.clip = false;
         }
-        // the paper goes under them as a fill of its colour
-        if paper && self.paper.visible {
-            let mut under = Layer::new(0, String::new(), LayerKind::Fill, w, h);
-            under.fill = self.paper.colour.with_alpha(1.0);
-            list.insert(0, under);
-            self.paper.visible = false;
+        // the paper goes under them as a fill of its colour, and its row goes (measured)
+        if paper && self.paper.shows() {
+            list.insert(0, self.paper_layer());
+            self.paper = Paper { colour: self.paper.colour, ..Paper::NONE };
         }
         let pixels = crate::compose::compose_layers(&list, w, h, dpi);
         for id in &order {
@@ -836,15 +849,138 @@ impl Document {
         (place.index < list.len()).then(|| list.remove(place.index))
     }
 
-    /// Layer `id`'s drawing moved by whole pixels (`dx`, `dy`), its mask with it (the object
-    /// tool's drag on a raster layer).
-    pub fn shift_pixels(&mut self, id: LayerId, from: &Layer, dx: i32, dy: i32) -> bool {
+    /// Layer `id`'s drawing moved by whole pixels (`dx`, `dy`) (the object tool's drag on a
+    /// raster layer): its picture and a linked mask together; with the mask unlinked, only the
+    /// one worked on (`mask`) moves (measured).
+    pub fn shift_pixels(&mut self, id: LayerId, from: &Layer, dx: i32, dy: i32, mask: bool) -> bool {
         let Some(l) = self.layer_mut(id) else { return false };
-        l.pixels = from.pixels.shifted(dx, dy);
-        if let (Some(m), Some(was)) = (l.mask.as_mut(), from.mask.as_ref()) {
+        let linked = from.mask.as_ref().is_none_or(|m| m.linked);
+        if linked || !mask {
+            l.pixels = from.pixels.shifted(dx, dy);
+        }
+        if (linked || mask)
+            && let (Some(m), Some(was)) = (l.mask.as_mut(), from.mask.as_ref())
+        {
             m.hidden = was.hidden.shifted(dx, dy);
         }
         true
+    }
+
+    /// The paper as a layer of its own: a fill of its colour (what merging takes in).
+    fn paper_layer(&self) -> Layer {
+        let mut under = Layer::new(0, String::new(), LayerKind::Fill, self.width, self.height);
+        under.fill = self.paper.colour.with_alpha(1.0);
+        under
+    }
+
+    /// Whether layer `id`'s picture can go into the layer under it: both raster layers, or both
+    /// vector layers, neither locked (measured: greyed over the paper).
+    pub fn can_transfer_down(&self, id: LayerId) -> bool {
+        let (Some(l), Some(b)) = (self.layer(id), self.below(id)) else { return false };
+        l.kind == b.kind && matches!(l.kind, LayerKind::Raster | LayerKind::Vector) && !l.locked && !b.locked
+    }
+
+    /// Layer `id`'s picture moved into the layer under it, drawn there as it showed (by its
+    /// opacity, mode, mask and effects; a vector layer's lines added to the lower's); the layer
+    /// stays, empty, with its settings (measured).
+    pub fn transfer_down(&mut self, id: LayerId) -> bool {
+        if !self.can_transfer_down(id) {
+            return false;
+        }
+        let (w, h, dpi) = (self.width, self.height, self.dpi);
+        let (Some(upper), Some(lower)) = (self.layer(id).cloned(), self.below(id).cloned()) else { return false };
+        let lower_id = lower.id;
+        if upper.kind == LayerKind::Vector {
+            let Some(b) = self.layer_mut(lower_id) else { return false };
+            b.strokes.extend(upper.strokes.iter().cloned());
+            if let Some(u) = self.layer_mut(id) {
+                u.strokes.clear();
+            }
+            self.redraw(lower_id);
+            self.redraw(id);
+            return true;
+        }
+        // the lower's own picture, then the upper as it shows over it
+        let mut base = Layer::new(0, String::new(), LayerKind::Raster, w, h);
+        base.pixels = lower.pixels.clone();
+        let pixels = crate::compose::compose_layers(&[base, upper], w, h, dpi);
+        if let Some(b) = self.layer_mut(lower_id) {
+            b.pixels = pixels;
+        }
+        if let Some(u) = self.layer_mut(id) {
+            u.pixels = Raster::new(w, h);
+        }
+        true
+    }
+
+    /// A new folder in the place of the topmost of layers `ids`, holding them all in their order
+    /// (Layer › Create folder and insert layer: measured); its id. None when no layer moves or
+    /// the folders would nest too deep.
+    pub fn group(&mut self, ids: &[LayerId]) -> Option<LayerId> {
+        // bottom first as the tree has them; a layer inside another one moved goes with it
+        let order: Vec<LayerId> = self
+            .all()
+            .into_iter()
+            .map(|l| l.id)
+            .filter(|id| ids.contains(id))
+            .filter(|id| !ids.iter().any(|f| *f != *id && self.is_within(*id, *f)))
+            .collect();
+        let top = *order.last()?;
+        let parent = self.place(top)?.parent;
+        let inner = order.iter().map(|id| self.inner_depth(*id)).max().unwrap_or(0);
+        if self.depth_of(parent) + 1 + inner > MAX_DEPTH {
+            return None;
+        }
+        let folder = self.make(LayerKind::Folder);
+        let fid = folder.id;
+        let place = self.place(top)?;
+        let list = self.list_mut(place.parent)?;
+        list.insert((place.index + 1).min(list.len()), folder);
+        for id in order {
+            let layer = self.take(id)?;
+            self.layer_mut(fid)?.children.push(layer);
+        }
+        Some(fid)
+    }
+
+    /// What every shown layer and the paper show, as one picture.
+    fn shown_picture(&self) -> Raster {
+        let mut list: Vec<Layer> = self.layers.iter().filter(|l| l.visible).cloned().collect();
+        if self.paper.shows() {
+            list.insert(0, self.paper_layer());
+        }
+        if let Some(first) = list.first_mut() {
+            first.clip = false;
+        }
+        crate::compose::compose_layers(&list, self.width, self.height, self.dpi)
+    }
+
+    /// A new raster layer of what every shown layer and the paper show, just above layer
+    /// `above`, named after it with the next free number from 2 ("Layer 2 2"); the layers stay
+    /// (measured: Layer › Merge visible to new layer). Its id.
+    pub fn merge_visible_to_new(&mut self, above: LayerId) -> Option<LayerId> {
+        let base = self.layer(above)?.name.clone();
+        let pixels = self.shown_picture();
+        let mut names = Vec::new();
+        visit(&self.layers, 0, &mut |_, l| names.push(l.name.clone()));
+        let n = (2..).find(|n| !names.contains(&format!("{base} {n}"))).unwrap_or(2);
+        let mut l = self.make(LayerKind::Raster);
+        l.name = format!("{base} {n}");
+        l.pixels = pixels;
+        Some(self.place_above(Some(above), l))
+    }
+
+    /// Every shown layer and the paper made one raster layer "Layer 1", 100 % Normal; hidden
+    /// layers go, and the paper's row (measured: Layer › Flatten image). Its id.
+    pub fn flatten(&mut self) -> LayerId {
+        let pixels = self.shown_picture();
+        let mut l = self.make(LayerKind::Raster);
+        l.name = "Layer 1".to_owned();
+        l.pixels = pixels;
+        let id = l.id;
+        self.layers = vec![l];
+        self.paper = Paper { colour: self.paper.colour, ..Paper::NONE };
+        id
     }
 }
 
@@ -888,7 +1024,7 @@ mod tests {
     fn a_new_document_has_white_paper_and_one_clear_layer() {
         let d = Document::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1, DEFAULT_DPI);
         assert_eq!((d.width, d.height, d.dpi), (1600, 1200, 72));
-        assert_eq!(d.paper, Paper { colour: Rgba::WHITE, visible: true });
+        assert_eq!(d.paper, Paper::WHITE);
         assert_eq!(d.layers.len(), 1);
         let l = &d.layers[0];
         assert_eq!((l.name.as_str(), l.visible, l.opacity), ("Layer 1", true, 1.0));

@@ -150,6 +150,15 @@ impl StrokePaint {
         }
     }
 
+    /// Keeps each pixel's most opacity from its strongest dab even without opacity dynamics (a
+    /// vector line whose opacity was set at its control points).
+    pub fn cap_each_pixel(&mut self) {
+        if self.cap.is_none() {
+            let (cols, rows) = self.before.grid();
+            self.cap = Some(Plane::new(1, cols, rows));
+        }
+    }
+
     /// The layer's picture before the stroke.
     pub fn before(&self) -> &Raster {
         &self.before

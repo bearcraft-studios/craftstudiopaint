@@ -206,6 +206,8 @@ pub enum Correction {
         threshold: u32,
         keep_alpha: bool,
     },
+    /// Each pixel's brightness picks a colour along a gradient.
+    GradientMap(crate::gradmap::GradientMap),
 }
 
 /// A level rounded into 0..255.
@@ -347,6 +349,16 @@ impl Correction {
             Correction::ToneCurve(_) => "Tone Curve",
             Correction::ColourBalance { .. } => "Color balance",
             Correction::Binarize { .. } => "Binarization",
+            Correction::GradientMap(_) => "Gradient map",
+        }
+    }
+
+    /// The colour each brightness level gives, for the corrections that go by a pixel's
+    /// brightness alone (the gradient map).
+    pub fn by_brightness(&self) -> Option<Vec<[u8; 3]>> {
+        match self {
+            Correction::GradientMap(m) => Some(m.table()),
+            _ => None,
         }
     }
 
@@ -372,7 +384,9 @@ impl Correction {
                     }
                     Correction::ToneCurve(_) => 0,
                     Correction::ColourBalance { levels, keep } => level(balance(x, c, levels, *keep)),
-                    Correction::HueSaturation { .. } | Correction::Binarize { .. } => return None,
+                    Correction::HueSaturation { .. } | Correction::Binarize { .. } | Correction::GradientMap(_) => {
+                        return None;
+                    }
                 };
             }
         }
@@ -391,6 +405,9 @@ impl Correction {
 
     /// A straight colour (0..255) corrected.
     pub fn colour(&self, c: [u8; 3]) -> [u8; 3] {
+        if let Correction::GradientMap(m) = self {
+            return m.colour_at(crate::gradmap::GradientMap::level_of(c) as f32 / 255.0).map(|v| level(v * 255.0));
+        }
         if let Some(t) = self.tables() {
             return [0, 1, 2].map(|i| {
                 t.get(i).and_then(|t| t.get(usize::from(c.get(i).copied().unwrap_or(0)))).copied().unwrap_or(0)
@@ -423,6 +440,7 @@ impl Correction {
     /// `src` corrected (only as far as `selection` selects each pixel, when there is one).
     pub fn apply(&self, src: &Raster, selection: Option<&Selection>) -> Raster {
         let tables = self.tables();
+        let by_brightness = self.by_brightness();
         let binarize_alpha = matches!(self, Correction::Binarize { keep_alpha: false, .. });
         let mut out = src.clone();
         let (cols, rows) = src.grid();
@@ -443,12 +461,16 @@ impl Correction {
                         continue;
                     }
                     let c = straight(*p);
-                    let new = match &tables {
-                        Some(t) => [0, 1, 2].map(|j| {
+                    let new = match (&tables, &by_brightness) {
+                        (Some(t), _) => [0, 1, 2].map(|j| {
                             let v = level(c.get(j).copied().unwrap_or(0.0));
                             t.get(j).and_then(|t| t.get(usize::from(v))).copied().unwrap_or(v)
                         }),
-                        None => self.pixel_colour(c.map(|v| v.round())),
+                        (None, Some(b)) => {
+                            let lv = crate::gradmap::GradientMap::level_of(c.map(level));
+                            b.get(lv).copied().unwrap_or([0; 3])
+                        }
+                        (None, None) => self.pixel_colour(c.map(|v| v.round())),
                     };
                     let a = if binarize_alpha { if p[3] >= 128 { 255 } else { 0 } } else { p[3] };
                     let q = premultiplied(new, a);

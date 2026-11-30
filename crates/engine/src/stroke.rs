@@ -83,8 +83,12 @@ pub struct PathPoint {
     pub time: f64,
     /// The stroke's speed here, canvas pixels a second.
     pub speed: f32,
-    /// The stabilization's end taper: a share of the size (1: none).
+    /// The stabilization's end taper, or a vector line's width set at a control point: a share
+    /// of the size (1: none).
     pub scale: f32,
+    /// A share of the stroke's opacity here (1: as set; a vector line's opacity set at a control
+    /// point).
+    pub opacity: f32,
 }
 
 impl PathPoint {
@@ -101,6 +105,7 @@ impl PathPoint {
             time: self.time + (o.time - self.time) * f64::from(t),
             speed: l(self.speed, o.speed),
             scale: l(self.scale, o.scale),
+            opacity: l(self.opacity, o.opacity),
         }
     }
 
@@ -438,6 +443,7 @@ impl StrokeEngine {
             time: s.time,
             speed,
             scale: 1.0,
+            opacity: 1.0,
         };
         let c = &self.s.correction;
         let window = if self.mouse { 1.0 } else { stabilization_window(c.stabilization, c.by_speed, c.mode, speed) };
@@ -676,7 +682,11 @@ impl Walker {
             let laid = share.max(floor / size.max(1e-3));
             flow *= (DENSITY_PER_GAP * laid).min(1.0);
         }
-        let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) };
+        let opacity = if self.dual {
+            1.0
+        } else {
+            s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) * p.opacity.clamp(0.0, 1.0)
+        };
         let thickness = tip.thickness / 100.0 * tip.thickness_effector.factor(&input(4)) * io(target::THICKNESS);
         let line = self.previous.map_or(0.0, |(px, py)| (p.y - py).atan2(p.x - px));
         let (dx, dy) = self.previous.map_or((0.0, 0.0), |(px, py)| (p.x - px, p.y - py));

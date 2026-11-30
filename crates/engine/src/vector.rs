@@ -21,6 +21,8 @@ use crate::subtool::BrushSettings;
 pub struct VectorStroke {
     /// The path its dabs were laid along, canvas pixels.
     pub path: Vec<PathPoint>,
+    /// Places along the path (indices into it) made control points by hand.
+    pub pins: Vec<usize>,
     pub settings: Arc<BrushSettings>,
     /// Its colours, its own jitter applied.
     pub colour: Rgba,
@@ -41,13 +43,16 @@ impl VectorStroke {
     pub fn paint(&self, target: &mut Raster) {
         let dabs = lay_path(&self.settings, &self.path, self.colour, self.sub, self.zoom, self.seed);
         let mut p = StrokePaint::new(target, &self.settings, self.colour, self.seed as u32);
+        if self.path.iter().any(|q| q.opacity < 1.0) {
+            p.cap_each_pixel();
+        }
         p.paint(&dabs, target);
         p.finish(target);
     }
 
-    /// The same stroke along part of its path.
+    /// The same stroke along part of its path (its own control points dropped).
     fn with_path(&self, path: Vec<PathPoint>) -> VectorStroke {
-        VectorStroke { path, ..self.clone() }
+        VectorStroke { path, pins: Vec::new(), ..self.clone() }
     }
 }
 
@@ -74,6 +79,9 @@ impl VectorStroke {
             if turns.contains(&i) || since >= CONTROL_SPACING {
                 out.push(i);
                 since = 0.0;
+            } else if self.pins.contains(&i) {
+                // a point added by hand leaves the others where they were
+                out.push(i);
             }
         }
         out
@@ -176,6 +184,127 @@ impl VectorStroke {
             }
         }
         out
+    }
+
+    /// The place on its path nearest canvas point `at`: the path segment's first index and the
+    /// share along it.
+    fn nearest_on_path(&self, at: (f32, f32)) -> Option<(usize, f32, f32)> {
+        let mut best: Option<(usize, f32, f32)> = None;
+        for (i, w) in self.path.windows(2).enumerate() {
+            let [a, b] = w else { continue };
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 1e-9 { (((at.0 - a.x) * dx + (at.1 - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let d = (a.x + dx * t - at.0).hypot(a.y + dy * t - at.1);
+            if best.is_none_or(|b| d < b.2) {
+                best = Some((i, t, d));
+            }
+        }
+        best
+    }
+
+    /// The same line with a control point added on its path where it passes nearest canvas
+    /// point (`x`, `y`) (the control point tool's Add); its number among the control points.
+    pub fn with_control_added(&self, x: f32, y: f32) -> Option<(VectorStroke, usize)> {
+        let (i, t, _) = self.nearest_on_path((x, y))?;
+        let (a, b) = (self.path.get(i)?, self.path.get(i + 1)?);
+        let mut out = self.clone();
+        // on a sample already: that one becomes a control point; else a new sample there
+        let at = if t < 0.05 {
+            i
+        } else if t > 0.95 {
+            i + 1
+        } else {
+            out.path.insert(i + 1, a.lerp(b, t));
+            for p in &mut out.pins {
+                if *p > i {
+                    *p += 1;
+                }
+            }
+            i + 1
+        };
+        if !out.pins.contains(&at) {
+            out.pins.push(at);
+        }
+        let k = out.controls().iter().position(|c| *c == at)?;
+        Some((out, k))
+    }
+
+    /// The same line with control point `k` taken away: the line runs straight between its
+    /// neighbouring control points (an end: the line ends at the next one). None when the line
+    /// would be left shorter than two points.
+    pub fn with_control_removed(&self, k: usize) -> Option<VectorStroke> {
+        let controls = self.controls();
+        let at = *controls.get(k)?;
+        if controls.len() <= 2 {
+            return None;
+        }
+        let from = k.checked_sub(1).and_then(|j| controls.get(j)).copied();
+        let to = controls.get(k + 1).copied();
+        let (lo, hi) = match (from, to) {
+            (Some(f), Some(t)) => (f + 1, t),
+            (None, Some(t)) => (0, t),
+            (Some(f), None) => (f + 1, self.path.len()),
+            (None, None) => return None,
+        };
+        let _ = at;
+        let mut out = self.clone();
+        out.path.drain(lo..hi.min(out.path.len()));
+        let gone = hi - lo;
+        out.pins =
+            out.pins.iter().filter(|p| **p < lo || **p >= hi).map(|p| if *p >= hi { *p - gone } else { *p }).collect();
+        (out.path.len() >= 2).then_some(out)
+    }
+
+    /// The same line with what `f` changes on each path sample near control point `k`, by how
+    /// much it counts there (1 at the point, falling straight to 0 at its neighbours).
+    fn with_near_control(&self, k: usize, f: impl Fn(&mut PathPoint, f32)) -> VectorStroke {
+        let controls = self.controls();
+        let mut out = self.clone();
+        let Some(&at) = controls.get(k) else { return out };
+        let from = k.checked_sub(1).and_then(|j| controls.get(j)).copied().unwrap_or(at);
+        let to = controls.get(k + 1).copied().unwrap_or(at);
+        for (i, p) in out.path.iter_mut().enumerate() {
+            let w = if i == at {
+                1.0
+            } else if i > from && i < at {
+                (i - from) as f32 / (at - from) as f32
+            } else if i > at && i < to {
+                (to - i) as f32 / (to - at) as f32
+            } else {
+                0.0
+            };
+            if w > 0.0 {
+                f(p, w);
+            }
+        }
+        out
+    }
+
+    /// The same line `factor` times as wide at control point `k`, tapering to its neighbours
+    /// (the control point tool's Adjust line width).
+    pub fn with_width_at(&self, k: usize, factor: f32) -> VectorStroke {
+        let factor = if factor.is_finite() { factor.max(0.0) } else { 1.0 };
+        self.with_near_control(k, |p, w| p.scale = (p.scale * (1.0 + (factor - 1.0) * w)).clamp(0.0, 10.0))
+    }
+
+    /// The same line `factor` times as opaque at control point `k`, tapering to its neighbours
+    /// (the control point tool's Adjust opacity).
+    pub fn with_opacity_at(&self, k: usize, factor: f32) -> VectorStroke {
+        let factor = if factor.is_finite() { factor.max(0.0) } else { 1.0 };
+        self.with_near_control(k, |p, w| p.opacity = (p.opacity * (1.0 + (factor - 1.0) * w)).clamp(0.0, 1.0))
+    }
+
+    /// The line cut in two at control point `k` (the control point tool's Split line): the part
+    /// up to it and the part from it. None at an end.
+    pub fn split_at(&self, k: usize) -> Option<(VectorStroke, VectorStroke)> {
+        let at = *self.controls().get(k)?;
+        if at == 0 || at + 1 >= self.path.len() {
+            return None;
+        }
+        let first = self.with_path(self.path.get(..=at)?.to_vec());
+        let second = self.with_path(self.path.get(at..)?.to_vec());
+        Some((first, second))
     }
 
     /// The same line with every point of its path mapped by `f` (a move, scale or turn of the
@@ -418,7 +547,18 @@ mod tests {
     use super::*;
 
     fn point(x: f32, y: f32) -> PathPoint {
-        PathPoint { x, y, pressure: 1.0, tilt: 1.0, azimuth: 0.0, twist: 0.0, time: 0.0, speed: 0.0, scale: 1.0 }
+        PathPoint {
+            x,
+            y,
+            pressure: 1.0,
+            tilt: 1.0,
+            azimuth: 0.0,
+            twist: 0.0,
+            time: 0.0,
+            speed: 0.0,
+            scale: 1.0,
+            opacity: 1.0,
+        }
     }
 
     fn stroke(from: (f32, f32), to: (f32, f32)) -> Arc<VectorStroke> {
@@ -433,6 +573,7 @@ mod tests {
             .collect();
         Arc::new(VectorStroke {
             path,
+            pins: Vec::new(),
             settings: Arc::new(settings),
             colour: Rgba::BLACK,
             sub: Rgba::WHITE,
@@ -443,6 +584,47 @@ mod tests {
 
     fn ends(s: &VectorStroke) -> (f32, f32) {
         (s.path.first().map_or(0.0, |p| p.x), s.path.last().map_or(0.0, |p| p.x))
+    }
+
+    #[test]
+    fn control_points_are_added_taken_away_widened_faded_and_split() {
+        let s = stroke((0.0, 50.0), (100.0, 50.0));
+        let n = s.controls().len();
+        // added between two samples: a new sample there, one more control point, kept on a move
+        let (added, k) = s.with_control_added(41.0, 52.0).unwrap();
+        assert_eq!((added.path.len(), added.controls().len()), (42, n + 1));
+        let at = added.controls()[k];
+        assert!((added.path[at].x - 41.0).abs() < 0.01 && (added.path[at].y - 50.0).abs() < 0.01);
+        assert!(added.mapped(|x, y| (x + 3.0, y), 1.0).controls().contains(&at));
+        // taken away: the line runs straight between its neighbours, the ends stay
+        let gone = s.with_control_removed(5).unwrap();
+        assert_eq!(gone.controls().len(), n - 1);
+        assert_eq!((gone.path[0].x, gone.path[gone.path.len() - 1].x), (0.0, 100.0));
+        // a two-point line keeps its points
+        let short = stroke((0.0, 0.0), (1.0, 0.0)).with_path(vec![point(0.0, 0.0), point(5.0, 0.0)]);
+        assert!(short.with_control_removed(0).is_none());
+        // wider and fainter at a point, falling off to its neighbours
+        let c = s.controls();
+        let wide = s.with_width_at(7, 2.0);
+        assert_eq!((wide.path[c[7]].scale, wide.path[c[6]].scale, wide.path[c[8]].scale), (2.0, 1.0, 1.0));
+        let faint = s.with_opacity_at(7, 0.5);
+        assert_eq!(faint.path[c[7]].opacity, 0.5);
+        assert!(faint.path[c[7] + 1].opacity > 0.5 && faint.path[c[7] + 1].opacity < 1.0 || c[8] == c[7] + 1);
+        // and its picture shows it: fainter there than elsewhere
+        let mut plain = Raster::new(120, 100);
+        s.paint(&mut plain);
+        let mut dim = Raster::new(120, 100);
+        faint.paint(&mut dim);
+        let x = faint.path[c[7]].x.round() as u32;
+        assert!(dim.pixel(x, 50)[3] < plain.pixel(x, 50)[3]);
+        assert_eq!(dim.pixel(5, 50)[3], plain.pixel(5, 50)[3]);
+        // split: two lines meeting at the point; not at an end
+        let (a, b) = s.split_at(7).unwrap();
+        assert_eq!(
+            (a.path.len() + b.path.len(), a.path[a.path.len() - 1].x, b.path[0].x),
+            (42, b.path[0].x, a.path[a.path.len() - 1].x)
+        );
+        assert!(s.split_at(0).is_none() && s.split_at(n - 1).is_none());
     }
 
     #[test]

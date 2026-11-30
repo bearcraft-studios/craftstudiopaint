@@ -90,7 +90,7 @@ impl Composite {
 
     /// The paper's own tile (none when it is hidden), made once per colour.
     fn paper_tile(&mut self, doc: &Document) -> Option<Arc<Tile>> {
-        if !doc.paper.visible {
+        if !doc.paper.shows() {
             return None;
         }
         let bytes = doc.paper.colour.with_alpha(1.0).premultiplied_bytes();
@@ -117,7 +117,7 @@ fn to_bytes(p: Px) -> [u8; 4] {
 
 /// A tile's pixels as worked out from the document: the paper, then the layers.
 pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
-    let paper = if doc.paper.visible {
+    let paper = if doc.paper.shows() {
         let c = doc.paper.colour;
         [c.r, c.g, c.b, 1.0].map(|v| v.clamp(0.0, 1.0))
     } else {
@@ -226,6 +226,8 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
 fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
     let Some(c) = &layer.correction else { return };
     let fade = layer.opacity.clamp(0.0, 1.0);
+    // a correction going by brightness alone: its colours worked out once
+    let by_brightness = c.by_brightness();
     for (p, k) in back.iter_mut().zip(mask_factors(layer, tx, ty)) {
         let a = p[3];
         let t = fade * k;
@@ -233,7 +235,10 @@ fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
             continue;
         }
         let straight = [p[0], p[1], p[2]].map(|v| ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8);
-        let done = c.colour(straight);
+        let done = match &by_brightness {
+            Some(b) => b.get(crate::gradmap::GradientMap::level_of(straight)).copied().unwrap_or(straight),
+            None => c.colour(straight),
+        };
         for (i, v) in done.iter().enumerate() {
             if let Some(o) = p.get_mut(i) {
                 let to = f32::from(*v) / 255.0 * a;
@@ -394,7 +399,7 @@ fn correction_key(c: &crate::adjust::Correction) -> u64 {
 
 fn properties_key(doc: &Document) -> u64 {
     let mut h = Hasher::new();
-    h.add(u64::from(doc.paper.visible));
+    h.add(u64::from(doc.paper.shows()));
     h.add(u64::from(u32::from_le_bytes(doc.paper.colour.premultiplied_bytes())));
     fn go(list: &[Layer], h: &mut Hasher) {
         h.add(list.len() as u64);
@@ -550,7 +555,7 @@ mod tests {
         let mut hidden = Raster::new(64, 64);
         fill(&mut hidden, IRect::new(0, 0, 32, 64), [0, 0, 0, 255]);
         fill(&mut hidden, IRect::new(32, 0, 48, 64), [0, 0, 0, 128]);
-        d.layer_mut(one).unwrap().mask = Some(Mask { hidden, enabled: true });
+        d.layer_mut(one).unwrap().mask = Some(Mask { hidden, enabled: true, linked: true });
         assert_eq!(bytes(&d, 10, 10), [255, 255, 255, 255]);
         assert_eq!(bytes(&d, 40, 10), [228, 228, 228, 255]);
         assert_eq!(bytes(&d, 60, 10), [200, 200, 200, 255]);
