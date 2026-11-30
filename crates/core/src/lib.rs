@@ -555,6 +555,10 @@ impl Session {
                 FileKind::Project => Ok(files::project_bytes(doc, st.editor.layer())),
                 FileKind::Png => files::png_bytes(doc).map_err(|reason| SessionError::File { reason }),
                 FileKind::Psd => Ok(files::psd_bytes(doc)),
+                FileKind::Jpeg => files::jpeg_bytes(doc).map_err(|reason| SessionError::File { reason }),
+                FileKind::Bmp => Ok(files::bmp_bytes(doc)),
+                FileKind::Tiff => Ok(files::tiff_bytes(doc)),
+                FileKind::Tga => Ok(files::tga_bytes(doc)),
             }
         })
     }

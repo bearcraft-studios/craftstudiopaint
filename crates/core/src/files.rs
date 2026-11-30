@@ -947,6 +947,139 @@ pub fn png_bytes(doc: &Document) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The picture as JPEG writes it (no clear: over white), its rows' RGB.
+fn rgb_on_white(doc: &Document) -> (u32, u32, Vec<u8>) {
+    let picture = flattened(doc);
+    let (w, h) = (picture.width(), picture.height());
+    let mut out = Vec::with_capacity(w as usize * h as usize * 3);
+    for y in 0..h {
+        for x in 0..w {
+            // premultiplied over white
+            let [r, g, b, a] = picture.pixel(x, y);
+            let k = 255 - u16::from(a);
+            for v in [r, g, b] {
+                out.push((u16::from(v) + k).min(255) as u8);
+            }
+        }
+    }
+    (w, h, out)
+}
+
+/// The quality JPEG exports are written at (measured: the export settings' quality 100).
+pub const JPEG_QUALITY: u8 = 100;
+
+/// The picture as a JPEG (File › Export (Single Layer) › .jpg): what shows, clear parts white, at
+/// the document's resolution.
+pub fn jpeg_bytes(doc: &Document) -> Result<Vec<u8>, String> {
+    let (w, h, rgb) = rgb_on_white(doc);
+    let (Ok(w), Ok(h)) = (u16::try_from(w), u16::try_from(h)) else { return Err("too big for a JPEG".to_owned()) };
+    let mut out = Vec::new();
+    let mut enc = jpeg_encoder::Encoder::new(&mut out, JPEG_QUALITY);
+    enc.set_density(jpeg_encoder::PixelDensity::dpi(u16::try_from(doc.dpi).unwrap_or(u16::MAX)));
+    enc.encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The picture as a BMP: 24-bit, rows bottom up padded to four bytes, clear parts white.
+pub fn bmp_bytes(doc: &Document) -> Vec<u8> {
+    let (w, h, rgb) = rgb_on_white(doc);
+    let row = (w as usize * 3).div_ceil(4) * 4;
+    let size = 54 + row * h as usize;
+    let ppm = (doc.dpi as f32 / 0.0254).round() as u32;
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&((row * h as usize) as u32).to_le_bytes());
+    out.extend_from_slice(&ppm.to_le_bytes());
+    out.extend_from_slice(&ppm.to_le_bytes());
+    out.extend_from_slice(&[0; 8]);
+    for y in (0..h as usize).rev() {
+        let start = y * w as usize * 3;
+        for [r, g, b] in rgb.get(start..start + w as usize * 3).unwrap_or_default().as_chunks::<3>().0 {
+            out.extend_from_slice(&[*b, *g, *r]);
+        }
+        out.resize(out.len() + row - w as usize * 3, 0);
+    }
+    out
+}
+
+/// The picture as a Targa: 32-bit with its clear parts kept, uncompressed, rows top down.
+pub fn tga_bytes(doc: &Document) -> Vec<u8> {
+    let picture = flattened(doc);
+    let rgba = straight(&picture);
+    let (w, h) = (picture.width(), picture.height());
+    let mut out = Vec::with_capacity(18 + rgba.len());
+    out.extend_from_slice(&[0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&(w.min(u32::from(u16::MAX)) as u16).to_le_bytes());
+    out.extend_from_slice(&(h.min(u32::from(u16::MAX)) as u16).to_le_bytes());
+    // 32 bits a pixel; 8 of them alpha, the first row at the top
+    out.extend_from_slice(&[32, 0x28]);
+    for [r, g, b, a] in rgba.as_chunks::<4>().0 {
+        out.extend_from_slice(&[*b, *g, *r, *a]);
+    }
+    out
+}
+
+/// The picture as a TIFF: 8-bit RGBA (its clear parts kept), uncompressed, one strip, at the
+/// document's resolution.
+pub fn tiff_bytes(doc: &Document) -> Vec<u8> {
+    let picture = flattened(doc);
+    let rgba = straight(&picture);
+    let (w, h) = (picture.width(), picture.height());
+    // header, then the pixels, then the bits per sample, the resolutions and the directory
+    let data_at = 8u32;
+    let bits_at = data_at + rgba.len() as u32;
+    let res_at = bits_at + 8;
+    let dir_at = res_at + 16;
+    let mut out = Vec::with_capacity(dir_at as usize + 2 + 14 * 12 + 4);
+    out.extend_from_slice(b"II");
+    out.extend_from_slice(&42u16.to_le_bytes());
+    out.extend_from_slice(&dir_at.to_le_bytes());
+    out.extend_from_slice(&rgba);
+    for _ in 0..4 {
+        out.extend_from_slice(&8u16.to_le_bytes());
+    }
+    for _ in 0..2 {
+        out.extend_from_slice(&doc.dpi.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+    }
+    // (tag, type, count, value): 3 short, 4 long, 5 rational
+    let entries: [(u16, u16, u32, u32); 14] = [
+        (256, 4, 1, w),
+        (257, 4, 1, h),
+        (258, 3, 4, bits_at),
+        (259, 3, 1, 1),
+        (262, 3, 1, 2),
+        (273, 4, 1, data_at),
+        (277, 3, 1, 4),
+        (278, 4, 1, h),
+        (279, 4, 1, rgba.len() as u32),
+        (282, 5, 1, res_at),
+        (283, 5, 1, res_at + 8),
+        (284, 3, 1, 1),
+        (296, 3, 1, 2),
+        // the fourth sample: unassociated alpha
+        (338, 3, 1, 2),
+    ];
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out
+}
+
 /// The PSD key of a layer mode (the ones PSDs lack as normal; through as pass).
 fn blend_key(b: LayerBlend) -> &'static [u8; 4] {
     let LayerBlend::Mode(m) = b else { return b"pass" };
@@ -1410,6 +1543,35 @@ mod tests {
             *b ^= 0x5A;
         }
         assert!(read_project(&bad).is_ok());
+    }
+
+    #[test]
+    fn jpeg_bmp_tiff_and_targa_exports_hold_the_picture() {
+        let mut e = painted();
+        e.flush();
+        let doc = e.document();
+        let (w, h) = doc.size();
+        let jpg = jpeg_bytes(doc).expect("jpeg");
+        assert_eq!(&jpg[..2], &[0xFF, 0xD8]);
+        assert_eq!(&jpg[jpg.len() - 2..], &[0xFF, 0xD9]);
+        let bmp = bmp_bytes(doc);
+        assert_eq!(&bmp[..2], b"BM");
+        let row = (w as usize * 3).div_ceil(4) * 4;
+        assert_eq!(bmp.len(), 54 + row * h as usize);
+        assert_eq!(u32::from_le_bytes([bmp[18], bmp[19], bmp[20], bmp[21]]), w);
+        let tga = tga_bytes(doc);
+        assert_eq!((tga[2], tga[16], tga.len()), (2, 32, 18 + w as usize * h as usize * 4));
+        let tif = tiff_bytes(doc);
+        assert_eq!(&tif[..4], b"II*\0");
+        let dir = u32::from_le_bytes([tif[4], tif[5], tif[6], tif[7]]) as usize;
+        assert_eq!(u16::from_le_bytes([tif[dir], tif[dir + 1]]), 14);
+        // the pixels sit right after the header, the first one the canvas's top left
+        let p = flattened(doc).pixel(0, 0);
+        assert_eq!(tif[8 + 3], p[3]);
+        // the bottom row first, blue green red
+        let (_, _, rgb) = rgb_on_white(doc);
+        let k = (h as usize - 1) * w as usize * 3;
+        assert_eq!(&bmp[54..57], &[rgb[k + 2], rgb[k + 1], rgb[k]]);
     }
 
     #[test]

@@ -145,6 +145,8 @@ pub enum Action {
     TurnCanvas(u8),
     /// The canvas size dialog's Reset.
     DialogReset,
+    /// File › Export (Single Layer) as a picture of this kind.
+    Export(super::FileKind),
 }
 
 /// A value dragged along a track.

@@ -35,5 +35,7 @@ https://github.com/harfbuzz/ttf-parser) to draw text layers' glyphs.
 
 Both apps (crates/core) use serde_json (MIT OR Apache-2.0, https://github.com/serde-rs/json),
 miniz_oxide (MIT OR Zlib OR Apache-2.0, https://github.com/Frommi/miniz_oxide) and png (MIT OR
-Apache-2.0, https://github.com/image-rs/image-png) for project files and exports. The desktop app
+Apache-2.0, https://github.com/image-rs/image-png) for project files and exports, and jpeg-encoder
+((MIT OR Apache-2.0) AND IJG, https://github.com/vstroebel/jpeg-encoder) for JPEG exports: this
+software is based in part on the work of the Independent JPEG Group. The desktop app
 uses rfd (MIT, https://github.com/PolyMeilex/rfd) for the system's file dialogs.

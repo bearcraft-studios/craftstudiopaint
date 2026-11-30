@@ -1,5 +1,6 @@
 //! The menu bar's menus: what each holds (only what the app can do), its keys and its state.
 
+use super::FileKind;
 use super::adjust::AdjustKind;
 use super::hits::Action;
 use super::layout::LayoutKind;
@@ -88,8 +89,12 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                 sub(
                     "Export (Single Layer)",
                     vec![
-                        item(".png (PNG)", "", Action::ExportPng, true),
-                        item(".psd (Photoshop Document)", "", Action::ExportPsd, true),
+                        item(".bmp (BMP)...", "", Action::Export(FileKind::Bmp), true),
+                        item(".jpg (JPEG)...", "", Action::Export(FileKind::Jpeg), true),
+                        item(".png (PNG)...", "", Action::ExportPng, true),
+                        item(".tif (TIFF)...", "", Action::Export(FileKind::Tiff), true),
+                        item(".tga (Targa)...", "", Action::Export(FileKind::Tga), true),
+                        item(".psd (Photoshop Document)...", "", Action::ExportPsd, true),
                     ],
                 ),
                 sep(),

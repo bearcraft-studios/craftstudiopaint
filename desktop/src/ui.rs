@@ -425,6 +425,10 @@ fn requests(session: &Session, state: &mut UiState) {
                             FileKind::Project => craftstudiopaint_core::APP_NAME,
                             FileKind::Png => "PNG",
                             FileKind::Psd => "Photoshop Document",
+                            FileKind::Jpeg => "JPEG",
+                            FileKind::Bmp => "BMP",
+                            FileKind::Tiff => "TIFF",
+                            FileKind::Tga => "Targa",
                         };
                         let dialog =
                             rfd::FileDialog::new().add_filter(filter, &[kind.extension()]).set_file_name(&name);

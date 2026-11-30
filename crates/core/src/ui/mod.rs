@@ -45,6 +45,10 @@ pub enum FileKind {
     Project,
     Png,
     Psd,
+    Jpeg,
+    Bmp,
+    Tiff,
+    Tga,
 }
 
 impl FileKind {
@@ -53,6 +57,10 @@ impl FileKind {
             FileKind::Project => crate::files::EXTENSION,
             FileKind::Png => "png",
             FileKind::Psd => "psd",
+            FileKind::Jpeg => "jpg",
+            FileKind::Bmp => "bmp",
+            FileKind::Tiff => "tif",
+            FileKind::Tga => "tga",
         }
     }
 }
@@ -1238,6 +1246,7 @@ impl Ui {
                 let c = e.colour();
                 e.fill_layer(c);
             }
+            Action::Export(kind) => self.requests.push(UiRequest::Save { name: self.file_name(kind), kind, ask: true }),
             Action::Cut => {
                 e.cut();
             }

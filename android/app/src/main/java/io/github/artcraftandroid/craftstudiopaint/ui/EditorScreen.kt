@@ -117,6 +117,18 @@ fun EditorScreen(vm: CanvasViewModel) {
     val savePsd = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/vnd.adobe.photoshop")) { uri ->
         if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PSD) }
     }
+    val saveJpeg = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.JPEG) }
+    }
+    val saveBmp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/bmp")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.BMP) }
+    }
+    val saveTiff = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/tiff")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.TIFF) }
+    }
+    val saveTga = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/x-tga")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.TGA) }
+    }
     // what the core asked for: a file to open, a file to write
     LaunchedEffect(version) {
         for (r in vm.session.takeRequests()) {
@@ -131,6 +143,10 @@ fun EditorScreen(vm: CanvasViewModel) {
                             FileKind.PROJECT -> saveProject.launch(r.name)
                             FileKind.PNG -> savePng.launch(r.name)
                             FileKind.PSD -> savePsd.launch(r.name)
+                            FileKind.JPEG -> saveJpeg.launch(r.name)
+                            FileKind.BMP -> saveBmp.launch(r.name)
+                            FileKind.TIFF -> saveTiff.launch(r.name)
+                            FileKind.TGA -> saveTga.launch(r.name)
                         }
                     }
                 }
