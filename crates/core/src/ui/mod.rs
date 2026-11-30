@@ -1351,6 +1351,11 @@ impl Ui {
         }
     }
 
+    /// The dynamics popup of setting `item` opened.
+    pub fn show_dynamics(&mut self, item: u32) {
+        self.dynamics = Some(item);
+    }
+
     /// The advanced tool settings show category `c` (when open).
     pub fn show_advanced_category(&mut self, c: u8) {
         if let Some(a) = self.advanced.as_mut() {

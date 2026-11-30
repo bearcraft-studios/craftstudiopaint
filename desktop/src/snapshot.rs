@@ -380,6 +380,29 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             session.with_ui(|ui, _, _| ui.show_advanced_category(8));
         }
     }
+    if scene == "dynamics" {
+        // the pencil's brush size dynamics, over its tool settings
+        show(Palette::ToolSettings);
+        session.with_ui(|ui, _, _| ui.show_dynamics(craftstudiopaint_core::engine::subtool::item::SIZE));
+    }
+    if scene == "mesh" {
+        // a mesh transformation with one point pulled down and right
+        act(Action::Transform(7));
+        session.with_editor(|e| {
+            if let Some((cols, _, pts)) = e.transform_mesh_screen()
+                && let Some(p) = pts.get(cols + 1)
+            {
+                let p = *p;
+                e.stroke_begin(p, craftstudiopaint_core::PenState::new(1.0, 0.0));
+                e.stroke_to(
+                    p + craftstudiopaint_core::engine::geom::Vec2::new(60.0, 40.0),
+                    craftstudiopaint_core::PenState::new(1.0, 0.1),
+                );
+                e.stroke_end();
+            }
+        });
+        show(Palette::ToolSettings);
+    }
     if scene == "tool-props" || scene == "delete-tool" {
         act(if scene == "delete-tool" { Action::AskDelete } else { Action::DuplicateSubTool });
     }
