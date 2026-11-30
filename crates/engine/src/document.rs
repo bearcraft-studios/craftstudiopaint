@@ -599,6 +599,255 @@ impl Document {
     }
 }
 
+/// Where a layer dragged in the layer palette lands beside `target`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drop {
+    Above,
+    Below,
+    /// Inside the folder, at its top.
+    Into,
+}
+
+impl Document {
+    /// Whether layer `id` is `of` itself or somewhere inside folder `of`.
+    pub fn is_within(&self, id: LayerId, of: LayerId) -> bool {
+        let mut at = Some(id);
+        let mut steps = 0;
+        while let Some(x) = at {
+            if x == of {
+                return true;
+            }
+            at = self.place(x).and_then(|p| p.parent);
+            steps += 1;
+            if steps > MAX_DEPTH + 1 {
+                break;
+            }
+        }
+        false
+    }
+
+    /// How deep the layers inside `id` go (0 for a layer that isn't a folder or an empty one).
+    fn inner_depth(&self, id: LayerId) -> usize {
+        fn go(list: &[Layer]) -> usize {
+            list.iter().map(|l| if l.is_folder() { 1 + go(&l.children) } else { 0 }).max().unwrap_or(0)
+        }
+        self.layer(id).filter(|l| l.is_folder()).map_or(0, |l| 1 + go(&l.children))
+    }
+
+    /// Moves layer `id` (with its layers, a folder) beside `target` or into folder `target`, as
+    /// a drag in the layer palette drops it. False when nothing moved (onto itself, into itself,
+    /// or deeper than folders nest).
+    pub fn move_to(&mut self, id: LayerId, target: LayerId, drop: Drop) -> bool {
+        if id == target || self.is_within(target, id) || self.layer(target).is_none() {
+            return false;
+        }
+        let into = drop == Drop::Into && self.layer(target).is_some_and(|l| l.is_folder());
+        let parent = if into { Some(target) } else { self.place(target).and_then(|p| p.parent) };
+        if self.depth_of(parent) + self.inner_depth(id) > MAX_DEPTH {
+            return false;
+        }
+        let Some(from) = self.place(id) else { return false };
+        let Some(layer) = self.list_mut(from.parent).filter(|l| from.index < l.len()).map(|l| l.remove(from.index))
+        else {
+            return false;
+        };
+        let at = if into {
+            self.layer(target).map_or(0, |l| l.children.len())
+        } else {
+            self.place(target).map_or(0, |p| if drop == Drop::Above { p.index + 1 } else { p.index })
+        };
+        match self.list_mut(parent) {
+            Some(list) => {
+                list.insert(at.min(list.len()), layer);
+                true
+            }
+            None => {
+                // can't happen (the target was found above); put it back on top rather than lose it
+                self.layers.push(layer);
+                true
+            }
+        }
+    }
+
+    /// The top shown layer with something drawn at canvas pixel (`x`, `y`) (a fill or gradient
+    /// layer everywhere its mask doesn't hide), as the select layer tool picks it; folders are
+    /// looked into, never picked, and hidden folders' layers left out.
+    pub fn layer_at(&self, x: i32, y: i32) -> Option<LayerId> {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return None;
+        }
+        let (ux, uy) = (x as u32, y as u32);
+        fn go(list: &[Layer], x: u32, y: u32) -> Option<LayerId> {
+            for l in list.iter().rev() {
+                if !l.visible {
+                    continue;
+                }
+                if l.is_folder() {
+                    if let Some(id) = go(&l.children, x, y) {
+                        return Some(id);
+                    }
+                    continue;
+                }
+                let shown = l.mask.as_ref().filter(|m| m.enabled).is_none_or(|m| m.hidden.pixel(x, y)[3] < 255);
+                let drawn = match l.kind {
+                    LayerKind::Fill | LayerKind::Gradient => true,
+                    LayerKind::Correction | LayerKind::Folder => false,
+                    _ => l.pixels.pixel(x, y)[3] > 0,
+                };
+                if shown && drawn {
+                    return Some(l.id);
+                }
+            }
+            None
+        }
+        go(&self.layers, ux, uy)
+    }
+
+    /// Layer `id` made a raster layer of what it shows on its own (a vector or text layer's
+    /// drawing, a fill's or gradient's colours, its effects worked in), its name, opacity, mode,
+    /// flags and mask kept. False for a folder, a correction or a raster layer without effects.
+    pub fn rasterize(&mut self, id: LayerId) -> bool {
+        let (w, h, dpi) = (self.width, self.height, self.dpi);
+        let Some(l) = self.layer(id) else { return false };
+        let effects =
+            l.tone.is_some() || l.colour.on || l.border.on || l.expression != crate::fills::Expression::Colour;
+        if matches!(l.kind, LayerKind::Folder | LayerKind::Correction) || (l.kind == LayerKind::Raster && !effects) {
+            return false;
+        }
+        let pixels = crate::compose::layer_picture(l, w, h, dpi);
+        let Some(l) = self.layer_mut(id) else { return false };
+        l.pixels = pixels;
+        l.kind = LayerKind::Raster;
+        l.strokes.clear();
+        l.text = None;
+        l.gradient = None;
+        l.tone = None;
+        l.colour.on = false;
+        l.border.on = false;
+        l.expression = crate::fills::Expression::Colour;
+        true
+    }
+
+    /// Layer `id`'s mask worked into its pixels and taken away: a raster layer of what showed
+    /// (whatever it was, as the manual says), its effects kept. False without a mask.
+    pub fn apply_mask(&mut self, id: LayerId) -> bool {
+        let (w, h) = (self.width, self.height);
+        let Some(l) = self.layer(id) else { return false };
+        let Some(mask) = l.mask.clone() else { return false };
+        if matches!(l.kind, LayerKind::Folder | LayerKind::Correction) {
+            return false;
+        }
+        let mut plain = l.clone();
+        plain.tone = None;
+        plain.colour.on = false;
+        plain.border.on = false;
+        plain.expression = crate::fills::Expression::Colour;
+        plain.mask = None;
+        let mut pixels = crate::compose::layer_picture(&plain, w, h, self.dpi);
+        if mask.enabled {
+            for (tx, ty) in pixels.tiles_in(pixels.bounds()).collect::<Vec<_>>() {
+                if pixels.tile(tx, ty).is_none() {
+                    continue;
+                }
+                let hidden = mask.hidden.tile(tx, ty).cloned();
+                let Some(hidden) = hidden else { continue };
+                let Some(tile) = pixels.tile_mut(tx, ty) else { continue };
+                for (p, m) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(hidden.px.as_chunks::<4>().0) {
+                    let keep = 255 - u32::from(m[3]);
+                    *p = p.map(|v| ((u32::from(v) * keep + 127) / 255) as u8);
+                }
+            }
+            pixels.drop_clear_tiles();
+        }
+        let Some(l) = self.layer_mut(id) else { return false };
+        l.pixels = pixels;
+        l.kind = LayerKind::Raster;
+        l.strokes.clear();
+        l.text = None;
+        l.gradient = None;
+        l.mask = None;
+        true
+    }
+}
+
+impl Document {
+    /// The layer under `id` in its folder (none at the bottom).
+    pub fn below(&self, id: LayerId) -> Option<&Layer> {
+        let p = self.place(id)?;
+        let i = p.index.checked_sub(1)?;
+        match p.parent {
+            None => self.layers.get(i),
+            Some(f) => self.layer(f)?.children.get(i),
+        }
+    }
+
+    /// Layers `ids` merged into one raster layer of what they show together (each by its
+    /// opacity, mode, mask, clipping and effects, worked into the pixels: measured, the canvas
+    /// looks the same), with the paper too when `paper`. It takes `keep`'s place and name, 100 %
+    /// Normal, its other flags; the others go. False when fewer than two layers (or than one, with
+    /// the paper) are there to merge, or `keep` isn't among them.
+    pub fn merge(&mut self, ids: &[LayerId], keep: LayerId, paper: bool) -> bool {
+        let (w, h, dpi) = (self.width, self.height, self.dpi);
+        // bottom first, as the tree has them; a folder's layers come with it
+        let order: Vec<LayerId> = self
+            .all()
+            .into_iter()
+            .map(|l| l.id)
+            .filter(|id| ids.contains(id))
+            .filter(|id| !ids.iter().any(|f| *f != *id && self.is_within(*id, *f)))
+            .collect();
+        if !order.contains(&keep) || order.len() + usize::from(paper && self.paper.visible) < 2 {
+            return false;
+        }
+        let mut list: Vec<Layer> = order.iter().filter_map(|id| self.layer(*id).cloned()).collect();
+        // a layer clipped to one left out shows on its own
+        if let Some(first) = list.first_mut() {
+            first.clip = false;
+        }
+        // the paper goes under them as a fill of its colour
+        if paper && self.paper.visible {
+            let mut under = Layer::new(0, String::new(), LayerKind::Fill, w, h);
+            under.fill = self.paper.colour.with_alpha(1.0);
+            list.insert(0, under);
+            self.paper.visible = false;
+        }
+        let pixels = crate::compose::compose_layers(&list, w, h, dpi);
+        for id in &order {
+            if *id != keep {
+                let _ = self.take(*id);
+            }
+        }
+        let Some(l) = self.layer_mut(keep) else { return false };
+        let name = std::mem::take(&mut l.name);
+        let mut merged = Layer::new(l.id, name, LayerKind::Raster, w, h);
+        merged.pixels = pixels;
+        merged.visible = true;
+        merged.locked = l.locked;
+        merged.reference = l.reference;
+        merged.draft = l.draft;
+        *l = merged;
+        true
+    }
+
+    /// Takes layer `id` out wherever it is (the last raster layer too: the caller keeps another).
+    fn take(&mut self, id: LayerId) -> Option<Layer> {
+        let place = self.place(id)?;
+        let list = self.list_mut(place.parent)?;
+        (place.index < list.len()).then(|| list.remove(place.index))
+    }
+
+    /// Layer `id`'s drawing moved by whole pixels (`dx`, `dy`), its mask with it (the object
+    /// tool's drag on a raster layer).
+    pub fn shift_pixels(&mut self, id: LayerId, from: &Layer, dx: i32, dy: i32) -> bool {
+        let Some(l) = self.layer_mut(id) else { return false };
+        l.pixels = from.pixels.shifted(dx, dy);
+        if let (Some(m), Some(was)) = (l.mask.as_mut(), from.mask.as_ref()) {
+            m.hidden = was.hidden.shifted(dx, dy);
+        }
+        true
+    }
+}
+
 /// `f` on every layer of `list` (bottom first, folders before their layers) with its depth.
 fn visit<'a>(list: &'a [Layer], depth: usize, f: &mut dyn FnMut(usize, &'a Layer)) {
     for l in list {

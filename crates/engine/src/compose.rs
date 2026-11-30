@@ -128,6 +128,56 @@ pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
     buf
 }
 
+/// `layers` (bottom to top) worked out on their own over nothing, as one `width` × `height`
+/// picture (what merging layers leaves): each by its mode, opacity, mask, clipping and effects,
+/// hidden ones left out. Tiles left clear stay unstored.
+pub fn compose_layers(layers: &[Layer], width: u32, height: u32, dpi: u32) -> Raster {
+    let mut out = Raster::new(width, height);
+    let (cols, rows) = out.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let mut buf = vec![[0.0; 4]; TILE_PX];
+            compose_list(layers, &mut buf, tx, ty, dpi);
+            if buf.iter().all(|p| p[3] <= 0.0) {
+                continue;
+            }
+            if let Some(tile) = out.tile_mut(tx, ty) {
+                for (o, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(&buf) {
+                    *o = to_bytes(*p);
+                }
+            }
+        }
+    }
+    out.drop_clear_tiles();
+    out
+}
+
+/// One layer's own picture as it shows by itself (`content`: a folder's layers worked out, a
+/// fill's or gradient's colours, its effects worked in), before its opacity and mask.
+pub fn layer_picture(layer: &Layer, width: u32, height: u32, dpi: u32) -> Raster {
+    let mut out = Raster::new(width, height);
+    let (cols, rows) = out.grid();
+    let everywhere = layer.covers_all() || layer.is_folder() || layer.border.on || layer.tone.is_some();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            if !everywhere && layer.pixels.tile(tx, ty).is_none() {
+                continue;
+            }
+            let buf = content(layer, tx, ty, dpi);
+            if buf.iter().all(|p| p[3] <= 0.0) {
+                continue;
+            }
+            if let Some(tile) = out.tile_mut(tx, ty) {
+                for (o, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(&buf) {
+                    *o = to_bytes(*p);
+                }
+            }
+        }
+    }
+    out.drop_clear_tiles();
+    out
+}
+
 /// The pixel at (`x`, `y`) of the document worked out, premultiplied 0..1.
 pub fn pixel(doc: &Document, x: u32, y: u32) -> Px {
     let buf = compose_tile(doc, x / TILE, y / TILE);

@@ -202,6 +202,27 @@ impl Raster {
         out
     }
 
+    /// The same picture moved by whole pixels (`dx`, `dy`); what goes off it is lost.
+    pub fn shifted(&self, dx: i32, dy: i32) -> Raster {
+        let mut out = Raster::new(self.width, self.height);
+        for ty in 0..self.rows {
+            for tx in 0..self.cols {
+                let Some(tile) = self.tile(tx, ty) else { continue };
+                for (i, p) in tile.px.as_chunks::<4>().0.iter().enumerate() {
+                    if p[3] == 0 && p[..3] == [0, 0, 0] {
+                        continue;
+                    }
+                    let x = (tx * TILE + i as u32 % TILE) as i32 + dx;
+                    let y = (ty * TILE + i as u32 / TILE) as i32 + dy;
+                    if x >= 0 && y >= 0 {
+                        out.set_pixel(x as u32, y as u32, *p);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The smallest rectangle holding every painted pixel, empty when nothing is.
     pub fn painted_bounds(&self) -> IRect {
         let mut out = IRect::EMPTY;
@@ -226,6 +247,17 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_moves_by_whole_pixels() {
+        let mut r = Raster::new(100, 100);
+        r.set_pixel(10, 20, [1, 2, 3, 255]);
+        r.set_pixel(99, 99, [9, 9, 9, 255]);
+        let m = r.shifted(70, -5);
+        assert_eq!((m.pixel(80, 15), m.pixel(10, 20)), ([1, 2, 3, 255], [0; 4]));
+        // off the picture: gone
+        assert!(m.painted_bounds() == IRect::new(80, 15, 81, 16));
+    }
 
     #[test]
     fn tiles_are_shared_until_changed_and_stamped_on_change() {

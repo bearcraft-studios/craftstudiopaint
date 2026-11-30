@@ -51,6 +51,155 @@ impl VectorStroke {
     }
 }
 
+/// How far (canvas pixels) the kept path may stray from the line through its control points,
+/// and how far apart along it its control points are at least (measured: a point at nearly every
+/// kept sample, dense where the line was drawn slowly).
+pub const CONTROL_TOLERANCE: f32 = 1.5;
+pub const CONTROL_SPACING: f32 = 6.0;
+
+impl VectorStroke {
+    /// Its control points: the places along its path (indices into it) the line runs through:
+    /// its ends, every turn that strays more than [`CONTROL_TOLERANCE`] from a straight line
+    /// between its neighbours, and a point at least every [`CONTROL_SPACING`] along it.
+    pub fn controls(&self) -> Vec<usize> {
+        let turns = self.turns();
+        let mut out = Vec::new();
+        let mut since = 0.0f32;
+        for (i, p) in self.path.iter().enumerate() {
+            if i > 0
+                && let Some(q) = self.path.get(i - 1)
+            {
+                since += (p.x - q.x).hypot(p.y - q.y);
+            }
+            if turns.contains(&i) || since >= CONTROL_SPACING {
+                out.push(i);
+                since = 0.0;
+            }
+        }
+        out
+    }
+
+    /// The ends and the turns of its path (indices), the path thinned to a few points.
+    fn turns(&self) -> Vec<usize> {
+        let n = self.path.len();
+        if n < 2 {
+            return (0..n).collect();
+        }
+        let mut keep = vec![false; n];
+        for i in [0, n - 1] {
+            if let Some(k) = keep.get_mut(i) {
+                *k = true;
+            }
+        }
+        let mut todo = vec![(0usize, n - 1)];
+        while let Some((a, b)) = todo.pop() {
+            if b <= a + 1 {
+                continue;
+            }
+            let (Some(pa), Some(pb)) = (self.path.get(a), self.path.get(b)) else { continue };
+            let (ax, ay, bx, by) = (pa.x, pa.y, pb.x, pb.y);
+            let (dx, dy) = (bx - ax, by - ay);
+            let len = dx.hypot(dy);
+            let mut far = (0.0f32, a);
+            for i in a + 1..b {
+                let Some(p) = self.path.get(i) else { continue };
+                let d = if len > 1e-6 {
+                    ((p.x - ax) * dy - (p.y - ay) * dx).abs() / len
+                } else {
+                    (p.x - ax).hypot(p.y - ay)
+                };
+                if d > far.0 {
+                    far = (d, i);
+                }
+            }
+            if far.0 > CONTROL_TOLERANCE {
+                if let Some(k) = keep.get_mut(far.1) {
+                    *k = true;
+                }
+                todo.push((a, far.1));
+                todo.push((far.1, b));
+            }
+        }
+        keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect()
+    }
+
+    /// How far canvas point (`x`, `y`) is from its line's edge (0 or less: on the line).
+    pub fn distance_to(&self, x: f32, y: f32) -> f32 {
+        let mut best = f32::INFINITY;
+        for w in self.path.windows(2) {
+            let [a, b] = w else { continue };
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 1e-9 { (((x - a.x) * dx + (y - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            best = best.min((a.x + dx * t - x).hypot(a.y + dy * t - y));
+        }
+        if self.path.len() == 1
+            && let Some(p) = self.path.first()
+        {
+            best = (p.x - x).hypot(p.y - y);
+        }
+        best - self.half_width()
+    }
+
+    /// The box round its path, canvas pixels (x0, y0, x1, y1).
+    pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let mut it = self.path.iter();
+        let first = it.next()?;
+        Some(it.fold((first.x, first.y, first.x, first.y), |(x0, y0, x1, y1), p| {
+            (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y))
+        }))
+    }
+
+    /// The same line with control point `k` (of [`VectorStroke::controls`]) moved by (`dx`,
+    /// `dy`): the path runs straight from its neighbouring control points to it, the neighbours
+    /// staying put (measured).
+    pub fn with_control_moved(&self, k: usize, dx: f32, dy: f32) -> VectorStroke {
+        let controls = self.controls();
+        let Some(&at) = controls.get(k) else { return self.clone() };
+        let from = k.checked_sub(1).and_then(|j| controls.get(j)).copied().unwrap_or(at);
+        let to = controls.get(k + 1).copied().unwrap_or(at);
+        let mut out = self.clone();
+        let smooth = |t: f32| t;
+        for (i, p) in out.path.iter_mut().enumerate() {
+            let w = if i == at {
+                1.0
+            } else if i > from && i < at {
+                smooth((i - from) as f32 / (at - from) as f32)
+            } else if i > at && i < to {
+                smooth((to - i) as f32 / (to - at) as f32)
+            } else {
+                0.0
+            };
+            if w > 0.0 {
+                p.x += dx * w;
+                p.y += dy * w;
+            }
+        }
+        out
+    }
+
+    /// The same line with every point of its path mapped by `f` (a move, scale or turn of the
+    /// line; its width scaled by `width` when the line is resized with it).
+    pub fn mapped(&self, f: impl Fn(f32, f32) -> (f32, f32), width: f32) -> VectorStroke {
+        let mut out = self.clone();
+        for p in &mut out.path {
+            (p.x, p.y) = f(p.x, p.y);
+        }
+        if width.is_finite() && width > 0.0 && (width - 1.0).abs() > 1e-6 {
+            let mut s = (*out.settings).clone();
+            let px = s.size_px() * width;
+            s.set_size_px(px);
+            out.settings = Arc::new(s);
+        }
+        out
+    }
+}
+
+/// The top line of `strokes` (the last drawn) within `reach` canvas pixels of point (`x`, `y`).
+pub fn line_at(strokes: &[Arc<VectorStroke>], x: f32, y: f32, reach: f32) -> Option<usize> {
+    strokes.iter().enumerate().rev().find(|(_, s)| s.distance_to(x, y) <= reach).map(|(i, _)| i)
+}
+
 /// A vector layer's picture: its strokes painted in order onto a clear `width` × `height` raster.
 pub fn render(strokes: &[Arc<VectorStroke>], width: u32, height: u32) -> Raster {
     let mut r = Raster::new(width, height);
@@ -294,6 +443,40 @@ mod tests {
 
     fn ends(s: &VectorStroke) -> (f32, f32) {
         (s.path.first().map_or(0.0, |p| p.x), s.path.last().map_or(0.0, |p| p.x))
+    }
+
+    #[test]
+    fn a_line_keeps_a_few_control_points_and_bends_when_one_moves() {
+        // a straight line: its ends and a point every 6 pixels or so (samples 2.5 apart)
+        let s = stroke((0.0, 50.0), (100.0, 50.0));
+        let c = s.controls();
+        assert_eq!((c.first(), c.last(), c.len()), (Some(&0), Some(&40), 15));
+        assert!(c.windows(2).all(|w| w[1] - w[0] <= 3));
+        // a corner is one of them
+        let mut bent = (*s).clone();
+        for p in bent.path.iter_mut().skip(21) {
+            p.y += (p.x - 50.0) * 0.8;
+        }
+        let k = bent.controls().iter().position(|i| *i == 20).unwrap_or(99);
+        assert!(k < 99, "{:?}", bent.controls());
+        // the corner pulled up 20: it moves all the way, its neighbours stay, between them
+        // straight lines (measured)
+        let moved = bent.with_control_moved(k, 0.0, -20.0);
+        assert!((moved.path[20].y - (bent.path[20].y - 20.0)).abs() < 1e-4);
+        assert!(moved.path[0].y == 50.0 && moved.path[40].y == bent.path[40].y);
+        let before = bent.controls()[k - 1];
+        assert_eq!(moved.path[before].y, bent.path[before].y);
+        // picked by a press on its line (within its width and the reach), the top line first
+        let other = stroke((50.0, 0.0), (50.0, 100.0));
+        let both = vec![s.clone(), other];
+        assert_eq!(line_at(&both, 50.0, 50.0, 2.0), Some(1));
+        assert_eq!(line_at(&both, 20.0, 51.0, 2.0), Some(0));
+        assert_eq!(line_at(&both, 20.0, 70.0, 2.0), None);
+        // moved and scaled with its width
+        let m = s.mapped(|x, y| (x * 2.0, y + 1.0), 2.0);
+        assert_eq!((m.path[40].x, m.path[40].y), (200.0, 51.0));
+        assert!((m.settings.size_px() - s.settings.size_px() * 2.0).abs() < 1e-4);
+        assert_eq!(s.bounds(), Some((0.0, 50.0, 100.0, 50.0)));
     }
 
     #[test]
