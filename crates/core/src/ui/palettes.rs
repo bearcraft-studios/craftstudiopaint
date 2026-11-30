@@ -544,7 +544,8 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     }
     out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
     out.icon(R::new(head.right() - 22.0, head.bottom() - 20.0, 18.0, 18.0), Icon::Unlocked, 13.0, th.icon);
-    let name = match slot_mode(ui.slot) {
+    // the sub tool in hand (measured: "Curve ruler", "Figure ruler")
+    let name = match slot_sub_mode(ui.slot, ui.mode_sub) {
         _ if drawing => e.tools().sub_tool().name.clone(),
         // the object tool with a line picked: the layer's name (measured), else the sub tool's
         ToolMode::Operation(sub) => match e.picked().and_then(|p| e.document().layer(p.layer)) {
@@ -559,7 +560,6 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Frame(sub) => {
             crate::editor::frames::FRAME_SUBS.get(usize::from(sub)).copied().unwrap_or("").to_owned()
         }
-        // the ruler tool: its sub tool's name (measured: "Curve ruler", "Figure ruler")
         ToolMode::Ruler(kind) => {
             crate::editor::rulers::RULER_KINDS.get(usize::from(kind)).copied().unwrap_or("Ruler").to_owned()
         }
@@ -567,7 +567,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     // what is being worked on, under the name (measured: "[Editing Vector]" with vector lines
     // picked, "[Editing Text]" while a text is typed)
-    let editing = match slot_mode(ui.slot) {
+    let editing = match slot_sub_mode(ui.slot, ui.mode_sub) {
         ToolMode::Operation(0) if e.picked().is_some() => Some("[Editing Vector]"),
         ToolMode::Operation(0) if e.chosen_frame().is_some() => Some("[Editing Frame Border]"),
         _ if drawing && e.editing_text().is_some() => Some("[Editing Text]"),

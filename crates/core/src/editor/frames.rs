@@ -458,6 +458,28 @@ mod tests {
     }
 
     #[test]
+    fn a_stroke_on_the_frames_layer_shows_only_inside_its_frames() {
+        let mut e = editor();
+        assert!(drag(&mut e, RECTANGLE, Vec2::new(200.0, 150.0), Vec2::new(900.0, 600.0)));
+        assert!(drag(&mut e, DIVIDE, Vec2::new(100.0, 420.0), Vec2::new(1000.0, 420.0)));
+        assert!(drag(&mut e, DIVIDE, Vec2::new(550.0, 350.0), Vec2::new(550.0, 700.0)));
+        let inner = e.document().layers.last().and_then(|l| l.children.last()).map(|l| l.id).expect("inner");
+        assert!(e.select_layer(inner));
+        e.select_tool_named("Pen");
+        let m = e.to_screen();
+        let (a, b) = (m.apply(Vec2::new(100.0, 300.0)), m.apply(Vec2::new(990.0, 320.0)));
+        e.stroke_begin_as(a, crate::editor::PenState::new(1.0, 0.0), false);
+        for k in 1..=60 {
+            e.stroke_to(a.lerp(b, k as f32 / 60.0), crate::editor::PenState::new(1.0, f64::from(k) * 0.01));
+        }
+        e.stroke_end();
+        e.flush();
+        let pic = e.composite();
+        let (out, inn) = (pic.pixel(150, 301), pic.pixel(500, 309));
+        assert!(out[0] > 200 && inn[0] < 60, "outside {out:?} inside {inn:?}");
+    }
+
+    #[test]
     fn a_division_splits_the_frame_with_the_gutter_and_chooses_the_folder() {
         let mut e = editor();
         assert!(drag(&mut e, RECTANGLE, Vec2::new(200.0, 150.0), Vec2::new(900.0, 600.0)));
