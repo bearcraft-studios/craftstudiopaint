@@ -1173,9 +1173,11 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
             PropertyRow::new(
                 PROCESS,
                 "Process",
-                Control::Choice { options: names(&["Add vanishing point"]), selected: 0 },
-            )
-            .greyed(),
+                Control::Choice {
+                    options: names(&crate::editor::rulers::PERSPECTIVE_PROCESSES),
+                    selected: u32::from(e.ruler_shapes().process),
+                },
+            ),
             PropertyRow::new(CHANGE_TYPE, "Change perspective type", Control::Toggle { on: true }).greyed(),
             PropertyRow::new(FISHEYE, "Add fisheye", Control::Toggle { on: false }).greyed(),
             PropertyRow::new(
@@ -1466,6 +1468,10 @@ fn set_ruler(e: &mut Editor, id: u32, value: f32) -> bool {
         }
         ruler_item::PERSPECTIVE_LAYER => {
             s.perspective_on_layer = value >= 0.5;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::PROCESS => {
+            s.process = index;
             e.set_ruler_shapes(s);
         }
         _ => return false,

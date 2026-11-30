@@ -124,7 +124,7 @@ impl Editor {
             POLYGON => FIGURE_POLYGON,
             _ => FIGURE_ELLIPSE,
         };
-        RulerShapes { curve, figure, corners: self.figure_settings.corners, perspective_on_layer: false }
+        RulerShapes { curve, figure, corners: self.figure_settings.corners, ..RulerShapes::default() }
     }
 
     /// Whether figure sub tool `sub` is turned by the pointer once dragged out.

@@ -33,10 +33,46 @@ pub(super) enum ObjDrag {
     Turn { centre: Vec2, from_angle: f32 },
     /// A raster layer's pixels moved, from the layer as it was.
     Pixels { layer: LayerId, from: Vec2, was: Box<craftstudiopaint_engine::document::Layer> },
-    /// A perspective ruler's vanishing point `k` (or, with none, its eye level) dragged, from the
-    /// ruler as it was (its place among the layer's rulers).
-    Perspective { ruler: usize, k: Option<usize>, from: Vec2, was: Ruler },
+    /// A perspective ruler's handle dragged, from the ruler as it was (its place among the
+    /// layer's rulers).
+    Perspective { ruler: usize, grab: PerspectiveGrab, from: Vec2, was: Ruler },
+    /// The chosen frame folder's corner or side dragged, from its frames as they were.
+    Frame { grab: super::frames::FrameGrab, from: Vec2, was: Box<craftstudiopaint_engine::frames::FrameBorder> },
 }
+
+/// Which of a perspective ruler's handles is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PerspectiveGrab {
+    /// Vanishing point `k` (moved freely).
+    Point(usize),
+    /// The eye level (moved square to itself).
+    Level,
+    /// Guide `g`'s white handle (the guide turned about its point).
+    GuideTurn(usize),
+    /// One of guide `g`'s blue handles (its point slid along it).
+    GuideSlide(usize),
+    /// The cross (the whole ruler moved).
+    Move,
+}
+
+/// A perspective ruler's handles on the screen (measured with the object tool): a bullseye on
+/// each vanishing point; a half-filled disc where the upright line crosses the eye level with a
+/// dot each side; on each guide a white circle at its middle with a blue dot each side and a
+/// small diamond off it; the cross that moves the whole ruler.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PerspectiveHandles {
+    pub points: Vec<Vec2>,
+    pub level: Option<(Vec2, [Vec2; 2])>,
+    pub guides: Vec<(Vec2, [Vec2; 2], Vec2)>,
+    pub mover: Option<Vec2>,
+}
+
+/// The handles' spacing (measured at 150 %: the dots 75 px either side of their circle, the
+/// diamond 23 px right and down of it, the cross 67 px up and left of the eye level's disc),
+/// interface units.
+const PERSPECTIVE_DOT: f32 = 75.0 / 1.5;
+const PERSPECTIVE_DIAMOND: f32 = 23.0 / 1.5;
+const PERSPECTIVE_MOVER: f32 = 67.0 / 1.5;
 
 /// The object tool's drag under way: what it does, the lines as they were and the document
 /// before it.
@@ -175,10 +211,26 @@ impl Editor {
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let reach_screen = OBJECT_REACH * self.viewport.density.max(0.1);
         let reach = reach_screen / self.zoom().max(1e-3);
+        // the chosen frame folder's corners and sides dragged, a side's wedge sending it out
+        // past the canvas's edge (measured)
+        if !lines_only && let Some(grab) = self.frame_handle_at(at) {
+            if let super::frames::FrameGrab::Wedge(f, i) = grab {
+                self.frame_side_out(f, i);
+                return true;
+            }
+            if let Some(was) = self.chosen_frame().cloned() {
+                self.object_drag = Some(ObjectDrag {
+                    kind: ObjDrag::Frame { grab, from: p, was: Box::new(was) },
+                    originals: Vec::new(),
+                    before: self.snapshot(),
+                });
+                return true;
+            }
+        }
         // the chosen layer's perspective ruler: a vanishing point, or its eye level, dragged
-        if !lines_only && let Some((ruler, k, was)) = self.perspective_handle_at(at) {
+        if !lines_only && let Some((ruler, grab, was)) = self.perspective_handle_at(at) {
             self.object_drag = Some(ObjectDrag {
-                kind: ObjDrag::Perspective { ruler, k, from: p, was },
+                kind: ObjDrag::Perspective { ruler, grab, from: p, was },
                 originals: Vec::new(),
                 before: self.snapshot(),
             });
@@ -310,27 +362,41 @@ impl Editor {
     pub fn object_to(&mut self, at: Vec2) {
         let Some(p) = self.screen_to_canvas(at) else { return };
         let Some(d) = self.object_drag.as_ref() else { return };
-        if let ObjDrag::Perspective { ruler, k, from, was } = &d.kind {
-            let moved = match k {
-                Some(k) => {
+        if let ObjDrag::Perspective { ruler, grab, from, was } = &d.kind {
+            let moved = match *grab {
+                PerspectiveGrab::Point(k) => {
                     let to = match was {
-                        Ruler::Perspective { points, .. } => points.get(*k).map_or(p, |q| *q + (p - *from)),
+                        Ruler::Perspective { points, .. } => points.get(k).map_or(p, |q| *q + (p - *from)),
                         _ => p,
                     };
-                    was.with_point_moved(*k, to)
+                    was.with_point_moved(k, to)
                 }
-                None => {
+                PerspectiveGrab::Level => {
                     // square to the eye level
                     let way = was.eye_level().map_or(Vec2::new(1.0, 0.0), |(_, u)| u);
                     let d = p - *from;
                     was.with_eye_level_moved(-way.y * d.x + way.x * d.y)
                 }
+                PerspectiveGrab::GuideTurn(g) => was.with_guide_through(g, p),
+                PerspectiveGrab::GuideSlide(g) => match was {
+                    Ruler::Perspective { points, guides } => {
+                        let vp = guides.get(g).and_then(|(k, _)| points.get(usize::from(*k))).copied().unwrap_or(p);
+                        was.with_point_along_guide(g, vp + (p - *from))
+                    }
+                    _ => was.clone(),
+                },
+                PerspectiveGrab::Move => was.moved_by(p - *from),
             };
             let id = self.layer;
             if let Some(slot) = self.document.layer_mut(id).and_then(|l| l.rulers.get_mut(*ruler)) {
                 *slot = moved;
             }
             self.changed();
+            return;
+        }
+        if let ObjDrag::Frame { grab, from, was } = &d.kind {
+            let (grab, delta, was) = (*grab, p - *from, was.clone());
+            self.frame_moved(&was, grab, delta);
             return;
         }
         if let ObjDrag::Pixels { layer, from, was } = &d.kind {
@@ -367,7 +433,7 @@ impl Editor {
                     .map(|(i, s)| (*i, s.mapped(|x, y| (ax + (x - ax) * kx, ay + (y - ay) * ky), width)))
                     .collect()
             }
-            ObjDrag::Pixels { .. } | ObjDrag::Perspective { .. } => Vec::new(),
+            ObjDrag::Pixels { .. } | ObjDrag::Perspective { .. } | ObjDrag::Frame { .. } => Vec::new(),
             ObjDrag::Turn { centre, from_angle } => {
                 let v = p - *centre;
                 let a = v.y.atan2(v.x) - from_angle;
@@ -406,6 +472,7 @@ impl Editor {
             let name = match d.kind {
                 ObjDrag::Pixels { .. } => "Move",
                 ObjDrag::Perspective { .. } => "Perspective ruler",
+                ObjDrag::Frame { .. } => "Edit frame border",
                 _ => "Edit vector",
             };
             self.history.record(d.before, name.to_owned());
@@ -415,34 +482,71 @@ impl Editor {
     }
 
     /// The chosen layer's perspective ruler's handle under screen point `at`: the ruler's place,
-    /// the vanishing point (none: the eye level) and the ruler as it is.
-    fn perspective_handle_at(&self, at: Vec2) -> Option<(usize, Option<usize>, Ruler)> {
+    /// the handle and the ruler as it is.
+    fn perspective_handle_at(&self, at: Vec2) -> Option<(usize, PerspectiveGrab, Ruler)> {
         let reach = OBJECT_REACH * self.viewport.density.max(0.1);
         let m = self.to_screen();
         let layer = self.document.layer(self.layer)?;
         let (i, r) = layer.rulers.iter().enumerate().find(|(_, r)| matches!(r, Ruler::Perspective { .. }))?;
-        let Ruler::Perspective { points, .. } = r else { return None };
-        if let Some(k) = points.iter().position(|q| m.apply(*q).distance(at) <= reach) {
-            return Some((i, Some(k), r.clone()));
-        }
-        let (o, way) = r.eye_level()?;
-        let line = Ruler::Line { a: m.apply(o), b: m.apply(o + way * 100.0) };
-        (line.distance(at) <= reach / 2.0).then(|| (i, None, r.clone()))
+        let h = self.perspective_handles();
+        let near = |q: &Vec2| q.distance(at) <= reach;
+        let grab = if let Some(k) = h.points.iter().position(near) {
+            Some(PerspectiveGrab::Point(k))
+        } else if h.mover.as_ref().is_some_and(near) {
+            Some(PerspectiveGrab::Move)
+        } else if let Some(g) = h.guides.iter().position(|(c, _, _)| near(c)) {
+            Some(PerspectiveGrab::GuideTurn(g))
+        } else if let Some(g) = h.guides.iter().position(|(_, dots, _)| dots.iter().any(near)) {
+            Some(PerspectiveGrab::GuideSlide(g))
+        } else if h.level.as_ref().is_some_and(|(c, dots)| near(c) || dots.iter().any(near)) {
+            Some(PerspectiveGrab::Level)
+        } else {
+            let (o, way) = r.eye_level()?;
+            let line = Ruler::Line { a: m.apply(o), b: m.apply(o + way * 100.0) };
+            (line.distance(at) <= reach / 2.0).then_some(PerspectiveGrab::Level)
+        };
+        grab.map(|g| (i, g, r.clone()))
     }
 
-    /// The chosen layer's perspective ruler's handles on the screen, when the object tool is in
-    /// hand (measured: a circle on each vanishing point, the eye level's dots).
-    pub fn perspective_handles(&self) -> Vec<Vec2> {
+    /// The chosen layer's perspective ruler's handles on the screen (see
+    /// [`PerspectiveHandles`]).
+    pub fn perspective_handles(&self) -> PerspectiveHandles {
         let m = self.to_screen();
-        self.document
+        let density = self.viewport.density.max(0.1);
+        let Some(r) = self
+            .document
             .layer(self.layer)
-            .and_then(|l| {
-                l.rulers.iter().find_map(|r| match r {
-                    Ruler::Perspective { points, .. } => Some(points.iter().map(|q| m.apply(*q)).collect()),
-                    _ => None,
-                })
-            })
-            .unwrap_or_default()
+            .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })))
+        else {
+            return PerspectiveHandles::default();
+        };
+        let Ruler::Perspective { points, guides } = r else { return PerspectiveHandles::default() };
+        let unit = |v: Vec2| {
+            let l = v.length();
+            if l > 1e-6 { v * (1.0 / l) } else { Vec2::new(1.0, 0.0) }
+        };
+        let mut out = PerspectiveHandles { points: points.iter().map(|q| m.apply(*q)).collect(), ..Default::default() };
+        // the eye level's handle where the upright line crosses it (between the first two points
+        // with three)
+        let crossing = r.upright().map(|(o, _)| o).or_else(|| match points.as_slice() {
+            [a, b, ..] => Some((*a + *b) * 0.5),
+            _ => None,
+        });
+        if let (Some(c), Some((o, way))) = (crossing, r.eye_level()) {
+            let c = m.apply(c);
+            let along = unit(m.apply(o + way * 100.0) - m.apply(o)) * (PERSPECTIVE_DOT * density);
+            out.level = Some((c, [c - along, c + along]));
+            out.mover = Some(c - Vec2::new(PERSPECTIVE_MOVER, PERSPECTIVE_MOVER) * density);
+        }
+        for (k, g) in guides {
+            let Some(vp) = points.get(usize::from(*k)) else { continue };
+            let (a, b) = (m.apply(*vp), m.apply(*g));
+            let c = (a + b) * 0.5;
+            let along = unit(b - a) * (PERSPECTIVE_DOT * density);
+            let diamond = c + Vec2::new(PERSPECTIVE_DIAMOND, PERSPECTIVE_DIAMOND) * density;
+            out.guides.push((c, [c - along, c + along], diamond));
+        }
+        out
     }
 
     /// Whether scaling the picked lines changes their thickness too (the tool settings' row).

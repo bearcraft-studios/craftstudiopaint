@@ -893,12 +893,80 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     if let Some(f) = e.object_frame() {
         object_box(out, d, &f, canvas);
     }
-    // with the object tool, a perspective ruler's vanishing points as blue circles (measured)
+    // with the object tool, a perspective ruler's handles (measured): a blue bullseye on each
+    // vanishing point, a half-filled disc on the eye level with a dot each side, each guide's
+    // white circle with its blue dots and diamond, the cross that moves it all
     if matches!(super::palettes::slot_mode(ui.slot), crate::touch::ToolMode::Operation(0)) {
         out.clip(canvas);
-        for q in e.perspective_handles() {
-            out.disc(q.x / d, q.y / d, 4.5, 0xFFFFFF);
-            out.ring(q.x / d, q.y / d, 4.5, PERSPECTIVE_HANDLE, 1.2);
+        let h = e.perspective_handles();
+        let dot = |out: &mut Out, q: Vec2| {
+            out.disc(q.x / d, q.y / d, 3.0, 0xFFFFFF);
+            out.disc(q.x / d, q.y / d, 2.2, PERSPECTIVE_HANDLE);
+        };
+        for q in &h.points {
+            out.disc(q.x / d, q.y / d, 5.0, 0xFFFFFF);
+            out.disc(q.x / d, q.y / d, 4.2, PERSPECTIVE_HANDLE);
+            out.disc(q.x / d, q.y / d, 2.0, 0xFFFFFF);
+            out.disc(q.x / d, q.y / d, 1.2, PERSPECTIVE_HANDLE);
+        }
+        if let Some((c, dots)) = h.level {
+            out.disc(c.x / d, c.y / d, 4.5, 0xFFFFFF);
+            out.ring(c.x / d, c.y / d, 4.5, PERSPECTIVE_HANDLE, 1.2);
+            out.rect(R::new(c.x / d - 4.0, c.y / d, 8.0, 3.5), PERSPECTIVE_HANDLE);
+            for q in dots {
+                dot(out, q);
+            }
+        }
+        for (c, dots, diamond) in &h.guides {
+            out.disc(c.x / d, c.y / d, 4.5, 0xFFFFFF);
+            out.ring(c.x / d, c.y / d, 4.5, PERSPECTIVE_HANDLE, 1.0);
+            for q in dots {
+                dot(out, *q);
+            }
+            let (x, y, s) = (diamond.x / d, diamond.y / d, 4.0);
+            for (a, b) in
+                [((x, y - s), (x + s, y)), ((x + s, y), (x, y + s)), ((x, y + s), (x - s, y)), ((x - s, y), (x, y - s))]
+            {
+                out.line(a.0, a.1, b.0, b.1, PERSPECTIVE_HANDLE, 1.0);
+            }
+        }
+        // a frame folder chosen (measured): each frame's corners as small squares framed red, a
+        // blue disc on each side's middle, a pale yellow wedge outside it pointing out
+        if let Some(fh) = e.frame_handles() {
+            for (_, _, q) in &fh.corners {
+                let r = R::new(q.x / d - 3.5, q.y / d - 3.5, 7.0, 7.0);
+                out.rect(r, 0xFFFFFF);
+                out.outline(r, 0xE03030, 1.0, 0.0);
+            }
+            for (_, _, q) in &fh.sides {
+                out.disc(q.x / d, q.y / d, 4.5, 0xFFFFFF);
+                out.disc(q.x / d, q.y / d, 3.6, PERSPECTIVE_HANDLE);
+            }
+            for (_, _, q, n) in &fh.wedges {
+                let (x, y) = (q.x / d, q.y / d);
+                let t = Vec2::new(-n.y, n.x);
+                let tip = (x + n.x * 4.0, y + n.y * 4.0);
+                let a = (x - n.x * 3.0 + t.x * 4.5, y - n.y * 3.0 + t.y * 4.5);
+                let b = (x - n.x * 3.0 - t.x * 4.5, y - n.y * 3.0 - t.y * 4.5);
+                for k in 0..6 {
+                    let s = k as f32 / 6.0;
+                    out.line(tip.0, tip.1, a.0 + (b.0 - a.0) * s, a.1 + (b.1 - a.1) * s, 0xFFF59A, 1.5);
+                }
+                out.line(tip.0, tip.1, a.0, a.1, 0x6B5A00, 1.0);
+                out.line(a.0, a.1, b.0, b.1, 0x6B5A00, 1.0);
+                out.line(b.0, b.1, tip.0, tip.1, 0x6B5A00, 1.0);
+            }
+        }
+        if let Some(q) = h.mover {
+            let (x, y) = (q.x / d, q.y / d);
+            out.disc(x, y, 9.0, 0xFFFFFF);
+            out.line(x - 6.0, y, x + 6.0, y, PERSPECTIVE_HANDLE, 1.4);
+            out.line(x, y - 6.0, x, y + 6.0, PERSPECTIVE_HANDLE, 1.4);
+            for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                let (tx, ty) = (x + dx * 6.0, y + dy * 6.0);
+                out.line(tx, ty, tx - dx * 2.5 - dy * 2.0, ty - dy * 2.5 - dx * 2.0, PERSPECTIVE_HANDLE, 1.2);
+                out.line(tx, ty, tx - dx * 2.5 + dy * 2.0, ty - dy * 2.5 + dx * 2.0, PERSPECTIVE_HANDLE, 1.2);
+            }
         }
         out.unclip();
     }

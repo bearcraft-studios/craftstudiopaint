@@ -1276,6 +1276,11 @@ impl Ui {
                     e.turn_canvas(*t);
                 }
             }
+            Action::DivideEqually => {
+                if e.document().frame_folder_of(e.layer()).is_some() {
+                    self.dialog = Some(Dialog::DivideEqually(dialog::DivideEqually::default()));
+                }
+            }
             Action::DialogReset => {
                 if let Some(Dialog::CanvasSize(c)) = self.dialog.as_mut() {
                     (c.width, c.height, c.anchor) = (c.from.0, c.from.1, 4);
@@ -1607,6 +1612,9 @@ impl Ui {
             }
             Dialog::CanvasSize(c) => {
                 e.resize_canvas(c.width, c.height, (c.anchor % 3, c.anchor / 3));
+            }
+            Dialog::DivideEqually(d) => {
+                e.divide_frames_equally(if d.cols_on { d.cols } else { 1 }, if d.rows_on { d.rows } else { 1 }, d.mode);
             }
             Dialog::TurnAsk(i) => {
                 if let Some(t) = craftstudiopaint_engine::canvas::Turn::ALL.get(usize::from(i)) {
@@ -2181,7 +2189,10 @@ impl Ui {
             | ToggleId::PerspectiveType(_)
             | ToggleId::PerspectiveLayer
             | ToggleId::KeepPixels
-            | ToggleId::Anchor(_) => {
+            | ToggleId::Anchor(_)
+            | ToggleId::DivideCols
+            | ToggleId::DivideRows
+            | ToggleId::DivideMode(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }

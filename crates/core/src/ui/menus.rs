@@ -238,7 +238,19 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
                     checked("Edit Mask", "", Action::Layer(LayerAction::EditMask), has_mask && paintable, e.on_mask()),
                 ],
             ),
-            sub("Ruler/Frame", vec![item("Create Perspective Ruler...", "", Action::NewPerspectiveRuler, true)]),
+            sub(
+                "Ruler/Frame",
+                vec![
+                    item("Create Perspective Ruler...", "", Action::NewPerspectiveRuler, true),
+                    sep(),
+                    item(
+                        "Divide frame border equally...",
+                        "",
+                        Action::DivideEqually,
+                        doc.frame_folder_of(e.layer()).is_some(),
+                    ),
+                ],
+            ),
             item("Rasterize", "", Action::Layer(LayerAction::Rasterize), e.can_rasterize()),
             sep(),
             item("Transfer To Lower Layer", "", Action::Layer(LayerAction::TransferDown), e.can_transfer_down()),

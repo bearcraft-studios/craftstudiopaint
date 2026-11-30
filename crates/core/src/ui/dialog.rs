@@ -110,6 +110,26 @@ pub enum Dialog {
     CanvasSize(CanvasSize),
     /// Asked before the canvas is turned with text layers in it (they become raster layers).
     TurnAsk(u8),
+    /// Layer › Ruler/Frame › Divide frame border equally.
+    DivideEqually(DivideEqually),
+}
+
+/// Divide frame border equally's values (measured: two across and two down, both ticked, each
+/// part its own folder with copies of the layers).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DivideEqually {
+    pub cols: u32,
+    pub rows: u32,
+    pub cols_on: bool,
+    pub rows_on: bool,
+    /// 0 Duplicate Layer, 1 Create empty folder, 2 Do not change.
+    pub mode: u8,
+}
+
+impl Default for DivideEqually {
+    fn default() -> DivideEqually {
+        DivideEqually { cols: 2, rows: 2, cols_on: true, rows_on: true, mode: 0 }
+    }
 }
 
 /// Change Image Resolution's values (measured: the canvas's size, scale 1.00, its resolution,
@@ -273,6 +293,8 @@ impl Dialog {
             (Dialog::Resolution(r), FieldId::DialogHeight) => r.height.to_string(),
             (Dialog::Resolution(r), FieldId::DialogAmount) => format!("{:.2}", r.scale()),
             (Dialog::Resolution(r), FieldId::DialogDpi) => r.dpi.to_string(),
+            (Dialog::DivideEqually(d), FieldId::DialogWidth) => d.cols.to_string(),
+            (Dialog::DivideEqually(d), FieldId::DialogHeight) => d.rows.to_string(),
             (Dialog::CanvasSize(c), FieldId::DialogWidth) => c.width.to_string(),
             (Dialog::CanvasSize(c), FieldId::DialogHeight) => c.height.to_string(),
             (Dialog::FrameFolder(f), FieldId::DialogName) => f.name.clone(),
@@ -318,6 +340,16 @@ impl Dialog {
                     }
                     r.dpi = dpi;
                 }
+                _ => {}
+            }
+            return;
+        }
+        if let Dialog::DivideEqually(d) = &mut *self {
+            let Some(v) = number else { return };
+            let n = (v.round() as u32).clamp(1, crate::editor::frames::MAX_DIVISIONS);
+            match id {
+                FieldId::DialogWidth => d.cols = n,
+                FieldId::DialogHeight => d.rows = n,
                 _ => {}
             }
             return;
@@ -414,6 +446,9 @@ impl Dialog {
             }
             (Dialog::Resolution(r), ToggleId::KeepPixels) => r.keep_pixels = !r.keep_pixels,
             (Dialog::CanvasSize(c), ToggleId::Anchor(a)) => c.anchor = a.min(8),
+            (Dialog::DivideEqually(d), ToggleId::DivideCols) => d.cols_on = !d.cols_on,
+            (Dialog::DivideEqually(d), ToggleId::DivideRows) => d.rows_on = !d.rows_on,
+            (Dialog::DivideEqually(d), ToggleId::DivideMode(m)) => d.mode = m.min(2),
             (Dialog::FrameFolder(f), ToggleId::FrameDraw) => f.draw = !f.draw,
             (Dialog::Perspective { points, .. }, ToggleId::PerspectiveType(n)) => *points = n.clamp(1, 3),
             (Dialog::Perspective { new_layer, .. }, ToggleId::PerspectiveLayer) => *new_layer = !*new_layer,
@@ -511,6 +546,7 @@ impl Dialog {
             Dialog::Perspective { .. } => "Create Perspective Ruler",
             Dialog::Resolution(_) => "Change Image Resolution",
             Dialog::CanvasSize(_) => "Change Canvas Size",
+            Dialog::DivideEqually(_) => "Divide frame border equally",
             Dialog::Message(_) | Dialog::SavePrompt { .. } | Dialog::Confirm { .. } | Dialog::TurnAsk(_) => {
                 crate::APP_NAME
             }
@@ -546,6 +582,8 @@ impl Dialog {
             // measured: about 471 × 377 and 621 × 294 px at 150 % (their frames included)
             Dialog::Resolution(_) => (471.0 / 1.5, 377.0 / 1.5),
             Dialog::CanvasSize(_) => (621.0 / 1.5, 294.0 / 1.5),
+            // measured: 801 × 294 px at 150 %
+            Dialog::DivideEqually(_) => (801.0 / 1.5, 294.0 / 1.5),
             // measured: 626 × 164 px at 150 %
             Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
         }
@@ -937,6 +975,71 @@ impl Dialog {
                         out.outline(r, th.text, 1.0, 0.0);
                     }
                     out.hit(R::new(cx - pitch / 2.0, cy - pitch / 2.0, pitch, pitch), Hit::Toggle(ToggleId::Anchor(k)));
+                }
+            }
+            Dialog::DivideEqually(dv) => {
+                // measured: the two counts with their ticks and › buttons, Fit to Side Direction
+                // of Frame (greyed), Divide folder's three choices, a preview of the parts; OK
+                // and Cancel at the right
+                let (buttons, form) = body.split_right(96.0);
+                button(out, R::new(buttons.x + 4.0, buttons.y, 86.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 4.0, buttons.y + 30.0, 86.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                let rows: [(bool, &str, u32, ToggleId, FieldId); 2] = [
+                    (dv.cols_on, "Number of vertical divisions:", dv.cols, ToggleId::DivideCols, FieldId::DialogWidth),
+                    (
+                        dv.rows_on,
+                        "Number of horizontal divisions:",
+                        dv.rows,
+                        ToggleId::DivideRows,
+                        FieldId::DialogHeight,
+                    ),
+                ];
+                for (i, (on, name, n, toggle, id)) in rows.into_iter().enumerate() {
+                    let y = form.y + i as f32 * 32.0;
+                    checkbox(out, form.x, y + 5.0, on, name, toggle);
+                    value_box(out, R::new(form.x + 196.0, y, 40.0, 26.0), n.to_string(), id);
+                    out.icon(R::new(form.x + 240.0, y, 18.0, 26.0), super::icons::Icon::ChevronRight, 12.0, th.icon);
+                }
+                let fit = R::new(form.x, form.y + 70.0, 14.0, 14.0);
+                out.outline(fit, th.icon_disabled, 1.0, 0.0);
+                out.text(
+                    R::new(fit.x + 20.0, fit.y - 4.0, 200.0, 22.0),
+                    "Fit to Side Direction of Frame",
+                    TEXT,
+                    th.text_disabled,
+                    Align::Left,
+                );
+                out.text(R::new(form.x, form.y + 96.0, 90.0, 22.0), "Divide folder:", TEXT, th.text, Align::Right);
+                for (i, name) in ["Duplicate Layer", "Create empty folder", "Do not change"].iter().enumerate() {
+                    let row = R::new(form.x + 96.0, form.y + 96.0 + i as f32 * 22.0, 150.0, 22.0);
+                    out.ring(row.x + 8.0, row.y + 11.0, 7.0, th.icon, 1.0);
+                    if usize::from(dv.mode) == i {
+                        out.disc(row.x + 8.0, row.y + 11.0, 4.0, th.text);
+                    }
+                    out.text(R::new(row.x + 22.0, row.y, row.w - 22.0, row.h), *name, TEXT, th.text, Align::Left);
+                    out.hit(row, Hit::Toggle(ToggleId::DivideMode(i as u8)));
+                }
+                // the preview: the parts of a frame on white
+                let pv = R::new(form.x + 272.0, form.y, form.right() - form.x - 276.0, form.h);
+                out.rect(pv, 0xFFFFFF);
+                let (cols, rws) = (if dv.cols_on { dv.cols } else { 1 }, if dv.rows_on { dv.rows } else { 1 });
+                let inner = pv.inset(8.0);
+                let (gx, gy) = (4.0, 6.0);
+                let cw = (inner.w - gx * (cols as f32 - 1.0)) / cols as f32;
+                let ch = (inner.h - gy * (rws as f32 - 1.0)) / rws as f32;
+                if cw > 1.0 && ch > 1.0 {
+                    for r in 0..rws {
+                        for c in 0..cols {
+                            let cell = R::new(inner.x + c as f32 * (cw + gx), inner.y + r as f32 * (ch + gy), cw, ch);
+                            out.outline(cell, 0x000000, 1.0, 0.0);
+                        }
+                    }
                 }
             }
             Dialog::SavePrompt { .. }

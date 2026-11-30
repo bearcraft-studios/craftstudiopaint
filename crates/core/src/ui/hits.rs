@@ -147,6 +147,8 @@ pub enum Action {
     DialogReset,
     /// File › Export (Single Layer) as a picture of this kind.
     Export(super::FileKind),
+    /// Layer › Ruler/Frame › Divide frame border equally... (its dialog).
+    DivideEqually,
 }
 
 /// A value dragged along a track.
@@ -260,6 +262,10 @@ pub enum ToggleId {
     KeepPixels,
     /// The canvas size dialog's reference point (0–8, row by row).
     Anchor(u8),
+    /// Divide frame border equally's two ticks and its folder choice.
+    DivideCols,
+    DivideRows,
+    DivideMode(u8),
 }
 
 /// A text field.

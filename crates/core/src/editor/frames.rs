@@ -295,6 +295,71 @@ impl Editor {
         }
     }
 
+    /// Layer › Ruler/Frame › Divide frame border equally: the chosen frame folder's frames cut
+    /// into `cols` × `rows` equal parts with the gutters between (measured); `mode` 0 gives each
+    /// part its own frame folder holding copies of the folder's layers ("Duplicate Layer", the
+    /// first), 1 its own empty frame folder, 2 keeps them all in the folder. One step.
+    pub fn divide_frames_equally(&mut self, cols: u32, rows: u32, mode: u8) -> bool {
+        let Some(folder) = self.document.frame_folder_of(self.layer) else { return false };
+        let Some(border) = self.document.layer(folder).and_then(|l| l.frame.clone()) else { return false };
+        let s = self.frame_settings;
+        let parts: Vec<Vec<Vec2>> = border
+            .divided_equally(
+                cols.clamp(1, MAX_DIVISIONS),
+                rows.clamp(1, MAX_DIVISIONS),
+                s.horizontal_gutter,
+                s.vertical_gutter,
+            )
+            .into_iter()
+            .flatten()
+            .collect();
+        if parts.len() <= border.frames.len() {
+            return false;
+        }
+        let before = self.snapshot();
+        let with = |frames: Vec<Vec<Vec2>>| FrameBorder { frames, ..border.clone() };
+        let mut chosen = folder;
+        if mode == 2 {
+            if let Some(l) = self.document.layer_mut(folder) {
+                l.frame = Some(with(parts));
+            }
+            self.document.refresh_frame(folder);
+        } else {
+            let mut rest = parts.into_iter();
+            let first = rest.next().unwrap_or_default();
+            if let Some(l) = self.document.layer_mut(folder) {
+                l.frame = Some(with(vec![first]));
+            }
+            self.document.refresh_frame(folder);
+            // each other part in its own folder under the last (measured: "Frame 2", "Frame 3"…)
+            let mut last = folder;
+            for part in rest {
+                let name = self.next_frame_name();
+                let id = if mode == 0 {
+                    self.document.duplicate(folder)
+                } else {
+                    Some(self.document.add_frame_folder(Some(folder), with(Vec::new()), false, false).0)
+                };
+                let Some(id) = id else { continue };
+                self.document.move_to(id, last, craftstudiopaint_engine::document::Drop::Below);
+                if let Some(l) = self.document.layer_mut(id) {
+                    l.name = name;
+                    l.frame = Some(with(vec![part]));
+                }
+                self.document.refresh_frame(id);
+                last = id;
+            }
+            chosen = last;
+        }
+        self.layer = chosen;
+        self.on_mask = false;
+        self.others.clear();
+        self.history.record(before, "Divide frame border equally".to_owned());
+        self.edits += 1;
+        self.changed();
+        true
+    }
+
     /// The name a new frame folder takes ("Frame n", the next free number).
     pub fn next_frame_name(&self) -> String {
         let names: Vec<String> = self.document.all().iter().map(|l| l.name.clone()).collect();
@@ -352,12 +417,140 @@ impl Editor {
         true
     }
 
+    /// The chosen frame folder's handles on the screen (see [`FrameHandles`]), with the object
+    /// tool in hand.
+    pub fn frame_handles(&self) -> Option<FrameHandles> {
+        let f = self.chosen_frame()?;
+        let m = self.to_screen();
+        let density = self.viewport.density.max(0.1);
+        let mut out = FrameHandles::default();
+        for (fi, poly) in f.frames.iter().enumerate() {
+            let n = poly.len();
+            if n < 3 {
+                continue;
+            }
+            let centre = poly.iter().fold(Vec2::ZERO, |a, p| a + *p) * (1.0 / n as f32);
+            for i in 0..n {
+                let (Some(a), Some(b)) = (poly.get(i).copied(), poly.get((i + 1) % n).copied()) else { continue };
+                out.corners.push((fi, i, m.apply(a)));
+                let mid = (a + b) * 0.5;
+                let (sa, sb, sm) = (m.apply(a), m.apply(b), m.apply(mid));
+                let along = sb - sa;
+                let len = along.length().max(1e-3);
+                let t = along * (1.0 / len);
+                let mut normal = Vec2::new(t.y, -t.x);
+                // outward: away from the frame's middle
+                if (sm - m.apply(centre)).x * normal.x + (sm - m.apply(centre)).y * normal.y < 0.0 {
+                    normal = normal * -1.0;
+                }
+                out.sides.push((fi, i, sm));
+                let wedge = sm + normal * (FRAME_WEDGE_OUT * density) + t * (FRAME_WEDGE_ALONG * density);
+                out.wedges.push((fi, i, wedge, normal));
+            }
+        }
+        Some(out)
+    }
+
+    /// The frame handle under screen point `at` (the object tool, a frame folder chosen).
+    pub(super) fn frame_handle_at(&self, at: Vec2) -> Option<FrameGrab> {
+        let h = self.frame_handles()?;
+        let reach = super::object::OBJECT_REACH * self.viewport.density.max(0.1);
+        if let Some((f, i, _)) = h.corners.iter().find(|(_, _, q)| q.distance(at) <= reach) {
+            return Some(FrameGrab::Corner(*f, *i));
+        }
+        if let Some((f, i, _, _)) = h.wedges.iter().find(|(_, _, q, _)| q.distance(at) <= reach) {
+            return Some(FrameGrab::Wedge(*f, *i));
+        }
+        h.sides.iter().find(|(_, _, q)| q.distance(at) <= reach).map(|(f, i, _)| FrameGrab::Side(*f, *i))
+    }
+
+    /// The chosen frame folder's frames as `was` with handle `grab` moved by `d` (canvas pixels):
+    /// a corner alone, or a side's two corners (measured).
+    pub(super) fn frame_moved(&mut self, was: &FrameBorder, grab: FrameGrab, d: Vec2) {
+        let mut border = was.clone();
+        match grab {
+            FrameGrab::Corner(f, i) => {
+                if let Some(p) = border.frames.get_mut(f).and_then(|poly| poly.get_mut(i)) {
+                    *p = *p + d;
+                }
+            }
+            FrameGrab::Side(f, i) => {
+                if let Some(poly) = border.frames.get_mut(f) {
+                    let n = poly.len();
+                    for k in [i, (i + 1) % n.max(1)] {
+                        if let Some(p) = poly.get_mut(k) {
+                            *p = *p + d;
+                        }
+                    }
+                }
+            }
+            FrameGrab::Wedge(..) => return,
+        }
+        let id = self.layer;
+        if let Some(l) = self.document.layer_mut(id) {
+            l.frame = Some(border);
+        }
+        self.document.refresh_frame(id);
+        self.changed();
+    }
+
+    /// A press on a side's wedge: that side out past the canvas's edge it faces, straight along
+    /// it (measured: 20 px past the edge), as one "Edit frame border" step.
+    pub(super) fn frame_side_out(&mut self, f: usize, i: usize) -> bool {
+        let Some(h) = self.frame_handles() else { return false };
+        let Some((_, _, _, normal)) = h.wedges.iter().find(|(ff, ii, _, _)| *ff == f && *ii == i).copied() else {
+            return false;
+        };
+        let (w, ht) = (self.document.width as f32, self.document.height as f32);
+        self.edit_chosen_frame(|b| {
+            let Some(poly) = b.frames.get_mut(f) else { return };
+            let n = poly.len();
+            for k in [i, (i + 1) % n.max(1)] {
+                let Some(p) = poly.get_mut(k) else { continue };
+                if normal.x.abs() >= normal.y.abs() {
+                    p.x = if normal.x > 0.0 { w + FRAME_BLEED } else { -FRAME_BLEED };
+                } else {
+                    p.y = if normal.y > 0.0 { ht + FRAME_BLEED } else { -FRAME_BLEED };
+                }
+            }
+        })
+    }
+
     /// The tint over what lies outside the chosen layer's frame folder's frames: its mask and how
     /// strong (measured: the folder chosen, or a layer inside it).
     pub fn frame_outside(&self) -> Option<(LayerId, f32)> {
         let folder = self.document.frame_folder_of(self.layer)?;
         Some((folder, if folder == self.layer { OUTSIDE_FOLDER } else { OUTSIDE_INSIDE }))
     }
+}
+
+/// The most parts a frame is divided into across or down.
+pub const MAX_DIVISIONS: u32 = 100;
+
+/// How far past the canvas's edge a side's wedge sends it (measured: 20 px at 72 dpi).
+pub const FRAME_BLEED: f32 = 20.0;
+/// A side's wedge: how far out from the side's middle and along it (measured ~20 and ~13 px at
+/// 150 %), interface units.
+const FRAME_WEDGE_OUT: f32 = 20.0 / 1.5;
+const FRAME_WEDGE_ALONG: f32 = 13.0 / 1.5;
+
+/// A frame folder's handles on the screen (measured with the object tool): each frame's corners
+/// (small squares), a disc on each side's middle and a pale yellow wedge outside it (with the
+/// way out), each with its frame and corner or side.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FrameHandles {
+    pub corners: Vec<(usize, usize, Vec2)>,
+    pub sides: Vec<(usize, usize, Vec2)>,
+    pub wedges: Vec<(usize, usize, Vec2, Vec2)>,
+}
+
+/// Which frame handle is held: frame f's corner i, its side i (from corner i), or its side i's
+/// wedge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameGrab {
+    Corner(usize, usize),
+    Side(usize, usize),
+    Wedge(usize, usize),
 }
 
 /// A freehand path thinned to its turns: points within `tolerance` of the line between kept ones
@@ -552,5 +745,94 @@ mod tests {
         let folders: Vec<_> = e.document().layers.iter().filter(|l| l.frame.is_some()).collect();
         assert_eq!(folders.len(), 1);
         assert_eq!(folders.first().and_then(|f| f.frame.as_ref()).map(|f| f.frames.len()), Some(2));
+    }
+    #[test]
+    fn a_frames_corner_and_side_drag_and_its_wedge_sends_the_side_past_the_edge() {
+        let mut e = editor();
+        assert!(drag(&mut e, RECTANGLE, Vec2::new(200.0, 150.0), Vec2::new(800.0, 550.0)));
+        let folder = e.document().frame_folder_of(e.layer()).unwrap();
+        assert!(e.select_layer(folder));
+        let frame = |e: &Editor| e.chosen_frame().unwrap().frames[0].clone();
+        let h = e.frame_handles().unwrap();
+        // measured: a square on each corner, a disc and a wedge on each side
+        assert_eq!((h.corners.len(), h.sides.len(), h.wedges.len()), (4, 4, 4));
+        let m = e.to_screen();
+        // a corner moves alone (measured), one "Edit frame border" step
+        let was = frame(&e);
+        let tl = was[0];
+        assert!(e.object_press(m.apply(tl)));
+        e.object_to(m.apply(tl + Vec2::new(100.0, 100.0)));
+        e.object_release();
+        let f = frame(&e);
+        assert!(f[0].distance(tl + Vec2::new(100.0, 100.0)) < 0.01);
+        assert_eq!(f[1..], was[1..]);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Edit frame border"));
+        assert!(e.undo());
+        // a side's disc moves both its corners
+        let sides = e.frame_handles().unwrap().sides;
+        let (_, i, mid) = sides.into_iter().min_by(|a, b| a.2.x.total_cmp(&b.2.x)).unwrap();
+        assert!(e.object_press(mid));
+        e.object_to(mid + Vec2::new(-100.0, 0.0));
+        e.object_release();
+        let f = frame(&e);
+        assert!(
+            (f[i].x - (was[i].x - 100.0)).abs() < 0.01
+                && (f[(i + 1) % 4].x - (was[(i + 1) % 4].x - 100.0)).abs() < 0.01
+        );
+        assert!(e.undo());
+        // the top side's wedge: out past the canvas's top, 20 px (measured)
+        let top = e.frame_handles().unwrap().wedges.into_iter().find(|w| w.3.y < -0.5).unwrap();
+        assert!(e.object_press(top.2));
+        e.object_release();
+        let f = frame(&e);
+        assert_eq!(f.iter().filter(|p| p.y == -FRAME_BLEED).count(), 2, "{f:?} {top:?}");
+        assert_eq!(f.iter().filter(|p| (p.y - 550.0).abs() < 1.0).count(), 2, "{f:?}");
+        // the frame's mask reaches the edge there
+        let mask = &e.document().layer(folder).unwrap().mask.as_ref().unwrap().hidden;
+        assert_eq!(mask.pixel(500, 0)[3], 0);
+    }
+
+    #[test]
+    fn divide_equally_cuts_the_box_into_parts_each_in_its_own_folder() {
+        let mut e = editor();
+        assert!(drag(&mut e, RECTANGLE, Vec2::new(100.0, 100.0), Vec2::new(900.0, 600.0)));
+        let folder = e.document().frame_folder_of(e.layer()).unwrap();
+        e.select_layer(folder);
+        assert!(e.divide_frames_equally(2, 2, 0));
+        // measured: four folders "Frame 1"…"Frame 4", top to bottom, each with copies of the
+        // layers, the last chosen; the cuts at the box's middles with the gutters
+        let folders: Vec<(String, usize)> = e
+            .document()
+            .listed()
+            .into_iter()
+            .filter(|(_, l)| l.frame.is_some())
+            .map(|(_, l)| (l.name.clone(), l.children.len()))
+            .collect();
+        assert_eq!(
+            folders,
+            [
+                ("Frame 1".to_owned(), 2),
+                ("Frame 2".to_owned(), 2),
+                ("Frame 3".to_owned(), 2),
+                ("Frame 4".to_owned(), 2)
+            ]
+        );
+        assert_eq!(e.document().layer(e.layer()).map(|l| l.name.as_str()), Some("Frame 4"));
+        let part = |name: &str| {
+            let l = e.document().all().into_iter().find(|l| l.name == name).unwrap();
+            l.frame.as_ref().unwrap().bounds().unwrap()
+        };
+        let (x0, y0, x1, y1) = part("Frame 1");
+        assert!((x0 - 100.0).abs() < 1.0 && (y0 - 100.0).abs() < 1.0, "{x0} {y0}");
+        // the vertical gutter (20) between the columns, the horizontal (50) between the rows
+        assert!((x1 - 490.0).abs() < 1.0 && (y1 - 325.0).abs() < 1.0, "{x1} {y1}");
+        let (x0, y0, _, _) = part("Frame 4");
+        assert!((x0 - 510.0).abs() < 1.0 && (y0 - 375.0).abs() < 1.0, "{x0} {y0}");
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Divide frame border equally"));
+        // kept in one folder: one step, four frames there
+        assert!(e.undo());
+        e.select_layer(folder);
+        assert!(e.divide_frames_equally(2, 2, 2));
+        assert_eq!(e.chosen_frame().map(|f| f.frames.len()), Some(4));
     }
 }

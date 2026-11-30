@@ -52,6 +52,15 @@ pub const FIGURES: [&str; 3] = ["Rectangle", "Ellipse", "Polygon"];
 pub const FIGURE_RECTANGLE: u8 = 0;
 pub const FIGURE_ELLIPSE: u8 = 1;
 pub const FIGURE_POLYGON: u8 = 2;
+/// The perspective ruler sub tool's processes (measured list; fixing a point and sending it to
+/// infinity aren't built: they do nothing).
+pub const PERSPECTIVE_PROCESSES: [&str; 6] =
+    ["Add vanishing point", "Delete vanishing point", "Add guide", "Delete guide", "Fix vanishing point", "Infinitize"];
+pub const PROCESS_ADD_POINT: u8 = 0;
+pub const PROCESS_DELETE_POINT: u8 = 1;
+pub const PROCESS_ADD_GUIDE: u8 = 2;
+pub const PROCESS_DELETE_GUIDE: u8 = 3;
+
 /// How near (screen pixels) a press must land on a curve ruler's last point to end it (the second
 /// press of a double press).
 pub const CURVE_END_REACH: f32 = 4.0;
@@ -103,6 +112,8 @@ pub struct RulerShapes {
     pub figure: u8,
     pub corners: u8,
     pub perspective_on_layer: bool,
+    /// The perspective ruler sub tool's process (see [`PERSPECTIVE_PROCESSES`]).
+    pub process: u8,
 }
 
 impl Default for RulerShapes {
@@ -112,6 +123,7 @@ impl Default for RulerShapes {
             figure: FIGURE_ELLIPSE,
             corners: DEFAULT_CORNERS,
             perspective_on_layer: false,
+            process: PROCESS_ADD_POINT,
         }
     }
 }
@@ -148,6 +160,7 @@ impl Editor {
             curve: s.curve.min(CURVE_BEZIER),
             figure: s.figure.min(FIGURE_POLYGON),
             corners: s.corners.clamp(MIN_CORNERS, MAX_CORNERS),
+            process: s.process.min(PERSPECTIVE_PROCESSES.len() as u8 - 1),
             ..s
         };
         if s != self.ruler_shapes {
@@ -217,6 +230,13 @@ impl Editor {
                 self.ruler_making = Some(g);
                 self.ruler_drag = Some(RulerDrag { kind, from: p, to: p });
             }
+            // a press on a vanishing point or a guide takes it away (measured by the manual)
+            (PERSPECTIVE, _) if matches!(self.ruler_shapes.process, PROCESS_DELETE_POINT | PROCESS_DELETE_GUIDE) => {
+                let point = self.ruler_shapes.process == PROCESS_DELETE_POINT;
+                self.perspective_take_away(at, point);
+                return false;
+            }
+            (PERSPECTIVE, _) if self.ruler_shapes.process > PROCESS_DELETE_GUIDE => return false,
             _ => self.ruler_drag = Some(RulerDrag { kind, from: p, to: p }),
         }
         self.mark_changed();
@@ -349,6 +369,68 @@ impl Editor {
         true
     }
 
+    /// The chosen layer's perspective ruler replaced by `r` (none: taken away) as one step.
+    fn perspective_replace_with(&mut self, r: Option<Ruler>, name: &str) -> bool {
+        let before = self.snapshot();
+        let Some(l) = self.document.layer_mut(self.layer) else { return false };
+        let Some(i) = l.rulers.iter().position(|x| matches!(x, Ruler::Perspective { .. })) else { return false };
+        match r {
+            Some(r) => {
+                if l.rulers.get(i) == Some(&r) {
+                    return false;
+                }
+                if let Some(slot) = l.rulers.get_mut(i) {
+                    *slot = r;
+                }
+            }
+            None => {
+                l.rulers.remove(i);
+            }
+        }
+        self.history.record(before, name.to_owned());
+        self.edits += 1;
+        self.changed();
+        true
+    }
+
+    fn perspective_replace(&mut self, r: Ruler, name: &str) -> bool {
+        self.perspective_replace_with(Some(r), name)
+    }
+
+    /// The chosen layer's perspective ruler loses the vanishing point (`point`) or the guide
+    /// under screen point `at` (a one-point ruler losing its point goes).
+    fn perspective_take_away(&mut self, at: Vec2, point: bool) -> bool {
+        let reach = super::object::OBJECT_REACH * self.viewport.density.max(0.1);
+        let m = self.to_screen();
+        let Some(r) = self
+            .document
+            .layer(self.layer)
+            .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })))
+            .cloned()
+        else {
+            return false;
+        };
+        let Ruler::Perspective { points, guides } = &r else { return false };
+        if point {
+            let Some(k) = points.iter().position(|q| m.apply(*q).distance(at) <= reach) else { return false };
+            return self.perspective_replace_with(r.without_point(k), "Perspective ruler");
+        }
+        let near = guides.iter().position(|(k, g)| {
+            let Some(vp) = points.get(usize::from(*k)) else { return false };
+            let (a, b) = (m.apply(*vp), m.apply(*g));
+            let d = b - a;
+            let len2 = d.x * d.x + d.y * d.y;
+            if len2 < 1e-6 {
+                return false;
+            }
+            // on the guide's ray from its point
+            let t = ((at - a).x * d.x + (at - a).y * d.y) / len2;
+            t >= 0.0 && (a + d * t).distance(at) <= reach
+        });
+        let Some(g) = near else { return false };
+        self.perspective_replace(r.without_guide(g), "Perspective ruler")
+    }
+
     /// Layer › Ruler/Frame › Create Perspective Ruler: a perspective ruler of `points` vanishing
     /// points as measured, on a new layer (or the chosen one).
     pub fn create_perspective(&mut self, points: u8, new_layer: bool) -> bool {
@@ -461,6 +543,19 @@ impl Editor {
                 let v = d.to - centre;
                 self.ruler_making = Some(RulerMaking::Turning { ellipse: e, from_angle: v.y.atan2(v.x) });
                 return false;
+            }
+            PERSPECTIVE if self.ruler_shapes.process == PROCESS_ADD_GUIDE => {
+                // a guide along the drag, to the vanishing point it points at
+                let Some(base) = self
+                    .document
+                    .layer(self.layer)
+                    .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })))
+                    .cloned()
+                else {
+                    return false;
+                };
+                let r = base.with_guide_along(d.from, d.to);
+                return self.perspective_replace(r, "Perspective ruler");
             }
             PERSPECTIVE => {
                 // the first guide waits for the second; where they meet is the vanishing point
@@ -744,7 +839,7 @@ mod tests {
         // the object tool drags its vanishing point (one step)
         let Some(Ruler::Perspective { points, .. }) = r else { return };
         let vp = e.to_screen().apply(points[0]);
-        assert_eq!(e.perspective_handles().len(), 1);
+        assert_eq!(e.perspective_handles().points.len(), 1);
         assert!(e.object_press(vp));
         e.object_to(vp + Vec2::new(-20.0, 10.0));
         e.object_release();
@@ -813,5 +908,77 @@ mod tests {
         let px = e.document().layer(e.layer()).unwrap().pixels.clone();
         let near = rulers[0].nearest(canvas(&e, top.x + 20.0, top.y)).0;
         assert!(px.pixel(near.x as u32, near.y as u32)[3] > 0);
+    }
+    #[test]
+    fn a_perspective_rulers_handles_turn_slide_and_move_it_and_the_processes_take_away_and_add() {
+        let mut e = editor();
+        e.actual_size();
+        assert!(e.create_perspective(2, false));
+        let persp = |e: &Editor| {
+            e.document()
+                .layer(e.layer())
+                .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })).cloned())
+        };
+        let h = e.perspective_handles();
+        // measured: two bullseyes, the eye level's disc with a dot each side, four guides each
+        // with a white circle, two dots and a diamond, and the cross
+        assert_eq!((h.points.len(), h.guides.len()), (2, 4));
+        assert!(h.level.is_some() && h.mover.is_some());
+        let (c, dots) = h.level.unwrap();
+        assert!((dots[1].distance(c) - 50.0).abs() < 0.01, "75 px at 150 %");
+        // the cross moves it all
+        let before = persp(&e).unwrap();
+        let mover = h.mover.unwrap();
+        assert!(e.object_press(mover));
+        e.object_to(mover + Vec2::new(10.0, 5.0));
+        e.object_release();
+        assert_eq!(persp(&e).unwrap(), before.moved_by(Vec2::new(10.0, 5.0)));
+        assert!(e.undo());
+        // a guide's white circle turns the guide about its point; its blue dot slides the point
+        let (circle, gdots, _) = e.perspective_handles().guides[0];
+        assert!(e.object_press(circle));
+        e.object_to(circle + Vec2::new(0.0, 30.0));
+        e.object_release();
+        let Some(Ruler::Perspective { points, guides }) = persp(&e) else { panic!() };
+        let Some(Ruler::Perspective { points: p0, guides: g0 }) = Some(before.clone()) else { panic!() };
+        assert_eq!(points, p0);
+        assert!(guides[0].1.distance(g0[0].1) > 20.0 && guides[1] == g0[1]);
+        assert!(e.undo());
+        assert!(e.object_press(gdots[0]));
+        e.object_to(gdots[0] + Vec2::new(-40.0, 0.0));
+        e.object_release();
+        let Some(Ruler::Perspective { points, guides }) = persp(&e) else { panic!() };
+        // the point slid along its guide: still on the line through the guide's point
+        let (vp, g) = (points[0], guides[0].1);
+        let on = Ruler::Line { a: p0[0], b: g0[0].1 };
+        assert!(on.distance(vp) < 0.01 && vp.distance(p0[0]) > 5.0 && g == g0[0].1);
+        assert!(e.undo());
+        // Delete vanishing point: two points become one, a lone point's ruler goes
+        e.set_ruler_shapes(RulerShapes { process: PROCESS_DELETE_POINT, ..e.ruler_shapes() });
+        let vp1 = e.to_screen().apply(p0[1]);
+        assert!(!e.ruler_begin(vp1, PERSPECTIVE));
+        let Some(Ruler::Perspective { points, guides }) = persp(&e) else { panic!() };
+        assert!(points.len() == 1 && guides.len() == 2 && guides.iter().all(|(k, _)| *k == 0));
+        // Delete guide: a press on one
+        e.set_ruler_shapes(RulerShapes { process: PROCESS_DELETE_GUIDE, ..e.ruler_shapes() });
+        let on_guide = e.to_screen().apply((points[0] + guides[0].1) * 0.5);
+        e.ruler_begin(on_guide, PERSPECTIVE);
+        let Some(Ruler::Perspective { guides, .. }) = persp(&e) else { panic!() };
+        assert_eq!(guides.len(), 1);
+        // Add guide: a drag pointing at the point
+        e.set_ruler_shapes(RulerShapes { process: PROCESS_ADD_GUIDE, ..e.ruler_shapes() });
+        let vp = points[0];
+        let (a, b) =
+            (e.to_screen().apply(vp + Vec2::new(100.0, 100.0)), e.to_screen().apply(vp + Vec2::new(60.0, 60.0)));
+        assert!(e.ruler_begin(a, PERSPECTIVE));
+        e.ruler_to(b);
+        e.ruler_end();
+        let Some(Ruler::Perspective { guides, .. }) = persp(&e) else { panic!() };
+        assert_eq!(guides.len(), 2);
+        assert_eq!(guides[1], (0, vp + Vec2::new(100.0, 100.0)));
+        e.set_ruler_shapes(RulerShapes { process: PROCESS_DELETE_POINT, ..e.ruler_shapes() });
+        let only = e.to_screen().apply(vp);
+        e.ruler_begin(only, PERSPECTIVE);
+        assert!(persp(&e).is_none());
     }
 }
