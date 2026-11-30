@@ -1,0 +1,300 @@
+//! The correct line tool's control point sub tool (measured): with the pointer near a line of the
+//! chosen vector layer, the line's path and control points show (its ends as squares); a press
+//! works on the line by the process chosen: moves a point, adds one, takes one away, widens or
+//! fades the line at one, or cuts the line there. Each is one step named after the tool.
+
+use std::sync::Arc;
+
+use craftstudiopaint_engine::document::{LayerId, LayerKind};
+use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::vector::{self, VectorStroke};
+
+use super::object::OBJECT_REACH;
+use super::{Editor, Snapshot};
+
+/// The control point sub tool's processes, in the measured order.
+pub const POINT_PROCESSES: [&str; 7] = [
+    "Move control points",
+    "Add control point",
+    "Delete control point",
+    "Switch corner",
+    "Adjust line width",
+    "Adjust opacity",
+    "Split line",
+];
+/// The process a new control point tool starts with (the stored default: Add control point).
+pub const POINT_PROCESS_DEFAULT: u8 = 1;
+/// The step every process makes (measured: the tool, its group and the sub tool).
+pub const POINT_STEP: &str = "Correct line/Correct line/Control point";
+/// How far (interface units) a drag across moves a line's width or opacity by a whole share (a
+/// placeholder: the reference's rate wasn't measured).
+pub const POINT_DRAG_SCALE: f32 = 60.0;
+
+/// What a drag with the control point tool is doing.
+pub(super) struct PointDrag {
+    layer: LayerId,
+    line: usize,
+    k: usize,
+    process: u8,
+    /// Where it was pressed (screen pixels) and the line as it was.
+    from: Vec2,
+    original: Arc<VectorStroke>,
+    before: Snapshot,
+}
+
+/// What the control point tool shows on the canvas (screen pixels): the line's path, its control
+/// points and which of them are its ends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointFrame {
+    pub path: Vec<Vec2>,
+    pub points: Vec<Vec2>,
+}
+
+impl Editor {
+    /// The control point tool's process (see [`POINT_PROCESSES`]).
+    pub fn point_process(&self) -> u8 {
+        self.point_process
+    }
+
+    pub fn set_point_process(&mut self, process: u8) {
+        if usize::from(process) < POINT_PROCESSES.len() && process != self.point_process {
+            self.point_process = process;
+            self.mark_changed();
+        }
+    }
+
+    /// The control point tool is in hand (its line shows under the pointer) or not.
+    pub fn set_point_tool(&mut self, on: bool) {
+        if self.point_tool != on {
+            self.point_tool = on;
+            self.point_hover = None;
+            self.mark_changed();
+        }
+    }
+
+    /// The line of the chosen vector layer within reach of canvas point `p` (`reach` canvas
+    /// pixels).
+    fn point_line_at(&self, p: Vec2, reach: f32) -> Option<(LayerId, usize)> {
+        let l = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible)?;
+        vector::line_at(&l.strokes, p.x, p.y, reach).map(|i| (l.id, i))
+    }
+
+    fn point_reach(&self) -> (f32, f32) {
+        let screen = OBJECT_REACH * self.viewport.density.max(0.1);
+        (screen, screen / self.zoom().max(1e-3))
+    }
+
+    /// The line the pointer hovers near changed (or not): what shows is drawn again when it did.
+    pub(super) fn point_hover_moved(&mut self) {
+        if !self.point_tool {
+            return;
+        }
+        let (_, reach) = self.point_reach();
+        let now = self.hover.and_then(|p| self.point_line_at(p, reach)).map(|(_, i)| i);
+        let dragging = self.point_drag.as_ref().map(|d| d.line);
+        let now = dragging.or(now);
+        if now != self.point_hover {
+            self.point_hover = now;
+            self.mark_changed();
+        }
+    }
+
+    /// The hovered (or dragged) line's path and control points on the screen.
+    pub fn point_frame(&self) -> Option<PointFrame> {
+        if !self.point_tool {
+            return None;
+        }
+        let i = self.point_hover?;
+        let l = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector)?;
+        let s = l.strokes.get(i)?;
+        let m = self.to_screen();
+        let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
+        let path = s.path.iter().map(|p| at(p.x, p.y)).collect();
+        let points = s.controls().into_iter().filter_map(|c| s.path.get(c)).map(|p| at(p.x, p.y)).collect();
+        Some(PointFrame { path, points })
+    }
+
+    /// The control point of `line` nearest screen point `at` within reach.
+    fn point_nearest(&self, s: &VectorStroke, at: Vec2) -> Option<usize> {
+        let (reach, _) = self.point_reach();
+        let m = self.to_screen();
+        s.controls()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(k, c)| s.path.get(c).map(|p| (k, m.apply(Vec2::new(p.x, p.y)).distance(at))))
+            .filter(|(_, d)| *d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k)
+    }
+
+    /// A press with the control point tool at screen point `at`; true when it took it.
+    pub fn point_press(&mut self, at: Vec2) -> bool {
+        self.end_stroke();
+        self.point_drag = None;
+        let Some(p) = self.screen_to_canvas(at) else { return false };
+        let (_, reach) = self.point_reach();
+        let Some((layer, line)) = self.point_line_at(p, reach) else { return false };
+        let Some(s) = self.document.layer(layer).and_then(|l| l.strokes.get(line)).cloned() else { return false };
+        if self.document.layer(layer).is_some_and(|l| l.locked) {
+            return false;
+        }
+        let before = self.snapshot();
+        let process = self.point_process;
+        let changed: Option<Vec<VectorStroke>> = match process {
+            // adds a point where the line passes nearest
+            1 => s.with_control_added(p.x, p.y).map(|(l, _)| vec![l]),
+            2 => self.point_nearest(&s, at).and_then(|k| s.with_control_removed(k)).map(|l| vec![l]),
+            6 => self.point_nearest(&s, at).and_then(|k| s.split_at(k)).map(|(a, b)| vec![a, b]),
+            // the drags: a point to move, widen or fade (switch corner isn't built)
+            0 | 4 | 5 => {
+                let Some(k) = self.point_nearest(&s, at) else { return false };
+                self.point_drag = Some(PointDrag { layer, line, k, process, from: at, original: s, before });
+                self.point_hover = Some(line);
+                return true;
+            }
+            _ => None,
+        };
+        let Some(lines) = changed else { return false };
+        if let Some(l) = self.document.layer_mut(layer)
+            && line < l.strokes.len()
+        {
+            l.strokes.splice(line..=line, lines.into_iter().map(Arc::new));
+        }
+        self.document.redraw(layer);
+        self.history.record(before, POINT_STEP.to_owned());
+        self.edits += 1;
+        self.changed();
+        true
+    }
+
+    /// The control point tool's drag goes on to screen point `at`.
+    pub fn point_to(&mut self, at: Vec2) {
+        let Some(d) = self.point_drag.as_ref() else { return };
+        let (layer, line) = (d.layer, d.line);
+        let changed = match d.process {
+            0 => {
+                let (Some(a), Some(b)) = (self.screen_to_canvas(d.from), self.screen_to_canvas(at)) else { return };
+                d.original.with_control_moved(d.k, b.x - a.x, b.y - a.y)
+            }
+            process => {
+                // across the screen: right widens or strengthens, left narrows or fades
+                let share = (at.x - d.from.x) / (POINT_DRAG_SCALE * self.viewport.density.max(0.1));
+                let factor = (1.0 + share).max(0.0);
+                if process == 4 {
+                    d.original.with_width_at(d.k, factor)
+                } else {
+                    d.original.with_opacity_at(d.k, factor)
+                }
+            }
+        };
+        if let Some(slot) = self.document.layer_mut(layer).and_then(|l| l.strokes.get_mut(line)) {
+            *slot = Arc::new(changed);
+        }
+        self.document.redraw(layer);
+        self.changed();
+    }
+
+    /// The control point tool's drag ends: one step when it changed the line.
+    pub fn point_release(&mut self) {
+        let Some(d) = self.point_drag.take() else { return };
+        if d.before.document != self.document {
+            self.history.record(d.before, POINT_STEP.to_owned());
+            self.edits += 1;
+            self.changed();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::PenState;
+    use craftstudiopaint_engine::document::Document;
+
+    fn editor_with_line() -> (Editor, LayerId) {
+        let mut e = Editor::new(Document::new(200, 200, 72));
+        e.set_viewport(crate::editor::Viewport { width: 200.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e.actual_size();
+        e.add_vector_layer();
+        e.select_tool_named("Pen");
+        let m = e.to_screen();
+        let (a, b) = (m.apply(Vec2::new(20.0, 100.0)), m.apply(Vec2::new(180.0, 100.0)));
+        let pen = |t: f64| PenState::new(1.0, t);
+        e.stroke_begin_as(a, pen(0.0), false);
+        for k in 1..=40 {
+            e.stroke_to(a.lerp(b, k as f32 / 40.0), pen(f64::from(k) * 0.01));
+        }
+        e.stroke_end();
+        e.set_point_tool(true);
+        let id = e.layer();
+        (e, id)
+    }
+
+    fn line(e: &Editor, id: LayerId, i: usize) -> VectorStroke {
+        (*e.document().layer(id).unwrap().strokes[i]).clone()
+    }
+
+    #[test]
+    fn the_line_under_the_pointer_shows_its_points() {
+        let (mut e, _) = editor_with_line();
+        let m = e.to_screen();
+        e.hover_at(Some(m.apply(Vec2::new(100.0, 160.0))));
+        assert!(e.point_frame().is_none());
+        e.hover_at(Some(m.apply(Vec2::new(100.0, 102.0))));
+        let f = e.point_frame().unwrap();
+        assert!(f.points.len() > 4 && f.path.len() > f.points.len());
+        // another tool in hand: nothing shows
+        e.set_point_tool(false);
+        assert!(e.point_frame().is_none());
+    }
+
+    #[test]
+    fn each_process_changes_the_line_as_one_step() {
+        let (mut e, id) = editor_with_line();
+        let m = e.to_screen();
+        let n = line(&e, id, 0).controls().len();
+        // the default process adds a point
+        assert_eq!(e.point_process(), POINT_PROCESS_DEFAULT);
+        let steps = e.history_done();
+        assert!(e.point_press(m.apply(Vec2::new(101.3, 100.5))));
+        assert_eq!(line(&e, id, 0).controls().len(), n + 1);
+        assert_eq!(e.history_done(), steps + 1);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(POINT_STEP));
+        // a point dragged moves
+        e.set_point_process(0);
+        let s = line(&e, id, 0);
+        let end = s.path[s.path.len() - 1];
+        let at = m.apply(Vec2::new(end.x, end.y));
+        assert!(e.point_press(at));
+        e.point_to(at + Vec2::new(0.0, 30.0));
+        e.point_release();
+        let s = line(&e, id, 0);
+        assert!((s.path[s.path.len() - 1].y - 130.0).abs() < 1.0);
+        assert_eq!(e.history_done(), steps + 2);
+        // deleted: one point fewer
+        e.set_point_process(2);
+        let before = line(&e, id, 0).controls().len();
+        assert!(e.point_press(m.apply(Vec2::new(60.0, 100.0))));
+        assert_eq!(line(&e, id, 0).controls().len(), before - 1);
+        // widened by a drag to the right, faded by one to the left
+        e.set_point_process(4);
+        let at = m.apply(Vec2::new(40.0, 100.0));
+        assert!(e.point_press(at));
+        e.point_to(at + Vec2::new(POINT_DRAG_SCALE, 0.0));
+        e.point_release();
+        assert!(line(&e, id, 0).path.iter().any(|p| (p.scale - 2.0).abs() < 1e-3));
+        e.set_point_process(5);
+        assert!(e.point_press(at));
+        e.point_to(at - Vec2::new(POINT_DRAG_SCALE / 2.0, 0.0));
+        e.point_release();
+        assert!(line(&e, id, 0).path.iter().any(|p| (p.opacity - 0.5).abs() < 1e-3));
+        // split: two lines
+        e.set_point_process(6);
+        assert!(e.point_press(m.apply(Vec2::new(150.0, 100.0))));
+        assert_eq!(e.document().layer(id).unwrap().strokes.len(), 2);
+        assert_eq!(e.history_done(), steps + 6);
+        // a press off the line does nothing
+        assert!(!e.point_press(m.apply(Vec2::new(100.0, 170.0))));
+        assert!(e.undo() && e.document().layer(id).unwrap().strokes.len() == 1);
+    }
+}

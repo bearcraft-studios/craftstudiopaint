@@ -177,6 +177,114 @@ impl Editor {
         })
     }
 
+    /// Whether the chosen layer's picture can go into the layer under it.
+    pub fn can_transfer_down(&self) -> bool {
+        !self.on_mask && self.document.can_transfer_down(self.layer)
+    }
+
+    /// The chosen layer's picture moved into the layer under it, drawn there as it showed; the
+    /// layer stays, empty (Layer › Transfer To Lower Layer: measured).
+    pub fn transfer_down(&mut self) -> bool {
+        if !self.can_transfer_down() {
+            return false;
+        }
+        let id = self.layer;
+        self.name_step("Transfer To Lower Layer");
+        self.edit_document(None, |e| e.document.transfer_down(id))
+    }
+
+    /// The layers selected put into a new folder where the topmost of them was; the folder
+    /// chosen (Layer › Create folder and insert layer: measured).
+    pub fn group_selected(&mut self) -> bool {
+        let ids = self.selected_layers();
+        self.name_step("Create folder and insert layer");
+        self.edit_document(None, |e| match e.document.group(&ids) {
+            Some(folder) => {
+                e.layer = folder;
+                e.on_mask = false;
+                e.others.clear();
+                true
+            }
+            None => false,
+        })
+    }
+
+    /// A new layer of what every shown layer and the paper show, above the chosen one, named
+    /// after it ("Layer 2 2") and chosen; the layers stay (measured).
+    pub fn merge_visible_to_new(&mut self) -> bool {
+        let above = self.layer;
+        self.name_step("Merge visible to new layer");
+        self.edit_document(None, |e| match e.document.merge_visible_to_new(above) {
+            Some(id) => {
+                e.layer = id;
+                e.on_mask = false;
+                e.others.clear();
+                true
+            }
+            None => false,
+        })
+    }
+
+    /// Every shown layer and the paper made one layer "Layer 1"; hidden layers and the paper's
+    /// row go (Layer › Flatten image: measured).
+    pub fn flatten(&mut self) -> bool {
+        self.name_step("Flatten image");
+        self.edit_document(None, |e| {
+            e.layer = e.document.flatten();
+            e.on_mask = false;
+            e.others.clear();
+            true
+        })
+    }
+
+    // ---- showing one layer alone ----
+
+    /// Whether layer `id` is the only one shown: every layer but it, its folders and its own
+    /// layers hidden, and the paper.
+    fn shown_alone(&self, id: LayerId) -> bool {
+        let d = &self.document;
+        d.layer(id).is_some_and(|l| l.visible)
+            && !d.paper.shows()
+            && d.all().into_iter().all(|l| !l.visible || d.is_within(id, l.id) || d.is_within(l.id, id))
+    }
+
+    /// Alt and a press on layer `id`'s eye (measured): only that layer shows (its folders too),
+    /// every other one and the paper hidden, what showed before remembered; on the layer shown
+    /// alone, what showed before comes back. Not an undo step.
+    pub fn show_alone(&mut self, id: LayerId) -> bool {
+        if self.document.layer(id).is_none() {
+            return false;
+        }
+        if self.shown_alone(id) {
+            let (layers, paper) = match self.alone.take() {
+                Some(was) => was,
+                None => (self.document.all().iter().map(|l| (l.id, true)).collect(), true),
+            };
+            for (l, shown) in layers {
+                self.set_layer_visible(l, shown);
+            }
+            self.set_paper_visible(paper);
+            return true;
+        }
+        if self.alone.is_none() {
+            let layers = self.document.all().iter().map(|l| (l.id, l.visible)).collect();
+            self.alone = Some((layers, self.document.paper.visible));
+        }
+        let all: Vec<LayerId> = self.document.all().iter().map(|l| l.id).collect();
+        for l in all {
+            if self.document.is_within(l, id) {
+                if l == id {
+                    self.set_layer_visible(l, true);
+                }
+            } else {
+                let folder_of_it = self.document.is_within(id, l);
+                self.set_layer_visible(l, folder_of_it);
+            }
+        }
+        self.set_paper_visible(false);
+        true
+    }
+
     // ---- converting ----
 
     /// The chosen layer made a raster layer of what it shows (Layer › Rasterize).
@@ -249,9 +357,22 @@ impl Editor {
                 None => {}
             }
             hidden.drop_clear_tiles();
-            l.mask = Some(Mask { hidden, enabled: true });
+            l.mask = Some(Mask { hidden, enabled: true, linked: true });
             e.on_mask = true;
             true
+        })
+    }
+
+    /// Turns the link between the chosen layer and its mask on or off (a press on the mark
+    /// between their thumbnails, or Layer › Layer Mask › Link Mask to Layer: measured).
+    pub fn toggle_mask_link(&mut self, id: LayerId) -> bool {
+        self.name_step("Switch link for mask");
+        self.edit_document(None, |e| match e.document.layer_mut(id).and_then(|l| l.mask.as_mut()) {
+            Some(m) => {
+                m.linked = !m.linked;
+                true
+            }
+            None => false,
         })
     }
 
@@ -393,8 +514,140 @@ mod tests {
         assert!(e.merge_visible());
         let names: Vec<&str> = e.document().layers.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, vec!["Layer 1", "Layer 2"]);
-        assert!(!e.document().paper.visible && e.document().layer(three).is_none());
+        assert!(!e.document().paper.present && e.document().layer(three).is_none());
         assert_eq!(e.document().layer(two).unwrap().pixels.pixel(30, 30), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn transfer_to_lower_layer_keeps_the_look_and_leaves_the_layer_empty() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let one = e.layer();
+        dot(&mut e, one, 5, [0, 0, 0, 255]);
+        let two = e.add_layer();
+        dot(&mut e, two, 9, [0, 0, 255, 255]);
+        e.set_layer_opacity(0.5);
+        let before = craftstudiopaint_engine::compose::pixel(e.document(), 9, 5);
+        assert!(e.can_transfer_down() && e.transfer_down());
+        // the look the same (measured), the upper empty with its opacity and name, still chosen
+        let after = craftstudiopaint_engine::compose::pixel(e.document(), 9, 5);
+        for (a, b) in before.iter().zip(after) {
+            assert!((a - b).abs() < 2.0 / 255.0, "{before:?} {after:?}");
+        }
+        let (l1, l2) = (e.document().layer(one).unwrap(), e.document().layer(two).unwrap());
+        assert!(l2.pixels.is_clear() && l2.opacity == 0.5 && l2.name == "Layer 2" && e.layer() == two);
+        assert_eq!((l1.pixels.pixel(9, 5)[3], l1.opacity), (128, 1.0));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Transfer To Lower Layer"));
+        // nothing under the bottom layer: greyed (measured: the paper isn't a layer to go into)
+        e.select_layer(one);
+        assert!(!e.can_transfer_down() && !e.transfer_down());
+    }
+
+    #[test]
+    fn create_folder_and_insert_layer_puts_the_selected_layers_in_a_new_folder() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let one = e.layer();
+        let two = e.add_layer();
+        let three = e.add_layer();
+        // one layer: the folder takes its place, the folder chosen (measured)
+        e.select_layer(two);
+        assert!(e.group_selected());
+        let folder = e.layer();
+        let names: Vec<(usize, &str)> = e.document().listed().iter().map(|(d, l)| (*d, l.name.as_str())).collect();
+        assert_eq!(names, vec![(0, "Layer 3"), (0, "Folder 1"), (1, "Layer 2"), (0, "Layer 1")]);
+        assert_eq!(e.document().layer(folder).map(|l| l.is_folder()), Some(true));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Create folder and insert layer"));
+        assert!(e.undo());
+        // two selected apart: one folder at the topmost's place holding both in order (measured)
+        e.select_layer(three);
+        assert!(e.toggle_selected(one) && e.group_selected());
+        let names: Vec<(usize, &str)> = e.document().listed().iter().map(|(d, l)| (*d, l.name.as_str())).collect();
+        assert_eq!(names, vec![(0, "Folder 1"), (1, "Layer 3"), (1, "Layer 1"), (0, "Layer 2")]);
+    }
+
+    #[test]
+    fn merge_visible_to_new_layer_and_flatten_image_as_measured() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let one = e.layer();
+        dot(&mut e, one, 5, [0, 0, 0, 255]);
+        let two = e.add_layer();
+        dot(&mut e, two, 9, [255, 0, 0, 255]);
+        let three = e.add_layer();
+        dot(&mut e, three, 12, [0, 0, 255, 255]);
+        e.set_layer_visible(three, false);
+        e.select_layer(two);
+        assert!(e.merge_visible_to_new());
+        // "Layer 2 2" right above the chosen layer, the paper in it, the others staying
+        let new = e.layer();
+        let names: Vec<&str> = e.document().listed().iter().map(|(_, l)| l.name.as_str()).collect();
+        assert_eq!(names, vec!["Layer 3", "Layer 2 2", "Layer 2", "Layer 1"]);
+        let l = e.document().layer(new).unwrap();
+        assert_eq!(
+            (l.pixels.pixel(30, 30), l.pixels.pixel(9, 5), l.pixels.pixel(12, 5)),
+            ([255, 255, 255, 255], [255, 0, 0, 255], [255, 255, 255, 255])
+        );
+        assert!(e.document().paper.present);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Merge visible to new layer"));
+        // flatten: one "Layer 1", the hidden layer and the paper's row gone (measured)
+        assert!(e.flatten());
+        let d = e.document();
+        assert_eq!(d.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), vec!["Layer 1"]);
+        assert!(!d.paper.present && !d.paper.shows());
+        assert_eq!(d.layers[0].pixels.pixel(12, 5), [255, 255, 255, 255]);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Flatten image"));
+        assert!(e.undo() && e.document().paper.present && e.document().layers.len() == 4);
+    }
+
+    #[test]
+    fn alt_on_an_eye_shows_one_layer_alone_and_puts_back_what_showed() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let one = e.layer();
+        let two = e.add_layer();
+        let three = e.add_layer();
+        e.set_layer_visible(one, false);
+        let steps = e.history_done();
+        assert!(e.show_alone(two));
+        let shown = |e: &Editor| e.document().all().iter().map(|l| l.visible).collect::<Vec<_>>();
+        assert_eq!((shown(&e), e.document().paper.visible), (vec![false, true, false], false));
+        // another layer's eye meanwhile: that one alone
+        assert!(e.show_alone(three));
+        assert_eq!(shown(&e), vec![false, false, true]);
+        // again on the one shown alone: what showed before (layer 1 hidden) comes back
+        assert!(e.show_alone(three));
+        assert_eq!((shown(&e), e.document().paper.visible), (vec![false, true, true], true));
+        // no undo step (measured)
+        assert_eq!(e.history_done(), steps);
+    }
+
+    #[test]
+    fn an_unlinked_mask_stays_while_its_layer_moves() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let id = e.layer();
+        dot(&mut e, id, 10, [0, 0, 0, 255]);
+        assert!(e.add_mask());
+        if let Some(m) = e.document.layer_mut(id).and_then(|l| l.mask.as_mut()) {
+            m.hidden.set_pixel(30, 30, [0, 0, 0, 255]);
+        }
+        assert!(e.toggle_mask_link(id));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Switch link for mask"));
+        let was = e.document().layer(id).cloned().unwrap();
+        // the layer worked on: only its picture moves
+        assert!(e.edit_mask(false));
+        e.document.shift_pixels(id, &was, 5, 0, false);
+        let l = e.document().layer(id).unwrap();
+        let m = l.mask.as_ref().unwrap();
+        assert_eq!((l.pixels.pixel(15, 5)[3], m.hidden.pixel(30, 30)[3]), (255, 255));
+        // the mask worked on: only the mask moves (the picture stays where it went)
+        e.document.shift_pixels(id, &was, 5, 0, true);
+        let l = e.document().layer(id).unwrap();
+        let m = l.mask.as_ref().unwrap();
+        assert_eq!((l.pixels.pixel(15, 5)[3], m.hidden.pixel(35, 30)[3], m.hidden.pixel(30, 30)[3]), (255, 255, 0));
+        // linked again: both move together
+        assert!(e.toggle_mask_link(id));
+        let was = e.document().layer(id).cloned().unwrap();
+        e.document.shift_pixels(id, &was, 0, 5, false);
+        let l = e.document().layer(id).unwrap();
+        let m = l.mask.as_ref().unwrap();
+        assert_eq!((l.pixels.pixel(15, 10)[3], m.hidden.pixel(35, 35)[3]), (255, 255));
     }
 
     #[test]

@@ -144,7 +144,7 @@ fn row_value(c: &Control) -> Option<f32> {
         Control::Choice { selected, .. } | Control::Buttons { selected, .. } | Control::Swatches { selected, .. } => {
             *selected as f32
         }
-        Control::Flags { .. } | Control::Gradient { .. } => return None,
+        Control::Flags { .. } | Control::Gradient { .. } | Control::Radio { .. } => return None,
     })
 }
 

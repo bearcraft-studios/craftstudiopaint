@@ -59,6 +59,16 @@ pub enum LayerAction {
     MaskSelection,
     /// Shows the masked area tinted.
     ShowMaskArea,
+    /// Moves the chosen layer's picture into the layer under it.
+    TransferDown,
+    /// Puts the layers selected into a new folder.
+    Group,
+    /// A new layer of what every shown layer and the paper show.
+    MergeVisibleNew,
+    /// Every shown layer and the paper made one layer.
+    Flatten,
+    /// Links the chosen layer's mask to it, or unlinks it.
+    MaskLink,
 }
 
 /// A button of the panel: its action, label, whether it is on and whether it can be used.
@@ -191,8 +201,9 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
         b(LayerAction::MaskOnOff, "Mask on", flag(|l| l.mask.as_ref().is_some_and(|m| m.enabled)), has_mask),
         b(LayerAction::EditMask, "Edit mask", e.on_mask(), has_mask && paintable),
         b(LayerAction::LayerColour, "Layer colour", flag(|l| l.colour.on), true),
-        b(LayerAction::Paper, "Paper", d.paper.visible, true),
+        b(LayerAction::Paper, "Paper", d.paper.visible, d.paper.present),
         b(LayerAction::MergeDown, "Merge with layer below", false, e.can_merge_down()),
+        b(LayerAction::TransferDown, "Transfer To Lower Layer", false, e.can_transfer_down()),
         b(LayerAction::ApplyMask, "Apply mask to layer", false, has_mask && !layer.is_some_and(|l| l.locked)),
     ];
     let text = layer.and_then(|l| l.text.as_ref()).map(|t| t.text.clone());
@@ -263,6 +274,14 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
             let on = !e.show_mask_area();
             e.set_show_mask_area(on);
             true
+        }
+        LayerAction::TransferDown => e.transfer_down(),
+        LayerAction::Group => e.group_selected(),
+        LayerAction::MergeVisibleNew => e.merge_visible_to_new(),
+        LayerAction::Flatten => e.flatten(),
+        LayerAction::MaskLink => {
+            let id = e.layer();
+            e.toggle_mask_link(id)
         }
     }
 }

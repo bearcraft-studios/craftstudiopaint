@@ -32,6 +32,22 @@ pub(crate) struct Preview {
     original: Raster,
     /// A new correction layer is being set (the layer it was made above chosen before it).
     correction_layer: Option<LayerId>,
+    /// A correction layer's correction being changed (what it was).
+    editing: Option<Correction>,
+}
+
+/// The step making a correction layer (measured: "New brightness/contrast layer", "New Gradient
+/// map layer"; the others' names weren't seen and follow the first).
+pub fn new_layer_step(c: &Correction) -> String {
+    match c {
+        Correction::GradientMap(_) => "New Gradient map layer".to_owned(),
+        _ => format!("New {} layer", c.name().to_lowercase()),
+    }
+}
+
+/// The step changing a correction layer's settings (measured: "Edit Brightness/Contrast layer").
+pub fn edit_layer_step(c: &Correction) -> String {
+    format!("Edit {} layer", c.name())
 }
 
 impl Editor {
@@ -49,8 +65,29 @@ impl Editor {
         }
         self.end_stroke();
         let Some(original) = self.document.layer(self.layer).map(|l| l.pixels.clone()) else { return false };
-        self.preview = Some(Preview { before: self.snapshot(), layer: self.layer, original, correction_layer: None });
+        self.preview = Some(Preview {
+            before: self.snapshot(),
+            layer: self.layer,
+            original,
+            correction_layer: None,
+            editing: None,
+        });
         true
+    }
+
+    /// Begins changing correction layer `id`'s settings in its dialog (a double press on its
+    /// picture: measured); its correction as it is.
+    pub fn correction_edit_begin(&mut self, id: LayerId) -> Option<Correction> {
+        let c = self.document.layer(id).filter(|l| l.kind == LayerKind::Correction && !l.locked)?.correction.clone()?;
+        self.end_stroke();
+        if id != self.layer {
+            self.select_layer(id);
+        }
+        let before = self.snapshot();
+        let original = Raster::new(1, 1);
+        self.preview =
+            Some(Preview { before, layer: id, original, correction_layer: Some(id), editing: Some(c.clone()) });
+        Some(c)
     }
 
     /// Begins a new correction layer set in its dialog: the layer made above the chosen one (in
@@ -65,19 +102,19 @@ impl Editor {
         let id = self.document.add_correction(Some(was), correction);
         self.layer = id;
         let original = Raster::new(1, 1);
-        self.preview = Some(Preview { before, layer: id, original, correction_layer: Some(was) });
+        self.preview = Some(Preview { before, layer: id, original, correction_layer: Some(was), editing: None });
         self.changed();
         true
     }
 
     /// A correction layer made at once (one with no dialog): one undo step.
     pub fn add_correction_layer(&mut self, correction: Correction) -> bool {
-        let name = correction.name();
+        let name = new_layer_step(&correction);
         if !self.correction_layer_begin(correction) {
             return false;
         }
         let Some(p) = self.preview.take() else { return false };
-        self.history.record(p.before, name.to_owned());
+        self.history.record(p.before, name);
         self.edits += 1;
         self.changed();
         true
@@ -127,7 +164,13 @@ impl Editor {
             if let (Some(l), Change::Correction(c)) = (self.document.layer_mut(p.layer), change) {
                 l.correction = Some(c.clone());
             }
-            self.history.record(p.before, change.name().to_owned());
+            let name = match (&p.editing, change) {
+                (Some(was), Change::Correction(c)) if was == c => return,
+                (Some(_), Change::Correction(c)) => edit_layer_step(c),
+                (None, Change::Correction(c)) => new_layer_step(c),
+                _ => change.name().to_owned(),
+            };
+            self.history.record(p.before, name);
             self.edits += 1;
             self.changed();
             return;
@@ -144,6 +187,14 @@ impl Editor {
     /// Puts the layer back as it was.
     pub fn adjust_cancel(&mut self) {
         let Some(p) = self.preview.take() else { return };
+        if let Some(c) = p.editing {
+            // a correction layer being changed: its settings back
+            if let Some(l) = self.document.layer_mut(p.layer) {
+                l.correction = Some(c);
+            }
+            self.changed();
+            return;
+        }
         if let Some(was) = p.correction_layer {
             // the new correction layer goes again
             self.document.remove(p.layer);
@@ -228,5 +279,47 @@ mod tests {
         let f = e.add_folder();
         assert!(e.select_layer(f));
         assert!(!e.can_adjust() && !e.adjust_begin());
+    }
+
+    #[test]
+    fn a_correction_layer_is_changed_after_it_was_made() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        assert!(e.fill_layer(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x808080)));
+        let fifty = Correction::BrightnessContrast { brightness: 50.0, contrast: 0.0 };
+        assert!(e.correction_layer_begin(fifty.clone()));
+        let id = e.layer();
+        e.adjust_keep(&Change::Correction(fifty.clone()));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("New brightness/contrast layer"));
+        let pixel = |e: &Editor| craftstudiopaint_engine::compose::pixel(e.document(), 5, 5);
+        assert!((pixel(&e)[0] - 178.0 / 255.0).abs() < 1.5 / 255.0);
+        // opened again with its settings (measured), changed to 20 and kept: one "Edit" step
+        e.select_layer(e.document().layers[0].id);
+        assert_eq!(e.correction_edit_begin(id), Some(fifty.clone()));
+        assert_eq!(e.layer(), id);
+        let twenty = Change::Correction(Correction::BrightnessContrast { brightness: 20.0, contrast: 0.0 });
+        e.adjust_show(Some(&twenty));
+        e.adjust_keep(&twenty);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Edit Brightness/Contrast layer"));
+        assert!((pixel(&e)[0] - 148.0 / 255.0).abs() < 1.5 / 255.0);
+        // called off: the settings as they were, no step
+        let steps = e.history_done();
+        assert!(e.correction_edit_begin(id).is_some());
+        e.adjust_show(Some(&Change::Correction(Correction::Reverse)));
+        e.adjust_cancel();
+        assert_eq!(e.document().layer(id).and_then(|l| l.correction.clone()), twenty_correction());
+        assert_eq!(e.history_done(), steps);
+        // undo takes the change back
+        assert!(e.undo());
+        assert_eq!(e.document().layer(id).and_then(|l| l.correction.clone()), Some(fifty));
+        // a gradient map layer: named as measured
+        let map = Correction::GradientMap(craftstudiopaint_engine::gradmap::GradientMap::default());
+        assert!(e.correction_layer_begin(map.clone()));
+        e.adjust_keep(&Change::Correction(map));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("New Gradient map layer"));
+        assert!(e.document().layer(e.layer()).is_some_and(|l| l.name == "Gradient map 1"));
+    }
+
+    fn twenty_correction() -> Option<Correction> {
+        Some(Correction::BrightnessContrast { brightness: 20.0, contrast: 0.0 })
     }
 }

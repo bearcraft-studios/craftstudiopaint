@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, MAX_SIDE, Paper};
 use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
@@ -112,7 +111,7 @@ pub fn read_png(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
     }
     let mut layer = Document::new(w, h, dpi).blank_layer(1, stem(name), LayerKind::Raster);
     layer.pixels = raster_from_straight(w, h, &rgba);
-    let doc = Document::from_parts(w, h, dpi, Paper { colour: Rgba::WHITE, visible: false }, vec![layer]);
+    let doc = Document::from_parts(w, h, dpi, Paper::NONE, vec![layer]);
     Ok((doc, 1))
 }
 
@@ -466,7 +465,7 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
         layers.push(l);
     }
     let chosen = layers.last().map_or(1, |l| l.id);
-    let doc = Document::from_parts(w, h, dpi, Paper { colour: Rgba::WHITE, visible: false }, layers);
+    let doc = Document::from_parts(w, h, dpi, Paper::NONE, layers);
     Ok((doc, chosen))
 }
 

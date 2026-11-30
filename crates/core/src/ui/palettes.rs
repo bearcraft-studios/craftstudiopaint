@@ -56,7 +56,7 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolText, "Text", Some("Text"), ToolMode::Draw, false),
     slot(Icon::ToolBalloon, "Comic", None, ToolMode::Draw, false),
     slot(Icon::ToolRuler, "Ruler", None, ToolMode::Ruler(0), false),
-    slot(Icon::ToolCorrectLine, "Correct line", None, ToolMode::Draw, false),
+    slot(Icon::ToolCorrectLine, "Correct line", None, ToolMode::Correct(0), false),
     slot(Icon::ToolMove, "Move", None, ToolMode::Hand, false),
     slot(Icon::ToolEyedropper, "Eyedropper", None, ToolMode::Eyedropper, false),
 ];
@@ -72,6 +72,8 @@ const MOVE_SUBS: [(&str, ToolMode, Icon); 3] = [
 ];
 /// The operation tool's sub tools (built: object and select layer).
 pub const OPERATION_SUBS: [(&str, Icon); 2] = [("Object", Icon::ToolOperation), ("Select layer", Icon::ToolOperation)];
+/// The correct line tool's sub tools (built: control point).
+pub const CORRECT_SUBS: [(&str, Icon); 1] = [("Control point", Icon::ToolCorrectLine)];
 const EYEDROPPER_SUBS: [(&str, ToolMode, Icon); 1] =
     [("Obtain display color", ToolMode::Eyedropper, Icon::ToolEyedropper)];
 
@@ -96,6 +98,7 @@ pub fn slot_sub_mode(i: u8, sub: u8) -> ToolMode {
         ToolMode::Eyedropper => ToolMode::Eyedropper,
         ToolMode::Ruler(_) => ToolMode::Ruler(sub.min(7)),
         ToolMode::Operation(_) => ToolMode::Operation(sub.min(OPERATION_SUBS.len() as u8 - 1)),
+        ToolMode::Correct(_) => ToolMode::Correct(sub.min(CORRECT_SUBS.len() as u8 - 1)),
         _ => MOVE_SUBS.get(sub as usize).map_or(ToolMode::Hand, |s| s.1),
     }
 }
@@ -351,6 +354,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             crate::editor::rulers::RULER_KINDS.iter().map(|n| ((*n).to_owned(), None, Icon::ToolRuler)).collect()
         }
         ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
+        ToolMode::Correct(_) => CORRECT_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
         _ => MOVE_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), None, *i)).collect(),
     };
     let chosen = match mode {
@@ -522,6 +526,8 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             gradient_bar(out, bar, &gradient_colours(g, e, false), th);
         }
         (true, Some(_)) => out.rect(band, th.bar),
+        // the ruler and correct line tools: a plain band (measured), the others a light one
+        (false, _) if matches!(slot_mode(ui.slot), ToolMode::Ruler(_) | ToolMode::Correct(_)) => out.rect(band, th.bar),
         (false, _) => out.rect(band, 0xE6E6E6),
     }
     out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
@@ -533,24 +539,42 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             Some(l) if sub == 0 => l.name.clone(),
             _ => OPERATION_SUBS.get(usize::from(sub)).map_or("", |s| s.0).to_owned(),
         },
+        ToolMode::Correct(sub) => CORRECT_SUBS.get(usize::from(sub)).map_or("", |s| s.0).to_owned(),
+        // the ruler tool: its sub tool's name (measured: "Curve ruler", "Figure ruler")
+        ToolMode::Ruler(kind) => {
+            crate::editor::rulers::RULER_KINDS.get(usize::from(kind)).copied().unwrap_or("Ruler").to_owned()
+        }
         _ => SLOTS.get(ui.slot as usize).map_or(String::new(), |s| s.name.to_owned()),
     };
-    if op.is_some() {
+    // what is being worked on, under the name (measured: "[Editing Vector]" with vector lines
+    // picked, "[Editing Text]" while a text is typed)
+    let editing = match slot_mode(ui.slot) {
+        ToolMode::Operation(0) if e.picked().is_some() => Some("[Editing Vector]"),
+        _ if drawing && e.editing_text().is_some() => Some("[Editing Text]"),
+        _ => None,
+    };
+    let plain_band = op.is_some() || matches!(slot_mode(ui.slot), ToolMode::Ruler(_) | ToolMode::Correct(_));
+    if plain_band && editing.is_none() {
         out.text(R::new(head.x + 2.0, head.y + 1.0, head.w - 30.0, 17.0), name, TEXT, th.text, Align::Left);
     } else {
         let chip = R::new(head.x + 1.0, head.y + 1.0, text_width(&name, TEXT) + 8.0, 16.0);
         out.rect(chip, th.bar);
         out.text(chip, name, TEXT, th.text, Align::Centre);
     }
+    if let Some(what) = editing {
+        out.text(R::new(head.x, head.y + 18.0, head.w - 26.0, 18.0), what, TEXT, 0x000000, Align::Centre);
+    }
     let rows = match slot_mode(ui.slot) {
         ToolMode::Ruler(_) => panels::ruler_rows(e, ui.mode_sub),
         ToolMode::Operation(_) => panels::operation_rows(e, ui.mode_sub),
+        ToolMode::Correct(_) => panels::correct_rows(e),
         _ if !drawing => return,
         _ => panels::property_rows(e),
     };
-    let height = |row: &panels::PropertyRow| match row.control {
+    let height = |row: &panels::PropertyRow| match &row.control {
         Control::Slider { .. } => m.settings_slider_row,
         Control::Gradient { .. } => 44.0,
+        Control::Radio { options, .. } => options.len() as f32 * RADIO_PITCH + 8.0,
         _ => m.settings_row,
     };
     // "Show category": each run of rows of one category under its name (measured)
@@ -727,6 +751,24 @@ pub(super) fn setting_row(
             }
             if ui.field.as_ref().is_some_and(|f| f.0 == FieldId::Prop(row.item)) {
                 let _ = value;
+            }
+        }
+        Control::Radio { options, selected, off } => {
+            // measured: a radio button and its name a line each, 31 px apart at 150 %
+            for (i, name) in options.iter().enumerate() {
+                let line = R::new(x + 16.0, top + 4.0 + i as f32 * RADIO_PITCH, w - 20.0, RADIO_PITCH);
+                let dot = R::new(line.x, line.y + (line.h - 13.0) / 2.0, 13.0, 13.0);
+                out.round(dot, th.segment, 6.5);
+                out.outline(dot, th.segment_rim, 1.0, 6.5);
+                if i == selected as usize {
+                    out.round(dot.centred(5.0, 5.0), th.text, 2.5);
+                }
+                let greyed = off.contains(&(i as u32));
+                let colour = if greyed { th.text_disabled } else { text_c };
+                out.text(R::new(line.x + 18.0, line.y, line.w - 18.0, line.h), name.clone(), TEXT, colour, Align::Left);
+                if row.enabled && !greyed {
+                    out.hit(line, Hit::PropButton(row.item, i as u8));
+                }
             }
         }
         Control::Gradient { colours } => {
@@ -1218,7 +1260,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         (Icon::NewRaster, Some(LayerAction::NewLayer)),
         (Icon::NewVector, Some(LayerAction::NewVector)),
         (Icon::NewFolder, Some(LayerAction::NewFolder)),
-        (Icon::TransferDown, None),
+        (Icon::TransferDown, Some(LayerAction::TransferDown)),
         (Icon::MergeDown, Some(LayerAction::MergeDown)),
         (Icon::Mask, Some(LayerAction::Mask)),
         (Icon::ApplyMask, Some(LayerAction::ApplyMask)),
@@ -1257,7 +1299,8 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let view = R::new(r.x, list_top + 1.0, r.w, (r.bottom() - list_top - 1.0).max(0.0));
     out.rect(view, th.list);
     let row_h = ui.work.metrics().layer_row;
-    let n = p.rows.len() + 1;
+    // the rows and the paper's (none without paper: measured)
+    let n = p.rows.len() + usize::from(doc.paper.present);
     out.clip(view);
     let offset = scroll_list(out, ui, ScrollId::Layers, view, n as f32 * row_h, th);
     let w = view.w - if n as f32 * row_h > view.h { 8.0 } else { 0.0 };
@@ -1270,6 +1313,8 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         let indent = row.depth as f32 * 12.0;
         let body = R::new(rr.x + 46.0, rr.y, rr.w - 46.0, rr.h);
+        // the row's own press first: its thumbnails, link mark and arrow come over it
+        out.hit(R::new(body.x, rr.y, body.w, rr.h), Hit::LayerRow(row.id));
         if row.selected {
             out.rect(body, th.chosen_row);
         }
@@ -1329,13 +1374,18 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 if row.selected && e.on_mask() {
                     out.outline(R::new(mt.x - 1.0, mt.y - 1.0, mt.w + 2.0, mt.h + 2.0), 0xFFFFFF, 1.0, 0.0);
                 }
-                out.icon(R::new(thumb.right(), thumb.y, 8.0, thumb.h), Icon::Check, 8.0, LAYER_TICK);
+                // the link: a tick, or a gap when unlinked; a press there turns it (measured)
+                let link = R::new(thumb.right(), thumb.y, 8.0, thumb.h);
+                if m.linked {
+                    out.icon(link, Icon::Check, 8.0, LAYER_TICK);
+                }
                 if !m.enabled {
                     out.line(mt.x, mt.y, mt.right(), mt.bottom(), 0xE03030, 1.5);
                     out.line(mt.right(), mt.y, mt.x, mt.bottom(), 0xE03030, 1.5);
                 }
                 out.hit(thumb, Hit::LayerThumb(row.id, false));
                 out.hit(mt, Hit::LayerThumb(row.id, true));
+                out.hit(link, Hit::LayerLink(row.id));
                 x += mt.right() - thumb.right();
             }
             let correction =
@@ -1374,7 +1424,6 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             text_colour,
             Align::Left,
         );
-        out.hit(R::new(body.x, rr.y, body.w, rr.h), Hit::LayerRow(row.id));
         if row.folder {
             out.hit(R::new(body.x + 4.0 + indent, rr.y, 14.0, rr.h), Hit::LayerFolder(row.id));
         }
@@ -1406,6 +1455,10 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
     }
     // the paper
+    if !doc.paper.present {
+        out.unclip();
+        return;
+    }
     let rr = R::new(view.x, y, w, row_h - 2.0);
     out.rect(R::new(rr.x, rr.bottom(), rr.w, 2.0), th.divider);
     out.vline(rr.x + 24.0, rr.y, rr.bottom(), th.divider);
@@ -1424,6 +1477,9 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.text(R::new(thumb.right() + 22.0, rr.y + 10.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
     out.unclip();
 }
+
+/// A radio list's lines apart (measured 31 px at 150 %).
+const RADIO_PITCH: f32 = 31.0 / 1.5;
 
 /// The layer rows' tick (measured `#B2B2B2`), the empty tick box's side (17 px at 150 %), and the
 /// red of a dragged row's landing place.

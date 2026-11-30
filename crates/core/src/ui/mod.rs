@@ -150,7 +150,12 @@ const SCROLL_SLOP: f32 = 8.0;
 
 /// The tool palette's slot holding the operation tool.
 pub fn operation_slot() -> usize {
-    palettes::SLOTS.iter().position(|s| s.name == "Operation").unwrap_or(0)
+    slot_named("Operation")
+}
+
+/// The tool palette's slot called `name` (the first one when there is none).
+pub fn slot_named(name: &str) -> usize {
+    palettes::SLOTS.iter().position(|s| s.name == name).unwrap_or(0)
 }
 
 /// The interface's state.
@@ -224,7 +229,14 @@ pub struct Ui {
     pub(crate) dynamics: Option<u32>,
     /// The starting and ending targets' popup open.
     pub(crate) targets: bool,
+    /// The time of the pointer's last event (seconds), and the last thumbnail pressed with when
+    /// (a double press opens a correction layer's dialog).
+    now: f64,
+    last_thumb: Option<(Hit, f64)>,
 }
+
+/// How soon a second press makes a double press, seconds.
+const DOUBLE_PRESS: f64 = 0.5;
 
 impl Ui {
     pub fn new(kind: LayoutKind, desktop: bool) -> Ui {
@@ -244,6 +256,8 @@ impl Ui {
             images: images::Images::default(),
             revision: 1,
             slot: palettes::slot_of_tool("Pencil"),
+            now: 0.0,
+            last_thumb: None,
             mode_sub: 0,
             sub_active: false,
             hue: 0.0,
@@ -431,6 +445,11 @@ impl Ui {
         self.select_slot(e, t, i);
     }
 
+    /// Takes the slot's sub tool `i` (as a press on its row does; the snapshots).
+    pub fn take_sub_tool(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        self.activate(e, t, Hit::SubTool(i));
+    }
+
     /// Shows layer `id`'s row dragged to `y` (as a drag along the list does; the snapshots).
     pub fn show_layer_drag(&mut self, id: u64, y: f32) {
         self.layer_drag = Some((id, y));
@@ -520,6 +539,9 @@ impl Ui {
         let (x, y) = (ev.x / self.density, ev.y / self.density);
         if !(x.is_finite() && y.is_finite()) {
             return false;
+        }
+        if ev.time.is_finite() {
+            self.now = ev.time;
         }
         match ev.phase {
             Phase::Down => {
@@ -739,6 +761,11 @@ impl Ui {
             self.bump();
             return true;
         }
+        if k == "ENTER" && self.field.is_none() && self.dialog.is_none() && e.ruler_making() {
+            e.ruler_curve_done();
+            self.bump();
+            return true;
+        }
         if k == "ESCAPE" {
             let open = self.menu.is_some() || self.popup.is_some() || self.dialog.is_some() || self.field.is_some();
             self.menu = None;
@@ -943,6 +970,7 @@ impl Ui {
                     }
                     self.mode_sub = i;
                     t.mode = palettes::slot_sub_mode(self.slot, i);
+                    e.set_point_tool(matches!(t.mode, ToolMode::Correct(_)));
                 }
             }
             Hit::Tab { side, col, booth, tab } => {
@@ -1028,17 +1056,39 @@ impl Ui {
                 e.toggle_selected(id);
             }
             Hit::LayerThumb(id, mask) => {
-                if id != e.layer() {
-                    layers::select(e, id);
+                // a double press on a correction layer's picture opens its dialog (measured)
+                let again = self.last_thumb.is_some_and(|(h, at)| h == hit && self.now - at < DOUBLE_PRESS);
+                self.last_thumb = Some((hit, self.now));
+                let correction = e.document().layer(id).is_some_and(|l| l.correction.is_some());
+                if again && correction && !mask {
+                    self.last_thumb = None;
+                    if let Some(c) = e.correction_edit_begin(id) {
+                        let d = adjust::AdjustDialog::from_correction(&c, (0.0, 0.0));
+                        let at = self.adjust_at.get(&d.kind).copied().unwrap_or((0.0, 0.0));
+                        self.dialog = Some(Dialog::Adjust(Box::new(adjust::AdjustDialog { at, ..d })));
+                        self.adjust_preview(e);
+                    }
+                } else {
+                    if id != e.layer() {
+                        layers::select(e, id);
+                    }
+                    e.edit_mask(mask);
                 }
-                e.edit_mask(mask);
             }
             Hit::HistoryRow(i) => {
                 e.go_to_step(usize::from(i));
             }
             Hit::LayerEye(id) => {
-                let shown = e.document().layer(id).is_some_and(|l| l.visible);
-                e.set_layer_visible(id, !shown);
+                // Alt shows the layer alone, or puts back what showed (measured)
+                if t.keys.alt {
+                    e.show_alone(id);
+                } else {
+                    let shown = e.document().layer(id).is_some_and(|l| l.visible);
+                    e.set_layer_visible(id, !shown);
+                }
+            }
+            Hit::LayerLink(id) => {
+                e.toggle_mask_link(id);
             }
             Hit::LayerFolder(id) => {
                 let open = e.document().layer(id).is_some_and(|l| l.open);
@@ -1248,6 +1298,26 @@ impl Ui {
             Action::AdjustReset => {
                 if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
                     a.reset();
+                }
+                self.adjust_preview(e);
+            }
+            Action::MapNode(_) | Action::MapFlip | Action::MapDelete | Action::MapPreset(_) | Action::MapColour(_) => {
+                // the node's colour: the main or sub drawing colour as they are (its own colour
+                // takes the main one: ours has no colour dialog)
+                let colour = |c: Rgba| {
+                    let h = c.rgb_hex();
+                    [(h >> 16) as u8, (h >> 8) as u8, h as u8]
+                };
+                let (main, sub) = (colour(e.colour()), colour(e.sub_colour()));
+                if let Some(Dialog::Adjust(d)) = self.dialog.as_mut() {
+                    match a {
+                        Action::MapNode(next) => d.map_next(next),
+                        Action::MapFlip => d.map_flip(),
+                        Action::MapDelete => d.map_delete(),
+                        Action::MapPreset(i) => d.map_preset(usize::from(i)),
+                        Action::MapColour(k) => d.map_colour(k, if k == 1 { sub } else { main }),
+                        _ => {}
+                    }
                 }
                 self.adjust_preview(e);
             }
@@ -1646,6 +1716,7 @@ impl Ui {
             }
             None => {}
         }
+        e.set_point_tool(matches!(t.mode, ToolMode::Correct(_)));
     }
 
     /// The slot follows the tool in hand (after a key or command picked another).

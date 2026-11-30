@@ -406,7 +406,7 @@ impl Session {
 
     /// The keys held down that change what the pen and mouse do (Space, Shift, Ctrl, Alt).
     pub fn set_held_keys(&self, keys: HeldKeys) {
-        self.with(|st| st.touches.keys = keys);
+        self.with(|st| st.touches.set_keys(&mut st.editor, keys));
     }
 
     // ---- commands ----

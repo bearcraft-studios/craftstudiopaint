@@ -21,6 +21,7 @@ use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 pub mod adjusting;
+pub mod correct;
 mod layering;
 pub mod object;
 mod ops;
@@ -172,11 +173,24 @@ pub struct Editor {
     others: Vec<LayerId>,
     /// The chosen layer's masked area is shown tinted over the canvas (Layer › Layer Mask).
     show_mask_area: bool,
+    /// What showed before a layer was shown alone (Alt and a press on its eye): each layer's
+    /// eye and the paper's.
+    alone: Option<(Vec<(LayerId, bool)>, bool)>,
     /// The vector lines picked by the object tool (their layer and places in it).
     picked: Option<layering::Picked>,
     /// The object tool's drag under way, and whether scaling lines changes their thickness.
     object_drag: Option<object::ObjectDrag>,
     object_thickness: bool,
+    /// The object tool picks lines for a moment (Ctrl held with another tool), and how a press
+    /// on a line changes the lines picked (new, add, remove, toggle).
+    object_for_now: bool,
+    object_select: u8,
+    /// The control point tool: its process, whether it is in hand, the line under the pointer
+    /// and its drag under way.
+    point_process: u8,
+    point_tool: bool,
+    point_hover: Option<usize>,
+    point_drag: Option<correct::PointDrag>,
     /// The document worked out for showing.
     composite: Composite,
     /// The last edit, when it may run on into the next (see [`Edit`]).
@@ -212,6 +226,8 @@ pub struct Editor {
     /// A ruler being dragged out; strokes snap to rulers; the symmetry ruler's lines and line
     /// symmetry.
     ruler_drag: Option<rulers::RulerDrag>,
+    /// A ruler being made over several presses (a curve's points, a figure being turned).
+    ruler_making: Option<rulers::RulerMaking>,
     snap_rulers: bool,
     ruler_lines: u8,
     ruler_mirror: bool,
@@ -241,9 +257,16 @@ impl Editor {
             on_mask: false,
             others: Vec::new(),
             show_mask_area: false,
+            alone: None,
             picked: None,
             object_drag: None,
             object_thickness: false,
+            object_for_now: false,
+            object_select: 0,
+            point_process: correct::POINT_PROCESS_DEFAULT,
+            point_tool: false,
+            point_hover: None,
+            point_drag: None,
             composite,
             last_edit: None,
             history: History::new(UNDO_STEPS),
@@ -265,6 +288,7 @@ impl Editor {
             preview: None,
             transform: None,
             ruler_drag: None,
+            ruler_making: None,
             snap_rulers: true,
             ruler_lines: 2,
             ruler_mirror: true,
@@ -616,6 +640,7 @@ impl Editor {
         self.layer = document.layers.last().map_or(0, |l| l.id);
         self.on_mask = false;
         self.others.clear();
+        self.alone = None;
         self.picked = None;
         self.composite = Composite::new(document.width, document.height);
         self.document = document;
@@ -847,7 +872,7 @@ impl Editor {
         self.name_step("Create Layer Mask");
         self.edit_document(None, |e| match e.document.layer_mut(e.layer) {
             Some(l) if l.mask.is_none() => {
-                l.mask = Some(Mask { hidden: Raster::new(w, h), enabled: true });
+                l.mask = Some(Mask::clear(w, h));
                 e.on_mask = true;
                 true
             }
@@ -894,7 +919,7 @@ impl Editor {
 
     /// Shows or hides the paper (as a layer's eye: not an undo step).
     pub fn set_paper_visible(&mut self, visible: bool) -> bool {
-        if self.document.paper.visible == visible {
+        if self.document.paper.visible == visible || !self.document.paper.present {
             return false;
         }
         self.end_stroke();
@@ -1309,8 +1334,8 @@ impl Editor {
             self.op_to(at);
             return;
         }
-        let at = match self.stroke.as_ref().and_then(|s| s.snap) {
-            Some(r) => self.onto_ruler(&r, at),
+        let at = match self.stroke.as_ref().and_then(|s| s.snap.as_ref()) {
+            Some(r) => self.onto_ruler(r, at),
             None => at,
         };
         let Some(sample) = self.sample(at, pen) else { return };
@@ -1445,6 +1470,7 @@ impl Editor {
             let (colour, sub) = engine.colours();
             let line = VectorStroke {
                 path,
+                pins: Vec::new(),
                 settings: Arc::new(s.clone()),
                 colour,
                 sub,

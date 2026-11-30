@@ -159,6 +159,8 @@ pub enum ToolMode {
     /// The operation tool's sub tools, in order: 0 object (picks and changes lines and
     /// layers), 1 select layer (a press chooses the layer drawn there).
     Operation(u8),
+    /// The correct line tool's sub tools (built: 0 control point).
+    Correct(u8),
 }
 
 /// A pen or mouse drag moving the view while keys are held.
@@ -213,6 +215,18 @@ impl Touches {
         }
     }
 
+    /// The keys held changed: Ctrl let go ends the object tool's moment (measured: what it
+    /// picked goes).
+    pub fn set_keys(&mut self, e: &mut Editor, keys: HeldKeys) {
+        if self.keys.ctrl && !keys.ctrl {
+            if self.mode == ToolMode::Draw {
+                self.operating = None;
+            }
+            e.object_for_now_done();
+        }
+        self.keys = keys;
+    }
+
     fn pen(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2, pressure: f32) {
         if self.tool_job(e, ev, at) {
             return;
@@ -225,6 +239,10 @@ impl Touches {
                 if let Some(p) = e.screen_to_canvas(at) {
                     e.pick_layer_at(p);
                 }
+            }
+            Phase::Down if self.keys.ctrl && !self.keys.space && self.mode == ToolMode::Draw => {
+                // Ctrl alone: the object tool for the moment, on vector lines (measured)
+                self.operating = e.object_press_for_now(at).then_some(ev.id);
             }
             Phase::Down => {
                 // the pen takes over from a finger drawing
@@ -286,6 +304,38 @@ impl Touches {
             return true;
         }
         if matches!(self.mode, ToolMode::Ruler(_)) {
+            return true;
+        }
+        // the object tool's moment with Ctrl held: its drag goes on
+        if self.mode == ToolMode::Draw && self.operating == Some(ev.id) {
+            match ev.phase {
+                Phase::Move => e.object_to(at),
+                Phase::Up | Phase::Cancel => {
+                    if ev.phase == Phase::Up {
+                        e.object_to(at);
+                    }
+                    e.object_release();
+                    self.operating = None;
+                }
+                Phase::Down => {}
+            }
+            return true;
+        }
+        if let ToolMode::Correct(_) = self.mode {
+            match ev.phase {
+                Phase::Down if self.operating.is_none() => {
+                    self.operating = e.point_press(at).then_some(ev.id);
+                }
+                Phase::Move if self.operating == Some(ev.id) => e.point_to(at),
+                Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
+                    if ev.phase == Phase::Up {
+                        e.point_to(at);
+                    }
+                    e.point_release();
+                    self.operating = None;
+                }
+                _ => {}
+            }
             return true;
         }
         if let ToolMode::Operation(sub) = self.mode {

@@ -536,6 +536,30 @@ const LAUNCHER_GAP: f32 = 25.0 / 1.5;
 /// The transform's box (measured: a 1 px `#0097FF` line, discs `#52A3D9` with a white rim at the
 /// corners and the sides' middles, the turning handle above the top's middle on a line, a "+" in
 /// the middle) and its bar under the box (settings, OK, Cancel).
+/// The control point tool's line under the pointer (measured): a thin red line along its path,
+/// its control points as white discs with a red rim, its ends as red-rimmed squares.
+fn point_line(out: &mut Out, d: f32, f: &crate::editor::correct::PointFrame, canvas: R) {
+    out.clip(canvas);
+    for w in f.path.windows(2) {
+        if let [a, b] = w {
+            out.line(a.x / d, a.y / d, b.x / d, b.y / d, OBJECT_PATH, 1.0 / d.max(1.0));
+        }
+    }
+    let last = f.points.len().saturating_sub(1);
+    for (i, q) in f.points.iter().enumerate() {
+        let (x, y) = (q.x / d, q.y / d);
+        if i == 0 || i == last {
+            let sq = R::new(x - 3.7, y - 3.7, 7.4, 7.4);
+            out.rect(sq, 0xFFFFFF);
+            out.outline(sq, OBJECT_POINT_RIM, 1.0, 0.0);
+        } else {
+            out.disc(x, y, 3.7, OBJECT_POINT_RIM);
+            out.disc(x, y, 3.0, 0xFFFFFF);
+        }
+    }
+    out.unclip();
+}
+
 /// The object tool's picked lines (measured): a thin red line along each path, its control points
 /// (white discs with a red rim, the one last pressed green), a thin box round the paths and the
 /// box with its handles and turning handle round them, as the transform's.
@@ -658,6 +682,8 @@ fn mesh_grid(out: &mut Out, d: f32, cols: usize, rows: usize, pts: &[Vec2], canv
 
 /// A ruler's colour (measured).
 const RULER: u32 = 0xCD9AFF;
+/// A ruler being made: thin black (measured).
+const RULER_SKETCH: u32 = 0x000000;
 
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
 /// being drawn, the selection launcher under the selection, the text being typed.
@@ -685,7 +711,43 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 out.line(pa.0 - 5.0, pa.1, pa.0 + 5.0, pa.1, RULER, 1.0);
                 out.line(pa.0, pa.1 - 5.0, pa.0, pa.1 + 5.0, RULER, 1.0);
             }
+            _ => {
+                for w in r.path().windows(2) {
+                    if let [p, q] = w {
+                        let (p, q) = (at(*p), at(*q));
+                        out.line(p.0, p.1, q.0, q.1, RULER, 1.0);
+                    }
+                }
+            }
         }
+    }
+    // a ruler being made (measured): thin black, a curve's points as small circles, an ellipse
+    // with a cross at its middle
+    match e.ruler_sketch() {
+        Some(crate::editor::rulers::RulerSketch::Curve { points, path }) => {
+            for w in path.windows(2) {
+                if let [p, q] = w {
+                    let (p, q) = (at(*p), at(*q));
+                    out.line(p.0, p.1, q.0, q.1, RULER_SKETCH, 1.0);
+                }
+            }
+            for p in points {
+                let (x, y) = at(p);
+                out.ring(x, y, 3.5, RULER_SKETCH, 0.7);
+            }
+        }
+        Some(crate::editor::rulers::RulerSketch::Ellipse { centre, path }) => {
+            for w in path.windows(2) {
+                if let [p, q] = w {
+                    let (p, q) = (at(*p), at(*q));
+                    out.line(p.0, p.1, q.0, q.1, RULER_SKETCH, 1.0);
+                }
+            }
+            let (x, y) = at(centre);
+            out.line(x - 5.0, y, x + 5.0, y, RULER_SKETCH, 1.0);
+            out.line(x, y - 5.0, x, y + 5.0, RULER_SKETCH, 1.0);
+        }
+        None => {}
     }
     if let Some(sel) = e.selection() {
         let phase = (ui.ants % 8) as f32;
@@ -710,6 +772,11 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     out.unclip();
     if let Some(f) = e.object_frame() {
         object_box(out, d, &f, canvas);
+    }
+    if matches!(super::palettes::slot_mode(ui.slot), crate::touch::ToolMode::Correct(_))
+        && let Some(f) = e.point_frame()
+    {
+        point_line(out, d, &f, canvas);
     }
     if let Some((corners, turn)) = e.transform_frame() {
         transform_box(out, d, &corners, turn, canvas, th);

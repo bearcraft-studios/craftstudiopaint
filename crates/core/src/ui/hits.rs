@@ -80,6 +80,13 @@ pub enum Action {
     Adjust(super::adjust::AdjustKind),
     /// The tone curve's dialog: its curves back to straight.
     AdjustReset,
+    /// The gradient map's dialog: the next (true) or previous node, the gradient flipped, the
+    /// node taken away, one of our gradients taken, the node's colour (0 main, 1 sub, 2 its own).
+    MapNode(bool),
+    MapFlip,
+    MapDelete,
+    MapPreset(u8),
+    MapColour(u8),
     /// The chosen layer's border takes the main colour.
     BorderMainColour,
     /// Edit › Transform: Scale/Rotate (0), Flip Horizontal (1), Flip Vertical (2); and the
@@ -320,6 +327,8 @@ pub enum Hit {
     LayerTick(u64),
     /// A row's thumbnail: the layer's picture (false) or its mask (true) is worked on.
     LayerThumb(u64, bool),
+    /// The mark between a layer's thumbnail and its mask's: the link turned on or off.
+    LayerLink(u64),
     LayerFolder(u64),
     PaperEye,
     /// The navigator's preview: the view goes where it is pressed.

@@ -150,6 +150,12 @@ pub enum Control {
         colours: Vec<u32>,
         selected: u32,
     },
+    /// Radio buttons a line each, one chosen; those in `off` greyed (not built).
+    Radio {
+        options: Vec<String>,
+        selected: u32,
+        off: Vec<u32>,
+    },
 }
 
 /// A row of the tool settings panel: the item it shows, its label and its control.
@@ -775,6 +781,13 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
             true
         }
         Control::Buttons { .. } | Control::Swatches { .. } => set_property(e, id, f32::from(i)),
+        // switch corner isn't built
+        Control::Radio { .. } if id == correct_item::PROCESS => {
+            if i != 3 {
+                e.set_point_process(i);
+            }
+            i != 3
+        }
         // the text's styles: each turns over (on the text being typed, and the tool's for the next)
         Control::Flags { on, .. } if id == op::STYLE => {
             let now = on.get(usize::from(i)).copied().unwrap_or(false);
@@ -864,7 +877,29 @@ pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
     if (operation_item::TRANSPARENT..=operation_item::LAST).contains(&id) {
         return operation_rows(e, 0).into_iter().find(|r| r.item == id);
     }
+    if id == correct_item::PROCESS {
+        return correct_rows(e).into_iter().find(|r| r.item == id);
+    }
     property_rows(e).into_iter().find(|r| r.item == id).or_else(|| crate::detail::find(e, id))
+}
+
+/// The correct line tool's rows.
+pub mod correct_item {
+    pub const PROCESS: u32 = 9400;
+}
+
+/// The control point sub tool's one row (measured): its processes as radio buttons, switch corner
+/// greyed (not built).
+pub fn correct_rows(e: &Editor) -> Vec<PropertyRow> {
+    vec![PropertyRow::new(
+        correct_item::PROCESS,
+        "",
+        Control::Radio {
+            options: crate::editor::correct::POINT_PROCESSES.iter().map(|s| (*s).to_owned()).collect(),
+            selected: u32::from(e.point_process()),
+            off: vec![3],
+        },
+    )]
 }
 
 /// The ruler tool's rows (measured, per sub tool).
@@ -878,7 +913,10 @@ pub mod ruler_item {
     pub const CLOSE: u32 = 9206;
     pub const FIGURE: u32 = 9207;
     pub const PROCESS: u32 = 9208;
-    pub const LAST: u32 = 9208;
+    pub const ROUNDNESS: u32 = 9209;
+    pub const ASPECT: u32 = 9210;
+    pub const ADJUST_ANGLE: u32 = 9211;
+    pub const LAST: u32 = 9211;
 }
 
 /// The ruler tool's sub tool `kind`'s rows (measured): the symmetry ruler's number of lines and
@@ -904,9 +942,13 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
             PropertyRow::new(CURVE, "Curve", Control::Choice { options: names(&["Spline"]), selected: 0 }).greyed(),
             PropertyRow::new(CLOSE, "Close line", Control::Toggle { on: false }).greyed(),
         ],
+        // measured: the ellipse, turned by the pointer once dragged (the only figure built)
         2 => vec![
             on_layer(true),
             PropertyRow::new(FIGURE, "Figure", Control::Choice { options: names(&["Ellipse"]), selected: 0 }).greyed(),
+            PropertyRow::new(ROUNDNESS, "Roundness of corner", slider(0.0, 100.0, 1.0, 0.0, "")).greyed(),
+            PropertyRow::new(ASPECT, "Aspect type", Control::Toggle { on: false }).greyed(),
+            PropertyRow::new(ADJUST_ANGLE, "Adjust angle after fixed", Control::Toggle { on: true }).greyed(),
         ],
         6 => vec![
             PropertyRow::new(
@@ -965,10 +1007,9 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             "Selection mode",
             Control::Buttons {
                 icons: vec![Icon::SelNew, Icon::SelAdd, Icon::SelRemove, Icon::SelIntersect],
-                selected: 0,
+                selected: u32::from(e.object_select_mode()),
             },
-        )
-        .greyed(),
+        ),
     ];
     let line = e.picked().and_then(|p| {
         e.document().layer(p.layer).and_then(|l| p.lines.first().and_then(|i| l.strokes.get(*i))).cloned()
@@ -1017,6 +1058,10 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
 
 fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
     match id {
+        operation_item::SELECTION_MODE => {
+            e.set_object_select_mode(value.round().clamp(0.0, 3.0) as u8);
+            true
+        }
         operation_item::MAIN_COLOUR => {
             let c = e.colour();
             e.edit_picked_lines(|l| l.colour = c)

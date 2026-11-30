@@ -128,13 +128,75 @@ impl Editor {
         Some((a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)))
     }
 
+    /// How a press on a line changes the lines picked: 0 new, 1 add, 2 remove, 3 toggle (the
+    /// object tool's Selection mode, measured).
+    pub fn object_select_mode(&self) -> u8 {
+        self.object_select
+    }
+
+    pub fn set_object_select_mode(&mut self, mode: u8) {
+        if mode <= 3 && mode != self.object_select {
+            self.object_select = mode;
+            self.mark_changed();
+        }
+    }
+
+    /// A press with Ctrl held and a drawing tool in hand (measured): the object tool for the
+    /// moment, on vector lines only; true when it took the press.
+    pub fn object_press_for_now(&mut self, at: Vec2) -> bool {
+        let took = self.object_press_with(at, true);
+        self.object_for_now |= took;
+        took
+    }
+
+    /// Ctrl let go: what the object tool picked for the moment goes (measured).
+    pub fn object_for_now_done(&mut self) {
+        if std::mem::take(&mut self.object_for_now) {
+            self.object_release();
+            self.unpick();
+        }
+    }
+
     /// A press with the object tool at screen point `at`; true when it took it.
     pub fn object_press(&mut self, at: Vec2) -> bool {
+        self.object_press_with(at, false)
+    }
+
+    /// A press with the object tool: on the picked lines' points, box and handles, on a line
+    /// (picked, or added to or taken from those picked by the selection mode or Shift), else
+    /// (unless `lines_only`) the layer drawn there.
+    fn object_press_with(&mut self, at: Vec2, lines_only: bool) -> bool {
         self.end_stroke();
         self.object_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let reach_screen = OBJECT_REACH * self.viewport.density.max(0.1);
         let reach = reach_screen / self.zoom().max(1e-3);
+        // Shift adds the line pressed (measured), as the selection mode's add does
+        let mode = if self.held.0 { 1 } else { self.object_select };
+        if mode != 0 {
+            let layer = self.picked.as_ref().map_or(self.layer, |pk| pk.layer);
+            let hit = self
+                .document
+                .layer(layer)
+                .filter(|l| l.kind == LayerKind::Vector && l.visible)
+                .and_then(|l| vector::line_at(&l.strokes, p.x, p.y, reach));
+            if let Some(line) = hit {
+                let mut lines = self.picked.take().map(|pk| pk.lines).unwrap_or_default();
+                let had = lines.contains(&line);
+                match (mode, had) {
+                    (1, false) | (3, false) => lines.push(line),
+                    (2, true) | (3, true) => lines.retain(|i| *i != line),
+                    _ => {}
+                }
+                let picked = (!lines.is_empty()).then_some(Picked { layer, lines, point: None });
+                if layer != self.layer {
+                    self.select_layer(layer);
+                }
+                self.picked = picked;
+                self.mark_changed();
+                return true;
+            }
+        }
         // the picked lines: a control point, a handle, the turning handle, or inside the box
         if let Some(frame) = self.object_frame() {
             let lines = self.picked_lines();
@@ -195,6 +257,9 @@ impl Editor {
             return true;
         }
         self.unpick();
+        if lines_only {
+            return false;
+        }
         // the chosen layer's drawing, else the top layer drawn there (it is chosen); a raster
         // layer's drawing is dragged along
         let (px, py) = (p.x.floor() as i32, p.y.floor() as i32);
@@ -235,7 +300,8 @@ impl Editor {
         if let ObjDrag::Pixels { layer, from, was } = &d.kind {
             let (dx, dy) = ((p.x - from.x).round() as i32, (p.y - from.y).round() as i32);
             let (layer, was) = (*layer, was.clone());
-            self.document.shift_pixels(layer, &was, dx, dy);
+            let mask = self.on_mask;
+            self.document.shift_pixels(layer, &was, dx, dy, mask);
             self.changed();
             return;
         }
@@ -443,6 +509,64 @@ mod tests {
         assert_eq!(e.history_names().0.last().map(String::as_str), Some("Edit vector"));
         let f = e.object_frame().unwrap();
         assert_eq!(f.chosen, Some(f.points.len() - 1));
+    }
+
+    #[test]
+    fn several_lines_are_picked_with_shift_or_the_selection_mode() {
+        let mut e = editor();
+        e.add_vector_layer();
+        line(&mut e, Vec2::new(20.0, 60.0), Vec2::new(180.0, 60.0));
+        line(&mut e, Vec2::new(20.0, 120.0), Vec2::new(180.0, 120.0));
+        line(&mut e, Vec2::new(20.0, 170.0), Vec2::new(180.0, 170.0));
+        let m = e.to_screen();
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 60.0))));
+        e.object_release();
+        // Shift adds (measured): one box round both
+        e.set_held(true, false);
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 120.0))));
+        e.set_held(false, false);
+        assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![0, 1]));
+        let f = e.object_frame().unwrap();
+        assert!(f.inner[0].y < m.apply(Vec2::new(0.0, 61.0)).y && f.inner[2].y > m.apply(Vec2::new(0.0, 119.0)).y);
+        // remove takes one out, toggle turns one over
+        e.set_object_select_mode(2);
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 60.0))));
+        assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![1]));
+        e.set_object_select_mode(3);
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 170.0))));
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 120.0))));
+        assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![2]));
+        // the picked lines move together as one step
+        e.set_object_select_mode(1);
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 60.0))));
+        e.set_object_select_mode(0);
+        let steps = e.history_done();
+        assert!(e.object_press(m.apply(Vec2::new(100.0, 90.0))));
+        e.object_to(m.apply(Vec2::new(100.0, 80.0)));
+        e.object_release();
+        let id = e.layer();
+        let ys: Vec<f32> = e.document().layer(id).unwrap().strokes.iter().map(|s| s.path[0].y).collect();
+        assert!((ys[0] - 50.0).abs() < 1.0 && (ys[1] - 120.0).abs() < 1.0 && (ys[2] - 160.0).abs() < 1.0, "{ys:?}");
+        assert_eq!(e.history_done(), steps + 1);
+    }
+
+    #[test]
+    fn ctrl_with_a_drawing_tool_picks_a_line_for_the_moment() {
+        let mut e = editor();
+        e.add_vector_layer();
+        line(&mut e, Vec2::new(20.0, 100.0), Vec2::new(180.0, 100.0));
+        let m = e.to_screen();
+        // on nothing: no layer is picked or moved (measured)
+        let id = e.layer();
+        assert!(!e.object_press_for_now(m.apply(Vec2::new(100.0, 160.0))));
+        assert_eq!(e.layer(), id);
+        assert!(e.object_press_for_now(m.apply(Vec2::new(100.0, 100.0))));
+        e.object_release();
+        assert!(e.picked().is_some());
+        // Ctrl let go: the box goes, no step made
+        let steps = e.history_done();
+        e.object_for_now_done();
+        assert!(e.picked().is_none() && e.history_done() == steps);
     }
 
     #[test]

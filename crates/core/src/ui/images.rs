@@ -387,6 +387,7 @@ pub fn stroke_preview(
                 time: f64::from(t) * 0.5,
                 speed: w * 1.68,
                 scale: 1.0,
+                opacity: 1.0,
             }
         })
         .collect();

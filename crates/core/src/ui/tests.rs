@@ -1166,3 +1166,94 @@ fn layer_rows_select_together_merge_and_drag_into_folders() {
     assert!(r.ui.key(&mut r.e, &mut r.t, "E", true, false, false));
     assert!(r.e.document().layer(three).is_none());
 }
+
+#[test]
+fn the_control_point_tool_works_on_the_line_under_the_pointer() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Tool(1));
+    r.click(Hit::Act(Action::Layer(LayerAction::NewVector)));
+    let id = r.e.layer();
+    drag_canvas(&mut r, &[(100.0, 700.0), (900.0, 700.0)]);
+    let slot = palettes::SLOTS.iter().position(|s| s.name == "Correct line").unwrap() as u8;
+    r.click(Hit::Tool(slot));
+    assert_eq!(r.t.mode, ToolMode::Correct(0));
+    // its processes as radio buttons: split line chosen by a press
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    r.click(Hit::PropButton(crate::panels::correct_item::PROCESS, 6));
+    assert_eq!(r.e.point_process(), 6);
+    // the line under the pointer shows its points; a press on one cuts the line there
+    let p = r.e.to_screen().apply(Vec2::new(500.0, 700.0));
+    r.ui.hover(&mut r.e, p.x, p.y);
+    assert!(r.e.point_frame().is_some());
+    r.click_at(p.x, p.y);
+    assert_eq!(r.e.document().layer(id).unwrap().strokes.len(), 2);
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Correct line/Correct line/Control point"));
+    // with the pen, Ctrl and a press pick a line for the moment; Ctrl let go, it goes (measured)
+    r.click(Hit::Tool(1));
+    r.t.set_keys(&mut r.e, crate::touch::HeldKeys { ctrl: true, ..Default::default() });
+    let q = r.e.to_screen().apply(Vec2::new(200.0, 700.0));
+    let steps = r.e.history_done();
+    r.click_at(q.x, q.y);
+    assert!(r.e.picked().is_some() && r.e.history_done() == steps);
+    r.t.set_keys(&mut r.e, crate::touch::HeldKeys::default());
+    assert!(r.e.picked().is_none());
+}
+
+#[test]
+fn the_layer_palette_links_masks_shows_one_layer_alone_and_flattens() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let one = r.e.layer();
+    let two = r.e.add_layer();
+    r.click(Hit::Act(Action::Layer(LayerAction::Mask)));
+    // the mark between the thumbnails turns the link (measured)
+    r.click(Hit::LayerLink(two));
+    assert_eq!(r.e.document().layer(two).and_then(|l| l.mask.as_ref()).map(|m| m.linked), Some(false));
+    // Alt and a press on an eye: that layer alone, the paper hidden; again, all back
+    r.t.keys.alt = true;
+    r.click(Hit::LayerEye(one));
+    let shown = |r: &Rig| (r.e.document().layer(one).unwrap().visible, r.e.document().layer(two).unwrap().visible);
+    assert_eq!((shown(&r), r.e.document().paper.visible), ((true, false), false));
+    r.click(Hit::LayerEye(one));
+    r.t.keys.alt = false;
+    assert_eq!((shown(&r), r.e.document().paper.visible), ((true, true), true));
+    // Ctrl+G puts the layer in a folder; the Layer menu flattens, the paper's row going
+    assert!(r.ui.key(&mut r.e, &mut r.t, "G", true, false, false));
+    assert!(r.e.document().layer(r.e.layer()).is_some_and(|l| l.is_folder()));
+    assert!(r.find(Hit::PaperEye).is_some());
+    r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::Flatten));
+    assert!(r.find(Hit::PaperEye).is_none());
+    assert_eq!(r.e.document().layers.len(), 1);
+}
+
+#[test]
+fn a_gradient_map_layer_is_made_and_opened_again_by_a_double_press() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::NewCorrection(adjust::AdjustKind::GradientMap));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Adjust(a)) if a.kind == adjust::AdjustKind::GradientMap));
+    // one of our gradients, kept: the step as measured
+    r.click(Hit::Act(Action::MapPreset(0)));
+    r.click(Hit::Act(Action::DialogOk));
+    let id = r.e.layer();
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("New Gradient map layer"));
+    let stops = |r: &Rig| match r.e.document().layer(id).and_then(|l| l.correction.clone()) {
+        Some(craftstudiopaint_engine::adjust::Correction::GradientMap(m)) => m.stops,
+        _ => Vec::new(),
+    };
+    assert_eq!(stops(&r).len(), 3);
+    // a single press only chooses it; a double press on its picture opens its dialog as it is
+    r.click(Hit::LayerThumb(id, false));
+    assert!(r.ui.dialog.is_none());
+    r.click(Hit::LayerThumb(id, false));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Adjust(a)) if a.map.stops.len() == 3));
+    r.click(Hit::Act(Action::MapFlip));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Edit Gradient map layer"));
+    assert_eq!(stops(&r).first().map(|s| s.1), Some([0xFF, 0xE9, 0xC8]));
+    // Edit › Tonal Correction › Gradient map works on a raster layer, named after it
+    let one = r.e.document().layers[0].id;
+    r.e.select_layer(one);
+    assert!(r.e.fill_layer(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x808080)));
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(adjust::AdjustKind::GradientMap));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Gradient map"));
+}

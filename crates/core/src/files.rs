@@ -106,7 +106,7 @@ fn stroke_json(set: &ToolSet, s: &VectorStroke) -> Value {
     let path: Vec<Value> = s
         .path
         .iter()
-        .map(|p| json!([p.x, p.y, p.pressure, p.tilt, p.azimuth, p.twist, p.time, p.speed, p.scale]))
+        .map(|p| json!([p.x, p.y, p.pressure, p.tilt, p.azimuth, p.twist, p.time, p.speed, p.scale, p.opacity]))
         .collect();
     json!({
         "tool": sub_tool_of(set, &s.settings),
@@ -114,6 +114,7 @@ fn stroke_json(set: &ToolSet, s: &VectorStroke) -> Value {
         "size_tens": s.settings.size.tens,
         "opacity": s.settings.ink.opacity,
         "path": path,
+        "pins": s.pins,
         "colour": rgba(s.colour),
         "sub": rgba(s.sub),
         "zoom": s.zoom,
@@ -144,6 +145,12 @@ fn correction_json(c: &Correction) -> Value {
         Correction::Binarize { threshold, keep_alpha } => {
             json!({ "kind": "binarize", "threshold": threshold, "keep": keep_alpha })
         }
+        Correction::GradientMap(m) => json!({
+            "kind": "gradient_map",
+            "stops": m.stops.iter().map(|(at, c)| json!([at, c[0], c[1], c[2]])).collect::<Vec<_>>(),
+            "mix": m.mix,
+            "correction": m.correction,
+        }),
     }
 }
 
@@ -212,6 +219,23 @@ fn correction_from(v: &Value) -> Option<Correction> {
             threshold: n("threshold", 1.0, 255.0) as u32,
             keep_alpha: v.get("keep").and_then(Value::as_bool).unwrap_or(false),
         },
+        "gradient_map" => {
+            let stops: Vec<(f32, [u8; 3])> = v
+                .get("stops")?
+                .as_array()?
+                .iter()
+                .take(64)
+                .filter_map(|s| match nums(s)[..] {
+                    [at, r, g, b] => Some((at, [r, g, b].map(|c| c.round().clamp(0.0, 255.0) as u8))),
+                    _ => None,
+                })
+                .collect();
+            let mut m = craftstudiopaint_engine::gradmap::GradientMap::new(stops);
+            m.mix = n("mix", 0.0, 3.0) as u8;
+            m.correction = v.get("correction").and_then(Value::as_u64).map_or(m.correction, |c| c.min(4) as u8);
+            m.tidy();
+            Correction::GradientMap(m)
+        }
         _ => return None,
     })
 }
@@ -234,7 +258,7 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         blobs.len() - 1
     };
     let pixels = (l.kind == LayerKind::Raster).then(|| blob(&l.pixels));
-    let mask = l.mask.as_ref().map(|m| json!({ "blob": blob(&m.hidden), "enabled": m.enabled }));
+    let mask = l.mask.as_ref().map(|m| json!({ "blob": blob(&m.hidden), "enabled": m.enabled, "linked": m.linked }));
     let children: Vec<Value> = l.children.iter().map(|c| layer_json(set, c, blobs)).collect();
     json!({
         "id": l.id,
@@ -260,10 +284,16 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         })),
         "border": { "on": l.border.on, "thickness": l.border.thickness, "colour": rgba(l.border.colour) },
         "correction": l.correction.as_ref().map(correction_json),
-        "rulers": l.rulers.iter().map(|r| match *r {
+        "rulers": l.rulers.iter().map(|r| match r {
             Ruler::Line { a, b } => json!({ "kind": "line", "a": [a.x, a.y], "b": [b.x, b.y] }),
             Ruler::Symmetry { a, b, lines, mirror } => json!({
                 "kind": "symmetry", "a": [a.x, a.y], "b": [b.x, b.y], "lines": lines, "mirror": mirror,
+            }),
+            Ruler::Curve { points } => json!({
+                "kind": "curve", "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+            }),
+            Ruler::Ellipse { centre, radii, angle } => json!({
+                "kind": "ellipse", "a": [centre.x, centre.y], "b": [radii.x, radii.y], "angle": angle,
             }),
         }).collect::<Vec<_>>(),
         "expression": match l.expression {
@@ -303,7 +333,7 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
         "width": doc.width,
         "height": doc.height,
         "dpi": doc.dpi,
-        "paper": { "colour": rgba(doc.paper.colour), "visible": doc.paper.visible },
+        "paper": { "colour": rgba(doc.paper.colour), "visible": doc.paper.visible, "present": doc.paper.present },
         "chosen": chosen,
         "layers": layers,
     });
@@ -424,12 +454,19 @@ fn stroke_from(set: &ToolSet, v: &Value) -> Option<VectorStroke> {
                 time: n(6).unwrap_or(0.0),
                 speed: n(7).unwrap_or(0.0) as f32,
                 scale: n(8).unwrap_or(1.0) as f32,
+                opacity: n(9).unwrap_or(1.0) as f32,
             })
         })
         .filter(|p| p.x.is_finite() && p.y.is_finite())
         .collect();
+    let pins = v
+        .get("pins")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_u64).map(|i| i as usize).filter(|i| *i < path.len()).collect())
+        .unwrap_or_default();
     Some(VectorStroke {
         path,
+        pins,
         settings: Arc::new(settings),
         colour: colour(v.get("colour"), Rgba::BLACK),
         sub: colour(v.get("sub"), Rgba::WHITE),
@@ -479,6 +516,7 @@ fn layer_from(
         l.mask = Some(Mask {
             hidden: raster_from(blob(m.get("blob")), doc.width, doc.height),
             enabled: b(m, "enabled", true),
+            linked: b(m, "linked", true),
         });
     }
     if let Some(c) = v.get("colour") {
@@ -510,13 +548,27 @@ fn layer_from(
         l.correction = v.get("correction").and_then(correction_from);
     }
     for r in v.get("rulers").and_then(Value::as_array).into_iter().flatten().take(64) {
-        let point = |k: &str| {
-            let p = r.get(k)?.as_array()?;
+        let pair = |p: &Value| {
+            let p = p.as_array()?;
             let (x, y) = (p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32);
             (x.is_finite() && y.is_finite()).then(|| craftstudiopaint_engine::geom::Vec2::new(x, y))
         };
+        let point = |k: &str| r.get(k).and_then(pair);
+        if r.get("kind").and_then(Value::as_str) == Some("curve") {
+            let points: Vec<_> =
+                r.get("points").and_then(Value::as_array).into_iter().flatten().take(4096).filter_map(pair).collect();
+            if points.len() >= 2 {
+                l.rulers.push(Ruler::Curve { points });
+            }
+            continue;
+        }
         let (Some(a), Some(bb)) = (point("a"), point("b")) else { continue };
         l.rulers.push(match r.get("kind").and_then(Value::as_str) {
+            Some("ellipse") => Ruler::Ellipse {
+                centre: a,
+                radii: craftstudiopaint_engine::geom::Vec2::new(bb.x.abs(), bb.y.abs()),
+                angle: f(r, "angle", 0.0),
+            },
             Some("symmetry") => Ruler::Symmetry {
                 a,
                 b: bb,
@@ -641,9 +693,9 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
     let height = head.get("height").and_then(Value::as_u64).ok_or(FileError::Damaged("no height"))?;
     let dpi = head.get("dpi").and_then(Value::as_u64).unwrap_or(72);
     let clamp = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
-    let paper = head.get("paper").map_or(Paper { colour: Rgba::WHITE, visible: true }, |p| Paper {
-        colour: colour(p.get("colour"), Rgba::WHITE),
-        visible: b(p, "visible", true),
+    let paper = head.get("paper").map_or(Paper::WHITE, |p| {
+        let present = b(p, "present", true);
+        Paper { colour: colour(p.get("colour"), Rgba::WHITE), visible: present && b(p, "visible", true), present }
     });
     let shell = Document::from_parts(clamp(width), clamp(height), clamp(dpi).min(100_000), paper, Vec::new());
     let set = ToolSet::defaults();
@@ -1039,7 +1091,7 @@ pub fn psd_bytes(doc: &Document) -> Vec<u8> {
     out.extend_from_slice(&resources);
     // the layers, with the paper as the bottom one when it shows
     let (mut records, mut channels, mut count) = (Vec::new(), Vec::new(), 0u16);
-    if doc.paper.visible {
+    if doc.paper.shows() {
         let mut paper = Document::new(w, h, doc.dpi).blank_layer(0, "Paper".into(), LayerKind::Fill);
         paper.fill = doc.paper.colour;
         let pic = layer_picture(doc, &paper);

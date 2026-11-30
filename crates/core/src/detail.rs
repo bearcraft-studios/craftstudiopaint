@@ -1008,7 +1008,7 @@ pub fn row_value(r: &PropertyRow) -> (Option<f32>, Option<bool>) {
         Control::Choice { selected, .. } | Control::Buttons { selected, .. } | Control::Swatches { selected, .. } => {
             Some(*selected as f32)
         }
-        Control::Flags { .. } | Control::Gradient { .. } => None,
+        Control::Flags { .. } | Control::Gradient { .. } | Control::Radio { .. } => None,
     };
     (v, r.check)
 }

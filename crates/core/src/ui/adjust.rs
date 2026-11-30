@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::filters::{Direction, Filter};
+use craftstudiopaint_engine::gradmap::{self, GradientMap};
 
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
@@ -29,6 +30,7 @@ pub enum AdjustKind {
     ToneCurve,
     ColourBalance,
     Binarize,
+    GradientMap,
     Blur,
     BlurStrong,
     Gaussian,
@@ -63,6 +65,7 @@ impl AdjustKind {
             AdjustKind::ToneCurve => "Tone Curve",
             AdjustKind::ColourBalance => "Color balance",
             AdjustKind::Binarize => "Binarization",
+            AdjustKind::GradientMap => "Gradient map",
             AdjustKind::Blur => "Blur",
             AdjustKind::BlurStrong => "Blur (strong)",
             AdjustKind::Gaussian => "Gaussian blur",
@@ -89,6 +92,7 @@ impl AdjustKind {
             AdjustKind::Motion => px(906.0, 296.0),
             AdjustKind::Radial => px(906.0, 216.0),
             AdjustKind::LineWidth => px(906.0, 206.0),
+            AdjustKind::GradientMap => px(771.0, 711.0),
             _ => px(456.0, 159.0),
         }
     }
@@ -127,7 +131,9 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     const MOTION: [Number; 2] = [num("Strength:", 0.0, 100.0, 10.0, 2), num("Angle(D):", -180.0, 180.0, 0.0, 0)];
     const RADIAL: [Number; 1] = [num("Strength:", 0.0, 100.0, 5.0, 2)];
     const WIDTH: [Number; 1] = [num("Scale(V):", 0.0, 100.0, 2.0, 2)];
+    const MAP: [Number; 1] = [num("Position:", 0.0, 100.0, 0.0, 0)];
     match kind {
+        AdjustKind::GradientMap => &MAP,
         AdjustKind::BrightnessContrast => &BC,
         AdjustKind::HueSaturation => &HSL,
         AdjustKind::Posterize => &POSTER,
@@ -171,6 +177,34 @@ const PAIRS: [(&str, &str); 3] = [("Cyan", "Red"), ("Magenta", "Green"), ("Yello
 /// Slider ids inside a dialog: the numbers by their index, then these.
 pub const WEDGE: u8 = 10;
 pub const CURVE: u8 = 20;
+/// The gradient map's bar (its nodes dragged, a press between them adding one).
+pub const MAP_BAR: u8 = 30;
+
+/// The gradient map's sets of our own gradients: each a name and its gradients' names and colours
+/// (place, `0xRRGGBB`).
+type MapPreset = (&'static str, &'static [(f32, u32)]);
+pub const MAP_SETS: [(&str, &[MapPreset]); 2] = [
+    (
+        "Shades",
+        &[
+            ("Ember", &[(0.0, 0x2A0B0B), (0.55, 0xB8452E), (1.0, 0xFFE9C8)]),
+            ("Moss", &[(0.0, 0x10220F), (0.55, 0x6E9A3A), (1.0, 0xF2F7C9)]),
+            ("Tide", &[(0.0, 0x0B1730), (0.55, 0x2F8C9A), (1.0, 0xE6FBFF)]),
+            ("Plum", &[(0.0, 0x1E0F2E), (0.55, 0x8A4FA8), (1.0, 0xFBE6FF)]),
+            ("Sepia", &[(0.0, 0x24170D), (0.55, 0x9C7350), (1.0, 0xFFF4E0)]),
+            ("Slate", &[(0.0, 0x111418), (0.55, 0x66727F), (1.0, 0xF4F7FA)]),
+        ],
+    ),
+    (
+        "Glows",
+        &[
+            ("Sunrise", &[(0.0, 0x301040), (0.4, 0xE0505A), (0.75, 0xFFB347), (1.0, 0xFFF6D8)]),
+            ("Night sky", &[(0.0, 0x05071A), (0.5, 0x23407A), (1.0, 0x9FD3FF)]),
+            ("Neon", &[(0.0, 0x0A0014), (0.5, 0xFF2E9A), (1.0, 0x5CF2FF)]),
+            ("Fire", &[(0.0, 0x000000), (0.35, 0x8A0E00), (0.7, 0xFF8A00), (1.0, 0xFFFFC0)]),
+        ],
+    ),
+];
 
 /// An open correction or filter dialog.
 #[derive(Clone, Debug, PartialEq)]
@@ -187,8 +221,13 @@ pub struct AdjustDialog {
     /// The colour balance's range (0 shadow, 1 half tone, 2 highlight) and each range's levels.
     pub range: usize,
     pub balance: [[f32; 3]; 3],
-    /// The lists' choices.
-    pub options: [usize; 2],
+    /// The lists' choices (the gradient map's third: its set of gradients).
+    pub options: [usize; 3],
+    /// The gradient map's gradient, its node worked on and what each node's colour is (0 the
+    /// main drawing colour, 1 the sub, 2 a colour of its own).
+    pub map: GradientMap,
+    pub node: usize,
+    pub node_kinds: Vec<u8>,
     /// The layer's histogram as it was (the level correction's).
     pub histogram: Option<Arc<[[u32; 256]; 4]>>,
     /// The tone curve's point being dragged.
@@ -209,11 +248,131 @@ impl AdjustDialog {
             curves: [Curve::default(), Curve::default(), Curve::default(), Curve::default()],
             range: 1,
             balance: [[0.0; 3]; 3],
-            options: [0, 0],
+            options: [0, 0, 0],
+            map: GradientMap::default(),
+            node: 0,
+            node_kinds: vec![2, 2],
             histogram: histogram.map(Arc::new),
             grab: None,
             at,
         }
+    }
+
+    /// The dialog opened again on a correction layer's settings (a double press on it).
+    pub fn from_correction(c: &Correction, at: (f32, f32)) -> AdjustDialog {
+        let kind = match c {
+            Correction::BrightnessContrast { .. } => AdjustKind::BrightnessContrast,
+            Correction::HueSaturation { .. } => AdjustKind::HueSaturation,
+            Correction::Posterize { .. } => AdjustKind::Posterize,
+            Correction::Reverse => AdjustKind::Reverse,
+            Correction::Levels(_) => AdjustKind::Levels,
+            Correction::ToneCurve(_) => AdjustKind::ToneCurve,
+            Correction::ColourBalance { .. } => AdjustKind::ColourBalance,
+            Correction::Binarize { .. } => AdjustKind::Binarize,
+            Correction::GradientMap(_) => AdjustKind::GradientMap,
+        };
+        let mut d = AdjustDialog::new(kind, at, None);
+        match c {
+            Correction::BrightnessContrast { brightness, contrast } => d.values = vec![*brightness, *contrast],
+            Correction::HueSaturation { hue, saturation, luminosity } => {
+                d.values = vec![*hue, *saturation, *luminosity];
+            }
+            Correction::Posterize { levels } => d.values = vec![*levels as f32],
+            Correction::Levels(l) => d.levels = *l,
+            Correction::ToneCurve(c) => d.curves = c.clone(),
+            Correction::ColourBalance { levels, keep } => {
+                d.balance = *levels;
+                d.check = *keep;
+            }
+            Correction::Binarize { threshold, keep_alpha } => {
+                d.values = vec![*threshold as f32];
+                d.check = *keep_alpha;
+            }
+            Correction::GradientMap(m) => {
+                d.map = m.clone();
+                d.node_kinds = vec![2; m.stops.len()];
+            }
+            Correction::Reverse => {}
+        }
+        d
+    }
+
+    /// The gradient map's node `i`'s place and colour.
+    fn map_stop(&self) -> Option<(f32, [u8; 3])> {
+        self.map.stops.get(self.node).copied()
+    }
+
+    /// The next (or the previous) node worked on.
+    pub fn map_next(&mut self, next: bool) {
+        let n = self.map.stops.len();
+        if n > 0 {
+            self.node = if next { (self.node + 1).min(n - 1) } else { self.node.saturating_sub(1) };
+        }
+    }
+
+    /// The gradient turned end for end.
+    pub fn map_flip(&mut self) {
+        for s in &mut self.map.stops {
+            s.0 = 1.0 - s.0;
+        }
+        self.map.stops.reverse();
+        self.node_kinds.reverse();
+        self.node = self.map.stops.len().saturating_sub(1).saturating_sub(self.node);
+    }
+
+    /// The node worked on taken away (two stay at least).
+    pub fn map_delete(&mut self) {
+        if self.map.stops.len() > 2 && self.node < self.map.stops.len() {
+            self.map.stops.remove(self.node);
+            if self.node < self.node_kinds.len() {
+                self.node_kinds.remove(self.node);
+            }
+            self.node = self.node.min(self.map.stops.len() - 1);
+        }
+    }
+
+    /// Gradient `i` of the set shown taken.
+    pub fn map_preset(&mut self, i: usize) {
+        let set = MAP_SETS.get(self.options[2]).map_or(&[][..], |s| s.1);
+        let Some((_, stops)) = set.get(i) else { return };
+        let (mix, correction) = (self.map.mix, self.map.correction);
+        self.map = GradientMap::new(stops.iter().map(|(at, c)| (*at, rgb(*c))).collect());
+        self.map.mix = mix;
+        self.map.correction = correction;
+        self.node_kinds = vec![2; self.map.stops.len()];
+        self.node = 0;
+    }
+
+    /// The node worked on takes colour `c`, being of `kind` (main, sub, its own).
+    pub fn map_colour(&mut self, kind: u8, c: [u8; 3]) {
+        if let Some(s) = self.map.stops.get_mut(self.node) {
+            s.1 = c;
+        }
+        if let Some(k) = self.node_kinds.get_mut(self.node) {
+            *k = kind.min(2);
+        }
+    }
+
+    /// The node near share `t` of the bar (or a new one there, its colour the gradient's there):
+    /// its index.
+    fn map_grab(&mut self, t: f32) -> usize {
+        let near = self
+            .map
+            .stops
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, (s.0 - t).abs()))
+            .filter(|(_, d)| *d < 0.02)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        if let Some(i) = near {
+            return i;
+        }
+        let c = self.map.colour_at(t).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+        let at = self.map.stops.iter().position(|s| s.0 > t).unwrap_or(self.map.stops.len());
+        self.map.stops.insert(at, (t, c));
+        self.node_kinds.insert(at.min(self.node_kinds.len()), 2);
+        at
     }
 
     fn value(&self, i: usize) -> f32 {
@@ -240,6 +399,7 @@ impl AdjustDialog {
             AdjustKind::Binarize => {
                 Change::Correction(Correction::Binarize { threshold: v(0).round() as u32, keep_alpha: self.check })
             }
+            AdjustKind::GradientMap => Change::Correction(Correction::GradientMap(self.map.clone())),
             AdjustKind::Blur => Change::Filter(Filter::Blur),
             AdjustKind::BlurStrong => Change::Filter(Filter::BlurStrong),
             AdjustKind::Gaussian => Change::Filter(Filter::Gaussian { strength: v(0) }),
@@ -269,6 +429,16 @@ impl AdjustDialog {
         if !v.is_finite() {
             return;
         }
+        if self.kind == AdjustKind::GradientMap {
+            // the node's place, percent, kept between its neighbours
+            let n = self.node;
+            let lo = n.checked_sub(1).and_then(|j| self.map.stops.get(j)).map_or(0.0, |s| s.0);
+            let hi = self.map.stops.get(n + 1).map_or(1.0, |s| s.0);
+            if let Some(s) = self.map.stops.get_mut(n) {
+                s.0 = (v.round() / 100.0).clamp(lo, hi);
+            }
+            return;
+        }
         if self.kind == AdjustKind::ColourBalance {
             if let Some(l) = self.balance.get_mut(self.range).and_then(|b| b.get_mut(i)) {
                 *l = v.round().clamp(-100.0, 100.0);
@@ -284,6 +454,9 @@ impl AdjustDialog {
 
     /// Number `i`'s value as its field shows it.
     pub fn field(&self, i: usize) -> String {
+        if self.kind == AdjustKind::GradientMap {
+            return format!("{:.0}", self.map_stop().map_or(0.0, |s| s.0 * 100.0));
+        }
         if self.kind == AdjustKind::ColourBalance {
             let v = self.balance.get(self.range).and_then(|b| b.get(i)).copied().unwrap_or(0.0);
             return format!("{v:.0}");
@@ -300,6 +473,11 @@ impl AdjustDialog {
             self.set(i, now + sign);
             return;
         }
+        if self.kind == AdjustKind::GradientMap {
+            let now = self.map_stop().map_or(0.0, |s| s.0 * 100.0);
+            self.set(i, now + sign);
+            return;
+        }
         // a whole step, also on the two-decimal numbers
         self.set(i, self.value(i) + sign);
     }
@@ -307,6 +485,20 @@ impl AdjustDialog {
     /// Slider `id` dragged to `t` (0..1 along its track; for the tone curve, `t` and `u` the graph's
     /// across and up, 0..1).
     pub fn slide(&mut self, id: u8, t: f32, u: f32) {
+        if id == MAP_BAR {
+            let i = match self.grab {
+                Some(i) => i,
+                None => {
+                    let i = self.map_grab(t);
+                    self.grab = Some(i);
+                    self.node = i;
+                    i
+                }
+            };
+            self.node = i;
+            self.set(0, t * 100.0);
+            return;
+        }
         if id == CURVE {
             let (x, y) = (t * 255.0, u * 255.0);
             let Some(curve) = self.curves.get_mut(self.channel) else { return };
@@ -357,7 +549,17 @@ impl AdjustDialog {
     }
 
     pub fn choices(&self, id: ChoiceId) -> (Vec<String>, Option<usize>) {
+        let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         match id {
+            ChoiceId::AdjustList(0) if self.kind == AdjustKind::GradientMap => {
+                (names(&gradmap::MIX_MODES), Some(usize::from(self.map.mix)))
+            }
+            ChoiceId::AdjustList(1) if self.kind == AdjustKind::GradientMap => {
+                (names(&gradmap::CORRECTIONS), Some(usize::from(self.map.correction)))
+            }
+            ChoiceId::AdjustList(2) if self.kind == AdjustKind::GradientMap => {
+                (MAP_SETS.iter().map(|s| s.0.to_owned()).collect(), Some(self.options[2]))
+            }
             ChoiceId::AdjustList(0) if matches!(self.kind, AdjustKind::Levels | AdjustKind::ToneCurve) => {
                 (CHANNELS.iter().map(|s| (*s).to_owned()).collect(), Some(self.channel))
             }
@@ -371,7 +573,13 @@ impl AdjustDialog {
 
     pub fn choose(&mut self, id: ChoiceId, i: usize) {
         if let ChoiceId::AdjustList(n) = id {
-            if matches!(self.kind, AdjustKind::Levels | AdjustKind::ToneCurve) && n == 0 {
+            if self.kind == AdjustKind::GradientMap {
+                match n {
+                    0 => self.map.mix = i.min(3) as u8,
+                    1 => self.map.correction = i.min(4) as u8,
+                    _ => self.options[2] = i.min(MAP_SETS.len() - 1),
+                }
+            } else if matches!(self.kind, AdjustKind::Levels | AdjustKind::ToneCurve) && n == 0 {
                 self.channel = i.min(3);
             } else if let Some(o) = self.options.get_mut(usize::from(n)) {
                 *o = i;
@@ -422,7 +630,10 @@ impl AdjustDialog {
         let top = r.y + 30.0;
         button(out, R::new(bx, top, 80.0, 19.3), "OK", Some(Action::DialogOk), true, th);
         button(out, R::new(bx, top + 25.3, 80.0, 19.3), "Cancel", Some(Action::DialogCancel), false, th);
-        checkbox(out, bx, top + 53.0, self.preview, "Preview", ToggleId::AdjustPreview, th);
+        // the gradient map's dialog has no Preview box (measured: it shows as set)
+        if self.kind != AdjustKind::GradientMap {
+            checkbox(out, bx, top + 53.0, self.preview, "Preview", ToggleId::AdjustPreview, th);
+        }
         match self.kind {
             AdjustKind::BrightnessContrast | AdjustKind::Levels => {
                 button(out, R::new(bx, top + 81.3, 80.0, 19.3), "Auto adjust", None, false, th);
@@ -434,6 +645,7 @@ impl AdjustDialog {
         }
         let slider_right = bx - 12.7;
         match self.kind {
+            AdjustKind::GradientMap => self.draw_map(out, r, th, field),
             AdjustKind::Levels => self.draw_levels(out, r, th),
             AdjustKind::ToneCurve => self.draw_curve(out, r, th),
             AdjustKind::ColourBalance => self.draw_balance(out, r, th, field),
@@ -477,6 +689,110 @@ impl AdjustDialog {
                     checkbox(out, r.x + 9.3, y - 4.0, self.check, label, ToggleId::AdjustCheck, th);
                 }
             }
+        }
+    }
+
+    /// The gradient map's dialog (measured, 771 × 711 px at 150 %): the bar with its nodes, the
+    /// mixing mode and brightness correction, the node's arrows, flip and delete, its place and
+    /// colour, the set of gradients, the mixing rate curve (greyed: not built).
+    fn draw_map(&self, out: &mut Out, r: R, th: &Theme, field: Option<FieldId>) {
+        let u = |px: f32| px / 1.5;
+        let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
+        // the bar, its nodes under it (the one worked on lit)
+        let bar = at(26.0, 52.0, 585.0, 44.0);
+        map_bar(out, bar, &self.map);
+        out.outline(bar, th.button_rim, 0.7, 0.0);
+        for (i, s) in self.map.stops.iter().enumerate() {
+            let x = bar.x + s.0 * bar.w;
+            wedge(out, x, bar.bottom() + 1.0, if i == self.node { 0xFFFFFF } else { th.icon });
+        }
+        out.hit(R::new(bar.x - 4.0, bar.y, bar.w + 8.0, bar.h + 10.0), Hit::Slider(SliderId::Adjust(MAP_BAR)));
+        // the mixing mode and brightness correction
+        out.text(at(18.0, 120.0, 125.0, 35.0), "Mixing mode:", TEXT, th.text, Align::Right);
+        let mix = gradmap::MIX_MODES.get(usize::from(self.map.mix)).copied().unwrap_or("");
+        dropdown(out, at(146.0, 120.0, 231.0, 35.0), mix, ChoiceId::AdjustList(0), th);
+        // measured: the label runs on under its list
+        out.text(at(18.0, 166.0, 160.0, 34.0), "Brightness correction:", TEXT - 1.0, th.text, Align::Left);
+        let bc = gradmap::CORRECTIONS.get(usize::from(self.map.correction)).copied().unwrap_or("");
+        let perceptual = self.map.mix == 1;
+        dropdown(out, at(146.0, 166.0, 231.0, 34.0), bc, ChoiceId::AdjustList(1), th);
+        if !perceptual {
+            out.rect_a(at(146.0, 166.0, 231.0, 34.0), 0x6040_4040, 0.0);
+        }
+        // the node's arrows, flip and delete
+        let n = self.map.stops.len();
+        let icon = |out: &mut Out, x: f32, i: Icon, a: Action, on: bool| {
+            let b = at(x - 14.0, 120.0, 28.0, 36.0);
+            out.icon(b, i, 15.0, if on { th.icon } else { th.icon_disabled });
+            if on {
+                out.hit(b, Hit::Act(a));
+            }
+        };
+        icon(out, 486.0, Icon::ChevronLeft, Action::MapNode(false), self.node > 0);
+        icon(out, 524.0, Icon::ChevronRight, Action::MapNode(true), self.node + 1 < n);
+        icon(out, 561.0, Icon::FlipHorizontal, Action::MapFlip, true);
+        icon(out, 598.0, Icon::Delete, Action::MapDelete, n > 2);
+        // the node's place
+        out.text(at(430.0, 172.0, 82.0, 36.0), "Position:", TEXT, th.text, Align::Right);
+        value_field(out, at(521.0, 172.0, 119.0, 36.0), self.field(0), FieldId::Adjust(0), field, th);
+        out.icon(at(656.0, 172.0, 20.0, 36.0), Icon::ChevronRight, 12.0, th.icon_disabled);
+        // the gradient sets
+        group(out, at(18.0, 228.0, 359.0, 452.0), "Gradient set", th);
+        let Some(set) = MAP_SETS.get(self.options[2]).or(MAP_SETS.first()).copied() else { return };
+        dropdown(out, at(34.0, 248.0, 291.0, 36.0), set.0, ChoiceId::AdjustList(2), th);
+        out.icon(at(332.0, 248.0, 28.0, 36.0), Icon::Wrench, 14.0, th.icon_disabled);
+        let list = at(34.0, 292.0, 278.0, 328.0);
+        out.rect(list, th.list);
+        for (i, (name, stops)) in set.1.iter().enumerate() {
+            let row = R::new(list.x, list.y + i as f32 * u(36.0), list.w, u(35.0));
+            if row.bottom() > list.bottom() {
+                break;
+            }
+            let m = GradientMap::new(stops.iter().map(|(p, c)| (*p, rgb(*c))).collect());
+            map_bar(out, R::new(row.x, row.y, row.w * 0.8, row.h), &m);
+            let w = super::build::text_width(name, TEXT) + 8.0;
+            let chip = R::new(row.right() - w - 2.0, row.y + 4.0, w, row.h - 8.0);
+            out.rect_a(chip, 0xB040_4040, 0.0);
+            out.text(chip, *name, TEXT, th.text, Align::Centre);
+            out.hit(row, Hit::Act(Action::MapPreset(i as u8)));
+        }
+        out.icon(at(332.0, 296.0, 28.0, 28.0), Icon::ChevronUp, 13.0, th.icon_disabled);
+        out.icon(at(332.0, 334.0, 28.0, 28.0), Icon::ChevronDown, 13.0, th.icon_disabled);
+        // the node's colour: the main or sub drawing colour or one of its own
+        out.text(at(440.0, 262.0, 73.0, 36.0), "Color:", TEXT, th.text, Align::Right);
+        let kind = self.node_kinds.get(self.node).copied().unwrap_or(2);
+        for (k, (label, y)) in
+            [("Main drawing color", 280.0), ("Sub drawing color", 311.0), ("Specified color", 343.0)].iter().enumerate()
+        {
+            let cx = r.x + u(533.0);
+            let cy = r.y + u(*y);
+            out.disc(cx, cy, 7.3, th.field);
+            out.ring(cx, cy, 7.3, th.button_rim, 0.7);
+            if usize::from(kind) == k {
+                out.disc(cx, cy, 3.3, th.text);
+            }
+            let w = super::build::text_width(label, TEXT) + 4.0;
+            out.text(R::new(cx + 11.0, cy - 10.0, w, 20.0), *label, TEXT, th.text, Align::Left);
+            out.hit(R::new(cx - 8.0, cy - 10.0, w + 20.0, 20.0), Hit::Act(Action::MapColour(k as u8)));
+        }
+        let swatch = at(551.0, 362.0, 119.0, 36.0);
+        out.rect(swatch, th.button_rim);
+        let c = self.map_stop().map_or([0; 3], |s| s.1);
+        out.rect(swatch.inset(2.0), u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]));
+        out.hit(swatch, Hit::Act(Action::MapColour(2)));
+        out.icon(at(678.0, 362.0, 38.0, 36.0), Icon::ToolEyedropper, 14.0, th.icon_disabled);
+        // the mixing rate curve: not built (greyed)
+        let check = at(395.0, 410.0, 21.0, 21.0);
+        out.rect(check, th.field);
+        out.outline(check, th.button_rim, 0.7, 0.0);
+        out.text(at(421.0, 402.0, 160.0, 36.0), "Mixing rate curve", TEXT, th.text_disabled, Align::Left);
+        let graph = at(483.0, 444.0, 265.0, 220.0);
+        out.outline(graph, th.separator, 0.7, 0.0);
+        for (label, x, y) in [("Right color", 396.0, 444.0), ("Output", 425.0, 540.0), ("Left color", 408.0, 640.0)] {
+            out.text(at(x, y, 80.0, 24.0), label, TEXT, th.text_disabled, Align::Left);
+        }
+        for (label, x) in [("Left node", 483.0), ("Position", 582.0), ("Right node", 660.0)] {
+            out.text(at(x, 664.0, 90.0, 24.0), label, TEXT, th.text_disabled, Align::Left);
         }
     }
 
@@ -658,6 +974,21 @@ fn slider(out: &mut Out, track: R, t: f32, i: u8, th: &Theme) {
     out.hit(R::new(track.x - 4.0, track.y - 4.0, track.w + 8.0, track.h + 12.0), Hit::Slider(SliderId::Adjust(i)));
 }
 
+/// `0xRRGGBB` as a colour's three channels.
+fn rgb(c: u32) -> [u8; 3] {
+    [(c >> 16) as u8, (c >> 8) as u8, c as u8]
+}
+
+/// A gradient map drawn along `r` (in thin steps).
+fn map_bar(out: &mut Out, r: R, m: &GradientMap) {
+    let steps = 96;
+    let w = r.w / steps as f32;
+    for s in 0..steps {
+        let c = m.colour_at((s as f32 + 0.5) / steps as f32).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u32);
+        out.rect(R::new(r.x + s as f32 * w, r.y, w + 0.4, r.h), c[0] << 16 | c[1] << 8 | c[2]);
+    }
+}
+
 /// A small ^ pointing up at (x, y).
 fn wedge(out: &mut Out, x: f32, y: f32, colour: u32) {
     out.line(x - 4.0, y + 4.0, x, y, colour, 1.0);
@@ -708,6 +1039,45 @@ mod tests {
         // the dialogs' sizes as measured
         assert_eq!(AdjustKind::BrightnessContrast.size(), (488.0 / 1.5, 209.0 / 1.5));
         assert!(!AdjustKind::Reverse.has_dialog() && AdjustKind::Motion.has_dialog());
+    }
+
+    #[test]
+    fn the_gradient_map_dialog_edits_its_nodes_and_takes_our_gradients() {
+        let mut d = AdjustDialog::new(AdjustKind::GradientMap, (0.0, 0.0), None);
+        // black to white, Perceptual, High (measured)
+        assert_eq!(d.change(), Change::Correction(Correction::GradientMap(GradientMap::default())));
+        assert_eq!(d.choices(ChoiceId::AdjustList(0)).1, Some(1));
+        assert_eq!(d.choices(ChoiceId::AdjustList(1)).1, Some(3));
+        // a press on the bar between the nodes adds one there, dragged it moves
+        d.slide(MAP_BAR, 0.5, 0.0);
+        assert_eq!((d.map.stops.len(), d.node, d.field(0)), (3, 1, "50".to_owned()));
+        d.slide(MAP_BAR, 0.3, 0.0);
+        d.grab = None;
+        assert_eq!(d.field(0), "30");
+        // its colour: the main drawing colour
+        d.map_colour(0, [255, 0, 0]);
+        assert_eq!(d.map.stops[1].1, [255, 0, 0]);
+        // the place typed is kept between its neighbours
+        d.set(0, 120.0);
+        assert_eq!(d.field(0), "100");
+        d.map_next(false);
+        assert_eq!(d.node, 0);
+        d.map_flip();
+        assert_eq!((d.map.stops[0].1, d.map.stops[2].1, d.node), ([255, 255, 255], [0, 0, 0], 2));
+        d.map_delete();
+        assert_eq!(d.map.stops.len(), 2);
+        d.map_delete();
+        assert_eq!(d.map.stops.len(), 2);
+        // our own gradients, the mixing mode kept
+        d.choose(ChoiceId::AdjustList(0), 0);
+        d.choose(ChoiceId::AdjustList(2), 1);
+        d.map_preset(0);
+        assert_eq!((d.map.stops.len(), d.map.mix), (4, 0));
+        // opened again from a layer's map, as it was
+        let again = AdjustDialog::from_correction(&Correction::GradientMap(d.map.clone()), (0.0, 0.0));
+        assert_eq!(again.change(), d.change());
+        let bc = Correction::BrightnessContrast { brightness: 50.0, contrast: -10.0 };
+        assert_eq!(AdjustDialog::from_correction(&bc, (0.0, 0.0)).change(), Change::Correction(bc));
     }
 
     #[test]

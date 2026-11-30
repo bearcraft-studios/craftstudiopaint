@@ -117,6 +117,8 @@ impl Editor {
             return false;
         }
         self.hover = p;
+        self.point_hover_moved();
+        self.ruler_hover(p);
         if matches!(self.job, Some(Job::Polyline { .. })) {
             self.mark_changed();
             return true;
@@ -582,7 +584,8 @@ impl Editor {
         if had {
             self.mark_changed();
         }
-        had
+        // a ruler being made over several presses goes too
+        had | (self.ruler_making() && self.ruler_cancel())
     }
 
     /// Whether a polyline is being drawn.
