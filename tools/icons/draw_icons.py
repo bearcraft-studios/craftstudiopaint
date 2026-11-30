@@ -911,6 +911,16 @@ def colour_replace():
     return [box(10, 10, 20, 20, 0.8), cap((4, 4), (8.6, 8.6)), arrowhead((10.2, 10.2), (1, 1), 3.2)]
 
 
+def frame_panels():
+    # a page of three panels: a wide one on top, two side by side under it
+    return frame(3.5, 3.5, 20.5, 10) + frame(3.5, 13, 10.5, 20.5) + frame(13.5, 13, 20.5, 20.5)
+
+
+def frame_divide():
+    # a panel cut in two by a slanted gap
+    return line([(3.5, 3.5), (20.5, 3.5), (20.5, 8.5), (3.5, 12.5)], W, True) +         line([(3.5, 16), (20.5, 12), (20.5, 20.5), (3.5, 20.5)], W, True)
+
+
 def correction():
     out = [dot((12, 12), 6.5)] + cut(poly([(3, 3), (21, 21), (3, 21)])) + [ring((12, 12), 6.5, 0.8)]
     for a in range(0, 360, 45):
@@ -971,6 +981,8 @@ ICONS = [
     ('Wrench', wrench), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
     # the colour set's foot
     ('ColourAdd', colour_add), ('ColourReplace', colour_replace),
+    # frame borders
+    ('FramePanels', frame_panels), ('FrameDivide', frame_divide),
 ]
 
 
