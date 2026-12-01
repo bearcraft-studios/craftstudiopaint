@@ -253,7 +253,7 @@ fn menus_open_run_and_close() {
     // a submenu: View > Rotate/Flip > Rotate 90
     r.click(Hit::MenuTitle(6));
     let items = build::menu_items(&r.ui, &r.e, 6);
-    let i = items.iter().position(|it| it.label == "Rotate/Flip").expect("rotate menu") as u8;
+    let i = items.iter().position(|it| it.label == "Rotate/Flip(V)").expect("rotate menu") as u8;
     r.click(Hit::MenuItem(i, None));
     let j = items[i as usize].sub.iter().position(|it| it.label == "Rotate 90").expect("90") as u8;
     r.click(Hit::MenuItem(i, Some(j)));
@@ -585,7 +585,7 @@ fn clip_documents_save_back_as_clip_and_duplicates_leave_the_file_alone() {
 fn file_menu_lists_recent_files_and_reopens_them() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let file = super::build::menu_items(&r.ui, &r.e, 0);
-    let recent = file.iter().find(|i| i.label == "Recent").expect("recent");
+    let recent = file.iter().find(|i| i.label == "Recent(F)").expect("recent");
     // none yet: one greyed line
     assert_eq!(recent.sub.len(), 1);
     assert!(!recent.sub[0].enabled);
@@ -593,14 +593,18 @@ fn file_menu_lists_recent_files_and_reopens_them() {
     r.ui.remember_file("b.craft", "C:/x/b.craft");
     r.ui.remember_file("a.clip", "C:/x/a.clip");
     let file = super::build::menu_items(&r.ui, &r.e, 0);
-    let recent = file.iter().find(|i| i.label == "Recent").expect("recent");
+    let recent = file.iter().find(|i| i.label == "Recent(F)").expect("recent");
     let labels: Vec<&str> = recent.sub.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["1 a  [C:/x/a.clip]", "2 b  [C:/x/b.craft]"]);
     r.ui.act(&mut r.e, &mut r.t, Action::OpenRecent(1));
     assert_eq!(r.ui.take_requests(), vec![UiRequest::OpenLocation { location: "C:/x/b.craft".into() }]);
-    // the File menu's order (measured): New, from the clipboard, Open, Recent, then Close
-    let labels: Vec<&str> = file.iter().filter(|i| !i.separator).take(5).map(|i| i.label.as_str()).collect();
-    assert_eq!(labels, ["New...", "Create New from Clipboard", "Open...", "Recent", "Close"]);
+    // the File menu's order (measured): New, from the clipboard, from a movie (greyed), Open,
+    // Recent, then Close
+    let labels: Vec<&str> = file.iter().filter(|i| !i.separator).take(6).map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["New...", "Create New from Clipboard", "Create new from movie", "Open...", "Recent(F)", "Close"]
+    );
 }
 
 #[test]

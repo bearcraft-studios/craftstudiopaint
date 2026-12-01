@@ -209,6 +209,12 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             session.with_ui(|ui, _, _| ui.open_menu(0));
             return;
         }
+        // each menu open: menu-0 (File) .. menu-9 (Help)
+        m if m.starts_with("menu-") => {
+            let k = m.trim_start_matches("menu-").parse::<u8>().unwrap_or(0);
+            session.with_ui(|ui, _, _| ui.open_menu(k));
+            return;
+        }
         "new" => {
             act(Action::New);
             return;

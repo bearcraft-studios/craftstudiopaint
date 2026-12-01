@@ -65,6 +65,21 @@ fn nothing_yet() -> Vec<Item> {
     vec![item("(Nothing here yet)", "", Action::Nothing, false)]
 }
 
+/// A line the app doesn't do yet: shown greyed where the measured menu has it.
+fn off(label: &str, keys: &'static str) -> Item {
+    item(label, keys, Action::Nothing, false)
+}
+
+/// A greyed line with its submenu's arrow (the submenu not built).
+fn off_sub(label: &str) -> Item {
+    sub(label, vec![off("(Not available)", "")])
+}
+
+/// A greyed line with a tick (measured on, not built here).
+fn off_on(label: &str, keys: &'static str) -> Item {
+    Item { checked: true, ..off(label, keys) }
+}
+
 /// What the File menu shows of the open documents and the files used lately.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileInfo {
@@ -72,6 +87,8 @@ pub struct FileInfo {
     pub docs: usize,
     /// Files opened or saved lately, newest first: name and location.
     pub recent: Vec<(String, String)>,
+    /// The palettes shown (the Window menu ticks them).
+    pub shown: Vec<crate::ui::layout::Palette>,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -107,19 +124,21 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             let mut v = vec![
                 item("New...", "Ctrl+N", Action::New, true),
                 item("Create New from Clipboard", "", Action::NewFromClipboard, true),
+                off("Create new from movie", ""),
                 item("Open...", "Ctrl+O", Action::Open, true),
-                sub("Recent", recent_items(&files.recent)),
+                sub("Recent(F)", recent_items(&files.recent)),
                 sep(),
                 item("Close", "Ctrl+W", Action::Close, files.docs > 1),
                 item("Save", "Ctrl+S", Action::Save, true),
                 item("Save as...", "Shift+Alt+S", Action::SaveAs, true),
                 sub(
-                    "Save Duplicate",
+                    "Save Duplicate(R)",
                     vec![
                         item(".craft...", "", Action::Export(FileKind::Project), true),
                         item(".clip...", "", Action::Export(FileKind::Clip), true),
                     ],
                 ),
+                off("Revert(G)...", ""),
                 sep(),
                 sub(
                     "Export (Single Layer)",
@@ -135,18 +154,37 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                     ],
                 ),
                 sub(
-                    "Export multiple pages",
+                    "Export multiple pages(Y)",
                     vec![
                         item(".pdf(PDF format)...", "", Action::ExportPdf, true),
                         item("Batch export...", "", Action::BatchExport, true),
                     ],
                 ),
+                off_sub("Export animation(Y)"),
+                off_sub("Special Export(W)"),
+                sep(),
+                off_sub("Timelapse"),
+                sep(),
+                off_sub("Import"),
+                off("Batch process...", ""),
+                sep(),
+                off("Print Settings(D)...", ""),
+                off("Print...", "Ctrl+P"),
                 sep(),
                 item("Preferences...", "Ctrl+K", Action::Preferences, true),
+                off("Privacy Settings...", ""),
+                off("Command Bar Settings...", ""),
+                off("Shortcut Settings...", "Ctrl+Shift+Alt+K"),
+                off("Modifier Key Settings...", "Ctrl+Shift+Alt+Y"),
+                sep(),
+                off("Manage fonts...", ""),
+                sep(),
+                off("Connect to smartphone...", ""),
+                off("Pen Pressure Settings(J)...", ""),
             ];
             if desktop {
                 v.push(sep());
-                v.push(item("Quit", "Ctrl+Q", Action::Quit, true));
+                v.push(item("Quit(X)", "Ctrl+Q", Action::Quit, true));
             }
             v
         }
@@ -156,15 +194,25 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             sep(),
             item("Cut", "Ctrl+X", Action::Cut, e.selection().is_some() && paintable && raster_kind),
             item("Copy", "Ctrl+C", Action::Copy, e.can_copy()),
+            off("Copy vectors as SVG(K)", ""),
             item("Paste", "Ctrl+V", Action::Paste, e.can_paste()),
             item("Paste to shown position", "Ctrl+Shift+V", Action::PasteShown, e.can_paste()),
             sep(),
             item("Delete", "Del", Action::Clear, paintable),
             item("Delete Outside Selection", "Shift+Del", Action::ClearOutside, selected && paintable && raster_kind),
+            off("Smart Smoothing...", ""),
+            off_sub("Remove tones (Technology preview)"),
             item("Fill", "Alt+Del", Action::Fill, paintable),
+            off("Advanced Fill...", ""),
+            off_sub("Colorize (Technology preview)"),
+            off("Shading Assist(F)...", ""),
+            off("Convert to drawing color(H)", ""),
+            off("Outline Selection(G)...", ""),
+            off("Convert brightness to opacity", ""),
             sep(),
+            off_sub("Register Material(J)"),
             sub(
-                "Tonal Correction",
+                "Tonal Correction(D)",
                 vec![
                     item("Brightness/Contrast...", "", Action::Adjust(AdjustKind::BrightnessContrast), adjustable),
                     item(
@@ -203,10 +251,13 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                     item("Cancel", "", Action::TransformCancel, e.transforming()),
                 ],
             ),
+            off_sub("Align/Distribute(Q)"),
+            off_sub("Smart Shape"),
             sep(),
             item("Change Image Resolution...", "", Action::ImageResolution, !e.transforming()),
             item("Change Canvas Size...", "", Action::CanvasSize, !e.transforming()),
-            item("Crop", "", Action::CropToSelection, selected && !e.transforming()),
+            off_sub("Change canvas height(Q)"),
+            item("Crop(Z)", "", Action::CropToSelection, selected && !e.transforming()),
             sub(
                 "Rotate/Flip canvas",
                 craftstudiopaint_engine::canvas::Turn::ALL
@@ -215,6 +266,70 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                     .map(|(i, t)| item(t.label(), "", Action::TurnCanvas(i as u8), !e.transforming()))
                     .collect(),
             ),
+            off("Canvas Properties...", ""),
+            sep(),
+            off_sub("Clear work history(M)"),
+            sep(),
+            off("Pick screen color(X)...", ""),
+            off("Hide windows and pick screen color(Y)...", ""),
+        ],
+        // the Story menu (measured; pages aren't built: every line greyed)
+        2 => vec![
+            off("Open page(J)", ""),
+            off("Open page with new tab(K)", ""),
+            off("First Page", ""),
+            off("Previous Page", ""),
+            off("Next Page", ""),
+            off("Last Page", ""),
+            off("Specific Page...", ""),
+            sep(),
+            off("Add Page(N)", ""),
+            off("Add Page (Advanced)...", ""),
+            off("Import Page(s)...", ""),
+            off("Replace page(H)...", ""),
+            off("Duplicate Page", ""),
+            off("Delete Page", ""),
+            sep(),
+            off("Combine Pages...", ""),
+            off("Split Pages...", ""),
+            sep(),
+            off("Change page settings(B)...", ""),
+            off("Change project settings...", ""),
+            off("Sort page file names", ""),
+            sep(),
+            off("Page Manager(W)", ""),
+            off_sub("Page Manager Layout(Z)"),
+            off_sub("Page Reordering(Y)"),
+            sep(),
+            off_sub("View"),
+            off_sub("Webtoon reading direction(X)"),
+            sep(),
+            off("Apply layer comps(Q)...", ""),
+            off_sub("Binding process(J)"),
+            off_sub("Edit text(Z)"),
+            off_sub("Group work(T)"),
+        ],
+        // the Animation menu (measured; animation isn't built: every line greyed)
+        3 => vec![
+            off_sub("New animation layer"),
+            off("New animation cel", ""),
+            off_sub("Edit track"),
+            off_sub("Animation curve(F)"),
+            sep(),
+            off("Play/Stop", ""),
+            off_sub("Playback settings"),
+            off_sub("Move frame"),
+            sep(),
+            off_sub("Label"),
+            off_sub("Timeline"),
+            sep(),
+            off_sub("Show animation cels"),
+            off_sub("Light table"),
+            off("Show 2D camera frames", ""),
+            off("Show camera path", ""),
+            off("Show all field guides", ""),
+            sep(),
+            off("Audio scrubbing", ""),
         ],
         4 => vec![
             item("New Raster Layer", "Shift+Ctrl+N", Action::Layer(LayerAction::NewLayer), true),
@@ -395,23 +510,22 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 item("Invert selected area", "Ctrl+Shift+I", Action::InvertSelection, true),
                 sep(),
                 item("Expand selected area...", "", Action::ExpandSelection, selected),
-                item("Shrink selected area...", "", Action::ShrinkSelection, selected),
+                item("Shrink selected area(U)...", "", Action::ShrinkSelection, selected),
+                off("Blur border...", ""),
+                sep(),
+                off("Select Color Gamut...", ""),
+                sep(),
+                off("Select Overlapping Vectors", ""),
+                off("Select Vectors Within Area", ""),
                 sep(),
                 checked("Quick Mask", "", Action::QuickMask, true, e.quick_mask_on()),
+                off("Convert to Selection Layer", ""),
+                off("Convert Selection Layer to Selection(F)", ""),
             ]
         }
         6 => vec![
-            item("Zoom In", "Ctrl+;", Action::Cmd(Command::ZoomIn), true),
-            item("Zoom Out", "Ctrl+-", Action::Cmd(Command::ZoomOut), true),
-            item("100%", "Ctrl+Alt+0", Action::Cmd(Command::ActualSize), true),
-            item("200%", "", Action::Zoom200, true),
-            item("Fit To Screen", "Ctrl+0", Action::Cmd(Command::Fit), true),
-            item("Reset Display", "Ctrl+@", Action::Cmd(Command::ResetDisplay), true),
-            sep(),
-            sub("Snap", vec![checked("Snap to rulers", "Ctrl+1", Action::SnapRulers, true, e.snap_rulers())]),
-            sep(),
             sub(
-                "Rotate/Flip",
+                "Rotate/Flip(V)",
                 vec![
                     item("Rotate Left", "-", Action::Cmd(Command::RotateLeft), true),
                     item("Rotate Right", "^", Action::Cmd(Command::RotateRight), true),
@@ -424,8 +538,47 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                     item("Flip Vertical", "", Action::FlipVertical, true),
                 ],
             ),
+            // the keys as the menu shows them on this keyboard (measured)
+            item("Zoom In", "Ctrl+Num+", Action::Cmd(Command::ZoomIn), true),
+            item("Zoom Out", "Ctrl+Num-", Action::Cmd(Command::ZoomOut), true),
+            item("100%", "Ctrl+Alt+0", Action::Cmd(Command::ActualSize), true),
+            item("200%", "", Action::Zoom200, true),
+            item("Fit To Screen(W)", "Ctrl+0", Action::Cmd(Command::Fit), true),
+            item("Reset Display", "Ctrl+`", Action::Cmd(Command::ResetDisplay), true),
+            item("Fit to Navigator", "", Action::FitNavigator, true),
+            off("Print size", ""),
+            sep(),
+            off_on("Scroll Bar", ""),
+            off("Selection Border", ""),
+            off_on("Selection Launcher", ""),
+            off("Selection Launcher Settings...", ""),
+            off_on("Transform launcher", ""),
+            off_on("Text launcher(K)", ""),
+            off_on("Object Launcher(3)", ""),
+            sep(),
+            off("Grid", ""),
+            off("Ruler Bar", "Ctrl+R"),
+            off("Grid/Ruler Bar Settings...", ""),
+            off("Crop marks/Inner border", ""),
+            off("Crop marks/Inner border settings...", ""),
+            off("Safety margin(4)", ""),
+            off("On-screen area (webtoon)(5)", ""),
+            off("On-screen area settings (webtoon)(6)...", ""),
+            off("Story Information(X)", ""),
+            off_on("Paper(Y)", ""),
+            off("Show Tone Area(J)", ""),
+            off("Show vector paths(4)", ""),
+            sep(),
+            off("Show playback fps", ""),
+            sep(),
+            sub("Snap", vec![checked("Snap to rulers", "Ctrl+1", Action::SnapRulers, true, e.snap_rulers())]),
+            sep(),
+            off_sub("Color profile(Q)"),
         ],
         7 => vec![
+            off_sub("Quick Filters"),
+            off_sub("Quick Effects"),
+            sep(),
             sub(
                 "Blur",
                 vec![
@@ -437,9 +590,12 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 ],
             ),
             sub(
-                "Correction",
+                "Correction(L)",
                 vec![item("Adjust line width...", "", Action::Adjust(AdjustKind::LineWidth), adjustable)],
             ),
+            off_sub("Distort"),
+            off_sub("Effect"),
+            off_sub("Render"),
             sub(
                 "Sharpen",
                 vec![
@@ -449,16 +605,91 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 ],
             ),
         ],
-        8 => vec![sub(
-            "Workspace",
+        8 => {
+            use crate::ui::layout::Palette;
+            let show =
+                |label: &str, p: Palette| checked(label, "", Action::ShowPalette(p), true, files.shown.contains(&p));
             vec![
-                item("Reset to Default", "", Action::ResetLayout, true),
+                off_sub("Canvas"),
                 sep(),
-                checked("Desktop layout", "", Action::Layout(LayoutKind::Desktop), true, kind == LayoutKind::Desktop),
-                checked("Tablet layout", "", Action::Layout(LayoutKind::Tablet), true, kind == LayoutKind::Tablet),
-            ],
-        )],
-        9 => vec![item("About...", "", Action::About, true)],
+                sub(
+                    "Workspace",
+                    vec![
+                        item("Reset to Default", "", Action::ResetLayout, true),
+                        sep(),
+                        checked(
+                            "Desktop layout",
+                            "",
+                            Action::Layout(LayoutKind::Desktop),
+                            true,
+                            kind == LayoutKind::Desktop,
+                        ),
+                        checked(
+                            "Tablet layout",
+                            "",
+                            Action::Layout(LayoutKind::Tablet),
+                            true,
+                            kind == LayoutKind::Tablet,
+                        ),
+                    ],
+                ),
+                sep(),
+                off_on("Command Bar", ""),
+                off("Quick Access", ""),
+                sep(),
+                show("Tool", Palette::Tool),
+                show("Tool Group(S)", Palette::ToolGroup),
+                show("Tool Settings(P)", Palette::ToolSettings),
+                show("Tool Sliders(3)", Palette::ToolSlider),
+                show("Brush Size", Palette::BrushSize),
+                off("Advanced Tool Settings", ""),
+                sep(),
+                show("Color Wheel", Palette::ColourWheel),
+                show("Color Slider", Palette::ColourSlider),
+                show("Color Set", Palette::ColourSet),
+                off("Intermediate Color(Z)", ""),
+                off("Approximate Color(F)", ""),
+                show("Color History(Q)", Palette::ColourHistory),
+                off("Color Mixing", ""),
+                sep(),
+                show("Layer", Palette::Layer),
+                off("Search Layer(F)", ""),
+                show("Layer Properties", Palette::LayerProperty),
+                off("Layer Comps(2)", ""),
+                sep(),
+                off("Animation cels", ""),
+                off("Timeline(X)", ""),
+                off("All sides view(M)", ""),
+                sep(),
+                show("Navigator", Palette::Navigator),
+                show("Sub View", Palette::SubView),
+                sep(),
+                show("History", Palette::History),
+                off("Auto Action", ""),
+                off("Information(Y)", ""),
+                off("Item bank", ""),
+                off("Align/Distribute(1)", ""),
+                sep(),
+                off_sub("Material"),
+                sep(),
+                off("Hide All Palettes", "Tab"),
+                off("Hide Title Bar(J)", "Shift+Tab"),
+                off("Always Show Tab in Canvas(K)", ""),
+                off_sub("Palette dock"),
+            ]
+        }
+        9 => vec![
+            off("Training and Tutorials(H)", "F1"),
+            off("Getting Started...", ""),
+            off("New Features/Release Notes...", ""),
+            off("Instruction Manual", ""),
+            off("Support", ""),
+            sep(),
+            off("File Associations...", ""),
+            sep(),
+            item("About...", "", Action::About, true),
+            off("Version information...", ""),
+        ],
         _ => nothing_yet(),
     }
 }
@@ -531,7 +762,7 @@ mod tests {
         // a menu the app has nothing for yet says so, greyed
         assert!(items(2, &e, LayoutKind::Desktop, true, &FileInfo::default()).iter().all(|i| !i.enabled));
         // the corrections and filters as measured, usable on the raster layer
-        let tonal = edit.iter().find(|i| i.label == "Tonal Correction").expect("tonal");
+        let tonal = edit.iter().find(|i| i.label == "Tonal Correction(D)").expect("tonal");
         let labels: Vec<&str> = tonal.sub.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(
             labels[..4],
@@ -539,7 +770,13 @@ mod tests {
         );
         assert!(tonal.enabled);
         let filter = items(7, &e, LayoutKind::Desktop, true, &FileInfo::default());
-        assert_eq!(filter.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Blur", "Correction", "Sharpen"]);
+        // measured: the quick filters and effects, then the groups (those not built greyed)
+        let labels: Vec<&str> = filter.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Quick Filters", "Quick Effects", "Blur", "Correction(L)", "Distort", "Effect", "Render", "Sharpen"]
+        );
+        assert!(filter.iter().filter(|i| i.label == "Blur" || i.label == "Sharpen").all(|i| i.enabled));
         // the Select menu: nothing selected yet, so nothing to let go or grow
         let select = items(5, &e, LayoutKind::Desktop, true, &FileInfo::default());
         let labels: Vec<&str> = select.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();

@@ -283,7 +283,26 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
 
 /// What the File menu shows of the documents and the files used lately.
 fn file_info(ui: &Ui) -> menus::FileInfo {
-    menus::FileInfo { docs: ui.doc_count(), recent: ui.recent.clone() }
+    let shown = [
+        layout::Palette::Tool,
+        layout::Palette::ToolGroup,
+        layout::Palette::ToolSettings,
+        layout::Palette::ToolSlider,
+        layout::Palette::BrushSize,
+        layout::Palette::ColourWheel,
+        layout::Palette::ColourSlider,
+        layout::Palette::ColourSet,
+        layout::Palette::ColourHistory,
+        layout::Palette::Layer,
+        layout::Palette::LayerProperty,
+        layout::Palette::Navigator,
+        layout::Palette::SubView,
+        layout::Palette::History,
+    ]
+    .into_iter()
+    .filter(|p| ui.work.shows(*p))
+    .collect();
+    menus::FileInfo { docs: ui.doc_count(), recent: ui.recent.clone(), shown }
 }
 
 /// The tab bar's measured colours (dark interface): the bar, a tab, the shown tab, a tab under the
