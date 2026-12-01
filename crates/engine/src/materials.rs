@@ -3,7 +3,7 @@
 //! papers are greyscale squares that tile without seams (white = where paint holds).
 
 use std::f32::consts::{PI, TAU};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// A tip picture's side, pixels.
 pub const TIP_SIZE: usize = 128;
@@ -265,16 +265,172 @@ impl PaperImage {
 static TIPS: [OnceLock<TipImage>; tip::COUNT] = [const { OnceLock::new() }; tip::COUNT];
 static PAPERS: [OnceLock<PaperImage>; paper::COUNT] = [const { OnceLock::new() }; paper::COUNT];
 
-/// Tip picture `id`, drawn the first time it is asked for (none past the last).
+/// Tip picture `id`, drawn the first time it is asked for (none past the last); a picture brought
+/// in with a sub tool file from [`ADDED`] on.
 pub fn tip_image(id: u16) -> Option<&'static TipImage> {
+    if id >= ADDED {
+        return added(&ADDED_TIPS, id).map(|a| a.0);
+    }
     let slot = TIPS.get(usize::from(id))?;
     Some(slot.get_or_init(|| TipImage::new(draw_tip(id))))
 }
 
-/// Paper `id`, drawn the first time it is asked for.
+/// Paper `id`, drawn the first time it is asked for (from [`ADDED`] on: one brought in).
 pub fn paper_image(id: u16) -> Option<&'static PaperImage> {
+    if id >= ADDED {
+        return added(&ADDED_PAPERS, id).map(|a| a.0);
+    }
     let slot = PAPERS.get(usize::from(id))?;
     Some(slot.get_or_init(|| PaperImage { pixels: draw_paper(id) }))
+}
+
+// ---- pictures brought in with sub tool files ----
+
+/// The first number of a tip picture or paper brought in with a sub tool file (ours come first).
+pub const ADDED: u16 = 0x8000;
+/// The most pictures of each kind brought in while the app runs.
+const MOST_ADDED: usize = 4096;
+
+/// A picture brought in: its image, its name and its pixels' fingerprint (the same picture brought
+/// in again takes the same number).
+type Added<T> = (&'static T, String, u64);
+
+static ADDED_TIPS: Mutex<Vec<Added<TipImage>>> = Mutex::new(Vec::new());
+static ADDED_PAPERS: Mutex<Vec<Added<PaperImage>>> = Mutex::new(Vec::new());
+
+fn added<T>(list: &Mutex<Vec<Added<T>>>, id: u16) -> Option<(&'static T, String)> {
+    let list = list.lock().unwrap_or_else(PoisonError::into_inner);
+    list.get(usize::from(id.checked_sub(ADDED)?)).map(|a| (a.0, a.1.clone()))
+}
+
+fn fingerprint(pixels: &[u8]) -> u64 {
+    // FNV-1a
+    pixels.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn add<T>(list: &Mutex<Vec<Added<T>>>, pixels: Vec<u8>, name: &str, make: fn(Vec<u8>) -> T) -> Option<u16> {
+    let print = fingerprint(&pixels);
+    let mut list = list.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(i) = list.iter().position(|a| a.2 == print) {
+        return u16::try_from(i).ok().map(|i| ADDED + i);
+    }
+    if list.len() >= MOST_ADDED {
+        return None;
+    }
+    // kept for as long as the app runs, as our own pictures are
+    let image: &'static T = Box::leak(Box::new(make(pixels)));
+    list.push((image, name.chars().filter(|c| !c.is_control()).take(64).collect(), print));
+    u16::try_from(list.len() - 1).ok().map(|i| ADDED + i)
+}
+
+/// A tip picture brought in (`TIP_SIZE` × `TIP_SIZE` coverage, 255 = paint): its number, the same
+/// one for the same picture (none when there are too many).
+pub fn add_tip(pixels: Vec<u8>, name: &str) -> Option<u16> {
+    if pixels.len() != TIP_SIZE * TIP_SIZE {
+        return None;
+    }
+    add(&ADDED_TIPS, pixels, name, TipImage::new)
+}
+
+/// A paper brought in (`PAPER_SIZE` × `PAPER_SIZE`, 255 where paint holds): its number.
+pub fn add_paper(pixels: Vec<u8>, name: &str) -> Option<u16> {
+    if pixels.len() != PAPER_SIZE * PAPER_SIZE {
+        return None;
+    }
+    add(&ADDED_PAPERS, pixels, name, |pixels| PaperImage { pixels })
+}
+
+/// The papers brought in so far: their numbers and names, in the order they came.
+pub fn added_papers() -> Vec<(u16, String)> {
+    let list = ADDED_PAPERS.lock().unwrap_or_else(PoisonError::into_inner);
+    list.iter().enumerate().filter_map(|(i, a)| Some((ADDED + u16::try_from(i).ok()?, a.1.clone()))).collect()
+}
+
+/// A tip picture's name: ours, or the one it was brought in with.
+pub fn tip_name(id: u16) -> String {
+    if id >= ADDED {
+        return added(&ADDED_TIPS, id).map(|a| a.1).unwrap_or_default();
+    }
+    TIP_NAMES.get(usize::from(id)).map(|n| (*n).to_owned()).unwrap_or_default()
+}
+
+/// A paper's name: ours, or the one it was brought in with.
+pub fn paper_name(id: u16) -> String {
+    if id >= ADDED {
+        return added(&ADDED_PAPERS, id).map(|a| a.1).unwrap_or_default();
+    }
+    PAPER_NAMES.get(usize::from(id)).map(|n| (*n).to_owned()).unwrap_or_default()
+}
+
+/// Straight RGBA pixels (`w` × `h`, rows from the top) as a coverage: opaque dark is paint, light
+/// or clear is none (a tip drawn black on clear, or dark on white, reads the same).
+fn coverage(w: usize, h: usize, rgba: &[u8]) -> Vec<f32> {
+    (0..w * h)
+        .map(|i| match rgba.get(i * 4..i * 4 + 4) {
+            Some(&[r, g, b, a]) => {
+                let luma = (0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)) / 255.0;
+                f32::from(a) / 255.0 * (1.0 - luma)
+            }
+            _ => 0.0,
+        })
+        .collect()
+}
+
+/// `src` (`w` × `h`) sampled at `n` × `n`: the whole picture fitted in with its sides in
+/// proportion and centred (`fit`), or stretched over the square; each pixel the mean of what it
+/// covers (outside the picture counts as nothing).
+fn resample(src: &[f32], w: usize, h: usize, n: usize, fit: bool) -> Vec<f32> {
+    let mut out = vec![0.0f32; n * n];
+    if w == 0 || h == 0 || n == 0 {
+        return out;
+    }
+    let (sx, sy) = if fit {
+        let s = w.max(h) as f32 / n as f32;
+        (s, s)
+    } else {
+        (w as f32 / n as f32, h as f32 / n as f32)
+    };
+    let (ox, oy) = ((n as f32 - w as f32 / sx) / 2.0, (n as f32 - h as f32 / sy) / 2.0);
+    for y in 0..n {
+        for x in 0..n {
+            // the source rectangle this pixel covers
+            let (x0, x1) = ((x as f32 - ox) * sx, (x as f32 + 1.0 - ox) * sx);
+            let (y0, y1) = ((y as f32 - oy) * sy, (y as f32 + 1.0 - oy) * sy);
+            let mut sum = 0.0f32;
+            let mut yy = y0.floor().max(0.0);
+            while yy < y1.min(h as f32) {
+                let hy = (yy + 1.0).min(y1) - yy.max(y0);
+                let mut xx = x0.floor().max(0.0);
+                while xx < x1.min(w as f32) {
+                    let wx = (xx + 1.0).min(x1) - xx.max(x0);
+                    sum += src.get(yy as usize * w + xx as usize).copied().unwrap_or(0.0) * (wx * hy).max(0.0);
+                    xx += 1.0;
+                }
+                yy += 1.0;
+            }
+            if let Some(o) = out.get_mut(y * n + x) {
+                *o = sum / (sx * sy).max(1e-6);
+            }
+        }
+    }
+    out
+}
+
+fn to_bytes(v: &[f32]) -> Vec<u8> {
+    v.iter().map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
+}
+
+/// A tip picture from a picture's RGBA pixels (dark and opaque is paint), fitted into the square
+/// with its sides in proportion.
+pub fn tip_from_rgba(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
+    to_bytes(&resample(&coverage(w, h, rgba), w, h, TIP_SIZE, true))
+}
+
+/// A paper from a picture's RGBA pixels, stretched over the tile: paint holds where the picture
+/// is light or clear, less where it is dark and opaque.
+pub fn paper_from_rgba(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
+    let held: Vec<f32> = coverage(w, h, rgba).into_iter().map(|c| 1.0 - c).collect();
+    to_bytes(&resample(&held, w, h, PAPER_SIZE, false))
 }
 
 // ---- drawing the tips ----
@@ -693,5 +849,47 @@ mod tests {
         }
         assert!(paper_image(paper::COUNT as u16).is_none());
         assert_eq!(TIP_NAMES.len(), tip::COUNT);
+    }
+
+    #[test]
+    fn pictures_brought_in_take_numbers_after_ours_and_keep_their_shape() {
+        // a tall black shape on clear (as a tip picture's thumbnail is), 20 x 40
+        let (w, h) = (20usize, 40usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                rgba[(y * w + x) * 4 + 3] = 255;
+            }
+        }
+        let tip = tip_from_rgba(w, h, &rgba);
+        assert_eq!(tip.len(), TIP_SIZE * TIP_SIZE);
+        // fitted in proportion: the middle column painted top to bottom, the sides clear
+        let at = |x: usize, y: usize| tip[y * TIP_SIZE + x];
+        assert!(at(64, 2) > 250 && at(64, 125) > 250 && at(64, 64) > 250);
+        assert!(at(10, 64) == 0 && at(117, 64) == 0);
+        // dark on white reads the same as dark on clear
+        let mut white = vec![255u8; 4 * 4 * 4];
+        white[..4].copy_from_slice(&[0, 0, 0, 255]);
+        let c = coverage(4, 4, &white);
+        assert!((c[0] - 1.0).abs() < 1e-6 && c[1].abs() < 1e-6);
+        let id = add_tip(tip.clone(), "Tall").unwrap();
+        assert!(id >= ADDED);
+        assert_eq!(add_tip(tip, "Again"), Some(id), "the same picture keeps its number");
+        assert_eq!(tip_name(id), "Tall");
+        assert!(tip_image(id).unwrap().sample(0.5, 0.5, 1.0 / 128.0) > 0.99);
+        assert!(add_tip(vec![0; 10], "wrong size").is_none());
+        // a paper: paint holds where the picture is light
+        let mut checker = vec![0u8; 8 * 8 * 4];
+        for i in 0..64 {
+            let dark = (i % 8 + i / 8) % 2 == 0;
+            checker[i * 4..i * 4 + 4].copy_from_slice(if dark { &[0, 0, 0, 255] } else { &[255, 255, 255, 255] });
+        }
+        let paper = paper_from_rgba(8, 8, &checker);
+        assert_eq!(paper.len(), PAPER_SIZE * PAPER_SIZE);
+        assert!(paper[0] == 0 && paper[PAPER_SIZE / 8] == 255, "{} {}", paper[0], paper[PAPER_SIZE / 8]);
+        let pid = add_paper(paper, "Checks").unwrap();
+        assert!(paper_image(pid).is_some() && added_papers().iter().any(|(i, n)| *i == pid && n == "Checks"));
+        assert_eq!(paper_name(pid), "Checks");
+        assert!(tip_image(ADDED + 4000).is_none());
     }
 }

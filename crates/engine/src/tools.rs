@@ -16,6 +16,8 @@ pub struct SubTool {
     pub origin: String,
     /// The colour its icon is drawn on (`0xRRGGBB`), if one was set.
     pub icon_colour: Option<u32>,
+    /// The sub tool file it was brought in from (the key the app keeps the file under), if any.
+    pub kept: Option<String>,
     pub settings: BrushSettings,
     pub initial: BrushSettings,
     pub op: Option<OpSettings>,
@@ -74,6 +76,7 @@ impl ToolSet {
                         name: s.name.to_owned(),
                         origin: s.name.to_owned(),
                         icon_colour: None,
+                        kept: None,
                         initial: carried.clone(),
                         settings: carried,
                         op_initial: Some(s.settings.clone()),
@@ -113,6 +116,7 @@ impl ToolSet {
                                     name: s.name.to_owned(),
                                     origin: s.name.to_owned(),
                                     icon_colour: None,
+                                    kept: None,
                                     initial: settings.clone(),
                                     settings,
                                     op: None,
@@ -133,6 +137,7 @@ impl ToolSet {
                 name: String::new(),
                 origin: String::new(),
                 icon_colour: None,
+                kept: None,
                 initial: round.clone(),
                 settings: round,
                 op: None,
@@ -283,6 +288,30 @@ impl ToolSet {
         true
     }
 
+    /// Sub tool `sub` (brought in from a file) at the end of the group in hand, chosen, its name
+    /// made free there (measured); when the tool in hand lays no strokes, at the end of the first
+    /// group of the first tool of its kind, that tool taken in hand.
+    pub fn add_sub_tool(&mut self, mut sub: SubTool) -> bool {
+        let draws = self.group().is_some_and(|g| g.sub_tools.iter().all(|s| s.op.is_none()));
+        if !draws {
+            let kind = sub.settings.kind;
+            let Some(t) = self.tools.iter().position(|t| {
+                t.groups
+                    .first()
+                    .and_then(|g| g.sub_tools.first())
+                    .is_some_and(|s| s.op.is_none() && s.settings.kind == kind)
+            }) else {
+                return false;
+            };
+            self.current = t;
+        }
+        sub.name = self.free_name(&sub.name);
+        let Some(g) = self.group_mut() else { return false };
+        g.sub_tools.push(sub);
+        g.selected = g.sub_tools.len() - 1;
+        true
+    }
+
     /// The sub tool in hand taken out of its group (never its last one); the one above it is
     /// chosen (measured).
     pub fn delete_sub_tool(&mut self) -> bool {
@@ -333,6 +362,56 @@ mod tests {
     fn named<'a>(set: &'a ToolSet, tool: &str, sub: &str) -> &'a BrushSettings {
         let t = &set.tools[set.find(tool).unwrap()];
         &t.groups.iter().flat_map(|g| &g.sub_tools).find(|s| s.name == sub).unwrap().settings
+    }
+
+    #[test]
+    fn default_names_are_their_groups_own_and_every_setting_in_its_range() {
+        let set = ToolSet::defaults();
+        let whole = |v: f32| v == v.round();
+        let mut n = 0;
+        for t in &set.tools {
+            for g in &t.groups {
+                let mut names: Vec<&str> = g.sub_tools.iter().map(|s| s.name.as_str()).collect();
+                names.sort_unstable();
+                names.dedup();
+                assert_eq!(names.len(), g.sub_tools.len(), "{} / {}: a name twice", t.name, g.name);
+                for sub in g.sub_tools.iter().filter(|s| s.op.is_none()) {
+                    let s = &sub.settings;
+                    let name = &sub.name;
+                    assert!(!name.trim().is_empty());
+                    assert!(
+                        s.size.pixels() >= crate::subtool::MIN_SIZE && s.size.pixels() <= crate::subtool::MAX_SIZE,
+                        "{name}"
+                    );
+                    // the numbers sub tool files keep whole are whole (moved only to whole numbers)
+                    for (what, v, lo, hi) in [
+                        ("opacity", s.ink.opacity, 0.0, 100.0),
+                        ("paint amount", s.ink.paint_amount, 0.0, 100.0),
+                        ("paint density", s.ink.paint_density, 0.0, 100.0),
+                        ("colour stretch", s.ink.colour_stretch, 0.0, 100.0),
+                        ("hardness", s.tip.hardness, 1.0, 100.0),
+                        ("thickness", s.tip.thickness, 1.0, 1000.0),
+                        ("density", s.tip.flow, 1.0, 100.0),
+                        ("particle density", s.spray.density, 1.0, 16.0),
+                        ("spray deviation", s.spray.bias, -100.0, 100.0),
+                        ("texture density", s.texture.density, 0.0, 100.0),
+                        ("watercolour edge opacity", s.water_edge.opacity, 0.0, 100.0),
+                        ("taper", s.correction.taper, 0.0, 10.0),
+                        ("post correction", s.correction.post_strength, 0.0, 100.0),
+                        ("second density", s.dual.tip.flow, 1.0, 100.0),
+                    ] {
+                        assert!(whole(v) && (lo..=hi).contains(&v), "{name}: {what} {v}");
+                    }
+                    assert!((0.0..=360.0).contains(&s.tip.direction.angle), "{name}");
+                    assert!(s.correction.stabilization <= crate::subtool::MAX_STABILIZATION);
+                    for (_, _, min) in &s.start_end.targets {
+                        assert!(whole(*min) && (0.0..=100.0).contains(min), "{name}");
+                    }
+                    n += 1;
+                }
+            }
+        }
+        assert_eq!(n, 77);
     }
 
     #[test]
@@ -435,9 +514,10 @@ mod tests {
     #[test]
     fn reset_and_save_as_default() {
         let mut set = ToolSet::defaults();
+        let first = set.settings().size_px();
         set.settings_mut().set_size_px(77.0);
         set.reset_sub_tool();
-        assert_eq!(set.settings().size_px(), 10.0);
+        assert_eq!(set.settings().size_px(), first);
         set.settings_mut().set_size_px(33.0);
         set.save_as_default();
         set.settings_mut().set_size_px(5.0);
@@ -448,11 +528,14 @@ mod tests {
     #[test]
     fn the_defaults_carry_their_settings_numbers() {
         let set = ToolSet::defaults();
+        // our defaults: the facts' numbers, each moved by up to 3 % (none at nothing or an end)
+        let near = |ours: f32, fact: f32| (ours / fact - 1.0).abs() <= 0.03 + 1e-6;
         // the pen: 10 px, pressure from nothing (and tilt), middle anti-aliasing, stabilization 6
         let g = named(&set, "Pen", "G-pen");
-        assert_eq!((g.size_px(), g.anti_aliasing, g.correction.stabilization), (10.0, AntiAliasing::Middle, 6));
+        assert!(near(g.size_px(), 10.0));
+        assert_eq!((g.anti_aliasing, g.correction.stabilization), (AntiAliasing::Middle, 6));
         assert!(g.size_effector.uses(crate::dynamics::PRESSURE) && g.size_effector.pressure_min == 0.0);
-        assert!((g.size_effector.tilt_max - 1.5).abs() < 1e-6);
+        assert!(near(g.size_effector.tilt_max, 1.5));
         assert_eq!(
             (g.kind, g.correction.mode, g.correction.taper),
             (ToolKind::Pen, StabilizationMode::MoreWhenSlow, 4.0)
@@ -460,14 +543,16 @@ mod tests {
         assert_eq!(g.shown, vec![1000, 10, 20, 40, 41, 42, 1241]);
         // the pencil: opacity 90 from pressure, a three-picture tip, a paper at 10 %, a second brush
         let p = named(&set, "Pencil", "Pencil");
-        assert_eq!((p.ink.opacity, p.tip.pictures.len(), p.texture.scale), (90.0, 3, 10.0));
+        assert!(near(p.ink.opacity, 90.0) && near(p.texture.scale, 10.0) && p.tip.pictures.len() == 3);
         assert!(p.dual.on && p.texture.per_dab && p.texture.mode == TextureMode::Subtract);
         // the hard eraser: 30 px, erasing, stabilization 2
         let e = named(&set, "Eraser", "Hard");
-        assert_eq!((e.size_px(), e.ink.blend, e.correction.stabilization), (30.0, BlendMode::Erase, 2));
+        assert!(near(e.size_px(), 30.0));
+        assert_eq!((e.ink.blend, e.correction.stabilization), (BlendMode::Erase, 2));
         // the watercolour round brush multiplies, with a watercolour edge
         let w = named(&set, "Brush", "Round watercolour");
-        assert_eq!((w.ink.blend, w.water_edge.on, w.size_px()), (BlendMode::Multiply, true, 80.0));
+        assert!(near(w.size_px(), 80.0));
+        assert_eq!((w.ink.blend, w.water_edge.on), (BlendMode::Multiply, true));
         // the blender carries colour, with no paint of its own
         let b = named(&set, "Blend", "Blend");
         assert_eq!((b.ink.mixing, b.ink.paint_amount, b.ink.paint_density), (ColourMixing::Blend, 0.0, 0.0));
@@ -475,10 +560,10 @@ mod tests {
         assert_eq!(blur.ink.mixing, ColourMixing::RunningColour);
         // the airbrush's spray: particles linked to the size
         let spray = named(&set, "Airbrush", "Spray");
-        assert!(spray.spray.on && spray.spray.size_linked && spray.size_px() == 200.0);
+        assert!(spray.spray.on && spray.spray.size_linked && near(spray.size_px(), 200.0));
         // a size kept in tens of pixels
         let ground = named(&set, "Pen", "Scratchy pen");
-        assert_eq!(ground.size_px(), 12.0);
+        assert!(ground.size.tens && near(ground.size_px(), 12.0));
         assert_eq!(named(&set, "Pen", "Fineliner").stroke.gap, Gap::Normal);
         // every sub tool has a name and something to show
         for t in &set.tools {

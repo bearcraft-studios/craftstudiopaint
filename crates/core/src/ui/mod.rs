@@ -110,6 +110,12 @@ pub enum UiRequest {
     /// Something was copied in the app: the system's clipboard lets go of what it held (so a
     /// picture copied in another app afterwards is what pastes).
     ClaimClipboard,
+    /// Pick a sub tool file and hand its name and bytes to `Session::import_sub_tool`.
+    ImportSubTool,
+    /// Write `Session::sub_tool_file` to a file the user picks, named `name` to start with.
+    ExportSubTool {
+        name: String,
+    },
     Quit,
 }
 
@@ -201,6 +207,8 @@ pub(crate) const SAVE_MENU: u8 = 100;
 pub(crate) const APP_MENU: u8 = 101;
 /// The tab bar's list of the open documents.
 pub(crate) const DOC_MENU: u8 = 102;
+/// The tool group palette's menu (its tab row's menu mark).
+pub(crate) const GROUP_MENU: u8 = 103;
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
@@ -1858,6 +1866,13 @@ impl Ui {
                 }
             }
             Action::SaveSubToolDefault => e.tools_mut().save_as_default(),
+            Action::ImportSubTool => self.requests.push(UiRequest::ImportSubTool),
+            Action::ExportSubTool => {
+                if e.tools().op().is_none() {
+                    let name = format!("{}.{}", e.tools().sub_tool().name, crate::sut::EXTENSION);
+                    self.requests.push(UiRequest::ExportSubTool { name });
+                }
+            }
             Action::DuplicateSubTool | Action::ToolProperties => {
                 let duplicate = a == Action::DuplicateSubTool;
                 self.dialog = Some(Dialog::ToolProps(self.tool_props(e, duplicate)));

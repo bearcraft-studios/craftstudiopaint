@@ -5,8 +5,9 @@
 //! the app names, written whole (beside the file, then over it) whenever they change, read
 //! leniently: anything missing or unreadable keeps its default.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::optools::OpSettings;
@@ -48,6 +49,36 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub fn load(dir: &Path) -> Option<Value> {
     let bytes = std::fs::read(dir.join(FILE)).ok()?;
     serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)
+}
+
+/// The folder (inside the settings folder) the sub tool files brought in are kept in.
+const SUB_TOOL_FOLDER: &str = "sub tools";
+
+/// Keeps sub tool file `bytes` under `key` in folder `dir`'s sub tool folder (once).
+pub(crate) fn keep_sub_tool_file(dir: &Path, key: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let folder = dir.join(SUB_TOOL_FOLDER);
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("{key}.{}", crate::sut::EXTENSION));
+    if path.exists() {
+        return Ok(());
+    }
+    write_whole(&path, bytes)
+}
+
+/// The sub tool files kept in folder `dir`, by their keys.
+pub(crate) fn load_sub_tool_files(dir: &Path) -> HashMap<String, Arc<Vec<u8>>> {
+    let mut out = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(dir.join(SUB_TOOL_FOLDER)) else { return out };
+    for entry in entries.flatten().take(1000) {
+        let path = entry.path();
+        let (Some(stem), Some(ext)) = (path.file_stem().and_then(|s| s.to_str()), path.extension()) else { continue };
+        if ext.eq_ignore_ascii_case(crate::sut::EXTENSION)
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            out.insert(stem.to_owned(), Arc::new(bytes));
+        }
+    }
+    out
 }
 
 /// Keeps `v` in folder `dir` (made if missing), written whole.
@@ -170,16 +201,22 @@ fn groups_json(e: &Editor) -> Value {
                 .and_then(|d| d.groups.iter().find(|dg| dg.name == g.name))
                 .map(|dg| dg.sub_tools.iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
             let now: Vec<&str> = g.sub_tools.iter().map(|s| s.name.as_str()).collect();
-            let plain = g.sub_tools.iter().all(|s| s.origin == s.name && s.icon_colour.is_none());
+            let plain = g.sub_tools.iter().all(|s| s.origin == s.name && s.icon_colour.is_none() && s.kept.is_none());
             if plain && first.as_deref() == Some(&now[..]) {
                 continue;
             }
             let subs: Vec<Value> = g
                 .sub_tools
                 .iter()
-                .map(
-                    |s| json!({ "name": s.name, "from": s.origin, "icon": s.icon_colour.map(|c| format!("#{c:06X}")) }),
-                )
+                .map(|s| {
+                    json!({
+                        "name": s.name,
+                        "from": s.origin,
+                        "icon": s.icon_colour.map(|c| format!("#{c:06X}")),
+                        // brought in from a sub tool file: the key it is kept under
+                        "file": s.kept,
+                    })
+                })
                 .collect();
             out.push(json!({ "tool": t.name, "group": g.name, "subs": subs }));
         }
@@ -188,8 +225,9 @@ fn groups_json(e: &Editor) -> Value {
 }
 
 /// Puts the kept groups' sub tools back: each made from the default it came from (by name in its
-/// group), renamed and coloured as kept; a group with none left keeps its defaults.
-fn apply_groups(e: &mut Editor, v: &Value) {
+/// group) or from the sub tool file it was brought in from, renamed and coloured as kept; a group
+/// with none left keeps its defaults.
+fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
     let defaults = default_set();
     for entry in v.as_array().into_iter().flatten() {
         let (Some(tool), Some(group)) =
@@ -209,11 +247,22 @@ fn apply_groups(e: &mut Editor, v: &Value) {
             else {
                 continue;
             };
-            let Some(base) = origin_group.sub_tools.iter().find(|s| s.name == from) else { continue };
             if name.trim().is_empty() || subs.iter().any(|s| s.name == name) {
                 continue;
             }
-            let mut sub = base.clone();
+            let file = sv.get("file").and_then(Value::as_str);
+            let from_file = file.and_then(|key| {
+                let bytes = files.get(key)?;
+                let read = crate::sut::read(name, bytes).ok()?;
+                Some(crate::sut::sub_tool_of(read, key.to_owned()))
+            });
+            let mut sub = match (from_file, origin_group.sub_tools.iter().find(|s| s.name == from)) {
+                (Some(sub), _) => sub,
+                // a file that has gone: the sub tool goes too
+                (None, _) if file.is_some() => continue,
+                (None, Some(base)) => base.clone(),
+                (None, None) => continue,
+            };
             sub.name = name.chars().filter(|c| !c.is_control()).take(64).collect();
             sub.icon_colour = sv
                 .get("icon")
@@ -321,9 +370,9 @@ fn tools_json(e: &mut Editor) -> Value {
 }
 
 /// Puts the kept sub tools' settings and the tools' choices back.
-fn apply_tools(e: &mut Editor, v: &Value) {
+fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
     if let Some(g) = v.get("groups") {
-        apply_groups(e, g);
+        apply_groups(e, g, files);
     }
     let find = |e: &Editor, tool: &str| e.tools().tools.iter().position(|t| t.name == tool);
     for entry in v.get("changed").and_then(Value::as_array).into_iter().flatten() {
@@ -583,7 +632,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
         });
     }
     if let Some(t) = v.get("tools") {
-        apply_tools(e, t);
+        apply_tools(e, t, &st.sub_tool_files);
     }
     ui.follow_tool(e, &mut st.touches);
     ui.relaid(e);
@@ -695,6 +744,62 @@ mod tests {
                 assert!((st.ink.opacity_effector.pressure_min - 0.35).abs() < 1e-4);
                 assert_eq!(st.start_end.target(craftstudiopaint_engine::subtool::target::SIZE), Some(0.2));
             }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sub_tool_brought_in_from_a_file_is_chosen_exported_and_kept_between_launches() {
+        use craftstudiopaint_engine::subtool::ToolKind;
+        let dir = temp("sut");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        // a file of a 33 px pen at 77 % made elsewhere
+        let mut pen = craftstudiopaint_engine::subtool::BrushSettings::round(33.0);
+        pen.ink.opacity = 77.0;
+        let file = crate::sut::write("Elsewhere", ToolKind::Pen, 101, &pen, None);
+        // the tool group palette's menu asks the app for a file
+        s.with_ui(|ui, e, t| {
+            e.select_tool_named("Pen");
+            ui.act(e, t, crate::ui::Action::ImportSubTool);
+        });
+        assert!(s.take_requests().contains(&crate::ui::UiRequest::ImportSubTool));
+        assert!(s.import_sub_tool("C:/brushes/Inky.sut".into(), file.clone()));
+        s.with_editor(|e| {
+            let g = e.tools().group().unwrap();
+            // named after the file, at the end of the group, chosen (measured)
+            assert_eq!(g.sub_tools.last().unwrap().name, "Inky");
+            assert_eq!(g.selected, g.sub_tools.len() - 1);
+            assert_eq!((e.settings().size_px(), e.settings().ink.opacity), (33.0, 77.0));
+            // its settings are its defaults too (measured)
+            assert_eq!(e.tools().sub_tool().initial, e.tools().sub_tool().settings);
+        });
+        // brought in again (dropped on the window): a free name
+        assert!(s.drop_file("Inky.sut".into(), String::new(), file.clone()));
+        s.with_editor(|e| assert_eq!(e.tools().sub_tool().name, "Inky 2"));
+        // exported: the sub tool in hand's file, named after it
+        s.with_ui(|ui, e, t| ui.act(e, t, crate::ui::Action::ExportSubTool));
+        assert!(s.take_requests().contains(&crate::ui::UiRequest::ExportSubTool { name: "Inky 2.sut".into() }));
+        let out = s.sub_tool_file().unwrap();
+        let back = crate::sut::read("Inky 2.sut", &out).unwrap();
+        assert_eq!((back.settings.size_px(), back.settings.ink.opacity), (33.0, 77.0));
+        // not a sub tool file: refused, the user told
+        assert!(!s.import_sub_tool("bad.sut".into(), b"nothing".to_vec()));
+        // changed after it came in, then kept
+        s.with_editor(|e| e.set_brush_size(40.0));
+        s.keep_settings();
+        assert!(dir.join("sub tools").read_dir().unwrap().count() == 1, "one file kept for both");
+        let again = Session::new();
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        again.with_editor(|e| {
+            e.select_tool_named("Pen");
+            let g = e.tools().group().unwrap();
+            let names: Vec<&str> = g.sub_tools.iter().map(|x| x.name.as_str()).collect();
+            assert!(names.ends_with(&["Inky", "Inky 2"]), "{names:?}");
+            let inky2 = g.sub_tools.iter().find(|x| x.name == "Inky 2").unwrap();
+            assert_eq!(inky2.settings.size_px(), 40.0);
+            assert_eq!(inky2.initial.size_px(), 33.0);
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

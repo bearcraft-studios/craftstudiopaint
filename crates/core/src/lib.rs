@@ -21,6 +21,7 @@ pub mod imports;
 pub mod layers;
 pub mod panels;
 pub mod settings;
+pub mod sut;
 pub mod touch;
 pub mod ui;
 
@@ -111,6 +112,8 @@ pub(crate) struct State {
     settings_dir: Option<std::path::PathBuf>,
     kept: Option<serde_json::Value>,
     kept_key: u64,
+    /// The sub tool files brought in, by their keys (kept in the settings folder too).
+    pub(crate) sub_tool_files: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
 }
 
 impl State {
@@ -279,6 +282,7 @@ impl Session {
             settings_dir: None,
             kept: None,
             kept_key: 0,
+            sub_tool_files: std::collections::HashMap::new(),
         };
         Arc::new(Session {
             shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
@@ -485,7 +489,9 @@ impl Session {
     pub fn set_settings_folder(&self, path: String) {
         let dir = std::path::PathBuf::from(path);
         let kept = settings::load(&dir);
+        let files = settings::load_sub_tool_files(&dir);
         self.with(|st| {
+            st.sub_tool_files.extend(files);
             if let Some(v) = &kept {
                 settings::apply(st, v);
             }
@@ -613,6 +619,61 @@ impl Session {
                 false
             }
         })
+    }
+
+    /// Sub tool file `name` brought in (`UiRequest::ImportSubTool`, or dropped on the window): the
+    /// sub tool, named after the file, goes at the end of the group in hand and is chosen
+    /// (measured); the file is kept with the settings so it is there next time. False (the user
+    /// told why) when it can't be read.
+    pub fn import_sub_tool(&self, name: String, bytes: Vec<u8>) -> bool {
+        let read = sut::read(&name, &bytes);
+        self.with(|st| match read {
+            Ok(file) => {
+                let key = sut::key_of(&bytes);
+                if let Some(dir) = &st.settings_dir
+                    && let Err(e) = settings::keep_sub_tool_file(dir, &key, &bytes)
+                {
+                    log::warn!("keeping sub tool file {key}: {e}");
+                }
+                st.sub_tool_files.insert(key.clone(), std::sync::Arc::new(bytes));
+                let sub = sut::sub_tool_of(file, key);
+                if st.editor.tools_mut().add_sub_tool(sub) {
+                    st.ui.bump_revision();
+                    true
+                } else {
+                    st.ui.tell("There is no tool to take this sub tool.".to_owned());
+                    false
+                }
+            }
+            Err(e) => {
+                st.ui.tell(e);
+                false
+            }
+        })
+    }
+
+    /// The sub tool in hand as a sub tool file (`UiRequest::ExportSubTool`).
+    pub fn sub_tool_file(&self) -> Result<Vec<u8>, SessionError> {
+        self.with(|st| {
+            let tools = st.editor.tools();
+            if tools.op().is_some() {
+                return Err(SessionError::File { reason: "Only drawing sub tools can be exported.".to_owned() });
+            }
+            let sub = tools.sub_tool();
+            let tool = tools.tool().map_or("", |t| t.name.as_str());
+            let group = tools.group().map_or("", |g| g.name.as_str());
+            let icon = sut::icon_for(sub.settings.kind, tool, group);
+            let original = sub.kept.as_ref().and_then(|k| st.sub_tool_files.get(k));
+            Ok(sut::write(&sub.name, sub.settings.kind, icon, &sub.settings, original.map(|o| o.as_slice())))
+        })
+    }
+
+    /// A file dropped on the window, read from `location` (a path, or the system's address for
+    /// it; empty when unknown): a sub tool file is brought in, anything else opens as File › Open
+    /// would.
+    pub fn drop_file(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
+        let sub_tool = name.to_ascii_lowercase().ends_with(&format!(".{}", sut::EXTENSION)) || sut::is_sub_tool(&bytes);
+        if sub_tool { self.import_sub_tool(name, bytes) } else { self.open_file_at(name, location, bytes) }
     }
 
     /// A picture (PNG or JPEG) added to Color Match's sources, as `UiRequest::OpenPicture` asked.
@@ -951,8 +1012,10 @@ mod tests {
         let s = Session::new();
         assert_eq!(s.canvas_size(), CanvasSize { width: DEFAULT_SIZE.0, height: DEFAULT_SIZE.1 });
         let t = s.tool_state();
-        assert_eq!((t.tool.as_str(), t.sub_tool.as_str(), t.size), ("Pencil", "Pencil", 10.0));
-        assert_eq!((t.opacity, t.colour, t.sub_colour), (0.9, 0x000000, 0xFFFFFF));
+        // the pencil: 10 px at 90 % (our defaults sit within 3 % of the facts)
+        assert_eq!((t.tool.as_str(), t.sub_tool.as_str()), ("Pencil", "Pencil"));
+        assert!((t.size / 10.0 - 1.0).abs() <= 0.03 && (t.opacity / 0.9 - 1.0).abs() <= 0.03);
+        assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
     }
@@ -1006,7 +1069,8 @@ mod tests {
         assert!(rows.iter().any(|r| r.label == "Brush size"));
         assert!(s.set_property(1000, 120.0) && s.tool_state().size == 120.0);
         s.reset_sub_tool();
-        assert_eq!(s.tool_state().size, 50.0);
+        // the soft eraser's 50 px, moved within 3 %
+        assert!((s.tool_state().size / 50.0 - 1.0).abs() <= 0.03);
         assert_eq!(s.tool_panel().tools.len(), 12);
         assert!(!s.tick());
         let mut g = s.gesture_settings();

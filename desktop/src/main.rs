@@ -112,6 +112,13 @@ impl ApplicationHandler for App {
                 screen.resize(size.width, size.height);
                 screen.window.request_redraw();
             }
+            // a file dropped on the window: a sub tool file is brought in, anything else opens
+            WindowEvent::DroppedFile(path) => {
+                if let Some(session) = &self.session {
+                    ui::drop_path(session, &path);
+                }
+                screen.window.request_redraw();
+            }
             WindowEvent::RedrawRequested => {
                 if let Some(session) = &self.session {
                     let before = session.revision();

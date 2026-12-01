@@ -8,8 +8,8 @@
 //! every layer editable). The reader takes the same back, and the pictures of other kinds where
 //! they were stored.
 
-mod sqlite;
-mod sqlitewrite;
+pub(crate) mod sqlite;
+pub(crate) mod sqlitewrite;
 
 use std::collections::HashMap;
 

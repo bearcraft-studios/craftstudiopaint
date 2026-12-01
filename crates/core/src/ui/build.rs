@@ -10,7 +10,7 @@ use super::icons::Icon;
 use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
-use super::{APP_MENU, DOC_MENU, SAVE_MENU, Ui, palettes};
+use super::{APP_MENU, DOC_MENU, GROUP_MENU, SAVE_MENU, Ui, palettes};
 use crate::commands::Command;
 use crate::editor::Editor;
 use crate::touch::Touches;
@@ -132,6 +132,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
                 separator: false,
             },
         ],
+        GROUP_MENU => group_menu(e),
         DOC_MENU => {
             let (names, shown) = ui.doc_names();
             names
@@ -166,6 +167,42 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
             .collect(),
         i => menus::items(i as usize, e, ui.work.kind, ui.desktop, &file_info(ui)),
     }
+}
+
+/// The tool group palette's menu: what the app can do of the measured list, in its order and
+/// groups (a drawing sub tool's own lines greyed for the other tools).
+fn group_menu(e: &Editor) -> Vec<Item> {
+    let line = |label: &str, action: Action, enabled: bool| Item {
+        label: label.to_owned(),
+        keys: "",
+        action: Some(action),
+        enabled,
+        checked: false,
+        sub: Vec::new(),
+        separator: false,
+    };
+    let sep = || Item {
+        label: String::new(),
+        keys: "",
+        action: None,
+        enabled: false,
+        checked: false,
+        sub: Vec::new(),
+        separator: true,
+    };
+    let drawing = e.tools().op().is_none();
+    let can_delete = drawing && e.tools().group().is_some_and(|g| g.sub_tools.len() > 1);
+    vec![
+        line("Duplicate tool...", Action::DuplicateSubTool, drawing),
+        line("Tool Properties...", Action::ToolProperties, drawing),
+        line("Delete tool", Action::AskDelete, can_delete),
+        sep(),
+        line("Reset to default", Action::AskReset, true),
+        line("Save as default", Action::SaveSubToolDefault, true),
+        sep(),
+        line("Import tool...", Action::ImportSubTool, true),
+        line("Export tool(s)...", Action::ExportSubTool, drawing),
+    ]
 }
 
 /// What the File menu shows of the documents and the files used lately.
@@ -1339,6 +1376,10 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     out.rect(R::new(row.x, row.bottom() - layout::TAB_BAND, row.w, layout::TAB_BAND), th.bar);
     let menu = R::new(row.x + 1.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
     out.icon(menu, Icon::Menu, 11.0, th.icon);
+    // the tool group palette's menu (the other palettes' menus aren't built)
+    if booth.tabs.get(booth.front) == Some(&layout::Palette::ToolGroup) {
+        out.hit(menu, Hit::MenuTitle(GROUP_MENU));
+    }
     let mut x = row.x + 18.0;
     out.clip(row);
     for (i, p) in booth.tabs.iter().enumerate() {

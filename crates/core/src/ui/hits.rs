@@ -166,6 +166,10 @@ pub enum Action {
     MatchSource(u8),
     MatchAdd,
     MatchDelete,
+    /// The tool group palette's menu: a sub tool brought in from a file, the one in hand written
+    /// to one.
+    ImportSubTool,
+    ExportSubTool,
 }
 
 /// A value dragged along a track.

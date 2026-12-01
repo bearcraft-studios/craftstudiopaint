@@ -108,6 +108,12 @@ fun EditorScreen(vm: CanvasViewModel) {
     val openPicture = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { addPicture(context, vm, uri) }
     }
+    val importSubTool = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.viewModelScope.launch { importSubTool(context, vm, uri) }
+    }
+    val exportSubTool = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { exportSubTool(context, vm, uri) }
+    }
     val saveProject = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
             vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PROJECT) }
@@ -151,6 +157,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.Open -> open.launch(arrayOf("*/*"))
                 is UiRequest.OpenPicture -> openPicture.launch(arrayOf("image/png", "image/jpeg"))
                 is UiRequest.OpenLocation -> openFile(context, vm, r.location.toUri())
+                is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
+                is UiRequest.ExportSubTool -> exportSubTool.launch(r.name)
                 is UiRequest.PasteClipboard -> pasteClipboard(context, vm, r.newDocument, r.shown)
                 is UiRequest.ClaimClipboard -> {
                     // our own copy is what pastes now: the system's clipboard lets go of a picture
@@ -188,7 +196,10 @@ fun EditorScreen(vm: CanvasViewModel) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { c -> CanvasSurfaceView(c, vm) }, modifier = Modifier.fillMaxSize())
+        AndroidView(
+            factory = { c -> CanvasSurfaceView(c, vm).also { v -> v.setOnDragListener { _, e -> dropped(c, vm, e) } } },
+            modifier = Modifier.fillMaxSize(),
+        )
         Canvas(Modifier.fillMaxSize()) { paint(frame, vm, measurer, pictures, inter) }
         frame.field?.let { Field(it, vm, inter) }
     }
@@ -403,6 +414,63 @@ private suspend fun pasteClipboard(context: Context, vm: CanvasViewModel, newDoc
     val pasted = bytes != null && vm.session.pastePicture(bytes, newDocument)
     if (!pasted && !newDocument) vm.session.pasteOwn(shown)
     vm.changed()
+}
+
+/** Reads a file another app hands over (picked or dropped), off the main thread. */
+private suspend fun readBytes(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
+    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+}
+
+/** A sub tool file the user picked (the tool group palette's Import tool). */
+private suspend fun importSubTool(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val name = displayName(context, uri)
+    val bytes = readBytes(context, uri)
+    if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.importSubTool(name, bytes)
+    vm.changed()
+}
+
+/** The sub tool in hand written to the file the user picked (Export tool(s)). */
+private suspend fun exportSubTool(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val bytes = vm.session.subToolFile()
+            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
+            null
+        } catch (e: SessionException) {
+            e.message
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: SecurityException) {
+            e.message
+        }
+    }
+    if (error != null) vm.session.tell("${displayName(context, uri)} couldn't be saved: $error")
+    vm.changed()
+}
+
+/**
+ * Files dragged in from another app (split screen, a desktop window): each dropped one goes to the
+ * core, which brings a sub tool file in and opens anything else.
+ */
+private fun dropped(context: Context, vm: CanvasViewModel, e: android.view.DragEvent): Boolean {
+    when (e.action) {
+        android.view.DragEvent.ACTION_DRAG_STARTED -> return e.clipDescription != null
+        android.view.DragEvent.ACTION_DROP -> {
+            val clip = e.clipData ?: return false
+            (context as? android.app.Activity)?.requestDragAndDropPermissions(e)
+            val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+            vm.viewModelScope.launch {
+                for (uri in uris) {
+                    val name = displayName(context, uri)
+                    val bytes = readBytes(context, uri)
+                    if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.dropFile(name, uri.toString(), bytes)
+                }
+                vm.changed()
+            }
+            return uris.isNotEmpty()
+        }
+    }
+    return true
 }
 
 /** A picture the user picked, handed to the core as a Color Match source. */

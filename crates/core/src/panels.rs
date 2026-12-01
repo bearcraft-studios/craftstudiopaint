@@ -5,7 +5,7 @@
 //! The core decides every row: its label, its control and range, its value; the interfaces draw
 //! them and hand changes back as [`set_property`].
 
-use craftstudiopaint_engine::materials::{PAPER_NAMES, paper};
+use craftstudiopaint_engine::materials::{self, PAPER_NAMES, paper};
 use craftstudiopaint_engine::subtool::{
     AntiAliasing, BlendMode, BrushSettings, ColourMixing, Gap, HARDNESS_STEPS, JitterTarget, MAX_SIZE, MIN_SIZE,
     Repeat, StabilizationMode, Texture, TextureMode, hardness_step, item,
@@ -255,10 +255,20 @@ const HARDNESS_STEP_NAMES: [&str; 5] = ["1", "2", "3", "4", "5"];
 const TARGET_NAMES: [&str; 3] = ["Main and sub", "Main", "Sub"];
 const VECTOR_ERASER_NAMES: [&str; 4] = ["Off", "Touched areas", "Up to crossing", "Whole line"];
 
+/// The paper list: none, our papers, then the papers brought in with sub tool files.
 fn paper_choice(t: &Texture) -> Control {
+    let added = materials::added_papers();
     let mut options = vec!["None".to_owned()];
     options.extend(PAPER_NAMES.iter().map(|n| (*n).to_owned()));
-    Control::Choice { options, selected: t.paper.map_or(0, |p| u32::from(p) + 1) }
+    options.extend(added.iter().map(|(_, n)| n.clone()));
+    let selected = match t.paper {
+        None => 0,
+        Some(p) if p >= materials::ADDED => {
+            added.iter().position(|(i, _)| *i == p).map_or(0, |k| (paper::COUNT + 1 + k) as u32)
+        }
+        Some(p) => u32::from(p) + 1,
+    };
+    Control::Choice { options, selected }
 }
 
 /// The row for `id` with the settings `s`, if it is one this panel knows.
@@ -1632,7 +1642,10 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
 }
 
 fn paper_pick(index: usize) -> Option<u16> {
-    (index > 0 && index <= paper::COUNT).then(|| (index - 1) as u16)
+    if index > 0 && index <= paper::COUNT {
+        return Some((index - 1) as u16);
+    }
+    materials::added_papers().get(index.checked_sub(paper::COUNT + 1)?).map(|(i, _)| *i)
 }
 
 /// The rows the tool settings show while a transform is under way (measured order).
@@ -1859,9 +1872,12 @@ mod tests {
                 "Vector magnet"
             ]
         );
+        // the G-pen's size: 10 px moved within 3 % (our defaults)
+        let size = e.settings().size_px();
+        assert!((size / 10.0 - 1.0).abs() <= 0.03, "{size}");
         assert_eq!(
             rows[0].control,
-            Control::Slider { min: MIN_SIZE, max: MAX_SIZE, step: 0.1, value: 10.0, unit: "px".into(), log: true }
+            Control::Slider { min: MIN_SIZE, max: MAX_SIZE, step: 0.1, value: size, unit: "px".into(), log: true }
         );
         assert_eq!(
             rows[2].control,

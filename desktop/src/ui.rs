@@ -394,6 +394,17 @@ fn open_path(session: &Session, path: &Path) {
     }
 }
 
+/// Reads a file dropped on the window and hands it to the core (a sub tool file is brought in,
+/// anything else opens beside the documents).
+pub fn drop_path(session: &Session, path: &Path) {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            session.drop_file(file_name(path), path.to_string_lossy().into_owned(), bytes);
+        }
+        Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(path))),
+    }
+}
+
 /// Runs what the core asked for: the system's open and save dialogs, leaving.
 fn requests(session: &Session, state: &mut UiState) {
     for r in session.take_requests() {
@@ -417,6 +428,28 @@ fn requests(session: &Session, state: &mut UiState) {
                 open_path(session, &path);
             }
             UiRequest::OpenLocation { location } => open_path(session, Path::new(&location)),
+            UiRequest::ImportSubTool => {
+                let picked = rfd::FileDialog::new().add_filter("Tool file", &["sut"]).pick_file();
+                let Some(path) = picked else { continue };
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        session.import_sub_tool(file_name(&path), bytes);
+                    }
+                    Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
+                }
+            }
+            UiRequest::ExportSubTool { name } => {
+                let picked = rfd::FileDialog::new().add_filter("Tool file", &["sut"]).set_file_name(&name).save_file();
+                let Some(path) = picked else { continue };
+                match session.sub_tool_file() {
+                    Ok(bytes) => {
+                        if let Err(e) = write_whole(&path, &bytes) {
+                            session.tell(format!("{} couldn't be saved: {e}", file_name(&path)));
+                        }
+                    }
+                    Err(e) => session.tell(e.to_string()),
+                }
+            }
             UiRequest::PasteClipboard { new_document, shown } => {
                 // a picture copied in another app; else our own copy
                 let image = arboard::Clipboard::new().and_then(|mut c| c.get_image());
