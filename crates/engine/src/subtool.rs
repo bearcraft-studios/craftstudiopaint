@@ -675,7 +675,8 @@ impl BrushTip {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spray {
     pub on: bool,
-    /// The particle size (when linked to the brush size: a percentage of it).
+    /// The particle size, pixels (when linked to the brush size: at the brush's set size, growing
+    /// and shrinking with each dab's size, as measured).
     pub size: Length,
     pub size_effector: Effector,
     pub size_linked: bool,
@@ -1048,7 +1049,7 @@ pub struct DualBrush {
     pub on: bool,
     pub mode: DualMode,
     pub apply_rgb: bool,
-    /// When linked to the main size: a percentage of it.
+    /// Pixels (when linked to the main size: at the main's set size, the two changed together).
     pub size: Length,
     pub size_effector: Effector,
     pub size_linked: bool,
@@ -1139,7 +1140,23 @@ impl BrushSettings {
     /// Sets the brush size in pixels (kept in pixels from then on).
     pub fn set_size_px(&mut self, px: f32) {
         if px.is_finite() {
+            let before = self.size_px();
             self.size = Length::px(px.clamp(MIN_SIZE, MAX_SIZE));
+            // sizes linked to the brush size change with it (measured: they keep their pixels at
+            // the set size)
+            let k = if before > 0.0 { self.size_px() / before } else { 1.0 };
+            if (k - 1.0).abs() > 1e-6 && k.is_finite() {
+                let scale = |l: &mut Length| l.value = (l.value * k).clamp(MIN_SIZE, MAX_SIZE);
+                if self.dual.size_linked {
+                    scale(&mut self.dual.size);
+                }
+                if self.dual.spray.size_linked {
+                    scale(&mut self.dual.spray.size);
+                }
+                if self.spray.size_linked {
+                    scale(&mut self.spray.size);
+                }
+            }
         }
     }
 

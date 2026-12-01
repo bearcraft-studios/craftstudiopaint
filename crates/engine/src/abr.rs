@@ -79,6 +79,32 @@ pub struct AbrDynamics {
     pub roundness_control: i32,
     pub roundness_jitter: f32,
     pub roundness_min: f32,
+    /// The scattering: on, how far (a share of the size: 1 is 100 %), what controls it, both
+    /// axes, how many a dab, the count's jitter (0..1) and control.
+    pub scatter_on: bool,
+    pub scatter: f32,
+    pub scatter_control: i32,
+    pub both_axes: bool,
+    pub count: f32,
+    pub count_jitter: f32,
+    pub count_control: i32,
+    /// The second brush's scattering: on, how far, both axes, how many a dab.
+    pub dual_scatter_on: bool,
+    pub dual_scatter: f32,
+    pub dual_both_axes: bool,
+    pub dual_count: f32,
+    /// The colour dynamics: on, dab by dab (else stroke by stroke), the hue's, saturation's and
+    /// brightness's jitters and the purity (shares, the purity -1..1), the jitter toward the
+    /// background colour, its control and least.
+    pub colour_on: bool,
+    pub colour_per_tip: bool,
+    pub hue_jitter: f32,
+    pub saturation_jitter: f32,
+    pub brightness_jitter: f32,
+    pub purity: f32,
+    pub fg_jitter: f32,
+    pub fg_control: i32,
+    pub fg_min: f32,
 }
 
 /// A preset's texture: a pattern from the file, grey, and how the preset uses it.
@@ -521,7 +547,7 @@ struct Preset {
 /// aren't the preset's: the samples they name come after the presets. Its texture comes after its
 /// brushes, so it goes to what was kept of the preset, and to the preset as it is still read.
 fn read_presets(data: &[u8]) -> (Vec<Preset>, Vec<String>) {
-    const KEYS: [&[u8]; 39] = [
+    const KEYS: [&[u8]; 50] = [
         b"brushPreset",
         b"Nm  TEXT",
         b"SpcnUntF#Prc",
@@ -564,6 +590,18 @@ fn read_presets(data: &[u8]) -> (Vec<Preset>, Vec<String>) {
         b"roundnessDynamicsObjc",
         b"brushGroupObjc",
         b"useScatterbool",
+        // colour dynamics and the scattering's own settings
+        b"useColorDynamicsbool",
+        b"clVrObjc",
+        b"H   UntF#Prc",
+        b"StrtUntF#Prc",
+        b"BrghUntF#Prc",
+        b"purityUntF#Prc",
+        b"colorDynamicsPerTipbool",
+        b"Cnt doub",
+        b"bothAxesbool",
+        b"countDynamicsObjc",
+        b"scatterDynamicsObjc",
     ];
     let (mut out, mut others) = (Vec::new(), Vec::new());
     // the preset being read, whether its brush is computed, and whether its brush is done
@@ -619,9 +657,44 @@ fn read_presets(data: &[u8]) -> (Vec<Preset>, Vec<String>) {
                 end(&p, computed, &mut done, &mut out);
                 in_dual = true;
             }
-            // the second brush ends at its scatter's switch or the objects after it
-            37 | 38 => in_dual = false,
+            // the scattering's switch (the preset's, or within the second brush its own)
+            38 => {
+                let later = Later::ScatterOn(in_dual, r.u8().is_some_and(|v| v != 0));
+                later.set(&mut p);
+                for kept in out.get_mut(first..).into_iter().flatten() {
+                    later.set(kept);
+                }
+            }
+            // the second brush ends at the objects after it
+            37 => in_dual = false,
             35 | 36 => controlled = Some(key),
+            // the colour dynamics and the scattering's numbers
+            39..=49 => {
+                let switch = |r: &mut Reader<'_>| r.u8().is_some_and(|v| v != 0);
+                let later = match key {
+                    39 => Later::ColourOn(switch(&mut r)),
+                    40 => {
+                        controlled = Some(40);
+                        continue;
+                    }
+                    41..=44 => Later::Colour(key, r.f64().map_or(0.0, |v| (v / 100.0) as f32)),
+                    45 => Later::ColourPerTip(switch(&mut r)),
+                    46 => Later::Count(in_dual, r.f64().map_or(1.0, |v| v as f32)),
+                    47 => Later::BothAxes(in_dual, switch(&mut r)),
+                    48 => {
+                        controlled = Some(48);
+                        continue;
+                    }
+                    _ => {
+                        controlled = Some(if in_dual { 149 } else { 49 });
+                        continue;
+                    }
+                };
+                later.set(&mut p);
+                for kept in out.get_mut(first..).into_iter().flatten() {
+                    later.set(kept);
+                }
+            }
             // its texture and dynamics, after its brushes
             9..=21 | 23..=31 => {
                 let switch = |r: &mut Reader<'_>| r.u8().is_some_and(|v| v != 0);
@@ -651,6 +724,9 @@ fn read_presets(data: &[u8]) -> (Vec<Preset>, Vec<String>) {
                         None => continue,
                     },
                     27 => match controlled {
+                        Some(of @ (49 | 149)) => {
+                            Later::Scatter(of == 149, percent(&mut r).map_or(0.0, |v| v.clamp(0.0, 10.0)))
+                        }
                         Some(of) => Later::Jitter(of, percent(&mut r).map_or(0.0, |v| v.clamp(0.0, 1.0))),
                         None => continue,
                     },
@@ -722,6 +798,16 @@ enum Later {
     DualSpacing(Option<f32>),
     DualDiameter(Option<f32>),
     DualSample(Option<String>),
+    /// The scattering's switch, how far, both axes and count (the second brush's when true).
+    ScatterOn(bool, bool),
+    Scatter(bool, f32),
+    BothAxes(bool, bool),
+    Count(bool, f32),
+    /// The colour dynamics: on, dab by dab, and the hue's (41), saturation's (42), brightness's
+    /// (43) jitter or the purity (44).
+    ColourOn(bool),
+    ColourPerTip(bool),
+    Colour(usize, f32),
 }
 
 impl Later {
@@ -745,15 +831,22 @@ impl Later {
             Later::Control(19, v) => d.opacity_control = *v,
             Later::Control(35, v) => d.angle_control = *v,
             Later::Control(36, v) => d.roundness_control = *v,
+            Later::Control(40, v) => d.fg_control = *v,
+            Later::Control(48, v) => d.count_control = *v,
+            Later::Control(49, v) => d.scatter_control = *v,
+            Later::Control(148 | 149, _) => {}
             Later::Control(_, v) => d.flow_control = *v,
             Later::Jitter(17, v) => d.size_jitter = *v,
             Later::Jitter(19, v) => d.opacity_jitter = *v,
             Later::Jitter(20, v) => d.flow_jitter = *v,
             Later::Jitter(35, v) => d.angle_jitter = *v,
             Later::Jitter(36, v) => d.roundness_jitter = *v,
+            Later::Jitter(40, v) => d.fg_jitter = *v,
+            Later::Jitter(48, v) => d.count_jitter = *v,
             Later::Minimum(19, v) => d.opacity_min = *v,
             Later::Minimum(20, v) => d.flow_min = *v,
             Later::Minimum(36, v) => d.roundness_min = *v,
+            Later::Minimum(40, v) => d.fg_min = *v,
             Later::Jitter(..) | Later::Minimum(..) => {}
             Later::ToolFlow(v) => d.tool_flow = *v,
             Later::DualOn(v) => p.dual_on = *v,
@@ -766,6 +859,20 @@ impl Later {
             }
             Later::DualDiameter(v) => p.dual_diameter = *v,
             Later::DualSample(v) => p.dual_sample.clone_from(v),
+            Later::ScatterOn(false, v) => d.scatter_on = *v,
+            Later::ScatterOn(true, v) => d.dual_scatter_on = *v,
+            Later::Scatter(false, v) => d.scatter = *v,
+            Later::Scatter(true, v) => d.dual_scatter = *v,
+            Later::BothAxes(false, v) => d.both_axes = *v,
+            Later::BothAxes(true, v) => d.dual_both_axes = *v,
+            Later::Count(false, v) => d.count = *v,
+            Later::Count(true, v) => d.dual_count = *v,
+            Later::ColourOn(v) => d.colour_on = *v,
+            Later::ColourPerTip(v) => d.colour_per_tip = *v,
+            Later::Colour(41, v) => d.hue_jitter = *v,
+            Later::Colour(42, v) => d.saturation_jitter = *v,
+            Later::Colour(43, v) => d.brightness_jitter = *v,
+            Later::Colour(_, v) => d.purity = *v,
         }
     }
 }
@@ -882,8 +989,11 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
         s.tip.direction.angle = degrees.rem_euclid(360.0);
     }
     if let Some(sp) = b.spacing {
+        // measured: the share times the tip picture's shorter side over its longer (4 % on a
+        // 115 x 82 tip: 2.852)
+        let aspect = b.tip.as_ref().map_or(1.0, |t| t.width.min(t.height) as f32 / t.width.max(t.height).max(1) as f32);
         s.stroke.gap = Gap::Fixed;
-        s.stroke.interval = (sp * 100.0).clamp(0.1, 2000.0);
+        s.stroke.interval = (sp * 100.0 * aspect).clamp(0.1, 2000.0);
     }
     let d = &b.dynamics;
     if let Some(f) = d.tool_flow {
@@ -950,8 +1060,68 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
             s.tip.thickness_effector = Effector::random(least);
         }
     }
-    // the second brush (measured: on, linked to the size as a share of it, the file's mode, its
-    // tip flipped at random when the file flips it)
+    // the scattering (measured): the brush's size the diameter times the scatter, the spraying
+    // effect on, its particles the diameter (linked), as many a dab as the count, the deviation 50
+    // on both axes; the count's jitter and the controls as dynamics
+    if d.scatter_on {
+        use crate::subtool::Length;
+        s.set_size_px((size * d.scatter).max(crate::subtool::MIN_SIZE));
+        s.spray.on = true;
+        s.spray.size = Length::px(size.clamp(crate::subtool::MIN_SIZE, crate::subtool::MAX_SIZE));
+        s.spray.size_linked = d.scatter > 0.0;
+        s.spray.density = d.count.round().clamp(1.0, 16.0);
+        s.spray.bias = if d.both_axes { 50.0 } else { 0.0 };
+        if d.count_jitter > 0.0 {
+            s.spray.density_effector = Effector::random((1.0 - d.count_jitter).clamp(0.0, 1.0));
+        }
+        if d.count_control == 2 {
+            s.spray.density_effector.on |= crate::dynamics::PRESSURE;
+            s.spray.density_effector.pressure_min = 0.0;
+        }
+        if d.scatter_control == 2 {
+            s.size_effector = Effector::pressure(0.0);
+        }
+        s.spray.direction.sources = direction::RANDOM | direction::WHOLE_SPRAY | 0x1;
+    }
+    // the colour dynamics (measured): dab by dab or stroke by stroke; the hue's jitter in degrees
+    // (100 % 180°), the saturation's (or with none, the purity as a fixed change), the brightness's,
+    // the jitter toward the background colour (random, or by pressure)
+    if d.colour_on {
+        let j = &mut s.jitter;
+        let hue = d.hue_jitter * 180.0;
+        let (sat, sat_random) =
+            if d.saturation_jitter > 0.0 { (d.saturation_jitter * 100.0, true) } else { (d.purity * 100.0, false) };
+        let bri = d.brightness_jitter * 100.0;
+        if d.colour_per_tip {
+            j.per_dab = true;
+            j.hue = hue.clamp(0.0, 180.0);
+            j.saturation = sat.clamp(-100.0, 100.0);
+            j.luminosity = bri.clamp(0.0, 100.0);
+            if !sat_random {
+                j.saturation_effector = Effector::off();
+            }
+        } else {
+            j.per_stroke = true;
+            j.stroke_hue = hue.clamp(0.0, 180.0);
+            j.stroke_saturation = sat.clamp(-100.0, 100.0);
+            j.stroke_luminosity = bri.clamp(0.0, 100.0);
+        }
+        if d.fg_control == 2 {
+            j.per_dab = true;
+            j.sub_colour = 100.0;
+            j.sub_colour_effector =
+                Effector { pressure_curve: crate::curve::Curve::falling(), ..Effector::pressure(0.0) };
+            j.target = crate::subtool::JitterTarget::Both;
+        } else if d.fg_jitter > 0.0 {
+            j.per_dab = true;
+            j.sub_colour = (d.fg_jitter * 100.0).clamp(0.0, 100.0);
+            j.sub_colour_effector = Effector::random(0.0);
+            j.target = crate::subtool::JitterTarget::Both;
+        }
+    }
+    // the second brush (measured: on, linked, the file's mode, its tip flipped at random when the
+    // file flips it; its size the diameter, times its scatter when that is on, the spraying effect
+    // then on as the main's)
     if let Some(dual) = &b.dual {
         use crate::subtool::{DualBrush, Flip, Length};
         let rgba: Vec<u8> = dual.tip.pixels.iter().flat_map(|&v| [0, 0, 0, v]).collect();
@@ -961,13 +1131,24 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
         second.on = true;
         second.mode = dual_mode(dual.mode.as_deref());
         second.size_linked = true;
-        second.size = Length::px((own / size * 100.0).clamp(1.0, 1000.0));
+        let scattered = d.dual_scatter_on && d.dual_scatter > 0.0;
+        let px = if scattered { own * d.dual_scatter } else { own };
+        second.size = Length::px(px.clamp(crate::subtool::MIN_SIZE, crate::subtool::MAX_SIZE));
+        if scattered {
+            second.spray.on = true;
+            second.spray.size = Length::px(own.clamp(crate::subtool::MIN_SIZE, crate::subtool::MAX_SIZE));
+            second.spray.size_linked = true;
+            second.spray.density = d.dual_count.round().clamp(1.0, 16.0);
+            second.spray.bias = if d.dual_both_axes { 50.0 } else { 0.0 };
+        }
         if let Some(id) = materials::add_tip(picture, &format!("{} (2)", b.name)) {
             second.tip.pictures = vec![id];
         }
         if let Some(sp) = dual.spacing {
+            let t = &dual.tip;
+            let aspect = t.width.min(t.height) as f32 / t.width.max(t.height).max(1) as f32;
             second.stroke.gap = Gap::Fixed;
-            second.stroke.interval = (sp * 100.0).clamp(0.1, 2000.0);
+            second.stroke.interval = (sp * 100.0 * aspect).clamp(0.1, 2000.0);
         }
         if dual.flip {
             second.tip.flip_horizontal = Flip::Random;
@@ -1258,13 +1439,26 @@ mod tests {
             }),
         };
         let s = settings_of(&brush, ToolKind::Pen);
-        // measured: the second brush on, linked, as a share of the size (54 of 64: 84.4 %), its
-        // file's mode, flipped at random
+        // measured: the second brush on, linked, its diameter (its scatter off), its file's mode,
+        // flipped at random
         assert!(s.dual.on && s.dual.size_linked && s.dual.mode == DualMode::ColorBurn);
-        assert!((s.dual.size.pixels() - 84.375).abs() < 0.01);
+        assert!((s.dual.size.pixels() - 54.0).abs() < 0.01);
+        assert!(!s.dual.spray.on);
         assert_eq!(s.dual.tip.flip_horizontal, Flip::Random);
         assert_eq!(s.dual.tip.pictures.len(), 1);
         assert!((s.dual.stroke.interval - 10.0).abs() < 1e-4);
+        // measured: with its scatter on (135 %), its size the diameter times it (62.5: 84.375), its
+        // particles the diameter, as many as its count, the deviation 50 on both axes
+        let mut scattered = brush.clone();
+        scattered.dual.as_mut().unwrap().diameter = Some(62.5);
+        scattered.dynamics.dual_scatter_on = true;
+        scattered.dynamics.dual_scatter = 1.35;
+        scattered.dynamics.dual_count = 3.0;
+        scattered.dynamics.dual_both_axes = true;
+        let t = settings_of(&scattered, ToolKind::Pen);
+        assert!((t.dual.size.pixels() - 84.375).abs() < 0.01);
+        assert!(t.dual.spray.on && t.dual.spray.size_linked && (t.dual.spray.size.pixels() - 62.5).abs() < 0.01);
+        assert_eq!((t.dual.spray.density, t.dual.spray.bias), (3.0, 50.0));
         // the jitters as random from their least, the angle along the line and at random
         assert!(s.size_effector.on & RANDOM != 0 && (s.size_effector.random_min - 0.7).abs() < 1e-6);
         assert!(s.ink.opacity_effector.on & RANDOM != 0 && (s.ink.opacity_effector.random_min - 0.8).abs() < 1e-6);
@@ -1492,5 +1686,53 @@ mod tests {
                 s.tip.direction.sources
             );
         }
+    }
+
+    #[test]
+    fn a_presets_scattering_colour_dynamics_and_spacing_map_as_measured() {
+        use crate::subtool::ToolKind;
+        let brush = AbrBrush {
+            name: "Scattered".into(),
+            tip: Some(AbrTip { name: "t".into(), spacing: None, width: 115, height: 82, pixels: vec![200; 115 * 82] }),
+            spacing: Some(0.04),
+            angle: 0.0,
+            roundness: None,
+            hardness: None,
+            diameter: Some(25.0),
+            texture: None,
+            dynamics: AbrDynamics {
+                scatter_on: true,
+                scatter: 2.0,
+                both_axes: true,
+                count: 4.0,
+                count_jitter: 0.5,
+                colour_on: true,
+                colour_per_tip: true,
+                hue_jitter: 0.5,
+                saturation_jitter: 0.4,
+                fg_jitter: 0.6,
+                ..AbrDynamics::default()
+            },
+            dual: None,
+        };
+        let s = settings_of(&brush, ToolKind::Pen);
+        // measured: the size the diameter times the scatter (25 x 200 %), spraying with particles
+        // of the diameter (linked), 4 a dab (random from half), the deviation 50 on both axes
+        assert!((s.size_px() - 50.0).abs() < 0.01);
+        assert!(s.spray.on && s.spray.size_linked && (s.spray.size.pixels() - 25.0).abs() < 0.01);
+        assert_eq!((s.spray.density, s.spray.bias), (4.0, 50.0));
+        assert!((s.spray.density_effector.random_min - 0.5).abs() < 1e-6);
+        // measured: the colour dab by dab, the hue 90 degrees (50 %), the saturation 40 at random,
+        // 60 % toward the background colour at random on both colours
+        assert!(s.jitter.per_dab && (s.jitter.hue - 90.0).abs() < 1e-4 && (s.jitter.saturation - 40.0).abs() < 1e-4);
+        assert!((s.jitter.sub_colour - 60.0).abs() < 1e-4);
+        // measured: the interval the spacing times the tip's shorter side over its longer
+        assert!((s.stroke.interval - 4.0 * 82.0 / 115.0).abs() < 1e-3, "{}", s.stroke.interval);
+        // a purity with no saturation jitter: a fixed change (measured: 50 -> 50, random off)
+        let mut pure = brush.clone();
+        pure.dynamics.saturation_jitter = 0.0;
+        pure.dynamics.purity = 0.5;
+        let p = settings_of(&pure, ToolKind::Pen);
+        assert!((p.jitter.saturation - 50.0).abs() < 1e-4 && !p.jitter.saturation_effector.is_on());
     }
 }

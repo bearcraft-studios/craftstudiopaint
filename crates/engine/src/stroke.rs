@@ -164,8 +164,9 @@ pub struct Ribbon {
     pub reach: f32,
 }
 
-/// Dabs a second (continuous spraying, when the pen stays still). (A placeholder until measured.)
-pub const CONTINUOUS_RATE: f64 = 30.0;
+/// Continuous spraying while no samples come: dabs a second (measured: about one every 200 ms;
+/// while the pen sends samples standing still, each lays one).
+pub const CONTINUOUS_RATE: f64 = 5.0;
 /// Starting and ending by speed: the lengths shrink on slow strokes, to nothing at this speed
 /// (canvas pixels a second) and growing by the second number's share for every pixel a second
 /// above it (measured: a 200 px start and end on strokes at 200, 600 and 1500 px/s came out
@@ -315,10 +316,31 @@ impl StrokeEngine {
             return Vec::new();
         }
         let s = sample.tidied();
+        // continuous spraying: a sample that doesn't move lays a dab where the pen stands
+        // (measured: 20 samples a dab each, however fast they come)
+        let still = self.s.stroke.continuous && self.last_raw.is_some_and(|l| l.x == s.x && l.y == s.y);
         let speed = self.measure_speed(&s);
         self.stabilize(&s, speed);
         self.last_raw = Some(s);
-        self.smooth(false)
+        let mut out = self.smooth(false);
+        if self.s.stroke.continuous {
+            if still {
+                out.extend(self.spray_still());
+            }
+            self.sprayed = s.time;
+        }
+        out
+    }
+
+    /// One continuous spraying dab (and the second brush's) where the pen stands.
+    fn spray_still(&mut self) -> Vec<Dab> {
+        let Some(at) = self.path.last().copied() else { return Vec::new() };
+        let still = PathPoint { speed: 0.0, ..at };
+        let mut out = self.main_walker.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom);
+        if let Some(w) = self.dual_walker.as_mut() {
+            out.extend(w.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom));
+        }
+        out
     }
 
     /// The stroke's end as it would be laid were the pen lifted now: the points still waiting for
@@ -348,11 +370,7 @@ impl StrokeEngine {
         self.sprayed += n / CONTINUOUS_RATE;
         let mut out = Vec::new();
         for _ in 0..(n as usize).min(30) {
-            let still = PathPoint { speed: 0.0, ..at };
-            out.extend(self.main_walker.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom));
-            if let Some(w) = self.dual_walker.as_mut() {
-                out.extend(w.dabs_at(&self.s, &still, None, self.main, self.sub, self.zoom));
-            }
+            out.extend(self.spray_still());
         }
         out
     }
@@ -594,7 +612,8 @@ impl Walker {
             return main;
         }
         let d = &s.dual;
-        let size = if d.size_linked { main * d.size.pixels() / 100.0 } else { d.size.pixels() };
+        // linked: its pixels at the main's set size, following the main's size on the screen
+        let size = if d.size_linked { d.size.pixels() * main / s.size_px().max(1e-3) } else { d.size.pixels() };
         size.clamp(crate::subtool::MIN_SIZE, crate::subtool::MAX_SIZE)
     }
 
@@ -744,7 +763,8 @@ impl Walker {
             dual: self.dual,
         };
         if spray.on {
-            return self.spray_particles(spray, tip, stroke, base, p, line, &io);
+            let set = self.base_size(s, zoom);
+            return self.spray_particles(spray, tip, stroke, base, p, line, &io, set);
         }
         let Some((picture, reversed)) = self.pick(tip, stroke) else { return Vec::new() };
         let (flip_x, flip_y) = (self.flip(tip.flip_horizontal, reversed), self.flip(tip.flip_vertical, reversed));
@@ -822,17 +842,24 @@ impl Walker {
         p: &PathPoint,
         line: f32,
         io: &dyn Fn(u32) -> f32,
+        set: f32,
     ) -> Vec<Dab> {
         let input = Input { pressure: p.pressure, tilt: p.tilt, velocity: velocity(p.speed), random: self.rng.unit() };
         let size = base.radius * 2.0;
-        let particle = if spray.size_linked { size * spray.size.pixels() / 100.0 } else { spray.size.pixels() };
+        // linked: the particle's pixels at the brush's set size, growing and shrinking with the dab
+        // (measured: 5 px particles at a 200 px brush)
+        let set = set.max(1e-3);
+        let particle = if spray.size_linked { spray.size.pixels() * size / set } else { spray.size.pixels() };
         let density = spray.density * spray.density_effector.factor(&input) * io(target::PARTICLE_DENSITY);
         // a fraction of a particle comes or not by chance
         let whole = density.max(0.0).floor();
         let count = (whole as usize + usize::from(self.rng.unit() < density - whole)).min(64);
         // the fixed spray scatters the same way at every dab
         let mut scatter = if spray.fixed { Random::new(0xF1ED) } else { Random::new(self.rng.next_u64()) };
-        let spread = 0.5 * 4f32.powf((spray.bias / 100.0).clamp(-1.0, 1.0));
+        // measured: deviation 0 spreads them evenly over the disc (r = R u^0.5), +100 packs them in
+        // (mean 0.25 of the radius: u^3), -100 puts every one on the rim (u^0)
+        let bias = (spray.bias / 100.0).clamp(-1.0, 1.0);
+        let spread = if bias >= 0.0 { 0.5 + 2.5 * bias } else { 0.5 * (1.0 + bias) };
         let mut out = Vec::new();
         for _ in 0..count {
             let input = Input { random: scatter.unit(), ..input };
@@ -1776,9 +1803,15 @@ mod tests {
         s.stroke.continuous = true;
         let mut e = engine(&s);
         e.add(Sample::new(5.0, 5.0, 1.0, 0.0));
+        // measured: with no samples, about one every 200 ms
         let held = e.tick(1.0);
-        assert_eq!(held.len(), 30);
+        assert_eq!(held.len(), 5);
         assert!(held.iter().all(|d| d.x == 5.0 && d.y == 5.0));
+        // each sample standing still lays one, however fast they come (20 samples: 20 dabs)
+        let mut e = engine(&s);
+        e.add(Sample::new(5.0, 5.0, 1.0, 0.0));
+        let n: usize = (1..=20).map(|k| e.add(Sample::new(5.0, 5.0, 1.0, f64::from(k) * 0.005)).len()).sum();
+        assert_eq!(n, 20);
         s.stroke.continuous = false;
         let mut e = engine(&s);
         e.add(Sample::new(5.0, 5.0, 1.0, 0.0));
@@ -1786,19 +1819,57 @@ mod tests {
     }
 
     #[test]
+    fn the_sprays_deviation_and_linked_particles_as_measured() {
+        let spray_at = |bias: f32| {
+            let mut s = flat(200.0);
+            s.spray.on = true;
+            s.spray.size = Length::px(8.0);
+            s.spray.density = 16.0;
+            s.spray.bias = bias;
+            // the pen held still with continuous spraying: a dab a sample, all round one point
+            s.stroke.continuous = true;
+            let mut e = engine(&s);
+            let mut dabs = e.add(Sample::new(500.0, 500.0, 1.0, 0.0));
+            for k in 1..40 {
+                dabs.extend(e.add(Sample::new(500.0, 500.0, 1.0, f64::from(k) * 0.01)));
+            }
+            dabs.iter().map(|d| ((d.x - 500.0).hypot(d.y - 500.0) / 100.0, d.radius)).collect::<Vec<_>>()
+        };
+        // measured: -100 puts every particle on the rim
+        let rim = spray_at(-100.0);
+        assert!(!rim.is_empty() && rim.iter().all(|(r, _)| (r - 1.0).abs() < 0.01));
+        // measured: +100 packs them in (mean 0.25 of the radius), 0 spreads them over the disc (0.67)
+        let mean = |v: &[(f32, f32)]| v.iter().map(|(r, _)| r).sum::<f32>() / v.len() as f32;
+        assert!((mean(&spray_at(100.0)) - 0.25).abs() < 0.06, "{}", mean(&spray_at(100.0)));
+        assert!((mean(&spray_at(0.0)) - 0.667).abs() < 0.06);
+        // a linked particle size is its pixels at the brush's set size (measured: 5 px at 200)
+        let mut s = flat(200.0);
+        s.spray.on = true;
+        s.spray.size = Length::px(5.0);
+        s.spray.size_linked = true;
+        let mut e = engine(&s);
+        let d = e.add(Sample::new(500.0, 500.0, 1.0, 0.0));
+        assert!(d.iter().all(|d| (d.radius - 2.5).abs() < 1e-3), "{:?}", d.first().map(|d| d.radius));
+    }
+
+    #[test]
     fn the_second_brush_lays_its_own_dabs() {
         let mut s = flat(20.0);
         s.dual.on = true;
         s.dual.size_linked = true;
-        s.dual.size = Length::px(50.0);
+        s.dual.size = Length::px(10.0);
         s.dual.stroke.gap = Gap::Wide;
         let mut e = engine(&s);
         let dabs = line(&mut e, 0.0, 100.0, 0.0, 100.0, 1000.0, 1.0);
         let (dual, main): (Vec<Dab>, Vec<Dab>) = dabs.into_iter().partition(|d| d.dual);
         assert_eq!(main.len(), 63);
-        // 10 px dabs (half the main size) every 1.2 px (the wide gap)
+        // 10 px dabs (its own pixels at the main's set size) every 1.2 px (the wide gap)
         assert!((dual[0].radius - 5.0).abs() < 1e-4);
         assert_eq!(dual.len(), 84);
+        // linked: the main's size halved halves it (measured: they keep their pixels together)
+        let mut half = s.clone();
+        half.set_size_px(10.0);
+        assert!((half.dual.size.pixels() - 5.0).abs() < 1e-4);
         // the main dabs carry the opacity; the second's are masks
         assert!(dual.iter().all(|d| d.opacity == 1.0));
     }
