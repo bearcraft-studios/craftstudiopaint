@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
@@ -149,7 +150,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             when (r) {
                 is UiRequest.Open -> open.launch(arrayOf("*/*"))
                 is UiRequest.OpenPicture -> openPicture.launch(arrayOf("image/png", "image/jpeg"))
-                is UiRequest.OpenLocation -> openFile(context, vm, Uri.parse(r.location))
+                is UiRequest.OpenLocation -> openFile(context, vm, r.location.toUri())
                 is UiRequest.PasteClipboard -> pasteClipboard(context, vm, r.newDocument, r.shown)
                 is UiRequest.ClaimClipboard -> {
                     // our own copy is what pastes now: the system's clipboard lets go of a picture
@@ -158,7 +159,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.Save -> {
                     val known = r.location
                     if (!r.ask && known != null) {
-                        saveFile(context, vm, Uri.parse(known), r.kind)
+                        saveFile(context, vm, known.toUri(), r.kind)
                     } else {
                         when (r.kind) {
                             FileKind.PROJECT -> saveProject.launch(r.name)
