@@ -39,6 +39,8 @@ pub enum Action {
     PreviewZoom(u8),
     /// A palette shown (the layer palette's menu's Show lines).
     ShowPalette(super::layout::Palette),
+    /// The text list's Backspace: the character before the caret (or the selection) goes.
+    TextListBackspace,
     Preferences,
     About,
     Quit,
@@ -392,6 +394,10 @@ pub enum Hit {
     Choice(ChoiceId),
     /// An item of the open list.
     PopupItem(u16),
+    /// The text list's character (its code point): typed at the caret.
+    TextListChar(u32),
+    /// The text list's block list.
+    TextListBlock(u8),
     BrushPreset(u8),
     Swatch(u16),
     /// A tile of the colour history.

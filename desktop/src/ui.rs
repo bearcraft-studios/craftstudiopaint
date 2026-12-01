@@ -36,6 +36,8 @@ pub struct UiState {
     field_open: bool,
     /// The characters last reported selected in it.
     field_selection: Option<(u32, u32)>,
+    /// The last selection of the canvas text the field took from the core.
+    field_select_version: u64,
     /// The app should close.
     pub quit: bool,
     /// No system dialogs (the headless snapshot).
@@ -199,6 +201,17 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                 .margin(egui::Margin::symmetric(4, 2))
                 .min_size(rect.size());
             let output = ui.allocate_ui(rect.size(), |ui| edit.show(ui)).inner;
+            // characters selected on the canvas (a drag over the text): the field selects them
+            if f.select_version != state.field_select_version {
+                state.field_select_version = f.select_version;
+                let mut s = output.state.clone();
+                s.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(f.select_from as usize),
+                    egui::text::CCursor::new(f.select_to as usize),
+                )));
+                s.store(ui.ctx(), output.response.response.id);
+                state.field_selection = Some((f.select_from, f.select_to));
+            }
             let response = output.response.response;
             if !state.field_open {
                 response.request_focus();

@@ -51,6 +51,7 @@ pub mod item {
     pub const TEXT_ANTI_ALIASING: u32 = 7060;
     pub const TEXT_LIST: u32 = 7061;
     pub const CIRCULAR: u32 = 7062;
+    pub const JUSTIFY: u32 = 7063;
     pub const TARGET_COLOUR: u32 = 5300;
 }
 
@@ -301,6 +302,7 @@ impl TextTool {
             STYLE,
             ALIGNMENT,
             WRAP,
+            JUSTIFY,
             DIRECTION,
             TEXT_ANTI_ALIASING,
             TEXT_LIST,

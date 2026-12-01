@@ -185,6 +185,11 @@ pub struct TextField {
     pub caret: u32,
     /// Enter makes a new line (a text typed on the canvas) rather than finishing.
     pub multiline: bool,
+    /// Characters selected on the canvas (from, to, counted in characters): when
+    /// `select_version` changes, the field selects them too.
+    pub select_from: u32,
+    pub select_to: u32,
+    pub select_version: u64,
 }
 
 /// One frame of the interface: its shapes in painting order, the canvas window's place and the
@@ -303,6 +308,8 @@ pub struct Ui {
     pub(crate) export_options: crate::files::ExportOptions,
     /// Batch export's last folder (the system's address for it, how it reads).
     pub(crate) batch_folder: Option<(String, String)>,
+    /// The text list open (while a text is typed): under its row, showing this block.
+    pub(crate) text_list: Option<(R, u8)>,
     /// Every open document in the tab bar's order (empty while one alone is open; the shown one's
     /// entry holds no editor) and which is shown.
     pub(crate) tabs: Vec<DocTab>,
@@ -393,6 +400,7 @@ impl Ui {
             duplicating: None,
             export_options: crate::files::ExportOptions::default(),
             batch_folder: None,
+            text_list: None,
             tabs: Vec::new(),
             active_tab: 0,
             recent: Vec::new(),
@@ -576,6 +584,12 @@ impl Ui {
     /// Takes up the tool palette's slot `i` (as a press on it does; the apps' snapshots).
     pub fn take_slot(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
         self.select_slot(e, t, i);
+    }
+
+    /// Opens the text list under its row (as a press on it does; the snapshots).
+    pub fn open_text_list(&mut self, e: &mut Editor, t: &mut Touches) {
+        self.frame(e, t);
+        self.activate(e, t, Hit::Choice(ChoiceId::Prop(craftstudiopaint_engine::optools::item::TEXT_LIST)));
     }
 
     /// Takes the comic tool's group `i` (as a press on its button does; the snapshots).
@@ -941,7 +955,9 @@ impl Ui {
                             | Hit::ColourSquare
                             | Hit::TextHandle(_)
                             | Hit::TextTurn
-                            | Hit::Act(Action::TextDone | Action::TextCancel)
+                            | Hit::Act(Action::TextDone | Action::TextCancel | Action::TextListBackspace)
+                            | Hit::TextListChar(_)
+                            | Hit::TextListBlock(_)
                     );
                 if self.field.is_some() && !matches!(hit, Hit::Field(_)) && !keeps {
                     self.field_done(e, true);
@@ -1277,6 +1293,14 @@ impl Ui {
         }
     }
 
+    /// The canvas text's field takes the text as the core changed it (the text list).
+    fn sync_canvas_field(&mut self, e: &Editor) {
+        if let (Some((FieldId::CanvasText, text)), Some(t)) = (self.field.as_mut(), e.editing_text_box()) {
+            text.clone_from(&t.text);
+        }
+        self.bump();
+    }
+
     /// The field being typed in, where it shows.
     fn text_field(&self, e: &Editor) -> Option<TextField> {
         let (id, text) = self.field.as_ref()?;
@@ -1307,6 +1331,9 @@ impl Ui {
                 background: 0,
                 caret: theme::opaque(colour),
                 multiline: true,
+                select_from: e.text_selection().map_or(0, |s| s.0) as u32,
+                select_to: e.text_selection().map_or(0, |s| s.1) as u32,
+                select_version: e.text_select_version(),
             });
         }
         Some(TextField {
@@ -1321,6 +1348,9 @@ impl Ui {
             background: theme::opaque(th.list),
             caret: theme::opaque(th.text),
             multiline: false,
+            select_from: 0,
+            select_to: 0,
+            select_version: 0,
         })
     }
 
@@ -1411,6 +1441,26 @@ impl Ui {
             }
             Hit::Toggle(id) => self.toggle(e, id),
             Hit::Choice(ChoiceId::Prop(crate::detail::item::TARGETS)) => self.targets = true,
+            // the text list: a character map under its row (measured), the button again closes it
+            Hit::Choice(ChoiceId::Prop(craftstudiopaint_engine::optools::item::TEXT_LIST)) => {
+                let anchor = self.hits.iter().find_map(|(r, h)| (*h == hit).then_some(*r)).unwrap_or_default();
+                self.text_list = match self.text_list {
+                    Some(_) => None,
+                    None if e.editing_text_box().is_some() => Some((anchor, 0)),
+                    None => None,
+                };
+            }
+            Hit::TextListBlock(b) => {
+                if let Some((anchor, _)) = self.text_list {
+                    self.text_list = Some((anchor, b));
+                }
+            }
+            Hit::TextListChar(c) => {
+                if let Some(ch) = char::from_u32(c) {
+                    e.type_into_editing_text(Some(ch));
+                    self.sync_canvas_field(e);
+                }
+            }
             Hit::Choice(id) => {
                 let anchor = self.hits.iter().find_map(|(r, h)| (*h == hit).then_some(*r)).unwrap_or_default();
                 let (items, selected) = self.choices(e, id);
@@ -1646,6 +1696,10 @@ impl Ui {
             }
             Action::BatchFolder => self.requests.push(UiRequest::ChooseFolder),
             Action::ShowPalette(p) => self.show_palette(e, p),
+            Action::TextListBackspace => {
+                e.type_into_editing_text(None);
+                self.sync_canvas_field(e);
+            }
             Action::PreviewZoom(k) => {
                 let doc = e.document();
                 if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {

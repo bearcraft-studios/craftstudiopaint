@@ -340,6 +340,15 @@ private fun iconBitmap(icon: Icon, px: Int): ImageBitmap {
 @Composable
 private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
     var value by remember(f.x, f.y) { mutableStateOf(TextFieldValue(f.text, TextRange(f.text.length))) }
+    // characters selected on the canvas (a drag over the text): the field selects them too
+    var selectVersion by remember { mutableStateOf(f.selectVersion) }
+    if (f.selectVersion != selectVersion) {
+        selectVersion = f.selectVersion
+        // the core's text too (a character typed from the text list)
+        val t = f.text
+        val at = { k: UInt -> runCatching { t.offsetByCodePoints(0, k.toInt().coerceIn(0, t.codePointCount(0, t.length))) }.getOrDefault(t.length) }
+        value = TextFieldValue(t, TextRange(at(f.selectFrom), at(f.selectTo)))
+    }
     val focus = remember { FocusRequester() }
     val done = { commit: Boolean ->
         vm.session.fieldDone(commit)

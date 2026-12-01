@@ -1615,3 +1615,36 @@ fn a_pdf_goes_through_batch_export_its_settings_and_its_information_into_the_fol
         kind: FileKind::Png
     }));
 }
+
+#[test]
+fn the_text_list_types_a_character_at_the_caret_and_backspace_takes_one() {
+    use craftstudiopaint_engine::optools::item;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Text");
+    let c = r.ui.canvas_rect();
+    r.click_at(c.x + 200.0, c.y + 200.0);
+    assert!(r.frame().field.is_some());
+    r.ui.set_field_text(&mut r.e, "Hello there".into());
+    r.ui.set_field_selection(&mut r.e, 8, 8);
+    assert_eq!(r.e.editing_text_box().map(|t| t.text.as_str()), Some("Hello there"));
+    r.ui.show_palette(&mut r.e, crate::ui::Palette::ToolSettings);
+    assert_eq!(r.e.editing_text_box().map(|t| t.text.as_str()), Some("Hello there"), "after showing the palette");
+    // the text list's row opens the character map (measured: Basic Latin first)
+    r.click(Hit::Choice(ChoiceId::Prop(item::TEXT_LIST)));
+    assert_eq!(r.ui.text_list.map(|t| t.1), Some(0));
+    assert_eq!(r.e.editing_text_box().map(|t| t.text.as_str()), Some("Hello there"), "after opening the list");
+    let version = r.frame().field.map(|f| f.select_version).unwrap();
+    r.click(Hit::TextListChar(u32::from('&')));
+    assert_eq!(r.e.editing_text_box().map(|t| t.text.as_str()), Some("Hello th&ere"));
+    // the field takes the text and the caret after the character
+    let f = r.frame().field.unwrap();
+    assert_eq!((f.text.as_str(), f.select_from, f.select_to), ("Hello th&ere", 9, 9));
+    assert!(f.select_version > version);
+    r.click(Hit::Act(Action::TextListBackspace));
+    assert_eq!(r.e.editing_text_box().map(|t| t.text.as_str()), Some("Hello there"));
+    // the next block, then closed again by its row
+    r.click(Hit::TextListBlock(1));
+    assert_eq!(r.ui.text_list.map(|t| t.1), Some(1));
+    r.click(Hit::Choice(ChoiceId::Prop(item::TEXT_LIST)));
+    assert!(r.ui.text_list.is_none());
+}

@@ -104,6 +104,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             menu_panel(&mut out, ui, &item.sub, panel.right() - 2.0, y - MENU_PAD, Some(s), th);
         }
     }
+    if let Some((anchor, block)) = ui.text_list
+        && e.editing_text_box().is_some()
+    {
+        text_list(&mut out, ui, e, anchor, block, th);
+    }
     if let Some(p) = ui.popup.clone() {
         if p.fonts {
             font_list(&mut out, ui, &p, th);
@@ -438,6 +443,82 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
         out.hit(r, hit);
     }
     panel
+}
+
+/// The text list's blocks (the standard's names and first code points), from Basic Latin.
+pub const TEXT_BLOCKS: [(&str, u32); 10] = [
+    ("Basic Latin", 0x20),
+    ("Latin-1 Supplement", 0xA0),
+    ("Latin Extended-A", 0x100),
+    ("Greek and Coptic", 0x370),
+    ("Cyrillic", 0x400),
+    ("General Punctuation", 0x2000),
+    ("Arrows", 0x2190),
+    ("Geometric Shapes", 0x25A0),
+    ("Hiragana", 0x3040),
+    ("Katakana", 0x30A0),
+];
+
+/// The text list (measured: 448 x 307 units under its row; the block and the font at the top, 16
+/// characters a row in a white grid, the shown range and Backspace at the foot).
+fn text_list(out: &mut Out, ui: &Ui, e: &Editor, anchor: R, block: u8, th: &Theme) {
+    let (w, h) = (448.0, 307.0);
+    let a = ui.area;
+    let x = anchor.x.min(a.right() - w).max(a.x);
+    let y = if anchor.bottom() + h <= a.bottom() { anchor.bottom() } else { (anchor.y - h).max(a.y) };
+    let panel = R::new(x, y, w, h);
+    out.rect_a(R::new(x + 3.0, y + 3.0, w, h), 0x4000_0000, 0.0);
+    out.rect(panel, th.bar);
+    out.outline(panel, th.menu_rim, 1.0, 0.0);
+    out.hit(panel, Hit::Block);
+    let (name, first) = TEXT_BLOCKS.get(usize::from(block)).copied().unwrap_or(("Basic Latin", 0x20));
+    // the block (a press takes the next) and the face (the text's own: greyed)
+    let block_r = R::new(x + 4.0, y + 4.0, 216.0, 18.0);
+    out.round(block_r, th.field, 2.0);
+    out.text(R::new(block_r.x, block_r.y, block_r.w - 16.0, block_r.h), name, layout::TEXT, th.text, Align::Centre);
+    out.icon(R::new(block_r.right() - 16.0, block_r.y, 14.0, block_r.h), Icon::ChevronDown, 12.0, th.icon);
+    out.hit(block_r, Hit::TextListBlock(((usize::from(block) + 1) % TEXT_BLOCKS.len()) as u8));
+    let face_r = R::new(x + 225.0, y + 4.0, 216.0, 18.0);
+    out.round(face_r, th.field, 2.0);
+    let face = e
+        .editing_text_box()
+        .map_or_else(String::new, |t| craftstudiopaint_engine::fonts::chosen(&t.font).info.display());
+    out.text(R::new(face_r.x, face_r.y, face_r.w - 16.0, face_r.h), face, layout::TEXT, th.text, Align::Centre);
+    out.icon(R::new(face_r.right() - 16.0, face_r.y, 14.0, face_r.h), Icon::ChevronDown, 12.0, th.icon_disabled);
+    // the grid: 9 rows of 16 from the block's first character
+    let grid = R::new(x + 4.0, y + 26.0, 433.0, 252.0);
+    out.rect(grid, 0xFFFFFF);
+    out.rect(R::new(grid.right() + 1.0, grid.y, 6.0, grid.h), th.scroll_track);
+    let (cw, ch) = (grid.w / 16.0, grid.h / 9.0);
+    for k in 0..144u32 {
+        let code = first + k;
+        let cell = R::new(grid.x + (k % 16) as f32 * cw, grid.y + (k / 16) as f32 * ch, cw, ch);
+        let shown = char::from_u32(code).filter(|c| !c.is_control());
+        match shown {
+            Some(c) => {
+                out.text(cell, c.to_string(), 16.0, 0x000000, Align::Centre);
+                out.hit(cell, Hit::TextListChar(code));
+            }
+            None => {
+                // no character: a crossed box (measured)
+                let b = R::new(cell.x + 2.0, cell.y + 3.0, cell.w - 4.0, cell.h - 6.0);
+                out.outline(b, 0xB0B0B0, 1.0, 0.0);
+                out.line(b.x, b.y, b.right(), b.bottom(), 0xB0B0B0, 1.0);
+                out.line(b.right(), b.y, b.x, b.bottom(), 0xB0B0B0, 1.0);
+            }
+        }
+    }
+    out.text(
+        R::new(x + 6.0, y + 282.0, 260.0, 20.0),
+        format!("Unicode: 0x{first:04X} - 0x{:04X}", first + 143),
+        layout::TEXT,
+        th.text,
+        Align::Left,
+    );
+    let back = R::new(x + w - 86.0, y + h - 24.0, 81.0, 20.0);
+    out.round(back, th.field, 2.0);
+    out.text(back, "Backspace", layout::TEXT, th.text, Align::Centre);
+    out.hit(back, Hit::Act(Action::TextListBackspace));
 }
 
 /// An open dropdown's list under its field (above it when there's no room below).

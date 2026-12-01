@@ -230,6 +230,8 @@ pub struct Editor {
     job: Option<ops::Job>,
     /// A text being typed on the canvas.
     text_edit: Option<ops::TextEdit>,
+    /// Counts selections of the typed text made on the canvas (by a drag).
+    text_select_version: u64,
     /// A colour correction or filter being set in its dialog.
     preview: Option<adjusting::Preview>,
     /// A transform under way.
@@ -308,6 +310,7 @@ impl Editor {
             quick_mask: None,
             job: None,
             text_edit: None,
+            text_select_version: 0,
             preview: None,
             transform: None,
             ruler_drag: None,

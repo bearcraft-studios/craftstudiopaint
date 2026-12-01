@@ -82,6 +82,10 @@ pub(super) enum Job {
         from: Vec2,
         to: Vec2,
     },
+    /// Characters of the text being typed selected by a drag from the place `anchor`.
+    TextSelect {
+        anchor: usize,
+    },
 }
 
 /// A drag shorter than this (screen units) makes a text where it was pressed, not a box.
@@ -175,6 +179,7 @@ impl Editor {
             Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false, solid: None }),
             Job::LassoFill { points, .. } => Some(Overlay { points: points.clone(), closed: false, solid: None }),
             Job::TextBox { from, to } => Some(Overlay { points: corners(*from, *to), closed: true, solid: None }),
+            Job::TextSelect { .. } => None,
         }
     }
 
@@ -424,6 +429,16 @@ impl Editor {
                 true
             }
             OpSettings::Text(_) => {
+                // a press on the text being typed: the caret there, a drag selects characters
+                // (measured)
+                let dpi = self.document.dpi;
+                let on_text =
+                    self.editing_text_box().filter(|t| t.contains(p.x, p.y, dpi)).map(|t| t.index_at(p.x, p.y, dpi));
+                if let Some(i) = on_text {
+                    self.select_text_from_canvas(i, i);
+                    self.job = Some(Job::TextSelect { anchor: i });
+                    return true;
+                }
                 if self.text_edit.is_some() {
                     self.text_commit();
                     return false;
@@ -523,6 +538,13 @@ impl Editor {
                 self.hover = Some(p);
             }
             Some(Job::Polyline { .. }) => self.hover = Some(p),
+            Some(Job::TextSelect { anchor }) => {
+                let anchor = *anchor;
+                let dpi = self.document.dpi;
+                if let Some(i) = self.editing_text_box().map(|t| t.index_at(p.x, p.y, dpi)) {
+                    self.select_text_from_canvas(anchor, i);
+                }
+            }
             None => return,
         }
         self.mark_changed();
@@ -582,6 +604,8 @@ impl Editor {
                 self.closed_fill(&points, &f);
                 self.mark_changed();
             }
+            // the characters dragged over stay selected
+            Job::TextSelect { .. } => self.mark_changed(),
             Job::TextBox { from, to } => {
                 let Some(OpSettings::Text(t)) = self.tools.op().cloned() else { return };
                 // the drag on the screen: a short one is a press
@@ -1273,6 +1297,49 @@ impl Editor {
         }
     }
 
+    /// Characters selected on the canvas (a drag over the text being typed) from place `a` to
+    /// `b`: the typing field is told to select them too.
+    fn select_text_from_canvas(&mut self, a: usize, b: usize) {
+        let n = self.editing_text_box().map_or(0, |t| t.text.chars().count());
+        let Some(te) = self.text_edit.as_mut() else { return };
+        let sel = (a.min(b).min(n), a.max(b).min(n));
+        if te.selection != sel {
+            te.selection = sel;
+            self.text_select_version = self.text_select_version.wrapping_add(1);
+            self.mark_changed();
+        }
+    }
+
+    /// A character typed into the text being typed from the text list (none: Backspace): it
+    /// takes the selection's place, or goes at the caret; the caret after it.
+    pub fn type_into_editing_text(&mut self, c: Option<char>) -> bool {
+        let Some((a, b)) = self.text_selection() else { return false };
+        let Some(text) = self.editing_text_box().map(|t| t.text.clone()) else { return false };
+        let chars: Vec<char> = text.chars().collect();
+        let (a, b) = (a.min(chars.len()), b.min(chars.len()));
+        let (from, to, caret) = match c {
+            Some(_) => (a, b, a + 1),
+            None if a < b => (a, b, a),
+            None if a > 0 => (a - 1, a, a - 1),
+            None => return false,
+        };
+        let mut out: String = chars.iter().take(from).collect();
+        out.extend(c);
+        out.extend(chars.iter().skip(to));
+        if !self.set_editing_text(&out) {
+            return false;
+        }
+        self.select_text_from_canvas(caret, caret);
+        // the field follows even when the place is the same
+        self.text_select_version = self.text_select_version.wrapping_add(1);
+        true
+    }
+
+    /// Counts the selections made on the canvas (the apps' fields follow each new one).
+    pub fn text_select_version(&self) -> u64 {
+        self.text_select_version
+    }
+
     /// The characters selected in the text being typed (from, to; equal: nothing selected).
     pub fn text_selection(&self) -> Option<(usize, usize)> {
         self.text_edit.as_ref().map(|t| t.selection)
@@ -1671,6 +1738,32 @@ mod tests {
         e.stroke_begin(at, PenState::new(1.0, 2.0));
         e.stroke_end();
         assert!(!e.text_commit() && e.document().all().len() == n);
+    }
+
+    #[test]
+    fn a_drag_over_the_text_being_typed_selects_its_characters() {
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        let m = e.to_screen();
+        assert!(e.stroke_begin(m.apply(Vec2::new(30.0, 20.0)), PenState::new(1.0, 0.0)));
+        e.stroke_end();
+        assert!(e.set_editing_text("Hello there"));
+        let boxes = e.editing_text_box().unwrap().char_boxes(0, 11, 72);
+        let mid = |b: [f32; 4]| Vec2::new((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let version = e.text_select_version();
+        // from the left of "H" to the right of the second "l": "Hell" selected (measured: a drag
+        // selects as it goes); the text stays in hand
+        let (a, b) = (mid(boxes[0]) - Vec2::new(3.0, 0.0), mid(boxes[3]) + Vec2::new(3.0, 0.0));
+        assert!(e.stroke_begin(m.apply(a), PenState::new(1.0, 1.0)));
+        e.stroke_to(m.apply(b), PenState::new(1.0, 1.1));
+        e.stroke_end();
+        assert_eq!(e.text_selection(), Some((0, 4)));
+        assert!(e.text_select_version() > version);
+        assert!(e.editing_text().is_some());
+        // a press off the text ends the typing as before
+        e.stroke_begin(m.apply(Vec2::new(300.0, 200.0)), PenState::new(1.0, 2.0));
+        e.stroke_end();
+        assert!(e.editing_text().is_none());
     }
 
     #[test]

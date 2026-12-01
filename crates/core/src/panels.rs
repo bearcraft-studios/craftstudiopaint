@@ -690,13 +690,25 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     "Wrap text at frame",
                     Control::Toggle { on: e.editing_text_box().map_or(t.wrap, |b| b.frame_size().is_some()) },
                 ),
+                // under Wrap text at frame (measured: four buttons, live once it is ticked)
+                (OpSettings::Text(_), op::JUSTIFY) => {
+                    let b = e.editing_text_box();
+                    let row = PropertyRow::new(
+                        id,
+                        "Justify",
+                        Control::Buttons {
+                            icons: vec![Icon::JustifyLeft, Icon::JustifyCentre, Icon::JustifyRight, Icon::JustifyAll],
+                            selected: b.and_then(|b| b.justify).map_or(u32::MAX, u32::from),
+                        },
+                    );
+                    if b.is_some_and(|b| b.frame_size().is_some()) { row } else { row.greyed() }
+                }
                 (OpSettings::Text(_), op::TEXT_ANTI_ALIASING) => {
                     PropertyRow::new(id, "Anti-aliasing", Control::Choice { options: vec!["On".into()], selected: 0 })
                         .greyed()
                 }
                 (OpSettings::Text(_), op::TEXT_LIST) => {
                     PropertyRow::new(id, "", Control::Choice { options: vec!["Text list".into()], selected: 0 })
-                        .greyed()
                 }
                 (OpSettings::Text(_), op::CIRCULAR) => {
                     PropertyRow::new(id, "Circular text", Control::Toggle { on: false }).greyed()
@@ -1930,6 +1942,11 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         return set_transform(e, id, value);
     }
     // while a text is typed, wrapping at its frame is its own (measured)
+    // a justify button pressed again lets it go (the lines as aligned)
+    if e.editing_text_box().is_some() && id == op::JUSTIFY {
+        let k = value.round().clamp(0.0, 3.0) as u8;
+        return e.style_editing_text(|t| t.justify = if t.justify == Some(k) { None } else { Some(k) });
+    }
     if e.editing_text_box().is_some() && id == op::WRAP {
         return e.set_editing_text_wrap(value >= 0.5);
     }

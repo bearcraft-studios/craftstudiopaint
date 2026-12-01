@@ -115,6 +115,9 @@ pub struct TextBox {
     /// How far the text is turned about its box's middle, radians, clockwise as it shows (the
     /// turning handle over the box's top, measured).
     pub angle: f32,
+    /// A box's lines filled out to its width (measured: four choices under Wrap text at frame):
+    /// 0, 1, 2 the last line of each paragraph left, centred or right; 3 every line filled.
+    pub justify: Option<u8>,
 }
 
 /// The underline's and the strike's thickness, and the underline's gap under the baseline, ems
@@ -250,6 +253,7 @@ impl TextBox {
             faces: Vec::new(),
             frame: None,
             angle: 0.0,
+            justify: None,
         }
     }
 
@@ -697,8 +701,36 @@ impl TextBox {
                 let (a, d, biggest) = metrics(*first, line.len());
                 baseline = if i == 0 { self.y + a } else { baseline + biggest * space };
                 last_descent = d;
+                // justified in a box: each line filled to its width (a paragraph's last line as
+                // the choice says), the room shared between its spaces
+                let last_of_paragraph = lines.get(i + 1).is_none_or(|(next, _)| *next != *first + line.len());
+                let justify = self.justify.filter(|_| box_width.is_some());
+                let fill = justify.is_some_and(|j| j == 3 || !last_of_paragraph);
+                let kept = line.iter().rposition(|c| *c != ' ').map_or(0, |p| p + 1);
+                let gaps = line.iter().take(kept).filter(|c| **c == ' ').count();
+                if fill && gaps > 0 && wide > *w {
+                    let extra = (wide - w) / gaps as f32;
+                    let mut x = self.x;
+                    let mut start = 0;
+                    while start < line.len() {
+                        let end = line.iter().skip(start).position(|c| *c == ' ').map_or(line.len(), |p| start + p + 1);
+                        let run = line.get(start..end).unwrap_or_default();
+                        x += place_run(&mut out, run, *first + start, x, baseline, false);
+                        if end <= kept && run.last() == Some(&' ') {
+                            x += extra;
+                        }
+                        start = end;
+                    }
+                    continue;
+                }
+                let align = match justify {
+                    Some(0) => TextAlign::Left,
+                    Some(1) => TextAlign::Centre,
+                    Some(2) => TextAlign::Right,
+                    _ => self.align,
+                };
                 let x = self.x
-                    + match self.align {
+                    + match align {
                         TextAlign::Left => 0.0,
                         TextAlign::Centre => (wide - w) / 2.0,
                         TextAlign::Right => wide - w,
@@ -769,6 +801,41 @@ impl TextBox {
                 })
             })
             .collect()
+    }
+
+    /// The place between characters nearest canvas point (`x`, `y`) at `dpi` (0 before the
+    /// first, the character count after the last): on the line under the point, the nearer side
+    /// of the character it falls on (a turned text read upright).
+    pub fn index_at(&self, x: f32, y: f32, dpi: u32) -> usize {
+        let (x, y) = if self.turn() != 0.0 { self.upright_point(x, y, dpi) } else { (x, y) };
+        let n = self.text.chars().count();
+        let faces = self.faces();
+        let (placed, _) = self.set_out(&faces, dpi);
+        let mut best: Option<(f32, usize)> = None;
+        for p in &placed {
+            let Some(font) = faces.font(p.face) else { continue };
+            let m = font.as_scaled(em_scale(font, p.px));
+            let (ascent, descent, adv) = (m.ascent(), -m.descent(), m.h_advance(p.id));
+            // across the line (its band) and along it (which half of the character)
+            let (across, along, start, len) = if p.turned {
+                (((p.x - descent) - x).max(x - (p.x + ascent)).max(0.0), y, p.y, adv)
+            } else {
+                (((p.y - ascent) - y).max(y - (p.y + descent)).max(0.0), x, p.x, adv)
+            };
+            let side = if along < start + len / 2.0 { p.index } else { p.index + 1 };
+            let off = if along < start {
+                start - along
+            } else if along > start + len {
+                along - start - len
+            } else {
+                0.0
+            };
+            let score = across * 1000.0 + off;
+            if best.is_none_or(|(s, _)| score < s) {
+                best = Some((score, side));
+            }
+        }
+        best.map_or(n, |(_, i)| i.min(n))
     }
 
     /// The text drawn onto a clear `width` × `height` raster at `dpi` (turned as it is).
@@ -1264,5 +1331,70 @@ mod tests {
         let strike = TextBox { strike: true, ..plain };
         let sr = strike.render(200, 80, 72);
         assert!(solid_row(&sr, baseline - 12) && solid_row(&sr, baseline - 11));
+    }
+
+    #[test]
+    fn a_point_finds_the_nearest_place_between_characters() {
+        let t = TextBox::new(
+            "ab
+cd",
+            10.0,
+            10.0,
+            24.0,
+            Rgba::BLACK,
+        );
+        let boxes = t.char_boxes(0, 5, 72);
+        let mid = |b: [f32; 4]| ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let (ax, ay) = mid(boxes[0]);
+        // the left half of "a": before it; its right half: after it
+        assert_eq!(t.index_at(ax - 2.0, ay, 72), 0);
+        assert_eq!(t.index_at(ax + 2.0, ay, 72), 1);
+        // the second line's "d", and past the end
+        let (dx, dy) = mid(boxes[3]);
+        assert_eq!(t.index_at(dx + 2.0, dy, 72), 5);
+        assert_eq!(t.index_at(dx + 200.0, dy, 72), 5);
+        assert_eq!(t.index_at(boxes[2][0] - 50.0, dy, 72), 3);
+    }
+
+    #[test]
+    fn justified_lines_fill_their_box_but_the_last() {
+        let mut t = TextBox::new("one two three four five six seven", 10.0, 10.0, 24.0, Rgba::BLACK);
+        t.frame = Some((200.0, 200.0));
+        let right_end = |t: &TextBox, line: usize| {
+            let (placed, _) = t.set_out(&t.faces(), 72);
+            let ys: Vec<f32> = {
+                let mut v: Vec<f32> = placed.iter().map(|p| p.y).collect();
+                v.dedup();
+                v
+            };
+            let y = ys[line];
+            placed
+                .iter()
+                .filter(|p| p.y == y && t.text.chars().nth(p.index) != Some(' '))
+                .map(|p| p.x)
+                .fold(0.0f32, f32::max)
+        };
+        let plain = right_end(&t, 0);
+        t.justify = Some(0);
+        let filled = right_end(&t, 0);
+        // the first line now reaches nearer the box's right side; the last stays where it was
+        assert!(filled > plain + 5.0, "{plain} {filled}");
+        let (placed, _) = t.set_out(&t.faces(), 72);
+        let lines = {
+            let mut v: Vec<f32> = placed.iter().map(|p| p.y).collect();
+            v.dedup();
+            v.len()
+        };
+        t.justify = None;
+        let last_plain = right_end(&t, lines - 1);
+        t.justify = Some(0);
+        assert!((right_end(&t, lines - 1) - last_plain).abs() < 0.01);
+        // every line filled: a last (here only) line of two words too
+        let mut one = TextBox::new("one two", 10.0, 10.0, 24.0, Rgba::BLACK);
+        one.frame = Some((300.0, 100.0));
+        one.justify = Some(0);
+        let short = right_end(&one, 0);
+        one.justify = Some(3);
+        assert!(right_end(&one, 0) > short + 50.0);
     }
 }

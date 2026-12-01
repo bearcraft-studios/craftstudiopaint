@@ -507,7 +507,7 @@ fn text_json(t: &TextBox) -> Value {
         "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour),
         "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
         "bold": t.bold, "italic": t.italic, "underline": t.underline, "strike": t.strike,
-        "frame": t.frame.map(|(w, h)| [w, h]), "angle": t.turn(),
+        "frame": t.frame.map(|(w, h)| [w, h]), "angle": t.turn(), "justify": t.justify,
     });
     if let Some(o) = v.as_object_mut() {
         o.insert("styles".into(), json!(t.styles.iter().map(|c| c.bits()).collect::<Vec<_>>()));
@@ -966,6 +966,7 @@ fn layer_from(
                 Some((n(0)?, n(1)?))
             }),
             angle: f(t, "angle", 0.0),
+            justify: t.get("justify").and_then(Value::as_u64).map(|j| j.min(3) as u8),
         });
         // each character's look: its styles' bits, its size, colour and face (the text's own
         // where a file has none)
@@ -1145,7 +1146,7 @@ pub fn png_export_bytes(doc: &Document, icc: bool) -> Result<Vec<u8>, String> {
         phys.extend_from_slice(&dpm.to_be_bytes());
         phys.push(1);
         w.write_chunk(png::chunk::ChunkType(*b"pHYs"), &phys).map_err(|e| e.to_string())?;
-        let mut text = b"Software ".to_vec();
+        let mut text = b"Software\0".to_vec();
         text.extend_from_slice(crate::APP_NAME.as_bytes());
         w.write_chunk(png::chunk::ChunkType(*b"tEXt"), &text).map_err(|e| e.to_string())?;
         w.write_image_data(&rgba).map_err(|e| e.to_string())?;
@@ -2150,7 +2151,7 @@ mod tests {
             names.push(String::from_utf8_lossy(&png[at + 4..at + 8]).into_owned());
             if &png[at + 4..at + 8] == b"iCCP" {
                 let body = &png[at + 8..at + 8 + n];
-                assert!(body.starts_with(b"sRGB IEC61966-2.1  "));
+                assert!(body.starts_with(b"sRGB IEC61966-2.1\0\0"));
                 let profile = miniz_oxide::inflate::decompress_to_vec_zlib(&body[19..]).unwrap();
                 assert_eq!(profile, crate::icc::srgb_profile());
             }

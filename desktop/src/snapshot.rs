@@ -875,6 +875,31 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         session.export_chosen("test.png".into(), "test".into(), craftstudiopaint_core::ui::FileKind::Png);
         act(Action::DialogOk);
     }
+    // the text list over a text being typed, and the justify row with wrapping on
+    if scene == "text-list" || scene == "text-justify" || scene == "text-select" {
+        tool("T", 1, 0);
+        show(Palette::ToolSettings);
+        mouse(1000.0, 564.0, 1000.0, 564.0);
+        session.with_ui(|ui, e, t| {
+            ui.act(e, t, Action::Nothing);
+            e.set_editing_text(
+                "Hello there
+a longer line",
+            );
+        });
+        if scene == "text-list" {
+            session.with_ui(|ui, e, t| ui.open_text_list(e, t));
+        }
+        if scene == "text-justify" {
+            session.with_editor(|e| {
+                e.set_editing_text_wrap(true);
+                e.style_editing_text(|b| b.justify = Some(3));
+            });
+        }
+        if scene == "text-select" {
+            session.with_editor(|e| e.set_text_selection(0, 5));
+        }
+    }
     if scene == "export-tools" {
         act(Action::ExportToolGroup);
     }
