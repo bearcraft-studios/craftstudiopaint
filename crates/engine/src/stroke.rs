@@ -166,9 +166,11 @@ pub struct Ribbon {
 
 /// Dabs a second (continuous spraying, when the pen stays still). (A placeholder until measured.)
 pub const CONTINUOUS_RATE: f64 = 30.0;
-/// The speed (canvas pixels a second) at which starting and ending by speed have their full
-/// effect. (A placeholder until measured.)
-pub const IN_OUT_FULL_SPEED: f32 = 600.0;
+/// Starting and ending by speed: the lengths shrink on slow strokes, to nothing at this speed
+/// (canvas pixels a second) and growing by the second number's share for every pixel a second
+/// above it (measured: a 200 px start and end on strokes at 200, 600 and 1500 px/s came out
+/// about 0, 17 and 56 px long).
+pub const IN_OUT_SPEED: (f32, f32) = (208.0, 1.0 / 4615.0);
 /// The running colour's automatic blur: this share of the brush size. (A placeholder.)
 pub const AUTO_BLUR_SHARE: f32 = 0.1;
 
@@ -533,6 +535,9 @@ struct Walker {
     since: f32,
     /// Distance along the path.
     distance: f32,
+    /// When the path's first point was taken (starting and ending by speed go by the stroke's
+    /// pace so far).
+    started: Option<f64>,
     /// Dabs laid (for the picture order).
     count: usize,
     order: Vec<usize>,
@@ -547,10 +552,21 @@ impl Walker {
             last: None,
             since: 0.0,
             distance: 0.0,
+            started: None,
             count: 0,
             order: Vec::new(),
             rng: Random::new(seed),
             previous: None,
+        }
+    }
+
+    /// The stroke's pace at `distance` along it at `time`: the distance over the time since its
+    /// start (measured: a start's length by speed held steady from the stroke's first pixels);
+    /// `speed` before any time has passed.
+    fn pace(&self, distance: f32, time: f64, speed: f32) -> f32 {
+        match self.started {
+            Some(t0) if time - t0 > 1e-3 => distance / (time - t0) as f32,
+            _ => speed,
         }
     }
 
@@ -611,6 +627,7 @@ impl Walker {
         let Some(from) = self.last else {
             self.last = Some(*p);
             self.since = 0.0;
+            self.started = Some(p.time);
             return self.dabs_at(s, p, total, main, sub, zoom);
         };
         self.last = Some(*p);
@@ -625,9 +642,10 @@ impl Walker {
         for _ in 0..200_000 {
             let here = from.lerp(p, at / length);
             let input = Input { pressure: here.pressure, tilt: here.tilt, velocity: velocity(here.speed), random: 1.0 };
-            let size_inout = inout_factor(s, self.target(target::SIZE), start + at, total, here.speed);
+            let pace = self.pace(start + at, here.time, here.speed);
+            let size_inout = inout_factor(s, self.target(target::SIZE), start + at, total, pace);
             let size = self.base_size(s, zoom) * self.size_effector(s).factor(&input) * size_inout * here.scale;
-            let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, here.speed);
+            let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, pace);
             let floor = if self.stroke(s).gap.automatic_share().is_some() { AUTO_MIN_STEP } else { MIN_STEP };
             let step = (self.gap_share(s, &input, interval_inout) * size).max(floor);
             let next = at + (step - self.since);
@@ -670,7 +688,8 @@ impl Walker {
             random: r.get(k).copied().unwrap_or(1.0),
         };
         let dual = self.dual;
-        let io = |id: u32| inout_factor(s, if dual { id + target::DUAL } else { id }, at, total, speed);
+        let pace = self.pace(at, p.time, speed);
+        let io = |id: u32| inout_factor(s, if dual { id + target::DUAL } else { id }, at, total, pace);
         let mut size = self.base_size(s, zoom) * self.size_effector(s).factor(&input(0)) * io(target::SIZE) * p.scale;
         if s.at_least_one_pixel {
             size = size.max(1.0);
@@ -880,36 +899,51 @@ fn turn(d: &crate::subtool::Direction, p: &PathPoint, line: f32, r: f32) -> f32 
 fn inout_factor(s: &BrushSettings, id: u32, at: f32, total: Option<f32>, speed: f32) -> f32 {
     let se = &s.start_end;
     let Some(min) = se.target(id) else { return 1.0 };
-    let ramp = |d: f32, len: f32| if len > 0.0 && d < len { min + (1.0 - min) * (d / len).max(0.0) } else { 1.0 };
-    let f = match se.kind {
+    // a start or end rises from the minimum along a quarter sine (measured: 200 px and 30 %
+    // starts and ends on the size within a pixel of it)
+    let ramp = |d: f32, len: f32| {
+        if len > 0.0 && d < len {
+            min + (1.0 - min) * (std::f32::consts::FRAC_PI_2 * (d / len).max(0.0)).sin()
+        } else {
+            1.0
+        }
+    };
+    // by speed: shorter on slow strokes (measured)
+    let k = if se.by_speed {
+        let v = if speed.is_finite() { speed } else { 0.0 };
+        ((v - IN_OUT_SPEED.0) * IN_OUT_SPEED.1).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    match se.kind {
         InOutKind::Fade => {
-            let len = se.end_length.pixels();
-            if len > 0.0 && at < len { 1.0 + (min - 1.0) * (at / len) } else { min }
+            // straight down to the minimum, then held (measured: a 300 px fade fell evenly)
+            let len = se.end_length.pixels() * k;
+            if len > 0.0 && at < len {
+                1.0 + (min - 1.0) * (at / len)
+            } else if len > 0.0 {
+                min
+            } else {
+                1.0
+            }
         }
         InOutKind::Length => {
-            let mut f = if se.start { ramp(at, se.start_length.pixels()) } else { 1.0 };
+            let mut f = if se.start { ramp(at, se.start_length.pixels() * k) } else { 1.0 };
             if se.end
                 && let Some(t) = total
             {
-                f *= ramp(t - at, se.end_length.pixels());
+                f *= ramp(t - at, se.end_length.pixels() * k);
             }
             f
         }
         InOutKind::Percent => {
             let Some(t) = total else { return 1.0 };
-            let mut f = if se.start { ramp(at, t * se.start_percent / 100.0) } else { 1.0 };
+            let mut f = if se.start { ramp(at, t * se.start_percent / 100.0 * k) } else { 1.0 };
             if se.end {
-                f *= ramp(t - at, t * se.end_percent / 100.0);
+                f *= ramp(t - at, t * se.end_percent / 100.0 * k);
             }
             f
         }
-    };
-    if se.by_speed {
-        // weaker on slow strokes
-        let k = (speed / IN_OUT_FULL_SPEED).clamp(0.0, 1.0);
-        1.0 + (f - 1.0) * k
-    } else {
-        f
     }
 }
 
@@ -1018,6 +1052,9 @@ pub fn taper_tail(path: &[PathPoint], taper: f32, size: f32) -> Vec<PathPoint> {
 /// then thinned to its turning points and drawn through them again as a quadratic B-spline (the
 /// Bézier option) or a Catmull-Rom spline. Its ends stay put. (The scale is a placeholder until
 /// measured.)
+/// Post correction's tolerance, pixels for each step of its strength.
+pub const POST_TOLERANCE: f32 = 0.3;
+
 pub fn post_correct(path: &[PathPoint], c: &crate::subtool::Correction, zoom: f32) -> Vec<PathPoint> {
     let even = resample(path, 1.0);
     if even.len() < 3 {
@@ -1032,7 +1069,13 @@ pub fn post_correct(path: &[PathPoint], c: &crate::subtool::Correction, zoom: f3
         sigma *= (mean / 500.0).clamp(0.5, 2.0);
     }
     let smooth = gaussian(&even, sigma);
-    let keep = simplify(&smooth, (c.post_strength * 0.02).max(0.1));
+    // what is left within the tolerance of a straighter line goes (measured: a 4.5 px wobble every
+    // 40 px kept at strength 5, gone at 20)
+    let mut tolerance = c.post_strength.clamp(0.0, 200.0) * POST_TOLERANCE;
+    if c.post_by_scale && zoom.is_finite() && zoom > 0.0 {
+        tolerance /= zoom;
+    }
+    let keep = simplify(&smooth, tolerance.max(0.1));
     let curve = if c.post_bezier { chaikin(&keep, 3) } else { catmull_rom(&keep) };
     resample(&curve, 1.0)
 }
@@ -1604,6 +1647,81 @@ mod tests {
         assert!(taper_tail(e.path(), 0.0, 10.0).is_empty());
     }
 
+    /// The size factors along a 1200 px stroke of a 30 px pen at `speed` with starting and ending
+    /// on the size (minimum 0), each dab's x and size.
+    fn start_end_sizes(kind: InOutKind, by_speed: bool, speed: f32) -> Vec<(f32, f32)> {
+        let mut s = flat(30.0);
+        s.start_end.set_target(crate::subtool::target::SIZE, true, 0.0);
+        s.start_end.kind = kind;
+        (s.start_end.start, s.start_end.end, s.start_end.by_speed) = (true, true, by_speed);
+        s.start_end.start_length = Length::px(200.0);
+        s.start_end.end_length = Length::px(200.0);
+        let mut e = engine(&s);
+        let mut dabs = Vec::new();
+        let n = (1200.0 / speed * 200.0) as usize;
+        for i in 0..=n {
+            let x = 1200.0 * i as f32 / n as f32;
+            dabs.extend(e.add(Sample::new(x, 0.0, 1.0, f64::from(i as f32 / 200.0))));
+        }
+        let end = e.finish();
+        let all = end.redo.unwrap_or_else(|| {
+            dabs.extend(end.more);
+            dabs
+        });
+        all.iter().map(|d| (d.x, d.radius * 2.0 / 30.0)).collect()
+    }
+
+    fn size_at(sizes: &[(f32, f32)], x: f32) -> f32 {
+        sizes.iter().min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs())).map_or(0.0, |p| p.1)
+    }
+
+    #[test]
+    fn starting_and_ending_rise_along_a_quarter_sine_and_shorten_on_slow_strokes() {
+        // measured: 200 px starts and ends follow sin(pi/2 d/200) within a few hundredths
+        let s = start_end_sizes(InOutKind::Length, false, 400.0);
+        for (d, want) in [(30.0, 0.233), (90.0, 0.649), (150.0, 0.924)] {
+            let start = size_at(&s, d);
+            let end = size_at(&s, 1200.0 - d);
+            assert!((start - want).abs() < 0.04 && (end - want).abs() < 0.04, "{d}: {start} {end} (measured {want})");
+        }
+        assert!((size_at(&s, 600.0) - 1.0).abs() < 1e-3);
+        // a fade falls straight to the minimum (measured over 300 px: evenly)
+        let f = start_end_sizes(InOutKind::Fade, false, 400.0);
+        let (a, b) = (size_at(&f, 50.0), size_at(&f, 150.0));
+        assert!((a - 0.75).abs() < 0.04 && (b - 0.25).abs() < 0.04, "{a} {b}");
+        // by speed: none at 200 px/s, about 17 px at 600 and 56 px at 1500 (measured)
+        let slow = start_end_sizes(InOutKind::Length, true, 200.0);
+        assert!(size_at(&slow, 10.0) > 0.99, "{:?}", &slow[..slow.len().min(12)]);
+        let fast = start_end_sizes(InOutKind::Length, true, 1500.0);
+        let at10 = size_at(&fast, 10.0);
+        assert!(at10 > 0.2 && at10 < 0.4, "{at10} (measured 0.28)");
+        assert!(size_at(&fast, 80.0) > 0.99);
+    }
+
+    #[test]
+    fn post_correction_keeps_small_wobbles_at_low_strength_and_takes_them_out_higher() {
+        // measured: a 4.5 px wobble every 40 px kept (96 %) at strength 5, gone at 20
+        let wobble = |strength: f32| -> f32 {
+            let mut s = flat(4.0);
+            s.correction.post = true;
+            s.correction.post_strength = strength;
+            s.correction.post_by_speed = false;
+            s.correction.post_by_scale = false;
+            let mut e = engine(&s);
+            for i in 0..=800 {
+                let x = i as f32 * 1.5;
+                e.add(Sample::new(x, 4.5 * (std::f32::consts::TAU * x / 40.0).sin(), 1.0, f64::from(i) * 0.005));
+            }
+            let redo = e.finish().redo.expect("post correction redoes the stroke");
+            let mid: Vec<f32> = redo.iter().filter(|d| d.x > 200.0 && d.x < 1000.0).map(|d| d.y).collect();
+            let (lo, hi) = mid.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &y| (lo.min(y), hi.max(y)));
+            (hi - lo) / 2.0
+        };
+        let (five, twenty) = (wobble(5.0), wobble(20.0));
+        assert!(five > 3.5, "{five}");
+        assert!(twenty < 1.2, "{twenty}");
+    }
+
     #[test]
     fn post_correction_smooths_the_stroke_after_it_ends() {
         let mut s = flat(4.0);
@@ -1619,7 +1737,10 @@ mod tests {
         }
         let redo = e.finish().redo.expect("post correction redoes the stroke");
         let mid: Vec<&Dab> = redo.iter().filter(|d| d.x > 30.0 && d.x < 170.0).collect();
-        assert!(mid.iter().all(|d| d.y.abs() < 1.0), "{:?}", mid.iter().map(|d| d.y).collect::<Vec<_>>());
+        // the zigzag goes: the middle runs straight (where between its sides it lies is the
+        // simplified line's)
+        let (lo, hi) = mid.iter().fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(d.y), hi.max(d.y)));
+        assert!(hi - lo < 1.0, "{:?}", mid.iter().map(|d| d.y).collect::<Vec<_>>());
         // its ends stay put
         assert!(redo.first().unwrap().x < 1.0 && redo.last().unwrap().x > 199.0);
         // the Bézier option too
@@ -1628,7 +1749,9 @@ mod tests {
         for i in 0..=100 {
             e.add(Sample::new(i as f32 * 2.0, if i % 2 == 0 { 3.0 } else { -3.0 }, 1.0, f64::from(i) * 0.01));
         }
-        assert!(e.finish().redo.unwrap().iter().filter(|d| d.x > 30.0 && d.x < 170.0).all(|d| d.y.abs() < 1.0));
+        let ys: Vec<f32> = e.finish().redo.unwrap().iter().filter(|d| d.x > 30.0 && d.x < 170.0).map(|d| d.y).collect();
+        let (lo, hi) = ys.iter().fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(*y), hi.max(*y)));
+        assert!(hi - lo < 1.0, "{ys:?}");
     }
 
     #[test]
