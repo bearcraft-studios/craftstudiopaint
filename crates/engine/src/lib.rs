@@ -8,6 +8,7 @@ pub mod blend;
 pub mod canvas;
 pub mod colormatch;
 pub mod colour;
+pub mod comic;
 pub mod compose;
 pub mod curve;
 pub mod defaults;

@@ -54,7 +54,7 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolOperation, "Operation", None, ToolMode::Operation(0), false),
     slot(Icon::ToolFigure, "Figure", None, ToolMode::Figure(0), false),
     slot(Icon::ToolText, "Text", Some("Text"), ToolMode::Draw, false),
-    slot(Icon::ToolBalloon, "Comic", None, ToolMode::Frame(0), false),
+    slot(Icon::ToolBalloon, "Comic", None, ToolMode::Balloon(0), false),
     slot(Icon::ToolRuler, "Ruler", None, ToolMode::Ruler(0), false),
     slot(Icon::ToolCorrectLine, "Correct line", None, ToolMode::Correct(0), false),
     slot(Icon::ToolMove, "Move", None, ToolMode::Hand, false),
@@ -100,8 +100,57 @@ pub fn slot_sub_mode(i: u8, sub: u8) -> ToolMode {
         ToolMode::Figure(_) => ToolMode::Figure(sub.min(crate::editor::figures::FIGURE_SUBS.len() as u8 - 1)),
         ToolMode::Operation(_) => ToolMode::Operation(sub.min(OPERATION_SUBS.len() as u8 - 1)),
         ToolMode::Correct(_) => ToolMode::Correct(sub.min(CORRECT_SUBS.len() as u8 - 1)),
-        ToolMode::Frame(_) => ToolMode::Frame(sub.min(crate::editor::frames::FRAME_SUBS.len() as u8 - 1)),
+        ToolMode::Frame(_) | ToolMode::Balloon(_) | ToolMode::Stream(_) => {
+            comic_mode(crate::editor::comic::BALLOON, sub)
+        }
         _ => MOVE_SUBS.get(sub as usize).map_or(ToolMode::Hand, |s| s.1),
+    }
+}
+
+/// Whether `mode` is one of the comic tool's (balloons, frame borders, flashes, focus and speed
+/// lines).
+pub fn is_comic(mode: ToolMode) -> bool {
+    matches!(mode, ToolMode::Frame(_) | ToolMode::Balloon(_) | ToolMode::Stream(_))
+}
+
+/// What the pointer does with the comic tool's group `group`, sub tool `sub`.
+pub fn comic_mode(group: u8, sub: u8) -> ToolMode {
+    use crate::editor::comic;
+    let last = |n: usize| sub.min(n.saturating_sub(1) as u8);
+    match group {
+        comic::BALLOON => ToolMode::Balloon(last(comic::BALLOON_SUBS.len())),
+        comic::FRAME_BORDER => ToolMode::Frame(last(crate::editor::frames::FRAME_SUBS.len())),
+        g => {
+            let n = comic::group_subs(g).len();
+            ToolMode::Stream(comic::stream_index(g, last(n)).unwrap_or(0))
+        }
+    }
+}
+
+/// The icon of the comic tool's group `group` (on its button).
+fn comic_group_icon(group: u8) -> Icon {
+    use crate::editor::comic;
+    match group {
+        comic::BALLOON => Icon::ToolBalloon,
+        comic::FRAME_BORDER => Icon::FramePanels,
+        comic::FLASH => Icon::Flash,
+        comic::FOCUS => Icon::FocusLines,
+        _ => Icon::SpeedLines,
+    }
+}
+
+/// The icon of the comic tool's group `group`, sub tool `k`.
+fn comic_icon(group: u8, k: usize) -> Icon {
+    use crate::editor::comic;
+    match group {
+        comic::BALLOON if k == usize::from(comic::TAIL) => Icon::BalloonTail,
+        comic::BALLOON if k == usize::from(comic::THOUGHT_TAIL) => Icon::ThoughtTail,
+        comic::BALLOON => Icon::ToolBalloon,
+        comic::FRAME_BORDER if k == usize::from(crate::editor::frames::DIVIDE) => Icon::FrameDivide,
+        comic::FRAME_BORDER => Icon::FramePanels,
+        comic::FLASH => Icon::Flash,
+        comic::FOCUS => Icon::FocusLines,
+        _ => Icon::SpeedLines,
     }
 }
 
@@ -273,16 +322,25 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.hit(delete, Hit::Act(Action::AskDelete));
     }
     // the group buttons: the tool's groups (a view tool's one group)
+    let comic = is_comic(mode);
     let (groups, chosen_group): (Vec<String>, usize) = match mode {
         ToolMode::Draw => e
             .tools()
             .tool()
             .map_or((Vec::new(), 0), |tool| (tool.groups.iter().map(|g| g.name.clone()).collect(), tool.selected)),
+        _ if comic => {
+            (crate::editor::comic::COMIC_GROUPS.iter().map(|g| (*g).to_owned()).collect(), usize::from(ui.comic_group))
+        }
         _ => (vec![SLOTS.get(slot as usize).map_or("", |s| s.name).to_owned()], 0),
     };
     let icon = SLOTS.get(slot as usize).map_or(Icon::ToolPen, |s| s.icon);
-    // the group row's height: its buttons wrap into rows
-    let widths: Vec<f32> = groups.iter().map(|n| (text_width(n, TEXT) + 40.0).max(148.0).min(r.w - 4.0)).collect();
+    // the group row's height: its buttons wrap into rows (the comic tool's three a row, their
+    // names cut short: measured)
+    let widths: Vec<f32> = if comic {
+        groups.iter().map(|_| ((r.w - 8.0) / 3.0).max(40.0)).collect()
+    } else {
+        groups.iter().map(|n| (text_width(n, TEXT) + 40.0).max(148.0).min(r.w - 4.0)).collect()
+    };
     let mut rows = 1.0;
     let mut x = r.x + 2.0;
     for w in &widths {
@@ -321,8 +379,16 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         if let Some(c) = tile {
             out.rect(R::new(b.x + 2.0, b.y + 2.0, 21.0, b.h - 4.0), c);
         }
-        out.icon(R::new(b.x + 3.0, b.y, 20.0, b.h), icon, SMALL_ICON, if tile.is_some() { 0x4D4D4D } else { th.icon });
+        let group_icon = if comic { comic_group_icon(i as u8) } else { icon };
+        out.icon(
+            R::new(b.x + 3.0, b.y, 20.0, b.h),
+            group_icon,
+            SMALL_ICON,
+            if tile.is_some() { 0x4D4D4D } else { th.icon },
+        );
+        out.clip(R::new(b.x + 26.0, b.y, b.w - 28.0, b.h));
         out.text(R::new(b.x + 26.0, b.y, b.w - 28.0, b.h), name.clone(), TEXT, th.text, Align::Left);
+        out.unclip();
         out.hit(b, hit);
         x += w + 2.0;
     }
@@ -360,14 +426,10 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
         ToolMode::Correct(_) => CORRECT_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
-        ToolMode::Frame(_) => crate::editor::frames::FRAME_SUBS
+        _ if comic => crate::editor::comic::group_subs(ui.comic_group)
             .iter()
             .enumerate()
-            .map(|(k, n)| {
-                let icon =
-                    if k == usize::from(crate::editor::frames::DIVIDE) { Icon::FrameDivide } else { Icon::FramePanels };
-                ((*n).to_owned(), None, icon)
-            })
+            .map(|(k, n)| ((*n).to_owned(), None, comic_icon(ui.comic_group, k)))
             .collect(),
         _ => MOVE_SUBS.iter().map(|(n, _, i)| ((*n).to_owned(), None, *i)).collect(),
     };
@@ -545,7 +607,12 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         (false, _)
             if matches!(
                 slot_mode(ui.slot),
-                ToolMode::Ruler(_) | ToolMode::Correct(_) | ToolMode::Frame(_) | ToolMode::Figure(_)
+                ToolMode::Ruler(_)
+                    | ToolMode::Correct(_)
+                    | ToolMode::Frame(_)
+                    | ToolMode::Balloon(_)
+                    | ToolMode::Stream(_)
+                    | ToolMode::Figure(_)
             ) =>
         {
             out.rect(band, th.bar)
@@ -555,7 +622,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
     out.icon(R::new(head.right() - 22.0, head.bottom() - 20.0, 18.0, 18.0), Icon::Unlocked, 13.0, th.icon);
     // the sub tool in hand (measured: "Curve ruler", "Figure ruler")
-    let name = match slot_sub_mode(ui.slot, ui.mode_sub) {
+    let name = match ui.sub_mode(ui.mode_sub) {
         _ if drawing => e.tools().sub_tool().name.clone(),
         // the object tool with a line picked: the layer's name (measured), else the sub tool's
         ToolMode::Operation(sub) => match e.picked().and_then(|p| e.document().layer(p.layer)) {
@@ -570,6 +637,8 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Frame(sub) => {
             crate::editor::frames::FRAME_SUBS.get(usize::from(sub)).copied().unwrap_or("").to_owned()
         }
+        ToolMode::Balloon(sub) => crate::editor::comic::ComicTool::Balloon(sub).name().to_owned(),
+        ToolMode::Stream(sub) => crate::editor::comic::ComicTool::Stream(sub).name().to_owned(),
         ToolMode::Ruler(kind) => {
             crate::editor::rulers::RULER_KINDS.get(usize::from(kind)).copied().unwrap_or("Ruler").to_owned()
         }
@@ -580,7 +649,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     // what is being worked on, under the name (measured: "[Editing Vector]" with vector lines
     // picked, "[Editing Text]" while a text is typed)
-    let editing = match slot_sub_mode(ui.slot, ui.mode_sub) {
+    let editing = match ui.sub_mode(ui.mode_sub) {
         ToolMode::Operation(0) if e.picked().is_some() => Some("[Editing Vector]"),
         ToolMode::Operation(0) if e.chosen_frame().is_some() => Some("[Editing Frame Border]"),
         _ if drawing && e.editing_text().is_some() => Some("[Editing Text]"),
@@ -589,7 +658,12 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let plain_band = op.is_some()
         || matches!(
             slot_mode(ui.slot),
-            ToolMode::Ruler(_) | ToolMode::Correct(_) | ToolMode::Frame(_) | ToolMode::Figure(_)
+            ToolMode::Ruler(_)
+                | ToolMode::Correct(_)
+                | ToolMode::Frame(_)
+                | ToolMode::Balloon(_)
+                | ToolMode::Stream(_)
+                | ToolMode::Figure(_)
         );
     if plain_band && editing.is_none() {
         out.text(R::new(head.x + 2.0, head.y + 1.0, head.w - 30.0, 17.0), name, TEXT, th.text, Align::Left);
@@ -601,11 +675,13 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     if let Some(what) = editing {
         out.text(R::new(head.x, head.y + 18.0, head.w - 26.0, 18.0), what, TEXT, 0x000000, Align::Centre);
     }
-    let rows = match slot_mode(ui.slot) {
+    let rows = match ui.sub_mode(ui.mode_sub) {
         ToolMode::Ruler(_) => panels::ruler_rows(e, ui.mode_sub),
         ToolMode::Operation(_) => panels::operation_rows(e, ui.mode_sub),
         ToolMode::Correct(_) => panels::correct_rows(e),
-        ToolMode::Frame(_) => panels::frame_rows(e, ui.mode_sub),
+        ToolMode::Frame(sub) => panels::frame_rows(e, sub),
+        ToolMode::Balloon(sub) => panels::balloon_rows(e, sub),
+        ToolMode::Stream(sub) => panels::stream_rows(e, sub),
         ToolMode::Figure(_) => panels::figure_rows(e, ui.mode_sub),
         _ if !drawing => return,
         _ => panels::property_rows(e),
@@ -1458,9 +1534,24 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 out.rect(thumb, th.divider);
                 out.image(thumb, id, v);
             }
-            if layer.is_some_and(|l| l.kind == craftstudiopaint_engine::document::LayerKind::Vector) {
-                // measured: a vector layer's mark beside its thumbnail
-                out.icon(R::new(x + 34.0, rr.y + 4.0, 14.0, 14.0), Icon::NewVector, 12.0, th.icon);
+            // measured: a vector, text, balloon, focus or speed lines or image layer's mark beside
+            // its thumbnail
+            let mark = layer.and_then(|l| {
+                use craftstudiopaint_engine::comic::StreamKind;
+                use craftstudiopaint_engine::document::LayerKind;
+                match l.kind {
+                    LayerKind::Vector => Some(Icon::NewVector),
+                    LayerKind::Text => Some(Icon::ToolText),
+                    LayerKind::Balloon => Some(Icon::ToolBalloon),
+                    LayerKind::Streams if l.streams.as_ref().is_some_and(|s| s.kind == StreamKind::Speed) => {
+                        Some(Icon::SpeedLines)
+                    }
+                    LayerKind::Streams => Some(Icon::FocusLines),
+                    _ => None,
+                }
+            });
+            if let Some(mark) = mark {
+                out.icon(R::new(x + 34.0, rr.y + 4.0, 14.0, 14.0), mark, 12.0, th.icon);
                 x += 16.0;
             }
             if doc.layer(row.id).is_some_and(|l| l.clip) {

@@ -149,6 +149,24 @@ pub fn map_shapes(list: &mut [Layer], f: &dyn Fn(Vec2) -> Vec2, scale: f32) {
             }
             fr.width = crate::frames::clean_width(fr.width * scale);
         }
+        for b in &mut l.balloons {
+            let mut m = b.mapped(f);
+            m.line = (m.line * scale).clamp(0.1, 1000.0);
+            for t in &mut m.tails {
+                t.width = (t.width * scale).clamp(0.0, 10_000.0);
+            }
+            *b = m;
+        }
+        if let Some(s) = l.streams.as_mut() {
+            let c = f(s.centre);
+            let corner = f(s.centre + s.radii);
+            s.centre = c;
+            s.radii = Vec2::new((corner.x - c.x).abs(), (corner.y - c.y).abs());
+            for p in &mut s.points {
+                *p = f(*p);
+            }
+            s.settings.size = (s.settings.size * scale).max(0.1);
+        }
         map_shapes(&mut l.children, f, scale);
     }
 }
@@ -166,7 +184,7 @@ fn redraw_all(doc: &mut Document) {
     for (id, kind, frame) in ids {
         if frame {
             doc.refresh_frame(id);
-        } else if matches!(kind, LayerKind::Vector | LayerKind::Text) {
+        } else if kind.drawn() {
             doc.redraw(id);
         }
     }
@@ -196,7 +214,7 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
     let (sx, sy) = (width as f32 / doc.width.max(1) as f32, height as f32 / doc.height.max(1) as f32);
     fn pictures(list: &mut [Layer], w: u32, h: u32, interp: Interp) {
         for l in list {
-            if l.frame.is_none() && !matches!(l.kind, LayerKind::Vector | LayerKind::Text) {
+            if l.frame.is_none() && !l.kind.drawn() {
                 l.pixels = resample_raster(&l.pixels, w, h, interp);
             } else {
                 l.pixels = Raster::new(w, h);
@@ -219,7 +237,9 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
 /// asking: measured).
 pub fn has_text(doc: &Document) -> bool {
     fn any(list: &[Layer]) -> bool {
-        list.iter().any(|l| l.kind == LayerKind::Text || any(&l.children))
+        list.iter().any(|l| {
+            l.kind == LayerKind::Text || (l.kind == LayerKind::Balloon && l.text.is_some()) || any(&l.children)
+        })
     }
     any(&doc.layers)
 }
@@ -230,9 +250,10 @@ pub fn turned(doc: &Document, turn: Turn) -> Document {
     let (w, h) = (doc.width as f32, doc.height as f32);
     fn pictures(list: &mut [Layer], turn: Turn) {
         for l in list {
-            if l.kind == LayerKind::Text {
+            if l.kind == LayerKind::Text || (l.kind == LayerKind::Balloon && l.text.is_some()) {
                 l.kind = LayerKind::Raster;
                 l.text = None;
+                l.balloons.clear();
             }
             l.pixels = turn_raster(&l.pixels, turn);
             if let Some(m) = l.mask.as_mut() {

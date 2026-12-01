@@ -921,6 +921,68 @@ def frame_divide():
     return line([(3.5, 3.5), (20.5, 3.5), (20.5, 8.5), (3.5, 12.5)], W, True) +         line([(3.5, 16), (20.5, 12), (20.5, 20.5), (3.5, 20.5)], W, True)
 
 
+
+def balloon_tail():
+    # a tail's two sides running down from a short stretch of balloon to a point
+    return [cap((4, 5), (12, 5))] + line([(7, 5), (16, 19.5), (11, 5)], W)
+
+
+def thought_tail():
+    # three shrinking bubbles in a row, down to the right
+    return [ring((7, 6.5), 3.2), ring((13, 12.5), 2.3), ring((18, 17.5), 1.4)]
+
+
+def focus_lines():
+    # lines along rays toward a clear middle, from the edges
+    out = []
+    for a in range(0, 360, 30):
+        t = math.radians(a + 15)
+        d = (math.cos(t), math.sin(t))
+        out.append(cap((12 + 5.0 * d[0], 12 + 5.0 * d[1]), (12 + 10.5 * d[0], 12 + 10.5 * d[1]), 0.7))
+    return out
+
+
+def speed_lines():
+    # level lines of different lengths, ending together at the right
+    return [cap((4, 5), (20, 5), 0.7), cap((9, 9.5), (20, 9.5), 0.7), cap((6, 14), (20, 14), 0.7), cap((11, 18.5), (20, 18.5), 0.7)]
+
+
+def flash():
+    # a star of long thin spikes round a point
+    pts = []
+    for i in range(16):
+        t = math.radians(i * 22.5 - 90)
+        r = 10.0 if i % 2 == 0 else 3.2
+        pts.append((12 + r * math.cos(t), 12 + r * math.sin(t)))
+    return [poly(pts)]
+
+
+def image_material():
+    # a picture (a hill under a sun) in a frame with a corner turned
+    return frame(3.5, 4.5, 20.5, 19.5) + [poly([(5.5, 17.5), (10.5, 10.5), (14, 14.5), (16, 12.5), (18.5, 17.5)]), dot((16, 8.5), 1.6)]
+
+
+def justify_lines(last):
+    # four lines filling the width, the last one short at the left, middle or right (or full)
+    out = [cap((4, y), (20, y), 0.7) for y in (5, 9.5, 14)]
+    span = {'left': (4, 13), 'centre': (8, 16), 'right': (11, 20), 'all': (4, 20)}[last]
+    out.append(cap((span[0], 18.5), (span[1], 18.5), 0.7))
+    return out
+
+
+def figure_rect():
+    return frame(4, 6, 20, 18)
+
+
+def figure_ellipse():
+    return [ring((12, 12), 8)]
+
+
+def figure_polygon():
+    pts = [(12 + 8.5 * math.cos(math.radians(a - 90)), 12 + 8.5 * math.sin(math.radians(a - 90))) for a in range(0, 360, 60)]
+    return line(pts, W, True)
+
+
 def correction():
     out = [dot((12, 12), 6.5)] + cut(poly([(3, 3), (21, 21), (3, 21)])) + [ring((12, 12), 6.5, 0.8)]
     for a in range(0, 360, 45):
@@ -983,6 +1045,12 @@ ICONS = [
     ('ColourAdd', colour_add), ('ColourReplace', colour_replace),
     # frame borders
     ('FramePanels', frame_panels), ('FrameDivide', frame_divide),
+    # balloons, focus and speed lines, flashes, image materials, justified text, figures
+    ('BalloonTail', balloon_tail), ('ThoughtTail', thought_tail), ('FocusLines', focus_lines),
+    ('SpeedLines', speed_lines), ('Flash', flash), ('ImageMaterial', image_material),
+    ('JustifyLeft', lambda: justify_lines('left')), ('JustifyCentre', lambda: justify_lines('centre')),
+    ('JustifyRight', lambda: justify_lines('right')), ('JustifyAll', lambda: justify_lines('all')),
+    ('FigureRect', figure_rect), ('FigureEllipse', figure_ellipse), ('FigurePolygon', figure_polygon),
 ]
 
 

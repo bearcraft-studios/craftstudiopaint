@@ -804,6 +804,9 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
     if crate::detail::set_check(e, id, on) {
         return true;
     }
+    if (comic_item::BALLOON..comic_item::STREAM_END).contains(&id) {
+        return set_comic_check(e, id, on);
+    }
     let Some(op) = e.tools_mut().op_mut() else { return false };
     match (op, id) {
         (OpSettings::Select(s), op::ASPECT) => s.fixed_aspect = on,
@@ -946,6 +949,12 @@ pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
     }
     if (frame_item::DRAW..=frame_item::LAST).contains(&id) {
         return (0..4).flat_map(|k| frame_rows(e, k)).find(|r| r.item == id);
+    }
+    if (comic_item::BALLOON..comic_item::BALLOON_END).contains(&id) {
+        return balloon_rows(e, ((id - comic_item::BALLOON) / 16) as u8).into_iter().find(|r| r.item == id);
+    }
+    if (comic_item::STREAM..comic_item::STREAM_END).contains(&id) {
+        return stream_rows(e, ((id - comic_item::STREAM) / 32) as u8).into_iter().find(|r| r.item == id);
     }
     if (figure_item::BASE..figure_item::END).contains(&id) {
         return figure_rows(e, figure_item::sub_of(id)).into_iter().find(|r| r.item == id);
@@ -1345,6 +1354,365 @@ fn set_frame(e: &mut Editor, id: u32, value: f32) -> bool {
     true
 }
 
+/// The comic tool's balloon and lines rows: balloon sub tool s's row r is `BALLOON + 16 s + r`,
+/// lines sub tool s's row r is `STREAM + 32 s + r`.
+pub mod comic_item {
+    pub const BALLOON: u32 = 9800;
+    pub const BALLOON_END: u32 = BALLOON + 16 * 8;
+    pub const STREAM: u32 = 10_000;
+    pub const STREAM_END: u32 = STREAM + 32 * 14;
+    // a balloon's rows
+    pub const LINE_COLOUR: u32 = 0;
+    pub const FILL_COLOUR: u32 = 1;
+    pub const HOW: u32 = 2;
+    pub const TONING: u32 = 3;
+    pub const FIGURE: u32 = 4;
+    pub const CORNERS: u32 = 5;
+    pub const ROUND: u32 = 6;
+    pub const SIZE: u32 = 7;
+    pub const ANTI_ALIASING: u32 = 8;
+    pub const SHAPE: u32 = 9;
+    pub const CURVE: u32 = 10;
+    pub const STABILIZATION: u32 = 11;
+    pub const BEND: u32 = 12;
+    pub const TAIL_WIDTH: u32 = 13;
+    // a lines tool's rows
+    pub const DEST: u32 = 0;
+    pub const S_TONING: u32 = 1;
+    pub const MAKE_CURVE: u32 = 2;
+    pub const ANGLE: u32 = 3;
+    pub const S_SIZE: u32 = 4;
+    pub const GAP_ANGLE: u32 = 5;
+    pub const GAP_DISTANCE: u32 = 6;
+    pub const GAP: u32 = 7;
+    pub const GROUP: u32 = 8;
+    pub const LENGTH: u32 = 9;
+    pub const EXTEND: u32 = 10;
+    pub const BASE: u32 = 11;
+    pub const START_GAP: u32 = 12;
+    pub const JAG: u32 = 13;
+    pub const TAPER: u32 = 14;
+    pub const FILL: u32 = 15;
+}
+
+/// Which rows each lines sub tool shows, in order (measured).
+const STREAM_ROWS: [&[u32]; 14] = {
+    use comic_item::*;
+    [
+        // flash pattern, flash, dense flash, sea urchin flash, firework
+        &[DEST, MAKE_CURVE, S_SIZE, GAP_ANGLE, GAP_DISTANCE, LENGTH, START_GAP, JAG, TAPER],
+        &[DEST, S_TONING, FILL, MAKE_CURVE, S_SIZE, GAP_ANGLE, GAP_DISTANCE, LENGTH, START_GAP, TAPER],
+        &[DEST, S_TONING, FILL, MAKE_CURVE, S_SIZE, GAP_ANGLE, GAP_DISTANCE, LENGTH, TAPER],
+        &[DEST, FILL, MAKE_CURVE, S_SIZE, GAP_ANGLE, GAP_DISTANCE, LENGTH, START_GAP, JAG],
+        &[DEST, S_TONING, FILL, MAKE_CURVE, S_SIZE, GAP_ANGLE, GAP_DISTANCE, LENGTH, START_GAP, TAPER],
+        // scattered, dark (curved), dense, brightness, burst focus lines
+        &[DEST, MAKE_CURVE, S_SIZE, GAP_ANGLE, GAP_DISTANCE, GROUP, START_GAP],
+        &[DEST, MAKE_CURVE, S_SIZE, GAP_ANGLE, GAP_DISTANCE, GROUP, START_GAP],
+        &[DEST, MAKE_CURVE, S_SIZE, GAP_ANGLE, GAP_DISTANCE, START_GAP, JAG],
+        &[DEST, S_SIZE, GAP_ANGLE, GAP_DISTANCE, LENGTH, START_GAP, TAPER],
+        &[DEST, S_TONING, S_SIZE, GAP_ANGLE, GAP_DISTANCE, LENGTH, START_GAP, TAPER],
+        // scattered, dark speed lines, gloom, rain
+        &[DEST, MAKE_CURVE, ANGLE, S_SIZE, GAP, GROUP, LENGTH, EXTEND, BASE, START_GAP, TAPER],
+        &[DEST, MAKE_CURVE, ANGLE, S_SIZE, GAP, GROUP, LENGTH, EXTEND, BASE, START_GAP, TAPER],
+        &[DEST, MAKE_CURVE, ANGLE, S_SIZE, GAP, START_GAP, TAPER],
+        &[DEST, MAKE_CURVE, ANGLE, S_SIZE, GAP, LENGTH, EXTEND, START_GAP, TAPER],
+    ]
+};
+
+/// Balloon sub tool `sub`'s rows (measured): line and fill colours, how to add, toning, the
+/// figure with its corners' roundness, the line's width and anti-aliasing work; the brush shape
+/// shows greyed. A tail's: how to bend and its width.
+pub fn balloon_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
+    use crate::editor::comic::{TAIL, THOUGHT_TAIL};
+    use comic_item::*;
+    let id = |r: u32| BALLOON + 16 * u32::from(sub) + r;
+    let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let c = e.comic_settings();
+    if sub == TAIL || sub == THOUGHT_TAIL {
+        let t = c
+            .tails
+            .get(usize::from(sub == THOUGHT_TAIL))
+            .copied()
+            .unwrap_or(crate::editor::comic::ComicSettings::default().tails[0]);
+        return vec![
+            PropertyRow::new(
+                id(BEND),
+                "How to bend",
+                Control::Choice {
+                    options: names(&["Straight line", "Polyline", "Spline"]),
+                    selected: u32::from(t.bend.code()),
+                },
+            ),
+            PropertyRow::new(id(TAIL_WIDTH), "Width of tail", slider(0.1, 1000.0, 0.1, t.width, "")),
+        ];
+    }
+    let Some(b) = c.balloons.get(usize::from(sub)) else { return Vec::new() };
+    let swatches =
+        |from: crate::editor::comic::ColourFrom, own: craftstudiopaint_engine::colour::Rgba| Control::Swatches {
+            colours: vec![rgb(e.colour()), rgb(e.sub_colour()), rgb(own)],
+            selected: from.index() as u32,
+        };
+    let mut rows = vec![
+        PropertyRow::new(id(LINE_COLOUR), "Line color", swatches(b.line_colour, b.own_line)),
+        PropertyRow::new(id(FILL_COLOUR), "Fill color", swatches(b.fill_colour, b.own_fill)),
+        PropertyRow::new(
+            id(HOW),
+            "How to add",
+            Control::Choice {
+                options: names(&["Create new layer", "Add to selected layer"]),
+                selected: u32::from(b.add_to_selected),
+            },
+        ),
+        PropertyRow::new(id(TONING), "Toning", Control::Toggle { on: b.toning }),
+    ];
+    match sub {
+        // the box balloons' figure (measured: rectangle chosen, its corners rounded)
+        0 | 1 | 4 => {
+            rows.push(PropertyRow::new(
+                id(FIGURE),
+                "Figure",
+                buttons(&[Icon::FigureRect, Icon::FigureEllipse, Icon::FigurePolygon], usize::from(b.figure.min(2))),
+            ));
+            if b.figure == 2 {
+                rows.push(PropertyRow::new(
+                    id(CORNERS),
+                    "Number of corners",
+                    slider(3.0, 64.0, 1.0, b.corners as f32, ""),
+                ));
+            }
+            if b.figure != 1 {
+                rows.push(
+                    PropertyRow::new(
+                        id(ROUND),
+                        "Roundness of corner",
+                        slider(0.0, 100.0, 0.1, b.round.unwrap_or(100.0), ""),
+                    )
+                    .checked(b.round.is_some()),
+                );
+            }
+        }
+        2 => rows.push(PropertyRow::new(
+            id(FIGURE),
+            "Figure",
+            buttons(&[Icon::FigureRect, Icon::FigureEllipse, Icon::FigurePolygon], usize::from(b.figure.min(2))),
+        )),
+        3 => rows.push(
+            PropertyRow::new(id(CURVE), "Curve", Control::Choice { options: names(&["Spline"]), selected: 0 }).greyed(),
+        ),
+        _ => {}
+    }
+    rows.push(PropertyRow::new(id(SIZE), "Brush Size", log_slider(0.1, 1000.0, 0.1, b.size, "")));
+    rows.push(PropertyRow::new(
+        id(ANTI_ALIASING),
+        "Anti-aliasing",
+        buttons(&AA_ICONS, usize::from(b.anti_aliasing.min(3))),
+    ));
+    rows.push(
+        PropertyRow::new(id(SHAPE), "Brush shape", Control::Choice { options: vec![String::new()], selected: 0 })
+            .greyed(),
+    );
+    if sub == crate::editor::comic::BALLOON_PEN {
+        rows.push(PropertyRow::new(id(STABILIZATION), "Stabilization", slider(0.0, 100.0, 1.0, 4.0, "")).greyed());
+    }
+    rows
+}
+
+/// Lines sub tool `sub`'s rows (its place in `STREAM_SUBS`; measured): the destination, size,
+/// gaps by angle or distance, groups, length, extending, reference position, the gap from it, the
+/// uneven reference, starting and ending and the middle's fill.
+pub fn stream_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
+    use comic_item::*;
+    use craftstudiopaint_engine::comic::StreamKind;
+    let id = |r: u32| STREAM + 32 * u32::from(sub) + r;
+    let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let Some(t) = e.comic_settings().streams.get(usize::from(sub)) else { return Vec::new() };
+    let s = &t.settings;
+    let speed = t.kind == StreamKind::Speed;
+    let which = if speed { "speed line" } else { "focus line" };
+    STREAM_ROWS
+        .get(usize::from(sub))
+        .copied()
+        .unwrap_or(&[])
+        .iter()
+        .map(|&r| match r {
+            DEST => PropertyRow::new(
+                id(r),
+                "Destination layer",
+                Control::Choice {
+                    options: vec![
+                        "Draw on editing layer".into(),
+                        format!("Always create {which} layer"),
+                        format!("Draw on {which} layer"),
+                    ],
+                    selected: u32::from(t.destination.min(2)),
+                },
+            ),
+            S_TONING => PropertyRow::new(id(r), "Toning", Control::Toggle { on: t.toning }),
+            MAKE_CURVE => PropertyRow::new(id(r), "Make curve", Control::Toggle { on: t.make_curve }).greyed(),
+            ANGLE => PropertyRow::new(id(r), "Angle", slider(-360.0, 360.0, 0.1, s.angle, "")),
+            S_SIZE => PropertyRow::new(id(r), "Brush Size", log_slider(0.1, 1000.0, 0.1, s.size, "")),
+            GAP_ANGLE => PropertyRow::new(
+                id(r),
+                "Gap of line (angle)",
+                slider(0.1, 90.0, 0.1, if s.gap_by_angle { s.gap } else { 2.0 }, ""),
+            )
+            .checked(s.gap_by_angle),
+            GAP_DISTANCE => PropertyRow::new(
+                id(r),
+                "Gap of line (distance)",
+                slider(0.1, 1000.0, 0.1, if s.gap_by_angle { 10.0 } else { s.gap }, ""),
+            )
+            .checked(!s.gap_by_angle),
+            GAP => PropertyRow::new(id(r), "Gap of line", slider(0.1, 1000.0, 0.1, s.gap, "")),
+            GROUP => PropertyRow::new(id(r), "Grouping", slider(1.0, 100.0, 1.0, s.group.map_or(5.0, |g| g.0), ""))
+                .checked(s.group.is_some()),
+            LENGTH => PropertyRow::new(id(r), "Length", slider(1.0, 10_000.0, 1.0, s.length, "")),
+            EXTEND => PropertyRow::new(id(r), "Extend lines", Control::Toggle { on: s.extend }),
+            BASE => PropertyRow::new(
+                id(r),
+                "Reference position",
+                Control::Choice {
+                    options: if speed {
+                        names(&["Starting point", "Middle point", "Ending point"])
+                    } else {
+                        names(&["Inner side", "Middle point", "Outer side"])
+                    },
+                    selected: u32::from(s.base.code()),
+                },
+            ),
+            START_GAP => PropertyRow::new(
+                id(r),
+                "Gap from reference position",
+                slider(0.0, 10_000.0, 1.0, s.start_disarray.unwrap_or(if speed { 50.0 } else { 100.0 }), ""),
+            )
+            .checked(s.start_disarray.is_some()),
+            JAG => PropertyRow::new(id(r), "Uneven reference position", Control::Toggle { on: s.jag.is_some() }),
+            TAPER => PropertyRow::new(
+                id(r),
+                "Starting and ending",
+                Control::Choice {
+                    options: names(&["None", "Brush Size"]),
+                    selected: u32::from(s.taper_in.is_some() || s.taper_out.is_some()),
+                },
+            ),
+            _ => PropertyRow::new(
+                id(FILL),
+                "Fill center",
+                slider(0.0, 100.0, 1.0, s.fill.map_or(100.0, |f| f * 100.0), ""),
+            )
+            .checked(s.fill.is_some()),
+        })
+        .collect()
+}
+
+/// Sets comic row `id` to `value`.
+fn set_comic(e: &mut Editor, id: u32, value: f32) -> bool {
+    use comic_item::*;
+    use craftstudiopaint_engine::comic::{BasePoint, TailBend};
+    let on = value >= 0.5;
+    let index = value.round().max(0.0) as usize;
+    if (BALLOON..BALLOON_END).contains(&id) {
+        let (sub, r) = (((id - BALLOON) / 16) as u8, (id - BALLOON) % 16);
+        let c = e.comic_settings_mut();
+        if sub == crate::editor::comic::TAIL || sub == crate::editor::comic::THOUGHT_TAIL {
+            let Some(t) = c.tails.get_mut(usize::from(sub == crate::editor::comic::THOUGHT_TAIL)) else { return false };
+            match r {
+                BEND => t.bend = TailBend::from_code(index.min(2) as u8),
+                TAIL_WIDTH => t.width = value.clamp(0.1, 1000.0),
+                _ => return false,
+            }
+            return true;
+        }
+        let Some(b) = c.balloons.get_mut(usize::from(sub)) else { return false };
+        match r {
+            LINE_COLOUR => b.line_colour = crate::editor::comic::ColourFrom::from_index(index),
+            FILL_COLOUR => b.fill_colour = crate::editor::comic::ColourFrom::from_index(index),
+            HOW => b.add_to_selected = index == 1,
+            TONING => b.toning = on,
+            FIGURE => b.figure = index.min(2) as u8,
+            CORNERS => b.corners = value.round().clamp(3.0, 64.0) as u32,
+            ROUND => b.round = Some(value.clamp(0.0, 100.0)),
+            SIZE => b.size = value.clamp(0.1, 1000.0),
+            ANTI_ALIASING => b.anti_aliasing = index.min(3) as u8,
+            _ => return false,
+        }
+        return true;
+    }
+    let (sub, r) = (((id - STREAM) / 32) as usize, (id - STREAM) % 32);
+    let Some(t) = e.comic_settings_mut().streams.get_mut(sub) else { return false };
+    let s = &mut t.settings;
+    match r {
+        DEST => t.destination = index.min(2) as u8,
+        S_TONING => t.toning = on,
+        ANGLE => s.angle = value.clamp(-360.0, 360.0),
+        S_SIZE => s.size = value.clamp(0.1, 1000.0),
+        GAP_ANGLE => {
+            s.gap_by_angle = true;
+            s.gap = value.clamp(0.1, 90.0);
+        }
+        GAP_DISTANCE => {
+            s.gap_by_angle = false;
+            s.gap = value.clamp(0.1, 1000.0);
+        }
+        GAP => s.gap = value.clamp(0.1, 1000.0),
+        GROUP => {
+            let (_, d, g) = s.group.unwrap_or((5.0, Some(0.25), 8.0));
+            s.group = Some((value.round().clamp(1.0, 100.0), d, g));
+        }
+        LENGTH => s.length = value.clamp(1.0, 10_000.0),
+        EXTEND => s.extend = on,
+        BASE => s.base = BasePoint::from_code(index.min(2) as u8),
+        START_GAP => s.start_disarray = Some(value.clamp(0.0, 10_000.0)),
+        JAG => s.jag = on.then(|| s.jag.unwrap_or((24, 100.0))),
+        TAPER => {
+            if index == 0 {
+                (s.taper_in, s.taper_out) = (None, None);
+            } else if s.taper_in.is_none() && s.taper_out.is_none() {
+                (s.taper_in, s.taper_out) = (Some(0.2), Some(0.2));
+            }
+        }
+        FILL => s.fill = Some((value / 100.0).clamp(0.0, 1.0)),
+        _ => return false,
+    }
+    true
+}
+
+/// Turns a comic row's checkbox on or off.
+fn set_comic_check(e: &mut Editor, id: u32, on: bool) -> bool {
+    use comic_item::*;
+    if (BALLOON..BALLOON_END).contains(&id) {
+        let (sub, r) = (((id - BALLOON) / 16) as usize, (id - BALLOON) % 16);
+        let Some(b) = e.comic_settings_mut().balloons.get_mut(sub) else { return false };
+        if r != ROUND {
+            return false;
+        }
+        b.round = on.then(|| b.round.unwrap_or(100.0));
+        return true;
+    }
+    if !(STREAM..STREAM_END).contains(&id) {
+        return false;
+    }
+    let (sub, r) = (((id - STREAM) / 32) as usize, (id - STREAM) % 32);
+    let Some(t) = e.comic_settings_mut().streams.get_mut(sub) else { return false };
+    let s = &mut t.settings;
+    match r {
+        GAP_ANGLE if on && !s.gap_by_angle => {
+            s.gap_by_angle = true;
+            s.gap = 2.0;
+        }
+        GAP_DISTANCE if on && s.gap_by_angle => {
+            s.gap_by_angle = false;
+            s.gap = 10.0;
+        }
+        GAP_ANGLE | GAP_DISTANCE => {}
+        GROUP => s.group = on.then(|| s.group.unwrap_or((5.0, Some(0.25), 8.0))),
+        START_GAP => s.start_disarray = on.then(|| s.start_disarray.unwrap_or(100.0)),
+        FILL => s.fill = on.then(|| s.fill.unwrap_or(1.0)),
+        _ => return false,
+    }
+    true
+}
+
 /// The operation tool's rows (measured, per sub tool and what is picked).
 pub mod operation_item {
     pub const TRANSPARENT: u32 = 9300;
@@ -1554,6 +1922,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     }
     if (frame_item::DRAW..=frame_item::LAST).contains(&id) {
         return set_frame(e, id, value);
+    }
+    if (comic_item::BALLOON..comic_item::STREAM_END).contains(&id) {
+        return set_comic(e, id, value);
     }
     if e.transforming() {
         return set_transform(e, id, value);

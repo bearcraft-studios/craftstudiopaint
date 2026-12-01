@@ -555,7 +555,7 @@ pub enum FrameGrab {
 
 /// A freehand path thinned to its turns: points within `tolerance` of the line between kept ones
 /// dropped (Douglas–Peucker), its end left off when it comes back onto its start.
-fn thin(pts: &[Vec2], tolerance: f32) -> Vec<Vec2> {
+pub(super) fn thin(pts: &[Vec2], tolerance: f32) -> Vec<Vec2> {
     let n = pts.len();
     if n < 3 {
         return pts.to_vec();

@@ -79,6 +79,10 @@ pub enum LayerKind {
     Text,
     /// A colour correction worked on everything under it (in its folder).
     Correction,
+    /// Comic balloons (and the text typed into one); its pixels are drawn from them.
+    Balloon,
+    /// Focus or speed lines; its pixels are drawn from their reference and settings.
+    Streams,
 }
 
 impl LayerKind {
@@ -92,7 +96,15 @@ impl LayerKind {
             LayerKind::Gradient => "gradient",
             LayerKind::Correction => "correction",
             LayerKind::Text => "text",
+            LayerKind::Balloon => "balloon",
+            LayerKind::Streams => "lines",
         }
+    }
+
+    /// Whether the layer's pixels are drawn from what it keeps (lines, text, balloons, focus
+    /// and speed lines) rather than painted.
+    pub fn drawn(self) -> bool {
+        matches!(self, LayerKind::Vector | LayerKind::Text | LayerKind::Balloon | LayerKind::Streams)
     }
 }
 
@@ -191,6 +203,10 @@ pub struct Layer {
     /// A frame folder's frames (its mask their insides, its pixels their border lines, drawn over
     /// what it holds).
     pub frame: Option<crate::frames::FrameBorder>,
+    /// A balloon layer's balloons, bottom to top.
+    pub balloons: Vec<crate::comic::Balloon>,
+    /// A focus or speed lines layer's lines.
+    pub streams: Option<crate::comic::Streams>,
 }
 
 impl Layer {
@@ -222,6 +238,8 @@ impl Layer {
             rulers: Vec::new(),
             text: None,
             frame: None,
+            balloons: Vec::new(),
+            streams: None,
         }
     }
 
@@ -415,7 +433,8 @@ impl Document {
             LayerKind::Fill => "Fill",
             LayerKind::Gradient => "Gradient",
             LayerKind::Correction => "Correction",
-            LayerKind::Raster | LayerKind::Vector | LayerKind::Text => "Layer",
+            LayerKind::Balloon => "Balloon",
+            LayerKind::Raster | LayerKind::Vector | LayerKind::Text | LayerKind::Streams => "Layer",
         };
         let mut names = Vec::new();
         visit(&self.layers, 0, &mut |_, l| names.push(l.name.clone()));
@@ -568,7 +587,26 @@ impl Document {
         self.place_above(above, l)
     }
 
-    /// Draws a vector or text layer's pixels again from its strokes or text.
+    /// Adds a balloon layer holding `balloon` above `above` (measured: "Balloon n"); its pixels
+    /// drawn.
+    pub fn add_balloon(&mut self, above: Option<LayerId>, balloon: crate::comic::Balloon) -> LayerId {
+        let mut l = self.make(LayerKind::Balloon);
+        l.balloons.push(balloon);
+        l.pixels = crate::comic::render_balloons(&l.balloons, self.width, self.height);
+        self.place_above(above, l)
+    }
+
+    /// Adds a focus or speed lines layer named `name` (measured: the sub tool's name) above
+    /// `above`; its pixels drawn.
+    pub fn add_streams(&mut self, above: Option<LayerId>, streams: crate::comic::Streams, name: &str) -> LayerId {
+        let mut l = self.make(LayerKind::Streams);
+        l.name = name.to_owned();
+        l.pixels = streams.render(self.width, self.height);
+        l.streams = Some(streams);
+        self.place_above(above, l)
+    }
+
+    /// Draws a vector, text, balloon or lines layer's pixels again from what it keeps.
     pub fn redraw(&mut self, id: LayerId) {
         let (w, h, dpi) = (self.width, self.height, self.dpi);
         if let Some(l) = self.layer_mut(id) {
@@ -577,6 +615,18 @@ impl Document {
                 LayerKind::Text => {
                     if let Some(t) = &l.text {
                         l.pixels = t.render(w, h, dpi);
+                    }
+                }
+                LayerKind::Balloon => {
+                    let mut r = crate::comic::render_balloons(&l.balloons, w, h);
+                    if let Some(t) = &l.text {
+                        crate::comic::lay_over(&mut r, &t.render(w, h, dpi));
+                    }
+                    l.pixels = r;
+                }
+                LayerKind::Streams => {
+                    if let Some(s) = &l.streams {
+                        l.pixels = s.render(w, h);
                     }
                 }
                 _ => {}

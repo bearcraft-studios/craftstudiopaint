@@ -300,10 +300,11 @@ impl TextBox {
         x >= x0.min(x1) && x <= x0.max(x1) && y >= y0.min(y1) && y <= y0.max(y1)
     }
 
-    /// A layer's name for this text: its first line (a text layer is named by what it says).
+    /// A layer's name for this text: what it says, its lines joined by spaces (measured: "Hello
+    /// there a longer line" for two lines).
     pub fn name(&self) -> String {
-        let first = self.text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
-        if first.is_empty() { "Text".to_owned() } else { first.chars().take(40).collect() }
+        let joined = self.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        if joined.is_empty() { "Text".to_owned() } else { joined.chars().take(40).collect() }
     }
 
     /// The font size in pixels at `dpi`.
@@ -970,7 +971,8 @@ mod tests {
         assert!(w > 17.0 && w < 24.0, "{w}");
         assert_eq!((advance("", 12.0), advance("x", f32::NAN)), (0.0, 0.0));
         let blank = TextBox::new("  \n", 0.0, 0.0, 9.0, Rgba::BLACK);
-        assert_eq!((t.name(), blank.name()), ("Hello".to_owned(), "Text".to_owned()));
+        // named by what it says, its lines joined (measured)
+        assert_eq!((t.name(), blank.name()), ("Hello Hi".to_owned(), "Text".to_owned()));
         // nothing outside the canvas
         let off = TextBox { x: 500.0, ..t };
         assert!(off.render(200, 100, 72).is_clear());

@@ -163,6 +163,11 @@ pub enum ToolMode {
     Correct(u8),
     /// The comic tool's frame border sub tools (see `editor::frames::FRAME_SUBS`).
     Frame(u8),
+    /// The comic tool's balloon sub tools (see `editor::comic::BALLOON_SUBS`).
+    Balloon(u8),
+    /// The comic tool's flash, focus line and speed line sub tools (their place in
+    /// `editor::comic::STREAM_SUBS`).
+    Stream(u8),
     /// The figure tool's direct draw sub tools (see `editor::figures::FIGURE_SUBS`).
     Figure(u8),
 }
@@ -342,6 +347,27 @@ impl Touches {
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
                     e.frame_to(at);
                     e.frame_release();
+                    self.operating = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
+        // the balloon, flash, focus and speed line tools: dragged, pressed out or drawn
+        let comic = match self.mode {
+            ToolMode::Balloon(s) => Some(crate::editor::comic::ComicTool::Balloon(s)),
+            ToolMode::Stream(s) => Some(crate::editor::comic::ComicTool::Stream(s)),
+            _ => None,
+        };
+        if let Some(tool) = comic {
+            match ev.phase {
+                Phase::Down if self.operating.is_none() => {
+                    self.operating = e.comic_begin(at, tool).then_some(ev.id);
+                }
+                Phase::Move if self.operating == Some(ev.id) => e.comic_to(at),
+                Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
+                    e.comic_to(at);
+                    e.comic_release();
                     self.operating = None;
                 }
                 _ => {}

@@ -22,6 +22,7 @@ use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 pub mod adjusting;
 pub(crate) mod clipboard;
+pub mod comic;
 pub mod correct;
 pub mod figures;
 pub mod frames;
@@ -241,6 +242,8 @@ pub struct Editor {
     ruler_shapes: rulers::RulerShapes,
     /// The frame border tools' settings and the frame being made.
     frame_settings: frames::FrameSettings,
+    comic: comic::ComicSettings,
+    comic_making: Option<comic::ComicMaking>,
     frame_making: Option<frames::FrameMaking>,
     snap_rulers: bool,
     ruler_lines: u8,
@@ -311,6 +314,8 @@ impl Editor {
             ruler_making: None,
             ruler_shapes: rulers::RulerShapes::default(),
             frame_settings: frames::FrameSettings::default(),
+            comic: comic::ComicSettings::default(),
+            comic_making: None,
             frame_making: None,
             snap_rulers: true,
             ruler_lines: 2,
@@ -353,6 +358,7 @@ impl Editor {
         std::mem::swap(&mut self.figure, &mut other.figure);
         std::mem::swap(&mut self.figure_settings, &mut other.figure_settings);
         std::mem::swap(&mut self.frame_settings, &mut other.frame_settings);
+        std::mem::swap(&mut self.comic, &mut other.comic);
         std::mem::swap(&mut self.ruler_shapes, &mut other.ruler_shapes);
         std::mem::swap(&mut self.snap_rulers, &mut other.snap_rulers);
         std::mem::swap(&mut self.ruler_lines, &mut other.ruler_lines);

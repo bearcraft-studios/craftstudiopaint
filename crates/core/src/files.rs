@@ -12,12 +12,16 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::comic::{
+    Balloon, BalloonShape, BasePoint, StreamKind, StreamSettings, Streams, Tail, TailBend,
+};
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerKind, Mask, Paper};
 use craftstudiopaint_engine::fills::{
     BORDER_MAX, BORDER_MIN, BORDER_THICKNESS, Border, Expression, Gradient, GradientEdge, GradientShape, GradientStop,
     LayerColour, MONO_THRESHOLD, Tone, ToneShape,
 };
+use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::raster::{Raster, TILE, TILE_BYTES, Tile};
 use craftstudiopaint_engine::rulers::Ruler;
 use craftstudiopaint_engine::stroke::PathPoint;
@@ -254,7 +258,154 @@ fn kind_name(k: LayerKind) -> &'static str {
         LayerKind::Text => "text",
         LayerKind::Folder => "folder",
         LayerKind::Correction => "correction",
+        LayerKind::Balloon => "balloon",
+        LayerKind::Streams => "lines",
     }
+}
+
+fn point(p: Vec2) -> Value {
+    json!([p.x, p.y])
+}
+
+fn points(v: &[Vec2]) -> Value {
+    Value::Array(v.iter().map(|p| point(*p)).collect())
+}
+
+/// A balloon as kept: its shape, line and fill, and its tails.
+fn balloon_json(b: &Balloon) -> Value {
+    let shape = match &b.shape {
+        BalloonShape::Box { from, to, round, ellipse } => {
+            json!({ "kind": "box", "from": point(*from), "to": point(*to), "round": round, "ellipse": ellipse })
+        }
+        BalloonShape::Curve(p) => json!({ "kind": "curve", "points": points(p) }),
+        BalloonShape::Path(p) => json!({ "kind": "path", "points": points(p) }),
+    };
+    json!({
+        "shape": shape,
+        "line": b.line, "lineColour": rgba(b.line_colour), "fillColour": rgba(b.fill_colour),
+        "fillOpacity": b.fill_opacity, "drawLine": b.draw_line, "drawFill": b.draw_fill,
+        "rough": b.rough, "edge": b.edge,
+        "tails": b.tails.iter().map(|t| json!({
+            "points": points(&t.points), "bend": t.bend.code(), "width": t.width, "thought": t.thought,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Focus or speed lines as kept: their reference, settings, seed and colours.
+fn streams_json(st: &Streams) -> Value {
+    let s = &st.settings;
+    json!({
+        "kind": if st.kind == StreamKind::Speed { "speed" } else { "focus" },
+        "centre": point(st.centre), "radii": point(st.radii), "points": points(&st.points),
+        "seed": st.seed.to_string(), "colour": rgba(st.colour), "fillColour": rgba(st.fill_colour),
+        "size": s.size, "sizeDisarray": s.size_disarray, "gap": s.gap, "byAngle": s.gap_by_angle,
+        "gapDisarray": s.gap_disarray,
+        "group": s.group.map(|(n, d, g)| json!({ "size": n, "disarray": d, "gap": g })),
+        "length": s.length, "lengthDisarray": s.length_disarray, "extend": s.extend, "base": s.base.code(),
+        "startDisarray": s.start_disarray, "jag": s.jag.map(|(n, h)| json!([n, h])),
+        "taperIn": s.taper_in, "taperOut": s.taper_out, "fill": s.fill, "angle": s.angle,
+        "maxLines": s.max_lines, "antiAliasing": s.anti_aliasing,
+    })
+}
+
+fn point_from(v: &Value) -> Option<Vec2> {
+    let a = v.as_array()?;
+    let p = Vec2::new(a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32);
+    (p.is_finite() && p.x.abs() < 1e7 && p.y.abs() < 1e7).then_some(p)
+}
+
+fn points_from(v: Option<&Value>) -> Vec<Vec2> {
+    v.and_then(Value::as_array).map(|a| a.iter().take(65_536).filter_map(point_from).collect()).unwrap_or_default()
+}
+
+fn balloon_from(v: &Value) -> Option<Balloon> {
+    let sh = v.get("shape")?;
+    let shape = match sh.get("kind").and_then(Value::as_str)? {
+        "box" => BalloonShape::Box {
+            from: sh.get("from").and_then(point_from)?,
+            to: sh.get("to").and_then(point_from)?,
+            round: f(sh, "round", 1.0).clamp(0.0, 1.0),
+            ellipse: b(sh, "ellipse", false),
+        },
+        "curve" => BalloonShape::Curve(points_from(sh.get("points"))),
+        "path" => BalloonShape::Path(points_from(sh.get("points"))),
+        _ => return None,
+    };
+    let mut bl = Balloon::new(
+        shape,
+        f(v, "line", 5.0),
+        colour(v.get("lineColour"), Rgba::BLACK),
+        colour(v.get("fillColour"), Rgba::WHITE),
+    );
+    bl.fill_opacity = f(v, "fillOpacity", 1.0).clamp(0.0, 1.0);
+    bl.draw_line = b(v, "drawLine", true);
+    bl.draw_fill = b(v, "drawFill", true);
+    bl.rough = b(v, "rough", false);
+    bl.edge = f(v, "edge", bl.edge).clamp(0.0, 10.0);
+    bl.tails = v
+        .get("tails")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .take(256)
+                .map(|t| Tail {
+                    points: points_from(t.get("points")),
+                    bend: TailBend::from_code(t.get("bend").and_then(Value::as_u64).unwrap_or(0).min(2) as u8),
+                    width: f(t, "width", 20.0).clamp(0.0, 10_000.0),
+                    thought: b(t, "thought", false),
+                })
+                .filter(|t| t.points.len() >= 2)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(bl)
+}
+
+fn streams_from(v: &Value) -> Option<Streams> {
+    let share = |k: &str| v.get(k).and_then(Value::as_f64).map(|x| (x as f32).clamp(0.0, 1.0));
+    let px = |k: &str| v.get(k).and_then(Value::as_f64).map(|x| (x as f32).clamp(0.0, 100_000.0));
+    let settings = StreamSettings {
+        size: f(v, "size", 4.0).clamp(0.1, 10_000.0),
+        size_disarray: share("sizeDisarray"),
+        gap: f(v, "gap", 10.0).clamp(0.01, 100_000.0),
+        gap_by_angle: b(v, "byAngle", false),
+        gap_disarray: share("gapDisarray"),
+        group: v.get("group").filter(|g| g.is_object()).map(|g| {
+            (
+                f(g, "size", 5.0).clamp(1.0, 1000.0),
+                g.get("disarray").and_then(Value::as_f64).map(|x| (x as f32).clamp(0.0, 1.0)),
+                f(g, "gap", 8.0).clamp(0.0, 1000.0),
+            )
+        }),
+        length: f(v, "length", 500.0).clamp(1.0, 100_000.0),
+        length_disarray: share("lengthDisarray"),
+        extend: b(v, "extend", true),
+        base: BasePoint::from_code(v.get("base").and_then(Value::as_u64).unwrap_or(0).min(2) as u8),
+        start_disarray: px("startDisarray"),
+        jag: v.get("jag").and_then(Value::as_array).and_then(|a| {
+            Some((a.first()?.as_u64()?.clamp(1, 1000) as u32, (a.get(1)?.as_f64()? as f32).clamp(0.0, 100_000.0)))
+        }),
+        taper_in: share("taperIn"),
+        taper_out: share("taperOut"),
+        fill: share("fill"),
+        angle: f(v, "angle", 0.0),
+        max_lines: v.get("maxLines").and_then(Value::as_u64).unwrap_or(200).clamp(1, 20_000) as u32,
+        anti_aliasing: b(v, "antiAliasing", false),
+    };
+    Some(Streams {
+        kind: if v.get("kind").and_then(Value::as_str) == Some("speed") {
+            StreamKind::Speed
+        } else {
+            StreamKind::Focus
+        },
+        settings,
+        centre: v.get("centre").and_then(point_from).unwrap_or(Vec2::ZERO),
+        radii: v.get("radii").and_then(point_from).unwrap_or(Vec2::new(100.0, 100.0)),
+        points: points_from(v.get("points")),
+        seed: v.get("seed").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(1),
+        colour: colour(v.get("colour"), Rgba::BLACK),
+        fill_colour: colour(v.get("fillColour"), Rgba::WHITE),
+    })
 }
 
 fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
@@ -344,6 +495,8 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         })),
         "strokes": l.strokes.iter().map(|s| stroke_json(set, s)).collect::<Vec<_>>(),
         "text": l.text.as_ref().map(text_json),
+        "balloons": l.balloons.iter().map(balloon_json).collect::<Vec<_>>(),
+        "streams": l.streams.as_ref().map(streams_json),
     })
 }
 
@@ -457,6 +610,8 @@ fn kind_from(s: &str) -> Option<LayerKind> {
         "text" => LayerKind::Text,
         "folder" => LayerKind::Folder,
         "correction" => LayerKind::Correction,
+        "balloon" => LayerKind::Balloon,
+        "lines" => LayerKind::Streams,
         _ => return None,
     })
 }
@@ -842,6 +997,16 @@ fn layer_from(
             }
         }
     }
+    if kind == LayerKind::Balloon {
+        l.balloons = v
+            .get("balloons")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().take(4096).filter_map(balloon_from).collect())
+            .unwrap_or_default();
+    }
+    if kind == LayerKind::Streams {
+        l.streams = v.get("streams").filter(|s| s.is_object()).and_then(streams_from);
+    }
     if kind == LayerKind::Folder {
         l.children = v
             .get("children")
@@ -897,8 +1062,7 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
         doc.add_layer();
     }
     // vector and text layers draw their pixels again
-    let redraw: Vec<u64> =
-        doc.all().iter().filter(|l| matches!(l.kind, LayerKind::Vector | LayerKind::Text)).map(|l| l.id).collect();
+    let redraw: Vec<u64> = doc.all().iter().filter(|l| l.kind.drawn()).map(|l| l.id).collect();
     for id in redraw {
         doc.redraw(id);
     }

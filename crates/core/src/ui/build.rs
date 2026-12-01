@@ -968,7 +968,7 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     // a frame being made (measured): its outline thin dark grey (a cross at a rectangle's
     // middle, squares at a polyline's corners), the pen's line as wide as the frame's, or the
     // gutter's edges inside the frames a division crosses
-    match e.frame_sketch() {
+    match e.frame_sketch().or_else(|| e.comic_sketch()) {
         Some(crate::editor::frames::FrameSketch::Outline { points, closed, centre, corners }) => {
             let pts: Vec<(f32, f32)> = points.iter().map(|p| at(*p)).collect();
             let n = pts.len();

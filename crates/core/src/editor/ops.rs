@@ -96,6 +96,9 @@ pub(super) struct TextEdit {
     selection: (usize, usize),
     /// The turn the text had when its turning handle was taken (radians).
     turn_from: f32,
+    /// A text typed into a balloon stays centred on this point (the balloon's middle) as it
+    /// grows (measured).
+    anchor: Option<Vec2>,
 }
 
 /// What a job in hand shows over the canvas: its outline (canvas pixels), closed or not.
@@ -143,7 +146,7 @@ impl Editor {
         self.point_hover_moved();
         self.ruler_hover(p);
         // a polyline (or a frame or ruler made press by press) runs on to the pointer
-        if matches!(self.job, Some(Job::Polyline { .. })) || self.frame_making() {
+        if matches!(self.job, Some(Job::Polyline { .. })) || self.frame_making() || self.comic_making() {
             self.mark_changed();
             return true;
         }
@@ -588,8 +591,14 @@ impl Editor {
                 let (w, h) = ((to.x - from.x).abs(), (to.y - from.y).abs());
                 // a box only when the tool's drag makes one (measured list: a box, select text,
                 // none; the last two leave a press's text)
+                // a press inside a balloon types into it (measured: centred on its middle)
+                let balloon = self.balloon_under(from).filter(|(id, _)| {
+                    self.document.layer(*id).is_some_and(|l| l.text.as_ref().is_none_or(|t| t.text.is_empty()))
+                });
                 if dragged && w >= 1.0 && h >= 1.0 && t.drag == 0 {
                     self.text_begin_framed(Vec2::new(x0, y0), Some((w, h)), &t);
+                } else if let Some((id, i)) = balloon {
+                    self.text_begin_in_balloon(id, i, &t);
                 } else {
                     self.text_begin(from, &t);
                 }
@@ -735,7 +744,7 @@ impl Editor {
             self.mark_changed();
         }
         // a ruler or frame being made over several presses goes too
-        had | (self.ruler_making() && self.ruler_cancel()) | self.frame_cancel()
+        had | (self.ruler_making() && self.ruler_cancel()) | self.frame_cancel() | self.comic_cancel()
     }
 
     /// Whether a polyline is being drawn.
@@ -1022,7 +1031,7 @@ impl Editor {
         self.on_mask = false;
         let n = self.document.layer(id).and_then(|l| l.text.as_ref()).map_or(0, |t| t.text.chars().count());
         let turn_from = self.document.layer(id).and_then(|l| l.text.as_ref()).map_or(0.0, TextBox::turn);
-        self.text_edit = Some(TextEdit { layer: id, before, selection: (n, n), turn_from });
+        self.text_edit = Some(TextEdit { layer: id, before, selection: (n, n), turn_from, anchor: None });
         self.changed();
     }
 
@@ -1049,8 +1058,53 @@ impl Editor {
         let id = self.document.add_text(Some(self.layer), text);
         self.layer = id;
         self.on_mask = false;
-        self.text_edit = Some(TextEdit { layer: id, before, selection: (0, 0), turn_from: 0.0 });
+        self.text_edit = Some(TextEdit { layer: id, before, selection: (0, 0), turn_from: 0.0, anchor: None });
         self.changed();
+    }
+
+    /// A text typed into balloon `i` of balloon layer `id` (that layer's own text): set as the
+    /// text tool says, centred on the balloon's middle as it grows (measured).
+    fn text_begin_in_balloon(&mut self, id: LayerId, i: usize, t: &TextTool) {
+        let Some(middle) = self.document.layer(id).and_then(|l| l.balloons.get(i)).map(|b| b.middle()) else { return };
+        let before = self.snapshot();
+        let colour = match t.colour {
+            TextColour::Main => self.colour,
+            TextColour::Sub => self.sub_colour,
+            TextColour::Own => t.own,
+        };
+        let mut text = TextBox::new("", middle.x, middle.y, t.size, colour);
+        text.font = craftstudiopaint_engine::fonts::chosen(&t.font).info.postscript.clone();
+        text.align = craftstudiopaint_engine::text::TextAlign::from_code(t.alignment);
+        text.vertical = t.vertical;
+        (text.bold, text.italic, text.underline, text.strike) = (t.bold, t.italic, t.underline, t.strike);
+        // the empty text's line centred on the middle
+        let dpi = self.document.dpi;
+        let [x0, y0, x1, y1] = text.bounds(dpi);
+        if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
+            text.x += middle.x - (x0 + x1) / 2.0;
+            text.y += middle.y - (y0 + y1) / 2.0;
+        }
+        if let Some(l) = self.document.layer_mut(id) {
+            l.text = Some(text);
+        }
+        self.document.redraw(id);
+        self.layer = id;
+        self.on_mask = false;
+        self.text_edit = Some(TextEdit { layer: id, before, selection: (0, 0), turn_from: 0.0, anchor: Some(middle) });
+        self.changed();
+    }
+
+    /// The text being typed (into a balloon) centred again on its anchor.
+    fn recentre_text(&mut self) {
+        let Some((id, Some(c))) = self.text_edit.as_ref().map(|t| (t.layer, t.anchor)) else { return };
+        let dpi = self.document.dpi;
+        let Some(t) = self.document.layer_mut(id).and_then(|l| l.text.as_mut()) else { return };
+        let [x0, y0, x1, y1] = t.bounds(dpi);
+        if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) && x1 >= x0 && y1 >= y0 {
+            t.x += c.x - (x0 + x1) / 2.0;
+            t.y += c.y - (y0 + y1) / 2.0;
+        }
+        self.document.redraw(id);
     }
 
     /// The text being typed: its layer, its box's corner (canvas pixels) and its line height.
@@ -1186,6 +1240,7 @@ impl Editor {
             return false;
         }
         self.document.redraw(id);
+        self.recentre_text();
         self.changed();
         true
     }
@@ -1197,8 +1252,12 @@ impl Editor {
         let Some(t) = l.text.as_mut().filter(|t| t.text != text) else { return false };
         // the characters kept keep their own styles; those typed take the one before's
         t.replace_text(text);
-        l.name = t.name();
+        // a balloon layer takes its text's name once the text is done (measured)
+        if l.kind != LayerKind::Balloon {
+            l.name = t.name();
+        }
         self.document.redraw(id);
+        self.recentre_text();
         self.changed();
         true
     }
@@ -1249,6 +1308,12 @@ impl Editor {
         if empty {
             self.restore(te.before);
             return false;
+        }
+        if let Some(l) = self.document.layer_mut(te.layer)
+            && l.kind == LayerKind::Balloon
+            && let Some(name) = l.text.as_ref().map(TextBox::name)
+        {
+            l.name = name;
         }
         self.record(te.before);
         true

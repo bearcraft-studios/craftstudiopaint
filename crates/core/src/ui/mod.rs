@@ -265,6 +265,8 @@ pub struct Ui {
     pub(crate) slot: u8,
     /// The view tools' and eyedropper's sub tool in hand.
     pub(crate) mode_sub: u8,
+    /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
+    pub(crate) comic_group: u8,
     /// The sub colour is the one drawn with (its icon chosen).
     pub(crate) sub_active: bool,
     /// The colour wheel's hue, kept while the colour is grey.
@@ -362,6 +364,7 @@ impl Ui {
             now: 0.0,
             last_thumb: None,
             mode_sub: 0,
+            comic_group: 0,
             sub_active: false,
             hue: 0.0,
             slider_hsv: false,
@@ -1124,6 +1127,11 @@ impl Ui {
             self.bump();
             return true;
         }
+        if k == "ENTER" && self.field.is_none() && self.dialog.is_none() && e.comic_making() {
+            e.comic_done();
+            self.bump();
+            return true;
+        }
         if k == "ESCAPE" {
             let open = self.menu.is_some() || self.popup.is_some() || self.dialog.is_some() || self.field.is_some();
             self.menu = None;
@@ -1314,6 +1322,16 @@ impl Ui {
 
     // ---- what presses do ----
 
+    /// What the pointer does with sub tool `sub` of the slot in hand (the comic tool's by its
+    /// group in hand).
+    pub(crate) fn sub_mode(&self, sub: u8) -> ToolMode {
+        if palettes::is_comic(palettes::slot_mode(self.slot)) {
+            palettes::comic_mode(self.comic_group, sub)
+        } else {
+            palettes::slot_sub_mode(self.slot, sub)
+        }
+    }
+
     fn activate(&mut self, e: &mut Editor, t: &mut Touches, hit: Hit) {
         match hit {
             Hit::Act(a) => self.act(e, t, a),
@@ -1323,6 +1341,12 @@ impl Ui {
             Hit::Group(i) => {
                 if palettes::slot_mode(self.slot) == ToolMode::Draw {
                     e.tools_mut().select_group(i as usize);
+                } else if palettes::is_comic(palettes::slot_mode(self.slot)) {
+                    // the comic tool's groups (measured): each its own sub tools
+                    e.cancel_job();
+                    self.comic_group = i.min(crate::editor::comic::COMIC_GROUPS.len() as u8 - 1);
+                    self.mode_sub = 0;
+                    t.mode = self.sub_mode(0);
                 }
             }
             Hit::SubTool(i) => {
@@ -1335,8 +1359,9 @@ impl Ui {
                             e.transform_commit();
                         }
                     }
+                    e.cancel_job();
                     self.mode_sub = i;
-                    t.mode = palettes::slot_sub_mode(self.slot, i);
+                    t.mode = self.sub_mode(i);
                     e.set_point_tool(matches!(t.mode, ToolMode::Correct(_)));
                 }
             }
@@ -2379,7 +2404,7 @@ impl Ui {
             Some(s) if s.mode != ToolMode::Draw => {
                 self.slot = i;
                 self.mode_sub = 0;
-                t.mode = palettes::slot_sub_mode(i, 0);
+                t.mode = self.sub_mode(0);
             }
             Some(s) => {
                 // the tool in hand already (after a view tool or the ruler) takes the slot back too
