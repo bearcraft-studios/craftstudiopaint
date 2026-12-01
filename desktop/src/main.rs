@@ -78,6 +78,14 @@ impl ApplicationHandler for App {
         session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
         // pictures copied in other apps paste in, and our own copies take the clipboard
         session.set_system_clipboard(true);
+        // Batch export starts in the documents folder (measured)
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            let docs = std::path::Path::new(&home).join("Documents");
+            if docs.is_dir() {
+                let s = docs.to_string_lossy().into_owned();
+                session.set_documents_folder(s.clone(), s);
+            }
+        }
         // the system's fonts for the text tool, listed while the window opens
         let fonts = Arc::clone(&session);
         let _ = std::thread::Builder::new().name("fonts".into()).spawn(move || {

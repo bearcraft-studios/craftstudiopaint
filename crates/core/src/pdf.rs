@@ -10,18 +10,18 @@ use craftstudiopaint_engine::raster::Raster;
 pub const LAYOUTS: [(&str, &str); 4] = [
     ("Single Page", "SinglePage"),
     ("Single Page Continuous", "OneColumn"),
-    ("Two-Up", "TwoPageLeft"),
-    ("Two-Up Continuous", "TwoColumnLeft"),
+    ("Two-Up", "TwoPageRight"),
+    ("Two-Up Continuous", "TwoColumnRight"),
 ];
 
 /// The compressions the export offers (measured list) and, for JPEG, the quality each writes at
-/// (ours: not measured).
+/// (measured from their tables: the standard ones at 100, 75, 50 and 25).
 pub const COMPRESSIONS: [(&str, Option<u8>); 5] = [
     ("ZIP", None),
     ("JPEG (Highest)", Some(100)),
-    ("JPEG (High)", Some(85)),
-    ("JPEG (Medium)", Some(65)),
-    ("JPEG (Low)", Some(40)),
+    ("JPEG (High)", Some(75)),
+    ("JPEG (Medium)", Some(50)),
+    ("JPEG (Low)", Some(25)),
 ];
 
 /// What the Export PDF format dialog asks (measured rows and defaults: empty, Single Page, ZIP).
@@ -95,6 +95,9 @@ pub fn pdf_bytes(picture: &Raster, dpi: u32, info: &PdfInfo, profile: &[u8], app
             }
         }
     }
+    // a picture with no colour is written grey (measured: one channel, DeviceGray, no profile)
+    let grey = rgb.as_chunks::<3>().0.iter().all(|[r, g, b]| r == g && g == b);
+    let samples: Vec<u8> = if grey { rgb.iter().step_by(3).copied().collect() } else { rgb };
     let quality = COMPRESSIONS.get(usize::from(info.compression)).and_then(|c| c.1);
     let (filter, image) = match quality {
         Some(q) => {
@@ -102,13 +105,14 @@ pub fn pdf_bytes(picture: &Raster, dpi: u32, info: &PdfInfo, profile: &[u8], app
                 return Err("too big for a JPEG".to_owned());
             };
             let mut out = Vec::new();
-            jpeg_encoder::Encoder::new(&mut out, q)
-                .encode(&rgb, w16, h16, jpeg_encoder::ColorType::Rgb)
-                .map_err(|e| e.to_string())?;
+            let kind = if grey { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb };
+            jpeg_encoder::Encoder::new(&mut out, q).encode(&samples, w16, h16, kind).map_err(|e| e.to_string())?;
             ("DCTDecode", out)
         }
-        None => ("FlateDecode", miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 6)),
+        None => ("FlateDecode", miniz_oxide::deflate::compress_to_vec_zlib(&samples, 6)),
     };
+    // the objects' numbers: a colour picture has its profile's two first
+    let (catalog, pages, page, im, cont) = if grey { (2, 3, 4, 5, 6) } else { (4, 5, 6, 7, 8) };
     let icc = miniz_oxide::deflate::compress_to_vec_zlib(profile, 9);
     let pt = |px: u32| {
         let v = f64::from(px) * 72.0 / f64::from(dpi.max(1));
@@ -116,7 +120,7 @@ pub fn pdf_bytes(picture: &Raster, dpi: u32, info: &PdfInfo, profile: &[u8], app
     };
     let (pw, ph) = (pt(w), pt(h));
     // (measured: 35 bytes for a 1600 x 1200 page, the stream's last line break not counted)
-    let contents = format!("q\r\n{pw} 0 0 {ph} 0 0 cm\r\n/Im7 Do\r\nQ");
+    let contents = format!("q\r\n{pw} 0 0 {ph} 0 0 cm\r\n/Im{im} Do\r\nQ");
     let date = date_now();
     let layout = LAYOUTS.get(usize::from(info.layout)).map_or("SinglePage", |l| l.1);
     let mut doc: Vec<u8> = b"%PDF-1.5\r\n%\xE2\xE3\xCF\xD3\r\n".to_vec();
@@ -148,26 +152,31 @@ pub fn pdf_bytes(picture: &Raster, dpi: u32, info: &PdfInfo, profile: &[u8], app
     }
     info_dict.extend_from_slice(b">>");
     object(&mut doc, &info_dict, None);
-    object(&mut doc, b"[/ICCBased 3 0 R]", None);
-    object(&mut doc, format!("<</Filter/FlateDecode/Length {}/N 3>>\r\n", icc.len()).as_bytes(), Some(&icc));
+    if !grey {
+        object(&mut doc, b"[/ICCBased 3 0 R]", None);
+        object(&mut doc, format!("<</Filter/FlateDecode/Length {}/N 3>>\r\n", icc.len()).as_bytes(), Some(&icc));
+    }
     object(
         &mut doc,
-        format!("<</PageLayout/{layout}/Pages 5 0 R/Type/Catalog/ViewerPreferences<</Direction/R2L>>>>").as_bytes(),
+        format!("<</PageLayout/{layout}/Pages {pages} 0 R/Type/Catalog/ViewerPreferences<</Direction/R2L>>>>")
+            .as_bytes(),
         None,
     );
-    object(&mut doc, b"<</Count 1/Kids[6 0 R]/Type/Pages>>", None);
+    object(&mut doc, format!("<</Count 1/Kids[{page} 0 R]/Type/Pages>>").as_bytes(), None);
+    let procset = if grey { "ImageB" } else { "ImageC" };
     object(
         &mut doc,
         format!(
-            "<</Contents 8 0 R/MediaBox[0 0 {pw} {ph}]/Parent 5 0 R/Resources<</ProcSet[/ImageC/PDF]/XObject<</Im7 7 0 R>>>>/Type/Page>>"
+            "<</Contents {cont} 0 R/MediaBox[0 0 {pw} {ph}]/Parent {pages} 0 R/Resources<</ProcSet[/{procset}/PDF]/XObject<</Im{im} {im} 0 R>>>>/Type/Page>>"
         )
         .as_bytes(),
         None,
     );
+    let space = if grey { "/DeviceGray".to_owned() } else { " 2 0 R".to_owned() };
     object(
         &mut doc,
         format!(
-            "<</BitsPerComponent 8/ColorSpace 2 0 R/Filter[/{filter}]/Height {h}/Length {}/Subtype/Image/Type/XObject/Width {w}>>\r\n",
+            "<</BitsPerComponent 8/ColorSpace{space}/Filter[/{filter}]/Height {h}/Length {}/Subtype/Image/Type/XObject/Width {w}>>\r\n",
             image.len()
         )
         .as_bytes(),
@@ -187,7 +196,7 @@ pub fn pdf_bytes(picture: &Raster, dpi: u32, info: &PdfInfo, profile: &[u8], app
     }
     doc.extend_from_slice(
         format!(
-            "trailer\r\n<</ID[<{hash:032X}><{hash:032X}>]/Info 1 0 R/Root 4 0 R/Size {}>>\r\nstartxref\r\n{xref}\r\n%%EOF\r\n",
+            "trailer\r\n<</ID[<{hash:032X}><{hash:032X}>]/Info 1 0 R/Root {catalog} 0 R/Size {}>>\r\nstartxref\r\n{xref}\r\n%%EOF\r\n",
             offsets.len() + 1
         )
         .as_bytes(),
@@ -235,6 +244,25 @@ mod tests {
         // a page at 350 dpi is smaller in points
         let pdf = pdf_bytes(&r, 144, &PdfInfo { compression: 2, ..Default::default() }, &[], "App").unwrap();
         assert!(find(&pdf, b"/MediaBox[0 0 80 60]").is_some() && find(&pdf, b"DCTDecode").is_some());
+    }
+
+    #[test]
+    fn a_grey_picture_is_written_grey_and_the_jpegs_and_layouts_as_measured() {
+        // measured: a picture with no colour as one grey channel, no profile, the image object 5
+        let mut r = Raster::new(64, 48);
+        r.set_pixel(3, 3, [40, 40, 40, 255]);
+        let info = PdfInfo { compression: 3, layout: 2, ..Default::default() };
+        let pdf = pdf_bytes(&r, 72, &info, &crate::icc::srgb_profile(), "App").unwrap();
+        assert!(find(&pdf, b"/ColorSpace/DeviceGray/Filter[/DCTDecode]").is_some());
+        assert!(
+            find(&pdf, b"ICCBased").is_none() && find(&pdf, b"/ProcSet[/ImageB/PDF]/XObject<</Im5 5 0 R>>").is_some()
+        );
+        assert!(find(&pdf, b"/PageLayout/TwoPageRight").is_some() && find(&pdf, b"/Root 2 0 R").is_some());
+        // the JPEG's table is the standard one at 50 (its first entry 16)
+        let dqt = find(&pdf, &[0xFF, 0xDB]).unwrap();
+        assert_eq!(pdf[dqt + 5], 16);
+        assert_eq!(COMPRESSIONS.map(|c| c.1), [None, Some(100), Some(75), Some(50), Some(25)]);
+        assert_eq!(LAYOUTS.map(|l| l.1), ["SinglePage", "OneColumn", "TwoPageRight", "TwoColumnRight"]);
     }
 
     #[test]

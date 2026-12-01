@@ -811,6 +811,16 @@ impl Session {
         self.with(|st| st.ui.unsaved_count(&st.editor) > 0)
     }
 
+    /// The system's documents folder (its address and how it shows): Batch export starts there
+    /// until another folder is chosen (measured).
+    pub fn set_documents_folder(&self, location: String, shown: String) {
+        self.with(|st| {
+            if st.ui.batch_folder.is_none() && !location.is_empty() {
+                st.ui.batch_folder = Some((location, shown));
+            }
+        });
+    }
+
     /// The app reads and clears the system's clipboard (`UiRequest::PasteClipboard`,
     /// `UiRequest::ClaimClipboard`); until it says so, Paste takes only the app's own copy.
     pub fn set_system_clipboard(&self, on: bool) {
