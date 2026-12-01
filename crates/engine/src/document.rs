@@ -83,6 +83,8 @@ pub enum LayerKind {
     Balloon,
     /// Focus or speed lines; its pixels are drawn from their reference and settings.
     Streams,
+    /// An image material: a picture kept as it was, drawn placed (moved, scaled, turned).
+    Image,
 }
 
 impl LayerKind {
@@ -98,13 +100,14 @@ impl LayerKind {
             LayerKind::Text => "text",
             LayerKind::Balloon => "balloon",
             LayerKind::Streams => "lines",
+            LayerKind::Image => "image",
         }
     }
 
     /// Whether the layer's pixels are drawn from what it keeps (lines, text, balloons, focus
     /// and speed lines) rather than painted.
     pub fn drawn(self) -> bool {
-        matches!(self, LayerKind::Vector | LayerKind::Text | LayerKind::Balloon | LayerKind::Streams)
+        matches!(self, LayerKind::Vector | LayerKind::Text | LayerKind::Balloon | LayerKind::Streams | LayerKind::Image)
     }
 }
 
@@ -207,6 +210,8 @@ pub struct Layer {
     pub balloons: Vec<crate::comic::Balloon>,
     /// A focus or speed lines layer's lines.
     pub streams: Option<crate::comic::Streams>,
+    /// An image material layer's picture and placing.
+    pub material: Option<crate::image_layer::ImageMaterial>,
 }
 
 impl Layer {
@@ -240,6 +245,7 @@ impl Layer {
             frame: None,
             balloons: Vec::new(),
             streams: None,
+            material: None,
         }
     }
 
@@ -434,7 +440,7 @@ impl Document {
             LayerKind::Gradient => "Gradient",
             LayerKind::Correction => "Correction",
             LayerKind::Balloon => "Balloon",
-            LayerKind::Raster | LayerKind::Vector | LayerKind::Text | LayerKind::Streams => "Layer",
+            LayerKind::Raster | LayerKind::Vector | LayerKind::Text | LayerKind::Streams | LayerKind::Image => "Layer",
         };
         let mut names = Vec::new();
         visit(&self.layers, 0, &mut |_, l| names.push(l.name.clone()));
@@ -627,6 +633,11 @@ impl Document {
                 LayerKind::Streams => {
                     if let Some(s) = &l.streams {
                         l.pixels = s.render(w, h);
+                    }
+                }
+                LayerKind::Image => {
+                    if let Some(m) = &l.material {
+                        l.pixels = m.render(w, h);
                     }
                 }
                 _ => {}
@@ -936,6 +947,9 @@ impl Document {
         l.kind = LayerKind::Raster;
         l.strokes.clear();
         l.text = None;
+        l.balloons.clear();
+        l.streams = None;
+        l.material = None;
         l.gradient = None;
         l.tone = None;
         l.colour.on = false;

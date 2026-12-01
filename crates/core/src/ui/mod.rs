@@ -2168,7 +2168,13 @@ impl Ui {
                     );
                     e.convert_layer_to_vector(&c.name, blend, c.keep);
                 } else {
-                    self.tell("Converting to an image material layer isn't built yet.".to_owned());
+                    let blend = craftstudiopaint_engine::document::LAYER_MODES.get(c.blend).map_or(
+                        craftstudiopaint_engine::document::LayerBlend::Mode(
+                            craftstudiopaint_engine::subtool::BlendMode::Normal,
+                        ),
+                        |m| craftstudiopaint_engine::document::LayerBlend::Mode(*m),
+                    );
+                    e.convert_layer_to_image(&c.name, blend, c.keep);
                 }
             }
             Dialog::ExportSettings(x) => {

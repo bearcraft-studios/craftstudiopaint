@@ -278,12 +278,15 @@ fn plain(layer: &Layer) -> bool {
 /// colour applied, before its opacity and mask.
 fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32) -> Buf {
     let mut buf = match layer.kind {
-        LayerKind::Raster | LayerKind::Vector | LayerKind::Text | LayerKind::Balloon | LayerKind::Streams => {
-            match layer.pixels.tile(tx, ty) {
-                Some(t) => t.px.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect(),
-                None => vec![[0.0; 4]; TILE_PX],
-            }
-        }
+        LayerKind::Raster
+        | LayerKind::Vector
+        | LayerKind::Text
+        | LayerKind::Balloon
+        | LayerKind::Streams
+        | LayerKind::Image => match layer.pixels.tile(tx, ty) {
+            Some(t) => t.px.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect(),
+            None => vec![[0.0; 4]; TILE_PX],
+        },
         LayerKind::Folder => {
             let mut buf = vec![[0.0; 4]; TILE_PX];
             compose_list(&layer.children, &mut buf, tx, ty, dpi);

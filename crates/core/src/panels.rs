@@ -1740,7 +1740,17 @@ pub mod operation_item {
     pub const FRAME_GUTTERS: u32 = 9310;
     pub const FRAME_DRAW: u32 = 9311;
     pub const FRAME_LINES: u32 = 9312;
-    pub const LAST: u32 = 9312;
+    // an image material layer's placing (measured rows)
+    pub const IMAGE_BUTTONS: u32 = 9313;
+    pub const IMAGE_MODE: u32 = 9314;
+    pub const IMAGE_CENTRE: u32 = 9315;
+    pub const SCALE_W: u32 = 9316;
+    pub const SCALE_H: u32 = 9317;
+    pub const KEEP_ASPECT: u32 = 9318;
+    pub const ROTATION: u32 = 9319;
+    pub const POSITION: u32 = 9320;
+    pub const TILING: u32 = 9321;
+    pub const LAST: u32 = 9321;
 }
 
 /// The object sub tool's rows (measured): its two folded sections and the selection mode; with a
@@ -1771,6 +1781,40 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             },
         ),
     ];
+    // an image material layer chosen (measured): its placing
+    if let Some(m) = e.image_material() {
+        let keep = (m.scale_x - m.scale_y).abs() < 1e-3;
+        rows.extend([
+            PropertyRow::new(
+                IMAGE_BUTTONS,
+                "",
+                Control::Buttons {
+                    icons: vec![Icon::ResetRotation, Icon::FlipHorizontal, Icon::FlipVertical],
+                    selected: u32::MAX,
+                },
+            ),
+            PropertyRow::new(IMAGE_MODE, "Mode", Control::Choice { options: names(&["Scale/Rotate"]), selected: 0 })
+                .greyed(),
+            PropertyRow::new(
+                IMAGE_CENTRE,
+                "Center of rotation",
+                Control::Choice { options: names(&["Center"]), selected: 0 },
+            )
+            .greyed(),
+            PropertyRow::new(SCALE_W, "Scale ratio W", slider(1.0, 1000.0, 1.0, m.scale_x, "")),
+            PropertyRow::new(SCALE_H, "Scale ratio H", slider(1.0, 1000.0, 1.0, m.scale_y, "")),
+            PropertyRow::new(KEEP_ASPECT, "Keep aspect ratio", Control::Toggle { on: keep }),
+            PropertyRow::new(ROTATION, "Rotation angle", slider(-360.0, 360.0, 0.1, m.angle, "")),
+            PropertyRow::new(
+                POSITION,
+                "Adjust position",
+                Control::Choice { options: names(&["Free position"]), selected: 0 },
+            )
+            .greyed(),
+            PropertyRow::new(TILING, "Tiling", Control::Toggle { on: false }).greyed(),
+        ]);
+        return rows;
+    }
     // a frame folder chosen (measured): its frames' settings
     if let Some(f) = e.chosen_frame() {
         rows.extend([
@@ -1847,6 +1891,35 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
 }
 
 fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
+    // an image material layer's placing: the scale keeping its ratio when both are alike
+    if (operation_item::IMAGE_BUTTONS..=operation_item::TILING).contains(&id) && e.image_material().is_some() {
+        return match id {
+            operation_item::SCALE_W | operation_item::SCALE_H => e.edit_image_material(|m| {
+                let keep = (m.scale_x - m.scale_y).abs() < 1e-3;
+                let v = value.clamp(1.0, 1000.0);
+                if id == operation_item::SCALE_W {
+                    m.scale_x = v
+                } else {
+                    m.scale_y = v
+                }
+                if keep {
+                    (m.scale_x, m.scale_y) = (v, v);
+                }
+            }),
+            operation_item::ROTATION => e.edit_image_material(|m| m.angle = value.clamp(-360.0, 360.0)),
+            operation_item::KEEP_ASPECT => e.edit_image_material(|m| {
+                if value >= 0.5 {
+                    m.scale_y = m.scale_x;
+                }
+            }),
+            operation_item::IMAGE_BUTTONS => e.edit_image_material(|m| match value.round() as i32 {
+                0 => m.angle = 0.0,
+                1 => m.flip_x = !m.flip_x,
+                _ => m.flip_y = !m.flip_y,
+            }),
+            _ => false,
+        };
+    }
     match id {
         operation_item::SELECTION_MODE => {
             e.set_object_select_mode(value.round().clamp(0.0, 3.0) as u8);

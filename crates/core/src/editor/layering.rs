@@ -495,6 +495,71 @@ impl Editor {
         })
     }
 
+    /// Layer › Convert Layer to an image material layer: the chosen layer's picture kept as it is
+    /// (cut to what is painted) and drawn placed where it was, named `name` with `blend`; a copy
+    /// of it first when `keep` (measured: the image material mark, its placing rows).
+    pub fn convert_layer_to_image(
+        &mut self,
+        name: &str,
+        blend: craftstudiopaint_engine::document::LayerBlend,
+        keep: bool,
+    ) -> bool {
+        if keep && !self.duplicate_layer() {
+            return false;
+        }
+        if self.can_rasterize() {
+            self.rasterize_layer();
+        }
+        let id = self.layer;
+        let Some(l) = self.document.layer(id).filter(|l| !l.is_folder()) else { return false };
+        let b = l.pixels.painted_bounds();
+        if b.is_empty() {
+            return false;
+        }
+        let picture = l.pixels.cropped(b);
+        let material = craftstudiopaint_engine::image_layer::ImageMaterial::new(picture, b.x0 as f32, b.y0 as f32);
+        let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
+        self.name_step("Convert Layer");
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(id) else { return false };
+            l.kind = LayerKind::Image;
+            l.material = Some(material);
+            if !name.trim().is_empty() {
+                l.name = name;
+            }
+            l.blend = blend;
+            e.document.redraw(id);
+            true
+        })
+    }
+
+    /// The chosen image material layer's placing changed by `f` (its rows), as one step.
+    pub fn edit_image_material(
+        &mut self,
+        f: impl FnOnce(&mut craftstudiopaint_engine::image_layer::ImageMaterial),
+    ) -> bool {
+        let id = self.layer;
+        let Some(mut m) = self.document.layer(id).and_then(|l| l.material.clone()) else { return false };
+        let before = m.clone();
+        f(&mut m);
+        if m == before {
+            return false;
+        }
+        self.name_step("Transformation");
+        self.edit_document(None, |e| {
+            if let Some(l) = e.document.layer_mut(id) {
+                l.material = Some(m);
+            }
+            e.document.redraw(id);
+            true
+        })
+    }
+
+    /// The chosen layer's image material (its picture and placing), when it is one.
+    pub fn image_material(&self) -> Option<&craftstudiopaint_engine::image_layer::ImageMaterial> {
+        self.document.layer(self.layer).and_then(|l| l.material.as_ref())
+    }
+
     /// The chosen layer made a raster layer of what it shows (Layer › Rasterize).
     pub fn rasterize_layer(&mut self) -> bool {
         let id = self.layer;
@@ -964,5 +1029,29 @@ mod tests {
         assert!((9.0..=13.0).contains(&s.settings.size_px()), "{}", s.settings.size_px());
         assert!(l.pixels.pixel(20, 15)[3] == 255 && l.pixels.pixel(20, 30)[3] == 0);
         assert!(e.undo() && e.document().layer(e.layer()).is_some_and(|l| l.kind != LayerKind::Vector));
+        // converted to an image material layer: the same picture, placed; its rows scale it
+        assert!(e.convert_layer_to_image(
+            "Picture",
+            craftstudiopaint_engine::document::LayerBlend::Mode(craftstudiopaint_engine::subtool::BlendMode::Normal),
+            false,
+        ));
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!((l.kind, l.name.as_str()), (LayerKind::Image, "Picture"));
+        assert_eq!((l.pixels.pixel(10, 10)[3], l.pixels.pixel(29, 19)[3], l.pixels.pixel(31, 15)[3]), (255, 255, 0));
+        use crate::panels::{operation_item, set_property};
+        assert!(set_property(&mut e, operation_item::SCALE_W, 150.0));
+        let m = e.image_material().unwrap();
+        // the ratio kept: both 150 %, about the middle (20, 15): from 5 to 35 across
+        assert_eq!((m.scale_x, m.scale_y), (150.0, 150.0));
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!((l.pixels.pixel(6, 15)[3], l.pixels.pixel(33, 15)[3], l.pixels.pixel(3, 15)[3]), (255, 255, 0));
+        assert!(set_property(&mut e, operation_item::IMAGE_BUTTONS, 1.0));
+        assert!(e.image_material().unwrap().flip_x);
+        // kept in the project file
+        let bytes = crate::files::project_bytes(e.document(), e.layer());
+        let (doc, _) = crate::files::read_project(&bytes).unwrap();
+        let back = doc.all().into_iter().find(|l| l.kind == LayerKind::Image).unwrap();
+        assert_eq!(back.material.as_ref(), e.image_material());
+        assert_eq!(back.pixels.pixel(6, 15)[3], 255);
     }
 }

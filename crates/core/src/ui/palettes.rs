@@ -652,6 +652,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let editing = match ui.sub_mode(ui.mode_sub) {
         ToolMode::Operation(0) if e.picked().is_some() => Some("[Editing Vector]"),
         ToolMode::Operation(0) if e.chosen_frame().is_some() => Some("[Editing Frame Border]"),
+        ToolMode::Operation(0) if e.image_material().is_some() => Some("[Editing Image settings]"),
         _ if drawing && e.editing_text().is_some() => Some("[Editing Text]"),
         _ => None,
     };
@@ -1547,6 +1548,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                         Some(Icon::SpeedLines)
                     }
                     LayerKind::Streams => Some(Icon::FocusLines),
+                    LayerKind::Image => Some(Icon::ImageMaterial),
                     _ => None,
                 }
             });

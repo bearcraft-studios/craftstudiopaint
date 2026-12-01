@@ -157,6 +157,11 @@ pub fn map_shapes(list: &mut [Layer], f: &dyn Fn(Vec2) -> Vec2, scale: f32) {
             }
             *b = m;
         }
+        if let Some(m) = l.material.as_mut() {
+            m.centre = f(m.centre);
+            m.scale_x = (m.scale_x * scale).clamp(0.01, 100_000.0);
+            m.scale_y = (m.scale_y * scale).clamp(0.01, 100_000.0);
+        }
         if let Some(s) = l.streams.as_mut() {
             let c = f(s.centre);
             let corner = f(s.centre + s.radii);

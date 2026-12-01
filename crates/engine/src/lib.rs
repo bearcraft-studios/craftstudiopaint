@@ -22,6 +22,7 @@ pub mod frames;
 pub mod geom;
 pub mod gradmap;
 pub mod history;
+pub mod image_layer;
 pub mod materials;
 pub mod optools;
 pub mod paint;

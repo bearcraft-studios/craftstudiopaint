@@ -260,6 +260,7 @@ fn kind_name(k: LayerKind) -> &'static str {
         LayerKind::Correction => "correction",
         LayerKind::Balloon => "balloon",
         LayerKind::Streams => "lines",
+        LayerKind::Image => "image",
     }
 }
 
@@ -415,6 +416,13 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
     };
     let pixels = (l.kind == LayerKind::Raster).then(|| blob(&l.pixels));
     let mask = l.mask.as_ref().map(|m| json!({ "blob": blob(&m.hidden), "enabled": m.enabled, "linked": m.linked }));
+    let material = l.material.as_ref().map(|m| {
+        json!({
+            "blob": blob(&m.picture), "width": m.picture.width(), "height": m.picture.height(),
+            "centre": point(m.centre), "scaleX": m.scale_x, "scaleY": m.scale_y, "angle": m.angle,
+            "flipX": m.flip_x, "flipY": m.flip_y,
+        })
+    });
     let children: Vec<Value> = l.children.iter().map(|c| layer_json(set, c, blobs)).collect();
     json!({
         "id": l.id,
@@ -497,6 +505,7 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         "text": l.text.as_ref().map(text_json),
         "balloons": l.balloons.iter().map(balloon_json).collect::<Vec<_>>(),
         "streams": l.streams.as_ref().map(streams_json),
+        "material": material,
     })
 }
 
@@ -612,6 +621,7 @@ fn kind_from(s: &str) -> Option<LayerKind> {
         "correction" => LayerKind::Correction,
         "balloon" => LayerKind::Balloon,
         "lines" => LayerKind::Streams,
+        "image" => LayerKind::Image,
         _ => return None,
     })
 }
@@ -1007,6 +1017,19 @@ fn layer_from(
     }
     if kind == LayerKind::Streams {
         l.streams = v.get("streams").filter(|s| s.is_object()).and_then(streams_from);
+    }
+    if let Some(m) = v.get("material").filter(|m| kind == LayerKind::Image && m.is_object()) {
+        let size = |k: &str| m.get(k).and_then(Value::as_u64).map_or(1, |v| v.clamp(1, 1 << 15) as u32);
+        let blob = m.get("blob").and_then(Value::as_u64).and_then(|i| blobs.get(i as usize)).copied();
+        let picture = raster_from(blob, size("width"), size("height"));
+        let mut material = craftstudiopaint_engine::image_layer::ImageMaterial::new(picture, 0.0, 0.0);
+        material.centre = m.get("centre").and_then(point_from).unwrap_or(material.centre);
+        material.scale_x = f(m, "scaleX", 100.0).clamp(0.01, 100_000.0);
+        material.scale_y = f(m, "scaleY", 100.0).clamp(0.01, 100_000.0);
+        material.angle = f(m, "angle", 0.0);
+        material.flip_x = b(m, "flipX", false);
+        material.flip_y = b(m, "flipY", false);
+        l.material = Some(material);
     }
     if kind == LayerKind::Folder {
         l.children = v
