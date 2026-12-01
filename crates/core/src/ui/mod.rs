@@ -613,6 +613,12 @@ impl Ui {
         self.activate(e, t, Hit::Choice(id));
     }
 
+    /// Takes up tool palette button `slot`, as a press on it does (the apps' snapshots).
+    pub fn press_tool(&mut self, e: &mut Editor, t: &mut Touches, slot: u8) {
+        self.relayout(e, t);
+        self.activate(e, t, Hit::Tool(slot));
+    }
+
     /// Brings `palette` to the front of its booth, opening its column.
     pub fn show_palette(&mut self, e: &mut Editor, palette: Palette) {
         if let Some((side, c, b, tab)) = self.work.find(palette)
@@ -1696,6 +1702,12 @@ impl Ui {
             }
             Action::BatchFolder => self.requests.push(UiRequest::ChooseFolder),
             Action::ShowPalette(p) => self.show_palette(e, p),
+            Action::PreferencesPage(n) => {
+                if let Some(Dialog::Preferences { page, .. }) = self.dialog.as_mut() {
+                    *page = n.min(dialog::PREFERENCE_PAGES.len() as u8 - 1);
+                }
+                self.bump();
+            }
             Action::TextListBackspace => {
                 e.type_into_editing_text(None);
                 self.sync_canvas_field(e);
@@ -2124,7 +2136,7 @@ impl Ui {
                 doc.paper.visible = n.paper;
                 self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
             }
-            Dialog::Preferences { theme, kind, size, scaling } => {
+            Dialog::Preferences { theme, kind, size, scaling, .. } => {
                 self.theme = theme;
                 e.mark_changed();
                 let size = size.unwrap_or(self.size);

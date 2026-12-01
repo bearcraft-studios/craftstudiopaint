@@ -362,6 +362,8 @@ fn preferences_switch_the_colours_and_the_layout() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let dark = r.frame().background;
     r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    // the tools page first (measured), the interface's settings on their own page
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::INTERFACE_PAGE)));
     r.click(Hit::Choice(ChoiceId::Theme));
     r.click(Hit::PopupItem(0));
     r.click(Hit::Toggle(ToggleId::TabletLayout));

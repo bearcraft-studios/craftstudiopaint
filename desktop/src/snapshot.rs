@@ -209,6 +209,33 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             session.with_ui(|ui, _, _| ui.open_menu(0));
             return;
         }
+        // a palette brought forward: the colour slider, colour history, sub view, layer property, history
+        "show-colour-slider" => {
+            show(Palette::ColourSlider);
+            return;
+        }
+        "show-colour-history" => {
+            show(Palette::ColourHistory);
+            return;
+        }
+        "show-sub-view" => {
+            show(Palette::SubView);
+            return;
+        }
+        "show-layer-property" => {
+            show(Palette::LayerProperty);
+            return;
+        }
+        "show-history" => {
+            show(Palette::History);
+            return;
+        }
+        // each tool palette button taken up: slot-0 .. slot-20
+        m if m.starts_with("slot-") => {
+            let k = m.trim_start_matches("slot-").parse::<u8>().unwrap_or(0);
+            session.with_ui(|ui, e, t| ui.press_tool(e, t, k));
+            return;
+        }
         // each menu open: menu-0 (File) .. menu-9 (Help)
         m if m.starts_with("menu-") => {
             let k = m.trim_start_matches("menu-").parse::<u8>().unwrap_or(0);

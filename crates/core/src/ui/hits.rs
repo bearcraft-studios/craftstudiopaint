@@ -43,6 +43,8 @@ pub enum Action {
     TextListBackspace,
     Preferences,
     About,
+    /// The Preferences dialog's page `n` shown.
+    PreferencesPage(u8),
     Quit,
     /// The chosen layer's pixels cleared / filled with the main colour.
     Clear,
