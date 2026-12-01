@@ -828,8 +828,9 @@ mod tests {
         assert_eq!(px.pixel(off.x as u32, off.y as u32)[3], 0);
         stroke(&mut e, &[(60.0, 250.0), (100.0, 255.0), (160.0, 262.0)]);
         let px = e.document().layer(e.layer()).unwrap().pixels.clone();
+        // (the pencil's paper leaves gaps: some ink along the line there)
         let across = canvas(&e, 150.0, 250.0);
-        assert!(px.pixel(across.x as u32, across.y as u32)[3] > 0, "across");
+        assert!((0..20u32).any(|k| px.pixel(across.x as u32 - 10 + k, across.y as u32)[3] > 0), "across");
         // two dragged guides make a vanishing point on a new layer when none is chosen
         let mut e = editor();
         for (a, b) in [((50.0, 250.0), (150.0, 200.0)), ((50.0, 50.0), (150.0, 90.0))] {

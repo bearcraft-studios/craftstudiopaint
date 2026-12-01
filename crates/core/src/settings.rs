@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::optools::OpSettings;
+use craftstudiopaint_engine::subtool::ToolKind;
 use craftstudiopaint_engine::tools::{SubTool, ToolSet};
 use serde_json::{Map, Value, json};
 
@@ -193,7 +194,8 @@ fn groups_json(e: &Editor) -> Value {
     let defaults = default_set();
     let mut out = Vec::new();
     for t in &e.tools().tools {
-        for g in &t.groups {
+        // a group brought in from a file is kept apart (`added_json`)
+        for g in t.groups.iter().filter(|g| g.file.is_none()) {
             let first = defaults
                 .tools
                 .iter()
@@ -222,6 +224,86 @@ fn groups_json(e: &Editor) -> Value {
         }
     }
     Value::Array(out)
+}
+
+/// The groups brought in from tool group or brush files: their tool, name, file and their sub
+/// tools' names (as renamed) and icon colours.
+fn added_json(e: &Editor) -> Value {
+    let mut out = Vec::new();
+    for t in &e.tools().tools {
+        for g in &t.groups {
+            let Some(key) = &g.file else { continue };
+            let subs: Vec<Value> = g
+                .sub_tools
+                .iter()
+                .map(|s| json!({ "name": s.name, "icon": s.icon_colour.map(|c| format!("#{c:06X}")) }))
+                .collect();
+            out.push(json!({ "tool": t.name, "group": g.name, "file": key, "subs": subs }));
+        }
+    }
+    Value::Array(out)
+}
+
+/// Puts the groups brought in from files back at the end of their tools, read again from the files
+/// kept (a file that has gone: its group goes too), their sub tools named as kept.
+fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
+    for entry in v.as_array().into_iter().flatten().take(256) {
+        let (Some(tool), Some(group), Some(key)) = (
+            entry.get("tool").and_then(Value::as_str),
+            entry.get("group").and_then(Value::as_str),
+            entry.get("file").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let Some(bytes) = files.get(key) else { continue };
+        let Some(ti) = e.tools().tools.iter().position(|t| t.name == tool) else { continue };
+        let kind = e
+            .tools()
+            .tools
+            .get(ti)
+            .and_then(|t| t.groups.first())
+            .and_then(|g| g.sub_tools.first())
+            .map_or(ToolKind::Brush, |s| s.settings.kind);
+        let read = if crate::sut::is_brush_file(bytes) {
+            crate::sut::read_brushes(group, bytes, kind)
+        } else {
+            crate::sut::read_group(group, bytes)
+        };
+        let Ok(read) = read else { continue };
+        let names: Vec<&Value> =
+            entry.get("subs").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
+        let subs: Vec<SubTool> = read
+            .sub_tools
+            .into_iter()
+            .enumerate()
+            .map(|(k, f)| {
+                let mut sub = crate::sut::group_sub_tool(f);
+                if let Some(n) = names.get(k).and_then(|v| v.get("name")).and_then(Value::as_str) {
+                    sub.name = n.chars().filter(|c| !c.is_control()).take(64).collect();
+                }
+                sub.icon_colour = names
+                    .get(k)
+                    .and_then(|v| v.get("icon"))
+                    .and_then(Value::as_str)
+                    .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
+                    .map(|c| c & 0xFF_FFFF);
+                sub
+            })
+            .collect();
+        if subs.is_empty() {
+            continue;
+        }
+        e.with_tools_quiet(|set| {
+            if let Some(t) = set.tools.get_mut(ti) {
+                t.groups.push(craftstudiopaint_engine::tools::ToolGroup {
+                    name: group.chars().take(64).collect(),
+                    sub_tools: subs,
+                    selected: 0,
+                    file: Some(key.to_owned()),
+                });
+            }
+        });
+    }
 }
 
 /// Puts the kept groups' sub tools back: each made from the default it came from (by name in its
@@ -366,13 +448,16 @@ fn tools_json(e: &mut Editor) -> Value {
         }
         set.select_tool(current);
     });
-    json!({ "selected": selected, "changed": changed, "groups": groups_json(e) })
+    json!({ "selected": selected, "changed": changed, "groups": groups_json(e), "added": added_json(e) })
 }
 
 /// Puts the kept sub tools' settings and the tools' choices back.
 fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
     if let Some(g) = v.get("groups") {
         apply_groups(e, g, files);
+    }
+    if let Some(a) = v.get("added") {
+        apply_added(e, a, files);
     }
     let find = |e: &Editor, tool: &str| e.tools().tools.iter().position(|t| t.name == tool);
     for entry in v.get("changed").and_then(Value::as_array).into_iter().flatten() {

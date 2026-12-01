@@ -674,6 +674,43 @@ impl Document {
         (place.index < list.len()).then(|| list.remove(place.index))
     }
 
+    /// Folder `id`'s layers take its place in its list, in their order, and the folder goes;
+    /// returns them top first. None when it isn't a folder.
+    pub fn ungroup(&mut self, id: LayerId) -> Option<Vec<LayerId>> {
+        let place = self.place(id)?;
+        if !self.layer(id)?.is_folder() {
+            return None;
+        }
+        let list = self.list_mut(place.parent)?;
+        if place.index >= list.len() {
+            return None;
+        }
+        let folder = list.remove(place.index);
+        let ids: Vec<LayerId> = folder.children.iter().rev().map(|l| l.id).collect();
+        for (k, child) in folder.children.into_iter().enumerate() {
+            list.insert((place.index + k).min(list.len()), child);
+        }
+        Some(ids)
+    }
+
+    /// Moves layer `id` to the top (`top`) or the bottom of its own list (its folder's, or the
+    /// document's); false when it is there already.
+    pub fn to_end(&mut self, id: LayerId, top: bool) -> bool {
+        let Some(place) = self.place(id) else { return false };
+        let Some(list) = self.list_mut(place.parent) else { return false };
+        let last = list.len().saturating_sub(1);
+        if place.index >= list.len() || place.index == if top { last } else { 0 } {
+            return false;
+        }
+        let layer = list.remove(place.index);
+        if top {
+            list.push(layer);
+        } else {
+            list.insert(0, layer);
+        }
+        true
+    }
+
     /// Moves layer `id` one place up (`up`) or down among its neighbours: into an open folder it
     /// meets (at that folder's bottom or top), and out of its own folder past the folder's end.
     pub fn shift(&mut self, id: LayerId, up: bool) -> bool {

@@ -170,6 +170,10 @@ pub enum Action {
     /// to one.
     ImportSubTool,
     ExportSubTool,
+    /// Export tool group: asks whether as one group file or as files of their own (measured).
+    ExportToolGroup,
+    /// Layer › Convert Layer...: its dialog.
+    ConvertLayer,
 }
 
 /// A value dragged along a track.
@@ -279,6 +283,12 @@ pub enum ToggleId {
     /// The perspective ruler dialog's type (1, 2 or 3 points) and "Create new layer".
     PerspectiveType(u8),
     PerspectiveLayer,
+    /// The export tool(s) question: as one group file (else files of their own).
+    ExportAsGroup(bool),
+    /// The export settings' checkboxes and choices (see `dialog::EXPORT_*`).
+    Export(u8),
+    /// Convert Layer's "Keep original layer".
+    ConvertKeep,
     /// The image resolution dialog's "Don't change number of pixels".
     KeepPixels,
     /// The canvas size dialog's reference point (0–8, row by row).

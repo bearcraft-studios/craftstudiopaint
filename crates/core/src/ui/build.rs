@@ -200,6 +200,8 @@ fn group_menu(e: &Editor) -> Vec<Item> {
         line("Reset to default", Action::AskReset, true),
         line("Save as default", Action::SaveSubToolDefault, true),
         sep(),
+        line("Export tool group...", Action::ExportToolGroup, drawing),
+        sep(),
         line("Import tool...", Action::ImportSubTool, true),
         line("Export tool(s)...", Action::ExportSubTool, drawing),
     ]

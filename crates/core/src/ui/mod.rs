@@ -52,6 +52,9 @@ pub enum FileKind {
     Tga,
     /// A `.clip` document (File › Save Duplicate).
     Clip,
+    Webp,
+    /// The big document form of PSD.
+    Psb,
 }
 
 impl FileKind {
@@ -75,6 +78,8 @@ impl FileKind {
             FileKind::Bmp => "bmp",
             FileKind::Tiff => "tif",
             FileKind::Tga => "tga",
+            FileKind::Webp => "webp",
+            FileKind::Psb => "psb",
             FileKind::Clip => crate::clip::EXTENSION,
         }
     }
@@ -117,6 +122,20 @@ pub enum UiRequest {
     ExportSubTool {
         name: String,
     },
+    /// Write `Session::tool_group_file` to a file the user picks (a tool group file), named `name`
+    /// to start with.
+    ExportToolGroup {
+        name: String,
+    },
+    /// Pick where an export of `kind` goes (named `name` to start with) and hand it to
+    /// `Session::export_chosen`; its settings are asked next, then a `Save` writes it there.
+    ChooseExport {
+        name: String,
+        kind: FileKind,
+    },
+    /// Write each of the group in hand's sub tools (`Session::group_sub_tool_count`, its names and
+    /// files) into a folder the user picks.
+    ExportSubTools,
     Quit,
 }
 
@@ -263,6 +282,8 @@ pub struct Ui {
     pub(crate) format: FileKind,
     /// A Save Duplicate under way: the file written isn't the document's own.
     duplicating: Option<FileKind>,
+    /// The last export's settings (the dialog starts from them).
+    pub(crate) export_options: crate::files::ExportOptions,
     /// Every open document in the tab bar's order (empty while one alone is open; the shown one's
     /// entry holds no editor) and which is shown.
     pub(crate) tabs: Vec<DocTab>,
@@ -350,6 +371,7 @@ impl Ui {
             location: None,
             format: FileKind::Project,
             duplicating: None,
+            export_options: crate::files::ExportOptions::default(),
             tabs: Vec::new(),
             active_tab: 0,
             recent: Vec::new(),
@@ -1555,18 +1577,13 @@ impl Ui {
                 ask: true,
                 location: None,
             }),
-            Action::ExportPng => self.requests.push(UiRequest::Save {
-                name: self.file_name(FileKind::Png),
-                kind: FileKind::Png,
-                ask: true,
-                location: None,
-            }),
-            Action::ExportPsd => self.requests.push(UiRequest::Save {
-                name: self.file_name(FileKind::Psd),
-                kind: FileKind::Psd,
-                ask: true,
-                location: None,
-            }),
+            // an export: where it goes first, then its settings (measured)
+            Action::ExportPng => {
+                self.requests.push(UiRequest::ChooseExport { name: self.file_name(FileKind::Png), kind: FileKind::Png })
+            }
+            Action::ExportPsd => {
+                self.requests.push(UiRequest::ChooseExport { name: self.file_name(FileKind::Psd), kind: FileKind::Psd })
+            }
             Action::Preferences => {
                 self.dialog = Some(Dialog::preferences(
                     self.theme,
@@ -1584,9 +1601,12 @@ impl Ui {
                 let c = e.colour();
                 e.fill_layer(c);
             }
+            Action::Export(kind) if !kind.is_document() => {
+                self.requests.push(UiRequest::ChooseExport { name: self.file_name(kind), kind })
+            }
             Action::Export(kind) => {
                 // File › Save Duplicate: a copy elsewhere, the document's own file unchanged
-                self.duplicating = kind.is_document().then_some(kind);
+                self.duplicating = Some(kind);
                 self.requests.push(UiRequest::Save { name: self.file_name(kind), kind, ask: true, location: None })
             }
             Action::Cut => {
@@ -1873,6 +1893,25 @@ impl Ui {
             }
             Action::SaveSubToolDefault => e.tools_mut().save_as_default(),
             Action::ImportSubTool => self.requests.push(UiRequest::ImportSubTool),
+            Action::ConvertLayer => {
+                // measured: the name the layer's with " 2", a raster layer, colour, normal
+                if let Some(l) = e.document().layer(e.layer()).filter(|l| !l.is_folder()) {
+                    self.dialog = Some(Dialog::ConvertLayer(dialog::ConvertLayer {
+                        name: format!("{} 2", l.name),
+                        kind: 0,
+                        expression: 0,
+                        blend: 0,
+                        keep: false,
+                    }));
+                    self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                }
+            }
+            Action::ExportToolGroup => {
+                if e.tools().op().is_none() {
+                    // measured: separate files chosen at first
+                    self.dialog = Some(Dialog::ExportTools { as_group: false });
+                }
+            }
             Action::ExportSubTool => {
                 if e.tools().op().is_none() {
                     let name = format!("{}.{}", e.tools().sub_tool().name, crate::sut::EXTENSION);
@@ -1979,6 +2018,39 @@ impl Ui {
             }
             Dialog::Perspective { points, new_layer } => {
                 e.create_perspective(points, new_layer);
+            }
+            Dialog::ConvertLayer(c) => {
+                if c.kind == 0 {
+                    let expression = craftstudiopaint_engine::fills::Expression::from_index(c.expression);
+                    let blend = craftstudiopaint_engine::document::LAYER_MODES.get(c.blend).map_or(
+                        craftstudiopaint_engine::document::LayerBlend::Mode(
+                            craftstudiopaint_engine::subtool::BlendMode::Normal,
+                        ),
+                        |m| craftstudiopaint_engine::document::LayerBlend::Mode(*m),
+                    );
+                    e.convert_layer(&c.name, expression, blend, c.keep);
+                } else {
+                    self.tell("Only converting to a raster layer is built so far.".to_owned());
+                }
+            }
+            Dialog::ExportSettings(x) => {
+                // kept for next time, then written where it was chosen to go
+                self.export_options = x.options.clone();
+                self.requests.push(UiRequest::Save {
+                    name: x.name,
+                    kind: x.kind,
+                    ask: false,
+                    location: Some(x.location),
+                });
+            }
+            Dialog::ExportTools { as_group } => {
+                if as_group {
+                    let name = e.tools().group().map_or_else(|| "Tool group".to_owned(), |g| g.name.clone());
+                    self.requests
+                        .push(UiRequest::ExportToolGroup { name: format!("{name}.{}", crate::sut::GROUP_EXTENSION) });
+                } else {
+                    self.requests.push(UiRequest::ExportSubTools);
+                }
             }
             Dialog::Resolution(r) => {
                 e.change_resolution(r.width, r.height, r.dpi, r.interp);
@@ -2174,6 +2246,23 @@ impl Ui {
                 self.proceed(e, then);
             }
         }
+        self.bump();
+    }
+
+    /// An export of `kind` is to go to `location` (named `name`): its settings are asked
+    /// (measured: after the file is chosen), starting from the last export's.
+    pub fn export_chosen(&mut self, e: &Editor, name: &str, location: &str, kind: FileKind) {
+        if kind.is_document() {
+            return;
+        }
+        let d = e.document();
+        self.dialog = Some(Dialog::ExportSettings(Box::new(dialog::ExportSettings {
+            kind,
+            name: name.to_owned(),
+            location: location.to_owned(),
+            options: self.export_options.clone(),
+            doc: (d.width, d.height, d.dpi),
+        })));
         self.bump();
     }
 
@@ -2675,6 +2764,9 @@ impl Ui {
             | ToggleId::FrameDraw
             | ToggleId::PerspectiveType(_)
             | ToggleId::PerspectiveLayer
+            | ToggleId::ExportAsGroup(_)
+            | ToggleId::Export(_)
+            | ToggleId::ConvertKeep
             | ToggleId::KeepPixels
             | ToggleId::Anchor(_)
             | ToggleId::DivideCols

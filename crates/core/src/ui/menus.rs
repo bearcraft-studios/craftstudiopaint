@@ -94,6 +94,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
     let doc = e.document();
     let layer = doc.layer(e.layer());
     let raster = layer.is_some_and(|l| !l.is_folder());
+    let folder = layer.is_some_and(|l| l.is_folder());
     let paintable = layer.is_some_and(|l| l.paintable());
     let has_mask = layer.is_some_and(|l| l.mask.is_some());
     let adjustable = e.can_adjust();
@@ -128,6 +129,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                         item(".png (PNG)...", "", Action::ExportPng, true),
                         item(".tif (TIFF)...", "", Action::Export(FileKind::Tiff), true),
                         item(".tga (Targa)...", "", Action::Export(FileKind::Tga), true),
+                        item(".webp (WebP)...", "", Action::Export(FileKind::Webp), true),
+                        item(".psb(Photoshop Big Document)...", "", Action::Export(FileKind::Psb), true),
                         item(".psd (Photoshop Document)...", "", Action::ExportPsd, true),
                     ],
                 ),
@@ -236,9 +239,16 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             ),
             item("New Layer Folder", "", Action::Layer(LayerAction::NewFolder), true),
             item("Create folder and insert layer", "Ctrl+G", Action::Layer(LayerAction::Group), true),
+            item("Ungroup Layer Folder", "Ctrl+Shift+G", Action::Layer(LayerAction::Ungroup), e.can_ungroup()),
             item("Duplicate Layer", "", Action::Layer(LayerAction::Duplicate), layer.is_some()),
-            sep(),
             item("Delete Layer", "", Action::Layer(LayerAction::Delete), doc.raster_count() > 1 || !raster),
+            sub(
+                "Delete layers",
+                vec![
+                    item("Empty layers", "", Action::Layer(LayerAction::DeleteEmpty), true),
+                    item("Hidden layers", "", Action::Layer(LayerAction::DeleteHidden), true),
+                ],
+            ),
             sep(),
             sub(
                 "Layer Mask",
@@ -287,7 +297,58 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                     ),
                 ],
             ),
+            sub(
+                "Layer Settings",
+                vec![
+                    checked(
+                        "Set as Reference Layer",
+                        "",
+                        Action::Layer(LayerAction::Reference),
+                        true,
+                        flag(|l| l.reference),
+                    ),
+                    checked("Set as Draft Layer", "", Action::Layer(LayerAction::Draft), raster, flag(|l| l.draft)),
+                    checked(
+                        "Clip to Layer Below",
+                        "Ctrl+Alt+G",
+                        Action::Layer(LayerAction::Clip),
+                        true,
+                        flag(|l| l.clip),
+                    ),
+                    checked("Lock Layer", "", Action::Layer(LayerAction::Lock), true, flag(|l| l.locked)),
+                    checked(
+                        "Lock transparent pixels",
+                        "",
+                        Action::Layer(LayerAction::LockAlpha),
+                        raster,
+                        flag(|l| l.lock_alpha),
+                    ),
+                    sep(),
+                    checked(
+                        "Show Layer",
+                        "",
+                        Action::Layer(LayerAction::ShowLayer),
+                        layer.is_some(),
+                        flag(|l| l.visible),
+                    ),
+                ],
+            ),
+            sub(
+                "Selection from Layer",
+                vec![
+                    item("Create Selection", "", Action::Layer(LayerAction::SelectionNew), !folder),
+                    item("Add Selection", "", Action::Layer(LayerAction::SelectionAdd), selected && !folder),
+                    item("Delete Selection", "", Action::Layer(LayerAction::SelectionRemove), selected && !folder),
+                    item(
+                        "Select Overlapping Area",
+                        "",
+                        Action::Layer(LayerAction::SelectionIntersect),
+                        selected && !folder,
+                    ),
+                ],
+            ),
             item("Rasterize", "", Action::Layer(LayerAction::Rasterize), e.can_rasterize()),
+            item("Convert Layer...", "", Action::ConvertLayer, layer.is_some() && !folder),
             sep(),
             item("Transfer To Lower Layer", "", Action::Layer(LayerAction::TransferDown), e.can_transfer_down()),
             item("Merge with layer below", "Ctrl+E", Action::Layer(LayerAction::MergeDown), e.can_merge_down()),
@@ -301,23 +362,22 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             item("Merge visible to new layer", "", Action::Layer(LayerAction::MergeVisibleNew), true),
             item("Flatten image", "", Action::Layer(LayerAction::Flatten), true),
             sep(),
-            checked("Clip to Layer Below", "Ctrl+Alt+G", Action::Layer(LayerAction::Clip), true, flag(|l| l.clip)),
-            checked("Set as Reference Layer", "", Action::Layer(LayerAction::Reference), true, flag(|l| l.reference)),
-            checked("Set as Draft Layer", "", Action::Layer(LayerAction::Draft), raster, flag(|l| l.draft)),
-            checked("Lock Layer", "", Action::Layer(LayerAction::Lock), true, flag(|l| l.locked)),
-            checked(
-                "Lock Transparent Pixels",
-                "",
-                Action::Layer(LayerAction::LockAlpha),
-                raster,
-                flag(|l| l.lock_alpha),
+            sub(
+                "Layer Order",
+                vec![
+                    item("Top", "", Action::Layer(LayerAction::OrderTop), e.can_order(true)),
+                    item("Up", "", Action::Layer(LayerAction::MoveUp), e.can_order(true)),
+                    item("Down", "", Action::Layer(LayerAction::MoveDown), e.can_order(false)),
+                    item("Bottom", "", Action::Layer(LayerAction::OrderBottom), e.can_order(false)),
+                ],
             ),
-            checked("Layer Color", "Ctrl+B", Action::Layer(LayerAction::LayerColour), true, flag(|l| l.colour.on)),
-            sep(),
-            item("Move Up", "", Action::Layer(LayerAction::MoveUp), true),
-            item("Move Down", "", Action::Layer(LayerAction::MoveDown), true),
-            sep(),
-            checked("Show Paper", "", Action::Layer(LayerAction::Paper), doc.paper.present, doc.paper.visible),
+            sub(
+                "Change Selected Layer",
+                vec![
+                    item("Layer Above", "Alt+]", Action::Layer(LayerAction::ChooseAbove), true),
+                    item("Layer Below", "Alt+[", Action::Layer(LayerAction::ChooseBelow), true),
+                ],
+            ),
         ],
         5 => {
             let selected = e.selection().is_some();
@@ -411,6 +471,9 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (true, true, false, "N") => Action::Layer(LayerAction::NewLayer),
         (true, false, true, "G") => Action::Layer(LayerAction::Clip),
         (true, false, false, "G") => Action::Layer(LayerAction::Group),
+        (true, true, false, "G") => Action::Layer(LayerAction::Ungroup),
+        (false, false, true, "BRACKETRIGHT") => Action::Layer(LayerAction::ChooseAbove),
+        (false, false, true, "BRACKETLEFT") => Action::Layer(LayerAction::ChooseBelow),
         (true, false, false, "B") => Action::Layer(LayerAction::LayerColour),
         (true, false, false, "E") => Action::Layer(LayerAction::MergeDown),
         (false, true, true, "E") => Action::Layer(LayerAction::MergeSelected),

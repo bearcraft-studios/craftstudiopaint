@@ -3,11 +3,13 @@
 //! prompt to save before a document is closed, About, and messages. Each is drawn over the window,
 //! the rest of it held.
 
+use super::FileKind;
 use super::adjust::AdjustDialog;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
+use crate::files::{ExportOptions, ExpressionColour, OutputSize};
 
 /// The New dialog's size list: name, width and height in millimetres (none: Custom).
 pub const SIZES: [(&str, Option<(f32, f32)>); 10] = [
@@ -120,6 +122,91 @@ pub enum Dialog {
     TurnAsk(u8),
     /// Layer › Ruler/Frame › Divide frame border equally.
     DivideEqually(DivideEqually),
+    /// The tool group palette's Export tool group: as files of their own or one group file.
+    ExportTools {
+        as_group: bool,
+    },
+    /// An export's settings, after its file was chosen.
+    ExportSettings(Box<ExportSettings>),
+    /// Layer › Convert Layer.
+    ConvertLayer(ConvertLayer),
+}
+
+/// Layer › Convert Layer (measured rows): the new layer's name, kind, expression colour and
+/// blending mode, and whether the layer as it was stays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConvertLayer {
+    pub name: String,
+    /// 0 a raster layer, 1 a vector layer, 2 an image material layer (measured list).
+    pub kind: usize,
+    /// 0 colour, 1 grey, 2 monochrome.
+    pub expression: usize,
+    pub blend: usize,
+    pub keep: bool,
+}
+
+const CONVERT_KINDS: [&str; 3] = ["Raster layer", "Vector layer", "Image material layer"];
+const CONVERT_EXPRESSIONS: [&str; 3] = ["Color", "Gray", "Monochrome"];
+const CONVERT_KIND_LIST: u8 = 110;
+const CONVERT_EXPRESSION_LIST: u8 = 111;
+const CONVERT_BLEND_LIST: u8 = 112;
+
+/// The export settings dialog (measured: its rows and their defaults, a block of the format's own
+/// after the preview's): the file chosen and how the picture comes out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportSettings {
+    pub kind: FileKind,
+    pub name: String,
+    pub location: String,
+    pub options: ExportOptions,
+    /// The document's size and resolution, for the output size's rows.
+    pub doc: (u32, u32, u32),
+}
+
+/// The export settings' checkboxes and radio buttons.
+pub const EXPORT_PREVIEW: u8 = 0;
+pub const EXPORT_DRAFT: u8 = 1;
+pub const EXPORT_TEXT: u8 = 2;
+pub const EXPORT_ICC: u8 = 3;
+pub const EXPORT_TRANSPARENCY: u8 = 4;
+pub const EXPORT_BACKGROUND: u8 = 5;
+pub const EXPORT_SCALE: u8 = 10;
+pub const EXPORT_PIXELS: u8 = 11;
+pub const EXPORT_DPI: u8 = 12;
+pub const EXPORT_WEBP_QUALITY: u8 = 20;
+pub const EXPORT_WEBP_SIZE: u8 = 21;
+/// Its two lists (the expression colour, the process when scaling).
+const EXPORT_COLOUR_LIST: u8 = 100;
+const EXPORT_PROCESS_LIST: u8 = 101;
+
+impl ExportSettings {
+    /// The block the format adds after the preview's, units high (JPEG's quality, WebP's two
+    /// choices, Photoshop's background).
+    fn block(&self) -> f32 {
+        match self.kind {
+            FileKind::Jpeg | FileKind::Psd | FileKind::Psb => 42.0,
+            FileKind::Webp => 58.0,
+            _ => 0.0,
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self.kind {
+            FileKind::Jpeg => "JPEG export settings",
+            FileKind::Bmp => "BMP export settings",
+            FileKind::Tiff => "TIFF export settings",
+            FileKind::Tga => "TGA export settings",
+            FileKind::Webp => "WebP export settings",
+            FileKind::Psd => "psd export settings",
+            FileKind::Psb => "psb export settings",
+            _ => "PNG export settings",
+        }
+    }
+
+    /// Whether the format keeps clear parts (measured: PNG, WebP and TIFF show the row).
+    fn has_transparency(&self) -> bool {
+        matches!(self.kind, FileKind::Png | FileKind::Webp | FileKind::Tiff)
+    }
 }
 
 /// Divide frame border equally's values (measured: two across and two down, both ticked, each
@@ -301,6 +388,8 @@ impl Dialog {
             (Dialog::Resolution(r), FieldId::DialogHeight) => r.height.to_string(),
             (Dialog::Resolution(r), FieldId::DialogAmount) => format!("{:.2}", r.scale()),
             (Dialog::Resolution(r), FieldId::DialogDpi) => r.dpi.to_string(),
+            (Dialog::ExportSettings(x), id) => export_field(x, id),
+            (Dialog::ConvertLayer(c), FieldId::DialogName) => c.name.clone(),
             (Dialog::DivideEqually(d), FieldId::DialogWidth) => d.cols.to_string(),
             (Dialog::DivideEqually(d), FieldId::DialogHeight) => d.rows.to_string(),
             (Dialog::CanvasSize(c), FieldId::DialogWidth) => c.width.to_string(),
@@ -316,6 +405,14 @@ impl Dialog {
 
     /// A field typed in.
     pub fn set_field(&mut self, id: FieldId, text: &str) {
+        if let Dialog::ExportSettings(x) = &mut *self {
+            set_export_field(x, id, text);
+            return;
+        }
+        if let (Dialog::ConvertLayer(c), FieldId::DialogName) = (&mut *self, id) {
+            c.name = text.chars().filter(|c| !c.is_control()).take(256).collect();
+            return;
+        }
         if let (Dialog::Adjust(a), FieldId::Adjust(i)) = (&mut *self, id) {
             if let Ok(v) = text.trim().replace(',', ".").parse::<f32>() {
                 a.set(usize::from(i), v);
@@ -460,6 +557,26 @@ impl Dialog {
             (Dialog::FrameFolder(f), ToggleId::FrameDraw) => f.draw = !f.draw,
             (Dialog::Perspective { points, .. }, ToggleId::PerspectiveType(n)) => *points = n.clamp(1, 3),
             (Dialog::Perspective { new_layer, .. }, ToggleId::PerspectiveLayer) => *new_layer = !*new_layer,
+            (Dialog::ExportTools { as_group }, ToggleId::ExportAsGroup(on)) => *as_group = on,
+            (Dialog::ConvertLayer(c), ToggleId::ConvertKeep) => c.keep = !c.keep,
+            (Dialog::ExportSettings(x), ToggleId::Export(k)) => {
+                let o = &mut x.options;
+                let (w, h, dpi) = x.doc;
+                match k {
+                    EXPORT_PREVIEW => o.preview = !o.preview,
+                    EXPORT_DRAFT => o.draft = !o.draft,
+                    EXPORT_TEXT => o.text = !o.text,
+                    EXPORT_ICC => o.icc = !o.icc,
+                    EXPORT_TRANSPARENCY => o.transparency = !o.transparency,
+                    EXPORT_BACKGROUND => o.background = !o.background,
+                    EXPORT_SCALE => o.size = OutputSize::Scale(100.0),
+                    EXPORT_PIXELS => o.size = OutputSize::Pixels(w, h),
+                    EXPORT_DPI => o.size = OutputSize::Dpi(dpi),
+                    EXPORT_WEBP_QUALITY => o.small_webp = false,
+                    EXPORT_WEBP_SIZE => o.small_webp = true,
+                    _ => {}
+                }
+            }
             (Dialog::Selection(c), ToggleId::DialogEdge) => c.at_edge = !c.at_edge,
             (Dialog::Selection(c), ToggleId::DialogRound(round)) => c.round = round,
             (Dialog::Adjust(a), id) => a.toggle(id),
@@ -488,6 +605,23 @@ impl Dialog {
                 (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(usize::from(*theme == ThemeKind::Dark)))
             }
             (Dialog::Adjust(a), id) => a.choices(id),
+            (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => {
+                (CONVERT_KINDS.iter().map(|s| (*s).to_owned()).collect(), Some(c.kind))
+            }
+            (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_EXPRESSION_LIST)) => {
+                (CONVERT_EXPRESSIONS.iter().map(|s| (*s).to_owned()).collect(), Some(c.expression))
+            }
+            (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_BLEND_LIST)) => (
+                craftstudiopaint_engine::document::LAYER_MODES.iter().map(|m| m.name().to_owned()).collect(),
+                Some(c.blend),
+            ),
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_COLOUR_LIST)) => (
+                ExpressionColour::ALL.iter().map(|c| c.name().to_owned()).collect(),
+                ExpressionColour::ALL.iter().position(|c| *c == x.options.colour),
+            ),
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => {
+                (vec!["For illustration".to_owned(), "For comic".to_owned()], Some(usize::from(x.options.comic)))
+            }
             (Dialog::Resolution(r), ChoiceId::Interp) => (
                 INTERPS.iter().map(|(_, n)| (*n).to_owned()).collect(),
                 INTERPS.iter().position(|(i, _)| *i == r.interp),
@@ -501,6 +635,13 @@ impl Dialog {
 
     pub fn choose(&mut self, id: ChoiceId, i: usize) {
         match (self, id) {
+            (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => c.kind = i.min(2),
+            (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_EXPRESSION_LIST)) => c.expression = i.min(2),
+            (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_BLEND_LIST)) => c.blend = i,
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_COLOUR_LIST)) => {
+                x.options.colour = ExpressionColour::ALL.get(i).copied().unwrap_or_default();
+            }
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => x.options.comic = i == 1,
             (Dialog::NewCanvas(n), ChoiceId::DialogSize) => {
                 if let Some((_, Some((w, h)))) = SIZES.get(i) {
                     let dpi = n.dpi as f32;
@@ -555,6 +696,9 @@ impl Dialog {
             Dialog::Resolution(_) => "Change Image Resolution",
             Dialog::CanvasSize(_) => "Change Canvas Size",
             Dialog::DivideEqually(_) => "Divide frame border equally",
+            Dialog::ExportTools { .. } => "Export tool(s)",
+            Dialog::ExportSettings(x) => x.title(),
+            Dialog::ConvertLayer(_) => "Convert Layer",
             Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
@@ -601,6 +745,12 @@ impl Dialog {
             Dialog::DivideEqually(_) => (801.0 / 1.5, 294.0 / 1.5),
             // measured: 626 × 164 px at 150 %
             Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
+            // measured: 726 × 150 px at 150 %
+            Dialog::ExportTools { .. } => (726.0 / 1.5, 150.0 / 1.5),
+            // measured: 840 x 1220 px at 150 % (PNG's; the other formats' blocks added)
+            Dialog::ExportSettings(x) => (560.0, 813.0 + x.block()),
+            // measured: 680 x 394 px at 150 %
+            Dialog::ConvertLayer(_) => (680.0 / 1.5, 394.0 / 1.5),
         }
     }
 
@@ -619,6 +769,10 @@ impl Dialog {
         }
         if let Dialog::Confirm { delete, name } = self {
             confirm(out, r, *delete, name, th);
+            return;
+        }
+        if let Dialog::ExportSettings(x) = self {
+            export_settings(out, r, x, th, field);
             return;
         }
         if let Dialog::TurnAsk(_) = self {
@@ -851,6 +1005,74 @@ impl Dialog {
                 out.rect(aa, th.list);
                 out.text(aa.inset(4.0), "None", TEXT, th.text_disabled, Align::Left);
             }
+            Dialog::ConvertLayer(c) => {
+                // measured: Name, Type, Expression color, Blending Mode, Vector settings (greyed
+                // unless a vector layer), Keep original layer; OK and Cancel at the right
+                let (buttons, form) = body.split_right(90.0);
+                button(out, R::new(buttons.x + 4.0, buttons.y + 4.0, 80.0, 22.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 4.0, buttons.y + 34.0, 80.0, 22.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                let (lx, cx, cw) = (form.x, form.x + 122.0, 184.0);
+                let row = |i: f32| form.y + 6.0 + i * 35.0;
+                label(out, R::new(lx, row(0.0), 116.0, 22.0), "Name:");
+                value_box(out, R::new(cx, row(0.0), cw, 22.0), c.name.clone(), FieldId::DialogName);
+                label(out, R::new(lx, row(1.0), 116.0, 22.0), "Type:");
+                dropdown(
+                    out,
+                    R::new(cx, row(1.0), cw, 22.0),
+                    CONVERT_KINDS.get(c.kind).copied().unwrap_or("Raster layer").to_owned(),
+                    ChoiceId::AdjustList(CONVERT_KIND_LIST),
+                );
+                label(out, R::new(lx, row(2.0), 116.0, 22.0), "Expression color:");
+                dropdown(
+                    out,
+                    R::new(cx, row(2.0), cw, 22.0),
+                    CONVERT_EXPRESSIONS.get(c.expression).copied().unwrap_or("Color").to_owned(),
+                    ChoiceId::AdjustList(CONVERT_EXPRESSION_LIST),
+                );
+                label(out, R::new(lx, row(3.0), 116.0, 22.0), "Blending Mode:");
+                let mode = craftstudiopaint_engine::document::LAYER_MODES.get(c.blend).map_or("Normal", |m| m.name());
+                dropdown(
+                    out,
+                    R::new(cx, row(3.0), cw, 22.0),
+                    mode.to_owned(),
+                    ChoiceId::AdjustList(CONVERT_BLEND_LIST),
+                );
+                let vector = R::new(cx, row(4.0), cw, 22.0);
+                out.round(vector, th.field, 2.0);
+                out.text(vector, "Vector settings...", TEXT, th.text_disabled, Align::Centre);
+                checkbox(out, form.x, row(5.6), c.keep, "Keep original layer", ToggleId::ConvertKeep);
+            }
+            Dialog::ExportTools { as_group } => {
+                // measured: two choices, separate files first; OK and Cancel at the right
+                let (buttons, form) = body.split_right(90.0);
+                button(out, R::new(buttons.x + 4.0, buttons.y - 4.0, 80.0, 22.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 4.0, buttons.y + 22.0, 80.0, 22.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                for (i, (name, group)) in
+                    [("Export tools as separate files", false), ("Export as one group file", true)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let row = R::new(form.x, form.y + i as f32 * 25.0, 260.0, 22.0);
+                    out.ring(row.x + 8.0, row.y + 11.0, 7.0, th.icon, 1.0);
+                    if *as_group == group {
+                        out.disc(row.x + 8.0, row.y + 11.0, 4.0, th.text);
+                    }
+                    out.text(R::new(row.x + 22.0, row.y, row.w - 22.0, row.h), name, TEXT, th.text, Align::Left);
+                    out.hit(row, Hit::Toggle(ToggleId::ExportAsGroup(group)));
+                }
+            }
             Dialog::Perspective { points, new_layer } => {
                 // measured: Type with three choices, Fisheye perspective (greyed), Create new layer;
                 // OK and Cancel at the right
@@ -1067,6 +1289,7 @@ impl Dialog {
             | Dialog::ToolProps(_)
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
+            | Dialog::ExportSettings(_)
             | Dialog::ColourSets(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
@@ -1385,6 +1608,228 @@ fn colour_sets(out: &mut Out, r: R, d: &ColourSets, th: &Theme, field: Option<Fi
     button(out, 160.0, "Duplicate set", Action::ColourSetsDuplicate, false, true);
     button(out, 190.0, "Delete", Action::ColourSetsDelete, false, many);
     button(out, 224.7, "Rename", Action::ColourSetsRename, false, true);
+}
+
+/// An export settings field's text.
+fn export_field(x: &ExportSettings, id: FieldId) -> String {
+    let (w, h) = x.options.out_size(x.doc.0, x.doc.1, x.doc.2);
+    match (id, x.options.size) {
+        (FieldId::DialogAmount, OutputSize::Scale(p)) => format!("{p:.2}"),
+        (FieldId::DialogAmount, _) => "100.00".to_owned(),
+        (FieldId::DialogWidth, _) => w.to_string(),
+        (FieldId::DialogHeight, _) => h.to_string(),
+        (FieldId::DialogDpi, OutputSize::Dpi(d)) => d.to_string(),
+        (FieldId::DialogDpi, _) => x.doc.2.to_string(),
+        (FieldId::Adjust(0), _) => x.options.quality.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// An export settings field typed in.
+fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
+    let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0) else {
+        return;
+    };
+    let o = &mut x.options;
+    let whole = |v: f32| (v.round() as u32).clamp(1, 30_000);
+    match id {
+        FieldId::DialogAmount => o.size = OutputSize::Scale(v.clamp(1.0, 1000.0)),
+        FieldId::DialogWidth => {
+            let h = match o.size {
+                OutputSize::Pixels(_, h) => h,
+                _ => x.doc.1,
+            };
+            o.size = OutputSize::Pixels(whole(v), h);
+        }
+        FieldId::DialogHeight => {
+            let w = match o.size {
+                OutputSize::Pixels(w, _) => w,
+                _ => x.doc.0,
+            };
+            o.size = OutputSize::Pixels(w, whole(v));
+        }
+        FieldId::DialogDpi => o.size = OutputSize::Dpi((v.round() as u32).clamp(1, 9_999)),
+        FieldId::Adjust(0) => o.quality = (v.round() as u32).clamp(1, 100) as u8,
+        _ => {}
+    }
+}
+
+/// The export settings dialog, laid out as measured (the rows' places at 150 %, the format's own
+/// block after the preview's moving the rest down).
+fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: Option<FieldId>) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.bar);
+    out.outline(r, th.menu_rim, 1.0, 0.0);
+    let (title, _) = r.split_top(21.0);
+    out.rect(title, th.header);
+    out.text(title, x.title(), TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 22.0, title.y, 22.0, 21.0);
+    out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    out.clip(r);
+    let o = &x.options;
+    let (x0, top) = (r.x + 21.0, r.y);
+    let button = |out: &mut Out, b: R, label: &str, action: Option<Action>, chosen: bool| {
+        out.round(b, if chosen { th.chosen } else { th.field }, 2.0);
+        out.text(b, label, TEXT, if action.is_some() { th.text } else { th.text_disabled }, Align::Centre);
+        match action {
+            Some(a) => out.hit(b, Hit::Act(a)),
+            None => out.hit(b, Hit::Block),
+        }
+    };
+    let header = |out: &mut Out, y: f32, label: &str| {
+        out.text(R::new(r.x + 10.0, top + y - 9.0, 200.0, 18.0), label, TEXT, th.text, Align::Left);
+        out.hline(r.x + 10.0 + super::build::text_width(label, TEXT) + 6.0, r.x + 440.0, top + y, th.separator);
+    };
+    let check = |out: &mut Out, cx: f32, y: f32, on: bool, label: &str, id: Option<u8>| {
+        let b = R::new(cx, top + y - 7.0, 14.0, 14.0);
+        let live = id.is_some();
+        out.rect(b, th.list);
+        out.outline(b, th.separator, 1.0, 0.0);
+        if on {
+            out.icon(b, super::icons::Icon::Check, 12.0, if live { th.text } else { th.text_disabled });
+        }
+        let colour = if live { th.text } else { th.text_disabled };
+        out.text(R::new(cx + 20.0, top + y - 9.0, 180.0, 18.0), label, TEXT, colour, Align::Left);
+        if let Some(k) = id {
+            out.hit(
+                R::new(cx, top + y - 9.0, 22.0 + super::build::text_width(label, TEXT), 18.0),
+                Hit::Toggle(ToggleId::Export(k)),
+            );
+        }
+    };
+    let radio = |out: &mut Out, cx: f32, y: f32, on: bool, label: &str, k: u8| {
+        out.ring(cx + 7.0, top + y, 6.5, th.icon, 1.0);
+        if on {
+            out.disc(cx + 7.0, top + y, 3.5, th.text);
+        }
+        out.text(R::new(cx + 18.0, top + y - 9.0, 200.0, 18.0), label, TEXT, th.text, Align::Left);
+        out.hit(
+            R::new(cx, top + y - 9.0, 22.0 + super::build::text_width(label, TEXT), 18.0),
+            Hit::Toggle(ToggleId::Export(k)),
+        );
+    };
+    let number = |out: &mut Out, b: R, id: FieldId, live: bool| {
+        out.rect(b, th.list);
+        out.outline(b, th.splitter, 1.0, 0.0);
+        if field != Some(id) {
+            let colour = if live { th.text } else { th.text_disabled };
+            out.text(R::new(b.x + 5.0, b.y, b.w - 8.0, b.h), export_field(x, id), TEXT, colour, Align::Left);
+        }
+        if live {
+            out.hit(b, Hit::Field(id));
+        }
+    };
+    let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>| {
+        out.round(b, th.field, 2.0);
+        let colour = if id.is_some() { th.text } else { th.text_disabled };
+        out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, TEXT, colour, Align::Centre);
+        out.icon(R::new(b.right() - 20.0, b.y, 18.0, b.h), super::icons::Icon::ChevronDown, 14.0, th.icon);
+        match id {
+            Some(c) => out.hit(b, Hit::Choice(c)),
+            None => out.hit(b, Hit::Block),
+        }
+    };
+    // the preset row and OK / Cancel
+    out.text(R::new(x0, top + 41.0, 50.0, 18.0), "Preset:", TEXT, th.text, Align::Left);
+    dropdown(out, R::new(r.x + 45.0, top + 40.0, 180.0, 20.0), "Custom", None);
+    button(out, R::new(r.x + 469.0, top + 39.0, 78.0, 21.0), "OK", Some(Action::DialogOk), true);
+    button(out, R::new(r.x + 469.0, top + 63.0, 78.0, 21.0), "Cancel", Some(Action::DialogCancel), false);
+    header(out, 81.0, "Preview");
+    check(out, x0, 107.0, o.preview, "Preview rendering result on output", Some(EXPORT_PREVIEW));
+    // the format's own block
+    let mut y = 107.0;
+    match x.kind {
+        FileKind::Jpeg => {
+            header(out, y + 26.0, "JPEG settings");
+            out.text(R::new(x0, y + 46.0, 60.0, 18.0), "Quality:", TEXT, th.text, Align::Right);
+            number(out, R::new(x0 + 66.0, y + 45.0, 50.0, 20.0), FieldId::Adjust(0), true);
+        }
+        FileKind::Psd | FileKind::Psb => {
+            header(out, y + 26.0, "Photoshop file settings");
+            check(out, x0, y + 54.0, o.background, "Output as background", Some(EXPORT_BACKGROUND));
+        }
+        FileKind::Webp => {
+            header(out, y + 26.0, "WebP Settings");
+            radio(out, x0, y + 54.0, !o.small_webp, "Prioritize quality", EXPORT_WEBP_QUALITY);
+            radio(out, x0, y + 78.0, o.small_webp, "Prioritize file size", EXPORT_WEBP_SIZE);
+            out.text(R::new(r.x + 200.0, top + y + 69.0, 60.0, 18.0), "Quality:", TEXT, th.text_disabled, Align::Right);
+            number(out, R::new(r.x + 266.0, top + y + 68.0, 50.0, 20.0), FieldId::Adjust(0), false);
+        }
+        _ => {}
+    }
+    y += x.block();
+    // what goes out
+    header(out, y + 26.0, "Output image");
+    let (c2, c3) = (r.x + 164.0, r.x + 293.0);
+    check(out, x0, y + 52.0, o.draft, "Draft", Some(EXPORT_DRAFT));
+    check(out, c2, y + 52.0, false, "Crop marks", None);
+    check(out, c3, y + 52.0, false, "Inner border", None);
+    check(out, x0, y + 72.0, o.text, "Text", Some(EXPORT_TEXT));
+    check(out, c2, y + 72.0, false, "Story Information", None);
+    check(out, c3, y + 72.0, false, "Folio", None);
+    check(out, x0, y + 92.0, false, "Camera path", None);
+    check(out, c2, y + 92.0, false, "Safety margin", None);
+    out.text(R::new(x0, top + y + 107.0, 90.0, 18.0), "Export range:", TEXT, th.text, Align::Right);
+    dropdown(out, R::new(r.x + 120.0, top + y + 106.0, 280.0, 20.0), "All pages", None);
+    // the colours
+    header(out, y + 141.0, "Color");
+    out.text(R::new(x0, top + y + 160.0, 128.0, 18.0), "Expression color:", TEXT, th.text, Align::Right);
+    dropdown(
+        out,
+        R::new(r.x + 154.0, top + y + 159.0, 288.0, 20.0),
+        o.colour.name(),
+        Some(ChoiceId::AdjustList(EXPORT_COLOUR_LIST)),
+    );
+    button(out, R::new(r.x + 342.0, top + y + 188.0, 100.0, 20.0), "Advanced color settings", None, false);
+    check(out, x0 + 12.0, y + 233.0, o.icc, "Embed ICC profile", Some(EXPORT_ICC));
+    out.text(R::new(r.x + 245.0, top + y + 224.0, 180.0, 18.0), "sRGB IEC61966-2.1", TEXT, th.text, Align::Left);
+    if x.has_transparency() {
+        check(out, x0 + 12.0, y + 257.0, o.transparency, "Export transparency", Some(EXPORT_TRANSPARENCY));
+    }
+    // the size
+    header(out, y + 282.0, "Output size");
+    let mode = match o.size {
+        OutputSize::Scale(_) => 0,
+        OutputSize::Pixels(..) => 1,
+        OutputSize::Dpi(_) => 2,
+    };
+    radio(out, x0, y + 312.0, mode == 0, "Scale ratio from original data", EXPORT_SCALE);
+    number(out, R::new(r.x + 245.0, top + y + 302.0, 72.0, 20.0), FieldId::DialogAmount, mode == 0);
+    out.text(R::new(r.x + 342.0, top + y + 303.0, 20.0, 18.0), "%", TEXT, th.text, Align::Left);
+    radio(out, x0, y + 341.0, mode == 1, "Specify output size", EXPORT_PIXELS);
+    out.text(R::new(r.x + 190.0, top + y + 332.0, 50.0, 18.0), "Width:", TEXT, th.text_dim, Align::Right);
+    number(out, R::new(r.x + 245.0, top + y + 331.0, 72.0, 20.0), FieldId::DialogWidth, mode == 1);
+    out.text(R::new(r.x + 190.0, top + y + 362.0, 50.0, 18.0), "Height:", TEXT, th.text_dim, Align::Right);
+    number(out, R::new(r.x + 245.0, top + y + 361.0, 72.0, 20.0), FieldId::DialogHeight, mode == 1);
+    out.text(R::new(r.x + 380.0, top + y + 346.0, 30.0, 18.0), "px", TEXT, th.text_dim, Align::Left);
+    radio(out, x0, y + 401.0, mode == 2, "Specify resolution", EXPORT_DPI);
+    number(out, R::new(r.x + 245.0, top + y + 391.0, 72.0, 20.0), FieldId::DialogDpi, mode == 2);
+    out.text(R::new(r.x + 342.0, top + y + 392.0, 30.0, 18.0), "dpi", TEXT, th.text_dim, Align::Left);
+    // scaling
+    header(out, y + 426.0, "Process when scaling");
+    out.text(R::new(x0, top + y + 445.0, 128.0, 18.0), "Process:", TEXT, th.text, Align::Right);
+    dropdown(
+        out,
+        R::new(r.x + 154.0, top + y + 444.0, 288.0, 20.0),
+        if o.comic { "For comic" } else { "For illustration" },
+        Some(ChoiceId::AdjustList(EXPORT_PROCESS_LIST)),
+    );
+    out.text(
+        R::new(r.x + 60.0, top + y + 474.0, 300.0, 18.0),
+        "Scaled as one picture, or each layer's own.",
+        TEXT,
+        th.text_dim,
+        Align::Left,
+    );
+    out.text(R::new(x0, top + y + 531.0, 128.0, 18.0), "Rasterize:", TEXT, th.text, Align::Right);
+    dropdown(out, R::new(r.x + 154.0, top + y + 530.0, 288.0, 20.0), "Prefer quality", None);
+    // watermark (not built: greyed)
+    header(out, y + 569.0, "Watermark");
+    check(out, x0, y + 596.0, false, "Watermark", None);
+    check(out, x0, y + 625.0, false, "Noise pattern", None);
+    button(out, R::new(x0, top + y + 648.0, 400.0, 20.0), "Watermark settings", None, false);
+    out.unclip();
 }
 
 #[cfg(test)]

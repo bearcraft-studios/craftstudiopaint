@@ -71,6 +71,24 @@ pub enum LayerAction {
     MaskLink,
     /// A copy of the chosen layer right above it.
     Duplicate,
+    /// The chosen folder's layers take its place.
+    Ungroup,
+    /// Deletes the layers with nothing on them, or those hidden.
+    DeleteEmpty,
+    DeleteHidden,
+    /// The chosen layer to the top or the bottom of its list.
+    OrderTop,
+    OrderBottom,
+    /// A selection from the chosen layer's opaque parts: anew, added, taken away, overlapping.
+    SelectionNew,
+    SelectionAdd,
+    SelectionRemove,
+    SelectionIntersect,
+    /// The layer above or below in the list chosen.
+    ChooseAbove,
+    ChooseBelow,
+    /// Shows or hides the chosen layer.
+    ShowLayer,
 }
 
 /// A button of the panel: its action, label, whether it is on and whether it can be used.
@@ -282,6 +300,24 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
         LayerAction::MergeVisibleNew => e.merge_visible_to_new(),
         LayerAction::Flatten => e.flatten(),
         LayerAction::Duplicate => e.duplicate_layer(),
+        LayerAction::Ungroup => e.ungroup_folder(),
+        LayerAction::DeleteEmpty => e.delete_layers(true),
+        LayerAction::DeleteHidden => e.delete_layers(false),
+        LayerAction::OrderTop => e.layer_to_end(true),
+        LayerAction::OrderBottom => e.layer_to_end(false),
+        LayerAction::SelectionNew => e.selection_from_layer(craftstudiopaint_engine::selection::SelectMode::New),
+        LayerAction::SelectionAdd => e.selection_from_layer(craftstudiopaint_engine::selection::SelectMode::Add),
+        LayerAction::SelectionRemove => e.selection_from_layer(craftstudiopaint_engine::selection::SelectMode::Remove),
+        LayerAction::SelectionIntersect => {
+            e.selection_from_layer(craftstudiopaint_engine::selection::SelectMode::Intersect)
+        }
+        LayerAction::ChooseAbove => e.choose_next_layer(true),
+        LayerAction::ChooseBelow => e.choose_next_layer(false),
+        LayerAction::ShowLayer => {
+            let id = e.layer();
+            let shown = e.document().layer(id).is_some_and(|l| l.visible);
+            e.set_layer_visible(id, !shown)
+        }
         LayerAction::MaskLink => {
             let id = e.layer();
             e.toggle_mask_link(id)

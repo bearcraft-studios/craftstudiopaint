@@ -429,7 +429,13 @@ fn requests(session: &Session, state: &mut UiState) {
             }
             UiRequest::OpenLocation { location } => open_path(session, Path::new(&location)),
             UiRequest::ImportSubTool => {
-                let picked = rfd::FileDialog::new().add_filter("Tool file", &["sut"]).pick_file();
+                // the measured filters: all, sub tools, tool groups, Photoshop brushes
+                let picked = rfd::FileDialog::new()
+                    .add_filter("All supported formats", &["sut", "sutg", "abr"])
+                    .add_filter("Tool file", &["sut"])
+                    .add_filter("Tool group file", &["sutg"])
+                    .add_filter("Photoshop brush file", &["abr"])
+                    .pick_file();
                 let Some(path) = picked else { continue };
                 match std::fs::read(&path) {
                     Ok(bytes) => {
@@ -448,6 +454,53 @@ fn requests(session: &Session, state: &mut UiState) {
                         }
                     }
                     Err(e) => session.tell(e.to_string()),
+                }
+            }
+            UiRequest::ChooseExport { name, kind } => {
+                let filter = match kind {
+                    FileKind::Png => "PNG",
+                    FileKind::Jpeg => "JPEG",
+                    FileKind::Bmp => "BMP",
+                    FileKind::Tiff => "TIFF",
+                    FileKind::Tga => "Targa",
+                    FileKind::Webp => "WebP",
+                    FileKind::Psb => "Photoshop Big Document",
+                    _ => "Photoshop Document",
+                };
+                let picked =
+                    rfd::FileDialog::new().add_filter(filter, &[kind.extension()]).set_file_name(&name).save_file();
+                let Some(path) = picked else { continue };
+                session.export_chosen(file_name(&path), path.to_string_lossy().into_owned(), kind);
+            }
+            UiRequest::ExportToolGroup { name } => {
+                let picked =
+                    rfd::FileDialog::new().add_filter("Tool group file", &["sutg"]).set_file_name(&name).save_file();
+                let Some(path) = picked else { continue };
+                match session.tool_group_file() {
+                    Ok(bytes) => {
+                        if let Err(e) = write_whole(&path, &bytes) {
+                            session.tell(format!("{} couldn't be saved: {e}", file_name(&path)));
+                        }
+                    }
+                    Err(e) => session.tell(e.to_string()),
+                }
+            }
+            UiRequest::ExportSubTools => {
+                let Some(folder) = rfd::FileDialog::new().pick_folder() else { continue };
+                for i in 0..session.group_sub_tool_count() {
+                    let path = folder.join(session.group_sub_tool_name(i));
+                    match session.group_sub_tool_bytes(i) {
+                        Ok(bytes) => {
+                            if let Err(e) = write_whole(&path, &bytes) {
+                                session.tell(format!("{} couldn't be saved: {e}", file_name(&path)));
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            session.tell(e.to_string());
+                            break;
+                        }
+                    }
                 }
             }
             UiRequest::PasteClipboard { new_document, shown } => {
@@ -496,6 +549,8 @@ fn requests(session: &Session, state: &mut UiState) {
                             FileKind::Bmp => "BMP",
                             FileKind::Tiff => "TIFF",
                             FileKind::Tga => "Targa",
+                            FileKind::Webp => "WebP",
+                            FileKind::Psb => "Photoshop Big Document",
                             FileKind::Clip => ".clip",
                         };
                         let mut dialog =

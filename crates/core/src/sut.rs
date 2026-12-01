@@ -669,15 +669,26 @@ fn own_picture_rows(s: &BrushSettings, kept: &KeptMaterials) -> Vec<Vec<Value>> 
 /// Our pictures kept in a file of ours, put back where they were (our own picture by its number
 /// while its name still matches, else the kept pixels brought in).
 fn own_pictures_into(db: &sqlite::Database, s: &mut BrushSettings) {
+    own_pictures_of(db, s, None);
+}
+
+/// The same for the sub tool `node` (its place in a tool group file; none: a sub tool file's).
+fn own_pictures_of(db: &sqlite::Database, s: &mut BrushSettings, node: Option<usize>) {
     let Some(t) = db.table(OWN_TABLE) else { return };
     let col = |n: &str| t.columns.iter().position(|c| c == n);
+    let node_col = col("Node");
     let (Some(pc), Some(ic), Some(bc), Some(nc), Some(xc)) =
         (col("Place"), col("Item"), col("Builtin"), col("Name"), col("Picture"))
     else {
         return;
     };
     let mut found: Vec<(usize, usize, u16)> = Vec::new();
-    for r in t.rows.iter().take(256) {
+    for r in t.rows.iter().take(4096) {
+        if let (Some(k), Some(nc)) = (node, node_col)
+            && r.get(nc).and_then(Value::as_int) != Some(k as i64)
+        {
+            continue;
+        }
         let Some(place) = r.get(pc).and_then(Value::as_text).and_then(|p| PLACES.iter().position(|q| *q == p)) else {
             continue;
         };
@@ -1477,9 +1488,301 @@ pub fn sub_tool_of(file: SubToolFile, key: String) -> craftstudiopaint_engine::t
     }
 }
 
+/// A sub tool of a group brought in from a file (the group keeps the file).
+pub fn group_sub_tool(file: SubToolFile) -> craftstudiopaint_engine::tools::SubTool {
+    craftstudiopaint_engine::tools::SubTool { kept: None, ..sub_tool_of(file, String::new()) }
+}
+
 /// Whether `bytes` look like a sub tool file (a database with the sub tool tables).
 pub fn is_sub_tool(bytes: &[u8]) -> bool {
     sqlite::open(bytes).is_some_and(|db| db.table("Node").is_some() && db.table("Variant").is_some())
+}
+
+// ---------------------------------------------------------------- tool group files
+
+/// The tool group files' extension.
+pub const GROUP_EXTENSION: &str = "sutg";
+
+/// A group's sub tools read from a tool group file (or a Photoshop brush file): the group's name
+/// (the file's: measured) and its sub tools in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolGroupFile {
+    pub name: String,
+    pub sub_tools: Vec<SubToolFile>,
+}
+
+/// A file's name without its folders and its extension, made safe.
+fn stem_of(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let base = match base.rfind('.') {
+        Some(i) if i > 0 => base.get(..i).unwrap_or(base),
+        _ => base,
+    };
+    base.chars().filter(|c| !c.is_control()).take(64).collect()
+}
+
+/// The sub tool nodes of a group file, in order: the node table and the root's first child, then
+/// each one's next, as rows of it (never round a loop).
+fn group_nodes(db: &sqlite::Database) -> Option<(sqlite::Table, Vec<usize>)> {
+    let nodes = db.table("Node")?;
+    let manager = db.table("Manager")?;
+    let root_id = manager
+        .rows
+        .first()
+        .and_then(|r| manager.columns.iter().position(|c| c == "RootUuid").and_then(|i| r.get(i)))
+        .and_then(Value::as_bytes)?
+        .to_vec();
+    let id_col = nodes.columns.iter().position(|c| c == "NodeUuid")?;
+    let col = |n: &str| nodes.columns.iter().position(|c| c == n);
+    let (first_col, next_col) = (col("NodeFirstChildUuid")?, col("NodeNextUuid")?);
+    let find = |id: &[u8]| nodes.rows.iter().position(|r| r.get(id_col).and_then(Value::as_bytes) == Some(id));
+    let link = |row: usize, c: usize| {
+        nodes.rows.get(row)?.get(c).and_then(Value::as_bytes).filter(|b| b.len() > 1).and_then(find)
+    };
+    let root = find(&root_id)?;
+    let mut next = link(root, first_col);
+    let mut order = Vec::new();
+    while let Some(i) = next {
+        if order.contains(&i) || order.len() >= 512 {
+            break;
+        }
+        order.push(i);
+        next = link(i, next_col);
+    }
+    Some((nodes, order))
+}
+
+/// Whether `bytes` are a tool group file (a sub tool database whose root holds sub tools).
+pub fn is_group(bytes: &[u8]) -> bool {
+    sqlite::open(bytes).is_some_and(|db| group_nodes(&db).is_some_and(|(_, n)| !n.is_empty()))
+}
+
+/// Reads tool group file `name`: the group takes the file's name, each drawing sub tool its own
+/// (measured; a name the tool already has is numbered when it is added), with its settings.
+pub fn read_group(name: &str, bytes: &[u8]) -> Result<ToolGroupFile, String> {
+    let db = sqlite::open(bytes).ok_or("This isn't a tool group file.")?;
+    let (table, order) = group_nodes(&db).ok_or("This isn't a tool group file.")?;
+    let variants = db.table("Variant").ok_or("The tool group file holds no settings.")?;
+    let id_col = variants.columns.iter().position(|c| c == "VariantID");
+    let mats = Materials::of(&db);
+    let mut subs = Vec::new();
+    let nodes: Vec<Row> = order
+        .iter()
+        .filter_map(|&i| table.rows.get(i))
+        .map(|r| Row { values: table.columns.iter().map(String::as_str).zip(r.iter()).collect() })
+        .collect();
+    for (k, node) in nodes.iter().enumerate() {
+        let Some(kind) = node.int("NodeOutputOp").and_then(kind_of) else { continue };
+        let wanted = node.int("NodeVariantID");
+        let Some(row) = variants.rows.iter().find(|r| id_col.and_then(|i| r.get(i)).and_then(Value::as_int) == wanted)
+        else {
+            continue;
+        };
+        let row = Row { values: variants.columns.iter().map(String::as_str).zip(row.iter()).collect() };
+        let mut settings = settings_of(&row, kind, &mats);
+        settings.kind = kind;
+        own_pictures_of(&db, &mut settings, Some(k));
+        let sub: String = node.get("NodeName").and_then(Value::as_text).unwrap_or("").chars().take(64).collect();
+        subs.push(SubToolFile {
+            name: if sub.trim().is_empty() { "Sub tool".to_owned() } else { sub },
+            kind,
+            icon: node.code("NodeIcon").unwrap_or(0),
+            settings,
+        });
+    }
+    if subs.is_empty() {
+        return Err("Only drawing sub tools can be imported.".to_owned());
+    }
+    let group = stem_of(name);
+    Ok(ToolGroupFile { name: if group.trim().is_empty() { "Tool group".to_owned() } else { group }, sub_tools: subs })
+}
+
+/// A Photoshop brush file `name`'s brushes as a group of sub tools of `kind` (measured: the group
+/// named after the file, a sub tool for each preset by its name).
+pub fn read_brushes(name: &str, bytes: &[u8], kind: ToolKind) -> Result<ToolGroupFile, String> {
+    let subs = craftstudiopaint_engine::abr::sub_tools(bytes, kind).ok_or("This isn't a brush file.")?;
+    if subs.is_empty() {
+        return Err("The brush file holds no brushes.".to_owned());
+    }
+    let icon = icon_for(kind, "", "");
+    let sub_tools = subs.into_iter().map(|(name, settings)| SubToolFile { name, kind, icon, settings }).collect();
+    let group = stem_of(name);
+    Ok(ToolGroupFile { name: if group.trim().is_empty() { "Brushes".to_owned() } else { group }, sub_tools })
+}
+
+/// Whether `bytes` look like a Photoshop brush file.
+pub fn is_brush_file(bytes: &[u8]) -> bool {
+    !is_sub_tool(bytes) && craftstudiopaint_engine::abr::read_brushes(bytes).is_some_and(|b| !b.is_empty())
+}
+
+/// One sub tool going into a tool group file: its name, kind, icon, settings and the file it was
+/// brought in from, if any.
+pub struct GroupItem<'a> {
+    pub name: &'a str,
+    pub kind: ToolKind,
+    pub icon: i32,
+    pub settings: &'a BrushSettings,
+    pub original: Option<&'a [u8]>,
+}
+
+/// The group's tool group file (measured: the root node, then each sub tool linked to the next,
+/// two settings rows each, the material folders saying which sub tool they belong to).
+pub fn write_group(items: &[GroupItem]) -> Vec<u8> {
+    let none = Value::Blob(vec![0]);
+    let root = fresh_id("group root");
+    let ids: Vec<Vec<u8>> = items.iter().map(|i| fresh_id(i.name)).collect();
+    let n = items.len() as i64;
+    let manager = vec![
+        int(1),
+        int(0),
+        int(VERSION),
+        Value::Blob(root.clone()),
+        none.clone(),
+        int(2 * n),
+        int(0),
+        none.clone(),
+        Value::Null,
+        int(0),
+        int(0),
+        int(1),
+    ];
+    let first = ids.first().map_or(none.clone(), |i| Value::Blob(i.clone()));
+    let mut nodes = vec![vec![
+        int(1),
+        Value::Blob(root),
+        Value::Text(String::new()),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        int(0),
+        Value::Text(String::new()),
+        none.clone(),
+        first.clone(),
+        first,
+        int(0),
+        int(0),
+        Value::Null,
+    ]];
+    let (mut variants, mut materials, mut own) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, item) in items.iter().enumerate() {
+        let kept = item
+            .original
+            .map_or(KeptMaterials { lists: HashMap::new(), rows: Vec::new() }, |o| kept_materials(o, item.settings));
+        let code = item.kind.code();
+        let next = ids.get(k + 1).map_or(none.clone(), |i| Value::Blob(i.clone()));
+        let (current_id, initial_id) = (2 * k as i64 + 1, 2 * k as i64 + 2);
+        nodes.push(vec![
+            int(k as i64 + 2),
+            Value::Blob(ids.get(k).cloned().unwrap_or_default()),
+            Value::Text(item.name.to_owned()),
+            int(0),
+            int(0),
+            int(code),
+            int(code),
+            int(0),
+            int(item.icon),
+            int(0),
+            int(0),
+            int(0),
+            int(0),
+            int(0),
+            int(0),
+            int(0),
+            int(0),
+            Value::Text(String::new()),
+            next,
+            none.clone(),
+            none.clone(),
+            int(current_id),
+            int(initial_id),
+            Value::Null,
+        ]);
+        let values = settings_values(item.settings, &kept);
+        let mut current = vec![int(current_id)];
+        let mut initial = vec![int(initial_id)];
+        for (c, _) in VARIANT_COLUMNS {
+            current.push(if *c == "VariantID" {
+                int(current_id)
+            } else {
+                values.get(c).cloned().unwrap_or(Value::Null)
+            });
+            initial.push(match *c {
+                "VariantID" => int(initial_id),
+                "VariantShowSeparator" => int(0),
+                "VariantShowParam" => blob(shown_bytes(&[])),
+                "BrushPatternNameVersion" => int(1),
+                _ => Value::Null,
+            });
+        }
+        variants.push(current);
+        variants.push(initial);
+        let own_rows = own_picture_rows(item.settings, &kept);
+        for mut row in kept.rows {
+            if let Some(id) = row.first_mut() {
+                *id = int(materials.len() as i64 + 1);
+            }
+            row.push(int(k as i64));
+            materials.push(row);
+        }
+        for mut row in own_rows {
+            if let Some(id) = row.first_mut() {
+                *id = int(own.len() as i64 + 1);
+            }
+            row.push(int(k as i64));
+            own.push(row);
+        }
+    }
+    let mut seq = vec![
+        vec![Value::Text("Manager".into()), int(1)],
+        vec![Value::Text("Node".into()), int(nodes.len() as i64)],
+        vec![Value::Text("Variant".into()), int(variants.len() as i64)],
+    ];
+    if !materials.is_empty() {
+        seq.push(vec![Value::Text("MaterialFile".into()), int(materials.len() as i64)]);
+    }
+    if !own.is_empty() {
+        seq.push(vec![Value::Text(OWN_TABLE.into()), int(own.len() as i64)]);
+    }
+    let mut material_columns = MATERIAL_COLUMNS.to_vec();
+    material_columns.push(("NodeIndexForMaterial", "INTEGER"));
+    let mut own_columns = OWN_COLUMNS.to_vec();
+    own_columns.push(("Node", "INTEGER"));
+    let sqls = [
+        create("Manager", MANAGER_COLUMNS),
+        "CREATE TABLE sqlite_sequence(name,seq)".to_owned(),
+        create("Node", NODE_COLUMNS),
+        create("Variant", VARIANT_COLUMNS),
+        create("MaterialFile", &material_columns),
+        create(OWN_TABLE, &own_columns),
+    ];
+    let seq_cols = [("name", ""), ("seq", "")];
+    let mut tables = vec![
+        NewTable { sql: Some(&sqls[0]), rowid: Some(0), ..NewTable::new("Manager", &[], &[], vec![manager]) },
+        NewTable { sql: Some(&sqls[1]), ..NewTable::new("sqlite_sequence", &seq_cols, &[], seq) },
+        NewTable { sql: Some(&sqls[2]), rowid: Some(0), ..NewTable::new("Node", &[], &[], nodes) },
+        NewTable { sql: Some(&sqls[3]), rowid: Some(0), ..NewTable::new("Variant", &[], &[], variants) },
+    ];
+    if !materials.is_empty() {
+        tables.push(NewTable {
+            sql: Some(&sqls[4]),
+            rowid: Some(0),
+            ..NewTable::new("MaterialFile", &[], &[], materials)
+        });
+    }
+    if !own.is_empty() {
+        tables.push(NewTable { sql: Some(&sqls[5]), rowid: Some(0), ..NewTable::new(OWN_TABLE, &[], &[], own) });
+    }
+    sqlitewrite::write(&tables)
 }
 
 #[cfg(test)]
@@ -1831,5 +2134,44 @@ mod tests {
             n += 1;
         }
         assert!(n >= 10);
+    }
+
+    #[test]
+    fn a_tool_group_file_carries_each_sub_tool_and_comes_back_whole() {
+        let set = ToolSet::defaults();
+        let group = set.group().unwrap();
+        let items: Vec<GroupItem> = group
+            .sub_tools
+            .iter()
+            .take(3)
+            .map(|s| GroupItem {
+                name: &s.name,
+                kind: s.settings.kind,
+                icon: 102,
+                settings: &s.settings,
+                original: None,
+            })
+            .collect();
+        let bytes = write_group(&items);
+        assert!(is_group(&bytes) && is_sub_tool(&bytes));
+        // a single sub tool's file isn't a group's
+        let one = &group.sub_tools[0];
+        assert!(!is_group(&write(&one.name, one.settings.kind, 102, &one.settings, None)));
+        // the measured shape: a root, then each sub tool linked to the next, two rows of settings each
+        let db = sqlite::open(&bytes).unwrap();
+        assert_eq!(db.table("Node").unwrap().rows.len(), 4);
+        assert_eq!(db.table("Variant").unwrap().rows.len(), 6);
+        let back = read_group("Folder/My pencils.sutg", &bytes).unwrap();
+        assert_eq!(back.name, "My pencils");
+        assert_eq!(back.sub_tools.len(), 3);
+        for (b, s) in back.sub_tools.iter().zip(&group.sub_tools) {
+            assert_eq!(b.name, s.name);
+            assert_eq!(b.settings, s.settings, "{}", s.name);
+        }
+        assert!(read_group("x.sutg", b"nonsense").is_err());
+        // cut short anywhere: refused, never a crash
+        for n in (0..bytes.len()).step_by(997) {
+            let _ = read_group("cut.sutg", &bytes[..n]);
+        }
     }
 }

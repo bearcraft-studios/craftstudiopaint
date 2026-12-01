@@ -114,6 +114,19 @@ fun EditorScreen(vm: CanvasViewModel) {
     val exportSubTool = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.viewModelScope.launch { exportSubTool(context, vm, uri) }
     }
+    val exportToolGroup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { exportToolGroup(context, vm, uri) }
+    }
+    var exportKind by remember { mutableStateOf(FileKind.PNG) }
+    val chooseExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) {
+            vm.session.exportChosen(displayName(context, uri), uri.toString(), exportKind)
+            vm.changed()
+        }
+    }
+    val exportSubTools = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.viewModelScope.launch { exportSubTools(context, vm, uri) }
+    }
     val saveProject = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
             vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PROJECT) }
@@ -159,6 +172,12 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.OpenLocation -> openFile(context, vm, r.location.toUri())
                 is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
                 is UiRequest.ExportSubTool -> exportSubTool.launch(r.name)
+                is UiRequest.ExportToolGroup -> exportToolGroup.launch(r.name)
+                is UiRequest.ExportSubTools -> exportSubTools.launch(null)
+                is UiRequest.ChooseExport -> {
+                    exportKind = r.kind
+                    chooseExport.launch(r.name)
+                }
                 is UiRequest.PasteClipboard -> pasteClipboard(context, vm, r.newDocument, r.shown)
                 is UiRequest.ClaimClipboard -> {
                     // our own copy is what pastes now: the system's clipboard lets go of a picture
@@ -178,6 +197,10 @@ fun EditorScreen(vm: CanvasViewModel) {
                             FileKind.TIFF -> saveTiff.launch(r.name)
                             FileKind.TGA -> saveTga.launch(r.name)
                             FileKind.CLIP -> saveClip.launch(r.name)
+                            FileKind.WEBP, FileKind.PSB -> {
+                                exportKind = r.kind
+                                chooseExport.launch(r.name)
+                            }
                         }
                     }
                 }
@@ -517,5 +540,56 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
     } else {
         vm.session.tell("$name couldn't be saved ($error).")
     }
+    vm.changed()
+}
+
+/** The group in hand written to the tool group file the user picked (Export tool group). */
+private suspend fun exportToolGroup(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val bytes = vm.session.toolGroupFile()
+            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
+            null
+        } catch (e: SessionException) {
+            e.message
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: SecurityException) {
+            e.message
+        }
+    }
+    if (error != null) vm.session.tell("${displayName(context, uri)} couldn't be saved: $error")
+    vm.changed()
+}
+
+/** Each of the group in hand's sub tools written as a file of its own into the folder the user
+ * picked (Export tool group, as separate files). */
+private suspend fun exportSubTools(context: Context, vm: CanvasViewModel, tree: Uri) {
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val folder = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                tree,
+                android.provider.DocumentsContract.getTreeDocumentId(tree),
+            )
+            for (i in 0u until vm.session.groupSubToolCount()) {
+                val name = vm.session.groupSubToolName(i)
+                val bytes = vm.session.groupSubToolBytes(i)
+                val file = android.provider.DocumentsContract.createDocument(
+                    context.contentResolver, folder, "application/octet-stream", name,
+                ) ?: return@withContext "no file"
+                context.contentResolver.openOutputStream(file, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
+            }
+            null
+        } catch (e: SessionException) {
+            e.message
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: SecurityException) {
+            e.message
+        } catch (e: IllegalArgumentException) {
+            e.message
+        }
+    }
+    if (error != null) vm.session.tell("The sub tools couldn't be saved: $error")
     vm.changed()
 }

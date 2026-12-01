@@ -261,9 +261,10 @@ fn menus_open_run_and_close() {
     // the save button's list asks the app for a PSD
     r.click(Hit::MenuTitle(SAVE_MENU));
     r.click(Hit::MenuItem(2, None));
+    // (an export: where it goes first, then its settings)
     assert_eq!(
         r.ui.take_requests(),
-        vec![UiRequest::Save { name: format!("{}.psd", r.ui.name), kind: FileKind::Psd, ask: true, location: None }]
+        vec![UiRequest::ChooseExport { name: format!("{}.psd", r.ui.name), kind: FileKind::Psd }]
     );
 }
 
@@ -1535,4 +1536,28 @@ fn color_match_carries_the_layers_colours_to_the_chosen_source() {
     let Some(Dialog::Adjust(a)) = &r.ui.dialog else { panic!("no dialog") };
     assert_eq!(a.sources.as_ref().map(|s| s.pictures.len()), Some(8));
     assert!(!r.ui.add_match_picture(&mut r.e, "x.png", b"nope"));
+}
+
+#[test]
+fn an_export_asks_where_then_its_settings_then_writes_there() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Export(FileKind::Webp));
+    let asked = r.ui.take_requests();
+    assert!(asked.iter().any(|q| matches!(q, UiRequest::ChooseExport { kind: FileKind::Webp, .. })), "{asked:?}");
+    r.ui.export_chosen(&r.e, "picture.webp", "/somewhere/picture.webp", FileKind::Webp);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ExportSettings(x)) if x.kind == FileKind::Webp));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    let wrote = r.ui.take_requests();
+    assert!(
+        wrote.contains(&UiRequest::Save {
+            name: "picture.webp".into(),
+            kind: FileKind::Webp,
+            ask: false,
+            location: Some("/somewhere/picture.webp".into()),
+        }),
+        "{wrote:?}"
+    );
+    // the tool group's export asks how first
+    r.ui.act(&mut r.e, &mut r.t, Action::ExportToolGroup);
+    assert!(matches!(r.ui.dialog, Some(Dialog::ExportTools { as_group: false })));
 }

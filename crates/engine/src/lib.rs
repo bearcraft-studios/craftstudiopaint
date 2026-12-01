@@ -2,6 +2,7 @@
 //! strokes they lay. No GPU and no platform code: `craftstudiopaint-gpu` draws what this crate
 //! describes, and `craftstudiopaint-core` drives it.
 
+pub mod abr;
 pub mod adjust;
 pub mod blend;
 pub mod canvas;

@@ -29,6 +29,8 @@ pub struct ToolGroup {
     pub name: String,
     pub sub_tools: Vec<SubTool>,
     pub selected: usize,
+    /// The key of the tool group file or brush file it was brought in from (none: one of ours).
+    pub file: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +90,7 @@ impl ToolSet {
                 name: t.name.to_owned(),
                 key: t.key,
                 selected: 0,
-                groups: vec![ToolGroup { name: t.group.to_owned(), selected: t.selected, sub_tools }],
+                groups: vec![ToolGroup { name: t.group.to_owned(), selected: t.selected, sub_tools, file: None }],
             });
         }
         set
@@ -107,6 +109,7 @@ impl ToolSet {
                     .map(|g| ToolGroup {
                         name: g.name.to_owned(),
                         selected: g.selected,
+                        file: None,
                         sub_tools: g
                             .sub_tools
                             .iter()
@@ -309,6 +312,48 @@ impl ToolSet {
         let Some(g) = self.group_mut() else { return false };
         g.sub_tools.push(sub);
         g.selected = g.sub_tools.len() - 1;
+        true
+    }
+
+    /// A group `name` holding `subs`, brought in from file `file`, at the end of the tool in
+    /// hand's groups (the first tool whose sub tools are of the first one's kind when the tool in
+    /// hand lays no strokes), chosen with its first sub tool; each sub tool's name made free in
+    /// the tool (measured: a number after it, the first free from 2). False when no tool takes it.
+    pub fn add_group(&mut self, name: &str, subs: Vec<SubTool>, file: Option<String>) -> bool {
+        let Some(kind) = subs.first().map(|s| s.settings.kind) else { return false };
+        let draws = self.group().is_some_and(|g| g.sub_tools.iter().all(|s| s.op.is_none()));
+        if !draws {
+            let Some(t) = self.tools.iter().position(|t| {
+                t.groups
+                    .first()
+                    .and_then(|g| g.sub_tools.first())
+                    .is_some_and(|s| s.op.is_none() && s.settings.kind == kind)
+            }) else {
+                return false;
+            };
+            self.current = t;
+        }
+        let Some(tool) = self.tools.get_mut(self.current) else { return false };
+        let mut subs = subs;
+        for k in 0..subs.len() {
+            let taken = |n: &str, subs: &[SubTool]| {
+                tool.groups.iter().any(|g| g.sub_tools.iter().any(|s| s.name == n))
+                    || subs.iter().take(k).any(|s| s.name == n)
+            };
+            let Some(base) = subs.get(k).map(|s| s.name.trim().to_owned()) else { continue };
+            let base = if base.is_empty() { "Tool".to_owned() } else { base };
+            let free = if taken(&base, &subs) {
+                (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n, &subs)).unwrap_or_default()
+            } else {
+                base
+            };
+            if let Some(s) = subs.get_mut(k) {
+                s.name = free;
+            }
+        }
+        let name = if name.trim().is_empty() { "Tool group" } else { name.trim() };
+        tool.groups.push(ToolGroup { name: name.chars().take(64).collect(), sub_tools: subs, selected: 0, file });
+        tool.selected = tool.groups.len() - 1;
         true
     }
 
@@ -576,5 +621,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_group_brought_in_goes_after_the_tools_groups_with_free_names() {
+        let mut set = ToolSet::defaults();
+        let first = set.sub_tool().clone();
+        let groups = set.tool().map_or(0, |t| t.groups.len());
+        let copy = |name: &str| SubTool { name: name.to_owned(), ..first.clone() };
+        let one = first.name.clone();
+        assert!(set.add_group("Brought", vec![copy(&one), copy("Fresh"), copy("Fresh")], Some("key".into())));
+        let t = set.tool().unwrap();
+        assert_eq!(t.groups.len(), groups + 1);
+        assert_eq!(t.selected, groups);
+        let g = set.group().unwrap();
+        assert_eq!((g.name.as_str(), g.selected, g.file.as_deref()), ("Brought", 0, Some("key")));
+        // a name the tool has already takes the first free number (measured: " 2", then " 3")
+        let names: Vec<&str> = g.sub_tools.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, [format!("{one} 2").as_str(), "Fresh", "Fresh 2"]);
+        assert!(set.add_group("Again", vec![copy(&one)], None));
+        assert_eq!(set.sub_tool().name, format!("{one} 3"));
+        // nothing to bring in: nothing
+        assert!(!set.add_group("Empty", Vec::new(), None));
     }
 }

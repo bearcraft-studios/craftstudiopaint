@@ -198,6 +198,35 @@ impl Editor {
         f(w, h)
     }
 
+    /// Layer › Selection from Layer: the chosen layer's opaque parts selected (`mode`: anew,
+    /// added, taken away, or where they overlap the selection; measured list).
+    pub fn selection_from_layer(&mut self, mode: SelectMode) -> bool {
+        let (w, h) = self.canvas_size();
+        let dpi = self.document.dpi;
+        let Some(l) = self.document.layer(self.layer).filter(|l| !l.is_folder()) else { return false };
+        let picture = craftstudiopaint_engine::compose::layer_picture(l, w, h, dpi);
+        let mut cover = vec![0u8; w as usize * h as usize];
+        for (k, c) in cover.iter_mut().enumerate() {
+            let (x, y) = ((k % w as usize) as u32, (k / w as usize) as u32);
+            *c = picture.pixel(x, y)[3];
+        }
+        let Some(from) = Selection::from_cover(w, h, cover) else { return false };
+        let new = match (&self.selection, mode) {
+            (Some(now), SelectMode::Add | SelectMode::Remove | SelectMode::Intersect) => {
+                now.selection.combine(&from, mode)
+            }
+            (None, SelectMode::Add) | (_, SelectMode::New) => from,
+            (None, _) => return false,
+        };
+        self.name_step(match mode {
+            SelectMode::New => "Create Selection",
+            SelectMode::Add => "Add Selection",
+            SelectMode::Remove => "Delete Selection",
+            SelectMode::Intersect => "Select Overlapping Area",
+        });
+        self.change_selection(Some(new))
+    }
+
     pub fn select_all(&mut self) -> bool {
         self.name_step("Select All");
         let all = self.canvas_selection(Selection::all);

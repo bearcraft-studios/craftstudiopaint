@@ -287,6 +287,139 @@ impl Editor {
 
     // ---- converting ----
 
+    /// Whether the chosen layer is a folder to ungroup.
+    pub fn can_ungroup(&self) -> bool {
+        self.document.layer(self.layer).is_some_and(|l| l.is_folder() && l.frame.is_none())
+    }
+
+    /// Layer › Ungroup Layer Folder: the chosen folder's layers take its place and the folder
+    /// goes; its top layer is chosen (measured).
+    pub fn ungroup_folder(&mut self) -> bool {
+        if !self.can_ungroup() {
+            return false;
+        }
+        self.name_step("Ungroup Layer Folder");
+        self.edit_document(None, |e| match e.document.ungroup(e.layer) {
+            Some(ids) => {
+                if let Some(first) = ids.first() {
+                    e.layer = *first;
+                }
+                e.on_mask = false;
+                true
+            }
+            None => false,
+        })
+    }
+
+    /// Layer › Delete layers › Empty layers (`empty`: those with nothing on them) or Hidden layers
+    /// (those not shown); the last raster layer stays.
+    pub fn delete_layers(&mut self, empty: bool) -> bool {
+        self.name_step(if empty { "Delete empty layers" } else { "Delete hidden layers" });
+        self.edit_document(None, |e| {
+            let doomed: Vec<LayerId> = e
+                .document
+                .all()
+                .into_iter()
+                .filter(|l| {
+                    if empty {
+                        let blank = match l.kind {
+                            craftstudiopaint_engine::document::LayerKind::Raster => {
+                                l.pixels.painted_bounds().is_empty()
+                            }
+                            craftstudiopaint_engine::document::LayerKind::Vector => l.strokes.is_empty(),
+                            craftstudiopaint_engine::document::LayerKind::Text => {
+                                l.text.as_ref().is_none_or(|t| t.text.trim().is_empty())
+                            }
+                            craftstudiopaint_engine::document::LayerKind::Folder => l.children.is_empty(),
+                            _ => false,
+                        };
+                        blank && l.frame.is_none()
+                    } else {
+                        !l.visible
+                    }
+                })
+                .map(|l| l.id)
+                .collect();
+            let mut any = false;
+            for id in doomed {
+                any |= e.document.remove(id).is_some();
+            }
+            if any && e.document.layer(e.layer).is_none() {
+                e.layer = e.document.listed().first().map_or(0, |(_, l)| l.id);
+                e.on_mask = false;
+            }
+            any
+        })
+    }
+
+    /// Layer › Layer Order › Top or Bottom: the chosen layer to the top or the bottom of its own
+    /// list.
+    pub fn layer_to_end(&mut self, top: bool) -> bool {
+        self.name_step("Move Layer");
+        self.edit_document(None, |e| e.document.to_end(e.layer, top))
+    }
+
+    /// Whether the chosen layer can go up (`up`) or down in its own list.
+    pub fn can_order(&self, up: bool) -> bool {
+        let Some(place) = self.document.place(self.layer) else { return false };
+        let len = match place.parent {
+            None => self.document.layers.len(),
+            Some(p) => self.document.layer(p).map_or(0, |f| f.children.len()),
+        };
+        if up { place.index + 1 < len } else { place.index > 0 }
+    }
+
+    /// Layer › Change Selected Layer › Layer Above or Layer Below (Alt+] and Alt+[): the next row
+    /// of the layer palette's list chosen.
+    pub fn choose_next_layer(&mut self, above: bool) -> bool {
+        let listed: Vec<LayerId> = self.document.listed().into_iter().map(|(_, l)| l.id).collect();
+        let Some(i) = listed.iter().position(|id| *id == self.layer) else { return false };
+        let j = if above { i.checked_sub(1) } else { Some(i + 1) };
+        match j.and_then(|j| listed.get(j)) {
+            Some(id) => {
+                self.layer = *id;
+                self.on_mask = false;
+                self.changed();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Layer › Convert Layer...: the chosen layer as a raster layer named `name`, its colours
+    /// expressed as `expression`, put on by `blend`; `keep` leaves the layer as it was and
+    /// converts a copy above it (measured rows).
+    pub fn convert_layer(
+        &mut self,
+        name: &str,
+        expression: craftstudiopaint_engine::fills::Expression,
+        blend: craftstudiopaint_engine::document::LayerBlend,
+        keep: bool,
+    ) -> bool {
+        if keep && !self.duplicate_layer() {
+            return false;
+        }
+        if self.can_rasterize() {
+            self.rasterize_layer();
+        }
+        let id = self.layer;
+        let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
+        self.name_step("Convert Layer");
+        self.edit_document(None, |e| match e.document.layer_mut(id) {
+            Some(l) => {
+                if !name.trim().is_empty() {
+                    l.name = name;
+                }
+                l.expression = expression;
+                if !l.is_folder() {
+                    l.blend = blend;
+                }
+                true
+            }
+            None => false,
+        })
+    }
+
     /// The chosen layer made a raster layer of what it shows (Layer › Rasterize).
     pub fn rasterize_layer(&mut self) -> bool {
         let id = self.layer;
@@ -672,5 +805,76 @@ mod tests {
         let l = e.document().layer(id).unwrap();
         assert_eq!((l.kind, l.pixels.pixel(3, 3)[3]), (LayerKind::Raster, 255));
         assert!(!e.can_rasterize());
+    }
+
+    #[test]
+    fn the_layer_menus_leftovers_work_as_measured() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let one = e.layer();
+        // a folder ungrouped: its layer takes its place and is chosen (measured)
+        assert!(e.group_selected());
+        let folder = e.layer();
+        assert!(e.can_ungroup());
+        assert!(e.ungroup_folder());
+        assert!(e.document().layer(folder).is_none());
+        assert_eq!(e.layer(), one);
+        assert_eq!(e.document().place(one).map(|p| p.parent), Some(None));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Ungroup Layer Folder"));
+        assert!(!e.can_ungroup());
+        // order: the bottom layer to the top and back
+        let two = e.add_layer();
+        let three = e.add_layer();
+        assert!(e.select_layer(one));
+        assert!(e.can_order(true) && !e.can_order(false));
+        assert!(e.layer_to_end(true));
+        assert_eq!(e.document().layers.last().map(|l| l.id), Some(one));
+        assert!(e.layer_to_end(false));
+        assert_eq!(e.document().layers.first().map(|l| l.id), Some(one));
+        assert!(!e.layer_to_end(false));
+        // the layer above and below in the list
+        assert!(e.choose_next_layer(true));
+        assert_eq!(e.layer(), two);
+        assert!(e.choose_next_layer(false) && e.layer() == one);
+        // empty layers deleted (the last raster layer stays); hidden ones deleted
+        assert!(e.delete_layers(true));
+        assert_eq!(e.document().all().len(), 1, "every layer was empty: one is left");
+        let four = e.add_layer();
+        let _ = (three, four);
+        let id = e.layer();
+        assert!(e.set_layer_visible(id, false));
+        assert!(e.delete_layers(false));
+        assert!(e.document().layer(id).is_none());
+    }
+
+    #[test]
+    fn a_selection_comes_from_a_layers_opaque_parts_and_a_layer_converts() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let id = e.layer();
+        if let Some(l) = e.document.layer_mut(id) {
+            for y in 10..20 {
+                for x in 10..30 {
+                    l.pixels.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        assert!(e.selection_from_layer(craftstudiopaint_engine::selection::SelectMode::New));
+        let b = e.selection().unwrap().bounds;
+        assert_eq!((b.x0, b.y0, b.x1, b.y1), (10, 10, 30, 20));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Create Selection"));
+        // taken away again: nothing left
+        assert!(e.selection_from_layer(craftstudiopaint_engine::selection::SelectMode::Remove));
+        assert!(e.selection().is_none());
+        // converted, the layer kept: a grey copy named as asked above it
+        let n = e.document().all().len();
+        assert!(e.convert_layer(
+            "Converted",
+            craftstudiopaint_engine::fills::Expression::Grey,
+            craftstudiopaint_engine::document::LayerBlend::Mode(craftstudiopaint_engine::subtool::BlendMode::Multiply),
+            true,
+        ));
+        assert_eq!(e.document().all().len(), n + 1);
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!(l.name, "Converted");
+        assert_eq!(l.expression, craftstudiopaint_engine::fills::Expression::Grey);
     }
 }

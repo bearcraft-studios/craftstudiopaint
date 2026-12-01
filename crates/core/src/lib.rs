@@ -560,15 +560,18 @@ impl Session {
             let doc = st.editor.document();
             match kind {
                 FileKind::Project => Ok(files::project_bytes(doc, st.editor.layer())),
-                FileKind::Png => files::png_bytes(doc).map_err(|reason| SessionError::File { reason }),
-                FileKind::Psd => Ok(files::psd_bytes(doc)),
-                FileKind::Jpeg => files::jpeg_bytes(doc).map_err(|reason| SessionError::File { reason }),
-                FileKind::Bmp => Ok(files::bmp_bytes(doc)),
-                FileKind::Tiff => Ok(files::tiff_bytes(doc)),
-                FileKind::Tga => Ok(files::tga_bytes(doc)),
                 FileKind::Clip => Ok(clip::write(doc, st.editor.layer())),
+                // the exports, with the settings last asked
+                _ => files::export_bytes(doc, kind, &st.ui.export_options)
+                    .map_err(|reason| SessionError::File { reason }),
             }
         })
+    }
+
+    /// Where the export of `kind` asked by `UiRequest::ChooseExport` goes (`location`: a path,
+    /// or the system's address for it; `name`: its file's name): its settings are asked next.
+    pub fn export_chosen(&self, name: String, location: String, kind: FileKind) {
+        self.with(|st| st.ui.export_chosen(&st.editor, &name, &location, kind));
     }
 
     /// The file of `kind` was written as `name`.
@@ -626,6 +629,10 @@ impl Session {
     /// (measured); the file is kept with the settings so it is there next time. False (the user
     /// told why) when it can't be read.
     pub fn import_sub_tool(&self, name: String, bytes: Vec<u8>) -> bool {
+        // a tool group file or a Photoshop brush file: a group of its own (measured)
+        if sut::is_group(&bytes) || sut::is_brush_file(&bytes) {
+            return self.import_tool_group(name, bytes);
+        }
         let read = sut::read(&name, &bytes);
         self.with(|st| match read {
             Ok(file) => {
@@ -652,6 +659,108 @@ impl Session {
         })
     }
 
+    /// Tool group file or Photoshop brush file `name` brought in (measured: a new group named
+    /// after the file at the end of the tool in hand's groups, chosen, each sub tool by its own
+    /// name, numbered when the tool has it already; a brush file's presets as the tool in hand's
+    /// kind); the file is kept with the settings so the group is there next time.
+    pub fn import_tool_group(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.with(|st| {
+            let kind = st
+                .editor
+                .tools()
+                .group()
+                .and_then(|g| g.sub_tools.first())
+                .filter(|s| s.op.is_none())
+                .map_or(craftstudiopaint_engine::subtool::ToolKind::Brush, |s| s.settings.kind);
+            let read = if sut::is_brush_file(&bytes) {
+                sut::read_brushes(&name, &bytes, kind)
+            } else {
+                sut::read_group(&name, &bytes)
+            };
+            match read {
+                Ok(group) => {
+                    let key = sut::key_of(&bytes);
+                    if let Some(dir) = &st.settings_dir
+                        && let Err(e) = settings::keep_sub_tool_file(dir, &key, &bytes)
+                    {
+                        log::warn!("keeping tool group file {key}: {e}");
+                    }
+                    st.sub_tool_files.insert(key.clone(), std::sync::Arc::new(bytes));
+                    let subs = group.sub_tools.into_iter().map(sut::group_sub_tool).collect();
+                    if st.editor.tools_mut().add_group(&group.name, subs, Some(key)) {
+                        st.ui.bump_revision();
+                        true
+                    } else {
+                        st.ui.tell("There is no tool to take these sub tools.".to_owned());
+                        false
+                    }
+                }
+                Err(e) => {
+                    st.ui.tell(e);
+                    false
+                }
+            }
+        })
+    }
+
+    /// The group in hand as a tool group file (`UiRequest::ExportToolGroup`).
+    pub fn tool_group_file(&self) -> Result<Vec<u8>, SessionError> {
+        self.with(|st| {
+            let tools = st.editor.tools();
+            let (Some(tool), Some(group)) = (tools.tool(), tools.group()) else {
+                return Err(SessionError::File { reason: "There is no tool group.".to_owned() });
+            };
+            let items: Vec<sut::GroupItem> = group
+                .sub_tools
+                .iter()
+                .filter(|s| s.op.is_none())
+                .map(|s| sut::GroupItem {
+                    name: &s.name,
+                    kind: s.settings.kind,
+                    icon: sut::icon_for(s.settings.kind, &tool.name, &group.name),
+                    settings: &s.settings,
+                    original: s.kept.as_ref().and_then(|k| st.sub_tool_files.get(k)).map(|o| o.as_slice()),
+                })
+                .collect();
+            if items.is_empty() {
+                return Err(SessionError::File { reason: "Only drawing sub tools can be exported.".to_owned() });
+            }
+            Ok(sut::write_group(&items))
+        })
+    }
+
+    /// How many sub tools of the group in hand go out as files of their own
+    /// (`UiRequest::ExportSubTools`), and each one's file name and file.
+    pub fn group_sub_tool_count(&self) -> u32 {
+        self.with(|st| {
+            st.editor.tools().group().map_or(0, |g| g.sub_tools.iter().filter(|s| s.op.is_none()).count() as u32)
+        })
+    }
+
+    pub fn group_sub_tool_name(&self, index: u32) -> String {
+        self.with(|st| {
+            st.editor
+                .tools()
+                .group()
+                .and_then(|g| g.sub_tools.iter().filter(|s| s.op.is_none()).nth(index as usize))
+                .map_or_else(String::new, |s| format!("{}.{}", s.name, sut::EXTENSION))
+        })
+    }
+
+    pub fn group_sub_tool_bytes(&self, index: u32) -> Result<Vec<u8>, SessionError> {
+        self.with(|st| {
+            let tools = st.editor.tools();
+            let (tool, group) = (tools.tool().map_or("", |t| t.name.as_str()), tools.group());
+            let group_name = group.map_or("", |g| g.name.as_str());
+            let sub = group
+                .and_then(|g| g.sub_tools.iter().filter(|s| s.op.is_none()).nth(index as usize))
+                .ok_or(SessionError::File { reason: "There is no such sub tool.".to_owned() })?;
+            let icon = sut::icon_for(sub.settings.kind, tool, group_name);
+            let original = sub.kept.as_ref().and_then(|k| st.sub_tool_files.get(k));
+            Ok(sut::write(&sub.name, sub.settings.kind, icon, &sub.settings, original.map(|o| o.as_slice())))
+        })
+    }
+
     /// The sub tool in hand as a sub tool file (`UiRequest::ExportSubTool`).
     pub fn sub_tool_file(&self) -> Result<Vec<u8>, SessionError> {
         self.with(|st| {
@@ -672,7 +781,10 @@ impl Session {
     /// it; empty when unknown): a sub tool file is brought in, anything else opens as File › Open
     /// would.
     pub fn drop_file(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
-        let sub_tool = name.to_ascii_lowercase().ends_with(&format!(".{}", sut::EXTENSION)) || sut::is_sub_tool(&bytes);
+        let lower = name.to_ascii_lowercase();
+        let sub_tool = [sut::EXTENSION, sut::GROUP_EXTENSION, "abr"].iter().any(|e| lower.ends_with(&format!(".{e}")))
+            || sut::is_sub_tool(&bytes)
+            || sut::is_brush_file(&bytes);
         if sub_tool { self.import_sub_tool(name, bytes) } else { self.open_file_at(name, location, bytes) }
     }
 

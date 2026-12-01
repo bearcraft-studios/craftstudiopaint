@@ -991,6 +991,226 @@ pub fn jpeg_bytes(doc: &Document) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+// ---------------------------------------------------------------- the export settings
+
+/// How an export's colours are expressed (measured list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ExpressionColour {
+    /// As the document is (ours: its colours).
+    #[default]
+    Auto,
+    /// Black or white by brightness.
+    Threshold,
+    /// Black and white by tone (ours: as Threshold, not measured).
+    Toning,
+    Gray,
+    Rgb,
+}
+
+impl ExpressionColour {
+    pub const ALL: [ExpressionColour; 5] = [
+        ExpressionColour::Auto,
+        ExpressionColour::Threshold,
+        ExpressionColour::Toning,
+        ExpressionColour::Gray,
+        ExpressionColour::Rgb,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ExpressionColour::Auto => "Auto detect appropriate color depth",
+            ExpressionColour::Threshold => "Duotone(Threshold)",
+            ExpressionColour::Toning => "Duotone(Toning)",
+            ExpressionColour::Gray => "Gray",
+            ExpressionColour::Rgb => "RGB color",
+        }
+    }
+}
+
+/// An export's size (measured: a scale from the document, a size in pixels, or a resolution).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutputSize {
+    /// Percent.
+    Scale(f32),
+    Pixels(u32, u32),
+    /// Dots per inch: the picture grows or shrinks with it from the document's.
+    Dpi(u32),
+}
+
+/// An export's settings (measured: the export settings dialog's rows and their defaults).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportOptions {
+    pub preview: bool,
+    pub draft: bool,
+    pub text: bool,
+    pub colour: ExpressionColour,
+    pub icc: bool,
+    pub transparency: bool,
+    pub size: OutputSize,
+    /// Scaled for comics (else for illustrations).
+    pub comic: bool,
+    /// JPEG's quality, 1..100.
+    pub quality: u8,
+    /// WebP: prioritise the file's size (else its quality; ours lossless either way).
+    pub small_webp: bool,
+    /// PSD and PSB: the picture as one background layer.
+    pub background: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> ExportOptions {
+        ExportOptions {
+            preview: true,
+            draft: false,
+            text: true,
+            colour: ExpressionColour::Auto,
+            icc: true,
+            transparency: true,
+            size: OutputSize::Scale(100.0),
+            comic: false,
+            quality: 100,
+            small_webp: false,
+            background: false,
+        }
+    }
+}
+
+impl ExportOptions {
+    /// The size the picture comes out at from a `w` x `h` document at `dpi`.
+    pub fn out_size(&self, w: u32, h: u32, dpi: u32) -> (u32, u32) {
+        let scaled = |k: f32| {
+            let k = if k.is_finite() && k > 0.0 { k } else { 1.0 };
+            (((w as f32 * k).round() as u32).clamp(1, 30_000), ((h as f32 * k).round() as u32).clamp(1, 30_000))
+        };
+        match self.size {
+            OutputSize::Scale(p) => scaled(p / 100.0),
+            OutputSize::Pixels(a, b) => (a.clamp(1, 30_000), b.clamp(1, 30_000)),
+            OutputSize::Dpi(d) => scaled(d as f32 / dpi.max(1) as f32),
+        }
+    }
+}
+
+/// The document as an export with `o` sees it: draft layers in only when asked, text layers out
+/// when asked, at its output size (and resolution).
+pub fn export_document(doc: &Document, o: &ExportOptions) -> Document {
+    let mut d = doc.clone();
+    fn hide(list: &mut [Layer], o: &ExportOptions) {
+        for l in list {
+            if (l.draft && !o.draft) || (l.text.is_some() && !o.text) {
+                l.visible = false;
+            }
+            // a draft layer shown on purpose isn't left out again
+            if l.draft && o.draft {
+                l.draft = false;
+            }
+            hide(&mut l.children, o);
+        }
+    }
+    hide(&mut d.layers, o);
+    let (w, h) = o.out_size(d.width, d.height, d.dpi);
+    let dpi = match o.size {
+        OutputSize::Dpi(v) => v.clamp(1, 10_000),
+        _ => d.dpi,
+    };
+    if (w, h) != (d.width, d.height) || dpi != d.dpi {
+        let interp = if o.comic { craftstudiopaint_engine::transform::Interp::Bilinear } else { Default::default() };
+        d = craftstudiopaint_engine::canvas::resampled(&d, w, h, dpi, interp);
+    }
+    d
+}
+
+/// The export's single picture (premultiplied): the prepared document flattened, over white when
+/// transparency isn't kept, its colours expressed as asked.
+pub fn export_picture(doc: &Document, o: &ExportOptions) -> Raster {
+    let d = export_document(doc, o);
+    let mut r = flattened(&d);
+    let (w, h) = (r.width(), r.height());
+    let grey = |r: f32, g: f32, b: f32| 0.299 * r + 0.587 * g + 0.114 * b;
+    for y in 0..h {
+        for x in 0..w {
+            let [mut cr, mut cg, mut cb, mut a] = r.pixel(x, y).map(f32::from);
+            if !o.transparency && a < 255.0 {
+                let k = 255.0 - a;
+                (cr, cg, cb, a) = (cr + k, cg + k, cb + k, 255.0);
+            }
+            match o.colour {
+                ExpressionColour::Gray => {
+                    let v = grey(cr, cg, cb);
+                    (cr, cg, cb) = (v, v, v);
+                }
+                ExpressionColour::Threshold | ExpressionColour::Toning => {
+                    // half the pixel's own opacity is the threshold (the colours premultiplied)
+                    let v = if a > 0.0 && grey(cr, cg, cb) / a >= 0.5 { a } else { 0.0 };
+                    (cr, cg, cb) = (v, v, v);
+                }
+                ExpressionColour::Auto | ExpressionColour::Rgb => {}
+            }
+            r.set_pixel(x, y, [cr, cg, cb, a].map(|v| v.round().clamp(0.0, 255.0) as u8));
+        }
+    }
+    r
+}
+
+/// A one-layer document of `picture` at `dpi` (no paper), for the picture formats' writers.
+fn picture_document(picture: Raster, dpi: u32) -> Document {
+    let mut d = Document::new(picture.width(), picture.height(), dpi);
+    d.paper.present = false;
+    let id = d.add_layer();
+    if let Some(l) = d.layer_mut(id) {
+        l.pixels = picture;
+    }
+    d
+}
+
+/// The export of `kind`'s file with `o` (the picture formats; PSD and PSB keep their layers).
+pub fn export_bytes(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions) -> Result<Vec<u8>, String> {
+    use crate::ui::FileKind;
+    let dpi = match o.size {
+        OutputSize::Dpi(v) => v.clamp(1, 10_000),
+        _ => doc.dpi,
+    };
+    match kind {
+        FileKind::Psd | FileKind::Psb => {
+            let d = if o.background { picture_document(export_picture(doc, o), dpi) } else { export_document(doc, o) };
+            Ok(if kind == FileKind::Psb { psb_bytes(&d) } else { psd_bytes(&d) })
+        }
+        FileKind::Project | FileKind::Clip => Err("not an export".to_owned()),
+        FileKind::Png | FileKind::Jpeg | FileKind::Bmp | FileKind::Tiff | FileKind::Tga | FileKind::Webp => {
+            let d = picture_document(export_picture(doc, o), dpi);
+            match kind {
+                FileKind::Png => png_bytes(&d),
+                FileKind::Jpeg => jpeg_bytes_at(&d, o.quality),
+                FileKind::Bmp => Ok(bmp_bytes(&d)),
+                FileKind::Tiff => Ok(tiff_bytes(&d)),
+                FileKind::Tga => Ok(tga_bytes(&d)),
+                _ => webp_bytes(&d),
+            }
+        }
+    }
+}
+
+/// The picture as a lossless WebP (measured: the quality setting's file is lossless).
+pub fn webp_bytes(doc: &Document) -> Result<Vec<u8>, String> {
+    let picture = flattened(doc);
+    let rgba = straight(&picture);
+    let mut out = Vec::new();
+    image_webp::WebPEncoder::new(&mut out)
+        .encode(&rgba, picture.width(), picture.height(), image_webp::ColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The picture as a JPEG at `quality` (1..100).
+pub fn jpeg_bytes_at(doc: &Document, quality: u8) -> Result<Vec<u8>, String> {
+    let (w, h, rgb) = rgb_on_white(doc);
+    let (Ok(w), Ok(h)) = (u16::try_from(w), u16::try_from(h)) else { return Err("too big for a JPEG".to_owned()) };
+    let mut out = Vec::new();
+    let mut enc = jpeg_encoder::Encoder::new(&mut out, quality.clamp(1, 100));
+    enc.set_density(jpeg_encoder::PixelDensity::dpi(u16::try_from(doc.dpi).unwrap_or(u16::MAX)));
+    enc.encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// The picture as a BMP: 24-bit, rows bottom up padded to four bytes, clear parts white.
 pub fn bmp_bytes(doc: &Document) -> Vec<u8> {
     let (w, h, rgb) = rgb_on_white(doc);
@@ -1202,19 +1422,38 @@ fn packbits(row: &[u8]) -> Vec<u8> {
     out
 }
 
-/// One channel of straight RGBA `px` (`w` wide), rows packed with their sizes first.
-fn channel(px: &[u8], w: usize, c: usize) -> Vec<u8> {
+/// One channel of straight RGBA `px` (`w` wide), rows packed with their sizes first (four bytes
+/// each in a big document, else two).
+fn channel(px: &[u8], w: usize, c: usize, big: bool) -> Vec<u8> {
     let plane: Vec<u8> = px.as_chunks::<4>().0.iter().map(|p| p.get(c).copied().unwrap_or(0)).collect();
     let rows: Vec<Vec<u8>> = if w == 0 { Vec::new() } else { plane.chunks(w).map(packbits).collect() };
     let mut out = Vec::new();
     put16(&mut out, 1);
     for r in &rows {
-        put16(&mut out, u16::try_from(r.len()).unwrap_or(u16::MAX));
+        row_size(&mut out, r.len(), big);
     }
     for r in rows {
         out.extend_from_slice(&r);
     }
     out
+}
+
+/// A packed row's size: four bytes in a big document, else two.
+fn row_size(out: &mut Vec<u8>, n: usize, big: bool) {
+    if big {
+        put32(out, len32(n));
+    } else {
+        put16(out, u16::try_from(n).unwrap_or(u16::MAX));
+    }
+}
+
+/// A section's length: eight bytes in a big document, else four.
+fn section_len(out: &mut Vec<u8>, n: usize, big: bool) {
+    if big {
+        out.extend_from_slice(&(n as u64).to_be_bytes());
+    } else {
+        put32(out, len32(n));
+    }
 }
 
 fn unicode(out: &mut Vec<u8>, s: &str) {
@@ -1247,6 +1486,7 @@ fn psd_record(
     visible: bool,
     alpha_locked: bool,
     divider: Option<u32>,
+    big: bool,
 ) {
     let (rect, data) = match picture {
         Some(r) => {
@@ -1255,10 +1495,10 @@ fn psd_record(
                 (
                     [0u32; 4],
                     vec![
-                        (0i16, channel(&[], 0, 0)),
-                        (1, channel(&[], 0, 1)),
-                        (2, channel(&[], 0, 2)),
-                        (-1, channel(&[], 0, 3)),
+                        (0i16, channel(&[], 0, 0, big)),
+                        (1, channel(&[], 0, 1, big)),
+                        (2, channel(&[], 0, 2, big)),
+                        (-1, channel(&[], 0, 3, big)),
                     ],
                 )
             } else {
@@ -1277,7 +1517,7 @@ fn psd_record(
                     rect,
                     [(0i16, 0usize), (1, 1), (2, 2), (-1, 3)]
                         .into_iter()
-                        .map(|(id, c)| (id, channel(&px, w, c)))
+                        .map(|(id, c)| (id, channel(&px, w, c, big)))
                         .collect(),
                 )
             }
@@ -1291,7 +1531,7 @@ fn psd_record(
     put16(records, u16::try_from(data.len()).unwrap_or(0));
     for (id, bytes) in &data {
         put16(records, *id as u16);
-        put32(records, len32(bytes.len()));
+        section_len(records, bytes.len(), big);
     }
     records.extend_from_slice(b"8BIM");
     records.extend_from_slice(if divider == Some(3) { b"norm" } else { blend_key(blend) });
@@ -1340,15 +1580,22 @@ fn psd_record(
 
 /// The layers bottom first as a PSD writes them: a folder as its end marker, its layers, then its
 /// start.
-fn psd_layers(doc: &Document, list: &[Layer], records: &mut Vec<u8>, channels: &mut Vec<u8>, count: &mut u16) {
+fn psd_layers(
+    doc: &Document,
+    list: &[Layer],
+    records: &mut Vec<u8>,
+    channels: &mut Vec<u8>,
+    count: &mut u16,
+    big: bool,
+) {
     for l in list {
         if l.draft {
             continue;
         }
         if l.is_folder() {
-            psd_record(records, channels, "</Layer group>", None, l.blend, 1.0, false, true, false, Some(3));
+            psd_record(records, channels, "</Layer group>", None, l.blend, 1.0, false, true, false, Some(3), big);
             *count += 1;
-            psd_layers(doc, &l.children, records, channels, count);
+            psd_layers(doc, &l.children, records, channels, count, big);
             psd_record(
                 records,
                 channels,
@@ -1360,6 +1607,7 @@ fn psd_layers(doc: &Document, list: &[Layer], records: &mut Vec<u8>, channels: &
                 l.visible,
                 false,
                 Some(if l.open { 1 } else { 2 }),
+                big,
             );
         } else {
             let pic = layer_picture(doc, l);
@@ -1374,6 +1622,7 @@ fn psd_layers(doc: &Document, list: &[Layer], records: &mut Vec<u8>, channels: &
                 l.visible,
                 l.lock_alpha,
                 None,
+                big,
             );
         }
         *count += 1;
@@ -1382,10 +1631,19 @@ fn psd_layers(doc: &Document, list: &[Layer], records: &mut Vec<u8>, channels: &
 
 /// The document as a layered PSD (RGB, 8 bits, the flattened picture last).
 pub fn psd_bytes(doc: &Document) -> Vec<u8> {
+    photoshop_bytes(doc, false)
+}
+
+/// The document as a layered PSB, the big document form (the same, its lengths longer).
+pub fn psb_bytes(doc: &Document) -> Vec<u8> {
+    photoshop_bytes(doc, true)
+}
+
+fn photoshop_bytes(doc: &Document, big: bool) -> Vec<u8> {
     let (w, h) = (doc.width, doc.height);
     let mut out = Vec::new();
     out.extend_from_slice(b"8BPS");
-    put16(&mut out, 1);
+    put16(&mut out, if big { 2 } else { 1 });
     out.extend_from_slice(&[0; 6]);
     put16(&mut out, 4);
     put32(&mut out, h);
@@ -1425,10 +1683,11 @@ pub fn psd_bytes(doc: &Document) -> Vec<u8> {
             true,
             false,
             None,
+            big,
         );
         count += 1;
     }
-    psd_layers(doc, &doc.layers, &mut records, &mut channels, &mut count);
+    psd_layers(doc, &doc.layers, &mut records, &mut channels, &mut count, big);
     let mut info = Vec::new();
     put16(&mut info, count);
     info.extend_from_slice(&records);
@@ -1437,10 +1696,10 @@ pub fn psd_bytes(doc: &Document) -> Vec<u8> {
         info.push(0);
     }
     let mut section = Vec::new();
-    put32(&mut section, len32(info.len()));
+    section_len(&mut section, info.len(), big);
     section.extend_from_slice(&info);
     put32(&mut section, 0);
-    put32(&mut out, len32(section.len()));
+    section_len(&mut out, section.len(), big);
     out.extend_from_slice(&section);
     // the flattened picture: four channels, packed
     let flat = straight(&flattened(doc));
@@ -1454,7 +1713,7 @@ pub fn psd_bytes(doc: &Document) -> Vec<u8> {
         .collect();
     for p in &planes {
         for r in p {
-            put16(&mut out, u16::try_from(r.len()).unwrap_or(u16::MAX));
+            row_size(&mut out, r.len(), big);
         }
     }
     for p in &planes {
@@ -1613,5 +1872,64 @@ mod tests {
         let has = |s: &[u8]| psd.windows(s.len()).any(|w| w == s);
         assert!(has(b"Layer 1") && has(b"</Layer group>") && has(b"Folder 1") && has(b"Paper"));
         assert_eq!(packbits(&[7, 7, 7, 7, 1, 2]), vec![253, 7, 1, 1, 2]);
+    }
+
+    #[test]
+    fn exports_follow_their_settings() {
+        use crate::ui::FileKind;
+        let mut e = painted();
+        e.flush();
+        let doc = e.document().clone();
+        let o = ExportOptions::default();
+        // every picture format comes out, each with its own signature
+        let sig = |kind: FileKind, o: &ExportOptions| export_bytes(&doc, kind, o).unwrap();
+        assert!(sig(FileKind::Png, &o).starts_with(b"\x89PNG"));
+        assert!(sig(FileKind::Jpeg, &o).starts_with(&[0xFF, 0xD8]));
+        assert!(sig(FileKind::Bmp, &o).starts_with(b"BM"));
+        let webp = sig(FileKind::Webp, &o);
+        // lossless, as measured
+        assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP" && webp.windows(4).any(|w| w == b"VP8L"));
+        let (psd, psb) = (sig(FileKind::Psd, &o), sig(FileKind::Psb, &o));
+        assert_eq!((&psd[..4], psd[5]), (&b"8BPS"[..], 1));
+        assert_eq!((&psb[..4], psb[5]), (&b"8BPS"[..], 2));
+        assert!(psb.len() > psd.len());
+        assert!(export_bytes(&doc, FileKind::Project, &o).is_err());
+        // half the size
+        let half = ExportOptions { size: OutputSize::Scale(50.0), ..o.clone() };
+        let png = sig(FileKind::Png, &half);
+        let info = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap().info().clone();
+        assert_eq!((info.width, info.height), (80, 60));
+        assert_eq!(half.out_size(160, 120, 144), (80, 60));
+        assert_eq!(ExportOptions { size: OutputSize::Dpi(72), ..o.clone() }.out_size(160, 120, 144), (80, 60));
+        assert_eq!(ExportOptions { size: OutputSize::Pixels(33, 44), ..o.clone() }.out_size(160, 120, 144), (33, 44));
+        // grey: every pixel's channels alike; duotone: black or white
+        let grey = export_picture(&doc, &ExportOptions { colour: ExpressionColour::Gray, ..o.clone() });
+        assert!((0..grey.width()).step_by(7).all(|x| {
+            let [r, g, b, _] = grey.pixel(x, 60);
+            r == g && g == b
+        }));
+        let duo = export_picture(&doc, &ExportOptions { colour: ExpressionColour::Threshold, ..o.clone() });
+        assert!((0..duo.width()).all(|x| {
+            let [r, _, _, a] = duo.pixel(x, 60);
+            r == 0 || r == a
+        }));
+        // without transparency nothing is clear
+        let mut bare = Document::new(40, 30, 72);
+        bare.paper.present = false;
+        let clear = export_picture(&bare, &o);
+        assert!((0..clear.width()).any(|x| clear.pixel(x, 5)[3] < 255));
+        let solid = export_picture(&bare, &ExportOptions { transparency: false, ..o.clone() });
+        assert!((0..solid.width()).all(|x| solid.pixel(x, 5)[3] == 255));
+        // text left out when asked (the text layer hidden in the export's document)
+        let without = export_document(&doc, &ExportOptions { text: false, ..o.clone() });
+        let mut any_text = false;
+        fn walk(list: &[Layer], f: &mut dyn FnMut(&Layer)) {
+            for l in list {
+                f(l);
+                walk(&l.children, f);
+            }
+        }
+        walk(&without.layers, &mut |l| any_text |= l.text.is_some() && l.visible);
+        assert!(!any_text);
     }
 }
