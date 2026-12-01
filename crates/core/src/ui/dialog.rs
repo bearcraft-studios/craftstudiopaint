@@ -7,6 +7,7 @@ use super::FileKind;
 use super::adjust::AdjustDialog;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
+use super::icons::Icon;
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
 use crate::files::{ExportOptions, ExpressionColour, OutputSize};
@@ -768,7 +769,8 @@ impl Dialog {
     /// Its size, units (its title bar included).
     fn size(&self) -> (f32, f32) {
         match self {
-            Dialog::NewCanvas(_) => (560.0, 330.0),
+            // measured: 1006 x 1066 px at 150 % (its title bar included)
+            Dialog::NewCanvas(_) => (1006.0 / 1.5, 1066.0 / 1.5),
             Dialog::Preferences { size: Some(_), .. } => (500.0, 306.0),
             Dialog::Preferences { .. } => (500.0, 200.0),
             // measured: 564 × 164 px at 150 % (its title bar included), wider for a longer line
@@ -843,6 +845,10 @@ impl Dialog {
         }
         if let Dialog::ExportSettings(x) = self {
             export_settings(out, r, x, th, field);
+            return;
+        }
+        if let Dialog::NewCanvas(n) = self {
+            new_canvas(out, r, n, th, field);
             return;
         }
         if let Dialog::BatchExport(b) = self {
@@ -1737,6 +1743,157 @@ fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
 
 /// The export settings dialog, laid out as measured (the rows' places at 150 %, the format's own
 /// block after the preview's moving the rest down).
+/// The New dialog as measured (1006 x 1066 px at 150 %, positions in its own pixels at 150 %):
+/// the project kinds (the illustration chosen; the others greyed), the file name, the preset and
+/// unit, the canvas block (orientation, width and height with the sizes list, resolution, the
+/// expression colour, paper colour, template, the canvas's shape), the colour profile, the
+/// animation option and timelapse recording (greyed: not built).
+fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<FieldId>) {
+    let px = |v: f32| v / 1.5;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.bar);
+    out.outline(r, th.menu_rim, 1.0, 0.0);
+    let title = at(0.0, 0.0, 1006.0, 38.0);
+    out.rect(title, th.header);
+    out.text(title, "New", TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
+    out.icon(close, Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    out.clip(r);
+    let label = |out: &mut Out, right: f32, cy: f32, text: &str, live: bool| {
+        let w = super::build::text_width(text, TEXT) + 4.0;
+        let b = R::new(r.x + px(right) - w, r.y + px(cy) - 9.0, w, 18.0);
+        out.text(b, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Right);
+    };
+    let button = |out: &mut Out, b: R, text: &str, action: Action, chosen: bool| {
+        out.round(b, if chosen { th.default_button } else { th.field }, 2.0);
+        out.outline(b, if chosen { th.default_button_rim } else { th.button_rim }, 1.0 / 1.5, 2.0);
+        out.text(b, text, TEXT, th.text, Align::Centre);
+        out.hit(b, Hit::Act(action));
+    };
+    let value_box = |out: &mut Out, b: R, text: String, id: Option<FieldId>| {
+        out.rect(b, th.field);
+        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        if id.is_none() || field != id {
+            let colour = if id.is_some() { th.text } else { th.text_disabled };
+            out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, colour, Align::Left);
+        }
+        if let Some(id) = id {
+            out.hit(b, Hit::Field(id));
+        }
+    };
+    let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>| {
+        out.rect(b, th.field);
+        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        let colour = if id.is_some() { th.text } else { th.text_disabled };
+        out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, TEXT, colour, Align::Centre);
+        out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
+        match id {
+            Some(c) => out.hit(b, Hit::Choice(c)),
+            None => out.hit(b, Hit::Block),
+        }
+    };
+    let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
+        let b = at(x, cy - 11.5, 23.0, 23.0);
+        out.rect(b, th.field);
+        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        if on {
+            out.icon(b, Icon::Check, 12.0, if id.is_some() { th.text } else { th.text_disabled });
+        }
+        let colour = if id.is_some() { th.text } else { th.text_disabled };
+        let t = R::new(b.right() + 4.0, b.y - 2.0, super::build::text_width(text, TEXT) + 6.0, b.h + 4.0);
+        out.text(t, text, TEXT, colour, Align::Left);
+        if let Some(id) = id {
+            out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(id));
+        }
+    };
+    let rule =
+        |out: &mut Out, x0: f32, x1: f32, y: f32| out.hline(r.x + px(x0), r.x + px(x1), r.y + px(y), th.separator);
+    // the project kinds: the illustration chosen (the others: pages and animation aren't built)
+    label(out, 127.0, 90.0, "Project:", true);
+    let strip = at(150.0, 52.0, 405.0, 74.0);
+    out.rect(strip, th.field);
+    out.outline(strip, th.button_rim, 1.0 / 1.5, 0.0);
+    let kinds = [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
+    for (k, icon) in kinds.iter().enumerate() {
+        let b = at(150.0 + 64.0 * k as f32, 52.0, 64.0, 74.0);
+        if k == 0 {
+            out.rect(b, th.default_button);
+        }
+        out.icon(b, *icon, 26.0, if k == 0 { th.text_chosen } else { th.icon_disabled });
+    }
+    out.icon(at(534.0, 52.0, 21.0, 74.0), Icon::ChevronDown, 11.0, th.icon_disabled);
+    // OK and Cancel
+    button(out, at(862.0, 52.0, 120.0, 37.0), "OK", Action::DialogOk, true);
+    button(out, at(862.0, 97.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
+    // the file's name
+    label(out, 127.0, 154.0, "File name:", true);
+    value_box(out, at(142.0, 136.0, 660.0, 36.0), n.name.clone(), Some(FieldId::DialogName));
+    // the preset and the unit (not built: greyed)
+    label(out, 127.0, 245.0, "Preset:", true);
+    dropdown(out, at(142.0, 226.0, 555.0, 37.0), "Custom", None);
+    for (k, icon) in [Icon::DownloadTray, Icon::Delete].iter().enumerate() {
+        let b = at(705.0 + 47.0 * k as f32, 226.0, 37.0, 37.0);
+        out.rect(b, th.field);
+        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        out.icon(b, *icon, 14.0, if k == 0 { th.icon } else { th.icon_disabled });
+    }
+    label(out, 900.0, 245.0, "Unit:", true);
+    dropdown(out, at(908.0, 226.0, 75.0, 37.0), "px", None);
+    // the canvas block on its darker panel
+    out.rect(at(22.0, 274.0, 960.0, 732.0), th.list);
+    out.text(at(31.0, 278.0, 80.0, 24.0), "Canvas", TEXT, th.text, Align::Left);
+    rule(out, 99.0, 954.0, 289.0);
+    let swap = at(51.0, 315.0, 30.0, 61.0);
+    out.rect(swap, th.field);
+    out.outline(swap, th.button_rim, 1.0 / 1.5, 0.0);
+    out.icon(swap, Icon::Swap, 16.0, th.icon);
+    out.hit(swap, Hit::Act(Action::DialogSwap));
+    label(out, 234.0, 326.0, "Width:", true);
+    value_box(out, at(242.0, 307.0, 127.0, 37.0), n.width.to_string(), Some(FieldId::DialogWidth));
+    out.icon(at(385.0, 307.0, 20.0, 37.0), Icon::ChevronRight, 11.0, th.icon);
+    let size_name = SIZES.get(n.size).map_or("Custom", |s| s.0);
+    dropdown(out, at(421.0, 307.0, 135.0, 37.0), size_name, Some(ChoiceId::DialogSize));
+    label(out, 234.0, 371.0, "Height:", true);
+    value_box(out, at(242.0, 352.0, 127.0, 37.0), n.height.to_string(), Some(FieldId::DialogHeight));
+    out.icon(at(385.0, 352.0, 20.0, 37.0), Icon::ChevronRight, 11.0, th.icon);
+    label(out, 234.0, 417.0, "Resolution:", true);
+    value_box(out, at(242.0, 398.0, 127.0, 37.0), n.dpi.to_string(), Some(FieldId::DialogDpi));
+    dropdown(out, at(377.0, 398.0, 37.0, 37.0), "", Some(ChoiceId::DialogDpi));
+    label(out, 234.0, 462.0, "Basic expression color:", true);
+    dropdown(out, at(241.0, 443.0, 176.0, 37.0), "Color", None);
+    // the canvas's shape
+    let p = at(575.0, 318.0, 352.0, 264.0);
+    out.rect(p, th.list);
+    let s = (p.w / n.width.max(1) as f32).min(p.h / n.height.max(1) as f32);
+    let shape = p.centred(n.width as f32 * s, n.height as f32 * s);
+    out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
+    out.outline(shape, th.button_rim, 1.0 / 1.5, 0.0);
+    check(out, 46.0, 552.5, n.paper, "Paper color", Some(ToggleId::DialogPaper));
+    let swatch = at(241.0, 532.0, 173.0, 38.0);
+    out.rect(swatch, th.field);
+    out.outline(swatch, th.button_rim, 1.0 / 1.5, 0.0);
+    out.rect(swatch.inset(px(6.0)), 0xFFFFFF);
+    check(out, 46.0, 595.5, false, "Template", None);
+    // the colour profile (ours sRGB: shown, not changeable)
+    check(out, 31.0, 643.5, true, "Color profile", None);
+    rule(out, 160.0, 954.0, 643.0);
+    label(out, 249.0, 682.0, "Working profile:", false);
+    dropdown(out, at(256.0, 664.0, 373.0, 36.0), "sRGB IEC61966-2.1 (Default)", None);
+    label(out, 249.0, 728.0, "Embedded profile:", false);
+    out.text(at(300.0, 716.0, 286.0, 24.0), "sRGB IEC61966-2.1", TEXT, th.text_disabled, Align::Centre);
+    out.text(at(46.0, 787.0, 200.0, 24.0), "About color profiles", TEXT, th.text_disabled, Align::Left);
+    // animation and timelapse (not built: greyed)
+    check(out, 31.0, 843.5, false, "Create animated illustration", None);
+    rule(out, 265.0, 954.0, 843.0);
+    out.icon(at(34.0, 868.0, 42.0, 40.0), Icon::Question, 20.0, th.icon_disabled);
+    out.text(at(84.0, 874.0, 600.0, 24.0), "Animation isn't built yet.", TEXT, th.text_disabled, Align::Left);
+    label(out, 200.0, 1033.0, "Record timelapse:", false);
+    dropdown(out, at(337.0, 1015.0, 270.0, 36.0), "Off", None);
+    out.unclip();
+}
+
 fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: Option<FieldId>) {
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.bar);
