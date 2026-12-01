@@ -70,6 +70,20 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         match &d {
             // the corrections and filters open over the canvas (measured)
             super::Dialog::Adjust(a) => a.draw(&mut out, ui.area, ui.canvas_rect(), th, field),
+            // the export preview shows the export's picture, made by the core
+            super::Dialog::ExportPreview(p) => {
+                out.hit(ui.area, Hit::Block);
+                let r = d.rect_in(ui.area);
+                let doc = e.document();
+                let picture = p.settings.options.out_size(doc.width, doc.height, doc.dpi);
+                let view = super::batch::preview_view(r);
+                let zoom = super::batch::preview_zoom(p, view, picture, ui.density);
+                let (w, h) = (picture.0 as f32 * zoom / ui.density, picture.1 as f32 * zoom / ui.density);
+                let id = super::images::EXPORT_PREVIEW;
+                let v = ui.images.want(id, w.min(view.w * 4.0), h.min(view.h * 4.0), ui.density, e.revision(), 0.0);
+                ui.images.set_export(Some(p.settings.options.clone()));
+                super::batch::preview(&mut out, r, p, picture, ui.density, Some((id, v)), th);
+            }
             _ => d.draw(&mut out, ui.area, th, field),
         }
     }

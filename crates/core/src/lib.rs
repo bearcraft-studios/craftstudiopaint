@@ -17,9 +17,11 @@ pub mod commands;
 pub mod detail;
 pub mod editor;
 pub mod files;
+pub mod icc;
 pub mod imports;
 pub mod layers;
 pub mod panels;
+pub mod pdf;
 pub mod settings;
 pub mod sut;
 pub mod touch;
@@ -572,6 +574,17 @@ impl Session {
     /// or the system's address for it; `name`: its file's name): its settings are asked next.
     pub fn export_chosen(&self, name: String, location: String, kind: FileKind) {
         self.with(|st| st.ui.export_chosen(&st.editor, &name, &location, kind));
+    }
+
+    /// The folder asked for by `UiRequest::ChooseFolder` (`location`: the system's address for
+    /// it; `shown`: how it reads, e.g. its path).
+    pub fn folder_chosen(&self, location: String, shown: String) {
+        self.with(|st| st.ui.folder_chosen(&st.editor, &location, &shown));
+    }
+
+    /// The file asked for by `UiRequest::SaveInFolder` was written (`ok`), or not.
+    pub fn saved_in_folder(&self, ok: bool) {
+        self.with(|st| st.ui.saved_in_folder(ok));
     }
 
     /// The file of `kind` was written as `name`.

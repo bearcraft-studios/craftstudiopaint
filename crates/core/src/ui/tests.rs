@@ -1547,6 +1547,12 @@ fn an_export_asks_where_then_its_settings_then_writes_there() {
     r.ui.export_chosen(&r.e, "picture.webp", "/somewhere/picture.webp", FileKind::Webp);
     assert!(matches!(&r.ui.dialog, Some(Dialog::ExportSettings(x)) if x.kind == FileKind::Webp));
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    // the preview first (ticked at first, measured), fitted, with its zoom's buttons
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ExportPreview(p)) if p.zoom.is_none()));
+    assert!(r.ui.take_requests().iter().all(|q| !matches!(q, UiRequest::Save { .. })));
+    r.ui.act(&mut r.e, &mut r.t, Action::PreviewZoom(2));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ExportPreview(p)) if p.zoom == Some(1.0)));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     let wrote = r.ui.take_requests();
     assert!(
         wrote.contains(&UiRequest::Save {
@@ -1560,4 +1566,52 @@ fn an_export_asks_where_then_its_settings_then_writes_there() {
     // the tool group's export asks how first
     r.ui.act(&mut r.e, &mut r.t, Action::ExportToolGroup);
     assert!(matches!(r.ui.dialog, Some(Dialog::ExportTools { as_group: false })));
+}
+
+#[test]
+fn a_pdf_goes_through_batch_export_its_settings_and_its_information_into_the_folder() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::ExportPdf);
+    let Some(Dialog::BatchExport(b)) = &r.ui.dialog else { panic!("no batch export") };
+    assert_eq!(b.kind, FileKind::Pdf);
+    let prefix = b.prefix.clone();
+    // OK with no folder yet: one is asked for, then it goes on to the PDF's settings
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(r.ui.take_requests().contains(&UiRequest::ChooseFolder));
+    r.ui.folder_chosen(&r.e, "/out", "/out");
+    let Some(Dialog::ExportSettings(x)) = &r.ui.dialog else { panic!("no settings") };
+    assert_eq!((x.kind, x.batch.as_deref()), (FileKind::Pdf, Some("/out")));
+    // no preview for a PDF (measured): its information next, then the file
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(matches!(r.ui.dialog, Some(Dialog::PdfInfo(_))));
+    if let Some(d) = r.ui.dialog.as_mut() {
+        d.set_field(FieldId::Adjust(0), "Tt");
+    }
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    let wrote = r.ui.take_requests();
+    assert!(
+        wrote.contains(&UiRequest::SaveInFolder {
+            folder: "/out".into(),
+            name: format!("{prefix}.pdf"),
+            kind: FileKind::Pdf
+        }),
+        "{wrote:?}"
+    );
+    assert_eq!(r.ui.export_options.pdf.title, "Tt");
+    r.ui.saved_in_folder(true);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == "The batch export is complete."));
+    // a PNG batch writes the first page with its number (measured "_001")
+    r.ui.dialog = None;
+    r.ui.act(&mut r.e, &mut r.t, Action::BatchExport);
+    let Some(Dialog::BatchExport(b)) = &r.ui.dialog else { panic!("no batch export") };
+    assert_eq!((b.kind, b.folder.as_deref()), (FileKind::Png, Some("/out")));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    let wrote = r.ui.take_requests();
+    assert!(wrote.contains(&UiRequest::SaveInFolder {
+        folder: "/out".into(),
+        name: format!("{prefix}_001.png"),
+        kind: FileKind::Png
+    }));
 }

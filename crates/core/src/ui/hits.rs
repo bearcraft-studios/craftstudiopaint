@@ -29,6 +29,14 @@ pub enum Action {
     SaveAs,
     ExportPng,
     ExportPsd,
+    /// File › Export multiple pages › .pdf: Batch export with PDF chosen.
+    ExportPdf,
+    /// File › Export multiple pages › Batch export.
+    BatchExport,
+    /// Batch export's folder button: a folder is picked.
+    BatchFolder,
+    /// The export preview's zoom buttons: 0 out, 1 in, 2 at 100 %, 3 fitted.
+    PreviewZoom(u8),
     Preferences,
     About,
     Quit,

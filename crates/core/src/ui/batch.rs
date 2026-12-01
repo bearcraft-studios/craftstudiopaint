@@ -1,0 +1,322 @@
+//! File › Export multiple pages (measured): the Batch export dialog (where, which format, the
+//! files' names, which pages), the Export PDF format dialog that follows a PDF's settings, and
+//! the export preview that follows an export's settings when its preview is ticked.
+
+use super::FileKind;
+use super::dialog::ExportSettings;
+use super::draw::{Align, Out, R};
+use super::hits::{Action, ChoiceId, FieldId, Hit};
+use super::icons::Icon;
+use super::layout::TEXT;
+use super::theme::Theme;
+
+/// The Batch export dialog's state (measured defaults: the document's name as the prefix, PNG).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatchExport {
+    pub kind: FileKind,
+    /// The folder chosen (the system's address for it) and how it shows.
+    pub folder: Option<String>,
+    pub shown: String,
+    pub prefix: String,
+    /// OK was pressed before a folder was chosen: it goes on once one is.
+    pub waiting: bool,
+}
+
+/// The formats Batch export writes (measured list order), with their names in it.
+pub const BATCH_FORMATS: [(FileKind, &str); 9] = [
+    (FileKind::Bmp, ".bmp (BMP)"),
+    (FileKind::Jpeg, ".jpg (JPEG)"),
+    (FileKind::Png, ".png (PNG)"),
+    (FileKind::Tiff, ".tif (TIFF)"),
+    (FileKind::Tga, ".tga (Targa)"),
+    (FileKind::Webp, ".webp (WebP)"),
+    (FileKind::Psb, ".psb(Photoshop Big Document)"),
+    (FileKind::Psd, ".psd(Photoshop Document)"),
+    (FileKind::Pdf, ".pdf(PDF format)"),
+];
+pub const BATCH_FORMAT_LIST: u8 = 120;
+pub const PDF_LAYOUT_LIST: u8 = 121;
+pub const PDF_COMPRESSION_LIST: u8 = 122;
+
+impl BatchExport {
+    /// The file a page is written to (measured: the prefix and the page's number, "_001"; a PDF
+    /// the prefix alone, its pages in one file).
+    pub fn file_name(&self) -> String {
+        if self.kind == FileKind::Pdf {
+            format!("{}.pdf", self.prefix)
+        } else {
+            format!("{}_001.{}", self.prefix, self.kind.extension())
+        }
+    }
+
+    fn format_name(&self) -> &'static str {
+        BATCH_FORMATS.iter().find(|(k, _)| *k == self.kind).map_or(".png (PNG)", |f| f.1)
+    }
+}
+
+/// The file a batch writes a page to from prefix `prefix` (see [`BatchExport::file_name`]).
+pub fn batch_file_name(prefix: &str, kind: FileKind) -> String {
+    BatchExport { kind, folder: None, shown: String::new(), prefix: prefix.to_owned(), waiting: false }.file_name()
+}
+
+/// The Export PDF format dialog: the export's settings so far and the PDF's own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PdfDialog {
+    pub settings: ExportSettings,
+}
+
+/// The export preview: the export about to be written, at a zoom (none: fitted).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewDialog {
+    pub settings: ExportSettings,
+    pub zoom: Option<f32>,
+}
+
+/// The preview's view box inside a dialog at `r` (measured: from 24, 52 to 757, 540 px at 150 %).
+pub fn preview_view(r: R) -> R {
+    R::new(r.x + 16.0, r.y + 34.7, 488.7, 325.3)
+}
+
+/// How much the preview shows of the picture, device pixels a pixel: as zoomed, else fitted in
+/// the view inside its scroll bars (measured: 39.2 % for 1600 × 1200 at 150 %).
+pub fn preview_zoom(p: &PreviewDialog, view: R, picture: (u32, u32), density: f32) -> f32 {
+    p.zoom.unwrap_or_else(|| {
+        let (w, h) = (picture.0.max(1) as f32, picture.1.max(1) as f32);
+        ((view.w - 12.0) * density / w).min((view.h - 12.0) * density / h).max(0.001)
+    })
+}
+
+fn title_bar(out: &mut Out, r: R, title: &str, th: &Theme) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.bar);
+    out.outline(r, th.menu_rim, 1.0, 0.0);
+    let (bar, _) = r.split_top(24.0);
+    out.rect(bar, th.header);
+    out.text(bar, title.to_owned(), TEXT, th.text_dim, Align::Centre);
+    let close = R::new(bar.right() - 24.0, bar.y, 24.0, 24.0);
+    out.icon(close, Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+}
+
+fn button(out: &mut Out, b: R, label: &str, action: Option<Action>, chosen: bool, th: &Theme) {
+    out.round(b, if chosen { th.chosen } else { th.field }, 2.0);
+    out.text(b, label.to_owned(), TEXT, if action.is_some() { th.text } else { th.text_disabled }, Align::Centre);
+    match action {
+        Some(a) => out.hit(b, Hit::Act(a)),
+        None => out.hit(b, Hit::Block),
+    }
+}
+
+fn field_box(out: &mut Out, b: R, text: String, id: Option<FieldId>, typing: Option<FieldId>, th: &Theme) {
+    out.rect(b, if id.is_some() { th.list } else { th.field });
+    if id.is_some() {
+        out.outline(b, th.splitter, 1.0, 0.0);
+    }
+    if id.is_none() || typing != id {
+        let colour = if id.is_some() { th.text } else { th.text_disabled };
+        out.clip(b);
+        out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, colour, Align::Left);
+        out.unclip();
+    }
+    if let Some(id) = id {
+        out.hit(b, Hit::Field(id));
+    }
+}
+
+fn dropdown(out: &mut Out, b: R, text: &str, id: Option<ChoiceId>, th: &Theme) {
+    out.round(b, th.field, 2.0);
+    let colour = if id.is_some() { th.text } else { th.text_disabled };
+    out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text.to_owned(), TEXT, colour, Align::Centre);
+    out.icon(R::new(b.right() - 20.0, b.y, 18.0, b.h), Icon::ChevronDown, 14.0, th.icon);
+    match id {
+        Some(c) => out.hit(b, Hit::Choice(c)),
+        None => out.hit(b, Hit::Block),
+    }
+}
+
+fn check(out: &mut Out, x: f32, y: f32, on: bool, label: &str, th: &Theme) {
+    let b = R::new(x, y - 7.3, 14.7, 14.7);
+    out.rect(b, th.field);
+    if on {
+        out.icon(b, Icon::Check, 12.0, th.text_disabled);
+    }
+    out.text(R::new(x + 17.3, y - 9.0, 300.0, 18.0), label.to_owned(), TEXT, th.text_disabled, Align::Left);
+}
+
+fn header(out: &mut Out, x: f32, y: f32, right: f32, label: &str, th: &Theme) {
+    out.text(R::new(x, y - 9.0, 260.0, 18.0), label.to_owned(), TEXT, th.text, Align::Left);
+    out.hline(x + super::build::text_width(label, TEXT) + 2.0, right, y, th.separator);
+}
+
+/// The Batch export dialog, laid out as measured (849 × 1004 px at 150 %).
+pub fn batch(out: &mut Out, r: R, b: &BatchExport, th: &Theme, typing: Option<FieldId>) {
+    let u = |px: f32| px / 1.5;
+    title_bar(out, r, "Batch export", th);
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
+    out.rect(at(22.0, 52.0, 668.0, 931.0), th.list);
+    button(out, at(706.0, 52.0, 120.0, 36.0), "OK", Some(Action::DialogOk), true, th);
+    button(out, at(706.0, 97.0, 120.0, 36.0), "Cancel", Some(Action::DialogCancel), false, th);
+    let (lx, right) = (r.x + u(39.0), r.x + u(652.0));
+    let label = |out: &mut Out, x_right: f32, y: f32, text: &str, live: bool| {
+        out.text(
+            R::new(r.x + u(x_right) - 220.0, r.y + u(y) - 9.0, 220.0, 18.0),
+            text.to_owned(),
+            TEXT,
+            if live { th.text } else { th.text_disabled },
+            Align::Right,
+        );
+    };
+    out.text(R::new(lx, r.y + u(80.0) - 9.0, 200.0, 18.0), "Export folder:".to_owned(), TEXT, th.text, Align::Left);
+    field_box(out, at(39.0, 98.0, 555.0, 36.0), b.shown.clone(), None, typing, th);
+    let pick = at(602.0, 98.0, 36.0, 36.0);
+    out.round(pick, th.field, 2.0);
+    out.icon(pick, Icon::Open, 16.0, th.icon);
+    out.hit(pick, Hit::Act(Action::BatchFolder));
+    header(out, lx, r.y + u(162.0), right, "File settings", th);
+    label(out, 218.0, 200.0, "File format:", true);
+    dropdown(out, at(227.0, 181.0, 374.0, 36.0), b.format_name(), Some(ChoiceId::AdjustList(BATCH_FORMAT_LIST)), th);
+    check(out, r.x + u(229.0), r.y + u(238.0), true, "Combine and export image", th);
+    check(out, r.x + u(229.0), r.y + u(275.0), false, "Write text to file", th);
+    label(out, 218.0, 319.0, "File name:", true);
+    let shown_name = b.file_name();
+    let shown_name = shown_name.rsplit_once('.').map_or(shown_name.clone(), |(stem, _)| stem.to_owned());
+    field_box(out, at(227.0, 300.0, 419.0, 37.0), shown_name, None, typing, th);
+    label(out, 218.0, 371.0, "File prefix:", true);
+    field_box(out, at(227.0, 353.0, 419.0, 36.0), b.prefix.clone(), Some(FieldId::DialogName), typing, th);
+    // layer comps (not built: greyed as measured, unticked)
+    let lc = at(40.0, 406.0, 22.0, 22.0);
+    out.rect(lc, th.field);
+    out.text(R::new(lc.right() + 3.3, lc.y, 200.0, lc.h), "Export layer comps".to_owned(), TEXT, th.text, Align::Left);
+    out.hline(
+        lc.right() + 3.3 + super::build::text_width("Export layer comps", TEXT) + 2.0,
+        right,
+        lc.y + lc.h / 2.0,
+        th.separator,
+    );
+    label(out, 222.0, 462.0, "Layer comp :", false);
+    label(out, 293.0, 515.0, "Pages without layer comps:", false);
+    dropdown(out, at(302.0, 496.0, 344.0, 37.0), "Do not export", None, th);
+    check(out, r.x + u(70.0), r.y + u(561.0), false, "Include layer comp in file names", th);
+    label(out, 263.0, 605.0, "File name format(Y):", false);
+    dropdown(out, at(272.0, 587.0, 374.0, 36.0), "Page number + layer comp name", None, th);
+    // the pages (ours: one page, all of it)
+    header(out, lx, r.y + u(650.0), right, "Page range", th);
+    for (y, name, on) in [(687.0, "All", true), (725.0, "Only cover page", false), (800.0, "Only body pages", false)] {
+        let (cx, cy) = (r.x + u(81.0), r.y + u(y));
+        out.ring(cx, cy, 6.7, if on { th.icon } else { th.separator }, 1.0);
+        if on {
+            out.disc(cx, cy, 3.7, th.text);
+        }
+        out.text(
+            R::new(r.x + u(96.0), cy - 9.0, 200.0, 18.0),
+            name.to_owned(),
+            TEXT,
+            if on { th.text } else { th.text_disabled },
+            Align::Left,
+        );
+    }
+    dropdown(out, at(107.0, 744.0, 314.0, 35.0), "", None, th);
+    label(out, 258.0, 843.0, "Start page(B):", false);
+    field_box(out, at(264.0, 826.0, 74.0, 35.0), "1".into(), None, typing, th);
+    label(out, 258.0, 897.0, "End page:", false);
+    field_box(out, at(264.0, 878.0, 74.0, 35.0), "1".into(), None, typing, th);
+    check(out, r.x + u(64.0), r.y + u(943.0), false, "Split spread pages", th);
+}
+
+/// The Export PDF format dialog, laid out as measured (906 × 323 px at 150 %).
+pub fn pdf(out: &mut Out, r: R, p: &PdfDialog, th: &Theme, typing: Option<FieldId>) {
+    let u = |px: f32| px / 1.5;
+    title_bar(out, r, "Export PDF format", th);
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
+    button(out, at(774.0, 45.0, 119.0, 28.0), "OK", Some(Action::DialogOk), true, th);
+    button(out, at(774.0, 84.0, 119.0, 26.0), "Cancel", Some(Action::DialogCancel), false, th);
+    let info = &p.settings.options.pdf;
+    let rows = [
+        ("Title:", &info.title, 45.0),
+        ("Subject:", &info.subject, 92.0),
+        ("Author:", &info.author, 138.0),
+        ("Keywords:", &info.keywords, 185.0),
+    ];
+    for (i, (name, value, y)) in rows.into_iter().enumerate() {
+        out.text(
+            R::new(r.x + u(12.0), r.y + u(y + 18.0) - 9.0, 80.0, 18.0),
+            name.to_owned(),
+            TEXT,
+            th.text,
+            Align::Left,
+        );
+        field_box(out, at(128.0, y, 636.0, 37.0), value.clone(), Some(FieldId::Adjust(i as u8)), typing, th);
+    }
+    out.text(
+        R::new(r.x + u(12.0), r.y + u(247.0) - 9.0, 80.0, 18.0),
+        "Page Layout:".to_owned(),
+        TEXT,
+        th.text,
+        Align::Left,
+    );
+    let layout = crate::pdf::LAYOUTS.get(usize::from(info.layout)).map_or("Single Page", |l| l.0);
+    dropdown(out, at(128.0, 231.0, 636.0, 32.0), layout, Some(ChoiceId::AdjustList(PDF_LAYOUT_LIST)), th);
+    out.text(
+        R::new(r.x + u(12.0), r.y + u(291.0) - 9.0, 80.0, 18.0),
+        "Compression(D):".to_owned(),
+        TEXT - 1.0,
+        th.text,
+        Align::Left,
+    );
+    let comp = crate::pdf::COMPRESSIONS.get(usize::from(info.compression)).map_or("ZIP", |c| c.0);
+    dropdown(out, at(128.0, 275.0, 636.0, 32.0), comp, Some(ChoiceId::AdjustList(PDF_COMPRESSION_LIST)), th);
+}
+
+/// The export preview, laid out as measured (916 × 644 px at 150 %): the picture in a dark view
+/// with its zoom under it, the format's quality and file size greyed beside, OK and Cancel.
+pub fn preview(
+    out: &mut Out,
+    r: R,
+    p: &PreviewDialog,
+    picture: (u32, u32),
+    density: f32,
+    image: Option<(u64, u64)>,
+    th: &Theme,
+) {
+    let u = |px: f32| px / 1.5;
+    let zoom = preview_zoom(p, preview_view(r), picture, density);
+    title_bar(out, r, &format!("Export preview({:.1}%)", zoom * 100.0), th);
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
+    button(out, at(773.0, 52.0, 119.0, 28.0), "OK", Some(Action::DialogOk), true, th);
+    button(out, at(773.0, 97.0, 119.0, 28.0), "Cancel", Some(Action::DialogCancel), false, th);
+    let view = preview_view(r);
+    out.rect(view, 0x2C2C2C);
+    out.outline(view, th.splitter, 1.0, 0.0);
+    // the scroll bars' tracks
+    out.rect(R::new(view.right() - 12.0, view.y, 12.0, view.h - 12.0), th.bar);
+    out.rect(R::new(view.x, view.bottom() - 12.0, view.w - 12.0, 12.0), th.bar);
+    if let Some((id, version)) = image {
+        let (w, h) = (picture.0 as f32 * zoom / density, picture.1 as f32 * zoom / density);
+        let inner = R::new(view.x, view.y, view.w - 12.0, view.h - 12.0);
+        let pic = R::new(inner.x + (inner.w - w) / 2.0, inner.y + (inner.h - h) / 2.0, w, h);
+        out.clip(inner);
+        out.image(pic, id, version);
+        out.unclip();
+    }
+    // the zoom: a slider, its number, out, in, 100 %, and the three fits
+    let track = at(28.0, 549.0, 108.0, 22.0);
+    out.rect(track, th.field);
+    out.text(at(150.0, 549.0, 60.0, 24.0), format!("{:.1}", zoom * 100.0), TEXT, th.text, Align::Centre);
+    for (x, icon, action) in [
+        (225.0, Icon::ZoomOut, Action::PreviewZoom(0)),
+        (266.0, Icon::ZoomIn, Action::PreviewZoom(1)),
+        (308.0, Icon::ActualSize, Action::PreviewZoom(2)),
+        (354.0, Icon::Fit, Action::PreviewZoom(3)),
+        (396.0, Icon::Fit, Action::PreviewZoom(3)),
+        (432.0, Icon::Fit, Action::PreviewZoom(3)),
+    ] {
+        let b = R::new(r.x + u(x) - 11.0, r.y + u(561.0) - 11.0, 22.0, 22.0);
+        out.icon(b, icon, 16.0, th.icon);
+        out.hit(b, Hit::Act(action));
+    }
+    out.vline(r.x + u(457.0), r.y + u(545.0), r.y + u(625.0), th.separator);
+    out.text(at(472.0, 552.0, 120.0, 26.0), "Quality:".to_owned(), TEXT, th.text_disabled, Align::Left);
+    field_box(out, at(622.0, 545.0, 98.0, 37.0), "100".into(), None, None, th);
+    out.text(at(472.0, 597.0, 120.0, 26.0), "File size".to_owned(), TEXT, th.text_disabled, Align::Left);
+    out.text(at(607.0, 597.0, 120.0, 26.0), "----- [KByte]".to_owned(), TEXT, th.text_disabled, Align::Left);
+}

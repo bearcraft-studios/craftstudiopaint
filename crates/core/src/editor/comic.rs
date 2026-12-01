@@ -1098,6 +1098,14 @@ a longer line"
         drag(&mut e, ComicTool::Balloon(TAIL), v(500.0, 620.0), v(720.0, 760.0));
         drag(&mut e, ComicTool::Balloon(THOUGHT_TAIL), v(1000.0, 620.0), v(1350.0, 760.0));
         save(&e, "ours_balloons.png");
+        // the same as the measured exports: a PNG with its profile and a PDF
+        let o = crate::files::ExportOptions::default();
+        for (kind, name) in
+            [(crate::ui::FileKind::Png, "ours_export.png"), (crate::ui::FileKind::Pdf, "ours_export.pdf")]
+        {
+            let bytes = crate::files::export_bytes(e.document(), kind, &o).unwrap();
+            std::fs::write(std::path::Path::new(&dir).join(name), bytes).unwrap();
+        }
         // focus lines, speed lines and flashes on clear canvases, as drawn there
         for (name, group, sub, a, b) in [
             ("ours_focus_scatter.png", FOCUS, 0, v(800.0, 600.0), v(1000.0, 750.0)),

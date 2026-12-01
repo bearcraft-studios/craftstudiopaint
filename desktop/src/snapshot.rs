@@ -831,6 +831,50 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         };
         session.export_chosen(format!("test.{}", kind.extension()), "test".into(), kind);
     }
+    // the comic tool's groups (balloon, flash, focus and speed lines): the tool group palette or
+    // the first sub tool's settings
+    if let Some(rest) = scene.strip_prefix("comic-") {
+        let (group, settings) = match rest {
+            "balloon" => (0, false),
+            "balloon-settings" => (0, true),
+            "tail-settings" => (0, true),
+            "flash" => (2, false),
+            "flash-settings" => (2, true),
+            "focus" => (3, false),
+            "focus-settings" => (3, true),
+            "speed" => (4, false),
+            "speed-settings" => (4, true),
+            _ => (0, false),
+        };
+        session.with_ui(|ui, e, t| {
+            let slot = craftstudiopaint_core::ui::slot_named("Comic");
+            ui.take_slot(e, t, slot as u8);
+            ui.take_comic_group(e, t, group);
+            if rest == "tail-settings" {
+                ui.take_sub_tool(e, t, 6);
+            }
+            ui.show_palette(e, if settings { Palette::ToolSettings } else { Palette::ToolGroup });
+        });
+    }
+    // File › Export multiple pages: Batch export, a PDF's settings and information, an export's
+    // preview
+    if scene == "batch-export" {
+        act(Action::BatchExport);
+    }
+    if scene == "pdf-batch" || scene == "pdf-settings" || scene == "pdf-info" {
+        act(Action::ExportPdf);
+        if scene != "pdf-batch" {
+            session.with_ui(|ui, e, _| ui.folder_chosen(e, "C:/Users/me/Documents", "C:/Users/me/Documents"));
+            act(Action::DialogOk);
+        }
+        if scene == "pdf-info" {
+            act(Action::DialogOk);
+        }
+    }
+    if scene == "export-preview" {
+        session.export_chosen("test.png".into(), "test".into(), craftstudiopaint_core::ui::FileKind::Png);
+        act(Action::DialogOk);
+    }
     if scene == "export-tools" {
         act(Action::ExportToolGroup);
     }

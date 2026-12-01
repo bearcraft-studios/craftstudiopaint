@@ -134,6 +134,13 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                         item(".psd (Photoshop Document)...", "", Action::ExportPsd, true),
                     ],
                 ),
+                sub(
+                    "Export multiple pages",
+                    vec![
+                        item(".pdf(PDF format)...", "", Action::ExportPdf, true),
+                        item("Batch export...", "", Action::BatchExport, true),
+                    ],
+                ),
                 sep(),
                 item("Preferences...", "Ctrl+K", Action::Preferences, true),
             ];

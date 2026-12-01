@@ -1122,6 +1122,37 @@ pub fn png_bytes(doc: &Document) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The picture as an exported PNG (as measured: IHDR, then the sRGB profile when `icc`, the
+/// resolution and our name as its software, then the picture).
+pub fn png_export_bytes(doc: &Document, icc: bool) -> Result<Vec<u8>, String> {
+    let picture = flattened(doc);
+    let rgba = straight(&picture);
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, picture.width(), picture.height());
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        if icc {
+            let mut data = crate::icc::SRGB_NAME.as_bytes().to_vec();
+            data.extend_from_slice(&[0, 0]);
+            data.extend(miniz_oxide::deflate::compress_to_vec_zlib(&crate::icc::srgb_profile(), 9));
+            w.write_chunk(png::chunk::ChunkType(*b"iCCP"), &data).map_err(|e| e.to_string())?;
+        }
+        // pixels a metre, cut to a whole number (measured: 2834 at 72 dpi)
+        let dpm = (f64::from(doc.dpi) / 0.0254) as u32;
+        let mut phys = dpm.to_be_bytes().to_vec();
+        phys.extend_from_slice(&dpm.to_be_bytes());
+        phys.push(1);
+        w.write_chunk(png::chunk::ChunkType(*b"pHYs"), &phys).map_err(|e| e.to_string())?;
+        let mut text = b"Software ".to_vec();
+        text.extend_from_slice(crate::APP_NAME.as_bytes());
+        w.write_chunk(png::chunk::ChunkType(*b"tEXt"), &text).map_err(|e| e.to_string())?;
+        w.write_image_data(&rgba).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
 /// The picture as JPEG writes it (no clear: over white), its rows' RGB.
 fn rgb_on_white(doc: &Document) -> (u32, u32, Vec<u8>) {
     let picture = flattened(doc);
@@ -1219,6 +1250,8 @@ pub struct ExportOptions {
     pub small_webp: bool,
     /// PSD and PSB: the picture as one background layer.
     pub background: bool,
+    /// PDF: its document information, page layout and compression.
+    pub pdf: crate::pdf::PdfInfo,
 }
 
 impl Default for ExportOptions {
@@ -1235,6 +1268,7 @@ impl Default for ExportOptions {
             quality: 100,
             small_webp: false,
             background: false,
+            pdf: crate::pdf::PdfInfo::default(),
         }
     }
 }
@@ -1339,10 +1373,15 @@ pub fn export_bytes(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions
             Ok(if kind == FileKind::Psb { psb_bytes(&d) } else { psd_bytes(&d) })
         }
         FileKind::Project | FileKind::Clip => Err("not an export".to_owned()),
+        FileKind::Pdf => {
+            let picture = export_picture(doc, o);
+            let profile = if o.icc { crate::icc::srgb_profile() } else { Vec::new() };
+            crate::pdf::pdf_bytes(&picture, dpi, &o.pdf, &profile, crate::APP_NAME)
+        }
         FileKind::Png | FileKind::Jpeg | FileKind::Bmp | FileKind::Tiff | FileKind::Tga | FileKind::Webp => {
             let d = picture_document(export_picture(doc, o), dpi);
             match kind {
-                FileKind::Png => png_bytes(&d),
+                FileKind::Png => png_export_bytes(&d, o.icc),
                 FileKind::Jpeg => jpeg_bytes_at(&d, o.quality),
                 FileKind::Bmp => Ok(bmp_bytes(&d)),
                 FileKind::Tiff => Ok(tiff_bytes(&d)),
@@ -2095,5 +2134,35 @@ mod tests {
         }
         walk(&without.layers, &mut |l| any_text |= l.text.is_some() && l.visible);
         assert!(!any_text);
+    }
+
+    #[test]
+    fn a_png_export_carries_the_srgb_profile_as_measured() {
+        let mut doc = Document::new(40, 30, 72);
+        doc.add_layer();
+        let o = ExportOptions::default();
+        let png = export_bytes(&doc, crate::ui::FileKind::Png, &o).unwrap();
+        // the chunks in the measured order: IHDR, iCCP, pHYs, tEXt, then the picture
+        let mut at = 8;
+        let mut names = Vec::new();
+        while at + 8 <= png.len() {
+            let n = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+            names.push(String::from_utf8_lossy(&png[at + 4..at + 8]).into_owned());
+            if &png[at + 4..at + 8] == b"iCCP" {
+                let body = &png[at + 8..at + 8 + n];
+                assert!(body.starts_with(b"sRGB IEC61966-2.1  "));
+                let profile = miniz_oxide::inflate::decompress_to_vec_zlib(&body[19..]).unwrap();
+                assert_eq!(profile, crate::icc::srgb_profile());
+            }
+            at += 12 + n;
+        }
+        assert_eq!(names[..4], ["IHDR", "iCCP", "pHYs", "tEXt"]);
+        assert_eq!(names.last().map(String::as_str), Some("IEND"));
+        // unticked: no profile
+        let plain = export_bytes(&doc, crate::ui::FileKind::Png, &ExportOptions { icc: false, ..o }).unwrap();
+        assert!(!plain.windows(4).any(|w| w == b"iCCP"));
+        // a PDF of the same picture
+        let pdf = export_bytes(&doc, crate::ui::FileKind::Pdf, &ExportOptions::default()).unwrap();
+        assert!(pdf.starts_with(b"%PDF-1.5") && pdf.windows(22).any(|w| w == b"/MediaBox[0 0 40 30]/P"));
     }
 }

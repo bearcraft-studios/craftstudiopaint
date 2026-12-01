@@ -130,6 +130,12 @@ pub enum Dialog {
     ExportSettings(Box<ExportSettings>),
     /// Layer › Convert Layer.
     ConvertLayer(ConvertLayer),
+    /// File › Export multiple pages: where, which format, the files' names.
+    BatchExport(Box<super::batch::BatchExport>),
+    /// A PDF's document information, page layout and compression, after its settings.
+    PdfInfo(Box<super::batch::PdfDialog>),
+    /// The export about to be written, after its settings (when its preview is ticked).
+    ExportPreview(Box<super::batch::PreviewDialog>),
 }
 
 /// Layer › Convert Layer (measured rows): the new layer's name, kind, expression colour and
@@ -161,6 +167,8 @@ pub struct ExportSettings {
     pub options: ExportOptions,
     /// The document's size and resolution, for the output size's rows.
     pub doc: (u32, u32, u32),
+    /// Part of a batch export: the folder it goes into (the system's address for it).
+    pub batch: Option<String>,
 }
 
 /// The export settings' checkboxes and radio buttons.
@@ -199,6 +207,7 @@ impl ExportSettings {
             FileKind::Webp => "WebP export settings",
             FileKind::Psd => "psd export settings",
             FileKind::Psb => "psb export settings",
+            FileKind::Pdf => "pdf export settings",
             _ => "PNG export settings",
         }
     }
@@ -389,6 +398,13 @@ impl Dialog {
             (Dialog::Resolution(r), FieldId::DialogAmount) => format!("{:.2}", r.scale()),
             (Dialog::Resolution(r), FieldId::DialogDpi) => r.dpi.to_string(),
             (Dialog::ExportSettings(x), id) => export_field(x, id),
+            (Dialog::BatchExport(b), FieldId::DialogName) => b.prefix.clone(),
+            (Dialog::PdfInfo(p), FieldId::Adjust(i)) => {
+                let info = &p.settings.options.pdf;
+                [&info.title, &info.subject, &info.author, &info.keywords]
+                    .get(usize::from(i))
+                    .map_or(String::new(), |s| (*s).clone())
+            }
             (Dialog::ConvertLayer(c), FieldId::DialogName) => c.name.clone(),
             (Dialog::DivideEqually(d), FieldId::DialogWidth) => d.cols.to_string(),
             (Dialog::DivideEqually(d), FieldId::DialogHeight) => d.rows.to_string(),
@@ -407,6 +423,22 @@ impl Dialog {
     pub fn set_field(&mut self, id: FieldId, text: &str) {
         if let Dialog::ExportSettings(x) = &mut *self {
             set_export_field(x, id, text);
+            return;
+        }
+        let clean = |t: &str| t.chars().filter(|c| !c.is_control()).take(256).collect::<String>();
+        if let (Dialog::BatchExport(b), FieldId::DialogName) = (&mut *self, id) {
+            // a file's name: no folder marks in it
+            b.prefix = clean(text).replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+            return;
+        }
+        if let (Dialog::PdfInfo(p), FieldId::Adjust(i)) = (&mut *self, id) {
+            let info = &mut p.settings.options.pdf;
+            if let Some(s) = [&mut info.title, &mut info.subject, &mut info.author, &mut info.keywords]
+                .into_iter()
+                .nth(usize::from(i))
+            {
+                *s = clean(text);
+            }
             return;
         }
         if let (Dialog::ConvertLayer(c), FieldId::DialogName) = (&mut *self, id) {
@@ -622,6 +654,18 @@ impl Dialog {
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => {
                 (vec!["For illustration".to_owned(), "For comic".to_owned()], Some(usize::from(x.options.comic)))
             }
+            (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::BATCH_FORMAT_LIST)) => (
+                super::batch::BATCH_FORMATS.iter().map(|(_, n)| (*n).to_owned()).collect(),
+                super::batch::BATCH_FORMATS.iter().position(|(k, _)| *k == b.kind),
+            ),
+            (Dialog::PdfInfo(p), ChoiceId::AdjustList(super::batch::PDF_LAYOUT_LIST)) => (
+                crate::pdf::LAYOUTS.iter().map(|(n, _)| (*n).to_owned()).collect(),
+                Some(usize::from(p.settings.options.pdf.layout)),
+            ),
+            (Dialog::PdfInfo(p), ChoiceId::AdjustList(super::batch::PDF_COMPRESSION_LIST)) => (
+                crate::pdf::COMPRESSIONS.iter().map(|(n, _)| (*n).to_owned()).collect(),
+                Some(usize::from(p.settings.options.pdf.compression)),
+            ),
             (Dialog::Resolution(r), ChoiceId::Interp) => (
                 INTERPS.iter().map(|(_, n)| (*n).to_owned()).collect(),
                 INTERPS.iter().position(|(i, _)| *i == r.interp),
@@ -642,6 +686,17 @@ impl Dialog {
                 x.options.colour = ExpressionColour::ALL.get(i).copied().unwrap_or_default();
             }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => x.options.comic = i == 1,
+            (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::BATCH_FORMAT_LIST)) => {
+                if let Some((k, _)) = super::batch::BATCH_FORMATS.get(i) {
+                    b.kind = *k;
+                }
+            }
+            (Dialog::PdfInfo(p), ChoiceId::AdjustList(super::batch::PDF_LAYOUT_LIST)) => {
+                p.settings.options.pdf.layout = i.min(crate::pdf::LAYOUTS.len() - 1) as u8;
+            }
+            (Dialog::PdfInfo(p), ChoiceId::AdjustList(super::batch::PDF_COMPRESSION_LIST)) => {
+                p.settings.options.pdf.compression = i.min(crate::pdf::COMPRESSIONS.len() - 1) as u8;
+            }
             (Dialog::NewCanvas(n), ChoiceId::DialogSize) => {
                 if let Some((_, Some((w, h)))) = SIZES.get(i) {
                     let dpi = n.dpi as f32;
@@ -699,6 +754,9 @@ impl Dialog {
             Dialog::ExportTools { .. } => "Export tool(s)",
             Dialog::ExportSettings(x) => x.title(),
             Dialog::ConvertLayer(_) => "Convert Layer",
+            Dialog::BatchExport(_) => "Batch export",
+            Dialog::PdfInfo(_) => "Export PDF format",
+            Dialog::ExportPreview(_) => "Export preview",
             Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
@@ -747,11 +805,23 @@ impl Dialog {
             Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
             // measured: 726 × 150 px at 150 %
             Dialog::ExportTools { .. } => (726.0 / 1.5, 150.0 / 1.5),
+            // measured: 840 x 1096 px at 150 % (a PDF's: no preview, no transparency)
+            Dialog::ExportSettings(x) if x.kind == FileKind::Pdf => (560.0, 1096.0 / 1.5),
             // measured: 840 x 1220 px at 150 % (PNG's; the other formats' blocks added)
             Dialog::ExportSettings(x) => (560.0, 813.0 + x.block()),
+            // measured: 849 x 1004, 906 x 323 and 916 x 644 px at 150 %
+            Dialog::BatchExport(_) => (849.0 / 1.5, 1004.0 / 1.5),
+            Dialog::PdfInfo(_) => (906.0 / 1.5, 323.0 / 1.5),
+            Dialog::ExportPreview(_) => (916.0 / 1.5, 644.0 / 1.5),
             // measured: 680 x 394 px at 150 %
             Dialog::ConvertLayer(_) => (680.0 / 1.5, 394.0 / 1.5),
         }
+    }
+
+    /// Where the dialog stands, centred in `area`.
+    pub fn rect_in(&self, area: R) -> R {
+        let (w, h) = self.size();
+        area.centred(w.min(area.w), h.min(area.h))
     }
 
     /// Draws the dialog centred in `area`, over a hold on everything else.
@@ -773,6 +843,14 @@ impl Dialog {
         }
         if let Dialog::ExportSettings(x) = self {
             export_settings(out, r, x, th, field);
+            return;
+        }
+        if let Dialog::BatchExport(b) = self {
+            super::batch::batch(out, r, b, th, field);
+            return;
+        }
+        if let Dialog::PdfInfo(p) = self {
+            super::batch::pdf(out, r, p, th, field);
             return;
         }
         if let Dialog::TurnAsk(_) = self {
@@ -1290,6 +1368,9 @@ impl Dialog {
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
             | Dialog::ExportSettings(_)
+            | Dialog::BatchExport(_)
+            | Dialog::PdfInfo(_)
+            | Dialog::ExportPreview(_)
             | Dialog::ColourSets(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
@@ -1736,10 +1817,13 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     dropdown(out, R::new(r.x + 89.0, top + 40.0, 235.0, 20.0), "Custom", None);
     button(out, R::new(r.x + 469.0, top + 39.0, 78.0, 21.0), "OK", Some(Action::DialogOk), true);
     button(out, R::new(r.x + 469.0, top + 63.0, 78.0, 21.0), "Cancel", Some(Action::DialogCancel), false);
-    header(out, 81.0, "Preview");
-    check(out, x0, 107.0, o.preview, "Preview rendering result on output", Some(EXPORT_PREVIEW));
-    // the format's own block
-    let mut y = 107.0;
+    let pdf = x.kind == FileKind::Pdf;
+    if !pdf {
+        header(out, 81.0, "Preview");
+        check(out, x0, 107.0, o.preview, "Preview rendering result on output", Some(EXPORT_PREVIEW));
+    }
+    // the format's own block (a PDF has no preview's: its rows 52.7 units higher, measured)
+    let mut y = if pdf { 107.0 - 52.7 } else { 107.0 };
     match x.kind {
         FileKind::Jpeg => {
             header(out, y + 26.0, "JPEG settings");
@@ -1787,6 +1871,11 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     out.text(R::new(r.x + 245.0, top + y + 224.0, 180.0, 18.0), "sRGB IEC61966-2.1", TEXT, th.text, Align::Left);
     if x.has_transparency() {
         check(out, x0 + 12.0, y + 257.0, o.transparency, "Export transparency", Some(EXPORT_TRANSPARENCY));
+    }
+    // a PDF's size block straight under its profile's row (measured: 20 units on, no
+    // transparency row between)
+    if pdf {
+        y -= 29.0;
     }
     // the size
     header(out, y + 282.0, "Output size");

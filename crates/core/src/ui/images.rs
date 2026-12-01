@@ -36,6 +36,8 @@ pub const BLUE_TRACK: u64 = 11;
 pub const FONT_NAME: u64 = 1 << 36;
 /// A sub tool's stroke preview: this plus its tool, group and place (8 bits each).
 pub const PREVIEW: u64 = 1 << 40;
+/// The export preview's picture (the export as it will be written).
+pub const EXPORT_PREVIEW: u64 = 13;
 /// A layer's thumbnail: this plus its id.
 pub const THUMBNAIL: u64 = 1 << 48;
 /// A layer's mask thumbnail (plus the layer's id): white where it shows, black where hidden.
@@ -59,6 +61,8 @@ const MAX_SIDE: u32 = 2048;
 pub struct Images {
     wanted: HashMap<u64, Want>,
     made: HashMap<u64, UiImage>,
+    /// The settings the export preview's picture is made with.
+    export: Option<crate::files::ExportOptions>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +90,14 @@ impl Images {
         version
     }
 
+    /// The settings the export preview's picture is made with (none: no preview open).
+    pub fn set_export(&mut self, options: Option<crate::files::ExportOptions>) {
+        if self.export != options {
+            self.made.remove(&EXPORT_PREVIEW);
+        }
+        self.export = options;
+    }
+
     /// Picture `id` as the last frame asked for it.
     pub fn get(&mut self, id: u64, e: &Editor) -> Option<UiImage> {
         let want = *self.wanted.get(&id)?;
@@ -94,7 +106,11 @@ impl Images {
         {
             return Some(img.clone());
         }
-        let rgba = make(id, want, e)?;
+        let rgba = if id == EXPORT_PREVIEW {
+            export_preview(e, self.export.as_ref()?, want.width, want.height)
+        } else {
+            make(id, want, e)?
+        };
         let img = UiImage { id, version: want.version, width: want.width, height: want.height, rgba };
         // previews and the wheel are kept; the rest are made again as they change
         self.made.insert(id, img.clone());
@@ -105,6 +121,26 @@ impl Images {
     pub fn clear(&mut self) {
         self.made.retain(|id, _| *id < THUMBNAIL && *id != NAVIGATOR);
     }
+}
+
+/// The export as it will be written, scaled to `width` × `height` (straight RGBA, clear parts as
+/// a checker).
+fn export_preview(e: &Editor, o: &crate::files::ExportOptions, width: u32, height: u32) -> Vec<u8> {
+    let picture = crate::files::export_picture(e.document(), o);
+    let (pw, ph) = (picture.width().max(1), picture.height().max(1));
+    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let sx = (u64::from(x) * u64::from(pw) / u64::from(width.max(1))).min(u64::from(pw - 1)) as u32;
+            let sy = (u64::from(y) * u64::from(ph) / u64::from(height.max(1))).min(u64::from(ph - 1)) as u32;
+            let [r, g, b, a] = picture.pixel(sx, sy);
+            let back: u16 = if (x / 8 + y / 8) % 2 == 0 { 255 } else { 204 };
+            let k = 255 - u16::from(a);
+            let over = |v: u8| ((u16::from(v) * 255 + back * k + 127) / 255).min(255) as u8;
+            out.extend_from_slice(&[over(r), over(g), over(b), 255]);
+        }
+    }
+    out
 }
 
 fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {

@@ -127,6 +127,12 @@ fun EditorScreen(vm: CanvasViewModel) {
     val exportSubTools = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) vm.viewModelScope.launch { exportSubTools(context, vm, uri) }
     }
+    val chooseFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            vm.session.folderChosen(uri.toString(), uri.lastPathSegment ?: uri.toString())
+            vm.changed()
+        }
+    }
     val saveProject = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
             vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.PROJECT) }
@@ -174,6 +180,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.ExportSubTool -> exportSubTool.launch(r.name)
                 is UiRequest.ExportToolGroup -> exportToolGroup.launch(r.name)
                 is UiRequest.ExportSubTools -> exportSubTools.launch(null)
+                is UiRequest.ChooseFolder -> chooseFolder.launch(null)
+                is UiRequest.SaveInFolder -> saveInFolder(context, vm, r.folder.toUri(), r.name, r.kind)
                 is UiRequest.ChooseExport -> {
                     exportKind = r.kind
                     chooseExport.launch(r.name)
@@ -197,7 +205,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                             FileKind.TIFF -> saveTiff.launch(r.name)
                             FileKind.TGA -> saveTga.launch(r.name)
                             FileKind.CLIP -> saveClip.launch(r.name)
-                            FileKind.WEBP, FileKind.PSB -> {
+                            FileKind.WEBP, FileKind.PSB, FileKind.PDF -> {
                                 exportKind = r.kind
                                 chooseExport.launch(r.name)
                             }
@@ -564,6 +572,35 @@ private suspend fun exportToolGroup(context: Context, vm: CanvasViewModel, uri: 
 
 /** Each of the group in hand's sub tools written as a file of its own into the folder the user
  * picked (Export tool group, as separate files). */
+/** Writes the export of [kind] into the folder [tree] as [name] (a batch export's file). */
+private suspend fun saveInFolder(context: Context, vm: CanvasViewModel, tree: Uri, name: String, kind: FileKind) {
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val folder = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                tree,
+                android.provider.DocumentsContract.getTreeDocumentId(tree),
+            )
+            val bytes = vm.session.fileBytes(kind)
+            val file = android.provider.DocumentsContract.createDocument(
+                context.contentResolver, folder, "application/octet-stream", name,
+            ) ?: return@withContext "no file"
+            context.contentResolver.openOutputStream(file, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
+            null
+        } catch (e: SessionException) {
+            e.message
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: SecurityException) {
+            e.message
+        } catch (e: IllegalArgumentException) {
+            e.message
+        }
+    }
+    if (error != null) vm.session.tell("$name couldn't be saved: $error")
+    vm.session.savedInFolder(error == null)
+    vm.changed()
+}
+
 private suspend fun exportSubTools(context: Context, vm: CanvasViewModel, tree: Uri) {
     val error = withContext(Dispatchers.IO) {
         try {

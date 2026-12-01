@@ -6,6 +6,7 @@
 
 pub mod adjust;
 mod advanced;
+pub mod batch;
 mod build;
 pub mod dialog;
 pub mod draw;
@@ -55,6 +56,8 @@ pub enum FileKind {
     Webp,
     /// The big document form of PSD.
     Psb,
+    /// A PDF of the pages (File › Export multiple pages).
+    Pdf,
 }
 
 impl FileKind {
@@ -80,6 +83,7 @@ impl FileKind {
             FileKind::Tga => "tga",
             FileKind::Webp => "webp",
             FileKind::Psb => "psb",
+            FileKind::Pdf => "pdf",
             FileKind::Clip => crate::clip::EXTENSION,
         }
     }
@@ -136,6 +140,15 @@ pub enum UiRequest {
     /// Write each of the group in hand's sub tools (`Session::group_sub_tool_count`, its names and
     /// files) into a folder the user picks.
     ExportSubTools,
+    /// Pick a folder (Batch export's) and hand it to `Session::folder_chosen`.
+    ChooseFolder,
+    /// Write `Session::file_bytes(kind)` into `folder` (as `Session::folder_chosen` named it) as
+    /// a file named `name`, then tell `Session::saved_in_folder`.
+    SaveInFolder {
+        folder: String,
+        name: String,
+        kind: FileKind,
+    },
     Quit,
 }
 
@@ -286,6 +299,8 @@ pub struct Ui {
     duplicating: Option<FileKind>,
     /// The last export's settings (the dialog starts from them).
     pub(crate) export_options: crate::files::ExportOptions,
+    /// Batch export's last folder (the system's address for it, how it reads).
+    pub(crate) batch_folder: Option<(String, String)>,
     /// Every open document in the tab bar's order (empty while one alone is open; the shown one's
     /// entry holds no editor) and which is shown.
     pub(crate) tabs: Vec<DocTab>,
@@ -375,6 +390,7 @@ impl Ui {
             format: FileKind::Project,
             duplicating: None,
             export_options: crate::files::ExportOptions::default(),
+            batch_folder: None,
             tabs: Vec::new(),
             active_tab: 0,
             recent: Vec::new(),
@@ -558,6 +574,11 @@ impl Ui {
     /// Takes up the tool palette's slot `i` (as a press on it does; the apps' snapshots).
     pub fn take_slot(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
         self.select_slot(e, t, i);
+    }
+
+    /// Takes the comic tool's group `i` (as a press on its button does; the snapshots).
+    pub fn take_comic_group(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        self.activate(e, t, Hit::Group(i));
     }
 
     /// Takes the slot's sub tool `i` (as a press on its row does; the snapshots).
@@ -1609,6 +1630,33 @@ impl Ui {
             Action::ExportPsd => {
                 self.requests.push(UiRequest::ChooseExport { name: self.file_name(FileKind::Psd), kind: FileKind::Psd })
             }
+            Action::ExportPdf | Action::BatchExport => {
+                // measured: .pdf opens Batch export with PDF chosen; Batch export starts on PNG
+                let kind = if a == Action::ExportPdf { FileKind::Pdf } else { FileKind::Png };
+                let (folder, shown) = self.batch_folder.clone().map_or((None, String::new()), |(f, s)| (Some(f), s));
+                self.dialog = Some(Dialog::BatchExport(Box::new(batch::BatchExport {
+                    kind,
+                    folder,
+                    shown,
+                    prefix: self.name.clone(),
+                    waiting: false,
+                })));
+            }
+            Action::BatchFolder => self.requests.push(UiRequest::ChooseFolder),
+            Action::PreviewZoom(k) => {
+                let doc = e.document();
+                if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
+                    let picture = p.settings.options.out_size(doc.width, doc.height, doc.dpi);
+                    let view = batch::preview_view(Dialog::ExportPreview(p.clone()).rect_in(self.area));
+                    let now = batch::preview_zoom(p, view, picture, self.density);
+                    p.zoom = match k {
+                        0 => Some((now / 1.25).max(0.01)),
+                        1 => Some((now * 1.25).min(32.0)),
+                        2 => Some(1.0),
+                        _ => None,
+                    };
+                }
+            }
             Action::Preferences => {
                 self.dialog = Some(Dialog::preferences(
                     self.theme,
@@ -2059,15 +2107,37 @@ impl Ui {
                 }
             }
             Dialog::ExportSettings(x) => {
-                // kept for next time, then written where it was chosen to go
+                // kept for next time; then the preview when asked (measured: a PDF has none), or
+                // written where it was chosen to go
                 self.export_options = x.options.clone();
-                self.requests.push(UiRequest::Save {
-                    name: x.name,
-                    kind: x.kind,
-                    ask: false,
-                    location: Some(x.location),
-                });
+                if x.options.preview && x.kind != FileKind::Pdf {
+                    self.dialog =
+                        Some(Dialog::ExportPreview(Box::new(batch::PreviewDialog { settings: *x, zoom: None })));
+                } else {
+                    self.finish_export(*x);
+                }
             }
+            Dialog::ExportPreview(p) => {
+                self.images.set_export(None);
+                self.finish_export(p.settings);
+            }
+            Dialog::PdfInfo(p) => {
+                // the PDF's information kept for next time too
+                self.export_options = p.settings.options.clone();
+                if let Some(folder) = p.settings.batch.clone() {
+                    let name = batch::batch_file_name(&p.settings.name, FileKind::Pdf);
+                    self.requests.push(UiRequest::SaveInFolder { folder, name, kind: FileKind::Pdf });
+                }
+            }
+            Dialog::BatchExport(mut b) => match b.folder.clone() {
+                // no folder yet: one is picked first, then it goes on
+                None => {
+                    b.waiting = true;
+                    self.dialog = Some(Dialog::BatchExport(b));
+                    self.requests.push(UiRequest::ChooseFolder);
+                }
+                Some(folder) => self.batch_settings(e, &b, folder),
+            },
             Dialog::ExportTools { as_group } => {
                 if as_group {
                     let name = e.tools().group().map_or_else(|| "Tool group".to_owned(), |g| g.name.clone());
@@ -2274,6 +2344,63 @@ impl Ui {
         self.bump();
     }
 
+    /// Batch export's OK with a folder chosen: the format's export settings are asked next
+    /// (measured).
+    fn batch_settings(&mut self, e: &Editor, b: &batch::BatchExport, folder: String) {
+        self.batch_folder = Some((folder.clone(), b.shown.clone()));
+        let d = e.document();
+        self.dialog = Some(Dialog::ExportSettings(Box::new(dialog::ExportSettings {
+            kind: b.kind,
+            name: b.prefix.clone(),
+            location: String::new(),
+            options: self.export_options.clone(),
+            doc: (d.width, d.height, d.dpi),
+            batch: Some(folder),
+        })));
+    }
+
+    /// An export's settings (and preview) done: a batch's PDF asks its information next; the
+    /// rest are written (a batch's into its folder, measured names).
+    fn finish_export(&mut self, x: dialog::ExportSettings) {
+        match x.batch.clone() {
+            Some(_) if x.kind == FileKind::Pdf => {
+                self.dialog = Some(Dialog::PdfInfo(Box::new(batch::PdfDialog { settings: x })));
+            }
+            Some(folder) => {
+                let name = batch::batch_file_name(&x.name, x.kind);
+                self.requests.push(UiRequest::SaveInFolder { folder, name, kind: x.kind });
+            }
+            None => self.requests.push(UiRequest::Save {
+                name: x.name,
+                kind: x.kind,
+                ask: false,
+                location: Some(x.location),
+            }),
+        }
+    }
+
+    /// A folder was picked (Batch export's): `location` the system's address for it, `shown` how
+    /// it reads. A batch waiting for it goes on.
+    pub fn folder_chosen(&mut self, e: &Editor, location: &str, shown: &str) {
+        if let Some(Dialog::BatchExport(b)) = self.dialog.as_mut() {
+            b.folder = Some(location.to_owned());
+            b.shown = shown.to_owned();
+            if b.waiting {
+                let b = (**b).clone();
+                self.batch_settings(e, &b, location.to_owned());
+            }
+        }
+        self.bump();
+    }
+
+    /// A batch's file was written (or not): measured, it says so when done.
+    pub fn saved_in_folder(&mut self, ok: bool) {
+        if ok {
+            self.dialog = Some(Dialog::Message("The batch export is complete.".to_owned()));
+        }
+        self.bump();
+    }
+
     /// An export of `kind` is to go to `location` (named `name`): its settings are asked
     /// (measured: after the file is chosen), starting from the last export's.
     pub fn export_chosen(&mut self, e: &Editor, name: &str, location: &str, kind: FileKind) {
@@ -2287,6 +2414,7 @@ impl Ui {
             location: location.to_owned(),
             options: self.export_options.clone(),
             doc: (d.width, d.height, d.dpi),
+            batch: None,
         })));
         self.bump();
     }

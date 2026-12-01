@@ -465,6 +465,7 @@ fn requests(session: &Session, state: &mut UiState) {
                     FileKind::Tga => "Targa",
                     FileKind::Webp => "WebP",
                     FileKind::Psb => "Photoshop Big Document",
+                    FileKind::Pdf => "PDF",
                     _ => "Photoshop Document",
                 };
                 let picked =
@@ -484,6 +485,28 @@ fn requests(session: &Session, state: &mut UiState) {
                     }
                     Err(e) => session.tell(e.to_string()),
                 }
+            }
+            UiRequest::ChooseFolder => {
+                let Some(folder) = rfd::FileDialog::new().pick_folder() else { continue };
+                let shown = folder.to_string_lossy().into_owned();
+                session.folder_chosen(shown.clone(), shown);
+            }
+            UiRequest::SaveInFolder { folder, name, kind } => {
+                let path = std::path::Path::new(&folder).join(&name);
+                let ok = match session.file_bytes(kind) {
+                    Ok(bytes) => match write_whole(&path, &bytes) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            session.tell(format!("{name} couldn't be saved: {e}"));
+                            false
+                        }
+                    },
+                    Err(e) => {
+                        session.tell(e.to_string());
+                        false
+                    }
+                };
+                session.saved_in_folder(ok);
             }
             UiRequest::ExportSubTools => {
                 let Some(folder) = rfd::FileDialog::new().pick_folder() else { continue };
@@ -551,6 +574,7 @@ fn requests(session: &Session, state: &mut UiState) {
                             FileKind::Tga => "Targa",
                             FileKind::Webp => "WebP",
                             FileKind::Psb => "Photoshop Big Document",
+                            FileKind::Pdf => "PDF",
                             FileKind::Clip => ".clip",
                         };
                         let mut dialog =
