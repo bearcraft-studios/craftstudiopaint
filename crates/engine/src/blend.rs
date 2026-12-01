@@ -237,42 +237,65 @@ fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
     c.map(|v| (v - min) * s / (max - min))
 }
 
-/// The texture's effect on the paint's opacity `a` (0..1) by `mode`: `t` is the paper here (0..1,
-/// white where paint holds) and `density` how strongly it works (0..1).
-pub fn texture(mode: TextureMode, a: f32, t: f32, density: f32) -> f32 {
-    if a <= 0.0 {
+/// How much a textured stroke's plain paint is strengthened (measured: with a paper on, even at
+/// density 1, a stroke of a tip of hardness 50 shows 1.5 times its density, clipped; a hard tip's
+/// shows as it is). Between, straight by the tip's hardness (1..100); softer tips as at 50 (not
+/// measured).
+pub fn texture_gain(hardness: f32) -> f32 {
+    let h = if hardness.is_finite() { hardness.clamp(1.0, 100.0) } else { 100.0 };
+    if h <= 50.0 { 1.5 } else { 1.5 - 0.5 * (h - 50.0) / 50.0 }
+}
+
+/// The paint's opacity through a paper texture (measured: the ten modes on a soft stroke, each
+/// pixel's density `d` (0..1, the stroke as it builds up untextured) against the paper there `t`
+/// (0..1, white where paint holds)). At `strength` 0 the stroke shows its density strengthened by
+/// `gain` ([`texture_gain`]); the texture takes away straight in proportion to its strength.
+pub fn texture(mode: TextureMode, d: f32, t: f32, strength: f32, gain: f32) -> f32 {
+    if !(d.is_finite() && d > 0.0) {
         return 0.0;
     }
-    let t = t.clamp(0.0, 1.0);
+    let (d, t) = (d.min(1.0), if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 });
+    let plain = (d * if gain.is_finite() { gain.max(0.0) } else { 1.0 }).min(1.0);
     let textured = match mode {
-        TextureMode::Normal => a * t,
-        TextureMode::Multiply => a * t * t,
-        TextureMode::Subtract => (a - (1.0 - t)).max(0.0),
-        TextureMode::Compare => a.min(t),
-        // the paper shows most where the paint thins, at a soft stroke's rim
-        TextureMode::Outline => a * (t + (1.0 - t) * a * a),
-        TextureMode::Overlay => hard_light(t, a),
-        TextureMode::ColorDodge => color_dodge(a, 1.0 - t).min(a.max(t) * 2.0).min(1.0),
-        TextureMode::ColorBurn => color_burn(a, t),
-        TextureMode::HardMix => {
-            if a + t >= 1.25 {
-                a
+        TextureMode::Normal => d * (t + 0.5),
+        TextureMode::Multiply => d * t,
+        TextureMode::Subtract => d - (1.0 - t),
+        TextureMode::Compare => d.min(t),
+        // outline and hard mix measured alike: the paper's dark parts eat the stroke's thin rim
+        TextureMode::Outline | TextureMode::HardMix => 2.0 * d + t - 1.0,
+        TextureMode::Overlay => {
+            if d < 0.5 {
+                2.0 * d * t
             } else {
+                1.0 - 2.0 * (1.0 - d) * (1.0 - t)
+            }
+        }
+        TextureMode::ColorDodge => {
+            if t >= 1.0 {
+                1.0
+            } else {
+                d / (1.0 - t)
+            }
+        }
+        TextureMode::ColorBurn => {
+            if t <= 0.0 {
                 0.0
-            }
-        }
-        // only at the edges: the paper decides where the thinning paint stops
-        TextureMode::Height => {
-            if a >= 1.0 - t * 0.999 {
-                a
             } else {
-                a * (a / (1.0 - t * 0.999)).powi(4)
+                1.0 - (1.0 - d) / t
             }
         }
+        // the stroke made solid but where its thin rim meets the paper's light parts
+        TextureMode::Height => HEIGHT_RISE * d - HEIGHT_PAPER * t + HEIGHT_SHIFT,
     };
-    let d = density.clamp(0.0, 1.0);
-    (a + (textured.clamp(0.0, 1.0) - a) * d).clamp(0.0, 1.0)
+    let k = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
+    (plain + (textured.clamp(0.0, 1.0) - plain) * k).clamp(0.0, 1.0)
 }
+
+/// The height mode's rise with the stroke's density, the paper's weight and the shift (fitted: 1.8
+/// levels off at the rim).
+const HEIGHT_RISE: f32 = 9.5;
+const HEIGHT_PAPER: f32 = 0.75;
+const HEIGHT_SHIFT: f32 = 0.2;
 
 /// The paper value with the texture's brightness and contrast (-100..100 each), inverted and
 /// emphasised as asked.
@@ -288,38 +311,44 @@ pub fn adjust_paper(t: f32, brightness: f32, contrast: f32, invert: bool, emphas
     v.clamp(0.0, 1.0)
 }
 
-/// The second brush's coverage `d` overlaid on the main one's `a` by `mode`, as a blending mode
-/// works on two greys: normal lays it over (where either brush went), multiply masks the main
-/// stroke by it, subtract carves it out (height a little less), and so on.
+/// The second brush's coverage `d` over the main stroke's opacity `a` by `mode`, as blending modes
+/// work on two greys with the main stroke beneath (measured, all thirteen on a hard and a soft main
+/// stroke): normal keeps the main stroke, multiply, darken and linear burn leave the second's grain
+/// inside it, subtract carves it out; nothing shows where the main stroke didn't go.
 pub fn dual(mode: DualMode, a: f32, d: f32) -> f32 {
     let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
     let d = if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.0 };
+    if a <= 0.0 {
+        return 0.0;
+    }
     let v = match mode {
-        DualMode::Normal => d + a * (1.0 - d),
+        DualMode::Normal => a,
         DualMode::Multiply => a * d,
         DualMode::AddGlow => a + d,
         DualMode::Subtract => a - d,
         DualMode::Darken => a.min(d),
         DualMode::Lighten => a.max(d),
         DualMode::Screen => a + d - a * d,
-        DualMode::Overlay => hard_light(d, a),
+        DualMode::Overlay => {
+            if a < 0.5 {
+                2.0 * a * d
+            } else {
+                1.0 - 2.0 * (1.0 - a) * (1.0 - d)
+            }
+        }
         DualMode::ColorDodge => color_dodge(a, d),
+        // where the second brush left nothing, nothing (measured: its faintest specks show solid)
         DualMode::ColorBurn => {
-            if a <= 0.0 {
+            if d <= 0.0 {
                 0.0
             } else {
-                color_burn(a, d)
+                1.0 - ((1.0 - a) / d).min(1.0)
             }
         }
         DualMode::LinearBurn => a + d - 1.0,
-        DualMode::HardMix => {
-            if a > 0.0 && a + d >= 1.0 {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        DualMode::LinearHeight => a - d * 0.5,
+        DualMode::HardMix => 2.0 * a + d - 1.0,
+        // the main stroke's rim doubled (measured; inside it, solid)
+        DualMode::LinearHeight => 2.0 * a,
     };
     v.clamp(0.0, 1.0)
 }
@@ -459,50 +488,80 @@ mod tests {
 
     #[test]
     fn textures_work_on_the_paint() {
-        // no density: no effect; full density with normal: the paper's value
-        assert_eq!(texture(TextureMode::Normal, 0.8, 0.2, 0.0), 0.8);
-        assert!((texture(TextureMode::Normal, 1.0, 0.25, 1.0) - 0.25).abs() < 1e-5);
-        assert!((texture(TextureMode::Subtract, 1.0, 0.75, 1.0) - 0.75).abs() < 1e-5);
-        assert_eq!(texture(TextureMode::Subtract, 0.3, 0.5, 1.0), 0.0);
-        assert!((texture(TextureMode::Compare, 0.6, 0.4, 1.0) - 0.4).abs() < 1e-5);
-        // outline: strong paint keeps more of itself in the paper's dark parts than thin paint
-        let solid = texture(TextureMode::Outline, 1.0, 0.0, 1.0);
-        let thin = texture(TextureMode::Outline, 0.3, 0.0, 1.0) / 0.3;
-        assert!(solid > thin);
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        // no strength: the density strengthened by the gain, clipped
+        assert!(close(texture(TextureMode::Normal, 0.4, 0.2, 0.0, 1.5), 0.6));
+        assert!(close(texture(TextureMode::Normal, 0.8, 0.2, 0.0, 1.5), 1.0));
+        assert!(close(texture(TextureMode::Multiply, 0.4, 0.9, 0.0, 1.0), 0.4));
+        // full strength, as measured: normal d (t + 1/2), multiply d t, subtract d - (1 - t),
+        // compare the lower, outline and hard mix 2d + t - 1, overlay, dodge, burn
+        assert!(close(texture(TextureMode::Normal, 1.0, 0.25, 1.0, 1.5), 0.75));
+        assert!(close(texture(TextureMode::Normal, 0.3, 0.5, 1.0, 1.5), 0.3));
+        assert!(close(texture(TextureMode::Multiply, 0.5, 0.5, 1.0, 1.5), 0.25));
+        assert!(close(texture(TextureMode::Subtract, 1.0, 0.75, 1.0, 1.5), 0.75));
+        assert_eq!(texture(TextureMode::Subtract, 0.3, 0.5, 1.0, 1.5), 0.0);
+        assert!(close(texture(TextureMode::Compare, 0.3, 0.9, 1.0, 1.5), 0.3));
+        assert!(close(texture(TextureMode::Compare, 0.9, 0.4, 1.0, 1.5), 0.4));
+        assert!(close(texture(TextureMode::Outline, 0.4, 0.5, 1.0, 1.5), 0.3));
+        assert_eq!(
+            texture(TextureMode::Outline, 0.4, 0.5, 1.0, 1.5),
+            texture(TextureMode::HardMix, 0.4, 0.5, 1.0, 1.5)
+        );
+        assert!(close(texture(TextureMode::Overlay, 0.25, 0.5, 1.0, 1.5), 0.25));
+        assert!(close(texture(TextureMode::ColorDodge, 0.3, 0.5, 1.0, 1.5), 0.6));
+        assert!(close(texture(TextureMode::ColorBurn, 0.5, 0.8, 1.0, 1.5), 0.375));
+        // height: solid inside, the paper's light parts eating only the thin rim
+        assert_eq!(texture(TextureMode::Height, 0.5, 1.0, 1.0, 1.5), 1.0);
+        assert!(texture(TextureMode::Height, 0.05, 0.9, 1.0, 1.5) < texture(TextureMode::Height, 0.05, 0.1, 1.0, 1.5));
+        // half strength: half of what full strength takes away
+        let (full, none) = (texture(TextureMode::Multiply, 0.6, 0.5, 1.0, 1.0), 0.6);
+        assert!(close(texture(TextureMode::Multiply, 0.6, 0.5, 0.5, 1.0), (full + none) / 2.0));
         for m in TextureMode::ALL {
-            for (a, t) in [(0.0, 0.5), (0.5, 0.0), (1.0, 1.0), (0.7, 0.3)] {
-                let v = texture(m, a, t, 0.8);
-                assert!((0.0..=1.0).contains(&v), "{m:?}");
-                // white paper never takes paint away... except the modes that sharpen
-                if t == 1.0 && !matches!(m, TextureMode::HardMix) {
-                    assert!(v >= a - 1e-4, "{m:?} {a} {v}");
-                }
+            for (d, t) in [(0.0, 0.5), (0.5, 0.0), (1.0, 1.0), (0.7, 0.3), (f32::NAN, 0.5), (0.5, f32::NAN)] {
+                let v = texture(m, d, t, 0.8, 1.5);
+                assert!((0.0..=1.0).contains(&v), "{m:?} {v}");
             }
+            assert_eq!(texture(m, 0.0, 1.0, 1.0, 1.5), 0.0, "{m:?}");
         }
+        assert_eq!(texture_gain(100.0), 1.0);
+        assert_eq!(texture_gain(50.0), 1.5);
+        assert_eq!(texture_gain(1.0), 1.5);
+        assert!((texture_gain(75.0) - 1.25).abs() < 1e-6);
         assert_eq!(adjust_paper(0.2, 0.0, 0.0, true, false), 0.8);
         assert!(adjust_paper(0.5, 50.0, 0.0, false, false) > 0.99);
         assert!(adjust_paper(0.6, 0.0, 100.0, false, false) > 0.9);
     }
 
     #[test]
-    fn the_second_brush_overlays_the_main_one_by_its_mode() {
-        // multiply masks the main stroke; normal lays the second over it, where either went
-        assert_eq!(dual(DualMode::Multiply, 0.8, 0.5), 0.4);
-        assert_eq!(dual(DualMode::Multiply, 0.0, 1.0), 0.0);
-        assert_eq!(dual(DualMode::Normal, 0.0, 0.7), 0.7);
-        assert!((dual(DualMode::Normal, 0.5, 0.5) - 0.75).abs() < 1e-6);
-        assert_eq!(dual(DualMode::Darken, 0.8, 0.5), 0.5);
-        assert_eq!(dual(DualMode::Lighten, 0.2, 0.5), 0.5);
-        // subtract carves the second out; height carves less
-        assert!((dual(DualMode::Subtract, 0.9, 0.4) - 0.5).abs() < 1e-6);
-        assert!(dual(DualMode::LinearHeight, 0.9, 0.4) > dual(DualMode::Subtract, 0.9, 0.4));
+    fn the_second_brush_works_on_the_main_one_by_its_mode() {
+        // as measured: normal keeps the main stroke whatever the second does
+        assert_eq!(dual(DualMode::Normal, 0.6, 0.0), 0.6);
+        assert_eq!(dual(DualMode::Normal, 0.6, 0.9), 0.6);
+        // multiply, darken and linear burn leave the second's grain inside a solid main stroke
+        assert_eq!(dual(DualMode::Multiply, 1.0, 0.4), 0.4);
+        assert_eq!(dual(DualMode::Darken, 1.0, 0.4), 0.4);
+        assert!((dual(DualMode::LinearBurn, 1.0, 0.4) - 0.4).abs() < 1e-6);
+        // subtract carves it out
+        assert!((dual(DualMode::Subtract, 1.0, 0.4) - 0.6).abs() < 1e-6);
+        // where the second left nothing: overlay and hard mix keep only the main's inner part,
+        // height doubles the rim, colour burn shows nothing, the rest the main stroke
+        assert_eq!(dual(DualMode::Overlay, 0.4, 0.0), 0.0);
+        assert!((dual(DualMode::Overlay, 0.75, 0.0) - 0.5).abs() < 1e-6);
+        assert!((dual(DualMode::HardMix, 0.75, 0.0) - 0.5).abs() < 1e-6);
+        assert!((dual(DualMode::LinearHeight, 0.3, 0.0) - 0.6).abs() < 1e-6);
+        assert_eq!(dual(DualMode::ColorBurn, 0.7, 0.0), 0.0);
+        assert_eq!(dual(DualMode::ColorBurn, 1.0, 0.05), 1.0);
+        for m in [DualMode::AddGlow, DualMode::Lighten, DualMode::Screen, DualMode::ColorDodge] {
+            assert!((dual(m, 0.45, 0.0) - 0.45).abs() < 1e-6, "{m:?}");
+            assert_eq!(dual(m, 1.0, 0.5), 1.0, "{m:?}");
+        }
         for m in DualMode::ALL {
-            for (a, d) in [(0.6, 0.7), (0.0, 0.0), (1.0, 1.0), (0.3, 0.0)] {
+            for (a, d) in [(0.6, 0.7), (0.0, 0.0), (1.0, 1.0), (0.3, 0.0), (f32::NAN, 0.2)] {
                 let v = dual(m, a, d);
                 assert!((0.0..=1.0).contains(&v), "{m:?} {v}");
             }
-            // nothing from neither brush
-            assert_eq!(dual(m, 0.0, 0.0), 0.0, "{m:?}");
+            // nothing where the main stroke didn't go
+            assert_eq!(dual(m, 0.0, 0.8), 0.0, "{m:?}");
         }
     }
 

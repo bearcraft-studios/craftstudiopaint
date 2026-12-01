@@ -166,3 +166,57 @@ fn dump_fit_strips() {
         write(&dir, &format!("edge_{w}_{o}_{dk}_{op}"), &layer);
     }
 }
+
+/// The texture and second brush runs' strokes: a soft round tip of 80 px (hardness 50), black on a
+/// clear layer 160 px high, the line along y 80 from x 100 to 900 at 300 px/s.
+#[test]
+#[ignore]
+fn dump_mode_strips() {
+    let Some(dir) = std::env::var_os("FIT_OUT") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    let (w, h) = (1000u32, 160u32);
+    let run = |s: &BrushSettings, name: &str| {
+        let mut layer = Raster::new(w, h);
+        let mut e = StrokeEngine::new(s, Rgba::BLACK, Rgba::WHITE, 1.0, 7);
+        let mut p = StrokePaint::new(&layer, s, Rgba::BLACK, 7);
+        let n = (800.0f32 / 300.0 * 200.0).round() as usize;
+        for i in 0..=n {
+            let x = 100.0 + 800.0 * i as f32 / n as f32;
+            let dabs = e.add(Sample::new(x, 80.0, 1.0, f64::from(i as f32 / 200.0)));
+            p.paint(&dabs, &mut layer);
+        }
+        let end = e.finish();
+        match end.redo {
+            Some(all) => {
+                p.redo(&all, &mut layer);
+            }
+            None => {
+                p.paint(&end.more, &mut layer);
+            }
+        }
+        p.finish(&mut layer);
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                out.extend_from_slice(&layer.pixel(x, y));
+            }
+        }
+        std::fs::write(dir.join(format!("{name}.raw")), out).expect("written");
+    };
+    let mut soft = BrushSettings::round(80.0);
+    soft.tip.hardness = 50.0;
+    soft.correction.stabilization = 0;
+    run(&soft, "plain_soft50");
+    let mut hard = soft.clone();
+    hard.tip.hardness = 100.0;
+    run(&hard, "plain_hard");
+    // the same soft tip with a paper at its weakest (the runs' texture density 1)
+    let mut papered = soft.clone();
+    papered.texture = craftstudiopaint_engine::subtool::Texture {
+        paper: Some(craftstudiopaint_engine::materials::paper::ROUGH),
+        density: 1.0,
+        ..craftstudiopaint_engine::subtool::Texture::none()
+    };
+    run(&papered, "papered_soft50");
+}

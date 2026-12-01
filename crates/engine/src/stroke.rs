@@ -1013,10 +1013,18 @@ pub fn path_length(path: &[PathPoint]) -> f32 {
 
 /// The taper: where pressure was falling at the stroke's end, the line carries on past the lift,
 /// thinning to nothing, by up to `taper` / 10 of the length the fall would take (and at most four
-/// brush sizes). (The scale is a placeholder until measured.)
+/// brush sizes). Measured: nothing at any taper when the pen lifts with its pressure held, when the
+/// pressure has fallen slowly (to half over the last 30 % of a line) or all the way to nothing; so
+/// only a sudden fall just before the lift ([`TAPER_DROP`] within [`TAPER_WINDOW`], as a real pen's
+/// lift reports and a synthetic pen can't) carries on. (Its length is a placeholder.)
 pub fn taper_tail(path: &[PathPoint], taper: f32, size: f32) -> Vec<PathPoint> {
     let n = path.len();
     if !(taper.is_finite() && taper > 0.0) || n < 2 {
+        return Vec::new();
+    }
+    let Some(end) = path.last() else { return Vec::new() };
+    let before = path.iter().rev().find(|p| end.time - p.time >= TAPER_WINDOW).or(path.first());
+    if before.is_none_or(|b| b.pressure - end.pressure < TAPER_DROP) {
         return Vec::new();
     }
     let (Some(last), Some(first)) = (path.last(), path.get(n.saturating_sub(6))) else { return Vec::new() };
@@ -1046,6 +1054,11 @@ pub fn taper_tail(path: &[PathPoint], taper: f32, size: f32) -> Vec<PathPoint> {
         })
         .collect()
 }
+
+/// How much the pressure must fall, and within how long before the lift, for the taper to carry the
+/// line on (seconds).
+pub const TAPER_DROP: f32 = 0.25;
+pub const TAPER_WINDOW: f64 = 0.02;
 
 /// The post correction: the path smoothed after the stroke (a Gaussian over a 1-pixel resampling,
 /// as wide as the strength says, wider on fast strokes and when zoomed out as the options say),
@@ -1623,27 +1636,30 @@ mod tests {
     }
 
     #[test]
-    fn the_taper_carries_a_falling_line_on() {
+    fn the_taper_carries_on_only_a_sudden_fall_before_the_lift() {
         let mut s = flat(10.0);
         s.correction.taper = 10.0;
         s.size_effector = Effector::pressure(0.0);
-        let mut e = engine(&s);
-        // pressure falling from 1 to 0.5 over the stroke's last part
-        for i in 0..=20 {
-            let p = if i < 10 { 1.0 } else { 1.0 - (i - 10) as f32 * 0.05 };
-            e.add(Sample::new(i as f32 * 2.0, 0.0, p, f64::from(i) * 0.01));
-        }
-        let end = e.finish();
-        let reach = end.more.iter().map(|d| d.x).fold(0.0f32, f32::max);
-        assert!(reach > 45.0, "{reach}");
-        // the tail thins
-        assert!(end.more.last().unwrap().radius < 1.0);
-        // steady pressure (a mouse): no tail
-        let mut e = engine(&s);
-        line(&mut e, 0.0, 40.0, 0.0, 2.0, 1000.0, 1.0);
-        assert!(e.finish().more.iter().all(|d| d.x <= 40.0 + 1e-3));
+        let reach_of = |s: &BrushSettings, pressures: &dyn Fn(usize) -> f32| {
+            let mut e = engine(s);
+            for i in 0..=20 {
+                e.add(Sample::new(i as f32 * 2.0, 0.0, pressures(i), f64::from(i as u32) * 0.01));
+            }
+            let end = e.finish();
+            (end.more.iter().map(|d| d.x).fold(0.0f32, f32::max), end.more.last().map(|d| d.radius))
+        };
+        // measured: held to the lift, falling slowly to half, falling to nothing: no tail
+        assert!(reach_of(&s, &|_| 1.0).0 <= 40.0 + 1e-3);
+        assert!(reach_of(&s, &|i| if i < 10 { 1.0 } else { 1.0 - (i - 10) as f32 * 0.05 }).0 <= 40.0 + 1e-3);
+        assert!(reach_of(&s, &|i| if i < 10 { 1.0 } else { 1.0 - (i - 10) as f32 * 0.1 }).0 <= 40.0 + 1e-3);
+        // a sudden fall in the last moment before the lift carries the line on, thinning
+        let (reach, last) = reach_of(&s, &|i| if i < 19 { 1.0 } else { 1.0 - (i - 18) as f32 * 0.3 });
+        assert!(reach > 41.0, "{reach}");
+        assert!(last.is_some_and(|r| r < 1.0));
         // taper 0: none
         s.correction.taper = 0.0;
+        let mut e = engine(&s);
+        line(&mut e, 0.0, 40.0, 0.0, 2.0, 1000.0, 1.0);
         assert!(taper_tail(e.path(), 0.0, 10.0).is_empty());
     }
 
