@@ -636,11 +636,14 @@ const fn button(icon: Icon, action: Action) -> CommandButton {
     CommandButton { icon, action, list: None }
 }
 
-/// The command bar's groups, left to right (what the app has of the measured bar).
-const COMMANDS: [&[CommandButton]; 5] = [
+/// The command bar's groups, left to right (measured: the menu, touch gestures and the companion
+/// app | new, open, save and its list | undo, redo | clear, fill, scale/rotate | flip | connect to a
+/// phone | support | the bar's settings; the buttons the app has no use for show greyed).
+const COMMANDS: [&[CommandButton]; 8] = [
     &[
         CommandButton { icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
         button(Icon::Touch, Action::TouchGestures),
+        button(Icon::AppLaunch, Action::Nothing),
     ],
     &[
         button(Icon::New, Action::New),
@@ -649,8 +652,15 @@ const COMMANDS: [&[CommandButton]; 5] = [
         CommandButton { icon: Icon::ChevronDown, action: Action::Nothing, list: Some(SAVE_MENU) },
     ],
     &[button(Icon::Undo, Action::Cmd(Command::Undo)), button(Icon::Redo, Action::Cmd(Command::Redo))],
-    &[button(Icon::Clear, Action::Clear), button(Icon::ToolFill, Action::Fill)],
+    &[
+        button(Icon::Clear, Action::Clear),
+        button(Icon::ToolFill, Action::Fill),
+        button(Icon::ScaleRotate, Action::Transform(0)),
+    ],
     &[button(Icon::FlipHorizontal, Action::Cmd(Command::FlipHorizontal))],
+    &[button(Icon::Phone, Action::Nothing)],
+    &[button(Icon::Question, Action::Nothing)],
+    &[button(Icon::BarSettings, Action::Nothing)],
 ];
 
 fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &Theme) {
@@ -679,7 +689,10 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
                     let enabled = match a {
                         Action::Cmd(Command::Undo) => e.can_undo(),
                         Action::Cmd(Command::Redo) => e.can_redo(),
-                        Action::Clear | Action::Fill => paintable,
+                        Action::Clear | Action::Fill | Action::Transform(0) => paintable,
+                        // measured: greyed while the document has nothing to save
+                        Action::Save => ui.unsaved(e),
+                        Action::Nothing => false,
                         _ => true,
                     };
                     (Hit::Act(a), lit, enabled)
@@ -1625,11 +1638,18 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     }
     let mut x = row.x + 18.0;
     out.clip(row);
+    // every tab shows its name when they all fit, the ones behind greyed; else those behind show
+    // their icons alone (measured: "Sub View", "Layer Properties", "History" named beside the
+    // front tab; the tool group's other two as icons)
+    let full = |p: &layout::Palette| 4.0 + 16.0 + 4.0 + text_width(p.name(), layout::TAB_TEXT) + 8.0;
+    let all: f32 = booth.tabs.iter().map(|p| full(p) + 2.0).sum();
+    // the last tab may run past the edge (measured: "History" cut by the dock's edge)
+    let last = booth.tabs.last().map_or(0.0, |p| full(p) / 2.0);
+    let named_all = x + all - last <= row.right();
     for (i, p) in booth.tabs.iter().enumerate() {
         let front = i == booth.front;
-        let label_w = text_width(p.name(), layout::TEXT);
-        let full = 4.0 + 16.0 + 4.0 + label_w + 8.0;
-        let w = if front && x + full <= row.right() { full } else { 28.0 };
+        let label_w = text_width(p.name(), layout::TAB_TEXT);
+        let w = if (front && x + full(p) <= row.right()) || named_all { full(p) } else { 28.0 };
         let tab = R::new(x, row.bottom() - layout::TAB_HEIGHT, w, layout::TAB_HEIGHT);
         out.rect(tab, th.bar);
         let colour = if front { th.text } else { th.text_disabled };
@@ -1643,7 +1663,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
             out.text(
                 R::new(tab.x + 24.0, tab.y, label_w + 4.0, tab.h - layout::TAB_BAND + 2.0),
                 p.name(),
-                layout::TEXT,
+                layout::TAB_TEXT,
                 colour,
                 Align::Left,
             );
@@ -1659,6 +1679,37 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
 fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &Theme) {
     let step = ui.work.metrics().strip_button;
     let mut y = r.y + layout::HEADER + layout::HEADER_LINE + 2.0;
+    // the desktop's strip at the right edge (measured): a button for each palette of the dock
+    // beside it (the shown ones lit; a press brings that palette forward), then the four
+    // material palettes (not built: greyed)
+    if col.booths.is_empty() && side == Side::Right {
+        let dock = ui.work.right.iter().enumerate().find(|(k, d)| *k != usize::from(c) && !d.booths.is_empty());
+        if let Some((k, dock)) = dock {
+            for (b, booth) in dock.booths.iter().enumerate() {
+                for (i, p) in booth.tabs.iter().enumerate() {
+                    let button = R::new(r.x + 2.0, y, r.w - 4.0, step);
+                    let hit = Hit::Tab { side, col: k as u8, booth: b as u8, tab: i as u8 };
+                    let shown = !dock.collapsed && booth.front == i;
+                    // measured: the shown palettes' buttons a lighter grey, not the chosen blue
+                    let fill = if shown || ui.hover == Some(hit) { th.hover } else { th.bar };
+                    out.rect(button, fill);
+                    out.outline(button, th.splitter, 1.0, 0.0);
+                    out.icon(button, palettes::tab_icon(*p), layout::ICON, th.icon);
+                    out.hit(button, hit);
+                    y += step;
+                }
+                y += layout::STRIP_GAP;
+            }
+        }
+        for icon in [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose] {
+            let button = R::new(r.x + 2.0, y, r.w - 4.0, step);
+            out.rect(button, th.bar);
+            out.outline(button, th.splitter, 1.0, 0.0);
+            out.icon(button, icon, layout::ICON, th.icon_disabled);
+            y += step;
+        }
+        return;
+    }
     for (b, booth) in col.booths.iter().enumerate() {
         for (i, p) in booth.tabs.iter().enumerate() {
             let button = R::new(r.x + 2.0, y, r.w - 4.0, step);

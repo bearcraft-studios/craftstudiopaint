@@ -203,6 +203,11 @@ impl R {
     }
 }
 
+/// How much bigger an icon's square is drawn than the ink it is asked for (our drawings' ink
+/// spans about three quarters of their square; measured on the tool palette: the reference's
+/// tool icons 27 px of ink at 150 %, ours 18 before).
+pub const GLYPH_SCALE: f32 = 1.35;
+
 /// The shapes of a frame being built and the rectangles that take the pointer (later ones on
 /// top).
 #[derive(Debug, Default)]
@@ -274,6 +279,9 @@ impl Out {
 
     /// `icon` `size` units square, centred in `r`.
     pub fn icon(&mut self, r: R, icon: Icon, size: f32, rgb: u32) {
+        // `size` is how far the drawing's ink reaches (measured: the reference's icons fill their
+        // slot; our drawings keep a margin inside their 24-unit square)
+        let size = size * GLYPH_SCALE;
         let b = r.centred(size, size);
         self.shapes.push(Shape::Glyph { x: b.x, y: b.y, w: b.w, h: b.h, icon, colour: opaque(rgb) });
     }

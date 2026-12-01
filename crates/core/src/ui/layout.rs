@@ -32,6 +32,11 @@ pub const SCROLL_BAR: f32 = 12.0;
 pub const ICON: f32 = 18.0;
 pub const SMALL_ICON: f32 = 14.0;
 pub const TEXT: f32 = 12.0;
+/// A palette tab's name (measured: "Tool Group" 68 px wide at 150 %, three quarters of the
+/// body text).
+pub const TAB_TEXT: f32 = 8.8;
+/// A sub tool's name in the tool group palette (measured: "Mechanical pencil" 142 px at 150 %).
+pub const SUB_TOOL_TEXT: f32 = 11.1;
 /// The gap a fitted canvas keeps from the canvas window's edges, on the side that binds
 /// (measured: 10 screen pixels at 150 %).
 pub const FIT_MARGIN: f32 = 20.0 / 3.0;
@@ -219,6 +224,8 @@ pub enum Palette {
     ColourHistory,
     ToolSlider,
     Navigator,
+    /// A reference picture beside the canvas (not built: shown empty).
+    SubView,
     Layer,
     LayerProperty,
     History,
@@ -238,6 +245,7 @@ impl Palette {
             Palette::ColourHistory => "Color History",
             Palette::ToolSlider => "Tool Slider",
             Palette::Navigator => "Navigator",
+            Palette::SubView => "Sub View",
             Palette::Layer => "Layer",
             Palette::LayerProperty => "Layer Properties",
             Palette::History => "History",
@@ -348,7 +356,7 @@ impl Workspace {
                     Column::new(
                         240.0,
                         vec![
-                            Booth::new(&[Palette::Navigator], Some(228.0)),
+                            Booth::new(&[Palette::Navigator, Palette::SubView], Some(228.0)),
                             Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None),
                         ],
                     ),

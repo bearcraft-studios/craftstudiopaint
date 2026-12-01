@@ -70,6 +70,21 @@ The rules for the interface's icons. Every one is our own drawing.
 | Clear | a page with a cross on it |
 | Fill | the Fill tool's bucket |
 | Flip horizontal | a solid triangle and its outline mirrored across a dashed line |
+| Open the companion app | a rounded window with an arrow leaving its corner |
+| Scale/Rotate | a square frame with handles at its corners and sides |
+| Connect to a phone | a handset's outline, a speaker line and a button |
+| Support | the Question icon: a round speech balloon with a question mark |
+| Command bar settings | a strip of three buttons over a cog |
+
+## The right icon strip
+
+| Control | Idea |
+|---|---|
+| Sub View | a framed picture: a sun and a hill |
+| A pattern material palette | a frame holding four small diamonds |
+| A body material palette | a standing figure |
+| A head material palette | a head and shoulders |
+| A pose material palette | a figure with an arm raised |
 
 ## Palettes
 

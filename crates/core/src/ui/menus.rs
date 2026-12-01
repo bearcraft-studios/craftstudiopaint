@@ -10,7 +10,7 @@ use crate::layers::LayerAction;
 
 /// The menu bar's titles, left to right.
 pub const TITLES: [&str; 10] =
-    ["File", "Edit", "Story", "Animation", "Layer", "Select", "View", "Filter", "Window", "Help"];
+    ["File", "Edit", "Story(P)", "Animation", "Layer", "Select", "View", "Filter", "Window", "Help"];
 
 /// One line of a menu.
 #[derive(Clone, Debug, PartialEq)]

@@ -167,6 +167,7 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::ColourHistory => Icon::TabColourHistory,
         Palette::ToolSlider => Icon::TabToolSettings,
         Palette::Navigator => Icon::TabNavigator,
+        Palette::SubView => Icon::TabSubView,
         Palette::Layer => Icon::TabLayer,
         Palette::LayerProperty => Icon::TabLayerProperty,
         Palette::History => Icon::TabHistory,
@@ -191,6 +192,8 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::ColourHistory => colour_history(out, ui, e, r, th),
         Palette::ToolSlider => tool_slider(out, ui, e, r, th),
         Palette::Navigator => navigator(out, ui, e, r, th),
+        // not built: its picture area empty
+        Palette::SubView => out.rect(r, th.surround),
         Palette::Layer => layer_palette(out, ui, e, r, th),
         Palette::LayerProperty => layer_property(out, ui, e, r, th),
         Palette::History => history(out, ui, e, r, th),
@@ -380,14 +383,16 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(R::new(b.x + 2.0, b.y + 2.0, 21.0, b.h - 4.0), c);
         }
         let group_icon = if comic { comic_group_icon(i as u8) } else { icon };
-        out.icon(
-            R::new(b.x + 3.0, b.y, 20.0, b.h),
-            group_icon,
-            SMALL_ICON,
-            if tile.is_some() { 0x4D4D4D } else { th.icon },
-        );
+        // measured: the group's icon 22 px and its name 11 units at 150 %
+        out.icon(R::new(b.x + 3.0, b.y, 20.0, b.h), group_icon, 15.0, if tile.is_some() { 0x4D4D4D } else { th.icon });
         out.clip(R::new(b.x + 26.0, b.y, b.w - 28.0, b.h));
-        out.text(R::new(b.x + 26.0, b.y, b.w - 28.0, b.h), name.clone(), TEXT, th.text, Align::Left);
+        out.text(
+            R::new(b.x + 26.0, b.y, b.w - 28.0, b.h),
+            name.clone(),
+            super::layout::SUB_TOOL_TEXT,
+            th.text,
+            Align::Left,
+        );
         out.unclip();
         out.hit(b, hit);
         x += w + 2.0;
@@ -466,12 +471,18 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             }
             (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
         }
-        let tw = text_width(&name, TEXT);
+        let tw = text_width(&name, super::layout::SUB_TOOL_TEXT);
         let label = R::new(row.right() - tw - 10.0, row.y + 16.0, tw + 6.0, 17.0);
         if i == chosen {
             out.rect_a(label, with_alpha(0x000000, 0.18), 0.0);
         }
-        out.text(R::new(label.x + 3.0, label.y, label.w - 3.0, label.h), name.clone(), TEXT, th.text, Align::Left);
+        out.text(
+            R::new(label.x + 3.0, label.y, label.w - 3.0, label.h),
+            name.clone(),
+            super::layout::SUB_TOOL_TEXT,
+            th.text,
+            Align::Left,
+        );
         out.hit(row, hit);
         if let Some((from, y)) = ui.reorder
             && from == i
@@ -983,8 +994,16 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let a = images::hue_angle(hue).to_radians();
     let mid = size / 2.0 * (1.0 - thickness / 2.0);
     let (hx, hy) = (ring.x + size / 2.0 + mid * a.cos(), ring.y + size / 2.0 + mid * a.sin());
-    out.ring(hx, hy, 4.5, 0x000000, 1.5);
-    out.ring(hx, hy, 3.0, 0xFFFFFF, 1.5);
+    // measured: a small box across the ring (22 x 12 px at 150 %), black then white
+    let (u, v) = (Vec2::new(a.cos(), a.sin()), Vec2::new(-a.sin(), a.cos()));
+    let c = Vec2::new(hx, hy);
+    let (hl, hw) = (size * 7.3 / 183.0, size * 3.9 / 183.0);
+    let box_corners = [c - u * hl - v * hw, c + u * hl - v * hw, c + u * hl + v * hw, c - u * hl + v * hw];
+    for (colour, width) in [(0x000000, 2.8), (0xFFFFFF, 1.3)] {
+        for (p, q) in box_corners.iter().zip(box_corners.iter().cycle().skip(1)) {
+            out.line(p.x, p.y, q.x, q.y, colour, width);
+        }
+    }
     let (mx, my) = (square.x + s * square.w, square.y + (1.0 - val) * square.h);
     out.ring(mx, my, 4.5, 0x000000, 1.0);
     out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
@@ -1313,13 +1332,29 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.vline(right - 40.0, r.y + 3.0, r.bottom() - 3.0, th.separator);
             continue;
         }
-        let field = R::new(r.x + 4.0, r.y + (r.h - 18.0) / 2.0, 50.0, 18.0);
-        out.rect(field, th.list);
-        out.text(R::new(field.x + 3.0, field.y, field.w - 4.0, field.h), value, TEXT - 1.0, th.text, Align::Left);
-        let wedge = R::new(field.right() + 2.0, field.y, 44.0, 18.0);
-        out.rect(wedge, th.track);
-        out.rect(R::new(wedge.x, wedge.y + 8.0, wedge.w * t.clamp(0.0, 1.0), 10.0), th.scroll_thumb);
-        out.rect(R::new(wedge.x + wedge.w * t.clamp(0.0, 1.0) - 1.0, wedge.y, 2.0, wedge.h), th.icon);
+        // measured at 150 %: one box 136 x 21 px with a light rim, the value inside at its left, a
+        // dark shape (the zoom a ramp rising to the right, the angle a hump) and a handle standing
+        // past the box's edges
+        let wedge = R::new(r.x + 4.0, r.y + (r.h - 14.0) / 2.0, 90.7, 14.0);
+        out.rect(wedge, th.bar);
+        let cols = 60;
+        for k in 0..cols {
+            let u = (k as f32 + 0.5) / cols as f32;
+            let fill = if i == 0 {
+                0.15 + 0.7 * u
+            } else {
+                (0.8 * (std::f32::consts::PI * ((u - 0.18) / 0.82).clamp(0.0, 1.0)).sin()).max(0.06)
+            };
+            let h = (wedge.h - 2.0) * fill;
+            let x = wedge.x + wedge.w * k as f32 / cols as f32;
+            out.rect(R::new(x, wedge.bottom() - 1.0 - h, wedge.w / cols as f32 + 0.05, h), NAV_SHAPE);
+        }
+        out.outline(wedge, NAV_RIM, 1.0 / 1.5, 0.0);
+        out.text(R::new(wedge.x + 3.0, wedge.y, wedge.w - 4.0, wedge.h), value, TEXT - 1.0, th.text, Align::Left);
+        let kx = wedge.x + wedge.w * t.clamp(0.0, 1.0);
+        let knob = R::new(kx - 2.0, wedge.y - 1.5, 4.0, wedge.h + 3.0);
+        out.rect(knob, NAV_KNOB);
+        out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
         out.hit(wedge, Hit::Slider(slider));
         let mut x = r.right() - 2.0 - buttons.len() as f32 * 23.0;
         for (icon, action, lights) in buttons.iter() {
@@ -1336,6 +1371,12 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
     }
 }
+
+/// The navigator's sliders (measured): the dark shape, the box's rim, the handle and its rim.
+const NAV_SHAPE: u32 = 0x313131;
+const NAV_RIM: u32 = 0x848484;
+const NAV_KNOB: u32 = 0x676767;
+const NAV_KNOB_RIM: u32 = 0x454545;
 
 fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
@@ -1355,12 +1396,22 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.icon(R::new(mode.right() - 17.0, mode.y, 16.0, mode.h), Icon::ChevronDown, 12.0, th.icon);
     out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
     let value_w = 40.0;
-    let slider = R::new(mode.right() + 6.0, top.y + 2.0, (top.right() - mode.right() - 12.0 - value_w).max(10.0), 17.0);
+    // measured: a bar 13 px tall at 150 %, its handle 29 px
+    let slider = R::new(mode.right() + 6.0, top.y + 6.0, (top.right() - mode.right() - 12.0 - value_w).max(10.0), 8.7);
+    // measured: the checks fading to white along the bar whatever the value, the handle a light
+    // bar standing at the value
     out.checker(slider, 4.0, th.checker_a, th.checker_b);
+    let steps = 32;
+    for k in 0..steps {
+        let u = (k as f32 + 0.5) / steps as f32;
+        let x = slider.x + slider.w * k as f32 / steps as f32;
+        out.rect_a(R::new(x, slider.y, slider.w / steps as f32 + 0.05, slider.h), with_alpha(0xF4F4F4, 0.5 * u), 0.0);
+    }
     let t = p.opacity / 100.0;
-    out.rect_a(R::new(slider.x, slider.y, slider.w * t, slider.h), with_alpha(th.track_fill, 0.85), 0.0);
-    out.rect(R::new(slider.x + slider.w * t - 1.0, slider.y, 2.0, slider.h), th.text);
-    out.hit(slider, Hit::Slider(SliderId::LayerOpacity));
+    let knob = R::new(slider.x + slider.w * t - 2.0, top.y + 1.0, 4.0, 19.0);
+    out.rect(knob, NAV_KNOB);
+    out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
+    out.hit(R::new(slider.x, top.y, slider.w, top.h), Hit::Slider(SliderId::LayerOpacity));
     out.text(
         R::new(slider.right(), top.y, value_w - 12.0, top.h),
         format!("{:.0}", p.opacity),

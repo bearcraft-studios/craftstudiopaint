@@ -401,9 +401,9 @@ pub fn stroke_preview(
     background: Option<u32>,
 ) -> Vec<u8> {
     let mut s = settings.clone();
-    // a size the picture can show: a third of the brush's own, between a hairline and a third of
-    // its height (the previews are drawn small, as measured)
-    let size = (settings.size_px() / 3.0).clamp(1.5, height as f32 * 0.33);
+    // the brush's own size, between a hairline and a third of the picture's height (measured:
+    // the pencil's 10 px drawn 10 px wide, the chalk's capped about 16 px at 150 %)
+    let size = settings.size_px().clamp(1.5, height as f32 * 0.33);
     s.set_size_px(size);
     let (w, h) = (width as f32, height as f32);
     let n = 48;
@@ -411,7 +411,8 @@ pub fn stroke_preview(
         .map(|k| {
             let t = k as f32 / n as f32;
             let x = w * (0.08 + 0.84 * t);
-            let y = h * (0.5 + 0.22 * (t * std::f32::consts::TAU).sin());
+            // measured: from the middle up first, down, and up again at the end
+            let y = h * (0.5 - 0.2 * (t * std::f32::consts::TAU).sin());
             let pressure = (0.25 + 0.75 * (t * std::f32::consts::PI).sin()).clamp(0.0, 1.0);
             PathPoint {
                 x,

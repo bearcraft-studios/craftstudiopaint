@@ -874,6 +874,59 @@ def launcher_settings():
     return out
 
 
+def app_launch():
+    # a rounded window with an arrow leaving its top right corner (another app opened)
+    out = line([(13, 4.5), (5.5, 4.5), (4.5, 5.5), (4.5, 18.5), (5.5, 19.5), (18.5, 19.5), (19.5, 18.5), (19.5, 11)])
+    out += [cap((11, 13), (19.5, 4.5)), cap((14, 4.5), (19.5, 4.5)), cap((19.5, 4.5), (19.5, 10))]
+    return out
+
+
+def phone():
+    # a handset: a tall rounded outline, a speaker line at its top and a button at its foot
+    return frame(7, 3, 17, 21, 0.8) + [cap((10.5, 5.8), (13.5, 5.8), 0.6), dot((12, 18.2), 1.1)]
+
+
+def bar_settings():
+    # a strip of three buttons over a cog (the command bar's own settings)
+    out = frame(3, 4, 21, 10, 0.7)
+    out += [cap((9, 4.5), (9, 9.5), 0.6), cap((15, 4.5), (15, 9.5), 0.6)]
+    out += [ring((12, 16.5), 2.6, 0.9)]
+    for a in range(0, 360, 60):
+        t = math.radians(a)
+        out.append(cap((12 + 3.4 * math.cos(t), 16.5 + 3.4 * math.sin(t)), (12 + 4.8 * math.cos(t), 16.5 + 4.8 * math.sin(t)), 0.9))
+    return out
+
+
+def tab_sub_view():
+    # a framed picture: a sun and a hill (a reference picture beside the canvas)
+    return frame(3, 5, 21, 19, 0.8) + [dot((8.5, 9.5), 1.6), poly([(5, 17), (10, 12), (13, 15), (16, 11.5), (19.5, 17)], 0.4)]
+
+
+def material_pattern():
+    # a tile of a pattern: a frame holding four small diamonds
+    out = frame(4, 4, 20, 20, 0.8)
+    for cx, cy in ((9, 9), (15, 9), (9, 15), (15, 15)):
+        out.append(poly([(cx, cy - 2), (cx + 2, cy), (cx, cy + 2), (cx - 2, cy)]))
+    return out
+
+
+def material_body():
+    # a standing figure: a head, a body and legs apart
+    return [dot((12, 5), 2.2), cap((12, 8.5), (12, 14)), cap((7.5, 10), (16.5, 10)), cap((12, 14), (9, 20.5)),
+            cap((12, 14), (15, 20.5))]
+
+
+def material_head():
+    # a head and shoulders
+    return [ring((12, 9), 4.6), arc((12, 22), 7.5, 200, 340)]
+
+
+def material_pose():
+    # a figure with an arm raised
+    return [dot((11, 5), 2.2), cap((11, 8.5), (11, 14)), cap((11, 10), (6.5, 12.5)), cap((11, 10), (16.5, 5.5)),
+            cap((11, 14), (8, 20.5)), cap((11, 14), (15.5, 19))]
+
+
 def unlocked():
     return [box(5, 11, 19, 20, 1.2), arc((12, 11), 4.2, 180, 300)] + cut(dot((12, 15.5), 1.4))
 
@@ -1039,6 +1092,11 @@ ICONS = [
     ('Deselect', deselect), ('Crop', crop), ('Invert', invert), ('Expand', expand), ('Shrink', shrink),
     ('DeleteOutside', delete_outside), ('CutPaste', cut_paste), ('CopyPaste', copy_paste),
     ('ScaleRotate', scale_rotate), ('LauncherSettings', launcher_settings),
+    # the command bar's other buttons
+    ('AppLaunch', app_launch), ('Phone', phone), ('BarSettings', bar_settings),
+    # the right icon strip's other palettes
+    ('TabSubView', tab_sub_view), ('MaterialPattern', material_pattern), ('MaterialBody', material_body),
+    ('MaterialHead', material_head), ('MaterialPose', material_pose),
     # the advanced settings, sub tool management, correction layers, rulers
     ('Wrench', wrench), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
     # the colour set's foot
