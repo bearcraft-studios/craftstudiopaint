@@ -71,9 +71,15 @@ pub fn composite(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, noise: f32) ->
             if da <= 0.0 {
                 return dst;
             }
+            // measured on greys: black burn takes away the colour's distance from white, white
+            // burn adds it (a linear burn and its mirror), the colour first faded toward white by
+            // the opacity and the result then laid at it (half opacity: a quarter of the change)
             let under = straight(dst);
             let black = mode == BlendMode::BlackBurn;
-            let burnt = zip3(under, rgb, |u, s| if black { (u + s - 1.0).max(0.0) } else { (u + s).min(1.0) });
+            let burnt = zip3(under, rgb, |u, s| {
+                let d = a * (1.0 - s);
+                if black { (u - d).max(0.0) } else { (u + d).min(1.0) }
+            });
             let out = zip3(under, burnt, |u, b| u + (b - u) * a);
             return [out[0] * da, out[1] * da, out[2] * da, da];
         }
@@ -477,6 +483,15 @@ mod tests {
         assert_eq!(composite(BlendMode::BlackBurn, [0.0; 4], RED, 1.0, 0.0), [0.0; 4]);
         assert!(composite(BlendMode::BlackBurn, GREY, [0.5; 3], 1.0, 0.0)[0] < 0.01);
         assert!(composite(BlendMode::WhiteBurn, GREY, [0.5; 3], 1.0, 0.0)[0] > 0.99);
+        // measured (levels of 255): a colour of 191 burnt into 153 gives 89, into 102 at half
+        // opacity 86; whitened into 102 gives 166, at half opacity 118
+        let g = |v: f32| [v, v, v, 1.0];
+        let c = [191.0 / 255.0; 3];
+        let at = |m, base: f32, op: f32| composite(m, g(base / 255.0), c, op, 0.0)[0] * 255.0;
+        assert!((at(BlendMode::BlackBurn, 153.0, 1.0) - 89.0).abs() < 1.0);
+        assert!((at(BlendMode::BlackBurn, 102.0, 0.5) - 86.0).abs() < 1.0);
+        assert!((at(BlendMode::WhiteBurn, 102.0, 1.0) - 166.0).abs() < 1.0);
+        assert!((at(BlendMode::WhiteBurn, 102.0, 0.5) - 118.0).abs() < 1.0);
     }
 
     #[test]
