@@ -844,6 +844,31 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             e.hover_at(Some(c + Vec2::new(200.0, 75.0)));
         });
     }
+    if scene == "tabs" || scene == "quit-ask" || scene == "file-menu-recent" {
+        // three documents open: the first changed, a second new one, a third from a picture
+        // (measured: tabs over the canvas window, the shown one lit and as wide as its name)
+        stroke(w * 0.3, h * 0.4, w * 0.7, h * 0.5, 1.0, 1.0);
+        session.with_ui(|ui, e, _| {
+            let doc = craftstudiopaint_core::engine::document::Document::new(1600, 1200, 72);
+            let name = ui.fresh_name();
+            ui.add_doc(e, doc, &name, false, None, craftstudiopaint_core::ui::FileKind::Project);
+            ui.remember_file("Study.clip", "C:/Pictures/Study.clip");
+            ui.remember_file("Sketch.craft", "C:/Pictures/Sketch.craft");
+        });
+        let mut rgba = vec![0u8; 300 * 200 * 4];
+        for (i, px) in rgba.chunks_mut(4).enumerate() {
+            let (x, y) = (i % 300, i / 300);
+            let c: [u8; 4] = if x < 150 && y < 100 { [230, 60, 40, 255] } else { [40, 160, 90, 255] };
+            px.copy_from_slice(&c);
+        }
+        session.paste_pixels(300, 200, rgba, true);
+        if scene == "quit-ask" {
+            session.with_ui(|ui, e, t| ui.act(e, t, Action::Quit));
+        }
+        if scene == "file-menu-recent" {
+            session.with_ui(|ui, _, _| ui.open_menu(0));
+        }
+    }
     if scene == "color-match" {
         stroke(w * 0.3, h * 0.4, w * 0.7, h * 0.5, 1.0, 1.0);
         act(Action::Adjust(craftstudiopaint_core::ui::adjust::AdjustKind::ColorMatch));
