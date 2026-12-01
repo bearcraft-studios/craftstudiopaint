@@ -5,9 +5,11 @@
 //! tip pictures or papers are materials, `MaterialFile` (each material's folder as a tar).
 //!
 //! A material's own picture is encrypted and is never opened: an import takes the plain thumbnail
-//! the material's folder carries instead. Our own pictures can't go into a file the app we match
-//! reads as a material, so an export writes a round tip and no paper in their place; a sub tool
-//! brought in from a file keeps that file's materials untouched and writes them back while its
+//! the material's folder carries instead. The app we match takes no picture of ours as a material
+//! (measured: a plain picture in a material's folder comes in empty), so an export writes a round
+//! tip and no paper in their place for it, and our pictures in a table of their own beside the
+//! others (measured: a table it doesn't know is passed over), which our import reads back. A sub
+//! tool brought in from a file keeps that file's materials untouched and writes them back while its
 //! pictures are still the ones it came with.
 
 use std::collections::HashMap;
@@ -580,6 +582,139 @@ impl Materials {
     }
 }
 
+// ---------------------------------------------------------------- our own pictures
+
+/// The table our files keep their tip pictures and papers in (the app we match passes it over).
+const OWN_TABLE: &str = "OwnPicture";
+const OWN_COLUMNS: &[(&str, &str)] =
+    &[("Place", "TEXT"), ("Item", "INTEGER"), ("Builtin", "INTEGER"), ("Name", "TEXT"), ("Picture", "BLOB")];
+/// Where a picture goes: the tip's pictures, the second tip's, the paper, the second paper.
+const PLACES: [&str; 4] = ["tip", "dualtip", "paper", "dualpaper"];
+
+/// A grey picture (`n` x `n`) as a PNG.
+fn grey_png(n: usize, pixels: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let side = u32::try_from(n).ok()?;
+        let mut e = png::Encoder::new(&mut out, side, side);
+        e.set_color(png::ColorType::Grayscale);
+        e.set_depth(png::BitDepth::Eight);
+        let mut w = e.write_header().ok()?;
+        w.write_image_data(pixels).ok()?;
+    }
+    Some(out)
+}
+
+/// A kept grey PNG's values at `n` x `n` (white is paint on a tip, where paint holds on a paper):
+/// as they are at that size, else resampled.
+fn grey_of(png_bytes: &[u8], n: usize) -> Option<Vec<u8>> {
+    let (w, h, rgba) = crate::imports::picture_rgba("picture", png_bytes).ok()?;
+    let (w, h) = (w as usize, h as usize);
+    let values: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+    if w == n && h == n {
+        return Some(values);
+    }
+    // another size: as a tip drawn dark on clear (or a paper), the values flipped for it
+    let dark: Vec<u8> = values.iter().flat_map(|v| [255 - v, 255 - v, 255 - v, 255]).collect();
+    Some(if n == materials::TIP_SIZE {
+        materials::tip_from_rgba(w, h, &dark)
+    } else {
+        materials::paper_from_rgba(w, h, &rgba)
+    })
+}
+
+/// The rows of our pictures for `s`: each tip picture and paper that isn't written back as a
+/// material: its place, its number in its list, our own picture's number (else -1), its name
+/// and its pixels.
+fn own_picture_rows(s: &BrushSettings, kept: &KeptMaterials) -> Vec<Vec<Value>> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    let mut add = |place: &str, item: usize, id: u16, name: String, pixels: Option<Vec<u8>>| {
+        let builtin = if id < materials::ADDED { i64::from(id) } else { -1 };
+        let n = rows.len() as i64 + 1;
+        rows.push(vec![
+            int(n),
+            Value::Text(place.to_owned()),
+            int(item as i64),
+            int(builtin),
+            Value::Text(name),
+            pixels.map_or(Value::Null, Value::Blob),
+        ]);
+    };
+    let tips = [
+        ("tip", "BrushPatternImageArray", &s.tip.pictures),
+        ("dualtip", "DualPatternImageArray", &s.dual.tip.pictures),
+    ];
+    for (place, col, pictures) in tips {
+        if kept.lists.contains_key(col) {
+            continue;
+        }
+        for (k, id) in pictures.iter().enumerate() {
+            let png = materials::tip_image(*id).and_then(|t| grey_png(materials::TIP_SIZE, t.pixels()));
+            add(place, k, *id, materials::tip_name(*id), png);
+        }
+    }
+    let papers = [("paper", "TextureImage", s.texture.paper), ("dualpaper", "DualTextureImage", s.dual.texture.paper)];
+    for (place, col, paper) in papers {
+        if kept.lists.contains_key(col) {
+            continue;
+        }
+        if let Some(id) = paper {
+            let png = materials::paper_image(id).and_then(|p| grey_png(materials::PAPER_SIZE, p.pixels()));
+            add(place, 0, id, materials::paper_name(id), png);
+        }
+    }
+    rows
+}
+
+/// Our pictures kept in a file of ours, put back where they were (our own picture by its number
+/// while its name still matches, else the kept pixels brought in).
+fn own_pictures_into(db: &sqlite::Database, s: &mut BrushSettings) {
+    let Some(t) = db.table(OWN_TABLE) else { return };
+    let col = |n: &str| t.columns.iter().position(|c| c == n);
+    let (Some(pc), Some(ic), Some(bc), Some(nc), Some(xc)) =
+        (col("Place"), col("Item"), col("Builtin"), col("Name"), col("Picture"))
+    else {
+        return;
+    };
+    let mut found: Vec<(usize, usize, u16)> = Vec::new();
+    for r in t.rows.iter().take(256) {
+        let Some(place) = r.get(pc).and_then(Value::as_text).and_then(|p| PLACES.iter().position(|q| *q == p)) else {
+            continue;
+        };
+        let item = r.get(ic).and_then(Value::as_int).unwrap_or(0).clamp(0, 255) as usize;
+        let name = r.get(nc).and_then(Value::as_text).unwrap_or("");
+        let tip = place < 2;
+        let builtin =
+            r.get(bc).and_then(Value::as_int).and_then(|b| u16::try_from(b).ok()).filter(|b| *b < materials::ADDED);
+        let ours =
+            builtin.filter(|b| if tip { materials::tip_name(*b) == name } else { materials::paper_name(*b) == name });
+        let id = ours.or_else(|| {
+            let png = r.get(xc).and_then(Value::as_bytes)?;
+            if tip {
+                materials::add_tip(grey_of(png, materials::TIP_SIZE)?, name)
+            } else {
+                materials::add_paper(grey_of(png, materials::PAPER_SIZE)?, name)
+            }
+        });
+        if let Some(id) = id {
+            found.push((place, item, id));
+        }
+    }
+    found.sort_unstable();
+    for (place, list) in [(0usize, &mut s.tip.pictures), (1, &mut s.dual.tip.pictures)] {
+        let ids: Vec<u16> = found.iter().filter(|f| f.0 == place).map(|f| f.2).collect();
+        if !ids.is_empty() {
+            *list = ids;
+        }
+    }
+    if let Some(f) = found.iter().find(|f| f.0 == 2) {
+        s.texture.paper = Some(f.2);
+    }
+    if let Some(f) = found.iter().find(|f| f.0 == 3) {
+        s.dual.texture.paper = Some(f.2);
+    }
+}
+
 // ---------------------------------------------------------------- reading
 
 /// A row's values by column name.
@@ -864,6 +999,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<SubToolFile, String> {
     let mats = Materials::of(&db);
     let mut settings = settings_of(&row, kind, &mats);
     settings.kind = kind;
+    own_pictures_into(&db, &mut settings);
     let stem = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let stem = match stem.rfind('.') {
         Some(i) if stem.get(i + 1..).is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) => {
@@ -1278,6 +1414,7 @@ pub fn write(name: &str, kind: ToolKind, icon: i32, s: &BrushSettings, original:
             _ => Value::Null,
         });
     }
+    let own = own_picture_rows(s, &kept);
     let mut seq = vec![
         vec![Value::Text("Manager".into()), int(1)],
         vec![Value::Text("Node".into()), int(1)],
@@ -1286,12 +1423,16 @@ pub fn write(name: &str, kind: ToolKind, icon: i32, s: &BrushSettings, original:
     if !kept.rows.is_empty() {
         seq.push(vec![Value::Text("MaterialFile".into()), int(kept.rows.len() as i64)]);
     }
+    if !own.is_empty() {
+        seq.push(vec![Value::Text(OWN_TABLE.into()), int(own.len() as i64)]);
+    }
     let sqls = [
         create("Manager", MANAGER_COLUMNS),
         "CREATE TABLE sqlite_sequence(name,seq)".to_owned(),
         create("Node", NODE_COLUMNS),
         create("Variant", VARIANT_COLUMNS),
         create("MaterialFile", MATERIAL_COLUMNS),
+        create(OWN_TABLE, OWN_COLUMNS),
     ];
     let seq_cols = [("name", ""), ("seq", "")];
     let mut tables = vec![
@@ -1307,6 +1448,10 @@ pub fn write(name: &str, kind: ToolKind, icon: i32, s: &BrushSettings, original:
             rowid: Some(0),
             ..NewTable::new("MaterialFile", &[], &[], kept.rows)
         });
+    }
+    // our pictures, for our own import (passed over by the app we match: measured)
+    if !own.is_empty() {
+        tables.push(NewTable { sql: Some(&sqls[5]), rowid: Some(0), ..NewTable::new(OWN_TABLE, &[], &[], own) });
     }
     sqlitewrite::write(&tables)
 }
@@ -1342,13 +1487,37 @@ mod tests {
     use super::*;
     use craftstudiopaint_engine::tools::ToolSet;
 
-    /// `s` as a file of ours gives back: our pictures go in as round tips and no papers.
-    fn without_pictures(mut s: BrushSettings) -> BrushSettings {
-        s.tip.pictures.clear();
-        s.dual.tip.pictures.clear();
-        s.texture.paper = None;
-        s.dual.texture.paper = None;
-        s
+    #[test]
+    fn our_pictures_come_back_from_our_files_and_round_tips_go_to_the_app_we_match() {
+        let set = ToolSet::defaults();
+        let pencil = set.settings().clone();
+        assert!(!pencil.tip.pictures.is_empty() && pencil.texture.paper.is_some());
+        let bytes = write("Pencil", pencil.kind, 102, &pencil, None);
+        let db = sqlite::open(&bytes).unwrap();
+        // for the app we match: a round tip and no paper; ours in their own table
+        let v = db.table("Variant").unwrap();
+        let col = |n: &str| v.columns.iter().position(|c| c == n).unwrap();
+        assert_eq!(v.rows[0][col("BrushUsePatternImage")], Value::Int(0));
+        assert_eq!(v.rows[0][col("TextureImage")], Value::Null);
+        let own = db.table(OWN_TABLE).unwrap();
+        let pictures = pencil.tip.pictures.len()
+            + pencil.dual.tip.pictures.len()
+            + usize::from(pencil.texture.paper.is_some())
+            + usize::from(pencil.dual.texture.paper.is_some());
+        assert_eq!(own.rows.len(), pictures, "the tips, the papers and the second tip");
+        // our import takes them back: our own pictures by their numbers
+        let back = read("Pencil.sut", &bytes).unwrap();
+        assert_eq!(back.settings, pencil);
+        // a picture brought in (not one of ours) travels as its pixels
+        let mut px = vec![0u8; materials::TIP_SIZE * materials::TIP_SIZE];
+        for (i, p) in px.iter_mut().enumerate() {
+            *p = if (i / materials::TIP_SIZE) % 16 < 8 { 255 } else { 0 };
+        }
+        let stripes = materials::add_tip(px, "Stripes").unwrap();
+        let mut s = pencil.clone();
+        s.tip.pictures = vec![stripes];
+        let again = read("Striped.sut", &write("Striped", s.kind, 102, &s, None)).unwrap();
+        assert_eq!(again.settings.tip.pictures, vec![stripes], "the same pixels: the same picture");
     }
 
     #[test]
@@ -1363,7 +1532,8 @@ mod tests {
                     let back = read(&format!("{}.sut", sub.name), &bytes).unwrap();
                     assert_eq!(back.name, sub.name);
                     assert_eq!(back.kind, s.kind);
-                    assert_eq!(back.settings, without_pictures(s.clone()), "{}", sub.name);
+                    // our own pictures too, from their table
+                    assert_eq!(&back.settings, s, "{}", sub.name);
                     n += 1;
                 }
             }
@@ -1377,7 +1547,11 @@ mod tests {
         let bytes = write("My pencil", s.kind, 102, &s, None);
         let db = sqlite::open(&bytes).unwrap();
         let names: Vec<String> = db.tables().into_iter().map(|t| t.0).collect();
-        assert_eq!(names, ["Manager", "sqlite_sequence", "Node", "Variant"], "no material table without materials");
+        assert_eq!(
+            names,
+            ["Manager", "sqlite_sequence", "Node", "Variant", OWN_TABLE],
+            "no material table without materials"
+        );
         let v = db.table("Variant").unwrap();
         assert_eq!(v.columns.len(), 192, "as the files have them (measured)");
         assert_eq!(v.rows.len(), 2);
@@ -1397,7 +1571,7 @@ mod tests {
             (Value::Int(1), Value::Int(2))
         );
         let seq = db.table("sqlite_sequence").unwrap();
-        assert_eq!(seq.rows.len(), 3);
+        assert_eq!(seq.rows.len(), 4);
         // the pencil's own picture isn't a material: a round tip goes in its place
         let use_col = v.columns.iter().position(|c| c == "BrushUsePatternImage").unwrap();
         assert_eq!(v.rows[0][use_col], Value::Int(0));
@@ -1549,13 +1723,14 @@ mod tests {
         let orig = sqlite::open(&file).unwrap().table("MaterialFile").unwrap();
         assert_eq!(m.rows[0][4], orig.rows[0][4], "the folder's bytes untouched");
         assert_eq!(read("Wet one.sut", &again).unwrap().settings, got.settings);
-        // a picture changed since: our own can't go in, a round tip in its place
+        // a picture changed since: our own goes in our table (a round tip for the app we match)
         let mut changed = got.settings.clone();
         changed.tip.pictures = vec![craftstudiopaint_engine::materials::tip::CHALK];
         changed.texture.paper = Some(0);
         let ours = write("Changed", ToolKind::Brush, 104, &changed, Some(&file));
         let back = read("Changed.sut", &ours).unwrap();
-        assert!(back.settings.tip.pictures.is_empty() && back.settings.texture.paper.is_none());
+        assert_eq!(back.settings.tip.pictures, changed.tip.pictures);
+        assert_eq!(back.settings.texture.paper, Some(0));
         assert!(sqlite::open(&ours).unwrap().table("MaterialFile").is_none());
     }
 
