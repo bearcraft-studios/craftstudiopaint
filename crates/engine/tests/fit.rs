@@ -1,0 +1,165 @@
+//! Our strokes drawn the way the measuring runs drew them, written out for the comparison sheets
+//! (run by hand: `FIT_OUT=<folder> cargo test -p craftstudiopaint-engine --test fit -- --ignored`).
+//! Each picture is a strip 1600 pixels wide and 100 high, the stroke along its middle, as raw RGBA.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::paint::StrokePaint;
+use craftstudiopaint_engine::raster::Raster;
+use craftstudiopaint_engine::stroke::{Sample, StrokeEngine};
+use craftstudiopaint_engine::subtool::BrushSettings;
+use craftstudiopaint_engine::tools::ToolSet;
+
+const W: u32 = 1600;
+const H: u32 = 100;
+
+fn sub_tool(name: &str) -> BrushSettings {
+    let set = ToolSet::defaults();
+    for t in &set.tools {
+        for g in &t.groups {
+            for s in &g.sub_tools {
+                if s.name == name {
+                    return s.settings.clone();
+                }
+            }
+        }
+    }
+    panic!("no sub tool {name}");
+}
+
+/// White with a red band from x 600 to 1000 (the mixing runs' layer).
+fn banded() -> Raster {
+    let mut r = Raster::new(W, H);
+    for y in 0..H {
+        for x in 0..W {
+            let px = if (600..1000).contains(&x) { [255, 90, 80, 255] } else { [255, 255, 255, 255] };
+            r.set_pixel(x, y, px);
+        }
+    }
+    r
+}
+
+/// A stroke from x0 to x1 along the strip's middle at `speed` px/s, a sample every 1/200 s.
+fn stroke(layer: &mut Raster, s: &BrushSettings, colour: Rgba, (x0, x1): (f32, f32), speed: f32, pressure: f32) {
+    let mut e = StrokeEngine::new(s, colour, Rgba::WHITE, 1.0, 7);
+    let mut p = StrokePaint::new(layer, s, colour, 7);
+    let n = ((x1 - x0).abs() / speed * 200.0).round().max(2.0) as usize;
+    for i in 0..=n {
+        let k = i as f32 / n as f32;
+        let x = x0 + (x1 - x0) * k;
+        let dabs = e.add(Sample::new(x, 50.0, pressure, f64::from(i as f32 / 200.0)));
+        p.paint(&dabs, layer);
+    }
+    let end = e.finish();
+    match end.redo {
+        Some(all) => {
+            p.redo(&all, layer);
+        }
+        None => {
+            p.paint(&end.more, layer);
+        }
+    }
+    p.finish(layer);
+}
+
+fn write(dir: &std::path::Path, name: &str, layer: &Raster) {
+    let mut out = Vec::with_capacity((W * H * 4) as usize);
+    for y in 0..H {
+        for x in 0..W {
+            out.extend_from_slice(&layer.pixel(x, y));
+        }
+    }
+    std::fs::write(dir.join(format!("{name}.raw")), out).expect("written");
+}
+
+const BLUE: u32 = 0x1941dc;
+
+#[test]
+#[ignore]
+fn dump_fit_strips() {
+    let Some(dir) = std::env::var_os("FIT_OUT") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    let blue = Rgba::from_rgb_hex(BLUE);
+    // blending (amount, density, stretch), 50 px at 400 px/s
+    let blend = sub_tool("Round blending brush");
+    for (a, d, st) in [
+        (80, 50, 100),
+        (80, 50, 0),
+        (80, 50, 30),
+        (80, 50, 50),
+        (80, 50, 70),
+        (80, 50, 90),
+        (0, 50, 100),
+        (20, 50, 100),
+        (40, 50, 100),
+        (60, 50, 100),
+        (100, 50, 100),
+        (50, 50, 0),
+        (20, 50, 0),
+        (100, 50, 0),
+    ] {
+        let mut s = blend.clone();
+        s.size.value = 50.0;
+        s.ink.paint_amount = a as f32;
+        s.ink.paint_density = d as f32;
+        s.ink.colour_stretch = st as f32;
+        let mut layer = banded();
+        stroke(&mut layer, &s, blue, (100.0, 1500.0), 400.0, 1.0);
+        write(&dir, &format!("mix_{a}_{d}_{st}"), &layer);
+    }
+    // running colour, 40 px at 400 px/s
+    let run = sub_tool("Load and spread");
+    for (a, d, st) in [
+        (80, 100, 50),
+        (80, 100, 0),
+        (80, 100, 100),
+        (40, 100, 50),
+        (0, 100, 50),
+        (100, 100, 50),
+        (0, 100, 100),
+        (0, 100, 0),
+        (40, 100, 0),
+        (40, 100, 100),
+    ] {
+        let mut s = run.clone();
+        s.size.value = 40.0;
+        s.ink.paint_amount = a as f32;
+        s.ink.paint_density = d as f32;
+        s.ink.colour_stretch = st as f32;
+        let mut layer = banded();
+        stroke(&mut layer, &s, blue, (100.0, 1500.0), 400.0, 1.0);
+        write(&dir, &format!("run_{a}_{d}_{st}"), &layer);
+    }
+    // the watercolour edge (width, opacity, darkness, the brush's opacity), 80 px at 200 px/s
+    let wc = sub_tool("Round watercolour");
+    for (w, o, dk, op) in [
+        (1.0, 5.0, 0.0, 100.0),
+        (2.0, 5.0, 0.0, 100.0),
+        (5.0, 5.0, 0.0, 100.0),
+        (10.0, 5.0, 0.0, 100.0),
+        (20.0, 5.0, 0.0, 100.0),
+        (10.0, 5.0, 50.0, 100.0),
+        (10.0, 5.0, 100.0, 100.0),
+        (10.0, 100.0, 100.0, 100.0),
+        (10.0, 5.0, 0.0, 40.0),
+        (10.0, 50.0, 0.0, 40.0),
+        (2.0, 100.0, 0.0, 40.0),
+        (20.0, 100.0, 0.0, 40.0),
+        (10.0, 1.0, 100.0, 40.0),
+        (10.0, 50.0, 50.0, 40.0),
+    ] {
+        let mut s = wc.clone();
+        s.size.value = 80.0;
+        s.ink.opacity = op;
+        s.texture.paper = None;
+        s.water_edge.on = true;
+        s.water_edge.width = craftstudiopaint_engine::subtool::Length::px(w);
+        s.water_edge.opacity = o;
+        s.water_edge.darkness = dk;
+        let mut layer = Raster::new(W, H);
+        stroke(&mut layer, &s, blue, (100.0, 1100.0), 200.0, 1.0);
+        write(&dir, &format!("edge_{w}_{o}_{dk}_{op}"), &layer);
+    }
+}

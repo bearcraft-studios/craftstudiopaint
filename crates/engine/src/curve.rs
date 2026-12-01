@@ -1,9 +1,11 @@
 //! Response curves: how a dynamics input (pressure, tilt, velocity) becomes a setting's factor.
 //!
 //! A curve maps 0..1 to 0..1 through control points on the unit square, as the sub tool stores them
-//! (x the input, y the output). Between points it bends smoothly without swinging past them (a
-//! monotone cubic: a flat stretch between two equal points stays flat), and it is held level
-//! before its first point and after its last.
+//! (x the input, y the output). The points steer a smooth curve rather than lie on it: it starts at
+//! the first point, ends at the last, and between them runs through the middle of each inner side
+//! of the line joining the points, touching that line there (a quadratic B-spline on evenly spaced
+//! knots, as measured: the drawn graph and the strokes follow it within half a percent). It is held
+//! level before its first point and after its last.
 
 use std::sync::Arc;
 
@@ -59,7 +61,7 @@ impl Curve {
         if pts.len() < 2 {
             pts = vec![(0.0, 0.0), (1.0, 1.0)];
         }
-        let table = (0..STEPS).map(|i| monotone(&pts, i as f32 / (STEPS - 1) as f32)).collect::<Vec<_>>();
+        let table = (0..STEPS).map(|i| spline(&pts, i as f32 / (STEPS - 1) as f32)).collect::<Vec<_>>();
         Curve { points: pts.into(), table: table.into() }
     }
 
@@ -83,8 +85,9 @@ impl Curve {
     }
 }
 
-/// The monotone cubic (Fritsch and Carlson's tangents) through `pts` at `x`.
-fn monotone(pts: &[(f32, f32)], x: f32) -> f32 {
+/// The curve's height at `x`: the B-spline steered by `pts` (sorted by x), read off densely
+/// sampled pieces (the curve's x only grows along it, as the points' x do).
+fn spline(pts: &[(f32, f32)], x: f32) -> f32 {
     let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else { return x };
     if x <= first.0 {
         return first.1;
@@ -92,51 +95,36 @@ fn monotone(pts: &[(f32, f32)], x: f32) -> f32 {
     if x >= last.0 {
         return last.1;
     }
+    let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
     let n = pts.len();
-    let slope = |i: usize| -> f32 {
-        match (pts.get(i), pts.get(i + 1)) {
-            (Some(a), Some(b)) if b.0 > a.0 => (b.1 - a.1) / (b.0 - a.0),
-            _ => 0.0,
-        }
-    };
-    // the tangent at each point: the mean of the slopes either side, zero at a peak or a flat
-    let tangent = |i: usize| -> f32 {
-        if i == 0 {
-            return slope(0);
-        }
-        if i + 1 >= n {
-            return slope(n.saturating_sub(2));
-        }
-        let (s0, s1) = (slope(i - 1), slope(i));
-        if s0 * s1 <= 0.0 {
-            return 0.0;
-        }
-        // the harmonic mean keeps the curve from overshooting
-        2.0 * s0 * s1 / (s0 + s1)
-    };
-    let i = pts.partition_point(|p| p.0 <= x).saturating_sub(1);
-    let (Some(&a), Some(&b)) = (pts.get(i), pts.get(i + 1)) else { return x };
-    let h = b.0 - a.0;
-    if h <= 0.0 {
-        return a.1;
+    if n < 3 {
+        let t = (x - first.0) / (last.0 - first.0).max(1e-6);
+        return first.1 + (last.1 - first.1) * t;
     }
-    let s = slope(i);
-    let (mut m0, mut m1) = (tangent(i), tangent(i + 1));
-    if s == 0.0 {
-        m0 = 0.0;
-        m1 = 0.0;
-    } else {
-        // the end tangents are kept within three times the slope (monotone)
-        m0 = m0.clamp(-3.0 * s.abs(), 3.0 * s.abs());
-        m1 = m1.clamp(-3.0 * s.abs(), 3.0 * s.abs());
+    // the pieces: quadratic Béziers from the start (or a side's middle) through the next point to
+    // the next side's middle (or the end)
+    for j in 0..n - 2 {
+        let (Some(&a), Some(&c), Some(&b)) = (pts.get(j), pts.get(j + 1), pts.get(j + 2)) else { break };
+        let s = if j == 0 { a } else { mid(a, c) };
+        let e = if j + 3 == n { b } else { mid(c, b) };
+        if x > e.0 && j + 3 < n {
+            continue;
+        }
+        // x(t) = (1-t)²s + 2t(1-t)c + t²e, solved for t (it only grows)
+        let (qa, qb, qc) = (s.0 - 2.0 * c.0 + e.0, 2.0 * (c.0 - s.0), s.0 - x);
+        let t = if qa.abs() < 1e-7 {
+            if qb.abs() < 1e-9 { 0.0 } else { -qc / qb }
+        } else {
+            let d = (qb * qb - 4.0 * qa * qc).max(0.0).sqrt();
+            let t1 = (-qb + d) / (2.0 * qa);
+            let t2 = (-qb - d) / (2.0 * qa);
+            if (-1e-4..=1.0 + 1e-4).contains(&t1) { t1 } else { t2 }
+        }
+        .clamp(0.0, 1.0);
+        let u = 1.0 - t;
+        return (u * u * s.1 + 2.0 * t * u * c.1 + t * t * e.1).clamp(0.0, 1.0);
     }
-    let t = (x - a.0) / h;
-    let (t2, t3) = (t * t, t * t * t);
-    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-    let h10 = t3 - 2.0 * t2 + t;
-    let h01 = -2.0 * t3 + 3.0 * t2;
-    let h11 = t3 - t2;
-    (h00 * a.1 + h10 * h * m0 + h01 * b.1 + h11 * h * m1).clamp(0.0, 1.0)
+    last.1
 }
 
 #[cfg(test)]
@@ -155,14 +143,40 @@ mod tests {
     }
 
     #[test]
-    fn it_passes_through_its_points_without_overshooting() {
+    fn it_follows_the_measured_curves() {
+        // the tilt curve drawn in the dynamics window (read off its pixels) and the pens' widths
+        // along a pressure ramp: (points, [(input, measured output)])
+        type Case = (&'static [(f32, f32)], &'static [(f32, f32)]);
+        let cases: [Case; 3] = [
+            (
+                &[(0.0, 1.0), (0.2455, 0.9273), (0.3909, 0.4), (0.6545, 0.0), (1.0, 0.0)],
+                &[(0.1, 0.957), (0.2, 0.885), (0.3, 0.722), (0.4, 0.432), (0.5, 0.238), (0.6, 0.114), (0.7, 0.051)],
+            ),
+            (
+                &[(0.0, 0.0), (0.5, 0.2455), (0.9273, 0.7091), (1.0, 1.0)],
+                &[(0.1, 0.051), (0.25, 0.127), (0.5, 0.293), (0.75, 0.518), (0.9, 0.738)],
+            ),
+            (
+                &[(0.0, 0.0), (0.1818, 0.4), (0.7, 0.9636), (1.0, 1.0)],
+                &[(0.1, 0.201), (0.25, 0.444), (0.5, 0.741), (0.75, 0.922), (0.9, 0.978)],
+            ),
+        ];
+        for (points, measured) in cases {
+            let c = Curve::new(points);
+            for &(x, want) in measured {
+                let got = c.eval(x);
+                assert!((got - want).abs() < 0.012, "{points:?} at {x}: {got} (measured {want})");
+            }
+        }
+    }
+
+    #[test]
+    fn it_starts_and_ends_on_its_points_and_never_overshoots() {
         // a plateau: rising steeply to 1 and staying there
         let c = Curve::new(&[(0.0, 0.0), (0.6, 0.0), (0.693, 1.0), (0.8909, 1.0), (1.0, 1.0)]);
-        for &(x, y) in c.points() {
-            assert!((c.eval(x) - y).abs() < 1e-2, "{x} {}", c.eval(x));
-        }
-        // flat between equal points, and never past them
-        assert!(c.eval(0.3) < 1e-3 && (c.eval(0.8) - 1.0).abs() < 1e-3);
+        assert!(c.eval(0.0).abs() < 1e-3 && (c.eval(1.0) - 1.0).abs() < 1e-3);
+        // low before the rise, level after it, and within the points' range everywhere
+        assert!(c.eval(0.3) < 0.05 && (c.eval(0.95) - 1.0).abs() < 1e-3);
         for i in 0..=200 {
             let y = c.eval(i as f32 / 200.0);
             assert!((0.0..=1.0).contains(&y));
@@ -171,6 +185,9 @@ mod tests {
         let s = Curve::new(&[(0.0, 0.0), (0.1455, 0.0), (0.3, 0.0727), (1.0, 1.0)]);
         let ys: Vec<f32> = (0..=100).map(|i| s.eval(i as f32 / 100.0)).collect();
         assert!(ys.windows(2).all(|w| w[1] >= w[0] - 1e-5), "{ys:?}");
+        // three points: one quadratic Bézier
+        let q = Curve::new(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+        assert!((q.eval(0.5) - 0.5).abs() < 1e-3);
     }
 
     #[test]

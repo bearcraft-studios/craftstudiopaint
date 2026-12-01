@@ -8,8 +8,9 @@
 //! dab; a negative minimum (the colour jitter's) lets it swing either way.
 //!
 //! Inputs, each 0..1: pressure; tilt as how upright the pen stands (1 upright, 0 lying flat; a
-//! mouse or finger counts as upright); velocity as the stroke's speed against
-//! [`FULL_VELOCITY`].
+//! mouse or finger counts as upright; measured: the tilt graph's input runs straight from lying
+//! flat to upright with the pen's angle); velocity as the stroke's speed read through
+//! [`velocity_input`].
 
 use crate::curve::Curve;
 
@@ -21,9 +22,16 @@ pub const RANDOM: u32 = 0x80;
 /// The setting can be driven by the stroke's starting and ending.
 pub const START_END: u32 = 0x100;
 
-/// The speed (canvas pixels a second) that counts as full velocity. (A placeholder until the
-/// reference's scale is measured.)
-pub const FULL_VELOCITY: f32 = 3000.0;
+/// The speed (canvas pixels a second) that counts as full velocity, and the power the input rises
+/// by (measured: a size falling with velocity at constant speeds from 50 to 9600 px/s fits
+/// (speed / 9150)^0.934 within 0.02, 0.005 on average).
+pub const FULL_VELOCITY: f32 = 9150.0;
+pub const VELOCITY_POWER: f32 = 0.934;
+
+/// The velocity input (0..1) at `speed` canvas pixels a second.
+pub fn velocity_input(speed: f32) -> f32 {
+    if speed.is_finite() && speed > 0.0 { (speed / FULL_VELOCITY).powf(VELOCITY_POWER).clamp(0.0, 1.0) } else { 0.0 }
+}
 
 /// The highest tilt maximum: five times the set value.
 pub const MAX_TILT_MAX: f32 = 5.0;
@@ -179,8 +187,9 @@ mod tests {
             ..Effector::pressure(0.0)
         };
         let half = e.factor(&at(0.5, 1.0, 0.0, 0.0));
-        assert!(half < 0.25, "{half}");
-        assert!((e.factor(&at(0.7455, 1.0, 0.0, 0.0)) - 0.2545).abs() < 0.01);
+        assert!((half - 0.268).abs() < 0.01, "{half}");
+        // the point steers the curve; it doesn't lie on it
+        assert!((e.factor(&at(0.7455, 1.0, 0.0, 0.0)) - 0.517).abs() < 0.01);
     }
 
     #[test]
@@ -190,11 +199,23 @@ mod tests {
         // upright: the set value
         assert!((e.factor(&at(1.0, 1.0, 0.0, 0.0)) - 1.0).abs() < 1e-4);
         // leaning far over: half as big again
-        assert!((e.factor(&at(1.0, 0.3, 0.0, 0.0)) - 1.5).abs() < 1e-4);
+        assert!((e.factor(&at(1.0, 0.0, 0.0, 0.0)) - 1.5).abs() < 1e-4);
         // the inputs multiply
-        assert!((e.factor(&at(0.5, 0.3, 0.0, 0.0)) - 0.75).abs() < 1e-3);
+        assert!((e.factor(&at(0.5, 0.0, 0.0, 0.0)) - 0.75).abs() < 1e-3);
         let wild = Effector { tilt_max: 9.0, tilt_min: -1.0, ..e }.clamped();
         assert_eq!((wild.tilt_max, wild.tilt_min), (MAX_TILT_MAX, 0.0));
+    }
+
+    #[test]
+    fn the_velocity_input_follows_the_measured_scale() {
+        // (speed px/s, measured input): the size of a pen whose size falls with velocity
+        for (v, want) in [(100.0, 0.015), (400.0, 0.05), (800.0, 0.1), (1600.0, 0.2), (3200.0, 0.39), (6400.0, 0.716)] {
+            let got = velocity_input(v);
+            assert!((got - want).abs() < 0.02, "{v}: {got} (measured {want})");
+        }
+        assert_eq!(velocity_input(0.0), 0.0);
+        assert_eq!(velocity_input(20000.0), 1.0);
+        assert_eq!(velocity_input(f32::NAN), 0.0);
     }
 
     #[test]

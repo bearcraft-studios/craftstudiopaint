@@ -23,7 +23,7 @@
 //! again lays the same dabs.
 
 use crate::colour::Rgba;
-use crate::dynamics::{Effector, FULL_VELOCITY, Input};
+use crate::dynamics::{Effector, FULL_VELOCITY, Input, velocity_input};
 use crate::random::Random;
 use crate::subtool::{
     AUTO_MIN_STEP, BrushSettings, BrushTip, ColourJitter, DENSITY_PER_GAP, Flip, InOutKind, JitterTarget, Repeat,
@@ -425,7 +425,8 @@ impl StrokeEngine {
             return self.speed;
         }
         let raw = (s.x - prev.x).hypot(s.y - prev.y) / dt;
-        let tau = if self.s.stroke.adjust_velocity { 0.06 } else { 0.01 };
+        // measured: corrected, the input settles within two or three samples (about 10 ms)
+        let tau = if self.s.stroke.adjust_velocity { 0.01 } else { 0.004 };
         let k = 1.0 - (-dt / tau).exp();
         self.speed += (raw.min(FULL_VELOCITY * 4.0) - self.speed) * k;
         self.speed
@@ -853,7 +854,7 @@ impl Walker {
 
 /// The velocity input (0..1) at `speed` canvas pixels a second.
 fn velocity(speed: f32) -> f32 {
-    if speed.is_finite() { (speed / FULL_VELOCITY).clamp(0.0, 1.0) } else { 0.0 }
+    velocity_input(speed)
 }
 
 /// The tip's angle: its set angle and what turns it.

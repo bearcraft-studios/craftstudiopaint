@@ -175,3 +175,93 @@ fn every_layer_mode_matches_within_two_levels() {
     }
     assert!(worst <= 2.0, "{worst}");
 }
+
+/// A default sub tool's settings by name.
+fn sub_tool(name: &str) -> Option<BrushSettings> {
+    let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+    set.tools
+        .iter()
+        .flat_map(|t| &t.groups)
+        .flat_map(|g| &g.sub_tools)
+        .find(|s| s.name == name)
+        .map(|s| s.settings.clone())
+}
+
+/// A stroke at `speed` px/s along y = 50 from x0 to x1, a sample every 1/200 s (as the pen was
+/// sent in the measuring runs).
+fn timed_stroke(layer: &mut Raster, s: &BrushSettings, colour: Rgba, (x0, x1): (f32, f32), speed: f32) {
+    let mut e = StrokeEngine::new(s, colour, Rgba::WHITE, 1.0, 7);
+    let mut p = StrokePaint::new(layer, s, colour, 7);
+    let n = ((x1 - x0).abs() / speed * 200.0).round().max(2.0) as usize;
+    for i in 0..=n {
+        let x = x0 + (x1 - x0) * i as f32 / n as f32;
+        let dabs = e.add(Sample::new(x, 50.0, 1.0, f64::from(i as f32 / 200.0)));
+        p.paint(&dabs, layer);
+    }
+    let end = e.finish();
+    match end.redo {
+        Some(all) => {
+            p.redo(&all, layer);
+        }
+        None => {
+            p.paint(&end.more, layer);
+        }
+    }
+    p.finish(layer);
+}
+
+#[test]
+fn blending_brush_mixes_as_measured() {
+    // the round blending brush, 50 px, (25, 65, 220) across white at 400 px/s; the measured
+    // centre-line colour once steady, by (amount, stretch)
+    let blue = Rgba::from_rgb_hex(0x1941dc);
+    for (amount, stretch, want, tolerance) in [
+        (80.0, 0.0, [30, 74, 223], 4),
+        (50.0, 0.0, [56, 107, 231], 10),
+        (20.0, 0.0, [163, 197, 248], 10),
+        (100.0, 100.0, [25, 65, 220], 1),
+    ] {
+        let mut s = sub_tool("Round blending brush").expect("a default sub tool");
+        s.size.value = 50.0;
+        s.ink.paint_amount = amount;
+        s.ink.colour_stretch = stretch;
+        let mut layer = Raster::new(400, 100);
+        for y in 0..100 {
+            for x in 0..400 {
+                layer.set_pixel(x, y, [255, 255, 255, 255]);
+            }
+        }
+        timed_stroke(&mut layer, &s, blue, (20.0, 380.0), 400.0);
+        let got = layer.pixel(250, 50);
+        for c in 0..3 {
+            assert!(
+                (i32::from(got[c]) - want[c]).abs() <= tolerance,
+                "amount {amount} stretch {stretch}: {got:?} (measured {want:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn watercolour_rim_darkens_as_measured() {
+    // the round watercolour, 80 px, edge 10 px, opacity 100, darkness 100, no texture: the blue
+    // channel down from the stroke's outline (measured, over white)
+    let blue = Rgba::from_rgb_hex(0x1941dc);
+    let mut s = sub_tool("Round watercolour").expect("a default sub tool");
+    s.size.value = 80.0;
+    s.ink.opacity = 100.0;
+    s.texture.paper = None;
+    s.water_edge.on = true;
+    s.water_edge.width = craftstudiopaint_engine::subtool::Length::px(10.0);
+    s.water_edge.opacity = 100.0;
+    s.water_edge.darkness = 100.0;
+    let mut layer = Raster::new(400, 100);
+    timed_stroke(&mut layer, &s, blue, (40.0, 360.0), 200.0);
+    let measured = [41, 45, 46, 52, 55, 64, 72, 93, 123, 220, 220];
+    let top = (0..50).find(|&y| layer.pixel(200, y)[3] > 200).expect("the stroke");
+    for (k, want) in measured.iter().enumerate() {
+        let px = layer.pixel(200, top + k as u32);
+        let shown = f32::from(px[2]) + 255.0 * (1.0 - f32::from(px[3]) / 255.0);
+        assert!((shown - *want as f32).abs() <= 26.0, "row {k}: {shown} (measured {want})");
+    }
+}

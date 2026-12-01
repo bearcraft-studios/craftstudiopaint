@@ -475,9 +475,9 @@ impl StrokePaint {
                         let mut alpha = a * cap.unwrap_or(opacity);
                         if let Some(rim) = &rim {
                             let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
-                            let e = rim.get(k).copied().unwrap_or(0.0);
+                            let [e, t] = rim.get(k).copied().unwrap_or([0.0, 1.0]);
                             if e > 0.0 {
-                                (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, e);
+                                (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, a, e, t);
                             }
                         }
                         let noise = if dissolve { pixel_hash(x, y, self.seed) } else { 0.0 };
@@ -505,35 +505,42 @@ impl StrokePaint {
         (y0..=ty + 1).any(|y| (x0..=tx + 1).any(|x| painted(x, y)))
     }
 
-    /// The watercolour edge's strength over `region` (row by row): where the stroke's coverage
-    /// stands above its own blur over the edge's width, softened by the edge's blur.
-    fn rim(&self, region: IRect) -> Vec<f32> {
+    /// The watercolour edge over `region` (row by row): for each pixel, how much it lies in the rim
+    /// and how deep into it (0 at the stroke's outline, 1 at the rim's inner side). The rim is the
+    /// band of the edge's width inside the stroke's outline (measured: a band of exactly the width,
+    /// its inner side a hard step), softened by the edge's blur.
+    fn rim(&self, region: IRect) -> Vec<[f32; 2]> {
         let we = &self.s.water_edge;
-        let r = we.width.pixels().max(0.1).ceil() as i32;
+        let width = we.width.pixels().clamp(0.1, 200.0);
+        let r = width.ceil() as i32 + 1;
         let ext = grow(region, r);
         let (w, h) = (ext.width() as usize, ext.height() as usize);
-        let mut a = vec![0.0f32; w * h];
+        let mut cover = vec![0.0f32; w * h];
         for y in ext.y0..ext.y1 {
             for x in ext.x0..ext.x1 {
-                if let Some(slot) = a.get_mut(((y - ext.y0) as usize) * w + (x - ext.x0) as usize) {
+                if let Some(slot) = cover.get_mut(((y - ext.y0) as usize) * w + (x - ext.x0) as usize) {
                     *slot = self.alpha.value(x, y);
                 }
             }
         }
-        let blurred = box_blur(&a, w, h, r as usize, 2);
-        let mut rim: Vec<f32> =
-            a.iter().zip(&blurred).map(|(a, b)| ((a - b) * 2.0).clamp(0.0, 1.0) * a.min(1.0)).collect();
+        // each painted pixel's distance to the nearest pixel outside the stroke
+        let dist = distance_outside(&cover, w, h);
+        let mut e: Vec<f32> = cover
+            .iter()
+            .zip(&dist)
+            .map(|(&c, &d)| if c > 0.0 { (width + 0.5 - d).clamp(0.0, 1.0) } else { 0.0 })
+            .collect();
         let soft = we.blur.pixels().round() as usize;
         if soft > 0 {
-            rim = box_blur(&rim, w, h, soft, 2);
+            e = box_blur(&e, w, h, soft, 2);
         }
         let (rw, rh) = (region.width() as usize, region.height() as usize);
-        let mut out = vec![0.0; rw * rh];
+        let mut out = vec![[0.0, 1.0]; rw * rh];
         for y in 0..rh {
             for x in 0..rw {
                 let src = (y + r as usize) * w + x + r as usize;
-                if let (Some(o), Some(v)) = (out.get_mut(y * rw + x), rim.get(src)) {
-                    *o = *v;
+                if let (Some(o), Some(v), Some(d)) = (out.get_mut(y * rw + x), e.get(src), dist.get(src)) {
+                    *o = [*v, (d / width).clamp(0.0, 1.0)];
                 }
             }
         }
@@ -572,33 +579,54 @@ impl StrokePaint {
         }
         let ink = self.s.ink.clone();
         let brush = [dab.colour.r, dab.colour.g, dab.colour.b];
-        // what the brush picks up here, and the colour it carries on (the colour stretch)
-        let under = self.sample_under(dab, |x, y| self.work_px(x, y));
-        let carried = match self.carried {
-            None => under,
-            Some((c, cx, cy)) => {
-                let moved = (dab.x - cx).hypot(dab.y - cy);
-                let gap = (moved / (0.1 * (dab.radius * 2.0).max(1.0))).max(1e-3);
-                let keep = (ink.colour_stretch / 100.0).clamp(0.0, 1.0).powf(gap);
-                blend::lerp4(under, c, keep)
-            }
-        };
-        self.carried = Some((carried, dab.x, dab.y));
         let running = ink.mixing == ColourMixing::RunningColour;
-        // the running colour reads the layer blurred, and smeared along from where the brush was
-        let blur = running.then(|| self.blurred_work(area, dab.blur, ink.high_quality_blur));
         let stretch = (ink.colour_stretch / 100.0).clamp(0.0, 1.0);
+        // the amount of paint as it shows (measured: the mixes laid with no stretch over white sit
+        // where a perceptual mix at 0.373, 0.817 and 0.966 does for amounts 20, 50 and 80, within
+        // 2.5 levels; straight between). The running colour lays the amount as set (its own fit is
+        // still to come).
+        let amount = if running { dab.paint_amount.clamp(0.0, 1.0) } else { shown_amount(dab.paint_amount) };
         let paint_of = |source: Px| -> Px {
             let rgb = if source[3] > 1e-4 {
-                blend::mix(blend::straight(source), brush, dab.paint_amount, ink.perceptual, ink.brightness_correction)
+                blend::mix(blend::straight(source), brush, amount, ink.perceptual, ink.brightness_correction)
             } else {
                 brush
             };
             let alpha = source[3] + (1.0 - source[3]) * dab.paint_density;
             [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha]
         };
-        // blending: one paint for the whole dab, from the colour carried
-        let carried_paint = if running { None } else { Some(paint_of(carried)) };
+        // blending: what lies under the dab as the layer was before the stroke (the stroke's own
+        // paint isn't picked up again), mixed with the brush's colour, is where the paint heads;
+        // the paint on the brush starts as the colour under the first dab and follows that over a
+        // length set by the colour stretch and the amount (fitted to fourteen measured strokes:
+        // (0.8 + 0.052 × stretch) × (1 - amount)^1.9 brush sizes; 4.3 levels off on average)
+        let under = if running {
+            self.sample_under(dab, |x, y| self.work_px(x, y))
+        } else {
+            self.sample_under(dab, |x, y| px_of(&self.before, x, y))
+        };
+        let size = (dab.radius * 2.0).max(1.0);
+        let reach = size * (0.8 + 5.2 * stretch) * (1.0 - dab.paint_amount.clamp(0.0, 1.0)).powf(1.9);
+        let follow = |moved: f32| if reach > 1e-3 { 1.0 - (-moved / reach).exp() } else { 1.0 };
+        let carried = match self.carried {
+            // the first dab: the colour under it, as far towards the paint as half a dab goes
+            None if !running => blend::lerp4(under, paint_of(under), follow(dab.radius)),
+            None => under,
+            Some((c, cx, cy)) if !running => {
+                let moved = (dab.x - cx).hypot(dab.y - cy);
+                blend::lerp4(c, paint_of(under), follow(moved))
+            }
+            Some((c, cx, cy)) => {
+                let moved = (dab.x - cx).hypot(dab.y - cy);
+                let gap = (moved / (0.1 * (dab.radius * 2.0).max(1.0))).max(1e-3);
+                blend::lerp4(under, c, stretch.powf(gap))
+            }
+        };
+        self.carried = Some((carried, dab.x, dab.y));
+        // the running colour reads the layer blurred, and smeared along from where the brush was
+        let blur = running.then(|| self.blurred_work(area, dab.blur, ink.high_quality_blur));
+        // blending: one paint for the whole dab, the paint on the brush
+        let carried_paint = if running { None } else { Some(carried) };
         let mut writes = Vec::with_capacity(hits.len());
         for &(x, y, v) in &hits {
             let v = match &self.dual {
@@ -702,6 +730,21 @@ impl StrokePaint {
     }
 }
 
+/// The amount of paint a blending brush lays as it shows: the share of a perceptual mix (measured
+/// at amounts 20, 50 and 80 over white, straight between).
+fn shown_amount(amount: f32) -> f32 {
+    const MEASURED: [(f32, f32); 5] = [(0.0, 0.0), (0.2, 0.373), (0.5, 0.817), (0.8, 0.966), (1.0, 1.0)];
+    let a = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+    for w in MEASURED.windows(2) {
+        if let [(x0, y0), (x1, y1)] = *w
+            && a <= x1
+        {
+            return y0 + (y1 - y0) * (a - x0) / (x1 - x0);
+        }
+    }
+    1.0
+}
+
 /// The premultiplied pixel `px` at the opacity `was` had (the colour `was` had where `px` has
 /// none left), except where `px` has less: erasing still erases (measured: the eraser takes
 /// opacity away on a layer whose transparent pixels are locked; paint only recolours).
@@ -719,8 +762,20 @@ fn keep_alpha(px: Px, was: Px) -> Px {
     [px[0] * k, px[1] * k, px[2] * k, was[3]]
 }
 
-/// A watercolour edge of strength `e` (0..1) on a pixel's colour and opacity.
-fn water_edge(we: &crate::subtool::WaterEdge, rgb: [f32; 3], alpha: f32, e: f32) -> ([f32; 3], f32) {
+/// A watercolour edge on a pixel's colour and opacity: `e` how much the pixel lies in the rim,
+/// `t` how deep into it (0 at the outline), `cover` the stroke's coverage there before its
+/// opacity. Fitted to the measured rims: within the rim the paint is laid at its full coverage, not
+/// the stroke's opacity (by min(1, (opacity / 5)²): opacity 5 already lays it whole), and darkened
+/// by 0.79 × darkness × (1 − e^(−9.4 × opacity × (1 − 0.98 t))) (mean 0.021 off the measured
+/// darkening across four rims).
+fn water_edge(
+    we: &crate::subtool::WaterEdge,
+    rgb: [f32; 3],
+    alpha: f32,
+    cover: f32,
+    e: f32,
+    t: f32,
+) -> ([f32; 3], f32) {
     if we.vivid {
         let strength = we.strength / 100.0 * e;
         let (h, s, v) = Rgba::new(rgb[0], rgb[1], rgb[2], 1.0).to_hsv();
@@ -728,9 +783,97 @@ fn water_edge(we: &crate::subtool::WaterEdge, rgb: [f32; 3], alpha: f32, e: f32)
         let vivid = Rgba::from_hsv(h, s + (1.0 - s) * 0.5 * k, v * (1.0 - 0.25 * k), 1.0);
         ([vivid.r, vivid.g, vivid.b], (alpha + (1.0 - alpha) * strength * alpha.sqrt()).clamp(0.0, 1.0))
     } else {
-        let darker = 1.0 - we.darkness / 100.0 * e;
-        let boost = we.opacity / 100.0 * e * alpha.sqrt() * 2.0;
-        (rgb.map(|c| c * darker), (alpha + (1.0 - alpha) * boost).clamp(0.0, 1.0))
+        let o = (we.opacity / 100.0).clamp(0.0, 1.0);
+        let gain = ((we.opacity / 5.0).powi(2)).clamp(0.0, 1.0) * e;
+        let alpha = (alpha + (cover.clamp(0.0, 1.0) - alpha).max(0.0) * gain).clamp(0.0, 1.0);
+        let dark = 0.79 * (we.darkness / 100.0).clamp(0.0, 1.0) * (1.0 - (-9.4 * o * (1.0 - 0.98 * t)).exp()) * e;
+        (rgb.map(|c| c * (1.0 - dark)), alpha)
+    }
+}
+
+/// Each pixel's distance to the nearest pixel outside the stroke (coverage under a half) in a
+/// `w` × `h` field of coverage; 0 outside. The exact distance between pixel centres, in two
+/// passes of the lower envelope of parabolas (rows, then columns).
+fn distance_outside(cover: &[f32], w: usize, h: usize) -> Vec<f32> {
+    const FAR: f64 = 1e12;
+    let mut sq: Vec<f64> = cover.iter().map(|&c| if c < 0.5 { 0.0 } else { FAR }).collect();
+    let n = w.max(h);
+    let mut line = vec![0.0f64; n];
+    let mut out = vec![0.0f64; n];
+    for y in 0..h {
+        for x in 0..w {
+            if let (Some(l), Some(v)) = (line.get_mut(x), sq.get(y * w + x)) {
+                *l = *v;
+            }
+        }
+        envelope(line.get(..w).unwrap_or(&[]), out.get_mut(..w).unwrap_or(&mut []));
+        for x in 0..w {
+            if let (Some(v), Some(o)) = (sq.get_mut(y * w + x), out.get(x)) {
+                *v = *o;
+            }
+        }
+    }
+    for x in 0..w {
+        for y in 0..h {
+            if let (Some(l), Some(v)) = (line.get_mut(y), sq.get(y * w + x)) {
+                *l = *v;
+            }
+        }
+        envelope(line.get(..h).unwrap_or(&[]), out.get_mut(..h).unwrap_or(&mut []));
+        for y in 0..h {
+            if let (Some(v), Some(o)) = (sq.get_mut(y * w + x), out.get(y)) {
+                *v = *o;
+            }
+        }
+    }
+    sq.iter().map(|v| v.sqrt().min(1e6) as f32).collect()
+}
+
+/// The squared distance transform of one line `f` (0 at the sources, far elsewhere) into `d`.
+fn envelope(f: &[f64], d: &mut [f64]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let fv = |i: usize| f.get(i).copied().unwrap_or(1e12);
+    // the parabolas of the lower envelope and where each takes over
+    let mut v: Vec<usize> = Vec::with_capacity(n);
+    let mut z: Vec<f64> = Vec::with_capacity(n + 1);
+    v.push(0);
+    z.push(f64::NEG_INFINITY);
+    for q in 1..n {
+        let qf = q as f64;
+        while let Some(&vk) = v.last() {
+            let vkf = vk as f64;
+            let s = ((fv(q) + qf * qf) - (fv(vk) + vkf * vkf)) / (2.0 * qf - 2.0 * vkf);
+            let zk = z.last().copied().unwrap_or(f64::NEG_INFINITY);
+            if s <= zk && v.len() > 1 {
+                v.pop();
+                z.pop();
+                continue;
+            }
+            if s <= zk {
+                // the first parabola is hidden everywhere: this one takes its place
+                v.clear();
+                z.clear();
+                v.push(q);
+                z.push(f64::NEG_INFINITY);
+            } else {
+                v.push(q);
+                z.push(s);
+            }
+            break;
+        }
+    }
+    let mut k = 0usize;
+    for (q, out) in d.iter_mut().enumerate() {
+        let qf = q as f64;
+        while z.get(k + 1).is_some_and(|&next| next < qf) {
+            k += 1;
+        }
+        let vk = v.get(k).copied().unwrap_or(0);
+        let dq = qf - vk as f64;
+        *out = dq * dq + fv(vk);
     }
 }
 
@@ -1048,8 +1191,10 @@ mod tests {
     }
 
     #[test]
-    fn the_watercolour_edge_darkens_the_rim() {
-        let mut s = pen(50.0, AntiAliasing::Middle);
+    fn the_watercolour_edge_lays_a_band_of_its_width() {
+        // measured: at 40 % the rim is a band of exactly the edge's width laid whole, darker
+        let mut s = pen(50.0, AntiAliasing::None);
+        s.ink.opacity = 40.0;
         s.water_edge.on = true;
         s.water_edge.width = Length::px(4.0);
         s.water_edge.opacity = 100.0;
@@ -1057,8 +1202,22 @@ mod tests {
         let grey = Rgba::from_rgb_hex(0x808080);
         let mut layer = Raster::new(100, 100);
         StrokePaint::new(&layer, &s, grey, 1).paint(&[dab(50.0, 50.0, 30.0)], &mut layer);
-        let (rim, middle) = (layer.pixel(76, 50), layer.pixel(50, 50));
-        assert!(rim[3] > middle[3], "{rim:?} {middle:?}");
+        let (rim, inner, middle) = (layer.pixel(78, 50), layer.pixel(73, 50), layer.pixel(50, 50));
+        assert!(rim[3] >= 250, "{rim:?}");
+        assert!(
+            (i32::from(middle[3]) - 102).abs() <= 2 && (i32::from(inner[3]) - 102).abs() <= 2,
+            "{inner:?} {middle:?}"
+        );
+        // darker in the rim: its colour (straight) under the grey
+        assert!(f32::from(rim[0]) / f32::from(rim[3]) < 0.45, "{rim:?}");
+        // a weak edge darkens a little and lays the rim whole at opacity 5
+        s.water_edge.opacity = 5.0;
+        s.water_edge.darkness = 50.0;
+        let mut layer = Raster::new(100, 100);
+        StrokePaint::new(&layer, &s, grey, 1).paint(&[dab(50.0, 50.0, 30.0)], &mut layer);
+        let rim = layer.pixel(79, 50);
+        let straight = f32::from(rim[0]) / f32::from(rim[3]);
+        assert!(rim[3] >= 250 && straight > 0.4 && straight < 0.5, "{rim:?}");
         // after the stroke: nothing until it ends
         s.water_edge.after_stroke = true;
         let mut layer = Raster::new(100, 100);
@@ -1067,6 +1226,22 @@ mod tests {
         let before = layer.pixel(78, 50);
         assert!(!p.finish(&mut layer).is_empty());
         assert!(layer.pixel(78, 50)[3] > before[3]);
+    }
+
+    #[test]
+    fn distances_to_the_outside_are_exact() {
+        // a 9 x 9 block inside a 13 x 13 field: the middle is 5 from the nearest outside pixel
+        let mut c = vec![0.0f32; 13 * 13];
+        for y in 2..11 {
+            for x in 2..11 {
+                c[y * 13 + x] = 1.0;
+            }
+        }
+        let d = distance_outside(&c, 13, 13);
+        assert_eq!(d[6 * 13 + 6], 5.0);
+        assert_eq!(d[2 * 13 + 6], 1.0);
+        assert_eq!(d[0], 0.0);
+        assert!((d[3 * 13 + 3] - 2.0).abs() < 1e-5);
     }
 
     #[test]

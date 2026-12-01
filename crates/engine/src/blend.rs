@@ -369,7 +369,7 @@ pub fn mix(a: [f32; 3], b: [f32; 3], t: f32, perceptual: bool, correction: u8) -
     if t <= 0.0 {
         return a;
     }
-    if t >= 1.0 && correction == 0 {
+    if t >= 1.0 {
         return b;
     }
     if !perceptual {
@@ -378,8 +378,11 @@ pub fn mix(a: [f32; 3], b: [f32; 3], t: f32, perceptual: bool, correction: u8) -
     let (la, lb) = (oklab(a), oklab(b));
     let mut m = zip3(la, lb, |x, y| x + (y - x) * t);
     if correction > 0 {
+        // nothing at either end: all of one colour is that colour (measured: amount 100 lays the
+        // brush's colour exactly); small (the measured mixes at the middle level sit on plain
+        // perceptual ones)
         let top = la[0].max(lb[0]);
-        m[0] += (top - m[0]) * f32::from(correction.min(4)) / 8.0;
+        m[0] += (top - m[0]) * f32::from(correction.min(4)) / 40.0 * 4.0 * t * (1.0 - t);
     }
     from_oklab(m)
 }
