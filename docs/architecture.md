@@ -53,7 +53,9 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   (brush size, ink, colour jitter, anti-aliasing, brush tip, spraying effect, stroke, texture,
   watercolour edge, starting and ending, correction, erase, the second brush), each enumeration
   keeping its stored number. Settings with dynamics carry an effector (`dynamics.rs`: pressure,
-  tilt, velocity and random, each with a minimum and a curve, `curve.rs`).
+  tilt, velocity and random, each with a minimum and a curve; the inputs' factors multiply). A
+  curve (`curve.rs`) is a quadratic B-spline steered by its stored points; velocity is the speed
+  read through a power law (`velocity_input`).
 - **A stroke** (`stroke.rs`) turns the pen's samples into dabs: stabilization (its tail tapering to
   the pen, shown while the pen is held; a mouse isn't stabilized), the gap between dabs, every
   per-dab setting from its dynamics and from starting and ending, the spray, the second brush's
@@ -65,8 +67,11 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
 - **Painting** (`paint.rs`): dabs build up in the stroke's own buffers (coverage, colours, the
   strongest opacity, the second brush's mask), and the layer is worked out again from its picture
   before the stroke wherever they changed, through the paper texture and the watercolour edge, by
-  the blending mode (`blend.rs`): a stroke never passes its opacity. Colour-mixing brushes (blend,
-  running colour) paint each dab straight onto a working copy of the layer instead. A layer with
+  the blending mode (`blend.rs`): a stroke never passes its opacity. The watercolour edge is a
+  band of its width inside the stroke's outline (exact distances to the outside), laid whole and
+  darkened. Colour-mixing brushes (blend, running colour) paint each dab straight onto a working
+  copy of the layer instead: blending's paint follows a mix of what lay under the dab (the layer
+  before the stroke) and the brush's colour over a length the colour stretch sets. A layer with
   its transparency locked keeps each pixel's opacity (erasing still erases).
 - **Selections** (`selection.rs`): how much of each canvas pixel is chosen, made by rectangles,
   ellipses and outlines (smoothed or hard), combined with the last (new, add, remove, overlap),
@@ -142,9 +147,23 @@ Craft Studio Paint is one Rust core with two thin native interfaces.
   The apps paint the shapes in order (egui's painter; Compose's `DrawScope`), show a text field
   where the core asks for one (their own, for the system's keyboard), and run the system's file
   dialogs when it asks (`UiRequest`).
-- **Files** (`crates/core/src/files.rs`): the app's own project file (every layer and setting,
-  pictures as compressed tiles), PNG and layered PSD exports; `imports.rs` opens PNG and PSD files
-  as documents (a picture's layers, names, modes, opacity and folders, no paper).
+- **Files** (`crates/core/src/files.rs`): the app's own project file, `.craft` (every layer and
+  setting, pictures as compressed tiles; files of the earlier `.craftpaint` extension still open,
+  and saving one asks where, as `.craft`), PNG, JPEG, BMP, TIFF, Targa and layered PSD exports;
+  `imports.rs` opens PNG, JPEG and PSD files as documents (a picture's layers, names, modes,
+  opacity and folders, no paper). `clip/` reads and writes `.clip` documents, a document format of
+  their own beside `.craft` (Open, Save, Save as, Save Duplicate): a chunked container of
+  compressed 256-pixel blocks and a SQLite database of the canvas and layer tree (`clip/sqlite.rs`
+  and `clip/sqlitewrite.rs`, our own reader and writer). Folders, raster layers, masks and the
+  paper are kept; vector and text layers go in as their pictures, and a file holding kinds this
+  reader doesn't take whole is saved elsewhere rather than over itself.
+- **Several documents** (`crates/core/src/ui/mod.rs`): each open document has its own `Editor`
+  (pictures, view, history, selection); the interface keeps them in the tab bar's order and moves
+  the tools, colours, clipboard and the rulers' and frames' settings to the one shown
+  (`Editor::take_shared_from`). The core keeps each document's file place and format and hands
+  them back with each save request; File › Recent lists the last ten files. Pictures copied in
+  other apps come in through the apps (`UiRequest::PasteClipboard`) as a new layer
+  (`Editor::paste_picture`) or a new document.
 - **Settings** (`crates/core/src/settings.rs`): what is kept between launches (the preferences, the
   palettes' layout, the colours, the New dialog's values, the tool in hand and every changed sub
   tool's rows) as JSON in a folder the app names, written whole whenever it changes, read leniently.
