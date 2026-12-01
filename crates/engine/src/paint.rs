@@ -304,13 +304,6 @@ impl StrokePaint {
         }
     }
 
-    /// How much a textured stroke of the main (or the second) tip is strengthened: a round tip's by
-    /// its hardness, a picture tip's not at all.
-    fn texture_gain(&self, second: bool) -> f32 {
-        let tip = if second { &self.s.dual.tip } else { &self.s.tip };
-        if tip.is_circle() { blend::texture_gain(tip.hardness) } else { 1.0 }
-    }
-
     /// A dab's coverage times its density at each pixel of its reach, as (x, y, value) (into a
     /// buffer kept between dabs: hand it back with `self.scratch = hits`).
     fn rasterise(&mut self, dab: &Dab) -> (IRect, Vec<(i32, i32, f32)>) {
@@ -329,7 +322,6 @@ impl StrokePaint {
         // the second brush's texture always works on each of its dabs
         let per_dab =
             tex.paper.filter(|_| tex.per_dab || dab.dual).and_then(paper_image).map(|p| PaperMap::new(tex, p));
-        let gain = self.texture_gain(dab.dual);
         for y in area.y0..area.y1 {
             let dy = y as f32 + 0.5 - dab.y;
             for x in area.x0..area.x1 {
@@ -338,7 +330,7 @@ impl StrokePaint {
                     continue;
                 }
                 let v = match &per_dab {
-                    Some(p) => blend::texture(tex.mode, v, p.at(x, y), dab.texture_density, gain),
+                    Some(p) => blend::texture(tex.mode, v, p.at(x, y), dab.texture_density),
                     None => v,
                 };
                 hits.push((x, y, v * dab.flow));
@@ -438,7 +430,6 @@ impl StrokePaint {
         let opacity = (self.s.ink.opacity / 100.0).clamp(0.0, 1.0);
         let tex = &self.s.texture;
         let stroke_paper = tex.paper.filter(|_| !tex.per_dab).and_then(paper_image).map(|p| PaperMap::new(tex, p));
-        let gain = self.texture_gain(false);
         let dissolve = mode == crate::subtool::BlendMode::Dissolve;
         let base = [self.colour.r, self.colour.g, self.colour.b];
         for (tx, ty) in self.before.tiles_in(region) {
@@ -474,7 +465,7 @@ impl StrokePaint {
                                 Some(d) => d,
                                 None => tex.density / 100.0,
                             };
-                            a = blend::texture(tex.mode, a, p.at(x, y), density, gain);
+                            a = blend::texture(tex.mode, a, p.at(x, y), density);
                         }
                         if self.dual.is_some() {
                             a = blend::dual(self.s.dual.mode, a, second);
@@ -1218,35 +1209,33 @@ mod tests {
     }
 
     #[test]
-    fn a_paper_strengthens_a_soft_stroke_and_the_second_brush_sees_that() {
-        // a soft tip with a paper at its weakest: 1.5 times the untextured density (measured)
-        let soft = |paper: bool| {
-            let mut s = pen(100.0, AntiAliasing::None);
-            s.tip.hardness = 50.0;
-            if paper {
-                s.texture = Texture { paper: Some(paper::ROUGH), density: 0.0, ..Texture::none() };
+    fn a_weak_paper_shows_the_stroke_as_on_white_paper() {
+        // a soft tip with a paper at its weakest: in normal mode 1.5 times the untextured density
+        // (measured at hardness 1, 50, 80, 95 and 100); in subtract mode as it is (measured)
+        let draw = |hardness: f32, paper: Option<TextureMode>| {
+            let mut s = pen(100.0, AntiAliasing::Strong);
+            s.tip.hardness = hardness;
+            if let Some(mode) = paper {
+                s.texture = Texture { paper: Some(paper::ROUGH), density: 0.0, mode, ..Texture::none() };
             }
             let mut layer = Raster::new(100, 100);
             let d = Dab { texture_density: 0.0, ..dab(50.0, 50.0, 40.0) };
             StrokePaint::new(&layer, &s, Rgba::BLACK, 1).paint(&[d], &mut layer);
             layer
         };
-        let (plain, papered) = (soft(false), soft(true));
-        for x in [70u32, 75, 80, 85] {
-            let (a, b) = (f32::from(plain.pixel(x, 50)[3]), f32::from(papered.pixel(x, 50)[3]));
-            assert!((b - (a * 1.5).min(255.0)).abs() <= 1.5, "{x}: {a} {b}");
+        for (hardness, xs) in [(50.0, vec![70u32, 75, 80, 85]), (100.0, vec![89])] {
+            let (plain, normal, subtract) = (
+                draw(hardness, None),
+                draw(hardness, Some(TextureMode::Normal)),
+                draw(hardness, Some(TextureMode::Subtract)),
+            );
+            for x in xs {
+                let a = f32::from(plain.pixel(x, 50)[3]);
+                let b = f32::from(normal.pixel(x, 50)[3]);
+                assert!((b - (a * 1.5).min(255.0)).abs() <= 1.5, "{hardness} {x}: {a} {b}");
+                assert_eq!(subtract.pixel(x, 50), plain.pixel(x, 50), "{hardness} {x}");
+            }
         }
-        // a hard tip isn't strengthened
-        let mut s = pen(100.0, AntiAliasing::Strong);
-        s.texture = Texture { paper: Some(paper::ROUGH), density: 0.0, ..Texture::none() };
-        let flat = Dab { texture_density: 0.0, ..dab(50.0, 50.0, 40.0) };
-        let mut hard = Raster::new(100, 100);
-        StrokePaint::new(&hard, &s, Rgba::BLACK, 1).paint(&[flat], &mut hard);
-        let mut s2 = pen(100.0, AntiAliasing::Strong);
-        s2.texture = Texture::none();
-        let mut hard2 = Raster::new(100, 100);
-        StrokePaint::new(&hard2, &s2, Rgba::BLACK, 1).paint(&[flat], &mut hard2);
-        assert_eq!(hard.pixel(89, 50), hard2.pixel(89, 50));
     }
 
     #[test]

@@ -237,25 +237,19 @@ fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
     c.map(|v| (v - min) * s / (max - min))
 }
 
-/// How much a textured stroke's plain paint is strengthened (measured: with a paper on, even at
-/// density 1, a stroke of a tip of hardness 50 shows 1.5 times its density, clipped; a hard tip's
-/// shows as it is). Between, straight by the tip's hardness (1..100); softer tips as at 50 (not
-/// measured).
-pub fn texture_gain(hardness: f32) -> f32 {
-    let h = if hardness.is_finite() { hardness.clamp(1.0, 100.0) } else { 100.0 };
-    if h <= 50.0 { 1.5 } else { 1.5 - 0.5 * (h - 50.0) / 50.0 }
-}
-
 /// The paint's opacity through a paper texture (measured: the ten modes on a soft stroke, each
 /// pixel's density `d` (0..1, the stroke as it builds up untextured) against the paper there `t`
-/// (0..1, white where paint holds)). At `strength` 0 the stroke shows its density strengthened by
-/// `gain` ([`texture_gain`]); the texture takes away straight in proportion to its strength.
-pub fn texture(mode: TextureMode, d: f32, t: f32, strength: f32, gain: f32) -> f32 {
+/// (0..1, white where paint holds)). The `strength` (the texture's density) takes the paper toward
+/// white in proportion (measured: at its weakest a normal mode's stroke shows 1.5 times its
+/// density, as on white paper; a subtracting one's as it is; what the texture takes away is
+/// straight in the strength).
+pub fn texture(mode: TextureMode, d: f32, t: f32, strength: f32) -> f32 {
     if !(d.is_finite() && d > 0.0) {
         return 0.0;
     }
-    let (d, t) = (d.min(1.0), if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 });
-    let plain = (d * if gain.is_finite() { gain.max(0.0) } else { 1.0 }).min(1.0);
+    let k = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
+    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+    let (d, t) = (d.min(1.0), 1.0 - k * (1.0 - t));
     let textured = match mode {
         TextureMode::Normal => d * (t + 0.5),
         TextureMode::Multiply => d * t,
@@ -287,8 +281,7 @@ pub fn texture(mode: TextureMode, d: f32, t: f32, strength: f32, gain: f32) -> f
         // the stroke made solid but where its thin rim meets the paper's light parts
         TextureMode::Height => HEIGHT_RISE * d - HEIGHT_PAPER * t + HEIGHT_SHIFT,
     };
-    let k = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
-    (plain + (textured.clamp(0.0, 1.0) - plain) * k).clamp(0.0, 1.0)
+    if textured.is_finite() { textured.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// The height mode's rise with the stroke's density, the paper's weight and the shift (fitted: 1.8
@@ -489,44 +482,39 @@ mod tests {
     #[test]
     fn textures_work_on_the_paint() {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
-        // no strength: the density strengthened by the gain, clipped
-        assert!(close(texture(TextureMode::Normal, 0.4, 0.2, 0.0, 1.5), 0.6));
-        assert!(close(texture(TextureMode::Normal, 0.8, 0.2, 0.0, 1.5), 1.0));
-        assert!(close(texture(TextureMode::Multiply, 0.4, 0.9, 0.0, 1.0), 0.4));
+        // no strength: as on white paper (normal 1.5 times the density, clipped; multiply and
+        // subtract the density as it is: measured)
+        assert!(close(texture(TextureMode::Normal, 0.4, 0.2, 0.0), 0.6));
+        assert!(close(texture(TextureMode::Normal, 0.8, 0.2, 0.0), 1.0));
+        assert!(close(texture(TextureMode::Multiply, 0.4, 0.2, 0.0), 0.4));
+        assert!(close(texture(TextureMode::Subtract, 0.4, 0.2, 0.0), 0.4));
         // full strength, as measured: normal d (t + 1/2), multiply d t, subtract d - (1 - t),
         // compare the lower, outline and hard mix 2d + t - 1, overlay, dodge, burn
-        assert!(close(texture(TextureMode::Normal, 1.0, 0.25, 1.0, 1.5), 0.75));
-        assert!(close(texture(TextureMode::Normal, 0.3, 0.5, 1.0, 1.5), 0.3));
-        assert!(close(texture(TextureMode::Multiply, 0.5, 0.5, 1.0, 1.5), 0.25));
-        assert!(close(texture(TextureMode::Subtract, 1.0, 0.75, 1.0, 1.5), 0.75));
-        assert_eq!(texture(TextureMode::Subtract, 0.3, 0.5, 1.0, 1.5), 0.0);
-        assert!(close(texture(TextureMode::Compare, 0.3, 0.9, 1.0, 1.5), 0.3));
-        assert!(close(texture(TextureMode::Compare, 0.9, 0.4, 1.0, 1.5), 0.4));
-        assert!(close(texture(TextureMode::Outline, 0.4, 0.5, 1.0, 1.5), 0.3));
-        assert_eq!(
-            texture(TextureMode::Outline, 0.4, 0.5, 1.0, 1.5),
-            texture(TextureMode::HardMix, 0.4, 0.5, 1.0, 1.5)
-        );
-        assert!(close(texture(TextureMode::Overlay, 0.25, 0.5, 1.0, 1.5), 0.25));
-        assert!(close(texture(TextureMode::ColorDodge, 0.3, 0.5, 1.0, 1.5), 0.6));
-        assert!(close(texture(TextureMode::ColorBurn, 0.5, 0.8, 1.0, 1.5), 0.375));
+        assert!(close(texture(TextureMode::Normal, 1.0, 0.25, 1.0), 0.75));
+        assert!(close(texture(TextureMode::Normal, 0.3, 0.5, 1.0), 0.3));
+        assert!(close(texture(TextureMode::Multiply, 0.5, 0.5, 1.0), 0.25));
+        assert!(close(texture(TextureMode::Subtract, 1.0, 0.75, 1.0), 0.75));
+        assert_eq!(texture(TextureMode::Subtract, 0.3, 0.5, 1.0), 0.0);
+        assert!(close(texture(TextureMode::Compare, 0.3, 0.9, 1.0), 0.3));
+        assert!(close(texture(TextureMode::Compare, 0.9, 0.4, 1.0), 0.4));
+        assert!(close(texture(TextureMode::Outline, 0.4, 0.5, 1.0), 0.3));
+        assert_eq!(texture(TextureMode::Outline, 0.4, 0.5, 1.0), texture(TextureMode::HardMix, 0.4, 0.5, 1.0));
+        assert!(close(texture(TextureMode::Overlay, 0.25, 0.5, 1.0), 0.25));
+        assert!(close(texture(TextureMode::ColorDodge, 0.3, 0.5, 1.0), 0.6));
+        assert!(close(texture(TextureMode::ColorBurn, 0.5, 0.8, 1.0), 0.375));
         // height: solid inside, the paper's light parts eating only the thin rim
-        assert_eq!(texture(TextureMode::Height, 0.5, 1.0, 1.0, 1.5), 1.0);
-        assert!(texture(TextureMode::Height, 0.05, 0.9, 1.0, 1.5) < texture(TextureMode::Height, 0.05, 0.1, 1.0, 1.5));
+        assert_eq!(texture(TextureMode::Height, 0.5, 1.0, 1.0), 1.0);
+        assert!(texture(TextureMode::Height, 0.05, 0.9, 1.0) < texture(TextureMode::Height, 0.05, 0.1, 1.0));
         // half strength: half of what full strength takes away
-        let (full, none) = (texture(TextureMode::Multiply, 0.6, 0.5, 1.0, 1.0), 0.6);
-        assert!(close(texture(TextureMode::Multiply, 0.6, 0.5, 0.5, 1.0), (full + none) / 2.0));
+        let (full, none) = (texture(TextureMode::Multiply, 0.6, 0.5, 1.0), 0.6);
+        assert!(close(texture(TextureMode::Multiply, 0.6, 0.5, 0.5), (full + none) / 2.0));
         for m in TextureMode::ALL {
             for (d, t) in [(0.0, 0.5), (0.5, 0.0), (1.0, 1.0), (0.7, 0.3), (f32::NAN, 0.5), (0.5, f32::NAN)] {
-                let v = texture(m, d, t, 0.8, 1.5);
+                let v = texture(m, d, t, 0.8);
                 assert!((0.0..=1.0).contains(&v), "{m:?} {v}");
             }
-            assert_eq!(texture(m, 0.0, 1.0, 1.0, 1.5), 0.0, "{m:?}");
+            assert_eq!(texture(m, 0.0, 1.0, 1.0), 0.0, "{m:?}");
         }
-        assert_eq!(texture_gain(100.0), 1.0);
-        assert_eq!(texture_gain(50.0), 1.5);
-        assert_eq!(texture_gain(1.0), 1.5);
-        assert!((texture_gain(75.0) - 1.25).abs() < 1e-6);
         assert_eq!(adjust_paper(0.2, 0.0, 0.0, true, false), 0.8);
         assert!(adjust_paper(0.5, 50.0, 0.0, false, false) > 0.99);
         assert!(adjust_paper(0.6, 0.0, 100.0, false, false) > 0.9);
