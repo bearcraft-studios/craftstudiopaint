@@ -422,7 +422,14 @@ fn rgb(c: craftstudiopaint_engine::colour::Rgba) -> u32 {
 
 /// The rows of a tool that lays no strokes.
 fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
-    op.shown()
+    // a text being typed shows its own list (measured)
+    let shown = match op {
+        OpSettings::Text(_) if e.editing_text_box().is_some() => {
+            craftstudiopaint_engine::optools::TextTool::editing_shown()
+        }
+        _ => op.shown(),
+    };
+    shown
         .into_iter()
         .filter_map(|id| {
             let row = match (op, id) {
@@ -620,10 +627,13 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 (OpSettings::Text(_), op::APPLY_TO) => {
                     PropertyRow::new(id, "Apply to", buttons(&[Icon::ToolText, Icon::Border], 0)).greyed()
                 }
-                (OpSettings::Text(_), op::DRAG) => PropertyRow::new(
+                (OpSettings::Text(t), op::DRAG) => PropertyRow::new(
                     id,
                     "Drag",
-                    Control::Choice { options: vec!["Create text box".into()], selected: 0 },
+                    Control::Choice {
+                        options: TEXT_DRAG_NAMES.iter().map(|n| (*n).to_owned()).collect(),
+                        selected: u32::from(t.drag.min(2)),
+                    },
                 ),
                 (OpSettings::Text(_), op::TEXT_SELECT_MODE) => {
                     PropertyRow::new(id, "Selection mode", buttons(&[Icon::SelNew, Icon::SelAdd, Icon::Invert], 0))
@@ -673,8 +683,23 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                         usize::from(e.editing_text_box().map_or(t.alignment, |b| b.align.code())),
                     ),
                 ),
-                (OpSettings::Text(t), op::WRAP) => {
-                    PropertyRow::new(id, "Wrap text at frame", Control::Toggle { on: t.wrap }).greyed()
+                // while a text is typed: whether it is a box its lines wrap in (measured: a dragged
+                // box ticks it; off, the lines run as typed)
+                (OpSettings::Text(t), op::WRAP) => PropertyRow::new(
+                    id,
+                    "Wrap text at frame",
+                    Control::Toggle { on: e.editing_text_box().map_or(t.wrap, |b| b.frame_size().is_some()) },
+                ),
+                (OpSettings::Text(_), op::TEXT_ANTI_ALIASING) => {
+                    PropertyRow::new(id, "Anti-aliasing", Control::Choice { options: vec!["On".into()], selected: 0 })
+                        .greyed()
+                }
+                (OpSettings::Text(_), op::TEXT_LIST) => {
+                    PropertyRow::new(id, "", Control::Choice { options: vec!["Text list".into()], selected: 0 })
+                        .greyed()
+                }
+                (OpSettings::Text(_), op::CIRCULAR) => {
+                    PropertyRow::new(id, "Circular text", Control::Toggle { on: false }).greyed()
                 }
                 (OpSettings::Text(t), op::DIRECTION) => PropertyRow::new(
                     id,
@@ -754,6 +779,8 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
             t.size = value.clamp(craftstudiopaint_engine::text::MIN_SIZE, craftstudiopaint_engine::text::MAX_SIZE)
         }
         (OpSettings::Text(t), op::ALIGNMENT) => t.alignment = index.min(2) as u8,
+        (OpSettings::Text(t), op::DRAG) => t.drag = index.min(2) as u8,
+        (OpSettings::Text(t), op::WRAP) => t.wrap = on,
         (OpSettings::Text(t), op::DIRECTION) => t.vertical = index == 1,
         (OpSettings::Text(t), op::TEXT_COLOUR) => {
             t.colour = match index {
@@ -762,7 +789,7 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
                 _ => TextColour::Own,
             }
         }
-        (OpSettings::Text(_), op::DRAG | op::FONT | op::TEXT_SELECT_MODE) => {}
+        (OpSettings::Text(_), op::FONT | op::TEXT_SELECT_MODE) => {}
         (OpSettings::LassoFill(t), op::LASSO_MODE) => t.lasso_multi = index == 1,
         (OpSettings::LassoFill(t), item::OPACITY) => t.opacity = value.clamp(0.0, 100.0).round(),
         (OpSettings::LassoFill(t), item::ANTI_ALIASING) => t.anti_aliasing = AntiAliasing::from_code(index as i32),
@@ -845,6 +872,9 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
         _ => false,
     }
 }
+
+/// What a drag with the text tool does (measured list).
+const TEXT_DRAG_NAMES: [&str; 3] = ["Create text box", "Select text", "None"];
 
 fn texture_mode(m: TextureMode) -> Control {
     choice(&TextureMode::ALL, m, |m| TEXTURE_MODE_NAMES.get(m.code() as usize).copied().unwrap_or(""))
@@ -1527,6 +1557,10 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     }
     if e.transforming() {
         return set_transform(e, id, value);
+    }
+    // while a text is typed, wrapping at its frame is its own (measured)
+    if e.editing_text_box().is_some() && id == op::WRAP {
+        return e.set_editing_text_wrap(value >= 0.5);
     }
     // while a text is typed, its size, alignment and direction change on it alone (measured)
     if e.editing_text_box().is_some() && matches!(id, op::FONT_SIZE | op::ALIGNMENT | op::DIRECTION) {

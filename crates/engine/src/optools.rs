@@ -47,6 +47,10 @@ pub mod item {
     pub const TEXT_COLOUR: u32 = 7025;
     pub const TEXT_MODE: u32 = 7043;
     pub const KEEP_ASPECT: u32 = 7044;
+    /// The rows a text being typed shows besides (our own numbers: never stored).
+    pub const TEXT_ANTI_ALIASING: u32 = 7060;
+    pub const TEXT_LIST: u32 = 7061;
+    pub const CIRCULAR: u32 = 7062;
     pub const TARGET_COLOUR: u32 = 5300;
 }
 
@@ -278,6 +282,33 @@ pub struct TextTool {
     pub keep_aspect: bool,
     /// The face's PostScript name (empty: the system's text font, as the tool starts).
     pub font: String,
+    /// What a drag does (measured list): 0 makes a text box, 1 selects text, 2 nothing more than a
+    /// press.
+    pub drag: u8,
+}
+
+impl TextTool {
+    /// The rows while a text is typed (measured: the text colour goes; anti-aliasing, the text list
+    /// and circular text come in after the direction).
+    pub fn editing_shown() -> Vec<u32> {
+        use item::*;
+        vec![
+            APPLY_TO,
+            DRAG,
+            TEXT_SELECT_MODE,
+            FONT,
+            FONT_SIZE,
+            STYLE,
+            ALIGNMENT,
+            WRAP,
+            DIRECTION,
+            TEXT_ANTI_ALIASING,
+            TEXT_LIST,
+            CIRCULAR,
+            TEXT_MODE,
+            KEEP_ASPECT,
+        ]
+    }
 }
 
 /// The lasso fill's settings (it fills the shape drawn with the main colour).
@@ -574,6 +605,7 @@ pub fn text_defaults() -> TextTool {
         own: Rgba::BLACK,
         keep_aspect: false,
         font: String::new(),
+        drag: 0,
     }
 }
 

@@ -321,6 +321,8 @@ pub enum Hit {
     /// A handle of the text box being typed in: its corners and sides, clockwise from the top
     /// left (0..8); dragged, it resizes the box.
     TextHandle(u8),
+    /// The turning handle over the text box being typed in: dragged, it turns the text.
+    TextTurn,
     MenuTitle(u8),
     /// An item of the open menu: its index, and the index in its submenu (or none).
     MenuItem(u8, Option<u8>),
@@ -414,6 +416,7 @@ impl Hit {
             self,
             Hit::Slider(_)
                 | Hit::TextHandle(_)
+                | Hit::TextTurn
                 | Hit::ColumnSplit { .. }
                 | Hit::BoothSplit { .. }
                 | Hit::ColourRing

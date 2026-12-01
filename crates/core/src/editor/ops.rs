@@ -94,6 +94,8 @@ pub(super) struct TextEdit {
     before: Snapshot,
     /// The characters selected in the typing field (from, to; equal: just the caret).
     selection: (usize, usize),
+    /// The turn the text had when its turning handle was taken (radians).
+    turn_from: f32,
 }
 
 /// What a job in hand shows over the canvas: its outline (canvas pixels), closed or not.
@@ -555,7 +557,9 @@ impl Editor {
                 let dragged = m.apply(from).distance(m.apply(to)) >= TEXT_BOX_DRAG * self.viewport().density;
                 let (x0, y0) = (from.x.min(to.x), from.y.min(to.y));
                 let (w, h) = ((to.x - from.x).abs(), (to.y - from.y).abs());
-                if dragged && w >= 1.0 && h >= 1.0 {
+                // a box only when the tool's drag makes one (measured list: a box, select text,
+                // none; the last two leave a press's text)
+                if dragged && w >= 1.0 && h >= 1.0 && t.drag == 0 {
                     self.text_begin_framed(Vec2::new(x0, y0), Some((w, h)), &t);
                 } else {
                     self.text_begin(from, &t);
@@ -988,7 +992,8 @@ impl Editor {
         self.layer = id;
         self.on_mask = false;
         let n = self.document.layer(id).and_then(|l| l.text.as_ref()).map_or(0, |t| t.text.chars().count());
-        self.text_edit = Some(TextEdit { layer: id, before, selection: (n, n) });
+        let turn_from = self.document.layer(id).and_then(|l| l.text.as_ref()).map_or(0.0, TextBox::turn);
+        self.text_edit = Some(TextEdit { layer: id, before, selection: (n, n), turn_from });
         self.changed();
     }
 
@@ -1015,7 +1020,7 @@ impl Editor {
         let id = self.document.add_text(Some(self.layer), text);
         self.layer = id;
         self.on_mask = false;
-        self.text_edit = Some(TextEdit { layer: id, before, selection: (0, 0) });
+        self.text_edit = Some(TextEdit { layer: id, before, selection: (0, 0), turn_from: 0.0 });
         self.changed();
     }
 
@@ -1032,8 +1037,19 @@ impl Editor {
     /// stays, the lines wrap again (measured). A text that isn't a box has no handles.
     pub fn resize_editing_text(&mut self, k: u8, p: Vec2) -> bool {
         let pad = crate::ui::TEXT_BOX_PAD;
+        let dpi = self.document.dpi;
         self.style_editing_text(|t| {
             let Some((w, h)) = t.frame_size() else { return };
+            // a turned box: the pointer read in the box's own upright frame, and the box moved
+            // after so that what didn't change stays where it shows
+            let turn = t.turn();
+            let pivot = t.pivot(dpi);
+            let p = if turn != 0.0 {
+                let (x, y) = t.upright_point(p.x, p.y, dpi);
+                Vec2::new(x, y)
+            } else {
+                p
+            };
             let (mut x0, mut y0, mut x1, mut y1) = (t.x, t.y, t.x + w, t.y + h);
             // the handles sit on the frame, a pad outside the box
             let (left, right) = (matches!(k, 0 | 6 | 7), matches!(k, 2..=4));
@@ -1053,6 +1069,68 @@ impl Editor {
             if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
                 (t.x, t.y) = (x0, y0);
                 t.frame = Some((x1 - x0, y1 - y0));
+                if turn != 0.0 {
+                    // (I - R)(old middle - new middle) keeps the unchanged sides in place
+                    let now = t.pivot(dpi);
+                    let (dx, dy) = (pivot.0 - now.0, pivot.1 - now.1);
+                    let (sn, cs) = turn.sin_cos();
+                    t.x += dx - (dx * cs - dy * sn);
+                    t.y += dy - (dx * sn + dy * cs);
+                }
+            }
+        })
+    }
+
+    /// The turning handle taken: the turn so far is kept to add the pointer's to.
+    pub fn text_turn_begin(&mut self) {
+        let turn = self.editing_text_box().map_or(0.0, TextBox::turn);
+        if let Some(te) = self.text_edit.as_mut() {
+            te.turn_from = turn;
+        }
+    }
+
+    /// The text being typed turned by its handle, taken at canvas point `from` and now at `to`:
+    /// by how far the pointer has gone round the box's middle (measured: the handle's own angle
+    /// round it), any amount.
+    pub fn turn_editing_text(&mut self, from: Vec2, to: Vec2) -> bool {
+        let Some(base) = self.text_edit.as_ref().map(|t| t.turn_from) else { return false };
+        let dpi = self.document.dpi;
+        self.style_editing_text(|t| {
+            let (cx, cy) = t.pivot(dpi);
+            let (a0, a1) = ((from.y - cy).atan2(from.x - cx), (to.y - cy).atan2(to.x - cx));
+            let mut angle = base + (a1 - a0);
+            // kept within half a turn either way
+            let tau = std::f32::consts::TAU;
+            angle = (angle + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
+            if angle.is_finite() && (from.x - cx).hypot(from.y - cy) > 0.5 && (to.x - cx).hypot(to.y - cy) > 0.5 {
+                t.angle = angle;
+            }
+        })
+    }
+
+    /// The box of the text being typed as it shows: its corners (top left, top right, bottom
+    /// right, bottom left, canvas pixels, `pad` outside it) and its turn.
+    pub fn editing_text_corners(&self, pad: f32) -> Option<([Vec2; 4], f32)> {
+        let t = self.editing_text_box()?;
+        Some((t.corners(self.document.dpi, pad).map(|(x, y)| Vec2::new(x, y)), t.turn()))
+    }
+
+    /// "Wrap text at frame" for the text being typed: off, its lines run as typed and its box
+    /// fits them; on again, the box holds them as they lie (measured).
+    pub fn set_editing_text_wrap(&mut self, on: bool) -> bool {
+        let dpi = self.document.dpi;
+        self.style_editing_text(|t| {
+            if t.vertical {
+                return;
+            }
+            if on && t.frame.is_none() {
+                let [x0, y0, x1, y1] = t.bounds(dpi);
+                if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) && x1 > x0 && y1 > y0 {
+                    (t.x, t.y) = (x0, y0);
+                    t.frame = Some((x1 - x0, y1 - y0));
+                }
+            } else if !on {
+                t.frame = None;
             }
         })
     }
@@ -1529,5 +1607,57 @@ mod tests {
         assert!(e.text_commit());
         assert_eq!(e.history_names().0.len(), steps + 1);
         assert_eq!(e.document().layer(id).and_then(|l| l.text.as_ref()).map(|t| t.text.as_str()), Some("changed"));
+    }
+
+    #[test]
+    fn a_text_box_turns_by_its_handle_and_its_rows_work_on_it() {
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        let m = e.to_screen();
+        e.stroke_begin(m.apply(Vec2::new(20.0, 10.0)), PenState::new(1.0, 0.0));
+        e.stroke_to(m.apply(Vec2::new(220.0, 60.0)), PenState::new(1.0, 0.1));
+        e.stroke_end();
+        assert!(e.set_editing_text("turn me"));
+        // the handle over the top's middle taken and carried a quarter round the middle
+        let (cx, cy) = (120.0, 35.0);
+        e.text_turn_begin();
+        assert!(e.turn_editing_text(Vec2::new(cx, cy - 50.0), Vec2::new(cx + 50.0, cy)));
+        let t = e.editing_text_box().unwrap();
+        assert!((t.turn() - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "{}", t.turn());
+        // its corners turned with it, the middle kept
+        let (c, turn) = e.editing_text_corners(0.0).unwrap();
+        assert!((turn - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        assert!((c[0].x - (cx + 25.0)).abs() < 1e-3 && (c[0].y - (cy - 100.0)).abs() < 1e-3, "{c:?}");
+        // a second turn adds to the first
+        e.text_turn_begin();
+        e.turn_editing_text(Vec2::new(cx + 50.0, cy), Vec2::new(cx, cy + 50.0));
+        assert!((e.editing_text_box().unwrap().turn().abs() - std::f32::consts::PI).abs() < 1e-3);
+        e.text_turn_begin();
+        e.turn_editing_text(Vec2::new(cx, cy + 50.0), Vec2::new(cx + 50.0, cy));
+        // a turned box resized by its right side: its left side stays where it shows
+        let before = e.editing_text_corners(0.0).unwrap().0;
+        let right_mid = Vec2::new(cx, cy + 100.0 + crate::ui::TEXT_BOX_PAD);
+        assert!(e.resize_editing_text(3, Vec2::new(right_mid.x, right_mid.y - 40.0)));
+        let after = e.editing_text_corners(0.0).unwrap().0;
+        assert!(before[0].distance(after[0]) < 1e-2 && before[3].distance(after[3]) < 1e-2, "{before:?} {after:?}");
+        assert!((e.editing_text_box().unwrap().frame.unwrap().0 - 160.0).abs() < 1e-2);
+        // wrap off: the lines run as typed and the box goes; on again: a box of what shows
+        assert!(e.set_editing_text_wrap(false));
+        assert!(e.editing_text_box().unwrap().frame.is_none());
+        assert!(e.set_editing_text_wrap(true));
+        assert!(e.editing_text_box().unwrap().frame.is_some());
+        assert!(e.text_commit());
+        // the drag choice "None": a drag leaves a press's text, no box
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        if let Some(OpSettings::Text(t)) = e.tools_mut().op_mut() {
+            t.drag = 2;
+        }
+        let m = e.to_screen();
+        e.stroke_begin(m.apply(Vec2::new(30.0, 20.0)), PenState::new(1.0, 1.0));
+        e.stroke_to(m.apply(Vec2::new(150.0, 80.0)), PenState::new(1.0, 1.1));
+        e.stroke_end();
+        let t = e.editing_text_box().unwrap();
+        assert!(t.frame.is_none() && (t.x, t.y) == (30.0, 20.0));
     }
 }

@@ -663,6 +663,13 @@ pub(crate) const TEXT_BOX_PAD: f32 = 5.0;
 /// measured discs about 5 px across at 150 %).
 const TEXT_HANDLE: f32 = 4.0;
 const TEXT_HANDLE_REACH: f32 = 6.0;
+/// The handles' fill (measured `#52A3D9`), and the turning handle's: how far out its ring's middle
+/// sits from the frame's top, the ring's radius and rim (measured 45 px out, 12 px across,
+/// `#87BFE4`, at 150 %).
+const TEXT_HANDLE_FILL: u32 = 0x52A3D9;
+const TEXT_TURN_REACH: f32 = 30.0;
+const TEXT_TURN_RING: f32 = 4.0;
+const TEXT_TURN_RIM: u32 = 0x87BFE4;
 const TEXT_BAR_GAP: f32 = 59.0 / 1.5;
 /// The font list's rows (measured 36 px at 150 %), its width and how many rows show.
 pub const FONT_ROW: f32 = 24.0;
@@ -1135,8 +1142,13 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     }
     // the text being typed: its box (5 canvas pixels round the text, measured) takes the typing,
     // a small bar centred under it keeps or drops it
-    if let Some(b) = e.editing_text_bounds() {
-        let corners = [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])].map(|(x, y)| at(Vec2::new(x, y)));
+    if let (Some(b), Some((upright, turn))) = (e.editing_text_bounds(), e.editing_text_corners(0.0)) {
+        let turned = turn != 0.0;
+        let corners = if turned {
+            upright.map(&at)
+        } else {
+            [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])].map(|(x, y)| at(Vec2::new(x, y)))
+        };
         let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for (x, y) in corners {
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
@@ -1148,10 +1160,19 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         if !field.x.is_finite() || !field.y.is_finite() {
             return;
         }
+        // the frame as it shows: turned with the text (measured), else the field's rectangle
+        let frame: [(f32, f32); 4] = if turned {
+            match e.editing_text_corners(TEXT_BOX_PAD) {
+                Some((c, _)) => c.map(&at),
+                None => return,
+            }
+        } else {
+            [(field.x, field.y), (field.right(), field.y), (field.right(), field.bottom()), (field.x, field.bottom())]
+        };
         // the selected characters: a pale blue band framed blue round each line's run (measured
-        // `#F3F8FF` over white, a 1 px `#A0C8FF` frame), the text showing through
+        // `#F3F8FF` over white, a 1 px `#A0C8FF` frame), the text showing through (upright texts)
         let mut runs: Vec<[f32; 4]> = Vec::new();
-        for c in e.text_selection_boxes() {
+        for c in e.text_selection_boxes().into_iter().filter(|_| !turned) {
             match runs.iter_mut().find(|r| (r[1] - c[1]).abs() < 0.5 && (r[3] - c[3]).abs() < 0.5 && c[0] <= r[2] + 0.5)
             {
                 Some(r) => r[2] = r[2].max(c[2]),
@@ -1171,17 +1192,24 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 out.outline(band, TEXT_SELECTION_FRAME, 1.0 / d, 0.0);
             }
         }
-        out.outline(field, TEXT_BOX, 1.0 / d, 0.0);
+        if turned {
+            for (k, a) in frame.iter().enumerate() {
+                let b = frame.get((k + 1) % 4).copied().unwrap_or(*a);
+                out.line(a.0, a.1, b.0, b.1, TEXT_BOX, 1.0 / d);
+            }
+        } else {
+            out.outline(field, TEXT_BOX, 1.0 / d, 0.0);
+        }
         out.hit(field, Hit::Field(super::hits::FieldId::CanvasText));
         // a box's handles on its frame: its corners and sides' middles (measured: small discs on
         // the frame; a side's dragged the box narrows and its lines wrap again)
+        let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let [tl, tr, br, bl] = frame;
         if e.editing_text_box().is_some_and(|t| t.frame_size().is_some()) {
-            let (x0, xm, x1) = (field.x, field.x + field.w / 2.0, field.right());
-            let (y0, ym, y1) = (field.y, field.y + field.h / 2.0, field.bottom());
-            let places = [(x0, y0), (xm, y0), (x1, y0), (x1, ym), (x1, y1), (xm, y1), (x0, y1), (x0, ym)];
+            let places = [tl, mid(tl, tr), tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)];
             for (k, (cx, cy)) in places.into_iter().enumerate() {
                 let dot = R::new(cx - TEXT_HANDLE / 2.0, cy - TEXT_HANDLE / 2.0, TEXT_HANDLE, TEXT_HANDLE);
-                out.round(dot, TEXT_BOX, TEXT_HANDLE / 2.0);
+                out.round(dot, TEXT_HANDLE_FILL, TEXT_HANDLE / 2.0);
                 let grab = R::new(
                     cx - TEXT_HANDLE_REACH,
                     cy - TEXT_HANDLE_REACH,
@@ -1190,6 +1218,26 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 );
                 out.hit(grab, Hit::TextHandle(k as u8));
             }
+        }
+        // the turning handle: a ring on a stem out from the top's middle, square to the top
+        // (measured: its middle 45 px out at 150 %, 12 px across, the stem the frame's blue)
+        let top = mid(tl, tr);
+        let (ux, uy) = (tr.0 - tl.0, tr.1 - tl.1);
+        let len = ux.hypot(uy);
+        if len > 1e-3 && len.is_finite() {
+            // out of the box: the top's normal pointing away from the bottom
+            let (mut nx, mut ny) = (uy / len, -ux / len);
+            let bottom = mid(bl, br);
+            if (bottom.0 - top.0) * nx + (bottom.1 - top.1) * ny > 0.0 {
+                (nx, ny) = (-nx, -ny);
+            }
+            let (cx, cy) = (top.0 + nx * TEXT_TURN_REACH, top.1 + ny * TEXT_TURN_REACH);
+            let r = TEXT_TURN_RING;
+            out.line(top.0, top.1, cx - nx * r, cy - ny * r, TEXT_BOX, 1.0 / d);
+            out.disc(cx, cy, r, TEXT_TURN_RIM);
+            out.disc(cx, cy, r - 1.0 / d, 0xFFFFFF);
+            let grab = R::new(cx - r - 3.0, cy - r - 3.0, 2.0 * r + 6.0, 2.0 * r + 6.0);
+            out.hit(grab, Hit::TextTurn);
         }
         let bar = R::new(field.x + field.w / 2.0 - 46.0, field.bottom() + TEXT_BAR_GAP, 92.0, 28.0);
         out.round(bar, th.launcher, 2.0);

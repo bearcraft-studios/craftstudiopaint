@@ -112,6 +112,9 @@ pub struct TextBox {
     /// lines wrap at its width and what runs past its foot is hidden (measured). None: each line
     /// runs as long as it is typed.
     pub frame: Option<(f32, f32)>,
+    /// How far the text is turned about its box's middle, radians, clockwise as it shows (the
+    /// turning handle over the box's top, measured).
+    pub angle: f32,
 }
 
 /// The underline's and the strike's thickness, and the underline's gap under the baseline, ems
@@ -246,7 +249,43 @@ impl TextBox {
             styles: Vec::new(),
             faces: Vec::new(),
             frame: None,
+            angle: 0.0,
         }
+    }
+
+    /// The turn as used: none for an unusable one.
+    pub fn turn(&self) -> f32 {
+        if self.angle.is_finite() { self.angle } else { 0.0 }
+    }
+
+    /// The middle the text turns about: its box's (canvas pixels at `dpi`).
+    pub fn pivot(&self, dpi: u32) -> (f32, f32) {
+        let [x0, y0, x1, y1] = self.bounds(dpi);
+        ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    }
+
+    /// Point (`x`, `y`) of the text as set upright, where it shows once turned (canvas pixels).
+    pub fn turned_point(&self, x: f32, y: f32, dpi: u32) -> (f32, f32) {
+        let (cx, cy) = self.pivot(dpi);
+        let (s, c) = self.turn().sin_cos();
+        let (dx, dy) = (x - cx, y - cy);
+        (cx + dx * c - dy * s, cy + dx * s + dy * c)
+    }
+
+    /// Canvas point (`x`, `y`) where it lies on the text as set upright.
+    pub fn upright_point(&self, x: f32, y: f32, dpi: u32) -> (f32, f32) {
+        let (cx, cy) = self.pivot(dpi);
+        let (s, c) = self.turn().sin_cos();
+        let (dx, dy) = (x - cx, y - cy);
+        (cx + dx * c + dy * s, cy - dx * s + dy * c)
+    }
+
+    /// The box's four corners as they show (top left, top right, bottom right, bottom left),
+    /// `pad` canvas pixels outside it.
+    pub fn corners(&self, dpi: u32, pad: f32) -> [(f32, f32); 4] {
+        let [x0, y0, x1, y1] = self.bounds(dpi);
+        let (x0, y0, x1, y1) = (x0 - pad, y0 - pad, x1 + pad, y1 + pad);
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| self.turned_point(x, y, dpi))
     }
 
     /// The box's width and height when it is one (across only), canvas pixels.
@@ -256,6 +295,7 @@ impl TextBox {
 
     /// Whether canvas point (`x`, `y`) is on the text (its box), at `dpi`.
     pub fn contains(&self, x: f32, y: f32, dpi: u32) -> bool {
+        let (x, y) = if self.turn() != 0.0 { self.upright_point(x, y, dpi) } else { (x, y) };
         let [x0, y0, x1, y1] = self.bounds(dpi);
         x >= x0.min(x1) && x <= x0.max(x1) && y >= y0.min(y1) && y <= y0.max(y1)
     }
@@ -730,8 +770,72 @@ impl TextBox {
             .collect()
     }
 
-    /// The text drawn onto a clear `width` × `height` raster at `dpi`.
+    /// The text drawn onto a clear `width` × `height` raster at `dpi` (turned as it is).
     pub fn render(&self, width: u32, height: u32, dpi: u32) -> Raster {
+        let angle = self.turn();
+        if angle == 0.0 {
+            return self.render_upright(width, height, dpi, (0, 0));
+        }
+        // set upright on a raster round its box, then each pixel of where it turns to looks back
+        // into that (bilinear, the colours premultiplied)
+        let [x0, y0, x1, y1] = self.bounds(dpi);
+        let margin = (self.size_px(dpi) * 0.5).ceil().max(4.0);
+        let (ox, oy) = ((x0 - margin).floor() as i64, (y0 - margin).floor() as i64);
+        let (uw, uh) = ((x1 + margin).ceil() as i64 - ox, (y1 + margin).ceil() as i64 - oy);
+        let mut out = Raster::new(width, height);
+        if !(1..=20_000).contains(&uw) || !(1..=20_000).contains(&uh) {
+            return out;
+        }
+        let up = self.render_upright(uw as u32, uh as u32, dpi, (ox, oy));
+        let corners = [
+            (x0 - margin, y0 - margin),
+            (x1 + margin, y0 - margin),
+            (x1 + margin, y1 + margin),
+            (x0 - margin, y1 + margin),
+        ]
+        .map(|(x, y)| self.turned_point(x, y, dpi));
+        let (mut lx, mut ly, mut hx, mut hy) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for (x, y) in corners {
+            (lx, ly, hx, hy) = (lx.min(x), ly.min(y), hx.max(x), hy.max(y));
+        }
+        if ![lx, ly, hx, hy].iter().all(|v| v.is_finite()) {
+            return out;
+        }
+        let (bx0, bx1) = (lx.floor().max(0.0) as u32, hx.ceil().clamp(0.0, width as f32) as u32);
+        let (by0, by1) = (ly.floor().max(0.0) as u32, hy.ceil().clamp(0.0, height as f32) as u32);
+        let sample = |x: i64, y: i64| -> [f32; 4] {
+            if x < 0 || y < 0 || x >= uw || y >= uh {
+                return [0.0; 4];
+            }
+            up.pixel(x as u32, y as u32).map(f32::from)
+        };
+        for py in by0..by1 {
+            for px in bx0..bx1 {
+                let (ux, uy) = self.upright_point(px as f32 + 0.5, py as f32 + 0.5, dpi);
+                let (fx, fy) = (ux - ox as f32 - 0.5, uy - oy as f32 - 0.5);
+                let (ix, iy) = (fx.floor() as i64, fy.floor() as i64);
+                let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
+                let mut v = [0.0f32; 4];
+                for (dx, dy, w) in
+                    [(0, 0, (1.0 - tx) * (1.0 - ty)), (1, 0, tx * (1.0 - ty)), (0, 1, (1.0 - tx) * ty), (1, 1, tx * ty)]
+                {
+                    let s = sample(ix + dx, iy + dy);
+                    for (o, c) in v.iter_mut().zip(s) {
+                        *o += c * w;
+                    }
+                }
+                if v[3] > 0.5 {
+                    out.set_pixel(px, py, v.map(|c| c.round().clamp(0.0, 255.0) as u8));
+                }
+            }
+        }
+        out.drop_clear_tiles();
+        out
+    }
+
+    /// The text drawn upright onto a clear `width` × `height` raster at `dpi`, the canvas point
+    /// `shift` at its top left.
+    fn render_upright(&self, width: u32, height: u32, dpi: u32, shift: (i64, i64)) -> Raster {
         let mut r = Raster::new(width, height);
         let faces = self.faces();
         let (placed, _) = self.set_out(&faces, dpi);
@@ -741,12 +845,13 @@ impl TextBox {
             (x0, y0, (self.x + w).ceil() as i64, (self.y + h).ceil() as i64)
         });
         let mut plot = |c: Rgba, cx: i64, cy: i64, cover: f32| {
-            if cx < 0 || cy < 0 || cx >= i64::from(width) || cy >= i64::from(height) {
-                return;
-            }
             if let Some((x0, y0, x1, y1)) = clip
                 && (cx < x0 - 2 || cy < y0 || cx >= x1 + 2 || cy >= y1)
             {
+                return;
+            }
+            let (cx, cy) = (cx - shift.0, cy - shift.1);
+            if cx < 0 || cy < 0 || cx >= i64::from(width) || cy >= i64::from(height) {
                 return;
             }
             let a = (cover.clamp(0.0, 1.0) * c.a).clamp(0.0, 1.0);
@@ -927,6 +1032,35 @@ mod tests {
         t.align = TextAlign::Centre;
         let first = t.char_boxes(0, 1, 72)[0];
         assert!(first[0] > 700.0 && first[0] < 1000.0, "{first:?}");
+    }
+
+    #[test]
+    fn a_turned_text_turns_about_its_box_middle() {
+        let mut t = TextBox::new("Wide line of text", 100.0, 100.0, 30.0, Rgba::BLACK);
+        t.frame = Some((300.0, 40.0));
+        let upright = ink(&t.render(600, 600, 72));
+        assert!(upright.width() > upright.height() * 3, "{upright:?}");
+        // a quarter turn: tall and narrow, about the same middle (measured: the box's middle stays)
+        t.angle = std::f32::consts::FRAC_PI_2;
+        let turned = ink(&t.render(600, 600, 72));
+        assert!(turned.height() > turned.width() * 3, "{turned:?}");
+        let mid = |r: crate::geom::IRect| ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0);
+        let (a, b) = (mid(upright), mid(turned));
+        let (cx, cy) = t.pivot(72);
+        assert!((cx - 250.0).abs() < 1e-3 && (cy - 120.0).abs() < 1e-3);
+        assert!((b.0 - cx).abs() < 12.0 && (b.1 - cy).abs() < 40.0, "{a:?} {b:?}");
+        // where it lies is told turned too
+        assert!(t.contains(250.0, 260.0, 72) && !t.contains(380.0, 120.0, 72));
+        let (x, y) = t.turned_point(400.0, 100.0, 72);
+        assert!((x - 270.0).abs() < 1e-3 && (y - 270.0).abs() < 1e-3, "{x} {y}");
+        let (u, v) = t.upright_point(x, y, 72);
+        assert!((u - 400.0).abs() < 1e-3 && (v - 100.0).abs() < 1e-3);
+        // corners in order, a pad out
+        let c = t.corners(72, 5.0);
+        assert!((c[0].0 - 275.0).abs() < 1e-3 && (c[0].1 - (-35.0)).abs() < 1e-3, "{c:?}");
+        // an unusable turn draws upright
+        t.angle = f32::NAN;
+        assert_eq!(ink(&t.render(600, 600, 72)), upright);
     }
 
     #[test]

@@ -892,12 +892,16 @@ impl Ui {
                             | Hit::ColourRing
                             | Hit::ColourSquare
                             | Hit::TextHandle(_)
+                            | Hit::TextTurn
                             | Hit::Act(Action::TextDone | Action::TextCancel)
                     );
                 if self.field.is_some() && !matches!(hit, Hit::Field(_)) && !keeps {
                     self.field_done(e, true);
                 }
                 self.press = Some(Press { id: ev.id, hit, rect, start: (x, y), last: (x, y), scrolling: None, under });
+                if hit == Hit::TextTurn {
+                    e.text_turn_begin();
+                }
                 match hit {
                     Hit::MenuTitle(i) => self.toggle_menu(i, rect),
                     Hit::Backdrop => {
@@ -2393,6 +2397,16 @@ impl Ui {
                 let d = self.density;
                 if let Some(c) = e.screen_to_canvas(Vec2::new(x * d, y * d)) {
                     e.resize_editing_text(k, c);
+                }
+            }
+            Hit::TextTurn => {
+                // turned by how far the pointer has gone round the box's middle since the press
+                let d = self.density;
+                let (sx, sy) = p.start;
+                if let (Some(from), Some(to)) =
+                    (e.screen_to_canvas(Vec2::new(sx * d, sy * d)), e.screen_to_canvas(Vec2::new(x * d, y * d)))
+                {
+                    e.turn_editing_text(from, to);
                 }
             }
             Hit::ColumnSplit { side, col } => {
