@@ -220,6 +220,12 @@ fn slider(min: f32, max: f32, step: f32, value: f32, unit: &str) -> Control {
     Control::Slider { min, max, step, value: value.clamp(min, max), unit: unit.to_owned(), log: false }
 }
 
+/// A slider whose track runs by the value's logarithm (measured: brush and particle sizes,
+/// thickness, the fixed interval, starting and ending lengths).
+pub(crate) fn log_slider(min: f32, max: f32, step: f32, value: f32, unit: &str) -> Control {
+    Control::Slider { min, max, step, value: value.clamp(min, max), unit: unit.to_owned(), log: true }
+}
+
 fn choice<T: Copy + PartialEq>(all: &[T], now: T, name: impl Fn(T) -> &'static str) -> Control {
     Control::Choice {
         options: all.iter().map(|v| name(*v).to_owned()).collect(),
@@ -285,7 +291,7 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         ),
         item::TAPER => ("Taper", slider(0.0, 10.0, 1.0, s.correction.taper, "")),
         item::TEXTURE => ("Texture", paper_choice(&s.texture)),
-        item::TEXTURE_DENSITY => ("Texture density", slider(0.0, 100.0, 1.0, s.texture.density, "")),
+        item::TEXTURE_DENSITY => ("Texture density", slider(1.0, 100.0, 1.0, s.texture.density, "")),
         item::TEXTURE_MODE => ("Texture mode", texture_mode(s.texture.mode)),
         item::SIZE_ON_SCREEN => ("Size on screen", Control::Toggle { on: s.size_on_screen }),
         item::FLOW => ("Brush density", slider(1.0, 100.0, 1.0, s.tip.flow, "")),
@@ -299,9 +305,9 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         item::GAP => {
             ("Gap", choice(&Gap::ALL, s.stroke.gap, |g| GAP_NAMES.get(g.code() as usize).copied().unwrap_or("")))
         }
-        item::INTERVAL => ("Interval", slider(0.1, 300.0, 0.1, s.stroke.interval, "%")),
+        item::INTERVAL => ("Interval", log_slider(0.1, 2000.0, 0.1, s.stroke.interval, "%")),
         item::CONTINUOUS => ("Continuous spraying", Control::Toggle { on: s.stroke.continuous }),
-        item::THICKNESS => ("Thickness", slider(1.0, 200.0, 1.0, s.tip.thickness, "%")),
+        item::THICKNESS => ("Thickness", log_slider(1.0, 1000.0, 1.0, s.tip.thickness, "%")),
         item::THICKNESS_DIRECTION => (
             "Direction",
             Control::Choice {
@@ -341,7 +347,7 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         item::SPRAY => ("Spraying effect", Control::Toggle { on: s.spray.on }),
         item::PARTICLE_SIZE => (
             "Particle size",
-            slider(0.1, 1000.0, 0.1, s.spray.size.pixels(), if s.spray.size_linked { "%" } else { "px" }),
+            log_slider(0.1, 2000.0, 0.1, s.spray.size.pixels(), if s.spray.size_linked { "%" } else { "px" }),
         ),
         item::PARTICLE_DENSITY => ("Particle density", slider(1.0, 16.0, 1.0, s.spray.density, "")),
         item::SPRAY_BIAS => ("Spray deviation", slider(-100.0, 100.0, 1.0, s.spray.bias, "")),
@@ -350,7 +356,7 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
             slider(0.0, 100.0, 1.0, if s.correction.post { s.correction.post_strength } else { 0.0 }, ""),
         ),
         item::WATER_EDGE => ("Watercolor edge", Control::Toggle { on: s.water_edge.on }),
-        item::WATER_EDGE_WIDTH => ("Edge width", slider(0.1, 100.0, 0.1, s.water_edge.width.pixels(), "px")),
+        item::WATER_EDGE_WIDTH => ("Edge width", slider(1.0, 20.0, 0.1, s.water_edge.width.pixels(), "px")),
         item::WATER_EDGE_OPACITY => ("Edge opacity", slider(0.0, 100.0, 1.0, s.water_edge.opacity, "")),
         item::WATER_EDGE_DARKNESS => ("Edge darkness", slider(0.0, 100.0, 1.0, s.water_edge.darkness, "")),
         item::WATER_EDGE_BLUR => ("Edge blur", slider(0.0, 50.0, 0.1, s.water_edge.blur.pixels(), "px")),
@@ -372,15 +378,17 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
             }),
         ),
         item::DUAL_TEXTURE => ("2 - Texture", paper_choice(&s.dual.texture)),
-        item::DUAL_TEXTURE_DENSITY => ("2 - Texture density", slider(0.0, 100.0, 1.0, s.dual.texture.density, "")),
+        item::DUAL_TEXTURE_DENSITY => ("2 - Texture density", slider(1.0, 100.0, 1.0, s.dual.texture.density, "")),
         item::DUAL_TEXTURE_MODE => ("2 - Texture mode", texture_mode(s.dual.texture.mode)),
         item::DUAL_SIZE => (
             "2 - Brush size",
-            slider(0.1, 1000.0, 0.1, s.dual.size.pixels(), if s.dual.size_linked { "%" } else { "px" }),
+            log_slider(0.1, 2000.0, 0.1, s.dual.size.pixels(), if s.dual.size_linked { "%" } else { "px" }),
         ),
         item::DUAL_FLOW => ("2 - Brush density", slider(1.0, 100.0, 1.0, s.dual.tip.flow, "")),
         item::DUAL_SPRAY => ("2 - Spraying effect", Control::Toggle { on: s.dual.spray.on }),
-        item::DUAL_PARTICLE_SIZE => ("2 - Particle size", slider(0.1, 1000.0, 0.1, s.dual.spray.size.pixels(), "px")),
+        item::DUAL_PARTICLE_SIZE => {
+            ("2 - Particle size", log_slider(0.1, 2000.0, 0.1, s.dual.spray.size.pixels(), "px"))
+        }
         item::DUAL_PARTICLE_DENSITY => ("2 - Particle density", slider(1.0, 16.0, 1.0, s.dual.spray.density, "")),
         item::DUAL_SPRAY_BIAS => ("2 - Spray deviation", slider(-100.0, 100.0, 1.0, s.dual.spray.bias, "")),
         item::DUAL_PARTICLE_DIRECTION => {
@@ -1546,7 +1554,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         }
         item::TAPER => s.correction.taper = unit(value, 0.0, 10.0),
         item::TEXTURE => s.texture.paper = paper_pick(index),
-        item::TEXTURE_DENSITY => s.texture.density = unit(value, 0.0, 100.0),
+        item::TEXTURE_DENSITY => s.texture.density = unit(value, 1.0, 100.0),
         item::TEXTURE_MODE => s.texture.mode = TextureMode::from_code(index as i32),
         item::SIZE_ON_SCREEN => s.size_on_screen = on,
         item::FLOW => s.tip.flow = unit(value, 1.0, 100.0),
@@ -1554,9 +1562,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
             s.tip.hardness = HARDNESS_STEPS.get(index.min(4) as usize).copied().unwrap_or(100.0);
         }
         item::GAP => s.stroke.gap = Gap::from_code(index as i32),
-        item::INTERVAL => s.stroke.interval = unit(value, 0.1, 300.0),
+        item::INTERVAL => s.stroke.interval = unit(value, 0.1, 2000.0),
         item::CONTINUOUS => s.stroke.continuous = on,
-        item::THICKNESS => s.tip.thickness = unit(value, 1.0, 200.0),
+        item::THICKNESS => s.tip.thickness = unit(value, 1.0, 1000.0).round(),
         item::THICKNESS_DIRECTION => s.tip.vertical = on,
         item::ANGLE => s.tip.direction.angle = unit(value, 0.0, 360.0),
         item::PARTICLE_ANGLE | item::PARTICLE_DIRECTION => s.spray.direction.angle = unit(value, 0.0, 360.0),
@@ -1576,7 +1584,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         item::LUMINOSITY => s.jitter.luminosity = unit(value, 0.0, 100.0),
         item::SPRAY => s.spray.on = on,
         item::PARTICLE_SIZE => {
-            s.spray.size.value = unit(value, 0.1, 1000.0) / if s.spray.size.tens { 10.0 } else { 1.0 }
+            s.spray.size.value = unit(value, 0.1, 2000.0) / if s.spray.size.tens { 10.0 } else { 1.0 }
         }
         item::PARTICLE_DENSITY => s.spray.density = unit(value, 1.0, 16.0).round(),
         item::SPRAY_BIAS => s.spray.bias = unit(value, -100.0, 100.0),
@@ -1588,7 +1596,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         }
         item::WATER_EDGE => s.water_edge.on = on,
         item::WATER_EDGE_WIDTH => {
-            s.water_edge.width = craftstudiopaint_engine::subtool::Length::px(unit(value, 0.1, 100.0))
+            s.water_edge.width = craftstudiopaint_engine::subtool::Length::px(unit(value, 1.0, 20.0))
         }
         item::WATER_EDGE_OPACITY => s.water_edge.opacity = unit(value, 0.0, 100.0),
         item::WATER_EDGE_DARKNESS => s.water_edge.darkness = unit(value, 0.0, 100.0),
@@ -1607,13 +1615,13 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         item::VECTOR_MAGNET => s.correction.vector_magnet = on,
         item::JITTER_TARGET => s.jitter.target = JitterTarget::from_code(index as i32),
         item::DUAL_TEXTURE => s.dual.texture.paper = paper_pick(index),
-        item::DUAL_TEXTURE_DENSITY => s.dual.texture.density = unit(value, 0.0, 100.0),
+        item::DUAL_TEXTURE_DENSITY => s.dual.texture.density = unit(value, 1.0, 100.0),
         item::DUAL_TEXTURE_MODE => s.dual.texture.mode = TextureMode::from_code(index as i32),
-        item::DUAL_SIZE => s.dual.size.value = unit(value, 0.1, 1000.0) / if s.dual.size.tens { 10.0 } else { 1.0 },
+        item::DUAL_SIZE => s.dual.size.value = unit(value, 0.1, 2000.0) / if s.dual.size.tens { 10.0 } else { 1.0 },
         item::DUAL_FLOW => s.dual.tip.flow = unit(value, 1.0, 100.0),
         item::DUAL_SPRAY => s.dual.spray.on = on,
         item::DUAL_PARTICLE_SIZE => {
-            s.dual.spray.size.value = unit(value, 0.1, 1000.0) / if s.dual.spray.size.tens { 10.0 } else { 1.0 }
+            s.dual.spray.size.value = unit(value, 0.1, 2000.0) / if s.dual.spray.size.tens { 10.0 } else { 1.0 }
         }
         item::DUAL_PARTICLE_DENSITY => s.dual.spray.density = unit(value, 1.0, 16.0).round(),
         item::DUAL_SPRAY_BIAS => s.dual.spray.bias = unit(value, -100.0, 100.0),

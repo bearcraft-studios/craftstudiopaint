@@ -332,6 +332,11 @@ fn slider(min: f32, max: f32, step: f32, value: f32) -> Control {
     Control::Slider { min, max, step, value: value.clamp(min, max), unit: String::new(), log: false }
 }
 
+/// A slider read by the value's logarithm (measured: thickness, the fixed interval, lengths).
+fn log_slider(min: f32, max: f32, step: f32, value: f32) -> Control {
+    Control::Slider { min, max, step, value: value.clamp(min, max), unit: String::new(), log: true }
+}
+
 fn list(options: &[&str], selected: usize) -> Control {
     Control::Choice { options: options.iter().map(|o| (*o).to_owned()).collect(), selected: selected as u32 }
 }
@@ -431,7 +436,7 @@ fn stroke_rows(id: u32, st: &StrokeSettings, dual: bool) -> Option<PropertyRow> 
     Some(match id {
         DUAL_GAP => new_row(id, &n("Gap"), list(&GAP_NAMES, st.gap.code() as usize)),
         DUAL_INTERVAL => grey(
-            new_row(id, &n("Interval"), slider(0.1, 300.0, 0.1, st.interval)),
+            new_row(id, &n("Interval"), log_slider(0.1, 2000.0, 0.1, st.interval)),
             st.gap == craftstudiopaint_engine::subtool::Gap::Fixed,
         ),
         DUAL_CONTINUOUS => new_row(id, &n("Continuous spraying"), toggle(st.continuous)),
@@ -586,7 +591,7 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
             ),
             dual && s.dual.tip.pictures.is_empty(),
         ),
-        DUAL_THICKNESS => grey(new_row(id, "2-Thickness", slider(1.0, 200.0, 1.0, s.dual.tip.thickness)), dual),
+        DUAL_THICKNESS => grey(new_row(id, "2-Thickness", log_slider(1.0, 1000.0, 1.0, s.dual.tip.thickness)), dual),
         DUAL_DIRECTION => {
             grey(new_row(id, "2-Direction", list(&["Horizontal", "Vertical"], usize::from(s.dual.tip.vertical))), dual)
         }
@@ -620,7 +625,7 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
             grey(texture_rows(id, &s.dual.texture, true)?, dual)
         }
         WATER_EDGE => {
-            let mut r = new_row(id, "Watercolor edge", slider(0.1, 100.0, 0.1, s.water_edge.width.pixels()));
+            let mut r = new_row(id, "Watercolor edge", slider(1.0, 20.0, 0.1, s.water_edge.width.pixels()));
             r.check = Some(s.water_edge.on);
             r.enabled = edge;
             if !brushy {
@@ -683,7 +688,7 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
         START => {
             let percent = s.start_end.kind == InOutKind::Percent;
             let v = if percent { s.start_end.start_percent } else { s.start_end.start_length.pixels() };
-            let control = if percent { slider(0.1, 100.0, 0.1, v) } else { slider(1.0, 5000.0, 1.0, v) };
+            let control = if percent { slider(0.1, 100.0, 0.1, v) } else { log_slider(1.0, 5000.0, 1.0, v) };
             let mut r = with_check(new_row(id, "Starting", control), s.start_end.start);
             if s.start_end.kind == InOutKind::Fade {
                 r.enabled = s.start_end.start;
@@ -693,7 +698,7 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
         END => {
             let percent = s.start_end.kind == InOutKind::Percent;
             let v = if percent { s.start_end.end_percent } else { s.start_end.end_length.pixels() };
-            let control = if percent { slider(0.1, 100.0, 0.1, v) } else { slider(1.0, 5000.0, 1.0, v) };
+            let control = if percent { slider(0.1, 100.0, 0.1, v) } else { log_slider(1.0, 5000.0, 1.0, v) };
             let mut r = with_check(new_row(id, "Ending", control), s.start_end.end);
             if s.start_end.kind == InOutKind::Fade {
                 r.check = Some(false);
@@ -767,7 +772,7 @@ pub fn set(e: &mut Editor, id: u32, value: f32) -> bool {
             s.dual.tip.hardness =
                 craftstudiopaint_engine::subtool::HARDNESS_STEPS.get(index.min(4)).copied().unwrap_or(100.0)
         }
-        DUAL_THICKNESS => s.dual.tip.thickness = unit(value, 1.0, 200.0),
+        DUAL_THICKNESS => s.dual.tip.thickness = unit(value, 1.0, 1000.0).round(),
         DUAL_DIRECTION => s.dual.tip.vertical = on,
         DUAL_ANGLE => s.dual.tip.direction.angle = unit(value, 0.0, 360.0),
         DUAL_FLIP_H => s.dual.tip.flip_horizontal = flip(index),
@@ -775,7 +780,7 @@ pub fn set(e: &mut Editor, id: u32, value: f32) -> bool {
         DUAL_ADJUST_FLOW => s.dual.tip.adjust_flow_by_gap = on,
         DUAL_SPRAY_LINK => s.dual.spray.size_linked = on,
         DUAL_GAP => s.dual.stroke.gap = craftstudiopaint_engine::subtool::Gap::from_code(index as i32),
-        DUAL_INTERVAL => s.dual.stroke.interval = unit(value, 0.1, 300.0),
+        DUAL_INTERVAL => s.dual.stroke.interval = unit(value, 0.1, 2000.0),
         DUAL_CONTINUOUS => s.dual.stroke.continuous = on,
         DUAL_RIBBON => s.dual.stroke.ribbon = on,
         DUAL_REPEAT => s.dual.stroke.repeat = craftstudiopaint_engine::subtool::Repeat::from_code(index as i32),
