@@ -651,6 +651,21 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // picked, "[Editing Text]" while a text is typed)
     let editing = match ui.sub_mode(ui.mode_sub) {
         ToolMode::Operation(0) if e.picked().is_some() => Some("[Editing Vector]"),
+        ToolMode::Operation(0)
+            if matches!(e.comic_pick(), Some(crate::editor::comic_edit::ComicPick::Balloon { .. })) =>
+        {
+            Some("[Editing Balloon]")
+        }
+        ToolMode::Operation(0)
+            if matches!(e.comic_pick(), Some(crate::editor::comic_edit::ComicPick::Streams { .. })) =>
+        {
+            let speed = e
+                .document()
+                .layer(e.layer())
+                .and_then(|l| l.streams.as_ref())
+                .is_some_and(|s| s.kind == craftstudiopaint_engine::comic::StreamKind::Speed);
+            Some(if speed { "[Editing Speed lines]" } else { "[Editing Focus lines]" })
+        }
         ToolMode::Operation(0) if e.chosen_frame().is_some() => Some("[Editing Frame Border]"),
         ToolMode::Operation(0) if e.image_material().is_some() => Some("[Editing Image settings]"),
         _ if drawing && e.editing_text().is_some() => Some("[Editing Text]"),

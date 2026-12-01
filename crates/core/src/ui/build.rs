@@ -864,7 +864,14 @@ fn object_box(out: &mut Out, d: f32, f: &crate::editor::object::ObjectFrame, can
     for path in &f.paths {
         for w in path.windows(2) {
             if let [a, b] = w {
-                out.line(a.x / d, a.y / d, b.x / d, b.y / d, OBJECT_PATH, 1.0 / d.max(1.0));
+                out.line(
+                    a.x / d,
+                    a.y / d,
+                    b.x / d,
+                    b.y / d,
+                    if f.reference { OBJECT_REFERENCE } else { OBJECT_PATH },
+                    1.0 / d.max(1.0),
+                );
             }
         }
     }
@@ -889,10 +896,20 @@ fn object_box(out: &mut Out, d: f32, f: &crate::editor::object::ObjectFrame, can
         out.disc(tx, ty, 4.0, 0x5CA8DB);
         out.disc(tx, ty, 3.3, 0xFFFFFF);
     }
+    let rim = if f.reference { OBJECT_REFERENCE } else { OBJECT_POINT_RIM };
     for (i, q) in f.points.iter().enumerate() {
         let (x, y) = (q.x / d, q.y / d);
-        out.disc(x, y, 3.7, OBJECT_POINT_RIM);
+        out.disc(x, y, 3.7, rim);
         out.disc(x, y, 3.0, if f.chosen == Some(i) { OBJECT_POINT_CHOSEN } else { 0xFFFFFF });
+    }
+    // a focus and its handle, a speed lines' angle handles: red squares and the red line between
+    for (a, b) in &f.links {
+        out.line(a.x / d, a.y / d, b.x / d, b.y / d, OBJECT_PATH, 1.0 / d.max(1.0));
+    }
+    for q in &f.squares {
+        let (x, y) = (q.x / d, q.y / d);
+        out.rect(R { x: x - 3.5, y: y - 3.5, w: 7.0, h: 7.0 }, OBJECT_POINT_RIM);
+        out.rect(R { x: x - 2.5, y: y - 2.5, w: 5.0, h: 5.0 }, 0xFFFFFF);
     }
     out.unclip();
 }
@@ -903,6 +920,8 @@ const OBJECT_BOX: u32 = 0x0097FF;
 const OBJECT_PATH: u32 = 0xFF4433;
 const OBJECT_POINT_RIM: u32 = 0xFF4433;
 const OBJECT_POINT_CHOSEN: u32 = 0x00D123;
+/// A lines layer's reference as the object tool shows it (measured blue).
+const OBJECT_REFERENCE: u32 = 0x6F8FEF;
 
 fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Vec2, canvas: R, th: &Theme) {
     let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();

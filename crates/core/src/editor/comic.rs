@@ -214,6 +214,8 @@ fn stream(
             angle,
             max_lines: if kind == StreamKind::Speed { 200 } else { 20_000 },
             anti_aliasing: false,
+            taper_least: 0.0,
+            dots: None,
         },
     }
 }
@@ -468,9 +470,12 @@ impl Default for ComicSettings {
         if let Some(s) = streams.get_mut(11) {
             s.settings.max_lines = 300;
         }
-        // the firework alone is toned (stored)
+        // the firework alone is toned (stored), its lines soft dots growing from 30 % of their
+        // size, each the next two of its sizes on (measured)
         if let Some(s) = streams.get_mut(4) {
             s.toning = true;
+            s.settings.taper_least = 0.3;
+            s.settings.dots = Some((2.0, 0.3));
         }
         ComicSettings {
             balloons: vec![
@@ -878,6 +883,9 @@ impl Editor {
             seed,
             colour,
             fill_colour: fill,
+            focus: None,
+            turn: None,
+            curve: t.make_curve,
         };
         let before = self.snapshot();
         let chosen = self.document.layer(self.layer);

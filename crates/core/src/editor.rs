@@ -23,6 +23,7 @@ use craftstudiopaint_gpu::{Frame, FrameLayer};
 pub mod adjusting;
 pub(crate) mod clipboard;
 pub mod comic;
+pub mod comic_edit;
 pub mod correct;
 pub mod figures;
 pub mod frames;
@@ -191,6 +192,8 @@ pub struct Editor {
     picked: Option<layering::Picked>,
     /// The object tool's drag under way, and whether scaling lines changes their thickness.
     object_drag: Option<object::ObjectDrag>,
+    comic_pick: Option<comic_edit::ComicPick>,
+    comic_drag: Option<comic_edit::ComicDrag>,
     object_thickness: bool,
     /// The object tool picks lines for a moment (Ctrl held with another tool), and how a press
     /// on a line changes the lines picked (new, add, remove, toggle).
@@ -285,6 +288,8 @@ impl Editor {
             alone: None,
             picked: None,
             object_drag: None,
+            comic_pick: None,
+            comic_drag: None,
             object_thickness: false,
             object_for_now: false,
             object_select: 0,

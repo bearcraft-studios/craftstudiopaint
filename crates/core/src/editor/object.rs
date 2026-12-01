@@ -98,6 +98,12 @@ pub struct ObjectFrame {
     pub paths: Vec<Vec<Vec2>>,
     pub points: Vec<Vec2>,
     pub chosen: Option<usize>,
+    /// Square marks (a focus and its handle, a speed lines' angle handles) and lines between
+    /// marks.
+    pub squares: Vec<Vec2>,
+    pub links: Vec<(Vec2, Vec2)>,
+    /// A lines layer's reference: its path and points drawn blue (measured).
+    pub reference: bool,
 }
 
 /// How far the box with handles stands off the paths' box, interface units (measured 37 px at
@@ -115,6 +121,7 @@ impl Editor {
         if self.picked.take().is_some() {
             self.mark_changed();
         }
+        self.comic_unpick();
     }
 
     fn picked_lines(&self) -> Vec<(usize, Arc<VectorStroke>)> {
@@ -125,6 +132,9 @@ impl Editor {
 
     /// The object tool's box and points on the screen (none when nothing is picked).
     pub fn object_frame(&self) -> Option<ObjectFrame> {
+        if self.comic_pick.is_some() {
+            return self.comic_frame();
+        }
         let lines = self.picked_lines();
         let (x0, y0, x1, y1) = lines.iter().filter_map(|(_, s)| s.bounds()).fold(None, |acc, b| {
             Some(match acc {
@@ -156,7 +166,17 @@ impl Editor {
                 }
             }
         }
-        Some(ObjectFrame { corners, turn, inner, paths, points, chosen })
+        Some(ObjectFrame {
+            corners,
+            turn,
+            inner,
+            paths,
+            points,
+            chosen,
+            squares: Vec::new(),
+            links: Vec::new(),
+            reference: false,
+        })
     }
 
     /// The box round the picked lines with its margin (canvas pixels).
@@ -208,6 +228,7 @@ impl Editor {
     fn object_press_with(&mut self, at: Vec2, lines_only: bool) -> bool {
         self.end_stroke();
         self.object_drag = None;
+        self.comic_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let reach_screen = OBJECT_REACH * self.viewport.density.max(0.1);
         let reach = reach_screen / self.zoom().max(1e-3);
@@ -263,7 +284,9 @@ impl Editor {
             }
         }
         // the picked lines: a control point, a handle, the turning handle, or inside the box
-        if let Some(frame) = self.object_frame() {
+        if self.comic_pick.is_none()
+            && let Some(frame) = self.object_frame()
+        {
             let lines = self.picked_lines();
             // the nearest control point within reach
             let mut best: Option<(f32, usize, usize)> = None;
@@ -307,6 +330,10 @@ impl Editor {
                 return self.object_start(ObjDrag::Move { from: p }, lines);
             }
         }
+        // a balloon, focus or speed lines or an image material: its points, handles or body
+        if !lines_only && let Some(took) = self.comic_object_press(at, p) {
+            return took;
+        }
         // a line of the chosen vector layer, else of the top vector layer with one there, else
         // the top layer drawn there
         let chosen = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible);
@@ -317,6 +344,7 @@ impl Editor {
             if layer != self.layer {
                 self.select_layer(layer);
             }
+            self.comic_pick = None;
             self.picked = Some(Picked { layer, lines: vec![line], point: None });
             self.mark_changed();
             return true;
@@ -360,6 +388,10 @@ impl Editor {
 
     /// The object tool's drag goes on to screen point `at`.
     pub fn object_to(&mut self, at: Vec2) {
+        if self.comic_dragging() {
+            self.comic_object_to(at);
+            return;
+        }
         let Some(p) = self.screen_to_canvas(at) else { return };
         let Some(d) = self.object_drag.as_ref() else { return };
         if let ObjDrag::Perspective { ruler, grab, from, was } = &d.kind {
@@ -466,6 +498,10 @@ impl Editor {
 
     /// The object tool's drag ends: one undo step when it changed anything.
     pub fn object_release(&mut self) {
+        if self.comic_dragging() {
+            self.comic_object_release();
+            return;
+        }
         let Some(d) = self.object_drag.take() else { return };
         if d.before.document != self.document {
             // measured: a vector line's changes are "Edit vector", a layer's pixels moved "Move"
@@ -586,7 +622,7 @@ impl Editor {
 
     /// Whether a drag with the object tool is under way.
     pub fn object_dragging(&self) -> bool {
-        self.object_drag.is_some()
+        self.object_drag.is_some() || self.comic_dragging()
     }
 }
 

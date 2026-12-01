@@ -280,6 +280,9 @@ fn balloon_json(b: &Balloon) -> Value {
         }
         BalloonShape::Curve(p) => json!({ "kind": "curve", "points": points(p) }),
         BalloonShape::Path(p) => json!({ "kind": "path", "points": points(p) }),
+        BalloonShape::Rounded { on, corners } => {
+            json!({ "kind": "rounded", "on": points(on), "corners": points(corners) })
+        }
     };
     json!({
         "shape": shape,
@@ -306,6 +309,8 @@ fn streams_json(st: &Streams) -> Value {
         "startDisarray": s.start_disarray, "jag": s.jag.map(|(n, h)| json!([n, h])),
         "taperIn": s.taper_in, "taperOut": s.taper_out, "fill": s.fill, "angle": s.angle,
         "maxLines": s.max_lines, "antiAliasing": s.anti_aliasing,
+        "taperLeast": s.taper_least, "dots": s.dots.map(|(g, h)| json!([g, h])),
+        "focus": st.focus.map(point), "turn": st.turn, "curve": st.curve,
     })
 }
 
@@ -330,6 +335,10 @@ fn balloon_from(v: &Value) -> Option<Balloon> {
         },
         "curve" => BalloonShape::Curve(points_from(sh.get("points"))),
         "path" => BalloonShape::Path(points_from(sh.get("points"))),
+        "rounded" => {
+            let (on, corners) = (points_from(sh.get("on")), points_from(sh.get("corners")));
+            BalloonShape::Rounded { on: on.try_into().ok()?, corners: corners.try_into().ok()? }
+        }
         _ => return None,
     };
     let mut bl = Balloon::new(
@@ -392,6 +401,10 @@ fn streams_from(v: &Value) -> Option<Streams> {
         angle: f(v, "angle", 0.0),
         max_lines: v.get("maxLines").and_then(Value::as_u64).unwrap_or(200).clamp(1, 20_000) as u32,
         anti_aliasing: b(v, "antiAliasing", false),
+        taper_least: f(v, "taperLeast", 0.0).clamp(0.0, 1.0),
+        dots: v.get("dots").and_then(Value::as_array).and_then(|a| {
+            Some(((a.first()?.as_f64()? as f32).clamp(0.05, 100.0), (a.get(1)?.as_f64()? as f32).clamp(0.0, 1.0)))
+        }),
     };
     Some(Streams {
         kind: if v.get("kind").and_then(Value::as_str) == Some("speed") {
@@ -406,6 +419,9 @@ fn streams_from(v: &Value) -> Option<Streams> {
         seed: v.get("seed").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(1),
         colour: colour(v.get("colour"), Rgba::BLACK),
         fill_colour: colour(v.get("fillColour"), Rgba::WHITE),
+        focus: v.get("focus").and_then(point_from),
+        turn: v.get("turn").and_then(Value::as_f64).map(|t| t as f32).filter(|t| t.is_finite()),
+        curve: b(v, "curve", false),
     })
 }
 
@@ -503,6 +519,7 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         })),
         "strokes": l.strokes.iter().map(|s| stroke_json(set, s)).collect::<Vec<_>>(),
         "text": l.text.as_ref().map(text_json),
+        "texts": l.texts.iter().map(text_json).collect::<Vec<_>>(),
         "balloons": l.balloons.iter().map(balloon_json).collect::<Vec<_>>(),
         "streams": l.streams.as_ref().map(streams_json),
         "material": material,
@@ -947,67 +964,13 @@ fn layer_from(
             .unwrap_or_default();
     }
     if let Some(t) = v.get("text").filter(|t| t.is_object()) {
-        l.text = Some(TextBox {
-            text: t.get("text").and_then(Value::as_str).unwrap_or("").chars().take(100_000).collect(),
-            x: f(t, "x", 0.0),
-            y: f(t, "y", 0.0),
-            size: f(t, "size", craftstudiopaint_engine::text::DEFAULT_SIZE),
-            colour: colour(t.get("colour"), Rgba::BLACK),
-            // a face this system lacks is drawn in the built-in one, its name kept
-            font: t.get("font").and_then(Value::as_str).unwrap_or("").chars().take(256).collect(),
-            align: craftstudiopaint_engine::text::TextAlign::from_code(
-                t.get("align").and_then(Value::as_u64).unwrap_or(0).min(2) as u8,
-            ),
-            vertical: b(t, "vertical", false),
-            line_space: f(t, "lineSpace", craftstudiopaint_engine::text::DEFAULT_LINE_SPACE),
-            bold: b(t, "bold", false),
-            italic: b(t, "italic", false),
-            underline: b(t, "underline", false),
-            strike: b(t, "strike", false),
-            styles: Vec::new(),
-            faces: t
-                .get("faces")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().take(1000).map(|v| v.as_str().unwrap_or("").chars().take(256).collect()).collect())
-                .unwrap_or_default(),
-            frame: t.get("frame").and_then(Value::as_array).and_then(|a| {
-                let n =
-                    |i: usize| a.get(i).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0);
-                Some((n(0)?, n(1)?))
-            }),
-            angle: f(t, "angle", 0.0),
-            justify: t.get("justify").and_then(Value::as_u64).map(|j| j.min(3) as u8),
-        });
-        // each character's look: its styles' bits, its size, colour and face (the text's own
-        // where a file has none)
-        if let Some(tb) = l.text.as_mut() {
-            let base = tb.base_style();
-            let list = |key: &str| t.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
-            let (bits, sizes, colours, fonts) =
-                (list("styles"), list("charSizes"), list("charColours"), list("charFonts"));
-            let faces = tb.faces.len();
-            tb.styles = bits
-                .iter()
-                .take(100_000)
-                .enumerate()
-                .map(|(i, v)| {
-                    let mut s =
-                        craftstudiopaint_engine::text::CharStyle::from_bits(v.as_u64().unwrap_or(0) as u8, base);
-                    if let Some(z) = sizes.get(i).and_then(Value::as_f64).filter(|z| z.is_finite() && *z > 0.0) {
-                        s.size = z as f32;
-                    }
-                    s.colour = colour(colours.get(i), base.colour);
-                    s.font =
-                        fonts.get(i).and_then(Value::as_u64).filter(|k| *k as usize <= faces).map_or(0, |k| k as u16);
-                    s
-                })
-                .collect();
-            // styles that don't fit the text are dropped (each character then in the text's own)
-            if !tb.styles.is_empty() && tb.styles.len() != tb.text.chars().count() {
-                tb.styles.clear();
-            }
-        }
+        l.text = Some(text_from(t));
     }
+    l.texts = v
+        .get("texts")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().take(4096).filter(|t| t.is_object()).map(text_from).collect())
+        .unwrap_or_default();
     if kind == LayerKind::Balloon {
         l.balloons = v
             .get("balloons")
@@ -1951,6 +1914,66 @@ fn photoshop_bytes(doc: &Document, big: bool) -> Vec<u8> {
     out
 }
 
+/// A text as kept (see [`text_json`]).
+fn text_from(t: &Value) -> TextBox {
+    let mut tb = TextBox {
+        text: t.get("text").and_then(Value::as_str).unwrap_or("").chars().take(100_000).collect(),
+        x: f(t, "x", 0.0),
+        y: f(t, "y", 0.0),
+        size: f(t, "size", craftstudiopaint_engine::text::DEFAULT_SIZE),
+        colour: colour(t.get("colour"), Rgba::BLACK),
+        // a face this system lacks is drawn in the built-in one, its name kept
+        font: t.get("font").and_then(Value::as_str).unwrap_or("").chars().take(256).collect(),
+        align: craftstudiopaint_engine::text::TextAlign::from_code(
+            t.get("align").and_then(Value::as_u64).unwrap_or(0).min(2) as u8,
+        ),
+        vertical: b(t, "vertical", false),
+        line_space: f(t, "lineSpace", craftstudiopaint_engine::text::DEFAULT_LINE_SPACE),
+        bold: b(t, "bold", false),
+        italic: b(t, "italic", false),
+        underline: b(t, "underline", false),
+        strike: b(t, "strike", false),
+        styles: Vec::new(),
+        faces: t
+            .get("faces")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().take(1000).map(|v| v.as_str().unwrap_or("").chars().take(256).collect()).collect())
+            .unwrap_or_default(),
+        frame: t.get("frame").and_then(Value::as_array).and_then(|a| {
+            let n = |i: usize| a.get(i).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0);
+            Some((n(0)?, n(1)?))
+        }),
+        angle: f(t, "angle", 0.0),
+        justify: t.get("justify").and_then(Value::as_u64).map(|j| j.min(3) as u8),
+    };
+    // each character's look: its styles' bits, its size, colour and face (the text's own
+    // where a file has none)
+    {
+        let base = tb.base_style();
+        let list = |key: &str| t.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        let (bits, sizes, colours, fonts) = (list("styles"), list("charSizes"), list("charColours"), list("charFonts"));
+        let faces = tb.faces.len();
+        tb.styles = bits
+            .iter()
+            .take(100_000)
+            .enumerate()
+            .map(|(i, v)| {
+                let mut s = craftstudiopaint_engine::text::CharStyle::from_bits(v.as_u64().unwrap_or(0) as u8, base);
+                if let Some(z) = sizes.get(i).and_then(Value::as_f64).filter(|z| z.is_finite() && *z > 0.0) {
+                    s.size = z as f32;
+                }
+                s.colour = colour(colours.get(i), base.colour);
+                s.font = fonts.get(i).and_then(Value::as_u64).filter(|k| *k as usize <= faces).map_or(0, |k| k as u16);
+                s
+            })
+            .collect();
+        // styles that don't fit the text are dropped (each character then in the text's own)
+        if !tb.styles.is_empty() && tb.styles.len() != tb.text.chars().count() {
+            tb.styles.clear();
+        }
+    }
+    tb
+}
 #[cfg(test)]
 mod tests {
     use super::*;

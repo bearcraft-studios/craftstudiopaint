@@ -443,8 +443,14 @@ impl Editor {
                     self.text_commit();
                     return false;
                 }
-                // a press on a text: typed in again (measured)
+                // a press on a text: typed in again (measured); a balloon layer's other text is
+                // brought forward first
                 if let Some(id) = self.text_at(p) {
+                    self.text_again(id);
+                    return false;
+                }
+                if let Some((id, k)) = self.balloon_text_at(p) {
+                    self.bring_balloon_text(id, k);
                     self.text_again(id);
                     return false;
                 }
@@ -616,9 +622,7 @@ impl Editor {
                 // a box only when the tool's drag makes one (measured list: a box, select text,
                 // none; the last two leave a press's text)
                 // a press inside a balloon types into it (measured: centred on its middle)
-                let balloon = self.balloon_under(from).filter(|(id, _)| {
-                    self.document.layer(*id).is_some_and(|l| l.text.as_ref().is_none_or(|t| t.text.is_empty()))
-                });
+                let balloon = self.balloon_under(from);
                 if dragged && w >= 1.0 && h >= 1.0 && t.drag == 0 {
                     self.text_begin_framed(Vec2::new(x0, y0), Some((w, h)), &t);
                 } else if let Some((id, i)) = balloon {
@@ -1048,6 +1052,31 @@ impl Editor {
             .map(|l| l.id)
     }
 
+    /// The shown balloon layer and the place among its other texts of the text under canvas
+    /// point `p`.
+    fn balloon_text_at(&self, p: Vec2) -> Option<(LayerId, usize)> {
+        let dpi = self.document.dpi;
+        self.document
+            .all()
+            .into_iter()
+            .rev()
+            .filter(|l| l.visible && !l.locked && l.kind == LayerKind::Balloon)
+            .find_map(|l| l.texts.iter().position(|t| t.contains(p.x, p.y, dpi)).map(|k| (l.id, k)))
+    }
+
+    /// A balloon layer's other text `k` made the one typed (the one typed until now kept among
+    /// the others).
+    fn bring_balloon_text(&mut self, id: LayerId, k: usize) {
+        let Some(l) = self.document.layer_mut(id) else { return };
+        if k >= l.texts.len() {
+            return;
+        }
+        let t = l.texts.remove(k);
+        if let Some(old) = l.text.replace(t).filter(|t| !t.text.is_empty()) {
+            l.texts.insert(k, old);
+        }
+    }
+
     /// Text layer `id` typed in again: chosen, its text in the field (one undo step when done).
     fn text_again(&mut self, id: LayerId) {
         let before = self.snapshot();
@@ -1109,7 +1138,10 @@ impl Editor {
             text.y += middle.y - (y0 + y1) / 2.0;
         }
         if let Some(l) = self.document.layer_mut(id) {
-            l.text = Some(text);
+            // measured: a second text goes onto the same balloon layer
+            if let Some(old) = l.text.replace(text).filter(|t| !t.text.trim().is_empty()) {
+                l.texts.push(old);
+            }
         }
         self.document.redraw(id);
         self.layer = id;
@@ -1378,8 +1410,10 @@ impl Editor {
         }
         if let Some(l) = self.document.layer_mut(te.layer)
             && l.kind == LayerKind::Balloon
+            && l.texts.is_empty()
             && let Some(name) = l.text.as_ref().map(TextBox::name)
         {
+            // measured: the layer keeps its first text's name
             l.name = name;
         }
         self.record(te.before);

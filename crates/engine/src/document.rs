@@ -201,8 +201,11 @@ pub struct Layer {
     pub correction: Option<crate::adjust::Correction>,
     /// Its rulers (strokes on it follow them).
     pub rulers: Vec<crate::rulers::Ruler>,
-    /// A text layer's text.
+    /// A text layer's text (a balloon layer's: the one typed last).
     pub text: Option<TextBox>,
+    /// A balloon layer's other texts, each in its own balloon (measured: more than one text goes
+    /// onto a balloon layer, typed into its balloons one by one).
+    pub texts: Vec<TextBox>,
     /// A frame folder's frames (its mask their insides, its pixels their border lines, drawn over
     /// what it holds).
     pub frame: Option<crate::frames::FrameBorder>,
@@ -242,6 +245,7 @@ impl Layer {
             correction: None,
             rulers: Vec::new(),
             text: None,
+            texts: Vec::new(),
             frame: None,
             balloons: Vec::new(),
             streams: None,
@@ -625,6 +629,9 @@ impl Document {
                 }
                 LayerKind::Balloon => {
                     let mut r = crate::comic::render_balloons(&l.balloons, w, h);
+                    for t in &l.texts {
+                        crate::comic::lay_over(&mut r, &t.render(w, h, dpi));
+                    }
                     if let Some(t) = &l.text {
                         crate::comic::lay_over(&mut r, &t.render(w, h, dpi));
                     }

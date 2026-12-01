@@ -38,7 +38,15 @@ pub enum BalloonShape {
     Curve(Vec<Vec2>),
     /// A closed outline of straight pieces (the balloon pen's).
     Path(Vec<Vec2>),
+    /// A rounded box edited by its points (measured): each quarter a curve from one side's
+    /// point to the next's, pulled toward the corner point between them by [`ROUND_HANDLE`];
+    /// the sides' points clockwise from the top, the corners from the top right.
+    Rounded { on: [Vec2; 4], corners: [Vec2; 4] },
 }
+
+/// How many control points an ellipse balloon (or a focus lines' ellipse) shows, evenly round
+/// it from the top (measured: every 18°).
+pub const ELLIPSE_POINTS: usize = 20;
 
 /// How a tail runs from its press to its tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,11 +172,123 @@ impl Balloon {
             }
             BalloonShape::Curve(p) => BalloonShape::Curve(p.iter().map(|q| f(*q)).collect()),
             BalloonShape::Path(p) => BalloonShape::Path(p.iter().map(|q| f(*q)).collect()),
+            BalloonShape::Rounded { on, corners } => BalloonShape::Rounded { on: on.map(&f), corners: corners.map(&f) },
         };
         let tails =
             self.tails.iter().map(|t| Tail { points: t.points.iter().map(|q| f(*q)).collect(), ..t.clone() }).collect();
         Balloon { shape, tails, ..self.clone() }
     }
+
+    /// The control points the object tool shows on the outline (measured): an ellipse's 20 round
+    /// it from the top, a rounded box's four sides' points and four corners (side, corner, side,
+    /// ...), a square box's corners, a curve's or a path's own points.
+    pub fn controls(&self) -> Vec<Vec2> {
+        match editable(&self.shape) {
+            BalloonShape::Curve(p) | BalloonShape::Path(p) => p,
+            BalloonShape::Rounded { on, corners } => {
+                on.iter().zip(corners.iter()).flat_map(|(a, b)| [*a, *b]).collect()
+            }
+            BalloonShape::Box { .. } => Vec::new(),
+        }
+    }
+
+    /// The balloon with its control point `k` moved to `to` (its shape becomes one edited by its
+    /// points, the rest staying where it is: measured).
+    pub fn with_control_moved(&self, k: usize, to: Vec2) -> Balloon {
+        let shape = match editable(&self.shape) {
+            BalloonShape::Curve(mut p) => {
+                if let Some(q) = p.get_mut(k) {
+                    *q = to;
+                }
+                BalloonShape::Curve(p)
+            }
+            BalloonShape::Path(mut p) => {
+                if let Some(q) = p.get_mut(k) {
+                    *q = to;
+                }
+                BalloonShape::Path(p)
+            }
+            BalloonShape::Rounded { mut on, mut corners } => {
+                let slot = if k.is_multiple_of(2) { on.get_mut(k / 2) } else { corners.get_mut(k / 2) };
+                if let Some(q) = slot {
+                    *q = to;
+                }
+                BalloonShape::Rounded { on, corners }
+            }
+            other => other,
+        };
+        Balloon { shape, ..self.clone() }
+    }
+
+    /// Its tails' points the object tool shows: (tail, point, where), the press first, the tip
+    /// last.
+    pub fn tail_controls(&self) -> Vec<(usize, usize, Vec2)> {
+        self.tails
+            .iter()
+            .enumerate()
+            .flat_map(|(t, tail)| tail.points.iter().enumerate().map(move |(i, p)| (t, i, *p)))
+            .collect()
+    }
+
+    /// The balloon with point `i` of tail `t` moved to `to`.
+    pub fn with_tail_point_moved(&self, t: usize, i: usize, to: Vec2) -> Balloon {
+        let mut b = self.clone();
+        if let Some(q) = b.tails.get_mut(t).and_then(|tail| tail.points.get_mut(i)) {
+            *q = to;
+        }
+        b
+    }
+}
+
+/// `shape` as a shape edited by its points (the object tool's): an ellipse as a closed curve
+/// through its 20 points, a box with rounded corners as its sides' and corners' points (a part
+/// rounded one as wholly rounded), a square box as its four corners; the others as they are.
+pub fn editable(shape: &BalloonShape) -> BalloonShape {
+    match shape {
+        BalloonShape::Box { from, to, round, ellipse } => {
+            let (x0, x1) = (from.x.min(to.x), from.x.max(to.x));
+            let (y0, y1) = (from.y.min(to.y), from.y.max(to.y));
+            let c = Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            if *ellipse {
+                BalloonShape::Curve(ellipse_controls(c, (x1 - x0) / 2.0, (y1 - y0) / 2.0))
+            } else if *round > 0.0 {
+                BalloonShape::Rounded {
+                    on: [Vec2::new(c.x, y0), Vec2::new(x1, c.y), Vec2::new(c.x, y1), Vec2::new(x0, c.y)],
+                    corners: [Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1), Vec2::new(x0, y0)],
+                }
+            } else {
+                BalloonShape::Path(vec![Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)])
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+/// The 20 control points of an ellipse round `c` with half axes `rx`, `ry`, clockwise from its
+/// top (measured: every 18° of its angle).
+pub fn ellipse_controls(c: Vec2, rx: f32, ry: f32) -> Vec<Vec2> {
+    (0..ELLIPSE_POINTS)
+        .map(|k| {
+            let t = std::f32::consts::TAU * k as f32 / ELLIPSE_POINTS as f32;
+            Vec2::new(c.x + rx * t.sin(), c.y - ry * t.cos())
+        })
+        .collect()
+}
+
+/// A rounded box edited by its points: each quarter from side point `on[i]` to `on[i + 1]`, its
+/// handles [`ROUND_HANDLE`] of the way toward corner `corners[i]`.
+pub fn rounded_quarters(on: &[Vec2; 4], corners: &[Vec2; 4]) -> Vec<Vec2> {
+    let k = ROUND_HANDLE;
+    let mut out = Vec::new();
+    for i in 0..4 {
+        let (Some(&p0), Some(&p3), Some(&c)) = (on.get(i), on.get((i + 1) % 4), corners.get(i)) else { continue };
+        let (p1, p2) = (p0 + (c - p0) * k, p3 + (c - p3) * k);
+        let n = ((p0.distance(p1) + p1.distance(p2) + p2.distance(p3)) / FLAT).ceil().clamp(4.0, 2048.0) as usize;
+        for j in 0..n {
+            out.push(cubic(p0, p1, p2, p3, j as f32 / n as f32));
+        }
+    }
+    out
 }
 
 /// The closed outline of `shape`, cut into short straight pieces.
@@ -185,6 +305,7 @@ pub fn outline(shape: &BalloonShape) -> Vec<Vec2> {
         }
         BalloonShape::Curve(p) => closed_spline(p),
         BalloonShape::Path(p) => p.clone(),
+        BalloonShape::Rounded { on, corners } => rounded_quarters(on, corners),
     }
 }
 
@@ -762,6 +883,12 @@ pub struct StreamSettings {
     pub max_lines: u32,
     /// The pixels' edges smoothed.
     pub anti_aliasing: bool,
+    /// The narrow end's share of the width where the lines taper (measured: the firework's
+    /// dots start at 30 % of their size).
+    pub taper_least: f32,
+    /// Lines laid as soft dots (the firework's, measured): each dot's gap as a share of its size,
+    /// and the dots' hardness (0..1).
+    pub dots: Option<(f32, f32)>,
 }
 
 /// A layer of focus or speed lines: its reference shape, settings, seed and colours.
@@ -777,6 +904,15 @@ pub struct Streams {
     pub seed: u64,
     pub colour: Rgba,
     pub fill_colour: Rgba,
+    /// Focus: the point the lines run from, when moved off the reference's middle (measured:
+    /// the object tool drags it alone).
+    pub focus: Option<Vec2>,
+    /// The first line's direction round the focus, radians, when set by the object tool's
+    /// handle (none: from the seed).
+    pub turn: Option<f32>,
+    /// Speed: the reference a smooth curve through its points (Make curve), else straight
+    /// pieces.
+    pub curve: bool,
 }
 
 /// One line: its points from start to end and its full width.
@@ -827,10 +963,41 @@ impl Streams {
         out
     }
 
+    /// The focus lines' reference outline: the curve through its points, else its ellipse.
+    pub fn outline(&self) -> Vec<Vec2> {
+        if self.points.len() >= 3 {
+            closed_spline(&self.points)
+        } else {
+            ellipse_points(self.centre, self.radii.x.abs().max(0.5), self.radii.y.abs().max(0.5))
+        }
+    }
+
+    /// The point the focus lines run from.
+    pub fn focus_point(&self) -> Vec2 {
+        self.focus.unwrap_or(match bounds(&self.points).filter(|_| self.points.len() >= 3) {
+            Some((x0, y0, x1, y1)) => Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+            None => self.centre,
+        })
+    }
+
+    /// The first line's direction round the focus, radians: the handle's when set, else the
+    /// seed's (the same each time).
+    pub fn first_direction(&self) -> f32 {
+        if let Some(t) = self.turn {
+            return t;
+        }
+        let mut rng = Random::new(self.seed);
+        let span = if self.settings.gap_by_angle { 360.0 } else { ring_length(&self.outline()) };
+        self.positions(&mut rng, span);
+        rng.unit() * std::f32::consts::TAU
+    }
+
     fn focus_lines(&self, width: u32, height: u32) -> Vec<StreamLine> {
         let s = &self.settings;
         let mut rng = Random::new(self.seed);
-        let c = self.centre;
+        let c = self.focus_point();
+        let ring = self.outline();
+        let ellipse = self.points.len() < 3 && self.focus.is_none();
         let (rx, ry) = (self.radii.x.abs().max(0.5), self.radii.y.abs().max(0.5));
         // the farthest the canvas reaches from the middle (where extended lines end)
         let far = [(0.0, 0.0), (width as f32, 0.0), (0.0, height as f32), (width as f32, height as f32)]
@@ -842,30 +1009,42 @@ impl Streams {
         let directions: Vec<f32> = if s.gap_by_angle {
             self.positions(&mut rng, 360.0).iter().map(|a| a.to_radians()).collect()
         } else {
-            let ring = ellipse_points(c, rx, ry);
             let mut lens = vec![0.0f32];
             for i in 0..ring.len() {
                 let (Some(a), Some(b)) = (ring.get(i), ring.get((i + 1) % ring.len())) else { continue };
                 lens.push(lens.last().copied().unwrap_or(0.0) + a.distance(*b));
             }
             let total = lens.last().copied().unwrap_or(0.0);
+            // the handle's direction moves where along the outline the first line falls
+            let start = self.turn.map_or(0.0, |t| {
+                let dir = Vec2::new(t.cos(), t.sin());
+                let along = |k: usize| ring.get(k).map_or(-2.0, |p| (*p - c).normalized_or(Vec2::ZERO).dot(dir));
+                let k = (0..ring.len()).max_by(|&a, &b| along(a).total_cmp(&along(b))).unwrap_or(0);
+                lens.get(k).copied().unwrap_or(0.0)
+            });
             self.positions(&mut rng, total)
                 .iter()
                 .map(|&d| {
+                    let d = if total > 0.0 { (d + start).rem_euclid(total) } else { d };
                     let k = lens.partition_point(|&l| l <= d).saturating_sub(1).min(ring.len().saturating_sub(1));
                     let p = ring.get(k).copied().unwrap_or(c);
                     (p.y - c.y).atan2(p.x - c.x)
                 })
                 .collect()
         };
-        let turn = rng.unit() * std::f32::consts::TAU;
+        let seeded = rng.unit() * std::f32::consts::TAU;
+        let turn = self.turn.unwrap_or(seeded);
         directions
             .into_iter()
             .map(|a| {
                 let a = a + if s.gap_by_angle { turn } else { 0.0 };
                 let d = Vec2::new(a.cos(), a.sin());
-                // the reference ellipse's reach along this ray
-                let mut re = 1.0 / ((d.x / rx).powi(2) + (d.y / ry).powi(2)).sqrt();
+                // the reference's reach along this ray from the focus
+                let mut re = if ellipse {
+                    1.0 / ((d.x / rx).powi(2) + (d.y / ry).powi(2)).sqrt()
+                } else {
+                    ray_reach(&ring, c, d)
+                };
                 // an uneven reference, its teeth `h` high: lines from the inner side start up to
                 // `h` further in; lines ending on it end up to half of it either side (measured:
                 // the flash pattern's ends 80 px in to 94 px out of its ellipse, 32 teeth of 200)
@@ -899,7 +1078,7 @@ impl Streams {
         let a = s.angle.to_radians();
         let d = Vec2::new(a.cos(), a.sin());
         let n = Vec2::new(-d.y, d.x);
-        let path = open_spline(&self.points);
+        let path = if self.curve { open_spline(&self.points) } else { self.points.clone() };
         let Some((lo, hi)) = path
             .iter()
             .map(|p| p.dot(n))
@@ -955,11 +1134,7 @@ impl Streams {
         let mut r = Raster::new(width, height);
         let s = &self.settings;
         if let (Some(op), StreamKind::Focus) = (s.fill, self.kind) {
-            let ring = if self.points.len() >= 3 {
-                closed_spline(&self.points)
-            } else {
-                ellipse_points(self.centre, self.radii.x.abs(), self.radii.y.abs())
-            };
+            let ring = self.outline();
             if let Some((x0, y0, x1, y1)) = bounds(&ring) {
                 for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(height as i32) {
                     for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(width as i32) {
@@ -971,10 +1146,85 @@ impl Streams {
             }
         }
         for line in self.lines(width, height) {
-            draw_tapered(&mut r, &line, s.taper_in, s.taper_out, s.anti_aliasing, self.colour);
+            match s.dots {
+                Some((gap, hardness)) => draw_dots(&mut r, &line, s, gap, hardness, self.colour),
+                None => draw_tapered(&mut r, &line, s.taper_in, s.taper_out, s.anti_aliasing, self.colour),
+            }
         }
         r.drop_clear_tiles();
         r
+    }
+}
+
+/// The length of closed outline `ring`.
+fn ring_length(ring: &[Vec2]) -> f32 {
+    (0..ring.len()).filter_map(|i| Some(ring.get(i)?.distance(*ring.get((i + 1) % ring.len())?))).sum()
+}
+
+/// How far along the ray from `c` in direction `d` it first meets closed outline `ring` (0 when
+/// it misses).
+fn ray_reach(ring: &[Vec2], c: Vec2, d: Vec2) -> f32 {
+    let mut best: Option<f32> = None;
+    for i in 0..ring.len() {
+        let (Some(&a), Some(&b)) = (ring.get(i), ring.get((i + 1) % ring.len())) else { continue };
+        let e = b - a;
+        let den = d.cross(e);
+        if den.abs() < 1e-9 {
+            continue;
+        }
+        let w = a - c;
+        let t = w.cross(e) / den;
+        let u = w.cross(d) / den;
+        if t > 0.0 && (0.0..=1.0).contains(&u) && best.is_none_or(|x| t < x) {
+            best = Some(t);
+        }
+    }
+    best.unwrap_or(0.0)
+}
+
+/// Draws one line on `r` as soft dots (the firework's, measured): each dot's size and density
+/// grow with the line's taper from its least share, the next dot `gap` of its size on.
+fn draw_dots(r: &mut Raster, l: &StreamLine, s: &StreamSettings, gap: f32, hardness: f32, c: Rgba) {
+    let ab = l.to - l.from;
+    let len = ab.length();
+    if len < 0.5 || !len.is_finite() {
+        return;
+    }
+    let dir = ab * (1.0 / len);
+    let least = s.taper_least.clamp(0.0, 1.0);
+    let tin = s.taper_in.map_or(0.0, |t| t.clamp(0.0, 1.0) * len);
+    let share = |t: f32| if tin > 0.0 && t < tin { least + (1.0 - least) * t / tin } else { 1.0 };
+    let (w, h) = (r.width() as i32, r.height() as i32);
+    let mut t = 0.0f32;
+    let mut n = 0;
+    while t <= len && n < 4096 {
+        let k = share(t);
+        let size = (l.width * k).max(0.5);
+        let shape = crate::tip::Shape {
+            radius: size / 2.0,
+            thickness: 1.0,
+            vertical: false,
+            angle: 0.0,
+            hardness,
+            edge: 1.5,
+            picture: None,
+            flip_x: false,
+            flip_y: false,
+            slice: None,
+        };
+        let p = l.from + dir * t;
+        let reach = shape.reach().ceil() as i32;
+        let (px, py) = (p.x.floor() as i32, p.y.floor() as i32);
+        for y in (py - reach).max(0)..(py + reach + 1).min(h) {
+            for x in (px - reach).max(0)..(px + reach + 1).min(w) {
+                let cover = shape.coverage(x as f32 + 0.5 - p.x, y as f32 + 0.5 - p.y);
+                if cover > 0.0 {
+                    lay(r, x, y, c, cover * k);
+                }
+            }
+        }
+        t += (size * gap).max(1.0);
+        n += 1;
     }
 }
 
@@ -1168,6 +1418,8 @@ mod tests {
             angle: 0.0,
             max_lines: 200,
             anti_aliasing: false,
+            taper_least: 0.0,
+            dots: None,
         }
     }
 
@@ -1182,6 +1434,9 @@ mod tests {
             seed: 7,
             colour: Rgba::BLACK,
             fill_colour: Rgba::WHITE,
+            focus: None,
+            turn: None,
+            curve: false,
         };
         let lines = s.lines(1600, 1200);
         // measured: 73 and 82 lines; gaps inside groups 1–3°, between groups about 16°
@@ -1222,6 +1477,9 @@ mod tests {
             seed: 3,
             colour: Rgba::BLACK,
             fill_colour: Rgba::WHITE,
+            focus: None,
+            turn: None,
+            curve: false,
         };
         let lines = s.lines(1600, 1200);
         // measured: 12 level lines between y 335 and 871, across the whole canvas
@@ -1254,5 +1512,120 @@ mod tests {
         let d = spline_slopes(&pts, true);
         let back = (pts[1] - pts[4]) * 0.5;
         assert!((d[0] - back).length() < 60.0, "{:?}", d[0]);
+    }
+
+    #[test]
+    fn an_ellipse_balloon_shows_twenty_points_from_its_top_and_bends_where_one_is_dragged() {
+        // measured: 20 points every 18 degrees from the top of a 400 x 250 ellipse
+        let b = Balloon::new(
+            BalloonShape::Box { from: Vec2::new(200.0, 200.0), to: Vec2::new(600.0, 450.0), round: 0.0, ellipse: true },
+            5.0,
+            Rgba::BLACK,
+            Rgba::WHITE,
+        );
+        let c = b.controls();
+        assert_eq!(c.len(), 20);
+        assert!(c[0].distance(Vec2::new(400.0, 200.0)) < 0.01);
+        assert!(c[1].distance(Vec2::new(461.8, 206.1)) < 0.2, "{:?}", c[1]);
+        assert!(c[5].distance(Vec2::new(600.0, 325.0)) < 0.01);
+        // the curve through the 20 points keeps to the ellipse within half a pixel
+        let curve = Balloon { shape: editable(&b.shape), ..b.clone() };
+        let worst = curve
+            .outline()
+            .iter()
+            .map(|p| (((p.x - 400.0) / 200.0).powi(2) + ((p.y - 325.0) / 125.0).powi(2)).sqrt())
+            .map(|r| (r - 1.0).abs() * 125.0)
+            .fold(0.0f32, f32::max);
+        assert!(worst < 0.5, "{worst}");
+        // the right point dragged 80 px out: only the curve near it moves (measured)
+        let moved = b.with_control_moved(5, Vec2::new(680.0, 325.0));
+        let (x0, _, x1, _) = bounds(&moved.outline()).unwrap();
+        assert!((x1 - 680.0).abs() < 1.0 && (x0 - 200.0).abs() < 1.0);
+        assert_eq!(moved.controls()[0], c[0]);
+    }
+
+    #[test]
+    fn a_rounded_balloon_shows_its_sides_and_corners_and_a_corner_pulls_its_quarter() {
+        let b = Balloon::new(
+            BalloonShape::Box {
+                from: Vec2::new(800.0, 200.0),
+                to: Vec2::new(1200.0, 450.0),
+                round: 1.0,
+                ellipse: false,
+            },
+            5.0,
+            Rgba::BLACK,
+            Rgba::WHITE,
+        );
+        // measured: the four sides' points on the line and the box's corners off it
+        let c = b.controls();
+        assert_eq!(c.len(), 8);
+        assert_eq!(c[0], Vec2::new(1000.0, 200.0));
+        assert_eq!(c[1], Vec2::new(1200.0, 200.0));
+        // as edited it draws the same outline as before (within a pixel)
+        let same = Balloon { shape: editable(&b.shape), ..b.clone() };
+        let a = b.outline();
+        for p in same.outline() {
+            let d = a.iter().map(|q| q.distance(p)).fold(f32::MAX, f32::min);
+            assert!(d < 1.0, "{d}");
+        }
+        // the top right corner pulled out bulges that quarter only
+        let pulled = b.with_control_moved(1, Vec2::new(1260.0, 150.0));
+        let (_, y0, x1, y1) = bounds(&pulled.outline()).unwrap();
+        assert!(x1 > 1200.5 && y0 < 199.5 && (y1 - 450.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn focus_lines_run_from_a_moved_focus_and_start_on_the_reference() {
+        let mut s = Streams {
+            kind: StreamKind::Focus,
+            settings: StreamSettings { start_disarray: None, ..scattered() },
+            centre: Vec2::new(800.0, 600.0),
+            radii: Vec2::new(200.0, 120.0),
+            points: Vec::new(),
+            seed: 11,
+            colour: Rgba::BLACK,
+            fill_colour: Rgba::WHITE,
+            focus: None,
+            turn: None,
+            curve: false,
+        };
+        // the handle fixes the first line's direction: turning it turns every line
+        let a = s.first_direction();
+        s.turn = Some(a);
+        let before = s.lines(1600, 1200);
+        s.turn = Some(a + 0.2);
+        let turned = s.lines(1600, 1200);
+        let angle = |l: &StreamLine| (l.to.y - 600.0).atan2(l.to.x - 800.0);
+        let d = (angle(&turned[0]) - angle(&before[0])).rem_euclid(std::f32::consts::TAU);
+        assert!((d - 0.2).abs() < 0.01, "{d}");
+        // the focus moved alone: the lines point at it and start where their rays leave the ellipse
+        s.focus = Some(Vec2::new(880.0, 660.0));
+        for l in s.lines(1600, 1200) {
+            let dir = (l.to - l.from).normalized_or(Vec2::ZERO);
+            let back = (l.from - Vec2::new(880.0, 660.0)).normalized_or(Vec2::ZERO);
+            assert!(dir.dot(back) > 0.999);
+            let r = ((l.from.x - 800.0) / 200.0).powi(2) + ((l.from.y - 600.0) / 120.0).powi(2);
+            assert!((r - 1.0).abs() < 0.03, "{r}");
+        }
+    }
+
+    #[test]
+    fn the_firework_lays_growing_soft_dots_their_gap_twice_their_size() {
+        // measured: dots from 30 % of 50 px at the inner end to the whole at the outer, each the
+        // next two of its sizes on (gaps 30, 39, 53, 68, 85 px along a 285 px spoke)
+        let set =
+            StreamSettings { size: 50.0, taper_in: Some(1.0), taper_least: 0.3, dots: Some((2.0, 0.3)), ..scattered() };
+        let line = StreamLine { from: Vec2::new(100.0, 300.0), to: Vec2::new(385.0, 300.0), width: 50.0 };
+        let mut r = Raster::new(600, 600);
+        draw_dots(&mut r, &line, &set, 2.0, 0.3, Rgba::BLACK);
+        // the dots' middles along the row: local peaks of coverage
+        let row: Vec<u8> = (0..600).map(|x| r.pixel(x, 300)[3]).collect();
+        let peaks: Vec<usize> =
+            (1..599).filter(|&x| row[x] > 0 && row[x] >= row[x - 1] && row[x] > row[x + 1]).collect();
+        assert!((5..=8).contains(&peaks.len()), "{peaks:?}");
+        let gaps: Vec<f32> = peaks.windows(2).map(|w| (w[1] - w[0]) as f32).collect();
+        assert!(gaps.windows(2).all(|g| g[1] >= g[0]), "{gaps:?}");
+        assert!((25.0..=36.0).contains(&gaps[0]), "{gaps:?}");
     }
 }
