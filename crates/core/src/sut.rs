@@ -2174,4 +2174,26 @@ mod tests {
             let _ = read_group("cut.sutg", &bytes[..n]);
         }
     }
+
+    /// Our tool group file of the pencil group, for opening in the app we match (run by hand:
+    /// `SUT_OUT=<folder> cargo test -p craftstudiopaint-core dump_our_group -- --ignored`).
+    #[test]
+    #[ignore]
+    fn dump_our_group_file() {
+        let Some(dir) = std::env::var_os("SUT_OUT") else { return };
+        let set = ToolSet::defaults();
+        let group = set.group().unwrap();
+        let items: Vec<GroupItem> = group
+            .sub_tools
+            .iter()
+            .map(|s| GroupItem {
+                name: &s.name,
+                kind: s.settings.kind,
+                icon: 102,
+                settings: &s.settings,
+                original: None,
+            })
+            .collect();
+        std::fs::write(std::path::Path::new(&dir).join("ours.sutg"), write_group(&items)).unwrap();
+    }
 }
