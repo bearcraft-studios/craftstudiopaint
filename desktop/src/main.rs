@@ -76,6 +76,8 @@ impl ApplicationHandler for App {
         // the kept settings say otherwise
         session.set_touch_screen(touch_screen::present());
         session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
+        // pictures copied in other apps paste in, and our own copies take the clipboard
+        session.set_system_clipboard(true);
         // the system's fonts for the text tool, listed while the window opens
         let fonts = Arc::clone(&session);
         let _ = std::thread::Builder::new().name("fonts".into()).spawn(move || {

@@ -60,6 +60,10 @@ pub enum Pending {
     New,
     Open,
     Quit,
+    /// The document shown closes (File › Close, a tab's close button).
+    Close,
+    /// Quitting goes through the documents not saved: this one closes, then the next is asked.
+    QuitNext,
 }
 
 /// The widths a selection may grow or shrink by, pixels.
@@ -81,6 +85,10 @@ pub enum Dialog {
     SavePrompt {
         name: String,
         then: Pending,
+    },
+    /// Quitting with `count` documents not saved: go through them, or let their changes go.
+    QuitAsk {
+        count: usize,
     },
     Selection(SelectionChange),
     /// A colour correction or filter (drawn and run by `adjust`).
@@ -228,7 +236,7 @@ pub struct ToolProps {
 }
 
 /// Today's date as YYYYMMDD (UTC), for a new canvas's name.
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // days since 1970-01-01 to a civil date
     let z = (secs / 86_400) as i64 + 719_468;
@@ -547,9 +555,11 @@ impl Dialog {
             Dialog::Resolution(_) => "Change Image Resolution",
             Dialog::CanvasSize(_) => "Change Canvas Size",
             Dialog::DivideEqually(_) => "Divide frame border equally",
-            Dialog::Message(_) | Dialog::SavePrompt { .. } | Dialog::Confirm { .. } | Dialog::TurnAsk(_) => {
-                crate::APP_NAME
-            }
+            Dialog::Message(_)
+            | Dialog::SavePrompt { .. }
+            | Dialog::QuitAsk { .. }
+            | Dialog::Confirm { .. }
+            | Dialog::TurnAsk(_) => crate::APP_NAME,
         }
     }
 
@@ -563,6 +573,11 @@ impl Dialog {
             Dialog::SavePrompt { name, .. } => {
                 let text = super::build::text_width(&prompt_text(name), TEXT);
                 ((PROMPT_TEXT_X + text + PROMPT_PAD).max(376.0), 164.0 / 1.5)
+            }
+            // measured: 536 × 162 px at 150 % (two lines), wider for a longer line
+            Dialog::QuitAsk { count } => {
+                let text = super::build::text_width(&quit_text(*count).0, TEXT);
+                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(536.0 / 1.5), 162.0 / 1.5)
             }
             // measured: 364 × 136 and 364 × 156
             Dialog::Selection(c) if c.shrink => (364.0, 156.0),
@@ -596,6 +611,10 @@ impl Dialog {
         let r = area.centred(w.min(area.w), h.min(area.h));
         if let Dialog::SavePrompt { name, .. } = self {
             save_prompt(out, r, name, th);
+            return;
+        }
+        if let Dialog::QuitAsk { count } = self {
+            quit_prompt(out, r, *count, th);
             return;
         }
         if let Dialog::Confirm { delete, name } = self {
@@ -1043,6 +1062,7 @@ impl Dialog {
                 }
             }
             Dialog::SavePrompt { .. }
+            | Dialog::QuitAsk { .. }
             | Dialog::Adjust(_)
             | Dialog::ToolProps(_)
             | Dialog::Confirm { .. }
@@ -1080,6 +1100,12 @@ pub fn prompt_text(name: &str) -> String {
     format!("Save the changes to {name}?")
 }
 
+/// The quit question's two lines (our own words).
+pub fn quit_text(count: usize) -> (String, String) {
+    let n = if count == 1 { "1 canvas has".to_owned() } else { format!("{count} canvases have") };
+    (format!("{n} changes that weren't saved."), "Go through them before quitting?".to_owned())
+}
+
 /// The save prompt's measured places (screen px at 150 % / 1.5): its line from the window's left,
 /// the room after it, the icon's corner and size, the buttons' size, gap and margins, the frame.
 const PROMPT_TEXT_X: f32 = 82.0 / 1.5;
@@ -1115,6 +1141,47 @@ fn save_prompt(out: &mut Out, r: R, name: &str, th: &Theme) {
         ("Do Not Save", Action::DialogDiscard, false),
         ("Cancel", Action::DialogCancel, false),
     ] {
+        let b = R::new(x, y, bw, bh);
+        out.rect(b, if default { th.default_button_rim } else { th.button_rim });
+        out.rect(b.inset(1.0 / 1.5), if default { th.default_button } else { th.field });
+        out.text(b, label, TEXT, th.text, Align::Centre);
+        out.hit(b, Hit::Act(action));
+        x += bw + PROMPT_GAP;
+    }
+}
+
+/// The question before quitting with documents not saved (measured: the save prompt's window,
+/// two lines, and Confirm changes (the default), Discard changes, Cancel).
+fn quit_prompt(out: &mut Out, r: R, count: usize, th: &Theme) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.header);
+    let (title, rest) = r.split_top(24.0);
+    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    let body = R::new(rest.x + PROMPT_FRAME, rest.y, rest.w - 2.0 * PROMPT_FRAME, rest.h - PROMPT_FRAME);
+    out.rect(body, th.bar);
+    let (ix, iy, is) = PROMPT_ICON;
+    let icon = R::new(r.x + ix, body.y + iy, is, is);
+    out.icon(icon, super::icons::Icon::Question, is, th.icon);
+    let (first, second) = quit_text(count);
+    let line = R::new(r.x + PROMPT_TEXT_X, icon.y - 7.0, body.right() - r.x - PROMPT_TEXT_X, is);
+    out.text(line, first, TEXT, th.text, Align::Left);
+    out.text(R::new(line.x, line.y + 14.0, line.w, line.h), second, TEXT, th.text, Align::Left);
+    let (_, bh) = PROMPT_BUTTON;
+    let widths = [128.0 / 1.5, 128.0 / 1.5, 117.0 / 1.5];
+    let total: f32 = widths.iter().sum::<f32>() + 2.0 * PROMPT_GAP;
+    let mut x = body.right() - PROMPT_MARGIN - total;
+    let y = body.bottom() - PROMPT_MARGIN - bh;
+    for ((label, action, default), bw) in [
+        ("Confirm changes", Action::QuitConfirm, true),
+        ("Discard changes", Action::QuitDiscard, false),
+        ("Cancel", Action::DialogCancel, false),
+    ]
+    .into_iter()
+    .zip(widths)
+    {
         let b = R::new(x, y, bw, bh);
         out.rect(b, if default { th.default_button_rim } else { th.button_rim });
         out.rect(b.inset(1.0 / 1.5), if default { th.default_button } else { th.field });

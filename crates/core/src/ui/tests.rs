@@ -246,8 +246,9 @@ fn menus_open_run_and_close() {
     assert!(r.ui.dialog.is_none());
     // a press off an open menu closes it, and goes nowhere else
     r.click(Hit::MenuTitle(1));
+    // (away from the menu, which reaches over the canvas window's left)
     let c = r.ui.canvas_rect();
-    assert!(r.click_at(c.x + 50.0, c.y + 50.0));
+    assert!(r.click_at(c.right() - 50.0, c.y + 50.0));
     assert!(r.ui.menu.is_none() && !r.e.can_undo());
     // a submenu: View > Rotate/Flip > Rotate 90
     r.click(Hit::MenuTitle(6));
@@ -262,7 +263,7 @@ fn menus_open_run_and_close() {
     r.click(Hit::MenuItem(2, None));
     assert_eq!(
         r.ui.take_requests(),
-        vec![UiRequest::Save { name: format!("{}.psd", r.ui.name), kind: FileKind::Psd, ask: true }]
+        vec![UiRequest::Save { name: format!("{}.psd", r.ui.name), kind: FileKind::Psd, ask: true, location: None }]
     );
 }
 
@@ -397,44 +398,234 @@ fn every_frame_keeps_its_shapes_finite_and_clips_paired() {
 }
 
 #[test]
-fn new_open_and_quit_ask_to_save_a_changed_document_first() {
+fn quit_asks_to_save_a_changed_document_first_and_new_and_open_add_documents() {
     let mut r = Rig::new(LayoutKind::Desktop);
-    // unchanged: straight on
+    // New and Open never close the document: another opens beside it (measured)
     r.ui.act(&mut r.e, &mut r.t, Action::Open);
     assert_eq!(r.ui.take_requests(), vec![UiRequest::Open]);
     r.e.add_layer();
-    // changed: the prompt, and nothing asked of the app yet
     r.ui.act(&mut r.e, &mut r.t, Action::New);
-    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::New, .. })));
+    assert!(matches!(r.ui.dialog, Some(Dialog::NewCanvas(_))));
+    r.ui.dialog = None;
+    // changed: Quit asks first, and nothing is asked of the app yet
+    r.ui.act(&mut r.e, &mut r.t, Action::Quit);
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::Quit, .. })));
     assert!(r.ui.take_requests().is_empty());
     // Cancel: nothing happens
     r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none() && r.ui.take_requests().is_empty());
-    // Do Not Save: on to the New dialog
-    r.ui.act(&mut r.e, &mut r.t, Action::New);
-    r.click(Hit::Act(Action::DialogDiscard));
-    assert!(matches!(r.ui.dialog, Some(Dialog::NewCanvas(_))));
-    r.ui.dialog = None;
     // Save (Enter presses it): the app is asked where (no file yet); once saved, on to quitting
     r.ui.act(&mut r.e, &mut r.t, Action::Quit);
     assert!(r.ui.key(&mut r.e, &mut r.t, "Enter", false, false, false));
     let name = format!("{}.{}", r.ui.name, FileKind::Project.extension());
-    assert_eq!(r.ui.take_requests(), vec![UiRequest::Save { name, kind: FileKind::Project, ask: true }]);
-    r.ui.saved(&r.e, "Kept.craftpaint", FileKind::Project);
-    assert_eq!(r.ui.take_requests(), vec![UiRequest::Quit]);
-    assert_eq!(r.ui.name, "Kept");
-    // a save called off leaves what waited undone
-    r.e.add_layer();
-    r.ui.act(&mut r.e, &mut r.t, Action::Open);
-    r.click(Hit::Act(Action::DialogOk));
-    // known file now: saved there without asking
     assert_eq!(
         r.ui.take_requests(),
-        vec![UiRequest::Save { name: "Kept.craftpaint".into(), kind: FileKind::Project, ask: false }]
+        vec![UiRequest::Save { name, kind: FileKind::Project, ask: true, location: None }]
+    );
+    r.ui.saved(&mut r.e, "Kept.craft", FileKind::Project, Some("C:/art/Kept.craft".into()));
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::Quit]);
+    assert_eq!(r.ui.name, "Kept");
+    // the file is remembered for File > Recent
+    assert_eq!(r.ui.recent, vec![("Kept".to_owned(), "C:/art/Kept.craft".to_owned())]);
+    // a save called off leaves what waited undone; a known file is saved there without asking
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Quit);
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(
+        r.ui.take_requests(),
+        vec![UiRequest::Save {
+            name: "Kept.craft".into(),
+            kind: FileKind::Project,
+            ask: false,
+            location: Some("C:/art/Kept.craft".into())
+        }]
     );
     r.ui.save_cancelled();
-    r.ui.saved(&r.e, "Kept.craftpaint", FileKind::Project);
+    r.ui.saved(&mut r.e, "Kept.craft", FileKind::Project, None);
     assert!(r.ui.take_requests().is_empty());
+}
+
+#[test]
+fn several_documents_open_in_tabs_switch_close_and_quit() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let first_name = r.ui.name.clone();
+    r.e.add_layer();
+    let first_layers = r.e.document().layers.len();
+    // a second document from the New dialog: a tab of its own, shown, the first kept as it was
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.ui.doc_count(), 2);
+    let (names, shown) = r.ui.doc_names();
+    assert_eq!(shown, 1);
+    assert_eq!(names[0], first_name);
+    assert_eq!(r.e.document().layers.len(), 1);
+    // the tab bar shows over the canvas window and takes its height from it
+    let frame = r.ui.layout_frame();
+    assert_eq!(frame.tab_bar.h, crate::ui::layout::TAB_BAR);
+    assert_eq!(frame.canvas.y, frame.tab_bar.bottom());
+    // the tools are the same in every document: the brush size goes along
+    r.e.set_brush_size(37.0);
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(0));
+    assert_eq!(r.e.document().layers.len(), first_layers);
+    assert!((r.e.settings().size_px() - 37.0).abs() < 1e-3);
+    assert!(r.ui.doc_unsaved(&r.e, 0) && !r.ui.doc_unsaved(&r.e, 1));
+    // Close on the changed one asks; Do Not Save closes it and the one after it shows
+    r.ui.act(&mut r.e, &mut r.t, Action::Close);
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::Close, .. })));
+    r.click(Hit::Act(Action::DialogDiscard));
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!(r.e.document().layers.len(), 1);
+    assert_eq!(r.ui.layout_frame().tab_bar.h, 0.0);
+    // the last document stays: Close does nothing
+    r.ui.act(&mut r.e, &mut r.t, Action::Close);
+    assert_eq!(r.ui.doc_count(), 1);
+    assert!(r.ui.dialog.is_none());
+    // two changed documents and Quit: the question; Discard changes quits
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    r.click(Hit::Act(Action::DialogOk));
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Quit);
+    assert_eq!(r.ui.dialog, Some(Dialog::QuitAsk { count: 2 }));
+    r.click(Hit::Act(Action::QuitDiscard));
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::Quit]);
+    // Confirm changes goes through them: each asked, closed, then the app quits
+    r.ui.act(&mut r.e, &mut r.t, Action::Quit);
+    r.click(Hit::Act(Action::QuitConfirm));
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::QuitNext, .. })));
+    r.click(Hit::Act(Action::DialogDiscard));
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::Quit, .. })));
+    r.click(Hit::Act(Action::DialogDiscard));
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::Quit]);
+}
+
+#[test]
+fn project_files_are_craft_and_old_craftpaint_files_are_saved_anew() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    assert_eq!(FileKind::Project.extension(), "craft");
+    // a file of the old extension opens; Save asks where (as .craft), never writing over it
+    let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
+    r.ui.open_document(
+        &mut r.e,
+        doc,
+        1,
+        "Old.craftpaint",
+        true,
+        FileKind::Project,
+        Some("C:/art/Old.craftpaint".into()),
+    );
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Save);
+    assert_eq!(
+        r.ui.take_requests(),
+        vec![UiRequest::Save { name: "Old.craft".into(), kind: FileKind::Project, ask: true, location: None }]
+    );
+    r.ui.saved(&mut r.e, "Old.craft", FileKind::Project, Some("C:/art/Old.craft".into()));
+    // then Save goes back to the new file
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Save);
+    assert_eq!(
+        r.ui.take_requests(),
+        vec![UiRequest::Save {
+            name: "Old.craft".into(),
+            kind: FileKind::Project,
+            ask: false,
+            location: Some("C:/art/Old.craft".into())
+        }]
+    );
+}
+
+#[test]
+fn clip_documents_save_back_as_clip_and_duplicates_leave_the_file_alone() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    assert_eq!(FileKind::document_of("A.CLIP"), FileKind::Clip);
+    assert_eq!(FileKind::document_of("a.craft"), FileKind::Project);
+    // a .clip read whole: Save writes .clip back to it
+    let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Page.clip", true, FileKind::Clip, Some("C:/art/Page.clip".into()));
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Save);
+    assert_eq!(
+        r.ui.take_requests(),
+        vec![UiRequest::Save {
+            name: "Page.clip".into(),
+            kind: FileKind::Clip,
+            ask: false,
+            location: Some("C:/art/Page.clip".into())
+        }]
+    );
+    r.ui.saved(&mut r.e, "Page.clip", FileKind::Clip, Some("C:/art/Page.clip".into()));
+    assert!(!r.ui.unsaved(&r.e));
+    // Save as offers the document's format first; saved as .craft it becomes one
+    r.ui.act(&mut r.e, &mut r.t, Action::SaveAs);
+    assert_eq!(
+        r.ui.take_requests(),
+        vec![UiRequest::Save { name: "Page.clip".into(), kind: FileKind::Clip, ask: true, location: None }]
+    );
+    r.ui.saved(&mut r.e, "Page.craft", FileKind::Project, Some("C:/art/Page.craft".into()));
+    assert_eq!(r.ui.format, FileKind::Project);
+    // Save Duplicate as .clip: listed in Recent, the document still saved to its own file
+    r.ui.act(&mut r.e, &mut r.t, Action::Export(FileKind::Clip));
+    r.ui.take_requests();
+    r.ui.saved(&mut r.e, "Copy.clip", FileKind::Clip, Some("C:/art/Copy.clip".into()));
+    assert_eq!((r.ui.format, r.ui.location.as_deref()), (FileKind::Project, Some("C:/art/Page.craft")));
+    assert_eq!(r.ui.recent.first().map(|(n, _)| n.as_str()), Some("Copy"));
+    // a .clip holding layers this app doesn't read whole: Save asks where
+    let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Vector.clip", false, FileKind::Clip, Some("C:/art/Vector.clip".into()));
+    r.ui.act(&mut r.e, &mut r.t, Action::Save);
+    assert_eq!(
+        r.ui.take_requests(),
+        vec![UiRequest::Save { name: "Vector.clip".into(), kind: FileKind::Clip, ask: true, location: None }]
+    );
+}
+
+#[test]
+fn file_menu_lists_recent_files_and_reopens_them() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let file = super::build::menu_items(&r.ui, &r.e, 0);
+    let recent = file.iter().find(|i| i.label == "Recent").expect("recent");
+    // none yet: one greyed line
+    assert_eq!(recent.sub.len(), 1);
+    assert!(!recent.sub[0].enabled);
+    r.ui.remember_file("a.clip", "C:/x/a.clip");
+    r.ui.remember_file("b.craft", "C:/x/b.craft");
+    r.ui.remember_file("a.clip", "C:/x/a.clip");
+    let file = super::build::menu_items(&r.ui, &r.e, 0);
+    let recent = file.iter().find(|i| i.label == "Recent").expect("recent");
+    let labels: Vec<&str> = recent.sub.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["1 a  [C:/x/a.clip]", "2 b  [C:/x/b.craft]"]);
+    r.ui.act(&mut r.e, &mut r.t, Action::OpenRecent(1));
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::OpenLocation { location: "C:/x/b.craft".into() }]);
+    // the File menu's order (measured): New, from the clipboard, Open, Recent, then Close
+    let labels: Vec<&str> = file.iter().filter(|i| !i.separator).take(5).map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["New...", "Create New from Clipboard", "Open...", "Recent", "Close"]);
+}
+
+#[test]
+fn pictures_from_the_system_clipboard_paste_as_measured() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    // the app reads the system's clipboard: Paste asks it, and Copy lets go of what it held
+    r.ui.system_clipboard = true;
+    r.ui.act(&mut r.e, &mut r.t, Action::Paste);
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::PasteClipboard { new_document: false, shown: false }]);
+    // a 3 x 2 picture, one pixel half see-through: a new layer at the top left, its own size
+    let mut rgba = vec![255u8; 3 * 2 * 4];
+    rgba[4..8].copy_from_slice(&[0, 0, 255, 128]);
+    let before = r.e.document().layers.len();
+    assert!(r.e.paste_picture(3, 2, &rgba));
+    assert_eq!(r.e.document().layers.len(), before + 1);
+    let chosen = r.e.document().layer(r.e.layer()).expect("the pasted layer");
+    assert_eq!(chosen.name, format!("Layer {}", before + 1));
+    assert_eq!(chosen.pixels.pixel(0, 0), [255, 255, 255, 255]);
+    assert_eq!(chosen.pixels.pixel(1, 0), [0, 0, 128, 128]);
+    assert_eq!(chosen.pixels.pixel(3, 0), [0; 4]);
+    // a new document of a picture: its size, 72 dpi, white paper, "Layer 1" holding it
+    let doc = crate::editor::clipboard::document_of_picture(3, 2, &rgba).expect("a document");
+    assert_eq!((doc.width, doc.height, doc.dpi), (3, 2, 72));
+    assert_eq!(doc.layers.len(), 1);
+    assert_eq!(doc.layers[0].name, "Layer 1");
+    assert!(doc.paper.shows());
 }
 
 #[test]
@@ -666,7 +857,7 @@ fn quick_mask_turns_the_selection_into_a_red_layer_and_back() {
     assert!(l.colour.on && l.colour.main.rgb_hex() == 0xFF0000);
     assert_eq!((l.pixels.pixel(800, 600)[3], l.pixels.pixel(10, 10)[3]), (255, 0));
     // the menu shows it ticked
-    let select = menus::items(5, &r.e, LayoutKind::Desktop, true);
+    let select = menus::items(5, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());
     assert!(select.iter().any(|i| i.label == "Quick Mask" && i.checked));
     // painting on it adds to what will be selected
     r.e.select_tool_named("Pen");

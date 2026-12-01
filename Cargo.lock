@@ -645,6 +645,7 @@ dependencies = [
 name = "craftstudiopaint-desktop"
 version = "0.0.1"
 dependencies = [
+ "arboard",
  "craftstudiopaint-core",
  "egui",
  "egui-wgpu",

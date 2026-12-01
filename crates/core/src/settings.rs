@@ -459,6 +459,9 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
             json!({ "width": n.width, "height": n.height, "dpi": n.dpi, "paper": n.paper, "size": n.size }),
         );
     }
+    if !ui.recent.is_empty() {
+        m.insert("recent".into(), json!(ui.recent.iter().map(|(n, l)| json!([n, l])).collect::<Vec<_>>()));
+    }
     m.insert("workspace".into(), workspace_json(&ui.work));
     m.insert("tools".into(), tools_json(&mut st.editor));
     m.insert("colourSets".into(), colours_json(st.editor.colours()));
@@ -547,6 +550,17 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(s) = v.get("subColourActive").and_then(Value::as_bool) {
         ui.sub_active = s;
+    }
+    if let Some(list) = v.get("recent").and_then(Value::as_array) {
+        ui.recent = list
+            .iter()
+            .filter_map(|e| {
+                let pair = e.as_array()?;
+                Some((pair.first()?.as_str()?.to_owned(), pair.get(1)?.as_str()?.to_owned()))
+            })
+            .filter(|(_, l)| !l.is_empty())
+            .take(crate::ui::RECENT_FILES)
+            .collect();
     }
     if let Some(n) = v.get("newCanvas").filter(|n| n.is_object()) {
         let side = |k: &str, d: u32| {

@@ -11,6 +11,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod clip;
 pub mod colours;
 pub mod commands;
 pub mod detail;
@@ -517,7 +518,7 @@ impl Session {
     /// The app is asked to close (its window's close button): the prompt to save first when the
     /// document changed; `UiRequest::Quit` once it may.
     pub fn request_quit(&self) {
-        self.with(|st| st.ui.close_then(&st.editor, ui::Pending::Quit));
+        self.with(|st| st.ui.request_quit(&mut st.editor));
     }
 
     /// What the interface asked of the app since the last call (files, leaving).
@@ -559,13 +560,20 @@ impl Session {
                 FileKind::Bmp => Ok(files::bmp_bytes(doc)),
                 FileKind::Tiff => Ok(files::tiff_bytes(doc)),
                 FileKind::Tga => Ok(files::tga_bytes(doc)),
+                FileKind::Clip => Ok(clip::write(doc, st.editor.layer())),
             }
         })
     }
 
     /// The file of `kind` was written as `name`.
     pub fn saved(&self, name: String, kind: FileKind) {
-        self.with(|st| st.ui.saved(&st.editor, &name, kind));
+        self.with(|st| st.ui.saved(&mut st.editor, &name, kind, None));
+    }
+
+    /// The file of `kind` was written as `name` at `location` (a path, or the system's address
+    /// for it): a project is saved there again next time, and File › Recent lists it.
+    pub fn saved_at(&self, name: String, location: String, kind: FileKind) {
+        self.with(|st| st.ui.saved(&mut st.editor, &name, kind, Some(location).filter(|l| !l.is_empty())));
     }
 
     /// Something went wrong with a file: the user is told `reason`.
@@ -576,17 +584,28 @@ impl Session {
     /// Opens file `name` from its bytes: a project file, a PNG or a PSD (by what the bytes are);
     /// false (the user told why) when it can't be read.
     pub fn open_file(&self, name: String, bytes: Vec<u8>) -> bool {
+        self.open_file_at(name, String::new(), bytes)
+    }
+
+    /// Opens file `name` read from `location` (a path, or the system's address for it; empty when
+    /// unknown): as `open_file`, the document opening beside the others (a new tab); our own
+    /// project files are saved back there, and File › Recent lists it.
+    pub fn open_file_at(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
+        let location = Some(location).filter(|l| !l.is_empty());
+        // what the file is, and whether saving goes back to it in its own format (a .clip holding
+        // layers this app doesn't read is saved elsewhere, so they aren't lost)
         let read = match imports::format_of(&bytes) {
-            Some(imports::Format::Png) => imports::read_png(&name, &bytes).map(|d| (d, false)),
-            Some(imports::Format::Psd) => imports::read_psd(&name, &bytes).map(|d| (d, false)),
-            Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes).map(|d| (d, false)),
-            _ => files::read_project(&bytes).map(|d| (d, true)).map_err(|e| e.to_string()),
+            _ if clip::is_clip(&bytes) => {
+                clip::read(&bytes).map(|(d, chosen, whole)| ((d, chosen), whole, FileKind::Clip))
+            }
+            Some(imports::Format::Png) => imports::read_png(&name, &bytes).map(|d| (d, false, FileKind::Project)),
+            Some(imports::Format::Psd) => imports::read_psd(&name, &bytes).map(|d| (d, false, FileKind::Project)),
+            Some(imports::Format::Jpeg) => imports::read_jpeg(&name, &bytes).map(|d| (d, false, FileKind::Project)),
+            _ => files::read_project(&bytes).map(|d| (d, true, FileKind::Project)).map_err(|e| e.to_string()),
         };
         self.with(|st| match read {
-            Ok(((doc, chosen), ours)) => {
-                st.editor.replace_document(doc);
-                st.editor.select_layer(chosen);
-                st.ui.opened(&mut st.editor, &name, ours);
+            Ok(((doc, chosen), ours, format)) => {
+                st.ui.open_document(&mut st.editor, doc, chosen, &name, ours, format, location);
                 true
             }
             Err(e) => {
@@ -601,9 +620,59 @@ impl Session {
         self.with(|st| st.ui.add_match_picture(&mut st.editor, &name, &bytes))
     }
 
-    /// Whether the document changed since it was last saved or opened.
+    /// Whether any open document changed since it was last saved or opened.
     pub fn unsaved(&self) -> bool {
-        self.with(|st| st.ui.unsaved(&st.editor))
+        self.with(|st| st.ui.unsaved_count(&st.editor) > 0)
+    }
+
+    /// The app reads and clears the system's clipboard (`UiRequest::PasteClipboard`,
+    /// `UiRequest::ClaimClipboard`); until it says so, Paste takes only the app's own copy.
+    pub fn set_system_clipboard(&self, on: bool) {
+        self.with(|st| st.ui.system_clipboard = on);
+    }
+
+    /// A picture (PNG or JPEG bytes) read from the system's clipboard, as
+    /// `UiRequest::PasteClipboard` asked: pasted on a new layer, or a new document of it. False
+    /// (nothing done) when the bytes aren't a picture.
+    pub fn paste_picture(&self, bytes: Vec<u8>, new_document: bool) -> bool {
+        match imports::picture_rgba("clipboard", &bytes) {
+            Ok((w, h, rgba)) => self.paste_pixels(w, h, rgba, new_document),
+            Err(_) => false,
+        }
+    }
+
+    /// The same with the picture's pixels: `width` × `height`, straight RGBA, rows from the top.
+    pub fn paste_pixels(&self, width: u32, height: u32, rgba: Vec<u8>, new_document: bool) -> bool {
+        self.with(|st| {
+            if new_document {
+                match editor::clipboard::document_of_picture(width, height, &rgba) {
+                    Some(doc) => {
+                        let name = st.ui.fresh_name();
+                        st.ui.add_doc(&mut st.editor, doc, &name, false, None, FileKind::Project);
+                        // measured: shown at 100 % (not past it), marked as changed
+                        if st.editor.zoom() > 1.0 {
+                            st.editor.actual_size();
+                        }
+                        st.editor.mark_edited();
+                        true
+                    }
+                    None => false,
+                }
+            } else {
+                st.editor.paste_picture(width, height, &rgba)
+            }
+        })
+    }
+
+    /// The system's clipboard held no picture: Paste takes the app's own copy (`shown`: Paste to
+    /// shown position).
+    pub fn paste_own(&self, shown: bool) -> bool {
+        self.edit(|e| e.paste(shown))
+    }
+
+    /// The open documents' names in the tab bar's order, and which is shown.
+    pub fn document_names(&self) -> Vec<String> {
+        self.with(|st| st.ui.doc_names().0)
     }
 
     /// The window's title: the document's name (a star when unsaved), its size, resolution and
@@ -831,6 +900,18 @@ pub fn project_extension() -> String {
     files::EXTENSION.to_owned()
 }
 
+/// The extension project files had before (still opened).
+#[uniffi::export]
+pub fn old_project_extension() -> String {
+    files::OLD_EXTENSION.to_owned()
+}
+
+/// The `.clip` extension.
+#[uniffi::export]
+pub fn clip_extension() -> String {
+    clip::EXTENSION.to_owned()
+}
+
 /// The folders the platform keeps its fonts in that apps may read (for `Session::use_font_folders`).
 #[uniffi::export]
 pub fn system_font_folders() -> Vec<String> {
@@ -949,7 +1030,7 @@ mod tests {
         assert!(!s.tool_state().can_undo);
         // the project's bytes open again; a PNG and a PSD can be had
         let bytes = s.file_bytes(FileKind::Project).expect("project");
-        assert!(s.open_file("Test.craftpaint".into(), bytes));
+        assert!(s.open_file("Test.craft".into(), bytes));
         assert_eq!(s.document_name(), "Test");
         assert!(!s.unsaved());
         assert!(!s.open_file("x".into(), b"nope".to_vec()));

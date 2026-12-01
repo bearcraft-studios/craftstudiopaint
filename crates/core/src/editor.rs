@@ -21,7 +21,7 @@ use craftstudiopaint_engine::view::View;
 use craftstudiopaint_gpu::{Frame, FrameLayer};
 
 pub mod adjusting;
-mod clipboard;
+pub(crate) mod clipboard;
 pub mod correct;
 pub mod figures;
 pub mod frames;
@@ -338,6 +338,54 @@ impl Editor {
     /// Something shown changed outside the document (the interface's colours round the canvas).
     pub fn mark_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Takes what all open documents share from `other` (the editor of the document shown until
+    /// now): the tools and their settings, the colours, the clipboard, the rulers' and frames'
+    /// settings, the screen's size and the keys held. The document, its view, history and
+    /// selection stay each document's own.
+    pub fn take_shared_from(&mut self, other: &mut Editor) {
+        std::mem::swap(&mut self.tools, &mut other.tools);
+        std::mem::swap(&mut self.colour, &mut other.colour);
+        std::mem::swap(&mut self.sub_colour, &mut other.sub_colour);
+        std::mem::swap(&mut self.colours, &mut other.colours);
+        std::mem::swap(&mut self.clipboard, &mut other.clipboard);
+        std::mem::swap(&mut self.figure, &mut other.figure);
+        std::mem::swap(&mut self.figure_settings, &mut other.figure_settings);
+        std::mem::swap(&mut self.frame_settings, &mut other.frame_settings);
+        std::mem::swap(&mut self.ruler_shapes, &mut other.ruler_shapes);
+        std::mem::swap(&mut self.snap_rulers, &mut other.snap_rulers);
+        std::mem::swap(&mut self.ruler_lines, &mut other.ruler_lines);
+        std::mem::swap(&mut self.ruler_mirror, &mut other.ruler_mirror);
+        std::mem::swap(&mut self.object_thickness, &mut other.object_thickness);
+        std::mem::swap(&mut self.object_select, &mut other.object_select);
+        std::mem::swap(&mut self.object_for_now, &mut other.object_for_now);
+        std::mem::swap(&mut self.point_process, &mut other.point_process);
+        std::mem::swap(&mut self.point_tool, &mut other.point_tool);
+        std::mem::swap(&mut self.viewport, &mut other.viewport);
+        std::mem::swap(&mut self.fit_margin, &mut other.fit_margin);
+        std::mem::swap(&mut self.held, &mut other.held);
+        self.strokes = self.strokes.max(other.strokes);
+        self.setting_changes = self.setting_changes.wrapping_add(other.setting_changes).wrapping_add(1);
+        // shown afresh: past every revision either showed
+        self.revision = self.revision.max(other.revision).wrapping_add(1);
+        self.last_edit = None;
+    }
+
+    /// Ends what is under way before the document is put aside: a stroke, a selection or shape
+    /// being drawn, a text being typed (kept).
+    pub fn settle(&mut self) {
+        self.end_stroke();
+        if self.editing_text().is_some() {
+            self.text_commit();
+        }
+        self.cancel_job();
+    }
+
+    /// The document counts as changed since it was saved (a document made from a picture).
+    pub fn mark_edited(&mut self) {
+        self.edits = self.edits.wrapping_add(1);
+        self.changed();
     }
 
     /// Changes whenever the document changes (not the view).

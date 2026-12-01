@@ -29,6 +29,8 @@ pollster = { workspace = true }
 png = "0.18"
 # the system's file pickers (open, save, export)
 rfd = "0.17"
+# pictures copied in other apps (Edit › Paste, File › Create New from Clipboard)
+arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }

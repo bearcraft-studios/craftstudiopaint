@@ -112,6 +112,30 @@ impl Editor {
         true
     }
 
+    /// Edit › Paste of a picture copied in another app (measured: a new raster layer named as a
+    /// new layer is, right above the chosen one and chosen, the picture at the canvas's top left
+    /// at its own size whatever the view, its transparency kept). `rgba`: straight colour, rows
+    /// from the top. One "Paste" step.
+    pub fn paste_picture(&mut self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        if width == 0 || height == 0 || rgba.len() < width as usize * height as usize * 4 {
+            return false;
+        }
+        self.end_stroke();
+        self.name_step("Paste");
+        let below = self.layer;
+        self.add_with(
+            |e| {
+                let id = e.document.add_above(Some(below), craftstudiopaint_engine::document::LayerKind::Raster);
+                if let Some(l) = e.document.layer_mut(id) {
+                    put_picture(&mut l.pixels, width, height, rgba);
+                }
+                id
+            },
+            false,
+        );
+        true
+    }
+
     /// Layer › Duplicate Layer: a copy right above, chosen, named as copies are, its settings
     /// kept (measured). One "Duplicate Layer" step.
     pub fn duplicate_layer(&mut self) -> bool {
@@ -199,6 +223,36 @@ impl Editor {
 fn clamp_size(width: u32, height: u32) -> (u32, u32) {
     use craftstudiopaint_engine::document::{MAX_SIDE, MIN_SIDE};
     (width.clamp(MIN_SIDE, MAX_SIDE), height.clamp(MIN_SIDE, MAX_SIDE))
+}
+
+/// Lays a straight-colour picture (rows from the top) on `pixels` from their top left corner.
+fn put_picture(pixels: &mut craftstudiopaint_engine::raster::Raster, width: u32, height: u32, rgba: &[u8]) {
+    let (w, h) = (width.min(pixels.width()), height.min(pixels.height()));
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y as usize * width as usize + x as usize) * 4;
+            let Some(&[r, g, b, a]) = rgba.get(i..i + 4) else { continue };
+            if a == 0 {
+                continue;
+            }
+            let pre = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+            pixels.set_pixel(x, y, [pre(r), pre(g), pre(b), a]);
+        }
+    }
+}
+
+/// File › Create New from Clipboard: a document of the picture's size at 72 dpi with white paper,
+/// its "Layer 1" holding the picture (measured).
+pub fn document_of_picture(width: u32, height: u32, rgba: &[u8]) -> Option<Document> {
+    if width == 0 || height == 0 || rgba.len() < width as usize * height as usize * 4 {
+        return None;
+    }
+    let mut doc = Document::new(width, height, 72);
+    let id = doc.layers.last().map(|l| l.id)?;
+    if let Some(l) = doc.layer_mut(id) {
+        put_picture(&mut l.pixels, width, height, rgba);
+    }
+    Some(doc)
 }
 
 #[cfg(test)]

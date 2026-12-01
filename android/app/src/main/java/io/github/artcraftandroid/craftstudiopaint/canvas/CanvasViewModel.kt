@@ -1,6 +1,5 @@
 package io.github.artcraftandroid.craftstudiopaint.canvas
 
-import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -30,7 +29,6 @@ class CanvasViewModel : ViewModel() {
     private var uiSeen = 0UL
 
     /** The file the document was last saved to or opened from, and what a save dialog is for. */
-    var projectUri: Uri? = null
     var pendingSave: FileKind? = null
 
     /** Whether the kept settings were read (once a session) and the system's fonts listed. */
@@ -44,6 +42,8 @@ class CanvasViewModel : ViewModel() {
         if (started) return
         started = true
         session.setSettingsFolder(settings.absolutePath)
+        // pictures copied in other apps paste in, and our own copies take the clipboard
+        session.setSystemClipboard(true)
         viewModelScope.launch(Dispatchers.IO) {
             session.useFontFolders(systemFontFolders())
             withContext(Dispatchers.Main) { changedIfInterface() }

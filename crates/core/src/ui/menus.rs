@@ -65,8 +65,32 @@ fn nothing_yet() -> Vec<Item> {
     vec![item("(Nothing here yet)", "", Action::Nothing, false)]
 }
 
+/// What the File menu shows of the open documents and the files used lately.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileInfo {
+    /// How many documents are open (Close needs another one).
+    pub docs: usize,
+    /// Files opened or saved lately, newest first: name and location.
+    pub recent: Vec<(String, String)>,
+}
+
+/// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
+/// "None" greyed when there are none).
+fn recent_items(recent: &[(String, String)]) -> Vec<Item> {
+    if recent.is_empty() {
+        return vec![item("None", "", Action::Nothing, false)];
+    }
+    recent
+        .iter()
+        .enumerate()
+        .map(|(i, (name, location))| {
+            item(&format!("{} {name}  [{location}]", i + 1), "", Action::OpenRecent(i as u8), true)
+        })
+        .collect()
+}
+
 /// The lines of menu `index` for the editor as it stands; `desktop` adds Quit.
-pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<Item> {
+pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &FileInfo) -> Vec<Item> {
     let doc = e.document();
     let layer = doc.layer(e.layer());
     let raster = layer.is_some_and(|l| !l.is_folder());
@@ -81,10 +105,20 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool) -> Vec<I
         0 => {
             let mut v = vec![
                 item("New...", "Ctrl+N", Action::New, true),
+                item("Create New from Clipboard", "", Action::NewFromClipboard, true),
                 item("Open...", "Ctrl+O", Action::Open, true),
+                sub("Recent", recent_items(&files.recent)),
                 sep(),
+                item("Close", "Ctrl+W", Action::Close, files.docs > 1),
                 item("Save", "Ctrl+S", Action::Save, true),
                 item("Save as...", "Shift+Alt+S", Action::SaveAs, true),
+                sub(
+                    "Save Duplicate",
+                    vec![
+                        item(".craft...", "", Action::Export(FileKind::Project), true),
+                        item(".clip...", "", Action::Export(FileKind::Clip), true),
+                    ],
+                ),
                 sep(),
                 sub(
                     "Export (Single Layer)",
@@ -369,6 +403,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
     Some(match (ctrl, shift, alt, k.as_str()) {
         (true, false, false, "N") => Action::New,
         (true, false, false, "O") => Action::Open,
+        (true, false, false, "W") => Action::Close,
         (true, false, false, "S") => Action::Save,
         (false, true, true, "S") | (true, true, false, "S") | (true, false, true, "S") => Action::SaveAs,
         (true, false, false, "K") => Action::Preferences,
@@ -409,18 +444,22 @@ mod tests {
     #[test]
     fn menus_hold_what_can_be_done_with_its_state() {
         let e = Editor::new(Document::new(100, 100, 72));
-        let file = items(0, &e, LayoutKind::Desktop, true);
+        let file = items(0, &e, LayoutKind::Desktop, true, &FileInfo::default());
         assert_eq!(file.first().map(|i| i.label.as_str()), Some("New..."));
         assert!(file.iter().any(|i| i.action == Some(Action::Quit)));
-        assert!(!items(0, &e, LayoutKind::Tablet, false).iter().any(|i| i.action == Some(Action::Quit)));
+        assert!(
+            !items(0, &e, LayoutKind::Tablet, false, &FileInfo::default())
+                .iter()
+                .any(|i| i.action == Some(Action::Quit))
+        );
         // nothing to undo yet
-        let edit = items(1, &e, LayoutKind::Desktop, true);
+        let edit = items(1, &e, LayoutKind::Desktop, true, &FileInfo::default());
         assert!(!edit[0].enabled && !edit[1].enabled);
         // the one layer can't be deleted
-        let layer = items(4, &e, LayoutKind::Desktop, true);
+        let layer = items(4, &e, LayoutKind::Desktop, true, &FileInfo::default());
         assert!(layer.iter().any(|i| i.label == "Delete Layer" && !i.enabled));
         // a menu the app has nothing for yet says so, greyed
-        assert!(items(2, &e, LayoutKind::Desktop, true).iter().all(|i| !i.enabled));
+        assert!(items(2, &e, LayoutKind::Desktop, true, &FileInfo::default()).iter().all(|i| !i.enabled));
         // the corrections and filters as measured, usable on the raster layer
         let tonal = edit.iter().find(|i| i.label == "Tonal Correction").expect("tonal");
         let labels: Vec<&str> = tonal.sub.iter().map(|i| i.label.as_str()).collect();
@@ -429,10 +468,10 @@ mod tests {
             ["Brightness/Contrast...", "Hue/Saturation/Luminosity...", "Posterization...", "Reverse Gradient"]
         );
         assert!(tonal.enabled);
-        let filter = items(7, &e, LayoutKind::Desktop, true);
+        let filter = items(7, &e, LayoutKind::Desktop, true, &FileInfo::default());
         assert_eq!(filter.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Blur", "Correction", "Sharpen"]);
         // the Select menu: nothing selected yet, so nothing to let go or grow
-        let select = items(5, &e, LayoutKind::Desktop, true);
+        let select = items(5, &e, LayoutKind::Desktop, true, &FileInfo::default());
         let labels: Vec<&str> = select.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
         assert_eq!(labels[..4], ["Select All", "Deselect", "Reselect", "Invert selected area"]);
         assert!(select[0].enabled && !select[1].enabled && !select[2].enabled);

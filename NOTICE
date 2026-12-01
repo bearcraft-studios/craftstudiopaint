@@ -39,4 +39,6 @@ Apache-2.0, https://github.com/image-rs/image-png) for project files and exports
 ((MIT OR Apache-2.0) AND IJG, https://github.com/vstroebel/jpeg-encoder) for JPEG exports: this
 software is based in part on the work of the Independent JPEG Group. Opening JPEGs uses
 jpeg-decoder (MIT OR Apache-2.0, https://github.com/image-rs/jpeg-decoder). The desktop app
-uses rfd (MIT, https://github.com/PolyMeilex/rfd) for the system's file dialogs.
+uses rfd (MIT, https://github.com/PolyMeilex/rfd) for the system's file dialogs and arboard (MIT OR
+Apache-2.0, https://github.com/1Password/arboard) to read pictures copied in other apps; arboard's
+picture support brings image (MIT OR Apache-2.0, https://github.com/image-rs/image).

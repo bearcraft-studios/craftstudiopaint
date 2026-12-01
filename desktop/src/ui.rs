@@ -36,8 +36,6 @@ pub struct UiState {
     field_open: bool,
     /// The characters last reported selected in it.
     field_selection: Option<(u32, u32)>,
-    /// The file the document was last saved to or opened from.
-    pub path: Option<PathBuf>,
     /// The app should close.
     pub quit: bool,
     /// No system dialogs (the headless snapshot).
@@ -386,6 +384,16 @@ fn file_name(path: &Path) -> String {
     path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned()
 }
 
+/// Reads the file at `path` and opens it (beside the documents open).
+fn open_path(session: &Session, path: &Path) {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            session.open_file_at(file_name(path), path.to_string_lossy().into_owned(), bytes);
+        }
+        Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(path))),
+    }
+}
+
 /// Runs what the core asked for: the system's open and save dialogs, leaving.
 fn requests(session: &Session, state: &mut UiState) {
     for r in session.take_requests() {
@@ -393,28 +401,42 @@ fn requests(session: &Session, state: &mut UiState) {
             UiRequest::Quit => state.quit = true,
             _ if state.headless => {}
             UiRequest::Open => {
-                // our project files, and pictures made elsewhere
+                // our project files, .clip documents, and pictures made elsewhere
                 let ext = FileKind::Project.extension();
+                let old = craftstudiopaint_core::old_project_extension();
+                let clip = FileKind::Clip.extension();
                 let picked = rfd::FileDialog::new()
-                    .add_filter("All supported files", &[ext, "png", "psd", "jpg", "jpeg"])
-                    .add_filter(craftstudiopaint_core::APP_NAME, &[ext])
+                    .add_filter("All supported files", &[ext, old.as_str(), clip, "png", "psd", "jpg", "jpeg"])
+                    .add_filter(craftstudiopaint_core::APP_NAME, &[ext, old.as_str()])
+                    .add_filter(".clip", &[clip])
                     .add_filter("PNG", &["png"])
                     .add_filter("JPEG", &["jpg", "jpeg"])
                     .add_filter("Photoshop Document", &["psd"])
                     .pick_file();
                 let Some(path) = picked else { continue };
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        let ours = path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|e| e.eq_ignore_ascii_case(FileKind::Project.extension()));
-                        if session.open_file(file_name(&path), bytes) {
-                            // a picture from elsewhere is saved as a project of its own
-                            state.path = ours.then_some(path);
+                open_path(session, &path);
+            }
+            UiRequest::OpenLocation { location } => open_path(session, Path::new(&location)),
+            UiRequest::PasteClipboard { new_document, shown } => {
+                // a picture copied in another app; else our own copy
+                let image = arboard::Clipboard::new().and_then(|mut c| c.get_image());
+                match image {
+                    Ok(img) => {
+                        let (w, h) = (img.width as u32, img.height as u32);
+                        if !session.paste_pixels(w, h, img.bytes.into_owned(), new_document) && !new_document {
+                            session.paste_own(shown);
                         }
                     }
-                    Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
+                    Err(_) if !new_document => {
+                        session.paste_own(shown);
+                    }
+                    Err(_) => {}
+                }
+            }
+            UiRequest::ClaimClipboard => {
+                // our own copy is what pastes now: the system's clipboard lets go of a picture
+                if let Ok(mut c) = arboard::Clipboard::new() {
+                    let _ = c.clear();
                 }
             }
             UiRequest::OpenPicture => {
@@ -428,8 +450,8 @@ fn requests(session: &Session, state: &mut UiState) {
                     Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
                 }
             }
-            UiRequest::Save { name, kind, ask } => {
-                let known = if kind == FileKind::Project && !ask { state.path.clone() } else { None };
+            UiRequest::Save { name, kind, ask, location } => {
+                let known = if ask { None } else { location.map(PathBuf::from) };
                 let path = match known {
                     Some(p) => p,
                     None => {
@@ -441,9 +463,17 @@ fn requests(session: &Session, state: &mut UiState) {
                             FileKind::Bmp => "BMP",
                             FileKind::Tiff => "TIFF",
                             FileKind::Tga => "Targa",
+                            FileKind::Clip => ".clip",
                         };
-                        let dialog =
+                        let mut dialog =
                             rfd::FileDialog::new().add_filter(filter, &[kind.extension()]).set_file_name(&name);
+                        // the document's own formats: either may be chosen
+                        if kind == FileKind::Project {
+                            dialog = dialog.add_filter(".clip", &[FileKind::Clip.extension()]);
+                        } else if kind == FileKind::Clip {
+                            dialog =
+                                dialog.add_filter(craftstudiopaint_core::APP_NAME, &[FileKind::Project.extension()]);
+                        }
                         let Some(p) = dialog.save_file() else {
                             // what waited on this save (a prompt's) stays undone
                             session.save_cancelled();
@@ -452,6 +482,8 @@ fn requests(session: &Session, state: &mut UiState) {
                         p
                     }
                 };
+                // the document saved as either of its formats: the name chosen says which
+                let kind = if kind.is_document() { FileKind::document_of(&file_name(&path)) } else { kind };
                 let bytes = match session.file_bytes(kind) {
                     Ok(b) => b,
                     Err(e) => {
@@ -461,10 +493,7 @@ fn requests(session: &Session, state: &mut UiState) {
                 };
                 match write_whole(&path, &bytes) {
                     Ok(()) => {
-                        if kind == FileKind::Project {
-                            state.path = Some(path.clone());
-                        }
-                        session.saved(file_name(&path), kind);
+                        session.saved_at(file_name(&path), path.to_string_lossy().into_owned(), kind);
                     }
                     Err(e) => session.tell(format!("{} couldn't be saved: {e}", file_name(&path))),
                 }

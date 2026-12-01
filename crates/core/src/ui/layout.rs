@@ -442,6 +442,8 @@ impl Workspace {
 pub struct Frame {
     pub menu_bar: R,
     pub command_bar: R,
+    /// The documents' tab bar over the canvas window (no height with one document open).
+    pub tab_bar: R,
     /// The canvas window: the canvas's place (without its bars).
     pub canvas: R,
     pub bottom_bar: R,
@@ -451,8 +453,12 @@ pub struct Frame {
     pub right: Vec<(R, R)>,
 }
 
-/// The window's parts in `area`.
-pub fn frame(w: &Workspace, area: R) -> Frame {
+/// The tab bar over the canvas window while several documents are open (measured: 30 px at
+/// 150 %, its tabs from the second pixel down).
+pub const TAB_BAR: f32 = 20.0;
+
+/// The window's parts in `area`; `tabs`: several documents are open (their tab bar shows).
+pub fn frame(w: &Workspace, area: R, tabs: bool) -> Frame {
     let m = w.metrics();
     let (menu_bar, body) = area.split_top(MENU_BAR);
     let mut rest = body;
@@ -472,9 +478,10 @@ pub fn frame(w: &Workspace, area: R) -> Frame {
     }
     let (command_bar, r) = rest.split_top(m.command_bar);
     let (_, window) = r.split_top(COMMAND_LINE);
+    let (tab_bar, window) = window.split_top(if tabs { TAB_BAR } else { 0.0 });
     let (bottom_bar, r) = window.split_bottom(m.bottom_bar);
     let (vscroll, canvas) = r.split_right(SCROLL_BAR);
-    Frame { menu_bar, command_bar, canvas, bottom_bar, vscroll, left, right }
+    Frame { menu_bar, command_bar, tab_bar, canvas, bottom_bar, vscroll, left, right }
 }
 
 /// A column's booths in `r` (under its header): each booth's rectangle and the splitter under it.
@@ -516,7 +523,7 @@ mod tests {
     #[test]
     fn the_desktop_layout_keeps_the_measured_columns() {
         let w = Workspace::new(LayoutKind::Desktop);
-        let f = frame(&w, R::new(0.0, 0.0, 1707.0, 1019.0));
+        let f = frame(&w, R::new(0.0, 0.0, 1707.0, 1019.0), false);
         assert_eq!(f.menu_bar, R::new(0.0, 0.0, 1707.0, MENU_BAR));
         // tool palette, tool group column, tool slider strip
         let widths: Vec<f32> = f.left.iter().map(|(c, _)| c.w).collect();
@@ -536,7 +543,7 @@ mod tests {
     #[test]
     fn the_tablet_layout_collapses_the_tool_group_and_the_layers() {
         let w = Workspace::new(LayoutKind::Tablet);
-        let f = frame(&w, R::new(0.0, 0.0, 1280.0, 800.0));
+        let f = frame(&w, R::new(0.0, 0.0, 1280.0, 800.0), false);
         let widths: Vec<f32> = f.left.iter().map(|(c, _)| c.w).collect();
         assert_eq!(widths, vec![41.0, COLLAPSED, 35.0]);
         assert_eq!(f.right[0].0.w, STRIP);
@@ -547,7 +554,7 @@ mod tests {
     #[test]
     fn the_mouse_sizes_are_smaller_where_measured_and_the_tablet_stays_touch_sized() {
         let w = Workspace::sized(LayoutKind::Desktop, InterfaceSize::Mouse);
-        let f = frame(&w, R::new(0.0, 0.0, 1707.0, 1019.0));
+        let f = frame(&w, R::new(0.0, 0.0, 1707.0, 1019.0), false);
         // measured at 150 %: tool palette 61 px, slider strip 52 px, command bar 37 px, bottom bar 18 px
         let widths: Vec<f32> = f.left.iter().map(|(c, _)| (c.w * 1.5).round()).collect();
         assert_eq!(widths, vec![61.0, 314.0, 52.0]);

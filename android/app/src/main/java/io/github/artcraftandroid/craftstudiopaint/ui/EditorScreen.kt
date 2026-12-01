@@ -1,6 +1,8 @@
 package io.github.artcraftandroid.craftstudiopaint.ui
 
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -132,16 +134,31 @@ fun EditorScreen(vm: CanvasViewModel) {
     val saveTga = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/x-tga")) { uri ->
         if (uri != null) vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.TGA) }
     }
+    val saveClip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) {
+            vm.viewModelScope.launch { saveFile(context, vm, uri, FileKind.CLIP) }
+        } else {
+            // what waited on this save (the prompt's) stays undone
+            vm.session.saveCancelled()
+            vm.changed()
+        }
+    }
     // what the core asked for: a file to open, a file to write
     LaunchedEffect(version) {
         for (r in vm.session.takeRequests()) {
             when (r) {
                 is UiRequest.Open -> open.launch(arrayOf("*/*"))
                 is UiRequest.OpenPicture -> openPicture.launch(arrayOf("image/png", "image/jpeg"))
+                is UiRequest.OpenLocation -> openFile(context, vm, Uri.parse(r.location))
+                is UiRequest.PasteClipboard -> pasteClipboard(context, vm, r.newDocument, r.shown)
+                is UiRequest.ClaimClipboard -> {
+                    // our own copy is what pastes now: the system's clipboard lets go of a picture
+                    runCatching { context.getSystemService(ClipboardManager::class.java)?.clearPrimaryClip() }
+                }
                 is UiRequest.Save -> {
-                    val known = vm.projectUri
-                    if (r.kind == FileKind.PROJECT && !r.ask && known != null) {
-                        saveFile(context, vm, known, FileKind.PROJECT)
+                    val known = r.location
+                    if (!r.ask && known != null) {
+                        saveFile(context, vm, Uri.parse(known), r.kind)
                     } else {
                         when (r.kind) {
                             FileKind.PROJECT -> saveProject.launch(r.name)
@@ -151,6 +168,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                             FileKind.BMP -> saveBmp.launch(r.name)
                             FileKind.TIFF -> saveTiff.launch(r.name)
                             FileKind.TGA -> saveTga.launch(r.name)
+                            FileKind.CLIP -> saveClip.launch(r.name)
                         }
                     }
                 }
@@ -350,11 +368,39 @@ private suspend fun openFile(context: Context, vm: CanvasViewModel, uri: Uri) {
     }
     if (bytes == null) {
         vm.session.tell("$name couldn't be read.")
-    } else if (vm.session.openFile(name, bytes)) {
-        // a picture from elsewhere (PNG, PSD) is saved as a project of its own
-        val ours = name.endsWith(".${io.github.artcraftandroid.craftstudiopaint.core.projectExtension()}", ignoreCase = true)
-        vm.projectUri = if (ours) uri else null
+    } else {
+        // kept readable (and writable) for File > Recent and saving back
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        vm.session.openFileAt(name, uri.toString(), bytes)
     }
+    vm.changed()
+}
+
+/**
+ * Edit > Paste and File > Create New from Clipboard: a picture on the system's clipboard (an image
+ * another app copied) goes to the core; with none, Paste takes the app's own copy.
+ */
+private suspend fun pasteClipboard(context: Context, vm: CanvasViewModel, newDocument: Boolean, shown: Boolean) {
+    val clip = runCatching { context.getSystemService(ClipboardManager::class.java)?.primaryClip }.getOrNull()
+    val uri = clip?.let { c ->
+        (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri }.firstOrNull { u ->
+            context.contentResolver.getType(u)?.startsWith("image/") == true
+        }
+    }
+    val bytes = if (uri == null) {
+        null
+    } else {
+        withContext(Dispatchers.IO) {
+            runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        }
+    }
+    val pasted = bytes != null && vm.session.pastePicture(bytes, newDocument)
+    if (!pasted && !newDocument) vm.session.pasteOwn(shown)
     vm.changed()
 }
 
@@ -368,8 +414,15 @@ private suspend fun addPicture(context: Context, vm: CanvasViewModel, uri: Uri) 
     vm.changed()
 }
 
-private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, kind: FileKind) {
+private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, asked: FileKind) {
     val name = displayName(context, uri)
+    // the document saved as either of its formats: the name chosen says which
+    val clip = io.github.artcraftandroid.craftstudiopaint.core.clipExtension()
+    val kind = when {
+        asked != FileKind.PROJECT && asked != FileKind.CLIP -> asked
+        name.endsWith(".$clip", ignoreCase = true) -> FileKind.CLIP
+        else -> FileKind.PROJECT
+    }
     val error = withContext(Dispatchers.IO) {
         try {
             val bytes = vm.session.fileBytes(kind)
@@ -385,8 +438,13 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, ki
         }
     }
     if (error == null) {
-        if (kind == FileKind.PROJECT) vm.projectUri = uri
-        vm.session.saved(name, kind)
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        vm.session.savedAt(name, uri.toString(), kind)
     } else {
         vm.session.tell("$name couldn't be saved ($error).")
     }

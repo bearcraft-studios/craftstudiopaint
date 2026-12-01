@@ -10,7 +10,7 @@ use super::icons::Icon;
 use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
-use super::{APP_MENU, SAVE_MENU, Ui, palettes};
+use super::{APP_MENU, DOC_MENU, SAVE_MENU, Ui, palettes};
 use crate::commands::Command;
 use crate::editor::Editor;
 use crate::touch::Touches;
@@ -33,7 +33,7 @@ const MENU_PAD: f32 = 2.0;
 pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     let th = ui.theme.colours();
     let mut out = Out::default();
-    let f = layout::frame(&ui.work, ui.area);
+    let f = ui.layout_frame();
     // the window under everything: the canvas shows through the canvas window
     let a = ui.area;
     out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
@@ -41,6 +41,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     command_bar(&mut out, ui, e, t, f.command_bar, th);
     out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
     canvas_bars(&mut out, ui, e, &f, th);
+    if f.tab_bar.h > 0.0 {
+        tab_bar(&mut out, ui, e, f.tab_bar);
+    }
     canvas_overlay(&mut out, ui, e, f.canvas, th);
     for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
         for (i, (rect, split)) in list.iter().enumerate() {
@@ -129,11 +132,27 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
                 separator: false,
             },
         ],
+        DOC_MENU => {
+            let (names, shown) = ui.doc_names();
+            names
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| Item {
+                    label: name,
+                    keys: "",
+                    action: Some(Action::SwitchDoc(i as u8)),
+                    enabled: true,
+                    checked: i == shown,
+                    sub: Vec::new(),
+                    separator: false,
+                })
+                .collect()
+        }
         APP_MENU => menus::TITLES
             .iter()
             .enumerate()
             .map(|(i, title)| {
-                let sub = menus::items(i, e, ui.work.kind, ui.desktop);
+                let sub = menus::items(i, e, ui.work.kind, ui.desktop, &file_info(ui));
                 Item {
                     label: (*title).to_owned(),
                     keys: "",
@@ -145,8 +164,82 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
                 }
             })
             .collect(),
-        i => menus::items(i as usize, e, ui.work.kind, ui.desktop),
+        i => menus::items(i as usize, e, ui.work.kind, ui.desktop, &file_info(ui)),
     }
+}
+
+/// What the File menu shows of the documents and the files used lately.
+fn file_info(ui: &Ui) -> menus::FileInfo {
+    menus::FileInfo { docs: ui.doc_count(), recent: ui.recent.clone() }
+}
+
+/// The tab bar's measured colours (dark interface): the bar, a tab, the shown tab, a tab under the
+/// pointer, the names (shown, other).
+const TAB_BAR_RGB: u32 = 0x383838;
+const TAB_RGB: u32 = 0x4E4E4E;
+const TAB_SHOWN_RGB: u32 = 0x677187;
+const TAB_HOVER_RGB: u32 = 0x5E677B;
+const TAB_TEXT_SHOWN: u32 = 0xDADADA;
+const TAB_TEXT: u32 = 0xB2B2B2;
+/// A tab's measured width (149 px at 150 %, a pixel apart), the name's inset, the close mark's
+/// size and its middle from the tab's right.
+const TAB_W: f32 = 149.0 / 1.5;
+const TAB_GAP: f32 = 1.0 / 1.5;
+const TAB_TEXT_X: f32 = 7.0 / 1.5;
+const TAB_CLOSE: f32 = 11.0 / 1.5;
+const TAB_CLOSE_RIGHT: f32 = 15.0 / 1.5;
+
+/// The documents' tab bar over the canvas window (measured): each document's tab, its name cut
+/// to the tab, a close mark (a dot while it isn't saved), the shown one lit and as wide as its
+/// name needs; the list of documents at the bar's right end.
+fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
+    out.rect(bar, TAB_BAR_RGB);
+    out.hit(bar, Hit::Block);
+    let (names, shown) = ui.doc_names();
+    let mut x = bar.x;
+    let top = bar.y + 1.0 / 1.5;
+    let h = bar.bottom() - top;
+    for (i, name) in names.iter().enumerate() {
+        let star = if i == shown && ui.unsaved(e) { "*" } else { "" };
+        let label = format!("{name}{star}");
+        let w = if i == shown {
+            (TAB_TEXT_X + text_width(&label, layout::TEXT - 1.0) + 2.0 * TAB_CLOSE_RIGHT).max(TAB_W)
+        } else {
+            TAB_W
+        };
+        let r = R::new(x, top, w.min(bar.right() - 18.0 - x).max(0.0), h);
+        if r.w <= 0.0 {
+            break;
+        }
+        let hovered = ui.hover == Some(Hit::Act(Action::SwitchDoc(i as u8)));
+        let fill = if i == shown {
+            TAB_SHOWN_RGB
+        } else if hovered {
+            TAB_HOVER_RGB
+        } else {
+            TAB_RGB
+        };
+        out.rect(r, fill);
+        out.hit(r, Hit::Act(Action::SwitchDoc(i as u8)));
+        let close = R::new(r.right() - TAB_CLOSE_RIGHT - 6.0, r.y, 12.0, r.h);
+        out.clip(R::new(r.x, r.y, (close.x - r.x).max(0.0), r.h));
+        let text = R::new(r.x + TAB_TEXT_X, r.y, r.w, r.h);
+        out.text(text, label, layout::TEXT - 1.0, if i == shown { TAB_TEXT_SHOWN } else { TAB_TEXT }, Align::Left);
+        out.unclip();
+        if ui.doc_unsaved(e, i) {
+            out.disc(close.x + close.w / 2.0, close.y + close.h / 2.0, 2.5, TAB_TEXT);
+        } else {
+            out.icon(R::new(close.x, close.y + (close.h - 12.0) / 2.0, 12.0, 12.0), Icon::Close, TAB_CLOSE, TAB_TEXT);
+        }
+        out.hit(close, Hit::Act(Action::CloseDoc(i as u8)));
+        x = r.right() + TAB_GAP;
+    }
+    let list = R::new(bar.right() - 16.0, top, 16.0, h);
+    if ui.menu.is_some_and(|m| m.menu == DOC_MENU) {
+        out.rect(list, TAB_HOVER_RGB);
+    }
+    out.icon(list, Icon::ChevronDown, 11.0, 0xBFBFBF);
+    out.hit(list, Hit::Act(Action::DocList));
 }
 
 /// The menu bar's titles' boxes.

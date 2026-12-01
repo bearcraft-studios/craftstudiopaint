@@ -49,9 +49,22 @@ pub enum FileKind {
     Bmp,
     Tiff,
     Tga,
+    /// A `.clip` document (File › Save Duplicate).
+    Clip,
 }
 
 impl FileKind {
+    /// Whether a file of this kind is the document's own (saved back to), not an export.
+    pub fn is_document(self) -> bool {
+        matches!(self, FileKind::Project | FileKind::Clip)
+    }
+
+    /// The document format a file's name says (`.clip`, else our project file).
+    pub fn document_of(name: &str) -> FileKind {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(&format!(".{}", crate::clip::EXTENSION)) { FileKind::Clip } else { FileKind::Project }
+    }
+
     pub fn extension(self) -> &'static str {
         match self {
             FileKind::Project => crate::files::EXTENSION,
@@ -61,6 +74,7 @@ impl FileKind {
             FileKind::Bmp => "bmp",
             FileKind::Tiff => "tif",
             FileKind::Tga => "tga",
+            FileKind::Clip => crate::clip::EXTENSION,
         }
     }
 }
@@ -73,15 +87,45 @@ pub enum UiRequest {
     /// Pick a picture (PNG or JPEG) and hand its bytes to `Session::add_picture` (a Color Match
     /// source).
     OpenPicture,
-    /// Write `Session::file_bytes(kind)` to a file: the one this document was last saved to, when
-    /// `ask` is false and there is one, else one the user picks (named `name` to start with).
+    /// Write `Session::file_bytes(kind)` to a file: `location` when there is one (the file this
+    /// document was last saved to, a Save not asking where), else one the user picks (named
+    /// `name` to start with); then tell `Session::saved_at`.
     Save {
         name: String,
         kind: FileKind,
         ask: bool,
+        location: Option<String>,
     },
+    /// Read the file at `location` (File › Recent) and hand it to `Session::open_file_at`.
+    OpenLocation {
+        location: String,
+    },
+    /// Read a picture from the system's clipboard and hand it to `Session::paste_picture` (as a
+    /// new document when `new_document`); when it holds none, call `Session::paste_own` (`shown`:
+    /// pasted at the shown position).
+    PasteClipboard {
+        new_document: bool,
+        shown: bool,
+    },
+    /// Something was copied in the app: the system's clipboard lets go of what it held (so a
+    /// picture copied in another app afterwards is what pastes).
+    ClaimClipboard,
     Quit,
 }
+
+/// A document open beside the one shown (each has its own editor: its pictures, view, history and
+/// selection), with its name, when it was last saved and where its file is.
+pub(crate) struct DocTab {
+    pub(crate) name: String,
+    saved: Option<u64>,
+    on_disk: bool,
+    location: Option<String>,
+    format: FileKind,
+    editor: Option<Box<Editor>>,
+}
+
+/// How many files File › Recent keeps.
+pub const RECENT_FILES: usize = 10;
 
 /// A text field the app shows over the frame (its own, so typing and the system's keyboard work
 /// as they do everywhere), with what it holds now.
@@ -155,6 +199,8 @@ pub(crate) struct OpenMenu {
 /// The command bar's save button's list and the menu button's: menus not on the menu bar.
 pub(crate) const SAVE_MENU: u8 = 100;
 pub(crate) const APP_MENU: u8 = 101;
+/// The tab bar's list of the open documents.
+pub(crate) const DOC_MENU: u8 = 102;
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
@@ -202,6 +248,20 @@ pub struct Ui {
     pub(crate) name: String,
     saved: Option<u64>,
     on_disk: bool,
+    /// Where the shown document's file is (a path, or the system's address for it), once known,
+    /// and the format Save writes there (our project file or `.clip`).
+    pub(crate) location: Option<String>,
+    pub(crate) format: FileKind,
+    /// A Save Duplicate under way: the file written isn't the document's own.
+    duplicating: Option<FileKind>,
+    /// Every open document in the tab bar's order (empty while one alone is open; the shown one's
+    /// entry holds no editor) and which is shown.
+    pub(crate) tabs: Vec<DocTab>,
+    pub(crate) active_tab: usize,
+    /// Files opened or saved lately, newest first: name and location.
+    pub(crate) recent: Vec<(String, String)>,
+    /// The app reads and clears the system's clipboard (else Paste takes only our own copy).
+    pub(crate) system_clipboard: bool,
     /// The window's area for the interface (inside the system's bars) and units' size in pixels.
     pub(crate) area: R,
     pub(crate) density: f32,
@@ -278,6 +338,13 @@ impl Ui {
             name: "Illustration".to_owned(),
             saved: None,
             on_disk: false,
+            location: None,
+            format: FileKind::Project,
+            duplicating: None,
+            tabs: Vec::new(),
+            active_tab: 0,
+            recent: Vec::new(),
+            system_clipboard: false,
             area: R::new(0.0, 0.0, 1.0, 1.0),
             density: 1.0,
             window: (1.0, 1.0),
@@ -427,7 +494,7 @@ impl Ui {
 
     /// Tells the editor where the canvas window is, so the view fits and centres in it.
     pub(crate) fn sync_viewport(&self, e: &mut Editor) {
-        let f = layout::frame(&self.work, self.area);
+        let f = self.layout_frame();
         let d = self.density;
         let (w, h) = self.window;
         let c = f.canvas;
@@ -442,7 +509,7 @@ impl Ui {
 
     /// Opens menu `menu` of the menu bar (as a press on its title does).
     pub fn open_menu(&mut self, menu: u8) {
-        let bar = layout::frame(&self.work, self.area).menu_bar;
+        let bar = self.layout_frame().menu_bar;
         let mut x = bar.x + 4.0;
         for (i, t) in menus::TITLES.iter().enumerate() {
             let w = build::text_width(t, layout::TEXT) + 22.0;
@@ -491,7 +558,217 @@ impl Ui {
 
     /// The canvas window's rectangle, units.
     pub fn canvas_rect(&self) -> R {
-        layout::frame(&self.work, self.area).canvas
+        self.layout_frame().canvas
+    }
+
+    /// The window's parts as they stand (the tab bar while several documents are open).
+    pub(crate) fn layout_frame(&self) -> layout::Frame {
+        layout::frame(&self.work, self.area, self.tabs.len() > 1)
+    }
+
+    // ---- several documents ----
+
+    /// How many documents are open.
+    pub fn doc_count(&self) -> usize {
+        self.tabs.len().max(1)
+    }
+
+    /// The open documents' names in the tab bar's order, and which is shown.
+    pub fn doc_names(&self) -> (Vec<String>, usize) {
+        if self.tabs.len() < 2 {
+            return (vec![self.name.clone()], 0);
+        }
+        let names = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| if i == self.active_tab { self.name.clone() } else { t.name.clone() })
+            .collect();
+        (names, self.active_tab)
+    }
+
+    /// Whether open document `i` changed since it was saved (`e`: the shown one's editor).
+    pub fn doc_unsaved(&self, e: &Editor, i: usize) -> bool {
+        if i == self.active_tab || self.tabs.len() < 2 {
+            return self.unsaved(e);
+        }
+        self.tabs.get(i).and_then(|t| t.editor.as_ref().map(|ed| t.saved.unwrap_or(0) != ed.edits())).unwrap_or(false)
+    }
+
+    /// A new document's name: today's, numbered past the names open (measured: "Illustration
+    /// <date>", then "... 2", "... 3").
+    pub fn fresh_name(&self) -> String {
+        let base = format!("Illustration {}", dialog::today());
+        let (names, _) = self.doc_names();
+        if !names.contains(&base) {
+            return base;
+        }
+        (2..).map(|k| format!("{base} {k}")).find(|n| !names.contains(n)).unwrap_or(base)
+    }
+
+    /// How many open documents changed since they were saved.
+    pub fn unsaved_count(&self, e: &Editor) -> usize {
+        (0..self.doc_count()).filter(|&i| self.doc_unsaved(e, i)).count()
+    }
+
+    /// The shown document as a tab (its editor kept elsewhere).
+    fn shown_tab(&self) -> DocTab {
+        DocTab {
+            name: self.name.clone(),
+            saved: self.saved,
+            on_disk: self.on_disk,
+            location: self.location.clone(),
+            format: self.format,
+            editor: None,
+        }
+    }
+
+    /// Shows open document `i` (the one shown until now put aside as it stands).
+    pub fn switch_doc(&mut self, e: &mut Editor, i: usize) -> bool {
+        if i == self.active_tab || i >= self.tabs.len() {
+            return false;
+        }
+        let Some(mut other) = self.tabs.get_mut(i).and_then(|t| t.editor.take()) else { return false };
+        e.settle();
+        self.field = None;
+        std::mem::swap(e, &mut *other);
+        e.take_shared_from(&mut other);
+        let parked = DocTab { editor: Some(other), ..self.shown_tab() };
+        if let Some(slot) = self.tabs.get_mut(self.active_tab) {
+            *slot = parked;
+        }
+        if let Some(t) = self.tabs.get(i) {
+            self.name = t.name.clone();
+            self.saved = t.saved;
+            self.on_disk = t.on_disk;
+            self.location = t.location.clone();
+            self.format = t.format;
+        }
+        self.active_tab = i;
+        self.after_doc_change(e, false);
+        true
+    }
+
+    /// Opens `doc` beside the open documents and shows it (measured: a new tab at the end).
+    pub fn add_doc(
+        &mut self,
+        e: &mut Editor,
+        doc: craftstudiopaint_engine::document::Document,
+        name: &str,
+        on_disk: bool,
+        location: Option<String>,
+        format: FileKind,
+    ) {
+        e.settle();
+        self.field = None;
+        if self.tabs.is_empty() {
+            self.tabs.push(self.shown_tab());
+            self.active_tab = 0;
+        }
+        let mut fresh = Box::new(Editor::new(doc));
+        std::mem::swap(e, &mut *fresh);
+        e.take_shared_from(&mut fresh);
+        let parked = DocTab { editor: Some(fresh), ..self.shown_tab() };
+        if let Some(slot) = self.tabs.get_mut(self.active_tab) {
+            *slot = parked;
+        }
+        self.tabs.push(DocTab {
+            name: name.to_owned(),
+            saved: None,
+            on_disk,
+            location: location.clone(),
+            format,
+            editor: None,
+        });
+        self.active_tab = self.tabs.len() - 1;
+        self.name = name.to_owned();
+        self.saved = Some(e.edits());
+        self.on_disk = on_disk;
+        self.location = location;
+        self.format = format;
+        self.after_doc_change(e, true);
+    }
+
+    /// Closes the document shown: the next one takes its place, else the one before (measured).
+    /// The last one open stays.
+    pub fn close_doc(&mut self, e: &mut Editor) -> bool {
+        if self.tabs.len() < 2 {
+            return false;
+        }
+        let gone = self.active_tab;
+        let next = if gone + 1 < self.tabs.len() { gone + 1 } else { gone.saturating_sub(1) };
+        if !self.switch_doc(e, next) {
+            return false;
+        }
+        self.tabs.remove(gone);
+        if self.active_tab > gone {
+            self.active_tab -= 1;
+        }
+        if self.tabs.len() < 2 {
+            self.tabs.clear();
+            self.active_tab = 0;
+        }
+        self.after_doc_change(e, false);
+        true
+    }
+
+    fn after_doc_change(&mut self, e: &mut Editor, fit: bool) {
+        self.menu = None;
+        self.popup = None;
+        self.images.clear();
+        self.sync_viewport(e);
+        if fit {
+            e.fit();
+        }
+        e.mark_changed();
+        self.bump();
+    }
+
+    /// A file at `location` was opened or saved: first in File › Recent.
+    pub fn remember_file(&mut self, name: &str, location: &str) {
+        if location.is_empty() {
+            return;
+        }
+        self.recent.retain(|(_, l)| l != location);
+        let stem = std::path::Path::new(name).file_stem().and_then(|s| s.to_str()).unwrap_or(name).to_owned();
+        self.recent.insert(0, (stem, location.to_owned()));
+        self.recent.truncate(RECENT_FILES);
+        self.bump();
+    }
+
+    /// Quitting: at once when every document is saved; with one open, its save prompt; with
+    /// several and some not saved, the question (measured).
+    fn quit(&mut self, e: &mut Editor) {
+        let count = self.unsaved_count(e);
+        if count == 0 {
+            self.requests.push(UiRequest::Quit);
+        } else if self.tabs.len() < 2 {
+            self.close_then(e, Pending::Quit);
+        } else {
+            self.dialog = Some(Dialog::QuitAsk { count });
+        }
+        self.bump();
+    }
+
+    /// The app's window is asked to close: as Quit.
+    pub fn request_quit(&mut self, e: &mut Editor) {
+        self.quit(e);
+    }
+
+    /// Confirm changes: each document not saved in turn, shown and asked about.
+    fn confirm_quit(&mut self, e: &mut Editor) {
+        if !self.unsaved(e)
+            && let Some(i) = (0..self.doc_count()).find(|&i| self.doc_unsaved(e, i))
+        {
+            self.switch_doc(e, i);
+        }
+        if self.unsaved(e) {
+            let then = if self.tabs.len() < 2 { Pending::Quit } else { Pending::QuitNext };
+            self.dialog = Some(Dialog::save_prompt(&self.name, then));
+        } else {
+            self.requests.push(UiRequest::Quit);
+        }
+        self.bump();
     }
 
     /// The frame as it stands.
@@ -1213,27 +1490,68 @@ impl Ui {
                     self.follow_tool(e, t);
                 }
             }
-            Action::New => self.close_then(e, Pending::New),
-            Action::Open => self.close_then(e, Pending::Open),
-            Action::Save => self.requests.push(UiRequest::Save {
-                name: self.file_name(FileKind::Project),
-                kind: FileKind::Project,
-                ask: !self.on_disk,
-            }),
+            // another document opens beside this one (measured: nothing closes, a new tab)
+            Action::New => {
+                let mut d = Dialog::new_canvas(&self.name, self.last_new.as_ref());
+                if let Dialog::NewCanvas(n) = &mut d {
+                    n.name = self.fresh_name();
+                }
+                self.dialog = Some(d);
+            }
+            Action::Open => self.requests.push(UiRequest::Open),
+            Action::Close => {
+                if self.doc_count() > 1 {
+                    self.close_then(e, Pending::Close);
+                }
+            }
+            Action::CloseDoc(i) => {
+                self.switch_doc(e, usize::from(i));
+                if self.doc_count() > 1 {
+                    self.close_then(e, Pending::Close);
+                }
+            }
+            Action::SwitchDoc(i) => {
+                self.switch_doc(e, usize::from(i));
+            }
+            Action::DocList => {
+                let bar = self.layout_frame().tab_bar;
+                let anchor = R::new(bar.right() - 16.0, bar.y, 16.0, bar.h);
+                self.menu = Some(OpenMenu { menu: DOC_MENU, sub: None, anchor });
+            }
+            Action::OpenRecent(i) => {
+                if let Some((_, location)) = self.recent.get(usize::from(i)).cloned() {
+                    self.requests.push(UiRequest::OpenLocation { location });
+                }
+            }
+            Action::NewFromClipboard => {
+                self.requests.push(UiRequest::PasteClipboard { new_document: true, shown: false })
+            }
+            Action::QuitConfirm => {
+                self.dialog = None;
+                self.confirm_quit(e);
+            }
+            Action::QuitDiscard => {
+                self.dialog = None;
+                self.requests.push(UiRequest::Quit);
+            }
+            Action::Save => self.request_save(),
             Action::SaveAs => self.requests.push(UiRequest::Save {
-                name: self.file_name(FileKind::Project),
-                kind: FileKind::Project,
+                name: self.file_name(self.format),
+                kind: self.format,
                 ask: true,
+                location: None,
             }),
             Action::ExportPng => self.requests.push(UiRequest::Save {
                 name: self.file_name(FileKind::Png),
                 kind: FileKind::Png,
                 ask: true,
+                location: None,
             }),
             Action::ExportPsd => self.requests.push(UiRequest::Save {
                 name: self.file_name(FileKind::Psd),
                 kind: FileKind::Psd,
                 ask: true,
+                location: None,
             }),
             Action::Preferences => {
                 self.dialog = Some(Dialog::preferences(
@@ -1244,7 +1562,7 @@ impl Ui {
                 ))
             }
             Action::About => self.dialog = Some(Dialog::about()),
-            Action::Quit => self.close_then(e, Pending::Quit),
+            Action::Quit => self.quit(e),
             Action::Clear => {
                 e.clear_layer();
             }
@@ -1252,12 +1570,27 @@ impl Ui {
                 let c = e.colour();
                 e.fill_layer(c);
             }
-            Action::Export(kind) => self.requests.push(UiRequest::Save { name: self.file_name(kind), kind, ask: true }),
+            Action::Export(kind) => {
+                // File › Save Duplicate: a copy elsewhere, the document's own file unchanged
+                self.duplicating = kind.is_document().then_some(kind);
+                self.requests.push(UiRequest::Save { name: self.file_name(kind), kind, ask: true, location: None })
+            }
             Action::Cut => {
-                e.cut();
+                if e.cut() && self.system_clipboard {
+                    self.requests.push(UiRequest::ClaimClipboard);
+                }
             }
             Action::Copy => {
-                e.copy();
+                if e.copy() && self.system_clipboard {
+                    self.requests.push(UiRequest::ClaimClipboard);
+                }
+            }
+            // a picture copied in another app since pastes first (measured: as a new layer)
+            Action::Paste if self.system_clipboard => {
+                self.requests.push(UiRequest::PasteClipboard { new_document: false, shown: false })
+            }
+            Action::PasteShown if self.system_clipboard => {
+                self.requests.push(UiRequest::PasteClipboard { new_document: false, shown: true })
             }
             Action::Paste => {
                 e.paste(false);
@@ -1481,7 +1814,7 @@ impl Ui {
             }),
             Action::DialogDiscard => {
                 if let Some(Dialog::SavePrompt { then, .. }) = self.dialog.take() {
-                    self.proceed(then);
+                    self.proceed(e, then);
                 }
             }
             Action::DialogSwap => {
@@ -1599,13 +1932,7 @@ impl Ui {
                 self.last_new = Some(n.clone());
                 let mut doc = craftstudiopaint_engine::document::Document::new(n.width, n.height, n.dpi);
                 doc.paper.visible = n.paper;
-                e.replace_document(doc);
-                self.name = n.name.clone();
-                self.saved = Some(e.edits());
-                self.on_disk = false;
-                self.images.clear();
-                self.sync_viewport(e);
-                e.fit();
+                self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
             }
             Dialog::Preferences { theme, kind, size, scaling } => {
                 self.theme = theme;
@@ -1620,14 +1947,11 @@ impl Ui {
                     self.lay_out_again(e);
                 }
             }
+            Dialog::QuitAsk { .. } => self.confirm_quit(e),
             Dialog::SavePrompt { then, .. } => {
                 // saved first (the app asks where when it has no file yet), then on with it
                 self.pending = Some(then);
-                self.requests.push(UiRequest::Save {
-                    name: self.file_name(FileKind::Project),
-                    kind: FileKind::Project,
-                    ask: !self.on_disk,
-                });
+                self.request_save();
             }
             Dialog::FrameFolder(f) => {
                 e.new_frame_folder(&f.name, f.draw, f.width);
@@ -1792,15 +2116,41 @@ impl Ui {
         format!("{}.{}", self.name, kind.extension())
     }
 
+    /// Save: back to the document's file in its format, or asked where when it has none (or it
+    /// has the old project extension: saved anew as `.craft`, the old file left as it was).
+    fn request_save(&mut self) {
+        let old = format!(".{}", crate::files::OLD_EXTENSION);
+        let known = self
+            .location
+            .clone()
+            .filter(|l| self.on_disk && !(self.format == FileKind::Project && l.to_ascii_lowercase().ends_with(&old)));
+        self.requests.push(UiRequest::Save {
+            name: self.file_name(self.format),
+            kind: self.format,
+            ask: known.is_none(),
+            location: known,
+        });
+    }
+
     /// A file was saved as `name` (the app wrote it): the document is clean, and what waited on
     /// the save goes on.
-    pub fn saved(&mut self, e: &Editor, name: &str, kind: FileKind) {
-        if kind == FileKind::Project {
+    pub fn saved(&mut self, e: &mut Editor, name: &str, kind: FileKind, location: Option<String>) {
+        if kind.is_document() && self.duplicating.take().is_some() {
+            // a duplicate: listed in File › Recent, the document's own file unchanged
+            if let Some(l) = location {
+                self.remember_file(name, &l);
+            }
+        } else if kind.is_document() {
             self.saved = Some(e.edits());
             self.on_disk = true;
+            self.format = kind;
             self.set_name(name);
+            if let Some(l) = location {
+                self.remember_file(name, &l);
+                self.location = Some(l);
+            }
             if let Some(then) = self.pending.take() {
-                self.proceed(then);
+                self.proceed(e, then);
             }
         }
         self.bump();
@@ -1810,28 +2160,39 @@ impl Ui {
     /// stays undone.
     pub fn save_cancelled(&mut self) {
         self.pending = None;
+        self.duplicating = None;
         self.bump();
     }
 
     /// `then` closes the document: asked first whether to save it when it changed since it was
     /// last saved (measured: an unchanged one closes at once).
-    pub fn close_then(&mut self, e: &Editor, then: Pending) {
+    pub fn close_then(&mut self, e: &mut Editor, then: Pending) {
         self.menu = None;
         self.popup = None;
         if self.unsaved(e) {
             self.dialog = Some(Dialog::save_prompt(&self.name, then));
         } else {
-            self.proceed(then);
+            self.proceed(e, then);
         }
         self.bump();
     }
 
     /// What closed the document goes on.
-    fn proceed(&mut self, then: Pending) {
+    fn proceed(&mut self, e: &mut Editor, then: Pending) {
         match then {
             Pending::New => self.dialog = Some(Dialog::new_canvas(&self.name, self.last_new.as_ref())),
             Pending::Open => self.requests.push(UiRequest::Open),
             Pending::Quit => self.requests.push(UiRequest::Quit),
+            Pending::Close => {
+                self.close_doc(e);
+            }
+            Pending::QuitNext => {
+                if self.close_doc(e) {
+                    self.quit(e);
+                } else {
+                    self.requests.push(UiRequest::Quit);
+                }
+            }
         }
         self.bump();
     }
@@ -1854,6 +2215,27 @@ impl Ui {
         self.images.clear();
         self.sync_viewport(e);
         e.fit();
+    }
+
+    /// A file was read: its document opens beside the others and shows (measured: a new tab),
+    /// with layer `chosen` chosen. Saving goes back to `location` when the file is our own.
+    pub fn open_document(
+        &mut self,
+        e: &mut Editor,
+        doc: craftstudiopaint_engine::document::Document,
+        chosen: craftstudiopaint_engine::document::LayerId,
+        file: &str,
+        ours: bool,
+        format: FileKind,
+        location: Option<String>,
+    ) {
+        let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file).to_owned();
+        if let Some(l) = &location {
+            self.remember_file(file, l);
+        }
+        let name = if stem.is_empty() { "Illustration" } else { &stem };
+        self.add_doc(e, doc, name, ours, location.filter(|_| ours), format);
+        e.select_layer(chosen);
     }
 
     /// Something went wrong that the user should know.

@@ -12,6 +12,19 @@ pub enum Action {
     /// The new canvas dialog.
     New,
     Open,
+    /// File › Close: the document shown closes (asked first when it changed).
+    Close,
+    /// File › Recent's line n: that file opened again.
+    OpenRecent(u8),
+    /// File › Create New from Clipboard: a document of the picture on the system's clipboard.
+    NewFromClipboard,
+    /// The tab bar: document n shown, closed, the list of documents opened.
+    SwitchDoc(u8),
+    CloseDoc(u8),
+    DocList,
+    /// The question before quitting with documents not saved: go through them, or let them go.
+    QuitConfirm,
+    QuitDiscard,
     Save,
     SaveAs,
     ExportPng,
