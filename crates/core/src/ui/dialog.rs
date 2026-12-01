@@ -1690,7 +1690,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
             out.icon(b, super::icons::Icon::Check, 12.0, if live { th.text } else { th.text_disabled });
         }
         let colour = if live { th.text } else { th.text_disabled };
-        out.text(R::new(cx + 20.0, top + y - 9.0, 180.0, 18.0), label, TEXT, colour, Align::Left);
+        out.text(R::new(cx + 20.0, top + y - 9.0, 300.0, 18.0), label, TEXT, colour, Align::Left);
         if let Some(k) = id {
             out.hit(
                 R::new(cx, top + y - 9.0, 22.0 + super::build::text_width(label, TEXT), 18.0),
@@ -1731,8 +1731,9 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
         }
     };
     // the preset row and OK / Cancel
-    out.text(R::new(x0, top + 41.0, 50.0, 18.0), "Preset:", TEXT, th.text, Align::Left);
-    dropdown(out, R::new(r.x + 45.0, top + 40.0, 180.0, 20.0), "Custom", None);
+    // (measured: the label 25 units in, the list from 89 to 324)
+    out.text(R::new(r.x + 25.0, top + 41.0, 60.0, 18.0), "Preset:", TEXT, th.text, Align::Left);
+    dropdown(out, R::new(r.x + 89.0, top + 40.0, 235.0, 20.0), "Custom", None);
     button(out, R::new(r.x + 469.0, top + 39.0, 78.0, 21.0), "OK", Some(Action::DialogOk), true);
     button(out, R::new(r.x + 469.0, top + 63.0, 78.0, 21.0), "Cancel", Some(Action::DialogCancel), false);
     header(out, 81.0, "Preview");
@@ -1781,7 +1782,7 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
         o.colour.name(),
         Some(ChoiceId::AdjustList(EXPORT_COLOUR_LIST)),
     );
-    button(out, R::new(r.x + 342.0, top + y + 188.0, 100.0, 20.0), "Advanced color settings", None, false);
+    button(out, R::new(r.x + 257.0, top + y + 188.0, 170.0, 20.0), "Advanced color settings", None, false);
     check(out, x0 + 12.0, y + 233.0, o.icc, "Embed ICC profile", Some(EXPORT_ICC));
     out.text(R::new(r.x + 245.0, top + y + 224.0, 180.0, 18.0), "sRGB IEC61966-2.1", TEXT, th.text, Align::Left);
     if x.has_transparency() {

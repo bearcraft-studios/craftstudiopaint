@@ -796,6 +796,47 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             );
         });
     }
+    if scene == "text-turned" || scene == "text-unwrapped" {
+        // a text box dragged out, typed, its wrapping turned off or turned by its handle
+        session.with_ui(|ui, e, t| {
+            let slot = craftstudiopaint_core::ui::slot_named("Text");
+            ui.take_slot(e, t, slot as u8);
+            ui.show_palette(e, Palette::ToolSettings);
+        });
+        mouse(w * 0.3, h * 0.3, w * 0.5, h * 0.4);
+        session.with_editor(|e| {
+            e.set_editing_text("The quick brown fox jumps over the lazy dog again and again");
+            e.set_editing_text_wrap(false);
+            if scene == "text-turned" {
+                e.set_editing_text_wrap(true);
+                if let Some(t) = e.editing_text_box() {
+                    let (cx, cy) = t.pivot(e.document().dpi);
+                    e.text_turn_begin();
+                    let r = 100.0;
+                    let a = 31.5f32.to_radians();
+                    e.turn_editing_text(
+                        craftstudiopaint_core::engine::geom::Vec2::new(cx, cy - r),
+                        craftstudiopaint_core::engine::geom::Vec2::new(cx + r * a.sin(), cy - r * a.cos()),
+                    );
+                }
+            }
+        });
+    }
+    if scene == "export-png" || scene == "export-webp" || scene == "export-jpeg" || scene == "export-psb" {
+        let kind = match scene {
+            "export-webp" => craftstudiopaint_core::ui::FileKind::Webp,
+            "export-jpeg" => craftstudiopaint_core::ui::FileKind::Jpeg,
+            "export-psb" => craftstudiopaint_core::ui::FileKind::Psb,
+            _ => craftstudiopaint_core::ui::FileKind::Png,
+        };
+        session.export_chosen(format!("test.{}", kind.extension()), "test".into(), kind);
+    }
+    if scene == "export-tools" {
+        act(Action::ExportToolGroup);
+    }
+    if scene == "convert-layer" {
+        act(Action::ConvertLayer);
+    }
     if scene == "canvas-size" {
         act(Action::CanvasSize);
     }
