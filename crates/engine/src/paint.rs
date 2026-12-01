@@ -583,12 +583,14 @@ impl StrokePaint {
         let stretch = (ink.colour_stretch / 100.0).clamp(0.0, 1.0);
         // the amount of paint as it shows (measured: the mixes laid with no stretch over white sit
         // where a perceptual mix at 0.373, 0.817 and 0.966 does for amounts 20, 50 and 80, within
-        // 2.5 levels; straight between). The running colour lays the amount as set (its own fit is
-        // still to come).
-        let amount = if running { dab.paint_amount.clamp(0.0, 1.0) } else { shown_amount(dab.paint_amount) };
+        // 2.5 levels; straight between); the running colour's own (measured too: `running_amount`)
+        let amount = if running { running_amount(dab.paint_amount, stretch) } else { shown_amount(dab.paint_amount) };
+        // (the running colour's mixes measured as plain perceptual ones, the brightness correction
+        // set to the middle level)
+        let correction = if running { 0 } else { ink.brightness_correction };
         let paint_of = |source: Px| -> Px {
             let rgb = if source[3] > 1e-4 {
-                blend::mix(blend::straight(source), brush, amount, ink.perceptual, ink.brightness_correction)
+                blend::mix(blend::straight(source), brush, amount, ink.perceptual, correction)
             } else {
                 brush
             };
@@ -600,13 +602,18 @@ impl StrokePaint {
         // the paint on the brush starts as the colour under the first dab and follows that over a
         // length set by the colour stretch and the amount (fitted to fourteen measured strokes:
         // (0.8 + 0.052 × stretch) × (1 - amount)^1.9 brush sizes; 4.3 levels off on average)
-        let under = if running {
-            self.sample_under(dab, |x, y| self.work_px(x, y))
-        } else {
-            self.sample_under(dab, |x, y| px_of(&self.before, x, y))
-        };
+        // (both read the layer as it was before the stroke: measured, the stroke's own paint isn't
+        // picked up again)
+        let under = self.sample_under(dab, |x, y| px_of(&self.before, x, y));
         let size = (dab.radius * 2.0).max(1.0);
-        let reach = size * (0.8 + 5.2 * stretch) * (1.0 - dab.paint_amount.clamp(0.0, 1.0)).powf(1.9);
+        let reach = if running {
+            // the running colour carries what it picked up over 0.48 brush sizes at a stretch of 50,
+            // never letting go at 100 and at once at 0 (measured: the red carried into white and
+            // white into red at the band's edges)
+            RUN_FOLLOW * size * stretch / (1.0 - stretch).max(1e-4)
+        } else {
+            size * (0.8 + 5.2 * stretch) * (1.0 - dab.paint_amount.clamp(0.0, 1.0)).powf(1.9)
+        };
         let follow = |moved: f32| if reach > 1e-3 { 1.0 - (-moved / reach).exp() } else { 1.0 };
         let carried = match self.carried {
             // the first dab: the colour under it, as far towards the paint as half a dab goes
@@ -618,13 +625,14 @@ impl StrokePaint {
             }
             Some((c, cx, cy)) => {
                 let moved = (dab.x - cx).hypot(dab.y - cy);
-                let gap = (moved / (0.1 * (dab.radius * 2.0).max(1.0))).max(1e-3);
-                blend::lerp4(under, c, stretch.powf(gap))
+                blend::lerp4(c, under, follow(moved))
             }
         };
         self.carried = Some((carried, dab.x, dab.y));
-        // the running colour reads the layer blurred, and smeared along from where the brush was
-        let blur = running.then(|| self.blurred_work(area, dab.blur, ink.high_quality_blur));
+        // the running colour reads the layer (as it was) blurred, each pixel's colour mixed with
+        // the carried one by the stretch (measured: 0.74 at 50, 0.93 at 100)
+        let blur = running.then(|| self.blurred_before(area, dab.blur, ink.high_quality_blur));
+        let keep = run_keep(stretch);
         // blending: one paint for the whole dab, the paint on the brush
         let carried_paint = if running { None } else { Some(carried) };
         let mut writes = Vec::with_capacity(hits.len());
@@ -641,8 +649,7 @@ impl StrokePaint {
                 (Some(b), _) => {
                     let k = ((y - area.y0) as usize) * area.width() as usize + (x - area.x0) as usize;
                     let blurred = b.get(k).copied().unwrap_or(dst);
-                    let from = self.work_px((x as f32 - dab.dx).round() as i32, (y as f32 - dab.dy).round() as i32);
-                    paint_of(blend::lerp4(blurred, from, stretch))
+                    paint_of(blend::lerp4(blurred, carried, keep))
                 }
                 (None, Some(p)) => p,
                 (None, None) => paint_of(carried),
@@ -664,8 +671,9 @@ impl StrokePaint {
         area
     }
 
-    /// The working copy over `area` blurred by `radius` pixels (row by row, premultiplied).
-    fn blurred_work(&self, area: IRect, radius: f32, high_quality: bool) -> Vec<Px> {
+    /// The layer as it was before the stroke over `area` blurred by `radius` pixels (row by row,
+    /// premultiplied).
+    fn blurred_before(&self, area: IRect, radius: f32, high_quality: bool) -> Vec<Px> {
         let r = radius.max(0.0).round() as usize;
         let ext = grow(area, r as i32).intersect(self.before.bounds());
         let (w, h) = (ext.width() as usize, ext.height() as usize);
@@ -673,7 +681,7 @@ impl StrokePaint {
         for y in ext.y0..ext.y1 {
             for x in ext.x0..ext.x1 {
                 let k = ((y - ext.y0) as usize) * w + (x - ext.x0) as usize;
-                for (c, v) in chans.iter_mut().zip(self.work_px(x, y)) {
+                for (c, v) in chans.iter_mut().zip(px_of(&self.before, x, y)) {
                     if let Some(s) = c.get_mut(k) {
                         *s = v;
                     }
@@ -732,6 +740,38 @@ impl StrokePaint {
 
 /// The amount of paint a blending brush lays as it shows: the share of a perceptual mix (measured
 /// at amounts 20, 50 and 80 over white, straight between).
+/// The running colour: how far its carried colour follows what lies under the brush, in brush sizes
+/// at a colour stretch of 50 (the length grows as stretch / (1 - stretch)).
+const RUN_FOLLOW: f32 = 0.48;
+/// How much of each pixel's colour the running colour takes from the carried one at a colour
+/// stretch (0..1): none without stretch, 0.74 at 50 and 0.93 at 100 (measured), straight between.
+fn run_keep(stretch: f32) -> f32 {
+    let s = if stretch.is_finite() { stretch.clamp(0.0, 1.0) } else { 0.0 };
+    if s <= 0.5 { 1.48 * s } else { 0.74 + 0.38 * (s - 0.5) }
+}
+
+/// The running colour's share of the brush's colour in a perceptual mix for an amount of paint
+/// (0..1) and a colour stretch (0..1): measured over white at amounts 40, 80 and 100 (0.672, 0.91,
+/// 0.954, no different at stretches 0 and 50), straight between; at a stretch of 100 less (0.762
+/// of it at 40, 0.903 at 80), growing in from 50.
+fn running_amount(amount: f32, stretch: f32) -> f32 {
+    const MEASURED: [(f32, f32); 4] = [(0.0, 0.0), (0.4, 0.672), (0.8, 0.91), (1.0, 0.954)];
+    let a = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
+    let s = if stretch.is_finite() { stretch.clamp(0.0, 1.0) } else { 0.0 };
+    let mut t = 0.954;
+    for w in MEASURED.windows(2) {
+        if let [(x0, y0), (x1, y1)] = *w
+            && a <= x1
+        {
+            t = y0 + (y1 - y0) * (a - x0) / (x1 - x0);
+            break;
+        }
+    }
+    let at_full = 0.621 + 0.3525 * a;
+    let w = ((s - 0.5) / 0.5).clamp(0.0, 1.0);
+    t * (1.0 - w * (1.0 - at_full))
+}
+
 fn shown_amount(amount: f32) -> f32 {
     const MEASURED: [(f32, f32); 5] = [(0.0, 0.0), (0.2, 0.373), (0.5, 0.817), (0.8, 0.966), (1.0, 1.0)];
     let a = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };

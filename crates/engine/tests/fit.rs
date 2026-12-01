@@ -124,7 +124,10 @@ fn dump_fit_strips() {
         (40, 100, 100),
     ] {
         let mut s = run.clone();
+        // as the run had them (our default's numbers are moved a little)
         s.size.value = 40.0;
+        s.tip.hardness = 40.0;
+        s.tip.flow = 80.0;
         s.ink.paint_amount = a as f32;
         s.ink.paint_density = d as f32;
         s.ink.colour_stretch = st as f32;

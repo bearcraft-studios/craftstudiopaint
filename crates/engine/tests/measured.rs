@@ -243,6 +243,49 @@ fn blending_brush_mixes_as_measured() {
 }
 
 #[test]
+fn running_colour_mixes_and_carries_as_measured() {
+    // the paint-and-apply brush, 40 px (hardness 40, density 80), (25, 65, 220) at 400 px/s across
+    // white with a red band (255, 90, 80) from x 600 to 1000; the measured centre-line colour by
+    // (amount, stretch) at x 300 (over white) and 800 (over the band), with how far ours may be
+    // (over the band our perceptual mixes of red and blue still come out bluer than measured)
+    let blue = Rgba::from_rgb_hex(0x1941dc);
+    for (amount, stretch, white, red, tolerance) in [
+        (80.0, 50.0, [41, 89, 227], [54, 76, 192], (4, 20)),
+        (100.0, 50.0, [32, 78, 224], [40, 71, 205], (3, 12)),
+        (40.0, 0.0, [86, 136, 238], [111, 89, 148], (10, 36)),
+        (80.0, 100.0, [55, 106, 231], [63, 98, 211], (8, 18)),
+        // white carried from the start through the whole band
+        (0.0, 100.0, [255, 255, 255], [255, 237, 233], (1, 10)),
+        (0.0, 0.0, [255, 255, 255], [255, 90, 80], (1, 1)),
+    ] {
+        let mut s = sub_tool("Load and spread").expect("a default sub tool");
+        s.size.value = 40.0;
+        s.tip.hardness = 40.0;
+        s.tip.flow = 80.0;
+        s.ink.paint_amount = amount;
+        s.ink.paint_density = 100.0;
+        s.ink.colour_stretch = stretch;
+        let mut layer = Raster::new(1600, 100);
+        for y in 0..100 {
+            for x in 0..1600 {
+                let px = if (600..1000).contains(&x) { [255, 90, 80, 255] } else { [255, 255, 255, 255] };
+                layer.set_pixel(x, y, px);
+            }
+        }
+        timed_stroke(&mut layer, &s, blue, (100.0, 1500.0), 400.0);
+        for (x, want, tolerance) in [(300, white, tolerance.0), (800, red, tolerance.1)] {
+            let got = layer.pixel(x, 50);
+            for c in 0..3 {
+                assert!(
+                    (i32::from(got[c]) - want[c]).abs() <= tolerance,
+                    "amount {amount} stretch {stretch} at {x}: {got:?} (measured {want:?})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn watercolour_rim_darkens_as_measured() {
     // the round watercolour, 80 px, edge 10 px, opacity 100, darkness 100, no texture: the blue
     // channel down from the stroke's outline (measured, over white)
