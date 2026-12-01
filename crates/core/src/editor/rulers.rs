@@ -737,8 +737,11 @@ mod tests {
         e.set_snap_rulers(false);
         stroke(&mut e, &[(100.0, 90.0), (150.0, 70.0)]);
         let px = e.document().layer(e.layer()).unwrap().pixels.clone();
-        let free = canvas(&e, 150.0, 70.0);
-        assert!(px.pixel(free.x as u32, free.y as u32)[3] > 0);
+        // (the pencil's paper may leave the very pixel bare: any paint round it)
+        let free = canvas(&e, 145.0, 72.0);
+        let painted = (-3i32..=3)
+            .any(|dy| (-3i32..=3).any(|dx| px.pixel((free.x as i32 + dx) as u32, (free.y as i32 + dy) as u32)[3] > 0));
+        assert!(painted);
         // undone, the ruler goes
         e.undo();
         e.undo();

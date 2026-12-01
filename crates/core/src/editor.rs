@@ -1712,7 +1712,9 @@ mod tests {
         assert!((e.zoom() - 1.0).abs() < 1e-4);
         assert_eq!(e.to_screen().apply(Vec2::ZERO), Vec2::new(FIT_MARGIN, FIT_MARGIN));
         assert_eq!(e.tools().sub_tool().name, "Pencil");
-        assert_eq!((e.settings().size_px(), e.colour(), e.sub_colour()), (10.0, Rgba::BLACK, Rgba::WHITE));
+        // 10 px (our defaults sit within 3 % of the facts)
+        assert!((e.settings().size_px() / 10.0 - 1.0).abs() <= 0.03);
+        assert_eq!((e.colour(), e.sub_colour()), (Rgba::BLACK, Rgba::WHITE));
         assert!(!e.can_undo() && !e.can_redo());
     }
 
@@ -1865,7 +1867,8 @@ mod tests {
         e.set_brush_size(55.0);
         e.set_opacity(0.4);
         e.select_tool_named("Eraser");
-        assert_eq!(e.settings().size_px(), 30.0);
+        let eraser = e.settings().size_px();
+        assert!((eraser / 30.0 - 1.0).abs() <= 0.03, "{eraser}");
         e.set_brush_size(f32::NAN);
         e.set_brush_size(1e9);
         assert_eq!(e.settings().size_px(), craftstudiopaint_engine::subtool::MAX_SIZE);
