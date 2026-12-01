@@ -767,7 +767,9 @@ pub fn render_balloons(balloons: &[Balloon], width: u32, height: u32) -> Raster 
             if bl.draw_line && d.is_finite() {
                 let mut half = bl.line / 2.0;
                 if bl.rough {
-                    half *= 1.2 + 0.45 * value_noise(x as f32 / 7.0, y as f32 / 7.0, 0x5EED);
+                    // measured on the rough balloon: its ink 4.7 px wide on average, varying by
+                    // 1.0 px over about 17 px of outline
+                    half *= 1.16 + 0.6 * value_noise(x as f32 / 18.0, y as f32 / 18.0, 0x5EED);
                 }
                 lay(&mut r, x, y, bl.line_colour, band(d, half, bl.edge));
             }
