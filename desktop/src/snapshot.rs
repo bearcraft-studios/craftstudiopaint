@@ -782,6 +782,20 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         });
         session.set_colour(0xEF5350);
     }
+    if scene == "text-box" {
+        // a text box dragged out with the text tool, more typed than it holds
+        session.with_ui(|ui, e, t| {
+            let slot = craftstudiopaint_core::ui::slot_named("Text");
+            ui.take_slot(e, t, slot as u8);
+            ui.show_palette(e, Palette::ToolSettings);
+        });
+        mouse(w * 0.32, h * 0.3, w * 0.52, h * 0.42);
+        session.with_editor(|e| {
+            e.set_editing_text(
+                "The quick brown fox jumps over the lazy dog again and again while the box keeps its size",
+            );
+        });
+    }
     if scene == "canvas-size" {
         act(Action::CanvasSize);
     }

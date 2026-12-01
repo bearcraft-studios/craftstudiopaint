@@ -318,6 +318,9 @@ pub enum FieldId {
 pub enum Hit {
     /// A palette's or bar's background: takes the pointer, does nothing.
     Block,
+    /// A handle of the text box being typed in: its corners and sides, clockwise from the top
+    /// left (0..8); dragged, it resizes the box.
+    TextHandle(u8),
     MenuTitle(u8),
     /// An item of the open menu: its index, and the index in its submenu (or none).
     MenuItem(u8, Option<u8>),
@@ -410,6 +413,7 @@ impl Hit {
         matches!(
             self,
             Hit::Slider(_)
+                | Hit::TextHandle(_)
                 | Hit::ColumnSplit { .. }
                 | Hit::BoothSplit { .. }
                 | Hit::ColourRing

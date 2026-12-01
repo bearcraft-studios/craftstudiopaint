@@ -108,6 +108,10 @@ pub struct TextBox {
     /// The other faces characters are set in (PostScript names; a character's `font` n is
     /// `faces[n - 1]`).
     pub faces: Vec<String>,
+    /// A text box dragged out: its width and height, canvas pixels, from the text's corner; the
+    /// lines wrap at its width and what runs past its foot is hidden (measured). None: each line
+    /// runs as long as it is typed.
+    pub frame: Option<(f32, f32)>,
 }
 
 /// The underline's and the strike's thickness, and the underline's gap under the baseline, ems
@@ -241,7 +245,19 @@ impl TextBox {
             strike: false,
             styles: Vec::new(),
             faces: Vec::new(),
+            frame: None,
         }
+    }
+
+    /// The box's width and height when it is one (across only), canvas pixels.
+    pub fn frame_size(&self) -> Option<(f32, f32)> {
+        self.frame.filter(|(w, h)| !self.vertical && w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+    }
+
+    /// Whether canvas point (`x`, `y`) is on the text (its box), at `dpi`.
+    pub fn contains(&self, x: f32, y: f32, dpi: u32) -> bool {
+        let [x0, y0, x1, y1] = self.bounds(dpi);
+        x >= x0.min(x1) && x <= x0.max(x1) && y >= y0.min(y1) && y <= y0.max(y1)
     }
 
     /// A layer's name for this text: its first line (a text layer is named by what it says).
@@ -574,8 +590,66 @@ impl TextBox {
         };
         let mut out = Vec::new();
         if !self.vertical {
-            let widths: Vec<f32> = lines.iter().map(|(first, l)| width_of(l, *first)).collect();
-            let wide = widths.iter().copied().fold(0.0f32, f32::max);
+            // a box's lines wrap at its width: after the last space that fits, else before the
+            // character that doesn't (the spaces at a wrap stay at the line's end)
+            let box_width = self.frame_size().map(|f| f.0);
+            if let Some(limit) = box_width {
+                let mut wrapped: Vec<(usize, Vec<char>)> = Vec::new();
+                for (first, line) in lines {
+                    let mut start = 0usize;
+                    while start < line.len() {
+                        let rest = line.get(start..).unwrap_or_default();
+                        let mut end = start + rest.len();
+                        if width_of(rest, first + start) > limit {
+                            // the most characters that fit (at least one)
+                            let mut fit = start + 1;
+                            while fit < line.len()
+                                && width_of(line.get(start..fit + 1).unwrap_or_default(), first + start) <= limit
+                            {
+                                fit += 1;
+                            }
+                            end = match line.get(start..fit).and_then(|seg| seg.iter().rposition(|c| *c == ' ')) {
+                                Some(sp) if sp > 0 || line.get(fit) == Some(&' ') => {
+                                    // through the spaces after the break
+                                    let mut e = start + sp + 1;
+                                    while line.get(e) == Some(&' ') {
+                                        e += 1;
+                                    }
+                                    e
+                                }
+                                _ if line.get(fit) == Some(&' ') => {
+                                    let mut e = fit;
+                                    while line.get(e) == Some(&' ') {
+                                        e += 1;
+                                    }
+                                    e
+                                }
+                                _ => fit,
+                            };
+                        }
+                        let seg: Vec<char> = line.get(start..end).unwrap_or_default().to_vec();
+                        wrapped.push((first + start, seg));
+                        start = end;
+                    }
+                    if line.is_empty() {
+                        wrapped.push((first, Vec::new()));
+                    }
+                }
+                lines = wrapped;
+            }
+            // a wrapped line's spaces at its end take no room
+            let widths: Vec<f32> = lines
+                .iter()
+                .map(|(first, l)| {
+                    let kept = if box_width.is_some() {
+                        l.iter().rposition(|c| *c != ' ').map_or(0, |p| p + 1)
+                    } else {
+                        l.len()
+                    };
+                    width_of(l.get(..kept).unwrap_or_default(), *first)
+                })
+                .collect();
+            let wide = box_width.unwrap_or_else(|| widths.iter().copied().fold(0.0f32, f32::max));
             let mut baseline = self.y;
             let mut last_descent = descent;
             for (i, ((first, line), w)) in lines.iter().zip(&widths).enumerate() {
@@ -591,6 +665,8 @@ impl TextBox {
                 place_run(&mut out, line, *first, x, baseline, false);
             }
             let bottom = if lines.is_empty() { self.y + ascent + descent } else { baseline + last_descent };
+            // a box keeps its own size whatever it holds (measured)
+            let bottom = self.frame_size().map_or(bottom, |f| self.y + f.1);
             return (out, [self.x, self.y, self.x + wide, bottom]);
         }
         // down: columns right to left, each as long as it runs from the top
@@ -659,8 +735,18 @@ impl TextBox {
         let mut r = Raster::new(width, height);
         let faces = self.faces();
         let (placed, _) = self.set_out(&faces, dpi);
+        // a box hides what runs past it (measured: a line past its foot cut at the box's edge)
+        let clip = self.frame_size().map(|(w, h)| {
+            let (x0, y0) = (self.x.floor() as i64, self.y.floor() as i64);
+            (x0, y0, (self.x + w).ceil() as i64, (self.y + h).ceil() as i64)
+        });
         let mut plot = |c: Rgba, cx: i64, cy: i64, cover: f32| {
             if cx < 0 || cy < 0 || cx >= i64::from(width) || cy >= i64::from(height) {
+                return;
+            }
+            if let Some((x0, y0, x1, y1)) = clip
+                && (cx < x0 - 2 || cy < y0 || cx >= x1 + 2 || cy >= y1)
+            {
                 return;
             }
             let a = (cover.clamp(0.0, 1.0) * c.a).clamp(0.0, 1.0);
@@ -801,6 +887,46 @@ mod tests {
         // an empty line still takes its place
         let gap = TextBox::new("H\n\nH", 10.0, 10.0, 30.0, Rgba::BLACK);
         assert_eq!(ink(&gap.render(200, 200, 72)).y1 - a.y1, 72);
+    }
+
+    #[test]
+    fn a_text_box_wraps_its_lines_at_its_width() {
+        let words = "one two three four five six";
+        let mut t = TextBox::new(words, 10.0, 10.0, 30.0, Rgba::BLACK);
+        // a box narrower than the text: several lines, as wide as the box
+        t.frame = Some((150.0, 300.0));
+        let b = t.bounds(72);
+        assert!((b[2] - b[0] - 150.0).abs() < 1e-3, "{b:?}");
+        // three lines or more, the box 300 high whatever it holds
+        assert!((b[3] - b[1] - 300.0).abs() < 1e-3, "{b:?}");
+        let rows: Vec<f32> = t.char_boxes(0, words.chars().count(), 72).iter().map(|c| c[1]).collect();
+        let mut tops = rows.clone();
+        tops.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+        assert!(tops.len() >= 3, "{tops:?}");
+        // every character lies inside the box: words aren't cut
+        for c in t.char_boxes(0, words.chars().count(), 72) {
+            assert!(c[2] <= b[2] + 1.0, "{c:?} past {b:?}");
+        }
+        // a word longer than the box breaks inside it
+        let mut long = TextBox::new("abcdefghijklmnopqrstuvwxyz", 0.0, 0.0, 30.0, Rgba::BLACK);
+        long.frame = Some((60.0, 1000.0));
+        let lb: Vec<f32> = long.char_boxes(0, 26, 72).iter().map(|c| c[2]).collect();
+        assert!(lb.iter().all(|x1| *x1 <= 61.0), "{lb:?}");
+        // a box wider than the text keeps one line, and the box's own size
+        t.frame = Some((2000.0, 100.0));
+        let w = t.bounds(72);
+        assert!((w[3] - w[1] - 100.0).abs() < 1e-3 && (w[2] - w[0] - 2000.0).abs() < 1e-3);
+        // what runs past the box's foot isn't drawn
+        let mut short = TextBox::new(words, 0.0, 0.0, 30.0, Rgba::BLACK);
+        short.frame = Some((150.0, 40.0));
+        let r = short.render(300, 300, 72);
+        assert!((0..300).all(|x| r.pixel(x, 60)[3] == 0 && r.pixel(x, 120)[3] == 0));
+        assert!((0..150).any(|x| r.pixel(x, 20)[3] > 0));
+        assert!(short.contains(140.0, 35.0, 72) && !short.contains(160.0, 35.0, 72));
+        // centred in the box
+        t.align = TextAlign::Centre;
+        let first = t.char_boxes(0, 1, 72)[0];
+        assert!(first[0] > 700.0 && first[0] < 1000.0, "{first:?}");
     }
 
     #[test]

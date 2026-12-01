@@ -658,7 +658,11 @@ const TEXT_BOX: u32 = 0x0097FF;
 /// Selected characters: a blue so faint it shows `#F3F8FF` over white (measured), and its frame.
 const TEXT_SELECTION_FILL: u32 = 0x0C00_6AFF;
 const TEXT_SELECTION_FRAME: u32 = 0xA0C8FF;
-const TEXT_BOX_PAD: f32 = 5.0;
+pub(crate) const TEXT_BOX_PAD: f32 = 5.0;
+/// A text box's handles: their size and how far round them a press takes them (units; the
+/// measured discs about 5 px across at 150 %).
+const TEXT_HANDLE: f32 = 4.0;
+const TEXT_HANDLE_REACH: f32 = 6.0;
 const TEXT_BAR_GAP: f32 = 59.0 / 1.5;
 /// The font list's rows (measured 36 px at 150 %), its width and how many rows show.
 pub const FONT_ROW: f32 = 24.0;
@@ -1169,6 +1173,24 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         }
         out.outline(field, TEXT_BOX, 1.0 / d, 0.0);
         out.hit(field, Hit::Field(super::hits::FieldId::CanvasText));
+        // a box's handles on its frame: its corners and sides' middles (measured: small discs on
+        // the frame; a side's dragged the box narrows and its lines wrap again)
+        if e.editing_text_box().is_some_and(|t| t.frame_size().is_some()) {
+            let (x0, xm, x1) = (field.x, field.x + field.w / 2.0, field.right());
+            let (y0, ym, y1) = (field.y, field.y + field.h / 2.0, field.bottom());
+            let places = [(x0, y0), (xm, y0), (x1, y0), (x1, ym), (x1, y1), (xm, y1), (x0, y1), (x0, ym)];
+            for (k, (cx, cy)) in places.into_iter().enumerate() {
+                let dot = R::new(cx - TEXT_HANDLE / 2.0, cy - TEXT_HANDLE / 2.0, TEXT_HANDLE, TEXT_HANDLE);
+                out.round(dot, TEXT_BOX, TEXT_HANDLE / 2.0);
+                let grab = R::new(
+                    cx - TEXT_HANDLE_REACH,
+                    cy - TEXT_HANDLE_REACH,
+                    2.0 * TEXT_HANDLE_REACH,
+                    2.0 * TEXT_HANDLE_REACH,
+                );
+                out.hit(grab, Hit::TextHandle(k as u8));
+            }
+        }
         let bar = R::new(field.x + field.w / 2.0 - 46.0, field.bottom() + TEXT_BAR_GAP, 92.0, 28.0);
         out.round(bar, th.launcher, 2.0);
         for (i, (icon, action)) in

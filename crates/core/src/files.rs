@@ -354,6 +354,7 @@ fn text_json(t: &TextBox) -> Value {
         "text": t.text, "x": t.x, "y": t.y, "size": t.size, "colour": rgba(t.colour),
         "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
         "bold": t.bold, "italic": t.italic, "underline": t.underline, "strike": t.strike,
+        "frame": t.frame.map(|(w, h)| [w, h]),
     });
     if let Some(o) = v.as_object_mut() {
         o.insert("styles".into(), json!(t.styles.iter().map(|c| c.bits()).collect::<Vec<_>>()));
@@ -804,6 +805,11 @@ fn layer_from(
                 .and_then(Value::as_array)
                 .map(|a| a.iter().take(1000).map(|v| v.as_str().unwrap_or("").chars().take(256).collect()).collect())
                 .unwrap_or_default(),
+            frame: t.get("frame").and_then(Value::as_array).and_then(|a| {
+                let n =
+                    |i: usize| a.get(i).and_then(Value::as_f64).map(|v| v as f32).filter(|v| v.is_finite() && *v > 0.0);
+                Some((n(0)?, n(1)?))
+            }),
         });
         // each character's look: its styles' bits, its size, colour and face (the text's own
         // where a file has none)

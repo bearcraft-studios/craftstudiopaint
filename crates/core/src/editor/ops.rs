@@ -77,7 +77,15 @@ pub(super) enum Job {
         points: Vec<Vec2>,
         closed: Option<FillTool>,
     },
+    /// A text box being dragged out (canvas pixels).
+    TextBox {
+        from: Vec2,
+        to: Vec2,
+    },
 }
+
+/// A drag shorter than this (screen units) makes a text where it was pressed, not a box.
+const TEXT_BOX_DRAG: f32 = 4.0;
 
 /// A text being typed: its layer and the editor before it was made.
 #[derive(Clone, Debug)]
@@ -161,6 +169,7 @@ impl Editor {
             }
             Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false, solid: None }),
             Job::LassoFill { points, .. } => Some(Overlay { points: points.clone(), closed: false, solid: None }),
+            Job::TextBox { from, to } => Some(Overlay { points: corners(*from, *to), closed: true, solid: None }),
         }
     }
 
@@ -380,13 +389,20 @@ impl Editor {
                 self.mark_changed();
                 true
             }
-            OpSettings::Text(t) => {
+            OpSettings::Text(_) => {
                 if self.text_edit.is_some() {
                     self.text_commit();
-                } else {
-                    self.text_begin(p, &t);
+                    return false;
                 }
-                false
+                // a press on a text: typed in again (measured)
+                if let Some(id) = self.text_at(p) {
+                    self.text_again(id);
+                    return false;
+                }
+                // else a text where it was pressed, or a box dragged out (measured)
+                self.job = Some(Job::TextBox { from: p, to: p });
+                self.mark_changed();
+                true
             }
         }
     }
@@ -458,7 +474,7 @@ impl Editor {
                     points.push(p);
                 }
             }
-            Some(Job::Gradient { to, .. }) => *to = p,
+            Some(Job::Gradient { to, .. }) | Some(Job::TextBox { to, .. }) => *to = p,
             Some(Job::LassoFill { points, .. }) => {
                 if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
                     points.push(p);
@@ -530,6 +546,20 @@ impl Editor {
             }
             Job::LassoFill { points, closed: Some(f) } => {
                 self.closed_fill(&points, &f);
+                self.mark_changed();
+            }
+            Job::TextBox { from, to } => {
+                let Some(OpSettings::Text(t)) = self.tools.op().cloned() else { return };
+                // the drag on the screen: a short one is a press
+                let m = self.to_screen();
+                let dragged = m.apply(from).distance(m.apply(to)) >= TEXT_BOX_DRAG * self.viewport().density;
+                let (x0, y0) = (from.x.min(to.x), from.y.min(to.y));
+                let (w, h) = ((to.x - from.x).abs(), (to.y - from.y).abs());
+                if dragged && w >= 1.0 && h >= 1.0 {
+                    self.text_begin_framed(Vec2::new(x0, y0), Some((w, h)), &t);
+                } else {
+                    self.text_begin(from, &t);
+                }
                 self.mark_changed();
             }
         }
@@ -937,6 +967,34 @@ impl Editor {
 
     /// A text starts at canvas point `p`: a new text layer above the chosen one.
     fn text_begin(&mut self, p: Vec2, t: &TextTool) {
+        self.text_begin_framed(p, None, t);
+    }
+
+    /// The topmost shown text layer whose text (or box) is under canvas point `p`.
+    fn text_at(&self, p: Vec2) -> Option<LayerId> {
+        let dpi = self.document.dpi;
+        self.document
+            .all()
+            .into_iter()
+            .rev()
+            .filter(|l| l.visible && !l.locked)
+            .find(|l| l.text.as_ref().is_some_and(|t| t.contains(p.x, p.y, dpi)))
+            .map(|l| l.id)
+    }
+
+    /// Text layer `id` typed in again: chosen, its text in the field (one undo step when done).
+    fn text_again(&mut self, id: LayerId) {
+        let before = self.snapshot();
+        self.layer = id;
+        self.on_mask = false;
+        let n = self.document.layer(id).and_then(|l| l.text.as_ref()).map_or(0, |t| t.text.chars().count());
+        self.text_edit = Some(TextEdit { layer: id, before, selection: (n, n) });
+        self.changed();
+    }
+
+    /// A text starts at canvas point `p` (its box's corner when `frame` gives its size): a new
+    /// text layer above the chosen one.
+    fn text_begin_framed(&mut self, p: Vec2, frame: Option<(f32, f32)>, t: &TextTool) {
         let (w, h) = self.canvas_size();
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
             return;
@@ -948,6 +1006,7 @@ impl Editor {
             TextColour::Own => t.own,
         };
         let mut text = TextBox::new("", p.x, p.y, t.size, colour);
+        text.frame = frame;
         // the tool's font (its first: the system's text font), alignment and direction
         text.font = craftstudiopaint_engine::fonts::chosen(&t.font).info.postscript.clone();
         text.align = craftstudiopaint_engine::text::TextAlign::from_code(t.alignment);
@@ -966,6 +1025,36 @@ impl Editor {
         let l = self.document.layer(te.layer)?;
         let t = l.text.as_ref()?;
         Some((te.layer, Vec2::new(t.x, t.y), t.size_px(self.document.dpi), t.text.clone()))
+    }
+
+    /// The box of the text being typed resized by its handle `k` (corners and sides clockwise from
+    /// the top left) dragged to canvas point `p`: the side or corner follows, the opposite one
+    /// stays, the lines wrap again (measured). A text that isn't a box has no handles.
+    pub fn resize_editing_text(&mut self, k: u8, p: Vec2) -> bool {
+        let pad = crate::ui::TEXT_BOX_PAD;
+        self.style_editing_text(|t| {
+            let Some((w, h)) = t.frame_size() else { return };
+            let (mut x0, mut y0, mut x1, mut y1) = (t.x, t.y, t.x + w, t.y + h);
+            // the handles sit on the frame, a pad outside the box
+            let (left, right) = (matches!(k, 0 | 6 | 7), matches!(k, 2..=4));
+            let (top, bottom) = (matches!(k, 0..=2), matches!(k, 4..=6));
+            if left {
+                x0 = (p.x + pad).min(x1 - 1.0);
+            }
+            if right {
+                x1 = (p.x - pad).max(x0 + 1.0);
+            }
+            if top {
+                y0 = (p.y + pad).min(y1 - 1.0);
+            }
+            if bottom {
+                y1 = (p.y - pad).max(y0 + 1.0);
+            }
+            if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) {
+                (t.x, t.y) = (x0, y0);
+                t.frame = Some((x1 - x0, y1 - y0));
+            }
+        })
     }
 
     /// The text being typed, as it is set.
@@ -1390,20 +1479,55 @@ mod tests {
         take(&mut e, "Text", 0);
         let n = e.document().all().len();
         let at = e.to_screen().apply(Vec2::new(30.0, 20.0));
-        assert!(!e.stroke_begin(at, PenState::new(1.0, 0.0)));
+        // a press (and lift) makes a text there
+        assert!(e.stroke_begin(at, PenState::new(1.0, 0.0)));
+        e.stroke_end();
         let (id, corner, height, text) = e.editing_text().unwrap();
         assert_eq!((corner, height, text.as_str()), (Vec2::new(30.0, 20.0), 30.0, ""));
+        assert!(e.editing_text_box().unwrap().frame.is_none());
         assert!(e.set_editing_text("Hi"));
         assert_eq!(e.document().layer(id).unwrap().name, "Hi");
         assert!(e.text_commit() && e.document().all().len() == n + 1);
         assert!(e.undo() && e.document().all().len() == n);
         // called off: nothing left, no step
         e.stroke_begin(at, PenState::new(1.0, 1.0));
+        e.stroke_end();
         e.set_editing_text("Gone");
         assert!(e.text_cancel());
         assert_eq!(e.document().all().len(), n);
         // done with nothing typed: nothing left
         e.stroke_begin(at, PenState::new(1.0, 2.0));
+        e.stroke_end();
         assert!(!e.text_commit() && e.document().all().len() == n);
+    }
+
+    #[test]
+    fn a_drag_makes_a_text_box_and_a_press_on_a_text_types_in_it_again() {
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        let m = e.to_screen();
+        // a drag from (20, 10) to (150, 60): a box of the dragged rectangle (measured)
+        assert!(e.stroke_begin(m.apply(Vec2::new(20.0, 10.0)), PenState::new(1.0, 0.0)));
+        e.stroke_to(m.apply(Vec2::new(150.0, 60.0)), PenState::new(1.0, 0.1));
+        e.stroke_end();
+        let t = e.editing_text_box().unwrap().clone();
+        assert_eq!((t.x, t.y, t.frame), (20.0, 10.0, Some((130.0, 50.0))));
+        assert!(e.set_editing_text("one two three four five six seven"));
+        // the box keeps its size (measured), the lines wrap in it
+        let b = e.editing_text_bounds().unwrap();
+        assert!((b[2] - b[0] - 130.0).abs() < 1e-3 && (b[3] - b[1] - 50.0).abs() < 1e-3, "{b:?}");
+        // its right side dragged in: narrower (the handle sits on the frame, 5 px out)
+        assert!(e.resize_editing_text(3, Vec2::new(105.0, 30.0)));
+        assert_eq!(e.editing_text_box().unwrap().frame, Some((80.0, 50.0)));
+        assert!(e.text_commit());
+        let id = e.layer();
+        // a press on the text: typed in again, the caret at its end, one step when done
+        let steps = e.history_names().0.len();
+        assert!(!e.stroke_begin(m.apply(Vec2::new(40.0, 20.0)), PenState::new(1.0, 1.0)));
+        assert_eq!(e.editing_text().map(|t| t.0), Some(id));
+        assert!(e.set_editing_text("changed"));
+        assert!(e.text_commit());
+        assert_eq!(e.history_names().0.len(), steps + 1);
+        assert_eq!(e.document().layer(id).and_then(|l| l.text.as_ref()).map(|t| t.text.as_str()), Some("changed"));
     }
 }

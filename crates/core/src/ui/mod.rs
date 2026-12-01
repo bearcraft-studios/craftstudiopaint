@@ -24,6 +24,7 @@ use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::transform::Placement;
 
+pub(crate) use build::TEXT_BOX_PAD;
 pub use dialog::{Dialog, NewCanvas, Pending};
 pub use draw::{Align, R, Shape};
 pub use hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
@@ -890,6 +891,7 @@ impl Ui {
                             | Hit::HistorySwatch(_)
                             | Hit::ColourRing
                             | Hit::ColourSquare
+                            | Hit::TextHandle(_)
                             | Hit::Act(Action::TextDone | Action::TextCancel)
                     );
                 if self.field.is_some() && !matches!(hit, Hit::Field(_)) && !keeps {
@@ -2386,6 +2388,13 @@ impl Ui {
         let _ = t;
         match p.hit {
             Hit::Slider(s) => self.slide(e, s, tx, ty, dx, dy, r),
+            Hit::TextHandle(k) => {
+                // the handle follows the pointer on the canvas (screen pixels to canvas pixels)
+                let d = self.density;
+                if let Some(c) = e.screen_to_canvas(Vec2::new(x * d, y * d)) {
+                    e.resize_editing_text(k, c);
+                }
+            }
             Hit::ColumnSplit { side, col } => {
                 let d = if side == Side::Left { dx } else { -dx };
                 if let Some(c) = self.work.column_mut(side, col)
