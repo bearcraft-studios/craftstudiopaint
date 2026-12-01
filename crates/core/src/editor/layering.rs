@@ -420,6 +420,81 @@ impl Editor {
         })
     }
 
+    /// Layer › Convert Layer to a vector layer: the chosen layer's lines traced into vector lines
+    /// (measured: along their middles, their widths kept, in black with the measured vector
+    /// settings' defaults), named `name` with `blend`; a copy of it first when `keep`.
+    pub fn convert_layer_to_vector(
+        &mut self,
+        name: &str,
+        blend: craftstudiopaint_engine::document::LayerBlend,
+        keep: bool,
+    ) -> bool {
+        use craftstudiopaint_engine::stroke::PathPoint;
+        use craftstudiopaint_engine::subtool::{AntiAliasing, BrushSettings};
+        use craftstudiopaint_engine::trace::{TraceSettings, trace};
+        use craftstudiopaint_engine::vector::VectorStroke;
+        use std::sync::Arc;
+        if keep && !self.duplicate_layer() {
+            return false;
+        }
+        if self.can_rasterize() {
+            self.rasterize_layer();
+        }
+        let id = self.layer;
+        let Some(l) = self.document.layer(id).filter(|l| !l.is_folder()) else { return false };
+        let strokes: Vec<Arc<VectorStroke>> = trace(&l.pixels, &TraceSettings::default())
+            .into_iter()
+            .map(|t| {
+                let widest = t.points.iter().map(|p| p.1 * 2.0).fold(1.0f32, f32::max);
+                let mut settings = BrushSettings::round(widest);
+                // measured: the conversion's anti-aliasing None
+                settings.anti_aliasing = AntiAliasing::None;
+                let path: Vec<PathPoint> = t
+                    .points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (p, half))| PathPoint {
+                        x: p.x,
+                        y: p.y,
+                        pressure: 1.0,
+                        tilt: 1.0,
+                        azimuth: 0.0,
+                        twist: 0.0,
+                        time: i as f64 * 0.01,
+                        speed: 0.0,
+                        scale: (half * 2.0 / widest).clamp(0.05, 1.0),
+                        opacity: 1.0,
+                    })
+                    .collect();
+                let pins = (0..path.len()).collect();
+                Arc::new(VectorStroke {
+                    path,
+                    pins,
+                    corners: Vec::new(),
+                    settings: Arc::new(settings),
+                    // measured: Export all in black
+                    colour: craftstudiopaint_engine::colour::Rgba::BLACK,
+                    sub: craftstudiopaint_engine::colour::Rgba::WHITE,
+                    zoom: 1.0,
+                    seed: 0,
+                })
+            })
+            .collect();
+        let name: String = name.chars().filter(|c| !c.is_control()).take(256).collect();
+        self.name_step("Convert Layer");
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(id) else { return false };
+            l.kind = LayerKind::Vector;
+            l.strokes = strokes;
+            if !name.trim().is_empty() {
+                l.name = name;
+            }
+            l.blend = blend;
+            e.document.redraw(id);
+            true
+        })
+    }
+
     /// The chosen layer made a raster layer of what it shows (Layer › Rasterize).
     pub fn rasterize_layer(&mut self) -> bool {
         let id = self.layer;
@@ -876,5 +951,18 @@ mod tests {
         let l = e.document().layer(e.layer()).unwrap();
         assert_eq!(l.name, "Converted");
         assert_eq!(l.expression, craftstudiopaint_engine::fills::Expression::Grey);
+        // converted to a vector layer: its bar traced into one line along its middle, as wide
+        assert!(e.convert_layer_to_vector(
+            "Traced",
+            craftstudiopaint_engine::document::LayerBlend::Mode(craftstudiopaint_engine::subtool::BlendMode::Normal),
+            false,
+        ));
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!((l.kind, l.name.as_str(), l.strokes.len()), (LayerKind::Vector, "Traced", 1));
+        let s = &l.strokes[0];
+        assert!(s.path.iter().all(|p| (p.y - 15.0).abs() < 1.5), "{:?}", s.path);
+        assert!((9.0..=13.0).contains(&s.settings.size_px()), "{}", s.settings.size_px());
+        assert!(l.pixels.pixel(20, 15)[3] == 255 && l.pixels.pixel(20, 30)[3] == 0);
+        assert!(e.undo() && e.document().layer(e.layer()).is_some_and(|l| l.kind != LayerKind::Vector));
     }
 }

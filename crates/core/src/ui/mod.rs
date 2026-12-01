@@ -242,6 +242,8 @@ pub(crate) const APP_MENU: u8 = 101;
 pub(crate) const DOC_MENU: u8 = 102;
 /// The tool group palette's menu (its tab row's menu mark).
 pub(crate) const GROUP_MENU: u8 = 103;
+/// The layer palette's menu (its tab row's menu mark).
+pub(crate) const LAYER_MENU: u8 = 104;
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
@@ -1643,6 +1645,7 @@ impl Ui {
                 })));
             }
             Action::BatchFolder => self.requests.push(UiRequest::ChooseFolder),
+            Action::ShowPalette(p) => self.show_palette(e, p),
             Action::PreviewZoom(k) => {
                 let doc = e.document();
                 if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
@@ -2102,8 +2105,16 @@ impl Ui {
                         |m| craftstudiopaint_engine::document::LayerBlend::Mode(*m),
                     );
                     e.convert_layer(&c.name, expression, blend, c.keep);
+                } else if c.kind == 1 {
+                    let blend = craftstudiopaint_engine::document::LAYER_MODES.get(c.blend).map_or(
+                        craftstudiopaint_engine::document::LayerBlend::Mode(
+                            craftstudiopaint_engine::subtool::BlendMode::Normal,
+                        ),
+                        |m| craftstudiopaint_engine::document::LayerBlend::Mode(*m),
+                    );
+                    e.convert_layer_to_vector(&c.name, blend, c.keep);
                 } else {
-                    self.tell("Only converting to a raster layer is built so far.".to_owned());
+                    self.tell("Converting to an image material layer isn't built yet.".to_owned());
                 }
             }
             Dialog::ExportSettings(x) => {

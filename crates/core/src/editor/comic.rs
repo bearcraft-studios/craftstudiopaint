@@ -1125,6 +1125,42 @@ a longer line"
         let mut f = Editor::new(Document::new(1600, 1200, 72));
         f.set_viewport(Viewport { width: 1600.0, height: 1200.0, density: 1.0, insets: [0.0; 4] });
         f.actual_size();
+        // the reference's raster stroke traced as Convert Layer to vector does
+        if let Ok(bytes) = std::fs::read(std::path::Path::new(&dir).join("trace_in.png")) {
+            let (doc, id) = crate::imports::read_png("trace_in.png", &bytes).unwrap();
+            let mut t = Editor::new(doc);
+            t.set_viewport(Viewport { width: 1600.0, height: 1200.0, density: 1.0, insets: [0.0; 4] });
+            t.select_layer(id);
+            t.convert_layer_to_vector(
+                "traced",
+                craftstudiopaint_engine::document::LayerBlend::Mode(
+                    craftstudiopaint_engine::subtool::BlendMode::Normal,
+                ),
+                false,
+            );
+            let l = t.document().layer(t.layer()).unwrap();
+            let report: Vec<String> = l
+                .strokes
+                .iter()
+                .map(|s| {
+                    let pts: Vec<String> = s
+                        .path
+                        .iter()
+                        .map(|p| format!("({:.0},{:.0} w{:.1})", p.x, p.y, p.scale * s.settings.size_px()))
+                        .collect();
+                    format!("{} points: {}", s.path.len(), pts.join(" "))
+                })
+                .collect();
+            std::fs::write(
+                std::path::Path::new(&dir).join("trace_out.txt"),
+                report.join(
+                    "
+",
+                ),
+            )
+            .unwrap();
+            save(&t, "ours_traced.png");
+        }
         let s = ComicTool::Stream(stream_index(SPEED, 0).unwrap());
         let m = f.to_screen();
         f.comic_begin(m.apply(v(800.0, 300.0)), s);

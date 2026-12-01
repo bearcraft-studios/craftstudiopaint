@@ -37,6 +37,8 @@ pub enum Action {
     BatchFolder,
     /// The export preview's zoom buttons: 0 out, 1 in, 2 at 100 %, 3 fitted.
     PreviewZoom(u8),
+    /// A palette shown (the layer palette's menu's Show lines).
+    ShowPalette(super::layout::Palette),
     Preferences,
     About,
     Quit,

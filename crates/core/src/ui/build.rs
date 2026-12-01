@@ -10,7 +10,7 @@ use super::icons::Icon;
 use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
-use super::{APP_MENU, DOC_MENU, GROUP_MENU, SAVE_MENU, Ui, palettes};
+use super::{APP_MENU, DOC_MENU, GROUP_MENU, LAYER_MENU, SAVE_MENU, Ui, palettes};
 use crate::commands::Command;
 use crate::editor::Editor;
 use crate::touch::Touches;
@@ -147,6 +147,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
             },
         ],
         GROUP_MENU => group_menu(e),
+        LAYER_MENU => layer_menu(ui, e),
         DOC_MENU => {
             let (names, shown) = ui.doc_names();
             names
@@ -219,6 +220,60 @@ fn group_menu(e: &Editor) -> Vec<Item> {
         line("Import tool...", Action::ImportSubTool, true),
         line("Export tool(s)...", Action::ExportSubTool, drawing),
     ]
+}
+
+/// The layer palette's menu (measured): the Layer menu's lines without their keys, then the
+/// thumbnails' size and display, the bars, and the palettes to show or hide.
+fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
+    fn keyless(items: Vec<Item>) -> Vec<Item> {
+        items.into_iter().map(|i| Item { keys: "", sub: keyless(i.sub), ..i }).collect()
+    }
+    let layer = menus::TITLES.iter().position(|t| *t == "Layer").unwrap_or(4);
+    let mut v = keyless(menus::items(layer, e, ui.work.kind, ui.desktop, &file_info(ui)));
+    let line = |label: &str, action: Option<Action>, enabled: bool, checked: bool| Item {
+        label: label.to_owned(),
+        keys: "",
+        action,
+        enabled,
+        checked,
+        sub: Vec::new(),
+        separator: false,
+    };
+    let sep = || Item {
+        label: String::new(),
+        keys: "",
+        action: None,
+        enabled: false,
+        checked: false,
+        sub: Vec::new(),
+        separator: true,
+    };
+    // the thumbnails as they are (small, measured ticked; the other sizes not built)
+    let sizes = ["None", "Smallest", "Small", "Medium", "Large", "Largest"]
+        .iter()
+        .map(|s| line(s, None, *s == "Small", *s == "Small"))
+        .collect();
+    v.push(sep());
+    v.push(Item { sub: sizes, ..line("Thumbnail size", None, true, false) });
+    v.push(line("Thumbnail display settings", None, false, false));
+    v.push(line("Show properties bar", None, false, true));
+    v.push(line("Show command bar", None, false, true));
+    v.push(line("Set command bar below list", None, false, false));
+    v.push(sep());
+    use super::layout::Palette;
+    v.push(line("Hide Layer palette", None, false, false));
+    v.push(line("Show Layer Properties palette", Some(Action::ShowPalette(Palette::LayerProperty)), true, false));
+    v.push(line("Show History palette", Some(Action::ShowPalette(Palette::History)), true, false));
+    for name in [
+        "Show Search Layer palette",
+        "Show Animation cels palette",
+        "Show Align/Distribute palette",
+        "Show Layer Comps palette",
+        "Show Auto Action palette",
+    ] {
+        v.push(line(name, None, false, false));
+    }
+    v
 }
 
 /// What the File menu shows of the documents and the files used lately.
@@ -1462,9 +1517,11 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     out.rect(R::new(row.x, row.bottom() - layout::TAB_BAND, row.w, layout::TAB_BAND), th.bar);
     let menu = R::new(row.x + 1.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
     out.icon(menu, Icon::Menu, 11.0, th.icon);
-    // the tool group palette's menu (the other palettes' menus aren't built)
-    if booth.tabs.get(booth.front) == Some(&layout::Palette::ToolGroup) {
-        out.hit(menu, Hit::MenuTitle(GROUP_MENU));
+    // the tool group's and the layer palette's menus (the other palettes' menus aren't built)
+    match booth.tabs.get(booth.front) {
+        Some(&layout::Palette::ToolGroup) => out.hit(menu, Hit::MenuTitle(GROUP_MENU)),
+        Some(&layout::Palette::Layer) => out.hit(menu, Hit::MenuTitle(LAYER_MENU)),
+        _ => {}
     }
     let mut x = row.x + 18.0;
     out.clip(row);
