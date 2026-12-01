@@ -28,7 +28,9 @@ use craftstudiopaint_engine::vector::VectorStroke;
 use serde_json::{Value, json};
 
 /// The project file's extension and its first bytes.
-pub const EXTENSION: &str = "craftpaint";
+pub const EXTENSION: &str = "craft";
+/// The extension project files had before (still opened; saving one asks where, as `.craft`).
+pub const OLD_EXTENSION: &str = "craftpaint";
 const MAGIC: &[u8; 8] = b"CRAFTPNT";
 const VERSION: u32 = 1;
 /// The most a file's JSON or one picture may unpack to.
@@ -901,7 +903,7 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
 // ---- exports ----
 
 /// The document flattened as exports show it (draft layers left out), premultiplied RGBA.
-fn flattened(doc: &Document) -> Raster {
+pub(crate) fn flattened(doc: &Document) -> Raster {
     let mut d = doc.clone();
     fn hide_drafts(list: &mut [Layer]) {
         for l in list {
@@ -918,7 +920,7 @@ fn flattened(doc: &Document) -> Raster {
 }
 
 /// A raster's pixels made straight RGBA.
-fn straight(r: &Raster) -> Vec<u8> {
+pub(crate) fn straight(r: &Raster) -> Vec<u8> {
     let rect = craftstudiopaint_engine::geom::IRect { x0: 0, y0: 0, x1: r.width() as i32, y1: r.height() as i32 };
     let mut px = r.read_rect(rect);
     for p in px.as_chunks_mut::<4>().0 {

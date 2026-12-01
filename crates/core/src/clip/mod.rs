@@ -1,0 +1,1679 @@
+//! `.clip` documents: a chunked container ("CSFCHUNK") holding a header, the pictures' data
+//! chunks (each a run of compressed 256-pixel blocks), a SQLite database describing the document
+//! (the canvas, the layer tree, each picture's levels) and an end chunk.
+//!
+//! Written from the format's public descriptions and checked against files the app we match
+//! saved. The writer keeps raster layers, folders, masks and the paper (vector and text layers go
+//! in as their pictures); it writes no registry of columns (measured: files without it open with
+//! every layer editable). The reader takes the same back, and the pictures of other kinds where
+//! they were stored.
+
+mod sqlite;
+mod sqlitewrite;
+
+use std::collections::HashMap;
+
+use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, Paper};
+use craftstudiopaint_engine::raster::Raster;
+use craftstudiopaint_engine::subtool::BlendMode;
+
+use sqlite::Value;
+use sqlitewrite::NewTable;
+
+/// The file name extension.
+pub const EXTENSION: &str = "clip";
+const MAGIC: &[u8; 8] = b"CSFCHUNK";
+/// A block's side, pixels.
+const BLOCK: u32 = 256;
+/// A colour block unpacked: its opacity plane, then blue, green, red and a spare byte a pixel.
+const COLOUR_BLOCK: usize = (BLOCK * BLOCK * 5) as usize;
+const ALPHA_BLOCK: usize = (BLOCK * BLOCK) as usize;
+/// An empty block's record, bytes.
+const EMPTY_RECORD: u32 = 104;
+/// The layer types the tree marks: its root folder and the paper.
+const ROOT_TYPE: i64 = 256;
+const PAPER_TYPE: i64 = 1584;
+/// The blending mode number a folder passes its layers through by.
+const THROUGH: i64 = 30;
+/// The columns whose values name data chunks (every file lists them).
+const EXTERNAL_COLUMNS: [(&str, &str); 10] = [
+    ("Offscreen", "BlockData"),
+    ("VectorObjectList", "VectorData"),
+    ("Canvas3DModelBank", "BankData"),
+    ("Canvas3DModelLoader", "ModelData"),
+    ("Track", "TrackActionMixer"),
+    ("Track", "TrackActionMixer2"),
+    ("CanvasItemBinary", "ItemBinaryData"),
+    ("Manager3DOd", "SceneData"),
+    ("ModelData3D", "Layer3DModelData"),
+    ("TimeLapseBlob", "BlobData"),
+];
+
+/// Whether `bytes` start as a `.clip` file does.
+pub fn is_clip(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
+}
+
+// ---------------------------------------------------------------- writing
+
+/// Which kind of picture an offscreen holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plane {
+    Colour,
+    /// One byte a pixel (a mask: 255 shows).
+    Alpha,
+}
+
+/// The numbers a new file hands out.
+struct Ids {
+    next: HashMap<&'static str, i64>,
+    seed: u64,
+}
+
+impl Ids {
+    fn take(&mut self, table: &'static str) -> i64 {
+        let n = self.next.entry(table).or_insert(1);
+        let id = *n;
+        *n += 1;
+        id
+    }
+
+    fn random(&mut self) -> u64 {
+        // xorshift
+        let mut x = self.seed;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.seed = x;
+        x
+    }
+
+    /// A data chunk's name: "extrnlid" and 32 upper-case hex digits.
+    fn chunk_name(&mut self) -> String {
+        format!("extrnlid{:016X}{:016X}", self.random(), self.random())
+    }
+
+    /// A layer's id string, its groups 10-4-4-4-10 hex digits (as the app writes them).
+    fn uuid(&mut self) -> String {
+        let a = self.random();
+        let b = self.random();
+        let hex = format!("{a:016x}{b:016x}");
+        let (p1, r) = hex.split_at(10);
+        let (p2, r) = r.split_at(4);
+        let (p3, r) = r.split_at(4);
+        let (p4, r) = r.split_at(4);
+        format!("{p1}-{p2}-{p3}-{p4}-{}", r.get(..10).unwrap_or(r))
+    }
+}
+
+/// What a file being written gathers: its chunks and its tables' rows.
+struct Writer {
+    ids: Ids,
+    chunks: Vec<(String, Vec<u8>)>,
+    layers: Vec<Vec<Value>>,
+    mipmaps: Vec<Vec<Value>>,
+    infos: Vec<Vec<Value>>,
+    offscreens: Vec<Vec<Value>>,
+    thumbs: Vec<Vec<Value>>,
+    width: u32,
+    height: u32,
+}
+
+const LAYER_COLUMNS: &[(&str, &str)] = &[
+    ("_PW_ID", "INTEGER"),
+    ("MainId", "INTEGER"),
+    ("CanvasId", "INTEGER"),
+    ("LayerName", "TEXT"),
+    ("LayerType", "INTEGER"),
+    ("LayerLock", "INTEGER"),
+    ("LayerClip", "INTEGER"),
+    ("LayerMasking", "INTEGER"),
+    ("LayerOffsetX", "INTEGER"),
+    ("LayerOffsetY", "INTEGER"),
+    ("LayerRenderOffscrOffsetX", "INTEGER"),
+    ("LayerRenderOffscrOffsetY", "INTEGER"),
+    ("LayerMaskOffsetX", "INTEGER"),
+    ("LayerMaskOffsetY", "INTEGER"),
+    ("LayerMaskOffscrOffsetX", "INTEGER"),
+    ("LayerMaskOffscrOffsetY", "INTEGER"),
+    ("LayerOpacity", "INTEGER"),
+    ("LayerComposite", "INTEGER"),
+    ("LayerUsePaletteColor", "INTEGER"),
+    ("LayerNoticeablePaletteColor", "INTEGER"),
+    ("LayerPaletteRed", "INTEGER"),
+    ("LayerPaletteGreen", "INTEGER"),
+    ("LayerPaletteBlue", "INTEGER"),
+    ("LayerFolder", "INTEGER"),
+    ("LayerVisibility", "INTEGER"),
+    ("LayerSelect", "INTEGER"),
+    ("LayerNextIndex", "INTEGER"),
+    ("LayerFirstChildIndex", "INTEGER"),
+    ("LayerUuid", "TEXT"),
+    ("LayerRenderMipmap", "INTEGER"),
+    ("LayerLayerMaskMipmap", "INTEGER"),
+    ("LayerRenderThumbnail", "INTEGER"),
+    ("LayerLayerMaskThumbnail", "INTEGER"),
+    ("DrawColorMainRed", "INTEGER"),
+    ("DrawColorMainGreen", "INTEGER"),
+    ("DrawColorMainBlue", "INTEGER"),
+    ("DrawColorEnable", "INTEGER"),
+    ("DrawToRenderOffscreenType", "INTEGER"),
+    ("SpecialRenderType", "INTEGER"),
+    ("DrawToRenderMipmapType", "INTEGER"),
+    ("MoveOffsetAndExpandType", "INTEGER"),
+    ("FixOffsetAndExpandType", "INTEGER"),
+    ("RenderBoundForLayerMoveType", "INTEGER"),
+    ("SetRenderThumbnailInfoType", "INTEGER"),
+    ("DrawRenderThumbnailType", "INTEGER"),
+    ("LayerColorTypeIndex", "INTEGER"),
+    ("LayerColorTypeBlackChecked", "INTEGER"),
+    ("LayerColorTypeWhiteChecked", "INTEGER"),
+    ("OutputAttribute", "INTEGER"),
+];
+
+/// A layer row's column `name`'s place.
+fn col(name: &str) -> usize {
+    LAYER_COLUMNS.iter().position(|(n, _)| *n == name).unwrap_or(0)
+}
+
+/// A colour channel as the file keeps it: the byte repeated through 32 bits.
+fn channel(v: f32) -> i64 {
+    let b = (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    i64::from(b * 0x0101_0101)
+}
+
+/// How many levels a picture keeps: halved until its blocks make one, then once more (measured:
+/// 3 for 300 × 200, 5 for 1600 × 1200).
+fn level_count(w: u32, h: u32) -> u32 {
+    let (mut w, mut h, mut n) = (w.max(1), h.max(1), 1);
+    while w.div_ceil(BLOCK) > 1 || h.div_ceil(BLOCK) > 1 {
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        n += 1;
+    }
+    n + 1
+}
+
+fn utf16_name(out: &mut Vec<u8>, name: &str) {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    out.extend_from_slice(&(units.len() as u32).to_be_bytes());
+    for u in units {
+        out.extend_from_slice(&u.to_be_bytes());
+    }
+}
+
+fn be32s(out: &mut Vec<u8>, values: &[u32]) {
+    for v in values {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+}
+
+/// An offscreen's description: its size and blocks, its pixel format, what an unstored block
+/// holds, and each block record's length.
+fn attribute(plane: Plane, w: u32, h: u32, init: &[u32], sizes: &[u32]) -> Vec<u8> {
+    let (bw, bh) = (w.div_ceil(BLOCK).max(1), h.div_ceil(BLOCK).max(1));
+    let format: [u32; 16] = match plane {
+        Plane::Colour => [33, 1, 4, 5, 65536, 4, 1024, 1, 256, 65536, 256, 256, 8, 8, 0, 0],
+        Plane::Alpha => [1, 1, 0, 1, 0, 0, 0, 1, 256, 0, 256, 256, 8, 8, 0, 0],
+    };
+    let mut param = Vec::new();
+    utf16_name(&mut param, "Parameter");
+    be32s(&mut param, &[w, h, bw, bh]);
+    be32s(&mut param, &format);
+    let mut ini = Vec::new();
+    utf16_name(&mut ini, "InitColor");
+    be32s(&mut ini, init);
+    let mut blocks = Vec::new();
+    utf16_name(&mut blocks, "BlockSize");
+    be32s(&mut blocks, &[12, sizes.len() as u32, 4]);
+    be32s(&mut blocks, sizes);
+    let mut out = Vec::new();
+    be32s(&mut out, &[16, param.len() as u32, ini.len() as u32, blocks.len() as u32]);
+    out.extend(param);
+    out.extend(ini);
+    out.extend(blocks);
+    out
+}
+
+/// Adler-32 of `data`.
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for chunk in data.chunks(5552) {
+        for &x in chunk {
+            a += u32::from(x);
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    (b << 16) | a
+}
+
+/// One block's record (its pixels `unpacked`, if any) and its checksum.
+fn block_record(index: u32, unpacked_len: usize, unpacked: Option<&[u8]>) -> (Vec<u8>, u32) {
+    let mut body = Vec::new();
+    utf16_name(&mut body, "BlockDataBeginChunk");
+    be32s(&mut body, &[index, unpacked_len as u32, BLOCK, BLOCK, u32::from(unpacked.is_some())]);
+    let mut sum = 0;
+    if let Some(data) = unpacked {
+        let z = miniz_oxide::deflate::compress_to_vec_zlib(data, 1);
+        let mut le = (z.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(&(z.len() as u32 + 4).to_be_bytes());
+        body.extend_from_slice(&le);
+        body.extend_from_slice(&z);
+        le.extend_from_slice(&z);
+        sum = adler32(&le);
+    }
+    utf16_name(&mut body, "BlockDataEndChunk");
+    let mut rec = ((body.len() + 4) as u32).to_be_bytes().to_vec();
+    rec.extend(body);
+    (rec, sum)
+}
+
+/// A data chunk's payload of `blocks` (each unpacked, or none) and each record's length.
+fn block_stream(blocks: &[Option<Vec<u8>>], unpacked_len: usize) -> (Vec<u8>, Vec<u32>) {
+    let mut out = Vec::new();
+    let mut sizes = Vec::with_capacity(blocks.len());
+    let mut sums = Vec::with_capacity(blocks.len());
+    for (i, b) in blocks.iter().enumerate() {
+        let (rec, sum) = block_record(i as u32, unpacked_len, b.as_deref());
+        sizes.push(rec.len() as u32);
+        sums.push(sum);
+        out.extend(rec);
+    }
+    let n = blocks.len() as u32;
+    utf16_name(&mut out, "BlockStatus");
+    be32s(&mut out, &[12, n, 4]);
+    be32s(&mut out, &vec![1; blocks.len()]);
+    utf16_name(&mut out, "BlockCheckSum");
+    be32s(&mut out, &[12, n, 4]);
+    be32s(&mut out, &sums);
+    (out, sizes)
+}
+
+/// The colour blocks of a picture (premultiplied RGBA): opacity plane, then blue, green, red
+/// and a spare byte, straight; a block with nothing painted is none.
+fn colour_blocks(r: &Raster) -> Vec<Option<Vec<u8>>> {
+    let (w, h) = (r.width(), r.height());
+    let (bw, bh) = (w.div_ceil(BLOCK).max(1), h.div_ceil(BLOCK).max(1));
+    let mut out = Vec::with_capacity((bw * bh) as usize);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let mut data = vec![0u8; COLOUR_BLOCK];
+            let mut any = false;
+            for y in 0..BLOCK {
+                for x in 0..BLOCK {
+                    let (cx, cy) = (bx * BLOCK + x, by * BLOCK + y);
+                    if cx >= w || cy >= h {
+                        continue;
+                    }
+                    let [pr, pg, pb, a] = r.pixel(cx, cy);
+                    if a == 0 {
+                        continue;
+                    }
+                    any = true;
+                    let un = |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                    let k = (y * BLOCK + x) as usize;
+                    if let Some(s) = data.get_mut(k) {
+                        *s = a;
+                    }
+                    let at = ALPHA_BLOCK + k * 4;
+                    if let Some(s) = data.get_mut(at..at + 4) {
+                        s.copy_from_slice(&[un(pb), un(pg), un(pr), 0]);
+                    }
+                }
+            }
+            out.push(any.then_some(data));
+        }
+    }
+    out
+}
+
+/// A mask's blocks: 255 where it shows; a block showing everything is none (the offscreen's
+/// unstored blocks show).
+fn mask_blocks(hidden: &Raster) -> Vec<Option<Vec<u8>>> {
+    let (w, h) = (hidden.width(), hidden.height());
+    let (bw, bh) = (w.div_ceil(BLOCK).max(1), h.div_ceil(BLOCK).max(1));
+    let mut out = Vec::with_capacity((bw * bh) as usize);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let mut data = vec![255u8; ALPHA_BLOCK];
+            let mut any = false;
+            for y in 0..BLOCK {
+                for x in 0..BLOCK {
+                    let (cx, cy) = (bx * BLOCK + x, by * BLOCK + y);
+                    if cx >= w || cy >= h {
+                        continue;
+                    }
+                    let hide = hidden.pixel(cx, cy)[3];
+                    if hide > 0 {
+                        any = true;
+                        if let Some(s) = data.get_mut((y * BLOCK + x) as usize) {
+                            *s = 255 - hide;
+                        }
+                    }
+                }
+            }
+            out.push(any.then_some(data));
+        }
+    }
+    out
+}
+
+/// What an offscreen's unstored blocks hold: clear (pictures), shown (masks), the paper's.
+#[derive(Clone, Copy)]
+enum Init {
+    Clear,
+    Shown,
+    Paper,
+}
+
+impl Init {
+    fn words(self) -> Vec<u32> {
+        match self {
+            Init::Clear => vec![20, 0, 0, 0, 4],
+            Init::Shown => vec![20, 1, 0xFFFF_FFFF, 0, 4],
+            Init::Paper => vec![20, 1, 0xFFFF_FFFF, 4, 4, 0, 0, 0, 0],
+        }
+    }
+}
+
+impl Writer {
+    /// An offscreen of `w` × `h` for layer `layer`, its blocks stored in a chunk when given.
+    fn offscreen(
+        &mut self,
+        layer: i64,
+        plane: Plane,
+        w: u32,
+        h: u32,
+        init: Init,
+        blocks: Option<Vec<Option<Vec<u8>>>>,
+    ) -> i64 {
+        let id = self.ids.take("Offscreen");
+        let name = self.ids.chunk_name();
+        let count = (w.div_ceil(BLOCK).max(1) * h.div_ceil(BLOCK).max(1)) as usize;
+        let sizes = match blocks {
+            Some(b) => {
+                let len = if plane == Plane::Colour { COLOUR_BLOCK } else { ALPHA_BLOCK };
+                let (payload, sizes) = block_stream(&b, len);
+                self.chunks.push((name.clone(), payload));
+                sizes
+            }
+            None => vec![EMPTY_RECORD; count],
+        };
+        let attr = attribute(plane, w, h, &init.words(), &sizes);
+        self.offscreens.push(vec![
+            Value::Int(id),
+            Value::Int(id),
+            Value::Int(1),
+            Value::Int(layer),
+            Value::Blob(attr),
+            Value::Blob(name.into_bytes()),
+        ]);
+        id
+    }
+
+    /// A picture's levels (the full-size one's blocks stored when given); its pyramid's id.
+    fn pyramid(&mut self, layer: i64, plane: Plane, init: Init, full: Option<Vec<Option<Vec<u8>>>>) -> i64 {
+        let n = level_count(self.width, self.height);
+        let infos: Vec<i64> = (0..n).map(|_| self.ids.take("MipmapInfo")).collect();
+        let mut full = full;
+        for (k, &info) in infos.iter().enumerate() {
+            let (w, h) = ((self.width >> k).max(1), (self.height >> k).max(1));
+            let off = self.offscreen(layer, plane, w, h, init, if k == 0 { full.take() } else { None });
+            let next = infos.get(k + 1).copied().unwrap_or(0);
+            self.infos.push(vec![
+                Value::Int(info),
+                Value::Int(info),
+                Value::Int(1),
+                Value::Int(layer),
+                Value::Real(100.0 / f64::from(1u32 << k)),
+                Value::Int(off),
+                Value::Int(next),
+            ]);
+        }
+        let id = self.ids.take("Mipmap");
+        self.mipmaps.push(vec![
+            Value::Int(id),
+            Value::Int(id),
+            Value::Int(1),
+            Value::Int(layer),
+            Value::Int(i64::from(n)),
+            Value::Int(infos.first().copied().unwrap_or(0)),
+        ]);
+        id
+    }
+
+    /// A layer's thumbnail (512 × 512, its blocks clear and marked to be drawn again).
+    fn thumbnail(&mut self, layer: i64, paper: Option<Rgba>) -> i64 {
+        let off = self.offscreen(layer, Plane::Colour, 512, 512, Init::Clear, Some(vec![None; 4]));
+        let id = self.ids.take("LayerThumbnail");
+        let mut row = vec![Value::Int(id), Value::Int(id), Value::Int(1), Value::Int(layer)];
+        // the refresh counters: higher than the app's own, so it draws the thumbnail again
+        row.extend((0..14).map(|_| Value::Int(50)));
+        let (use_colour, colour) = match paper {
+            Some(c) => (1, [channel(c.r), channel(c.g), channel(c.b)]),
+            None => (0, [0, 0, 0]),
+        };
+        row.extend([
+            Value::Int(0),
+            Value::Int(-1),
+            Value::Int(i64::from(self.width)),
+            Value::Int(i64::from(self.height)),
+            Value::Int(use_colour),
+            Value::Int(colour[0]),
+            Value::Int(colour[1]),
+            Value::Int(colour[2]),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(0),
+            Value::Int(off),
+            Value::Int(0),
+            Value::Int(1),
+            Value::Int(1),
+            Value::Int(0),
+            Value::Int(1),
+            Value::Int(1),
+            Value::Int(1),
+            Value::Int(0x8000_0000),
+            Value::Int(0x8000_0000),
+            Value::Int(0),
+            Value::Int(0x8000_0000),
+            Value::Int(1),
+            Value::Int(1),
+        ]);
+        self.thumbs.push(row);
+        id
+    }
+
+    /// A row for the layer table with its settings, ids and links filled in later.
+    fn layer_row(&mut self, id: i64, name: &str, kind: i64) -> Vec<Value> {
+        let mut row = vec![Value::Null; LAYER_COLUMNS.len()];
+        let uuid = self.ids.uuid();
+        let mut set = |c: &str, v: Value| {
+            if let Some(slot) = row.get_mut(col(c)) {
+                *slot = v;
+            }
+        };
+        set("_PW_ID", Value::Int(id));
+        set("MainId", Value::Int(id));
+        set("CanvasId", Value::Int(1));
+        set("LayerName", Value::Text(name.to_owned()));
+        set("LayerType", Value::Int(kind));
+        for c in [
+            "LayerLock",
+            "LayerClip",
+            "LayerMasking",
+            "LayerOffsetX",
+            "LayerOffsetY",
+            "LayerRenderOffscrOffsetX",
+            "LayerRenderOffscrOffsetY",
+            "LayerMaskOffsetX",
+            "LayerMaskOffsetY",
+            "LayerMaskOffscrOffsetX",
+            "LayerMaskOffscrOffsetY",
+            "LayerComposite",
+            "LayerUsePaletteColor",
+            "LayerNoticeablePaletteColor",
+            "LayerPaletteRed",
+            "LayerPaletteGreen",
+            "LayerPaletteBlue",
+            "LayerFolder",
+            "LayerSelect",
+            "LayerNextIndex",
+            "LayerFirstChildIndex",
+            "LayerLayerMaskMipmap",
+            "LayerLayerMaskThumbnail",
+        ] {
+            set(c, Value::Int(0));
+        }
+        set("LayerOpacity", Value::Int(256));
+        set("LayerVisibility", Value::Int(1));
+        set("LayerUuid", Value::Text(uuid));
+        row
+    }
+
+    /// Writes `layers` (bottom to top) under folder row `parent`; returns the first one's id.
+    fn layer_list(&mut self, doc: &Document, layers: &[Layer]) -> i64 {
+        let mut ids = Vec::new();
+        for l in layers {
+            ids.push(self.layer(doc, l));
+        }
+        // each layer's next sibling
+        for pair in ids.windows(2) {
+            if let [a, b] = pair
+                && let Some(row) = self.layers.iter_mut().find(|r| r.get(col("MainId")) == Some(&Value::Int(*a)))
+                && let Some(slot) = row.get_mut(col("LayerNextIndex"))
+            {
+                *slot = Value::Int(*b);
+            }
+        }
+        ids.first().copied().unwrap_or(0)
+    }
+
+    /// Writes layer `l` (a folder with what it holds); returns its id.
+    fn layer(&mut self, doc: &Document, l: &Layer) -> i64 {
+        let id = self.ids.take("Layer");
+        let folder = l.kind == LayerKind::Folder;
+        let masked = l.mask.is_some();
+        let kind = if folder { 0 } else { 1 } + if masked { 2 } else { 0 };
+        let mut row = self.layer_row(id, &l.name, kind);
+        let set = |row: &mut Vec<Value>, c: &str, v: i64| {
+            if let Some(slot) = row.get_mut(col(c)) {
+                *slot = Value::Int(v);
+            }
+        };
+        set(&mut row, "LayerOpacity", (l.opacity.clamp(0.0, 1.0) * 256.0).round() as i64);
+        set(
+            &mut row,
+            "LayerComposite",
+            match l.blend {
+                LayerBlend::Through => THROUGH,
+                LayerBlend::Mode(m) => i64::from(m.code()),
+            },
+        );
+        set(&mut row, "LayerClip", i64::from(l.clip));
+        set(&mut row, "LayerLock", i64::from(l.locked) | if l.lock_alpha { 16 } else { 0 });
+        let mask_on = l.mask.as_ref().is_some_and(|m| m.enabled);
+        set(&mut row, "LayerVisibility", i64::from(l.visible) | if mask_on { 2 } else { 0 });
+        let linked = l.mask.as_ref().is_some_and(|m| m.linked);
+        set(&mut row, "LayerSelect", if linked { 256 } else { 0 });
+        set(&mut row, "LayerMasking", if folder { 32 } else { 0 } | i64::from(masked));
+        if l.draft {
+            set(&mut row, "OutputAttribute", 1);
+        }
+        if folder {
+            set(&mut row, "LayerFolder", 1);
+            let render = self.pyramid(id, Plane::Colour, Init::Clear, None);
+            set(&mut row, "LayerRenderMipmap", render);
+            let thumb = self.thumbnail(id, None);
+            set(&mut row, "LayerRenderThumbnail", thumb);
+        } else {
+            set(&mut row, "LayerColorTypeIndex", 0);
+            set(&mut row, "LayerColorTypeBlackChecked", 1);
+            set(&mut row, "LayerColorTypeWhiteChecked", 1);
+            let picture = own_picture(doc, l);
+            let render = self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture)));
+            set(&mut row, "LayerRenderMipmap", render);
+            let thumb = self.thumbnail(id, None);
+            set(&mut row, "LayerRenderThumbnail", thumb);
+        }
+        if let Some(m) = &l.mask {
+            let mask = self.pyramid(id, Plane::Alpha, Init::Shown, Some(mask_blocks(&m.hidden)));
+            set(&mut row, "LayerLayerMaskMipmap", mask);
+            let thumb = self.thumbnail(id, None);
+            set(&mut row, "LayerLayerMaskThumbnail", thumb);
+        }
+        self.layers.push(row);
+        if folder {
+            let first = self.layer_list(doc, &l.children);
+            if let Some(row) = self.layers.iter_mut().find(|r| r.get(col("MainId")) == Some(&Value::Int(id)))
+                && let Some(slot) = row.get_mut(col("LayerFirstChildIndex"))
+            {
+                *slot = Value::Int(first);
+            }
+        }
+        id
+    }
+}
+
+/// A layer's own picture (premultiplied, the document's size): its pixels, a fill's or a
+/// gradient's colours; its mask kept apart.
+fn own_picture(doc: &Document, l: &Layer) -> Raster {
+    match l.kind {
+        LayerKind::Fill | LayerKind::Gradient => {
+            let mut r = Raster::new(doc.width, doc.height);
+            for y in 0..doc.height {
+                for x in 0..doc.width {
+                    let px = match l.kind {
+                        LayerKind::Fill => {
+                            let c = l.fill;
+                            [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+                        }
+                        _ => l.gradient.as_ref().map_or([0.0; 4], |g| g.at(x, y)),
+                    };
+                    if px[3] > 0.0 {
+                        r.set_pixel(x, y, px.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+                    }
+                }
+            }
+            r
+        }
+        _ => l.pixels.clone(),
+    }
+}
+
+/// The preview the file opens with: the picture halved until it fits 2048 pixels, as PNG.
+fn preview(doc: &Document) -> (u32, u32, Vec<u8>) {
+    let picture = crate::files::flattened(doc);
+    let mut rgba = crate::files::straight(&picture);
+    let (mut w, mut h) = (picture.width(), picture.height());
+    while w.max(h) > 2048 {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut next = vec![0u8; nw as usize * nh as usize * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let i = (((y * 2 + dy).min(h - 1) * w + (x * 2 + dx).min(w - 1)) * 4 + c) as usize;
+                        sum += u32::from(rgba.get(i).copied().unwrap_or(0));
+                    }
+                    if let Some(s) = next.get_mut(((y * nw + x) * 4 + c) as usize) {
+                        *s = ((sum + 2) / 4) as u8;
+                    }
+                }
+            }
+        }
+        rgba = next;
+        w = nw;
+        h = nh;
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        if let Ok(mut wr) = enc.write_header() {
+            let _ = wr.write_image_data(&rgba);
+        }
+    }
+    (w, h, out)
+}
+
+/// The CREATE statement of a table of ours: the row id, then each column.
+fn create(name: &str, columns: &[(&str, &str)]) -> String {
+    let cols: Vec<String> = columns
+        .iter()
+        .map(|(c, t)| {
+            if *c == "_PW_ID" {
+                "_PW_ID INTEGER PRIMARY KEY AUTOINCREMENT".to_owned()
+            } else {
+                format!("{c} {t} DEFAULT NULL")
+            }
+        })
+        .collect();
+    format!("CREATE TABLE {name}({})", cols.join(", "))
+}
+
+/// `doc` as a `.clip` file (`chosen`: the layer chosen).
+pub fn write(doc: &Document, chosen: LayerId) -> Vec<u8> {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64)
+        ^ (u64::from(doc.width) << 32)
+        ^ u64::from(doc.height)
+        | 1;
+    let mut w = Writer {
+        ids: Ids { next: HashMap::new(), seed },
+        chunks: Vec::new(),
+        layers: Vec::new(),
+        mipmaps: Vec::new(),
+        infos: Vec::new(),
+        offscreens: Vec::new(),
+        thumbs: Vec::new(),
+        width: doc.width,
+        height: doc.height,
+    };
+    // the root folder first (it holds the tree), then the paper, then the layers bottom to top
+    let root = w.ids.take("Layer");
+    let mut root_row = w.layer_row(root, "", ROOT_TYPE);
+    let root_render = w.pyramid(root, Plane::Colour, Init::Clear, None);
+    let root_thumb = w.thumbnail(root, None);
+    for (c, v) in [
+        ("LayerFolder", 1),
+        ("LayerMasking", 32),
+        ("LayerRenderMipmap", root_render),
+        ("LayerRenderThumbnail", root_thumb),
+    ] {
+        if let Some(slot) = root_row.get_mut(col(c)) {
+            *slot = Value::Int(v);
+        }
+    }
+    w.layers.push(root_row);
+    let mut first_ids = Vec::new();
+    if doc.paper.present {
+        let id = w.ids.take("Layer");
+        let mut row = w.layer_row(id, "Paper", PAPER_TYPE);
+        let render = w.pyramid(id, Plane::Colour, Init::Paper, None);
+        let thumb = w.thumbnail(id, Some(doc.paper.colour));
+        let c = doc.paper.colour;
+        for (name, v) in [
+            ("LayerVisibility", i64::from(doc.paper.visible)),
+            ("LayerRenderMipmap", render),
+            ("LayerRenderThumbnail", thumb),
+            ("DrawColorMainRed", channel(c.r)),
+            ("DrawColorMainGreen", channel(c.g)),
+            ("DrawColorMainBlue", channel(c.b)),
+            ("DrawColorEnable", 1),
+            ("DrawToRenderOffscreenType", 61),
+            ("SpecialRenderType", 20),
+            ("DrawToRenderMipmapType", 31),
+            ("MoveOffsetAndExpandType", 31),
+            ("FixOffsetAndExpandType", 31),
+            ("RenderBoundForLayerMoveType", 31),
+            ("SetRenderThumbnailInfoType", 31),
+            ("DrawRenderThumbnailType", 31),
+        ] {
+            if let Some(slot) = row.get_mut(col(name)) {
+                *slot = Value::Int(v);
+            }
+        }
+        w.layers.push(row);
+        first_ids.push(id);
+    }
+    // the layers' ids are handed out in the order written: the chosen one's found by name and
+    // place afterwards
+    let before = w.layers.len();
+    let first_layer = w.layer_list(doc, &doc.layers);
+    if let Some(&paper) = first_ids.first()
+        && let Some(row) = w.layers.iter_mut().find(|r| r.get(col("MainId")) == Some(&Value::Int(paper)))
+        && let Some(slot) = row.get_mut(col("LayerNextIndex"))
+    {
+        *slot = Value::Int(first_layer);
+    }
+    let first_child = first_ids.first().copied().unwrap_or(first_layer);
+    if let Some(slot) = w.layers.first_mut().and_then(|r| r.get_mut(col("LayerFirstChildIndex"))) {
+        *slot = Value::Int(first_child);
+    }
+    // the chosen layer: the same place in the written order as in the document's
+    let mut order = Vec::new();
+    preorder(&doc.layers, &mut order);
+    let written: Vec<i64> =
+        w.layers.iter().skip(before).filter_map(|r| r.get(col("MainId")).and_then(Value::as_int)).collect();
+    let current =
+        order.iter().position(|&id| id == chosen).and_then(|i| written.get(i).copied()).unwrap_or(first_layer);
+
+    let (pw, ph, png) = preview(doc);
+    // the container: the chunks after a header, then the database
+    let mut chunk_rows = Vec::new();
+    let mut body = Vec::new();
+    let mut offset = 24 + 16 + 40;
+    for (name, payload) in &w.chunks {
+        chunk_rows.push(vec![Value::Text(name.clone()), Value::Int(offset as i64)]);
+        let mut c = Vec::with_capacity(payload.len() + 72);
+        c.extend_from_slice(b"CHNKExta");
+        c.extend_from_slice(&((56 + payload.len()) as u64).to_be_bytes());
+        c.extend_from_slice(&40u64.to_be_bytes());
+        c.extend_from_slice(name.as_bytes());
+        c.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        c.extend_from_slice(payload);
+        offset += c.len();
+        body.extend(c);
+    }
+    let db = database(doc, &w, root, current, chunk_rows, (pw, ph, png));
+    let sqli_at = 24 + 16 + 40 + body.len();
+    let mut out = Vec::with_capacity(sqli_at + db.len() + 32);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&0u64.to_be_bytes());
+    out.extend_from_slice(&24u64.to_be_bytes());
+    out.extend_from_slice(b"CHNKHead");
+    out.extend_from_slice(&40u64.to_be_bytes());
+    out.extend_from_slice(&256u64.to_be_bytes());
+    out.extend_from_slice(&(sqli_at as u64).to_be_bytes());
+    out.extend_from_slice(&16u64.to_be_bytes());
+    out.extend_from_slice(&w.ids.random().to_be_bytes());
+    out.extend_from_slice(&w.ids.random().to_be_bytes());
+    out.extend(body);
+    out.extend_from_slice(b"CHNKSQLi");
+    out.extend_from_slice(&(db.len() as u64).to_be_bytes());
+    out.extend(db);
+    out.extend_from_slice(b"CHNKFoot");
+    out.extend_from_slice(&0u64.to_be_bytes());
+    let total = out.len() as u64;
+    if let Some(s) = out.get_mut(8..16) {
+        s.copy_from_slice(&total.to_be_bytes());
+    }
+    out
+}
+
+/// The ids of `layers` as they are written: each, then what it holds.
+fn preorder(layers: &[Layer], out: &mut Vec<LayerId>) {
+    for l in layers {
+        out.push(l.id);
+        preorder(&l.children, out);
+    }
+}
+
+/// The database of a file being written.
+fn database(
+    doc: &Document,
+    w: &Writer,
+    root: i64,
+    current: i64,
+    chunk_rows: Vec<Vec<Value>>,
+    (pw, ph, png): (u32, u32, Vec<u8>),
+) -> Vec<u8> {
+    let int = Value::Int;
+    let project_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("ProjectInternalVersion", "TEXT"),
+        ("ProjectName", "TEXT"),
+        ("ProjectCanvas", "INTEGER"),
+        ("ProjectItemBank", "INTEGER"),
+        ("ProjectCutBank", "INTEGER"),
+        ("ProjectRootCanvasNode", "INTEGER"),
+    ];
+    let bank_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("ModelBankMainIndex", "INTEGER"),
+        ("BankRootItemMainIndex", "INTEGER"),
+    ];
+    let item_cols = [("_PW_ID", "INTEGER")];
+    let canvas_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("CanvasUnit", "INTEGER"),
+        ("CanvasWidth", "REAL"),
+        ("CanvasHeight", "REAL"),
+        ("CanvasResolution", "REAL"),
+        ("CanvasChannelBytes", "INTEGER"),
+        ("CanvasDefaultChannelOrder", "INTEGER"),
+        ("CanvasRootFolder", "INTEGER"),
+        ("CanvasCurrentLayer", "INTEGER"),
+        ("CanvasDoSimulateColor", "INTEGER"),
+        ("CanvasDefaultColorTypeIndex", "INTEGER"),
+        ("CanvasDefaultColorBlackChecked", "INTEGER"),
+        ("CanvasDefaultColorWhiteChecked", "INTEGER"),
+        ("CanvasDefaultToneLine", "REAL"),
+        ("CanvasDoublePage", "INTEGER"),
+        ("CanvasRenderMipmapForceSaved", "INTEGER"),
+    ];
+    let preview_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("CanvasId", "INTEGER"),
+        ("ImageType", "INTEGER"),
+        ("ImageWidth", "INTEGER"),
+        ("ImageHeight", "INTEGER"),
+        ("ImageData", "BLOB"),
+    ];
+    let mipmap_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("CanvasId", "INTEGER"),
+        ("LayerId", "INTEGER"),
+        ("MipmapCount", "INTEGER"),
+        ("BaseMipmapInfo", "INTEGER"),
+    ];
+    let info_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("CanvasId", "INTEGER"),
+        ("LayerId", "INTEGER"),
+        ("ThisScale", "REAL"),
+        ("Offscreen", "INTEGER"),
+        ("NextIndex", "INTEGER"),
+    ];
+    let offscreen_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("CanvasId", "INTEGER"),
+        ("LayerId", "INTEGER"),
+        ("Attribute", "BLOB"),
+        ("BlockData", "BLOB"),
+    ];
+    let thumb_names = [
+        "ThumbnailSmallerNeedRefresh",
+        "ThumbnailSmallNeedRefresh",
+        "ThumbnailMiddleNeedRefresh",
+        "ThumbnailLargeNeedRefresh",
+        "ThumbnailLargerNeedRefresh",
+        "ThumbnailMiddle2xNeedRefresh",
+        "ThumbnailLarger2xNeedRefresh",
+        "ThumbnailSmallerNeedRefresh1",
+        "ThumbnailSmallNeedRefresh1",
+        "ThumbnailMiddleNeedRefresh1",
+        "ThumbnailLargeNeedRefresh1",
+        "ThumbnailLargerNeedRefresh1",
+        "ThumbnailMiddle2xNeedRefresh1",
+        "ThumbnailLarger2xNeedRefresh1",
+        "ThumbnailDrewMode",
+        "ThumbnailFixMode",
+        "ThumbnailCanvasWidth",
+        "ThumbnailCanvasHeight",
+        "ThumbnailUseDrawColor",
+        "ThumbnailMainColorRed",
+        "ThumbnailMainColorGreen",
+        "ThumbnailMainColorBlue",
+        "ThumbnailSubColorRed",
+        "ThumbnailSubColorGreen",
+        "ThumbnailSubColorBlue",
+        "ThumbnailOffscreen",
+        "ThumbnailColorTypeIndex",
+        "ThumbnailColorTypeBlack",
+        "ThumbnailColorTypeWhite",
+        "ThumbnailPrewviewColorTypeIndex",
+        "ThumbnailPrewviewColorTypeBlack",
+        "ThumbnailPrewviewColorTypeWhite",
+        "ThumbnailPrewviewColorTypeOpacity",
+        "ThumbnailPrewviewColorTypeImage",
+        "ThumbnailPrewviewColorTypeAlpha",
+        "ThumbnailPrewviewMaskBinarize",
+        "ThumbnailPrewviewMaskThreshold",
+        "ThumbnailDrewUseCanvasAspect0",
+        "ThumbnailDrewUseCanvasAspect1",
+    ];
+    let mut thumb_cols =
+        vec![("_PW_ID", "INTEGER"), ("MainId", "INTEGER"), ("CanvasId", "INTEGER"), ("LayerId", "INTEGER")];
+    thumb_cols.extend(thumb_names.iter().map(|n| (*n, "INTEGER")));
+    let cut_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("FirstTimeLine", "INTEGER"),
+        ("FirstScenario", "INTEGER"),
+        ("CurrentIndex", "INTEGER"),
+        ("Enable", "INTEGER"),
+    ];
+    let ext_cols = [("TableName", "TEXT"), ("ColumnName", "TEXT")];
+    let chunk_cols = [("ExternalID", "BLOB"), ("Offset", "INTEGER")];
+    let removed_cols = [("ExternalID", "BLOB")];
+    let seq_cols = [("name", ""), ("seq", "")];
+
+    let project =
+        vec![vec![int(1), Value::Text("1.1.0".into()), Value::Text("1".into()), int(1), int(1), int(2), int(0)]];
+    let canvas = vec![vec![
+        int(1),
+        int(1),
+        int(0),
+        Value::Real(f64::from(doc.width)),
+        Value::Real(f64::from(doc.height)),
+        Value::Real(f64::from(doc.dpi)),
+        int(1),
+        int(33),
+        int(root),
+        int(current),
+        int(0),
+        int(0),
+        int(1),
+        int(1),
+        Value::Real(60.0),
+        int(0),
+        int(0),
+    ]];
+    let preview = vec![vec![int(1), int(1), int(1), int(1), int(i64::from(pw)), int(i64::from(ph)), Value::Blob(png)]];
+    let ext: Vec<Vec<Value>> =
+        EXTERNAL_COLUMNS.iter().map(|(t, c)| vec![Value::Text((*t).into()), Value::Text((*c).into())]).collect();
+
+    let names_and_rows: Vec<(&str, Vec<Vec<Value>>)> = vec![
+        ("Project", project),
+        ("CanvasItemBank", vec![vec![int(1), int(1), int(0), int(0)]]),
+        ("CanvasItem", Vec::new()),
+        ("Canvas", canvas),
+        ("CanvasPreview", preview),
+        ("Layer", w.layers.clone()),
+        ("Mipmap", w.mipmaps.clone()),
+        ("MipmapInfo", w.infos.clone()),
+        ("Offscreen", w.offscreens.clone()),
+        ("LayerThumbnail", w.thumbs.clone()),
+        ("AnimationCutBank", vec![vec![int(1), int(2), int(0), int(0), int(0), int(0)]]),
+    ];
+    // the row-id counters of the tables numbering their own rows
+    let seq: Vec<Vec<Value>> = names_and_rows
+        .iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(n, rows)| vec![Value::Text((*n).into()), int(rows.len() as i64)])
+        .collect();
+    let sqls: Vec<(String, Option<String>)> = names_and_rows
+        .iter()
+        .map(|(n, _)| {
+            let cols: &[(&str, &str)] = match *n {
+                "Project" => &project_cols,
+                "CanvasItemBank" => &bank_cols,
+                "CanvasItem" => &item_cols,
+                "Canvas" => &canvas_cols,
+                "CanvasPreview" => &preview_cols,
+                "Layer" => LAYER_COLUMNS,
+                "Mipmap" => &mipmap_cols,
+                "MipmapInfo" => &info_cols,
+                "Offscreen" => &offscreen_cols,
+                "LayerThumbnail" => &thumb_cols,
+                _ => &cut_cols,
+            };
+            let index =
+                (*n != "Project" && *n != "CanvasItem").then(|| format!("CREATE INDEX 'idx{n}' on {n}(MainId)"));
+            (create(n, cols), index)
+        })
+        .collect();
+    let index_names: Vec<String> = names_and_rows.iter().map(|(n, _)| format!("idx{n}")).collect();
+    let ext_sql = "CREATE TABLE ExternalTableAndColumnName(TableName TEXT, ColumnName TEXT)".to_owned();
+    let removed_sql = "CREATE TABLE RemovedExternal(ExternalID BLOB)".to_owned();
+    let chunk_sql = "CREATE TABLE ExternalChunk(ExternalID BLOB, Offset INTEGER)".to_owned();
+    let seq_sql = "CREATE TABLE sqlite_sequence(name,seq)".to_owned();
+    let mut tables: Vec<NewTable> = vec![
+        NewTable { sql: Some(&ext_sql), ..NewTable::new("ExternalTableAndColumnName", &ext_cols, &[], ext) },
+        NewTable { sql: Some(&removed_sql), ..NewTable::new("RemovedExternal", &removed_cols, &[], Vec::new()) },
+        NewTable { sql: Some(&chunk_sql), ..NewTable::new("ExternalChunk", &chunk_cols, &[], chunk_rows) },
+    ];
+    for (k, ((name, rows), (sql, index))) in names_and_rows.into_iter().zip(&sqls).enumerate() {
+        tables.push(NewTable {
+            sql: Some(sql),
+            rowid: Some(0),
+            index: index.as_deref().zip(index_names.get(k)).map(|(s, n)| (n.as_str(), s, 1)),
+            ..NewTable::new(name, &[], &[], rows)
+        });
+        if k == 0 {
+            // the counters' table comes after the first table numbering its rows (as SQLite adds it)
+            tables.push(NewTable {
+                sql: Some(&seq_sql),
+                ..NewTable::new("sqlite_sequence", &seq_cols, &[], seq.clone())
+            });
+        }
+    }
+    sqlitewrite::write(&tables)
+}
+
+// ---------------------------------------------------------------- reading
+
+/// A table read back, its columns by name.
+struct Rows {
+    columns: HashMap<String, usize>,
+    rows: Vec<Vec<Value>>,
+}
+
+impl Rows {
+    fn of(db: &sqlite::Database, name: &str) -> Rows {
+        let t = db.table(name).unwrap_or_default();
+        Rows { columns: t.columns.iter().enumerate().map(|(i, c)| (c.to_owned(), i)).collect(), rows: t.rows }
+    }
+
+    fn get<'a>(&self, row: &'a [Value], name: &str) -> Option<&'a Value> {
+        row.get(*self.columns.get(name)?)
+    }
+
+    fn int(&self, row: &[Value], name: &str) -> i64 {
+        self.get(row, name).and_then(Value::as_int).unwrap_or(0)
+    }
+
+    fn real(&self, row: &[Value], name: &str) -> f64 {
+        match self.get(row, name) {
+            Some(Value::Real(r)) => *r,
+            Some(v) => v.as_int().map_or(0.0, |i| i as f64),
+            None => 0.0,
+        }
+    }
+
+    /// The row whose MainId is `id`.
+    fn main(&self, id: i64) -> Option<&Vec<Value>> {
+        let at = *self.columns.get("MainId")?;
+        self.rows.iter().find(|r| r.get(at).and_then(Value::as_int) == Some(id))
+    }
+}
+
+/// An offscreen's blocks unpacked: its size, its kind and each block (none: unstored).
+struct Picture {
+    w: u32,
+    h: u32,
+    alpha_only: bool,
+    blocks: Vec<Option<Vec<u8>>>,
+    /// Unstored blocks show (a mask's "shows all").
+    init_shown: bool,
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// An offscreen's description: its size, whether it is one byte a pixel, whether unstored blocks
+/// are filled.
+fn read_attribute(a: &[u8]) -> Option<(u32, u32, bool, bool)> {
+    let p_len = u32_at(a, 4)? as usize;
+    let param = a.get(16..16 + p_len)?;
+    let name_units = u32_at(param, 0)? as usize;
+    let vals = 4 + name_units * 2;
+    let w = u32_at(param, vals)?;
+    let h = u32_at(param, vals + 4)?;
+    let order = u32_at(param, vals + 16)?;
+    let init = a.get(16 + p_len..)?;
+    let n = u32_at(init, 0)? as usize;
+    let fill = u32_at(init, 4 + n * 2 + 4).unwrap_or(0) == 1;
+    Some((w, h, order == 1, fill))
+}
+
+/// Splits a chunk's payload into its block records' pixels.
+fn read_blocks(payload: &[u8], count: usize, unpacked_len: usize) -> Vec<Option<Vec<u8>>> {
+    let mut out = vec![None; count];
+    let mut at = 0usize;
+    for _ in 0..count {
+        let Some(len) = u32_at(payload, at).map(|v| v as usize) else { break };
+        let Some(rec) = payload.get(at..at + len) else { break };
+        at += len.max(4);
+        let begin = 4 + 4 + 2 * 19;
+        let (Some(index), Some(has)) = (u32_at(rec, begin), u32_at(rec, begin + 16)) else { continue };
+        if has == 0 {
+            continue;
+        }
+        let Some(n) = rec
+            .get(begin + 24..begin + 28)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(|b| u32::from_le_bytes(b) as usize)
+        else {
+            continue;
+        };
+        let Some(z) = rec.get(begin + 28..begin + 28 + n) else { continue };
+        let Ok(data) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(z, unpacked_len) else { continue };
+        if let Some(slot) = out.get_mut(index as usize) {
+            *slot = Some(data);
+        }
+    }
+    out
+}
+
+/// The picture of offscreen `id`, from its chunk.
+fn picture(off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, id: i64) -> Option<Picture> {
+    let row = off.main(id)?;
+    let attr = off.get(row, "Attribute")?.as_bytes()?;
+    let (w, h, alpha_only, init_shown) = read_attribute(attr)?;
+    let count = (w.div_ceil(BLOCK).max(1) * h.div_ceil(BLOCK).max(1)) as usize;
+    let name = off.get(row, "BlockData").and_then(Value::as_bytes).map(<[u8]>::to_vec);
+    let blocks = match name.and_then(|n| chunks.get(&n).copied()) {
+        Some(payload) => read_blocks(payload, count, if alpha_only { ALPHA_BLOCK } else { COLOUR_BLOCK }),
+        None => vec![None; count],
+    };
+    Some(Picture { w, h, alpha_only, blocks, init_shown })
+}
+
+/// The full-size picture of pyramid `mipmap`.
+fn full_level(mip: &Rows, info: &Rows, off: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, mipmap: i64) -> Option<Picture> {
+    let m = mip.main(mipmap)?;
+    let base = mip.int(m, "BaseMipmapInfo");
+    let i = info.main(base)?;
+    picture(off, chunks, info.int(i, "Offscreen"))
+}
+
+/// Lays a colour picture's pixels on `r` from (`x0`, `y0`).
+fn put_colour(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
+    let bw = p.w.div_ceil(BLOCK).max(1);
+    for (k, b) in p.blocks.iter().enumerate() {
+        let Some(data) = b else { continue };
+        let (bx, by) = (k as u32 % bw, k as u32 / bw);
+        for y in 0..BLOCK {
+            for x in 0..BLOCK {
+                let i = (y * BLOCK + x) as usize;
+                let Some(&a) = data.get(i) else { continue };
+                if a == 0 {
+                    continue;
+                }
+                let (cx, cy) = (x0 + i64::from(bx * BLOCK + x), y0 + i64::from(by * BLOCK + y));
+                if cx < 0 || cy < 0 || cx >= i64::from(r.width()) || cy >= i64::from(r.height()) {
+                    continue;
+                }
+                let at = ALPHA_BLOCK + i * 4;
+                let Some(&[b_, g, rr, _]) = data.get(at..at + 4) else { continue };
+                let pre = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+                r.set_pixel(cx as u32, cy as u32, [pre(rr), pre(g), pre(b_), a]);
+            }
+        }
+    }
+}
+
+/// A mask's pixels as our masks keep them (what it hides).
+fn put_mask(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
+    let bw = p.w.div_ceil(BLOCK).max(1);
+    let (w, h) = (i64::from(r.width()), i64::from(r.height()));
+    if !p.init_shown {
+        // unstored blocks hide: everything hidden first
+        for y in 0..r.height() {
+            for x in 0..r.width() {
+                r.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+        }
+    }
+    for (k, b) in p.blocks.iter().enumerate() {
+        let Some(data) = b else { continue };
+        let (bx, by) = (k as u32 % bw, k as u32 / bw);
+        for y in 0..BLOCK {
+            for x in 0..BLOCK {
+                let (cx, cy) = (x0 + i64::from(bx * BLOCK + x), y0 + i64::from(by * BLOCK + y));
+                if cx < 0 || cy < 0 || cx >= w || cy >= h || bx * BLOCK + x >= p.w || by * BLOCK + y >= p.h {
+                    continue;
+                }
+                let show = data.get((y * BLOCK + x) as usize).copied().unwrap_or(255);
+                r.set_pixel(cx as u32, cy as u32, if show == 255 { [0; 4] } else { [0, 0, 0, 255 - show] });
+            }
+        }
+    }
+}
+
+/// A colour channel read back from its 32 bits (the top byte).
+fn read_channel(v: i64) -> f32 {
+    f32::from(((v as u64 >> 24) & 0xFF) as u8) / 255.0
+}
+
+/// Whether layer row `row` is one this reader takes whole: a folder or a raster layer, nothing
+/// kept as text, vector paths, a fill, a correction or a 3D model.
+fn plain(t: &Rows, row: &[Value]) -> bool {
+    let kind = t.int(row, "LayerType") & !2;
+    let set = |c: &str| t.get(row, c).is_some_and(|v| *v != Value::Null && v.as_int() != Some(0));
+    let folder = t.int(row, "LayerFolder") & 1 == 1;
+    (folder || kind == 1 || kind == PAPER_TYPE || kind == ROOT_TYPE)
+        && ![
+            "TextLayerString",
+            "VectorNormalStrokeIndex",
+            "GradationFillInfo",
+            "FilterLayerInfo",
+            "FirstLayerObject",
+            "ResizableImageInfo",
+        ]
+        .iter()
+        .any(|c| set(c))
+}
+
+/// Reads a `.clip` file: its canvas, paper and layers (folders, raster layers and the pictures
+/// of others where stored, masks), the layer chosen, and whether every layer was read whole
+/// (vector, text and other kinds come back as pictures, or empty).
+pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
+    if !is_clip(bytes) {
+        return Err("This isn't a .clip file.".to_owned());
+    }
+    let mut chunks: HashMap<Vec<u8>, &[u8]> = HashMap::new();
+    let mut sqli: Option<&[u8]> = None;
+    let mut at = 24usize;
+    while let (Some(tag), Some(len)) = (bytes.get(at..at + 8), bytes.get(at + 8..at + 16)) {
+        let len = u64::from_be_bytes(len.try_into().map_err(|_| "a damaged chunk")?) as usize;
+        let Some(body) = bytes.get(at + 16..(at + 16).saturating_add(len)) else { break };
+        match tag {
+            b"CHNKExta" => {
+                if let (Some(name), Some(payload)) = (body.get(8..48), body.get(56..)) {
+                    chunks.insert(name.to_vec(), payload);
+                }
+            }
+            b"CHNKSQLi" => sqli = Some(body),
+            _ => {}
+        }
+        at += 16 + len;
+    }
+    let db = sqli.and_then(sqlite::open).ok_or("The file's description couldn't be read.")?;
+    let canvas = Rows::of(&db, "Canvas");
+    let c = canvas.rows.first().ok_or("The file has no canvas.")?;
+    let dpi = canvas.real(c, "CanvasResolution").max(1.0);
+    let per_unit = match canvas.int(c, "CanvasUnit") {
+        1 => dpi / 2.54,
+        2 => dpi / 25.4,
+        3 => dpi,
+        5 => dpi / 72.0,
+        _ => 1.0,
+    };
+    let width = (canvas.real(c, "CanvasWidth") * per_unit).round().max(1.0) as u32;
+    let height = (canvas.real(c, "CanvasHeight") * per_unit).round().max(1.0) as u32;
+    let root = canvas.int(c, "CanvasRootFolder");
+    let current = canvas.int(c, "CanvasCurrentLayer");
+    let layers = Rows::of(&db, "Layer");
+    let mip = Rows::of(&db, "Mipmap");
+    let info = Rows::of(&db, "MipmapInfo");
+    let off = Rows::of(&db, "Offscreen");
+    let base = Document::new(width, height, dpi.round() as u32);
+    let mut paper = Paper { colour: Rgba::WHITE, visible: false, present: false };
+    let mut next_id: LayerId = 1;
+    let mut chosen: LayerId = 0;
+    // the layers of folder `parent`, bottom to top
+    #[allow(clippy::too_many_arguments)]
+    fn list(parent: i64, depth: usize, ctx: &mut Ctx) -> Vec<Layer> {
+        let mut out = Vec::new();
+        let Some(prow) = ctx.layers.main(parent) else { return out };
+        let mut id = ctx.layers.int(prow, "LayerFirstChildIndex");
+        let mut seen = std::collections::HashSet::new();
+        while id != 0 && seen.insert(id) && depth < 32 {
+            let Some(row) = ctx.layers.main(id).cloned() else { break };
+            let next = ctx.layers.int(&row, "LayerNextIndex");
+            if let Some(l) = layer_of(&row, id, depth, ctx) {
+                out.push(l);
+            }
+            id = next;
+        }
+        out
+    }
+    struct Ctx<'a> {
+        layers: &'a Rows,
+        mip: &'a Rows,
+        info: &'a Rows,
+        off: &'a Rows,
+        chunks: &'a HashMap<Vec<u8>, &'a [u8]>,
+        base: &'a Document,
+        paper: &'a mut Paper,
+        next_id: &'a mut LayerId,
+        chosen: &'a mut LayerId,
+        current: i64,
+    }
+    fn layer_of(row: &[Value], main: i64, depth: usize, ctx: &mut Ctx) -> Option<Layer> {
+        let t = ctx.layers;
+        let kind = t.int(row, "LayerType");
+        let name = t.get(row, "LayerName").and_then(Value::as_text).unwrap_or("").to_owned();
+        let visible = t.int(row, "LayerVisibility") & 1 == 1;
+        if kind == PAPER_TYPE {
+            *ctx.paper = Paper {
+                colour: Rgba::new(
+                    read_channel(t.int(row, "DrawColorMainRed")),
+                    read_channel(t.int(row, "DrawColorMainGreen")),
+                    read_channel(t.int(row, "DrawColorMainBlue")),
+                    1.0,
+                ),
+                visible,
+                present: true,
+            };
+            return None;
+        }
+        if kind == ROOT_TYPE {
+            return None;
+        }
+        let folder = t.int(row, "LayerFolder") & 1 == 1;
+        let id = *ctx.next_id;
+        *ctx.next_id += 1;
+        let mut l = ctx.base.blank_layer(id, name, if folder { LayerKind::Folder } else { LayerKind::Raster });
+        l.visible = visible;
+        l.opacity = (t.int(row, "LayerOpacity") as f32 / 256.0).clamp(0.0, 1.0);
+        let composite = t.int(row, "LayerComposite");
+        l.blend = if composite == THROUGH {
+            LayerBlend::Through
+        } else {
+            LayerBlend::Mode(BlendMode::from_code(composite as i32))
+        };
+        l.clip = t.int(row, "LayerClip") != 0;
+        let lock = t.int(row, "LayerLock");
+        l.locked = lock & 1 != 0;
+        l.lock_alpha = lock & 16 != 0;
+        l.draft = t.int(row, "OutputAttribute") & 1 != 0;
+        if main == ctx.current {
+            *ctx.chosen = id;
+        }
+        let (ox, oy) = (
+            t.int(row, "LayerOffsetX") + t.int(row, "LayerRenderOffscrOffsetX"),
+            t.int(row, "LayerOffsetY") + t.int(row, "LayerRenderOffscrOffsetY"),
+        );
+        if folder {
+            l.open = t.int(row, "LayerFolder") & 16 == 0;
+            l.children = list(main, depth + 1, ctx);
+        } else if let Some(p) = full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "LayerRenderMipmap"))
+            && !p.alpha_only
+        {
+            put_colour(&mut l.pixels, &p, ox, oy);
+        }
+        let mask = t.int(row, "LayerLayerMaskMipmap");
+        if mask != 0
+            && let Some(p) = full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, mask)
+        {
+            let mut m = Mask::clear(ctx.base.width, ctx.base.height);
+            let (mx, my) = (
+                t.int(row, "LayerOffsetX") + t.int(row, "LayerMaskOffsetX") + t.int(row, "LayerMaskOffscrOffsetX"),
+                t.int(row, "LayerOffsetY") + t.int(row, "LayerMaskOffsetY") + t.int(row, "LayerMaskOffscrOffsetY"),
+            );
+            put_mask(&mut m.hidden, &p, mx, my);
+            m.enabled = t.int(row, "LayerVisibility") & 2 != 0;
+            m.linked = t.int(row, "LayerSelect") & 256 != 0;
+            l.mask = Some(m);
+        }
+        Some(l)
+    }
+    let mut ctx = Ctx {
+        layers: &layers,
+        mip: &mip,
+        info: &info,
+        off: &off,
+        chunks: &chunks,
+        base: &base,
+        paper: &mut paper,
+        next_id: &mut next_id,
+        chosen: &mut chosen,
+        current,
+    };
+    let tree = list(root, 0, &mut ctx);
+    let whole = layers.rows.iter().all(|r| plain(&layers, r));
+    if tree.is_empty() && !paper.present {
+        return Err("The file holds no layers this app reads.".to_owned());
+    }
+    let mut doc = Document::from_parts(width, height, dpi.round() as u32, paper, tree);
+    if doc.layers.is_empty() {
+        doc.add_layer();
+    }
+    let chosen = if chosen == 0 { doc.layers.last().map_or(0, |l| l.id) } else { chosen };
+    Ok((doc, chosen, whole))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> (Document, LayerId) {
+        let mut doc = Document::new(300, 200, 72);
+        let first = doc.layers.last().map(|l| l.id).unwrap_or(0);
+        if let Some(l) = doc.layer_mut(first) {
+            for y in 10..60 {
+                for x in 20..280 {
+                    l.pixels.set_pixel(x, y, [200, 40, 20, 255]);
+                }
+            }
+            // half see-through
+            for y in 100..120 {
+                for x in 0..100 {
+                    l.pixels.set_pixel(x, y, [0, 0, 64, 128]);
+                }
+            }
+            l.opacity = 0.5;
+            l.name = "Strokes".into();
+        }
+        let folder = doc.add_above(Some(first), LayerKind::Folder);
+        let inner = doc.add_above(Some(first), LayerKind::Raster);
+        if let Some(l) = doc.layer_mut(inner) {
+            for y in 150..199 {
+                for x in 250..299 {
+                    l.pixels.set_pixel(x, y, [0, 255, 0, 255]);
+                }
+            }
+            let mut m = Mask::clear(300, 200);
+            for y in 0..200 {
+                for x in 270..300 {
+                    m.hidden.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+            l.mask = Some(m);
+            l.blend = LayerBlend::Mode(BlendMode::Multiply);
+            l.clip = true;
+        }
+        // the inner layer into the folder
+        let moved = doc.remove(inner);
+        if let (Some(layer), Some(f)) = (moved, doc.layer_mut(folder)) {
+            f.children.push(layer);
+        }
+        if let Some(f) = doc.layer_mut(folder) {
+            f.blend = LayerBlend::Through;
+            f.name = "Folder 1".into();
+        }
+        doc.paper.colour = Rgba::from_rgb_hex(0xF0E0D0);
+        (doc, first)
+    }
+
+    #[test]
+    fn levels_are_counted_as_measured() {
+        assert_eq!(level_count(300, 200), 3);
+        assert_eq!(level_count(1600, 1200), 5);
+        assert_eq!(level_count(1, 1), 2);
+    }
+
+    #[test]
+    fn our_files_read_back_whole() {
+        let (doc, first) = sample();
+        let bytes = write(&doc, first);
+        assert!(is_clip(&bytes));
+        assert_eq!(u64::from_be_bytes(bytes[8..16].try_into().unwrap()) as usize, bytes.len());
+        let (back, chosen, whole) = read(&bytes).unwrap();
+        assert!(whole);
+        assert_eq!((back.width, back.height, back.dpi), (300, 200, 72));
+        assert!(back.paper.present && back.paper.visible);
+        assert_eq!(back.paper.colour.rgb_hex(), 0xF0E0D0);
+        assert_eq!(back.layers.len(), 2);
+        let strokes = &back.layers[0];
+        assert_eq!(strokes.name, "Strokes");
+        assert_eq!(back.layers[0].id, chosen);
+        assert!((strokes.opacity - 0.5).abs() < 0.01);
+        assert_eq!(strokes.pixels.pixel(100, 30), [200, 40, 20, 255]);
+        let half = strokes.pixels.pixel(50, 110);
+        assert_eq!(half[3], 128);
+        assert!((i32::from(half[2]) - 64).abs() <= 1, "{half:?}");
+        assert_eq!(strokes.pixels.pixel(5, 5), [0; 4]);
+        let folder = &back.layers[1];
+        assert_eq!(folder.kind, LayerKind::Folder);
+        assert_eq!(folder.blend, LayerBlend::Through);
+        let inner = &folder.children[0];
+        assert_eq!(inner.pixels.pixel(260, 160), [0, 255, 0, 255]);
+        assert_eq!(inner.blend, LayerBlend::Mode(BlendMode::Multiply));
+        assert!(inner.clip);
+        let m = inner.mask.as_ref().unwrap();
+        assert_eq!(m.hidden.pixel(280, 100)[3], 255);
+        assert_eq!(m.hidden.pixel(100, 100)[3], 0);
+        assert!(m.enabled && m.linked);
+    }
+
+    #[test]
+    fn the_database_and_chunks_are_laid_out_as_the_format_says() {
+        let (doc, first) = sample();
+        let bytes = write(&doc, first);
+        // the header chunk points at the database chunk
+        assert_eq!(&bytes[24..32], b"CHNKHead");
+        let sqli = u64::from_be_bytes(bytes[48..56].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[sqli..sqli + 8], b"CHNKSQLi");
+        assert_eq!(&bytes[bytes.len() - 16..bytes.len() - 8], b"CHNKFoot");
+        let db = sqlite::open(&bytes[sqli + 16..]).unwrap();
+        let chunks = db.table("ExternalChunk").unwrap();
+        // each listed chunk sits where its row says, named as text
+        for r in &chunks.rows {
+            let (Value::Text(name), Some(at)) = (&r[0], r[1].as_int()) else { panic!("{r:?}") };
+            let at = at as usize;
+            assert_eq!(&bytes[at..at + 8], b"CHNKExta");
+            assert_eq!(&bytes[at + 24..at + 64], name.as_bytes());
+        }
+        // the offscreens name their chunks as blobs
+        let off = db.table("Offscreen").unwrap();
+        assert!(off.rows.iter().all(|r| matches!(r[5], Value::Blob(_))));
+        // a raster layer's full-size level has a chunk with good checksums
+        let pic = Rows::of(&db, "Offscreen");
+        let names: std::collections::HashSet<String> =
+            chunks.rows.iter().filter_map(|r| r[0].as_text().map(str::to_owned)).collect();
+        assert!(
+            pic.rows.iter().any(|r| r[5].as_bytes().is_some_and(|b| names.contains(std::str::from_utf8(b).unwrap())))
+        );
+        let preview = db.table("CanvasPreview").unwrap();
+        assert_eq!(preview.rows[0][4].as_int(), Some(300));
+        // the row counters list the tables numbering their rows
+        let seq = db.table("sqlite_sequence").unwrap();
+        assert!(seq.rows.iter().any(|r| r[0].as_text() == Some("Layer")));
+        assert!(db.index("idxLayer").is_some_and(|i| !i.is_empty()));
+    }
+
+    #[test]
+    fn checksums_and_block_records_are_as_described() {
+        let (rec, sum) = block_record(0, 4, None);
+        assert_eq!(rec.len() as u32, EMPTY_RECORD);
+        assert_eq!(sum, 0);
+        let (rec, sum) = block_record(3, 4, Some(&[1, 2, 3, 4]));
+        // after the length, the begin tag, five numbers and the stored length
+        let n = u32::from_le_bytes(rec[70..74].try_into().unwrap()) as usize;
+        assert_eq!(rec.len(), n + 112);
+        let mut le = (n as u32).to_le_bytes().to_vec();
+        le.extend_from_slice(&rec[74..74 + n]);
+        assert_eq!(sum, adler32(&le));
+        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
+    }
+
+    #[test]
+    fn damaged_files_are_refused_not_crashed_on() {
+        assert!(read(b"nothing").is_err());
+        let (doc, first) = sample();
+        let bytes = write(&doc, first);
+        for cut in [30, 100, bytes.len() / 2, bytes.len() - 20] {
+            let _ = read(&bytes[..cut]);
+        }
+        let mut bad = bytes.clone();
+        for b in bad.iter_mut().skip(200).step_by(97) {
+            *b ^= 0x5A;
+        }
+        let _ = read(&bad);
+    }
+
+    /// Writes files for opening in the app we match (by hand: `CLIP_OUT=<folder> cargo test -p
+    /// craftstudiopaint-core --lib clip::tests::write_samples -- --ignored`).
+    #[test]
+    #[ignore]
+    fn write_samples() {
+        let Some(dir) = std::env::var_os("CLIP_OUT") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let (doc, first) = sample();
+        std::fs::write(dir.join("ours_layers.clip"), write(&doc, first)).unwrap();
+        let blank = Document::new(1600, 1200, 72);
+        let chosen = blank.layers[0].id;
+        std::fs::write(dir.join("ours_blank.clip"), write(&blank, chosen)).unwrap();
+        // a bigger picture over several blocks, a hidden layer, no paper
+        let mut big = Document::new(1000, 700, 350);
+        big.paper.present = false;
+        let id = big.layers[0].id;
+        if let Some(l) = big.layer_mut(id) {
+            for y in 0..700 {
+                for x in 0..1000 {
+                    let a = ((x + y) % 256) as u8;
+                    if (x / 50 + y / 50) % 2 == 0 {
+                        l.pixels.set_pixel(x, y, [a / 2, 0, a, a]);
+                    }
+                }
+            }
+        }
+        let hidden = big.add_above(Some(id), LayerKind::Raster);
+        if let Some(l) = big.layer_mut(hidden) {
+            l.visible = false;
+            l.name = "Hidden".into();
+            for y in 300..400 {
+                for x in 300..900 {
+                    l.pixels.set_pixel(x, y, [255, 200, 0, 255]);
+                }
+            }
+        }
+        std::fs::write(dir.join("ours_big.clip"), write(&big, hidden)).unwrap();
+    }
+
+    /// Reads the files in `CLIP_IN` (by hand) and lists what came back.
+    #[test]
+    #[ignore]
+    fn read_samples() {
+        let Some(dir) = std::env::var_os("CLIP_IN") else { return };
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("clip") {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            match read(&bytes) {
+                Ok((doc, chosen, whole)) => {
+                    eprintln!("read whole: {whole}");
+                    eprintln!(
+                        "{}: {}x{} {} dpi, paper {:?}, chosen {chosen}",
+                        path.display(),
+                        doc.width,
+                        doc.height,
+                        doc.dpi,
+                        doc.paper
+                    );
+                    fn show(list: &[Layer], depth: usize) {
+                        for l in list {
+                            let painted = l.pixels.painted_bounds();
+                            eprintln!(
+                                "{:indent$}{} {:?} visible {} opacity {:.2} {:?} mask {} painted {:?}",
+                                "",
+                                l.name,
+                                l.kind,
+                                l.visible,
+                                l.opacity,
+                                l.blend,
+                                l.mask.is_some(),
+                                painted,
+                                indent = depth * 2
+                            );
+                            show(&l.children, depth + 1);
+                        }
+                    }
+                    show(&doc.layers, 1);
+                }
+                Err(e) => eprintln!("{}: {e}", path.display()),
+            }
+        }
+    }
+}
