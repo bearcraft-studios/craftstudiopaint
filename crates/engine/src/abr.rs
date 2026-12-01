@@ -35,6 +35,19 @@ pub struct AbrBrush {
     pub texture: Option<AbrTexture>,
     /// What the pen's pressure changes.
     pub dynamics: AbrDynamics,
+    /// Its second brush (Photoshop's dual brush), if it has one turned on with its sample here.
+    pub dual: Option<AbrDual>,
+}
+
+/// A preset's second brush: its sampled tip, diameter and spacing, how it combines with the main
+/// tip (the four-letter name, "CBrn"...), and whether it flips at random.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AbrDual {
+    pub tip: AbrTip,
+    pub diameter: Option<f32>,
+    pub spacing: Option<f32>,
+    pub mode: Option<String>,
+    pub flip: bool,
 }
 
 /// What a preset's shape and paint dynamics have the pen's pressure change.
@@ -56,6 +69,16 @@ pub struct AbrDynamics {
     pub flow_jitter: f32,
     /// The flow its tool options keep, 0 to 1, if they do.
     pub tool_flow: Option<f32>,
+    /// How much the opacity jitters, 0 to 1.
+    pub opacity_jitter: f32,
+    /// The angle's dynamics: what controls it (6 the line's direction, 7 the pen's tilt, 8 its
+    /// rotation) and how much it jitters (0 to 1, a share of a whole turn).
+    pub angle_control: i32,
+    pub angle_jitter: f32,
+    /// The roundness's dynamics: what controls it, how much it jitters and its least.
+    pub roundness_control: i32,
+    pub roundness_jitter: f32,
+    pub roundness_min: f32,
 }
 
 /// A preset's texture: a pattern from the file, grey, and how the preset uses it.
@@ -111,6 +134,7 @@ pub fn read_brushes(bytes: &[u8]) -> Option<Vec<AbrBrush>> {
         diameter: None,
         texture: None,
         dynamics: AbrDynamics::default(),
+        dual: None,
     };
     match version {
         1 | 2 => Some(read_old(&mut r, version)?.into_iter().map(sampled).collect()),
@@ -224,6 +248,26 @@ fn read_sections(r: &mut Reader<'_>) -> Option<Vec<AbrBrush>> {
                 blend: p.texture_blend.clone(),
                 each_tip: p.texture_each_tip,
             });
+        // its second brush, if on and its sample is here
+        let dual = p
+            .dual_sample
+            .as_ref()
+            .filter(|_| p.dual_on)
+            .and_then(|id| samples.iter().find(|s| s.0 == *id))
+            .filter(|s| left.checked_sub(s.3.len()).map(|l| left = l).is_some())
+            .map(|(_, width, height, pixels)| AbrDual {
+                tip: AbrTip {
+                    name: String::new(),
+                    spacing: p.dual_spacing,
+                    width: *width,
+                    height: *height,
+                    pixels: pixels.clone(),
+                },
+                diameter: p.dual_diameter,
+                spacing: p.dual_spacing,
+                mode: p.dual_mode.clone(),
+                flip: p.dual_flip,
+            });
         out.push(AbrBrush {
             name: named(&p.name, out.len()),
             tip,
@@ -234,6 +278,7 @@ fn read_sections(r: &mut Reader<'_>) -> Option<Vec<AbrBrush>> {
             diameter: p.diameter,
             texture,
             dynamics: p.dynamics,
+            dual,
         });
     }
     // samples nothing names, as they are
@@ -251,6 +296,7 @@ fn read_sections(r: &mut Reader<'_>) -> Option<Vec<AbrBrush>> {
                 diameter: None,
                 texture: None,
                 dynamics: AbrDynamics::default(),
+                dual: None,
             });
         }
     }
@@ -460,6 +506,13 @@ struct Preset {
     texture_blend: Option<String>,
     texture_each_tip: bool,
     dynamics: AbrDynamics,
+    /// Its second brush as read: on, its sample's id, diameter, spacing, mode and flip.
+    dual_on: bool,
+    dual_sample: Option<String>,
+    dual_diameter: Option<f32>,
+    dual_spacing: Option<f32>,
+    dual_mode: Option<String>,
+    dual_flip: bool,
 }
 
 /// The presets in the descriptor, found by their keys in order. A preset's name comes first, then
@@ -468,7 +521,7 @@ struct Preset {
 /// aren't the preset's: the samples they name come after the presets. Its texture comes after its
 /// brushes, so it goes to what was kept of the preset, and to the preset as it is still read.
 fn read_presets(data: &[u8]) -> (Vec<Preset>, Vec<String>) {
-    const KEYS: [&[u8]; 32] = [
+    const KEYS: [&[u8]; 39] = [
         b"brushPreset",
         b"Nm  TEXT",
         b"SpcnUntF#Prc",
@@ -502,14 +555,24 @@ fn read_presets(data: &[u8]) -> (Vec<Preset>, Vec<String>) {
         b"TxtCbool",
         // any other object: the end of a dynamics' own settings
         b"Objc",
+        // the second brush's switch, flip and mode; the angle's and roundness's dynamics; the
+        // objects after the second brush
+        b"useDualBrushbool",
+        b"Flipbool",
+        b"BlnMenum",
+        b"angleDynamicsObjc",
+        b"roundnessDynamicsObjc",
+        b"brushGroupObjc",
+        b"useScatterbool",
     ];
     let (mut out, mut others) = (Vec::new(), Vec::new());
     // the preset being read, whether its brush is computed, and whether its brush is done
     let (mut p, mut computed, mut done) = (Preset::default(), false, false);
     let mut named = false;
     // where the preset's own entries begin among those kept, whether its pattern is being read,
-    // and which of its dynamics' control is next
+    // which of its dynamics' control is next, and whether its second brush is being read
     let (mut first, mut in_texture, mut controlled) = (0, false, None);
+    let mut in_dual = false;
     let mut at = 0;
     let end = |p: &Preset, computed: bool, done: &mut bool, out: &mut Vec<Preset>| {
         if computed && !*done {
@@ -529,7 +592,36 @@ fn read_presets(data: &[u8]) -> (Vec<Preset>, Vec<String>) {
                 end(&p, computed, &mut done, &mut out);
                 (p, computed, done, named) = (Preset::default(), false, false, false);
                 (first, in_texture, controlled) = (out.len(), false, None);
+                in_dual = false;
             }
+            // the second brush's own settings, after its object's key
+            32..=34 | 2 | 3 | 22 if in_dual => {
+                let later = match key {
+                    32 => Later::DualOn(r.u8().is_some_and(|v| v != 0)),
+                    33 => Later::DualFlip(r.u8().is_some_and(|v| v != 0)),
+                    34 => Later::DualMode(enum_value(&mut r)),
+                    // its spacing (the first: the scatter's own comes after its switch)
+                    2 => Later::DualSpacing(percent(&mut r).filter(|s| *s > 0.0)),
+                    22 => Later::DualDiameter(r.f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)),
+                    _ => {
+                        let sample = r.unicode();
+                        others.extend(sample.clone());
+                        Later::DualSample(sample)
+                    }
+                };
+                later.set(&mut p);
+                for kept in out.get_mut(first..).into_iter().flatten() {
+                    later.set(kept);
+                }
+            }
+            // the preset's own brush is done; its second brush's settings follow
+            8 => {
+                end(&p, computed, &mut done, &mut out);
+                in_dual = true;
+            }
+            // the second brush ends at its scatter's switch or the objects after it
+            37 | 38 => in_dual = false,
+            35 | 36 => controlled = Some(key),
             // its texture and dynamics, after its brushes
             9..=21 | 23..=31 => {
                 let switch = |r: &mut Reader<'_>| r.u8().is_some_and(|v| v != 0);
@@ -597,7 +689,6 @@ fn read_presets(data: &[u8]) -> (Vec<Preset>, Vec<String>) {
             6 => p.hardness = percent(&mut r).map(|v| v.clamp(0.0, 1.0)),
             22 => p.diameter = r.f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32),
             7 => computed = true,
-            8 => end(&p, computed, &mut done, &mut out),
             _ => {}
         }
     }
@@ -625,6 +716,12 @@ enum Later {
     Jitter(usize, f32),
     Minimum(usize, f32),
     ToolFlow(Option<f32>),
+    DualOn(bool),
+    DualFlip(bool),
+    DualMode(Option<String>),
+    DualSpacing(Option<f32>),
+    DualDiameter(Option<f32>),
+    DualSample(Option<String>),
 }
 
 impl Later {
@@ -646,13 +743,29 @@ impl Later {
             Later::EachTip(v) => p.texture_each_tip = *v,
             Later::Control(17, v) => d.size_control = *v,
             Later::Control(19, v) => d.opacity_control = *v,
+            Later::Control(35, v) => d.angle_control = *v,
+            Later::Control(36, v) => d.roundness_control = *v,
             Later::Control(_, v) => d.flow_control = *v,
             Later::Jitter(17, v) => d.size_jitter = *v,
+            Later::Jitter(19, v) => d.opacity_jitter = *v,
             Later::Jitter(20, v) => d.flow_jitter = *v,
+            Later::Jitter(35, v) => d.angle_jitter = *v,
+            Later::Jitter(36, v) => d.roundness_jitter = *v,
             Later::Minimum(19, v) => d.opacity_min = *v,
             Later::Minimum(20, v) => d.flow_min = *v,
+            Later::Minimum(36, v) => d.roundness_min = *v,
             Later::Jitter(..) | Later::Minimum(..) => {}
             Later::ToolFlow(v) => d.tool_flow = *v,
+            Later::DualOn(v) => p.dual_on = *v,
+            Later::DualFlip(v) => p.dual_flip = *v,
+            Later::DualMode(v) => p.dual_mode.clone_from(v),
+            Later::DualSpacing(v) => {
+                if p.dual_spacing.is_none() {
+                    p.dual_spacing = *v;
+                }
+            }
+            Later::DualDiameter(v) => p.dual_diameter = *v,
+            Later::DualSample(v) => p.dual_sample.clone_from(v),
         }
     }
 }
@@ -786,6 +899,81 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
     if d.paint && d.flow_control == 2 {
         s.tip.flow_effector = Effector::pressure(d.flow_min.clamp(0.0, 1.0));
     }
+    // beyond the pressure: the pen's tilt on the size (the file's control 3), the jitters as
+    // random dynamics from their least (1 less the jitter), the angle following the line (6),
+    // the pen's tilt (7) or its rotation (8) and turning at random, the roundness at random
+    use crate::dynamics::{RANDOM, TILT};
+    use crate::subtool::direction;
+    if d.tip && d.size_control == 3 {
+        s.size_effector = Effector {
+            on: s.size_effector.on | TILT,
+            tilt_min: d.min_diameter.clamp(0.0, 1.0),
+            ..s.size_effector.clone()
+        };
+    }
+    if d.tip && d.size_jitter > 0.0 {
+        s.size_effector = Effector {
+            on: s.size_effector.on | RANDOM,
+            random_min: (1.0 - d.size_jitter).clamp(0.0, 1.0),
+            ..s.size_effector.clone()
+        };
+    }
+    if d.paint && d.opacity_jitter > 0.0 {
+        s.ink.opacity_effector = Effector {
+            on: s.ink.opacity_effector.on | RANDOM,
+            random_min: (1.0 - d.opacity_jitter).clamp(0.0, 1.0),
+            ..s.ink.opacity_effector.clone()
+        };
+    }
+    if d.paint && d.flow_jitter > 0.0 {
+        s.tip.flow_effector = Effector {
+            on: s.tip.flow_effector.on | RANDOM,
+            random_min: (1.0 - d.flow_jitter).clamp(0.0, 1.0),
+            ..s.tip.flow_effector.clone()
+        };
+    }
+    if d.tip {
+        let mut sources = s.tip.direction.sources;
+        match d.angle_control {
+            6 | 5 => sources |= direction::LINE,
+            7 => sources |= direction::PEN_DIRECTION,
+            8 => sources |= direction::PEN_ROTATION,
+            _ => {}
+        }
+        if d.angle_jitter > 0.0 {
+            sources |= direction::RANDOM;
+            s.tip.direction.random = (d.angle_jitter * 100.0).clamp(0.0, 100.0);
+        }
+        s.tip.direction.sources = sources;
+        if d.roundness_jitter > 0.0 {
+            let least = (1.0 - d.roundness_jitter).max(d.roundness_min).clamp(0.0, 1.0);
+            s.tip.thickness_effector = Effector::random(least);
+        }
+    }
+    // the second brush (measured: on, linked to the size as a share of it, the file's mode, its
+    // tip flipped at random when the file flips it)
+    if let Some(dual) = &b.dual {
+        use crate::subtool::{DualBrush, Flip, Length};
+        let rgba: Vec<u8> = dual.tip.pixels.iter().flat_map(|&v| [0, 0, 0, v]).collect();
+        let picture = materials::tip_from_rgba(dual.tip.width as usize, dual.tip.height as usize, &rgba);
+        let own = dual.diameter.unwrap_or(dual.tip.width.max(dual.tip.height) as f32).max(1.0);
+        let mut second = DualBrush::off();
+        second.on = true;
+        second.mode = dual_mode(dual.mode.as_deref());
+        second.size_linked = true;
+        second.size = Length::px((own / size * 100.0).clamp(1.0, 1000.0));
+        if let Some(id) = materials::add_tip(picture, &format!("{} (2)", b.name)) {
+            second.tip.pictures = vec![id];
+        }
+        if let Some(sp) = dual.spacing {
+            second.stroke.gap = Gap::Fixed;
+            second.stroke.interval = (sp * 100.0).clamp(0.1, 2000.0);
+        }
+        if dual.flip {
+            second.tip.flip_horizontal = Flip::Random;
+        }
+        s.dual = second;
+    }
     let mut shown = vec![item::SIZE, item::OPACITY, item::THICKNESS, item::ANGLE, item::FLOW];
     if let Some(t) = &b.texture {
         let rgba: Vec<u8> = t.pixels.iter().flat_map(|&v| [v, v, v, 255]).collect();
@@ -809,6 +997,24 @@ fn settings_of(b: &AbrBrush, kind: crate::subtool::ToolKind) -> crate::subtool::
     shown.push(item::STABILIZATION);
     s.shown = shown;
     s
+}
+
+/// A second brush's mode by its four-letter name (multiply where the name is another's).
+fn dual_mode(key: Option<&str>) -> crate::subtool::DualMode {
+    use crate::subtool::DualMode;
+    match key.map(str::trim) {
+        Some("Drkn") => DualMode::Darken,
+        Some("Lghn") => DualMode::Lighten,
+        Some("Scrn") => DualMode::Screen,
+        Some("Ovrl") => DualMode::Overlay,
+        Some("CDdg") => DualMode::ColorDodge,
+        Some("CBrn") => DualMode::ColorBurn,
+        Some("LBrn" | "linearBurn") => DualMode::LinearBurn,
+        Some("HrdM" | "hardMix") => DualMode::HardMix,
+        Some("Sbtr") => DualMode::Subtract,
+        Some("Hght" | "LnrH") => DualMode::LinearHeight,
+        _ => DualMode::Multiply,
+    }
 }
 
 /// A preset's texture mode by its four-letter name (multiply where the name is another's).
@@ -989,7 +1195,7 @@ mod tests {
         desc.extend_from_slice(&40.0f64.to_be_bytes());
         desc.extend_from_slice(b"szVrObjcbVTylong");
         put32(&mut desc, 2);
-        // an angle's control between isn't the size's
+        // an angle's control between isn't the size's (it is the angle's own)
         desc.extend_from_slice(b"angleDynamicsObjcbVTylong");
         put32(&mut desc, 2);
         // paint dynamics: opacity by pressure, flow by nothing
@@ -1006,9 +1212,65 @@ mod tests {
                 min_diameter: 0.4,
                 paint: true,
                 opacity_control: 2,
+                angle_control: 2,
                 ..AbrDynamics::default()
             }
         );
+    }
+
+    #[test]
+    fn a_second_brush_and_the_jitters_map_onto_our_settings() {
+        use crate::dynamics::RANDOM;
+        use crate::subtool::{DualMode, Flip, ToolKind, direction};
+        let tip = |w: u32| AbrTip {
+            name: "t".into(),
+            spacing: None,
+            width: w,
+            height: w,
+            pixels: vec![200; (w * w) as usize],
+        };
+        let brush = AbrBrush {
+            name: "Charcoalish".into(),
+            tip: Some(tip(8)),
+            spacing: Some(0.25),
+            angle: 0.0,
+            roundness: None,
+            hardness: None,
+            diameter: Some(64.0),
+            texture: None,
+            dynamics: AbrDynamics {
+                tip: true,
+                size_jitter: 0.3,
+                angle_control: 6,
+                angle_jitter: 0.5,
+                roundness_jitter: 0.4,
+                roundness_min: 0.25,
+                paint: true,
+                opacity_jitter: 0.2,
+                ..AbrDynamics::default()
+            },
+            dual: Some(AbrDual {
+                tip: tip(6),
+                diameter: Some(54.0),
+                spacing: Some(0.1),
+                mode: Some("CBrn".into()),
+                flip: true,
+            }),
+        };
+        let s = settings_of(&brush, ToolKind::Pen);
+        // measured: the second brush on, linked, as a share of the size (54 of 64: 84.4 %), its
+        // file's mode, flipped at random
+        assert!(s.dual.on && s.dual.size_linked && s.dual.mode == DualMode::ColorBurn);
+        assert!((s.dual.size.pixels() - 84.375).abs() < 0.01);
+        assert_eq!(s.dual.tip.flip_horizontal, Flip::Random);
+        assert_eq!(s.dual.tip.pictures.len(), 1);
+        assert!((s.dual.stroke.interval - 10.0).abs() < 1e-4);
+        // the jitters as random from their least, the angle along the line and at random
+        assert!(s.size_effector.on & RANDOM != 0 && (s.size_effector.random_min - 0.7).abs() < 1e-6);
+        assert!(s.ink.opacity_effector.on & RANDOM != 0 && (s.ink.opacity_effector.random_min - 0.8).abs() < 1e-6);
+        assert!(s.tip.direction.sources & direction::LINE != 0 && s.tip.direction.sources & direction::RANDOM != 0);
+        assert!((s.tip.direction.random - 50.0).abs() < 1e-4);
+        assert!((s.tip.thickness_effector.random_min - 0.6).abs() < 1e-6);
     }
 
     #[test]
@@ -1194,5 +1456,41 @@ mod tests {
         assert_eq!(s.shown.first(), Some(&crate::subtool::item::SIZE));
         assert_eq!(s.shown.last(), Some(&crate::subtool::item::STABILIZATION));
         assert!(sub_tools(b"not a brush file", crate::subtool::ToolKind::Pen).is_none());
+    }
+
+    /// A real brush file's presets as we read them (run by hand: `ABR_IN=<file> cargo test -p
+    /// craftstudiopaint-engine --lib dump_abr -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn dump_abr() {
+        let Ok(path) = std::env::var("ABR_IN") else { return };
+        let bytes = std::fs::read(path).unwrap();
+        if let Some(i) = bytes.windows(8).position(|w| w == b"8BIMdesc") {
+            let (presets, others) = read_presets(&bytes[i + 12..]);
+            for p in presets.iter().take(3) {
+                println!(
+                    "preset {} sample {:?} dual {} {:?} {:?} {:?} {:?}",
+                    p.name, p.sample, p.dual_on, p.dual_sample, p.dual_mode, p.dual_diameter, p.dual_spacing
+                );
+            }
+            println!("others {:?}", others.iter().take(4).collect::<Vec<_>>());
+        }
+        for b in read_brushes(&bytes).unwrap().iter().take(8) {
+            let s = settings_of(b, crate::subtool::ToolKind::Brush);
+            println!(
+                "{} (tip {:?}, dual tip {:?}): size {:.1} dual {:?} mode {:?} size {:.1} linked {} flip {:?}; size random {:.2} angle sources {:#x}",
+                b.name,
+                b.tip.as_ref().map(|t| (t.width, t.height)),
+                b.dual.as_ref().map(|d| (d.tip.width, d.tip.height)),
+                s.size_px(),
+                s.dual.on,
+                s.dual.mode,
+                s.dual.size.pixels(),
+                s.dual.size_linked,
+                s.dual.tip.flip_horizontal,
+                s.size_effector.random_min,
+                s.tip.direction.sources
+            );
+        }
     }
 }
