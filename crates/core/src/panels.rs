@@ -168,11 +168,23 @@ pub struct PropertyRow {
     pub check: Option<bool>,
     /// Greyed when false (off, or not something the app does yet).
     pub enabled: bool,
+    /// A "+" before the row showing the rows under it (open or not); none: it has none.
+    pub plus: Option<bool>,
+    /// A row under a "+" row, on its tree line (the last one under it or not).
+    pub under: Option<bool>,
 }
 
 impl PropertyRow {
     fn new(item: u32, label: &str, control: Control) -> PropertyRow {
-        PropertyRow { item, label: label.to_owned(), control, check: None, enabled: true }
+        PropertyRow { item, label: label.to_owned(), control, check: None, enabled: true, plus: None, under: None }
+    }
+
+    fn plus(self, open: bool) -> PropertyRow {
+        PropertyRow { plus: Some(open), ..self }
+    }
+
+    fn under(self, last: bool) -> PropertyRow {
+        PropertyRow { under: Some(last), ..self }
     }
 
     fn checked(self, on: bool) -> PropertyRow {
@@ -835,6 +847,13 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
 pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
     let Some(row) = find_row(e, id).filter(|r| r.enabled) else { return false };
     match &row.control {
+        // a lines tool's disarray: a quarter a cell from none (measured: 25 % lights two)
+        Control::Levels { .. }
+            if (comic_item::STREAM..comic_item::STREAM_END).contains(&id)
+                && comic_item::is_disarray((id - comic_item::STREAM) % 32) =>
+        {
+            set_property(e, id, f32::from(i) * 25.0)
+        }
         Control::Levels { .. } => match GAP_STEPS.get(i as usize) {
             Some(v) => set_property(e, id, *v),
             None => false,
@@ -1405,6 +1424,57 @@ pub mod comic_item {
     pub const JAG: u32 = 13;
     pub const TAPER: u32 = 14;
     pub const FILL: u32 = 15;
+    // the rows under a lines tool's "+" (measured: the disarrays, the groups' gap, the ends)
+    pub const SIZE_DISARRAY: u32 = 16;
+    pub const GAP_DISARRAY: u32 = 17;
+    pub const GROUP_DISARRAY: u32 = 18;
+    pub const GROUP_GAP: u32 = 19;
+    pub const LENGTH_DISARRAY: u32 = 20;
+    pub const TAPER_START: u32 = 21;
+    pub const TAPER_END: u32 = 22;
+
+    /// Whether lines row `r` is a disarray's cells.
+    pub fn is_disarray(r: u32) -> bool {
+        matches!(r, SIZE_DISARRAY | GAP_DISARRAY | GROUP_DISARRAY | LENGTH_DISARRAY)
+    }
+}
+
+/// The rows under lines row `r`'s "+" (measured), none when it has none.
+fn stream_under(r: u32) -> &'static [u32] {
+    use comic_item::*;
+    match r {
+        S_SIZE => &[SIZE_DISARRAY],
+        GAP_DISTANCE | GAP => &[GAP_DISARRAY],
+        GROUP => &[GROUP_DISARRAY, GROUP_GAP],
+        LENGTH => &[LENGTH_DISARRAY],
+        TAPER => &[TAPER_START, TAPER_END],
+        _ => &[],
+    }
+}
+
+/// A disarray's cells (measured: five, lit up to its share in quarters and one, 25 % two).
+fn disarray_cells(item: u32, share: Option<f32>, last: bool) -> PropertyRow {
+    let v = share.unwrap_or(0.0).clamp(0.0, 1.0);
+    PropertyRow::new(
+        item,
+        "Disarray",
+        Control::Levels { cells: 5, lit: (v * 4.0).round() as u32 + 1, value: v * 100.0 },
+    )
+    .checked(share.is_some())
+    .under(last)
+}
+
+/// The bit keeping whether lines row `r`'s "+" is open (the gap by distance shares the gap's).
+fn plus_bit(r: u32) -> u32 {
+    1 << if r == comic_item::GAP_DISTANCE { comic_item::GAP } else { r }
+}
+
+/// Opens or closes the rows under lines row `id`'s "+" (in every lines tool, measured).
+pub fn toggle_plus(e: &mut Editor, id: u32) {
+    if (comic_item::STREAM..comic_item::STREAM_END).contains(&id) {
+        let r = (id - comic_item::STREAM) % 32;
+        e.comic_settings_mut().open ^= plus_bit(r);
+    }
 }
 
 /// Which rows each lines sub tool shows, in order (measured).
@@ -1541,80 +1611,111 @@ pub fn stream_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
     let s = &t.settings;
     let speed = t.kind == StreamKind::Speed;
     let which = if speed { "speed line" } else { "focus line" };
-    STREAM_ROWS
-        .get(usize::from(sub))
-        .copied()
-        .unwrap_or(&[])
-        .iter()
-        .map(|&r| match r {
-            DEST => PropertyRow::new(
-                id(r),
-                "Destination layer",
-                Control::Choice {
-                    options: vec![
-                        "Draw on editing layer".into(),
-                        format!("Always create {which} layer"),
-                        format!("Draw on {which} layer"),
-                    ],
-                    selected: u32::from(t.destination.min(2)),
+    let stream_row = |r: u32| match r {
+        DEST => PropertyRow::new(
+            id(r),
+            "Destination layer",
+            Control::Choice {
+                options: vec![
+                    "Draw on editing layer".into(),
+                    format!("Always create {which} layer"),
+                    format!("Draw on {which} layer"),
+                ],
+                selected: u32::from(t.destination.min(2)),
+            },
+        ),
+        S_TONING => PropertyRow::new(id(r), "Toning", Control::Toggle { on: t.toning }),
+        MAKE_CURVE => PropertyRow::new(id(r), "Make curve", Control::Toggle { on: t.make_curve }),
+        ANGLE => PropertyRow::new(id(r), "Angle", slider(-360.0, 360.0, 0.1, s.angle, "")),
+        S_SIZE => PropertyRow::new(id(r), "Brush Size", log_slider(0.1, 1000.0, 0.1, s.size, "")),
+        GAP_ANGLE => PropertyRow::new(
+            id(r),
+            "Gap of line (angle)",
+            slider(0.1, 90.0, 0.1, if s.gap_by_angle { s.gap } else { 2.0 }, ""),
+        )
+        .checked(s.gap_by_angle),
+        GAP_DISTANCE => PropertyRow::new(
+            id(r),
+            "Gap of line (distance)",
+            slider(0.1, 1000.0, 0.1, if s.gap_by_angle { 10.0 } else { s.gap }, ""),
+        )
+        .checked(!s.gap_by_angle),
+        GAP => PropertyRow::new(id(r), "Gap of line", slider(0.1, 1000.0, 0.1, s.gap, "")),
+        GROUP => PropertyRow::new(id(r), "Grouping", slider(1.0, 100.0, 1.0, s.group.map_or(5.0, |g| g.0), ""))
+            .checked(s.group.is_some()),
+        LENGTH => PropertyRow::new(id(r), "Length", slider(1.0, 10_000.0, 1.0, s.length, "")),
+        EXTEND => PropertyRow::new(id(r), "Extend lines", Control::Toggle { on: s.extend }),
+        BASE => PropertyRow::new(
+            id(r),
+            "Reference position",
+            Control::Choice {
+                options: if speed {
+                    names(&["Starting point", "Middle point", "Ending point"])
+                } else {
+                    names(&["Inner side", "Middle point", "Outer side"])
                 },
-            ),
-            S_TONING => PropertyRow::new(id(r), "Toning", Control::Toggle { on: t.toning }),
-            MAKE_CURVE => PropertyRow::new(id(r), "Make curve", Control::Toggle { on: t.make_curve }).greyed(),
-            ANGLE => PropertyRow::new(id(r), "Angle", slider(-360.0, 360.0, 0.1, s.angle, "")),
-            S_SIZE => PropertyRow::new(id(r), "Brush Size", log_slider(0.1, 1000.0, 0.1, s.size, "")),
-            GAP_ANGLE => PropertyRow::new(
-                id(r),
-                "Gap of line (angle)",
-                slider(0.1, 90.0, 0.1, if s.gap_by_angle { s.gap } else { 2.0 }, ""),
-            )
-            .checked(s.gap_by_angle),
-            GAP_DISTANCE => PropertyRow::new(
-                id(r),
-                "Gap of line (distance)",
-                slider(0.1, 1000.0, 0.1, if s.gap_by_angle { 10.0 } else { s.gap }, ""),
-            )
-            .checked(!s.gap_by_angle),
-            GAP => PropertyRow::new(id(r), "Gap of line", slider(0.1, 1000.0, 0.1, s.gap, "")),
-            GROUP => PropertyRow::new(id(r), "Grouping", slider(1.0, 100.0, 1.0, s.group.map_or(5.0, |g| g.0), ""))
-                .checked(s.group.is_some()),
-            LENGTH => PropertyRow::new(id(r), "Length", slider(1.0, 10_000.0, 1.0, s.length, "")),
-            EXTEND => PropertyRow::new(id(r), "Extend lines", Control::Toggle { on: s.extend }),
-            BASE => PropertyRow::new(
-                id(r),
-                "Reference position",
-                Control::Choice {
-                    options: if speed {
-                        names(&["Starting point", "Middle point", "Ending point"])
-                    } else {
-                        names(&["Inner side", "Middle point", "Outer side"])
-                    },
-                    selected: u32::from(s.base.code()),
-                },
-            ),
-            START_GAP => PropertyRow::new(
-                id(r),
-                "Gap from reference position",
-                slider(0.0, 10_000.0, 1.0, s.start_disarray.unwrap_or(if speed { 50.0 } else { 100.0 }), ""),
-            )
-            .checked(s.start_disarray.is_some()),
-            JAG => PropertyRow::new(id(r), "Uneven reference position", Control::Toggle { on: s.jag.is_some() }),
-            TAPER => PropertyRow::new(
-                id(r),
-                "Starting and ending",
-                Control::Choice {
-                    options: names(&["None", "Brush Size"]),
-                    selected: u32::from(s.taper_in.is_some() || s.taper_out.is_some()),
-                },
-            ),
-            _ => PropertyRow::new(
-                id(FILL),
-                "Fill center",
-                slider(0.0, 100.0, 1.0, s.fill.map_or(100.0, |f| f * 100.0), ""),
-            )
-            .checked(s.fill.is_some()),
-        })
-        .collect()
+                selected: u32::from(s.base.code()),
+            },
+        ),
+        START_GAP => PropertyRow::new(
+            id(r),
+            "Gap from reference position",
+            slider(0.0, 10_000.0, 1.0, s.start_disarray.unwrap_or(if speed { 50.0 } else { 100.0 }), ""),
+        )
+        .checked(s.start_disarray.is_some()),
+        JAG => PropertyRow::new(id(r), "Uneven reference position", Control::Toggle { on: s.jag.is_some() }),
+        TAPER => PropertyRow::new(
+            id(r),
+            "Starting and ending",
+            Control::Choice {
+                options: names(&["None", "Brush Size"]),
+                selected: u32::from(s.taper_in.is_some() || s.taper_out.is_some()),
+            },
+        ),
+        _ => {
+            PropertyRow::new(id(FILL), "Fill center", slider(0.0, 100.0, 1.0, s.fill.map_or(100.0, |f| f * 100.0), ""))
+                .checked(s.fill.is_some())
+        }
+    };
+    let open = e.comic_settings().open;
+    let group = s.group.unwrap_or((5.0, Some(0.25), 8.0));
+    let under_row = |r: u32, last: bool| match r {
+        SIZE_DISARRAY => disarray_cells(id(r), s.size_disarray, last),
+        GAP_DISARRAY => disarray_cells(id(r), s.gap_disarray, last),
+        GROUP_DISARRAY => {
+            let row = disarray_cells(id(r), group.1, last);
+            if s.group.is_some() { row } else { row.greyed() }
+        }
+        LENGTH_DISARRAY => disarray_cells(id(r), s.length_disarray, last),
+        GROUP_GAP => {
+            let row = PropertyRow::new(id(r), "Gap", slider(0.0, 100.0, 1.0, group.2, "")).under(last);
+            if s.group.is_some() { row } else { row.greyed() }
+        }
+        TAPER_START => {
+            PropertyRow::new(id(r), "Starting", slider(0.0, 100.0, 0.1, s.taper_in.unwrap_or(0.2) * 100.0, ""))
+                .checked(s.taper_in.is_some())
+                .under(last)
+        }
+        _ => PropertyRow::new(id(r), "Ending", slider(0.0, 100.0, 0.1, s.taper_out.unwrap_or(0.2) * 100.0, ""))
+            .checked(s.taper_out.is_some())
+            .under(last),
+    };
+    let mut rows = Vec::new();
+    for &r in STREAM_ROWS.get(usize::from(sub)).copied().unwrap_or(&[]) {
+        let under = stream_under(r);
+        if under.is_empty() {
+            rows.push(stream_row(r));
+            continue;
+        }
+        let shown = open & plus_bit(r) != 0;
+        rows.push(stream_row(r).plus(shown));
+        if shown {
+            for (k, &u) in under.iter().enumerate() {
+                rows.push(under_row(u, k + 1 == under.len()));
+            }
+        }
+    }
+    rows
 }
 
 /// Sets comic row `id` to `value`.
@@ -1653,9 +1754,24 @@ fn set_comic(e: &mut Editor, id: u32, value: f32) -> bool {
     let (sub, r) = (((id - STREAM) / 32) as usize, (id - STREAM) % 32);
     let Some(t) = e.comic_settings_mut().streams.get_mut(sub) else { return false };
     let s = &mut t.settings;
+    let share = Some((value / 100.0).clamp(0.0, 1.0));
     match r {
         DEST => t.destination = index.min(2) as u8,
         S_TONING => t.toning = on,
+        MAKE_CURVE => t.make_curve = on,
+        SIZE_DISARRAY => s.size_disarray = share,
+        GAP_DISARRAY => s.gap_disarray = share,
+        LENGTH_DISARRAY => s.length_disarray = share,
+        GROUP_DISARRAY | GROUP_GAP => {
+            let Some(g) = s.group.as_mut() else { return false };
+            if r == GROUP_GAP {
+                g.2 = value.round().clamp(0.0, 100.0);
+            } else {
+                g.1 = share;
+            }
+        }
+        TAPER_START => s.taper_in = share,
+        TAPER_END => s.taper_out = share,
         ANGLE => s.angle = value.clamp(-360.0, 360.0),
         S_SIZE => s.size = value.clamp(0.1, 1000.0),
         GAP_ANGLE => {
@@ -1719,6 +1835,15 @@ fn set_comic_check(e: &mut Editor, id: u32, on: bool) -> bool {
         GAP_ANGLE | GAP_DISTANCE => {}
         GROUP => s.group = on.then(|| s.group.unwrap_or((5.0, Some(0.25), 8.0))),
         START_GAP => s.start_disarray = on.then(|| s.start_disarray.unwrap_or(100.0)),
+        SIZE_DISARRAY => s.size_disarray = on.then(|| s.size_disarray.unwrap_or(0.5)),
+        GAP_DISARRAY => s.gap_disarray = on.then(|| s.gap_disarray.unwrap_or(0.5)),
+        LENGTH_DISARRAY => s.length_disarray = on.then(|| s.length_disarray.unwrap_or(0.5)),
+        GROUP_DISARRAY => {
+            let Some(g) = s.group.as_mut() else { return false };
+            g.1 = on.then(|| g.1.unwrap_or(0.25));
+        }
+        TAPER_START => s.taper_in = on.then(|| s.taper_in.unwrap_or(0.2)),
+        TAPER_END => s.taper_out = on.then(|| s.taper_out.unwrap_or(0.2)),
         FILL => s.fill = on.then(|| s.fill.unwrap_or(1.0)),
         _ => return false,
     }
@@ -2331,6 +2456,76 @@ mod tests {
         let mut e = Editor::new(Document::new(200, 100, 72));
         e.set_viewport(Viewport { width: 800.0, height: 600.0, density: 1.0, insets: [0.0; 4] });
         e
+    }
+
+    #[test]
+    fn the_lines_plus_rows_open_together_and_their_cells_set_quarters() {
+        use comic_item::*;
+        let mut e = editor();
+        // scattered speed lines (sub 10): the rows measured, each "+" closed at first
+        let labels = |e: &Editor, sub: u8| stream_rows(e, sub).iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert!(!labels(&e, 10).contains(&"Disarray".to_owned()));
+        let size = STREAM + 32 * 10 + S_SIZE;
+        assert_eq!(find_row(&e, size).and_then(|r| r.plus), Some(false));
+        // Make curve works now
+        let curve = STREAM + 32 * 10 + MAKE_CURVE;
+        assert!(find_row(&e, curve).is_some_and(|r| r.enabled));
+        assert!(set_property(&mut e, curve, 1.0) && e.comic_settings().streams[10].make_curve);
+        // opened in one tool, open in the others (measured: shared)
+        for r in [S_SIZE, GAP, GROUP, LENGTH, TAPER] {
+            toggle_plus(&mut e, STREAM + 32 * 10 + r);
+        }
+        assert_eq!(
+            labels(&e, 10),
+            [
+                "Destination layer",
+                "Make curve",
+                "Angle",
+                "Brush Size",
+                "Disarray",
+                "Gap of line",
+                "Disarray",
+                "Grouping",
+                "Disarray",
+                "Gap",
+                "Length",
+                "Disarray",
+                "Extend lines",
+                "Reference position",
+                "Gap from reference position",
+                "Starting and ending",
+                "Starting",
+                "Ending"
+            ]
+        );
+        assert!(labels(&e, 5).iter().filter(|l| *l == "Disarray").count() == 3);
+        // the cells: lit = disarray / 25 % + 1, a cell pressed sets its quarter
+        e.comic_settings_mut().streams[10].settings.size_disarray = Some(0.5);
+        let cells = STREAM + 32 * 10 + SIZE_DISARRAY;
+        let lit = |e: &Editor| match find_row(e, cells).map(|r| r.control) {
+            Some(Control::Levels { lit, .. }) => lit,
+            _ => 0,
+        };
+        assert_eq!(lit(&e), 3);
+        assert!(press_button(&mut e, cells, 1));
+        assert_eq!((e.comic_settings().streams[10].settings.size_disarray, lit(&e)), (Some(0.25), 2));
+        // ticked off, the share goes; the group's gap and the ends set their own numbers
+        assert!(set_check(&mut e, cells, false) && e.comic_settings().streams[10].settings.size_disarray.is_none());
+        e.comic_settings_mut().streams[10].settings.group = Some((3.0, Some(0.25), 4.0));
+        assert!(set_property(&mut e, STREAM + 32 * 10 + GROUP_GAP, 6.0));
+        // a row ticked off can't be set until it is ticked
+        e.comic_settings_mut().streams[10].settings.taper_out = None;
+        assert!(!set_property(&mut e, STREAM + 32 * 10 + TAPER_END, 35.0));
+        assert!(set_check(&mut e, STREAM + 32 * 10 + TAPER_END, true));
+        assert!(set_property(&mut e, STREAM + 32 * 10 + TAPER_END, 35.0));
+        let s = &e.comic_settings().streams[10].settings;
+        assert_eq!(s.group.map(|g| g.2), Some(6.0));
+        assert!((s.taper_out.unwrap_or(0.0) - 0.35).abs() < 1e-6);
+        // the last row under a "+" ends its tree line
+        let rows = stream_rows(&e, 10);
+        assert_eq!(rows.iter().filter(|r| r.under == Some(true)).count(), 5);
+        toggle_plus(&mut e, size);
+        assert_eq!(find_row(&e, size).and_then(|r| r.plus), Some(false));
     }
 
     #[test]

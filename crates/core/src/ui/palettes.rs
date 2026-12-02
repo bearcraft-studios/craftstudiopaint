@@ -787,6 +787,26 @@ pub(super) fn setting_row(
     let text_c = if row.enabled || row.check.is_some() { th.text } else { th.text_disabled };
     // the label keeps clear of the control at the right
     let label_w = |control_x: f32, from: f32| (control_x - from - 4.0).max(10.0);
+    // a "+" before the row (measured: a small box left of the checkbox, a minus while open, and
+    // the tree line from it down to the rows under it)
+    let mark_y = if row.has_slider() { top + 14.3 } else { top + row_h / 2.0 };
+    if let Some(open) = row.plus {
+        let b = R::new(x + 1.0, mark_y - 5.35, 10.7, 10.7);
+        out.rect(b, th.segment);
+        out.outline(b, th.segment_rim, 1.0, 0.0);
+        out.rect(R::new(b.x + 2.5, mark_y - 0.5, b.w - 5.0, 1.0), th.text);
+        if open {
+            out.rect(R::new(b.x + b.w / 2.0 - 0.5, b.bottom(), 1.0, top + row_h - b.bottom()), th.text_disabled);
+        } else {
+            out.rect(R::new(b.x + b.w / 2.0 - 0.5, b.y + 2.5, 1.0, b.h - 5.0), th.text);
+        }
+        out.hit(b.inset(-3.0), Hit::Toggle(ToggleId::Plus(row.item)));
+    }
+    if let Some(last) = row.under {
+        let lx = x + 1.0 + 10.7 / 2.0 - 0.5;
+        out.rect(R::new(lx, top, 1.0, if last { mark_y - top } else { row_h }), th.text_disabled);
+        out.rect(R::new(lx, mark_y - 0.5, 12.0, 1.0), th.text_disabled);
+    }
     // a checkbox turning the setting on, before its label
     let label_x = match row.check {
         Some(on) => {
@@ -799,6 +819,7 @@ pub(super) fn setting_row(
             out.hit(R::new(x + 10.0, top, 24.0, row_h.min(32.0)), Hit::Toggle(ToggleId::Check(row.item)));
             x + 34.0
         }
+        None if row.under.is_some() => x + 34.0,
         None => x + 16.0,
     };
     let label_y = if row.has_slider() { top + 1.0 } else { top };

@@ -346,7 +346,7 @@ fn toggle(on: bool) -> Control {
 }
 
 fn new_row(id: u32, label: &str, control: Control) -> PropertyRow {
-    PropertyRow { item: id, label: label.to_owned(), control, check: None, enabled: true }
+    PropertyRow { item: id, label: label.to_owned(), control, check: None, enabled: true, plus: None, under: None }
 }
 
 const FLIP_NAMES: [&str; 4] = ["None", "Flip", "Random", "Flip on reversed strokes"];

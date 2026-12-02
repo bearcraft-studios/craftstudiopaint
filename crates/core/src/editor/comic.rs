@@ -152,6 +152,8 @@ pub struct ComicSettings {
     pub balloons: Vec<BalloonTool>,
     pub tails: [TailTool; 2],
     pub streams: Vec<StreamTool>,
+    /// The lines tools' "+" rows open, a bit for each row (measured: shared between the tools).
+    pub open: u32,
 }
 
 fn balloon_tool(figure: u8, round: Option<f32>, rough: bool) -> BalloonTool {
@@ -491,6 +493,7 @@ impl Default for ComicSettings {
                 TailTool { bend: TailBend::Straight, width: 30.0 },
             ],
             streams,
+            open: 0,
         }
     }
 }
@@ -1145,6 +1148,9 @@ a longer line"
                     craftstudiopaint_engine::subtool::BlendMode::Normal,
                 ),
                 false,
+                &craftstudiopaint_engine::trace::TraceSettings::default(),
+                craftstudiopaint_engine::subtool::AntiAliasing::None,
+                true,
             );
             let l = t.document().layer(t.layer()).unwrap();
             let report: Vec<String> = l
