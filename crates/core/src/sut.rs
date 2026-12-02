@@ -1336,7 +1336,7 @@ fn texture_values(v: &mut HashMap<&'static str, Value>, p: &str, t: &Texture, ke
 pub fn icon_for(kind: ToolKind, tool: &str, group: &str) -> i32 {
     match (kind, tool, group) {
         (ToolKind::Eraser, _, _) => 106,
-        (_, "Pencil", _) => 102,
+        (_, "Sketch", _) => 102,
         (_, "Brush", "Thick paint") => 110,
         (_, "Brush", _) => 104,
         (_, "Airbrush", _) => 105,
@@ -2088,7 +2088,7 @@ mod tests {
         let set = ToolSet::defaults();
         for (tool, sub, file) in [
             ("Pen", "G-pen", "ours_gpen"),
-            ("Pencil", "Pencil", "ours_pencil"),
+            ("Sketch", "Pencil", "ours_pencil"),
             ("Brush", "Round watercolour", "ours_roundwc"),
             ("Brush", "Oil paint", "ours_oil"),
             ("Eraser", "Soft", "ours_soft_eraser"),

@@ -93,6 +93,18 @@ fn hex(c: Rgba) -> String {
     format!("{:06X}", c.rgb_hex())
 }
 
+/// A tool's or group's name as it is now, for settings kept under an earlier name (the plain names
+/// measured since).
+fn renamed(name: &str) -> &str {
+    match name {
+        "Pencil" => "Sketch",
+        "Watercolour" => "Watercolor",
+        "Hatching" => "Hatching and sand pattern",
+        "Line patterns" => "Ruled line",
+        other => other,
+    }
+}
+
 fn colour_of(v: Option<&Value>) -> Option<Rgba> {
     let s = v?.as_str()?;
     u32::from_str_radix(s.trim_start_matches('#'), 16).ok().filter(|c| *c <= 0xFF_FFFF).map(Rgba::from_rgb_hex)
@@ -249,8 +261,8 @@ fn added_json(e: &Editor) -> Value {
 fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
     for entry in v.as_array().into_iter().flatten().take(256) {
         let (Some(tool), Some(group), Some(key)) = (
-            entry.get("tool").and_then(Value::as_str),
-            entry.get("group").and_then(Value::as_str),
+            entry.get("tool").and_then(Value::as_str).map(renamed),
+            entry.get("group").and_then(Value::as_str).map(renamed),
             entry.get("file").and_then(Value::as_str),
         ) else {
             continue;
@@ -312,9 +324,10 @@ fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
 fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
     let defaults = default_set();
     for entry in v.as_array().into_iter().flatten() {
-        let (Some(tool), Some(group)) =
-            (entry.get("tool").and_then(Value::as_str), entry.get("group").and_then(Value::as_str))
-        else {
+        let (Some(tool), Some(group)) = (
+            entry.get("tool").and_then(Value::as_str).map(renamed),
+            entry.get("group").and_then(Value::as_str).map(renamed),
+        ) else {
             continue;
         };
         let Some(origin_group) =
@@ -462,8 +475,8 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
     let find = |e: &Editor, tool: &str| e.tools().tools.iter().position(|t| t.name == tool);
     for entry in v.get("changed").and_then(Value::as_array).into_iter().flatten() {
         let (Some(tool), Some(group), Some(sub)) = (
-            entry.get("tool").and_then(Value::as_str),
-            entry.get("group").and_then(Value::as_str),
+            entry.get("tool").and_then(Value::as_str).map(renamed),
+            entry.get("group").and_then(Value::as_str).map(renamed),
             entry.get("sub").and_then(Value::as_str),
         ) else {
             continue;
@@ -542,7 +555,7 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
     // the tools' choices
     let sel = v.get("selected");
     for tv in sel.and_then(|s| s.get("tools")).and_then(Value::as_array).into_iter().flatten() {
-        let Some(name) = tv.get("name").and_then(Value::as_str) else { continue };
+        let Some(name) = tv.get("name").and_then(Value::as_str).map(renamed) else { continue };
         let Some(ti) = find(e, name) else { continue };
         let g = tv.get("group").and_then(Value::as_u64).map(|g| g as usize);
         let subs: Vec<Option<usize>> = tv
@@ -561,7 +574,7 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
             }
         });
     }
-    if let Some(tool) = sel.and_then(|s| s.get("tool")).and_then(Value::as_str)
+    if let Some(tool) = sel.and_then(|s| s.get("tool")).and_then(Value::as_str).map(renamed)
         && let Some(ti) = find(e, tool)
     {
         e.with_tools_quiet(|set| {

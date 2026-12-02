@@ -153,7 +153,7 @@ fn strokes_of_the_default_brushes_show_as_the_engine_painted_them() {
     // multiplying watercolour with its edge, a soft airbrush, a picture tip, a blender, an eraser
     let brushes = [
         ("Pen", "G-pen"),
-        ("Pencil", "Pencil"),
+        ("Sketch", "Pencil"),
         ("Brush", "Round watercolour"),
         ("Airbrush", "Soft"),
         ("Decoration", "Leaves"),

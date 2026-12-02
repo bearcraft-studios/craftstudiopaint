@@ -496,13 +496,13 @@ mod tests {
     #[test]
     fn the_app_starts_with_the_pencil_and_each_tool_remembers_its_choice() {
         let mut set = ToolSet::defaults();
-        assert_eq!((set.tool().unwrap().name.as_str(), set.sub_tool().name.as_str()), ("Pencil", "Pencil"));
+        assert_eq!((set.tool().unwrap().name.as_str(), set.sub_tool().name.as_str()), ("Sketch", "Pencil"));
         let names: Vec<&str> = set.tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             names,
             [
                 "Pen",
-                "Pencil",
+                "Sketch",
                 "Brush",
                 "Eraser",
                 "Airbrush",
@@ -536,7 +536,7 @@ mod tests {
         set.select_tool(2);
         assert_eq!(
             (set.group().unwrap().name.as_str(), set.sub_tool().name.as_str()),
-            ("Watercolour", "Round watercolour")
+            ("Watercolor", "Round watercolour")
         );
     }
 
@@ -546,7 +546,7 @@ mod tests {
         assert!(set.select_by_key('p'));
         assert_eq!(set.tool().unwrap().name, "Pen");
         assert!(set.select_by_key('P'));
-        assert_eq!(set.tool().unwrap().name, "Pencil");
+        assert_eq!(set.tool().unwrap().name, "Sketch");
         set.select_by_key('B');
         assert_eq!(set.tool().unwrap().name, "Brush");
         set.select_by_key('B');
@@ -587,7 +587,7 @@ mod tests {
         );
         assert_eq!(g.shown, vec![1000, 10, 20, 40, 41, 42, 1241]);
         // the pencil: opacity 90 from pressure, a three-picture tip, a paper at 10 %, a second brush
-        let p = named(&set, "Pencil", "Pencil");
+        let p = named(&set, "Sketch", "Pencil");
         assert!(near(p.ink.opacity, 90.0) && near(p.texture.scale, 10.0) && p.tip.pictures.len() == 3);
         assert!(p.dual.on && p.texture.per_dab && p.texture.mode == TextureMode::Subtract);
         // the hard eraser: 30 px, erasing, stabilization 2

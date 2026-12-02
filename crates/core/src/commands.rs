@@ -170,7 +170,7 @@ mod tests {
         assert!(tool_key(&mut e, "p", false, false, false));
         assert_eq!(e.tools().tool().unwrap().name, "Pen");
         assert!(tool_key(&mut e, "P", false, false, false));
-        assert_eq!(e.tools().tool().unwrap().name, "Pencil");
+        assert_eq!(e.tools().tool().unwrap().name, "Sketch");
         assert!(tool_key(&mut e, "J", false, false, false));
         assert_eq!(e.tools().tool().unwrap().name, "Blend");
         assert!(!tool_key(&mut e, "P", true, false, false) && !tool_key(&mut e, "Q", false, false, false));

@@ -386,7 +386,7 @@ impl Ui {
             requests: Vec::new(),
             images: images::Images::default(),
             revision: 1,
-            slot: palettes::slot_of_tool("Pencil"),
+            slot: palettes::slot_of_tool("Sketch"),
             now: 0.0,
             last_thumb: None,
             mode_sub: 0,

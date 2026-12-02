@@ -1148,7 +1148,7 @@ mod tests {
         assert_eq!(s.canvas_size(), CanvasSize { width: DEFAULT_SIZE.0, height: DEFAULT_SIZE.1 });
         let t = s.tool_state();
         // the pencil: 10 px at 90 % (our defaults sit within 3 % of the facts)
-        assert_eq!((t.tool.as_str(), t.sub_tool.as_str()), ("Pencil", "Pencil"));
+        assert_eq!((t.tool.as_str(), t.sub_tool.as_str()), ("Sketch", "Pencil"));
         assert!((t.size / 10.0 - 1.0).abs() <= 0.03 && (t.opacity / 0.9 - 1.0).abs() <= 0.03);
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);

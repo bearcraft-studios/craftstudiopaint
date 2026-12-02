@@ -2533,12 +2533,12 @@ mod tests {
         let mut e = editor();
         let p = tool_panel(&e);
         assert_eq!(p.tools.len(), 12);
-        assert!(p.tools[1].selected && p.tools[1].name == "Pencil");
+        assert!(p.tools[1].selected && p.tools[1].name == "Sketch");
         assert_eq!(p.groups.len(), 1);
         assert_eq!(p.sub_tools.iter().filter(|s| s.selected).count(), 1);
         e.tools_mut().select_tool(2);
         let p = tool_panel(&e);
-        assert_eq!(p.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Watercolour", "Thick paint"]);
+        assert_eq!(p.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Watercolor", "Thick paint"]);
         assert!(p.sub_tools[0].selected && p.sub_tools.len() == 11);
     }
 

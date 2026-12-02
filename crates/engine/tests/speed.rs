@@ -66,8 +66,8 @@ fn default_brushes_paint_a_long_stroke_quickly() {
     let cases = [
         ("Pen", "G-pen"),
         ("Pen", "Grainy G-pen"),
-        ("Pencil", "Pencil"),
-        ("Pencil", "Charcoal"),
+        ("Sketch", "Pencil"),
+        ("Sketch", "Charcoal"),
         ("Brush", "Round watercolour"),
         ("Brush", "Splatter wash"),
         ("Brush", "Oil paint"),

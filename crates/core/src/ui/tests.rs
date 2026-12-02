@@ -99,7 +99,7 @@ fn presses_on_the_interface_are_taken_and_the_canvas_gets_the_rest() {
 #[test]
 fn the_tool_palette_picks_tools_and_view_tools() {
     let mut r = Rig::new(LayoutKind::Desktop);
-    assert_eq!(palettes::SLOTS[r.ui.slot as usize].name, "Pencil");
+    assert_eq!(palettes::SLOTS[r.ui.slot as usize].name, "Sketch");
     r.click(Hit::Tool(4));
     assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Eraser"));
     // a tool not built yet can't be picked

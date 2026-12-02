@@ -105,19 +105,19 @@ pub const TOOLS: &[ToolDef] = &[
         }],
     },
     ToolDef {
-        name: "Pencil",
+        name: "Sketch",
         key: 'P',
         selected: 0,
         groups: &[GroupDef {
-            name: "Pencil",
+            name: "Sketch",
             selected: 0,
             sub_tools: &[
-                SubToolDef { name: "Pencil", settings: pencil_pencil },
-                SubToolDef { name: "Mechanical pencil", settings: pencil_mechanical_pencil },
-                SubToolDef { name: "Charcoal", settings: pencil_charcoal },
-                SubToolDef { name: "Crayon", settings: pencil_crayon },
-                SubToolDef { name: "Pastel", settings: pencil_pastel },
-                SubToolDef { name: "Chalk", settings: pencil_chalk },
+                SubToolDef { name: "Pencil", settings: sketch_pencil },
+                SubToolDef { name: "Mechanical pencil", settings: sketch_mechanical_pencil },
+                SubToolDef { name: "Charcoal", settings: sketch_charcoal },
+                SubToolDef { name: "Crayon", settings: sketch_crayon },
+                SubToolDef { name: "Pastel", settings: sketch_pastel },
+                SubToolDef { name: "Chalk", settings: sketch_chalk },
             ],
         }],
     },
@@ -127,7 +127,7 @@ pub const TOOLS: &[ToolDef] = &[
         selected: 0,
         groups: &[
             GroupDef {
-                name: "Watercolour",
+                name: "Watercolor",
                 selected: 0,
                 sub_tools: &[
                     SubToolDef { name: "Round watercolour", settings: brush_round_watercolour },
@@ -204,11 +204,11 @@ pub const TOOLS: &[ToolDef] = &[
                 selected: 0,
                 sub_tools: &[
                     SubToolDef { name: "Sparkle", settings: decoration_sparkle },
+                    SubToolDef { name: "Light dapples", settings: decoration_light_dapples },
                     SubToolDef { name: "Glitter", settings: decoration_glitter },
                     SubToolDef { name: "Soft glow", settings: decoration_soft_glow },
                     SubToolDef { name: "Feather", settings: decoration_feather },
                     SubToolDef { name: "Petals", settings: decoration_petals },
-                    SubToolDef { name: "Light dapples", settings: decoration_light_dapples },
                 ],
             },
             GroupDef {
@@ -224,7 +224,7 @@ pub const TOOLS: &[ToolDef] = &[
                 ],
             },
             GroupDef {
-                name: "Hatching",
+                name: "Hatching and sand pattern",
                 selected: 0,
                 sub_tools: &[
                     SubToolDef { name: "Gauze", settings: decoration_gauze },
@@ -236,7 +236,7 @@ pub const TOOLS: &[ToolDef] = &[
                 ],
             },
             GroupDef {
-                name: "Line patterns",
+                name: "Ruled line",
                 selected: 0,
                 sub_tools: &[
                     SubToolDef { name: "Squiggle line", settings: decoration_squiggle_line },
@@ -1210,7 +1210,7 @@ fn pen_chisel_marker() -> BrushSettings {
     s
 }
 
-fn pencil_pencil() -> BrushSettings {
+fn sketch_pencil() -> BrushSettings {
     let mut s = base(ToolKind::Pen);
     s.size = Length { value: 10.25, tens: false };
     s.ink.blur = Length { value: 4.942, tens: false };
@@ -1370,7 +1370,7 @@ fn pencil_pencil() -> BrushSettings {
     s
 }
 
-fn pencil_mechanical_pencil() -> BrushSettings {
+fn sketch_mechanical_pencil() -> BrushSettings {
     let mut s = base(ToolKind::Pen);
     s.size = Length { value: 4.926, tens: false };
     s.ink.blur = Length { value: 4.867, tens: false };
@@ -1486,7 +1486,7 @@ fn pencil_mechanical_pencil() -> BrushSettings {
     s
 }
 
-fn pencil_charcoal() -> BrushSettings {
+fn sketch_charcoal() -> BrushSettings {
     let mut s = base(ToolKind::Brush);
     s.size = Length { value: 19.65, tens: false };
     s.ink.blur = Length { value: 5.053, tens: false };
@@ -1629,7 +1629,7 @@ fn pencil_charcoal() -> BrushSettings {
     s
 }
 
-fn pencil_crayon() -> BrushSettings {
+fn sketch_crayon() -> BrushSettings {
     let mut s = base(ToolKind::Brush);
     s.size = Length { value: 29.38, tens: false };
     s.ink.blur = Length { value: 4.916, tens: false };
@@ -1747,7 +1747,7 @@ fn pencil_crayon() -> BrushSettings {
     s
 }
 
-fn pencil_pastel() -> BrushSettings {
+fn sketch_pastel() -> BrushSettings {
     let mut s = base(ToolKind::Brush);
     s.size = Length { value: 40.54, tens: false };
     s.ink.blur = Length { value: 5.141, tens: false };
@@ -1856,7 +1856,7 @@ fn pencil_pastel() -> BrushSettings {
     s
 }
 
-fn pencil_chalk() -> BrushSettings {
+fn sketch_chalk() -> BrushSettings {
     let mut s = base(ToolKind::Brush);
     s.size = Length { value: 29.68, tens: false };
     s.ink.blur = Length { value: 4.925, tens: false };
@@ -5744,6 +5744,125 @@ fn decoration_sparkle() -> BrushSettings {
     s
 }
 
+fn decoration_light_dapples() -> BrushSettings {
+    let mut s = base(ToolKind::Brush);
+    s.size = Length { value: 195.3, tens: false };
+    s.ink.blur = Length { value: 4.874, tens: false };
+    s.spray.size = Length { value: 204.8, tens: false };
+    s.water_edge.width = Length { value: 2.941, tens: false };
+    s.start_end.start_length = Length { value: 20.48, tens: false };
+    s.start_end.end_length = Length { value: 20.4, tens: false };
+    s.dual.size = Length { value: 214.8, tens: false };
+    s.dual.spray.size = Length { value: 101.6, tens: false };
+    s.ink.paint_amount = 49.0;
+    s.ink.paint_density = 51.0;
+    s.jitter.per_dab = true;
+    s.jitter.hue = 20.0;
+    s.quality = Quality::from_code(3);
+    s.tip.hardness = 1.0;
+    s.tip.thickness = 102.0;
+    s.tip.vertical = false;
+    s.tip.flow = 25.0;
+    s.spray.on = true;
+    s.spray.size_linked = true;
+    s.spray.density = 2.0;
+    s.stroke.gap = Gap::from_code(0);
+    s.stroke.interval = 20.97;
+    s.stroke.repeat = Repeat::from_code(3);
+    s.texture.density = 49.0;
+    s.texture.scale = 24.45;
+    s.start_end.start_percent = 29.22;
+    s.start_end.end_percent = 29.21;
+    s.correction.stabilization = 2;
+    s.correction.by_speed = false;
+    s.correction.taper = 0.0;
+    s.dual.on = true;
+    s.dual.mode = DualMode::from_code(3);
+    s.dual.size_linked = true;
+    s.dual.anti_aliasing = AntiAliasing::from_code(3);
+    s.dual.tip.hardness = 1.0;
+    s.dual.tip.thickness = 103.0;
+    s.dual.spray.on = true;
+    s.dual.spray.size_linked = true;
+    s.dual.spray.bias = -100.0;
+    s.dual.stroke.interval = 9.88;
+    s.dual.texture.density = 49.0;
+    s.dual.texture.scale = 102.2;
+    s.size_effector =
+        curves(eff(0xF0, 0x80, [0, 0, 0, 69], 100), &[], &[(0.0, 1.0), (0.4905, 1.0), (0.7838, 0.0), (1.0, 0.0)], &[]);
+    s.ink.opacity_effector = curves(
+        eff(0xF0, 0x10, [30, 0, 0, 0], 100),
+        &[(0.0, 0.0), (0.9719, 0.0), (1.0, 1.0)],
+        &[(0.0, 1.0), (0.5055, 1.0), (0.7825, 0.0), (1.0, 0.0)],
+        &[],
+    );
+    s.ink.paint_amount_effector =
+        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.5128, 1.0), (0.8082, 0.0), (1.0, 0.0)], &[]);
+    s.ink.paint_density_effector =
+        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.5102, 1.0), (0.7775, 0.0), (1.0, 0.0)], &[]);
+    s.ink.blur_effector =
+        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.4885, 1.0), (0.7797, 0.0), (1.0, 0.0)], &[]);
+    s.jitter.hue_effector = curves(
+        eff(0xF0, 0x80, [0, 100, 0, -100], 500),
+        &[],
+        &[(0.0, 1.0), (0.5072, 1.0), (0.7817, 0.0), (1.0, 0.0)],
+        &[],
+    );
+    s.jitter.saturation_effector = curves(
+        eff(0xF0, 0x80, [0, 100, 0, -100], 500),
+        &[],
+        &[(0.0, 1.0), (0.5068, 1.0), (0.7795, 0.0), (1.0, 0.0)],
+        &[],
+    );
+    s.jitter.luminosity_effector = curves(
+        eff(0xF0, 0x80, [0, 100, 0, -100], 500),
+        &[],
+        &[(0.0, 1.0), (0.5065, 1.0), (0.7774, 0.0), (1.0, 0.0)],
+        &[],
+    );
+    s.jitter.sub_colour_effector =
+        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.4921, 1.0), (0.7847, 0.0), (1.0, 0.0)], &[]);
+    s.tip.thickness_effector =
+        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.5125, 1.0), (0.8223, 0.0), (1.0, 0.0)], &[]);
+    s.tip.flow_effector =
+        curves(eff(0xF0, 0x10, [51, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.492, 1.0), (0.8091, 0.0), (1.0, 0.0)], &[]);
+    s.spray.size_effector =
+        curves(eff(0xF0, 0x80, [0, 0, 0, 59], 100), &[], &[(0.0, 1.0), (0.5092, 1.0), (0.7827, 0.0), (1.0, 0.0)], &[]);
+    s.spray.density_effector =
+        curves(eff(0xF0, 0x80, [0, 0, 0, 49], 100), &[], &[(0.0, 1.0), (0.4884, 1.0), (0.7887, 0.0), (1.0, 0.0)], &[]);
+    s.stroke.interval_effector =
+        curves(eff(0xF0, 0x80, [51, 0, 0, 51], 100), &[], &[(0.0, 1.0), (0.4881, 1.0), (0.8091, 0.0), (1.0, 0.0)], &[]);
+    s.texture.density_effector =
+        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.5056, 1.0), (0.8151, 0.0), (1.0, 0.0)], &[]);
+    s.dual.size_effector =
+        curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.492, 1.0), (0.7862, 0.0), (1.0, 0.0)], &[]);
+    s.dual.tip.thickness_effector = curves(
+        eff(0xF0, 0x80, [0, 100, 0, 92], 500),
+        &[],
+        &[(0.0, 1.0), (0.5073, 1.0), (0.7809, 0.0), (1.0, 0.0)],
+        &[],
+    );
+    s.dual.tip.flow_effector =
+        curves(eff(0xF0, 0x80, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.4949, 1.0), (0.7783, 0.0), (1.0, 0.0)], &[]);
+    s.dual.spray.size_effector =
+        curves(eff(0xF0, 0x80, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.5131, 1.0), (0.791, 0.0), (1.0, 0.0)], &[]);
+    s.dual.spray.density_effector = curves(
+        eff(0xF0, 0x80, [0, 100, 0, 24], 500),
+        &[],
+        &[(0.0, 1.0), (0.5132, 1.0), (0.8081, 0.0), (1.0, 0.0)],
+        &[],
+    );
+    s.dual.stroke.interval_effector =
+        curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.5106, 1.0), (0.8232, 0.0), (1.0, 0.0)], &[]);
+    s.dual.texture.density_effector =
+        curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.4901, 1.0), (0.784, 0.0), (1.0, 0.0)], &[]);
+    s.tip.direction = Direction { angle: 0.0, sources: 0x83, random: 100.0 };
+    s.spray.direction = Direction { angle: 0.0, sources: 0x81, random: 100.0 };
+    s.dual.tip.direction = Direction { angle: 0.0, sources: 0x83, random: 100.0 };
+    s.shown = vec![1000, 10, 1102, 1103, 1105, 1107, 1280, 1910, 51130, 51131, 51136, 51133, 51135];
+    s
+}
+
 fn decoration_glitter() -> BrushSettings {
     let mut s = base(ToolKind::Brush);
     s.size = Length { value: 101.6, tens: false };
@@ -6194,125 +6313,6 @@ fn decoration_petals() -> BrushSettings {
     s.spray.direction = Direction { angle: 0.0, sources: 0x81, random: 100.0 };
     s.tip.pictures = vec![tip::PETAL];
     s.shown = vec![1000, 10, 30, 1102, 1103, 1105, 1107, 1280, 1131, 1133, 1135, 1061];
-    s
-}
-
-fn decoration_light_dapples() -> BrushSettings {
-    let mut s = base(ToolKind::Brush);
-    s.size = Length { value: 195.3, tens: false };
-    s.ink.blur = Length { value: 4.874, tens: false };
-    s.spray.size = Length { value: 204.8, tens: false };
-    s.water_edge.width = Length { value: 2.941, tens: false };
-    s.start_end.start_length = Length { value: 20.48, tens: false };
-    s.start_end.end_length = Length { value: 20.4, tens: false };
-    s.dual.size = Length { value: 214.8, tens: false };
-    s.dual.spray.size = Length { value: 101.6, tens: false };
-    s.ink.paint_amount = 49.0;
-    s.ink.paint_density = 51.0;
-    s.jitter.per_dab = true;
-    s.jitter.hue = 20.0;
-    s.quality = Quality::from_code(3);
-    s.tip.hardness = 1.0;
-    s.tip.thickness = 102.0;
-    s.tip.vertical = false;
-    s.tip.flow = 25.0;
-    s.spray.on = true;
-    s.spray.size_linked = true;
-    s.spray.density = 2.0;
-    s.stroke.gap = Gap::from_code(0);
-    s.stroke.interval = 20.97;
-    s.stroke.repeat = Repeat::from_code(3);
-    s.texture.density = 49.0;
-    s.texture.scale = 24.45;
-    s.start_end.start_percent = 29.22;
-    s.start_end.end_percent = 29.21;
-    s.correction.stabilization = 2;
-    s.correction.by_speed = false;
-    s.correction.taper = 0.0;
-    s.dual.on = true;
-    s.dual.mode = DualMode::from_code(3);
-    s.dual.size_linked = true;
-    s.dual.anti_aliasing = AntiAliasing::from_code(3);
-    s.dual.tip.hardness = 1.0;
-    s.dual.tip.thickness = 103.0;
-    s.dual.spray.on = true;
-    s.dual.spray.size_linked = true;
-    s.dual.spray.bias = -100.0;
-    s.dual.stroke.interval = 9.88;
-    s.dual.texture.density = 49.0;
-    s.dual.texture.scale = 102.2;
-    s.size_effector =
-        curves(eff(0xF0, 0x80, [0, 0, 0, 69], 100), &[], &[(0.0, 1.0), (0.4905, 1.0), (0.7838, 0.0), (1.0, 0.0)], &[]);
-    s.ink.opacity_effector = curves(
-        eff(0xF0, 0x10, [30, 0, 0, 0], 100),
-        &[(0.0, 0.0), (0.9719, 0.0), (1.0, 1.0)],
-        &[(0.0, 1.0), (0.5055, 1.0), (0.7825, 0.0), (1.0, 0.0)],
-        &[],
-    );
-    s.ink.paint_amount_effector =
-        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.5128, 1.0), (0.8082, 0.0), (1.0, 0.0)], &[]);
-    s.ink.paint_density_effector =
-        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.5102, 1.0), (0.7775, 0.0), (1.0, 0.0)], &[]);
-    s.ink.blur_effector =
-        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.4885, 1.0), (0.7797, 0.0), (1.0, 0.0)], &[]);
-    s.jitter.hue_effector = curves(
-        eff(0xF0, 0x80, [0, 100, 0, -100], 500),
-        &[],
-        &[(0.0, 1.0), (0.5072, 1.0), (0.7817, 0.0), (1.0, 0.0)],
-        &[],
-    );
-    s.jitter.saturation_effector = curves(
-        eff(0xF0, 0x80, [0, 100, 0, -100], 500),
-        &[],
-        &[(0.0, 1.0), (0.5068, 1.0), (0.7795, 0.0), (1.0, 0.0)],
-        &[],
-    );
-    s.jitter.luminosity_effector = curves(
-        eff(0xF0, 0x80, [0, 100, 0, -100], 500),
-        &[],
-        &[(0.0, 1.0), (0.5065, 1.0), (0.7774, 0.0), (1.0, 0.0)],
-        &[],
-    );
-    s.jitter.sub_colour_effector =
-        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.4921, 1.0), (0.7847, 0.0), (1.0, 0.0)], &[]);
-    s.tip.thickness_effector =
-        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.5125, 1.0), (0.8223, 0.0), (1.0, 0.0)], &[]);
-    s.tip.flow_effector =
-        curves(eff(0xF0, 0x10, [51, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.492, 1.0), (0.8091, 0.0), (1.0, 0.0)], &[]);
-    s.spray.size_effector =
-        curves(eff(0xF0, 0x80, [0, 0, 0, 59], 100), &[], &[(0.0, 1.0), (0.5092, 1.0), (0.7827, 0.0), (1.0, 0.0)], &[]);
-    s.spray.density_effector =
-        curves(eff(0xF0, 0x80, [0, 0, 0, 49], 100), &[], &[(0.0, 1.0), (0.4884, 1.0), (0.7887, 0.0), (1.0, 0.0)], &[]);
-    s.stroke.interval_effector =
-        curves(eff(0xF0, 0x80, [51, 0, 0, 51], 100), &[], &[(0.0, 1.0), (0.4881, 1.0), (0.8091, 0.0), (1.0, 0.0)], &[]);
-    s.texture.density_effector =
-        curves(eff(0xF0, 0x0, [0, 0, 0, 0], 100), &[], &[(0.0, 1.0), (0.5056, 1.0), (0.8151, 0.0), (1.0, 0.0)], &[]);
-    s.dual.size_effector =
-        curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.492, 1.0), (0.7862, 0.0), (1.0, 0.0)], &[]);
-    s.dual.tip.thickness_effector = curves(
-        eff(0xF0, 0x80, [0, 100, 0, 92], 500),
-        &[],
-        &[(0.0, 1.0), (0.5073, 1.0), (0.7809, 0.0), (1.0, 0.0)],
-        &[],
-    );
-    s.dual.tip.flow_effector =
-        curves(eff(0xF0, 0x80, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.4949, 1.0), (0.7783, 0.0), (1.0, 0.0)], &[]);
-    s.dual.spray.size_effector =
-        curves(eff(0xF0, 0x80, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.5131, 1.0), (0.791, 0.0), (1.0, 0.0)], &[]);
-    s.dual.spray.density_effector = curves(
-        eff(0xF0, 0x80, [0, 100, 0, 24], 500),
-        &[],
-        &[(0.0, 1.0), (0.5132, 1.0), (0.8081, 0.0), (1.0, 0.0)],
-        &[],
-    );
-    s.dual.stroke.interval_effector =
-        curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.5106, 1.0), (0.8232, 0.0), (1.0, 0.0)], &[]);
-    s.dual.texture.density_effector =
-        curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.4901, 1.0), (0.784, 0.0), (1.0, 0.0)], &[]);
-    s.tip.direction = Direction { angle: 0.0, sources: 0x83, random: 100.0 };
-    s.spray.direction = Direction { angle: 0.0, sources: 0x81, random: 100.0 };
-    s.dual.tip.direction = Direction { angle: 0.0, sources: 0x83, random: 100.0 };
-    s.shown = vec![1000, 10, 1102, 1103, 1105, 1107, 1280, 1910, 51130, 51131, 51136, 51133, 51135];
     s
 }
 

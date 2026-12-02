@@ -40,7 +40,7 @@ const fn slot(icon: Icon, name: &'static str, tool: Option<&'static str>, mode: 
 pub const SLOTS: [Slot; 21] = [
     slot(Icon::Save, "Downloads", None, ToolMode::Draw, true),
     slot(Icon::ToolPen, "Pen", Some("Pen"), ToolMode::Draw, false),
-    slot(Icon::ToolPencil, "Pencil", Some("Pencil"), ToolMode::Draw, false),
+    slot(Icon::ToolPencil, "Sketch", Some("Sketch"), ToolMode::Draw, false),
     slot(Icon::ToolBrush, "Brush", Some("Brush"), ToolMode::Draw, false),
     slot(Icon::ToolEraser, "Eraser", Some("Eraser"), ToolMode::Draw, false),
     slot(Icon::ToolAirbrush, "Airbrush", Some("Airbrush"), ToolMode::Draw, false),
@@ -82,7 +82,7 @@ pub fn slot_of_tool(name: &str) -> u8 {
     SLOTS
         .iter()
         .position(|s| s.tool == Some(name))
-        .or_else(|| SLOTS.iter().position(|s| s.tool == Some("Pencil")))
+        .or_else(|| SLOTS.iter().position(|s| s.tool == Some("Sketch")))
         .unwrap_or(0) as u8
 }
 
@@ -1936,7 +1936,7 @@ mod tests {
     #[test]
     fn the_slots_hold_the_tools_in_the_measured_order() {
         let names: Vec<&str> = SLOTS.iter().map(|s| s.name).collect();
-        assert_eq!(&names[1..9], &["Pen", "Pencil", "Brush", "Eraser", "Airbrush", "Decoration", "Blend", "Liquify"]);
+        assert_eq!(&names[1..9], &["Pen", "Sketch", "Brush", "Eraser", "Airbrush", "Decoration", "Blend", "Liquify"]);
         assert_eq!((names[0], names.last()), ("Downloads", Some(&"Eyedropper")));
         // separators after the downloads, Liquify and Gradient
         let ends: Vec<usize> = SLOTS.iter().enumerate().filter(|(_, s)| s.group_end).map(|(i, _)| i).collect();
@@ -1945,7 +1945,7 @@ mod tests {
         for t in craftstudiopaint_engine::tools::ToolSet::defaults().tools {
             assert!(SLOTS.iter().any(|s| s.tool == Some(t.name.as_str())), "{}", t.name);
         }
-        assert_eq!(SLOTS[slot_of_tool("Pencil") as usize].name, "Pencil");
+        assert_eq!(SLOTS[slot_of_tool("Sketch") as usize].name, "Sketch");
         assert_eq!(slot_mode(19), ToolMode::Hand);
         assert_eq!(slot_sub_mode(19, 1), ToolMode::Rotate);
         assert_eq!(slot_sub_mode(20, 0), ToolMode::Eyedropper);
