@@ -152,7 +152,51 @@ pub struct ConvertLayer {
     pub expression: usize,
     pub blend: usize,
     pub keep: bool,
+    /// The vector conversion's settings, and a copy being changed while its dialog is open.
+    pub vector: VectorConversion,
+    pub vector_open: Option<VectorConversion>,
 }
+
+/// The vector layer conversion's settings (measured defaults: lines up to 20 px wide, correction
+/// 3, all in black, white left out, no anti-aliasing, density threshold 50).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VectorConversion {
+    pub max_width: f32,
+    pub correction: f32,
+    pub black: bool,
+    pub include_white: bool,
+    /// 0 none, 1 weak, 2 middle, 3 strong.
+    pub anti_aliasing: u8,
+    pub threshold: f32,
+}
+
+impl Default for VectorConversion {
+    fn default() -> VectorConversion {
+        VectorConversion {
+            max_width: 20.0,
+            correction: 3.0,
+            black: true,
+            include_white: false,
+            anti_aliasing: 0,
+            threshold: 50.0,
+        }
+    }
+}
+
+impl VectorConversion {
+    /// The tracing's own settings from these.
+    pub fn trace(&self) -> craftstudiopaint_engine::trace::TraceSettings {
+        craftstudiopaint_engine::trace::TraceSettings {
+            max_width: self.max_width,
+            correction: self.correction,
+            include_white: self.include_white,
+            threshold: self.threshold,
+        }
+    }
+}
+
+const VECTOR_AA_NAMES: [&str; 4] = ["None", "Weak", "Middle", "Strong"];
+const VECTOR_AA_LIST: u8 = 113;
 
 const CONVERT_KINDS: [&str; 3] = ["Raster layer", "Vector layer", "Image material layer"];
 const CONVERT_EXPRESSIONS: [&str; 3] = ["Color", "Gray", "Monochrome"];
@@ -409,6 +453,10 @@ impl Dialog {
                     .map_or(String::new(), |s| (*s).clone())
             }
             (Dialog::ConvertLayer(c), FieldId::DialogName) => c.name.clone(),
+            (Dialog::ConvertLayer(c), FieldId::Adjust(i)) => c.vector_open.map_or(String::new(), |v| {
+                let n = [v.max_width, v.correction, v.threshold].get(usize::from(i)).copied().unwrap_or(0.0);
+                format!("{n}")
+            }),
             (Dialog::DivideEqually(d), FieldId::DialogWidth) => d.cols.to_string(),
             (Dialog::DivideEqually(d), FieldId::DialogHeight) => d.rows.to_string(),
             (Dialog::CanvasSize(c), FieldId::DialogWidth) => c.width.to_string(),
@@ -446,6 +494,19 @@ impl Dialog {
         }
         if let (Dialog::ConvertLayer(c), FieldId::DialogName) = (&mut *self, id) {
             c.name = text.chars().filter(|c| !c.is_control()).take(256).collect();
+            return;
+        }
+        if let (Dialog::ConvertLayer(c), FieldId::Adjust(i)) = (&mut *self, id) {
+            // measured limits: the width 1..100 px, the correction 0..100, the threshold 1..100
+            if let (Some(v), Ok(n)) = (c.vector_open.as_mut(), text.trim().replace(',', ".").parse::<f32>())
+                && n.is_finite()
+            {
+                match i {
+                    0 => v.max_width = n.clamp(1.0, 100.0),
+                    1 => v.correction = n.clamp(0.0, 100.0),
+                    _ => v.threshold = n.clamp(1.0, 100.0),
+                }
+            }
             return;
         }
         if let (Dialog::Adjust(a), FieldId::Adjust(i)) = (&mut *self, id) {
@@ -594,6 +655,16 @@ impl Dialog {
             (Dialog::Perspective { new_layer, .. }, ToggleId::PerspectiveLayer) => *new_layer = !*new_layer,
             (Dialog::ExportTools { as_group }, ToggleId::ExportAsGroup(on)) => *as_group = on,
             (Dialog::ConvertLayer(c), ToggleId::ConvertKeep) => c.keep = !c.keep,
+            (Dialog::ConvertLayer(c), ToggleId::ConvertBlack) => {
+                if let Some(v) = c.vector_open.as_mut() {
+                    v.black = !v.black;
+                }
+            }
+            (Dialog::ConvertLayer(c), ToggleId::ConvertWhite) => {
+                if let Some(v) = c.vector_open.as_mut() {
+                    v.include_white = !v.include_white;
+                }
+            }
             (Dialog::ExportSettings(x), ToggleId::Export(k)) => {
                 let o = &mut x.options;
                 let (w, h, dpi) = x.doc;
@@ -683,6 +754,11 @@ impl Dialog {
     pub fn choose(&mut self, id: ChoiceId, i: usize) {
         match (self, id) {
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => c.kind = i.min(2),
+            (Dialog::ConvertLayer(c), ChoiceId::AdjustList(VECTOR_AA_LIST)) => {
+                if let Some(v) = c.vector_open.as_mut() {
+                    v.anti_aliasing = i.min(3) as u8;
+                }
+            }
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_EXPRESSION_LIST)) => c.expression = i.min(2),
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_BLEND_LIST)) => c.blend = i,
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_COLOUR_LIST)) => {
@@ -738,7 +814,7 @@ impl Dialog {
     }
 
     /// The dialog's title.
-    fn title(&self) -> &'static str {
+    pub(crate) fn title(&self) -> &'static str {
         match self {
             Dialog::NewCanvas(_) => "New",
             Dialog::Preferences { .. } => "Preferences",
@@ -756,6 +832,7 @@ impl Dialog {
             Dialog::DivideEqually(_) => "Divide frame border equally",
             Dialog::ExportTools { .. } => "Export tool(s)",
             Dialog::ExportSettings(x) => x.title(),
+            Dialog::ConvertLayer(c) if c.vector_open.is_some() => "Vector layer conversion",
             Dialog::ConvertLayer(_) => "Convert Layer",
             Dialog::BatchExport(_) => "Batch export",
             Dialog::PdfInfo(_) => "Export PDF format",
@@ -818,6 +895,8 @@ impl Dialog {
             Dialog::PdfInfo(_) => (906.0 / 1.5, 323.0 / 1.5),
             Dialog::ExportPreview(_) => (916.0 / 1.5, 644.0 / 1.5),
             // measured: 680 x 394 px at 150 %
+            // measured: 554 x 347 px at 150 %
+            Dialog::ConvertLayer(c) if c.vector_open.is_some() => (554.0 / 1.5, 347.0 / 1.5),
             Dialog::ConvertLayer(_) => (680.0 / 1.5, 394.0 / 1.5),
         }
     }
@@ -1095,6 +1174,50 @@ impl Dialog {
                 out.rect(aa, th.list);
                 out.text(aa.inset(4.0), "None", TEXT, th.text_disabled, Align::Left);
             }
+            Dialog::ConvertLayer(c) if c.vector_open.is_some() => {
+                // measured: the widest line (px) and the correction with their arrows, all in black,
+                // white included, anti-aliasing, the density threshold; OK and Cancel at the right
+                let v = c.vector_open.unwrap_or_default();
+                let (buttons, form) = body.split_right(90.0);
+                button(out, R::new(buttons.x + 4.0, buttons.y + 4.0, 80.0, 22.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 4.0, buttons.y + 34.0, 80.0, 22.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                let (lx, cx) = (form.x, form.x + 134.0);
+                let row = |i: f32| form.y + 6.0 + i * 30.0;
+                let number = |out: &mut Out, i: f32, name: &str, k: u8, unit: Option<&str>, n: f32| {
+                    label(out, R::new(lx, row(i), 130.0, 22.0), name);
+                    value_box(out, R::new(cx, row(i), 64.0, 22.0), format!("{n}"), FieldId::Adjust(k));
+                    let more = R::new(cx + 68.0, row(i) + 3.0, 16.0, 16.0);
+                    out.icon(more, super::icons::Icon::ChevronRight, 11.0, th.icon);
+                    if let Some(u) = unit {
+                        out.text(R::new(cx + 88.0, row(i), 30.0, 22.0), u, TEXT, th.text, Align::Left);
+                    }
+                };
+                number(out, 0.0, "Maximum line width:", 0, Some("px"), v.max_width);
+                number(out, 1.0, "Correction(S):", 1, None, v.correction);
+                checkbox(out, form.x - 2.0, row(2.0) + 4.0, v.black, "Export all in black", ToggleId::ConvertBlack);
+                checkbox(
+                    out,
+                    form.x - 2.0,
+                    row(3.0) + 4.0,
+                    v.include_white,
+                    "Include white in conversion",
+                    ToggleId::ConvertWhite,
+                );
+                label(out, R::new(lx, row(4.0) + 4.0, 130.0, 22.0), "Anti-aliasing:");
+                dropdown(
+                    out,
+                    R::new(cx, row(4.0) + 4.0, 100.0, 22.0),
+                    VECTOR_AA_NAMES.get(usize::from(v.anti_aliasing)).copied().unwrap_or("None").to_owned(),
+                    ChoiceId::AdjustList(VECTOR_AA_LIST),
+                );
+                number(out, 5.0 + 4.0 / 30.0, "Density threshold:", 2, None, v.threshold);
+            }
             Dialog::ConvertLayer(c) => {
                 // measured: Name, Type, Expression color, Blending Mode, Vector settings (greyed
                 // unless a vector layer), Keep original layer; OK and Cancel at the right
@@ -1134,8 +1257,12 @@ impl Dialog {
                     ChoiceId::AdjustList(CONVERT_BLEND_LIST),
                 );
                 let vector = R::new(cx, row(4.0), cw, 22.0);
-                out.round(vector, th.field, 2.0);
-                out.text(vector, "Vector settings...", TEXT, th.text_disabled, Align::Centre);
+                if c.kind == 1 {
+                    button(out, vector, "Vector settings...", Action::ConvertVectorSettings, false);
+                } else {
+                    out.round(vector, th.field, 2.0);
+                    out.text(vector, "Vector settings...", TEXT, th.text_disabled, Align::Centre);
+                }
                 checkbox(out, form.x, row(5.6), c.keep, "Keep original layer", ToggleId::ConvertKeep);
             }
             Dialog::ExportTools { as_group } => {

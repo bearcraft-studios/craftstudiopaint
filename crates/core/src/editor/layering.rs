@@ -428,10 +428,13 @@ impl Editor {
         name: &str,
         blend: craftstudiopaint_engine::document::LayerBlend,
         keep: bool,
+        trace_settings: &craftstudiopaint_engine::trace::TraceSettings,
+        anti_aliasing: craftstudiopaint_engine::subtool::AntiAliasing,
+        black: bool,
     ) -> bool {
         use craftstudiopaint_engine::stroke::PathPoint;
-        use craftstudiopaint_engine::subtool::{AntiAliasing, BrushSettings};
-        use craftstudiopaint_engine::trace::{TraceSettings, trace};
+        use craftstudiopaint_engine::subtool::BrushSettings;
+        use craftstudiopaint_engine::trace::trace;
         use craftstudiopaint_engine::vector::VectorStroke;
         use std::sync::Arc;
         if keep && !self.duplicate_layer() {
@@ -442,13 +445,16 @@ impl Editor {
         }
         let id = self.layer;
         let Some(l) = self.document.layer(id).filter(|l| !l.is_folder()) else { return false };
-        let strokes: Vec<Arc<VectorStroke>> = trace(&l.pixels, &TraceSettings::default())
+        // not all in black: the lines take the layer's ink colour (ours: its painted pixels'
+        // mean)
+        let colour = if black { craftstudiopaint_engine::colour::Rgba::BLACK } else { ink_colour(&l.pixels) };
+        let strokes: Vec<Arc<VectorStroke>> = trace(&l.pixels, trace_settings)
             .into_iter()
             .map(|t| {
                 let widest = t.points.iter().map(|p| p.1 * 2.0).fold(1.0f32, f32::max);
                 let mut settings = BrushSettings::round(widest);
-                // measured: the conversion's anti-aliasing None
-                settings.anti_aliasing = AntiAliasing::None;
+                // measured: the conversion's anti-aliasing (None at first)
+                settings.anti_aliasing = anti_aliasing;
                 let path: Vec<PathPoint> = t
                     .points
                     .iter()
@@ -472,8 +478,8 @@ impl Editor {
                     pins,
                     corners: Vec::new(),
                     settings: Arc::new(settings),
-                    // measured: Export all in black
-                    colour: craftstudiopaint_engine::colour::Rgba::BLACK,
+                    // measured: Export all in black at first
+                    colour,
                     sub: craftstudiopaint_engine::colour::Rgba::WHITE,
                     zoom: 1.0,
                     seed: 0,
@@ -661,6 +667,31 @@ impl Editor {
             self.changed();
         }
     }
+}
+
+/// The mean colour of a picture's painted pixels (those at least half covered), black when none.
+fn ink_colour(picture: &craftstudiopaint_engine::raster::Raster) -> craftstudiopaint_engine::colour::Rgba {
+    let b = picture.painted_bounds();
+    let mut sum = [0.0f64; 3];
+    let mut n = 0.0f64;
+    for y in b.y0.max(0)..b.y1.max(0) {
+        for x in b.x0.max(0)..b.x1.max(0) {
+            let [r, g, bl, a] = picture.pixel(x as u32, y as u32);
+            if a >= 128 {
+                // straight colour from the premultiplied pixel
+                let k = 255.0 / f64::from(a);
+                sum[0] += f64::from(r) * k;
+                sum[1] += f64::from(g) * k;
+                sum[2] += f64::from(bl) * k;
+                n += 1.0;
+            }
+        }
+    }
+    if n == 0.0 {
+        return craftstudiopaint_engine::colour::Rgba::BLACK;
+    }
+    let c = |v: f64| ((v / n) / 255.0).clamp(0.0, 1.0) as f32;
+    craftstudiopaint_engine::colour::Rgba::new(c(sum[0]), c(sum[1]), c(sum[2]), 1.0)
 }
 
 #[cfg(test)]
@@ -1021,6 +1052,9 @@ mod tests {
             "Traced",
             craftstudiopaint_engine::document::LayerBlend::Mode(craftstudiopaint_engine::subtool::BlendMode::Normal),
             false,
+            &craftstudiopaint_engine::trace::TraceSettings::default(),
+            craftstudiopaint_engine::subtool::AntiAliasing::None,
+            true,
         ));
         let l = e.document().layer(e.layer()).unwrap();
         assert_eq!((l.kind, l.name.as_str(), l.strokes.len()), (LayerKind::Vector, "Traced", 1));

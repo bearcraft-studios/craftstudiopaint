@@ -188,6 +188,8 @@ pub enum Action {
     ExportToolGroup,
     /// Layer › Convert Layer...: its dialog.
     ConvertLayer,
+    /// Convert Layer's "Vector settings...": the vector layer conversion's dialog over it.
+    ConvertVectorSettings,
 }
 
 /// A value dragged along a track.
@@ -270,6 +272,8 @@ pub enum ToggleId {
     Prop(u32),
     /// A tool setting row's checkbox (the setting on or off).
     Check(u32),
+    /// A tool setting row's "+" (the rows under it shown or not).
+    Plus(u32),
     DialogPaper,
     TabletLayout,
     /// Preferences: the interface in the touch sizes.
@@ -303,6 +307,9 @@ pub enum ToggleId {
     Export(u8),
     /// Convert Layer's "Keep original layer".
     ConvertKeep,
+    /// The vector conversion's "Export all in black" and "Include white in conversion".
+    ConvertBlack,
+    ConvertWhite,
     /// The image resolution dialog's "Don't change number of pixels".
     KeepPixels,
     /// The canvas size dialog's reference point (0–8, row by row).

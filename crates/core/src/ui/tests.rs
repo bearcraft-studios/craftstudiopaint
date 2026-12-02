@@ -374,6 +374,43 @@ fn preferences_switch_the_colours_and_the_layout() {
 }
 
 #[test]
+fn the_vector_conversions_settings_open_over_convert_layer_and_are_kept() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::ConvertLayer);
+    r.ui.field_done(&mut r.e, true);
+    // greyed for a raster layer, a button once a vector layer is chosen (measured)
+    assert!(r.find(Hit::Act(Action::ConvertVectorSettings)).is_none());
+    r.click(Hit::Choice(ChoiceId::AdjustList(110)));
+    r.click(Hit::PopupItem(1));
+    r.click(Hit::Act(Action::ConvertVectorSettings));
+    let open = |r: &Rig| match &r.ui.dialog {
+        Some(super::dialog::Dialog::ConvertLayer(c)) => (c.vector_open, c.vector),
+        _ => panic!("Convert Layer closed"),
+    };
+    // the measured defaults, the title and size
+    let d = super::dialog::VectorConversion::default();
+    assert_eq!(open(&r).0, Some(d));
+    assert_eq!(
+        (d.max_width, d.correction, d.black, d.include_white, d.anti_aliasing, d.threshold),
+        (20.0, 3.0, true, false, 0, 50.0)
+    );
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.title()), Some("Vector layer conversion"));
+    // the widest line typed, all in black ticked off: OK keeps them and Convert Layer shows again
+    r.click(Hit::Field(FieldId::Adjust(0)));
+    r.ui.set_field_text(&mut r.e, "35".into());
+    r.ui.field_done(&mut r.e, true);
+    r.click(Hit::Toggle(ToggleId::ConvertBlack));
+    r.click(Hit::Act(Action::DialogOk));
+    let (shown, kept) = open(&r);
+    assert!(shown.is_none() && kept.max_width == 35.0 && !kept.black);
+    // Cancel drops a change
+    r.click(Hit::Act(Action::ConvertVectorSettings));
+    r.click(Hit::Toggle(ToggleId::ConvertWhite));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(!open(&r).1.include_white && r.ui.dialog.is_some());
+}
+
+#[test]
 fn every_frame_keeps_its_shapes_finite_and_clips_paired() {
     for kind in [LayoutKind::Desktop, LayoutKind::Tablet] {
         let mut r = Rig::new(kind);

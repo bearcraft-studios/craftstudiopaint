@@ -308,6 +308,8 @@ pub struct Ui {
     pub(crate) export_options: crate::files::ExportOptions,
     /// Batch export's last folder (the system's address for it, how it reads).
     pub(crate) batch_folder: Option<(String, String)>,
+    /// The vector conversion's settings as last chosen.
+    pub(crate) vector_conversion: dialog::VectorConversion,
     /// The text list open (while a text is typed): under its row, showing this block.
     pub(crate) text_list: Option<(R, u8)>,
     /// Every open document in the tab bar's order (empty while one alone is open; the shown one's
@@ -400,6 +402,7 @@ impl Ui {
             duplicating: None,
             export_options: crate::files::ExportOptions::default(),
             batch_folder: None,
+            vector_conversion: dialog::VectorConversion::default(),
             text_list: None,
             tabs: Vec::new(),
             active_tab: 0,
@@ -1927,6 +1930,19 @@ impl Ui {
                 self.field = None;
                 e.text_cancel();
             }
+            // the vector conversion's settings: OK keeps them, Cancel drops them, and Convert
+            // Layer shows again
+            Action::DialogOk | Action::DialogCancel if matches!(&self.dialog, Some(Dialog::ConvertLayer(c)) if c.vector_open.is_some()) =>
+            {
+                if let Some(Dialog::ConvertLayer(c)) = self.dialog.as_mut() {
+                    if let (Action::DialogOk, Some(v)) = (a, c.vector_open) {
+                        c.vector = v;
+                        self.vector_conversion = v;
+                    }
+                    c.vector_open = None;
+                }
+                self.field = None;
+            }
             Action::DialogOk => self.dialog_ok(e),
             Action::DialogCancel => self.close_dialog(e),
             Action::Adjust(kind) => self.adjust(e, kind),
@@ -2044,8 +2060,16 @@ impl Ui {
                         expression: 0,
                         blend: 0,
                         keep: false,
+                        vector: self.vector_conversion,
+                        vector_open: None,
                     }));
                     self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                }
+            }
+            Action::ConvertVectorSettings => {
+                if let Some(Dialog::ConvertLayer(c)) = self.dialog.as_mut() {
+                    c.vector_open = Some(c.vector);
+                    self.field = None;
                 }
             }
             Action::ExportToolGroup => {
@@ -2178,7 +2202,9 @@ impl Ui {
                         ),
                         |m| craftstudiopaint_engine::document::LayerBlend::Mode(*m),
                     );
-                    e.convert_layer_to_vector(&c.name, blend, c.keep);
+                    let aa =
+                        craftstudiopaint_engine::subtool::AntiAliasing::from_code(i32::from(c.vector.anti_aliasing));
+                    e.convert_layer_to_vector(&c.name, blend, c.keep, &c.vector.trace(), aa, c.vector.black);
                 } else {
                     let blend = craftstudiopaint_engine::document::LAYER_MODES.get(c.blend).map_or(
                         craftstudiopaint_engine::document::LayerBlend::Mode(
@@ -2987,6 +3013,7 @@ impl Ui {
                     panels::set_check(e, item, !on);
                 }
             }
+            ToggleId::Plus(item) => panels::toggle_plus(e, item),
             ToggleId::DialogPaper
             | ToggleId::TabletLayout
             | ToggleId::TouchSize
@@ -3003,6 +3030,8 @@ impl Ui {
             | ToggleId::ExportAsGroup(_)
             | ToggleId::Export(_)
             | ToggleId::ConvertKeep
+            | ToggleId::ConvertBlack
+            | ToggleId::ConvertWhite
             | ToggleId::KeepPixels
             | ToggleId::Anchor(_)
             | ToggleId::DivideCols
