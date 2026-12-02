@@ -1714,6 +1714,9 @@ const NAV_RIM: u32 = 0x848484;
 const NAV_KNOB: u32 = 0x676767;
 const NAV_KNOB_RIM: u32 = 0x454545;
 
+/// The rim of the layer palette's layer colour button (measured).
+const LAYER_CHIP_RIM: u32 = 0x8A8A8A;
+
 fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let pitch = ui.work.metrics().layer_head_row + 1.0;
@@ -1721,19 +1724,25 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let doc = e.document();
     // the mode and the opacity
     let top = R::new(r.x, r.y + 2.0, r.w, 22.0);
+    // measured at 150 %: both fields 36 px tall from the palette's top with a 1 px light rim, the
+    // colour's 58 px wide from 5 px in (its square 21 px, its arrow), the mode's 114 px 6 px on
+    let colour_b = R::new(r.x + 10.0 / 3.0, r.y, 116.0 / 3.0, 24.0);
     // the palette's own colour (not built yet: shown, not usable)
-    let colour_b = R::new(top.x + 3.0, top.y, 26.0, 21.0);
-    out.round(colour_b, th.field, 2.0);
-    out.outline(R::new(colour_b.x + 5.0, colour_b.y + 5.0, 11.0, 11.0), th.icon_disabled, 1.0, 0.0);
-    let mode = R::new(colour_b.right() + 3.0, top.y, 84.0, 21.0);
-    out.round(mode, th.field, 2.0);
+    out.rect(colour_b, th.field);
+    out.outline(colour_b, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
+    out.outline(R::new(colour_b.x + 16.0 / 3.0, colour_b.y + 5.0, 14.0, 14.0), th.icon_disabled, 1.0, 0.0);
+    out.icon(R::new(colour_b.right() - 14.0, colour_b.y, 12.0, colour_b.h), Icon::ChevronDown, 11.0, th.icon_disabled);
+    let mode = R::new(colour_b.right() + 4.0, r.y, 76.0, 24.0);
+    out.rect(mode, th.field);
+    out.outline(mode, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
     let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
     out.text(R::new(mode.x + 4.0, mode.y, mode.w - 20.0, mode.h), mode_name, TEXT, th.text, Align::Centre);
     out.icon(R::new(mode.right() - 17.0, mode.y, 16.0, mode.h), Icon::ChevronDown, 12.0, th.icon);
     out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
     let value_w = 40.0;
     // measured: a bar 13 px tall at 150 %, its handle 29 px
-    let slider = R::new(mode.right() + 6.0, top.y + 6.0, (top.right() - mode.right() - 12.0 - value_w).max(10.0), 8.7);
+    let slider =
+        R::new(mode.right() + 20.0 / 3.0, top.y + 6.0, (top.right() - mode.right() - 12.0 - value_w).max(10.0), 8.7);
     // measured: the checks fading to white along the bar whatever the value, the handle a light
     // bar standing at the value
     out.checker(slider, 4.0, th.checker_a, th.checker_b);
@@ -1784,17 +1793,38 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         (Icon::ApplyMask, Some(LayerAction::ApplyMask)),
         (Icon::Delete, Some(LayerAction::Delete)),
     ];
+    let mouse = ui.work.size == super::layout::InterfaceSize::Mouse;
     for (row, list, right) in [(1.0, &flags[..], false), (2.0, &actions[..], true)] {
         let y = r.y + 2.0 + row * pitch;
-        if right && ui.work.size == super::layout::InterfaceSize::Mouse {
+        if right && mouse {
             // the mouse sizes' actions row starts with the layer list's own button (measured;
             // not built: greyed)
             out.icon(R::new(r.x + 4.0, y, 24.0, pitch - 2.0), Icon::TabLayer, 16.0, th.icon_disabled);
         }
-        let mut x = if right { r.right() - 4.0 - list.len() as f32 * 25.0 } else { r.x + 4.0 + 8.0 };
-        for (icon, a) in list {
-            let b = R::new(x, y, 24.0, pitch - 2.0);
-            x += 25.0;
+        for (k, (icon, a)) in list.iter().enumerate() {
+            let b = if mouse {
+                let x0 = if right { r.right() - 4.0 - list.len() as f32 * 25.0 } else { r.x + 4.0 + 8.0 };
+                R::new(x0 + k as f32 * 25.0, y, 24.0, pitch - 2.0)
+            } else if right {
+                // measured at 150 %: the actions' middles 49.5 px from the palette's left, 41.7 apart
+                R::new(r.x + 33.0 + k as f32 * 27.8 - 12.0, y, 24.0, pitch - 2.0)
+            } else if k < 5 {
+                // the first five flags' middles 28.5 px from the left, 41.4 apart
+                R::new(r.x + 19.0 + k as f32 * 27.6 - 12.0, y, 24.0, pitch - 2.0)
+            } else {
+                // then three buttons with a menu arrow, 48 px wide and 2 apart from 216 px
+                let b = R::new(r.x + 144.0 + (k - 5) as f32 * (100.0 / 3.0), y, 32.0, pitch - 2.0);
+                // measured: the first two a shade lighter than the palette, the layer colour's
+                // a field with a light rim
+                if k == 7 {
+                    out.rect(b, th.field);
+                    out.outline(b, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
+                } else {
+                    out.rect_a(b, with_alpha(0xFFFFFF, 0.03), 0.0);
+                }
+                out.icon(R::new(b.right() - 12.0, y, 9.0, b.h), Icon::ChevronDown, 9.0, th.icon);
+                R::new(b.x, y, 22.0, b.h)
+            };
             let Some(a) = *a else {
                 out.icon(b, *icon, 16.0, th.icon_disabled);
                 continue;
