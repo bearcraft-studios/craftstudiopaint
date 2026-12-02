@@ -1063,9 +1063,10 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     // measured at the default layout: the ring 275 px across (183 units), its middle 136 px under
     // the palette's tabs; smaller only when the palette can't hold it
-    let size = 183.0f32.min(r.w - 10.0).min(r.h + 2.0 - 40.0).max(40.0);
-    let ring = R::new(r.x + (r.w - size) / 2.0, r.y - 0.8 + (183.0 - size).max(0.0) / 2.0, size, size);
-    let thickness = 14.0 / 183.0;
+    let size = 183.0f32.min(r.w - 10.0).min(r.h - 12.0).max(40.0);
+    let ring = R::new(r.x + (r.w - size) / 2.0, r.y + (183.0 - size).max(0.0) / 2.0, size, size);
+    // measured: the band 23 px wide at 150 % (a share of the ring's radius)
+    let thickness = 28.0 / 183.0;
     let v = ui.images.want(images::RING, ring.w, ring.h, ui.density, 1, thickness);
     out.image(ring, images::RING, v);
     out.hit(ring, Hit::ColourRing);
@@ -1135,11 +1136,17 @@ fn colour_pills(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
 
 fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
-    // the mode's tabs down the left: RGB (the first shown), HSV
-    let strip = R::new(r.x + 2.0, r.y + 4.0, 18.0, 96.0);
+    // measured at 150 %: the mode's tabs down the left 37 px each from the top (RGB the first
+    // shown, HSV), a menu arrow under them; the tracks 14 px tall 37 px apart, the first 15.5 px
+    // under the top; the colours' pills from 126 px down
+    let (pitch, first) = (74.0 / 3.0, 31.0 / 3.0);
+    let strip = R::new(r.x + 2.0, r.y + 1.0 / 3.0, 18.0, 2.0 * pitch);
     out.rect(strip, th.header);
+    let menu = R::new(strip.x, r.y + 176.0 / 3.0, strip.w, 16.0);
+    out.rect(menu, th.field);
+    out.icon(menu, Icon::ChevronDown, 11.0, th.icon_disabled);
     for (i, (label, hsv)) in [("RGB", false), ("HSV", true)].into_iter().enumerate() {
-        let b = R::new(strip.x, strip.y + i as f32 * 38.0, strip.w, 36.0);
+        let b = R::new(strip.x, strip.y + i as f32 * pitch, strip.w, pitch - 2.0 / 3.0);
         if ui.slider_hsv == hsv {
             out.rect(b, th.bar);
         }
@@ -1163,9 +1170,9 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     let left = strip.right() + 4.0;
     for (i, (t, letter, id, slider, shown)) in rows.into_iter().enumerate() {
-        let y = r.y + 6.0 + i as f32 * 32.0;
+        let y = r.y + first - 7.0 + i as f32 * pitch;
         out.text(R::new(left, y, 14.0, 22.0), letter, TEXT, th.text, Align::Left);
-        let track = R::new(left + 16.0, y + 7.0, (r.right() - left - 70.0).max(10.0), 9.0);
+        let track = R::new(left + 16.0, y + 7.0, (r.right() - left - 70.0).max(10.0), 28.0 / 3.0);
         let key = (u64::from(c.rgb_hex()) << 16) | (ui.hue as u64);
         let ver = ui.images.want(id, track.w, track.h, ui.density, key, 0.0);
         out.image(track, id, ver);
@@ -1185,7 +1192,7 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.hit(down, Hit::Spin(slider, false));
         }
     }
-    colour_pills(out, ui, e, R::new(r.x, r.y + 112.0, r.w, 22.0), th);
+    colour_pills(out, ui, e, R::new(r.x, r.y + 251.0 / 3.0, r.w, 22.0), th);
 }
 
 /// The colour set palette (measured): the set's list, the wrench (the Edit color sets dialog) and
@@ -1193,19 +1200,22 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 /// and grey; the foot with the chosen colour's R G B and Replace, Add and Delete color.
 fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
-    let (head, rest) = r.split_top(28.0);
+    // measured at 150 %: the set's field 36 px tall at the palette's top with a 1 px light rim,
+    // the tiles from 2 px under it
+    let (head, rest) = r.split_top(25.0);
     let (foot, body) = rest.split_bottom(COLOUR_FOOT);
     let colours = e.colours();
-    let field = R::new(head.x + 4.0, head.y + 3.0, (head.w - 60.0).clamp(40.0, 160.0), 22.0);
-    out.round(field, th.field, 2.0);
+    let field = R::new(head.x + 4.0, head.y + 1.0 / 3.0, (head.w - 60.0).clamp(40.0, 160.0), 24.0);
+    out.rect(field, th.field);
+    out.outline(field, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
     let name = colours.set().map_or(String::new(), |s| s.name.clone());
     out.text(R::new(field.x, field.y, field.w - 18.0, field.h), name, TEXT, th.text, Align::Centre);
     out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
     out.hit(field, Hit::Choice(ChoiceId::ColourSet));
-    let wrench = R::new(field.right() + 4.0, head.y + 3.0, 24.0, 22.0);
+    let wrench = R::new(field.right() + 4.0, field.y, 24.0, field.h);
     out.icon(wrench, Icon::Wrench, SMALL_ICON, th.icon);
     out.hit(wrench, Hit::Act(Action::ColourSetsDialog));
-    out.icon(R::new(wrench.right() + 2.0, head.y + 3.0, 24.0, 22.0), Icon::DownloadTray, SMALL_ICON, th.icon_disabled);
+    out.icon(R::new(wrench.right() + 2.0, field.y, 24.0, field.h), Icon::DownloadTray, SMALL_ICON, th.icon_disabled);
     let tiles: Vec<u32> = colours.set().map_or(Vec::new(), |s| s.colours.clone());
     swatches(out, ui, body, &tiles, colours.chosen, ScrollId::ColourSet, Hit::Swatch, th);
     // the foot
@@ -2162,7 +2172,8 @@ fn history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 
 fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     use craftstudiopaint_engine::fills::Expression;
-    out.rect(r, th.bar);
+    // measured: the palette on the list's darker grey
+    out.rect(r, th.list);
     let layer = e.document().layer(e.layer());
     let group = |out: &mut Out, y: f32, title: &str| {
         let w = text_width(title, TEXT);
