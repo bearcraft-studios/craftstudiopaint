@@ -198,6 +198,9 @@ impl VectorConversion {
 const VECTOR_AA_NAMES: [&str; 4] = ["None", "Weak", "Middle", "Strong"];
 const VECTOR_AA_LIST: u8 = 113;
 
+/// How far dialogs stand above the middle of the area: half the window's title bar (measured).
+const DIALOG_LIFT: f32 = 18.0 / 1.5;
+
 const CONVERT_KINDS: [&str; 3] = ["Raster layer", "Vector layer", "Image material layer"];
 const CONVERT_EXPRESSIONS: [&str; 3] = ["Color", "Gray", "Monochrome"];
 const CONVERT_KIND_LIST: u8 = 110;
@@ -901,17 +904,18 @@ impl Dialog {
         }
     }
 
-    /// Where the dialog stands, centred in `area`.
+    /// Where the dialog stands in `area`: centred on the window with its title bar (measured: 18 px
+    /// above the middle of the area under the title bar at 150 %), never above the area.
     pub fn rect_in(&self, area: R) -> R {
         let (w, h) = self.size();
-        area.centred(w.min(area.w), h.min(area.h))
+        let r = area.centred(w.min(area.w), h.min(area.h));
+        R::new(r.x, (r.y - DIALOG_LIFT).max(area.y), r.w, r.h)
     }
 
-    /// Draws the dialog centred in `area`, over a hold on everything else.
+    /// Draws the dialog in `area` (see [`Dialog::rect_in`]), over a hold on everything else.
     pub fn draw(&self, out: &mut Out, area: R, th: &Theme, field: Option<FieldId>) {
         out.hit(area, Hit::Block);
-        let (w, h) = self.size();
-        let r = area.centred(w.min(area.w), h.min(area.h));
+        let r = self.rect_in(area);
         if let Dialog::SavePrompt { name, .. } = self {
             save_prompt(out, r, name, th);
             return;
