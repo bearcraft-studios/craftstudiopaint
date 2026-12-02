@@ -460,6 +460,20 @@ mod tests {
     }
 
     #[test]
+    fn the_spatter_throws_drops_the_smallest_most_often() {
+        // as stored: five drop pictures, the first once, the second twice ... the fifth five times
+        let set = ToolSet::defaults();
+        let s = named(&set, "Airbrush", "Spatter");
+        use crate::materials::tip;
+        let count = |id: u16| s.tip.pictures.iter().filter(|&&p| p == id).count();
+        assert_eq!(s.tip.pictures.len(), 15);
+        let drops = [tip::SPATTER_A, tip::SPATTER_B, tip::SPATTER_C, tip::SPATTER_D, tip::SPATTER_E];
+        for (k, id) in drops.into_iter().enumerate() {
+            assert_eq!(count(id), k + 1);
+        }
+    }
+
+    #[test]
     fn sub_tools_are_copied_deleted_moved_and_renamed_in_their_group() {
         let mut set = ToolSet::defaults();
         let n = set.group().unwrap().sub_tools.len();

@@ -5455,7 +5455,23 @@ fn airbrush_spatter() -> BrushSettings {
     s.dual.texture.density_effector =
         curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.486, 1.0), (0.7871, 0.0), (1.0, 0.0)], &[]);
     s.spray.direction = Direction { angle: 88.03, sources: 0x201, random: 100.0 };
-    s.tip.pictures = vec![];
+    s.tip.pictures = vec![
+        tip::SPATTER_A,
+        tip::SPATTER_B,
+        tip::SPATTER_B,
+        tip::SPATTER_C,
+        tip::SPATTER_C,
+        tip::SPATTER_C,
+        tip::SPATTER_D,
+        tip::SPATTER_D,
+        tip::SPATTER_D,
+        tip::SPATTER_D,
+        tip::SPATTER_E,
+        tip::SPATTER_E,
+        tip::SPATTER_E,
+        tip::SPATTER_E,
+        tip::SPATTER_E,
+    ];
     s.shown = vec![1000, 10, 30, 1050, 1131, 1136, 1133, 1061];
     s
 }

@@ -548,13 +548,23 @@ fn draw_tip(id: u16) -> Vec<u8> {
             })
         }
         SPATTER_A | SPATTER_B | SPATTER_C | SPATTER_D | SPATTER_E => {
-            let k = f32::from(id - SPATTER_A);
-            let drops = scatter_points(131 + u32::from(id), 6 + (k as i32) * 3);
+            // one drop, from a big one to a speck, a little uneven and drawn out, now and then a
+            // speck beside it (measured: the spatter's marks single small drops, a few pixels of a
+            // 20 px particle, the smallest the most often)
+            let k = i32::from(id - SPATTER_A);
+            let seed = 131 + u32::from(id);
+            let r = [0.3f32, 0.22, 0.16, 0.11, 0.075].get(k as usize).copied().unwrap_or(0.075);
+            let stretch = 1.0 + 0.35 * hash(k, 1, seed);
+            let turn = hash(k, 2, seed) * PI;
+            let (c, sn) = (turn.cos(), turn.sin());
+            let side = (0.5 + (r + 0.08) * c, 0.5 + (r + 0.08) * sn, r * 0.22);
             field(TIP_SIZE, move |x, y| {
-                drops.iter().fold(0.0f32, |acc, &(cx, cy, r)| {
-                    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / (r * (1.6 - k * 0.2));
-                    acc.max(smooth((1.0 - d) * 6.0))
-                })
+                let (dx, dy) = (x - 0.5, y - 0.5);
+                let (u, v) = ((dx * c + dy * sn) / stretch, -dx * sn + dy * c);
+                let a = (dy.atan2(dx) * 3.0 + hash(k, 3, seed) * TAU).sin() * 0.06;
+                let d = (u * u + v * v).sqrt() / (r * (1.0 + a));
+                let speck = ((x - side.0).powi(2) + (y - side.1).powi(2)).sqrt() / side.2;
+                smooth((1.0 - d) * r * PX * 0.8 + 0.5).max(if k < 3 { smooth((1.0 - speck) * 4.0) } else { 0.0 })
             })
         }
         NOISE => field(TIP_SIZE, |x, y| {
@@ -562,8 +572,13 @@ fn draw_tip(id: u16) -> Vec<u8> {
             edge * if hash((x * 128.0) as i32, (y * 128.0) as i32, 137) > 0.6 { 1.0 } else { 0.0 }
         }),
         SPRAY_BLEED => field(TIP_SIZE, |x, y| {
-            let edge = smooth((1.0 - radius(x, y)) * 1.5);
-            edge * contrast(fbm(x * 12.0, y * 12.0, 12, 3, 139), 1.6)
+            // a soft blot of fine specks, dense and dark in the middle, thinning out to its edge
+            // (measured: the bleed spray's marks speckled blots, a pixel or two a speck)
+            let r = radius(x, y) + (fbm(x * 3.0, y * 3.0, 3, 3, 139) - 0.5) * 0.35;
+            let body = (1.0 - r).clamp(0.0, 1.0).powf(1.6);
+            let grain =
+                hash((x * 128.0) as i32, (y * 128.0) as i32, 141) * 0.6 + fbm(x * 24.0, y * 24.0, 24, 2, 143) * 0.4;
+            smooth((body * 0.95 - grain) * 6.0) * (0.45 + 0.55 * body)
         }),
         SCRAPE => field(TIP_SIZE, |x, y| {
             let streaks = contrast(fbm(x * 2.0, y * 24.0, 2, 4, 149), 2.4);
@@ -593,37 +608,32 @@ fn draw_tip(id: u16) -> Vec<u8> {
             (smooth(vane * 3.0) * barbs).max(shaft)
         }),
         PETAL => field(TIP_SIZE, |x, y| {
+            // a petal, notched at its broad end, shaded: pale at its foot, three quarters at most
+            // (measured: the petals' marks see-through, never solid)
             let (dx, dy) = ((x - 0.5) / 0.32, (y - 0.5) / 0.45);
             let notch = if dy < -0.6 { (dx.abs() * 3.0).min(1.0) } else { 1.0 };
-            smooth((1.0 - (dx * dx + dy * dy).sqrt()) * 6.0) * notch * (0.75 + 0.25 * y)
+            let shade = 0.3 + 0.5 * smooth(1.0 - y * 1.1) + 0.1 * fbm(x * 6.0, y * 6.0, 6, 2, 157);
+            smooth((1.0 - (dx * dx + dy * dy).sqrt()) * 6.0) * notch * shade
         }),
         LEAF_A | LEAF_B | LEAF_C => {
-            // a sprig: a curved stem with leaves off both sides and one at its end
+            // a cluster of broad leaves round a shared foot, pointing every way, solid (measured: the
+            // leaves' marks big rounded leaves in bunches, no stems showing, solid shapes even drawn
+            // small)
             let k = usize::from(id - LEAF_A);
             let seed = 211 + k as u32 * 17;
-            let bend = [0.18f32, -0.22, 0.1].get(k).copied().unwrap_or(0.0);
-            let stem = move |t: f32| (0.5 + bend * (t * PI * 0.8).sin() * 0.5 - 0.08 * (t - 0.5), 0.93 - 0.6 * t);
-            let count = 4 + (k as i32 % 2);
-            let mut leaves: Vec<Leaf> = (0..count)
+            let count = [5i32, 4, 6].get(k).copied().unwrap_or(5);
+            let turn = hash(0, 0, seed) * TAU;
+            let (hx, hy) = (0.5 + (hash(0, 5, seed) - 0.5) * 0.06, 0.5 + (hash(0, 6, seed) - 0.5) * 0.06);
+            let leaves: Vec<Leaf> = (0..count)
                 .map(|i| {
-                    let t = 0.22 + 0.62 * i as f32 / count as f32 + 0.05 * hash(i, 1, seed);
-                    let (bx, by) = stem(t);
-                    let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-                    let angle = -PI / 2.0 + side * (0.75 + 0.35 * hash(i, 2, seed));
-                    let length = 0.26 + 0.08 * hash(i, 3, seed);
-                    Leaf { x: bx, y: by, angle, length, width: 0.13 + 0.04 * hash(i, 4, seed) }
+                    let angle = turn + TAU * i as f32 / count as f32 + (hash(i, 2, seed) - 0.5) * 0.7;
+                    let length = 0.29 + 0.09 * hash(i, 3, seed);
+                    let width = length * (0.52 + 0.14 * hash(i, 4, seed));
+                    let (c, sn) = (angle.cos(), angle.sin());
+                    Leaf { x: hx + c * 0.03, y: hy + sn * 0.03, angle, length, width }
                 })
                 .collect();
-            let (tx, ty) = stem(0.95);
-            leaves.push(Leaf { x: tx, y: ty, angle: -PI / 2.0 + bend * 0.8, length: 0.24, width: 0.14 });
-            field(TIP_SIZE, move |x, y| {
-                let leaf = leaves.iter().fold(0.0f32, |acc, l| acc.max(l.cover(x, y)));
-                let along = (0..12).fold(f32::MAX, |acc, i| {
-                    let (a, b) = (stem(i as f32 / 12.0), stem((i + 1) as f32 / 12.0));
-                    acc.min(segment(x, y, a, b))
-                });
-                leaf.max(smooth((0.012 - along) * PX + 0.5))
-            })
+            field(TIP_SIZE, move |x, y| leaves.iter().fold(0.0f32, |acc, l| acc.max(l.cover(x, y))))
         }
         FALLEN_A | FALLEN_B | FALLEN_C => {
             // a fallen leaf drawn as a line picture: its outline, midrib and side veins dark, a
@@ -661,21 +671,22 @@ fn draw_tip(id: u16) -> Vec<u8> {
             })
         }
         GRASS | GRASS_B => {
-            // a tuft: thin tapered blades of many heights from a shared foot, leaning and bending
-            let (seed, n) = if id == GRASS { (163, 22) } else { (229, 18) };
+            // a tuft: blades widest about their middle, pointed at both ends, of many heights from
+            // a shared foot, leaning and bending, gaps between (measured: the grass's marks tufts of
+            // narrow pointed blades, their feet tapering, no straight cut)
+            let (seed, n) = if id == GRASS { (163, 14) } else { (229, 12) };
             field(TIP_SIZE, move |x, y| {
                 (0..n).fold(0.0f32, |acc, i| {
-                    let foot = 0.28 + 0.44 * hash(i, 1, seed);
-                    let lean = (hash(i, 2, seed) - 0.5) * 0.7 + (foot - 0.5) * 0.6;
-                    let top = 0.06 + 0.5 * hash(i, 3, seed).powf(0.8);
-                    // the feet staggered, each blade widest a little above its foot
-                    let bottom = 0.8 + 0.17 * hash(i, 4, seed);
+                    let foot = 0.32 + 0.36 * hash(i, 1, seed);
+                    let lean = (hash(i, 2, seed) - 0.5) * 0.6 + (foot - 0.5) * 0.7;
+                    let top = 0.06 + 0.45 * hash(i, 3, seed).powf(0.8);
+                    let bottom = 0.86 + 0.1 * hash(i, 4, seed);
                     if y < top || y > bottom {
                         return acc;
                     }
                     let t = (bottom - y) / (bottom - top);
-                    let cx = (foot + lean * t * t).clamp(0.06, 0.94);
-                    let w = 0.02 * (1.0 - t).powf(0.8) * smooth(t * 5.0 + 0.2) + 0.0015;
+                    let cx = foot + lean * t * t;
+                    let w = (0.01 + 0.01 * hash(i, 5, seed)) * (PI * t).sin().powf(0.7);
                     acc.max(smooth((w - (x - cx).abs()) * PX + 0.5))
                 })
             })
@@ -710,10 +721,10 @@ fn draw_tip(id: u16) -> Vec<u8> {
             // (hatching), four ways (cross-hatching, the soft one sparser and broken), or a fine
             // woven mesh (gauze)
             let (ways, spacing, width, broken, seed): (&[f32], f32, f32, f32, u32) = match id {
-                GAUZE => (&[0.15, 0.15 + PI / 2.0], 0.05, 0.011, 0.25, 191),
-                HATCH_ONE => (&[0.3], 0.042, 0.011, 0.35, 193),
+                GAUZE => (&[0.15, 0.15 + PI / 2.0], 0.06, 0.0068, 0.3, 191),
+                HATCH_ONE => (&[0.3], 0.042, 0.0078, 0.38, 193),
                 HATCH_FOUR => (&[0.0, PI / 4.0, PI / 2.0, 3.0 * PI / 4.0], 0.05, 0.01, 0.4, 197),
-                _ => (&[0.2, 0.2 + PI / 4.0, 0.2 + PI / 2.0, 0.2 + 3.0 * PI / 4.0], 0.065, 0.01, 0.6, 199),
+                _ => (&[0.2, 0.2 + PI / 4.0, 0.2 + PI / 2.0, 0.2 + 3.0 * PI / 4.0], 0.065, 0.0068, 0.6, 199),
             };
             field(TIP_SIZE, move |x, y| {
                 let ragged = (fbm(x * 6.0, y * 6.0, 6, 3, seed) - 0.5) * 0.25;
@@ -740,7 +751,7 @@ fn draw_tip(id: u16) -> Vec<u8> {
             // solid in the middle, its grain thinning out toward a ragged rim
             let r = radius(x, y) + (fbm(x * 5.0, y * 5.0, 5, 3, 193) - 0.5) * 0.2;
             let grain = hash((x * 128.0) as i32, (y * 128.0) as i32, 195);
-            let keep = 1.0 - smooth((r - 0.45) / 0.5);
+            let keep = 1.0 - smooth((r - 0.4) / 0.42);
             if grain < keep * 0.97 { 1.0 } else { 0.0 }
         }),
         STAR => field(TIP_SIZE, |x, y| {
@@ -877,14 +888,7 @@ fn scatter_points(seed: u32, count: i32) -> Vec<(f32, f32, f32)> {
 /// One pixel of a tip picture, in its 0..1 coordinates, times the 1.5 a soft edge spans.
 const PX: f32 = TIP_SIZE as f32 / 1.5;
 
-/// The distance from (`x`, `y`) to the segment from `a` to `b`.
-fn segment(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
-    let (ex, ey) = (b.0 - a.0, b.1 - a.1);
-    let t = (((x - a.0) * ex + (y - a.1) * ey) / (ex * ex + ey * ey).max(1e-12)).clamp(0.0, 1.0);
-    (a.0 + ex * t - x).hypot(a.1 + ey * t - y)
-}
-
-/// A leaf of a sprig: from its foot (`x`, `y`) along `angle` (radians, 0 to the right, y down).
+/// A leaf of a cluster: from its foot (`x`, `y`) along `angle` (radians, 0 to the right, y down).
 struct Leaf {
     x: f32,
     y: f32,
@@ -944,6 +948,33 @@ mod tests {
             assert!(px[0] < 40 && px[TIP_SIZE * TIP_SIZE - 1] < 40, "tip {id}");
         }
         assert!(tip_image(tip::COUNT as u16).is_none());
+    }
+
+    #[test]
+    fn the_spray_pictures_lay_as_little_ink_as_measured() {
+        let ink =
+            |id: u16| tip_image(id).map_or(0.0, |t| t.pixels().iter().map(|&p| f32::from(p) / 255.0).sum::<f32>());
+        let whole = (TIP_SIZE * TIP_SIZE) as f32;
+        // the spatter's drops: one each, from a big one to a speck (measured: specks a few pixels of
+        // a 20 px particle), the first at most a third of the picture
+        let drops = [tip::SPATTER_A, tip::SPATTER_B, tip::SPATTER_C, tip::SPATTER_D, tip::SPATTER_E].map(ink);
+        assert!(drops.windows(2).all(|w| w[0] > w[1]), "{drops:?}");
+        assert!(drops[0] < whole / 3.0 && drops[4] < whole / 40.0, "{drops:?}");
+        // the bleed spray's blot is fine specks: well under half of its disc painted
+        let disc = whole * std::f32::consts::PI / 4.0;
+        assert!(ink(tip::SPRAY_BLEED) < disc * 0.4, "{}", ink(tip::SPRAY_BLEED) / disc);
+        // the grass's blades taper to their feet: the picture's last rows nearly empty
+        for id in [tip::GRASS, tip::GRASS_B] {
+            let px = tip_image(id).map(|t| t.pixels().to_vec()).unwrap_or_default();
+            let row = |y: usize| px[y * TIP_SIZE..(y + 1) * TIP_SIZE].iter().filter(|&&p| p > 128).count();
+            assert!(row(TIP_SIZE - 2) <= 2, "{id}: {}", row(TIP_SIZE - 2));
+            assert!((40..90).any(|y| row(y) > 4), "{id}");
+        }
+        // the leaves: solid broad leaves round a foot, a good part of the picture painted
+        for id in [tip::LEAF_A, tip::LEAF_B, tip::LEAF_C] {
+            let painted = ink(id) / whole;
+            assert!((0.12..0.6).contains(&painted), "{id}: {painted}");
+        }
     }
 
     #[test]
