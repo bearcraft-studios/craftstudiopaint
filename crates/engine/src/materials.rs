@@ -71,8 +71,12 @@ pub mod tip {
     pub const DASH: u16 = 56;
     pub const WAVE: u16 = 57;
     pub const JAGGED: u16 = 58;
+    pub const FALLEN_A: u16 = 59;
+    pub const FALLEN_B: u16 = 60;
+    pub const FALLEN_C: u16 = 61;
+    pub const GRASS_B: u16 = 62;
     /// How many there are.
-    pub const COUNT: usize = 59;
+    pub const COUNT: usize = 63;
 }
 
 /// The papers, by index.
@@ -151,6 +155,10 @@ pub const TIP_NAMES: [&str; tip::COUNT] = [
     "Dash",
     "Wave",
     "Jagged",
+    "Fallen leaf 1",
+    "Fallen leaf 2",
+    "Fallen leaf 3",
+    "Grass 2",
 ];
 
 /// Each paper's name.
@@ -519,7 +527,9 @@ fn draw_tip(id: u16) -> Vec<u8> {
             smooth((1.0 - radius(x, y) - (n - 0.5) * 0.12) * 10.0)
         }),
         STIPPLE => field(TIP_SIZE, |x, y| {
-            smooth((1.0 - radius(x, y)) * 3.0) * (0.8 + 0.2 * fbm(x * 10.0, y * 10.0, 10, 2, 97))
+            // a firm dab with a slightly uneven edge (measured: the stipple's marks crisp ovals)
+            let r = radius(x, y) + (fbm(x * 4.0, y * 4.0, 4, 2, 97) - 0.5) * 0.12;
+            smooth((0.92 - r) * 12.0) * (0.9 + 0.1 * fbm(x * 10.0, y * 10.0, 10, 2, 97))
         }),
         CHARCOAL_A | CHARCOAL_B | CHALK | COLOUR_PENCIL => {
             let (seed, block) = match id {
@@ -588,34 +598,88 @@ fn draw_tip(id: u16) -> Vec<u8> {
             smooth((1.0 - (dx * dx + dy * dy).sqrt()) * 6.0) * notch * (0.75 + 0.25 * y)
         }),
         LEAF_A | LEAF_B | LEAF_C => {
-            let (w, curl) = match id {
-                LEAF_A => (0.36, 0.0),
-                LEAF_B => (0.3, 0.12),
-                _ => (0.4, -0.08),
-            };
+            // a sprig: a curved stem with leaves off both sides and one at its end
+            let k = usize::from(id - LEAF_A);
+            let seed = 211 + k as u32 * 17;
+            let bend = [0.18f32, -0.22, 0.1].get(k).copied().unwrap_or(0.0);
+            let stem = move |t: f32| (0.5 + bend * (t * PI * 0.8).sin() * 0.5 - 0.08 * (t - 0.5), 0.93 - 0.6 * t);
+            let count = 4 + (k as i32 % 2);
+            let mut leaves: Vec<Leaf> = (0..count)
+                .map(|i| {
+                    let t = 0.22 + 0.62 * i as f32 / count as f32 + 0.05 * hash(i, 1, seed);
+                    let (bx, by) = stem(t);
+                    let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                    let angle = -PI / 2.0 + side * (0.75 + 0.35 * hash(i, 2, seed));
+                    let length = 0.26 + 0.08 * hash(i, 3, seed);
+                    Leaf { x: bx, y: by, angle, length, width: 0.13 + 0.04 * hash(i, 4, seed) }
+                })
+                .collect();
+            let (tx, ty) = stem(0.95);
+            leaves.push(Leaf { x: tx, y: ty, angle: -PI / 2.0 + bend * 0.8, length: 0.24, width: 0.14 });
             field(TIP_SIZE, move |x, y| {
-                let t = (y - 0.08) / 0.84;
-                let mid = 0.5 + curl * (t * PI).sin();
-                let half = w * (t * PI).sin().max(0.0);
-                let d = (x - mid).abs() / half.max(1e-3);
-                let vein = smooth((1.0 - (x - mid).abs() / 0.01) * 2.0) * 0.4;
-                (smooth((1.0 - d) * 6.0) * (1.0 - vein)).clamp(0.0, 1.0)
+                let leaf = leaves.iter().fold(0.0f32, |acc, l| acc.max(l.cover(x, y)));
+                let along = (0..12).fold(f32::MAX, |acc, i| {
+                    let (a, b) = (stem(i as f32 / 12.0), stem((i + 1) as f32 / 12.0));
+                    acc.min(segment(x, y, a, b))
+                });
+                leaf.max(smooth((0.012 - along) * PX + 0.5))
             })
         }
-        GRASS => field(TIP_SIZE, |x, y| {
-            (0..9).fold(0.0f32, |acc, i| {
-                let base = 0.15 + 0.7 * hash(i, 1, 163);
-                let lean = (hash(i, 2, 163) - 0.5) * 0.5;
-                let top = 0.1 + 0.4 * hash(i, 3, 163);
-                if y < top || y > 0.98 {
-                    return acc;
+        FALLEN_A | FALLEN_B | FALLEN_C => {
+            // a fallen leaf drawn as a line picture: its outline, midrib and side veins dark, a
+            // pale fill, a short stalk; each a shape of its own
+            let (width, sharp, lobes) = match id - FALLEN_A {
+                0 => (0.2f32, 1.6f32, 0.0f32),
+                1 => (0.26, 1.2, 0.025),
+                _ => (0.17, 2.2, 0.0),
+            };
+            let (c, sn) = (PI / 5.0f32).sin_cos();
+            field(TIP_SIZE, move |x, y| {
+                // the leaf's frame: along it from the stalk (0) to the tip (1), across it
+                let (dx, dy) = (x - 0.5, y - 0.5);
+                let (u0, v) = (dx * sn + dy * c, -dx * c + dy * sn);
+                let u = (u0 + 0.4) / 0.78;
+                let stalk = if u < 0.0 && u > -0.07 { smooth((0.01 - v.abs()) * PX + 0.5) } else { 0.0 };
+                if !(0.0..=1.0).contains(&u) {
+                    return stalk;
                 }
-                let t = (0.98 - y) / (0.98 - top);
-                let cx = base + lean * t * t;
-                let w = 0.025 * (1.0 - t);
-                acc.max(smooth((1.0 - (x - cx).abs() / w.max(1e-3)) * 3.0))
+                let half = width * (u * PI).sin().max(0.0).powf(0.7) * (1.0 - u).powf(sharp * 0.25)
+                    + lobes * (u * 7.0 * PI).sin().abs() * (u * PI).sin();
+                let edge = half - v.abs();
+                if edge < -0.01 {
+                    return stalk;
+                }
+                let outline = smooth((0.011 - (edge - 0.004).abs()) * PX + 0.5);
+                let midrib = smooth((0.006 - v.abs()) * PX + 0.5) * smooth((0.97 - u) * 20.0);
+                // side veins: lines leaving the midrib toward the tip, every so often
+                let vein_u = u - v.abs() * 0.9;
+                let phase = (vein_u * 7.0).fract();
+                let inside = if vein_u > 0.05 && vein_u < 0.92 { 0.6 } else { 0.0 };
+                let vein = smooth((0.05 - (phase - 0.5).abs()) * 14.0) * smooth(edge * 30.0) * inside;
+                let fill = 0.14 * smooth(edge * PX + 0.5);
+                fill.max(outline).max(midrib).max(vein).max(stalk)
             })
-        }),
+        }
+        GRASS | GRASS_B => {
+            // a tuft: thin tapered blades of many heights from a shared foot, leaning and bending
+            let (seed, n) = if id == GRASS { (163, 22) } else { (229, 18) };
+            field(TIP_SIZE, move |x, y| {
+                (0..n).fold(0.0f32, |acc, i| {
+                    let foot = 0.28 + 0.44 * hash(i, 1, seed);
+                    let lean = (hash(i, 2, seed) - 0.5) * 0.7 + (foot - 0.5) * 0.6;
+                    let top = 0.06 + 0.5 * hash(i, 3, seed).powf(0.8);
+                    // the feet staggered, each blade widest a little above its foot
+                    let bottom = 0.8 + 0.17 * hash(i, 4, seed);
+                    if y < top || y > bottom {
+                        return acc;
+                    }
+                    let t = (bottom - y) / (bottom - top);
+                    let cx = (foot + lean * t * t).clamp(0.06, 0.94);
+                    let w = 0.02 * (1.0 - t).powf(0.8) * smooth(t * 5.0 + 0.2) + 0.0015;
+                    acc.max(smooth((w - (x - cx).abs()) * PX + 0.5))
+                })
+            })
+        }
         CLOUD => field(TIP_SIZE, |x, y| {
             let n = fbm(x * 3.0, y * 3.0, 3, 5, 167);
             smooth((1.0 - radius(x, y) * 1.1 + (n - 0.5) * 0.6) * 1.5) * (0.6 + 0.4 * n)
@@ -642,22 +706,42 @@ fn draw_tip(id: u16) -> Vec<u8> {
             a.max(b) * smooth((1.0 - (y - 0.5).abs() * 2.0) * 8.0)
         }),
         GAUZE | HATCH_ONE | HATCH_FOUR | HATCH_SOFT => {
-            let (lines, cross, soft) = match id {
-                GAUZE => (14.0, true, 0.5),
-                HATCH_ONE => (8.0, false, 0.0),
-                HATCH_FOUR => (8.0, true, 0.0),
-                _ => (8.0, true, 0.6),
+            // short fine strokes laid side by side in a round patch with a ragged edge: one way
+            // (hatching), four ways (cross-hatching, the soft one sparser and broken), or a fine
+            // woven mesh (gauze)
+            let (ways, spacing, width, broken, seed): (&[f32], f32, f32, f32, u32) = match id {
+                GAUZE => (&[0.15, 0.15 + PI / 2.0], 0.05, 0.011, 0.25, 191),
+                HATCH_ONE => (&[0.3], 0.042, 0.011, 0.35, 193),
+                HATCH_FOUR => (&[0.0, PI / 4.0, PI / 2.0, 3.0 * PI / 4.0], 0.05, 0.01, 0.4, 197),
+                _ => (&[0.2, 0.2 + PI / 4.0, 0.2 + PI / 2.0, 0.2 + 3.0 * PI / 4.0], 0.065, 0.01, 0.6, 199),
             };
             field(TIP_SIZE, move |x, y| {
-                let a = (0.5 + 0.5 * ((x + y) * lines * PI).cos()).powf(6.0);
-                let b = if cross { (0.5 + 0.5 * ((x - y) * lines * PI).cos()).powf(6.0) } else { 0.0 };
-                let edge = smooth((1.0 - radius(x, y)) * (4.0 - soft * 3.0));
-                edge * a.max(b) * (1.0 - soft * 0.3 * fbm(x * 6.0, y * 6.0, 6, 2, 191))
+                let ragged = (fbm(x * 6.0, y * 6.0, 6, 3, seed) - 0.5) * 0.25;
+                if radius(x, y) > 0.9 + ragged {
+                    return 0.0;
+                }
+                ways.iter().enumerate().fold(0.0f32, |acc, (w, &a)| {
+                    let (c, sn) = (a.cos(), a.sin());
+                    let (u, v) = ((x - 0.5) * c + (y - 0.5) * sn, -(x - 0.5) * sn + (y - 0.5) * c);
+                    let row = (v / spacing).round();
+                    let off = v - row * spacing;
+                    // each line broken into strokes of its own lengths
+                    let r = row as i32 + 64;
+                    let piece = ((u + 1.0) * (5.0 + 3.0 * hash(r, w as i32, seed))).floor() as i32;
+                    if hash(r * 31 + piece, w as i32 + 7, seed) < broken {
+                        return acc;
+                    }
+                    let wobble = (fbm(u * 8.0 + row, row * 0.37, 8, 2, seed + w as u32) - 0.5) * 0.008;
+                    acc.max(smooth((width * 0.5 - (off - wobble).abs()) * PX + 0.5))
+                })
             })
         }
         SOOT => field(TIP_SIZE, |x, y| {
-            let edge = smooth((1.0 - radius(x, y)) * 2.0);
-            edge * if hash((x * 64.0) as i32, (y * 64.0) as i32, 193) > 0.75 { 1.0 } else { 0.0 }
+            // solid in the middle, its grain thinning out toward a ragged rim
+            let r = radius(x, y) + (fbm(x * 5.0, y * 5.0, 5, 3, 193) - 0.5) * 0.2;
+            let grain = hash((x * 128.0) as i32, (y * 128.0) as i32, 195);
+            let keep = 1.0 - smooth((r - 0.45) / 0.5);
+            if grain < keep * 0.97 { 1.0 } else { 0.0 }
         }),
         STAR => field(TIP_SIZE, |x, y| {
             let corners: Vec<(f32, f32)> = (0..10)
@@ -788,6 +872,40 @@ fn scatter_points(seed: u32, count: i32) -> Vec<(f32, f32, f32)> {
             (0.5 + a.cos() * d, 0.5 + a.sin() * d, 0.02 + 0.07 * hash(i, 3, seed).powi(2))
         })
         .collect()
+}
+
+/// One pixel of a tip picture, in its 0..1 coordinates, times the 1.5 a soft edge spans.
+const PX: f32 = TIP_SIZE as f32 / 1.5;
+
+/// The distance from (`x`, `y`) to the segment from `a` to `b`.
+fn segment(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+    let t = (((x - a.0) * ex + (y - a.1) * ey) / (ex * ex + ey * ey).max(1e-12)).clamp(0.0, 1.0);
+    (a.0 + ex * t - x).hypot(a.1 + ey * t - y)
+}
+
+/// A leaf of a sprig: from its foot (`x`, `y`) along `angle` (radians, 0 to the right, y down).
+struct Leaf {
+    x: f32,
+    y: f32,
+    angle: f32,
+    length: f32,
+    width: f32,
+}
+
+impl Leaf {
+    /// How much of the pixel at (`x`, `y`) the leaf covers: a pointed oval, its edge a pixel soft.
+    fn cover(&self, x: f32, y: f32) -> f32 {
+        let (c, s) = (self.angle.cos(), self.angle.sin());
+        let (dx, dy) = (x - self.x, y - self.y);
+        let u = (dx * c + dy * s) / self.length;
+        let v = -dx * s + dy * c;
+        if !(0.0..=1.0).contains(&u) {
+            return 0.0;
+        }
+        let half = self.width * 0.5 * (u * PI).sin().powf(0.8) * (1.15 - 0.3 * u);
+        smooth((half - v.abs()) * PX + 0.5)
+    }
 }
 
 /// The distance from (`x`, `y`) to the nearest edge of the polygon `corners`, and whether the

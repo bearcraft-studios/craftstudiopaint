@@ -6536,7 +6536,7 @@ fn decoration_grass() -> BrushSettings {
         curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.5141, 1.0), (0.82, 0.0), (1.0, 0.0)], &[]);
     s.tip.direction = Direction { angle: 0.0, sources: 0x3, random: 70.0 };
     s.spray.direction = Direction { angle: 0.0, sources: 0x81, random: 0.0 };
-    s.tip.pictures = vec![tip::GRASS, tip::GRASS];
+    s.tip.pictures = vec![tip::GRASS, tip::GRASS_B];
     s.shown = vec![1000, 10, 30, 1102, 1103, 1105, 1107, 20, 1131, 1133, 1042, 1040];
     s
 }
@@ -6636,16 +6636,16 @@ fn decoration_fallen_leaves() -> BrushSettings {
     s.tip.direction = Direction { angle: 360.0, sources: 0x83, random: 100.0 };
     s.spray.direction = Direction { angle: 360.0, sources: 0x81, random: 100.0 };
     s.tip.pictures = vec![
-        tip::LEAF_A,
-        tip::LEAF_B,
-        tip::LEAF_C,
-        tip::LEAF_A,
-        tip::LEAF_B,
-        tip::LEAF_C,
-        tip::LEAF_A,
-        tip::LEAF_B,
-        tip::LEAF_C,
-        tip::LEAF_A,
+        tip::FALLEN_A,
+        tip::FALLEN_B,
+        tip::FALLEN_C,
+        tip::FALLEN_A,
+        tip::FALLEN_B,
+        tip::FALLEN_C,
+        tip::FALLEN_A,
+        tip::FALLEN_B,
+        tip::FALLEN_C,
+        tip::FALLEN_A,
     ];
     s.shown = vec![1000, 1102, 1103, 1105, 1107, 1280, 1130, 1131, 1133, 1061, 1042, 1040];
     s
