@@ -20,9 +20,12 @@ pub fn text_width(text: &str, size: f32) -> f32 {
     craftstudiopaint_engine::text::advance(text, size)
 }
 
-/// A menu's padding either side of its title on the menu bar, and where the first one starts.
-const TITLE_PAD: f32 = 11.0;
-const TITLE_START: f32 = 4.0;
+/// A menu's padding either side of its title on the menu bar, where the first one starts, and the
+/// titles' text size (measured at 150 %: the titles' words 23, 81, 142, 235, 352, 426, 503, 575, 644
+/// and 744 px from the left, about a tenth narrower than our text's at the interface's size).
+const TITLE_PAD: f32 = 31.0 / 3.0;
+const TITLE_START: f32 = 14.0 / 3.0;
+const TITLE_TEXT: f32 = 11.2;
 /// A menu's lines: their height, a separator's, where the label and keys sit.
 const SEPARATOR: f32 = 5.0;
 const LABEL_X: f32 = 39.0;
@@ -381,12 +384,12 @@ fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
 }
 
 /// The menu bar's titles' boxes.
-fn title_boxes(bar: R) -> Vec<R> {
+pub(super) fn title_boxes(bar: R) -> Vec<R> {
     let mut x = bar.x + TITLE_START;
     menus::TITLES
         .iter()
         .map(|t| {
-            let w = text_width(t, layout::TEXT) + 2.0 * TITLE_PAD;
+            let w = text_width(t, TITLE_TEXT) + 2.0 * TITLE_PAD;
             let r = R::new(x, bar.y, w, bar.h);
             x += w;
             r
@@ -408,7 +411,7 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
         if open || ui.hover == Some(Hit::MenuTitle(i as u8)) {
             out.rect(R::new(r.x + 1.0, r.y + 2.0, r.w - 2.0, r.h - 3.0), if open { th.chosen } else { th.hover });
         }
-        out.text(r, title, layout::TEXT, th.text, Align::Centre);
+        out.text(r, title, TITLE_TEXT, th.text, Align::Centre);
         out.hit(r, Hit::MenuTitle(i as u8));
     }
 }
@@ -1783,5 +1786,16 @@ mod tests {
         assert!(
             zoom_position(crate::editor::MIN_ZOOM_STEP) == 0.0 && zoom_position(crate::editor::MAX_ZOOM_STEP) == 1.0
         );
+    }
+
+    #[test]
+    fn titles_stand_where_measured() {
+        // where each title's words start at 150 % (px), measured: within 4 px
+        let measured = [23.0, 81.0, 142.0, 235.0, 352.0, 426.0, 503.0, 575.0, 644.0, 744.0];
+        let b = title_boxes(R::new(0.0, 0.0, 1707.0, 24.0));
+        for ((r, title), want) in b.iter().zip(menus::TITLES).zip(measured) {
+            let words = (r.x + (r.w - text_width(title, TITLE_TEXT)) / 2.0) * 1.5;
+            assert!((words - want).abs() <= 4.0, "{title}: {words} px, measured {want}");
+        }
     }
 }

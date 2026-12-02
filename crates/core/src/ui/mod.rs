@@ -611,13 +611,8 @@ impl Ui {
     /// Opens menu `menu` of the menu bar (as a press on its title does).
     pub fn open_menu(&mut self, menu: u8) {
         let bar = self.layout_frame().menu_bar;
-        let mut x = bar.x + 4.0;
-        for (i, t) in menus::TITLES.iter().enumerate() {
-            let w = build::text_width(t, layout::TEXT) + 22.0;
-            if i == menu as usize {
-                self.menu = Some(OpenMenu { menu, sub: None, anchor: R::new(x, bar.y, w, bar.h) });
-            }
-            x += w;
+        if let Some(anchor) = build::title_boxes(bar).get(menu as usize) {
+            self.menu = Some(OpenMenu { menu, sub: None, anchor: *anchor });
         }
         self.bump();
     }
