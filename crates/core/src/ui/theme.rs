@@ -50,8 +50,9 @@ pub struct Theme {
     pub icon_disabled: u32,
     /// A hovered button.
     pub hover: u32,
-    /// The tool slider strip's readout discs.
+    /// The tool slider strip's readout discs (the brush size's, the opacity's darker: measured).
     pub readout: u32,
+    pub readout_opacity: u32,
     pub readout_text: u32,
     /// The slider tracks and their filled parts.
     pub track: u32,
@@ -101,7 +102,8 @@ pub const DARK: Theme = Theme {
     icon: 0xB2B2B2,
     icon_disabled: 0x6E6E6E,
     hover: 0x5A5A5A,
-    readout: 0x2D2D2D,
+    readout: 0x313131,
+    readout_opacity: 0x151515,
     readout_text: 0xFFFFFF,
     track: 0x313131,
     track_fill: 0xB2B2B2,
@@ -145,7 +147,8 @@ pub const LIGHT: Theme = Theme {
     icon: 0x4D4D4D,
     icon_disabled: 0xAAAAAA,
     hover: 0xDCDCDC,
-    readout: 0x2D2D2D,
+    readout: 0x313131,
+    readout_opacity: 0x151515,
     readout_text: 0xFFFFFF,
     track: 0xB8B8B8,
     track_fill: 0x4D4D4D,

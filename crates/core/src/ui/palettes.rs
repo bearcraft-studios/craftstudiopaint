@@ -1268,29 +1268,36 @@ fn rgb_readout(out: &mut Out, foot: R, colour: Option<u32>, th: &Theme) {
 fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let cx = r.x + r.w / 2.0;
-    let disc_r = (r.w / 2.0 - 2.0).min(16.5);
-    let readout = |out: &mut Out, y: f32, top: String, bottom: &str| {
-        out.disc(cx, y, disc_r, th.readout);
+    // measured at 150 % (px): the readouts 43 across, 2 below the strip's top and 30 below the
+    // size's track; each track 22 under its readout and 8 wide; 28 left under the opacity's; the
+    // two tracks share the rest alike
+    let disc_r = (r.w / 2.0 - 2.0).min(43.0 / 3.0);
+    let (top_gap, under_disc, between, bottom_gap) = (4.0 / 3.0, 44.0 / 3.0, 20.0, 28.0 / 1.5);
+    let fixed = top_gap + 2.0 * (2.0 * disc_r + under_disc) + between + bottom_gap;
+    let track_h = ((r.h - fixed) / 2.0).max(10.0);
+    let track_w = 16.0 / 3.0;
+    let readout = |out: &mut Out, y: f32, fill: u32, top: String, bottom: &str| {
+        out.disc(cx, y, disc_r, fill);
         out.text(R::new(cx - disc_r, y - 12.0, 2.0 * disc_r, 13.0), top, TEXT - 0.5, th.readout_text, Align::Centre);
         out.text(R::new(cx - disc_r, y, 2.0 * disc_r, 13.0), bottom, TEXT - 0.5, th.readout_text, Align::Centre);
     };
-    let split = r.y + r.h * 0.47;
     // the brush size: its readout and a slider (the top the biggest)
     let size = e.settings().size_px();
-    let y0 = r.y + 6.0 + disc_r;
-    readout(out, y0, if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") }, "px");
-    let track = R::new(cx - 1.5, y0 + disc_r + 10.0, 3.0, (split - y0 - disc_r - 20.0).max(10.0));
+    let y0 = r.y + top_gap + disc_r;
+    let label = if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") };
+    readout(out, y0, th.readout, label, "px");
+    let track = R::new(cx - track_w / 2.0, y0 + disc_r + under_disc, track_w, track_h);
     let t = panels::slider_position(MIN_SIZE, MAX_SIZE, true, size);
     let ky = track.bottom() - t * track.h;
-    out.rect(track, th.track);
-    out.rect(R::new(track.x, ky, track.w, track.bottom() - ky), th.track_fill);
+    out.round(track, th.track, track_w / 2.0);
+    out.round(R::new(track.x, ky, track.w, track.bottom() - ky), th.track_fill, track_w / 2.0);
     out.disc(cx, ky, 10.0, th.track_fill);
     out.hit(R::new(r.x, track.y, r.w, track.h), Hit::Slider(SliderId::BrushSize));
     // the opacity
     let opacity = e.settings().ink.opacity;
-    let y1 = split + 6.0 + disc_r;
-    readout(out, y1, format!("{opacity:.0}"), "%");
-    let track = R::new(cx - 3.0, y1 + disc_r + 10.0, 6.0, (r.bottom() - y1 - disc_r - 20.0).max(10.0));
+    let y1 = track.bottom() + between + disc_r;
+    readout(out, y1, th.readout_opacity, format!("{opacity:.0}"), "%");
+    let track = R::new(cx - track_w / 2.0, y1 + disc_r + under_disc, track_w, track_h);
     let v = ui.images.want(images::OPACITY_TRACK, track.w, track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
     out.image(track, images::OPACITY_TRACK, v);
     let ky = track.bottom() - opacity / 100.0 * track.h;
