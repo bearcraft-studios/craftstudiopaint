@@ -1018,8 +1018,10 @@ fn brush_sizes(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 
 fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
-    let size = 183.0f32.min(r.w - 20.0).min(r.h - 24.0).max(40.0);
-    let ring = R::new(r.x + (r.w - size) / 2.0, r.y + 7.0, size, size);
+    // measured at the default layout: the ring 275 px across (183 units), its middle 136 px under
+    // the palette's tabs; smaller only when the palette can't hold it
+    let size = 183.0f32.min(r.w - 10.0).min(r.h + 2.0 - 40.0).max(40.0);
+    let ring = R::new(r.x + (r.w - size) / 2.0, r.y - 0.8 + (183.0 - size).max(0.0) / 2.0, size, size);
     let thickness = 14.0 / 183.0;
     let v = ui.images.want(images::RING, ring.w, ring.h, ui.density, 1, thickness);
     out.image(ring, images::RING, v);
@@ -1048,7 +1050,14 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let (mx, my) = (square.x + s * square.w, square.y + (1.0 - val) * square.h);
     out.ring(mx, my, 4.5, 0x000000, 1.0);
     out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
-    colour_icons(out, ui, e, r.x + 20.0, r.bottom() - 46.0, th);
+    colour_icons(out, ui, e, r.x + 15.7, r.bottom() - 39.3, th);
+    // the colour space switch at the bottom right (measured; not built: greyed)
+    let switch = R::new(r.right() - 26.0, r.bottom() - 26.0, 22.0, 22.0);
+    out.ring(switch.x + 11.0, switch.y + 11.0, 7.3, th.icon_disabled, 1.0);
+    let (tx, ty) = (switch.x + 11.0, switch.y + 11.0);
+    out.line(tx - 2.0, ty - 4.0, tx + 3.5, ty, th.icon_disabled, 1.0);
+    out.line(tx + 3.5, ty, tx - 2.0, ty + 4.0, th.icon_disabled, 1.0);
+    out.line(tx - 2.0, ty + 4.0, tx - 2.0, ty - 4.0, th.icon_disabled, 1.0);
     // H, S and V under the wheel
     let (h, s, v) = ui.shown_colours(e).0.to_hsv();
     let mut x = r.x + 76.0;
