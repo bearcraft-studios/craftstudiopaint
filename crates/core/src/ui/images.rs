@@ -456,7 +456,7 @@ pub const ROW_STROKE: PreviewShape = PreviewShape {
     end_pressure: 0.0,
     pressure_power: 1.0,
     speed: PREVIEW_SPEED,
-    speed_start: 1.0,
+    speed_start: PREVIEW_SPEED_START,
     spray_gap: 1.0,
     spray_plain_particles: false,
 };
@@ -474,7 +474,7 @@ pub const BAND_STROKE: PreviewShape = PreviewShape {
     end_pressure: 0.0,
     pressure_power: 1.0,
     speed: PREVIEW_SPEED,
-    speed_start: 1.0,
+    speed_start: PREVIEW_SPEED_START,
     spray_gap: 1.0,
     spray_plain_particles: false,
 };
@@ -484,9 +484,12 @@ pub const ROW_AREA: (f32, f32) = (191.0 / 1.5, 35.0 / 1.5);
 /// The pressure at the stroke's middle; it falls straight to nothing at both ends (fitted: the
 /// G-pen's 10 px drawn 8.8 px across there as measured, sizes from 30 px up 16 px under the cap).
 const PREVIEW_PRESSURE: f32 = 0.98;
-/// How fast a preview's stroke is drawn, units a second (fitted: the felt pen, the fineliner and
-/// the brush pens, which thin with speed, as thin as measured).
-const PREVIEW_SPEED: f32 = 4000.0;
+/// How fast a preview's stroke is drawn at its end, units a second, starting at a share of it and
+/// speeding up evenly (fitted: the two-tip eraser's second tip, which grows with speed, bursting
+/// out a fifth of the way along as measured; the felt pen, the fineliner and the brush pens, which
+/// thin with speed, as thin as measured).
+const PREVIEW_SPEED: f32 = 4800.0;
+const PREVIEW_SPEED_START: f32 = 0.15;
 
 /// The colour a sub tool row's preview is drawn in: white, but black for a brush whose texture
 /// burns its colour (measured: the thick oil paint's row black whatever the main colour; the wash
@@ -677,6 +680,20 @@ mod tests {
             let down = cols[94].1;
             assert!((down - 17.0).abs() < 0.35, "size {size}: middle {down} px down");
         }
+    }
+
+    #[test]
+    fn the_two_tip_erasers_preview_bursts_out_as_the_stroke_speeds_up() {
+        // measured at 150 %: its main tip alone for the first fifth of the row, then the second
+        // tip, grown with the speed, filling the area to its right edge
+        let (w, h) = ((ROW_AREA.0 * 1.5).round() as u32, (ROW_AREA.1 * 1.5).round() as u32);
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        let eraser = set.tools[3].groups[0].sub_tools.iter().find(|s| s.name == "Two-tip eraser").expect("eraser");
+        let cols = columns(&stroke_preview(&eraser.settings, w, h, 1.5, ROW_STROKE, 0xFFFFFF, None), w, h);
+        let early = cols[35].0;
+        let late = cols[130].0;
+        assert!(early > 6.0 && early < 18.0, "the main tip: {early} px");
+        assert!(late > 30.0, "the second tip: {late} px");
     }
 
     #[test]
