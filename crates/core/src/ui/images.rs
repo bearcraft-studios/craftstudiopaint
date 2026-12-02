@@ -188,7 +188,7 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
             let k = id - PREVIEW;
             let (t, g, s) = ((k >> 16) as usize & 0xFF, (k >> 8) as usize & 0xFF, k as usize & 0xFF);
             let sub = e.tools().tools.get(t)?.groups.get(g)?.sub_tools.get(s)?;
-            stroke_preview(&sub.settings, width, height, w.value, ROW_STROKE, 0xFFFFFF, None)
+            stroke_preview(&sub.settings, width, height, w.value, ROW_STROKE, row_colour(&sub.settings), None)
         }
         _ => return None,
     })
@@ -414,8 +414,11 @@ fn mask_thumbnail(mask: &craftstudiopaint_engine::document::Mask, width: u32, he
 
 /// Where a stroke preview runs, in units of the interface (measured at 150 %): a sine through
 /// `mid` (from the picture's left and top; a negative `mid_x` or `mid_y` puts it in the picture's
-/// middle) with its amplitude and period, its ends `half` either side, the brush no wider than
-/// `cap`.
+/// middle) with its amplitude and period, its ends `half` either side, pressed `pressure` in the
+/// middle and `end_pressure` at both ends (the rise to the middle raised to `pressure_power`), drawn
+/// at `speed` units a second (starting at `speed_start` of it and speeding up evenly), the brush
+/// no wider than `cap` (`spray_cap` for a brush that sprays, its dabs `spray_gap` times as far
+/// apart).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreviewShape {
     pub mid_x: f32,
@@ -424,21 +427,103 @@ pub struct PreviewShape {
     pub amplitude: f32,
     pub period: f32,
     pub cap: f32,
+    pub spray_cap: f32,
+    pub pressure: f32,
+    pub end_pressure: f32,
+    pub pressure_power: f32,
+    pub speed: f32,
+    pub speed_start: f32,
+    pub spray_gap: f32,
+    /// A spray's particles keep the plain cap's scale even when linked to the brush's size.
+    pub spray_plain_particles: bool,
 }
 
-/// A sub tool row's stroke (measured: the middle 94.5 px from the row's left and 17 px down, the
-/// ends 71.5 px either side, 7.15 px high, a period of 122.75 px, the brush capped at 18 px).
-pub const ROW_STROKE: PreviewShape =
-    PreviewShape { mid_x: 63.0, mid_y: 11.33, half: 47.7, amplitude: 4.77, period: 81.8, cap: 12.0 };
+/// A sub tool row's stroke (measured: the middle 94.5 px from the row's left and 17 px down as
+/// pixel rows count, so half a pixel on as the pixels' middles count; 7.15 px high, a period of
+/// 122.75 px, the brush capped at 18 px; a spray spread over twice that). Fitted against every
+/// default sub tool's settled row: pressed 0.98 in the middle with the ends 75.6 px either side (the
+/// G-pen's ink 8.8 px against the measured 9.1 at size 10, starting where it starts), drawn fast
+/// (the pens that thin with speed as thin as measured).
+pub const ROW_STROKE: PreviewShape = PreviewShape {
+    mid_x: 63.0 + 1.0 / 3.0,
+    mid_y: 11.33 + 1.0 / 3.0,
+    half: 50.4,
+    amplitude: 4.77,
+    period: 81.8,
+    cap: 12.0,
+    spray_cap: 24.0,
+    pressure: PREVIEW_PRESSURE,
+    end_pressure: 0.0,
+    pressure_power: 1.0,
+    speed: PREVIEW_SPEED,
+    speed_start: 1.0,
+    spray_gap: 1.0,
+    spray_plain_particles: false,
+};
 /// The tool settings band's stroke (measured: centred, its ends 122.5 px either side, 12.3 px
-/// high, a period of 201.5 px, capped at 31.6 px).
-pub const BAND_STROKE: PreviewShape =
-    PreviewShape { mid_x: -1.0, mid_y: -1.0, half: 81.7, amplitude: 8.2, period: 134.3, cap: 21.0 };
-/// A sub tool row's preview area, units (measured: the preview cache's area).
-pub const ROW_AREA: (f32, f32) = (191.0, 35.0);
-/// The pressure at the stroke's middle; it falls straight to nothing at both ends (measured: the
-/// G-pen's 10 px drawn 8.8 px wide there, sizes from 30 px up 16 px under the 18 px cap).
-const PREVIEW_PRESSURE: f32 = 0.89;
+/// high, a period of 201.5 px, capped at 31.6 px; pressed and drawn as a row's).
+pub const BAND_STROKE: PreviewShape = PreviewShape {
+    mid_x: -1.0,
+    mid_y: -1.0,
+    half: 81.7,
+    amplitude: 8.2,
+    period: 134.3,
+    cap: 21.0,
+    spray_cap: 21.0,
+    pressure: PREVIEW_PRESSURE,
+    end_pressure: 0.0,
+    pressure_power: 1.0,
+    speed: PREVIEW_SPEED,
+    speed_start: 1.0,
+    spray_gap: 1.0,
+    spray_plain_particles: false,
+};
+/// A sub tool row's preview area, units: 191 x 35 px at 150 % (measured: the preview cache's area,
+/// in pixels; the strokes are cut there).
+pub const ROW_AREA: (f32, f32) = (191.0 / 1.5, 35.0 / 1.5);
+/// The pressure at the stroke's middle; it falls straight to nothing at both ends (fitted: the
+/// G-pen's 10 px drawn 8.8 px across there as measured, sizes from 30 px up 16 px under the cap).
+const PREVIEW_PRESSURE: f32 = 0.98;
+/// How fast a preview's stroke is drawn, units a second (fitted: the felt pen, the fineliner and
+/// the brush pens, which thin with speed, as thin as measured).
+const PREVIEW_SPEED: f32 = 4000.0;
+
+/// The colour a sub tool row's preview is drawn in: white, but black for a brush whose texture
+/// burns its colour (measured: the thick oil paint's row black whatever the main colour; the wash
+/// ink's, its texture turned over, light).
+pub fn row_colour(settings: &BrushSettings) -> u32 {
+    let t = &settings.texture;
+    if t.mode == craftstudiopaint_engine::subtool::TextureMode::ColorBurn && !t.invert { 0x000000 } else { 0xFFFFFF }
+}
+
+/// The settings a preview draws `settings` with along `shape` at `d` pixels a unit.
+fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32) -> BrushSettings {
+    // a brush wider than the cap is drawn as if zoomed out to it, everything about it smaller
+    // alike (measured: the droplet spray's 250 px brush shows its 20 px drops as specks); a spray
+    // spreads as if capped at `spray_cap` (measured: twice the plain cap)
+    let plain = (shape.cap * d / settings.size_px()).min(1.0);
+    let k = if settings.spray.on { (shape.spray_cap * d / settings.size_px()).min(1.0) } else { plain };
+    let mut s = settings.zoomed(k);
+    if settings.spray.on {
+        // a spray's own particle size (not linked to the brush's) keeps the plain cap's scale
+        // (measured: the fallen leaves' 154 px leaves show about 24 px across over a wider spray)
+        if !settings.spray.size_linked || shape.spray_plain_particles {
+            s.spray.size.value = settings.spray.size.value * plain;
+        }
+        s.stroke.interval *= shape.spray_gap;
+    }
+    // the papers keep their grain (measured: the charcoal's and chalk's previews as crisp as their
+    // strokes)
+    s.texture.scale = settings.texture.scale;
+    s.dual.texture.scale = settings.dual.texture.scale;
+    // erasers and blending tools show their shape as a plain stroke like the rest (measured: their
+    // rows white strokes too), so no erasing or mixing on the picture; the colour stays the one
+    // asked for (measured: white whatever the main colour, so no colour jitter either)
+    s.ink.blend = craftstudiopaint_engine::subtool::BlendMode::Normal;
+    s.ink.mixing = craftstudiopaint_engine::subtool::ColourMixing::None;
+    s.jitter = craftstudiopaint_engine::subtool::ColourJitter::off();
+    s
+}
 
 /// A stroke drawn with `settings` across a `width` × `height` picture (`density` pixels a unit)
 /// along `shape`, in `colour`; on `background` when given, else clear. The brush keeps its size in
@@ -454,20 +539,7 @@ pub fn stroke_preview(
     background: Option<u32>,
 ) -> Vec<u8> {
     let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
-    // a brush wider than the cap is drawn as if zoomed out to it, everything about it smaller
-    // alike (measured: the droplet spray's 250 px brush shows its 20 px drops as specks)
-    let k = (shape.cap * d / settings.size_px()).min(1.0);
-    let mut s = settings.zoomed(k);
-    // the papers keep their grain (measured: the charcoal's and chalk's previews as crisp as their
-    // strokes)
-    s.texture.scale = settings.texture.scale;
-    s.dual.texture.scale = settings.dual.texture.scale;
-    // erasers and blending tools show their shape as a plain stroke like the rest (measured: their
-    // rows white strokes too), so no erasing or mixing on the picture; the colour stays the one
-    // asked for (measured: white whatever the main colour, so no colour jitter either)
-    s.ink.blend = craftstudiopaint_engine::subtool::BlendMode::Normal;
-    s.ink.mixing = craftstudiopaint_engine::subtool::ColourMixing::None;
-    s.jitter = craftstudiopaint_engine::subtool::ColourJitter::off();
+    let s = preview_settings(settings, &shape, d);
     let (w, h) = (width as f32, height as f32);
     let mid_x = if shape.mid_x < 0.0 { w / 2.0 } else { shape.mid_x * d };
     let mid_y = if shape.mid_y < 0.0 { h / 2.0 } else { shape.mid_y * d };
@@ -479,7 +551,8 @@ pub fn stroke_preview(
             let x = mid_x - half + 2.0 * half * t;
             // measured: rising from the left end, down through the middle, up again at the right
             let y = mid_y + amp * ((x - mid_x) / period * std::f32::consts::TAU).sin();
-            let pressure = PREVIEW_PRESSURE * (1.0 - (2.0 * t - 1.0).abs());
+            let rise = (1.0 - (2.0 * t - 1.0).abs()).powf(shape.pressure_power);
+            let pressure = shape.end_pressure + (shape.pressure - shape.end_pressure) * rise;
             PathPoint {
                 x,
                 y,
@@ -488,7 +561,7 @@ pub fn stroke_preview(
                 azimuth: 0.0,
                 twist: 0.0,
                 time: f64::from(t) * 0.5,
-                speed: 4.0 * half,
+                speed: shape.speed * d * (shape.speed_start + (1.0 - shape.speed_start) * t),
                 scale: 1.0,
                 opacity: 1.0,
             }
@@ -571,6 +644,62 @@ mod tests {
         // an id nothing asked for gives nothing
         assert!(images.get(99, &e).is_none());
     }
+
+    /// A white-on-clear picture's column sums of coverage and the ink's middle down each column.
+    fn columns(px: &[u8], w: u32, h: u32) -> Vec<(f32, f32)> {
+        (0..w)
+            .map(|x| {
+                let a: Vec<f32> = (0..h).map(|y| f32::from(px[((y * w + x) * 4 + 3) as usize]) / 255.0).collect();
+                let sum: f32 = a.iter().sum();
+                let mid = a.iter().enumerate().map(|(y, v)| y as f32 * v).sum::<f32>() / sum.max(1e-6);
+                (sum, mid)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_row_previews_the_pen_as_measured() {
+        // measured at 150 %: the row's area 191 x 35 px; the G-pen's column through the stroke's
+        // middle 9.38 px of ink at size 10, 17.07 px at 30 and up (the cap), the ink starting 23
+        // and 21 px from the left, its middle 17 px down
+        let (w, h) = ((ROW_AREA.0 * 1.5).round() as u32, (ROW_AREA.1 * 1.5).round() as u32);
+        assert_eq!((w, h), (191, 35));
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        let pen = &set.tools[0].groups[0].sub_tools[0];
+        for (size, middle, first) in [(10.0, 9.38, 23), (30.0, 17.07, 21), (1000.0, 17.07, 21)] {
+            let mut st = pen.settings.clone();
+            st.set_size_px(size);
+            let cols = columns(&stroke_preview(&st, w, h, 1.5, ROW_STROKE, 0xFFFFFF, None), w, h);
+            let ink = cols[90..100].iter().map(|c| c.0).sum::<f32>() / 10.0;
+            assert!((ink - middle).abs() < 0.06 * middle, "size {size}: {ink} px against {middle}");
+            let start = cols.iter().position(|c| c.0 > 0.3).unwrap_or(0) as i32;
+            assert!((start - first).abs() <= 2, "size {size}: starts at {start}, measured {first}");
+            let down = cols[94].1;
+            assert!((down - 17.0).abs() < 0.35, "size {size}: middle {down} px down");
+        }
+    }
+
+    #[test]
+    fn previews_cap_plain_brushes_and_let_sprays_spread_twice_as_far() {
+        let d = 1.5;
+        // a plain 100 px brush: drawn 18 px wide
+        let plain = BrushSettings::round(100.0);
+        assert!((preview_settings(&plain, &ROW_STROKE, d).size_px() - 18.0).abs() < 1e-3);
+        // a 200 px spray: spread over 36 px, its linked particles shrinking alike
+        let mut spray = BrushSettings::round(200.0);
+        spray.spray.on = true;
+        spray.spray.size_linked = true;
+        spray.spray.size = craftstudiopaint_engine::subtool::Length::px(100.0);
+        let s = preview_settings(&spray, &ROW_STROKE, d);
+        assert!((s.size_px() - 36.0).abs() < 1e-3 && (s.spray.size.pixels() - 18.0).abs() < 1e-3);
+        // particles of their own size keep the plain cap's scale (150 px at 200: 13.5 px)
+        spray.spray.size_linked = false;
+        spray.spray.size = craftstudiopaint_engine::subtool::Length::px(150.0);
+        let s = preview_settings(&spray, &ROW_STROKE, d);
+        assert!((s.spray.size.pixels() - 13.5).abs() < 1e-3, "{}", s.spray.size.pixels());
+        // a brush under the cap is drawn at its size
+        assert!((preview_settings(&BrushSettings::round(5.0), &ROW_STROKE, d).size_px() - 5.0).abs() < 1e-3);
+    }
 }
 
 #[cfg(test)]
@@ -606,5 +735,50 @@ mod probe {
             print!("({x},{:.2}) ", prof[x as usize]);
         }
         println!();
+    }
+
+    /// Writes every default sub tool's row preview as raw RGBA into PROBE_OUT as
+    /// `<tool>-<group>-<sub>.rgba` (PROBE_W × PROBE_H pixels at 150 %, the row's area by default),
+    /// and the first pen at each of PROBE_SIZES as `size-<n>.rgba`; PROBE_PRESSURE, PROBE_END,
+    /// PROBE_HALF, PROBE_CAP and PROBE_SPRAY change the row's stroke (a probe, run by hand).
+    #[test]
+    #[ignore]
+    fn probe_preview_rows() {
+        let Ok(out) = std::env::var("PROBE_OUT") else { return };
+        let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+        let mut shape = ROW_STROKE;
+        shape.pressure = num("PROBE_PRESSURE").unwrap_or(shape.pressure);
+        shape.end_pressure = num("PROBE_END").unwrap_or(shape.end_pressure);
+        shape.half = num("PROBE_HALF").unwrap_or(shape.half);
+        shape.cap = num("PROBE_CAP").unwrap_or(shape.cap);
+        shape.spray_cap = num("PROBE_SPRAY").unwrap_or(shape.spray_cap);
+        shape.pressure_power = num("PROBE_POWER").unwrap_or(shape.pressure_power);
+        shape.speed = num("PROBE_SPEED").unwrap_or(shape.speed);
+        shape.speed_start = num("PROBE_SPEED_START").unwrap_or(shape.speed_start);
+        shape.spray_gap = num("PROBE_GAP").unwrap_or(shape.spray_gap);
+        shape.spray_plain_particles = num("PROBE_PLAIN").map_or(shape.spray_plain_particles, |v| v > 0.5);
+        shape.mid_y = num("PROBE_MIDY").unwrap_or(shape.mid_y);
+        shape.mid_x = num("PROBE_MIDX").unwrap_or(shape.mid_x);
+        let d = 1.5;
+        let w = num("PROBE_W").unwrap_or((ROW_AREA.0 * d).round()) as u32;
+        let h = num("PROBE_H").unwrap_or((ROW_AREA.1 * d).round()) as u32;
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        for (t, tool) in set.tools.iter().enumerate() {
+            for (g, group) in tool.groups.iter().enumerate() {
+                for (s, sub) in group.sub_tools.iter().enumerate() {
+                    let px = stroke_preview(&sub.settings, w, h, d, shape, row_colour(&sub.settings), None);
+                    std::fs::write(format!("{out}/{t}-{g}-{s}.rgba"), px).expect("write");
+                }
+            }
+        }
+        let pen = &set.tools[0].groups[0].sub_tools[0];
+        let sizes = std::env::var("PROBE_SIZES").unwrap_or_default();
+        for v in sizes.split(',').filter_map(|v| v.parse::<f32>().ok()) {
+            let mut st = pen.settings.clone();
+            st.set_size_px(v);
+            let px = stroke_preview(&st, w, h, d, shape, 0xFFFFFF, None);
+            std::fs::write(format!("{out}/size-{v}.rgba"), px).expect("write");
+        }
+        println!("{w} x {h}");
     }
 }
