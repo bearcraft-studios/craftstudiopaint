@@ -1081,6 +1081,12 @@ impl Editor {
         self.setting_changes
     }
 
+    /// Something kept between launches changed outside the tools and colours (the Sub View's
+    /// pictures), so the settings are written again.
+    pub fn mark_settings_changed(&mut self) {
+        self.setting_changes = self.setting_changes.wrapping_add(1);
+    }
+
     /// The settings in hand.
     pub fn settings(&self) -> &BrushSettings {
         self.tools.settings()

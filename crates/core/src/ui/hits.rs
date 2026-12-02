@@ -55,6 +55,24 @@ pub enum Action {
     /// The whole canvas fitted into the canvas window, at any zoom (the navigator's button; a new
     /// canvas starts so).
     FitNavigator,
+    /// The Sub View's buttons (measured): zoom, Fit to Navigator, turns, flips, the eyedropper
+    /// switch, the pictures before and after, the image list, Import, Open image on canvas,
+    /// Clear.
+    SubZoomIn,
+    SubZoomOut,
+    SubFit,
+    SubRotateLeft,
+    SubRotateRight,
+    SubResetRotation,
+    SubFlipHorizontal,
+    SubFlipVertical,
+    SubEyedropper,
+    SubPrevious,
+    SubNext,
+    SubList,
+    SubImport,
+    SubOpen,
+    SubClear,
     /// The view turned to this many degrees.
     RotateTo(i16),
     Layer(LayerAction),
@@ -204,6 +222,9 @@ pub enum SliderId {
     /// The navigator's zoom and angle wedges, and the canvas window's.
     Zoom,
     Angle,
+    /// The Sub View's zoom and angle sliders.
+    SubZoom,
+    SubAngle,
     /// The canvas window's scroll bars.
     HScroll,
     VScroll,
@@ -429,6 +450,10 @@ pub enum Hit {
     PaperEye,
     /// The navigator's preview: the view goes where it is pressed.
     NavPreview,
+    /// The Sub View's picture: dragged it moves; with the eyedropper it gives its colour.
+    SubViewArea,
+    /// A thumbnail in the Sub View's image list: that picture shown.
+    SubThumb(u8),
     Field(FieldId),
     /// A list's area (dragged by a finger, scrolled by the wheel).
     Scroll(ScrollId),
@@ -457,6 +482,7 @@ impl Hit {
                 | Hit::ColourRing
                 | Hit::ColourSquare
                 | Hit::NavPreview
+                | Hit::SubViewArea
                 | Hit::Scroll(_)
                 | Hit::DialogMove
                 | Hit::AdvancedMove

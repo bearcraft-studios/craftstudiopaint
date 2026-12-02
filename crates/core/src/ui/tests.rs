@@ -1696,3 +1696,62 @@ fn the_text_list_types_a_character_at_the_caret_and_backspace_takes_one() {
     r.click(Hit::Choice(ChoiceId::Prop(item::TEXT_LIST)));
     assert!(r.ui.text_list.is_none());
 }
+
+#[test]
+fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::SubView);
+    // empty: the zoom greyed, Import asking the app for a picture that goes to the Sub View
+    assert!(r.find(Hit::Act(Action::SubZoomIn)).is_none());
+    r.click(Hit::Act(Action::SubImport));
+    assert!(r.ui.take_requests().contains(&UiRequest::OpenPicture));
+    assert!(r.ui.take_picture_for_sub_view());
+    let mut png = Vec::new();
+    {
+        // red on the left, green on the right
+        let (w, h) = (40u32, 20u32);
+        let mut px = Vec::new();
+        for _ in 0..h {
+            for x in 0..w {
+                px.extend_from_slice(if x < w / 2 { &[255, 0, 0] } else { &[0, 255, 0] });
+            }
+        }
+        let mut enc = png::Encoder::new(&mut png, w, h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().expect("header");
+        wr.write_image_data(&px).expect("data");
+    }
+    assert!(r.ui.add_sub_view_picture(&mut r.e, "mine.png", png.clone()));
+    assert!(!r.ui.add_sub_view_picture(&mut r.e, "bad.png", b"nope".to_vec()));
+    let before = r.ui.sub_view.zoom;
+    r.click(Hit::Act(Action::SubZoomIn));
+    assert!(r.ui.sub_view.zoom > before);
+    r.click(Hit::Act(Action::SubFit));
+    assert!(r.ui.sub_view.fit);
+    r.click(Hit::Act(Action::SubRotateRight));
+    assert_eq!(r.ui.sub_view.angle, 5.0);
+    r.click(Hit::Act(Action::SubResetRotation));
+    // a drag moves the picture; with the eyedropper switched on a press takes its colour
+    let area = r.rect(Hit::SubViewArea);
+    let (cx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+    r.drag((cx, cy), (cx + 10.0, cy));
+    assert!(r.ui.sub_view.pan.0 > 0.0);
+    r.click(Hit::Act(Action::SubFit));
+    r.click(Hit::Act(Action::SubFit));
+    r.click(Hit::Act(Action::SubEyedropper));
+    r.click_at(cx - area.w / 8.0, cy);
+    assert_eq!(r.e.colour().rgb_hex(), 0xFF0000);
+    // a second picture, the list, back to the first by its thumbnail, Clear
+    assert!(r.ui.add_sub_view_picture(&mut r.e, "two.png", png));
+    r.click(Hit::Act(Action::SubList));
+    assert!(r.ui.sub_view.list_open);
+    r.click(Hit::SubThumb(0));
+    assert_eq!(r.ui.sub_view.current, 0);
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false) && !r.ui.sub_view.list_open);
+    r.click(Hit::Act(Action::SubClear));
+    assert_eq!(r.ui.sub_view.pictures.len(), 1);
+    // Open image on canvas: the session opens it as a document
+    r.click(Hit::Act(Action::SubOpen));
+    assert!(r.ui.open_sub_view_picture);
+}

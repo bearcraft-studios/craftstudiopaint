@@ -95,7 +95,7 @@ pub enum UiRequest {
     /// Pick a file to open and hand its bytes to `Session::open_file`.
     Open,
     /// Pick a picture (PNG or JPEG) and hand its bytes to `Session::add_picture` (a Color Match
-    /// source).
+    /// source, or the Sub View's).
     OpenPicture,
     /// Write `Session::file_bytes(kind)` to a file: `location` when there is one (the file this
     /// document was last saved to, a Save not asking where), else one the user picks (named
@@ -364,6 +364,14 @@ pub struct Ui {
     /// (a double press opens a correction layer's dialog).
     now: f64,
     last_thumb: Option<(Hit, f64)>,
+    /// The Sub View's pictures and how the shown one is looked at.
+    pub(crate) sub_view: crate::subview::SubView,
+    /// The next picture picked goes to the Sub View (not Color Match).
+    picture_for_sub_view: bool,
+    /// Open image on canvas was pressed: the session opens the picture as a document.
+    pub(crate) open_sub_view_picture: bool,
+    /// Where the Sub View's image list hangs from (its last row of controls), as last drawn.
+    pub(crate) sub_list_at: Option<R>,
 }
 
 /// How soon a second press makes a double press, seconds.
@@ -429,6 +437,10 @@ impl Ui {
             layer_drag: None,
             dynamics: None,
             targets: false,
+            sub_view: crate::subview::SubView::default(),
+            picture_for_sub_view: false,
+            open_sub_view_picture: false,
+            sub_list_at: None,
         }
     }
 
@@ -1100,6 +1112,14 @@ impl Ui {
         if let Some(s) = over.iter().find_map(|h| if let Hit::Scroll(s) = h { Some(*s) } else { None }) {
             self.scroll_by(s, -notches * 40.0);
             self.bump();
+        } else if let Some((r, _)) = self.hits.iter().rev().find(|(r, h)| *h == Hit::SubViewArea && r.contains(x, y)) {
+            // the Sub View: a step in or out round the pointer (measured)
+            let d = self.density;
+            let about = ((x - r.x - r.w / 2.0) * d, (y - r.y - r.h / 2.0) * d);
+            if notches != 0.0 {
+                self.sub_view.zoom_step(notches > 0.0, Some(about));
+                self.bump();
+            }
         }
         // the interface keeps the wheel from the canvas under it
         true
@@ -1140,6 +1160,12 @@ impl Ui {
     /// A key pressed; true when the interface took it.
     pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let k = key.to_ascii_uppercase();
+        // the Sub View's image list closes on Esc (measured)
+        if k == "ESCAPE" && self.sub_view.list_open {
+            self.sub_view.list_open = false;
+            self.bump();
+            return true;
+        }
         // a transform under way: Enter keeps it, Esc calls it off (measured)
         if e.transforming() && self.field.is_none() && self.dialog.is_none() {
             match k.as_str() {
@@ -1395,7 +1421,21 @@ impl Ui {
     }
 
     fn activate(&mut self, e: &mut Editor, t: &mut Touches, hit: Hit) {
+        // the Sub View's image list closes on a press elsewhere
+        if self.sub_view.list_open
+            && !matches!(
+                hit,
+                Hit::SubThumb(_) | Hit::Block | Hit::Act(Action::SubList | Action::SubImport | Action::SubClear)
+            )
+        {
+            self.sub_view.list_open = false;
+        }
         match hit {
+            Hit::SubThumb(i) => {
+                if self.sub_view.show(usize::from(i)) {
+                    e.mark_settings_changed();
+                }
+            }
             Hit::Act(a) => self.act(e, t, a),
             Hit::Tool(i) => self.select_slot(e, t, i),
             Hit::MainColour => self.set_sub_active(e, false),
@@ -1829,6 +1869,40 @@ impl Ui {
             }
             Action::FlipVertical => e.flip_vertical(),
             Action::FitNavigator => e.fit(),
+            Action::SubZoomIn | Action::SubZoomOut => self.sub_view.zoom_step(a == Action::SubZoomIn, None),
+            Action::SubFit => {
+                self.sub_view.toggle_fit();
+                e.mark_settings_changed();
+            }
+            Action::SubRotateLeft => self.sub_view.turn(-crate::subview::TURN_STEP),
+            Action::SubRotateRight => self.sub_view.turn(crate::subview::TURN_STEP),
+            Action::SubResetRotation => self.sub_view.reset_turn(),
+            Action::SubFlipHorizontal | Action::SubFlipVertical => {
+                self.sub_view.flip(a == Action::SubFlipHorizontal);
+            }
+            Action::SubEyedropper => {
+                self.sub_view.eyedropper = !self.sub_view.eyedropper;
+                e.mark_settings_changed();
+            }
+            Action::SubPrevious | Action::SubNext => {
+                self.sub_view.step(a == Action::SubNext);
+                e.mark_settings_changed();
+            }
+            Action::SubList => {
+                self.sub_view.list_open = !self.sub_view.list_open && self.sub_view.picture().is_some();
+            }
+            Action::SubImport => {
+                self.picture_for_sub_view = true;
+                self.requests.push(UiRequest::OpenPicture);
+            }
+            Action::SubOpen => {
+                // measured: the picture opened as a document of its own
+                self.open_sub_view_picture = self.sub_view.picture().is_some();
+            }
+            Action::SubClear => {
+                self.sub_view.clear();
+                e.mark_settings_changed();
+            }
             Action::Zoom200 => {
                 let c = e.view_centre();
                 e.zoom_to(2.0, c);
@@ -2347,6 +2421,29 @@ impl Ui {
 
     /// A picture added to Color Match's sources (kept at 256 × 192, as measured), chosen; false
     /// when it couldn't be read.
+    /// A picture picked for the Sub View (`Action::SubImport`): added after the last and shown.
+    pub fn add_sub_view_picture(&mut self, e: &mut Editor, name: &str, bytes: Vec<u8>) -> bool {
+        match crate::subview::Picture::read(name, bytes) {
+            Ok(p) => {
+                let added = self.sub_view.add(p);
+                if added {
+                    e.mark_settings_changed();
+                }
+                self.bump();
+                added
+            }
+            Err(err) => {
+                self.tell(err);
+                false
+            }
+        }
+    }
+
+    /// Takes the Sub View's claim on the next picture picked (true: it goes there).
+    pub fn take_picture_for_sub_view(&mut self) -> bool {
+        std::mem::take(&mut self.picture_for_sub_view)
+    }
+
     pub fn add_match_picture(&mut self, e: &mut Editor, name: &str, bytes: &[u8]) -> bool {
         let (w, h, rgba) = match crate::imports::picture_rgba(name, bytes) {
             Ok(p) => p,
@@ -2789,6 +2886,18 @@ impl Ui {
                 e.set_colour(Rgba::from_hsv(hue, s, v, 1.0));
             }
             Hit::ColourSquare => e.set_colour(Rgba::from_hsv(self.hue, tx, 1.0 - ty, 1.0)),
+            Hit::SubViewArea => {
+                // with the eyedropper (switched on, or the tool in hand) the colour under the
+                // pointer, else the picture moves (measured)
+                let d = self.density;
+                if self.sub_view.eyedropper || matches!(palettes::slot_mode(self.slot), ToolMode::Eyedropper) {
+                    if let Some(c) = self.sub_view.colour_at((x - r.x) * d, (y - r.y) * d) {
+                        self.set_colour(e, c);
+                    }
+                } else {
+                    self.sub_view.pan_by(dx * d, dy * d);
+                }
+            }
             Hit::NavPreview => {
                 let (cw, ch) = e.canvas_size();
                 let (s, ox, oy) = images::fit(cw, ch, r.w, r.h);
@@ -2854,6 +2963,12 @@ impl Ui {
                 let a = (tx * 360.0 - 180.0).round();
                 let now = e.rotation_degrees();
                 e.rotate_by(a - now);
+            }
+            SliderId::SubZoom => self.sub_view.zoom_slide(tx),
+            SliderId::SubAngle => {
+                let a = (tx * 360.0 - 180.0).round();
+                let now = self.sub_view.angle;
+                self.sub_view.turn(a - now);
             }
             SliderId::HScroll | SliderId::VScroll => {
                 let (cw, ch) = e.canvas_size();

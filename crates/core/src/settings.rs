@@ -82,6 +82,49 @@ pub(crate) fn load_sub_tool_files(dir: &Path) -> HashMap<String, Arc<Vec<u8>>> {
     out
 }
 
+/// The folder (inside the settings folder) the Sub View's pictures are kept in.
+const SUB_VIEW_FOLDER: &str = "sub view";
+
+/// Keeps the Sub View's pictures' files in folder `dir` (each once, by its key).
+pub(crate) fn keep_sub_view_files(dir: &Path, pictures: &[crate::subview::Picture]) -> std::io::Result<()> {
+    if pictures.is_empty() {
+        return Ok(());
+    }
+    let folder = dir.join(SUB_VIEW_FOLDER);
+    std::fs::create_dir_all(&folder)?;
+    for p in pictures {
+        let path = folder.join(format!("{}.picture", p.key));
+        if !path.exists() {
+            write_whole(&path, &p.bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// The Sub View as kept: its pictures (read again from their files, in their order; a file gone
+/// or unreadable is left out), the one shown, Fit to Navigator and the eyedropper switch.
+pub(crate) fn apply_sub_view(ui: &mut Ui, v: &Value, dir: &Path) {
+    let Some(sv) = v.get("subView").filter(|s| s.is_object()) else { return };
+    let mut pictures = Vec::new();
+    for p in sv.get("pictures").and_then(Value::as_array).into_iter().flatten().take(crate::subview::MAX_PICTURES) {
+        let (Some(key), Some(name)) = (p.get("key").and_then(Value::as_str), p.get("name").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        if !key.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(dir.join(SUB_VIEW_FOLDER).join(format!("{key}.picture"))) else { continue };
+        if let Ok(pic) = crate::subview::Picture::read(&format!("{name}.png"), bytes) {
+            pictures.push(pic);
+        }
+    }
+    let current = sv.get("current").and_then(Value::as_u64).map_or(0, |c| c as usize);
+    let fit = sv.get("fit").and_then(Value::as_bool).unwrap_or(false);
+    let eyedropper = sv.get("eyedropper").and_then(Value::as_bool).unwrap_or(false);
+    ui.sub_view.restore(pictures, current, fit, eyedropper);
+}
+
 /// Keeps `v` in folder `dir` (made if missing), written whole.
 pub fn save(dir: &Path, v: &Value) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -596,6 +639,16 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         m.insert("scaling".into(), json!(if ui.scaling == Scaling::Large { "large" } else { "default" }));
     }
     m.insert("fingerDrawing".into(), json!(st.touches.settings.finger_drawing));
+    let sv = &ui.sub_view;
+    m.insert(
+        "subView".into(),
+        json!({
+            "pictures": sv.pictures.iter().map(|p| json!({ "key": p.key, "name": p.name })).collect::<Vec<_>>(),
+            "current": sv.current,
+            "fit": sv.fit,
+            "eyedropper": sv.eyedropper,
+        }),
+    );
     m.insert("sliderHsv".into(), json!(ui.slider_hsv));
     m.insert("subColourActive".into(), json!(ui.sub_active));
     m.insert("colour".into(), json!(hex(st.editor.colour())));

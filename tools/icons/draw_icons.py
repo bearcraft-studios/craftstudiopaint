@@ -1023,6 +1023,11 @@ def justify_lines(last):
     return out
 
 
+def image_list():
+    # a picture list: three by three dots
+    return [dot((x, y), 1.8) for y in (6, 12, 18) for x in (6, 12, 18)]
+
+
 def figure_rect():
     return frame(4, 6, 20, 18)
 
@@ -1109,6 +1114,8 @@ ICONS = [
     ('JustifyLeft', lambda: justify_lines('left')), ('JustifyCentre', lambda: justify_lines('centre')),
     ('JustifyRight', lambda: justify_lines('right')), ('JustifyAll', lambda: justify_lines('all')),
     ('FigureRect', figure_rect), ('FigureEllipse', figure_ellipse), ('FigurePolygon', figure_polygon),
+    # the Sub View's image list
+    ('ImageList', image_list),
 ]
 
 

@@ -222,6 +222,39 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             show(Palette::SubView);
             return;
         }
+        // the layer rows' flags, one layer each as the reference was captured: clipped, a draft
+        // layer locking its transparency, locked, a layer colour, a reference layer
+        m if m.starts_with("layer-flag-") => {
+            let flags: &[LayerAction] = match m.trim_start_matches("layer-flag-") {
+                "clip" => &[LayerAction::Clip],
+                "draft" => &[LayerAction::Draft],
+                "lock" => &[LayerAction::Lock],
+                "alpha" => &[LayerAction::LockAlpha],
+                "colour" => &[LayerAction::LayerColour],
+                "ref" => &[LayerAction::Reference],
+                "combo" => &[LayerAction::Draft, LayerAction::LockAlpha, LayerAction::LayerColour],
+                _ => &[],
+            };
+            for f in flags {
+                session.layer_action(*f);
+            }
+            return;
+        }
+        // the Sub View with a test picture (four coloured quarters on a grid, an arrow up): as
+        // brought in, fitted, and with its image list open
+        "sub-view-picture" | "sub-view-fit" | "sub-view-list" => {
+            show(Palette::SubView);
+            session.with_ui(|ui, e, t| ui.act(e, t, Action::SubImport));
+            let _ = session.take_requests();
+            session.add_picture("subview_a.png".to_owned(), quarters_png(1200, 800));
+            if scene != "sub-view-picture" {
+                session.with_ui(|ui, e, t| ui.act(e, t, Action::SubFit));
+            }
+            if scene == "sub-view-list" {
+                session.with_ui(|ui, e, t| ui.act(e, t, Action::SubList));
+            }
+            return;
+        }
         "show-layer-property" => {
             show(Palette::LayerProperty);
             return;
@@ -1062,4 +1095,44 @@ a longer line",
         session.layer_action(LayerAction::NewText);
         session.set_layer_text("Craft".into());
     }
+}
+
+/// A test picture of our own: four coloured quarters, a grid every 100 px, a white arrow up and a
+/// black rim (as the scratchpad's subview_a.png).
+fn quarters_png(w: u32, h: u32) -> Vec<u8> {
+    let mut px = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let q = match (x < w / 2, y < h / 2) {
+                (true, true) => [220, 40, 40],
+                (false, true) => [40, 170, 60],
+                (true, false) => [40, 80, 220],
+                (false, false) => [240, 200, 40],
+            };
+            let grid = x % 100 == 0 || y % 100 == 0;
+            let rim = x < 4 || y < 4 || x >= w - 4 || y >= h - 4;
+            // the arrow: a triangle over a stem at the middle of the top half
+            let (fx, fy) = (x as f32 - w as f32 / 2.0, y as f32);
+            let head = (80.0..=220.0).contains(&fy) && fx.abs() <= (fy - 80.0) * 80.0 / 140.0;
+            let stem = (220.0..=360.0).contains(&fy) && fx.abs() <= 20.0;
+            let c = if rim || grid {
+                [0, 0, 0]
+            } else if head || stem {
+                [255, 255, 255]
+            } else {
+                q
+            };
+            px.extend_from_slice(&c);
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        if let Ok(mut wr) = enc.write_header() {
+            let _ = wr.write_image_data(&px);
+        }
+    }
+    out
 }

@@ -60,6 +60,12 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             }
         }
     }
+    // the Sub View's image list hangs over the palettes under it
+    if ui.sub_view.list_open
+        && let Some(anchor) = ui.sub_list_at
+    {
+        super::palettes::sub_view_list(&mut out, ui, anchor, th);
+    }
     // the advanced tool settings float over the palettes, under any dialog or menu
     super::advanced::draw(&mut out, ui, e, th);
     super::advanced::draw_dynamics(&mut out, ui, e, th);

@@ -23,6 +23,7 @@ pub mod layers;
 pub mod panels;
 pub mod pdf;
 pub mod settings;
+pub mod subview;
 pub mod sut;
 pub mod touch;
 pub mod ui;
@@ -144,10 +145,13 @@ impl State {
         if self.kept.as_ref() == Some(&now) {
             return;
         }
-        if let Some(dir) = &self.settings_dir
-            && let Err(e) = settings::save(dir, &now)
-        {
-            log::warn!("keeping the settings in {}: {e}", dir.display());
+        if let Some(dir) = &self.settings_dir {
+            if let Err(e) = settings::keep_sub_view_files(dir, &self.ui.sub_view.pictures) {
+                log::warn!("keeping the sub view's pictures in {}: {e}", dir.display());
+            }
+            if let Err(e) = settings::save(dir, &now) {
+                log::warn!("keeping the settings in {}: {e}", dir.display());
+            }
         }
         self.kept = Some(now);
     }
@@ -496,6 +500,7 @@ impl Session {
             st.sub_tool_files.extend(files);
             if let Some(v) = &kept {
                 settings::apply(st, v);
+                settings::apply_sub_view(&mut st.ui, v, &dir);
             }
             st.settings_dir = Some(dir);
             st.kept = kept;
@@ -531,6 +536,15 @@ impl Session {
 
     /// What the interface asked of the app since the last call (files, leaving).
     pub fn take_requests(&self) -> Vec<UiRequest> {
+        // the Sub View's picture opened as a document of its own (measured), here: no file to pick
+        let open = self.with(|st| {
+            std::mem::take(&mut st.ui.open_sub_view_picture)
+                .then(|| st.ui.sub_view.picture().map(|p| (format!("{}.png", p.name), p.bytes.as_ref().clone())))
+                .flatten()
+        });
+        if let Some((name, bytes)) = open {
+            self.open_file(name, bytes);
+        }
         self.with(|st| st.ui.take_requests())
     }
 
@@ -803,7 +817,13 @@ impl Session {
 
     /// A picture (PNG or JPEG) added to Color Match's sources, as `UiRequest::OpenPicture` asked.
     pub fn add_picture(&self, name: String, bytes: Vec<u8>) -> bool {
-        self.with(|st| st.ui.add_match_picture(&mut st.editor, &name, &bytes))
+        self.with(|st| {
+            if st.ui.take_picture_for_sub_view() {
+                st.ui.add_sub_view_picture(&mut st.editor, &name, bytes)
+            } else {
+                st.ui.add_match_picture(&mut st.editor, &name, &bytes)
+            }
+        })
     }
 
     /// Whether any open document changed since it was last saved or opened.

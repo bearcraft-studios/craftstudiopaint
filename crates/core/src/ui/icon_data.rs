@@ -170,11 +170,12 @@ pub enum Icon {
     FigureRect,
     FigureEllipse,
     FigurePolygon,
+    ImageList,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 161] = [
+    pub const ALL: [Icon; 162] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -336,6 +337,7 @@ impl Icon {
         Icon::FigureRect,
         Icon::FigureEllipse,
         Icon::FigurePolygon,
+        Icon::ImageList,
     ];
 }
 
@@ -2268,6 +2270,17 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 20.500, 4.639, 16.250] },
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[4.639, 16.250, 4.639, 7.750] },
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[4.639, 7.750, 12.000, 3.500] },
+        ],
+        Icon::ImageList => &[
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[6.000, 6.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[12.000, 6.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[18.000, 6.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[6.000, 12.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[12.000, 12.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[18.000, 12.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[6.000, 18.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[12.000, 18.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.800, v: &[18.000, 18.000] },
         ],
     }
 }

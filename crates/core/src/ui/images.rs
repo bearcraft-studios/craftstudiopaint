@@ -38,6 +38,9 @@ pub const FONT_NAME: u64 = 1 << 36;
 pub const PREVIEW: u64 = 1 << 40;
 /// The export preview's picture (the export as it will be written).
 pub const EXPORT_PREVIEW: u64 = 13;
+/// The Sub View's picture as looked at, and its image list's thumbnails (plus the picture's place).
+pub const SUB_VIEW: u64 = 14;
+pub const SUB_VIEW_THUMB: u64 = 1 << 32;
 /// A layer's thumbnail: this plus its id.
 pub const THUMBNAIL: u64 = 1 << 48;
 /// A layer's mask thumbnail (plus the layer's id): white where it shows, black where hidden.
@@ -96,6 +99,24 @@ impl Images {
             self.made.remove(&EXPORT_PREVIEW);
         }
         self.export = options;
+    }
+
+    /// Whether picture `id` is made at `version` (as `want` named it).
+    pub fn has(&self, id: u64, version: u64) -> bool {
+        self.made.get(&id).is_some_and(|m| m.version == version)
+    }
+
+    /// Picture `id` handed in made (the interface made it from its own state): `rgba` straight,
+    /// the size the last `want` asked for.
+    pub fn provide(&mut self, id: u64, version: u64, rgba: Vec<u8>) {
+        if let Some(w) = self.wanted.get(&id).copied() {
+            self.made.insert(id, UiImage { id, version, width: w.width, height: w.height, rgba });
+        }
+    }
+
+    /// The size in pixels the last `want` of picture `id` asked for.
+    pub fn wanted_size(&self, id: u64) -> Option<(u32, u32)> {
+        self.wanted.get(&id).map(|w| (w.width, w.height))
     }
 
     /// Picture `id` as the last frame asked for it.

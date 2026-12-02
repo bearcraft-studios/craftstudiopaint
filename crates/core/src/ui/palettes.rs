@@ -192,8 +192,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::ColourHistory => colour_history(out, ui, e, r, th),
         Palette::ToolSlider => tool_slider(out, ui, e, r, th),
         Palette::Navigator => navigator(out, ui, e, r, th),
-        // not built: its picture area empty
-        Palette::SubView => out.rect(r, th.surround),
+        Palette::SubView => sub_view(out, ui, r, th),
         Palette::Layer => layer_palette(out, ui, e, r, th),
         Palette::LayerProperty => layer_property(out, ui, e, r, th),
         Palette::History => history(out, ui, e, r, th),
@@ -1419,6 +1418,234 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.hit(b, hit);
             x += 23.0;
         }
+    }
+}
+
+/// The Sub View palette (measured): the picture in its dark view with scroll bars round it, and
+/// three rows of controls under it: the zoom slider with Zoom Out, Zoom In and Fit to Navigator;
+/// the turn slider with Rotate Left, Rotate Right, Reset rotation, Flip Horizontal and Flip
+/// Vertical; the eyedropper switch at the left, the pictures before and after, the image list,
+/// Import, Open image on canvas and Clear at the right. Without a picture all but the eyedropper
+/// and Import are greyed.
+fn sub_view(out: &mut Out, ui: &mut Ui, r: R, th: &Theme) {
+    out.rect(r, th.bar);
+    let row_h = ui.work.metrics().nav_row;
+    let (controls, view_r) = r.split_bottom(3.0 * row_h + 2.0);
+    let has = ui.sub_view.picture().is_some();
+    let d = ui.density;
+    // the view, less its scroll bars while a picture shows (measured: 12 px at the right, 17 px
+    // under it at 150 %)
+    let (bar_w, bar_h) = if has { (8.0, 34.0 / 3.0) } else { (0.0, 0.0) };
+    let view = R::new(view_r.x + 2.0, view_r.y, (view_r.w - 2.0 - bar_w).max(1.0), (view_r.h - 1.0 - bar_h).max(1.0));
+    out.rect(R::new(view.x, view.y, view.w + bar_w, view.h + bar_h), th.surround);
+    ui.sub_view.set_view(view.w * d, view.h * d, d);
+    if has {
+        let v = ui.images.want(images::SUB_VIEW, view.w, view.h, d, ui.sub_view.version, 0.0);
+        if !ui.images.has(images::SUB_VIEW, v)
+            && let Some((w, h)) = ui.images.wanted_size(images::SUB_VIEW)
+        {
+            let px = ui.sub_view.render(w, h);
+            ui.images.provide(images::SUB_VIEW, v, px);
+        }
+        out.clip(view);
+        out.image(view, images::SUB_VIEW, v);
+        out.unclip();
+        // the scroll bars: the part in view of the picture's turned box and the view together
+        if let Some(p) = ui.sub_view.picture() {
+            let sv = &ui.sub_view;
+            let (pw, ph) = (p.width as f32 * sv.zoom / d, p.height as f32 * sv.zoom / d);
+            let (cx, cy) = (view.w / 2.0 + sv.pan.0 / d, view.h / 2.0 + sv.pan.1 / d);
+            let span = |lo: f32, hi: f32, len: f32| {
+                let (a, b) = (lo.min(0.0), hi.max(len));
+                let total = (b - a).max(1.0);
+                ((0.0 - a) / total, len / total)
+            };
+            let (hx, hw) = span(cx - pw / 2.0, cx + pw / 2.0, view.w);
+            let (vy, vh) = span(cy - ph / 2.0, cy + ph / 2.0, view.h);
+            let hbar = R::new(view.x, view.bottom(), view.w, bar_h);
+            out.rect(hbar, th.scroll_track);
+            out.round(
+                R::new(hbar.x + hbar.w * hx, hbar.y + 1.0, (hbar.w * hw).max(8.0), hbar.h - 2.0),
+                th.scroll_thumb,
+                2.0,
+            );
+            let vbar = R::new(view.right(), view.y, bar_w, view.h);
+            out.rect(vbar, th.scroll_track);
+            out.round(
+                R::new(vbar.x + 1.0, vbar.y + vbar.h * vy, vbar.w - 2.0, (vbar.h * vh).max(8.0)),
+                th.scroll_thumb,
+                2.0,
+            );
+        }
+    }
+    out.hit(view, Hit::SubViewArea);
+    out.hline(r.x, r.right(), controls.y - 0.5, th.splitter);
+    // the rows: buttons from the right, 28 units apart, a line before the last group (measured)
+    let row = |i: f32| R::new(controls.x, controls.y + 1.0 + i * row_h, controls.w, row_h - 1.0);
+    let sv = &ui.sub_view;
+    let rows: [(&[SubButton], Option<usize>); 3] = [
+        (
+            &[
+                (Icon::ZoomOut, Action::SubZoomOut, has, false),
+                (Icon::ZoomIn, Action::SubZoomIn, has, false),
+                (Icon::FitNavigator, Action::SubFit, has, sv.fit),
+            ],
+            Some(2),
+        ),
+        (
+            &[
+                (Icon::RotateLeft, Action::SubRotateLeft, has, false),
+                (Icon::RotateRight, Action::SubRotateRight, has, false),
+                (Icon::ResetRotation, Action::SubResetRotation, has, false),
+                (Icon::FlipHorizontal, Action::SubFlipHorizontal, has, sv.flip_h),
+                (Icon::FlipVertical, Action::SubFlipVertical, has, sv.flip_v),
+            ],
+            Some(3),
+        ),
+        (
+            &[
+                (Icon::ChevronLeft, Action::SubPrevious, has && sv.current > 0, false),
+                (Icon::ChevronRight, Action::SubNext, has && sv.current + 1 < sv.pictures.len(), false),
+                (Icon::ImageList, Action::SubList, has, sv.list_open),
+                (Icon::Open, Action::SubImport, true, false),
+                (Icon::PenEdit, Action::SubOpen, has, false),
+                (Icon::Delete, Action::SubClear, has, false),
+            ],
+            None,
+        ),
+    ];
+    let mut hits = Vec::new();
+    for (i, (buttons, line_before)) in rows.iter().enumerate() {
+        let rr = row(i as f32);
+        let n = buttons.len();
+        let gap = if line_before.is_some() { 8.0 / 3.0 } else { 0.0 };
+        let mut x = rr.right() - 15.3 - 14.0 - (n as f32 - 1.0) * 28.0 - gap;
+        for (k, (icon, action, on, lit)) in buttons.iter().enumerate() {
+            if Some(k) == *line_before {
+                out.vline(x - 0.6, rr.y + 4.0, rr.bottom() - 4.0, th.separator);
+                x += gap;
+            }
+            let b = R::new(x, rr.y, 28.0, rr.h);
+            if *lit {
+                out.rect(b.inset(1.0), th.chosen);
+            } else if *on && ui.hover == Some(Hit::Act(*action)) {
+                out.rect(b.inset(1.0), th.hover);
+            }
+            out.icon(b, *icon, 16.0, if *on { th.icon } else { th.icon_disabled });
+            if *on {
+                hits.push((b, Hit::Act(*action)));
+            }
+            x += 28.0;
+        }
+    }
+    // the sliders (measured: the zoom's box 158 px with its number after it, the turn's 136 px
+    // with its number inside), their shapes as the navigator's
+    let zr = row(0.0);
+    let zoom_box = R::new(zr.x + 4.0, zr.y + (zr.h - 14.0) / 2.0, 105.3, 14.0);
+    nav_box(out, zoom_box, true, has.then_some(sv.zoom_position()), th);
+    if has {
+        out.text(R::new(zoom_box.right() + 2.0, zr.y, 26.0, zr.h), sv.zoom_text(), TEXT, th.text, Align::Right);
+        hits.push((zoom_box, Hit::Slider(SliderId::SubZoom)));
+    }
+    let ar = row(1.0);
+    let angle_box = R::new(ar.x + 4.0, ar.y + (ar.h - 14.0) / 2.0, 90.7, 14.0);
+    nav_box(out, angle_box, false, has.then_some((sv.angle + 180.0) / 360.0), th);
+    if has {
+        let value = format!("{:.1}", sv.angle);
+        out.text(R::new(angle_box.x + 3.0, angle_box.y, 40.0, angle_box.h), value, TEXT - 1.0, th.text, Align::Left);
+        hits.push((angle_box, Hit::Slider(SliderId::SubAngle)));
+    }
+    // the eyedropper switch at the left of the last row; the image list hangs from this row
+    let br = row(2.0);
+    ui.sub_list_at = Some(br);
+    let eye = R::new(br.x + 2.0, br.y, 28.0, br.h);
+    if sv.eyedropper {
+        out.rect(eye.inset(1.0), th.chosen);
+    }
+    out.icon(eye, Icon::ToolEyedropper, 16.0, th.icon);
+    hits.push((eye, Hit::Act(Action::SubEyedropper)));
+    for (b, h) in hits {
+        out.hit(b, h);
+    }
+}
+
+/// A Sub View button: its icon, what it does, whether it works now, whether it is lit.
+type SubButton = (Icon, Action, bool, bool);
+
+/// The image list's pop-up under the Sub View (measured: 694 × 226 px at 150 %): each picture's
+/// middle square numbered in a dark tab, the shown one framed; its foot's checkbox switch and
+/// Select all (greyed), Import, Clear.
+pub(super) fn sub_view_list(out: &mut Out, ui: &mut Ui, anchor: R, th: &Theme) {
+    let w = 694.0 / 1.5;
+    let h = 226.0 / 1.5;
+    let x = (anchor.right() - w).max(ui.area.x);
+    let pop = R::new(x, anchor.bottom(), w, h);
+    out.rect_a(R::new(pop.x + 3.0, pop.y + 3.0, pop.w, pop.h), 0x5000_0000, 2.0);
+    out.rect(pop, th.list);
+    out.hit(pop, Hit::Block);
+    let foot_h = 28.0;
+    let (foot, body) = pop.split_bottom(foot_h);
+    out.rect(foot, th.bar);
+    let side = 100.0;
+    let d = ui.density;
+    for (i, p) in ui.sub_view.pictures.clone().iter().enumerate() {
+        let cell = R::new(body.x + 6.0 + i as f32 * (side + 6.0), body.y + 6.0, side, side);
+        if cell.right() > body.right() {
+            break;
+        }
+        if i == ui.sub_view.current {
+            out.rect(cell.inset(-3.0), 0x5A6480);
+        }
+        let id = images::SUB_VIEW_THUMB + i as u64;
+        let v = ui.images.want(id, side, side, d, p.key.len() as u64 ^ crate::subview::key_number(&p.key), 0.0);
+        if !ui.images.has(id, v)
+            && let Some((tw, _)) = ui.images.wanted_size(id)
+        {
+            ui.images.provide(id, v, crate::subview::SubView::thumbnail(p, tw));
+        }
+        out.image(cell, id, v);
+        let tab = R::new(cell.x, cell.y, 20.0, 15.0);
+        out.rect_a(tab, with_alpha(0x000000, 0.55), 0.0);
+        out.text(tab, format!("{:02}", i + 1), TEXT, th.text, Align::Centre);
+        out.hit(cell, Hit::SubThumb(i.min(255) as u8));
+    }
+    let icons = [
+        (Icon::SelectCheck, None),
+        (Icon::Check, None),
+        (Icon::Open, Some(Action::SubImport)),
+        (Icon::Delete, Some(Action::SubClear)),
+    ];
+    for (k, (icon, action)) in icons.into_iter().enumerate() {
+        let b = R::new(foot.x + 4.0 + k as f32 * 26.0, foot.y, 24.0, foot.h);
+        out.icon(b, icon, SMALL_ICON, if action.is_some() { th.icon } else { th.icon_disabled });
+        if let Some(a) = action {
+            out.hit(b, Hit::Act(a));
+        }
+    }
+}
+
+/// A navigator-style slider box: the dark shape (a ramp, or a hump), the rim, and the handle at
+/// `t` (none: no picture, no handle).
+fn nav_box(out: &mut Out, b: R, ramp: bool, t: Option<f32>, th: &Theme) {
+    out.rect(b, th.bar);
+    let cols = 60;
+    for k in 0..cols {
+        let u = (k as f32 + 0.5) / cols as f32;
+        let fill = if ramp {
+            0.15 + 0.7 * u
+        } else {
+            (0.8 * (std::f32::consts::PI * ((u - 0.18) / 0.82).clamp(0.0, 1.0)).sin()).max(0.06)
+        };
+        let h = (b.h - 2.0) * fill;
+        let x = b.x + b.w * k as f32 / cols as f32;
+        out.rect(R::new(x, b.bottom() - 1.0 - h, b.w / cols as f32 + 0.05, h), NAV_SHAPE);
+    }
+    out.outline(b, NAV_RIM, 1.0 / 1.5, 0.0);
+    if let Some(t) = t {
+        let kx = b.x + b.w * t.clamp(0.0, 1.0);
+        let knob = R::new(kx - 2.0, b.y - 1.5, 4.0, b.h + 3.0);
+        out.rect(knob, NAV_KNOB);
+        out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
     }
 }
 
