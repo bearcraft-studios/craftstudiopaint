@@ -237,7 +237,7 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                 ui.take_slot(e, t, slot as u8);
                 ui.show_palette(e, Palette::ToolSettings);
             });
-            mouse(515.0, 312.0, 857.0, 419.0);
+            mouse(772.0, 468.0, 1286.0, 628.0);
             session.with_editor(|e| e.set_editing_text("The quick brown fox jumps over the lazy dog again and again"));
             return;
         }
