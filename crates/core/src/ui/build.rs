@@ -1656,7 +1656,9 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     let (row, content) = r.split_top(ui.work.metrics().tab_row);
     out.rect(row, th.header);
     out.rect(R::new(row.x, row.bottom() - layout::TAB_BAND, row.w, layout::TAB_BAND), th.bar);
-    let menu = R::new(row.x + 1.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
+    // measured at 150 %: the menu mark's middle 16 px in, the first tab's line 32 px in
+    let px = 1.0 / 1.5;
+    let menu = R::new(row.x + 16.0 * px - 8.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
     out.icon(menu, Icon::Menu, 11.0, th.icon);
     // the tool group's and the layer palette's menus (the other palettes' menus aren't built)
     match booth.tabs.get(booth.front) {
@@ -1664,7 +1666,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         Some(&layout::Palette::Layer) => out.hit(menu, Hit::MenuTitle(LAYER_MENU)),
         _ => {}
     }
-    let mut x = row.x + 18.0;
+    let mut x = row.x + 33.0 * px;
     out.clip(row);
     // every tab shows its name when they all fit, the ones behind greyed; else those behind show
     // their icons alone (measured: "Sub View", "Layer Properties", "History" named beside the
@@ -1679,7 +1681,13 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         let label_w = text_width(p.name(), layout::TAB_TEXT);
         let w = if (front && x + full(p) <= row.right()) || named_all { full(p) } else { 28.0 };
         let tab = R::new(x, row.bottom() - layout::TAB_HEIGHT, w, layout::TAB_HEIGHT);
-        out.rect(tab, th.bar);
+        // measured: each tab framed by a line above and at its sides (one line between two tabs),
+        // the ones behind stopping a pixel over the band
+        let fill = if front { tab } else { R::new(tab.x, tab.y, tab.w, tab.h - layout::TAB_BAND - px) };
+        out.rect(fill, th.bar);
+        out.rect(R::new(tab.x - px, tab.y - px, tab.w + 2.0 * px, px), th.splitter);
+        out.rect(R::new(tab.x - px, tab.y, px, fill.h), th.splitter);
+        out.rect(R::new(tab.right(), tab.y, px, fill.h), th.splitter);
         let colour = if front { th.text } else { th.text_disabled };
         out.icon(
             R::new(tab.x + 4.0, tab.y, 16.0, tab.h - layout::TAB_BAND + 2.0),
@@ -1697,7 +1705,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
             );
         }
         out.hit(tab, Hit::Tab { side, col: c, booth: b, tab: i as u8 });
-        x += w + 2.0;
+        x += w + px;
     }
     out.unclip();
     content
@@ -1707,29 +1715,14 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
 fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &Theme) {
     let step = ui.work.metrics().strip_button;
     let mut y = r.y + layout::HEADER + layout::HEADER_LINE + 2.0;
-    // the desktop's strip at the right edge (measured): a button for each palette of the dock
-    // beside it (the shown ones lit; a press brings that palette forward), then the four
-    // material palettes (not built: greyed)
+    // the desktop's strip at the right edge (measured): a tab for each palette of the dock beside
+    // it, set in one well (the front palettes' tabs joined to the rail, their icons bright; a press
+    // brings that palette forward), then the four material palettes (not built)
     if col.booths.is_empty() && side == Side::Right {
         let dock = ui.work.right.iter().enumerate().find(|(k, d)| *k != usize::from(c) && !d.booths.is_empty());
         if let Some((k, dock)) = dock {
-            for (b, booth) in dock.booths.iter().enumerate() {
-                for (i, p) in booth.tabs.iter().enumerate() {
-                    let button = R::new(r.x + 2.0, y, r.w - 4.0, step);
-                    let hit = Hit::Tab { side, col: k as u8, booth: b as u8, tab: i as u8 };
-                    let shown = !dock.collapsed && booth.front == i;
-                    // measured: the shown palettes' buttons a lighter grey, not the chosen blue
-                    let fill = if shown || ui.hover == Some(hit) { th.hover } else { th.bar };
-                    out.rect(button, fill);
-                    out.outline(button, th.splitter, 1.0, 0.0);
-                    out.icon(button, palettes::tab_icon(*p), layout::ICON, th.icon);
-                    out.hit(button, hit);
-                    y += step;
-                }
-                y += layout::STRIP_GAP;
-            }
+            desktop_strip(out, ui, side, k as u8, dock, r, th);
         }
-        materials(out, r, y, step, th);
         return;
     }
     for (b, booth) in col.booths.iter().enumerate() {
@@ -1769,6 +1762,104 @@ fn materials(out: &mut Out, r: R, mut y: f32, step: f32, th: &Theme) {
         out.outline(button, th.splitter, 1.0, 0.0);
         out.icon(button, icon, layout::ICON, th.icon_disabled);
         y += step;
+    }
+}
+
+/// A screen pixel at 150 %, in units (the strip's measured pixels).
+const STRIP_PX: f32 = 1.0 / 1.5;
+
+/// Each of a strip's tab heights in screen pixels at 150 % (measured: the front palette's 45, one
+/// behind it 46, two behind it side by side 97 together with no line between).
+pub(crate) fn strip_tab_heights(tabs: usize, front: usize) -> Vec<f32> {
+    (0..tabs)
+        .map(|i| {
+            if i == front {
+                45.0
+            } else {
+                let behind = |j: Option<usize>| j.is_some_and(|j| j < tabs && j != front);
+                if behind(i.checked_sub(1)) || behind(Some(i + 1)) { 48.5 } else { 46.0 }
+            }
+        })
+        .collect()
+}
+
+/// The desktop's right strip (measured at 150 %, pixels from the strip's left and the dock's top):
+/// a rail (a line, two light pixels, a line) at 1-4; the palettes' tabs in a well from 68 down
+/// (its frame a line and a light pixel), each group's tabs one under another with a line between,
+/// 8 px of well between groups; then the four material palettes' buttons, 55 px with 6 px between.
+fn desktop_strip(out: &mut Out, ui: &Ui, side: Side, k: u8, dock: &Column, r: R, th: &Theme) {
+    let px = |n: f32| n * STRIP_PX;
+    let line = |out: &mut Out, x0: f32, x1: f32, y: f32| {
+        out.rect(R::new(r.x + px(x0), y, px(x1 - x0 + 1.0), px(1.0)), th.splitter)
+    };
+    let top = r.y;
+    // the rail, from the header's foot down
+    let rail_top = top + px(30.0);
+    let rail_h = (r.bottom() - rail_top).max(0.0);
+    out.rect(R::new(r.x + px(1.0), rail_top, px(1.0), rail_h), th.splitter);
+    out.rect(R::new(r.x + px(2.0), rail_top, px(2.0), rail_h), th.bar);
+    out.rect(R::new(r.x + px(4.0), rail_top, px(1.0), rail_h), th.splitter);
+    // the tabs' places first, to size the well
+    let mut tabs = Vec::new();
+    let mut y = top + px(40.0);
+    for (b, booth) in dock.booths.iter().enumerate() {
+        if b > 0 {
+            y += px(1.0 + 8.0);
+        }
+        let n = booth.tabs.len();
+        let heights = strip_tab_heights(n, booth.front);
+        // two tabs behind the front one side by side have no line between them
+        let behind = |i: usize| i < n && i != booth.front;
+        for (i, (p, h)) in booth.tabs.iter().zip(heights).enumerate() {
+            let front = !dock.collapsed && booth.front == i;
+            let joined_above = i > 0 && behind(i) && behind(i - 1);
+            let joined_below = behind(i) && behind(i + 1);
+            tabs.push((b, i, *p, front, joined_above, joined_below, y, h));
+            y += px(h + if joined_below { 0.0 } else { 1.0 });
+        }
+    }
+    let well_bottom = y + px(5.0);
+    // the well: a line and a light pixel round it (the rail's line its left side)
+    line(out, 4.0, 63.0, top + px(32.0));
+    out.rect(R::new(r.x + px(5.0), top + px(33.0), px(58.0), px(1.0)), th.bar);
+    out.rect(R::new(r.x + px(5.0), top + px(34.0), px(57.0), (well_bottom - top - px(34.0)).max(0.0)), th.strip_well);
+    out.rect(R::new(r.x + px(62.0), top + px(34.0), px(1.0), (well_bottom - top - px(34.0)).max(0.0)), th.bar);
+    out.rect(R::new(r.x + px(63.0), top + px(33.0), px(1.0), (well_bottom - top - px(33.0)).max(0.0)), th.splitter);
+    out.rect(R::new(r.x + px(5.0), well_bottom, px(58.0), px(1.0)), th.bar);
+    line(out, 4.0, 63.0, well_bottom + px(1.0));
+    for &(b, i, p, front, joined_above, joined_below, ty, h) in &tabs {
+        // a tab: a line above (none between two behind the front one) and below, its right side a
+        // line; the front one joins the rail and its right line is two pixels, two pixels in
+        let fill =
+            if front { R::new(r.x + px(2.0), ty, px(52.0), px(h)) } else { R::new(r.x + px(5.0), ty, px(51.0), px(h)) };
+        let right = if front { 55.0 } else { 56.0 };
+        if !joined_above {
+            line(out, 4.0, right, ty - px(1.0));
+        }
+        if !joined_below {
+            line(out, 4.0, right, ty + px(h));
+        }
+        out.rect(fill, th.bar);
+        if front {
+            out.rect(R::new(r.x + px(54.0), ty, px(2.0), px(h)), th.splitter);
+        } else {
+            out.rect(R::new(r.x + px(56.0), ty, px(1.0), px(h)), th.splitter);
+        }
+        let hit = Hit::Tab { side, col: k, booth: b as u8, tab: i as u8 };
+        let lit = front || ui.hover == Some(hit);
+        let face = R::new(r.x + px(5.0), ty, px(51.0), px(h));
+        out.icon(face, palettes::tab_icon(p), layout::ICON, if lit { th.icon } else { th.icon_dim });
+        out.hit(R::new(r.x + px(2.0), ty - px(1.0), px(55.0), px(h + 2.0)), hit);
+    }
+    // the material palettes (not built)
+    let mut y = well_bottom + px(2.0 + 4.0 + 1.0);
+    for icon in [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose] {
+        line(out, 4.0, 63.0, y - px(1.0));
+        out.rect(R::new(r.x + px(5.0), y, px(58.0), px(55.0)), th.bar);
+        out.rect(R::new(r.x + px(63.0), y, px(1.0), px(55.0)), th.splitter);
+        line(out, 4.0, 63.0, y + px(55.0));
+        out.icon(R::new(r.x + px(5.0), y, px(58.0), px(55.0)), icon, layout::ICON, th.icon_dim);
+        y += px(55.0 + 6.0);
     }
 }
 

@@ -16,7 +16,7 @@ pub const HEADER_LINE: f32 = 1.0;
 /// A booth's tab row, a tab's height on it and the band of the palette's colour at its foot.
 pub const TAB_ROW: f32 = 26.0;
 pub const TAB_HEIGHT: f32 = 20.0;
-pub const TAB_BAND: f32 = 5.0;
+pub const TAB_BAND: f32 = 16.0 / 3.0;
 /// Splitters between columns and between booths.
 pub const SPLITTER: f32 = 4.0 / 3.0;
 /// A collapsed column: an icon strip, or (with nothing to show) its header alone.
@@ -323,7 +323,7 @@ fn tool_group_column(width: f32) -> Column {
         vec![
             Booth::new(&[Palette::ToolGroup, Palette::ToolSettings, Palette::BrushSize], None),
             Booth::new(&[Palette::ColourWheel, Palette::ColourSlider], Some(229.0)),
-            Booth::new(&[Palette::ColourSet, Palette::ColourHistory], Some(228.0)),
+            Booth::new(&[Palette::ColourSet, Palette::ColourHistory], Some(230.0)),
         ],
     );
     // collapsed, only its header shows (measured in the tablet interface)
@@ -585,7 +585,7 @@ mod tests {
         let m = Metrics::of(InterfaceSize::Touch);
         let b = booths(&col, R::new(0.0, 24.0, 209.0, 995.0), &m);
         assert_eq!(b.len(), 3);
-        assert!((b[1].0.h - 229.0).abs() < 1e-3 && (b[2].0.h - 228.0).abs() < 1e-3);
+        assert!((b[1].0.h - 229.0).abs() < 1e-3 && (b[2].0.h - 230.0).abs() < 1e-3);
         let top = 24.0 + HEADER + HEADER_LINE;
         assert!((b[0].0.y - top).abs() < 1e-3);
         assert!((b[2].0.bottom() - 1019.0).abs() < 1e-3);

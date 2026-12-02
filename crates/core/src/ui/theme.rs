@@ -48,6 +48,10 @@ pub struct Theme {
     pub text_chosen: u32,
     pub icon: u32,
     pub icon_disabled: u32,
+    /// A palette's icon on the desktop's strip while the palette is behind another (measured dim).
+    pub icon_dim: u32,
+    /// The well the desktop's strip sets its palettes' buttons in (measured a shade over the header).
+    pub strip_well: u32,
     /// A hovered button.
     pub hover: u32,
     /// The tool slider strip's readout discs (the brush size's, the opacity's darker: measured).
@@ -101,6 +105,8 @@ pub const DARK: Theme = Theme {
     text_chosen: 0xFFFFFF,
     icon: 0xB2B2B2,
     icon_disabled: 0x6E6E6E,
+    icon_dim: 0x7F7F7F,
+    strip_well: 0x3B3B3B,
     hover: 0x5A5A5A,
     readout: 0x313131,
     readout_opacity: 0x151515,
@@ -146,6 +152,8 @@ pub const LIGHT: Theme = Theme {
     text_chosen: 0x1E1E1E,
     icon: 0x4D4D4D,
     icon_disabled: 0xAAAAAA,
+    icon_dim: 0x8F8F8F,
+    strip_well: 0xE3E3E3,
     hover: 0xDCDCDC,
     readout: 0x313131,
     readout_opacity: 0x151515,

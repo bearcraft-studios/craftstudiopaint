@@ -1061,6 +1061,8 @@ fn brush_sizes(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 
 fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
+    // measured from the booth's line: everything 3 px lower than the palette's top and foot give
+    let r = R::new(r.x, r.y + 2.0, r.w, r.h);
     // measured at the default layout: the ring 275 px across (183 units), its middle 136 px under
     // the palette's tabs; smaller only when the palette can't hold it
     let size = 183.0f32.min(r.w - 10.0).min(r.h - 12.0).max(40.0);
@@ -1200,12 +1202,12 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 /// and grey; the foot with the chosen colour's R G B and Replace, Add and Delete color.
 fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
-    // measured at 150 %: the set's field 36 px tall at the palette's top with a 1 px light rim,
-    // the tiles from 2 px under it
-    let (head, rest) = r.split_top(25.0);
+    // measured at 150 %: the set's field 36 px tall at the palette's top-left with a 1 px light
+    // rim, ending 85 px short of the palette's right; the tiles' grid from just under it
+    let (head, rest) = r.split_top(24.0);
     let (foot, body) = rest.split_bottom(COLOUR_FOOT);
     let colours = e.colours();
-    let field = R::new(head.x + 4.0, head.y + 1.0 / 3.0, (head.w - 60.0).clamp(40.0, 160.0), 24.0);
+    let field = R::new(head.x, head.y, (head.w - 56.0).clamp(44.0, 164.0), 24.0);
     out.rect(field, th.field);
     out.outline(field, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
     let name = colours.set().map_or(String::new(), |s| s.name.clone());
@@ -1254,8 +1256,10 @@ fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 /// The colour palettes' foot height (measured 24 lp).
 const COLOUR_FOOT: f32 = 24.0;
 
-/// A grid of colour tiles, eight to a row on rows of the bar's colour, the chosen one framed
-/// (measured: 1 px red, 1 px white, 1 px grey inside).
+/// A grid of colour tiles, eight to a row, the chosen one framed (measured at 150 %: on the list's
+/// grey, a 1 px grey line round every tile, the grid from 1 px in to 14 px short of the right
+/// where the 12 px scroll track stands, shown though nothing scrolls; the tiles share the width,
+/// rows 37 px apart; the chosen tile 1 px red, 1 px white, 1 px grey inside).
 #[allow(clippy::too_many_arguments)]
 fn swatches(
     out: &mut Out,
@@ -1267,24 +1271,30 @@ fn swatches(
     hit: fn(u16) -> Hit,
     th: &Theme,
 ) {
-    let cell = ui.work.metrics().swatch;
-    let gap = 2.0 / 3.0;
-    let rows = tiles.len().div_ceil(8).max(1);
-    let offset = scroll_list(out, ui, scroll, body, rows as f32 * (cell + gap) + 4.0, th);
-    out.clip(body);
     let px = 1.0 / 1.5;
+    let cell = ui.work.metrics().swatch;
+    let pitch = cell + px;
+    let rows = tiles.len().div_ceil(8).max(1);
+    out.rect(body, th.list);
+    let track = scroll_track(body);
+    out.rect(track, th.scroll_track);
+    let offset = scroll_list(out, ui, scroll, body, rows as f32 * pitch + 2.0 * px, th);
+    out.clip(R::new(body.x, body.y, (track.x - body.x).max(0.0), body.h));
+    let (left, right) = (body.x + px, track.x - px);
+    let across = ((right - left) / 8.0).max(px);
+    let top = body.y + px;
+    // the grid's lines: a grey box round each row's tiles, a line between each two
+    let shown = tiles.len();
     for row in 0..rows {
-        let y = body.y + 2.0 + row as f32 * (cell + gap) - offset;
-        out.rect(R::new(body.x, y - px, body.w, cell + 2.0 * px), th.bar);
+        let y = top + row as f32 * pitch - offset;
+        let n = shown.saturating_sub(row * 8).min(8);
+        if n > 0 {
+            out.rect(R::new(left, y, n as f32 * across + px, pitch + px), SWATCH_LINE);
+        }
     }
     for (i, c) in tiles.iter().enumerate() {
         let (col, row) = (i % 8, i / 8);
-        let b = R::new(
-            body.x + 2.0 + col as f32 * (cell + gap),
-            body.y + 2.0 + row as f32 * (cell + gap) - offset,
-            cell,
-            cell,
-        );
+        let b = R::new(left + px + col as f32 * across, top + px + row as f32 * pitch - offset, across - px, cell);
         if *c == crate::colours::CLEAR {
             // a clear tile: a checker
             out.rect(b, 0xFFFFFF);
@@ -1303,6 +1313,9 @@ fn swatches(
     }
     out.unclip();
 }
+
+/// The lines between colour tiles (measured `#7F7F7F`).
+const SWATCH_LINE: u32 = 0x7F7F7F;
 
 /// The colour palettes' readout: small red, green and blue squares, each with its number.
 fn rgb_readout(out: &mut Out, foot: R, colour: Option<u32>, th: &Theme) {
@@ -1365,9 +1378,19 @@ type NavRow<'a> = (String, f32, SliderId, &'a [(Icon, Action, bool)]);
 fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let nav_row = ui.work.metrics().nav_row;
-    let (rows, preview) = r.split_bottom(2.0 * nav_row + 2.0);
+    let mouse = ui.work.size == super::layout::InterfaceSize::Mouse;
+    let px = 1.0 / 1.5;
+    // measured at 150 %: the controls 76 px under a line, the preview over them between that line
+    // and one at its top, the canvas fitted into it with no margin (the touch sizes)
+    let (rows, preview) = r.split_bottom(if mouse { 2.0 * nav_row + 2.0 } else { 76.0 * px });
     out.rect(preview, th.surround);
-    let img = preview.inset(3.0);
+    let img = if mouse {
+        preview.inset(3.0)
+    } else {
+        out.rect(R::new(preview.x, preview.y, preview.w, px), th.splitter);
+        out.rect(R::new(preview.x, preview.bottom() - px, preview.w, px), th.splitter);
+        R::new(preview.x + 2.0 * px, preview.y + px, (preview.w - 2.0 * px).max(1.0), (preview.h - 2.0 * px).max(1.0))
+    };
     let v = ui.images.want(images::NAVIGATOR, img.w, img.h, ui.density, e.revision(), 0.0);
     out.image(img, images::NAVIGATOR, v);
     out.hit(img, Hit::NavPreview);
@@ -1380,14 +1403,23 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let corners = [(c.x, c.y), (c.right(), c.y), (c.right(), c.bottom()), (c.x, c.bottom())]
             .map(|(x, y)| inv.apply(Vec2::new(x * d, y * d)))
             .map(|p| (img.x + ox + p.x * s, img.y + oy + p.y * s));
-        out.clip(preview);
+        out.clip(img);
+        // measured: a one-pixel red line
+        let width = if mouse { 1.5 } else { px };
         for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
-            out.line(a.0, a.1, b.0, b.1, 0xFF0000, 1.5);
+            out.line(a.0, a.1, b.0, b.1, 0xFF0000, width);
         }
         out.unclip();
     }
-    // zoom and angle: a number, a wedge, buttons
-    let row = |i: f32| R::new(rows.x, rows.y + 2.0 + i * nav_row, rows.w, nav_row - 1.0);
+    // zoom and angle: a number, a wedge, buttons (measured at 150 %: the rows' middles 17.5 and
+    // 53.5 px under the controls' top)
+    let row = |i: f32| {
+        if mouse {
+            R::new(rows.x, rows.y + 2.0 + i * nav_row, rows.w, nav_row - 1.0)
+        } else {
+            R::new(rows.x, rows.y + (17.5 + 36.0 * i) * px - 12.0, rows.w, 24.0)
+        }
+    };
     let flipped = e.flipped();
     let lines: [NavRow<'_>; 2] = [
         (
@@ -1415,7 +1447,6 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             ],
         ),
     ];
-    let mouse = ui.work.size == super::layout::InterfaceSize::Mouse;
     for (i, (value, t, slider, buttons)) in lines.into_iter().enumerate() {
         let r = row(i as f32);
         if mouse {
@@ -1474,21 +1505,26 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.rect(knob, NAV_KNOB);
         out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
         out.hit(wedge, Hit::Slider(slider));
-        let mut x = r.right() - 2.0 - buttons.len() as f32 * 23.0;
-        for (icon, action, lights) in buttons.iter() {
-            let b = R::new(x, r.y, 22.0, r.h);
+        // measured: the buttons' middles 194.5, 152.5, 110.5, 64.5 and 22.5 px from the palette's
+        // right, their icons 24 px across, a line 87 px from the right between the third and fourth
+        for ((icon, action, lights), from_right) in buttons.iter().zip(NAV_BUTTONS) {
+            let b = R::new(r.right() - from_right * px - 14.0, r.y, 28.0, r.h);
             let hit = Hit::Act(*action);
             if *lights && flipped {
                 out.rect(b, th.chosen);
             } else if ui.hover == Some(hit) {
                 out.rect(b, th.hover);
             }
-            out.icon(b, *icon, 16.0, th.icon);
+            out.icon(b, *icon, 13.5, th.icon);
             out.hit(b, hit);
-            x += 23.0;
         }
+        let mid = r.y + r.h / 2.0;
+        out.rect(R::new(r.right() - 87.0 * px, mid - 15.5 * px, px, 31.0 * px), th.separator);
     }
 }
+
+/// The navigator's buttons' middles, screen pixels at 150 % from the palette's right (measured).
+const NAV_BUTTONS: [f32; 5] = [194.5, 152.5, 110.5, 64.5, 22.5];
 
 /// The Sub View palette (measured): the picture in its dark view with scroll bars round it, and
 /// three rows of controls under it: the zoom slider with Zoom Out, Zoom In and Fit to Navigator;

@@ -1808,3 +1808,53 @@ fn the_left_column_stands_as_measured() {
     assert!(near(dy - last.y, 54.0 + 43.5), "{dy} {last:?}");
     assert!((px(dx) - 134.5).abs() <= 4.0, "{dx}");
 }
+
+#[test]
+fn the_right_strip_stands_as_measured() {
+    // the reference's window at 150 %: the right strip's palette tabs and the materials' buttons
+    // (px below: the tab fills 76..121, 122..168, 178..223, 224..321 with the two palettes behind
+    // the layer's sharing one; the materials' 334..389 and 61 px apart)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.0, 1492.0, 1.5, [0.0; 4]);
+    let px = |v: f32| v * 1.5;
+    r.frame();
+    let tab = |r: &Rig, booth: u8, tab: u8| {
+        let hit = Hit::Tab { side: Side::Right, col: 1, booth, tab };
+        r.ui.hits.iter().find(|(h, k)| *k == hit && px(h.x) > 2490.0).map(|(h, _)| *h).expect("the strip's tab")
+    };
+    let near = |got: f32, want: f32| (px(got) - want).abs() <= 1.0;
+    // a tab's press area runs from the line above it to the line below
+    let fills =
+        [(0, 0, 76.0, 121.0), (0, 1, 122.0, 168.0), (1, 0, 178.0, 223.0), (1, 1, 224.0, 272.5), (1, 2, 272.5, 321.0)];
+    for (b, t, top, bottom) in fills {
+        let h = tab(&r, b, t);
+        assert!(
+            near(h.y, top - 1.0) && near(h.bottom(), bottom + 1.0),
+            "tab {b}/{t}: {} .. {}",
+            px(h.y),
+            px(h.bottom())
+        );
+    }
+    assert_eq!(super::build::strip_tab_heights(3, 0), vec![45.0, 48.5, 48.5]);
+    assert_eq!(super::build::strip_tab_heights(2, 0), vec![45.0, 46.0]);
+    // the materials' buttons: 55 px from 334, 61 px apart
+    let f = r.frame();
+    let mut tops: Vec<f32> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if (px(*h) - 55.0).abs() < 0.1
+                    && (px(*w) - 58.0).abs() < 0.1
+                    && px(*x) > 2490.0
+                    && *colour & 0xFF_FFFF == theme::DARK.bar =>
+            {
+                Some(px(*y))
+            }
+            _ => None,
+        })
+        .collect();
+    tops.sort_by(f32::total_cmp);
+    assert_eq!(tops.len(), 4, "{tops:?}");
+    assert!((tops[0] - 334.0).abs() <= 1.0 && (tops[3] - (334.0 + 3.0 * 61.0)).abs() <= 1.0, "{tops:?}");
+}
