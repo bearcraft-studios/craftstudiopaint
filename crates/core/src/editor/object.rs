@@ -194,6 +194,16 @@ impl Editor {
         self.object_select
     }
 
+    /// The image material's Tiling "+" open (its direction shown).
+    pub fn tiling_open(&self) -> bool {
+        self.tiling_open
+    }
+
+    pub fn toggle_tiling_open(&mut self) {
+        self.tiling_open = !self.tiling_open;
+        self.mark_changed();
+    }
+
     pub fn set_object_select_mode(&mut self, mode: u8) {
         if mode <= 3 && mode != self.object_select {
             self.object_select = mode;

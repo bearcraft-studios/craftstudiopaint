@@ -437,6 +437,7 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             "blob": blob(&m.picture), "width": m.picture.width(), "height": m.picture.height(),
             "centre": point(m.centre), "scaleX": m.scale_x, "scaleY": m.scale_y, "angle": m.angle,
             "flipX": m.flip_x, "flipY": m.flip_y,
+            "tiling": m.tiling, "tileMethod": m.tile_method as u8, "tileDirection": m.tile_direction as u8,
         })
     });
     let children: Vec<Value> = l.children.iter().map(|c| layer_json(set, c, blobs)).collect();
@@ -992,6 +993,11 @@ fn layer_from(
         material.angle = f(m, "angle", 0.0);
         material.flip_x = b(m, "flipX", false);
         material.flip_y = b(m, "flipY", false);
+        material.tiling = b(m, "tiling", false);
+        let index = |k: &str| m.get(k).and_then(Value::as_u64).map_or(0, |v| v.min(2) as u8);
+        material.tile_method = craftstudiopaint_engine::image_layer::TileMethod::from_index(index("tileMethod"));
+        material.tile_direction =
+            craftstudiopaint_engine::image_layer::TileDirection::from_index(index("tileDirection"));
         l.material = Some(material);
     }
     if kind == LayerKind::Folder {

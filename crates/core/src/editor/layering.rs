@@ -1081,6 +1081,25 @@ mod tests {
         assert_eq!((l.pixels.pixel(6, 15)[3], l.pixels.pixel(33, 15)[3], l.pixels.pixel(3, 15)[3]), (255, 255, 0));
         assert!(set_property(&mut e, operation_item::IMAGE_BUTTONS, 1.0));
         assert!(e.image_material().unwrap().flip_x);
+        // tiled (measured): ticked, its way of repeating, and its direction under its "+"
+        assert!(crate::panels::set_check(&mut e, operation_item::TILING, true));
+        assert!(set_property(&mut e, operation_item::TILING, 2.0));
+        let rows = |e: &Editor| crate::panels::operation_rows(e, 0).iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert!(!rows(&e).contains(&"Tiling direction".to_owned()));
+        crate::panels::toggle_plus(&mut e, operation_item::TILING);
+        assert!(rows(&e).contains(&"Tiling direction".to_owned()));
+        assert!(set_property(&mut e, operation_item::TILING_DIRECTION, 1.0));
+        let m = e.image_material().unwrap();
+        assert!(m.tiling);
+        assert_eq!(
+            (m.tile_method, m.tile_direction),
+            (
+                craftstudiopaint_engine::image_layer::TileMethod::Flip,
+                craftstudiopaint_engine::image_layer::TileDirection::Across
+            )
+        );
+        // the tiles reach the canvas's far side
+        assert!(e.document().layer(e.layer()).is_some_and(|l| l.pixels.pixel(1, 15)[3] == 255));
         // kept in the project file
         let bytes = crate::files::project_bytes(e.document(), e.layer());
         let (doc, _) = crate::files::read_project(&bytes).unwrap();

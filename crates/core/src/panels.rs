@@ -831,6 +831,9 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
     if (comic_item::BALLOON..comic_item::STREAM_END).contains(&id) {
         return set_comic_check(e, id, on);
     }
+    if id == operation_item::TILING && e.image_material().is_some() {
+        return e.edit_image_material(|m| m.tiling = on);
+    }
     let Some(op) = e.tools_mut().op_mut() else { return false };
     match (op, id) {
         (OpSettings::Select(s), op::ASPECT) => s.fixed_aspect = on,
@@ -1475,6 +1478,10 @@ fn plus_bit(r: u32) -> u32 {
 
 /// Opens or closes the rows under lines row `id`'s "+" (in every lines tool, measured).
 pub fn toggle_plus(e: &mut Editor, id: u32) {
+    if id == operation_item::TILING {
+        e.toggle_tiling_open();
+        return;
+    }
     if (comic_item::STREAM..comic_item::STREAM_END).contains(&id) {
         let r = (id - comic_item::STREAM) % 32;
         e.comic_settings_mut().open ^= plus_bit(r);
@@ -1898,7 +1905,8 @@ pub mod operation_item {
     pub const ROTATION: u32 = 9319;
     pub const POSITION: u32 = 9320;
     pub const TILING: u32 = 9321;
-    pub const LAST: u32 = 9321;
+    pub const TILING_DIRECTION: u32 = 9322;
+    pub const LAST: u32 = 9322;
 }
 
 /// The object sub tool's rows (measured): its two folded sections and the selection mode; with a
@@ -1959,8 +1967,31 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
                 Control::Choice { options: names(&["Free position"]), selected: 0 },
             )
             .greyed(),
-            PropertyRow::new(TILING, "Tiling", Control::Toggle { on: false }).greyed(),
+            // measured: Tiling ticked or not with its three ways of repeating, and under its "+"
+            // the direction's three buttons
+            PropertyRow::new(
+                TILING,
+                "Tiling",
+                Control::Buttons {
+                    icons: vec![Icon::EdgeRepeat, Icon::EdgeReverse, Icon::FlipHorizontal],
+                    selected: m.tile_method as u32,
+                },
+            )
+            .checked(m.tiling)
+            .plus(e.tiling_open()),
         ]);
+        if e.tiling_open() {
+            let row = PropertyRow::new(
+                TILING_DIRECTION,
+                "Tiling direction",
+                Control::Buttons {
+                    icons: vec![Icon::Expand, Icon::FlipHorizontal, Icon::FlipVertical],
+                    selected: m.tile_direction as u32,
+                },
+            )
+            .under(true);
+            rows.push(if m.tiling { row } else { row.greyed() });
+        }
         return rows;
     }
     // a frame folder chosen (measured): its frames' settings
@@ -2040,7 +2071,8 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
 
 fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
     // an image material layer's placing: the scale keeping its ratio when both are alike
-    if (operation_item::IMAGE_BUTTONS..=operation_item::TILING).contains(&id) && e.image_material().is_some() {
+    if (operation_item::IMAGE_BUTTONS..=operation_item::TILING_DIRECTION).contains(&id) && e.image_material().is_some()
+    {
         return match id {
             operation_item::SCALE_W | operation_item::SCALE_H => e.edit_image_material(|m| {
                 let keep = (m.scale_x - m.scale_y).abs() < 1e-3;
@@ -2064,6 +2096,15 @@ fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
                 0 => m.angle = 0.0,
                 1 => m.flip_x = !m.flip_x,
                 _ => m.flip_y = !m.flip_y,
+            }),
+            operation_item::TILING => e.edit_image_material(|m| {
+                m.tile_method =
+                    craftstudiopaint_engine::image_layer::TileMethod::from_index(value.round().clamp(0.0, 2.0) as u8);
+            }),
+            operation_item::TILING_DIRECTION => e.edit_image_material(|m| {
+                m.tile_direction = craftstudiopaint_engine::image_layer::TileDirection::from_index(
+                    value.round().clamp(0.0, 2.0) as u8,
+                );
             }),
             _ => false,
         };

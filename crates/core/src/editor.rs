@@ -199,6 +199,8 @@ pub struct Editor {
     /// on a line changes the lines picked (new, add, remove, toggle).
     object_for_now: bool,
     object_select: u8,
+    /// The object tool's Tiling "+" open.
+    tiling_open: bool,
     /// The control point tool: its process, whether it is in hand, the line under the pointer
     /// and its drag under way.
     point_process: u8,
@@ -293,6 +295,7 @@ impl Editor {
             object_thickness: false,
             object_for_now: false,
             object_select: 0,
+            tiling_open: false,
             point_process: correct::POINT_PROCESS_DEFAULT,
             point_tool: false,
             point_hover: None,
@@ -373,6 +376,7 @@ impl Editor {
         std::mem::swap(&mut self.ruler_mirror, &mut other.ruler_mirror);
         std::mem::swap(&mut self.object_thickness, &mut other.object_thickness);
         std::mem::swap(&mut self.object_select, &mut other.object_select);
+        std::mem::swap(&mut self.tiling_open, &mut other.tiling_open);
         std::mem::swap(&mut self.object_for_now, &mut other.object_for_now);
         std::mem::swap(&mut self.point_process, &mut other.point_process);
         std::mem::swap(&mut self.point_tool, &mut other.point_tool);
