@@ -230,6 +230,17 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             show(Palette::History);
             return;
         }
+        // the showcase's text: a box where the reference's capture has it, its text typed
+        "showcase-text" => {
+            session.with_ui(|ui, e, t| {
+                let slot = craftstudiopaint_core::ui::slot_named("Text");
+                ui.take_slot(e, t, slot as u8);
+                ui.show_palette(e, Palette::ToolSettings);
+            });
+            mouse(515.0, 312.0, 857.0, 419.0);
+            session.with_editor(|e| e.set_editing_text("The quick brown fox jumps over the lazy dog again and again"));
+            return;
+        }
         // each tool palette button taken up: slot-0 .. slot-20
         m if m.starts_with("slot-") => {
             let k = m.trim_start_matches("slot-").parse::<u8>().unwrap_or(0);
