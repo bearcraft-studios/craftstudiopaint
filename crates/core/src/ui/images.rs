@@ -401,6 +401,10 @@ pub fn stroke_preview(
     background: Option<u32>,
 ) -> Vec<u8> {
     let mut s = settings.clone();
+    // erasers and blending tools show their shape as a plain stroke like the rest (measured: their
+    // rows white strokes too), so no erasing or mixing on the picture
+    s.ink.blend = craftstudiopaint_engine::subtool::BlendMode::Normal;
+    s.ink.mixing = craftstudiopaint_engine::subtool::ColourMixing::None;
     // the brush's own size, between a hairline and a third of the picture's height (measured:
     // the pencil's 10 px drawn 10 px wide, the chalk's capped about 16 px at 150 %)
     let size = settings.size_px().clamp(1.5, height as f32 * 0.33);

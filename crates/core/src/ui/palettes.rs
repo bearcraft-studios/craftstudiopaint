@@ -339,8 +339,10 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let icon = SLOTS.get(slot as usize).map_or(Icon::ToolPen, |s| s.icon);
     // the group row's height: its buttons wrap into rows (the comic tool's three a row, their
     // names cut short: measured)
-    let widths: Vec<f32> = if comic {
-        groups.iter().map(|_| ((r.w - 8.0) / 3.0).max(40.0)).collect()
+    let widths: Vec<f32> = if comic || groups.len() > 1 {
+        // measured: two groups share a row, three or more go three a row
+        let per_row = groups.len().clamp(1, 3) as f32;
+        groups.iter().map(|_| ((r.w - 8.0) / per_row - 2.0).max(40.0)).collect()
     } else {
         groups.iter().map(|n| (text_width(n, TEXT) + 40.0).max(148.0).min(r.w - 4.0)).collect()
     };
@@ -443,9 +445,21 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         _ => ui.mode_sub as usize,
     };
     let row_h = ui.work.metrics().sub_row;
+    // a drawing tool's list ends with "Add from downloads" (measured; ours greyed: no downloads)
+    let downloads = mode == ToolMode::Draw;
+    let count = names.len() + usize::from(downloads);
     out.clip(view);
-    let offset = scroll_list(out, ui, ScrollId::SubTools, view, names.len() as f32 * row_h, th);
-    let w = view.w - if names.len() as f32 * row_h > view.h { 8.0 } else { 0.0 };
+    let offset = scroll_list(out, ui, ScrollId::SubTools, view, count as f32 * row_h, th);
+    let w = view.w - if count as f32 * row_h > view.h { 8.0 } else { 0.0 };
+    if downloads {
+        let row = R::new(view.x, view.y + names.len() as f32 * row_h - offset, w, row_h - 1.0);
+        let (cx, cy) = (row.x + 21.0, row.y + row.h / 2.0);
+        out.ring(cx, cy, 5.0, th.text_disabled, 1.2);
+        out.rect(R::new(cx - 2.5, cy - 0.6, 5.0, 1.2), th.text_disabled);
+        out.rect(R::new(cx - 0.6, cy - 2.5, 1.2, 5.0), th.text_disabled);
+        let text = R::new(cx + 9.0, row.y, row.w - 40.0, row.h);
+        out.text(text, "Add from downloads", super::layout::SUB_TOOL_TEXT, th.text_disabled, Align::Left);
+    }
     let mut dragged = None;
     for (i, (name, preview, icon)) in names.into_iter().enumerate() {
         let row = R::new(view.x, view.y + i as f32 * row_h - offset, w, row_h - 1.0);

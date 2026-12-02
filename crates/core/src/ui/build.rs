@@ -1720,13 +1720,7 @@ fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &The
                 y += layout::STRIP_GAP;
             }
         }
-        for icon in [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose] {
-            let button = R::new(r.x + 2.0, y, r.w - 4.0, step);
-            out.rect(button, th.bar);
-            out.outline(button, th.splitter, 1.0, 0.0);
-            out.icon(button, icon, layout::ICON, th.icon_disabled);
-            y += step;
-        }
+        materials(out, r, y, step, th);
         return;
     }
     for (b, booth) in col.booths.iter().enumerate() {
@@ -1750,6 +1744,22 @@ fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &The
             y += step;
         }
         y += layout::STRIP_GAP;
+    }
+    // the tablet's strip ends with the four material palettes too (measured: Layer, Layer
+    // Properties, History, then the materials)
+    if side == Side::Right && ui.work.kind == layout::LayoutKind::Tablet {
+        materials(out, r, y, step, th);
+    }
+}
+
+/// The four material palettes' buttons from `y` down a strip (not built: greyed).
+fn materials(out: &mut Out, r: R, mut y: f32, step: f32, th: &Theme) {
+    for icon in [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose] {
+        let button = R::new(r.x + 2.0, y, r.w - 4.0, step);
+        out.rect(button, th.bar);
+        out.outline(button, th.splitter, 1.0, 0.0);
+        out.icon(button, icon, layout::ICON, th.icon_disabled);
+        y += step;
     }
 }
 
