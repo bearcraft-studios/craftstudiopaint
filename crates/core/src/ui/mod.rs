@@ -569,17 +569,43 @@ impl Ui {
 
     /// Tells the editor where the canvas window is, so the view fits and centres in it.
     pub(crate) fn sync_viewport(&self, e: &mut Editor) {
+        let vp = self.viewport();
+        e.set_fit_margin(layout::FIT_MARGIN);
+        e.set_viewport(vp);
+    }
+
+    /// The canvas window's place on the screen as the editor takes it.
+    fn viewport(&self) -> Viewport {
         let f = self.layout_frame();
         let d = self.density;
         let (w, h) = self.window;
         let c = f.canvas;
-        e.set_fit_margin(layout::FIT_MARGIN);
-        e.set_viewport(Viewport {
+        Viewport {
             width: w.max(1.0),
             height: h.max(1.0),
             density: d,
             insets: [c.x * d, c.y * d, (w - c.right() * d).max(0.0), (h - c.bottom() * d).max(0.0)],
-        });
+        }
+    }
+
+    /// Another layout: the palettes laid out afresh, the canvas keeping its zoom and its middle
+    /// (measured: switching to the tablet interface doesn't fit the canvas again).
+    fn switch_layout(&mut self, e: &mut Editor, kind: LayoutKind) {
+        self.work = Workspace::sized(kind, self.size);
+        let d = self.app_density * self.zoom();
+        let (w, h) = self.window;
+        let insets = self.insets;
+        self.density = d;
+        self.area = R::new(
+            insets[0] / d,
+            insets[1] / d,
+            ((w - insets[0] - insets[2]) / d).max(1.0),
+            ((h - insets[1] - insets[3]) / d).max(1.0),
+        );
+        let vp = self.viewport();
+        e.set_fit_margin(layout::FIT_MARGIN);
+        e.set_viewport_keeping_view(vp);
+        self.bump();
     }
 
     /// Opens menu `menu` of the menu bar (as a press on its title does).
@@ -1938,10 +1964,7 @@ impl Ui {
                 self.theme = k;
                 e.mark_changed();
             }
-            Action::Layout(k) => {
-                self.work = Workspace::sized(k, self.size);
-                self.lay_out_again(e);
-            }
+            Action::Layout(k) => self.switch_layout(e, k),
             Action::SelectAll => {
                 e.select_all();
             }
@@ -2241,11 +2264,13 @@ impl Ui {
                 let size = size.unwrap_or(self.size);
                 let scaling = scaling.unwrap_or(self.scaling);
                 // a new size or scaling lays the palettes out afresh (measured: their layout resets)
-                if kind != self.work.kind || size != self.size || scaling != self.scaling {
+                if size != self.size || scaling != self.scaling {
                     self.size = size;
                     self.scaling = scaling;
                     self.work = Workspace::sized(kind, size);
                     self.lay_out_again(e);
+                } else if kind != self.work.kind {
+                    self.switch_layout(e, kind);
                 }
             }
             Dialog::QuitAsk { .. } => self.confirm_quit(e),

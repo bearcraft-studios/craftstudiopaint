@@ -712,6 +712,20 @@ fn the_history_palette_lists_the_steps_and_goes_to_one_pressed() {
 }
 
 #[test]
+fn switching_to_the_tablet_layout_keeps_the_canvas_zoom_and_middle() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let zoom = r.e.zoom();
+    let centre = r.e.view_centre();
+    let under = r.e.screen_to_canvas(centre).expect("canvas");
+    r.ui.act(&mut r.e, &mut r.t, Action::Layout(LayoutKind::Tablet));
+    r.frame();
+    // measured: the zoom kept (a fitted canvas isn't fitted again); the middle stays the middle
+    assert!((r.e.zoom() - zoom).abs() < 1e-6, "{} {}", r.e.zoom(), zoom);
+    let now = r.e.screen_to_canvas(r.e.view_centre()).expect("canvas");
+    assert!((now.x - under.x).abs() < 0.5 && (now.y - under.y).abs() < 0.5, "{now:?} {under:?}");
+}
+
+#[test]
 fn large_scaling_draws_the_whole_interface_a_third_bigger_and_reads_presses_so() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let normal = r.frame();

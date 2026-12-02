@@ -1219,6 +1219,21 @@ impl Editor {
         }
     }
 
+    /// The bars moved for another layout: the zoom stays and the canvas point in the middle of
+    /// the screen stays in its middle (measured: switching to the tablet interface keeps the zoom).
+    pub fn set_viewport_keeping_view(&mut self, vp: Viewport) {
+        let before = self.view_centre();
+        let under = self.screen_to_canvas(before);
+        self.fitted = false;
+        self.set_viewport(vp);
+        if let Some(under) = under {
+            let now = self.to_screen().apply(under);
+            let centre = self.view_centre();
+            self.view.gesture(Vec2::ZERO, centre - now, 1.0, 0.0);
+            self.changed();
+        }
+    }
+
     /// The gap kept round a fitted canvas, interface units (a fitted view fits again).
     pub fn set_fit_margin(&mut self, margin: f32) {
         if margin.is_finite() && margin >= 0.0 && margin != self.fit_margin {
