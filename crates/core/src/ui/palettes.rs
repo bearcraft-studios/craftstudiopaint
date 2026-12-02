@@ -1787,9 +1787,17 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.hit(eye, Hit::LayerEye(row.id));
         let target = R::new(rr.x + 24.0, rr.y, 22.0, rr.h);
         let with = !row.selected && e.is_selected(row.id);
+        let reference = doc.layer(row.id).is_some_and(|l| l.reference);
         if row.selected {
             let icon = if e.on_mask() { Icon::Mask } else { Icon::PenEdit };
+            if reference {
+                // measured: the pen over a lighthouse
+                out.icon(target, Icon::Reference, 17.0, th.icon_disabled);
+            }
             out.icon(target, icon, 15.0, th.icon);
+        } else if reference {
+            out.icon(target, Icon::Reference, 15.0, th.icon);
+            out.hit(target, Hit::LayerTick(row.id));
         } else {
             // measured: the other layers selected with it show a tick, the rest an empty box; a
             // press there selects the layer with the others, or takes it out
@@ -1820,7 +1828,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             match frame.and_then(|l| l.mask.as_ref()) {
                 // a frame folder (measured): its mark on white, the link and the frames' mask
                 Some(m) => {
-                    let tile = R::new(x, rr.y + 5.0, 32.0, 23.0);
+                    let tile = layer_thumb(x, rr);
                     out.rect(tile, 0xFFFFFF);
                     out.icon(tile, Icon::FramePanels, 18.0, 0x404040);
                     let mt = R::new(tile.right() + 8.0, tile.y, tile.w, tile.h);
@@ -1834,10 +1842,10 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                     out.hit(mt, Hit::LayerThumb(row.id, true));
                     x += mt.right() - tile.right();
                 }
-                None => out.icon(R::new(x, rr.y + 5.0, 32.0, 24.0), Icon::Folder, 20.0, th.icon),
+                None => out.icon(layer_thumb(x, rr), Icon::Folder, 20.0, th.icon),
             }
         } else {
-            let thumb = R::new(x, rr.y + 5.0, 32.0, 23.0);
+            let thumb = layer_thumb(x, rr);
             let layer = doc.layer(row.id);
             let masked = layer.and_then(|l| l.mask.as_ref());
             if let Some(m) = masked {
@@ -1873,10 +1881,16 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 out.rect(thumb, 0xFFFFFF);
                 out.icon(thumb, Icon::Correction, thumb.h.min(thumb.w) - 2.0, 0x404040);
             } else {
+                // measured: the picture in a 2 px dark rim, the chosen layer's framed light grey
+                // 2 px outside it
+                let pic = thumb.inset(THUMB_RIM);
                 let id = images::THUMBNAIL + row.id;
-                let v = ui.images.want(id, thumb.w, thumb.h, ui.density, e.revision(), 0.0);
-                out.rect(thumb, th.divider);
-                out.image(thumb, id, v);
+                let v = ui.images.want(id, pic.w, pic.h, ui.density, e.revision(), 0.0);
+                out.rect(thumb, LAYER_THUMB_RIM);
+                out.image(pic, id, v);
+                if row.selected && !e.on_mask() {
+                    out.outline(thumb.inset(-2.0), LAYER_THUMB_FRAME, THUMB_RIM, 0.0);
+                }
             }
             // measured: a vector, text, balloon, focus or speed lines or image layer's mark beside
             // its thumbnail
@@ -1896,14 +1910,37 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 }
             });
             if let Some(mark) = mark {
-                out.icon(R::new(x + 34.0, rr.y + 4.0, 14.0, 14.0), mark, 12.0, th.icon);
+                out.icon(R::new(x + 27.3, rr.y + 4.0, 14.0, 14.0), mark, 12.0, th.icon);
                 x += 16.0;
             }
-            if doc.layer(row.id).is_some_and(|l| l.clip) {
-                out.rect(R::new(thumb.x - 3.0, thumb.y, 2.0, thumb.h), 0xD03030);
+            // measured: the layer colour's mark after the thumbnail, the text moved on
+            if layer.is_some_and(|l| l.colour.on) {
+                out.icon(R::new(x + 42.0, rr.y + 7.3, 18.0, 17.3), Icon::LayerColour, 16.0, th.icon);
+                x += 28.7;
+            }
+            // measured: a 6 px bar between the editing column and the thumbnail, 5 px in from the
+            // row's top and bottom: clipped red, draft light blue
+            let bar = R::new(body.x + 2.0, rr.y + 10.0 / 3.0, 4.0, rr.h - 20.0 / 3.0);
+            if layer.is_some_and(|l| l.clip) {
+                out.rect(bar, LAYER_CLIP_BAR);
+            } else if layer.is_some_and(|l| l.draft) {
+                out.rect(bar, LAYER_DRAFT_BAR);
+            }
+            // measured: the draft, lock and lock transparency marks at the row's right end, 20 px
+            // from it, 27 px apart
+            let marks: Vec<Icon> = layer.map_or(Vec::new(), |l| {
+                [(l.draft, Icon::Draft), (l.locked, Icon::Lock), (l.lock_alpha, Icon::LockAlpha)]
+                    .into_iter()
+                    .filter_map(|(on, i)| on.then_some(i))
+                    .collect()
+            });
+            for (k, icon) in marks.iter().rev().enumerate() {
+                let cx = rr.right() - 40.0 / 3.0 - k as f32 * 18.0;
+                out.icon(R::new(cx - 7.0, rr.y + 12.3 - 7.0, 14.0, 14.0), *icon, 13.0, th.icon);
             }
         }
-        let tx = x + 38.0;
+        // measured: the text 58 px after the row's own part begins
+        let tx = x + 34.7;
         out.text(
             R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0),
             row.summary.clone(),
@@ -1965,8 +2002,9 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // its tick column's empty box (measured)
     let tick = R::new(rr.x + 24.0 + (22.0 - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
     out.outline(tick, th.tick_box, 4.0 / 3.0, 0.0);
-    let thumb = R::new(rr.x + 50.0, rr.y + 5.0, 32.0, 23.0);
-    out.rect(thumb, doc.paper.colour.rgb_hex());
+    let thumb = layer_thumb(rr.x + 50.0, rr);
+    out.rect(thumb, LAYER_THUMB_RIM);
+    out.rect(thumb.inset(THUMB_RIM), doc.paper.colour.rgb_hex());
     out.icon(R::new(thumb.right() + 2.0, rr.y, 18.0, rr.h), Icon::Paper, 15.0, th.icon);
     out.text(R::new(thumb.right() + 22.0, rr.y + 10.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
     out.unclip();
@@ -1974,6 +2012,21 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 
 /// A radio list's lines apart (measured 31 px at 150 %).
 const RADIO_PITCH: f32 = 31.0 / 1.5;
+
+/// A layer row's thumbnail box from its left `x` (measured: 34 × 26 px at 150 % with its rim, 12 px
+/// under the row's top, 3 px in).
+fn layer_thumb(x: f32, rr: R) -> R {
+    R::new(x + 2.67, rr.y + 8.0, 22.67, 17.33)
+}
+
+/// The thumbnails' dark rim (2 px) and the chosen layer's light frame (measured).
+const THUMB_RIM: f32 = 4.0 / 3.0;
+const LAYER_THUMB_RIM: u32 = 0x222222;
+const LAYER_THUMB_FRAME: u32 = 0xE6E6E6;
+
+/// The layer rows' bars (measured): clipped to the layer below, a draft layer.
+const LAYER_CLIP_BAR: u32 = 0xE68080;
+const LAYER_DRAFT_BAR: u32 = 0x96DCF0;
 
 /// The layer rows' tick (measured `#B2B2B2`), the empty tick box's side (17 px at 150 %), and the
 /// red of a dragged row's landing place.
