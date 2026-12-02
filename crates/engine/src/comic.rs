@@ -1047,13 +1047,14 @@ impl Streams {
                 } else {
                     ray_reach(&ring, c, d)
                 };
-                // an uneven reference, its teeth `h` high: lines from the inner side start up to
-                // `h` further in; lines ending on it end up to half of it either side (measured:
-                // the flash pattern's ends 80 px in to 94 px out of its ellipse, 32 teeth of 200)
+                // an uneven reference: its Number of teeth round the reference, straight up and
+                // down from Height/2 inside to Height/2 outside, furthest out at the right
+                // (measured: dense focus lines' inner ends -145..+160 px for 6 teeth of 300, the
+                // flash pattern's ends 80 px in to 94 px out of its ellipse, 32 teeth of 200)
                 if let Some((teeth, h)) = s.jag {
                     let f = (a / std::f32::consts::TAU * teeth.max(1) as f32).rem_euclid(1.0);
-                    let tooth = 1.0 - (2.0 * f - 1.0).abs();
-                    re += if s.base == BasePoint::Start { -h * tooth } else { h * (tooth - 0.5) };
+                    let tooth = (2.0 * f - 1.0).abs();
+                    re += h * (tooth - 0.5);
                 }
                 let offset = s.start_disarray.map_or(0.0, |w| w * rng.signed());
                 let len = vary(&mut rng, s.length, s.length_disarray).max(1.0);
@@ -1423,6 +1424,54 @@ mod tests {
             taper_least: 0.0,
             dots: None,
         }
+    }
+
+    #[test]
+    fn an_uneven_reference_goes_round_in_straight_teeth_as_measured() {
+        // dense focus lines drawn as measured: 4 px apart along a 300 × 200 ellipse, no start
+        // disarray, 6 teeth of 300
+        let mut set = scattered();
+        set.gap = 4.0;
+        set.gap_by_angle = false;
+        set.gap_disarray = None;
+        set.group = None;
+        set.start_disarray = None;
+        set.jag = Some((6, 300.0));
+        let s = Streams {
+            kind: StreamKind::Focus,
+            settings: set,
+            centre: Vec2::new(800.0, 600.0),
+            radii: Vec2::new(300.0, 200.0),
+            points: Vec::new(),
+            seed: 3,
+            colour: Rgba::BLACK,
+            fill_colour: Rgba::WHITE,
+            focus: None,
+            turn: None,
+            curve: false,
+        };
+        let c = Vec2::new(800.0, 600.0);
+        let off: Vec<(f32, f32)> = s
+            .lines(1600, 1200)
+            .iter()
+            .map(|l| {
+                let d = l.from - c;
+                let a = d.y.atan2(d.x);
+                let reach = 1.0 / ((a.cos() / 300.0).powi(2) + (a.sin() / 200.0).powi(2)).sqrt();
+                (a.to_degrees().rem_euclid(360.0), d.length() - reach)
+            })
+            .collect();
+        let lo = off.iter().map(|o| o.1).fold(f32::MAX, f32::min);
+        let hi = off.iter().map(|o| o.1).fold(f32::MIN, f32::max);
+        // measured: -145 .. +160 (half the height either side)
+        assert!((lo + 150.0).abs() < 8.0 && (hi - 150.0).abs() < 8.0, "{lo} {hi}");
+        // furthest out at the right and every 60° round, furthest in half a tooth on
+        let near = |deg: f32| {
+            off.iter().filter(|o| (o.0 - deg).abs() < 2.0 || (o.0 - deg - 360.0).abs() < 2.0).map(|o| o.1).sum::<f32>()
+                / off.iter().filter(|o| (o.0 - deg).abs() < 2.0 || (o.0 - deg - 360.0).abs() < 2.0).count().max(1)
+                    as f32
+        };
+        assert!(near(60.0) > 120.0 && near(30.0) < -120.0, "{} {}", near(60.0), near(30.0));
     }
 
     #[test]

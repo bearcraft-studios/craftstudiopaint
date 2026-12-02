@@ -1432,6 +1432,9 @@ pub mod comic_item {
     pub const LENGTH_DISARRAY: u32 = 20;
     pub const TAPER_START: u32 = 21;
     pub const TAPER_END: u32 = 22;
+    // the uneven reference's (measured: Number 2..200, Height 1..10000)
+    pub const JAG_NUMBER: u32 = 23;
+    pub const JAG_HEIGHT: u32 = 24;
 
     /// Whether lines row `r` is a disarray's cells.
     pub fn is_disarray(r: u32) -> bool {
@@ -1448,6 +1451,7 @@ fn stream_under(r: u32) -> &'static [u32] {
         GROUP => &[GROUP_DISARRAY, GROUP_GAP],
         LENGTH => &[LENGTH_DISARRAY],
         TAPER => &[TAPER_START, TAPER_END],
+        JAG => &[JAG_NUMBER, JAG_HEIGHT],
         _ => &[],
     }
 }
@@ -1696,6 +1700,17 @@ pub fn stream_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
                 .checked(s.taper_in.is_some())
                 .under(last)
         }
+        // measured: the number's bar straight, the height's logarithmic
+        JAG_NUMBER | JAG_HEIGHT => {
+            let (n, h) = s.jag.unwrap_or((24, 100.0));
+            let row = if r == JAG_NUMBER {
+                PropertyRow::new(id(r), "Number", slider(2.0, 200.0, 1.0, n as f32, ""))
+            } else {
+                PropertyRow::new(id(r), "Height", log_slider(1.0, 10_000.0, 1.0, h, ""))
+            }
+            .under(last);
+            if s.jag.is_some() { row } else { row.greyed() }
+        }
         _ => PropertyRow::new(id(r), "Ending", slider(0.0, 100.0, 0.1, s.taper_out.unwrap_or(0.2) * 100.0, ""))
             .checked(s.taper_out.is_some())
             .under(last),
@@ -1772,6 +1787,14 @@ fn set_comic(e: &mut Editor, id: u32, value: f32) -> bool {
         }
         TAPER_START => s.taper_in = share,
         TAPER_END => s.taper_out = share,
+        JAG_NUMBER | JAG_HEIGHT => {
+            let Some(j) = s.jag.as_mut() else { return false };
+            if r == JAG_NUMBER {
+                j.0 = value.round().clamp(2.0, 200.0) as u32;
+            } else {
+                j.1 = value.round().clamp(1.0, 10_000.0);
+            }
+        }
         ANGLE => s.angle = value.clamp(-360.0, 360.0),
         S_SIZE => s.size = value.clamp(0.1, 1000.0),
         GAP_ANGLE => {
@@ -2456,6 +2479,27 @@ mod tests {
         let mut e = Editor::new(Document::new(200, 100, 72));
         e.set_viewport(Viewport { width: 800.0, height: 600.0, density: 1.0, insets: [0.0; 4] });
         e
+    }
+
+    #[test]
+    fn the_uneven_reference_shows_its_number_and_height_under_its_plus() {
+        use comic_item::*;
+        let mut e = editor();
+        let sub = crate::editor::comic::STREAM_SUBS.iter().position(|(_, n)| *n == "Dense focus lines").unwrap() as u32;
+        let labels = |e: &Editor| stream_rows(e, sub as u8).iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert!(
+            labels(&e).contains(&"Uneven reference position".to_owned()) && !labels(&e).contains(&"Number".to_owned())
+        );
+        toggle_plus(&mut e, STREAM + 32 * sub + JAG);
+        let l = labels(&e);
+        let at = l.iter().position(|x| x == "Uneven reference position").unwrap();
+        assert_eq!(&l[at + 1..at + 3], &["Number".to_owned(), "Height".to_owned()]);
+        // measured: 2..200 and 1..10000, whole numbers
+        assert!(set_property(&mut e, STREAM + 32 * sub + JAG_NUMBER, 999.0));
+        assert!(set_property(&mut e, STREAM + 32 * sub + JAG_HEIGHT, 300.4));
+        assert_eq!(e.comic_settings().streams[sub as usize].settings.jag, Some((200, 300.0)));
+        assert!(set_property(&mut e, STREAM + 32 * sub + JAG_NUMBER, 0.0));
+        assert_eq!(e.comic_settings().streams[sub as usize].settings.jag.map(|j| j.0), Some(2));
     }
 
     #[test]
