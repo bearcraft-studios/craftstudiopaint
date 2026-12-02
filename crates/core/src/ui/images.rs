@@ -149,8 +149,8 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         RING => ring(width, height, w.value),
         SQUARE => square(width, height, w.value),
         NAVIGATOR => navigator(e, width, height),
-        SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, 0x202020, Some(0xE6E6E6)),
-        ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, 0x202020, None),
+        SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
+        ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         OPACITY_TRACK => opacity_track(e.colour(), width, height),
         HUE_TRACK | SATURATION_TRACK | VALUE_TRACK => hsv_track(id, e, width, height),
         RED_TRACK | GREEN_TRACK | BLUE_TRACK => rgb_track(id, e.colour(), width, height),
@@ -167,7 +167,7 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
             let k = id - PREVIEW;
             let (t, g, s) = ((k >> 16) as usize & 0xFF, (k >> 8) as usize & 0xFF, k as usize & 0xFF);
             let sub = e.tools().tools.get(t)?.groups.get(g)?.sub_tools.get(s)?;
-            stroke_preview(&sub.settings, width, height, 0xFFFFFF, None)
+            stroke_preview(&sub.settings, width, height, w.value, ROW_STROKE, 0xFFFFFF, None)
         }
         _ => return None,
     })
@@ -391,33 +391,74 @@ fn mask_thumbnail(mask: &craftstudiopaint_engine::document::Mask, width: u32, he
     out
 }
 
-/// A stroke drawn with `settings` across a `width` × `height` picture in `colour`, pressed harder
-/// towards its middle; on `background` when given, else clear.
+/// Where a stroke preview runs, in units of the interface (measured at 150 %): a sine through
+/// `mid` (from the picture's left and top; a negative `mid_x` or `mid_y` puts it in the picture's
+/// middle) with its amplitude and period, its ends `half` either side, the brush no wider than
+/// `cap`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewShape {
+    pub mid_x: f32,
+    pub mid_y: f32,
+    pub half: f32,
+    pub amplitude: f32,
+    pub period: f32,
+    pub cap: f32,
+}
+
+/// A sub tool row's stroke (measured: the middle 94.5 px from the row's left and 17 px down, the
+/// ends 71.5 px either side, 7.15 px high, a period of 122.75 px, the brush capped at 18 px).
+pub const ROW_STROKE: PreviewShape =
+    PreviewShape { mid_x: 63.0, mid_y: 11.33, half: 47.7, amplitude: 4.77, period: 81.8, cap: 12.0 };
+/// The tool settings band's stroke (measured: centred, its ends 122.5 px either side, 12.3 px
+/// high, a period of 201.5 px, capped at 31.6 px).
+pub const BAND_STROKE: PreviewShape =
+    PreviewShape { mid_x: -1.0, mid_y: -1.0, half: 81.7, amplitude: 8.2, period: 134.3, cap: 21.0 };
+/// A sub tool row's preview area, units (measured: the preview cache's area).
+pub const ROW_AREA: (f32, f32) = (191.0, 35.0);
+/// The pressure at the stroke's middle; it falls straight to nothing at both ends (measured: the
+/// G-pen's 10 px drawn 8.8 px wide there, sizes from 30 px up 16 px under the 18 px cap).
+const PREVIEW_PRESSURE: f32 = 0.89;
+
+/// A stroke drawn with `settings` across a `width` × `height` picture (`density` pixels a unit)
+/// along `shape`, in `colour`; on `background` when given, else clear. The brush keeps its size in
+/// pixels up to the shape's cap, pressed hardest in the middle and lifting to nothing at both ends
+/// (measured).
 pub fn stroke_preview(
     settings: &BrushSettings,
     width: u32,
     height: u32,
+    density: f32,
+    shape: PreviewShape,
     colour: u32,
     background: Option<u32>,
 ) -> Vec<u8> {
-    let mut s = settings.clone();
+    let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+    // a brush wider than the cap is drawn as if zoomed out to it, everything about it smaller
+    // alike (measured: the droplet spray's 250 px brush shows its 20 px drops as specks)
+    let k = (shape.cap * d / settings.size_px()).min(1.0);
+    let mut s = settings.zoomed(k);
+    // the papers keep their grain (measured: the charcoal's and chalk's previews as crisp as their
+    // strokes)
+    s.texture.scale = settings.texture.scale;
+    s.dual.texture.scale = settings.dual.texture.scale;
     // erasers and blending tools show their shape as a plain stroke like the rest (measured: their
-    // rows white strokes too), so no erasing or mixing on the picture
+    // rows white strokes too), so no erasing or mixing on the picture; the colour stays the one
+    // asked for (measured: white whatever the main colour, so no colour jitter either)
     s.ink.blend = craftstudiopaint_engine::subtool::BlendMode::Normal;
     s.ink.mixing = craftstudiopaint_engine::subtool::ColourMixing::None;
-    // the brush's own size, between a hairline and a third of the picture's height (measured:
-    // the pencil's 10 px drawn 10 px wide, the chalk's capped about 16 px at 150 %)
-    let size = settings.size_px().clamp(1.5, height as f32 * 0.33);
-    s.set_size_px(size);
+    s.jitter = craftstudiopaint_engine::subtool::ColourJitter::off();
     let (w, h) = (width as f32, height as f32);
-    let n = 48;
+    let mid_x = if shape.mid_x < 0.0 { w / 2.0 } else { shape.mid_x * d };
+    let mid_y = if shape.mid_y < 0.0 { h / 2.0 } else { shape.mid_y * d };
+    let (half, amp, period) = (shape.half * d, shape.amplitude * d, (shape.period * d).max(1.0));
+    let n = 96;
     let path: Vec<PathPoint> = (0..=n)
         .map(|k| {
             let t = k as f32 / n as f32;
-            let x = w * (0.08 + 0.84 * t);
-            // measured: from the middle up first, down, and up again at the end
-            let y = h * (0.5 - 0.2 * (t * std::f32::consts::TAU).sin());
-            let pressure = (0.25 + 0.75 * (t * std::f32::consts::PI).sin()).clamp(0.0, 1.0);
+            let x = mid_x - half + 2.0 * half * t;
+            // measured: rising from the left end, down through the middle, up again at the right
+            let y = mid_y + amp * ((x - mid_x) / period * std::f32::consts::TAU).sin();
+            let pressure = PREVIEW_PRESSURE * (1.0 - (2.0 * t - 1.0).abs());
             PathPoint {
                 x,
                 y,
@@ -426,7 +467,7 @@ pub fn stroke_preview(
                 azimuth: 0.0,
                 twist: 0.0,
                 time: f64::from(t) * 0.5,
-                speed: w * 1.68,
+                speed: 4.0 * half,
                 scale: 1.0,
                 opacity: 1.0,
             }
@@ -508,5 +549,41 @@ mod tests {
         assert_eq!(&n.rgba[mid..mid + 4], &[255, 255, 255, 255]);
         // an id nothing asked for gives nothing
         assert!(images.get(99, &e).is_none());
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+
+    /// Prints a default sub tool's row preview's width profile (a probe, run by hand).
+    #[test]
+    #[ignore]
+    fn probe_preview_widths() {
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        let who = std::env::var("PROBE").unwrap_or_else(|_| "0/0/0".into());
+        let ix: Vec<usize> = who.split('/').filter_map(|v| v.parse().ok()).collect();
+        let sub = &set.tools[ix[0]].groups[ix[1]].sub_tools[ix[2]];
+        let (w, h) = (287u32, 53u32);
+        let mut st = sub.settings.clone();
+        if let Some(v) = std::env::var("PROBE_SIZE").ok().and_then(|v| v.parse::<f32>().ok()) {
+            st.set_size_px(v);
+        }
+        if std::env::var("PROBE_FLAT").is_ok() {
+            st.size_effector = craftstudiopaint_engine::dynamics::Effector::off();
+        }
+        println!("size effector {:?}", st.size_effector);
+        let px = stroke_preview(&st, w, h, 1.5, ROW_STROKE, 0xFFFFFF, None);
+        let mut prof = Vec::new();
+        for x in 0..w {
+            let s: f32 = (0..h).map(|y| f32::from(px[((y * w + x) * 4 + 3) as usize]) / 255.0).sum();
+            prof.push(s);
+        }
+        let peak = prof.iter().cloned().fold(0.0, f32::max);
+        println!("{} size {} peak {peak}", sub.name, sub.settings.size_px());
+        for x in (20..200).step_by(10) {
+            print!("({x},{:.2}) ", prof[x as usize]);
+        }
+        println!();
     }
 }

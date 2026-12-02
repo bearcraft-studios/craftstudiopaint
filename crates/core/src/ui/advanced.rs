@@ -100,7 +100,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     // the stroke: its left half on light grey, its right half on the body (measured)
     let band = R::new(inner.x + 1.0, inner.y, inner.w - 2.0, PREVIEW);
     out.rect(R::new(band.x, band.y, band.w / 2.0, band.h), 0xB4B4B4);
-    let v = ui.images.want(images::ADVANCED_PREVIEW, band.w, band.h, ui.density, e.revision() / 64, 0.0);
+    let v = ui.images.want(images::ADVANCED_PREVIEW, band.w, band.h, ui.density, e.revision() / 64, ui.density);
     out.image(band, images::ADVANCED_PREVIEW, v);
     let name = e.tools().sub_tool().name.clone();
     let chip = R::new(band.x, band.y, super::build::text_width(&name, TEXT) + 6.0, 15.0);

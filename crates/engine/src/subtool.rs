@@ -1163,6 +1163,33 @@ impl BrushSettings {
     pub fn erases(&self) -> bool {
         matches!(self.ink.blend, BlendMode::Erase | BlendMode::EraseCompare)
     }
+
+    /// The settings as a stroke drawn with them looks at a zoom of `k` (every length, the
+    /// particles', the second brush's, the edge's, the blurs', the start and end's and the paper's
+    /// scale, `k` times); shares of the size stay as they are.
+    pub fn zoomed(&self, k: f32) -> BrushSettings {
+        let mut s = self.clone();
+        if !(k.is_finite() && k > 0.0) || (k - 1.0).abs() < 1e-6 {
+            return s;
+        }
+        let len = |l: &mut Length| l.value = (l.value * k).clamp(MIN_SIZE, MAX_SIZE);
+        // linked sizes are kept as pixels at the set size too, so all of them go
+        len(&mut s.size);
+        len(&mut s.spray.size);
+        len(&mut s.dual.size);
+        len(&mut s.dual.spray.size);
+        let plain = |l: &mut Length| l.value = (l.value * k).max(0.0);
+        plain(&mut s.water_edge.width);
+        plain(&mut s.water_edge.blur);
+        plain(&mut s.ink.blur);
+        if s.start_end.kind == InOutKind::Length {
+            plain(&mut s.start_end.start_length);
+            plain(&mut s.start_end.end_length);
+        }
+        s.texture.scale *= k;
+        s.dual.texture.scale *= k;
+        s
+    }
 }
 
 /// The tool settings palette's item numbers (as the shown list keeps them).
@@ -1297,6 +1324,22 @@ mod tests {
         assert_eq!(b.size_px(), MAX_SIZE);
         b.size = Length::px(0.0);
         assert_eq!(b.size_px(), MIN_SIZE);
+    }
+
+    #[test]
+    fn zoomed_settings_take_every_length_down() {
+        let mut b = BrushSettings::round(200.0);
+        b.spray.size = Length::px(20.0);
+        b.dual.size = Length::px(50.0);
+        b.water_edge.width = Length::px(4.0);
+        b.texture.scale = 30.0;
+        let z = b.zoomed(0.1);
+        assert!((z.size_px() - 20.0).abs() < 1e-4 && (z.spray.size.pixels() - 2.0).abs() < 1e-4);
+        assert!((z.dual.size.pixels() - 5.0).abs() < 1e-4 && (z.water_edge.width.pixels() - 0.4).abs() < 1e-4);
+        assert!((z.texture.scale - 3.0).abs() < 1e-4);
+        // shares of the size and the rest stay
+        assert_eq!(z.stroke, b.stroke);
+        assert_eq!(b.zoomed(1.0), b);
     }
 
     #[test]

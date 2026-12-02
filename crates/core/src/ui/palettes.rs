@@ -479,8 +479,10 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 gradient_bar(out, bar, &colours, th);
             }
             (Some(id), None) => {
-                let p = R::new(row.x + 6.0, row.y + 2.0, (row.w - 70.0).clamp(20.0, 150.0), row.h - 4.0);
-                let v = ui.images.want(id, p.w, p.h, ui.density, 1, 0.0);
+                // measured: the preview's area 191 × 35 units from the row's corner, drawn in
+                // screen pixels (the name over it)
+                let p = R::new(row.x, row.y, row.w.min(images::ROW_AREA.0), row.h.min(images::ROW_AREA.1));
+                let v = ui.images.want(id, p.w, p.h, ui.density, 1, ui.density);
                 out.image(p, id, v);
             }
             (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
@@ -619,8 +621,13 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let band = R::new(head.x, head.y, head.w - 26.0, head.h - 1.0);
     match (drawing, &op) {
         (true, None) => {
-            let v = ui.images.want(images::SETTINGS_PREVIEW, band.w, band.h, ui.density, e.revision() / 64, 0.0);
-            out.image(band, images::SETTINGS_PREVIEW, v);
+            // measured: a black stroke over the band's light left half and its dark right half,
+            // the band running under the lock
+            let full = R::new(head.x, head.y, head.w, head.h - 1.0);
+            out.rect(full, th.bar);
+            out.rect(R::new(full.x, full.y, full.w / 2.0, full.h), 0xB4B4B4);
+            let v = ui.images.want(images::SETTINGS_PREVIEW, full.w, full.h, ui.density, e.revision() / 64, ui.density);
+            out.image(full, images::SETTINGS_PREVIEW, v);
         }
         (true, Some(OpSettings::Gradient(g))) => {
             out.rect(band, th.bar);

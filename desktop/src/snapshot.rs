@@ -247,6 +247,14 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             session.with_ui(|ui, e, t| ui.press_tool(e, t, k));
             return;
         }
+        // a tool palette button's group: group-<slot>-<group> (the brush's thick paint: group-3-1)
+        m if m.starts_with("group-") => {
+            let mut parts = m.trim_start_matches("group-").split('-').map(|p| p.parse::<u32>().unwrap_or(0));
+            let (k, g) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+            session.with_ui(|ui, e, t| ui.press_tool(e, t, k as u8));
+            session.select_group(g);
+            return;
+        }
         // each menu open: menu-0 (File) .. menu-9 (Help)
         m if m.starts_with("menu-") => {
             let k = m.trim_start_matches("menu-").parse::<u8>().unwrap_or(0);
