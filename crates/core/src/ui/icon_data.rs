@@ -29,6 +29,10 @@ pub enum Icon {
     ToolCorrectLine,
     ToolMove,
     ToolEyedropper,
+    GroupThickPaint,
+    GroupBackground,
+    GroupHatching,
+    GroupRuledLine,
     Menu,
     Touch,
     New,
@@ -175,7 +179,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 162] = [
+    pub const ALL: [Icon; 166] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -196,6 +200,10 @@ impl Icon {
         Icon::ToolCorrectLine,
         Icon::ToolMove,
         Icon::ToolEyedropper,
+        Icon::GroupThickPaint,
+        Icon::GroupBackground,
+        Icon::GroupHatching,
+        Icon::GroupRuledLine,
         Icon::Menu,
         Icon::Touch,
         Icon::New,
@@ -707,6 +715,48 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
                 v: &[8.950, 11.798, 9.940, 10.808, 13.192, 14.060, 12.202, 15.050],
             },
             Prim { kind: Kind::Cap, cut: false, r: 2.600, v: &[12.839, 11.161, 16.374, 7.626] },
+        ],
+        Icon::GroupThickPaint => &[
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.400,
+                v: &[1.454, 17.454, 5.838, 13.070, 10.930, 18.162, 6.546, 22.546],
+            },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.400,
+                v: &[7.536, 12.788, 9.374, 10.949, 13.051, 14.626, 11.212, 16.464],
+            },
+            Prim { kind: Kind::Cap, cut: false, r: 1.300, v: &[12.485, 11.515, 17.789, 6.211] },
+        ],
+        Icon::GroupBackground => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[4.500, 20.500, 5.200, 15.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[5.200, 15.000, 3.600, 9.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[9.200, 20.500, 9.600, 12.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[9.600, 12.500, 8.200, 4.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[14.200, 20.500, 14.200, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[14.200, 12.000, 16.200, 5.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[18.800, 20.500, 18.400, 15.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[18.400, 15.500, 20.600, 10.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[3.000, 20.500, 21.000, 20.500] },
+        ],
+        Icon::GroupHatching => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 3.000, 21.000, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[21.000, 12.000, 12.000, 21.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 21.000, 3.000, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[3.000, 12.000, 12.000, 3.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[15.000, 6.000, 6.000, 15.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[18.000, 9.000, 9.000, 18.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[9.000, 6.000, 18.000, 15.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[6.000, 9.000, 15.000, 18.000] },
+        ],
+        Icon::GroupRuledLine => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 5.000, 20.500, 5.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 10.000, 20.500, 10.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 15.000, 20.500, 15.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 20.000, 20.500, 20.000] },
         ],
         Icon::Menu => &[
             Prim { kind: Kind::Cap, cut: false, r: 1.000, v: &[5.000, 6.500, 19.000, 6.500] },

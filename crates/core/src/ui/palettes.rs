@@ -139,6 +139,19 @@ fn comic_group_icon(group: u8) -> Icon {
     }
 }
 
+/// A default tool group's own icon (as the reference's groups have theirs; our own drawings),
+/// else its tool's.
+fn group_icon(name: &str, tool: Icon) -> Icon {
+    match name {
+        "Thick paint" => Icon::GroupThickPaint,
+        "Effect" => Icon::ToolDecoration,
+        "Background" => Icon::GroupBackground,
+        "Hatching and sand pattern" => Icon::GroupHatching,
+        "Ruled line" => Icon::GroupRuledLine,
+        _ => tool,
+    }
+}
+
 /// The icon of the comic tool's group `group`, sub tool `k`.
 fn comic_icon(group: u8, k: usize) -> Icon {
     use crate::editor::comic;
@@ -399,7 +412,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         if let Some(c) = tile {
             out.rect(R::new(b.x + 2.0, b.y + 2.0, 21.0, b.h - 4.0), c);
         }
-        let group_icon = if comic { comic_group_icon(i as u8) } else { icon };
+        let group_icon = if comic { comic_group_icon(i as u8) } else { group_icon(name, icon) };
         // measured: the group's icon 22 px and its name 11 units at 150 %
         out.icon(R::new(b.x + 3.0, b.y, 20.0, b.h), group_icon, 15.0, if tile.is_some() { 0x4D4D4D } else { th.icon });
         out.clip(R::new(b.x + 26.0, b.y, b.w - 28.0, b.h));

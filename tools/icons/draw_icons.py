@@ -1049,6 +1049,36 @@ def correction():
     return out
 
 
+
+# ---- the tool groups' own icons (a group of another tool shows its tool's icon) ----
+
+def group_thick_paint():
+    # a flat brush: square bristles, a wide ferrule, a short handle
+    bristles = [poly([(0, -3.6), (6.2, -3.6), (6.2, 3.6), (0, 3.6)], 0.4)]
+    ferrule = [box(7.2, -3.0, 10.6, 3.0, 0.4)]
+    handle = [cap((12.0, 0), (19.5, 0), 1.3)]
+    return along(bristles + ferrule + handle, (4.0, 20.0))
+
+
+def group_background():
+    # blades of grass on the ground
+    blades = [line([(4.5, 20.5), (5.2, 15), (3.6, 9.5)]), line([(9.2, 20.5), (9.6, 12.5), (8.2, 4.5)]),
+              line([(14.2, 20.5), (14.2, 12), (16.2, 5.5)]), line([(18.8, 20.5), (18.4, 15.5), (20.6, 10.5)])]
+    return blades + [cap((3, 20.5), (21, 20.5))]
+
+
+def group_hatching():
+    # a diamond crossed by lines along its sides
+    out = line([(12, 3), (21, 12), (12, 21), (3, 12)], W, True)
+    for a, b in (((15, 6), (6, 15)), ((18, 9), (9, 18)), ((9, 6), (18, 15)), ((6, 9), (15, 18))):
+        out.append(cap(a, b, 0.6))
+    return out
+
+
+def group_ruled_line():
+    # four ruled lines
+    return [cap((3.5, y), (20.5, y), 0.6) for y in (5, 10, 15, 20)]
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -1057,6 +1087,9 @@ ICONS = [
     ('ToolFill', tool_fill), ('ToolGradient', tool_gradient), ('ToolOperation', tool_operation),
     ('ToolFigure', tool_figure), ('ToolText', tool_text), ('ToolBalloon', tool_balloon), ('ToolRuler', tool_ruler),
     ('ToolCorrectLine', tool_correct_line), ('ToolMove', tool_move), ('ToolEyedropper', tool_eyedropper),
+    # the tool groups
+    ('GroupThickPaint', group_thick_paint), ('GroupBackground', group_background),
+    ('GroupHatching', group_hatching), ('GroupRuledLine', group_ruled_line),
     # the command bar
     ('Menu', menu), ('Touch', touch), ('New', new_doc), ('Open', open_folder), ('Save', save),
     ('Undo', undo), ('Redo', redo), ('Clear', clear), ('FlipHorizontal', flip_h), ('FlipVertical', flip_v),
