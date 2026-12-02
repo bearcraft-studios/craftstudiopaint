@@ -3,7 +3,8 @@
 //! A hard circle is solid to its rim, faded over the anti-aliasing's width just inside it (none:
 //! each pixel in or out by its centre); a soft one fades along a band round its rim that widens as
 //! the hardness falls (both measured). A dab under two pixels wide is drawn two pixels wide, its
-//! coverage scaled by its size. A picture tip
+//! coverage scaled by its size; without anti-aliasing it covers the pixels whose middles it covers,
+//! however small. A picture tip
 //! is read from its picture, scaled so the picture's side is the brush size. Either may be squashed
 //! by the thickness (across or up and down, before turning) and turned by the angle.
 
@@ -60,16 +61,10 @@ impl Shape<'_> {
             return 0.0;
         }
         // a dab under two pixels wide: drawn two pixels wide, its coverage scaled by its size
-        // (measured); without anti-aliasing, all or nothing (nothing at a pixel or less)
-        let (r, area) = if self.radius >= 1.0 {
-            (self.radius, 1.0)
-        } else if self.edge > 0.0 {
-            (1.0, self.radius)
-        } else if self.radius > 0.5 {
-            (1.0, 1.0)
-        } else {
-            return 0.0;
-        };
+        // (measured); without anti-aliasing, all or nothing at its own size: a pixel whose middle
+        // it covers (measured: a 1 px click between pixels draws nothing, 1.5 to 2.5 px a 2 x 2
+        // block; the sand's sub-pixel grains single pixels)
+        let (r, area) = if self.radius >= 1.0 || self.edge <= 0.0 { (self.radius, 1.0) } else { (1.0, self.radius) };
         let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
         let (su, sv) = self.scales();
         let (u, v) = (u * su, v * sv);
@@ -92,7 +87,10 @@ impl Shape<'_> {
                 if self.flip_y {
                     tv = 1.0 - tv;
                 }
-                let footprint = su.max(sv) / (2.0 * r);
+                // anti-aliased, read from the copy as fine as the dab's pixels; without, the full
+                // picture at each pixel's middle, all or nothing (measured: the hatching's fine lines
+                // still specks in its small preview)
+                let footprint = if self.edge > 0.0 { su.max(sv) / (2.0 * r) } else { 0.0 };
                 let a = p.sample(tu, tv, footprint);
                 if self.edge > 0.0 {
                     a
@@ -205,12 +203,44 @@ mod tests {
             assert!((got - 0.53).abs() < 0.02, "{got}");
         }
         // under two pixels: two pixels wide, its coverage scaled by its size (1 px: 0.15, 1.5 px:
-        // 0.22, measured); without anti-aliasing all or nothing, nothing at one pixel
+        // 0.22, measured); without anti-aliasing all or nothing at its own size (measured: a 1 px
+        // click between four pixels draws nothing, a 1.5 px one the 2 x 2 block round it)
         assert!((circle_shape(0.5, 1.0, 2.5).coverage(0.5, 0.5) - 0.15).abs() < 0.01);
         assert!((circle_shape(0.75, 1.0, 2.5).coverage(0.5, 0.5) - 0.22).abs() < 0.01);
         assert_eq!(circle_shape(0.75, 1.0, 0.0).coverage(0.5, 0.5), 1.0);
         assert_eq!(circle_shape(0.5, 1.0, 0.0).coverage(0.5, 0.5), 0.0);
+        // a grain under a pixel, without anti-aliasing: the one pixel whose middle it covers
+        // (measured: the sand's preview a scatter of single pixels)
+        assert_eq!(circle_shape(0.2, 1.0, 0.0).coverage(0.1, -0.1), 1.0);
+        assert_eq!(circle_shape(0.2, 1.0, 0.0).coverage(0.5, 0.0), 0.0);
         assert_eq!(circle_shape(3.0, 1.0, 1.0).coverage(f32::NAN, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_picture_without_anti_aliasing_keeps_its_fine_lines_when_small() {
+        // measured: the hatching's preview a scatter of specks, not a blank row; read whole at each
+        // pixel's middle, the fine lines of a 12 px dab still land on some pixels
+        let picture = tip_image(tip::HATCH_FOUR).expect("picture");
+        let shape = |edge: f32| Shape {
+            radius: 6.0,
+            thickness: 1.0,
+            vertical: true,
+            angle: 0.0,
+            hardness: 1.0,
+            edge,
+            picture: Some(picture),
+            flip_x: false,
+            flip_y: false,
+            slice: None,
+        };
+        let hits = |edge: f32| {
+            let s = shape(edge);
+            (-6..6)
+                .flat_map(|y| (-6..6).map(move |x| (x, y)))
+                .filter(|&(x, y)| s.coverage(x as f32 + 0.5, y as f32 + 0.5) > 0.99)
+                .count()
+        };
+        assert!(hits(0.0) >= 6, "{}", hits(0.0));
     }
 
     #[test]
