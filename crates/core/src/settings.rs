@@ -604,7 +604,11 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
 
 /// The colour sets (each's name and tiles), the one shown and the colour history.
 fn colours_json(c: &crate::colours::Colours) -> Value {
-    let tiles = |v: &[u32]| v.iter().map(|x| json!(format!("{x:06X}"))).collect::<Vec<_>>();
+    let tiles = |v: &[u32]| {
+        v.iter()
+            .map(|x| if *x == crate::colours::CLEAR { json!("clear") } else { json!(format!("{x:06X}")) })
+            .collect::<Vec<_>>()
+    };
     json!({
         "sets": c.sets.iter().map(|s| json!({ "name": s.name, "colours": tiles(&s.colours) })).collect::<Vec<_>>(),
         "current": c.current,
@@ -615,8 +619,15 @@ fn colours_json(c: &crate::colours::Colours) -> Value {
 /// The colour sets as kept (unreadable parts left out; at least one set).
 fn colours_of(v: &Value) -> Option<crate::colours::Colours> {
     let tiles = |v: Option<&Value>, max: usize| -> Vec<u32> {
-        v.and_then(Value::as_array)
-            .map_or(Vec::new(), |a| a.iter().filter_map(|x| colour_of(Some(x)).map(Rgba::rgb_hex)).take(max).collect())
+        v.and_then(Value::as_array).map_or(Vec::new(), |a| {
+            a.iter()
+                .filter_map(|x| match x.as_str() {
+                    Some("clear") => Some(crate::colours::CLEAR),
+                    _ => colour_of(Some(x)).map(Rgba::rgb_hex),
+                })
+                .take(max)
+                .collect()
+        })
     };
     let sets: Vec<crate::colours::ColourSet> = v
         .get("sets")?
@@ -799,7 +810,7 @@ mod tests {
             assert_eq!(ui.scaling, Scaling::Large);
             assert_eq!(e.colour().rgb_hex(), 0x123456);
             let c = e.colours();
-            assert_eq!((c.sets.len(), c.current, c.history.clone()), (2, 1, vec![0x123456]));
+            assert_eq!((c.sets.len(), c.current, c.history.clone()), (3, 1, vec![0x123456]));
             assert_eq!(c.set().map(|s| (s.name.as_str(), s.colours.clone())), Some(("Mine", vec![0x123456])));
             assert_eq!(e.tools().tool().map(|t| t.name.as_str()), Some("Fill"));
             let rows = crate::panels::property_rows(e);

@@ -1417,7 +1417,12 @@ fn colours_drawn_with_go_into_the_history_and_the_set_takes_new_ones() {
     r.click(Hit::Act(Action::ColourSetsDialog));
     r.click(Hit::Act(Action::ColourSetsNew));
     r.click(Hit::Act(Action::DialogOk));
-    assert_eq!(r.e.colours().sets.len(), 2);
+    assert_eq!(r.e.colours().sets.len(), 3);
+    // the second standard set's clear tile leaves the drawing colour as it is
+    r.e.edit_colours(|c, _| c.show_set(2));
+    let before = r.e.colour();
+    r.click(Hit::Swatch(13));
+    assert_eq!(r.e.colour(), before);
 }
 
 #[test]

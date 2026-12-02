@@ -1502,7 +1502,8 @@ impl Ui {
                     chosen = c.choose(usize::from(i));
                     chosen.is_some()
                 });
-                if let Some(c) = chosen {
+                // a clear tile leaves the drawing colour as it is (ours has no clear colour)
+                if let Some(c) = chosen.filter(|c| *c != crate::colours::CLEAR) {
                     self.set_colour(e, Rgba::from_rgb_hex(c));
                 }
             }

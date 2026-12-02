@@ -1153,7 +1153,7 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // the foot
     out.rect(foot, th.bar);
     let chosen = colours.chosen.and_then(|i| tiles.get(i)).copied();
-    rgb_readout(out, foot, chosen, th);
+    rgb_readout(out, foot, chosen.filter(|c| *c != crate::colours::CLEAR), th);
     let has = chosen.is_some();
     for (i, (icon, action, on)) in [
         (Icon::ColourReplace, Action::ColourReplace, has),
@@ -1217,7 +1217,15 @@ fn swatches(
             cell,
             cell,
         );
-        out.rect(b, *c);
+        if *c == crate::colours::CLEAR {
+            // a clear tile: a checker
+            out.rect(b, 0xFFFFFF);
+            let q = cell / 2.0;
+            out.rect(R::new(b.x + q, b.y, q, q), 0xCCCCCC);
+            out.rect(R::new(b.x, b.y + q, q, q), 0xCCCCCC);
+        } else {
+            out.rect(b, *c);
+        }
         if chosen == Some(i) {
             out.outline(b, 0xFF0000, px, 0.0);
             out.outline(b.inset(px), 0xFFFFFF, px, 0.0);
