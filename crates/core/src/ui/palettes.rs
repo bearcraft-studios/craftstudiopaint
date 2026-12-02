@@ -210,15 +210,24 @@ pub(super) fn scroll_list(out: &mut Out, ui: &mut Ui, id: ScrollId, view: R, con
     ui.scroll.insert(id, offset);
     out.hit(view, Hit::Scroll(id));
     if max > 0.0 {
-        let bar = R::new(view.right() - 8.0, view.y, 8.0, view.h);
+        // measured at 150 %: a 12 px track 1 px in from the right, its thumb 10 px wide
+        let bar = scroll_track(view);
         out.rect(bar, th.scroll_track);
         let h = (view.h * view.h / content).max(16.0);
         let y = bar.y + (bar.h - h) * offset / max;
-        out.round(R::new(bar.x + 1.5, y, 5.0, h), th.scroll_thumb, 2.0);
+        out.round(R::new(bar.x + 2.0 / 3.0, y, 20.0 / 3.0, h), th.scroll_thumb, 2.0);
         out.hit(bar, Hit::Slider(SliderId::List(id)));
     }
     offset
 }
+
+/// Where a list's scroll track stands (measured: 12 px wide, 1 px in from the list's right).
+fn scroll_track(view: R) -> R {
+    R::new(view.right() - SCROLL_TRACK_SPACE, view.y, 8.0, view.h)
+}
+
+/// The width a list's scroll track keeps at its right, units.
+const SCROLL_TRACK_SPACE: f32 = 26.0 / 3.0;
 
 /// The main and sub colour icons, the main one's middle at (x, y); the clear colour's chip under
 /// them.
@@ -354,17 +363,24 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         x += w + 2.0;
     }
-    let head = 30.0 + (rows - 1.0) * 27.0;
+    // measured at 150 %: the buttons 36 px tall from 1-2 px under the top, rows 39 px apart, two
+    // 1 px lines under each row, the list 41-42 px under the top for one row (on whole pixels)
+    let (button_h, pitch, hair, top) = (24.0, 26.0, 2.0 / 3.0, 8.0 / 9.0);
+    let head = top + button_h + 4.0 * hair + (rows - 1.0) * pitch;
     out.rect(R::new(r.x, r.y, r.w, head), th.bar);
-    out.hline(r.x, r.right(), r.y + head - 1.0, th.splitter);
+    for k in 0..rows as usize {
+        let ly = r.y + top + k as f32 * pitch + button_h;
+        out.rect(R::new(r.x, ly, r.w, hair), th.splitter);
+        out.rect(R::new(r.x, ly + 2.0 * hair, r.w, hair), th.splitter);
+    }
     let mut x = r.x + 2.0;
-    let mut y = r.y + 2.5;
+    let mut y = r.y + top;
     for (i, (name, w)) in groups.iter().zip(widths).enumerate() {
         if x + w > r.right() - 2.0 && x > r.x + 2.0 {
             x = r.x + 2.0;
-            y += 27.0;
+            y += pitch;
         }
-        let b = R::new(x, y, w, 25.0);
+        let b = R::new(x, y, w, button_h);
         let hit = Hit::Group(i as u8);
         out.round(
             b,
@@ -448,20 +464,31 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let downloads = mode == ToolMode::Draw;
     let count = names.len() + usize::from(downloads);
     out.clip(view);
+    // measured: the list keeps its scroll track at the right even when everything fits
+    if count as f32 * row_h <= view.h {
+        out.rect(scroll_track(view), th.scroll_track);
+    }
     let offset = scroll_list(out, ui, ScrollId::SubTools, view, count as f32 * row_h, th);
-    let w = view.w - if count as f32 * row_h > view.h { 8.0 } else { 0.0 };
+    let w = view.w - SCROLL_TRACK_SPACE;
     if downloads {
+        // measured at 150 %: a filled 18 px disc with a plus and the words 10 px after it, the
+        // two centred across the list (its scroll track too) and 43.5 px under the last row's top
         let row = R::new(view.x, view.y + names.len() as f32 * row_h - offset, w, row_h - 1.0);
-        let (cx, cy) = (row.x + 21.0, row.y + row.h / 2.0);
-        out.ring(cx, cy, 5.0, th.text_disabled, 1.2);
-        out.rect(R::new(cx - 2.5, cy - 0.6, 5.0, 1.2), th.text_disabled);
-        out.rect(R::new(cx - 0.6, cy - 2.5, 1.2, 5.0), th.text_disabled);
-        let text = R::new(cx + 9.0, row.y, row.w - 40.0, row.h);
-        out.text(text, "Add from downloads", super::layout::SUB_TOOL_TEXT, th.text_disabled, Align::Left);
+        let label = "Add from downloads";
+        let text_w = text_width(label, super::layout::SUB_TOOL_TEXT);
+        let (disc_r, gap) = (6.0, 20.0 / 3.0);
+        let left = view.x + (view.w - 2.0 * disc_r - gap - text_w) / 2.0;
+        let (cx, cy) = (left + disc_r, row.y + 29.0);
+        out.disc(cx, cy, disc_r, th.text_disabled);
+        out.rect(R::new(cx - 3.5, cy - 0.75, 7.0, 1.5), th.list);
+        out.rect(R::new(cx - 0.75, cy - 3.5, 1.5, 7.0), th.list);
+        let text = R::new(cx + disc_r + gap, cy - 8.5, text_w + 4.0, 17.0);
+        out.text(text, label, super::layout::SUB_TOOL_TEXT, th.text_disabled, Align::Left);
     }
     let mut dragged = None;
     for (i, (name, preview, icon)) in names.into_iter().enumerate() {
-        let row = R::new(view.x, view.y + i as f32 * row_h - offset, w, row_h - 1.0);
+        // measured: 53 px of row and a 1 px line under it at 150 %
+        let row = R::new(view.x, view.y + i as f32 * row_h - offset, w, row_h - 2.0 / 3.0);
         if row.bottom() < view.y || row.y > view.bottom() {
             continue;
         }
@@ -471,7 +498,9 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         } else if ui.hover == Some(hit) {
             out.rect(row, th.hover);
         }
-        out.hline(row.x, row.right(), row.bottom(), th.divider);
+        out.rect(R::new(row.x, row.bottom(), row.w, 2.0 / 3.0), th.divider);
+        // measured: a 1 px line closes the row at its right, before the scroll track
+        out.rect(R::new(row.right() - 2.0 / 3.0, row.y, 2.0 / 3.0, row.h + 1.0), th.divider);
         match (preview, gradients.get(i).cloned().flatten()) {
             (_, Some(colours)) => {
                 let bar = R::new(row.x + 1.0, row.y + 1.0, (row.w * 0.63).min(128.0), row.h * 0.64);
@@ -487,7 +516,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
         }
         let tw = text_width(&name, super::layout::SUB_TOOL_TEXT);
-        let label = R::new(row.right() - tw - 10.0, row.y + 16.0, tw + 6.0, 17.0);
+        // measured: the name ends 3 px short of the row's right, its box (on the chosen row) at the edge
+        let label = R::new(row.right() - tw - 4.0, row.y + 16.0, tw + 4.0, 17.0);
         if i == chosen {
             out.rect_a(label, with_alpha(0x000000, 0.18), 0.0);
         }

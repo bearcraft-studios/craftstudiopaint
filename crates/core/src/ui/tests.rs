@@ -1771,3 +1771,40 @@ fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
     r.click(Hit::Act(Action::SubOpen));
     assert!(r.ui.open_sub_view_picture);
 }
+
+#[test]
+fn the_left_column_stands_as_measured() {
+    // the reference's window at 150 %: 2560 x 1492 px of client area (px below)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.0, 1492.0, 1.5, [0.0; 4]);
+    let px = |v: f32| v * 1.5;
+    let near = |got: f32, want: f32| (px(got) - want).abs() <= 2.0;
+    // the tool slider strip: the size's track 175..772, the opacity's 867..1464
+    let size = r.rect(Hit::Slider(SliderId::BrushSize));
+    let opacity = r.rect(Hit::Slider(SliderId::Opacity));
+    assert!(near(size.y, 175.0) && near(size.bottom(), 772.0), "{size:?}");
+    assert!(near(opacity.y, 867.0) && near(opacity.bottom(), 1464.0), "{opacity:?}");
+    // the group button 108..144, the first sub tool row from 148, the rows 54 apart
+    let group = r.rect(Hit::Group(0));
+    assert!(near(group.y, 108.0) && near(group.bottom(), 144.0), "{group:?}");
+    let (first, second) = (r.rect(Hit::SubTool(0)), r.rect(Hit::SubTool(1)));
+    assert!(near(first.y, 148.0) && near(second.y - first.y, 54.0), "{first:?} {second:?}");
+    // the rows stop at 365 for the scroll track (366..377), shown though nothing scrolls
+    assert!(near(first.right(), 365.0), "{first:?}");
+    let f = r.frame();
+    let track = f.shapes.iter().any(|s| {
+        matches!(s, Shape::Rect { x, w, colour, .. }
+            if (px(*x) - 366.0).abs() <= 1.5 && (px(*w) - 12.0).abs() < 0.5 && *colour & 0xFF_FFFF == theme::DARK.scroll_track)
+    });
+    assert!(track);
+    // "Add from downloads": its disc's middle 44 px under the last row's top, centred across
+    let n = r.e.tools().group().map_or(0, |g| g.sub_tools.len());
+    let last = r.rect(Hit::SubTool(n as u8 - 1));
+    let disc = f.shapes.iter().find_map(|s| match s {
+        Shape::Disc { x, y, r, .. } if (*r - 6.0).abs() < 1e-3 && *y > last.bottom() => Some((*x, *y)),
+        _ => None,
+    });
+    let (dx, dy) = disc.expect("the downloads row's disc");
+    assert!(near(dy - last.y, 54.0 + 43.5), "{dy} {last:?}");
+    assert!((px(dx) - 134.5).abs() <= 4.0, "{dx}");
+}
