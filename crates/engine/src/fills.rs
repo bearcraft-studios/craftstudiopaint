@@ -205,6 +205,19 @@ pub struct Tone {
     pub shape: ToneShape,
 }
 
+/// The densities at which each pixel of an 8 × 8 tile turns black when the screen is finer than
+/// two pixels (measured on a black-to-clear gradient: circles at 45°, 60 lines per inch, 72 dpi).
+const SMALL_SCREEN: [[f32; 8]; 8] = [
+    [0.941, 0.424, 0.173, 0.800, 0.992, 0.396, 0.141, 0.769],
+    [0.184, 0.573, 0.925, 0.486, 0.235, 0.616, 0.894, 0.443],
+    [0.059, 0.690, 0.996, 0.361, 0.106, 0.741, 0.996, 0.314],
+    [0.812, 0.506, 0.251, 0.631, 0.863, 0.533, 0.278, 0.663],
+    [0.973, 0.376, 0.129, 0.753, 0.957, 0.412, 0.157, 0.788],
+    [0.220, 0.596, 0.878, 0.455, 0.200, 0.584, 0.906, 0.475],
+    [0.094, 0.722, 0.996, 0.329, 0.078, 0.706, 0.996, 0.349],
+    [0.843, 0.549, 0.294, 0.675, 0.827, 0.518, 0.267, 0.643],
+];
+
 /// What a new tone starts with (measured: 60 lines per inch, a density of 40 %, circles at 45°).
 pub const TONE_FREQUENCY: f32 = 60.0;
 pub const TONE_DENSITY: f32 = 0.4;
@@ -230,8 +243,15 @@ impl Tone {
             return [0.0; 4];
         }
         let freq = if self.frequency.is_finite() { self.frequency.clamp(1.0, 1000.0) } else { TONE_FREQUENCY };
+        let raw = dpi.max(1) as f32 / freq;
+        // a screen finer than two pixels: the measured 8 × 8 pattern (circles at 45°, 60 lines
+        // per inch at 72 dpi: each pixel black past its own density, every pixel black or clear)
+        if raw < 2.0 && self.shape == ToneShape::Circle {
+            let t = SMALL_SCREEN.get((y % 8) as usize).and_then(|r| r.get((x % 8) as usize)).copied().unwrap_or(0.5);
+            return if ink > t { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
+        }
         // the screen cell in pixels, never under two
-        let cell = (dpi.max(1) as f32 / freq).max(2.0);
+        let cell = raw.max(2.0);
         let (s, c) = self.angle.to_radians().sin_cos();
         let (px_, py_) = (x as f32 + 0.5, y as f32 + 0.5);
         let (u, v) = ((px_ * c + py_ * s) / cell, (-px_ * s + py_ * c) / cell);
@@ -440,6 +460,20 @@ mod tests {
         assert_eq!(t.apply([1.0; 4], 3, 3, 600), [0.0; 4]);
         assert_eq!(t.apply([0.0; 4], 3, 3, 600), [0.0; 4]);
         assert_eq!(t.apply([0.0, 0.0, 0.0, 1.0], 3, 3, 600), [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_screen_finer_than_two_pixels_uses_the_measured_pattern() {
+        // 60 lines per inch at 72 dpi (the firework's tone): each pixel of the 8 × 8 tile black
+        // past its own density, as measured on a gradient (the measured pixels below)
+        let t = Tone::default();
+        let at = |a: f32, x: u32, y: u32| t.apply([0.0, 0.0, 0.0, a], x, y, 72)[3] > 0.0;
+        // a 40 % black: the pixels with the lowest densities black, the rest clear
+        assert!(!at(0.4, 0, 0) && !at(0.4, 2, 2) && at(0.4, 0, 2));
+        let share = |a: f32| (0..64).filter(|k| at(a, k % 8, k / 8)).count() as f32 / 64.0;
+        assert!((share(0.5) - 0.5).abs() < 0.08, "{}", share(0.5));
+        assert_eq!(share(1.0), 1.0);
+        assert_eq!(share(0.02), 0.0);
     }
 
     #[test]

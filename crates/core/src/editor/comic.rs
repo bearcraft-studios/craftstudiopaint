@@ -919,7 +919,21 @@ impl Editor {
                 self.document.redraw(id);
             }
             _ => {
-                self.layer = self.document.add_streams(Some(self.layer), streams, tool.name());
+                // a toned tool's layer carries the tone (measured: the firework's "60.0 LPI
+                // Firework", 60 lines per inch, circles at 45°, shown grey)
+                let name = if t.toning {
+                    format!("{:.1} LPI {}", craftstudiopaint_engine::fills::TONE_FREQUENCY, tool.name())
+                } else {
+                    tool.name().to_owned()
+                };
+                self.layer = self.document.add_streams(Some(self.layer), streams, &name);
+                if t.toning
+                    && let Some(l) = self.document.layer_mut(self.layer)
+                {
+                    l.tone = Some(craftstudiopaint_engine::fills::Tone::default());
+                    l.expression = craftstudiopaint_engine::fills::Expression::Grey;
+                }
+                self.document.redraw(self.layer);
                 self.on_mask = false;
             }
         }
@@ -1015,6 +1029,18 @@ mod tests {
         // lines reach the canvas's corners; its middle stays clear
         assert!(!l.pixels.is_clear());
         assert_eq!(l.pixels.pixel(200, 150)[3], 0);
+    }
+
+    #[test]
+    fn the_firework_goes_on_a_toned_layer_as_measured() {
+        let mut e = editor();
+        let s = stream_index(FLASH, 4).unwrap();
+        drag(&mut e, ComicTool::Stream(s), Vec2::new(50.0, 40.0), Vec2::new(350.0, 260.0));
+        let l = e.document().layer(e.layer()).unwrap();
+        // measured: "60.0 LPI Firework", 60 lines per inch at 45° in circles, shown grey
+        assert_eq!(l.name, "60.0 LPI Firework");
+        assert_eq!(l.tone, Some(craftstudiopaint_engine::fills::Tone::default()));
+        assert_eq!(l.expression, craftstudiopaint_engine::fills::Expression::Grey);
     }
 
     #[test]
@@ -1126,6 +1152,7 @@ a longer line"
             ("ours_flash.png", FLASH, 1, v(600.0, 450.0), v(1000.0, 750.0)),
             ("ours_flash_pattern.png", FLASH, 0, v(600.0, 450.0), v(1000.0, 750.0)),
             ("ours_flash_urchin.png", FLASH, 3, v(600.0, 450.0), v(1000.0, 750.0)),
+            ("ours_firework.png", FLASH, 4, v(500.0, 300.0), v(1100.0, 900.0)),
         ] {
             let mut f = Editor::new(Document::new(1600, 1200, 72));
             f.set_viewport(Viewport { width: 1600.0, height: 1200.0, density: 1.0, insets: [0.0; 4] });
