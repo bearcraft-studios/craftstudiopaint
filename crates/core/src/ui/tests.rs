@@ -1738,6 +1738,8 @@ fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
     }
     assert!(r.ui.add_sub_view_picture(&mut r.e, "mine.png", png.clone()));
     assert!(!r.ui.add_sub_view_picture(&mut r.e, "bad.png", b"nope".to_vec()));
+    // a file that isn't a picture is told about; the message closed
+    r.click(Hit::Act(Action::DialogOk));
     let before = r.ui.sub_view.zoom;
     r.click(Hit::Act(Action::SubZoomIn));
     assert!(r.ui.sub_view.zoom > before);
