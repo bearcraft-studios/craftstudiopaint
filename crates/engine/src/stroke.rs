@@ -561,6 +561,9 @@ struct Walker {
     order: Vec<usize>,
     rng: Random,
     previous: Option<(f32, f32)>,
+    /// The next dab's chances, drawn early when its gap needs them (measured: the gap follows
+    /// each dab's own size).
+    pending: Option<[f32; 12]>,
 }
 
 impl Walker {
@@ -575,6 +578,7 @@ impl Walker {
             order: Vec::new(),
             rng: Random::new(seed),
             previous: None,
+            pending: None,
         }
     }
 
@@ -633,6 +637,23 @@ impl Walker {
         if share.is_finite() { share.max(0.001) } else { 0.1 }
     }
 
+    /// The next dab's chances (drawn now if they aren't yet), the same number of draws each dab.
+    fn chances(&mut self) -> [f32; 12] {
+        if let Some(r) = self.pending {
+            return r;
+        }
+        let r: [f32; 12] = std::array::from_fn(|_| self.rng.unit());
+        self.pending = Some(r);
+        r
+    }
+
+    /// A spray's particle size before chance: its pixels at the brush's set size, following the
+    /// dab's size but not the size's random (measured: the stipple's particles alike while its
+    /// spray's size varies from nothing to the whole), or its own size when not linked.
+    fn particle_size(spray: &Spray, steady: f32, set: f32) -> f32 {
+        if spray.size_linked { spray.size.pixels() * steady / set.max(1e-3) } else { spray.size.pixels() }
+    }
+
     /// Takes the next path point; returns the dabs laid on the way to it.
     fn feed(
         &mut self,
@@ -660,13 +681,35 @@ impl Walker {
         // bounded: each step moves on at least a quarter pixel
         for _ in 0..200_000 {
             let here = from.lerp(p, at / length);
-            let input = Input { pressure: here.pressure, tilt: here.tilt, velocity: velocity(here.speed), random: 1.0 };
+            // the gap follows the next dab's own size, chance included (measured); the interval's
+            // own chance stays out of it (measured: the spatter's random interval lays its drops
+            // as its 30 % of a particle alone does)
+            let r = self.chances();
+            let input = |k: usize| Input {
+                pressure: here.pressure,
+                tilt: here.tilt,
+                velocity: velocity(here.speed),
+                random: r.get(k).copied().unwrap_or(1.0),
+            };
             let pace = self.pace(start + at, here.time, here.speed);
             let size_inout = inout_factor(s, self.target(target::SIZE), start + at, total, pace);
-            let size = self.base_size(s, zoom) * self.size_effector(s).factor(&input) * size_inout * here.scale;
+            let spray = self.spray(s);
+            let base = if spray.on {
+                // a spray spaces its dabs by its particles' size (measured: the sand's 200 % of its
+                // 3 px particles, the airbrush spray's normal gap of its 5 px ones)
+                let steady = Input { random: 1.0, ..input(0) };
+                let size = self.base_size(s, zoom) * self.size_effector(s).factor(&steady) * size_inout * here.scale;
+                let particle = Walker::particle_size(spray, size, self.base_size(s, zoom))
+                    * spray.size_effector.factor(&steady)
+                    * inout_factor(s, self.target(target::PARTICLE_SIZE), start + at, total, pace);
+                particle.max(0.0)
+            } else {
+                self.base_size(s, zoom) * self.size_effector(s).factor(&input(0)) * size_inout * here.scale
+            };
             let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, pace);
             let floor = if self.stroke(s).gap.automatic_share().is_some() { AUTO_MIN_STEP } else { MIN_STEP };
-            let step = (self.gap_share(s, &input, interval_inout) * size).max(floor);
+            let steady = Input { random: 1.0, ..input(1) };
+            let step = (self.gap_share(s, &steady, interval_inout) * base).max(floor);
             let next = at + (step - self.since);
             if next > length {
                 self.since += length - at;
@@ -698,7 +741,8 @@ impl Walker {
         let at = self.distance;
         let speed = p.speed;
         // the same number of draws each dab, whatever is on, so redoing a stroke draws the same
-        let r: [f32; 12] = std::array::from_fn(|_| self.rng.unit());
+        let r = self.chances();
+        self.pending = None;
         let [_, _, _, _, _, r_angle, _, _, r_sat, r_val, _, _] = r;
         let input = |k: usize| Input {
             pressure: p.pressure,
@@ -764,7 +808,10 @@ impl Walker {
         };
         if spray.on {
             let set = self.base_size(s, zoom);
-            return self.spray_particles(spray, tip, stroke, base, p, line, &io, set);
+            let steady = Input { random: 1.0, ..input(0) };
+            let steady_size = set * self.size_effector(s).factor(&steady) * io(target::SIZE) * p.scale;
+            let particle = Walker::particle_size(spray, steady_size, set);
+            return self.spray_particles(spray, tip, stroke, base, p, line, &io, particle);
         }
         let Some((picture, reversed)) = self.pick(tip, stroke) else { return Vec::new() };
         let (flip_x, flip_y) = (self.flip(tip.flip_horizontal, reversed), self.flip(tip.flip_vertical, reversed));
@@ -842,14 +889,9 @@ impl Walker {
         p: &PathPoint,
         line: f32,
         io: &dyn Fn(u32) -> f32,
-        set: f32,
+        particle: f32,
     ) -> Vec<Dab> {
         let input = Input { pressure: p.pressure, tilt: p.tilt, velocity: velocity(p.speed), random: self.rng.unit() };
-        let size = base.radius * 2.0;
-        // linked: the particle's pixels at the brush's set size, growing and shrinking with the dab
-        // (measured: 5 px particles at a 200 px brush)
-        let set = set.max(1e-3);
-        let particle = if spray.size_linked { spray.size.pixels() * size / set } else { spray.size.pixels() };
         let density = spray.density * spray.density_effector.factor(&input) * io(target::PARTICLE_DENSITY);
         // a fraction of a particle comes or not by chance
         let whole = density.max(0.0).floor();
@@ -1621,6 +1663,67 @@ mod tests {
             ys.iter().sum::<f32>() / ys.len() as f32
         };
         assert!(mean(100.0) < mean(0.0) && mean(0.0) < mean(-100.0), "{} {} {}", mean(100.0), mean(0.0), mean(-100.0));
+    }
+
+    #[test]
+    fn a_spray_spaces_its_dabs_by_its_particles() {
+        // measured: the sand (150 px, 3 px particles, a fixed gap of 200 %) lays a dab every 6 px,
+        // not every 300 px
+        let mut s = flat(150.0);
+        s.spray.on = true;
+        s.spray.density = 1.0;
+        s.spray.size = Length::px(3.0);
+        s.stroke.gap = Gap::Fixed;
+        s.stroke.interval = 200.0;
+        let dabs = line(&mut engine(&s), 0.0, 600.0, 0.0, 5.0, 1000.0, 1.0);
+        assert!((95..=105).contains(&dabs.len()), "{} dabs along 600 px", dabs.len());
+        // linked particles: the gap of their pixels at the set size (5 px at 200 px, the normal
+        // gap's smallest step of a pixel)
+        let mut spray = flat(200.0);
+        spray.spray.on = true;
+        spray.spray.density = 1.0;
+        spray.spray.size_linked = true;
+        spray.spray.size = Length::px(5.0);
+        let dabs = line(&mut engine(&spray), 0.0, 300.0, 0.0, 5.0, 1000.0, 1.0);
+        assert!((280..=310).contains(&dabs.len()), "{} dabs along 300 px", dabs.len());
+    }
+
+    #[test]
+    fn linked_particles_keep_their_size_while_the_spray_varies_by_chance() {
+        // measured: the stipple's 30 px particles alike while its size goes by chance from nothing
+        let mut s = flat(80.0);
+        s.spray.on = true;
+        s.spray.density = 2.0;
+        s.spray.size_linked = true;
+        s.spray.size = Length::px(30.0);
+        s.size_effector = Effector::random(0.0);
+        let dabs = line(&mut engine(&s), 0.0, 400.0, 0.0, 5.0, 1000.0, 1.0);
+        assert!(dabs.len() > 50);
+        assert!(
+            dabs.iter().all(|d| (d.radius - 15.0).abs() < 1e-3),
+            "{:?}",
+            dabs.iter().map(|d| d.radius).collect::<Vec<_>>()
+        );
+        // while the spray's reach varies: some particles near the line, some far
+        let near = dabs.iter().filter(|d| d.y.abs() < 10.0).count();
+        assert!(near > 0 && near < dabs.len());
+    }
+
+    #[test]
+    fn the_gap_follows_each_dabs_own_size_chance_included() {
+        // measured (the fixed gap follows each dab's own size): a size by chance from nothing lays
+        // many more dabs than the same brush at its whole size
+        let mut s = flat(40.0);
+        s.stroke.gap = Gap::Fixed;
+        s.stroke.interval = 50.0;
+        let steady = line(&mut engine(&s), 0.0, 1000.0, 0.0, 5.0, 1000.0, 1.0).len();
+        s.size_effector = Effector::random(0.0);
+        let by_chance = line(&mut engine(&s), 0.0, 1000.0, 0.0, 5.0, 1000.0, 1.0).len();
+        // 50 dabs at 20 px; by chance a dab's gap is a share of its own size, 10 px on average:
+        // about twice as many
+        assert!((49..=52).contains(&steady), "{steady}");
+        let ratio = by_chance as f32 / steady as f32;
+        assert!((1.6..2.5).contains(&ratio), "{by_chance} against {steady}");
     }
 
     #[test]

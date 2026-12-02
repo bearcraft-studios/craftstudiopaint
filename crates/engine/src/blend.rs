@@ -317,6 +317,13 @@ pub fn adjust_paper(t: f32, brightness: f32, contrast: f32, invert: bool, emphas
 pub fn dual(mode: DualMode, a: f32, d: f32) -> f32 {
     let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
     let d = if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.0 };
+    // normal keeps the main stroke where it is the denser (measured on a soft main) and lays the
+    // second brush's shape beside it, outside it too (measured: the two-tip eraser erases its
+    // second tip's width once the pen is fast, the main tip's alone when slow); the other modes
+    // work inside the main stroke only
+    if mode == DualMode::Normal {
+        return a.max(d);
+    }
     if a <= 0.0 {
         return 0.0;
     }
@@ -537,9 +544,11 @@ mod tests {
 
     #[test]
     fn the_second_brush_works_on_the_main_one_by_its_mode() {
-        // as measured: normal keeps the main stroke whatever the second does
+        // as measured: normal keeps the main stroke where the second is fainter, and the second's
+        // shape where the main didn't go
         assert_eq!(dual(DualMode::Normal, 0.6, 0.0), 0.6);
-        assert_eq!(dual(DualMode::Normal, 0.6, 0.9), 0.6);
+        assert_eq!(dual(DualMode::Normal, 0.6, 0.3), 0.6);
+        assert_eq!(dual(DualMode::Normal, 0.0, 0.9), 0.9);
         // multiply, darken and linear burn leave the second's grain inside a solid main stroke
         assert_eq!(dual(DualMode::Multiply, 1.0, 0.4), 0.4);
         assert_eq!(dual(DualMode::Darken, 1.0, 0.4), 0.4);
@@ -563,8 +572,9 @@ mod tests {
                 let v = dual(m, a, d);
                 assert!((0.0..=1.0).contains(&v), "{m:?} {v}");
             }
-            // nothing where the main stroke didn't go
-            assert_eq!(dual(m, 0.0, 0.8), 0.0, "{m:?}");
+            // nothing where the main stroke didn't go, but in normal mode the second's own shape
+            let outside = if m == DualMode::Normal { 0.8 } else { 0.0 };
+            assert_eq!(dual(m, 0.0, 0.8), outside, "{m:?}");
         }
     }
 

@@ -456,11 +456,12 @@ impl StrokePaint {
                     let total = self.alpha.value(x, y);
                     let second = self.dual.as_ref().map_or(0.0, |d| d.value(x, y));
                     let mut out = was;
-                    if total > 0.0 {
+                    let second_alone = second > 0.0 && self.s.dual.mode == crate::subtool::DualMode::Normal;
+                    if total > 0.0 || second_alone {
                         // the paper works on the main stroke's density, then the second brush on
                         // what shows (measured: its modes see the strengthened stroke)
                         let mut a = total;
-                        if let Some(p) = &stroke_paper {
+                        if let Some(p) = stroke_paper.as_ref().filter(|_| total > 0.0) {
                             let density = match self.texture_density.as_ref().map(|t| t.value(x, y)) {
                                 Some(d) => d,
                                 None => tex.density / 100.0,
@@ -1194,7 +1195,7 @@ mod tests {
     }
 
     #[test]
-    fn in_normal_mode_the_second_brush_leaves_the_main_stroke_as_it_is() {
+    fn in_normal_mode_the_second_brush_lays_its_own_shape_over_the_main_one() {
         let mut s = pen(100.0, AntiAliasing::None);
         s.dual.on = true;
         s.dual.mode = DualMode::Normal;
@@ -1202,9 +1203,10 @@ mod tests {
         let mut layer = Raster::new(100, 40);
         let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
         p.paint(&[dab(20.0, 20.0, 8.0), Dab { dual: true, ..dab(70.0, 20.0, 8.0) }], &mut layer);
-        // (measured) the main stroke whole, nothing where only the second went
+        // (measured: the two-tip eraser erases its second tip's width) the main stroke whole, the
+        // second brush's dab too, nothing between them
         assert_eq!(layer.pixel(20, 20)[3], 255);
-        assert_eq!(layer.pixel(70, 20)[3], 0);
+        assert_eq!(layer.pixel(70, 20)[3], 255);
         assert_eq!(layer.pixel(45, 20)[3], 0);
     }
 

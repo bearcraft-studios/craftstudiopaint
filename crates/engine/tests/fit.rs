@@ -220,3 +220,122 @@ fn dump_mode_strips() {
     };
     run(&papered, "papered_soft50");
 }
+
+/// The seventeenth round's runs on a 1600 x 1200 canvas, black on white (an eraser over black): four
+/// lines from x 100 to 1500 (y 150 at 1000 px/s, 450 at 300, 750 at 1000 pressed half, 1000 at 3000)
+/// and three dots along y 1130; the eraser at ten speeds instead. Each sub tool as `r17_<name>.raw`;
+/// R17_ONLY (names, comma separated) limits them.
+#[test]
+#[ignore]
+fn dump_r17_lines() {
+    let Some(dir) = std::env::var_os("FIT_OUT") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    let only = std::env::var("R17_ONLY").unwrap_or_default();
+    let (w, h) = (1600u32, 1200u32);
+    let cases = [
+        ("pointillism", "Stipple"),
+        ("gouache", "Gouache"),
+        ("dry_gouache", "Dry-brush gouache"),
+        ("thin_gouache", "Fine gouache brush"),
+        ("blotting_ink", "Bleeding ink"),
+        ("leaves", "Leaves"),
+        ("grass", "Grass"),
+        ("fallen_leaves", "Fallen leaves"),
+        ("crosshatch4", "Cross-hatching"),
+        ("crosshatch1", "Hatching"),
+        ("soot", "Soot"),
+        ("sand", "Sand"),
+        ("gauze", "Gauze"),
+        ("eraser_speeds", "Two-tip eraser"),
+        ("spray", "Spray"),
+        ("droplet", "Spatter"),
+        ("glitter", "Glitter"),
+        ("running_spray", "Bleed spray"),
+    ];
+    for (name, ours) in cases {
+        if !only.is_empty() && !only.split(',').any(|o| o == name) {
+            continue;
+        }
+        let s = sub_tool(ours);
+        let eraser = name.starts_with("eraser");
+        // a clear layer over white paper (the eraser's layer filled black)
+        let mut layer = Raster::new(w, h);
+        if eraser {
+            for y in 0..h {
+                for x in 0..w {
+                    layer.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        let lines: Vec<(f32, f32, f32, f32)> = if eraser {
+            [100.0, 300.0, 600.0, 1000.0, 1500.0, 2000.0, 3000.0, 4500.0, 6000.0, 9000.0]
+                .iter()
+                .enumerate()
+                .map(|(k, &v)| (60.0 + 110.0 * k as f32, v, 1.0, 1400.0))
+                .collect()
+        } else {
+            vec![
+                (150.0, 1000.0, 1.0, 1400.0),
+                (450.0, 300.0, 1.0, 1400.0),
+                (750.0, 1000.0, 0.5, 1400.0),
+                (1000.0, 3000.0, 1.0, 1400.0),
+            ]
+        };
+        let mut seed = 7;
+        let mut draw = |layer: &mut Raster, pts: &[(f32, f32)], pressure: f32| {
+            seed += 1;
+            let mut e = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 1.0, seed);
+            let mut p = StrokePaint::new(layer, &s, Rgba::BLACK, seed as u32);
+            for (i, &(x, y)) in pts.iter().enumerate() {
+                let dabs = e.add(Sample::new(x, y, pressure, f64::from(i as f32 / 200.0)));
+                p.paint(&dabs, layer);
+            }
+            let end = e.finish();
+            match end.redo {
+                Some(all) => {
+                    p.redo(&all, layer);
+                }
+                None => {
+                    p.paint(&end.more, layer);
+                }
+            }
+            p.finish(layer);
+        };
+        for &(y, speed, pressure, length) in &lines {
+            // a sample every 1/200 s, as the synthetic pen sent them
+            let n = (length / speed * 200.0).round().max(1.0) as usize;
+            let pts: Vec<(f32, f32)> = (0..=n).map(|k| (100.0 + length * k as f32 / n as f32, y)).collect();
+            draw(&mut layer, &pts, pressure);
+        }
+        if !eraser {
+            for x in [400.0, 800.0, 1200.0] {
+                draw(&mut layer, &[(x, 1130.0), (x, 1130.0)], 1.0);
+            }
+        }
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                // premultiplied over the white paper
+                let [r, g, b, a] = layer.pixel(x, y);
+                let over = |v: u8| (u16::from(v) + 255 - u16::from(a)).min(255) as u8;
+                out.extend_from_slice(&[over(r), over(g), over(b), 255]);
+            }
+        }
+        std::fs::write(dir.join(format!("r17_{name}.raw")), out).expect("written");
+    }
+}
+
+/// Every tip picture as `tip_<n>.raw` (128 x 128 grey, 255 paint), for looking at them.
+#[test]
+#[ignore]
+fn dump_tips() {
+    let Some(dir) = std::env::var_os("FIT_OUT") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    for id in 0..craftstudiopaint_engine::materials::tip::COUNT as u16 {
+        if let Some(t) = craftstudiopaint_engine::materials::tip_image(id) {
+            std::fs::write(dir.join(format!("tip_{id}.raw")), t.pixels()).expect("written");
+        }
+    }
+}
