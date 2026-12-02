@@ -3030,12 +3030,12 @@ impl Ui {
                 }
             }
             SliderId::Adjust(id) => {
-                let canvas = self.canvas_rect();
+                let area = self.area;
                 let (x, y) = (r.x + tx * r.w, r.y + ty * r.h);
                 if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
                     let (t, u) = if (adjust::WEDGE..adjust::CURVE).contains(&id) {
                         // the level wedges along the histogram's width
-                        let hb = adjust::AdjustDialog::histogram_track(a.rect(canvas));
+                        let hb = adjust::AdjustDialog::histogram_track(a.rect(area));
                         (if hb.w > 0.0 { (x - hb.x) / hb.w } else { 0.0 }, 0.0)
                     } else {
                         // the hit is the track (or graph) widened by 4 units each side

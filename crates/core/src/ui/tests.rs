@@ -1858,3 +1858,35 @@ fn the_right_strip_stands_as_measured() {
     assert_eq!(tops.len(), 4, "{tops:?}");
     assert!((tops[0] - 334.0).abs() <= 1.0 && (tops[3] - (334.0 + 3.0 * 61.0)).abs() <= 1.0, "{tops:?}");
 }
+
+#[test]
+fn menus_hang_from_their_titles_as_measured() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    // measured at 150 %: the Filter menu's panel from its title box's left edge (557 px), its rim at
+    // 33 px, 218 px across (no least width), the File menu wider
+    r.ui.open_menu(7);
+    let first = r.rect(Hit::MenuItem(0, None));
+    assert!((first.x - 1.0 - 557.0 / 1.5).abs() < 0.01, "{first:?}");
+    assert!((first.y - 2.0 - 22.0).abs() < 0.01, "{first:?}");
+    let filter = first.w + 2.0;
+    assert!((filter * 1.5 - 218.0).abs() < 12.0, "{} px", filter * 1.5);
+    r.ui.open_menu(0);
+    let file = r.rect(Hit::MenuItem(0, None));
+    assert!((file.x - 1.0 - 5.0 / 1.5).abs() < 0.01 && file.w + 2.0 > filter + 100.0, "{file:?}");
+    assert!(((file.w + 2.0) * 1.5 - 469.0).abs() < 24.0, "{} px", (file.w + 2.0) * 1.5);
+}
+
+#[test]
+fn correction_dialogs_stand_half_a_title_bar_above_the_middle() {
+    use super::adjust::AdjustKind;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 1707.0, 995.0, 1.0, [0.0; 4]);
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::BrightnessContrast));
+    let Some(Dialog::Adjust(a)) = &r.ui.dialog else { panic!("no dialog") };
+    let d = a.rect(r.ui.area);
+    // measured at 150 % in a 2560 x 1492 window: the dialog's top at 623 px, centred across
+    assert!((d.y * 1.5 - 623.0).abs() < 2.0, "{} px", d.y * 1.5);
+    assert!((d.x + d.w / 2.0 - r.ui.area.x - r.ui.area.w / 2.0).abs() < 0.01);
+    let ok = r.rect(Hit::Act(Action::DialogOk));
+    assert!(ok.y > d.y && ok.bottom() < d.bottom(), "{ok:?} in {d:?}");
+}

@@ -734,11 +734,13 @@ impl AdjustDialog {
         self.grab = None;
     }
 
-    /// The window's rectangle, centred on `over` (the canvas window) and moved by `at`.
-    pub fn rect(&self, over: R) -> R {
+    /// The window's rectangle: centred on `area` (the app's window) half a title bar above its
+    /// middle, as the other dialogs (measured: the brightness and contrast dialog's top 623 px down
+    /// a 1492 px window at 150 %), then moved by `at`.
+    pub fn rect(&self, area: R) -> R {
         let (w, h) = self.kind.size();
-        let r = over.centred(w, h);
-        R::new(r.x + self.at.0, r.y + self.at.1, w, h)
+        let r = area.centred(w, h);
+        R::new(r.x + self.at.0, (r.y - super::dialog::DIALOG_LIFT).max(area.y) + self.at.1, w, h)
     }
 
     /// The tone curve's graph inside window `r`.
@@ -751,10 +753,10 @@ impl AdjustDialog {
         R::new(r.x + 34.0 / 1.5, r.y + 122.0 / 1.5, 380.0 / 1.5, 190.0 / 1.5)
     }
 
-    /// Draws the dialog over `area` (everything else held), centred on `over`.
-    pub fn draw(&self, out: &mut Out, area: R, over: R, th: &Theme, field: Option<FieldId>) {
+    /// Draws the dialog over `area` (everything else held), placed in it (see [`AdjustDialog::rect`]).
+    pub fn draw(&self, out: &mut Out, area: R, th: &Theme, field: Option<FieldId>) {
         out.hit(area, Hit::Block);
-        let r = self.rect(over);
+        let r = self.rect(area);
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
         out.rect(r, th.header);
         let (title, _) = r.split_top(24.0);
@@ -792,7 +794,6 @@ impl AdjustDialog {
             AdjustKind::ToneCurve => self.draw_curve(out, r, th),
             AdjustKind::ColourBalance => self.draw_balance(out, r, th, field),
             _ => {
-                let wide = r.w >= 480.0;
                 let right = slider_right;
                 let list_row = |out: &mut Out, k: usize, y: f32, label_w: f32| {
                     let Some((label, list)) = options(self.kind).get(k) else { return };
@@ -809,9 +810,11 @@ impl AdjustDialog {
                     y += 30.0;
                 }
                 for (i, n) in numbers(self.kind).iter().enumerate() {
-                    let fw = if wide { 80.0 } else { 66.7 };
+                    // the field 120 px across, 26 px short of the spinner's middle (measured at 150 %
+                    // in the brightness, hue and posterization dialogs alike)
+                    let fw = 80.0;
                     let spin_x = right - 14.0;
-                    let f = R::new(spin_x - 4.0 - fw, y, fw, 25.3);
+                    let f = R::new(spin_x - 9.3 - fw, y, fw, 25.3);
                     out.text(R::new(r.x + 9.3, y, f.x - r.x - 12.0, f.h), n.label, TEXT, th.text, Align::Left);
                     value_field(out, f, self.field(i), FieldId::Adjust(i as u8), field, th);
                     spin(out, R::new(spin_x, y, 14.0, f.h), i as u8, th);
@@ -828,7 +831,9 @@ impl AdjustDialog {
                     }
                 }
                 if let Some((label, _)) = check(self.kind) {
-                    checkbox(out, r.x + 9.3, y - 4.0, self.check, label, ToggleId::AdjustCheck, th);
+                    // (measured: the binarization's and line width's boxes 5-7 px lower than the
+                    // last row's track plus its gap)
+                    checkbox(out, r.x + 9.3, y, self.check, label, ToggleId::AdjustCheck, th);
                 }
             }
         }

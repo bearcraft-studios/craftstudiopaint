@@ -20,12 +20,24 @@ pub fn text_width(text: &str, size: f32) -> f32 {
     craftstudiopaint_engine::text::advance(text, size)
 }
 
-/// A menu's padding either side of its title on the menu bar, where the first one starts, and the
-/// titles' text size (measured at 150 %: the titles' words 23, 81, 142, 235, 352, 426, 503, 575, 644
-/// and 744 px from the left, about a tenth narrower than our text's at the interface's size).
-const TITLE_PAD: f32 = 31.0 / 3.0;
-const TITLE_START: f32 = 14.0 / 3.0;
+/// The menu bar's titles' boxes, edge to edge, and where each title's words start in its box, and
+/// the titles' text size (measured at 150 %: the boxes from 5, 63, 125, 219, 334, 408, 487, 557,
+/// 628 and 726 px to 795 px, the words 16 to 18 px in, about a tenth narrower than our text's at the
+/// interface's size).
+const TITLE_EDGES: [f32; 11] = [5.0, 63.0, 125.0, 219.0, 334.0, 408.0, 487.0, 557.0, 628.0, 726.0, 795.0];
+const TITLE_WORDS: f32 = 17.3 / 1.5;
 const TITLE_TEXT: f32 = 11.2;
+/// The open title's box from 2 units under the bar's top, 20 tall (measured: 3 to 33 px at 150 %),
+/// its menu hanging from 22 units down, the box's left edge its own (measured: 33 px).
+const TITLE_LIT: (f32, f32) = (2.0, 20.0);
+const MENU_TOP: f32 = 22.0;
+/// A line a pixel thick at 150 % (the menus' rims, as measured).
+const HAIR: f32 = 2.0 / 3.0;
+/// The menus' text as the reference's face measures it against ours (measured: its menus' words
+/// 0.93 of ours across, the same height), for the panels' widths; and the room between a line's
+/// words and its keys (measured: 32 px at 150 %).
+const MENU_TEXT_WIDTH: f32 = 0.93;
+const KEYS_GAP: f32 = 32.0 / 1.5;
 /// A menu's lines: their height, a separator's, where the label and keys sit.
 const SEPARATOR: f32 = 5.0;
 const LABEL_X: f32 = 39.0;
@@ -78,7 +90,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         let field = ui.field.as_ref().map(|f| f.0);
         match &d {
             // the corrections and filters open over the canvas (measured)
-            super::Dialog::Adjust(a) => a.draw(&mut out, ui.area, ui.canvas_rect(), th, field),
+            super::Dialog::Adjust(a) => a.draw(&mut out, ui.area, th, field),
             // the export preview shows the export's picture, made by the core
             super::Dialog::ExportPreview(p) => {
                 out.hit(ui.area, Hit::Block);
@@ -104,7 +116,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     }
     if let Some(m) = ui.menu {
         let items = menu_items(ui, e, m.menu);
-        let panel = menu_panel(&mut out, ui, &items, m.anchor.x, m.anchor.bottom(), None, th);
+        // a menu bar's menu hangs from under its title's box, the others from under their button
+        let top = if m.menu < SAVE_MENU { m.anchor.y + MENU_TOP } else { m.anchor.bottom() };
+        let panel = menu_panel(&mut out, ui, &items, m.anchor.x, top, None, th);
         if let Some(s) = m.sub
             && let Some(item) = items.get(s as usize)
             && !item.sub.is_empty()
@@ -383,17 +397,12 @@ fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
     out.hit(list, Hit::Act(Action::DocList));
 }
 
-/// The menu bar's titles' boxes.
+/// The menu bar's titles' boxes (as measured, edge to edge).
 pub(super) fn title_boxes(bar: R) -> Vec<R> {
-    let mut x = bar.x + TITLE_START;
-    menus::TITLES
+    TITLE_EDGES
         .iter()
-        .map(|t| {
-            let w = text_width(t, TITLE_TEXT) + 2.0 * TITLE_PAD;
-            let r = R::new(x, bar.y, w, bar.h);
-            x += w;
-            r
-        })
+        .zip(TITLE_EDGES.iter().skip(1))
+        .map(|(a, b)| R::new(bar.x + a / 1.5, bar.y, (b - a) / 1.5, bar.h))
         .collect()
 }
 
@@ -409,9 +418,9 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
     for (i, (r, title)) in title_boxes(bar).into_iter().zip(menus::TITLES).enumerate() {
         let open = ui.menu.is_some_and(|m| m.menu == i as u8);
         if open || ui.hover == Some(Hit::MenuTitle(i as u8)) {
-            out.rect(R::new(r.x + 1.0, r.y + 2.0, r.w - 2.0, r.h - 3.0), if open { th.chosen } else { th.hover });
+            out.rect(R::new(r.x, r.y + TITLE_LIT.0, r.w, TITLE_LIT.1), if open { th.chosen } else { th.hover });
         }
-        out.text(r, title, TITLE_TEXT, th.text, Align::Centre);
+        out.text(R::new(r.x + TITLE_WORDS, r.y, r.w - TITLE_WORDS, r.h), title, TITLE_TEXT, th.text, Align::Left);
         out.hit(r, Hit::MenuTitle(i as u8));
     }
 }
@@ -427,10 +436,11 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
     let width = items
         .iter()
         .map(|it| {
-            let keys = if it.keys.is_empty() { 0.0 } else { text_width(it.keys, layout::TEXT) + 24.0 };
-            LABEL_X + text_width(&it.label, layout::TEXT) + keys + KEYS_RIGHT
+            let keys =
+                if it.keys.is_empty() { 0.0 } else { MENU_TEXT_WIDTH * text_width(it.keys, layout::TEXT) + KEYS_GAP };
+            LABEL_X + MENU_TEXT_WIDTH * text_width(&it.label, layout::TEXT) + keys + KEYS_RIGHT
         })
-        .fold(180.0f32, f32::max);
+        .fold(0.0f32, f32::max);
     let item = ui.work.metrics().menu_item;
     let height = item_top(items, items.len(), item) + MENU_PAD;
     let a = ui.area;
@@ -439,7 +449,10 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
     let panel = R::new(x, y, width, height);
     out.rect_a(R::new(x + 3.0, y + 3.0, width, height), 0x4000_0000, 0.0);
     out.rect(panel, th.bar);
-    out.outline(panel, th.menu_rim, 1.0, 0.0);
+    out.rect(R::new(x, y, width, HAIR), th.menu_rim);
+    out.rect(R::new(x, y + height - HAIR, width, HAIR), th.menu_rim);
+    out.rect(R::new(x, y, HAIR, height), th.menu_rim);
+    out.rect(R::new(x + width - HAIR, y, HAIR, height), th.menu_rim);
     out.hit(panel, Hit::Block);
     let open_sub = ui.menu.and_then(|m| m.sub);
     for (i, it) in items.iter().enumerate() {
@@ -1868,12 +1881,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn titles_follow_one_another_with_their_padding() {
+    fn titles_follow_one_another_edge_to_edge() {
         let b = title_boxes(R::new(0.0, 0.0, 1000.0, 24.0));
         assert_eq!(b.len(), 10);
-        assert_eq!(b[0].x, TITLE_START);
-        assert!((b[1].x - b[0].right()).abs() < 1e-3);
-        assert!(b[0].w > 2.0 * TITLE_PAD + 10.0 && b[0].w < 2.0 * TITLE_PAD + 30.0, "{:?}", b[0]);
+        // measured at 150 %: the first box from 5 px, the last to 795 px
+        assert!((b[0].x * 1.5 - 5.0).abs() < 1e-3 && (b[9].right() * 1.5 - 795.0).abs() < 1e-3);
+        for k in 1..10 {
+            assert!((b[k].x - b[k - 1].right()).abs() < 1e-3);
+        }
         assert!(
             zoom_position(crate::editor::MIN_ZOOM_STEP) == 0.0 && zoom_position(crate::editor::MAX_ZOOM_STEP) == 1.0
         );
@@ -1885,8 +1900,8 @@ mod tests {
         let measured = [23.0, 81.0, 142.0, 235.0, 352.0, 426.0, 503.0, 575.0, 644.0, 744.0];
         let b = title_boxes(R::new(0.0, 0.0, 1707.0, 24.0));
         for ((r, title), want) in b.iter().zip(menus::TITLES).zip(measured) {
-            let words = (r.x + (r.w - text_width(title, TITLE_TEXT)) / 2.0) * 1.5;
-            assert!((words - want).abs() <= 4.0, "{title}: {words} px, measured {want}");
+            let words = (r.x + TITLE_WORDS) * 1.5;
+            assert!((words - want).abs() <= 2.0, "{title}: {words} px, measured {want}");
         }
     }
 }

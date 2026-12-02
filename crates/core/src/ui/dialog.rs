@@ -199,7 +199,7 @@ const VECTOR_AA_NAMES: [&str; 4] = ["None", "Weak", "Middle", "Strong"];
 const VECTOR_AA_LIST: u8 = 113;
 
 /// How far dialogs stand above the middle of the area: half the window's title bar (measured).
-const DIALOG_LIFT: f32 = 18.0 / 1.5;
+pub(super) const DIALOG_LIFT: f32 = 18.0 / 1.5;
 
 const CONVERT_KINDS: [&str; 3] = ["Raster layer", "Vector layer", "Image material layer"];
 const CONVERT_EXPRESSIONS: [&str; 3] = ["Color", "Gray", "Monochrome"];
@@ -961,7 +961,7 @@ impl Dialog {
             return;
         }
         if let Dialog::Adjust(a) = self {
-            a.draw(out, area, area, th, field);
+            a.draw(out, area, th, field);
             return;
         }
         // a soft shadow, the frame, its title bar
@@ -2143,27 +2143,28 @@ fn preferences(
     };
     match page {
         0 => {
-            // the tools page (measured groups; not built: greyed)
-            group(out, 84.0, 214.0, "Switch tool temporarily");
-            check(out, 258.0, 123.0, true, "Switch tools while a tool's key is held", None);
-            label(out, 710.0, 174.0, "Length of keypress to switch tools:", false);
-            field_box(out, at(740.0, 155.0, 98.0, 37.0), "500");
-            out.text(at(888.0, 160.0, 40.0, 28.0), "ms", TEXT, th.text_disabled, Align::Left);
-            group(out, 242.0, 434.0, "Options");
-            label(out, 635.0, 279.0, "Minimum drag distance:", false);
-            field_box(out, at(650.0, 261.0, 98.0, 37.0), "3");
-            label(out, 635.0, 324.0, "Auto-scroll at edge of canvas:", false);
-            dropdown(out, at(650.0, 306.0, 285.0, 36.0), "Drag", None);
-            label(out, 635.0, 369.0, "Handle size:", false);
-            dropdown(out, at(650.0, 350.0, 120.0, 37.0), "Medium", None);
-            check(out, 258.0, 408.0, false, "Use fast view while navigating canvas", None);
-            group(out, 469.0, 650.0, "Brush/line");
-            check(out, 258.0, 508.0, true, "Brush size dragged on the canvas starts from its size", None);
-            check(out, 258.0, 547.0, true, "Show the brush size while it is dragged", None);
-            check(out, 258.0, 586.0, false, "Lower the pressure at stroke ends (finger or mouse)", None);
-            check(out, 258.0, 625.0, true, "Preview lines while Shift is held", None);
-            group(out, 678.0, 760.0, "Stroke preview");
-            check(out, 258.0, 709.0, true, "Show a stroke preview to reduce lag", None);
+            // the tools page (measured groups, their frames from 71, 229, 456 and 665 px down; not
+            // built: greyed)
+            group(out, 71.0, 202.0, "Switch tool temporarily");
+            check(out, 258.0, 110.0, true, "Switch tools while a tool's key is held", None);
+            label(out, 710.0, 161.0, "Length of keypress to switch tools:", false);
+            field_box(out, at(740.0, 142.0, 98.0, 37.0), "500");
+            out.text(at(888.0, 147.0, 40.0, 28.0), "ms", TEXT, th.text_disabled, Align::Left);
+            group(out, 229.0, 421.0, "Options");
+            label(out, 635.0, 266.0, "Minimum drag distance:", false);
+            field_box(out, at(650.0, 248.0, 98.0, 37.0), "3");
+            label(out, 635.0, 311.0, "Auto-scroll at edge of canvas:", false);
+            dropdown(out, at(650.0, 293.0, 285.0, 36.0), "Drag", None);
+            label(out, 635.0, 356.0, "Handle size:", false);
+            dropdown(out, at(650.0, 337.0, 120.0, 37.0), "Medium", None);
+            check(out, 258.0, 395.0, false, "Use fast view while navigating canvas", None);
+            group(out, 456.0, 638.0, "Brush/line");
+            check(out, 258.0, 495.0, true, "Brush size dragged on the canvas starts from its size", None);
+            check(out, 258.0, 534.0, true, "Show the brush size while it is dragged", None);
+            check(out, 258.0, 573.0, false, "Lower the pressure at stroke ends (finger or mouse)", None);
+            check(out, 258.0, 612.0, true, "Preview lines while Shift is held", None);
+            group(out, 665.0, 747.0, "Stroke preview");
+            check(out, 258.0, 696.0, true, "Show a stroke preview to reduce lag", None);
         }
         INTERFACE_PAGE => {
             // the interface's settings the app has
