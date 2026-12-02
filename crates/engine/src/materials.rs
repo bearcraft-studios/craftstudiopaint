@@ -567,8 +567,11 @@ fn draw_tip(id: u16) -> Vec<u8> {
             let (dx, dy) = (x - 0.5, y - 0.5);
             let r = (dx * dx + dy * dy).sqrt() * 2.0;
             let a = dy.atan2(dx);
-            let rays = (a * 2.0).cos().abs().powf(40.0) + (a * 2.0 + PI / 2.0).cos().abs().powf(40.0) * 0.5;
-            ((1.0 - r).max(0.0).powf(1.5) * (0.4 + rays) + (1.0 - r * 6.0).max(0.0)).min(1.0)
+            // four long thin rays and four short ones round a small bright middle, hardly a glow
+            let long = (a * 2.0).cos().abs().powf(60.0);
+            let short = (a * 2.0 + PI / 2.0).cos().abs().powf(80.0) * (1.0 - r * 1.8).max(0.0);
+            let fall = (1.0 - r).max(0.0);
+            (fall.powf(0.9) * (long + short) + fall.powf(4.0) * 0.12 + (1.0 - r * 7.0).max(0.0)).min(1.0)
         }),
         SOFT_GLOW => field(TIP_SIZE, |x, y| (1.0 - radius(x, y)).max(0.0).powf(1.8)),
         FEATHER => field(TIP_SIZE, |x, y| {
@@ -586,9 +589,9 @@ fn draw_tip(id: u16) -> Vec<u8> {
         }),
         LEAF_A | LEAF_B | LEAF_C => {
             let (w, curl) = match id {
-                LEAF_A => (0.28, 0.0),
-                LEAF_B => (0.2, 0.12),
-                _ => (0.34, -0.08),
+                LEAF_A => (0.36, 0.0),
+                LEAF_B => (0.3, 0.12),
+                _ => (0.4, -0.08),
             };
             field(TIP_SIZE, move |x, y| {
                 let t = (y - 0.08) / 0.84;
