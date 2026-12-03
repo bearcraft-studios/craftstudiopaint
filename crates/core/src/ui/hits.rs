@@ -140,6 +140,10 @@ pub enum Action {
     CropToSelection,
     /// The canvas window's bottom bar's tools folded away or back (the mouse sizes).
     FoldBar,
+    /// Window › Hide All Palettes (Tab): every dock column folded to its bar, or each back as it was.
+    HidePalettes,
+    /// Window › Command Bar: the command bar hidden or shown.
+    CommandBar,
     /// The text typed on the canvas kept, or called off.
     TextDone,
     TextCancel,

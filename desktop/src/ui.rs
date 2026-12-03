@@ -260,6 +260,7 @@ fn key_name(key: egui::Key) -> Option<&'static str> {
         Key::Enter => "Enter",
         Key::Delete => "Delete",
         Key::Backspace => "Backspace",
+        Key::Tab => "Tab",
         Key::Num0 => "0",
         Key::Num1 => "1",
         Key::Num2 => "2",

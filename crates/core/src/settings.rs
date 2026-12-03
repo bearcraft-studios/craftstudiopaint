@@ -160,12 +160,18 @@ fn num(v: Option<&Value>) -> Option<f64> {
 /// The palettes' layout: each column's width and whether it is collapsed, each booth's front tab
 /// and height.
 fn workspace_json(w: &Workspace) -> Value {
-    let side = |cols: &[crate::ui::layout::Column]| -> Value {
+    // with every palette hidden (Window › Hide All Palettes) each column keeps how it was
+    let kept: Vec<bool> = match &w.hidden {
+        Some(k) => k.iter().map(|(collapsed, _)| *collapsed).collect(),
+        None => w.left.iter().chain(&w.right).map(|c| c.collapsed).collect(),
+    };
+    let side = |cols: &[crate::ui::layout::Column], from: usize| -> Value {
         cols.iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(i, c)| {
                 json!({
                     "width": c.width,
-                    "collapsed": c.collapsed,
+                    "collapsed": kept.get(from + i).copied().unwrap_or(c.collapsed),
                     "booths": c.booths.iter().map(|b| json!({
                         "tabs": b.tabs.iter().map(|p| p.name()).collect::<Vec<_>>(),
                         "front": b.front,
@@ -175,12 +181,15 @@ fn workspace_json(w: &Workspace) -> Value {
             })
             .collect()
     };
-    json!({ "left": side(&w.left), "right": side(&w.right) })
+    json!({ "left": side(&w.left, 0), "right": side(&w.right, w.left.len()), "command_bar": w.command_bar })
 }
 
 /// The kept layout over workspace `w` (laid out afresh in its kind and sizes): only where its
 /// columns and booths are the same ones, so a layout of another version never misplaces anything.
 fn apply_workspace(w: &mut Workspace, v: &Value) {
+    if let Some(b) = v.get("command_bar").and_then(Value::as_bool) {
+        w.command_bar = b;
+    }
     let apply_side = |cols: &mut [crate::ui::layout::Column], list: Option<&Vec<Value>>| {
         let Some(list) = list else { return };
         if list.len() != cols.len() {

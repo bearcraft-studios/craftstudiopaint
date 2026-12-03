@@ -59,7 +59,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     let a = ui.area;
     out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
     menu_bar(&mut out, ui, f.menu_bar, th);
-    command_bar(&mut out, ui, e, t, f.command_bar, th);
+    if f.command_bar.h > 0.0 {
+        command_bar(&mut out, ui, e, t, f.command_bar, th);
+    }
     out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
     canvas_bars(&mut out, ui, e, &f, th);
     if f.tab_bar.h > 0.0 {
@@ -426,7 +428,7 @@ fn sub_view_menu(ui: &Ui) -> Vec<Item> {
 }
 
 /// What the File menu shows of the documents and the files used lately.
-fn file_info(ui: &Ui) -> menus::FileInfo {
+pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
     let shown = [
         layout::Palette::Tool,
         layout::Palette::ToolGroup,
@@ -446,7 +448,13 @@ fn file_info(ui: &Ui) -> menus::FileInfo {
     .into_iter()
     .filter(|p| ui.work.shows(*p))
     .collect();
-    menus::FileInfo { docs: ui.doc_count(), recent: ui.recent.clone(), shown }
+    menus::FileInfo {
+        docs: ui.doc_count(),
+        recent: ui.recent.clone(),
+        shown,
+        command_bar: ui.work.command_bar,
+        advanced: ui.advanced.is_some(),
+    }
 }
 
 /// The tab bar's measured colours (dark interface): the bar, a tab, the shown tab, a tab under the

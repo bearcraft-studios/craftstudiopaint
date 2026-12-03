@@ -89,6 +89,9 @@ pub struct FileInfo {
     pub recent: Vec<(String, String)>,
     /// The palettes shown (the Window menu ticks them).
     pub shown: Vec<crate::ui::layout::Palette>,
+    /// The command bar shows; the advanced tool settings window is open (the Window menu ticks them).
+    pub command_bar: bool,
+    pub advanced: bool,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -653,7 +656,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                     ],
                 ),
                 sep(),
-                off_on("Command Bar", ""),
+                checked("Command Bar", "", Action::CommandBar, true, files.command_bar),
                 off("Quick Access", ""),
                 sep(),
                 show("Tool", Palette::Tool),
@@ -661,7 +664,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 show("Tool Settings(P)", Palette::ToolSettings),
                 show("Tool Sliders(3)", Palette::ToolSlider),
                 show("Brush Size", Palette::BrushSize),
-                off("Advanced Tool Settings", ""),
+                checked("Advanced Tool Settings", "", Action::Advanced, true, files.advanced),
                 sep(),
                 show("Color Wheel", Palette::ColourWheel),
                 show("Color Slider", Palette::ColourSlider),
@@ -691,7 +694,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 sep(),
                 off_sub("Material"),
                 sep(),
-                off("Hide All Palettes", "Tab"),
+                item("Hide All Palettes", "Tab", Action::HidePalettes, true),
                 off("Hide Title Bar(J)", "Shift+Tab"),
                 off("Always Show Tab in Canvas(K)", ""),
                 off_sub("Palette dock"),
@@ -719,6 +722,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
     let k = key.to_ascii_uppercase();
     Some(match (ctrl, shift, alt, k.as_str()) {
         (true, false, false, "N") => Action::New,
+        (false, false, false, "TAB") => Action::HidePalettes,
         (true, false, false, "O") => Action::Open,
         (true, false, false, "W") => Action::Close,
         (true, false, false, "S") => Action::Save,

@@ -2244,6 +2244,66 @@ fn the_left_double_chevrons_fold_their_columns_to_a_bar() {
 }
 
 #[test]
+fn tab_hides_every_palette_and_brings_each_back_as_it_was() {
+    // measured at 150 %: Tab (Window › Hide All Palettes) folds the three left columns to three 21 px
+    // bars and the right strip to one at the window's edge, the dock beside it gone; the command bar and
+    // the canvas window's bars stay; Tab again puts each back as it was
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1492.5, 1.5, [0.0; 4]);
+    // the tool group's column folded beforehand stays folded afterwards
+    r.ui.work.left[1].collapsed = true;
+    let before = r.ui.work.clone();
+    let (canvas, bar) = (r.ui.canvas_rect(), r.ui.layout_frame().command_bar);
+    let before_zoom = r.e.view().zoom();
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Tab", false, false, false));
+    let f = r.ui.layout_frame();
+    for (k, (c, _)) in f.left.iter().enumerate() {
+        assert!((c.w * 1.5 - 21.0).abs() < 0.5, "left column {k}: {}", c.w * 1.5);
+    }
+    assert!((f.left.iter().map(|(c, s)| c.w + s.w).sum::<f32>() * 1.5 - 63.0).abs() < 8.0);
+    let right: f32 = f.right.iter().map(|(c, s)| c.w + s.w).sum();
+    assert!((right * 1.5 - 21.0).abs() < 0.5, "the right: {}", right * 1.5);
+    assert!(f.command_bar.h > 0.0 && f.command_bar.w > bar.w + 250.0, "{:?} {bar:?}", f.command_bar);
+    assert!(r.ui.canvas_rect().w > canvas.w + 250.0);
+    // the canvas keeps its zoom
+    let zoom = r.e.view().zoom();
+    assert!((zoom - before_zoom).abs() < 1e-4, "{zoom} {before_zoom}");
+    let shapes = r.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::DockChevronsRight, .. })));
+    assert!(!r.ui.hits.iter().any(|(_, h)| matches!(h, Hit::Tab { .. })), "no palette shows");
+    // its line in the Window menu does the same
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Tab", false, false, false));
+    assert_eq!(r.ui.work, before);
+    assert_eq!(r.ui.canvas_rect(), canvas);
+    r.ui.act(&mut r.e, &mut r.t, Action::HidePalettes);
+    assert!(r.ui.work.hidden.is_some());
+    r.ui.act(&mut r.e, &mut r.t, Action::HidePalettes);
+    assert_eq!(r.ui.work, before);
+}
+
+#[test]
+fn the_command_bar_hides_and_everything_moves_up() {
+    // measured at 150 %: Window › Command Bar unticked, the 47 px bar goes, the docks start under the
+    // menu bar as before and the canvas window grows by the bar (the canvas 23.5 px higher)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1492.5, 1.5, [0.0; 4]);
+    let (canvas, bar) = (r.ui.canvas_rect(), r.ui.layout_frame().command_bar);
+    assert!((bar.h * 1.5 - 47.0).abs() < 0.5);
+    r.ui.act(&mut r.e, &mut r.t, Action::CommandBar);
+    let f = r.ui.layout_frame();
+    assert_eq!(f.command_bar.h, 0.0);
+    let c = r.ui.canvas_rect();
+    assert!(((canvas.y - c.y) * 1.5 - 47.0).abs() < 0.5 && ((c.h - canvas.h) * 1.5 - 47.0).abs() < 0.5, "{c:?}");
+    assert!(!r.frame().shapes.is_empty());
+    assert!(!r.ui.hits.iter().any(|(_, h)| matches!(h, Hit::Act(Action::Cmd(crate::commands::Command::Undo)))));
+    let items = menus::items(8, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui));
+    let line = items.iter().find(|i| i.label == "Command Bar").expect("its line");
+    assert!(line.enabled && !line.checked);
+    r.ui.act(&mut r.e, &mut r.t, Action::CommandBar);
+    assert_eq!(r.ui.canvas_rect(), canvas);
+}
+
+#[test]
 fn the_single_dock_chevrons_fold_and_hide_as_measured() {
     // measured at 150 %: the tool group's column's single chevron (x 116-121) folds that column into
     // a strip of its palettes' icons about 66 px wide, its double chevron still at its left and the

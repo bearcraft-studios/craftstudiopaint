@@ -451,6 +451,8 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     }
     match scene {
         "light" => act(Action::Theme(ThemeKind::Light)),
+        "hide-palettes" => act(Action::HidePalettes),
+        "no-command-bar" => act(Action::CommandBar),
         "settings" => show(Palette::ToolSettings),
         "sizes" => show(Palette::BrushSize),
         "sliders" => show(Palette::ColourSlider),

@@ -46,6 +46,7 @@ object Input {
         KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "Enter"
         KeyEvent.KEYCODE_FORWARD_DEL -> "Delete"
         KeyEvent.KEYCODE_DEL -> "Backspace"
+        KeyEvent.KEYCODE_TAB -> "Tab"
         else -> null
     }
 }

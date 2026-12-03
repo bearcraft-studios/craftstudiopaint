@@ -2099,6 +2099,16 @@ impl Ui {
                 e.toggle_quick_mask();
             }
             Action::FoldBar => self.bar_folded = !self.bar_folded,
+            // the canvas keeps its zoom, its middle staying in the canvas window's (measured: the canvas
+            // at 100 %, centred in the wider window; 23.5 px higher without the command bar)
+            Action::HidePalettes => {
+                self.work.toggle_palettes();
+                e.set_viewport_keeping_view(self.viewport());
+            }
+            Action::CommandBar => {
+                self.work.command_bar = !self.work.command_bar;
+                e.set_viewport_keeping_view(self.viewport());
+            }
             Action::CropToSelection => {
                 if e.crop_to_selection() {
                     self.images.clear();

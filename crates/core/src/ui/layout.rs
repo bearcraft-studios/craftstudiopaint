@@ -321,6 +321,11 @@ pub struct Workspace {
     pub right: Vec<Column>,
     /// Interface Scaling Large is in effect (its inner rows grow less than the frame).
     pub large: bool,
+    /// The command bar shows (Window › Command Bar).
+    pub command_bar: bool,
+    /// Window › Hide All Palettes is in effect: every column folded to its bar, each one's folding
+    /// before it (left, then right) kept to put back.
+    pub hidden: Option<Vec<(bool, bool)>>,
 }
 
 /// The tool group column's booths (as measured: the colour wheel and colour set booths keep
@@ -379,6 +384,8 @@ impl Workspace {
                     ),
                 ],
                 large: false,
+                command_bar: true,
+                hidden: None,
             },
             LayoutKind::Tablet => {
                 let mut group = tool_group_column(209.0);
@@ -399,7 +406,34 @@ impl Workspace {
                         booths: vec![Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None)],
                     }],
                     large: false,
+                    command_bar: true,
+                    hidden: None,
                 }
+            }
+        }
+    }
+
+    /// Window › Hide All Palettes (Tab): every column folds to its bar as its double chevron folds
+    /// it (measured: the three left columns three 21 px bars, the right strip one at the window's
+    /// edge with the dock beside it gone, the command bar and the canvas window's bars staying);
+    /// again, each one as it was.
+    pub fn toggle_palettes(&mut self) {
+        let columns = self.left.iter_mut().chain(self.right.iter_mut());
+        match self.hidden.take() {
+            Some(kept) => {
+                for (c, (collapsed, strip)) in columns.zip(kept) {
+                    c.collapsed = collapsed;
+                    c.strip = strip;
+                }
+            }
+            None => {
+                let mut kept = Vec::new();
+                for c in columns {
+                    kept.push((c.collapsed, c.strip));
+                    c.collapsed = true;
+                    c.strip = false;
+                }
+                self.hidden = Some(kept);
             }
         }
     }
@@ -510,7 +544,9 @@ pub fn frame(w: &Workspace, area: R, tabs: bool) -> Frame {
         right.push((c, s));
         rest = r;
     }
-    let (command_bar, r) = rest.split_top(m.command_bar);
+    // measured: the command bar gone (Window › Command Bar), the docks and canvas window move up to
+    // the line under the menu bar
+    let (command_bar, r) = rest.split_top(if w.command_bar { m.command_bar } else { 0.0 });
     let (_, window) = r.split_top(COMMAND_LINE);
     let (tab_bar, window) = window.split_top(if tabs { TAB_BAR } else { 0.0 });
     let (bottom_bar, r) = window.split_bottom(m.bottom_bar);
