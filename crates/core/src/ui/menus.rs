@@ -92,6 +92,8 @@ pub struct FileInfo {
     /// The command bar shows; the advanced tool settings window is open (the Window menu ticks them).
     pub command_bar: bool,
     pub advanced: bool,
+    /// The documents' tab bar kept with one document open (the Window menu ticks it).
+    pub always_tabs: bool,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -696,7 +698,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 sep(),
                 item("Hide All Palettes", "Tab", Action::HidePalettes, true),
                 off("Hide Title Bar(J)", "Shift+Tab"),
-                off("Always Show Tab in Canvas(K)", ""),
+                checked("Always Show Tab in Canvas(K)", "", Action::AlwaysTabs, true, files.always_tabs),
                 off_sub("Palette dock"),
             ]
         }

@@ -2282,6 +2282,23 @@ fn tab_hides_every_palette_and_brings_each_back_as_it_was() {
 }
 
 #[test]
+fn the_tab_bar_can_show_with_one_document() {
+    // Window › Always Show Tab in Canvas: the documents' tab bar (30 px at 150 %) over the canvas window
+    // with one document open too; again, gone
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1492.5, 1.5, [0.0; 4]);
+    assert_eq!(r.ui.layout_frame().tab_bar.h, 0.0);
+    r.ui.act(&mut r.e, &mut r.t, Action::AlwaysTabs);
+    assert!((r.ui.layout_frame().tab_bar.h * 1.5 - 30.0).abs() < 0.5);
+    r.frame();
+    assert!(r.ui.hits.iter().any(|(_, h)| *h == Hit::Act(Action::SwitchDoc(0))), "its one tab");
+    let items = menus::items(8, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui));
+    assert!(items.iter().any(|i| i.label == "Always Show Tab in Canvas(K)" && i.enabled && i.checked));
+    r.ui.act(&mut r.e, &mut r.t, Action::AlwaysTabs);
+    assert_eq!(r.ui.layout_frame().tab_bar.h, 0.0);
+}
+
+#[test]
 fn the_command_bar_hides_and_everything_moves_up() {
     // measured at 150 %: Window › Command Bar unticked, the 47 px bar goes, the docks start under the
     // menu bar as before and the canvas window grows by the bar (the canvas 23.5 px higher)

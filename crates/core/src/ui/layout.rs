@@ -323,6 +323,8 @@ pub struct Workspace {
     pub large: bool,
     /// The command bar shows (Window › Command Bar).
     pub command_bar: bool,
+    /// The documents' tab bar shows with one document open too (Window › Always Show Tab in Canvas).
+    pub always_tabs: bool,
     /// Window › Hide All Palettes is in effect: every column folded to its bar, each one's folding
     /// before it (left, then right) kept to put back.
     pub hidden: Option<Vec<(bool, bool)>>,
@@ -385,6 +387,7 @@ impl Workspace {
                 ],
                 large: false,
                 command_bar: true,
+                always_tabs: false,
                 hidden: None,
             },
             LayoutKind::Tablet => {
@@ -407,6 +410,7 @@ impl Workspace {
                     }],
                     large: false,
                     command_bar: true,
+                    always_tabs: false,
                     hidden: None,
                 }
             }

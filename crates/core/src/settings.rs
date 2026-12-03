@@ -181,7 +181,12 @@ fn workspace_json(w: &Workspace) -> Value {
             })
             .collect()
     };
-    json!({ "left": side(&w.left, 0), "right": side(&w.right, w.left.len()), "command_bar": w.command_bar })
+    json!({
+        "left": side(&w.left, 0),
+        "right": side(&w.right, w.left.len()),
+        "command_bar": w.command_bar,
+        "always_tabs": w.always_tabs,
+    })
 }
 
 /// The kept layout over workspace `w` (laid out afresh in its kind and sizes): only where its
@@ -189,6 +194,9 @@ fn workspace_json(w: &Workspace) -> Value {
 fn apply_workspace(w: &mut Workspace, v: &Value) {
     if let Some(b) = v.get("command_bar").and_then(Value::as_bool) {
         w.command_bar = b;
+    }
+    if let Some(b) = v.get("always_tabs").and_then(Value::as_bool) {
+        w.always_tabs = b;
     }
     let apply_side = |cols: &mut [crate::ui::layout::Column], list: Option<&Vec<Value>>| {
         let Some(list) = list else { return };

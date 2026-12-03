@@ -144,6 +144,8 @@ pub enum Action {
     HidePalettes,
     /// Window › Command Bar: the command bar hidden or shown.
     CommandBar,
+    /// Window › Always Show Tab in Canvas: the documents' tab bar kept with one document too.
+    AlwaysTabs,
     /// The text typed on the canvas kept, or called off.
     TextDone,
     TextCancel,

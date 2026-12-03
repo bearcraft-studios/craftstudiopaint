@@ -454,6 +454,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         shown,
         command_bar: ui.work.command_bar,
         advanced: ui.advanced.is_some(),
+        always_tabs: ui.work.always_tabs,
     }
 }
 

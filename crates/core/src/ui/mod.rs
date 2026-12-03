@@ -684,7 +684,7 @@ impl Ui {
 
     /// The window's parts as they stand (the tab bar while several documents are open).
     pub(crate) fn layout_frame(&self) -> layout::Frame {
-        layout::frame(&self.work, self.area, self.tabs.len() > 1)
+        layout::frame(&self.work, self.area, self.tabs.len() > 1 || self.work.always_tabs)
     }
 
     // ---- several documents ----
@@ -2107,6 +2107,10 @@ impl Ui {
             }
             Action::CommandBar => {
                 self.work.command_bar = !self.work.command_bar;
+                e.set_viewport_keeping_view(self.viewport());
+            }
+            Action::AlwaysTabs => {
+                self.work.always_tabs = !self.work.always_tabs;
                 e.set_viewport_keeping_view(self.viewport());
             }
             Action::CropToSelection => {
