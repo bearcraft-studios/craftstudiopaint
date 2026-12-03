@@ -251,6 +251,26 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             });
             return;
         }
+        // the colour settings dialog with another round button chosen (S, then L), on a typed colour
+        "colour-settings-s" | "colour-settings-l" => {
+            let axis = if scene == "colour-settings-s" { 1 } else { 6 };
+            session.with_editor(|e| e.set_palette_colour(Some(0x3366CC)));
+            session.with_ui(|ui, e, t| {
+                ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette);
+                ui.pick_popup(e, t, 7);
+                ui.act(e, t, craftstudiopaint_core::ui::Action::PickAxis(axis));
+            });
+            return;
+        }
+        // its ways' list open
+        "colour-settings-ways" => {
+            session.with_ui(|ui, e, t| {
+                ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette);
+                ui.pick_popup(e, t, 7);
+                ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::PickWays);
+            });
+            return;
+        }
         "layer-palette-list" => {
             session.with_ui(|ui, e, t| ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette));
             return;

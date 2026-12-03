@@ -81,6 +81,11 @@ pub enum Action {
     /// The colour settings dialog's way of picking (0 the square and bar, 1 the ring, 2 the disc, 3
     /// the colour set's tiles, 4 the history's).
     PickWay(u8),
+    /// The colour settings dialog's round button: what its bar shows (0 H, 1 S, 2 V, 3 R, 4 G, 5 B,
+    /// 6 L, 7 a, 8 b).
+    PickAxis(u8),
+    /// The colour settings dialog's eyedropper: the next press on the canvas takes its colour.
+    PickDropper,
     /// The view turned to this many degrees.
     RotateTo(i16),
     Layer(LayerAction),
@@ -295,6 +300,8 @@ pub enum ChoiceId {
     Interp,
     /// The layer palette's palette colour.
     LayerPalette,
+    /// The colour settings dialog's list of its ways of picking.
+    PickWays,
 }
 
 /// A checkbox.
@@ -408,6 +415,12 @@ pub enum Hit {
         side: Side,
         col: u8,
     },
+    /// The tool group's column's single chevron: the column folded into a strip of its palettes'
+    /// icons, or opened again (measured).
+    Fold {
+        side: Side,
+        col: u8,
+    },
     /// A collapsed column's icon: opens it with that palette in front.
     StripIcon {
         side: Side,
@@ -487,6 +500,8 @@ pub enum Hit {
     PickDisc,
     PickValue,
     PickTile(u16),
+    /// Anywhere outside the colour settings dialog while its eyedropper is on.
+    PickScreen,
 }
 
 impl Hit {
@@ -512,6 +527,7 @@ impl Hit {
                 | Hit::PickRing
                 | Hit::PickDisc
                 | Hit::PickValue
+                | Hit::PickScreen
         )
     }
 }

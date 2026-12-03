@@ -364,6 +364,78 @@ fn the_colour_settings_other_ways_pick_colours_as_measured() {
 }
 
 #[test]
+fn the_colour_settings_round_buttons_show_their_own_square_and_bar() {
+    use crate::ui::dialog::ColourPick;
+    let near =
+        |a: u32, b: u32| (0..3).all(|k| (((a >> (8 * k)) & 0xFF) as i32 - ((b >> (8 * k)) & 0xFF) as i32).abs() <= 6);
+    // measured on #3366CC: each button's square's corners and its bar's ends
+    let mut c = ColourPick::new(0x3366CC, crate::ui::ColourTarget::Palette, None);
+    let corners = |c: &ColourPick| [c.square_colour(0.0, 0.0), c.square_colour(1.0, 0.0), c.square_colour(0.0, 1.0)];
+    c.axis = 1; // S: the hue across, value up, at S 0.75
+    let [tl, tr, bl] = corners(&c);
+    assert!(near(tl, 0xFF4040) && near(tr, 0xFF4040) && near(bl, 0x000000), "{tl:06X} {tr:06X} {bl:06X}");
+    assert!(near(c.bar_colour(0.0), 0x0044CC) && near(c.bar_colour(1.0), 0xCCCCCC));
+    c.axis = 3; // R: green across, blue up
+    let [tl, tr, bl] = corners(&c);
+    assert!(near(tl, 0x3300FF) && near(tr, 0x33FFFF) && near(bl, 0x330000), "{tl:06X} {tr:06X} {bl:06X}");
+    assert!(near(c.bar_colour(0.0), 0xFF66CC) && near(c.bar_colour(1.0), 0x0066CC));
+    c.axis = 6; // L: a* across, b* up, at L* 44 (clipped to sRGB)
+    assert!(near(c.square_colour(0.5, 0.5), 0x676969), "{:06X}", c.square_colour(0.5, 0.5));
+    assert!(near(c.square_colour(1.0, 0.0), 0xFF0000) && near(c.square_colour(0.0, 1.0), 0x0093FF));
+    c.axis = 7; // a: L* across, b* up
+    // (inside the sRGB range; past it the reference keeps more lightness than a plain clip: left)
+    assert!(near(c.square_colour(1.0, 0.0), 0xFFF200) && near(c.square_colour(0.0, 1.0), 0x001BC2));
+    // the marker sits on the colour, and a press there keeps it
+    for axis in 0..9 {
+        let mut c = ColourPick::new(0x3366CC, crate::ui::ColourTarget::Palette, None);
+        c.axis = axis;
+        let ((x, y), t) = c.places();
+        c.press_square(x, y);
+        c.press_bar(t);
+        assert!(near(c.colour, 0x3366CC), "axis {axis}: {:06X}", c.colour);
+    }
+    // in the dialog: a round button changes the bar, its picture made from the colour
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    r.click(Hit::PopupItem(7));
+    r.click(Hit::Act(Action::PickAxis(4)));
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Image { id, .. } if *id == images::PICK_AXIS_SQUARE)));
+    let bar = r.rect(Hit::PickHue);
+    let top = (bar.x + bar.w - 2.0, bar.y + 0.5);
+    r.drag(top, top);
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!(c.axis, 4);
+    assert!((c.colour >> 8) & 0xFF > 250, "{:06X}", c.colour);
+    // the swatch keeps the colour it opened with in its top half
+    assert_eq!(c.start, r.e.colour().rgb_hex() & 0xFF_FFFF);
+}
+
+#[test]
+fn the_colour_settings_eyedropper_and_ways_list_work() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    r.click(Hit::PopupItem(7));
+    // the ways' list: the five ways, the shown one lit; a line shows its way
+    r.click(Hit::Choice(ChoiceId::PickWays));
+    let p = r.ui.popup.clone().expect("the ways' list");
+    assert_eq!((p.items.len(), p.selected), (5, Some(0)));
+    r.click(Hit::PopupItem(2));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ColourPick(c)) if c.way == 2));
+    // the eyedropper: a press on the canvas outside the dialog takes the colour there (white paper)
+    r.click(Hit::Act(Action::PickDropper));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ColourPick(c)) if c.dropper && c.colour == 0x000000));
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area);
+    let canvas = r.e.to_screen().apply(Vec2::new(20.0, 20.0));
+    let d = r.ui.density;
+    let (x, y) = (canvas.x / d, canvas.y / d);
+    assert!(!dialog.contains(x, y), "the point is outside the dialog");
+    r.click_at(x, y);
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!((c.colour, c.dropper), (0xFFFFFF, false));
+}
+
+#[test]
 fn the_icon_colour_swatch_opens_the_colour_settings_and_comes_back() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.dialog = Some(Dialog::ToolProps(crate::ui::dialog::ToolProps {
@@ -2069,6 +2141,53 @@ fn the_dock_headers_carry_their_chevrons_as_measured() {
     assert!(
         f.shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::DockChevronsLeft, x, .. } if *x * 1.5 > 2500.0))
     );
+}
+
+#[test]
+fn the_single_dock_chevrons_fold_and_hide_as_measured() {
+    // measured at 150 %: the tool group's column's single chevron (x 116-121) folds that column into
+    // a strip of its palettes' icons about 66 px wide, its double chevron still at its left and the
+    // single one where it was, pointing in; pressed again it opens; the right strip's single chevron
+    // hides the dock beside it (the strip stays) and shows it again
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1492.5, 1.5, [0.0; 4]);
+    let press = |r: &mut Rig, x: f32, y: f32| {
+        r.frame();
+        assert!(r.click_at(x, y), "a press at {x},{y}");
+    };
+    let group_col =
+        r.ui.work
+            .left
+            .iter()
+            .position(|c| c.booths.iter().any(|b| b.tabs.contains(&crate::ui::layout::Palette::ToolGroup)));
+    let group_col = group_col.expect("the tool group's column");
+    let wide = r.ui.work.left[group_col].width;
+    press(&mut r, 119.0, 34.0 * 1.5);
+    assert!(r.ui.work.left[group_col].collapsed && r.ui.work.left[group_col].strip, "folded into its strip");
+    // the strip: its seven palettes' icons, about 66 px wide
+    let strip_w = r.ui.work.left[group_col].shown_width(&r.ui.work.metrics()) * 1.5;
+    assert!((strip_w - 66.0).abs() < 6.0, "{strip_w}");
+    let icons = r.frame().shapes.len();
+    assert!(icons > 0);
+    let shown = r.ui.hits.iter().filter(|(_, h)| matches!(h, Hit::StripIcon { side: Side::Left, .. })).count();
+    assert_eq!(shown, 7);
+    assert!(wide > 150.0, "{wide}");
+    let f = r.frame();
+    let glyph_at = |icon: Icon| {
+        f.shapes.iter().any(|s| {
+            matches!(s, Shape::Glyph { icon: i, x, w, y, .. }
+            if *i == icon && *y < 45.0 && ((x + w / 2.0) * 1.5 - 119.5).abs() < 4.0)
+        })
+    };
+    assert!(glyph_at(Icon::DockChevronRight), "the single chevron pointing in where it was");
+    press(&mut r, 119.0, 34.0 * 1.5);
+    assert!(!r.ui.work.left[group_col].collapsed, "open again");
+    // the right strip's single chevron
+    let dock = r.ui.work.right.iter().position(|c| !c.booths.is_empty()).expect("the right dock");
+    press(&mut r, 2505.0, 34.0 * 1.5);
+    assert!(r.ui.work.right[dock].collapsed);
+    press(&mut r, 2505.0, 34.0 * 1.5);
+    assert!(!r.ui.work.right[dock].collapsed);
 }
 
 #[test]

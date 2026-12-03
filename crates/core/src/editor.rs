@@ -735,19 +735,30 @@ impl Editor {
     /// Takes the colour shown at screen point `at` as the main colour; false off the canvas or
     /// where nothing shows.
     pub fn pick_colour(&mut self, at: Vec2) -> bool {
-        let Some(p) = self.screen_to_canvas(at) else { return false };
+        match self.colour_under(at) {
+            Some(rgb) => {
+                self.set_colour(Rgba::from_rgb_hex(rgb));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The canvas's colour (`0xRRGGBB`) under screen point `at`, as the layers show it over the
+    /// paper; none off the canvas or where nothing shows.
+    pub fn colour_under(&mut self, at: Vec2) -> Option<u32> {
+        let p = self.screen_to_canvas(at)?;
         let (w, h) = self.canvas_size();
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
-            return false;
+            return None;
         }
         self.flush();
         let [r, g, b, a] = self.composite.picture().pixel(p.x as u32, p.y as u32);
         if a == 0 {
-            return false;
+            return None;
         }
-        let un = |v: u8| (f32::from(v) / f32::from(a)).min(1.0);
-        self.set_colour(Rgba::new(un(r), un(g), un(b), 1.0));
-        true
+        let un = |v: u8| ((f32::from(v) / f32::from(a)).min(1.0) * 255.0).round() as u32;
+        Some(un(r) << 16 | un(g) << 8 | un(b))
     }
 
     /// A new document in place of this one: its history gone, its top layer chosen, the view

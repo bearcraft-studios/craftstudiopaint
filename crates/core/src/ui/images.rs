@@ -25,6 +25,10 @@ pub const PICK_HUE: u64 = 16;
 pub const PICK_RING: u64 = 17;
 pub const PICK_DISC: u64 = 18;
 pub const PICK_VALUE: u64 = 19;
+/// The square and bar for the other round buttons (S, V, R, G, B, L, a, b), made from the dialog's
+/// colour and button.
+pub const PICK_AXIS_SQUARE: u64 = 20;
+pub const PICK_AXIS_BAR: u64 = 21;
 /// The navigator's preview of the whole canvas.
 pub const NAVIGATOR: u64 = 3;
 /// The tool settings palette's stroke preview of the sub tool in hand.
@@ -75,6 +79,8 @@ pub struct Images {
     made: HashMap<u64, UiImage>,
     /// The settings the export preview's picture is made with.
     export: Option<crate::files::ExportOptions>,
+    /// The colour settings dialog its other round buttons' pictures are made from.
+    pick: Option<super::dialog::ColourPick>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +116,11 @@ impl Images {
         self.export = options;
     }
 
+    /// The colour settings dialog the round buttons' pictures are made from (none: it isn't open).
+    pub fn set_pick(&mut self, pick: Option<super::dialog::ColourPick>) {
+        self.pick = pick;
+    }
+
     /// Whether picture `id` is made at `version` (as `want` named it).
     pub fn has(&self, id: u64, version: u64) -> bool {
         self.made.get(&id).is_some_and(|m| m.version == version)
@@ -138,6 +149,22 @@ impl Images {
         }
         let rgba = if id == EXPORT_PREVIEW {
             export_preview(e, self.export.as_ref()?, want.width, want.height)
+        } else if id == PICK_AXIS_SQUARE || id == PICK_AXIS_BAR {
+            let c = self.pick.as_ref()?;
+            let (w, h) = (want.width.max(1), want.height.max(1));
+            let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+            for y in 0..h {
+                let ty = (y as f32 + 0.5) / h as f32;
+                for x in 0..w {
+                    let rgb = if id == PICK_AXIS_SQUARE {
+                        c.square_colour((x as f32 + 0.5) / w as f32, ty)
+                    } else {
+                        c.bar_colour(ty)
+                    };
+                    out.extend_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255]);
+                }
+            }
+            out
         } else {
             make(id, want, e)?
         };

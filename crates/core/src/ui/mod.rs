@@ -995,6 +995,7 @@ impl Ui {
                             | Hit::PopupItem(_)
                             | Hit::Tab { .. }
                             | Hit::Collapse { .. }
+                            | Hit::Fold { .. }
                             | Hit::StripIcon { .. }
                             | Hit::Scroll(_)
                             | Hit::MainColour
@@ -1526,6 +1527,18 @@ impl Ui {
             }
             Hit::Collapse { side, col } => {
                 if let Some(c) = self.work.column_mut(side, col) {
+                    // the tool group's column collapses to its header alone (measured in the tablet
+                    // interface), whatever its single chevron did before
+                    if c.booths.iter().any(|b| b.tabs.contains(&layout::Palette::ToolGroup)) {
+                        c.strip = false;
+                    }
+                    c.collapsed = !c.collapsed;
+                }
+                self.sync_viewport(e);
+            }
+            Hit::Fold { side, col } => {
+                if let Some(c) = self.work.column_mut(side, col) {
+                    c.strip = true;
                     c.collapsed = !c.collapsed;
                 }
                 self.sync_viewport(e);
@@ -1969,6 +1982,16 @@ impl Ui {
             Action::PickWay(k) => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
                     c.way = k.min(4);
+                }
+            }
+            Action::PickAxis(k) => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.axis = k.min(8);
+                }
+            }
+            Action::PickDropper => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.dropper = !c.dropper;
                 }
             }
             Action::SubCheckAll => {
@@ -2985,14 +3008,30 @@ impl Ui {
             Hit::ColourSquare => e.set_colour(Rgba::from_hsv(self.hue, tx, 1.0 - ty, 1.0)),
             Hit::PickSquare => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
-                    c.set_hsv(c.hsv.0, tx, 1.0 - ty);
+                    // the ring's square is always saturation across and value down
+                    if c.way == 1 {
+                        c.set_hsv(c.hsv.0, tx, 1.0 - ty);
+                    } else {
+                        c.press_square(tx, ty);
+                    }
                 }
             }
             Hit::PickHue => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
-                    // red at the foot, the hues rising up the bar (measured)
-                    c.set_hsv((1.0 - ty) * 360.0, c.hsv.1, c.hsv.2);
+                    c.press_bar(ty);
                 }
+            }
+            Hit::PickScreen => {
+                // the eyedropper: the canvas's colour under the press, then it is off again
+                let d = self.density;
+                let under = e.colour_under(Vec2::new(x * d, y * d));
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    if let Some(rgb) = under {
+                        c.set_rgb(rgb);
+                    }
+                    c.dropper = false;
+                }
+                self.press = None;
             }
             Hit::PickRing | Hit::PickDisc => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
@@ -3324,6 +3363,14 @@ impl Ui {
             | ChoiceId::AdjustList(_)
             | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
+            ChoiceId::PickWays => {
+                // measured: the five ways by name, the one shown lit
+                let way = match self.dialog.as_ref() {
+                    Some(Dialog::ColourPick(c)) => Some(usize::from(c.way)),
+                    _ => None,
+                };
+                (dialog::PICK_WAYS.iter().map(|w| (*w).to_owned()).collect(), way)
+            }
             ChoiceId::ColourSet => {
                 let c = e.colours();
                 (c.sets.iter().map(|s| s.name.clone()).collect(), Some(c.current))
@@ -3337,6 +3384,11 @@ impl Ui {
 
     fn choose(&mut self, e: &mut Editor, id: ChoiceId, i: usize) {
         match id {
+            ChoiceId::PickWays => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.way = (i.min(4)) as u8;
+                }
+            }
             ChoiceId::Prop(item) if item == craftstudiopaint_engine::optools::item::FONT => {
                 if let Some(f) = craftstudiopaint_engine::fonts::faces().get(i) {
                     panels::set_text_font(e, &f.info.postscript);

@@ -120,11 +120,20 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 let (hue, s, v) = c.hsv;
                 let sq = if c.way == 1 { w.inner } else { square };
                 let mut pictures = [0u64; 5];
-                if c.way <= 1 {
-                    pictures[0] = ui.images.want(PICK_SQUARE, sq.w, sq.h, ui.density, (hue * 10.0) as u64, hue);
-                }
-                if c.way == 0 {
-                    pictures[1] = ui.images.want(PICK_HUE, bar.w, bar.h, ui.density, 1, 0.0);
+                if c.way == 0 && c.axis > 0 {
+                    // the other round buttons' square and bar, made from the dialog's colour
+                    use super::images::{PICK_AXIS_BAR, PICK_AXIS_SQUARE};
+                    let key = u64::from(c.axis) << 32 | u64::from(c.colour) << 4 | 1;
+                    ui.images.set_pick(Some(super::dialog::ColourPick { back: None, ..(**c).clone() }));
+                    pictures[0] = ui.images.want(PICK_AXIS_SQUARE, sq.w, sq.h, ui.density, key, 0.0);
+                    pictures[1] = ui.images.want(PICK_AXIS_BAR, bar.w, bar.h, ui.density, key ^ 2, 0.0);
+                } else {
+                    if c.way <= 1 {
+                        pictures[0] = ui.images.want(PICK_SQUARE, sq.w, sq.h, ui.density, (hue * 10.0) as u64, hue);
+                    }
+                    if c.way == 0 {
+                        pictures[1] = ui.images.want(PICK_HUE, bar.w, bar.h, ui.density, 1, 0.0);
+                    }
                 }
                 if c.way == 1 {
                     let band = super::dialog::PICK_RING_BAND;
@@ -1797,8 +1806,20 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     if desktop_strip && let Some((k, dock)) = beside {
         strip_chevrons(out, side, k as u8, dock.collapsed, head, th);
     }
+    let holds_group = col.booths.iter().any(|b| b.tabs.contains(&layout::Palette::ToolGroup));
     if col.collapsed {
-        if !desktop_strip && beside.is_none() {
+        if side == Side::Left && holds_group && col.strip {
+            // measured: the tool group's column folded by its single chevron into a strip of its
+            // palettes' icons, its double chevron still at its left and the single one where it was,
+            // pointing in; either opens it again
+            let px = 1.0 / 1.5;
+            let b = R::new(head.x, head.y, 20.0 * px, head.h);
+            out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
+            out.hit(b, collapse);
+            let one = R::new(head.x + 44.0 * px, head.y, 20.0 * px, head.h);
+            out.icon(one, Icon::DockChevronRight, DOCK_CHEVRON, th.icon_disabled);
+            out.hit(one, Hit::Fold { side, col: c });
+        } else if !desktop_strip && beside.is_none() {
             // expand: towards the canvas
             let icon = if side == Side::Left { Icon::DockChevronsRight } else { Icon::DockChevronsLeft };
             let b = R::new(head.x, head.y, head.w.min(24.0), head.h);
@@ -1813,17 +1834,17 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     }
     // measured at 150 %: a left column's double chevron 10 px in from its left (ink 13 x 12 px, 1.3
     // px lines, dim), its grip's middle 9 px in from its right (three 1 px lines 3 px apart, 18 px
-    // tall); the tool group's column a single chevron 54 px in too (its own action not measured: it
-    // collapses the column as the double one does); a right dock's grip 8.5 px in from its left
+    // tall); the tool group's column a single chevron 54 px in too (measured: it folds the column into
+    // a strip of its palettes' icons); a right dock's grip 8.5 px in from its left
     let px = 1.0 / 1.5;
     if side == Side::Left {
         let b = R::new(head.x, head.y, 20.0 * px, head.h);
         out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
         out.hit(b, collapse);
-        if col.booths.iter().any(|b| b.tabs.contains(&layout::Palette::ToolGroup)) {
+        if holds_group {
             let one = R::new(head.x + 44.0 * px, head.y, 20.0 * px, head.h);
             out.icon(one, Icon::DockChevronLeft, DOCK_CHEVRON, th.icon_disabled);
-            out.hit(one, collapse);
+            out.hit(one, Hit::Fold { side, col: c });
         }
         grip(out, head, head.right() - 12.0 * px, ui.density);
     } else {
@@ -1874,7 +1895,8 @@ const DOCK_CHEVRON: f32 = 16.0;
 
 /// The desktop's right strip's header: the dock beside it's single chevron 13 px in from the strip's
 /// header's left and its double one 11 px in from its right (measured at 150 %), both pointing out while the
-/// dock is open, in while it is collapsed; each collapses or opens that dock.
+/// dock is open, in while it is hidden; each hides or shows that dock (measured for the single one: the
+/// dock's column gone, the strip staying).
 fn strip_chevrons(out: &mut Out, side: Side, dock: u8, collapsed: bool, head: R, th: &Theme) {
     let px = 1.0 / 1.5;
     let hit = Hit::Collapse { side, col: dock };
