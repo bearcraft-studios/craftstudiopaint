@@ -296,10 +296,10 @@ const HEIGHT_RISE: f32 = 9.5;
 const HEIGHT_PAPER: f32 = 0.75;
 const HEIGHT_SHIFT: f32 = 0.2;
 
-/// How far the texture's brightness moves the paper at its ends (fitted: the bleeding ink's paper at
-/// brightness 69 and contrast -71, inverted, holds its stroke to 0.847 at density 72, where a
-/// brightness taken whole would leave it white).
-const BRIGHTNESS_SHIFT: f32 = 0.41;
+/// How far the texture's brightness moves the paper at its ends (fitted: the bleeding ink's cloud
+/// paper, 0.74 on average, at brightness 69 and contrast -71, inverted, holds its stroke to 0.847 at
+/// density 72, where a brightness taken whole would leave it white).
+const BRIGHTNESS_SHIFT: f32 = 0.52;
 
 /// The paper value with the texture's brightness and contrast (-100..100 each), inverted and
 /// emphasised as asked.
@@ -545,8 +545,8 @@ mod tests {
             assert_eq!(texture(m, 0.0, 1.0, 1.0), 0.0, "{m:?}");
         }
         assert_eq!(adjust_paper(0.2, 0.0, 0.0, true, false), 0.8);
-        // the brightness moves the paper by 0.41 of its value (fitted)
-        assert!((adjust_paper(0.5, 50.0, 0.0, false, false) - 0.705).abs() < 1e-3);
+        // the brightness moves the paper by 0.52 of its value (fitted)
+        assert!((adjust_paper(0.5, 50.0, 0.0, false, false) - 0.76).abs() < 1e-3);
         assert!(adjust_paper(0.6, 0.0, 100.0, false, false) > 0.9);
     }
 
@@ -614,9 +614,9 @@ mod tests {
 
     #[test]
     fn a_bright_paper_moves_by_part_of_its_brightness() {
-        // fitted: the bleeding ink's inverted cloud paper (0.518 inverted on average) at brightness
-        // 69 and contrast -71 sits at 0.7875, holding a multiplied stroke to 0.847 at density 72
-        let t = adjust_paper(0.482, 69.0, -71.0, true, false);
+        // fitted: the bleeding ink's cloud paper (0.738 on average, 0.262 inverted) at brightness 69
+        // and contrast -71 sits at 0.7875, holding a multiplied stroke to 0.847 at density 72
+        let t = adjust_paper(0.738, 69.0, -71.0, true, false);
         assert!((t - 0.7875).abs() < 0.01, "{t}");
         assert!((texture(TextureMode::Multiply, 1.0, t, 0.72) - 0.847).abs() < 0.01);
         // no brightness or contrast: as it is

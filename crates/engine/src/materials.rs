@@ -7,8 +7,10 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// A tip picture's side, pixels.
 pub const TIP_SIZE: usize = 128;
-/// A paper's side, pixels.
+/// The side, pixels, of a paper brought in from another app's picture.
 pub const PAPER_SIZE: usize = 256;
+/// The most pixels a paper's side may have.
+pub const MOST_PAPER_SIDE: usize = 4096;
 
 /// The tip pictures, by index (a sub tool's tip lists these).
 pub mod tip {
@@ -239,19 +241,31 @@ impl TipImage {
     }
 }
 
-/// A paper texture that tiles.
+/// A paper texture that tiles: a square of its own side.
 #[derive(Debug)]
 pub struct PaperImage {
+    side: usize,
     pixels: Vec<u8>,
 }
 
 impl PaperImage {
+    /// A paper from its pixels, row by row: none unless they make a square.
+    pub fn new(pixels: Vec<u8>) -> Option<PaperImage> {
+        let side = (pixels.len() as f64).sqrt().round() as usize;
+        (side > 0 && side <= MOST_PAPER_SIDE && side * side == pixels.len()).then_some(PaperImage { side, pixels })
+    }
+
+    /// The paper's side, pixels.
+    pub fn side(&self) -> usize {
+        self.side
+    }
+
     /// The paper at texel (`x`, `y`), wrapping round, bilinear.
     pub fn sample(&self, x: f32, y: f32) -> f32 {
         if !(x.is_finite() && y.is_finite()) {
             return 1.0;
         }
-        let n = PAPER_SIZE as i64;
+        let n = self.side as i64;
         let (fx, fy) = (x - 0.5, y - 0.5);
         let (x0, y0) = (fx.floor(), fy.floor());
         let (tx, ty) = (fx - x0, fy - y0);
@@ -289,7 +303,10 @@ pub fn paper_image(id: u16) -> Option<&'static PaperImage> {
         return added(&ADDED_PAPERS, id).map(|a| a.0);
     }
     let slot = PAPERS.get(usize::from(id))?;
-    Some(slot.get_or_init(|| PaperImage { pixels: draw_paper(id) }))
+    Some(slot.get_or_init(|| {
+        let (side, pixels) = draw_paper(id);
+        PaperImage { side, pixels }
+    }))
 }
 
 // ---- pictures brought in with sub tool files ----
@@ -340,12 +357,14 @@ pub fn add_tip(pixels: Vec<u8>, name: &str) -> Option<u16> {
     add(&ADDED_TIPS, pixels, name, TipImage::new)
 }
 
-/// A paper brought in (`PAPER_SIZE` × `PAPER_SIZE`, 255 where paint holds): its number.
+/// A paper brought in (a square of any side up to [`MOST_PAPER_SIDE`], row by row, 255 where paint
+/// holds): its number.
 pub fn add_paper(pixels: Vec<u8>, name: &str) -> Option<u16> {
-    if pixels.len() != PAPER_SIZE * PAPER_SIZE {
-        return None;
-    }
-    add(&ADDED_PAPERS, pixels, name, |pixels| PaperImage { pixels })
+    let image = PaperImage::new(pixels)?;
+    add(&ADDED_PAPERS, image.pixels, name, |pixels| PaperImage {
+        side: (pixels.len() as f64).sqrt().round() as usize,
+        pixels,
+    })
 }
 
 /// The papers brought in so far: their numbers and names, in the order they came.
@@ -435,10 +454,17 @@ pub fn tip_from_rgba(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
 }
 
 /// A paper from a picture's RGBA pixels, stretched over the tile: paint holds where the picture
-/// is light or clear, less where it is dark and opaque.
+/// is light or clear, less where it is dark and opaque (a brush file's pattern).
 pub fn paper_from_rgba(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
     let held: Vec<f32> = coverage(w, h, rgba).into_iter().map(|c| 1.0 - c).collect();
     to_bytes(&resample(&held, w, h, PAPER_SIZE, false))
+}
+
+/// A paper from a sub tool file's material picture (drawn dark on clear), stretched over the
+/// tile: paint holds where it is dark and opaque, none where it is clear (measured: the papers'
+/// strokes follow the pictures' opaque parts).
+pub fn paper_from_material(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
+    to_bytes(&resample(&coverage(w, h, rgba), w, h, PAPER_SIZE, false))
 }
 
 // ---- drawing the tips ----
@@ -527,11 +553,31 @@ fn draw_tip(id: u16) -> Vec<u8> {
             smooth((1.0 - radius(x, y) - (n - 0.5) * 0.12) * 10.0)
         }),
         STIPPLE => field(TIP_SIZE, |x, y| {
-            // a firm dab with a slightly uneven edge (measured: the stipple's marks crisp ovals)
-            let r = radius(x, y) + (fbm(x * 4.0, y * 4.0, 4, 2, 97) - 0.5) * 0.12;
-            smooth((0.92 - r) * 12.0) * (0.9 + 0.1 * fbm(x * 10.0, y * 10.0, 10, 2, 97))
+            // a solid blob out to the picture's edges, its rim ragged and crisp (measured: the
+            // stipple's marks crisp, opaque ovals; the picture filled to about three quarters)
+            let r = radius(x, y) - (value_noise(x * 9.0, y * 9.0, 9, 91) - 0.5) * 0.16;
+            smooth((0.99 - r) * TIP_SIZE as f32 / 2.5)
         }),
-        CHARCOAL_A | CHARCOAL_B | CHALK | COLOUR_PENCIL => {
+        COLOUR_PENCIL => {
+            // a faint grain over the whole round with sparse dark specks, laid onto the measured
+            // spread of the coloured pencil's picture (a tenth of it over half, most of it under 0.3)
+            let n = TIP_SIZE;
+            let grain = sum(&[(noise(n, (22, 22), 109), 0.75), (noise(n, (44, 44), 110), 0.25)]);
+            let r = |i: usize| radius(((i % n) as f32 + 0.5) / n as f32, ((i / n) as f32 + 0.5) / n as f32);
+            let within: Vec<f32> = grain.iter().enumerate().filter(|(i, _)| r(*i) < 0.97).map(|(_, v)| *v).collect();
+            let at = [0.0, 10.0, 25.0, 50.0, 75.0, 90.0, 99.0, 100.0];
+            let mut laid = onto(&within, &at, &[0.0, 0.06, 0.10, 0.17, 0.29, 0.55, 0.96, 1.0]).into_iter();
+            (0..n * n)
+                .map(|i| {
+                    if r(i) >= 0.97 {
+                        return 0;
+                    }
+                    let v = f32::from(laid.next().unwrap_or(0)) * smooth((0.99 - r(i)) * 30.0);
+                    v.round() as u8
+                })
+                .collect()
+        }
+        CHARCOAL_A | CHARCOAL_B | CHALK => {
             let (seed, block) = match id {
                 CHARCOAL_A => (101, 0.0),
                 CHARCOAL_B => (103, 0.2),
@@ -787,44 +833,196 @@ fn draw_tip(id: u16) -> Vec<u8> {
 
 // ---- drawing the papers ----
 
-fn draw_paper(id: u16) -> Vec<u8> {
+/// The shares of a paper's pixels (percent) its spread is given at.
+const SPREAD_AT: [f32; 15] = [0.0, 2.0, 5.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 95.0, 98.0, 100.0];
+
+/// Each paper's side (pixels: a whole repeat at 100 %) and spread (its value at each share of its
+/// pixels in [`SPREAD_AT`], where paint holds), as measured on the papers we match: a fine grain of a
+/// pixel or two at the scales the brushes use them, mostly where paint doesn't hold (the watercolour
+/// paper's middle value 0.19), so a light stroke breaks up into specks. The watercolour paper repeats
+/// every 1000 px (measured: 280 px at 28 %), the coarse one every 250 (112.5 at 45 %).
+const PAPERS_MEASURED: [(usize, [f32; 15]); paper::COUNT] = [
+    (1000, [0.0, 0.039, 0.059, 0.082, 0.114, 0.141, 0.169, 0.192, 0.22, 0.251, 0.286, 0.345, 0.396, 0.459, 0.792]),
+    (1000, [0.0, 0.012, 0.027, 0.055, 0.106, 0.165, 0.224, 0.29, 0.361, 0.443, 0.541, 0.667, 0.757, 0.843, 0.988]),
+    (1000, [0.0, 0.149, 0.31, 0.431, 0.545, 0.608, 0.659, 0.698, 0.733, 0.769, 0.804, 0.851, 0.886, 0.925, 1.0]),
+    (1000, [0.031, 0.298, 0.384, 0.467, 0.565, 0.631, 0.686, 0.729, 0.765, 0.796, 0.827, 0.851, 0.867, 0.882, 0.922]),
+    (250, [0.161, 0.227, 0.275, 0.325, 0.396, 0.451, 0.494, 0.537, 0.576, 0.624, 0.682, 0.761, 0.824, 0.878, 0.973]),
+    (1000, [0.075, 0.173, 0.173, 0.18, 0.208, 0.239, 0.275, 0.31, 0.353, 0.4, 0.455, 0.537, 0.6, 0.678, 0.98]),
+    (1000, [0.0, 0.247, 0.314, 0.365, 0.431, 0.486, 0.533, 0.576, 0.624, 0.675, 0.725, 0.792, 0.843, 0.898, 1.0]),
+    (250, [0.427, 0.584, 0.616, 0.647, 0.682, 0.706, 0.725, 0.741, 0.761, 0.776, 0.796, 0.824, 0.843, 0.867, 0.953]),
+    (250, [0.188, 0.475, 0.522, 0.561, 0.608, 0.643, 0.675, 0.702, 0.729, 0.761, 0.796, 0.843, 0.878, 0.914, 1.0]),
+    (1000, [0.0, 0.0, 0.004, 0.016, 0.075, 0.145, 0.216, 0.298, 0.388, 0.498, 0.624, 0.769, 0.839, 0.894, 1.0]),
+];
+
+/// Our papers: each one's grain drawn as noise of its own size and direction, then laid onto the
+/// measured spread by rank (the darkest pixel the darkest value).
+fn draw_paper(id: u16) -> (usize, Vec<u8>) {
     use paper::*;
-    let n = PAPER_SIZE as i32;
-    match id {
-        WATERCOLOUR => field(PAPER_SIZE, |x, y| {
-            let big = fbm(x * 8.0, y * 8.0, 8, 4, 211);
-            let fine = fbm(x * 32.0, y * 32.0, 32, 2, 213);
-            contrast(big * 0.7 + fine * 0.3, 1.6)
-        }),
-        ROUGH => field(PAPER_SIZE, |x, y| contrast(fbm(x * 24.0, y * 24.0, 24, 3, 217), 2.2)),
-        FINE_GRAIN => field(PAPER_SIZE, |x, y| contrast(fbm(x * 64.0, y * 64.0, 64, 2, 219), 2.0)),
-        DRAWING => field(PAPER_SIZE, |x, y| {
-            let tooth = fbm(x * 40.0, y * 40.0, 40, 2, 223);
-            let fibre = 0.5 + 0.5 * ((x * 3.0 + y) * 90.0 + fbm(x * 4.0, y * 4.0, 4, 2, 227) * 10.0).sin();
-            contrast(tooth * 0.75 + fibre * 0.25, 1.8)
-        }),
-        COARSE => field(PAPER_SIZE, |x, y| contrast(fbm(x * 12.0, y * 12.0, 12, 4, 229), 2.6)),
-        SAND => field(PAPER_SIZE, move |x, y| {
-            let (i, j) = ((x * n as f32) as i32, (y * n as f32) as i32);
-            0.35 + 0.65 * hash(i.rem_euclid(n), j.rem_euclid(n), 233)
-        }),
-        IMPASTO => field(PAPER_SIZE, |x, y| {
-            let ridges = 0.5 + 0.5 * ((x + fbm(x * 3.0, y * 3.0, 3, 3, 239) * 0.6) * 18.0 * PI).sin();
-            contrast(ridges * 0.6 + fbm(x * 16.0, y * 16.0, 16, 3, 241) * 0.4, 1.5)
-        }),
-        CLOUD_A => field(PAPER_SIZE, |x, y| contrast(fbm(x * 4.0, y * 4.0, 4, 5, 251), 1.8)),
-        CLOUD_B => field(PAPER_SIZE, |x, y| contrast(fbm(x * 6.0, y * 6.0, 6, 5, 257), 2.4)),
-        CANVAS => field(PAPER_SIZE, |x, y| {
-            let warp = 0.5 + 0.5 * (x * 48.0 * PI).sin();
-            let weft = 0.5 + 0.5 * (y * 48.0 * PI).sin();
-            let checker = if ((x * 24.0) as i32 + (y * 24.0) as i32) % 2 == 0 { warp } else { weft };
-            contrast(checker * 0.7 + fbm(x * 32.0, y * 32.0, 32, 2, 263) * 0.3, 1.4)
-        }),
-        _ => vec![255; PAPER_SIZE * PAPER_SIZE],
-    }
+    let Some(&(n, spread)) = PAPERS_MEASURED.get(usize::from(id)) else {
+        return (PAPER_SIZE, vec![255; PAPER_SIZE * PAPER_SIZE]);
+    };
+    let field: Vec<f32> = match id {
+        // a fine network of light specks
+        WATERCOLOUR => sum(&[(octaves(n, (100, 100), 3, 0.7, 211), 1.0), (noise(n, (400, 400), 215), 0.6)]),
+        // light worms round dark cells
+        ROUGH => {
+            let worms: Vec<f32> =
+                octaves(n, (83, 83), 2, 0.6, 217).iter().map(|v| 1.0 - (2.0 * v - 1.0).abs()).collect();
+            sum(&[(worms, 1.0), (noise(n, (333, 333), 219), 0.3)])
+        }
+        // a light fine grain with dark pits
+        FINE_GRAIN => sum(&[(noise(n, (167, 167), 221), 1.0), (noise(n, (400, 400), 223), 0.45)]),
+        // light, mottled
+        DRAWING => sum(&[(octaves(n, (80, 80), 3, 0.8, 227), 1.0), (noise(n, (400, 400), 228), 0.25)]),
+        // short ridges across, lit from above
+        COARSE => {
+            let h = octaves(n, (16, 40), 2, 0.55, 229);
+            let lit = emboss(&h, n, 1);
+            sum(&[(h, 0.6), (lit, 0.4)])
+        }
+        // a very fine grain drawn out across, bands of rows alternating
+        SAND => {
+            let bands: Vec<f32> = noise(n, (200, 250), 236)
+                .iter()
+                .enumerate()
+                .map(|(i, v)| if (i / n) % 6 < 3 { *v } else { 0.0 })
+                .collect();
+            sum(&[(noise(n, (200, 500), 233), 1.0), (noise(n, (500, 1000), 235), 0.4), (bands, 0.5)])
+        }
+        // crinkled ridges, lit from above
+        IMPASTO => {
+            let h = octaves(n, (57, 80), 3, 0.6, 239);
+            let lit = emboss(&h, n, 2);
+            sum(&[(h, 0.4), (lit, 0.6)])
+        }
+        // soft clouds
+        CLOUD_A => octaves(n, (16, 16), 4, 0.6, 251),
+        // clouds under a grain of single pixels
+        CLOUD_B => {
+            let grain: Vec<f32> = (0..n * n).map(|i| hash((i % n) as i32, (i / n) as i32, 259)).collect();
+            sum(&[(octaves(n, (16, 16), 4, 0.55, 257), 1.0), (grain, 0.4)])
+        }
+        // short threads across and down, woven: in a checker of cells one lies across, the next down,
+        // light along its middle, dark at its sides, thinning at its ends
+        CANVAS => {
+            let cells = 34.0;
+            let weave: Vec<f32> = (0..n * n)
+                .map(|i| {
+                    let x = ((i % n) as f32 + 0.5) / n as f32 * cells;
+                    let y = ((i / n) as f32 + 0.5) / n as f32 * cells;
+                    let (cx, cy) = (x.floor(), y.floor());
+                    let (u, v) = (x - cx, y - cy);
+                    let (side, along) = if (cx as i32 + cy as i32) % 2 == 0 { (v, u) } else { (u, v) };
+                    (0.5 - 0.5 * (side * TAU).cos()).powi(2) * (along * PI).sin().max(0.0).powf(0.3)
+                })
+                .collect();
+            sum(&[(weave, 0.6), (octaves(n, (125, 125), 2, 0.5, 263), 0.6), (noise(n, (333, 333), 265), 0.3)])
+        }
+        _ => vec![1.0; n * n],
+    };
+    (n, onto_spread(&field, &spread))
 }
 
 // ---- helpers ----
+
+/// Value noise over an `n` x `n` tile of `cells` (across, down) lattice cells, repeating with the
+/// tile, smoothly between the lattice's points.
+fn noise(n: usize, cells: (i32, i32), seed: u32) -> Vec<f32> {
+    let (px, py) = (cells.0.max(1), cells.1.max(1));
+    let at = |i: i32, j: i32| hash(i.rem_euclid(px), j.rem_euclid(py), seed);
+    let axis = |k: usize, p: i32| {
+        let t = (k as f32 + 0.5) * p as f32 / n as f32;
+        let i = t.floor();
+        (i as i32, smooth(t - i))
+    };
+    let xs: Vec<(i32, f32)> = (0..n).map(|x| axis(x, px)).collect();
+    let mut out = Vec::with_capacity(n * n);
+    for y in 0..n {
+        let (j, fy) = axis(y, py);
+        for &(i, fx) in &xs {
+            let top = at(i, j) + (at(i + 1, j) - at(i, j)) * fx;
+            let bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fx;
+            out.push(top + (bottom - top) * fy);
+        }
+    }
+    out
+}
+
+/// `count` layers of [`noise`], each with twice the last one's cells and `gain` of its weight,
+/// averaged by their weights.
+fn octaves(n: usize, cells: (i32, i32), count: u32, gain: f32, seed: u32) -> Vec<f32> {
+    let mut layers = Vec::new();
+    let mut weight = 1.0;
+    for o in 0..count {
+        let k = 1 << o;
+        layers.push((noise(n, (cells.0 * k, cells.1 * k), seed.wrapping_add(o * 7919)), weight));
+        weight *= gain;
+    }
+    let total: f32 = layers.iter().map(|l| l.1).sum();
+    sum(&layers).into_iter().map(|v| v / total.max(1e-6)).collect()
+}
+
+/// The weighted sum of fields of the same size.
+fn sum(layers: &[(Vec<f32>, f32)]) -> Vec<f32> {
+    let len = layers.iter().map(|l| l.0.len()).max().unwrap_or(0);
+    let mut out = vec![0.0f32; len];
+    for (field, w) in layers {
+        for (o, v) in out.iter_mut().zip(field) {
+            *o += v * w;
+        }
+    }
+    out
+}
+
+/// A height field (`n` x `n`, wrapping round) lit from the top left: the slope toward the light
+/// over `d` pixels either side, round a half grey.
+fn emboss(h: &[f32], n: usize, d: usize) -> Vec<f32> {
+    let at = |x: usize, y: usize| h.get(y % n * n + x % n).copied().unwrap_or(0.0);
+    (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n + n, i / n + n);
+            0.5 + 4.0 * (at(x - d, y) - at(x + d, y) + at(x, y - d) - at(x, y + d))
+        })
+        .collect()
+}
+
+/// A field laid onto a paper's spread by rank (see [`onto`]), given at [`SPREAD_AT`].
+fn onto_spread(field: &[f32], spread: &[f32; 15]) -> Vec<u8> {
+    onto(field, &SPREAD_AT, spread)
+}
+
+/// A field laid onto a spread by rank: each value goes where its share of the field's pixels
+/// falls in the spread (`values` at the shares `at`, percent, straight between), as grey bytes.
+fn onto(field: &[f32], at: &[f32], values: &[f32]) -> Vec<u8> {
+    const BINS: usize = 4096;
+    let (lo, hi) = field.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let span = (hi - lo).max(1e-9);
+    let bin = |v: f32| (((v - lo) / span * BINS as f32) as usize).min(BINS - 1);
+    let mut counts = vec![0usize; BINS];
+    for &v in field {
+        if let Some(c) = counts.get_mut(bin(v)) {
+            *c += 1;
+        }
+    }
+    let total = field.len().max(1) as f32;
+    let mut below = 0usize;
+    let value: Vec<u8> = counts
+        .iter()
+        .map(|&c| {
+            let share = (below as f32 + c as f32 / 2.0) / total * 100.0;
+            below += c;
+            let k = at.iter().rposition(|&s| s <= share).unwrap_or(0).min(at.len().saturating_sub(2));
+            let (Some(&s0), Some(&s1), Some(&v0), Some(&v1)) =
+                (at.get(k), at.get(k + 1), values.get(k), values.get(k + 1))
+            else {
+                return 0;
+            };
+            let t = ((share - s0) / (s1 - s0).max(1e-6)).clamp(0.0, 1.0);
+            ((v0 + (v1 - v0) * t).clamp(0.0, 1.0) * 255.0).round() as u8
+        })
+        .collect();
+    field.iter().map(|&v| value.get(bin(v)).copied().unwrap_or(0)).collect()
+}
 
 /// A square greyscale picture of side `n` from `f` over 0..1 × 0..1 (pixel centres).
 fn field(n: usize, f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
@@ -998,11 +1196,12 @@ mod tests {
     fn papers_tile_and_vary() {
         for id in 0..paper::COUNT as u16 {
             let p = paper_image(id).unwrap();
-            assert_eq!(p.pixels().len(), PAPER_SIZE * PAPER_SIZE);
+            let n = p.side();
+            assert_eq!(p.pixels().len(), n * n);
             let (lo, hi) = p.pixels().iter().fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
             assert!(hi - lo > 80, "paper {id} is flat: {lo}..{hi}");
             // the same a whole tile along
-            assert!((p.sample(3.3, 7.7) - p.sample(3.3 + PAPER_SIZE as f32, 7.7 - PAPER_SIZE as f32)).abs() < 1e-5);
+            assert!((p.sample(3.3, 7.7) - p.sample(3.3 + n as f32, 7.7 - n as f32)).abs() < 1e-5);
         }
         assert!(paper_image(paper::COUNT as u16).is_none());
         assert_eq!(TIP_NAMES.len(), tip::COUNT);

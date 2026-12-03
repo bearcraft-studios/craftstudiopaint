@@ -628,6 +628,17 @@ impl Walker {
         if self.dual { &s.dual.size_effector } else { &s.size_effector }
     }
 
+    /// The size's factor at `input`, its chance spreading the dabs evenly by their area from the
+    /// minimum's to the whole's (measured: the stars' sizes at a minimum of 44 %, and the plain
+    /// pen's from nothing, evenly spread by their area, not their width).
+    fn size_factor(&self, s: &BrushSettings, input: &Input) -> f32 {
+        let e = self.size_effector(s);
+        let m = if e.random_min.is_finite() { e.random_min.clamp(0.0, 1.0) } else { 0.0 };
+        let u = if input.random.is_finite() { input.random.clamp(0.0, 1.0) } else { 1.0 };
+        let r = if m < 1.0 { ((m * m + (1.0 - m * m) * u).sqrt() - m) / (1.0 - m) } else { 1.0 };
+        e.factor(&Input { random: r, ..*input })
+    }
+
     /// The gap's share of the dab's size (the automatic gaps wider on a soft round tip).
     fn gap_share(&self, s: &BrushSettings, input: &Input, inout: f32) -> f32 {
         let st = self.stroke(s);
@@ -710,7 +721,7 @@ impl Walker {
                     * inout_factor(s, self.target(target::PARTICLE_SIZE), start + at, total, pace);
                 particle.max(0.0)
             } else {
-                self.base_size(s, zoom) * self.size_effector(s).factor(&input(0)) * size_inout * here.scale
+                self.base_size(s, zoom) * self.size_factor(s, &input(0)) * size_inout * here.scale
             };
             let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, pace);
             let floor = if self.stroke(s).gap.automatic_share().is_some() { AUTO_MIN_STEP } else { MIN_STEP };
@@ -760,7 +771,7 @@ impl Walker {
         let dual = self.dual;
         let pace = self.pace(at, p.time, speed);
         let io = |id: u32| inout_factor(s, if dual { id + target::DUAL } else { id }, at, total, pace);
-        let mut size = self.base_size(s, zoom) * self.size_effector(s).factor(&input(0)) * io(target::SIZE) * p.scale;
+        let mut size = self.base_size(s, zoom) * self.size_factor(s, &input(0)) * io(target::SIZE) * p.scale;
         if s.at_least_one_pixel {
             size = size.max(1.0);
         }
@@ -1726,11 +1737,31 @@ mod tests {
         let steady = line(&mut engine(&s), 0.0, 1000.0, 0.0, 5.0, 1000.0, 1.0).len();
         s.size_effector = Effector::random(0.0);
         let by_chance = line(&mut engine(&s), 0.0, 1000.0, 0.0, 5.0, 1000.0, 1.0).len();
-        // 50 dabs at 20 px; by chance a dab's gap is a share of its own size, 10 px on average:
-        // about twice as many
+        // 50 dabs at 20 px; by chance a dab's gap is a share of its own size, the sizes spread evenly
+        // by area (two thirds of the whole on average): about half as many again
         assert!((49..=52).contains(&steady), "{steady}");
         let ratio = by_chance as f32 / steady as f32;
-        assert!((1.6..2.5).contains(&ratio), "{by_chance} against {steady}");
+        assert!((1.25..1.8).contains(&ratio), "{by_chance} against {steady}");
+    }
+
+    #[test]
+    fn chance_sizes_spread_evenly_by_area() {
+        // measured (the stars at a minimum of 44 %, the plain pen from nothing): the dabs' sizes
+        // spread evenly by their area, so their widths' middle sits at the root of the areas' middle
+        let mut s = flat(40.0);
+        s.stroke.gap = Gap::Fixed;
+        s.stroke.interval = 200.0;
+        s.size_effector = Effector::random(0.44);
+        let dabs = line(&mut engine(&s), 0.0, 40_000.0, 0.0, 5.0, 4000.0, 1.0);
+        let mut w: Vec<f32> = dabs.iter().map(|d| d.radius * 2.0 / 40.0).collect();
+        w.sort_by(f32::total_cmp);
+        assert!(w.len() > 200, "{}", w.len());
+        let q = |k: f32| w[((w.len() - 1) as f32 * k) as usize];
+        // evenly by area: 0.524, 0.773, 0.959 at 10, 50 and 90 % (by width it would be 0.496, 0.72, 0.944)
+        for (k, want) in [(0.1, 0.524), (0.5, 0.773), (0.9, 0.959)] {
+            assert!((q(k) - want).abs() < 0.03, "{k}: {} against {want}", q(k));
+        }
+        assert!(w[0] >= 0.44 - 1e-3 && w[w.len() - 1] <= 1.0 + 1e-3);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::paint::StrokePaint;
 use craftstudiopaint_engine::raster::Raster;
 use craftstudiopaint_engine::stroke::{Sample, StrokeEngine};
-use craftstudiopaint_engine::subtool::BrushSettings;
+use craftstudiopaint_engine::subtool::{BrushSettings, Length};
 use craftstudiopaint_engine::tools::ToolSet;
 
 const W: u32 = 1600;
@@ -20,12 +20,50 @@ fn sub_tool(name: &str) -> BrushSettings {
         for g in &t.groups {
             for s in &g.sub_tools {
                 if s.name == name {
-                    return s.settings.clone();
+                    let mut s = s.settings.clone();
+                    swap_papers(&mut s);
+                    return s;
                 }
             }
         }
     }
     panic!("no sub tool {name}");
+}
+
+/// With FIT_PAPERS set to a folder, each of our papers that has a `paper_<n>.raw` there (a square
+/// of grey, 255 where paint holds) is swapped for that picture (for trying papers out).
+fn swap_papers(s: &mut BrushSettings) {
+    use craftstudiopaint_engine::materials::{add_paper, paper};
+    static SWAPS: std::sync::OnceLock<Vec<Option<u16>>> = std::sync::OnceLock::new();
+    let swaps = SWAPS.get_or_init(|| {
+        let Some(dir) = std::env::var_os("FIT_PAPERS") else { return Vec::new() };
+        let dir = std::path::PathBuf::from(dir);
+        (0..paper::COUNT)
+            .map(|i| std::fs::read(dir.join(format!("paper_{i}.raw"))).ok().and_then(|px| add_paper(px, "tried")))
+            .collect()
+    });
+    for p in [&mut s.texture.paper, &mut s.dual.texture.paper] {
+        if let Some(Some(to)) = p.and_then(|id| swaps.get(usize::from(id))) {
+            *p = Some(*to);
+        }
+    }
+    // FIT_TIPS: the same for tip pictures (`tip_<n>.raw`, 128 x 128 grey, 255 paint)
+    static TIPS: std::sync::OnceLock<Vec<Option<u16>>> = std::sync::OnceLock::new();
+    let tips = TIPS.get_or_init(|| {
+        use craftstudiopaint_engine::materials::{add_tip, tip};
+        let Some(dir) = std::env::var_os("FIT_TIPS") else { return Vec::new() };
+        let dir = std::path::PathBuf::from(dir);
+        (0..tip::COUNT)
+            .map(|i| std::fs::read(dir.join(format!("tip_{i}.raw"))).ok().and_then(|px| add_tip(px, "tried")))
+            .collect()
+    });
+    for list in [&mut s.tip.pictures, &mut s.dual.tip.pictures] {
+        for id in list.iter_mut() {
+            if let Some(Some(to)) = tips.get(usize::from(*id)) {
+                *id = *to;
+            }
+        }
+    }
 }
 
 /// White with a red band from x 600 to 1000 (the mixing runs' layer).
@@ -360,9 +398,12 @@ fn dump_r19_lines() {
         ("g_notex_dflat", "Gouache", vec![no_paper, flat_density]),
         ("g_notex_d100", "Gouache", vec![no_paper, flat_density, |s| s.ink.paint_density = 100.0]),
         ("g_notex_d20", "Gouache", vec![no_paper, flat_density, |s| s.ink.paint_density = 20.0]),
-        ("l18", "Leaves", vec![|s| s.set_size_px(18.0)]),
-        ("l36", "Leaves", vec![|s| s.set_size_px(36.0)]),
-        ("l72", "Leaves", vec![|s| s.set_size_px(72.0)]),
+        // the measured copies changed the file's size alone (the particles keep their pixels)
+        ("l18", "Leaves", vec![|s| s.size = Length::px(18.0)]),
+        ("l36", "Leaves", vec![|s| s.size = Length::px(36.0)]),
+        ("l72", "Leaves", vec![|s| s.size = Length::px(72.0)]),
+        // the size slider moved (linked particles scale with it)
+        ("l18_slider", "Leaves", vec![|s| s.set_size_px(18.0)]),
     ];
     #[derive(Clone, Copy)]
     enum P {
@@ -449,6 +490,21 @@ fn dump_r19_lines() {
             }
         }
         std::fs::write(dir.join(format!("r19_{name}.raw")), out).expect("written");
+    }
+}
+
+/// Every paper as `paper_<n>.raw` (its side square, grey, 255 where paint holds), for looking at them.
+#[test]
+#[ignore]
+fn dump_papers() {
+    let Some(dir) = std::env::var_os("FIT_OUT") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    for id in 0..craftstudiopaint_engine::materials::paper::COUNT as u16 {
+        if let Some(p) = craftstudiopaint_engine::materials::paper_image(id) {
+            std::fs::write(dir.join(format!("paper_{id}.raw")), p.pixels()).expect("written");
+            println!("paper {id}: {} px", p.side());
+        }
     }
 }
 

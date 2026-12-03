@@ -792,10 +792,27 @@ mod probe {
         let w = num("PROBE_W").unwrap_or((ROW_AREA.0 * d).round()) as u32;
         let h = num("PROBE_H").unwrap_or((ROW_AREA.1 * d).round()) as u32;
         let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        // PROBE_PAPERS: a folder whose `paper_<n>.raw` (a square of grey) stands in for our paper n
+        let swaps: Vec<Option<u16>> = std::env::var_os("PROBE_PAPERS").map_or_else(Vec::new, |dir| {
+            let dir = std::path::PathBuf::from(dir);
+            (0..craftstudiopaint_engine::materials::paper::COUNT)
+                .map(|i| {
+                    std::fs::read(dir.join(format!("paper_{i}.raw")))
+                        .ok()
+                        .and_then(|px| craftstudiopaint_engine::materials::add_paper(px, "tried"))
+                })
+                .collect()
+        });
         for (t, tool) in set.tools.iter().enumerate() {
             for (g, group) in tool.groups.iter().enumerate() {
                 for (s, sub) in group.sub_tools.iter().enumerate() {
-                    let px = stroke_preview(&sub.settings, w, h, d, shape, row_colour(&sub.settings), None);
+                    let mut st = sub.settings.clone();
+                    for p in [&mut st.texture.paper, &mut st.dual.texture.paper] {
+                        if let Some(Some(to)) = p.and_then(|id| swaps.get(usize::from(id))) {
+                            *p = Some(*to);
+                        }
+                    }
+                    let px = stroke_preview(&st, w, h, d, shape, row_colour(&st), None);
                     std::fs::write(format!("{out}/{t}-{g}-{s}.rgba"), px).expect("write");
                 }
             }

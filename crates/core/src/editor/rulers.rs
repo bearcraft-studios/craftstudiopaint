@@ -915,8 +915,18 @@ mod tests {
         let top = e.to_screen().apply(rulers[0].nearest(canvas(&e, 200.0, 40.0)).0);
         stroke(&mut e, &[(top.x + 5.0, top.y + 3.0), (top.x + 30.0, top.y - 10.0)]);
         let px = e.document().layer(e.layer()).unwrap().pixels.clone();
-        let near = rulers[0].nearest(canvas(&e, top.x + 20.0, top.y)).0;
-        assert!(px.pixel(near.x as u32, near.y as u32)[3] > 0);
+        // the pencil's grainy paper leaves pixels bare: its ink, wherever it lies, along the ruler
+        let (mut inked, mut off) = (0, 0);
+        for y in 0..px.height() {
+            for x in 0..px.width() {
+                if px.pixel(x, y)[3] > 0 {
+                    inked += 1;
+                    let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    off += usize::from(rulers[0].nearest(p).0.distance(p) > 8.0);
+                }
+            }
+        }
+        assert!(inked > 0 && off * 10 <= inked, "{inked} {off}");
     }
     #[test]
     fn a_perspective_rulers_handles_turn_slide_and_move_it_and_the_processes_take_away_and_add() {

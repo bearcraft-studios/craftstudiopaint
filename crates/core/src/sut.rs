@@ -578,7 +578,7 @@ impl Materials {
     fn paper(&self, list: &[MaterialRef]) -> Option<u16> {
         let r = list.first()?;
         let (w, h, px) = self.thumbs.get(&r.path)?;
-        materials::add_paper(materials::paper_from_rgba(*w as usize, *h as usize, px), &r.name)
+        materials::add_paper(materials::paper_from_material(*w as usize, *h as usize, px), &r.name)
     }
 }
 
@@ -605,22 +605,28 @@ fn grey_png(n: usize, pixels: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A kept grey PNG's values at `n` x `n` (white is paint on a tip, where paint holds on a paper):
-/// as they are at that size, else resampled.
-fn grey_of(png_bytes: &[u8], n: usize) -> Option<Vec<u8>> {
+/// A kept grey PNG as a tip picture (white is paint): its values as they are at the tip's side,
+/// else resampled.
+fn tip_of(png_bytes: &[u8]) -> Option<Vec<u8>> {
     let (w, h, rgba) = crate::imports::picture_rgba("picture", png_bytes).ok()?;
     let (w, h) = (w as usize, h as usize);
     let values: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
-    if w == n && h == n {
+    if w == materials::TIP_SIZE && h == materials::TIP_SIZE {
         return Some(values);
     }
-    // another size: as a tip drawn dark on clear (or a paper), the values flipped for it
+    // another size: as a tip drawn dark on clear, the values flipped for it
     let dark: Vec<u8> = values.iter().flat_map(|v| [255 - v, 255 - v, 255 - v, 255]).collect();
-    Some(if n == materials::TIP_SIZE {
-        materials::tip_from_rgba(w, h, &dark)
-    } else {
-        materials::paper_from_rgba(w, h, &rgba)
-    })
+    Some(materials::tip_from_rgba(w, h, &dark))
+}
+
+/// A kept grey PNG as a paper: its values at its own side when it is square, else stretched over
+/// a paper of the usual side.
+fn paper_of(png_bytes: &[u8]) -> Option<Vec<u8>> {
+    let (w, h, rgba) = crate::imports::picture_rgba("picture", png_bytes).ok()?;
+    if w == h && (w as usize) <= materials::MOST_PAPER_SIDE {
+        return Some(rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect());
+    }
+    Some(materials::paper_from_rgba(w as usize, h as usize, &rgba))
 }
 
 /// The rows of our pictures for `s`: each tip picture and paper that isn't written back as a
@@ -659,7 +665,7 @@ fn own_picture_rows(s: &BrushSettings, kept: &KeptMaterials) -> Vec<Vec<Value>> 
             continue;
         }
         if let Some(id) = paper {
-            let png = materials::paper_image(id).and_then(|p| grey_png(materials::PAPER_SIZE, p.pixels()));
+            let png = materials::paper_image(id).and_then(|p| grey_png(p.side(), p.pixels()));
             add(place, 0, id, materials::paper_name(id), png);
         }
     }
@@ -701,11 +707,7 @@ fn own_pictures_of(db: &sqlite::Database, s: &mut BrushSettings, node: Option<us
             builtin.filter(|b| if tip { materials::tip_name(*b) == name } else { materials::paper_name(*b) == name });
         let id = ours.or_else(|| {
             let png = r.get(xc).and_then(Value::as_bytes)?;
-            if tip {
-                materials::add_tip(grey_of(png, materials::TIP_SIZE)?, name)
-            } else {
-                materials::add_paper(grey_of(png, materials::PAPER_SIZE)?, name)
-            }
+            if tip { materials::add_tip(tip_of(png)?, name) } else { materials::add_paper(paper_of(png)?, name) }
         });
         if let Some(id) = id {
             found.push((place, item, id));
@@ -2013,11 +2015,11 @@ mod tests {
         assert_eq!(materials::tip_name(tip), "Tip one");
         let img = materials::tip_image(tip).unwrap();
         assert!(img.sample(0.5, 0.5, 1.0 / 128.0) > 0.99 && img.sample(0.1, 0.5, 1.0 / 128.0) < 0.01);
-        // the paper: paint holds where the thumbnail is clear
+        // the paper: paint holds where the thumbnail is opaque (its dark left half), none where clear
         let paper = got.settings.texture.paper.unwrap();
         assert_eq!(materials::paper_name(paper), "Paper one");
         let p = materials::paper_image(paper).unwrap();
-        assert!(p.sample(30.0, 100.0) < 0.05 && p.sample(220.0, 100.0) > 0.95);
+        assert!(p.sample(30.0, 100.0) > 0.95 && p.sample(220.0, 100.0) < 0.05);
         // written again from where it came: its lists and folders go back as they were
         let again = write(&got.name, got.kind, got.icon, &got.settings, Some(&file));
         let db = sqlite::open(&again).unwrap();
