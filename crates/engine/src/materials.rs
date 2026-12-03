@@ -789,13 +789,50 @@ fn draw_tip(id: u16) -> Vec<u8> {
         }),
         SOFT_GLOW => field(TIP_SIZE, |x, y| (1.0 - radius(x, y)).max(0.0).powf(1.8)),
         FEATHER | FEATHER_B | FEATHER_C | FEATHER_D => feather(&match id {
-            // four solid feathers, each a curved vane on its quill with a few splits in its edge, laid
-            // to the measured share of its square (the feathers' pictures: solid, 0.30, 0.22, 0.19
-            // and 0.26 of their squares; one curled across, three upright)
-            FEATHER => Feather { foot: (0.08, 0.86), bend: (0.42, 0.98), tip: (0.86, 0.06), share: 0.30, seed: 401 },
-            FEATHER_B => Feather { foot: (0.52, 0.97), bend: (0.36, 0.5), tip: (0.56, 0.03), share: 0.22, seed: 409 },
-            FEATHER_C => Feather { foot: (0.38, 0.97), bend: (0.62, 0.55), tip: (0.44, 0.04), share: 0.19, seed: 419 },
-            _ => Feather { foot: (0.58, 0.97), bend: (0.3, 0.45), tip: (0.62, 0.03), share: 0.26, seed: 431 },
+            // four solid feathers, each a slim curved vane on its quill with a few splits in its edge,
+            // laid to the measured share of its square and drawn as long as measured (the feathers'
+            // pictures: solid, 0.30, 0.22, 0.19 and 0.26 of their squares, 2.5, 3.4, 2.3 and 2.7 times
+            // as long as wide; one curled across, three upright)
+            FEATHER => Feather {
+                foot: (0.86, 0.04),
+                bend: (0.66, 1.1),
+                tip: (0.03, 0.8),
+                share: 0.30,
+                rise: 0.35,
+                cap: 0.2,
+                quill: 0.1,
+                seed: 401,
+            },
+            FEATHER_B => Feather {
+                foot: (0.66, 0.02),
+                bend: (0.22, 0.5),
+                tip: (0.6, 0.98),
+                share: 0.22,
+                rise: 0.12,
+                cap: 0.12,
+                quill: 0.06,
+                seed: 409,
+            },
+            FEATHER_C => Feather {
+                foot: (0.8, 0.03),
+                bend: (0.55, 0.62),
+                tip: (0.26, 0.97),
+                share: 0.19,
+                rise: 0.3,
+                cap: 0.2,
+                quill: 0.32,
+                seed: 419,
+            },
+            _ => Feather {
+                foot: (0.28, 0.03),
+                bend: (0.86, 0.38),
+                tip: (0.52, 0.97),
+                share: 0.26,
+                rise: 0.2,
+                cap: 0.15,
+                quill: 0.1,
+                seed: 431,
+            },
         }),
         PETAL => field(TIP_SIZE, |x, y| {
             // a petal, notched at its broad end, shaded: pale at its foot, three quarters at most
@@ -1025,7 +1062,7 @@ fn draw_paper(id: u16) -> (usize, Vec<u8>) {
                 .enumerate()
                 .map(|(i, v)| if (i / n) % 6 < 3 { *v } else { 0.0 })
                 .collect();
-            sum(&[(noise(n, (200, 500), 233), 1.0), (noise(n, (500, 1000), 235), 0.4), (bands, 0.5)])
+            sum(&[(noise(n, (400, 500), 233), 1.0), (noise(n, (800, 1000), 235), 0.4), (bands, 0.2)])
         }
         // crinkled ridges, lit from above
         IMPASTO => {
@@ -1340,18 +1377,23 @@ fn scatter_points(seed: u32, count: i32) -> Vec<(f32, f32, f32)> {
 const PX: f32 = TIP_SIZE as f32 / 1.5;
 
 /// A feather: its quill's foot, the point its spine bends towards and its tip (a quadratic curve,
-/// in the picture's 0..1 coordinates), the share of the square its vane fills, and its seed.
+/// in the picture's 0..1 coordinates), the share of the square its vane fills, how far along it its
+/// vane reaches its full width and how far from its tip it starts to round off (shares of the vane's
+/// length), how much of the spine is bare quill, and its seed.
 struct Feather {
     foot: (f32, f32),
     bend: (f32, f32),
     tip: (f32, f32),
     share: f32,
+    rise: f32,
+    cap: f32,
+    quill: f32,
     seed: u32,
 }
 
-/// A solid feather: a vane either side of its curved spine, widest a little past its middle, one side
-/// wider, a few splits in its edge, the bare quill at its foot; its width found so that it fills its
-/// share of the square.
+/// A solid feather: a vane either side of its curved spine, widening from the quill and keeping its
+/// width to a round end, one side wider, a few splits in its edge; its width found so that it fills
+/// its share of the square.
 fn feather(f: &Feather) -> Vec<u8> {
     const N: usize = 64;
     let spine: Vec<(f32, f32)> = (0..=N)
@@ -1386,10 +1428,12 @@ fn feather(f: &Feather) -> Vec<u8> {
         places
             .iter()
             .map(|&(t, off)| {
-                // the vane: none on the bare quill's last eighth, widest at 0.55, round at the tip
-                let along = ((t - 0.12) / 0.88).clamp(0.0, 1.0);
-                let profile = if t < 0.12 { 0.0 } else { (along * PI).sin().powf(0.6) * (1.0 - 0.35 * along) };
-                let side = if off >= 0.0 { 1.0 } else { 0.72 };
+                // the vane: none on the bare quill, widening over its rise, round over its cap
+                let along = ((t - f.quill) / (1.0 - f.quill).max(1e-3)).clamp(0.0, 1.0);
+                let grow = (along / f.rise.max(1e-3)).clamp(0.0, 1.0).sqrt();
+                let over = (along - (1.0 - f.cap)).max(0.0) / f.cap.max(1e-3);
+                let profile = if t < f.quill { 0.0 } else { grow * (1.0 - over * over).max(0.0).sqrt() };
+                let side = if off >= 0.0 { 1.0 } else { 0.8 };
                 // splits: thin wedges cut into the edge at a slant, a few each side
                 let k = (along * 9.0 + if off >= 0.0 { 0.0 } else { 0.5 }).fract();
                 let split = hash((along * 9.0) as i32, i32::from(off >= 0.0), f.seed) > 0.55 && k < 0.12;
@@ -1502,15 +1546,37 @@ mod tests {
                 assert!(inside[inside.len() - 1] < 0.64);
             }
         }
-        // the four feathers: solid, each filling its measured share of the square
-        for (id, share) in
-            [(tip::FEATHER, 0.30), (tip::FEATHER_B, 0.22), (tip::FEATHER_C, 0.19), (tip::FEATHER_D, 0.26)]
-        {
-            let px = tip_image(id).unwrap().pixels();
+        // the four feathers: solid, each filling its measured share of the square and as long against
+        // its width as measured (4 standard deviations along its longest axis over across it: 2.49,
+        // 3.35, 2.33, 2.69); was 2.74, 2.14, 2.47, 1.82, fat leaves that the tip's 1.52 stretch made
+        // squat on the canvas (its marks 1.43 times as long as wide, the reference's 2.27)
+        for (id, share, long) in [
+            (tip::FEATHER, 0.30, 2.49),
+            (tip::FEATHER_B, 0.22, 3.35),
+            (tip::FEATHER_C, 0.19, 2.33),
+            (tip::FEATHER_D, 0.26, 2.69),
+        ] {
+            let image = tip_image(id).unwrap();
+            let px = image.pixels();
             let held = px.iter().filter(|&&v| v > 127).count() as f32 / px.len() as f32;
             let solid = px.iter().filter(|&&v| v == 255).count() as f32 / px.len() as f32;
             assert!((held - share).abs() < 0.02, "feather {id}: {held} of its square, measured {share}");
             assert!(solid > 0.8 * held, "feather {id} solid: {solid} of {held}");
+            let n = TIP_SIZE;
+            let pts: Vec<(f32, f32)> =
+                (0..n * n).filter(|&i| px[i] > 127).map(|i| ((i % n) as f32, (i / n) as f32)).collect();
+            let m = pts.len() as f32;
+            let (mx, my) = (pts.iter().map(|p| p.0).sum::<f32>() / m, pts.iter().map(|p| p.1).sum::<f32>() / m);
+            let (mut xx, mut yy, mut xy) = (0.0f32, 0.0f32, 0.0f32);
+            for &(x, y) in &pts {
+                xx += (x - mx) * (x - mx) / m;
+                yy += (y - my) * (y - my) / m;
+                xy += (x - mx) * (y - my) / m;
+            }
+            let (tr, det) = (xx + yy, xx * yy - xy * xy);
+            let disc = (tr * tr / 4.0 - det).max(0.0).sqrt();
+            let ratio = ((tr / 2.0 + disc) / (tr / 2.0 - disc)).sqrt();
+            assert!((ratio - long).abs() < 0.25, "feather {id}: {ratio} as long as wide, measured {long}");
         }
     }
 

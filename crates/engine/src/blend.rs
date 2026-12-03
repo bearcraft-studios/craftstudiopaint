@@ -248,13 +248,18 @@ fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
 /// (0..1, white where paint holds)). The `strength` (the texture's density) takes the paper toward
 /// white in proportion (measured: at its weakest a normal mode's stroke shows 1.5 times its
 /// density, as on white paper; a subtracting one's as it is; what the texture takes away is
-/// straight in the strength).
+/// straight in the strength). The height mode is the exception: its paper stays whole and the
+/// strength sets how fast the stroke rises against it (fitted, see [`height`]).
 pub fn texture(mode: TextureMode, d: f32, t: f32, strength: f32) -> f32 {
     if !(d.is_finite() && d > 0.0) {
         return 0.0;
     }
     let k = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
     let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
+    if mode == TextureMode::Height {
+        let v = height(d.min(1.0), t, k);
+        return if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    }
     let (d, t) = (d.min(1.0), 1.0 - k * (1.0 - t));
     let textured = match mode {
         TextureMode::Normal => d * (t + 0.5),
@@ -284,17 +289,36 @@ pub fn texture(mode: TextureMode, d: f32, t: f32, strength: f32) -> f32 {
                 1.0 - (1.0 - d) / t
             }
         }
-        // the stroke made solid but where its thin rim meets the paper's light parts
-        TextureMode::Height => HEIGHT_RISE * d - HEIGHT_PAPER * t + HEIGHT_SHIFT,
+        TextureMode::Height => height(d, t, k),
     };
     if textured.is_finite() { textured.clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// The height mode's rise with the stroke's density, the paper's weight and the shift (fitted: 1.8
-/// levels off at the rim).
+/// The height mode at density `d` on the paper `t` (whole, not taken toward white) with the texture's
+/// strength `k`: the stroke made solid but where its faint parts meet the paper's light parts, rising
+/// against the paper in proportion to the strength. Fitted at two strengths: a full texture on a soft
+/// stroke's rim (round 12: 9.5 d - 0.75 t + 0.2, 1.8 levels off) and the splatter wash's 15 % on its
+/// clouds at three brush sizes (its band's cover, grain and ink as measured, its small row's faint
+/// specks); straight between them, the weak fit's below.
+fn height(d: f32, t: f32, k: f32) -> f32 {
+    let weak = ((1.0 - k) / (1.0 - HEIGHT_WEAK)).clamp(0.0, 1.0);
+    let rise = HEIGHT_RISE * k * (1.0 - (1.0 - HEIGHT_WEAK_RISE) * weak);
+    let paper = HEIGHT_PAPER + (HEIGHT_WEAK_PAPER - HEIGHT_PAPER) * weak;
+    let shift = HEIGHT_SHIFT + (HEIGHT_WEAK_SHIFT - HEIGHT_SHIFT) * weak;
+    rise * d - paper * t + shift
+}
+
+/// The height mode's rise with the stroke's density at a full texture, the paper's weight and the
+/// shift (fitted: 1.8 levels off at the rim).
 const HEIGHT_RISE: f32 = 9.5;
 const HEIGHT_PAPER: f32 = 0.75;
 const HEIGHT_SHIFT: f32 = 0.2;
+/// The weak texture the height mode was fitted at too (the splatter wash's 15 %), its rise's share
+/// of the full one's at that strength, its paper's weight and its shift.
+const HEIGHT_WEAK: f32 = 0.15;
+const HEIGHT_WEAK_RISE: f32 = 0.7;
+const HEIGHT_WEAK_PAPER: f32 = 1.25;
+const HEIGHT_WEAK_SHIFT: f32 = 0.45;
 
 /// How far the texture's brightness moves the paper at its ends (fitted: the bleeding ink's cloud
 /// paper, 0.74 on average, at brightness 69 and contrast -71, inverted, holds its stroke to 0.847 at
@@ -516,6 +540,27 @@ mod tests {
     }
 
     #[test]
+    fn a_weak_height_texture_leaves_faint_paint_out_and_keeps_its_grain() {
+        // the splatter wash's 15 %: its paper not taken toward white, so its grain shows across a
+        // cloud's body (the measured band's grain, sd 0.04-0.05 after a high pass) and its faintest
+        // paint goes (its small row's faint specks)
+        let k = 0.15;
+        let at = |d: f32, t: f32| texture(TextureMode::Height, d, t, k);
+        assert_eq!(at(0.05, 0.5), 0.0);
+        let (dark, light) = (at(0.4, 0.3), at(0.4, 0.7));
+        assert!(dark - light > 0.4, "{dark} {light}");
+        // a denser stroke rises against the paper
+        assert!(at(0.8, 0.5) > at(0.4, 0.5) + 0.2);
+        // as fitted at 15 %: 0.7 of the full rise in proportion, the paper weighing 1.25, shifted 0.45
+        assert!((at(0.5, 0.4) - (9.5 * 0.15 * 0.7 * 0.5 - 1.25 * 0.4 + 0.45)).abs() < 1e-4);
+        // between the two fits the constants move straight
+        let mid = texture(TextureMode::Height, 0.1, 0.5, 0.575);
+        let w = 0.5;
+        let expect = 9.5 * 0.575 * (1.0 - 0.3 * w) * 0.1 - (0.75 + 0.5 * w) * 0.5 + (0.2 + 0.25 * w);
+        assert!((mid - expect).abs() < 1e-4, "{mid} {expect}");
+    }
+
+    #[test]
     fn textures_work_on_the_paint() {
         let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
         // no strength: as on white paper (normal 1.5 times the density, clipped; multiply and
@@ -541,6 +586,8 @@ mod tests {
         // height: solid inside, the paper's light parts eating only the thin rim
         assert_eq!(texture(TextureMode::Height, 0.5, 1.0, 1.0), 1.0);
         assert!(texture(TextureMode::Height, 0.05, 0.9, 1.0) < texture(TextureMode::Height, 0.05, 0.1, 1.0));
+        // full strength: round 12's fit, 9.5 d - 0.75 t + 0.2
+        assert!(close(texture(TextureMode::Height, 0.05, 0.6, 1.0), 0.475 - 0.45 + 0.2));
         // half strength: half of what full strength takes away
         let (full, none) = (texture(TextureMode::Multiply, 0.6, 0.5, 1.0), 0.6);
         assert!(close(texture(TextureMode::Multiply, 0.6, 0.5, 0.5), (full + none) / 2.0));

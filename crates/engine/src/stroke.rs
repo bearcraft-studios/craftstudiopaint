@@ -339,10 +339,18 @@ impl StrokeEngine {
         let speed = self.measure_speed(&s);
         self.stabilize(&s, speed);
         self.last_raw = Some(s);
+        let before = self.path.len();
         let mut out = self.smooth(false);
         if self.s.stroke.continuous {
             if still {
                 out.extend(self.spray_still());
+            } else if self.path.len() > before && !out.iter().any(|d| !d.dual) {
+                // moving too, a dab at each sample the gap laid none for (fitted: the splatter wash's
+                // band as continuous as measured at 300 px, its ink growing with the brush's size as
+                // measured from 40 to 300 px, where the gap alone spaced its clouds apart)
+                if let Some(at) = self.path.last().copied() {
+                    out.extend(self.main_walker.dabs_at(&self.s, &at, None, self.main, self.sub, self.zoom));
+                }
             }
             self.sprayed = s.time;
         }
@@ -820,9 +828,12 @@ impl Walker {
         let mut flow =
             tip.flow / 100.0 * tip.flow_effector.factor(&input(2)) * io(target::FLOW) * p.opacity.clamp(0.0, 1.0);
         if tip.adjust_flow_by_gap {
-            // each dab's density follows the gap actually laid (measured)
+            // each dab's density follows the gap actually laid (measured), which the interval's own
+            // chance stays out of (measured: the spatter's random interval; fitted: the clouds' lines
+            // at 40 px laid 0.37-0.51 of the reference's ink with the chance in, 0.68-1.0 without)
             let floor = AUTO_MIN_STEP;
-            let laid = share.max(floor / size.max(1e-3));
+            let laid = self.gap_share(s, &Input { random: 1.0, ..input(1) }, io(target::INTERVAL));
+            let laid = laid.max(floor / size.max(1e-3));
             flow *= (DENSITY_PER_GAP * laid).min(1.0);
         }
         let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) };
@@ -2114,6 +2125,48 @@ mod tests {
         let mut e = engine(&s);
         e.add(Sample::new(5.0, 5.0, 1.0, 0.0));
         assert!(e.tick(1.0).is_empty());
+    }
+
+    #[test]
+    fn continuous_spraying_lays_a_dab_each_sample_the_gap_lays_none_for() {
+        // a 300 px tip with a wide gap (36 px) drawn at 1000 px a second, a sample every 5 px
+        let count = |continuous: bool, size: f32| {
+            let mut s = flat(size);
+            s.stroke.gap = Gap::Wide;
+            s.stroke.continuous = continuous;
+            let mut e = engine(&s);
+            let mut n = 0;
+            for k in 0..=200 {
+                n += e.add(Sample::new(100.0 + 5.0 * k as f32, 100.0, 1.0, f64::from(k) / 200.0)).len();
+            }
+            n
+        };
+        // the gap alone: a dab every 36 px; continuous: one each sample (fitted: the splatter wash's
+        // band continuous at 300 px as measured, its clouds spaced apart by the gap alone)
+        let (gapped, sprayed) = (count(false, 300.0), count(true, 300.0));
+        assert!((26..=30).contains(&gapped), "{gapped}");
+        assert!(sprayed >= 200, "{sprayed}");
+        // where the gap lays a dab every sample or more already, nothing changes
+        assert_eq!(count(true, 20.0), count(false, 20.0));
+    }
+
+    #[test]
+    fn the_intervals_chance_leaves_the_density_by_gap_alone() {
+        // a random interval: the gap actually laid leaves the chance out (measured), so the density
+        // adjusted by the gap does too (fitted: the clouds' lines at 40 px)
+        let mut s = flat(40.0);
+        s.tip.adjust_flow_by_gap = true;
+        s.stroke.gap = Gap::Fixed;
+        s.stroke.interval = 20.0;
+        let steady = engine(&s).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0].flow;
+        s.stroke.interval_effector = Effector::random(0.0);
+        let mut e = engine(&s);
+        let mut flows = e.add(Sample::new(0.0, 0.0, 1.0, 0.0));
+        for k in 1..100 {
+            flows.extend(e.add(Sample::new(k as f32 * 3.0, 0.0, 1.0, f64::from(k) * 0.005)));
+        }
+        assert!((steady - 0.6).abs() < 1e-4, "{steady}");
+        assert!(flows.len() > 10 && flows.iter().all(|d| (d.flow - steady).abs() < 1e-4));
     }
 
     #[test]

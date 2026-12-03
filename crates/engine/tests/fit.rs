@@ -602,6 +602,84 @@ fn dump_r24_lines() {
     }
 }
 
+/// Round 26's canvas runs: the splatter wash, the feathers and the clouds stepped down to 40 px (the
+/// splatter wash to 100 px too), each on its own clear layer: six strokes pressed as the rows' (151 px
+/// at 1000 px a second, rising to 0.98 and back) along y 200 and 400 from x 300, 700 and 1100, a line
+/// pressed fully along y 650 and one at half along y 900 (x 300 to 1300), black over white, written as
+/// `r26_<name>.raw` (1600 x 1200 RGBA). R26_SEED moves every stroke's seed (for other draws).
+#[test]
+#[ignore]
+fn dump_r26_lines() {
+    let Some(dir) = std::env::var_os("FIT_OUT") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    let only = std::env::var("R26_ONLY").unwrap_or_default();
+    let shift: u64 = std::env::var("R26_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let (w, h) = (1600u32, 1200u32);
+    type Stroke = Vec<(f32, f32, f32)>;
+    let line = |y: f32, x0: f32, x1: f32, speed: f32, p: &dyn Fn(f32) -> f32| -> Stroke {
+        let n = ((x1 - x0) / speed * 200.0).round().max(2.0) as usize;
+        (0..=n)
+            .map(|k| {
+                let t = k as f32 / n as f32;
+                (x0 + (x1 - x0) * t, y, p(t))
+            })
+            .collect()
+    };
+    let tri = |t: f32| 0.98 * (1.0 - (2.0 * t - 1.0).abs());
+    let mut strokes: Vec<Stroke> = Vec::new();
+    for y in [200.0, 400.0] {
+        for x0 in [300.0, 700.0, 1100.0] {
+            strokes.push(line(y, x0, x0 + 151.0, 1000.0, &tri));
+        }
+    }
+    strokes.push(line(650.0, 300.0, 1300.0, 1000.0, &|_| 1.0));
+    strokes.push(line(900.0, 300.0, 1300.0, 1000.0, &|_| 0.5));
+    let cases = [
+        ("splatter", "Splatter wash", 40.0),
+        ("feather", "Feather", 40.0),
+        ("cloud", "Clouds", 40.0),
+        ("splatter100", "Splatter wash", 100.0),
+    ];
+    for (name, ours, size) in cases {
+        if !only.is_empty() && !only.split(',').any(|o| o == name) {
+            continue;
+        }
+        let mut s = sub_tool(ours);
+        s.set_size_px(size);
+        tweak(&mut s);
+        let mut layer = Raster::new(w, h);
+        for (k, pts) in strokes.iter().enumerate() {
+            let seed = 8 + k as u64 + shift * 101;
+            let mut e = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 1.0, seed);
+            let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, seed as u32);
+            for (i, &(x, y, pr)) in pts.iter().enumerate() {
+                let dabs = e.add(Sample::new(x, y, pr, f64::from(i as f32 / 200.0)));
+                p.paint(&dabs, &mut layer);
+            }
+            let end = e.finish();
+            match end.redo {
+                Some(all) => {
+                    p.redo(&all, &mut layer);
+                }
+                None => {
+                    p.paint(&end.more, &mut layer);
+                }
+            }
+            p.finish(&mut layer);
+        }
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let [r, g, b, a] = layer.pixel(x, y);
+                let over = |v: u8| (u16::from(v) + 255 - u16::from(a)).min(255) as u8;
+                out.extend_from_slice(&[over(r), over(g), over(b), 255]);
+            }
+        }
+        std::fs::write(dir.join(format!("r26_{name}.raw")), out).expect("written");
+    }
+}
+
 /// R19_TWEAK (`key=value` pairs, comma separated) changes a few settings for a probe run.
 fn tweak(s: &mut BrushSettings) {
     let Ok(all) = std::env::var("R19_TWEAK") else { return };
@@ -638,6 +716,14 @@ fn tweak(s: &mut BrushSettings) {
             "opacity_eff_off" => s.ink.opacity_effector.on = 0,
             "size_velocity_off" => s.size_effector.on &= !0x40,
             "spray_density_eff_off" => s.spray.density_effector.on = 0,
+            "darken" => s.stroke.darken_tips = f > 0.0,
+            "size" => s.set_size_px(f),
+            "gap" => s.stroke.gap = craftstudiopaint_engine::subtool::Gap::from_code(f as i32),
+            "spray_size_min" => s.spray.size_effector.random_min = f,
+            "flow_random_min" => s.tip.flow_effector.random_min = f,
+            "density_random_min" => s.spray.density_effector.random_min = f,
+            "spray_bias_set" => s.spray.bias = f,
+            "adjust_flow_off" => s.tip.adjust_flow_by_gap = false,
             _ => panic!("unknown tweak {k}"),
         }
     }

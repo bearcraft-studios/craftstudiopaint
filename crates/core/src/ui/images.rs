@@ -679,6 +679,16 @@ pub fn stroke_preview(
         .any(|&id| craftstudiopaint_engine::materials::tip_image(id).is_some_and(|p| p.has_tone()));
     let (main, sub) = if toned { (Rgba::BLACK, main) } else { (main, main) };
     let dabs = lay_path(&s, &path, main, sub, 1.0, 7);
+    #[cfg(test)]
+    if std::env::var("PROBE_DABS").is_ok_and(|v| v.parse::<f32>().is_ok_and(|n| (n - settings.size.value).abs() < 1e-3))
+    {
+        for d in &dabs {
+            println!(
+                "dab x {:.1} y {:.1} r {:.2} t {:.2} pic {:?} flow {:.2} op {:.2} dual {}",
+                d.x, d.y, d.radius, d.thickness, d.picture, d.flow, d.opacity, d.dual
+            );
+        }
+    }
     let mut r = Raster::new(width, height);
     let before = r.clone();
     let mut p = craftstudiopaint_engine::paint::StrokePaint::new(&before, &s, main, 7);
