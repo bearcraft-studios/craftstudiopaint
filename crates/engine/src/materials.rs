@@ -78,8 +78,9 @@ pub mod tip {
     pub const FALLEN_C: u16 = 61;
     pub const GRASS_B: u16 = 62;
     pub const BLEED_HALO: u16 = 63;
+    pub const SPLASH_E: u16 = 64;
     /// How many there are.
-    pub const COUNT: usize = 64;
+    pub const COUNT: usize = 65;
 }
 
 /// The papers, by index.
@@ -163,6 +164,7 @@ pub const TIP_NAMES: [&str; tip::COUNT] = [
     "Fallen leaf 3",
     "Grass 2",
     "Bleed halo",
+    "Splash 5",
 ];
 
 /// Each paper's name.
@@ -571,15 +573,61 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 smooth((1.0 - r) * 1.8) * (0.75 + 0.25 * n)
             })
         }
-        SPLASH_A | SPLASH_B | SPLASH_C | SPLASH_D => {
-            let drops = scatter_points(31 + u32::from(id) * 7, 18 + i32::from(id - SPLASH_A) * 6);
-            field(TIP_SIZE, move |x, y| {
-                drops.iter().fold(0.0f32, |acc, &(cx, cy, r)| {
-                    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / (r * 1.4);
-                    acc.max(smooth((1.0 - d) * 3.0) * 0.85)
+        // the splatter wash's pictures (measured: three pale clouds of paint and one splash of drops,
+        // the second brush a dense cloud; each one's share of its square holding paint, the paint's
+        // spread there, its width over its height and how its paint falls from its middle)
+        SPLASH_A => wash(&Wash {
+            seed: 301,
+            wide: 0.77,
+            share: 0.45,
+            spread: [0.024, 0.043, 0.086, 0.192, 0.314, 0.404, 0.545, 0.694],
+            middle: 0.7,
+            rings: 0.5,
+        }),
+        SPLASH_B => {
+            // drops of every size round a crowded middle, their insides solid
+            let drops = scatter_points(52, 70);
+            let raw: Vec<f32> = (0..TIP_SIZE * TIP_SIZE)
+                .map(|i| {
+                    let (x, y) = (
+                        ((i % TIP_SIZE) as f32 + 0.5) / TIP_SIZE as f32,
+                        ((i / TIP_SIZE) as f32 + 0.5) / TIP_SIZE as f32,
+                    );
+                    drops.iter().enumerate().fold(0.0f32, |acc, (k, &(cx, cy, r))| {
+                        let r = r * if k % 9 == 0 { 1.9 } else { 0.55 };
+                        let (cx, cy) = (0.5 + (cx - 0.5) * 1.15, 0.53 + (cy - 0.5) * 1.15);
+                        // ranked by how deep inside a drop the pixel lies
+                        let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
+                        acc.max(1.0 - d)
+                    })
                 })
-            })
+                .collect();
+            spread_inside(&raw, 0.108, &[0.024, 0.067, 0.2, 0.51, 1.0, 1.0, 1.0, 1.0])
         }
+        SPLASH_C => wash(&Wash {
+            seed: 307,
+            wide: 1.0,
+            share: 0.58,
+            spread: [0.024, 0.067, 0.149, 0.329, 0.596, 0.69, 0.831, 0.953],
+            middle: 1.0,
+            rings: 0.2,
+        }),
+        SPLASH_D => wash(&Wash {
+            seed: 311,
+            wide: 1.3,
+            share: 0.445,
+            spread: [0.024, 0.047, 0.09, 0.157, 0.235, 0.31, 0.424, 0.631],
+            middle: 0.0,
+            rings: 0.7,
+        }),
+        SPLASH_E => wash(&Wash {
+            seed: 313,
+            wide: 1.23,
+            share: 0.344,
+            spread: [0.024, 0.18, 0.337, 0.463, 0.58, 0.663, 0.804, 0.949],
+            middle: 0.8,
+            rings: 0.0,
+        }),
         BRUSH_PEN_A | BRUSH_PEN_B => {
             let seed = 61 + u32::from(id);
             field(TIP_SIZE, move |x, y| {
@@ -916,11 +964,12 @@ fn draw_paper(id: u16) -> (usize, Vec<u8>) {
         FINE_GRAIN => sum(&[(noise(n, (167, 167), 221), 1.0), (noise(n, (400, 400), 223), 0.45)]),
         // light, mottled
         DRAWING => sum(&[(octaves(n, (80, 80), 3, 0.8, 227), 1.0), (noise(n, (400, 400), 228), 0.25)]),
-        // short ridges across, lit from above
+        // short ridges across, lit from above, over a fine grain (measured on the paper we match:
+        // the grain holding 5 px across, 2 down, its finest part's spread 0.09)
         COARSE => {
-            let h = octaves(n, (16, 40), 2, 0.55, 229);
+            let h = octaves(n, (20, 48), 2, 0.55, 229);
             let lit = emboss(&h, n, 1);
-            sum(&[(h, 0.6), (lit, 0.4)])
+            sum(&[(h, 0.6), (lit, 0.4), (noise(n, (125, 250), 231), 0.6)])
         }
         // a very fine grain drawn out across, bands of rows alternating
         SAND => {
@@ -1128,6 +1177,55 @@ fn fallen_leaf(id: u16) -> impl Fn(f32, f32) -> (f32, f32) {
 const FALLEN_OUTLINE: f32 = 0.009;
 
 /// A square greyscale picture of side `n` from `f` over 0..1 × 0..1 (pixel centres).
+/// A cloud of paint for a wash picture.
+struct Wash {
+    seed: u32,
+    /// Its width over its height.
+    wide: f32,
+    /// The share of the picture's square holding paint.
+    share: f32,
+    /// The paint's values at 0, 10, 25, 50, 75, 90, 99 and 100 % of the pixels holding it.
+    spread: [f32; 8],
+    /// How much denser its middle is than its rim (0: as dense throughout).
+    middle: f32,
+    /// How strongly the paint gathers in thin lines where the water dried.
+    rings: f32,
+}
+
+/// A wash picture: a cloud with a ragged rim, a mottled inside and a line or two where its water
+/// dried, laid by rank onto its measured spread.
+fn wash(w: &Wash) -> Vec<u8> {
+    let n = TIP_SIZE;
+    let (sx, sy) = if w.wide >= 1.0 { (1.0, 1.0 / w.wide) } else { (w.wide, 1.0) };
+    let raw: Vec<f32> = (0..n * n)
+        .map(|i| {
+            let (x, y) = (((i % n) as f32 + 0.5) / n as f32, ((i / n) as f32 + 0.5) / n as f32);
+            let (dx, dy) = ((x - 0.5) / sx, (y - 0.5) / sy);
+            let rim = fbm(x * 3.0, y * 3.0, 3, 4, w.seed) - 0.5;
+            let r = 2.0 * (dx * dx + dy * dy).sqrt() + rim * 0.7;
+            let shape = smooth((1.0 - r) * 1.6);
+            let mottle = fbm(x * 7.0, y * 7.0, 7, 4, w.seed + 1);
+            let dried = fbm(x * 4.0, y * 4.0, 4, 3, w.seed + 2);
+            let line = (-((dried - 0.5) / 0.035).powi(2)).exp() + (-((r - 0.78) / 0.05).powi(2)).exp();
+            shape * (1.0 + w.middle * (1.0 - r).max(0.0)) * (0.55 + 0.45 * mottle)
+                + w.rings * 0.35 * line * shape.sqrt()
+        })
+        .collect();
+    spread_inside(&raw, w.share, &w.spread)
+}
+
+/// A field's top `share` of pixels laid by rank onto `spread` (its values at 0, 10, 25, 50, 75, 90,
+/// 99 and 100 % of them), the rest clear.
+fn spread_inside(raw: &[f32], share: f32, spread: &[f32; 8]) -> Vec<u8> {
+    let out = 100.0 * (1.0 - share.clamp(0.001, 1.0));
+    let at: Vec<f32> = std::iter::once(0.0)
+        .chain(std::iter::once(out - 0.001))
+        .chain([0.0, 10.0, 25.0, 50.0, 75.0, 90.0, 99.0, 100.0].iter().map(|k| out + k * share))
+        .collect();
+    let values: Vec<f32> = [0.0, 0.0].iter().chain(spread.iter()).copied().collect();
+    onto(raw, &at, &values)
+}
+
 fn field(n: usize, f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
     let mut out = vec![0u8; n * n];
     for (k, px) in out.iter_mut().enumerate() {
@@ -1241,6 +1339,64 @@ fn polygon(corners: &[(f32, f32)], x: f32, y: f32) -> (f32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_splatter_wash_pictures_hold_the_measured_paint() {
+        // measured on the pictures we match: each one's share of its square holding paint, the
+        // paint's middle value there and its spread
+        for (id, share, middle) in [
+            (tip::SPLASH_A, 0.452, 0.192),
+            (tip::SPLASH_B, 0.108, 0.51),
+            (tip::SPLASH_C, 0.581, 0.329),
+            (tip::SPLASH_D, 0.445, 0.157),
+            (tip::SPLASH_E, 0.344, 0.463),
+        ] {
+            let px = tip_image(id).unwrap().pixels().to_vec();
+            let mut inside: Vec<f32> = px.iter().map(|&v| f32::from(v) / 255.0).filter(|&v| v > 0.02).collect();
+            inside.sort_by(f32::total_cmp);
+            let got = inside.len() as f32 / px.len() as f32;
+            let mid = inside[inside.len() / 2];
+            assert!((got - share).abs() < 0.02, "picture {id}: {got} of it holds paint, measured {share}");
+            assert!((mid - middle).abs() < 0.04, "picture {id}: its paint's middle {mid}, measured {middle}");
+        }
+        // the splash of drops: their insides solid
+        let drops = tip_image(tip::SPLASH_B).unwrap().pixels();
+        assert!(drops.iter().filter(|&&v| v == 255).count() > 300);
+    }
+
+    #[test]
+    fn the_coarse_paper_has_the_measured_grain() {
+        // measured on the paper we match: its grain holding 5 px across (correlation 0.5) and 2 down,
+        // its finest part against its neighbours 0.05
+        let p = paper_image(paper::COARSE).unwrap();
+        let n = p.side();
+        let v: Vec<f32> = p.pixels().iter().map(|&b| f32::from(b) / 255.0).collect();
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        let var = v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len() as f32;
+        let corr = |dx: usize, dy: usize| {
+            let mut sum = 0.0;
+            for y in 0..n {
+                for x in 0..n {
+                    sum += (v[y * n + x] - mean) * (v[((y + dy) % n) * n + (x + dx) % n] - mean);
+                }
+            }
+            sum / (n * n) as f32 / var
+        };
+        let across = (1..20).find(|&d| corr(d, 0) < 0.5).unwrap_or(20);
+        let down = (1..20).find(|&d| corr(0, d) < 0.5).unwrap_or(20);
+        assert!((4..=6).contains(&across) && down <= 2, "across {across}, down {down}");
+        // the finest part: each pixel less its neighbours' mean
+        let mut fine = 0.0;
+        for y in 0..n {
+            for x in 0..n {
+                let at = |dx: usize, dy: usize| v[((y + dy) % n) * n + (x + dx) % n];
+                let around = (at(1, 0) + at(n - 1, 0) + at(0, 1) + at(0, n - 1)) / 4.0;
+                fine += (at(0, 0) - around).powi(2);
+            }
+        }
+        let fine = (fine / (n * n) as f32).sqrt();
+        assert!(fine > 0.035, "the finest grain {fine}");
+    }
 
     /// A tip's mean, and the radius (a share of half its side) holding 99 % of its ink.
     fn mean_and_reach(id: u16) -> (f32, f32) {

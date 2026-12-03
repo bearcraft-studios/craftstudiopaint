@@ -308,3 +308,62 @@ fn watercolour_rim_darkens_as_measured() {
         assert!((shown - *want as f32).abs() <= 26.0, "row {k}: {shown} (measured {want})");
     }
 }
+
+/// A line of `s` at `pressure` along y = 100 from x 100 to 700 at 1000 px/s, a sample every 1/200 s,
+/// black on a clear 800 x 200 layer: the darkness in its band from x 250 to 550, a pixel's worth a
+/// column, and its middle's darkness there.
+fn pressed_line(s: &BrushSettings, pressure: f32) -> (f32, f32) {
+    let mut layer = Raster::new(800, 200);
+    let mut e = StrokeEngine::new(s, Rgba::BLACK, Rgba::WHITE, 1.0, 9);
+    let mut p = StrokePaint::new(&layer, s, Rgba::BLACK, 9);
+    let n = 120;
+    for i in 0..=n {
+        let x = 100.0 + 600.0 * i as f32 / n as f32;
+        let dabs = e.add(Sample::new(x, 100.0, pressure, f64::from(i as f32 / 200.0)));
+        p.paint(&dabs, &mut layer);
+    }
+    let end = e.finish();
+    match end.redo {
+        Some(all) => {
+            p.redo(&all, &mut layer);
+        }
+        None => {
+            p.paint(&end.more, &mut layer);
+        }
+    }
+    p.finish(&mut layer);
+    let a = |x: u32, y: u32| f32::from(layer.pixel(x, y)[3]) / 255.0;
+    let ink = (250..550).map(|x| (0..200).map(|y| a(x, y)).sum::<f32>()).sum::<f32>() / 300.0;
+    let middle = (250..550).map(|x| (96..105).map(|y| a(x, y)).sum::<f32>() / 9.0).sum::<f32>() / 300.0;
+    (ink, middle)
+}
+
+#[test]
+fn a_light_line_keeps_some_ink_under_a_height_mode_second_brush() {
+    // measured (the bleeding ink with and without its second brush): at a quarter pressure the line
+    // keeps 0.15 of its ink, at full pressure about all of it
+    let s = sub_tool("Bleeding ink").expect("the bleeding ink");
+    let mut alone = s.clone();
+    alone.dual.on = false;
+    let quarter = pressed_line(&s, 0.25).0 / pressed_line(&alone, 0.25).0;
+    let full = pressed_line(&s, 1.0).0 / pressed_line(&alone, 1.0).0;
+    assert!((0.08..0.3).contains(&quarter), "a quarter pressure keeps {quarter}");
+    assert!(full > 0.85, "full pressure keeps {full}");
+}
+
+#[test]
+fn a_mixing_brush_is_held_by_its_opacity() {
+    // measured (the wet-in-wet, black on a clear layer): its line's middle 0.45 at a quarter pressure,
+    // 0.73 at half, 0.95 at full, where its paint would otherwise build to solid
+    let s = sub_tool("Wet-in-wet").expect("the wet-in-wet");
+    let (_, quarter) = pressed_line(&s, 0.25);
+    let (_, half) = pressed_line(&s, 0.5);
+    let (_, full) = pressed_line(&s, 1.0);
+    assert!((quarter - 0.45).abs() < 0.08, "a quarter pressure {quarter}");
+    assert!((half - 0.73).abs() < 0.1, "half {half}");
+    assert!(full > 0.9, "full {full}");
+    // a brush whose opacity varies only by chance is held by its strongest dab: about solid (measured,
+    // the fine gouache's line as dense as its density lets it)
+    let g = sub_tool("Fine gouache brush").expect("the fine gouache");
+    assert!(pressed_line(&g, 1.0).1 > 0.7, "{}", pressed_line(&g, 1.0).1);
+}

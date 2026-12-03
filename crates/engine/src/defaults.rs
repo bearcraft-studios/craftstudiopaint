@@ -2722,7 +2722,7 @@ fn brush_splatter_wash() -> BrushSettings {
     s.spray.direction = Direction { angle: 0.0, sources: 0x81, random: 100.0 };
     s.dual.spray.direction = Direction { angle: 0.0, sources: 0x81, random: 100.0 };
     s.tip.pictures = vec![tip::SPLASH_A, tip::SPLASH_B, tip::SPLASH_C, tip::SPLASH_D];
-    s.dual.tip.pictures = vec![tip::SPLASH_A];
+    s.dual.tip.pictures = vec![tip::SPLASH_E];
     s.texture.paper = Some(paper::SAND);
     s.shown = vec![1000, 10, 1102, 1103, 1105, 1130, 1131, 1136, 1133, 1135, 1042, 1043];
     s

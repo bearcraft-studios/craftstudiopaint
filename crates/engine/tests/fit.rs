@@ -494,6 +494,114 @@ fn dump_r19_lines() {
     }
 }
 
+/// The twenty-fourth round's runs on a 1600 x 1200 clear layer, black over white paper, each stroke
+/// a sample every 1/200 s at whole pixels as the synthetic pen sent them. `splatter_<tag>`: one line
+/// along y 600 from x 300 to 1300 at 1000 px/s, pressed fully (`p100`), half (`p50`), rising from 0.02
+/// (`up`) or falling to 0.02 (`down`); `tri` a stroke from x 300 to 900 pressed from nothing to 0.98 in
+/// its middle and back; `dot` one press. `<name>` the protocol (lines from x 300 to 1300 at 1000 px/s:
+/// y 120 fully, 300 rising, 480 at 0.75, 660 at 0.5, 840 at 0.25, 1020 falling; presses at 1, 0.6
+/// and 0.3 along y 1140). `<name>_st` lines pressed fully at three speeds (y 150 from x 300 to 800 at
+/// 300 px/s, y 400 and 650 from 300 to 1300 at 1000 and 3000 px/s), three 151 px strokes pressed as
+/// `tri` along y 900 from x 300, 700 and 1100, and a 600 px one along y 1100. R24_ONLY limits them;
+/// R19_TWEAK changes settings.
+#[test]
+#[ignore]
+fn dump_r24_lines() {
+    let Some(dir) = std::env::var_os("FIT_OUT") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    let only = std::env::var("R24_ONLY").unwrap_or_default();
+    let (w, h) = (1600u32, 1200u32);
+    // a stroke: its samples (x, y, pressure)
+    type Stroke = Vec<(f32, f32, f32)>;
+    let line = |y: f32, x0: f32, x1: f32, speed: f32, p: &dyn Fn(f32) -> f32| -> Stroke {
+        let n = ((x1 - x0) / speed * 200.0).round().max(2.0) as usize;
+        (0..=n)
+            .map(|k| {
+                let t = k as f32 / n as f32;
+                ((x0 + (x1 - x0) * t).round(), y, p(t))
+            })
+            .collect()
+    };
+    let tri = |t: f32| 0.98 * (1.0 - (2.0 * t - 1.0).abs());
+    let full = |_: f32| 1.0;
+    let protocol = || -> Vec<Stroke> {
+        let mut v: Vec<Stroke> = vec![
+            line(120.0, 300.0, 1300.0, 1000.0, &full),
+            line(300.0, 300.0, 1300.0, 1000.0, &|t| 0.02 + 0.98 * t),
+            line(480.0, 300.0, 1300.0, 1000.0, &|_| 0.75),
+            line(660.0, 300.0, 1300.0, 1000.0, &|_| 0.5),
+            line(840.0, 300.0, 1300.0, 1000.0, &|_| 0.25),
+            line(1020.0, 300.0, 1300.0, 1000.0, &|t| 1.0 - 0.98 * t),
+        ];
+        for (x, p) in [(500.0, 1.0), (800.0, 0.6), (1100.0, 0.3)] {
+            v.push(vec![(x, 1140.0, p), (x, 1140.0, p)]);
+        }
+        v
+    };
+    let speeds = || -> Vec<Stroke> {
+        let mut v: Vec<Stroke> = vec![
+            line(150.0, 300.0, 800.0, 300.0, &full),
+            line(400.0, 300.0, 1300.0, 1000.0, &full),
+            line(650.0, 300.0, 1300.0, 3000.0, &full),
+        ];
+        for x0 in [300.0, 700.0, 1100.0] {
+            v.push(line(900.0, x0, x0 + 151.0, 1000.0, &tri));
+        }
+        v.push(line(1100.0, 300.0, 900.0, 1000.0, &tri));
+        v
+    };
+    let cases: Vec<(&str, &str, Vec<Stroke>)> = vec![
+        ("splatter_p100", "Splatter wash", vec![line(600.0, 300.0, 1300.0, 1000.0, &full)]),
+        ("splatter_p50", "Splatter wash", vec![line(600.0, 300.0, 1300.0, 1000.0, &|_| 0.5)]),
+        ("splatter_up", "Splatter wash", vec![line(600.0, 300.0, 1300.0, 1000.0, &|t| 0.02 + 0.98 * t)]),
+        ("splatter_down", "Splatter wash", vec![line(600.0, 300.0, 1300.0, 1000.0, &|t| 1.0 - 0.98 * t)]),
+        ("splatter_tri", "Splatter wash", vec![line(600.0, 300.0, 900.0, 1000.0, &tri)]),
+        ("splatter_dot", "Splatter wash", vec![vec![(800.0, 600.0, 1.0), (800.0, 600.0, 1.0)]]),
+        ("wet", "Wet-in-wet", protocol()),
+        ("wet_st", "Wet-in-wet", speeds()),
+        ("bleed_st", "Bleeding ink", speeds()),
+        ("crayon", "Crayon", protocol()),
+    ];
+    for (name, ours, strokes) in cases {
+        if !only.is_empty() && !only.split(',').any(|o| o == name) {
+            continue;
+        }
+        let mut s = sub_tool(ours);
+        tweak(&mut s);
+        let mut layer = Raster::new(w, h);
+        for (k, pts) in strokes.iter().enumerate() {
+            let seed = 8 + k as u64;
+            let mut e = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 1.0, seed);
+            let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, seed as u32);
+            for (i, &(x, y, pr)) in pts.iter().enumerate() {
+                let dabs = e.add(Sample::new(x, y, pr, f64::from(i as f32 / 200.0)));
+                p.paint(&dabs, &mut layer);
+            }
+            let end = e.finish();
+            match end.redo {
+                Some(all) => {
+                    p.redo(&all, &mut layer);
+                }
+                None => {
+                    p.paint(&end.more, &mut layer);
+                }
+            }
+            p.finish(&mut layer);
+        }
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                // premultiplied over the white paper
+                let [r, g, b, a] = layer.pixel(x, y);
+                let over = |v: u8| (u16::from(v) + 255 - u16::from(a)).min(255) as u8;
+                out.extend_from_slice(&[over(r), over(g), over(b), 255]);
+            }
+        }
+        std::fs::write(dir.join(format!("r24_{name}.raw")), out).expect("written");
+    }
+}
+
 /// R19_TWEAK (`key=value` pairs, comma separated) changes a few settings for a probe run.
 fn tweak(s: &mut BrushSettings) {
     let Ok(all) = std::env::var("R19_TWEAK") else { return };
@@ -514,6 +622,22 @@ fn tweak(s: &mut BrushSettings) {
             "thickness" => s.tip.thickness = f,
             "interval" => s.stroke.interval = f,
             "texture_density" => s.texture.density = f,
+            "texture_scale" => s.texture.scale = f,
+            "texture_rotation" => s.texture.rotation = f,
+            "texture_mode" => s.texture.mode = craftstudiopaint_engine::subtool::TextureMode::from_code(f as i32),
+            "texture_per_dab" => s.texture.per_dab = f > 0.0,
+            "paper_off" => s.texture.paper = None,
+            "paper" => s.texture.paper = Some(f as u16),
+            "dual_off" => s.dual.on = false,
+            "direction_random" => s.tip.direction.random = f,
+            "flow" => s.tip.flow = f,
+            "picture" => s.tip.pictures = vec![f as u16],
+            "round_tip" => s.tip.pictures.clear(),
+            "size_eff_off" => s.size_effector.on = 0,
+            "spray_size_eff_off" => s.spray.size_effector.on = 0,
+            "opacity_eff_off" => s.ink.opacity_effector.on = 0,
+            "size_velocity_off" => s.size_effector.on &= !0x40,
+            "spray_density_eff_off" => s.spray.density_effector.on = 0,
             _ => panic!("unknown tweak {k}"),
         }
     }

@@ -319,6 +319,11 @@ pub fn adjust_paper(t: f32, brightness: f32, contrast: f32, invert: bool, emphas
 /// work on two greys with the main stroke beneath (measured, all thirteen on a hard and a soft main
 /// stroke): normal keeps the main stroke, multiply, darken and linear burn leave the second's grain
 /// inside it, subtract carves it out; nothing shows where the main stroke didn't go.
+/// The share of the main stroke the second brush's height mode always leaves (fitted on the bleeding
+/// ink's lines with and without its second brush: 0.15 at a quarter pressure, where twice the faint
+/// stroke less the second brush's coverage would leave nothing).
+pub const HEIGHT_KEEPS: f32 = 0.15;
+
 pub fn dual(mode: DualMode, a: f32, d: f32) -> f32 {
     let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
     let d = if d.is_finite() { d.clamp(0.0, 1.0) } else { 0.0 };
@@ -360,8 +365,10 @@ pub fn dual(mode: DualMode, a: f32, d: f32) -> f32 {
         DualMode::HardMix => 2.0 * a + d - 1.0,
         // the main stroke doubled less the second brush's coverage (measured: the main stroke's rim
         // doubled where the second brush doesn't reach, solid inside a full one; a main stroke held
-        // to 0.83 by its opacity falls to 0.66 under the second brush, its rim kept)
-        DualMode::LinearHeight => 2.0 * a - d,
+        // to 0.83 by its opacity falls to 0.66 under the second brush, its rim kept), never less than
+        // a share of itself (fitted: a faint main stroke keeps 0.15 of its ink under the second brush,
+        // so a line pressed lightly still shows)
+        DualMode::LinearHeight => (2.0 * a - d).max(HEIGHT_KEEPS * a),
     };
     v.clamp(0.0, 1.0)
 }
@@ -609,7 +616,9 @@ mod tests {
         assert!((dual(DualMode::LinearHeight, 0.827, 1.0) - 0.654).abs() < 1e-4);
         assert!((dual(DualMode::LinearHeight, 0.3, 0.0) - 0.6).abs() < 1e-4);
         assert_eq!(dual(DualMode::LinearHeight, 1.0, 1.0), 1.0);
-        assert_eq!(dual(DualMode::LinearHeight, 0.3, 0.9), 0.0);
+        // fitted: a faint main stroke keeps 0.15 of itself however much the second brush covers
+        assert!((dual(DualMode::LinearHeight, 0.3, 0.9) - 0.3 * HEIGHT_KEEPS).abs() < 1e-6);
+        assert!((dual(DualMode::LinearHeight, 0.1, 1.0) - 0.015).abs() < 1e-6);
     }
 
     #[test]

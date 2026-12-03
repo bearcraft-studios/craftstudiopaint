@@ -9,8 +9,8 @@
 //! stroke is never stronger than its opacity, however often it crosses itself.
 //!
 //! **Colour-mixing brushes** (blend and running colour) paint each dab straight onto a working copy
-//! of the layer, mixing the brush's colour with what they pick up there; opacity and the blending
-//! mode don't apply to them.
+//! of the layer, mixing the brush's colour with what they pick up there; the blending mode doesn't
+//! apply to them, and their opacity only holds how far the paint goes.
 
 use std::sync::Arc;
 
@@ -700,7 +700,28 @@ impl StrokePaint {
                 (None, None) => paint_of(carried, 0.0),
             };
             let k = v.clamp(0.0, 1.0);
-            writes.push((x, y, blend::lerp4(dst, paint, k)));
+            let mut out = blend::lerp4(dst, paint, k);
+            // the paint builds no further than the pixel's strongest dab's opacity lets it, as any
+            // stroke's (fitted: the wet-in-wet's lines at four pressures lay 0.45, 0.73, 0.84 and
+            // 0.95 where its opacity's dynamics give 0.33, 0.55, 0.78 and 1; the fine gouache's
+            // opacity at random, its strongest dab near 1 everywhere, holds nothing), never taking
+            // away paint already there
+            if let Some(cap) = self.cap.as_mut() {
+                let (tx, ty, i) = slot(x, y);
+                let most = match cap.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) {
+                    Some(c) => {
+                        *c = c.max(dab.opacity);
+                        *c
+                    }
+                    None => 1.0,
+                };
+                let limit = most.clamp(0.0, 1.0).powf(MIXING_OPACITY_POWER).max(dst[3]);
+                if out[3] > limit && out[3] > 1e-6 {
+                    let down = limit / out[3];
+                    out = [out[0] * down, out[1] * down, out[2] * down, limit];
+                }
+            }
+            writes.push((x, y, out));
         }
         self.scratch = hits;
         let before = &self.before;
@@ -824,6 +845,11 @@ impl StrokePaint {
         }
     }
 }
+
+/// How a colour-mixing brush's opacity holds its paint: the paint builds no further than the pixel's
+/// strongest dab's opacity to this power (fitted on the wet-in-wet's lines: at a quarter pressure its
+/// opacity's 0.33 lays 0.45).
+const MIXING_OPACITY_POWER: f32 = 0.7;
 
 /// The amount of paint a blending brush lays as it shows: the share of a perceptual mix (measured
 /// at amounts 20, 50 and 80 over white, straight between).
