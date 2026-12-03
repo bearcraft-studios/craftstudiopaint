@@ -555,6 +555,10 @@ fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32) -> B
         s.ink.mixing = craftstudiopaint_engine::subtool::ColourMixing::None;
     }
     s.jitter = craftstudiopaint_engine::subtool::ColourJitter::off();
+    // no watercolour edge (fitted: every row with one closer to the reference's without it, the
+    // soft bloom 4.2 to 1.9 levels, the dry wash 2.6 to 1.9, the finger tip 4.1 to 3.4, the round
+    // and flat watercolours a little)
+    s.water_edge.on = false;
     s
 }
 
@@ -601,7 +605,15 @@ pub fn stroke_preview(
         })
         .collect();
     let main = Rgba::from_rgb_hex(colour);
-    let dabs = lay_path(&s, &path, main, main, 1.0, 7);
+    // a tip picture of its own two tones shows its dark parts dark and its light parts in the
+    // row's colour (measured: the fallen leaves' row light leaves with darker lines)
+    let toned = s
+        .tip
+        .pictures
+        .iter()
+        .any(|&id| craftstudiopaint_engine::materials::tip_image(id).is_some_and(|p| p.has_tone()));
+    let (main, sub) = if toned { (Rgba::BLACK, main) } else { (main, main) };
+    let dabs = lay_path(&s, &path, main, sub, 1.0, 7);
     let mut r = Raster::new(width, height);
     let before = r.clone();
     let mut p = craftstudiopaint_engine::paint::StrokePaint::new(&before, &s, main, 7);

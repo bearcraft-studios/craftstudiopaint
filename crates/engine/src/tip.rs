@@ -71,22 +71,7 @@ impl Shape<'_> {
         let cover = match self.picture {
             None => circle(u, v, su, sv, r, self.hardness, self.edge),
             Some(p) => {
-                let mut tu = 0.5 + u / (2.0 * r);
-                if let Some((u0, reach)) = self.slice {
-                    // a strip across the line, its picture read on from where the last left off
-                    let along = dx * c + dy * s;
-                    if along.abs() > reach {
-                        return 0.0;
-                    }
-                    tu = (u0 + along / (2.0 * r)).rem_euclid(1.0);
-                }
-                let mut tv = 0.5 + v / (2.0 * r);
-                if self.flip_x {
-                    tu = 1.0 - tu;
-                }
-                if self.flip_y {
-                    tv = 1.0 - tv;
-                }
+                let Some((tu, tv)) = self.picture_place(dx, dy, s, c, u, v, r) else { return 0.0 };
                 // anti-aliased, read from the copy as fine as the dab's pixels along its longer side
                 // (a squashed picture keeps its crisp rim: measured, the stipple's 30 x 9 px marks);
                 // without, the full picture at each pixel's middle, as it is there (measured: the
@@ -97,6 +82,43 @@ impl Shape<'_> {
             }
         };
         cover * area
+    }
+
+    /// The tip picture's own tone at the pixel whose centre is (`dx`, `dy`) from the dab's centre
+    /// (see [`crate::materials::TipImage::tone`]): none for a circle or a picture of one colour.
+    pub fn tone_turned(&self, dx: f32, dy: f32, s: f32, c: f32) -> Option<f32> {
+        let p = self.picture.filter(|p| p.has_tone())?;
+        if !(dx.is_finite() && dy.is_finite() && self.radius.is_finite() && self.radius > 0.0) {
+            return None;
+        }
+        let r = if self.radius >= 1.0 || self.edge <= 0.0 { self.radius } else { 1.0 };
+        let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
+        let (su, sv) = self.scales();
+        let (tu, tv) = self.picture_place(dx, dy, s, c, u * su, v * sv, r)?;
+        p.tone(tu, tv)
+    }
+
+    /// Where in the picture (0..1 across it) the point `u`, `v` of the tip's own frame (scaled)
+    /// falls, a ribbon's strip and the flips taken into account; none beyond a strip's reach.
+    #[allow(clippy::too_many_arguments)]
+    fn picture_place(&self, dx: f32, dy: f32, s: f32, c: f32, u: f32, v: f32, r: f32) -> Option<(f32, f32)> {
+        let mut tu = 0.5 + u / (2.0 * r);
+        if let Some((u0, reach)) = self.slice {
+            // a strip across the line, its picture read on from where the last left off
+            let along = dx * c + dy * s;
+            if along.abs() > reach {
+                return None;
+            }
+            tu = (u0 + along / (2.0 * r)).rem_euclid(1.0);
+        }
+        let mut tv = 0.5 + v / (2.0 * r);
+        if self.flip_x {
+            tu = 1.0 - tu;
+        }
+        if self.flip_y {
+            tv = 1.0 - tv;
+        }
+        Some((tu, tv))
     }
 }
 

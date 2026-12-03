@@ -179,13 +179,45 @@ pub const PAPER_NAMES: [&str; paper::COUNT] = [
     "Canvas",
 ];
 
-/// A tip picture and its smaller copies (each half the last, down to one pixel).
+/// A tip picture and its smaller copies (each half the last, down to one pixel), and where a
+/// picture of its own two tones holds each.
 #[derive(Debug)]
 pub struct TipImage {
     levels: Vec<(usize, Vec<u8>)>,
+    tone: Option<Vec<u8>>,
 }
 
 impl TipImage {
+    fn with_tone(pixels: Vec<u8>, tone: Option<Vec<u8>>) -> TipImage {
+        let mut t = TipImage::new(pixels);
+        t.tone = tone.filter(|v| v.len() == TIP_SIZE * TIP_SIZE);
+        t
+    }
+
+    /// Whether the picture holds its own two tones.
+    pub fn has_tone(&self) -> bool {
+        self.tone.is_some()
+    }
+
+    /// The picture's own tone at `u`, `v` (0..1 across it; bilinear): 0 where its dark parts lie,
+    /// painted in the main colour, 1 where its light parts lie, painted in the sub colour; none for
+    /// a picture of one colour, painted in the main colour throughout.
+    pub fn tone(&self, u: f32, v: f32) -> Option<f32> {
+        let px = self.tone.as_ref()?;
+        let n = TIP_SIZE;
+        let (u, v) =
+            (if u.is_finite() { u.clamp(0.0, 1.0) } else { 0.5 }, if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 });
+        let (fx, fy) =
+            ((u * n as f32 - 0.5).clamp(0.0, (n - 1) as f32), (v * n as f32 - 0.5).clamp(0.0, (n - 1) as f32));
+        let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
+        let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+        let at = |x: usize, y: usize| px.get(y * n + x).map_or(0.0, |&p| f32::from(p) / 255.0);
+        let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+        let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+        Some(top + (bottom - top) * ty)
+    }
+
     fn new(pixels: Vec<u8>) -> TipImage {
         let mut levels = vec![(TIP_SIZE, pixels)];
         while let Some((n, px)) = levels.last()
@@ -204,7 +236,7 @@ impl TipImage {
             }
             levels.push((h, down));
         }
-        TipImage { levels }
+        TipImage { levels, tone: None }
     }
 
     /// The picture at `u`, `v` (0..1 across it), read from the copy whose pixels are about
@@ -296,7 +328,7 @@ pub fn tip_image(id: u16) -> Option<&'static TipImage> {
         return added(&ADDED_TIPS, id).map(|a| a.0);
     }
     let slot = TIPS.get(usize::from(id))?;
-    Some(slot.get_or_init(|| TipImage::new(draw_tip(id))))
+    Some(slot.get_or_init(|| TipImage::with_tone(draw_tip(id), draw_tone(id))))
 }
 
 /// Paper `id`, drawn the first time it is asked for (from [`ADDED`] on: one brought in).
@@ -710,7 +742,9 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 .map(|i| {
                     let angle = turn + TAU * i as f32 / count as f32 + (hash(i, 2, seed) - 0.5) * 0.7;
                     let length = 0.29 + 0.09 * hash(i, 3, seed);
-                    let width = length * (0.52 + 0.14 * hash(i, 4, seed));
+                    // (a little narrower: the leaves' ink a line 0.94-0.99 of the reference's on the
+                    // canvas, their preview row's 1.08)
+                    let width = length * (0.47 + 0.126 * hash(i, 4, seed));
                     let (c, sn) = (angle.cos(), angle.sin());
                     Leaf { x: hx + c * 0.03, y: hy + sn * 0.03, angle, length, width }
                 })
@@ -718,42 +752,8 @@ fn draw_tip(id: u16) -> Vec<u8> {
             field(TIP_SIZE, move |x, y| leaves.iter().fold(0.0f32, |acc, l| acc.max(l.cover(x, y))))
         }
         FALLEN_A | FALLEN_B | FALLEN_C => {
-            // a fallen leaf, solid, its midrib and side veins showing lighter through it, a short
-            // stalk; each a shape and size of its own (measured: the fallen leaves' marks solid
-            // leaves 0.78-0.84 on average with fine darker lines, 8 to 26 px across in a row of the
-            // same brush, so their pictures hold leaves of several sizes)
-            // (broad leaves: the measured marks 26 x 19 and 21 x 25 px at their biggest)
-            let (width, sharp, lobes, scale) = match id - FALLEN_A {
-                0 => (0.33f32, 1.6f32, 0.0f32, 1.0f32),
-                1 => (0.36, 1.2, 0.025, 0.68),
-                _ => (0.3, 2.2, 0.0, 0.44),
-            };
-            let (c, sn) = (PI / 5.0f32).sin_cos();
-            field(TIP_SIZE, move |x, y| {
-                // the leaf's frame: along it from the stalk (0) to the tip (1), across it
-                let (dx, dy) = ((x - 0.5) / scale, (y - 0.5) / scale);
-                let px = PX * scale;
-                let (u0, v) = (dx * sn + dy * c, -dx * c + dy * sn);
-                let u = (u0 + 0.4) / 0.78;
-                let stalk = if u < 0.0 && u > -0.07 { smooth((0.012 - v.abs()) * px + 0.5) } else { 0.0 };
-                if !(0.0..=1.0).contains(&u) {
-                    return stalk;
-                }
-                let half = width * (u * PI).sin().max(0.0).powf(0.7) * (1.0 - u).powf(sharp * 0.25)
-                    + lobes * (u * 7.0 * PI).sin().abs() * (u * PI).sin();
-                let edge = half - v.abs();
-                if edge < -0.01 {
-                    return stalk;
-                }
-                let inside = smooth(edge * px + 0.5);
-                let midrib = smooth((0.008 - v.abs()) * px + 0.5) * smooth((0.95 - u) * 20.0);
-                // side veins: lines leaving the midrib toward the tip, every so often
-                let vein_u = u - v.abs() * 0.9;
-                let phase = (vein_u * 7.0).fract();
-                let along = if vein_u > 0.05 && vein_u < 0.9 { 1.0 } else { 0.0 };
-                let vein = smooth((0.06 - (phase - 0.5).abs()) * 12.0) * smooth((edge - 0.01) * 30.0) * along;
-                (inside * (0.93 - 0.6 * midrib.max(vein))).max(stalk)
-            })
+            let leaf = fallen_leaf(id);
+            field(TIP_SIZE, move |x, y| leaf(x, y).0)
         }
         GRASS | GRASS_B => {
             // a tuft: blades widest about their middle, pointed at both ends, of many heights from
@@ -804,12 +804,15 @@ fn draw_tip(id: u16) -> Vec<u8> {
         GAUZE | HATCH_ONE | HATCH_FOUR | HATCH_SOFT => {
             // short fine strokes laid side by side in a round patch with a ragged edge: one way
             // (hatching), four ways (cross-hatching, the soft one sparser and broken), or a fine
-            // woven mesh (gauze)
+            // woven mesh (gauze); hard, each pixel all or nothing (measured: their marks crisp
+            // specks drawn small without anti-aliasing), spaced so each lays the reference's ink a
+            // line (the gauze, hatching and cross-hatching 0.99-1.0 on the canvas, the soft
+            // cross-hatching's preview row the same)
             let (ways, spacing, width, broken, seed): (&[f32], f32, f32, f32, u32) = match id {
-                GAUZE => (&[0.15, 0.15 + PI / 2.0], 0.06, 0.0068, 0.3, 191),
-                HATCH_ONE => (&[0.3], 0.042, 0.0078, 0.38, 193),
-                HATCH_FOUR => (&[0.0, PI / 4.0, PI / 2.0, 3.0 * PI / 4.0], 0.05, 0.01, 0.4, 197),
-                _ => (&[0.2, 0.2 + PI / 4.0, 0.2 + PI / 2.0, 0.2 + 3.0 * PI / 4.0], 0.065, 0.0068, 0.6, 199),
+                GAUZE => (&[0.15, 0.15 + PI / 2.0], 0.096, 0.0068, 0.3, 191),
+                HATCH_ONE => (&[0.3], 0.0651, 0.0078, 0.38, 193),
+                HATCH_FOUR => (&[0.0, PI / 4.0, PI / 2.0, 3.0 * PI / 4.0], 0.0575, 0.01, 0.4, 197),
+                _ => (&[0.2, 0.2 + PI / 4.0, 0.2 + PI / 2.0, 0.2 + 3.0 * PI / 4.0], 0.0975, 0.0068, 0.6, 199),
             };
             field(TIP_SIZE, move |x, y| {
                 let ragged = (fbm(x * 6.0, y * 6.0, 6, 3, seed) - 0.5) * 0.25;
@@ -828,7 +831,7 @@ fn draw_tip(id: u16) -> Vec<u8> {
                         return acc;
                     }
                     let wobble = (fbm(u * 8.0 + row, row * 0.37, 8, 2, seed + w as u32) - 0.5) * 0.008;
-                    acc.max(smooth((width * 0.5 - (off - wobble).abs()) * PX + 0.5))
+                    if (off - wobble).abs() <= width * 0.5 { 1.0 } else { acc }
                 })
             })
         }
@@ -1063,6 +1066,67 @@ fn onto(field: &[f32], at: &[f32], values: &[f32]) -> Vec<u8> {
     field.iter().map(|&v| value.get(bin(v)).copied().unwrap_or(0)).collect()
 }
 
+/// Where tip picture `id` holds its own two tones (see [`TipImage::tone`]): none for a picture of
+/// one colour.
+fn draw_tone(id: u16) -> Option<Vec<u8>> {
+    use tip::*;
+    match id {
+        FALLEN_A | FALLEN_B | FALLEN_C => {
+            let leaf = fallen_leaf(id);
+            Some(field(TIP_SIZE, move |x, y| leaf(x, y).1))
+        }
+        _ => None,
+    }
+}
+
+/// Fallen leaf picture `id` at (`x`, `y`): how much of the pixel the leaf covers, and its tone there
+/// (1 its light fill, 0 its dark lines: the outline, the midrib, the side veins and the stalk).
+/// Measured: the fallen leaves' pictures opaque leaves, a light fill (about seven eighths of each)
+/// inside dark lines; drawn on the canvas the lines in the drawing colour and the fill light, a leaf
+/// over another hiding it; in a preview row a light leaf with darker lines; 8 to 26 px across in a
+/// row of the same brush, so the pictures hold leaves of several sizes (broad: the biggest marks 26
+/// x 19 and 21 x 25 px).
+fn fallen_leaf(id: u16) -> impl Fn(f32, f32) -> (f32, f32) {
+    let (width, sharp, lobes, scale) = match id.wrapping_sub(tip::FALLEN_A) {
+        0 => (0.33f32, 1.6f32, 0.0f32, 1.0f32),
+        1 => (0.36, 1.2, 0.025, 0.68),
+        _ => (0.3, 2.2, 0.0, 0.44),
+    };
+    let (c, sn) = (PI / 5.0f32).sin_cos();
+    move |x, y| {
+        // the leaf's frame: along it from the stalk (0) to the tip (1), across it
+        let (dx, dy) = ((x - 0.5) / scale, (y - 0.5) / scale);
+        let px = PX * scale;
+        let (u0, v) = (dx * sn + dy * c, -dx * c + dy * sn);
+        let u = (u0 + 0.4) / 0.78;
+        let stalk = if u < 0.0 && u > -0.07 { smooth((0.012 - v.abs()) * px + 0.5) } else { 0.0 };
+        if !(0.0..=1.0).contains(&u) {
+            return (stalk, 0.0);
+        }
+        let half = width * (u * PI).sin().max(0.0).powf(0.7) * (1.0 - u).powf(sharp * 0.25)
+            + lobes * (u * 7.0 * PI).sin().abs() * (u * PI).sin();
+        let edge = half - v.abs();
+        if edge < -0.01 {
+            return (stalk, 0.0);
+        }
+        let inside = smooth(edge * px + 0.5);
+        let outline = 1.0 - smooth((edge - FALLEN_OUTLINE / scale.sqrt()) * px + 0.5);
+        let midrib = smooth((0.005 - v.abs()) * px + 0.5) * smooth((0.9 - u) * 20.0);
+        // side veins: fine lines leaving the midrib toward the tip, every so often, short of the rim
+        let vein_u = u - v.abs() * 0.9;
+        let phase = (vein_u * 7.0).fract();
+        let along = if vein_u > 0.05 && vein_u < 0.85 { 1.0 } else { 0.0 };
+        let off = (phase - 0.5).abs() / 7.0 * 0.78 / 1.81f32.sqrt();
+        let vein = smooth((0.004 - off) * px + 0.5) * smooth((edge - 0.02) * 40.0) * along;
+        let cover = inside.max(stalk);
+        let fill = inside * (1.0 - outline.max(midrib).max(vein));
+        (cover, if cover > 0.0 { (fill / cover).clamp(0.0, 1.0) } else { 0.0 })
+    }
+}
+
+/// The fallen leaves' outline's width, in a picture's 0..1 (a little over a pixel).
+const FALLEN_OUTLINE: f32 = 0.009;
+
 /// A square greyscale picture of side `n` from `f` over 0..1 × 0..1 (pixel centres).
 fn field(n: usize, f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
     let mut out = vec![0u8; n * n];
@@ -1236,8 +1300,8 @@ mod tests {
 
     #[test]
     fn the_fallen_leaves_are_solid_leaves_of_three_sizes() {
-        // measured (the fallen leaves' preview row): solid leaves 0.78-0.84 on average with fine
-        // lighter lines, 8 to 26 px across in one row: our pictures hold leaves of three sizes
+        // measured (the fallen leaves' preview row): solid leaves, 8 to 26 px across in one row: our
+        // pictures hold leaves of three sizes
         let n = TIP_SIZE;
         let stats = |id: u16| {
             let px = tip_image(id).unwrap().pixels().to_vec();
@@ -1251,6 +1315,31 @@ mod tests {
             assert!(mean > 0.7, "solid: {mean}");
         }
         assert!(a.1 > 0.5 && (b.1 / a.1 - 0.68).abs() < 0.12 && (c.1 / a.1 - 0.44).abs() < 0.1, "{a:?} {b:?} {c:?}");
+    }
+
+    #[test]
+    fn the_fallen_leaves_hold_a_light_fill_inside_dark_lines() {
+        // measured (their pictures): opaque leaves, a light fill about seven eighths of each (0.83 to
+        // 0.87) inside dark lines (0.11 to 0.13); the other pictures one colour
+        for id in [tip::FALLEN_A, tip::FALLEN_B, tip::FALLEN_C] {
+            let t = tip_image(id).unwrap();
+            assert!(t.has_tone());
+            let n = TIP_SIZE;
+            let (mut fill, mut lines) = (0usize, 0usize);
+            for y in 0..n {
+                for x in 0..n {
+                    if t.pixels()[y * n + x] < 230 {
+                        continue;
+                    }
+                    let tone = t.tone((x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32).unwrap();
+                    if tone >= 0.5 { fill += 1 } else { lines += 1 }
+                }
+            }
+            let share = lines as f32 / (fill + lines) as f32;
+            assert!((0.08..=0.17).contains(&share), "{id}: lines {share}");
+        }
+        assert!(!tip_image(tip::LEAF_A).unwrap().has_tone() && !tip_image(tip::INK_BLOT).unwrap().has_tone());
+        assert_eq!(tip_image(tip::INK_BLOT).unwrap().tone(0.5, 0.5), None);
     }
 
     #[test]

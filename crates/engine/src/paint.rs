@@ -134,7 +134,9 @@ impl StrokePaint {
     pub fn new(before: &Raster, settings: &BrushSettings, colour: Rgba, seed: u32) -> StrokePaint {
         let (cols, rows) = before.grid();
         let s = settings.clone();
-        let varied = s.jitter.per_dab || s.ink.mixing == ColourMixing::Smear;
+        // (a tip picture of its own two tones lays the main and sub colours pixel by pixel)
+        let toned = s.tip.pictures.iter().any(|&id| tip_image(id).is_some_and(|p| p.has_tone()));
+        let varied = s.jitter.per_dab || s.ink.mixing == ColourMixing::Smear || toned;
         let direct = s.ink.mixing.paints_directly();
         StrokePaint {
             before: before.clone(),
@@ -363,6 +365,15 @@ impl StrokePaint {
             brush
         };
         let (area, hits) = self.rasterise(dab);
+        // a picture of its own two tones: its dark parts in the dab's colour, its light ones in the
+        // sub colour (measured: the fallen leaves' lines in the drawing colour, their fill light)
+        let toned = if dab.dual { None } else { dab.picture.and_then(tip_image).filter(|p| p.has_tone()) };
+        let toned = toned.map(|_| {
+            let shape = self.shape(dab);
+            let (s, c) = shape.angle.sin_cos();
+            let sub = [dab.sub.r, dab.sub.g, dab.sub.b];
+            (shape, s, c, sub)
+        });
         if dab.dual {
             let darken = self.s.dual.stroke.darken_tips;
             if let Some(plane) = self.dual.as_mut() {
@@ -384,6 +395,16 @@ impl StrokePaint {
             let was = *a;
             let now = if darken { was.max(v) } else { was + v * (1.0 - was) };
             *a = now;
+            let colour = match &toned {
+                Some((shape, s, c, sub)) => {
+                    let t = shape.tone_turned(x as f32 + 0.5 - dab.x, y as f32 + 0.5 - dab.y, *s, *c).unwrap_or(0.0);
+                    [0, 1, 2].map(|k| {
+                        let (a, b) = (colour.get(k).copied().unwrap_or(0.0), sub.get(k).copied().unwrap_or(0.0));
+                        a + (b - a) * t
+                    })
+                }
+                None => colour,
+            };
             if let Some(px) =
                 self.colours.as_mut().and_then(|p| p.tile_mut(tx, ty, |_| {})).and_then(|t| t.get_mut(i * 3..i * 3 + 3))
             {
@@ -1097,6 +1118,7 @@ mod tests {
             opacity: 1.0,
             texture_density: 0.5,
             colour: Rgba::BLACK,
+            sub: Rgba::WHITE,
             paint_amount: 0.5,
             paint_density: 0.5,
             blur: 0.0,

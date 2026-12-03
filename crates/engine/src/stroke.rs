@@ -137,6 +137,8 @@ pub struct Dab {
     pub texture_density: f32,
     /// The colour (the jitter applied).
     pub colour: Rgba,
+    /// The sub colour (the jitter applied), for a tip picture's light parts.
+    pub sub: Rgba,
     /// Colour mixing: how much of the brush's colour and opacity, 0..1, and the running colour's
     /// blur, pixels.
     pub paint_amount: f32,
@@ -830,7 +832,7 @@ impl Walker {
         let texture = if self.dual { &s.dual.texture } else { &s.texture };
         let texture_density =
             texture.density / 100.0 * texture.density_effector.factor(&input(6)) * io(target::TEXTURE_DENSITY);
-        let colour = dab_colour(&s.jitter, main, sub, &input(7), r_sat, r_val, &io);
+        let (colour, sub) = dab_colour(&s.jitter, main, sub, &input(7), r_sat, r_val, &io);
         let ink = &s.ink;
         let paint_amount =
             ink.paint_amount / 100.0 * ink.paint_amount_effector.factor(&input(10)) * io(target::PAINT_AMOUNT);
@@ -852,6 +854,7 @@ impl Walker {
             opacity: opacity.clamp(0.0, 1.0),
             texture_density: texture_density.clamp(0.0, 1.0),
             colour,
+            sub,
             paint_amount: paint_amount.clamp(0.0, 1.0),
             paint_density: paint_density.clamp(0.0, 1.0),
             blur: blur.max(0.0),
@@ -1102,7 +1105,8 @@ fn stroke_jitter(j: &ColourJitter, main: Rgba, sub: Rgba, rng: &mut Random) -> (
     (m.lerp(s, toward), s)
 }
 
-/// A dab's colour: the jitter's changes and the blend toward the sub colour.
+/// A dab's colour (the jitter's changes and the blend toward the sub colour) and its sub colour
+/// (the jitter's changes).
 fn dab_colour(
     j: &ColourJitter,
     main: Rgba,
@@ -1111,9 +1115,9 @@ fn dab_colour(
     r_sat: f32,
     r_val: f32,
     io: &dyn Fn(u32) -> f32,
-) -> Rgba {
+) -> (Rgba, Rgba) {
     if !j.per_dab {
-        return main;
+        return (main, sub);
     }
     let with = |r: f32| Input { random: r, ..*input };
     let hue = j.hue * j.hue_effector.factor(input) * io(target::HUE);
@@ -1129,7 +1133,7 @@ fn dab_colour(
         JitterTarget::Sub => (main, change(sub)),
     };
     let toward = j.sub_colour / 100.0 * j.sub_colour_effector.factor(input) * io(target::SUB_COLOUR);
-    m.lerp(s, toward)
+    (m.lerp(s, toward), s)
 }
 
 /// The length of a path, pixels.
