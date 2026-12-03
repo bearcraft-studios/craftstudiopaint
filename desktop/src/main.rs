@@ -23,6 +23,10 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     log::info!("{APP_NAME} {} (core {})", env!("CRAFTSTUDIOPAINT_VERSION"), craftstudiopaint_core::core_version());
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // the system's interface face where it has the one the app we match uses
+    if craftstudiopaint_core::use_system_interface_face() {
+        log::info!("interface text in the system's face");
+    }
     if args.first().is_some_and(|a| a == "--snapshot") {
         if let Err(e) = snapshot::run(args.get(1..).unwrap_or_default()) {
             log::error!("snapshot: {e}");

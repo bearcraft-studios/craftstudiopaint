@@ -15,28 +15,34 @@ use crate::commands::Command;
 use crate::editor::Editor;
 use crate::touch::Touches;
 
-/// How wide `text` is at `size`, units.
+/// How wide `text` is at `size` in the interface's face, units.
 pub fn text_width(text: &str, size: f32) -> f32 {
-    craftstudiopaint_engine::text::advance(text, size)
+    craftstudiopaint_engine::text::interface_advance(text, size)
 }
 
-/// The menu bar's titles' boxes, edge to edge, and where each title's words start in its box, and
-/// the titles' text size (measured at 150 %: the boxes from 5, 63, 125, 219, 334, 408, 487, 557,
-/// 628 and 726 px to 795 px, the words 16 to 18 px in, about a tenth narrower than our text's at the
-/// interface's size).
+/// The menu bar's titles' boxes, edge to edge, and where each title's words start in its box
+/// (measured at 150 %: the boxes from 5, 63, 125, 219, 334, 408, 487, 557, 628 and 726 px to 795
+/// px, the words 16 to 18 px in).
 const TITLE_EDGES: [f32; 11] = [5.0, 63.0, 125.0, 219.0, 334.0, 408.0, 487.0, 557.0, 628.0, 726.0, 795.0];
 const TITLE_WORDS: f32 = 17.3 / 1.5;
-const TITLE_TEXT: f32 = 11.2;
+
+/// The titles' text size: the interface's size in the system's face (measured: the titles' words
+/// as wide as that face sets them); the built-in face, wider, a tenth smaller to take their room.
+fn title_text() -> f32 {
+    if craftstudiopaint_engine::text::interface_face_is_built_in() { 11.2 } else { layout::TEXT }
+}
 /// The open title's box from 2 units under the bar's top, 20 tall (measured: 3 to 33 px at 150 %),
 /// its menu hanging from 22 units down, the box's left edge its own (measured: 33 px).
 const TITLE_LIT: (f32, f32) = (2.0, 20.0);
 const MENU_TOP: f32 = 22.0;
 /// A line a pixel thick at 150 % (the menus' rims, as measured).
 const HAIR: f32 = 2.0 / 3.0;
-/// The menus' text as the reference's face measures it against ours (measured: its menus' words
-/// 0.93 of ours across, the same height), for the panels' widths; and the room between a line's
-/// words and its keys (measured: 32 px at 150 %).
-const MENU_TEXT_WIDTH: f32 = 0.93;
+/// The menus' text as the measured face sets it against the interface's (measured: its menus' words
+/// 0.93 of the built-in face's across, the same height; the system's face as wide as measured), for
+/// the panels' widths; and the room between a line's words and its keys (measured: 32 px at 150 %).
+fn menu_text_width() -> f32 {
+    if craftstudiopaint_engine::text::interface_face_is_built_in() { 0.93 } else { 1.0 }
+}
 const KEYS_GAP: f32 = 32.0 / 1.5;
 /// A menu's lines: their height, a separator's, where the label and keys sit.
 const SEPARATOR: f32 = 5.0;
@@ -420,11 +426,17 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
         if open || ui.hover == Some(Hit::MenuTitle(i as u8)) {
             out.rect(R::new(r.x, r.y + TITLE_LIT.0, r.w, TITLE_LIT.1), if open { th.chosen } else { th.hover });
         }
-        // measured: the words 1 px lower than the bar's middle puts them
+        // measured: the words 1 px lower than the bar's middle puts them in the built-in face; the
+        // system's face, set lower in its line, 1 px higher and 1 px further left
+        let (dx, dy) = if craftstudiopaint_engine::text::interface_face_is_built_in() {
+            (0.0, 1.0 / 1.5)
+        } else {
+            (-1.0 / 1.5, -1.0 / 1.5)
+        };
         out.text(
-            R::new(r.x + TITLE_WORDS, r.y + 1.0 / 1.5, r.w - TITLE_WORDS, r.h),
+            R::new(r.x + TITLE_WORDS + dx, r.y + dy, r.w - TITLE_WORDS, r.h),
             title,
-            TITLE_TEXT,
+            title_text(),
             th.text,
             Align::Left,
         );
@@ -444,8 +456,8 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
         .iter()
         .map(|it| {
             let keys =
-                if it.keys.is_empty() { 0.0 } else { MENU_TEXT_WIDTH * text_width(it.keys, layout::TEXT) + KEYS_GAP };
-            LABEL_X + MENU_TEXT_WIDTH * text_width(&it.label, layout::TEXT) + keys + KEYS_RIGHT
+                if it.keys.is_empty() { 0.0 } else { menu_text_width() * text_width(it.keys, layout::TEXT) + KEYS_GAP };
+            LABEL_X + menu_text_width() * text_width(&it.label, layout::TEXT) + keys + KEYS_RIGHT
         })
         .fold(0.0f32, f32::max);
     let item = ui.work.metrics().menu_item;

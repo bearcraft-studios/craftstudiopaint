@@ -1848,8 +1848,10 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(knob, NAV_KNOB);
     out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
     out.hit(R::new(slider.x, top.y, slider.w, top.h), Hit::Slider(SliderId::LayerOpacity));
+    // measured at 150 %: the number's figures from 7 px under the row's top, 5 px higher and further
+    // right than the row's middle and our old box put them
     out.text(
-        R::new(slider.right(), top.y, value_w - 12.0, top.h),
+        R::new(slider.right(), top.y - 10.0 / 3.0, value_w - 26.0 / 3.0, top.h),
         format!("{:.0}", p.opacity),
         TEXT,
         th.text,

@@ -1128,6 +1128,22 @@ pub fn clip_extension() -> String {
     clip::EXTENSION.to_owned()
 }
 
+/// Sets the interface's text in the system's own interface font where the platform has one the app
+/// we match uses (Windows: Segoe UI, measured: the menus' words as wide as it sets them); true when
+/// found. The desktop app calls it once before its first frame and paints with
+/// [`engine::text::interface_face`].
+pub fn use_system_interface_face() -> bool {
+    if !cfg!(target_os = "windows") {
+        return false;
+    }
+    let Some(dir) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")) else { return false };
+    let Ok(bytes) = std::fs::read(std::path::PathBuf::from(dir).join("Fonts").join("segoeui.ttf")) else {
+        return false;
+    };
+    // kept for as long as the app runs, as the built-in face is
+    craftstudiopaint_engine::text::set_interface_face(Box::leak(bytes.into_boxed_slice()))
+}
+
 /// The folders the platform keeps its fonts in that apps may read (for `Session::use_font_folders`).
 #[uniffi::export]
 pub fn system_font_folders() -> Vec<String> {

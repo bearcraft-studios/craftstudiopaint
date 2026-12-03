@@ -129,6 +129,36 @@ const STRIKE_TOP: f32 = 0.4;
 /// The slant of a face drawn italic without an italic face: across per down (measured about 0.2).
 pub const SLANT: f32 = 0.2;
 
+/// The face the interface's own text is set in, when the app found the system's (none: the
+/// built-in).
+static INTERFACE: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+
+/// Sets the interface's text in `face` (a font file's bytes: the system's own interface font, as the
+/// app we match sets its text on Windows); false when it isn't a font or one is already set.
+pub fn set_interface_face(face: &'static [u8]) -> bool {
+    FontRef::try_from_slice(face).is_ok() && INTERFACE.set(face).is_ok()
+}
+
+/// The interface's face: the one set, else the built-in.
+pub fn interface_face() -> &'static [u8] {
+    INTERFACE.get().copied().unwrap_or(fonts::BUILT_IN)
+}
+
+/// Whether the interface's text is in the built-in face (no system face set).
+pub fn interface_face_is_built_in() -> bool {
+    INTERFACE.get().is_none()
+}
+
+/// How wide one line of `text` is in the interface's face at `size` (its em), the same units.
+pub fn interface_advance(text: &str, size: f32) -> f32 {
+    let Ok(font) = FontRef::try_from_slice(interface_face()) else { return advance(text, size) };
+    if !(size.is_finite() && size > 0.0) {
+        return 0.0;
+    }
+    let scaled = font.as_scaled(em_scale(&font, size));
+    line_advance(&scaled, text)
+}
+
 /// How wide one line of `text` is set in the built-in font at `size` (its em, as the apps' text
 /// sizes go), the same units.
 pub fn advance(text: &str, size: f32) -> f32 {

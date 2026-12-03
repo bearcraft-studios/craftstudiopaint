@@ -10,9 +10,6 @@ use craftstudiopaint_core::{
 };
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
-/// The interface's font (the core measures its text with the same one).
-static INTER: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
-
 /// An `0xAARRGGBB` colour from the core.
 pub fn argb(c: u32) -> Color32 {
     Color32::from_rgba_unmultiplied((c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8)
@@ -47,7 +44,9 @@ pub struct UiState {
 pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if !state.fonts {
         let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert("inter".into(), egui::FontData::from_static(INTER).into());
+        // the interface's face, the core measuring its text with the same one
+        let face = craftstudiopaint_core::engine::text::interface_face();
+        fonts.font_data.insert("inter".into(), egui::FontData::from_static(face).into());
         if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
             family.insert(0, "inter".into());
         }
