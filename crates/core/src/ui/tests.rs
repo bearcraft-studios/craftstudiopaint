@@ -417,9 +417,17 @@ fn the_colour_settings_eyedropper_and_ways_list_work() {
     r.click(Hit::Choice(ChoiceId::LayerPalette));
     r.click(Hit::PopupItem(7));
     // the ways' list: the five ways, the shown one lit; a line shows its way
+    let arrow = r.rect(Hit::Choice(ChoiceId::PickWays));
     r.click(Hit::Choice(ChoiceId::PickWays));
     let p = r.ui.popup.clone().expect("the ways' list");
     assert_eq!((p.items.len(), p.selected), (5, Some(0)));
+    // measured: 240 px wide at 150 %, under the strip, its right edge at the arrow's
+    let line = r.rect(Hit::PopupItem(0));
+    assert!(
+        ((line.right() + 1.0) - arrow.right()).abs() < 0.6 && ((line.w + 2.0) * 1.5 - 240.0).abs() < 1.0,
+        "{line:?}"
+    );
+    assert!((line.y - arrow.bottom()).abs() < 6.0);
     r.click(Hit::PopupItem(2));
     assert!(matches!(&r.ui.dialog, Some(Dialog::ColourPick(c)) if c.way == 2));
     // the eyedropper: a press on the canvas outside the dialog takes the colour there (white paper)

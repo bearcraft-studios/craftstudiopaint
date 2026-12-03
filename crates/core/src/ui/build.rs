@@ -694,13 +694,20 @@ fn text_list(out: &mut Out, ui: &Ui, e: &Editor, anchor: R, block: u8, th: &Them
 
 /// An open dropdown's list under its field (above it when there's no room below).
 fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
-    let width = p.items.iter().map(|s| text_width(s, layout::TEXT) + 30.0).fold(p.anchor.w, f32::max);
+    let mut width = p.items.iter().map(|s| text_width(s, layout::TEXT) + 30.0).fold(p.anchor.w, f32::max);
     let item = ui.work.metrics().menu_item;
     let height = p.items.len() as f32 * item + 2.0 * MENU_PAD;
     let a = ui.area;
     let below = p.anchor.bottom() + height <= a.bottom();
     let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
-    let x = p.anchor.x.min(a.right() - width).max(a.x);
+    let x = if p.choice == super::hits::ChoiceId::PickWays {
+        // the colour settings dialog's ways: 240 px wide at 150 %, its right edge at the arrow's
+        // (measured)
+        width = width.max(160.0);
+        (p.anchor.right() - width).max(a.x)
+    } else {
+        p.anchor.x.min(a.right() - width).max(a.x)
+    };
     let panel = R::new(x, y, width, height);
     out.rect_a(R::new(x + 3.0, y + 3.0, width, height), 0x4000_0000, 0.0);
     out.rect(panel, th.bar);
