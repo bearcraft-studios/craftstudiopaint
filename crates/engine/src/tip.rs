@@ -89,17 +89,11 @@ impl Shape<'_> {
                 }
                 // anti-aliased, read from the copy as fine as the dab's pixels along its longer side
                 // (a squashed picture keeps its crisp rim: measured, the stipple's 30 x 9 px marks);
-                // without, the full picture at each pixel's middle, all or nothing (measured: the
-                // hatching's fine lines still specks in its small preview)
+                // without, the full picture at each pixel's middle, as it is there (measured: the
+                // hatching's fine lines still specks in its small preview; the bleeding ink's soft
+                // particles leaving its band's edges soft, falling over 12-20 px)
                 let footprint = if self.edge > 0.0 { su.min(sv) / (2.0 * r) } else { 0.0 };
-                let a = p.sample(tu, tv, footprint);
-                if self.edge > 0.0 {
-                    a
-                } else if a >= 0.5 {
-                    1.0
-                } else {
-                    0.0
-                }
+                p.sample(tu, tv, footprint)
             }
         };
         cover * area
@@ -219,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_picture_without_anti_aliasing_keeps_its_fine_lines_when_small() {
-        // measured: the hatching's preview a scatter of specks, not a blank row; read whole at each
+        // measured: the hatching's preview a scatter of specks, not a blank row; read at each
         // pixel's middle, the fine lines of a 12 px dab still land on some pixels
         let picture = tip_image(tip::HATCH_FOUR).expect("picture");
         let shape = |edge: f32| Shape {
@@ -238,10 +232,30 @@ mod tests {
             let s = shape(edge);
             (-6..6)
                 .flat_map(|y| (-6..6).map(move |x| (x, y)))
-                .filter(|&(x, y)| s.coverage(x as f32 + 0.5, y as f32 + 0.5) > 0.99)
+                .filter(|&(x, y)| s.coverage(x as f32 + 0.5, y as f32 + 0.5) > 0.5)
                 .count()
         };
         assert!(hits(0.0) >= 6, "{}", hits(0.0));
+    }
+
+    #[test]
+    fn a_soft_picture_without_anti_aliasing_keeps_its_soft_rim() {
+        // measured: the bleeding ink's band edges (its soft particles, no anti-aliasing) fall over
+        // 12-20 px: the picture is read at each pixel's middle as it is there, not all or nothing
+        let shape = Shape {
+            radius: 50.0,
+            thickness: 1.0,
+            vertical: true,
+            angle: 0.0,
+            hardness: 1.0,
+            edge: 0.0,
+            picture: Some(tip_image(tip::INK_BLOT).expect("picture")),
+            flip_x: false,
+            flip_y: false,
+            slice: None,
+        };
+        let greys = (0..50).map(|k| shape.coverage(0.5, -(k as f32) - 0.5)).filter(|v| *v > 0.05 && *v < 0.9).count();
+        assert!(greys >= 8, "{greys} grey pixels out along the rim");
     }
 
     #[test]
@@ -331,10 +345,11 @@ mod tests {
         let flipped = Shape { flip_x: true, ..s };
         assert!((flipped.coverage(-12.0, 0.0) - right).abs() < 0.05);
         assert_eq!(s.coverage(30.0, 30.0), 0.0);
-        // no anti-aliasing: in or out
+        // no anti-aliasing: the picture as it is at the pixel's middle (not filtered)
         let hard = Shape { edge: 0.0, ..s };
         let v = hard.coverage(3.0, 1.0);
-        assert!(v == 0.0 || v == 1.0);
+        assert!((v - s.coverage(3.0, 1.0)).abs() < 0.1, "{v}");
+        assert_eq!(hard.coverage(30.0, 30.0), 0.0);
         // a ribbon's strip: nothing beyond its reach along the line
         let strip = Shape { slice: Some((0.5, 2.0)), ..s };
         assert_eq!(strip.coverage(3.0, 0.0), 0.0);

@@ -117,17 +117,23 @@ impl Effector {
 
     /// The factor the set value is multiplied by for `input`.
     pub fn factor(&self, input: &Input) -> f32 {
+        self.factor_without(input, 0)
+    }
+
+    /// [`Effector::factor`] leaving out the inputs in `skip` (bits).
+    pub fn factor_without(&self, input: &Input, skip: u32) -> f32 {
+        let uses = |i: u32| skip & i == 0 && self.uses(i);
         let mut f = 1.0;
-        if self.uses(PRESSURE) {
+        if uses(PRESSURE) {
             f *= lerp(self.pressure_min, 1.0, self.pressure_curve.eval(input.pressure));
         }
-        if self.uses(TILT) {
+        if uses(TILT) {
             f *= lerp(self.tilt_min, self.tilt_max, self.tilt_curve.eval(input.tilt));
         }
-        if self.uses(VELOCITY) {
+        if uses(VELOCITY) {
             f *= lerp(self.velocity_min, 1.0, self.velocity_curve.eval(input.velocity));
         }
-        if self.uses(RANDOM) {
+        if uses(RANDOM) {
             f *= lerp(self.random_min, 1.0, input.random);
         }
         if f.is_finite() { f } else { 1.0 }

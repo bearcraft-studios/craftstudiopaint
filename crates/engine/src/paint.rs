@@ -85,6 +85,10 @@ impl Plane {
 }
 
 /// The tile and the index within it of pixel (`x`, `y`) (both not negative).
+/// How far round a spray's middle its paint is picked up, a share of the spray's size without its
+/// chance (fitted: the stipple's marks 0.78 at full pressure, 0.70 at a quarter, as measured).
+const SPRAY_PICK_REACH: f32 = 0.85;
+
 fn slot(x: i32, y: i32) -> (u32, u32, usize) {
     let (x, y) = (x.max(0) as u32, y.max(0) as u32);
     (x / TILE, y / TILE, ((y % TILE) * TILE + x % TILE) as usize)
@@ -579,11 +583,10 @@ impl StrokePaint {
 
     /// Paints a colour-mixing dab straight onto the working copy; returns its pixels.
     fn mix_dab(&mut self, dab: &Dab) -> IRect {
-        // a spray's particle lays its paint whole, its brush density not thinning it (measured: the
-        // stipple's marks at a quarter pressure about as dark as the paint they carry, 0.64 against
-        // 0.78 at full pressure, as the band's paint falls)
-        let whole = dab.spray.is_some() && !dab.dual;
-        let (area, hits) = if whole { self.rasterise(&Dab { flow: 1.0, ..*dab }) } else { self.rasterise(dab) };
+        // (a spray's particle is thinned by its flow as any dab, its paint showing whole where
+        // several cross: measured, the stipple's lone marks at a quarter pressure 0.44, its band's
+        // middle 0.68 there)
+        let (area, hits) = self.rasterise(dab);
         if dab.dual {
             // the second brush's mask, for the main dabs after it
             if let Some(plane) = self.dual.as_mut() {
@@ -635,7 +638,14 @@ impl StrokePaint {
             Some(c) => c,
             None => {
                 let at = match dab.spray {
-                    Some(d) => Dab { x: d.x, y: d.y, radius: d.radius, thickness: 1.0, picture: None, ..*dab },
+                    Some(d) => Dab {
+                        x: d.x,
+                        y: d.y,
+                        radius: d.radius * SPRAY_PICK_REACH,
+                        thickness: 1.0,
+                        picture: None,
+                        ..*dab
+                    },
                     None => *dab,
                 };
                 let carried = self.pick_up(&at, running, stretch, &paint_of);
@@ -1438,7 +1448,8 @@ mod tests {
     #[test]
     fn a_sprays_particles_share_one_paint_and_never_build_where_they_cross() {
         // measured (the stipple): its marks each about as dark as the others, never darker where
-        // they cross, and laid whole whatever the brush density
+        // they cross; a lone mark thinned by its flow (0.44 at a quarter pressure), several
+        // reaching the paint they carry where they pile up
         let mut s = pen(100.0, AntiAliasing::None);
         s.ink.mixing = ColourMixing::Blend;
         s.ink.colour_stretch = 15.0;
@@ -1462,10 +1473,13 @@ mod tests {
         // where the two cross, no darker than either alone
         assert_eq!(crossed.pixel(48, 30)[3], alone, "the overlap stays at the shared paint");
         assert_eq!(crossed.pixel(50, 30)[3], alone);
-        // whatever the flow
+        // a particle is thinned by its flow, piling up toward the paint it carries, never past it
         assert!(alone > 0);
         let thin = lay(&[particle(45.0, 0.6)]).pixel(45, 30)[3];
-        assert_eq!(thin, alone, "a particle lays its paint whole");
+        assert!((f32::from(thin) - 0.6 * f32::from(alone)).abs() <= 2.0, "{thin} against {alone}");
+        let piled = lay(&[particle(45.0, 0.6), particle(45.5, 0.6), particle(46.0, 0.6), particle(46.5, 0.6)]);
+        let piled = piled.pixel(46, 30)[3];
+        assert!(piled > thin && piled <= alone, "{piled}: {thin} .. {alone}");
         // a plain dab still builds where it crosses itself
         let plain = |x: f32| Dab { spray: None, ..particle(x, 1.0) };
         let built = lay(&[plain(45.0), plain(50.0)]).pixel(48, 30)[3];

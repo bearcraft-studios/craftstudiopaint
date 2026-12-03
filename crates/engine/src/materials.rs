@@ -570,16 +570,19 @@ fn draw_tip(id: u16) -> Vec<u8> {
             edge * (0.35 + 0.65 * x)
         }),
         INK_BLOT => field(TIP_SIZE, |x, y| {
-            // a mottled blot to its square's edge, its rim ragged (measured: the bleeding ink's
-            // picture 0.87 inside, its rim falling over the last quarter of its radius)
+            // a mottled blot, its rim ragged and soft, a little above its middle (measured: the
+            // bleeding ink's picture 0.87 inside, its rim falling over the last quarter of its
+            // radius; its band's edges falling over 12-20 px, the band 4 px above the line)
             let n = fbm(x * 5.0, y * 5.0, 5, 4, 79);
             let mottle = 0.72 + 0.3 * fbm(x * 12.0, y * 12.0, 12, 2, 81);
-            mottle * smooth((0.98 - radius(x, y) - (n - 0.5) * 0.45) * 5.0)
+            mottle * smooth((0.88 - radius(x, y + 0.04) - (n - 0.5) * 0.45) * 2.5)
         }),
         GOUACHE => field(TIP_SIZE, |x, y| {
+            // a ragged blot, solid inside (measured: the gouache's single dab lays its density
+            // times its flow, evenly; read without anti-aliasing as it is at each pixel)
             let n = fbm(x * 4.0, y * 4.0, 4, 4, 83);
             let r = radius(x, y) + (n - 0.5) * 0.55;
-            smooth((1.0 - r) * 5.0) * (0.6 + 0.4 * fbm(x * 16.0, y * 16.0, 16, 2, 7))
+            smooth((0.92 - r) * 12.0)
         }),
         INKED_NIB => field(TIP_SIZE, |x, y| {
             let n = fbm(x * 9.0, y * 9.0, 9, 2, 89);
@@ -715,20 +718,24 @@ fn draw_tip(id: u16) -> Vec<u8> {
             field(TIP_SIZE, move |x, y| leaves.iter().fold(0.0f32, |acc, l| acc.max(l.cover(x, y))))
         }
         FALLEN_A | FALLEN_B | FALLEN_C => {
-            // a fallen leaf drawn as a line picture: its outline, midrib and side veins dark, a
-            // pale fill, a short stalk; each a shape of its own
-            let (width, sharp, lobes) = match id - FALLEN_A {
-                0 => (0.2f32, 1.6f32, 0.0f32),
-                1 => (0.26, 1.2, 0.025),
-                _ => (0.17, 2.2, 0.0),
+            // a fallen leaf, solid, its midrib and side veins showing lighter through it, a short
+            // stalk; each a shape and size of its own (measured: the fallen leaves' marks solid
+            // leaves 0.78-0.84 on average with fine darker lines, 8 to 26 px across in a row of the
+            // same brush, so their pictures hold leaves of several sizes)
+            // (broad leaves: the measured marks 26 x 19 and 21 x 25 px at their biggest)
+            let (width, sharp, lobes, scale) = match id - FALLEN_A {
+                0 => (0.33f32, 1.6f32, 0.0f32, 1.0f32),
+                1 => (0.36, 1.2, 0.025, 0.68),
+                _ => (0.3, 2.2, 0.0, 0.44),
             };
             let (c, sn) = (PI / 5.0f32).sin_cos();
             field(TIP_SIZE, move |x, y| {
                 // the leaf's frame: along it from the stalk (0) to the tip (1), across it
-                let (dx, dy) = (x - 0.5, y - 0.5);
+                let (dx, dy) = ((x - 0.5) / scale, (y - 0.5) / scale);
+                let px = PX * scale;
                 let (u0, v) = (dx * sn + dy * c, -dx * c + dy * sn);
                 let u = (u0 + 0.4) / 0.78;
-                let stalk = if u < 0.0 && u > -0.07 { smooth((0.01 - v.abs()) * PX + 0.5) } else { 0.0 };
+                let stalk = if u < 0.0 && u > -0.07 { smooth((0.012 - v.abs()) * px + 0.5) } else { 0.0 };
                 if !(0.0..=1.0).contains(&u) {
                     return stalk;
                 }
@@ -738,15 +745,14 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 if edge < -0.01 {
                     return stalk;
                 }
-                let outline = smooth((0.011 - (edge - 0.004).abs()) * PX + 0.5);
-                let midrib = smooth((0.006 - v.abs()) * PX + 0.5) * smooth((0.97 - u) * 20.0);
+                let inside = smooth(edge * px + 0.5);
+                let midrib = smooth((0.008 - v.abs()) * px + 0.5) * smooth((0.95 - u) * 20.0);
                 // side veins: lines leaving the midrib toward the tip, every so often
                 let vein_u = u - v.abs() * 0.9;
                 let phase = (vein_u * 7.0).fract();
-                let inside = if vein_u > 0.05 && vein_u < 0.92 { 0.6 } else { 0.0 };
-                let vein = smooth((0.05 - (phase - 0.5).abs()) * 14.0) * smooth(edge * 30.0) * inside;
-                let fill = 0.14 * smooth(edge * PX + 0.5);
-                fill.max(outline).max(midrib).max(vein).max(stalk)
+                let along = if vein_u > 0.05 && vein_u < 0.9 { 1.0 } else { 0.0 };
+                let vein = smooth((0.06 - (phase - 0.5).abs()) * 12.0) * smooth((edge - 0.01) * 30.0) * along;
+                (inside * (0.93 - 0.6 * midrib.max(vein))).max(stalk)
             })
         }
         GRASS | GRASS_B => {
@@ -1212,8 +1218,12 @@ mod tests {
         };
         let (half, out) = (ring(tip::SOFT_BLOT, 0.5), ring(tip::SOFT_BLOT, 0.7));
         assert!((half - 0.56).abs() < 0.08 && (out - 0.14).abs() < 0.07, "soft blot {half} {out}");
+        // the ink blot's rim soft and wide (fitted to the bleeding ink's band edges, falling over
+        // 12-20 px): solid only within half its square, gone by 0.9
         let (mean, reach) = mean_and_reach(tip::INK_BLOT);
-        assert!(mean > 0.4 && mean < 0.65 && (0.9..1.05).contains(&reach), "ink blot {mean} {reach}");
+        assert!(mean > 0.24 && mean < 0.45 && (0.75..0.98).contains(&reach), "ink blot {mean} {reach}");
+        let (inner, rim) = (ring(tip::INK_BLOT, 0.2), ring(tip::INK_BLOT, 0.7));
+        assert!(inner > 0.7 && rim > 0.05 && rim < 0.45, "ink blot {inner} {rim}");
         let (mean, reach) = mean_and_reach(tip::BLEED_HALO);
         assert!(mean > 0.44 && reach > 0.9, "bleed halo {mean} {reach}");
         // the fine bristles an upright oval 0.72 as wide as tall
@@ -1222,6 +1232,25 @@ mod tests {
         let across = (0..n).filter(|x| px[n / 2 * n + x] > 128).count() as f32;
         let down = (0..n).filter(|y| px[y * n + n / 2] > 128).count() as f32;
         assert!((across / down - 0.72).abs() < 0.08, "{across} x {down}");
+    }
+
+    #[test]
+    fn the_fallen_leaves_are_solid_leaves_of_three_sizes() {
+        // measured (the fallen leaves' preview row): solid leaves 0.78-0.84 on average with fine
+        // lighter lines, 8 to 26 px across in one row: our pictures hold leaves of three sizes
+        let n = TIP_SIZE;
+        let stats = |id: u16| {
+            let px = tip_image(id).unwrap().pixels().to_vec();
+            let inked: Vec<f32> = px.iter().filter(|v| **v > 40).map(|v| f32::from(*v) / 255.0).collect();
+            let rows: Vec<usize> = (0..n).filter(|y| (0..n).any(|x| px[y * n + x] > 128)).collect();
+            let span = rows.last().copied().unwrap_or(0).saturating_sub(rows.first().copied().unwrap_or(0));
+            (inked.iter().sum::<f32>() / inked.len().max(1) as f32, span as f32 / n as f32)
+        };
+        let (a, b, c) = (stats(tip::FALLEN_A), stats(tip::FALLEN_B), stats(tip::FALLEN_C));
+        for (mean, _) in [a, b, c] {
+            assert!(mean > 0.7, "solid: {mean}");
+        }
+        assert!(a.1 > 0.5 && (b.1 / a.1 - 0.68).abs() < 0.12 && (c.1 / a.1 - 0.44).abs() < 0.1, "{a:?} {b:?} {c:?}");
     }
 
     #[test]

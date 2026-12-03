@@ -154,13 +154,17 @@ pub struct Dab {
     pub spray: Option<SprayDisc>,
 }
 
-/// The spray a particle was scattered over: its middle and radius, pixels.
+/// The spray a particle was scattered over: its middle and its radius without the size's chance,
+/// pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SprayDisc {
     pub x: f32,
     pub y: f32,
     pub radius: f32,
 }
+
+/// The size's inputs a linked spray particle doesn't follow (measured: pressure and chance).
+const PARTICLE_SKIPS: u32 = crate::dynamics::PRESSURE | crate::dynamics::RANDOM;
 
 /// The smallest step between dabs at a fixed interval, pixels (tiny dabs at narrow gaps would
 /// otherwise crowd; the automatic gaps keep [`AUTO_MIN_STEP`]).
@@ -641,12 +645,15 @@ impl Walker {
 
     /// The size's factor at `input`, its chance spreading the dabs evenly by their area from the
     /// minimum's to the whole's (measured: the stars' sizes at a minimum of 44 %, and the plain
-    /// pen's from nothing, evenly spread by their area, not their width).
+    /// pen's from nothing, evenly spread by their area, not their width); a spray's spread evenly
+    /// by its width (measured: the stipple's particles thicker towards the line's middle, a third
+    /// of their band's width there as dense as at the band's edges, as sprays of every width from
+    /// nothing to the whole lay them).
     fn size_factor(&self, s: &BrushSettings, input: &Input) -> f32 {
         let e = self.size_effector(s);
         let m = if e.random_min.is_finite() { e.random_min.clamp(0.0, 1.0) } else { 0.0 };
         let u = if input.random.is_finite() { input.random.clamp(0.0, 1.0) } else { 1.0 };
-        let r = if m < 1.0 { ((m * m + (1.0 - m * m) * u).sqrt() - m) / (1.0 - m) } else { 1.0 };
+        let r = if self.spray(s).on || m >= 1.0 { u } else { ((m * m + (1.0 - m * m) * u).sqrt() - m) / (1.0 - m) };
         e.factor(&Input { random: r, ..*input })
     }
 
@@ -672,11 +679,15 @@ impl Walker {
         r
     }
 
-    /// A spray's particle size before chance: its pixels at the brush's set size, following the
-    /// dab's size but not the size's random (measured: the stipple's particles alike while its
-    /// spray's size varies from nothing to the whole), or its own size when not linked.
-    fn particle_size(spray: &Spray, steady: f32, set: f32) -> f32 {
-        if spray.size_linked { spray.size.pixels() * steady / set.max(1e-3) } else { spray.size.pixels() }
+    /// A spray's particle size before chance: its pixels at the brush's set size (`at`: that size
+    /// as the dab lays it, on the screen, through starting and ending and the size's speed and
+    /// tilt), following neither the size's pressure nor its random (measured: the stipple's
+    /// particles alike while its spray's size varies from nothing to the whole; its lone marks 18
+    /// and 23 px long at a quarter and half pressure, the leaves' band at half pressure as tall as
+    /// at full less 7-30 px; the bleeding ink's band 0.87 as wide at 1000 px a second, its size's
+    /// speed), or its own size when not linked.
+    fn particle_size(spray: &Spray, at: f32, set: f32) -> f32 {
+        if spray.size_linked { spray.size.pixels() * at / set.max(1e-3) } else { spray.size.pixels() }
     }
 
     /// Takes the next path point; returns the dabs laid on the way to it.
@@ -722,23 +733,28 @@ impl Walker {
             let pace = self.pace(start + at, here.time, here.speed);
             let size_inout = inout_factor(s, self.target(target::SIZE), start + at, total, pace);
             let spray = self.spray(s);
+            // a squashed spray particle's share of its round size, taken after the gap's floor
+            let mut narrow = 1.0f32;
             let base = if spray.on {
                 // a spray spaces its dabs by its particles' size (measured: the sand's 200 % of its
                 // 3 px particles, the airbrush spray's normal gap of its 5 px ones)
                 let steady = Input { random: 1.0, ..input(0) };
-                let size = self.base_size(s, zoom) * self.size_effector(s).factor(&steady) * size_inout * here.scale;
-                let particle = Walker::particle_size(spray, size, self.base_size(s, zoom))
+                let set = self.base_size(s, zoom);
+                let kept = self.size_effector(s).factor_without(&steady, PARTICLE_SKIPS);
+                let particle = Walker::particle_size(spray, set * kept * size_inout * here.scale, set)
                     * spray.size_effector.factor(&steady)
                     * inout_factor(s, self.target(target::PARTICLE_SIZE), start + at, total, pace);
-                // a squashed particle spaces by the size of a round one of its area (measured: the
-                // stipple's 30 x 9 px marks lie 1.8 times as densely as their length would space
-                // them: the band's cover 0.81 at full pressure, 0.60 at a quarter)
+                // a squashed particle spaces by its narrow side, under the gap's floor too (measured:
+                // the stipple's 30 x 9 px marks: its band's particle density 312, 267, 246 and 169
+                // at the four pressures, 3.3 times what its length would lay)
                 let tip = self.tip(s);
                 let thickness = tip.thickness / 100.0
                     * tip.thickness_effector.factor(&Input { random: 1.0, ..input(4) })
                     * inout_factor(s, self.target(target::THICKNESS), start + at, total, pace);
-                let squash = if thickness.is_finite() && thickness > 0.0 { thickness.min(1.0).sqrt() } else { 1.0 };
-                (particle * squash).max(0.0)
+                if thickness.is_finite() && thickness > 0.0 {
+                    narrow = thickness.min(1.0);
+                }
+                particle.max(0.0)
             } else {
                 self.base_size(s, zoom) * self.size_factor(s, &input(0)) * size_inout * here.scale
             };
@@ -746,6 +762,7 @@ impl Walker {
             let floor = if self.stroke(s).gap.automatic_share().is_some() { AUTO_MIN_STEP } else { MIN_STEP };
             let steady = Input { random: 1.0, ..input(1) };
             let step = (self.gap_share(s, &steady, interval_inout) * base).max(floor);
+            let step = if narrow < 1.0 { (step * narrow).max(MIN_STEP) } else { step };
             let next = at + (step - self.since);
             if next > length {
                 self.since += length - at;
@@ -847,9 +864,11 @@ impl Walker {
         if spray.on {
             let set = self.base_size(s, zoom);
             let steady = Input { random: 1.0, ..input(0) };
-            let steady_size = set * self.size_effector(s).factor(&steady) * io(target::SIZE) * p.scale;
-            let particle = Walker::particle_size(spray, steady_size, set);
-            return self.spray_particles(spray, tip, stroke, base, p, line, &io, particle);
+            let at_set = set * io(target::SIZE) * p.scale;
+            let steady_size = at_set * self.size_effector(s).factor(&steady);
+            let kept = self.size_effector(s).factor_without(&steady, PARTICLE_SKIPS);
+            let particle = Walker::particle_size(spray, at_set * kept, set);
+            return self.spray_particles(spray, tip, stroke, base, p, line, &io, particle, steady_size / 2.0);
         }
         let Some((picture, reversed)) = self.pick(tip, stroke) else { return Vec::new() };
         let (flip_x, flip_y) = (self.flip(tip.flip_horizontal, reversed), self.flip(tip.flip_vertical, reversed));
@@ -928,6 +947,7 @@ impl Walker {
         line: f32,
         io: &dyn Fn(u32) -> f32,
         particle: f32,
+        steady_radius: f32,
     ) -> Vec<Dab> {
         let input = Input { pressure: p.pressure, tilt: p.tilt, velocity: velocity(p.speed), random: self.rng.unit() };
         let density = spray.density * spray.density_effector.factor(&input) * io(target::PARTICLE_DENSITY);
@@ -940,7 +960,9 @@ impl Walker {
         // (mean 0.25 of the radius: u^3), -100 puts every one on the rim (u^0)
         let bias = (spray.bias / 100.0).clamp(-1.0, 1.0);
         let spread = if bias >= 0.0 { 0.5 + 2.5 * bias } else { 0.5 * (1.0 + bias) };
-        let disc = SprayDisc { x: base.x, y: base.y, radius: base.radius };
+        // the paint is picked up over the spray's size without its chance (measured: the stipple's
+        // marks as dark from sprays of every width)
+        let disc = SprayDisc { x: base.x, y: base.y, radius: steady_radius };
         let mut out = Vec::new();
         for _ in 0..count {
             let input = Input { random: scatter.unit(), ..input };
@@ -1706,9 +1728,9 @@ mod tests {
     }
 
     #[test]
-    fn a_squashed_spray_spaces_its_particles_by_their_area() {
-        // measured (the stipple): its 30 x 9 px marks lie 1.8 times as densely as round ones of
-        // their length (the band's cover 0.81 at full pressure)
+    fn a_squashed_spray_spaces_its_particles_by_their_narrow_side() {
+        // measured (the stipple): its 30 x 9 px marks lie 3.3 times as densely as round ones of
+        // their length (its band's particle density 312 at full pressure)
         let count = |thickness: f32| {
             let mut s = flat(80.0);
             s.spray.on = true;
@@ -1719,7 +1741,7 @@ mod tests {
         };
         let (round, squashed) = (count(100.0), count(30.0));
         let ratio = squashed as f32 / round as f32;
-        assert!((ratio - 1.0 / 0.3f32.sqrt()).abs() < 0.15, "{squashed} against {round}: {ratio}");
+        assert!((ratio - 1.0 / 0.3).abs() < 0.25, "{squashed} against {round}: {ratio}");
         // a stretched tip spaces as a round one
         assert!((count(200.0) as f32 / round as f32 - 1.0).abs() < 0.1);
     }
@@ -1803,6 +1825,58 @@ mod tests {
             assert!((q(k) - want).abs() < 0.03, "{k}: {} against {want}", q(k));
         }
         assert!(w[0] >= 0.44 - 1e-3 && w[w.len() - 1] <= 1.0 + 1e-3);
+    }
+
+    #[test]
+    fn a_sprays_chance_spreads_its_size_evenly_by_width() {
+        // measured (the stipple, its spray's size by chance from nothing): its particles thicker
+        // towards the line's middle, as sprays of every width alike lay them
+        let mut s = flat(40.0);
+        s.stroke.gap = Gap::Fixed;
+        s.stroke.interval = 200.0;
+        s.spray.on = true;
+        s.spray.density = 1.0;
+        s.spray.size = Length::px(4.0);
+        s.spray.bias = -100.0;
+        s.size_effector = Effector::random(0.0);
+        let dabs = line(&mut engine(&s), 0.0, 8000.0, 0.0, 5.0, 4000.0, 1.0);
+        let mut w: Vec<f32> = dabs.iter().filter_map(|d| d.spray).map(|d| d.radius).collect();
+        assert!(w.len() > 300, "{}", w.len());
+        // (the disc keeps the size without its chance for the paint) the particles' distance out
+        let mut out: Vec<f32> = dabs.iter().filter_map(|d| d.spray.map(|c| (d.x - c.x).hypot(d.y - c.y))).collect();
+        out.sort_by(f32::total_cmp);
+        w.sort_by(f32::total_cmp);
+        let q = |v: &[f32], k: f32| v[((v.len() - 1) as f32 * k) as usize];
+        // on the rim of sizes spread by width: the middle at half the whole (by area: 0.71)
+        let half = q(&out, 0.5) / 20.0;
+        assert!((half - 0.5).abs() < 0.06, "{half}");
+        assert!((q(&w, 0.5) - 20.0).abs() < 1e-3, "the paint's disc keeps the whole size");
+    }
+
+    #[test]
+    fn a_linked_particle_keeps_its_size_as_the_pressure_falls_but_follows_the_speed() {
+        // measured: the stipple's lone marks 18 x 5 px at a quarter pressure (its size's pressure
+        // left out), the leaves' band at half pressure nearly as tall as at full; the bleeding ink's
+        // band 0.87 as wide at 1000 px a second (its size's speed kept)
+        let particle = |pressure: f32, speed: f32, velocity_on: bool| {
+            let mut s = flat(40.0);
+            s.spray.on = true;
+            s.spray.size_linked = true;
+            s.spray.density = 2.0;
+            s.spray.size = Length::px(20.0);
+            s.size_effector = Effector::pressure(0.2);
+            if velocity_on {
+                s.size_effector.on |= crate::dynamics::VELOCITY;
+            }
+            let dabs = line(&mut engine(&s), 0.0, 300.0, 0.0, 4.0, speed, pressure);
+            // a particle from the middle of the line (the speed settled)
+            dabs.get(dabs.len() / 2).map_or(0.0, |d| d.radius)
+        };
+        assert!((particle(0.25, 100.0, false) - particle(1.0, 100.0, false)).abs() < 1e-3);
+        assert!((particle(1.0, 100.0, false) - 10.0).abs() < 1e-3);
+        let slow = particle(1.0, 10.0, true);
+        let fast = particle(1.0, 1000.0, true);
+        assert!(fast < slow * 0.95, "{fast} against {slow}");
     }
 
     #[test]
