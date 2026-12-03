@@ -149,6 +149,17 @@ pub struct Dab {
     pub ribbon: Option<Ribbon>,
     /// A dab of the second brush.
     pub dual: bool,
+    /// A spray's particle: the whole spray it belongs to (the colour-mixing brushes pick their paint
+    /// up once for it).
+    pub spray: Option<SprayDisc>,
+}
+
+/// The spray a particle was scattered over: its middle and radius, pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SprayDisc {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
 }
 
 /// The smallest step between dabs at a fixed interval, pixels (tiny dabs at narrow gaps would
@@ -719,7 +730,15 @@ impl Walker {
                 let particle = Walker::particle_size(spray, size, self.base_size(s, zoom))
                     * spray.size_effector.factor(&steady)
                     * inout_factor(s, self.target(target::PARTICLE_SIZE), start + at, total, pace);
-                particle.max(0.0)
+                // a squashed particle spaces by the size of a round one of its area (measured: the
+                // stipple's 30 x 9 px marks lie 1.8 times as densely as their length would space
+                // them: the band's cover 0.81 at full pressure, 0.60 at a quarter)
+                let tip = self.tip(s);
+                let thickness = tip.thickness / 100.0
+                    * tip.thickness_effector.factor(&Input { random: 1.0, ..input(4) })
+                    * inout_factor(s, self.target(target::THICKNESS), start + at, total, pace);
+                let squash = if thickness.is_finite() && thickness > 0.0 { thickness.min(1.0).sqrt() } else { 1.0 };
+                (particle * squash).max(0.0)
             } else {
                 self.base_size(s, zoom) * self.size_factor(s, &input(0)) * size_inout * here.scale
             };
@@ -823,6 +842,7 @@ impl Walker {
             dy,
             ribbon: None,
             dual: self.dual,
+            spray: None,
         };
         if spray.on {
             let set = self.base_size(s, zoom);
@@ -920,6 +940,7 @@ impl Walker {
         // (mean 0.25 of the radius: u^3), -100 puts every one on the rim (u^0)
         let bias = (spray.bias / 100.0).clamp(-1.0, 1.0);
         let spread = if bias >= 0.0 { 0.5 + 2.5 * bias } else { 0.5 * (1.0 + bias) };
+        let disc = SprayDisc { x: base.x, y: base.y, radius: base.radius };
         let mut out = Vec::new();
         for _ in 0..count {
             let input = Input { random: scatter.unit(), ..input };
@@ -951,6 +972,7 @@ impl Walker {
                 picture,
                 flip_x,
                 flip_y,
+                spray: Some(disc),
                 ..base
             });
         }
@@ -1681,6 +1703,25 @@ mod tests {
             ys.iter().sum::<f32>() / ys.len() as f32
         };
         assert!(mean(100.0) < mean(0.0) && mean(0.0) < mean(-100.0), "{} {} {}", mean(100.0), mean(0.0), mean(-100.0));
+    }
+
+    #[test]
+    fn a_squashed_spray_spaces_its_particles_by_their_area() {
+        // measured (the stipple): its 30 x 9 px marks lie 1.8 times as densely as round ones of
+        // their length (the band's cover 0.81 at full pressure)
+        let count = |thickness: f32| {
+            let mut s = flat(80.0);
+            s.spray.on = true;
+            s.spray.density = 1.0;
+            s.spray.size = Length::px(50.0);
+            s.tip.thickness = thickness;
+            line(&mut engine(&s), 0.0, 400.0, 0.0, 4.0, 1000.0, 1.0).len()
+        };
+        let (round, squashed) = (count(100.0), count(30.0));
+        let ratio = squashed as f32 / round as f32;
+        assert!((ratio - 1.0 / 0.3f32.sqrt()).abs() < 0.15, "{squashed} against {round}: {ratio}");
+        // a stretched tip spaces as a round one
+        assert!((count(200.0) as f32 / round as f32 - 1.0).abs() < 0.1);
     }
 
     #[test]

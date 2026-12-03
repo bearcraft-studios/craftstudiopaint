@@ -87,10 +87,11 @@ impl Shape<'_> {
                 if self.flip_y {
                     tv = 1.0 - tv;
                 }
-                // anti-aliased, read from the copy as fine as the dab's pixels; without, the full
-                // picture at each pixel's middle, all or nothing (measured: the hatching's fine lines
-                // still specks in its small preview)
-                let footprint = if self.edge > 0.0 { su.max(sv) / (2.0 * r) } else { 0.0 };
+                // anti-aliased, read from the copy as fine as the dab's pixels along its longer side
+                // (a squashed picture keeps its crisp rim: measured, the stipple's 30 x 9 px marks);
+                // without, the full picture at each pixel's middle, all or nothing (measured: the
+                // hatching's fine lines still specks in its small preview)
+                let footprint = if self.edge > 0.0 { su.min(sv) / (2.0 * r) } else { 0.0 };
                 let a = p.sample(tu, tv, footprint);
                 if self.edge > 0.0 {
                     a
@@ -302,6 +303,22 @@ mod tests {
         let aa = Shape { edge: 1.0, ..flat };
         assert!((aa.coverage(0.0, 4.5) - 0.5).abs() < 0.02, "{}", aa.coverage(0.0, 4.5));
         assert!(flat.reach() >= 11.0);
+    }
+
+    #[test]
+    fn a_squashed_picture_keeps_its_crisp_rim() {
+        // measured: the stipple's 30 x 9 px marks crisp at their ends (read from the picture as fine
+        // as their length, not their width)
+        let p = tip_image(tip::STIPPLE).unwrap();
+        let s = Shape { picture: Some(p), edge: 1.5, thickness: 0.3, ..circle_shape(15.0, 1.0, 1.5) };
+        // along the long side the rim falls within two pixels
+        let rim = |dx: f32, dy: f32| {
+            let along: Vec<f32> = (0..40).map(|k| s.coverage(dx * k as f32 * 0.5, dy * k as f32 * 0.5)).collect();
+            (along.iter().position(|v| *v < 0.9).unwrap_or(0), along.iter().position(|v| *v < 0.1).unwrap_or(0))
+        };
+        let (a, b) = (rim(1.0, 0.0), rim(0.0, 1.0));
+        let (full, none) = if a.0 > b.0 { a } else { b };
+        assert!(full > 20 && none - full <= 4, "the rim from {full} to {none} half pixels");
     }
 
     #[test]

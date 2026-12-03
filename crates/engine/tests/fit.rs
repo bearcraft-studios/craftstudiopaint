@@ -422,6 +422,7 @@ fn dump_r19_lines() {
         for c in &changes {
             c(&mut s);
         }
+        tweak(&mut s);
         let (lines, dots): (Lines, Dots) = if name.starts_with('l') {
             (
                 vec![(150.0, P::At(1.0)), (400.0, P::Up), (650.0, P::At(0.5)), (900.0, P::At(1.0))],
@@ -490,6 +491,31 @@ fn dump_r19_lines() {
             }
         }
         std::fs::write(dir.join(format!("r19_{name}.raw")), out).expect("written");
+    }
+}
+
+/// R19_TWEAK (`key=value` pairs, comma separated) changes a few settings for a probe run.
+fn tweak(s: &mut BrushSettings) {
+    let Ok(all) = std::env::var("R19_TWEAK") else { return };
+    for kv in all.split(',').filter(|k| !k.is_empty()) {
+        let (k, v) = kv.split_once('=').expect("key=value");
+        let f: f32 = v.parse().expect("a number");
+        match k {
+            "spray_size" => s.spray.size = Length::px(f),
+            "spray_bias" => s.spray.bias = f,
+            "spray_density" => s.spray.density = f,
+            "dual_vertical" => s.dual.tip.vertical = f > 0.0,
+            "dual_thickness" => s.dual.tip.thickness = f,
+            "dual_bias" => s.dual.spray.bias = f,
+            "dual_spray_size" => s.dual.spray.size = Length::px(f),
+            "dual_size" => s.dual.size = Length::px(f),
+            "dual_flow" => s.dual.tip.flow = f,
+            "dual_angle" => s.dual.tip.direction.angle = f,
+            "thickness" => s.tip.thickness = f,
+            "interval" => s.stroke.interval = f,
+            "texture_density" => s.texture.density = f,
+            _ => panic!("unknown tweak {k}"),
+        }
     }
 }
 

@@ -3356,7 +3356,7 @@ fn brush_bleeding_ink() -> BrushSettings {
         curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.4908, 1.0), (0.8233, 0.0), (1.0, 0.0)], &[]);
     s.spray.direction = Direction { angle: 0.0, sources: 0x41, random: 0.0 };
     s.tip.pictures = vec![tip::INK_BLOT];
-    s.dual.tip.pictures = vec![tip::SOFT_BLOT];
+    s.dual.tip.pictures = vec![tip::BLEED_HALO];
     s.texture.paper = Some(paper::CLOUD_A);
     s.shown = vec![1000, 10, 30, 51133, 51135];
     s

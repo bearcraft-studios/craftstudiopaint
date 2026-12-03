@@ -77,8 +77,9 @@ pub mod tip {
     pub const FALLEN_B: u16 = 60;
     pub const FALLEN_C: u16 = 61;
     pub const GRASS_B: u16 = 62;
+    pub const BLEED_HALO: u16 = 63;
     /// How many there are.
-    pub const COUNT: usize = 63;
+    pub const COUNT: usize = 64;
 }
 
 /// The papers, by index.
@@ -161,6 +162,7 @@ pub const TIP_NAMES: [&str; tip::COUNT] = [
     "Fallen leaf 2",
     "Fallen leaf 3",
     "Grass 2",
+    "Bleed halo",
 ];
 
 /// Each paper's name.
@@ -485,10 +487,18 @@ fn draw_tip(id: u16) -> Vec<u8> {
             let r = radius(x, y) + (n - 0.5) * 0.5;
             smooth((1.0 - r) * 6.0) * (0.7 + 0.3 * fbm(x * 20.0, y * 20.0, 20, 2, 3))
         }),
-        FLAT_BRISTLE | FINE_BRISTLE | OIL_A | OIL_B => {
+        FINE_BRISTLE => field(TIP_SIZE, |x, y| {
+            // an upright oval 0.72 as wide as tall, solid to half way out, its rim soft, faint hairs
+            // down it (measured: the fine gouache's picture 52 x 72, solid inside, a mean of 0.5 over
+            // its frame)
+            let (dx, dy) = ((x - 0.5) * 2.0 / 0.72, (y - 0.5) * 2.0);
+            let e = (dx * dx + dy * dy).sqrt() + (fbm(x * 6.0, y * 6.0, 6, 3, 9) - 0.5) * 0.12;
+            let hairs = 0.88 + 0.12 * (x * 24.0 + fbm(x * 6.0, y * 2.0, 6, 2, 9) * 5.0).sin();
+            smooth((1.0 - e) * 3.0) * hairs
+        }),
+        FLAT_BRISTLE | OIL_A | OIL_B => {
             let (hairs, seed) = match id {
                 FLAT_BRISTLE => (48.0, 5),
-                FINE_BRISTLE => (24.0, 9),
                 OIL_A => (36.0, 21),
                 _ => (60.0, 27),
             };
@@ -501,7 +511,27 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 body * (0.3 + 0.7 * h)
             })
         }
-        SOFT_BLOT | SOFT_BLOT_B | BLENDER_BLOT => {
+        SOFT_BLOT => {
+            // solid to a third of the way out, then a long soft fall to nothing at 0.9 (measured: the soft
+            // bloom's picture 0.85 inside, 0.56 at half way, 0.14 at 0.7, a mean of 0.30)
+            field(TIP_SIZE, |x, y| {
+                let n = fbm(x * 4.0, y * 4.0, 4, 4, 46);
+                0.85 * smooth((0.95 - radius(x, y) - (n - 0.5) * 0.6) * 1.8) * (0.85 + 0.3 * n)
+            })
+        }
+        BLEED_HALO => {
+            // full and soft far out, falling late (measured: the bleeding ink's second picture 0.85
+            // inside, 0.57 at 0.7 of its reach, 0.32 at 0.8, nothing past 0.95; its reach fitted to the
+            // measured stroke, the second brush covering it nearly to its rim: 1.4 times as far)
+            field(TIP_SIZE, |x, y| {
+                let n = fbm(x * 4.0, y * 4.0, 4, 4, 113);
+                let r = radius(x, y);
+                let reach = r / 1.4;
+                let fall = smooth((1.04 - reach - (n - 0.5) * 0.2) * 2.5) * smooth((1.0 - r) * 8.0);
+                0.9 * (1.0 - 0.3 * reach) * fall * (0.85 + 0.3 * n)
+            })
+        }
+        SOFT_BLOT_B | BLENDER_BLOT => {
             let seed = 41 + u32::from(id);
             field(TIP_SIZE, |x, y| {
                 let n = fbm(x * 4.0, y * 4.0, 4, 4, seed);
@@ -540,8 +570,11 @@ fn draw_tip(id: u16) -> Vec<u8> {
             edge * (0.35 + 0.65 * x)
         }),
         INK_BLOT => field(TIP_SIZE, |x, y| {
+            // a mottled blot to its square's edge, its rim ragged (measured: the bleeding ink's
+            // picture 0.87 inside, its rim falling over the last quarter of its radius)
             let n = fbm(x * 5.0, y * 5.0, 5, 4, 79);
-            smooth((1.0 - radius(x, y) - (n - 0.5) * 0.45) * 6.0)
+            let mottle = 0.72 + 0.3 * fbm(x * 12.0, y * 12.0, 12, 2, 81);
+            mottle * smooth((0.98 - radius(x, y) - (n - 0.5) * 0.45) * 5.0)
         }),
         GOUACHE => field(TIP_SIZE, |x, y| {
             let n = fbm(x * 4.0, y * 4.0, 4, 4, 83);
@@ -1138,6 +1171,58 @@ fn polygon(corners: &[(f32, f32)], x: f32, y: f32) -> (f32, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tip's mean, and the radius (a share of half its side) holding 99 % of its ink.
+    fn mean_and_reach(id: u16) -> (f32, f32) {
+        let px = tip_image(id).unwrap().pixels().to_vec();
+        let n = TIP_SIZE;
+        let mut by_r: Vec<(f32, f32)> = (0..n * n)
+            .map(|i| {
+                let (x, y) = (((i % n) as f32 + 0.5) / n as f32, ((i / n) as f32 + 0.5) / n as f32);
+                (radius(x, y), f32::from(px[i]) / 255.0)
+            })
+            .collect();
+        by_r.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: f32 = by_r.iter().map(|p| p.1).sum();
+        let mut sum = 0.0;
+        let reach = by_r.iter().find(|p| {
+            sum += p.1;
+            sum >= 0.99 * total
+        });
+        (total / (n * n) as f32, reach.map_or(0.0, |p| p.0))
+    }
+
+    #[test]
+    fn the_blots_and_the_fine_bristles_hold_their_measured_ink() {
+        // measured on the pictures they stand for (their means; the blots' reaches fitted to the
+        // measured strokes)
+        // the soft blot's fall: 0.56 at half way, 0.14 at 0.7 (measured)
+        let ring = |id: u16, r0: f32| {
+            let px = tip_image(id).unwrap().pixels().to_vec();
+            let n = TIP_SIZE;
+            let (mut sum, mut count) = (0.0, 0.0);
+            for (i, p) in px.iter().enumerate() {
+                let r = radius(((i % n) as f32 + 0.5) / n as f32, ((i / n) as f32 + 0.5) / n as f32);
+                if (r0..r0 + 0.1).contains(&r) {
+                    sum += f32::from(*p) / 255.0;
+                    count += 1.0;
+                }
+            }
+            sum / count
+        };
+        let (half, out) = (ring(tip::SOFT_BLOT, 0.5), ring(tip::SOFT_BLOT, 0.7));
+        assert!((half - 0.56).abs() < 0.08 && (out - 0.14).abs() < 0.07, "soft blot {half} {out}");
+        let (mean, reach) = mean_and_reach(tip::INK_BLOT);
+        assert!(mean > 0.4 && mean < 0.65 && (0.9..1.05).contains(&reach), "ink blot {mean} {reach}");
+        let (mean, reach) = mean_and_reach(tip::BLEED_HALO);
+        assert!(mean > 0.44 && reach > 0.9, "bleed halo {mean} {reach}");
+        // the fine bristles an upright oval 0.72 as wide as tall
+        let px = tip_image(tip::FINE_BRISTLE).unwrap().pixels().to_vec();
+        let n = TIP_SIZE;
+        let across = (0..n).filter(|x| px[n / 2 * n + x] > 128).count() as f32;
+        let down = (0..n).filter(|y| px[y * n + n / 2] > 128).count() as f32;
+        assert!((across / down - 0.72).abs() < 0.08, "{across} x {down}");
+    }
 
     #[test]
     fn every_tip_is_drawn_with_paint_in_it_and_ink_off_its_corners() {

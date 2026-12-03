@@ -21,7 +21,7 @@ use crate::materials::{paper_image, tip_image};
 use crate::random::pixel_hash;
 use crate::raster::{Raster, TILE};
 use crate::selection::Selection;
-use crate::stroke::Dab;
+use crate::stroke::{Dab, SprayDisc};
 use crate::subtool::{BrushSettings, ColourMixing, Texture};
 use crate::tip::Shape;
 
@@ -110,6 +110,8 @@ pub struct StrokePaint {
     work: Option<Plane>,
     /// The colour-mixing brushes' carried colour (premultiplied) and where it was last picked up.
     carried: Option<(Px, f32, f32)>,
+    /// The spray whose paint was last picked up, and that paint (its particles share it).
+    shared: Option<(SprayDisc, Px)>,
     touched: IRect,
     /// Painted into the buffers but not yet worked out into the layer (see [`StrokePaint::flush`]).
     pending: IRect,
@@ -139,6 +141,7 @@ impl StrokePaint {
             dual: s.dual.on.then(|| Plane::new(1, cols, rows)),
             work: direct.then(|| Plane::new(4, cols, rows)),
             carried: None,
+            shared: None,
             colour: colour.clamped(),
             touched: IRect::EMPTY,
             pending: IRect::EMPTY,
@@ -576,7 +579,11 @@ impl StrokePaint {
 
     /// Paints a colour-mixing dab straight onto the working copy; returns its pixels.
     fn mix_dab(&mut self, dab: &Dab) -> IRect {
-        let (area, hits) = self.rasterise(dab);
+        // a spray's particle lays its paint whole, its brush density not thinning it (measured: the
+        // stipple's marks at a quarter pressure about as dark as the paint they carry, 0.64 against
+        // 0.78 at full pressure, as the band's paint falls)
+        let whole = dab.spray.is_some() && !dab.dual;
+        let (area, hits) = if whole { self.rasterise(&Dab { flow: 1.0, ..*dab }) } else { self.rasterise(dab) };
         if dab.dual {
             // the second brush's mask, for the main dabs after it
             if let Some(plane) = self.dual.as_mut() {
@@ -617,42 +624,25 @@ impl StrokePaint {
             let alpha = a0 + (1.0 - a0) * dab.paint_density;
             [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha]
         };
-        // blending: what lies under the dab as the layer was before the stroke (the stroke's own
-        // paint isn't picked up again), mixed with the brush's colour, is where the paint heads;
-        // the paint on the brush starts as the colour under the first dab and follows that over a
-        // length set by the colour stretch and the amount (fitted to fourteen measured strokes:
-        // (0.8 + 0.052 × stretch) × (1 - amount)^1.9 brush sizes; 4.3 levels off on average)
-        // (both read the layer as it was before the stroke: measured, the stroke's own paint isn't
-        // picked up again)
-        let under = self.sample_under(dab, |x, y| px_of(&self.before, x, y));
-        // the opacity blending picks up does count the stroke's own paint (measured on a clear layer:
-        // the gouache's single dab lays its density times its flow, its line builds to 0.91 at a
-        // density of 60)
-        let picked = if running { 0.0 } else { self.sample_under(dab, |x, y| self.work_px(x, y))[3] };
-        let size = (dab.radius * 2.0).max(1.0);
-        let reach = if running {
-            // the running colour carries what it picked up over 0.48 brush sizes at a stretch of 50,
-            // never letting go at 100 and at once at 0 (measured: the red carried into white and
-            // white into red at the band's edges)
-            RUN_FOLLOW * size * stretch / (1.0 - stretch).max(1e-4)
-        } else {
-            size * (0.8 + 5.2 * stretch) * (1.0 - dab.paint_amount.clamp(0.0, 1.0)).powf(1.9)
+        // a spray's particles share one paint, picked up once under the whole spray (measured: the
+        // stipple's marks each about as dark as the others, never darker where they cross, lighter
+        // where the band holds less paint)
+        let shared = match (dab.spray, self.shared) {
+            (Some(d), Some((k, c))) if d == k => Some(c),
+            _ => None,
         };
-        let follow = |moved: f32| if reach > 1e-3 { 1.0 - (-moved / reach).exp() } else { 1.0 };
-        let carried = match self.carried {
-            // the first dab: the colour under it, as far towards the paint as half a dab goes
-            None if !running => blend::lerp4(under, paint_of(under, picked), follow(dab.radius)),
-            None => under,
-            Some((c, cx, cy)) if !running => {
-                let moved = (dab.x - cx).hypot(dab.y - cy);
-                blend::lerp4(c, paint_of(under, picked), follow(moved))
-            }
-            Some((c, cx, cy)) => {
-                let moved = (dab.x - cx).hypot(dab.y - cy);
-                blend::lerp4(c, under, follow(moved))
+        let carried = match shared {
+            Some(c) => c,
+            None => {
+                let at = match dab.spray {
+                    Some(d) => Dab { x: d.x, y: d.y, radius: d.radius, thickness: 1.0, picture: None, ..*dab },
+                    None => *dab,
+                };
+                let carried = self.pick_up(&at, running, stretch, &paint_of);
+                self.shared = dab.spray.map(|d| (d, carried));
+                carried
             }
         };
-        self.carried = Some((carried, dab.x, dab.y));
         // the running colour reads the layer (as it was) blurred, each pixel's colour mixed with
         // the carried one by the stretch (measured: 0.74 at 50, 0.93 at 100)
         let blur = running.then(|| self.blurred_before(area, dab.blur, ink.high_quality_blur));
@@ -693,6 +683,48 @@ impl StrokePaint {
             }
         }
         area
+    }
+
+    /// The paint on a colour-mixing brush after dab `dab` picks up what lies under it (`paint_of`:
+    /// the brush's colour mixed with a colour and the opacity picked up besides it).
+    fn pick_up(&mut self, dab: &Dab, running: bool, stretch: f32, paint_of: &dyn Fn(Px, f32) -> Px) -> Px {
+        // blending: what lies under the dab as the layer was before the stroke (the stroke's own
+        // paint isn't picked up again), mixed with the brush's colour, is where the paint heads;
+        // the paint on the brush starts as the colour under the first dab and follows that over a
+        // length set by the colour stretch and the amount (fitted to fourteen measured strokes:
+        // (0.8 + 0.052 × stretch) × (1 - amount)^1.9 brush sizes; 4.3 levels off on average)
+        // (both read the layer as it was before the stroke: measured, the stroke's own paint isn't
+        // picked up again)
+        let under = self.sample_under(dab, |x, y| px_of(&self.before, x, y));
+        // the opacity blending picks up does count the stroke's own paint (measured on a clear layer:
+        // the gouache's single dab lays its density times its flow, its line builds to 0.91 at a
+        // density of 60)
+        let picked = if running { 0.0 } else { self.sample_under(dab, |x, y| self.work_px(x, y))[3] };
+        let size = (dab.radius * 2.0).max(1.0);
+        let reach = if running {
+            // the running colour carries what it picked up over 0.48 brush sizes at a stretch of 50,
+            // never letting go at 100 and at once at 0 (measured: the red carried into white and
+            // white into red at the band's edges)
+            RUN_FOLLOW * size * stretch / (1.0 - stretch).max(1e-4)
+        } else {
+            size * (0.8 + 5.2 * stretch) * (1.0 - dab.paint_amount.clamp(0.0, 1.0)).powf(1.9)
+        };
+        let follow = |moved: f32| if reach > 1e-3 { 1.0 - (-moved / reach).exp() } else { 1.0 };
+        let carried = match self.carried {
+            // the first dab: the colour under it, as far towards the paint as half a dab goes
+            None if !running => blend::lerp4(under, paint_of(under, picked), follow(dab.radius)),
+            None => under,
+            Some((c, cx, cy)) if !running => {
+                let moved = (dab.x - cx).hypot(dab.y - cy);
+                blend::lerp4(c, paint_of(under, picked), follow(moved))
+            }
+            Some((c, cx, cy)) => {
+                let moved = (dab.x - cx).hypot(dab.y - cy);
+                blend::lerp4(c, under, follow(moved))
+            }
+        };
+        self.carried = Some((carried, dab.x, dab.y));
+        carried
     }
 
     /// The layer as it was before the stroke over `area` blurred by `radius` pixels (row by row,
@@ -1038,7 +1070,7 @@ mod tests {
     use super::*;
     use crate::dynamics::Effector;
     use crate::materials::{paper, tip};
-    use crate::stroke::{Ribbon, Sample, StrokeEngine};
+    use crate::stroke::{Ribbon, Sample, SprayDisc, StrokeEngine};
     use crate::subtool::{AntiAliasing, BlendMode, DualMode, Length, TextureMode};
 
     fn dab(x: f32, y: f32, radius: f32) -> Dab {
@@ -1062,6 +1094,7 @@ mod tests {
             dy: 0.0,
             ribbon: None,
             dual: false,
+            spray: None,
         }
     }
 
@@ -1400,6 +1433,43 @@ mod tests {
         assert!(a > 0.8 && a < 0.97, "the line builds past its density: {a}");
         // white stays white (premultiplied: every channel at the opacity)
         assert!(line[0] == line[3] && line[1] == line[3], "{line:?}");
+    }
+
+    #[test]
+    fn a_sprays_particles_share_one_paint_and_never_build_where_they_cross() {
+        // measured (the stipple): its marks each about as dark as the others, never darker where
+        // they cross, and laid whole whatever the brush density
+        let mut s = pen(100.0, AntiAliasing::None);
+        s.ink.mixing = ColourMixing::Blend;
+        s.ink.colour_stretch = 15.0;
+        let disc = SprayDisc { x: 50.0, y: 30.0, radius: 30.0 };
+        let particle = |x: f32, flow: f32| Dab {
+            paint_amount: 0.5,
+            paint_density: 0.49,
+            flow,
+            spray: Some(disc),
+            ..dab(x, 30.0, 8.0)
+        };
+        let lay = |dabs: &[Dab]| {
+            let mut layer = Raster::new(100, 60);
+            let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
+            p.paint(dabs, &mut layer);
+            p.finish(&mut layer);
+            layer
+        };
+        let alone = lay(&[particle(45.0, 1.0)]).pixel(45, 30)[3];
+        let crossed = lay(&[particle(45.0, 1.0), particle(50.0, 1.0)]);
+        // where the two cross, no darker than either alone
+        assert_eq!(crossed.pixel(48, 30)[3], alone, "the overlap stays at the shared paint");
+        assert_eq!(crossed.pixel(50, 30)[3], alone);
+        // whatever the flow
+        assert!(alone > 0);
+        let thin = lay(&[particle(45.0, 0.6)]).pixel(45, 30)[3];
+        assert_eq!(thin, alone, "a particle lays its paint whole");
+        // a plain dab still builds where it crosses itself
+        let plain = |x: f32| Dab { spray: None, ..particle(x, 1.0) };
+        let built = lay(&[plain(45.0), plain(50.0)]).pixel(48, 30)[3];
+        assert!(built > alone, "{built} against {alone}");
     }
 
     #[test]

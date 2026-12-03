@@ -680,6 +680,10 @@ pub(super) fn with_copies(ruler: Option<&Ruler>, dabs: &[Dab]) -> Vec<Dab> {
             m.angle = angle;
             m.dx = v.x - p.x;
             m.dy = v.y - p.y;
+            if let Some(disc) = m.spray.as_mut() {
+                let (q, _) = r.place(*c, Vec2::new(disc.x, disc.y), 0.0);
+                (disc.x, disc.y) = (q.x, q.y);
+            }
             if c.mirror {
                 m.flip_x = !m.flip_x;
             }
