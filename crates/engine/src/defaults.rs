@@ -6225,7 +6225,7 @@ fn decoration_feather() -> BrushSettings {
     s.dual.texture.density_effector =
         curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.4911, 1.0), (0.81, 0.0), (1.0, 0.0)], &[]);
     s.spray.direction = Direction { angle: 0.0, sources: 0x81, random: 100.0 };
-    s.tip.pictures = vec![tip::FEATHER, tip::FEATHER, tip::FEATHER, tip::FEATHER];
+    s.tip.pictures = vec![tip::FEATHER_B, tip::FEATHER, tip::FEATHER_C, tip::FEATHER_D];
     s.shown = vec![1000, 10, 30, 1102, 1103, 1105, 1107, 1020, 1130, 1131, 1133];
     s
 }
@@ -8332,7 +8332,7 @@ fn blend_bristle_blender() -> BrushSettings {
     s.dual.texture.density_effector =
         curves(eff(0xF0, 0x0, [0, 100, 0, 0], 500), &[], &[(0.0, 1.0), (0.5122, 1.0), (0.823, 0.0), (1.0, 0.0)], &[]);
     s.spray.direction = Direction { angle: 0.0, sources: 0x3, random: 100.0 };
-    s.tip.pictures = vec![tip::SCRAPE];
+    s.tip.pictures = vec![tip::BLOTCHES];
     s.shown = vec![1000, 1085, 1020, 50];
     s
 }

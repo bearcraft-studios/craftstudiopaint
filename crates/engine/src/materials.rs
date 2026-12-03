@@ -48,7 +48,7 @@ pub mod tip {
     pub const SPATTER_E: u16 = 31;
     pub const NOISE: u16 = 32;
     pub const SPRAY_BLEED: u16 = 33;
-    pub const SCRAPE: u16 = 34;
+    pub const BLOTCHES: u16 = 34;
     pub const FIBRE: u16 = 35;
     pub const SPARKLE: u16 = 36;
     pub const SOFT_GLOW: u16 = 37;
@@ -79,8 +79,11 @@ pub mod tip {
     pub const GRASS_B: u16 = 62;
     pub const BLEED_HALO: u16 = 63;
     pub const SPLASH_E: u16 = 64;
+    pub const FEATHER_B: u16 = 65;
+    pub const FEATHER_C: u16 = 66;
+    pub const FEATHER_D: u16 = 67;
     /// How many there are.
-    pub const COUNT: usize = 65;
+    pub const COUNT: usize = 68;
 }
 
 /// The papers, by index.
@@ -134,11 +137,11 @@ pub const TIP_NAMES: [&str; tip::COUNT] = [
     "Spatter 5",
     "Noise",
     "Spray bleed",
-    "Scrape",
+    "Blotches",
     "Fibre",
     "Sparkle",
     "Soft glow",
-    "Feather",
+    "Feather 1",
     "Petal",
     "Leaf 1",
     "Leaf 2",
@@ -165,6 +168,9 @@ pub const TIP_NAMES: [&str; tip::COUNT] = [
     "Grass 2",
     "Bleed halo",
     "Splash 5",
+    "Feather 2",
+    "Feather 3",
+    "Feather 4",
 ];
 
 /// Each paper's name.
@@ -742,10 +748,31 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 hash((x * 128.0) as i32, (y * 128.0) as i32, 141) * 0.6 + fbm(x * 24.0, y * 24.0, 24, 2, 143) * 0.4;
             smooth((body * 0.95 - grain) * 6.0) * (0.45 + 0.55 * body)
         }),
-        SCRAPE => field(TIP_SIZE, |x, y| {
-            let streaks = contrast(fbm(x * 2.0, y * 24.0, 2, 4, 149), 2.4);
-            smooth((1.0 - (x - 0.5).abs() * 2.0) * 3.0) * smooth((1.0 - (y - 0.5).abs() * 2.0) * 3.0) * streaks
-        }),
+        BLOTCHES => {
+            // a loose cluster of faint blotches, each mottled with a darker rim where its paint
+            // dried, laid onto the measured share and spread (the bristle blender's picture: 0.59
+            // of its square holding paint, half of it under 0.15, none past 0.62, 1.12 as wide as
+            // tall)
+            let blots = scatter_points(157, 11);
+            let raw: Vec<f32> = (0..TIP_SIZE * TIP_SIZE)
+                .map(|i| {
+                    let (x, y) = (
+                        ((i % TIP_SIZE) as f32 + 0.5) / TIP_SIZE as f32,
+                        ((i / TIP_SIZE) as f32 + 0.5) / TIP_SIZE as f32,
+                    );
+                    let wobble = (fbm(x * 5.0, y * 5.0, 5, 3, 159) - 0.5) * 0.9;
+                    let depth = blots.iter().fold(0.0f32, |acc, &(cx, cy, r)| {
+                        let (dx, dy) = ((x - (0.5 + (cx - 0.5) * 1.3)) / 1.12, y - (0.5 + (cy - 0.5) * 1.2));
+                        let d = (dx * dx + dy * dy).sqrt() / (r * 2.2 + 0.03) + wobble;
+                        acc.max(1.0 - d)
+                    });
+                    let mottle = fbm(x * 9.0, y * 9.0, 9, 3, 161);
+                    let rim = (-((depth - 0.12) / 0.08).powi(2)).exp();
+                    depth.max(0.0) * (0.6 + 0.4 * mottle) + if depth > 0.0 { 0.25 * rim } else { 0.0 }
+                })
+                .collect();
+            spread_inside(&raw, 0.593, &[0.024, 0.039, 0.075, 0.153, 0.267, 0.388, 0.525, 0.624])
+        }
         FIBRE => field(TIP_SIZE, |x, y| {
             let fibres = 0.5 + 0.5 * (y * 50.0 + fbm(x * 4.0, y * 4.0, 4, 3, 151) * 8.0).sin();
             smooth((1.0 - radius(x, y)) * 1.5) * (0.4 + 0.6 * fibres)
@@ -761,13 +788,14 @@ fn draw_tip(id: u16) -> Vec<u8> {
             (fall.powf(0.9) * (long + short) + fall.powf(4.0) * 0.12 + (1.0 - r * 7.0).max(0.0)).min(1.0)
         }),
         SOFT_GLOW => field(TIP_SIZE, |x, y| (1.0 - radius(x, y)).max(0.0).powf(1.8)),
-        FEATHER => field(TIP_SIZE, |x, y| {
-            let (dx, dy) = (x - 0.5, y - 0.5);
-            let width = 0.22 * (1.0 - (dy * 2.0).abs()).max(0.0).sqrt();
-            let vane = 1.0 - dx.abs() / width.max(1e-3);
-            let barbs = 0.6 + 0.4 * ((dy * 2.0 + dx.abs()) * 60.0).sin();
-            let shaft = smooth((1.0 - dx.abs() / 0.012) * 2.0) * smooth((1.0 - (dy * 2.0).abs()) * 8.0);
-            (smooth(vane * 3.0) * barbs).max(shaft)
+        FEATHER | FEATHER_B | FEATHER_C | FEATHER_D => feather(&match id {
+            // four solid feathers, each a curved vane on its quill with a few splits in its edge, laid
+            // to the measured share of its square (the feathers' pictures: solid, 0.30, 0.22, 0.19
+            // and 0.26 of their squares; one curled across, three upright)
+            FEATHER => Feather { foot: (0.08, 0.86), bend: (0.42, 0.98), tip: (0.86, 0.06), share: 0.30, seed: 401 },
+            FEATHER_B => Feather { foot: (0.52, 0.97), bend: (0.36, 0.5), tip: (0.56, 0.03), share: 0.22, seed: 409 },
+            FEATHER_C => Feather { foot: (0.38, 0.97), bend: (0.62, 0.55), tip: (0.44, 0.04), share: 0.19, seed: 419 },
+            _ => Feather { foot: (0.58, 0.97), bend: (0.3, 0.45), tip: (0.62, 0.03), share: 0.26, seed: 431 },
         }),
         PETAL => field(TIP_SIZE, |x, y| {
             // a petal, notched at its broad end, shaded: pale at its foot, three quarters at most
@@ -824,10 +852,29 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 })
             })
         }
-        CLOUD => field(TIP_SIZE, |x, y| {
-            let n = fbm(x * 3.0, y * 3.0, 3, 5, 167);
-            smooth((1.0 - radius(x, y) * 1.1 + (n - 0.5) * 0.6) * 1.5) * (0.6 + 0.4 * n)
-        }),
+        CLOUD => {
+            // a heap of soft puffs filling most of its square, brighter where they pile up, laid onto
+            // the measured share and spread (the cloud's picture: 0.69 of its square holding paint,
+            // half of it over 0.39, at most 0.89)
+            let puffs = scatter_points(167, 9);
+            let raw: Vec<f32> = (0..TIP_SIZE * TIP_SIZE)
+                .map(|i| {
+                    let (x, y) = (
+                        ((i % TIP_SIZE) as f32 + 0.5) / TIP_SIZE as f32,
+                        ((i / TIP_SIZE) as f32 + 0.5) / TIP_SIZE as f32,
+                    );
+                    let heap = puffs.iter().fold(0.0f32, |acc, &(cx, cy, r)| {
+                        let (cx, cy) = (0.5 + (cx - 0.5) * 1.1, 0.5 + (cy - 0.5) * 1.1);
+                        let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / (0.17 + r * 1.6);
+                        acc + (1.0 - d * d).max(0.0)
+                    });
+                    let n = fbm(x * 4.0, y * 4.0, 4, 5, 169);
+                    let body = smooth((1.0 - radius(x, y) * 0.92 + (n - 0.5) * 0.5) * 1.4);
+                    body * (0.35 + 0.65 * (heap * 0.6).min(1.0)) * (0.7 + 0.3 * n)
+                })
+                .collect();
+            spread_inside(&raw, 0.693, &[0.024, 0.063, 0.157, 0.392, 0.667, 0.784, 0.867, 0.886])
+        }
         STONE_A | STONE_B | STONE_C | STONE_D => {
             let seed = 171 + u32::from(id) * 3;
             let corners: Vec<(f32, f32)> = (0..7)
@@ -1292,6 +1339,80 @@ fn scatter_points(seed: u32, count: i32) -> Vec<(f32, f32, f32)> {
 /// One pixel of a tip picture, in its 0..1 coordinates, times the 1.5 a soft edge spans.
 const PX: f32 = TIP_SIZE as f32 / 1.5;
 
+/// A feather: its quill's foot, the point its spine bends towards and its tip (a quadratic curve,
+/// in the picture's 0..1 coordinates), the share of the square its vane fills, and its seed.
+struct Feather {
+    foot: (f32, f32),
+    bend: (f32, f32),
+    tip: (f32, f32),
+    share: f32,
+    seed: u32,
+}
+
+/// A solid feather: a vane either side of its curved spine, widest a little past its middle, one side
+/// wider, a few splits in its edge, the bare quill at its foot; its width found so that it fills its
+/// share of the square.
+fn feather(f: &Feather) -> Vec<u8> {
+    const N: usize = 64;
+    let spine: Vec<(f32, f32)> = (0..=N)
+        .map(|k| {
+            let t = k as f32 / N as f32;
+            let (a, b, c) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+            (a * f.foot.0 + b * f.bend.0 + c * f.tip.0, a * f.foot.1 + b * f.bend.1 + c * f.tip.1)
+        })
+        .collect();
+    // each pixel's place against the spine: how far along (0 foot, 1 tip), how far off, which side
+    let n = TIP_SIZE;
+    let places: Vec<(f32, f32)> = (0..n * n)
+        .map(|i| {
+            let (x, y) = (((i % n) as f32 + 0.5) / n as f32, ((i / n) as f32 + 0.5) / n as f32);
+            let mut best = (f32::MAX, 0.0f32, 0.0f32);
+            for (k, w) in spine.windows(2).enumerate() {
+                let (Some(&(ax, ay)), Some(&(bx, by))) = (w.first(), w.get(1)) else { continue };
+                let (dx, dy) = (bx - ax, by - ay);
+                let len2 = (dx * dx + dy * dy).max(1e-9);
+                let u = (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0);
+                let (px, py) = (x - ax - dx * u, y - ay - dy * u);
+                let d2 = px * px + py * py;
+                if d2 < best.0 {
+                    let side = if dx * py - dy * px >= 0.0 { 1.0 } else { -1.0 };
+                    best = (d2, (k as f32 + u) / N as f32, side * d2.sqrt());
+                }
+            }
+            (best.1, best.2)
+        })
+        .collect();
+    let cover = |width: f32| -> Vec<f32> {
+        places
+            .iter()
+            .map(|&(t, off)| {
+                // the vane: none on the bare quill's last eighth, widest at 0.55, round at the tip
+                let along = ((t - 0.12) / 0.88).clamp(0.0, 1.0);
+                let profile = if t < 0.12 { 0.0 } else { (along * PI).sin().powf(0.6) * (1.0 - 0.35 * along) };
+                let side = if off >= 0.0 { 1.0 } else { 0.72 };
+                // splits: thin wedges cut into the edge at a slant, a few each side
+                let k = (along * 9.0 + if off >= 0.0 { 0.0 } else { 0.5 }).fract();
+                let split = hash((along * 9.0) as i32, i32::from(off >= 0.0), f.seed) > 0.55 && k < 0.12;
+                let reach = width * profile * side * if split { 0.45 } else { 1.0 };
+                let vane = smooth((reach - off.abs()) * PX * 0.75);
+                let quill = smooth((0.012 - off.abs()) * PX * 0.75) * if t < 0.97 { 1.0 } else { 0.0 };
+                vane.max(quill)
+            })
+            .collect()
+    };
+    let filled = |c: &[f32]| c.iter().filter(|&&v| v > 0.5).count() as f32 / c.len().max(1) as f32;
+    let (mut lo, mut hi) = (0.01f32, 0.5f32);
+    for _ in 0..18 {
+        let mid = (lo + hi) / 2.0;
+        if filled(&cover(mid)) < f.share {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    cover((lo + hi) / 2.0).iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
+}
+
 /// A leaf of a cluster: from its foot (`x`, `y`) along `angle` (radians, 0 to the right, y down).
 struct Leaf {
     x: f32,
@@ -1362,6 +1483,35 @@ mod tests {
         // the splash of drops: their insides solid
         let drops = tip_image(tip::SPLASH_B).unwrap().pixels();
         assert!(drops.iter().filter(|&&v| v == 255).count() > 300);
+    }
+
+    #[test]
+    fn the_blotches_cloud_and_feathers_hold_the_measured_paint() {
+        // measured on the pictures we match: each one's share of its square holding paint and the
+        // paint's middle value there (the bristle blender's faint blotches, the cloud's soft heap)
+        for (id, share, middle) in [(tip::BLOTCHES, 0.593, 0.153), (tip::CLOUD, 0.693, 0.392)] {
+            let px = tip_image(id).unwrap().pixels().to_vec();
+            let mut inside: Vec<f32> = px.iter().map(|&v| f32::from(v) / 255.0).filter(|&v| v > 0.02).collect();
+            inside.sort_by(f32::total_cmp);
+            let got = inside.len() as f32 / px.len() as f32;
+            let mid = inside[inside.len() / 2];
+            assert!((got - share).abs() < 0.02, "picture {id}: {got} of it holds paint, measured {share}");
+            assert!((mid - middle).abs() < 0.04, "picture {id}: its paint's middle {mid}, measured {middle}");
+            // the blotches never past 0.62 (measured: at most 0.624)
+            if id == tip::BLOTCHES {
+                assert!(inside[inside.len() - 1] < 0.64);
+            }
+        }
+        // the four feathers: solid, each filling its measured share of the square
+        for (id, share) in
+            [(tip::FEATHER, 0.30), (tip::FEATHER_B, 0.22), (tip::FEATHER_C, 0.19), (tip::FEATHER_D, 0.26)]
+        {
+            let px = tip_image(id).unwrap().pixels();
+            let held = px.iter().filter(|&&v| v > 127).count() as f32 / px.len() as f32;
+            let solid = px.iter().filter(|&&v| v == 255).count() as f32 / px.len() as f32;
+            assert!((held - share).abs() < 0.02, "feather {id}: {held} of its square, measured {share}");
+            assert!(solid > 0.8 * held, "feather {id} solid: {solid} of {held}");
+        }
     }
 
     #[test]

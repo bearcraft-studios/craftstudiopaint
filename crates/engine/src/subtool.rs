@@ -331,8 +331,9 @@ pub fn hardness_step(hardness: f32) -> usize {
     HARDNESS_STEPS.iter().position(|s| h <= *s + 1e-3).unwrap_or(HARDNESS_STEPS.len() - 1)
 }
 
-/// The smallest step between dabs at the automatic gaps, pixels (measured at the normal gap: a
-/// small brush's dabs are a pixel apart).
+/// The smallest step between dabs at any gap, pixels (measured at the normal gap: a small brush's
+/// dabs are a pixel apart; fitted at the fixed gaps: the bristle blender's, the smudge's and the
+/// dry-brush ink's rows, whose tiny gaps would otherwise lay dozens of dabs a pixel).
 pub const AUTO_MIN_STEP: f32 = 1.0;
 
 /// Which picture of a multi-picture tip each dab takes.

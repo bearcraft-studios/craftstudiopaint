@@ -168,8 +168,8 @@ pub struct SprayDisc {
 /// The size's inputs a linked spray particle doesn't follow (measured: pressure and chance).
 const PARTICLE_SKIPS: u32 = crate::dynamics::PRESSURE | crate::dynamics::RANDOM;
 
-/// The smallest step between dabs at a fixed interval, pixels (tiny dabs at narrow gaps would
-/// otherwise crowd; the automatic gaps keep [`AUTO_MIN_STEP`]).
+/// The smallest step between a squashed spray's dabs, pixels (spaced by their narrow side, under the
+/// gap's floor of [`AUTO_MIN_STEP`] too).
 pub const MIN_STEP: f32 = 0.25;
 
 /// A ribbon dab's slice of its picture.
@@ -761,7 +761,9 @@ impl Walker {
                 self.base_size(s, zoom) * self.size_factor(s, &input(0)) * size_inout * here.scale
             };
             let interval_inout = inout_factor(s, self.target(target::INTERVAL), start + at, total, pace);
-            let floor = if self.stroke(s).gap.automatic_share().is_some() { AUTO_MIN_STEP } else { MIN_STEP };
+            // a pixel at least between dabs, at any gap (measured at the automatic gaps; fitted at the
+            // fixed ones: the bristle blender's, smudge's and dry-brush ink's rows)
+            let floor = AUTO_MIN_STEP;
             let steady = Input { random: 1.0, ..input(1) };
             let step = (self.gap_share(s, &steady, interval_inout) * base).max(floor);
             let step = if narrow < 1.0 { (step * narrow).max(MIN_STEP) } else { step };
@@ -819,7 +821,7 @@ impl Walker {
             tip.flow / 100.0 * tip.flow_effector.factor(&input(2)) * io(target::FLOW) * p.opacity.clamp(0.0, 1.0);
         if tip.adjust_flow_by_gap {
             // each dab's density follows the gap actually laid (measured)
-            let floor = if stroke.gap.automatic_share().is_some() { AUTO_MIN_STEP } else { MIN_STEP };
+            let floor = AUTO_MIN_STEP;
             let laid = share.max(floor / size.max(1e-3));
             flow *= (DENSITY_PER_GAP * laid).min(1.0);
         }
@@ -1377,6 +1379,24 @@ mod tests {
     use super::*;
     use crate::dynamics::{Effector, RANDOM};
     use crate::subtool::{BrushSettings, Direction, Gap, Length};
+
+    #[test]
+    fn a_fixed_gap_lays_its_dabs_a_pixel_apart_at_least() {
+        // fitted (the bristle blender's 1.5 % of an 18 px dab, the smudge's 3 % of 30 px): never
+        // closer than a pixel, as the automatic gaps (measured)
+        let mut s = flat(18.0);
+        s.stroke.gap = Gap::Fixed;
+        s.stroke.interval = 1.5;
+        let mut e = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 1.0, 3);
+        let mut dabs = Vec::new();
+        for k in 0..=50 {
+            dabs.extend(e.add(Sample::new(10.0 + 2.0 * k as f32, 20.0, 1.0, f64::from(k as f32) / 200.0)));
+        }
+        dabs.extend(e.finish().more);
+        let xs: Vec<f32> = dabs.iter().map(|d| d.x).collect();
+        assert!(xs.windows(2).all(|w| w[1] - w[0] > 0.99), "{xs:?}");
+        assert!((95..=102).contains(&xs.len()), "{} dabs over 100 px", xs.len());
+    }
 
     /// A plain round brush: no stabilization, not even the slow pen's.
     fn flat(size: f32) -> BrushSettings {

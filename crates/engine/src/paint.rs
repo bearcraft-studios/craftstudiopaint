@@ -22,7 +22,7 @@ use crate::random::pixel_hash;
 use crate::raster::{Raster, TILE};
 use crate::selection::Selection;
 use crate::stroke::{Dab, SprayDisc};
-use crate::subtool::{BrushSettings, ColourMixing, Texture};
+use crate::subtool::{BrushSettings, ColourMixing, Texture, TextureMode};
 use crate::tip::Shape;
 
 const TILE_PX: usize = (TILE * TILE) as usize;
@@ -487,42 +487,63 @@ impl StrokePaint {
                     let mut out = was;
                     let second_alone = second > 0.0 && self.s.dual.mode == crate::subtool::DualMode::Normal;
                     if total > 0.0 || second_alone {
-                        // the paper works on the main stroke's density, then the second brush on
-                        // what shows (measured: its modes see the strengthened stroke)
+                        // the stroke's opacity (each pixel's strongest dab's, with dynamics) holds it
+                        // (and the result never passes it: measured, a stroke never passes its
+                        // opacity): before the paper's colour burn and height modes, which leave a faint
+                        // stroke out (fitted: the wash ink's and splatter wash's rows, faint where their
+                        // opacity is low), after the others (fitted: the grain blender's row under its
+                        // compare mode); then the second brush works on what shows (measured: its modes
+                        // see the strengthened stroke; the bleeding ink's height mode on the held stroke)
+                        let limit = self.cap.as_ref().map(|c| c.value(x, y)).filter(|v| *v > 0.0).unwrap_or(opacity);
                         let mut a = total;
-                        if let Some(p) = stroke_paper.as_ref().filter(|_| total > 0.0) {
+                        let paper = stroke_paper.as_ref().filter(|_| total > 0.0);
+                        let first = paper.is_some() && matches!(tex.mode, TextureMode::ColorBurn | TextureMode::Height);
+                        if first {
+                            a *= limit;
+                        }
+                        if let Some(p) = paper {
                             let density = match self.texture_density.as_ref().map(|t| t.value(x, y)) {
                                 Some(d) => d,
                                 None => tex.density / 100.0,
                             };
                             a = blend::texture(tex.mode, a, p.at(x, y), density);
                         }
-                        // the stroke's opacity (each pixel's strongest dab's, with dynamics) holds the main
-                        // stroke before the second brush works on it, but in normal mode, where the
-                        // second brush lays its own shape (measured: the bleeding ink's height mode)
-                        // (and the result never passes it: measured, a stroke never passes its opacity)
-                        let mut held = false;
+                        if !first {
+                            a *= limit;
+                        }
+                        // the stroke as laid before its opacity, for the watercolour edge
+                        let mut cover = if limit > 0.0 { (a / limit).min(1.0) } else { a };
                         if self.dual.is_some() {
-                            if self.s.dual.mode != crate::subtool::DualMode::Normal {
-                                let limit =
-                                    self.cap.as_ref().map(|c| c.value(x, y)).filter(|v| *v > 0.0).unwrap_or(opacity);
-                                a = blend::dual(self.s.dual.mode, a * limit, second).min(limit);
-                                held = true;
-                            } else {
-                                a = blend::dual(self.s.dual.mode, a, second);
+                            match self.s.dual.mode {
+                                // normal: the second brush's own shape beside the main stroke, at the
+                                // stroke's opacity
+                                crate::subtool::DualMode::Normal => {
+                                    a = blend::dual(self.s.dual.mode, a, second * limit);
+                                    cover = blend::dual(self.s.dual.mode, cover, second);
+                                }
+                                // darken: the second brush held by the opacity too (fitted: the splatter
+                                // wash's lines fall with pressure as its opacity does, 0.63 of the full
+                                // pressure's ink at half)
+                                crate::subtool::DualMode::Darken => {
+                                    a = blend::dual(self.s.dual.mode, a, second * limit).min(limit);
+                                    cover = a;
+                                }
+                                mode => {
+                                    a = blend::dual(mode, a, second).min(limit);
+                                    cover = a;
+                                }
                             }
                         }
                         let mut rgb = match self.colours.as_ref().and_then(|c| c.at(x, y)) {
                             Some(&[r, g, b]) if total > 0.0 => [r, g, b].map(|v| (v / total).clamp(0.0, 1.0)),
                             _ => base,
                         };
-                        let cap = self.cap.as_ref().map(|c| c.value(x, y)).filter(|v| *v > 0.0);
-                        let mut alpha = if held { a } else { a * cap.unwrap_or(opacity) };
+                        let mut alpha = a;
                         if let Some(rim) = &rim {
                             let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
                             let [e, t] = rim.get(k).copied().unwrap_or([0.0, 1.0]);
                             if e > 0.0 {
-                                (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, a, e, t);
+                                (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, cover, e, t);
                             }
                         }
                         let noise = if dissolve { pixel_hash(x, y, self.seed) } else { 0.0 };
@@ -678,6 +699,7 @@ impl StrokePaint {
         // the carried one by the stretch (measured: 0.74 at 50, 0.93 at 100)
         let blur = running.then(|| self.blurred_before(area, dab.blur, ink.high_quality_blur));
         let keep = run_keep(stretch);
+        let darken = self.s.stroke.darken_tips;
         // blending: one paint for the whole dab, the paint on the brush
         let carried_paint = if running { None } else { Some(carried) };
         let mut writes = Vec::with_capacity(hits.len());
@@ -699,7 +721,20 @@ impl StrokePaint {
                 (None, Some(p)) => p,
                 (None, None) => paint_of(carried, 0.0),
             };
-            let k = v.clamp(0.0, 1.0);
+            let mut k = v.clamp(0.0, 1.0);
+            if darken {
+                // blending tips by darkening: each pixel takes its paint from its strongest dab, the
+                // weaker ones after it adding nothing (fitted: the crayon's and pastel's lines, whose
+                // ink stays within their strongest dabs' at every pressure)
+                let (tx, ty, i) = slot(x, y);
+                let Some(most) = self.alpha.tile_mut(tx, ty, |_| {}).and_then(|t| t.get_mut(i)) else { continue };
+                if k <= *most {
+                    continue;
+                }
+                let was = *most;
+                *most = k;
+                k = (k - was) / (1.0 - was).max(1e-6);
+            }
             let mut out = blend::lerp4(dst, paint, k);
             // the paint builds no further than the pixel's strongest dab's opacity lets it, as any
             // stroke's (fitted: the wet-in-wet's lines at four pressures lay 0.45, 0.73, 0.84 and
@@ -1586,6 +1621,79 @@ mod tests {
         let rim = f32::from(layer.pixel(60, 41)[3]) / 255.0;
         assert!((inside - 0.654).abs() < 0.03, "inside {inside}");
         assert!((rim - 0.827).abs() < 0.02, "the rim held to the opacity: {rim}");
+    }
+
+    #[test]
+    fn the_second_brush_in_darken_mode_falls_with_the_opacity() {
+        // fitted (the splatter wash): its lines fall with pressure as their opacity does, the second
+        // brush held by the opacity too
+        let ink = |opacity: f32| {
+            let mut s = pen(100.0, AntiAliasing::None);
+            s.dual.on = true;
+            s.dual.mode = DualMode::Darken;
+            s.dual.stroke.darken_tips = true;
+            s.ink.opacity_effector = Effector { available: 0xF0, on: crate::dynamics::PRESSURE, ..Effector::off() };
+            let mut layer = Raster::new(120, 60);
+            let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
+            let main: Vec<Dab> = (0..30).map(|i| Dab { opacity, ..dab(20.0 + i as f32 * 2.0, 30.0, 14.0) }).collect();
+            let second: Vec<Dab> =
+                (0..30).map(|i| Dab { dual: true, flow: 0.3, ..dab(20.0 + i as f32 * 2.0, 30.0, 14.0) }).collect();
+            p.paint(&second, &mut layer);
+            p.paint(&main, &mut layer);
+            p.finish(&mut layer);
+            f32::from(layer.pixel(60, 30)[3]) / 255.0
+        };
+        let (full, half) = (ink(1.0), ink(0.5));
+        assert!((full - 0.3).abs() < 0.03, "the second brush's 0.3: {full}");
+        assert!((half / full - 0.5).abs() < 0.03, "{half} against {full}");
+    }
+
+    #[test]
+    fn a_faint_stroke_under_a_colour_burn_paper_is_held_before_the_paper() {
+        // fitted (the wash ink's row): the opacity holds the stroke before the paper's colour burn, so a
+        // stroke at a low opacity leaves the paper's light parts out rather than showing it faintly
+        let ink = |opacity: f32| {
+            let mut s = pen(100.0, AntiAliasing::None);
+            s.texture =
+                Texture { paper: Some(paper::ROUGH), density: 100.0, mode: TextureMode::ColorBurn, ..Texture::none() };
+            s.ink.opacity_effector = Effector { available: 0xF0, on: crate::dynamics::PRESSURE, ..Effector::off() };
+            let mut layer = Raster::new(80, 80);
+            let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
+            p.paint(&[Dab { opacity, ..dab(40.0, 40.0, 30.0) }], &mut layer);
+            p.finish(&mut layer);
+            let mut sum = 0.0;
+            for y in 25..55 {
+                for x in 25..55 {
+                    sum += f32::from(layer.pixel(x, y)[3]) / 255.0;
+                }
+            }
+            sum / 900.0
+        };
+        let (full, faint) = (ink(1.0), ink(0.3));
+        assert!(full > 0.2, "{full}");
+        assert!(faint < 0.3 * full * 0.8, "{faint} against {full}: less than its opacity's share");
+    }
+
+    #[test]
+    fn a_mixing_brush_blending_tips_by_darkening_keeps_its_strongest_dab() {
+        // fitted (the crayon's and pastel's lines): each pixel takes its paint from its strongest dab, the
+        // weaker ones over it adding nothing, so a line pressed lightly stays as light as one dab
+        let lay = |darken: bool| {
+            let mut s = pen(100.0, AntiAliasing::None);
+            s.ink.mixing = ColourMixing::Blend;
+            s.stroke.darken_tips = darken;
+            let mut layer = Raster::new(100, 60);
+            let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
+            let dabs: Vec<Dab> = (0..20)
+                .map(|i| Dab { flow: 0.4, paint_amount: 1.0, paint_density: 1.0, ..dab(30.0 + i as f32, 30.0, 12.0) })
+                .collect();
+            p.paint(&dabs, &mut layer);
+            p.finish(&mut layer);
+            f32::from(layer.pixel(45, 30)[3]) / 255.0
+        };
+        let (built, kept) = (lay(false), lay(true));
+        assert!((kept - 0.4).abs() < 0.03, "{kept}");
+        assert!(built > 0.9, "{built}");
     }
 
     #[test]

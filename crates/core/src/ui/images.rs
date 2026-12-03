@@ -861,6 +861,49 @@ mod probe {
         println!();
     }
 
+    /// PROBE_TWEAK: `name:key=value,key=value|name:...` (a probe's settings changes).
+    fn probe_tweak(name: &str, st: &mut BrushSettings) {
+        use craftstudiopaint_engine::subtool::{DualMode, TextureMode};
+        let Ok(all) = std::env::var("PROBE_TWEAK") else { return };
+        for part in all.split('|') {
+            let Some((who, kvs)) = part.split_once(':') else { continue };
+            if who != name {
+                continue;
+            }
+            for kv in kvs.split(',') {
+                let Some((k, v)) = kv.split_once('=') else { continue };
+                let f: f32 = v.parse().unwrap_or(0.0);
+                match k {
+                    "texture_off" => st.texture.paper = None,
+                    "texture_density" => st.texture.density = f,
+                    "texture_mode" => st.texture.mode = TextureMode::from_code(f as i32),
+                    "texture_scale" => st.texture.scale = f,
+                    "texture_per_dab" => st.texture.per_dab = f > 0.5,
+                    "dual_off" => st.dual.on = false,
+                    "dual_mode" => st.dual.mode = DualMode::from_code(f as i32),
+                    "opacity" => st.ink.opacity = f,
+                    "opacity_eff_off" => st.ink.opacity_effector = craftstudiopaint_engine::dynamics::Effector::off(),
+                    "size_eff_off" => st.size_effector = craftstudiopaint_engine::dynamics::Effector::off(),
+                    "flow" => st.tip.flow = f,
+                    "flow_eff_off" => st.tip.flow_effector = craftstudiopaint_engine::dynamics::Effector::off(),
+                    "spray_off" => st.spray.on = false,
+                    "spray_density" => st.spray.density = f,
+                    "interval" => st.stroke.interval = f,
+                    "gap" => st.stroke.gap = craftstudiopaint_engine::subtool::Gap::from_code(f as i32),
+                    "hardness" => st.tip.hardness = f,
+                    "water_edge" => st.water_edge.on = f > 0.5,
+                    "spray_size_eff_off" => st.spray.size_effector = craftstudiopaint_engine::dynamics::Effector::off(),
+                    "spray_size" => st.spray.size.value = f,
+                    "spray_bias" => st.spray.bias = f,
+                    "thickness" => st.tip.thickness = f,
+                    "darken" => st.stroke.darken_tips = f > 0.5,
+                    "size" => st.size.value = f,
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Writes every default sub tool's row preview as raw RGBA into PROBE_OUT as
     /// `<tool>-<group>-<sub>.rgba` (PROBE_W × PROBE_H pixels at 150 %, the row's area by default),
     /// and the first pen at each of PROBE_SIZES as `size-<n>.rgba`; PROBE_PRESSURE, PROBE_END,
@@ -903,6 +946,7 @@ mod probe {
             for (g, group) in tool.groups.iter().enumerate() {
                 for (s, sub) in group.sub_tools.iter().enumerate() {
                     let mut st = sub.settings.clone();
+                    probe_tweak(&sub.name, &mut st);
                     for p in [&mut st.texture.paper, &mut st.dual.texture.paper] {
                         if let Some(Some(to)) = p.and_then(|id| swaps.get(usize::from(id))) {
                             *p = Some(*to);
