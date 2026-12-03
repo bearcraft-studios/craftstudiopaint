@@ -453,6 +453,25 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                         layer.is_some(),
                         flag(|l| l.visible),
                     ),
+                    off("Change Layer Name...", ""),
+                    sep(),
+                    // measured: greyed while the layer has no palette colour
+                    checked(
+                        "Display palette color in parent folder",
+                        "",
+                        Action::Layer(LayerAction::PaletteInFolder),
+                        flag(|l| l.palette.is_some()),
+                        flag(|l| l.palette_in_folder),
+                    ),
+                    checked(
+                        "Display palette color on canvas",
+                        "",
+                        Action::Layer(LayerAction::PaletteOnCanvas),
+                        flag(|l| l.palette.is_some()),
+                        flag(|l| l.palette_on_canvas),
+                    ),
+                    sep(),
+                    off("Advanced Settings...", ""),
                 ],
             ),
             sub(

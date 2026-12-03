@@ -3197,6 +3197,19 @@ impl Ui {
                 let p = layers::layer_panel(e);
                 (p.modes, Some(p.mode as usize))
             }
+            ChoiceId::LayerPalette => {
+                // measured: no colour, the six colours, another colour
+                let colours = craftstudiopaint_engine::document::PALETTE_COLOURS;
+                let mut items = vec!["No palette color".to_owned()];
+                items.extend(colours.iter().map(|(n, _)| (*n).to_owned()));
+                items.push("Use other color...".to_owned());
+                let now = e.document().layer(e.layer()).and_then(|l| l.palette);
+                let selected = match now {
+                    None => Some(0),
+                    Some(c) => colours.iter().position(|(_, v)| *v == c).map(|i| i + 1),
+                };
+                (items, selected)
+            }
             ChoiceId::DialogSize
             | ChoiceId::DialogDpi
             | ChoiceId::Theme
@@ -3226,6 +3239,20 @@ impl Ui {
             }
             ChoiceId::LayerBlend => {
                 layers::set_layer_mode(e, i as u32);
+            }
+            ChoiceId::LayerPalette => {
+                let colours = craftstudiopaint_engine::document::PALETTE_COLOURS;
+                match i {
+                    0 => {
+                        e.set_palette_colour(None);
+                    }
+                    _ => {
+                        // another colour (its colour dialog) isn't built: that line is greyed
+                        if let Some((_, c)) = colours.get(i - 1) {
+                            e.set_palette_colour(Some(*c));
+                        }
+                    }
+                }
             }
             ChoiceId::DialogSize
             | ChoiceId::DialogDpi

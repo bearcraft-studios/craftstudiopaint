@@ -102,6 +102,27 @@ pub const MASK_AREA_ID: u64 = u64::MAX - 1;
 pub const MASK_AREA_OPACITY: f32 = 0.294;
 /// The id the area outside a frame folder's frames goes under, tinted (see `editor::frames`).
 pub const FRAME_AREA_ID: u64 = u64::MAX - 2;
+/// The id the palette colour over the canvas goes under, and its opacity (see
+/// [`Editor::render_frame`]).
+pub const PALETTE_AREA_ID: u64 = u64::MAX - 3;
+pub const PALETTE_OPACITY: f32 = 0.5;
+
+/// A picture `width` × `height`, solid everywhere (its tiles one shared tile).
+fn solid_raster(width: u32, height: u32) -> Raster {
+    let mut r = Raster::new(width, height);
+    let tile = std::sync::Arc::new(craftstudiopaint_engine::raster::Tile {
+        px: vec![255; (craftstudiopaint_engine::raster::TILE * craftstudiopaint_engine::raster::TILE * 4) as usize]
+            .into_boxed_slice(),
+        version: craftstudiopaint_engine::raster::next_version(),
+    });
+    let (cols, rows) = r.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            r.set_tile(tx, ty, Some(tile.clone()));
+        }
+    }
+    r
+}
 
 /// What an undo step puts back: the document, the layer chosen in it and whether its mask is
 /// being edited.
@@ -209,6 +230,8 @@ pub struct Editor {
     point_drag: Option<correct::PointDrag>,
     /// The document worked out for showing.
     composite: Composite,
+    /// A solid picture of the canvas's size (the palette colour's tint over it).
+    solid: Raster,
     /// The last edit, when it may run on into the next (see [`Edit`]).
     last_edit: Option<Edit>,
     history: History<Snapshot>,
@@ -281,7 +304,9 @@ impl Editor {
     pub fn new(document: Document) -> Editor {
         let layer = document.layers.last().map_or(0, |l| l.id);
         let composite = Composite::new(document.width, document.height);
+        let solid = solid_raster(document.width, document.height);
         let mut e = Editor {
+            solid,
             document,
             layer,
             on_mask: false,
@@ -932,6 +957,38 @@ impl Editor {
         })
     }
 
+    /// The selected layers' palette colour (`0xRRGGBB`; none: no colour), all of them at once (the
+    /// official help: several layers selected change together).
+    pub fn set_palette_colour(&mut self, colour: Option<u32>) -> bool {
+        let ids = self.selected_layers();
+        self.name_step(if colour.is_some() { "Change layer palette color" } else { "Turn off palette color" });
+        self.edit_document(None, |e| {
+            let mut changed = false;
+            for id in &ids {
+                if let Some(l) = e.document.layer_mut(*id)
+                    && l.palette != colour
+                {
+                    l.palette = colour.map(|c| c & 0xFF_FFFF);
+                    changed = true;
+                }
+            }
+            changed
+        })
+    }
+
+    /// Turns the chosen layer's palette colour showing in its folder (`canvas` false) or over the
+    /// canvas over; only while it has a colour (measured: the lines greyed without one).
+    pub fn toggle_palette_display(&mut self, canvas: bool) -> bool {
+        let id = self.layer;
+        self.name_step("Change layer palette color settings");
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(id).filter(|l| l.palette.is_some()) else { return false };
+            let f = if canvas { &mut l.palette_on_canvas } else { &mut l.palette_in_folder };
+            *f = !*f;
+            true
+        })
+    }
+
     /// Turns one of the chosen layer's flags over (a folder has no locked transparency or draft).
     pub fn toggle_layer_flag(&mut self, flag: LayerFlag) -> bool {
         let id = self.layer;
@@ -1540,6 +1597,9 @@ impl Editor {
             self.stroke = Some(stroke);
         }
         self.composite.update(&self.document);
+        if (self.solid.width(), self.solid.height()) != (self.document.width, self.document.height) {
+            self.solid = solid_raster(self.document.width, self.document.height);
+        }
     }
 
     /// The canvas's picture as last worked out (see [`Editor::flush`]).
@@ -1696,6 +1756,17 @@ impl Editor {
             && let Some(m) = self.document.layer(folder).and_then(|l| l.mask.as_ref())
         {
             layers.push(FrameLayer { id: FRAME_AREA_ID, pixels: &m.hidden, opacity: k, tint: Some([0.0, 0.0, 1.0]) });
+        }
+        // a palette colour shown over the canvas: the whole canvas tinted half way (the official
+        // help's picture: its whites at 253, 171, 170 under red)
+        if let Some(c) = self.document.canvas_palette() {
+            let rgb = [(c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF].map(|v| v as f32 / 255.0);
+            layers.push(FrameLayer {
+                id: PALETTE_AREA_ID,
+                pixels: &self.solid,
+                opacity: PALETTE_OPACITY,
+                tint: Some(rgb),
+            });
         }
         Frame { canvas: self.document.size(), paper: None, layers, revision: self.revision }
     }

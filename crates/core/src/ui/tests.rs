@@ -226,6 +226,46 @@ fn the_layer_palette_runs_the_layers() {
 }
 
 #[test]
+fn the_palette_colour_box_marks_the_selected_layers() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let first = r.e.layer();
+    r.click(Hit::Act(Action::Layer(crate::layers::LayerAction::NewLayer)));
+    let second = r.e.layer();
+    // measured: no colour, the six colours and another colour (not built: greyed)
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    let items = r.ui.popup.as_ref().map(|p| p.items.clone()).unwrap_or_default();
+    assert_eq!(items.len(), 8);
+    assert_eq!(
+        (items[0].as_str(), items[1].as_str(), items[7].as_str()),
+        ("No palette color", "Red", "Use other color...")
+    );
+    let _ = r.frame();
+    assert!(!r.ui.hits.iter().any(|(_, h)| *h == Hit::PopupItem(7)), "another colour isn't built");
+    // red on both layers selected (Ctrl and a press), one step
+    r.ui.popup = None;
+    assert!(r.e.toggle_selected(first));
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    r.click(Hit::PopupItem(1));
+    for id in [first, second] {
+        assert_eq!(r.e.document().layer(id).and_then(|l| l.palette), Some(0xFF5A5A));
+    }
+    // the rows' eye and editing columns filled with it
+    let f = r.frame();
+    let red =
+        f.shapes.iter().filter(|s| matches!(s, Shape::Rect { colour, .. } if *colour & 0xFF_FFFF == 0xFF5A5A)).count();
+    assert!(red >= 5, "the box's square and two columns a row: {red}");
+    r.e.undo();
+    assert_eq!(r.e.document().layer(first).and_then(|l| l.palette), None);
+    // the settings lines greyed without a colour, then over the canvas
+    assert!(!r.e.toggle_palette_display(true));
+    r.e.redo();
+    assert!(r.e.toggle_palette_display(true));
+    assert_eq!(r.e.document().canvas_palette(), Some(0xFF5A5A));
+    let frame = r.e.render_frame();
+    assert!(frame.layers.iter().any(|l| l.id == crate::editor::PALETTE_AREA_ID && l.opacity == 0.5));
+}
+
+#[test]
 fn menus_open_run_and_close() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.click(Hit::MenuTitle(6));

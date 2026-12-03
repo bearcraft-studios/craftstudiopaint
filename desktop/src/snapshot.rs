@@ -240,6 +240,21 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             }
             return;
         }
+        // palette colours: the list open on a plain layer, then a red layer under a green one
+        // (the green one also over the canvas)
+        "layer-palette-list" => {
+            session.with_ui(|ui, e, t| ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette));
+            return;
+        }
+        "layer-palette" | "layer-palette-canvas" => {
+            session.with_editor(|e| e.set_palette_colour(Some(0xFF5A5A)));
+            session.layer_action(LayerAction::NewLayer);
+            session.with_editor(|e| e.set_palette_colour(Some(0x96FF96)));
+            if scene == "layer-palette-canvas" {
+                session.layer_action(LayerAction::PaletteOnCanvas);
+            }
+            return;
+        }
         // the Sub View with a test picture (four coloured quarters on a grid, an arrow up): as
         // brought in, fitted, and with its image list open
         "sub-view-picture" | "sub-view-fit" | "sub-view-list" => {

@@ -141,6 +141,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     if let Some(p) = ui.popup.clone() {
         if p.fonts {
             font_list(&mut out, ui, &p, th);
+        } else if p.choice == super::hits::ChoiceId::LayerPalette {
+            palette_list(&mut out, ui, &p, th);
         } else {
             popup(&mut out, ui, &p, th);
         }
@@ -605,6 +607,52 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
         out.hit(r, hit);
     }
 }
+
+/// The layer palette's palette colours (measured at 150 %: 183 px wide right under the box at its
+/// left, a 1 px `#383838` rim; rows 34 px apart from 3 px down, lit 32 px tall and 3 px in from
+/// either side; each colour's swatch 25 x 22 px, 8 px in and 5 px down, a 1 px `#C0C0C0` rim, an
+/// empty one's rim lighter; the names from 40 px in; another colour, not built, greyed).
+fn palette_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
+    let px = 1.0 / 1.5;
+    let (width, pitch) = (183.0 * px, 34.0 * px);
+    let height = p.items.len() as f32 * pitch + 4.0 * px;
+    let a = ui.area;
+    let below = p.anchor.bottom() + height <= a.bottom();
+    let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
+    let x = p.anchor.x.min(a.right() - width).max(a.x);
+    let panel = R::new(x, y, width, height);
+    out.rect_a(R::new(x + 3.0, y + 3.0, width, height), 0x4000_0000, 0.0);
+    out.rect(panel, th.list);
+    out.outline(panel, th.menu_rim, px, 0.0);
+    out.hit(panel, Hit::Block);
+    let colours = craftstudiopaint_engine::document::PALETTE_COLOURS;
+    let last = p.items.len().saturating_sub(1);
+    for (i, label) in p.items.iter().enumerate() {
+        let row = R::new(x + 3.0 * px, y + 3.0 * px + i as f32 * pitch, width - 6.0 * px, 32.0 * px);
+        let usable = i != last;
+        let hit = Hit::PopupItem(i as u16);
+        let lit = p.selected == Some(i) || (usable && ui.hover == Some(hit));
+        if lit {
+            out.rect(row, th.chosen_row);
+        }
+        let swatch = R::new(x + 8.0 * px, row.y + 5.0 * px, 25.0 * px, 22.0 * px);
+        match i.checked_sub(1).and_then(|k| colours.get(k)) {
+            Some((_, c)) => {
+                out.rect(swatch, *c);
+                out.outline(swatch, PALETTE_SWATCH_RIM, px, 0.0);
+            }
+            None => out.outline(swatch, if lit { 0xA7AAAF } else { 0x9F9F9F }, px, 0.0),
+        }
+        let text_r = R::new(x + 40.0 * px, row.y, row.w - 40.0 * px, row.h);
+        out.text(text_r, label.clone(), layout::TEXT, if usable { th.text } else { th.text_disabled }, Align::Left);
+        if usable {
+            out.hit(row, hit);
+        }
+    }
+}
+
+/// A palette colour swatch's rim (measured `#C0C0C0`).
+const PALETTE_SWATCH_RIM: u32 = 0xC0C0C0;
 
 /// The font list (measured: 200 units wide under the Font row, a face a row, each named in its
 /// own face, the chosen one lit, scrolled; above the row when there's no room below).

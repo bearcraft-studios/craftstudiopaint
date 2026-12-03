@@ -575,6 +575,14 @@ impl Writer {
         );
         set(&mut row, "LayerClip", i64::from(l.clip));
         set(&mut row, "LayerLock", i64::from(l.locked) | if l.lock_alpha { 16 } else { 0 });
+        if let Some(c) = l.palette {
+            // each channel's 8 bits repeated through the column's 32 (white 0xFFFFFFFF)
+            let channel = |shift: u32| i64::from((c >> shift) & 0xFF) * 0x0101_0101;
+            set(&mut row, "LayerUsePaletteColor", 1);
+            set(&mut row, "LayerPaletteRed", channel(16));
+            set(&mut row, "LayerPaletteGreen", channel(8));
+            set(&mut row, "LayerPaletteBlue", channel(0));
+        }
         let mask_on = l.mask.as_ref().is_some_and(|m| m.enabled);
         set(&mut row, "LayerVisibility", i64::from(l.visible) | if mask_on { 2 } else { 0 });
         let linked = l.mask.as_ref().is_some_and(|m| m.linked);
@@ -1371,6 +1379,13 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
             LayerBlend::Mode(BlendMode::from_code(composite as i32))
         };
         l.clip = t.int(row, "LayerClip") != 0;
+        if t.int(row, "LayerUsePaletteColor") != 0 {
+            // the top 8 bits of each channel's column
+            let channel = |c: &str| ((t.int(row, c) >> 24) & 0xFF) as u32;
+            l.palette = Some(
+                channel("LayerPaletteRed") << 16 | channel("LayerPaletteGreen") << 8 | channel("LayerPaletteBlue"),
+            );
+        }
         let lock = t.int(row, "LayerLock");
         l.locked = lock & 1 != 0;
         l.lock_alpha = lock & 16 != 0;
@@ -1489,6 +1504,18 @@ mod tests {
         assert_eq!(level_count(300, 200), 3);
         assert_eq!(level_count(1600, 1200), 5);
         assert_eq!(level_count(1, 1), 2);
+    }
+
+    #[test]
+    fn palette_colours_go_in_and_come_back_as_the_format_keeps_them() {
+        let (mut doc, first) = sample();
+        if let Some(l) = doc.layer_mut(first) {
+            l.palette = Some(0xFFAA82);
+        }
+        let bytes = write(&doc, first);
+        let (back, _, _) = read(&bytes).unwrap();
+        assert_eq!(back.layers[0].palette, Some(0xFFAA82));
+        assert_eq!(back.layers[1].palette, None);
     }
 
     #[test]

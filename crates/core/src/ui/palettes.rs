@@ -297,6 +297,9 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), scale: f
 /// The colour wheel's colour icons against the tool palette's (measured: discs 17 against 19.75 px).
 const WHEEL_ICONS: f32 = 17.0 / 19.75;
 
+/// A palette coloured row's marks (the official help's pictures: `#4D4D4D` on the colour).
+const PALETTE_MARK: u32 = 0x4D4D4D;
+
 /// The tool palette's separator lines, the other colour's ring and the chip's outline (measured
 /// `#727272`).
 const TOOL_LINE: u32 = 0x727272;
@@ -1816,13 +1819,19 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // the mode and the opacity
     let top = R::new(r.x, r.y + 2.0, r.w, 22.0);
     // measured at 150 %: both fields 36 px tall from the palette's top with a 1 px light rim, the
-    // colour's 58 px wide from 5 px in (its square 21 px, its arrow), the mode's 114 px 6 px on
-    let colour_b = R::new(r.x + 10.0 / 3.0, r.y, 116.0 / 3.0, 24.0);
-    // the palette's own colour (not built yet: shown, not usable)
+    // colour's 58 px wide from 2 px in (its square 22 px from 7 px in, its arrow's middle 13.5 px from
+    // its right), the mode's 114 px 6 px on
+    let colour_b = R::new(r.x + 4.0 / 3.0, r.y, 116.0 / 3.0, 24.0);
+    // the chosen layer's palette colour: its square filled with it, empty without one
     out.rect(colour_b, th.field);
     out.outline(colour_b, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
-    out.outline(R::new(colour_b.x + 16.0 / 3.0, colour_b.y + 5.0, 14.0, 14.0), th.icon_disabled, 1.0, 0.0);
-    out.icon(R::new(colour_b.right() - 14.0, colour_b.y, 12.0, colour_b.h), Icon::ChevronDown, 11.0, th.icon_disabled);
+    let square = R::new(colour_b.x + 14.0 / 3.0, colour_b.y + 5.0, 44.0 / 3.0, 14.0);
+    if let Some(c) = p.palette {
+        out.rect(square, c);
+    }
+    out.outline(square, th.icon, 1.0, 0.0);
+    out.icon(R::new(colour_b.right() - 15.0, colour_b.y, 12.0, colour_b.h), Icon::ChevronDown, 11.0, th.icon);
+    out.hit(colour_b, Hit::Choice(ChoiceId::LayerPalette));
     let mode = R::new(colour_b.right() + 4.0, r.y, 76.0, 24.0);
     out.rect(mode, th.field);
     out.outline(mode, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
@@ -1964,22 +1973,32 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         layer_row_lines(out, rr, th);
         let eye = R::new(rr.x, rr.y, LAYER_EYE, rr.h);
+        let target = R::new(rr.x + LAYER_EYE + LIST_LINE, rr.y, LAYER_TARGET, rr.h);
+        // a palette colour fills the eye's and the editing mark's columns, their marks dark on it
+        // (the official help's pictures)
+        let mk = match row.palette {
+            Some(c) => {
+                out.rect(eye, c);
+                out.rect(target, c);
+                Theme { icon: PALETTE_MARK, icon_disabled: PALETTE_MARK, tick_box: PALETTE_MARK, ..*th }
+            }
+            None => *th,
+        };
         if row.visible {
-            out.icon(eye, Icon::Eye, 16.0, th.icon);
+            out.icon(eye, Icon::Eye, 16.0, mk.icon);
         }
         out.hit(eye, Hit::LayerEye(row.id));
-        let target = R::new(rr.x + LAYER_EYE + LIST_LINE, rr.y, LAYER_TARGET, rr.h);
         let with = !row.selected && e.is_selected(row.id);
         let reference = doc.layer(row.id).is_some_and(|l| l.reference);
         if row.selected {
             let icon = if e.on_mask() { Icon::Mask } else { Icon::PenEdit };
             if reference {
                 // measured: the pen over a lighthouse
-                out.icon(target, Icon::Reference, 17.0, th.icon_disabled);
+                out.icon(target, Icon::Reference, 17.0, mk.icon_disabled);
             }
-            out.icon(target, icon, 15.0, th.icon);
+            out.icon(target, icon, 15.0, mk.icon);
         } else if reference {
-            out.icon(target, Icon::Reference, 15.0, th.icon);
+            out.icon(target, Icon::Reference, 15.0, mk.icon);
             out.hit(target, Hit::LayerTick(row.id));
         } else {
             // measured: the other layers selected with it show a tick, the rest an empty box; a
@@ -1993,7 +2012,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                     TICK_BOX,
                     TICK_BOX,
                 );
-                out.outline(b, th.tick_box, 4.0 / 3.0, 0.0);
+                out.outline(b, mk.tick_box, 4.0 / 3.0, 0.0);
             }
             out.hit(target, Hit::LayerTick(row.id));
         }

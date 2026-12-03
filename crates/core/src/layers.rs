@@ -89,6 +89,9 @@ pub enum LayerAction {
     ChooseBelow,
     /// Shows or hides the chosen layer.
     ShowLayer,
+    /// The chosen layer's palette colour shown on its folder, or over the canvas.
+    PaletteInFolder,
+    PaletteOnCanvas,
 }
 
 /// A button of the panel: its action, label, whether it is on and whether it can be used.
@@ -116,6 +119,8 @@ pub struct LayerRow {
     pub summary: String,
     /// Its flags, shortly: clipped, reference, draft, locked, transparency locked, mask.
     pub flags: String,
+    /// The palette colour its row shows (`0xRRGGBB`; none: no colour).
+    pub palette: Option<u32>,
 }
 
 /// The panel as it stands.
@@ -131,6 +136,8 @@ pub struct LayerPanel {
     pub buttons: Vec<LayerButton>,
     /// The chosen text layer's text, for the panel's text field (none: not a text layer).
     pub text: Option<String>,
+    /// The chosen layer's own palette colour (`0xRRGGBB`; none: no colour).
+    pub palette: Option<u32>,
 }
 
 /// The modes `layer` can take, in the list's order.
@@ -185,6 +192,7 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
             selected: l.id == chosen,
             summary: summary(l),
             flags: flags(l),
+            palette: l.shown_palette(),
         })
         .collect();
     let layer = d.layer(chosen);
@@ -227,7 +235,8 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
         b(LayerAction::ApplyMask, "Apply mask to layer", false, has_mask && !layer.is_some_and(|l| l.locked)),
     ];
     let text = layer.and_then(|l| l.text.as_ref()).map(|t| t.text.clone());
-    LayerPanel { rows, modes, mode, opacity, buttons, text }
+    let palette = layer.and_then(|l| l.palette);
+    LayerPanel { rows, modes, mode, opacity, buttons, text, palette }
 }
 
 /// Runs a panel button on the chosen layer; false when nothing changed.
@@ -318,6 +327,8 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
             let shown = e.document().layer(id).is_some_and(|l| l.visible);
             e.set_layer_visible(id, !shown)
         }
+        LayerAction::PaletteInFolder => e.toggle_palette_display(false),
+        LayerAction::PaletteOnCanvas => e.toggle_palette_display(true),
         LayerAction::MaskLink => {
             let id = e.layer();
             e.toggle_mask_link(id)

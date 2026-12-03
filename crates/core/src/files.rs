@@ -453,6 +453,9 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         "lock_alpha": l.lock_alpha,
         "reference": l.reference,
         "draft": l.draft,
+        "palette": l.palette,
+        "palette_in_folder": l.palette_in_folder,
+        "palette_on_canvas": l.palette_on_canvas,
         "open": l.open,
         "pixels": pixels,
         "mask": mask,
@@ -739,6 +742,9 @@ fn layer_from(
     l.lock_alpha = b(v, "lock_alpha", false);
     l.reference = b(v, "reference", false);
     l.draft = b(v, "draft", false);
+    l.palette = v.get("palette").and_then(Value::as_u64).and_then(|c| u32::try_from(c & 0xFF_FFFF).ok());
+    l.palette_in_folder = b(v, "palette_in_folder", false);
+    l.palette_on_canvas = b(v, "palette_on_canvas", false);
     l.open = b(v, "open", true);
     let blob = |i: Option<&Value>| i.and_then(Value::as_u64).and_then(|i| blobs.get(i as usize).copied());
     if kind == LayerKind::Raster {
@@ -2048,6 +2054,18 @@ mod tests {
         let mut d = doc;
         let id = d.add_layer();
         assert!(la.iter().all(|l| l.id != id));
+    }
+
+    #[test]
+    fn a_project_keeps_its_palette_colours() {
+        let mut e = painted();
+        let id = e.layer();
+        assert!(e.set_palette_colour(Some(0x96FF96)));
+        assert!(e.toggle_palette_display(true));
+        let bytes = project_bytes(e.document(), e.layer());
+        let (doc, _) = read_project(&bytes).expect("read");
+        let l = doc.layer(id).expect("the layer");
+        assert_eq!((l.palette, l.palette_in_folder, l.palette_on_canvas), (Some(0x96FF96), false, true));
     }
 
     #[test]

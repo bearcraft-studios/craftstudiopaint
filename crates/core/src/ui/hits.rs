@@ -285,6 +285,8 @@ pub enum ChoiceId {
     ColourSet,
     /// The image resolution dialog's interpolation method.
     Interp,
+    /// The layer palette's palette colour.
+    LayerPalette,
 }
 
 /// A checkbox.

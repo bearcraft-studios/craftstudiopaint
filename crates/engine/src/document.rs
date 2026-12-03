@@ -215,7 +215,22 @@ pub struct Layer {
     pub streams: Option<crate::comic::Streams>,
     /// An image material layer's picture and placing.
     pub material: Option<crate::image_layer::ImageMaterial>,
+    /// Its palette colour (`0xRRGGBB`): the layer palette marks its row with it (none: no colour).
+    pub palette: Option<u32>,
+    /// Its palette colour shows on the folder holding it, and over the canvas.
+    pub palette_in_folder: bool,
+    pub palette_on_canvas: bool,
 }
+
+/// The palette colours offered (measured: red, orange, yellow, green, blue and purple).
+pub const PALETTE_COLOURS: [(&str, u32); 6] = [
+    ("Red", 0xFF5A5A),
+    ("Orange", 0xFFAA82),
+    ("Yellow", 0xFFFF82),
+    ("Green", 0x96FF96),
+    ("Blue", 0x7878FF),
+    ("Purple", 0xC878FF),
+];
 
 impl Layer {
     fn new(id: LayerId, name: String, kind: LayerKind, width: u32, height: u32) -> Layer {
@@ -250,11 +265,30 @@ impl Layer {
             balloons: Vec::new(),
             streams: None,
             material: None,
+            palette: None,
+            palette_in_folder: false,
+            palette_on_canvas: false,
         }
     }
 
     pub fn is_folder(&self) -> bool {
         self.kind == LayerKind::Folder
+    }
+
+    /// The palette colour its row shows: its own, or for a folder without one the topmost one among
+    /// what it holds set to show in its folder (the official help: a folder's own colour stays).
+    pub fn shown_palette(&self) -> Option<u32> {
+        if self.palette.is_some() || !self.is_folder() {
+            return self.palette;
+        }
+        fn topmost(layers: &[Layer]) -> Option<u32> {
+            layers.iter().rev().find_map(|l| {
+                l.palette
+                    .filter(|_| l.palette_in_folder)
+                    .or_else(|| if l.is_folder() { topmost(&l.children) } else { None })
+            })
+        }
+        topmost(&self.children)
     }
 
     /// Whether strokes can go onto this layer: a visible, unlocked raster or vector layer.
@@ -315,6 +349,19 @@ pub struct Document {
 }
 
 impl Document {
+    /// The palette colour laid over the canvas: the uppermost shown layer's set to show its colour
+    /// there (the official help: only the uppermost one's shows).
+    pub fn canvas_palette(&self) -> Option<u32> {
+        fn topmost(layers: &[Layer]) -> Option<u32> {
+            layers.iter().rev().filter(|l| l.visible).find_map(|l| {
+                l.palette
+                    .filter(|_| l.palette_on_canvas)
+                    .or_else(|| if l.is_folder() { topmost(&l.children) } else { None })
+            })
+        }
+        topmost(&self.layers)
+    }
+
     /// A new document of `width` × `height` pixels (kept within the limits): white paper and one
     /// clear layer, "Layer 1".
     pub fn new(width: u32, height: u32, dpi: u32) -> Document {
@@ -1241,6 +1288,34 @@ fn find_mut(list: &mut [Layer], id: LayerId) -> Option<&mut Layer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_colours_show_on_folders_and_over_the_canvas_as_set() {
+        let mut d = Document::new(40, 30, 72);
+        let a = d.add_layer();
+        let b = d.add_layer();
+        let folder = d.group(&[a, b]).unwrap();
+        assert_eq!(d.layer(folder).unwrap().shown_palette(), None);
+        // a colour shows on its folder only when set to (the uppermost one's)
+        d.layer_mut(a).unwrap().palette = Some(0xFF5A5A);
+        d.layer_mut(b).unwrap().palette = Some(0x7878FF);
+        assert_eq!(d.layer(folder).unwrap().shown_palette(), None);
+        d.layer_mut(a).unwrap().palette_in_folder = true;
+        assert_eq!(d.layer(folder).unwrap().shown_palette(), Some(0xFF5A5A));
+        d.layer_mut(b).unwrap().palette_in_folder = true;
+        assert_eq!(d.layer(folder).unwrap().shown_palette(), Some(0x7878FF));
+        // the folder's own colour stays
+        d.layer_mut(folder).unwrap().palette = Some(0x96FF96);
+        assert_eq!(d.layer(folder).unwrap().shown_palette(), Some(0x96FF96));
+        // over the canvas: the uppermost shown layer's
+        assert_eq!(d.canvas_palette(), None);
+        d.layer_mut(a).unwrap().palette_on_canvas = true;
+        assert_eq!(d.canvas_palette(), Some(0xFF5A5A));
+        d.layer_mut(b).unwrap().palette_on_canvas = true;
+        assert_eq!(d.canvas_palette(), Some(0x7878FF));
+        d.layer_mut(b).unwrap().visible = false;
+        assert_eq!(d.canvas_palette(), Some(0xFF5A5A));
+    }
 
     #[test]
     fn a_new_document_has_white_paper_and_one_clear_layer() {
