@@ -157,6 +157,43 @@ mod tests {
     }
 
     #[test]
+    fn the_tool_icons_are_thin_outlines_filling_the_measured_square() {
+        // measured at 150 %: the tool palette's icons 27 px of ink each way in 1.5 px lines; ours
+        // drawn at 36 px for a 24-unit square, so 17.8 units
+        let tools = [
+            Icon::ToolPen,
+            Icon::ToolPencil,
+            Icon::ToolBrush,
+            Icon::ToolEraser,
+            Icon::ToolAirbrush,
+            Icon::ToolDecoration,
+            Icon::ToolBlend,
+            Icon::ToolLiquify,
+            Icon::ToolSelection,
+            Icon::ToolAutoSelect,
+            Icon::ToolFill,
+            Icon::ToolGradient,
+            Icon::ToolOperation,
+            Icon::ToolFigure,
+            Icon::ToolText,
+            Icon::ToolBalloon,
+            Icon::ToolRuler,
+            Icon::ToolCorrectLine,
+            Icon::ToolMove,
+            Icon::ToolEyedropper,
+        ];
+        for icon in tools {
+            let [l, t, r, b] = ink_box(icon);
+            let side = (r - l).max(b - t);
+            assert!((16.5..=19.0).contains(&side), "{icon:?}: {side} units");
+            // mostly line: under a third of the square inked
+            let m = mask(icon, 36);
+            let inked = m.iter().filter(|a| **a > 128).count() as f32 / m.len() as f32;
+            assert!(inked < 0.3, "{icon:?} {inked}");
+        }
+    }
+
+    #[test]
     fn masks_are_antialiased_and_sized() {
         let m = mask(Icon::ZoomIn, 27);
         assert_eq!(m.len(), 27 * 27);

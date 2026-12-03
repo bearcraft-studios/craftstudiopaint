@@ -27,7 +27,9 @@ The rules for the interface's icons. Every one is our own drawing.
   dimmer when the control can't be used). No gradients, shadows or text.
 - Built from plain geometry: lines with round ends, discs, rings, arcs, polygons with rounded
   corners. **Line icons**: outlines and strokes 1.6 units thick, with small solid parts where a
-  part is the point of the idea (a bristle tuft, a nib, a lead).
+  part is the point of the idea (a bristle tuft, a nib, a lead). **The tool palette's and the
+  command bar's icons** are thinner, as measured there: outlines 1 unit thick (1.5 px at 150 %), each
+  drawing about 17.8 units square (27 px), small solid parts only where they are the point.
 - Details are knockouts 1.2 units wide (a cut takes away from everything drawn before it).
 - Long tools (pen, pencil, brush, dropper) lie on the diagonal from lower left to upper right,
   working end down.
@@ -36,20 +38,20 @@ The rules for the interface's icons. Every one is our own drawing.
 
 | Tool | Idea |
 |---|---|
-| Pen | a fountain nib with its slit and breather hole, on a short barrel |
-| Pencil | a pencil's outline, its sharpened cone solid, the lead cut out, a band near its end |
-| Brush | a round brush: a solid bristle tuft, a ferrule, a handle |
-| Eraser | an eraser block on the slant, its worn end solid, on a line |
-| Airbrush | a spray can with its cap and nozzle and a few dots of mist |
-| Decoration | a four-point sparkle and a small one |
+| Pen | a fountain nib's outline with its slit and breather hole, on a barrel with a ring |
+| Pencil | a pencil's outline, its cone open, the lead solid, a band of two lines near its end |
+| Brush | a round brush: a bristle tuft's outline with a solid point, a ferrule with a crimp, a handle |
+| Eraser | an eraser block on the slant, its worn end solid, a sleeve line, on a line |
+| Airbrush | a spray can's outline with its shoulder, a solid nozzle and a few dots of mist |
+| Decoration | a four-point sparkle's outline and a small solid one |
 | Blend | two drops, one solid, the other its outline overlapping it |
 | Liquify | a spiral |
 | Selection area | a dashed rectangle |
-| Auto select | a wand with a sparkle at its tip |
-| Fill | a tipped bucket and a drop |
-| Gradient | a frame of upright bars, each narrower than the last |
-| Operation | a pointer over a box's corner |
-| Figure | a straight line between two handles |
+| Auto select | a wand with an outlined sparkle at its tip |
+| Fill | a tipped bucket's outline with its handle, and a drop |
+| Gradient | a frame of upright lines, drawn closer and closer |
+| Operation | a pointer's outline over a box's corner |
+| Figure | a straight line between two ring handles |
 | Text | a capital T with small serifs |
 | Comic (balloon) | a speech balloon with its tail |
 | Ruler | a ruler on the slant, its marks long and short |

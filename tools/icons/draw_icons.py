@@ -203,45 +203,6 @@ def bin_icon():
         line([(6.5, 6.5), (7.5, 20), (16.5, 20), (17.5, 6.5)]) + [cap((10.2, 10), (10.4, 16.5)), cap((13.8, 10), (13.6, 16.5))]
 
 
-def tool_pen():
-    nib = [poly([(0, 0), (5.5, -3.2), (10, -3.2), (10, 3.2), (5.5, 3.2)], 0.5)]
-    slit = cut([cap((0.8, 0), (6.6, 0), GAP / 2), dot((6.8, 0), 1.1)])
-    body = [cap((11.5, 0), (19, 0), 2.2)]
-    gapcut = cut(cap((10.9, -3.4), (10.9, 3.4), 0.35))
-    return along(nib + slit + body + gapcut, (4.0, 20.0))
-
-
-def tool_pencil():
-    body = line([(5.5, -2.6), (17.5, -2.6), (17.5, 2.6), (5.5, 2.6)], W)
-    tip = [poly([(0, 0), (5.5, -2.6), (5.5, 2.6)], 0.25)]
-    lead = cut(poly([(0.6, 0), (2.4, -0.85), (2.4, 0.85)], 0.1))
-    band = [cap((15, -2.6), (15, 2.6))]
-    return along(body + tip + lead + band, (4.0, 20.0))
-
-
-def tool_brush():
-    bristles = [poly([(0, 0), (4, -2.8), (7.2, -2.6), (7.2, 2.6), (4, 2.8)], 0.6)]
-    ferrule = [box(8.2, -2.3, 11.2, 2.3, 0.4)]
-    handle = [cap((12.6, 0), (19.5, 0), 1.3)]
-    return along(bristles + ferrule + handle, (4.0, 20.0))
-
-
-def tool_eraser():
-    block = line([(0, -3.6), (15, -3.6), (15, 3.6), (0, 3.6)], W, True)
-    worn = [box(0, -3.6, 5.2, 3.6, 0.6)]
-    shape = moved(turned(moved(block + worn, -7.5, 0), -45, (0, 0)), 12.5, 10.5)
-    return shape + [cap((4, 20.5), (20, 20.5))]
-
-
-def tool_airbrush():
-    can = line([(8, 9), (17, 9), (17, 21), (8, 21)], W, True)
-    cap_top = [box(10, 5.5, 15, 9, 0.6)]
-    nozzle = [cap((10.5, 5.5), (8.5, 5.5), 0.9)]
-    mist = [dot((4.5, 3.8), 0.9), dot((3.4, 6.6), 0.9), dot((5.6, 7.6), 0.8), dot((2.6, 9.6), 0.7)]
-    band = [cap((8, 13), (17, 13))]
-    return can + cap_top + nozzle + mist + band
-
-
 def sparkle(c, r, inner=0.28):
     pts = []
     for k in range(8):
@@ -249,10 +210,6 @@ def sparkle(c, r, inner=0.28):
         rr = r if k % 2 == 0 else r * inner
         pts.append((c[0] + rr * math.cos(a), c[1] + rr * math.sin(a)))
     return poly(pts, 0.2)
-
-
-def tool_decoration():
-    return [sparkle((10.5, 13), 8.2), sparkle((18.5, 5.5), 3.6)]
 
 
 def drop(c, r, h):
@@ -264,23 +221,6 @@ def drop(c, r, h):
     return pts
 
 
-def tool_blend():
-    left = poly(drop((9, 15), 5, 10.5), 0.3)
-    right_pts = drop((15.5, 15.5), 4.6, 9.5)
-    right = line(right_pts, W, True)
-    return [left] + cut(poly(drop((15.5, 15.5), 4.6, 9.5), 1.0)) + right
-
-
-def tool_liquify():
-    pts = []
-    for k in range(0, 60):
-        t = k / 59
-        a = t * 3.2 * math.pi
-        rr = 1.2 + 7.8 * t
-        pts.append((12 + rr * math.cos(a), 12 + rr * math.sin(a)))
-    return line(pts)
-
-
 def dashed_rect(x0, y0, x1, y1, n=3):
     out = []
     for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
@@ -290,70 +230,185 @@ def dashed_rect(x0, y0, x1, y1, n=3):
     return out
 
 
+# the tool palette: outlines 1 unit thick (measured: the reference's tool and command bar icons draw
+# 1.5 px lines at 150 %, their ink 27 px square), small solid parts where they are the point
+
+T = 0.5  # half a tool icon's line (1 unit: 1.5 px at 150 %, as measured)
+
+
+def outline(pts, r=T):
+    return line(pts, r, True)
+
+
+def capsule_outline(u0, u1, h, r=T):
+    """An outline along +x from u0 to u1, h each side, its far end round."""
+    return [cap((u0, -h), (u1, -h), r), cap((u0, h), (u1, h), r), cap((u0, -h), (u0, h), r), arc((u1, 0), h, -90, 90, r)]
+
+
+def tool_pen():
+    nib = outline([(0, 0), (6.8, -3.5), (10.6, -3.5), (10.6, 3.5), (6.8, 3.5)])
+    slit = [cap((1.8, 0), (6.4, 0), T), dot((7.0, 0), 1.0)]
+    barrel = capsule_outline(10.6, 19.6, 2.7)
+    ring_line = [cap((13.2, -2.7), (13.2, 2.7), T)]
+    return along(nib + slit + barrel + ring_line, (3.6, 20.4))
+
+
+def tool_pencil():
+    cone = [cap((0, 0), (6.4, -3.0), T), cap((0, 0), (6.4, 3.0), T)]
+    lead = [poly([(0, 0), (2.4, -1.1), (2.4, 1.1)], 0.3)]
+    body = outline([(6.4, -3.0), (21.6, -3.0), (21.6, 3.0), (6.4, 3.0)])
+    mid = [cap((6.4, 0), (21.6, 0), T * 0.8)]
+    band = [cap((18.0, -3.0), (18.0, 3.0), T), cap((19.4, -3.0), (19.4, 3.0), T)]
+    return along(cone + lead + body + mid + band, (3.6, 20.4))
+
+
+def tool_brush():
+    tuft = [cap((0, 0), (3.5, -2.6), T), cap((3.5, -2.6), (7.6, -3.0), T), cap((0, 0), (3.5, 2.6), T), cap((3.5, 2.6), (7.6, 3.0), T)]
+    tip = [poly([(0, 0), (2.2, -1.1), (2.2, 1.1)], 0.3)]
+    ferrule = outline([(7.6, -3.0), (11.6, -2.4), (11.6, 2.4), (7.6, 3.0)])
+    crimp = [cap((9.6, -2.7), (9.6, 2.7), T)]
+    handle = [cap((11.6, -2.0), (19.4, -1.3), T), cap((11.6, 2.0), (19.4, 1.3), T), arc((19.4, 0), 1.3, -90, 90, T)]
+    return scaled(along(tuft + tip + ferrule + crimp + handle, (3.6, 20.4)), 1.07)
+
+
+def tool_eraser():
+    block = outline([(0, -4.2), (15.4, -4.2), (15.4, 4.2), (0, 4.2)])
+    worn = [box(0, -4.2, 4.6, 4.2, 0.5)]
+    sleeve = [cap((10.4, -4.2), (10.4, 4.2), T)]
+    shape = moved(turned(moved(block + worn + sleeve, -7.4, 0), -45, (0, 0)), 12.8, 10.4)
+    shape = scaled(shape, 0.9, (12.8, 10.4))
+    return shape + [cap((4.4, 20.2), (19.6, 20.2), T)]
+
+
+def tool_airbrush():
+    can = outline([(9.0, 10.0), (20.0, 10.0), (20.0, 20.4), (9.0, 20.4)])
+    shoulder = outline([(10.6, 6.8), (18.4, 6.8), (18.4, 10.0), (10.6, 10.0)])
+    nozzle = [box(12.8, 3.6, 16.2, 6.8, 0.4), cap((12.8, 4.9), (9.6, 4.9), 0.7)]
+    band = [cap((9.0, 14.2), (20.0, 14.2), T)]
+    mist = [dot((6.0, 3.9), 0.8), dot((4.3, 6.0), 0.8), dot((6.6, 7.6), 0.75), dot((3.8, 9.3), 0.7), dot((5.6, 11.4), 0.65)]
+    return can + shoulder + nozzle + band + mist
+
+
+def sparkle_pts(c, r, inner=0.28):
+    pts = []
+    for k in range(8):
+        a = math.pi / 4 * k - math.pi / 2
+        rr = r if k % 2 == 0 else r * inner
+        pts.append((c[0] + rr * math.cos(a), c[1] + rr * math.sin(a)))
+    return pts
+
+
+def tool_decoration():
+    big = outline(sparkle_pts((10.6, 13.0), 6.9, 0.26))
+    return big + [sparkle((17.8, 6.4), 2.8)]
+
+
+def tool_blend():
+    back = drop((9.2, 15.0), 5.0, 10.6)
+    front = drop((15.4, 15.6), 4.7, 9.6)
+    return [poly(back, 0.3)] + cut(poly(front, 1.2)) + outline(front)
+
+
+def tool_liquify():
+    pts = []
+    for k in range(0, 72):
+        t = k / 71
+        a = t * 3.6 * math.pi
+        rr = 1.0 + 8.9 * t
+        pts.append((12 + rr * math.cos(a), 12 + rr * math.sin(a)))
+    return line(pts, T)
+
+
 def tool_selection():
-    return dashed_rect(3.5, 5, 20.5, 19)
+    out = []
+    x0, y0, x1, y1, n = 3.6, 4.4, 20.4, 19.6, 4
+    for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        for k in range(n):
+            t0, t1 = (k + 0.12) / n, (k + 0.62) / n
+            out.append(cap((ax + (bx - ax) * t0, ay + (by - ay) * t0), (ax + (bx - ax) * t1, ay + (by - ay) * t1), T))
+    return out
 
 
 def tool_auto_select():
-    shaft = [cap((4, 20), (14.5, 9.5), 1.1)]
-    return shaft + [sparkle((17.5, 6.5), 4.2), dot((11, 4.5), 0.9), dot((20.5, 12.5), 0.9)]
+    shaft = [cap((4.2, 19.8), (12.8, 11.2), 1.3)] + cut(cap((5.0, 19.0), (12.0, 12.0), 0.35))
+    star = outline(sparkle_pts((16.2, 7.8), 4.3, 0.3))
+    return shaft + star + [dot((10.6, 4.4), 0.75), dot((19.8, 12.6), 0.75)]
 
 
 def tool_fill():
-    bucket = turned(line([(5, 8), (15, 8), (14, 19), (6, 19)], W, True) + [box(5, 8, 15, 11)], -35, (10, 13))
-    return bucket + [poly(drop((19, 18), 2.2, 4.8), 0.2)]
+    bucket = turned(outline([(5.2, 8.0), (15.2, 8.0), (14.0, 19.4), (6.4, 19.4)]) + [cap((5.2, 10.6), (15.2, 10.6), T)], -35, (10, 13))
+    handle = turned([arc((10.2, 8.0), 4.4, 180, 360, T)], -35, (10, 13))
+    return bucket + handle + [poly(drop((18.8, 17.6), 2.0, 4.4), 0.2)]
 
 
 def tool_gradient():
-    out = frame(4, 4, 20, 20)
-    xs = [(5.2, 9.6), (10.6, 13.6), (14.4, 16.4), (17.0, 18.2)]
-    for a, b in xs:
-        out.append(box(a, 5, b, 19))
+    out = outline([(3.6, 3.6), (20.4, 3.6), (20.4, 20.4), (3.6, 20.4)])
+    for x in (6.0, 8.6, 11.0, 13.0, 14.8, 16.4, 17.8, 19.0):
+        out.append(cap((x, 3.6), (x, 20.4), T))
     return out
 
 
 def tool_operation():
-    corner = line([(3.5, 12), (3.5, 3.5), (12, 3.5)])
-    pointer = [poly([(8, 8), (20, 13), (14.5, 14.5), (13, 20)], 0.4)]
+    corner = [cap((3.6, 11.0), (3.6, 3.6), T), cap((3.6, 3.6), (11.0, 3.6), T)]
+    pointer = outline([(8.0, 8.0), (20.4, 13.2), (14.8, 14.8), (13.2, 20.4)])
     return corner + pointer
 
 
 def tool_figure():
-    return [cap((5.5, 18.5), (18.5, 5.5)), dot((5, 19), 2.4), dot((19, 5), 2.4)] + cut([dot((5, 19), 1.0), dot((19, 5), 1.0)])
+    return [cap((6.0, 18.0), (18.0, 6.0), T), ring((5.4, 18.6), 1.8, T), ring((18.6, 5.4), 1.8, T)]
 
 
 def tool_text():
-    return [cap((5, 5), (19, 5), 1.1), cap((12, 5), (12, 20), 1.2), cap((9, 20), (15, 20), 0.9), cap((5, 5), (5, 7.5), 0.9), cap((19, 5), (19, 7.5), 0.9)]
+    return [cap((4.8, 4.2), (19.2, 4.2), 0.75), cap((12, 4.2), (12, 19.8), 0.8), cap((9.0, 19.8), (15.0, 19.8), T),
+            cap((4.8, 4.2), (4.8, 7.0), T), cap((19.2, 4.2), (19.2, 7.0), T)]
 
 
 def tool_balloon():
-    body = line([(4, 5), (20, 5), (20, 15), (11, 15), (6.5, 19.5), (7.5, 15), (4, 15)], W, True)
-    return body
+    return outline([(3.6, 5.0), (20.4, 5.0), (20.4, 15.4), (11.4, 15.4), (6.8, 19.8), (7.6, 15.4), (3.6, 15.4)])
 
 
 def tool_ruler():
-    shape = line([(0, -3.5), (20, -3.5), (20, 3.5), (0, 3.5)], W, True)
-    ticks = [cap((x, -3.5), (x, -3.5 + (3.2 if i % 2 == 0 else 1.8)), 0.6) for i, x in enumerate([4, 7, 10, 13, 16])]
-    return moved(turned(moved(shape + ticks, -10, 0), -45, (0, 0)), 12, 12)
+    shape = outline([(0, -3.2), (16.8, -3.2), (16.8, 3.2), (0, 3.2)])
+    ticks = [cap((x, -3.2), (x, -3.2 + (2.9 if i % 2 == 0 else 1.7)), T) for i, x in enumerate([3.2, 5.8, 8.4, 11.0, 13.6])]
+    return moved(turned(moved(shape + ticks, -8.4, 0), -45, (0, 0)), 12, 12)
 
 
 def tool_correct_line():
-    pts = [(4 + 16 * t, 17 - 10 * math.sin(t * math.pi * 0.85)) for t in [k / 24 for k in range(25)]]
-    return line(pts) + [box(10.2, 5.4, 13.8, 9.0, 0.3)] + cut(box(11.2, 6.4, 12.8, 8.0)) + [cap((12, 7.2), (12, 7.2), 0.5)]
+    pts = [(3.8 + 16.6 * t, 19.0 - 12.0 * math.sin(t * math.pi * 0.85)) for t in [k / 28 for k in range(29)]]
+    return line(pts, T) + cut(box(9.4, 3.2, 15.0, 8.8)) + outline([(10.4, 4.2), (14.0, 4.2), (14.0, 7.8), (10.4, 7.8)])
 
 
 def tool_move():
-    out = [cap((12, 4.5), (12, 19.5)), cap((4.5, 12), (19.5, 12))]
-    for tip, d in (((12, 2.5), (0, -1)), ((12, 21.5), (0, 1)), ((2.5, 12), (-1, 0)), ((21.5, 12), (1, 0))):
-        out.append(arrowhead(tip, d, 3.4))
+    out = [cap((12, 5.0), (12, 19.0), T), cap((5.0, 12), (19.0, 12), T)]
+    for tip, d in (((12, 3.4), (0, -1)), ((12, 20.6), (0, 1)), ((3.4, 12), (-1, 0)), ((20.6, 12), (1, 0))):
+        out.append(arrowhead(tip, d, 3.0))
     return out
 
 
 def tool_eyedropper():
-    tube = [cap((0.8, 0), (8.5, 0), 1.0)]
-    collar = [box(9, -2.6, 11, 2.6, 0.3)]
-    bulb = [cap((12.5, 0), (17.5, 0), 2.6)]
-    return along(tube + collar + bulb, (4.0, 20.0))
+    tube = [cap((0.6, -0.9), (8.6, -1.2), T), cap((0.6, 0.9), (8.6, 1.2), T), cap((0, 0), (0.6, -0.9), T), cap((0, 0), (0.6, 0.9), T)]
+    collar = outline([(8.6, -2.6), (11.0, -2.6), (11.0, 2.6), (8.6, 2.6)])
+    bulb = capsule_outline(11.0, 18.8, 2.5)
+    return along(tube + collar + bulb, (3.6, 20.4))
+
+def pencil_solid():
+    """The pencil drawn solid (the layer row's editing mark)."""
+    body = line([(5.5, -2.6), (17.5, -2.6), (17.5, 2.6), (5.5, 2.6)], W)
+    tip = [poly([(0, 0), (5.5, -2.6), (5.5, 2.6)], 0.25)]
+    lead = cut(poly([(0.6, 0), (2.4, -0.85), (2.4, 0.85)], 0.1))
+    band = [cap((15, -2.6), (15, 2.6))]
+    return along(body + tip + lead + band, (4.0, 20.0))
+
+def letter_t():
+    """A capital T with small serifs (the text direction marks)."""
+    return [cap((5, 5), (19, 5), 1.1), cap((12, 5), (12, 20), 1.2), cap((9, 20), (15, 20), 0.9), cap((5, 5), (5, 7.5), 0.9), cap((19, 5), (19, 7.5), 0.9)]
+
+
+def thin(fn):
+    """A drawing with its standard lines thinned to the tool icons' weight (the command bar)."""
+    def drawn():
+        return [dict(p, r=T) if p['k'] in ('cap', 'ring', 'arc') and abs(p['r'] - W) < 1e-6 else p for p in flat(fn())]
+    return drawn
 
 
 def menu():
@@ -584,7 +639,7 @@ def eye():
 
 
 def pen_edit():
-    return scaled(tool_pencil(), 0.85)
+    return scaled(pencil_solid(), 0.85)
 
 
 def paper():
@@ -807,11 +862,11 @@ def align_right():
 
 
 def text_horizontal():
-    return scaled(tool_text(), 0.7, (8, 9)) + [cap((4, 19.5), (18, 19.5)), arrowhead((20.5, 19.5), (1, 0), 2.4)]
+    return scaled(letter_t(), 0.7, (8, 9)) + [cap((4, 19.5), (18, 19.5)), arrowhead((20.5, 19.5), (1, 0), 2.4)]
 
 
 def text_vertical():
-    return scaled(tool_text(), 0.7, (9, 8)) + [cap((19.5, 4), (19.5, 18)), arrowhead((19.5, 20.5), (0, 1), 2.4)]
+    return scaled(letter_t(), 0.7, (9, 8)) + [cap((19.5, 4), (19.5, 18)), arrowhead((19.5, 20.5), (0, 1), 2.4)]
 
 
 def corner_square():
@@ -974,7 +1029,6 @@ def frame_divide():
     return line([(3.5, 3.5), (20.5, 3.5), (20.5, 8.5), (3.5, 12.5)], W, True) +         line([(3.5, 16), (20.5, 12), (20.5, 20.5), (3.5, 20.5)], W, True)
 
 
-
 def balloon_tail():
     # a tail's two sides running down from a short stretch of balloon to a point
     return [cap((4, 5), (12, 5))] + line([(7, 5), (16, 19.5), (11, 5)], W)
@@ -1049,7 +1103,6 @@ def correction():
     return out
 
 
-
 # ---- the tool groups' own icons (a group of another tool shows its tool's icon) ----
 
 def group_thick_paint():
@@ -1091,13 +1144,14 @@ ICONS = [
     ('GroupThickPaint', group_thick_paint), ('GroupBackground', group_background),
     ('GroupHatching', group_hatching), ('GroupRuledLine', group_ruled_line),
     # the command bar
-    ('Menu', menu), ('Touch', touch), ('New', new_doc), ('Open', open_folder), ('Save', save),
-    ('Undo', undo), ('Redo', redo), ('Clear', clear), ('FlipHorizontal', flip_h), ('FlipVertical', flip_v),
+    ('Menu', menu), ('Touch', thin(touch)), ('New', thin(new_doc)), ('Open', thin(open_folder)), ('Save', thin(save)),
+    ('Undo', thin(undo)), ('Redo', thin(redo)), ('Clear', thin(clear)), ('FlipHorizontal', thin(flip_h)),
+    ('FlipVertical', thin(flip_v)),
     # small controls
     ('ChevronLeft', lambda: chevron((-1, 0))), ('ChevronRight', lambda: chevron((1, 0))),
     ('ChevronUp', lambda: chevron((0, -1))), ('ChevronDown', lambda: chevron((0, 1))),
     ('ChevronsLeft', lambda: chevrons((-1, 0))), ('ChevronsRight', lambda: chevrons((1, 0))),
-    ('Grip', grip), ('Check', check), ('Close', close), ('Swap', swap), ('Question', question),
+    ('Grip', grip), ('Check', check), ('Close', close), ('Swap', swap), ('Question', thin(question)),
     # palette tabs
     ('TabToolGroup', tab_tool_group), ('TabToolSettings', tab_tool_settings), ('TabBrushSize', tab_brush_size),
     ('TabColourWheel', tab_colour_wheel), ('TabColourSlider', tab_colour_slider), ('TabColourSet', tab_colour_set),
@@ -1129,9 +1183,9 @@ ICONS = [
     # the selection launcher
     ('Deselect', deselect), ('Crop', crop), ('Invert', invert), ('Expand', expand), ('Shrink', shrink),
     ('DeleteOutside', delete_outside), ('CutPaste', cut_paste), ('CopyPaste', copy_paste),
-    ('ScaleRotate', scale_rotate), ('LauncherSettings', launcher_settings),
+    ('ScaleRotate', thin(scale_rotate)), ('LauncherSettings', launcher_settings),
     # the command bar's other buttons
-    ('AppLaunch', app_launch), ('Phone', phone), ('BarSettings', bar_settings),
+    ('AppLaunch', thin(app_launch)), ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)),
     # the right icon strip's other palettes
     ('TabSubView', tab_sub_view), ('MaterialPattern', material_pattern), ('MaterialBody', material_body),
     ('MaterialHead', material_head), ('MaterialPose', material_pose),
