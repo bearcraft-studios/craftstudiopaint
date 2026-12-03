@@ -78,6 +78,9 @@ pub enum Action {
     /// The image list's foot: the checkboxes shown or hidden, every picture ticked.
     SubChecking,
     SubCheckAll,
+    /// The colour settings dialog's way of picking (0 the square and bar, 1 the ring, 2 the disc, 3
+    /// the colour set's tiles, 4 the history's).
+    PickWay(u8),
     /// The view turned to this many degrees.
     RotateTo(i16),
     Layer(LayerAction),
@@ -478,6 +481,12 @@ pub enum Hit {
     /// The colour settings dialog's square (saturation across, value down) and its hue bar.
     PickSquare,
     PickHue,
+    /// The colour settings dialog's other ways of picking: the hue ring round its square, the disc
+    /// (hue round it, saturation outward) and its value bar, a colour set's or the history's tile.
+    PickRing,
+    PickDisc,
+    PickValue,
+    PickTile(u16),
 }
 
 impl Hit {
@@ -500,6 +509,9 @@ impl Hit {
                 | Hit::AdvancedMove
                 | Hit::PickSquare
                 | Hit::PickHue
+                | Hit::PickRing
+                | Hit::PickDisc
+                | Hit::PickValue
         )
     }
 }

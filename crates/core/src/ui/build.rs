@@ -111,20 +111,39 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 ui.images.set_export(Some(p.settings.options.clone()));
                 super::batch::preview(&mut out, r, p, picture, ui.density, Some((id, v)), th);
             }
-            // the colour settings dialog shows its square and hue bar, made by the core
+            // the colour settings dialog shows its pictures (the way of picking's), made by the core
             super::Dialog::ColourPick(c) => {
-                let (square, bar) = super::dialog::pick_rects(d.rect_in(ui.area));
-                let hue = c.hsv.0;
-                let vs = ui.images.want(
-                    super::images::PICK_SQUARE,
-                    square.w,
-                    square.h,
-                    ui.density,
-                    (hue * 10.0) as u64,
-                    hue,
-                );
-                let vh = ui.images.want(super::images::PICK_HUE, bar.w, bar.h, ui.density, 1, 0.0);
-                super::dialog::colour_pick(&mut out, ui.area, c, th, field, (vs, vh));
+                use super::images::{PICK_DISC, PICK_HUE, PICK_RING, PICK_SQUARE, PICK_VALUE};
+                let dr = d.rect_in(ui.area);
+                let (square, bar) = super::dialog::pick_rects(dr);
+                let w = super::dialog::way_rects(dr);
+                let (hue, s, v) = c.hsv;
+                let sq = if c.way == 1 { w.inner } else { square };
+                let mut pictures = [0u64; 5];
+                if c.way <= 1 {
+                    pictures[0] = ui.images.want(PICK_SQUARE, sq.w, sq.h, ui.density, (hue * 10.0) as u64, hue);
+                }
+                if c.way == 0 {
+                    pictures[1] = ui.images.want(PICK_HUE, bar.w, bar.h, ui.density, 1, 0.0);
+                }
+                if c.way == 1 {
+                    let band = super::dialog::PICK_RING_BAND;
+                    pictures[2] = ui.images.want(PICK_RING, w.ring.w, w.ring.h, ui.density, 1, band);
+                }
+                if c.way == 2 {
+                    pictures[3] = ui.images.want(PICK_DISC, w.disc.w, w.disc.h, ui.density, (v * 1000.0) as u64, v);
+                    let hs = hue.round() * 1000.0 + (s * 999.0).round();
+                    pictures[4] = ui.images.want(PICK_VALUE, w.value.w, w.value.h, ui.density, hs as u64, hs);
+                }
+                let colours = e.colours();
+                let set = colours.sets.get(colours.current);
+                let shown = super::dialog::PickShown {
+                    pictures,
+                    set: set.map_or(&[][..], |s| &s.colours[..]),
+                    set_name: set.map_or("", |s| s.name.as_str()),
+                    history: &colours.history,
+                };
+                super::dialog::colour_pick(&mut out, ui.area, c, th, field, &shown);
             }
             _ => d.draw(&mut out, ui.area, th, field),
         }
@@ -1806,14 +1825,14 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
             out.icon(one, Icon::DockChevronLeft, DOCK_CHEVRON, th.icon_disabled);
             out.hit(one, collapse);
         }
-        out.icon(R::new(head.right() - 18.0 * px, head.y, 18.0 * px, head.h), Icon::Grip, 12.0, th.icon_disabled);
+        grip(out, head, head.right() - 12.0 * px, ui.density);
     } else {
         if beside.is_none() {
             let b = R::new(head.right() - 20.0 * px, head.y, 20.0 * px, head.h);
             out.icon(b, Icon::DockChevronsRight, DOCK_CHEVRON, th.icon_disabled);
             out.hit(b, collapse);
         }
-        out.icon(R::new(head.x, head.y, 17.0 * px, head.h), Icon::Grip, 12.0, th.icon_disabled);
+        grip(out, head, head.x + 5.0 * px, ui.density);
     }
     let m = ui.work.metrics();
     for (i, (booth_r, split)) in layout::booths(col, r, &m).into_iter().enumerate() {
@@ -1831,6 +1850,24 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
         }
     }
 }
+
+/// A dock header's grip: three lines a pixel wide, 3 px apart, the first's left at `x` (units), 18 px
+/// tall from 6 px down the header (measured at 150 %, `#676767`), set on whole pixels at `density` so
+/// they stay crisp.
+fn grip(out: &mut Out, head: R, x: f32, density: f32) {
+    let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
+    let px = 1.0 / 1.5;
+    let snap = |v: f32| (v * d).round() / d;
+    let w = (px * d).round().max(1.0) / d;
+    let y = snap(head.y + 6.0 * px);
+    let h = snap(head.y + 24.0 * px) - y;
+    for k in 0..3 {
+        out.rect(R::new(snap(x + 3.0 * px * k as f32), y, w, h), GRIP);
+    }
+}
+
+/// The dock headers' grips' lines (measured).
+const GRIP: u32 = 0x676767;
 
 /// The dock headers' chevrons' size (units): their ink 13 x 12 px at 150 %, as measured.
 const DOCK_CHEVRON: f32 = 16.0;

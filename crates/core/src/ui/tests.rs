@@ -321,6 +321,49 @@ fn another_palette_colour_is_picked_in_the_colour_settings_dialog() {
 }
 
 #[test]
+fn the_colour_settings_other_ways_pick_colours_as_measured() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    r.click(Hit::PopupItem(7));
+    let way = |r: &Rig| match r.ui.dialog.as_ref() {
+        Some(Dialog::ColourPick(c)) => (c.way, c.colour, c.hsv),
+        _ => panic!("the colour settings dialog"),
+    };
+    // the ring: 385 px across at 150 %, red at its left as the colour wheel's
+    r.click(Hit::Act(Action::PickWay(1)));
+    assert_eq!(way(&r).0, 1);
+    assert!(r.find(Hit::PickHue).is_none());
+    let ring = r.rect(Hit::PickRing);
+    assert!((ring.w * 1.5 - 385.0).abs() < 0.6, "{ring:?}");
+    let left = (ring.x + 4.0, ring.y + ring.h / 2.0);
+    r.drag(left, left);
+    assert!((way(&r).2.0 - 330.0).abs() < 2.0, "{:?}", way(&r).2);
+    let inner = r.rect(Hit::PickSquare);
+    assert!((inner.w * 1.5 - 212.0).abs() < 0.6);
+    // the disc: its rim at full saturation, its value from the bar beside it
+    r.click(Hit::Act(Action::PickWay(2)));
+    let disc = r.rect(Hit::PickDisc);
+    assert!((disc.w * 1.5 - 364.0).abs() < 0.6);
+    let bar = r.rect(Hit::PickValue);
+    r.drag((bar.right() - 2.0, bar.y + 1.0), (bar.right() - 2.0, bar.y + 1.0));
+    let right = (disc.right() - 1.0, disc.y + disc.h / 2.0);
+    r.drag(right, right);
+    let (_, _, (h, s, v)) = way(&r);
+    assert!((h - 150.0).abs() < 2.0 && s > 0.98 && v > 0.98, "{h} {s} {v}");
+    // the colour set's tiles: the third tile's colour
+    r.click(Hit::Act(Action::PickWay(3)));
+    let set = r.e.colours().sets[r.e.colours().current].colours.clone();
+    let tile = r.rect(Hit::PickTile(2));
+    assert!((tile.w * 1.5 - 34.5).abs() < 0.1);
+    r.click(Hit::PickTile(2));
+    assert_eq!(way(&r).1, set[2]);
+    // the history's: none drawn with yet, no tiles
+    r.click(Hit::Act(Action::PickWay(4)));
+    assert!(r.find(Hit::PickTile(0)).is_none() == r.e.colours().history.is_empty());
+    r.click(Hit::Act(Action::DialogCancel));
+}
+
+#[test]
 fn the_icon_colour_swatch_opens_the_colour_settings_and_comes_back() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.dialog = Some(Dialog::ToolProps(crate::ui::dialog::ToolProps {

@@ -163,13 +163,16 @@ pub struct ColourPick {
     pub target: ColourTarget,
     /// The dialog it was opened from, shown again when it closes.
     pub back: Option<Box<Dialog>>,
+    /// The way of picking shown (0 the square and bar, 1 the ring, 2 the disc, 3 the colour set's
+    /// tiles, 4 the history's).
+    pub way: u8,
 }
 
 impl ColourPick {
     pub fn new(colour: u32, target: ColourTarget, back: Option<Box<Dialog>>) -> ColourPick {
         let colour = colour & 0xFF_FFFF;
         let hsv = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(colour).to_hsv();
-        ColourPick { colour, hsv, target, back }
+        ColourPick { colour, hsv, target, back, way: 0 }
     }
 
     /// The colour from its hue (degrees), saturation and value (0..1).
@@ -1090,7 +1093,8 @@ impl Dialog {
         }
         if let Dialog::ColourPick(c) = self {
             // (its pictures are asked for where the frame is built)
-            colour_pick(out, area, c, th, field, (0, 0));
+            let shown = PickShown { pictures: [0; 5], set: &[], set_name: "", history: &[] };
+            colour_pick(out, area, c, th, field, &shown);
             return;
         }
         if let Dialog::Adjust(a) = self {
@@ -2540,6 +2544,36 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     out.unclip();
 }
 
+/// The colour settings dialog's other ways' places in dialog `r` (measured at 150 %): the hue ring
+/// (385 px, its middle at (231, 340)) and the square inside it (212 px), the disc (364 px, its middle
+/// at (205, 340)) and its value bar (the hue bar's place), the tiles' box (x 21-406 from y 157).
+pub(super) struct WayRects {
+    pub ring: R,
+    pub inner: R,
+    pub disc: R,
+    pub value: R,
+    pub tiles: R,
+}
+
+pub(super) fn way_rects(r: R) -> WayRects {
+    let p = 1.0 / 1.5;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x * p, r.y + y * p, w * p, h * p);
+    WayRects {
+        ring: at(38.5, 147.5, 385.0, 385.0),
+        inner: at(126.0, 234.0, 212.0, 212.0),
+        disc: at(23.0, 158.0, 364.0, 364.0),
+        value: at(411.0, 159.0, 29.0, 363.0),
+        tiles: at(21.0, 157.0, 385.0, 367.0),
+    }
+}
+
+/// The ring's band, a share of its radius (measured: 32 px of 192.5).
+pub(super) const PICK_RING_BAND: f32 = 32.0 / 192.5;
+
+/// The tiles' pitch and how many to a row in the tiles' box (measured at 150 %: 34.5 px, 11).
+const TILE_PITCH: f32 = 34.5;
+const TILES_ACROSS: usize = 11;
+
 /// The colour settings dialog's square and hue bar (the pictures inside their rims), in dialog `r`.
 pub(super) fn pick_rects(r: R) -> (R, R) {
     let p = 1.0 / 1.5;
@@ -2547,6 +2581,15 @@ pub(super) fn pick_rects(r: R) -> (R, R) {
         R::new(r.x + 23.0 * p, r.y + 159.0 * p, 363.0 * p, 363.0 * p),
         R::new(r.x + 411.0 * p, r.y + 159.0 * p, 29.0 * p, 363.0 * p),
     )
+}
+
+/// What the colour settings dialog's ways show besides the colour: the pictures' versions (the square,
+/// the hue bar, the ring, the disc, the value bar) and the colour set's and history's tiles.
+pub(super) struct PickShown<'a> {
+    pub pictures: [u64; 5],
+    pub set: &'a [u32],
+    pub set_name: &'a str,
+    pub history: &'a [u32],
 }
 
 /// The colour settings dialog, as measured at 150 % (px / 1.5): a 36 px title bar and a 3 px frame;
@@ -2557,17 +2600,20 @@ pub(super) fn pick_rects(r: R) -> (R, R) {
 /// at its left; the numbers' panel at (473, 156), 345 x 330 px: rows 45 px apart from 163 (the RGB
 /// rows 9 px lower), each field 82 x 38 px with a 1 px rim, H S V and R G B with their round buttons
 /// at 499.5 and their fields at 542, L a b with theirs at 672.5 and C M Y K's fields at 715, the
-/// hex code under B. Only what is built takes the pointer: the square and bar (hue chosen), the
-/// H S V, R G B and hex fields; the other ways, buttons, CMYK and the eyedropper are greyed.
+/// hex code under B. The other ways of picking (measured too): the hue ring round a square, the disc
+/// and its value bar, the colour set's tiles and the history's (each pressed or dragged). Only what is
+/// built takes the pointer: the ways, their pictures and tiles, the H S V, R G B and hex fields; the
+/// other round buttons, the ways' list, CMYK and the eyedropper are greyed.
 pub(super) fn colour_pick(
     out: &mut Out,
     area: R,
     c: &ColourPick,
     th: &Theme,
     field: Option<FieldId>,
-    pictures: (u64, u64),
+    shown: &PickShown,
 ) {
-    use super::images::{PICK_HUE, PICK_SQUARE};
+    use super::images::{PICK_DISC, PICK_HUE, PICK_RING, PICK_SQUARE, PICK_VALUE};
+    let pictures = (shown.pictures[0], shown.pictures[1]);
     let p = 1.0 / 1.5;
     out.hit(area, Hit::Block);
     let r = Dialog::ColourPick(Box::new(ColourPick { back: None, ..c.clone() })).rect_in(area);
@@ -2584,52 +2630,141 @@ pub(super) fn colour_pick(
     // the colour, the eyedropper (not built)
     out.rect(at(22.0, 52.0, 88.0, 88.0), c.colour);
     out.icon(at(110.0, 110.0, 30.0, 30.0), Icon::ToolEyedropper, 16.0, th.icon_dim);
-    // the ways of picking: the square and bar (built), a ring, a disc, tiles, a strip; the arrow
+    // the ways of picking: the square and bar, a ring, a disc, a colour set's tiles, the history's;
+    // the arrow (its list not built)
     let strip = at(268.0, 52.0, 174.0, 36.0);
     out.rect(strip, th.segment_rim);
     out.rect(strip.inset(p), th.field);
-    out.rect(at(269.0, 53.0, 29.0, 34.0), th.segment_chosen);
+    let way = c.way.min(4);
+    out.rect(at(269.0 + 30.0 * f32::from(way), 53.0, 29.0, 34.0), th.segment_chosen);
     let ways = [Icon::PickSquare, Icon::PickWheel, Icon::PickDisc, Icon::PickGrid, Icon::PickStrip];
     for (k, icon) in ways.into_iter().enumerate() {
-        let colour = if k == 0 { th.icon } else { th.icon_dim };
-        out.icon(at(268.0 + 30.0 * k as f32, 52.0, 30.0, 36.0), icon, 19.0, colour);
+        let colour = if k == usize::from(way) { th.icon } else { th.icon_dim };
+        let b = at(268.0 + 30.0 * k as f32, 52.0, 30.0, 36.0);
+        out.icon(b, icon, 19.0, colour);
+        out.hit(b, Hit::Act(Action::PickWay(k as u8)));
     }
     out.icon(at(418.0, 52.0, 24.0, 36.0), Icon::ChevronDown, 12.0, th.icon_dim);
-    out.text(at(130.0, 97.0, 188.0, 36.0), "Hue Circle(W):", TEXT, th.text, Align::Right);
-    let list = at(324.0, 97.0, 118.0, 36.0);
-    out.rect(list, th.segment_rim);
-    out.rect(list.inset(p), th.field);
-    out.text(at(324.0, 97.0, 94.0, 36.0), "HSV", TEXT, th.text_disabled, Align::Centre);
-    out.icon(at(418.0, 97.0, 24.0, 36.0), Icon::ChevronDown, 12.0, th.icon_dim);
+    if way < 3 {
+        out.text(at(130.0, 97.0, 188.0, 36.0), "Hue Circle(W):", TEXT, th.text, Align::Right);
+        let list = at(324.0, 97.0, 118.0, 36.0);
+        out.rect(list, th.segment_rim);
+        out.rect(list.inset(p), th.field);
+        out.text(at(324.0, 97.0, 94.0, 36.0), "HSV", TEXT, th.text_disabled, Align::Centre);
+        out.icon(at(418.0, 97.0, 24.0, 36.0), Icon::ChevronDown, 12.0, th.icon_dim);
+    } else {
+        // the colour set's list (measured: 240 px wide at 203; greyed with the history)
+        let list = at(203.0, 97.0, 240.0, 36.0);
+        out.rect(list, th.segment_rim);
+        out.rect(list.inset(p), th.field);
+        let ink = if way == 3 { th.text } else { th.text_disabled };
+        out.text(at(203.0, 97.0, 216.0, 36.0), shown.set_name, TEXT, ink, Align::Centre);
+        out.icon(at(419.0, 97.0, 24.0, 36.0), Icon::ChevronDown, 12.0, if way == 3 { th.icon } else { th.icon_dim });
+    }
     super::adjust::button(out, at(714.0, 52.0, 103.0, 36.0), "OK", Some(Action::DialogOk), true, th);
     super::adjust::button(out, at(714.0, 97.0, 103.0, 36.0), "Cancel", Some(Action::DialogCancel), false, th);
-    // the square (saturation across, value down) and the hue bar, each in a 2 px rim
-    let (square, bar) = pick_rects(r);
-    for pic in [square, bar] {
+    let rimmed = |out: &mut Out, pic: R| {
         out.rect(R::new(pic.x - 2.0 * p, pic.y - 2.0 * p, pic.w + 4.0 * p, pic.h + 4.0 * p), PICK_RIM_OUTER);
         out.rect(R::new(pic.x - p, pic.y - p, pic.w + 2.0 * p, pic.h + 2.0 * p), PICK_RIM_INNER);
-    }
-    out.image(square, PICK_SQUARE, pictures.0);
-    out.hit(square, Hit::PickSquare);
-    out.image(bar, PICK_HUE, pictures.1);
-    out.hit(R::new(bar.x - 12.0 * p, bar.y, bar.w + 12.0 * p, bar.h), Hit::PickHue);
+    };
+    let marker = |out: &mut Out, within: R, mx: f32, my: f32| {
+        out.clip(R::new(within.x - 6.0, within.y - 6.0, within.w + 12.0, within.h + 12.0));
+        out.ring(mx, my, 4.5, 0x000000, 2.2);
+        out.ring(mx, my, 4.5, 0xFFFFFF, 1.0);
+        out.unclip();
+    };
+    // a bar's marker: a small white triangle pointing at it, its rim dark
+    let triangle = |out: &mut Out, bar: R, t: f32| {
+        let hy = bar.y + t.clamp(0.0, 1.0) * bar.h;
+        let (tx, tw) = (bar.x - 12.0 * p, 9.0 * p);
+        for k in 0..=6 {
+            let f = k as f32 / 6.0;
+            let half = tw * 0.62 * (1.0 - f);
+            out.vline(tx + f * tw, hy - half, hy + half, 0xFFFFFF);
+        }
+        out.line(tx, hy - tw * 0.62, tx + tw, hy, 0x000000, p);
+        out.line(tx, hy + tw * 0.62, tx + tw, hy, 0x000000, p);
+        out.line(tx, hy - tw * 0.62, tx, hy + tw * 0.62, 0x000000, p);
+    };
     let (h, s, v) = c.hsv;
-    let (mx, my) = (square.x + s * square.w, square.y + (1.0 - v) * square.h);
-    out.clip(R::new(square.x - 6.0, square.y - 6.0, square.w + 12.0, square.h + 12.0));
-    out.ring(mx, my, 4.5, 0x000000, 2.2);
-    out.ring(mx, my, 4.5, 0xFFFFFF, 1.0);
-    out.unclip();
-    // the hue's marker: a small white triangle pointing at the bar, its rim dark
-    let hy = bar.y + (1.0 - h / 360.0) * bar.h;
-    let (tx, tw) = (bar.x - 12.0 * p, 9.0 * p);
-    for k in 0..=6 {
-        let f = k as f32 / 6.0;
-        let half = tw * 0.62 * (1.0 - f);
-        out.vline(tx + f * tw, hy - half, hy + half, 0xFFFFFF);
+    let w = way_rects(r);
+    match way {
+        0 => {
+            // the square (saturation across, value down) and the hue bar, each in a 2 px rim
+            let (square, bar) = pick_rects(r);
+            rimmed(out, square);
+            rimmed(out, bar);
+            out.image(square, PICK_SQUARE, pictures.0);
+            out.hit(square, Hit::PickSquare);
+            out.image(bar, PICK_HUE, pictures.1);
+            out.hit(R::new(bar.x - 12.0 * p, bar.y, bar.w + 12.0 * p, bar.h), Hit::PickHue);
+            marker(out, square, square.x + s * square.w, square.y + (1.0 - v) * square.h);
+            triangle(out, bar, 1.0 - h / 360.0);
+        }
+        1 => {
+            // the hue ring round the square of saturation and value (red at the left, as the
+            // colour wheel's)
+            out.image(w.ring, PICK_RING, shown.pictures[2]);
+            out.hit(w.ring, Hit::PickRing);
+            rimmed(out, w.inner);
+            out.image(w.inner, PICK_SQUARE, pictures.0);
+            out.hit(w.inner, Hit::PickSquare);
+            let a = super::images::hue_angle(h).to_radians();
+            let mid = w.ring.w / 2.0 * (1.0 - PICK_RING_BAND / 2.0);
+            let (cx, cy) = (w.ring.x + w.ring.w / 2.0, w.ring.y + w.ring.h / 2.0);
+            marker(out, w.ring, cx + a.cos() * mid, cy + a.sin() * mid);
+            marker(out, w.inner, w.inner.x + s * w.inner.w, w.inner.y + (1.0 - v) * w.inner.h);
+        }
+        2 => {
+            // the disc (hue round it, saturation outward, at the colour's value) and its value bar
+            out.image(w.disc, PICK_DISC, shown.pictures[3]);
+            out.hit(w.disc, Hit::PickDisc);
+            rimmed(out, w.value);
+            out.image(w.value, PICK_VALUE, shown.pictures[4]);
+            out.hit(R::new(w.value.x - 12.0 * p, w.value.y, w.value.w + 12.0 * p, w.value.h), Hit::PickValue);
+            let a = super::images::hue_angle(h).to_radians();
+            let rr = w.disc.w / 2.0 * s;
+            let (cx, cy) = (w.disc.x + w.disc.w / 2.0, w.disc.y + w.disc.h / 2.0);
+            marker(out, w.disc, cx + a.cos() * rr, cy + a.sin() * rr);
+            triangle(out, w.value, 1.0 - v);
+        }
+        _ => {
+            // a colour set's tiles or the history's in a box, a strip of them beside it
+            let tiles = if way == 3 { shown.set } else { shown.history };
+            let b = w.tiles;
+            out.rect(b, PICK_RIM_INNER);
+            out.rect(b.inset(2.0 * p), th.bar);
+            out.clip(b.inset(2.0 * p));
+            for (i, &rgb) in tiles.iter().enumerate() {
+                let (col, row) = (i % TILES_ACROSS, i / TILES_ACROSS);
+                let t = R::new(
+                    b.x + (2.0 + col as f32 * TILE_PITCH) * p,
+                    b.y + (2.0 + row as f32 * TILE_PITCH) * p,
+                    TILE_PITCH * p,
+                    TILE_PITCH * p,
+                );
+                if t.y > b.bottom() {
+                    break;
+                }
+                out.rect(t, TILE_RIM);
+                out.rect(t.inset(2.0 * p), rgb);
+                out.hit(t, Hit::PickTile(i.min(u16::MAX as usize) as u16));
+            }
+            out.unclip();
+            let strip = at(415.0, 155.0, 30.0, 377.0);
+            out.rect(strip, 0x000000);
+            out.rect(strip.inset(p), 0xCECECE);
+            out.rect(strip.inset(2.0 * p), 0xFFFFFF);
+            let inside = strip.inset(3.0 * p);
+            out.rect(inside, th.bar);
+            if !tiles.is_empty() {
+                let band = inside.h / tiles.len() as f32;
+                for (i, &rgb) in tiles.iter().enumerate() {
+                    out.rect(R::new(inside.x, inside.y + i as f32 * band, inside.w, band + 0.05), rgb);
+                }
+            }
+        }
     }
-    out.line(tx, hy - tw * 0.62, tx + tw, hy, 0x000000, p);
-    out.line(tx, hy + tw * 0.62, tx + tw, hy, 0x000000, p);
-    out.line(tx, hy - tw * 0.62, tx, hy + tw * 0.62, 0x000000, p);
     // the numbers
     out.rect(at(473.0, 156.0, 345.0, 330.0), th.list);
     let (n, hex) = c.numbers();
@@ -2689,6 +2824,8 @@ pub(super) fn colour_pick(
 /// `#313131`).
 const PICK_RIM_OUTER: u32 = 0x414141;
 const PICK_RIM_INNER: u32 = 0x313131;
+/// The tiles' rim (measured: 2 px `#808080`).
+const TILE_RIM: u32 = 0x808080;
 
 #[cfg(test)]
 mod tests {

@@ -742,8 +742,8 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 .map(|i| {
                     let angle = turn + TAU * i as f32 / count as f32 + (hash(i, 2, seed) - 0.5) * 0.7;
                     let length = 0.29 + 0.09 * hash(i, 3, seed);
-                    // (a little narrower: the leaves' ink a line 0.94-0.99 of the reference's on the
-                    // canvas, their preview row's 1.08)
+                    // (a little narrower: the leaves' ink a line 0.97-1.02 of the reference's on the
+                    // canvas, their preview row's 1.09)
                     let width = length * (0.47 + 0.126 * hash(i, 4, seed));
                     let (c, sn) = (angle.cos(), angle.sin());
                     Leaf { x: hx + c * 0.03, y: hy + sn * 0.03, angle, length, width }

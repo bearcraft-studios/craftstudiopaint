@@ -20,6 +20,11 @@ pub const SQUARE: u64 = 2;
 /// (red at the foot, the hues rising up it: measured).
 pub const PICK_SQUARE: u64 = 15;
 pub const PICK_HUE: u64 = 16;
+/// Its other ways: the hue ring (its band's share of the radius), the disc at a value, the value bar
+/// at a hue and saturation (`hue * 1000 + saturation * 999`, rounded).
+pub const PICK_RING: u64 = 17;
+pub const PICK_DISC: u64 = 18;
+pub const PICK_VALUE: u64 = 19;
 /// The navigator's preview of the whole canvas.
 pub const NAVIGATOR: u64 = 3;
 /// The tool settings palette's stroke preview of the sub tool in hand.
@@ -174,6 +179,9 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         RING => ring(width, height, w.value),
         SQUARE | PICK_SQUARE => square(width, height, w.value),
         PICK_HUE => hue_bar(width, height),
+        PICK_RING => ring(width, height, w.value),
+        PICK_DISC => disc(width, height, w.value),
+        PICK_VALUE => value_bar(width, height, (w.value / 1000.0).floor(), (w.value % 1000.0) / 999.0),
         NAVIGATOR => navigator(e, width, height),
         SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
@@ -281,6 +289,36 @@ fn hue_bar(width: u32, height: u32) -> Vec<u8> {
     for j in 0..height {
         let hue = 360.0 * (1.0 - (j as f32 + 0.5) / height as f32);
         let c = Rgba::from_hsv(hue, 1.0, 1.0, 1.0);
+        for _ in 0..width {
+            put(&mut out, [c.r, c.g, c.b, 1.0]);
+        }
+    }
+    out
+}
+
+/// The colour settings dialog's disc at value `v`: the hues round it as the ring's (red at 210°),
+/// saturation from nothing in the middle to full at the rim.
+fn disc(width: u32, height: u32, v: f32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    let (cx, cy) = (width as f32 / 2.0, height as f32 / 2.0);
+    let outer = cx.min(cy).max(1.0);
+    for j in 0..height {
+        for i in 0..width {
+            let (dx, dy) = (i as f32 + 0.5 - cx, j as f32 + 0.5 - cy);
+            let d = (dx * dx + dy * dy).sqrt();
+            let c = Rgba::from_hsv(ring_hue(dy.atan2(dx).to_degrees()), (d / outer).min(1.0), v, 1.0);
+            put(&mut out, [c.r, c.g, c.b, (outer - d).clamp(0.0, 1.0)]);
+        }
+    }
+    out
+}
+
+/// The disc's value bar: the colour at `hue` and saturation `s` from full value at its top to black
+/// at its foot.
+fn value_bar(width: u32, height: u32, hue: f32, s: f32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for j in 0..height {
+        let c = Rgba::from_hsv(hue, s.clamp(0.0, 1.0), 1.0 - (j as f32 + 0.5) / height as f32, 1.0);
         for _ in 0..width {
             put(&mut out, [c.r, c.g, c.b, 1.0]);
         }

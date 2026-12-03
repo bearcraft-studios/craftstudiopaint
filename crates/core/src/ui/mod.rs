@@ -1475,6 +1475,19 @@ impl Ui {
                 }
             }
             Hit::SubCheck(i) => self.sub_view.toggle_check(usize::from(i)),
+            Hit::PickTile(i) => {
+                let tiles = match self.dialog.as_ref() {
+                    Some(Dialog::ColourPick(c)) if c.way == 3 => {
+                        let colours = e.colours();
+                        colours.sets.get(colours.current).map(|s| s.colours.clone()).unwrap_or_default()
+                    }
+                    Some(Dialog::ColourPick(_)) => e.colours().history.clone(),
+                    _ => Vec::new(),
+                };
+                if let (Some(Dialog::ColourPick(c)), Some(&rgb)) = (self.dialog.as_mut(), tiles.get(usize::from(i))) {
+                    c.set_rgb(rgb);
+                }
+            }
             Hit::Act(a) => self.act(e, t, a),
             Hit::Tool(i) => self.select_slot(e, t, i),
             Hit::MainColour => self.set_sub_active(e, false),
@@ -1953,6 +1966,11 @@ impl Ui {
                 e.mark_settings_changed();
             }
             Action::SubChecking => self.sub_view.toggle_checking(),
+            Action::PickWay(k) => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.way = k.min(4);
+                }
+            }
             Action::SubCheckAll => {
                 if self.sub_view.checking {
                     self.sub_view.check_all();
@@ -2974,6 +2992,25 @@ impl Ui {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
                     // red at the foot, the hues rising up the bar (measured)
                     c.set_hsv((1.0 - ty) * 360.0, c.hsv.1, c.hsv.2);
+                }
+            }
+            Hit::PickRing | Hit::PickDisc => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    // the hue by the angle round the middle (as the colour wheel's); the disc's
+                    // saturation by the distance out
+                    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                    let hue = images::ring_hue((y - cy).atan2(x - cx).to_degrees());
+                    let s = if p.hit == Hit::PickDisc {
+                        ((x - cx).hypot(y - cy) / (r.w / 2.0).max(1e-3)).min(1.0)
+                    } else {
+                        c.hsv.1
+                    };
+                    c.set_hsv(hue, s, c.hsv.2);
+                }
+            }
+            Hit::PickValue => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.set_hsv(c.hsv.0, c.hsv.1, 1.0 - ty);
                 }
             }
             Hit::SubViewArea => {
