@@ -70,6 +70,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         for (i, (rect, split)) in list.iter().enumerate() {
             let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
             let Some(col) = cols.get(i).cloned() else { continue };
+            if rect.w <= 0.0 {
+                // hidden with the strip beside it
+                continue;
+            }
             column(&mut out, ui, e, t, side, i as u8, &col, *rect, th);
             out.rect(*split, th.splitter);
             if !col.collapsed {
@@ -1810,8 +1814,16 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     } else {
         None
     };
+    if desktop_strip && !col.strip {
+        // folded to its bar by its double chevron (the dock beside it hidden too): only a double chevron
+        // pointing in, 10.5 px in from the bar's left (measured at 150 %)
+        let b = R::new(head.x, head.y, head.w.min(14.0), head.h);
+        out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
+        out.hit(b, Hit::Collapse { side, col: c });
+        return;
+    }
     if desktop_strip && let Some((k, dock)) = beside {
-        strip_chevrons(out, side, k as u8, dock.collapsed, head, th);
+        strip_chevrons(out, side, k as u8, c, dock.collapsed, head, th);
     }
     let holds_group = col.booths.iter().any(|b| b.tabs.contains(&layout::Palette::ToolGroup));
     if col.collapsed {
@@ -1902,9 +1914,10 @@ const DOCK_CHEVRON: f32 = 16.0;
 
 /// The desktop's right strip's header: the dock beside it's single chevron 13 px in from the strip's
 /// header's left and its double one 11 px in from its right (measured at 150 %), both pointing out while the
-/// dock is open, in while it is hidden; each hides or shows that dock (measured for the single one: the
-/// dock's column gone, the strip staying).
-fn strip_chevrons(out: &mut Out, side: Side, dock: u8, collapsed: bool, head: R, th: &Theme) {
+/// dock is open, in while it is hidden. The single one hides or shows that dock (measured: the dock's
+/// column gone, the strip staying); the double one folds the strip itself to a bar, the dock hidden with
+/// it (measured).
+fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed: bool, head: R, th: &Theme) {
     let px = 1.0 / 1.5;
     let hit = Hit::Collapse { side, col: dock };
     let (one, two) = if collapsed {
@@ -1917,7 +1930,7 @@ fn strip_chevrons(out: &mut Out, side: Side, dock: u8, collapsed: bool, head: R,
     out.hit(a, hit);
     let b = R::new(head.right() - 22.0 * px, head.y, 22.0 * px, head.h);
     out.icon(b, two, DOCK_CHEVRON, th.icon_disabled);
-    out.hit(b, hit);
+    out.hit(b, Hit::Collapse { side, col: strip_col });
 }
 
 /// A booth's tab row; returns the room left for its palette.

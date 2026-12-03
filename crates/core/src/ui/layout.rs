@@ -339,6 +339,14 @@ fn tool_group_column(width: f32) -> Column {
     c
 }
 
+/// The tool palette's column (measured: its double chevron folds it to its header alone, a 21 px bar
+/// with a double chevron pointing in).
+fn tool_column(width: f32) -> Column {
+    let mut c = Column::new(width, vec![Booth::new(&[Palette::Tool], None)]);
+    c.strip = false;
+    c
+}
+
 impl Workspace {
     pub fn new(kind: LayoutKind) -> Workspace {
         Workspace::sized(kind, InterfaceSize::Touch)
@@ -354,7 +362,7 @@ impl Workspace {
                 kind,
                 size,
                 left: vec![
-                    Column::new(m.tool_column, vec![Booth::new(&[Palette::Tool], None)]),
+                    tool_column(m.tool_column),
                     // measured: the slider strip from 416 px at 150 % with the tool palette 64 px wide
                     tool_group_column(if size == InterfaceSize::Touch { 209.0 - 1.0 / 1.5 } else { 209.0 }),
                     Column::new(m.slider_column, vec![Booth::new(&[Palette::ToolSlider], None)]),
@@ -379,7 +387,7 @@ impl Workspace {
                     kind,
                     size,
                     left: vec![
-                        Column::new(41.0, vec![Booth::new(&[Palette::Tool], None)]),
+                        tool_column(41.0),
                         group,
                         Column::new(35.0, vec![Booth::new(&[Palette::ToolSlider], None)]),
                     ],
@@ -487,7 +495,14 @@ pub fn frame(w: &Workspace, area: R, tabs: bool) -> Frame {
         rest = r;
     }
     let mut right = Vec::new();
-    for col in &w.right {
+    // the desktop's right strip folded to its bar by its double chevron hides the docks beside it too
+    // (measured: a 21 px bar at the window's edge, the canvas widening to it)
+    let hidden = w.right.first().is_some_and(|c| c.booths.is_empty() && c.collapsed && !c.strip);
+    for (k, col) in w.right.iter().enumerate() {
+        if hidden && k > 0 {
+            right.push((R::new(rest.right(), rest.y, 0.0, rest.h), R::new(rest.right(), rest.y, 0.0, rest.h)));
+            continue;
+        }
         let (c, r) = rest.split_right(col.shown_width(&m));
         // measured: no splitter beside the desktop's empty strip, the column next to it straight on
         let gap = if col.collapsed && col.booths.is_empty() { 0.0 } else { SPLITTER };

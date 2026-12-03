@@ -86,6 +86,11 @@ pub enum Action {
     PickAxis(u8),
     /// The colour settings dialog's eyedropper: the next press on the canvas takes its colour.
     PickDropper,
+    /// The colour settings dialog's stepper beside a field (0 H .. 5 B) opened, or closed again
+    /// (another number: closed).
+    PickStepper(u8),
+    /// One of a stepper's four buttons: its field's number moved by this much.
+    PickStepBy(u8, i8),
     /// The view turned to this many degrees.
     RotateTo(i16),
     Layer(LayerAction),
@@ -500,6 +505,9 @@ pub enum Hit {
     PickDisc,
     PickValue,
     PickTile(u16),
+    /// A stepper's slider (its field, 0 H .. 5 B): its number from the least at the foot to the most
+    /// at the top.
+    PickStep(u8),
     /// Anywhere outside the colour settings dialog while its eyedropper is on.
     PickScreen,
 }
@@ -527,6 +535,7 @@ impl Hit {
                 | Hit::PickRing
                 | Hit::PickDisc
                 | Hit::PickValue
+                | Hit::PickStep(_)
                 | Hit::PickScreen
         )
     }

@@ -444,6 +444,48 @@ fn the_colour_settings_eyedropper_and_ways_list_work() {
 }
 
 #[test]
+fn the_colour_settings_steppers_open_slide_and_step() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    r.click(Hit::PopupItem(7));
+    if let Some(Dialog::ColourPick(c)) = r.ui.dialog.as_mut() {
+        c.set_rgb(0x3366CC);
+    }
+    // the arrow beside H opens its popup (measured: 57 x 114 px at 150 %, its left 15.5 px before the
+    // arrow's middle, its top 28 px above the field's)
+    let arrow = r.rect(Hit::Act(Action::PickStepper(0)));
+    r.click(Hit::Act(Action::PickStepper(0)));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ColourPick(c)) if c.stepper == Some(0)));
+    let slider = r.rect(Hit::PickStep(0));
+    let field = r.rect(Hit::Field(FieldId::Adjust(0)));
+    let up = r.rect(Hit::Act(Action::PickStepBy(0, 1)));
+    let left = arrow.x + arrow.w / 2.0 - 15.5 / 1.5;
+    assert!((slider.x + 9.0 / 1.5 - (left + 15.0 / 1.5)).abs() < 0.2, "{slider:?} {arrow:?}");
+    assert!((slider.y - (field.y - 28.0 / 1.5 + 12.0 / 1.5)).abs() < 0.2 && (slider.h * 1.5 - 90.0).abs() < 0.3);
+    assert!(up.x >= slider.right() - 0.01, "{up:?} {slider:?}");
+    // the buttons move the hue by one and by ten
+    r.click(Hit::Act(Action::PickStepBy(0, 1)));
+    r.click(Hit::Act(Action::PickStepBy(0, 10)));
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!(c.numbers().0[0], 231, "{:?}", c.numbers());
+    // the slider: its top the most, its foot the least
+    r.drag((slider.x + slider.w / 2.0, slider.y + 0.1), (slider.x + slider.w / 2.0, slider.y + 0.1));
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert!(c.numbers().0[0] >= 357, "{:?}", c.numbers());
+    // a press elsewhere in the dialog closes it; the green's popup steps it within 0..255
+    r.click(Hit::Act(Action::PickStepper(u8::MAX)));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ColourPick(c)) if c.stepper.is_none()));
+    r.click(Hit::Act(Action::PickStepper(4)));
+    for _ in 0..30 {
+        r.click(Hit::Act(Action::PickStepBy(4, 10)));
+    }
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!((c.stepper, c.numbers().0[4]), (Some(4), 255));
+    r.click(Hit::Act(Action::PickStepper(u8::MAX)));
+    assert!(r.find(Hit::PickStep(4)).is_none());
+}
+
+#[test]
 fn the_icon_colour_swatch_opens_the_colour_settings_and_comes_back() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.dialog = Some(Dialog::ToolProps(crate::ui::dialog::ToolProps {
@@ -2138,17 +2180,67 @@ fn the_dock_headers_carry_their_chevrons_as_measured() {
     let left = at(Icon::DockChevronsLeft);
     assert!(left.len() >= 3 && left.iter().any(|x| (x - 10.0).abs() < 3.0), "{left:?}");
     assert_eq!(at(Icon::DockChevronLeft).len(), 1);
-    // the right strip's double chevron collapses the dock beside it, then points in
+    // the right strip's double chevron folds the strip itself to a 21 px bar at the window's edge, the
+    // dock beside it hidden too and the canvas widening to it, a double chevron pointing in there; pressed
+    // again both come back (measured)
     let hit = r.ui.hits.iter().rev().find(|(rr, _)| rr.contains(2549.0 / 1.5, 34.0)).map(|h| h.1);
     let Some(Hit::Collapse { side: Side::Right, col }) = hit else { panic!("{hit:?}") };
+    assert!(r.ui.work.right[usize::from(col)].booths.is_empty(), "the strip's own chevron");
+    let canvas = r.ui.canvas_rect();
     // (presses come in screen pixels: 1.5 a unit here)
     let (cx, cy) = r.find(Hit::Collapse { side: Side::Right, col }).expect("shown");
     assert!(r.click_at(cx * 1.5, cy * 1.5));
-    assert!(r.ui.work.right[usize::from(col)].collapsed && !r.ui.work.right[usize::from(col)].booths.is_empty());
+    let wider = r.ui.canvas_rect();
+    assert!(wider.w > canvas.w + 150.0, "{canvas:?} {wider:?}");
     let f = r.frame();
-    assert!(
-        f.shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::DockChevronsLeft, x, .. } if *x * 1.5 > 2500.0))
-    );
+    let right: Vec<(Icon, f32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { x, w, icon, .. } if (x + w) * 1.5 > 2400.0 => Some((*icon, (x + w / 2.0) * 1.5)),
+            _ => None,
+        })
+        .collect();
+    assert!(right.iter().any(|(i, x)| *i == Icon::DockChevronsLeft && (x - 2548.5).abs() < 3.0), "{right:?}");
+    assert!(!r.ui.hits.iter().any(|(_, h)| matches!(h, Hit::Tab { side: Side::Right, .. })), "the dock hidden");
+    let bar = r.ui.hits.iter().rev().find(|(_, h)| *h == Hit::Collapse { side: Side::Right, col }).map(|h| h.0);
+    let bar = bar.expect("its chevron");
+    assert!((bar.right() * 1.5 - 2560.0).abs() < 1.5 && (bar.w * 1.5 - 21.0).abs() < 1.0, "{bar:?}");
+    let (cx, cy) = r.find(Hit::Collapse { side: Side::Right, col }).expect("shown");
+    assert!(r.click_at(cx * 1.5, cy * 1.5));
+    assert_eq!(r.ui.canvas_rect(), canvas);
+}
+
+#[test]
+fn the_left_double_chevrons_fold_their_columns_to_a_bar() {
+    // measured at 150 %: the tool palette's and the tool group's columns' double chevrons fold each to a
+    // 21 px bar holding a double chevron pointing in; pressed again it opens
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1492.5, 1.5, [0.0; 4]);
+    // (presses come in screen pixels: 1.5 a unit here)
+    let press = |r: &mut Rig, hit: Hit| {
+        let (x, y) = r.find(hit).expect("shown");
+        assert!(r.click_at(x * 1.5, y * 1.5));
+    };
+    for col in [0u8, 1] {
+        let canvas = r.ui.canvas_rect();
+        press(&mut r, Hit::Collapse { side: Side::Left, col });
+        let c = &r.ui.work.left[usize::from(col)];
+        assert!(c.collapsed && !c.strip, "column {col}");
+        assert!((c.shown_width(&r.ui.work.metrics()) * 1.5 - 21.0).abs() < 0.5);
+        // (the tool palette's 64 px at 150 % down to 21)
+        assert!(r.ui.canvas_rect().w > canvas.w + 25.0, "{:?} {canvas:?}", r.ui.canvas_rect());
+        let f = r.frame();
+        let bar = r.ui.hits.iter().rev().find(|(_, h)| *h == Hit::Collapse { side: Side::Left, col }).map(|h| h.0);
+        let bar = bar.expect("its chevron");
+        assert!(f.shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::DockChevronsRight, x, w, .. }
+            if (x + w / 2.0 - (bar.x + bar.w / 2.0)).abs() < 1.0)));
+        assert!(
+            !r.ui.hits.iter().any(|(_, h)| matches!(h, Hit::StripIcon { side: Side::Left, col: c, .. } if *c == col))
+        );
+        press(&mut r, Hit::Collapse { side: Side::Left, col });
+        assert_eq!(r.ui.canvas_rect(), canvas, "column {col} open again");
+    }
 }
 
 #[test]

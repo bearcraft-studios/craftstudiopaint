@@ -1527,12 +1527,18 @@ impl Ui {
             }
             Hit::Collapse { side, col } => {
                 if let Some(c) = self.work.column_mut(side, col) {
-                    // the tool group's column collapses to its header alone (measured in the tablet
-                    // interface), whatever its single chevron did before
-                    if c.booths.iter().any(|b| b.tabs.contains(&layout::Palette::ToolGroup)) {
-                        c.strip = false;
+                    if c.booths.is_empty() {
+                        // the desktop's right strip: its double chevron folds it to its bar, hiding the
+                        // dock beside it too, and opens both again (measured)
+                        c.strip = !c.strip;
+                    } else {
+                        // the tool group's column collapses to its header alone (measured), whatever its
+                        // single chevron did before
+                        if c.booths.iter().any(|b| b.tabs.contains(&layout::Palette::ToolGroup)) {
+                            c.strip = false;
+                        }
+                        c.collapsed = !c.collapsed;
                     }
-                    c.collapsed = !c.collapsed;
                 }
                 self.sync_viewport(e);
             }
@@ -1992,6 +1998,16 @@ impl Ui {
             Action::PickDropper => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
                     c.dropper = !c.dropper;
+                }
+            }
+            Action::PickStepper(k) => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.stepper = if k < 6 && c.stepper != Some(k) { Some(k) } else { None };
+                }
+            }
+            Action::PickStepBy(k, by) => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.step_number(usize::from(k), i32::from(by));
                 }
             }
             Action::SubCheckAll => {
@@ -3050,6 +3066,11 @@ impl Ui {
             Hit::PickValue => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
                     c.set_hsv(c.hsv.0, c.hsv.1, 1.0 - ty);
+                }
+            }
+            Hit::PickStep(k) => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.slide_number(usize::from(k), 1.0 - ty);
                 }
             }
             Hit::SubViewArea => {
