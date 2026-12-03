@@ -242,6 +242,15 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         }
         // palette colours: the list open on a plain layer, then a red layer under a green one
         // (the green one also over the canvas)
+        "colour-settings" => {
+            // another palette colour: the colour settings dialog, from a colour of the list
+            session.with_editor(|e| e.set_palette_colour(Some(0x7878FF)));
+            session.with_ui(|ui, e, t| {
+                ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette);
+                ui.pick_popup(e, t, 7);
+            });
+            return;
+        }
         "layer-palette-list" => {
             session.with_ui(|ui, e, t| ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette));
             return;

@@ -16,6 +16,10 @@ use crate::editor::Editor;
 /// The colour wheel's hue ring and its saturation and value square.
 pub const RING: u64 = 1;
 pub const SQUARE: u64 = 2;
+/// The colour settings dialog's square (saturation across, value down, at a hue) and its hue bar
+/// (red at the foot, the hues rising up it: measured).
+pub const PICK_SQUARE: u64 = 15;
+pub const PICK_HUE: u64 = 16;
 /// The navigator's preview of the whole canvas.
 pub const NAVIGATOR: u64 = 3;
 /// The tool settings palette's stroke preview of the sub tool in hand.
@@ -168,7 +172,8 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
     let (width, height) = (w.width, w.height);
     Some(match id {
         RING => ring(width, height, w.value),
-        SQUARE => square(width, height, w.value),
+        SQUARE | PICK_SQUARE => square(width, height, w.value),
+        PICK_HUE => hue_bar(width, height),
         NAVIGATOR => navigator(e, width, height),
         SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
@@ -263,6 +268,20 @@ fn square(width: u32, height: u32, hue: f32) -> Vec<u8> {
         for i in 0..width {
             let s = (i as f32 + 0.5) / width as f32;
             let c = Rgba::from_hsv(hue, s, v, 1.0);
+            put(&mut out, [c.r, c.g, c.b, 1.0]);
+        }
+    }
+    out
+}
+
+/// The hues up a bar: red at its foot, then yellow, green, cyan, blue, magenta and red again at its
+/// top (measured: the colour settings dialog's bar, about 0.99 of a turn up it).
+fn hue_bar(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for j in 0..height {
+        let hue = 360.0 * (1.0 - (j as f32 + 0.5) / height as f32);
+        let c = Rgba::from_hsv(hue, 1.0, 1.0, 1.0);
+        for _ in 0..width {
             put(&mut out, [c.r, c.g, c.b, 1.0]);
         }
     }

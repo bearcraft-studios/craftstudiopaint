@@ -468,6 +468,9 @@ pub enum Hit {
     AdvancedEye(u32),
     /// A setting's dynamics button: its popup opened.
     DynamicsButton(u32),
+    /// The colour settings dialog's square (saturation across, value down) and its hue bar.
+    PickSquare,
+    PickHue,
 }
 
 impl Hit {
@@ -488,6 +491,8 @@ impl Hit {
                 | Hit::Scroll(_)
                 | Hit::DialogMove
                 | Hit::AdvancedMove
+                | Hit::PickSquare
+                | Hit::PickHue
         )
     }
 }

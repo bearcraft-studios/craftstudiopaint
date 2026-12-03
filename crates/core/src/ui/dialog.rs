@@ -139,6 +139,120 @@ pub enum Dialog {
     PdfInfo(Box<super::batch::PdfDialog>),
     /// The export about to be written, after its settings (when its preview is ticked).
     ExportPreview(Box<super::batch::PreviewDialog>),
+    /// The colour settings dialog (another palette colour, a sub tool's icon colour).
+    ColourPick(Box<ColourPick>),
+}
+
+/// What the colour settings dialog's colour goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColourTarget {
+    /// The selected layers' palette colour (the palette colour list's "Use other color...").
+    Palette,
+    /// The tool properties dialog's icon colour (its swatch).
+    IconColour,
+}
+
+/// The colour settings dialog's colour (measured: a square and a hue bar, the colour's numbers as
+/// HSV, Lab, RGB, CMYK and hex, OK and Cancel).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColourPick {
+    /// The colour, `0xRRGGBB`.
+    pub colour: u32,
+    /// Its hue, saturation and value (hue in degrees; kept while the colour is grey or black).
+    pub hsv: (f32, f32, f32),
+    pub target: ColourTarget,
+    /// The dialog it was opened from, shown again when it closes.
+    pub back: Option<Box<Dialog>>,
+}
+
+impl ColourPick {
+    pub fn new(colour: u32, target: ColourTarget, back: Option<Box<Dialog>>) -> ColourPick {
+        let colour = colour & 0xFF_FFFF;
+        let hsv = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(colour).to_hsv();
+        ColourPick { colour, hsv, target, back }
+    }
+
+    /// The colour from its hue (degrees), saturation and value (0..1).
+    pub fn set_hsv(&mut self, h: f32, s: f32, v: f32) {
+        let h = if h.is_finite() { h.rem_euclid(360.0) } else { 0.0 };
+        let (s, v) = (finite01(s), finite01(v));
+        self.hsv = (h, s, v);
+        self.colour = craftstudiopaint_engine::colour::Rgba::from_hsv(h, s, v, 1.0).rgb_hex() & 0xFF_FFFF;
+    }
+
+    /// The colour from its red, green and blue (its hue kept where it has none).
+    pub fn set_rgb(&mut self, colour: u32) {
+        let colour = colour & 0xFF_FFFF;
+        let (h, s, v) = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(colour).to_hsv();
+        self.hsv = (if s > 0.0 && v > 0.0 { h } else { self.hsv.0 }, s, v);
+        self.colour = colour;
+    }
+
+    /// The numbers shown in its fields: H, S, V, R, G, B, L, a, b (whole numbers) and the hex code.
+    pub fn numbers(&self) -> ([i32; 9], String) {
+        let (h, s, v) = self.hsv;
+        let [r, g, b] = [16, 8, 0].map(|k| ((self.colour >> k) & 0xFF) as i32);
+        let (l, la, lb) = lab(self.colour);
+        let round = |x: f32| x.round() as i32;
+        (
+            [round(h) % 360, round(s * 100.0), round(v * 100.0), r, g, b, round(l), round(la), round(lb)],
+            format!("{:06X}", self.colour),
+        )
+    }
+
+    /// A field typed in (`i`: its place in [`PICK_FIELDS`]).
+    pub fn set_field(&mut self, i: usize, text: &str) {
+        let t = text.trim();
+        if i == PICK_HEX {
+            let digits: String = t.trim_start_matches('#').chars().filter(char::is_ascii_hexdigit).take(6).collect();
+            if digits.len() == 6
+                && let Ok(c) = u32::from_str_radix(&digits, 16)
+            {
+                self.set_rgb(c);
+            }
+            return;
+        }
+        let Ok(n) = t.parse::<f32>() else { return };
+        if !n.is_finite() {
+            return;
+        }
+        let (h, s, v) = self.hsv;
+        let [r, g, b] = [16, 8, 0].map(|k| ((self.colour >> k) & 0xFF) as f32);
+        let byte = |x: f32| x.round().clamp(0.0, 255.0) as u32;
+        match i {
+            0 => self.set_hsv(n.clamp(0.0, 359.0), s, v),
+            1 => self.set_hsv(h, n.clamp(0.0, 100.0) / 100.0, v),
+            2 => self.set_hsv(h, s, n.clamp(0.0, 100.0) / 100.0),
+            3 => self.set_rgb(byte(n) << 16 | byte(g) << 8 | byte(b)),
+            4 => self.set_rgb(byte(r) << 16 | byte(n) << 8 | byte(b)),
+            5 => self.set_rgb(byte(r) << 16 | byte(g) << 8 | byte(n)),
+            _ => {}
+        }
+    }
+}
+
+fn finite01(x: f32) -> f32 {
+    if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// The colour settings dialog's typed fields: H, S, V, R, G, B, then the hex code.
+pub const PICK_FIELDS: usize = 7;
+pub const PICK_HEX: usize = 6;
+
+/// CIE L*a*b* of an sRGB colour (D50, as colour profiles join; L 0..100).
+fn lab(colour: u32) -> (f32, f32, f32) {
+    let lin = |k: u32| {
+        let c = ((colour >> k) & 0xFF) as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = (lin(16), lin(8), lin(0));
+    // sRGB's primaries adapted to D50 (Bradford)
+    let x = 0.436_074 * r + 0.385_065 * g + 0.143_080 * b;
+    let y = 0.222_504 * r + 0.716_879 * g + 0.060_617 * b;
+    let z = 0.013_932 * r + 0.097_105 * g + 0.714_173 * b;
+    let f = |t: f32| if t > 216.0 / 24389.0 { t.cbrt() } else { (24389.0 / 27.0 * t + 16.0) / 116.0 };
+    let (fx, fy, fz) = (f(x / 0.964_22), f(y), f(z / 0.825_21));
+    (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
 }
 
 /// Layer › Convert Layer (measured rows): the new layer's name, kind, expression colour and
@@ -468,6 +582,13 @@ impl Dialog {
             (Dialog::FrameFolder(f), FieldId::DialogAmount) => format!("{:.2}", f.width),
             (Dialog::Adjust(a), FieldId::Adjust(i)) => a.field(usize::from(i)),
             (Dialog::ToolProps(t), FieldId::DialogName) => t.name.clone(),
+            (Dialog::ColourPick(c), FieldId::Adjust(i)) => {
+                let (n, hex) = c.numbers();
+                match usize::from(i) {
+                    PICK_HEX => hex,
+                    k => n.get(k).map_or(String::new(), |v| v.to_string()),
+                }
+            }
             (Dialog::ColourSets(d), FieldId::DialogName) => d.colours.set().map_or(String::new(), |s| s.name.clone()),
             _ => String::new(),
         }
@@ -475,6 +596,10 @@ impl Dialog {
 
     /// A field typed in.
     pub fn set_field(&mut self, id: FieldId, text: &str) {
+        if let (Dialog::ColourPick(c), FieldId::Adjust(i)) = (&mut *self, id) {
+            c.set_field(usize::from(i), text);
+            return;
+        }
         if let Dialog::ExportSettings(x) = &mut *self {
             set_export_field(x, id, text);
             return;
@@ -840,6 +965,7 @@ impl Dialog {
             Dialog::BatchExport(_) => "Batch export",
             Dialog::PdfInfo(_) => "Export PDF format",
             Dialog::ExportPreview(_) => "Export preview",
+            Dialog::ColourPick(_) => "Color settings",
             Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
@@ -897,6 +1023,8 @@ impl Dialog {
             Dialog::BatchExport(_) => (849.0 / 1.5, 1004.0 / 1.5),
             Dialog::PdfInfo(_) => (906.0 / 1.5, 323.0 / 1.5),
             Dialog::ExportPreview(_) => (916.0 / 1.5, 644.0 / 1.5),
+            // measured: 839 x 549 px at 150 % (its title bar and 3 px frame included)
+            Dialog::ColourPick(_) => (839.0 / 1.5, 549.0 / 1.5),
             // measured: 680 x 394 px at 150 %
             // measured: 554 x 347 px at 150 %
             Dialog::ConvertLayer(c) if c.vector_open.is_some() => (554.0 / 1.5, 347.0 / 1.5),
@@ -958,6 +1086,11 @@ impl Dialog {
         }
         if let Dialog::ColourSets(d) = self {
             colour_sets(out, r, d, th, field);
+            return;
+        }
+        if let Dialog::ColourPick(c) = self {
+            // (its pictures are asked for where the frame is built)
+            colour_pick(out, area, c, th, field, (0, 0));
             return;
         }
         if let Dialog::Adjust(a) = self {
@@ -1514,6 +1647,7 @@ impl Dialog {
             | Dialog::BatchExport(_)
             | Dialog::PdfInfo(_)
             | Dialog::ExportPreview(_)
+            | Dialog::ColourPick(_)
             | Dialog::ColourSets(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
@@ -2405,6 +2539,156 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     button(out, R::new(x0, top + y + 648.0, 400.0, 20.0), "Watermark settings", None, false);
     out.unclip();
 }
+
+/// The colour settings dialog's square and hue bar (the pictures inside their rims), in dialog `r`.
+pub(super) fn pick_rects(r: R) -> (R, R) {
+    let p = 1.0 / 1.5;
+    (
+        R::new(r.x + 23.0 * p, r.y + 159.0 * p, 363.0 * p, 363.0 * p),
+        R::new(r.x + 411.0 * p, r.y + 159.0 * p, 29.0 * p, 363.0 * p),
+    )
+}
+
+/// The colour settings dialog, as measured at 150 % (px / 1.5): a 36 px title bar and a 3 px frame;
+/// the colour's swatch 88 px square at (22, 52) with the eyedropper beside its foot; the ways of
+/// picking (five 30 px buttons and a 24 px arrow, the first chosen) at (268, 52), 36 px tall; "Hue
+/// Circle(W):" and its list at (324, 97); OK and Cancel 103 x 36 px at (714, 52) and (714, 97); the
+/// square 363 px at (23, 159) in a 2 px rim, the hue bar 29 px wide at (411, 159) with its marker
+/// at its left; the numbers' panel at (473, 156), 345 x 330 px: rows 45 px apart from 163 (the RGB
+/// rows 9 px lower), each field 82 x 38 px with a 1 px rim, H S V and R G B with their round buttons
+/// at 499.5 and their fields at 542, L a b with theirs at 672.5 and C M Y K's fields at 715, the
+/// hex code under B. Only what is built takes the pointer: the square and bar (hue chosen), the
+/// H S V, R G B and hex fields; the other ways, buttons, CMYK and the eyedropper are greyed.
+pub(super) fn colour_pick(
+    out: &mut Out,
+    area: R,
+    c: &ColourPick,
+    th: &Theme,
+    field: Option<FieldId>,
+    pictures: (u64, u64),
+) {
+    use super::images::{PICK_HUE, PICK_SQUARE};
+    let p = 1.0 / 1.5;
+    out.hit(area, Hit::Block);
+    let r = Dialog::ColourPick(Box::new(ColourPick { back: None, ..c.clone() })).rect_in(area);
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x * p, r.y + y * p, w * p, h * p);
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.header);
+    let title = R::new(r.x, r.y, r.w, 36.0 * p);
+    out.text(title, "Color settings", TEXT, th.text_dim, Align::Centre);
+    out.hit(R::new(title.x, title.y, title.w - 24.0, title.h), Hit::DialogMove);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    out.rect(at(3.0, 36.0, 833.0, 510.0), th.bar);
+    // the colour, the eyedropper (not built)
+    out.rect(at(22.0, 52.0, 88.0, 88.0), c.colour);
+    out.icon(at(110.0, 110.0, 30.0, 30.0), Icon::ToolEyedropper, 16.0, th.icon_dim);
+    // the ways of picking: the square and bar (built), a ring, a disc, tiles, a strip; the arrow
+    let strip = at(268.0, 52.0, 174.0, 36.0);
+    out.rect(strip, th.segment_rim);
+    out.rect(strip.inset(p), th.field);
+    out.rect(at(269.0, 53.0, 29.0, 34.0), th.segment_chosen);
+    let ways = [Icon::PickSquare, Icon::PickWheel, Icon::PickDisc, Icon::PickGrid, Icon::PickStrip];
+    for (k, icon) in ways.into_iter().enumerate() {
+        let colour = if k == 0 { th.icon } else { th.icon_dim };
+        out.icon(at(268.0 + 30.0 * k as f32, 52.0, 30.0, 36.0), icon, 19.0, colour);
+    }
+    out.icon(at(418.0, 52.0, 24.0, 36.0), Icon::ChevronDown, 12.0, th.icon_dim);
+    out.text(at(130.0, 97.0, 188.0, 36.0), "Hue Circle(W):", TEXT, th.text, Align::Right);
+    let list = at(324.0, 97.0, 118.0, 36.0);
+    out.rect(list, th.segment_rim);
+    out.rect(list.inset(p), th.field);
+    out.text(at(324.0, 97.0, 94.0, 36.0), "HSV", TEXT, th.text_disabled, Align::Centre);
+    out.icon(at(418.0, 97.0, 24.0, 36.0), Icon::ChevronDown, 12.0, th.icon_dim);
+    super::adjust::button(out, at(714.0, 52.0, 103.0, 36.0), "OK", Some(Action::DialogOk), true, th);
+    super::adjust::button(out, at(714.0, 97.0, 103.0, 36.0), "Cancel", Some(Action::DialogCancel), false, th);
+    // the square (saturation across, value down) and the hue bar, each in a 2 px rim
+    let (square, bar) = pick_rects(r);
+    for pic in [square, bar] {
+        out.rect(R::new(pic.x - 2.0 * p, pic.y - 2.0 * p, pic.w + 4.0 * p, pic.h + 4.0 * p), PICK_RIM_OUTER);
+        out.rect(R::new(pic.x - p, pic.y - p, pic.w + 2.0 * p, pic.h + 2.0 * p), PICK_RIM_INNER);
+    }
+    out.image(square, PICK_SQUARE, pictures.0);
+    out.hit(square, Hit::PickSquare);
+    out.image(bar, PICK_HUE, pictures.1);
+    out.hit(R::new(bar.x - 12.0 * p, bar.y, bar.w + 12.0 * p, bar.h), Hit::PickHue);
+    let (h, s, v) = c.hsv;
+    let (mx, my) = (square.x + s * square.w, square.y + (1.0 - v) * square.h);
+    out.clip(R::new(square.x - 6.0, square.y - 6.0, square.w + 12.0, square.h + 12.0));
+    out.ring(mx, my, 4.5, 0x000000, 2.2);
+    out.ring(mx, my, 4.5, 0xFFFFFF, 1.0);
+    out.unclip();
+    // the hue's marker: a small white triangle pointing at the bar, its rim dark
+    let hy = bar.y + (1.0 - h / 360.0) * bar.h;
+    let (tx, tw) = (bar.x - 12.0 * p, 9.0 * p);
+    for k in 0..=6 {
+        let f = k as f32 / 6.0;
+        let half = tw * 0.62 * (1.0 - f);
+        out.vline(tx + f * tw, hy - half, hy + half, 0xFFFFFF);
+    }
+    out.line(tx, hy - tw * 0.62, tx + tw, hy, 0x000000, p);
+    out.line(tx, hy + tw * 0.62, tx + tw, hy, 0x000000, p);
+    out.line(tx, hy - tw * 0.62, tx, hy + tw * 0.62, 0x000000, p);
+    // the numbers
+    out.rect(at(473.0, 156.0, 345.0, 330.0), th.list);
+    let (n, hex) = c.numbers();
+    const TOPS: [f32; 7] = [163.0, 208.0, 253.0, 307.0, 352.0, 397.0, 442.0];
+    let top = |row: usize| TOPS.get(row).copied().unwrap_or(163.0);
+    let number_field =
+        |out: &mut Out, x: f32, row: usize, text: Option<String>, id: Option<u8>, chevron: Option<f32>| {
+            let f = at(x, top(row), 82.0, 38.0);
+            out.rect(f, th.segment_rim);
+            out.rect(f.inset(p), th.segment);
+            let shown = id.is_none_or(|i| field != Some(FieldId::Adjust(i)));
+            if let Some(t) = text.filter(|_| shown) {
+                out.text(R::new(f.x + 3.0, f.y, f.w - 6.0, f.h), t, TEXT, th.text, Align::Right);
+            }
+            if let Some(i) = id {
+                out.hit(f, Hit::Field(FieldId::Adjust(i)));
+            }
+            if let Some(cx) = chevron {
+                out.icon(at(cx - 9.0, top(row), 18.0, 38.0), Icon::ChevronRight, 12.0, th.icon_dim);
+            }
+        };
+    let radio = |out: &mut Out, cx: f32, row: usize, chosen: bool| {
+        let (x, y) = (r.x + cx * p, r.y + (top(row) + 19.0) * p);
+        out.disc(x, y, 10.5 * p, if chosen { th.icon } else { th.icon_disabled });
+        out.disc(x, y, 9.5 * p, th.segment);
+        if chosen {
+            out.disc(x, y, 5.0 * p, th.text);
+        }
+    };
+    let label = |out: &mut Out, x: f32, row: usize, text: &str, align: Align, live: bool| {
+        let (lx, w) = if align == Align::Right { (x - 60.0, 60.0) } else { (x, 60.0) };
+        out.text(at(lx, top(row), w, 38.0), text, TEXT, if live { th.text } else { th.text_disabled }, align);
+    };
+    // H, S, V and R, G, B at the left (hue chosen: the square and bar show it)
+    for (row, (name, k)) in
+        [("H:", 0usize), ("S:", 1), ("V:", 2), ("R:", 3), ("G:", 4), ("B:", 5)].into_iter().enumerate()
+    {
+        radio(out, 499.5, row, k == 0);
+        label(out, 519.0, row, name, Align::Left, true);
+        number_field(out, 542.0, row, n.get(k).map(|v| v.to_string()), Some(k as u8), Some(637.5));
+    }
+    label(out, 495.0, 6, "HEX:", Align::Left, true);
+    number_field(out, 542.0, 6, Some(hex), Some(PICK_HEX as u8), None);
+    // L, a, b (shown) and C, M, Y, K (not built) at the right
+    for (row, (name, k)) in [("L:", 6usize), ("a:", 7), ("b:", 8)].into_iter().enumerate() {
+        radio(out, 672.5, row, false);
+        label(out, 693.0, row, name, Align::Left, true);
+        number_field(out, 715.0, row, n.get(k).map(|v| v.to_string()), None, Some(810.5));
+    }
+    for (row, name) in [(3usize, "C:"), (4, "M:"), (5, "Y:"), (6, "K:")] {
+        label(out, 709.0, row, name, Align::Right, false);
+        number_field(out, 715.0, row, None, None, Some(810.5));
+    }
+}
+
+/// The colour settings dialog's square's and bar's rims (measured: 1 px `#414141` round 1 px
+/// `#313131`).
+const PICK_RIM_OUTER: u32 = 0x414141;
+const PICK_RIM_INNER: u32 = 0x313131;
 
 #[cfg(test)]
 mod tests {

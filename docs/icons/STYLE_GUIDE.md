@@ -29,7 +29,9 @@ The rules for the interface's icons. Every one is our own drawing.
   corners. **Line icons**: outlines and strokes 1.6 units thick, with small solid parts where a
   part is the point of the idea (a bristle tuft, a nib, a lead). **The tool palette's and the
   command bar's icons** are thinner, as measured there: outlines 1 unit thick (1.5 px at 150 %), each
-  drawing about 17.8 units square (27 px), small solid parts only where they are the point.
+  drawing about 17.8 units square (27 px), small solid parts only where they are the point; so are
+  the layer palette's flag and action buttons, the rows' eye and the colour settings dialog's ways of
+  picking (measured: 1.5 px lines there too).
 - Details are knockouts 1.2 units wide (a cut takes away from everything drawn before it).
 - Long tools (pen, pencil, brush, dropper) lie on the diagonal from lower left to upper right,
   working end down.
@@ -144,6 +146,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Corners: square / round | an arrow out of a square / a quarter disc |
 | Text colour: main / sub / own | a solid square before an outlined one / behind it / a solid square |
 | Unlocked | the padlock with its shackle open |
+| Ways of picking a colour: square / wheel / disc / tiles / strip | a square with a small ring in its corner / a ring round a square / a ring with a small ring inside / a grid of nine with its middle solid / a strip of three tiles, its outer two marked |
 | Deselect / Invert | a dashed square struck through / with its lower half solid |
 | Crop | two corner brackets crossing |
 | Expand / Shrink | a small dashed square with arrows out / a big one with arrows in |

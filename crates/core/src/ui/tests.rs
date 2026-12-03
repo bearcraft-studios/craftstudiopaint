@@ -231,7 +231,7 @@ fn the_palette_colour_box_marks_the_selected_layers() {
     let first = r.e.layer();
     r.click(Hit::Act(Action::Layer(crate::layers::LayerAction::NewLayer)));
     let second = r.e.layer();
-    // measured: no colour, the six colours and another colour (not built: greyed)
+    // measured: no colour, the six colours and another colour
     r.click(Hit::Choice(ChoiceId::LayerPalette));
     let items = r.ui.popup.as_ref().map(|p| p.items.clone()).unwrap_or_default();
     assert_eq!(items.len(), 8);
@@ -240,7 +240,7 @@ fn the_palette_colour_box_marks_the_selected_layers() {
         ("No palette color", "Red", "Use other color...")
     );
     let _ = r.frame();
-    assert!(!r.ui.hits.iter().any(|(_, h)| *h == Hit::PopupItem(7)), "another colour isn't built");
+    assert!(r.ui.hits.iter().any(|(_, h)| *h == Hit::PopupItem(7)), "another colour opens its dialog");
     // red on both layers selected (Ctrl and a press), one step
     r.ui.popup = None;
     assert!(r.e.toggle_selected(first));
@@ -263,6 +263,87 @@ fn the_palette_colour_box_marks_the_selected_layers() {
     assert_eq!(r.e.document().canvas_palette(), Some(0xFF5A5A));
     let frame = r.e.render_frame();
     assert!(frame.layers.iter().any(|l| l.id == crate::editor::PALETTE_AREA_ID && l.opacity == 0.5));
+}
+
+#[test]
+fn another_palette_colour_is_picked_in_the_colour_settings_dialog() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let first = r.e.layer();
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    r.click(Hit::PopupItem(7));
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("the colour settings dialog") };
+    assert_eq!(c.target, crate::ui::ColourTarget::Palette);
+    // measured: 839 x 549 px at 150 %, the square 363 px and the bar 29 px wide
+    let sq = r.rect(Hit::PickSquare);
+    assert!((sq.w * 1.5 - 363.0).abs() < 0.6 && (sq.h * 1.5 - 363.0).abs() < 0.6, "{sq:?}");
+    let f = r.frame();
+    let ids: Vec<u64> =
+        f.shapes.iter().filter_map(|s| if let Shape::Image { id, .. } = s { Some(*id) } else { None }).collect();
+    assert!(ids.contains(&images::PICK_SQUARE) && ids.contains(&images::PICK_HUE));
+    // the hue bar: red at its foot, rising to green a third of the way up
+    let bar = r.rect(Hit::PickHue);
+    r.drag((bar.x + bar.w - 2.0, bar.bottom() - bar.h / 3.0), (bar.x + bar.w - 2.0, bar.bottom() - bar.h / 3.0));
+    // the square: full saturation and value at its top right
+    r.drag((sq.right() - 0.5, sq.y + 0.5), (sq.right() - 0.5, sq.y + 0.5));
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert!((c.hsv.0 - 120.0).abs() < 2.0, "{:?}", c.hsv);
+    let g = (c.colour >> 8) & 0xFF;
+    assert!(g > 250 && c.colour >> 16 < 12 && c.colour & 0xFF < 12, "{:06X}", c.colour);
+    // typed: the hex code, then a red of 255 over it
+    r.click(Hit::Field(FieldId::Adjust(crate::ui::dialog::PICK_HEX as u8)));
+    r.ui.set_field_text(&mut r.e, "#336699".into());
+    r.ui.field_done(&mut r.e, true);
+    r.click(Hit::Field(FieldId::Adjust(3)));
+    r.ui.set_field_text(&mut r.e, "255".into());
+    r.ui.field_done(&mut r.e, true);
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!(c.colour, 0xFF6699);
+    let (n, hex) = c.numbers();
+    assert_eq!((n[3], n[4], n[5], hex.as_str()), (255, 102, 153, "FF6699"));
+    // OK: the layer takes it, one step
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.e.document().layer(first).and_then(|l| l.palette), Some(0xFF6699));
+    // the list lights another colour's line for it; Cancel leaves the colour as it was
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    assert_eq!(r.ui.popup.as_ref().and_then(|p| p.selected), Some(7));
+    r.click(Hit::PopupItem(7));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.e.document().layer(first).and_then(|l| l.palette), Some(0xFF6699));
+    // black and white in L*a*b*: 0 and 100
+    let black = crate::ui::dialog::ColourPick::new(0x000000, crate::ui::ColourTarget::Palette, None);
+    let white = crate::ui::dialog::ColourPick::new(0xFFFFFF, crate::ui::ColourTarget::Palette, None);
+    assert_eq!(
+        (black.numbers().0[6], white.numbers().0[6], white.numbers().0[7], white.numbers().0[8]),
+        (0, 100, 0, 0)
+    );
+}
+
+#[test]
+fn the_icon_colour_swatch_opens_the_colour_settings_and_comes_back() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.dialog = Some(Dialog::ToolProps(crate::ui::dialog::ToolProps {
+        duplicate: false,
+        name: "Pen".into(),
+        colour: Some(0x000000),
+        swatch: 0x000000,
+        output: "Direct draw",
+        input: "Pen",
+        icon: crate::ui::Icon::ToolPen,
+        tool: "Pen".into(),
+    }));
+    r.click(Hit::Act(Action::IconMainColour));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ColourPick(c)) if c.target == crate::ui::ColourTarget::IconColour));
+    r.click(Hit::Field(FieldId::Adjust(crate::ui::dialog::PICK_HEX as u8)));
+    r.ui.set_field_text(&mut r.e, "12AB34".into());
+    r.ui.field_done(&mut r.e, true);
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ToolProps(t)) if t.colour == Some(0x12AB34)));
+    // Cancel gives the properties back unchanged
+    r.click(Hit::Act(Action::IconMainColour));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ToolProps(t)) if t.colour == Some(0x12AB34)));
 }
 
 #[test]

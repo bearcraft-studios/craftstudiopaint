@@ -26,7 +26,7 @@ use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::transform::Placement;
 
 pub(crate) use build::TEXT_BOX_PAD;
-pub use dialog::{Dialog, NewCanvas, Pending};
+pub use dialog::{ColourTarget, Dialog, NewCanvas, Pending};
 pub use draw::{Align, R, Shape};
 pub use hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
 pub use icons::{Icon, icon_mask};
@@ -647,6 +647,12 @@ impl Ui {
     pub fn open_choice(&mut self, e: &mut Editor, t: &mut Touches, id: ChoiceId) {
         self.relayout(e, t);
         self.activate(e, t, Hit::Choice(id));
+    }
+
+    /// Line `i` of the open list chosen (as a press on it).
+    pub fn pick_popup(&mut self, e: &mut Editor, t: &mut Touches, i: u16) {
+        self.relayout(e, t);
+        self.activate(e, t, Hit::PopupItem(i));
     }
 
     /// Takes up tool palette button `slot`, as a press on it does (the apps' snapshots).
@@ -2222,11 +2228,16 @@ impl Ui {
                 }
             }
             Action::IconMainColour => {
-                let c = e.colour().rgb_hex();
-                if let Some(Dialog::ToolProps(t)) = self.dialog.as_mut()
-                    && t.colour.is_some()
-                {
-                    t.colour = Some(c);
+                // the swatch opens the colour settings dialog (measured), the properties shown
+                // again when it closes
+                if let Some(Dialog::ToolProps(t)) = self.dialog.take() {
+                    let start = t.colour.unwrap_or(t.swatch);
+                    let back = Some(Box::new(Dialog::ToolProps(t)));
+                    self.dialog = Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(
+                        start,
+                        ColourTarget::IconColour,
+                        back,
+                    ))));
                 }
             }
             Action::SliderHsv(on) => self.slider_hsv = on,
@@ -2240,6 +2251,21 @@ impl Ui {
     fn dialog_ok(&mut self, e: &mut Editor) {
         let Some(d) = self.dialog.take() else { return };
         match d {
+            Dialog::ColourPick(c) => match (c.target, c.back) {
+                (ColourTarget::IconColour, Some(back)) => {
+                    let mut back = *back;
+                    if let Dialog::ToolProps(t) = &mut back {
+                        t.colour = Some(c.colour);
+                    }
+                    self.dialog = Some(back);
+                }
+                (_, back) => {
+                    if c.target == ColourTarget::Palette {
+                        e.set_palette_colour(Some(c.colour));
+                    }
+                    self.dialog = back.map(|b| *b);
+                }
+            },
             Dialog::ColourSets(d) => {
                 e.edit_colours(|c, _| {
                     let changed = *c != d.colours;
@@ -2490,9 +2516,14 @@ impl Ui {
     }
 
     fn close_dialog(&mut self, e: &mut Editor) {
-        if let Some(Dialog::Adjust(a)) = self.dialog.take() {
-            e.adjust_cancel();
-            self.adjust_at.insert(a.kind, a.at);
+        match self.dialog.take() {
+            Some(Dialog::Adjust(a)) => {
+                e.adjust_cancel();
+                self.adjust_at.insert(a.kind, a.at);
+            }
+            // the colour settings dialog gives the dialog it came from back
+            Some(Dialog::ColourPick(c)) => self.dialog = c.back.map(|b| *b),
+            _ => {}
         }
     }
 
@@ -2906,6 +2937,17 @@ impl Ui {
                 e.set_colour(Rgba::from_hsv(hue, s, v, 1.0));
             }
             Hit::ColourSquare => e.set_colour(Rgba::from_hsv(self.hue, tx, 1.0 - ty, 1.0)),
+            Hit::PickSquare => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.set_hsv(c.hsv.0, tx, 1.0 - ty);
+                }
+            }
+            Hit::PickHue => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    // red at the foot, the hues rising up the bar (measured)
+                    c.set_hsv((1.0 - ty) * 360.0, c.hsv.1, c.hsv.2);
+                }
+            }
             Hit::SubViewArea => {
                 // with the eyedropper (switched on, or the tool in hand) the colour under the
                 // pointer, else the picture moves (measured)
@@ -3206,7 +3248,8 @@ impl Ui {
                 let now = e.document().layer(e.layer()).and_then(|l| l.palette);
                 let selected = match now {
                     None => Some(0),
-                    Some(c) => colours.iter().position(|(_, v)| *v == c).map(|i| i + 1),
+                    // another colour lights its own line
+                    Some(c) => Some(colours.iter().position(|(_, v)| *v == c).map_or(colours.len() + 1, |i| i + 1)),
                 };
                 (items, selected)
             }
@@ -3246,12 +3289,22 @@ impl Ui {
                     0 => {
                         e.set_palette_colour(None);
                     }
-                    _ => {
-                        // another colour (its colour dialog) isn't built: that line is greyed
-                        if let Some((_, c)) = colours.get(i - 1) {
+                    _ => match colours.get(i - 1) {
+                        Some((_, c)) => {
                             e.set_palette_colour(Some(*c));
                         }
-                    }
+                        // another colour: the colour settings dialog, from the layer's colour (or
+                        // the drawing colour when it has none)
+                        None => {
+                            let now = e.document().layer(e.layer()).and_then(|l| l.palette);
+                            let start = now.unwrap_or_else(|| e.colour().rgb_hex());
+                            self.dialog = Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(
+                                start,
+                                ColourTarget::Palette,
+                                None,
+                            ))));
+                        }
+                    },
                 }
             }
             ChoiceId::DialogSize

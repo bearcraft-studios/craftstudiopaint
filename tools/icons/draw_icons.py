@@ -602,7 +602,7 @@ def draft():
     out = frame(4, 4, 20, 20)
     for k in range(3):
         o = 6 + k * 5
-        out.append(cap((4.5, o + 4), (o + 4, 4.5), 0.6))
+        out.append(cap((4.5, o + 4), (o + 4, 4.5), T))
     return out
 
 
@@ -982,6 +982,35 @@ def material_pose():
             cap((11, 14), (8, 20.5)), cap((11, 14), (15.5, 19))]
 
 
+# the colour settings dialog's ways of picking (outlines in the tool icons' line; our own glyphs
+# for: a square and its bar, a ring round a square, a disc, a grid of tiles, a strip of tiles)
+
+def pick_square():
+    return frame(5, 5, 19, 19, T) + [ring((8.6, 8.6), 1.3, T)]
+
+
+def pick_wheel():
+    return [ring((12, 12), 8, T)] + frame(8.2, 8.2, 15.8, 15.8, T) + [ring((7.4, 7.4), 1.1, T)]
+
+
+def pick_disc():
+    return [ring((12, 12), 8, T), ring((9.6, 9.0), 1.3, T)]
+
+
+def pick_grid():
+    out = frame(4.5, 4.5, 19.5, 19.5, T)
+    for k in (9.5, 14.5):
+        out += [cap((k, 4.5), (k, 19.5), T), cap((4.5, k), (19.5, k), T)]
+    return out + [box(10.6, 10.6, 13.4, 13.4)]
+
+
+def pick_strip():
+    out = frame(4.5, 5.5, 19.5, 18.5, T)
+    for k in (9.5, 14.5):
+        out.append(cap((k, 5.5), (k, 18.5), T))
+    return out + [box(5.6, 10.8, 8.4, 13.2), box(15.6, 10.8, 18.4, 13.2)]
+
+
 def unlocked():
     return [box(5, 11, 19, 20, 1.2), arc((12, 11), 4.2, 180, 300)] + cut(dot((12, 15.5), 1.4))
 
@@ -1161,11 +1190,15 @@ ICONS = [
     ('ZoomOut', zoom_out), ('ZoomIn', zoom_in), ('ActualSize', actual_size), ('Fit', fit),
     ('RotateLeft', rotate_left), ('RotateRight', rotate_right), ('ResetRotation', reset_rotation),
     # the layer palette
-    ('NewRaster', new_raster), ('NewVector', new_vector), ('NewFolder', new_folder), ('Clip', clip),
-    ('Reference', reference), ('Draft', draft), ('Lock', lock), ('LockAlpha', lock_alpha), ('Mask', mask),
-    ('LayerColour', layer_colour), ('Delete', delete), ('Eye', eye), ('PenEdit', pen_edit), ('Folder', folder),
-    ('Paper', paper), ('Duplicate', duplicate), ('TransferDown', transfer_down), ('MergeDown', merge_down),
-    ('ApplyMask', apply_mask), ('FitNavigator', fit_navigator), ('Tone', tone), ('Border', border),
+    # (its flag and action buttons and the rows' eye in the tool icons' 1 unit line: measured, the
+    # reference's draw 1.5 px lines at 150 %, ours were 2.4)
+    ('NewRaster', thin(new_raster)), ('NewVector', thin(new_vector)), ('NewFolder', thin(new_folder)),
+    ('Clip', thin(clip)), ('Reference', thin(reference)), ('Draft', thin(draft)), ('Lock', thin(lock)),
+    ('LockAlpha', thin(lock_alpha)), ('Mask', thin(mask)), ('LayerColour', thin(layer_colour)),
+    ('Delete', thin(delete)), ('Eye', thin(eye)), ('PenEdit', pen_edit), ('Folder', folder),
+    ('Paper', paper), ('Duplicate', thin(duplicate)), ('TransferDown', thin(transfer_down)),
+    ('MergeDown', thin(merge_down)), ('ApplyMask', thin(apply_mask)), ('FitNavigator', fit_navigator),
+    ('Tone', tone), ('Border', border),
     # the selection, fill, gradient and text tools' settings
     ('SelNew', sel_new), ('SelAdd', sel_add), ('SelRemove', sel_remove), ('SelIntersect', sel_intersect),
     ('AaNone', aa_none), ('AaWeak', aa_weak), ('AaMiddle', aa_middle), ('AaStrong', aa_strong),
@@ -1179,7 +1212,8 @@ ICONS = [
     ('AlignLeft', align_left), ('AlignCentre', align_centre), ('AlignRight', align_right),
     ('TextHorizontal', text_horizontal), ('TextVertical', text_vertical), ('CornerSquare', corner_square),
     ('CornerRound', corner_round), ('ColourMain', colour_main), ('ColourSub', colour_sub), ('ColourOwn', colour_own),
-    ('Unlocked', unlocked),
+    ('Unlocked', unlocked), ('PickSquare', pick_square), ('PickWheel', pick_wheel), ('PickDisc', pick_disc),
+    ('PickGrid', pick_grid), ('PickStrip', pick_strip),
     # the selection launcher
     ('Deselect', deselect), ('Crop', crop), ('Invert', invert), ('Expand', expand), ('Shrink', shrink),
     ('DeleteOutside', delete_outside), ('CutPaste', cut_paste), ('CopyPaste', copy_paste),

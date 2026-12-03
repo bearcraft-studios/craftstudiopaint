@@ -111,6 +111,21 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 ui.images.set_export(Some(p.settings.options.clone()));
                 super::batch::preview(&mut out, r, p, picture, ui.density, Some((id, v)), th);
             }
+            // the colour settings dialog shows its square and hue bar, made by the core
+            super::Dialog::ColourPick(c) => {
+                let (square, bar) = super::dialog::pick_rects(d.rect_in(ui.area));
+                let hue = c.hsv.0;
+                let vs = ui.images.want(
+                    super::images::PICK_SQUARE,
+                    square.w,
+                    square.h,
+                    ui.density,
+                    (hue * 10.0) as u64,
+                    hue,
+                );
+                let vh = ui.images.want(super::images::PICK_HUE, bar.w, bar.h, ui.density, 1, 0.0);
+                super::dialog::colour_pick(&mut out, ui.area, c, th, field, (vs, vh));
+            }
             _ => d.draw(&mut out, ui.area, th, field),
         }
     }
@@ -611,7 +626,7 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
 /// The layer palette's palette colours (measured at 150 %: 183 px wide right under the box at its
 /// left, a 1 px `#383838` rim; rows 34 px apart from 3 px down, lit 32 px tall and 3 px in from
 /// either side; each colour's swatch 25 x 22 px, 8 px in and 5 px down, a 1 px `#C0C0C0` rim, an
-/// empty one's rim lighter; the names from 40 px in; another colour, not built, greyed).
+/// empty one's rim lighter; the names from 40 px in; another colour opens the colour settings).
 fn palette_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     let px = 1.0 / 1.5;
     let (width, pitch) = (183.0 * px, 34.0 * px);
@@ -626,12 +641,10 @@ fn palette_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     out.outline(panel, th.menu_rim, px, 0.0);
     out.hit(panel, Hit::Block);
     let colours = craftstudiopaint_engine::document::PALETTE_COLOURS;
-    let last = p.items.len().saturating_sub(1);
     for (i, label) in p.items.iter().enumerate() {
         let row = R::new(x + 3.0 * px, y + 3.0 * px + i as f32 * pitch, width - 6.0 * px, 32.0 * px);
-        let usable = i != last;
         let hit = Hit::PopupItem(i as u16);
-        let lit = p.selected == Some(i) || (usable && ui.hover == Some(hit));
+        let lit = p.selected == Some(i) || ui.hover == Some(hit);
         if lit {
             out.rect(row, th.chosen_row);
         }
@@ -644,10 +657,8 @@ fn palette_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
             None => out.outline(swatch, if lit { 0xA7AAAF } else { 0x9F9F9F }, px, 0.0),
         }
         let text_r = R::new(x + 40.0 * px, row.y, row.w - 40.0 * px, row.h);
-        out.text(text_r, label.clone(), layout::TEXT, if usable { th.text } else { th.text_disabled }, Align::Left);
-        if usable {
-            out.hit(row, hit);
-        }
+        out.text(text_r, label.clone(), layout::TEXT, th.text, Align::Left);
+        out.hit(row, hit);
     }
 }
 
