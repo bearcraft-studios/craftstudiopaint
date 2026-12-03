@@ -481,8 +481,23 @@ def chevrons(direction):
     return chevron(direction, 3.6, (12 - dx * 2.6, 12)) + chevron(direction, 3.6, (12 + dx * 2.6, 12))
 
 
+def dock_chevron(direction):
+    """The dock header's chevron: thin, 7.9 units tall, half as wide (measured: the right strip's
+    single chevron 7 x 12 px of ink at 150 % in a 1.3 px line)."""
+    return chevron(direction, 3.95, (12, 12), T)
+
+
+def dock_chevrons(direction):
+    """Two dock chevrons side by side, 4.44 units apart (measured: 6 px at 150 %)."""
+    dx, _ = direction
+    return chevron(direction, 3.95, (12 - dx * 2.22, 12), T) + chevron(direction, 3.95, (12 + dx * 2.22, 12), T)
+
+
 def grip():
-    return [cap((8, 5), (8, 19), 0.6), cap((12, 5), (12, 19), 0.6), cap((16, 5), (16, 19), 0.6)]
+    """A dock header's grip: three fine lines (measured: 1 px lines 3 px apart, 18 px tall at 150 %)."""
+    # (drawn 12 units square: 2.963 grid units apart are 3 px at 150 %)
+    return [cap((12 - 2.963, 3.6), (12 - 2.963, 20.4), 0.55), cap((12, 3.6), (12, 20.4), 0.55),
+            cap((12 + 2.963, 3.6), (12 + 2.963, 20.4), 0.55)]
 
 
 def tab_tool_group():
@@ -1180,6 +1195,8 @@ ICONS = [
     ('ChevronLeft', lambda: chevron((-1, 0))), ('ChevronRight', lambda: chevron((1, 0))),
     ('ChevronUp', lambda: chevron((0, -1))), ('ChevronDown', lambda: chevron((0, 1))),
     ('ChevronsLeft', lambda: chevrons((-1, 0))), ('ChevronsRight', lambda: chevrons((1, 0))),
+    ('DockChevronLeft', lambda: dock_chevron((-1, 0))), ('DockChevronRight', lambda: dock_chevron((1, 0))),
+    ('DockChevronsLeft', lambda: dock_chevrons((-1, 0))), ('DockChevronsRight', lambda: dock_chevrons((1, 0))),
     ('Grip', grip), ('Check', check), ('Close', close), ('Swap', swap), ('Question', thin(question)),
     # palette tabs
     ('TabToolGroup', tab_tool_group), ('TabToolSettings', tab_tool_settings), ('TabBrushSize', tab_brush_size),

@@ -123,6 +123,10 @@ pub struct SubView {
     pub eyedropper: bool,
     /// The image list's pop-up is open.
     pub list_open: bool,
+    /// The image list shows a checkbox on each picture (its foot's first button), and which are
+    /// ticked (one a picture).
+    pub checking: bool,
+    pub checked: Vec<bool>,
     /// The view's size, screen pixels, and pixels a unit (as last drawn).
     view: (f32, f32),
     density: f32,
@@ -146,6 +150,8 @@ impl Default for SubView {
             fit: false,
             eyedropper: false,
             list_open: false,
+            checking: false,
+            checked: Vec::new(),
             view: (0.0, 0.0),
             density: 1.0,
             unfitted: false,
@@ -204,6 +210,8 @@ impl SubView {
             return false;
         }
         self.pictures.push(picture);
+        self.checked.resize(self.pictures.len() - 1, false);
+        self.checked.push(false);
         self.current = self.pictures.len() - 1;
         self.reset_look();
         self.changed();
@@ -234,11 +242,67 @@ impl SubView {
             return false;
         }
         self.pictures.remove(self.current);
+        if self.current < self.checked.len() {
+            self.checked.remove(self.current);
+        }
         self.current = self.current.min(self.pictures.len().saturating_sub(1));
         if self.pictures.is_empty() {
             self.list_open = false;
         }
         self.reset_look();
+        self.changed();
+        true
+    }
+
+    /// The image list's checkboxes shown or hidden (measured: shown, the picture in view ticked).
+    pub fn toggle_checking(&mut self) {
+        self.checking = !self.checking;
+        self.checked = vec![false; self.pictures.len()];
+        if self.checking
+            && let Some(c) = self.checked.get_mut(self.current)
+        {
+            *c = true;
+        }
+    }
+
+    /// Picture `i`'s checkbox ticked or not.
+    pub fn toggle_check(&mut self, i: usize) {
+        self.checked.resize(self.pictures.len(), false);
+        if let Some(c) = self.checked.get_mut(i) {
+            *c = !*c;
+        }
+    }
+
+    /// Every picture ticked (the foot's Select all).
+    pub fn check_all(&mut self) {
+        self.checked = vec![true; self.pictures.len()];
+    }
+
+    /// Takes the ticked pictures away (Clear while the checkboxes show); the shown one stays shown
+    /// if kept, else the one after the last taken (or before).
+    pub fn clear_checked(&mut self) -> bool {
+        self.checked.resize(self.pictures.len(), false);
+        if !self.checked.iter().any(|c| *c) {
+            return false;
+        }
+        let shown_kept = !self.checked.get(self.current).copied().unwrap_or(false);
+        let before = self.checked.iter().take(self.current).filter(|c| **c).count();
+        let mut k = 0;
+        let ticks = std::mem::take(&mut self.checked);
+        self.pictures.retain(|_| {
+            let keep = !ticks.get(k).copied().unwrap_or(false);
+            k += 1;
+            keep
+        });
+        self.checked = vec![false; self.pictures.len()];
+        self.current = self.current.saturating_sub(before).min(self.pictures.len().saturating_sub(1));
+        if self.pictures.is_empty() {
+            self.list_open = false;
+            self.checking = false;
+        }
+        if !shown_kept {
+            self.reset_look();
+        }
         self.changed();
         true
     }
@@ -432,6 +496,7 @@ impl SubView {
     /// The look kept between launches put back (the pictures by their files, in order).
     pub fn restore(&mut self, pictures: Vec<Picture>, current: usize, fit: bool, eyedropper: bool) {
         self.pictures = pictures.into_iter().take(MAX_PICTURES).collect();
+        self.checked = vec![false; self.pictures.len()];
         self.current = current.min(self.pictures.len().saturating_sub(1));
         self.fit = fit;
         self.eyedropper = eyedropper;

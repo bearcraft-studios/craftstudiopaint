@@ -73,6 +73,11 @@ pub enum Action {
     SubImport,
     SubOpen,
     SubClear,
+    /// The Sub View's picture turned to this many degrees (its menu's Rotate 90, 180 and 270).
+    SubTurnTo(i16),
+    /// The image list's foot: the checkboxes shown or hidden, every picture ticked.
+    SubChecking,
+    SubCheckAll,
     /// The view turned to this many degrees.
     RotateTo(i16),
     Layer(LayerAction),
@@ -456,6 +461,8 @@ pub enum Hit {
     SubViewArea,
     /// A thumbnail in the Sub View's image list: that picture shown.
     SubThumb(u8),
+    /// A thumbnail's checkbox in the image list (while the checkboxes show): ticked or not.
+    SubCheck(u8),
     Field(FieldId),
     /// A list's area (dragged by a finger, scrolled by the wheel).
     Scroll(ScrollId),

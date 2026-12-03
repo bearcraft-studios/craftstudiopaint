@@ -10,7 +10,7 @@ use super::icons::Icon;
 use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
-use super::{APP_MENU, DOC_MENU, GROUP_MENU, LAYER_MENU, SAVE_MENU, Ui, palettes};
+use super::{APP_MENU, DOC_MENU, GROUP_MENU, LAYER_MENU, SAVE_MENU, SUB_MENU, Ui, palettes};
 use crate::commands::Command;
 use crate::editor::Editor;
 use crate::touch::Touches;
@@ -199,6 +199,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         ],
         GROUP_MENU => group_menu(e),
         LAYER_MENU => layer_menu(ui, e),
+        SUB_MENU => sub_view_menu(ui),
         DOC_MENU => {
             let (names, shown) = ui.doc_names();
             names
@@ -325,6 +326,71 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         v.push(line(name, None, false, false));
     }
     v
+}
+
+/// The Sub View's menu, as measured: Rotate/Flip's list, the zoom, Fit to Navigator, the eyedropper
+/// switch and the picker circle, the pictures' lines, Open image on canvas, the bars' switches and
+/// the dock's other palette (what isn't built shown greyed).
+fn sub_view_menu(ui: &Ui) -> Vec<Item> {
+    let sv = &ui.sub_view;
+    let has = sv.picture().is_some();
+    let line = |label: &str, action: Option<Action>, enabled: bool, checked: bool| Item {
+        label: label.to_owned(),
+        keys: "",
+        action,
+        enabled,
+        checked,
+        sub: Vec::new(),
+        separator: false,
+    };
+    let sep = || Item {
+        label: String::new(),
+        keys: "",
+        action: None,
+        enabled: false,
+        checked: false,
+        sub: Vec::new(),
+        separator: true,
+    };
+    let turns = vec![
+        line("Reset Rotation", Some(Action::SubResetRotation), has, false),
+        line("Rotate 90°", Some(Action::SubTurnTo(90)), has, false),
+        line("Rotate 180°", Some(Action::SubTurnTo(180)), has, false),
+        line("Rotate 270°", Some(Action::SubTurnTo(270)), has, false),
+        sep(),
+        line("Flip Horizontal", Some(Action::SubFlipHorizontal), has, sv.flip_h),
+        line("Flip Vertical", Some(Action::SubFlipVertical), has, sv.flip_v),
+        sep(),
+        line("Rotate Left", Some(Action::SubRotateLeft), has, false),
+        line("Rotate Right", Some(Action::SubRotateRight), has, false),
+    ];
+    let index = sv.pictures.len().checked_sub(1).map_or(0, |_| sv.current);
+    vec![
+        Item { sub: turns, ..line("Rotate/Flip", None, true, false) },
+        line("Zoom In", Some(Action::SubZoomIn), has, false),
+        line("Zoom Out", Some(Action::SubZoomOut), has, false),
+        sep(),
+        line("Fit to Navigator", Some(Action::SubFit), has, sv.fit),
+        sep(),
+        line("Switch to the eyedropper automatically", Some(Action::SubEyedropper), true, sv.eyedropper),
+        line("Show color picker circle when using a pen", None, false, true),
+        sep(),
+        line("Import...", Some(Action::SubImport), true, false),
+        line("Import from clipboard", None, false, false),
+        line("Clear", Some(Action::SubClear), has, false),
+        sep(),
+        line("Image list", Some(Action::SubList), has, false),
+        line("To previous image", Some(Action::SubPrevious), has && index > 0, false),
+        line("To next image", Some(Action::SubNext), has && index + 1 < sv.pictures.len(), false),
+        sep(),
+        line("Open image on canvas", Some(Action::SubOpen), has, false),
+        sep(),
+        line("Show command bar", None, false, true),
+        line("Show Rotate/Flip on the command bar", None, false, true),
+        sep(),
+        line("Hide Sub View palette", None, false, false),
+        line("Show Navigator palette", Some(Action::ShowPalette(layout::Palette::Navigator)), true, false),
+    ]
 }
 
 /// What the File menu shows of the documents and the files used lately.
@@ -1701,31 +1767,54 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
         r
     };
     let (head, _) = r.split_top(layout::HEADER);
+    // the desktop's right strip beside a dock holds that dock's chevrons (measured: the dock's own
+    // header only its grip)
+    let desktop_strip = side == Side::Right && col.booths.is_empty();
+    let beside = if side == Side::Right {
+        ui.work.right.iter().enumerate().find(|(k, d)| *k != usize::from(c) && d.booths.is_empty() == !desktop_strip)
+    } else {
+        None
+    };
+    if desktop_strip && let Some((k, dock)) = beside {
+        strip_chevrons(out, side, k as u8, dock.collapsed, head, th);
+    }
     if col.collapsed {
-        // expand: towards the canvas
-        let icon = if side == Side::Left { Icon::ChevronsRight } else { Icon::ChevronsLeft };
-        let b = R::new(head.x, head.y, head.w.min(24.0), head.h);
-        let b = if side == Side::Right { R::new(head.right() - b.w, b.y, b.w, b.h) } else { b };
-        out.icon(b, icon, 12.0, th.icon);
-        out.hit(b, collapse);
+        if !desktop_strip && beside.is_none() {
+            // expand: towards the canvas
+            let icon = if side == Side::Left { Icon::DockChevronsRight } else { Icon::DockChevronsLeft };
+            let b = R::new(head.x, head.y, head.w.min(24.0), head.h);
+            let b = if side == Side::Right { R::new(head.right() - b.w, b.y, b.w, b.h) } else { b };
+            out.icon(b, icon, DOCK_CHEVRON, th.icon_disabled);
+            out.hit(b, collapse);
+        }
         if col.strip {
             strip(out, ui, side, c, col, r, th);
         }
         return;
     }
-    let (icon, b) = if side == Side::Left {
-        (Icon::ChevronsLeft, R::new(head.x, head.y, 18.0, head.h))
+    // measured at 150 %: a left column's double chevron 10 px in from its left (ink 13 x 12 px, 1.3
+    // px lines, dim), its grip's middle 9 px in from its right (three 1 px lines 3 px apart, 18 px
+    // tall); the tool group's column a single chevron 54 px in too (its own action not measured: it
+    // collapses the column as the double one does); a right dock's grip 8.5 px in from its left
+    let px = 1.0 / 1.5;
+    if side == Side::Left {
+        let b = R::new(head.x, head.y, 20.0 * px, head.h);
+        out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
+        out.hit(b, collapse);
+        if col.booths.iter().any(|b| b.tabs.contains(&layout::Palette::ToolGroup)) {
+            let one = R::new(head.x + 44.0 * px, head.y, 20.0 * px, head.h);
+            out.icon(one, Icon::DockChevronLeft, DOCK_CHEVRON, th.icon_disabled);
+            out.hit(one, collapse);
+        }
+        out.icon(R::new(head.right() - 18.0 * px, head.y, 18.0 * px, head.h), Icon::Grip, 12.0, th.icon_disabled);
     } else {
-        (Icon::ChevronsRight, R::new(head.right() - 18.0, head.y, 18.0, head.h))
-    };
-    out.icon(b, icon, 12.0, th.icon);
-    out.hit(b, collapse);
-    let grip = if side == Side::Left {
-        R::new(head.right() - 14.0, head.y, 12.0, head.h)
-    } else {
-        R::new(head.x + 2.0, head.y, 12.0, head.h)
-    };
-    out.icon(grip, Icon::Grip, 12.0, th.separator);
+        if beside.is_none() {
+            let b = R::new(head.right() - 20.0 * px, head.y, 20.0 * px, head.h);
+            out.icon(b, Icon::DockChevronsRight, DOCK_CHEVRON, th.icon_disabled);
+            out.hit(b, collapse);
+        }
+        out.icon(R::new(head.x, head.y, 17.0 * px, head.h), Icon::Grip, 12.0, th.icon_disabled);
+    }
     let m = ui.work.metrics();
     for (i, (booth_r, split)) in layout::booths(col, r, &m).into_iter().enumerate() {
         let Some(booth) = col.booths.get(i) else { continue };
@@ -1743,6 +1832,28 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     }
 }
 
+/// The dock headers' chevrons' size (units): their ink 13 x 12 px at 150 %, as measured.
+const DOCK_CHEVRON: f32 = 16.0;
+
+/// The desktop's right strip's header: the dock beside it's single chevron 13 px in from the strip's
+/// header's left and its double one 11 px in from its right (measured at 150 %), both pointing out while the
+/// dock is open, in while it is collapsed; each collapses or opens that dock.
+fn strip_chevrons(out: &mut Out, side: Side, dock: u8, collapsed: bool, head: R, th: &Theme) {
+    let px = 1.0 / 1.5;
+    let hit = Hit::Collapse { side, col: dock };
+    let (one, two) = if collapsed {
+        (Icon::DockChevronLeft, Icon::DockChevronsLeft)
+    } else {
+        (Icon::DockChevronRight, Icon::DockChevronsRight)
+    };
+    let a = R::new(head.x + 5.0 * px, head.y, 16.0 * px, head.h);
+    out.icon(a, one, DOCK_CHEVRON, th.icon_disabled);
+    out.hit(a, hit);
+    let b = R::new(head.right() - 22.0 * px, head.y, 22.0 * px, head.h);
+    out.icon(b, two, DOCK_CHEVRON, th.icon_disabled);
+    out.hit(b, hit);
+}
+
 /// A booth's tab row; returns the room left for its palette.
 #[allow(clippy::too_many_arguments)]
 fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Booth, r: R, th: &Theme) -> R {
@@ -1757,6 +1868,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     match booth.tabs.get(booth.front) {
         Some(&layout::Palette::ToolGroup) => out.hit(menu, Hit::MenuTitle(GROUP_MENU)),
         Some(&layout::Palette::Layer) => out.hit(menu, Hit::MenuTitle(LAYER_MENU)),
+        Some(&layout::Palette::SubView) => out.hit(menu, Hit::MenuTitle(SUB_MENU)),
         _ => {}
     }
     let mut x = row.x + 33.0 * px;

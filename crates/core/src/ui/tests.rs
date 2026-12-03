@@ -1895,6 +1895,140 @@ fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
 }
 
 #[test]
+fn the_sub_views_menu_runs_its_lines_as_measured() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::SubView);
+    // empty: the picture's lines greyed, Import and the eyedropper switch not
+    let items = build::menu_items(&r.ui, &r.e, SUB_MENU);
+    let at = |items: &[menus::Item], label: &str| {
+        items.iter().position(|it| it.label == label).unwrap_or_else(|| panic!("{label}"))
+    };
+    let labels: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        &labels[..6],
+        [
+            "Rotate/Flip",
+            "Zoom In",
+            "Zoom Out",
+            "Fit to Navigator",
+            "Switch to the eyedropper automatically",
+            "Show color picker circle when using a pen"
+        ]
+    );
+    assert!(!items[at(&items, "Zoom In")].enabled && items[at(&items, "Import...")].enabled);
+    // the menu mark on the Sub View's tab row opens it; Import asks the app for a picture
+    r.click(Hit::MenuTitle(SUB_MENU));
+    let i = at(&items, "Import...") as u8;
+    r.click(Hit::MenuItem(i, None));
+    assert!(r.ui.take_requests().contains(&UiRequest::OpenPicture));
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 8, 8);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().expect("header");
+        wr.write_image_data(&[200u8; 8 * 8 * 3]).expect("data");
+    }
+    assert!(r.ui.add_sub_view_picture(&mut r.e, "one.png", png));
+    // Rotate/Flip > Rotate 180, then Flip Horizontal ticked
+    let items = build::menu_items(&r.ui, &r.e, SUB_MENU);
+    let i = at(&items, "Rotate/Flip");
+    let j = at(&items[i].sub, "Rotate 180°") as u8;
+    r.click(Hit::MenuTitle(SUB_MENU));
+    r.click(Hit::MenuItem(i as u8, None));
+    r.click(Hit::MenuItem(i as u8, Some(j)));
+    assert!((r.ui.sub_view.angle.abs() - 180.0).abs() < 1e-3);
+    let k = at(&items[i].sub, "Flip Horizontal") as u8;
+    r.click(Hit::MenuTitle(SUB_MENU));
+    r.click(Hit::MenuItem(i as u8, None));
+    r.click(Hit::MenuItem(i as u8, Some(k)));
+    assert!(r.ui.sub_view.flip_h);
+    let items = build::menu_items(&r.ui, &r.e, SUB_MENU);
+    assert!(items[at(&items, "Rotate/Flip")].sub[k as usize].checked);
+    assert!(items[at(&items, "Zoom In")].enabled && !items[at(&items, "To next image")].enabled);
+}
+
+#[test]
+fn the_image_lists_checkboxes_pick_pictures_to_clear() {
+    // measured: the foot's first button shows a checkbox on each picture (the one in view ticked),
+    // Select all ticks them all, Import greys, Clear takes the ticked ones away
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::SubView);
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 8, 8);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().expect("header");
+        wr.write_image_data(&[90u8; 8 * 8 * 3]).expect("data");
+    }
+    for name in ["a.png", "b.png", "c.png"] {
+        assert!(r.ui.add_sub_view_picture(&mut r.e, name, png.clone()));
+    }
+    r.click(Hit::Act(Action::SubList));
+    assert!(r.find(Hit::SubCheck(0)).is_none() && r.find(Hit::Act(Action::SubCheckAll)).is_none());
+    let imports = |r: &mut Rig| {
+        r.frame();
+        r.ui.hits.iter().filter(|h| h.1 == Hit::Act(Action::SubImport)).count()
+    };
+    let before = imports(&mut r);
+    r.click(Hit::Act(Action::SubChecking));
+    assert_eq!(r.ui.sub_view.checked, vec![false, false, true]);
+    // (the palette's own Import button stays; the list's foot's greys)
+    assert!(imports(&mut r) + 1 == before && r.ui.sub_view.list_open);
+    r.click(Hit::SubCheck(0));
+    r.click(Hit::SubCheck(2));
+    assert_eq!(r.ui.sub_view.checked, vec![true, false, false]);
+    let (second, shown) = (r.ui.sub_view.pictures[1].clone(), r.ui.sub_view.pictures[2].clone());
+    r.click(Hit::Act(Action::SubClear));
+    assert_eq!(r.ui.sub_view.pictures, vec![second, shown.clone()]);
+    assert_eq!(r.ui.sub_view.picture(), Some(&shown), "the picture in view stays");
+    r.click(Hit::Act(Action::SubCheckAll));
+    assert_eq!(r.ui.sub_view.checked, vec![true, true]);
+    r.click(Hit::Act(Action::SubClear));
+    assert!(r.ui.sub_view.pictures.is_empty() && !r.ui.sub_view.list_open);
+}
+
+#[test]
+fn the_dock_headers_carry_their_chevrons_as_measured() {
+    // measured at 150 %: the right dock's header only its grip; the desktop's right strip a single
+    // chevron and a double one, both pointing out; each left column a double chevron, the tool
+    // group's column a single one too
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1492.5, 1.5, [0.0; 4]);
+    let f = r.frame();
+    let glyphs: Vec<(Icon, f32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { x, y, w, icon, .. } if *y < 45.0 => Some((*icon, (x + w / 2.0) * 1.5)),
+            _ => None,
+        })
+        .collect();
+    let at = |icon: Icon| glyphs.iter().filter(|(i, _)| *i == icon).map(|(_, x)| *x).collect::<Vec<f32>>();
+    let one = at(Icon::DockChevronRight);
+    let two = at(Icon::DockChevronsRight);
+    assert_eq!(one.len(), 1, "{glyphs:?}");
+    assert_eq!(two.len(), 1, "{glyphs:?}");
+    assert!((one[0] - 2505.0).abs() < 3.0 && (two[0] - 2549.0).abs() < 3.0, "{one:?} {two:?}");
+    assert!(at(Icon::ChevronsLeft).is_empty() && at(Icon::ChevronsRight).is_empty());
+    let left = at(Icon::DockChevronsLeft);
+    assert!(left.len() >= 3 && left.iter().any(|x| (x - 10.0).abs() < 3.0), "{left:?}");
+    assert_eq!(at(Icon::DockChevronLeft).len(), 1);
+    // the right strip's double chevron collapses the dock beside it, then points in
+    let hit = r.ui.hits.iter().rev().find(|(rr, _)| rr.contains(2549.0 / 1.5, 34.0)).map(|h| h.1);
+    let Some(Hit::Collapse { side: Side::Right, col }) = hit else { panic!("{hit:?}") };
+    // (presses come in screen pixels: 1.5 a unit here)
+    let (cx, cy) = r.find(Hit::Collapse { side: Side::Right, col }).expect("shown");
+    assert!(r.click_at(cx * 1.5, cy * 1.5));
+    assert!(r.ui.work.right[usize::from(col)].collapsed && !r.ui.work.right[usize::from(col)].booths.is_empty());
+    let f = r.frame();
+    assert!(
+        f.shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::DockChevronsLeft, x, .. } if *x * 1.5 > 2500.0))
+    );
+}
+
+#[test]
 fn the_left_column_stands_as_measured() {
     // the reference's window at 150 %: 2560 x 1492 px of client area (px below)
     let mut r = Rig::new(LayoutKind::Desktop);

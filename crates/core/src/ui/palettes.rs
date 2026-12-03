@@ -1757,19 +1757,37 @@ pub(super) fn sub_view_list(out: &mut Out, ui: &mut Ui, anchor: R, th: &Theme) {
             ui.images.provide(id, v, crate::subview::SubView::thumbnail(p, tw));
         }
         out.image(cell, id, v);
-        let tab = R::new(cell.x, cell.y, 20.0, 15.0);
-        out.rect_a(tab, with_alpha(0x000000, 0.55), 0.0);
-        out.text(tab, format!("{:02}", i + 1), TEXT, th.text, Align::Centre);
         out.hit(cell, Hit::SubThumb(i.min(255) as u8));
+        if ui.sub_view.checking {
+            // measured at 150 %: a 30 px box at the picture's top-left, `#585858` in a `#7B7B7B`
+            // rim, its tick `#DADADA`
+            let b = R::new(cell.x, cell.y, 20.0, 20.0);
+            out.rect(b, 0x585858);
+            out.outline(b, 0x7B7B7B, 1.0 / 1.5, 0.0);
+            if ui.sub_view.checked.get(i).copied().unwrap_or(false) {
+                out.icon(b, Icon::Check, 14.0, 0xDADADA);
+            }
+            out.hit(b, Hit::SubCheck(i.min(255) as u8));
+        } else {
+            let tab = R::new(cell.x, cell.y, 20.0, 15.0);
+            out.rect_a(tab, with_alpha(0x000000, 0.55), 0.0);
+            out.text(tab, format!("{:02}", i + 1), TEXT, th.text, Align::Centre);
+        }
     }
+    // the foot (measured): the checkboxes' switch (lit `#7A87A1` while on), Select all (with the
+    // checkboxes), Import (without them), Clear
+    let checking = ui.sub_view.checking;
     let icons = [
-        (Icon::SelectCheck, None),
-        (Icon::Check, None),
-        (Icon::Open, Some(Action::SubImport)),
+        (Icon::SelectCheck, Some(Action::SubChecking)),
+        (Icon::Check, checking.then_some(Action::SubCheckAll)),
+        (Icon::Open, (!checking).then_some(Action::SubImport)),
         (Icon::Delete, Some(Action::SubClear)),
     ];
     for (k, (icon, action)) in icons.into_iter().enumerate() {
         let b = R::new(foot.x + 4.0 + k as f32 * 26.0, foot.y, 24.0, foot.h);
+        if k == 0 && checking {
+            out.rect(R::new(b.x - 1.0, b.y, 25.3, b.h), 0x7A87A1);
+        }
         out.icon(b, icon, SMALL_ICON, if action.is_some() { th.icon } else { th.icon_disabled });
         if let Some(a) = action {
             out.hit(b, Hit::Act(a));

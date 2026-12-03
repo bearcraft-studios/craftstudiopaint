@@ -249,6 +249,8 @@ pub(crate) const DOC_MENU: u8 = 102;
 pub(crate) const GROUP_MENU: u8 = 103;
 /// The layer palette's menu (its tab row's menu mark).
 pub(crate) const LAYER_MENU: u8 = 104;
+/// The Sub View's menu (its tab row's menu mark).
+pub(crate) const SUB_MENU: u8 = 105;
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
@@ -1452,7 +1454,16 @@ impl Ui {
         if self.sub_view.list_open
             && !matches!(
                 hit,
-                Hit::SubThumb(_) | Hit::Block | Hit::Act(Action::SubList | Action::SubImport | Action::SubClear)
+                Hit::SubThumb(_)
+                    | Hit::SubCheck(_)
+                    | Hit::Block
+                    | Hit::Act(
+                        Action::SubList
+                            | Action::SubImport
+                            | Action::SubClear
+                            | Action::SubChecking
+                            | Action::SubCheckAll
+                    )
             )
         {
             self.sub_view.list_open = false;
@@ -1463,6 +1474,7 @@ impl Ui {
                     e.mark_settings_changed();
                 }
             }
+            Hit::SubCheck(i) => self.sub_view.toggle_check(usize::from(i)),
             Hit::Act(a) => self.act(e, t, a),
             Hit::Tool(i) => self.select_slot(e, t, i),
             Hit::MainColour => self.set_sub_active(e, false),
@@ -1904,6 +1916,10 @@ impl Ui {
             Action::SubRotateLeft => self.sub_view.turn(-crate::subview::TURN_STEP),
             Action::SubRotateRight => self.sub_view.turn(crate::subview::TURN_STEP),
             Action::SubResetRotation => self.sub_view.reset_turn(),
+            Action::SubTurnTo(deg) => {
+                let now = self.sub_view.angle;
+                self.sub_view.turn(f32::from(deg) - now);
+            }
             Action::SubFlipHorizontal | Action::SubFlipVertical => {
                 self.sub_view.flip(a == Action::SubFlipHorizontal);
             }
@@ -1927,8 +1943,20 @@ impl Ui {
                 self.open_sub_view_picture = self.sub_view.picture().is_some();
             }
             Action::SubClear => {
-                self.sub_view.clear();
+                // with the image list's checkboxes showing, the ticked pictures (measured: the foot's
+                // Clear); else the one shown
+                if self.sub_view.list_open && self.sub_view.checking {
+                    self.sub_view.clear_checked();
+                } else {
+                    self.sub_view.clear();
+                }
                 e.mark_settings_changed();
+            }
+            Action::SubChecking => self.sub_view.toggle_checking(),
+            Action::SubCheckAll => {
+                if self.sub_view.checking {
+                    self.sub_view.check_all();
+                }
             }
             Action::Zoom200 => {
                 let c = e.view_centre();
