@@ -436,6 +436,10 @@ pub struct PreviewShape {
     pub spray_gap: f32,
     /// A spray's particles keep the plain cap's scale even when linked to the brush's size.
     pub spray_plain_particles: bool,
+    /// Brushes that lay paint while blending colours draw with their blending, on the clear picture
+    /// (off: measured, the round blending brush's row is solid where blending on a clear layer would
+    /// leave it faint; a knob for the probe).
+    pub mixing: bool,
 }
 
 /// A sub tool row's stroke (measured: the middle 94.5 px from the row's left and 17 px down as
@@ -459,6 +463,7 @@ pub const ROW_STROKE: PreviewShape = PreviewShape {
     speed_start: PREVIEW_SPEED_START,
     spray_gap: 1.0,
     spray_plain_particles: false,
+    mixing: false,
 };
 /// The tool settings band's stroke (measured: centred, its ends 122.5 px either side, 12.3 px
 /// high, a period of 201.5 px, capped at 31.6 px; pressed and drawn as a row's).
@@ -477,6 +482,7 @@ pub const BAND_STROKE: PreviewShape = PreviewShape {
     speed_start: PREVIEW_SPEED_START,
     spray_gap: 1.0,
     spray_plain_particles: false,
+    mixing: false,
 };
 /// A sub tool row's preview area, units: 191 x 35 px at 150 % (measured: the preview cache's area,
 /// in pixels; the strokes are cut there).
@@ -520,10 +526,15 @@ fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32) -> B
     s.texture.scale = settings.texture.scale;
     s.dual.texture.scale = settings.dual.texture.scale;
     // erasers and blending tools show their shape as a plain stroke like the rest (measured: their
-    // rows white strokes too), so no erasing or mixing on the picture; the colour stays the one
-    // asked for (measured: white whatever the main colour, so no colour jitter either)
+    // rows white strokes too, the round blending brush's solid), so no erasing or blending on the
+    // picture unless the shape asks for it; the colour stays the one asked for (measured: white
+    // whatever the main colour, so no colour jitter either)
     s.ink.blend = craftstudiopaint_engine::subtool::BlendMode::Normal;
-    s.ink.mixing = craftstudiopaint_engine::subtool::ColourMixing::None;
+    let lays_paint = settings.ink.mixing == craftstudiopaint_engine::subtool::ColourMixing::Blend
+        && settings.ink.paint_density > 0.0;
+    if !(shape.mixing && lays_paint) {
+        s.ink.mixing = craftstudiopaint_engine::subtool::ColourMixing::None;
+    }
     s.jitter = craftstudiopaint_engine::subtool::ColourJitter::off();
     s
 }
@@ -774,6 +785,7 @@ mod probe {
         shape.speed_start = num("PROBE_SPEED_START").unwrap_or(shape.speed_start);
         shape.spray_gap = num("PROBE_GAP").unwrap_or(shape.spray_gap);
         shape.spray_plain_particles = num("PROBE_PLAIN").map_or(shape.spray_plain_particles, |v| v > 0.5);
+        shape.mixing = num("PROBE_MIX").map_or(shape.mixing, |v| v > 0.5);
         shape.mid_y = num("PROBE_MIDY").unwrap_or(shape.mid_y);
         shape.mid_x = num("PROBE_MIDX").unwrap_or(shape.mid_x);
         let d = 1.5;

@@ -6,10 +6,11 @@ use super::draw::R;
 
 /// The menu bar's height.
 pub const MENU_BAR: f32 = 24.0;
-/// The command bar's height and a button's width, and the line under the bar.
-pub const COMMAND_BAR: f32 = 31.0;
+/// The command bar's height and a button's width, and the line under the bar (measured at 150 %: the
+/// bar 47 px with its 1 px top line, the line under it 2 px, the canvas window from 85 px).
+pub const COMMAND_BAR: f32 = 47.0 / 1.5;
 pub const COMMAND_BUTTON: f32 = 42.0;
-pub const COMMAND_LINE: f32 = 1.0;
+pub const COMMAND_LINE: f32 = 4.0 / 3.0;
 /// A column's header (collapse button, grip) and the line under it.
 pub const HEADER: f32 = 20.0;
 pub const HEADER_LINE: f32 = 1.0;
@@ -96,6 +97,8 @@ pub struct Metrics {
     pub slot: f32,
     pub slot_square: f32,
     pub slot_line: f32,
+    /// The room before each of the tool palette's three separator lines, and before its foot.
+    pub slot_gaps: [f32; 4],
     /// A tool settings row without a slider, and one with.
     pub settings_row: f32,
     pub settings_slider_row: f32,
@@ -126,11 +129,15 @@ impl Metrics {
                 command_drop: 20.0,
                 command_gap: 8.0,
                 tab_row: TAB_ROW,
-                tool_column: 42.0,
+                // measured at 150 %: the tool palette 64 px wide, its slots 56 px apart, the chosen
+                // square 55 px, the separator lines 52 px long with 1, 7 and 3 px before them and 7
+                // px before the foot
+                tool_column: 64.0 / 1.5,
                 slider_column: 42.0,
-                slot: 38.0,
-                slot_square: 37.0,
-                slot_line: 35.0,
+                slot: 56.0 / 1.5,
+                slot_square: 55.0 / 1.5,
+                slot_line: 52.0 / 1.5,
+                slot_gaps: [1.0 / 1.5, 7.0 / 1.5, 3.0 / 1.5, 7.0 / 1.5],
                 settings_row: 98.0 / 3.0,
                 settings_slider_row: 98.0 / 3.0,
                 nav_preview: 150.0,
@@ -155,6 +162,7 @@ impl Metrics {
                 slot: 38.2 / 1.5,
                 slot_square: 37.0 / 1.5,
                 slot_line: 50.0 / 1.5,
+                slot_gaps: [0.0; 4],
                 settings_row: 43.0 / 1.5,
                 settings_slider_row: 98.0 / 3.0,
                 nav_preview: 162.0,
@@ -347,7 +355,8 @@ impl Workspace {
                 size,
                 left: vec![
                     Column::new(m.tool_column, vec![Booth::new(&[Palette::Tool], None)]),
-                    tool_group_column(209.0),
+                    // measured: the slider strip from 416 px at 150 % with the tool palette 64 px wide
+                    tool_group_column(if size == InterfaceSize::Touch { 209.0 - 1.0 / 1.5 } else { 209.0 }),
                     Column::new(m.slider_column, vec![Booth::new(&[Palette::ToolSlider], None)]),
                 ],
                 right: vec![
@@ -480,7 +489,9 @@ pub fn frame(w: &Workspace, area: R, tabs: bool) -> Frame {
     let mut right = Vec::new();
     for col in &w.right {
         let (c, r) = rest.split_right(col.shown_width(&m));
-        let (s, r) = r.split_right(SPLITTER);
+        // measured: no splitter beside the desktop's empty strip, the column next to it straight on
+        let gap = if col.collapsed && col.booths.is_empty() { 0.0 } else { SPLITTER };
+        let (s, r) = r.split_right(gap);
         right.push((c, s));
         rest = r;
     }
@@ -534,8 +545,10 @@ mod tests {
         let f = frame(&w, R::new(0.0, 0.0, 1707.0, 1019.0), false);
         assert_eq!(f.menu_bar, R::new(0.0, 0.0, 1707.0, MENU_BAR));
         // tool palette, tool group column, tool slider strip
-        let widths: Vec<f32> = f.left.iter().map(|(c, _)| c.w).collect();
-        assert_eq!(widths, vec![42.0, 209.0, 42.0]);
+        let widths: Vec<f32> = f.left.iter().map(|(c, _)| c.w * 1.5).collect();
+        for (got, want) in widths.iter().zip([64.0, 312.5, 63.0]) {
+            assert!((got - want).abs() < 1e-3, "{widths:?}");
+        }
         // the canvas column starts after them and their splitters, under the command bar
         assert!((f.command_bar.x - (293.0 + 3.0 * SPLITTER)).abs() < 1e-3);
         assert_eq!((f.command_bar.y, f.command_bar.h), (MENU_BAR, COMMAND_BAR));
@@ -543,8 +556,9 @@ mod tests {
         // the strip at the right edge, then the 240-unit dock
         assert!((f.right[0].0.x - (1707.0 - STRIP)).abs() < 1e-3 && f.right[0].0.w == STRIP);
         assert_eq!(f.right[1].0.w, 240.0);
-        assert!((f.vscroll.right() - (1707.0 - STRIP - 240.0 - 2.0 * SPLITTER)).abs() < 1e-3);
-        assert_eq!(f.bottom_bar.bottom(), 1019.0);
+        // (no splitter beside the empty strip: measured)
+        assert!((f.vscroll.right() - (1707.0 - STRIP - 240.0 - SPLITTER)).abs() < 1e-3);
+        assert!((f.bottom_bar.bottom() - 1019.0).abs() < 1e-3);
         assert!(w.shows(Palette::Navigator) && w.shows(Palette::ToolGroup) && !w.shows(Palette::ToolSettings));
     }
 

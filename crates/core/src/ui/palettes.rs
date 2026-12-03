@@ -61,8 +61,10 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolEyedropper, "Eyedropper", None, ToolMode::Eyedropper, false),
 ];
 
-/// The room a separator between the tool palette's groups takes, units.
+/// The room a separator line between the tool palette's groups takes, units (measured 2 px).
 const SLOT_SEPARATOR: f32 = 4.0 / 3.0;
+/// The line inside the chosen tool's square (measured `#222222`).
+const CHOSEN_LINE: u32 = 0x222222;
 
 /// The view tools' and the eyedropper's sub tools.
 const MOVE_SUBS: [(&str, ToolMode, Icon); 3] = [
@@ -243,13 +245,24 @@ fn scroll_track(view: R) -> R {
 const SCROLL_TRACK_SPACE: f32 = 26.0 / 3.0;
 
 /// The main and sub colour icons, the main one's middle at (x, y); the clear colour's chip under
-/// them.
-fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, x: f32, y: f32, th: &Theme) {
+/// them (measured at 150 %: the main colour's disc 19.75 px in radius, the sub colour's 14.5 px with
+/// its middle 18 px right of and 15 px under the main one's; a ring round each 5.5 px out from its
+/// disc, 4 px of the focus colour for the colour in use, 1.5 px of grey for the other; the chip a pill
+/// 54 x 23 px outlined in grey, its middle 6 px right of and 47.5 px under the main disc's, holding a
+/// white and grey checker 45 x 13 px, six cells across and two down); `scale` makes all but the
+/// rings' widths smaller (measured: the colour wheel's main disc 17 px in radius, its rings as wide).
+fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), scale: f32, th: &Theme) {
     let (main, sub) = ui.shown_colours(e);
-    let (mr, sr) = (11.5, 8.0);
-    let (sx, sy) = (x + 8.5, y + 8.5);
+    let ring_px = 1.0 / 1.5;
+    let px = ring_px * scale;
+    let (mr, sr) = (19.75 * px, 14.5 * px);
+    let (sx, sy) = (x + 18.0 * px, y + 15.0 * px);
     let draw_disc = |out: &mut Out, cx: f32, cy: f32, r: f32, c: Rgba, active: bool| {
-        out.disc(cx, cy, r + 1.5, if active { th.focus } else { th.separator });
+        let px = ring_px;
+        let outer = r + 5.5 * px;
+        let (ring, width) = if active { (th.focus, 4.0 * px) } else { (TOOL_LINE, 1.5 * px) };
+        out.disc(cx, cy, outer, ring);
+        out.disc(cx, cy, outer - width, th.bar);
         out.disc(cx, cy, r, c.rgb_hex());
     };
     // the one in use in front
@@ -263,30 +276,56 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, x: f32, y: f32, th: &Theme) 
     out.hit(R::new(x - mr, y - mr, 2.0 * mr, 2.0 * mr), Hit::MainColour);
     // the sub colour's part showing below and right of the main one's
     out.hit(R::new(sx - sr * 0.2, sy - sr * 0.2, sr * 1.2, sr * 1.2), Hit::SubColour);
-    let chip = R::new(x - 11.0, y + 19.0, 28.0, 9.0);
-    out.round(chip, th.icon, 4.5);
-    out.clip(chip.inset(1.5));
-    out.checker(chip.inset(1.5), 3.0, 0xFFFFFF, 0x9A9A9A);
-    out.unclip();
+    let (cx, cy) = (x + 6.0 * px, y + 47.5 * px);
+    let chip = R::new(cx - 27.2 * px, cy - 11.5 * px, 54.4 * px, 23.0 * px);
+    out.outline(chip, TOOL_LINE, 1.3 * ring_px, chip.h / 2.0);
+    let inner = R::new(cx - 22.5 * px, cy - 6.5 * px, 45.0 * px, 13.0 * px);
+    out.round(inner, 0xFFFFFF, inner.h / 2.0);
+    let (cell_w, cell_h) = (inner.w / 6.0, inner.h / 2.0);
+    for row in 0..2u8 {
+        for col in 0..6u8 {
+            if (row + col) % 2 == 1 {
+                // a grey cell: the pill's own shape cut to the cell, so the ends stay round
+                out.clip(R::new(inner.x + f32::from(col) * cell_w, inner.y + f32::from(row) * cell_h, cell_w, cell_h));
+                out.round(inner, CHIP_GREY, inner.h / 2.0);
+                out.unclip();
+            }
+        }
+    }
 }
+
+/// The colour wheel's colour icons against the tool palette's (measured: discs 17 against 19.75 px).
+const WHEEL_ICONS: f32 = 17.0 / 19.75;
+
+/// The tool palette's separator lines, the other colour's ring and the chip's outline (measured
+/// `#727272`).
+const TOOL_LINE: u32 = 0x727272;
+/// The clear colour chip's grey cells (measured `#7F7F7F`).
+const CHIP_GREY: u32 = 0x7F7F7F;
 
 fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
     let m = ui.work.metrics();
     let (slot_h, square_s) = (m.slot, m.slot_square);
-    let content: f32 =
-        SLOTS.iter().map(|s| slot_h + if s.group_end { SLOT_SEPARATOR } else { 0.0 }).sum::<f32>() + 60.0;
+    let gaps = m.slot_gaps;
+    let content: f32 = SLOTS.iter().map(|s| slot_h + if s.group_end { SLOT_SEPARATOR } else { 0.0 }).sum::<f32>()
+        + gaps.iter().sum::<f32>()
+        + 60.0;
     let offset = scroll_list(out, ui, ScrollId::Tools, r, content, th);
     let mut y = r.y - offset;
     let cx = r.x + (r.w - if content > r.h { 8.0 } else { 0.0 }) / 2.0;
+    // measured at 150 %: the chosen square 1 px under its slot's top, half a pixel right of the middle
+    let px = 1.0 / 1.5;
+    let mut separators = 0;
     for (i, s) in SLOTS.iter().enumerate() {
         let cell = R::new(r.x, y, r.w, slot_h);
-        let square = R::new(cx - square_s / 2.0, y + (slot_h - square_s) / 2.0, square_s, square_s);
+        let square = R::new(cx + 0.5 * px - square_s / 2.0, y + (slot_h - square_s).min(px), square_s, square_s);
         let available = s.tool.is_some() || s.mode != ToolMode::Draw;
         let hit = Hit::Tool(i as u8);
         if ui.slot == i as u8 {
+            // measured: the chosen colour with a dark line 1 px inside its edge
             out.rect(square, th.chosen_row);
-            out.outline(square, th.focus, 1.0, 0.0);
+            out.outline(square.inset(px), CHOSEN_LINE, px, 0.0);
         } else if available && ui.hover == Some(hit) {
             out.rect(square, th.hover);
         }
@@ -307,13 +346,19 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         y += slot_h;
         if s.group_end {
-            out.hline(cx - m.slot_line / 2.0, cx + m.slot_line / 2.0, y, th.separator);
+            y += gaps.get(separators).copied().unwrap_or(0.0);
+            separators += 1;
+            // measured: 2 px tall, from 7 px in
+            let x0 = cx + px - m.slot_line / 2.0;
+            out.rect(R::new(x0, y, m.slot_line, SLOT_SEPARATOR), TOOL_LINE);
             y += SLOT_SEPARATOR;
         }
     }
-    // the colours at the foot
+    y += gaps.get(3).copied().unwrap_or(0.0);
+    // the colours at the foot (measured: the main colour's middle 25.5 px in and 24.5 px under the
+    // foot's top)
     out.rect(R::new(r.x, y, r.w, (r.bottom() - y).max(0.0) + 400.0), th.bar);
-    colour_icons(out, ui, e, cx - 4.0, y + 17.0, th);
+    colour_icons(out, ui, e, (r.x + 25.5 * px, y + 24.5 * px), 1.0, th);
     let _ = e;
 }
 
@@ -1096,7 +1141,7 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let (mx, my) = (square.x + s * square.w, square.y + (1.0 - val) * square.h);
     out.ring(mx, my, 4.5, 0x000000, 1.0);
     out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
-    colour_icons(out, ui, e, r.x + 15.7, r.bottom() - 39.3, th);
+    colour_icons(out, ui, e, (r.x + 15.7, r.bottom() - 39.3), WHEEL_ICONS, th);
     // the colour space switch at the bottom right (measured; not built: greyed)
     let switch = R::new(r.right() - 26.0, r.bottom() - 26.0, 22.0, 22.0);
     out.ring(switch.x + 11.0, switch.y + 11.0, 7.3, th.icon_disabled, 1.0);
@@ -1888,39 +1933,40 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             }
         }
     }
+    // measured at 150 %: the list straight under the rows above (no line), its first row 1 px down,
+    // rows 49 px with a 2 px line under each, the 12 px scroll track always shown
     let list_top = r.y + 2.0 + 3.0 * pitch;
-    out.hline(r.x, r.right(), list_top, th.splitter);
-    let view = R::new(r.x, list_top + 1.0, r.w, (r.bottom() - list_top - 1.0).max(0.0));
+    let view = R::new(r.x, list_top, r.w, (r.bottom() - list_top).max(0.0));
     out.rect(view, th.list);
+    let track = scroll_track(view);
+    out.rect(track, th.scroll_track);
     let row_h = ui.work.metrics().layer_row;
     // the rows and the paper's (none without paper: measured)
     let n = p.rows.len() + usize::from(doc.paper.present);
     out.clip(view);
-    let offset = scroll_list(out, ui, ScrollId::Layers, view, n as f32 * row_h, th);
-    let w = view.w - if n as f32 * row_h > view.h { 8.0 } else { 0.0 };
-    let mut y = view.y - offset;
+    let offset = scroll_list(out, ui, ScrollId::Layers, view, n as f32 * row_h + LIST_LINE, th);
+    let w = track.x - view.x;
+    let mut y = view.y + LIST_LINE / 2.0 - offset;
     for row in &p.rows {
-        let rr = R::new(view.x, y, w, row_h - 2.0);
+        let rr = R::new(view.x, y, w, row_h - LIST_LINE);
         y += row_h;
         if rr.bottom() < view.y || rr.y > view.bottom() {
             continue;
         }
         let indent = row.depth as f32 * 12.0;
-        let body = R::new(rr.x + 46.0, rr.y, rr.w - 46.0, rr.h);
+        let body = R::new(rr.x + LAYER_BODY, rr.y, rr.w - LAYER_BODY, rr.h);
         // the row's own press first: its thumbnails, link mark and arrow come over it
         out.hit(R::new(body.x, rr.y, body.w, rr.h), Hit::LayerRow(row.id));
         if row.selected {
             out.rect(body, th.chosen_row);
         }
-        out.rect(R::new(rr.x, rr.bottom(), rr.w, 2.0), th.divider);
-        out.vline(rr.x + 24.0, rr.y, rr.bottom(), th.divider);
-        out.vline(rr.x + 46.0, rr.y, rr.bottom(), th.divider);
-        let eye = R::new(rr.x, rr.y, 24.0, rr.h);
+        layer_row_lines(out, rr, th);
+        let eye = R::new(rr.x, rr.y, LAYER_EYE, rr.h);
         if row.visible {
             out.icon(eye, Icon::Eye, 16.0, th.icon);
         }
         out.hit(eye, Hit::LayerEye(row.id));
-        let target = R::new(rr.x + 24.0, rr.y, 22.0, rr.h);
+        let target = R::new(rr.x + LAYER_EYE + LIST_LINE, rr.y, LAYER_TARGET, rr.h);
         let with = !row.selected && e.is_selected(row.id);
         let reference = doc.layer(row.id).is_some_and(|l| l.reference);
         if row.selected {
@@ -2101,15 +2147,15 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         && let Some(i) = p.rows.iter().position(|r| r.id == target)
     {
         use craftstudiopaint_engine::document::Drop;
-        let ty = view.y + i as f32 * row_h - offset;
-        let t = R::new(view.x, ty, w, row_h - 2.0);
+        let ty = view.y + LIST_LINE / 2.0 + i as f32 * row_h - offset;
+        let t = R::new(view.x, ty, w, row_h - LIST_LINE);
         match drop {
             Drop::Into => out.outline(t, LAYER_DROP, 2.0, 0.0),
             Drop::Above => out.rect(R::new(t.x, t.y - 2.0, t.w, 2.0), LAYER_DROP),
             Drop::Below => out.rect(R::new(t.x, t.bottom(), t.w, 2.0), LAYER_DROP),
         }
         if let Some(r) = p.rows.iter().find(|r| r.id == id) {
-            let ghost = R::new(view.x, py - row_h / 2.0, w, row_h - 2.0);
+            let ghost = R::new(view.x, py - row_h / 2.0, w, row_h - LIST_LINE);
             out.rect_a(ghost, 0x80606A80, 0.0);
             out.text(
                 R::new(ghost.x + 84.0, ghost.y + 16.0, ghost.w - 88.0, 16.0),
@@ -2125,24 +2171,44 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.unclip();
         return;
     }
-    let rr = R::new(view.x, y, w, row_h - 2.0);
-    out.rect(R::new(rr.x, rr.bottom(), rr.w, 2.0), th.divider);
-    out.vline(rr.x + 24.0, rr.y, rr.bottom(), th.divider);
-    out.vline(rr.x + 46.0, rr.y, rr.bottom(), th.divider);
-    let eye = R::new(rr.x, rr.y, 24.0, rr.h);
+    let rr = R::new(view.x, y, w, row_h - LIST_LINE);
+    layer_row_lines(out, rr, th);
+    let eye = R::new(rr.x, rr.y, LAYER_EYE, rr.h);
     if doc.paper.visible {
         out.icon(eye, Icon::Eye, 16.0, th.icon);
     }
     out.hit(eye, Hit::PaperEye);
     // its tick column's empty box (measured)
-    let tick = R::new(rr.x + 24.0 + (22.0 - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
+    let tick = R::new(
+        rr.x + LAYER_EYE + LIST_LINE + (LAYER_TARGET - TICK_BOX) / 2.0,
+        rr.y + (rr.h - TICK_BOX) / 2.0,
+        TICK_BOX,
+        TICK_BOX,
+    );
     out.outline(tick, th.tick_box, 4.0 / 3.0, 0.0);
-    let thumb = layer_thumb(rr.x + 50.0, rr);
+    let thumb = layer_thumb(rr.x + LAYER_BODY + 4.0, rr);
     out.rect(thumb, LAYER_THUMB_RIM);
     out.rect(thumb.inset(THUMB_RIM), doc.paper.colour.rgb_hex());
-    out.icon(R::new(thumb.right() + 2.0, rr.y, 18.0, rr.h), Icon::Paper, 15.0, th.icon);
-    out.text(R::new(thumb.right() + 22.0, rr.y + 10.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
+    // measured at 150 %: the paper's mark 25 px tall, 20 px after the thumbnail and 6 px under the
+    // row's top; its name 52 px after the thumbnail, low in the row
+    let px = 1.0 / 1.5;
+    out.icon(R::new(thumb.right() + 20.0 * px, rr.y + 6.0 * px, 25.0 * px, 25.0 * px), Icon::Paper, 16.3, th.icon);
+    out.text(R::new(thumb.right() + 52.0 * px, rr.y + 14.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
     out.unclip();
+}
+
+/// The layer rows' columns (measured at 150 %): the eye's 37 px, a 2 px line, the editing column's
+/// 33 px, a 2 px line, then the row's own part; a 2 px line under each row.
+const LAYER_EYE: f32 = 37.0 / 1.5;
+const LAYER_TARGET: f32 = 33.0 / 1.5;
+const LIST_LINE: f32 = 2.0 / 1.5;
+const LAYER_BODY: f32 = LAYER_EYE + LIST_LINE + LAYER_TARGET + LIST_LINE;
+
+/// A layer row's lines: under it, and after the eye and the editing columns.
+fn layer_row_lines(out: &mut Out, rr: R, th: &Theme) {
+    out.rect(R::new(rr.x, rr.bottom(), rr.w, LIST_LINE), th.divider);
+    out.rect(R::new(rr.x + LAYER_EYE, rr.y, LIST_LINE, rr.h), th.divider);
+    out.rect(R::new(rr.x + LAYER_EYE + LIST_LINE + LAYER_TARGET, rr.y, LIST_LINE, rr.h), th.divider);
 }
 
 /// A radio list's lines apart (measured 31 px at 150 %).

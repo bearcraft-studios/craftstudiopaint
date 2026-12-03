@@ -294,7 +294,8 @@ fn columns_collapse_resize_and_the_tablet_strip_opens_its_palettes() {
     let before = r.ui.canvas_rect();
     r.click(Hit::Collapse { side: Side::Left, col: 1 });
     let after = r.ui.canvas_rect();
-    assert!((before.x - after.x - (209.0 - layout::COLLAPSED)).abs() < 1e-3);
+    let group = r.ui.work.left.get(1).map_or(0.0, |c| c.width);
+    assert!((before.x - after.x - (group - layout::COLLAPSED)).abs() < 1e-3);
     r.click(Hit::Collapse { side: Side::Left, col: 1 });
     assert_eq!(r.ui.canvas_rect(), before);
     // dragging the splitter beside the right dock widens it
@@ -1857,6 +1858,50 @@ fn the_right_strip_stands_as_measured() {
     tops.sort_by(f32::total_cmp);
     assert_eq!(tops.len(), 4, "{tops:?}");
     assert!((tops[0] - 334.0).abs() <= 1.0 && (tops[3] - (334.0 + 3.0 * 61.0)).abs() <= 1.0, "{tops:?}");
+}
+
+#[test]
+fn the_tool_palette_and_the_layer_list_stand_as_measured() {
+    // the reference's window at 150 % (client px): the tool palette 64 px wide, its slots 56 px apart
+    // from 106, its separator lines at 163, 620 and 849 px with the slots after them from 165, 622 and
+    // 851; the layer list from 2133 px, its eye column 37 px, the row's own part from 74 px in, the
+    // first row 1 px under the list's top at 567, 49 px tall, rows 51 apart
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.0, 1492.0, 1.5, [0.0; 4]);
+    let px = |v: f32| v * 1.5;
+    let near = |got: f32, want: f32| (px(got) - want).abs() <= 1.0;
+    let pen = r.rect(Hit::Tool(1));
+    assert!(near(pen.y, 165.0) && near(pen.w, 64.0) && near(pen.h, 56.0), "{} {} {}", px(pen.y), px(pen.w), px(pen.h));
+    for (slot, top) in [(2u8, 221.0), (7, 165.0 + 6.0 * 56.0), (9, 622.0), (13, 851.0), (20, 851.0 + 7.0 * 56.0)] {
+        let t = r.rect(Hit::Tool(slot));
+        assert!(near(t.y, top), "slot {slot} at {} px, not {top}", px(t.y));
+    }
+    let f = r.frame();
+    let lines: Vec<f32> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if px(*x) < 64.0
+                    && (px(*w) - 52.0).abs() < 0.1
+                    && (px(*h) - 2.0).abs() < 0.1
+                    && *colour & 0xFF_FFFF == 0x727272 =>
+            {
+                Some(px(*y))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for (got, want) in lines.iter().zip([163.0, 620.0, 849.0]) {
+        assert!((got - want).abs() <= 1.0, "{lines:?}");
+    }
+    let id = r.e.layer();
+    let eye = r.rect(Hit::LayerEye(id));
+    assert!(near(eye.x, 2133.0) && near(eye.w, 37.0) && near(eye.y, 567.0) && near(eye.h, 49.0), "{eye:?}");
+    let row = r.rect(Hit::LayerRow(id));
+    assert!(near(row.x, 2133.0 + 74.0), "{} px", px(row.x));
+    assert!(near(r.rect(Hit::PaperEye).y, 567.0 + 51.0));
 }
 
 #[test]

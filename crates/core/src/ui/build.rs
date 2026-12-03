@@ -420,7 +420,14 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
         if open || ui.hover == Some(Hit::MenuTitle(i as u8)) {
             out.rect(R::new(r.x, r.y + TITLE_LIT.0, r.w, TITLE_LIT.1), if open { th.chosen } else { th.hover });
         }
-        out.text(R::new(r.x + TITLE_WORDS, r.y, r.w - TITLE_WORDS, r.h), title, TITLE_TEXT, th.text, Align::Left);
+        // measured: the words 1 px lower than the bar's middle puts them
+        out.text(
+            R::new(r.x + TITLE_WORDS, r.y + 1.0 / 1.5, r.w - TITLE_WORDS, r.h),
+            title,
+            TITLE_TEXT,
+            th.text,
+            Align::Left,
+        );
         out.hit(r, Hit::MenuTitle(i as u8));
     }
 }
@@ -707,6 +714,8 @@ const COMMANDS: [&[CommandButton]; 8] = [
 fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &Theme) {
     let m = ui.work.metrics();
     out.rect(bar, th.bar);
+    // measured at 150 %: a 1 px line along its top, under the menu bar, between the docks
+    out.rect(R::new(bar.x, bar.y, bar.w, 1.0 / 1.5), th.splitter);
     out.hit(bar, Hit::Block);
     out.clip(bar);
     let paintable = e.document().layer(e.layer()).is_some_and(|l| l.paintable());
