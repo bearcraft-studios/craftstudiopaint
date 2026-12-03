@@ -296,12 +296,17 @@ const HEIGHT_RISE: f32 = 9.5;
 const HEIGHT_PAPER: f32 = 0.75;
 const HEIGHT_SHIFT: f32 = 0.2;
 
+/// How far the texture's brightness moves the paper at its ends (fitted: the bleeding ink's paper at
+/// brightness 69 and contrast -71, inverted, holds its stroke to 0.847 at density 72, where a
+/// brightness taken whole would leave it white).
+const BRIGHTNESS_SHIFT: f32 = 0.41;
+
 /// The paper value with the texture's brightness and contrast (-100..100 each), inverted and
 /// emphasised as asked.
 pub fn adjust_paper(t: f32, brightness: f32, contrast: f32, invert: bool, emphasize: bool) -> f32 {
     let mut v = if invert { 1.0 - t } else { t };
     let k = if contrast >= 0.0 { 1.0 + contrast / 100.0 * 3.0 } else { 1.0 + contrast / 100.0 };
-    v = (v - 0.5) * k + 0.5 + brightness / 100.0;
+    v = (v - 0.5) * k + 0.5 + brightness / 100.0 * BRIGHTNESS_SHIFT;
     if emphasize {
         let x = v.clamp(0.0, 1.0);
         v = x * x * (3.0 - 2.0 * x);
@@ -353,8 +358,10 @@ pub fn dual(mode: DualMode, a: f32, d: f32) -> f32 {
         }
         DualMode::LinearBurn => a + d - 1.0,
         DualMode::HardMix => 2.0 * a + d - 1.0,
-        // the main stroke's rim doubled (measured; inside it, solid)
-        DualMode::LinearHeight => 2.0 * a,
+        // the main stroke doubled less the second brush's coverage (measured: the main stroke's rim
+        // doubled where the second brush doesn't reach, solid inside a full one; a main stroke held
+        // to 0.83 by its opacity falls to 0.66 under the second brush, its rim kept)
+        DualMode::LinearHeight => 2.0 * a - d,
     };
     v.clamp(0.0, 1.0)
 }
@@ -538,7 +545,8 @@ mod tests {
             assert_eq!(texture(m, 0.0, 1.0, 1.0), 0.0, "{m:?}");
         }
         assert_eq!(adjust_paper(0.2, 0.0, 0.0, true, false), 0.8);
-        assert!(adjust_paper(0.5, 50.0, 0.0, false, false) > 0.99);
+        // the brightness moves the paper by 0.41 of its value (fitted)
+        assert!((adjust_paper(0.5, 50.0, 0.0, false, false) - 0.705).abs() < 1e-3);
         assert!(adjust_paper(0.6, 0.0, 100.0, false, false) > 0.9);
     }
 
@@ -592,5 +600,26 @@ mod tests {
         assert!(oklab(corrected)[0] > oklab(mix([0.2, 0.0, 0.0], [0.0, 0.8, 0.0], 0.5, true, 0))[0]);
         let back = from_oklab(oklab([0.3, 0.6, 0.9]));
         assert!(back.iter().zip([0.3, 0.6, 0.9]).all(|(a, b)| (a - b).abs() < 1e-3), "{back:?}");
+    }
+
+    #[test]
+    fn the_height_mode_doubles_the_main_stroke_less_the_second() {
+        // measured: 0.827 under a full second brush 0.66 (2a - d); the rim, where the second brush
+        // doesn't reach, doubled (round 12's soft main)
+        assert!((dual(DualMode::LinearHeight, 0.827, 1.0) - 0.654).abs() < 1e-4);
+        assert!((dual(DualMode::LinearHeight, 0.3, 0.0) - 0.6).abs() < 1e-4);
+        assert_eq!(dual(DualMode::LinearHeight, 1.0, 1.0), 1.0);
+        assert_eq!(dual(DualMode::LinearHeight, 0.3, 0.9), 0.0);
+    }
+
+    #[test]
+    fn a_bright_paper_moves_by_part_of_its_brightness() {
+        // fitted: the bleeding ink's inverted cloud paper (0.518 inverted on average) at brightness
+        // 69 and contrast -71 sits at 0.7875, holding a multiplied stroke to 0.847 at density 72
+        let t = adjust_paper(0.482, 69.0, -71.0, true, false);
+        assert!((t - 0.7875).abs() < 0.01, "{t}");
+        assert!((texture(TextureMode::Multiply, 1.0, t, 0.72) - 0.847).abs() < 0.01);
+        // no brightness or contrast: as it is
+        assert!((adjust_paper(0.3, 0.0, 0.0, false, false) - 0.3).abs() < 1e-6);
     }
 }

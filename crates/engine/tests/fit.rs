@@ -326,6 +326,132 @@ fn dump_r17_lines() {
     }
 }
 
+/// The nineteenth round's runs on a 1600 x 1200 clear layer, black over white paper: lines from x 100
+/// to 1500 at 1000 px/s (y 120 pressed fully, 300 pressure rising from 0.02 to 1, 480 at 0.75, 660 at
+/// 0.5, 840 at 0.25, 1020 falling from 1 to 0.02) and dots along y 1140 (pressed 1, 0.6, 0.3); the
+/// leaves' sizes along y 150 (1), 400 (rising), 650 (0.5), 900 (1) and dots along y 1100. Each case as
+/// `r19_<name>.raw`; R19_ONLY (names, comma separated) limits them.
+#[test]
+#[ignore]
+fn dump_r19_lines() {
+    let Some(dir) = std::env::var_os("FIT_OUT") else { return };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    let only = std::env::var("R19_ONLY").unwrap_or_default();
+    let (w, h) = (1600u32, 1200u32);
+    type Change = fn(&mut BrushSettings);
+    let no_dual: Change = |s| s.dual.on = false;
+    let no_paper: Change = |s| s.texture.paper = None;
+    let flat_density: Change = |s| s.ink.paint_density_effector.on = 0;
+    let cases: Vec<(&str, &str, Vec<Change>)> = vec![
+        ("bleeding_ink", "Bleeding ink", vec![]),
+        ("bi_nodual", "Bleeding ink", vec![no_dual]),
+        ("bi_notex", "Bleeding ink", vec![no_paper]),
+        ("bi_nodual_notex", "Bleeding ink", vec![no_dual, no_paper]),
+        ("bi_nodual_notex_noop", "Bleeding ink", vec![no_dual, no_paper, |s| s.ink.opacity_effector.on = 0]),
+        ("bi_nodual_notex_nospray", "Bleeding ink", vec![no_dual, no_paper, |s| s.spray.on = false]),
+        ("gouache", "Gouache", vec![]),
+        ("dry_gouache", "Dry-brush gouache", vec![]),
+        ("fine_gouache", "Fine gouache brush", vec![]),
+        ("stipple", "Stipple", vec![]),
+        ("pastel", "Pastel", vec![]),
+        ("stars", "Stars", vec![]),
+        ("g_notex", "Gouache", vec![no_paper]),
+        ("g_notex_dflat", "Gouache", vec![no_paper, flat_density]),
+        ("g_notex_d100", "Gouache", vec![no_paper, flat_density, |s| s.ink.paint_density = 100.0]),
+        ("g_notex_d20", "Gouache", vec![no_paper, flat_density, |s| s.ink.paint_density = 20.0]),
+        ("l18", "Leaves", vec![|s| s.set_size_px(18.0)]),
+        ("l36", "Leaves", vec![|s| s.set_size_px(36.0)]),
+        ("l72", "Leaves", vec![|s| s.set_size_px(72.0)]),
+    ];
+    #[derive(Clone, Copy)]
+    enum P {
+        At(f32),
+        Up,
+        Down,
+    }
+    // each line's height and pressure, each press's place and pressure
+    type Lines = Vec<(f32, P)>;
+    type Dots = Vec<(f32, f32, f32)>;
+    for (name, ours, changes) in cases {
+        if !only.is_empty() && !only.split(',').any(|o| o == name) {
+            continue;
+        }
+        let mut s = sub_tool(ours);
+        for c in &changes {
+            c(&mut s);
+        }
+        let (lines, dots): (Lines, Dots) = if name.starts_with('l') {
+            (
+                vec![(150.0, P::At(1.0)), (400.0, P::Up), (650.0, P::At(0.5)), (900.0, P::At(1.0))],
+                vec![(400.0, 1100.0, 1.0), (800.0, 1100.0, 0.6), (1200.0, 1100.0, 1.0)],
+            )
+        } else {
+            (
+                vec![
+                    (120.0, P::At(1.0)),
+                    (300.0, P::Up),
+                    (480.0, P::At(0.75)),
+                    (660.0, P::At(0.5)),
+                    (840.0, P::At(0.25)),
+                    (1020.0, P::Down),
+                ],
+                vec![(400.0, 1140.0, 1.0), (800.0, 1140.0, 0.6), (1200.0, 1140.0, 0.3)],
+            )
+        };
+        let mut layer = Raster::new(w, h);
+        let mut seed = 7;
+        let mut draw = |layer: &mut Raster, pts: &[(f32, f32, f32)]| {
+            seed += 1;
+            let mut e = StrokeEngine::new(&s, Rgba::BLACK, Rgba::WHITE, 1.0, seed);
+            let mut p = StrokePaint::new(layer, &s, Rgba::BLACK, seed as u32);
+            for (i, &(x, y, pr)) in pts.iter().enumerate() {
+                let dabs = e.add(Sample::new(x, y, pr, f64::from(i as f32 / 200.0)));
+                p.paint(&dabs, layer);
+            }
+            let end = e.finish();
+            match end.redo {
+                Some(all) => {
+                    p.redo(&all, layer);
+                }
+                None => {
+                    p.paint(&end.more, layer);
+                }
+            }
+            p.finish(layer);
+        };
+        // a sample every 1/200 s at 1000 px/s, as the synthetic pen sent them
+        let n = 280usize;
+        for &(y, pr) in &lines {
+            let pts: Vec<(f32, f32, f32)> = (0..=n)
+                .map(|k| {
+                    let t = k as f32 / n as f32;
+                    let p = match pr {
+                        P::At(v) => v,
+                        P::Up => 0.02 + 0.98 * t,
+                        P::Down => 1.0 - 0.98 * t,
+                    };
+                    (100.0 + 1400.0 * t, y, p)
+                })
+                .collect();
+            draw(&mut layer, &pts);
+        }
+        for &(x, y, pr) in &dots {
+            draw(&mut layer, &[(x, y, pr), (x, y, pr)]);
+        }
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                // premultiplied over the white paper
+                let [r, g, b, a] = layer.pixel(x, y);
+                let over = |v: u8| (u16::from(v) + 255 - u16::from(a)).min(255) as u8;
+                out.extend_from_slice(&[over(r), over(g), over(b), 255]);
+            }
+        }
+        std::fs::write(dir.join(format!("r19_{name}.raw")), out).expect("written");
+    }
+}
+
 /// Every tip picture as `tip_<n>.raw` (128 x 128 grey, 255 paint), for looking at them.
 #[test]
 #[ignore]
@@ -337,5 +463,26 @@ fn dump_tips() {
         if let Some(t) = craftstudiopaint_engine::materials::tip_image(id) {
             std::fs::write(dir.join(format!("tip_{id}.raw")), t.pixels()).expect("written");
         }
+    }
+}
+
+/// Each paper's mean and spread over a 256 x 256 grid of pixels at 25 % scale, plain and inverted
+/// (printed; run by hand).
+#[test]
+#[ignore]
+fn paper_stats() {
+    for id in 0..craftstudiopaint_engine::materials::paper::COUNT as u16 {
+        let Some(p) = craftstudiopaint_engine::materials::paper_image(id) else { continue };
+        let (mut sum, mut sq, mut n) = (0.0f64, 0.0f64, 0.0f64);
+        for y in 0..256 {
+            for x in 0..256 {
+                let v = f64::from(p.sample(x as f32 * 4.0, y as f32 * 4.0));
+                sum += v;
+                sq += v * v;
+                n += 1.0;
+            }
+        }
+        let mean = sum / n;
+        println!("paper {id}: mean {mean:.3} sd {:.3}", (sq / n - mean * mean).max(0.0).sqrt());
     }
 }

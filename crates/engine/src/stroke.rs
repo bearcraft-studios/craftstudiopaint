@@ -561,9 +561,11 @@ struct Walker {
     order: Vec<usize>,
     rng: Random,
     previous: Option<(f32, f32)>,
-    /// The next dab's chances, drawn early when its gap needs them (measured: the gap follows
-    /// each dab's own size).
+    /// The next dab's chances, drawn early when its gap needs them before any dab is laid.
     pending: Option<[f32; 12]>,
+    /// The chances of the dab laid last: the gap after a dab follows its own size, chance included
+    /// (measured: the stars' gaps 1.57 times the star before, not the star after).
+    laid: Option<[f32; 12]>,
 }
 
 impl Walker {
@@ -579,6 +581,7 @@ impl Walker {
             rng: Random::new(seed),
             previous: None,
             pending: None,
+            laid: None,
         }
     }
 
@@ -681,10 +684,13 @@ impl Walker {
         // bounded: each step moves on at least a quarter pixel
         for _ in 0..200_000 {
             let here = from.lerp(p, at / length);
-            // the gap follows the next dab's own size, chance included (measured); the interval's
-            // own chance stays out of it (measured: the spatter's random interval lays its drops
-            // as its 30 % of a particle alone does)
-            let r = self.chances();
+            // the gap follows the size of the dab laid before it, chance included (measured); the
+            // interval's own chance stays out of it (measured: the spatter's random interval lays
+            // its drops as its 30 % of a particle alone does)
+            let r = match self.laid {
+                Some(r) => r,
+                None => self.chances(),
+            };
             let input = |k: usize| Input {
                 pressure: here.pressure,
                 tilt: here.tilt,
@@ -743,6 +749,7 @@ impl Walker {
         // the same number of draws each dab, whatever is on, so redoing a stroke draws the same
         let r = self.chances();
         self.pending = None;
+        self.laid = Some(r);
         let [_, _, _, _, _, r_angle, _, _, r_sat, r_val, _, _] = r;
         let input = |k: usize| Input {
             pressure: p.pressure,
@@ -1724,6 +1731,24 @@ mod tests {
         assert!((49..=52).contains(&steady), "{steady}");
         let ratio = by_chance as f32 / steady as f32;
         assert!((1.6..2.5).contains(&ratio), "{by_chance} against {steady}");
+    }
+
+    #[test]
+    fn the_gap_after_a_dab_follows_that_dabs_size() {
+        // measured (the stars): each gap 1.57 times the star laid before it, not the one after
+        let mut s = flat(40.0);
+        s.stroke.gap = Gap::Fixed;
+        s.stroke.interval = 150.0;
+        s.size_effector = Effector::random(0.3);
+        let dabs = line(&mut engine(&s), 0.0, 3000.0, 0.0, 5.0, 1000.0, 1.0);
+        assert!(dabs.len() > 20, "{}", dabs.len());
+        for w in dabs.windows(2) {
+            if let [a, b] = w {
+                let gap = b.x - a.x;
+                // the gap is 1.5 sizes of the dab before it (to the path's sample spacing)
+                assert!((gap - 3.0 * a.radius).abs() < 5.5, "gap {gap} after a dab of {}", 2.0 * a.radius);
+            }
+        }
     }
 
     #[test]

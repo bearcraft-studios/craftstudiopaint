@@ -329,11 +329,12 @@ impl StrokePaint {
                 if v <= 0.0 {
                     continue;
                 }
+                // a texture on each dab works on the dab's own density, its coverage times its flow
                 let v = match &per_dab {
-                    Some(p) => blend::texture(tex.mode, v, p.at(x, y), dab.texture_density),
-                    None => v,
+                    Some(p) => blend::texture(tex.mode, v * dab.flow, p.at(x, y), dab.texture_density),
+                    None => v * dab.flow,
                 };
-                hits.push((x, y, v * dab.flow));
+                hits.push((x, y, v));
             }
         }
         (area, hits)
@@ -468,15 +469,27 @@ impl StrokePaint {
                             };
                             a = blend::texture(tex.mode, a, p.at(x, y), density);
                         }
+                        // the stroke's opacity (each pixel's strongest dab's, with dynamics) holds the main
+                        // stroke before the second brush works on it, but in normal mode, where the
+                        // second brush lays its own shape (measured: the bleeding ink's height mode)
+                        // (and the result never passes it: measured, a stroke never passes its opacity)
+                        let mut held = false;
                         if self.dual.is_some() {
-                            a = blend::dual(self.s.dual.mode, a, second);
+                            if self.s.dual.mode != crate::subtool::DualMode::Normal {
+                                let limit =
+                                    self.cap.as_ref().map(|c| c.value(x, y)).filter(|v| *v > 0.0).unwrap_or(opacity);
+                                a = blend::dual(self.s.dual.mode, a * limit, second).min(limit);
+                                held = true;
+                            } else {
+                                a = blend::dual(self.s.dual.mode, a, second);
+                            }
                         }
                         let mut rgb = match self.colours.as_ref().and_then(|c| c.at(x, y)) {
                             Some(&[r, g, b]) if total > 0.0 => [r, g, b].map(|v| (v / total).clamp(0.0, 1.0)),
                             _ => base,
                         };
                         let cap = self.cap.as_ref().map(|c| c.value(x, y)).filter(|v| *v > 0.0);
-                        let mut alpha = a * cap.unwrap_or(opacity);
+                        let mut alpha = if held { a } else { a * cap.unwrap_or(opacity) };
                         if let Some(rim) = &rim {
                             let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
                             let [e, t] = rim.get(k).copied().unwrap_or([0.0, 1.0]);
@@ -592,13 +605,16 @@ impl StrokePaint {
         // (the running colour's mixes measured as plain perceptual ones, the brightness correction
         // set to the middle level)
         let correction = if running { 0 } else { ink.brightness_correction };
-        let paint_of = |source: Px| -> Px {
+        // `base`: the opacity the paint picks up besides the colour's own (blending: the stroke's own
+        // paint under the dab)
+        let paint_of = |source: Px, base: f32| -> Px {
             let rgb = if source[3] > 1e-4 {
                 blend::mix(blend::straight(source), brush, amount, ink.perceptual, correction)
             } else {
                 brush
             };
-            let alpha = source[3] + (1.0 - source[3]) * dab.paint_density;
+            let a0 = source[3].max(base);
+            let alpha = a0 + (1.0 - a0) * dab.paint_density;
             [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha]
         };
         // blending: what lies under the dab as the layer was before the stroke (the stroke's own
@@ -609,6 +625,10 @@ impl StrokePaint {
         // (both read the layer as it was before the stroke: measured, the stroke's own paint isn't
         // picked up again)
         let under = self.sample_under(dab, |x, y| px_of(&self.before, x, y));
+        // the opacity blending picks up does count the stroke's own paint (measured on a clear layer:
+        // the gouache's single dab lays its density times its flow, its line builds to 0.91 at a
+        // density of 60)
+        let picked = if running { 0.0 } else { self.sample_under(dab, |x, y| self.work_px(x, y))[3] };
         let size = (dab.radius * 2.0).max(1.0);
         let reach = if running {
             // the running colour carries what it picked up over 0.48 brush sizes at a stretch of 50,
@@ -621,11 +641,11 @@ impl StrokePaint {
         let follow = |moved: f32| if reach > 1e-3 { 1.0 - (-moved / reach).exp() } else { 1.0 };
         let carried = match self.carried {
             // the first dab: the colour under it, as far towards the paint as half a dab goes
-            None if !running => blend::lerp4(under, paint_of(under), follow(dab.radius)),
+            None if !running => blend::lerp4(under, paint_of(under, picked), follow(dab.radius)),
             None => under,
             Some((c, cx, cy)) if !running => {
                 let moved = (dab.x - cx).hypot(dab.y - cy);
-                blend::lerp4(c, paint_of(under), follow(moved))
+                blend::lerp4(c, paint_of(under, picked), follow(moved))
             }
             Some((c, cx, cy)) => {
                 let moved = (dab.x - cx).hypot(dab.y - cy);
@@ -653,10 +673,10 @@ impl StrokePaint {
                 (Some(b), _) => {
                     let k = ((y - area.y0) as usize) * area.width() as usize + (x - area.x0) as usize;
                     let blurred = b.get(k).copied().unwrap_or(dst);
-                    paint_of(blend::lerp4(blurred, carried, keep))
+                    paint_of(blend::lerp4(blurred, carried, keep), 0.0)
                 }
                 (None, Some(p)) => p,
-                (None, None) => paint_of(carried),
+                (None, None) => paint_of(carried, 0.0),
             };
             let k = v.clamp(0.0, 1.0);
             writes.push((x, y, blend::lerp4(dst, paint, k)));
@@ -1348,6 +1368,92 @@ mod tests {
         assert_eq!(layer.pixel(30, 20), [255, 255, 255, 255]);
         // nothing changed away from the dabs
         assert_eq!(layer.pixel(0, 0), corner);
+    }
+
+    #[test]
+    fn blending_on_a_clear_layer_builds_past_its_density() {
+        // measured: a single dab lays its density times its flow (0.45 at density 60, flow 73); a line
+        // builds to 0.91 as the paint picks up the stroke's own opacity; the colour stays the brush's
+        let mut s = pen(100.0, AntiAliasing::None);
+        s.ink.mixing = ColourMixing::Blend;
+        s.ink.colour_stretch = 15.0;
+        let one = |n: usize| {
+            let mut layer = Raster::new(200, 60);
+            let mut p = StrokePaint::new(&layer, &s, Rgba::WHITE, 1);
+            let dabs: Vec<Dab> = (0..n)
+                .map(|i| Dab {
+                    paint_amount: 0.78,
+                    paint_density: 0.6,
+                    flow: 0.73,
+                    colour: Rgba::WHITE,
+                    ..dab(20.0 + i as f32 * 2.4, 30.0, 20.0)
+                })
+                .collect();
+            p.paint(&dabs, &mut layer);
+            p.finish(&mut layer);
+            layer
+        };
+        let single = one(1).pixel(20, 30);
+        assert!((f32::from(single[3]) / 255.0 - 0.438).abs() < 0.03, "{single:?}");
+        let line = one(60).pixel(120, 30);
+        let a = f32::from(line[3]) / 255.0;
+        assert!(a > 0.8 && a < 0.97, "the line builds past its density: {a}");
+        // white stays white (premultiplied: every channel at the opacity)
+        assert!(line[0] == line[3] && line[1] == line[3], "{line:?}");
+    }
+
+    #[test]
+    fn a_paper_on_each_dab_bites_as_the_flow_falls() {
+        // measured: the textured gouaches show no grain at full pressure and break up as the flow
+        // falls (the paper works on each dab's coverage times its flow)
+        let ink = |flow: f32| {
+            let mut s = pen(100.0, AntiAliasing::None);
+            s.texture = Texture {
+                paper: Some(paper::ROUGH),
+                density: 100.0,
+                mode: TextureMode::Outline,
+                per_dab: true,
+                ..Texture::none()
+            };
+            let mut layer = Raster::new(80, 80);
+            let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
+            p.paint(&[Dab { flow, texture_density: 1.0, ..dab(40.0, 40.0, 30.0) }], &mut layer);
+            p.finish(&mut layer);
+            let mut sum = 0.0;
+            for y in 20..60 {
+                for x in 20..60 {
+                    sum += f32::from(layer.pixel(x, y)[3]) / 255.0;
+                }
+            }
+            sum / 1600.0 / flow
+        };
+        // relative to its flow, a weak dab keeps far less than a full one
+        let (full, weak) = (ink(1.0), ink(0.3));
+        assert!(full > 0.9, "{full}");
+        assert!(weak < 0.8 * full, "{weak} against {full}");
+    }
+
+    #[test]
+    fn the_second_brush_in_height_mode_works_on_the_stroke_held_by_its_opacity() {
+        // measured (the bleeding ink): a main stroke held to 0.83 by its opacity's pressure falls to
+        // about 0.66 under a full second brush, and never passes its opacity where the second brush
+        // doesn't reach
+        let mut s = pen(100.0, AntiAliasing::None);
+        s.dual.on = true;
+        s.dual.mode = DualMode::LinearHeight;
+        s.ink.opacity_effector = Effector { available: 0xF0, on: crate::dynamics::PRESSURE, ..Effector::off() };
+        let mut layer = Raster::new(120, 60);
+        let mut p = StrokePaint::new(&layer, &s, Rgba::BLACK, 1);
+        let main: Vec<Dab> =
+            (0..30).map(|i| Dab { opacity: 0.827, ..dab(20.0 + i as f32 * 2.0, 30.0, 14.0) }).collect();
+        let second: Vec<Dab> = (0..30).map(|i| Dab { dual: true, ..dab(20.0 + i as f32 * 2.0, 30.0, 6.0) }).collect();
+        p.paint(&second, &mut layer);
+        p.paint(&main, &mut layer);
+        p.finish(&mut layer);
+        let inside = f32::from(layer.pixel(60, 30)[3]) / 255.0;
+        let rim = f32::from(layer.pixel(60, 41)[3]) / 255.0;
+        assert!((inside - 0.654).abs() < 0.03, "inside {inside}");
+        assert!((rim - 0.827).abs() < 0.02, "the rim held to the opacity: {rim}");
     }
 
     #[test]

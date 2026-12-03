@@ -755,15 +755,20 @@ fn draw_tip(id: u16) -> Vec<u8> {
             if grain < keep * 0.97 { 1.0 } else { 0.0 }
         }),
         STAR => field(TIP_SIZE, |x, y| {
+            // the star as wide as the tip (measured: the stars' biggest 58-59 px across at a size of
+            // 60), its outline's box in the middle
+            let (outer, inner) = (0.515, 0.212);
+            let mid_y = 0.5 + outer * (1.0 - (PI / 5.0).cos()) / 2.0;
             let corners: Vec<(f32, f32)> = (0..10)
                 .map(|i| {
                     let a = i as f32 / 10.0 * TAU - PI / 2.0;
-                    let r = if i % 2 == 0 { 0.46 } else { 0.19 };
-                    (0.5 + a.cos() * r, 0.5 + a.sin() * r)
+                    let r = if i % 2 == 0 { outer } else { inner };
+                    (0.5 + a.cos() * r, mid_y + a.sin() * r)
                 })
                 .collect();
+            // a crisp edge, so the thin points keep their length
             let (d, inside) = polygon(&corners, x, y);
-            if inside { smooth(d * 60.0) } else { 0.0 }
+            if inside { smooth(d * 200.0) } else { 0.0 }
         }),
         DASH => field(TIP_SIZE, |x, y| {
             smooth((1.0 - (x - 0.5).abs() / 0.35) * 8.0) * smooth((1.0 - (y - 0.5).abs() / 0.12) * 8.0)
@@ -1043,5 +1048,26 @@ mod tests {
         assert!(paper_image(pid).is_some() && added_papers().iter().any(|(i, n)| *i == pid && n == "Checks"));
         assert_eq!(paper_name(pid), "Checks");
         assert!(tip_image(ADDED + 4000).is_none());
+    }
+
+    #[test]
+    fn the_star_is_as_wide_as_its_tip() {
+        // measured: the stars' biggest 58-59 px across at a size of 60
+        let Some(t) = tip_image(tip::STAR) else { panic!("no star") };
+        let n = TIP_SIZE;
+        let px = t.pixels();
+        let (mut x0, mut x1, mut y0, mut y1) = (n, 0, n, 0);
+        for y in 0..n {
+            for x in 0..n {
+                if px[y * n + x] > 127 {
+                    (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+                }
+            }
+        }
+        let wide = (x1 + 1 - x0) as f32 / n as f32;
+        assert!(wide > 0.95, "{wide}");
+        // its outline's box in the middle, top to bottom
+        let mid = (y0 + y1 + 1) as f32 / 2.0 / n as f32;
+        assert!((mid - 0.5).abs() < 0.02, "{mid}");
     }
 }

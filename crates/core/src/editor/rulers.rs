@@ -758,8 +758,13 @@ mod tests {
         stroke(&mut e, &[(120.0, 150.0), (160.0, 150.0)]);
         let px = e.document().layer(e.layer()).unwrap().pixels.clone();
         let (a, b) = (canvas(&e, 140.0, 150.0), canvas(&e, 260.0, 150.0));
-        assert!(px.pixel(a.x as u32, a.y as u32)[3] > 0);
-        assert!(px.pixel(b.x as u32, b.y as u32)[3] > 0, "the mirror image");
+        // (the pencil's paper may leave the very pixel bare: any paint round it)
+        let painted = |p: Vec2| {
+            (-3i32..=3)
+                .any(|dy| (-3i32..=3).any(|dx| px.pixel((p.x as i32 + dx) as u32, (p.y as i32 + dy) as u32)[3] > 0))
+        };
+        assert!(painted(a));
+        assert!(painted(b), "the mirror image");
         // a press without a drag makes no ruler; kinds not built make none
         assert!(e.ruler_begin(Vec2::new(10.0, 10.0), LINEAR));
         assert!(!e.ruler_end());
