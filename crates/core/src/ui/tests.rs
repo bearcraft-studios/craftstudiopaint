@@ -2873,3 +2873,62 @@ fn the_maximise_button_is_told_to_the_system_only_where_it_shows() {
     let _ = r.frame();
     assert_eq!(r.ui.hit_pixels(Hit::Act(Action::WindowMaximise)), None);
 }
+
+#[test]
+fn every_preferences_page_is_laid_out_as_measured() {
+    // each page has its table: its things inside the page area (measured: x 218-958, from 51 px down),
+    // the sheet as tall as its lowest; words our own, without the keys in brackets
+    for n in 0..super::dialog::PREFERENCE_PAGES.len() as u8 {
+        let (items, height) = super::prefs::page(n).unwrap_or_else(|| panic!("page {n} has no table"));
+        assert!(!items.is_empty(), "page {n} is empty");
+        for item in items {
+            let (x0, y0, x1, y1) = super::prefs::extent(item);
+            assert!(x0 >= 218.0 && x1 <= 958.0 && y0 >= 51.0 && y1 <= height, "page {n}: {item:?} outside");
+            if let Some(words) = super::prefs::words(item) {
+                let b = words.as_bytes();
+                let keyed = b.windows(3).any(|w| w[0] == b'(' && w[1].is_ascii_uppercase() && w[2] == b')');
+                assert!(!keyed, "page {n}: {words:?}");
+            }
+        }
+    }
+    // the pages drawn: none says it isn't built
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    for n in 0..super::dialog::PREFERENCE_PAGES.len() as u8 {
+        r.click(Hit::Act(Action::PreferencesPage(n)));
+        let f = r.frame();
+        let texts = f.shapes.iter().filter(|s| matches!(s, Shape::Text { .. })).count();
+        assert!(texts > 20, "page {n}: {texts} words");
+        assert!(!f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text.contains("Not built"))));
+    }
+}
+
+#[test]
+fn a_tall_preferences_page_scrolls_and_each_page_opens_at_its_top() {
+    // the tools page is taller than its area (measured: about 300 px more): the wheel over it moves
+    // it up as far as its foot, another page opens at its top
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    let first = |f: &UiFrame| {
+        f.shapes.iter().find_map(|s| match s {
+            Shape::Text { text, y, .. } if text == "Options" => Some(*y),
+            _ => None,
+        })
+    };
+    let top = first(&r.frame()).expect("the tools page's Options group");
+    let view = r.rect(Hit::Scroll(ScrollId::Preferences));
+    assert!(r.ui.wheel(view.x + 100.0, view.y + 100.0, -1.0));
+    let down = first(&r.frame()).expect("still shown");
+    assert!((top - down - 40.0).abs() < 0.01, "{top} {down}");
+    // as far as its foot, no further
+    assert!(r.ui.wheel(view.x + 100.0, view.y + 100.0, -50.0));
+    let foot = first(&r.frame());
+    let (_, height) = super::prefs::page(0).expect("tools");
+    let most = (height - 51.0) / 1.5 - view.h;
+    assert!(most > 100.0, "{most}");
+    assert!(foot.is_none_or(|y| (top - y - most).abs() < 0.5), "{foot:?} {most}");
+    // a page that fits doesn't scroll; the tools page again opens at its top
+    r.click(Hit::Act(Action::PreferencesPage(12)));
+    r.click(Hit::Act(Action::PreferencesPage(0)));
+    assert_eq!(first(&r.frame()), Some(top));
+}

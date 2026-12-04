@@ -169,6 +169,12 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 };
                 super::dialog::colour_pick(&mut out, ui.area, c, th, field, &shown);
             }
+            // the Preferences' page scrolls
+            super::Dialog::Preferences { theme, kind, size, scaling, page } => {
+                out.hit(ui.area, Hit::Block);
+                let r = d.rect_in(ui.area);
+                super::dialog::preferences(&mut out, r, (*theme, *kind, *size, *scaling, *page), th, Some(ui));
+            }
             _ => d.draw(&mut out, ui.area, th, field),
         }
     }

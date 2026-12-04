@@ -305,6 +305,8 @@ pub enum ScrollId {
     Fonts,
     /// The advanced tool settings' rows.
     Advanced,
+    /// The Preferences dialog's page.
+    Preferences,
 }
 
 /// A dropdown that opens a list.

@@ -400,6 +400,15 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::Preferences);
             return;
         }
+        // a Preferences page: prefs-<page> (prefs-1 the tablet's), scrolled down: prefs-<page>-<units>
+        m if m.starts_with("prefs-") => {
+            let mut parts = m.trim_start_matches("prefs-").split('-').map(|p| p.parse::<f32>().unwrap_or(0.0));
+            let (page, top) = (parts.next().unwrap_or(0.0), parts.next().unwrap_or(0.0));
+            act(Action::Preferences);
+            act(Action::PreferencesPage(page as u8));
+            session.with_ui(|ui, _, _| ui.scroll_to(craftstudiopaint_core::ui::hits::ScrollId::Preferences, top));
+            return;
+        }
         "tablet" => {
             act(Action::Layout(LayoutKind::Tablet));
             return;

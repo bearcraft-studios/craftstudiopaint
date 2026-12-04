@@ -17,6 +17,7 @@ pub mod images;
 pub mod layout;
 pub mod menus;
 mod palettes;
+mod prefs;
 pub mod theme;
 mod tips;
 
@@ -1313,6 +1314,12 @@ impl Ui {
         true
     }
 
+    /// Scrolls list `id` to `top` (units; held to the list's length when it is next drawn).
+    pub fn scroll_to(&mut self, id: ScrollId, top: f32) {
+        self.scroll.insert(id, top.max(0.0));
+        self.bump();
+    }
+
     fn scroll_by(&mut self, s: ScrollId, dy: f32) {
         let (content, view) = self.extents.get(&s).copied().unwrap_or((0.0, 0.0));
         let max = (content - view).max(0.0);
@@ -1979,6 +1986,8 @@ impl Ui {
                 if let Some(Dialog::Preferences { page, .. }) = self.dialog.as_mut() {
                     *page = n.min(dialog::PREFERENCE_PAGES.len() as u8 - 1);
                 }
+                // each page opens at its top
+                self.scroll.insert(ScrollId::Preferences, 0.0);
                 self.bump();
             }
             Action::TextListBackspace => {

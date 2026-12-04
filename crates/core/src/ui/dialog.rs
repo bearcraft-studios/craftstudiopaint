@@ -1347,7 +1347,7 @@ impl Dialog {
             return;
         }
         if let Dialog::Preferences { theme, kind, size, scaling, page } = self {
-            preferences(out, r, (*theme, *kind, *size, *scaling, *page), th);
+            preferences(out, r, (*theme, *kind, *size, *scaling, *page), th, None);
             return;
         }
         if let Dialog::BatchExport(b) = self {
@@ -2474,13 +2474,14 @@ pub const INTERFACE_PAGE: u8 = 4;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
-/// interface page holds the settings the app has; the tools page shows its groups greyed; the
-/// other pages aren't built.
-fn preferences(
+/// interface page holds the settings the app has; the other pages show theirs greyed, as measured
+/// (`prefs.rs`), a page taller than its area scrolling (with `ui`; without, at its top).
+pub(super) fn preferences(
     out: &mut Out,
     r: R,
     (theme, kind, size, scaling, page): (ThemeKind, LayoutKind, Option<InterfaceSize>, Option<Scaling>, u8),
     th: &Theme,
+    ui: Option<&mut super::Ui>,
 ) {
     let px = |v: f32| v / 1.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
@@ -2513,26 +2514,26 @@ fn preferences(
         out.text(R::new(row.x + px(6.0), row.y, row.w, row.h), *name, TEXT, th.text, Align::Left);
         out.hit(row, Hit::Act(Action::PreferencesPage(i as u8)));
     }
-    // the page
+    // the page: a sheet taller than its area scrolls (measured: the scroll bar at x 958-968)
     out.rect(at(218.0, 51.0, 740.0, 689.0), th.list);
-    out.rect(at(960.0, 51.0, 8.0, 689.0), th.scroll_track);
-    let group = |out: &mut Out, y0: f32, y1: f32, name: &str| {
-        let b = at(228.0, y0, 718.0, y1 - y0);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
-        let w = super::build::text_width(name, TEXT) + 10.0;
-        let t = R::new(b.x + px(8.0), b.y - 9.0, w, 18.0);
-        out.rect(t, th.list);
-        out.text(t, name, TEXT, th.text, Align::Centre);
-    };
+    let (vx, vy, vw, vh) = super::prefs::VIEW;
+    let view = at(vx, vy, vw, vh);
+    let table = super::prefs::page(page);
+    let content = px(table.map_or(0.0, |t| t.1) - vy).max(view.h);
+    let offset = ui.map_or(0.0, |ui| {
+        super::palettes::scroll_list(out, ui, super::hits::ScrollId::Preferences, view, content, th) * 1.5
+    });
+    out.clip(view);
+    // a live check box (measured: 24 px, rounded, its words 5 px after it)
     let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
-        let b = at(x, cy - 11.5, 23.0, 23.0);
-        out.rect(b, th.field);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        let b = at(x, cy - 12.0, 24.0, 24.0);
+        out.round(b, th.field, 2.0);
+        out.outline(b, th.button_rim, 1.0 / 1.5, 2.0);
         let live = id.is_some();
         if on {
             out.icon(b, Icon::Check, 12.0, if live { th.text } else { th.text_disabled });
         }
-        let t = R::new(b.right() + 4.0, b.y - 2.0, super::build::text_width(text, TEXT) + 6.0, b.h + 4.0);
+        let t = R::new(b.right() + px(5.0), b.y - 2.0, super::build::text_width(text, TEXT) + 6.0, b.h + 4.0);
         out.text(t, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Left);
         if let Some(id) = id {
             out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(id));
@@ -2542,11 +2543,6 @@ fn preferences(
         let w = super::build::text_width(text, TEXT) + 4.0;
         let b = R::new(r.x + px(right) - w, r.y + px(cy) - 9.0, w, 18.0);
         out.text(b, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Right);
-    };
-    let field_box = |out: &mut Out, b: R, text: &str| {
-        out.rect(b, th.field);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
-        out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, th.text_disabled, Align::Left);
     };
     let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>| {
         out.rect(b, th.field);
@@ -2558,83 +2554,45 @@ fn preferences(
             out.hit(b, Hit::Choice(c));
         }
     };
-    match page {
-        0 => {
-            // the tools page (measured groups, their frames from 71, 229, 456 and 665 px down; not
-            // built: greyed)
-            group(out, 71.0, 202.0, "Switch tool temporarily");
-            check(out, 258.0, 110.0, true, "Switch tools while a tool's key is held", None);
-            label(out, 710.0, 161.0, "Length of keypress to switch tools:", false);
-            field_box(out, at(740.0, 142.0, 98.0, 37.0), "500");
-            out.text(at(888.0, 147.0, 40.0, 28.0), "ms", TEXT, th.text_disabled, Align::Left);
-            group(out, 229.0, 421.0, "Options");
-            label(out, 635.0, 266.0, "Minimum drag distance:", false);
-            field_box(out, at(650.0, 248.0, 98.0, 37.0), "3");
-            label(out, 635.0, 311.0, "Auto-scroll at edge of canvas:", false);
-            dropdown(out, at(650.0, 293.0, 285.0, 36.0), "Drag", None);
-            label(out, 635.0, 356.0, "Handle size:", false);
-            dropdown(out, at(650.0, 337.0, 120.0, 37.0), "Medium", None);
-            check(out, 258.0, 395.0, false, "Use fast view while navigating canvas", None);
-            group(out, 456.0, 638.0, "Brush/line");
-            check(out, 258.0, 495.0, true, "Brush size dragged on the canvas starts from its size", None);
-            check(out, 258.0, 534.0, true, "Show the brush size while it is dragged", None);
-            check(out, 258.0, 573.0, false, "Lower the pressure at stroke ends (finger or mouse)", None);
-            check(out, 258.0, 612.0, true, "Preview lines while Shift is held", None);
-            group(out, 665.0, 747.0, "Stroke preview");
-            check(out, 258.0, 696.0, true, "Show a stroke preview to reduce lag", None);
-        }
-        INTERFACE_PAGE => {
-            // the interface's settings the app has
-            group(out, 84.0, 160.0, "Interface");
-            label(out, 470.0, 122.0, "Interface color:", true);
-            let name = if theme == ThemeKind::Dark { "Dark mode" } else { "Light mode" };
-            dropdown(out, at(484.0, 104.0, 200.0, 36.0), name, Some(ChoiceId::Theme));
-            let mut y = 190.0;
-            if let Some(size) = size {
-                group(out, y, y + 128.0, "Touch Operations");
-                let on = size == InterfaceSize::Touch;
-                check(out, 258.0, y + 38.0, on, "Adjust interface for touch operations", Some(ToggleId::TouchSize));
-                // Interface Scaling: two buttons, greyed with the touch option off (measured)
-                let now = scaling.unwrap_or_default();
-                let colour = if on { th.text } else { th.text_disabled };
-                let lx = r.x + px(300.0);
-                let lw = super::build::text_width("Interface Scaling:", TEXT) + 6.0;
-                out.text(
-                    R::new(lx, r.y + px(y + 86.0) - 11.0, lw, 22.0),
-                    "Interface Scaling:",
-                    TEXT,
-                    colour,
-                    Align::Left,
-                );
-                let mut x = lx + lw;
-                for (name, large) in [("Default", false), ("Large", true)] {
-                    let w = super::build::text_width(name, TEXT) + if large { 26.0 } else { 6.0 };
-                    let h = if large { 26.0 } else { 20.0 };
-                    let b = R::new(x, r.y + px(y + 86.0) - h / 2.0, w, h);
-                    let chosen = (now == Scaling::Large) == large;
-                    out.round(b, if chosen && on { th.chosen } else { th.field }, 2.0);
-                    out.text(b, name, TEXT, colour, Align::Centre);
-                    if on {
-                        out.hit(b, Hit::Toggle(ToggleId::Scaling(large)));
-                    }
-                    x += w + 6.0;
-                }
-                y += 158.0;
-            }
-            group(out, y, y + 70.0, "Layout");
-            check(
-                out,
-                258.0,
-                y + 38.0,
-                kind == LayoutKind::Tablet,
-                "Switch to tablet interface",
-                Some(ToggleId::TabletLayout),
-            );
-        }
-        _ => {
-            out.text(at(240.0, 70.0, 600.0, 28.0), "(Not built yet)", TEXT, th.text_disabled, Align::Left);
-        }
+    if let Some((items, _)) = table {
+        super::prefs::draw(out, r, items, offset, th);
     }
+    if page == INTERFACE_PAGE {
+        // the settings the app has, where measured (the page scrolled)
+        let at = |x: f32, y: f32, w: f32, h: f32| at(x, y - offset, w, h);
+        let name = if theme == ThemeKind::Dark { "Dark mode" } else { "Light mode" };
+        dropdown(out, at(483.0, 216.0, 150.0, 38.0), name, Some(ChoiceId::Theme));
+        // the layout's group moves up where the touch operations aren't offered
+        let mut lift = 0.0;
+        if let Some(size) = size {
+            super::prefs::draw(out, r, super::prefs::INTERFACE_TOUCH, offset, th);
+            let on = size == InterfaceSize::Touch;
+            let touch = Some(ToggleId::TouchSize);
+            check(out, 255.0, 353.5 - offset, on, "Make the interface suit touch input", touch);
+            // Interface Scaling: two buttons (measured: Default 60 x 30, Large 80 x 40, the chosen one
+            // filled), greyed with the touch option off
+            let now = scaling.unwrap_or_default();
+            label(out, 486.0, 408.0 - offset, "Interface Scaling:", on);
+            let colour = if on { th.text } else { th.text_disabled };
+            for (name, large, b) in
+                [("Default", false, at(496.0, 391.0, 60.0, 30.0)), ("Large", true, at(563.0, 385.0, 80.0, 40.0))]
+            {
+                let chosen = (now == Scaling::Large) == large;
+                out.round(b, if chosen && on { th.chosen } else { th.field }, 2.0);
+                out.outline(b, th.button_rim, 1.0 / 1.5, 2.0);
+                out.text(b, name, TEXT, colour, Align::Centre);
+                if on {
+                    out.hit(b, Hit::Toggle(ToggleId::Scaling(large)));
+                }
+            }
+        } else {
+            lift = 605.0 - 311.0;
+        }
+        super::prefs::draw(out, r, super::prefs::INTERFACE_LAYOUT, offset + lift, th);
+        let tablet = kind == LayoutKind::Tablet;
+        check(out, 255.0, 632.5 - offset - lift, tablet, "Use the tablet layout", Some(ToggleId::TabletLayout));
+    }
+    out.unclip();
     out.unclip();
 }
 
