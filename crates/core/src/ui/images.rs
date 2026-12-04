@@ -807,6 +807,29 @@ pub fn stroke_preview(
     out
 }
 
+/// A straight line across the picture's middle, 1000 px long, pressed `pressure` all along at `speed`
+/// px a second, the brush at its own size (a canvas stroke drawn as a preview, for tests).
+#[cfg(test)]
+fn straight_line(pressure: f32, speed: f32) -> PreviewShape {
+    PreviewShape {
+        mid_x: -1.0,
+        mid_y: -1.0,
+        half: 500.0,
+        amplitude: 0.0,
+        period: 100.0,
+        cap: 1.0e4,
+        spray_cap: 1.0e4,
+        pressure,
+        end_pressure: pressure,
+        pressure_power: 1.0,
+        speed,
+        speed_start: 1.0,
+        spray_gap: 1.0,
+        spray_plain_particles: false,
+        mixing: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -910,6 +933,28 @@ mod tests {
     }
 
     #[test]
+    fn the_soft_airbrushs_line_is_as_dark_as_measured() {
+        // measured: the soft airbrush at its defaults (150 px), a line at full pressure and 400 px a
+        // second, black on white: 0.622 at its middle, 63.5 summed across, half its middle 50 px out
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        let mut st = set.tools[4].groups[0].sub_tools[0].settings.clone();
+        assert_eq!(set.tools[4].groups[0].sub_tools[0].name, "Soft");
+        st.set_size_px(150.0);
+        let (w, h) = (1200, 265);
+        let px = stroke_preview(&st, w, h, 1.0, straight_line(1.0, 400.0), 0x000000, Some(0xFFFFFF));
+        let row =
+            |y: u32| (400..800).map(|x| 1.0 - f32::from(px[((y * w + x) * 4) as usize]) / 255.0).sum::<f32>() / 400.0;
+        let prof: Vec<f32> = (0..h).map(row).collect();
+        let peak = prof.iter().cloned().fold(0.0, f32::max);
+        let sum: f32 = prof.iter().sum();
+        let half = prof.iter().filter(|&&v| v >= peak / 2.0).count() as f32 / 2.0;
+        // (a paper holding all its paint would show 0.94 and 95)
+        assert!((peak - 0.622).abs() < 0.035, "peak {peak}");
+        assert!((sum / 63.5 - 1.0).abs() < 0.06, "sum {sum}");
+        assert!((half - 50.0).abs() < 4.0, "half {half}");
+    }
+
+    #[test]
     fn the_sands_row_shows_as_many_specks_as_measured() {
         // measured: the reference's row about 500 single-pixel specks above its name (557 lit pixels
         // in its top 25 rows); grains read at a third of a pixel lit about 150
@@ -988,6 +1033,45 @@ mod probe {
         println!("{} size {} peak {peak}", sub.name, sub.settings.size_px());
         for x in (20..200).step_by(10) {
             print!("({x},{:.2}) ", prof[x as usize]);
+        }
+        println!();
+    }
+
+    /// PROBE_LINE `t/g/s`: that default sub tool's straight line, black on white, at its own size
+    /// (PROBE_SIZE to change it), pressed PROBE_PRESSURE (1 by default) at PROBE_SPEED px a second
+    /// (400); prints the cross-section's coverage every 5 px across its middle third, its peak and its
+    /// sum (a probe, run by hand).
+    #[test]
+    #[ignore]
+    fn probe_canvas_line() {
+        let Ok(who) = std::env::var("PROBE_LINE") else { return };
+        let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        let ix: Vec<usize> = who.split('/').filter_map(|v| v.parse().ok()).collect();
+        let sub = &set.tools[ix[0]].groups[ix[1]].sub_tools[ix[2]];
+        let mut st = sub.settings.clone();
+        if let Some(v) = num("PROBE_SIZE") {
+            st.set_size_px(v);
+        }
+        probe_tweak(&sub.name, &mut st);
+        let size = st.size_px();
+        let p = num("PROBE_PRESSURE").unwrap_or(1.0);
+        let (w, h) = (1200u32, (size * 1.5 + 40.0).round() as u32);
+        let shape = straight_line(p, num("PROBE_SPEED").unwrap_or(400.0));
+        let px = stroke_preview(&st, w, h, 1.0, shape, 0x000000, Some(0xFFFFFF));
+        if let Ok(path) = std::env::var("PROBE_LINE_OUT") {
+            std::fs::write(path, &px).expect("write");
+            println!("{w} x {h}");
+        }
+        let cov = |x: u32, y: u32| 1.0 - f32::from(px[((y * w + x) * 4) as usize]) / 255.0;
+        let row = |y: u32| (400..800).map(|x| cov(x, y)).sum::<f32>() / 400.0;
+        let prof: Vec<f32> = (0..h).map(row).collect();
+        let peak = prof.iter().cloned().fold(0.0, f32::max);
+        let sum: f32 = prof.iter().sum();
+        println!("{} size {size} peak {peak:.3} sum {sum:.2}", sub.name);
+        let mid = h / 2;
+        for d in (0..=mid).step_by(5) {
+            print!("({d},{:.3}) ", prof[(mid + d) as usize]);
         }
         println!();
     }

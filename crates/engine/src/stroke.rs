@@ -27,7 +27,7 @@ use crate::dynamics::{Effector, FULL_VELOCITY, Input, velocity_input};
 use crate::random::Random;
 use crate::subtool::{
     AUTO_MIN_STEP, BrushSettings, BrushTip, ColourJitter, DENSITY_PER_GAP, Flip, InOutKind, JitterTarget, Repeat,
-    Spray, StabilizationMode, StrokeSettings, direction, soft_gap_factor, target,
+    Spray, StabilizationMode, StrokeSettings, direction, soft_density_share, soft_gap_factor, target,
 };
 
 /// One input sample, in canvas pixels.
@@ -834,7 +834,13 @@ impl Walker {
             let floor = AUTO_MIN_STEP;
             let laid = self.gap_share(s, &Input { random: 1.0, ..input(1) }, io(target::INTERVAL));
             let laid = laid.max(floor / size.max(1e-3));
-            flow *= (DENSITY_PER_GAP * laid).min(1.0);
+            // a soft round tip's widened automatic gap counts a little less (measured)
+            let soft = if stroke.gap.automatic_share().is_some() && tip.is_circle() {
+                soft_density_share(tip.hardness)
+            } else {
+                1.0
+            };
+            flow *= (DENSITY_PER_GAP * laid * soft).min(1.0);
         }
         let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) };
         let thickness = tip.thickness / 100.0 * tip.thickness_effector.factor(&input(4)) * io(target::THICKNESS);
@@ -1509,6 +1515,18 @@ mod tests {
             s.tip.flow = density;
             let d = engine(&s).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0];
             assert!((d.flow - measured).abs() < 0.005, "{gap:?} {density}: {} (measured {measured})", d.flow);
+        }
+        // a soft tip (hardness 1) at the normal gap: its 150 px clicks lay 0.665, 0.523, 0.328 and
+        // 0.129 at their middle at densities 100, 80, 50 and 20 (measured), the round profile's
+        // middle 0.973 of the dab's density (three times its 24 % gap whole would lay 0.70 and 0.35)
+        let mut soft = flat(150.0);
+        soft.tip.adjust_flow_by_gap = true;
+        soft.tip.hardness = 1.0;
+        soft.stroke.gap = Gap::Normal;
+        for (density, measured) in [(100.0, 0.665), (80.0, 0.523), (50.0, 0.328), (20.0, 0.129)] {
+            soft.tip.flow = density;
+            let middle = engine(&soft).add(Sample::new(0.0, 0.0, 1.0, 0.0))[0].flow * 0.973;
+            assert!((middle - measured).abs() < 0.012, "soft {density}: {middle} (measured {measured})");
         }
         // never more than the density; a small brush's floored step counts
         s.stroke.gap = Gap::Fixed;

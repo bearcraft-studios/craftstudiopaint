@@ -315,6 +315,20 @@ pub fn soft_gap_factor(hardness: f32) -> f32 {
     1.0
 }
 
+/// The share of a soft round tip's widened automatic gap its density follows when adjusted by the
+/// gap: the widening counted at [`SOFT_DENSITY_WIDENING`] of itself (measured: the soft airbrush's
+/// 150 px clicks at hardness 1 and the normal gap lay 0.673 of the brush density at their middle
+/// whatever the density, where three times the 24 % gap would lay 0.72; its line peaks at 0.622, as
+/// that lower density at the measured spacing lays it). Hard tips follow their gap whole.
+pub fn soft_density_share(hardness: f32) -> f32 {
+    let f = soft_gap_factor(hardness);
+    (1.0 + (f - 1.0) * SOFT_DENSITY_WIDENING) / f
+}
+
+/// How much of a soft tip's widened gap its density counts (fitted on the soft airbrush's clicks at
+/// densities 20, 50, 80 and 100: 0.663-0.684 of the density each, 0.673 on average).
+pub const SOFT_DENSITY_WIDENING: f32 = 0.9;
+
 /// "Adjust brush density by gap": each dab's density is the brush density times three times the
 /// gap's share of the dab's size, never more than the brush density (measured at densities 20 to
 /// 100 and every gap: a hard 150 px tip at density 50 lays 0.06, 0.12, 0.15 and 0.18 at gaps of 4,

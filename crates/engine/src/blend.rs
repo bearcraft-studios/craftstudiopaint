@@ -327,10 +327,19 @@ const BRIGHTNESS_SHIFT: f32 = 0.52;
 
 /// The paper value with the texture's brightness and contrast (-100..100 each), inverted and
 /// emphasised as asked.
+///
+/// The brightness and contrast work on the paper's picture before it is turned over, and the
+/// brightness lightens that picture, whose dark parts are where paint holds: a bright paper holds
+/// less paint, and turned over, more (measured: the soft airbrush's sand paper at brightness 82 and
+/// contrast -69 draws its normal-mode line at 0.622, as a paper holding no paint leaves it, where a
+/// paper holding all of it would show 1.5 times the stroke; the bleeding ink's turned-over cloud
+/// paper at brightness 69 holds its stroke to 0.847, as fitted).
 pub fn adjust_paper(t: f32, brightness: f32, contrast: f32, invert: bool, emphasize: bool) -> f32 {
-    let mut v = if invert { 1.0 - t } else { t };
     let k = if contrast >= 0.0 { 1.0 + contrast / 100.0 * 3.0 } else { 1.0 + contrast / 100.0 };
-    v = (v - 0.5) * k + 0.5 + brightness / 100.0 * BRIGHTNESS_SHIFT;
+    let mut v = (t - 0.5) * k + 0.5 - brightness / 100.0 * BRIGHTNESS_SHIFT;
+    if invert {
+        v = 1.0 - v;
+    }
     if emphasize {
         let x = v.clamp(0.0, 1.0);
         v = x * x * (3.0 - 2.0 * x);
@@ -599,8 +608,11 @@ mod tests {
             assert_eq!(texture(m, 0.0, 1.0, 1.0), 0.0, "{m:?}");
         }
         assert_eq!(adjust_paper(0.2, 0.0, 0.0, true, false), 0.8);
-        // the brightness moves the paper by 0.52 of its value (fitted)
-        assert!((adjust_paper(0.5, 50.0, 0.0, false, false) - 0.76).abs() < 1e-3);
+        // the brightness moves the paper by 0.52 of its value (fitted): a plain paper toward holding
+        // no paint, a turned-over one toward holding all of it (measured)
+        assert!((adjust_paper(0.5, 50.0, 0.0, false, false) - 0.24).abs() < 1e-3);
+        assert!((adjust_paper(0.5, 50.0, 0.0, true, false) - 0.76).abs() < 1e-3);
+        assert!((adjust_paper(0.5, -50.0, 0.0, false, false) - 0.76).abs() < 1e-3);
         assert!(adjust_paper(0.6, 0.0, 100.0, false, false) > 0.9);
     }
 
@@ -677,5 +689,22 @@ mod tests {
         assert!((texture(TextureMode::Multiply, 1.0, t, 0.72) - 0.847).abs() < 0.01);
         // no brightness or contrast: as it is
         assert!((adjust_paper(0.3, 0.0, 0.0, false, false) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bright_plain_paper_holds_little_paint() {
+        // measured: the soft airbrush's sand paper (brightness 82, contrast -69, density 49, normal
+        // mode, not turned over) draws its 150 px line at 0.622 with no grain to see (sd 0.006), its
+        // stroke about as it builds up untextured; a paper holding all the paint would show it 1.5
+        // times (as at density 1) and one holding none as it is
+        for k in 0..=20 {
+            let t = adjust_paper(k as f32 / 20.0, 82.0, -69.0, false, false);
+            assert!(t < 0.25, "{k}: {t}");
+            let d = 0.6;
+            let shown = texture(TextureMode::Normal, d, t, 0.49) / d;
+            assert!((1.0..1.13).contains(&shown), "{k}: {shown}");
+        }
+        // turned over, the same paper holds nearly all of it
+        assert!(adjust_paper(0.5, 82.0, -69.0, true, false) > 0.9);
     }
 }
