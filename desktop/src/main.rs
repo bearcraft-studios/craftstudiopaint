@@ -42,7 +42,14 @@ fn main() {
         }
     };
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App { session: None, screen: None, ui: ui::UiState::default(), title: String::new() };
+    let mut app = App {
+        session: None,
+        screen: None,
+        ui: ui::UiState::default(),
+        title: String::new(),
+        started: std::time::Instant::now(),
+        framed: false,
+    };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("the window's event loop stopped: {e}");
     }
@@ -55,6 +62,10 @@ struct App {
     ui: ui::UiState,
     /// The window's title as last set.
     title: String,
+    /// When the app started, and whether a frame has been shown since (the log says how long the
+    /// window took to open, find its GPU and show its first frame).
+    started: std::time::Instant,
+    framed: bool,
 }
 
 impl ApplicationHandler for App {
@@ -103,6 +114,7 @@ impl ApplicationHandler for App {
         self.session = Some(session);
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
             Ok(screen) => {
+                log::info!("the window's GPU ready after {} ms", self.started.elapsed().as_millis());
                 screen.window.request_redraw();
                 self.screen = Some(screen);
             }
@@ -156,6 +168,10 @@ impl ApplicationHandler for App {
                 if let Some(session) = &self.session {
                     let before = session.revision();
                     screen.frame(session, &mut self.ui);
+                    if !self.framed {
+                        self.framed = true;
+                        log::info!("the first frame shown after {} ms", self.started.elapsed().as_millis());
+                    }
                     if session.revision() != before {
                         screen.window.request_redraw();
                     }

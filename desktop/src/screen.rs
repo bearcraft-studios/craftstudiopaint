@@ -110,9 +110,16 @@ impl Screen {
                 self.window.request_redraw();
                 return;
             }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return,
+            // a hidden window gives none; the others are worth a line in the log
+            wgpu::CurrentSurfaceTexture::Occluded => return,
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                log::warn!("the window's surface gave no frame in time");
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                log::warn!("the window's surface refused a frame");
+                return;
+            }
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let canvas = session.render(&mut self.canvas, &self.device, &self.queue, &view, size);
