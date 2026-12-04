@@ -693,7 +693,11 @@ fn preview_settings(settings: &BrushSettings, shape: &PreviewShape, d: f32) -> B
         // a spray's own particle size (not linked to the brush's) keeps the plain cap's scale
         // (measured: the fallen leaves' 154 px leaves show about 24 px across over a wider spray)
         if !settings.spray.size_linked || shape.spray_plain_particles {
-            s.spray.size.value = settings.spray.size.value * plain;
+            // never under a pixel, so a fine grain still marks the pixel it falls on (measured: the
+            // sand's 3 px grains, a third of a pixel at that scale, single specks about four times
+            // as many as a third of a pixel's chance gives)
+            let px = settings.spray.size.value;
+            s.spray.size.value = (px * plain).max(px.min(1.0));
         }
         s.stroke.interval *= shape.spray_gap;
     }
@@ -906,6 +910,23 @@ mod tests {
     }
 
     #[test]
+    fn the_sands_row_shows_as_many_specks_as_measured() {
+        // measured: the reference's row about 500 single-pixel specks above its name (557 lit pixels
+        // in its top 25 rows); grains read at a third of a pixel lit about 150
+        let sand = craftstudiopaint_engine::tools::ToolSet::defaults()
+            .tools
+            .iter()
+            .flat_map(|t| t.groups.iter())
+            .flat_map(|g| g.sub_tools.iter())
+            .find(|s| s.name == "Sand")
+            .map(|s| s.settings.clone())
+            .expect("the sand sub tool");
+        let px = stroke_preview(&sand, 191, 35, 1.5, ROW_STROKE, 0xFFFFFF, None);
+        let lit = px.as_chunks::<4>().0.iter().filter(|p| p[3] > 128).count();
+        assert!((400..=750).contains(&lit), "{lit}");
+    }
+
+    #[test]
     fn previews_cap_plain_brushes_and_let_sprays_spread_twice_as_far() {
         let d = 1.5;
         // a plain 100 px brush: drawn 18 px wide
@@ -923,6 +944,14 @@ mod tests {
         spray.spray.size = craftstudiopaint_engine::subtool::Length::px(150.0);
         let s = preview_settings(&spray, &ROW_STROKE, d);
         assert!((s.spray.size.pixels() - 13.5).abs() < 1e-3, "{}", s.spray.size.pixels());
+        // but never under a pixel (3 px grains at 150: a pixel, not a third of one); a grain under a
+        // pixel to start with keeps its size
+        spray.size = craftstudiopaint_engine::subtool::Length::px(150.0);
+        spray.spray.size = craftstudiopaint_engine::subtool::Length::px(3.0);
+        let s = preview_settings(&spray, &ROW_STROKE, d);
+        assert!((s.spray.size.pixels() - 1.0).abs() < 1e-3, "{}", s.spray.size.pixels());
+        spray.spray.size = craftstudiopaint_engine::subtool::Length::px(0.5);
+        assert!((preview_settings(&spray, &ROW_STROKE, d).spray.size.pixels() - 0.5).abs() < 1e-3);
         // a brush under the cap is drawn at its size
         assert!((preview_settings(&BrushSettings::round(5.0), &ROW_STROKE, d).size_px() - 5.0).abs() < 1e-3);
     }

@@ -843,23 +843,26 @@ fn draw_tip(id: u16) -> Vec<u8> {
             smooth((1.0 - (dx * dx + dy * dy).sqrt()) * 6.0) * notch * shade
         }),
         LEAF_A | LEAF_B | LEAF_C => {
-            // a cluster of broad leaves round a shared foot, pointing every way, solid (measured: the
-            // leaves' marks big rounded leaves in bunches, no stems showing, solid shapes even drawn
-            // small)
+            // a bunch of rounded leaves fanned out round a gap, each apart from the next, their rims
+            // ragged, solid (measured: the leaves' pictures four to six oval leaves splayed like a
+            // hand, their feet apart, no stems showing, solid shapes even drawn small; in a preview
+            // row narrow leaves with dark gaps between them)
             let k = usize::from(id - LEAF_A);
             let seed = 211 + k as u32 * 17;
             let count = [5i32, 4, 6].get(k).copied().unwrap_or(5);
             let turn = hash(0, 0, seed) * TAU;
+            let fan = [4.4f32, 3.9, 5.0].get(k).copied().unwrap_or(4.4);
             let (hx, hy) = (0.5 + (hash(0, 5, seed) - 0.5) * 0.06, 0.5 + (hash(0, 6, seed) - 0.5) * 0.06);
             let leaves: Vec<Leaf> = (0..count)
                 .map(|i| {
-                    let angle = turn + TAU * i as f32 / count as f32 + (hash(i, 2, seed) - 0.5) * 0.7;
-                    let length = 0.29 + 0.09 * hash(i, 3, seed);
-                    // (a little narrower: the leaves' ink a line 0.97-1.02 of the reference's on the
-                    // canvas, their preview row's 1.09)
-                    let width = length * (0.47 + 0.126 * hash(i, 4, seed));
+                    let along = i as f32 / (count - 1).max(1) as f32 - 0.5;
+                    let angle = turn + fan * along + (hash(i, 2, seed) - 0.5) * 0.35;
+                    let length = 0.27 + 0.1 * hash(i, 3, seed);
+                    // (the leaves' ink a line 0.97-1.02 of the reference's on the canvas)
+                    let width = length * (0.44 + 0.1 * hash(i, 4, seed));
                     let (c, sn) = (angle.cos(), angle.sin());
-                    Leaf { x: hx + c * 0.03, y: hy + sn * 0.03, angle, length, width }
+                    let foot = 0.09 + 0.03 * hash(i, 6, seed);
+                    Leaf { x: hx + c * foot, y: hy + sn * foot, angle, length, width, seed: seed + i as u32 * 7 }
                 })
                 .collect();
             field(TIP_SIZE, move |x, y| leaves.iter().fold(0.0f32, |acc, l| acc.max(l.cover(x, y))))
@@ -872,12 +875,20 @@ fn draw_tip(id: u16) -> Vec<u8> {
             // a tuft: blades widest about their middle, pointed at both ends, of many heights from
             // a shared foot, leaning and bending, gaps between (measured: the grass's marks tufts of
             // narrow pointed blades, their feet tapering, no straight cut)
-            let (seed, n) = if id == GRASS { (163, 14) } else { (229, 12) };
+            // (the second picture three small tufts along its foot, short blades: measured, its
+            // picture sparse, a twentieth of its square painted; in a preview row clumps with gaps)
+            let (seed, n, short) = if id == GRASS { (163, 14, false) } else { (229, 15, true) };
             field(TIP_SIZE, move |x, y| {
                 (0..n).fold(0.0f32, |acc, i| {
-                    let foot = 0.32 + 0.36 * hash(i, 1, seed);
-                    let lean = (hash(i, 2, seed) - 0.5) * 0.6 + (foot - 0.5) * 0.7;
-                    let top = 0.06 + 0.45 * hash(i, 3, seed).powf(0.8);
+                    let foot = if short {
+                        0.2 + 0.28 * (i % 3) as f32 + 0.08 * (hash(i, 1, seed) - 0.5)
+                    } else {
+                        0.32 + 0.36 * hash(i, 1, seed)
+                    };
+                    let lean = (hash(i, 2, seed) - 0.5) * if short { 0.16 } else { 0.6 }
+                        + (foot - 0.5) * if short { 0.1 } else { 0.7 };
+                    let top =
+                        if short { 0.5 + 0.22 * hash(i, 3, seed) } else { 0.06 + 0.45 * hash(i, 3, seed).powf(0.8) };
                     let bottom = 0.86 + 0.1 * hash(i, 4, seed);
                     if y < top || y > bottom {
                         return acc;
@@ -913,18 +924,8 @@ fn draw_tip(id: u16) -> Vec<u8> {
             spread_inside(&raw, 0.693, &[0.024, 0.063, 0.157, 0.392, 0.667, 0.784, 0.867, 0.886])
         }
         STONE_A | STONE_B | STONE_C | STONE_D => {
-            let seed = 171 + u32::from(id) * 3;
-            let corners: Vec<(f32, f32)> = (0..7)
-                .map(|i| {
-                    let a = i as f32 / 7.0 * TAU + hash(i, 0, seed) * 0.6;
-                    let r = 0.3 + 0.15 * hash(i, 1, seed);
-                    (0.5 + a.cos() * r, 0.5 + a.sin() * r)
-                })
-                .collect();
-            field(TIP_SIZE, move |x, y| {
-                let (d, inside) = polygon(&corners, x, y);
-                if inside { (0.7 + 0.3 * fbm(x * 8.0, y * 8.0, 8, 3, seed)) * smooth(d * 30.0) } else { 0.0 }
-            })
+            let pieces = rubble(id);
+            field(TIP_SIZE, move |x, y| pieces(x, y).0)
         }
         CRACK => field(TIP_SIZE, |x, y| {
             let path = (fbm(y * 4.0, 0.5, 4, 4, 181) - 0.5) * 0.5 + 0.5;
@@ -1208,6 +1209,10 @@ fn draw_tone(id: u16) -> Option<Vec<u8>> {
             let leaf = fallen_leaf(id);
             Some(field(TIP_SIZE, move |x, y| leaf(x, y).1))
         }
+        STONE_A | STONE_B | STONE_C | STONE_D => {
+            let pieces = rubble(id);
+            Some(field(TIP_SIZE, move |x, y| pieces(x, y).1))
+        }
         _ => None,
     }
 }
@@ -1259,6 +1264,112 @@ fn fallen_leaf(id: u16) -> impl Fn(f32, f32) -> (f32, f32) {
 
 /// The fallen leaves' outline's width, in a picture's 0..1 (a little over a pixel).
 const FALLEN_OUTLINE: f32 = 0.009;
+
+/// The rubble's lines' width, in a picture's 0..1.
+const RUBBLE_LINE: f32 = 0.011;
+
+/// How far apart a plank's grain lines lie, in a picture's 0..1.
+const RUBBLE_GRAIN: f32 = 0.06;
+
+/// A piece of rubble: a box turned by `angle` round (`x`, `y`), `long` along and `wide` across
+/// (half sizes, in the picture's 0..1), its corners worn round by `wear`, its rim chipped; a plank
+/// (`wood`) has grain along it and splintered ends, a stone its top face's edge and a crack.
+struct Block {
+    x: f32,
+    y: f32,
+    angle: f32,
+    long: f32,
+    wide: f32,
+    wear: f32,
+    wood: bool,
+    seed: u32,
+}
+
+impl Block {
+    /// How much of the pixel at (`x`, `y`) the piece covers, and its tone there (1 its light face,
+    /// 0 its dark lines).
+    fn sample(&self, x: f32, y: f32) -> (f32, f32) {
+        let (c, s) = (self.angle.cos(), self.angle.sin());
+        let (dx, dy) = (x - self.x, y - self.y);
+        let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
+        let r = self.wear.min(self.wide);
+        let (qx, qy) = (u.abs() - (self.long - r), v.abs() - (self.wide - r));
+        let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+        // chipped all round; a plank's ends splintered
+        let end = if self.wood { smooth((u.abs() / self.long - 0.8) * 5.0) } else { 0.0 };
+        let chip = (fbm(u * 11.0 + 5.0, v * 11.0 + 5.0, 64, 3, self.seed) - 0.5) * (0.025 + 0.1 * end);
+        let d = -(out + chip);
+        if d < -0.02 {
+            return (0.0, 0.0);
+        }
+        let cover = smooth(d * PX + 0.5);
+        let rim = 1.0 - smooth((d - RUBBLE_LINE) * PX + 0.5);
+        let line = |off: f32, w: f32| smooth((w - off) * PX + 0.5);
+        let inner = if self.wood {
+            // grain lines along the plank, wavering, broken here and there
+            let g = v / RUBBLE_GRAIN + (fbm(u * 7.0 + 2.0, 1.5, 64, 2, self.seed + 1) - 0.5) * 0.9;
+            let off = (g - g.round()).abs() * RUBBLE_GRAIN;
+            let whole = smooth((fbm(u * 6.0 + 9.0, g.round() * 3.0, 64, 2, self.seed + 2) - 0.42) * 7.0);
+            line(off, RUBBLE_LINE * 0.6) * whole
+        } else {
+            // the top face's edge along the block, and a crack down its side
+            let edge =
+                line((v - self.wide * 0.25).abs(), RUBBLE_LINE * 0.7) * smooth((self.long * 0.9 - u.abs()) * 40.0);
+            let at = self.long * (hash(0, 1, self.seed) - 0.5) * 1.2
+                + v * (hash(0, 2, self.seed) - 0.5)
+                + (fbm(v * 15.0 + 4.0, 0.5, 64, 2, self.seed + 3) - 0.5) * 0.04;
+            let crack = line((u - at).abs(), RUBBLE_LINE * 0.6) * if v > self.wide * 0.25 { 1.0 } else { 0.0 };
+            edge.max(crack)
+        };
+        (cover, if cover > 0.0 { 1.0 - rim.max(inner) } else { 0.0 })
+    }
+}
+
+/// Rubble picture `id` at (`x`, `y`): how much of the pixel its pieces cover, and the tone there.
+/// Measured (the pictures, looked at for their numbers): four pictures wider than tall (2.3, 2.7,
+/// 1.64 and 1.5 times), pieces holding 0.42, 0.45, 0.46 and 0.30 of their frame, light faces inside
+/// dark lines (about a sixth of the opaque pixels); bricks and blocks of stone and planks of wood.
+/// In a preview row (dabs 18 px across, as far apart) the pieces show as light slabs with dark
+/// specks, 16-19 px long and 5-7 px wide, and a few small chips: a picture's main piece nearly its
+/// whole width. Ours: a row of three bricks, a long block with a chip, one long plank, broken
+/// slats.
+fn rubble(id: u16) -> impl Fn(f32, f32) -> (f32, f32) {
+    let k = id.wrapping_sub(tip::STONE_A);
+    let seed = 401 + u32::from(k) * 13;
+    let b = |i: u32, x: f32, y: f32, angle: f32, long: f32, wide: f32, wood: bool| Block {
+        x,
+        y,
+        angle,
+        long,
+        wide,
+        wear: if wood { 0.004 } else { 0.02 },
+        wood,
+        seed: seed + i * 31,
+    };
+    let pieces: Vec<Block> = match k {
+        0 => vec![
+            b(0, 0.19, 0.5, 0.0, 0.15, 0.15, false),
+            b(1, 0.5, 0.49, 0.02, 0.15, 0.15, false),
+            b(2, 0.81, 0.5, -0.02, 0.15, 0.145, false),
+            b(3, 0.62, 0.69, 0.5, 0.025, 0.02, false),
+        ],
+        1 => vec![b(0, 0.46, 0.5, 0.05, 0.42, 0.15, false), b(1, 0.93, 0.62, 0.6, 0.04, 0.035, false)],
+        2 => vec![b(0, 0.5, 0.5, 0.36, 0.48, 0.15, true)],
+        _ => vec![
+            b(0, 0.3, 0.42, -0.25, 0.26, 0.06, true),
+            b(1, 0.72, 0.58, 0.35, 0.24, 0.065, true),
+            b(2, 0.5, 0.66, -0.9, 0.12, 0.05, true),
+        ],
+    };
+    move |x, y| {
+        // a piece over another hides it
+        let (cover, light) = pieces.iter().fold((0.0f32, 0.0f32), |(c, l), p| {
+            let (pc, pt) = p.sample(x, y);
+            (pc + c * (1.0 - pc), pt * pc + l * (1.0 - pc))
+        });
+        (cover, if cover > 0.0 { (light / cover).clamp(0.0, 1.0) } else { 0.0 })
+    }
+}
 
 /// A square greyscale picture of side `n` from `f` over 0..1 × 0..1 (pixel centres).
 /// A cloud of paint for a wash picture.
@@ -1464,10 +1575,12 @@ struct Leaf {
     angle: f32,
     length: f32,
     width: f32,
+    seed: u32,
 }
 
 impl Leaf {
-    /// How much of the pixel at (`x`, `y`) the leaf covers: a pointed oval, its edge a pixel soft.
+    /// How much of the pixel at (`x`, `y`) the leaf covers: an oval widest past its middle, its tip
+    /// rounded, its rim ragged, its edge a pixel soft.
     fn cover(&self, x: f32, y: f32) -> f32 {
         let (c, s) = (self.angle.cos(), self.angle.sin());
         let (dx, dy) = (x - self.x, y - self.y);
@@ -1476,7 +1589,9 @@ impl Leaf {
         if !(0.0..=1.0).contains(&u) {
             return 0.0;
         }
-        let half = self.width * 0.5 * (u * PI).sin().powf(0.8) * (1.15 - 0.3 * u);
+        let side = if v < 0.0 { 0.0 } else { 3.0 };
+        let ragged = 1.0 + 0.3 * (fbm(u * 9.0 + 1.0, side, 64, 2, self.seed) - 0.5);
+        let half = self.width * 0.5 * (u * PI).sin().powf(0.6) * (0.88 + 0.24 * u) * ragged;
         smooth((half - v.abs()) * PX + 0.5)
     }
 }
@@ -1712,6 +1827,73 @@ mod tests {
         }
         assert!(!tip_image(tip::LEAF_A).unwrap().has_tone() && !tip_image(tip::INK_BLOT).unwrap().has_tone());
         assert_eq!(tip_image(tip::INK_BLOT).unwrap().tone(0.5, 0.5), None);
+    }
+
+    /// The columns and rows of tip picture `id` holding paint (a pixel over half), as shares of its
+    /// side, and the share of its painted pixels that are its dark lines.
+    fn spans_and_lines(id: u16) -> (f32, f32, f32) {
+        let t = tip_image(id).unwrap();
+        let n = TIP_SIZE;
+        let (mut cols, mut rows) = (vec![false; n], vec![false; n]);
+        let (mut fill, mut lines) = (0usize, 0usize);
+        for (k, &p) in t.pixels().iter().enumerate() {
+            if p < 128 {
+                continue;
+            }
+            let (x, y) = (k % n, k / n);
+            if let Some(c) = cols.get_mut(x) {
+                *c = true;
+            }
+            if let Some(r) = rows.get_mut(y) {
+                *r = true;
+            }
+            let tone = t.tone((x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32).unwrap_or(1.0);
+            if tone >= 0.5 { fill += 1 } else { lines += 1 }
+        }
+        let span = |v: &[bool]| {
+            let first = v.iter().position(|&b| b).unwrap_or(0);
+            let last = v.iter().rposition(|&b| b).unwrap_or(0);
+            (last + 1 - first) as f32 / n as f32
+        };
+        (span(&cols), span(&rows), lines as f32 / (fill + lines).max(1) as f32)
+    }
+
+    #[test]
+    fn the_rubble_is_light_slabs_inside_dark_lines_nearly_as_long_as_the_picture() {
+        // measured: light faces inside dark lines (about a sixth of the painted pixels); in a preview
+        // row the pieces 16-19 px long and 5-7 px across in 18 px dabs, some chips beside them
+        for id in [tip::STONE_A, tip::STONE_B, tip::STONE_C, tip::STONE_D] {
+            assert!(tip_image(id).unwrap().has_tone(), "{id}");
+            let (across, down, lines) = spans_and_lines(id);
+            assert!((0.08..=0.3).contains(&lines), "{id}: lines {lines}");
+            assert!(across > 0.8, "{id}: across {across}");
+            if id != tip::STONE_C {
+                assert!(down < across * 0.75, "{id}: {down} down, {across} across");
+            }
+        }
+    }
+
+    #[test]
+    fn the_leaves_stand_apart_round_a_bare_middle() {
+        // measured: four to six oval leaves splayed like a hand, their feet apart (no stems)
+        for id in [tip::LEAF_A, tip::LEAF_B, tip::LEAF_C] {
+            let t = tip_image(id).unwrap();
+            let mid = TIP_SIZE / 2;
+            assert!(t.pixels()[mid * TIP_SIZE + mid] < 32, "{id}");
+            let (across, down, _) = spans_and_lines(id);
+            assert!(across > 0.5 && down > 0.5, "{id}: {across} x {down}");
+        }
+    }
+
+    #[test]
+    fn the_second_grass_picture_is_three_short_tufts() {
+        // measured: the second picture sparse, short blades in a few small tufts along its foot
+        let t = tip_image(tip::GRASS_B).unwrap();
+        let n = TIP_SIZE;
+        let painted = |x: usize, y0: usize, y1: usize| (y0..y1).any(|y| t.pixels()[y * n + x] > 128);
+        assert!((0..n).all(|x| !painted(x, 0, n * 2 / 5)), "the top bare");
+        let runs = (0..n).filter(|&x| painted(x, 0, n) && (x == 0 || !painted(x - 1, 0, n))).count();
+        assert!(runs >= 3, "{runs} tufts");
     }
 
     #[test]
