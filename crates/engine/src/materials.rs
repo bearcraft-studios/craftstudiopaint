@@ -515,11 +515,15 @@ fn draw_tip(id: u16) -> Vec<u8> {
     use tip::*;
     match id {
         PENCIL_A | PENCIL_B | PENCIL_C => {
+            // nearly solid with a faint grain, the rim soft from 0.6 of the way out: the paper over it
+            // gives the grain (measured: the pictures solid through their middle third; the pencil's
+            // line through its rough paper 0.77 at its middle and 3.68 summed across, no holes; the
+            // mechanical pencil's 2.99)
             let seed = 11 + u32::from(id) * 13;
             field(TIP_SIZE, |x, y| {
-                let edge = smooth((1.0 - radius(x, y)) * 4.0);
+                let edge = smooth((1.0 - radius(x, y)) * 2.5);
                 let n = fbm(x * 14.0, y * 14.0, 14, 3, seed);
-                edge * contrast(n, 2.2).max(0.15)
+                edge * (0.9 + 0.1 * contrast(n, 2.2))
             })
         }
         ROUGH_LINE => field(TIP_SIZE, |x, y| {

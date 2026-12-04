@@ -955,6 +955,34 @@ mod tests {
     }
 
     #[test]
+    fn the_pencils_lines_are_as_dark_as_measured() {
+        // measured: the pencil at its defaults (10 px), a line at full pressure and 400 px a second,
+        // black on white: 0.766 at its middle, 3.68 summed across, a fine grain (its column sums
+        // spread 11 %); the mechanical pencil (5 px) 2.99 summed
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        let line = |sub: usize, h: u32| {
+            let st = &set.tools[1].groups[0].sub_tools[sub].settings;
+            let w = 1200;
+            let px = stroke_preview(st, w, h, 1.0, straight_line(1.0, 400.0), 0x000000, Some(0xFFFFFF));
+            let cov = |x: u32, y: u32| 1.0 - f32::from(px[((y * w + x) * 4) as usize]) / 255.0;
+            let prof: Vec<f32> = (0..h).map(|y| (400..800).map(|x| cov(x, y)).sum::<f32>() / 400.0).collect();
+            let cols: Vec<f32> = (400..800).map(|x| (0..h).map(|y| cov(x, y)).sum::<f32>()).collect();
+            let mean = cols.iter().sum::<f32>() / 400.0;
+            let sd = (cols.iter().map(|c| (c - mean).powi(2)).sum::<f32>() / 400.0).sqrt();
+            (prof.iter().cloned().fold(0.0, f32::max), prof.iter().sum::<f32>(), sd / mean)
+        };
+        assert_eq!(set.tools[1].groups[0].sub_tools[0].name, "Pencil");
+        assert_eq!(set.tools[1].groups[0].sub_tools[1].name, "Mechanical pencil");
+        let (peak, sum, spread) = line(0, 55);
+        // (its paper biting through a grainy picture left 0.32, 1.63 and holes, 45 %)
+        assert!((peak - 0.766).abs() < 0.05, "peak {peak}");
+        assert!((sum / 3.68 - 1.0).abs() < 0.06, "sum {sum}");
+        assert!(spread < 0.2, "spread {spread}");
+        let (_, sum, _) = line(1, 47);
+        assert!((sum / 2.99 - 1.0).abs() < 0.06, "the mechanical pencil's sum {sum}");
+    }
+
+    #[test]
     fn the_sands_row_shows_as_many_specks_as_measured() {
         // measured: the reference's row about 500 single-pixel specks above its name (557 lit pixels
         // in its top 25 rows); grains read at a third of a pixel lit about 150
