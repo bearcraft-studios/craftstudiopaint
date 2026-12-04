@@ -367,3 +367,54 @@ fn a_mixing_brush_is_held_by_its_opacity() {
     let g = sub_tool("Fine gouache brush").expect("the fine gouache");
     assert!(pressed_line(&g, 1.0).1 > 0.7, "{}", pressed_line(&g, 1.0).1);
 }
+
+/// The pencil laid on its side (upright 0.35, full pressure) along y = 100 at 400 px/s: in the rows
+/// its shading reaches, the share of pixels left clear and the share painted past half.
+fn side_shading(s: &BrushSettings) -> (f32, f32) {
+    let mut layer = Raster::new(1200, 200);
+    let mut e = StrokeEngine::new(s, Rgba::BLACK, Rgba::WHITE, 1.0, 7);
+    let mut p = StrokePaint::new(&layer, s, Rgba::BLACK, 7);
+    let n = 400;
+    for i in 0..=n {
+        let x = 200.0 + 800.0 * i as f32 / n as f32;
+        let at = Sample { tilt: 0.35, ..Sample::new(x, 100.0, 1.0, f64::from(i as f32 / 200.0)) };
+        let dabs = e.add(at);
+        p.paint(&dabs, &mut layer);
+    }
+    let end = e.finish();
+    match end.redo {
+        Some(all) => {
+            p.redo(&all, &mut layer);
+        }
+        None => {
+            p.paint(&end.more, &mut layer);
+        }
+    }
+    p.finish(&mut layer);
+    // the rows the shading reaches, and in them the share of pixels left clear and painted past half
+    let mean = |y: u32| (400..800).map(|x| f32::from(layer.pixel(x, y)[3]) / 255.0).sum::<f32>() / 400.0;
+    let reached: Vec<u32> = (0..200).filter(|&y| mean(y) > 0.05).collect();
+    let band: Vec<f32> = reached
+        .iter()
+        .flat_map(|&y| (400..800).map(move |x| (x, y)))
+        .map(|(x, y)| f32::from(layer.pixel(x, y)[3]) / 255.0)
+        .collect();
+    let top = band.iter().cloned().fold(0.0, f32::max).max(1e-3);
+    let m = band.len().max(1) as f32;
+    let clear = band.iter().filter(|&&a| a < 0.1 * top).count() as f32 / m;
+    let solid = band.iter().filter(|&&a| a > 0.5).count() as f32 / m;
+    println!("side shading: {} rows, darkest {top:.3}, clear {clear:.3}, past half {solid:.3}", reached.len());
+    (clear, solid)
+}
+
+#[test]
+fn the_pencil_on_its_side_shades_with_a_coarse_grain() {
+    let s = sub_tool("Pencil").expect("the pencil");
+    // its side picture is its own coarse grain, half of it clear (measured), not the pencil's
+    // nearly solid tip: the shading shows the grain (the tip's picture there: 0.087 of it clear and
+    // 0.458 past half, a dense band)
+    assert_eq!(s.dual.tip.pictures, vec![craftstudiopaint_engine::materials::tip::PENCIL_SIDE]);
+    let (clear, solid) = side_shading(&s);
+    assert!(clear > 0.15, "clear {clear}");
+    assert!(solid < 0.2, "past half {solid}");
+}

@@ -1363,7 +1363,7 @@ fn sketch_pencil() -> BrushSettings {
     s.spray.direction = Direction { angle: 0.0, sources: 0x3, random: 100.0 };
     s.dual.tip.direction = Direction { angle: 0.0, sources: 0x13, random: 100.0 };
     s.tip.pictures = vec![tip::PENCIL_A, tip::PENCIL_B, tip::PENCIL_C];
-    s.dual.tip.pictures = vec![tip::PENCIL_B];
+    s.dual.tip.pictures = vec![tip::PENCIL_SIDE];
     s.texture.paper = Some(paper::ROUGH);
     s.dual.texture.paper = Some(paper::ROUGH);
     s.shown = vec![1000, 10, 50100, 50110, 50120, 40];

@@ -82,8 +82,9 @@ pub mod tip {
     pub const FEATHER_B: u16 = 65;
     pub const FEATHER_C: u16 = 66;
     pub const FEATHER_D: u16 = 67;
+    pub const PENCIL_SIDE: u16 = 68;
     /// How many there are.
-    pub const COUNT: usize = 68;
+    pub const COUNT: usize = 69;
 }
 
 /// The papers, by index.
@@ -171,6 +172,7 @@ pub const TIP_NAMES: [&str; tip::COUNT] = [
     "Feather 2",
     "Feather 3",
     "Feather 4",
+    "Pencil side",
 ];
 
 /// Each paper's name.
@@ -526,6 +528,7 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 edge * (0.9 + 0.1 * contrast(n, 2.2))
             })
         }
+        PENCIL_SIDE => pencil_side(),
         ROUGH_LINE => field(TIP_SIZE, |x, y| {
             let n = fbm(x * 5.0, y * 5.0, 5, 3, 19);
             let r = radius(x, y) + (n - 0.5) * 0.5;
@@ -1439,6 +1442,35 @@ fn field(n: usize, f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
     out
 }
 
+/// The pencil's side: a patch of coarse grain in a frame 0.38 as wide as tall, below the frame's
+/// middle, about 0.62 of it solid and the rest clear, thinning toward its foot, the picture its
+/// second brush lays when the pen leans (measured: 31 x 81, its paint from 26 to 73 down and across the whole width, 0.62
+/// through its middle third, half of it solid and half clear; its rows 0.61 to 0.62 down to six
+/// tenths of the way, then 0.57, 0.51, 0.47, 0.39).
+fn pencil_side() -> Vec<u8> {
+    let n = TIP_SIZE;
+    let (x0, x1, y0, y1) = (0.31, 0.68, 0.32, 0.91);
+    // (the seed whose rows come nearest the measured ones)
+    let grain = |x: f32, y: f32| fbm(x * 20.0, y * 20.0, 20, 3, 32);
+    let at = |k: usize| (((k % n) as f32 + 0.5) / n as f32, ((k / n) as f32 + 0.5) / n as f32);
+    // the grain's values inside the patch, in order, to cut it at a share
+    let mut inside: Vec<f32> =
+        (0..n * n).map(at).filter(|&(x, y)| x > x0 && x < x1 && y > y0 && y < y1).map(|(x, y)| grain(x, y)).collect();
+    inside.sort_by(f32::total_cmp);
+    let cut = |share: f32| {
+        let k = ((1.0 - share) * inside.len() as f32) as usize;
+        inside.get(k.min(inside.len().saturating_sub(1))).copied().unwrap_or(0.5)
+    };
+    let edge = 1.5 / n as f32;
+    field(n, |x, y| {
+        let frame =
+            smooth((x - x0) / edge) * smooth((x1 - x) / edge) * smooth((y - y0) / edge) * smooth((y1 - y) / edge);
+        let down = ((y - y0) / (y1 - y0)).clamp(0.0, 1.0);
+        let share = 0.62 - 0.55 * (down - 0.55).max(0.0);
+        frame * smooth((grain(x, y) - cut(share)) * 40.0 + 0.5)
+    })
+}
+
 /// Distance from the centre, 1 at the inscribed circle.
 fn radius(x: f32, y: f32) -> f32 {
     ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt() * 2.0
@@ -1916,6 +1948,47 @@ mod tests {
             assert!(px[0] < 40 && px[TIP_SIZE * TIP_SIZE - 1] < 40, "tip {id}");
         }
         assert!(tip_image(tip::COUNT as u16).is_none());
+    }
+
+    #[test]
+    fn the_pencils_side_is_a_coarse_grain_as_measured() {
+        // measured: a frame 31 x 81, its paint across the whole width and from 26 to 73 down, 0.62
+        // through the frame's middle third, half of it solid and half clear (a tenth of it at 0, half
+        // at 1), 0.61 at its head and 0.39 at its foot
+        let px: Vec<f32> =
+            tip_image(tip::PENCIL_SIDE).unwrap().pixels().iter().map(|&p| f32::from(p) / 255.0).collect();
+        let n = TIP_SIZE;
+        let at = |x: usize, y: usize| px[y * n + x];
+        let painted = |x: usize, y: usize| at(x, y) > 0.1;
+        let across: Vec<usize> = (0..n).filter(|&x| (0..n).any(|y| painted(x, y))).collect();
+        let down: Vec<usize> = (0..n).filter(|&y| (0..n).any(|x| painted(x, y))).collect();
+        let (x0, x1, y0, y1) = (across[0], across[across.len() - 1], down[0], down[down.len() - 1]);
+        let wide = (x1 - x0 + 1) as f32 / n as f32;
+        let (top, foot) = (y0 as f32 / n as f32, (y1 + 1) as f32 / n as f32);
+        assert!((wide - 30.0 / 81.0).abs() < 0.03, "{wide} as wide as the square");
+        assert!((top - 26.0 / 81.0).abs() < 0.03 && (foot - 74.0 / 81.0).abs() < 0.03, "{top}..{foot}");
+        // the frame's middle third (the frame 31/81 of the square wide, centred)
+        let (fx0, fw) = ((n as f32 * (1.0 - 31.0 / 81.0) / 2.0) as usize, (n as f32 * 31.0 / 81.0) as usize);
+        let mut mid: Vec<f32> = Vec::new();
+        for y in n / 3..2 * n / 3 {
+            for x in fx0 + fw / 3..fx0 + 2 * fw / 3 {
+                mid.push(at(x, y));
+            }
+        }
+        let mean = mid.iter().sum::<f32>() / mid.len() as f32;
+        mid.sort_by(f32::total_cmp);
+        assert!((mean - 0.62).abs() < 0.06, "its middle third {mean}");
+        assert!(mid[mid.len() / 10] < 0.05 && mid[mid.len() / 2] > 0.95, "solid and clear, not grey");
+        let band = |k: usize| {
+            let (a, b) = (y0 + (y1 + 1 - y0) * k / 10, y0 + (y1 + 1 - y0) * (k + 1) / 10);
+            (a..b).flat_map(|y| (x0..=x1).map(move |x| (x, y))).map(|(x, y)| at(x, y)).sum::<f32>()
+                / ((b - a) * (x1 + 1 - x0)) as f32
+        };
+        let rows: Vec<f32> = (0..10).map(band).collect();
+        let measured = [0.61, 0.61, 0.59, 0.64, 0.62, 0.61, 0.57, 0.51, 0.47, 0.39];
+        let off = rows.iter().zip(measured).map(|(r, m)| (r - m).abs()).sum::<f32>() / 10.0;
+        assert!(off < 0.08, "its rows {rows:?}, measured {measured:?}");
+        assert!(rows[9] < 0.75 * rows[..4].iter().sum::<f32>() / 4.0, "thinning toward its foot: {rows:?}");
     }
 
     #[test]
