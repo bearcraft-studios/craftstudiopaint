@@ -68,6 +68,16 @@ pub enum Shape {
         colour: u32,
         align: Align,
     },
+    /// Text written up its box (turned a quarter turn to the left), centred in it.
+    TextUp {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        text: String,
+        size: f32,
+        colour: u32,
+    },
     /// An icon (see `icon_mask`) tinted `colour`, filling its square box.
     Glyph {
         x: f32,
@@ -121,7 +131,7 @@ impl Shape {
             }
             Shape::Disc { x, y, r, .. } => (*x, *y, *r) = (*x * k, *y * k, *r * k),
             Shape::Ring { x, y, r, width, .. } => (*x, *y, *r, *width) = (*x * k, *y * k, *r * k, *width * k),
-            Shape::Text { x, y, w, h, size, .. } => {
+            Shape::Text { x, y, w, h, size, .. } | Shape::TextUp { x, y, w, h, size, .. } => {
                 (*x, *y, *w, *h, *size) = (*x * k, *y * k, *w * k, *h * k, *size * k);
             }
             Shape::Glyph { x, y, w, h, .. } | Shape::Image { x, y, w, h, .. } | Shape::Clip { x, y, w, h } => {
@@ -274,6 +284,19 @@ impl Out {
             size,
             colour: opaque(rgb),
             align,
+        });
+    }
+
+    /// Text written up `r`, centred in it.
+    pub fn text_up(&mut self, r: R, text: impl Into<String>, size: f32, rgb: u32) {
+        self.shapes.push(Shape::TextUp {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            text: text.into(),
+            size,
+            colour: opaque(rgb),
         });
     }
 

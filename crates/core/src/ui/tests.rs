@@ -180,10 +180,77 @@ fn colours_come_from_the_wheel_the_sliders_and_the_set() {
     let before = r.e.colour().b;
     r.click(Hit::Spin(SliderId::Blue, true));
     assert!(((r.e.colour().b - before) * 255.0 - 1.0).abs() < 0.01);
-    r.click(Hit::Act(Action::SliderHsv(true)));
+    r.click(Hit::Act(Action::SliderPage(SliderPage::Hsv)));
     let v = r.rect(Hit::Slider(SliderId::Value));
     r.click_at(v.x + 1.0, v.y + v.h / 2.0);
     assert!(r.e.colour().to_hsv().2 < 0.05);
+}
+
+#[test]
+fn the_colour_slider_has_four_pages_two_in_its_strip() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Tab { side: Side::Left, col: 1, booth: 1, tab: 1 });
+    assert_eq!(r.ui.slider_order, SliderPage::FIRST);
+    // the menu lists the pages not in the strip (measured: CMYK, Lab)
+    r.click(Hit::Choice(ChoiceId::SliderPage));
+    assert!(r.ui.popup.is_some());
+    assert_eq!(r.ui.choices(&r.e, ChoiceId::SliderPage).0, ["CMYK", "Lab"]);
+    r.ui.popup = None;
+    r.click(Hit::Act(Action::SliderPage(SliderPage::Hsv)));
+    // chosen from the menu: it heads the strip with the page shown, the other strip page goes last
+    r.ui.choose(&mut r.e, ChoiceId::SliderPage, 0);
+    assert_eq!(r.ui.slider_page, SliderPage::Cmyk);
+    assert_eq!(r.ui.slider_order, [SliderPage::Cmyk, SliderPage::Hsv, SliderPage::Lab, SliderPage::Rgb]);
+    r.ui.choose(&mut r.e, ChoiceId::SliderPage, 0);
+    assert_eq!(r.ui.slider_order, [SliderPage::Lab, SliderPage::Cmyk, SliderPage::Rgb, SliderPage::Hsv]);
+    r.ui.choose(&mut r.e, ChoiceId::SliderPage, 0);
+    assert_eq!(r.ui.slider_order, [SliderPage::Rgb, SliderPage::Lab, SliderPage::Hsv, SliderPage::Cmyk]);
+    // CMYK: four rows 30 px apart (20 units), black as measured
+    r.ui.choose(&mut r.e, ChoiceId::SliderPage, 1);
+    r.e.set_colour(Rgba::from_rgb_hex(0x000000));
+    let _ = r.frame();
+    let c = r.rect(Hit::Slider(SliderId::Cyan));
+    let k = r.rect(Hit::Slider(SliderId::Black));
+    assert!((k.bottom() - c.bottom() - 60.0).abs() < 0.01, "{c:?} {k:?}");
+    assert_eq!(crate::spaces::cmyk_percent(0), [92, 88, 89, 80]);
+    // a spin keeps the inks the sliders set while the colour is theirs
+    r.click(Hit::Spin(SliderId::Black, false));
+    let inks = r.ui.slider_inks(&r.e);
+    assert!((inks[3] - 0.79).abs() < 1e-4 && (inks[0] - 0.92).abs() < 1e-4, "{inks:?}");
+    // dragging K to none lightens the colour
+    r.click_at(k.x + 0.5, k.y + k.h / 2.0);
+    assert!(r.ui.slider_inks(&r.e)[3] < 0.01);
+    assert!(r.e.colour().r > 0.1 || r.e.colour().g > 0.1);
+    // L*a*b*: L at the top of its track whitens (the menu now HSV, Lab)
+    r.ui.choose(&mut r.e, ChoiceId::SliderPage, 1);
+    assert_eq!(r.ui.slider_page, SliderPage::Lab);
+    let _ = r.frame();
+    let lt = r.rect(Hit::Slider(SliderId::LabL));
+    r.click_at(lt.right() - 0.5, lt.y + lt.h / 2.0);
+    assert!(crate::spaces::lab(r.e.colour().rgb_hex() & 0xFF_FFFF).0 > 98.0);
+}
+
+#[test]
+fn the_colour_wheel_switches_to_its_triangle() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.set_colour(Rgba::from_rgb_hex(0xFF3264));
+    r.ui.hue = 345.0;
+    let _ = r.frame();
+    let square = r.rect(Hit::ColourSquare);
+    r.click(Hit::Act(Action::WheelSpace));
+    assert!(r.ui.wheel_hls);
+    let tri = r.rect(Hit::ColourSquare);
+    // as far round as the square's corners (measured): 1.5 times the radius across, root 3 down
+    let rad = square.w / std::f32::consts::SQRT_2;
+    assert!((tri.w - 1.5 * rad).abs() < 0.01 && (tri.h - 3f32.sqrt() * rad).abs() < 0.01);
+    // its top corner white, its point the hue itself, a press keeps the hue
+    r.click_at(tri.x + 0.2, tri.y + 0.2);
+    assert!(r.e.colour().r > 0.98 && r.e.colour().g > 0.98);
+    r.click_at(tri.right() - 0.3, tri.y + tri.h / 2.0);
+    let (h, l, s) = crate::spaces::to_hls(r.e.colour());
+    assert!((h - 345.0).abs() < 1.5 && (l - 0.5).abs() < 0.02 && s > 0.97, "{h} {l} {s}");
+    r.click(Hit::Act(Action::WheelSpace));
+    assert!(!r.ui.wheel_hls);
 }
 
 #[test]
@@ -2528,4 +2595,88 @@ fn correction_dialogs_stand_half_a_title_bar_above_the_middle() {
     assert!((d.x + d.w / 2.0 - r.ui.area.x - r.ui.area.w / 2.0).abs() < 0.01);
     let ok = r.rect(Hit::Act(Action::DialogOk));
     assert!(ok.y > d.y && ok.bottom() < d.bottom(), "{ok:?} in {d:?}");
+}
+
+#[test]
+fn shift_tab_hides_the_title_bar_then_the_menu_bar_then_brings_both_back() {
+    // measured at 150 %: the window's own title bar 36 px over the menu bar; Shift+Tab hides it (the
+    // menu bar at the top), again the menu bar too (the command bar at the top), again both back
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1528.5, 1.5, [0.0; 4]);
+    assert_eq!(r.ui.layout_frame().title_bar.h, 0.0);
+    r.ui.set_own_title_bar(&mut r.e, true);
+    let f = r.ui.layout_frame();
+    assert!((f.title_bar.h * 1.5 - 36.0).abs() < 1e-3);
+    assert!((f.menu_bar.y - f.title_bar.bottom()).abs() < 1e-4);
+    let _ = r.frame();
+    // the window's buttons 27 px apart, their middles 68, 41 and 14 px from the right (measured)
+    let right = r.ui.area.right();
+    for (action, from_right) in
+        [(Action::WindowMinimise, 68.0), (Action::WindowMaximise, 41.0), (Action::WindowClose, 14.0)]
+    {
+        let b = r.rect(Hit::Act(action));
+        assert!(((right - (b.x + b.w / 2.0)) * 1.5 - from_right).abs() < 0.01, "{action:?} {b:?}");
+    }
+    // a press on the title bar moves the window; two quickly maximise it
+    let bar = r.rect(Hit::TitleBar);
+    r.click_at(bar.x + bar.w / 3.0, bar.y + bar.h / 2.0);
+    assert!(r.ui.take_requests().contains(&UiRequest::Window { op: WindowOp::Move }));
+    r.click_at(bar.x + bar.w / 3.0, bar.y + bar.h / 2.0);
+    assert!(r.ui.take_requests().contains(&UiRequest::Window { op: WindowOp::ToggleMaximise }));
+    // its edges resize it unless it is maximised
+    assert!(r.find(Hit::WindowEdge(WindowEdge::SouthEast)).is_some());
+    r.ui.set_window_maximised(true);
+    assert!(r.find(Hit::WindowEdge(WindowEdge::SouthEast)).is_none());
+    let menu_y = f.menu_bar.y;
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Tab", false, true, false));
+    let f1 = r.ui.layout_frame();
+    assert_eq!(f1.title_bar.h, 0.0);
+    assert!(f1.menu_bar.h > 0.0 && (f1.menu_bar.y - r.ui.area.y).abs() < 1e-4 && f1.menu_bar.y < menu_y);
+    r.ui.act(&mut r.e, &mut r.t, Action::HideTitleBar);
+    let f2 = r.ui.layout_frame();
+    assert_eq!((f2.title_bar.h, f2.menu_bar.h), (0.0, 0.0));
+    assert!((f2.command_bar.y - r.ui.area.y).abs() < 1e-4);
+    r.ui.act(&mut r.e, &mut r.t, Action::HideTitleBar);
+    let f3 = r.ui.layout_frame();
+    assert_eq!((f3.title_bar, f3.menu_bar), (f.title_bar, f.menu_bar));
+    // where the system draws the title bar, Shift+Tab hides the menu bar and brings it back
+    r.ui.set_own_title_bar(&mut r.e, false);
+    r.ui.act(&mut r.e, &mut r.t, Action::HideTitleBar);
+    assert_eq!(r.ui.layout_frame().menu_bar.h, 0.0);
+    r.ui.act(&mut r.e, &mut r.t, Action::HideTitleBar);
+    assert!(r.ui.layout_frame().menu_bar.h > 0.0);
+}
+
+#[test]
+fn the_colour_settings_dialog_shows_hls_and_takes_cmyk_and_lab() {
+    // measured: under HLS 3366CC is H 220, L 50, S 60, the square saturation across and lightness down
+    let mut c = crate::ui::dialog::ColourPick::new(0x3366CC, ColourTarget::Palette, None);
+    c.hls = true;
+    let (n, _) = c.numbers();
+    assert_eq!((n[0], n[1], n[2]), (220, 50, 60));
+    let ((x, y), _) = c.places();
+    assert!((x - 0.6).abs() < 0.01 && (y - 0.5).abs() < 0.01, "{x} {y}");
+    // the square's top is white, its foot black, halfway down at its right the hue at full
+    assert_eq!(c.square_colour(0.3, 0.0), 0xFFFFFF);
+    assert_eq!(c.square_colour(0.3, 1.0), 0x000000);
+    let full = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(c.square_colour(1.0, 0.5));
+    assert!(full.to_hsv().1 > 0.99);
+    // L typed under HLS keeps the hue and saturation
+    c.set_field(1, "80");
+    let (h, l, s) = crate::spaces::to_hls(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(c.colour));
+    assert!((h - 220.0).abs() < 1.0 && (l - 0.8).abs() < 0.01 && (s - 0.6).abs() < 0.02, "{h} {l} {s}");
+    // the inks shown as our print model reads them, an ink typed changes the colour
+    let mut d = crate::ui::dialog::ColourPick::new(0x000000, ColourTarget::Palette, None);
+    assert_eq!(d.inks(), [92, 88, 89, 80]);
+    // K typed to none lightens it (its inks read again from the colour, black from its grey part)
+    d.set_field(crate::ui::dialog::PICK_INKS + 3, "0");
+    assert!(d.colour != 0 && d.inks()[3] < 80);
+    // L typed
+    d.set_field(crate::ui::dialog::PICK_LAB, "100");
+    assert!(crate::spaces::lab(d.colour).0 > 99.0);
+    // the dialog for another palette colour starts at black where the layer has none (measured)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.set_colour(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0xFFBEFA));
+    r.ui.choose(&mut r.e, ChoiceId::LayerPalette, craftstudiopaint_engine::document::PALETTE_COLOURS.len() + 1);
+    assert!(matches!(r.ui.dialog.as_ref(), Some(Dialog::ColourPick(p)) if p.colour == 0));
 }

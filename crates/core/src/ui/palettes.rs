@@ -1123,9 +1123,23 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let side = size * 100.0 / 183.0;
     let square = ring.centred(side, side);
     let hue = ui.hue;
-    let v = ui.images.want(images::SQUARE, square.w, square.h, ui.density, (hue * 10.0) as u64, hue);
-    out.image(square, images::SQUARE, v);
-    out.hit(square, Hit::ColourSquare);
+    if ui.wheel_hls {
+        // the triangle (measured): as far round as the square's corners, its point at the right, the
+        // greys down its left side
+        let (cx, cy, rad) = (square.x + side / 2.0, square.y + side / 2.0, side / std::f32::consts::SQRT_2);
+        let tri = R::new(cx - rad / 2.0, cy - rad * 0.866_025_4, rad * 1.5, rad * 1.732_050_8);
+        let v = ui.images.want(images::TRIANGLE, tri.w, tri.h, ui.density, (hue * 10.0) as u64, hue);
+        out.image(tri, images::TRIANGLE, v);
+        out.hit(tri, Hit::ColourSquare);
+        let (_, l, s) = crate::spaces::to_hls(e.colour());
+        let (mx, my) = (tri.x + s * (1.0 - (2.0 * l - 1.0).abs()) * tri.w, tri.y + (1.0 - l) * tri.h);
+        out.ring(mx, my, 4.5, 0x000000, 1.0);
+        out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
+    } else {
+        let v = ui.images.want(images::SQUARE, square.w, square.h, ui.density, (hue * 10.0) as u64, hue);
+        out.image(square, images::SQUARE, v);
+        out.hit(square, Hit::ColourSquare);
+    }
     // the markers: the hue on the ring, the colour in the square
     let (_, s, val) = e.colour().to_hsv();
     let a = images::hue_angle(hue).to_radians();
@@ -1141,89 +1155,188 @@ fn colour_wheel(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.line(p.x, p.y, q.x, q.y, colour, width);
         }
     }
-    let (mx, my) = (square.x + s * square.w, square.y + (1.0 - val) * square.h);
-    out.ring(mx, my, 4.5, 0x000000, 1.0);
-    out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
+    if !ui.wheel_hls {
+        let (mx, my) = (square.x + s * square.w, square.y + (1.0 - val) * square.h);
+        out.ring(mx, my, 4.5, 0x000000, 1.0);
+        out.ring(mx, my, 3.5, 0xFFFFFF, 1.0);
+    }
     colour_icons(out, ui, e, (r.x + 15.7, r.bottom() - 39.3), WHEEL_ICONS, th);
-    // the colour space switch at the bottom right (measured; not built: greyed)
+    // the colour space switch at the bottom right (measured): a triangle in its ring while the square
+    // shows, a square while the triangle does
     let switch = R::new(r.right() - 26.0, r.bottom() - 26.0, 22.0, 22.0);
-    out.ring(switch.x + 11.0, switch.y + 11.0, 7.3, th.icon_disabled, 1.0);
     let (tx, ty) = (switch.x + 11.0, switch.y + 11.0);
-    out.line(tx - 2.0, ty - 4.0, tx + 3.5, ty, th.icon_disabled, 1.0);
-    out.line(tx + 3.5, ty, tx - 2.0, ty + 4.0, th.icon_disabled, 1.0);
-    out.line(tx - 2.0, ty + 4.0, tx - 2.0, ty - 4.0, th.icon_disabled, 1.0);
-    // H, S and V under the wheel
-    let (h, s, v) = ui.shown_colours(e).0.to_hsv();
-    let mut x = r.x + 76.0;
-    let y = r.bottom() - 18.0;
-    for (letter, value) in [("H", h.round()), ("S", (s * 100.0).round()), ("V", (v * 100.0).round())] {
-        let b = R::new(x, y + 2.0, 11.0, 11.0);
+    out.ring(tx, ty, 7.3, th.icon, 1.0);
+    if ui.wheel_hls {
+        out.outline(R::new(tx - 3.7, ty - 3.7, 7.4, 7.4), th.icon, 1.0, 1.0);
+    } else {
+        out.line(tx - 2.0, ty - 4.0, tx + 3.5, ty, th.icon, 1.0);
+        out.line(tx + 3.5, ty, tx - 2.0, ty + 4.0, th.icon, 1.0);
+        out.line(tx - 2.0, ty + 4.0, tx - 2.0, ty - 4.0, th.icon, 1.0);
+    }
+    out.hit(switch, Hit::Act(Action::WheelSpace));
+    // H, S and V under the wheel (H, L and S with the triangle; measured)
+    let shown = ui.shown_colours(e).0;
+    let (h, s, v) = shown.to_hsv();
+    let (_, hl, hs) = crate::spaces::to_hls(shown);
+    let numbers = if ui.wheel_hls {
+        [("H", h.round()), ("L", (hl * 100.0).round()), ("S", (hs * 100.0).round())]
+    } else {
+        [("H", h.round()), ("S", (s * 100.0).round()), ("V", (v * 100.0).round())]
+    };
+    // measured at 150 %: the letters' boxes 12 px square, 48 px apart from 118 px in; each number ending
+    // 38 px after its box's left, 2.5 px further a digit more
+    let px = 1.0 / 1.5;
+    let mut x = r.x + 118.0 * px;
+    let y = r.bottom() - 16.0;
+    for (letter, value) in numbers {
+        let b = R::new(x, y, 12.0 * px, 12.0 * px);
         out.round(b, th.icon, 1.5);
-        out.text(b, letter, 9.0, th.bar, Align::Centre);
-        out.text(R::new(x + 12.0, y, 26.0, 15.0), format!("{value:.0}"), TEXT, th.text, Align::Right);
-        x += 42.0;
+        out.text(b, letter, 7.0, th.bar, Align::Centre);
+        let text = format!("{value:.0}");
+        let end = x + (38.0 + 2.5 * text.len().saturating_sub(1) as f32) * px;
+        out.text(R::new(end - 30.0, b.y - 3.0, 30.0, b.h + 6.0), text, TEXT, th.text, Align::Right);
+        x += 48.0 * px;
     }
 }
 
-/// The colour pills under the colour sliders: the main and sub colours (the one in use rimmed),
-/// the clear colour.
+/// The colour pills under the colour sliders (measured at 150 %, 36 px tall): the main colour's twice
+/// as wide as the sub colour's and the clear colour's (151, 75 and 75 px across a 313 px palette, 5 and
+/// 7 px between); the one in use in a 4 px rim of the focus colour a pixel out, the others in a 2 px
+/// grey rim 3 px out; the clear colour a checker of 7 px squares, white and `#7F7F7F`.
 fn colour_pills(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
+    let px = 1.0 / 1.5;
     let (main, sub) = ui.shown_colours(e);
-    let w = ((r.w - 16.0) / 3.0).max(10.0);
-    let pills = [(main, Hit::MainColour, !ui.sub_active), (sub, Hit::SubColour, ui.sub_active)];
-    for (i, (c, hit, active)) in pills.into_iter().enumerate() {
-        let p = R::new(r.x + 4.0 + i as f32 * (w + 4.0), r.y, w, r.h);
+    let small = ((r.w - 12.0 * px) / 4.0).max(6.0);
+    let wide = small * 2.0;
+    let boxes = [
+        R::new(r.x, r.y, wide, r.h),
+        R::new(r.x + wide + 5.0 * px, r.y, small, r.h),
+        R::new(r.x + wide + small + 12.0 * px, r.y, small, r.h),
+    ];
+    let rim = |out: &mut Out, p: R, active: bool| {
+        let (width, gap) = if active { (4.0 * px, px) } else { (2.0 * px, 3.0 * px) };
         out.round(p, if active { th.focus } else { th.separator }, r.h / 2.0);
-        out.round(p.inset(2.0), c.rgb_hex(), r.h / 2.0 - 2.0);
+        out.round(p.inset(width), th.bar, r.h / 2.0 - width);
+        p.inset(width + gap)
+    };
+    let pills = [(main, Hit::MainColour, !ui.sub_active), (sub, Hit::SubColour, ui.sub_active)];
+    for ((c, hit, active), p) in pills.into_iter().zip(boxes) {
+        let inner = rim(out, p, active);
+        out.round(inner, c.rgb_hex(), inner.h / 2.0);
         out.hit(p, hit);
     }
-    let p = R::new(r.x + 4.0 + 2.0 * (w + 4.0), r.y, w, r.h);
-    out.round(p, th.separator, r.h / 2.0);
-    out.clip(p.inset(2.0));
-    out.checker(p.inset(2.0), 4.0, 0xFFFFFF, 0x9A9A9A);
+    let [_, _, clear] = boxes;
+    let inner = rim(out, clear, false);
+    out.clip(inner);
+    out.checker(inner, 7.0 * px, 0xFFFFFF, 0x7F7F7F);
     out.unclip();
 }
 
+/// The colour slider palette (measured at 150 %): its pages' strip down the left (the two pages it
+/// holds, 37 px each from the top, the shown one lit) and the menu arrow under it (the other pages);
+/// RGB, HSV and L*a*b* in three rows 37 px apart, the first track 15.5 px under the top, CMYK in four
+/// 30 px apart from 9 px; each row its letter, a track 14 px tall with a wedge under it at the
+/// number, the number (S, V and the inks with a % after it) and its spin arrows; the L*a*b* tracks 9
+/// px shorter; the colours' pills from 126 px down.
 fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    use super::hits::SliderPage;
     out.rect(r, th.bar);
-    // measured at 150 %: the mode's tabs down the left 37 px each from the top (RGB the first
-    // shown, HSV), a menu arrow under them; the tracks 14 px tall 37 px apart, the first 15.5 px
-    // under the top; the colours' pills from 126 px down
-    let (pitch, first) = (74.0 / 3.0, 31.0 / 3.0);
-    let strip = R::new(r.x + 2.0, r.y + 1.0 / 3.0, 18.0, 2.0 * pitch);
-    out.rect(strip, th.header);
-    let menu = R::new(strip.x, r.y + 176.0 / 3.0, strip.w, 16.0);
-    out.rect(menu, th.field);
-    out.icon(menu, Icon::ChevronDown, 11.0, th.icon_disabled);
-    for (i, (label, hsv)) in [("RGB", false), ("HSV", true)].into_iter().enumerate() {
-        let b = R::new(strip.x, strip.y + i as f32 * pitch, strip.w, pitch - 2.0 / 3.0);
-        if ui.slider_hsv == hsv {
-            out.rect(b, th.bar);
+    let pitch = 74.0 / 3.0;
+    let px = 1.0 / 1.5;
+    let page = ui.slider_page;
+    // the rows' panel framed by a line (measured: its left side 26 px in, open beside the page shown)
+    let panel = R::new(r.x + 26.0 * px, r.y + 2.0 * px, r.w - 29.0 * px, 123.0 * px);
+    out.rect(R::new(panel.x, panel.y, panel.w, px), th.splitter);
+    out.rect(R::new(panel.x, panel.bottom(), panel.w, px), th.splitter);
+    out.rect(R::new(panel.right(), panel.y, px, panel.h + px), th.splitter);
+    // the strip's two tabs, each as long as its name needs, the page shown in full and the other cut
+    // to the room left (measured: RGB 48 px, HSV 46, CMYK 58, Lab 39; the other at most 39 and the
+    // two within 88), joined by a pixel; the menu arrow's box under them
+    let full = |p: SliderPage| {
+        px * match p {
+            SliderPage::Rgb => 48.0,
+            SliderPage::Hsv => 46.0,
+            SliderPage::Cmyk => 58.0,
+            SliderPage::Lab => 39.0,
         }
-        out.text(b, label, 8.0, if ui.slider_hsv == hsv { th.text } else { th.text_disabled }, Align::Centre);
-        out.hit(b, Hit::Act(Action::SliderHsv(hsv)));
-    }
-    let c = e.colour();
-    let (_, s, v) = c.to_hsv();
-    let rows: [(f32, &str, u64, SliderId, f32); 3] = if ui.slider_hsv {
-        [
-            (ui.hue / 360.0, "H", images::HUE_TRACK, SliderId::Hue, ui.hue.round()),
-            (s, "S", images::SATURATION_TRACK, SliderId::Saturation, (s * 100.0).round()),
-            (v, "V", images::VALUE_TRACK, SliderId::Value, (v * 100.0).round()),
-        ]
-    } else {
-        [
-            (c.r, "R", images::RED_TRACK, SliderId::Red, (c.r * 255.0).round()),
-            (c.g, "G", images::GREEN_TRACK, SliderId::Green, (c.g * 255.0).round()),
-            (c.b, "B", images::BLUE_TRACK, SliderId::Blue, (c.b * 255.0).round()),
-        ]
     };
-    let left = strip.right() + 4.0;
-    for (i, (t, letter, id, slider, shown)) in rows.into_iter().enumerate() {
-        let y = r.y + first - 7.0 + i as f32 * pitch;
+    let [a, b, ..] = ui.slider_order;
+    let cut = |other: SliderPage, shown: SliderPage| full(other).min(87.0 * px - full(shown)).min(39.0 * px);
+    let (la, lb) = if a == page { (full(a), cut(b, a)) } else { (cut(a, b), full(b)) };
+    let t0 = R::new(r.x + 2.0 * px, panel.y + 3.0 * px, 24.0 * px, la);
+    let t1 = R::new(t0.x, t0.bottom() + px, t0.w, lb);
+    let mut left_open = (panel.y + 3.0 * px, panel.y + 3.0 * px);
+    for (tab, p) in [(t0, a), (t1, b)] {
+        let shown = p == page;
+        // its left side a line, rounded at both ends
+        out.rect(R::new(tab.x, tab.y + px, px, tab.h - 2.0 * px), th.splitter);
+        out.rect(R::new(tab.x + px, tab.y, px, px), th.splitter);
+        out.rect(R::new(tab.x + px, tab.bottom() - px, px, px), th.splitter);
+        out.rect(R::new(tab.x, tab.y, px, px), th.list);
+        out.rect(R::new(tab.x, tab.bottom() - px, px, px), th.list);
+        out.clip(tab);
+        out.text_up(tab, p.name(), TEXT, if shown { th.text } else { th.text_disabled });
+        out.unclip();
+        if shown {
+            left_open = (tab.y - px, tab.bottom());
+        }
+        out.hit(tab, Hit::Act(Action::SliderPage(p)));
+    }
+    // the panel's left side, but beside the page shown
+    out.rect(R::new(panel.x, panel.y, px, (left_open.0 - panel.y).max(0.0)), th.splitter);
+    out.rect(R::new(panel.x, left_open.1, px, (panel.bottom() - left_open.1).max(0.0)), th.splitter);
+    let menu = R::new(t0.x, t1.bottom(), 24.0 * px, 26.0 * px);
+    out.round(menu, SLIDER_MENU_RIM, 2.0 * px);
+    out.round(menu.inset(1.5 * px), SLIDER_MENU_FILL, 1.5 * px);
+    out.icon(menu, Icon::ChevronDown, 11.0, th.text);
+    out.hit(menu, Hit::Choice(ChoiceId::SliderPage));
+    let c = e.colour();
+    let hex = c.rgb_hex() & 0xFF_FFFF;
+    let (_, s, v) = c.to_hsv();
+    let (l, la, lb) = crate::spaces::lab(hex);
+    let inks = ui.slider_inks(e);
+    let pct = |x: f32| (x * 100.0).round();
+    // each row: where its marker sits, its letter, its track, its slider, the number and its unit
+    type Row = (f32, &'static str, u64, SliderId, f32, bool);
+    let rows: Vec<Row> = match page {
+        SliderPage::Rgb => vec![
+            (c.r, "R", images::RED_TRACK, SliderId::Red, (c.r * 255.0).round(), false),
+            (c.g, "G", images::GREEN_TRACK, SliderId::Green, (c.g * 255.0).round(), false),
+            (c.b, "B", images::BLUE_TRACK, SliderId::Blue, (c.b * 255.0).round(), false),
+        ],
+        SliderPage::Hsv => vec![
+            (ui.hue / 360.0, "H", images::HUE_TRACK, SliderId::Hue, ui.hue.round() % 360.0, false),
+            (s, "S", images::SATURATION_TRACK, SliderId::Saturation, pct(s), true),
+            (v, "V", images::VALUE_TRACK, SliderId::Value, pct(v), true),
+        ],
+        SliderPage::Cmyk => vec![
+            (inks[0], "C", images::CYAN_TRACK, SliderId::Cyan, pct(inks[0]), true),
+            (inks[1], "M", images::MAGENTA_TRACK, SliderId::Magenta, pct(inks[1]), true),
+            (inks[2], "Y", images::YELLOW_TRACK, SliderId::Yellow, pct(inks[2]), true),
+            (inks[3], "K", images::BLACK_TRACK, SliderId::Black, pct(inks[3]), true),
+        ],
+        SliderPage::Lab => vec![
+            (l / 100.0, "L", images::LAB_L_TRACK, SliderId::LabL, l.round(), false),
+            ((la + 128.0) / 255.0, "a", images::LAB_A_TRACK, SliderId::LabA, la.round(), false),
+            ((lb + 128.0) / 255.0, "b", images::LAB_B_TRACK, SliderId::LabB, lb.round(), false),
+        ],
+    };
+    // measured from the panel's top line: the first track 17 px under it (CMYK 10), 37 px apart (CMYK 30)
+    let (row_pitch, first_track) =
+        if page == SliderPage::Cmyk { (30.0 * px, panel.y + 10.0 * px) } else { (pitch, panel.y + 17.0 * px) };
+    let shorter = if page == SliderPage::Lab { 9.0 * px } else { 0.0 };
+    ui.images.set_inks(inks);
+    let ink_key = inks.iter().fold(0u64, |k, v| k.wrapping_mul(131).wrapping_add((v * 1000.0).round() as u64));
+    // measured at 150 %: the letters 31 px in, the tracks from 55 px in to 82 px short of the right,
+    // the numbers' right edge 42.5 px short of it, the spin arrows' middle 15 px short of it
+    let left = r.x + 31.0 * px;
+    for (i, (t, letter, id, slider, shown, percent)) in rows.into_iter().enumerate() {
+        let y = first_track - 7.0 + i as f32 * row_pitch;
         out.text(R::new(left, y, 14.0, 22.0), letter, TEXT, th.text, Align::Left);
-        let track = R::new(left + 16.0, y + 7.0, (r.right() - left - 70.0).max(10.0), 28.0 / 3.0);
-        let key = (u64::from(c.rgb_hex()) << 16) | (ui.hue as u64);
+        let track_x = r.x + 55.0 * px;
+        let track_w = (r.right() - 82.0 * px - track_x - shorter).max(10.0);
+        let track = R::new(track_x, y + 7.0, track_w, 28.0 / 3.0);
+        let key = if page == SliderPage::Cmyk { ink_key } else { (u64::from(c.rgb_hex()) << 16) | (ui.hue as u64) };
         let ver = ui.images.want(id, track.w, track.h, ui.density, key, 0.0);
         out.image(track, id, ver);
         out.outline(track, th.splitter, 1.0, 0.0);
@@ -1232,18 +1345,32 @@ fn colour_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.line(mx - 3.0, track.bottom() + 5.0, mx, track.bottom() + 1.0, th.text, 1.0);
         out.line(mx, track.bottom() + 1.0, mx + 3.0, track.bottom() + 5.0, th.text, 1.0);
         out.hit(R::new(track.x, y, track.w, 22.0), Hit::Slider(slider));
-        out.text(R::new(track.right(), y, 36.0, 22.0), format!("{shown:.0}"), TEXT, th.text, Align::Right);
-        let up = R::new(r.right() - 16.0, y + 1.0, 12.0, 10.0);
-        let down = R::new(r.right() - 16.0, y + 11.0, 12.0, 10.0);
-        out.icon(up, Icon::ChevronUp, 9.0, th.icon);
-        out.icon(down, Icon::ChevronDown, 9.0, th.icon);
-        if !ui.slider_hsv {
-            out.hit(up, Hit::Spin(slider, true));
-            out.hit(down, Hit::Spin(slider, false));
+        let number = R::new(r.right() - 42.5 * px - 30.0, y, 30.0, 22.0);
+        out.text(number, format!("{shown:.0}"), TEXT, th.text, Align::Right);
+        if percent {
+            out.text(R::new(number.right() + 2.0 * px, y, 10.0, 22.0), "%", TEXT, th.text, Align::Left);
+        }
+        // the spin arrows (measured): thin chevrons 11 px wide and 6 tall, their tips 9 px either side
+        // of the track's middle, `#BFBFBF`
+        let (cx, cy) = (r.right() - 15.0 * px, track.y + track.h / 2.0);
+        for (sign, up) in [(-1.0f32, true), (1.0, false)] {
+            let (tip, foot) = (cy + sign * 9.0 * px, cy + sign * 3.0 * px);
+            out.line(cx - 5.5 * px, foot, cx, tip, SPIN_INK, px);
+            out.line(cx, tip, cx + 5.5 * px, foot, SPIN_INK, px);
+            let hit = R::new(cx - 9.0 * px, if up { cy - 12.0 * px } else { cy }, 18.0 * px, 12.0 * px);
+            out.hit(hit, Hit::Spin(slider, up));
         }
     }
-    colour_pills(out, ui, e, R::new(r.x, r.y + 251.0 / 3.0, r.w, 22.0), th);
+    colour_pills(out, ui, e, R::new(r.x, panel.y + 126.0 * px, r.w, 36.0 * px), th);
 }
+
+/// The colour slider's spin arrows (measured `#BFBFBF`).
+const SPIN_INK: u32 = 0xBFBFBF;
+
+/// The colour slider's menu arrow box (measured at 150 %: 24 x 26 px, its rim `#979797`, its fill
+/// `#676767`).
+const SLIDER_MENU_RIM: u32 = 0x979797;
+const SLIDER_MENU_FILL: u32 = 0x676767;
 
 /// The colour set palette (measured): the set's list, the wrench (the Edit color sets dialog) and
 /// the add-set button (downloads: not built, greyed); the tiles, the chosen one framed red, white

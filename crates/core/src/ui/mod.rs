@@ -28,7 +28,7 @@ use craftstudiopaint_engine::transform::Placement;
 pub(crate) use build::TEXT_BOX_PAD;
 pub use dialog::{ColourTarget, Dialog, NewCanvas, Pending};
 pub use draw::{Align, R, Shape};
-pub use hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
+pub use hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, SliderPage, ToggleId, WindowEdge};
 pub use icons::{Icon, icon_mask};
 pub use images::UiImage;
 pub use layout::{InterfaceSize, LayoutKind, Metrics, Palette, Scaling, Side, Workspace};
@@ -149,7 +149,21 @@ pub enum UiRequest {
         name: String,
         kind: FileKind,
     },
+    /// The window drawing its own title bar: move it with the pointer held, minimise it, maximise or
+    /// restore it, or resize it from an edge with the pointer held.
+    Window {
+        op: WindowOp,
+    },
     Quit,
+}
+
+/// What the window's own title bar and edges ask of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum WindowOp {
+    Move,
+    Minimise,
+    ToggleMaximise,
+    Resize { edge: WindowEdge },
 }
 
 /// A document open beside the one shown (each has its own editor: its pictures, view, history and
@@ -205,6 +219,8 @@ pub struct UiFrame {
     /// The interface's colours' background (the window's own, under everything).
     pub background: u32,
     pub revision: u64,
+    /// The window's edge under the pointer, where a press resizes it (its pointer shows that way).
+    pub resize_edge: Option<WindowEdge>,
 }
 
 /// A press on the interface being followed.
@@ -293,8 +309,20 @@ pub struct Ui {
     pub(crate) sub_active: bool,
     /// The colour wheel's hue, kept while the colour is grey.
     pub(crate) hue: f32,
-    /// The colour slider tab shows hue, saturation and value (red, green and blue at first).
-    pub(crate) slider_hsv: bool,
+    /// The colour slider tab's page shown, and its pages' order: its strip's two, then its menu's
+    /// (measured).
+    pub(crate) slider_page: SliderPage,
+    pub(crate) slider_order: [SliderPage; 4],
+    /// The inks the CMYK page's sliders last set, with the colour they made: shown while the colour
+    /// stays that one.
+    pub(crate) slider_cmyk: Option<(u32, [f32; 4])>,
+    /// The colour wheel shows its triangle of hue, lightness and saturation (else its square).
+    pub(crate) wheel_hls: bool,
+    /// The window draws its own title bar and frame (the desktop on Windows), and is maximised.
+    pub(crate) own_title_bar: bool,
+    pub(crate) window_maximised: bool,
+    /// When the title bar was last pressed (a second press soon after maximises or restores).
+    title_press: f64,
     /// The document's name, the editor's count of edits when it was last saved or opened, and
     /// whether it has a file (Save asks for one when it hasn't).
     pub(crate) name: String,
@@ -403,8 +431,15 @@ impl Ui {
             comic_group: 0,
             sub_active: false,
             hue: 0.0,
-            slider_hsv: false,
-            name: "Illustration".to_owned(),
+            slider_page: SliderPage::Rgb,
+            slider_order: SliderPage::FIRST,
+            slider_cmyk: None,
+            wheel_hls: false,
+            own_title_bar: false,
+            window_maximised: false,
+            title_press: f64::NEG_INFINITY,
+            // measured: the canvas the app starts with is named as a new one, "Illustration" and the date
+            name: format!("Illustration {}", dialog::today()),
             saved: None,
             on_disk: false,
             location: None,
@@ -684,7 +719,35 @@ impl Ui {
 
     /// The window's parts as they stand (the tab bar while several documents are open).
     pub(crate) fn layout_frame(&self) -> layout::Frame {
-        layout::frame(&self.work, self.area, self.tabs.len() > 1 || self.work.always_tabs)
+        let title = self.own_title_bar && self.work.bars_hidden == 0;
+        layout::frame(&self.work, self.area, self.tabs.len() > 1 || self.work.always_tabs, title)
+    }
+
+    /// The window's title (measured): the document's name (a star when unsaved), its size, resolution,
+    /// zoom and colour (RGB in the standard profile), and the app's name.
+    pub(crate) fn window_title(&self, e: &Editor) -> String {
+        let d = e.document();
+        let star = if self.unsaved(e) { "*" } else { "" };
+        format!(
+            "{}{star} ({} x {}px {}dpi {:.1}% : RGB:sRGB IEC61966-2.1)  - {}",
+            self.name,
+            d.width,
+            d.height,
+            d.dpi,
+            e.zoom() * 100.0,
+            crate::APP_NAME
+        )
+    }
+
+    /// Whether the window draws its own title bar and frame (the app says), and whether it is
+    /// maximised (its edges then don't resize it).
+    pub fn set_own_title_bar(&mut self, e: &mut Editor, own: bool) {
+        self.own_title_bar = own;
+        e.set_viewport_keeping_view(self.viewport());
+    }
+
+    pub fn set_window_maximised(&mut self, maximised: bool) {
+        self.window_maximised = maximised;
     }
 
     // ---- several documents ----
@@ -926,6 +989,10 @@ impl Ui {
             field,
             background: self.theme.colours().surround,
             revision: self.revision,
+            resize_edge: match self.hover {
+                Some(Hit::WindowEdge(edge)) => Some(edge),
+                _ => None,
+            },
         }
     }
 
@@ -1019,6 +1086,19 @@ impl Ui {
                 }
                 match hit {
                     Hit::MenuTitle(i) => self.toggle_menu(i, rect),
+                    // the window's own title bar moves the window with the pointer; a second press
+                    // soon after maximises or restores it
+                    Hit::TitleBar => {
+                        let again = self.now - self.title_press < 0.5;
+                        self.title_press = if again { f64::NEG_INFINITY } else { self.now };
+                        let op = if again { WindowOp::ToggleMaximise } else { WindowOp::Move };
+                        self.requests.push(UiRequest::Window { op });
+                        self.press = None;
+                    }
+                    Hit::WindowEdge(edge) => {
+                        self.requests.push(UiRequest::Window { op: WindowOp::Resize { edge } });
+                        self.press = None;
+                    }
                     Hit::Backdrop => {
                         self.menu = None;
                         self.popup = None;
@@ -2109,6 +2189,19 @@ impl Ui {
                 self.work.command_bar = !self.work.command_bar;
                 e.set_viewport_keeping_view(self.viewport());
             }
+            // measured: the title bar hidden, then the menu bar too, then both back (where the system
+            // draws the title bar: the menu bar hidden and back)
+            Action::HideTitleBar => {
+                self.work.bars_hidden = match (self.work.bars_hidden, self.own_title_bar) {
+                    (0, true) => 1,
+                    (0, false) | (1, _) => 2,
+                    _ => 0,
+                };
+                e.set_viewport_keeping_view(self.viewport());
+            }
+            Action::WindowMinimise => self.requests.push(UiRequest::Window { op: WindowOp::Minimise }),
+            Action::WindowMaximise => self.requests.push(UiRequest::Window { op: WindowOp::ToggleMaximise }),
+            Action::WindowClose => self.quit(e),
             Action::AlwaysTabs => {
                 self.work.always_tabs = !self.work.always_tabs;
                 e.set_viewport_keeping_view(self.viewport());
@@ -2339,7 +2432,15 @@ impl Ui {
                     ))));
                 }
             }
-            Action::SliderHsv(on) => self.slider_hsv = on,
+            // a page of the strip shows; one of the menu's comes into the strip as chosen from it
+            Action::SliderPage(page) => {
+                if self.slider_order.iter().take(2).any(|p| *p == page) {
+                    self.slider_page = page;
+                } else {
+                    self.choose_slider_page(page);
+                }
+            }
+            Action::WheelSpace => self.wheel_hls = !self.wheel_hls,
             Action::ToggleTone => {
                 e.toggle_tone();
             }
@@ -2929,6 +3030,104 @@ impl Ui {
     }
 
     /// Sets the colour drawn with, keeping the wheel's hue while it is grey.
+    /// A page chosen from the colour slider's menu (measured): it heads the strip with the page that
+    /// was shown under it, the strip's other page going to the menu's end.
+    pub(crate) fn choose_slider_page(&mut self, page: SliderPage) {
+        let shown = self.slider_page;
+        let [a, b, ..] = self.slider_order;
+        let other = if a == shown { b } else { a };
+        let mut rest: Vec<SliderPage> =
+            self.slider_order.iter().skip(2).copied().filter(|p| *p != page && *p != other && *p != shown).collect();
+        if page != shown && other != page {
+            rest.push(other);
+        }
+        let mut order = vec![page];
+        if shown != page {
+            order.push(shown);
+        }
+        order.extend(rest);
+        for p in SliderPage::FIRST {
+            if !order.contains(&p) {
+                order.push(p);
+            }
+        }
+        if let [o0, o1, o2, o3, ..] = order.as_slice() {
+            self.slider_order = [*o0, *o1, *o2, *o3];
+        }
+        self.slider_page = page;
+    }
+
+    /// The inks the CMYK page shows: those its sliders set while the colour is still the one they
+    /// made, else the colour's own.
+    pub(crate) fn slider_inks(&self, e: &Editor) -> [f32; 4] {
+        let hex = e.colour().rgb_hex() & 0xFF_FFFF;
+        match self.slider_cmyk {
+            Some((c, inks)) if c == hex => inks,
+            _ => crate::spaces::cmyk(hex),
+        }
+    }
+
+    /// The colour from the CMYK page's inks (each held to 0..1, whole percents).
+    fn set_inks(&mut self, e: &mut Editor, inks: [f32; 4]) {
+        let inks = inks.map(|v| (v.clamp(0.0, 1.0) * 100.0).round() / 100.0);
+        let hex = crate::spaces::cmyk_hex(inks);
+        self.set_colour(e, Rgba::from_rgb_hex(hex));
+        self.slider_cmyk = Some((hex, inks));
+    }
+
+    /// The colour from L*a*b* numbers (whole numbers; L 0..100, a and b -128..127).
+    fn set_lab(&mut self, e: &mut Editor, l: f32, a: f32, b: f32) {
+        let hex = crate::spaces::lab_hex(
+            l.round().clamp(0.0, 100.0),
+            a.round().clamp(-128.0, 127.0),
+            b.round().clamp(-128.0, 127.0),
+        );
+        self.set_colour(e, Rgba::from_rgb_hex(hex));
+    }
+
+    /// One of the colour slider's numbers moved to `t` of its track (0..1) or by `by` steps.
+    fn colour_slider_to(&mut self, e: &mut Editor, s: SliderId, t: Option<f32>, by: f32) {
+        let c = e.colour();
+        let (_, sat, val) = c.to_hsv();
+        let at = |now: f32, most: f32| t.map_or(now + by / most, |t| t.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        match s {
+            SliderId::Hue => {
+                let h = at(self.hue / 360.0, 360.0) * 360.0;
+                self.hue = h.round().min(359.0);
+                e.set_colour(Rgba::from_hsv(self.hue, sat, val, 1.0));
+            }
+            SliderId::Saturation => {
+                e.set_colour(Rgba::from_hsv(self.hue, (at(sat, 100.0) * 100.0).round() / 100.0, val, 1.0))
+            }
+            SliderId::Value => {
+                e.set_colour(Rgba::from_hsv(self.hue, sat, (at(val, 100.0) * 100.0).round() / 100.0, 1.0))
+            }
+            SliderId::Cyan | SliderId::Magenta | SliderId::Yellow | SliderId::Black => {
+                let mut inks = self.slider_inks(e);
+                let k = match s {
+                    SliderId::Cyan => 0,
+                    SliderId::Magenta => 1,
+                    SliderId::Yellow => 2,
+                    _ => 3,
+                };
+                if let Some(v) = inks.get_mut(k) {
+                    *v = at(*v, 100.0);
+                }
+                self.set_inks(e, inks);
+            }
+            SliderId::LabL | SliderId::LabA | SliderId::LabB => {
+                let (l, a, b) = crate::spaces::lab(c.rgb_hex() & 0xFF_FFFF);
+                let ab = |now: f32| at((now + 128.0) / 255.0, 255.0) * 255.0 - 128.0;
+                match s {
+                    SliderId::LabL => self.set_lab(e, at(l / 100.0, 100.0) * 100.0, a, b),
+                    SliderId::LabA => self.set_lab(e, l, ab(a), b),
+                    _ => self.set_lab(e, l, a, ab(b)),
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn set_colour(&mut self, e: &mut Editor, c: Rgba) {
         let (h, s, v) = c.to_hsv();
         if s > 1e-3 && v > 1e-3 {
@@ -3032,14 +3231,32 @@ impl Ui {
                 let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
                 let hue = images::ring_hue((y - cy).atan2(x - cx).to_degrees());
                 self.hue = hue;
-                let (_, s, v) = e.colour().to_hsv();
-                e.set_colour(Rgba::from_hsv(hue, s, v, 1.0));
+                if self.wheel_hls {
+                    let (_, l, s) = crate::spaces::to_hls(e.colour());
+                    e.set_colour(crate::spaces::from_hls(hue, l, s));
+                } else {
+                    let (_, s, v) = e.colour().to_hsv();
+                    e.set_colour(Rgba::from_hsv(hue, s, v, 1.0));
+                }
+            }
+            // the triangle: lightness down it, saturation across the width it has there
+            Hit::ColourSquare if self.wheel_hls => {
+                let l = (1.0 - ty).clamp(0.0, 1.0);
+                let span = 1.0 - (2.0 * l - 1.0).abs();
+                let s = if span > 1e-4 { (tx / span).clamp(0.0, 1.0) } else { 0.0 };
+                e.set_colour(crate::spaces::from_hls(self.hue, l, s));
             }
             Hit::ColourSquare => e.set_colour(Rgba::from_hsv(self.hue, tx, 1.0 - ty, 1.0)),
             Hit::PickSquare => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
-                    // the ring's square is always saturation across and value down
-                    if c.way == 1 {
+                    // the ring's square is always saturation across and value down; its triangle under
+                    // HLS lightness down and saturation across the width it has there
+                    if c.way == 1 && c.hls {
+                        let l = (1.0 - ty).clamp(0.0, 1.0);
+                        let span = 1.0 - (2.0 * l - 1.0).abs();
+                        let s = if span > 1e-4 { (tx / span).clamp(0.0, 1.0) } else { 0.0 };
+                        c.set_hls(c.hsv.0, l, s);
+                    } else if c.way == 1 {
                         c.set_hsv(c.hsv.0, tx, 1.0 - ty);
                     } else {
                         c.press_square(tx, ty);
@@ -3069,12 +3286,17 @@ impl Ui {
                     // saturation by the distance out
                     let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
                     let hue = images::ring_hue((y - cy).atan2(x - cx).to_degrees());
-                    let s = if p.hit == Hit::PickDisc {
-                        ((x - cx).hypot(y - cy) / (r.w / 2.0).max(1e-3)).min(1.0)
+                    if p.hit == Hit::PickRing && c.hls {
+                        let (_, l, s) = c.hls_numbers();
+                        c.set_hls(hue, l, s);
                     } else {
-                        c.hsv.1
-                    };
-                    c.set_hsv(hue, s, c.hsv.2);
+                        let s = if p.hit == Hit::PickDisc {
+                            ((x - cx).hypot(y - cy) / (r.w / 2.0).max(1e-3)).min(1.0)
+                        } else {
+                            c.hsv.1
+                        };
+                        c.set_hsv(hue, s, c.hsv.2);
+                    }
                 }
             }
             Hit::PickValue => {
@@ -3181,19 +3403,16 @@ impl Ui {
                     e.gesture(Vec2::ZERO, Vec2::new(0.0, -dy * extent.1 / r.h * d), 1.0, 0.0);
                 }
             }
-            SliderId::Hue => {
-                self.hue = tx * 360.0;
-                let (_, sat, val) = e.colour().to_hsv();
-                e.set_colour(Rgba::from_hsv(self.hue, sat, val, 1.0));
-            }
-            SliderId::Saturation => {
-                let (_, _, val) = e.colour().to_hsv();
-                e.set_colour(Rgba::from_hsv(self.hue, tx, val, 1.0));
-            }
-            SliderId::Value => {
-                let (_, sat, _) = e.colour().to_hsv();
-                e.set_colour(Rgba::from_hsv(self.hue, sat, tx, 1.0));
-            }
+            SliderId::Hue
+            | SliderId::Saturation
+            | SliderId::Value
+            | SliderId::Cyan
+            | SliderId::Magenta
+            | SliderId::Yellow
+            | SliderId::Black
+            | SliderId::LabL
+            | SliderId::LabA
+            | SliderId::LabB => self.colour_slider_to(e, s, Some(tx), 0.0),
             SliderId::Red | SliderId::Green | SliderId::Blue => {
                 let c = e.colour();
                 let v = (tx * 255.0).round() / 255.0;
@@ -3291,6 +3510,16 @@ impl Ui {
                     crate::detail::set_dynamics_number(e, item, n, v);
                 }
             }
+            SliderId::Hue
+            | SliderId::Saturation
+            | SliderId::Value
+            | SliderId::Cyan
+            | SliderId::Magenta
+            | SliderId::Yellow
+            | SliderId::Black
+            | SliderId::LabL
+            | SliderId::LabA
+            | SliderId::LabB => self.colour_slider_to(e, s, None, sign),
             SliderId::Red | SliderId::Green | SliderId::Blue => {
                 let c = e.colour();
                 let step = |v: f32| ((v * 255.0).round() + sign).clamp(0.0, 255.0) / 255.0;
@@ -3410,6 +3639,12 @@ impl Ui {
                 let c = e.colours();
                 (c.sets.iter().map(|s| s.name.clone()).collect(), Some(c.current))
             }
+            // measured: the pages not in the strip, none lit
+            ChoiceId::SliderPage => (self.slider_order.iter().skip(2).map(|p| p.name().to_owned()).collect(), None),
+            ChoiceId::PickHueCircle => {
+                let hls = matches!(self.dialog.as_ref(), Some(Dialog::ColourPick(c)) if c.hls);
+                (vec!["HSV".to_owned(), "HLS".to_owned()], Some(usize::from(hls)))
+            }
             ChoiceId::Expression => {
                 let now = e.document().layer(e.layer()).map_or(0, |l| l.expression.index());
                 (craftstudiopaint_engine::fills::Expression::NAMES.iter().map(|n| (*n).to_owned()).collect(), Some(now))
@@ -3419,6 +3654,16 @@ impl Ui {
 
     fn choose(&mut self, e: &mut Editor, id: ChoiceId, i: usize) {
         match id {
+            ChoiceId::SliderPage => {
+                if let Some(page) = self.slider_order.iter().skip(2).nth(i).copied() {
+                    self.choose_slider_page(page);
+                }
+            }
+            ChoiceId::PickHueCircle => {
+                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
+                    c.hls = i == 1;
+                }
+            }
             ChoiceId::PickWays => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
                     c.way = (i.min(4)) as u8;
@@ -3446,10 +3691,10 @@ impl Ui {
                             e.set_palette_colour(Some(*c));
                         }
                         // another colour: the colour settings dialog, from the layer's colour (or
-                        // the drawing colour when it has none)
+                        // black when it has none: measured, whatever the drawing colour)
                         None => {
                             let now = e.document().layer(e.layer()).and_then(|l| l.palette);
-                            let start = now.unwrap_or_else(|| e.colour().rgb_hex());
+                            let start = now.unwrap_or(0x000000);
                             self.dialog = Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(
                                 start,
                                 ColourTarget::Palette,

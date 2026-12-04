@@ -697,7 +697,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 off_sub("Material"),
                 sep(),
                 item("Hide All Palettes", "Tab", Action::HidePalettes, true),
-                off("Hide Title Bar(J)", "Shift+Tab"),
+                item("Hide Title Bar(J)", "Shift+Tab", Action::HideTitleBar, true),
                 checked("Always Show Tab in Canvas(K)", "", Action::AlwaysTabs, true, files.always_tabs),
                 off_sub("Palette dock"),
             ]
@@ -725,6 +725,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
     Some(match (ctrl, shift, alt, k.as_str()) {
         (true, false, false, "N") => Action::New,
         (false, false, false, "TAB") => Action::HidePalettes,
+        (false, true, false, "TAB") => Action::HideTitleBar,
         (true, false, false, "O") => Action::Open,
         (true, false, false, "W") => Action::Close,
         (true, false, false, "S") => Action::Save,

@@ -141,6 +141,7 @@ pub enum Icon {
     Unlocked,
     PickSquare,
     PickWheel,
+    PickWheelHls,
     PickDisc,
     PickGrid,
     PickStrip,
@@ -188,7 +189,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 175] = [
+    pub const ALL: [Icon; 176] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -321,6 +322,7 @@ impl Icon {
         Icon::Unlocked,
         Icon::PickSquare,
         Icon::PickWheel,
+        Icon::PickWheelHls,
         Icon::PickDisc,
         Icon::PickGrid,
         Icon::PickStrip,
@@ -1962,6 +1964,12 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[15.800, 15.800, 8.200, 15.800] },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.200, 15.800, 8.200, 8.200] },
             Prim { kind: Kind::Ring, cut: false, r: 0.500, v: &[7.400, 7.400, 1.100] },
+        ],
+        Icon::PickWheelHls => &[
+            Prim { kind: Kind::Ring, cut: false, r: 0.500, v: &[12.000, 12.000, 8.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.600, 7.000, 8.600, 17.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.600, 17.000, 17.200, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[17.200, 12.000, 8.600, 7.000] },
         ],
         Icon::PickDisc => &[
             Prim { kind: Kind::Ring, cut: false, r: 0.500, v: &[12.000, 12.000, 8.000] },

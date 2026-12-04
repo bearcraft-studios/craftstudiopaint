@@ -186,6 +186,7 @@ fn workspace_json(w: &Workspace) -> Value {
         "right": side(&w.right, w.left.len()),
         "command_bar": w.command_bar,
         "always_tabs": w.always_tabs,
+        "bars_hidden": w.bars_hidden,
     })
 }
 
@@ -197,6 +198,9 @@ fn apply_workspace(w: &mut Workspace, v: &Value) {
     }
     if let Some(b) = v.get("always_tabs").and_then(Value::as_bool) {
         w.always_tabs = b;
+    }
+    if let Some(n) = v.get("bars_hidden").and_then(Value::as_u64) {
+        w.bars_hidden = n.min(2) as u8;
     }
     let apply_side = |cols: &mut [crate::ui::layout::Column], list: Option<&Vec<Value>>| {
         let Some(list) = list else { return };
@@ -666,7 +670,9 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
             "eyedropper": sv.eyedropper,
         }),
     );
-    m.insert("sliderHsv".into(), json!(ui.slider_hsv));
+    m.insert("sliderPage".into(), json!(ui.slider_page.name()));
+    m.insert("sliderOrder".into(), json!(ui.slider_order.iter().map(|p| p.name()).collect::<Vec<_>>()));
+    m.insert("wheelHls".into(), json!(ui.wheel_hls));
     m.insert("subColourActive".into(), json!(ui.sub_active));
     m.insert("colour".into(), json!(hex(st.editor.colour())));
     m.insert("subColour".into(), json!(hex(st.editor.sub_colour())));
@@ -761,8 +767,27 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     if let Some(f) = v.get("fingerDrawing").and_then(Value::as_bool) {
         st.touches.settings.finger_drawing = f;
     }
-    if let Some(h) = v.get("sliderHsv").and_then(Value::as_bool) {
-        ui.slider_hsv = h;
+    // the colour slider's page and its pages' order (an older settings file kept HSV as a switch)
+    if v.get("sliderHsv").and_then(Value::as_bool) == Some(true) {
+        ui.slider_page = crate::ui::SliderPage::Hsv;
+    }
+    if let Some(order) = v.get("sliderOrder").and_then(Value::as_array) {
+        let pages: Vec<crate::ui::SliderPage> =
+            order.iter().filter_map(Value::as_str).filter_map(crate::ui::SliderPage::named).collect();
+        let mut seen = pages.clone();
+        seen.sort_by_key(|p| p.name());
+        seen.dedup();
+        if let ([a, b, c, d], 4) = (pages.as_slice(), seen.len()) {
+            ui.slider_order = [*a, *b, *c, *d];
+        }
+    }
+    if let Some(p) = v.get("sliderPage").and_then(Value::as_str).and_then(crate::ui::SliderPage::named)
+        && ui.slider_order.iter().take(2).any(|q| *q == p)
+    {
+        ui.slider_page = p;
+    }
+    if let Some(h) = v.get("wheelHls").and_then(Value::as_bool) {
+        ui.wheel_hls = h;
     }
     if let Some(c) = colour_of(v.get("colour")) {
         e.set_colour(c);

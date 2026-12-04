@@ -23,6 +23,7 @@ pub mod layers;
 pub mod panels;
 pub mod pdf;
 pub mod settings;
+pub mod spaces;
 pub mod subview;
 pub mod sut;
 pub mod touch;
@@ -48,7 +49,10 @@ pub use editor::{Editor, LayerFlag, PenState, Viewport};
 pub use layers::{LayerAction, LayerButton, LayerPanel, LayerRow};
 pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, TouchOutcome};
-pub use ui::{FileKind, Icon, LayoutKind, Scaling, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage, UiRequest};
+pub use ui::{
+    FileKind, Icon, LayoutKind, Scaling, Shape, TextField, ThemeKind, Ui, UiFrame, UiImage, UiRequest, WindowEdge,
+    WindowOp,
+};
 
 /// The app's name, as both apps show it. A working name: this is the one place to change it in
 /// the code (the Android app's label and the desktop's window title read it or match it).
@@ -894,18 +898,19 @@ impl Session {
     /// The window's title: the document's name (a star when unsaved), its size, resolution and
     /// zoom, and the app's name.
     pub fn title(&self) -> String {
-        self.with(|st| {
-            let d = st.editor.document();
-            let star = if st.ui.unsaved(&st.editor) { "*" } else { "" };
-            format!(
-                "{}{star} ({} x {}px {}dpi {:.1}%) - {APP_NAME}",
-                st.ui.name,
-                d.width,
-                d.height,
-                d.dpi,
-                st.editor.zoom() * 100.0
-            )
-        })
+        self.with(|st| st.ui.window_title(&st.editor))
+    }
+
+    /// Whether the window draws its own title bar and frame (the desktop on Windows, as the app we
+    /// match does): the interface then draws the title bar with the window's buttons and asks for
+    /// the window to move, minimise, maximise and resize (`UiRequest::Window`).
+    pub fn set_own_title_bar(&self, own: bool) {
+        self.with(|st| st.ui.set_own_title_bar(&mut st.editor, own));
+    }
+
+    /// Whether the window is maximised (its edges then don't resize it).
+    pub fn set_window_maximised(&self, maximised: bool) {
+        self.with(|st| st.ui.set_window_maximised(maximised));
     }
 
     /// The document's name (its file's, without the extension).
@@ -946,7 +951,8 @@ impl Session {
 
     /// The main colour, `0xRRGGBB`.
     pub fn set_colour(&self, rgb: u32) {
-        self.edit(|e| e.set_colour(Rgba::from_rgb_hex(rgb)));
+        // the colour wheel takes its hue too
+        self.with(|st| st.ui.set_colour(&mut st.editor, Rgba::from_rgb_hex(rgb)));
     }
 
     /// The sub colour, `0xRRGGBB`.

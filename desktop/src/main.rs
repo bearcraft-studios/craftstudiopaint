@@ -62,9 +62,12 @@ impl ApplicationHandler for App {
         if self.screen.is_some() {
             return;
         }
+        // on Windows the interface draws the window's own title bar (as the app we match does)
+        let own_title = cfg!(windows);
         let attributes = Window::default_attributes()
             .with_title(APP_NAME)
             .with_window_icon(blank_icon())
+            .with_decorations(!own_title)
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(LogicalSize::new(640.0, 480.0));
         let window = match event_loop.create_window(attributes) {
@@ -79,6 +82,7 @@ impl ApplicationHandler for App {
         // the interface's sizes follow whether there is a touch screen (the core's rule), unless
         // the kept settings say otherwise
         session.set_touch_screen(touch_screen::present());
+        session.set_own_title_bar(own_title);
         session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
         // pictures copied in other apps paste in, and our own copies take the clipboard
         session.set_system_clipboard(true);
@@ -122,6 +126,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(size) => {
                 screen.resize(size.width, size.height);
+                if let Some(session) = &self.session {
+                    session.set_window_maximised(screen.window.is_maximized());
+                }
                 screen.window.request_redraw();
             }
             // a file dropped on the window: a sub tool file is brought in, anything else opens
@@ -138,6 +145,7 @@ impl ApplicationHandler for App {
                     if session.revision() != before {
                         screen.window.request_redraw();
                     }
+                    window_ops(&screen.window, &mut self.ui);
                     // the title follows the document (its name, size and zoom)
                     let title = session.title();
                     if title != self.title {
@@ -153,6 +161,41 @@ impl ApplicationHandler for App {
             _ => {
                 if response.repaint {
                     screen.window.request_redraw();
+                }
+            }
+        }
+    }
+}
+
+/// What the interface's own title bar and edges asked of the window: moving and resizing take the
+/// mouse's press over.
+fn window_ops(window: &Window, ui: &mut ui::UiState) {
+    use craftstudiopaint_core::{WindowEdge as E, WindowOp};
+    use winit::window::ResizeDirection as D;
+    for op in std::mem::take(&mut ui.window_ops) {
+        match op {
+            WindowOp::Move => {
+                ui.release_mouse();
+                if let Err(e) = window.drag_window() {
+                    log::warn!("the window couldn't be moved: {e}");
+                }
+            }
+            WindowOp::Minimise => window.set_minimized(true),
+            WindowOp::ToggleMaximise => window.set_maximized(!window.is_maximized()),
+            WindowOp::Resize { edge } => {
+                ui.release_mouse();
+                let d = match edge {
+                    E::North => D::North,
+                    E::South => D::South,
+                    E::East => D::East,
+                    E::West => D::West,
+                    E::NorthEast => D::NorthEast,
+                    E::NorthWest => D::NorthWest,
+                    E::SouthEast => D::SouthEast,
+                    E::SouthWest => D::SouthWest,
+                };
+                if let Err(e) = window.drag_resize_window(d) {
+                    log::warn!("the window couldn't be resized: {e}");
                 }
             }
         }

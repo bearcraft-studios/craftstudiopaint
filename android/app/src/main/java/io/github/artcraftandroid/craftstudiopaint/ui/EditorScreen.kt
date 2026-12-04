@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -212,6 +213,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                         }
                     }
                 }
+                // the desktop's own title bar asks these; the system draws ours
+                is UiRequest.Window -> Unit
                 is UiRequest.Quit -> Unit
             }
         }
@@ -268,6 +271,17 @@ private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextM
                 val y = (s.y + s.h / 2) * d - th / 2
                 clipRect(s.x * d - d, s.y * d - d, (s.x + s.w) * d + d, (s.y + s.h) * d + d) {
                     drawText(layout, topLeft = Offset(x, y))
+                }
+            }
+            is Shape.TextUp -> {
+                val style = TextStyle(color = argb(s.colour), fontSize = s.size.dp.toSp(), fontFamily = inter)
+                val layout: TextLayoutResult = measurer.measure(s.text, style, overflow = TextOverflow.Clip, softWrap = false, maxLines = 1)
+                val cx = (s.x + s.w / 2) * d
+                val cy = (s.y + s.h / 2) * d
+                clipRect(s.x * d - d, s.y * d - d, (s.x + s.w) * d + d, (s.y + s.h) * d + d) {
+                    rotate(-90f, pivot = Offset(cx, cy)) {
+                        drawText(layout, topLeft = Offset(cx - layout.size.width / 2f, cy - layout.size.height / 2f))
+                    }
                 }
             }
             is Shape.Glyph -> {

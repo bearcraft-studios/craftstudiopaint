@@ -1008,6 +1008,12 @@ def pick_wheel():
     return [ring((12, 12), 8, T)] + frame(8.2, 8.2, 15.8, 15.8, T) + [ring((7.4, 7.4), 1.1, T)]
 
 
+def pick_wheel_hls():
+    # the ring round a triangle pointing right (the hue circle list's HLS)
+    a, b, c = (8.6, 7.0), (8.6, 17.0), (17.2, 12.0)
+    return [ring((12, 12), 8, T), cap(a, b, T), cap(b, c, T), cap(c, a, T)]
+
+
 def pick_disc():
     return [ring((12, 12), 8, T), ring((9.6, 9.0), 1.3, T)]
 
@@ -1229,7 +1235,8 @@ ICONS = [
     ('AlignLeft', align_left), ('AlignCentre', align_centre), ('AlignRight', align_right),
     ('TextHorizontal', text_horizontal), ('TextVertical', text_vertical), ('CornerSquare', corner_square),
     ('CornerRound', corner_round), ('ColourMain', colour_main), ('ColourSub', colour_sub), ('ColourOwn', colour_own),
-    ('Unlocked', unlocked), ('PickSquare', pick_square), ('PickWheel', pick_wheel), ('PickDisc', pick_disc),
+    ('Unlocked', unlocked), ('PickSquare', pick_square), ('PickWheel', pick_wheel), ('PickWheelHls', pick_wheel_hls),
+    ('PickDisc', pick_disc),
     ('PickGrid', pick_grid), ('PickStrip', pick_strip),
     # the selection launcher
     ('Deselect', deselect), ('Crop', crop), ('Invert', invert), ('Expand', expand), ('Shrink', shrink),

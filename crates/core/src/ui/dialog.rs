@@ -11,6 +11,7 @@ use super::icons::Icon;
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
 use crate::files::{ExportOptions, ExpressionColour, OutputSize};
+use crate::spaces::{lab, lab_hex};
 
 /// The New dialog's size list: name, width and height in millimetres (none: Custom).
 pub const SIZES: [(&str, Option<(f32, f32)>); 10] = [
@@ -175,13 +176,47 @@ pub struct ColourPick {
     pub dropper: bool,
     /// The field (0 H .. 5 B) whose stepper is open: a slider and four step buttons in a popup.
     pub stepper: Option<u8>,
+    /// The hue circle list's HLS (measured): the square saturation across and lightness down (white
+    /// at its top), the fields under H lightness and saturation.
+    pub hls: bool,
 }
 
 impl ColourPick {
     pub fn new(colour: u32, target: ColourTarget, back: Option<Box<Dialog>>) -> ColourPick {
         let colour = colour & 0xFF_FFFF;
         let hsv = craftstudiopaint_engine::colour::Rgba::from_rgb_hex(colour).to_hsv();
-        ColourPick { colour, hsv, target, back, way: 0, start: colour, axis: 0, dropper: false, stepper: None }
+        ColourPick {
+            colour,
+            hsv,
+            target,
+            back,
+            way: 0,
+            start: colour,
+            axis: 0,
+            dropper: false,
+            stepper: None,
+            hls: false,
+        }
+    }
+
+    /// Its hue (degrees, kept while the colour is grey), lightness and saturation (0..1).
+    pub fn hls_numbers(&self) -> (f32, f32, f32) {
+        let (_, l, s) = crate::spaces::to_hls(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(self.colour));
+        (self.hsv.0, l, s)
+    }
+
+    /// The colour from its hue (degrees), lightness and saturation (0..1).
+    pub fn set_hls(&mut self, h: f32, l: f32, s: f32) {
+        let h = if h.is_finite() { h.rem_euclid(360.0) } else { 0.0 };
+        let c = crate::spaces::from_hls(h, finite01(l), finite01(s));
+        let (_, sv, v) = c.to_hsv();
+        self.hsv = (h, sv, v);
+        self.colour = c.rgb_hex() & 0xFF_FFFF;
+    }
+
+    /// Its C, M, Y and K as whole percents (our print model).
+    pub fn inks(&self) -> [i32; 4] {
+        crate::spaces::cmyk_percent(self.colour)
     }
 
     /// The colour at (`tx`, `ty`) across and down the square (0..1 each) for the round button
@@ -194,6 +229,15 @@ impl ColourPick {
         let [r, g, b] = rgb_of(self.colour);
         let (l, la, lb) = lab(self.colour);
         let up = 1.0 - ty;
+        if self.hls && self.axis <= 2 {
+            // saturation across and lightness up for H; the hue across and the other up for L and S
+            let (_, hl, hs) = self.hls_numbers();
+            return match self.axis {
+                1 => hls_hex(tx * 360.0, hl, up),
+                2 => hls_hex(tx * 360.0, up, hs),
+                _ => hls_hex(h, up, tx),
+            };
+        }
         match self.axis {
             1 => hsv_hex(tx * 360.0, s, up),
             2 => hsv_hex(tx * 360.0, up, v),
@@ -214,6 +258,10 @@ impl ColourPick {
         let (h, s, v) = self.hsv;
         let [r, g, b] = rgb_of(self.colour);
         let (l, la, lb) = lab(self.colour);
+        if self.hls && (self.axis == 1 || self.axis == 2) {
+            let (_, hl, hs) = self.hls_numbers();
+            return if self.axis == 1 { hls_hex(h, up, hs) } else { hls_hex(h, hl, up) };
+        }
         match self.axis {
             1 => hsv_hex(h, up, v),
             2 => hsv_hex(h, s, up),
@@ -234,7 +282,11 @@ impl ColourPick {
         let [r, g, b] = rgb_of(self.colour);
         let (l, la, lb) = lab(self.colour);
         let ab = |x: f32| finite01((x + 128.0) / 255.0);
+        let (_, hl, hs) = self.hls_numbers();
         let (sq, bar) = match self.axis {
+            0 if self.hls => ((hs, hl), h / 360.0),
+            1 if self.hls => ((h / 360.0, hs), hl),
+            2 if self.hls => ((h / 360.0, hl), hs),
             1 => ((h / 360.0, v), s),
             2 => ((h / 360.0, s), v),
             3 => ((g, b), r),
@@ -252,7 +304,11 @@ impl ColourPick {
     pub fn press_square(&mut self, tx: f32, ty: f32) {
         let (tx, ty) = (finite01(tx), finite01(ty));
         let (h, s, v) = self.hsv;
+        let (_, hl, hs) = self.hls_numbers();
         match self.axis {
+            0 if self.hls => self.set_hls(h, 1.0 - ty, tx),
+            1 if self.hls => self.set_hls(tx * 359.9, hl, 1.0 - ty),
+            2 if self.hls => self.set_hls(tx * 359.9, 1.0 - ty, hs),
             0 => self.set_hsv(h, tx, 1.0 - ty),
             1 => self.set_hsv(tx * 359.9, s, 1.0 - ty),
             2 => self.set_hsv(tx * 359.9, 1.0 - ty, v),
@@ -267,7 +323,10 @@ impl ColourPick {
     pub fn press_bar(&mut self, t: f32) {
         let up = 1.0 - finite01(t);
         let (h, s, v) = self.hsv;
+        let (_, hl, hs) = self.hls_numbers();
         match self.axis {
+            1 if self.hls => self.set_hls(h, up, hs),
+            2 if self.hls => self.set_hls(h, hl, up),
             // red at the foot, the hues rising up the bar (measured)
             0 => self.set_hsv(up * 360.0, s, v),
             1 => self.set_hsv(h, up, v),
@@ -301,8 +360,15 @@ impl ColourPick {
         let [r, g, b] = [16, 8, 0].map(|k| ((self.colour >> k) & 0xFF) as i32);
         let (l, la, lb) = lab(self.colour);
         let round = |x: f32| x.round() as i32;
+        // under HLS the second and third fields are lightness and saturation
+        let (second, third) = if self.hls {
+            let (_, hl, hs) = self.hls_numbers();
+            (hl, hs)
+        } else {
+            (s, v)
+        };
         (
-            [round(h) % 360, round(s * 100.0), round(v * 100.0), r, g, b, round(l), round(la), round(lb)],
+            [round(h) % 360, round(second * 100.0), round(third * 100.0), r, g, b, round(l), round(la), round(lb)],
             format!("{:06X}", self.colour),
         )
     }
@@ -356,6 +422,36 @@ impl ColourPick {
         let (h, s, v) = self.hsv;
         let [r, g, b] = [16, 8, 0].map(|k| ((self.colour >> k) & 0xFF) as f32);
         let byte = |x: f32| x.round().clamp(0.0, 255.0) as u32;
+        if self.hls && (i == 1 || i == 2) {
+            let (_, hl, hs) = self.hls_numbers();
+            let n = n.clamp(0.0, 100.0) / 100.0;
+            if i == 1 {
+                self.set_hls(h, n, hs)
+            } else {
+                self.set_hls(h, hl, n)
+            }
+            return;
+        }
+        if (PICK_LAB..PICK_LAB + 3).contains(&i) {
+            // L 0..100, a and b -128..127, the others as they are
+            let (l, la, lb) = lab(self.colour);
+            let c = match i - PICK_LAB {
+                0 => lab_hex(n.round().clamp(0.0, 100.0), la, lb),
+                1 => lab_hex(l, n.round().clamp(-128.0, 127.0), lb),
+                _ => lab_hex(l, la, n.round().clamp(-128.0, 127.0)),
+            };
+            self.set_rgb(c);
+            return;
+        }
+        if (PICK_INKS..PICK_INKS + 4).contains(&i) {
+            // an ink typed: the colour of the inks with that one changed
+            let mut inks = self.inks().map(|v| v as f32 / 100.0);
+            if let Some(k) = inks.get_mut(i - PICK_INKS) {
+                *k = n.clamp(0.0, 100.0) / 100.0;
+            }
+            self.set_rgb(crate::spaces::cmyk_hex(inks));
+            return;
+        }
         match i {
             0 => self.set_hsv(n.clamp(0.0, 359.0), s, v),
             1 => self.set_hsv(h, n.clamp(0.0, 100.0) / 100.0, v),
@@ -393,45 +489,18 @@ fn lab_ab(t: f32) -> f32 {
     finite01(t) * 255.0 - 128.0
 }
 
-/// The sRGB colour of CIE L*a*b* (D50, as [`lab`]), each channel clipped to its range (measured: the
-/// L*a*b* squares' colours past the sRGB range held at its edges).
-fn lab_hex(l: f32, a: f32, b: f32) -> u32 {
-    let fy = (l + 16.0) / 116.0;
-    let (fx, fz) = (fy + a / 500.0, fy - b / 200.0);
-    let inv = |f: f32| if f > 6.0 / 29.0 { f * f * f } else { (116.0 * f - 16.0) / (24389.0 / 27.0) };
-    let (x, y, z) = (inv(fx) * 0.964_22, inv(fy), inv(fz) * 0.825_21);
-    // back through sRGB's primaries adapted to D50 (the inverse of `lab`'s matrix)
-    let r = 3.133_86 * x - 1.616_868 * y - 0.490_614 * z;
-    let g = -0.978_767 * x + 1.916_14 * y + 0.033_453 * z;
-    let bl = 0.071_946 * x - 0.228_993 * y + 1.405_243 * z;
-    let gamma = |c: f32| {
-        let c = finite01(c);
-        if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
-    };
-    hex(gamma(r), gamma(g), gamma(bl))
-}
-
 /// The colour settings dialog's ways of picking as its list names them (measured).
 pub const PICK_WAYS: [&str; 5] = ["Default", "Color Wheel 1", "Color Wheel 2", "Color Set", "Color History"];
 
-/// The colour settings dialog's typed fields: H, S, V, R, G, B, then the hex code.
-pub const PICK_FIELDS: usize = 7;
+/// The colour settings dialog's typed fields: H, S, V, R, G, B, then the hex code, then C, M, Y and K,
+/// then L, a and b.
+pub const PICK_FIELDS: usize = 14;
 pub const PICK_HEX: usize = 6;
+pub const PICK_INKS: usize = 7;
+pub const PICK_LAB: usize = 11;
 
-/// CIE L*a*b* of an sRGB colour (D50, as colour profiles join; L 0..100).
-fn lab(colour: u32) -> (f32, f32, f32) {
-    let lin = |k: u32| {
-        let c = ((colour >> k) & 0xFF) as f32 / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    };
-    let (r, g, b) = (lin(16), lin(8), lin(0));
-    // sRGB's primaries adapted to D50 (Bradford)
-    let x = 0.436_074 * r + 0.385_065 * g + 0.143_080 * b;
-    let y = 0.222_504 * r + 0.716_879 * g + 0.060_617 * b;
-    let z = 0.013_932 * r + 0.097_105 * g + 0.714_173 * b;
-    let f = |t: f32| if t > 216.0 / 24389.0 { t.cbrt() } else { (24389.0 / 27.0 * t + 16.0) / 116.0 };
-    let (fx, fy, fz) = (f(x / 0.964_22), f(y), f(z / 0.825_21));
-    (116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
+fn hls_hex(h: f32, l: f32, s: f32) -> u32 {
+    crate::spaces::from_hls(h, l, s).rgb_hex() & 0xFF_FFFF
 }
 
 /// Layer › Convert Layer (measured rows): the new layer's name, kind, expression colour and
@@ -765,6 +834,12 @@ impl Dialog {
                 let (n, hex) = c.numbers();
                 match usize::from(i) {
                     PICK_HEX => hex,
+                    k if (PICK_INKS..PICK_INKS + 4).contains(&k) => {
+                        c.inks().get(k - PICK_INKS).map_or(String::new(), |v| v.to_string())
+                    }
+                    k if (PICK_LAB..PICK_LAB + 3).contains(&k) => {
+                        n.get(k - PICK_LAB + 6).map_or(String::new(), |v| v.to_string())
+                    }
                     k => n.get(k).map_or(String::new(), |v| v.to_string()),
                 }
             }
@@ -2779,8 +2854,8 @@ pub(super) struct PickShown<'a> {
 /// hex code under B. The other ways of picking (measured too): the hue ring round a square, the disc
 /// and its value bar, the colour set's tiles and the history's (each pressed or dragged). Only what is
 /// built takes the pointer: the ways and their list, their pictures and tiles, the nine round buttons
-/// (each its own square and bar, measured), the H S V, R G B and hex fields, the eyedropper; CMYK
-/// and the hue circle's list are greyed. The swatch shows the colour as it opened over it as it is.
+/// (each its own square and bar, measured), the H S V, R G B, hex, L a b and C M Y K fields, the hue circle's
+/// list (HSV, HLS) and the eyedropper. The swatch shows the colour as it opened over it as it is.
 pub(super) fn colour_pick(
     out: &mut Out,
     area: R,
@@ -2823,7 +2898,9 @@ pub(super) fn colour_pick(
     out.rect(strip.inset(p), th.field);
     let way = c.way.min(4);
     out.rect(at(269.0 + 30.0 * f32::from(way), 53.0, 29.0, 34.0), th.segment_chosen);
-    let ways = [Icon::PickSquare, Icon::PickWheel, Icon::PickDisc, Icon::PickGrid, Icon::PickStrip];
+    // the ring's icon round a triangle under HLS (measured)
+    let ring_icon = if c.hls { Icon::PickWheelHls } else { Icon::PickWheel };
+    let ways = [Icon::PickSquare, ring_icon, Icon::PickDisc, Icon::PickGrid, Icon::PickStrip];
     for (k, icon) in ways.into_iter().enumerate() {
         let colour = if k == usize::from(way) { th.icon } else { th.icon_dim };
         let b = at(268.0 + 30.0 * k as f32, 52.0, 30.0, 36.0);
@@ -2838,8 +2915,9 @@ pub(super) fn colour_pick(
         let list = at(324.0, 97.0, 118.0, 36.0);
         out.rect(list, th.segment_rim);
         out.rect(list.inset(p), th.field);
-        out.text(at(324.0, 97.0, 94.0, 36.0), "HSV", TEXT, th.text_disabled, Align::Centre);
-        out.icon(at(418.0, 97.0, 24.0, 36.0), Icon::ChevronDown, 12.0, th.icon_dim);
+        out.text(at(324.0, 97.0, 94.0, 36.0), if c.hls { "HLS" } else { "HSV" }, TEXT, th.text, Align::Centre);
+        out.icon(at(418.0, 97.0, 24.0, 36.0), Icon::ChevronDown, 12.0, th.icon);
+        out.hit(list, Hit::Choice(super::hits::ChoiceId::PickHueCircle));
     } else {
         // the colour set's list (measured: 240 px wide at 203; greyed with the history)
         let list = at(203.0, 97.0, 240.0, 36.0);
@@ -2883,7 +2961,7 @@ pub(super) fn colour_pick(
             let (square, bar) = pick_rects(r);
             rimmed(out, square);
             rimmed(out, bar);
-            let (sq_id, bar_id) = if c.axis == 0 {
+            let (sq_id, bar_id) = if c.axis == 0 && !c.hls {
                 (PICK_SQUARE, PICK_HUE)
             } else {
                 (super::images::PICK_AXIS_SQUARE, super::images::PICK_AXIS_BAR)
@@ -2901,14 +2979,24 @@ pub(super) fn colour_pick(
             // colour wheel's)
             out.image(w.ring, PICK_RING, shown.pictures[2]);
             out.hit(w.ring, Hit::PickRing);
-            rimmed(out, w.inner);
-            out.image(w.inner, PICK_SQUARE, pictures.0);
-            out.hit(w.inner, Hit::PickSquare);
             let a = super::images::hue_angle(h).to_radians();
             let mid = w.ring.w / 2.0 * (1.0 - PICK_RING_BAND / 2.0);
             let (cx, cy) = (w.ring.x + w.ring.w / 2.0, w.ring.y + w.ring.h / 2.0);
             marker(out, w.ring, cx + a.cos() * mid, cy + a.sin() * mid);
-            marker(out, w.inner, w.inner.x + s * w.inner.w, w.inner.y + (1.0 - v) * w.inner.h);
+            if c.hls {
+                // under HLS the colour wheel's triangle, as far round as the square's corners
+                let tri = pick_triangle(w.inner);
+                out.image(tri, super::images::TRIANGLE, pictures.0);
+                out.hit(tri, Hit::PickSquare);
+                let (_, hl, hs) = c.hls_numbers();
+                let (mx, my) = (tri.x + hs * (1.0 - (2.0 * hl - 1.0).abs()) * tri.w, tri.y + (1.0 - hl) * tri.h);
+                marker(out, tri, mx, my);
+            } else {
+                rimmed(out, w.inner);
+                out.image(w.inner, PICK_SQUARE, pictures.0);
+                out.hit(w.inner, Hit::PickSquare);
+                marker(out, w.inner, w.inner.x + s * w.inner.w, w.inner.y + (1.0 - v) * w.inner.h);
+            }
         }
         2 => {
             // the disc (hue round it, saturation outward, at the colour's value) and its value bar
@@ -3000,9 +3088,10 @@ pub(super) fn colour_pick(
         let (lx, w) = if align == Align::Right { (x - 60.0, 60.0) } else { (x, 60.0) };
         out.text(at(lx, top(row), w, 38.0), text, TEXT, if live { th.text } else { th.text_disabled }, align);
     };
-    // H, S, V and R, G, B at the left (hue chosen: the square and bar show it)
+    // H, S, V (H, L, S under HLS) and R, G, B at the left (hue chosen: the square and bar show it)
+    let (second, third) = if c.hls { ("L:", "S:") } else { ("S:", "V:") };
     for (row, (name, k)) in
-        [("H:", 0usize), ("S:", 1), ("V:", 2), ("R:", 3), ("G:", 4), ("B:", 5)].into_iter().enumerate()
+        [("H:", 0usize), (second, 1), (third, 2), ("R:", 3), ("G:", 4), ("B:", 5)].into_iter().enumerate()
     {
         radio(out, 499.5, row, k as u8);
         label(out, 519.0, row, name, Align::Left, true);
@@ -3010,19 +3099,28 @@ pub(super) fn colour_pick(
     }
     label(out, 495.0, 6, "HEX:", Align::Left, true);
     number_field(out, 542.0, 6, Some(hex), Some(PICK_HEX as u8), None);
-    // L, a, b (shown) and C, M, Y, K (not built) at the right
+    // L, a, b and C, M, Y, K at the right, each typed in (their steppers not built)
     for (row, (name, k)) in [("L:", 6usize), ("a:", 7), ("b:", 8)].into_iter().enumerate() {
         radio(out, 672.5, row, k as u8);
         label(out, 693.0, row, name, Align::Left, true);
-        number_field(out, 715.0, row, n.get(k).map(|v| v.to_string()), None, Some(810.5));
+        number_field(out, 715.0, row, n.get(k).map(|v| v.to_string()), Some((PICK_LAB + row) as u8), Some(810.5));
     }
-    for (row, name) in [(3usize, "C:"), (4, "M:"), (5, "Y:"), (6, "K:")] {
-        label(out, 709.0, row, name, Align::Right, false);
-        number_field(out, 715.0, row, None, None, Some(810.5));
+    let inks = c.inks();
+    for (i, (row, name)) in [(3usize, "C:"), (4, "M:"), (5, "Y:"), (6, "K:")].into_iter().enumerate() {
+        label(out, 709.0, row, name, Align::Right, true);
+        let k = (PICK_INKS + i) as u8;
+        number_field(out, 715.0, row, inks.get(i).map(|v| v.to_string()), Some(k), Some(810.5));
     }
     if let Some(k) = c.stepper.filter(|k| *k < 6) {
         stepper(out, r, k, top(usize::from(k)), n.get(usize::from(k)).copied().unwrap_or(0));
     }
+}
+
+/// The ring way's triangle under HLS: its bounding box, as far round as square `inner`'s corners.
+pub(super) fn pick_triangle(inner: R) -> R {
+    let rad = inner.w / std::f32::consts::SQRT_2;
+    let (cx, cy) = (inner.x + inner.w / 2.0, inner.y + inner.h / 2.0);
+    R::new(cx - rad / 2.0, cy - rad * 0.866_025_4, rad * 1.5, rad * 1.732_050_8)
 }
 
 /// A field's stepper (measured at 150 %, px / 1.5, beside the H field): a popup 57 x 114 px, its left

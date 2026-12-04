@@ -45,6 +45,18 @@ pub const VALUE_TRACK: u64 = 8;
 pub const RED_TRACK: u64 = 9;
 pub const GREEN_TRACK: u64 = 10;
 pub const BLUE_TRACK: u64 = 11;
+/// The colour slider tab's CMYK tracks (each ink from none to full, the others as shown) and its
+/// L*a*b* tracks (each number across its range, the others the colour's).
+pub const CYAN_TRACK: u64 = 22;
+pub const MAGENTA_TRACK: u64 = 23;
+pub const YELLOW_TRACK: u64 = 24;
+pub const BLACK_TRACK: u64 = 25;
+pub const LAB_L_TRACK: u64 = 26;
+pub const LAB_A_TRACK: u64 = 27;
+pub const LAB_B_TRACK: u64 = 28;
+/// The colour wheel's triangle of lightness (white at its top corner, black at its foot) and
+/// saturation (the hue itself at its right corner) at a hue.
+pub const TRIANGLE: u64 = 29;
 /// A face's name drawn in that face (the font list): this plus its place in the list.
 pub const FONT_NAME: u64 = 1 << 36;
 /// A sub tool's stroke preview: this plus its tool, group and place (8 bits each).
@@ -81,6 +93,8 @@ pub struct Images {
     export: Option<crate::files::ExportOptions>,
     /// The colour settings dialog its other round buttons' pictures are made from.
     pick: Option<super::dialog::ColourPick>,
+    /// The inks the CMYK page shows (its tracks are made from them).
+    inks: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -116,6 +130,11 @@ impl Images {
         self.export = options;
     }
 
+    /// The inks the CMYK page's tracks are made from.
+    pub fn set_inks(&mut self, inks: [f32; 4]) {
+        self.inks = inks;
+    }
+
     /// The colour settings dialog the round buttons' pictures are made from (none: it isn't open).
     pub fn set_pick(&mut self, pick: Option<super::dialog::ColourPick>) {
         self.pick = pick;
@@ -149,6 +168,8 @@ impl Images {
         }
         let rgba = if id == EXPORT_PREVIEW {
             export_preview(e, self.export.as_ref()?, want.width, want.height)
+        } else if (CYAN_TRACK..=BLACK_TRACK).contains(&id) {
+            ink_track((id - CYAN_TRACK) as usize, self.inks, want.width.max(1), want.height.max(1))
         } else if id == PICK_AXIS_SQUARE || id == PICK_AXIS_BAR {
             let c = self.pick.as_ref()?;
             let (w, h) = (want.width.max(1), want.height.max(1));
@@ -215,6 +236,8 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         OPACITY_TRACK => opacity_track(e.colour(), width, height),
         HUE_TRACK | SATURATION_TRACK | VALUE_TRACK => hsv_track(id, e, width, height),
         RED_TRACK | GREEN_TRACK | BLUE_TRACK => rgb_track(id, e.colour(), width, height),
+        LAB_L_TRACK | LAB_A_TRACK | LAB_B_TRACK => lab_track(id, e.colour(), width, height),
+        TRIANGLE => triangle(width, height, w.value),
         _ if (FONT_NAME..PREVIEW).contains(&id) => font_name((id - FONT_NAME) as usize, w.value as u32, width, height)?,
         _ if id >= MASK_THUMBNAIL => {
             let layer = e.document().all().into_iter().find(|l| l.id == id - MASK_THUMBNAIL)?;
@@ -398,6 +421,75 @@ fn rgb_track(id: u64, c: Rgba, width: u32, height: u32) -> Vec<u8> {
                 _ => [c.r, c.g, t, 1.0],
             };
             put(&mut out, px);
+        }
+    }
+    out
+}
+
+/// An ink's track: the inks shown with that one from none to full (as measured: black's cyan track
+/// runs from a dark red to black).
+fn ink_track(k: usize, inks: [f32; 4], width: u32, height: u32) -> Vec<u8> {
+    let row: Vec<[f32; 4]> = (0..width)
+        .map(|i| {
+            let mut x = inks;
+            if let Some(v) = x.get_mut(k) {
+                *v = (i as f32 + 0.5) / width as f32;
+            }
+            let c = Rgba::from_rgb_hex(crate::spaces::cmyk_hex(x));
+            [c.r, c.g, c.b, 1.0]
+        })
+        .collect();
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for _ in 0..height {
+        for px in &row {
+            put(&mut out, *px);
+        }
+    }
+    out
+}
+
+/// An L*a*b* number's track: L 0 to 100, a* and b* -128 to 127, the others the colour's (past sRGB
+/// held at its edges).
+fn lab_track(id: u64, c: Rgba, width: u32, height: u32) -> Vec<u8> {
+    let (l, a, b) = crate::spaces::lab(c.rgb_hex() & 0xFF_FFFF);
+    let row: Vec<[f32; 4]> = (0..width)
+        .map(|i| {
+            let t = (i as f32 + 0.5) / width as f32;
+            let hex = match id {
+                LAB_L_TRACK => crate::spaces::lab_hex(t * 100.0, a, b),
+                LAB_A_TRACK => crate::spaces::lab_hex(l, t * 255.0 - 128.0, b),
+                _ => crate::spaces::lab_hex(l, a, t * 255.0 - 128.0),
+            };
+            let c = Rgba::from_rgb_hex(hex);
+            [c.r, c.g, c.b, 1.0]
+        })
+        .collect();
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for _ in 0..height {
+        for px in &row {
+            put(&mut out, *px);
+        }
+    }
+    out
+}
+
+/// The colour wheel's triangle in its bounding box (its left side the greys, white at the top and
+/// black at the foot; the hue at the right corner), clear outside, its edges smoothed over a pixel.
+fn triangle(width: u32, height: u32, hue: f32) -> Vec<u8> {
+    let (w, h) = (width as f32, height as f32);
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for j in 0..height {
+        let y = j as f32 + 0.5;
+        let l = 1.0 - y / h;
+        let span = w * (1.0 - (2.0 * l - 1.0).abs());
+        for i in 0..width {
+            let x = i as f32 + 0.5;
+            // distance inside the slanted side (its slope across the half height), and the left side
+            let inside = ((span - x) / (1.0 + (2.0 * w / h).powi(2)).sqrt()).min(x);
+            let a = (inside + 0.5).clamp(0.0, 1.0);
+            let s = if span > 0.0 { (x / span).clamp(0.0, 1.0) } else { 0.0 };
+            let c = crate::spaces::from_hls(hue, l, s);
+            put(&mut out, [c.r, c.g, c.b, a]);
         }
     }
     out

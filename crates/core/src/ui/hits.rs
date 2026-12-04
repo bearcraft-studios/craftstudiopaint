@@ -111,8 +111,11 @@ pub enum Action {
     EditText,
     /// The sub tool in hand back to its defaults.
     ResetSubTool,
-    /// The colour slider tab shows hue, saturation and value (else red, green and blue).
-    SliderHsv(bool),
+    /// The colour slider tab's page shown (one of its strip's two tabs pressed).
+    SliderPage(SliderPage),
+    /// The colour wheel's colour space switch: its triangle of hue, lightness and saturation, or its
+    /// square of hue, saturation and value.
+    WheelSpace,
     /// The chosen layer's tone effect on or off.
     ToggleTone,
     /// The Select menu's and the selection launcher's commands.
@@ -144,6 +147,12 @@ pub enum Action {
     HidePalettes,
     /// Window › Command Bar: the command bar hidden or shown.
     CommandBar,
+    /// Window › Hide Title Bar (Shift+Tab): the title bar hidden, then the menu bar too, then both back.
+    HideTitleBar,
+    /// The window's own title bar's buttons.
+    WindowMinimise,
+    WindowMaximise,
+    WindowClose,
     /// Window › Always Show Tab in Canvas: the documents' tab bar kept with one document too.
     AlwaysTabs,
     /// The text typed on the canvas kept, or called off.
@@ -259,6 +268,14 @@ pub enum SliderId {
     Red,
     Green,
     Blue,
+    /// Its CMYK page's inks and its L*a*b* page's numbers.
+    Cyan,
+    Magenta,
+    Yellow,
+    Black,
+    LabL,
+    LabA,
+    LabB,
     /// The scroll bar of a list.
     List(ScrollId),
     /// A correction or filter dialog's slider (its numbers by index, the level wedges, the tone
@@ -313,6 +330,53 @@ pub enum ChoiceId {
     LayerPalette,
     /// The colour settings dialog's list of its ways of picking.
     PickWays,
+    /// The colour slider tab's menu arrow: the pages not in its strip.
+    SliderPage,
+    /// The colour settings dialog's hue circle list (HSV, HLS).
+    PickHueCircle,
+}
+
+/// Which edge or corner of the window a press resizes it from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum WindowEdge {
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest,
+}
+
+/// The colour slider tab's pages (measured: RGB, HSV, CMYK and L*a*b*, two in the strip at its left
+/// and the others under its menu arrow).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SliderPage {
+    Rgb,
+    Hsv,
+    Cmyk,
+    Lab,
+}
+
+impl SliderPage {
+    /// The pages in their first order: the strip's two, then the menu's.
+    pub const FIRST: [SliderPage; 4] = [SliderPage::Rgb, SliderPage::Hsv, SliderPage::Cmyk, SliderPage::Lab];
+
+    /// Its name as the strip and the menu show it.
+    pub fn name(self) -> &'static str {
+        match self {
+            SliderPage::Rgb => "RGB",
+            SliderPage::Hsv => "HSV",
+            SliderPage::Cmyk => "CMYK",
+            SliderPage::Lab => "Lab",
+        }
+    }
+
+    /// The page of a name (as kept).
+    pub fn named(name: &str) -> Option<SliderPage> {
+        SliderPage::FIRST.into_iter().find(|p| p.name() == name)
+    }
 }
 
 /// A checkbox.
@@ -470,6 +534,10 @@ pub enum Hit {
     ColourSetRow(u8),
     ColourRing,
     ColourSquare,
+    /// The window's own title bar: a press moves the window (two quickly maximise or restore it).
+    TitleBar,
+    /// The edge of a window drawing its own frame: a press resizes it from there.
+    WindowEdge(WindowEdge),
     LayerRow(u64),
     /// A row of the History palette: the state after that many steps.
     HistoryRow(u16),

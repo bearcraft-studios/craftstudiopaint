@@ -37,8 +37,18 @@ pub struct UiState {
     field_select_version: u64,
     /// The app should close.
     pub quit: bool,
+    /// What the window's own title bar and edges asked of the window, for the app to do.
+    pub window_ops: Vec<craftstudiopaint_core::WindowOp>,
     /// No system dialogs (the headless snapshot).
     pub headless: bool,
+}
+
+impl UiState {
+    /// The system took the mouse's press over (moving or resizing the window): its release won't
+    /// come.
+    pub fn release_mouse(&mut self) {
+        self.mouse_down = false;
+    }
 }
 
 pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
@@ -65,6 +75,16 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     }
     pointers(ui, session, state, ppp);
     let frame = session.ui_frame();
+    // the window's edges show which way a press resizes it
+    if let Some(edge) = frame.resize_edge {
+        use craftstudiopaint_core::WindowEdge as E;
+        ui.ctx().set_cursor_icon(match edge {
+            E::North | E::South => egui::CursorIcon::ResizeVertical,
+            E::East | E::West => egui::CursorIcon::ResizeHorizontal,
+            E::NorthWest | E::SouthEast => egui::CursorIcon::ResizeNwSe,
+            E::NorthEast | E::SouthWest => egui::CursorIcon::ResizeNeSw,
+        });
+    }
     paint(ui, session, state, &frame);
     field(ui, session, state, &frame);
     requests(session, state);
@@ -114,6 +134,17 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                 };
                 let clip = painter.clip_rect().intersect(b.expand(1.0));
                 painter.with_clip_rect(clip).text(at, anchor, text, FontId::proportional(*size), argb(*colour));
+            }
+            Shape::TextUp { x, y, w, h, text, size, colour } => {
+                let b = r(*x, *y, *w, *h);
+                let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(*size), argb(*colour));
+                let (tw, th) = (galley.size().x, galley.size().y);
+                // turned a quarter to the left about its top left corner: it then runs up from there
+                let at = pos2(b.center().x - th / 2.0, b.center().y + tw / 2.0);
+                let shape =
+                    egui::epaint::TextShape::new(at, galley, argb(*colour)).with_angle(-std::f32::consts::FRAC_PI_2);
+                let clip = painter.clip_rect().intersect(b.expand(1.0));
+                painter.with_clip_rect(clip).add(shape);
             }
             Shape::Glyph { x, y, w, h, icon, colour } => {
                 let px = (w * ppp).round().clamp(1.0, 512.0) as u32;
@@ -424,6 +455,7 @@ fn requests(session: &Session, state: &mut UiState) {
         match r {
             UiRequest::Quit => state.quit = true,
             _ if state.headless => {}
+            UiRequest::Window { op } => state.window_ops.push(op),
             UiRequest::Open => {
                 // our project files, .clip documents, and pictures made elsewhere
                 let ext = FileKind::Project.extension();

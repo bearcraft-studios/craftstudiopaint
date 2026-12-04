@@ -272,6 +272,17 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             });
             return;
         }
+        // under HLS, on a typed colour
+        "colour-settings-hls" => {
+            session.with_editor(|e| e.set_palette_colour(Some(0x3366CC)));
+            session.with_ui(|ui, e, t| {
+                ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette);
+                ui.pick_popup(e, t, 7);
+                ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::PickHueCircle);
+                ui.pick_popup(e, t, 1);
+            });
+            return;
+        }
         // its ways' list open
         "colour-settings-ways" => {
             session.with_ui(|ui, e, t| {
@@ -452,6 +463,38 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     match scene {
         "light" => act(Action::Theme(ThemeKind::Light)),
         "hide-palettes" => act(Action::HidePalettes),
+        // the window's own title bar (Windows), then Shift+Tab once and twice
+        "title-bar" => session.set_own_title_bar(true),
+        "hide-title" | "hide-title-menu" => {
+            session.set_own_title_bar(true);
+            act(Action::HideTitleBar);
+            if scene == "hide-title-menu" {
+                act(Action::HideTitleBar);
+            }
+        }
+        "always-tabs" => act(Action::AlwaysTabs),
+        // the colour slider's other pages and the colour wheel's triangle, on a colour
+        "slider-hsv" | "slider-cmyk" | "slider-lab" => {
+            show(Palette::ColourSlider);
+            // the measured captures' colours: black, and a grey for L*a*b*
+            if scene == "slider-lab" {
+                session.set_colour(0x8C8782);
+            }
+            let page = match scene {
+                "slider-hsv" => craftstudiopaint_core::ui::SliderPage::Hsv,
+                "slider-cmyk" => craftstudiopaint_core::ui::SliderPage::Cmyk,
+                _ => craftstudiopaint_core::ui::SliderPage::Lab,
+            };
+            act(Action::SliderPage(page));
+        }
+        "slider-menu" => {
+            show(Palette::ColourSlider);
+            session.with_ui(|ui, e, t| ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::SliderPage));
+        }
+        "wheel-hls" => {
+            session.set_colour(0xFF3264);
+            act(Action::WheelSpace);
+        }
         "no-command-bar" => act(Action::CommandBar),
         "settings" => show(Palette::ToolSettings),
         "sizes" => show(Palette::BrushSize),

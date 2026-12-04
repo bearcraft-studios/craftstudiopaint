@@ -58,7 +58,12 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     // the window under everything: the canvas shows through the canvas window
     let a = ui.area;
     out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
-    menu_bar(&mut out, ui, f.menu_bar, th);
+    if f.title_bar.h > 0.0 {
+        title_bar(&mut out, ui, e, f.title_bar, th);
+    }
+    if f.menu_bar.h > 0.0 {
+        menu_bar(&mut out, ui, f.menu_bar, th);
+    }
     if f.command_bar.h > 0.0 {
         command_bar(&mut out, ui, e, t, f.command_bar, th);
     }
@@ -126,10 +131,14 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 let (hue, s, v) = c.hsv;
                 let sq = if c.way == 1 { w.inner } else { square };
                 let mut pictures = [0u64; 5];
-                if c.way == 0 && c.axis > 0 {
-                    // the other round buttons' square and bar, made from the dialog's colour
+                if c.way == 1 && c.hls {
+                    let tri = super::dialog::pick_triangle(w.inner);
+                    pictures[0] =
+                        ui.images.want(super::images::TRIANGLE, tri.w, tri.h, ui.density, (hue * 10.0) as u64, hue);
+                } else if c.way == 0 && (c.axis > 0 || c.hls) {
+                    // the other round buttons' square and bar (and HLS's), made from the dialog's colour
                     use super::images::{PICK_AXIS_BAR, PICK_AXIS_SQUARE};
-                    let key = u64::from(c.axis) << 32 | u64::from(c.colour) << 4 | 1;
+                    let key = u64::from(c.hls) << 40 | u64::from(c.axis) << 32 | u64::from(c.colour) << 4 | 1;
                     ui.images.set_pick(Some(super::dialog::ColourPick { back: None, ..(**c).clone() }));
                     pictures[0] = ui.images.want(PICK_AXIS_SQUARE, sq.w, sq.h, ui.density, key, 0.0);
                     pictures[1] = ui.images.want(PICK_AXIS_BAR, bar.w, bar.h, ui.density, key ^ 2, 0.0);
@@ -161,6 +170,23 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 super::dialog::colour_pick(&mut out, ui.area, c, th, field, &shown);
             }
             _ => d.draw(&mut out, ui.area, th, field),
+        }
+    }
+    // a window drawing its own frame resizes from its edges (4 px, the corners 8 px) unless maximised
+    if ui.own_title_bar && !ui.window_maximised {
+        use super::hits::WindowEdge as E;
+        let (t, c) = (4.0 / 1.5, 8.0 / 1.5);
+        for (r, edge) in [
+            (R::new(a.x, a.y, a.w, t), E::North),
+            (R::new(a.x, a.bottom() - t, a.w, t), E::South),
+            (R::new(a.x, a.y, t, a.h), E::West),
+            (R::new(a.right() - t, a.y, t, a.h), E::East),
+            (R::new(a.x, a.y, c, c), E::NorthWest),
+            (R::new(a.right() - c, a.y, c, c), E::NorthEast),
+            (R::new(a.x, a.bottom() - c, c, c), E::SouthWest),
+            (R::new(a.right() - c, a.bottom() - c, c, c), E::SouthEast),
+        ] {
+            out.hit(r, Hit::WindowEdge(edge));
         }
     }
     if ui.menu.is_some() || ui.popup.is_some() {
@@ -542,6 +568,44 @@ fn titles_hits(out: &mut Out, bar: R) {
     }
 }
 
+/// The window's own title bar (measured at 150 %: 36 px of the header grey, the window's title in the
+/// middle, dimmer; the minimise, maximise and close glyphs 27 px apart, their middles 68, 41 and 14
+/// px from the right: a 15 px line 24 px down, a 15 px square from 11 px down, a 13 px cross; pointed
+/// at, the maximise glyph turns `#878C96` and the close glyph `#67696F`).
+fn title_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
+    let p = 1.0 / 1.5;
+    out.rect(bar, th.header);
+    out.hit(bar, Hit::TitleBar);
+    let title = ui.window_title(e);
+    out.text(
+        R::new(bar.x + 60.0, bar.y, (bar.w - 120.0).max(0.0), bar.h),
+        title,
+        layout::TEXT,
+        th.text_dim,
+        Align::Centre,
+    );
+    let buttons = [Action::WindowMinimise, Action::WindowMaximise, Action::WindowClose];
+    for (k, action) in buttons.into_iter().enumerate() {
+        let cx = bar.right() - (68.0 - 27.0 * k as f32) * p;
+        let hit = Hit::Act(action);
+        let colour = match (k, ui.hover == Some(hit)) {
+            (1, true) => 0x878C96,
+            (2, true) => 0x67696F,
+            _ => th.icon,
+        };
+        match k {
+            0 => out.rect(R::new(cx - 7.5 * p, bar.y + 24.0 * p, 15.0 * p, 1.5 * p), colour),
+            1 => out.outline(R::new(cx - 7.5 * p, bar.y + 11.0 * p, 15.0 * p, 15.0 * p), colour, 1.5 * p, 0.0),
+            _ => {
+                let (cy, d) = (bar.y + 18.0 * p, 6.5 * p);
+                out.line(cx - d, cy - d, cx + d, cy + d, colour, 1.5 * p);
+                out.line(cx + d, cy - d, cx - d, cy + d, colour, 1.5 * p);
+            }
+        }
+        out.hit(R::new(cx - 13.5 * p, bar.y, 27.0 * p, bar.h), hit);
+    }
+}
+
 fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
     out.rect(bar, th.bar);
     out.hit(bar, Hit::Block);
@@ -708,7 +772,13 @@ fn text_list(out: &mut Out, ui: &Ui, e: &Editor, anchor: R, block: u8, th: &Them
 /// An open dropdown's list under its field (above it when there's no room below).
 fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     let mut width = p.items.iter().map(|s| text_width(s, layout::TEXT) + 30.0).fold(p.anchor.w, f32::max);
-    let item = ui.work.metrics().menu_item;
+    // the colour slider's pages: 162 px wide at 150 %, the words 58 px in, lines 33 px apart (measured)
+    let slider_pages = p.choice == super::hits::ChoiceId::SliderPage;
+    if slider_pages {
+        width = 108.0;
+    }
+    let item = if slider_pages { 22.0 } else { ui.work.metrics().menu_item };
+    let indent = if slider_pages { 58.0 / 1.5 } else { 8.0 };
     let height = p.items.len() as f32 * item + 2.0 * MENU_PAD;
     let a = ui.area;
     let below = p.anchor.bottom() + height <= a.bottom();
@@ -732,7 +802,7 @@ fn popup(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
         if p.selected == Some(i) || ui.hover == Some(hit) {
             out.rect(r, th.chosen_row);
         }
-        out.text(R::new(r.x + 8.0, r.y, r.w - 12.0, r.h), label.clone(), layout::TEXT, th.text, Align::Left);
+        out.text(R::new(r.x + indent, r.y, r.w - indent - 4.0, r.h), label.clone(), layout::TEXT, th.text, Align::Left);
         out.hit(r, hit);
     }
 }
