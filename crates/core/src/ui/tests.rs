@@ -2796,3 +2796,57 @@ fn a_tooltip_stays_inside_the_window() {
     assert!((tips::HEIGHT * 1.5 - 30.0).abs() < 1e-3);
 }
 
+#[test]
+fn the_lab_and_ink_fields_have_steppers_too() {
+    use crate::ui::dialog::{PICK_INKS, PICK_LAB};
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Choice(ChoiceId::LayerPalette));
+    r.click(Hit::PopupItem(7));
+    if let Some(Dialog::ColourPick(c)) = r.ui.dialog.as_mut() {
+        c.set_rgb(0x3366CC);
+    }
+    // L's arrow opens the same popup beside it: its left 15.5 px before the arrow's middle
+    let l = PICK_LAB as u8;
+    let arrow = r.rect(Hit::Act(Action::PickStepper(l)));
+    r.click(Hit::Act(Action::PickStepper(l)));
+    let slider = r.rect(Hit::PickStep(l));
+    let left = arrow.x + arrow.w / 2.0 - 15.5 / 1.5;
+    assert!((slider.x + 9.0 / 1.5 - (left + 15.0 / 1.5)).abs() < 0.2, "{slider:?} {arrow:?}");
+    let field = r.rect(Hit::Field(FieldId::Adjust(l)));
+    assert!((slider.y - (field.y - 28.0 / 1.5 + 12.0 / 1.5)).abs() < 0.2);
+    // L +10 and +1: the colour's L* up by eleven
+    let before = crate::spaces::lab(0x3366CC).0.round() as i32;
+    r.click(Hit::Act(Action::PickStepBy(l, 10)));
+    r.click(Hit::Act(Action::PickStepBy(l, 1)));
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!(c.field_number(PICK_LAB), before + 11);
+    // b steps down (the colours kept within the screen's, so short of its least, -128)
+    let b = (PICK_LAB + 2) as u8;
+    let start_b = c.field_number(PICK_LAB + 2);
+    // a press beside the open stepper closes it (measured); the next opens b's
+    r.click(Hit::Act(Action::PickStepper(b)));
+    let _ = r.frame();
+    assert!(r.find(Hit::PickStep(l)).is_none());
+    r.click(Hit::Act(Action::PickStepper(b)));
+    r.click(Hit::Act(Action::PickStepBy(b, 10)));
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!(c.stepper, Some(b));
+    assert!(c.field_number(PICK_LAB + 2) > start_b, "{start_b} {}", c.field_number(PICK_LAB + 2));
+    assert_eq!(crate::ui::dialog::ColourPick::number_range(PICK_LAB + 2), (-128, 127));
+    // K stepped by one shows each step (the inks set kept while the colour is theirs), up to 100
+    let k = (PICK_INKS + 3) as u8;
+    r.click(Hit::Act(Action::PickStepper(k)));
+    r.click(Hit::Act(Action::PickStepper(k)));
+    let start =
+        r.ui.dialog.as_ref().map(|d| if let Dialog::ColourPick(c) = d { c.field_number(PICK_INKS + 3) } else { 0 });
+    r.click(Hit::Act(Action::PickStepBy(k, 1)));
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!(Some(c.field_number(PICK_INKS + 3)), start.map(|s| s + 1));
+    for _ in 0..12 {
+        r.click(Hit::Act(Action::PickStepBy(k, 10)));
+    }
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("still open") };
+    assert_eq!(c.field_number(PICK_INKS + 3), 100);
+    // the hex code has none
+    assert!(r.find(Hit::Act(Action::PickStepper(crate::ui::dialog::PICK_HEX as u8))).is_none());
+}

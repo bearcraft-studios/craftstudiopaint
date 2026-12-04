@@ -8,7 +8,7 @@
 //! radial, line-width, border, mono, transform, gradient-map, points, editing-vector,
 //! curve-ruler, figure-ruler, mask-link, flatten, frames, frame-object, frame-dialog, perspective,
 //! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer,
-//! tooltip-edge; any of them
+//! tooltip-edge, colour-settings-ink-stepper; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -270,6 +270,17 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                 ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette);
                 ui.pick_popup(e, t, 7);
                 ui.act(e, t, craftstudiopaint_core::ui::Action::PickStepper(0));
+            });
+            return;
+        }
+        // the stepper beside K open, on a typed colour
+        "colour-settings-ink-stepper" => {
+            session.with_editor(|e| e.set_palette_colour(Some(0x3366CC)));
+            session.with_ui(|ui, e, t| {
+                ui.open_choice(e, t, craftstudiopaint_core::ui::ChoiceId::LayerPalette);
+                ui.pick_popup(e, t, 7);
+                let k = craftstudiopaint_core::ui::dialog::PICK_INKS as u8 + 3;
+                ui.act(e, t, craftstudiopaint_core::ui::Action::PickStepper(k));
             });
             return;
         }

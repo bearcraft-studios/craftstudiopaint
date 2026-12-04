@@ -2151,7 +2151,8 @@ impl Ui {
             }
             Action::PickStepper(k) => {
                 if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
-                    c.stepper = if k < 6 && c.stepper != Some(k) { Some(k) } else { None };
+                    let steps = dialog::ColourPick::steps(usize::from(k));
+                    c.stepper = if steps && c.stepper != Some(k) { Some(k) } else { None };
                 }
             }
             Action::PickStepBy(k, by) => {

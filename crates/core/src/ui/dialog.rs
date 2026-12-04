@@ -174,11 +174,15 @@ pub struct ColourPick {
     pub axis: u8,
     /// The eyedropper on: the next press on the canvas takes the colour there.
     pub dropper: bool,
-    /// The field (0 H .. 5 B) whose stepper is open: a slider and four step buttons in a popup.
+    /// The field (its place in [`PICK_FIELDS`]) whose stepper is open: a slider and four step
+    /// buttons in a popup.
     pub stepper: Option<u8>,
     /// The hue circle list's HLS (measured): the square saturation across and lightness down (white
     /// at its top), the fields under H lightness and saturation.
     pub hls: bool,
+    /// The inks last typed or stepped and the colour they made: shown as they were set while the
+    /// colour is theirs (as the colour slider's).
+    pub inks_set: Option<([i32; 4], u32)>,
 }
 
 impl ColourPick {
@@ -196,6 +200,7 @@ impl ColourPick {
             dropper: false,
             stepper: None,
             hls: false,
+            inks_set: None,
         }
     }
 
@@ -216,7 +221,10 @@ impl ColourPick {
 
     /// Its C, M, Y and K as whole percents (our print model).
     pub fn inks(&self) -> [i32; 4] {
-        crate::spaces::cmyk_percent(self.colour)
+        match self.inks_set {
+            Some((inks, colour)) if colour == self.colour => inks,
+            _ => crate::spaces::cmyk_percent(self.colour),
+        }
     }
 
     /// The colour at (`tx`, `ty`) across and down the square (0..1 each) for the round button
@@ -373,28 +381,47 @@ impl ColourPick {
         )
     }
 
-    /// The least and most of field `i`'s number (H 0..359, S and V 0..100, R G B 0..255).
+    /// The least and most of field `i`'s number (H 0..359, S and V 0..100, R G B 0..255, the inks
+    /// and L 0..100, a and b -128..127; the last two not measured).
     pub fn number_range(i: usize) -> (i32, i32) {
         match i {
             0 => (0, 359),
             1 | 2 => (0, 100),
+            k if (PICK_INKS..=PICK_LAB).contains(&k) => (0, 100),
+            k if k > PICK_LAB => (-128, 127),
             _ => (0, 255),
         }
     }
 
-    /// Field `i`'s number (0 H .. 5 B) moved by `by`, held within its range (a stepper's buttons).
+    /// Whether field `i` has a stepper (all but the hex code's).
+    pub fn steps(i: usize) -> bool {
+        i < PICK_HEX || (PICK_INKS..PICK_LAB + 3).contains(&i)
+    }
+
+    /// Field `i`'s number as it shows.
+    pub fn field_number(&self, i: usize) -> i32 {
+        let (n, _) = self.numbers();
+        match i {
+            k if (PICK_INKS..PICK_INKS + 4).contains(&k) => self.inks().get(k - PICK_INKS).copied(),
+            k if (PICK_LAB..PICK_LAB + 3).contains(&k) => n.get(k - PICK_LAB + 6).copied(),
+            k => n.get(k).copied(),
+        }
+        .unwrap_or(0)
+    }
+
+    /// Field `i`'s number moved by `by`, held within its range (a stepper's buttons).
     pub fn step_number(&mut self, i: usize, by: i32) {
-        if i > 5 {
+        if !ColourPick::steps(i) {
             return;
         }
         let (lo, hi) = ColourPick::number_range(i);
-        let now = self.numbers().0.get(i).copied().unwrap_or(0);
+        let now = self.field_number(i);
         self.set_field(i, &(now.saturating_add(by)).clamp(lo, hi).to_string());
     }
 
     /// Field `i`'s number at `t` of its range (0 its least, 1 its most: a stepper's slider).
     pub fn slide_number(&mut self, i: usize, t: f32) {
-        if i > 5 {
+        if !ColourPick::steps(i) {
             return;
         }
         let (lo, hi) = ColourPick::number_range(i);
@@ -445,11 +472,12 @@ impl ColourPick {
         }
         if (PICK_INKS..PICK_INKS + 4).contains(&i) {
             // an ink typed: the colour of the inks with that one changed
-            let mut inks = self.inks().map(|v| v as f32 / 100.0);
+            let mut inks = self.inks();
             if let Some(k) = inks.get_mut(i - PICK_INKS) {
-                *k = n.clamp(0.0, 100.0) / 100.0;
+                *k = n.round().clamp(0.0, 100.0) as i32;
             }
-            self.set_rgb(crate::spaces::cmyk_hex(inks));
+            self.set_rgb(crate::spaces::cmyk_hex(inks.map(|v| v as f32 / 100.0)));
+            self.inks_set = Some((inks, self.colour));
             return;
         }
         match i {
@@ -3067,9 +3095,9 @@ pub(super) fn colour_pick(
             }
             if let Some(cx) = chevron {
                 let b = at(cx - 9.0, top(row), 18.0, 38.0);
-                let live = id.is_some_and(|i| i < 6);
+                let live = id.is_some_and(|i| ColourPick::steps(usize::from(i)));
                 out.icon(b, Icon::ChevronRight, 12.0, if live { th.icon } else { th.icon_dim });
-                if let Some(i) = id.filter(|i| *i < 6) {
+                if let Some(i) = id.filter(|i| ColourPick::steps(usize::from(*i))) {
                     out.hit(b, Hit::Act(Action::PickStepper(i)));
                 }
             }
@@ -3099,7 +3127,7 @@ pub(super) fn colour_pick(
     }
     label(out, 495.0, 6, "HEX:", Align::Left, true);
     number_field(out, 542.0, 6, Some(hex), Some(PICK_HEX as u8), None);
-    // L, a, b and C, M, Y, K at the right, each typed in (their steppers not built)
+    // L, a, b and C, M, Y, K at the right, each typed in or stepped
     for (row, (name, k)) in [("L:", 6usize), ("a:", 7), ("b:", 8)].into_iter().enumerate() {
         radio(out, 672.5, row, k as u8);
         label(out, 693.0, row, name, Align::Left, true);
@@ -3111,8 +3139,14 @@ pub(super) fn colour_pick(
         let k = (PICK_INKS + i) as u8;
         number_field(out, 715.0, row, inks.get(i).map(|v| v.to_string()), Some(k), Some(810.5));
     }
-    if let Some(k) = c.stepper.filter(|k| *k < 6) {
-        stepper(out, r, k, top(usize::from(k)), n.get(usize::from(k)).copied().unwrap_or(0));
+    // the open stepper beside its field's arrow (the left column's at 637.5 px, the right's at 810.5)
+    if let Some(k) = c.stepper.map(usize::from).filter(|k| ColourPick::steps(*k)) {
+        let (row, arrow) = match k {
+            k if k < PICK_HEX => (k, 637.5),
+            k if k >= PICK_LAB => (k - PICK_LAB, 810.5),
+            k => (k - PICK_INKS + 3, 810.5),
+        };
+        stepper(out, r, k as u8, arrow - 15.5, top(row), c.field_number(k));
     }
 }
 
@@ -3129,9 +3163,9 @@ pub(super) fn pick_triangle(inner: R) -> R {
 /// `#BFBFBF` knob at the number, the least at the foot) and four buttons down its right side (two
 /// chevrons up, one up, one down, two down, 10 px wide, `#BFBFBF`), the double ones by ten. A press
 /// elsewhere in the dialog closes it.
-fn stepper(out: &mut Out, r: R, k: u8, field_top: f32, now: i32) {
+fn stepper(out: &mut Out, r: R, k: u8, left: f32, field_top: f32, now: i32) {
     let p = 1.0 / 1.5;
-    let (left, top) = (622.0, field_top - 28.0);
+    let top = field_top - 28.0;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + (left + x) * p, r.y + (top + y) * p, w * p, h * p);
     out.hit(r, Hit::Act(Action::PickStepper(u8::MAX)));
     let panel = at(0.0, 0.0, 57.0, 114.0);
