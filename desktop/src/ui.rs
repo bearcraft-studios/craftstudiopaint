@@ -396,6 +396,8 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
                 state.mouse_down = false;
                 send(0, Phase::Cancel, PointerKind::Mouse, origin, 1.0);
             }
+            // the pointer left the window: nothing lit, no tooltip
+            egui::Event::PointerGone => session.hover_gone(),
             egui::Event::MouseWheel { delta, unit, modifiers, .. } => {
                 // with Shift some systems turn the wheel sideways
                 let d = if delta.y == 0.0 && modifiers.shift { delta.x } else { delta.y };

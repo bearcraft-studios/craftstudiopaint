@@ -7,7 +7,8 @@
 //! quick-mask, lasso-fill, bc, hsl, posterize, levels, curve, balance, binarize, gauss, motion,
 //! radial, line-width, border, mono, transform, gradient-map, points, editing-vector,
 //! curve-ruler, figure-ruler, mask-link, flatten, frames, frame-object, frame-dialog, perspective,
-//! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp; any of them
+//! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer,
+//! tooltip-edge; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -270,6 +271,27 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
                 ui.pick_popup(e, t, 7);
                 ui.act(e, t, craftstudiopaint_core::ui::Action::PickStepper(0));
             });
+            return;
+        }
+        // a tooltip: the pointer rested on the pen's slot, on the layer palette's new raster layer
+        // button, on the right strip's last icon (the tip moved left to end at the window's edge)
+        "tooltip-tool" | "tooltip-layer" | "tooltip-edge" => {
+            use craftstudiopaint_core::ui::{Action as A, Hit};
+            let at = session.with_ui(|ui, e, t| {
+                ui.frame(e, t);
+                match scene {
+                    "tooltip-tool" => ui.hit_centre(Hit::Tool(1)),
+                    "tooltip-layer" => ui.hit_centre(Hit::Act(A::Layer(LayerAction::NewLayer))),
+                    _ => (0..4u8).rev().find_map(|col| {
+                        let side = craftstudiopaint_core::ui::Side::Right;
+                        ui.hit_centre(Hit::StripIcon { side, col, booth: 0, tab: 0 })
+                    }),
+                }
+            });
+            if let Some((x, y)) = at {
+                session.hover(x, y);
+                std::thread::sleep(std::time::Duration::from_millis(650));
+            }
             return;
         }
         // under HLS, on a typed colour

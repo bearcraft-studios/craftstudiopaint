@@ -18,6 +18,7 @@ pub mod layout;
 pub mod menus;
 mod palettes;
 pub mod theme;
+mod tips;
 
 use std::collections::HashMap;
 
@@ -402,6 +403,11 @@ pub struct Ui {
     pub(crate) open_sub_view_picture: bool,
     /// Where the Sub View's image list hangs from (its last row of controls), as last drawn.
     pub(crate) sub_list_at: Option<R>,
+    /// The button the pointer rests on, for its tooltip; the session's clock (seconds) as last
+    /// given; whether the tip showed at that time.
+    pub(crate) tip: Option<tips::Tip>,
+    clock: f64,
+    pub(crate) tip_shown: bool,
 }
 
 /// How soon a second press makes a double press, seconds.
@@ -426,6 +432,9 @@ impl Ui {
             revision: 1,
             slot: palettes::slot_of_tool("Sketch"),
             now: 0.0,
+            tip: None,
+            clock: 0.0,
+            tip_shown: false,
             last_thumb: None,
             mode_sub: 0,
             comic_group: 0,
@@ -546,6 +555,52 @@ impl Ui {
     pub fn set_clock(&mut self, now: f64) {
         if now.is_finite() && now >= 0.0 {
             self.ants = (now / build::ANTS_STEP) as u64;
+            self.clock = now;
+            self.refresh_tip();
+        }
+    }
+
+    /// The tooltip shown or put away as the clock says (the interface redrawn when that changes).
+    fn refresh_tip(&mut self) {
+        let shown = self.tip.is_some_and(|t| t.shows_at(self.clock));
+        if shown != self.tip_shown {
+            self.tip_shown = shown;
+            self.bump();
+        }
+    }
+
+    /// The pointer over `now` at (x, y) units: a button with a tip starts its wait (sooner while
+    /// another's tip shows); on the same button the tip follows the pointer until it shows.
+    fn follow_tip(&mut self, e: &Editor, now: Option<Hit>, x: f32, y: f32) {
+        if let Some(t) = self.tip.as_mut()
+            && Some(t.hit) == now
+        {
+            if !t.pressed && !t.shows_at(self.clock) {
+                (t.x, t.y) = (x, y);
+            }
+            return;
+        }
+        let showing = self.tip.is_some_and(|t| t.shows_at(self.clock));
+        let since = if showing { self.clock - (tips::DELAY - tips::RESHOW) } else { self.clock };
+        self.tip =
+            now.filter(|h| tips::text(self, e, *h).is_some()).map(|hit| tips::Tip { hit, x, y, since, pressed: false });
+        self.refresh_tip();
+    }
+
+    /// The middle of where `hit` showed in the last frame, screen pixels (the headless snapshots
+    /// point at buttons with it).
+    pub fn hit_centre(&self, hit: Hit) -> Option<(f32, f32)> {
+        let d = self.density;
+        self.hits.iter().rev().find(|(_, h)| *h == hit).map(|(r, _)| ((r.x + r.w / 2.0) * d, (r.y + r.h / 2.0) * d))
+    }
+
+    /// The pointer left the window: nothing is lit and no tip shows.
+    pub fn hover_gone(&mut self, e: &mut Editor) {
+        e.hover_at(None);
+        self.tip = None;
+        self.refresh_tip();
+        if self.hover.take().is_some() {
+            self.bump();
         }
     }
 
@@ -563,11 +618,19 @@ impl Ui {
 
     /// Seconds until what shows over the canvas changes on its own (none: it won't).
     pub fn wake_after(&self, e: &Editor, now: f64) -> Option<f64> {
-        if e.selection().is_none() || !now.is_finite() {
+        if !now.is_finite() {
             return None;
         }
-        let next = (self.ants + 1) as f64 * build::ANTS_STEP;
-        Some((next - now).clamp(0.01, build::ANTS_STEP))
+        // a tooltip showing or going
+        let tip = self.tip.and_then(|t| t.changes_in(now)).map(|s| s.max(0.01));
+        let ants = e.selection().map(|_| {
+            let next = (self.ants + 1) as f64 * build::ANTS_STEP;
+            (next - now).clamp(0.01, build::ANTS_STEP)
+        });
+        match (ants, tip) {
+            (Some(a), Some(t)) => Some(a.min(t)),
+            (a, t) => a.or(t),
+        }
     }
 
     fn bump(&mut self) {
@@ -1024,6 +1087,11 @@ impl Ui {
         }
         match ev.phase {
             Phase::Down => {
+                // a press puts the tooltip away until the pointer leaves that button
+                if let Some(t) = self.tip.as_mut() {
+                    t.pressed = true;
+                    self.refresh_tip();
+                }
                 if self.press.is_some() {
                     // a second finger while one is on the interface: nothing
                     return true;
@@ -1203,6 +1271,7 @@ impl Ui {
         if self.menu.is_some() {
             self.hover_menu(x, y);
         }
+        self.follow_tip(e, now, x, y);
         if now != self.hover {
             self.hover = now;
             self.bump();

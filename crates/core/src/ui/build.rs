@@ -222,6 +222,13 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             popup(&mut out, ui, &p, th);
         }
     }
+    // the tooltip over everything
+    if ui.tip_shown
+        && let Some(t) = ui.tip
+        && let Some(text) = super::tips::text(ui, e, t.hit)
+    {
+        super::tips::draw(&mut out, ui.area, t.x, t.y, &text);
+    }
     out
 }
 

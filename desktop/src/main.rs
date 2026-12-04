@@ -113,6 +113,20 @@ impl ApplicationHandler for App {
         }
     }
 
+    // a frame the interface asked for after a while (a tooltip coming up): the loop wakes for it
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(screen) = self.screen.as_mut() else { return };
+        match screen.next_frame {
+            Some(at) if at <= std::time::Instant::now() => {
+                screen.next_frame = None;
+                screen.window.request_redraw();
+                event_loop.set_control_flow(ControlFlow::Wait);
+            }
+            Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(screen) = self.screen.as_mut() else { return };
         let response = screen.egui.on_window_event(&screen.window, &event);

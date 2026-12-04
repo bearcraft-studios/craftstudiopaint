@@ -2,7 +2,7 @@
 //! draws the interface over it.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use craftstudiopaint_core::Session;
 use craftstudiopaint_core::gpu::Renderer;
@@ -25,6 +25,9 @@ pub struct Screen {
     /// The canvas's, made for the surface's format.
     canvas: Renderer,
     format: wgpu::TextureFormat,
+    /// When the interface asked for its next frame (a tooltip coming up); none: when something
+    /// happens.
+    pub next_frame: Option<Instant>,
 }
 
 impl Screen {
@@ -58,7 +61,7 @@ impl Screen {
             window.theme(),
             usize::try_from(device.limits().max_texture_dimension_2d).ok(),
         );
-        Ok(Screen { window, surface, config, adapter, device, queue, egui, renderer, canvas, format })
+        Ok(Screen { window, surface, config, adapter, device, queue, egui, renderer, canvas, format, next_frame: None })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -80,6 +83,14 @@ impl Screen {
     fn draw(&mut self, output: egui::FullOutput, session: &Session) {
         let egui::FullOutput { platform_output, mut textures_delta, shapes, pixels_per_point, viewport_output } =
             output;
+        // the interface asked for another frame: at once (an animation running) or after a while
+        // (a tooltip coming up, the main loop waking for it)
+        let delay = viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.repaint_delay);
+        let (now, later) = next_frame(delay, Instant::now());
+        if now {
+            self.window.request_redraw();
+        }
+        self.next_frame = later;
         self.egui.handle_platform_output(&self.window, platform_output);
         let (device, queue) = (&self.device, &self.queue);
         for (id, deltas) in std::mem::take(&mut textures_delta.set) {
@@ -130,11 +141,16 @@ impl Screen {
         queue.submit([canvas].into_iter().chain(uploads).chain([encoder.finish()]));
         self.window.pre_present_notify();
         queue.present(frame);
-        // the interface asked for another frame at once (an animation running)
-        let again = viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay == Duration::ZERO);
-        if again {
-            self.window.request_redraw();
-        }
+    }
+}
+
+/// When the next frame is due for the interface's repaint delay at `now`: at once (true), at a
+/// time, or not until something happens (no delay, or one too long to count).
+fn next_frame(delay: Option<Duration>, now: Instant) -> (bool, Option<Instant>) {
+    match delay {
+        Some(d) if d.is_zero() => (true, None),
+        Some(d) => (false, now.checked_add(d)),
+        None => (false, None),
     }
 }
 
@@ -158,4 +174,20 @@ fn configure(
     config.present_mode = wgpu::PresentMode::Fifo;
     surface.configure(device, &config);
     Some(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repaint_asked_for_later_is_due_then_and_one_at_once_now() {
+        let now = Instant::now();
+        assert_eq!(next_frame(Some(Duration::ZERO), now), (true, None));
+        // a tooltip half a second away
+        assert_eq!(next_frame(Some(Duration::from_millis(500)), now), (false, Some(now + Duration::from_millis(500))));
+        // egui's "never" and no output at all
+        assert_eq!(next_frame(Some(Duration::MAX), now), (false, None));
+        assert_eq!(next_frame(None, now), (false, None));
+    }
 }

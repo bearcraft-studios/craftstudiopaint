@@ -95,6 +95,11 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             vm.changedIfInterface()
             return true
         }
+        if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+            vm.session.hoverGone()
+            vm.changedIfInterface()
+            return true
+        }
         if (e.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e)
         val notches = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
         vm.session.wheel(e.x, e.y, notches, (e.metaState and KeyEvent.META_SHIFT_ON) != 0)

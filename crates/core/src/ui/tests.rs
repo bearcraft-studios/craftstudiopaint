@@ -2682,3 +2682,117 @@ fn the_colour_settings_dialog_shows_hls_and_takes_cmyk_and_lab() {
     r.ui.choose(&mut r.e, ChoiceId::LayerPalette, craftstudiopaint_engine::document::PALETTE_COLOURS.len() + 1);
     assert!(matches!(r.ui.dialog.as_ref(), Some(Dialog::ColourPick(p)) if p.colour == 0));
 }
+
+/// The tooltip's words in a frame, and the box they sit in (none: no tooltip shows).
+fn tip_shown(f: &UiFrame) -> Option<(String, f32, f32)> {
+    f.shapes.iter().find_map(|s| match s {
+        Shape::Text { x, y, text, colour, .. } if *colour & 0xFF_FFFF == 0x575757 => Some((text.clone(), *x, *y)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_tooltip_shows_after_a_rest_under_the_pointer() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let (x, y) = r.find(Hit::Tool(1)).expect("the pen's slot");
+    r.ui.set_clock(10.0);
+    r.ui.hover(&mut r.e, x, y);
+    // not at once: the system's half a second first (the apps wake for it)
+    assert!(tip_shown(&r.frame()).is_none());
+    let wake = r.ui.wake_after(&r.e, 10.0).expect("a wake for the tip");
+    assert!((wake - tips::DELAY).abs() < 1e-6, "{wake}");
+    r.ui.set_clock(10.4);
+    assert!(tip_shown(&r.frame()).is_none());
+    let before = r.ui.revision();
+    r.ui.set_clock(10.6);
+    assert_ne!(r.ui.revision(), before, "the interface redraws when the tip shows");
+    // a tool: its name and key in brackets (measured "Pen(P)"), the box's left border on the
+    // pointer's column and its top border 26 px under the pointer at 150 % (measured)
+    let (text, tx, ty) = tip_shown(&r.frame()).expect("the tip");
+    assert_eq!(text, "Pen(P)");
+    let px = 1.0 / 1.5;
+    assert!((tx - (x + 8.0 * px)).abs() < 0.01, "{tx} against {x}");
+    assert!((ty - (y + 26.0 * px)).abs() < 0.01, "{ty} against {y}");
+    // it stays put while the pointer moves on the same button, then goes after five seconds
+    r.ui.hover(&mut r.e, x + 3.0, y + 2.0);
+    assert_eq!(tip_shown(&r.frame()).map(|t| t.1), Some(tx));
+    r.ui.set_clock(15.6);
+    assert!(tip_shown(&r.frame()).is_none());
+    assert!(r.ui.wake_after(&r.e, 15.6).is_none());
+}
+
+#[test]
+fn a_press_puts_the_tooltip_away_and_the_next_shows_sooner() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let pen = r.find(Hit::Tool(1)).expect("pen");
+    let sketch = r.find(Hit::Tool(2)).expect("sketch");
+    r.ui.set_clock(1.0);
+    r.ui.hover(&mut r.e, pen.0, pen.1);
+    r.ui.set_clock(1.6);
+    assert!(tip_shown(&r.frame()).is_some());
+    // moving to the next button while one shows: its tip 0.1 s after
+    r.ui.set_clock(1.7);
+    r.ui.hover(&mut r.e, sketch.0, sketch.1);
+    assert!(tip_shown(&r.frame()).is_none());
+    r.ui.set_clock(1.81);
+    assert_eq!(tip_shown(&r.frame()).map(|t| t.0), Some("Sketch(P)".to_owned()));
+    // a press: gone, and not back while the pointer stays on that button
+    r.ev(Phase::Down, sketch.0, sketch.1);
+    r.ev(Phase::Up, sketch.0, sketch.1);
+    r.ui.hover(&mut r.e, sketch.0, sketch.1);
+    r.ui.set_clock(3.0);
+    assert!(tip_shown(&r.frame()).is_none());
+    // the pointer leaving the window takes the tip away too
+    r.ui.hover(&mut r.e, pen.0, pen.1);
+    r.ui.set_clock(4.0);
+    assert!(tip_shown(&r.frame()).is_some());
+    r.ui.hover_gone(&mut r.e);
+    assert!(tip_shown(&r.frame()).is_none() && r.ui.hover.is_none());
+    // over the canvas: none
+    r.ui.hover(&mut r.e, 900.0, 500.0);
+    r.ui.set_clock(6.0);
+    assert!(r.ui.tip.is_none() && tip_shown(&r.frame()).is_none());
+}
+
+#[test]
+fn tooltips_say_the_controls_names() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let say = |r: &Rig, hit: Hit| tips::text(&r.ui, &r.e, hit);
+    // read off the measured tips
+    assert_eq!(say(&r, Hit::Act(Action::Layer(LayerAction::NewLayer))).as_deref(), Some("New Raster Layer"));
+    assert_eq!(say(&r, Hit::Act(Action::Layer(LayerAction::Clip))).as_deref(), Some("Clip to Layer Below"));
+    assert_eq!(say(&r, Hit::Act(Action::Cmd(Command::Fit))).as_deref(), Some("Fit to Screen"));
+    assert_eq!(say(&r, Hit::Tool(0)).as_deref(), Some("Downloads"));
+    // other buttons: the menu line doing the same, without dots or access letter
+    assert_eq!(say(&r, Hit::Act(Action::Cmd(Command::Undo))).as_deref(), Some("Undo"));
+    assert_eq!(tips::plain("Fit To Screen(W)"), "Fit To Screen");
+    assert_eq!(tips::plain("Change Canvas Size..."), "Change Canvas Size");
+    assert_eq!(tips::plain("100%"), "100%");
+    // the canvas, a sub tool's row and a dialog's OK say nothing
+    assert!(say(&r, Hit::SubTool(0)).is_none() && say(&r, Hit::Act(Action::DialogOk)).is_none());
+    // a collapsed column's icon: its palette's name
+    let icon = r.ui.hits.iter().find_map(|(_, h)| matches!(h, Hit::StripIcon { .. }).then_some(*h));
+    if let Some(h) = icon {
+        assert!(say(&r, h).is_some_and(|t| !t.is_empty()));
+    }
+    // every slot of the tool palette has one
+    r.frame();
+    for i in 0..palettes::SLOTS.len() as u8 {
+        assert!(say(&r, Hit::Tool(i)).is_some(), "slot {i}");
+    }
+}
+
+#[test]
+fn a_tooltip_stays_inside_the_window() {
+    let area = R::new(0.0, 0.0, 1000.0, 600.0);
+    // near the right edge it ends at the edge, near the foot it goes over the pointer
+    let w = tips::width("New Raster Layer");
+    let r = tips::place(area, 990.0, 100.0, w);
+    assert!((r.right() - 1000.0).abs() < 1e-3 && r.y > 100.0);
+    let r = tips::place(area, 100.0, 595.0, w);
+    assert!(r.bottom() <= 595.0 && r.x == 100.0);
+    // measured: "New Raster Layer" 148 px wide at 150 % in the system's face (the built-in face wider)
+    assert!(w * 1.5 > 120.0 && w * 1.5 < 175.0, "{}", w * 1.5);
+    assert!((tips::HEIGHT * 1.5 - 30.0).abs() < 1e-3);
+}
+

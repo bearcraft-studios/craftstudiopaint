@@ -342,7 +342,16 @@ impl Session {
 
     /// The mouse moved over the window with no button down (screen pixels).
     pub fn hover(&self, x: f32, y: f32) {
-        self.with(|st| st.ui.hover(&mut st.editor, x, y));
+        let now = self.shared.now();
+        self.with(|st| {
+            st.ui.set_clock(now);
+            st.ui.hover(&mut st.editor, x, y)
+        });
+    }
+
+    /// The mouse (or a hovering pen) left the window: nothing stays lit, no tooltip shows.
+    pub fn hover_gone(&self) {
+        self.with(|st| st.ui.hover_gone(&mut st.editor));
     }
 
     /// Zooms by `scale` round screen point (`x`, `y`): a trackpad's pinch.
