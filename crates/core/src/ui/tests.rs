@@ -2671,9 +2671,11 @@ fn the_colour_settings_dialog_shows_hls_and_takes_cmyk_and_lab() {
     // K typed to none lightens it (its inks read again from the colour, black from its grey part)
     d.set_field(crate::ui::dialog::PICK_INKS + 3, "0");
     assert!(d.colour != 0 && d.inks()[3] < 80);
-    // L typed
+    // L typed: the colour lighter, as far as the screen's colours go with its a* and b* kept
+    let l0 = crate::spaces::lab(d.colour).0;
     d.set_field(crate::ui::dialog::PICK_LAB, "100");
-    assert!(crate::spaces::lab(d.colour).0 > 99.0);
+    let l1 = crate::spaces::lab(d.colour).0;
+    assert!(l1 > l0 + 10.0, "{l0} {l1}");
     // the dialog for another palette colour starts at black where the layer has none (measured)
     let mut r = Rig::new(LayoutKind::Desktop);
     r.e.set_colour(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0xFFBEFA));
