@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod screen;
+mod snap;
 mod snapshot;
 mod touch_screen;
 mod ui;
@@ -49,6 +50,7 @@ fn main() {
         title: String::new(),
         started: std::time::Instant::now(),
         framed: false,
+        snap_over: false,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("the window's event loop stopped: {e}");
@@ -66,6 +68,8 @@ struct App {
     /// window took to open, find its GPU and show its first frame).
     started: std::time::Instant,
     framed: bool,
+    /// The pointer over the maximise button as the system last told (its snap layouts showing).
+    snap_over: bool,
 }
 
 impl ApplicationHandler for App {
@@ -115,6 +119,11 @@ impl ApplicationHandler for App {
         match screen::Screen::new(window, &event_loop.owned_display_handle()) {
             Ok(screen) => {
                 log::info!("the window's GPU ready after {} ms", self.started.elapsed().as_millis());
+                // the system's snap layouts on the interface's own maximise button
+                #[cfg(windows)]
+                if own_title && !snap::install(&screen.window) {
+                    log::warn!("the maximise button couldn't be told to the system");
+                }
                 screen.window.request_redraw();
                 self.screen = Some(screen);
             }
@@ -171,6 +180,20 @@ impl ApplicationHandler for App {
                     if !self.framed {
                         self.framed = true;
                         log::info!("the first frame shown after {} ms", self.started.elapsed().as_millis());
+                    }
+                    // the maximise button told to the system (its snap layouts come up over it), and
+                    // what the system keeps to itself there handed to the interface: the pointer
+                    // over it and its presses
+                    snap::set_button(session.maximise_button());
+                    let (over, clicked) = snap::take();
+                    match over {
+                        Some((x, y)) => session.hover(x, y),
+                        None if self.snap_over => session.hover_gone(),
+                        None => {}
+                    }
+                    self.snap_over = over.is_some();
+                    if clicked {
+                        self.ui.window_ops.push(craftstudiopaint_core::WindowOp::ToggleMaximise);
                     }
                     if session.revision() != before {
                         screen.window.request_redraw();

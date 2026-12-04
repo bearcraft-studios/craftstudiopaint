@@ -594,6 +594,15 @@ impl Ui {
         self.hits.iter().rev().find(|(_, h)| *h == hit).map(|(r, _)| ((r.x + r.w / 2.0) * d, (r.y + r.h / 2.0) * d))
     }
 
+    /// Where `hit` took presses in the last frame, screen pixels (x, y, width, height): none when
+    /// it didn't show or something over it takes the presses at its middle.
+    pub fn hit_pixels(&self, hit: Hit) -> Option<[f32; 4]> {
+        let d = self.density;
+        let (r, _) = self.hits.iter().rev().find(|(_, h)| *h == hit)?;
+        let top = draw::Out::hit_at(&self.hits, r.x + r.w / 2.0, r.y + r.h / 2.0).map(|h| h.1);
+        (top == Some(hit)).then_some([r.x * d, r.y * d, r.w * d, r.h * d])
+    }
+
     /// The pointer left the window: nothing is lit and no tip shows.
     pub fn hover_gone(&mut self, e: &mut Editor) {
         e.hover_at(None);

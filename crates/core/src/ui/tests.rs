@@ -2850,3 +2850,26 @@ fn the_lab_and_ink_fields_have_steppers_too() {
     // the hex code has none
     assert!(r.find(Hit::Act(Action::PickStepper(crate::ui::dialog::PICK_HEX as u8))).is_none());
 }
+
+#[test]
+fn the_maximise_button_is_told_to_the_system_only_where_it_shows() {
+    // the desktop app tells the system where the window's own maximise button is (the system's snap
+    // layouts come up over it): its middle 41 px from the right at 150 % (measured), none once
+    // Shift+Tab hides the title bar or where the system draws the title
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1528.5, 1.5, [0.0; 4]);
+    let _ = r.frame();
+    assert_eq!(r.ui.hit_pixels(Hit::Act(Action::WindowMaximise)), None);
+    r.ui.set_own_title_bar(&mut r.e, true);
+    let _ = r.frame();
+    let [x, y, w, h] = r.ui.hit_pixels(Hit::Act(Action::WindowMaximise)).expect("shown");
+    assert!((r.ui.area.right() * 1.5 - (x + w / 2.0) - 41.0).abs() < 0.01, "{x} {w}");
+    // inside the 36 px title bar
+    assert!(y > -0.01 && y + h < 36.01 && h > 20.0, "{y} {h}");
+    // the minimise and close buttons stay the interface's own
+    let min = r.ui.hit_pixels(Hit::Act(Action::WindowMinimise)).expect("shown");
+    assert!(min[0] + min[2] <= x + 0.01);
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Tab", false, true, false));
+    let _ = r.frame();
+    assert_eq!(r.ui.hit_pixels(Hit::Act(Action::WindowMaximise)), None);
+}

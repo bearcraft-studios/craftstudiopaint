@@ -196,6 +196,13 @@ impl Session {
         out
     }
 
+    /// Where the window's own maximise button took presses in the last frame (screen pixels: x, y,
+    /// width, height); none where it doesn't show (the system's title bar, the bar hidden, a
+    /// dialog over it). The desktop app tells the system, whose snap layouts come up over it.
+    pub fn maximise_button(&self) -> Option<[f32; 4]> {
+        self.with(|st| st.ui.hit_pixels(ui::Hit::Act(ui::Action::WindowMaximise)))
+    }
+
     fn edit<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> T {
         self.with(|st| f(&mut st.editor))
     }
