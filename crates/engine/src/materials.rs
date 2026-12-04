@@ -651,9 +651,13 @@ fn draw_tip(id: u16) -> Vec<u8> {
             })
         }
         DRY_STREAK => field(TIP_SIZE, |x, y| {
-            let streaks = contrast(fbm(x * 3.0, y * 40.0, 3, 3, 71), 3.0);
-            let edge = smooth((1.0 - radius(x, y)) * 3.0);
-            edge * streaks
+            // a flat oval 0.64 as tall as wide, its rim soft over the last quarter, faint streaks along
+            // it (measured: the dry-brush ink's picture 190 x 121, 0.65 in its middle third, 0.56-0.74;
+            // its line at 59 px 33 px across, 29.3 summed)
+            let (dx, dy) = ((x - 0.5) * 2.0, (y - 0.5) * 2.0 / 0.637);
+            let r = (dx * dx + dy * dy).sqrt();
+            let streaks = 0.45 + 0.4 * contrast(fbm(x * 3.0, y * 40.0, 3, 3, 71), 1.5);
+            smooth((1.0 - r) * 4.0) * streaks.clamp(0.0, 1.0)
         }),
         INK_SHADE => field(TIP_SIZE, |x, y| {
             let edge = smooth((1.0 - radius(x, y) - (fbm(x * 6.0, y * 6.0, 6, 3, 73) - 0.5) * 0.3) * 5.0);
