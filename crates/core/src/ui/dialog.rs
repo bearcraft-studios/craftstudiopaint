@@ -2527,8 +2527,8 @@ pub(super) fn preferences(
     // a live check box (measured: 24 px, rounded, its words 5 px after it)
     let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
         let b = at(x, cy - 12.0, 24.0, 24.0);
-        out.round(b, th.field, 2.0);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 2.0);
+        out.round(b, th.segment, 2.0);
+        out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
         let live = id.is_some();
         if on {
             out.icon(b, Icon::Check, 12.0, if live { th.text } else { th.text_disabled });
@@ -2545,8 +2545,8 @@ pub(super) fn preferences(
         out.text(b, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Right);
     };
     let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>| {
-        out.rect(b, th.field);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        out.rect(b, th.segment);
+        out.outline(b, th.segment_rim, 1.0 / 1.5, 0.0);
         let colour = if id.is_some() { th.text } else { th.text_disabled };
         out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, TEXT, colour, Align::Centre);
         out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
@@ -2561,6 +2561,7 @@ pub(super) fn preferences(
         // the settings the app has, where measured (the page scrolled)
         let at = |x: f32, y: f32, w: f32, h: f32| at(x, y - offset, w, h);
         let name = if theme == ThemeKind::Dark { "Dark mode" } else { "Light mode" };
+        label(out, 474.0, 235.0 - offset, "Interface color:", true);
         dropdown(out, at(483.0, 216.0, 150.0, 38.0), name, Some(ChoiceId::Theme));
         // the layout's group moves up where the touch operations aren't offered
         let mut lift = 0.0;
@@ -2578,9 +2579,11 @@ pub(super) fn preferences(
                 [("Default", false, at(496.0, 391.0, 60.0, 30.0)), ("Large", true, at(563.0, 385.0, 80.0, 40.0))]
             {
                 let chosen = (now == Scaling::Large) == large;
-                out.round(b, if chosen && on { th.chosen } else { th.field }, 2.0);
-                out.outline(b, th.button_rim, 1.0 / 1.5, 2.0);
-                out.text(b, name, TEXT, colour, Align::Centre);
+                out.round(b, if chosen && on { th.chosen } else { th.segment }, 2.0);
+                out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
+                // squeezed into the small button (measured)
+                let size = TEXT * ((b.w - 6.0) / super::build::text_width(name, TEXT)).min(1.0);
+                out.text(b, name, size, colour, Align::Centre);
                 if on {
                     out.hit(b, Hit::Toggle(ToggleId::Scaling(large)));
                 }

@@ -56,6 +56,8 @@ pub struct Theme {
     pub hover: u32,
     /// The tool slider strip's readout discs (the brush size's, the opacity's darker: measured).
     pub readout: u32,
+    /// A list box's inside (the Preferences' scale list).
+    pub list_box: u32,
     pub readout_opacity: u32,
     pub readout_text: u32,
     /// The slider tracks and their filled parts.
@@ -109,6 +111,7 @@ pub const DARK: Theme = Theme {
     strip_well: 0x3B3B3B,
     hover: 0x5A5A5A,
     readout: 0x313131,
+    list_box: 0x303030,
     readout_opacity: 0x151515,
     readout_text: 0xFFFFFF,
     track: 0x313131,
@@ -156,6 +159,7 @@ pub const LIGHT: Theme = Theme {
     strip_well: 0xE3E3E3,
     hover: 0xDCDCDC,
     readout: 0x313131,
+    list_box: 0xFFFFFF,
     readout_opacity: 0x151515,
     readout_text: 0xFFFFFF,
     track: 0xB8B8B8,

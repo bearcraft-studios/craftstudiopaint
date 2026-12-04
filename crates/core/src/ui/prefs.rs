@@ -1,8 +1,9 @@
 //! The Preferences dialog's pages as measured: each page a table of its boxed groups, checks, radio
 //! buttons, labels, fields, dropdowns, colour wells, buttons, sliders and lists, at their places in
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The app doesn't
-//! have these settings yet, so they are drawn greyed with the values shown as measured; the
-//! interface page's live settings are drawn by the dialog itself.
+//! have these settings yet, so their controls are drawn greyed with the values shown as measured
+//! (group names and notes, which nothing works, in the page's own colours); the interface page's
+//! live settings are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -48,6 +49,9 @@ const RADIO: f32 = 24.0;
 const DOT: f32 = 12.0;
 const GAP: f32 = 5.0;
 const NOTE: f32 = 42.0;
+/// The lines' right end: longer words are squeezed to end there (measured: some long notes drawn
+/// about 80 % wide, inside their group's rim at 947).
+const RIGHT: f32 = 935.0;
 
 /// A page's table and the height of its sheet (dialog pixels); none for the pages drawn by hand.
 pub(super) fn page(n: u8) -> Option<(&'static [P], f32)> {
@@ -99,19 +103,25 @@ pub(super) fn words(item: &P) -> Option<&'static str> {
     }
 }
 
-/// Draws `items` greyed in the dialog at `r`, the page scrolled `offset` dialog pixels down.
+/// Draws `items` in the dialog at `r` (their controls greyed), the page scrolled `offset` dialog
+/// pixels down.
 pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
     let px = |v: f32| v / 1.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y - offset), px(w), px(h));
     let ink = th.text_disabled;
-    let words = |out: &mut Out, x: f32, cy: f32, text: &str, align: Align| {
-        let w = super::build::text_width(text, TEXT) + 6.0;
+    let words = |out: &mut Out, x: f32, cy: f32, text: &str, align: Align, colour: u32| {
+        let wide = super::build::text_width(text, TEXT);
+        // a line running past the group's rim squeezed to end inside it
+        let room = px(RIGHT - x);
+        let size = if align == Align::Left && wide > room { TEXT * (room / wide).max(0.5) } else { TEXT };
+        let w = wide * size / TEXT + 6.0;
         let left = if align == Align::Right { r.x + px(x) - w } else { r.x + px(x) };
-        out.text(R::new(left, r.y + px(cy - offset) - 9.0, w, 18.0), text, TEXT, ink, align);
+        out.text(R::new(left, r.y + px(cy - offset) - 9.0, w, 18.0), text, size, colour, align);
     };
+    // fields, dropdowns, buttons and boxes (measured: #585858 inside a #7B7B7B rim)
     let boxed = |out: &mut Out, b: R| {
-        out.rect(b, th.field);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        out.rect(b, th.segment);
+        out.outline(b, th.segment_rim, 1.0 / 1.5, 0.0);
     };
     for item in items {
         match *item {
@@ -122,29 +132,30 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
                     let w = super::build::text_width(name, TEXT) + 10.0;
                     let t = R::new(b.x + px(17.0) - 5.0, b.y - 9.0, w, 18.0);
                     out.rect(t, th.list);
-                    out.text(t, name, TEXT, ink, Align::Centre);
+                    out.text(t, name, TEXT, th.text, Align::Centre);
                 }
             }
             P::Check(x, cy, on, text) => {
                 let b = at(x, cy - CHECK / 2.0, CHECK, CHECK);
-                out.round(b, th.field, 2.0);
-                out.outline(b, th.button_rim, 1.0 / 1.5, 2.0);
+                out.round(b, th.segment, 2.0);
+                out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
                 if on {
                     out.icon(b, Icon::Check, 12.0, ink);
                 }
-                words(out, x + CHECK + GAP, cy, text, Align::Left);
+                words(out, x + CHECK + GAP, cy, text, Align::Left, ink);
             }
             P::Radio(cx, cy, on, text) => {
                 let (x, y) = (r.x + px(cx), r.y + px(cy - offset));
-                out.disc(x, y, px(RADIO / 2.0), th.field);
+                out.disc(x, y, px(RADIO / 2.0), th.segment);
                 out.ring(x, y, px(RADIO / 2.0), th.button_rim, 1.0 / 1.5);
                 if on {
                     out.disc(x, y, px(DOT / 2.0), ink);
                 }
-                words(out, cx + RADIO / 2.0 + GAP, cy, text, Align::Left);
+                words(out, cx + RADIO / 2.0 + GAP, cy, text, Align::Left, ink);
             }
-            P::Label(right, cy, text) => words(out, right, cy, text, Align::Right),
-            P::Text(x, cy, text) => words(out, x, cy, text, Align::Left),
+            P::Label(right, cy, text) => words(out, right, cy, text, Align::Right, ink),
+            // notes and units: nothing to work
+            P::Text(x, cy, text) => words(out, x, cy, text, Align::Left, th.text),
             P::Field(x, y, w, h, value) => {
                 let b = at(x, y, w, h);
                 boxed(out, b);
@@ -153,41 +164,54 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
             P::Drop(x, y, w, h, value) => {
                 let b = at(x, y, w, h);
                 boxed(out, b);
-                out.text(R::new(b.x, b.y, b.w - 18.0, b.h), value, TEXT, ink, Align::Centre);
+                // a value wider than the box squeezed into it (measured)
+                let size = TEXT * ((b.w - 24.0) / super::build::text_width(value, TEXT)).clamp(0.5, 1.0);
+                out.text(R::new(b.x + 2.0, b.y, b.w - 20.0, b.h), value, size, ink, Align::Centre);
                 out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon_disabled);
             }
+            // the colour 7 px in, a line of the page's colour round it (measured)
             P::Well(x, y, w, h, rgb) => {
-                let b = at(x, y, w, h);
-                out.rect(b, rgb);
-                out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+                boxed(out, at(x, y, w, h));
+                out.rect(at(x + 6.0, y + 6.0, w - 12.0, h - 12.0), th.list);
+                out.rect(at(x + 7.0, y + 7.0, w - 14.0, h - 14.0), rgb);
             }
             P::Button(x, y, w, h, text) => {
                 let b = at(x, y, w, h);
-                out.round(b, th.field, 2.0);
-                out.outline(b, th.button_rim, 1.0 / 1.5, 2.0);
+                out.round(b, th.segment, 2.0);
+                out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
                 out.text(b, text, TEXT, ink, Align::Centre);
             }
+            // a boxed track 14 px tall, the knob 6 x 30 px over it (measured)
             P::Slider(x, cy, w, t) => {
-                let track = at(x, cy - 2.0, w, 4.0);
-                out.rect(track, th.track);
-                let knob = at(x + w * t.clamp(0.0, 1.0) - 6.0, cy - 12.0, 12.0, 24.0);
-                out.round(knob, th.field, 2.0);
-                out.outline(knob, th.button_rim, 1.0 / 1.5, 2.0);
+                boxed(out, at(x, cy - 6.5, w, 14.0));
+                let knob = at(x + w * t.clamp(0.0, 1.0) - 3.0, cy - 14.5, 6.0, 30.0);
+                out.round(knob, th.segment, px(1.0));
+                out.outline(knob, th.segment_rim, 1.0 / 1.5, px(1.0));
             }
+            // a rounded square with an "i" of the page's colour: its dot 8 px round, its stem 6 x 21 px
+            // (measured)
             P::Note(x, y) => {
-                let b = at(x, y, NOTE, NOTE);
-                out.round(b, th.icon_disabled, px(8.0));
-                out.text(b, "i", TEXT * 1.4, th.list, Align::Centre);
+                out.round(at(x, y, NOTE, NOTE), th.icon, px(7.0));
+                out.disc(r.x + px(x + 21.0), r.y + px(y + 9.0 - offset), px(4.0), th.list);
+                out.round(at(x + 18.0, y + 15.0, 6.0, 21.0), th.list, px(1.0));
             }
+            // dark, without a rim; a scroll bar down its right side when its rows run past its foot
+            // (measured: the track 12 px wide, the thumb 10 px)
             P::List(x, y, w, h, row, rows) => {
                 let b = at(x, y, w, h);
-                boxed(out, b);
+                out.rect(b, th.list_box);
                 out.clip(b);
                 for (i, text) in rows.iter().enumerate() {
                     let ry = y + 2.0 + row * i as f32;
                     out.text(at(x + 6.0, ry, w - 12.0, row), *text, TEXT, ink, Align::Left);
                 }
                 out.unclip();
+                let all = row * rows.len() as f32;
+                if all > h {
+                    out.rect(at(x + w - 13.0, y + 1.0, 12.0, h - 2.0), th.scroll_track);
+                    let long = ((h - 2.0) * h / all).max(20.0);
+                    out.round(at(x + w - 12.0, y + 2.0, 10.0, long), th.scroll_thumb, px(5.0));
+                }
             }
         }
     }
@@ -412,7 +436,6 @@ pub(super) const INTERFACE: &[P] = &[
     P::Check(255.0, 98.5, true, "Turn the IME on by itself while editing a text layer"),
     P::Check(255.0, 131.5, true, "Switch the IME by itself when typing into a panel"),
     P::Group(228.0, 191.0, 947.0, 278.0, "Color"),
-    P::Label(474.0, 235.0, "Interface color:"),
     P::Label(774.0, 235.0, "Adjust density:"),
     P::Slider(792.0, 230.5, 132.0, 0.5),
 ];
@@ -550,7 +573,10 @@ pub(super) const CANVAS: &[P] = &[
         150.0,
         300.0,
         32.0,
-        &["3200.00%", "1600.00%", "800.00%", "400.00%", "200.00%", "150.00%", "100.00%", "66.67%", "50.00%"],
+        &[
+            "3200.00%", "1600.00%", "800.00%", "400.00%", "200.00%", "150.00%", "100.00%", "66.67%", "50.00%",
+            "33.33%", "25.00%", "12.50%", "6.25%", "3.13%", "1.56%", "0.78%",
+        ],
     ),
     P::Field(422.0, 300.0, 98.0, 38.0, ""),
     P::Text(542.0, 318.0, ">"),

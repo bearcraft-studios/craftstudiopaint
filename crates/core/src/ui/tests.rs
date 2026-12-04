@@ -2932,3 +2932,67 @@ fn a_tall_preferences_page_scrolls_and_each_page_opens_at_its_top() {
     r.click(Hit::Act(Action::PreferencesPage(0)));
     assert_eq!(first(&r.frame()), Some(top));
 }
+
+#[test]
+fn the_preferences_pages_draw_their_parts_as_measured() {
+    // every line ends inside its group's rim (long ones squeezed, measured: x 947) and every value
+    // inside its box; notes' signs #B2B2B2 and 42 px; colour wells their colour 7 px in; the scale
+    // list dark with a scroll bar for its sixteen steps, nine showing
+    let px = |v: f32| v / 1.5;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    for n in 0..super::dialog::PREFERENCE_PAGES.len() as u8 {
+        r.click(Hit::Act(Action::PreferencesPage(n)));
+        let f = r.frame();
+        let view = r.rect(Hit::Scroll(ScrollId::Preferences));
+        let rim = view.x + px(948.0 - 218.0);
+        let mut notes = 0;
+        for s in &f.shapes {
+            match s {
+                Shape::Text { x, w, text, size, align, .. } if *x >= view.x && *x < view.right() => {
+                    let tw = super::build::text_width(text, *size);
+                    match align {
+                        Align::Left => assert!(x + tw <= rim + 0.5, "page {n}: {text:?} runs past the rim"),
+                        Align::Centre => assert!(tw <= w + 0.5, "page {n}: {text:?} wider than its box"),
+                        _ => {}
+                    }
+                }
+                Shape::Rect { x, w, h, colour, .. }
+                    if *x >= view.x && *colour & 0xFF_FFFF == theme::DARK.icon && (w - px(42.0)).abs() < 0.01 =>
+                {
+                    assert!((h - px(42.0)).abs() < 0.01);
+                    notes += 1;
+                }
+                _ => {}
+            }
+        }
+        let table_notes = super::prefs::page(n)
+            .map_or(0, |(items, _)| items.iter().filter(|i| matches!(i, super::prefs::P::Note(..))).count());
+        if n != 4 {
+            assert_eq!(notes, table_notes, "page {n}'s notes");
+        }
+    }
+    // the animation page's layer colour well: the colour 66 x 24 px
+    r.click(Hit::Act(Action::PreferencesPage(8)));
+    let f = r.frame();
+    let well = f.shapes.iter().find_map(|s| match s {
+        Shape::Rect { w, h, colour, .. } if *colour & 0xFF_FFFF == 0x3E8CEC => Some((*w, *h)),
+        _ => None,
+    });
+    let (w, h) = well.expect("the layer colour");
+    assert!((w - px(66.0)).abs() < 0.01 && (h - px(24.0)).abs() < 0.01, "{w} {h}");
+    // the canvas page's scale list: dark, its thumb about 0.58 of its 300 px
+    r.click(Hit::Act(Action::PreferencesPage(10)));
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour & 0xFF_FFFF == 0x303030)));
+    let thumb = f.shapes.iter().find_map(|s| match s {
+        Shape::Rect { w, h, colour, .. }
+            if *colour & 0xFF_FFFF == theme::DARK.scroll_thumb && (w - px(10.0)).abs() < 0.01 =>
+        {
+            Some(*h)
+        }
+        _ => None,
+    });
+    let thumb = thumb.expect("the scale list's thumb") * 1.5;
+    assert!((thumb - 174.6).abs() < 1.0, "{thumb}");
+}
