@@ -84,7 +84,10 @@ impl ApplicationHandler for App {
             .with_window_icon(blank_icon())
             .with_decorations(!own_title)
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
-            .with_min_inner_size(LogicalSize::new(640.0, 480.0));
+            .with_min_inner_size(LogicalSize::new(640.0, 480.0))
+            // shown once its GPU is ready: the GPU's start holds the window's thread for seconds on
+            // a busy PC, and a shown window would stand white and "not responding" meanwhile
+            .with_visible(false);
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -124,6 +127,7 @@ impl ApplicationHandler for App {
                 if own_title && !snap::install(&screen.window) {
                     log::warn!("the maximise button couldn't be told to the system");
                 }
+                screen.window.set_visible(true);
                 screen.window.request_redraw();
                 self.screen = Some(screen);
             }
