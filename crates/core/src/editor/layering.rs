@@ -312,6 +312,29 @@ impl Editor {
         })
     }
 
+    /// Layer › Hide all visible draft layers: every draft layer shown is hidden; used again while
+    /// some it hid are still hidden, it shows those again instead (draft layers hidden before stay
+    /// hidden). Not an undo step, as showing and hiding aren't. False when nothing changed.
+    pub fn hide_visible_drafts(&mut self) -> bool {
+        let doc = &self.document;
+        let back: Vec<LayerId> = std::mem::take(&mut self.drafts_hidden)
+            .into_iter()
+            .filter(|id| doc.layer(*id).is_some_and(|l| l.draft && !l.visible))
+            .collect();
+        if !back.is_empty() {
+            for id in back {
+                self.set_layer_visible(id, true);
+            }
+            return true;
+        }
+        let shown: Vec<LayerId> = doc.all().into_iter().filter(|l| l.draft && l.visible).map(|l| l.id).collect();
+        for id in &shown {
+            self.set_layer_visible(*id, false);
+        }
+        self.drafts_hidden = shown;
+        !self.drafts_hidden.is_empty()
+    }
+
     /// Layer › Delete layers › Empty layers (`empty`: those with nothing on them) or Hidden layers
     /// (those not shown); the last raster layer stays.
     pub fn delete_layers(&mut self, empty: bool) -> bool {
@@ -1016,6 +1039,39 @@ mod tests {
         assert!(e.set_layer_visible(id, false));
         assert!(e.delete_layers(false));
         assert!(e.document().layer(id).is_none());
+    }
+
+    #[test]
+    fn hide_all_visible_draft_layers_hides_them_and_shows_them_again() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let plain = e.layer();
+        let drafts = [e.add_layer(), e.add_layer(), e.add_layer()];
+        for id in drafts {
+            if let Some(l) = e.document.layer_mut(id) {
+                l.draft = true;
+            }
+        }
+        // a draft layer hidden before stays hidden throughout
+        assert!(e.set_layer_visible(drafts[2], false));
+        let steps = e.history_done();
+        let shown = |e: &Editor| {
+            [plain, drafts[0], drafts[1], drafts[2]].map(|id| e.document().layer(id).is_some_and(|l| l.visible))
+        };
+        assert!(e.hide_visible_drafts());
+        assert_eq!(shown(&e), [true, false, false, false]);
+        // again: the ones it hid come back
+        assert!(e.hide_visible_drafts());
+        assert_eq!(shown(&e), [true, true, true, false]);
+        // one shown by hand meanwhile: the rest come back
+        assert!(e.hide_visible_drafts());
+        assert!(e.set_layer_visible(drafts[0], true));
+        assert!(e.hide_visible_drafts());
+        assert_eq!(shown(&e), [true, true, true, false]);
+        // no undo steps
+        assert_eq!(e.history_done(), steps);
+        // nothing to hide
+        let mut none = Editor::new(Document::new(64, 64, 72));
+        assert!(!none.hide_visible_drafts());
     }
 
     #[test]

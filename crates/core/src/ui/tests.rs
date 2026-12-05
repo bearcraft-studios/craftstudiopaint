@@ -3150,3 +3150,22 @@ fn the_undo_levels_set_how_many_steps_can_be_undone() {
     }
     assert_eq!(undone, 3);
 }
+
+#[test]
+fn the_layer_menu_hides_the_visible_draft_layers_between_its_lines() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let items = menus::items(4, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());
+    let at = items.iter().position(|i| i.label == "Hide all visible draft layers").expect("in the Layer menu");
+    let near = |d: isize| items.get(at.wrapping_add_signed(d)).map(|i| (i.separator, i.label.as_str()));
+    assert_eq!(
+        (near(-2), near(-1), near(1), near(2)),
+        (Some((false, "Delete layers")), Some((true, "")), Some((true, "")), Some((false, "Layer Mask")))
+    );
+    assert!(items.get(at).is_some_and(|i| i.enabled));
+    let id = r.e.layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::Draft));
+    r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::HideDrafts));
+    assert!(r.e.document().layer(id).is_some_and(|l| l.draft && !l.visible));
+    r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::HideDrafts));
+    assert!(r.e.document().layer(id).is_some_and(|l| l.visible));
+}

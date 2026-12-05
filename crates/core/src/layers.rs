@@ -89,6 +89,8 @@ pub enum LayerAction {
     ChooseBelow,
     /// Shows or hides the chosen layer.
     ShowLayer,
+    /// Hides every draft layer shown, or shows again those it hid.
+    HideDrafts,
     /// The chosen layer's palette colour shown on its folder, or over the canvas.
     PaletteInFolder,
     PaletteOnCanvas,
@@ -327,6 +329,7 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
             let shown = e.document().layer(id).is_some_and(|l| l.visible);
             e.set_layer_visible(id, !shown)
         }
+        LayerAction::HideDrafts => e.hide_visible_drafts(),
         LayerAction::PaletteInFolder => e.toggle_palette_display(false),
         LayerAction::PaletteOnCanvas => e.toggle_palette_display(true),
         LayerAction::MaskLink => {

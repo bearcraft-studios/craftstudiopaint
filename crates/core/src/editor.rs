@@ -211,6 +211,8 @@ pub struct Editor {
     /// What showed before a layer was shown alone (Alt and a press on its eye): each layer's
     /// eye and the paper's.
     alone: Option<(Vec<(LayerId, bool)>, bool)>,
+    /// The draft layers Layer › Hide all visible draft layers hid, shown again when it is used again.
+    drafts_hidden: Vec<LayerId>,
     /// The vector lines picked by the object tool (their layer and places in it).
     picked: Option<layering::Picked>,
     /// The object tool's drag under way, and whether scaling lines changes their thickness.
@@ -317,6 +319,7 @@ impl Editor {
             others: Vec::new(),
             show_mask_area: false,
             alone: None,
+            drafts_hidden: Vec::new(),
             picked: None,
             object_drag: None,
             comic_pick: None,
@@ -790,6 +793,7 @@ impl Editor {
         self.on_mask = false;
         self.others.clear();
         self.alone = None;
+        self.drafts_hidden.clear();
         self.picked = None;
         self.composite = Composite::new(document.width, document.height);
         self.document = document;

@@ -377,6 +377,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 ],
             ),
             sep(),
+            item("Hide all visible draft layers", "", Action::Layer(LayerAction::HideDrafts), true),
+            sep(),
             sub(
                 "Layer Mask",
                 vec![
