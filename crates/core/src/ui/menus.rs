@@ -556,7 +556,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 item("Shrink selected area(U)...", "", Action::ShrinkSelection, selected),
                 off("Blur border...", ""),
                 sep(),
-                off("Select Color Gamut...", ""),
+                item("Select Color Gamut...", "", Action::ColourGamut, true),
                 sep(),
                 off("Select Overlapping Vectors", ""),
                 off("Select Vectors Within Area", ""),

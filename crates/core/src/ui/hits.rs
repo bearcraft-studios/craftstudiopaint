@@ -136,6 +136,8 @@ pub enum Action {
     /// The Expand / Shrink selected area dialogs.
     ExpandSelection,
     ShrinkSelection,
+    /// Select › Color Gamut (its dialog).
+    ColourGamut,
     /// The chosen layer's pixels outside the selection deleted.
     ClearOutside,
     /// Edit › Convert to drawing color.
@@ -428,6 +430,11 @@ pub enum ToggleId {
     /// The Shrink dialog's "at the canvas's edge", and either dialog's corner shape.
     DialogEdge,
     DialogRound(bool),
+    /// The Select Color Gamut dialog's selection type (0 new, 1 add, 2 remove), its Refer
+    /// multiple and its Reset.
+    GamutMode(u8),
+    GamutRefer,
+    GamutReset,
     /// Preferences: Interface Scaling Large (else Default).
     Scaling(bool),
     /// A correction or filter dialog's Preview, its own check box, the colour balance's range.

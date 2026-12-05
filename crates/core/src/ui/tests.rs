@@ -3636,3 +3636,31 @@ fn specified_color_takes_the_colour_settings_dialog_and_the_eyedropper() {
     let Some(Dialog::Adjust(a)) = r.ui.dialog.clone() else { panic!("no gradient map") };
     assert_eq!((a.map_shown(), a.map.stops[0].1), (0x123456, [0x12, 0x34, 0x56]));
 }
+
+#[test]
+fn select_colour_gamut_selects_by_canvas_presses_and_cancel_takes_them_back() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::ColourGamut);
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area);
+    // measured: 591 x 257 px at 150 %
+    assert!(((dialog.w * 1.5) - 591.0).abs() < 0.5 && ((dialog.h * 1.5) - 257.0).abs() < 0.5);
+    // a press on the dialog's own face does nothing
+    r.click_at(dialog.x + 4.0, dialog.y + 75.0);
+    assert!(r.e.selection().is_none());
+    // a press on the canvas picks the (clear) colour there and selects all of it at once
+    let canvas = r.e.to_screen().apply(Vec2::new(20.0, 20.0));
+    let d = r.ui.density;
+    let (x, y) = (canvas.x / d, canvas.y / d);
+    assert!(!dialog.contains(x, y), "the point is outside the dialog");
+    r.click_at(x, y);
+    assert_eq!(r.e.selection().map(|s| s.selection.at(1500, 1100)), Some(255));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ColourGamut(g)) if g.steps == 1));
+    // Cancel takes the presses' selection back
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none() && r.e.selection().is_none());
+    // OK keeps it
+    r.ui.act(&mut r.e, &mut r.t, Action::ColourGamut);
+    r.click_at(x, y);
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.ui.dialog.is_none() && r.e.selection().is_some());
+}

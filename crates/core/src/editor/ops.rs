@@ -1041,6 +1041,29 @@ impl Editor {
         self.apply_shape(new, mode)
     }
 
+    /// Select › Color Gamut pressed at canvas point `p`: the colour there (on the chosen layer, or
+    /// on the layers `refer` names) is picked and every pixel within `margin` (0..100) of it,
+    /// joined or not, joins the selection by `mode` (measured: the press picks and selects at
+    /// once). One undo step when the selection changes.
+    pub fn select_colour_gamut(&mut self, p: Vec2, margin: f32, mode: SelectMode, refer: Option<Refer>) -> bool {
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return false;
+        }
+        let reference = match refer {
+            Some(r) => self.reference_picture(r),
+            None => match self.document.layer(self.layer) {
+                Some(l) => l.pixels.clone(),
+                None => return false,
+            },
+        };
+        let s =
+            flood::FillSettings { connected: false, close_gap: None, tolerance: margin, scaling: None, smooth: false };
+        let Some(cover) = flood::region(&reference, p.x as u32, p.y as u32, &s) else { return false };
+        let Some(new) = Selection::from_cover(w, h, cover) else { return false };
+        self.apply_shape(new, mode)
+    }
+
     // ---- gradient ----
 
     /// Lays the gradient tool's gradient from `from` to `to` (canvas pixels): on the chosen layer,
@@ -1820,6 +1843,46 @@ mod tests {
         e.stroke_begin(at, PenState::new(1.0, 0.0));
         let l = e.document().layer(paint).unwrap();
         assert_eq!((l.pixels.pixel(10, 10)[3], l.pixels.pixel(199, 99)[3]), (255, 255));
+    }
+
+    #[test]
+    fn colour_gamut_selects_every_pixel_near_the_colour_pressed() {
+        let mut e = editor();
+        let id = e.add_layer();
+        if let Some(l) = e.document.layer_mut(id) {
+            // two red patches apart, a near red one, a blue one
+            for y in 10..20 {
+                for x in 10..20 {
+                    l.pixels.set_pixel(x, y, [255, 0, 0, 255]);
+                    l.pixels.set_pixel(x + 100, y, [255, 0, 0, 255]);
+                    l.pixels.set_pixel(x + 40, y + 40, [235, 10, 0, 255]);
+                    l.pixels.set_pixel(x + 140, y + 40, [0, 0, 255, 255]);
+                }
+            }
+        }
+        let steps = e.history_names().0.len();
+        assert!(e.select_colour_gamut(Vec2::new(12.0, 12.0), 10.0, SelectMode::New, None));
+        assert_eq!(e.history_names().0.len(), steps + 1);
+        let at = |e: &Editor, x: i32, y: i32| e.selection().map_or(0, |s| s.selection.at(x, y));
+        // both red patches (not joined), the near red within 10 % (25 a channel), not the blue
+        assert_eq!(
+            [at(&e, 15, 15), at(&e, 115, 15), at(&e, 55, 55), at(&e, 155, 55), at(&e, 5, 5)],
+            [255, 255, 255, 0, 0]
+        );
+        // a margin of 5 (13 a channel) leaves the near red out
+        assert!(e.select_colour_gamut(Vec2::new(12.0, 12.0), 5.0, SelectMode::New, None));
+        assert_eq!([at(&e, 15, 15), at(&e, 55, 55)], [255, 0]);
+        // added, then taken away
+        assert!(e.select_colour_gamut(Vec2::new(152.0, 52.0), 10.0, SelectMode::Add, None));
+        assert_eq!([at(&e, 15, 15), at(&e, 155, 55)], [255, 255]);
+        assert!(e.select_colour_gamut(Vec2::new(12.0, 12.0), 10.0, SelectMode::Remove, None));
+        assert_eq!([at(&e, 15, 15), at(&e, 115, 15), at(&e, 155, 55)], [0, 0, 255]);
+        // off the canvas: nothing
+        assert!(!e.select_colour_gamut(Vec2::new(-1.0, 5.0), 10.0, SelectMode::New, None));
+        // referring to all layers, an empty layer chosen still finds the red
+        e.add_layer();
+        assert!(e.select_colour_gamut(Vec2::new(12.0, 12.0), 0.0, SelectMode::New, Some(Refer::All)));
+        assert_eq!([at(&e, 15, 15), at(&e, 115, 15), at(&e, 55, 55)], [255, 255, 0]);
     }
 
     #[test]

@@ -2296,6 +2296,9 @@ impl Ui {
                     self.dialog = Some(Dialog::selection_change(false));
                 }
             }
+            Action::ColourGamut => {
+                self.dialog = Some(Dialog::ColourGamut(dialog::ColourGamut::default()));
+            }
             Action::ShrinkSelection => {
                 if e.selection().is_some() {
                     self.dialog = Some(Dialog::selection_change(true));
@@ -2797,6 +2800,8 @@ impl Ui {
                     e.turn_canvas(*t);
                 }
             }
+            // the selection stays as the presses left it
+            Dialog::ColourGamut(_) => {}
             Dialog::Selection(c) => {
                 if c.shrink {
                     e.shrink_selection(c.width, c.round, c.at_edge);
@@ -2939,6 +2944,12 @@ impl Ui {
             }
             // the colour settings dialog gives the dialog it came from back
             Some(Dialog::ColourPick(c)) => self.dialog = c.back.map(|b| *b),
+            // the presses' selections taken back
+            Some(Dialog::ColourGamut(g)) => {
+                for _ in 0..g.steps {
+                    e.undo();
+                }
+            }
             _ => {}
         }
     }
@@ -3498,6 +3509,14 @@ impl Ui {
                         }
                         c.dropper = false;
                     }
+                    // Select Color Gamut's: the colour picked and selected by at once
+                    Some(Dialog::ColourGamut(g)) => {
+                        if let Some(at) = e.screen_to_canvas(Vec2::new(x * d, y * d))
+                            && e.select_colour_gamut(at, g.margin, g.mode, g.refer())
+                        {
+                            g.steps += 1;
+                        }
+                    }
                     // the gradient map's: the node worked on takes it as its own
                     Some(Dialog::Adjust(d)) => {
                         if let Some(rgb) = under {
@@ -3846,7 +3865,10 @@ impl Ui {
             | ToggleId::Anchor(_)
             | ToggleId::DivideCols
             | ToggleId::DivideRows
-            | ToggleId::DivideMode(_) => {
+            | ToggleId::DivideMode(_)
+            | ToggleId::GamutMode(_)
+            | ToggleId::GamutRefer
+            | ToggleId::GamutReset => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }

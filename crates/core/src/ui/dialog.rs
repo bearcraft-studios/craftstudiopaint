@@ -58,6 +58,42 @@ pub struct SelectionChange {
     pub at_edge: bool,
 }
 
+/// The Select Color Gamut dialog's values (measured: a margin of 10.00 at first, a new selection,
+/// Refer multiple off on All layers).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColourGamut {
+    /// How far a colour may be from the one pressed and still be selected, 0..100 (two decimals).
+    pub margin: f32,
+    /// New, added or taken away (the three eyedroppers).
+    pub mode: craftstudiopaint_engine::selection::SelectMode,
+    pub refer_multiple: bool,
+    pub refer: craftstudiopaint_engine::optools::Refer,
+    /// The selection changes the canvas presses made while it was open (Cancel undoes them).
+    pub steps: u32,
+}
+
+impl Default for ColourGamut {
+    fn default() -> Self {
+        ColourGamut {
+            margin: 10.0,
+            mode: craftstudiopaint_engine::selection::SelectMode::New,
+            refer_multiple: false,
+            refer: craftstudiopaint_engine::optools::Refer::All,
+            steps: 0,
+        }
+    }
+}
+
+impl ColourGamut {
+    /// The layers a press looks at: none for the chosen layer alone.
+    pub fn refer(&self) -> Option<craftstudiopaint_engine::optools::Refer> {
+        self.refer_multiple.then_some(self.refer)
+    }
+}
+
+/// The Select Color Gamut dialog's Refer multiple list.
+pub const GAMUT_REFER: [&str; 4] = ["All layers", "Reference layer", "Selected layer", "Layer in folder"];
+
 /// What waits on the save prompt: the document is closed for it once saved or let go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pending {
@@ -207,6 +243,8 @@ pub enum Dialog {
     ExportPreview(Box<super::batch::PreviewDialog>),
     /// The colour settings dialog (another palette colour, a sub tool's icon colour).
     ColourPick(Box<ColourPick>),
+    /// Select › Color Gamut: canvas presses pick a colour and select by it while it is open.
+    ColourGamut(ColourGamut),
 }
 
 /// What the colour settings dialog's colour goes to.
@@ -923,6 +961,7 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
+            (Dialog::ColourGamut(g), FieldId::DialogAmount) => format!("{:.2}", g.margin),
             (Dialog::Resolution(r), FieldId::DialogWidth) => r.width.to_string(),
             (Dialog::Resolution(r), FieldId::DialogHeight) => r.height.to_string(),
             (Dialog::Resolution(r), FieldId::DialogAmount) => format!("{:.2}", r.scale()),
@@ -1134,6 +1173,12 @@ impl Dialog {
             }
             return;
         }
+        if let (Dialog::ColourGamut(g), FieldId::DialogAmount) = (&mut *self, id) {
+            if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+                g.margin = (v.clamp(0.0, 100.0) * 100.0).round() / 100.0;
+            }
+            return;
+        }
         if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
             if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
                 c.width = v.clamp(1.0, MAX_SELECTION_CHANGE);
@@ -1249,6 +1294,18 @@ impl Dialog {
             }
             (Dialog::Selection(c), ToggleId::DialogEdge) => c.at_edge = !c.at_edge,
             (Dialog::Selection(c), ToggleId::DialogRound(round)) => c.round = round,
+            (Dialog::ColourGamut(g), ToggleId::GamutMode(m)) => {
+                use craftstudiopaint_engine::selection::SelectMode;
+                g.mode = match m {
+                    0 => SelectMode::New,
+                    1 => SelectMode::Add,
+                    _ => SelectMode::Remove,
+                };
+            }
+            (Dialog::ColourGamut(g), ToggleId::GamutRefer) => g.refer_multiple = !g.refer_multiple,
+            (Dialog::ColourGamut(g), ToggleId::GamutReset) => {
+                *g = ColourGamut { steps: g.steps, ..ColourGamut::default() }
+            }
             (Dialog::Adjust(a), id) => a.toggle(id),
             (Dialog::ToolProps(t), ToggleId::IconColour) => {
                 t.colour = match t.colour {
@@ -1310,6 +1367,10 @@ impl Dialog {
             (Dialog::PdfInfo(p), ChoiceId::AdjustList(super::batch::PDF_COMPRESSION_LIST)) => (
                 crate::pdf::COMPRESSIONS.iter().map(|(n, _)| (*n).to_owned()).collect(),
                 Some(usize::from(p.settings.options.pdf.compression)),
+            ),
+            (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => (
+                GAMUT_REFER.iter().map(|n| (*n).to_owned()).collect(),
+                craftstudiopaint_engine::optools::Refer::ALL.iter().position(|r| *r == g.refer),
             ),
             (Dialog::Resolution(r), ChoiceId::Interp) => (
                 INTERPS.iter().map(|(_, n)| (*n).to_owned()).collect(),
@@ -1376,6 +1437,11 @@ impl Dialog {
                 live.prefs.copy_naming = crate::prefs::copy_naming(i);
             }
             (Dialog::Adjust(a), id) => a.choose(id, i),
+            (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => {
+                if let Some(r) = craftstudiopaint_engine::optools::Refer::ALL.get(i) {
+                    g.refer = *r;
+                }
+            }
             (Dialog::Resolution(r), ChoiceId::Interp) => {
                 if let Some((m, _)) = INTERPS.get(i) {
                     r.interp = *m;
@@ -1416,6 +1482,7 @@ impl Dialog {
             Dialog::PdfInfo(_) => "Export PDF format",
             Dialog::ExportPreview(_) => "Export preview",
             Dialog::ColourPick(_) => "Color settings",
+            Dialog::ColourGamut(_) => "Select Color Gamut",
             Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
@@ -1456,6 +1523,8 @@ impl Dialog {
             Dialog::FrameFolder(_) => (681.0 / 1.5, 227.0 / 1.5),
             // measured: 486 × 257 px at 150 %
             Dialog::Perspective { .. } => (486.0 / 1.5, 257.0 / 1.5),
+            // measured: 591 x 257 px at 150 %
+            Dialog::ColourGamut(_) => (591.0 / 1.5, 257.0 / 1.5),
             // measured: about 471 × 377 and 621 × 294 px at 150 % (their frames included)
             Dialog::Resolution(_) => (471.0 / 1.5, 377.0 / 1.5),
             Dialog::CanvasSize(_) => (621.0 / 1.5, 294.0 / 1.5),
@@ -1544,6 +1613,10 @@ impl Dialog {
             // (its pictures are asked for where the frame is built)
             let shown = PickShown { pictures: [0; 5], set: &[], set_name: "", history: &[] };
             colour_pick(out, area, c, th, field, &shown);
+            return;
+        }
+        if let Dialog::ColourGamut(g) = self {
+            colour_gamut(out, area, r, g, th, field);
             return;
         }
         if let Dialog::Adjust(a) = self {
@@ -2111,6 +2184,7 @@ impl Dialog {
             | Dialog::PdfInfo(_)
             | Dialog::ExportPreview(_)
             | Dialog::ColourPick(_)
+            | Dialog::ColourGamut(_)
             | Dialog::ColourSets(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
@@ -3530,9 +3604,117 @@ const PICK_RIM_INNER: u32 = 0x313131;
 /// The tiles' rim (measured: 2 px `#808080`).
 const TILE_RIM: u32 = 0x808080;
 
+/// Select › Color Gamut, measured at 150 % (591 x 257 px with its title bar): "Error margin of
+/// color:" right-aligned to x 230 with its field 90 x 36 px at (243, 53) and a › at 360; "Selection
+/// type:" with three 36 px eyedroppers (new, add, remove) at x 236, 276 and 316, y 107; Refer
+/// multiple's checkbox at x 26 and its list 236..430 (greyed while off); Reset 119 x 37 px at
+/// (18, 208); OK and Cancel 119 px wide at (438, 50) and (438, 97). Modeless: a press anywhere off
+/// it goes to the canvas, picking the colour there and selecting at once.
+fn colour_gamut(out: &mut Out, area: R, r: R, g: &ColourGamut, th: &Theme, field: Option<FieldId>) {
+    use craftstudiopaint_engine::selection::SelectMode;
+    out.hit(area, Hit::PickScreen);
+    out.hit(r, Hit::Block);
+    let p = 1.0 / 1.5;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x * p, r.y + y * p, w * p, h * p);
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.bar);
+    out.outline(r, th.menu_rim, 1.0, 0.0);
+    let title = R::new(r.x, r.y, r.w, 24.0);
+    out.rect(title, th.header);
+    out.text(title, "Select Color Gamut", TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    out.text(at(0.0, 53.0, 230.0, 36.0), "Error margin of color:", TEXT, th.text, Align::Right);
+    super::adjust::value_field(
+        out,
+        at(243.0, 53.0, 90.0, 36.0),
+        format!("{:.2}", g.margin),
+        FieldId::DialogAmount,
+        field,
+        th,
+    );
+    out.icon(at(348.0, 53.0, 24.0, 36.0), Icon::ChevronRight, 12.0, th.icon);
+    out.text(at(0.0, 107.0, 230.0, 36.0), "Selection type:", TEXT, th.text, Align::Right);
+    for (i, mode) in [SelectMode::New, SelectMode::Add, SelectMode::Remove].into_iter().enumerate() {
+        let b = at(236.0 + i as f32 * 40.0, 107.0, 36.0, 36.0);
+        if g.mode == mode {
+            out.rect(b, th.chosen);
+        }
+        out.icon(b, Icon::ToolEyedropper, 15.0, th.icon);
+        // the add and remove badges at the foot's right
+        let (cx, cy) = (b.x + b.w * 0.72, b.y + b.h * 0.72);
+        if i > 0 {
+            out.disc(cx, cy, 4.0, th.icon);
+            out.line(cx - 2.2, cy, cx + 2.2, cy, th.bar, 1.0);
+            if i == 1 {
+                out.line(cx, cy - 2.2, cx, cy + 2.2, th.bar, 1.0);
+            }
+        }
+        out.hit(b, Hit::Toggle(ToggleId::GamutMode(i as u8)));
+    }
+    super::adjust::checkbox(
+        out,
+        r.x + 26.0 * p,
+        r.y + 167.0 * p,
+        g.refer_multiple,
+        "Refer multiple",
+        ToggleId::GamutRefer,
+        th,
+    );
+    let list = at(236.0, 159.0, 194.0, 36.0);
+    let (text, icon) = if g.refer_multiple { (th.text, th.icon) } else { (th.text_disabled, th.icon_disabled) };
+    out.rect(list, th.field);
+    let name = craftstudiopaint_engine::optools::Refer::ALL
+        .iter()
+        .position(|r| *r == g.refer)
+        .and_then(|i| GAMUT_REFER.get(i))
+        .copied()
+        .unwrap_or("");
+    out.text(R::new(list.x, list.y, list.w - 18.0, list.h), name, TEXT, text, Align::Centre);
+    out.icon(R::new(list.right() - 20.0, list.y, 18.0, list.h), Icon::ChevronDown, 14.0, icon);
+    if g.refer_multiple {
+        out.hit(list, Hit::Choice(ChoiceId::AdjustList(0)));
+    }
+    let button = |out: &mut Out, b: R, label: &str, hit: Hit, chosen: bool| {
+        out.round(b, if chosen { th.chosen } else { th.field }, 2.0);
+        out.text(b, label, TEXT, th.text, Align::Centre);
+        out.hit(b, hit);
+    };
+    button(out, at(18.0, 208.0, 119.0, 37.0), "Reset", Hit::Toggle(ToggleId::GamutReset), false);
+    button(out, at(438.0, 50.0, 119.0, 38.0), "OK", Hit::Act(Action::DialogOk), true);
+    button(out, at(438.0, 97.0, 119.0, 36.0), "Cancel", Hit::Act(Action::DialogCancel), false);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_gamut_dialog_keeps_its_margin_in_range_and_resets() {
+        use craftstudiopaint_engine::optools::Refer;
+        use craftstudiopaint_engine::selection::SelectMode;
+        let mut d = Dialog::ColourGamut(ColourGamut::default());
+        assert_eq!(d.field(FieldId::DialogAmount), "10.00");
+        assert_eq!((d.title(), d.size()), ("Select Color Gamut", (591.0 / 1.5, 257.0 / 1.5)));
+        // measured: 999 typed becomes 100.00, the most
+        d.set_field(FieldId::DialogAmount, "999");
+        assert_eq!(d.field(FieldId::DialogAmount), "100.00");
+        d.set_field(FieldId::DialogAmount, "12.345");
+        assert_eq!(d.field(FieldId::DialogAmount), "12.35");
+        d.set_field(FieldId::DialogAmount, "-3");
+        assert_eq!(d.field(FieldId::DialogAmount), "0.00");
+        d.toggle(ToggleId::GamutMode(2));
+        d.toggle(ToggleId::GamutRefer);
+        d.choose(ChoiceId::AdjustList(0), 2);
+        let Dialog::ColourGamut(g) = &mut d else { panic!("the gamut dialog") };
+        assert_eq!((g.mode, g.refer(), g.margin), (SelectMode::Remove, Some(Refer::Selected), 0.0));
+        g.steps = 2;
+        assert_eq!(d.choices(ChoiceId::AdjustList(0)).1, Some(2));
+        // Reset puts the values back, the presses' steps kept for Cancel
+        d.toggle(ToggleId::GamutReset);
+        assert_eq!(d, Dialog::ColourGamut(ColourGamut { steps: 2, ..ColourGamut::default() }));
+    }
 
     #[test]
     fn the_new_dialog_starts_as_measured_and_takes_sizes() {
