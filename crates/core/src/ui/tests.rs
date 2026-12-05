@@ -1570,6 +1570,38 @@ fn scale_rotate_shows_handles_takes_the_settings_and_is_kept_by_enter() {
 }
 
 #[test]
+fn scale_and_rotate_from_the_edit_menu_start_the_transform_in_their_modes() {
+    use crate::editor::transforming::TransformMode;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.fill_layer(Rgba::BLACK);
+    // measured: Scale... and Rotate... right under Scale/Rotate..., before the separator
+    let edit = menus::items(1, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());
+    let transform = edit.iter().find(|i| i.label == "Transform").expect("Edit › Transform");
+    let lines: Vec<(&str, bool)> =
+        transform.sub.iter().take(4).map(|i| (i.label.as_str(), i.separator || !i.enabled)).collect();
+    assert_eq!(lines, [("Scale/Rotate...", false), ("Scale...", false), ("Rotate...", false), ("", true)]);
+    for (k, mode, turns) in [(8, TransformMode::Scale, false), (9, TransformMode::Rotate, true)] {
+        let line = transform.sub.iter().find(|i| i.action == Some(Action::Transform(k)));
+        assert!(line.is_some(), "line {k}");
+        r.ui.act(&mut r.e, &mut r.t, Action::Transform(k));
+        assert_eq!(r.e.transform_mode(), Some(mode));
+        // measured: Scale's box has no turning handle above it; Rotate's has
+        assert_eq!(mode.turns(), turns);
+        // greyed while transforming
+        let busy = menus::items(1, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());
+        let t = busy.iter().find(|i| i.label == "Transform").expect("Transform");
+        assert!(t.sub.iter().filter(|i| i.action == Some(Action::Transform(k))).all(|i| !i.enabled));
+        assert!(r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false));
+        assert!(!r.e.transforming());
+    }
+    // Scale/Rotate... after them starts in Scale/Rotate again
+    r.ui.act(&mut r.e, &mut r.t, Action::Transform(0));
+    assert_eq!(r.e.transform_mode(), Some(TransformMode::ScaleRotate));
+    assert_eq!(TransformMode::of_menu(4), Some(TransformMode::Distort));
+    assert_eq!(TransformMode::of_menu(1), None);
+}
+
+#[test]
 fn the_advanced_settings_change_any_setting_and_show_rows_in_the_tool_settings() {
     use crate::detail::item as detail;
     let mut r = Rig::new(LayoutKind::Desktop);

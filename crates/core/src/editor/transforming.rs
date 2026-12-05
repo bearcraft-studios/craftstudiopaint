@@ -52,6 +52,23 @@ impl TransformMode {
     pub const NAMES: [&'static str; 7] =
         ["Scale/Rotate", "Scale", "Rotate", "Free Transform", "Distort", "Skew", "Perspective"];
 
+    /// The mode Edit › Transform's line `k` (`Action::Transform(k)`) starts in: Scale... (8),
+    /// Rotate... (9), Free Transform... to Perspective... (3 to 6); None keeps Scale/Rotate (0 and
+    /// the flips, 1 and 2).
+    pub fn of_menu(k: u8) -> Option<TransformMode> {
+        match k {
+            8 => Some(TransformMode::Scale),
+            9 => Some(TransformMode::Rotate),
+            3..=6 => TransformMode::ALL.get(usize::from(k)).copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether its turning handle shows (measured: Scale's box has none above its top).
+    pub fn turns(self) -> bool {
+        self != TransformMode::Scale
+    }
+
     /// Whether its handles move the corners one by one.
     pub fn free(self) -> bool {
         matches!(self, TransformMode::Free | TransformMode::Distort | TransformMode::Skew | TransformMode::Perspective)

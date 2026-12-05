@@ -1255,9 +1255,8 @@ const OBJECT_POINT_CHOSEN: u32 = 0x00D123;
 /// A lines layer's reference as the object tool shows it (measured blue).
 const OBJECT_REFERENCE: u32 = 0x6F8FEF;
 
-fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Vec2, canvas: R, th: &Theme) {
+fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Option<Vec2>, canvas: R, th: &Theme) {
     let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
-    let (tx, ty) = (turn.x / d, turn.y / d);
     out.clip(canvas);
     for i in 0..4 {
         let (Some(a), Some(b)) = (p.get(i), p.get((i + 1) % 4)) else { continue };
@@ -1269,14 +1268,19 @@ fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Vec2, canvas:
     };
     let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
     let top = mid(tl, tr);
-    out.line(top.0, top.1, tx, ty, 0x0097FF, 1.0);
+    if let Some(turn) = turn {
+        let (tx, ty) = (turn.x / d, turn.y / d);
+        out.line(top.0, top.1, tx, ty, 0x0097FF, 1.0);
+    }
     let handles = [tl, top, tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)];
     for (x, y) in handles {
         out.disc(x, y, 5.0, 0xFFFFFF);
         out.disc(x, y, 4.0, 0x52A3D9);
     }
-    out.disc(tx, ty, 5.0, 0x87BFE4);
-    out.disc(tx, ty, 4.0, 0xFFFFFF);
+    if let Some(turn) = turn {
+        out.disc(turn.x / d, turn.y / d, 5.0, 0x87BFE4);
+        out.disc(turn.x / d, turn.y / d, 4.0, 0xFFFFFF);
+    }
     let c = mid(tl, br);
     out.line(c.0 - 5.0, c.1, c.0 + 5.0, c.1, 0x555555, 1.0);
     out.line(c.0, c.1 - 5.0, c.0, c.1 + 5.0, 0x555555, 1.0);
@@ -1620,6 +1624,7 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         point_line(out, d, &f, canvas);
     }
     if let Some((corners, turn)) = e.transform_frame() {
+        let turn = e.transform_mode().is_none_or(|m| m.turns()).then_some(turn);
         transform_box(out, d, &corners, turn, canvas, th);
         if let Some((cols, rows, pts)) = e.transform_mesh_screen() {
             mesh_grid(out, d, cols, rows, &pts, canvas);

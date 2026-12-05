@@ -177,7 +177,8 @@ pub enum Action {
     MapColour(u8),
     /// The chosen layer's border takes the main colour.
     BorderMainColour,
-    /// Edit › Transform: Scale/Rotate (0), Flip Horizontal (1), Flip Vertical (2); and the
+    /// Edit › Transform: Scale/Rotate (0), Flip Horizontal (1), Flip Vertical (2), Free Transform to
+    /// Perspective (3 to 6), Mesh Transformation (7), Scale (8), Rotate (9); and the
     /// transform under way kept, called off, set back, mirrored across or down.
     Transform(u8),
     TransformOk,

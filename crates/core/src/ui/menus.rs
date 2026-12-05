@@ -241,6 +241,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 "Transform",
                 vec![
                     item("Scale/Rotate...", "Ctrl+T", Action::Transform(0), adjustable && !e.transforming()),
+                    item("Scale...", "", Action::Transform(8), adjustable && !e.transforming()),
+                    item("Rotate...", "", Action::Transform(9), adjustable && !e.transforming()),
                     sep(),
                     item("Free Transform...", "Ctrl+Shift+T", Action::Transform(3), adjustable && !e.transforming()),
                     item("Distort...", "", Action::Transform(4), adjustable && !e.transforming()),

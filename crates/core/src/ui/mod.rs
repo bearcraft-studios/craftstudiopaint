@@ -2388,10 +2388,9 @@ impl Ui {
             Action::Transform(k) => {
                 if !e.transform_begin((k == 1, k == 2)) {
                     self.tell("There is nothing to transform on this layer.".to_owned());
-                } else if k >= 3 {
-                    // Free Transform, Distort, Skew, Perspective
-                    let mode = crate::editor::transforming::TransformMode::ALL.get(usize::from(k)).copied();
-                    e.set_transform_mode(mode.unwrap_or_default());
+                } else if let Some(mode) = crate::editor::transforming::TransformMode::of_menu(k) {
+                    // Scale, Rotate, Free Transform, Distort, Skew, Perspective
+                    e.set_transform_mode(mode);
                 }
             }
             Action::TransformOk => {
