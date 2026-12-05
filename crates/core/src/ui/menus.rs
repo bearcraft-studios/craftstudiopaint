@@ -428,6 +428,19 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                     ),
                 ],
             ),
+            // measured: its lines (none of them ours yet)
+            sub(
+                "File object",
+                vec![
+                    off("Convert layer to file object...", ""),
+                    off("Paste as file object", ""),
+                    off("Change file of file object...", ""),
+                    off("Open file of file object...", ""),
+                    off("Open folder of file object...", ""),
+                    off("Update file object", ""),
+                    off("Update all file objects", ""),
+                ],
+            ),
             sub(
                 "Layer Settings",
                 vec![
@@ -499,6 +512,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             ),
             item("Rasterize", "", Action::Layer(LayerAction::Rasterize), e.can_rasterize()),
             item("Convert Layer...", "", Action::ConvertLayer, layer.is_some() && !folder),
+            off("Convert to lines and tones...", ""),
             sep(),
             item("Transfer To Lower Layer", "", Action::Layer(LayerAction::TransferDown), e.can_transfer_down()),
             item("Merge with layer below", "Ctrl+E", Action::Layer(LayerAction::MergeDown), e.can_merge_down()),

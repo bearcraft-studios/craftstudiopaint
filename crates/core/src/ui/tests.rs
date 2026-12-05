@@ -3224,6 +3224,35 @@ fn change_layer_name_opens_with_the_name_and_renames_in_one_step() {
 }
 
 #[test]
+fn the_layer_menu_has_file_object_and_lines_and_tones_in_the_measured_places() {
+    let r = Rig::new(LayoutKind::Desktop);
+    let items = menus::items(4, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());
+    let at = items.iter().position(|i| i.label == "Layer Mask").expect("Layer Mask");
+    let block: Vec<&str> = items.iter().skip(at).take(9).map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        block,
+        [
+            "Layer Mask",
+            "Ruler/Frame",
+            "File object",
+            "Layer Settings",
+            "Selection from Layer",
+            "Rasterize",
+            "Convert Layer...",
+            "Convert to lines and tones...",
+            ""
+        ]
+    );
+    let file = items.iter().find(|i| i.label == "File object").expect("File object");
+    assert_eq!(file.sub.len(), 7);
+    assert_eq!(file.sub.first().map(|i| i.label.as_str()), Some("Convert layer to file object..."));
+    assert_eq!(file.sub.last().map(|i| i.label.as_str()), Some("Update all file objects"));
+    // greyed until they work
+    assert!(file.sub.iter().all(|i| !i.enabled && !i.separator));
+    assert!(items.iter().any(|i| i.label == "Convert to lines and tones..." && !i.enabled));
+}
+
+#[test]
 fn the_layer_menu_hides_the_visible_draft_layers_between_its_lines() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let items = menus::items(4, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());
