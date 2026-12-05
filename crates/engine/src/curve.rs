@@ -17,6 +17,8 @@ const STEPS: usize = 256;
 pub struct Curve {
     points: Arc<[(f32, f32)]>,
     table: Arc<[f32]>,
+    /// Where the curve settles: the first of its last points that share the last one's height.
+    settles: f32,
 }
 
 impl PartialEq for Curve {
@@ -62,7 +64,10 @@ impl Curve {
             pts = vec![(0.0, 0.0), (1.0, 1.0)];
         }
         let table = (0..STEPS).map(|i| spline(&pts, i as f32 / (STEPS - 1) as f32)).collect::<Vec<_>>();
-        Curve { points: pts.into(), table: table.into() }
+        let level = pts.last().map_or(0.0, |p| p.1);
+        let run = pts.iter().rev().take_while(|p| (p.1 - level).abs() < 1e-6).count();
+        let settles = pts.get(pts.len() - run).map_or(1.0, |p| p.0);
+        Curve { points: pts.into(), table: table.into(), settles }
     }
 
     pub fn points(&self) -> &[(f32, f32)] {
@@ -82,6 +87,15 @@ impl Curve {
         let at = |k: usize| self.table.get(k).copied().unwrap_or(x);
         let (a, b) = (at(i), at(i + 1));
         (a + (b - a) * (f - i as f32)).clamp(0.0, 1.0)
+    }
+
+    /// [`Curve::eval`], but at its last height from the first of its last points that share that
+    /// height (the smooth curve would still be on its way there until the very last point).
+    pub fn eval_settled(&self, x: f32) -> f32 {
+        match self.points.last() {
+            Some(&(_, level)) if x.is_finite() && x >= self.settles => level,
+            _ => self.eval(x),
+        }
     }
 }
 
@@ -188,6 +202,26 @@ mod tests {
         // three points: one quadratic Bézier
         let q = Curve::new(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
         assert!((q.eval(0.5) - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn read_settled_it_holds_its_last_height_from_where_it_settles() {
+        // the pencil's thickness tilt: meets 0 at 0.4909 and stays there; smooth, its tail reads a
+        // tenth at 0.5556
+        let c = Curve::new(&[(0.0, 1.0), (0.25, 1.0), (0.3509, 0.6667), (0.4909, 0.0), (1.0, 0.0)]);
+        assert!((c.eval(0.5556) - 0.113).abs() < 0.005, "{}", c.eval(0.5556));
+        assert_eq!(c.eval_settled(0.5556), 0.0);
+        assert_eq!(c.eval_settled(0.4909), 0.0);
+        // before it settles, the smooth curve
+        for x in [0.1, 0.3, 0.4444, 0.49] {
+            assert_eq!(c.eval_settled(x), c.eval(x));
+        }
+        // a rise settling at 1; one ending on a lone point settles only there
+        let r = Curve::new(&[(0.0, 0.0), (0.6, 0.0), (0.8, 1.0), (1.0, 1.0)]);
+        assert!(r.eval(0.85) < 0.99 && r.eval_settled(0.85) == 1.0);
+        let l = Curve::linear();
+        assert!((l.eval_settled(0.5) - 0.5).abs() < 1e-4 && l.eval_settled(1.0) == 1.0);
+        assert_eq!(l.eval_settled(f32::NAN), 0.0);
     }
 
     #[test]

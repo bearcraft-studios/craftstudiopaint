@@ -122,13 +122,28 @@ impl Effector {
 
     /// [`Effector::factor`] leaving out the inputs in `skip` (bits).
     pub fn factor_without(&self, input: &Input, skip: u32) -> f32 {
+        self.factor_read(input, skip, false)
+    }
+
+    /// [`Effector::factor`] for a tip's thickness: its tilt curve read as settled from the first of
+    /// its last points sharing the last one's height (measured: the pencil, whose thickness's tilt
+    /// curve meets 0 at 0.49 upright, lays a tip as thin as upright at 40 degrees from upright, 0.56,
+    /// where the smooth curve still reads a tenth and would thicken it by 0.3 of its set value; a
+    /// size's tilt curve keeps that tail: the G-pen's at 20 and 30 degrees).
+    pub fn thickness_factor(&self, input: &Input) -> f32 {
+        self.factor_read(input, 0, true)
+    }
+
+    fn factor_read(&self, input: &Input, skip: u32, settled_tilt: bool) -> f32 {
         let uses = |i: u32| skip & i == 0 && self.uses(i);
         let mut f = 1.0;
         if uses(PRESSURE) {
             f *= lerp(self.pressure_min, 1.0, self.pressure_curve.eval(input.pressure));
         }
         if uses(TILT) {
-            f *= lerp(self.tilt_min, self.tilt_max, self.tilt_curve.eval(input.tilt));
+            let curve = &self.tilt_curve;
+            let read = if settled_tilt { curve.eval_settled(input.tilt) } else { curve.eval(input.tilt) };
+            f *= lerp(self.tilt_min, self.tilt_max, read);
         }
         if uses(VELOCITY) {
             f *= lerp(self.velocity_min, 1.0, self.velocity_curve.eval(input.velocity));
@@ -210,6 +225,30 @@ mod tests {
         assert!((e.factor(&at(0.5, 0.0, 0.0, 0.0)) - 0.75).abs() < 1e-3);
         let wild = Effector { tilt_max: 9.0, tilt_min: -1.0, ..e }.clamped();
         assert_eq!((wild.tilt_max, wild.tilt_min), (MAX_TILT_MAX, 0.0));
+    }
+
+    #[test]
+    fn a_thickness_tilt_stops_where_its_curve_settles() {
+        // the pencil's thickness: tilt minimum 80 %, maximum 300 %, its curve meeting 0 at 0.49
+        let e = Effector {
+            on: PRESSURE | TILT,
+            pressure_min: 0.6,
+            tilt_min: 0.8,
+            tilt_max: 3.0,
+            tilt_curve: Curve::new(&[(0.0, 1.0), (0.25, 1.0), (0.3509, 0.6667), (0.4909, 0.0), (1.0, 0.0)]),
+            ..Effector::off()
+        };
+        // 40 degrees from upright: as thin as upright (a size would read the curve's tail: 1.05)
+        let upright = e.thickness_factor(&at(1.0, 1.0, 0.0, 0.0));
+        assert!((upright - 0.8).abs() < 1e-4);
+        assert!((e.thickness_factor(&at(1.0, 0.5556, 0.0, 0.0)) - upright).abs() < 1e-4);
+        assert!((e.factor(&at(1.0, 0.5556, 0.0, 0.0)) - 1.05).abs() < 0.01);
+        // leaning further, before the curve settles: the same as a size's, pressure still counting
+        for t in [0.1, 0.3, 0.4444] {
+            let i = at(0.5, t, 0.0, 0.0);
+            assert!((e.thickness_factor(&i) - e.factor(&i)).abs() < 1e-5);
+        }
+        assert!(e.thickness_factor(&at(1.0, 0.4444, 0.0, 0.0)) > 1.3);
     }
 
     #[test]

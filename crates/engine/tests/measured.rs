@@ -467,3 +467,28 @@ fn the_pencil_leaning_across_lays_a_flat_band_as_wide_as_measured() {
         assert!(low > 0.25 && high < 0.6, "flat: inside {low}-{high}");
     }
 }
+
+#[test]
+fn the_pencil_leaning_40_degrees_keeps_its_upright_tip() {
+    let s = sub_tool("Pencil").expect("the pencil");
+    // measured: leaning across 40 degrees from upright (0.56 upright) the pencil lays a line 7 rows
+    // wide as upright does, with 0.96 of its ink (3.47 against 3.60): its thickness's tilt curve,
+    // which meets 0 at 0.49, adds nothing there (read smooth, its tail still 0.11, the tip thickened
+    // from 0.78 to 1.02 of its set value and ours laid 1.05 of the upright ink, a row wider)
+    let line = |upright: f32| {
+        let rows = row_means(&leaning_line(&s, upright, std::f32::consts::FRAC_PI_2));
+        let ink: f32 = rows.iter().sum();
+        let centre = (0..rows.len()).map(|y| y as f32 * rows[y]).sum::<f32>() / ink.max(1e-3);
+        let spread =
+            ((0..rows.len()).map(|y| (y as f32 - centre).powi(2) * rows[y]).sum::<f32>() / ink.max(1e-3)).sqrt();
+        (ink, spread)
+    };
+    let (ink, spread) = line(1.0);
+    let (lean_ink, lean_spread) = line(0.5556);
+    let (ink_share, spread_share) = (lean_ink / ink, lean_spread / spread);
+    println!(
+        "upright ink {ink:.2} spread {spread:.2}; 40 degrees {lean_ink:.2} {lean_spread:.2}: {ink_share:.3} {spread_share:.3}"
+    );
+    assert!((0.85..0.98).contains(&ink_share), "40 degrees lays {ink_share} of the upright ink (measured 0.96)");
+    assert!(spread_share < 1.03, "40 degrees spreads {spread_share} of the upright line");
+}

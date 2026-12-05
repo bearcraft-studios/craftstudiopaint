@@ -761,7 +761,7 @@ impl Walker {
                 // at the four pressures, 3.3 times what its length would lay)
                 let tip = self.tip(s);
                 let thickness = tip.thickness / 100.0
-                    * tip.thickness_effector.factor(&Input { random: 1.0, ..input(4) })
+                    * tip.thickness_effector.thickness_factor(&Input { random: 1.0, ..input(4) })
                     * inout_factor(s, self.target(target::THICKNESS), start + at, total, pace);
                 if thickness.is_finite() && thickness > 0.0 {
                     narrow = thickness.min(1.0);
@@ -845,7 +845,8 @@ impl Walker {
             flow *= (DENSITY_PER_GAP * laid * soft).min(1.0);
         }
         let opacity = if self.dual { 1.0 } else { s.ink.opacity / 100.0 * s.ink.opacity_effector.factor(&input(3)) };
-        let thickness = tip.thickness / 100.0 * tip.thickness_effector.factor(&input(4)) * io(target::THICKNESS);
+        let thickness =
+            tip.thickness / 100.0 * tip.thickness_effector.thickness_factor(&input(4)) * io(target::THICKNESS);
         let line = self.previous.map_or(0.0, |(px, py)| (p.y - py).atan2(p.x - px));
         let (dx, dy) = self.previous.map_or((0.0, 0.0), |(px, py)| (p.x - px, p.y - py));
         let line = if dx == 0.0 && dy == 0.0 { self.last_line(p) } else { line };
