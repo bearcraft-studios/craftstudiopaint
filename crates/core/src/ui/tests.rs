@@ -4186,3 +4186,48 @@ fn a_named_tile_shows_its_name_as_its_tip() {
     r.drag((a.x + a.w / 2.0, a.y + a.h / 2.0), (b.x + b.w * 0.75, b.y + b.h / 2.0));
     assert_eq!((tip(&r, 0), tip(&r, 2)), (Some("White".to_owned()), Some("Black".to_owned())));
 }
+
+#[test]
+fn view_grid_draws_the_documents_grid_over_the_canvas() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let ticked = |r: &Rig| {
+        let files = super::build::file_info(&r.ui);
+        let view = super::menus::items(6, &r.e, LayoutKind::Desktop, true, &files);
+        view.iter().find(|i| i.label == "Grid").map(|i| (i.enabled, i.checked))
+    };
+    let lines = |r: &mut Rig, colour: u32| {
+        let f = r.frame();
+        f.shapes.iter().filter(|s| matches!(s, Shape::Line { colour: c, .. } if *c == colour)).count()
+    };
+    // off at first (measured), live in the View menu
+    assert_eq!(ticked(&r), Some((true, false)));
+    assert_eq!(lines(&mut r, 0x6680_8080) + lines(&mut r, 0x66C0_C0C0), 0);
+    r.ui.act(&mut r.e, &mut r.t, Action::Grid);
+    assert_eq!(ticked(&r), Some((true, true)));
+    // 1600 x 1200 at 72 dpi: a main line every 28.35 px, divisions between, as the editor gives
+    let shown = r.e.grid_lines(0.0);
+    let main = lines(&mut r, 0x6680_8080);
+    let division = lines(&mut r, 0x66C0_C0C0);
+    assert!(main > 0 && main <= shown.iter().filter(|l| l.main).count());
+    assert!(division <= shown.iter().filter(|l| !l.main).count());
+    // divisions closer than 4 px on screen are left out; at 100 % they show
+    assert_eq!(division > 0, 72.0 / 25.4 * 2.5 * r.e.zoom() >= 4.0, "{}", r.e.zoom());
+    r.ui.act(&mut r.e, &mut r.t, Action::Cmd(Command::ActualSize));
+    assert!(lines(&mut r, 0x66C0_C0C0) > 0);
+    // drawn on the paper, from edge to edge
+    let m = r.e.to_screen();
+    let (p0, p1) = (m.apply(Vec2::new(0.0, 0.0)), m.apply(Vec2::new(1600.0, 1200.0)));
+    let f = r.frame();
+    for s in &f.shapes {
+        if let Shape::Line { colour: 0x6680_8080, x0, y0, x1, y1, .. } = s {
+            for (x, y) in [(x0, y0), (x1, y1)] {
+                assert!(*x >= p0.x - 0.01 && *x <= p1.x + 0.01 && *y >= p0.y - 0.01 && *y <= p1.y + 0.01);
+            }
+        }
+    }
+    // the document's history untouched; off again, no lines
+    assert!(!r.e.can_undo());
+    r.ui.act(&mut r.e, &mut r.t, Action::Grid);
+    assert_eq!(ticked(&r), Some((true, false)));
+    assert_eq!(lines(&mut r, 0x6680_8080), 0);
+}

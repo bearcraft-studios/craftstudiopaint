@@ -27,6 +27,7 @@ pub mod comic_edit;
 pub mod correct;
 pub mod figures;
 pub mod frames;
+pub mod grid;
 mod layering;
 pub mod object;
 mod ops;
@@ -287,6 +288,8 @@ pub struct Editor {
     comic_making: Option<comic::ComicMaking>,
     frame_making: Option<frames::FrameMaking>,
     snap_rulers: bool,
+    /// View › Grid: shown or not, its size and divisions (each document its own).
+    grid: grid::Grid,
     ruler_lines: u8,
     ruler_mirror: bool,
     /// Shift and Alt held (they add to or take from a selection, square a shape).
@@ -369,6 +372,7 @@ impl Editor {
             comic_making: None,
             frame_making: None,
             snap_rulers: true,
+            grid: grid::Grid::default(),
             ruler_lines: 2,
             ruler_mirror: true,
             held: (false, false),

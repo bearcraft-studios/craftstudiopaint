@@ -2674,6 +2674,7 @@ impl Ui {
             }
             Action::AdvancedClose => self.advanced = None,
             Action::SnapRulers => e.set_snap_rulers(!e.snap_rulers()),
+            Action::Grid => e.set_grid_shown(!e.grid().shown),
             Action::DynamicsClose => self.dynamics = None,
             Action::TargetsClose => self.targets = false,
             Action::NewCorrection(kind) => {

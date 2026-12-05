@@ -604,7 +604,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             checked("Text launcher(K)", "", Action::TextLauncher, true, files.text_launcher),
             off_on("Object Launcher(3)", ""),
             sep(),
-            off("Grid", ""),
+            checked("Grid", "", Action::Grid, true, e.grid().shown),
             off("Ruler Bar", "Ctrl+R"),
             off("Grid/Ruler Bar Settings...", ""),
             off("Crop marks/Inner border", ""),

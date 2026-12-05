@@ -1430,6 +1430,11 @@ const EYE_LEVEL: u32 = 0x9ACDFF;
 const PERSPECTIVE_HANDLE: u32 = 0x3C9BE0;
 /// A ruler being made: thin black (measured).
 const RULER_SKETCH: u32 = 0x000000;
+/// The grid's lines and divisions (Preferences › Ruler/Unit's colours at its 40 % opacity,
+/// measured), and the closest they come on screen before they are left out (ours).
+const GRID_LINE: u32 = 0x6680_8080;
+const GRID_DIVISION: u32 = 0x66C0_C0C0;
+const GRID_MIN_GAP: f32 = 4.0;
 /// A frame being made: a thin dark grey outline, its corners 11 px squares (measured at 150 %).
 const FRAME_SKETCH: u32 = 0x555555;
 const FRAME_CORNER: f32 = 11.0 / 1.5;
@@ -1445,6 +1450,24 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     };
     let job = e.job_overlay();
     out.clip(canvas);
+    // View › Grid under the rulers: the divisions, then the main lines over them
+    let scale = (m.a * m.a + m.b * m.b).sqrt().max(1e-6);
+    let grid = e.grid_lines(GRID_MIN_GAP * d / scale);
+    if !grid.is_empty() {
+        let (w, h) = e.canvas_size();
+        let (w, h) = (w as f32, h as f32);
+        for main in [false, true] {
+            for g in grid.iter().filter(|g| g.main == main) {
+                let (a, b) = if g.down {
+                    (Vec2::new(g.at, 0.0), Vec2::new(g.at, h))
+                } else {
+                    (Vec2::new(0.0, g.at), Vec2::new(w, g.at))
+                };
+                let (pa, pb) = (at(a), at(b));
+                out.line_a(pa.0, pa.1, pb.0, pb.1, if main { GRID_LINE } else { GRID_DIVISION }, 1.0);
+            }
+        }
+    }
     // the chosen layer's rulers: thin lilac lines (measured), a symmetry ruler across the whole
     // canvas window with a small cross at its first point
     for r in e.rulers_shown() {
