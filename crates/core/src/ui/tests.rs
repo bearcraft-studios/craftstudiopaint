@@ -3502,3 +3502,66 @@ fn the_gradient_bars_plus_shows_flip_and_advanced_settings() {
     assert!(!r.ui.hits.iter().any(|h| h.1 == Hit::Act(Action::GradientFlip)));
     assert_eq!(r.rect(Hit::PropButton(op::SHAPE, 0)).y, shape.y);
 }
+
+#[test]
+fn advanced_settings_edits_the_gradient_tools_nodes_in_edit_gradient() {
+    use craftstudiopaint_engine::optools::{NodeColour, OpSettings};
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Gradient");
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    r.frame();
+    r.click(Hit::Act(Action::GradientOpen));
+    let nodes = |r: &Rig| match r.e.tools().op() {
+        Some(OpSettings::Gradient(g)) => (g.nodes.clone(), g.node),
+        _ => panic!("no gradient tool"),
+    };
+    let before = nodes(&r);
+    r.click(Hit::Act(Action::GradientEdit));
+    let d = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::Adjust(a)) if a.tool.is_some() => a.as_ref().clone(),
+        _ => panic!("not Edit gradient"),
+    };
+    // measured: the first node at 0, solid, the main colour; the last at 100, clear, its own white
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.title()), Some("Edit gradient"));
+    assert_eq!((d(&r).field(0), d(&r).field(1), d(&r).node_kinds.clone()), ("0".into(), "100".into(), vec![0, 2]));
+    r.click(Hit::Act(Action::MapNode(true)));
+    assert_eq!((d(&r).field(0), d(&r).field(1)), ("100".into(), "0".into()));
+    // the Opacity field under Position, 45 px lower
+    let (pos, opa) = (r.rect(Hit::Field(FieldId::Adjust(0))), r.rect(Hit::Field(FieldId::Adjust(1))));
+    assert!((opa.y - pos.y - 45.0 / 1.5).abs() < 0.01 && opa.x == pos.x);
+    // a press under the bar's middle adds a node there: 50, half clear, the colour there
+    let bar = r.rect(Hit::Slider(SliderId::Adjust(adjust::MAP_BAR)));
+    let x_at = |t: f32| bar.x + 4.0 + t * (bar.w - 8.0);
+    let y = bar.y + 10.0;
+    r.click_at(x_at(0.5), y);
+    let g = d(&r).tool.expect("the tool's").g;
+    assert_eq!((g.nodes.len(), g.node), (3, 1));
+    assert_eq!((d(&r).field(0), d(&r).field(1), d(&r).node_kinds[1]), ("50".into(), "50".into(), 2));
+    assert!(matches!(g.nodes[1].colour, NodeColour::Own(c) if c.rgb_hex() == r.e.colour().rgb_hex()));
+    // dragged sideways it moves, its opacity kept; dragged well down it goes, the next chosen
+    r.drag((x_at(0.5), y), (x_at(0.75), y));
+    assert_eq!((d(&r).field(0), d(&r).field(1)), ("75".into(), "50".into()));
+    r.drag((x_at(0.75), y), (x_at(0.75), y + 125.0 / 1.5));
+    let g = d(&r).tool.expect("the tool's").g;
+    assert_eq!((g.nodes.len(), g.node, d(&r).field(0)), (2, 1, "100".into()));
+    // the tool itself is untouched until OK; Cancel leaves it as it was
+    assert_eq!(nodes(&r), before);
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(nodes(&r), before);
+    // OK keeps what was set: the first node 30 % opaque in the sub colour
+    r.click(Hit::Act(Action::GradientEdit));
+    r.click(Hit::Field(FieldId::Adjust(1)));
+    r.ui.set_field_text(&mut r.e, "30".into());
+    r.ui.field_done(&mut r.e, true);
+    r.click(Hit::Act(Action::MapColour(1)));
+    assert_eq!(d(&r).node_kinds, vec![1, 2]);
+    r.click(Hit::Act(Action::DialogOk));
+    let (n, _) = nodes(&r);
+    assert!((n[0].opacity - 0.3).abs() < 1e-6 && n[0].colour == NodeColour::Sub && n[1] == before.0[1]);
+    // Specified color keeps the colour the node shows
+    r.click(Hit::Act(Action::GradientEdit));
+    r.click(Hit::Act(Action::MapColour(2)));
+    let g = d(&r).tool.expect("the tool's").g;
+    assert!(matches!(g.nodes[0].colour, NodeColour::Own(c) if c.rgb_hex() == r.e.sub_colour().rgb_hex()));
+}

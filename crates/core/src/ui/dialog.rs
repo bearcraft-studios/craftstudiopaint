@@ -1395,7 +1395,7 @@ impl Dialog {
             Dialog::Preferences { .. } => "Preferences",
             Dialog::Selection(c) if c.shrink => "Shrink selected area",
             Dialog::Selection(_) => "Expand selected area",
-            Dialog::Adjust(a) => a.kind.title(),
+            Dialog::Adjust(a) => a.title(),
             Dialog::About => "About",
             Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
             Dialog::ToolProps(_) => "Tool Properties",

@@ -655,7 +655,7 @@ pub(crate) const GRADIENT_ROW: f32 = 44.0;
 pub(crate) const GRADIENT_OPEN: f32 = 82.0 / 1.5;
 
 /// A gradient drawn across `r` in slices over a checkerboard (its clear parts showing it).
-fn gradient_bar(out: &mut Out, r: R, colours: &[u32], th: &Theme) {
+pub(super) fn gradient_bar(out: &mut Out, r: R, colours: &[u32], th: &Theme) {
     out.clip(r);
     out.checker(r, 5.0, th.checker_a, th.checker_b);
     let n = colours.len().max(1) as f32;

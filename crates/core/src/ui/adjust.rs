@@ -9,8 +9,10 @@
 use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
+use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::filters::{Direction, Filter};
 use craftstudiopaint_engine::gradmap::{self, GradientMap};
+use craftstudiopaint_engine::optools::{GradientNode, GradientTool, NodeColour};
 
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
@@ -256,6 +258,18 @@ pub struct AdjustDialog {
     /// Color Match's source pictures and what they and the layer come to (the chosen source is
     /// `options[0]`).
     pub sources: Option<Arc<MatchSources>>,
+    /// The gradient tool's nodes, when the dialog is its Edit gradient (opened from its bar's
+    /// Advanced Settings...): the map and node kinds then only show them.
+    pub tool: Option<Box<ToolGradient>>,
+}
+
+/// The gradient tool's settings worked on in Edit gradient, and the drawing colours its nodes
+/// show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolGradient {
+    pub g: GradientTool,
+    pub main: Rgba,
+    pub sub: Rgba,
 }
 
 /// Color Match's source pictures, each with what its colours come to, and the layer's.
@@ -302,7 +316,42 @@ impl AdjustDialog {
             grab: None,
             at,
             sources: None,
+            tool: None,
         }
+    }
+
+    /// Edit gradient on the gradient tool's settings `g`, its nodes in `main` and `sub`.
+    pub fn for_tool(g: GradientTool, main: Rgba, sub: Rgba) -> AdjustDialog {
+        let mut d = AdjustDialog::new(AdjustKind::GradientMap, (0.0, 0.0), None);
+        d.tool = Some(Box::new(ToolGradient { g, main, sub }));
+        d.sync_tool();
+        d
+    }
+
+    /// The dialog's title.
+    pub fn title(&self) -> &'static str {
+        if self.tool.is_some() { "Edit gradient" } else { self.kind.title() }
+    }
+
+    /// The map, node kinds and node worked on shown from the gradient tool's nodes (Edit
+    /// gradient).
+    fn sync_tool(&mut self) {
+        let Some(t) = self.tool.as_deref() else { return };
+        let bytes = |c: Rgba| {
+            let h = c.rgb_hex();
+            [(h >> 16) as u8, (h >> 8) as u8, h as u8]
+        };
+        self.map.stops = t.g.nodes.iter().map(|n| (n.at, bytes(n.resolve(t.main, t.sub)))).collect();
+        self.node_kinds =
+            t.g.nodes
+                .iter()
+                .map(|n| match n.colour {
+                    NodeColour::Main => 0,
+                    NodeColour::Sub => 1,
+                    NodeColour::Own(_) => 2,
+                })
+                .collect();
+        self.node = t.g.node;
     }
 
     /// The dialog opened again on a correction layer's settings (a double press on it).
@@ -431,6 +480,11 @@ impl AdjustDialog {
 
     /// The next (or the previous) node worked on.
     pub fn map_next(&mut self, next: bool) {
+        if let Some(t) = self.tool.as_deref_mut() {
+            let n = t.g.nodes.len().max(1);
+            t.g.node = if next { (t.g.node + 1).min(n - 1) } else { t.g.node.saturating_sub(1) };
+            return self.sync_tool();
+        }
         let n = self.map.stops.len();
         if n > 0 {
             self.node = if next { (self.node + 1).min(n - 1) } else { self.node.saturating_sub(1) };
@@ -439,6 +493,10 @@ impl AdjustDialog {
 
     /// The gradient turned end for end.
     pub fn map_flip(&mut self) {
+        if let Some(t) = self.tool.as_deref_mut() {
+            t.g.flip();
+            return self.sync_tool();
+        }
         for s in &mut self.map.stops {
             s.0 = 1.0 - s.0;
         }
@@ -449,6 +507,10 @@ impl AdjustDialog {
 
     /// The node worked on taken away (two stay at least).
     pub fn map_delete(&mut self) {
+        if let Some(t) = self.tool.as_deref_mut() {
+            t.g.delete_node(t.g.node);
+            return self.sync_tool();
+        }
         if self.map.stops.len() > 2 && self.node < self.map.stops.len() {
             self.map.stops.remove(self.node);
             if self.node < self.node_kinds.len() {
@@ -462,6 +524,19 @@ impl AdjustDialog {
     pub fn map_preset(&mut self, i: usize) {
         let set = MAP_SETS.get(self.options[2]).map_or(&[][..], |s| s.1);
         let Some((_, stops)) = set.get(i) else { return };
+        if let Some(t) = self.tool.as_deref_mut() {
+            // the gradient's own colours, solid
+            let colour = |c: u32| {
+                let [r, g, b] = rgb(c);
+                Rgba::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0)
+            };
+            t.g.nodes = stops
+                .iter()
+                .map(|(at, c)| GradientNode { at: *at, opacity: 1.0, colour: NodeColour::Own(colour(*c)) })
+                .collect();
+            t.g.node = 0;
+            return self.sync_tool();
+        }
         let (mix, correction) = (self.map.mix, self.map.correction);
         self.map = GradientMap::new(stops.iter().map(|(at, c)| (*at, rgb(*c))).collect());
         self.map.mix = mix;
@@ -472,11 +547,34 @@ impl AdjustDialog {
 
     /// The node worked on takes colour `c`, being of `kind` (main, sub, its own).
     pub fn map_colour(&mut self, kind: u8, c: [u8; 3]) {
+        if let Some(t) = self.tool.as_deref_mut() {
+            // Specified color keeps the colour the node shows
+            if let Some(n) = t.g.nodes.get_mut(t.g.node) {
+                n.colour = match kind {
+                    0 => NodeColour::Main,
+                    1 => NodeColour::Sub,
+                    _ => NodeColour::Own(n.resolve(t.main, t.sub)),
+                };
+            }
+            return self.sync_tool();
+        }
         if let Some(s) = self.map.stops.get_mut(self.node) {
             s.1 = c;
         }
         if let Some(k) = self.node_kinds.get_mut(self.node) {
             *k = kind.min(2);
+        }
+    }
+
+    /// The gradient tool's node being dragged, pulled well under the bar: taken away (two stay),
+    /// the drag then holding nothing.
+    pub fn map_drop(&mut self) {
+        if let (Some(t), Some(i)) = (self.tool.as_deref_mut(), self.grab)
+            && i < t.g.nodes.len()
+            && t.g.delete_node(i)
+        {
+            self.grab = Some(usize::MAX);
+            self.sync_tool();
         }
     }
 
@@ -570,6 +668,16 @@ impl AdjustDialog {
         if !v.is_finite() {
             return;
         }
+        if let Some(t) = self.tool.as_deref_mut() {
+            // the node's place (kept between its neighbours) or its opacity, percent
+            let k = t.g.node;
+            if i == 0 {
+                t.g.move_node(k, v.round() / 100.0);
+            } else if let Some(n) = t.g.nodes.get_mut(k) {
+                n.opacity = (v.round() / 100.0).clamp(0.0, 1.0);
+            }
+            return self.sync_tool();
+        }
         if self.kind == AdjustKind::GradientMap {
             // the node's place, percent, kept between its neighbours
             let n = self.node;
@@ -595,6 +703,9 @@ impl AdjustDialog {
 
     /// Number `i`'s value as its field shows it.
     pub fn field(&self, i: usize) -> String {
+        if let (Some(t), 1) = (self.tool.as_deref(), i) {
+            return format!("{:.0}", t.g.nodes.get(t.g.node).map_or(0.0, |n| n.opacity * 100.0));
+        }
         if self.kind == AdjustKind::GradientMap {
             return format!("{:.0}", self.map_stop().map_or(0.0, |s| s.0 * 100.0));
         }
@@ -626,6 +737,16 @@ impl AdjustDialog {
     /// Slider `id` dragged to `t` (0..1 along its track; for the tone curve, `t` and `u` the graph's
     /// across and up, 0..1).
     pub fn slide(&mut self, id: u8, t: f32, u: f32) {
+        if id == MAP_BAR
+            && let Some(tg) = self.tool.as_deref_mut()
+        {
+            match self.grab {
+                None => self.grab = Some(tg.g.grab_node(t, 0.02, tg.main, tg.sub)),
+                Some(i) if i < tg.g.nodes.len() => tg.g.move_node(i, t),
+                Some(_) => {}
+            }
+            return self.sync_tool();
+        }
         if id == MAP_BAR {
             let i = match self.grab {
                 Some(i) => i,
@@ -760,7 +881,7 @@ impl AdjustDialog {
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
         out.rect(r, th.header);
         let (title, _) = r.split_top(24.0);
-        out.text(title, self.kind.title(), TEXT, th.text_dim, Align::Centre);
+        out.text(title, self.title(), TEXT, th.text_dim, Align::Centre);
         out.hit(title, Hit::DialogMove);
         let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
         out.icon(close, Icon::Close, 12.0, th.icon);
@@ -847,7 +968,20 @@ impl AdjustDialog {
         let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
         // the bar, its nodes under it (the one worked on lit)
         let bar = at(26.0, 52.0, 585.0, 44.0);
-        map_bar(out, bar, &self.map);
+        match self.tool.as_deref() {
+            // the tool's gradient over a checkerboard (its clear parts showing it)
+            Some(t) => {
+                let grad = t.g.gradient(t.main, t.sub, (0.0, 0.0), (1.0, 0.0));
+                let colours: Vec<u32> = (0..96)
+                    .map(|i| {
+                        let c = grad.colour_at(i as f32 / 95.0);
+                        ((c.a.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | c.rgb_hex()
+                    })
+                    .collect();
+                super::palettes::gradient_bar(out, bar, &colours, th);
+            }
+            None => map_bar(out, bar, &self.map),
+        }
         out.outline(bar, th.button_rim, 0.7, 0.0);
         for (i, s) in self.map.stops.iter().enumerate() {
             let x = bar.x + s.0 * bar.w;
@@ -883,6 +1017,12 @@ impl AdjustDialog {
         out.text(at(430.0, 172.0, 82.0, 36.0), "Position:", TEXT, th.text, Align::Right);
         value_field(out, at(521.0, 172.0, 119.0, 36.0), self.field(0), FieldId::Adjust(0), field, th);
         out.icon(at(656.0, 172.0, 20.0, 36.0), Icon::ChevronRight, 12.0, th.icon_disabled);
+        // the gradient tool's: the node's opacity under it (measured, 45 px lower)
+        if self.tool.is_some() {
+            out.text(at(430.0, 217.0, 82.0, 36.0), "Opacity:", TEXT, th.text, Align::Right);
+            value_field(out, at(521.0, 217.0, 119.0, 36.0), self.field(1), FieldId::Adjust(1), field, th);
+            out.icon(at(656.0, 217.0, 20.0, 36.0), Icon::ChevronRight, 12.0, th.icon_disabled);
+        }
         // the gradient sets
         group(out, at(18.0, 228.0, 359.0, 452.0), "Gradient set", th);
         let Some(set) = MAP_SETS.get(self.options[2]).or(MAP_SETS.first()).copied() else { return };

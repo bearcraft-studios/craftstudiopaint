@@ -2401,7 +2401,13 @@ impl Ui {
                     g.flip();
                 }
             }
-            Action::GradientEdit => {}
+            // Advanced Settings...: Edit gradient on the tool's nodes
+            Action::GradientEdit => {
+                if let Some(craftstudiopaint_engine::optools::OpSettings::Gradient(g)) = e.tools().op() {
+                    let d = adjust::AdjustDialog::for_tool(g.clone(), e.colour(), e.sub_colour());
+                    self.dialog = Some(Dialog::Adjust(Box::new(d)));
+                }
+            }
             Action::BorderMainColour => {
                 let c = e.colour();
                 e.set_border_colour(c);
@@ -2767,6 +2773,15 @@ impl Ui {
                     e.expand_selection(c.width, c.round);
                 }
             }
+            // Edit gradient: the tool takes the nodes as set
+            Dialog::Adjust(a) if a.tool.is_some() => {
+                if let (Some(t), Some(craftstudiopaint_engine::optools::OpSettings::Gradient(g))) =
+                    (a.tool.as_deref(), e.tools_mut().op_mut())
+                {
+                    g.nodes.clone_from(&t.g.nodes);
+                    g.node = t.g.node;
+                }
+            }
             Dialog::Adjust(a) => {
                 // kept as set (shown first, in case Preview was off)
                 let change = a.change();
@@ -2886,6 +2901,7 @@ impl Ui {
 
     fn close_dialog(&mut self, e: &mut Editor) {
         match self.dialog.take() {
+            Some(Dialog::Adjust(a)) if a.tool.is_some() => {}
             Some(Dialog::Adjust(a)) => {
                 e.adjust_cancel();
                 self.adjust_at.insert(a.kind, a.at);
@@ -2920,7 +2936,9 @@ impl Ui {
     /// The correction or filter being set shown on the canvas (the layer as it was, with Preview
     /// off).
     fn adjust_preview(&mut self, e: &mut Editor) {
-        if let Some(Dialog::Adjust(a)) = &self.dialog {
+        if let Some(Dialog::Adjust(a)) = &self.dialog
+            && a.tool.is_none()
+        {
             let change = a.change();
             e.adjust_show(a.preview.then_some(&change));
         }
@@ -3632,7 +3650,16 @@ impl Ui {
                             |p: f32, o: f32, len: f32| if len > 8.0 { (p - o - 4.0) / (len - 8.0) } else { 0.0 };
                         (along(x, r.x, r.w), 1.0 - along(y, r.y, r.h))
                     };
+                    let held = a.grab.is_some();
                     a.slide(id, t.clamp(0.0, 1.0), u.clamp(0.0, 1.0));
+                    // the gradient tool's node pulled well under the bar goes (as on its palette
+                    // bar; the pointer's height followed past the hit)
+                    if id == adjust::MAP_BAR {
+                        self.bar_y = if held { self.bar_y + dy } else { y };
+                        if self.bar_y > r.bottom() + palettes::GRADIENT_OFF {
+                            a.map_drop();
+                        }
+                    }
                 }
                 self.adjust_preview(e);
             }
