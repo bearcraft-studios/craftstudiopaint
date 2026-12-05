@@ -76,7 +76,8 @@ pub(crate) fn actions_block() -> String {
 
 /// What the next run says of the run before, from that run's log: none when it ended as it should
 /// (its last word on the app, closing or going to the background, came after its last action or
-/// stroke); else that it ended without closing, with its last [`ACTIONS_MOST`] actions as written.
+/// stroke, and no crash in native code is written in it); else that it ended without closing or
+/// crashed, with its last [`ACTIONS_MOST`] actions as written.
 pub(crate) fn run_before(log: &str) -> Option<String> {
     let action = format!(" {ACTION}: ");
     let mut last_app = None;
@@ -88,7 +89,9 @@ pub(crate) fn run_before(log: &str) -> Option<String> {
             last_doing = Some(i);
         }
     }
-    if log.trim().is_empty() || (last_app.is_some() && last_app >= last_doing) {
+    // (a crash in native code ended the run whatever its last word on the app was)
+    let native = log.lines().any(|l| l.contains(super::native::MARK));
+    if log.trim().is_empty() || (!native && last_app.is_some() && last_app >= last_doing) {
         return None;
     }
     let crashed = log.lines().any(|l| l.contains(" crash: panic: "));
@@ -100,7 +103,13 @@ pub(crate) fn run_before(log: &str) -> Option<String> {
         .collect();
     let from = done.len().saturating_sub(ACTIONS_MOST);
     done.drain(..from);
-    let how = if crashed { "crashed (its log has the panic)" } else { "ended without closing" };
+    let how = if native {
+        "crashed in native code (its log says where)"
+    } else if crashed {
+        "crashed (its log has the panic)"
+    } else {
+        "ended without closing"
+    };
     if done.is_empty() {
         return Some(format!("the run before {how}; nothing done in it was written"));
     }

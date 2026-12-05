@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 
 pub(crate) mod actions;
 pub(crate) mod device;
+pub(crate) mod native;
 pub(crate) mod slow_frames;
 pub(crate) mod stroke_lag;
 pub(crate) mod worst;
@@ -234,7 +235,16 @@ pub fn set_log_folder(dir: String) -> bool {
     match LogFile::open(&dir, LOG_FILE_MOST) {
         Ok(mut f) => {
             let now = unix_now_ms();
-            f.line(&format!("{} {} log, {} {} UTC", crate::APP_NAME, crate::core_version(), date(now), clock(now)));
+            f.line(&format!(
+                "{} {} log, {} {} UTC, on {}",
+                crate::APP_NAME,
+                crate::core_version(),
+                date(now),
+                clock(now),
+                native::system_said()
+            ));
+            // (a crash in native code writes itself into this file from here on)
+            native::watch(&f.file);
             // how the run before ended, read back from its log when it didn't close as it should
             if let Ok(before) = std::fs::read(dir.join(PREVIOUS_LOG_FILE))
                 && let Some(said) = actions::run_before(last_lines(&String::from_utf8_lossy(&before), RUN_BEFORE_READ))
