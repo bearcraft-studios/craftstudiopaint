@@ -81,8 +81,9 @@ fn a_pen_stroke_s_line_tells_its_brush_and_lag() {
         s.pointer(PointerEvent::new(1, phase, PointerKind::Pen, x, 400.0, 0.6, 0.0, s.now()));
     };
     let frame = || {
-        drop(s.shared.state.lock());
-        s.shared.frame_gathered();
+        let st = s.shared.state.lock();
+        s.shared.frame_gathered(&st);
+        drop(st);
         s.shared.frame_shown();
     };
     let t = Instant::now();

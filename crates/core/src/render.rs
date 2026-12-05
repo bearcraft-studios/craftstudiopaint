@@ -83,7 +83,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
             }
             st.editor.flush();
             st.drawn = crate::canvas_key(&st);
-            shared.frame_gathered();
+            shared.frame_gathered(&st);
             let surround = st.ui.theme().colours().surround;
             crate::draw(&st.editor, surround, r, &gpu.device, &gpu.queue, &view, (c.width, c.height))
         };

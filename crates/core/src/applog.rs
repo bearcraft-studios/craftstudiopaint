@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 
 pub(crate) mod actions;
 pub(crate) mod stroke_lag;
+pub(crate) mod worst;
 
 /// This run's log file, in the folder the app names.
 pub const LOG_FILE: &str = "craftstudiopaint.log";
@@ -276,6 +277,7 @@ pub fn share_log_failed() -> String {
 /// focus): the log says so (a run that ends after this ended as the system may end it).
 #[uniffi::export]
 pub fn log_app_in_background() {
+    worst::tell_worst(IN_BACKGROUND);
     tell("app", IN_BACKGROUND);
     log::logger().flush();
 }
@@ -283,6 +285,7 @@ pub fn log_app_in_background() {
 /// The app closes as it should: the log says so (the next run reads it as a run that ended well).
 #[uniffi::export]
 pub fn log_app_closed() {
+    worst::tell_worst(CLOSED);
     tell("app", CLOSED);
     log::logger().flush();
 }
@@ -291,6 +294,7 @@ pub fn log_app_closed() {
 /// made); whether it could.
 #[uniffi::export]
 pub fn write_log_to_share(to: String) -> bool {
+    worst::tell_worst("the log was shared");
     log::logger().flush();
     let Some(dir) = log_folder() else { return false };
     let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();

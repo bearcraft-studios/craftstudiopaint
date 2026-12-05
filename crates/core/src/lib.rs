@@ -168,6 +168,8 @@ pub(crate) struct Shared {
     started: Instant,
     /// The stroke under way's lag, for its log line (taken after `state`, never before).
     pub(crate) lag: Mutex<applog::stroke_lag::StrokeLag>,
+    /// The canvas frame on its way: when it was gathered and what it was of (taken after `state`).
+    frame: Mutex<Option<(f64, applog::worst::CanvasAbout)>>,
 }
 
 impl Shared {
@@ -177,14 +179,36 @@ impl Shared {
 
     /// A frame of the canvas is gathered (call with `state` held): the stroke's samples taken in
     /// so far are the ones it shows.
-    pub(crate) fn frame_gathered(&self) {
-        self.lag.lock().gathered(self.now());
+    pub(crate) fn frame_gathered(&self, st: &State) {
+        let now = self.now();
+        self.lag.lock().gathered(now);
+        let d = st.editor.document();
+        let about = applog::worst::CanvasAbout {
+            width: d.width,
+            height: d.height,
+            layers: d.layers.len(),
+            zoom: st.editor.zoom(),
+            stroking: st.editor.stroking(),
+        };
+        *self.frame.lock() = Some((now, about));
     }
 
     /// The frame gathered last is shown (presented): the stroke's lag takes it in, and a stroke
     /// that ended waiting on it is told.
     pub(crate) fn frame_shown(&self) {
-        let words = self.lag.lock().shown(self.now());
+        let now = self.now();
+        let frame = self.frame.lock().take();
+        if let Some((at, about)) = frame {
+            applog::worst::offer(((now - at) * 1000.0) as f32, || {
+                // the tool's names if the session can be read without waiting
+                let tool = self.state.try_lock().map(|st| {
+                    let tools = st.editor.tools();
+                    (tools.tool().map_or(String::new(), |t| t.name.clone()), tools.sub_tool().name.clone())
+                });
+                about.words(tool)
+            });
+        }
+        let words = self.lag.lock().shown(now);
         if let Some(w) = words {
             applog::tell("stroke", &w);
         }
@@ -277,7 +301,7 @@ impl Session {
     ) -> wgpu::CommandBuffer {
         let mut st = self.shared.state.lock();
         st.editor.flush();
-        self.shared.frame_gathered();
+        self.shared.frame_gathered(&st);
         let surround = st.ui.theme().colours().surround;
         draw(&st.editor, surround, renderer, device, queue, target, size)
     }
@@ -378,6 +402,7 @@ impl Session {
                 wake: Condvar::new(),
                 started: Instant::now(),
                 lag: Mutex::default(),
+                frame: Mutex::default(),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
