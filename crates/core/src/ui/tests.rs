@@ -4248,10 +4248,10 @@ fn view_grid_ruler_bar_settings_sets_the_grids_start_point_gap_and_divisions() {
     };
     let was = r.e.grid();
     r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
-    // the top left, the document's 10 mm as pixels at 72 dpi, four divisions; 689 x 444 px at 150 %
+    // the top left, a 100 px gap at any resolution (measured), four divisions; 689 x 444 px at 150 %
     let Some(Dialog::GridSettings(g)) = r.ui.dialog.clone() else { panic!("the grid settings") };
     assert_eq!((g.origin, g.divisions), (GridOrigin::TopLeft, 4));
-    assert_eq!(fields(&r), ["0", "0", "28.35", "4"]);
+    assert_eq!(fields(&r), ["0", "0", "100", "4"]);
     let (w, h) = r.ui.dialog.as_ref().expect("open").size();
     assert!((w * 1.5 - 689.0).abs() < 0.5 && (h * 1.5 - 444.0).abs() < 0.5, "{w} {h}");
     // Custom's point greyed until it is chosen
@@ -4280,7 +4280,7 @@ fn view_grid_ruler_bar_settings_sets_the_grids_start_point_gap_and_divisions() {
     assert!(r.ui.dialog.is_none());
     let g = r.e.grid();
     assert_eq!((g.origin, g.divisions, g.shown), (GridOrigin::Centre, 5, false));
-    assert!((g.step_px(72) - 90.0).abs() < 1e-3);
+    assert_eq!(g.gap, 90.0);
     assert!(!r.e.can_undo());
     // shown: main lines through the middle of the 1600 x 1200 canvas, divisions 18 px apart
     r.ui.act(&mut r.e, &mut r.t, Action::Grid);
@@ -4291,7 +4291,7 @@ fn view_grid_ruler_bar_settings_sets_the_grids_start_point_gap_and_divisions() {
     assert!(lines.iter().any(|l| l.down && l.main && (l.at - 80.0).abs() < 1e-2));
     assert!(lines.iter().any(|l| !l.down && l.main && (l.at - 60.0).abs() < 1e-2));
     assert!(!lines.iter().any(|l| l.at.abs() < 1e-2));
-    // opened again it shows what was set; an unchanged gap keeps its millimetres
+    // opened again it shows what was set, kept as it was
     r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
     assert_eq!(fields(&r)[2..], ["90", "5"]);
     r.click(Hit::Act(Action::DialogOk));

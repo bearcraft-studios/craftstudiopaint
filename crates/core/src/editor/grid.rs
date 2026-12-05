@@ -5,8 +5,6 @@ use craftstudiopaint_engine::geom::Vec2;
 
 use super::Editor;
 
-/// Millimetres in an inch.
-pub const MM_PER_INCH: f32 = 25.4;
 /// Most lines drawn along one side, however large the canvas.
 const MOST_LINES: u32 = 4096;
 /// Most divisions of a main square's side (ours: not measured).
@@ -38,13 +36,13 @@ impl GridOrigin {
     ];
 }
 
-/// A document's grid: shown or not, its size and divisions (10.00 mm and 4 at first) and where it
-/// starts.
+/// A document's grid: shown or not, its gap and divisions (100 px and 4 at first, at any resolution:
+/// measured) and where it starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
     pub shown: bool,
-    /// A main square's side in millimetres.
-    pub size_mm: f32,
+    /// A main square's side in canvas pixels.
+    pub gap: f32,
     /// The parts each main square's side is divided into.
     pub divisions: u32,
     pub origin: GridOrigin,
@@ -54,7 +52,7 @@ pub struct Grid {
 
 impl Default for Grid {
     fn default() -> Grid {
-        Grid { shown: false, size_mm: 10.0, divisions: 4, origin: GridOrigin::TopLeft, custom: (0.0, 0.0) }
+        Grid { shown: false, gap: 100.0, divisions: 4, origin: GridOrigin::TopLeft, custom: (0.0, 0.0) }
     }
 }
 
@@ -76,11 +74,6 @@ pub(crate) struct GridOn {
 }
 
 impl Grid {
-    /// A main square's side in canvas pixels at `dpi`.
-    pub fn step_px(&self, dpi: u32) -> f32 {
-        self.size_mm * dpi.max(1) as f32 / MM_PER_INCH
-    }
-
     /// The start point on a `width` x `height` canvas, in canvas pixels.
     pub fn start(&self, width: u32, height: u32) -> (f32, f32) {
         let (w, h) = (width as f32, height as f32);
@@ -94,11 +87,11 @@ impl Grid {
         }
     }
 
-    /// The lines over a `width` x `height` canvas at `dpi`, both ways from the start point to the
+    /// The lines over a `width` x `height` canvas, both ways from the start point to the
     /// canvas's edges. Lines closer than `min_gap` canvas pixels are left out: the divisions
     /// first, then the main lines too.
-    pub fn lines(&self, width: u32, height: u32, dpi: u32, min_gap: f32) -> Vec<GridLine> {
-        let step = self.step_px(dpi);
+    pub fn lines(&self, width: u32, height: u32, min_gap: f32) -> Vec<GridLine> {
+        let step = self.gap;
         let parts = self.divisions.max(1);
         let sub = step / parts as f32;
         if !step.is_finite() || step <= 0.0 {
@@ -128,7 +121,7 @@ impl Grid {
     }
 
     /// Where a stroke snapping to the grid (View › Snap › Snap to grid, measured) goes for canvas
-    /// point `p` on a `width` x `height` canvas at `dpi`, from the line `on` (none at its first
+    /// point `p` on a `width` x `height` canvas, from the line `on` (none at its first
     /// point): the line it is on next, the crossing it turns at first when it changes lines, and
     /// its point on that line.
     ///
@@ -142,11 +135,10 @@ impl Grid {
         &self,
         width: u32,
         height: u32,
-        dpi: u32,
         on: Option<GridOn>,
         p: Vec2,
     ) -> Option<(GridOn, Option<Vec2>, Vec2)> {
-        let gap = self.step_px(dpi) / self.divisions.max(1) as f32;
+        let gap = self.gap / self.divisions.max(1) as f32;
         if !(gap.is_finite() && gap > 0.0 && p.x.is_finite() && p.y.is_finite()) {
             return None;
         }
@@ -181,14 +173,14 @@ impl Editor {
     }
 
     /// Takes the grid's settings (View › Grid/Ruler Bar Settings...), shown or hidden as it was;
-    /// the document itself is untouched. A size that isn't a positive number is left as it was.
+    /// the document itself is untouched. A gap that isn't a positive number is left as it was.
     pub fn set_grid(&mut self, g: Grid) {
-        let size_mm = if g.size_mm.is_finite() && g.size_mm > 0.0 { g.size_mm } else { self.grid.size_mm };
+        let gap = if g.gap.is_finite() && g.gap > 0.0 { g.gap } else { self.grid.gap };
         let side = craftstudiopaint_engine::document::MAX_SIDE as f32;
         let clean = |v: f32| if v.is_finite() { v.clamp(-side, side) } else { 0.0 };
         self.grid = Grid {
             shown: self.grid.shown,
-            size_mm,
+            gap,
             divisions: g.divisions.clamp(1, MOST_DIVISIONS),
             origin: g.origin,
             custom: (clean(g.custom.0), clean(g.custom.1)),
@@ -209,7 +201,7 @@ impl Editor {
             return Vec::new();
         }
         let (w, h) = self.canvas_size();
-        self.grid.lines(w, h, self.document().dpi, min_gap)
+        self.grid.lines(w, h, min_gap)
     }
 
     /// Whether strokes snap to the grid (View › Snap › Snap to grid, off at first); only while the
@@ -231,7 +223,7 @@ impl Editor {
         let m = self.to_screen();
         let back = m.inverse()?;
         let (w, h) = self.canvas_size();
-        let (line, turn, p) = self.grid.snap(w, h, self.document().dpi, on, back.apply(at))?;
+        let (line, turn, p) = self.grid.snap(w, h, on, back.apply(at))?;
         Some((line, turn.map(|c| m.apply(c)), m.apply(p)))
     }
 }
@@ -266,9 +258,9 @@ mod tests {
         (-2i32..=2).any(|dy| (-2i32..=2).any(|dx| px.pixel((x as i32 + dx) as u32, (y as i32 + dy) as u32)[3] > 0))
     }
 
-    /// The grid of the measuring run: 100 px main squares in four, a line every 25 px (at 72 dpi).
-    fn every_25() -> Grid {
-        Grid { size_mm: 100.0 * MM_PER_INCH / 72.0, ..Grid::default() }
+    /// A grid of 28.35 px main squares in four (the manual's 10 mm at 72 dpi).
+    fn mm10() -> Grid {
+        Grid { gap: 10.0 * 72.0 / 25.4, ..Grid::default() }
     }
 
     /// The path of a stroke snapped to `g` on a 1200 x 800 canvas, its pen led along `pts` 3 px at
@@ -286,7 +278,7 @@ mod tests {
         let mut on = None;
         let mut path: Vec<(f32, f32)> = Vec::new();
         for (x, y) in pen {
-            let (line, turn, q) = g.snap(1200, 800, 72, on, Vec2::new(x, y)).expect("a gap");
+            let (line, turn, q) = g.snap(1200, 800, on, Vec2::new(x, y)).expect("a gap");
             on = Some(line);
             path.extend(turn.map(|c| (c.x, c.y)));
             path.push((q.x, q.y));
@@ -314,7 +306,8 @@ mod tests {
 
     #[test]
     fn strokes_snapping_to_the_grid_come_out_as_measured_staircases() {
-        let g = every_25();
+        // the default grid, as on the measuring run: 100 px main squares in four, a line every 25 px
+        let g = Grid::default();
         // a 12 degree slope: along y 350 from the start's tie, a step down at the down line
         // nearest where the pen passed half way, each time (measured)
         assert_eq!(
@@ -390,8 +383,8 @@ mod tests {
         );
         assert_eq!(staircase(&g, &[(510.0, -220.0), (520.0, 20.0)]).last(), Some(&(525.0, 20.0)));
         // no gap, no snapping
-        let flat = Grid { size_mm: 0.0, ..g };
-        assert!(flat.snap(1200, 800, 72, None, Vec2::new(5.0, 5.0)).is_none());
+        let flat = Grid { gap: 0.0, ..g };
+        assert!(flat.snap(1200, 800, None, Vec2::new(5.0, 5.0)).is_none());
     }
 
     #[test]
@@ -399,7 +392,7 @@ mod tests {
         let mut e = editor();
         assert!(!e.snap_grid());
         // a line every 100 px
-        e.set_grid(Grid { size_mm: 100.0 * MM_PER_INCH / 72.0, divisions: 1, ..Grid::default() });
+        e.set_grid(Grid { divisions: 1, ..Grid::default() });
         let m = e.to_screen();
         let pen: Vec<Vec2> =
             (0..=100).map(|k| m.apply(Vec2::new(110.0 + 2.8 * k as f32, 130.0 + 0.6 * k as f32))).collect();
@@ -426,13 +419,29 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_is_ten_millimetres_in_four_parts_from_the_top_left_corner() {
+    fn the_grid_is_100_px_in_four_parts_from_the_top_left_corner_at_any_resolution() {
         let g = Grid::default();
         assert!(!g.shown);
-        assert!((g.step_px(72) - 28.346).abs() < 1e-3);
-        assert!((g.step_px(350) - 137.795).abs() < 1e-3);
-        // 100 x 60 at 72 dpi: a division every 7.087 px, every fourth a main line
-        let lines = g.lines(100, 60, 72, 1.0);
+        assert_eq!((g.gap, g.divisions, g.origin), (100.0, 4, GridOrigin::TopLeft));
+        // 250 x 60: a division every 25 px, every fourth a main line
+        let lines = g.lines(250, 60, 1.0);
+        let down: Vec<_> = lines.iter().filter(|l| l.down).map(|l| (l.at, l.main)).collect();
+        let across: Vec<_> = lines.iter().filter(|l| !l.down).map(|l| (l.at, l.main)).collect();
+        assert_eq!(down.len(), 11);
+        assert_eq!(
+            &down[..6],
+            [(0.0, true), (25.0, false), (50.0, false), (75.0, false), (100.0, true), (125.0, false)]
+        );
+        assert_eq!(across, [(0.0, true), (25.0, false), (50.0, false)]);
+        // the same 25 px on a 350 dpi document as on a 72 dpi one (measured: 100 px at both)
+        for dpi in [72, 350] {
+            let mut e = Editor::new(Document::new(250, 60, dpi));
+            e.set_grid_shown(true);
+            assert_eq!(e.grid_lines(1.0), lines, "{dpi}");
+        }
+        // the manual's 10 mm at 72 dpi, set as 28.35 px: a division every 7.087 px
+        let g = mm10();
+        let lines = g.lines(100, 60, 1.0);
         let down: Vec<_> = lines.iter().filter(|l| l.down).collect();
         let across: Vec<_> = lines.iter().filter(|l| !l.down).collect();
         assert_eq!((down.len(), across.len()), (15, 9));
@@ -445,24 +454,24 @@ mod tests {
 
     #[test]
     fn crowded_lines_are_left_out_divisions_first() {
-        let g = Grid::default();
+        let g = mm10();
         // divisions 7.09 px apart: kept at a 7 px gap, dropped at 8 (main lines alone, all main)
-        assert_eq!(g.lines(100, 100, 72, 7.0).len(), 30);
-        let mains = g.lines(100, 100, 72, 8.0);
+        assert_eq!(g.lines(100, 100, 7.0).len(), 30);
+        let mains = g.lines(100, 100, 8.0);
         assert_eq!(mains.len(), 8);
         assert!(mains.iter().all(|l| l.main));
         // main lines 28.35 px apart: none at a 30 px gap
-        assert!(g.lines(100, 100, 72, 30.0).is_empty());
+        assert!(g.lines(100, 100, 30.0).is_empty());
         // a huge canvas at a tiny gap stays bounded
-        assert!(g.lines(1_000_000, 10, 72, 0.0).len() <= 2 * (MOST_LINES as usize + 1));
+        assert!(g.lines(1_000_000, 10, 0.0).len() <= 2 * (MOST_LINES as usize + 1));
     }
 
     #[test]
     fn the_grid_runs_both_ways_from_its_start_point() {
         // 100 x 60 at 72 dpi, divisions 7.087 px apart
         let at = |o: GridOrigin, custom: (f32, f32)| {
-            let g = Grid { origin: o, custom, ..Grid::default() };
-            let lines = g.lines(100, 60, 72, 1.0);
+            let g = Grid { origin: o, custom, ..mm10() };
+            let lines = g.lines(100, 60, 1.0);
             let main =
                 |down: bool| -> Vec<f32> { lines.iter().filter(|l| l.down == down && l.main).map(|l| l.at).collect() };
             let all = lines.iter().filter(|l| l.down).count();
@@ -497,7 +506,7 @@ mod tests {
         );
         // far off the canvas stays bounded
         let g = Grid { origin: GridOrigin::Custom, custom: (-1.0e9, f32::NAN), ..Grid::default() };
-        assert!(g.lines(1_000_000, 10, 72, 0.0).len() <= 2 * (MOST_LINES as usize + 1));
+        assert!(g.lines(1_000_000, 10, 0.0).len() <= 2 * (MOST_LINES as usize + 1));
     }
 
     #[test]
@@ -507,19 +516,19 @@ mod tests {
         let rev = e.revision();
         e.set_grid(Grid {
             shown: false,
-            size_mm: 100.0 * 25.4 / 72.0,
+            gap: 150.0,
             divisions: 0,
             origin: GridOrigin::Centre,
             custom: (f32::INFINITY, 5.0),
         });
         let g = e.grid();
         assert!(g.shown && e.revision() != rev && !e.can_undo());
-        assert!((g.step_px(72) - 100.0).abs() < 1e-3);
+        assert_eq!(g.gap, 150.0);
         assert_eq!((g.divisions, g.origin, g.custom), (1, GridOrigin::Centre, (0.0, 5.0)));
-        e.set_grid(Grid { size_mm: f32::NAN, divisions: 1000, ..g });
-        assert_eq!((e.grid().size_mm, e.grid().divisions), (g.size_mm, MOST_DIVISIONS));
+        e.set_grid(Grid { gap: f32::NAN, divisions: 1000, ..g });
+        assert_eq!((e.grid().gap, e.grid().divisions), (g.gap, MOST_DIVISIONS));
         // 400 x 300 from its middle, a line every 100 px: x 0, 100 ... and y 50, 150, 250
-        e.set_grid(Grid { divisions: 1, ..g });
+        e.set_grid(Grid { gap: 100.0, divisions: 1, ..g });
         let m = e.to_screen();
         let back = m.inverse().unwrap();
         let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
@@ -543,8 +552,8 @@ mod tests {
         assert!(e.grid().shown && e.revision() != rev);
         assert!(!e.can_undo());
         let lines = e.grid_lines(1.0);
-        assert_eq!(lines.iter().filter(|l| l.down).count(), 43);
-        assert_eq!(lines.iter().filter(|l| l.down && l.main).count(), 11);
+        assert_eq!(lines.iter().filter(|l| l.down).count(), 13);
+        assert_eq!(lines.iter().filter(|l| l.down && l.main).count(), 4);
         e.set_grid_shown(false);
         assert!(e.grid_lines(1.0).is_empty());
     }

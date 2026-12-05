@@ -10,7 +10,7 @@ use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
 use super::icons::Icon;
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
-use crate::editor::grid::{Grid, GridOrigin, MM_PER_INCH, MOST_DIVISIONS};
+use crate::editor::grid::{Grid, GridOrigin, MOST_DIVISIONS};
 use crate::files::{ExportOptions, ExpressionColour, OutputSize};
 use crate::spaces::{lab, lab_hex};
 
@@ -840,20 +840,14 @@ pub struct GridSettings {
 }
 
 impl GridSettings {
-    /// A document's grid at `dpi`, in pixels.
-    pub fn of(g: Grid, dpi: u32) -> GridSettings {
-        GridSettings { origin: g.origin, custom: g.custom, gap: g.step_px(dpi), divisions: g.divisions }
+    /// A document's grid.
+    pub fn of(g: Grid) -> GridSettings {
+        GridSettings { origin: g.origin, custom: g.custom, gap: g.gap, divisions: g.divisions }
     }
 
-    /// `was` with these settings, the gap back in millimetres at `dpi` (an unchanged gap keeps its
-    /// millimetres exactly).
-    pub fn grid(&self, was: Grid, dpi: u32) -> Grid {
-        let size_mm = if (self.gap - was.step_px(dpi)).abs() < 1e-4 {
-            was.size_mm
-        } else {
-            self.gap * MM_PER_INCH / dpi.max(1) as f32
-        };
-        Grid { size_mm, divisions: self.divisions, origin: self.origin, custom: self.custom, ..was }
+    /// `was` with these settings.
+    pub fn grid(&self, was: Grid) -> Grid {
+        Grid { gap: self.gap, divisions: self.divisions, origin: self.origin, custom: self.custom, ..was }
     }
 }
 

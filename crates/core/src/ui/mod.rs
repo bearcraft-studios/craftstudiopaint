@@ -2318,7 +2318,7 @@ impl Ui {
                 }
             }
             Action::GridSettings => {
-                self.dialog = Some(Dialog::GridSettings(dialog::GridSettings::of(e.grid(), e.document().dpi)));
+                self.dialog = Some(Dialog::GridSettings(dialog::GridSettings::of(e.grid())));
             }
             Action::DivideEqually => {
                 if e.document().frame_folder_of(e.layer()).is_some() {
@@ -3012,7 +3012,7 @@ impl Ui {
             Dialog::CanvasSize(c) => {
                 e.resize_canvas(c.width, c.height, (c.anchor % 3, c.anchor / 3));
             }
-            Dialog::GridSettings(d) => e.set_grid(d.grid(e.grid(), e.document().dpi)),
+            Dialog::GridSettings(d) => e.set_grid(d.grid(e.grid())),
             Dialog::DivideEqually(d) => {
                 e.divide_frames_equally(if d.cols_on { d.cols } else { 1 }, if d.rows_on { d.rows } else { 1 }, d.mode);
             }
