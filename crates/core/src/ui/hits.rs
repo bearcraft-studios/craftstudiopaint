@@ -230,6 +230,8 @@ pub enum Action {
     HistoryToSet,
     /// The colour history's menu: the history emptied.
     ClearHistory,
+    /// Edit › Pick screen color: the next press picks the colour the window shows under it.
+    PickScreenColour,
     /// The Edit color sets dialog, and its buttons.
     ColourSetsDialog,
     ColourSetsNew,

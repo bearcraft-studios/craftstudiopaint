@@ -793,6 +793,21 @@ impl Editor {
         Some(un(r) << 16 | un(g) << 8 | un(b))
     }
 
+    /// The colour (`0xRRGGBB`) the window shows at screen point `at` when the canvas is laid over
+    /// `behind`: its pixel there over that colour; none off the canvas.
+    pub fn colour_shown(&mut self, at: Vec2, behind: u32) -> Option<u32> {
+        let p = self.screen_to_canvas(at)?;
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return None;
+        }
+        self.flush();
+        let px = self.composite.picture().pixel(p.x as u32, p.y as u32);
+        let k = 255 - u32::from(px[3]);
+        let mix = |c: u8, s: u32| ((u32::from(c) * 255 + ((behind >> s) & 0xFF) * k + 127) / 255).min(255) << s;
+        Some(mix(px[0], 16) | mix(px[1], 8) | mix(px[2], 0))
+    }
+
     /// A new document in place of this one: its history gone, its top layer chosen, the view
     /// fitted again; the tools and colours stay.
     pub fn replace_document(&mut self, document: Document) {

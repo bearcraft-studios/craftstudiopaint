@@ -281,7 +281,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             sep(),
             off_sub("Clear work history(M)"),
             sep(),
-            off("Pick screen color(X)...", ""),
+            item("Pick screen color(X)...", "", Action::PickScreenColour, true),
             off("Hide windows and pick screen color(Y)...", ""),
         ],
         // the Story menu (measured; pages aren't built: every line greyed)

@@ -236,7 +236,46 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     {
         super::tips::draw(&mut out, ui.area, t.x, t.y, &text);
     }
+    if let Some(sp) = ui.screen_pick.as_mut() {
+        let (x, y) = sp.at;
+        sp.colour = super::draw::colour_at(&out.shapes, x, y, sp.canvas.unwrap_or(th.surround));
+        screen_pick_box(&mut out, ui.area, *sp);
+        // the window takes every press while picking
+        out.hit(ui.area, Hit::Block);
+    }
     out
+}
+
+/// Pick screen color's box (measured at 150 %: 225 x 105 px, no rim, its corner 20 px right of
+/// and below the pointer): a black 30 px band with the command's name, the colour under the
+/// pointer 45 px, a black 30 px band with its numbers, both in white.
+pub(crate) const PICK_BOX_W: f32 = 150.0;
+const PICK_BOX_BAND: f32 = 20.0;
+const PICK_BOX_SWATCH: f32 = 30.0;
+pub(crate) const PICK_BOX_GAP: f32 = 20.0 / 1.5;
+
+fn screen_pick_box(out: &mut Out, area: R, sp: super::ScreenPick) {
+    let h = 2.0 * PICK_BOX_BAND + PICK_BOX_SWATCH;
+    let (px, py) = sp.at;
+    // past the window's right or bottom edge it shows on the pointer's other side (ours)
+    let mut x = px + PICK_BOX_GAP;
+    if x + PICK_BOX_W > area.right() {
+        x = px - PICK_BOX_GAP - PICK_BOX_W;
+    }
+    let mut y = py + PICK_BOX_GAP;
+    if y + h > area.bottom() {
+        y = py - PICK_BOX_GAP - h;
+    }
+    let (top, rest) = R::new(x, y, PICK_BOX_W, h).split_top(PICK_BOX_BAND);
+    let (swatch, foot) = rest.split_top(PICK_BOX_SWATCH);
+    let c = sp.colour;
+    out.rect(top, 0x000000);
+    out.rect(swatch, c);
+    out.rect(foot, 0x000000);
+    let text = |r: R| R::new(r.x + 5.0, r.y, r.w - 10.0, r.h);
+    out.text(text(top), "Pick screen color", layout::TEXT, 0xFFFFFF, Align::Left);
+    let numbers = format!("R={:3} G={:3} B={:3}", (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+    out.text(text(foot), numbers, layout::TEXT, 0xFFFFFF, Align::Left);
 }
 
 /// The lines of menu `m` (a menu bar menu, the save button's list, the menu button's list).

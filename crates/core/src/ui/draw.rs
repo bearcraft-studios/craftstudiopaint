@@ -346,6 +346,66 @@ impl Out {
     }
 }
 
+/// The colour `0xRRGGBB` `shapes` paint at (x, y), laid in order over `under` (what shows beneath
+/// them there). Lettering, icons and pictures are passed over: what is under them counts.
+pub fn colour_at(shapes: &[Shape], x: f32, y: f32, under: u32) -> u32 {
+    let over = |dst: u32, argb: u32| -> u32 {
+        let a = argb >> 24;
+        let mix = |s: u32| {
+            let (c, d) = ((argb >> s) & 0xFF, (dst >> s) & 0xFF);
+            ((c * a + d * (255 - a) + 127) / 255) << s
+        };
+        mix(16) | mix(8) | mix(0)
+    };
+    let mut clips: Vec<R> = Vec::new();
+    let mut out = under & 0xFF_FFFF;
+    for s in shapes {
+        let inside = clips.last().is_none_or(|c| c.contains(x, y));
+        let paint = match *s {
+            Shape::Clip { x: cx, y: cy, w, h } => {
+                clips.push(R::new(cx, cy, w, h));
+                None
+            }
+            Shape::Unclip => {
+                clips.pop();
+                None
+            }
+            _ if !inside => None,
+            Shape::Rect { x: rx, y: ry, w, h, colour, radius } => {
+                // a rounded corner leaves out what lies past its circle
+                let k = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+                let (qx, qy) = ((x - rx - k).min(rx + w - k - x), (y - ry - k).min(ry + h - k - y));
+                let corner = qx < 0.0 && qy < 0.0 && qx.hypot(qy) > k;
+                (R::new(rx, ry, w, h).contains(x, y) && !corner).then_some(colour)
+            }
+            Shape::Outline { x: rx, y: ry, w, h, colour, width, .. } => {
+                let r = R::new(rx, ry, w, h);
+                (r.contains(x, y) && !r.inset(width).contains(x, y)).then_some(colour)
+            }
+            Shape::Line { x0, y0, x1, y1, colour, width } => {
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 > 0.0 { (((x - x0) * dx + (y - y0) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                ((x - x0 - t * dx).hypot(y - y0 - t * dy) <= width / 2.0).then_some(colour)
+            }
+            Shape::Disc { x: cx, y: cy, r, colour } => ((x - cx).hypot(y - cy) <= r).then_some(colour),
+            Shape::Ring { x: cx, y: cy, r, colour, width } => {
+                (((x - cx).hypot(y - cy) - r).abs() <= width / 2.0).then_some(colour)
+            }
+            Shape::Checker { x: rx, y: ry, w, h, cell, a, b } => R::new(rx, ry, w, h).contains(x, y).then(|| {
+                let c = cell.max(1e-3);
+                let (i, j) = (((x - rx) / c) as i64, ((y - ry) / c) as i64);
+                if (i + j) % 2 == 0 { a } else { b }
+            }),
+            Shape::Text { .. } | Shape::TextUp { .. } | Shape::Glyph { .. } | Shape::Image { .. } => None,
+        };
+        if let Some(c) = paint {
+            out = over(out, c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +427,31 @@ mod tests {
         assert_eq!(out.shapes.last(), Some(&Shape::Unclip));
         assert_eq!(Out::hit_at(&out.hits, 20.0, 30.0).map(|h| h.1), Some(Hit::Block));
         assert_eq!(Out::hit_at(&out.hits, 60.0, 30.0), None);
+    }
+
+    #[test]
+    fn the_colour_shown_is_read_from_the_shapes_in_order() {
+        let mut out = Out::default();
+        out.rect(R::new(0.0, 0.0, 100.0, 100.0), 0x202020);
+        out.round(R::new(10.0, 10.0, 40.0, 40.0), 0xFF0000, 10.0);
+        out.text(R::new(10.0, 10.0, 40.0, 40.0), "A", 12.0, 0xFFFFFF, Align::Left);
+        out.clip(R::new(60.0, 0.0, 40.0, 50.0));
+        out.rect(R::new(50.0, 0.0, 50.0, 100.0), 0x00FF00);
+        out.unclip();
+        out.rect_a(R::new(0.0, 60.0, 50.0, 40.0), 0x8000_00FF, 0.0);
+        out.disc(80.0, 80.0, 5.0, 0xFFFFFF);
+        let at = |x, y| colour_at(&out.shapes, x, y, 0x123456);
+        assert_eq!(at(200.0, 200.0), 0x123456);
+        assert_eq!(at(5.0, 5.0), 0x202020);
+        // the rounded rectangle's middle (its letter passed over), and its corner left out
+        assert_eq!(at(30.0, 30.0), 0xFF0000);
+        assert_eq!(at(11.0, 11.0), 0x202020);
+        // the green cut to its clip
+        assert_eq!(at(70.0, 20.0), 0x00FF00);
+        assert_eq!(at(55.0, 20.0), 0x202020);
+        assert_eq!(at(70.0, 70.0), 0x202020);
+        // half-see-through blue over the grey, a disc over all
+        assert_eq!(at(20.0, 70.0), 0x101090);
+        assert_eq!(at(80.0, 80.0), 0xFFFFFF);
     }
 }

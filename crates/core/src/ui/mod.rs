@@ -243,6 +243,15 @@ pub(crate) struct Press {
     under: Option<ScrollId>,
 }
 
+/// Edit › Pick screen color under way: where the pointer is (units), the canvas's colour shown
+/// there (none off the canvas), and the colour the window shows there as last drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ScreenPick {
+    pub at: (f32, f32),
+    pub canvas: Option<u32>,
+    pub colour: u32,
+}
+
 /// An open dropdown list.
 #[derive(Clone, Debug)]
 pub(crate) struct Popup {
@@ -438,6 +447,10 @@ pub struct Ui {
     pub(crate) tip: Option<tips::Tip>,
     clock: f64,
     pub(crate) tip_shown: bool,
+    /// Edit › Pick screen color under way.
+    pub(crate) screen_pick: Option<ScreenPick>,
+    /// Where the pointer was last (units).
+    pointer_at: (f32, f32),
 }
 
 /// How soon a second press makes a double press, seconds.
@@ -469,6 +482,8 @@ impl Ui {
             tip: None,
             clock: 0.0,
             tip_shown: false,
+            screen_pick: None,
+            pointer_at: (0.0, 0.0),
             last_thumb: None,
             mode_sub: 0,
             comic_group: 0,
@@ -1140,6 +1155,31 @@ impl Ui {
         if ev.time.is_finite() {
             self.now = ev.time;
         }
+        self.pointer_at = (x, y);
+        // Pick screen color takes every press: the colour under it becomes the colour drawn with
+        // and the picking ends (measured); a finger dragged shows the colour under it
+        if self.screen_pick.is_some() {
+            self.screen_pick_follow(e, ev.x, ev.y);
+            if ev.phase == Phase::Down && self.press.is_none() {
+                self.relayout(e, t);
+                if let Some(sp) = self.screen_pick.take() {
+                    self.set_colour(e, Rgba::from_rgb_hex(sp.colour));
+                }
+                // its lift goes nowhere
+                let start = (x, y);
+                self.press = Some(Press {
+                    id: ev.id,
+                    hit: Hit::Block,
+                    rect: R::new(x, y, 0.0, 0.0),
+                    start,
+                    last: start,
+                    scrolling: None,
+                    under: None,
+                });
+            }
+            self.bump();
+            return true;
+        }
         match ev.phase {
             Phase::Down => {
                 // a press puts the tooltip away until the pointer leaves that button
@@ -1339,6 +1379,16 @@ impl Ui {
     pub fn hover(&mut self, e: &mut Editor, x: f32, y: f32) {
         let (sx, sy) = (x, y);
         let (x, y) = (x / self.density, y / self.density);
+        if !(x.is_finite() && y.is_finite()) {
+            return;
+        }
+        self.pointer_at = (x, y);
+        if self.screen_pick.is_some() {
+            // the box follows the pointer, showing the colour under it
+            self.screen_pick_follow(e, sx, sy);
+            self.bump();
+            return;
+        }
         let now = draw::Out::hit_at(&self.hits, x, y).map(|h| h.1);
         let on_canvas = now.is_none() || now == Some(Hit::Field(FieldId::CanvasText));
         e.hover_at(on_canvas.then_some(Vec2::new(sx, sy)));
@@ -1425,6 +1475,14 @@ impl Ui {
 
     fn key_event(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let k = key.to_ascii_uppercase();
+        // Pick screen color: Esc calls it off (ours), other keys wait
+        if self.screen_pick.is_some() {
+            if k == "ESCAPE" {
+                self.screen_pick = None;
+                self.bump();
+            }
+            return true;
+        }
         // the Sub View's image list closes on Esc (measured)
         if k == "ESCAPE" && self.sub_view.list_open {
             self.sub_view.list_open = false;
@@ -2685,6 +2743,13 @@ impl Ui {
             Action::ClearHistory => {
                 e.edit_colours(|c, _| c.clear_history());
             }
+            Action::PickScreenColour => {
+                self.screen_pick = Some(ScreenPick::default());
+                self.tip = None;
+                self.tip_shown = false;
+                let (x, y) = self.pointer_at;
+                self.screen_pick_follow(e, x * self.density, y * self.density);
+            }
             Action::ColourSetsDialog => {
                 self.dialog = Some(Dialog::ColourSets(dialog::ColourSets { colours: e.colours().clone(), drag: None }));
             }
@@ -3485,6 +3550,21 @@ impl Ui {
             self.hue = h;
         }
         e.set_colour(c);
+    }
+
+    /// Pick screen color's pointer at screen pixels (`sx`, `sy`): the canvas's colour shown there
+    /// (over the window's surround), the interface's over it added as the frame is drawn.
+    fn screen_pick_follow(&mut self, e: &mut Editor, sx: f32, sy: f32) {
+        let behind = self.theme.colours().surround & 0xFF_FFFF;
+        let canvas = if self.canvas_rect().contains(sx / self.density, sy / self.density) {
+            e.colour_shown(Vec2::new(sx, sy), behind)
+        } else {
+            None
+        };
+        if let Some(sp) = self.screen_pick.as_mut() {
+            sp.at = (sx / self.density, sy / self.density);
+            sp.canvas = canvas;
+        }
     }
 
     // ---- dragging ----

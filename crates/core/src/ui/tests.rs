@@ -4031,3 +4031,53 @@ fn the_layer_palette_shows_the_results_empty_row_over_the_source_while_lines_and
     r.click(Hit::Act(Action::DialogCancel));
     assert_eq!(r.rect(Hit::LayerRow(id)).y, before.y);
 }
+
+#[test]
+fn pick_screen_color_shows_its_box_and_one_press_picks_as_measured() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::MenuTitle(1));
+    let items = build::menu_items(&r.ui, &r.e, 1);
+    let i = items.iter().position(|it| it.label == "Pick screen color(X)...").expect("pick screen") as u8;
+    assert!(items[i as usize].enabled);
+    r.click(Hit::MenuItem(i, None));
+    assert!(r.ui.screen_pick.is_some() && r.ui.menu.is_none());
+    // over a colour set's tile: the box 20 px right of and below the pointer, its middle that colour
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    let tile = r.rect(Hit::Swatch(3));
+    let want = r.e.colours().set().map(|s| s.colours[3]).expect("a set") & 0xFF_FFFF;
+    let (x, y) = (tile.x + tile.w / 2.0, tile.y + tile.h / 2.0);
+    r.ui.hover(&mut r.e, x, y);
+    let f = r.frame();
+    let g = build::PICK_BOX_GAP;
+    let boxed = |c: u32| {
+        f.shapes.iter().any(|s| {
+            matches!(*s, Shape::Rect { x: bx, y: by, w, h, colour, .. }
+                if (bx - x - g).abs() < 0.01 && (by - y - g - 20.0).abs() < 0.01
+                    && w == build::PICK_BOX_W && h == 30.0 && colour == 0xFF00_0000 | c)
+        })
+    };
+    assert!(boxed(want), "the tile's colour {want:06X} in the box");
+    let numbers = format!("R={:3} G={:3} B={:3}", want >> 16, (want >> 8) & 0xFF, want & 0xFF);
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if *text == numbers)));
+    // the canvas's paper shows white; the press there picks it and ends the picking, drawing nothing
+    let c = r.ui.canvas_rect();
+    let (cx, cy) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
+    r.ui.hover(&mut r.e, cx, cy);
+    r.frame();
+    assert_eq!(r.ui.screen_pick.map(|s| s.colour), Some(0xFFFFFF));
+    r.ui.hover(&mut r.e, x, y);
+    assert!(r.click_at(x, y));
+    assert!(r.ui.screen_pick.is_none() && !r.e.can_undo());
+    assert_eq!(r.e.colour().rgb_hex(), want);
+    assert_eq!(r.e.colours().set().map(|s| s.colours[3] & 0xFF_FFFF), Some(want));
+    // near the window's right and bottom it shows on the pointer's other side (ours); Esc ends it
+    r.click(Hit::MenuTitle(1));
+    r.click(Hit::MenuItem(i, None));
+    r.ui.hover(&mut r.e, 1700.0, 1010.0);
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(*s, Shape::Rect { x: bx, w, .. }
+        if w == build::PICK_BOX_W && (bx - (1700.0 - g - w)).abs() < 0.01)));
+    assert!(r.ui.key(&mut r.e, &mut r.t, "Escape", false, false, false));
+    assert!(r.ui.screen_pick.is_none());
+    assert_eq!(r.e.colour().rgb_hex(), want);
+}
