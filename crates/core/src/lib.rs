@@ -25,6 +25,7 @@ pub mod layers;
 pub mod panels;
 pub mod pdf;
 pub mod prefs;
+pub mod saving;
 pub mod settings;
 pub mod spaces;
 pub mod subview;

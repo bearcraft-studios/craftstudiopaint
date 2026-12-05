@@ -421,15 +421,9 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
     }
 }
 
-/// Writes `bytes` whole: to a file beside the target, then over it.
+/// Writes `bytes` whole (the core's way: a file beside the target, synced, then over it).
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".partial");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    craftstudiopaint_core::saving::write_whole(path, bytes)
 }
 
 fn file_name(path: &Path) -> String {

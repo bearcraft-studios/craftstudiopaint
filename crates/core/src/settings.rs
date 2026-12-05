@@ -26,30 +26,22 @@ pub const FILE: &str = "settings.json";
 /// The version written.
 const VERSION: u64 = 1;
 
-/// Writes `bytes` to `path` whole: into a file beside it first, then over it, so that a write cut
-/// short leaves the old file as it was.
-pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".saving");
-    let beside = std::path::PathBuf::from(beside);
-    let written = (|| {
-        let mut f = std::fs::File::create(&beside)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&beside, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    written
-}
+/// A settings file that couldn't be read, kept beside under this name.
+pub const DAMAGED_FILE: &str = "settings.damaged.json";
+
+pub(crate) use crate::saving::write_whole;
 
 /// The settings kept in folder `dir` (none: no file, or one that can't be read).
 pub fn load(dir: &Path) -> Option<Value> {
-    let bytes = std::fs::read(dir.join(FILE)).ok()?;
-    serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)
+    let path = dir.join(FILE);
+    let bytes = std::fs::read(&path).ok()?;
+    let read = serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object);
+    if read.is_none() {
+        // kept beside: the next save would write over what could still be mended by hand
+        log::warn!("the settings in {} can't be read: kept as {DAMAGED_FILE}, starting on the defaults", dir.display());
+        let _ = std::fs::rename(&path, dir.join(DAMAGED_FILE));
+    }
+    read
 }
 
 /// The folder (inside the settings folder) the sub tool files brought in are kept in.
@@ -1101,6 +1093,9 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join(FILE), b"{not json");
         assert!(load(&dir).is_none());
+        // what couldn't be read is kept beside, out of the next save's way
+        assert_eq!(std::fs::read(dir.join(DAMAGED_FILE)).unwrap(), b"{not json");
+        assert!(!dir.join(FILE).exists());
         let _ = std::fs::write(
             dir.join(FILE),
             br#"{"theme": 7, "colour": "zzz", "touch": "yes", "workspace": {"left": [1, 2]}, "tools": {"changed": [{"tool": "Nope"}]}}"#,

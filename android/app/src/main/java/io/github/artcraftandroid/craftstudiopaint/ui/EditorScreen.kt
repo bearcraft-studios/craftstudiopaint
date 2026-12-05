@@ -73,6 +73,10 @@ import io.github.artcraftandroid.craftstudiopaint.core.TextField
 import io.github.artcraftandroid.craftstudiopaint.core.UiFrame
 import io.github.artcraftandroid.craftstudiopaint.core.UiRequest
 import io.github.artcraftandroid.craftstudiopaint.core.iconMask
+import io.github.artcraftandroid.craftstudiopaint.core.keepSave
+import io.github.artcraftandroid.craftstudiopaint.core.keptSaveBytes
+import io.github.artcraftandroid.craftstudiopaint.core.keptSaves
+import io.github.artcraftandroid.craftstudiopaint.core.saveDone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -102,6 +106,12 @@ fun EditorScreen(vm: CanvasViewModel) {
     val pictures = remember { Pictures() }
     val inter = remember {
         FontFamily(androidx.compose.ui.text.font.Typeface(android.graphics.Typeface.createFromAsset(context.assets, "Inter-Regular.ttf")))
+    }
+    // saves an earlier run left cut short are finished first (in the model's scope: a turned
+    // screen doesn't stop them half way)
+    LaunchedEffect(Unit) {
+        val app = context.applicationContext
+        vm.viewModelScope.launch { finishKeptSaves(app, vm) }
     }
 
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -485,6 +495,64 @@ private suspend fun readBytes(context: Context, uri: Uri): ByteArray? = withCont
     runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
 }
 
+/** The app's own folder for the whole copies of saves being written (see [writeWhole]). */
+private fun keptFolder(context: Context): String = java.io.File(context.filesDir, "saving").absolutePath
+
+/**
+ * Writes [bytes] to the document at [uri] ([name]: its file's name; [document]: a file this app
+ * opens, not an export); null when written, else why not. Writing a document empties it first, and
+ * nothing can be written beside it, so a whole copy is kept in the app's own files until the write
+ * is done: one cut short (the app stopped, the storage full) is finished at the next start
+ * ([finishKeptSaves]). Throws with the document untouched when the copy can't be kept.
+ */
+private fun writeWhole(context: Context, uri: Uri, name: String, document: Boolean, bytes: ByteArray): String? {
+    val folder = keptFolder(context)
+    val kept = keepSave(folder, uri.toString(), name, document, bytes)
+    val out = try {
+        context.contentResolver.openOutputStream(uri, "wt")
+    } catch (e: Exception) {
+        // not opened: the document is as it was
+        saveDone(folder, kept)
+        throw e
+    }
+    if (out == null) {
+        saveDone(folder, kept)
+        return "no file"
+    }
+    out.use { it.write(bytes) }
+    saveDone(folder, kept)
+    return null
+}
+
+/**
+ * The saves an earlier run left cut short (their whole copies still kept): each is written to its
+ * document again. One that can't be written is opened from its copy when it is a document, and
+ * the user is told either way.
+ */
+private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
+    val folder = keptFolder(context)
+    val kept = withContext(Dispatchers.IO) { keptSaves(folder) }
+    for (k in kept) {
+        val name = k.name.ifEmpty { "A file" }
+        val bytes = withContext(Dispatchers.IO) { keptSaveBytes(folder, k.id) }
+        if (bytes != null) {
+            val written = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(k.location.toUri(), "wt")?.use { it.write(bytes) } != null
+                }.getOrDefault(false)
+            }
+            when {
+                written -> vm.session.tell("$name wasn't saved whole last time. Its save is finished now.")
+                k.document && vm.session.openFile(k.name, bytes) ->
+                    vm.session.tell("$name wasn't saved whole last time. It is open from the copy kept: save it again.")
+                else -> vm.session.tell("$name wasn't saved whole last time.")
+            }
+        }
+        withContext(Dispatchers.IO) { saveDone(folder, k.id) }
+    }
+    if (kept.isNotEmpty()) vm.changed()
+}
+
 /** A sub tool file the user picked (the tool group palette's Import tool). */
 private suspend fun importSubTool(context: Context, vm: CanvasViewModel, uri: Uri) {
     val name = displayName(context, uri)
@@ -498,8 +566,7 @@ private suspend fun exportSubTool(context: Context, vm: CanvasViewModel, uri: Ur
     val error = withContext(Dispatchers.IO) {
         try {
             val bytes = vm.session.subToolFile()
-            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
-            null
+            writeWhole(context, uri, displayName(context, uri), false, bytes)
         } catch (e: SessionException) {
             e.message
         } catch (e: java.io.IOException) {
@@ -559,9 +626,15 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
     val error = withContext(Dispatchers.IO) {
         try {
             val bytes = vm.session.fileBytes(kind)
-            // written whole: the old contents cut away first
-            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
-            null
+            // kept readable and writable from before the write: a save cut short is finished at
+            // the next start, File > Recent and saving back need it after
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            writeWhole(context, uri, name, kind == FileKind.PROJECT || kind == FileKind.CLIP, bytes)
         } catch (e: SessionException) {
             e.message
         } catch (e: java.io.IOException) {
@@ -571,12 +644,6 @@ private suspend fun saveFile(context: Context, vm: CanvasViewModel, uri: Uri, as
         }
     }
     if (error == null) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
-        }
         vm.session.savedAt(name, uri.toString(), kind)
     } else {
         vm.session.tell("$name couldn't be saved ($error).")
@@ -589,8 +656,7 @@ private suspend fun exportToolGroup(context: Context, vm: CanvasViewModel, uri: 
     val error = withContext(Dispatchers.IO) {
         try {
             val bytes = vm.session.toolGroupFile()
-            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
-            null
+            writeWhole(context, uri, displayName(context, uri), false, bytes)
         } catch (e: SessionException) {
             e.message
         } catch (e: java.io.IOException) {
@@ -617,8 +683,7 @@ private suspend fun saveInFolder(context: Context, vm: CanvasViewModel, tree: Ur
             val file = android.provider.DocumentsContract.createDocument(
                 context.contentResolver, folder, "application/octet-stream", name,
             ) ?: return@withContext "no file"
-            context.contentResolver.openOutputStream(file, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
-            null
+            writeWhole(context, file, name, false, bytes)
         } catch (e: SessionException) {
             e.message
         } catch (e: java.io.IOException) {
@@ -647,7 +712,8 @@ private suspend fun exportSubTools(context: Context, vm: CanvasViewModel, tree: 
                 val file = android.provider.DocumentsContract.createDocument(
                     context.contentResolver, folder, "application/octet-stream", name,
                 ) ?: return@withContext "no file"
-                context.contentResolver.openOutputStream(file, "wt")?.use { it.write(bytes) } ?: return@withContext "no file"
+                val failed = writeWhole(context, file, name, false, bytes)
+                if (failed != null) return@withContext failed
             }
             null
         } catch (e: SessionException) {
