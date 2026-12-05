@@ -7,7 +7,7 @@ use super::icons::Icon;
 use super::layout::TEXT;
 use super::theme::Theme;
 use craftstudiopaint_engine::fills::ToneShape;
-use craftstudiopaint_engine::linetone::{FREQUENCY_RANGE, LineTone, THICKNESS_MAX};
+use craftstudiopaint_engine::linetone::{Bands, FREQUENCY_RANGE, LineTone, MAX_SPLITS, THICKNESS_MAX};
 
 /// The dialog's size at 100 % (measured: 811 x 975 px at 150 %).
 pub const SIZE: (f32, f32) = (811.0 / 1.5, 975.0 / 1.5);
@@ -33,10 +33,10 @@ pub const STRENGTH: u8 = 1;
 pub const THRESHOLD: u8 = 2;
 pub const ANGLE: u8 = 3;
 pub const FREQUENCY: u8 = 4;
-/// The three tone densities' fields, darkest band first.
+/// The shown page's tone densities' fields (up to four), darkest band first.
 pub const DENSITY: u8 = 5;
 /// The split carets under the posterization bar (a drag along them).
-pub const SPLITS: u8 = 8;
+pub const SPLITS: u8 = 11;
 /// Monochrome mode's Line density and Remove fragments (0..10, two decimals).
 pub const LINE_DENSITY: u8 = 9;
 pub const FRAGMENTS: u8 = 10;
@@ -67,6 +67,20 @@ impl LinesTones {
         LinesTones { s, tone_page: false, preview: false, grab: None }
     }
 
+    /// The bands the page shown edits (measured: each page keeps its own).
+    pub fn bands(&self) -> &Bands {
+        if self.tone_page { &self.s.tone_bands } else { &self.s.lines_bands }
+    }
+
+    fn bands_mut(&mut self) -> &mut Bands {
+        if self.tone_page { &mut self.s.tone_bands } else { &mut self.s.lines_bands }
+    }
+
+    /// Whether the page shown posterizes (its bar shows the bands; else an empty box, measured).
+    pub fn posterized(&self) -> bool {
+        if self.tone_page { self.s.tone_posterize } else { self.s.posterize }
+    }
+
     /// Number `i`'s range.
     pub fn range(i: u8) -> (f32, f32) {
         match i {
@@ -90,7 +104,7 @@ impl LinesTones {
             FRAGMENTS => s.fragments,
             ANGLE => s.angle,
             FREQUENCY => s.frequency,
-            _ => s.densities.get(usize::from(i.saturating_sub(DENSITY))).map_or(0.0, |d| f32::from(*d)),
+            _ => self.bands().densities().get(usize::from(i.saturating_sub(DENSITY))).map_or(0.0, |d| f32::from(*d)),
         }
     }
 
@@ -111,11 +125,7 @@ impl LinesTones {
             FRAGMENTS => s.fragments = (v * 100.0).round() / 100.0,
             ANGLE => s.angle = v.round(),
             FREQUENCY => s.frequency = (v * 10.0).round() / 10.0,
-            _ => {
-                if let Some(d) = s.densities.get_mut(usize::from(i.saturating_sub(DENSITY))) {
-                    *d = whole;
-                }
-            }
+            _ => self.bands_mut().set_density(usize::from(i.saturating_sub(DENSITY)), whole),
         }
     }
 
@@ -153,7 +163,7 @@ impl LinesTones {
             return;
         }
         let v = (t.clamp(0.0, 1.0) * 256.0).round().min(255.0) as u8;
-        let splits = &mut self.s.splits;
+        let splits = self.bands().splits().to_vec();
         let k = *self.grab.get_or_insert_with(|| {
             (0..splits.len())
                 .min_by_key(|k| {
@@ -163,11 +173,7 @@ impl LinesTones {
                 })
                 .unwrap_or(0)
         });
-        let lo = k.checked_sub(1).and_then(|j| splits.get(j)).copied().unwrap_or(0);
-        let hi = splits.get(k + 1).copied().unwrap_or(255);
-        if let Some(s) = splits.get_mut(k) {
-            *s = v.clamp(lo, hi);
-        }
+        self.bands_mut().set_split(k, v);
     }
 
     /// Number `i`'s spin arrows: a step up or down (a tenth for the frequency).
@@ -345,19 +351,25 @@ impl Page<'_> {
         self.out.hit(down, Hit::Spin(SliderId::LineTone(i), false));
     }
 
-    /// The posterization bar with its top at `y`: the densities' fields over its three stops,
-    /// its four bands in their greys and the split carets under it.
+    /// The posterization bar with its top at `y`: the densities' fields over its stops (one to
+    /// four), its bands in their greys and the split carets under it; the page not posterizing,
+    /// an empty box (measured).
     fn stops(&mut self, d: &LinesTones, y: f32) {
         let th = self.th;
         let bar = self.at(341.0, y, 283.0, 15.0);
-        let greys = d.s.densities.map(|v| f32::from(100 - v.min(100)) / 100.0);
+        if !d.posterized() {
+            self.out.outline(bar, th.text_dim, 0.7, 0.0);
+            return;
+        }
+        let bands = d.bands();
+        let n = bands.splits().len();
         let mut x0 = bar.x;
-        for (k, split) in d.s.splits.iter().chain(std::iter::once(&255)).enumerate() {
-            let x1 = if k == 3 { bar.right() } else { bar.x + bar.w * f32::from(*split) / 256.0 };
-            let g = greys.get(k).copied().unwrap_or(1.0);
+        for (k, split) in bands.splits().iter().chain(std::iter::once(&255)).enumerate() {
+            let x1 = if k == n { bar.right() } else { bar.x + bar.w * f32::from(*split) / 256.0 };
+            let g = bands.densities().get(k).map_or(1.0, |v| f32::from(100 - (*v).min(100)) / 100.0);
             let c = (g * 255.0).round() as u32;
             self.out.rect(R::new(x0, bar.y, (x1 - x0).max(0.0), bar.h), c << 16 | c << 8 | c);
-            if k < 3 {
+            if k < n.min(MAX_SPLITS) {
                 let id = FieldId::LineTone(DENSITY + k as u8);
                 let f = R::new(x1 - 40.0 / 1.5, self.at(0.0, y - 26.0, 0.0, 0.0).y, 40.0 / 1.5, 24.0 / 1.5);
                 self.out.line(f.x, f.y, f.right(), f.y, th.text, 0.7);
@@ -507,7 +519,8 @@ mod tests {
         d.type_in(THRESHOLD, "x");
         d.type_in(DENSITY + 2, "25");
         d.type_in(FREQUENCY, "61,25");
-        assert_eq!((d.s.strength, d.s.black_threshold, d.s.densities, d.s.frequency), (255, 40, [70, 50, 25], 61.3));
+        assert_eq!((d.s.strength, d.s.black_threshold, d.s.frequency), (255, 40, 61.3));
+        assert_eq!(d.s.lines_bands.densities(), &[70, 50, 25]);
         d.slide(THICKNESS, 0.5);
         d.slide(ANGLE, 2.0);
         assert_eq!((d.s.thickness, d.s.angle), (5, 360.0));
@@ -532,21 +545,35 @@ mod tests {
         let mut d = LinesTones::new(LineTone::default());
         // a press near 128 takes the middle caret; the drag can't pass its neighbours
         d.slide(SPLITS, 140.0 / 256.0);
-        assert_eq!((d.grab, d.s.splits), (Some(1), [64, 140, 192]));
+        assert_eq!((d.grab, d.s.lines_bands.splits()), (Some(1), &[64, 140, 192][..]));
         d.slide(SPLITS, 1.0);
-        assert_eq!(d.s.splits, [64, 192, 192]);
+        assert_eq!(d.s.lines_bands.splits(), &[64, 192, 192]);
         d.slide(SPLITS, 0.0);
-        assert_eq!(d.s.splits, [64, 64, 192]);
+        assert_eq!(d.s.lines_bands.splits(), &[64, 64, 192]);
         // let go, two carets at one place: the side pressed picks which one moves
         d.grab = None;
         d.slide(SPLITS, 70.0 / 256.0);
-        assert_eq!((d.grab, d.s.splits), (Some(1), [64, 70, 192]));
+        assert_eq!((d.grab, d.s.lines_bands.splits()), (Some(1), &[64, 70, 192][..]));
         d.grab = None;
         d.slide(SPLITS, 2.0);
-        assert_eq!((d.grab, d.s.splits), (Some(2), [64, 70, 255]));
+        assert_eq!((d.grab, d.s.lines_bands.splits()), (Some(2), &[64, 70, 255][..]));
         d.slide(SPLITS, f32::NAN);
-        assert_eq!(d.s.splits, [64, 70, 255]);
+        assert_eq!(d.s.lines_bands.splits(), &[64, 70, 255]);
         // the bands follow the moved splits
         assert_eq!([d.s.band(69), d.s.band(70), d.s.band(254)], [1, 2, 2]);
+        // the Tone page's carets and densities are its own (measured: the pages differ)
+        d.toggle(TAB_TONE);
+        d.grab = None;
+        d.slide(SPLITS, 0.0);
+        d.type_in(DENSITY, "90");
+        assert_eq!((d.s.tone_bands.splits(), d.s.tone_bands.densities()), (&[0, 128, 192][..], &[90, 50, 30][..]));
+        assert_eq!((d.s.lines_bands.splits(), d.s.lines_bands.densities()), (&[64, 70, 255][..], &[70, 50, 30][..]));
+        assert_eq!(d.field(DENSITY), "90");
+        // a fourth density's field takes nothing while the page has three bands
+        d.type_in(DENSITY + 3, "10");
+        assert_eq!(d.bands().densities().len(), 3);
+        assert!(d.posterized());
+        d.toggle(TONE_POSTERIZE);
+        assert!(!d.posterized());
     }
 }

@@ -9,6 +9,71 @@ pub const THICKNESS_MAX: u8 = 10;
 /// The tone frequency's range in lines per inch (fits the measured slider: 60 fills 0.68 of it).
 pub const FREQUENCY_RANGE: (f32, f32) = (5.0, 85.0);
 
+/// The most splits a posterization keeps (measured: presets use 1, 3 and 4; ours: no more).
+pub const MAX_SPLITS: usize = 4;
+
+/// A posterization's bands: where the brightness splits (luma 0..255) and each band's tone
+/// density in percent, darkest first; the band past the last split is white.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bands {
+    count: u8,
+    splits: [u8; MAX_SPLITS],
+    densities: [u8; MAX_SPLITS],
+}
+
+impl Bands {
+    /// Bands split at `splits` (1 to `MAX_SPLITS`, kept rising) with `densities` (missing ones
+    /// 0; each at most 100).
+    pub fn new(splits: &[u8], densities: &[u8]) -> Bands {
+        let count = splits.len().clamp(1, MAX_SPLITS);
+        let mut b = Bands { count: count as u8, splits: [255; MAX_SPLITS], densities: [0; MAX_SPLITS] };
+        let mut lo = 0u8;
+        for (k, at) in splits.iter().take(count).enumerate() {
+            lo = (*at).max(lo);
+            if let Some(s) = b.splits.get_mut(k) {
+                *s = lo;
+            }
+            if let Some(d) = b.densities.get_mut(k) {
+                *d = densities.get(k).copied().unwrap_or(0).min(100);
+            }
+        }
+        b
+    }
+
+    pub fn splits(&self) -> &[u8] {
+        self.splits.get(..usize::from(self.count)).unwrap_or(&[])
+    }
+
+    pub fn densities(&self) -> &[u8] {
+        self.densities.get(..usize::from(self.count)).unwrap_or(&[])
+    }
+
+    /// Split `k` moved to `v`, kept between its neighbours.
+    pub fn set_split(&mut self, k: usize, v: u8) {
+        let lo = k.checked_sub(1).and_then(|j| self.splits().get(j)).copied().unwrap_or(0);
+        let hi = self.splits().get(k + 1).copied().unwrap_or(255);
+        if k < usize::from(self.count)
+            && let Some(s) = self.splits.get_mut(k)
+        {
+            *s = v.clamp(lo, hi);
+        }
+    }
+
+    /// Density `k` set (at most 100).
+    pub fn set_density(&mut self, k: usize, d: u8) {
+        if k < usize::from(self.count)
+            && let Some(x) = self.densities.get_mut(k)
+        {
+            *x = d.min(100);
+        }
+    }
+
+    /// The band luma `v` falls in: 0 the darkest (the first density's) to the split count (white).
+    pub fn band(&self, v: u8) -> usize {
+        self.splits().iter().take_while(|s| v >= **s).count()
+    }
+}
+
 /// Convert to lines and tones' settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LineTone {
@@ -26,10 +91,8 @@ pub struct LineTone {
     pub fragments: f32,
     /// Lines found on the posterized picture rather than on its greys.
     pub posterize: bool,
-    /// The tones' densities in percent, darkest band first.
-    pub densities: [u8; 3],
-    /// Where the brightness bands split (luma 0..255), darkest first.
-    pub splits: [u8; 3],
+    /// Posterize before extracting's bands (measured: the two pages keep their own).
+    pub lines_bands: Bands,
     /// The darkest greys filled black.
     pub black_fill: bool,
     /// Black fill threshold (0..=255): luma at most this, or posterized, a band whose top split
@@ -39,6 +102,8 @@ pub struct LineTone {
     pub tones: bool,
     /// Tones by band rather than one tone over the greys.
     pub tone_posterize: bool,
+    /// The tones' bands.
+    pub tone_bands: Bands,
     /// Grey fills rather than screentone dots.
     pub grayscale: bool,
     pub shape: ToneShape,
@@ -61,12 +126,12 @@ impl Default for LineTone {
             line_density: 2.0,
             fragments: 6.0,
             posterize: true,
-            densities: [70, 50, 30],
-            splits: [64, 128, 192],
+            lines_bands: Bands::new(&[64, 128, 192], &[70, 50, 30]),
             black_fill: true,
             black_threshold: 40,
             tones: true,
             tone_posterize: true,
+            tone_bands: Bands::new(&[64, 128, 192], &[70, 50, 30]),
             grayscale: false,
             shape: ToneShape::Circle,
             angle: 45.0,
@@ -82,15 +147,12 @@ impl LineTone {
         let two_places = |v: f32, d: f32| if v.is_finite() { (v.clamp(0.0, 10.0) * 100.0).round() / 100.0 } else { d };
         self.line_density = two_places(self.line_density, 2.0);
         self.fragments = two_places(self.fragments, 6.0);
-        self.densities = self.densities.map(|d| d.min(100));
+        self.lines_bands = Bands::new(self.lines_bands.splits(), self.lines_bands.densities());
+        self.tone_bands = Bands::new(self.tone_bands.splits(), self.tone_bands.densities());
         self.angle = if self.angle.is_finite() { self.angle.clamp(0.0, 360.0).round() } else { 45.0 };
         let (lo, hi) = FREQUENCY_RANGE;
         self.frequency =
             if self.frequency.is_finite() { (self.frequency.clamp(lo, hi) * 10.0).round() / 10.0 } else { 60.0 };
-        let mut s = self.splits;
-        s[1] = s[1].max(s[0]);
-        s[2] = s[2].max(s[1]);
-        self.splits = s;
         self
     }
 }
@@ -114,9 +176,9 @@ pub struct Parts {
 const NEIGHBOURS: [(i64, i64); 4] = [(0, -1), (-1, 0), (1, 0), (0, 1)];
 
 impl LineTone {
-    /// The band luma `v` falls in: 0 the darkest (the first density's tone) to 3 (white).
+    /// The Lines page's band luma `v` falls in: 0 the darkest to the split count (white).
     pub fn band(&self, v: u8) -> usize {
-        self.splits.iter().take_while(|s| v >= **s).count()
+        self.lines_bands.band(v)
     }
 
     /// Whether luma `v` is filled black (measured): posterized, pure black and every band whose
@@ -129,12 +191,15 @@ impl LineTone {
         if !self.posterize {
             return v <= self.black_threshold;
         }
-        v == 0 || self.splits.get(self.band(v)).is_some_and(|top| *top <= self.black_threshold)
+        v == 0 || self.lines_bands.splits().get(self.band(v)).is_some_and(|top| *top <= self.black_threshold)
     }
 
-    /// The level an edge is measured on: the luma, or posterized, the band's grey (0, 85, 170, 255).
+    /// The level an edge is measured on: the luma, or posterized, the band's grey, the bands
+    /// evenly from black to white (measured with three splits: 0, 85, 170, 255; ours for other
+    /// counts).
     fn level(&self, v: u8) -> i32 {
-        if self.posterize { self.band(v) as i32 * 85 } else { i32::from(v) }
+        let n = self.lines_bands.splits().len().max(1) as i32;
+        if self.posterize { self.band(v) as i32 * 255 / n } else { i32::from(v) }
     }
 
     /// How dark (0..255) a Gray mode line is across an edge `d` levels deep (measured: grey
@@ -229,10 +294,10 @@ impl LineTone {
         }
         let mut tones = Vec::new();
         if self.tones && self.tone_posterize {
-            for (k, d) in self.densities.iter().enumerate() {
+            for (k, d) in self.tone_bands.densities().iter().enumerate() {
                 let mut hidden = Raster::new(w, h);
                 for (i, l) in v.iter().enumerate() {
-                    if self.band(*l) != k {
+                    if self.tone_bands.band(*l) != k {
                         let (x, y) = at(i);
                         hidden.set_pixel(x, y, [0, 0, 0, 255]);
                     }
@@ -259,19 +324,20 @@ mod tests {
     fn settings_start_as_measured_and_clamp_into_range() {
         let s = LineTone::default();
         assert_eq!((s.thickness, s.strength, s.black_threshold), (0, 165, 40));
-        assert_eq!((s.densities, s.splits), ([70, 50, 30], [64, 128, 192]));
+        assert_eq!((s.lines_bands.densities(), s.lines_bands.splits()), (&[70, 50, 30][..], &[64, 128, 192][..]));
+        assert_eq!(s.tone_bands, s.lines_bands);
         assert!(s.posterize && s.black_fill && s.tones && s.tone_posterize && !s.grayscale && !s.monochrome);
         assert_eq!((s.shape, s.angle, s.frequency), (ToneShape::Circle, 45.0, 60.0));
         let wild = LineTone {
             thickness: 99,
-            densities: [120, 50, 0],
-            splits: [200, 100, 50],
+            tone_bands: Bands::new(&[200, 100, 50], &[120, 50, 0]),
             angle: 500.0,
             frequency: f32::NAN,
             ..s
         }
         .clamped();
-        assert_eq!((wild.thickness, wild.densities, wild.splits), (10, [100, 50, 0], [200, 200, 200]));
+        assert_eq!(wild.thickness, 10);
+        assert_eq!((wild.tone_bands.densities(), wild.tone_bands.splits()), (&[100, 50, 0][..], &[200, 200, 200][..]));
         assert_eq!((wild.angle, wild.frequency), (360.0, 60.0));
         assert_eq!(LineTone { frequency: 1.0, ..s }.clamped().frequency, 5.0);
     }
@@ -300,6 +366,50 @@ mod tests {
         assert_eq!(blacks(255, true), (0..=191).collect::<Vec<_>>());
         assert_eq!(blacks(40, false), (0..=40).collect::<Vec<_>>());
         assert!(!LineTone { black_fill: false, ..s }.black(0));
+    }
+
+    #[test]
+    fn bands_take_one_to_four_splits_and_each_page_keeps_its_own() {
+        // measured presets: one split (73 on the Lines page, 133 on the Tone page) and four
+        let one = Bands::new(&[73], &[50]);
+        assert_eq!((one.splits(), one.densities()), (&[73][..], &[50][..]));
+        assert_eq!([one.band(72), one.band(73), one.band(255)], [0, 1, 1]);
+        let four = Bands::new(&[51, 91, 129, 170, 200], &[75, 50, 30, 15]);
+        assert_eq!(four.splits(), &[51, 91, 129, 170]);
+        assert_eq!([four.band(50), four.band(100), four.band(169), four.band(170)], [0, 2, 3, 4]);
+        // none given: one split at white; a split moved stays between its neighbours
+        assert_eq!(Bands::new(&[], &[]).splits(), &[255]);
+        let mut b = four;
+        b.set_split(1, 200);
+        b.set_split(9, 1);
+        b.set_density(3, 250);
+        assert_eq!((b.splits(), b.densities()), (&[51, 129, 129, 170][..], &[75, 50, 30, 100][..]));
+        // the pages' bands apart: the lines follow the Lines page's, the tones the Tone page's
+        let s = LineTone {
+            lines_bands: Bands::new(&[73], &[50]),
+            tone_bands: Bands::new(&[133], &[50]),
+            black_fill: false,
+            ..LineTone::default()
+        };
+        let (w, h) = (4u32, 1u32);
+        let src = Raster::new(w, h);
+        let mut src = src;
+        for (x, g) in [100u8, 100, 140, 140].iter().enumerate() {
+            src.set_pixel(x as u32, 0, [*g, *g, *g, 255]);
+        }
+        let parts = s.parts(&src);
+        assert_eq!(parts.tones.len(), 1);
+        let (density, hidden) = &parts.tones[0];
+        assert_eq!(*density, 0.5);
+        // 100 is under the Tone page's 133 (its tone shows), 140 over (hidden)
+        assert_eq!([hidden.pixel(0, 0)[3], hidden.pixel(3, 0)[3]], [0, 255]);
+        // 100 and 140 share the Lines page's upper band: no edge between them
+        assert!(s.lines(&[100, 100, 140, 140], w, h).iter().all(|a| *a == 0));
+        // one split posterizes to black and white: an edge 255 deep
+        assert_eq!(s.lines(&[60, 60, 140, 140], w, h)[1], 255);
+        // four splits step 64 at a time (ours)
+        let f = LineTone { lines_bands: four, ..s };
+        assert_eq!(f.level(60), 63);
     }
 
     #[test]
