@@ -793,12 +793,18 @@ fn draw_tip(id: u16) -> Vec<u8> {
         SPARKLE => field(TIP_SIZE, |x, y| {
             let (dx, dy) = (x - 0.5, y - 0.5);
             let r = (dx * dx + dy * dy).sqrt() * 2.0;
-            let a = dy.atan2(dx);
-            // four long thin rays and four short ones round a small bright middle, hardly a glow
-            let long = (a * 2.0).cos().abs().powf(60.0);
-            let short = (a * 2.0 + PI / 2.0).cos().abs().powf(80.0) * (1.0 - r * 1.8).max(0.0);
-            let fall = (1.0 - r).max(0.0);
-            (fall.powf(0.9) * (long + short) + fall.powf(4.0) * 0.12 + (1.0 - r * 7.0).max(0.0)).min(1.0)
+            // four long rays as thin all along as a hair, fading from a small bright middle, and four
+            // faint short ones between them, hardly a glow (measured: the row's sparkles, rays about
+            // a pixel wide and bright only near the middle)
+            let ray =
+                |along: f32, across: f32| (-(across / 0.022).powi(2)).exp() * (1.0 - along * 2.0).max(0.0).powf(1.6);
+            let long = ray(dx.abs(), dy) + ray(dy.abs(), dx);
+            let (u, v) = {
+                let k = std::f32::consts::FRAC_1_SQRT_2;
+                ((dx + dy) * k, (dx - dy) * k)
+            };
+            let short = 0.5 * (ray(u.abs() * 2.2, v) + ray(v.abs() * 2.2, u));
+            (long + short + (1.0 - r).max(0.0).powf(4.0) * 0.08 + (1.0 - r * 7.0).max(0.0)).min(1.0)
         }),
         SOFT_GLOW => field(TIP_SIZE, |x, y| (1.0 - radius(x, y)).max(0.0).powf(1.8)),
         FEATHER | FEATHER_B | FEATHER_C | FEATHER_D => feather(&match id {
@@ -1710,6 +1716,28 @@ mod tests {
         // the splash of drops: their insides solid
         let drops = tip_image(tip::SPLASH_B).unwrap().pixels();
         assert!(drops.iter().filter(|&&v| v == 255).count() > 300);
+    }
+
+    #[test]
+    fn sparkle_rays_are_thin_all_along() {
+        // measured: the sparkles' rays about a pixel wide at the row's scale (a 29 px sparkle there),
+        // bright near the middle and fading out, not widening wedges
+        let px = tip_image(tip::SPARKLE).unwrap().pixels();
+        let n = TIP_SIZE;
+        let at = |x: usize, y: usize| px[y * n + x] as f32 / 255.0;
+        let mid = n / 2;
+        // the ray's width (pixels above half its peak) across the horizontal ray at two places
+        let width = |x: usize| {
+            let peak = (mid - 8..mid + 8).map(|y| at(x, y)).fold(0.0, f32::max);
+            (0..n).filter(|&y| at(x, y) > peak / 2.0).count() as f32 / n as f32
+        };
+        let (near, far) = (width(mid + n / 8), width(mid + n * 3 / 8));
+        assert!(near < 0.06 && far < 0.06 && (near - far).abs() <= 2.0 / n as f32, "widths {near} {far}");
+        // bright near the middle, faint near its end
+        assert!(at(mid + n / 8, mid) > 3.0 * at(mid + n * 3 / 8, mid), "the ray fades out");
+        // the paint the whole picture holds (0.046 with widening rays, 0.039 now)
+        let ink = px.iter().map(|&v| v as f32 / 255.0).sum::<f32>() / (n * n) as f32;
+        assert!(ink < 0.042, "ink {ink}");
     }
 
     #[test]
