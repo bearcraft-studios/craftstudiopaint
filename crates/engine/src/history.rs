@@ -15,6 +15,18 @@ impl<T> History<T> {
         History { undo: Vec::new(), redo: Vec::new(), limit: limit.max(1) }
     }
 
+    /// Keeps at most `limit` steps (at least one) from now on: the oldest that are too many go.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.max(1);
+        let extra = self.undo.len().saturating_sub(self.limit);
+        self.undo.drain(..extra);
+    }
+
+    /// How many steps are kept at most.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
     /// A step called `name` was taken: `before` is how things were. Whatever could be redone is
     /// gone.
     pub fn record(&mut self, before: T, name: impl Into<String>) {
@@ -78,6 +90,22 @@ impl<T> History<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lower_limit_drops_the_oldest_steps() {
+        let mut h = History::new(5);
+        for i in 0..5 {
+            h.record(i, format!("step {i}"));
+        }
+        h.set_limit(2);
+        assert_eq!((h.limit(), h.done()), (2, 2));
+        assert_eq!(h.names().0, vec!["step 3", "step 4"]);
+        h.set_limit(0);
+        assert_eq!((h.limit(), h.done()), (1, 1));
+        let mut now = 9;
+        assert!(h.undo(&mut now) && !h.undo(&mut now));
+        assert_eq!(now, 4);
+    }
 
     #[test]
     fn undo_and_redo_swap_snapshots_and_a_new_step_drops_the_redo() {

@@ -3,7 +3,7 @@
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list) are drawn by the dialog itself.
+//! page's rotate step and scale list, the undo levels) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -331,7 +331,7 @@ pub(super) const PERFORMANCE: &[P] = &[
     P::Text(341.0, 319.5, "Changes take effect once the app has been restarted"),
     P::Group(228.0, 386.0, 948.0, 530.0, "Undo"),
     P::Label(767.0, 439.0, "Undo levels:"),
-    P::Field(783.0, 420.0, 60.0, 38.0, "200"),
+    // the undo levels drawn live by the dialog
     P::Text(865.0, 439.0, ">"),
     P::Label(767.0, 484.0, "Time between undo steps:"),
     P::Field(783.0, 465.0, 60.0, 38.0, "0"),

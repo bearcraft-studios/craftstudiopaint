@@ -1377,6 +1377,8 @@ impl Editor {
 
     /// Works by preferences `p` from now on.
     pub fn set_prefs(&mut self, p: crate::prefs::Prefs) {
+        // fewer undo levels drop the oldest steps
+        self.history.set_limit(p.undo_levels as usize);
         self.prefs = p;
     }
 

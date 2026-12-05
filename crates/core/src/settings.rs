@@ -1,6 +1,6 @@
 //! What the app keeps between launches (as measured, in a folder of its own):
 //! the preferences (interface colour, touch or mouse sizes, Interface Scaling, the tablet layout,
-//! finger drawing, the rotate step and the scale list), the palettes' layout, the main and sub colours, the New dialog's last values,
+//! finger drawing, the rotate step, the scale list and the undo levels), the palettes' layout, the main and sub colours, the New dialog's last values,
 //! the tool in hand and every sub tool's settings as last used. Kept as JSON in a settings folder
 //! the app names, written whole (beside the file, then over it) whenever they change, read
 //! leniently: anything missing or unreadable keeps its default.
@@ -912,6 +912,7 @@ mod tests {
             let mut p = e.prefs().clone();
             p.rotation_step = 30.0;
             p.zoom_steps = vec![0.25, 1.0, 5.0];
+            p.undo_levels = 12;
             e.set_prefs(p);
         });
         s.keep_settings();
@@ -924,6 +925,7 @@ mod tests {
         back.with_ui(|ui, e, _| {
             assert_eq!(ui.theme(), ThemeKind::Light);
             assert_eq!((e.prefs().rotation_step, e.prefs().zoom_steps.clone()), (30.0, vec![0.25, 1.0, 5.0]));
+            assert_eq!(e.prefs().undo_levels, 12);
             // the kept choice beats the touch screen's rule
             assert_eq!(ui.interface_size(), InterfaceSize::Mouse);
             assert_eq!(ui.scaling, Scaling::Large);

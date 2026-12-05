@@ -903,6 +903,7 @@ impl Dialog {
                 format!("{}", live.prefs.rotation_step)
             }
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_SCALE)) => live.scale_text.clone(),
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_UNDO_LEVELS)) => live.prefs.undo_levels.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogName) => n.name.clone(),
             (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.width.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
@@ -1079,6 +1080,13 @@ impl Dialog {
                     }
                 }
                 PREF_SCALE => live.scale_text = clean(text).chars().take(16).collect(),
+                PREF_UNDO_LEVELS => {
+                    if let Ok(n) = text.trim().parse::<f64>()
+                        && n.is_finite()
+                    {
+                        live.prefs.undo_levels = crate::prefs::undo_levels(n.round().max(0.0) as u64);
+                    }
+                }
                 _ => {}
             }
             return;
@@ -2564,6 +2572,10 @@ pub const CANVAS_PAGE: u8 = 10;
 /// The Preferences' typed numbers: the rotate commands' step, the scale beside the scale list.
 pub const PREF_ROTATION_STEP: u8 = 0;
 pub const PREF_SCALE: u8 = 1;
+/// The Preferences' undo levels.
+pub const PREF_UNDO_LEVELS: u8 = 2;
+/// The page of the Preferences list that holds the performance's settings.
+pub const PERFORMANCE_PAGE: u8 = 5;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
@@ -2695,8 +2707,23 @@ pub(super) fn preferences(
     if page == CANVAS_PAGE {
         canvas_prefs(out, r, live, th, ui, field);
     }
+    if page == PERFORMANCE_PAGE {
+        let b = at(783.0, 420.0, 60.0, 38.0);
+        pref_box(out, b, live.prefs.undo_levels.to_string(), FieldId::Pref(PREF_UNDO_LEVELS), field, th);
+    }
     out.unclip();
     out.unclip();
+}
+
+/// A Preferences page's live number field `id` at `b` showing `text` (measured: #585858 inside a
+/// #7B7B7B rim), its words hidden while it is typed into.
+fn pref_box(out: &mut Out, b: R, text: String, id: FieldId, field: Option<FieldId>, th: &Theme) {
+    out.rect(b, th.segment);
+    out.outline(b, th.segment_rim, 1.0 / 1.5, 0.0);
+    if field != Some(id) {
+        out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, th.text, Align::Left);
+    }
+    out.hit(b, Hit::Field(id));
 }
 
 /// The canvas page's live settings (its page doesn't scroll): the rotate commands' step, the scale
@@ -2704,14 +2731,7 @@ pub(super) fn preferences(
 fn canvas_prefs(out: &mut Out, r: R, live: &PrefsEdit, th: &Theme, ui: Option<&mut super::Ui>, field: Option<FieldId>) {
     let px = |v: f32| v / 1.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
-    let value_box = |out: &mut Out, b: R, text: String, id: FieldId| {
-        out.rect(b, th.segment);
-        out.outline(b, th.segment_rim, 1.0 / 1.5, 0.0);
-        if field != Some(id) {
-            out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, th.text, Align::Left);
-        }
-        out.hit(b, Hit::Field(id));
-    };
+    let value_box = |out: &mut Out, b: R, text: String, id: FieldId| pref_box(out, b, text, id, field, th);
     value_box(
         out,
         at(767.0, 300.0, 60.0, 38.0),

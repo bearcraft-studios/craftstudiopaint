@@ -4,10 +4,12 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::editor::{MAX_ZOOM_STEP, MIN_ZOOM_STEP, ROTATION_STEP, ZOOM_STEPS};
+use crate::editor::{MAX_ZOOM_STEP, MIN_ZOOM_STEP, ROTATION_STEP, UNDO_STEPS, ZOOM_STEPS};
 
 /// The rotate commands' step's range, degrees (ours: the field's own isn't measured).
 pub const ROTATION_STEP_RANGE: (f32, f32) = (1.0, 360.0);
+/// The undo levels' range (ours: the field's own isn't measured).
+pub const UNDO_RANGE: (u32, u32) = (1, 999);
 /// The most steps the scale list holds (ours).
 pub const MAX_ZOOM_LIST: usize = 64;
 
@@ -19,11 +21,13 @@ pub struct Prefs {
     /// Canvas › Scale: the zoom steps of zooming in and out (screen pixels per canvas pixel),
     /// smallest first.
     pub zoom_steps: Vec<f32>,
+    /// Performance › Undo levels: how many steps can be undone.
+    pub undo_levels: u32,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { rotation_step: ROTATION_STEP, zoom_steps: ZOOM_STEPS.to_vec() }
+        Prefs { rotation_step: ROTATION_STEP, zoom_steps: ZOOM_STEPS.to_vec(), undo_levels: UNDO_STEPS as u32 }
     }
 }
 
@@ -31,6 +35,11 @@ impl Default for Prefs {
 /// number).
 pub fn rotation_step(degrees: f32) -> Option<f32> {
     degrees.is_finite().then(|| degrees.round().clamp(ROTATION_STEP_RANGE.0, ROTATION_STEP_RANGE.1))
+}
+
+/// Undo levels kept in their range.
+pub fn undo_levels(n: u64) -> u32 {
+    (n.min(u64::from(u32::MAX)) as u32).clamp(UNDO_RANGE.0, UNDO_RANGE.1)
 }
 
 /// A zoom step (a scale as a fraction) kept in the zoom's range (none if not a number).
@@ -64,6 +73,7 @@ impl Prefs {
         json!({
             "rotationStep": self.rotation_step,
             "zoomSteps": self.zoom_steps,
+            "undoLevels": self.undo_levels,
         })
     }
 
@@ -78,6 +88,9 @@ impl Prefs {
         if let Some(list) = m.get("zoomSteps").and_then(Value::as_array) {
             p.zoom_steps = zoom_list(list.iter().filter_map(Value::as_f64).map(|z| z as f32));
         }
+        if let Some(n) = m.get("undoLevels").and_then(Value::as_u64) {
+            p.undo_levels = undo_levels(n);
+        }
         p
     }
 }
@@ -90,6 +103,7 @@ mod tests {
     fn the_defaults_are_the_measured_ones() {
         let p = Prefs::default();
         assert_eq!(p.rotation_step, 5.0);
+        assert_eq!(p.undo_levels, 200);
         let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
         assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
         assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
@@ -99,12 +113,13 @@ mod tests {
 
     #[test]
     fn kept_preferences_come_back_and_bad_ones_keep_their_defaults() {
-        let p = Prefs { rotation_step: 15.0, zoom_steps: vec![0.5, 1.0, 3.0] };
+        let p = Prefs { rotation_step: 15.0, zoom_steps: vec![0.5, 1.0, 3.0], undo_levels: 40 };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         // out of range kept in it, unreadable ones left at their defaults
-        let odd = json!({ "rotationStep": 9000.4, "zoomSteps": [1.0, 1.0, -3.0, 500.0, "x"] });
+        let odd = json!({ "rotationStep": 9000.4, "zoomSteps": [1.0, 1.0, -3.0, 500.0, "x"], "undoLevels": 0 });
         let q = Prefs::from_json(&odd);
-        assert_eq!(q.rotation_step, 360.0);
+        assert_eq!((q.rotation_step, q.undo_levels), (360.0, 1));
+        assert_eq!(Prefs::from_json(&json!({ "undoLevels": 5000 })).undo_levels, 999);
         assert_eq!(q.zoom_steps, vec![1.0, MAX_ZOOM_STEP]);
         assert_eq!(Prefs::from_json(&json!({ "zoomSteps": [] })).zoom_steps, ZOOM_STEPS.to_vec());
         assert_eq!(Prefs::from_json(&json!("nothing")), Prefs::default());

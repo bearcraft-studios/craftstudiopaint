@@ -3061,3 +3061,39 @@ fn the_canvas_preferences_set_the_rotate_step_and_the_scale_list() {
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.prefs().zoom_steps, crate::editor::ZOOM_STEPS.to_vec());
 }
+
+#[test]
+fn the_undo_levels_set_how_many_steps_can_be_undone() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    for _ in 0..5 {
+        r.e.add_layer();
+    }
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::PERFORMANCE_PAGE)));
+    let levels = Hit::Field(FieldId::Pref(super::dialog::PREF_UNDO_LEVELS));
+    assert_eq!(
+        r.ui.dialog.as_ref().map(|d| d.field(FieldId::Pref(super::dialog::PREF_UNDO_LEVELS))).as_deref(),
+        Some("200")
+    );
+    for text in ["3", "lots"] {
+        r.click(levels);
+        r.ui.set_field_text(&mut r.e, text.into());
+        r.ui.field_done(&mut r.e, true);
+    }
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.prefs().undo_levels, 3);
+    // the oldest steps gone, and no more than three kept from now on
+    let mut undone = 0;
+    while crate::commands::run(&mut r.e, crate::commands::Command::Undo) {
+        undone += 1;
+    }
+    assert_eq!(undone, 3);
+    for _ in 0..4 {
+        r.e.add_layer();
+    }
+    undone = 0;
+    while crate::commands::run(&mut r.e, crate::commands::Command::Undo) {
+        undone += 1;
+    }
+    assert_eq!(undone, 3);
+}
