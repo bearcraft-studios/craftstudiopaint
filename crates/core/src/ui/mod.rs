@@ -1513,6 +1513,7 @@ impl Ui {
             | FieldId::DialogHeight
             | FieldId::DialogDpi
             | FieldId::DialogAmount
+            | FieldId::Pref(_)
             | FieldId::Adjust(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.set_field(id, &text);
@@ -1997,6 +1998,19 @@ impl Ui {
                 self.scroll.insert(ScrollId::Preferences, 0.0);
                 self.bump();
             }
+            Action::PreferencesScale(i) => {
+                if let Some(Dialog::Preferences { live, .. }) = self.dialog.as_mut() {
+                    live.choose_scale(i);
+                }
+                self.field = None;
+                self.bump();
+            }
+            Action::PreferencesScaleButton(n) => {
+                if let Some(Dialog::Preferences { live, .. }) = self.dialog.as_mut() {
+                    live.scale_button(n);
+                }
+                self.bump();
+            }
             Action::TextListBackspace => {
                 e.type_into_editing_text(None);
                 self.sync_canvas_field(e);
@@ -2016,12 +2030,15 @@ impl Ui {
                 }
             }
             Action::Preferences => {
-                self.dialog = Some(Dialog::preferences(
-                    self.theme,
-                    self.work.kind,
-                    self.desktop.then_some(self.size),
-                    self.desktop.then_some(self.scaling),
-                ))
+                self.dialog = Some(
+                    Dialog::preferences(
+                        self.theme,
+                        self.work.kind,
+                        self.desktop.then_some(self.size),
+                        self.desktop.then_some(self.scaling),
+                    )
+                    .with_prefs(e.prefs().clone()),
+                )
             }
             Action::About => self.dialog = Some(Dialog::about()),
             Action::ShareLog => self.requests.push(UiRequest::ShareLog),
@@ -2575,8 +2592,9 @@ impl Ui {
                 doc.paper.visible = n.paper;
                 self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
             }
-            Dialog::Preferences { theme, kind, size, scaling, .. } => {
+            Dialog::Preferences { theme, kind, size, scaling, live, .. } => {
                 self.theme = theme;
+                e.set_prefs(live.prefs);
                 e.mark_changed();
                 let size = size.unwrap_or(self.size);
                 let scaling = scaling.unwrap_or(self.scaling);

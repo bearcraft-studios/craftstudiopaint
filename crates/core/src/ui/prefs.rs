@@ -1,9 +1,9 @@
 //! The Preferences dialog's pages as measured: each page a table of its boxed groups, checks, radio
-//! buttons, labels, fields, dropdowns, colour wells, buttons, sliders and lists, at their places in
-//! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The app doesn't
-//! have these settings yet, so their controls are drawn greyed with the values shown as measured
-//! (group names and notes, which nothing works, in the page's own colours); the interface page's
-//! live settings are drawn by the dialog itself.
+//! buttons, labels, fields, dropdowns, colour wells, buttons and sliders, at their places in
+//! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
+//! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
+//! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
+//! page's rotate step and scale list) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -33,8 +33,6 @@ pub(super) enum P {
     Button(f32, f32, f32, f32, &'static str),
     /// A slider: the track's left, middle and length, the knob's place along it (0..1).
     Slider(f32, f32, f32, f32),
-    /// A list box, its row pitch and the rows it shows.
-    List(f32, f32, f32, f32, f32, &'static [&'static str]),
     /// A note's sign (its box's top left; measured 42 px square, rounded, an "i" in it).
     Note(f32, f32),
 }
@@ -88,7 +86,6 @@ pub(super) fn extent(item: &P) -> (f32, f32, f32, f32) {
             (x, y, x + w, y + h)
         }
         P::Slider(x, cy, w, _) => (x, cy - 15.0, x + w, cy + 15.0),
-        P::List(x, y, w, h, ..) => (x, y, x + w, y + h),
         P::Note(x, y) => (x, y, x + NOTE, y + NOTE),
     }
 }
@@ -194,24 +191,6 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
                 out.round(at(x, y, NOTE, NOTE), th.icon, px(7.0));
                 out.disc(r.x + px(x + 21.0), r.y + px(y + 9.0 - offset), px(4.0), th.list);
                 out.round(at(x + 18.0, y + 15.0, 6.0, 21.0), th.list, px(1.0));
-            }
-            // dark, without a rim; a scroll bar down its right side when its rows run past its foot
-            // (measured: the track 12 px wide, the thumb 10 px)
-            P::List(x, y, w, h, row, rows) => {
-                let b = at(x, y, w, h);
-                out.rect(b, th.list_box);
-                out.clip(b);
-                for (i, text) in rows.iter().enumerate() {
-                    let ry = y + 2.0 + row * i as f32;
-                    out.text(at(x + 6.0, ry, w - 12.0, row), *text, TEXT, ink, Align::Left);
-                }
-                out.unclip();
-                let all = row * rows.len() as f32;
-                if all > h {
-                    out.rect(at(x + w - 13.0, y + 1.0, 12.0, h - 2.0), th.scroll_track);
-                    let long = ((h - 2.0) * h / all).max(20.0);
-                    out.round(at(x + w - 12.0, y + 2.0, 10.0, long), th.scroll_thumb, px(5.0));
-                }
             }
         }
     }
@@ -567,28 +546,12 @@ pub(super) const CANVAS: &[P] = &[
     P::Label(780.0, 207.0, "Color 2:"),
     P::Well(797.0, 188.0, 80.0, 38.0, 0xCCCCCC),
     P::Group(227.0, 281.0, 631.0, 659.0, "Scale"),
-    P::List(
-        250.0,
-        300.0,
-        150.0,
-        300.0,
-        32.0,
-        &[
-            "3200.00%", "1600.00%", "800.00%", "400.00%", "200.00%", "150.00%", "100.00%", "66.67%", "50.00%",
-            "33.33%", "25.00%", "12.50%", "6.25%", "3.13%", "1.56%", "0.78%",
-        ],
-    ),
-    P::Field(422.0, 300.0, 98.0, 38.0, ""),
+    // the scale list, its field and buttons and the angle's step are drawn live by the dialog
     P::Text(542.0, 318.0, ">"),
     P::Text(573.0, 318.5, "%"),
-    P::Button(407.0, 353.0, 150.0, 38.0, "Add"),
-    P::Button(407.0, 398.0, 150.0, 38.0, "Delete"),
-    P::Button(407.0, 443.0, 150.0, 38.0, "Change"),
-    P::Button(407.0, 503.0, 150.0, 38.0, "Revert"),
     P::Check(250.0, 619.5, true, "Limit tool and gesture zoom to these steps"),
     P::Group(662.0, 281.0, 946.0, 352.0, "Angle"),
     P::Label(765.0, 318.0, "Step:"),
-    P::Field(767.0, 300.0, 60.0, 38.0, "5"),
     P::Text(850.0, 318.0, ">"),
     P::Text(881.0, 318.5, "degrees"),
     P::Group(662.0, 386.0, 946.0, 457.0, "Screen resolution"),

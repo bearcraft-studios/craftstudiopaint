@@ -2996,3 +2996,68 @@ fn the_preferences_pages_draw_their_parts_as_measured() {
     let thumb = thumb.expect("the scale list's thumb") * 1.5;
     assert!((thumb - 174.6).abs() < 1.0, "{thumb}");
 }
+
+#[test]
+fn the_canvas_preferences_set_the_rotate_step_and_the_scale_list() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::CANVAS_PAGE)));
+    // the step typed (whole degrees, kept in range); nonsense changes nothing
+    let step = Hit::Field(FieldId::Pref(super::dialog::PREF_ROTATION_STEP));
+    for text in ["15.2", "abc"] {
+        r.click(step);
+        r.ui.set_field_text(&mut r.e, text.into());
+        r.ui.field_done(&mut r.e, true);
+    }
+    // the list shows the measured steps, largest first; a row chosen puts its scale in the field
+    let f = r.frame();
+    for label in ["3200.00%", "66.67%"] {
+        assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == label)), "{label}");
+    }
+    r.click(Hit::Act(Action::PreferencesScale(6)));
+    assert_eq!(
+        r.ui.dialog.as_ref().map(|d| d.field(FieldId::Pref(super::dialog::PREF_SCALE))).as_deref(),
+        Some("100.00")
+    );
+    // 100 % changed to 120 %, 300 % added, 3200 % deleted
+    let scale = Hit::Field(FieldId::Pref(super::dialog::PREF_SCALE));
+    for (text, button) in [("120", 2), ("300%", 0)] {
+        r.click(scale);
+        r.ui.set_field_text(&mut r.e, text.into());
+        r.ui.field_done(&mut r.e, true);
+        r.click(Hit::Act(Action::PreferencesScaleButton(button)));
+    }
+    r.click(Hit::Act(Action::PreferencesScale(0)));
+    r.click(Hit::Act(Action::PreferencesScaleButton(1)));
+    // nothing works until OK
+    assert_eq!(r.e.prefs(), &crate::prefs::Prefs::default());
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.prefs().rotation_step, 15.0);
+    let list = &r.e.prefs().zoom_steps;
+    assert_eq!((list.len(), list.last().copied()), (16, Some(16.0)));
+    assert!(list.contains(&1.2) && list.contains(&3.0) && !list.contains(&1.0));
+    // the rotate commands and zooming in and out go by them
+    crate::commands::run(&mut r.e, crate::commands::Command::RotateRight);
+    assert!((r.e.rotation_degrees() - 15.0).abs() < 1e-3);
+    r.e.zoom_to(1.0, r.e.view_centre());
+    r.e.zoom_in(None);
+    assert!((r.e.zoom() - 1.2).abs() < 1e-4, "{}", r.e.zoom());
+    r.e.zoom_out(None);
+    assert!((r.e.zoom() - 2.0 / 3.0).abs() < 1e-4, "{}", r.e.zoom());
+    for _ in 0..30 {
+        r.e.zoom_in(None);
+    }
+    assert!((r.e.zoom() - 16.0).abs() < 1e-3, "{}", r.e.zoom());
+    // Revert puts the measured list back; Cancel keeps what was set
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::CANVAS_PAGE)));
+    r.click(Hit::Act(Action::PreferencesScaleButton(3)));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(r.e.prefs().zoom_steps.len(), 16);
+    assert!(r.e.prefs().zoom_steps.contains(&3.0));
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::CANVAS_PAGE)));
+    r.click(Hit::Act(Action::PreferencesScaleButton(3)));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.prefs().zoom_steps, crate::editor::ZOOM_STEPS.to_vec());
+}

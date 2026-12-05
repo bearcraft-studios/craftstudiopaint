@@ -455,8 +455,8 @@ impl Touches {
             };
             self.wheel -= step;
             match (shift, step > 0.0) {
-                (true, true) => e.rotate_by(-crate::editor::ROTATION_STEP),
-                (true, false) => e.rotate_by(crate::editor::ROTATION_STEP),
+                (true, true) => e.rotate_by(-e.prefs().rotation_step),
+                (true, false) => e.rotate_by(e.prefs().rotation_step),
                 (false, true) => e.zoom_in(Some(at)),
                 (false, false) => e.zoom_out(Some(at)),
             }

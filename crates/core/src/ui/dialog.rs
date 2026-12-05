@@ -73,6 +73,67 @@ pub enum Pending {
 /// The widths a selection may grow or shrink by, pixels.
 pub const MAX_SELECTION_CHANGE: f32 = 1000.0;
 
+/// The Preferences' settings other than the interface's, as the dialog changes them: the
+/// preferences, the scale list's chosen row (counted from its top, the largest scale) and the scale
+/// typed into the field beside it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrefsEdit {
+    pub prefs: crate::prefs::Prefs,
+    pub scale_row: Option<u8>,
+    pub scale_text: String,
+}
+
+impl PrefsEdit {
+    /// The scale list as shown, largest first.
+    pub fn scales(&self) -> impl Iterator<Item = f32> + '_ {
+        self.prefs.zoom_steps.iter().rev().copied()
+    }
+
+    /// The scale list's row `i` chosen, its scale put in the field.
+    pub fn choose_scale(&mut self, i: u8) {
+        let scale = self.scales().nth(usize::from(i));
+        if let Some(z) = scale {
+            self.scale_row = Some(i);
+            self.scale_text = format!("{:.2}", z * 100.0);
+        }
+    }
+
+    /// The scale list's buttons: the typed scale added (0), the chosen row deleted (1) or changed
+    /// to the typed scale (2), the list put back as it was at first (3).
+    pub fn scale_button(&mut self, n: u8) {
+        let typed = crate::prefs::parse_percent(&self.scale_text);
+        let chosen = self.scale_row.and_then(|i| self.scales().nth(usize::from(i)));
+        let mut list = self.prefs.zoom_steps.clone();
+        let keep = match (n, typed, chosen) {
+            (0, Some(t), _) => {
+                list.push(t);
+                Some(t)
+            }
+            // the last one stays: zooming needs a step
+            (1, _, Some(c)) if list.len() > 1 => {
+                list.retain(|z| *z != c);
+                None
+            }
+            (2, Some(t), Some(c)) => {
+                list.retain(|z| *z != c);
+                list.push(t);
+                Some(t)
+            }
+            (3, ..) => {
+                self.prefs.zoom_steps = crate::editor::ZOOM_STEPS.to_vec();
+                self.scale_row = None;
+                return;
+            }
+            _ => return,
+        };
+        self.prefs.zoom_steps = crate::prefs::zoom_list(list);
+        // the scale added or changed chosen, none after a delete
+        self.scale_row = keep.and_then(|t| {
+            self.scales().position(|z| (z - t).abs() <= t * 1e-4).map(|i| i.min(usize::from(u8::MAX)) as u8)
+        });
+    }
+}
+
 /// An open dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
@@ -86,6 +147,8 @@ pub enum Dialog {
         scaling: Option<Scaling>,
         /// The page shown (its place in [`PREFERENCE_PAGES`]).
         page: u8,
+        /// The other pages' settings being changed.
+        live: Box<PrefsEdit>,
     },
     /// Whether to save document `name`'s changes before `then` closes it.
     SavePrompt {
@@ -807,7 +870,15 @@ impl Dialog {
         size: Option<InterfaceSize>,
         scaling: Option<Scaling>,
     ) -> Dialog {
-        Dialog::Preferences { theme, kind, size, scaling, page: 0 }
+        Dialog::Preferences { theme, kind, size, scaling, page: 0, live: Box::default() }
+    }
+
+    /// The Preferences dialog showing preferences `p`.
+    pub fn with_prefs(mut self, p: crate::prefs::Prefs) -> Dialog {
+        if let Dialog::Preferences { live, .. } = &mut self {
+            live.prefs = p;
+        }
+        self
     }
 
     /// The prompt to save `name` before `then`.
@@ -828,6 +899,10 @@ impl Dialog {
     /// A field's text.
     pub fn field(&self, id: FieldId) -> String {
         match (self, id) {
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_ROTATION_STEP)) => {
+                format!("{}", live.prefs.rotation_step)
+            }
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_SCALE)) => live.scale_text.clone(),
             (Dialog::NewCanvas(n), FieldId::DialogName) => n.name.clone(),
             (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.width.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
@@ -991,6 +1066,19 @@ impl Dialog {
                         f.width = craftstudiopaint_engine::frames::clean_width(v);
                     }
                 }
+                _ => {}
+            }
+            return;
+        }
+        if let (Dialog::Preferences { live, .. }, FieldId::Pref(i)) = (&mut *self, id) {
+            match i {
+                PREF_ROTATION_STEP => {
+                    let typed = text.trim().replace(',', ".").parse::<f32>().ok();
+                    if let Some(s) = typed.and_then(crate::prefs::rotation_step) {
+                        live.prefs.rotation_step = s;
+                    }
+                }
+                PREF_SCALE => live.scale_text = clean(text).chars().take(16).collect(),
                 _ => {}
             }
             return;
@@ -1346,8 +1434,8 @@ impl Dialog {
             new_canvas(out, r, n, th, field);
             return;
         }
-        if let Dialog::Preferences { theme, kind, size, scaling, page } = self {
-            preferences(out, r, (*theme, *kind, *size, *scaling, *page), th, None);
+        if let Dialog::Preferences { theme, kind, size, scaling, page, live } = self {
+            preferences(out, r, (*theme, *kind, *size, *scaling, *page), live, th, None, field);
             return;
         }
         if let Dialog::BatchExport(b) = self {
@@ -2471,17 +2559,26 @@ pub const PREFERENCE_PAGES: [&str; 16] = [
 
 /// The page of the Preferences list that holds the interface's settings.
 pub const INTERFACE_PAGE: u8 = 4;
+/// The page of the Preferences list that holds the canvas's settings.
+pub const CANVAS_PAGE: u8 = 10;
+/// The Preferences' typed numbers: the rotate commands' step, the scale beside the scale list.
+pub const PREF_ROTATION_STEP: u8 = 0;
+pub const PREF_SCALE: u8 = 1;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
-/// interface page holds the settings the app has; the other pages show theirs greyed, as measured
-/// (`prefs.rs`), a page taller than its area scrolling (with `ui`; without, at its top).
+/// settings the app has are live (the interface's, the canvas's rotate step and scale list); the
+/// others show greyed, as measured (`prefs.rs`), a page taller than its area scrolling (with `ui`;
+/// without, at its top).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn preferences(
     out: &mut Out,
     r: R,
     (theme, kind, size, scaling, page): (ThemeKind, LayoutKind, Option<InterfaceSize>, Option<Scaling>, u8),
+    live: &PrefsEdit,
     th: &Theme,
-    ui: Option<&mut super::Ui>,
+    mut ui: Option<&mut super::Ui>,
+    field: Option<FieldId>,
 ) {
     let px = |v: f32| v / 1.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
@@ -2520,7 +2617,7 @@ pub(super) fn preferences(
     let view = at(vx, vy, vw, vh);
     let table = super::prefs::page(page);
     let content = px(table.map_or(0.0, |t| t.1) - vy).max(view.h);
-    let offset = ui.map_or(0.0, |ui| {
+    let offset = ui.as_deref_mut().map_or(0.0, |ui| {
         super::palettes::scroll_list(out, ui, super::hits::ScrollId::Preferences, view, content, th) * 1.5
     });
     out.clip(view);
@@ -2595,8 +2692,78 @@ pub(super) fn preferences(
         let tablet = kind == LayoutKind::Tablet;
         check(out, 255.0, 632.5 - offset - lift, tablet, "Use the tablet layout", Some(ToggleId::TabletLayout));
     }
+    if page == CANVAS_PAGE {
+        canvas_prefs(out, r, live, th, ui, field);
+    }
     out.unclip();
     out.unclip();
+}
+
+/// The canvas page's live settings (its page doesn't scroll): the rotate commands' step, the scale
+/// list (largest first, a row chosen) with the scale field and its buttons (measured places).
+fn canvas_prefs(out: &mut Out, r: R, live: &PrefsEdit, th: &Theme, ui: Option<&mut super::Ui>, field: Option<FieldId>) {
+    let px = |v: f32| v / 1.5;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
+    let value_box = |out: &mut Out, b: R, text: String, id: FieldId| {
+        out.rect(b, th.segment);
+        out.outline(b, th.segment_rim, 1.0 / 1.5, 0.0);
+        if field != Some(id) {
+            out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, th.text, Align::Left);
+        }
+        out.hit(b, Hit::Field(id));
+    };
+    value_box(
+        out,
+        at(767.0, 300.0, 60.0, 38.0),
+        format!("{}", live.prefs.rotation_step),
+        FieldId::Pref(PREF_ROTATION_STEP),
+    );
+    value_box(out, at(422.0, 300.0, 98.0, 38.0), live.scale_text.clone(), FieldId::Pref(PREF_SCALE));
+    // the scale list: dark, without a rim, 32 px rows from 2 px down, scrolling (measured)
+    let (row, list) = (px(32.0), at(250.0, 300.0, 150.0, 300.0));
+    out.rect(list, th.list_box);
+    let count = live.prefs.zoom_steps.len();
+    let content = row * count as f32 + px(4.0);
+    let offset = ui.map_or(0.0, |ui| {
+        super::palettes::scroll_list(out, ui, super::hits::ScrollId::PreferencesScales, list, content, th)
+    });
+    out.clip(list);
+    for (i, z) in live.scales().enumerate() {
+        let b = R::new(list.x, list.y + px(2.0) + row * i as f32 - offset, list.w - 26.0 / 3.0, row);
+        if b.bottom() < list.y || b.y > list.bottom() {
+            continue;
+        }
+        if live.scale_row == Some(i as u8) {
+            out.rect(b, th.chosen_row);
+        }
+        out.text(
+            R::new(b.x + px(6.0), b.y, b.w - px(12.0), b.h),
+            crate::prefs::zoom_label(z),
+            TEXT,
+            th.text,
+            Align::Left,
+        );
+        out.hit(b, Hit::Act(Action::PreferencesScale(i.min(usize::from(u8::MAX)) as u8)));
+    }
+    out.unclip();
+    // Add and Change need a scale typed, Delete and Change a row chosen, Delete more than one row
+    let typed = crate::prefs::parse_percent(&live.scale_text).is_some();
+    let chosen = live.scale_row.is_some();
+    for (n, (name, y, on)) in [
+        ("Add", 353.0, typed),
+        ("Delete", 398.0, chosen && count > 1),
+        ("Change", 443.0, typed && chosen),
+        ("Revert", 503.0, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = at(407.0, y, 150.0, 38.0);
+        out.round(b, th.segment, 2.0);
+        out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
+        out.text(b, name, TEXT, if on { th.text } else { th.text_disabled }, Align::Centre);
+        out.hit(b, if on { Hit::Act(Action::PreferencesScaleButton(n as u8)) } else { Hit::Block });
+    }
 }
 
 fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: Option<FieldId>) {
@@ -3227,7 +3394,8 @@ mod tests {
                 kind: LayoutKind::Tablet,
                 size: Some(InterfaceSize::Mouse),
                 scaling: Some(Scaling::Large),
-                page: 0
+                page: 0,
+                live: Box::default()
             }
         );
         // where the option isn't offered, nothing to switch
@@ -3241,7 +3409,8 @@ mod tests {
                 kind: LayoutKind::Tablet,
                 size: None,
                 scaling: None,
-                page: 0
+                page: 0,
+                live: Box::default()
             }
         );
         assert_eq!(today().len(), 8);

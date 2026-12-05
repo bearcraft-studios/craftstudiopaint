@@ -1,0 +1,123 @@
+//! The preferences the app works by (the Preferences dialog's pages other than the interface's):
+//! each with its default as measured and the range it is kept in, read back leniently from the
+//! kept settings.
+
+use serde_json::{Map, Value, json};
+
+use crate::editor::{MAX_ZOOM_STEP, MIN_ZOOM_STEP, ROTATION_STEP, ZOOM_STEPS};
+
+/// The rotate commands' step's range, degrees (ours: the field's own isn't measured).
+pub const ROTATION_STEP_RANGE: (f32, f32) = (1.0, 360.0);
+/// The most steps the scale list holds (ours).
+pub const MAX_ZOOM_LIST: usize = 64;
+
+/// The preferences, as the app uses them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prefs {
+    /// Canvas › Angle › Step: how far View › Rotate Left / Right turn the canvas, degrees.
+    pub rotation_step: f32,
+    /// Canvas › Scale: the zoom steps of zooming in and out (screen pixels per canvas pixel),
+    /// smallest first.
+    pub zoom_steps: Vec<f32>,
+}
+
+impl Default for Prefs {
+    fn default() -> Prefs {
+        Prefs { rotation_step: ROTATION_STEP, zoom_steps: ZOOM_STEPS.to_vec() }
+    }
+}
+
+/// A rotation step kept in its range, whole degrees as the field takes them (none if not a
+/// number).
+pub fn rotation_step(degrees: f32) -> Option<f32> {
+    degrees.is_finite().then(|| degrees.round().clamp(ROTATION_STEP_RANGE.0, ROTATION_STEP_RANGE.1))
+}
+
+/// A zoom step (a scale as a fraction) kept in the zoom's range (none if not a number).
+pub fn zoom_step(scale: f32) -> Option<f32> {
+    (scale.is_finite() && scale > 0.0).then(|| scale.clamp(MIN_ZOOM_STEP, MAX_ZOOM_STEP))
+}
+
+/// A scale list sorted, without repeats (two within 0.01 % of each other are one), each in the
+/// zoom's range, at most [`MAX_ZOOM_LIST`] long; the default list if nothing is left.
+pub fn zoom_list(steps: impl IntoIterator<Item = f32>) -> Vec<f32> {
+    let mut list: Vec<f32> = steps.into_iter().filter_map(zoom_step).collect();
+    list.sort_by(f32::total_cmp);
+    list.dedup_by(|a, b| (*a - *b).abs() <= *b * 1e-4);
+    list.truncate(MAX_ZOOM_LIST);
+    if list.is_empty() { ZOOM_STEPS.to_vec() } else { list }
+}
+
+/// A scale as the list shows it: a percentage with two decimals (measured: "66.67%", "3.13%").
+pub fn zoom_label(scale: f32) -> String {
+    format!("{:.2}%", scale * 100.0)
+}
+
+/// A percentage typed into the scale field as a scale (none if not a number).
+pub fn parse_percent(text: &str) -> Option<f32> {
+    text.trim().trim_end_matches('%').trim().parse::<f32>().ok().and_then(|p| zoom_step(p / 100.0))
+}
+
+impl Prefs {
+    /// The preferences as kept.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "rotationStep": self.rotation_step,
+            "zoomSteps": self.zoom_steps,
+        })
+    }
+
+    /// Kept preferences `v` read back: each one there and readable, kept in its range; the rest
+    /// their defaults.
+    pub fn from_json(v: &Value) -> Prefs {
+        let mut p = Prefs::default();
+        let Some(m): Option<&Map<String, Value>> = v.as_object() else { return p };
+        if let Some(s) = m.get("rotationStep").and_then(Value::as_f64).and_then(|d| rotation_step(d as f32)) {
+            p.rotation_step = s;
+        }
+        if let Some(list) = m.get("zoomSteps").and_then(Value::as_array) {
+            p.zoom_steps = zoom_list(list.iter().filter_map(Value::as_f64).map(|z| z as f32));
+        }
+        p
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_the_measured_ones() {
+        let p = Prefs::default();
+        assert_eq!(p.rotation_step, 5.0);
+        let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
+        assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
+        assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
+        assert_eq!(shown.last().map(String::as_str), Some("0.78%"));
+        assert_eq!(shown.len(), 16);
+    }
+
+    #[test]
+    fn kept_preferences_come_back_and_bad_ones_keep_their_defaults() {
+        let p = Prefs { rotation_step: 15.0, zoom_steps: vec![0.5, 1.0, 3.0] };
+        assert_eq!(Prefs::from_json(&p.to_json()), p);
+        // out of range kept in it, unreadable ones left at their defaults
+        let odd = json!({ "rotationStep": 9000.4, "zoomSteps": [1.0, 1.0, -3.0, 500.0, "x"] });
+        let q = Prefs::from_json(&odd);
+        assert_eq!(q.rotation_step, 360.0);
+        assert_eq!(q.zoom_steps, vec![1.0, MAX_ZOOM_STEP]);
+        assert_eq!(Prefs::from_json(&json!({ "zoomSteps": [] })).zoom_steps, ZOOM_STEPS.to_vec());
+        assert_eq!(Prefs::from_json(&json!("nothing")), Prefs::default());
+    }
+
+    #[test]
+    fn typed_scales_and_steps_are_read_and_kept_in_range() {
+        assert_eq!(parse_percent(" 250 % "), Some(2.5));
+        assert_eq!(parse_percent("0.0001"), Some(MIN_ZOOM_STEP));
+        assert_eq!(parse_percent("abc"), None);
+        assert_eq!(parse_percent("-5"), None);
+        assert_eq!(rotation_step(7.6), Some(8.0));
+        assert_eq!(rotation_step(0.0), Some(1.0));
+        assert_eq!(rotation_step(f32::NAN), None);
+    }
+}

@@ -1,7 +1,7 @@
 //! The commands both interfaces offer (from their buttons and the keyboard), and the keyboard's
 //! default shortcuts for them.
 
-use crate::editor::{Editor, ROTATION_STEP};
+use crate::editor::Editor;
 
 /// Something to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -70,8 +70,8 @@ pub fn run(e: &mut Editor, command: Command) -> bool {
         }
         Command::ActualSize => e.actual_size(),
         Command::ResetDisplay => e.reset_display(),
-        Command::RotateLeft => e.rotate_by(-ROTATION_STEP),
-        Command::RotateRight => e.rotate_by(ROTATION_STEP),
+        Command::RotateLeft => e.rotate_by(-e.prefs().rotation_step),
+        Command::RotateRight => e.rotate_by(e.prefs().rotation_step),
         Command::ResetRotation => e.reset_rotation(),
         Command::FlipHorizontal => e.flip_horizontal(),
     }
@@ -178,10 +178,10 @@ mod tests {
         run(&mut e, Command::Eraser);
         assert!(!run(&mut e, Command::Undo) && !run(&mut e, Command::Redo));
         run(&mut e, Command::RotateRight);
-        assert!((e.rotation_degrees() - ROTATION_STEP).abs() < 1e-3);
+        assert!((e.rotation_degrees() - crate::editor::ROTATION_STEP).abs() < 1e-3);
         run(&mut e, Command::RotateLeft);
         run(&mut e, Command::RotateLeft);
-        assert!((e.rotation_degrees() + ROTATION_STEP).abs() < 1e-3);
+        assert!((e.rotation_degrees() + crate::editor::ROTATION_STEP).abs() < 1e-3);
         run(&mut e, Command::ResetRotation);
         assert!(e.rotation_degrees().abs() < 1e-3);
         run(&mut e, Command::ZoomIn);

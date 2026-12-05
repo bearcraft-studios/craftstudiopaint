@@ -68,7 +68,8 @@ pub const UNDO_STEPS: usize = 200;
 pub const FIT_MARGIN: f32 = 16.0;
 
 /// The zoom steps of zooming in and out (screen pixels per canvas pixel), smallest first: the
-/// default scale list, as measured (1/128 to 32).
+/// default scale list, as measured (1/128 to 32), until the preferences set another
+/// (`Prefs::zoom_steps`).
 pub const ZOOM_STEPS: [f32; 16] = [
     1.0 / 128.0,
     1.0 / 64.0,
@@ -92,7 +93,8 @@ pub const ZOOM_STEPS: [f32; 16] = [
 pub const MIN_ZOOM_STEP: f32 = 1.0 / 128.0;
 pub const MAX_ZOOM_STEP: f32 = 32.0;
 
-/// How far the rotate commands (and a notch of the wheel with Shift) turn the canvas, degrees.
+/// How far the rotate commands (and a notch of the wheel with Shift) turn the canvas, degrees, until
+/// the preferences set another step (`Prefs::rotation_step`; measured 5).
 pub const ROTATION_STEP: f32 = 5.0;
 
 /// The id the canvas's worked-out picture goes to the renderer under.
@@ -235,6 +237,8 @@ pub struct Editor {
     /// The last edit, when it may run on into the next (see [`Edit`]).
     last_edit: Option<Edit>,
     history: History<Snapshot>,
+    /// The preferences the editor works by (the rotate step, the zoom steps).
+    prefs: crate::prefs::Prefs,
     tools: ToolSet,
     colour: Rgba,
     sub_colour: Rgba,
@@ -328,6 +332,7 @@ impl Editor {
             composite,
             last_edit: None,
             history: History::new(UNDO_STEPS),
+            prefs: crate::prefs::Prefs::default(),
             tools: ToolSet::defaults(),
             colour: Rgba::BLACK,
             sub_colour: Rgba::WHITE,
@@ -1365,18 +1370,31 @@ impl Editor {
         }
     }
 
-    /// Zooms in to the next step round `pivot` (the screen's middle if none).
+    /// The preferences the editor works by.
+    pub fn prefs(&self) -> &crate::prefs::Prefs {
+        &self.prefs
+    }
+
+    /// Works by preferences `p` from now on.
+    pub fn set_prefs(&mut self, p: crate::prefs::Prefs) {
+        self.prefs = p;
+    }
+
+    /// Zooms in to the next step of the scale list round `pivot` (the screen's middle if none).
     pub fn zoom_in(&mut self, pivot: Option<Vec2>) {
         let now = self.zoom();
-        let next = ZOOM_STEPS.iter().copied().find(|z| *z > now * 1.001).unwrap_or(MAX_ZOOM_STEP);
+        let steps = &self.prefs.zoom_steps;
+        let next = steps.iter().copied().find(|z| *z > now * 1.001).or(steps.last().copied()).unwrap_or(MAX_ZOOM_STEP);
         let pivot = pivot.unwrap_or_else(|| self.view_centre());
         self.zoom_to(next, pivot);
     }
 
-    /// Zooms out to the step before round `pivot` (the screen's middle if none).
+    /// Zooms out to the scale list's step before round `pivot` (the screen's middle if none).
     pub fn zoom_out(&mut self, pivot: Option<Vec2>) {
         let now = self.zoom();
-        let next = ZOOM_STEPS.iter().rev().copied().find(|z| *z < now / 1.001).unwrap_or(MIN_ZOOM_STEP);
+        let steps = &self.prefs.zoom_steps;
+        let next =
+            steps.iter().rev().copied().find(|z| *z < now / 1.001).or(steps.first().copied()).unwrap_or(MIN_ZOOM_STEP);
         let pivot = pivot.unwrap_or_else(|| self.view_centre());
         self.zoom_to(next, pivot);
     }

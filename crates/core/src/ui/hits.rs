@@ -47,6 +47,10 @@ pub enum Action {
     ShareLog,
     /// The Preferences dialog's page `n` shown.
     PreferencesPage(u8),
+    /// The Preferences' scale list's row `n` (from its top) chosen.
+    PreferencesScale(u8),
+    /// The Preferences' scale list's button `n`: Add, Delete, Change, Revert.
+    PreferencesScaleButton(u8),
     Quit,
     /// The chosen layer's pixels cleared / filled with the main colour.
     Clear,
@@ -309,6 +313,8 @@ pub enum ScrollId {
     Advanced,
     /// The Preferences dialog's page.
     Preferences,
+    /// The Preferences' scale list (the canvas page).
+    PreferencesScales,
 }
 
 /// A dropdown that opens a list.
@@ -459,6 +465,8 @@ pub enum FieldId {
     LayerProp(u8),
     /// The font list's search: the faces whose names hold it are listed.
     FontSearch,
+    /// A number typed on a Preferences page (see `dialog::PREF_ROTATION_STEP`).
+    Pref(u8),
 }
 
 /// What a rectangle of the interface does when pressed.

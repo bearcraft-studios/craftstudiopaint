@@ -1,6 +1,6 @@
 //! What the app keeps between launches (as measured, in a folder of its own):
 //! the preferences (interface colour, touch or mouse sizes, Interface Scaling, the tablet layout,
-//! finger drawing), the palettes' layout, the main and sub colours, the New dialog's last values,
+//! finger drawing, the rotate step and the scale list), the palettes' layout, the main and sub colours, the New dialog's last values,
 //! the tool in hand and every sub tool's settings as last used. Kept as JSON in a settings folder
 //! the app names, written whole (beside the file, then over it) whenever they change, read
 //! leniently: anything missing or unreadable keeps its default.
@@ -660,6 +660,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         m.insert("scaling".into(), json!(if ui.scaling == Scaling::Large { "large" } else { "default" }));
     }
     m.insert("fingerDrawing".into(), json!(st.touches.settings.finger_drawing));
+    m.insert("prefs".into(), st.editor.prefs().to_json());
     let sv = &ui.sub_view;
     m.insert(
         "subView".into(),
@@ -766,6 +767,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(f) = v.get("fingerDrawing").and_then(Value::as_bool) {
         st.touches.settings.finger_drawing = f;
+    }
+    if let Some(p) = v.get("prefs") {
+        e.set_prefs(crate::prefs::Prefs::from_json(p));
     }
     // the colour slider's page and its pages' order (an older settings file kept HSV as a switch)
     if v.get("sliderHsv").and_then(Value::as_bool) == Some(true) {
@@ -904,6 +908,12 @@ mod tests {
                 c.width = 250.0;
             }
         });
+        s.with_ui(|_, e, _| {
+            let mut p = e.prefs().clone();
+            p.rotation_step = 30.0;
+            p.zoom_steps = vec![0.25, 1.0, 5.0];
+            e.set_prefs(p);
+        });
         s.keep_settings();
         let file = dir.join(FILE);
         assert!(file.exists() && !dir.join("settings.json.saving").exists());
@@ -913,6 +923,7 @@ mod tests {
         back.set_settings_folder(dir.to_string_lossy().into_owned());
         back.with_ui(|ui, e, _| {
             assert_eq!(ui.theme(), ThemeKind::Light);
+            assert_eq!((e.prefs().rotation_step, e.prefs().zoom_steps.clone()), (30.0, vec![0.25, 1.0, 5.0]));
             // the kept choice beats the touch screen's rule
             assert_eq!(ui.interface_size(), InterfaceSize::Mouse);
             assert_eq!(ui.scaling, Scaling::Large);
