@@ -199,15 +199,15 @@ pub enum ToneShape {
 }
 
 /// A noise tone's grain: its size and how strongly the grains scatter (measured: 50 and 1000
-/// in a stock preset; the ranges are ours).
+/// in a stock preset, Size 10..1000 and Factor 0..1000).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Noise {
     pub size: f32,
     pub factor: f32,
 }
 
-/// The noise's size and factor ranges (ours) and what they start with (measured in a preset).
-pub const NOISE_SIZE_RANGE: (f32, f32) = (1.0, 100.0);
+/// The noise's size and factor ranges (measured) and what they start with (measured in a preset).
+pub const NOISE_SIZE_RANGE: (f32, f32) = (10.0, 1000.0);
 pub const NOISE_FACTOR_RANGE: (f32, f32) = (0.0, 1000.0);
 
 impl Default for Noise {
@@ -708,7 +708,8 @@ mod tests {
             assert!((0..4).all(|k| big.apply(half, gx + k, gy + 3 - k, 72)[3] == first));
         }
         // numbers out of range come back in it, and the key tells noises apart
-        assert_eq!(Noise { size: 500.0, factor: f32::NAN }.clamped(), Noise { size: 100.0, factor: 1000.0 });
+        assert_eq!(Noise { size: 5000.0, factor: f32::NAN }.clamped(), Noise { size: 1000.0, factor: 1000.0 });
+        assert_eq!(Noise { size: 1.0, factor: -3.0 }.clamped(), Noise { size: 10.0, factor: 0.0 });
         assert_ne!(noise(50.0, 1000.0).key(), noise(60.0, 1000.0).key());
         assert_ne!(noise(50.0, 1000.0).key(), Tone::default().key());
     }

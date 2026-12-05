@@ -66,9 +66,10 @@ pub struct Preset {
     pub s: LineTone,
 }
 
-/// The stock presets in the measured order, with our own names: the values measured (those a
-/// preset hides keep their defaults, and an unposterized Lines page takes the Tone page's bands:
-/// ours).
+/// The stock presets in the measured order, with our own names: the values measured, those a
+/// preset hides too (measured: Strength 155 under the first's Monochrome; Line density 1.50 and
+/// Remove fragments 10.00 under every Gray; an unposterized Lines page's bands and a greyed type,
+/// angle and frequency as they start; the noise preset's hidden frequency is ours).
 pub fn stock_presets() -> Vec<Preset> {
     let d = LineTone::default();
     let dots = Bands::new(&[89, 157, 219], &[50, 30, 15]);
@@ -79,10 +80,10 @@ pub fn stock_presets() -> Vec<Preset> {
             LineTone {
                 monochrome: true,
                 thickness: 3,
+                strength: 155,
                 line_density: 1.5,
                 fragments: 10.0,
                 posterize: false,
-                lines_bands: dots,
                 black_threshold: 50,
                 tone_bands: dots,
                 ..d
@@ -93,6 +94,8 @@ pub fn stock_presets() -> Vec<Preset> {
             LineTone {
                 thickness: 2,
                 strength: 128,
+                line_density: 1.5,
+                fragments: 10.0,
                 lines_bands: Bands::new(&[51, 91, 129, 170], &[75, 50, 30, 15]),
                 black_fill: false,
                 tone_bands: Bands::new(&[52, 92, 128, 168], &[75, 50, 30, 15]),
@@ -105,6 +108,8 @@ pub fn stock_presets() -> Vec<Preset> {
             LineTone {
                 thickness: 3,
                 strength: 100,
+                line_density: 1.5,
+                fragments: 10.0,
                 directions: [false, false, false, true],
                 lines_bands: Bands::new(&[73], &[50]),
                 black_threshold: 150,
@@ -118,8 +123,9 @@ pub fn stock_presets() -> Vec<Preset> {
             LineTone {
                 thickness: 3,
                 strength: 128,
+                line_density: 1.5,
+                fragments: 10.0,
                 posterize: false,
-                lines_bands: grain,
                 black_threshold: 18,
                 tone_bands: grain,
                 shape: ToneShape::Noise,
@@ -951,12 +957,16 @@ mod tests {
         assert_eq!((d.s.shape, d.types().1), (ToneShape::Noise, Some(2)));
         // measured in a preset: 50 and 1000
         assert_eq!((d.field(NOISE_SIZE), d.field(NOISE_FACTOR)), ("50".into(), "1000".into()));
-        d.type_in(NOISE_SIZE, "500");
+        // measured: Size 10..1000, Factor 0..1000 (99999 and 0 typed)
+        d.type_in(NOISE_SIZE, "99999");
         d.type_in(NOISE_FACTOR, "12.6");
-        assert_eq!((d.s.noise.size, d.s.noise.factor), (100.0, 13.0));
+        assert_eq!((d.s.noise.size, d.s.noise.factor), (1000.0, 13.0));
         d.slide(NOISE_FACTOR, 0.5);
         d.spin(NOISE_SIZE, false);
-        assert_eq!((d.s.noise.size, d.s.noise.factor), (99.0, 500.0));
+        assert_eq!((d.s.noise.size, d.s.noise.factor), (999.0, 500.0));
+        d.type_in(NOISE_SIZE, "0");
+        d.type_in(NOISE_FACTOR, "0");
+        assert_eq!((d.s.noise.size, d.s.noise.factor), (10.0, 0.0));
         d.choose_type(0);
         assert_eq!(d.s.shape, ToneShape::Circle);
     }
@@ -985,6 +995,19 @@ mod tests {
         assert!(d.s.monochrome && !d.s.posterize && d.s.tones && d.s.tone_posterize && !d.s.grayscale);
         assert_eq!((d.s.line_density, d.s.fragments, d.s.black_threshold), (1.5, 10.0, 50));
         assert_eq!(d.s.tone_bands.splits(), &[89, 157, 219]);
+        // measured, the values a preset hides: Gray's strength and directions under Monochrome,
+        // the unposterized Lines page's bands as they start, Monochrome's rows under Gray and
+        // the greyed type, angle and frequency
+        let start = LineTone::default();
+        assert_eq!((d.s.strength, d.s.directions, d.s.lines_bands), (155, [true; 4], start.lines_bands));
+        d.choose_preset(3);
+        assert_eq!((d.s.line_density, d.s.fragments, d.s.lines_bands), (1.5, 10.0, start.lines_bands));
+        d.choose_preset(1);
+        assert_eq!(
+            (d.s.line_density, d.s.fragments, d.s.shape, d.s.angle, d.s.frequency),
+            (1.5, 10.0, ToneShape::Circle, 45.0, 60.0)
+        );
+        d.choose_preset(0);
         // a change shows Custom; choosing Custom keeps the settings
         d.type_in(THICKNESS, "5");
         assert_eq!(d.preset_list().1, Some(4));
