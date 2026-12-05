@@ -676,6 +676,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("wheelHls".into(), json!(ui.wheel_hls));
     m.insert("selectionLauncher".into(), json!(ui.selection_launcher));
     m.insert("textLauncher".into(), json!(ui.text_launcher));
+    m.insert("rulerBar".into(), json!(ui.ruler_bar));
     m.insert("subColourActive".into(), json!(ui.sub_active));
     m.insert("colour".into(), json!(hex(st.editor.colour())));
     m.insert("subColour".into(), json!(hex(st.editor.sub_colour())));
@@ -794,6 +795,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(b) = v.get("textLauncher").and_then(Value::as_bool) {
         ui.text_launcher = b;
+    }
+    if let Some(b) = v.get("rulerBar").and_then(Value::as_bool) {
+        ui.ruler_bar = b;
     }
     if let Some(f) = v.get("fingerDrawing").and_then(Value::as_bool) {
         st.touches.settings.finger_drawing = f;

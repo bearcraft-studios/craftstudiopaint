@@ -426,6 +426,8 @@ pub struct Ui {
     /// being typed show (both on, measured).
     pub(crate) selection_launcher: bool,
     pub(crate) text_launcher: bool,
+    /// View › Ruler Bar: the bars along the canvas window's top and left show (off at first).
+    pub(crate) ruler_bar: bool,
     /// A layer row dragged along the layer list: its layer and where the pointer is.
     pub(crate) layer_drag: Option<(u64, f32)>,
     /// A colour set's tile dragged along the set: which, and where the pointer is.
@@ -540,6 +542,7 @@ impl Ui {
             reorder: None,
             selection_launcher: true,
             text_launcher: true,
+            ruler_bar: false,
             layer_drag: None,
             tile_drag: None,
             dynamics: None,
@@ -750,11 +753,12 @@ impl Ui {
         let d = self.density;
         let (w, h) = self.window;
         let c = f.canvas;
+        let bar = if self.ruler_bar { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
         Viewport {
             width: w.max(1.0),
             height: h.max(1.0),
             density: d,
-            insets: [c.x * d, c.y * d, (w - c.right() * d).max(0.0), (h - c.bottom() * d).max(0.0)],
+            insets: [(c.x + bar) * d, (c.y + bar) * d, (w - c.right() * d).max(0.0), (h - c.bottom() * d).max(0.0)],
         }
     }
 
@@ -2525,6 +2529,12 @@ impl Ui {
             Action::WindowClose => self.quit(e),
             Action::SelectionLauncher => self.selection_launcher = !self.selection_launcher,
             Action::TextLauncher => self.text_launcher = !self.text_launcher,
+            Action::RulerBar => {
+                // the canvas window loses the bars' strip, the view keeping its middle (measured)
+                self.ruler_bar = !self.ruler_bar;
+                e.set_fit_margin(layout::FIT_MARGIN);
+                e.set_viewport_keeping_view(self.viewport());
+            }
             Action::AlwaysTabs => {
                 self.work.always_tabs = !self.work.always_tabs;
                 e.set_viewport_keeping_view(self.viewport());

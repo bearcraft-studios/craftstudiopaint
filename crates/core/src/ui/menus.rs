@@ -97,6 +97,8 @@ pub struct FileInfo {
     /// The bars under a selection and under the text being typed show (the View menu ticks them).
     pub selection_launcher: bool,
     pub text_launcher: bool,
+    /// View › Ruler Bar is shown.
+    pub ruler_bar: bool,
     /// The document shown has a file of its own to go back to (File › Revert).
     pub revert: bool,
 }
@@ -605,7 +607,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             off_on("Object Launcher(3)", ""),
             sep(),
             checked("Grid", "", Action::Grid, true, e.grid().shown),
-            off("Ruler Bar", "Ctrl+R"),
+            checked("Ruler Bar", "Ctrl+R", Action::RulerBar, true, files.ruler_bar),
             off("Grid/Ruler Bar Settings...", ""),
             off("Crop marks/Inner border", ""),
             off("Crop marks/Inner border settings...", ""),
@@ -797,6 +799,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (true, false, false, "T") => Action::Transform(0),
         (true, false, false, "1") => Action::SnapRulers,
         (true, false, false, "3") => Action::SnapGrid,
+        (true, false, false, "R") => Action::RulerBar,
         (true, true, false, "T") => Action::Transform(3),
         (true, false, false, "I") => Action::Adjust(AdjustKind::Reverse),
         _ => return None,

@@ -73,6 +73,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         tab_bar(&mut out, ui, e, f.tab_bar);
     }
     canvas_overlay(&mut out, ui, e, f.canvas, th);
+    ruler_bars(&mut out, ui, e, f.canvas);
     for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
         for (i, (rect, split)) in list.iter().enumerate() {
             let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
@@ -567,6 +568,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         always_tabs: ui.work.always_tabs,
         selection_launcher: ui.selection_launcher,
         text_launcher: ui.text_launcher,
+        ruler_bar: ui.ruler_bar,
         revert: ui.location.is_some(),
     }
 }
@@ -1438,6 +1440,100 @@ const GRID_MIN_GAP: f32 = 4.0;
 /// A frame being made: a thin dark grey outline, its corners 11 px squares (measured at 150 %).
 const FRAME_SKETCH: u32 = 0x555555;
 const FRAME_CORNER: f32 = 11.0 / 1.5;
+
+/// View › Ruler Bar (measured at 100 %): a 20 px bar along the canvas window's top and its left, a
+/// 1 px light line on each bar's inner edge, light ticks counting canvas pixels from the window's
+/// inner corner (where the measured run had its 0, with the image elsewhere in the window): a short
+/// tick every tenth of a numbered step, a longer one at its half, a full one at each number written
+/// beside it (up the left bar); a white mark at the pointer. The numbered step at other zooms is ours.
+const RULER_BAR: f32 = 20.0;
+pub(crate) const RULER_BAR_SIDE: f32 = RULER_BAR + 1.0;
+const RULER_BAR_FILL: u32 = 0x4E4E4E;
+const RULER_BAR_INK: u32 = 0xC6C6C6;
+const RULER_BAR_MARK: u32 = 0xFFFFFF;
+const RULER_BAR_TEXT: f32 = 13.5;
+/// Ticks' lengths: a tenth of a step, its half.
+const RULER_TICK: f32 = 4.0;
+const RULER_TICK_HALF: f32 = 7.0;
+/// The numbered steps tried, smallest first: the first at least this far apart on screen (60
+/// canvas pixels at 100 %, measured).
+const RULER_STEPS: [f64; 16] =
+    [1.0, 2.0, 3.0, 6.0, 12.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 3000.0, 6000.0, 12000.0, 30000.0, 60000.0];
+const RULER_STEP_GAP: f32 = 60.0;
+
+/// A ruler bar's tick: how far along (units from its 0), how long, and its number if it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RulerTick {
+    pub at: f32,
+    pub len: f32,
+    pub label: Option<i64>,
+}
+
+/// The ticks along `len` units of a ruler bar at `per_px` units a canvas pixel.
+pub(crate) fn ruler_ticks(len: f32, per_px: f32) -> Vec<RulerTick> {
+    if !(len.is_finite() && per_px.is_finite() && per_px > 0.0 && len > 0.0) {
+        return Vec::new();
+    }
+    let per = f64::from(per_px);
+    let step = RULER_STEPS.iter().copied().find(|s| s * per >= f64::from(RULER_STEP_GAP)).unwrap_or(60000.0);
+    // tenths while they stand 3 units apart, else halves alone
+    let (part, each) = if step / 10.0 * per >= 3.0 { (step / 10.0, 10) } else { (step / 2.0, 2) };
+    let last = ((f64::from(len) / (part * per)).floor() as i64).min(20_000);
+    (0..=last)
+        .map(|k| {
+            let at = (k as f64 * part * per) as f32;
+            if k % each == 0 {
+                RulerTick { at, len: RULER_BAR, label: Some((k as f64 * part).round() as i64) }
+            } else if each == 10 && k % 5 != 0 {
+                RulerTick { at, len: RULER_TICK, label: None }
+            } else {
+                RulerTick { at, len: RULER_TICK_HALF, label: None }
+            }
+        })
+        .collect()
+}
+
+fn ruler_bars(out: &mut Out, ui: &Ui, e: &Editor, canvas: R) {
+    if !ui.ruler_bar {
+        return;
+    }
+    let d = ui.density.max(1e-3);
+    let m = e.to_screen();
+    let per_px = (m.a * m.a + m.b * m.b).sqrt() / d;
+    let (x0, y0, s) = (canvas.x, canvas.y, RULER_BAR_SIDE);
+    out.clip(canvas);
+    out.rect(R::new(x0, y0, canvas.w, RULER_BAR), RULER_BAR_FILL);
+    out.rect(R::new(x0, y0, RULER_BAR, canvas.h), RULER_BAR_FILL);
+    out.rect(R::new(x0, y0 + RULER_BAR, canvas.w, 1.0), RULER_BAR_INK);
+    out.rect(R::new(x0 + RULER_BAR, y0, 1.0, canvas.h), RULER_BAR_INK);
+    out.clip(R::new(x0 + s, y0, (canvas.w - s).max(0.0), RULER_BAR));
+    for t in ruler_ticks(canvas.w - s, per_px) {
+        let x = x0 + s + t.at.floor();
+        out.rect(R::new(x, y0 + RULER_BAR - t.len, 1.0, t.len), RULER_BAR_INK);
+        if let Some(n) = t.label {
+            out.text(R::new(x + 3.0, y0 + 2.0, 64.0, 13.0), n.to_string(), RULER_BAR_TEXT, RULER_BAR_INK, Align::Left);
+        }
+    }
+    out.unclip();
+    out.clip(R::new(x0, y0 + s, RULER_BAR, (canvas.h - s).max(0.0)));
+    for t in ruler_ticks(canvas.h - s, per_px) {
+        let y = y0 + s + t.at.floor();
+        out.rect(R::new(x0 + RULER_BAR - t.len, y, t.len, 1.0), RULER_BAR_INK);
+        if let Some(n) = t.label {
+            let n = n.to_string();
+            let long = n.len() as f32 * RULER_BAR_TEXT * 0.55;
+            out.text_up(R::new(x0 + 2.0, y + 3.0, 13.0, long), n, RULER_BAR_TEXT, RULER_BAR_INK);
+        }
+    }
+    out.unclip();
+    // the pointer's place, while it is over the canvas window
+    let (px, py) = ui.pointer_at;
+    if px >= x0 + s && py >= y0 + s && px < canvas.right() && py < canvas.bottom() {
+        out.rect(R::new(px.floor(), y0, 1.0, RULER_BAR), RULER_BAR_MARK);
+        out.rect(R::new(x0, py.floor(), RULER_BAR, 1.0), RULER_BAR_MARK);
+    }
+    out.unclip();
+}
 
 /// What shows over the canvas: the selection's border marching, the shape, polyline or gradient
 /// being drawn, the selection launcher under the selection, the text being typed.

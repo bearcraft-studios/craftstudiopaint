@@ -247,6 +247,8 @@ pub enum Action {
     SnapGrid,
     /// View › Grid: the document's grid shown or hidden.
     Grid,
+    /// View › Ruler Bar shown or hidden.
+    RulerBar,
     /// The dynamics popup closed (a press outside it), and the starting and ending targets'.
     DynamicsClose,
     TargetsClose,

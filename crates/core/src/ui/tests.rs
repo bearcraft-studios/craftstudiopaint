@@ -4262,3 +4262,87 @@ fn view_snap_lists_its_measured_lines_and_ctrl_3_snaps_to_the_grid() {
     assert!(r.ui.key(&mut r.e, &mut r.t, "3", true, false, false));
     assert!(!r.e.snap_grid());
 }
+
+#[test]
+fn ruler_bar_ticks_number_every_sixty_pixels_at_full_size() {
+    use super::build::{RulerTick, ruler_ticks};
+    // 100 %: a number every 60, a half tick at 30, a short one every 6 (measured)
+    let t = ruler_ticks(130.0, 1.0);
+    assert_eq!(t.len(), 22);
+    assert_eq!(t[0], RulerTick { at: 0.0, len: 20.0, label: Some(0) });
+    assert_eq!(t[1], RulerTick { at: 6.0, len: 4.0, label: None });
+    assert_eq!(t[5], RulerTick { at: 30.0, len: 7.0, label: None });
+    assert_eq!(t[10], RulerTick { at: 60.0, len: 20.0, label: Some(60) });
+    assert_eq!(t[20].label, Some(120));
+    // other zooms keep the numbers at least 60 units apart (ours)
+    let labels = |per: f32| ruler_ticks(400.0, per).iter().filter_map(|t| t.label).take(3).collect::<Vec<_>>();
+    assert_eq!(labels(2.0), [0, 30, 60]);
+    assert_eq!(labels(0.25), [0, 300, 600]);
+    assert_eq!(labels(100.0), [0, 1, 2]);
+    assert_eq!(labels(0.001), [0, 60000, 120000]);
+    assert!(ruler_ticks(f32::NAN, 1.0).is_empty() && ruler_ticks(100.0, 0.0).is_empty());
+}
+
+#[test]
+fn view_ruler_bar_shows_bars_along_the_canvas_window_and_keeps_the_view_centred() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let item = |r: &Rig| {
+        let files = super::build::file_info(&r.ui);
+        let view = super::menus::items(6, &r.e, LayoutKind::Desktop, true, &files);
+        view.iter().find(|i| i.label == "Ruler Bar").map(|i| (i.enabled, i.checked))
+    };
+    let bars = |r: &mut Rig| {
+        let f = r.frame();
+        let bar = |w: f32, h: f32| ((w - 20.0).abs() < 0.01 && h > 300.0) || ((h - 20.0).abs() < 0.01 && w > 300.0);
+        f.shapes.iter().filter(|s| matches!(s, Shape::Rect { colour: 0xFF4E_4E4E, w, h, .. } if bar(*w, *h))).count()
+    };
+    // off at first, live in the View menu with Ctrl+R
+    assert_eq!(item(&r), Some((true, false)));
+    assert_eq!(bars(&mut r), 0);
+    r.ui.act(&mut r.e, &mut r.t, Action::Cmd(Command::ActualSize));
+    let mid = |r: &Rig| r.e.to_screen().apply(Vec2::new(800.0, 600.0));
+    let before = mid(&r);
+    assert!(r.ui.key(&mut r.e, &mut r.t, "R", true, false, false));
+    assert_eq!(item(&r), Some((true, true)));
+    assert_eq!(bars(&mut r), 2);
+    // the canvas window loses the bars' 21 px, the view keeping its middle (measured: 11 px over)
+    let d = r.ui.density;
+    let after = mid(&r);
+    assert!(((after.x - before.x) / d - 10.5).abs() < 0.6, "{before:?} {after:?}");
+    assert!(((after.y - before.y) / d - 10.5).abs() < 0.6, "{before:?} {after:?}");
+    // the top bar's numbers: 0 just inside the corner, then a step at least 60 apart (60 at 100 %)
+    let c = r.ui.canvas_rect();
+    let m = r.e.to_screen();
+    let per_px = (m.a * m.a + m.b * m.b).sqrt() / d;
+    let f = r.frame();
+    let mut top: Vec<(f32, String)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { x, y, text, colour: 0xFFC6_C6C6, .. } if (*y - (c.y + 2.0)).abs() < 0.01 => {
+                Some((*x, text.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    top.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(top[0], (c.x + 21.0 + 3.0, "0".to_owned()));
+    let v: f32 = top[1].1.parse().unwrap();
+    assert!(v * per_px >= 60.0 && (top[1].0 - top[0].0 - (v * per_px).floor()).abs() < 1.01, "{top:?}");
+    if (per_px - 1.0).abs() < 1e-3 {
+        assert_eq!(top[1].1, "60");
+    }
+    // the left bar's numbers are written up it
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::TextUp { text, .. } if text == "0")));
+    // the pointer over the canvas window marks both bars white
+    r.ui.hover(&mut r.e, (c.x + 300.0) * d, (c.y + 200.0) * d);
+    let f = r.frame();
+    let marks = f.shapes.iter().filter(|s| matches!(s, Shape::Rect { colour: 0xFFFF_FFFF, w, h, .. } if (*w - 1.0).abs() < 0.01 || (*h - 1.0).abs() < 0.01)).count();
+    assert!(marks >= 2);
+    // Ctrl+R again: gone, the view back where it was; the document untouched
+    assert!(r.ui.key(&mut r.e, &mut r.t, "R", true, false, false));
+    assert_eq!(bars(&mut r), 0);
+    let back = mid(&r);
+    assert!((back.x - before.x).abs() < 0.6 && (back.y - before.y).abs() < 0.6, "{before:?} {back:?}");
+    assert!(!r.e.can_undo());
+}
