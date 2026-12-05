@@ -549,6 +549,12 @@ impl AdjustDialog {
         self.node = 0;
     }
 
+    /// Whether the node worked on has a colour of its own (Specified color): its swatch and
+    /// eyedropper are live only then.
+    pub fn own_colour(&self) -> bool {
+        self.node_kinds.get(self.node).copied().unwrap_or(2) == 2
+    }
+
     /// The colour the node worked on shows, `0xRRGGBB`.
     pub fn map_shown(&self) -> u32 {
         self.map_stop().map_or(0, |(_, c)| u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]))
@@ -1093,17 +1099,19 @@ impl AdjustDialog {
             out.text(R::new(cx + 11.0, cy - 10.0, w, 20.0), *label, TEXT, th.text, Align::Left);
             out.hit(R::new(cx - 8.0, cy - 10.0, w + 20.0, 20.0), Hit::Act(Action::MapColour(k as u8)));
         }
+        // the swatch opens the colour settings dialog on the node's colour; the eyedropper (lit
+        // while on) takes the next press's colour outside the dialog; both greyed, the swatch
+        // empty, while the node takes the main or sub colour (measured)
+        let own = kind == 2;
         let swatch = at(551.0, 362.0, 119.0, 36.0);
         out.rect(swatch, th.button_rim);
-        out.rect(swatch.inset(2.0), self.map_shown());
-        // the swatch opens the colour settings dialog on the node's colour; the eyedropper (lit
-        // while on) takes the next press's colour outside the dialog
+        out.rect(swatch.inset(2.0), if own { self.map_shown() } else { th.field });
         out.hit(swatch, Hit::Act(Action::MapSpecify));
         let dropper = at(678.0, 362.0, 38.0, 36.0);
-        if self.dropper {
+        if self.dropper && own {
             out.rect(dropper, th.segment_chosen);
         }
-        out.icon(dropper, Icon::ToolEyedropper, 14.0, th.icon);
+        out.icon(dropper, Icon::ToolEyedropper, 14.0, if own { th.icon } else { th.icon_disabled });
         out.hit(dropper, Hit::Act(Action::MapDropper));
         // the mixing rate curve: not built (greyed)
         let check = at(395.0, 410.0, 21.0, 21.0);

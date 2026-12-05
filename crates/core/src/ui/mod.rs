@@ -2455,7 +2455,11 @@ impl Ui {
             }
             Action::MapSpecify => {
                 // Specified color's swatch: the colour settings dialog on the node's colour, the
-                // gradient's dialog shown again when it closes
+                // gradient's dialog shown again when it closes; greyed (nothing) unless the node
+                // has a colour of its own
+                if matches!(&self.dialog, Some(Dialog::Adjust(d)) if !d.own_colour()) {
+                    return;
+                }
                 if let Some(Dialog::Adjust(d)) = self.dialog.take() {
                     let start = d.map_shown();
                     self.dialog = Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(
@@ -2467,7 +2471,7 @@ impl Ui {
             }
             Action::MapDropper => {
                 if let Some(Dialog::Adjust(d)) = self.dialog.as_mut() {
-                    d.dropper = !d.dropper;
+                    d.dropper = !d.dropper && d.own_colour();
                 }
             }
             Action::GradientOpen => self.bar_open = !self.bar_open,

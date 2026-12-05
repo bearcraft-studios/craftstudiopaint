@@ -3589,13 +3589,19 @@ fn specified_color_takes_the_colour_settings_dialog_and_the_eyedropper() {
         Some(Dialog::Adjust(a)) if a.tool.is_some() => a.as_ref().clone(),
         _ => panic!("not Edit gradient"),
     };
-    // the swatch: the colour settings dialog on the node's colour (the first node's: the main one)
+    // measured: the swatch and the eyedropper greyed while the node takes the main colour
+    r.click(Hit::Act(Action::MapSpecify));
+    r.click(Hit::Act(Action::MapDropper));
+    assert!(!d(&r).dropper && d(&r).node_kinds == vec![0, 2]);
+    // Specified color: the swatch the colour settings dialog on the node's colour (the main
+    // one, kept)
+    r.click(Hit::Act(Action::MapColour(2)));
     r.click(Hit::Act(Action::MapSpecify));
     let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("no colour settings") };
     assert_eq!((c.target, c.start), (ColourTarget::GradientNode, r.e.colour().rgb_hex()));
     // Cancel: Edit gradient again, the node as it was
     r.click(Hit::Act(Action::DialogCancel));
-    assert_eq!(d(&r).node_kinds, vec![0, 2]);
+    assert_eq!(d(&r).node_kinds, vec![2, 2]);
     // OK: the node takes the colour as its own
     r.click(Hit::Act(Action::MapSpecify));
     if let Some(Dialog::ColourPick(c)) = r.ui.dialog.as_mut() {
