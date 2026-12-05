@@ -106,6 +106,19 @@ pub(crate) fn record(what: &'static str, layer: &Layer, started: Option<Instant>
     });
 }
 
+/// Filters and effects another thread worked out for this one: kept while [`timed`] watches.
+pub(crate) fn take_in(effects: Vec<EffectTime>) {
+    WATCHED.with(|w| {
+        if let Ok(mut w) = w.try_borrow_mut()
+            && let Some(list) = w.as_mut()
+        {
+            for e in effects {
+                add_to(list, e.what, e.layer, &e.name, e.took, e.tiles);
+            }
+        }
+    });
+}
+
 /// What `f` returns, and the filters and effects it worked out on this thread.
 pub(crate) fn timed<T>(f: impl FnOnce() -> T) -> (T, Vec<EffectTime>) {
     let before = WATCHED.with(|w| w.try_borrow_mut().map(|mut w| w.replace(Vec::new())).ok().flatten());

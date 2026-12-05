@@ -119,7 +119,24 @@ pub fn layer_over(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, atop: bool) -
     [o0, o1, o2, out_a]
 }
 
+/// [`layer_over`] by the normal mode, not clipped: the same sums in the same order (the same
+/// result to the bit) without the detour through the backdrop's straight colour and the mode.
+#[inline]
+pub fn normal_over(dst: Px, rgb: [f32; 3], a: f32) -> Px {
+    let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
+    if a <= 0.0 {
+        return dst;
+    }
+    let [d0, d1, d2, da] = dst;
+    let own_share = a * (1.0 - da);
+    let out_a = a + da * (1.0 - a);
+    let own = rgb.map(|s| own_share * s + a * da * s);
+    let [o0, o1, o2] = zip3(own, [d0, d1, d2], |o, d| o + (1.0 - a) * d);
+    [o0, o1, o2, out_a]
+}
+
 /// A premultiplied pixel's straight colour.
+#[inline]
 pub fn straight(p: Px) -> [f32; 3] {
     let a = p[3];
     if a > 1e-6 { [p[0] / a, p[1] / a, p[2] / a].map(|v| v.clamp(0.0, 1.0)) } else { [0.0; 3] }

@@ -13,12 +13,13 @@
 //!   pixels. A layer's tone turns its own pixels into dots, its border goes round them, its
 //!   expression colour shows them in grey or black and white, then its layer colour recolours them.
 //!
-//! [`Composite`] keeps the result and works out again only the tiles whose layers changed, and
-//! what that took ([`timing`]).
+//! [`Composite`] keeps the result and works out again only the tiles whose layers changed (several
+//! at once on the machine's threads), and what that took ([`timing`]).
 
 pub mod timing;
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use crate::blend::{self, Px};
@@ -82,6 +83,8 @@ impl Composite {
         let props = properties_key(doc);
         let (cols, rows) = self.picture.grid();
         let mut done = 0;
+        // the painted ones: the long part, worked out together below
+        let mut changed = Vec::new();
         for ty in 0..rows {
             for tx in 0..cols {
                 let (key, painted) = tile_key(doc, props, tx, ty);
@@ -93,19 +96,17 @@ impl Composite {
                     *k = key;
                 }
                 done += 1;
-                if !painted {
+                if painted {
+                    changed.push((tx, ty));
+                } else {
                     // nothing painted here: the paper (or nothing) shows
                     let paper = self.paper_tile(doc);
                     self.picture.set_tile(tx, ty, paper);
-                    continue;
-                }
-                let buf = compose_tile(doc, tx, ty);
-                if let Some(tile) = self.picture.tile_mut(tx, ty) {
-                    for (out, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(&buf) {
-                        *out = to_bytes(*p);
-                    }
                 }
             }
+        }
+        for (&(tx, ty), tile) in changed.iter().zip(tiles_of(doc, &changed)) {
+            self.picture.set_tile(tx, ty, Some(Arc::new(tile)));
         }
         done
     }
@@ -132,13 +133,89 @@ impl Composite {
     }
 }
 
-/// A premultiplied pixel as bytes, rounded.
+/// Fewer tiles than this for each thread aren't worth starting one for.
+const TILES_A_THREAD: usize = 2;
+
+/// How many threads may work tiles out at once: the machine's, asked once.
+fn threads_most() -> usize {
+    static MOST: OnceLock<usize> = OnceLock::new();
+    *MOST.get_or_init(|| std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
+}
+
+/// One tile of the document worked out, as the picture keeps it.
+fn tile_of(doc: &Document, tx: u32, ty: u32) -> Tile {
+    let buf = compose_tile(doc, tx, ty);
+    let mut px = vec![0u8; TILE_BYTES].into_boxed_slice();
+    for (out, p) in px.as_chunks_mut::<4>().0.iter_mut().zip(&buf) {
+        *out = to_bytes(*p);
+    }
+    Tile { px, version: next_version() }
+}
+
+/// The document's tiles at `at` worked out, in that order: several at once on the machine's
+/// threads when there are enough of them. Each tile comes from the document alone, so the picture
+/// is the same however many threads work on it; what their effects took is handed to this thread's
+/// count ([`timing`]).
+fn tiles_of(doc: &Document, at: &[(u32, u32)]) -> Vec<Tile> {
+    let mut tiles: Vec<Option<Tile>> = at.iter().map(|_| None).collect();
+    let threads = threads_most().min(at.len() / TILES_A_THREAD);
+    if threads >= 2 {
+        let next = AtomicUsize::new(0);
+        // each thread takes the next tile nobody has yet, until none are left
+        let work = || {
+            timing::timed(|| {
+                let mut mine = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(tx, ty)) = at.get(i) else { break };
+                    mine.push((i, tile_of(doc, tx, ty)));
+                }
+                mine
+            })
+        };
+        let finished = std::thread::scope(|s| {
+            let others: Vec<_> =
+                (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(s, work).ok()).collect();
+            let mut finished = vec![work()];
+            // (a thread that fell over leaves its tiles to be worked out below)
+            finished.extend(others.into_iter().filter_map(|t| t.join().ok()));
+            finished
+        });
+        for (mine, effects) in finished {
+            timing::take_in(effects);
+            for (i, tile) in mine {
+                if let Some(slot) = tiles.get_mut(i) {
+                    *slot = Some(tile);
+                }
+            }
+        }
+    }
+    at.iter().zip(tiles).map(|(&(tx, ty), tile)| tile.unwrap_or_else(|| tile_of(doc, tx, ty))).collect()
+}
+
+/// A premultiplied pixel as bytes, rounded (halves away from 0).
 fn to_bytes(p: Px) -> [u8; 4] {
-    p.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    p.map(|v| {
+        // the whole part, and one more from half up: what `round` gives, to the bit (the part left
+        // over is exact), without its call into the system's maths for every number
+        let x = v.clamp(0.0, 1.0) * 255.0;
+        let whole = x as u8;
+        whole.saturating_add(u8::from(x - f32::from(whole) >= 0.5))
+    })
 }
 
 /// A tile's pixels as worked out from the document: the paper, then the layers.
 pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
+    compose_tile_by(doc, tx, ty, true)
+}
+
+/// [`compose_tile`] the long way: every layer's pixels copied out and put on by the general sums,
+/// with none of the short cuts. What the short cuts are checked against.
+pub fn compose_tile_long(doc: &Document, tx: u32, ty: u32) -> Buf {
+    compose_tile_by(doc, tx, ty, false)
+}
+
+fn compose_tile_by(doc: &Document, tx: u32, ty: u32, quick: bool) -> Buf {
     let paper = if doc.paper.shows() {
         let c = doc.paper.colour;
         [c.r, c.g, c.b, 1.0].map(|v| v.clamp(0.0, 1.0))
@@ -146,7 +223,7 @@ pub fn compose_tile(doc: &Document, tx: u32, ty: u32) -> Buf {
         [0.0; 4]
     };
     let mut buf = vec![paper; TILE_PX];
-    compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi);
+    compose_list(&doc.layers, &mut buf, tx, ty, doc.dpi, quick);
     buf
 }
 
@@ -159,7 +236,7 @@ pub fn compose_layers(layers: &[Layer], width: u32, height: u32, dpi: u32) -> Ra
     for ty in 0..rows {
         for tx in 0..cols {
             let mut buf = vec![[0.0; 4]; TILE_PX];
-            compose_list(layers, &mut buf, tx, ty, dpi);
+            compose_list(layers, &mut buf, tx, ty, dpi, true);
             if buf.iter().all(|p| p[3] <= 0.0) {
                 continue;
             }
@@ -185,7 +262,7 @@ pub fn layer_picture(layer: &Layer, width: u32, height: u32, dpi: u32) -> Raster
             if !everywhere && layer.pixels.tile(tx, ty).is_none() {
                 continue;
             }
-            let buf = content(layer, tx, ty, dpi);
+            let buf = content(layer, tx, ty, dpi, true);
             if buf.iter().all(|p| p[3] <= 0.0) {
                 continue;
             }
@@ -206,8 +283,9 @@ pub fn pixel(doc: &Document, x: u32, y: u32) -> Px {
     buf.get(((y % TILE) * TILE + x % TILE) as usize).copied().unwrap_or([0.0; 4])
 }
 
-/// `layers` (bottom to top) worked onto `back` (at the document's `dpi`, for tones).
-fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
+/// `layers` (bottom to top) worked onto `back` (at the document's `dpi`, for tones); `quick` takes
+/// the short cut for the layers showing just their own pixels ([`place_pixels`]).
+fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
     let mut i = 0;
     while let Some(base) = layers.get(i) {
         // the layers clipped to this one: those right above it with the flag
@@ -226,12 +304,16 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
         }
         let shown: Vec<&Layer> = clipped.iter().filter(|l| l.visible).collect();
         if base.is_folder() && base.blend == LayerBlend::Through && shown.is_empty() && plain(base) {
-            through(base, back, tx, ty, dpi);
+            through(base, back, tx, ty, dpi, quick);
             continue;
         }
-        let mut own = content(base, tx, ty, dpi);
+        if quick && shown.is_empty() && pixels_alone(base) {
+            place_pixels(base, back, tx, ty);
+            continue;
+        }
+        let mut own = content(base, tx, ty, dpi, quick);
         for c in shown {
-            let theirs = content(c, tx, ty, dpi);
+            let theirs = content(c, tx, ty, dpi, quick);
             let fade = c.opacity.clamp(0.0, 1.0);
             let mode = mode_of(c);
             for ((o, s), k) in own.iter_mut().zip(&theirs).zip(mask_factors(c, tx, ty)) {
@@ -300,7 +382,7 @@ fn plain(layer: &Layer) -> bool {
 
 /// A layer's own pixels in a tile (a folder's layers worked out on their own), its tone and layer
 /// colour applied, before its opacity and mask.
-fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32) -> Buf {
+fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
     let mut buf = match layer.kind {
         LayerKind::Raster
         | LayerKind::Vector
@@ -313,7 +395,7 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32) -> Buf {
         },
         LayerKind::Folder => {
             let mut buf = vec![[0.0; 4]; TILE_PX];
-            compose_list(&layer.children, &mut buf, tx, ty, dpi);
+            compose_list(&layer.children, &mut buf, tx, ty, dpi, quick);
             buf
         }
         LayerKind::Fill => {
@@ -434,11 +516,77 @@ fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32) {
     }
 }
 
+/// Whether a layer shows just its own pixels: nothing to work out between them and [`place`].
+fn pixels_alone(layer: &Layer) -> bool {
+    plain(layer)
+        && matches!(
+            layer.kind,
+            LayerKind::Raster
+                | LayerKind::Vector
+                | LayerKind::Text
+                | LayerKind::Balloon
+                | LayerKind::Streams
+                | LayerKind::Image
+        )
+}
+
+/// Each byte as a share of 1 (`v / 255`), worked out once.
+// (in a constant an index out of range doesn't build, and `get_mut` isn't to be had there)
+#[allow(clippy::indexing_slicing)]
+const UNIT: [f32; 256] = {
+    let mut shares = [0.0; 256];
+    let mut i = 0;
+    while i < 256 {
+        shares[i] = i as f32 / 255.0;
+        i += 1;
+    }
+    shares
+};
+
+#[inline]
+fn unit(v: u8) -> f32 {
+    UNIT.get(usize::from(v)).copied().unwrap_or(0.0)
+}
+
+/// A layer showing just its own pixels put onto `back` by its mode, opacity and mask: what
+/// [`content`] then [`place`] leave, to the bit, without the copies between (nothing at all where
+/// the layer has no tile), and by the normal mode's own sums when that is its mode.
+fn place_pixels(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
+    let Some(tile) = layer.pixels.tile(tx, ty) else { return };
+    let fade = layer.opacity.clamp(0.0, 1.0);
+    let mode = mode_of(layer);
+    let normal = mode == BlendMode::Normal;
+    let put = |b: &mut Px, p: &[u8; 4], k: f32| {
+        if p[3] == 0 {
+            return;
+        }
+        let s = p.map(unit);
+        let a = s[3] * fade * k;
+        if a > 0.0 {
+            let rgb = blend::straight(s);
+            *b = if normal { blend::normal_over(*b, rgb, a) } else { blend::layer_over(mode, *b, rgb, a, false) };
+        }
+    };
+    let pixels = tile.px.as_chunks::<4>().0;
+    match layer.mask.as_ref().filter(|m| m.enabled).and_then(|m| m.hidden.tile(tx, ty)) {
+        Some(hidden) => {
+            for ((b, p), h) in back.iter_mut().zip(pixels).zip(hidden.px.as_chunks::<4>().0) {
+                put(b, p, 1.0 - unit(h[3]));
+            }
+        }
+        None => {
+            for (b, p) in back.iter_mut().zip(pixels) {
+                put(b, p, 1.0);
+            }
+        }
+    }
+}
+
 /// A folder passing through: its layers straight onto `back`, the change faded by the folder's
 /// opacity and mask.
-fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32) {
+fn through(folder: &Layer, back: &mut Buf, tx: u32, ty: u32, dpi: u32, quick: bool) {
     let before = back.clone();
-    compose_list(&folder.children, back, tx, ty, dpi);
+    compose_list(&folder.children, back, tx, ty, dpi, quick);
     let fade = folder.opacity.clamp(0.0, 1.0);
     let factors = mask_factors(folder, tx, ty);
     if fade >= 1.0 && factors.iter().all(|k| *k >= 1.0) {
@@ -784,5 +932,185 @@ mod tests {
         // an export's compositing, unwatched, keeps nothing
         let _ = compose_tile(&doc, 0, 0);
         assert_eq!(comp.take_times().effects.len(), 0);
+    }
+
+    /// Noise over `rect` of `r`: clear, solid and every share between (premultiplied).
+    fn noise(r: &mut Raster, rect: IRect, seed: &mut u64) {
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 7;
+                *seed ^= *seed << 17;
+                let a = match *seed % 5 {
+                    0 => 0,
+                    1 => 255,
+                    _ => (*seed >> 8) % 256,
+                };
+                let c = |shift: u32| ((*seed >> shift) % 256 * a / 255) as u8;
+                r.set_pixel(x as u32, y as u32, [c(16), c(24), c(32), a as u8]);
+            }
+        }
+    }
+
+    /// A page with every kind of pile on it: plain layers by several modes and opacities (some
+    /// painted in part only), a mask, a clipped layer, a hidden layer, a bordered one and folders
+    /// (through and not).
+    fn busy(w: u32, h: u32) -> Document {
+        let mut d = Document::new(w, h, 72);
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let all = IRect::new(0, 0, w as i32, h as i32);
+        let part = IRect::new(w as i32 / 3, h as i32 / 4, w as i32, h as i32 / 2);
+        let mut ids = vec![d.layers[0].id];
+        noise(&mut d.layer_mut(ids[0]).unwrap().pixels, all, &mut seed);
+        let modes = [
+            BlendMode::Multiply,
+            BlendMode::Normal,
+            BlendMode::GlowDodge,
+            BlendMode::Screen,
+            BlendMode::Normal,
+            BlendMode::Normal,
+            BlendMode::Normal,
+        ];
+        for (k, mode) in modes.into_iter().enumerate() {
+            let id = d.add_layer();
+            let l = d.layer_mut(id).unwrap();
+            noise(&mut l.pixels, if k % 2 == 0 { all } else { part }, &mut seed);
+            l.blend = LayerBlend::Mode(mode);
+            l.opacity = 1.0 - k as f32 * 0.1;
+            ids.push(id);
+        }
+        let mut hidden = Raster::new(w, h);
+        noise(&mut hidden, all, &mut seed);
+        d.layer_mut(ids[2]).unwrap().mask = Some(Mask { hidden, enabled: true, linked: true });
+        d.layer_mut(ids[5]).unwrap().clip = true;
+        d.layer_mut(ids[6]).unwrap().visible = false;
+        d.layer_mut(ids[7]).unwrap().border.on = true;
+        for (blend, mode) in
+            [(LayerBlend::Through, BlendMode::Multiply), (LayerBlend::Mode(BlendMode::Normal), BlendMode::Normal)]
+        {
+            let folder = d.add_above(Some(ids[3]), LayerKind::Folder);
+            d.layer_mut(folder).unwrap().blend = blend;
+            d.layer_mut(folder).unwrap().opacity = 0.6;
+            let inner = d.add_above(Some(folder), LayerKind::Raster);
+            assert!(d.shift(inner, false));
+            noise(&mut d.layer_mut(inner).unwrap().pixels, part, &mut seed);
+            d.layer_mut(inner).unwrap().blend = LayerBlend::Mode(mode);
+        }
+        d
+    }
+
+    #[test]
+    fn the_short_cuts_and_the_threads_leave_what_the_long_way_does_to_the_bit() {
+        let mut d = busy(256, 256);
+        let (cols, rows) = Raster::new(256, 256).grid();
+        let check = |d: &Document, c: &Composite| {
+            for ty in 0..rows {
+                for tx in 0..cols {
+                    let long = compose_tile_long(d, tx, ty);
+                    let quick = compose_tile(d, tx, ty);
+                    let same = long.iter().zip(&quick).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits));
+                    assert!(same && long.len() == quick.len(), "tile {tx}, {ty}");
+                    let kept = c.picture().tile(tx, ty).unwrap();
+                    let bytes: Vec<u8> = long.iter().flat_map(|p| to_bytes(*p)).collect();
+                    assert!(kept.px[..] == bytes[..], "the kept tile {tx}, {ty}");
+                }
+            }
+        };
+        // the whole picture (enough tiles for several threads), then one tile of one layer changed
+        let mut c = Composite::new(256, 256);
+        assert_eq!(c.update(&d), (cols * rows) as usize);
+        check(&d, &c);
+        let one = d.layers[0].id;
+        noise(&mut d.layer_mut(one).unwrap().pixels, IRect::new(70, 70, 120, 120), &mut 99);
+        assert_eq!(c.update(&d), 1);
+        check(&d, &c);
+    }
+
+    #[test]
+    fn bytes_round_as_the_general_rounding_does() {
+        let general = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let check = |v: f32| assert_eq!(to_bytes([v; 4]), [general(v); 4], "{v:e}");
+        // every 4099th number from 0 to past 1, the numbers round every half, and the odd ones
+        let mut bits = 0u32;
+        while bits <= 1.5f32.to_bits() {
+            check(f32::from_bits(bits));
+            bits += 4099;
+        }
+        for k in 0..=255u8 {
+            let half = (f32::from(k) + 0.5) / 255.0;
+            for step in 0..=8 {
+                check(f32::from_bits(half.to_bits() - 4 + step));
+            }
+        }
+        for v in [-1.0, -0.0, 2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            check(v);
+        }
+    }
+
+    #[test]
+    fn a_byte_s_share_and_the_normal_mode_s_own_sums_are_the_general_ones_to_the_bit() {
+        for v in 0..=255u8 {
+            assert_eq!(unit(v).to_bits(), (f32::from(v) / 255.0).to_bits());
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 1001) as f32 / 1000.0
+        };
+        for _ in 0..20_000 {
+            let da = next();
+            let dst = [next() * da, next() * da, next() * da, da];
+            let rgb = [next(), next(), next()];
+            let a = next();
+            let general = blend::layer_over(BlendMode::Normal, dst, rgb, a, false);
+            assert_eq!(blend::normal_over(dst, rgb, a).map(f32::to_bits), general.map(f32::to_bits));
+        }
+    }
+
+    #[test]
+    fn a_ten_layer_picture_is_worked_out_at_least_twice_as_fast_as_the_long_way() {
+        // ten plain layers painted all over 512 × 512 (64 tiles); the long way is what every tile
+        // took before the short cuts and the threads
+        let mut d = Document::new(512, 512, 72);
+        while d.layers.len() < 10 {
+            d.add_layer();
+        }
+        let ids: Vec<LayerId> = d.layers.iter().map(|l| l.id).collect();
+        for (k, id) in ids.into_iter().enumerate() {
+            let pixels = &mut d.layer_mut(id).unwrap().pixels;
+            for ty in 0..8 {
+                for tx in 0..8 {
+                    let tile = pixels.tile_mut(tx, ty).unwrap();
+                    for (i, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let a = 40 + ((i * 3 + k * 37) & 127);
+                        *p = [(a / 2) as u8, (a / 3) as u8, (a / 4) as u8, a as u8];
+                    }
+                }
+            }
+        }
+        // the best of three each, as other work on the machine only ever slows a run down
+        let best = |f: &dyn Fn()| {
+            let run = |_| {
+                let t = Instant::now();
+                f();
+                t.elapsed().as_secs_f64()
+            };
+            (0..3).map(run).fold(f64::MAX, f64::min)
+        };
+        let long = best(&|| {
+            for ty in 0..8 {
+                for tx in 0..8 {
+                    std::hint::black_box(compose_tile_long(&d, tx, ty));
+                }
+            }
+        });
+        let kept = best(&|| {
+            let mut c = Composite::new(512, 512);
+            assert_eq!(c.update(&d), 64);
+        });
+        println!("64 tiles of ten layers: the long way {:.1} ms, kept {:.1} ms", long * 1e3, kept * 1e3);
+        assert!(long >= 2.0 * kept, "the long way {:.1} ms, the kept picture {:.1} ms", long * 1e3, kept * 1e3);
     }
 }
