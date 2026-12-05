@@ -3423,3 +3423,43 @@ fn the_tools_page_sets_the_temporary_tool_switch() {
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!((r.e.prefs().tool_hold, r.e.prefs().tool_hold_ms), (false, 750));
 }
+
+#[test]
+fn the_gradient_bar_adds_moves_and_drops_nodes() {
+    use craftstudiopaint_engine::optools::{NodeColour, OpSettings};
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Gradient");
+    let nodes = |r: &Rig| match r.e.tools().op() {
+        Some(OpSettings::Gradient(g)) => (g.nodes.clone(), g.node),
+        _ => panic!("no gradient tool"),
+    };
+    assert_eq!(nodes(&r).0.len(), 2);
+    // the tool settings sit behind the tool group's tab (as in the measured workspace)
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    r.frame();
+    let bar = r.rect(Hit::Slider(SliderId::GradientBar));
+    let inset = super::palettes::GRADIENT_INSET;
+    let x_at = |t: f32| bar.x + inset + t * (bar.w - 2.0 * inset);
+    let y = bar.y + bar.h / 2.0;
+    // a press at the middle adds a node there in the bar's colour: the main colour at half opacity
+    r.click_at(x_at(0.5), y);
+    let (n, chosen) = nodes(&r);
+    assert_eq!((n.len(), chosen), (3, 1));
+    assert!((n[1].at - 0.5).abs() < 0.01 && (n[1].opacity - 0.5).abs() < 0.02, "{:?}", n[1]);
+    assert!(matches!(n[1].colour, NodeColour::Own(_)));
+    // the frame shows it: three nodes, the new one chosen
+    r.frame();
+    // dragged sideways it moves, its opacity kept
+    r.drag((x_at(0.5), y), (x_at(0.75), y));
+    let (n, _) = nodes(&r);
+    assert!((n[1].at - 0.75).abs() < 0.01 && (n[1].opacity - 0.5).abs() < 0.02, "{:?}", n[1]);
+    // a little under the bar it still only moves; dragged well off, it goes and the next is chosen
+    r.drag((x_at(0.75), y), (x_at(0.75), bar.bottom() + 10.0));
+    assert_eq!(nodes(&r).0.len(), 3);
+    r.drag((x_at(0.75), y), (x_at(0.75), bar.bottom() + 60.0));
+    let (n, chosen) = nodes(&r);
+    assert_eq!((n.len(), chosen), (2, 1));
+    // two always stay
+    r.drag((x_at(1.0), y), (x_at(1.0), bar.bottom() + 60.0));
+    assert_eq!(nodes(&r).0.len(), 2);
+}
