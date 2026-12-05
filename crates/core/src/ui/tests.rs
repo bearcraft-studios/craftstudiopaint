@@ -4345,12 +4345,28 @@ fn ruler_bar_ticks_number_every_sixty_pixels_at_full_size() {
     let numbered: Vec<_> = t.iter().filter_map(|t| t.label.map(|n| (t.at, n))).collect();
     assert_eq!(numbered, [(0.0, 0), (60.0, 40), (120.0, 80)]);
     assert_eq!(t[1], RulerTick { at: 6.0, len: 4.0, label: None });
-    // other zooms keep the numbers at least 60 units apart (ours)
+    // other zooms: the least multiple of 20 standing 50 units apart (measured from 25 % to 400 %)
     let labels = |per: f32| ruler_ticks(0.0, 400.0, per).iter().filter_map(|t| t.label).take(3).collect::<Vec<_>>();
-    assert_eq!(labels(2.0), [0, 30, 60]);
-    assert_eq!(labels(0.25), [0, 300, 600]);
+    assert_eq!(labels(4.0), [0, 20, 40]);
+    assert_eq!(labels(2.0), [0, 40, 80]);
+    assert_eq!(labels(2.0 / 3.0), [0, 80, 160]);
+    assert_eq!(labels(0.5), [0, 100, 200]);
+    assert_eq!(labels(1.0 / 3.0), [0, 160, 320]);
+    assert_eq!(labels(0.25), [0, 200, 400]);
+    // the numbers' measured spacing on screen at each zoom: 80, 80, 53.3, 50, 53.3, 50 units
+    for (per, gap) in [(4.0, 80.0), (2.0, 80.0), (2.0 / 3.0, 53.33), (0.5, 50.0), (1.0 / 3.0, 53.33), (0.25, 50.0)] {
+        let at: Vec<f32> = ruler_ticks(0.0, 400.0, per).iter().filter(|t| t.label.is_some()).map(|t| t.at).collect();
+        assert!((at[1] - at[0] - gap).abs() < 0.05, "{per}: {at:?}");
+    }
+    // always tenths with a longer tick at the half (measured: 5 px apart at 50 %, 8 at 200 %)
+    let t = ruler_ticks(0.0, 60.0, 0.5);
+    assert_eq!((t[1].at, t[1].len, t[5].at, t[5].len), (5.0, 4.0, 25.0, 7.0));
+    let t = ruler_ticks(0.0, 90.0, 2.0);
+    assert_eq!((t[1].at, t[1].len, t[5].at, t[5].len, t[10].label), (8.0, 4.0, 40.0, 7.0, Some(40)));
+    // closer in, finer steps while they stand as far apart; far out, still multiples of 20 (ours)
+    assert_eq!(labels(10.0), [0, 5, 10]);
     assert_eq!(labels(100.0), [0, 1, 2]);
-    assert_eq!(labels(0.001), [0, 60000, 120000]);
+    assert_eq!(labels(0.001), [0, 50000, 100000]);
     assert!(ruler_ticks(0.0, f32::NAN, 1.0).is_empty() && ruler_ticks(0.0, 100.0, 0.0).is_empty());
     assert!(ruler_ticks(f32::NAN, 100.0, 1.0).is_empty());
     // 0 inside the bar: numbers counting up both ways from it, without a minus (measured)
