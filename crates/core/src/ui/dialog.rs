@@ -1671,7 +1671,13 @@ impl Dialog {
             // (Revert's question: ours, the same box)
             // measured: 459 x 164 px at 150 %
             Dialog::PrintSizeAsk => (459.0 / 1.5, 164.0 / 1.5),
-            Dialog::TurnAsk(_) | Dialog::RevertAsk => (626.0 / 1.5, 164.0 / 1.5),
+            Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
+            // measured: 825 × 164 px at 150 % around its one line (82 px before it, 18 after); ours, not
+            // measured: never under the save prompt's narrower box
+            Dialog::RevertAsk => {
+                let text = super::build::text_width(REVERT_TEXT, TEXT);
+                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5), 164.0 / 1.5)
+            }
             // measured: 726 × 150 px at 150 %
             Dialog::ExportTools { .. } => (726.0 / 1.5, 150.0 / 1.5),
             // measured: 840 x 1096 px at 150 % (a PDF's: no preview, no transparency)
@@ -1738,16 +1744,16 @@ impl Dialog {
             return;
         }
         if let Dialog::TurnAsk(_) = self {
-            ask(out, r, th, "Text layers will be made raster layers first. Go on?", true);
+            ask(out, r, th, "Text layers will be made raster layers first. Go on?", true, false);
             return;
         }
         if let Dialog::RevertAsk = self {
-            ask(out, r, th, "Go back to the file as last saved? The changes since then are lost.", false);
+            ask(out, r, th, REVERT_TEXT, false, true);
             return;
         }
         if let Dialog::PrintSizeAsk = self {
             // two lines of our own: what is missing, and whether to set it now
-            ask(out, r, th, "The display resolution isn't set yet.\nSet it now for the print size view?", false);
+            ask(out, r, th, "The display resolution isn't set yet.\nSet it now for the print size view?", false, false);
             return;
         }
         if let Dialog::ToolProps(t) = self {
@@ -2428,6 +2434,9 @@ pub fn prompt_text(name: &str) -> String {
     format!("Save the changes to {name}?")
 }
 
+/// Revert's question (our own words).
+const REVERT_TEXT: &str = "Go back to the file as last saved? The changes since then are lost.";
+
 /// The quit question's two lines (our own words).
 pub fn quit_text(count: usize) -> (String, String) {
     let n = if count == 1 { "1 canvas has".to_owned() } else { format!("{count} canvases have") };
@@ -2554,7 +2563,9 @@ fn confirm(out: &mut Out, r: R, delete: bool, name: &str, th: &Theme) {
 /// with a question icon, "Do not show again", OK (the default) and Cancel).
 /// A question with OK and Cancel (the canvas turn's measured box), with a greyed "Do not show
 /// again" when `dont_show`.
-fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool) {
+/// With `yes_no` its buttons are Yes (the default) and No, 16 px inside the frame (measured on
+/// Revert's question).
+fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool, yes_no: bool) {
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
@@ -2577,11 +2588,12 @@ fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool) {
         None => out.text(line, question, TEXT, th.text, Align::Left),
     }
     let (bw, bh) = PROMPT_BUTTON;
-    let by = r.bottom() - PROMPT_MARGIN - bh;
-    let cancel = R::new(r.right() - PROMPT_MARGIN - bw, by, bw, bh);
+    let (edge, yes, no) = if yes_no { (body, "Yes", "No") } else { (r, "OK", "Cancel") };
+    let by = edge.bottom() - PROMPT_MARGIN - bh;
+    let cancel = R::new(edge.right() - PROMPT_MARGIN - bw, by, bw, bh);
     let ok = R::new(cancel.x - PROMPT_GAP - bw, by, bw, bh);
-    super::adjust::button(out, ok, "OK", Some(Action::DialogOk), true, th);
-    super::adjust::button(out, cancel, "Cancel", Some(Action::DialogCancel), false, th);
+    super::adjust::button(out, ok, yes, Some(Action::DialogOk), true, th);
+    super::adjust::button(out, cancel, no, Some(Action::DialogCancel), false, th);
     if !dont_show {
         return;
     }
@@ -4104,6 +4116,29 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert!(((hits[0].w * 1.5) - 120.0).abs() < 0.01 && ((hits[0].h * 1.5) - 29.0).abs() < 0.01);
         assert!(((hits[1].x - hits[0].right()) * 1.5 - 15.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn reverts_question_is_as_wide_as_its_line_and_answers_yes_or_no() {
+        // measured: 825 × 164 px at 150 % around its one line (82 px before it, 18 after)
+        let d = Dialog::RevertAsk;
+        let (w, h) = d.size();
+        let text = crate::ui::build::text_width(REVERT_TEXT, TEXT);
+        assert!((w * 1.5 - (82.0 + text * 1.5 + 18.0)).abs() < 1e-2 && (h * 1.5 - 164.0).abs() < 1e-3, "{w} {h}");
+        let mut out = Out::default();
+        let area = R::new(0.0, 0.0, 1000.0, 800.0);
+        d.draw(&mut out, area, ThemeKind::Dark.colours(), None);
+        // measured: Yes (the default) and No, 120 × 29 px, 15 px apart, 16 px inside the 3 px frame
+        let said =
+            |t: &str| out.shapes.iter().any(|s| matches!(s, crate::ui::draw::Shape::Text { text, .. } if text == t));
+        assert!(said("Yes") && said("No") && !said("OK") && !said("Cancel"));
+        let at =
+            |a: Action| out.hits.iter().rev().find(|(_, h)| *h == Hit::Act(a)).map(|(r, _)| *r).expect("its button");
+        let (yes, no, r) = (at(Action::DialogOk), at(Action::DialogCancel), d.rect_in(area));
+        assert!((yes.w * 1.5 - 120.0).abs() < 0.01 && (yes.h * 1.5 - 29.0).abs() < 0.01 && (no.w - yes.w).abs() < 1e-3);
+        assert!(((no.x - yes.right()) * 1.5 - 15.0).abs() < 0.01);
+        assert!(((r.right() - no.right()) * 1.5 - 19.0).abs() < 0.01, "{}", (r.right() - no.right()) * 1.5);
+        assert!(((r.bottom() - no.bottom()) * 1.5 - 19.0).abs() < 0.01, "{}", (r.bottom() - no.bottom()) * 1.5);
     }
 
     #[test]
