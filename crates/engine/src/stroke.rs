@@ -39,7 +39,9 @@ pub struct Sample {
     pub pressure: f32,
     /// How upright the pen stands, 0 (flat) ..1 (upright).
     pub tilt: f32,
-    /// Which way the pen leans on the canvas, radians.
+    /// Which way the pen leans on the canvas, radians clockwise from the canvas's up (0: toward
+    /// the top, as a mouse counts; a quarter: toward the right), the angle the pen's direction
+    /// turns a tip by.
     pub azimuth: f32,
     /// The pen's turn about its own axis, radians.
     pub twist: f32,

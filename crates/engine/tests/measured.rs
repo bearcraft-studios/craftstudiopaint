@@ -368,16 +368,16 @@ fn a_mixing_brush_is_held_by_its_opacity() {
     assert!(pressed_line(&g, 1.0).1 > 0.7, "{}", pressed_line(&g, 1.0).1);
 }
 
-/// The pencil laid on its side (upright 0.35, full pressure) along y = 100 at 400 px/s: in the rows
-/// its shading reaches, the share of pixels left clear and the share painted past half.
-fn side_shading(s: &BrushSettings) -> (f32, f32) {
+/// The pencil leaning (`upright`, full pressure, the pen leaning `azimuth` from the canvas's up)
+/// along y = 100 at 400 px/s.
+fn leaning_line(s: &BrushSettings, upright: f32, azimuth: f32) -> Raster {
     let mut layer = Raster::new(1200, 200);
     let mut e = StrokeEngine::new(s, Rgba::BLACK, Rgba::WHITE, 1.0, 7);
     let mut p = StrokePaint::new(&layer, s, Rgba::BLACK, 7);
     let n = 400;
     for i in 0..=n {
         let x = 200.0 + 800.0 * i as f32 / n as f32;
-        let at = Sample { tilt: 0.35, ..Sample::new(x, 100.0, 1.0, f64::from(i as f32 / 200.0)) };
+        let at = Sample { tilt: upright, azimuth, ..Sample::new(x, 100.0, 1.0, f64::from(i as f32 / 200.0)) };
         let dabs = e.add(at);
         p.paint(&dabs, &mut layer);
     }
@@ -391,30 +391,79 @@ fn side_shading(s: &BrushSettings) -> (f32, f32) {
         }
     }
     p.finish(&mut layer);
-    // the rows the shading reaches, and in them the share of pixels left clear and painted past half
-    let mean = |y: u32| (400..800).map(|x| f32::from(layer.pixel(x, y)[3]) / 255.0).sum::<f32>() / 400.0;
-    let reached: Vec<u32> = (0..200).filter(|&y| mean(y) > 0.05).collect();
-    let band: Vec<f32> = reached
+    layer
+}
+
+/// Each row's mean coverage across x 400-800.
+fn row_means(layer: &Raster) -> Vec<f32> {
+    (0..layer.height())
+        .map(|y| (400..800).map(|x| f32::from(layer.pixel(x, y)[3]) / 255.0).sum::<f32>() / 400.0)
+        .collect()
+}
+
+/// The pencil laid on its side (`upright`, full pressure, leaning across) along y = 100 at 400
+/// px/s: in the rows its shading reaches, the share of pixels left clear, the share painted past
+/// half, and the spread between the tenth and the ninetieth percentile of their coverage.
+fn side_shading(s: &BrushSettings, upright: f32) -> (f32, f32, f32) {
+    let layer = leaning_line(s, upright, std::f32::consts::FRAC_PI_2);
+    let rows = row_means(&layer);
+    let reached: Vec<u32> = (0..200).filter(|&y| rows.get(y as usize).is_some_and(|&v| v > 0.05)).collect();
+    let mut band: Vec<f32> = reached
         .iter()
         .flat_map(|&y| (400..800).map(move |x| (x, y)))
         .map(|(x, y)| f32::from(layer.pixel(x, y)[3]) / 255.0)
         .collect();
-    let top = band.iter().cloned().fold(0.0, f32::max).max(1e-3);
+    band.sort_by(f32::total_cmp);
+    let top = band.last().copied().unwrap_or(0.0).max(1e-3);
     let m = band.len().max(1) as f32;
     let clear = band.iter().filter(|&&a| a < 0.1 * top).count() as f32 / m;
     let solid = band.iter().filter(|&&a| a > 0.5).count() as f32 / m;
-    println!("side shading: {} rows, darkest {top:.3}, clear {clear:.3}, past half {solid:.3}", reached.len());
-    (clear, solid)
+    let at = |q: f32| band.get((q * m) as usize).copied().unwrap_or(0.0);
+    let spread = at(0.9) - at(0.1);
+    println!(
+        "side shading at {upright}: {} rows, darkest {top:.3}, clear {clear:.3}, past half {solid:.3}, spread {spread:.2}",
+        reached.len()
+    );
+    (clear, solid, spread)
 }
 
 #[test]
-fn the_pencil_on_its_side_shades_with_a_coarse_grain() {
+fn the_pencil_on_its_side_shades_with_a_fine_grain() {
     let s = sub_tool("Pencil").expect("the pencil");
     // its side picture is its own coarse grain, half of it clear (measured), not the pencil's
-    // nearly solid tip: the shading shows the grain (the tip's picture there: 0.087 of it clear and
-    // 0.458 past half, a dense band)
+    // nearly solid tip; laid over and over along the line it shades with a fine grain (measured,
+    // 60 / 70 / 80 degrees from upright: 0.046 / 0.100 / 0.157 of the band clear, 0.391 / 0.441 /
+    // 0.375 past half, the tenth to the ninetieth percentile 0.14-0.75 / 0.09-0.78 / 0.04-0.75)
     assert_eq!(s.dual.tip.pictures, vec![craftstudiopaint_engine::materials::tip::PENCIL_SIDE]);
-    let (clear, solid) = side_shading(&s);
-    assert!(clear > 0.15, "clear {clear}");
-    assert!(solid < 0.2, "past half {solid}");
+    for upright in [0.3333, 0.2222, 0.1111] {
+        let (clear, solid, spread) = side_shading(&s, upright);
+        assert!(clear < 0.25, "clear {clear}");
+        assert!((0.3..0.5).contains(&solid), "past half {solid}");
+        assert!(spread > 0.45, "a grain, not a wash: spread {spread}");
+    }
+}
+
+#[test]
+fn the_pencil_leaning_across_lays_a_flat_band_as_wide_as_measured() {
+    let s = sub_tool("Pencil").expect("the pencil");
+    // measured: the pen leaning across the line 60, 70 and 80 degrees from upright lays a band of
+    // fine grain 13, 33 and 38 rows wide with 5.64, 14.59 and 14.92 rows' ink, flat across (every
+    // row inside it 0.33-0.53) with sharp edges, centred on the line (the side picture's narrow
+    // side, thinned by its thickness, across the line; its long side across it laid a rounded band
+    // 31, 87 and 94 rows wide, its rows at most 0.32)
+    for (upright, wide, ink) in [(0.3333, 13.0, 5.64), (0.2222, 33.0, 14.59), (0.1111, 38.0, 14.92)] {
+        let rows = row_means(&leaning_line(&s, upright, std::f32::consts::FRAC_PI_2));
+        let reached: Vec<usize> = (0..rows.len()).filter(|&y| rows[y] > 0.05).collect();
+        let n = reached.len() as f32;
+        let sum: f32 = rows.iter().sum();
+        let centre = (0..rows.len()).map(|y| y as f32 * rows[y]).sum::<f32>() / sum.max(1e-3);
+        // inside it, past its edge rows
+        let inner: Vec<f32> = reached.iter().skip(1).take(reached.len().saturating_sub(2)).map(|&y| rows[y]).collect();
+        let (low, high) = inner.iter().fold((1.0f32, 0.0f32), |(l, h), &v| (l.min(v), h.max(v)));
+        println!("upright {upright}: {n} rows, ink {sum:.2}, centre {centre:.1}, inside {low:.2}-{high:.2}");
+        assert!((n - wide).abs() <= (0.1 * wide).max(2.0), "{n} rows, measured {wide}");
+        assert!((sum / ink - 1.0).abs() < 0.2, "ink {sum}, measured {ink}");
+        assert!((centre - 99.5).abs() < 2.0, "centred at {centre}");
+        assert!(low > 0.25 && high < 0.6, "flat: inside {low}-{high}");
+    }
 }

@@ -1438,10 +1438,12 @@ impl Editor {
         } else {
             1.0
         };
-        // the lean's direction on the canvas: the screen's direction taken back through the view
+        // the lean's direction on the canvas: the screen's direction taken back through the view,
+        // counted from the canvas's up (measured: a pen leaning across turns the tips a quarter)
         let azimuth = if pen.azimuth.is_finite() {
             let (dx, dy) = (pen.azimuth.cos(), pen.azimuth.sin());
-            (inv.b * dx + inv.d * dy).atan2(inv.a * dx + inv.c * dy)
+            let a = (inv.b * dx + inv.d * dy).atan2(inv.a * dx + inv.c * dy) + std::f32::consts::FRAC_PI_2;
+            if a > std::f32::consts::PI { a - std::f32::consts::TAU } else { a }
         } else {
             0.0
         };
@@ -2006,13 +2008,19 @@ mod tests {
     #[test]
     fn the_pens_lean_turns_with_the_view() {
         let mut e = editor();
+        // leaning to the screen's right: a quarter from the canvas's up
         let p = PenState { tilt: std::f32::consts::FRAC_PI_4, azimuth: 0.0, ..PenState::new(1.0, 0.0) };
         let s = e.sample(Vec2::new(100.0, 50.0), p).unwrap();
-        assert!((s.tilt - 0.5).abs() < 1e-5 && s.azimuth.abs() < 1e-5);
+        assert!((s.tilt - 0.5).abs() < 1e-5 && (s.azimuth - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        // leaning up the screen: none; down: half a turn
+        let up = PenState { azimuth: -std::f32::consts::FRAC_PI_2, ..p };
+        assert!(e.sample(Vec2::new(100.0, 50.0), up).unwrap().azimuth.abs() < 1e-5);
+        let down = PenState { azimuth: std::f32::consts::FRAC_PI_2, ..p };
+        assert!((e.sample(Vec2::new(100.0, 50.0), down).unwrap().azimuth.abs() - std::f32::consts::PI).abs() < 1e-5);
         // the canvas turned a quarter clockwise: the screen's right is the canvas's up
         e.rotate_by(90.0);
         let s = e.sample(Vec2::new(100.0, 50.0), p).unwrap();
-        assert!((s.azimuth + std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{}", s.azimuth);
+        assert!(s.azimuth.abs() < 1e-3, "{}", s.azimuth);
         // unknown: upright
         assert_eq!(e.sample(Vec2::new(10.0, 10.0), PenState::new(1.0, 0.0)).unwrap().tilt, 1.0);
     }

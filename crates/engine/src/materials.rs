@@ -1475,7 +1475,7 @@ fn pencil_lead() -> Vec<u8> {
 /// tenths of the way, then 0.57, 0.51, 0.47, 0.39).
 fn pencil_side() -> Vec<u8> {
     let n = TIP_SIZE;
-    let (x0, x1, y0, y1) = (0.31, 0.68, 0.32, 0.91);
+    let (x0, x1, y0, y1) = (25.0 / 81.0, 56.0 / 81.0, 0.32, 0.91);
     // (the seed whose rows come nearest the measured ones)
     let grain = |x: f32, y: f32| fbm(x * 20.0, y * 20.0, 20, 3, 32);
     let at = |k: usize| (((k % n) as f32 + 0.5) / n as f32, ((k / n) as f32 + 0.5) / n as f32);
