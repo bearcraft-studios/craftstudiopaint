@@ -575,6 +575,54 @@ impl Document {
         id
     }
 
+    /// Layer › Convert to lines and tones...: layer `id`'s picture made into a folder above it
+    /// (measured: its name + " 2", open), holding top to bottom "Outline n" (a raster layer of the
+    /// lines), "Tone n" fill layers at each density (darkest on top) with the tone on and a mask
+    /// showing their band, and "Fill n" (a white raster layer); the layer itself hidden. The
+    /// folder's id.
+    pub fn add_lines_and_tones(&mut self, id: LayerId, s: &crate::linetone::LineTone) -> Option<LayerId> {
+        let src = self.layer(id).filter(|l| !l.is_folder())?;
+        let name = format!("{} 2", src.name);
+        let parts = s.parts(&src.pixels);
+        let mut names = Vec::new();
+        visit(&self.layers, 0, &mut |_, x| names.push(x.name.clone()));
+        let mut next = |base: &str| {
+            let n = (1..).find(|n| !names.contains(&format!("{base} {n}"))).unwrap_or(1);
+            names.push(format!("{base} {n}"));
+            format!("{base} {n}")
+        };
+        let (w, h) = (self.width, self.height);
+        let mut folder = self.make(LayerKind::Folder);
+        folder.name = name;
+        folder.open = true;
+        let mut fill = self.make(LayerKind::Raster);
+        fill.name = next("Fill");
+        for y in 0..h {
+            for x in 0..w {
+                fill.pixels.set_pixel(x, y, [255; 4]);
+            }
+        }
+        folder.children.push(fill);
+        for (density, hidden) in parts.tones.into_iter().rev() {
+            let mut t = self.make(LayerKind::Fill);
+            t.name = next("Tone");
+            let grey = 1.0 - density;
+            t.fill = Rgba::new(grey, grey, grey, 1.0);
+            t.tone = (!s.grayscale).then_some(Tone { frequency: s.frequency, angle: s.angle, shape: s.shape });
+            t.mask = Some(Mask { hidden, enabled: true, linked: true });
+            folder.children.push(t);
+        }
+        let mut outline = self.make(LayerKind::Raster);
+        outline.name = next("Outline");
+        outline.pixels = parts.outline;
+        folder.children.push(outline);
+        let folder_id = self.place_above(Some(id), folder);
+        if let Some(l) = self.layer_mut(id) {
+            l.visible = false;
+        }
+        Some(folder_id)
+    }
+
     /// Adds a correction layer working `correction` above `above`, named after it with the next
     /// free number, with a mask (measured: "Brightness/Contrast 1").
     pub fn add_correction(&mut self, above: Option<LayerId>, correction: crate::adjust::Correction) -> LayerId {
@@ -1470,5 +1518,48 @@ mod tests {
         }
         assert_eq!(LayerBlend::Mode(BlendMode::Divide).code(), 36);
         assert_eq!(LAYER_MODES.len(), 28);
+    }
+
+    #[test]
+    fn lines_and_tones_make_a_folder_of_outline_tones_and_white_over_the_hidden_layer() {
+        let mut d = Document::new(20, 4, 72);
+        let id = d.layers[0].id;
+        if let Some(l) = d.layer_mut(id) {
+            for y in 0..4 {
+                for x in 0..20 {
+                    let g = [30, 100, 160, 255][(x / 5) as usize];
+                    l.pixels.set_pixel(x, y, [g, g, g, 255]);
+                }
+            }
+        }
+        let s = crate::linetone::LineTone::default();
+        let folder = d.add_lines_and_tones(id, &s).expect("a folder");
+        // measured: above the layer, named after it, the layer hidden
+        assert_eq!(d.layers.iter().map(|l| l.id).collect::<Vec<_>>(), vec![id, folder]);
+        assert!(!d.layers[0].visible);
+        let f = &d.layers[1];
+        assert_eq!((f.name.as_str(), f.kind, f.open), ("Layer 1 2", LayerKind::Folder, true));
+        let names: Vec<&str> = f.children.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Fill 1", "Tone 1", "Tone 2", "Tone 3", "Outline 1"]);
+        let [fill, t1, t2, t3, outline] = [0, 1, 2, 3, 4].map(|i| &f.children[i]);
+        assert_eq!((fill.kind, fill.pixels.pixel(19, 3)), (LayerKind::Raster, [255; 4]));
+        // the tones at 30 / 50 / 70 %, 60 lines per inch at 45 degrees, each shown on its band
+        for (t, grey, shown) in [(t1, 0.7, 12), (t2, 0.5, 7), (t3, 0.3, 2)] {
+            assert_eq!(t.kind, LayerKind::Fill);
+            assert!((t.fill.r - grey).abs() < 1e-6, "{} {}", t.name, t.fill.r);
+            assert_eq!(t.tone, Some(Tone { frequency: 60.0, angle: 45.0, shape: crate::fills::ToneShape::Circle }));
+            let mask = t.mask.as_ref().expect("a mask");
+            let hidden: Vec<u32> = (0..20).filter(|x| mask.hidden.pixel(*x, 1)[3] == 255).collect();
+            assert_eq!(hidden.len(), 15, "{}", t.name);
+            assert!(!hidden.contains(&shown));
+        }
+        assert_eq!((outline.pixels.pixel(5, 1), outline.pixels.pixel(4, 1)), ([0, 0, 0, 255], [0; 4]));
+        // grayscale: grey fills with no tone; a folder can't be converted
+        let g = d.add_lines_and_tones(id, &crate::linetone::LineTone { grayscale: true, ..s }).expect("again");
+        let again = d.layer(g).expect("the second folder");
+        assert_eq!(again.name, "Layer 1 2");
+        assert!(again.children.iter().all(|l| l.tone.is_none()));
+        assert_eq!(again.children.last().map(|l| l.name.as_str()), Some("Outline 2"));
+        assert!(d.add_lines_and_tones(folder, &s).is_none());
     }
 }

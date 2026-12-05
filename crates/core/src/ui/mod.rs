@@ -2817,7 +2817,10 @@ impl Ui {
             }
             // the selection stays as the presses left it; the settings are kept for next time
             Dialog::ColourGamut(g) => self.gamut = dialog::ColourGamut { steps: 0, popup: None, ..g },
-            Dialog::LinesTones(d) => self.line_tone = d.s,
+            Dialog::LinesTones(d) => {
+                self.line_tone = d.s;
+                e.convert_to_lines_and_tones(&d.s);
+            }
             Dialog::Selection(c) => {
                 if c.shrink {
                     e.shrink_selection(c.width, c.round, c.at_edge);

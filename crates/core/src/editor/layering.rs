@@ -456,6 +456,20 @@ impl Editor {
         })
     }
 
+    /// Layer › Convert to lines and tones...: the chosen layer made into a folder above it of
+    /// its outline, its tones by brightness band and a white fill, the layer hidden and the folder
+    /// chosen (measured); one undo step.
+    pub fn convert_to_lines_and_tones(&mut self, s: &craftstudiopaint_engine::linetone::LineTone) -> bool {
+        let before = self.snapshot();
+        let Some(id) = self.document.add_lines_and_tones(self.layer, s) else { return false };
+        self.layer = id;
+        self.on_mask = false;
+        self.history.record(before, "Convert to lines and tones".to_owned());
+        self.edits += 1;
+        self.changed();
+        true
+    }
+
     /// Layer › Convert Layer to a vector layer: the chosen layer's lines traced into vector lines
     /// (measured: along their middles, their widths kept, in black with the measured vector
     /// settings' defaults), named `name` with `blend`; a copy of it first when `keep`.
@@ -1197,5 +1211,23 @@ mod tests {
         assert!(e.group_selected());
         assert_eq!(blend(&e, e.layer()), Some(LayerBlend::Through));
         assert_eq!(e.document().layer(e.layer()).map(|l| l.is_folder()), Some(true));
+    }
+
+    #[test]
+    fn convert_to_lines_and_tones_chooses_the_new_folder_and_undoes_in_one_step() {
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let layer = e.layer();
+        let s = craftstudiopaint_engine::linetone::LineTone::default();
+        assert!(e.convert_to_lines_and_tones(&s));
+        let folder = e.layer();
+        assert_ne!(folder, layer);
+        assert_eq!(e.document().layer(folder).map(|l| l.children.len()), Some(5));
+        assert_eq!(e.document().layer(layer).map(|l| l.visible), Some(false));
+        assert!(e.undo());
+        assert!(e.document().layer(folder).is_none());
+        assert_eq!(e.document().layer(layer).map(|l| l.visible), Some(true));
+        // a folder isn't converted
+        assert!(e.convert_to_lines_and_tones(&s));
+        assert!(!e.convert_to_lines_and_tones(&s));
     }
 }

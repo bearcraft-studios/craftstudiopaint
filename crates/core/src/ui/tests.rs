@@ -90,7 +90,7 @@ fn presses_on_the_interface_are_taken_and_the_canvas_gets_the_rest() {
     r.drag((c.x + 100.0, c.y + 100.0), (c.x + 300.0, c.y + 200.0));
     assert!(r.e.can_undo());
     // a press on a palette doesn't
-    r.e.undo();
+    assert!(r.e.undo());
     assert!(r.click_at(10.0, 300.0) && !r.e.can_undo());
     // the canvas window is where the editor fits the canvas
     assert!(c.x > 290.0 && c.right() < 1707.0 - 240.0 && c.y > 50.0);
@@ -321,7 +321,7 @@ fn the_palette_colour_box_marks_the_selected_layers() {
     let red =
         f.shapes.iter().filter(|s| matches!(s, Shape::Rect { colour, .. } if *colour & 0xFF_FFFF == 0xFF5A5A)).count();
     assert!(red >= 5, "the box's square and two columns a row: {red}");
-    r.e.undo();
+    assert!(r.e.undo());
     assert_eq!(r.e.document().layer(first).and_then(|l| l.palette), None);
     // the settings lines greyed without a colour, then over the canvas
     assert!(!r.e.toggle_palette_display(true));
@@ -1376,7 +1376,7 @@ fn the_fill_refers_to_the_selected_layer_or_its_folder_when_asked() {
     // all layers: the black block stops the fill from outside
     fill_at(&mut r, 10.0, 10.0);
     assert!(filled(&r, 10, 10) > 0 && filled(&r, 800, 600) == 0);
-    r.e.undo();
+    assert!(r.e.undo());
     // the selected layer alone (the empty one): everything fills
     let refer = Refer::ALL.iter().position(|x| *x == Refer::Selected).unwrap_or(0) as f32;
     assert!(crate::panels::set_property(&mut r.e, item::REFER_MULTIPLE, refer));
@@ -1447,7 +1447,7 @@ fn enclose_and_fill_the_leftover_pen_and_shrink_selection_find_closed_areas() {
     assert!(filled(&r, 800, 600) > 0, "inside");
     assert_eq!(filled(&r, 800, 450), 0);
     assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Fill/Fill/Enclose and fill"));
-    r.e.undo();
+    assert!(r.e.undo());
     // the leftover pen: a stroke over part of the inside fills nothing, over all of it the inside
     take_sub(&mut r.e, "Fill", "Leftover pen");
     let rows: Vec<String> = crate::panels::property_rows(&r.e).into_iter().map(|row| row.label).collect();
@@ -3291,7 +3291,7 @@ fn change_layer_name_opens_with_the_name_and_renames_in_one_step() {
     assert_eq!(r.e.document().layer(id).map(|l| l.name.as_str()), Some("Ink"));
     assert_eq!(r.e.history_names().0.len(), steps + 1);
     assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Change Layer Name"));
-    r.e.undo();
+    assert!(r.e.undo());
     assert_eq!(r.e.document().layer(id).map(|l| l.name.clone()), Some(was.clone()));
     // an empty name or the same one changes nothing
     assert!(!r.e.rename_layer("  "));
@@ -3729,17 +3729,22 @@ fn convert_to_lines_and_tones_opens_on_the_lines_page_and_keeps_what_ok_left() {
     r.click(Hit::Toggle(ToggleId::LineTone(linetone::TAB_LINES)));
     r.click_at(rect.x + 480.0 * p, rect.y + 254.0 * p);
     r.click_at(rect.x + 352.0 * p, rect.y + 420.0 * p);
+    let layer = r.e.layer();
     r.click(Hit::Act(Action::DialogOk));
     assert!(r.ui.dialog.is_none());
-    // it opens again with what OK left, on the Lines page
+    // OK converts: the new folder chosen, its settings kept for next time
+    let folder = r.e.document().layer(r.e.layer()).expect("the folder");
+    assert_eq!((folder.name.as_str(), folder.children.len()), ("Layer 1 2", 5));
+    assert!(r.ui.line_tone.monochrome && r.ui.line_tone.directions == [false, true, true, true]);
+    // a folder chosen: it doesn't open
     r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
-    match &r.ui.dialog {
-        Some(Dialog::LinesTones(l)) => {
-            assert!(!l.tone_page && l.s.monochrome);
-            assert_eq!(l.s.directions, [false, true, true, true]);
-        }
-        _ => panic!("the dialog again"),
-    }
-    r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none());
+    // Cancel leaves the layers as they were
+    assert!(r.e.undo());
+    assert_eq!(r.e.layer(), layer);
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::LinesTones(l)) if !l.tone_page && l.s.monochrome));
+    let count = r.e.document().layers.len();
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none() && r.e.document().layers.len() == count);
 }
