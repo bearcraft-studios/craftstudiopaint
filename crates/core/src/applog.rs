@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
 
 pub(crate) mod actions;
+pub(crate) mod slow_frames;
 pub(crate) mod stroke_lag;
 pub(crate) mod worst;
 

@@ -164,8 +164,8 @@ mod tests {
         let _ = crate::applog::told();
         s.pointer(PointerEvent::new(1, Phase::Down, PointerKind::Pen, 560.0, 400.0, 0.5, 0.0, s.now()));
         {
-            let st = s.shared.state.lock();
-            s.shared.frame_gathered(&st);
+            let mut st = s.shared.state.lock();
+            s.shared.frame_gathered(&mut st, s.shared.now());
         }
         s.shared.frame_shown();
         s.pointer(PointerEvent::new(1, Phase::Up, PointerKind::Pen, 600.0, 400.0, 0.5, 0.0, s.now()));

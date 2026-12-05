@@ -1618,6 +1618,11 @@ impl Editor {
         self.composite.picture()
     }
 
+    /// What working the canvas's picture out took since this was last asked (the log's frames).
+    pub(crate) fn take_compose_times(&mut self) -> craftstudiopaint_engine::compose::timing::ComposeTimes {
+        self.composite.take_times()
+    }
+
     /// The stroke ends: its end is worked out (the stabilization's catch-up, the taper, the post
     /// correction, the ending) and it becomes an undo step.
     pub fn stroke_end(&mut self) {

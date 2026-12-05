@@ -168,8 +168,11 @@ pub(crate) struct Shared {
     started: Instant,
     /// The stroke under way's lag, for its log line (taken after `state`, never before).
     pub(crate) lag: Mutex<applog::stroke_lag::StrokeLag>,
-    /// The canvas frame on its way: when it was gathered and what it was of (taken after `state`).
-    frame: Mutex<Option<(f64, applog::worst::CanvasAbout)>>,
+    /// The canvas frame on its way: when it began and was gathered, what it was of and what its
+    /// compositing took (taken after `state`).
+    frame: Mutex<Option<applog::slow_frames::Gathered>>,
+    /// The slow canvas frames told so far (taken after `state`).
+    slow: Mutex<applog::slow_frames::SlowFrames>,
 }
 
 impl Shared {
@@ -177,11 +180,13 @@ impl Shared {
         self.started.elapsed().as_secs_f64()
     }
 
-    /// A frame of the canvas is gathered (call with `state` held): the stroke's samples taken in
-    /// so far are the ones it shows.
-    pub(crate) fn frame_gathered(&self, st: &State) {
+    /// A frame of the canvas is gathered (call with `state` held; working it out began at `began`,
+    /// on the session's clock, before the editor's flush): the stroke's samples taken in so far
+    /// are the ones it shows.
+    pub(crate) fn frame_gathered(&self, st: &mut State, began: f64) {
         let now = self.now();
         self.lag.lock().gathered(now);
+        let compose = st.editor.take_compose_times();
         let d = st.editor.document();
         let about = applog::worst::CanvasAbout {
             width: d.width,
@@ -190,23 +195,28 @@ impl Shared {
             zoom: st.editor.zoom(),
             stroking: st.editor.stroking(),
         };
-        *self.frame.lock() = Some((now, about));
+        *self.frame.lock() = Some(applog::slow_frames::Gathered { began, gathered: now, about, compose });
     }
 
     /// The frame gathered last is shown (presented): the stroke's lag takes it in, and a stroke
-    /// that ended waiting on it is told.
+    /// that ended waiting on it is told; a slow one is told and kept among the slowest.
     pub(crate) fn frame_shown(&self) {
         let now = self.now();
         let frame = self.frame.lock().take();
-        if let Some((at, about)) = frame {
-            applog::worst::offer(((now - at) * 1000.0) as f32, || {
-                // the tool's names if the session can be read without waiting
-                let tool = self.state.try_lock().map(|st| {
+        if let Some(g) = frame {
+            // the tool's names if the session can be read without waiting
+            let tool = || {
+                self.state.try_lock().map(|st| {
                     let tools = st.editor.tools();
                     (tools.tool().map_or(String::new(), |t| t.name.clone()), tools.sub_tool().name.clone())
-                });
-                about.words(tool)
-            });
+                })
+            };
+            let ms = g.ms(now);
+            applog::worst::offer(ms as f32, || g.doing(tool()));
+            let seen = self.slow.lock().due(ms, now);
+            if let Some(seen) = seen {
+                applog::tell("frame", &applog::slow_frames::slow_line(seen, &g, now, &g.doing(tool())));
+            }
         }
         let words = self.lag.lock().shown(now);
         if let Some(w) = words {
@@ -300,8 +310,9 @@ impl Session {
         size: (u32, u32),
     ) -> wgpu::CommandBuffer {
         let mut st = self.shared.state.lock();
+        let began = self.shared.now();
         st.editor.flush();
-        self.shared.frame_gathered(&st);
+        self.shared.frame_gathered(&mut st, began);
         let surround = st.ui.theme().colours().surround;
         draw(&st.editor, surround, renderer, device, queue, target, size)
     }
@@ -403,6 +414,7 @@ impl Session {
                 started: Instant::now(),
                 lag: Mutex::default(),
                 frame: Mutex::default(),
+                slow: Mutex::default(),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
