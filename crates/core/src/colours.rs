@@ -84,15 +84,34 @@ pub struct ColourSet {
     pub name: String,
     /// `0xRRGGBB` each.
     pub colours: Vec<u32>,
+    /// Each tile's name in the tiles' order (empty: none; it may run short, the rest unnamed).
+    pub names: Vec<String>,
 }
 
 impl ColourSet {
+    /// A set of unnamed tiles.
+    pub fn new(name: &str, colours: Vec<u32>) -> ColourSet {
+        ColourSet { name: name.to_owned(), colours, names: Vec::new() }
+    }
+
+    /// The standard set, its first two tiles named (measured).
     pub fn basic() -> ColourSet {
-        ColourSet { name: BASIC_NAME.to_owned(), colours: BASIC.to_vec() }
+        ColourSet { names: vec!["Black".to_owned(), "White".to_owned()], ..ColourSet::new(BASIC_NAME, BASIC.to_vec()) }
     }
 
     pub fn additional() -> ColourSet {
-        ColourSet { name: ADDITIONAL_NAME.to_owned(), colours: ADDITIONAL.to_vec() }
+        ColourSet::new(ADDITIONAL_NAME, ADDITIONAL.to_vec())
+    }
+
+    /// Tile `i`'s name, when it has one.
+    pub fn tile_name(&self, i: usize) -> Option<&str> {
+        self.names.get(i).map(String::as_str).filter(|n| !n.is_empty() && i < self.colours.len())
+    }
+
+    /// The names as long as the tiles, for an edit of both.
+    fn names_as_tiles(&mut self) -> &mut Vec<String> {
+        self.names.resize(self.colours.len(), String::new());
+        &mut self.names
     }
 }
 
@@ -148,18 +167,23 @@ impl Colours {
             return false;
         }
         let at = chosen.filter(|i| *i < s.colours.len()).unwrap_or(s.colours.len());
+        s.names_as_tiles().insert(at, String::new());
         s.colours.insert(at, hex(colour));
         self.chosen = Some(at);
         true
     }
 
-    /// The chosen tile takes `colour`.
+    /// The chosen tile takes `colour`, its name gone with its old colour (ours).
     pub fn replace(&mut self, colour: Rgba) -> bool {
         let Some(i) = self.chosen else { return false };
         let c = hex(colour);
-        match self.set_mut().and_then(|s| s.colours.get_mut(i)) {
+        let Some(s) = self.set_mut() else { return false };
+        match s.colours.get_mut(i) {
             Some(t) if *t != c => {
                 *t = c;
+                if let Some(n) = s.names.get_mut(i) {
+                    n.clear();
+                }
                 true
             }
             _ => false,
@@ -173,6 +197,7 @@ impl Colours {
         if i >= s.colours.len() {
             return false;
         }
+        s.names_as_tiles().remove(i);
         s.colours.remove(i);
         let n = s.colours.len();
         self.chosen = if n == 0 { None } else { Some(i.min(n - 1)) };
@@ -192,6 +217,9 @@ impl Colours {
         if at == from {
             return false;
         }
+        let names = s.names_as_tiles();
+        let name = names.remove(from);
+        names.insert(at, name);
         let c = s.colours.remove(from);
         s.colours.insert(at, c);
         self.chosen = chosen.map(|k| match k {
@@ -220,7 +248,7 @@ impl Colours {
             return false;
         }
         let at = (self.current + 1).min(self.sets.len());
-        self.sets.insert(at, ColourSet { name: name.to_owned(), colours: Vec::new() });
+        self.sets.insert(at, ColourSet::new(name, Vec::new()));
         self.current = at;
         self.chosen = None;
         true
@@ -320,7 +348,7 @@ impl Colours {
             return false;
         }
         if let Some(s) = self.set_mut() {
-            s.colours = colours;
+            *s = ColourSet::new(&s.name, colours);
         }
         true
     }
@@ -344,6 +372,29 @@ mod tests {
         assert!(c.replace(Rgba::WHITE) && !c.replace(Rgba::WHITE));
         assert!(c.delete());
         assert_eq!((c.set().map(|s| s.colours.len()), c.chosen), (Some(49), Some(2)));
+    }
+
+    #[test]
+    fn tiles_keep_their_names_as_they_are_added_moved_replaced_and_deleted() {
+        let mut c = Colours::default();
+        let named =
+            |c: &Colours| (0..4).map(|i| c.set().and_then(|s| s.tile_name(i)).map(str::to_owned)).collect::<Vec<_>>();
+        let n = |s: &str| Some(s.to_owned());
+        // measured: the standard set's first two named, the other set's none
+        assert_eq!(named(&c), [n("Black"), n("White"), None, None]);
+        assert_eq!(c.sets[1].names.len(), 0);
+        c.choose(1);
+        assert!(c.add(Rgba::new(1.0, 0.0, 0.0, 1.0)));
+        assert_eq!(named(&c), [n("Black"), None, n("White"), None]);
+        assert!(c.move_tile(0, 4));
+        assert_eq!(named(&c), [None, n("White"), None, n("Black")]);
+        c.choose(1);
+        assert!(c.delete());
+        assert_eq!(named(&c), [None, None, n("Black"), None]);
+        c.choose(2);
+        assert!(c.replace(Rgba::new(0.0, 1.0, 0.0, 1.0)));
+        assert_eq!(named(&c), [None, None, None, None]);
+        assert!(c.duplicate_set() && c.set().is_some_and(|s| s.names == c.sets[0].names));
     }
 
     #[test]

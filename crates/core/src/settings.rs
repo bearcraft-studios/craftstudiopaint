@@ -706,7 +706,11 @@ fn colours_json(c: &crate::colours::Colours) -> Value {
             .collect::<Vec<_>>()
     };
     json!({
-        "sets": c.sets.iter().map(|s| json!({ "name": s.name, "colours": tiles(&s.colours) })).collect::<Vec<_>>(),
+        "sets": c
+            .sets
+            .iter()
+            .map(|s| json!({ "name": s.name, "colours": tiles(&s.colours), "names": s.names }))
+            .collect::<Vec<_>>(),
         "current": c.current,
         "history": tiles(&c.history),
     })
@@ -731,8 +735,15 @@ fn colours_of(v: &Value) -> Option<crate::colours::Colours> {
         .iter()
         .filter_map(|s| {
             let name = s.get("name")?.as_str()?.chars().filter(|c| !c.is_control()).take(64).collect::<String>();
-            (!name.trim().is_empty())
-                .then(|| crate::colours::ColourSet { name, colours: tiles(s.get("colours"), crate::colours::MAX_SET) })
+            let colours = tiles(s.get("colours"), crate::colours::MAX_SET);
+            // each tile's name (its unreadable ones unnamed)
+            let names = s.get("names").and_then(Value::as_array).map_or(Vec::new(), |a| {
+                a.iter()
+                    .take(colours.len())
+                    .map(|n| n.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(64).collect())
+                    .collect()
+            });
+            (!name.trim().is_empty()).then_some(crate::colours::ColourSet { name, colours, names })
         })
         .collect();
     if sets.is_empty() {
@@ -950,6 +961,11 @@ mod tests {
             assert_eq!(e.colour().rgb_hex(), 0x123456);
             let c = e.colours();
             assert_eq!((c.sets.len(), c.current, c.history.clone()), (3, 1, vec![0x123456]));
+            // the tiles' names kept
+            assert_eq!(
+                (c.sets[0].tile_name(0), c.sets[0].tile_name(1), c.sets[0].tile_name(2)),
+                (Some("Black"), Some("White"), None)
+            );
             assert_eq!(c.set().map(|s| (s.name.as_str(), s.colours.clone())), Some(("Mine", vec![0x123456])));
             assert_eq!(e.tools().tool().map(|t| t.name.as_str()), Some("Fill"));
             let rows = crate::panels::property_rows(e);

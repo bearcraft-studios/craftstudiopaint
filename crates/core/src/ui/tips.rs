@@ -81,6 +81,8 @@ pub fn text(ui: &Ui, e: &Editor, hit: Hit) -> Option<String> {
             Some(palette.name().to_owned())
         }
         Hit::Act(a) => named(a).map(str::to_owned).or_else(|| from_menus(ui, e, a)),
+        // a colour set's tile its colour's name, when it has one (ours)
+        Hit::Swatch(i) => e.colours().set()?.tile_name(usize::from(i)).map(str::to_owned),
         _ => None,
     }
 }

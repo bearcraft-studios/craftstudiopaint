@@ -4110,3 +4110,15 @@ fn a_colour_sets_tile_dragged_moves_within_the_set() {
     r.click(Hit::Swatch(5));
     assert_eq!(r.e.colours().chosen, Some(5));
 }
+
+#[test]
+fn a_named_tile_shows_its_name_as_its_tip() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    let tip = |r: &Rig, i: u16| tips::text(&r.ui, &r.e, Hit::Swatch(i));
+    assert_eq!((tip(&r, 0), tip(&r, 1), tip(&r, 2)), (Some("Black".to_owned()), Some("White".to_owned()), None));
+    // the name goes with its tile when it moves
+    let (a, b) = (r.rect(Hit::Swatch(0)), r.rect(Hit::Swatch(2)));
+    r.drag((a.x + a.w / 2.0, a.y + a.h / 2.0), (b.x + b.w * 0.75, b.y + b.h / 2.0));
+    assert_eq!((tip(&r, 0), tip(&r, 2)), (Some("White".to_owned()), Some("Black".to_owned())));
+}
