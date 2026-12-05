@@ -1127,6 +1127,40 @@ fn large_scaling_draws_the_whole_interface_a_third_bigger_and_reads_presses_so()
 }
 
 #[test]
+fn the_view_menu_hides_and_shows_the_selection_and_text_launchers() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let ticked = |r: &Rig, label: &str| {
+        let files = super::build::file_info(&r.ui);
+        let view = super::menus::items(6, &r.e, LayoutKind::Desktop, true, &files);
+        view.iter().find(|i| i.label == label).map(|i| (i.enabled, i.checked))
+    };
+    // both on at first (measured), live in the View menu
+    assert_eq!(ticked(&r, "Selection Launcher"), Some((true, true)));
+    assert_eq!(ticked(&r, "Text launcher(K)"), Some((true, true)));
+    // a selection's launcher goes with the tick and comes back with it
+    r.e.select_all();
+    r.e.shrink_selection(300.0, false, true);
+    assert!(r.find(Hit::Act(Action::ClearOutside)).is_some());
+    r.ui.act(&mut r.e, &mut r.t, Action::SelectionLauncher);
+    assert_eq!(ticked(&r, "Selection Launcher"), Some((true, false)));
+    assert!(r.find(Hit::Act(Action::ClearOutside)).is_none());
+    assert!(r.e.selection().is_some());
+    r.ui.act(&mut r.e, &mut r.t, Action::SelectionLauncher);
+    assert!(r.find(Hit::Act(Action::ClearOutside)).is_some());
+    r.e.deselect();
+    // the text's bar likewise; the text still typed and its box shown
+    r.e.select_tool_named("Text");
+    let c = r.ui.canvas_rect();
+    r.click_at(c.x + 200.0, c.y + 200.0);
+    r.ui.set_field_text(&mut r.e, "Ab".into());
+    assert!(r.find(Hit::Act(Action::TextDone)).is_some());
+    r.ui.act(&mut r.e, &mut r.t, Action::TextLauncher);
+    assert_eq!(ticked(&r, "Text launcher(K)"), Some((true, false)));
+    assert!(r.find(Hit::Act(Action::TextDone)).is_none());
+    assert!(r.e.editing_text().is_some() && r.find(Hit::Field(FieldId::CanvasText)).is_some());
+}
+
+#[test]
 fn enter_makes_a_new_line_in_a_text_typed_on_the_canvas() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.e.select_tool_named("Text");

@@ -495,6 +495,8 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         command_bar: ui.work.command_bar,
         advanced: ui.advanced.is_some(),
         always_tabs: ui.work.always_tabs,
+        selection_launcher: ui.selection_launcher,
+        text_launcher: ui.text_launcher,
     }
 }
 
@@ -1653,6 +1655,7 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     }
     // the launcher, centred under the selection, kept in the canvas window
     if let Some(sel) = e.selection()
+        && ui.selection_launcher
         && job.is_none()
         && e.editing_text().is_none()
     {
@@ -1766,6 +1769,9 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             out.disc(cx, cy, r - 1.0 / d, 0xFFFFFF);
             let grab = R::new(cx - r - 3.0, cy - r - 3.0, 2.0 * r + 6.0, 2.0 * r + 6.0);
             out.hit(grab, Hit::TextTurn);
+        }
+        if !ui.text_launcher {
+            return;
         }
         let bar = R::new(field.x + field.w / 2.0 - 46.0, field.bottom() + TEXT_BAR_GAP, 92.0, 28.0);
         out.round(bar, th.launcher, 2.0);

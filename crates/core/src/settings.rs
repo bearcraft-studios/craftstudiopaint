@@ -674,6 +674,8 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("sliderPage".into(), json!(ui.slider_page.name()));
     m.insert("sliderOrder".into(), json!(ui.slider_order.iter().map(|p| p.name()).collect::<Vec<_>>()));
     m.insert("wheelHls".into(), json!(ui.wheel_hls));
+    m.insert("selectionLauncher".into(), json!(ui.selection_launcher));
+    m.insert("textLauncher".into(), json!(ui.text_launcher));
     m.insert("subColourActive".into(), json!(ui.sub_active));
     m.insert("colour".into(), json!(hex(st.editor.colour())));
     m.insert("subColour".into(), json!(hex(st.editor.sub_colour())));
@@ -771,6 +773,12 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {
         ui.line_tone_presets = a.iter().filter_map(crate::ui::linetone::preset_of).collect();
+    }
+    if let Some(b) = v.get("selectionLauncher").and_then(Value::as_bool) {
+        ui.selection_launcher = b;
+    }
+    if let Some(b) = v.get("textLauncher").and_then(Value::as_bool) {
+        ui.text_launcher = b;
     }
     if let Some(f) = v.get("fingerDrawing").and_then(Value::as_bool) {
         st.touches.settings.finger_drawing = f;
@@ -915,12 +923,13 @@ mod tests {
                 c.width = 250.0;
             }
         });
-        s.with_ui(|_, e, _| {
+        s.with_ui(|ui, e, _| {
             let mut p = e.prefs().clone();
             p.rotation_step = 30.0;
             p.zoom_steps = vec![0.25, 1.0, 5.0];
             p.undo_levels = 12;
             e.set_prefs(p);
+            ui.selection_launcher = false;
         });
         s.keep_settings();
         let file = dir.join(FILE);
@@ -933,6 +942,8 @@ mod tests {
             assert_eq!(ui.theme(), ThemeKind::Light);
             assert_eq!((e.prefs().rotation_step, e.prefs().zoom_steps.clone()), (30.0, vec![0.25, 1.0, 5.0]));
             assert_eq!(e.prefs().undo_levels, 12);
+            // View › Selection Launcher's tick kept, Text launcher's untouched
+            assert!(!ui.selection_launcher && ui.text_launcher);
             // the kept choice beats the touch screen's rule
             assert_eq!(ui.interface_size(), InterfaceSize::Mouse);
             assert_eq!(ui.scaling, Scaling::Large);

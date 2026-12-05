@@ -409,6 +409,10 @@ pub struct Ui {
     pub(crate) show_category: bool,
     /// A sub tool being dragged along its list: which, and where the pointer is.
     pub(crate) reorder: Option<(usize, f32)>,
+    /// View › Selection Launcher and Text launcher: the bars under a selection and under the text
+    /// being typed show (both on, measured).
+    pub(crate) selection_launcher: bool,
+    pub(crate) text_launcher: bool,
     /// A layer row dragged along the layer list: its layer and where the pointer is.
     pub(crate) layer_drag: Option<(u64, f32)>,
     /// The dynamics popup open for this setting.
@@ -512,6 +516,8 @@ impl Ui {
             advanced: None,
             show_category: false,
             reorder: None,
+            selection_launcher: true,
+            text_launcher: true,
             layer_drag: None,
             dynamics: None,
             targets: false,
@@ -2435,6 +2441,8 @@ impl Ui {
             Action::WindowMinimise => self.requests.push(UiRequest::Window { op: WindowOp::Minimise }),
             Action::WindowMaximise => self.requests.push(UiRequest::Window { op: WindowOp::ToggleMaximise }),
             Action::WindowClose => self.quit(e),
+            Action::SelectionLauncher => self.selection_launcher = !self.selection_launcher,
+            Action::TextLauncher => self.text_launcher = !self.text_launcher,
             Action::AlwaysTabs => {
                 self.work.always_tabs = !self.work.always_tabs;
                 e.set_viewport_keeping_view(self.viewport());

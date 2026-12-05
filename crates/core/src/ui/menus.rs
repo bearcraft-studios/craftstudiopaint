@@ -94,6 +94,9 @@ pub struct FileInfo {
     pub advanced: bool,
     /// The documents' tab bar kept with one document open (the Window menu ticks it).
     pub always_tabs: bool,
+    /// The bars under a selection and under the text being typed show (the View menu ticks them).
+    pub selection_launcher: bool,
+    pub text_launcher: bool,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -593,10 +596,10 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             sep(),
             off_on("Scroll Bar", ""),
             off("Selection Border", ""),
-            off_on("Selection Launcher", ""),
+            checked("Selection Launcher", "", Action::SelectionLauncher, true, files.selection_launcher),
             off("Selection Launcher Settings...", ""),
             off_on("Transform launcher", ""),
-            off_on("Text launcher(K)", ""),
+            checked("Text launcher(K)", "", Action::TextLauncher, true, files.text_launcher),
             off_on("Object Launcher(3)", ""),
             sep(),
             off("Grid", ""),

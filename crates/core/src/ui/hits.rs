@@ -171,6 +171,9 @@ pub enum Action {
     WindowClose,
     /// Window › Always Show Tab in Canvas: the documents' tab bar kept with one document too.
     AlwaysTabs,
+    /// View › Selection Launcher / Text launcher: their bars shown or hidden.
+    SelectionLauncher,
+    TextLauncher,
     /// The text typed on the canvas kept, or called off.
     TextDone,
     TextCancel,
