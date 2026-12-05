@@ -253,6 +253,23 @@ impl Colours {
         true
     }
 
+    /// Moves the shown set to slot `to` of the list (before the set there; the list's length puts
+    /// it last), still shown.
+    pub fn move_shown_to(&mut self, to: usize) -> bool {
+        let from = self.current;
+        if from >= self.sets.len() {
+            return false;
+        }
+        let at = if to > from { to.min(self.sets.len()) - 1 } else { to };
+        if at == from {
+            return false;
+        }
+        let s = self.sets.remove(from);
+        self.sets.insert(at, s);
+        self.current = at;
+        true
+    }
+
     /// `colour` drawn with: first in the history (moved there when it was already in it).
     pub fn record(&mut self, colour: Rgba) -> bool {
         let c = hex(colour);
@@ -329,6 +346,13 @@ mod tests {
         assert_eq!(c.set().map(|s| s.name.as_str()), Some("Skin copy"));
         assert!(c.rename_set("Hair"));
         assert!(c.move_set(true) && c.current == 1);
+        // dragged along the list: before the set at the slot, or last
+        let names = |c: &Colours| c.sets.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let before = names(&c);
+        assert!(!c.move_shown_to(1) && !c.move_shown_to(2));
+        assert!(c.move_shown_to(0) && c.current == 0 && c.sets[0].name == before[1]);
+        assert!(c.move_shown_to(99) && c.current == c.sets.len() - 1 && c.sets[c.current].name == before[1]);
+        assert!(c.move_shown_to(1) && c.current == 1 && names(&c) == before);
         assert!(c.delete_set() && c.delete_set() && c.delete_set());
         assert!(!c.delete_set());
         assert_eq!(c.sets.len(), 1);

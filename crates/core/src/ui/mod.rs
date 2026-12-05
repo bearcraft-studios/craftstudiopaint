@@ -1243,6 +1243,16 @@ impl Ui {
                         e.tools_mut().select_sub_tool(usize::from(i));
                     }
                     self.reorder = Some((usize::from(i), y));
+                } else if let Hit::ColourSetHandle(i) = p.hit
+                    && let Some(Dialog::ColourSets(d)) = self.dialog.as_mut()
+                {
+                    // a set dragged by its handle along the list (fingers too: the handle is for them)
+                    if d.drag.is_some() || (y - p.start.1).abs() > SCROLL_SLOP {
+                        if d.drag.is_none() {
+                            d.colours.show_set(usize::from(i));
+                        }
+                        d.drag = Some((usize::from(i), y));
+                    }
                 } else if let Hit::LayerRow(id) = p.hit
                     && ev.kind != PointerKind::Touch
                     && (self.layer_drag.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
@@ -1279,6 +1289,11 @@ impl Ui {
                     if let Some((target, drop)) = self.layer_drop(e, y) {
                         e.move_layer_to(id, target, drop);
                     }
+                } else if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut()
+                    && d.drag.take().is_some()
+                {
+                    let to = slot_among(&self.hits, y, |h| if let Hit::ColourSetRow(i) = h { Some(*i) } else { None });
+                    d.colours.move_shown_to(to);
                 } else if !p.hit.drags() && p.scrolling.is_none() {
                     // it acts when let go over what it pressed (a menu's item: over any item)
                     self.relayout(e, t);
@@ -1301,6 +1316,9 @@ impl Ui {
                     self.press = None;
                     self.reorder = None;
                     self.layer_drag = None;
+                    if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
+                        d.drag = None;
+                    }
                     self.bump();
                 }
                 took
@@ -1848,7 +1866,7 @@ impl Ui {
                     self.set_colour(e, Rgba::from_rgb_hex(c));
                 }
             }
-            Hit::ColourSetRow(i) => {
+            Hit::ColourSetRow(i) | Hit::ColourSetHandle(i) => {
                 if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
                     d.colours.show_set(usize::from(i));
                 }
@@ -2646,7 +2664,7 @@ impl Ui {
                 e.edit_colours(|c, _| c.delete());
             }
             Action::ColourSetsDialog => {
-                self.dialog = Some(Dialog::ColourSets(dialog::ColourSets { colours: e.colours().clone() }));
+                self.dialog = Some(Dialog::ColourSets(dialog::ColourSets { colours: e.colours().clone(), drag: None }));
             }
             Action::ColourSetsNew
             | Action::ColourSetsStandard
@@ -3452,15 +3470,7 @@ impl Ui {
     /// Where a sub tool dragged along its list to `y` would land: before the row whose upper half
     /// holds `y`, else after the last.
     pub(crate) fn drop_slot(&self, y: f32) -> usize {
-        let mut rows: Vec<(u8, R)> =
-            self.hits.iter().filter_map(|(r, h)| if let Hit::SubTool(i) = h { Some((*i, *r)) } else { None }).collect();
-        rows.sort_by_key(|(i, _)| *i);
-        for (i, r) in &rows {
-            if y < r.y + r.h / 2.0 {
-                return usize::from(*i);
-            }
-        }
-        rows.last().map_or(0, |(i, _)| usize::from(*i) + 1)
+        slot_among(&self.hits, y, |h| if let Hit::SubTool(i) = h { Some(*i) } else { None })
     }
 
     /// Where a layer row dragged to `y` lands: beside the row under it (above in its top half,
@@ -4171,6 +4181,19 @@ fn layer_prop_set(e: &mut Editor, i: u8, v: f32) {
     let n = v.round() as u8;
     let x = if i == 1 { Expression::Mono { threshold: n, alpha } } else { Expression::Mono { threshold, alpha: n } };
     e.set_expression(x);
+}
+
+/// Where a row dragged along a list to `y` lands, among the rows `pick` numbers: before the row
+/// whose upper half holds `y`, else after the last.
+fn slot_among(hits: &[(R, Hit)], y: f32, pick: impl Fn(&Hit) -> Option<u8>) -> usize {
+    let mut rows: Vec<(u8, R)> = hits.iter().filter_map(|(r, h)| pick(h).map(|i| (i, *r))).collect();
+    rows.sort_by_key(|(i, _)| *i);
+    for (i, r) in &rows {
+        if y < r.y + r.h / 2.0 {
+            return usize::from(*i);
+        }
+    }
+    rows.last().map_or(0, |(i, _)| usize::from(*i) + 1)
 }
 
 #[cfg(test)]

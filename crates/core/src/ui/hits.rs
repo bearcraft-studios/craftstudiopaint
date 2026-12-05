@@ -593,6 +593,8 @@ pub enum Hit {
     HistorySwatch(u16),
     /// A set's row in the Edit color sets dialog.
     ColourSetRow(u8),
+    /// The ≡ handle at a set's row's right: dragged, it moves the set along the list.
+    ColourSetHandle(u8),
     ColourRing,
     ColourSquare,
     /// The window's own title bar: a press moves the window (two quickly maximise or restore it).

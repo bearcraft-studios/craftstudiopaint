@@ -898,6 +898,8 @@ pub struct FrameFolder {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColourSets {
     pub colours: crate::colours::Colours,
+    /// A set being dragged by its handle: which, and the pointer's height.
+    pub drag: Option<(usize, f32)>,
 }
 
 /// The tool properties dialog's values (measured: name, its processes, its icon, its icon colour).
@@ -2549,6 +2551,20 @@ fn colour_sets(out: &mut Out, r: R, d: &ColourSets, th: &Theme, field: Option<Fi
             out.rect(R::new(row.right() - 22.0, y, 9.0, 1.0), 0xBBBBBB);
         }
         out.hit(row, Hit::ColourSetRow(i.min(255) as u8));
+        out.hit(R::new(row.right() - 30.0, row.y, 30.0, row.h), Hit::ColourSetHandle(i.min(255) as u8));
+    }
+    // a set dragged by its handle: a red line where it will land, its name at the pointer (ours,
+    // as a sub tool dragged along its list)
+    if let Some((from, y)) = d.drag
+        && let Some(s) = d.colours.sets.get(from)
+    {
+        let n = d.colours.sets.len();
+        let slot = (0..n).filter(|k| y >= list.y + *k as f32 * (row_h + 1.0) + row_h / 2.0).count();
+        let line_y = list.y + slot as f32 * (row_h + 1.0) - 1.0;
+        out.rect(R::new(list.x, line_y - 1.0, list.w - 9.0, 2.0), 0xDC5A5F);
+        let ghost = R::new(list.x, y - row_h / 2.0, list.w - 9.0, row_h);
+        out.rect_a(ghost, 0x8080_8080, 0.0);
+        out.text(R::new(ghost.x + 6.0, ghost.y, ghost.w - 34.0, ghost.h), s.name.clone(), TEXT, th.text, Align::Left);
     }
     out.unclip();
     let bx = r.right() - PROMPT_FRAME - 15.3 - 158.7;

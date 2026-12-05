@@ -1794,6 +1794,37 @@ fn the_object_tool_picks_a_vector_line_and_select_layer_picks_a_layer() {
 }
 
 #[test]
+fn a_colour_set_dragged_by_its_handle_moves_along_the_list() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.click(Hit::Act(Action::ColourSetsDialog));
+    r.click(Hit::Act(Action::ColourSetsNew));
+    let names = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::ColourSets(d)) => d.colours.sets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+        _ => panic!("the Edit color sets dialog"),
+    };
+    let before = names(&r);
+    assert_eq!(before.len(), 3);
+    let want = vec![before[1].clone(), before[2].clone(), before[0].clone()];
+    // the first set's handle dragged into the last row's lower half: it goes last, still shown
+    let from = r.find(Hit::ColourSetHandle(0)).expect("the first row's handle");
+    let last = r.rect(Hit::ColourSetRow(2));
+    r.drag(from, (from.0, last.bottom() - 3.0));
+    assert_eq!(names(&r), want);
+    let Some(Dialog::ColourSets(d)) = &r.ui.dialog else { panic!("still open") };
+    assert!(d.drag.is_none() && d.colours.current == 2);
+    // a press on a handle without dragging shows its set; dragged a little, nothing moves
+    r.click(Hit::ColourSetHandle(0));
+    let at = r.find(Hit::ColourSetHandle(1)).expect("the second row's handle");
+    r.drag(at, (at.0, at.1 + 2.0));
+    assert_eq!(names(&r), want);
+    // OK keeps the order
+    r.click(Hit::Act(Action::DialogOk));
+    let kept: Vec<String> = r.e.colours().sets.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(kept, want);
+    assert_eq!(r.e.colours().current, 1);
+}
+
+#[test]
 fn colours_drawn_with_go_into_the_history_and_the_set_takes_new_ones() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.click(Hit::Tool(1));
