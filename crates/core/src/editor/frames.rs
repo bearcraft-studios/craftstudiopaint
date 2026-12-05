@@ -127,9 +127,13 @@ impl Editor {
                 let m = self.to_screen();
                 let first = pts.first().map(|q| m.apply(*q).distance(at));
                 let last = pts.last().map(|q| m.apply(*q).distance(at));
-                if first.is_some_and(|d| d <= reach) || last.is_some_and(|d| d <= reach) {
+                let on_last = last.is_some_and(|d| d <= reach);
+                if first.is_some_and(|d| d <= reach) || (on_last && self.prefs.double_press_shape) {
                     // closed on its first corner, or a double press on its last
                     self.frame_add(pts, POLYLINE);
+                } else if on_last {
+                    // the preferences leave the double press alone (ours)
+                    self.frame_making = Some(FrameMaking::Corners(pts));
                 } else {
                     pts.push(middle(p));
                     self.frame_making = Some(FrameMaking::Corners(pts));
@@ -739,6 +743,11 @@ mod tests {
             e.frame_release();
         }
         assert!(matches!(e.frame_sketch(), Some(FrameSketch::Outline { corners: true, .. })));
+        // a double press on the last corner closes it too, unless the preferences say not
+        e.set_prefs(crate::prefs::Prefs { double_press_shape: false, ..e.prefs().clone() });
+        assert!(e.frame_begin(m.apply(Vec2::new(700.0, 350.0)), POLYLINE));
+        e.frame_release();
+        assert!(e.frame_making() && e.document().layers.iter().all(|l| l.frame.is_none()));
         assert!(e.frame_begin(m.apply(Vec2::new(601.0, 101.0)), POLYLINE));
         let f = e.document().layers.last().and_then(|l| l.frame.clone()).expect("frame");
         assert_eq!(f.frames.first().map(Vec::len), Some(4));

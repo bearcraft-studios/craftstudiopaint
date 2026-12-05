@@ -107,6 +107,10 @@ pub struct Prefs {
     pub folders_through: bool,
     /// Command › a double click or double tap on the canvas finishes a transform (keeps it).
     pub double_press_finish: bool,
+    /// Tools › Figure: a double click or double tap (a press on the last point) finishes a line
+    /// pressed out point by point (the figures' and rulers' curves, polylines and Bézier
+    /// curves, polyline frames); else Enter does (or a polyline frame's first corner).
+    pub double_press_shape: bool,
     /// Layer/Frame › Frame border: the gaps a division leaves, pixels, for a line nearer down and
     /// nearer across (the division tool's when its row asks for them).
     pub vertical_gutter: f32,
@@ -129,6 +133,7 @@ impl Default for Prefs {
             png_level: PngLevel::Mid,
             folders_through: false,
             double_press_finish: false,
+            double_press_shape: true,
             vertical_gutter: 20.0,
             horizontal_gutter: 50.0,
             mask_colour: 0x00_00FF,
@@ -196,6 +201,7 @@ impl Prefs {
             "pngLevel": self.png_level.index(),
             "foldersThrough": self.folders_through,
             "doublePressFinish": self.double_press_finish,
+            "doublePressShape": self.double_press_shape,
             "verticalGutter": self.vertical_gutter,
             "horizontalGutter": self.horizontal_gutter,
             "maskColour": self.mask_colour,
@@ -227,6 +233,9 @@ impl Prefs {
         }
         if let Some(on) = m.get("doublePressFinish").and_then(Value::as_bool) {
             p.double_press_finish = on;
+        }
+        if let Some(on) = m.get("doublePressShape").and_then(Value::as_bool) {
+            p.double_press_shape = on;
         }
         if let Some(g) = m.get("verticalGutter").and_then(Value::as_f64).and_then(|g| gutter(g as f32)) {
             p.vertical_gutter = g;
@@ -262,6 +271,7 @@ mod tests {
         assert_eq!(p.png_level.name(), "Mid (recommended)");
         assert!(!p.folders_through);
         assert!(!p.double_press_finish);
+        assert!(p.double_press_shape);
         assert_eq!((p.vertical_gutter, p.horizontal_gutter), (20.0, 50.0));
         assert_eq!((p.mask_colour, p.mask_opacity, p.mask_shown_on_make), (0x0000FF, 30, false));
         assert_eq!((p.copy_naming, COPY_NAMINGS[0]), (CopyNaming::Copy, "\"  \" Copy"));
@@ -281,6 +291,7 @@ mod tests {
             png_level: PngLevel::High,
             folders_through: true,
             double_press_finish: true,
+            double_press_shape: false,
             vertical_gutter: 12.5,
             horizontal_gutter: 0.0,
             mask_colour: 0xFF8000,

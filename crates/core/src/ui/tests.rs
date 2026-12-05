@@ -3387,3 +3387,23 @@ fn the_layer_page_s_copy_naming_names_duplicates_and_pastes() {
     r.click(Hit::Act(Action::DialogCancel));
     assert_eq!(r.e.prefs().copy_naming, CopyNaming::Keep);
 }
+
+#[test]
+fn the_tools_page_check_lets_a_double_press_finish_a_shape() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    assert!(r.e.prefs().double_press_shape);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::TOOLS_PAGE)));
+    // the Figure group sits below the page's first view: scrolled to
+    r.ui.scroll.insert(ScrollId::Preferences, 1000.0);
+    r.click(Hit::Toggle(ToggleId::Pref(super::dialog::PREF_DOUBLE_PRESS_SHAPE)));
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(!r.e.prefs().double_press_shape);
+    // cancelled, nothing changes
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::TOOLS_PAGE)));
+    r.ui.scroll.insert(ScrollId::Preferences, 1000.0);
+    r.click(Hit::Toggle(ToggleId::Pref(super::dialog::PREF_DOUBLE_PRESS_SHAPE)));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(!r.e.prefs().double_press_shape);
+}

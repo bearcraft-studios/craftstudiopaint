@@ -3,7 +3,7 @@
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list, the undo levels, the PNG compression level, copy naming, new folders in Through, the frame
+//! page's rotate step and scale list, the undo levels, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
 //! border's gutters, the mask's colour, opacity and check, a transform finished by a double press) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
@@ -228,7 +228,7 @@ pub(super) const TOOLS: &[P] = &[
     P::Group(228.0, 801.0, 948.0, 910.0, "Figure"),
     P::Label(617.0, 839.0, "Shape tool guides:"),
     P::Drop(633.0, 820.0, 285.0, 38.0, "Preview line & control points"),
-    P::Check(243.0, 883.0, true, "Finish a shape with a double click or double tap"),
+    // its check for finishing a shape with a double press is drawn live by the dialog
     P::Group(228.0, 936.0, 948.0, 1003.0, "Color"),
     P::Check(243.0, 975.0, false, "Don't paint transparent color on layers with locked transparency"),
     P::Group(228.0, 1029.0, 948.0, 1186.0, "Shape assist"),

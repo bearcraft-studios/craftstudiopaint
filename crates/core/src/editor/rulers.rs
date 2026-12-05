@@ -201,9 +201,13 @@ impl Editor {
         let bezier = self.shapes().curve == CURVE_BEZIER;
         match (kind, self.ruler_making.take()) {
             (CURVE, Some(RulerMaking::Bezier { mut anchors, .. })) if bezier => {
-                if anchors.last().is_some_and(|q| m.apply(q.0).distance(at) <= reach) {
+                let on_last = anchors.last().is_some_and(|q| m.apply(q.0).distance(at) <= reach);
+                if on_last && self.prefs.double_press_shape {
                     // a double press: done at the last anchor (measured)
                     self.ruler_add(Ruler::Bezier { anchors }, CURVE);
+                } else if on_last {
+                    // the preferences leave the double press alone: the line runs on (ours)
+                    self.ruler_making = Some(RulerMaking::Bezier { anchors, dragging: false });
                 } else {
                     anchors.push((p, p));
                     self.ruler_making = Some(RulerMaking::Bezier { anchors, dragging: true });
@@ -213,10 +217,14 @@ impl Editor {
                 self.ruler_making = Some(RulerMaking::Bezier { anchors: vec![(p, p)], dragging: true });
             }
             (CURVE, Some(RulerMaking::Curve(mut points))) => {
-                if points.last().is_some_and(|q| m.apply(*q).distance(at) <= reach) {
+                let on_last = points.last().is_some_and(|q| m.apply(*q).distance(at) <= reach);
+                if on_last && self.prefs.double_press_shape {
                     // a double press: the curve is done
                     let r = self.curve_of(points);
                     self.ruler_add(r, CURVE);
+                } else if on_last {
+                    // the preferences leave the double press alone: the line runs on (ours)
+                    self.ruler_making = Some(RulerMaking::Curve(points));
                 } else {
                     points.push(p);
                     self.ruler_making = Some(RulerMaking::Curve(points));
@@ -795,6 +803,12 @@ mod tests {
         assert!(e.rulers_shown().is_empty() && e.ruler_making());
         press(&mut e, CURVE, 250.0, 100.0);
         press(&mut e, CURVE, 350.0, 200.0);
+        // with the preferences' double press off it isn't the end: Enter is
+        e.set_prefs(crate::prefs::Prefs { double_press_shape: false, ..e.prefs().clone() });
+        press(&mut e, CURVE, 350.5, 200.0);
+        assert!(e.ruler_making());
+        assert!(matches!(e.ruler_sketch(), Some(RulerSketch::Curve { points, .. }) if points.len() == 4));
+        e.set_prefs(crate::prefs::Prefs { double_press_shape: true, ..e.prefs().clone() });
         // the double press's second press, on the last point: done, one step
         press(&mut e, CURVE, 350.5, 200.0);
         assert!(!e.ruler_making());

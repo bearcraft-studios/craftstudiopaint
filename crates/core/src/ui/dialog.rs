@@ -1174,6 +1174,9 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_FOLDERS_THROUGH)) => {
                 live.prefs.folders_through = !live.prefs.folders_through;
             }
+            (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_DOUBLE_PRESS_SHAPE)) => {
+                live.prefs.double_press_shape = !live.prefs.double_press_shape;
+            }
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_DOUBLE_PRESS_FINISH)) => {
                 live.prefs.double_press_finish = !live.prefs.double_press_finish;
             }
@@ -2665,6 +2668,10 @@ pub const COMMAND_PAGE: u8 = 3;
 pub const PREF_DOUBLE_PRESS_FINISH: u8 = 1;
 /// The Preferences' checks: Layer/Frame › Mask › a layer mask made shows its area.
 pub const PREF_MASK_SHOWN: u8 = 2;
+/// The page of the Preferences list that holds the tools' settings.
+pub const TOOLS_PAGE: u8 = 0;
+/// The Preferences' checks: Tools › Figure › a double click or tap finishes a shape.
+pub const PREF_DOUBLE_PRESS_SHAPE: u8 = 3;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
@@ -2799,6 +2806,11 @@ pub(super) fn preferences(
     if page == PERFORMANCE_PAGE {
         let b = at(783.0, 420.0, 60.0, 38.0);
         pref_box(out, b, live.prefs.undo_levels.to_string(), FieldId::Pref(PREF_UNDO_LEVELS), field, th);
+    }
+    if page == TOOLS_PAGE {
+        let on = live.prefs.double_press_shape;
+        let id = Some(ToggleId::Pref(PREF_DOUBLE_PRESS_SHAPE));
+        check(out, 243.0, 883.0 - offset, on, "Finish a shape with a double click or double tap", id);
     }
     if page == COMMAND_PAGE {
         let on = live.prefs.double_press_finish;
