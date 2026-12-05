@@ -3063,6 +3063,31 @@ fn the_canvas_preferences_set_the_rotate_step_and_the_scale_list() {
 }
 
 #[test]
+fn the_png_compression_level_is_chosen_on_the_file_page_and_kept() {
+    use crate::prefs::PngLevel;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::FILE_PAGE)));
+    // the PNG group sits below the page's first view: scrolled to
+    r.ui.scroll.insert(ScrollId::Preferences, 1000.0);
+    let level = Hit::Choice(ChoiceId::Pref(super::dialog::PREF_PNG_LEVEL));
+    let shown = r.ui.dialog.as_ref().map(|d| d.choices(ChoiceId::Pref(super::dialog::PREF_PNG_LEVEL)));
+    assert_eq!(shown.map(|(names, at)| (names.len(), at)), Some((3, Some(1))));
+    r.click(level);
+    r.click(Hit::PopupItem(0));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.prefs().png_level, PngLevel::High);
+    // cancelled, nothing changes
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::FILE_PAGE)));
+    r.ui.scroll.insert(ScrollId::Preferences, 1000.0);
+    r.click(level);
+    r.click(Hit::PopupItem(2));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(r.e.prefs().png_level, PngLevel::High);
+}
+
+#[test]
 fn the_undo_levels_set_how_many_steps_can_be_undone() {
     let mut r = Rig::new(LayoutKind::Desktop);
     for _ in 0..5 {

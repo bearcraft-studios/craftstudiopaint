@@ -344,6 +344,8 @@ pub enum ChoiceId {
     SliderPage,
     /// The colour settings dialog's hue circle list (HSV, HLS).
     PickHueCircle,
+    /// A list on a Preferences page (see `dialog::PREF_PNG_LEVEL`).
+    Pref(u8),
 }
 
 /// Which edge or corner of the window a press resizes it from.

@@ -3738,6 +3738,7 @@ impl Ui {
             ChoiceId::DialogSize
             | ChoiceId::DialogDpi
             | ChoiceId::Theme
+            | ChoiceId::Pref(_)
             | ChoiceId::AdjustList(_)
             | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
@@ -3821,6 +3822,7 @@ impl Ui {
             ChoiceId::DialogSize
             | ChoiceId::DialogDpi
             | ChoiceId::Theme
+            | ChoiceId::Pref(_)
             | ChoiceId::AdjustList(_)
             | ChoiceId::Interp => {
                 if let Some(d) = self.dialog.as_mut() {

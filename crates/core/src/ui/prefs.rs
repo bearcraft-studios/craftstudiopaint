@@ -3,7 +3,8 @@
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list, the undo levels) are drawn by the dialog itself.
+//! page's rotate step and scale list, the undo levels, the PNG compression level) are drawn by the
+//! dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -587,8 +588,7 @@ pub(super) const FILE: &[P] = &[
     P::Check(258.0, 715.5, false, "Save when moving to another page"),
     P::Check(258.0, 754.5, true, "Open pages in a new tab every time they are double-clicked or tapped"),
     P::Group(228.0, 825.0, 947.0, 993.0, "PNG"),
-    P::Label(579.0, 877.0, "PNG compression level:"),
-    P::Drop(588.0, 859.0, 300.0, 38.0, "Mid (recommended)"),
+    // its compression level's list is drawn live by the dialog
     P::Note(246.0, 915.0),
     P::Text(304.0, 927.0, "The level sets how big the file gets and how long it takes to export a PNG file."),
     P::Text(304.0, 949.0, "The picture itself stays exactly the same."),

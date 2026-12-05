@@ -1216,6 +1216,9 @@ impl Dialog {
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 (vec!["Light mode".to_owned(), "Dark mode".to_owned()], Some(usize::from(*theme == ThemeKind::Dark)))
             }
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_PNG_LEVEL)) => {
+                (crate::prefs::PNG_LEVELS.iter().map(|s| (*s).to_owned()).collect(), Some(live.prefs.png_level.index()))
+            }
             (Dialog::Adjust(a), id) => a.choices(id),
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => {
                 (CONVERT_KINDS.iter().map(|s| (*s).to_owned()).collect(), Some(c.kind))
@@ -1303,6 +1306,9 @@ impl Dialog {
             }
             (Dialog::Preferences { theme, .. }, ChoiceId::Theme) => {
                 *theme = if i == 0 { ThemeKind::Light } else { ThemeKind::Dark };
+            }
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_PNG_LEVEL)) => {
+                live.prefs.png_level = crate::prefs::PngLevel::from_index(i);
             }
             (Dialog::Adjust(a), id) => a.choose(id, i),
             (Dialog::Resolution(r), ChoiceId::Interp) => {
@@ -2576,6 +2582,10 @@ pub const PREF_SCALE: u8 = 1;
 pub const PREF_UNDO_LEVELS: u8 = 2;
 /// The page of the Preferences list that holds the performance's settings.
 pub const PERFORMANCE_PAGE: u8 = 5;
+/// The page of the Preferences list that holds the files' settings.
+pub const FILE_PAGE: u8 = 11;
+/// The Preferences' lists: File › PNG compression level.
+pub const PREF_PNG_LEVEL: u8 = 0;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
@@ -2710,6 +2720,12 @@ pub(super) fn preferences(
     if page == PERFORMANCE_PAGE {
         let b = at(783.0, 420.0, 60.0, 38.0);
         pref_box(out, b, live.prefs.undo_levels.to_string(), FieldId::Pref(PREF_UNDO_LEVELS), field, th);
+    }
+    if page == FILE_PAGE {
+        // the PNG group's list (the page scrolled)
+        label(out, 579.0, 877.0 - offset, "PNG compression level:", true);
+        let b = at(588.0, 859.0 - offset, 300.0, 38.0);
+        dropdown(out, b, live.prefs.png_level.name(), Some(ChoiceId::Pref(PREF_PNG_LEVEL)));
     }
     out.unclip();
     out.unclip();

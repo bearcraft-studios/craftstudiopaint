@@ -717,9 +717,12 @@ impl Session {
             match kind {
                 FileKind::Project => Ok(files::project_bytes(doc, st.editor.layer())),
                 FileKind::Clip => Ok(clip::write(doc, st.editor.layer())),
-                // the exports, with the settings last asked
-                _ => files::export_bytes(doc, kind, &st.ui.export_options)
-                    .map_err(|reason| SessionError::File { reason }),
+                // the exports, with the settings last asked and the PNG compression level preferred
+                _ => {
+                    let o =
+                        files::ExportOptions { png_level: st.editor.prefs().png_level, ..st.ui.export_options.clone() };
+                    files::export_bytes(doc, kind, &o).map_err(|reason| SessionError::File { reason })
+                }
             }
         })
     }
@@ -1337,6 +1340,27 @@ mod tests {
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
+    }
+
+    #[test]
+    fn png_exports_are_packed_as_the_preference_asks() {
+        let s = Session::new();
+        for x in [100.0, 300.0, 500.0] {
+            pen(&s, Phase::Down, x, 0.8);
+            pen(&s, Phase::Move, x + 150.0, 0.8);
+            pen(&s, Phase::Up, x + 150.0, 0.8);
+        }
+        let at = |level| {
+            s.with(|st| {
+                let p = crate::prefs::Prefs { png_level: level, ..st.editor.prefs().clone() };
+                st.editor.set_prefs(p);
+            });
+            s.file_bytes(FileKind::Png).unwrap().len()
+        };
+        use crate::prefs::PngLevel;
+        let (high, mid, low) = (at(PngLevel::High), at(PngLevel::Mid), at(PngLevel::Low));
+        // a drawing packs smaller the higher the level
+        assert!(high <= mid && mid < low, "{high} {mid} {low}");
     }
 
     #[test]

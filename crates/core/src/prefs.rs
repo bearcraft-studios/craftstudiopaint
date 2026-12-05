@@ -13,6 +13,46 @@ pub const UNDO_RANGE: (u32, u32) = (1, 999);
 /// The most steps the scale list holds (ours).
 pub const MAX_ZOOM_LIST: usize = 64;
 
+/// File › PNG compression level: how hard a PNG export's picture is packed (the picture stays the
+/// same; higher packs smaller, slower).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PngLevel {
+    High,
+    #[default]
+    Mid,
+    Low,
+}
+
+/// The PNG compression levels as the list names them, in its order (the manual's: high, mid, low;
+/// the middle one shown as measured).
+pub const PNG_LEVELS: [&str; 3] = ["High", "Mid (recommended)", "Low"];
+
+impl PngLevel {
+    /// The level in the list's row `i` (the last row past the end).
+    pub fn from_index(i: usize) -> PngLevel {
+        match i {
+            0 => PngLevel::High,
+            1 => PngLevel::Mid,
+            _ => PngLevel::Low,
+        }
+    }
+
+    /// The level's row in the list.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The level's name as the list shows it.
+    pub fn name(self) -> &'static str {
+        let [high, mid, low] = PNG_LEVELS;
+        match self {
+            PngLevel::High => high,
+            PngLevel::Mid => mid,
+            PngLevel::Low => low,
+        }
+    }
+}
+
 /// The preferences, as the app uses them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -23,11 +63,18 @@ pub struct Prefs {
     pub zoom_steps: Vec<f32>,
     /// Performance › Undo levels: how many steps can be undone.
     pub undo_levels: u32,
+    /// File › PNG compression level.
+    pub png_level: PngLevel,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { rotation_step: ROTATION_STEP, zoom_steps: ZOOM_STEPS.to_vec(), undo_levels: UNDO_STEPS as u32 }
+        Prefs {
+            rotation_step: ROTATION_STEP,
+            zoom_steps: ZOOM_STEPS.to_vec(),
+            undo_levels: UNDO_STEPS as u32,
+            png_level: PngLevel::Mid,
+        }
     }
 }
 
@@ -74,6 +121,7 @@ impl Prefs {
             "rotationStep": self.rotation_step,
             "zoomSteps": self.zoom_steps,
             "undoLevels": self.undo_levels,
+            "pngLevel": self.png_level.index(),
         })
     }
 
@@ -91,6 +139,9 @@ impl Prefs {
         if let Some(n) = m.get("undoLevels").and_then(Value::as_u64) {
             p.undo_levels = undo_levels(n);
         }
+        if let Some(i) = m.get("pngLevel").and_then(Value::as_u64).filter(|i| *i < PNG_LEVELS.len() as u64) {
+            p.png_level = PngLevel::from_index(i as usize);
+        }
         p
     }
 }
@@ -104,6 +155,7 @@ mod tests {
         let p = Prefs::default();
         assert_eq!(p.rotation_step, 5.0);
         assert_eq!(p.undo_levels, 200);
+        assert_eq!(p.png_level.name(), "Mid (recommended)");
         let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
         assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
         assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
@@ -113,8 +165,12 @@ mod tests {
 
     #[test]
     fn kept_preferences_come_back_and_bad_ones_keep_their_defaults() {
-        let p = Prefs { rotation_step: 15.0, zoom_steps: vec![0.5, 1.0, 3.0], undo_levels: 40 };
+        let p =
+            Prefs { rotation_step: 15.0, zoom_steps: vec![0.5, 1.0, 3.0], undo_levels: 40, png_level: PngLevel::High };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
+        let low = Prefs { png_level: PngLevel::Low, ..Prefs::default() };
+        assert_eq!(Prefs::from_json(&low.to_json()).png_level, PngLevel::Low);
+        assert_eq!(Prefs::from_json(&json!({ "pngLevel": 7 })).png_level, PngLevel::Mid);
         // out of range kept in it, unreadable ones left at their defaults
         let odd = json!({ "rotationStep": 9000.4, "zoomSteps": [1.0, 1.0, -3.0, 500.0, "x"], "undoLevels": 0 });
         let q = Prefs::from_json(&odd);

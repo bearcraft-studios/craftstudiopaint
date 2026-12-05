@@ -1122,15 +1122,40 @@ pub fn png_bytes(doc: &Document) -> Result<Vec<u8>, String> {
 }
 
 /// The picture as an exported PNG (as measured: IHDR, then the sRGB profile when `icc`, the
-/// resolution and our name as its software, then the picture).
-pub fn png_export_bytes(doc: &Document, icc: bool) -> Result<Vec<u8>, String> {
+/// resolution and our name as its software, then the picture), packed as hard as `level` asks.
+pub fn png_export_bytes(doc: &Document, icc: bool, level: crate::prefs::PngLevel) -> Result<Vec<u8>, String> {
+    use crate::prefs::PngLevel;
     let picture = flattened(doc);
     let rgba = straight(&picture);
+    let write = |compression: png::Compression| png_export_with(doc.dpi, &picture, &rgba, icc, compression);
+    match level {
+        // the slowest: the deflater's best and its usual level both tried, the smaller kept (its
+        // best alone can come out a little larger on drawings)
+        PngLevel::High => {
+            let best = write(png::Compression::High)?;
+            let usual = write(png::Compression::Balanced)?;
+            Ok(if best.len() <= usual.len() { best } else { usual })
+        }
+        PngLevel::Mid => write(png::Compression::Balanced),
+        // the fast PNG-tuned deflater
+        PngLevel::Low => write(png::Compression::Fast),
+    }
+}
+
+/// A PNG export's file of `picture` (its straight pixels `rgba`) at `dpi`, packed by `compression`.
+fn png_export_with(
+    dpi: u32,
+    picture: &Raster,
+    rgba: &[u8],
+    icc: bool,
+    compression: png::Compression,
+) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, picture.width(), picture.height());
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(compression);
         let mut w = enc.write_header().map_err(|e| e.to_string())?;
         if icc {
             let mut data = crate::icc::SRGB_NAME.as_bytes().to_vec();
@@ -1139,7 +1164,7 @@ pub fn png_export_bytes(doc: &Document, icc: bool) -> Result<Vec<u8>, String> {
             w.write_chunk(png::chunk::ChunkType(*b"iCCP"), &data).map_err(|e| e.to_string())?;
         }
         // pixels a metre, cut to a whole number (measured: 2834 at 72 dpi)
-        let dpm = (f64::from(doc.dpi) / 0.0254) as u32;
+        let dpm = (f64::from(dpi) / 0.0254) as u32;
         let mut phys = dpm.to_be_bytes().to_vec();
         phys.extend_from_slice(&dpm.to_be_bytes());
         phys.push(1);
@@ -1147,7 +1172,7 @@ pub fn png_export_bytes(doc: &Document, icc: bool) -> Result<Vec<u8>, String> {
         let mut text = b"Software\0".to_vec();
         text.extend_from_slice(crate::APP_NAME.as_bytes());
         w.write_chunk(png::chunk::ChunkType(*b"tEXt"), &text).map_err(|e| e.to_string())?;
-        w.write_image_data(&rgba).map_err(|e| e.to_string())?;
+        w.write_image_data(rgba).map_err(|e| e.to_string())?;
     }
     Ok(out)
 }
@@ -1251,6 +1276,8 @@ pub struct ExportOptions {
     pub background: bool,
     /// PDF: its document information, page layout and compression.
     pub pdf: crate::pdf::PdfInfo,
+    /// PNG: how hard the picture is packed (the File preference's).
+    pub png_level: crate::prefs::PngLevel,
 }
 
 impl Default for ExportOptions {
@@ -1268,6 +1295,7 @@ impl Default for ExportOptions {
             small_webp: false,
             background: false,
             pdf: crate::pdf::PdfInfo::default(),
+            png_level: crate::prefs::PngLevel::Mid,
         }
     }
 }
@@ -1380,7 +1408,7 @@ pub fn export_bytes(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions
         FileKind::Png | FileKind::Jpeg | FileKind::Bmp | FileKind::Tiff | FileKind::Tga | FileKind::Webp => {
             let d = picture_document(export_picture(doc, o), dpi);
             match kind {
-                FileKind::Png => png_export_bytes(&d, o.icc),
+                FileKind::Png => png_export_bytes(&d, o.icc, o.png_level),
                 FileKind::Jpeg => jpeg_bytes_at(&d, o.quality),
                 FileKind::Bmp => Ok(bmp_bytes(&d)),
                 FileKind::Tiff => Ok(tiff_bytes(&d)),
@@ -2205,6 +2233,30 @@ mod tests {
         }
         walk(&without.layers, &mut |l| any_text |= l.text.is_some() && l.visible);
         assert!(!any_text);
+    }
+
+    #[test]
+    fn the_png_compression_level_packs_smaller_and_keeps_the_picture() {
+        use crate::prefs::PngLevel;
+        let mut e = painted();
+        e.flush();
+        let decode = |png: &[u8]| {
+            let mut r = png::Decoder::new(std::io::Cursor::new(png.to_vec())).read_info().unwrap();
+            let mut buf = vec![0; r.output_buffer_size().unwrap()];
+            r.next_frame(&mut buf).unwrap();
+            buf
+        };
+        let at = |level: PngLevel| {
+            let o = ExportOptions { png_level: level, ..ExportOptions::default() };
+            export_bytes(e.document(), crate::ui::FileKind::Png, &o).unwrap()
+        };
+        let (high, mid, low) = (at(PngLevel::High), at(PngLevel::Mid), at(PngLevel::Low));
+        // the same picture at every level, the higher level the smaller file
+        assert_eq!(decode(&high), decode(&mid));
+        assert_eq!(decode(&low), decode(&mid));
+        assert!(high.len() <= mid.len() && mid.len() < low.len(), "{} {} {}", high.len(), mid.len(), low.len());
+        // the default is the middle one
+        assert_eq!(ExportOptions::default().png_level, PngLevel::Mid);
     }
 
     #[test]
