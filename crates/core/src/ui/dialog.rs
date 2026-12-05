@@ -1141,6 +1141,9 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_FOLDERS_THROUGH)) => {
                 live.prefs.folders_through = !live.prefs.folders_through;
             }
+            (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_DOUBLE_PRESS_FINISH)) => {
+                live.prefs.double_press_finish = !live.prefs.double_press_finish;
+            }
             (Dialog::Preferences { kind, .. }, ToggleId::TabletLayout) => {
                 *kind = if *kind == LayoutKind::Tablet { LayoutKind::Desktop } else { LayoutKind::Tablet };
             }
@@ -2593,6 +2596,10 @@ pub const PREF_PNG_LEVEL: u8 = 0;
 pub const LAYER_PAGE: u8 = 7;
 /// The Preferences' checks: Layer/Frame › new layer folders in Through.
 pub const PREF_FOLDERS_THROUGH: u8 = 0;
+/// The page of the Preferences list that holds the commands' settings.
+pub const COMMAND_PAGE: u8 = 3;
+/// The Preferences' checks: Command › a double click or tap finishes a transform.
+pub const PREF_DOUBLE_PRESS_FINISH: u8 = 1;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
@@ -2727,6 +2734,11 @@ pub(super) fn preferences(
     if page == PERFORMANCE_PAGE {
         let b = at(783.0, 420.0, 60.0, 38.0);
         pref_box(out, b, live.prefs.undo_levels.to_string(), FieldId::Pref(PREF_UNDO_LEVELS), field, th);
+    }
+    if page == COMMAND_PAGE {
+        let on = live.prefs.double_press_finish;
+        let id = Some(ToggleId::Pref(PREF_DOUBLE_PRESS_FINISH));
+        check(out, 258.0, 200.0 - offset, on, "Finish a transform with a double click or double tap", id);
     }
     if page == LAYER_PAGE {
         let on = live.prefs.folders_through;

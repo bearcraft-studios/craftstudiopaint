@@ -68,6 +68,8 @@ pub struct Prefs {
     /// Layer/Frame › new layer folders start in Through (else Normal; frame border folders are
     /// made Normal either way).
     pub folders_through: bool,
+    /// Command › a double click or double tap on the canvas finishes a transform (keeps it).
+    pub double_press_finish: bool,
 }
 
 impl Default for Prefs {
@@ -78,6 +80,7 @@ impl Default for Prefs {
             undo_levels: UNDO_STEPS as u32,
             png_level: PngLevel::Mid,
             folders_through: false,
+            double_press_finish: false,
         }
     }
 }
@@ -127,6 +130,7 @@ impl Prefs {
             "undoLevels": self.undo_levels,
             "pngLevel": self.png_level.index(),
             "foldersThrough": self.folders_through,
+            "doublePressFinish": self.double_press_finish,
         })
     }
 
@@ -150,6 +154,9 @@ impl Prefs {
         if let Some(on) = m.get("foldersThrough").and_then(Value::as_bool) {
             p.folders_through = on;
         }
+        if let Some(on) = m.get("doublePressFinish").and_then(Value::as_bool) {
+            p.double_press_finish = on;
+        }
         p
     }
 }
@@ -165,6 +172,7 @@ mod tests {
         assert_eq!(p.undo_levels, 200);
         assert_eq!(p.png_level.name(), "Mid (recommended)");
         assert!(!p.folders_through);
+        assert!(!p.double_press_finish);
         let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
         assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
         assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
@@ -180,6 +188,7 @@ mod tests {
             undo_levels: 40,
             png_level: PngLevel::High,
             folders_through: true,
+            double_press_finish: true,
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let low = Prefs { png_level: PngLevel::Low, ..Prefs::default() };

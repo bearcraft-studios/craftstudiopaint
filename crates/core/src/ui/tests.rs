@@ -3088,6 +3088,22 @@ fn the_png_compression_level_is_chosen_on_the_file_page_and_kept() {
 }
 
 #[test]
+fn the_command_page_check_lets_a_double_press_finish_a_transform() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::COMMAND_PAGE)));
+    r.click(Hit::Toggle(ToggleId::Pref(super::dialog::PREF_DOUBLE_PRESS_FINISH)));
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.e.prefs().double_press_finish);
+    // Cancel drops a change
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::COMMAND_PAGE)));
+    r.click(Hit::Toggle(ToggleId::Pref(super::dialog::PREF_DOUBLE_PRESS_FINISH)));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.e.prefs().double_press_finish);
+}
+
+#[test]
 fn the_layer_page_check_puts_new_folders_in_through() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.act(&mut r.e, &mut r.t, Action::Preferences);

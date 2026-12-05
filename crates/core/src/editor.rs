@@ -1497,7 +1497,10 @@ impl Editor {
     /// A stroke starts, stabilized or not (a mouse's isn't: measured).
     pub fn stroke_begin_as(&mut self, at: Vec2, pen: PenState, stabilized: bool) -> bool {
         if self.transform.is_some() {
-            // while transforming, the canvas takes the box's handles
+            // while transforming, the canvas takes the box's handles; a double press may finish it
+            if self.transform_double_press(at, pen.time) {
+                return false;
+            }
             self.transform_press(at);
             return true;
         }

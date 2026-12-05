@@ -620,6 +620,10 @@ impl Touches {
                         } else if t.fingers == 3 && self.settings.three_finger_tap_redo {
                             e.redo();
                             outcome = Some(TouchOutcome::Redo);
+                        } else if t.fingers == 1 && !self.settings.finger_drawing && e.transforming() {
+                            // a finger's double tap may finish a transform (a drawing finger presses
+                            // the canvas itself)
+                            e.transform_double_press(at, ev.time);
                         }
                     }
                 }
@@ -760,6 +764,24 @@ mod tests {
         touch(&mut t, &mut e, 1, Phase::Move, 150.0, 100.0, 0.5);
         touch(&mut t, &mut e, 2, Phase::Down, 200.0, 150.0, 1.0);
         assert!(painted(&mut e) && e.can_undo());
+    }
+
+    #[test]
+    fn a_double_tap_finishes_a_transform_when_fingers_dont_draw() {
+        let (mut e, mut t) = (editor(), Touches::default());
+        t.settings.finger_drawing = false;
+        e.fill_layer(craftstudiopaint_engine::colour::Rgba::BLACK);
+        e.set_prefs(crate::prefs::Prefs { double_press_finish: true, ..e.prefs().clone() });
+        assert!(e.transform_begin((false, false)));
+        e.transform_set(|p, _, _| p.angle = 90.0);
+        let steps = e.history_done();
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 1.0);
+        touch(&mut t, &mut e, 1, Phase::Up, 150.0, 100.0, 1.05);
+        assert!(e.transforming());
+        touch(&mut t, &mut e, 2, Phase::Down, 152.0, 101.0, 1.3);
+        touch(&mut t, &mut e, 2, Phase::Up, 152.0, 101.0, 1.35);
+        assert!(!e.transforming());
+        assert_eq!(e.history_done(), steps + 1);
     }
 
     #[test]

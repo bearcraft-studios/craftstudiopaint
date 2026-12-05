@@ -3,8 +3,8 @@
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list, the undo levels, the PNG compression level, new folders in Through) are
-//! drawn by the dialog itself.
+//! page's rotate step and scale list, the undo levels, the PNG compression level, new folders in Through, a transform
+//! finished by a double press) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -306,7 +306,7 @@ pub(super) const COMMAND: &[P] = &[
     P::Note(284.0, 123.0),
     P::Text(342.0, 137.5, "Even with this off, when there is a selection,"),
     P::Text(341.0, 159.5, "only the kinds of layers named above are changed."),
-    P::Check(258.0, 200.0, false, "Finish a transform with a double click or double tap"),
+    // its check for finishing a transform with a double press is drawn live by the dialog
     P::Group(228.0, 251.0, 948.0, 330.0, "Paste"),
     P::Label(662.0, 289.0, "When the clipboard holds SVG code:"),
     P::Drop(678.0, 270.0, 240.0, 38.0, "Turn into vector lines"),

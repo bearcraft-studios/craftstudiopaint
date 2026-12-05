@@ -20,6 +20,11 @@ pub const MESH_STEP: &str = "Mesh Transformation";
 /// how far above the box's top the turning handle sits (measured 45 px).
 const REACH: f32 = 9.0;
 pub const TURN_HANDLE: f32 = 30.0;
+/// How soon (seconds) and how near (interface units) a second press must follow the first to be a
+/// double press, which finishes a transform when the preferences ask (ours: the usual double click
+/// time; not measured).
+const DOUBLE_PRESS: f64 = 0.5;
+const DOUBLE_REACH: f32 = 16.0;
 
 /// The transform's modes, in the tool settings' measured order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,6 +98,8 @@ pub(crate) struct Transforming {
     /// Mesh Transformation's points (none for the other transforms).
     pub(crate) mesh: Option<Mesh>,
     grab: Option<Grab>,
+    /// The last press on the canvas (its time and screen point), for a double press.
+    last_press: Option<(f64, Vec2)>,
 }
 
 /// Each handle's place on the box: across and down, −1, 0 or 1 from the middle.
@@ -135,6 +142,7 @@ impl Editor {
             mode: TransformMode::ScaleRotate,
             mesh: None,
             grab: None,
+            last_press: None,
         });
         self.show_transform();
         true
@@ -344,8 +352,31 @@ impl Editor {
         };
     }
 
+    /// A press or a tap at screen point `at` at `time` (seconds) while transforming: true when it is
+    /// a double press's second and the preferences finish a transform with one (it is kept, one
+    /// undo step).
+    pub(crate) fn transform_double_press(&mut self, at: Vec2, time: f64) -> bool {
+        let on = self.prefs.double_press_finish;
+        let reach = DOUBLE_REACH * self.viewport.density.max(0.1);
+        let Some(t) = self.transform.as_mut() else { return false };
+        let soon = |when: f64| (0.0..=DOUBLE_PRESS).contains(&(time - when));
+        let double = t.last_press.is_some_and(|(when, from)| soon(when) && from.distance(at) <= reach);
+        if on && double {
+            return self.transform_commit();
+        }
+        t.last_press = time.is_finite().then_some((time, at));
+        false
+    }
+
     /// The pointer moves on to screen point `at` while a transform's press is held.
     pub(super) fn transform_drag(&mut self, at: Vec2) {
+        // a press dragged away isn't the first of a double press
+        let reach = DOUBLE_REACH * self.viewport.density.max(0.1);
+        if let Some(t) = self.transform.as_mut()
+            && t.last_press.is_some_and(|(_, from)| from.distance(at) > reach)
+        {
+            t.last_press = None;
+        }
         let Some(p) = self.screen_to_canvas(at) else { return };
         let Some(t) = self.transform.as_mut() else { return };
         let Some(grab) = t.grab else { return };
@@ -617,6 +648,40 @@ mod tests {
         // nothing drawn: nothing to transform
         let mut empty = Editor::new(Document::new(50, 50, 72));
         assert!(!empty.transform_begin((false, false)));
+    }
+
+    #[test]
+    fn a_double_press_finishes_a_transform_when_the_preferences_ask() {
+        use crate::editor::PenState;
+        let press = |e: &mut Editor, x: f32, time: f64| {
+            let on = e.stroke_begin(Vec2::new(x, 150.0), PenState::new(1.0, time));
+            e.stroke_end();
+            on
+        };
+        let mut e = boxed();
+        let steps = e.history_done();
+        // off (the default): a double press is two presses
+        assert!(e.transform_begin((false, false)));
+        e.transform_set(|p, _, _| p.offset = Vec2::new(0.0, 50.0));
+        assert!(press(&mut e, 200.0, 1.0) && press(&mut e, 200.0, 1.2));
+        assert!(e.transforming());
+        // on: too slow, or too far apart, is no double press
+        e.set_prefs(crate::prefs::Prefs { double_press_finish: true, ..e.prefs().clone() });
+        assert!(press(&mut e, 200.0, 2.0) && press(&mut e, 200.0, 2.6));
+        assert!(press(&mut e, 260.0, 2.8));
+        assert!(e.transforming());
+        // a press dragged away and back isn't the first of one
+        assert!(e.stroke_begin(Vec2::new(200.0, 150.0), PenState::new(1.0, 3.0)));
+        e.stroke_to(Vec2::new(240.0, 150.0), PenState::new(1.0, 3.1));
+        e.stroke_to(Vec2::new(200.0, 150.0), PenState::new(1.0, 3.2));
+        e.stroke_end();
+        assert!(press(&mut e, 200.0, 3.3));
+        assert!(e.transforming());
+        // a double press: kept, one step, and the second press draws nothing
+        assert!(!press(&mut e, 205.0, 3.6));
+        assert!(!e.transforming());
+        assert_eq!(e.history_done(), steps + 1);
+        assert_eq!(e.document().layer(e.layer()).unwrap().pixels.painted_bounds().y0, 150);
     }
 
     #[test]
