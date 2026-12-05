@@ -160,6 +160,8 @@ struct Stroke {
     /// A perspective ruler (on the screen) and where the stroke started, until the stroke's way
     /// along it is chosen.
     aim: Option<(craftstudiopaint_engine::rulers::Ruler, Vec2)>,
+    /// Where the stroke started, until its grid line is chosen (snapping to the grid).
+    grid_aim: Option<Vec2>,
     /// Its undo step's name (none: the tool in hand's).
     name: Option<String>,
 }
@@ -288,6 +290,7 @@ pub struct Editor {
     comic_making: Option<comic::ComicMaking>,
     frame_making: Option<frames::FrameMaking>,
     snap_rulers: bool,
+    snap_grid: bool,
     /// View › Grid: shown or not, its size and divisions (each document its own).
     grid: grid::Grid,
     ruler_lines: u8,
@@ -372,6 +375,7 @@ impl Editor {
             comic_making: None,
             frame_making: None,
             snap_rulers: true,
+            snap_grid: false,
             grid: grid::Grid::default(),
             ruler_lines: 2,
             ruler_mirror: true,
@@ -417,6 +421,7 @@ impl Editor {
         std::mem::swap(&mut self.comic, &mut other.comic);
         std::mem::swap(&mut self.ruler_shapes, &mut other.ruler_shapes);
         std::mem::swap(&mut self.snap_rulers, &mut other.snap_rulers);
+        std::mem::swap(&mut self.snap_grid, &mut other.snap_grid);
         std::mem::swap(&mut self.ruler_lines, &mut other.ruler_lines);
         std::mem::swap(&mut self.ruler_mirror, &mut other.ruler_mirror);
         std::mem::swap(&mut self.object_thickness, &mut other.object_thickness);
@@ -1620,6 +1625,7 @@ impl Editor {
         let snap = self.ruler_for(at);
         let copies = self.symmetry_for();
         let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at)) } else { None };
+        let grid_aim = (snap.is_none() && aim.is_none() && self.snap_grid).then_some(at);
         self.stroke = Some(Stroke {
             engine,
             paint,
@@ -1631,6 +1637,7 @@ impl Editor {
             snap,
             copies,
             aim,
+            grid_aim,
             name: None,
         });
         self.stroke_to(at, pen);
@@ -1662,10 +1669,22 @@ impl Editor {
                     }
                 }
                 None => {
-                    let Some(sample) = self.sample(start, pen) else { return };
-                    let Some(stroke) = self.stroke.as_mut() else { return };
-                    let dabs = stroke.engine.add(sample);
-                    self.paint_dabs(&dabs);
+                    self.hold_at(start, pen);
+                    return;
+                }
+            }
+        }
+        // snapping to the grid: held at the start until its line is chosen
+        if let Some(start) = self.stroke.as_ref().and_then(|s| s.grid_aim) {
+            match self.grid_way(start, at) {
+                Some(line) => {
+                    if let Some(s) = self.stroke.as_mut() {
+                        s.snap = line;
+                        s.grid_aim = None;
+                    }
+                }
+                None => {
+                    self.hold_at(start, pen);
                     return;
                 }
             }
@@ -1675,6 +1694,14 @@ impl Editor {
             None => at,
         };
         let Some(sample) = self.sample(at, pen) else { return };
+        let Some(stroke) = self.stroke.as_mut() else { return };
+        let dabs = stroke.engine.add(sample);
+        self.paint_dabs(&dabs);
+    }
+
+    /// The stroke kept at screen point `start` while its way is chosen.
+    fn hold_at(&mut self, start: Vec2, pen: PenState) {
+        let Some(sample) = self.sample(start, pen) else { return };
         let Some(stroke) = self.stroke.as_mut() else { return };
         let dabs = stroke.engine.add(sample);
         self.paint_dabs(&dabs);

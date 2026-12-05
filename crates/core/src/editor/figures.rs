@@ -217,6 +217,7 @@ impl Editor {
             snap: None,
             copies,
             aim: None,
+            grid_aim: None,
             name: Some(name),
         });
         // the path walked a pixel at a time, as an even hand

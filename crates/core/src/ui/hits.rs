@@ -243,6 +243,8 @@ pub enum Action {
     ColourSetsRename,
     /// View › Snap › Snap to rulers on or off.
     SnapRulers,
+    /// View › Snap › Snap to grid on or off.
+    SnapGrid,
     /// View › Grid: the document's grid shown or hidden.
     Grid,
     /// The dynamics popup closed (a press outside it), and the starting and ending targets'.

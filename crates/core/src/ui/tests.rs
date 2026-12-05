@@ -4231,3 +4231,34 @@ fn view_grid_draws_the_documents_grid_over_the_canvas() {
     assert_eq!(ticked(&r), Some((true, false)));
     assert_eq!(lines(&mut r, 0x6680_8080), 0);
 }
+
+#[test]
+fn view_snap_lists_its_measured_lines_and_ctrl_3_snaps_to_the_grid() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let snap = |r: &Rig| {
+        let files = super::build::file_info(&r.ui);
+        let view = super::menus::items(6, &r.e, LayoutKind::Desktop, true, &files);
+        view.into_iter().find(|i| i.label == "Snap").map(|i| i.sub).unwrap_or_default()
+    };
+    let lines: Vec<(String, bool, bool)> =
+        snap(&r).iter().filter(|i| !i.label.is_empty()).map(|i| (i.label.clone(), i.enabled, i.checked)).collect();
+    let names: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Show guides when snapping",
+            "Snap to rulers",
+            "Snap to special rulers",
+            "Snap to grid",
+            "Toggle special ruler snapping",
+            "Snap to canvas edge/inner border"
+        ]
+    );
+    // Snap to grid live and off at first (measured); Ctrl+3 turns it on and off
+    assert_eq!(lines[3], ("Snap to grid".to_owned(), true, false));
+    assert!(r.ui.key(&mut r.e, &mut r.t, "3", true, false, false));
+    assert!(r.e.snap_grid());
+    assert!(snap(&r).iter().any(|i| i.label == "Snap to grid" && i.checked));
+    assert!(r.ui.key(&mut r.e, &mut r.t, "3", true, false, false));
+    assert!(!r.e.snap_grid());
+}

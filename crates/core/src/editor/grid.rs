@@ -1,7 +1,11 @@
 //! View › Grid: lines over the canvas from its top left corner, a main line every grid size and
 //! division lines between them. Each document keeps its own grid.
 
+use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::rulers::Ruler;
+
 use super::Editor;
+use super::rulers::{AIM_REACH, SNAP_REACH};
 
 /// Millimetres in an inch.
 const MM_PER_INCH: f32 = 25.4;
@@ -86,12 +90,98 @@ impl Editor {
         let (w, h) = self.canvas_size();
         self.grid.lines(w, h, self.document().dpi, min_gap)
     }
+
+    /// Whether strokes snap to the grid (View › Snap › Snap to grid, off at first), shown or not.
+    pub fn snap_grid(&self) -> bool {
+        self.snap_grid
+    }
+
+    pub fn set_snap_grid(&mut self, on: bool) {
+        self.snap_grid = on;
+        self.mark_changed();
+    }
+
+    /// The grid line a stroke from screen point `start` heading to `now` follows: the nearest line
+    /// across or down (divisions too), whichever way it heads more, as it shows on the screen;
+    /// `Some(None)` when that line is farther than a ruler's reach (the stroke goes free), `None`
+    /// until the stroke has gone [`AIM_REACH`].
+    pub(super) fn grid_way(&self, start: Vec2, now: Vec2) -> Option<Option<Ruler>> {
+        let density = self.viewport.density.max(0.1);
+        if (now - start).length() < AIM_REACH * density {
+            return None;
+        }
+        let m = self.to_screen();
+        let Some(back) = m.inverse() else { return Some(None) };
+        let (s, n) = (back.apply(start), back.apply(now));
+        let gap = self.grid.step_px(self.document().dpi) / self.grid.divisions.max(1) as f32;
+        let near = |v: f32| (v / gap).round() * gap;
+        let (a, b) = if (n.x - s.x).abs() >= (n.y - s.y).abs() {
+            (Vec2::new(s.x, near(s.y)), Vec2::new(s.x + 100.0, near(s.y)))
+        } else {
+            (Vec2::new(near(s.x), s.y), Vec2::new(near(s.x), s.y + 100.0))
+        };
+        let (a, b) = (m.apply(a), m.apply(b));
+        Some(((a - start).length() <= SNAP_REACH * density).then_some(Ruler::Line { a, b }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::{PenState, Viewport};
     use craftstudiopaint_engine::document::Document;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new(Document::new(400, 300, 72));
+        e.set_viewport(Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        e.reset_display();
+        e
+    }
+
+    fn stroke(e: &mut Editor, pts: &[Vec2]) {
+        let mut t = 0.0;
+        e.stroke_begin(pts[0], PenState::new(1.0, t));
+        for p in &pts[1..] {
+            t += 0.01;
+            e.stroke_to(*p, PenState::new(1.0, t));
+        }
+        e.stroke_end();
+        e.flush();
+    }
+
+    /// Whether any paint lies within 2 px of canvas point (x, y).
+    fn painted(e: &Editor, x: f32, y: f32) -> bool {
+        let px = &e.document().layer(e.layer()).unwrap().pixels;
+        (-2i32..=2).any(|dy| (-2i32..=2).any(|dx| px.pixel((x as i32 + dx) as u32, (y as i32 + dy) as u32)[3] > 0))
+    }
+
+    #[test]
+    fn strokes_follow_the_nearest_grid_line_the_way_they_head_with_snapping_on() {
+        let mut e = editor();
+        assert!(!e.snap_grid());
+        let m = e.to_screen();
+        let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
+        // the divisions 7.087 px apart: from (100, 30) heading right, the line at y = 28.35
+        e.set_snap_grid(true);
+        assert_eq!(e.grid_way(at(100.0, 30.0), at(100.5, 30.0)), None);
+        let Some(Some(Ruler::Line { a, b })) = e.grid_way(at(100.0, 30.0), at(140.0, 34.0)) else { panic!("a line") };
+        let back = m.inverse().unwrap();
+        let (a, b) = (back.apply(a), back.apply(b));
+        assert!((a.y - 28.346).abs() < 1e-2 && (b.y - 28.346).abs() < 1e-2 && (a.x - 100.0).abs() < 1e-2);
+        // heading down: the line at x = 99.21
+        let Some(Some(Ruler::Line { a, .. })) = e.grid_way(at(100.0, 30.0), at(103.0, 70.0)) else { panic!("a line") };
+        assert!((back.apply(a).x - 99.213).abs() < 1e-2);
+        // a wavy stroke heading right is drawn along y = 28.35, not where the pen went
+        stroke(&mut e, &[at(100.0, 30.0), at(150.0, 45.0), at(200.0, 12.0), at(250.0, 36.0)]);
+        assert!(painted(&e, 175.0, 28.35) && painted(&e, 240.0, 28.35));
+        assert!(!painted(&e, 150.0, 45.0) && !painted(&e, 200.0, 12.0));
+        assert!(e.undo());
+        // snapping off, the same stroke goes where the pen went; the grid need not show
+        assert!(!e.grid().shown);
+        e.set_snap_grid(false);
+        stroke(&mut e, &[at(100.0, 30.0), at(150.0, 45.0), at(200.0, 60.0)]);
+        assert!(painted(&e, 150.0, 45.0));
+    }
 
     #[test]
     fn the_grid_is_ten_millimetres_in_four_parts_from_the_top_left_corner() {
