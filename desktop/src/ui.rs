@@ -231,8 +231,9 @@ fn field(ui: &mut Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                 .margin(egui::Margin::symmetric(4, 2))
                 .min_size(rect.size());
             let output = ui.allocate_ui(rect.size(), |ui| edit.show(ui)).inner;
-            // characters selected on the canvas (a drag over the text): the field selects them
-            if f.select_version != state.field_select_version {
+            // characters selected on the canvas (a drag over the text), or those a one-line field
+            // opens with: the field selects them
+            if f.select_version != state.field_select_version || (!state.field_open && !f.multiline) {
                 state.field_select_version = f.select_version;
                 let mut s = output.state.clone();
                 s.cursor.set_char_range(Some(egui::text::CCursorRange::two(

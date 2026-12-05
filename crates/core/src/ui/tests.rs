@@ -3201,6 +3201,13 @@ fn change_layer_name_opens_with_the_name_and_renames_in_one_step() {
     assert!((w - 376.0).abs() < 0.01 && (h - 102.0).abs() < 0.01, "{w} {h}");
     assert_eq!(r.ui.field.as_ref().map(|(id, t)| (*id, t.clone())), Some((FieldId::DialogName, was.clone())));
     assert!(r.find(Hit::Act(Action::DialogOk)).is_some() && r.find(Hit::Act(Action::DialogCancel)).is_some());
+    // measured: all of the name selected as it opens, typing replaces it
+    let n = was.chars().count() as u32;
+    let f = r.frame().field.expect("its field");
+    assert_eq!((f.text.as_str(), f.select_from, f.select_to), (was.as_str(), 0, n));
+    r.ui.set_field_text(&mut r.e, "Inks".to_owned());
+    let f = r.frame().field.expect("its field");
+    assert_eq!((f.select_from, f.select_to), (4, 4));
     // Cancel keeps the name
     r.ui.set_field_text(&mut r.e, "Ink".to_owned());
     r.ui.field_done(&mut r.e, true);
@@ -3221,6 +3228,11 @@ fn change_layer_name_opens_with_the_name_and_renames_in_one_step() {
     // an empty name or the same one changes nothing
     assert!(!r.e.rename_layer("  "));
     assert!(!r.e.rename_layer(&was));
+    // other name fields open with the caret after the text
+    r.ui.act(&mut r.e, &mut r.t, Action::ConvertLayer);
+    let f = r.frame().field.expect("its field");
+    let n = f.text.chars().count() as u32;
+    assert_eq!((f.select_from, f.select_to), (n, n));
 }
 
 #[test]

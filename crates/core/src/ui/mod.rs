@@ -205,8 +205,8 @@ pub struct TextField {
     pub caret: u32,
     /// Enter makes a new line (a text typed on the canvas) rather than finishing.
     pub multiline: bool,
-    /// Characters selected on the canvas (from, to, counted in characters): when
-    /// `select_version` changes, the field selects them too.
+    /// Characters selected (from, to, counted in characters): as a one-line field opens, and
+    /// for a text typed on the canvas when `select_version` changes, the field selects them.
     pub select_from: u32,
     pub select_to: u32,
     pub select_version: u64,
@@ -298,6 +298,9 @@ pub struct Ui {
     pub(crate) dialog: Option<Dialog>,
     /// The field typed in and what it holds.
     pub(crate) field: Option<(FieldId, String)>,
+    /// The field as it opened with all its text selected (a layer's new name): selected until
+    /// it is typed in.
+    field_selected: Option<(FieldId, String)>,
     pub(crate) scroll: HashMap<ScrollId, f32>,
     /// How tall each list's content was when last drawn, and its view's height.
     pub(crate) extents: HashMap<ScrollId, (f32, f32)>,
@@ -429,6 +432,7 @@ impl Ui {
             popup: None,
             dialog: None,
             field: None,
+            field_selected: None,
             scroll: HashMap::new(),
             extents: HashMap::new(),
             hits: Vec::new(),
@@ -1455,6 +1459,7 @@ impl Ui {
                 self.scroll.insert(ScrollId::Fonts, 0.0);
             }
             *t = text;
+            self.field_selected = None;
             self.bump();
         }
     }
@@ -1471,6 +1476,7 @@ impl Ui {
     /// The field is done: its text is taken (`commit`) or dropped.
     pub fn field_done(&mut self, e: &mut Editor, commit: bool) {
         let Some((id, text)) = self.field.take() else { return };
+        self.field_selected = None;
         self.bump();
         if id == FieldId::CanvasText {
             if commit {
@@ -1571,6 +1577,9 @@ impl Ui {
                 select_version: e.text_select_version(),
             });
         }
+        // the caret after the text, or all of it selected as the field opened
+        let n = text.chars().count() as u32;
+        let from = if self.field_selected.as_ref() == self.field.as_ref() { 0 } else { n };
         Some(TextField {
             x: r.x,
             y: r.y,
@@ -1583,8 +1592,8 @@ impl Ui {
             background: theme::opaque(th.list),
             caret: theme::opaque(th.text),
             multiline: false,
-            select_from: 0,
-            select_to: 0,
+            select_from: from,
+            select_to: n,
             select_version: 0,
         })
     }
@@ -1856,6 +1865,7 @@ impl Ui {
             Hit::Field(id) => {
                 let text = self.field_text(e, id);
                 self.field = Some((id, text));
+                self.field_selected = None;
             }
             Hit::Spin(s, up) => self.spin(e, s, up),
             Hit::AdvancedCategory(c) => {
@@ -2470,10 +2480,11 @@ impl Ui {
                 }
             }
             Action::LayerName => {
-                // measured: opens holding the chosen layer's name
+                // measured: opens holding the chosen layer's name, all of it selected
                 if let Some(l) = e.document().layer(e.layer()) {
                     self.dialog = Some(Dialog::LayerName(l.name.clone()));
                     self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                    self.field_selected.clone_from(&self.field);
                 }
             }
             Action::ConvertVectorSettings => {

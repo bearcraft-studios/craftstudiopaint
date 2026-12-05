@@ -358,15 +358,20 @@ private fun iconBitmap(icon: Icon, px: Int): ImageBitmap {
 /** The text field the core asks for, over its box, with the system's keyboard. */
 @Composable
 private fun Field(f: TextField, vm: CanvasViewModel, inter: FontFamily) {
-    var value by remember(f.x, f.y) { mutableStateOf(TextFieldValue(f.text, TextRange(f.text.length))) }
+    // characters counted as the core counts them, as the text's offsets
+    val at = { t: String, k: UInt -> runCatching { t.offsetByCodePoints(0, k.toInt().coerceIn(0, t.codePointCount(0, t.length))) }.getOrDefault(t.length) }
+    // a one-line field opens with the characters the core selects (a layer's name all selected)
+    var value by remember(f.x, f.y) {
+        val range = if (f.multiline) TextRange(f.text.length) else TextRange(at(f.text, f.selectFrom), at(f.text, f.selectTo))
+        mutableStateOf(TextFieldValue(f.text, range))
+    }
     // characters selected on the canvas (a drag over the text): the field selects them too
     var selectVersion by remember { mutableStateOf(f.selectVersion) }
     if (f.selectVersion != selectVersion) {
         selectVersion = f.selectVersion
         // the core's text too (a character typed from the text list)
         val t = f.text
-        val at = { k: UInt -> runCatching { t.offsetByCodePoints(0, k.toInt().coerceIn(0, t.codePointCount(0, t.length))) }.getOrDefault(t.length) }
-        value = TextFieldValue(t, TextRange(at(f.selectFrom), at(f.selectTo)))
+        value = TextFieldValue(t, TextRange(at(t, f.selectFrom), at(t, f.selectTo)))
     }
     val focus = remember { FocusRequester() }
     val done = { commit: Boolean ->
