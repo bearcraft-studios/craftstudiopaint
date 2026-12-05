@@ -10,7 +10,9 @@ use super::icons::Icon;
 use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
-use super::{APP_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, SAVE_MENU, SUB_MENU, Ui, palettes};
+use super::{
+    APP_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, SAVE_MENU, SUB_MENU, Ui, palettes,
+};
 use crate::commands::Command;
 use crate::editor::Editor;
 use crate::touch::Touches;
@@ -315,6 +317,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         LAYER_MENU => layer_menu(ui, e),
         SUB_MENU => sub_view_menu(ui),
         HISTORY_MENU => history_menu(e),
+        COLOUR_SET_MENU => colour_set_menu(e),
         DOC_MENU => {
             let (names, shown) = ui.doc_names();
             names
@@ -473,6 +476,64 @@ fn history_menu(e: &Editor) -> Vec<Item> {
         line("Show Color Mixing palette", None, false),
         line("Show Approximate Color palette(F)", None, false),
         line("Show Intermediate Color palette", None, false),
+    ]
+}
+
+/// The colour set's menu, its lines as measured: Edit color sets..., Switch color set's list of
+/// sets (the shown one ticked), adding a colour, replacing and deleting the chosen one (greyed with
+/// no tile chosen, measured), Show Color History palette; the ticks as measured; what isn't built
+/// (importing, exporting, materials, naming a colour, the eyedropper, the views, the bars, the
+/// order, hiding the palette, the other palettes) greyed.
+fn colour_set_menu(e: &Editor) -> Vec<Item> {
+    let c = e.colours();
+    let item = |label: &str, action: Option<Action>, enabled: bool, checked: bool| Item {
+        label: label.to_owned(),
+        keys: "",
+        enabled: enabled && action.is_some(),
+        action,
+        checked,
+        sub: Vec::new(),
+        separator: false,
+    };
+    let line = |label: &str, action: Option<Action>, enabled: bool| item(label, action, enabled, false);
+    let off = |label: &str, checked: bool| item(label, None, false, checked);
+    let sep = || Item { separator: true, ..off("", false) };
+    let sets: Vec<Item> = c
+        .sets
+        .iter()
+        .take(256)
+        .enumerate()
+        .map(|(i, s)| item(&s.name, Some(Action::ShowColourSet(i as u8)), true, i == c.current))
+        .collect();
+    let chosen = c.chosen.is_some();
+    vec![
+        line("Edit color sets...", Some(Action::ColourSetsDialog), true),
+        Item { enabled: !sets.is_empty(), sub: sets, ..off("Switch color set", false) },
+        sep(),
+        off("Import color set...", false),
+        off("Export color set...", false),
+        off("Register color set as material...", false),
+        off("Add color set(I)...", false),
+        sep(),
+        off("Auto-install downloaded materials", true),
+        sep(),
+        line("Replace color", Some(Action::ColourReplace), chosen),
+        line("Add color(N)", Some(Action::ColourAdd), c.set().is_some()),
+        line("Delete color", Some(Action::ColourDelete), chosen),
+        off("Change color name...", false),
+        sep(),
+        off("Auto-register color in eyedropper", false),
+        sep(),
+        off("View(S)", false),
+        off("Show color set bar", true),
+        off("Show command bar", true),
+        off("Change Order", false),
+        sep(),
+        off("Hide Color Set palette", false),
+        line("Show Color History palette", Some(Action::ShowPalette(layout::Palette::ColourHistory)), true),
+        off("Show Color Mixing palette", false),
+        off("Show Approximate Color palette(F)", false),
+        off("Show Intermediate Color palette", false),
     ]
 }
 
@@ -2275,13 +2336,14 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     let px = 1.0 / 1.5;
     let menu = R::new(row.x + 16.0 * px - 8.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
     out.icon(menu, Icon::Menu, 11.0, th.icon);
-    // the tool group's, the layer palette's, the Sub View's and the colour history's menus (the
-    // other palettes' menus aren't built)
+    // the tool group's, the layer palette's, the Sub View's, the colour history's and the colour
+    // set's menus (the other palettes' menus aren't built)
     match booth.tabs.get(booth.front) {
         Some(&layout::Palette::ToolGroup) => out.hit(menu, Hit::MenuTitle(GROUP_MENU)),
         Some(&layout::Palette::Layer) => out.hit(menu, Hit::MenuTitle(LAYER_MENU)),
         Some(&layout::Palette::SubView) => out.hit(menu, Hit::MenuTitle(SUB_MENU)),
         Some(&layout::Palette::ColourHistory) => out.hit(menu, Hit::MenuTitle(HISTORY_MENU)),
+        Some(&layout::Palette::ColourSet) => out.hit(menu, Hit::MenuTitle(COLOUR_SET_MENU)),
         _ => {}
     }
     let mut x = row.x + 33.0 * px;

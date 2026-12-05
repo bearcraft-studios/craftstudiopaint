@@ -232,6 +232,8 @@ pub enum Action {
     HistoryToSet,
     /// The colour history's menu: the history emptied.
     ClearHistory,
+    /// The colour set's menu › Switch color set: set `n` shown.
+    ShowColourSet(u8),
     /// Edit › Pick screen color: the next press picks the colour the window shows under it.
     PickScreenColour,
     /// The Edit color sets dialog, and its buttons.

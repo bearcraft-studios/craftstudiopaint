@@ -285,6 +285,8 @@ pub(crate) const LAYER_MENU: u8 = 104;
 pub(crate) const SUB_MENU: u8 = 105;
 /// The colour history's menu (its tab row's menu mark).
 pub(crate) const HISTORY_MENU: u8 = 106;
+/// The colour set's menu (its tab row's menu mark).
+pub(crate) const COLOUR_SET_MENU: u8 = 107;
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
@@ -2779,6 +2781,9 @@ impl Ui {
             }
             Action::ClearHistory => {
                 e.edit_colours(|c, _| c.clear_history());
+            }
+            Action::ShowColourSet(n) => {
+                e.edit_colours(|c, _| c.show_set(usize::from(n)));
             }
             Action::PickScreenColour => {
                 self.screen_pick = Some(ScreenPick::default());

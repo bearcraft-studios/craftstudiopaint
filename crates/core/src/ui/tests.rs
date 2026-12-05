@@ -2303,6 +2303,88 @@ fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
 }
 
 #[test]
+fn the_colour_sets_menu_lists_its_measured_lines_and_switches_sets() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    let items = build::menu_items(&r.ui, &r.e, super::COLOUR_SET_MENU);
+    let labels: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Edit color sets...",
+            "Switch color set",
+            "Import color set...",
+            "Export color set...",
+            "Register color set as material...",
+            "Add color set(I)...",
+            "Auto-install downloaded materials",
+            "Replace color",
+            "Add color(N)",
+            "Delete color",
+            "Change color name...",
+            "Auto-register color in eyedropper",
+            "View(S)",
+            "Show color set bar",
+            "Show command bar",
+            "Change Order",
+            "Hide Color Set palette",
+            "Show Color History palette",
+            "Show Color Mixing palette",
+            "Show Approximate Color palette(F)",
+            "Show Intermediate Color palette"
+        ]
+    );
+    // the separators where measured: after Switch, Add color set, Auto-install, Change color name,
+    // Auto-register and Change Order
+    let before_sep: Vec<&str> = items.windows(2).filter(|w| w[1].separator).map(|w| w[0].label.as_str()).collect();
+    assert_eq!(
+        before_sep,
+        [
+            "Switch color set",
+            "Add color set(I)...",
+            "Auto-install downloaded materials",
+            "Change color name...",
+            "Auto-register color in eyedropper",
+            "Change Order"
+        ]
+    );
+    let at = |items: &[menus::Item], label: &str| {
+        items.iter().position(|it| it.label == label).unwrap_or_else(|| panic!("{label}"))
+    };
+    let lit = |items: &[menus::Item], label: &str| items[at(items, label)].enabled;
+    let ticked = |items: &[menus::Item], label: &str| items[at(items, label)].checked;
+    // measured with no tile chosen: Replace, Delete and Change color name greyed, Add lit; the
+    // three ticks
+    assert!(
+        lit(&items, "Edit color sets...") && lit(&items, "Add color(N)") && lit(&items, "Show Color History palette")
+    );
+    assert!(!lit(&items, "Replace color") && !lit(&items, "Delete color") && !lit(&items, "Change color name..."));
+    for t in ["Auto-install downloaded materials", "Show color set bar", "Show command bar"] {
+        assert!(ticked(&items, t), "{t}");
+    }
+    // a tile chosen lights Replace and Delete
+    assert!(r.e.edit_colours(|c, _| c.choose(0).is_some()));
+    let items = build::menu_items(&r.ui, &r.e, super::COLOUR_SET_MENU);
+    assert!(lit(&items, "Replace color") && lit(&items, "Delete color"));
+    // Switch color set: the sets by name, the shown one ticked; another one pressed is shown
+    let sw = at(&items, "Switch color set");
+    let c = r.e.colours().clone();
+    let names: Vec<&str> = items[sw].sub.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(names, c.sets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
+    assert!(items[sw].sub[c.current].checked && items[sw].sub.iter().filter(|i| i.checked).count() == 1);
+    assert!(c.sets.len() >= 2, "the two standard sets");
+    let other = if c.current == 0 { 1 } else { 0 };
+    r.click(Hit::MenuTitle(super::COLOUR_SET_MENU));
+    r.click(Hit::MenuItem(sw as u8, None));
+    r.click(Hit::MenuItem(sw as u8, Some(other as u8)));
+    assert_eq!(r.e.colours().current, other);
+    // Edit color sets... opens its dialog
+    r.click(Hit::MenuTitle(super::COLOUR_SET_MENU));
+    r.click(Hit::MenuItem(at(&items, "Edit color sets...") as u8, None));
+    assert!(matches!(r.ui.dialog, Some(Dialog::ColourSets(_))));
+}
+
+#[test]
 fn the_colour_historys_menu_registers_and_clears_as_measured() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.show_palette(&mut r.e, Palette::ColourHistory);
