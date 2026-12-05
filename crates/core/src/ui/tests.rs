@@ -4532,9 +4532,21 @@ fn ruler_bar_ticks_number_every_sixty_pixels_at_full_size() {
     assert_eq!((t[1].at, t[1].len, t[5].at, t[5].len), (5.0, 4.0, 25.0, 7.0));
     let t = ruler_ticks(0.0, 90.0, 2.0);
     assert_eq!((t[1].at, t[1].len, t[5].at, t[5].len, t[10].label), (8.0, 4.0, 40.0, 7.0, Some(40)));
-    // closer in, finer steps while they stand as far apart; far out, still multiples of 20 (ours)
-    assert_eq!(labels(10.0), [0, 5, 10]);
-    assert_eq!(labels(100.0), [0, 1, 2]);
+    // closer in than 400 %: 10 once its numbers stand 50 units apart and never less (measured at
+    // 150 %: 20 at 400 %, 10 at 800, 1600 and 3200 %, the numbers 80, 80, 160 and 320 px apart), still
+    // in tenths with the longer tick at the half
+    for (zoom, step, gap) in [(4.0_f32, 20_i64, 80.0_f32), (8.0, 10, 80.0), (16.0, 10, 160.0), (32.0, 10, 320.0)] {
+        let t = ruler_ticks(0.0, 400.0, zoom / 1.5);
+        let numbered: Vec<(f32, i64)> = t.iter().filter_map(|t| t.label.map(|n| (t.at, n))).collect();
+        assert_eq!(numbered[1].1, step, "{zoom}");
+        assert!((numbered[1].0 * 1.5 - gap).abs() < 0.05, "{zoom}: {numbered:?}");
+        assert!((t[1].at * 1.5 - zoom * step as f32 / 10.0).abs() < 0.05 && t[5].len == 7.0, "{zoom}");
+    }
+    let close = |per: f32| ruler_ticks(0.0, 30.0 * per, per).iter().filter_map(|t| t.label).take(3).collect::<Vec<_>>();
+    assert_eq!(close(5.0), [0, 10, 20]);
+    assert_eq!(close(10.0), [0, 10, 20]);
+    assert_eq!(close(100.0), [0, 10, 20]);
+    // far out, still multiples of 20 (ours)
     assert_eq!(labels(0.001), [0, 50000, 100000]);
     assert!(ruler_ticks(0.0, f32::NAN, 1.0).is_empty() && ruler_ticks(0.0, 100.0, 0.0).is_empty());
     assert!(ruler_ticks(f32::NAN, 100.0, 1.0).is_empty());

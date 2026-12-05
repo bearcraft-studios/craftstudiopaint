@@ -1527,11 +1527,11 @@ const RULER_TICK: f32 = 4.0;
 const RULER_TICK_HALF: f32 = 7.0;
 /// The numbered step: the least multiple of 20 canvas pixels whose numbers stand at least 50 units
 /// apart on screen (measured at 25, 33.3, 50, 66.7, 100, 150, 200 and 400 %: 200, 160, 100, 80, 60,
-/// 40, 40 and 20, always in tenths with a longer tick at the half); closer in than 400 % also 10, 5,
-/// 2 or 1 while they stand as far apart (ours: not measured).
+/// 40, 40 and 20, always in tenths with a longer tick at the half); closer in than 400 % 10 once
+/// they stand as far apart, and never less (measured at 800, 1600 and 3200 %).
 const RULER_STEP_GAP: f64 = 50.0;
 const RULER_STEP_BASE: f64 = 20.0;
-const RULER_FINE_STEPS: [f64; 4] = [1.0, 2.0, 5.0, 10.0];
+const RULER_STEP_LEAST: f64 = 10.0;
 
 /// A ruler bar's tick: how far along (units from its 0), how long, and its number if it has one.
 #[derive(Clone, Debug, PartialEq)]
@@ -1550,11 +1550,11 @@ pub(crate) fn ruler_ticks(zero: f32, len: f32, per_px: f32) -> Vec<RulerTick> {
     }
     let per = f64::from(per_px);
     let gap = RULER_STEP_GAP - 1e-3;
-    let step = RULER_FINE_STEPS
-        .iter()
-        .copied()
-        .find(|s| s * per >= gap)
-        .unwrap_or_else(|| RULER_STEP_BASE * (gap / (RULER_STEP_BASE * per)).ceil().max(1.0));
+    let step = if RULER_STEP_LEAST * per >= gap {
+        RULER_STEP_LEAST
+    } else {
+        RULER_STEP_BASE * (gap / (RULER_STEP_BASE * per)).ceil().max(1.0)
+    };
     // tenths, at least 5 units apart
     let part = step / 10.0;
     let (unit, zero) = (part * per, f64::from(zero));
