@@ -1631,10 +1631,11 @@ impl Dialog {
             Dialog::NewCanvas(_) => (1006.0 / 1.5, 1066.0 / 1.5),
             // measured: 1124 x 763 px at 150 % (its title bar included)
             Dialog::Preferences { .. } => (1124.0 / 1.5, 763.0 / 1.5),
-            // measured: 564 × 164 px at 150 % (its title bar included), wider for a longer line
+            // measured: 459 × 164 px at 150 % (its title bar included) with a seven-letter name, 564 wide
+            // with a longer line: the line's width between its margins, never under the narrower box
             Dialog::SavePrompt { name, .. } => {
                 let text = super::build::text_width(&prompt_text(name), TEXT);
-                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(376.0), 164.0 / 1.5)
+                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(459.0 / 1.5), 164.0 / 1.5)
             }
             // measured: 536 × 162 px at 150 % (two lines), wider for a longer line
             Dialog::QuitAsk { count } => {
@@ -4080,11 +4081,15 @@ mod tests {
 
     #[test]
     fn the_save_prompt_is_as_measured_and_widens_for_a_long_name() {
-        let d = Dialog::save_prompt("Illustration 20261129", Pending::Quit);
+        // measured: 459 × 164 px at 150 % with a seven-letter name (a longer line's box 564 wide)
+        let d = Dialog::save_prompt("lt_test", Pending::Quit);
         let (w, h) = d.size();
-        assert!((w - 376.0).abs() < 1e-3 && (h * 1.5 - 164.0).abs() < 1e-3, "{w} {h}");
-        let long = Dialog::save_prompt(&"x".repeat(120), Pending::New);
-        assert!(long.size().0 > 376.0);
+        assert!((w * 1.5 - 459.0).abs() < 1e-3 && (h * 1.5 - 164.0).abs() < 1e-3, "{w} {h}");
+        // a longer line: its own width between the measured margins (82 px before it, 18 after)
+        let name = "x".repeat(120);
+        let long = Dialog::save_prompt(&name, Pending::New);
+        let text = crate::ui::build::text_width(&prompt_text(&name), TEXT);
+        assert!(long.size().0 * 1.5 > 564.0 && (long.size().0 * 1.5 - (82.0 + text * 1.5 + 18.0)).abs() < 1e-2);
         assert_eq!(d.title(), crate::APP_NAME);
         // the buttons: 120 × 29 px, 15 px apart, 16 px from the body's right and bottom edges
         let mut out = Out::default();
