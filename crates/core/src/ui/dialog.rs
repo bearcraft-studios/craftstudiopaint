@@ -261,6 +261,8 @@ pub enum Dialog {
     CanvasSize(CanvasSize),
     /// Asked before the canvas is turned with text layers in it (they become raster layers).
     TurnAsk(u8),
+    /// Asked before File › Revert reads the document shown again from its file.
+    RevertAsk,
     /// Layer › Ruler/Frame › Divide frame border equally.
     DivideEqually(DivideEqually),
     /// The tool group palette's Export tool group: as files of their own or one group file.
@@ -1544,7 +1546,8 @@ impl Dialog {
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
             | Dialog::Confirm { .. }
-            | Dialog::TurnAsk(_) => crate::APP_NAME,
+            | Dialog::TurnAsk(_)
+            | Dialog::RevertAsk => crate::APP_NAME,
         }
     }
 
@@ -1589,7 +1592,8 @@ impl Dialog {
             // measured: 801 × 294 px at 150 %
             Dialog::DivideEqually(_) => (801.0 / 1.5, 294.0 / 1.5),
             // measured: 626 × 164 px at 150 %
-            Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
+            // (Revert's question: ours, the same box)
+            Dialog::TurnAsk(_) | Dialog::RevertAsk => (626.0 / 1.5, 164.0 / 1.5),
             // measured: 726 × 150 px at 150 %
             Dialog::ExportTools { .. } => (726.0 / 1.5, 150.0 / 1.5),
             // measured: 840 x 1096 px at 150 % (a PDF's: no preview, no transparency)
@@ -1656,7 +1660,11 @@ impl Dialog {
             return;
         }
         if let Dialog::TurnAsk(_) = self {
-            turn_ask(out, r, th);
+            ask(out, r, th, "Text layers will be made raster layers first. Go on?", true);
+            return;
+        }
+        if let Dialog::RevertAsk = self {
+            ask(out, r, th, "Go back to the file as last saved? The changes since then are lost.", false);
             return;
         }
         if let Dialog::ToolProps(t) = self {
@@ -2241,6 +2249,7 @@ impl Dialog {
             | Dialog::ToolProps(_)
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
+            | Dialog::RevertAsk
             | Dialog::ExportSettings(_)
             | Dialog::BatchExport(_)
             | Dialog::PdfInfo(_)
@@ -2405,7 +2414,9 @@ fn confirm(out: &mut Out, r: R, delete: bool, name: &str, th: &Theme) {
 
 /// The question before the canvas is turned with text layers in it (measured: its own window
 /// with a question icon, "Do not show again", OK (the default) and Cancel).
-fn turn_ask(out: &mut Out, r: R, th: &Theme) {
+/// A question with OK and Cancel (the canvas turn's measured box), with a greyed "Do not show
+/// again" when `dont_show`.
+fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool) {
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
@@ -2418,19 +2429,16 @@ fn turn_ask(out: &mut Out, r: R, th: &Theme) {
     let (ix, iy, is) = PROMPT_ICON;
     out.icon(R::new(r.x + ix, body.y + iy, is, is), super::icons::Icon::Question, is, th.icon);
     let text_w = r.w - PROMPT_TEXT_X - 8.0;
-    out.text(
-        R::new(r.x + PROMPT_TEXT_X, body.y + iy, text_w, is),
-        "Text layers will be made raster layers first. Go on?",
-        TEXT,
-        th.text,
-        Align::Left,
-    );
+    out.text(R::new(r.x + PROMPT_TEXT_X, body.y + iy, text_w, is), question, TEXT, th.text, Align::Left);
     let (bw, bh) = PROMPT_BUTTON;
     let by = r.bottom() - PROMPT_MARGIN - bh;
     let cancel = R::new(r.right() - PROMPT_MARGIN - bw, by, bw, bh);
     let ok = R::new(cancel.x - PROMPT_GAP - bw, by, bw, bh);
     super::adjust::button(out, ok, "OK", Some(Action::DialogOk), true, th);
     super::adjust::button(out, cancel, "Cancel", Some(Action::DialogCancel), false, th);
+    if !dont_show {
+        return;
+    }
     let b = R::new(r.x + 12.0, by + 3.0, 14.0, 14.0);
     out.rect(b, th.field);
     out.outline(b, th.button_rim, 0.7, 0.0);

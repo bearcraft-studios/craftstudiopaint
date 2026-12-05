@@ -16,6 +16,8 @@ pub enum Action {
     Close,
     /// File › Recent's line n: that file opened again.
     OpenRecent(u8),
+    /// File › Revert: the document shown read again from its file (asked first).
+    Revert,
     /// File › Create New from Clipboard: a document of the picture on the system's clipboard.
     NewFromClipboard,
     /// The tab bar: document n shown, closed, the list of documents opened.

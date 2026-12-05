@@ -567,6 +567,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         always_tabs: ui.work.always_tabs,
         selection_launcher: ui.selection_launcher,
         text_launcher: ui.text_launcher,
+        revert: ui.location.is_some(),
     }
 }
 

@@ -359,6 +359,8 @@ pub struct Ui {
     /// and the format Save writes there (our project file or `.clip`).
     pub(crate) location: Option<String>,
     pub(crate) format: FileKind,
+    /// File › Revert under way: the file at this location, once read, takes the shown document's place.
+    reverting: Option<String>,
     /// A Save Duplicate under way: the file written isn't the document's own.
     duplicating: Option<FileKind>,
     /// The last export's settings (the dialog starts from them).
@@ -504,6 +506,7 @@ impl Ui {
             on_disk: false,
             location: None,
             format: FileKind::Project,
+            reverting: None,
             duplicating: None,
             export_options: crate::files::ExportOptions::default(),
             batch_folder: None,
@@ -2130,6 +2133,11 @@ impl Ui {
                     self.requests.push(UiRequest::OpenLocation { location });
                 }
             }
+            Action::Revert => {
+                if self.location.is_some() {
+                    self.dialog = Some(Dialog::RevertAsk);
+                }
+            }
             Action::NewFromClipboard => {
                 self.requests.push(UiRequest::PasteClipboard { new_document: true, shown: false })
             }
@@ -2992,6 +3000,12 @@ impl Ui {
             Dialog::DivideEqually(d) => {
                 e.divide_frames_equally(if d.cols_on { d.cols } else { 1 }, if d.rows_on { d.rows } else { 1 }, d.mode);
             }
+            Dialog::RevertAsk => {
+                if let Some(location) = self.location.clone() {
+                    self.reverting = Some(location.clone());
+                    self.requests.push(UiRequest::OpenLocation { location });
+                }
+            }
             Dialog::TurnAsk(i) => {
                 if let Some(t) = craftstudiopaint_engine::canvas::Turn::ALL.get(usize::from(i)) {
                     e.turn_canvas(*t);
@@ -3385,13 +3399,37 @@ impl Ui {
             self.remember_file(file, l);
         }
         let name = if stem.is_empty() { "Illustration" } else { &stem };
+        let revert = self.reverting.take().is_some_and(|r| location.as_ref() == Some(&r));
+        let old = self.active_tab;
         self.add_doc(e, doc, name, ours, location.filter(|_| ours), format);
         e.select_layer(chosen);
+        if revert {
+            self.replace_doc(e, old);
+        }
+    }
+
+    /// The document just added (the last tab, shown) takes the place of open document `old`,
+    /// which goes without being asked about (File › Revert).
+    fn replace_doc(&mut self, e: &mut Editor, old: usize) {
+        if old + 1 >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(old);
+        let new = self.tabs.len() - 1;
+        let tab = self.tabs.remove(new);
+        self.tabs.insert(old, tab);
+        self.active_tab = old;
+        if self.tabs.len() < 2 {
+            self.tabs.clear();
+            self.active_tab = 0;
+        }
+        self.after_doc_change(e, false);
     }
 
     /// Something went wrong that the user should know.
     pub fn tell(&mut self, message: String) {
         self.pending = None;
+        self.reverting = None;
         self.dialog = Some(Dialog::Message(message));
         self.bump();
     }

@@ -97,6 +97,8 @@ pub struct FileInfo {
     /// The bars under a selection and under the text being typed show (the View menu ticks them).
     pub selection_launcher: bool,
     pub text_launcher: bool,
+    /// The document shown has a file of its own to go back to (File › Revert).
+    pub revert: bool,
 }
 
 /// File › Recent's lines (measured: numbered, the name, then the file's place in brackets;
@@ -147,7 +149,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                         item(".clip...", "", Action::Export(FileKind::Clip), true),
                     ],
                 ),
-                off("Revert(G)...", ""),
+                item("Revert(G)...", "", Action::Revert, files.revert),
                 sep(),
                 sub(
                     "Export (Single Layer)",

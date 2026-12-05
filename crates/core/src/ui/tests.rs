@@ -975,6 +975,70 @@ fn clip_documents_save_back_as_clip_and_duplicates_leave_the_file_alone() {
 }
 
 #[test]
+fn revert_reads_the_document_again_from_its_file_in_its_own_tab() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let revert_line = |r: &Rig| {
+        let file = super::build::menu_items(&r.ui, &r.e, 0);
+        file.iter().find(|i| i.label == "Revert(G)...").map(|i| i.enabled).expect("Revert")
+    };
+    // a new canvas has no file: greyed, and the action does nothing
+    assert!(!revert_line(&r));
+    r.ui.act(&mut r.e, &mut r.t, Action::Revert);
+    assert!(r.ui.dialog.is_none() && r.ui.take_requests().is_empty());
+    // two documents, the first from a file and changed since
+    let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Page.craft", true, FileKind::Project, Some("C:/art/Page.craft".into()));
+    let doc = craftstudiopaint_engine::document::Document::new(32, 32, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Other.craft", true, FileKind::Project, Some("C:/art/Other.craft".into()));
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(1));
+    let fresh = r.e.document().layers.len();
+    r.e.add_layer();
+    r.e.add_layer();
+    assert!(revert_line(&r) && r.ui.unsaved(&r.e));
+    // asked first; Cancel leaves it
+    r.ui.act(&mut r.e, &mut r.t, Action::Revert);
+    assert_eq!(r.ui.dialog, Some(Dialog::RevertAsk));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none() && r.ui.take_requests().is_empty() && r.e.document().layers.len() == fresh + 2);
+    // OK: its file is read again ...
+    r.ui.act(&mut r.e, &mut r.t, Action::Revert);
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::OpenLocation { location: "C:/art/Page.craft".into() }]);
+    // ... and takes the document's place: the same tab, no new one, unchanged, no save asked
+    let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Page.craft", true, FileKind::Project, Some("C:/art/Page.craft".into()));
+    assert_eq!(r.ui.doc_count(), 3);
+    let (names, shown) = r.ui.doc_names();
+    assert_eq!((names[1].as_str(), names[2].as_str(), shown), ("Page", "Other", 1));
+    assert_eq!(r.e.document().layers.len(), fresh);
+    assert!(!r.ui.unsaved(&r.e) && r.ui.location.as_deref() == Some("C:/art/Page.craft"));
+    // the other documents are as they were
+    r.ui.act(&mut r.e, &mut r.t, Action::SwitchDoc(2));
+    assert_eq!(r.e.document().width, 32);
+    // a file that can't be read: the document stays, and a later open of it is a new tab
+    r.ui.act(&mut r.e, &mut r.t, Action::Revert);
+    r.click(Hit::Act(Action::DialogOk));
+    r.ui.take_requests();
+    r.ui.tell("unreadable".into());
+    r.ui.dialog = None;
+    let doc = craftstudiopaint_engine::document::Document::new(32, 32, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Other.craft", true, FileKind::Project, Some("C:/art/Other.craft".into()));
+    assert_eq!(r.ui.doc_count(), 4);
+    // with one document open, Revert keeps it the only one (no tab bar)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.saved(&mut r.e, "Solo.craft", FileKind::Project, Some("C:/art/Solo.craft".into()));
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Revert);
+    r.click(Hit::Act(Action::DialogOk));
+    r.ui.take_requests();
+    let doc = craftstudiopaint_engine::document::Document::new(64, 64, 72);
+    r.ui.open_document(&mut r.e, doc, 1, "Solo.craft", true, FileKind::Project, Some("C:/art/Solo.craft".into()));
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!(r.ui.layout_frame().tab_bar.h, 0.0);
+    assert_eq!((r.ui.name.as_str(), r.e.document().layers.len()), ("Solo", fresh));
+}
+
+#[test]
 fn file_menu_lists_recent_files_and_reopens_them() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let file = super::build::menu_items(&r.ui, &r.e, 0);
