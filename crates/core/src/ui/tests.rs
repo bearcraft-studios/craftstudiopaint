@@ -3475,14 +3475,23 @@ fn the_gradient_bars_plus_shows_flip_and_advanced_settings() {
     let bar = r.rect(Hit::Slider(SliderId::GradientBar));
     // measured: a 17 px box left of the bar, level with it
     assert!((plus.w - 17.0 / 1.5).abs() < 0.01 && plus.right() < bar.x);
-    assert!((plus.y + plus.h / 2.0 - (bar.y + (super::palettes::GRADIENT_ROW - 22.0) / 2.0)).abs() < 0.01);
+    let (left, down, _, tall) = super::palettes::GRADIENT_BAR;
+    assert!((plus.y + plus.h / 2.0 - (bar.y + tall / 2.0)).abs() < 0.01);
+    // measured at the touch size: the bar 37 px tall, 41 px in (the box 6 px), 21 px under the
+    // row's top; the row 82 px, its presses from the bar's top to the row's foot
+    assert!(
+        (tall - 37.0 / 1.5).abs() < 0.01
+            && (bar.x + super::palettes::GRADIENT_INSET - plus.x - 35.0 / 1.5).abs() < 0.01
+    );
+    assert!((bar.h - (82.0 / 1.5 - down)).abs() < 0.01 && (left - 41.0 / 1.5).abs() < 0.01);
     assert!(!r.ui.hits.iter().any(|h| h.1 == Hit::Act(Action::GradientFlip)));
     // pressed: two buttons 36 px tall, 41 px apart, under the bar; the rows below move down 82 px
     r.click(Hit::Act(Action::GradientOpen));
     let flip = r.rect(Hit::Act(Action::GradientFlip));
     let edit = r.rect(Hit::Act(Action::GradientEdit));
     assert!((flip.h - 24.0).abs() < 0.01 && (edit.y - flip.y - 41.0 / 1.5).abs() < 0.01);
-    assert!(flip.y > bar.y + super::palettes::GRADIENT_ROW - 22.0 && flip.x > plus.right() && flip.w == edit.w);
+    // the first 80 px under the row's top (2 px over its foot)
+    assert!((flip.y - (bar.y - down + 80.0 / 1.5)).abs() < 0.01 && flip.x > plus.right() && flip.w == edit.w);
     assert!((r.rect(Hit::PropButton(op::SHAPE, 0)).y - shape.y - 82.0 / 1.5).abs() < 0.01);
     // Flip turns the gradient round: the clear white end first, the chosen node kept
     let nodes = |r: &Rig| match r.e.tools().op() {

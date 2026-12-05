@@ -649,10 +649,13 @@ fn gradient_colours(g: &GradientTool, e: &Editor, listed: bool) -> Vec<u32> {
 pub(crate) const GRADIENT_INSET: f32 = 6.0;
 /// How far under the bar's hit a node is dragged to take it away.
 pub(crate) const GRADIENT_OFF: f32 = 24.0;
-/// The gradient bar's row, and how much taller its (+) makes it (measured at 150 %: two 36 px
-/// buttons 41 px apart, 82 px in all).
-pub(crate) const GRADIENT_ROW: f32 = 44.0;
+/// The gradient bar's row with its separator, and how much taller its (+) makes it (measured at
+/// 150 %, the touch size: the row 82 px; two 36 px buttons 41 px apart, 82 px in all).
+pub(crate) const GRADIENT_ROW: f32 = 82.0 / 1.5;
 pub(crate) const GRADIENT_OPEN: f32 = 82.0 / 1.5;
+/// The bar in its row (measured at 150 %): 41 px in from the palette's left, 19 px short of its
+/// right, 21 px under the row's top and 37 px tall with its rim.
+pub(crate) const GRADIENT_BAR: (f32, f32, f32, f32) = (41.0 / 1.5, 21.0 / 1.5, 19.0 / 1.5, 37.0 / 1.5);
 
 /// A gradient drawn across `r` in slices over a checkerboard (its clear parts showing it).
 pub(super) fn gradient_bar(out: &mut Out, r: R, colours: &[u32], th: &Theme) {
@@ -1056,11 +1059,12 @@ pub(super) fn setting_row(
             }
         }
         Control::Gradient { colours, places, node_colours, chosen } => {
-            let bar = R::new(x + 26.0, top + 10.0, w - 34.0, GRADIENT_ROW - 22.0);
+            let (left, down, right, tall) = GRADIENT_BAR;
+            let bar = R::new(x + left, top + down, w - left - right, tall);
             gradient_bar(out, bar, &colours, th);
             // measured at 150 %: the (+) a 17 px box 6 px in, its sign 13 px across; pressed, a
-            // (-) with Flip and Advanced Settings... under the bar, a bracket from the box down to
-            // the second button's middle
+            // (-) with Flip and Advanced Settings... under the bar (the first 2 px over the row's
+            // foot), a bracket from the box down to the second button's middle
             let u = |px: f32| px / 1.5;
             let mid = bar.y + bar.h / 2.0;
             let plus = R::new(x + u(6.0), mid - u(8.5), u(17.0), u(17.0));
@@ -1076,7 +1080,7 @@ pub(super) fn setting_row(
             if ui.bar_open {
                 let bx = x + u(25.0);
                 let b =
-                    |i: f32| R::new(bx, top + GRADIENT_ROW - u(1.0) + i * u(41.0), x + w - 4.0 + u(1.0) - bx, u(36.0));
+                    |i: f32| R::new(bx, top + GRADIENT_ROW - u(2.0) + i * u(41.0), x + w - 4.0 + u(1.0) - bx, u(36.0));
                 let (flip, edit) = (b(0.0), b(1.0));
                 let line = x + u(12.0);
                 let foot = edit.y + edit.h / 2.0;
@@ -1094,19 +1098,22 @@ pub(super) fn setting_row(
                 }
             }
             out.outline(bar, th.segment_rim, 1.0, 0.0);
-            // measured: each node's colour in a square over the bar, a wedge under it (the chosen
-            // one lit)
+            // measured at 150 %: each node's colour in a 14 px square sitting on the bar, a ^ 14
+            // px across and 10 px tall under it (the chosen one lit)
             for (i, (at, c)) in places.iter().zip(&node_colours).enumerate() {
                 let i = u32::try_from(i).unwrap_or(u32::MAX);
                 let cx = bar.x + bar.w * at.clamp(0.0, 1.0);
-                let sq = R::new(cx - 4.0, bar.y - 9.0, 8.0, 8.0);
+                let sq = R::new(cx - u(7.0), bar.y - u(14.0), u(14.0), u(14.0));
                 out.checker(sq, 2.0, th.checker_a, th.checker_b);
                 out.rect_a(sq, *c, 0.0);
                 out.outline(sq, if i == chosen { 0xFFFFFF } else { th.segment_rim }, 1.0, 0.0);
-                super::adjust::wedge(out, cx, bar.bottom() + 1.0, if i == chosen { 0xFFFFFF } else { th.icon });
+                let lit = if i == chosen { 0xFFFFFF } else { th.icon };
+                let (tip, foot) = (bar.bottom() + u(1.0), bar.bottom() + u(10.0));
+                out.line(cx - u(6.5), foot, cx, tip, lit, u(2.0));
+                out.line(cx, tip, cx + u(6.5), foot, lit, u(2.0));
             }
             if row.enabled {
-                let hit = R::new(bar.x - GRADIENT_INSET, bar.y, bar.w + 2.0 * GRADIENT_INSET, GRADIENT_ROW - 10.0);
+                let hit = R::new(bar.x - GRADIENT_INSET, bar.y, bar.w + 2.0 * GRADIENT_INSET, GRADIENT_ROW - down);
                 out.hit(hit, Hit::Slider(SliderId::GradientBar));
             }
         }
