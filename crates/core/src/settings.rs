@@ -736,13 +736,17 @@ fn colours_of(v: &Value) -> Option<crate::colours::Colours> {
         .filter_map(|s| {
             let name = s.get("name")?.as_str()?.chars().filter(|c| !c.is_control()).take(64).collect::<String>();
             let colours = tiles(s.get("colours"), crate::colours::MAX_SET);
-            // each tile's name (its unreadable ones unnamed)
-            let names = s.get("names").and_then(Value::as_array).map_or(Vec::new(), |a| {
-                a.iter()
-                    .take(colours.len())
-                    .map(|n| n.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(64).collect())
-                    .collect()
-            });
+            // each tile's name (its unreadable ones unnamed); kept before tiles had names, the
+            // standard set's when it is that set
+            let names = match s.get("names") {
+                None => crate::colours::ColourSet::names_before_naming(&name, &colours),
+                Some(n) => n.as_array().map_or(Vec::new(), |a| {
+                    a.iter()
+                        .take(colours.len())
+                        .map(|n| n.as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(64).collect())
+                        .collect()
+                }),
+            };
             (!name.trim().is_empty()).then_some(crate::colours::ColourSet { name, colours, names })
         })
         .collect();
@@ -884,6 +888,27 @@ mod tests {
     /// The group in hand's index in its tool.
     fn g_index(e: &Editor) -> usize {
         e.tools().tool().map_or(0, |t| t.selected)
+    }
+
+    #[test]
+    fn colour_sets_kept_before_tiles_had_names_get_the_standard_names_back() {
+        let tiles = |v: &[u32]| v.iter().map(|x| json!(format!("{x:06X}"))).collect::<Vec<_>>();
+        let basic = crate::colours::BASIC;
+        let v = json!({ "sets": [
+            { "name": crate::colours::BASIC_NAME, "colours": tiles(&basic) },
+            { "name": "Mine", "colours": tiles(&basic) },
+            { "name": crate::colours::BASIC_NAME, "colours": tiles(&basic), "names": [] },
+        ] });
+        let c = colours_of(&v).expect("sets");
+        let first_two = |i: usize| (c.sets[i].tile_name(0), c.sets[i].tile_name(1));
+        // no names kept at all: the standard set named, another set not
+        assert_eq!(first_two(0), (Some("Black"), Some("White")));
+        assert_eq!(first_two(1), (None, None));
+        // names kept (none): left as kept
+        assert_eq!(first_two(2), (None, None));
+        // and written back with them
+        let back = colours_of(&colours_json(&c)).expect("sets");
+        assert_eq!(back, c);
     }
 
     #[test]

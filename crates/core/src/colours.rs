@@ -103,6 +103,18 @@ impl ColourSet {
         ColourSet::new(ADDITIONAL_NAME, ADDITIONAL.to_vec())
     }
 
+    /// The names for a set kept before tiles had names: the standard set's when it is that set
+    /// (its name, and its first tiles the named ones as they started), else none.
+    pub fn names_before_naming(name: &str, colours: &[u32]) -> Vec<String> {
+        let basic = ColourSet::basic();
+        let named = basic.names.len();
+        if name == BASIC_NAME && colours.get(..named).is_some_and(|c| Some(c) == basic.colours.get(..named)) {
+            basic.names
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Tile `i`'s name, when it has one.
     pub fn tile_name(&self, i: usize) -> Option<&str> {
         self.names.get(i).map(String::as_str).filter(|n| !n.is_empty() && i < self.colours.len())
@@ -357,6 +369,19 @@ impl Colours {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_kept_before_names_takes_the_standard_names_only_when_it_is_the_standard_set() {
+        let basic = ColourSet::basic();
+        assert_eq!(ColourSet::names_before_naming(BASIC_NAME, &basic.colours), ["Black", "White"]);
+        // its first tiles as they started, the rest changed: still named
+        assert_eq!(ColourSet::names_before_naming(BASIC_NAME, &[0x000000, 0xFFFFFF, 0x123456]), ["Black", "White"]);
+        // renamed, its first tiles moved or deleted, too short, another set: none
+        assert!(ColourSet::names_before_naming("Mine", &basic.colours).is_empty());
+        assert!(ColourSet::names_before_naming(BASIC_NAME, &[0xFFFFFF, 0x000000]).is_empty());
+        assert!(ColourSet::names_before_naming(BASIC_NAME, &[0x000000]).is_empty());
+        assert!(ColourSet::names_before_naming(ADDITIONAL_NAME, &ADDITIONAL).is_empty());
+    }
 
     #[test]
     fn colours_go_in_front_of_the_chosen_tile_and_are_replaced_and_deleted() {
