@@ -160,8 +160,9 @@ struct Stroke {
     /// A perspective ruler (on the screen) and where the stroke started, until the stroke's way
     /// along it is chosen.
     aim: Option<(craftstudiopaint_engine::rulers::Ruler, Vec2)>,
-    /// Where the stroke started, until its grid line is chosen (snapping to the grid).
-    grid_aim: Option<Vec2>,
+    /// Whether it snaps to the grid, and the grid line it is on (none before its first point).
+    snap_grid: bool,
+    grid_on: Option<grid::GridOn>,
     /// Its undo step's name (none: the tool in hand's).
     name: Option<String>,
 }
@@ -1625,7 +1626,9 @@ impl Editor {
         let snap = self.ruler_for(at);
         let copies = self.symmetry_for();
         let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at)) } else { None };
-        let grid_aim = (snap.is_none() && aim.is_none() && self.snap_grid).then_some(at);
+        let snap_grid = snap.is_none() && aim.is_none() && self.snap_grid && self.grid.shown;
+        // snapped to the grid, laid as snapped: its staircase's corners sharp (measured)
+        let engine = if snap_grid { engine.unstabilized() } else { engine };
         self.stroke = Some(Stroke {
             engine,
             paint,
@@ -1637,7 +1640,8 @@ impl Editor {
             snap,
             copies,
             aim,
-            grid_aim,
+            snap_grid,
+            grid_on: None,
             name: None,
         });
         self.stroke_to(at, pen);
@@ -1669,39 +1673,35 @@ impl Editor {
                     }
                 }
                 None => {
-                    self.hold_at(start, pen);
+                    self.lay_at(start, pen);
                     return;
                 }
             }
         }
-        // snapping to the grid: held at the start until its line is chosen
-        if let Some(start) = self.stroke.as_ref().and_then(|s| s.grid_aim) {
-            match self.grid_way(start, at) {
-                Some(line) => {
-                    if let Some(s) = self.stroke.as_mut() {
-                        s.snap = line;
-                        s.grid_aim = None;
-                    }
+        // snapping to the grid: along its lines, turning at their crossings
+        if self.stroke.as_ref().is_some_and(|s| s.snap_grid) {
+            let on = self.stroke.as_ref().and_then(|s| s.grid_on);
+            if let Some((line, turn, at)) = self.grid_snap(on, at) {
+                if let Some(s) = self.stroke.as_mut() {
+                    s.grid_on = Some(line);
                 }
-                None => {
-                    self.hold_at(start, pen);
-                    return;
+                if let Some(corner) = turn {
+                    self.lay_at(corner, pen);
                 }
+                self.lay_at(at, pen);
+                return;
             }
         }
         let at = match self.stroke.as_ref().and_then(|s| s.snap.as_ref()) {
             Some(r) => self.onto_ruler(r, at),
             None => at,
         };
-        let Some(sample) = self.sample(at, pen) else { return };
-        let Some(stroke) = self.stroke.as_mut() else { return };
-        let dabs = stroke.engine.add(sample);
-        self.paint_dabs(&dabs);
+        self.lay_at(at, pen);
     }
 
-    /// The stroke kept at screen point `start` while its way is chosen.
-    fn hold_at(&mut self, start: Vec2, pen: PenState) {
-        let Some(sample) = self.sample(start, pen) else { return };
+    /// The stroke's next point at screen point `at`, as it is.
+    fn lay_at(&mut self, at: Vec2, pen: PenState) {
+        let Some(sample) = self.sample(at, pen) else { return };
         let Some(stroke) = self.stroke.as_mut() else { return };
         let dabs = stroke.engine.add(sample);
         self.paint_dabs(&dabs);

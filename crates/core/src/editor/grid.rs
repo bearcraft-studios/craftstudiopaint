@@ -2,10 +2,8 @@
 //! line every grid size and division lines between them. Each document keeps its own grid.
 
 use craftstudiopaint_engine::geom::Vec2;
-use craftstudiopaint_engine::rulers::Ruler;
 
 use super::Editor;
-use super::rulers::{AIM_REACH, SNAP_REACH};
 
 /// Millimetres in an inch.
 pub const MM_PER_INCH: f32 = 25.4;
@@ -69,6 +67,14 @@ pub struct GridLine {
     pub main: bool,
 }
 
+/// The grid line a stroke snapping to the grid is on: down the canvas (at x = `at`) or across it
+/// (at y = `at`), in canvas pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridOn {
+    pub down: bool,
+    pub at: f32,
+}
+
 impl Grid {
     /// A main square's side in canvas pixels at `dpi`.
     pub fn step_px(&self, dpi: u32) -> f32 {
@@ -120,6 +126,52 @@ impl Grid {
         }
         out
     }
+
+    /// Where a stroke snapping to the grid (View › Snap › Snap to grid, measured) goes for canvas
+    /// point `p` on a `width` x `height` canvas at `dpi`, from the line `on` (none at its first
+    /// point): the line it is on next, the crossing it turns at first when it changes lines, and
+    /// its point on that line.
+    ///
+    /// Every line counts, divisions too. A stroke starts on the line nearest the pen (across on a
+    /// tie) and keeps to it while it stays the nearest its way; once another is nearer, it turns
+    /// at their crossing onto the line nearest the pen the other way. So strokes come out as
+    /// staircases along the lines, each step on the line nearest where the pen passed half way
+    /// between two, and end at the pen's last point on their line. `None` for a grid without a
+    /// gap.
+    pub(crate) fn snap(
+        &self,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        on: Option<GridOn>,
+        p: Vec2,
+    ) -> Option<(GridOn, Option<Vec2>, Vec2)> {
+        let gap = self.step_px(dpi) / self.divisions.max(1) as f32;
+        if !(gap.is_finite() && gap > 0.0 && p.x.is_finite() && p.y.is_finite()) {
+            return None;
+        }
+        let (ox, oy) = self.start(width, height);
+        let near = |v: f32, o: f32| o + ((v - o) / gap).round() * gap;
+        let (nx, ny) = (near(p.x, ox), near(p.y, oy));
+        let down = |x: f32| (GridOn { down: true, at: x }, Vec2::new(x, p.y));
+        let across = |y: f32| (GridOn { down: false, at: y }, Vec2::new(p.x, y));
+        Some(match on {
+            None => {
+                let (line, q) = if (p.y - ny).abs() <= (p.x - nx).abs() { across(ny) } else { down(nx) };
+                (line, None, q)
+            }
+            Some(l) if l.down && (p.x - l.at).abs() <= gap / 2.0 => (l, None, down(l.at).1),
+            Some(l) if !l.down && (p.y - l.at).abs() <= gap / 2.0 => (l, None, across(l.at).1),
+            Some(l) if l.down => {
+                let (line, q) = across(ny);
+                (line, Some(Vec2::new(l.at, ny)), q)
+            }
+            Some(l) => {
+                let (line, q) = down(nx);
+                (line, Some(Vec2::new(nx, l.at)), q)
+            }
+        })
+    }
 }
 
 impl Editor {
@@ -160,7 +212,8 @@ impl Editor {
         self.grid.lines(w, h, self.document().dpi, min_gap)
     }
 
-    /// Whether strokes snap to the grid (View › Snap › Snap to grid, off at first), shown or not.
+    /// Whether strokes snap to the grid (View › Snap › Snap to grid, off at first); only while the
+    /// grid shows (measured: hidden, strokes go where the pen went).
     pub fn snap_grid(&self) -> bool {
         self.snap_grid
     }
@@ -170,29 +223,16 @@ impl Editor {
         self.mark_changed();
     }
 
-    /// The grid line a stroke from screen point `start` heading to `now` follows: the nearest line
-    /// across or down (divisions too), whichever way it heads more, as it shows on the screen;
-    /// `Some(None)` when that line is farther than a ruler's reach (the stroke goes free), `None`
-    /// until the stroke has gone [`AIM_REACH`].
-    pub(super) fn grid_way(&self, start: Vec2, now: Vec2) -> Option<Option<Ruler>> {
-        let density = self.viewport.density.max(0.1);
-        if (now - start).length() < AIM_REACH * density {
-            return None;
-        }
+    /// Where a stroke snapping to the grid goes for screen point `at`, from the line `on` (none at
+    /// its first point; see [`Grid::snap`]): the line it is on next, the crossing it turns at first
+    /// when it changes lines, and its point on that line, both on the screen. `None` when the view
+    /// or the grid can't be worked out (the stroke goes free).
+    pub(super) fn grid_snap(&self, on: Option<GridOn>, at: Vec2) -> Option<(GridOn, Option<Vec2>, Vec2)> {
         let m = self.to_screen();
-        let Some(back) = m.inverse() else { return Some(None) };
-        let (s, n) = (back.apply(start), back.apply(now));
-        let gap = self.grid.step_px(self.document().dpi) / self.grid.divisions.max(1) as f32;
+        let back = m.inverse()?;
         let (w, h) = self.canvas_size();
-        let (ox, oy) = self.grid.start(w, h);
-        let near = |v: f32, o: f32| o + ((v - o) / gap).round() * gap;
-        let (a, b) = if (n.x - s.x).abs() >= (n.y - s.y).abs() {
-            (Vec2::new(s.x, near(s.y, oy)), Vec2::new(s.x + 100.0, near(s.y, oy)))
-        } else {
-            (Vec2::new(near(s.x, ox), s.y), Vec2::new(near(s.x, ox), s.y + 100.0))
-        };
-        let (a, b) = (m.apply(a), m.apply(b));
-        Some(((a - start).length() <= SNAP_REACH * density).then_some(Ruler::Line { a, b }))
+        let (line, turn, p) = self.grid.snap(w, h, self.document().dpi, on, back.apply(at))?;
+        Some((line, turn.map(|c| m.apply(c)), m.apply(p)))
     }
 }
 
@@ -226,32 +266,163 @@ mod tests {
         (-2i32..=2).any(|dy| (-2i32..=2).any(|dx| px.pixel((x as i32 + dx) as u32, (y as i32 + dy) as u32)[3] > 0))
     }
 
+    /// The grid of the measuring run: 100 px main squares in four, a line every 25 px (at 72 dpi).
+    fn every_25() -> Grid {
+        Grid { size_mm: 100.0 * MM_PER_INCH / 72.0, ..Grid::default() }
+    }
+
+    /// The path of a stroke snapped to `g` on a 1200 x 800 canvas, its pen led along `pts` 3 px at
+    /// a time (as the measuring run's pen).
+    fn snapped(g: &Grid, pts: &[(f32, f32)]) -> Vec<(f32, f32)> {
+        let mut pen = vec![pts[0]];
+        for w in pts.windows(2) {
+            let ((ax, ay), (bx, by)) = (w[0], w[1]);
+            let n = ((bx - ax).hypot(by - ay) / 3.0).ceil().max(1.0) as usize;
+            pen.extend((1..=n).map(|k| {
+                let t = k as f32 / n as f32;
+                (ax + (bx - ax) * t, ay + (by - ay) * t)
+            }));
+        }
+        let mut on = None;
+        let mut path: Vec<(f32, f32)> = Vec::new();
+        for (x, y) in pen {
+            let (line, turn, q) = g.snap(1200, 800, 72, on, Vec2::new(x, y)).expect("a gap");
+            on = Some(line);
+            path.extend(turn.map(|c| (c.x, c.y)));
+            path.push((q.x, q.y));
+        }
+        path.dedup_by(|b, a| (a.0 - b.0).hypot(a.1 - b.1) < 1e-3);
+        path
+    }
+
+    /// The corners of a stroke snapped to `g` (see [`snapped`]): where it turns from across to down
+    /// or back, rounded to a hundredth.
+    fn staircase(g: &Grid, pts: &[(f32, f32)]) -> Vec<(f32, f32)> {
+        let path = snapped(g, pts);
+        // every piece runs along a line
+        let down = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3;
+        assert!(path.windows(2).all(|w| down(w[0], w[1]) || (w[0].1 - w[1].1).abs() < 1e-3), "{path:?}");
+        let mut out = vec![path[0]];
+        for i in 1..path.len().saturating_sub(1) {
+            if down(path[i - 1], path[i]) != down(path[i], path[i + 1]) {
+                out.push(path[i]);
+            }
+        }
+        out.extend(path.last().filter(|_| path.len() > 1));
+        out.iter().map(|&(x, y)| ((x * 100.0).round() / 100.0, (y * 100.0).round() / 100.0)).collect()
+    }
+
     #[test]
-    fn strokes_follow_the_nearest_grid_line_the_way_they_head_with_snapping_on() {
+    fn strokes_snapping_to_the_grid_come_out_as_measured_staircases() {
+        let g = every_25();
+        // a 12 degree slope: along y 350 from the start's tie, a step down at the down line
+        // nearest where the pen passed half way, each time (measured)
+        assert_eq!(
+            staircase(&g, &[(860.0, 360.0), (1150.0, 420.0)]),
+            [
+                (860.0, 350.0),
+                (875.0, 350.0),
+                (875.0, 375.0),
+                (1000.0, 375.0),
+                (1000.0, 400.0),
+                (1125.0, 400.0),
+                (1125.0, 425.0),
+                (1150.0, 425.0)
+            ]
+        );
+        // a wave across, 15 px either side of y 20: along y 0 and 25 in turn, changing on the down
+        // lines at x 150, 225, 325 and 375 (measured)
+        let wave: Vec<(f32, f32)> = (0..=60)
+            .map(|k| {
+                let t = k as f32 / 60.0;
+                (60.0 + 340.0 * t, 20.0 + 15.0 * (std::f32::consts::TAU * 2.0 * t).sin())
+            })
+            .collect();
+        assert_eq!(
+            staircase(&g, &wave),
+            [
+                (60.0, 25.0),
+                (150.0, 25.0),
+                (150.0, 0.0),
+                (225.0, 0.0),
+                (225.0, 25.0),
+                (325.0, 25.0),
+                (325.0, 0.0),
+                (375.0, 0.0),
+                (375.0, 25.0),
+                (400.0, 25.0)
+            ]
+        );
+        // down a little, then across: starts on y 225 at the pen's own place, left to the down
+        // line x 50, down it, along y 250, a step at x 350 (measured)
+        assert_eq!(
+            staircase(&g, &[(60.0, 220.0), (60.0, 250.0), (400.0, 265.0)]),
+            [(60.0, 225.0), (50.0, 225.0), (50.0, 250.0), (350.0, 250.0), (350.0, 275.0), (400.0, 275.0)]
+        );
+        // 36 degrees: steps on x 250, 275, 325, 350 and 400 (the same run's picture)
+        assert_eq!(
+            staircase(&g, &[(240.0, 380.0), (420.0, 510.0)]),
+            [
+                (240.0, 375.0),
+                (250.0, 375.0),
+                (250.0, 400.0),
+                (275.0, 400.0),
+                (275.0, 425.0),
+                (325.0, 425.0),
+                (325.0, 450.0),
+                (350.0, 450.0),
+                (350.0, 475.0),
+                (400.0, 475.0),
+                (400.0, 500.0),
+                (420.0, 500.0)
+            ]
+        );
+        // a step behind the pen: the run goes on to the pen's last point before it passed half way
+        // (at x 285) and back to the step on x 275 (the same picture: to about x 284)
+        let path = snapped(&g, &[(240.0, 380.0), (420.0, 510.0)]);
+        let far = path.iter().filter(|p| (p.1 - 400.0).abs() < 1e-2).map(|p| p.0).fold(0.0, f32::max);
+        assert!((282.0..=285.0).contains(&far), "{far}");
+        // a stroke starting on a down line keeps to it, turns, and ends at the pen's last point on
+        // its line, not at a crossing (measured: (700, 320) on x 700, (520, 20) at y 20 on x 525)
+        assert_eq!(
+            staircase(&g, &[(500.0, 120.0), (700.0, 120.0), (700.0, 320.0)]),
+            [(500.0, 120.0), (500.0, 125.0), (700.0, 125.0), (700.0, 320.0)]
+        );
+        assert_eq!(staircase(&g, &[(510.0, -220.0), (520.0, 20.0)]).last(), Some(&(525.0, 20.0)));
+        // no gap, no snapping
+        let flat = Grid { size_mm: 0.0, ..g };
+        assert!(flat.snap(1200, 800, 72, None, Vec2::new(5.0, 5.0)).is_none());
+    }
+
+    #[test]
+    fn strokes_snap_only_to_the_grid_shown() {
         let mut e = editor();
         assert!(!e.snap_grid());
+        // a line every 100 px
+        e.set_grid(Grid { size_mm: 100.0 * MM_PER_INCH / 72.0, divisions: 1, ..Grid::default() });
         let m = e.to_screen();
-        let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
-        // the divisions 7.087 px apart: from (100, 30) heading right, the line at y = 28.35
+        let pen: Vec<Vec2> =
+            (0..=100).map(|k| m.apply(Vec2::new(110.0 + 2.8 * k as f32, 130.0 + 0.6 * k as f32))).collect();
+        // shown and snapping: down x 100, along y 100, down x 200, along y 200; not where the pen went
+        e.set_grid_shown(true);
         e.set_snap_grid(true);
-        assert_eq!(e.grid_way(at(100.0, 30.0), at(100.5, 30.0)), None);
-        let Some(Some(Ruler::Line { a, b })) = e.grid_way(at(100.0, 30.0), at(140.0, 34.0)) else { panic!("a line") };
-        let back = m.inverse().unwrap();
-        let (a, b) = (back.apply(a), back.apply(b));
-        assert!((a.y - 28.346).abs() < 1e-2 && (b.y - 28.346).abs() < 1e-2 && (a.x - 100.0).abs() < 1e-2);
-        // heading down: the line at x = 99.21
-        let Some(Some(Ruler::Line { a, .. })) = e.grid_way(at(100.0, 30.0), at(103.0, 70.0)) else { panic!("a line") };
-        assert!((back.apply(a).x - 99.213).abs() < 1e-2);
-        // a wavy stroke heading right is drawn along y = 28.35, not where the pen went
-        stroke(&mut e, &[at(100.0, 30.0), at(150.0, 45.0), at(200.0, 12.0), at(250.0, 36.0)]);
-        assert!(painted(&e, 175.0, 28.35) && painted(&e, 240.0, 28.35));
-        assert!(!painted(&e, 150.0, 45.0) && !painted(&e, 200.0, 12.0));
+        stroke(&mut e, &pen);
+        assert!(painted(&e, 100.0, 115.0) && painted(&e, 175.0, 100.0));
+        // its corners sharp, laid as snapped
+        assert!(painted(&e, 100.0, 100.0) && painted(&e, 200.0, 100.0) && painted(&e, 200.0, 200.0));
+        assert!(painted(&e, 200.0, 150.0) && painted(&e, 300.0, 200.0) && painted(&e, 389.0, 200.0));
+        assert!(!painted(&e, 300.0, 170.7) && !painted(&e, 250.0, 160.0));
         assert!(e.undo());
-        // snapping off, the same stroke goes where the pen went; the grid need not show
-        assert!(!e.grid().shown);
+        // hidden, snapping still on: where the pen went (measured)
+        e.set_grid_shown(false);
+        stroke(&mut e, &pen);
+        assert!(painted(&e, 300.0, 170.7) && !painted(&e, 300.0, 200.0) && !painted(&e, 175.0, 100.0));
+        assert!(e.undo());
+        // shown, snapping off: where the pen went
+        e.set_grid_shown(true);
         e.set_snap_grid(false);
-        stroke(&mut e, &[at(100.0, 30.0), at(150.0, 45.0), at(200.0, 60.0)]);
-        assert!(painted(&e, 150.0, 45.0));
+        stroke(&mut e, &pen);
+        assert!(painted(&e, 300.0, 170.7) && !painted(&e, 300.0, 200.0));
     }
 
     #[test]
@@ -349,18 +520,18 @@ mod tests {
         assert_eq!((e.grid().size_mm, e.grid().divisions), (g.size_mm, MOST_DIVISIONS));
         // 400 x 300 from its middle, a line every 100 px: x 0, 100 ... and y 50, 150, 250
         e.set_grid(Grid { divisions: 1, ..g });
-        e.set_snap_grid(true);
         let m = e.to_screen();
         let back = m.inverse().unwrap();
         let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
-        let Some(Some(Ruler::Line { a, .. })) = e.grid_way(at(120.0, 140.0), at(170.0, 142.0)) else {
-            panic!("a line")
-        };
-        assert!((back.apply(a).y - 150.0).abs() < 1e-2, "{:?}", back.apply(a));
-        let Some(Some(Ruler::Line { a, .. })) = e.grid_way(at(192.0, 120.0), at(193.0, 170.0)) else {
-            panic!("a line")
-        };
-        assert!((back.apply(a).x - 200.0).abs() < 1e-2, "{:?}", back.apply(a));
+        let (line, turn, p) = e.grid_snap(None, at(120.0, 140.0)).expect("snapped");
+        assert_eq!((line, turn), (GridOn { down: false, at: 150.0 }, None));
+        assert!((back.apply(p) - Vec2::new(120.0, 150.0)).length() < 1e-2, "{:?}", back.apply(p));
+        let (line, _, p) = e.grid_snap(None, at(192.0, 120.0)).expect("snapped");
+        assert_eq!(line, GridOn { down: true, at: 200.0 });
+        assert!((back.apply(p) - Vec2::new(200.0, 120.0)).length() < 1e-2, "{:?}", back.apply(p));
+        // turning off y 150 onto x 200 at their crossing
+        let (_, turn, _) = e.grid_snap(Some(GridOn { down: false, at: 150.0 }), at(192.0, 90.0)).expect("snapped");
+        assert!((back.apply(turn.expect("a turn")) - Vec2::new(200.0, 150.0)).length() < 1e-2);
     }
 
     #[test]
