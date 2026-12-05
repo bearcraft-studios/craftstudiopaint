@@ -2239,6 +2239,48 @@ fn the_sub_view_shows_pictures_zooms_turns_and_takes_their_colour() {
 }
 
 #[test]
+fn the_colour_historys_menu_registers_and_clears_as_measured() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ColourHistory);
+    let items = build::menu_items(&r.ui, &r.e, HISTORY_MENU);
+    let at = |items: &[menus::Item], label: &str| {
+        items.iter().position(|it| it.label == label).unwrap_or_else(|| panic!("{label}"))
+    };
+    let labels: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Register to color set palette...",
+            "Clear color history...",
+            "View(S)",
+            "Show Color Set palette",
+            "Hide Color History palette",
+            "Show Color Mixing palette",
+            "Show Approximate Color palette(F)",
+            "Show Intermediate Color palette"
+        ]
+    );
+    // measured with the history empty: Clear greyed, Register lit
+    let reg = at(&items, "Register to color set palette...");
+    let clear = at(&items, "Clear color history...");
+    assert!(items[reg].enabled && !items[clear].enabled);
+    // a colour drawn with: Register makes a set of the history, shown; Clear empties it
+    assert!(r.e.edit_colours(|c, main| c.record(main)));
+    assert!(build::menu_items(&r.ui, &r.e, HISTORY_MENU)[clear].enabled);
+    let sets = r.e.colours().sets.len();
+    r.click(Hit::MenuTitle(HISTORY_MENU));
+    r.click(Hit::MenuItem(reg as u8, None));
+    let c = r.e.colours();
+    assert_eq!(c.sets.len(), sets + 1);
+    assert_eq!(c.set().map(|s| (s.name.as_str(), s.colours.clone())), Some(("Color set 1", c.history.clone())));
+    // the new set shown in front of the history: back to the history for Clear
+    r.ui.show_palette(&mut r.e, Palette::ColourHistory);
+    r.click(Hit::MenuTitle(HISTORY_MENU));
+    r.click(Hit::MenuItem(clear as u8, None));
+    assert!(r.e.colours().history.is_empty());
+}
+
+#[test]
 fn the_sub_views_menu_runs_its_lines_as_measured() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.show_palette(&mut r.e, Palette::SubView);

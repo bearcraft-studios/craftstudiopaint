@@ -226,6 +226,10 @@ pub enum Action {
     ColourAdd,
     ColourReplace,
     ColourDelete,
+    /// The colour history's menu: its colours as a new colour set.
+    HistoryToSet,
+    /// The colour history's menu: the history emptied.
+    ClearHistory,
     /// The Edit color sets dialog, and its buttons.
     ColourSetsDialog,
     ColourSetsNew,

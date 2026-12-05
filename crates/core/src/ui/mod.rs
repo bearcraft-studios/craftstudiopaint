@@ -274,6 +274,8 @@ pub(crate) const GROUP_MENU: u8 = 103;
 pub(crate) const LAYER_MENU: u8 = 104;
 /// The Sub View's menu (its tab row's menu mark).
 pub(crate) const SUB_MENU: u8 = 105;
+/// The colour history's menu (its tab row's menu mark).
+pub(crate) const HISTORY_MENU: u8 = 106;
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
@@ -2670,6 +2672,18 @@ impl Ui {
             }
             Action::ColourDelete => {
                 e.edit_colours(|c, _| c.delete());
+            }
+            Action::HistoryToSet => {
+                let made = e.edit_colours(|c, _| {
+                    let n = (1..).find(|n| !c.sets.iter().any(|s| s.name == format!("Color set {n}"))).unwrap_or(1);
+                    c.history_to_set(&format!("Color set {n}"))
+                });
+                if made {
+                    self.show_palette(e, Palette::ColourSet);
+                }
+            }
+            Action::ClearHistory => {
+                e.edit_colours(|c, _| c.clear_history());
             }
             Action::ColourSetsDialog => {
                 self.dialog = Some(Dialog::ColourSets(dialog::ColourSets { colours: e.colours().clone(), drag: None }));

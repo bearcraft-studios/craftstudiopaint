@@ -10,7 +10,7 @@ use super::icons::Icon;
 use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
-use super::{APP_MENU, DOC_MENU, GROUP_MENU, LAYER_MENU, SAVE_MENU, SUB_MENU, Ui, palettes};
+use super::{APP_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, SAVE_MENU, SUB_MENU, Ui, palettes};
 use crate::commands::Command;
 use crate::editor::Editor;
 use crate::touch::Touches;
@@ -274,6 +274,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         GROUP_MENU => group_menu(e),
         LAYER_MENU => layer_menu(ui, e),
         SUB_MENU => sub_view_menu(ui),
+        HISTORY_MENU => history_menu(e),
         DOC_MENU => {
             let (names, shown) = ui.doc_names();
             names
@@ -405,6 +406,36 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
 /// The Sub View's menu, as measured: Rotate/Flip's list, the zoom, Fit to Navigator, the eyedropper
 /// switch and the picker circle, the pictures' lines, Open image on canvas, the bars' switches and
 /// the dock's other palette (what isn't built shown greyed).
+/// The colour history's menu, its lines as measured (Clear greyed while the history is empty,
+/// Register not); the views, hiding the palette and the palettes not built are greyed.
+fn history_menu(e: &Editor) -> Vec<Item> {
+    let line = |label: &str, action: Option<Action>, enabled: bool| {
+        let enabled = enabled && action.is_some();
+        Item { label: label.to_owned(), keys: "", action, enabled, checked: false, sub: Vec::new(), separator: false }
+    };
+    let sep = || Item {
+        label: String::new(),
+        keys: "",
+        action: None,
+        enabled: false,
+        checked: false,
+        sub: Vec::new(),
+        separator: true,
+    };
+    vec![
+        line("Register to color set palette...", Some(Action::HistoryToSet), true),
+        line("Clear color history...", Some(Action::ClearHistory), !e.colours().history.is_empty()),
+        sep(),
+        line("View(S)", None, false),
+        sep(),
+        line("Show Color Set palette", Some(Action::ShowPalette(layout::Palette::ColourSet)), true),
+        line("Hide Color History palette", None, false),
+        line("Show Color Mixing palette", None, false),
+        line("Show Approximate Color palette(F)", None, false),
+        line("Show Intermediate Color palette", None, false),
+    ]
+}
+
 fn sub_view_menu(ui: &Ui) -> Vec<Item> {
     let sv = &ui.sub_view;
     let has = sv.picture().is_some();
@@ -2067,11 +2098,13 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     let px = 1.0 / 1.5;
     let menu = R::new(row.x + 16.0 * px - 8.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
     out.icon(menu, Icon::Menu, 11.0, th.icon);
-    // the tool group's and the layer palette's menus (the other palettes' menus aren't built)
+    // the tool group's, the layer palette's, the Sub View's and the colour history's menus (the
+    // other palettes' menus aren't built)
     match booth.tabs.get(booth.front) {
         Some(&layout::Palette::ToolGroup) => out.hit(menu, Hit::MenuTitle(GROUP_MENU)),
         Some(&layout::Palette::Layer) => out.hit(menu, Hit::MenuTitle(LAYER_MENU)),
         Some(&layout::Palette::SubView) => out.hit(menu, Hit::MenuTitle(SUB_MENU)),
+        Some(&layout::Palette::ColourHistory) => out.hit(menu, Hit::MenuTitle(HISTORY_MENU)),
         _ => {}
     }
     let mut x = row.x + 33.0 * px;
