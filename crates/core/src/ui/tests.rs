@@ -3850,3 +3850,17 @@ fn register_readies_the_new_presets_name_and_confirm_keeps_it_past_cancel() {
         _ => panic!("the dialog"),
     }
 }
+
+#[test]
+fn the_layer_palette_shows_the_results_empty_row_over_the_source_while_lines_and_tones_is_open() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let id = r.e.layer();
+    let before = r.rect(Hit::LayerRow(id));
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    // the source row a row lower, the empty row in its place (no row of its own to press)
+    let open = r.rect(Hit::LayerRow(id));
+    let pitch = r.ui.work.metrics().layer_row;
+    assert!((open.y - before.y - pitch).abs() < 0.01, "{} {} {pitch}", open.y, before.y);
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(r.rect(Hit::LayerRow(id)).y, before.y);
+}

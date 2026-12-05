@@ -208,7 +208,14 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::ToolSlider => tool_slider(out, ui, e, r, th),
         Palette::Navigator => navigator(out, ui, e, r, th),
         Palette::SubView => sub_view(out, ui, r, th),
-        Palette::Layer => layer_palette(out, ui, e, r, th),
+        Palette::Layer => {
+            layer_palette(out, ui, e, r, th);
+            // measured: greyed while Convert to lines and tones is open, its presses taken
+            if lines_tones_open(ui) {
+                out.rect_a(r, 0x9000_0000 | (th.bar & 0x00FF_FFFF), 0.0);
+                out.hit(r, Hit::Block);
+            }
+        }
         Palette::LayerProperty => layer_property(out, ui, e, r, th),
         Palette::History => history(out, ui, e, r, th),
     }
@@ -2023,11 +2030,19 @@ const NAV_KNOB_RIM: u32 = 0x454545;
 /// The rim of the layer palette's layer colour button (measured).
 const LAYER_CHIP_RIM: u32 = 0x8A8A8A;
 
+/// Whether Convert to lines and tones is open with its preview off (its result not made yet).
+fn lines_tones_open(ui: &Ui) -> bool {
+    matches!(&ui.dialog, Some(super::dialog::Dialog::LinesTones(d)) if !d.preview)
+}
+
 fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let pitch = ui.work.metrics().layer_head_row + 1.0;
     let p = layers::layer_panel(e);
     let doc = e.document();
+    // measured: while Convert to lines and tones is open, the result's empty row over the
+    // source layer, the source unlit
+    let pending = lines_tones_open(ui);
     // the mode and the opacity
     let top = R::new(r.x, r.y + 2.0, r.w, 22.0);
     // measured at 150 %: both fields 36 px tall from the palette's top with a 1 px light rim, the
@@ -2165,12 +2180,17 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(track, th.scroll_track);
     let row_h = ui.work.metrics().layer_row;
     // the rows and the paper's (none without paper: measured)
-    let n = p.rows.len() + usize::from(doc.paper.present);
+    let n = p.rows.len() + usize::from(doc.paper.present) + usize::from(pending);
     out.clip(view);
     let offset = scroll_list(out, ui, ScrollId::Layers, view, n as f32 * row_h + LIST_LINE, th);
     let w = track.x - view.x;
     let mut y = view.y + LIST_LINE / 2.0 - offset;
     for row in &p.rows {
+        if pending && row.selected {
+            pending_row(out, R::new(view.x, y, w, row_h - LIST_LINE), row.depth as f32 * 12.0, th);
+            y += row_h;
+        }
+        let lit = row.selected && !pending;
         let rr = R::new(view.x, y, w, row_h - LIST_LINE);
         y += row_h;
         if rr.bottom() < view.y || rr.y > view.bottom() {
@@ -2180,7 +2200,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let body = R::new(rr.x + LAYER_BODY, rr.y, rr.w - LAYER_BODY, rr.h);
         // the row's own press first: its thumbnails, link mark and arrow come over it
         out.hit(R::new(body.x, rr.y, body.w, rr.h), Hit::LayerRow(row.id));
-        if row.selected {
+        if lit {
             out.rect(body, th.chosen_row);
         }
         layer_row_lines(out, rr, th);
@@ -2202,7 +2222,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.hit(eye, Hit::LayerEye(row.id));
         let with = !row.selected && e.is_selected(row.id);
         let reference = doc.layer(row.id).is_some_and(|l| l.reference);
-        if row.selected {
+        if lit {
             let icon = if e.on_mask() { Icon::Mask } else { Icon::PenEdit };
             if reference {
                 // measured: the pen over a lighthouse
@@ -2231,7 +2251,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         if with {
             out.rect(body, th.selected_row);
         }
-        let text_colour = if row.selected { th.text_chosen } else { th.text };
+        let text_colour = if lit { th.text_chosen } else { th.text };
         let mut x = body.x + 4.0 + indent;
         if row.folder {
             let arrow = R::new(x, rr.y, 14.0, rr.h);
@@ -2271,7 +2291,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 let v = ui.images.want(id, mt.w, mt.h, ui.density, e.revision(), 0.0);
                 out.rect(mt, th.divider);
                 out.image(mt, id, v);
-                if row.selected && e.on_mask() {
+                if lit && e.on_mask() {
                     out.outline(R::new(mt.x - 1.0, mt.y - 1.0, mt.w + 2.0, mt.h + 2.0), 0xFFFFFF, 1.0, 0.0);
                 }
                 // the link: a tick, or a gap when unlinked; a press there turns it (measured)
@@ -2302,7 +2322,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 let v = ui.images.want(id, pic.w, pic.h, ui.density, e.revision(), 0.0);
                 out.rect(thumb, LAYER_THUMB_RIM);
                 out.image(pic, id, v);
-                if row.selected && !e.on_mask() {
+                if lit && !e.on_mask() {
                     out.outline(thumb.inset(-2.0), LAYER_THUMB_FRAME, THUMB_RIM, 0.0);
                 }
             }
@@ -2436,6 +2456,31 @@ const LAYER_EYE: f32 = 37.0 / 1.5;
 const LAYER_TARGET: f32 = 33.0 / 1.5;
 const LIST_LINE: f32 = 2.0 / 1.5;
 const LAYER_BODY: f32 = LAYER_EYE + LIST_LINE + LAYER_TARGET + LIST_LINE;
+
+/// The result's row while Convert to lines and tones is open (measured): lit, an empty box in
+/// the eye's column, the editing pen, an empty (checked) thumbnail and "100 % Normal" with no
+/// name under it.
+fn pending_row(out: &mut Out, rr: R, indent: f32, th: &Theme) {
+    let body = R::new(rr.x + LAYER_BODY, rr.y, rr.w - LAYER_BODY, rr.h);
+    out.rect(body, th.chosen_row);
+    layer_row_lines(out, rr, th);
+    let boxed =
+        |x: f32| R::new(x + (LAYER_TARGET - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
+    out.outline(boxed(rr.x + (LAYER_EYE - LAYER_TARGET) / 2.0), th.tick_box, 4.0 / 3.0, 0.0);
+    out.icon(R::new(rr.x + LAYER_EYE + LIST_LINE, rr.y, LAYER_TARGET, rr.h), Icon::PenEdit, 15.0, th.icon);
+    let x = body.x + 4.0 + indent;
+    let thumb = layer_thumb(x, rr);
+    out.rect(thumb, LAYER_THUMB_RIM);
+    out.checker(thumb.inset(THUMB_RIM), 4.0, th.checker_a, th.checker_b);
+    let tx = x + 34.7;
+    out.text(
+        R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0),
+        "100 % Normal",
+        TEXT - 1.0,
+        th.text_chosen,
+        Align::Left,
+    );
+}
 
 /// A layer row's lines: under it, and after the eye and the editing columns.
 fn layer_row_lines(out: &mut Out, rr: R, th: &Theme) {
