@@ -19,7 +19,7 @@ workspace = true
 craftstudiopaint-engine = { workspace = true }
 craftstudiopaint-gpu = { workspace = true }
 pollster = { workspace = true }
-log = { workspace = true }
+log = { workspace = true, features = ["std"] }
 parking_lot = { workspace = true }
 # The project file's contents and its pictures' compression, and PNG exports.
 serde_json = "1"

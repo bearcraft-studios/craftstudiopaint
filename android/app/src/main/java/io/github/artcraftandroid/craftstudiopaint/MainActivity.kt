@@ -19,6 +19,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
 import io.github.artcraftandroid.craftstudiopaint.canvas.Input
 import io.github.artcraftandroid.craftstudiopaint.core.HeldKeys
+import io.github.artcraftandroid.craftstudiopaint.core.logAppClosed
+import io.github.artcraftandroid.craftstudiopaint.core.logAppInBackground
+import io.github.artcraftandroid.craftstudiopaint.core.setLogFolder
 import io.github.artcraftandroid.craftstudiopaint.ui.EditorScreen
 
 /**
@@ -32,6 +35,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
+        // the log kept in a file of the app's own too (Help › Share Log hands it over)
+        setLogFolder(java.io.File(filesDir, "logs").absolutePath)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         hideSystemBars()
         val model = vm
@@ -75,7 +80,14 @@ class MainActivity : ComponentActivity() {
     /** Leaving the app (or turning the screen off) keeps the settings as they stand. */
     override fun onStop() {
         vm.session.keepSettings()
+        logAppInBackground()
         super.onStop()
+    }
+
+    /** The app closed as it should (not a configuration change): the log says so. */
+    override fun onDestroy() {
+        if (isFinishing) logAppClosed()
+        super.onDestroy()
     }
 
     /** The canvas uses the whole screen; the system's bars come back with a swipe from the edge. */

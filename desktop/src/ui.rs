@@ -456,6 +456,14 @@ fn requests(session: &Session, state: &mut UiState) {
     for r in session.take_requests() {
         match r {
             UiRequest::Quit => state.quit = true,
+            UiRequest::ShareLog => {
+                let name = craftstudiopaint_core::applog::shared_log_name();
+                let picked = rfd::FileDialog::new().add_filter("Text", &["txt"]).set_file_name(&name).save_file();
+                let Some(path) = picked else { continue };
+                if !craftstudiopaint_core::applog::write_log_to_share(path.to_string_lossy().into_owned()) {
+                    session.tell(craftstudiopaint_core::applog::share_log_failed());
+                }
+            }
             _ if state.headless => {}
             UiRequest::Window { op } => state.window_ops.push(op),
             UiRequest::Open => {

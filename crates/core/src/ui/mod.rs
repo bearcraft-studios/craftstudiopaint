@@ -156,6 +156,10 @@ pub enum UiRequest {
     Window {
         op: WindowOp,
     },
+    /// Hand the app's log over: Android's share sheet (`write_log_to_share` into the file
+    /// provider's folder), the desktop's save dialog (into the file picked); `share_log_failed`
+    /// is what to tell when it couldn't be written.
+    ShareLog,
     Quit,
 }
 
@@ -2017,6 +2021,7 @@ impl Ui {
                 ))
             }
             Action::About => self.dialog = Some(Dialog::about()),
+            Action::ShareLog => self.requests.push(UiRequest::ShareLog),
             Action::Quit => self.quit(e),
             Action::Clear => {
                 e.clear_layer();

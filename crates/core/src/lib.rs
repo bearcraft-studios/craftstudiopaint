@@ -11,6 +11,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod applog;
 pub mod clip;
 pub mod colours;
 pub mod commands;
@@ -285,7 +286,7 @@ impl Session {
     #[uniffi::constructor]
     pub fn with_canvas(width: u32, height: u32, dpi: u32) -> Arc<Self> {
         #[cfg(target_os = "android")]
-        android_logger::init_once(android_logger::Config::default().with_tag("craftstudiopaint"));
+        applog::init_android_log();
         let document = Document::new(width, height, dpi);
         log::info!("session on a {}×{} canvas at {} dpi", document.width, document.height, document.dpi);
         let state = State {

@@ -43,6 +43,8 @@ pub enum Action {
     TextListBackspace,
     Preferences,
     About,
+    /// Help's Share Log: the app's log handed to another app (or saved, on the desktop).
+    ShareLog,
     /// The Preferences dialog's page `n` shown.
     PreferencesPage(u8),
     Quit,

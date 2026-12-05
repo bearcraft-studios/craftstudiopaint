@@ -50,6 +50,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
+import io.github.artcraftandroid.craftstudiopaint.LogShare
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -216,6 +217,10 @@ fun EditorScreen(vm: CanvasViewModel) {
                 // the desktop's own title bar asks these; the system draws ours
                 is UiRequest.Window -> Unit
                 is UiRequest.Quit -> Unit
+                is UiRequest.ShareLog -> LogShare.share(context) { said ->
+                    vm.session.tell(said)
+                    vm.changed()
+                }
             }
         }
     }
