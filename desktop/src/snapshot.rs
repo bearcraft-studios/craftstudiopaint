@@ -165,6 +165,10 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             session.with_ui(|ui, _, _| ui.open_menu(5));
             return;
         }
+        "grid-settings" => {
+            act(Action::GridSettings);
+            return;
+        }
         "expand" | "shrink" => {
             tool("M", 1, 1);
             mouse(800.0, 364.0, 1400.0, 864.0);
