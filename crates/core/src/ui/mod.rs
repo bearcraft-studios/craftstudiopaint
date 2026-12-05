@@ -2562,6 +2562,18 @@ impl Ui {
                     ))));
                 }
             }
+            Action::PrefMaskColour => {
+                // the tile opens the colour settings dialog, Preferences shown again when it closes
+                if let Some(Dialog::Preferences { live, .. }) = &self.dialog {
+                    let start = live.prefs.mask_colour;
+                    let back = self.dialog.take().map(Box::new);
+                    self.dialog = Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(
+                        start,
+                        ColourTarget::MaskArea,
+                        back,
+                    ))));
+                }
+            }
             // a page of the strip shows; one of the menu's comes into the strip as chosen from it
             Action::SliderPage(page) => {
                 if self.slider_order.iter().take(2).any(|p| *p == page) {
@@ -2586,6 +2598,13 @@ impl Ui {
                     let mut back = *back;
                     if let Dialog::ToolProps(t) = &mut back {
                         t.colour = Some(c.colour);
+                    }
+                    self.dialog = Some(back);
+                }
+                (ColourTarget::MaskArea, Some(back)) => {
+                    let mut back = *back;
+                    if let Dialog::Preferences { live, .. } = &mut back {
+                        live.prefs.mask_colour = c.colour & 0xFF_FFFF;
                     }
                     self.dialog = Some(back);
                 }

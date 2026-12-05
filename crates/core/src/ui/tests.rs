@@ -3176,6 +3176,46 @@ fn the_layer_page_gutters_are_typed_and_the_division_takes_them_when_asked() {
 }
 
 #[test]
+fn the_layer_page_sets_the_masked_area_s_colour_opacity_and_showing_on_make() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::LAYER_PAGE)));
+    // measured: 30
+    let opacity = FieldId::Pref(super::dialog::PREF_MASK_OPACITY);
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.field(opacity)).as_deref(), Some("30"));
+    r.click(Hit::Field(opacity));
+    r.ui.set_field_text(&mut r.e, "60 %".into());
+    r.ui.field_done(&mut r.e, true);
+    r.click(Hit::Toggle(ToggleId::Pref(super::dialog::PREF_MASK_SHOWN)));
+    // the tile: the colour settings dialog, then Preferences again with its colour
+    r.click(Hit::Act(Action::PrefMaskColour));
+    match &mut r.ui.dialog {
+        Some(Dialog::ColourPick(c)) => {
+            assert_eq!((c.target, c.colour), (crate::ui::ColourTarget::MaskArea, 0x0000FF));
+            c.colour = 0xFF0000;
+        }
+        other => panic!("{other:?}"),
+    }
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Preferences { live, .. }) if live.prefs.mask_colour == 0xFF0000));
+    // Cancel in the colour dialog keeps the colour as it was
+    r.click(Hit::Act(Action::PrefMaskColour));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Preferences { live, .. }) if live.prefs.mask_colour == 0xFF0000));
+    r.click(Hit::Act(Action::DialogOk));
+    let p = r.e.prefs().clone();
+    assert_eq!((p.mask_colour, p.mask_opacity, p.mask_shown_on_make), (0xFF0000, 60, true));
+    // a mask made shows its area, in the colour at twice the default's opacity
+    assert!(!r.e.show_mask_area());
+    assert!(r.e.add_mask());
+    assert!(r.e.show_mask_area());
+    let f = r.e.render_frame();
+    let area = f.layers.iter().find(|l| l.id == crate::editor::MASK_AREA_ID).expect("the masked area");
+    assert_eq!(area.tint, Some([1.0, 0.0, 0.0]));
+    assert!((area.opacity - 2.0 * crate::editor::MASK_AREA_OPACITY).abs() < 1e-6, "{}", area.opacity);
+}
+
+#[test]
 fn the_undo_levels_set_how_many_steps_can_be_undone() {
     let mut r = Rig::new(LayoutKind::Desktop);
     for _ in 0..5 {

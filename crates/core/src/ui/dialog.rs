@@ -216,6 +216,8 @@ pub enum ColourTarget {
     Palette,
     /// The tool properties dialog's icon colour (its swatch).
     IconColour,
+    /// Preferences › Layer/Frame › Mask's area colour.
+    MaskArea,
 }
 
 /// The colour settings dialog's colour (measured: a square and a hue bar, the colour's numbers as
@@ -906,6 +908,7 @@ impl Dialog {
             }
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_SCALE)) => live.scale_text.clone(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_UNDO_LEVELS)) => live.prefs.undo_levels.to_string(),
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_MASK_OPACITY)) => live.prefs.mask_opacity.to_string(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_VERTICAL_GUTTER)) => {
                 format!("{:.2}", live.prefs.vertical_gutter)
             }
@@ -1100,6 +1103,13 @@ impl Dialog {
                         live.prefs.undo_levels = crate::prefs::undo_levels(n.round().max(0.0) as u64);
                     }
                 }
+                PREF_MASK_OPACITY => {
+                    if let Ok(n) = text.trim().trim_end_matches('%').trim().parse::<f64>()
+                        && n.is_finite()
+                    {
+                        live.prefs.mask_opacity = crate::prefs::mask_opacity(n.round().max(0.0) as u64);
+                    }
+                }
                 PREF_VERTICAL_GUTTER | PREF_HORIZONTAL_GUTTER => {
                     let typed = text.trim().replace(',', ".").parse::<f32>().ok().and_then(crate::prefs::gutter);
                     if let Some(g) = typed {
@@ -1166,6 +1176,9 @@ impl Dialog {
             }
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_DOUBLE_PRESS_FINISH)) => {
                 live.prefs.double_press_finish = !live.prefs.double_press_finish;
+            }
+            (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_MASK_SHOWN)) => {
+                live.prefs.mask_shown_on_make = !live.prefs.mask_shown_on_make;
             }
             (Dialog::Preferences { kind, .. }, ToggleId::TabletLayout) => {
                 *kind = if *kind == LayoutKind::Tablet { LayoutKind::Desktop } else { LayoutKind::Tablet };
@@ -2625,6 +2638,8 @@ pub const PREF_UNDO_LEVELS: u8 = 2;
 /// The Preferences' frame border gutters (Layer/Frame).
 pub const PREF_VERTICAL_GUTTER: u8 = 3;
 pub const PREF_HORIZONTAL_GUTTER: u8 = 4;
+/// The Preferences' masked area's opacity (Layer/Frame › Mask).
+pub const PREF_MASK_OPACITY: u8 = 5;
 /// The page of the Preferences list that holds the performance's settings.
 pub const PERFORMANCE_PAGE: u8 = 5;
 /// The page of the Preferences list that holds the files' settings.
@@ -2639,6 +2654,8 @@ pub const PREF_FOLDERS_THROUGH: u8 = 0;
 pub const COMMAND_PAGE: u8 = 3;
 /// The Preferences' checks: Command › a double click or tap finishes a transform.
 pub const PREF_DOUBLE_PRESS_FINISH: u8 = 1;
+/// The Preferences' checks: Layer/Frame › Mask › a layer mask made shows its area.
+pub const PREF_MASK_SHOWN: u8 = 2;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
@@ -2788,6 +2805,20 @@ pub(super) fn preferences(
             ("Vertical gutter:", 566.5, 548.0, 37.0, live.prefs.vertical_gutter, PREF_VERTICAL_GUTTER),
             ("Horizontal gutter:", 619.0, 600.0, 38.0, live.prefs.horizontal_gutter, PREF_HORIZONTAL_GUTTER),
         ];
+        // the mask's area colour (a tile, the colour 7 px in: measured), its opacity and check
+        label(out, 437.0, 409.0 - offset, "Area color:", true);
+        let well = at(468.0, 390.0 - offset, 80.0, 38.0);
+        out.rect(well, th.segment);
+        out.outline(well, th.segment_rim, 1.0 / 1.5, 0.0);
+        out.rect(at(474.0, 396.0 - offset, 68.0, 26.0), th.list);
+        out.rect(at(475.0, 397.0 - offset, 66.0, 24.0), live.prefs.mask_colour);
+        out.hit(well, Hit::Act(Action::PrefMaskColour));
+        label(out, 782.0, 409.0 - offset, "Mask opacity:", true);
+        let b = at(798.0, 390.0 - offset, 60.0, 38.0);
+        pref_box(out, b, live.prefs.mask_opacity.to_string(), FieldId::Pref(PREF_MASK_OPACITY), field, th);
+        let on = live.prefs.mask_shown_on_make;
+        let id = Some(ToggleId::Pref(PREF_MASK_SHOWN));
+        check(out, 258.0, 455.0 - offset, on, "Show the masked area while making a mask", id);
         for (name, cy, y, h, value, id) in gutters {
             label(out, 497.0, cy - offset, name, true);
             pref_box(out, at(528.0, y - offset, 98.0, h), format!("{value:.2}"), FieldId::Pref(id), field, th);

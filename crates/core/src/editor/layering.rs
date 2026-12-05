@@ -675,7 +675,7 @@ impl Editor {
             l.mask = Some(Mask { hidden, enabled: true, linked: true });
             e.on_mask = true;
             true
-        })
+        }) && self.mask_made()
     }
 
     /// Turns the link between the chosen layer and its mask on or off (a press on the mark

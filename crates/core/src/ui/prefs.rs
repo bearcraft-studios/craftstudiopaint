@@ -4,7 +4,7 @@
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
 //! page's rotate step and scale list, the undo levels, the PNG compression level, new folders in Through, the frame
-//! border's gutters, a transform finished by a double press) are drawn by the dialog itself.
+//! border's gutters, the mask's colour, opacity and check, a transform finished by a double press) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -391,12 +391,8 @@ pub(super) const LAYER: &[P] = &[
     P::Label(617.0, 296.5, "When screentones shrink:"),
     P::Drop(633.0, 278.0, 150.0, 37.0, "Show tone"),
     P::Group(228.0, 364.0, 948.0, 495.0, "Mask"),
-    P::Label(437.0, 409.0, "Area color:"),
-    P::Well(468.0, 390.0, 80.0, 38.0, 0x0000FF),
-    P::Label(782.0, 409.0, "Mask opacity:"),
-    P::Field(798.0, 390.0, 60.0, 38.0, "30"),
+    // its area colour, opacity and check drawn live by the dialog
     P::Text(887.0, 409.0, ">"),
-    P::Check(258.0, 455.0, false, "Show the masked area while making a mask"),
     P::Group(228.0, 521.0, 948.0, 705.0, "Frame border"),
     // its two gutters' labels and fields drawn live by the dialog
     P::Text(647.0, 566.5, ">"),

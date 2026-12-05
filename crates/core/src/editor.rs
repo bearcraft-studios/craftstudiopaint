@@ -99,7 +99,8 @@ pub const ROTATION_STEP: f32 = 5.0;
 
 /// The id the canvas's worked-out picture goes to the renderer under.
 pub const COMPOSITE_ID: u64 = u64::MAX;
-/// The id the masked area shown tinted goes under, and its opacity (measured 75 / 255).
+/// The id the masked area shown tinted goes under, and its opacity at the Preferences' default 30
+/// (measured 75 / 255; other values in proportion, ours).
 pub const MASK_AREA_ID: u64 = u64::MAX - 1;
 pub const MASK_AREA_OPACITY: f32 = 0.294;
 /// The id the area outside a frame folder's frames goes under, tinted (see `editor::frames`).
@@ -1062,7 +1063,15 @@ impl Editor {
                 true
             }
             _ => false,
-        })
+        }) && self.mask_made()
+    }
+
+    /// A layer mask was made: its area shown when the Preferences ask (true).
+    pub(crate) fn mask_made(&mut self) -> bool {
+        if self.prefs.mask_shown_on_make {
+            self.set_show_mask_area(true);
+        }
+        true
     }
 
     /// Takes the chosen layer's mask away.
@@ -1402,7 +1411,22 @@ impl Editor {
     pub fn set_prefs(&mut self, p: crate::prefs::Prefs) {
         // fewer undo levels drop the oldest steps
         self.history.set_limit(p.undo_levels as usize);
+        let shown = (p.mask_colour, p.mask_opacity) != (self.prefs.mask_colour, self.prefs.mask_opacity);
         self.prefs = p;
+        if shown && self.show_mask_area {
+            self.changed();
+        }
+    }
+
+    /// The masked area's tint (red, green, blue, 0..1): the Preferences' colour.
+    pub fn mask_area_tint(&self) -> [f32; 3] {
+        let c = self.prefs.mask_colour;
+        [(c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF].map(|v| v as f32 / 255.0)
+    }
+
+    /// The masked area's opacity (0..1) from the Preferences' percent.
+    pub fn mask_area_opacity(&self) -> f32 {
+        (MASK_AREA_OPACITY * self.prefs.mask_opacity as f32 / 30.0).min(1.0)
     }
 
     /// Zooms in to the next step of the scale list round `pivot` (the screen's middle if none).
@@ -1803,15 +1827,16 @@ impl Editor {
     pub fn render_frame(&self) -> Frame<'_> {
         let layer = FrameLayer { id: COMPOSITE_ID, pixels: self.composite.picture(), opacity: 1.0, tint: None };
         let mut layers = vec![layer];
-        // Show Mask Area: what the chosen layer's mask hides, tinted blue at 29.4 % (measured)
+        // Show Mask Area: what the chosen layer's mask hides, tinted in the Preferences' colour and
+        // opacity (by default blue at 29.4 %, measured)
         if self.show_mask_area
             && let Some(m) = self.document.layer(self.layer).and_then(|l| l.mask.as_ref())
         {
             layers.push(FrameLayer {
                 id: MASK_AREA_ID,
                 pixels: &m.hidden,
-                opacity: MASK_AREA_OPACITY,
-                tint: Some([0.0, 0.0, 1.0]),
+                opacity: self.mask_area_opacity(),
+                tint: Some(self.mask_area_tint()),
             });
         }
         // outside the chosen layer's frame folder's frames: tinted blue (measured)

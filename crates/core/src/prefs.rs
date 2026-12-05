@@ -14,6 +14,8 @@ pub const UNDO_RANGE: (u32, u32) = (1, 999);
 pub const MAX_ZOOM_LIST: usize = 64;
 /// The frame border gutters' range, pixels (ours, as the division tool's own rows).
 pub const GUTTER_RANGE: (f32, f32) = (0.0, 1000.0);
+/// The masked area's opacity's range, percent (ours: the field's own isn't measured).
+pub const MASK_OPACITY_RANGE: (u32, u32) = (0, 100);
 
 /// File › PNG compression level: how hard a PNG export's picture is packed (the picture stays the
 /// same; higher packs smaller, slower).
@@ -76,6 +78,11 @@ pub struct Prefs {
     /// nearer across (the division tool's when its row asks for them).
     pub vertical_gutter: f32,
     pub horizontal_gutter: f32,
+    /// Layer/Frame › Mask: the colour (`0xRRGGBB`) and opacity (percent) the masked area shows
+    /// in, and whether making a layer mask shows its area.
+    pub mask_colour: u32,
+    pub mask_opacity: u32,
+    pub mask_shown_on_make: bool,
 }
 
 impl Default for Prefs {
@@ -89,8 +96,16 @@ impl Default for Prefs {
             double_press_finish: false,
             vertical_gutter: 20.0,
             horizontal_gutter: 50.0,
+            mask_colour: 0x00_00FF,
+            mask_opacity: 30,
+            mask_shown_on_make: false,
         }
     }
+}
+
+/// The masked area's opacity kept in its range.
+pub fn mask_opacity(percent: u64) -> u32 {
+    percent.clamp(u64::from(MASK_OPACITY_RANGE.0), u64::from(MASK_OPACITY_RANGE.1)) as u32
 }
 
 /// A frame border gutter kept in its range, to hundredths as the field shows it (none if not a
@@ -147,6 +162,9 @@ impl Prefs {
             "doublePressFinish": self.double_press_finish,
             "verticalGutter": self.vertical_gutter,
             "horizontalGutter": self.horizontal_gutter,
+            "maskColour": self.mask_colour,
+            "maskOpacity": self.mask_opacity,
+            "maskShownOnMake": self.mask_shown_on_make,
         })
     }
 
@@ -179,6 +197,15 @@ impl Prefs {
         if let Some(g) = m.get("horizontalGutter").and_then(Value::as_f64).and_then(|g| gutter(g as f32)) {
             p.horizontal_gutter = g;
         }
+        if let Some(c) = m.get("maskColour").and_then(Value::as_u64).filter(|c| *c <= 0xFF_FFFF) {
+            p.mask_colour = c as u32;
+        }
+        if let Some(n) = m.get("maskOpacity").and_then(Value::as_u64) {
+            p.mask_opacity = mask_opacity(n);
+        }
+        if let Some(on) = m.get("maskShownOnMake").and_then(Value::as_bool) {
+            p.mask_shown_on_make = on;
+        }
         p
     }
 }
@@ -196,6 +223,7 @@ mod tests {
         assert!(!p.folders_through);
         assert!(!p.double_press_finish);
         assert_eq!((p.vertical_gutter, p.horizontal_gutter), (20.0, 50.0));
+        assert_eq!((p.mask_colour, p.mask_opacity, p.mask_shown_on_make), (0x0000FF, 30, false));
         let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
         assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
         assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
@@ -214,6 +242,9 @@ mod tests {
             double_press_finish: true,
             vertical_gutter: 12.5,
             horizontal_gutter: 0.0,
+            mask_colour: 0xFF8000,
+            mask_opacity: 0,
+            mask_shown_on_make: true,
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let low = Prefs { png_level: PngLevel::Low, ..Prefs::default() };
@@ -229,6 +260,8 @@ mod tests {
         assert_eq!(Prefs::from_json(&json!("nothing")), Prefs::default());
         let g = Prefs::from_json(&json!({ "verticalGutter": 5000.0, "horizontalGutter": -3.0 }));
         assert_eq!((g.vertical_gutter, g.horizontal_gutter), (1000.0, 0.0));
+        let m = Prefs::from_json(&json!({ "maskColour": 0x1_000000, "maskOpacity": 400 }));
+        assert_eq!((m.mask_colour, m.mask_opacity), (0x0000FF, 100));
     }
 
     #[test]

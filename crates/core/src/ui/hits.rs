@@ -197,6 +197,8 @@ pub enum Action {
     ToolProperties,
     /// The tool properties dialog's icon colour takes the main colour.
     IconMainColour,
+    /// Preferences › Layer/Frame › Mask's area colour: the colour settings dialog.
+    PrefMaskColour,
     /// The colour set's foot: the main colour added in front of the chosen tile, put in the chosen
     /// tile, or the chosen tile deleted.
     ColourAdd,
