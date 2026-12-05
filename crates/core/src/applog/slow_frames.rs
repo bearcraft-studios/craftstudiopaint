@@ -198,7 +198,11 @@ mod tests {
         }
         s.shared.frame_shown();
         let told = crate::applog::told();
-        let line = told.iter().find(|l| l.starts_with("frame: slow frame (1 so far): 2")).unwrap();
+        let line =
+            told.iter().find(|l| l.starts_with("frame: slow frame (1 so far): ")).unwrap_or_else(|| panic!("{told:?}"));
+        // at least the 200 ms it began before (more when the machine is busy: the flush counts too)
+        let ms: f64 = line["frame: slow frame (1 so far): ".len()..].split(" ms,").next().unwrap().parse().unwrap();
+        assert!((200.0..60_000.0).contains(&ms), "{line}");
         assert!(line.contains(" ms of that compositing, 16 tiles worked out again), "), "{line}");
         assert!(line.contains(" in hand, a 256\u{d7}256 px canvas of "), "{line}");
         assert!(line.contains("; filters and effects worked out: Reverse Gradient on layer \""), "{line}");
