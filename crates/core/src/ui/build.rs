@@ -1255,15 +1255,18 @@ const OBJECT_POINT_CHOSEN: u32 = 0x00D123;
 /// A lines layer's reference as the object tool shows it (measured blue).
 const OBJECT_REFERENCE: u32 = 0x6F8FEF;
 
-fn transform_box(
-    out: &mut Out,
-    d: f32,
-    corners: &[Vec2; 4],
+/// The ring under the transform box (measured).
+const RING: u32 = 0xFFA638;
+
+/// The transform box's turning handle, ring under it and reference point (screen pixels).
+struct BoxMarks {
     turn: Option<Vec2>,
+    ring: Option<Vec2>,
     pivot: Option<Vec2>,
-    canvas: R,
-    th: &Theme,
-) {
+}
+
+fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], marks: BoxMarks, canvas: R, th: &Theme) {
+    let BoxMarks { turn, ring, pivot } = marks;
     let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
     out.clip(canvas);
     for i in 0..4 {
@@ -1279,6 +1282,13 @@ fn transform_box(
     if let Some(turn) = turn {
         let (tx, ty) = (turn.x / d, turn.y / d);
         out.line(top.0, top.1, tx, ty, 0x0097FF, 1.0);
+    }
+    // the ring under the box: an orange ring on an orange stem (measured `#FFA638`)
+    if let Some(ring) = ring {
+        let (bottom, (rx, ry)) = (mid(br, bl), (ring.x / d, ring.y / d));
+        out.line(bottom.0, bottom.1, rx, ry, RING, 1.0);
+        out.disc(rx, ry, 5.0, RING);
+        out.disc(rx, ry, 4.0, 0xFFFFFF);
     }
     let handles = [tl, top, tr, mid(tr, br), br, mid(br, bl), bl, mid(bl, tl)];
     for (x, y) in handles {
@@ -1634,7 +1644,8 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     }
     if let Some((corners, turn)) = e.transform_frame() {
         let turn = e.transform_mode().is_none_or(|m| m.turns()).then_some(turn);
-        transform_box(out, d, &corners, turn, e.transform_pivot(), canvas, th);
+        let marks = BoxMarks { turn, ring: e.transform_ring(), pivot: e.transform_pivot() };
+        transform_box(out, d, &corners, marks, canvas, th);
         if let Some((cols, rows, pts)) = e.transform_mesh_screen() {
             mesh_grid(out, d, cols, rows, &pts, canvas);
         }

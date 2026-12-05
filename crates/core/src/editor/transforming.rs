@@ -99,6 +99,9 @@ enum Grab {
     Move { from: Vec2, was: Placement },
     /// The reference point (the "+"): moves it alone (where it was, where it was pressed; canvas).
     Pivot { was: Vec2, from: Vec2 },
+    /// The ring under the box: turns the box alone round its middle `mid` (canvas), pressed
+    /// `start` degrees round it, the box then at `was` degrees.
+    Ring { start: f32, was: f32, mid: Vec2 },
     /// A mesh's point (its index, where it was, where it was pressed).
     MeshPoint(usize, Vec2, Vec2),
     /// Inside a mesh, off its points: the whole mesh moves (from where the pointer last was).
@@ -129,6 +132,11 @@ pub(crate) struct Transforming {
     /// The reference point, across and down the box (0 to 1 from its top left; the middle at
     /// first): what turning, and scaling with Alt held, go about (measured).
     pivot: (f32, f32),
+    /// The box when the ring under it has turned it (canvas corners: its top left, top right,
+    /// bottom right, bottom left); none while it is the picture's own.
+    frame: Option<[Vec2; 4]>,
+    /// The drawn pixels' outline (each row's outer pixel corners, where they were).
+    outline: Vec<Vec2>,
 }
 
 /// Where a transform stood: its placement, its mesh and its reference point.
@@ -137,11 +145,12 @@ struct Stage {
     placement: Placement,
     mesh: Option<Mesh>,
     pivot: (f32, f32),
+    frame: Option<[Vec2; 4]>,
 }
 
 impl Transforming {
     fn stage(&self) -> Stage {
-        Stage { placement: self.placement, mesh: self.mesh.clone(), pivot: self.pivot }
+        Stage { placement: self.placement, mesh: self.mesh.clone(), pivot: self.pivot, frame: self.frame }
     }
 
     /// The box's corners on the canvas: top left, top right, bottom right, bottom left.
@@ -152,8 +161,24 @@ impl Transforming {
                 let corner = |i: usize| mesh.points.get(i).copied().unwrap_or(Vec2::ZERO);
                 [corner(0), corner(mesh.cols - 1), corner(last), corner(last + 1 - mesh.cols)]
             }
-            None => self.placement.corners(),
+            None => self.frame.unwrap_or_else(|| self.placement.corners()),
         }
+    }
+
+    /// The smallest box at `angle` degrees round the drawn pixels as they are placed now
+    /// (measured: the ring's box).
+    fn fitted(&self, angle: f32) -> Option<[Vec2; 4]> {
+        let h = self.placement.projective()?;
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (u, v) = (Vec2::new(cos, sin), Vec2::new(-sin, cos));
+        let dot = |a: Vec2, b: Vec2| a.x * b.x + a.y * b.y;
+        let (mut a0, mut a1, mut b0, mut b1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for q in self.outline.iter().filter_map(|q| h.apply(*q)) {
+            let (a, b) = (dot(q, u), dot(q, v));
+            (a0, a1, b0, b1) = (a0.min(a), a1.max(a), b0.min(b), b1.max(b));
+        }
+        let at = |a: f32, b: f32| u * a + v * b;
+        (a0 <= a1 && b0 <= b1).then(|| [at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1)])
     }
 
     /// The reference point on the canvas.
@@ -174,6 +199,7 @@ impl Transforming {
         self.placement = s.placement;
         self.mesh = s.mesh;
         self.pivot = s.pivot;
+        self.frame = s.frame;
         if self.mode.free() && self.placement.quad.is_none() {
             self.placement.quad = Some(self.placement.corners());
         }
@@ -210,6 +236,7 @@ impl Editor {
         if mirror.1 {
             placement.scale.1 = -1.0;
         }
+        let drawn = outline(&taken, from);
         let before = self.snapshot();
         self.transform = Some(Transforming {
             before,
@@ -227,6 +254,8 @@ impl Editor {
             redo: Vec::new(),
             pressed: None,
             pivot: (0.5, 0.5),
+            frame: None,
+            outline: drawn,
         });
         self.show_transform();
         true
@@ -287,6 +316,10 @@ impl Editor {
     pub fn set_transform_mode(&mut self, mode: TransformMode) {
         if let Some(t) = self.transform.as_mut() {
             t.mode = mode;
+            if mode.free() {
+                // the free modes move the picture's own corners (ours: a turned box is dropped)
+                t.frame = None;
+            }
             if mode.free() && t.placement.quad.is_none() {
                 t.placement.quad = Some(t.placement.corners());
             }
@@ -421,11 +454,26 @@ impl Editor {
         Some(self.to_screen().apply(t.pivot_point()))
     }
 
+    /// The ring under the box on the screen (screen pixels): as far under the bottom's middle as the
+    /// turning handle is over the top's (measured 45 px both); none for the free modes and a mesh.
+    pub fn transform_ring(&self) -> Option<Vec2> {
+        let t = self.transform.as_ref()?;
+        if t.mode.free() || t.mesh.is_some() {
+            return None;
+        }
+        let (c, _) = self.transform_frame()?;
+        let bottom = (c[2] + c[3]) * 0.5;
+        let side = c[2] - c[1];
+        let len = side.length().max(1e-3);
+        Some(bottom + side * (TURN_HANDLE * self.viewport().density / len))
+    }
+
     /// A press at screen point `at` while transforming: the reference point, a handle, the turning
     /// handle, inside the box (moves) or outside it (turns).
     pub(super) fn transform_press(&mut self, at: Vec2) {
         let Some((corners, turn)) = self.transform_frame() else { return };
         let Some(p) = self.screen_to_canvas(at) else { return };
+        let ring = self.transform_ring();
         let mesh_pts: Option<Vec<(Vec2, Vec2)>> = self.transform_mesh().map(|m| {
             let s = self.to_screen();
             m.points.iter().map(|q| (s.apply(*q), *q)).collect()
@@ -466,6 +514,12 @@ impl Editor {
             Some(Grab::Pivot { was: about, from: p })
         } else if mode == TransformMode::Rotate || (mode != TransformMode::Scale && turn.distance(at) <= reach) {
             Some(turning)
+        } else if ring.is_some_and(|r| r.distance(at) <= reach) {
+            // measured: the ring turns the box alone, round its middle
+            let c = t.corners();
+            let mid = box_point(&c, (0.5, 0.5));
+            let was = angle_round(Vec2::ZERO, c[1] - c[0]);
+            Some(Grab::Ring { start: angle_round(mid, p), was, mid })
         } else if let Some(i) = (0..8).find(|i| handle_at(*i).distance(at) <= reach) {
             Some(Grab::Handle(i, was, p))
         } else if inside(&corners, at) || mode == TransformMode::Scale {
@@ -512,7 +566,15 @@ impl Editor {
             }
             return;
         }
+        if let Grab::Ring { start, was, mid } = grab {
+            if let Some(f) = t.fitted(was + angle_round(mid, p) - start) {
+                t.frame = Some(f);
+            }
+            return;
+        }
         let about = t.pivot_point();
+        // the turned box as the press found it moves, turns and scales with the picture
+        let frame = t.pressed.as_ref().and_then(|s| s.frame);
         match grab {
             Grab::MeshPoint(i, was, from) => {
                 if let Some(q) = t.mesh.as_mut().and_then(|m| m.points.get_mut(i)) {
@@ -534,6 +596,13 @@ impl Editor {
             _ => {}
         }
         let next = match grab {
+            Grab::Move { from, was } if frame.is_some() => {
+                t.frame = frame.map(|f| f.map(|c| c + (p - from)));
+                match was.quad {
+                    Some(q) => Placement { quad: Some(q.map(|c| c + (p - from))), ..was },
+                    None => Placement { offset: was.offset + (p - from), ..was },
+                }
+            }
             Grab::Move { from, was } => match was.quad {
                 Some(q) => Placement { quad: Some(q.map(|c| c + (p - from))), ..was },
                 None => Placement { offset: was.offset + (p - from), ..was },
@@ -546,6 +615,7 @@ impl Editor {
                     let d = v - about;
                     about + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
                 };
+                t.frame = frame.map(|f| f.map(round));
                 match was.quad {
                     Some(q) => Placement { quad: Some(q.map(round)), ..was },
                     None => {
@@ -559,13 +629,24 @@ impl Editor {
                     }
                 }
             }
+            Grab::Handle(i, was, _) if frame.is_some() && !mode.free() => {
+                // a turned box scales along its own sides: the picture may slant
+                let f = frame.unwrap_or_else(|| was.corners());
+                match scaled_in_frame(f, was.corners(), i, p, keep, alt.then_some(about)) {
+                    Some((f, q)) => {
+                        t.frame = Some(f);
+                        Placement { quad: Some(q), ..was }
+                    }
+                    None => was,
+                }
+            }
             Grab::Handle(i, was, from) => match was.quad {
                 Some(q) => Placement { quad: Some(moved_corners(mode, q, i, p - from)), ..was },
                 None if alt => scaled_about(was, i, p, keep, about),
                 None => scaled_by_handle(was, i, p, keep),
             },
             // taken above
-            Grab::MeshPoint(..) | Grab::MeshAll(_) | Grab::Pivot { .. } => return,
+            Grab::MeshPoint(..) | Grab::MeshAll(_) | Grab::Pivot { .. } | Grab::Ring { .. } => return,
         };
         t.placement = next;
         self.show_transform();
@@ -755,6 +836,66 @@ fn scaled_by_handle(was: Placement, i: usize, p: Vec2, keep: bool) -> Placement 
     );
     let moved = Vec2::new(mid.x * cos - mid.y * sin, mid.x * sin + mid.y * cos);
     Placement { scale, offset: was.offset + moved, ..was }
+}
+
+/// The drawn pixels' outline in `r` within `from`: each row's first and last drawn pixel's outer
+/// corners (enough for the smallest box at any angle round them).
+fn outline(r: &Raster, from: [f32; 4]) -> Vec<Vec2> {
+    let [x0, y0, x1, y1] = from.map(|v| v.max(0.0) as u32);
+    let mut out = Vec::new();
+    for y in y0..y1 {
+        let mut drawn = (x0..x1).filter(|x| r.pixel(*x, y)[3] > 0);
+        let Some(first) = drawn.next() else { continue };
+        let last = drawn.next_back().unwrap_or(first);
+        let (fy, a, b) = (y as f32, first as f32, last as f32 + 1.0);
+        out.extend([Vec2::new(a, fy), Vec2::new(a, fy + 1.0), Vec2::new(b, fy), Vec2::new(b, fy + 1.0)]);
+    }
+    out
+}
+
+/// The turned box `f` and the picture's corners `q` after handle `i` is dragged to `p`: along the
+/// box's own sides, from the opposite side (a side handle with the aspect kept: both ways about
+/// the middle) or, with Alt held, about the reference point `about`.
+fn scaled_in_frame(
+    f: [Vec2; 4],
+    q: [Vec2; 4],
+    i: usize,
+    p: Vec2,
+    keep: bool,
+    about: Option<Vec2>,
+) -> Option<([Vec2; 4], [Vec2; 4])> {
+    let (sx, sy) = HANDLES.get(i).copied()?;
+    let [c0, c1, _, c3] = f;
+    let (w, h) = ((c1 - c0).length(), (c3 - c0).length());
+    if w < 0.5 || h < 0.5 {
+        return None;
+    }
+    let (u, v) = ((c1 - c0) * (1.0 / w), (c3 - c0) * (1.0 / h));
+    let mid = box_point(&f, (0.5, 0.5));
+    let dot = |a: Vec2, b: Vec2| a.x * b.x + a.y * b.y;
+    let local = |a: Vec2| (dot(a - mid, u), dot(a - mid, v));
+    let (hw, hh) = (w / 2.0, h / 2.0);
+    let (px, py) = local(p);
+    let (ax, ay) = about.map_or((-sx * hw, -sy * hh), local);
+    let ratio = |to: f32, from: f32| if from.abs() > 0.5 { to / from } else { 1.0 };
+    let mut rx = if sx != 0.0 { ratio(px - ax, sx * hw - ax) } else { 1.0 };
+    let mut ry = if sy != 0.0 { ratio(py - ay, sy * hh - ay) } else { 1.0 };
+    if keep {
+        let r = match (sx != 0.0, sy != 0.0) {
+            (true, false) => rx,
+            (false, true) => ry,
+            _ if (rx.abs() - 1.0).abs() >= (ry.abs() - 1.0).abs() => rx,
+            _ => ry,
+        };
+        (rx, ry) = (r, r);
+    }
+    let floor = |r: f32| if r.abs() < 0.01 { 0.01f32.copysign(r) } else { r };
+    let (rx, ry) = (floor(rx), floor(ry));
+    let apply = |a: Vec2| {
+        let (x, y) = local(a);
+        mid + u * (ax + (x - ax) * rx) + v * (ay + (y - ay) * ry)
+    };
+    Some((f.map(apply), q.map(apply)))
 }
 
 /// The box scaled by handle `i` dragged to `p` with Alt held: about the reference point `about`
@@ -955,6 +1096,68 @@ mod tests {
         assert!(e.undo());
         drag(&mut e, (250.0, 180.0), (260.0, 190.0), 6.0);
         assert!(at(&e, 110.0, 110.0) < 0.01);
+    }
+
+    #[test]
+    fn the_ring_turns_the_box_alone_and_a_turned_box_scales_along_its_sides() {
+        use crate::editor::PenState;
+        let drag = |e: &mut Editor, from: Vec2, to: Vec2, time: f64| {
+            let s = e.to_screen();
+            assert!(e.stroke_begin(s.apply(from), PenState::new(1.0, time)));
+            e.stroke_to(s.apply(to), PenState::new(1.0, time + 0.1));
+            e.stroke_end();
+        };
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        let id = e.layer();
+        let pixels = |e: &Editor| e.document().layer(id).unwrap().pixels.painted_bounds();
+        let canvas = |e: &Editor, p: Vec2| e.screen_to_canvas(p).unwrap();
+        let sides = |e: &Editor| {
+            let c = e.transform_frame().unwrap().0.map(|p| canvas(e, p));
+            ((c[1] - c[0]).length(), (c[3] - c[0]).length(), c)
+        };
+        assert!(e.transform_begin((false, false)));
+        let was = pixels(&e);
+        // measured: under the bottom's middle as far as the turning handle is over the top's
+        let ring = canvas(&e, e.transform_ring().unwrap());
+        assert!((ring.x - 200.0).abs() < 0.01 && ring.y > 200.0);
+        // dragged an eighth of a turn round the box's middle: the box turns, the picture stays
+        // (measured); the smallest box at that angle round the 200 x 100 drawing is
+        // (200 + 100) / sqrt 2 each way
+        let mid = Vec2::new(200.0, 150.0);
+        let r = ring - mid;
+        let (sn, cs) = (-45f32).to_radians().sin_cos();
+        drag(&mut e, ring, mid + Vec2::new(r.x * cs - r.y * sn, r.x * sn + r.y * cs), 1.0);
+        assert_eq!(pixels(&e), was);
+        let (w, h, c) = sides(&e);
+        assert!((w - 212.13).abs() < 1.5 && (h - 212.13).abs() < 1.5, "{w} {h}");
+        assert!(c[1].y < c[0].y && c[1].x > c[0].x);
+        // measured: a change Ctrl+Z takes back and Ctrl+Y puts back
+        assert!(e.undo() && (sides(&e).0 - 200.0).abs() < 0.01);
+        assert!(e.redo() && (sides(&e).0 - w).abs() < 0.01);
+        // the turned box's right handle dragged out half its width: box and picture 1.5 times
+        // along its sides, from its left side (the aspect kept)
+        let right = (c[1] + c[2]) * 0.5;
+        let out = (c[1] - c[0]) * 0.5;
+        drag(&mut e, right, right + out, 2.0);
+        let (w2, h2, _) = sides(&e);
+        assert!((w2 - 1.5 * w).abs() < 1.5 && (h2 - 1.5 * h).abs() < 1.5, "{w2} {h2}");
+        let q = e.transform_state().unwrap().0.quad.unwrap();
+        assert!(((q[1] - q[0]).length() - 300.0).abs() < 1.0 && ((q[3] - q[0]).length() - 150.0).abs() < 1.0);
+        // the aspect not kept: only across the turned box, so the picture slants
+        assert!(e.undo());
+        e.transform_set(|_, _, keep| *keep = false);
+        drag(&mut e, right, right + out, 3.0);
+        let (w3, h3, _) = sides(&e);
+        assert!((w3 - 1.5 * w).abs() < 1.5 && (h3 - h).abs() < 1.5, "{w3} {h3}");
+        let q = e.transform_state().unwrap().0.quad.unwrap();
+        let (a, b) = (q[1] - q[0], q[3] - q[0]);
+        assert!((a.x * b.x + a.y * b.y).abs() / (a.length() * b.length()) > 0.1);
+        // the free modes move the picture's own corners: the turned box is dropped (ours)
+        e.set_transform_mode(TransformMode::Free);
+        assert!(e.transform_ring().is_none());
+        let (_, _, c) = sides(&e);
+        assert!(c.iter().zip(q).all(|(p, q)| p.distance(q) < 0.05));
     }
 
     #[test]
