@@ -323,6 +323,8 @@ pub struct Workspace {
     pub large: bool,
     /// The command bar shows (Window › Command Bar).
     pub command_bar: bool,
+    /// The canvas window's scroll bars show (View › Scroll Bar; on at first, measured).
+    pub scroll_bar: bool,
     /// Window › Hide Title Bar (Shift+Tab): 0 the title and menu bars shown, 1 the title bar hidden,
     /// 2 the menu bar hidden too (measured).
     pub bars_hidden: u8,
@@ -390,6 +392,7 @@ impl Workspace {
                 ],
                 large: false,
                 command_bar: true,
+                scroll_bar: true,
                 bars_hidden: 0,
                 always_tabs: false,
                 hidden: None,
@@ -414,6 +417,7 @@ impl Workspace {
                     }],
                     large: false,
                     command_bar: true,
+                    scroll_bar: true,
                     bars_hidden: 0,
                     always_tabs: false,
                     hidden: None,
@@ -568,7 +572,8 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (_, window) = r.split_top(COMMAND_LINE);
     let (tab_bar, window) = window.split_top(if tabs { TAB_BAR } else { 0.0 });
     let (bottom_bar, r) = window.split_bottom(m.bottom_bar);
-    let (vscroll, canvas) = r.split_right(SCROLL_BAR);
+    // View › Scroll Bar off: the canvas window takes the vertical bar's strip too (ours, not measured)
+    let (vscroll, canvas) = r.split_right(if w.scroll_bar { SCROLL_BAR } else { 0.0 });
     Frame { title_bar, menu_bar, command_bar, tab_bar, canvas, bottom_bar, vscroll, left, right }
 }
 

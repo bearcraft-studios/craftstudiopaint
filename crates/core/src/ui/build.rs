@@ -625,6 +625,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         recent: ui.recent.clone(),
         shown,
         command_bar: ui.work.command_bar,
+        scroll_bar: ui.work.scroll_bar,
         advanced: ui.advanced.is_some(),
         always_tabs: ui.work.always_tabs,
         selection_launcher: ui.selection_launcher,
@@ -1228,6 +1229,10 @@ fn canvas_bars(out: &mut Out, ui: &Ui, e: &Editor, f: &layout::Frame, th: &Theme
         wedge(out, R::new(row.x + 112.0, row.y, 30.0, row.h), angle_at, SliderId::Angle);
         150.0
     };
+    // View › Scroll Bar off: no scroll bars (the zoom and angle rows stay)
+    if !ui.work.scroll_bar {
+        return;
+    }
     // the scroll bars: where the window sits along all the view can scroll over
     let (cw, ch) = e.canvas_size();
     let track = R::new(row.x + scroll_from, b.y, (f.vscroll.x - row.x - scroll_from).max(0.0), b.h);

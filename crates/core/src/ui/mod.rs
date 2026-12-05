@@ -2519,6 +2519,10 @@ impl Ui {
                 self.work.command_bar = !self.work.command_bar;
                 e.set_viewport_keeping_view(self.viewport());
             }
+            Action::ScrollBar => {
+                self.work.scroll_bar = !self.work.scroll_bar;
+                e.set_viewport_keeping_view(self.viewport());
+            }
             // measured: the title bar hidden, then the menu bar too, then both back (where the system
             // draws the title bar: the menu bar hidden and back)
             Action::HideTitleBar => {

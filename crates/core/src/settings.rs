@@ -159,7 +159,7 @@ fn num(v: Option<&Value>) -> Option<f64> {
 
 /// The palettes' layout: each column's width and whether it is collapsed, each booth's front tab
 /// and height.
-fn workspace_json(w: &Workspace) -> Value {
+pub(crate) fn workspace_json(w: &Workspace) -> Value {
     // with every palette hidden (Window › Hide All Palettes) each column keeps how it was
     let kept: Vec<bool> = match &w.hidden {
         Some(k) => k.iter().map(|(collapsed, _)| *collapsed).collect(),
@@ -185,6 +185,7 @@ fn workspace_json(w: &Workspace) -> Value {
         "left": side(&w.left, 0),
         "right": side(&w.right, w.left.len()),
         "command_bar": w.command_bar,
+        "scroll_bar": w.scroll_bar,
         "always_tabs": w.always_tabs,
         "bars_hidden": w.bars_hidden,
     })
@@ -192,9 +193,12 @@ fn workspace_json(w: &Workspace) -> Value {
 
 /// The kept layout over workspace `w` (laid out afresh in its kind and sizes): only where its
 /// columns and booths are the same ones, so a layout of another version never misplaces anything.
-fn apply_workspace(w: &mut Workspace, v: &Value) {
+pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
     if let Some(b) = v.get("command_bar").and_then(Value::as_bool) {
         w.command_bar = b;
+    }
+    if let Some(b) = v.get("scroll_bar").and_then(Value::as_bool) {
+        w.scroll_bar = b;
     }
     if let Some(b) = v.get("always_tabs").and_then(Value::as_bool) {
         w.always_tabs = b;

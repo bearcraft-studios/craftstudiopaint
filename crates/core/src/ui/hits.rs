@@ -165,6 +165,8 @@ pub enum Action {
     HidePalettes,
     /// Window › Command Bar: the command bar hidden or shown.
     CommandBar,
+    /// View › Scroll Bar: the canvas window's scroll bars hidden or shown.
+    ScrollBar,
     /// Window › Hide Title Bar (Shift+Tab): the title bar hidden, then the menu bar too, then both back.
     HideTitleBar,
     /// The window's own title bar's buttons.

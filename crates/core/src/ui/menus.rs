@@ -92,6 +92,8 @@ pub struct FileInfo {
     /// The command bar shows; the advanced tool settings window is open (the Window menu ticks them).
     pub command_bar: bool,
     pub advanced: bool,
+    /// The canvas window's scroll bars show (the View menu ticks it).
+    pub scroll_bar: bool,
     /// The documents' tab bar kept with one document open (the Window menu ticks it).
     pub always_tabs: bool,
     /// The bars under a selection and under the text being typed show (the View menu ticks them).
@@ -598,7 +600,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             item("Fit to Navigator", "", Action::FitNavigator, true),
             off("Print size", ""),
             sep(),
-            off_on("Scroll Bar", ""),
+            checked("Scroll Bar", "", Action::ScrollBar, true, files.scroll_bar),
             off("Selection Border", ""),
             checked("Selection Launcher", "", Action::SelectionLauncher, true, files.selection_launcher),
             off("Selection Launcher Settings...", ""),

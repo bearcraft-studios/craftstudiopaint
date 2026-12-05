@@ -2688,6 +2688,49 @@ fn the_command_bar_hides_and_everything_moves_up() {
 }
 
 #[test]
+fn view_scroll_bar_hides_the_canvas_windows_scroll_bars_and_keeps_the_view() {
+    // measured: View › Scroll Bar ticked at first, the 12 px bar down the canvas window's right and the
+    // track in its bottom bar; ours: unticked both go, the canvas window takes the right strip
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let line = |r: &Rig| {
+        let items = menus::items(6, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui));
+        items.iter().find(|i| i.label == "Scroll Bar").map(|i| (i.enabled, i.checked))
+    };
+    let scrolls = |r: &mut Rig| {
+        r.frame();
+        let scroll = |h: &Hit| matches!(h, Hit::Slider(SliderId::HScroll) | Hit::Slider(SliderId::VScroll));
+        r.ui.hits.iter().filter(|(_, h)| scroll(h)).count()
+    };
+    assert_eq!(line(&r), Some((true, true)));
+    assert_eq!(scrolls(&mut r), 2);
+    let (canvas, bottom) = (r.ui.canvas_rect(), r.ui.layout_frame().bottom_bar);
+    assert!((r.ui.layout_frame().vscroll.w - layout::SCROLL_BAR).abs() < 1e-4);
+    let mid = |r: &Rig| r.e.to_screen().apply(Vec2::new(800.0, 600.0));
+    let before = mid(&r);
+    r.ui.act(&mut r.e, &mut r.t, Action::ScrollBar);
+    assert_eq!(line(&r), Some((true, false)));
+    assert_eq!(scrolls(&mut r), 0);
+    let (c, f) = (r.ui.canvas_rect(), r.ui.layout_frame());
+    assert_eq!(f.vscroll.w, 0.0);
+    assert!((c.w - canvas.w - layout::SCROLL_BAR).abs() < 1e-4 && c.x == canvas.x && c.h == canvas.h, "{c:?}");
+    assert_eq!(f.bottom_bar, bottom, "the zoom and angle rows stay");
+    // the view keeps its middle: half the strip to the right
+    let after = mid(&r);
+    let d = r.ui.density;
+    assert!(((after.x - before.x) / d - layout::SCROLL_BAR / 2.0).abs() < 0.6, "{before:?} {after:?}");
+    assert!((after.y - before.y).abs() < 0.01, "{before:?} {after:?}");
+    // kept between launches with the layout
+    let mut kept = r.ui.work.clone();
+    kept.scroll_bar = true;
+    crate::settings::apply_workspace(&mut kept, &crate::settings::workspace_json(&r.ui.work));
+    assert!(!kept.scroll_bar);
+    r.ui.act(&mut r.e, &mut r.t, Action::ScrollBar);
+    assert_eq!(line(&r), Some((true, true)));
+    assert_eq!(r.ui.canvas_rect(), canvas);
+    assert_eq!(scrolls(&mut r), 2);
+}
+
+#[test]
 fn the_single_dock_chevrons_fold_and_hide_as_measured() {
     // measured at 150 %: the tool group's column's single chevron (x 116-121) folds that column into
     // a strip of its palettes' icons about 66 px wide, its double chevron still at its left and the
