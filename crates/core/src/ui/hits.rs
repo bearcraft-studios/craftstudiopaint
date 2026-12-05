@@ -262,6 +262,8 @@ pub enum SliderId {
     Opacity,
     /// A tool setting's row.
     Prop(u32),
+    /// The gradient tool's bar: its nodes added, moved and dragged off.
+    GradientBar,
     LayerOpacity,
     /// The navigator's zoom and angle wedges, and the canvas window's.
     Zoom,

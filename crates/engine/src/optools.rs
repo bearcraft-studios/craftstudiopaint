@@ -223,29 +223,135 @@ pub struct GradientTool {
     /// 0..100.
     pub opacity: f32,
     pub blend: BlendMode,
+    /// The bar's nodes, in order along it.
+    pub nodes: Vec<GradientNode>,
+    /// The chosen node.
+    pub node: usize,
+}
+
+/// Where a gradient node's colour comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NodeColour {
+    Main,
+    Sub,
+    /// A colour of its own.
+    Own(Rgba),
+}
+
+/// A node on a gradient sub tool's bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientNode {
+    /// 0..1 along the bar.
+    pub at: f32,
+    /// 0..1.
+    pub opacity: f32,
+    pub colour: NodeColour,
+}
+
+impl GradientNode {
+    pub fn new(at: f32, opacity: f32, colour: NodeColour) -> GradientNode {
+        GradientNode { at, opacity, colour }
+    }
+
+    /// Its colour with `main` and `sub` as the drawing colours, its opacity in the alpha.
+    pub fn resolve(&self, main: Rgba, sub: Rgba) -> Rgba {
+        let c = match self.colour {
+            NodeColour::Main => main,
+            NodeColour::Sub => sub,
+            NodeColour::Own(c) => c,
+        }
+        .clamped();
+        c.with_alpha(c.a * self.opacity.clamp(0.0, 1.0))
+    }
+}
+
+/// A preset's nodes (measured: the clear end is white at opacity 0).
+pub fn preset_nodes(colours: GradientColours) -> Vec<GradientNode> {
+    let n = GradientNode::new;
+    let clear = NodeColour::Own(Rgba::WHITE);
+    match colours {
+        GradientColours::MainToClear => vec![n(0.0, 1.0, NodeColour::Main), n(1.0, 0.0, clear)],
+        GradientColours::MainToSub => vec![n(0.0, 1.0, NodeColour::Main), n(1.0, 1.0, NodeColour::Sub)],
+        GradientColours::Stripe => {
+            vec![n(0.0, 1.0, NodeColour::Main), n(0.5, 1.0, NodeColour::Main), n(0.5, 0.0, clear), n(1.0, 0.0, clear)]
+        }
+        GradientColours::SubStripe => vec![
+            n(0.0, 1.0, NodeColour::Main),
+            n(0.5, 1.0, NodeColour::Main),
+            n(0.5, 1.0, NodeColour::Sub),
+            n(1.0, 1.0, NodeColour::Sub),
+        ],
+    }
 }
 
 impl GradientTool {
+    /// The bar's gradient in `main` and `sub`, from 0 to 1.
+    fn bar(&self, main: Rgba, sub: Rgba) -> Gradient {
+        self.gradient(main, sub, (0.0, 0.0), (1.0, 0.0))
+    }
+
+    /// Picks the node near share `t` of the bar (within `reach`), or adds one there in the
+    /// gradient's colour and opacity at that point, a colour of its own (measured): its index,
+    /// chosen.
+    pub fn grab_node(&mut self, t: f32, reach: f32, main: Rgba, sub: Rgba) -> usize {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        let near = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i, (n.at - t).abs()))
+            .filter(|(_, d)| *d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        let i = near.unwrap_or_else(|| {
+            let c = self.bar(main, sub).colour_at(t);
+            let at = self.nodes.iter().position(|n| n.at > t).unwrap_or(self.nodes.len());
+            self.nodes.insert(at, GradientNode::new(t, c.a, NodeColour::Own(c.with_alpha(1.0))));
+            at
+        });
+        self.node = i;
+        i
+    }
+
+    /// Node `i` moved to share `t`, kept between its neighbours.
+    pub fn move_node(&mut self, i: usize, t: f32) {
+        if !t.is_finite() {
+            return;
+        }
+        let lo = i.checked_sub(1).and_then(|j| self.nodes.get(j)).map_or(0.0, |n| n.at);
+        let hi = self.nodes.get(i + 1).map_or(1.0, |n| n.at);
+        if let Some(n) = self.nodes.get_mut(i) {
+            n.at = t.clamp(lo, hi);
+        }
+    }
+
+    /// Node `i` taken away (two always stay): the one to its right chosen. Whether it went.
+    pub fn delete_node(&mut self, i: usize) -> bool {
+        if self.nodes.len() <= 2 || i >= self.nodes.len() {
+            return false;
+        }
+        self.nodes.remove(i);
+        self.node = i.min(self.nodes.len() - 1);
+        true
+    }
+
+    /// The bar turned end for end.
+    pub fn flip(&mut self) {
+        for n in &mut self.nodes {
+            n.at = 1.0 - n.at;
+        }
+        self.nodes.reverse();
+        self.node = self.nodes.len().saturating_sub(1).saturating_sub(self.node);
+    }
+
     /// The gradient from `start` to `end` (canvas pixels) in `main` and `sub`.
     pub fn gradient(&self, main: Rgba, sub: Rgba, start: (f32, f32), end: (f32, f32)) -> Gradient {
         let main = main.clamped();
         let sub = sub.clamped();
-        let stop = |at: f32, colour: Rgba| GradientStop { at, colour };
-        let (stops, forced) = match self.colours {
-            GradientColours::MainToClear => (vec![stop(0.0, main), stop(1.0, main.with_alpha(0.0))], None),
-            GradientColours::MainToSub => (vec![stop(0.0, main), stop(1.0, sub)], None),
-            GradientColours::Stripe => (
-                vec![
-                    stop(0.0, main),
-                    stop(0.5, main),
-                    stop(0.5, main.with_alpha(0.0)),
-                    stop(1.0, main.with_alpha(0.0)),
-                ],
-                Some(GradientEdge::Repeat),
-            ),
-            GradientColours::SubStripe => {
-                (vec![stop(0.0, main), stop(0.5, main), stop(0.5, sub), stop(1.0, sub)], Some(GradientEdge::Repeat))
-            }
+        let stops = self.nodes.iter().map(|n| GradientStop { at: n.at, colour: n.resolve(main, sub) }).collect();
+        let forced = match self.colours {
+            GradientColours::Stripe | GradientColours::SubStripe => Some(GradientEdge::Repeat),
+            _ => None,
         };
         let shape = match self.form {
             GradientForm::Line => GradientShape::Line,
@@ -589,6 +695,8 @@ fn gradient(colours: GradientColours) -> OpSettings {
         new_layer: false,
         opacity: 100.0,
         blend: BlendMode::Normal,
+        nodes: preset_nodes(colours),
+        node: 0,
     })
 }
 
@@ -872,6 +980,39 @@ mod tests {
         paint_gradient(&mut b, &bands, 1.0, BlendMode::Normal, false, None);
         let on: Vec<bool> = (0..8).map(|x| b.pixel(x, 0)[3] > 128).collect();
         assert_eq!(on, [true, true, false, false, true, true, false, false]);
+    }
+
+    #[test]
+    fn gradient_nodes_are_added_moved_deleted_and_flipped_as_measured() {
+        let OpSettings::Gradient(mut g) = gradient(GradientColours::MainToClear) else { panic!() };
+        // the clear end is white at opacity 0, the first node the main colour
+        assert_eq!(g.nodes[1], GradientNode::new(1.0, 0.0, NodeColour::Own(Rgba::WHITE)));
+        assert_eq!((g.nodes[0].colour, g.node), (NodeColour::Main, 0));
+        // a press at the middle adds a node of its own colour: black at opacity 50, chosen
+        let i = g.grab_node(0.5, 0.02, Rgba::BLACK, Rgba::WHITE);
+        assert_eq!((i, g.node, g.nodes.len()), (1, 1, 3));
+        let NodeColour::Own(c) = g.nodes[1].colour else { panic!() };
+        assert!(c.r < 0.01 && c.g < 0.01 && c.b < 0.01 && (g.nodes[1].opacity - 0.5).abs() < 1e-4, "{:?}", g.nodes[1]);
+        // a press near a node picks it rather than adding one
+        assert_eq!((g.grab_node(0.51, 0.02, Rgba::BLACK, Rgba::WHITE), g.nodes.len()), (1, 3));
+        // dragged sideways: kept between its neighbours, its opacity kept
+        g.move_node(1, 0.75);
+        assert_eq!((g.nodes[1].at, g.nodes[1].opacity), (0.75, 0.5));
+        g.move_node(1, 1.4);
+        assert_eq!(g.nodes[1].at, 1.0);
+        g.move_node(1, 0.75);
+        // the drawn gradient has the node: black at half opacity three quarters along
+        let mid = g.gradient(Rgba::BLACK, Rgba::WHITE, (0.0, 0.0), (1.0, 0.0)).colour_at(0.75);
+        assert!((mid.a - 0.5).abs() < 1e-4 && mid.r < 0.01, "{mid:?}");
+        // flipped end for end, the chosen node following
+        g.flip();
+        assert_eq!((g.nodes[0].opacity, g.nodes[1].at, g.nodes[2].colour, g.node), (0.0, 0.25, NodeColour::Main, 1));
+        g.flip();
+        // deleted: the one to its right chosen; two always stay
+        assert!(g.delete_node(1));
+        assert_eq!((g.nodes.len(), g.node), (2, 1));
+        assert!(!g.delete_node(0));
+        assert_eq!(g.nodes.len(), 2);
     }
 
     #[test]

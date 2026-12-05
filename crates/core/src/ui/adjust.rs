@@ -1137,7 +1137,7 @@ fn map_bar(out: &mut Out, r: R, m: &GradientMap) {
 }
 
 /// A small ^ pointing up at (x, y).
-fn wedge(out: &mut Out, x: f32, y: f32, colour: u32) {
+pub(super) fn wedge(out: &mut Out, x: f32, y: f32, colour: u32) {
     out.line(x - 4.0, y + 4.0, x, y, colour, 1.0);
     out.line(x, y, x + 4.0, y + 4.0, colour, 1.0);
 }

@@ -645,6 +645,11 @@ fn gradient_colours(g: &GradientTool, e: &Editor, listed: bool) -> Vec<u32> {
         .collect()
 }
 
+/// How far past its ends the gradient bar takes presses (a node there is picked within it).
+pub(crate) const GRADIENT_INSET: f32 = 6.0;
+/// How far under the bar's hit a node is dragged to take it away.
+pub(crate) const GRADIENT_OFF: f32 = 24.0;
+
 /// A gradient drawn across `r` in slices over a checkerboard (its clear parts showing it).
 fn gradient_bar(out: &mut Out, r: R, colours: &[u32], th: &Theme) {
     out.clip(r);
@@ -1045,10 +1050,25 @@ pub(super) fn setting_row(
                 }
             }
         }
-        Control::Gradient { colours } => {
+        Control::Gradient { colours, places, node_colours, chosen } => {
             let bar = R::new(x + 26.0, top + 10.0, w - 34.0, row_h - 22.0);
             gradient_bar(out, bar, &colours, th);
             out.outline(bar, th.segment_rim, 1.0, 0.0);
+            // measured: each node's colour in a square over the bar, a wedge under it (the chosen
+            // one lit)
+            for (i, (at, c)) in places.iter().zip(&node_colours).enumerate() {
+                let i = u32::try_from(i).unwrap_or(u32::MAX);
+                let cx = bar.x + bar.w * at.clamp(0.0, 1.0);
+                let sq = R::new(cx - 4.0, bar.y - 9.0, 8.0, 8.0);
+                out.checker(sq, 2.0, th.checker_a, th.checker_b);
+                out.rect_a(sq, *c, 0.0);
+                out.outline(sq, if i == chosen { 0xFFFFFF } else { th.segment_rim }, 1.0, 0.0);
+                super::adjust::wedge(out, cx, bar.bottom() + 1.0, if i == chosen { 0xFFFFFF } else { th.icon });
+            }
+            if row.enabled {
+                let hit = R::new(bar.x - GRADIENT_INSET, bar.y, bar.w + 2.0 * GRADIENT_INSET, row_h - 10.0);
+                out.hit(hit, Hit::Slider(SliderId::GradientBar));
+            }
         }
         Control::Swatches { colours, selected } => {
             out.text(R::new(label_x, top, w * 0.42, row_h), row.label.clone(), TEXT, text_c, Align::Left);

@@ -293,6 +293,10 @@ pub struct Ui {
     pub(crate) work: Workspace,
     pub(crate) hover: Option<Hit>,
     press: Option<Press>,
+    /// The gradient bar's node held in a drag (`Some(None)`: dragged off and gone).
+    bar_grab: Option<Option<usize>>,
+    /// The pointer's height in that drag.
+    bar_y: f32,
     pub(crate) menu: Option<OpenMenu>,
     pub(crate) popup: Option<Popup>,
     pub(crate) dialog: Option<Dialog>,
@@ -428,6 +432,8 @@ impl Ui {
             work: Workspace::new(kind),
             hover: None,
             press: None,
+            bar_grab: None,
+            bar_y: 0.0,
             menu: None,
             popup: None,
             dialog: None,
@@ -3512,6 +3518,26 @@ impl Ui {
                 ));
             }
             SliderId::Opacity => e.set_opacity(((1.0 - ty) * 100.0).round() / 100.0),
+            SliderId::GradientBar => {
+                // the hit is the bar widened by its inset each side, the wedges and a margin under it
+                self.bar_y = if self.bar_grab.is_none() { r.y + ty * r.h } else { self.bar_y + dy };
+                let gone = self.bar_y > r.bottom() + palettes::GRADIENT_OFF;
+                let span = (r.w - 2.0 * palettes::GRADIENT_INSET).max(1.0);
+                let t = ((tx * r.w - palettes::GRADIENT_INSET) / span).clamp(0.0, 1.0);
+                let (main, sub) = (e.colour(), e.sub_colour());
+                let Some(craftstudiopaint_engine::optools::OpSettings::Gradient(g)) = e.tools_mut().op_mut() else {
+                    return;
+                };
+                match self.bar_grab {
+                    None => {
+                        let i = g.grab_node(t, palettes::GRADIENT_INSET / span, main, sub);
+                        self.bar_grab = Some(Some(i));
+                    }
+                    Some(Some(i)) if gone && g.delete_node(i) => self.bar_grab = Some(None),
+                    Some(Some(i)) => g.move_node(i, t),
+                    Some(None) => {}
+                }
+            }
             SliderId::Prop(item) => {
                 if let Some(row) = panels::find_row(e, item)
                     && let Control::Slider { min, max, step, log, .. } = row.control
@@ -3610,6 +3636,7 @@ impl Ui {
 
     /// A slider let go.
     fn drag_done(&mut self, _e: &mut Editor) {
+        self.bar_grab = None;
         if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
             a.grab = None;
         }

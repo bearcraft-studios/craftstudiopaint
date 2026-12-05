@@ -143,6 +143,10 @@ pub enum Control {
     },
     /// A gradient's look: its colours along it (`0xAARRGGBB`, evenly spaced).
     Gradient {
+        /// Its nodes' places (0..1) and colours (`0xAARRGGBB`), and the chosen one.
+        places: Vec<f32>,
+        node_colours: Vec<u32>,
+        chosen: u32,
         colours: Vec<u32>,
     },
     /// Colour swatches (`0xRRGGBB`), one chosen.
@@ -576,14 +580,16 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     PropertyRow::new(id, "Anti-aliasing", Control::Toggle { on: f.anti_aliasing })
                 }
                 (OpSettings::Gradient(g), op::GRADIENT) => {
-                    let grad = g.gradient(e.colour(), e.sub_colour(), (0.0, 0.0), (1.0, 0.0));
-                    let colours = (0..16)
-                        .map(|i| {
-                            let c = grad.colour_at(i as f32 / 15.0);
-                            ((c.a.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | c.rgb_hex()
-                        })
-                        .collect();
-                    PropertyRow::new(id, "", Control::Gradient { colours })
+                    let (main, sub) = (e.colour(), e.sub_colour());
+                    let grad = g.gradient(main, sub, (0.0, 0.0), (1.0, 0.0));
+                    let argb = |c: craftstudiopaint_engine::colour::Rgba| {
+                        ((c.a.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | c.rgb_hex()
+                    };
+                    let colours = (0..64).map(|i| argb(grad.colour_at(i as f32 / 63.0))).collect();
+                    let places = g.nodes.iter().map(|n| n.at).collect();
+                    let node_colours = g.nodes.iter().map(|n| argb(n.resolve(main, sub))).collect();
+                    let chosen = u32::try_from(g.node).unwrap_or(0);
+                    PropertyRow::new(id, "", Control::Gradient { colours, places, node_colours, chosen })
                 }
                 (OpSettings::Gradient(g), op::SHAPE) => PropertyRow::new(
                     id,

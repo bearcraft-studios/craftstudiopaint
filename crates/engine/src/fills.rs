@@ -159,7 +159,7 @@ impl Gradient {
                 && t <= b.at
             {
                 let span = (b.at - a.at).max(1e-6);
-                return a.colour.lerp(b.colour, ((t - a.at) / span).clamp(0.0, 1.0));
+                return mix_weighted(a.colour, b.colour, ((t - a.at) / span).clamp(0.0, 1.0));
             }
         }
         last.colour
@@ -384,9 +384,45 @@ impl Expression {
     }
 }
 
+/// `a` to `b` by `t`, the colours weighted by their opacity (a clear end's colour doesn't tint the
+/// way to it; measured).
+fn mix_weighted(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let alpha = a.a + (b.a - a.a) * t;
+    if alpha <= 1e-6 {
+        return a.lerp(b, t);
+    }
+    let m = |x: f32, y: f32| (x * a.a + (y * b.a - x * a.a) * t) / alpha;
+    Rgba::new(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), alpha)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_mix_weighted_by_opacity() {
+        // black to clear white: half way is still black, at half opacity (measured)
+        let stops = vec![
+            GradientStop { at: 0.0, colour: Rgba::BLACK },
+            GradientStop { at: 1.0, colour: Rgba::WHITE.with_alpha(0.0) },
+        ];
+        let g = Gradient {
+            stops,
+            start: (0.0, 0.0),
+            end: (1.0, 0.0),
+            shape: GradientShape::Line,
+            edge: GradientEdge::Extend,
+        };
+        let c = g.colour_at(0.5);
+        assert!(c.r < 1e-4 && (c.a - 0.5).abs() < 1e-4, "{c:?}");
+        // two opaque colours mix plainly
+        let red_blue = vec![
+            GradientStop { at: 0.0, colour: Rgba::new(1.0, 0.0, 0.0, 1.0) },
+            GradientStop { at: 1.0, colour: Rgba::new(0.0, 0.0, 1.0, 1.0) },
+        ];
+        let c = Gradient { stops: red_blue, ..g }.colour_at(0.25);
+        assert!((c.r - 0.75).abs() < 1e-4 && (c.b - 0.25).abs() < 1e-4 && c.a == 1.0, "{c:?}");
+    }
 
     fn bytes(p: Px) -> [u8; 4] {
         p.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
