@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
 
+pub(crate) mod stroke_lag;
+
 /// This run's log file, in the folder the app names.
 pub const LOG_FILE: &str = "craftstudiopaint.log";
 /// The run before's.
@@ -183,6 +185,11 @@ pub(crate) fn date(unix_ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// A number of milliseconds as the log says them: tenths under 10, whole from there.
+pub(crate) fn short(ms: f64) -> String {
+    if ms < 9.95 { format!("{ms:.1}") } else { format!("{ms:.0}") }
+}
+
 /// Writes `text` into the log (information, under `target`); the tests read it back from this
 /// thread's list.
 pub(crate) fn tell(target: &str, text: &str) {
@@ -195,6 +202,12 @@ pub(crate) fn tell(target: &str, text: &str) {
 thread_local! {
     /// What [`tell`] wrote on this thread (tests).
     static TOLD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What [`tell`] wrote on this thread since the last call (tests).
+#[cfg(test)]
+pub(crate) fn told() -> Vec<String> {
+    TOLD.with(|t| std::mem::take(&mut *t.borrow_mut()))
 }
 
 /// Keeps the log in a file in `dir` (a folder of the app's own) as well, from now on, the run
@@ -403,6 +416,7 @@ mod tests {
         assert_eq!(clock(86_400_000 + 50_827_250), "14:07:07.250");
         assert_eq!(date(1_796_256_000_000), "2026-12-03");
         assert_eq!(date(951_782_400_000), "2000-02-29");
+        assert_eq!((short(9.24), short(9.96), short(31.4)), ("9.2".to_owned(), "10".to_owned(), "31".to_owned()));
     }
 
     #[test]

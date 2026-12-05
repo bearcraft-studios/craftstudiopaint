@@ -166,11 +166,62 @@ pub(crate) struct Shared {
     pub(crate) state: Mutex<State>,
     pub(crate) wake: Condvar,
     started: Instant,
+    /// The stroke under way's lag, for its log line (taken after `state`, never before).
+    pub(crate) lag: Mutex<applog::stroke_lag::StrokeLag>,
 }
 
 impl Shared {
     fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
+    }
+
+    /// A frame of the canvas is gathered (call with `state` held): the stroke's samples taken in
+    /// so far are the ones it shows.
+    pub(crate) fn frame_gathered(&self) {
+        self.lag.lock().gathered(self.now());
+    }
+
+    /// The frame gathered last is shown (presented): the stroke's lag takes it in, and a stroke
+    /// that ended waiting on it is told.
+    pub(crate) fn frame_shown(&self) {
+        let words = self.lag.lock().shown(self.now());
+        if let Some(w) = words {
+            applog::tell("stroke", &w);
+        }
+    }
+
+    /// Watches the stroke's lag round a pointer event that arrived at `arrived` (call with the
+    /// state held, after the event was handled; `was`: whether a stroke was under way before).
+    fn watch_stroke(&self, st: &State, ev: &PointerEvent, was: bool, arrived: f64) {
+        let now_on = st.editor.stroking();
+        if !was && !now_on {
+            return;
+        }
+        let stamps = craftstudiopaint_engine::paint::stamps_time();
+        let mut lag = self.lag.lock();
+        let mut told = Vec::new();
+        if !was {
+            let kind = match ev.kind {
+                PointerKind::Pen => "pen",
+                PointerKind::Mouse => "mouse",
+                PointerKind::Touch => "finger",
+            };
+            let tools = st.editor.tools();
+            let about = format!(
+                "{kind}, \u{201c}{}\u{201d} at {} px",
+                tools.sub_tool().name,
+                applog::short(f64::from(tools.settings().size_px()))
+            );
+            told.extend(lag.began(ev.id, about, arrived, stamps));
+        }
+        lag.taken(ev.id, arrived);
+        if !now_on {
+            told.extend(lag.ended(self.now(), stamps));
+        }
+        drop(lag);
+        for w in told {
+            applog::tell("stroke", &w);
+        }
     }
 }
 
@@ -220,8 +271,15 @@ impl Session {
     ) -> wgpu::CommandBuffer {
         let mut st = self.shared.state.lock();
         st.editor.flush();
+        self.shared.frame_gathered();
         let surround = st.ui.theme().colours().surround;
         draw(&st.editor, surround, renderer, device, queue, target, size)
+    }
+
+    /// The frame [`Session::render`] drew the canvas for was presented (the desktop app, after
+    /// presenting): the stroke's log line takes it in.
+    pub fn frame_shown(&self) {
+        self.shared.frame_shown();
     }
 
     /// Runs `f` on the interface and the editor (the desktop's headless snapshot and tests).
@@ -303,7 +361,12 @@ impl Session {
             sub_tool_files: std::collections::HashMap::new(),
         };
         Arc::new(Session {
-            shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
+            shared: Arc::new(Shared {
+                state: Mutex::new(state),
+                wake: Condvar::new(),
+                started: Instant::now(),
+                lag: Mutex::default(),
+            }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
         })
@@ -369,11 +432,16 @@ impl Session {
 
     /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas.
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
+        let arrived = self.shared.now();
         self.with(|st| {
-            if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
-                return None;
-            }
-            st.touches.handle(&mut st.editor, event)
+            let was = st.editor.stroking();
+            let out = if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
+                None
+            } else {
+                st.touches.handle(&mut st.editor, event)
+            };
+            self.shared.watch_stroke(st, &event, was, arrived);
+            out
         })
     }
 
