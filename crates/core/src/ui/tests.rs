@@ -3407,3 +3407,19 @@ fn the_tools_page_check_lets_a_double_press_finish_a_shape() {
     r.click(Hit::Act(Action::DialogCancel));
     assert!(!r.e.prefs().double_press_shape);
 }
+
+#[test]
+fn the_tools_page_sets_the_temporary_tool_switch() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::TOOLS_PAGE)));
+    // measured: on, 500 ms
+    let ms = FieldId::Pref(super::dialog::PREF_TOOL_HOLD_MS);
+    assert_eq!(r.ui.dialog.as_ref().map(|d| d.field(ms)).as_deref(), Some("500"));
+    r.click(Hit::Field(ms));
+    r.ui.set_field_text(&mut r.e, "750 ms".into());
+    r.ui.field_done(&mut r.e, true);
+    r.click(Hit::Toggle(ToggleId::Pref(super::dialog::PREF_TOOL_HOLD)));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!((r.e.prefs().tool_hold, r.e.prefs().tool_hold_ms), (false, 750));
+}

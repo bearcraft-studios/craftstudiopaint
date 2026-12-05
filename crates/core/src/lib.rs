@@ -570,11 +570,13 @@ impl Session {
     /// A key pressed (a tool's letter, or see [`commands::shortcut`] for the names); true when it
     /// did something.
     pub fn key(&self, key: String, ctrl: bool, shift: bool, alt: bool) -> bool {
+        let now = self.shared.now();
         self.with(|st| {
             if st.ui.key(&mut st.editor, &mut st.touches, &key, ctrl, shift, alt) {
                 return true;
             }
-            if commands::tool_key(&mut st.editor, &key, ctrl, shift, alt) {
+            let held = &mut st.touches.tool_hold;
+            if commands::tool_key_down(&mut st.editor, held, &key, (ctrl, shift, alt), now) {
                 st.ui.follow_tool(&st.editor, &mut st.touches);
                 return true;
             }
@@ -585,6 +587,19 @@ impl Session {
                 }
                 None => false,
             }
+        })
+    }
+
+    /// A key let go (named as [`Session::key`] names them); true when it changed something (a
+    /// tool held for a moment gives back the one before).
+    pub fn key_up(&self, key: String) -> bool {
+        let now = self.shared.now();
+        self.with(|st| {
+            if commands::tool_key_up(&mut st.editor, &mut st.touches.tool_hold, &key, now) {
+                st.ui.follow_tool(&st.editor, &mut st.touches);
+                return true;
+            }
+            false
         })
     }
 
@@ -1340,6 +1355,25 @@ mod tests {
         assert_eq!((t.colour, t.sub_colour), (0x000000, 0xFFFFFF));
         assert!(!t.can_undo && !t.can_redo && !t.flipped);
         assert_eq!(app_name(), "Craft Studio Paint");
+    }
+
+    #[test]
+    fn a_tool_key_let_go_after_the_hold_time_gives_back_the_tool_before() {
+        let s = Session::new();
+        let tool = |s: &Session| s.tool_state().tool;
+        // let go at once: the switch stays (measured hold time 500 ms)
+        assert!(s.key("J".into(), false, false, false));
+        assert_eq!(tool(&s), "Blend");
+        assert!(!s.key_up("J".into()));
+        assert_eq!(tool(&s), "Blend");
+        // with no hold time, any let-go gives the tool back; the key's repeats are taken
+        s.with_editor(|e| e.set_prefs(crate::prefs::Prefs { tool_hold_ms: 0, ..e.prefs().clone() }));
+        assert!(s.key("P".into(), false, false, false));
+        let held = tool(&s);
+        assert!(s.key("P".into(), false, false, false));
+        assert_eq!(tool(&s), held);
+        assert!(s.key_up("p".into()));
+        assert_eq!(tool(&s), "Blend");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list, the undo levels, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
+//! page's rotate step and scale list, the undo levels, the temporary tool switch, a shape finished by a double press, the PNG compression level, copy naming, new folders in Through, the frame
 //! border's gutters, the mask's colour, opacity and check, a transform finished by a double press) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
@@ -202,9 +202,8 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
 /// Tools (scrolls 458 px).
 pub(super) const TOOLS: &[P] = &[
     P::Group(228.0, 71.0, 948.0, 203.0, "Temporary tool switch"),
-    P::Check(243.0, 110.0, true, "Hold a shortcut key down to switch tools for a moment"),
+    // its check and hold time are drawn live by the dialog
     P::Label(692.0, 161.5, "Hold time before the tool switches:"),
-    P::Field(723.0, 143.0, 98.0, 37.0, "500"),
     P::Text(842.0, 161.5, ">"),
     P::Text(873.0, 161.5, "ms"),
     P::Group(228.0, 229.0, 948.0, 422.0, "Options"),

@@ -314,7 +314,8 @@ fn key_name(key: egui::Key) -> Option<&'static str> {
     })
 }
 
-/// Hands the keys to the core: the ones held (they change what the pen does) and each press.
+/// Hands the keys to the core: the ones held (they change what the pen does), each press and each
+/// let-go.
 fn keys(ui: &mut Ui, session: &Session, state: &mut UiState) {
     let (held, events) = ui.input(|i| {
         let held = HeldKeys {
@@ -330,10 +331,14 @@ fn keys(ui: &mut Ui, session: &Session, state: &mut UiState) {
         session.set_held_keys(held);
     }
     for event in events {
-        if let egui::Event::Key { key, pressed: true, modifiers, .. } = event
+        if let egui::Event::Key { key, pressed, modifiers, .. } = event
             && let Some(name) = key_name(key)
         {
-            session.key(name.to_owned(), modifiers.ctrl || modifiers.command, modifiers.shift, modifiers.alt);
+            if pressed {
+                session.key(name.to_owned(), modifiers.ctrl || modifiers.command, modifiers.shift, modifiers.alt);
+            } else {
+                session.key_up(name.to_owned());
+            }
         }
     }
 }

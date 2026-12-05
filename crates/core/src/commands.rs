@@ -91,6 +91,53 @@ pub fn tool_key(e: &mut Editor, key: &str, ctrl: bool, shift: bool, alt: bool) -
     true
 }
 
+/// A tool's key held down: the key, the tool in hand before it (its place in the tool list) and
+/// when it went down (seconds).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolHold {
+    pub key: char,
+    pub was: usize,
+    pub since: f64,
+}
+
+/// A tool's key pressed at `now` (seconds): the tool switched as [`tool_key`] does and the press
+/// kept in `hold` while the key is down; the key already held pressed again (the system
+/// repeating it) is taken and does nothing more. True when the key was a tool's.
+pub fn tool_key_down(
+    e: &mut Editor,
+    hold: &mut Option<ToolHold>,
+    key: &str,
+    (ctrl, shift, alt): (bool, bool, bool),
+    now: f64,
+) -> bool {
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    let c = c.to_ascii_uppercase();
+    if !ctrl && !shift && !alt && hold.is_some_and(|h| h.key == c) {
+        return true;
+    }
+    let was = e.tools().current();
+    if !tool_key(e, key, ctrl, shift, alt) {
+        return false;
+    }
+    *hold = Some(ToolHold { key: c, was, since: now });
+    true
+}
+
+/// A key let go at `now` (seconds): the tool key held, held at least the preferences' hold time
+/// with the temporary switch on, gives back the tool in hand before it. True when it did.
+pub fn tool_key_up(e: &mut Editor, hold: &mut Option<ToolHold>, key: &str, now: f64) -> bool {
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    let Some(h) = hold.filter(|h| h.key == c.to_ascii_uppercase()) else { return false };
+    *hold = None;
+    let p = e.prefs();
+    if !p.tool_hold || now - h.since < f64::from(p.tool_hold_ms) / 1000.0 {
+        return false;
+    }
+    e.tools_mut().select_tool(h.was)
+}
+
 /// The command a key gives by default, if any. `key` is the key's name as the interfaces send it:
 /// a letter or digit as itself ("Z", "0"), else "Plus" (the number pad's), "Minus", "Semicolon",
 /// "BracketLeft", "BracketRight", "Caret", "At". Ctrl stands for Command on a Mac.
@@ -143,6 +190,41 @@ mod tests {
         assert_eq!(shortcut("Minus", true, false, false), Some(Command::ZoomOut));
         assert_eq!(shortcut("Z", false, false, false), None);
         assert_eq!(shortcut("Q", true, true, true), None);
+    }
+
+    #[test]
+    fn a_tool_key_held_switches_for_a_moment_and_a_tap_for_good() {
+        let mut e = editor();
+        let mut hold = None;
+        let plain = (false, false, false);
+        let name = |e: &Editor| e.tools().tool().map(|t| t.name.clone()).unwrap_or_default();
+        assert!(run(&mut e, Command::Eraser));
+        // a tap (shorter than the 500 ms measured): the pen stays in hand
+        assert!(tool_key_down(&mut e, &mut hold, "p", plain, 10.0));
+        assert_eq!(name(&e), "Pen");
+        assert!(!tool_key_up(&mut e, &mut hold, "p", 10.3));
+        assert_eq!((name(&e), hold), ("Pen".to_owned(), None));
+        // held: the key's repeats don't go round its tools; let go, the pen comes back
+        assert!(tool_key_down(&mut e, &mut hold, "J", plain, 20.0));
+        assert!(tool_key_down(&mut e, &mut hold, "J", plain, 20.5));
+        assert_eq!(name(&e), "Blend");
+        assert!(!tool_key_up(&mut e, &mut hold, "E", 20.9));
+        assert!(tool_key_up(&mut e, &mut hold, "J", 21.0));
+        assert_eq!((name(&e), hold), ("Pen".to_owned(), None));
+        // the switch turned off, or a longer hold time: it stays
+        e.set_prefs(crate::prefs::Prefs { tool_hold: false, ..e.prefs().clone() });
+        assert!(tool_key_down(&mut e, &mut hold, "J", plain, 30.0));
+        assert!(!tool_key_up(&mut e, &mut hold, "J", 35.0));
+        assert_eq!(name(&e), "Blend");
+        e.set_prefs(crate::prefs::Prefs { tool_hold: true, tool_hold_ms: 2000, ..e.prefs().clone() });
+        assert!(tool_key_down(&mut e, &mut hold, "P", plain, 40.0));
+        let held = name(&e);
+        assert_ne!(held, "Blend");
+        assert!(!tool_key_up(&mut e, &mut hold, "P", 41.5));
+        assert_eq!(name(&e), held);
+        // keys with Ctrl and other keys aren't tools'
+        assert!(!tool_key_down(&mut e, &mut hold, "P", (true, false, false), 50.0));
+        assert!(!tool_key_down(&mut e, &mut hold, "Plus", plain, 50.0) && hold.is_none());
     }
 
     #[test]

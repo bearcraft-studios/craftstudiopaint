@@ -909,6 +909,7 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_SCALE)) => live.scale_text.clone(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_UNDO_LEVELS)) => live.prefs.undo_levels.to_string(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_MASK_OPACITY)) => live.prefs.mask_opacity.to_string(),
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_TOOL_HOLD_MS)) => live.prefs.tool_hold_ms.to_string(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_VERTICAL_GUTTER)) => {
                 format!("{:.2}", live.prefs.vertical_gutter)
             }
@@ -1110,6 +1111,13 @@ impl Dialog {
                         live.prefs.mask_opacity = crate::prefs::mask_opacity(n.round().max(0.0) as u64);
                     }
                 }
+                PREF_TOOL_HOLD_MS => {
+                    if let Ok(n) = text.trim().trim_end_matches("ms").trim().parse::<f64>()
+                        && n.is_finite()
+                    {
+                        live.prefs.tool_hold_ms = crate::prefs::tool_hold_ms(n.round().max(0.0) as u64);
+                    }
+                }
                 PREF_VERTICAL_GUTTER | PREF_HORIZONTAL_GUTTER => {
                     let typed = text.trim().replace(',', ".").parse::<f32>().ok().and_then(crate::prefs::gutter);
                     if let Some(g) = typed {
@@ -1173,6 +1181,9 @@ impl Dialog {
             (Dialog::NewCanvas(n), ToggleId::DialogPaper) => n.paper = !n.paper,
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_FOLDERS_THROUGH)) => {
                 live.prefs.folders_through = !live.prefs.folders_through;
+            }
+            (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_TOOL_HOLD)) => {
+                live.prefs.tool_hold = !live.prefs.tool_hold;
             }
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_DOUBLE_PRESS_SHAPE)) => {
                 live.prefs.double_press_shape = !live.prefs.double_press_shape;
@@ -2672,6 +2683,10 @@ pub const PREF_MASK_SHOWN: u8 = 2;
 pub const TOOLS_PAGE: u8 = 0;
 /// The Preferences' checks: Tools › Figure › a double click or tap finishes a shape.
 pub const PREF_DOUBLE_PRESS_SHAPE: u8 = 3;
+/// The Preferences' checks: Tools › the temporary tool switch.
+pub const PREF_TOOL_HOLD: u8 = 4;
+/// The Preferences' temporary tool switch's hold time (Tools).
+pub const PREF_TOOL_HOLD_MS: u8 = 6;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
@@ -2808,6 +2823,11 @@ pub(super) fn preferences(
         pref_box(out, b, live.prefs.undo_levels.to_string(), FieldId::Pref(PREF_UNDO_LEVELS), field, th);
     }
     if page == TOOLS_PAGE {
+        let on = live.prefs.tool_hold;
+        let id = Some(ToggleId::Pref(PREF_TOOL_HOLD));
+        check(out, 243.0, 110.0 - offset, on, "Hold a shortcut key down to switch tools for a moment", id);
+        let b = at(723.0, 143.0 - offset, 98.0, 37.0);
+        pref_box(out, b, live.prefs.tool_hold_ms.to_string(), FieldId::Pref(PREF_TOOL_HOLD_MS), field, th);
         let on = live.prefs.double_press_shape;
         let id = Some(ToggleId::Pref(PREF_DOUBLE_PRESS_SHAPE));
         check(out, 243.0, 883.0 - offset, on, "Finish a shape with a double click or double tap", id);

@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A hardware keyboard: the keys held (they change what the pen does) and each press. */
+    /** A hardware keyboard: the keys held (they change what the pen does), each press and let-go. */
     // Activity's own public method; androidx's ComponentActivity only marks its override restricted
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -72,6 +72,13 @@ class MainActivity : ComponentActivity() {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val name = Input.keyName(event.keyCode)
             if (name != null && vm.session.key(name, now.ctrl, now.shift, now.alt)) {
+                vm.changed()
+                return true
+            }
+        }
+        if (event.action == KeyEvent.ACTION_UP) {
+            val name = Input.keyName(event.keyCode)
+            if (name != null && vm.session.keyUp(name)) {
                 vm.changed()
                 return true
             }

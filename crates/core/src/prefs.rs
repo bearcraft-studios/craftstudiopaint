@@ -15,6 +15,9 @@ pub const UNDO_RANGE: (u32, u32) = (1, 999);
 pub const MAX_ZOOM_LIST: usize = 64;
 /// The frame border gutters' range, pixels (ours, as the division tool's own rows).
 pub const GUTTER_RANGE: (f32, f32) = (0.0, 1000.0);
+/// The temporary tool switch's hold time's range, milliseconds (ours: the field's own isn't
+/// measured).
+pub const TOOL_HOLD_RANGE: (u32, u32) = (0, 5000);
 /// The masked area's opacity's range, percent (ours: the field's own isn't measured).
 pub const MASK_OPACITY_RANGE: (u32, u32) = (0, 100);
 
@@ -107,6 +110,11 @@ pub struct Prefs {
     pub folders_through: bool,
     /// Command › a double click or double tap on the canvas finishes a transform (keeps it).
     pub double_press_finish: bool,
+    /// Tools › Temporary tool switch: a tool's key held down at least `tool_hold_ms`
+    /// milliseconds switches to its tool only while it is held (the tool before comes back when
+    /// it is let go); a shorter press switches for good.
+    pub tool_hold: bool,
+    pub tool_hold_ms: u32,
     /// Tools › Figure: a double click or double tap (a press on the last point) finishes a line
     /// pressed out point by point (the figures' and rulers' curves, polylines and Bézier
     /// curves, polyline frames); else Enter does (or a polyline frame's first corner).
@@ -134,6 +142,8 @@ impl Default for Prefs {
             folders_through: false,
             double_press_finish: false,
             double_press_shape: true,
+            tool_hold: true,
+            tool_hold_ms: 500,
             vertical_gutter: 20.0,
             horizontal_gutter: 50.0,
             mask_colour: 0x00_00FF,
@@ -142,6 +152,11 @@ impl Default for Prefs {
             copy_naming: CopyNaming::Copy,
         }
     }
+}
+
+/// The temporary tool switch's hold time kept in its range.
+pub fn tool_hold_ms(ms: u64) -> u32 {
+    ms.clamp(u64::from(TOOL_HOLD_RANGE.0), u64::from(TOOL_HOLD_RANGE.1)) as u32
 }
 
 /// The masked area's opacity kept in its range.
@@ -202,6 +217,8 @@ impl Prefs {
             "foldersThrough": self.folders_through,
             "doublePressFinish": self.double_press_finish,
             "doublePressShape": self.double_press_shape,
+            "toolHold": self.tool_hold,
+            "toolHoldMs": self.tool_hold_ms,
             "verticalGutter": self.vertical_gutter,
             "horizontalGutter": self.horizontal_gutter,
             "maskColour": self.mask_colour,
@@ -236,6 +253,12 @@ impl Prefs {
         }
         if let Some(on) = m.get("doublePressShape").and_then(Value::as_bool) {
             p.double_press_shape = on;
+        }
+        if let Some(on) = m.get("toolHold").and_then(Value::as_bool) {
+            p.tool_hold = on;
+        }
+        if let Some(ms) = m.get("toolHoldMs").and_then(Value::as_u64) {
+            p.tool_hold_ms = tool_hold_ms(ms);
         }
         if let Some(g) = m.get("verticalGutter").and_then(Value::as_f64).and_then(|g| gutter(g as f32)) {
             p.vertical_gutter = g;
@@ -272,6 +295,7 @@ mod tests {
         assert!(!p.folders_through);
         assert!(!p.double_press_finish);
         assert!(p.double_press_shape);
+        assert_eq!((p.tool_hold, p.tool_hold_ms), (true, 500));
         assert_eq!((p.vertical_gutter, p.horizontal_gutter), (20.0, 50.0));
         assert_eq!((p.mask_colour, p.mask_opacity, p.mask_shown_on_make), (0x0000FF, 30, false));
         assert_eq!((p.copy_naming, COPY_NAMINGS[0]), (CopyNaming::Copy, "\"  \" Copy"));
@@ -292,6 +316,8 @@ mod tests {
             folders_through: true,
             double_press_finish: true,
             double_press_shape: false,
+            tool_hold: false,
+            tool_hold_ms: 1200,
             vertical_gutter: 12.5,
             horizontal_gutter: 0.0,
             mask_colour: 0xFF8000,
@@ -318,6 +344,7 @@ mod tests {
         let m = Prefs::from_json(&json!({ "maskColour": 0x1_000000, "maskOpacity": 400 }));
         assert_eq!((m.mask_colour, m.mask_opacity), (0x0000FF, 100));
         assert_eq!(Prefs::from_json(&json!({ "copyNaming": 9 })).copy_naming, CopyNaming::Copy);
+        assert_eq!(Prefs::from_json(&json!({ "toolHoldMs": 99_999 })).tool_hold_ms, 5000);
     }
 
     #[test]

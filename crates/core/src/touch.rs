@@ -205,6 +205,8 @@ pub struct Touches {
     pub keys: HeldKeys,
     pub settings: GestureSettings,
     pub mode: ToolMode,
+    /// A tool's key held down (the temporary tool switch).
+    pub tool_hold: Option<crate::commands::ToolHold>,
 }
 
 impl Touches {
