@@ -3184,6 +3184,46 @@ fn the_undo_levels_set_how_many_steps_can_be_undone() {
 }
 
 #[test]
+fn change_layer_name_opens_with_the_name_and_renames_in_one_step() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let id = r.e.layer();
+    let was = r.e.document().layer(id).map(|l| l.name.clone()).unwrap_or_default();
+    // the Layer menu's Layer Settings line, no longer greyed
+    let items = menus::items(4, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());
+    let settings = items.iter().find(|i| i.label == "Layer Settings").expect("Layer Settings");
+    let line = settings.sub.iter().find(|i| i.label == "Change Layer Name...").expect("its line");
+    assert!(line.enabled && line.action == Some(Action::LayerName));
+    r.ui.act(&mut r.e, &mut r.t, Action::LayerName);
+    // measured: 564 × 153 px at 150 %, the field holding the layer's name
+    let d = r.ui.dialog.as_ref().expect("the dialog");
+    assert_eq!(d.title(), "Change Layer Name");
+    let (w, h) = d.size();
+    assert!((w - 376.0).abs() < 0.01 && (h - 102.0).abs() < 0.01, "{w} {h}");
+    assert_eq!(r.ui.field.as_ref().map(|(id, t)| (*id, t.clone())), Some((FieldId::DialogName, was.clone())));
+    assert!(r.find(Hit::Act(Action::DialogOk)).is_some() && r.find(Hit::Act(Action::DialogCancel)).is_some());
+    // Cancel keeps the name
+    r.ui.set_field_text(&mut r.e, "Ink".to_owned());
+    r.ui.field_done(&mut r.e, true);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    assert_eq!(r.e.document().layer(id).map(|l| l.name.clone()), Some(was.clone()));
+    // OK renames it: one undo step, undone the old name is back
+    let steps = r.e.history_names().0.len();
+    r.ui.act(&mut r.e, &mut r.t, Action::LayerName);
+    r.ui.set_field_text(&mut r.e, "Ink".to_owned());
+    r.ui.field_done(&mut r.e, true);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.e.document().layer(id).map(|l| l.name.as_str()), Some("Ink"));
+    assert_eq!(r.e.history_names().0.len(), steps + 1);
+    assert_eq!(r.e.history_names().0.last().map(String::as_str), Some("Change Layer Name"));
+    r.e.undo();
+    assert_eq!(r.e.document().layer(id).map(|l| l.name.clone()), Some(was.clone()));
+    // an empty name or the same one changes nothing
+    assert!(!r.e.rename_layer("  "));
+    assert!(!r.e.rename_layer(&was));
+}
+
+#[test]
 fn the_layer_menu_hides_the_visible_draft_layers_between_its_lines() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let items = menus::items(4, &r.e, LayoutKind::Desktop, true, &menus::FileInfo::default());

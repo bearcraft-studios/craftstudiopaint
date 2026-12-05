@@ -335,6 +335,18 @@ impl Editor {
         !self.drafts_hidden.is_empty()
     }
 
+    /// Layer › Layer Settings › Change Layer Name...: the chosen layer called `name` (measured: one
+    /// undo step). False when the name is the same or empty (ours: an empty name keeps the old one).
+    pub fn rename_layer(&mut self, name: &str) -> bool {
+        let id = self.layer;
+        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+        if name.trim().is_empty() || self.document.layer(id).is_none_or(|l| l.name == name) {
+            return false;
+        }
+        self.name_step("Change Layer Name");
+        self.edit_document(None, move |e| e.document.layer_mut(id).map(|l| l.name = name).is_some())
+    }
+
     /// Layer › Delete layers › Empty layers (`empty`: those with nothing on them) or Hidden layers
     /// (those not shown); the last raster layer stays.
     pub fn delete_layers(&mut self, empty: bool) -> bool {

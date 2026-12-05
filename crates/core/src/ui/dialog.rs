@@ -197,6 +197,8 @@ pub enum Dialog {
     ExportSettings(Box<ExportSettings>),
     /// Layer › Convert Layer.
     ConvertLayer(ConvertLayer),
+    /// Layer › Layer Settings › Change Layer Name: the name typed.
+    LayerName(String),
     /// File › Export multiple pages: where, which format, the files' names.
     BatchExport(Box<super::batch::BatchExport>),
     /// A PDF's document information, page layout and compression, after its settings.
@@ -922,6 +924,7 @@ impl Dialog {
                     .map_or(String::new(), |s| (*s).clone())
             }
             (Dialog::ConvertLayer(c), FieldId::DialogName) => c.name.clone(),
+            (Dialog::LayerName(n), FieldId::DialogName) => n.clone(),
             (Dialog::ConvertLayer(c), FieldId::Adjust(i)) => c.vector_open.map_or(String::new(), |v| {
                 let n = [v.max_width, v.correction, v.threshold].get(usize::from(i)).copied().unwrap_or(0.0);
                 format!("{n}")
@@ -980,6 +983,10 @@ impl Dialog {
         }
         if let (Dialog::ConvertLayer(c), FieldId::DialogName) = (&mut *self, id) {
             c.name = text.chars().filter(|c| !c.is_control()).take(256).collect();
+            return;
+        }
+        if let (Dialog::LayerName(n), FieldId::DialogName) = (&mut *self, id) {
+            *n = text.chars().filter(|c| !c.is_control()).take(256).collect();
             return;
         }
         if let (Dialog::ConvertLayer(c), FieldId::Adjust(i)) = (&mut *self, id) {
@@ -1352,6 +1359,7 @@ impl Dialog {
             Dialog::ExportSettings(x) => x.title(),
             Dialog::ConvertLayer(c) if c.vector_open.is_some() => "Vector layer conversion",
             Dialog::ConvertLayer(_) => "Convert Layer",
+            Dialog::LayerName(_) => "Change Layer Name",
             Dialog::BatchExport(_) => "Batch export",
             Dialog::PdfInfo(_) => "Export PDF format",
             Dialog::ExportPreview(_) => "Export preview",
@@ -1365,7 +1373,7 @@ impl Dialog {
     }
 
     /// Its size, units (its title bar included).
-    fn size(&self) -> (f32, f32) {
+    pub(crate) fn size(&self) -> (f32, f32) {
         match self {
             // measured: 1006 x 1066 px at 150 % (its title bar included)
             Dialog::NewCanvas(_) => (1006.0 / 1.5, 1066.0 / 1.5),
@@ -1419,6 +1427,8 @@ impl Dialog {
             // measured: 554 x 347 px at 150 %
             Dialog::ConvertLayer(c) if c.vector_open.is_some() => (554.0 / 1.5, 347.0 / 1.5),
             Dialog::ConvertLayer(_) => (680.0 / 1.5, 394.0 / 1.5),
+            // measured: 564 × 153 px at 150 % (its frame and title bar included)
+            Dialog::LayerName(_) => (564.0 / 1.5, 153.0 / 1.5),
         }
     }
 
@@ -1745,6 +1755,16 @@ impl Dialog {
                     ChoiceId::AdjustList(VECTOR_AA_LIST),
                 );
                 number(out, 5.0 + 4.0 / 30.0, "Density threshold:", 2, None, v.threshold);
+            }
+            Dialog::LayerName(name) => {
+                // measured (px at 150 % from the window's top left): the field 300 × 38 at (101, 51)
+                // with "Name:" before it; OK 120 × 38 at (423, 51), Cancel under it at (423, 96)
+                let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x / 1.5, r.y + y / 1.5, w / 1.5, h / 1.5);
+                let field_box = at(101.0, 51.0, 300.0, 38.0);
+                out.text(at(12.0, 51.0, 80.0, 38.0), "Name:", TEXT, th.text, Align::Right);
+                value_box(out, field_box, name.clone(), FieldId::DialogName);
+                button(out, at(423.0, 51.0, 120.0, 38.0), "OK", Action::DialogOk, true);
+                button(out, at(423.0, 96.0, 120.0, 38.0), "Cancel", Action::DialogCancel, false);
             }
             Dialog::ConvertLayer(c) => {
                 // measured: Name, Type, Expression color, Blending Mode, Vector settings (greyed

@@ -246,6 +246,8 @@ pub enum Action {
     ExportToolGroup,
     /// Layer › Convert Layer...: its dialog.
     ConvertLayer,
+    /// Layer › Layer Settings › Change Layer Name...: its dialog.
+    LayerName,
     /// Convert Layer's "Vector settings...": the vector layer conversion's dialog over it.
     ConvertVectorSettings,
 }

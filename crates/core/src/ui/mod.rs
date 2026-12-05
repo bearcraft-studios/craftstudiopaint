@@ -2469,6 +2469,13 @@ impl Ui {
                     self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
                 }
             }
+            Action::LayerName => {
+                // measured: opens holding the chosen layer's name
+                if let Some(l) = e.document().layer(e.layer()) {
+                    self.dialog = Some(Dialog::LayerName(l.name.clone()));
+                    self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                }
+            }
             Action::ConvertVectorSettings => {
                 if let Some(Dialog::ConvertLayer(c)) = self.dialog.as_mut() {
                     c.vector_open = Some(c.vector);
@@ -2618,6 +2625,9 @@ impl Ui {
             }
             Dialog::Perspective { points, new_layer } => {
                 e.create_perspective(points, new_layer);
+            }
+            Dialog::LayerName(name) => {
+                e.rename_layer(&name);
             }
             Dialog::ConvertLayer(c) => {
                 if c.kind == 0 {

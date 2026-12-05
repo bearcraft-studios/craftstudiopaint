@@ -462,7 +462,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                         layer.is_some(),
                         flag(|l| l.visible),
                     ),
-                    off("Change Layer Name...", ""),
+                    item("Change Layer Name...", "", Action::LayerName, layer.is_some()),
                     sep(),
                     // measured: greyed while the layer has no palette colour
                     checked(
