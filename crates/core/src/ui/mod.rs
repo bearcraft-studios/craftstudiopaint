@@ -3965,13 +3965,15 @@ impl Ui {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }
-                // Register and Rename preset: the chosen preset's name ready for typing
+                // Register and Rename preset: the chosen preset's name ready for typing (measured:
+                // Register's new name all selected)
+                let register = id == ToggleId::LineTone(linetone::REGISTER);
                 if let Some(Dialog::LinesTones(d)) = self.dialog.as_mut()
                     && std::mem::take(&mut d.ask_name)
                 {
                     let id = FieldId::LineTone(linetone::PRESET_NAME);
                     self.field = Some((id, d.field(linetone::PRESET_NAME)));
-                    self.field_selected = None;
+                    self.field_selected = if register { self.field.clone() } else { None };
                 }
                 self.adjust_preview(e);
             }

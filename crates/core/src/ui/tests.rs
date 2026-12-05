@@ -3882,6 +3882,8 @@ fn register_readies_the_new_presets_name_and_confirm_keeps_it_past_cancel() {
     r.click(Hit::Toggle(ToggleId::LineTone(linetone::REGISTER)));
     let name = FieldId::LineTone(linetone::PRESET_NAME);
     assert_eq!(r.ui.field.as_ref().map(|f| (f.0, f.1.as_str())), Some((name, "Preset 1")));
+    // measured: the whole name selected, so typing replaces it
+    assert!(r.ui.field_selected.is_some() && r.ui.field_selected == r.ui.field);
     r.click(Hit::Toggle(ToggleId::LineTone(linetone::CONFIRM)));
     r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none());
