@@ -620,7 +620,7 @@ pub fn draw(out: &mut Out, r: R, d: &LinesTones, th: &Theme, field: Option<Field
     out.rect(at(23.0, 194.0, 630.0, 668.0), th.list);
     // ours, in our words (the measured line says the same)
     out.text(at(23.0, 871.0, 620.0, 24.0), "Holding Esc stops the preview.", TEXT, th.text, Align::Left);
-    let page = Page { out, r, th, field };
+    let page = Page { out, r, th, field, off: false };
     if d.tone_page { page.tone(d) } else { page.lines(d) }
 }
 
@@ -698,6 +698,8 @@ struct Page<'a> {
     r: R,
     th: &'a Theme,
     field: Option<FieldId>,
+    /// The rows drawn next are greyed (measured: dim labels, no value, no fill, not pressable).
+    off: bool,
 }
 
 impl Page<'_> {
@@ -709,7 +711,7 @@ impl Page<'_> {
     /// A group's heading at text middle `y` and its rule at `rule` to the page's right.
     fn heading(&mut self, y: f32, rule: f32, text: &str) {
         let t = self.at(33.0, y - 12.0, 300.0, 24.0);
-        self.out.text(t, text, TEXT, self.th.text, Align::Left);
+        self.out.text(t, text, TEXT, self.ink(), Align::Left);
         let x0 = t.x + super::build::text_width(text, TEXT) + 2.0;
         let y = self.at(0.0, rule, 0.0, 0.0).y;
         self.out.line(x0, y, self.at(640.0, 0.0, 0.0, 0.0).x, y, self.th.separator, 0.7);
@@ -717,12 +719,47 @@ impl Page<'_> {
 
     fn label(&mut self, y: f32, text: &str) {
         let t = self.at(56.0, y - 12.0, 240.0, 24.0);
-        self.out.text(t, text, TEXT, self.th.text, Align::Left);
+        self.out.text(t, text, TEXT, self.ink(), Align::Left);
+    }
+
+    /// A label's colour: greyed, dimmer than a disabled list's text (measured 121 against 218).
+    fn ink(&self) -> u32 {
+        if self.off { self.th.icon_dim } else { self.th.text }
     }
 
     fn checkbox(&mut self, x: f32, y: f32, on: bool, text: &str, id: u8) {
         let b = self.at(x, y, 0.0, 0.0);
-        super::adjust::checkbox(self.out, b.x, b.y, on, text, toggle(id), self.th);
+        if !self.off {
+            super::adjust::checkbox(self.out, b.x, b.y, on, text, toggle(id), self.th);
+            return;
+        }
+        let th = self.th;
+        let tick = R::new(b.x, b.y, 14.0, 14.0);
+        self.out.rect(tick, th.scroll_track);
+        self.out.outline(tick, th.icon_disabled, 0.7, 0.0);
+        if on {
+            self.out.icon(tick, Icon::Check, 13.0, th.icon_dim);
+        }
+        let w = super::build::text_width(text, TEXT) + 4.0;
+        self.out.text(R::new(b.x + 18.0, b.y - 3.0, w, 20.0), text, TEXT, th.icon_dim, Align::Left);
+    }
+
+    /// A list box or list button: greyed, darker with dim text and arrow and not pressable
+    /// (measured: fill 68 against 88, text 152 against 218).
+    fn list(&mut self, b: R, text: &str, hit: Hit) {
+        let th = self.th;
+        let (fill, ink, arrow) =
+            if self.off { (th.scroll_track, th.text_disabled, th.icon_disabled) } else { (th.field, th.text, th.icon) };
+        self.out.rect(b, fill);
+        if text.is_empty() {
+            self.out.icon(b, Icon::ChevronDown, 14.0, arrow);
+        } else {
+            self.out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, TEXT, ink, Align::Centre);
+            self.out.icon(R::new(b.right() - 20.0, b.y, 18.0, b.h), Icon::ChevronDown, 14.0, arrow);
+        }
+        if !self.off {
+            self.out.hit(b, hit);
+        }
     }
 
     /// Number `i`: its slider (a sunk track filled to the value), its value right-aligned to
@@ -732,6 +769,11 @@ impl Page<'_> {
         let t = ((d.value(i) - lo) / (hi - lo)).clamp(0.0, 1.0);
         let tr = self.at(track.x, track.y, track.w, track.h);
         let th = self.th;
+        if self.off {
+            // greyed: the track's box alone, no value or arrows (measured)
+            self.out.outline(tr, th.icon_disabled, 0.7, 0.0);
+            return;
+        }
         self.out.rect(R::new(tr.x, tr.y, tr.w * t, tr.h), th.segment);
         self.out.line(tr.x, tr.bottom(), tr.right(), tr.bottom(), th.separator, 0.7);
         self.out.line(tr.right(), tr.y + tr.h * 0.5, tr.right(), tr.bottom(), th.separator, 0.7);
@@ -755,7 +797,7 @@ impl Page<'_> {
     fn stops(&mut self, d: &LinesTones, y: f32) {
         let th = self.th;
         let bar = self.at(341.0, y, 283.0, 15.0);
-        if !d.posterized() {
+        if !d.posterized() || self.off {
             self.out.outline(bar, th.text_dim, 0.7, 0.0);
             return;
         }
@@ -822,6 +864,8 @@ impl Page<'_> {
         self.checkbox(55.0, 550.0, d.s.posterize, "Posterize before extracting", POSTERIZE);
         self.stops(d, 574.0);
         self.checkbox(55.0, 625.0, d.s.black_fill, "Black fill threshold", BLACK_FILL);
+        // measured: unticked, the threshold's row greys
+        self.off = !d.s.black_fill;
         self.number(d, THRESHOLD, R::new(310.0, 648.0, 235.0, 13.0), 639.0, 611.0);
     }
 
@@ -846,20 +890,20 @@ impl Page<'_> {
         }
     }
 
-    /// The Tone page: Tone settings (posterization, grayscale, type, angle, frequency).
+    /// The Tone page: Tone settings (posterization, grayscale, type, angle, frequency). Measured:
+    /// the whole page greys while the Tone tab's tick is off, and Grayscale greys the type,
+    /// angle and frequency rows.
     fn tone(mut self, d: &LinesTones) {
-        let th = self.th;
+        self.off = !d.s.tones;
         self.heading(215.0, 213.0, "Tone settings");
         self.checkbox(55.0, 234.0, d.s.tone_posterize, "Posterization", TONE_POSTERIZE);
         self.stops(d, 258.0);
         self.checkbox(55.0, 309.0, d.s.grayscale, "Grayscale(F)", GRAYSCALE);
+        self.off = !d.s.tones || d.s.grayscale;
         self.label(351.0, "Type(G):");
         let list = self.at(301.0, 339.0, 330.0, 36.0);
-        self.out.rect(list, th.field);
         let name = TYPES.get(d.types().1.unwrap_or(0)).copied().unwrap_or("");
-        self.out.text(R::new(list.x, list.y, list.w - 18.0, list.h), name, TEXT, th.text, Align::Centre);
-        self.out.icon(R::new(list.right() - 20.0, list.y, 18.0, list.h), Icon::ChevronDown, 14.0, th.icon);
-        self.out.hit(list, Hit::Choice(ChoiceId::AdjustList(0)));
+        self.list(list, name, Hit::Choice(ChoiceId::AdjustList(0)));
         self.label(395.0, "Angle(K):");
         self.number(d, ANGLE, R::new(310.0, 408.0, 235.0, 11.0), 399.0, 611.0);
         if d.s.shape == ToneShape::Noise {
@@ -875,9 +919,7 @@ impl Page<'_> {
         self.number(d, FREQUENCY, R::new(310.0, 453.0, 183.0, 11.0), 443.0, 558.0);
         // the frequencies' list button
         let more = self.at(593.0, 428.0, 38.0, 37.0);
-        self.out.rect(more, th.field);
-        self.out.icon(more, Icon::ChevronDown, 14.0, th.icon);
-        self.out.hit(more, Hit::Choice(ChoiceId::AdjustList(FREQUENCY_LIST)));
+        self.list(more, "", Hit::Choice(ChoiceId::AdjustList(FREQUENCY_LIST)));
     }
 }
 

@@ -3833,6 +3833,49 @@ fn lines_and_tones_preview_shows_the_folder_until_cancel_and_ok_makes_one_step()
 }
 
 #[test]
+fn grayscale_the_tone_tick_and_black_fill_grey_their_rows_out_of_reach() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    let shown = |r: &mut Rig, h: Hit| {
+        r.frame();
+        r.ui.hits.iter().any(|x| x.1 == h)
+    };
+    let rows = [
+        Hit::Choice(ChoiceId::AdjustList(0)),
+        Hit::Slider(SliderId::LineTone(linetone::ANGLE)),
+        Hit::Field(FieldId::LineTone(linetone::FREQUENCY)),
+        Hit::Spin(SliderId::LineTone(linetone::FREQUENCY), true),
+        Hit::Choice(ChoiceId::AdjustList(linetone::FREQUENCY_LIST)),
+    ];
+    let grayscale = Hit::Toggle(ToggleId::LineTone(linetone::GRAYSCALE));
+    let strip = Hit::Slider(SliderId::LineTone(linetone::SPLITS));
+    // the Lines page: Black fill threshold unticked greys its row
+    let threshold = Hit::Field(FieldId::LineTone(linetone::THRESHOLD));
+    assert!(shown(&mut r, threshold));
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::BLACK_FILL)));
+    assert!(!shown(&mut r, threshold) && !shown(&mut r, Hit::Slider(SliderId::LineTone(linetone::THRESHOLD))));
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::TAB_TONE)));
+    assert!(rows.iter().all(|h| shown(&mut r, *h)));
+    // Grayscale on: the type, angle and frequency rows greyed, the rest as they were
+    r.click(grayscale);
+    assert!(rows.iter().all(|h| !shown(&mut r, *h)));
+    assert!(shown(&mut r, grayscale) && shown(&mut r, strip));
+    // a noise type's Size and Factor grey alike
+    if let Some(Dialog::LinesTones(d)) = r.ui.dialog.as_mut() {
+        d.choose_type(2);
+    }
+    assert!(!shown(&mut r, Hit::Field(FieldId::LineTone(linetone::NOISE_SIZE))));
+    // the Tone tab's tick off greys the whole page
+    r.click(grayscale);
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::TONE_TICK)));
+    assert!(!shown(&mut r, grayscale) && !shown(&mut r, strip));
+    assert!(!shown(&mut r, Hit::Toggle(ToggleId::LineTone(linetone::TONE_POSTERIZE))));
+    assert!(!shown(&mut r, Hit::Field(FieldId::LineTone(linetone::NOISE_SIZE))));
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::TONE_TICK)));
+    assert!(shown(&mut r, grayscale) && shown(&mut r, Hit::Field(FieldId::LineTone(linetone::NOISE_SIZE))));
+}
+
+#[test]
 fn register_readies_the_new_presets_name_and_confirm_keeps_it_past_cancel() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
