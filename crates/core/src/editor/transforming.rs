@@ -117,6 +117,44 @@ pub(crate) struct Transforming {
     grab: Option<Grab>,
     /// The last press on the canvas (its time and screen point), for a double press.
     last_press: Option<(f64, Vec2)>,
+    /// The changes Ctrl+Z takes back inside the transform (the oldest first), and those Ctrl+Y
+    /// puts back (the last taken back last).
+    undo: Vec<Stage>,
+    redo: Vec<Stage>,
+    /// The transform as the press being held found it.
+    pressed: Option<Stage>,
+}
+
+/// Where a transform stood: its placement and its mesh.
+#[derive(Clone, PartialEq)]
+struct Stage {
+    placement: Placement,
+    mesh: Option<Mesh>,
+}
+
+impl Transforming {
+    fn stage(&self) -> Stage {
+        Stage { placement: self.placement, mesh: self.mesh.clone() }
+    }
+
+    /// A change made from `was`: it can be taken back, and what could be put back is gone.
+    fn record(&mut self, was: Stage) {
+        if was != self.stage() {
+            self.undo.push(was);
+            self.redo.clear();
+        }
+    }
+
+    /// Back to stage `s` (a free mode keeps its corners).
+    fn restore(&mut self, s: Stage) {
+        self.placement = s.placement;
+        self.mesh = s.mesh;
+        if self.mode.free() && self.placement.quad.is_none() {
+            self.placement.quad = Some(self.placement.corners());
+        }
+        self.grab = None;
+        self.pressed = None;
+    }
 }
 
 /// Each handle's place on the box: across and down, −1, 0 or 1 from the middle.
@@ -160,6 +198,9 @@ impl Editor {
             mesh: None,
             grab: None,
             last_press: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            pressed: None,
         });
         self.show_transform();
         true
@@ -197,7 +238,9 @@ impl Editor {
         if let Some(t) = self.transform.as_mut()
             && t.mesh.is_some()
         {
+            let was = t.stage();
             t.mesh = Some(Mesh::new(t.placement.from, cols, rows));
+            t.record(was);
             self.show_transform();
         }
     }
@@ -241,6 +284,7 @@ impl Editor {
     /// Changes the transform's placement and settings (`f`), shown at once.
     pub fn transform_set(&mut self, f: impl FnOnce(&mut Placement, &mut Interp, &mut bool)) {
         let Some(t) = self.transform.as_mut() else { return };
+        let was = t.stage();
         f(&mut t.placement, &mut t.interp, &mut t.keep_aspect);
         let s = &mut t.placement.scale;
         // never squashed to nothing
@@ -249,7 +293,37 @@ impl Editor {
                 *v = 0.01f32.copysign(*v);
             }
         }
+        t.record(was);
         self.show_transform();
+    }
+
+    /// Ctrl+Z inside a transform: its last change taken back (measured: a drag of the picture or
+    /// of its reference point; with none left the transform stays as it is). False when there was
+    /// none.
+    pub fn transform_undo(&mut self) -> bool {
+        let Some(t) = self.transform.as_mut() else { return false };
+        let Some(was) = t.undo.pop() else { return false };
+        let now = t.stage();
+        t.redo.push(now);
+        t.restore(was);
+        self.show_transform();
+        true
+    }
+
+    /// Ctrl+Y inside a transform: the change last taken back put back (measured).
+    pub fn transform_redo(&mut self) -> bool {
+        let Some(t) = self.transform.as_mut() else { return false };
+        let Some(next) = t.redo.pop() else { return false };
+        let now = t.stage();
+        t.undo.push(now);
+        t.restore(next);
+        self.show_transform();
+        true
+    }
+
+    /// Whether a transform under way has a change to take back and one to put back.
+    pub(crate) fn transform_steps(&self) -> Option<(bool, bool)> {
+        self.transform.as_ref().map(|t| (!t.undo.is_empty(), !t.redo.is_empty()))
     }
 
     /// Keeps the transform as one undo step.
@@ -333,6 +407,7 @@ impl Editor {
             m.points.iter().map(|q| (s.apply(*q), *q)).collect()
         });
         let Some(t) = self.transform.as_mut() else { return };
+        t.pressed = Some(t.stage());
         let reach = REACH * self.viewport.density.max(0.1) * 1.5;
         let handle_at = |i: usize| {
             let (sx, sy) = HANDLES.get(i).copied().unwrap_or((0.0, 0.0));
@@ -457,6 +532,10 @@ impl Editor {
     pub(super) fn transform_release(&mut self) {
         if let Some(t) = self.transform.as_mut() {
             t.grab = None;
+            // a drag that moved something is a change Ctrl+Z takes back
+            if let Some(was) = t.pressed.take() {
+                t.record(was);
+            }
         }
     }
 
@@ -665,6 +744,53 @@ mod tests {
         // nothing drawn: nothing to transform
         let mut empty = Editor::new(Document::new(50, 50, 72));
         assert!(!empty.transform_begin((false, false)));
+    }
+
+    #[test]
+    fn ctrl_z_inside_a_transform_takes_back_its_last_change() {
+        use crate::editor::PenState;
+        // canvas points, pressed where they show
+        let drag = |e: &mut Editor, from: (f32, f32), to: (f32, f32), time: f64| {
+            let s = e.to_screen();
+            assert!(e.stroke_begin(s.apply(Vec2::new(from.0, from.1)), PenState::new(1.0, time)));
+            e.stroke_to(s.apply(Vec2::new(to.0, to.1)), PenState::new(1.0, time + 0.1));
+            e.stroke_end();
+        };
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        let id = e.layer();
+        let top = |e: &Editor| e.document().layer(id).unwrap().pixels.painted_bounds().y0;
+        let steps = e.history_done();
+        assert!(e.can_undo());
+        assert!(e.transform_begin((false, false)));
+        // nothing changed yet: nothing to take back, and the transform stays (measured)
+        assert!(!e.can_undo() && !e.can_redo());
+        assert!(!e.undo() && e.transforming() && top(&e) == 100);
+        // two drags inside the box, a press that moved nothing isn't a change
+        drag(&mut e, (200.0, 150.0), (200.0, 200.0), 1.0);
+        drag(&mut e, (200.0, 200.0), (200.0, 230.0), 2.0);
+        drag(&mut e, (200.0, 230.0), (200.0, 230.0), 3.0);
+        assert_eq!(top(&e), 180);
+        // measured: each Ctrl+Z the last drag back, the transform still under way; none left, it stays
+        assert!(e.undo() && e.transforming() && top(&e) == 150);
+        assert!(e.undo() && top(&e) == 100);
+        assert!(!e.can_undo() && !e.undo() && e.transforming() && top(&e) == 100);
+        assert_eq!(e.history_done(), steps);
+        // measured: Ctrl+Y puts the drag back; a new change drops what could still be put back
+        assert!(e.can_redo() && e.redo() && top(&e) == 150);
+        e.transform_set(|p, _, _| p.offset = p.offset + Vec2::new(0.0, 10.0));
+        assert!(!e.can_redo() && !e.redo() && top(&e) == 160);
+        assert!(e.undo() && top(&e) == 150);
+        // measured: kept, the whole transform one step, taken back and put back as one
+        assert!(e.transform_commit());
+        assert_eq!(e.history_done(), steps + 1);
+        assert!(e.undo() && !e.transforming() && top(&e) == 100);
+        assert!(e.redo() && top(&e) == 150);
+        // a mesh's drags alike
+        assert!(e.transform_begin_mesh());
+        let was = e.transform_mesh().cloned();
+        e.set_mesh_points(5, 5);
+        assert!(e.undo() && e.transform_mesh().cloned() == was);
     }
 
     #[test]

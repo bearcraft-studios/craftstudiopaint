@@ -1118,9 +1118,9 @@ impl Editor {
     // ---- undo ----
 
     pub fn undo(&mut self) -> bool {
-        // undo while transforming calls the transform off
-        if self.transform_cancel() {
-            return true;
+        // measured: inside a transform its last change is taken back, never the steps before it
+        if self.transforming() {
+            return self.transform_undo();
         }
         self.end_stroke();
         let mut current = self.snapshot();
@@ -1134,6 +1134,9 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.transforming() {
+            return self.transform_redo();
+        }
         self.end_stroke();
         let mut current = self.snapshot();
         if self.history.redo(&mut current) {
@@ -1146,11 +1149,11 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.transform_steps().map_or_else(|| self.history.can_undo(), |s| s.0)
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.transform_steps().map_or_else(|| self.history.can_redo(), |s| s.1)
     }
 
     // ---- tools ----
