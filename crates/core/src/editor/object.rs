@@ -38,7 +38,14 @@ pub(super) enum ObjDrag {
     Perspective { ruler: usize, grab: PerspectiveGrab, from: Vec2, was: Ruler },
     /// The chosen frame folder's corner or side dragged, from its frames as they were.
     Frame { grab: super::frames::FrameGrab, from: Vec2, was: Box<craftstudiopaint_engine::frames::FrameBorder> },
+    /// Select area by dragging: the rectangle from where the press was to where the pointer is
+    /// (screen pixels), and how its lines change those picked (the selection mode).
+    Area { from: Vec2, to: Vec2, mode: u8 },
 }
+
+/// How far a Select area by dragging press may move and still count as a press, screen pixels
+/// at density 1 (ours, not measured).
+const AREA_CLICK: f32 = 3.0;
 
 /// Which of a perspective ruler's handles is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +211,104 @@ impl Editor {
         self.mark_changed();
     }
 
+    /// The object tool's "Operation of transparent part" section open (its rows shown).
+    pub fn transparent_open(&self) -> bool {
+        self.transparent_open
+    }
+
+    pub fn toggle_transparent_open(&mut self) {
+        self.transparent_open = !self.transparent_open;
+        self.mark_changed();
+    }
+
+    /// Select area by dragging (measured: off at first): a drag from the chosen layer's clear
+    /// part draws a rectangle and picks the lines wholly inside it.
+    pub fn object_area(&self) -> bool {
+        self.object_area
+    }
+
+    pub fn set_object_area(&mut self, on: bool) {
+        if on != self.object_area {
+            self.object_area = on;
+            self.mark_changed();
+        }
+    }
+
+    /// What Select area by dragging picks: 0 layers, 1 objects in this layer (measured: the
+    /// one chosen at first), 2 control points.
+    pub fn object_area_of(&self) -> u8 {
+        self.object_area_of
+    }
+
+    pub fn set_object_area_of(&mut self, of: u8) {
+        if of <= 2 && of != self.object_area_of {
+            self.object_area_of = of;
+            self.mark_changed();
+        }
+    }
+
+    /// The rectangle being dragged out by Select area by dragging, its two corners in screen
+    /// pixels (none when no such drag is under way).
+    pub fn object_area_rect(&self) -> Option<(Vec2, Vec2)> {
+        match self.object_drag.as_ref().map(|d| &d.kind) {
+            Some(ObjDrag::Area { from, to, .. }) => Some((*from, *to)),
+            _ => None,
+        }
+    }
+
+    /// Select area by dragging let go: the chosen vector layer's lines wholly inside the
+    /// rectangle `a`–`b` (screen pixels) picked by selection mode `mode`; a press that hardly
+    /// moved picks the layer drawn there instead, as a press without the setting does.
+    fn object_area_done(&mut self, a: Vec2, b: Vec2, mode: u8) {
+        if a.distance(b) < AREA_CLICK * self.viewport.density.max(0.1) {
+            if let Some(p) = self.screen_to_canvas(a)
+                && let Some(id) = self.document.layer_at(p.x.floor() as i32, p.y.floor() as i32)
+                && id != self.layer
+            {
+                self.select_layer(id);
+            }
+            self.mark_changed();
+            return;
+        }
+        let (lo, hi) = (Vec2::new(a.x.min(b.x), a.y.min(b.y)), Vec2::new(a.x.max(b.x), a.y.max(b.y)));
+        let m = self.to_screen();
+        let layer = self.layer;
+        let inside: Vec<usize> = self
+            .document
+            .layer(layer)
+            .filter(|l| l.kind == LayerKind::Vector && l.visible)
+            .map(|l| {
+                l.strokes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| {
+                        !s.path.is_empty()
+                            && s.path.iter().all(|p| {
+                                let q = m.apply(Vec2::new(p.x, p.y));
+                                q.x >= lo.x && q.x <= hi.x && q.y >= lo.y && q.y <= hi.y
+                            })
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let had: Vec<usize> = self.picked.take().filter(|p| p.layer == layer).map(|p| p.lines).unwrap_or_default();
+        let lines: Vec<usize> = match mode {
+            0 => inside,
+            1 => had.iter().copied().chain(inside.into_iter().filter(|i| !had.contains(i))).collect(),
+            2 => had.into_iter().filter(|i| !inside.contains(i)).collect(),
+            _ => had
+                .iter()
+                .copied()
+                .filter(|i| !inside.contains(i))
+                .chain(inside.iter().copied().filter(|i| !had.contains(i)))
+                .collect(),
+        };
+        self.comic_pick = None;
+        self.picked = (!lines.is_empty()).then_some(Picked { layer, lines, point: None });
+        self.mark_changed();
+    }
+
     pub fn set_object_select_mode(&mut self, mode: u8) {
         if mode <= 3 && mode != self.object_select {
             self.object_select = mode;
@@ -359,17 +464,26 @@ impl Editor {
             self.mark_changed();
             return true;
         }
+        let (px, py) = (p.x.floor() as i32, p.y.floor() as i32);
+        let own = self
+            .document
+            .layer(self.layer)
+            .is_some_and(|l| l.visible && px >= 0 && py >= 0 && l.pixels.pixel(px as u32, py as u32)[3] > 0);
+        // Select area by dragging on (measured): a drag from the chosen layer's clear part draws
+        // a rectangle; the lines wholly inside are picked when it is let go
+        if !lines_only && !own && self.object_area {
+            let mode = if self.held.0 { 1 } else { self.object_select };
+            if mode == 0 {
+                self.unpick();
+            }
+            return self.object_start(ObjDrag::Area { from: at, to: at, mode }, Vec::new());
+        }
         self.unpick();
         if lines_only {
             return false;
         }
         // the chosen layer's drawing, else the top layer drawn there (it is chosen); a raster
         // layer's drawing is dragged along
-        let (px, py) = (p.x.floor() as i32, p.y.floor() as i32);
-        let own = self
-            .document
-            .layer(self.layer)
-            .is_some_and(|l| l.visible && px >= 0 && py >= 0 && l.pixels.pixel(px as u32, py as u32)[3] > 0);
         let id = if own { Some(self.layer) } else { self.document.layer_at(px, py) };
         let Some(id) = id else { return false };
         if id != self.layer {
@@ -400,6 +514,11 @@ impl Editor {
     pub fn object_to(&mut self, at: Vec2) {
         if self.comic_dragging() {
             self.comic_object_to(at);
+            return;
+        }
+        if let Some(ObjectDrag { kind: ObjDrag::Area { to, .. }, .. }) = self.object_drag.as_mut() {
+            *to = at;
+            self.mark_changed();
             return;
         }
         let Some(p) = self.screen_to_canvas(at) else { return };
@@ -475,7 +594,9 @@ impl Editor {
                     .map(|(i, s)| (*i, s.mapped(|x, y| (ax + (x - ax) * kx, ay + (y - ay) * ky), width)))
                     .collect()
             }
-            ObjDrag::Pixels { .. } | ObjDrag::Perspective { .. } | ObjDrag::Frame { .. } => Vec::new(),
+            ObjDrag::Pixels { .. } | ObjDrag::Perspective { .. } | ObjDrag::Frame { .. } | ObjDrag::Area { .. } => {
+                Vec::new()
+            }
             ObjDrag::Turn { centre, from_angle } => {
                 let v = p - *centre;
                 let a = v.y.atan2(v.x) - from_angle;
@@ -513,6 +634,10 @@ impl Editor {
             return;
         }
         let Some(d) = self.object_drag.take() else { return };
+        if let ObjDrag::Area { from, to, mode } = d.kind {
+            self.object_area_done(from, to, mode);
+            return;
+        }
         if d.before.document != self.document {
             // measured: a vector line's changes are "Edit vector", a layer's pixels moved "Move"
             let name = match d.kind {
@@ -766,6 +891,74 @@ mod tests {
         let ys: Vec<f32> = e.document().layer(id).unwrap().strokes.iter().map(|s| s.path[0].y).collect();
         assert!((ys[0] - 50.0).abs() < 1.0 && (ys[1] - 120.0).abs() < 1.0 && (ys[2] - 160.0).abs() < 1.0, "{ys:?}");
         assert_eq!(e.history_done(), steps + 1);
+    }
+
+    #[test]
+    fn select_area_by_dragging_picks_the_lines_wholly_inside() {
+        use crate::panels::{self, Control, operation_item as op};
+        let mut e = editor();
+        e.add_vector_layer();
+        line(&mut e, Vec2::new(20.0, 60.0), Vec2::new(180.0, 60.0));
+        line(&mut e, Vec2::new(20.0, 120.0), Vec2::new(180.0, 120.0));
+        line(&mut e, Vec2::new(20.0, 170.0), Vec2::new(180.0, 170.0));
+        let m = e.to_screen();
+        let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
+        // off at first (measured): a drag from nothing does nothing
+        assert!(!e.object_area());
+        assert!(!e.object_press(at(10.0, 40.0)));
+        assert!(e.object_area_rect().is_none() && e.picked().is_none());
+        // the section folded at first; open, its rows with Select area by dragging off and
+        // its choices greyed, "Objects in this layer" chosen
+        let ids = |e: &Editor| panels::operation_rows(e, 0).iter().map(|r| r.item).collect::<Vec<_>>();
+        assert!(!ids(&e).contains(&op::T_AREA));
+        panels::toggle_plus(&mut e, op::TRANSPARENT);
+        let rows = panels::operation_rows(&e, 0);
+        let row = |id| rows.iter().find(|r| r.item == id).unwrap();
+        assert_eq!(row(op::T_AREA).control, Control::Toggle { on: false });
+        assert!(row(op::T_AREA).enabled && !row(op::T_AREA_OF).enabled);
+        assert!(matches!(row(op::T_AREA_OF).control, Control::Radio { selected: 1, .. }));
+        assert!(!row(op::T_SWITCH).enabled && row(op::T_CAMERA).under == Some(true));
+        assert!(panels::set_property(&mut e, op::T_AREA, 1.0) && e.object_area());
+        assert!(panels::find_row(&e, op::T_AREA_OF).unwrap().enabled);
+        // on: the drag draws a rectangle; let go, the two lines wholly inside are picked
+        assert!(e.object_press(at(10.0, 40.0)));
+        e.object_to(at(190.0, 140.0));
+        let (a, b) = e.object_area_rect().unwrap();
+        assert!(a.distance(at(10.0, 40.0)) < 0.01 && b.distance(at(190.0, 140.0)) < 0.01);
+        let steps = e.history_done();
+        e.object_release();
+        assert!(e.object_area_rect().is_none());
+        assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![0, 1]));
+        assert_eq!(e.history_done(), steps, "picking is not a step");
+        // Shift adds the lines inside, as a press does
+        e.set_held(true, false);
+        assert!(e.object_press(at(10.0, 150.0)));
+        e.object_to(at(190.0, 190.0));
+        e.object_release();
+        e.set_held(false, false);
+        assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![0, 1, 2]));
+        // a line only partly inside is not picked; a new area drops the line picked before
+        // (pressed outside its box: inside the box the press moves it)
+        e.unpick();
+        assert!(e.object_press(at(100.0, 170.0)));
+        e.object_release();
+        assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![2]));
+        assert!(e.object_press(at(50.0, 40.0)));
+        assert!(e.picked().is_none());
+        e.object_to(at(190.0, 190.0));
+        e.object_release();
+        assert!(e.picked().is_none());
+        // the box of picked lines still moves them (a press inside it is not a new area)
+        assert!(e.object_press(at(100.0, 60.0)));
+        e.object_release();
+        assert!(e.object_press(at(100.0, 80.0)));
+        assert!(e.object_area_rect().is_none());
+        e.object_release();
+        // off again, a drag from nothing does nothing
+        assert!(panels::set_property(&mut e, op::T_AREA, 0.0) && !e.object_area());
+        e.unpick();
+        assert!(!e.object_press(at(10.0, 40.0)));
+        assert!(e.object_area_rect().is_none());
     }
 
     #[test]

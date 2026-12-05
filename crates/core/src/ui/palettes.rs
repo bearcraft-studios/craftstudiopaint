@@ -986,13 +986,16 @@ pub(super) fn setting_row(
             }
         }
         Control::Toggle { on } => {
-            let b = R::new(x + 16.0, top + (row_h - 15.0) / 2.0, 15.0, 15.0);
+            // under a "+" the box stands clear of the tree line (ours, not measured)
+            let bx = if row.under.is_some() { x + 20.0 } else { x + 16.0 };
+            let b = R::new(bx, top + (row_h - 15.0) / 2.0, 15.0, 15.0);
             out.rect(b, th.segment);
             out.outline(b, th.segment_rim, 1.0, 0.0);
             if on {
                 out.icon(b, Icon::Check, 13.0, text_c);
             }
-            out.text(R::new(x + 37.0, top, w - 40.0, row_h), row.label.clone(), TEXT, text_c, Align::Left);
+            let lx = bx + 21.0;
+            out.text(R::new(lx, top, w - (lx - x) - 3.0, row_h), row.label.clone(), TEXT, text_c, Align::Left);
             if row.enabled {
                 out.hit(R::new(x, top, w, row_h), Hit::Toggle(ToggleId::Prop(row.item)));
             }
@@ -1010,7 +1013,10 @@ pub(super) fn setting_row(
             let shown = options.get(selected as usize).cloned().unwrap_or_default();
             out.text(R::new(field.x + 4.0, field.y, field.w - 22.0, field.h), shown, TEXT, text_c, Align::Centre);
             out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
-            if row.enabled {
+            // a folded section's head opens or closes it (ours, not measured)
+            if row.plus.is_some() {
+                out.hit(field, Hit::Toggle(ToggleId::Plus(row.item)));
+            } else if row.enabled {
                 out.hit(field, Hit::Choice(ChoiceId::Prop(row.item)));
             }
         }
@@ -1054,10 +1060,21 @@ pub(super) fn setting_row(
                 let _ = value;
             }
         }
+        Control::Label => {
+            out.text(
+                R::new(label_x, top, w - (label_x - x) - 4.0, row_h),
+                row.label.clone(),
+                TEXT,
+                text_c,
+                Align::Left,
+            );
+        }
         Control::Radio { options, selected, off } => {
             // measured: a radio button and its name a line each, 31 px apart at 150 %
+            // under a "+" the buttons stand in under the box before them (ours, not measured)
+            let rx = if row.under.is_some() { x + 41.0 } else { x + 16.0 };
             for (i, name) in options.iter().enumerate() {
-                let line = R::new(x + 16.0, top + 4.0 + i as f32 * RADIO_PITCH, w - 20.0, RADIO_PITCH);
+                let line = R::new(rx, top + 4.0 + i as f32 * RADIO_PITCH, w - (rx - x) - 4.0, RADIO_PITCH);
                 let dot = R::new(line.x, line.y + (line.h - 13.0) / 2.0, 13.0, 13.0);
                 out.round(dot, th.segment, 6.5);
                 out.outline(dot, th.segment_rim, 1.0, 6.5);

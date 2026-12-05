@@ -229,6 +229,11 @@ pub struct Editor {
     /// on a line changes the lines picked (new, add, remove, toggle).
     object_for_now: bool,
     object_select: u8,
+    /// The object tool's "Operation of transparent part" section open, its Select area by
+    /// dragging and what that picks (0 layers, 1 objects in this layer, 2 control points).
+    transparent_open: bool,
+    object_area: bool,
+    object_area_of: u8,
     /// The object tool's Tiling "+" open.
     tiling_open: bool,
     /// The control point tool: its process, whether it is in hand, the line under the pointer
@@ -339,6 +344,9 @@ impl Editor {
             object_thickness: false,
             object_for_now: false,
             object_select: 0,
+            transparent_open: false,
+            object_area: false,
+            object_area_of: 1,
             tiling_open: false,
             point_process: correct::POINT_PROCESS_DEFAULT,
             point_tool: false,
@@ -427,6 +435,9 @@ impl Editor {
         std::mem::swap(&mut self.ruler_mirror, &mut other.ruler_mirror);
         std::mem::swap(&mut self.object_thickness, &mut other.object_thickness);
         std::mem::swap(&mut self.object_select, &mut other.object_select);
+        std::mem::swap(&mut self.transparent_open, &mut other.transparent_open);
+        std::mem::swap(&mut self.object_area, &mut other.object_area);
+        std::mem::swap(&mut self.object_area_of, &mut other.object_area_of);
         std::mem::swap(&mut self.tiling_open, &mut other.tiling_open);
         std::mem::swap(&mut self.object_for_now, &mut other.object_for_now);
         std::mem::swap(&mut self.point_process, &mut other.point_process);

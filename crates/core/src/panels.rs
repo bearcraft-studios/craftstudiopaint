@@ -160,6 +160,8 @@ pub enum Control {
         selected: u32,
         off: Vec<u32>,
     },
+    /// The label alone (a heading over the rows after it).
+    Label,
 }
 
 /// A row of the tool settings panel: the item it shows, its label and its control.
@@ -1500,6 +1502,10 @@ pub fn toggle_plus(e: &mut Editor, id: u32) {
         e.toggle_tiling_open();
         return;
     }
+    if id == operation_item::TRANSPARENT {
+        e.toggle_transparent_open();
+        return;
+    }
     if (comic_item::STREAM..comic_item::STREAM_END).contains(&id) {
         let r = (id - comic_item::STREAM) % 32;
         e.comic_settings_mut().open ^= plus_bit(r);
@@ -1924,7 +1930,17 @@ pub mod operation_item {
     pub const POSITION: u32 = 9320;
     pub const TILING: u32 = 9321;
     pub const TILING_DIRECTION: u32 = 9322;
-    pub const LAST: u32 = 9322;
+    // the rows in "Operation of transparent part" (measured)
+    pub const T_SWITCH: u32 = 9323;
+    pub const T_OPERATE: u32 = 9324;
+    pub const T_3D: u32 = 9325;
+    pub const T_PARALLEL: u32 = 9326;
+    pub const T_AREA: u32 = 9327;
+    pub const T_AREA_OF: u32 = 9328;
+    pub const T_MOVE: u32 = 9329;
+    pub const T_ALL: u32 = 9330;
+    pub const T_CAMERA: u32 = 9331;
+    pub const LAST: u32 = 9331;
 }
 
 /// The object sub tool's rows (measured): its two folded sections and the selection mode; with a
@@ -1943,7 +1959,36 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             "",
             Control::Choice { options: names(&["Operation of transparent part"]), selected: 0 },
         )
-        .greyed(),
+        .plus(e.transparent_open()),
+    ];
+    // its rows (measured, with their ticks); only Select area by dragging and its "Objects in
+    // this layer" are built
+    if e.transparent_open() {
+        let tick = |id, label: &str, on: bool| PropertyRow::new(id, label, Control::Toggle { on }).under(false);
+        let area = e.object_area();
+        rows.extend([
+            tick(T_SWITCH, "Switch to a different layer", true).greyed(),
+            PropertyRow::new(T_OPERATE, "Operate object by dragging:", Control::Label).under(false),
+            tick(T_3D, "Use 3D layer", true).greyed(),
+            tick(T_PARALLEL, "Set direction of parallel line ruler", false).greyed(),
+            tick(T_AREA, "Select area by dragging", area),
+            PropertyRow::new(
+                T_AREA_OF,
+                "",
+                Control::Radio {
+                    options: names(&["Layer", "Objects in this layer", "Control point"]),
+                    selected: u32::from(e.object_area_of()),
+                    off: vec![0, 2],
+                },
+            )
+            .under(false)
+            .greyed_if(!area),
+            PropertyRow::new(T_MOVE, "Move within transformation frame by dragging:", Control::Label).under(false),
+            tick(T_ALL, "Enable on all layers", false).greyed(),
+            tick(T_CAMERA, "Enable for 2D camera folders only", true).under(true).greyed(),
+        ]);
+    }
+    rows.extend([
         PropertyRow::new(SELECTABLE, "", Control::Choice { options: names(&["Selectable object"]), selected: 0 })
             .greyed(),
         PropertyRow::new(
@@ -1954,7 +1999,7 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
                 selected: u32::from(e.object_select_mode()),
             },
         ),
-    ];
+    ]);
     // an image material layer chosen (measured): its placing
     if let Some(m) = e.image_material() {
         let keep = (m.scale_x - m.scale_y).abs() < 1e-3;
@@ -2128,6 +2173,14 @@ fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
         };
     }
     match id {
+        operation_item::T_AREA => {
+            e.set_object_area(value >= 0.5);
+            true
+        }
+        operation_item::T_AREA_OF => {
+            e.set_object_area_of(value.round().clamp(0.0, 2.0) as u8);
+            true
+        }
         operation_item::SELECTION_MODE => {
             e.set_object_select_mode(value.round().clamp(0.0, 3.0) as u8);
             true

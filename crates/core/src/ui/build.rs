@@ -28,6 +28,9 @@ pub fn text_width(text: &str, size: f32) -> f32 {
 const TITLE_EDGES: [f32; 11] = [5.0, 63.0, 125.0, 219.0, 334.0, 408.0, 487.0, 557.0, 628.0, 726.0, 795.0];
 const TITLE_WORDS: f32 = 17.3 / 1.5;
 
+/// Select area by dragging's rectangle (measured).
+const AREA_RECT: u32 = 0x555555;
+
 /// The titles' text size: the interface's size in the system's face (measured: the titles' words
 /// as wide as that face sets them); the built-in face, wider, a tenth smaller to take their room.
 fn title_text() -> f32 {
@@ -1835,6 +1838,18 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     out.unclip();
     if let Some(f) = e.object_frame() {
         object_box(out, d, &f, canvas);
+    }
+    // Select area by dragging (measured): a 1 px #555555 rectangle while it is dragged out
+    if let Some((a, b)) = e.object_area_rect() {
+        let lo = Vec2::new(a.x.min(b.x), a.y.min(b.y)) * (1.0 / d);
+        let hi = Vec2::new(a.x.max(b.x), a.y.max(b.y)) * (1.0 / d);
+        let px = 1.0 / d;
+        out.clip(canvas);
+        out.line(lo.x, lo.y, hi.x, lo.y, AREA_RECT, px);
+        out.line(hi.x, lo.y, hi.x, hi.y, AREA_RECT, px);
+        out.line(hi.x, hi.y, lo.x, hi.y, AREA_RECT, px);
+        out.line(lo.x, hi.y, lo.x, lo.y, AREA_RECT, px);
+        out.unclip();
     }
     // with the object tool, a perspective ruler's handles (measured): a blue bullseye on each
     // vanishing point, a half-filled disc on the eye level with a dot each side, each guide's
