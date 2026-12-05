@@ -395,6 +395,8 @@ pub struct Ui {
     gamut: dialog::ColourGamut,
     /// Convert to lines and tones' settings as the last OK left them.
     line_tone: craftstudiopaint_engine::linetone::LineTone,
+    /// The settings its Preview shows on the canvas (none: no preview shown).
+    line_tone_shown: Option<craftstudiopaint_engine::linetone::LineTone>,
     /// Color Match's source pictures (ours, then those added from files).
     match_pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
     /// What the font list's search holds.
@@ -501,6 +503,7 @@ impl Ui {
             adjust_at: HashMap::new(),
             gamut: dialog::ColourGamut::default(),
             line_tone: craftstudiopaint_engine::linetone::LineTone::default(),
+            line_tone_shown: None,
             match_pictures: craftstudiopaint_engine::colormatch::our_pictures(),
             font_search: String::new(),
             advanced: None,
@@ -1113,6 +1116,12 @@ impl Ui {
 
     /// A pointer event (screen pixels); true when the interface took it.
     pub fn pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
+        let taken = self.pointer_event(e, t, ev);
+        self.line_tone_sync(e);
+        taken
+    }
+
+    fn pointer_event(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
         let (x, y) = (ev.x / self.density, ev.y / self.density);
         if !(x.is_finite() && y.is_finite()) {
             return false;
@@ -1379,6 +1388,12 @@ impl Ui {
 
     /// A key pressed; true when the interface took it.
     pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+        let taken = self.key_event(e, t, key, ctrl, shift, alt);
+        self.line_tone_sync(e);
+        taken
+    }
+
+    fn key_event(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let k = key.to_ascii_uppercase();
         // the Sub View's image list closes on Esc (measured)
         if k == "ESCAPE" && self.sub_view.list_open {
@@ -1935,6 +1950,25 @@ impl Ui {
 
     /// Runs an action.
     pub fn act(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
+        self.act_now(e, t, a);
+        self.line_tone_sync(e);
+    }
+
+    /// Convert to lines and tones' Preview: the conversion shown while the dialog is open with
+    /// Preview on, made again when a setting changes, taken back when Preview goes off or the
+    /// dialog closes without OK (OK makes it for good).
+    fn line_tone_sync(&mut self, e: &mut Editor) {
+        let want = match &self.dialog {
+            Some(Dialog::LinesTones(d)) if d.preview => Some(d.s),
+            _ => None,
+        };
+        if want != self.line_tone_shown {
+            e.lines_and_tones_show(want.as_ref());
+            self.line_tone_shown = want;
+        }
+    }
+
+    fn act_now(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
         self.bump();
         if !matches!(a, Action::Nothing | Action::TextListBackspace) {
             crate::applog::actions::remember(&format!("{a:?}"));

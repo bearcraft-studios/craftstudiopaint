@@ -269,6 +269,8 @@ pub struct Editor {
     text_select_version: u64,
     /// A colour correction or filter being set in its dialog.
     preview: Option<adjusting::Preview>,
+    /// Convert to lines and tones' Preview: the layers as they were under the conversion shown.
+    line_tone_before: Option<Snapshot>,
     /// A transform under way.
     transform: Option<transforming::Transforming>,
     /// A ruler being dragged out; strokes snap to rulers; the symmetry ruler's lines and line
@@ -354,6 +356,7 @@ impl Editor {
             text_edit: None,
             text_select_version: 0,
             preview: None,
+            line_tone_before: None,
             transform: None,
             ruler_drag: None,
             ruler_making: None,

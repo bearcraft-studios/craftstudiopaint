@@ -3769,3 +3769,41 @@ fn a_drag_along_the_split_carets_moves_the_nearest_one_on_either_page() {
     r.drag((strip.x + strip.w * 0.25, y), (strip.x + strip.w * 0.125, y));
     assert_eq!(splits(&r), ([32, 160, 192], None));
 }
+
+#[test]
+fn lines_and_tones_preview_shows_the_folder_until_cancel_and_ok_makes_one_step() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let layer = r.e.layer();
+    let count = r.e.document().layers.len();
+    let steps = r.e.history_names().0.len();
+    let folder = |r: &Rig| r.e.document().layer(r.e.layer()).filter(|l| l.is_folder()).map(|l| l.children.len());
+    let as_was = |r: &Rig| {
+        (r.e.document().layers.len(), r.e.layer(), r.e.document().layer(layer).map(|l| l.visible))
+            == (count, layer, Some(true))
+    };
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::PREVIEW)));
+    // Preview on: the folder shown over the hidden layer, no undo step
+    assert_eq!((folder(&r), r.e.document().layers.len()), (Some(5), count + 1));
+    assert_eq!(r.e.document().layer(layer).map(|l| l.visible), Some(false));
+    assert_eq!(r.e.history_names().0.len(), steps);
+    // a change makes it again: the Tone tab's tick off leaves the fill and the outline
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::TONE_TICK)));
+    assert_eq!((folder(&r), r.e.document().layers.len()), (Some(2), count + 1));
+    // Preview off takes it away; on again and Cancel too
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::PREVIEW)));
+    assert!(as_was(&r));
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::PREVIEW)));
+    assert_eq!(folder(&r), Some(2));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none() && as_was(&r));
+    assert_eq!(r.e.history_names().0.len(), steps);
+    // OK with the preview shown (the tick's change dropped by Cancel): one folder,
+    // one undo step back to the layers as they were
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::PREVIEW)));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!((folder(&r), r.e.document().layers.len()), (Some(5), count + 1));
+    assert_eq!(r.e.history_names().0.len(), steps + 1);
+    assert!(r.e.undo() && as_was(&r));
+}
