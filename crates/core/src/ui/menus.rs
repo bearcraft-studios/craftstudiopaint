@@ -670,7 +670,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             off_sub("Distort"),
             // measured: Mosaic... in the Effect group (its other filters not built, left out)
             sub("Effect", vec![item("Mosaic...", "", Action::Adjust(AdjustKind::Mosaic), adjustable)]),
-            off_sub("Render"),
+            // measured: the Render group's one filter
+            sub("Render", vec![item("Perlin noise...", "", Action::Adjust(AdjustKind::PerlinNoise), adjustable)]),
             sub(
                 "Sharpen",
                 vec![
@@ -862,6 +863,9 @@ mod tests {
         let effect = filter.iter().find(|i| i.label == "Effect").expect("effect");
         assert!(effect.enabled && effect.sub.iter().all(|i| i.enabled));
         assert_eq!(effect.sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Mosaic..."]);
+        let render = filter.iter().find(|i| i.label == "Render").expect("render");
+        assert!(render.enabled && render.sub.iter().all(|i| i.enabled));
+        assert_eq!(render.sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Perlin noise..."]);
         // the Select menu: nothing selected yet, so nothing to let go or grow
         let select = items(5, &e, LayoutKind::Desktop, true, &FileInfo::default());
         let labels: Vec<&str> = select.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();

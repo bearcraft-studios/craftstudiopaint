@@ -44,6 +44,7 @@ pub enum AdjustKind {
     UnsharpMask,
     ColorMatch,
     Mosaic,
+    PerlinNoise,
 }
 
 impl AdjustKind {
@@ -82,6 +83,7 @@ impl AdjustKind {
             AdjustKind::UnsharpMask => "Unsharp mask",
             AdjustKind::ColorMatch => "Color Match",
             AdjustKind::Mosaic => "Mosaic",
+            AdjustKind::PerlinNoise => "Perlin noise",
         }
     }
 
@@ -107,6 +109,8 @@ impl AdjustKind {
             AdjustKind::ColorMatch => px(729.0, 547.0),
             // ours (not measured): the size of the filters' dialogs with one number
             AdjustKind::Mosaic => px(906.0, 159.0),
+            // ours (not measured): five more rows of 80 px under the first
+            AdjustKind::PerlinNoise => px(906.0, 559.0),
             _ => px(456.0, 159.0),
         }
     }
@@ -156,6 +160,16 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     const MATCH: [Number; 1] = [num("Intensity:", 0.0, 100.0, 100.0, 0)];
     // ours (not measured): the blocks' side in pixels
     const MOSAIC: [Number; 1] = [num("Block size:", 1.0, 1000.0, 20.0, 0)];
+    // ours (not measured): the widest cells' side in pixels, the swing about the middle grey, how
+    // much of it each finer layer keeps, the layers, the clouds moved in pixels
+    const PERLIN: [Number; 6] = [
+        num("Scale:", 1.0, 1000.0, 100.0, 2),
+        num("Amplitude:", 0.0, 10.0, 1.0, 2),
+        num("Attenuation:", 0.0, 1.0, 0.5, 2),
+        num("Repeat:", 1.0, 10.0, 4.0, 0),
+        num("Offset X:", 0.0, 1000.0, 0.0, 0),
+        num("Offset Y:", 0.0, 1000.0, 0.0, 0),
+    ];
     match kind {
         AdjustKind::ColorMatch => &MATCH,
         AdjustKind::GradientMap => &MAP,
@@ -169,6 +183,7 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         AdjustKind::LineWidth => &WIDTH,
         AdjustKind::UnsharpMask => &UNSHARP,
         AdjustKind::Mosaic => &MOSAIC,
+        AdjustKind::PerlinNoise => &PERLIN,
         _ => &[],
     }
 }
@@ -703,6 +718,13 @@ impl AdjustDialog {
                 Change::Filter(Filter::Unsharp { radius: v(0), strength: v(1), threshold: v(2) })
             }
             AdjustKind::Mosaic => Change::Filter(Filter::Mosaic { size: v(0) }),
+            AdjustKind::PerlinNoise => Change::Filter(Filter::Perlin {
+                scale: v(0),
+                amplitude: v(1),
+                attenuation: v(2),
+                repeat: v(3),
+                offset: (v(4), v(5)),
+            }),
         }
     }
 
@@ -1383,6 +1405,35 @@ mod tests {
         assert_eq!(m.field(0), "1000");
         assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 1000.0 }));
         assert_eq!(AdjustKind::Mosaic.size(), AdjustKind::Gaussian.size());
+        // the Perlin noise's six numbers, a row each
+        let mut clouds = AdjustDialog::new(AdjustKind::PerlinNoise, (0.0, 0.0), None);
+        assert_eq!((AdjustKind::PerlinNoise.title(), AdjustKind::PerlinNoise.has_dialog()), ("Perlin noise", true));
+        assert_eq!(
+            numbers(AdjustKind::PerlinNoise).iter().map(|n| (n.label, n.min, n.max)).collect::<Vec<_>>(),
+            [
+                ("Scale:", 1.0, 1000.0),
+                ("Amplitude:", 0.0, 10.0),
+                ("Attenuation:", 0.0, 1.0),
+                ("Repeat:", 1.0, 10.0),
+                ("Offset X:", 0.0, 1000.0),
+                ("Offset Y:", 0.0, 1000.0)
+            ]
+        );
+        assert_eq!((0..6).map(|i| clouds.field(i)).collect::<Vec<_>>(), ["100.00", "1.00", "0.50", "4", "0", "0"]);
+        let perlin = |repeat: f32, down: f32| {
+            Change::Filter(Filter::Perlin {
+                scale: 100.0,
+                amplitude: 1.0,
+                attenuation: 0.5,
+                repeat,
+                offset: (0.0, down),
+            })
+        };
+        assert_eq!(clouds.change(), perlin(4.0, 0.0));
+        clouds.set(3, 99.0);
+        clouds.set(5, 250.0);
+        assert_eq!(clouds.change(), perlin(10.0, 250.0));
+        assert_eq!(AdjustKind::PerlinNoise.size(), (906.0 / 1.5, 559.0 / 1.5));
         let p = AdjustDialog::new(AdjustKind::Posterize, (0.0, 0.0), None);
         assert_eq!(p.field(0), "8");
         let mut b = AdjustDialog::new(AdjustKind::Binarize, (0.0, 0.0), None);

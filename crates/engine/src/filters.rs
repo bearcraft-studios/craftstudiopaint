@@ -71,6 +71,17 @@ pub enum Filter {
     Mosaic {
         size: f32,
     },
+    /// Opaque grey clouds over the whole layer, whatever was on it: `repeat` layers of gradient
+    /// noise (1..10), the first with cells `scale` pixels across (1..1000), each next one half as
+    /// wide and `attenuation` (0..1) as strong, `amplitude` (0..10) about the middle grey, moved
+    /// by `offset` pixels.
+    Perlin {
+        scale: f32,
+        amplitude: f32,
+        attenuation: f32,
+        repeat: f32,
+        offset: (f32, f32),
+    },
 }
 
 impl Filter {
@@ -87,12 +98,13 @@ impl Filter {
             Filter::Unsharp { .. } => "Unsharp mask",
             Filter::LineWidth { .. } => "Adjust line width",
             Filter::Mosaic { .. } => "Mosaic",
+            Filter::Perlin { .. } => "Perlin noise",
         }
     }
 
     /// `src` filtered (only as far as `selection` selects each pixel, when there is one).
     pub fn apply(&self, src: &Raster, selection: Option<&Selection>) -> Raster {
-        if src.is_clear() {
+        if src.is_clear() && !matches!(self, Filter::Perlin { .. }) {
             return src.clone();
         }
         let (w, h) = (src.width() as usize, src.height() as usize);
@@ -123,6 +135,13 @@ impl Filter {
                 img.line_width(*thicken, (scale.clamp(0.0, 100.0) / 2.0).ceil() as usize, *at_least_one)
             }
             Filter::Mosaic { size } => img.mosaic(size.clamp(1.0, 1000.0).round() as usize),
+            Filter::Perlin { scale, amplitude, attenuation, repeat, offset } => img.perlin(
+                scale.clamp(1.0, 1000.0),
+                amplitude.clamp(0.0, 10.0),
+                attenuation.clamp(0.0, 1.0),
+                repeat.clamp(1.0, 10.0).round() as u32,
+                *offset,
+            ),
         };
         let mut r = src.clone();
         for y in 0..h {
@@ -149,6 +168,37 @@ impl Filter {
         r.drop_clear_tiles();
         r
     }
+}
+
+/// The ways a cell's corner can lean (unit lengths).
+const LEANS: [(f32, f32); 8] = [
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, 1.0),
+    (0.0, -1.0),
+    (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2),
+    (-std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2),
+    (std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2),
+    (-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2),
+];
+
+/// Gradient noise at (x, y), cells one across: nothing at the whole numbers, within -1..1, smooth
+/// between, the same each time for a `seed`.
+fn gradient_noise(x: f32, y: f32, seed: u32) -> f32 {
+    let (left, top) = (x.floor(), y.floor());
+    let (fx, fy) = (x - left, y - top);
+    let (cell_x, cell_y) = (left as i32, top as i32);
+    // how far along a corner's lean the point is
+    let corner = |dx: i32, dy: i32| {
+        let pick = crate::random::pixel_hash(cell_x.wrapping_add(dx), cell_y.wrapping_add(dy), seed) * 8.0;
+        let (lean_x, lean_y) = LEANS.get(pick as usize).copied().unwrap_or((1.0, 0.0));
+        lean_x * (fx - dx as f32) + lean_y * (fy - dy as f32)
+    };
+    let ease = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let (across, down) = (ease(fx), ease(fy));
+    let upper = corner(0, 0) * (1.0 - across) + corner(1, 0) * across;
+    let lower = corner(0, 1) * (1.0 - across) + corner(1, 1) * across;
+    (upper * (1.0 - down) + lower * down) * std::f32::consts::SQRT_2
 }
 
 /// A whole picture as premultiplied bytes, row by row.
@@ -192,6 +242,31 @@ impl Image {
                             *p = mean;
                         }
                     }
+                }
+            }
+        }
+        out
+    }
+
+    /// Opaque greys over the whole picture: `repeat` layers of gradient noise, the first with cells
+    /// `scale` pixels across, each next one half as wide and `attenuation` as strong, `amplitude`
+    /// about the middle grey, moved by `offset` pixels.
+    fn perlin(&self, scale: f32, amplitude: f32, attenuation: f32, repeat: u32, offset: (f32, f32)) -> Vec<u8> {
+        let mut out = vec![255u8; self.w * self.h * 4];
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let (mut at_x, mut at_y) = ((x as f32 + offset.0) / scale, (y as f32 + offset.1) / scale);
+                let (mut sum, mut gain) = (0.0f32, 1.0f32);
+                for layer in 0..repeat {
+                    sum += gain * gradient_noise(at_x, at_y, layer);
+                    gain *= attenuation;
+                    at_x *= 2.0;
+                    at_y *= 2.0;
+                }
+                let grey = ((0.5 + 0.5 * amplitude * sum) * 255.0).round().clamp(0.0, 255.0) as u8;
+                let i = (y * self.w + x) * 4;
+                if let Some(p) = out.get_mut(i..i + 3) {
+                    p.fill(grey);
                 }
             }
         }
@@ -641,6 +716,49 @@ mod tests {
         assert_eq!(m.pixel(1, 1), [100, 0, 0, 128]);
         assert_eq!(m.pixel(0, 0), [100, 0, 0, 128]);
         assert_eq!(Filter::Mosaic { size: 2.0 }.name(), "Mosaic");
+    }
+
+    #[test]
+    fn perlin_noise_makes_smooth_grey_clouds() {
+        let clear = Raster::new(128, 96);
+        let noise = |amplitude: f32, attenuation: f32, repeat: f32, offset: (f32, f32)| {
+            Filter::Perlin { scale: 32.0, amplitude, attenuation, repeat, offset }.apply(&clear, None)
+        };
+        let (one, four) = (noise(1.0, 0.5, 1.0, (0.0, 0.0)), noise(1.0, 0.5, 4.0, (0.0, 0.0)));
+        // opaque greys over the whole layer, clear as it was
+        let all: Vec<[u8; 4]> =
+            (0..96).flat_map(|y| (0..128).map(move |x| (x, y))).map(|(x, y)| one.pixel(x, y)).collect();
+        assert_eq!(all.len(), 128 * 96);
+        assert!(all.iter().all(|p| p[3] == 255 && p[0] == p[1] && p[1] == p[2]));
+        // the cells' corners are the middle grey, whatever the finer layers add
+        for (x, y) in [(0, 0), (32, 0), (64, 32), (96, 64)] {
+            assert_eq!((one.pixel(x, y)[0], four.pixel(x, y)[0]), (128, 128));
+        }
+        // between them it swings both ways, by small steps (noise a pixel wide steps by up to 255)
+        let (low, high) = all.iter().fold((255u8, 0u8), |(l, h), p| (l.min(p[0]), h.max(p[0])));
+        assert!(low < 110 && high > 146, "{low} {high}");
+        let step = (0..96)
+            .flat_map(|y| {
+                let r = row(&one, y, 0..128);
+                r.windows(2).map(|w| w.first().copied().unwrap_or(0).abs_diff(w.last().copied().unwrap_or(0))).max()
+            })
+            .max()
+            .unwrap_or(255);
+        assert!(step <= 36, "{step}");
+        // no amplitude: the middle grey everywhere
+        assert!(row(&noise(0.0, 0.5, 4.0, (0.0, 0.0)), 7, 0..128).iter().all(|g| *g == 128));
+        // the finer layers change the picture; attenuated to nothing they leave the first alone
+        assert_ne!(row(&four, 5, 0..128), row(&one, 5, 0..128));
+        assert_eq!(row(&noise(1.0, 0.0, 4.0, (0.0, 0.0)), 5, 0..128), row(&one, 5, 0..128));
+        // the offset moves the clouds by its pixels
+        let moved = noise(1.0, 0.5, 1.0, (5.0, 3.0));
+        assert_eq!(row(&moved, 10, 0..100), row(&one, 13, 5..105));
+        // the same settings give the same picture
+        assert_eq!(row(&noise(1.0, 0.5, 4.0, (0.0, 0.0)), 50, 0..128), row(&four, 50, 0..128));
+        assert_eq!(
+            Filter::Perlin { scale: 1.0, amplitude: 1.0, attenuation: 0.5, repeat: 1.0, offset: (0.0, 0.0) }.name(),
+            "Perlin noise"
+        );
     }
 
     #[test]
