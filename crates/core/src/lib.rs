@@ -242,7 +242,13 @@ impl std::fmt::Debug for Session {
 impl Session {
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.shared.state.lock();
+        let tool = tool_in_hand(&st.editor);
         let out = f(&mut st);
+        if tool_in_hand(&st.editor) != tool {
+            let tools = st.editor.tools();
+            let name = tools.tool().map_or("", |t| t.name.as_str());
+            applog::actions::remember(&format!("tool: {name} \u{203a} {}", tools.sub_tool().name));
+        }
         st.keep_if_changed(false);
         self.shared.wake.notify_all();
         out
@@ -291,6 +297,12 @@ impl Session {
     pub fn with_editor<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> T {
         self.edit(f)
     }
+}
+
+/// Which tool and sub tool are in hand (to see them change).
+fn tool_in_hand(e: &Editor) -> (usize, Option<usize>) {
+    let tools = e.tools();
+    (tools.current(), tools.group().map(|g| g.selected))
 }
 
 /// What the canvas's picture depends on: the document and view, and the surround's colour.
@@ -513,6 +525,7 @@ impl Session {
 
     /// Does `command`; false when there was nothing to do.
     pub fn command(&self, command: Command) -> bool {
+        applog::actions::remember(&format!("Cmd({command:?})"));
         self.edit(|e| commands::run(e, command))
     }
 
@@ -698,6 +711,7 @@ impl Session {
     /// The file of `kind` was written as `name` at `location` (a path, or the system's address
     /// for it): a project is saved there again next time, and File › Recent lists it.
     pub fn saved_at(&self, name: String, location: String, kind: FileKind) {
+        applog::actions::remember(&format!("saved as {kind:?}"));
         self.with(|st| st.ui.saved(&mut st.editor, &name, kind, Some(location).filter(|l| !l.is_empty())));
     }
 
@@ -716,6 +730,11 @@ impl Session {
     /// unknown): as `open_file`, the document opening beside the others (a new tab); our own
     /// project files are saved back there, and File › Recent lists it.
     pub fn open_file_at(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
+        // what kind of file and how big: never its name
+        let kind = name
+            .rsplit_once('.')
+            .map_or(String::new(), |(_, ext)| ext.chars().take(8).collect::<String>().to_lowercase());
+        applog::actions::remember(&format!("opened a .{kind} file of {} KB", bytes.len() >> 10));
         let location = Some(location).filter(|l| !l.is_empty());
         // what the file is, and whether saving goes back to it in its own format (a .clip holding
         // layers this app doesn't read is saved elsewhere, so they aren't lost)

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
 
+pub(crate) mod actions;
 pub(crate) mod stroke_lag;
 
 /// This run's log file, in the folder the app names.
@@ -22,6 +23,9 @@ pub const SHARED_LOG_FILE: &str = "craftstudiopaint-log.txt";
 pub const LOG_FILE_MOST: u64 = 8 << 20;
 /// The most of each run's log Share Log hands over, bytes (its end: the latest lines).
 pub const SHARED_MOST: usize = 3 << 20;
+
+/// How much of the run before's log is read for how it ended, bytes (its end).
+const RUN_BEFORE_READ: usize = 1 << 20;
 
 /// The line a run's log gets as the app goes to the background.
 pub const IN_BACKGROUND: &str = "the app went to the background";
@@ -153,6 +157,7 @@ pub fn panic_text(info: &std::panic::PanicHookInfo<'_>) -> String {
     let mut text = format!("panic: {info}\non the thread {name:?} (panic {n} this run)");
     if n <= PANICS_WITH_STACK {
         text.push_str(&format!("\nthe stack that led there:\n{}", std::backtrace::Backtrace::force_capture()));
+        text.push_str(&actions::actions_block());
     }
     text
 }
@@ -227,6 +232,12 @@ pub fn set_log_folder(dir: String) -> bool {
         Ok(mut f) => {
             let now = unix_now_ms();
             f.line(&format!("{} {} log, {} {} UTC", crate::APP_NAME, crate::core_version(), date(now), clock(now)));
+            // how the run before ended, read back from its log when it didn't close as it should
+            if let Ok(before) = std::fs::read(dir.join(PREVIOUS_LOG_FILE))
+                && let Some(said) = actions::run_before(last_lines(&String::from_utf8_lossy(&before), RUN_BEFORE_READ))
+            {
+                f.line(&format!("{} INFO app: {said}", clock(now)));
+            }
             *file = Some((dir, f));
             true
         }

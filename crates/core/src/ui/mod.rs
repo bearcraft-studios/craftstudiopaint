@@ -1907,6 +1907,9 @@ impl Ui {
     /// Runs an action.
     pub fn act(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
         self.bump();
+        if !matches!(a, Action::Nothing | Action::TextListBackspace) {
+            crate::applog::actions::remember(&format!("{a:?}"));
+        }
         match a {
             Action::Cmd(c) => {
                 commands::run(e, c);
