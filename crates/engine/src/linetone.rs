@@ -198,12 +198,20 @@ impl LineTone {
         v == 0 || self.lines_bands.splits().get(self.band(v)).is_some_and(|top| *top <= self.black_threshold)
     }
 
-    /// The level an edge is measured on: the luma, or posterized, the band's grey, the bands
-    /// evenly from black to white (measured with three splits: 0, 85, 170, 255; ours for other
-    /// counts).
+    /// The level an edge is measured on: the luma, or posterized, the band's grey from its
+    /// density, 255 x (1 - density), the white band 255 and pure black 0 on its own (measured
+    /// with four splits at 75 / 50 / 30 / 15 %: edges 64, 51 and 38 deep).
     fn level(&self, v: u8) -> i32 {
-        let n = self.lines_bands.splits().len().max(1) as i32;
-        if self.posterize { self.band(v) as i32 * 255 / n } else { i32::from(v) }
+        if !self.posterize {
+            return i32::from(v);
+        }
+        if v == 0 {
+            return 0;
+        }
+        self.lines_bands
+            .densities()
+            .get(self.band(v))
+            .map_or(255, |d| (255 * (100 - i32::from(*d).min(100)) + 50) / 100)
     }
 
     /// How dark (0..255) a Gray mode line is across an edge `d` levels deep (measured: grey
@@ -409,11 +417,35 @@ mod tests {
         assert_eq!([hidden.pixel(0, 0)[3], hidden.pixel(3, 0)[3]], [0, 255]);
         // 100 and 140 share the Lines page's upper band: no edge between them
         assert!(s.lines(&[100, 100, 140, 140], w, h).iter().all(|a| *a == 0));
-        // one split posterizes to black and white: an edge 255 deep
+        // one split at 50 %: grey 128 against white, an edge 127 deep: black
         assert_eq!(s.lines(&[60, 60, 140, 140], w, h)[1], 255);
-        // four splits step 64 at a time (ours)
+        // four splits: each band at its density's grey
         let f = LineTone { lines_bands: four, ..s };
-        assert_eq!(f.level(60), 63);
+        assert_eq!(f.level(60), 128);
+    }
+
+    #[test]
+    fn posterized_edges_are_measured_on_the_bands_density_greys() {
+        // measured: four splits at 75 / 50 / 30 / 15 %, strength 128, Gray mode
+        let s = LineTone {
+            lines_bands: Bands::new(&[52, 91, 128, 168], &[75, 50, 30, 15]),
+            strength: 128,
+            black_fill: false,
+            ..LineTone::default()
+        };
+        assert_eq!([0, 1, 60, 100, 140, 200].map(|v| s.level(v)), [0, 64, 128, 179, 217, 255]);
+        let edge = |a: u8, b: u8| s.lines(&[a, a, b, b], 4, 1);
+        // pure black next to grey 1: 64 deep, line 16 (darkness 239) on both pixels
+        assert_eq!(edge(0, 1)[1..3], [239, 239]);
+        // 75 % | 50 %: 64 deep, 16; 50 % | 30 %: 51 deep, 41 (darkness 214)
+        assert_eq!(edge(51, 52)[1..3], [239, 239]);
+        assert_eq!(edge(90, 91)[1..3], [214, 214]);
+        // 15 % | white: 38 deep, under the cut (3 x 38 < 255 - 128): no line
+        assert!(edge(167, 168).iter().all(|a| *a == 0));
+        assert!(edge(159, 255).iter().all(|a| *a == 0));
+        // 30 % | white and 50 % | white: 76 and 127 deep, near black and black
+        assert!(edge(127, 255)[1] >= 250);
+        assert_eq!(edge(63, 255)[1], 255);
     }
 
     #[test]
@@ -424,10 +456,11 @@ mod tests {
         let v: Vec<u8> = (0..w * h).map(|i| [30, 100, 160, 255, 100][(i % w / 5) as usize]).collect();
         let s = LineTone { black_fill: false, ..LineTone::default() };
         let row = |a: &[u8]| (0..w as usize).filter(|x| a[w as usize + x] > 0).collect::<Vec<_>>();
-        // posterized, each band step 85 deep: black on both pixels of each band edge
+        // posterized at 70 / 50 / 30 %: the bands' greys 77, 128, 179 and white, so both pixels
+        // of each band edge, 51 deep (darkness 214) up to 76 deep (252)
         let a = s.lines(&v, w, h);
         assert_eq!(row(&a), vec![4, 5, 9, 10, 14, 15, 19, 20]);
-        assert_eq!(a[w as usize + 4], 255);
+        assert_eq!([a[w as usize + 4], a[w as usize + 9], a[w as usize + 14]], [214, 214, 252]);
         assert_eq!(row(&LineTone { thickness: 1, ..s }.lines(&v, w, h))[..4], [3, 4, 5, 6]);
         // the right arrow off: the edges whose lighter side faces right go; the last edge's
         // lighter side faces left
