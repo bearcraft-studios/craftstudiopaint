@@ -16,6 +16,25 @@ use super::{Editor, Snapshot};
 pub const STEP: &str = "Scale/Rotate";
 pub const MESH_STEP: &str = "Mesh Transformation";
 
+/// The Reference point list's points, across and down the box (0 to 1 from its top left), in the
+/// list's measured order: Center, Top left, Top right, Bottom right, Bottom left, Top, Left,
+/// Right, Bottom; Free position (the "+" dragged) follows them.
+pub const REFERENCE_POINTS: [(f32, f32); 9] =
+    [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.0), (0.0, 0.5), (1.0, 0.5), (0.5, 1.0)];
+/// The list's names, Free position last (measured).
+pub const REFERENCE_NAMES: [&str; 10] = [
+    "Center",
+    "Top left",
+    "Top right",
+    "Bottom right",
+    "Bottom left",
+    "Top",
+    "Left",
+    "Right",
+    "Bottom",
+    "Free position",
+];
+
 /// How far (screen pixels at 150 %: about 12) a press may land from a handle and still take it;
 /// how far above the box's top the turning handle sits (measured 45 px).
 const REACH: f32 = 9.0;
@@ -452,6 +471,26 @@ impl Editor {
     pub fn transform_pivot(&self) -> Option<Vec2> {
         let t = self.transform.as_ref()?;
         Some(self.to_screen().apply(t.pivot_point()))
+    }
+
+    /// The Reference point list's choice: which of `REFERENCE_POINTS` the "+" stands on, else
+    /// Free position (`REFERENCE_POINTS.len()`); none outside a transform.
+    pub fn transform_reference(&self) -> Option<usize> {
+        let t = self.transform.as_ref()?;
+        let on = |(u, v): &(f32, f32)| (u - t.pivot.0).abs() < 1e-4 && (v - t.pivot.1).abs() < 1e-4;
+        Some(REFERENCE_POINTS.iter().position(on).unwrap_or(REFERENCE_POINTS.len()))
+    }
+
+    /// The Reference point list chosen: the "+" goes to that point of the box, a change Ctrl+Z
+    /// inside the transform takes back like its drag (ours: Free position leaves it where it is).
+    pub fn set_transform_reference(&mut self, i: usize) {
+        let Some(t) = self.transform.as_mut() else { return };
+        let Some(uv) = REFERENCE_POINTS.get(i).copied() else { return };
+        if t.pivot != uv {
+            let was = t.stage();
+            t.pivot = uv;
+            t.record(was);
+        }
     }
 
     /// The ring under the box on the screen (screen pixels): as far under the bottom's middle as the
@@ -1040,6 +1079,41 @@ mod tests {
         let was = e.transform_mesh().cloned();
         e.set_mesh_points(5, 5);
         assert!(e.undo() && e.transform_mesh().cloned() == was);
+    }
+
+    #[test]
+    fn the_reference_point_list_puts_the_plus_on_the_box_and_shows_where_it_stands() {
+        use crate::editor::PenState;
+        use crate::panels::{Control, property_rows, set_property, transform_item::REFERENCE};
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        let at =
+            |e: &Editor, x: f32, y: f32| e.transform_pivot().unwrap().distance(e.to_screen().apply(Vec2::new(x, y)));
+        let shown = |e: &Editor| {
+            property_rows(e).into_iter().find(|r| r.item == REFERENCE).map(|r| match r.control {
+                Control::Choice { options, selected } => (options.len(), selected),
+                _ => (0, u32::MAX),
+            })
+        };
+        assert_eq!(e.transform_reference(), None);
+        assert!(e.transform_begin((false, false)));
+        // measured: Center at first, ten points in the list
+        assert_eq!((e.transform_reference(), shown(&e)), (Some(0), Some((10, 0))));
+        // the box 100..300 x 100..200: Top left on its corner, Bottom on its bottom's middle
+        assert!(set_property(&mut e, REFERENCE, 1.0));
+        assert!(at(&e, 100.0, 100.0) < 0.01 && shown(&e) == Some((10, 1)));
+        e.set_transform_reference(8);
+        assert!(at(&e, 200.0, 200.0) < 0.01);
+        // Free position leaves it; Ctrl+Z inside the transform takes the choice back
+        e.set_transform_reference(9);
+        assert_eq!(e.transform_reference(), Some(8));
+        assert!(e.undo() && at(&e, 100.0, 100.0) < 0.01);
+        // the "+" dragged off the nine points: Free position
+        let s = e.to_screen();
+        assert!(e.stroke_begin(s.apply(Vec2::new(100.0, 100.0)), PenState::new(1.0, 1.0)));
+        e.stroke_to(s.apply(Vec2::new(130.0, 120.0)), PenState::new(1.0, 1.1));
+        e.stroke_end();
+        assert_eq!((e.transform_reference(), shown(&e)), (Some(9), Some((10, 9))));
     }
 
     #[test]

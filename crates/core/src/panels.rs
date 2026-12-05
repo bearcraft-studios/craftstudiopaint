@@ -19,7 +19,7 @@ use craftstudiopaint_engine::text::TextAlign;
 use craftstudiopaint_engine::transform::{Interp, Placement};
 
 use crate::editor::Editor;
-use crate::editor::transforming::TransformMode;
+use crate::editor::transforming::{REFERENCE_NAMES, TransformMode};
 use crate::ui::icons::Icon;
 
 /// The panel's width, interface units (on the screen's right).
@@ -2463,8 +2463,12 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
                 selected: TransformMode::ALL.iter().position(|m| Some(*m) == e.transform_mode()).unwrap_or(0) as u32,
             },
         ),
-        PropertyRow::new(REFERENCE, "Reference point", Control::Choice { options: names(&["Center"]), selected: 0 })
-            .greyed(),
+        // measured: the ten points in this order (ours: a "+" dragged off them shows Free position)
+        PropertyRow::new(
+            REFERENCE,
+            "Reference point",
+            Control::Choice { options: names(&REFERENCE_NAMES), selected: e.transform_reference().unwrap_or(0) as u32 },
+        ),
         PropertyRow::new(VECTOR_WIDTH, "Change vector width", Control::Toggle { on: true }).greyed(),
         PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
         grey_if(
@@ -2512,6 +2516,7 @@ fn set_transform(e: &mut Editor, id: u32, value: f32) -> bool {
             e.set_transform_mode(m);
         }
         KEEP_ASPECT => e.transform_set(|_, _, keep| *keep = value >= 0.5),
+        REFERENCE => e.set_transform_reference(value.round().max(0.0) as usize),
         INTERP if e.transform_mesh().is_some() => {
             e.transform_set(|_, i, _| *i = if value >= 0.5 { Interp::Nearest } else { Interp::Bilinear })
         }
