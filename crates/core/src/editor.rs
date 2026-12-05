@@ -825,6 +825,7 @@ impl Editor {
                         frequency: craftstudiopaint_engine::fills::TONE_FREQUENCY,
                         angle: craftstudiopaint_engine::fills::TONE_ANGLE,
                         shape: craftstudiopaint_engine::fills::ToneShape::Circle,
+                        noise: craftstudiopaint_engine::fills::Noise::default(),
                     }),
                 };
                 true

@@ -6,7 +6,7 @@ use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
 use super::icons::Icon;
 use super::layout::TEXT;
 use super::theme::Theme;
-use craftstudiopaint_engine::fills::ToneShape;
+use craftstudiopaint_engine::fills::{NOISE_FACTOR_RANGE, NOISE_SIZE_RANGE, ToneShape};
 use craftstudiopaint_engine::linetone::{Bands, FREQUENCY_RANGE, LineTone, MAX_SPLITS, THICKNESS_MAX};
 
 /// The dialog's size at 100 % (measured: 811 x 975 px at 150 %).
@@ -37,12 +37,15 @@ pub const FREQUENCY: u8 = 4;
 pub const DENSITY: u8 = 5;
 /// The split carets under the posterization bar (a drag along them).
 pub const SPLITS: u8 = 11;
+/// The noise type's Size(M) and Factor(Q) (measured: in place of the frequency).
+pub const NOISE_SIZE: u8 = 12;
+pub const NOISE_FACTOR: u8 = 13;
 /// Monochrome mode's Line density and Remove fragments (0..10, two decimals).
 pub const LINE_DENSITY: u8 = 9;
 pub const FRAGMENTS: u8 = 10;
 
 /// The tone types the Type list offers.
-pub const TYPES: [&str; 2] = ["Circle", "Line"];
+pub const TYPES: [&str; 3] = ["Circle", "Line", "Noise"];
 
 /// The Frequency list's values, lines per inch (measured: ten, one decimal, none lit).
 pub const FREQUENCIES: [f32; 10] = [27.5, 30.0, 32.5, 42.5, 50.0, 55.0, 60.0, 65.0, 70.0, 85.0];
@@ -89,6 +92,8 @@ impl LinesTones {
             LINE_DENSITY | FRAGMENTS => (0.0, 10.0),
             ANGLE => (0.0, 360.0),
             FREQUENCY => FREQUENCY_RANGE,
+            NOISE_SIZE => NOISE_SIZE_RANGE,
+            NOISE_FACTOR => NOISE_FACTOR_RANGE,
             _ => (0.0, 100.0),
         }
     }
@@ -104,6 +109,8 @@ impl LinesTones {
             FRAGMENTS => s.fragments,
             ANGLE => s.angle,
             FREQUENCY => s.frequency,
+            NOISE_SIZE => s.noise.size,
+            NOISE_FACTOR => s.noise.factor,
             _ => self.bands().densities().get(usize::from(i.saturating_sub(DENSITY))).map_or(0.0, |d| f32::from(*d)),
         }
     }
@@ -125,6 +132,8 @@ impl LinesTones {
             FRAGMENTS => s.fragments = (v * 100.0).round() / 100.0,
             ANGLE => s.angle = v.round(),
             FREQUENCY => s.frequency = (v * 10.0).round() / 10.0,
+            NOISE_SIZE => s.noise.size = v.round(),
+            NOISE_FACTOR => s.noise.factor = v.round(),
             _ => self.bands_mut().set_density(usize::from(i.saturating_sub(DENSITY)), whole),
         }
     }
@@ -208,12 +217,17 @@ impl LinesTones {
         let at = match self.s.shape {
             ToneShape::Circle => 0,
             ToneShape::Line => 1,
+            ToneShape::Noise => 2,
         };
         (TYPES.iter().map(|t| (*t).to_owned()).collect(), Some(at))
     }
 
     pub fn choose_type(&mut self, i: usize) {
-        self.s.shape = if i == 1 { ToneShape::Line } else { ToneShape::Circle };
+        self.s.shape = match i {
+            1 => ToneShape::Line,
+            2 => ToneShape::Noise,
+            _ => ToneShape::Circle,
+        };
     }
 
     /// The Frequency list's values; none lit, whatever the frequency (measured).
@@ -464,6 +478,15 @@ impl Page<'_> {
         self.out.hit(list, Hit::Choice(ChoiceId::AdjustList(0)));
         self.label(395.0, "Angle(K):");
         self.number(d, ANGLE, R::new(310.0, 408.0, 235.0, 11.0), 399.0, 611.0);
+        if d.s.shape == ToneShape::Noise {
+            // measured: Size(M) and Factor(Q) in the frequency's place, no list button (the
+            // second row's place is ours)
+            self.label(440.0, "Size(M):");
+            self.number(d, NOISE_SIZE, R::new(310.0, 453.0, 235.0, 11.0), 443.0, 611.0);
+            self.label(485.0, "Factor(Q):");
+            self.number(d, NOISE_FACTOR, R::new(310.0, 498.0, 235.0, 11.0), 488.0, 611.0);
+            return;
+        }
         self.label(440.0, "Frequency(J):");
         self.number(d, FREQUENCY, R::new(310.0, 453.0, 183.0, 11.0), 443.0, 558.0);
         // the frequencies' list button
@@ -491,6 +514,25 @@ mod tests {
         // past the end: left as it was
         d.choose_frequency(10);
         assert_eq!(d.s.frequency, 85.0);
+    }
+
+    #[test]
+    fn the_noise_type_takes_size_and_factor_in_the_frequencys_place() {
+        let mut d = LinesTones::new(LineTone::default());
+        let (items, _) = d.types();
+        assert_eq!(items, ["Circle", "Line", "Noise"]);
+        d.choose_type(2);
+        assert_eq!((d.s.shape, d.types().1), (ToneShape::Noise, Some(2)));
+        // measured in a preset: 50 and 1000
+        assert_eq!((d.field(NOISE_SIZE), d.field(NOISE_FACTOR)), ("50".into(), "1000".into()));
+        d.type_in(NOISE_SIZE, "500");
+        d.type_in(NOISE_FACTOR, "12.6");
+        assert_eq!((d.s.noise.size, d.s.noise.factor), (100.0, 13.0));
+        d.slide(NOISE_FACTOR, 0.5);
+        d.spin(NOISE_SIZE, false);
+        assert_eq!((d.s.noise.size, d.s.noise.factor), (99.0, 500.0));
+        d.choose_type(0);
+        assert_eq!(d.s.shape, ToneShape::Circle);
     }
 
     #[test]

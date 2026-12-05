@@ -1,7 +1,7 @@
 //! Lines and tones: a layer's picture made into an outline layer, screentone layers by brightness
 //! band and a white fill, in a folder of their own.
 
-use crate::fills::ToneShape;
+use crate::fills::{Noise, ToneShape};
 use crate::raster::Raster;
 
 /// The line thickness's range (ours: the reference's top isn't measured).
@@ -111,6 +111,8 @@ pub struct LineTone {
     pub angle: f32,
     /// Lines per inch (`FREQUENCY_RANGE`).
     pub frequency: f32,
+    /// The noise type's Size and Factor.
+    pub noise: Noise,
 }
 
 impl Default for LineTone {
@@ -136,6 +138,7 @@ impl Default for LineTone {
             shape: ToneShape::Circle,
             angle: 45.0,
             frequency: 60.0,
+            noise: Noise::default(),
         }
     }
 }
@@ -147,6 +150,7 @@ impl LineTone {
         let two_places = |v: f32, d: f32| if v.is_finite() { (v.clamp(0.0, 10.0) * 100.0).round() / 100.0 } else { d };
         self.line_density = two_places(self.line_density, 2.0);
         self.fragments = two_places(self.fragments, 6.0);
+        self.noise = self.noise.clamped();
         self.lines_bands = Bands::new(self.lines_bands.splits(), self.lines_bands.densities());
         self.tone_bands = Bands::new(self.tone_bands.splits(), self.tone_bands.densities());
         self.angle = if self.angle.is_finite() { self.angle.clamp(0.0, 360.0).round() } else { 45.0 };

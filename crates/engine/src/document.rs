@@ -608,7 +608,12 @@ impl Document {
             t.name = next("Tone");
             let grey = 1.0 - density;
             t.fill = Rgba::new(grey, grey, grey, 1.0);
-            t.tone = (!s.grayscale).then_some(Tone { frequency: s.frequency, angle: s.angle, shape: s.shape });
+            t.tone = (!s.grayscale).then_some(Tone {
+                frequency: s.frequency,
+                angle: s.angle,
+                shape: s.shape,
+                noise: s.noise,
+            });
             t.mask = Some(Mask { hidden, enabled: true, linked: true });
             folder.children.push(t);
         }
@@ -1547,7 +1552,15 @@ mod tests {
         for (t, grey, shown) in [(t1, 0.7, 12), (t2, 0.5, 7), (t3, 0.3, 2)] {
             assert_eq!(t.kind, LayerKind::Fill);
             assert!((t.fill.r - grey).abs() < 1e-6, "{} {}", t.name, t.fill.r);
-            assert_eq!(t.tone, Some(Tone { frequency: 60.0, angle: 45.0, shape: crate::fills::ToneShape::Circle }));
+            assert_eq!(
+                t.tone,
+                Some(Tone {
+                    frequency: 60.0,
+                    angle: 45.0,
+                    shape: crate::fills::ToneShape::Circle,
+                    noise: crate::fills::Noise::default()
+                })
+            );
             let mask = t.mask.as_ref().expect("a mask");
             let hidden: Vec<u32> = (0..20).filter(|x| mask.hidden.pixel(*x, 1)[3] == 255).collect();
             assert_eq!(hidden.len(), 15, "{}", t.name);

@@ -464,7 +464,13 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
         "tone": l.tone.map(|t| json!({
             "frequency": t.frequency,
             "angle": t.angle,
-            "shape": if t.shape == ToneShape::Line { "line" } else { "circle" },
+            "shape": match t.shape {
+                ToneShape::Line => "line",
+                ToneShape::Noise => "noise",
+                ToneShape::Circle => "circle",
+            },
+            "noiseSize": t.noise.size,
+            "noiseFactor": t.noise.factor,
         })),
         "border": { "on": l.border.on, "thickness": l.border.thickness, "colour": rgba(l.border.colour) },
         "correction": l.correction.as_ref().map(correction_json),
@@ -768,11 +774,16 @@ fn layer_from(
         l.tone = Some(Tone {
             frequency: f(t, "frequency", 60.0).clamp(1.0, 1000.0),
             angle: f(t, "angle", 45.0),
-            shape: if t.get("shape").and_then(Value::as_str) == Some("line") {
-                ToneShape::Line
-            } else {
-                ToneShape::Circle
+            shape: match t.get("shape").and_then(Value::as_str) {
+                Some("line") => ToneShape::Line,
+                Some("noise") => ToneShape::Noise,
+                _ => ToneShape::Circle,
             },
+            noise: craftstudiopaint_engine::fills::Noise {
+                size: f(t, "noiseSize", 50.0),
+                factor: f(t, "noiseFactor", 1000.0),
+            }
+            .clamped(),
         });
     }
     if let Some(bd) = v.get("border").filter(|x| x.is_object()) {

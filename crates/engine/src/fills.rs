@@ -193,6 +193,49 @@ pub enum ToneShape {
     Circle,
     /// Lines across the screen's angle.
     Line,
+    /// Grains scattered at random, as big as the noise's size (ours: the reference's grain isn't
+    /// measured).
+    Noise,
+}
+
+/// A noise tone's grain: its size and how strongly the grains scatter (measured: 50 and 1000
+/// in a stock preset; the ranges are ours).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Noise {
+    pub size: f32,
+    pub factor: f32,
+}
+
+/// The noise's size and factor ranges (ours) and what they start with (measured in a preset).
+pub const NOISE_SIZE_RANGE: (f32, f32) = (1.0, 100.0);
+pub const NOISE_FACTOR_RANGE: (f32, f32) = (0.0, 1000.0);
+
+impl Default for Noise {
+    fn default() -> Noise {
+        Noise { size: 50.0, factor: 1000.0 }
+    }
+}
+
+impl Noise {
+    /// The noise with both numbers whole and in range (finite or the start values).
+    pub fn clamped(self) -> Noise {
+        let d = Noise::default();
+        let fit = |v: f32, (lo, hi): (f32, f32), d: f32| if v.is_finite() { v.clamp(lo, hi).round() } else { d };
+        Noise { size: fit(self.size, NOISE_SIZE_RANGE, d.size), factor: fit(self.factor, NOISE_FACTOR_RANGE, d.factor) }
+    }
+
+    /// The darkness (0..1) past which the pixel at (`u`, `v`) (grain units) turns black: each
+    /// grain's own, scattered about the middle by the factor (ours).
+    pub fn threshold(&self, u: f32, v: f32) -> f32 {
+        let (gx, gy) = (u.floor() as i64 as u64, v.floor() as i64 as u64);
+        let mut h = gx.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ gy.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 32;
+        let r = (h >> 40) as f32 / (1u64 << 24) as f32;
+        let k = (self.factor / NOISE_FACTOR_RANGE.1).clamp(0.0, 1.0);
+        (0.5 + (r - 0.5) * k).clamp(0.0, 1.0)
+    }
 }
 
 /// A layer's tone (screentone) effect.
@@ -203,6 +246,8 @@ pub struct Tone {
     /// The screen's angle, degrees.
     pub angle: f32,
     pub shape: ToneShape,
+    /// The grain when the shape is noise.
+    pub noise: Noise,
 }
 
 /// The densities at which each pixel of an 8 × 8 tile turns black when the screen is finer than
@@ -225,7 +270,7 @@ pub const TONE_ANGLE: f32 = 45.0;
 
 impl Default for Tone {
     fn default() -> Tone {
-        Tone { frequency: TONE_FREQUENCY, angle: TONE_ANGLE, shape: ToneShape::Circle }
+        Tone { frequency: TONE_FREQUENCY, angle: TONE_ANGLE, shape: ToneShape::Circle, noise: Noise::default() }
     }
 }
 
@@ -250,14 +295,20 @@ impl Tone {
             let t = SMALL_SCREEN.get((y % 8) as usize).and_then(|r| r.get((x % 8) as usize)).copied().unwrap_or(0.5);
             return if ink > t { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
         }
-        // the screen cell in pixels, never under two
-        let cell = raw.max(2.0);
         let (s, c) = self.angle.to_radians().sin_cos();
         let (px_, py_) = (x as f32 + 0.5, y as f32 + 0.5);
+        // noise: grains a 25th of the size across (ours), turned with the angle
+        if self.shape == ToneShape::Noise {
+            let grain = (self.noise.size / 25.0).max(1.0);
+            let (u, v) = ((px_ * c + py_ * s) / grain, (-px_ * s + py_ * c) / grain);
+            return if ink > self.noise.threshold(u, v) { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
+        }
+        // the screen cell in pixels, never under two
+        let cell = raw.max(2.0);
         let (u, v) = ((px_ * c + py_ * s) / cell, (-px_ * s + py_ * c) / cell);
         let (fu, fv) = (u - u.floor() - 0.5, v - v.floor() - 0.5);
         let threshold = match self.shape {
-            ToneShape::Line => fv.abs() * 2.0,
+            ToneShape::Line | ToneShape::Noise => fv.abs() * 2.0,
             ToneShape::Circle => {
                 // dots grow from the cell's middle; past touching, holes shrink to its corners
                 let d2 = fu * fu + fv * fv;
@@ -270,7 +321,15 @@ impl Tone {
     }
 
     pub fn key(&self) -> u64 {
-        (u64::from(self.frequency.to_bits()) << 32) ^ u64::from(self.angle.to_bits()) ^ ((self.shape as u64) << 63)
+        let noise = if self.shape == ToneShape::Noise {
+            (u64::from(self.noise.size.to_bits()) << 16) ^ (u64::from(self.noise.factor.to_bits()) << 7)
+        } else {
+            0
+        };
+        (u64::from(self.frequency.to_bits()) << 32)
+            ^ u64::from(self.angle.to_bits())
+            ^ ((self.shape as u64) << 62)
+            ^ noise
     }
 }
 
@@ -622,6 +681,36 @@ mod tests {
         e.shape = GradientShape::Circle;
         assert_eq!(bytes(e.at(0, 49)), bytes(e.at(49, 0)));
         assert_ne!(g.key(), e.key());
+    }
+
+    #[test]
+    fn a_noise_tone_scatters_grains_by_its_size_and_factor() {
+        let half = [0.5, 0.5, 0.5, 1.0];
+        let noise = |size: f32, factor: f32| Tone {
+            shape: ToneShape::Noise,
+            angle: 0.0,
+            noise: Noise { size, factor },
+            ..Tone::default()
+        };
+        let black = |t: &Tone, px: Px| {
+            (0..64).flat_map(|y| (0..64).map(move |x| (x, y))).filter(|(x, y)| t.apply(px, *x, *y, 72)[3] > 0.0).count()
+        };
+        // factor at its most: a half-dark grey about half black, scattered
+        let full = black(&noise(50.0, 1000.0), half);
+        assert!((1600..2500).contains(&full), "{full}");
+        // factor 0: every grain at the middle, so 60 % dark is all black and 40 % none
+        let flat = noise(50.0, 0.0);
+        assert_eq!((black(&flat, [0.4, 0.4, 0.4, 1.0]), black(&flat, [0.6, 0.6, 0.6, 1.0])), (4096, 0));
+        // size 100: grains 4 px across, every pixel of one alike
+        let big = noise(100.0, 1000.0);
+        for (gx, gy) in [(0, 0), (4, 8), (12, 4)] {
+            let first = big.apply(half, gx, gy, 72)[3];
+            assert!((0..4).all(|k| big.apply(half, gx + k, gy + 3 - k, 72)[3] == first));
+        }
+        // numbers out of range come back in it, and the key tells noises apart
+        assert_eq!(Noise { size: 500.0, factor: f32::NAN }.clamped(), Noise { size: 100.0, factor: 1000.0 });
+        assert_ne!(noise(50.0, 1000.0).key(), noise(60.0, 1000.0).key());
+        assert_ne!(noise(50.0, 1000.0).key(), Tone::default().key());
     }
 
     #[test]
