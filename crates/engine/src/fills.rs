@@ -395,8 +395,80 @@ fn mix_weighted(a: Rgba, b: Rgba, t: f32) -> Rgba {
     Rgba::new(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), alpha)
 }
 
+/// Convert to drawing color: every drawn pixel of `target` takes colour `rgb` (`0xRRGGBB`), its
+/// opacity kept; with `selection`, as far as each pixel is selected. True when a pixel changed.
+pub fn to_colour(
+    target: &mut crate::raster::Raster,
+    rgb: u32,
+    selection: Option<&crate::selection::Selection>,
+) -> bool {
+    use crate::raster::TILE;
+    let c = [(rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF];
+    let (cols, rows) = target.grid();
+    let mut changed = false;
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let Some(tile) = target.tile(tx, ty) else { continue };
+            let mut px = tile.px.clone();
+            let mut any = false;
+            for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if p[3] == 0 {
+                    continue;
+                }
+                let i = i as u32;
+                let (x, y) = (tx * TILE + i % TILE, ty * TILE + i / TILE);
+                let s = selection.map_or(1.0, |s| s.amount(x as i32, y as i32));
+                if s <= 0.0 {
+                    continue;
+                }
+                let a = u32::from(p[3]);
+                for (v, want) in p.iter_mut().zip(c) {
+                    // premultiplied: the colour at the pixel's opacity
+                    let want = ((want * a + 127) / 255) as f32;
+                    let was = f32::from(*v);
+                    let now = (was + (want - was) * s).round().clamp(0.0, 255.0) as u8;
+                    any |= now != *v;
+                    *v = now;
+                }
+            }
+            if any && let Some(t) = target.tile_mut(tx, ty) {
+                t.px = px;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn convert_to_drawing_color_keeps_each_pixels_opacity_and_the_selection() {
+        use crate::raster::Raster;
+        use crate::selection::Selection;
+        let mut r = Raster::new(70, 2);
+        r.set_pixel(0, 0, [10, 20, 30, 255]);
+        r.set_pixel(1, 0, [40, 40, 40, 128]);
+        r.set_pixel(69, 1, [0, 0, 0, 51]);
+        assert!(super::to_colour(&mut r, 0xFF8000, None));
+        // the colour taken, premultiplied by each pixel's own opacity; clear pixels stay clear
+        assert_eq!(r.pixel(0, 0), [255, 128, 0, 255]);
+        assert_eq!(r.pixel(1, 0), [128, 64, 0, 128]);
+        assert_eq!(r.pixel(69, 1), [51, 26, 0, 51]);
+        assert_eq!(r.pixel(2, 0), [0, 0, 0, 0]);
+        // again: nothing changes
+        assert!(!super::to_colour(&mut r, 0xFF8000, None));
+        // a selection: the left pixel only (the half-selected one halfway)
+        let mut cover = vec![0u8; 140];
+        cover[0] = 255;
+        cover[1] = 128;
+        let sel = Selection::from_cover(70, 2, cover).expect("a selection");
+        assert!(super::to_colour(&mut r, 0x0000FF, Some(&sel)));
+        assert_eq!(r.pixel(0, 0), [0, 0, 255, 255]);
+        assert_eq!(r.pixel(1, 0), [64, 32, 64, 128]);
+        assert_eq!(r.pixel(69, 1), [51, 26, 0, 51]);
+    }
+
     use super::*;
 
     #[test]

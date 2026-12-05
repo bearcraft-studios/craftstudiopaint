@@ -797,6 +797,22 @@ impl Editor {
         (l.kind == LayerKind::Raster && l.paintable() && !self.on_mask).then_some(l.id)
     }
 
+    /// Edit › Convert to drawing color: the chosen raster layer's drawn pixels take the main
+    /// colour, their opacity kept (inside the selection when there is one).
+    pub fn to_drawing_colour(&mut self) -> bool {
+        self.name_step("Convert to drawing color");
+        let Some(id) = self.paintable_raster() else { return false };
+        let rgb = self.colour().rgb_hex();
+        let sel = self.selection.clone();
+        let before = self.snapshot();
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        if !craftstudiopaint_engine::fills::to_colour(&mut l.pixels, rgb, sel.as_ref().map(|s| &s.selection)) {
+            return false;
+        }
+        self.record(before);
+        true
+    }
+
     /// Deletes the chosen layer's pixels inside the selection (outside it with `outside`).
     pub fn clear_selected(&mut self, outside: bool) -> bool {
         self.name_step(if outside { "Delete Outside Selection" } else { "Delete" });
@@ -1659,6 +1675,28 @@ mod tests {
         assert!(e.tone_from_selection());
         let tone = e.document().layer(e.layer()).unwrap();
         assert!(tone.mask.as_ref().is_some_and(|m| m.hidden.pixel(0, 0)[3] == 255 && m.hidden.pixel(150, 50)[3] == 0));
+    }
+
+    #[test]
+    fn convert_to_drawing_color_recolours_the_layer_as_one_step() {
+        let mut e = editor();
+        let id = e.add_layer();
+        if let Some(l) = e.document.layer_mut(id) {
+            l.pixels.set_pixel(5, 5, [0, 0, 0, 255]);
+            l.pixels.set_pixel(6, 5, [20, 20, 20, 102]);
+        }
+        e.set_colour(Rgba::from_rgb_hex(0x00FF00));
+        assert!(e.to_drawing_colour());
+        let px = |e: &Editor, x| e.document().layer(id).unwrap().pixels.pixel(x, 5);
+        assert_eq!((px(&e, 5), px(&e, 6), px(&e, 7)), ([0, 255, 0, 255], [0, 102, 0, 102], [0; 4]));
+        // one undo step brings the black back
+        assert!(e.undo());
+        assert_eq!(px(&e, 5), [0, 0, 0, 255]);
+        // a locked layer isn't changed
+        if let Some(l) = e.document.layer_mut(id) {
+            l.locked = true;
+        }
+        assert!(!e.to_drawing_colour());
     }
 
     #[test]

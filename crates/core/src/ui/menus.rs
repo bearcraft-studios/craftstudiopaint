@@ -211,7 +211,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             off("Advanced Fill...", ""),
             off_sub("Colorize (Technology preview)"),
             off("Shading Assist(F)...", ""),
-            off("Convert to drawing color(H)", ""),
+            item("Convert to drawing color(H)", "", Action::ToDrawingColour, paintable && raster_kind),
             off("Outline Selection(G)...", ""),
             off("Convert brightness to opacity", ""),
             sep(),

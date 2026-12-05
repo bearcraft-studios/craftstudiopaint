@@ -138,6 +138,8 @@ pub enum Action {
     ShrinkSelection,
     /// The chosen layer's pixels outside the selection deleted.
     ClearOutside,
+    /// Edit › Convert to drawing color.
+    ToDrawingColour,
     /// The selected pixels onto a new layer, taken off the chosen one (cut) or not.
     CutPaste,
     CopyPaste,

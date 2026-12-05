@@ -2065,6 +2065,9 @@ impl Ui {
             Action::Clear => {
                 e.clear_layer();
             }
+            Action::ToDrawingColour => {
+                e.to_drawing_colour();
+            }
             Action::Fill => {
                 let c = e.colour();
                 e.fill_layer(c);
