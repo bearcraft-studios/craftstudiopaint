@@ -3778,6 +3778,22 @@ fn a_drag_along_the_split_carets_moves_the_nearest_one_on_either_page() {
 }
 
 #[test]
+fn the_frequency_list_button_drops_the_values_and_a_press_sets_the_frequency() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::TAB_TONE)));
+    r.click(Hit::Choice(ChoiceId::AdjustList(linetone::FREQUENCY_LIST)));
+    let (items, lit) = r.ui.popup.as_ref().map(|p| (p.items.clone(), p.selected)).unwrap_or_default();
+    assert_eq!((items.len(), items[0].as_str(), items[9].as_str(), lit), (10, "27.5", "85.0", None));
+    r.click(Hit::PopupItem(2));
+    let freq = match &r.ui.dialog {
+        Some(Dialog::LinesTones(l)) => l.s.frequency,
+        _ => panic!("the dialog"),
+    };
+    assert_eq!(freq, 32.5);
+}
+
+#[test]
 fn lines_and_tones_preview_shows_the_folder_until_cancel_and_ok_makes_one_step() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let layer = r.e.layer();

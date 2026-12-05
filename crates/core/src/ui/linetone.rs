@@ -44,6 +44,12 @@ pub const FRAGMENTS: u8 = 10;
 /// The tone types the Type list offers.
 pub const TYPES: [&str; 2] = ["Circle", "Line"];
 
+/// The Frequency list's values, lines per inch (measured: ten, one decimal, none lit).
+pub const FREQUENCIES: [f32; 10] = [27.5, 30.0, 32.5, 42.5, 50.0, 55.0, 60.0, 65.0, 70.0, 85.0];
+
+/// The Frequency list's choice id (the Type list is 0).
+pub const FREQUENCY_LIST: u8 = 1;
+
 /// The dialog's state: the settings, the page shown and Preview.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinesTones {
@@ -202,6 +208,18 @@ impl LinesTones {
 
     pub fn choose_type(&mut self, i: usize) {
         self.s.shape = if i == 1 { ToneShape::Line } else { ToneShape::Circle };
+    }
+
+    /// The Frequency list's values; none lit, whatever the frequency (measured).
+    pub fn frequencies(&self) -> (Vec<String>, Option<usize>) {
+        (FREQUENCIES.iter().map(|f| format!("{f:.1}")).collect(), None)
+    }
+
+    /// The frequency set to the list's value `i`.
+    pub fn choose_frequency(&mut self, i: usize) {
+        if let Some(f) = FREQUENCIES.get(i) {
+            self.set(FREQUENCY, *f);
+        }
     }
 }
 
@@ -436,16 +454,32 @@ impl Page<'_> {
         self.number(d, ANGLE, R::new(310.0, 408.0, 235.0, 11.0), 399.0, 611.0);
         self.label(440.0, "Frequency(J):");
         self.number(d, FREQUENCY, R::new(310.0, 453.0, 183.0, 11.0), 443.0, 558.0);
-        // the frequencies' list button (its list isn't built)
+        // the frequencies' list button
         let more = self.at(593.0, 428.0, 38.0, 37.0);
         self.out.rect(more, th.field);
         self.out.icon(more, Icon::ChevronDown, 14.0, th.icon);
+        self.out.hit(more, Hit::Choice(ChoiceId::AdjustList(FREQUENCY_LIST)));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_frequency_list_offers_the_ten_measured_values_and_sets_one() {
+        let mut d = LinesTones::new(LineTone::default());
+        let (items, lit) = d.frequencies();
+        assert_eq!(items.len(), 10);
+        assert_eq!((items[0].as_str(), items[3].as_str(), items[9].as_str(), lit), ("27.5", "42.5", "85.0", None));
+        d.choose_frequency(0);
+        assert_eq!((d.s.frequency, d.field(FREQUENCY)), (27.5, "27.5".to_owned()));
+        d.choose_frequency(9);
+        assert_eq!(d.s.frequency, 85.0);
+        // past the end: left as it was
+        d.choose_frequency(10);
+        assert_eq!(d.s.frequency, 85.0);
+    }
 
     #[test]
     fn monochrome_takes_line_density_and_remove_fragments_to_two_places() {

@@ -1417,6 +1417,7 @@ impl Dialog {
                 Some(usize::from(p.settings.options.pdf.compression)),
             ),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(0)) => d.types(),
+            (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::FREQUENCY_LIST)) => d.frequencies(),
             (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => (
                 GAMUT_REFER.iter().map(|n| (*n).to_owned()).collect(),
                 craftstudiopaint_engine::optools::Refer::ALL.iter().position(|r| *r == g.refer),
@@ -1487,6 +1488,7 @@ impl Dialog {
             }
             (Dialog::Adjust(a), id) => a.choose(id, i),
             (Dialog::LinesTones(d), ChoiceId::AdjustList(0)) => d.choose_type(i),
+            (Dialog::LinesTones(d), ChoiceId::AdjustList(super::linetone::FREQUENCY_LIST)) => d.choose_frequency(i),
             (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => {
                 if let Some(r) = craftstudiopaint_engine::optools::Refer::ALL.get(i) {
                     g.refer = *r;
