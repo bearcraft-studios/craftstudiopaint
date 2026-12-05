@@ -1456,9 +1456,10 @@ const RULER_BAR_TEXT: f32 = 13.5;
 const RULER_TICK: f32 = 4.0;
 const RULER_TICK_HALF: f32 = 7.0;
 /// The numbered steps tried, smallest first: the first at least this far apart on screen (60
-/// canvas pixels at 100 %, measured).
-const RULER_STEPS: [f64; 16] =
-    [1.0, 2.0, 3.0, 6.0, 12.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 3000.0, 6000.0, 12000.0, 30000.0, 60000.0];
+/// canvas pixels at 100 %, 40 at 150 %: measured).
+const RULER_STEPS: [f64; 17] = [
+    1.0, 2.0, 3.0, 6.0, 12.0, 30.0, 40.0, 60.0, 120.0, 300.0, 600.0, 1200.0, 3000.0, 6000.0, 12000.0, 30000.0, 60000.0,
+];
 const RULER_STEP_GAP: f32 = 60.0;
 
 /// A ruler bar's tick: how far along (units from its 0), how long, and its number if it has one.
@@ -1469,22 +1470,30 @@ pub(crate) struct RulerTick {
     pub label: Option<i64>,
 }
 
-/// The ticks along `len` units of a ruler bar at `per_px` units a canvas pixel.
-pub(crate) fn ruler_ticks(len: f32, per_px: f32) -> Vec<RulerTick> {
-    if !(len.is_finite() && per_px.is_finite() && per_px > 0.0 && len > 0.0) {
+/// The ticks along `len` units of a ruler bar whose 0 (the image's edge) lies `zero` units from the
+/// bar's start, before it, on it or past it, at `per_px` units a canvas pixel: numbered both ways
+/// from 0, counting up each way (measured: no minus).
+pub(crate) fn ruler_ticks(zero: f32, len: f32, per_px: f32) -> Vec<RulerTick> {
+    if !(zero.is_finite() && len.is_finite() && per_px.is_finite() && per_px > 0.0 && len > 0.0) {
         return Vec::new();
     }
     let per = f64::from(per_px);
     let step = RULER_STEPS.iter().copied().find(|s| s * per >= f64::from(RULER_STEP_GAP)).unwrap_or(60000.0);
     // tenths while they stand 3 units apart, else halves alone
     let (part, each) = if step / 10.0 * per >= 3.0 { (step / 10.0, 10) } else { (step / 2.0, 2) };
-    let last = ((f64::from(len) / (part * per)).floor() as i64).min(20_000);
-    (0..=last)
+    let (unit, zero) = (part * per, f64::from(zero));
+    let (first, last) = ((-zero / unit).ceil(), ((f64::from(len) - zero) / unit).floor());
+    if !(first.abs() < 1e12 && last.abs() < 1e12) {
+        return Vec::new();
+    }
+    let (first, last) = (first as i64, last as i64);
+    (first..=last.min(first.saturating_add(20_000)))
         .map(|k| {
-            let at = (k as f64 * part * per) as f32;
-            if k % each == 0 {
-                RulerTick { at, len: RULER_BAR, label: Some((k as f64 * part).round() as i64) }
-            } else if each == 10 && k % 5 != 0 {
+            let at = (zero + k as f64 * unit) as f32;
+            let n = k.unsigned_abs();
+            if n % each == 0 {
+                RulerTick { at, len: RULER_BAR, label: Some((n as f64 * part).round() as i64) }
+            } else if each == 10 && n % 5 != 0 {
                 RulerTick { at, len: RULER_TICK, label: None }
             } else {
                 RulerTick { at, len: RULER_TICK_HALF, label: None }
@@ -1501,13 +1510,16 @@ fn ruler_bars(out: &mut Out, ui: &Ui, e: &Editor, canvas: R) {
     let m = e.to_screen();
     let per_px = (m.a * m.a + m.b * m.b).sqrt() / d;
     let (x0, y0, s) = (canvas.x, canvas.y, RULER_BAR_SIDE);
+    // 0 at the image's top left corner, wherever the view puts it (measured)
+    let o = m.apply(Vec2::new(0.0, 0.0));
+    let (zx, zy) = (o.x / d - (x0 + s), o.y / d - (y0 + s));
     out.clip(canvas);
     out.rect(R::new(x0, y0, canvas.w, RULER_BAR), RULER_BAR_FILL);
     out.rect(R::new(x0, y0, RULER_BAR, canvas.h), RULER_BAR_FILL);
     out.rect(R::new(x0, y0 + RULER_BAR, canvas.w, 1.0), RULER_BAR_INK);
     out.rect(R::new(x0 + RULER_BAR, y0, 1.0, canvas.h), RULER_BAR_INK);
     out.clip(R::new(x0 + s, y0, (canvas.w - s).max(0.0), RULER_BAR));
-    for t in ruler_ticks(canvas.w - s, per_px) {
+    for t in ruler_ticks(zx, canvas.w - s, per_px) {
         let x = x0 + s + t.at.floor();
         out.rect(R::new(x, y0 + RULER_BAR - t.len, 1.0, t.len), RULER_BAR_INK);
         if let Some(n) = t.label {
@@ -1516,7 +1528,7 @@ fn ruler_bars(out: &mut Out, ui: &Ui, e: &Editor, canvas: R) {
     }
     out.unclip();
     out.clip(R::new(x0, y0 + s, RULER_BAR, (canvas.h - s).max(0.0)));
-    for t in ruler_ticks(canvas.h - s, per_px) {
+    for t in ruler_ticks(zy, canvas.h - s, per_px) {
         let y = y0 + s + t.at.floor();
         out.rect(R::new(x0 + RULER_BAR - t.len, y, t.len, 1.0), RULER_BAR_INK);
         if let Some(n) = t.label {

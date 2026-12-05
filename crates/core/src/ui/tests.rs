@@ -4333,20 +4333,39 @@ fn view_snap_lists_its_measured_lines_and_ctrl_3_snaps_to_the_grid() {
 fn ruler_bar_ticks_number_every_sixty_pixels_at_full_size() {
     use super::build::{RulerTick, ruler_ticks};
     // 100 %: a number every 60, a half tick at 30, a short one every 6 (measured)
-    let t = ruler_ticks(130.0, 1.0);
+    let t = ruler_ticks(0.0, 130.0, 1.0);
     assert_eq!(t.len(), 22);
     assert_eq!(t[0], RulerTick { at: 0.0, len: 20.0, label: Some(0) });
     assert_eq!(t[1], RulerTick { at: 6.0, len: 4.0, label: None });
     assert_eq!(t[5], RulerTick { at: 30.0, len: 7.0, label: None });
     assert_eq!(t[10], RulerTick { at: 60.0, len: 20.0, label: Some(60) });
     assert_eq!(t[20].label, Some(120));
+    // 150 %: still 60 apart, numbered 40, 80, 120, short ticks every 6 (measured)
+    let t = ruler_ticks(0.0, 130.0, 1.5);
+    let numbered: Vec<_> = t.iter().filter_map(|t| t.label.map(|n| (t.at, n))).collect();
+    assert_eq!(numbered, [(0.0, 0), (60.0, 40), (120.0, 80)]);
+    assert_eq!(t[1], RulerTick { at: 6.0, len: 4.0, label: None });
     // other zooms keep the numbers at least 60 units apart (ours)
-    let labels = |per: f32| ruler_ticks(400.0, per).iter().filter_map(|t| t.label).take(3).collect::<Vec<_>>();
+    let labels = |per: f32| ruler_ticks(0.0, 400.0, per).iter().filter_map(|t| t.label).take(3).collect::<Vec<_>>();
     assert_eq!(labels(2.0), [0, 30, 60]);
     assert_eq!(labels(0.25), [0, 300, 600]);
     assert_eq!(labels(100.0), [0, 1, 2]);
     assert_eq!(labels(0.001), [0, 60000, 120000]);
-    assert!(ruler_ticks(f32::NAN, 1.0).is_empty() && ruler_ticks(100.0, 0.0).is_empty());
+    assert!(ruler_ticks(0.0, f32::NAN, 1.0).is_empty() && ruler_ticks(0.0, 100.0, 0.0).is_empty());
+    assert!(ruler_ticks(f32::NAN, 100.0, 1.0).is_empty());
+    // 0 inside the bar: numbers counting up both ways from it, without a minus (measured)
+    let numbered = |zero: f32| -> Vec<(f32, i64)> {
+        ruler_ticks(zero, 300.0, 1.0).iter().filter_map(|t| t.label.map(|n| (t.at, n))).collect()
+    };
+    assert_eq!(numbered(100.0), [(40.0, 60), (100.0, 0), (160.0, 60), (220.0, 120), (280.0, 180)]);
+    let t = ruler_ticks(100.0, 300.0, 1.0);
+    assert_eq!((t[0].at, t[0].len), (4.0, 4.0));
+    assert!(t.iter().any(|t| t.at == 70.0 && t.len == 7.0));
+    // 0 before the bar or past it
+    assert_eq!(numbered(-1000.0)[..2], [(20.0, 1020), (80.0, 1080)]);
+    assert_eq!(numbered(500.0)[..2], [(20.0, 480), (80.0, 420)]);
+    // far off, still bounded
+    assert!(ruler_ticks(-1.0e30, 300.0, 1.0).is_empty() && ruler_ticks(1.0e30, 300.0, 1.0).is_empty());
 }
 
 #[test]
@@ -4376,30 +4395,77 @@ fn view_ruler_bar_shows_bars_along_the_canvas_window_and_keeps_the_view_centred(
     let after = mid(&r);
     assert!(((after.x - before.x) / d - 10.5).abs() < 0.6, "{before:?} {after:?}");
     assert!(((after.y - before.y) / d - 10.5).abs() < 0.6, "{before:?} {after:?}");
-    // the top bar's numbers: 0 just inside the corner, then a step at least 60 apart (60 at 100 %)
+    // the bars' numbers: 0 at the image's top left corner, counting up both ways from it, after a
+    // scroll and at 150 % too (measured)
     let c = r.ui.canvas_rect();
-    let m = r.e.to_screen();
-    let per_px = (m.a * m.a + m.b * m.b).sqrt() / d;
-    let f = r.frame();
-    let mut top: Vec<(f32, String)> = f
-        .shapes
-        .iter()
-        .filter_map(|s| match s {
-            Shape::Text { x, y, text, colour: 0xFFC6_C6C6, .. } if (*y - (c.y + 2.0)).abs() < 0.01 => {
-                Some((*x, text.clone()))
+    let numbers = |r: &mut Rig| {
+        let f = r.frame();
+        let mut top: Vec<(f32, i64)> = f
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text { x, y, text, colour: 0xFFC6_C6C6, .. } if (*y - (c.y + 2.0)).abs() < 0.01 => {
+                    Some((*x - 3.0, text.parse().unwrap()))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut left: Vec<(f32, i64)> = f
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::TextUp { x, y, text, .. } if (*x - (c.x + 2.0)).abs() < 0.01 => {
+                    Some((*y - 3.0, text.parse().unwrap()))
+                }
+                _ => None,
+            })
+            .collect();
+        top.sort_by(|a, b| a.0.total_cmp(&b.0));
+        left.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (top, left)
+    };
+    let check = |r: &mut Rig, step: Option<i64>| {
+        let m = r.e.to_screen();
+        let per_px = (m.a * m.a + m.b * m.b).sqrt() / d;
+        let o = m.apply(Vec2::new(0.0, 0.0));
+        let (top, left) = numbers(r);
+        assert!(top.len() >= 3 && left.len() >= 3, "{top:?} {left:?}");
+        // at least 60 apart; 60 at 100 %
+        let step = step.unwrap_or((top[1].1 - top[0].1).abs());
+        assert!(step as f32 * per_px >= 59.9, "{step} at {per_px}");
+        if (per_px - 1.0).abs() < 1e-3 {
+            assert_eq!(step, 60);
+        }
+        for (bar, zero) in [(&top, o.x / d), (&left, o.y / d)] {
+            for w in bar.windows(2) {
+                assert_eq!((w[1].1 - w[0].1).abs(), step, "{bar:?}");
+                assert!((w[1].0 - w[0].0 - step as f32 * per_px).abs() < 1.01, "{bar:?}");
             }
-            _ => None,
-        })
-        .collect();
-    top.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert_eq!(top[0], (c.x + 21.0 + 3.0, "0".to_owned()));
-    let v: f32 = top[1].1.parse().unwrap();
-    assert!(v * per_px >= 60.0 && (top[1].0 - top[0].0 - (v * per_px).floor()).abs() < 1.01, "{top:?}");
-    if (per_px - 1.0).abs() < 1e-3 {
-        assert_eq!(top[1].1, "60");
-    }
-    // the left bar's numbers are written up it
-    assert!(f.shapes.iter().any(|s| matches!(s, Shape::TextUp { text, .. } if text == "0")));
+            for &(at, n) in bar.iter() {
+                assert!(((at - zero).abs() / per_px - n as f32).abs() < 1.5, "{n} at {at}, 0 at {zero}: {bar:?}");
+            }
+        }
+        (top, left)
+    };
+    let (top, _) = check(&mut r, None);
+    assert!(top.iter().all(|t| t.0 > c.x + 21.0 - 0.01));
+    // scrolled so the image's corner shows: a 0 on each bar at its edges
+    let o = r.e.to_screen().apply(Vec2::new(0.0, 0.0));
+    let to = Vec2::new((c.x + 200.0) * d, (c.y + 150.0) * d);
+    let z0 = r.e.zoom();
+    r.e.gesture(to, to - o, 1.0, 0.0);
+    let (top, left) = check(&mut r, None);
+    assert!(top.iter().any(|t| t.1 == 0 && (t.0 - (c.x + 200.0)).abs() < 1.01), "{top:?}");
+    assert!(left.iter().any(|t| t.1 == 0 && (t.0 - (c.y + 150.0)).abs() < 1.01), "{left:?}");
+    assert!(top.iter().any(|t| t.1 > 0 && t.0 < c.x + 200.0), "{top:?}");
+    // 150 % round the corner: numbered every 40, 60 apart
+    r.e.zoom_to(1.5 * d, to);
+    let (top, left) = check(&mut r, Some(40));
+    assert!(top.iter().any(|t| t.1 == 0 && (t.0 - (c.x + 200.0)).abs() < 1.01), "{top:?}");
+    assert!(left.iter().any(|t| t.1 == 0 && (t.0 - (c.y + 150.0)).abs() < 1.01), "{left:?}");
+    // back where it was
+    r.e.zoom_to(z0, to);
+    r.e.gesture(to, o - to, 1.0, 0.0);
     // the pointer over the canvas window marks both bars white
     r.ui.hover(&mut r.e, (c.x + 300.0) * d, (c.y + 200.0) * d);
     let f = r.frame();
