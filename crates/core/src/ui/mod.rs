@@ -432,6 +432,8 @@ pub struct Ui {
     pub(crate) text_launcher: bool,
     /// View › Ruler Bar: the bars along the canvas window's top and left show (off at first).
     pub(crate) ruler_bar: bool,
+    /// The grid settings saved as the default, if any (kept until the app closes).
+    pub(crate) grid_default: Option<dialog::GridSettings>,
     /// A layer row dragged along the layer list: its layer and where the pointer is.
     pub(crate) layer_drag: Option<(u64, f32)>,
     /// A colour set's tile dragged along the set: which, and where the pointer is.
@@ -548,6 +550,7 @@ impl Ui {
             selection_border: true,
             text_launcher: true,
             ruler_bar: false,
+            grid_default: None,
             layer_drag: None,
             tile_drag: None,
             dynamics: None,
@@ -994,6 +997,10 @@ impl Ui {
         let mut fresh = Box::new(Editor::new(doc));
         std::mem::swap(e, &mut *fresh);
         e.take_shared_from(&mut fresh);
+        // the grid saved as the default (ours: what a later canvas starts with isn't measured)
+        if let Some(d) = &self.grid_default {
+            e.set_grid(d.grid(e.grid()));
+        }
         let parked = DocTab { editor: Some(fresh), ..self.shown_tab() };
         if let Some(slot) = self.tabs.get_mut(self.active_tab) {
             *slot = parked;
@@ -2324,6 +2331,13 @@ impl Ui {
             }
             Action::GridSettings => {
                 self.dialog = Some(Dialog::GridSettings(dialog::GridSettings::of(e.grid())));
+            }
+            Action::GridSaveDefault => {
+                // measured: nothing asked, the values stay and the button greys again
+                if let Some(Dialog::GridSettings(d)) = &mut self.dialog {
+                    d.changed = false;
+                    self.grid_default = Some(d.clone());
+                }
             }
             Action::DivideEqually => {
                 if e.document().frame_folder_of(e.layer()).is_some() {

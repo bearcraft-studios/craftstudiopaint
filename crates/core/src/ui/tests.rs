@@ -4468,6 +4468,31 @@ fn view_grid_ruler_bar_settings_sets_the_grids_start_point_gap_and_divisions() {
 }
 
 #[test]
+fn grid_settings_take_a_gap_to_1000_px_in_whole_numbers_and_ten_divisions_at_most() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
+    let mut set = |i: u8, text: &str| {
+        let d = r.ui.dialog.as_mut().expect("open");
+        d.set_field(FieldId::Adjust(i), text);
+        d.field(FieldId::Adjust(i))
+    };
+    // the gap: 1 to 1000 px, a point typed not taken (measured: 0 gives 1, 100000 gives 1000, 12.5 gives 125)
+    assert_eq!(set(2, "0"), "1");
+    assert_eq!(set(2, "100000"), "1000");
+    assert_eq!(set(2, "12.5"), "125");
+    assert_eq!(set(2, "px"), "125");
+    // the divisions: 1 to 10 (measured: 0 gives 1, 1000 gives 10)
+    assert_eq!(set(3, "0"), "1");
+    assert_eq!(set(3, "1000"), "10");
+    // OK: the document's grid as typed, and nothing wider taken from elsewhere
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!((r.e.grid().gap, r.e.grid().divisions), (125.0, 10));
+    let g = r.e.grid();
+    r.e.set_grid(crate::editor::grid::Grid { gap: 30_000.0, divisions: 100, ..g });
+    assert_eq!((r.e.grid().gap, r.e.grid().divisions), (1000.0, 10));
+}
+
+#[test]
 fn view_snap_lists_its_measured_lines_and_ctrl_3_snaps_to_the_grid() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let snap = |r: &Rig| {
@@ -4496,6 +4521,48 @@ fn view_snap_lists_its_measured_lines_and_ctrl_3_snaps_to_the_grid() {
     assert!(snap(&r).iter().any(|i| i.label == "Snap to grid" && i.checked));
     assert!(r.ui.key(&mut r.e, &mut r.t, "3", true, false, false));
     assert!(!r.e.snap_grid());
+}
+
+#[test]
+fn grid_settings_save_as_default_lights_on_the_first_change_and_asks_nothing() {
+    use crate::editor::grid::GridOrigin as Origin;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let save = || Hit::Act(Action::GridSaveDefault);
+    let fields = |r: &Rig| {
+        let d = r.ui.dialog.as_ref().expect("open");
+        (2..4).map(|i| d.field(FieldId::Adjust(i))).collect::<Vec<_>>()
+    };
+    let set = |r: &mut Rig, i: u8, text: &str| r.ui.dialog.as_mut().expect("open").set_field(FieldId::Adjust(i), text);
+    r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
+    // greyed at first, and still after the start point it already has is pressed
+    assert!(r.find(save()).is_none());
+    r.click(Hit::Toggle(ToggleId::GridOrigin(0)));
+    assert!(r.find(save()).is_none());
+    // lit with the first changed value, staying lit through more (measured)
+    r.click(Hit::Toggle(ToggleId::GridOrigin(2)));
+    assert!(r.find(save()).is_some());
+    set(&mut r, 2, "120");
+    set(&mut r, 3, "5");
+    assert!(r.find(save()).is_some());
+    // pressed: nothing asked, the dialog stays with its values, the button greys again (measured)
+    r.ui.take_requests();
+    r.click(save());
+    assert!(matches!(r.ui.dialog, Some(Dialog::GridSettings(_))));
+    assert!(r.find(save()).is_none() && r.ui.take_requests().is_empty());
+    assert_eq!(fields(&r), ["120", "5"]);
+    // the same value typed again leaves it grey; another lights it
+    set(&mut r, 3, "5");
+    assert!(r.find(save()).is_none());
+    set(&mut r, 3, "6");
+    assert!(r.find(save()).is_some());
+    // Cancel: this canvas's grid as it was; a canvas made afterwards starts with what was saved, unchanged (ours)
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!((r.e.grid().origin, r.e.grid().gap, r.e.grid().divisions), (Origin::TopLeft, 100.0, 4));
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    r.click(Hit::Act(Action::DialogOk));
+    let g = r.e.grid();
+    assert_eq!((g.origin, g.gap, g.divisions, g.shown), (Origin::Centre, 120.0, 5, false));
+    assert!(!r.ui.unsaved(&r.e));
 }
 
 #[test]

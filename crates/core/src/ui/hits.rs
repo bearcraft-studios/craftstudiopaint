@@ -259,6 +259,8 @@ pub enum Action {
     GridSettings,
     /// The dynamics popup closed (a press outside it), and the starting and ending targets'.
     DynamicsClose,
+    /// The grid settings' Save as default: canvases added afterwards start with the values shown.
+    GridSaveDefault,
     TargetsClose,
     /// Layer › New Correction Layer: its dialog opened (or the layer made at once).
     NewCorrection(super::adjust::AdjustKind),

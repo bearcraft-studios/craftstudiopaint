@@ -10,7 +10,7 @@ use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
 use super::icons::Icon;
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
-use crate::editor::grid::{Grid, GridOrigin, MOST_DIVISIONS};
+use crate::editor::grid::{Grid, GridOrigin, MOST_DIVISIONS, MOST_GAP};
 use crate::files::{ExportOptions, ExpressionColour, OutputSize};
 use crate::spaces::{lab, lab_hex};
 
@@ -839,10 +839,12 @@ pub struct GridSettings {
     pub divisions: u32,
 }
 
+    /// A value changed since the dialog opened or since Save as default: its button is lit (measured).
+    pub changed: bool,
 impl GridSettings {
     /// A document's grid.
     pub fn of(g: Grid) -> GridSettings {
-        GridSettings { origin: g.origin, custom: g.custom, gap: g.gap, divisions: g.divisions }
+        GridSettings { origin: g.origin, custom: g.custom, gap: g.gap, divisions: g.divisions, changed: false }
     }
 
     /// `was` with these settings.
@@ -1175,18 +1177,26 @@ impl Dialog {
         }
         if let Dialog::GridSettings(g) = &mut *self {
             let typed = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite());
-            let Some(v) = typed else { return };
+            // the gap and the divisions take whole numbers only: a point typed isn't taken (measured:
+            // 12.5 gives 125), then 1 to 1000 px and 1 to 10
+            let whole = |most: f64| {
+                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                digits.parse::<f64>().ok().map(|v| v.clamp(1.0, most))
+            };
+            let was = g.clone();
             let side = craftstudiopaint_engine::document::MAX_SIDE as f32;
-            match id {
-                FieldId::Adjust(0) => g.custom.0 = v.clamp(-side, side),
-                FieldId::Adjust(1) => g.custom.1 = v.clamp(-side, side),
-                // ours: from 1 px to the largest canvas
-                FieldId::Adjust(2) => g.gap = v.clamp(1.0, side),
-                FieldId::Adjust(3) => g.divisions = (v.round().max(1.0) as u32).min(MOST_DIVISIONS),
+            match (id, typed) {
+                (FieldId::Adjust(0), Some(v)) => g.custom.0 = v.clamp(-side, side),
+                (FieldId::Adjust(1), Some(v)) => g.custom.1 = v.clamp(-side, side),
+                (FieldId::Adjust(2), _) => g.gap = whole(f64::from(MOST_GAP)).map_or(g.gap, |v| v as f32),
+                (FieldId::Adjust(3), _) => {
+                    g.divisions = whole(f64::from(MOST_DIVISIONS)).map_or(g.divisions, |v| v as u32);
+                }
                 _ => {}
             }
             return;
         }
+            g.changed |= *g != was;
         if let Dialog::DivideEqually(d) = &mut *self {
             let Some(v) = number else { return };
             let n = (v.round() as u32).clamp(1, crate::editor::frames::MAX_DIVISIONS);
@@ -1362,6 +1372,7 @@ impl Dialog {
                 if let Some(o) = GridOrigin::ALL.get(usize::from(k)) {
                     g.origin = *o;
                 }
+                    g.changed |= g.origin != *o;
             }
             (Dialog::DivideEqually(d), ToggleId::DivideCols) => d.cols_on = !d.cols_on,
             (Dialog::DivideEqually(d), ToggleId::DivideRows) => d.rows_on = !d.rows_on,
@@ -2241,13 +2252,18 @@ impl Dialog {
             }
             Dialog::GridSettings(g) => {
                 // measured at 150 %: the start point's six choices (Custom's point greyed until it
-                // is chosen), the gap and the divisions; OK, Cancel and Save as default (greyed)
+                // is chosen), the gap and the divisions; OK, Cancel and Save as default (greyed until
+                // a value changes)
                 let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x / 1.5, r.y + y / 1.5, w / 1.5, h / 1.5);
                 button(out, at(491.0, 51.0, 180.0, 38.0), "OK", Action::DialogOk, true);
                 button(out, at(491.0, 96.0, 180.0, 38.0), "Cancel", Action::DialogCancel, false);
                 let save = at(491.0, 186.0, 180.0, 38.0);
-                out.round(save, th.field, 2.0);
-                out.text(save, "Save as default", TEXT, th.text_disabled, Align::Centre);
+                if g.changed {
+                    button(out, save, "Save as default", Action::GridSaveDefault, false);
+                } else {
+                    out.round(save, th.field, 2.0);
+                    out.text(save, "Save as default", TEXT, th.text_disabled, Align::Centre);
+                }
                 super::adjust::group(out, at(18.0, 62.0, 449.0, 213.0), "Start point of grid/ruler bar", th);
                 super::adjust::group(out, at(18.0, 310.0, 449.0, 115.0), "Grid settings", th);
                 let names = ["Top left", "Top right", "Center", "Bottom left", "Bottom right", "Custom"];

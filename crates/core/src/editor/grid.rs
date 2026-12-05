@@ -7,8 +7,10 @@ use super::Editor;
 
 /// Most lines drawn along one side, however large the canvas.
 const MOST_LINES: u32 = 4096;
-/// Most divisions of a main square's side (ours: not measured).
-pub const MOST_DIVISIONS: u32 = 100;
+/// Most divisions of a main square's side (measured: 1 to 10).
+pub const MOST_DIVISIONS: u32 = 10;
+/// The widest gap between main lines, canvas pixels (measured: 1 to 1000 px).
+pub const MOST_GAP: f32 = 1000.0;
 
 /// Where the grid starts (View › Grid/Ruler Bar Settings...'s start point: the top left at first,
 /// measured): a main line runs through it each way.
@@ -173,9 +175,10 @@ impl Editor {
     }
 
     /// Takes the grid's settings (View › Grid/Ruler Bar Settings...), shown or hidden as it was;
-    /// the document itself is untouched. A gap that isn't a positive number is left as it was.
+    /// the document itself is untouched. A gap that isn't a positive number is left as it was; any
+    /// other is kept within 1 to 1000 px.
     pub fn set_grid(&mut self, g: Grid) {
-        let gap = if g.gap.is_finite() && g.gap > 0.0 { g.gap } else { self.grid.gap };
+        let gap = if g.gap.is_finite() && g.gap > 0.0 { g.gap.clamp(1.0, MOST_GAP) } else { self.grid.gap };
         let side = craftstudiopaint_engine::document::MAX_SIDE as f32;
         let clean = |v: f32| if v.is_finite() { v.clamp(-side, side) } else { 0.0 };
         self.grid = Grid {
@@ -527,6 +530,10 @@ mod tests {
         assert_eq!((g.divisions, g.origin, g.custom), (1, GridOrigin::Centre, (0.0, 5.0)));
         e.set_grid(Grid { gap: f32::NAN, divisions: 1000, ..g });
         assert_eq!((e.grid().gap, e.grid().divisions), (g.gap, MOST_DIVISIONS));
+        e.set_grid(Grid { gap: 5000.0, ..g });
+        assert_eq!(e.grid().gap, MOST_GAP);
+        e.set_grid(Grid { gap: 0.25, ..g });
+        assert_eq!(e.grid().gap, 1.0);
         // 400 x 300 from its middle, a line every 100 px: x 0, 100 ... and y 50, 150, 250
         e.set_grid(Grid { gap: 100.0, divisions: 1, ..g });
         let m = e.to_screen();
