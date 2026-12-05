@@ -656,10 +656,12 @@ fn draw_tip(id: u16) -> Vec<u8> {
         DRY_STREAK => field(TIP_SIZE, |x, y| {
             // a flat oval 0.64 as tall as wide, its rim soft over the last quarter, faint streaks along
             // it (measured: the dry-brush ink's picture 190 x 121, 0.65 in its middle third, 0.56-0.74;
-            // its line at 59 px 33 px across, 29.3 summed)
+            // its line at 59 px 33 px across, 29.3 summed). The streaks lay 0.93 of that (fitted: its
+            // lines pressed at 0.75 down to 0.25 laid 1.01 to 1.18 times the measured ink at the
+            // thumbnail's 0.65, its paper taking a fixed share off each of its many dabs)
             let (dx, dy) = ((x - 0.5) * 2.0, (y - 0.5) * 2.0 / 0.637);
             let r = (dx * dx + dy * dy).sqrt();
-            let streaks = 0.45 + 0.4 * contrast(fbm(x * 3.0, y * 40.0, 3, 3, 71), 1.5);
+            let streaks = 0.93 * (0.45 + 0.4 * contrast(fbm(x * 3.0, y * 40.0, 3, 3, 71), 1.5));
             smooth((1.0 - r) * 4.0) * streaks.clamp(0.0, 1.0)
         }),
         INK_SHADE => field(TIP_SIZE, |x, y| {

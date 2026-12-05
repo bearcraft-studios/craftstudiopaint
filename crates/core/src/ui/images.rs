@@ -1005,6 +1005,26 @@ mod tests {
     }
 
     #[test]
+    fn the_dry_brush_inks_light_lines_lay_the_measured_ink() {
+        // measured: the dry-brush ink's lines pressed evenly at 400 px a second, their rows summed
+        // over 600 px of each (its paper's clouds swing a 100 px stretch by up to 20 %): 14.60 at
+        // 0.75, 7.11 at 0.5, 3.97 at 0.35, 1.95 at 0.25 (its streaks at the thumbnail's whole tone
+        // laid 1.01, 1.05, 1.17 and 1.18 times as much)
+        let set = craftstudiopaint_engine::tools::ToolSet::defaults();
+        let sub = &set.tools[2].groups[0].sub_tools[8];
+        assert_eq!(sub.name, "Dry-brush ink");
+        let (w, h) = (1200, 128);
+        for (p, want) in [(0.75, 14.60), (0.5, 7.11), (0.35, 3.97), (0.25, 1.95)] {
+            let px = stroke_preview(&sub.settings, w, h, 1.0, straight_line(p, 400.0), 0x000000, Some(0xFFFFFF));
+            let row = |y: u32| {
+                (400..800).map(|x| 1.0 - f32::from(px[((y * w + x) * 4) as usize]) / 255.0).sum::<f32>() / 400.0
+            };
+            let sum: f32 = (0..h).map(row).sum();
+            assert!((sum / want - 1.0).abs() < 0.08, "pressed {p}: {sum} against {want}");
+        }
+    }
+
+    #[test]
     fn the_sands_row_shows_as_many_specks_as_measured() {
         // measured: the reference's row about 500 single-pixel specks above its name (557 lit pixels
         // in its top 25 rows); grains read at a third of a pixel lit about 150
