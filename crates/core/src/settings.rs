@@ -686,6 +686,10 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     if !ui.recent.is_empty() {
         m.insert("recent".into(), json!(ui.recent.iter().map(|(n, l)| json!([n, l])).collect::<Vec<_>>()));
     }
+    m.insert(
+        "lineTonePresets".into(),
+        json!(ui.line_tone_presets.iter().map(crate::ui::linetone::preset_json).collect::<Vec<_>>()),
+    );
     m.insert("workspace".into(), workspace_json(&ui.work));
     m.insert("tools".into(), tools_json(&mut st.editor));
     m.insert("colourSets".into(), colours_json(st.editor.colours()));
@@ -764,6 +768,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     ui.work = Workspace::sized(kind, ui.size);
     if let Some(w) = v.get("workspace") {
         apply_workspace(&mut ui.work, w);
+    }
+    if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {
+        ui.line_tone_presets = a.iter().filter_map(crate::ui::linetone::preset_of).collect();
     }
     if let Some(f) = v.get("fingerDrawing").and_then(Value::as_bool) {
         st.touches.settings.finger_drawing = f;

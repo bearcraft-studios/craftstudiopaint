@@ -397,6 +397,8 @@ pub struct Ui {
     line_tone: craftstudiopaint_engine::linetone::LineTone,
     /// The settings its Preview shows on the canvas (none: no preview shown).
     line_tone_shown: Option<craftstudiopaint_engine::linetone::LineTone>,
+    /// Lines and tones' presets (kept in the settings).
+    pub(crate) line_tone_presets: Vec<linetone::Preset>,
     /// Color Match's source pictures (ours, then those added from files).
     match_pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
     /// What the font list's search holds.
@@ -504,6 +506,7 @@ impl Ui {
             gamut: dialog::ColourGamut::default(),
             line_tone: craftstudiopaint_engine::linetone::LineTone::default(),
             line_tone_shown: None,
+            line_tone_presets: linetone::stock_presets(),
             match_pictures: craftstudiopaint_engine::colormatch::our_pictures(),
             font_search: String::new(),
             advanced: None,
@@ -1966,6 +1969,12 @@ impl Ui {
             e.lines_and_tones_show(want.as_ref());
             self.line_tone_shown = want;
         }
+        // presets confirmed on Edit preset are kept at once, whatever closes the dialog
+        if let Some(Dialog::LinesTones(d)) = &self.dialog
+            && d.presets != self.line_tone_presets
+        {
+            self.line_tone_presets = d.presets.clone();
+        }
     }
 
     fn act_now(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
@@ -2342,7 +2351,9 @@ impl Ui {
             Action::LinesTones => {
                 // measured: the Lines page at first, Preview off
                 if e.document().layer(e.layer()).is_some_and(|l| !l.is_folder()) {
-                    self.dialog = Some(Dialog::LinesTones(Box::new(linetone::LinesTones::new(self.line_tone))));
+                    let mut d = linetone::LinesTones::new(self.line_tone);
+                    d.presets = self.line_tone_presets.clone();
+                    self.dialog = Some(Dialog::LinesTones(Box::new(d)));
                 }
             }
             Action::ColourGamut => {
@@ -3765,7 +3776,7 @@ impl Ui {
             }
             SliderId::LineTone(i) => {
                 if let Some(Dialog::LinesTones(d)) = self.dialog.as_mut() {
-                    d.slide(i, tx);
+                    d.slide(i, if i == linetone::ROWS { ty } else { tx });
                 }
             }
             SliderId::Adjust(id) => {
@@ -3808,7 +3819,7 @@ impl Ui {
         self.bar_grab = None;
         match self.dialog.as_mut() {
             Some(Dialog::Adjust(a)) => a.grab = None,
-            Some(Dialog::LinesTones(d)) => d.grab = None,
+            Some(Dialog::LinesTones(d)) => d.let_go(),
             _ => {}
         }
     }
@@ -3953,6 +3964,14 @@ impl Ui {
             | ToggleId::LineTone(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
+                }
+                // Register and Rename preset: the chosen preset's name ready for typing
+                if let Some(Dialog::LinesTones(d)) = self.dialog.as_mut()
+                    && std::mem::take(&mut d.ask_name)
+                {
+                    let id = FieldId::LineTone(linetone::PRESET_NAME);
+                    self.field = Some((id, d.field(linetone::PRESET_NAME)));
+                    self.field_selected = None;
                 }
                 self.adjust_preview(e);
             }

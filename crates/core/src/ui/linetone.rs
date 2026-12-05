@@ -6,8 +6,9 @@ use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
 use super::icons::Icon;
 use super::layout::TEXT;
 use super::theme::Theme;
-use craftstudiopaint_engine::fills::{NOISE_FACTOR_RANGE, NOISE_SIZE_RANGE, ToneShape};
+use craftstudiopaint_engine::fills::{NOISE_FACTOR_RANGE, NOISE_SIZE_RANGE, Noise, ToneShape};
 use craftstudiopaint_engine::linetone::{Bands, FREQUENCY_RANGE, LineTone, MAX_SPLITS, THICKNESS_MAX};
+use serde_json::{Value, json};
 
 /// The dialog's size at 100 % (measured: 811 x 975 px at 150 %).
 pub const SIZE: (f32, f32) = (811.0 / 1.5, 975.0 / 1.5);
@@ -40,6 +41,201 @@ pub const SPLITS: u8 = 11;
 /// The noise type's Size(M) and Factor(Q) (measured: in place of the frequency).
 pub const NOISE_SIZE: u8 = 12;
 pub const NOISE_FACTOR: u8 = 13;
+/// The Edit preset page's handles: a drag up or down the rows moves the row pressed.
+pub const ROWS: u8 = 14;
+/// The chosen preset's name (its field on the Edit preset page).
+pub const PRESET_NAME: u8 = 15;
+
+// The Preset row's buttons and the Edit preset page's (`ToggleId::LineTone`).
+pub const REGISTER: u8 = 14;
+pub const EDIT: u8 = 15;
+pub const CONFIRM: u8 = 16;
+pub const DISCARD: u8 = 17;
+pub const DELETE: u8 = 18;
+pub const RENAME: u8 = 19;
+/// The Edit preset page's rows, `ROW + k`.
+pub const ROW: u8 = 20;
+
+/// The Preset list's choice id.
+pub const PRESET_LIST: u8 = 2;
+
+/// A preset: a name and every setting of both pages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    pub s: LineTone,
+}
+
+/// The stock presets in the measured order, with our own names: the values measured (those a
+/// preset hides keep their defaults, and an unposterized Lines page takes the Tone page's bands:
+/// ours).
+pub fn stock_presets() -> Vec<Preset> {
+    let d = LineTone::default();
+    let dots = Bands::new(&[89, 157, 219], &[50, 30, 15]);
+    let grain = Bands::new(&[70, 135, 209], &[75, 35, 15]);
+    let stock = [
+        (
+            "Manga dots",
+            LineTone {
+                monochrome: true,
+                thickness: 3,
+                line_density: 1.5,
+                fragments: 10.0,
+                posterize: false,
+                lines_bands: dots,
+                black_threshold: 50,
+                tone_bands: dots,
+                ..d
+            },
+        ),
+        (
+            "Manga greys",
+            LineTone {
+                thickness: 2,
+                strength: 128,
+                lines_bands: Bands::new(&[51, 91, 129, 170], &[75, 50, 30, 15]),
+                black_fill: false,
+                tone_bands: Bands::new(&[52, 92, 128, 168], &[75, 50, 30, 15]),
+                grayscale: true,
+                ..d
+            },
+        ),
+        (
+            "Strong contrast",
+            LineTone {
+                thickness: 3,
+                strength: 100,
+                directions: [false, false, false, true],
+                lines_bands: Bands::new(&[73], &[50]),
+                black_threshold: 150,
+                tone_bands: Bands::new(&[133], &[50]),
+                grayscale: true,
+                ..d
+            },
+        ),
+        (
+            "Grain shading",
+            LineTone {
+                thickness: 3,
+                strength: 128,
+                posterize: false,
+                lines_bands: grain,
+                black_threshold: 18,
+                tone_bands: grain,
+                shape: ToneShape::Noise,
+                angle: 160.0,
+                ..d
+            },
+        ),
+    ];
+    stock.into_iter().map(|(name, s)| Preset { name: name.to_owned(), s }).collect()
+}
+
+/// A preset as kept in the settings.
+pub fn preset_json(p: &Preset) -> Value {
+    let s = &p.s;
+    let bands = |b: &Bands| json!({ "splits": b.splits(), "densities": b.densities() });
+    let shape = match s.shape {
+        ToneShape::Circle => "circle",
+        ToneShape::Line => "line",
+        ToneShape::Noise => "noise",
+    };
+    json!({
+        "name": p.name,
+        "monochrome": s.monochrome,
+        "thickness": s.thickness,
+        "strength": s.strength,
+        "directions": s.directions,
+        "lineDensity": s.line_density,
+        "fragments": s.fragments,
+        "posterize": s.posterize,
+        "linesBands": bands(&s.lines_bands),
+        "blackFill": s.black_fill,
+        "blackThreshold": s.black_threshold,
+        "tones": s.tones,
+        "tonePosterize": s.tone_posterize,
+        "toneBands": bands(&s.tone_bands),
+        "grayscale": s.grayscale,
+        "shape": shape,
+        "angle": s.angle,
+        "frequency": s.frequency,
+        "noiseSize": s.noise.size,
+        "noiseFactor": s.noise.factor,
+    })
+}
+
+/// A kept preset read back leniently: none without a name; anything else missing or unreadable
+/// keeps its default, and every number comes back in range.
+pub fn preset_of(v: &Value) -> Option<Preset> {
+    let name = v.get("name")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let d = LineTone::default();
+    let flag = |k: &str, d: bool| v.get(k).and_then(Value::as_bool).unwrap_or(d);
+    let num = |k: &str, d: f32| v.get(k).and_then(Value::as_f64).map_or(d, |x| x as f32);
+    let byte = |k: &str, d: u8| v.get(k).and_then(Value::as_u64).map_or(d, |x| x.min(255) as u8);
+    let bands = |k: &str, d: Bands| {
+        let list = |b: &Value, k: &str| {
+            b.get(k)
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_u64).map(|x| x.min(255) as u8).collect::<Vec<u8>>())
+        };
+        match v.get(k).map(|b| (list(b, "splits"), list(b, "densities"))) {
+            Some((Some(s), Some(ds))) if !s.is_empty() => Bands::new(&s, &ds),
+            _ => d,
+        }
+    };
+    let mut directions = d.directions;
+    if let Some(a) = v.get("directions").and_then(Value::as_array) {
+        for (o, x) in directions.iter_mut().zip(a) {
+            if let Some(x) = x.as_bool() {
+                *o = x;
+            }
+        }
+    }
+    let shape = match v.get("shape").and_then(Value::as_str) {
+        Some("line") => ToneShape::Line,
+        Some("noise") => ToneShape::Noise,
+        _ => ToneShape::Circle,
+    };
+    let s = LineTone {
+        monochrome: flag("monochrome", d.monochrome),
+        thickness: byte("thickness", d.thickness),
+        strength: byte("strength", d.strength),
+        directions,
+        line_density: num("lineDensity", d.line_density),
+        fragments: num("fragments", d.fragments),
+        posterize: flag("posterize", d.posterize),
+        lines_bands: bands("linesBands", d.lines_bands),
+        black_fill: flag("blackFill", d.black_fill),
+        black_threshold: byte("blackThreshold", d.black_threshold),
+        tones: flag("tones", d.tones),
+        tone_posterize: flag("tonePosterize", d.tone_posterize),
+        tone_bands: bands("toneBands", d.tone_bands),
+        grayscale: flag("grayscale", d.grayscale),
+        shape,
+        angle: num("angle", d.angle),
+        frequency: num("frequency", d.frequency),
+        noise: Noise { size: num("noiseSize", d.noise.size), factor: num("noiseFactor", d.noise.factor) },
+    }
+    .clamped();
+    Some(Preset { name: name.to_owned(), s })
+}
+
+/// The Edit preset page (measured: the same window, titled Edit preset): the presets as they'll
+/// be kept, the row chosen and the row being dragged.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct EditPresets {
+    pub rows: Vec<Preset>,
+    pub chosen: Option<usize>,
+    pub grab: Option<usize>,
+}
+
+/// A new preset's name: "Preset N", the lowest N not taken (measured: "Preset 1" first).
+fn new_name(rows: &[Preset]) -> String {
+    (1..).map(|n| format!("Preset {n}")).find(|n| !rows.iter().any(|p| p.name == *n)).unwrap_or_default()
+}
 /// Monochrome mode's Line density and Remove fragments (0..10, two decimals).
 pub const LINE_DENSITY: u8 = 9;
 pub const FRAGMENTS: u8 = 10;
@@ -63,11 +259,77 @@ pub struct LinesTones {
     pub preview: bool,
     /// The split caret being dragged.
     pub grab: Option<usize>,
+    /// The presets kept (the Preset list's, Custom after them).
+    pub presets: Vec<Preset>,
+    /// The Edit preset page, while it shows.
+    pub edit: Option<EditPresets>,
+    /// The chosen preset's name wants typing (Register and Rename preset ask it of the window).
+    pub ask_name: bool,
 }
 
 impl LinesTones {
     pub fn new(s: LineTone) -> LinesTones {
-        LinesTones { s, tone_page: false, preview: false, grab: None }
+        LinesTones {
+            s,
+            tone_page: false,
+            preview: false,
+            grab: None,
+            presets: stock_presets(),
+            edit: None,
+            ask_name: false,
+        }
+    }
+
+    /// The preset the settings match, which the Preset list shows, or none: Custom (measured:
+    /// Custom at first).
+    pub fn shown(&self) -> Option<usize> {
+        self.presets.iter().position(|p| p.s == self.s)
+    }
+
+    /// The Preset list's items (the presets, then Custom) and which is lit.
+    pub fn preset_list(&self) -> (Vec<String>, Option<usize>) {
+        let mut items: Vec<String> = self.presets.iter().map(|p| p.name.clone()).collect();
+        items.push("Custom".to_owned());
+        (items, Some(self.shown().unwrap_or(self.presets.len())))
+    }
+
+    /// Preset `i` chosen: every setting of both pages set from it (Custom keeps them).
+    pub fn choose_preset(&mut self, i: usize) {
+        if let Some(p) = self.presets.get(i) {
+            self.s = p.s;
+        }
+    }
+
+    /// The Edit preset page's chosen row.
+    fn chosen_row(&mut self) -> Option<&mut Preset> {
+        let e = self.edit.as_mut()?;
+        e.rows.get_mut(e.chosen?)
+    }
+
+    /// A row's handle pressed or dragged at `t` (0..1 down the rows): the row pressed is chosen
+    /// and follows the drag, the others making room.
+    pub fn drag_row(&mut self, t: f32) {
+        let Some(e) = self.edit.as_mut() else { return };
+        let n = e.rows.len();
+        if n == 0 || !t.is_finite() {
+            return;
+        }
+        let at = ((t.clamp(0.0, 1.0) * n as f32) as usize).min(n - 1);
+        let from = *e.grab.get_or_insert(at);
+        if from != at && from < n {
+            let row = e.rows.remove(from);
+            e.rows.insert(at, row);
+        }
+        e.grab = Some(at);
+        e.chosen = Some(at);
+    }
+
+    /// A drag let go.
+    pub fn let_go(&mut self) {
+        self.grab = None;
+        if let Some(e) = self.edit.as_mut() {
+            e.grab = None;
+        }
     }
 
     /// The bands the page shown edits (measured: each page keeps its own).
@@ -141,6 +403,12 @@ impl LinesTones {
     /// Field `i`'s text.
     pub fn field(&self, i: u8) -> String {
         match i {
+            PRESET_NAME => self
+                .edit
+                .as_ref()
+                .and_then(|e| e.chosen.and_then(|k| e.rows.get(k)))
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
             FREQUENCY => format!("{:.1}", self.value(i)),
             LINE_DENSITY | FRAGMENTS => format!("{:.2}", self.value(i)),
             _ => format!("{}", self.value(i).round()),
@@ -149,6 +417,14 @@ impl LinesTones {
 
     /// Field `i` typed in: a number sets it, anything else leaves it.
     pub fn type_in(&mut self, i: u8, text: &str) {
+        if i == PRESET_NAME {
+            // a name left empty keeps the old one (ours)
+            let name = text.trim();
+            if let Some(p) = self.chosen_row().filter(|_| !name.is_empty()) {
+                p.name = name.to_owned();
+            }
+            return;
+        }
         if let Ok(v) = text.trim().replace(',', ".").parse::<f32>() {
             self.set(i, v);
         }
@@ -158,6 +434,10 @@ impl LinesTones {
     pub fn slide(&mut self, i: u8, t: f32) {
         if i == SPLITS {
             self.drag_split(t);
+            return;
+        }
+        if i == ROWS {
+            self.drag_row(t);
             return;
         }
         let (lo, hi) = Self::range(i);
@@ -204,6 +484,41 @@ impl LinesTones {
             BLACK_FILL => s.black_fill = !s.black_fill,
             TONE_POSTERIZE => s.tone_posterize = !s.tone_posterize,
             GRAYSCALE => s.grayscale = !s.grayscale,
+            // measured: Register adds the settings as a preset at once, on top, and opens Edit
+            // preset with its name ready for typing; kept only on Confirm and return
+            REGISTER => {
+                let mut rows = self.presets.clone();
+                rows.insert(0, Preset { name: new_name(&rows), s: self.s });
+                self.edit = Some(EditPresets { rows, chosen: Some(0), grab: None });
+                self.ask_name = true;
+            }
+            EDIT => {
+                let chosen = self.shown().or((!self.presets.is_empty()).then_some(0));
+                self.edit = Some(EditPresets { rows: self.presets.clone(), chosen, grab: None });
+            }
+            CONFIRM => {
+                if let Some(e) = self.edit.take() {
+                    self.presets = e.rows;
+                }
+            }
+            DISCARD => self.edit = None,
+            DELETE => {
+                if let Some(e) = self.edit.as_mut()
+                    && let Some(k) = e.chosen.filter(|k| *k < e.rows.len())
+                {
+                    e.rows.remove(k);
+                    e.chosen = e.rows.len().checked_sub(1).map(|last| k.min(last));
+                }
+            }
+            RENAME => self.ask_name = self.edit.as_ref().is_some_and(|e| e.chosen.is_some()),
+            id if id >= ROW => {
+                if let Some(e) = self.edit.as_mut() {
+                    let k = usize::from(id - ROW);
+                    if k < e.rows.len() {
+                        e.chosen = Some(k);
+                    }
+                }
+            }
             _ => {
                 if let Some(d) = s.directions.get_mut(usize::from(id.wrapping_sub(DIRECTION))) {
                     *d = !*d;
@@ -253,20 +568,29 @@ pub fn draw(out: &mut Out, r: R, d: &LinesTones, th: &Theme, field: Option<Field
     out.outline(r, th.menu_rim, 1.0, 0.0);
     let title = at(0.0, 0.0, 811.0, 36.0);
     out.rect(title, th.header);
-    out.text(title, "Convert to lines and tones", TEXT, th.text_dim, Align::Centre);
+    let name = if d.edit.is_some() { "Edit preset" } else { "Convert to lines and tones" };
+    out.text(title, name, TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
-    // Preset: a list and two buttons (the presets themselves aren't built)
+    if let Some(e) = &d.edit {
+        edit_page(out, r, e, th, field);
+        return;
+    }
+    // Preset: the list (the preset the settings match, else Custom) and its two buttons
     out.text(at(38.0, 67.0, 95.0, 36.0), "Preset:", TEXT, th.text, Align::Left);
     let preset = at(137.0, 67.0, 351.0, 36.0);
     out.rect(preset, th.field);
-    out.text(R::new(preset.x, preset.y, preset.w - 18.0, preset.h), "Custom", TEXT, th.text, Align::Centre);
+    let (names, lit) = d.preset_list();
+    let shown = lit.and_then(|i| names.get(i)).map_or("Custom", String::as_str);
+    out.text(R::new(preset.x, preset.y, preset.w - 18.0, preset.h), shown, TEXT, th.text, Align::Centre);
     out.icon(R::new(preset.right() - 20.0, preset.y, 18.0, preset.h), Icon::ChevronDown, 14.0, th.icon);
-    for (x, icon) in [(496.0, Icon::DownloadTray), (541.0, Icon::Wrench)] {
+    out.hit(preset, Hit::Choice(ChoiceId::AdjustList(PRESET_LIST)));
+    for (x, icon, id) in [(496.0, Icon::DownloadTray, REGISTER), (541.0, Icon::Wrench, EDIT)] {
         let b = at(x, 67.0, 36.0, 36.0);
         out.rect(b, th.field);
         out.icon(b, icon, 15.0, th.icon);
+        out.hit(b, toggle_hit(id));
     }
     let button = |out: &mut Out, b: R, label: &str, action: Action, default: bool| {
         out.rect(b, if default { th.default_button } else { th.field });
@@ -298,6 +622,66 @@ pub fn draw(out: &mut Out, r: R, d: &LinesTones, th: &Theme, field: Option<Field
     out.text(at(23.0, 871.0, 620.0, 24.0), "Holding Esc stops the preview.", TEXT, th.text, Align::Left);
     let page = Page { out, r, th, field };
     if d.tone_page { page.tone(d) } else { page.lines(d) }
+}
+
+/// The Edit preset page (px measured at 150 %): the presets as rows 53 px apart with drag
+/// handles, the chosen one lit; its four buttons on the right; an info box under the rows.
+fn edit_page(out: &mut Out, r: R, e: &EditPresets, th: &Theme, field: Option<FieldId>) {
+    let p = 1.0 / 1.5;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x * p, r.y + y * p, w * p, h * p);
+    let list = at(23.0, 50.0, 510.0, 797.0);
+    out.rect(list, th.list);
+    let name_id = FieldId::LineTone(PRESET_NAME);
+    let mut shown = 0;
+    for (k, row) in e.rows.iter().enumerate() {
+        let b = at(24.0, 51.0 + 53.0 * k as f32, 496.0, 53.0);
+        if b.bottom() > list.bottom() || k + usize::from(ROW) > usize::from(u8::MAX) {
+            break;
+        }
+        shown = k + 1;
+        let chosen = e.chosen == Some(k);
+        out.rect(b, if chosen { th.chosen_row } else { th.list });
+        out.line(b.x, b.bottom(), b.right(), b.bottom(), th.separator, 0.7);
+        out.hit(b, toggle_hit(ROW + k as u8));
+        let text = R::new(b.x + 4.0, b.y, b.w - 40.0, b.h);
+        if chosen && field == Some(name_id) {
+            out.rect(text, th.field);
+            out.hit(text, Hit::Field(name_id));
+        } else {
+            out.text(text, &row.name, TEXT, th.text, Align::Left);
+        }
+        // the drag handle: three bars
+        let hx = b.x + 460.0 * p;
+        for j in [-1.0f32, 0.0, 1.0] {
+            let y = b.y + b.h * 0.5 + j * 6.0 * p;
+            out.line(hx, y, hx + 16.0 * p, y, th.icon, 1.0);
+        }
+    }
+    // the handles' column: a press takes the row, a drag moves it up or down
+    if shown > 0 {
+        let col = at(470.0, 51.0, 50.0, 53.0 * shown as f32);
+        out.hit(col, Hit::Slider(SliderId::LineTone(ROWS)));
+    }
+    for (y, label, id, lit) in [
+        (51.0, "Confirm and return", CONFIRM, true),
+        (96.0, "Discard and return", DISCARD, false),
+        (156.0, "Delete(R)", DELETE, false),
+        (201.0, "Rename preset", RENAME, false),
+    ] {
+        let b = at(548.0, y, 240.0, 37.0);
+        out.rect(b, if lit { th.default_button } else { th.field });
+        out.outline(b, th.button_rim, 0.7, 0.0);
+        out.text(b, label, TEXT, th.text, Align::Centre);
+        out.hit(b, toggle_hit(id));
+    }
+    // the info box (ours, in our words)
+    let info = at(23.0, 862.0, 510.0, 95.0);
+    out.outline(info, th.separator, 0.7, 0.0);
+    let i = at(41.0, 880.0, 42.0, 42.0);
+    out.rect(i, th.segment);
+    out.text(i, "i", TEXT, th.text, Align::Centre);
+    out.text(at(98.0, 872.0, 420.0, 30.0), "Drag a handle to move a preset.", TEXT, th.text, Align::Left);
+    out.text(at(98.0, 902.0, 420.0, 30.0), "Delete or rename the chosen one.", TEXT, th.text, Align::Left);
 }
 
 fn toggle(id: u8) -> ToggleId {
@@ -533,6 +917,90 @@ mod tests {
         assert_eq!((d.s.noise.size, d.s.noise.factor), (99.0, 500.0));
         d.choose_type(0);
         assert_eq!(d.s.shape, ToneShape::Circle);
+    }
+
+    #[test]
+    fn the_preset_list_shows_four_stock_presets_then_custom_and_a_choice_sets_both_pages() {
+        let mut d = LinesTones::new(LineTone::default());
+        let (items, lit) = d.preset_list();
+        assert_eq!((items.len(), items[4].as_str(), lit), (5, "Custom", Some(4)));
+        // the measured values
+        d.choose_preset(1);
+        assert_eq!(d.preset_list().1, Some(1));
+        assert_eq!((d.s.thickness, d.s.strength, d.s.grayscale, d.s.black_fill), (2, 128, true, false));
+        assert_eq!(
+            (d.s.lines_bands.splits(), d.s.tone_bands.splits()),
+            (&[51, 91, 129, 170][..], &[52, 92, 128, 168][..])
+        );
+        assert_eq!(d.s.tone_bands.densities(), &[75, 50, 30, 15]);
+        d.choose_preset(2);
+        assert_eq!((d.s.lines_bands.splits(), d.s.tone_bands.splits()), (&[73][..], &[133][..]));
+        assert_eq!((d.s.directions, d.s.black_threshold, d.s.strength), ([false, false, false, true], 150, 100));
+        d.choose_preset(3);
+        assert_eq!((d.s.shape, d.s.angle, d.s.black_threshold, d.s.posterize), (ToneShape::Noise, 160.0, 18, false));
+        assert_eq!((d.s.noise.size, d.s.noise.factor, d.s.tone_bands.splits()), (50.0, 1000.0, &[70, 135, 209][..]));
+        d.choose_preset(0);
+        assert!(d.s.monochrome && !d.s.posterize && d.s.tones && d.s.tone_posterize && !d.s.grayscale);
+        assert_eq!((d.s.line_density, d.s.fragments, d.s.black_threshold), (1.5, 10.0, 50));
+        assert_eq!(d.s.tone_bands.splits(), &[89, 157, 219]);
+        // a change shows Custom; choosing Custom keeps the settings
+        d.type_in(THICKNESS, "5");
+        assert_eq!(d.preset_list().1, Some(4));
+        d.choose_preset(4);
+        assert_eq!(d.s.thickness, 5);
+        // kept and read back whole; leniently with keys missing; none without a name
+        for p in stock_presets() {
+            assert_eq!(preset_of(&preset_json(&p)), Some(p));
+        }
+        assert_eq!(preset_of(&json!({ "name": " x " })), Some(Preset { name: "x".into(), s: LineTone::default() }));
+        let odd =
+            preset_of(&json!({ "name": "y", "thickness": 99, "toneBands": { "splits": [9, 3], "densities": [] } }));
+        assert_eq!(odd.map(|p| (p.s.thickness, p.s.tone_bands.splits().to_vec())), Some((10, vec![9, 9])));
+        assert_eq!(preset_of(&json!({ "thickness": 3 })), None);
+    }
+
+    #[test]
+    fn register_and_edit_preset_add_rename_move_and_delete_kept_only_on_confirm() {
+        let mut d = LinesTones::new(LineTone::default());
+        d.toggle(REGISTER);
+        assert!(d.ask_name);
+        let rows = |d: &LinesTones| d.edit.as_ref().map(|e| e.rows.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+        assert_eq!(rows(&d).map(|r| (r.len(), r[0].clone())), Some((5, "Preset 1".to_owned())));
+        assert_eq!((d.presets.len(), d.field(PRESET_NAME)), (4, "Preset 1".to_owned()));
+        d.type_in(PRESET_NAME, "  Mine ");
+        d.type_in(PRESET_NAME, "  ");
+        assert_eq!(d.field(PRESET_NAME), "Mine");
+        // its handle dragged down three rows, the others making room
+        d.slide(ROWS, 0.05);
+        d.slide(ROWS, 0.65);
+        d.let_go();
+        assert_eq!(rows(&d).map(|r| r[3].clone()), Some("Mine".to_owned()));
+        assert_eq!(d.edit.as_ref().map(|e| (e.chosen, e.grab)), Some((Some(3), None)));
+        d.toggle(ROW);
+        d.toggle(DELETE);
+        assert_eq!(rows(&d).map(|r| r.len()), Some(4));
+        d.toggle(CONFIRM);
+        assert!(d.edit.is_none());
+        assert_eq!((d.presets.len(), d.presets[2].name.as_str()), (4, "Mine"));
+        // the settings are Mine's: the list shows it
+        assert_eq!(d.preset_list().1, Some(2));
+        // Discard and return drops a registration
+        d.toggle(REGISTER);
+        d.toggle(DISCARD);
+        assert_eq!((d.presets.len(), d.edit.is_none()), (4, true));
+        // the wrench: no new row, the shown preset chosen; Rename asks for its name
+        d.toggle(EDIT);
+        assert_eq!(d.edit.as_ref().map(|e| (e.rows.len(), e.chosen)), Some((4, Some(2))));
+        d.ask_name = false;
+        d.toggle(RENAME);
+        assert!(d.ask_name);
+        // every row deleted: none chosen, Rename asks nothing
+        for _ in 0..5 {
+            d.toggle(DELETE);
+        }
+        d.ask_name = false;
+        d.toggle(RENAME);
+        assert_eq!((rows(&d).map(|r| r.len()), d.ask_name), (Some(0), false));
     }
 
     #[test]

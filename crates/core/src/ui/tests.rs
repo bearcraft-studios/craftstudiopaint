@@ -3831,3 +3831,22 @@ fn lines_and_tones_preview_shows_the_folder_until_cancel_and_ok_makes_one_step()
     assert_eq!(r.e.history_names().0.len(), steps + 1);
     assert!(r.e.undo() && as_was(&r));
 }
+
+#[test]
+fn register_readies_the_new_presets_name_and_confirm_keeps_it_past_cancel() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::REGISTER)));
+    let name = FieldId::LineTone(linetone::PRESET_NAME);
+    assert_eq!(r.ui.field.as_ref().map(|f| (f.0, f.1.as_str())), Some((name, "Preset 1")));
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::CONFIRM)));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none());
+    assert_eq!((r.ui.line_tone_presets.len(), r.ui.line_tone_presets[0].name.as_str()), (5, "Preset 1"));
+    // the next opening lists it, the settings matching it
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    match &r.ui.dialog {
+        Some(Dialog::LinesTones(d)) => assert_eq!(d.preset_list().1, Some(0)),
+        _ => panic!("the dialog"),
+    }
+}
