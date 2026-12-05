@@ -4233,6 +4233,72 @@ fn view_grid_draws_the_documents_grid_over_the_canvas() {
 }
 
 #[test]
+fn view_grid_ruler_bar_settings_sets_the_grids_start_point_gap_and_divisions() {
+    use crate::editor::grid::{Grid, GridOrigin};
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let live = |r: &Rig| {
+        let files = super::build::file_info(&r.ui);
+        let view = super::menus::items(6, &r.e, LayoutKind::Desktop, true, &files);
+        view.iter().find(|i| i.label == "Grid/Ruler Bar Settings...").map(|i| i.enabled)
+    };
+    assert_eq!(live(&r), Some(true));
+    let fields = |r: &Rig| {
+        let d = r.ui.dialog.as_ref().expect("open");
+        (0..4).map(|i| d.field(FieldId::Adjust(i))).collect::<Vec<_>>()
+    };
+    let was = r.e.grid();
+    r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
+    // the top left, the document's 10 mm as pixels at 72 dpi, four divisions; 689 x 444 px at 150 %
+    let Some(Dialog::GridSettings(g)) = r.ui.dialog.clone() else { panic!("the grid settings") };
+    assert_eq!((g.origin, g.divisions), (GridOrigin::TopLeft, 4));
+    assert_eq!(fields(&r), ["0", "0", "28.35", "4"]);
+    let (w, h) = r.ui.dialog.as_ref().expect("open").size();
+    assert!((w * 1.5 - 689.0).abs() < 0.5 && (h * 1.5 - 444.0).abs() < 0.5, "{w} {h}");
+    // Custom's point greyed until it is chosen
+    assert!(r.find(Hit::Field(FieldId::Adjust(0))).is_none() && r.find(Hit::Field(FieldId::Adjust(2))).is_some());
+    r.click(Hit::Toggle(ToggleId::GridOrigin(5)));
+    assert!(r.find(Hit::Field(FieldId::Adjust(0))).is_some() && r.find(Hit::Field(FieldId::Adjust(1))).is_some());
+    // typed: the centre, a 90 px gap in five parts; Cancel keeps the grid as it was
+    r.click(Hit::Toggle(ToggleId::GridOrigin(2)));
+    let type_in = |r: &mut Rig| {
+        let d = r.ui.dialog.as_mut().expect("open");
+        d.set_field(FieldId::Adjust(2), "90");
+        d.set_field(FieldId::Adjust(3), "5");
+        d.set_field(FieldId::Adjust(3), "five");
+        d.set_field(FieldId::Adjust(1), "-12.5");
+    };
+    type_in(&mut r);
+    assert_eq!(fields(&r), ["0", "-12.5", "90", "5"]);
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.e.grid(), was);
+    // OK takes them, outside the document's history
+    r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
+    r.click(Hit::Toggle(ToggleId::GridOrigin(2)));
+    type_in(&mut r);
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.ui.dialog.is_none());
+    let g = r.e.grid();
+    assert_eq!((g.origin, g.divisions, g.shown), (GridOrigin::Centre, 5, false));
+    assert!((g.step_px(72) - 90.0).abs() < 1e-3);
+    assert!(!r.e.can_undo());
+    // shown: main lines through the middle of the 1600 x 1200 canvas, divisions 18 px apart
+    r.ui.act(&mut r.e, &mut r.t, Action::Grid);
+    let lines = r.e.grid_lines(0.0);
+    assert!(lines.iter().any(|l| l.down && l.main && (l.at - 800.0).abs() < 1e-2));
+    assert!(lines.iter().any(|l| !l.down && l.main && (l.at - 600.0).abs() < 1e-2));
+    assert!(lines.iter().any(|l| l.down && !l.main && (l.at - 818.0).abs() < 1e-2));
+    assert!(lines.iter().any(|l| l.down && l.main && (l.at - 80.0).abs() < 1e-2));
+    assert!(lines.iter().any(|l| !l.down && l.main && (l.at - 60.0).abs() < 1e-2));
+    assert!(!lines.iter().any(|l| l.at.abs() < 1e-2));
+    // opened again it shows what was set; an unchanged gap keeps its millimetres
+    r.ui.act(&mut r.e, &mut r.t, Action::GridSettings);
+    assert_eq!(fields(&r)[2..], ["90", "5"]);
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.grid(), Grid { shown: true, ..g });
+}
+
+#[test]
 fn view_snap_lists_its_measured_lines_and_ctrl_3_snaps_to_the_grid() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let snap = |r: &Rig| {

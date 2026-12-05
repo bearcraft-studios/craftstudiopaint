@@ -10,6 +10,7 @@ use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
 use super::icons::Icon;
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
+use crate::editor::grid::{Grid, GridOrigin, MM_PER_INCH, MOST_DIVISIONS};
 use crate::files::{ExportOptions, ExpressionColour, OutputSize};
 use crate::spaces::{lab, lab_hex};
 
@@ -265,6 +266,8 @@ pub enum Dialog {
     RevertAsk,
     /// Layer › Ruler/Frame › Divide frame border equally.
     DivideEqually(DivideEqually),
+    /// View › Grid/Ruler Bar Settings...
+    GridSettings(GridSettings),
     /// The tool group palette's Export tool group: as files of their own or one group file.
     ExportTools {
         as_group: bool,
@@ -825,6 +828,41 @@ impl Default for DivideEqually {
     }
 }
 
+/// View › Grid/Ruler Bar Settings...'s values, in pixels (the measured unit): the start point, the
+/// custom point, the gap between main lines and the divisions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridSettings {
+    pub origin: GridOrigin,
+    pub custom: (f32, f32),
+    /// A main square's side in canvas pixels.
+    pub gap: f32,
+    pub divisions: u32,
+}
+
+impl GridSettings {
+    /// A document's grid at `dpi`, in pixels.
+    pub fn of(g: Grid, dpi: u32) -> GridSettings {
+        GridSettings { origin: g.origin, custom: g.custom, gap: g.step_px(dpi), divisions: g.divisions }
+    }
+
+    /// `was` with these settings, the gap back in millimetres at `dpi` (an unchanged gap keeps its
+    /// millimetres exactly).
+    pub fn grid(&self, was: Grid, dpi: u32) -> Grid {
+        let size_mm = if (self.gap - was.step_px(dpi)).abs() < 1e-4 {
+            was.size_mm
+        } else {
+            self.gap * MM_PER_INCH / dpi.max(1) as f32
+        };
+        Grid { size_mm, divisions: self.divisions, origin: self.origin, custom: self.custom, ..was }
+    }
+}
+
+/// A length as the dialogs show it: two decimals at most, no trailing zeros.
+fn short(v: f32) -> String {
+    let s = format!("{:.2}", v + 0.0);
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// Change Image Resolution's values (measured: the canvas's size, scale 1.00, its resolution,
 /// high accuracy (average colours), the number of pixels changing with the resolution).
 #[derive(Clone, Debug, PartialEq)]
@@ -1025,6 +1063,13 @@ impl Dialog {
                 let n = [v.max_width, v.correction, v.threshold].get(usize::from(i)).copied().unwrap_or(0.0);
                 format!("{n}")
             }),
+            (Dialog::GridSettings(g), FieldId::Adjust(i)) => match i {
+                0 => short(g.custom.0),
+                1 => short(g.custom.1),
+                2 => short(g.gap),
+                3 => g.divisions.to_string(),
+                _ => String::new(),
+            },
             (Dialog::DivideEqually(d), FieldId::DialogWidth) => d.cols.to_string(),
             (Dialog::DivideEqually(d), FieldId::DialogHeight) => d.rows.to_string(),
             (Dialog::CanvasSize(c), FieldId::DialogWidth) => c.width.to_string(),
@@ -1130,6 +1175,20 @@ impl Dialog {
                     }
                     r.dpi = dpi;
                 }
+                _ => {}
+            }
+            return;
+        }
+        if let Dialog::GridSettings(g) = &mut *self {
+            let typed = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite());
+            let Some(v) = typed else { return };
+            let side = craftstudiopaint_engine::document::MAX_SIDE as f32;
+            match id {
+                FieldId::Adjust(0) => g.custom.0 = v.clamp(-side, side),
+                FieldId::Adjust(1) => g.custom.1 = v.clamp(-side, side),
+                // ours: from 1 px to the largest canvas
+                FieldId::Adjust(2) => g.gap = v.clamp(1.0, side),
+                FieldId::Adjust(3) => g.divisions = (v.round().max(1.0) as u32).min(MOST_DIVISIONS),
                 _ => {}
             }
             return;
@@ -1305,6 +1364,11 @@ impl Dialog {
             }
             (Dialog::Resolution(r), ToggleId::KeepPixels) => r.keep_pixels = !r.keep_pixels,
             (Dialog::CanvasSize(c), ToggleId::Anchor(a)) => c.anchor = a.min(8),
+            (Dialog::GridSettings(g), ToggleId::GridOrigin(k)) => {
+                if let Some(o) = GridOrigin::ALL.get(usize::from(k)) {
+                    g.origin = *o;
+                }
+            }
             (Dialog::DivideEqually(d), ToggleId::DivideCols) => d.cols_on = !d.cols_on,
             (Dialog::DivideEqually(d), ToggleId::DivideRows) => d.rows_on = !d.rows_on,
             (Dialog::DivideEqually(d), ToggleId::DivideMode(m)) => d.mode = m.min(2),
@@ -1531,6 +1595,7 @@ impl Dialog {
             Dialog::Resolution(_) => "Change Image Resolution",
             Dialog::CanvasSize(_) => "Change Canvas Size",
             Dialog::DivideEqually(_) => "Divide frame border equally",
+            Dialog::GridSettings(_) => "Grid/Ruler bar settings",
             Dialog::ExportTools { .. } => "Export tool(s)",
             Dialog::ExportSettings(x) => x.title(),
             Dialog::ConvertLayer(c) if c.vector_open.is_some() => "Vector layer conversion",
@@ -1591,6 +1656,8 @@ impl Dialog {
             Dialog::CanvasSize(_) => (621.0 / 1.5, 294.0 / 1.5),
             // measured: 801 × 294 px at 150 %
             Dialog::DivideEqually(_) => (801.0 / 1.5, 294.0 / 1.5),
+            // measured: 689 x 444 px at 150 % (its frame and title bar included)
+            Dialog::GridSettings(_) => (689.0 / 1.5, 444.0 / 1.5),
             // measured: 626 × 164 px at 150 %
             // (Revert's question: ours, the same box)
             Dialog::TurnAsk(_) | Dialog::RevertAsk => (626.0 / 1.5, 164.0 / 1.5),
@@ -2176,6 +2243,55 @@ impl Dialog {
                         out.outline(r, th.text, 1.0, 0.0);
                     }
                     out.hit(R::new(cx - pitch / 2.0, cy - pitch / 2.0, pitch, pitch), Hit::Toggle(ToggleId::Anchor(k)));
+                }
+            }
+            Dialog::GridSettings(g) => {
+                // measured at 150 %: the start point's six choices (Custom's point greyed until it
+                // is chosen), the gap and the divisions; OK, Cancel and Save as default (greyed)
+                let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x / 1.5, r.y + y / 1.5, w / 1.5, h / 1.5);
+                button(out, at(491.0, 51.0, 180.0, 38.0), "OK", Action::DialogOk, true);
+                button(out, at(491.0, 96.0, 180.0, 38.0), "Cancel", Action::DialogCancel, false);
+                let save = at(491.0, 186.0, 180.0, 38.0);
+                out.round(save, th.field, 2.0);
+                out.text(save, "Save as default", TEXT, th.text_disabled, Align::Centre);
+                super::adjust::group(out, at(18.0, 62.0, 449.0, 213.0), "Start point of grid/ruler bar", th);
+                super::adjust::group(out, at(18.0, 310.0, 449.0, 115.0), "Grid settings", th);
+                let names = ["Top left", "Top right", "Center", "Bottom left", "Bottom right", "Custom"];
+                let centres =
+                    [(45.0, 94.0), (255.0, 94.0), (150.0, 123.0), (45.0, 153.0), (255.0, 153.0), (45.0, 198.0)];
+                for (k, ((name, (cx, cy)), o)) in names.iter().zip(centres).zip(GridOrigin::ALL).enumerate() {
+                    let (x, y) = (r.x + cx / 1.5, r.y + cy / 1.5);
+                    out.ring(x, y, 6.7, th.icon, 1.0);
+                    if o == g.origin {
+                        out.disc(x, y, 3.0, th.text);
+                    }
+                    let w = super::build::text_width(name, TEXT);
+                    out.text(R::new(x + 11.0, y - 10.0, w + 4.0, 20.0), *name, TEXT, th.text, Align::Left);
+                    out.hit(R::new(x - 8.0, y - 10.0, w + 23.0, 20.0), Hit::Toggle(ToggleId::GridOrigin(k as u8)));
+                }
+                let custom = g.origin == GridOrigin::Custom;
+                let rows = [
+                    ("W(H):", 179.0, custom, true),
+                    ("H(V):", 224.0, custom, true),
+                    ("Gap(D):", 329.0, true, true),
+                    ("Number of divisions:", 374.0, true, false),
+                ];
+                for (i, (name, y, live, px)) in rows.into_iter().enumerate() {
+                    let id = FieldId::Adjust(i as u8);
+                    let f = at(266.0, y, 96.0, 37.0);
+                    let ink = if live { th.text } else { th.text_disabled };
+                    out.text(R::new(r.x, f.y, f.x - r.x - 5.0, f.h), name, TEXT, ink, Align::Right);
+                    if live {
+                        value_box(out, f, self.field(id), id);
+                    } else {
+                        out.rect(f, th.field);
+                        out.text(R::new(f.x + 5.0, f.y, f.w - 8.0, f.h), self.field(id), TEXT, ink, Align::Left);
+                    }
+                    let arrow = if live { th.icon } else { th.icon_disabled };
+                    out.icon(at(378.0, y, 24.0, 37.0), super::icons::Icon::ChevronRight, 12.0, arrow);
+                    if px {
+                        out.text(at(417.0, y, 40.0, 37.0), "px", TEXT, th.text, Align::Left);
+                    }
                 }
             }
             Dialog::DivideEqually(dv) => {

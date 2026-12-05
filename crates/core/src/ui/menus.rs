@@ -608,7 +608,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             sep(),
             checked("Grid", "", Action::Grid, true, e.grid().shown),
             checked("Ruler Bar", "Ctrl+R", Action::RulerBar, true, files.ruler_bar),
-            off("Grid/Ruler Bar Settings...", ""),
+            item("Grid/Ruler Bar Settings...", "", Action::GridSettings, true),
             off("Crop marks/Inner border", ""),
             off("Crop marks/Inner border settings...", ""),
             off("Safety margin(4)", ""),

@@ -1336,7 +1336,7 @@ fn dropdown(out: &mut Out, r: R, text: &str, id: ChoiceId, th: &Theme) {
 }
 
 /// A group's frame with its title on its top line.
-fn group(out: &mut Out, r: R, title: &str, th: &Theme) {
+pub(super) fn group(out: &mut Out, r: R, title: &str, th: &Theme) {
     out.outline(r, th.separator, 0.7, 0.0);
     let w = super::build::text_width(title, TEXT) + 8.0;
     out.rect(R::new(r.x + 6.0, r.y - 8.0, w, 16.0), th.bar);

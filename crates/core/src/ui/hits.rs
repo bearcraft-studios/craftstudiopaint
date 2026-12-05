@@ -249,6 +249,8 @@ pub enum Action {
     Grid,
     /// View › Ruler Bar shown or hidden.
     RulerBar,
+    /// View › Grid/Ruler Bar Settings... (its dialog).
+    GridSettings,
     /// The dynamics popup closed (a press outside it), and the starting and ending targets'.
     DynamicsClose,
     TargetsClose,
@@ -503,6 +505,8 @@ pub enum ToggleId {
     DivideCols,
     DivideRows,
     DivideMode(u8),
+    /// The grid settings' start point (its place in `GridOrigin::ALL`).
+    GridOrigin(u8),
 }
 
 /// A text field.

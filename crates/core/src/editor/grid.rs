@@ -1,5 +1,5 @@
-//! View › Grid: lines over the canvas from its top left corner, a main line every grid size and
-//! division lines between them. Each document keeps its own grid.
+//! View › Grid: lines over the canvas from its start point (the top left corner at first), a main
+//! line every grid size and division lines between them. Each document keeps its own grid.
 
 use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::rulers::Ruler;
@@ -8,11 +8,40 @@ use super::Editor;
 use super::rulers::{AIM_REACH, SNAP_REACH};
 
 /// Millimetres in an inch.
-const MM_PER_INCH: f32 = 25.4;
+pub const MM_PER_INCH: f32 = 25.4;
 /// Most lines drawn along one side, however large the canvas.
 const MOST_LINES: u32 = 4096;
+/// Most divisions of a main square's side (ours: not measured).
+pub const MOST_DIVISIONS: u32 = 100;
 
-/// A document's grid: shown or not, its size and divisions (10.00 mm and 4 at first).
+/// Where the grid starts (View › Grid/Ruler Bar Settings...'s start point: the top left at first,
+/// measured): a main line runs through it each way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GridOrigin {
+    #[default]
+    TopLeft,
+    TopRight,
+    Centre,
+    BottomLeft,
+    BottomRight,
+    /// At [`Grid::custom`], in canvas pixels from the top left corner.
+    Custom,
+}
+
+impl GridOrigin {
+    /// The six in the dialog's order.
+    pub const ALL: [GridOrigin; 6] = [
+        GridOrigin::TopLeft,
+        GridOrigin::TopRight,
+        GridOrigin::Centre,
+        GridOrigin::BottomLeft,
+        GridOrigin::BottomRight,
+        GridOrigin::Custom,
+    ];
+}
+
+/// A document's grid: shown or not, its size and divisions (10.00 mm and 4 at first) and where it
+/// starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
     pub shown: bool,
@@ -20,11 +49,14 @@ pub struct Grid {
     pub size_mm: f32,
     /// The parts each main square's side is divided into.
     pub divisions: u32,
+    pub origin: GridOrigin,
+    /// The custom start point, canvas pixels across and down (0, 0 at first, measured).
+    pub custom: (f32, f32),
 }
 
 impl Default for Grid {
     fn default() -> Grid {
-        Grid { shown: false, size_mm: 10.0, divisions: 4 }
+        Grid { shown: false, size_mm: 10.0, divisions: 4, origin: GridOrigin::TopLeft, custom: (0.0, 0.0) }
     }
 }
 
@@ -43,9 +75,22 @@ impl Grid {
         self.size_mm * dpi.max(1) as f32 / MM_PER_INCH
     }
 
-    /// The lines over a `width` x `height` canvas at `dpi`, from its top left corner to its far
-    /// edges. Lines closer than `min_gap` canvas pixels are left out: the divisions first, then
-    /// the main lines too.
+    /// The start point on a `width` x `height` canvas, in canvas pixels.
+    pub fn start(&self, width: u32, height: u32) -> (f32, f32) {
+        let (w, h) = (width as f32, height as f32);
+        match self.origin {
+            GridOrigin::TopLeft => (0.0, 0.0),
+            GridOrigin::TopRight => (w, 0.0),
+            GridOrigin::Centre => (w / 2.0, h / 2.0),
+            GridOrigin::BottomLeft => (0.0, h),
+            GridOrigin::BottomRight => (w, h),
+            GridOrigin::Custom => self.custom,
+        }
+    }
+
+    /// The lines over a `width` x `height` canvas at `dpi`, both ways from the start point to the
+    /// canvas's edges. Lines closer than `min_gap` canvas pixels are left out: the divisions
+    /// first, then the main lines too.
     pub fn lines(&self, width: u32, height: u32, dpi: u32, min_gap: f32) -> Vec<GridLine> {
         let step = self.step_px(dpi);
         let parts = self.divisions.max(1);
@@ -60,10 +105,18 @@ impl Grid {
         } else {
             return Vec::new();
         };
+        let start = self.start(width, height);
         let mut out = Vec::new();
-        for (down, len) in [(true, width), (false, height)] {
-            let last = ((len as f32 + 1e-3) / each).floor().min(MOST_LINES as f32) as u32;
-            out.extend((0..=last).map(|k| GridLine { down, at: k as f32 * each, main: k % every == 0 }));
+        for (down, len, o) in [(true, width, start.0), (false, height, start.1)] {
+            let o = if o.is_finite() { o } else { 0.0 };
+            let first = ((-1e-3 - o) / each).ceil().max(-(i32::MAX as f32) / 2.0) as i64;
+            let last = ((len as f32 + 1e-3 - o) / each).floor().min(i32::MAX as f32 / 2.0) as i64;
+            let last = last.min(first + i64::from(MOST_LINES));
+            out.extend((first..=last).map(|k| GridLine {
+                down,
+                at: o + k as f32 * each,
+                main: k.rem_euclid(i64::from(every)) == 0,
+            }));
         }
         out
     }
@@ -73,6 +126,22 @@ impl Editor {
     /// The document's grid (View › Grid).
     pub fn grid(&self) -> Grid {
         self.grid
+    }
+
+    /// Takes the grid's settings (View › Grid/Ruler Bar Settings...), shown or hidden as it was;
+    /// the document itself is untouched. A size that isn't a positive number is left as it was.
+    pub fn set_grid(&mut self, g: Grid) {
+        let size_mm = if g.size_mm.is_finite() && g.size_mm > 0.0 { g.size_mm } else { self.grid.size_mm };
+        let side = craftstudiopaint_engine::document::MAX_SIDE as f32;
+        let clean = |v: f32| if v.is_finite() { v.clamp(-side, side) } else { 0.0 };
+        self.grid = Grid {
+            shown: self.grid.shown,
+            size_mm,
+            divisions: g.divisions.clamp(1, MOST_DIVISIONS),
+            origin: g.origin,
+            custom: (clean(g.custom.0), clean(g.custom.1)),
+        };
+        self.mark_changed();
     }
 
     /// Shows or hides the grid; the document itself is untouched.
@@ -114,11 +183,13 @@ impl Editor {
         let Some(back) = m.inverse() else { return Some(None) };
         let (s, n) = (back.apply(start), back.apply(now));
         let gap = self.grid.step_px(self.document().dpi) / self.grid.divisions.max(1) as f32;
-        let near = |v: f32| (v / gap).round() * gap;
+        let (w, h) = self.canvas_size();
+        let (ox, oy) = self.grid.start(w, h);
+        let near = |v: f32, o: f32| o + ((v - o) / gap).round() * gap;
         let (a, b) = if (n.x - s.x).abs() >= (n.y - s.y).abs() {
-            (Vec2::new(s.x, near(s.y)), Vec2::new(s.x + 100.0, near(s.y)))
+            (Vec2::new(s.x, near(s.y, oy)), Vec2::new(s.x + 100.0, near(s.y, oy)))
         } else {
-            (Vec2::new(near(s.x), s.y), Vec2::new(near(s.x), s.y + 100.0))
+            (Vec2::new(near(s.x, ox), s.y), Vec2::new(near(s.x, ox), s.y + 100.0))
         };
         let (a, b) = (m.apply(a), m.apply(b));
         Some(((a - start).length() <= SNAP_REACH * density).then_some(Ruler::Line { a, b }))
@@ -213,6 +284,83 @@ mod tests {
         assert!(g.lines(100, 100, 72, 30.0).is_empty());
         // a huge canvas at a tiny gap stays bounded
         assert!(g.lines(1_000_000, 10, 72, 0.0).len() <= 2 * (MOST_LINES as usize + 1));
+    }
+
+    #[test]
+    fn the_grid_runs_both_ways_from_its_start_point() {
+        // 100 x 60 at 72 dpi, divisions 7.087 px apart
+        let at = |o: GridOrigin, custom: (f32, f32)| {
+            let g = Grid { origin: o, custom, ..Grid::default() };
+            let lines = g.lines(100, 60, 72, 1.0);
+            let main =
+                |down: bool| -> Vec<f32> { lines.iter().filter(|l| l.down == down && l.main).map(|l| l.at).collect() };
+            let all = lines.iter().filter(|l| l.down).count();
+            assert!(lines.iter().all(|l| l.at >= -1e-3 && l.at <= if l.down { 100.001 } else { 60.001 }));
+            (main(true), main(false), all)
+        };
+        let near =
+            |v: &[f32], want: &[f32]| v.len() == want.len() && v.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-2);
+        // the top left: as before
+        let (down, across, n) = at(GridOrigin::TopLeft, (0.0, 0.0));
+        assert!(near(&down, &[0.0, 28.346, 56.693, 85.039]) && near(&across, &[0.0, 28.346, 56.693]) && n == 15);
+        // the bottom right: main lines through the far corner, back toward the top left
+        let (down, across, _) = at(GridOrigin::BottomRight, (0.0, 0.0));
+        assert!(
+            near(&down, &[14.961, 43.307, 71.654, 100.0]) && near(&across, &[3.307, 31.654, 60.0]),
+            "{down:?} {across:?}"
+        );
+        // the centre: a main line each way through the middle, divisions either side
+        let (down, across, n) = at(GridOrigin::Centre, (0.0, 0.0));
+        assert!(near(&down, &[21.654, 50.0, 78.346]) && near(&across, &[1.654, 30.0, 58.346]), "{down:?} {across:?}");
+        assert_eq!(n, 15);
+        // the top right and the bottom left mix the two
+        let (down, across, _) = at(GridOrigin::TopRight, (0.0, 0.0));
+        assert!(near(&down, &[14.961, 43.307, 71.654, 100.0]) && near(&across, &[0.0, 28.346, 56.693]));
+        let (down, across, _) = at(GridOrigin::BottomLeft, (0.0, 0.0));
+        assert!(near(&down, &[0.0, 28.346, 56.693, 85.039]) && near(&across, &[3.307, 31.654, 60.0]));
+        // a custom point, even one off the canvas
+        let (down, across, _) = at(GridOrigin::Custom, (40.0, -10.0));
+        assert!(
+            near(&down, &[11.654, 40.0, 68.346, 96.693]) && near(&across, &[18.346, 46.693]),
+            "{down:?} {across:?}"
+        );
+        // far off the canvas stays bounded
+        let g = Grid { origin: GridOrigin::Custom, custom: (-1.0e9, f32::NAN), ..Grid::default() };
+        assert!(g.lines(1_000_000, 10, 72, 0.0).len() <= 2 * (MOST_LINES as usize + 1));
+    }
+
+    #[test]
+    fn the_grid_settings_are_taken_whole_and_snapping_follows_the_start_point() {
+        let mut e = editor();
+        e.set_grid_shown(true);
+        let rev = e.revision();
+        e.set_grid(Grid {
+            shown: false,
+            size_mm: 100.0 * 25.4 / 72.0,
+            divisions: 0,
+            origin: GridOrigin::Centre,
+            custom: (f32::INFINITY, 5.0),
+        });
+        let g = e.grid();
+        assert!(g.shown && e.revision() != rev && !e.can_undo());
+        assert!((g.step_px(72) - 100.0).abs() < 1e-3);
+        assert_eq!((g.divisions, g.origin, g.custom), (1, GridOrigin::Centre, (0.0, 5.0)));
+        e.set_grid(Grid { size_mm: f32::NAN, divisions: 1000, ..g });
+        assert_eq!((e.grid().size_mm, e.grid().divisions), (g.size_mm, MOST_DIVISIONS));
+        // 400 x 300 from its middle, a line every 100 px: x 0, 100 ... and y 50, 150, 250
+        e.set_grid(Grid { divisions: 1, ..g });
+        e.set_snap_grid(true);
+        let m = e.to_screen();
+        let back = m.inverse().unwrap();
+        let at = |x: f32, y: f32| m.apply(Vec2::new(x, y));
+        let Some(Some(Ruler::Line { a, .. })) = e.grid_way(at(120.0, 140.0), at(170.0, 142.0)) else {
+            panic!("a line")
+        };
+        assert!((back.apply(a).y - 150.0).abs() < 1e-2, "{:?}", back.apply(a));
+        let Some(Some(Ruler::Line { a, .. })) = e.grid_way(at(192.0, 120.0), at(193.0, 170.0)) else {
+            panic!("a line")
+        };
+        assert!((back.apply(a).x - 200.0).abs() < 1e-2, "{:?}", back.apply(a));
     }
 
     #[test]
