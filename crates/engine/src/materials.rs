@@ -516,11 +516,11 @@ pub fn paper_from_material(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
 fn draw_tip(id: u16) -> Vec<u8> {
     use tip::*;
     match id {
-        PENCIL_A | PENCIL_B | PENCIL_C => {
+        PENCIL_B => pencil_lead(),
+        PENCIL_A | PENCIL_C => {
             // nearly solid with a faint grain, the rim soft from 0.6 of the way out: the paper over it
             // gives the grain (measured: the pictures solid through their middle third; the pencil's
-            // line through its rough paper 0.77 at its middle and 3.68 summed across, no holes; the
-            // mechanical pencil's 2.99)
+            // line through its rough paper 0.77 at its middle and 3.68 summed across, no holes)
             let seed = 11 + u32::from(id) * 13;
             field(TIP_SIZE, |x, y| {
                 let edge = smooth((1.0 - radius(x, y)) * 2.5);
@@ -1442,6 +1442,32 @@ fn field(n: usize, f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
     out
 }
 
+/// The mechanical pencil's lead (the pencil's second picture): a pebble in a frame 58/71 as wide as
+/// tall, its outline uneven, its mass leaning to one side, two small holes, the rim soft over the
+/// last quarter (measured: 58 x 71, solid through 0.86 of its middle third with a hole there, a
+/// tenth of it at 0.35; two holes, 59 and 19 px; its mass 0.55 of the way across; its paint 0.45
+/// of its frame). It carries a little more paint than measured, 0.53, which the lines need
+/// (measured: the mechanical pencil's line 2.99 summed across, 0.777 at its middle, its column
+/// sums spread 9.2 %).
+fn pencil_lead() -> Vec<u8> {
+    let half_w = 29.0 / 71.0;
+    field(TIP_SIZE, |x, y| {
+        // the frame's own units, -1..1 across and down
+        let (u, v) = ((x - 0.5) / half_w, (y - 0.5) / 0.5);
+        let (du, dv) = ((u - 0.15) / 0.8, (v - 0.04) / 0.92);
+        let uneven = fbm(x * 3.0, y * 3.0, 3, 2, 5) - 0.5;
+        let e = (du.abs().powi(3) + dv.abs().powi(3)).cbrt() / 1.04 + 0.45 * uneven;
+        let body = smooth((1.0 - e) * 4.0);
+        let frame = smooth((1.0 - u.abs()) * 20.0) * smooth((1.0 - v.abs()) * 20.0);
+        // a hole of `r` frame pixels at (cu, cv), three quarters clear
+        let hole = |cu: f32, cv: f32, r: f32| {
+            let d = (((u - cu) * 29.0).powi(2) + ((v - cv) * 35.5).powi(2)).sqrt();
+            1.0 - 0.75 * smooth((r - d) / 2.0 + 0.5)
+        };
+        body * frame * hole(-0.12, 0.08, 4.3) * hole(0.35, -0.5, 2.5)
+    })
+}
+
 /// The pencil's side: a patch of coarse grain in a frame 0.38 as wide as tall, below the frame's
 /// middle, about 0.62 of it solid and the rest clear, thinning toward its foot, the picture its
 /// second brush lays when the pen leans (measured: 31 x 81, its paint from 26 to 73 down and across the whole width, 0.62
@@ -1948,6 +1974,41 @@ mod tests {
             assert!(px[0] < 40 && px[TIP_SIZE * TIP_SIZE - 1] < 40, "tip {id}");
         }
         assert!(tip_image(tip::COUNT as u16).is_none());
+    }
+
+    #[test]
+    fn the_mechanical_pencils_lead_is_shaped_as_measured() {
+        // measured: a frame 58 x 71, 0.86 through its middle third with a hole there (a tenth of it
+        // at 0.35), its mass 0.55 of the way across, 0.45 of its frame painted (ours 0.53: the lines
+        // need it); before, a round even picture: no holes, its mass in the middle
+        let px: Vec<f32> = tip_image(tip::PENCIL_B).unwrap().pixels().iter().map(|&p| f32::from(p) / 255.0).collect();
+        let n = TIP_SIZE;
+        let at = |x: usize, y: usize| px[y * n + x];
+        let fw = (n as f32 * 58.0 / 71.0).round() as usize;
+        let fx0 = (n - fw) / 2;
+        let outside = (0..n)
+            .flat_map(|y| (0..fx0).chain(fx0 + fw..n).map(move |x| (x, y)))
+            .map(|(x, y)| at(x, y))
+            .fold(0.0, f32::max);
+        assert!(outside < 0.05, "paint outside its frame: {outside}");
+        let across = (fx0..fx0 + fw).filter(|&x| (0..n).any(|y| at(x, y) > 0.1)).count() as f32 / fw as f32;
+        let down = (0..n).filter(|&y| (fx0..fx0 + fw).any(|x| at(x, y) > 0.1)).count() as f32 / n as f32;
+        // (measured: paint across all of it, thinly at one side; ours over 0.78 of it)
+        assert!(across > 0.75 && down > 0.9, "{across} across, {down} down");
+        let frame: Vec<(usize, usize)> = (0..n).flat_map(|y| (fx0..fx0 + fw).map(move |x| (x, y))).collect();
+        let mass: f32 = frame.iter().map(|&(x, y)| at(x, y)).sum();
+        let mean = mass / frame.len() as f32;
+        assert!((mean - 0.53).abs() < 0.04, "its frame's mean {mean}");
+        let lean = frame.iter().map(|&(x, y)| at(x, y) * (x - fx0) as f32).sum::<f32>() / mass / fw as f32;
+        assert!(lean > 0.53 && lean < 0.62, "its mass {lean} of the way across");
+        let mut mid: Vec<f32> = (n / 3..2 * n / 3)
+            .flat_map(|y| (fx0 + fw / 3..fx0 + 2 * fw / 3).map(move |x| (x, y)))
+            .map(|(x, y)| at(x, y))
+            .collect();
+        let m = mid.iter().sum::<f32>() / mid.len() as f32;
+        mid.sort_by(f32::total_cmp);
+        assert!((m - 0.86).abs() < 0.06, "its middle third {m}");
+        assert!(mid[mid.len() / 10] < 0.5, "no hole in its middle third: {}", mid[mid.len() / 10]);
     }
 
     #[test]

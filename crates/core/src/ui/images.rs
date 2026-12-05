@@ -958,7 +958,7 @@ mod tests {
     fn the_pencils_lines_are_as_dark_as_measured() {
         // measured: the pencil at its defaults (10 px), a line at full pressure and 400 px a second,
         // black on white: 0.766 at its middle, 3.68 summed across, a fine grain (its column sums
-        // spread 11 %); the mechanical pencil (5 px) 2.99 summed
+        // spread 11 %); the mechanical pencil (5 px) 2.99 summed, 0.777 at its middle, spread 9.2 %
         let set = craftstudiopaint_engine::tools::ToolSet::defaults();
         let line = |sub: usize, h: u32| {
             let st = &set.tools[1].groups[0].sub_tools[sub].settings;
@@ -978,8 +978,11 @@ mod tests {
         assert!((peak - 0.766).abs() < 0.05, "peak {peak}");
         assert!((sum / 3.68 - 1.0).abs() < 0.06, "sum {sum}");
         assert!(spread < 0.2, "spread {spread}");
-        let (_, sum, _) = line(1, 47);
+        let (peak, sum, spread) = line(1, 47);
+        // (a round even picture drew 0.84 at its middle, its column sums spread 1.8 %)
         assert!((sum / 2.99 - 1.0).abs() < 0.06, "the mechanical pencil's sum {sum}");
+        assert!((peak - 0.777).abs() < 0.05, "the mechanical pencil's peak {peak}");
+        assert!(spread > 0.06 && spread < 0.14, "the mechanical pencil's grain {spread}");
     }
 
     #[test]
@@ -1158,6 +1161,7 @@ mod probe {
                     "spray_size" => st.spray.size.value = f,
                     "spray_bias" => st.spray.bias = f,
                     "thickness" => st.tip.thickness = f,
+                    "angle" => st.tip.direction.angle = f,
                     "darken" => st.stroke.darken_tips = f > 0.5,
                     "size" => st.size.value = f,
                     _ => {}
