@@ -12,6 +12,8 @@ pub const ROTATION_STEP_RANGE: (f32, f32) = (1.0, 360.0);
 pub const UNDO_RANGE: (u32, u32) = (1, 999);
 /// The most steps the scale list holds (ours).
 pub const MAX_ZOOM_LIST: usize = 64;
+/// The frame border gutters' range, pixels (ours, as the division tool's own rows).
+pub const GUTTER_RANGE: (f32, f32) = (0.0, 1000.0);
 
 /// File › PNG compression level: how hard a PNG export's picture is packed (the picture stays the
 /// same; higher packs smaller, slower).
@@ -70,6 +72,10 @@ pub struct Prefs {
     pub folders_through: bool,
     /// Command › a double click or double tap on the canvas finishes a transform (keeps it).
     pub double_press_finish: bool,
+    /// Layer/Frame › Frame border: the gaps a division leaves, pixels, for a line nearer down and
+    /// nearer across (the division tool's when its row asks for them).
+    pub vertical_gutter: f32,
+    pub horizontal_gutter: f32,
 }
 
 impl Default for Prefs {
@@ -81,8 +87,16 @@ impl Default for Prefs {
             png_level: PngLevel::Mid,
             folders_through: false,
             double_press_finish: false,
+            vertical_gutter: 20.0,
+            horizontal_gutter: 50.0,
         }
     }
+}
+
+/// A frame border gutter kept in its range, to hundredths as the field shows it (none if not a
+/// number).
+pub fn gutter(px: f32) -> Option<f32> {
+    px.is_finite().then(|| (px.clamp(GUTTER_RANGE.0, GUTTER_RANGE.1) * 100.0).round() / 100.0)
 }
 
 /// A rotation step kept in its range, whole degrees as the field takes them (none if not a
@@ -131,6 +145,8 @@ impl Prefs {
             "pngLevel": self.png_level.index(),
             "foldersThrough": self.folders_through,
             "doublePressFinish": self.double_press_finish,
+            "verticalGutter": self.vertical_gutter,
+            "horizontalGutter": self.horizontal_gutter,
         })
     }
 
@@ -157,6 +173,12 @@ impl Prefs {
         if let Some(on) = m.get("doublePressFinish").and_then(Value::as_bool) {
             p.double_press_finish = on;
         }
+        if let Some(g) = m.get("verticalGutter").and_then(Value::as_f64).and_then(|g| gutter(g as f32)) {
+            p.vertical_gutter = g;
+        }
+        if let Some(g) = m.get("horizontalGutter").and_then(Value::as_f64).and_then(|g| gutter(g as f32)) {
+            p.horizontal_gutter = g;
+        }
         p
     }
 }
@@ -173,6 +195,7 @@ mod tests {
         assert_eq!(p.png_level.name(), "Mid (recommended)");
         assert!(!p.folders_through);
         assert!(!p.double_press_finish);
+        assert_eq!((p.vertical_gutter, p.horizontal_gutter), (20.0, 50.0));
         let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
         assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
         assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
@@ -189,6 +212,8 @@ mod tests {
             png_level: PngLevel::High,
             folders_through: true,
             double_press_finish: true,
+            vertical_gutter: 12.5,
+            horizontal_gutter: 0.0,
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let low = Prefs { png_level: PngLevel::Low, ..Prefs::default() };
@@ -202,6 +227,8 @@ mod tests {
         assert_eq!(q.zoom_steps, vec![1.0, MAX_ZOOM_STEP]);
         assert_eq!(Prefs::from_json(&json!({ "zoomSteps": [] })).zoom_steps, ZOOM_STEPS.to_vec());
         assert_eq!(Prefs::from_json(&json!("nothing")), Prefs::default());
+        let g = Prefs::from_json(&json!({ "verticalGutter": 5000.0, "horizontalGutter": -3.0 }));
+        assert_eq!((g.vertical_gutter, g.horizontal_gutter), (1000.0, 0.0));
     }
 
     #[test]
@@ -213,5 +240,7 @@ mod tests {
         assert_eq!(rotation_step(7.6), Some(8.0));
         assert_eq!(rotation_step(0.0), Some(1.0));
         assert_eq!(rotation_step(f32::NAN), None);
+        assert_eq!(gutter(20.004), Some(20.0));
+        assert_eq!(gutter(f32::NAN), None);
     }
 }

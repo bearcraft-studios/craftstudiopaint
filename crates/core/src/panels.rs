@@ -195,6 +195,11 @@ impl PropertyRow {
         PropertyRow { enabled: false, ..self }
     }
 
+    /// Greyed when `grey`.
+    fn greyed_if(self, grey: bool) -> PropertyRow {
+        PropertyRow { enabled: self.enabled && !grey, ..self }
+    }
+
     /// Whether the row shows a slider (such rows stand taller in the mouse sizes).
     pub fn has_slider(&self) -> bool {
         matches!(self.control, Control::Slider { .. })
@@ -1322,10 +1327,16 @@ pub fn frame_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
                 Control::Choice { options: names(&["Straight line"]), selected: 0 },
             )
             .greyed(),
-            PropertyRow::new(PREFERENCES, "Space of frame border in Preferences", Control::Toggle { on: false })
-                .greyed(),
-            PropertyRow::new(VERTICAL, "Vertical gutter", slider(0.0, 1000.0, 1.0, s.vertical_gutter, "")),
-            PropertyRow::new(HORIZONTAL, "Horizontal gutter", slider(0.0, 1000.0, 1.0, s.horizontal_gutter, "")),
+            PropertyRow::new(
+                PREFERENCES,
+                "Space of frame border in Preferences",
+                Control::Toggle { on: s.prefs_gutters },
+            ),
+            // greyed while the Preferences' gutters are taken (ours)
+            PropertyRow::new(VERTICAL, "Vertical gutter", slider(0.0, 1000.0, 1.0, s.vertical_gutter, ""))
+                .greyed_if(s.prefs_gutters),
+            PropertyRow::new(HORIZONTAL, "Horizontal gutter", slider(0.0, 1000.0, 1.0, s.horizontal_gutter, ""))
+                .greyed_if(s.prefs_gutters),
         ];
     }
     let mut rows = vec![
@@ -1382,6 +1393,7 @@ fn set_frame(e: &mut Editor, id: u32, value: f32) -> bool {
         frame_item::SIZE => s.width = value,
         frame_item::VERTICAL => s.vertical_gutter = value.round(),
         frame_item::HORIZONTAL => s.horizontal_gutter = value.round(),
+        frame_item::PREFERENCES => s.prefs_gutters = on,
         _ => return false,
     }
     e.set_frame_settings(s);

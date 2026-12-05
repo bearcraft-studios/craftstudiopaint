@@ -3,8 +3,8 @@
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list, the undo levels, the PNG compression level, new folders in Through, a transform
-//! finished by a double press) are drawn by the dialog itself.
+//! page's rotate step and scale list, the undo levels, the PNG compression level, new folders in Through, the frame
+//! border's gutters, a transform finished by a double press) are drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -398,12 +398,9 @@ pub(super) const LAYER: &[P] = &[
     P::Text(887.0, 409.0, ">"),
     P::Check(258.0, 455.0, false, "Show the masked area while making a mask"),
     P::Group(228.0, 521.0, 948.0, 705.0, "Frame border"),
-    P::Label(497.0, 566.5, "Vertical gutter:"),
-    P::Field(528.0, 548.0, 98.0, 37.0, "20.00"),
+    // its two gutters' labels and fields drawn live by the dialog
     P::Text(647.0, 566.5, ">"),
     P::Text(678.0, 566.5, "px"),
-    P::Label(497.0, 619.0, "Horizontal gutter:"),
-    P::Field(528.0, 600.0, 98.0, 38.0, "50.00"),
     P::Text(647.0, 619.0, ">"),
     P::Text(678.0, 619.0, "px"),
     P::Check(258.0, 665.0, true, "Show the masked area while making a frame"),

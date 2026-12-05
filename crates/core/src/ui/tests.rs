@@ -3148,6 +3148,34 @@ fn the_layer_page_check_puts_new_folders_in_through() {
 }
 
 #[test]
+fn the_layer_page_gutters_are_typed_and_the_division_takes_them_when_asked() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::LAYER_PAGE)));
+    let shown = |r: &Rig, i: u8| r.ui.dialog.as_ref().map(|d| d.field(FieldId::Pref(i)));
+    // measured: 20.00 and 50.00
+    assert_eq!(shown(&r, super::dialog::PREF_VERTICAL_GUTTER).as_deref(), Some("20.00"));
+    assert_eq!(shown(&r, super::dialog::PREF_HORIZONTAL_GUTTER).as_deref(), Some("50.00"));
+    for (i, text) in [(super::dialog::PREF_VERTICAL_GUTTER, "12,5"), (super::dialog::PREF_HORIZONTAL_GUTTER, "9999")] {
+        r.click(Hit::Field(FieldId::Pref(i)));
+        r.ui.set_field_text(&mut r.e, text.into());
+        r.ui.field_done(&mut r.e, true);
+    }
+    assert_eq!(shown(&r, super::dialog::PREF_VERTICAL_GUTTER).as_deref(), Some("12.50"));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!((r.e.prefs().vertical_gutter, r.e.prefs().horizontal_gutter), (12.5, 1000.0));
+    // the division tool's row asks for them: its own gutters greyed meanwhile
+    assert_eq!(r.e.division_gutters(), (50.0, 20.0));
+    let s = r.e.frame_settings();
+    r.e.set_frame_settings(crate::editor::frames::FrameSettings { prefs_gutters: true, ..s });
+    assert_eq!(r.e.division_gutters(), (1000.0, 12.5));
+    let rows = crate::panels::frame_rows(&r.e, crate::editor::frames::DIVIDE);
+    let row = |id: u32| rows.iter().find(|row| row.item == id).expect("row");
+    assert!(row(crate::panels::frame_item::PREFERENCES).enabled);
+    assert!(!row(crate::panels::frame_item::VERTICAL).enabled && !row(crate::panels::frame_item::HORIZONTAL).enabled);
+}
+
+#[test]
 fn the_undo_levels_set_how_many_steps_can_be_undone() {
     let mut r = Rig::new(LayoutKind::Desktop);
     for _ in 0..5 {

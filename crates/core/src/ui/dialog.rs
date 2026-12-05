@@ -906,6 +906,12 @@ impl Dialog {
             }
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_SCALE)) => live.scale_text.clone(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_UNDO_LEVELS)) => live.prefs.undo_levels.to_string(),
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_VERTICAL_GUTTER)) => {
+                format!("{:.2}", live.prefs.vertical_gutter)
+            }
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_HORIZONTAL_GUTTER)) => {
+                format!("{:.2}", live.prefs.horizontal_gutter)
+            }
             (Dialog::NewCanvas(n), FieldId::DialogName) => n.name.clone(),
             (Dialog::NewCanvas(n), FieldId::DialogWidth) => n.width.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
@@ -1092,6 +1098,16 @@ impl Dialog {
                         && n.is_finite()
                     {
                         live.prefs.undo_levels = crate::prefs::undo_levels(n.round().max(0.0) as u64);
+                    }
+                }
+                PREF_VERTICAL_GUTTER | PREF_HORIZONTAL_GUTTER => {
+                    let typed = text.trim().replace(',', ".").parse::<f32>().ok().and_then(crate::prefs::gutter);
+                    if let Some(g) = typed {
+                        if i == PREF_VERTICAL_GUTTER {
+                            live.prefs.vertical_gutter = g;
+                        } else {
+                            live.prefs.horizontal_gutter = g;
+                        }
                     }
                 }
                 _ => {}
@@ -2606,6 +2622,9 @@ pub const PREF_ROTATION_STEP: u8 = 0;
 pub const PREF_SCALE: u8 = 1;
 /// The Preferences' undo levels.
 pub const PREF_UNDO_LEVELS: u8 = 2;
+/// The Preferences' frame border gutters (Layer/Frame).
+pub const PREF_VERTICAL_GUTTER: u8 = 3;
+pub const PREF_HORIZONTAL_GUTTER: u8 = 4;
 /// The page of the Preferences list that holds the performance's settings.
 pub const PERFORMANCE_PAGE: u8 = 5;
 /// The page of the Preferences list that holds the files' settings.
@@ -2764,6 +2783,15 @@ pub(super) fn preferences(
         let on = live.prefs.folders_through;
         let id = Some(ToggleId::Pref(PREF_FOLDERS_THROUGH));
         check(out, 258.0, 162.0 - offset, on, "New layer folders use the [Through] blend mode", id);
+        // the frame border's gutters (measured places, two decimals)
+        let gutters = [
+            ("Vertical gutter:", 566.5, 548.0, 37.0, live.prefs.vertical_gutter, PREF_VERTICAL_GUTTER),
+            ("Horizontal gutter:", 619.0, 600.0, 38.0, live.prefs.horizontal_gutter, PREF_HORIZONTAL_GUTTER),
+        ];
+        for (name, cy, y, h, value, id) in gutters {
+            label(out, 497.0, cy - offset, name, true);
+            pref_box(out, at(528.0, y - offset, 98.0, h), format!("{value:.2}"), FieldId::Pref(id), field, th);
+        }
     }
     if page == FILE_PAGE {
         // the PNG group's list (the page scrolled)

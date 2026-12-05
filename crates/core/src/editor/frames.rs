@@ -43,6 +43,8 @@ pub struct FrameSettings {
     /// The gaps a division leaves: for a line nearer down, and nearer across.
     pub vertical_gutter: f32,
     pub horizontal_gutter: f32,
+    /// The division takes the gutters in Preferences (Layer/Frame › Frame border) instead.
+    pub prefs_gutters: bool,
 }
 
 impl Default for FrameSettings {
@@ -55,6 +57,7 @@ impl Default for FrameSettings {
             width: frames::DEFAULT_WIDTH,
             vertical_gutter: frames::VERTICAL_GUTTER,
             horizontal_gutter: frames::HORIZONTAL_GUTTER,
+            prefs_gutters: false,
         }
     }
 }
@@ -88,6 +91,17 @@ fn middle(p: Vec2) -> Vec2 {
 impl Editor {
     pub fn frame_settings(&self) -> FrameSettings {
         self.frame_settings
+    }
+
+    /// The gaps a division leaves now (across, down): the division tool's own, or the
+    /// Preferences' when its row asks for them.
+    pub fn division_gutters(&self) -> (f32, f32) {
+        let s = &self.frame_settings;
+        if s.prefs_gutters {
+            (self.prefs.horizontal_gutter, self.prefs.vertical_gutter)
+        } else {
+            (s.horizontal_gutter, s.vertical_gutter)
+        }
     }
 
     pub fn set_frame_settings(&mut self, s: FrameSettings) {
@@ -235,7 +249,7 @@ impl Editor {
     /// Divides the frames the line from `a` to `b` crosses (in the chosen layer's frame folder,
     /// else the top one it crosses); the folder chosen after (measured). One step.
     fn frame_divide(&mut self, a: Vec2, b: Vec2) -> bool {
-        let s = self.frame_settings;
+        let (across, down) = self.division_gutters();
         let mut folders: Vec<LayerId> = Vec::new();
         folders.extend(self.document.frame_folder_of(self.layer));
         for l in self.document.all().iter().rev() {
@@ -245,7 +259,7 @@ impl Editor {
         }
         for id in folders {
             let Some(mut f) = self.document.layer(id).and_then(|l| l.frame.clone()) else { continue };
-            if f.divide(a, b, s.horizontal_gutter, s.vertical_gutter) == 0 {
+            if f.divide(a, b, across, down) == 0 {
                 continue;
             }
             let before = self.snapshot();
@@ -274,11 +288,11 @@ impl Editor {
                 corners: false,
             }),
             Some(FrameMaking::Drag { from, to, .. }) => {
-                let s = self.frame_settings;
+                let (across, down) = self.division_gutters();
                 let mut cuts = Vec::new();
                 for l in self.document.all() {
                     if let Some(f) = &l.frame {
-                        cuts.extend(f.cut_edges(*from, *to, s.horizontal_gutter, s.vertical_gutter));
+                        cuts.extend(f.cut_edges(*from, *to, across, down));
                     }
                 }
                 Some(FrameSketch::Cuts(cuts))
@@ -692,6 +706,27 @@ mod tests {
         assert_eq!(e.history_names().0.last().map(String::as_str), Some("Comic/Frame border/Divide frame border"));
         // a line crossing nothing divides nothing
         assert!(!drag(&mut e, DIVIDE, Vec2::new(0.0, 650.0), Vec2::new(990.0, 650.0)));
+    }
+
+    #[test]
+    fn a_division_takes_the_preferences_gutters_when_its_row_asks() {
+        // the gap between the two parts' edges across a line at 420
+        let gap = |prefs_gutters: bool| {
+            let mut e = editor();
+            e.set_prefs(crate::prefs::Prefs { horizontal_gutter: 120.0, vertical_gutter: 7.0, ..e.prefs().clone() });
+            e.set_frame_settings(FrameSettings { prefs_gutters, ..e.frame_settings() });
+            assert!(drag(&mut e, RECTANGLE, Vec2::new(200.0, 150.0), Vec2::new(900.0, 600.0)));
+            assert!(drag(&mut e, DIVIDE, Vec2::new(100.0, 420.0), Vec2::new(1000.0, 420.0)));
+            let f = e.document().layers.last().and_then(|l| l.frame.clone()).expect("frame");
+            let ys = |i: usize| f.frames[i].iter().map(|p| p.y).collect::<Vec<f32>>();
+            let (a, b) = (ys(0), ys(1));
+            let top = |v: &[f32]| v.iter().copied().fold(f32::MAX, f32::min);
+            let foot = |v: &[f32]| v.iter().copied().fold(f32::MIN, f32::max);
+            if top(&a) > top(&b) { top(&a) - foot(&b) } else { top(&b) - foot(&a) }
+        };
+        // the tool's own 50 px (measured), else the Preferences' 120
+        assert!((gap(false) - 50.0).abs() <= 1.0, "{}", gap(false));
+        assert!((gap(true) - 120.0).abs() <= 1.0, "{}", gap(true));
     }
 
     #[test]
