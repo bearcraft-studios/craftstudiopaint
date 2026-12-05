@@ -427,6 +427,8 @@ pub struct Ui {
     /// View › Selection Launcher and Text launcher: the bars under a selection and under the text
     /// being typed show (both on, measured).
     pub(crate) selection_launcher: bool,
+    /// View › Selection Border: the selection's marching border shows (ticked at first, ours).
+    pub(crate) selection_border: bool,
     pub(crate) text_launcher: bool,
     /// View › Ruler Bar: the bars along the canvas window's top and left show (off at first).
     pub(crate) ruler_bar: bool,
@@ -543,6 +545,7 @@ impl Ui {
             show_category: false,
             reorder: None,
             selection_launcher: true,
+            selection_border: true,
             text_launcher: true,
             ruler_bar: false,
             layer_drag: None,
@@ -684,7 +687,7 @@ impl Ui {
     /// the apps read the frame again when it does.
     pub fn overlay_key(&self, e: &Editor) -> u64 {
         let live = e.job_overlay().is_some() || e.editing_text().is_some();
-        match (e.selection().is_some(), live) {
+        match (e.selection().is_some() && self.selection_border, live) {
             (true, _) => e.revision().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ self.ants,
             (false, true) => e.revision().wrapping_mul(0x9E37_79B9_7F4A_7C15),
             (false, false) => 0,
@@ -698,7 +701,7 @@ impl Ui {
         }
         // a tooltip showing or going
         let tip = self.tip.and_then(|t| t.changes_in(now)).map(|s| s.max(0.01));
-        let ants = e.selection().map(|_| {
+        let ants = e.selection().filter(|_| self.selection_border).map(|_| {
             let next = (self.ants + 1) as f64 * build::ANTS_STEP;
             (next - now).clamp(0.01, build::ANTS_STEP)
         });
@@ -2537,6 +2540,7 @@ impl Ui {
             Action::WindowMaximise => self.requests.push(UiRequest::Window { op: WindowOp::ToggleMaximise }),
             Action::WindowClose => self.quit(e),
             Action::SelectionLauncher => self.selection_launcher = !self.selection_launcher,
+            Action::SelectionBorder => self.selection_border = !self.selection_border,
             Action::TextLauncher => self.text_launcher = !self.text_launcher,
             Action::RulerBar => {
                 // the canvas window loses the bars' strip, the view keeping its middle (measured)

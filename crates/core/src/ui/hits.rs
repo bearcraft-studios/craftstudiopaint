@@ -167,6 +167,8 @@ pub enum Action {
     CommandBar,
     /// View › Scroll Bar: the canvas window's scroll bars hidden or shown.
     ScrollBar,
+    /// View › Selection Border: the selection's marching border hidden or shown.
+    SelectionBorder,
     /// Window › Hide Title Bar (Shift+Tab): the title bar hidden, then the menu bar too, then both back.
     HideTitleBar,
     /// The window's own title bar's buttons.

@@ -679,6 +679,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("sliderOrder".into(), json!(ui.slider_order.iter().map(|p| p.name()).collect::<Vec<_>>()));
     m.insert("wheelHls".into(), json!(ui.wheel_hls));
     m.insert("selectionLauncher".into(), json!(ui.selection_launcher));
+    m.insert("selectionBorder".into(), json!(ui.selection_border));
     m.insert("textLauncher".into(), json!(ui.text_launcher));
     m.insert("rulerBar".into(), json!(ui.ruler_bar));
     m.insert("subColourActive".into(), json!(ui.sub_active));
@@ -796,6 +797,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(b) = v.get("selectionLauncher").and_then(Value::as_bool) {
         ui.selection_launcher = b;
+    }
+    if let Some(b) = v.get("selectionBorder").and_then(Value::as_bool) {
+        ui.selection_border = b;
     }
     if let Some(b) = v.get("textLauncher").and_then(Value::as_bool) {
         ui.text_launcher = b;
@@ -974,6 +978,7 @@ mod tests {
             p.undo_levels = 12;
             e.set_prefs(p);
             ui.selection_launcher = false;
+            ui.selection_border = false;
         });
         s.keep_settings();
         let file = dir.join(FILE);
@@ -988,6 +993,8 @@ mod tests {
             assert_eq!(e.prefs().undo_levels, 12);
             // View › Selection Launcher's tick kept, Text launcher's untouched
             assert!(!ui.selection_launcher && ui.text_launcher);
+            // View › Selection Border's tick kept
+            assert!(!ui.selection_border);
             // the kept choice beats the touch screen's rule
             assert_eq!(ui.interface_size(), InterfaceSize::Mouse);
             assert_eq!(ui.scaling, Scaling::Large);

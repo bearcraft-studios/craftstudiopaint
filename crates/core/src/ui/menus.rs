@@ -98,6 +98,8 @@ pub struct FileInfo {
     pub always_tabs: bool,
     /// The bars under a selection and under the text being typed show (the View menu ticks them).
     pub selection_launcher: bool,
+    /// The selection's border shows (the View menu ticks it while there is a selection).
+    pub selection_border: bool,
     pub text_launcher: bool,
     /// View › Ruler Bar is shown.
     pub ruler_bar: bool,
@@ -601,7 +603,15 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             off("Print size", ""),
             sep(),
             checked("Scroll Bar", "", Action::ScrollBar, true, files.scroll_bar),
-            off("Selection Border", ""),
+            // measured: greyed and unticked without a selection; with one, ticked while the
+            // border shows (ours, not measured)
+            checked(
+                "Selection Border",
+                "",
+                Action::SelectionBorder,
+                e.selection().is_some(),
+                e.selection().is_some() && files.selection_border,
+            ),
             checked("Selection Launcher", "", Action::SelectionLauncher, true, files.selection_launcher),
             off("Selection Launcher Settings...", ""),
             off_on("Transform launcher", ""),

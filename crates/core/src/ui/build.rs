@@ -632,6 +632,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         advanced: ui.advanced.is_some(),
         always_tabs: ui.work.always_tabs,
         selection_launcher: ui.selection_launcher,
+        selection_border: ui.selection_border,
         text_launcher: ui.text_launcher,
         ruler_bar: ui.ruler_bar,
         revert: ui.location.is_some(),
@@ -1812,7 +1813,8 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         }
         None => {}
     }
-    if let Some(sel) = e.selection() {
+    // View › Selection Border unticked: the border goes (ours, not measured)
+    if let Some(sel) = e.selection().filter(|_| ui.selection_border) {
         let phase = (ui.ants % 8) as f32;
         let dashed = sel.outline.len() <= MAX_DASHED;
         for seg in sel.outline.iter() {

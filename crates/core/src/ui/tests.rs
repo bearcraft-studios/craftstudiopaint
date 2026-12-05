@@ -2731,6 +2731,50 @@ fn view_scroll_bar_hides_the_canvas_windows_scroll_bars_and_keeps_the_view() {
 }
 
 #[test]
+fn view_selection_border_hides_and_shows_the_selections_border() {
+    // measured: View › Selection Border greyed and unticked without a selection; ours, not measured:
+    // with a selection ticked at first, unticked the marching border goes and the selection stays
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let line = |r: &Rig| {
+        let items = menus::items(6, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui));
+        items.iter().find(|i| i.label == "Selection Border").map(|i| (i.enabled, i.checked))
+    };
+    // the frame's 1 px lines of a colour: the border is white lines with black dashes over them
+    let lines = |r: &mut Rig, rgb: u32| {
+        let f = r.frame();
+        f.shapes.iter().filter(|s| matches!(s, Shape::Line { colour, .. } if colour & 0x00FF_FFFF == rgb)).count()
+    };
+    assert_eq!(line(&r), Some((false, false)));
+    assert!(r.ui.wake_after(&r.e, 0.0).is_none());
+    r.e.select_all();
+    r.e.shrink_selection(300.0, false, true);
+    assert_eq!(line(&r), Some((true, true)));
+    let (white, black) = (lines(&mut r, 0xFF_FFFF), lines(&mut r, 0));
+    assert!(r.ui.wake_after(&r.e, 0.0).is_some(), "the border marches");
+    // unticked: the border's lines go, nothing marches, the selection and its launcher stay
+    r.ui.act(&mut r.e, &mut r.t, Action::SelectionBorder);
+    assert_eq!(line(&r), Some((true, false)));
+    let (w, b) = (lines(&mut r, 0xFF_FFFF), lines(&mut r, 0));
+    // one white line a side of the outline, all gone with their dashes
+    let sides = r.e.selection().map_or(0, |s| s.outline.len());
+    assert!(sides >= 4 && w + sides == white && b < black, "{sides} {w} {white} {b} {black}");
+    assert!(r.ui.wake_after(&r.e, 0.0).is_none());
+    assert_eq!(r.ui.overlay_key(&r.e), 0);
+    assert!(r.e.selection().is_some());
+    assert!(r.find(Hit::Act(Action::ClearOutside)).is_some());
+    // without a selection the line is greyed and unticked again, the tick kept for the next one
+    r.e.deselect();
+    assert_eq!(line(&r), Some((false, false)));
+    r.e.select_all();
+    r.e.shrink_selection(300.0, false, true);
+    assert_eq!(line(&r), Some((true, false)));
+    // ticked again: the border as before
+    r.ui.act(&mut r.e, &mut r.t, Action::SelectionBorder);
+    assert_eq!(line(&r), Some((true, true)));
+    assert_eq!((lines(&mut r, 0xFF_FFFF), lines(&mut r, 0)), (white, black));
+}
+
+#[test]
 fn the_single_dock_chevrons_fold_and_hide_as_measured() {
     // measured at 150 %: the tool group's column's single chevron (x 116-121) folds that column into
     // a strip of its palettes' icons about 66 px wide, its double chevron still at its left and the
