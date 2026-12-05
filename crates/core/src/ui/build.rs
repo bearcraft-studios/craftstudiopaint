@@ -1255,7 +1255,15 @@ const OBJECT_POINT_CHOSEN: u32 = 0x00D123;
 /// A lines layer's reference as the object tool shows it (measured blue).
 const OBJECT_REFERENCE: u32 = 0x6F8FEF;
 
-fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Option<Vec2>, canvas: R, th: &Theme) {
+fn transform_box(
+    out: &mut Out,
+    d: f32,
+    corners: &[Vec2; 4],
+    turn: Option<Vec2>,
+    pivot: Option<Vec2>,
+    canvas: R,
+    th: &Theme,
+) {
     let p: Vec<(f32, f32)> = corners.iter().map(|c| (c.x / d, c.y / d)).collect();
     out.clip(canvas);
     for i in 0..4 {
@@ -1281,7 +1289,8 @@ fn transform_box(out: &mut Out, d: f32, corners: &[Vec2; 4], turn: Option<Vec2>,
         out.disc(turn.x / d, turn.y / d, 5.0, 0x87BFE4);
         out.disc(turn.x / d, turn.y / d, 4.0, 0xFFFFFF);
     }
-    let c = mid(tl, br);
+    // the reference point: a "+" (the box's middle until dragged)
+    let c = pivot.map_or(mid(tl, br), |q| (q.x / d, q.y / d));
     out.line(c.0 - 5.0, c.1, c.0 + 5.0, c.1, 0x555555, 1.0);
     out.line(c.0, c.1 - 5.0, c.0, c.1 + 5.0, 0x555555, 1.0);
     out.unclip();
@@ -1625,7 +1634,7 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     }
     if let Some((corners, turn)) = e.transform_frame() {
         let turn = e.transform_mode().is_none_or(|m| m.turns()).then_some(turn);
-        transform_box(out, d, &corners, turn, canvas, th);
+        transform_box(out, d, &corners, turn, e.transform_pivot(), canvas, th);
         if let Some((cols, rows, pts)) = e.transform_mesh_screen() {
             mesh_grid(out, d, cols, rows, &pts, canvas);
         }

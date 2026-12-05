@@ -92,10 +92,13 @@ enum Grab {
     /// One of the eight handles (0 top left, then clockwise: top, top right, right, bottom
     /// right, bottom, bottom left, left), where it was pressed (canvas).
     Handle(usize, Placement, Vec2),
-    /// The turning handle, or outside the box: turns about the middle (pressed at `from`).
-    Turn { start: f32, was: Placement, from: Vec2 },
+    /// The turning handle, or outside the box: turns about the reference point `about` (canvas),
+    /// pressed `start` degrees round it.
+    Turn { start: f32, was: Placement, about: Vec2 },
     /// Inside the box: moves it.
     Move { from: Vec2, was: Placement },
+    /// The reference point (the "+"): moves it alone (where it was, where it was pressed; canvas).
+    Pivot { was: Vec2, from: Vec2 },
     /// A mesh's point (its index, where it was, where it was pressed).
     MeshPoint(usize, Vec2, Vec2),
     /// Inside a mesh, off its points: the whole mesh moves (from where the pointer last was).
@@ -123,18 +126,39 @@ pub(crate) struct Transforming {
     redo: Vec<Stage>,
     /// The transform as the press being held found it.
     pressed: Option<Stage>,
+    /// The reference point, across and down the box (0 to 1 from its top left; the middle at
+    /// first): what turning, and scaling with Alt held, go about (measured).
+    pivot: (f32, f32),
 }
 
-/// Where a transform stood: its placement and its mesh.
+/// Where a transform stood: its placement, its mesh and its reference point.
 #[derive(Clone, PartialEq)]
 struct Stage {
     placement: Placement,
     mesh: Option<Mesh>,
+    pivot: (f32, f32),
 }
 
 impl Transforming {
     fn stage(&self) -> Stage {
-        Stage { placement: self.placement, mesh: self.mesh.clone() }
+        Stage { placement: self.placement, mesh: self.mesh.clone(), pivot: self.pivot }
+    }
+
+    /// The box's corners on the canvas: top left, top right, bottom right, bottom left.
+    fn corners(&self) -> [Vec2; 4] {
+        match &self.mesh {
+            Some(mesh) => {
+                let last = mesh.points.len().saturating_sub(1);
+                let corner = |i: usize| mesh.points.get(i).copied().unwrap_or(Vec2::ZERO);
+                [corner(0), corner(mesh.cols - 1), corner(last), corner(last + 1 - mesh.cols)]
+            }
+            None => self.placement.corners(),
+        }
+    }
+
+    /// The reference point on the canvas.
+    fn pivot_point(&self) -> Vec2 {
+        box_point(&self.corners(), self.pivot)
     }
 
     /// A change made from `was`: it can be taken back, and what could be put back is gone.
@@ -149,6 +173,7 @@ impl Transforming {
     fn restore(&mut self, s: Stage) {
         self.placement = s.placement;
         self.mesh = s.mesh;
+        self.pivot = s.pivot;
         if self.mode.free() && self.placement.quad.is_none() {
             self.placement.quad = Some(self.placement.corners());
         }
@@ -201,6 +226,7 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             pressed: None,
+            pivot: (0.5, 0.5),
         });
         self.show_transform();
         true
@@ -381,15 +407,7 @@ impl Editor {
     pub fn transform_frame(&self) -> Option<([Vec2; 4], Vec2)> {
         let t = self.transform.as_ref()?;
         let m = self.to_screen();
-        let c = match &t.mesh {
-            Some(mesh) => {
-                let last = mesh.points.len().saturating_sub(1);
-                let corner = |i: usize| mesh.points.get(i).copied().unwrap_or(Vec2::ZERO);
-                [corner(0), corner(mesh.cols - 1), corner(last), corner(last + 1 - mesh.cols)]
-            }
-            None => t.placement.corners(),
-        }
-        .map(|p| m.apply(p));
+        let c = t.corners().map(|p| m.apply(p));
         let top = (c[0] + c[1]) * 0.5;
         let side = c[1] - c[2];
         let len = side.length().max(1e-3);
@@ -397,8 +415,14 @@ impl Editor {
         Some((c, turn))
     }
 
-    /// A press at screen point `at` while transforming: a handle, the turning handle, inside the
-    /// box (moves) or outside it (turns).
+    /// The reference point on the screen (screen pixels): the "+" (the box's middle unless dragged).
+    pub fn transform_pivot(&self) -> Option<Vec2> {
+        let t = self.transform.as_ref()?;
+        Some(self.to_screen().apply(t.pivot_point()))
+    }
+
+    /// A press at screen point `at` while transforming: the reference point, a handle, the turning
+    /// handle, inside the box (moves) or outside it (turns).
     pub(super) fn transform_press(&mut self, at: Vec2) {
         let Some((corners, turn)) = self.transform_frame() else { return };
         let Some(p) = self.screen_to_canvas(at) else { return };
@@ -418,6 +442,9 @@ impl Editor {
         };
         let was = t.placement;
         let mode = t.mode;
+        let about = t.pivot_point();
+        let pivot_screen = self.to_screen().apply(about);
+        let Some(t) = self.transform.as_mut() else { return };
         if let Some(pts) = mesh_pts {
             // a mesh: its nearest point within reach, else inside it the whole mesh moves
             let near = pts
@@ -433,14 +460,18 @@ impl Editor {
             };
             return;
         }
-        t.grab = if mode == TransformMode::Rotate || (mode != TransformMode::Scale && turn.distance(at) <= reach) {
-            Some(Grab::Turn { start: angle_of(was, p), was, from: p })
+        let turning = Grab::Turn { start: angle_round(about, p), was, about };
+        t.grab = if pivot_screen.distance(at) <= reach {
+            // measured: a press on the "+" drags the point alone
+            Some(Grab::Pivot { was: about, from: p })
+        } else if mode == TransformMode::Rotate || (mode != TransformMode::Scale && turn.distance(at) <= reach) {
+            Some(turning)
         } else if let Some(i) = (0..8).find(|i| handle_at(*i).distance(at) <= reach) {
             Some(Grab::Handle(i, was, p))
         } else if inside(&corners, at) || mode == TransformMode::Scale {
             Some(Grab::Move { from: p, was })
         } else {
-            Some(Grab::Turn { start: angle_of(was, p), was, from: p })
+            Some(turning)
         };
     }
 
@@ -474,6 +505,14 @@ impl Editor {
         let Some(grab) = t.grab else { return };
         let keep = t.keep_aspect;
         let mode = t.mode;
+        let alt = self.held.1;
+        if let Grab::Pivot { was, from } = grab {
+            if let Some(uv) = box_coords(&t.corners(), was + (p - from), t.pivot) {
+                t.pivot = uv;
+            }
+            return;
+        }
+        let about = t.pivot_point();
         match grab {
             Grab::MeshPoint(i, was, from) => {
                 if let Some(q) = t.mesh.as_mut().and_then(|m| m.points.get_mut(i)) {
@@ -499,30 +538,34 @@ impl Editor {
                 Some(q) => Placement { quad: Some(q.map(|c| c + (p - from))), ..was },
                 None => Placement { offset: was.offset + (p - from), ..was },
             },
-            Grab::Turn { start, was, from } => match was.quad {
-                // turned about the corners' middle
-                Some(q) => {
-                    let [c0, c1, c2, c3] = q;
-                    let mid = (c0 + c1 + c2 + c3) * 0.25;
-                    let angle = |v: Vec2| (v.y - mid.y).atan2(v.x - mid.x);
-                    let (sin, cos) = (angle(p) - angle(from)).sin_cos();
-                    let turn = |v: Vec2| {
-                        let d = v - mid;
-                        mid + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
-                    };
-                    Placement { quad: Some(q.map(turn)), ..was }
+            Grab::Turn { start, was, about } => {
+                // turned about the reference point, by the pointer's angle round it (measured)
+                let turn = angle_round(about, p) - start;
+                let (sin, cos) = turn.to_radians().sin_cos();
+                let round = |v: Vec2| {
+                    let d = v - about;
+                    about + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
+                };
+                match was.quad {
+                    Some(q) => Placement { quad: Some(q.map(round)), ..was },
+                    None => {
+                        let c = was.centre();
+                        let a = was.angle + turn;
+                        Placement {
+                            angle: (a + 180.0).rem_euclid(360.0) - 180.0,
+                            offset: round(c + was.offset) - c,
+                            ..was
+                        }
+                    }
                 }
-                None => {
-                    let a = was.angle + (angle_of(was, p) - start);
-                    Placement { angle: (a + 180.0).rem_euclid(360.0) - 180.0, ..was }
-                }
-            },
+            }
             Grab::Handle(i, was, from) => match was.quad {
                 Some(q) => Placement { quad: Some(moved_corners(mode, q, i, p - from)), ..was },
+                None if alt => scaled_about(was, i, p, keep, about),
                 None => scaled_by_handle(was, i, p, keep),
             },
-            // taken by the mesh above
-            Grab::MeshPoint(..) | Grab::MeshAll(_) => return,
+            // taken above
+            Grab::MeshPoint(..) | Grab::MeshAll(_) | Grab::Pivot { .. } => return,
         };
         t.placement = next;
         self.show_transform();
@@ -622,9 +665,38 @@ fn selection_raster(s: &craftstudiopaint_engine::selection::Selection) -> Raster
 }
 
 /// The angle (degrees) of canvas point `p` round the box's middle as placed.
-fn angle_of(pl: Placement, p: Vec2) -> f32 {
-    let c = pl.centre() + pl.offset;
+/// The angle (degrees) of `p` round `c`.
+fn angle_round(c: Vec2, p: Vec2) -> f32 {
     (p.y - c.y).atan2(p.x - c.x).to_degrees()
+}
+
+/// The point at `(u, v)` across and down the box with corners `c` (top left, top right, bottom
+/// right, bottom left).
+pub(crate) fn box_point(c: &[Vec2; 4], (u, v): (f32, f32)) -> Vec2 {
+    let [c0, c1, c2, c3] = *c;
+    (c0 * (1.0 - u) + c1 * u) * (1.0 - v) + (c3 * (1.0 - u) + c2 * u) * v
+}
+
+/// Where canvas point `p` lies across and down the box with corners `c` (`box_point` undone,
+/// starting from `guess`); None for a box squashed flat.
+pub(crate) fn box_coords(c: &[Vec2; 4], p: Vec2, guess: (f32, f32)) -> Option<(f32, f32)> {
+    let [c0, c1, c2, c3] = *c;
+    let (mut u, mut v) = guess;
+    for _ in 0..12 {
+        let f = box_point(c, (u, v)) - p;
+        let du = (c1 - c0) * (1.0 - v) + (c2 - c3) * v;
+        let dv = (c3 - c0) * (1.0 - u) + (c2 - c1) * u;
+        let det = du.x * dv.y - du.y * dv.x;
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        u -= (f.x * dv.y - f.y * dv.x) / det;
+        v -= (du.x * f.y - du.y * f.x) / det;
+        if f.length() < 1e-4 {
+            break;
+        }
+    }
+    (u.is_finite() && v.is_finite()).then_some((u, v))
 }
 
 /// Whether `p` lies inside the quadrilateral `c` (in order round).
@@ -681,6 +753,42 @@ fn scaled_by_handle(was: Placement, i: usize, p: Vec2, keep: bool) -> Placement 
         if sx != 0.0 { ax + sx * hw * scale.0 } else { 0.0 },
         if sy != 0.0 { ay + sy * hh * scale.1 } else { 0.0 },
     );
+    let moved = Vec2::new(mid.x * cos - mid.y * sin, mid.x * sin + mid.y * cos);
+    Placement { scale, offset: was.offset + moved, ..was }
+}
+
+/// The box scaled by handle `i` dragged to `p` with Alt held: about the reference point `about`
+/// (measured: the handle follows the pointer, the point stays, Keep aspect ratio scaling both ways
+/// alike).
+fn scaled_about(was: Placement, i: usize, p: Vec2, keep: bool, about: Vec2) -> Placement {
+    let (sx, sy) = HANDLES.get(i).copied().unwrap_or((0.0, 0.0));
+    let [x0, y0, x1, y1] = was.from;
+    let (hw, hh) = (((x1 - x0) / 2.0).max(0.5), ((y1 - y0) / 2.0).max(0.5));
+    let (sin, cos) = was.angle.to_radians().sin_cos();
+    let centre = was.centre() + was.offset;
+    // in the box's own frame (turned back), from its middle
+    let back = |v: Vec2| Vec2::new(v.x * cos + v.y * sin, -v.x * sin + v.y * cos);
+    let (u, q) = (back(p - centre), back(about - centre));
+    let handle = Vec2::new(sx * hw * was.scale.0, sy * hh * was.scale.1);
+    let ratio = |to: f32, from: f32| if from.abs() > 0.5 { to / from } else { 1.0 };
+    let (mut rx, mut ry) = (
+        if sx != 0.0 { ratio(u.x - q.x, handle.x - q.x) } else { 1.0 },
+        if sy != 0.0 { ratio(u.y - q.y, handle.y - q.y) } else { 1.0 },
+    );
+    if keep {
+        let r = match (sx != 0.0, sy != 0.0) {
+            (true, false) => rx,
+            (false, true) => ry,
+            _ if (rx.abs() - 1.0).abs() >= (ry.abs() - 1.0).abs() => rx,
+            _ => ry,
+        };
+        (rx, ry) = (r, r);
+    }
+    let floor = |s: f32| if s.abs() < 0.01 { 0.01f32.copysign(s) } else { s };
+    let scale = (floor(was.scale.0 * rx), floor(was.scale.1 * ry));
+    let (rx, ry) = (scale.0 / was.scale.0, scale.1 / was.scale.1);
+    // the middle moves so that the reference point stays
+    let mid = Vec2::new(q.x * (1.0 - rx), q.y * (1.0 - ry));
     let moved = Vec2::new(mid.x * cos - mid.y * sin, mid.x * sin + mid.y * cos);
     Placement { scale, offset: was.offset + moved, ..was }
 }
@@ -766,10 +874,10 @@ mod tests {
         // nothing changed yet: nothing to take back, and the transform stays (measured)
         assert!(!e.can_undo() && !e.can_redo());
         assert!(!e.undo() && e.transforming() && top(&e) == 100);
-        // two drags inside the box, a press that moved nothing isn't a change
-        drag(&mut e, (200.0, 150.0), (200.0, 200.0), 1.0);
-        drag(&mut e, (200.0, 200.0), (200.0, 230.0), 2.0);
-        drag(&mut e, (200.0, 230.0), (200.0, 230.0), 3.0);
+        // two drags inside the box (off the "+"), a press that moved nothing isn't a change
+        drag(&mut e, (230.0, 150.0), (230.0, 200.0), 1.0);
+        drag(&mut e, (230.0, 200.0), (230.0, 230.0), 2.0);
+        drag(&mut e, (230.0, 230.0), (230.0, 230.0), 3.0);
         assert_eq!(top(&e), 180);
         // measured: each Ctrl+Z the last drag back, the transform still under way; none left, it stays
         assert!(e.undo() && e.transforming() && top(&e) == 150);
@@ -791,6 +899,73 @@ mod tests {
         let was = e.transform_mesh().cloned();
         e.set_mesh_points(5, 5);
         assert!(e.undo() && e.transform_mesh().cloned() == was);
+    }
+
+    #[test]
+    fn the_reference_point_drags_alone_and_turning_and_alt_scaling_go_about_it() {
+        use crate::editor::PenState;
+        let drag = |e: &mut Editor, from: (f32, f32), to: (f32, f32), time: f64| {
+            let s = e.to_screen();
+            assert!(e.stroke_begin(s.apply(Vec2::new(from.0, from.1)), PenState::new(1.0, time)));
+            e.stroke_to(s.apply(Vec2::new(to.0, to.1)), PenState::new(1.0, time + 0.1));
+            e.stroke_end();
+        };
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        let id = e.layer();
+        let bounds = |e: &Editor| {
+            let b = e.document().layer(id).unwrap().pixels.painted_bounds();
+            [b.x0, b.y0, b.x1, b.y1].map(|v| v as i64)
+        };
+        // within the interpolation's soft edge
+        let near = |a: [i64; 4], b: [i64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 3);
+        let at =
+            |e: &Editor, x: f32, y: f32| e.transform_pivot().unwrap().distance(e.to_screen().apply(Vec2::new(x, y)));
+        assert!(e.transform_begin((false, false)));
+        let was = bounds(&e);
+        // the "+" at the box's middle; measured: a press on it drags the point alone, a change
+        assert!(at(&e, 200.0, 150.0) < 0.01);
+        drag(&mut e, (200.0, 150.0), (100.0, 100.0), 1.0);
+        assert!(at(&e, 100.0, 100.0) < 0.01 && bounds(&e) == was);
+        assert!(e.undo() && at(&e, 200.0, 150.0) < 0.01);
+        assert!(e.redo() && at(&e, 100.0, 100.0) < 0.01);
+        // measured: dragged outside the box it turns about the point, by the pointer's angle round
+        // it: a quarter turn about the box's top left
+        drag(&mut e, (350.0, 100.0), (100.0, 350.0), 2.0);
+        assert!(near(bounds(&e), [0, 100, 100, 300]), "{:?}", bounds(&e));
+        assert!(at(&e, 100.0, 100.0) < 0.01);
+        assert!(e.undo() && bounds(&e) == was);
+        // the turning handle alike: a half turn about the point
+        let handle = e.transform_frame().unwrap().1;
+        let handle = e.screen_to_canvas(handle).unwrap();
+        drag(&mut e, (handle.x, handle.y), (200.0 - handle.x, 200.0 - handle.y), 3.0);
+        assert!(near(bounds(&e), [0, 0, 100, 100]), "{:?}", bounds(&e));
+        assert!(e.undo());
+        // the right handle: plain, the left side stays and the height grows about the middle;
+        // measured: with Alt held, about the point
+        drag(&mut e, (300.0, 150.0), (400.0, 150.0), 4.0);
+        assert!(near(bounds(&e), [100, 75, 400, 225]), "{:?}", bounds(&e));
+        assert!(e.undo());
+        e.set_held(false, true);
+        drag(&mut e, (300.0, 150.0), (400.0, 150.0), 5.0);
+        e.set_held(false, false);
+        assert!(near(bounds(&e), [100, 100, 400, 250]), "{:?}", bounds(&e));
+        assert!(at(&e, 100.0, 100.0) < 0.01);
+        // the point goes with the box when the picture moves (ours)
+        assert!(e.undo());
+        drag(&mut e, (250.0, 180.0), (260.0, 190.0), 6.0);
+        assert!(at(&e, 110.0, 110.0) < 0.01);
+    }
+
+    #[test]
+    fn a_box_point_is_found_again_from_where_it_lies() {
+        let c = [Vec2::new(10.0, 20.0), Vec2::new(210.0, 40.0), Vec2::new(190.0, 160.0), Vec2::new(0.0, 120.0)];
+        for uv in [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0), (0.2, 0.9), (-0.5, 1.5)] {
+            let p = box_point(&c, uv);
+            let back = box_coords(&c, p, (0.5, 0.5)).unwrap();
+            assert!((back.0 - uv.0).abs() < 1e-3 && (back.1 - uv.1).abs() < 1e-3, "{uv:?} {back:?}");
+        }
+        assert_eq!(box_coords(&[Vec2::ZERO; 4], Vec2::new(1.0, 1.0), (0.5, 0.5)), None);
     }
 
     #[test]
