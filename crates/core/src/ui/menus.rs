@@ -600,7 +600,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             item("Fit To Screen(W)", "Ctrl+0", Action::Cmd(Command::Fit), true),
             item("Reset Display", "Ctrl+`", Action::Cmd(Command::ResetDisplay), true),
             item("Fit to Navigator", "", Action::FitNavigator, true),
-            off("Print size", ""),
+            item("Print size", "", Action::PrintSize, true),
             sep(),
             checked("Scroll Bar", "", Action::ScrollBar, true, files.scroll_bar),
             // measured: greyed and unticked without a selection; with one, ticked while the

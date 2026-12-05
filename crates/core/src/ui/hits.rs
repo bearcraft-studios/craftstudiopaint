@@ -27,6 +27,8 @@ pub enum Action {
     /// The question before quitting with documents not saved: go through them, or let them go.
     QuitConfirm,
     QuitDiscard,
+    /// View › Print size.
+    PrintSize,
     Save,
     SaveAs,
     ExportPng,
@@ -257,10 +259,10 @@ pub enum Action {
     RulerBar,
     /// View › Grid/Ruler Bar Settings... (its dialog).
     GridSettings,
-    /// The dynamics popup closed (a press outside it), and the starting and ending targets'.
-    DynamicsClose,
     /// The grid settings' Save as default: canvases added afterwards start with the values shown.
     GridSaveDefault,
+    /// The dynamics popup closed (a press outside it), and the starting and ending targets'.
+    DynamicsClose,
     TargetsClose,
     /// Layer › New Correction Layer: its dialog opened (or the layer made at once).
     NewCorrection(super::adjust::AdjustKind),

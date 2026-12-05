@@ -4633,6 +4633,39 @@ fn ruler_bar_ticks_number_every_sixty_pixels_at_full_size() {
 }
 
 #[test]
+fn view_print_size_asks_for_the_display_resolution_first_and_leaves_the_view() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let line = |r: &Rig| {
+        let view = super::build::menu_items(&r.ui, &r.e, 6);
+        view.iter().chain(view.iter().flat_map(|i| i.sub.iter())).find(|i| i.label == "Print size").map(|i| i.enabled)
+    };
+    assert_eq!(line(&r), Some(true));
+    assert!(r.find(Hit::Act(Action::DialogOk)).is_none());
+    let view = |r: &Rig| {
+        let m = r.e.to_screen();
+        let o = m.apply(craftstudiopaint_engine::geom::Vec2::new(0.0, 0.0));
+        (m.a, m.b, o.x, o.y)
+    };
+    let was = view(&r);
+    // no display resolution is set: a question first (measured: 459 x 164 px at 150 %, OK and Cancel), the
+    // view staying where it is behind it
+    r.ui.act(&mut r.e, &mut r.t, Action::PrintSize);
+    assert_eq!(r.ui.dialog, Some(Dialog::PrintSizeAsk));
+    let (w, h) = r.ui.dialog.as_ref().expect("open").size();
+    assert!((w * 1.5 - 459.0).abs() < 0.5 && (h * 1.5 - 164.0).abs() < 0.5, "{w} {h}");
+    assert!(r.find(Hit::Act(Action::DialogOk)).is_some() && r.find(Hit::Act(Action::DialogCancel)).is_some());
+    assert_eq!(view(&r), was);
+    // either answer closes it; the view and the document are as they were
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none());
+    r.ui.act(&mut r.e, &mut r.t, Action::PrintSize);
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.ui.dialog.is_none() && r.ui.take_requests().is_empty());
+    assert_eq!(view(&r), was);
+    assert!(!r.e.can_undo() && !r.ui.unsaved(&r.e));
+}
+
+#[test]
 fn view_ruler_bar_shows_bars_along_the_canvas_window_and_keeps_the_view_centred() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let item = |r: &Rig| {

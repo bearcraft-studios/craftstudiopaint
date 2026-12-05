@@ -264,6 +264,8 @@ pub enum Dialog {
     TurnAsk(u8),
     /// Asked before File › Revert reads the document shown again from its file.
     RevertAsk,
+    /// View › Print size with no display resolution set: whether to set it now (measured).
+    PrintSizeAsk,
     /// Layer › Ruler/Frame › Divide frame border equally.
     DivideEqually(DivideEqually),
     /// View › Grid/Ruler Bar Settings...
@@ -837,10 +839,10 @@ pub struct GridSettings {
     /// A main square's side in canvas pixels.
     pub gap: f32,
     pub divisions: u32,
-}
-
     /// A value changed since the dialog opened or since Save as default: its button is lit (measured).
     pub changed: bool,
+}
+
 impl GridSettings {
     /// A document's grid.
     pub fn of(g: Grid) -> GridSettings {
@@ -1176,6 +1178,7 @@ impl Dialog {
             return;
         }
         if let Dialog::GridSettings(g) = &mut *self {
+            let was = g.clone();
             let typed = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite());
             // the gap and the divisions take whole numbers only: a point typed isn't taken (measured:
             // 12.5 gives 125), then 1 to 1000 px and 1 to 10
@@ -1183,7 +1186,6 @@ impl Dialog {
                 let digits: String = text.chars().filter(char::is_ascii_digit).collect();
                 digits.parse::<f64>().ok().map(|v| v.clamp(1.0, most))
             };
-            let was = g.clone();
             let side = craftstudiopaint_engine::document::MAX_SIDE as f32;
             match (id, typed) {
                 (FieldId::Adjust(0), Some(v)) => g.custom.0 = v.clamp(-side, side),
@@ -1194,9 +1196,9 @@ impl Dialog {
                 }
                 _ => {}
             }
+            g.changed |= *g != was;
             return;
         }
-            g.changed |= *g != was;
         if let Dialog::DivideEqually(d) = &mut *self {
             let Some(v) = number else { return };
             let n = (v.round() as u32).clamp(1, crate::editor::frames::MAX_DIVISIONS);
@@ -1370,9 +1372,9 @@ impl Dialog {
             (Dialog::CanvasSize(c), ToggleId::Anchor(a)) => c.anchor = a.min(8),
             (Dialog::GridSettings(g), ToggleId::GridOrigin(k)) => {
                 if let Some(o) = GridOrigin::ALL.get(usize::from(k)) {
+                    g.changed |= g.origin != *o;
                     g.origin = *o;
                 }
-                    g.changed |= g.origin != *o;
             }
             (Dialog::DivideEqually(d), ToggleId::DivideCols) => d.cols_on = !d.cols_on,
             (Dialog::DivideEqually(d), ToggleId::DivideRows) => d.rows_on = !d.rows_on,
@@ -1617,7 +1619,8 @@ impl Dialog {
             | Dialog::QuitAsk { .. }
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
-            | Dialog::RevertAsk => crate::APP_NAME,
+            | Dialog::RevertAsk
+            | Dialog::PrintSizeAsk => crate::APP_NAME,
         }
     }
 
@@ -1665,6 +1668,8 @@ impl Dialog {
             Dialog::GridSettings(_) => (689.0 / 1.5, 444.0 / 1.5),
             // measured: 626 × 164 px at 150 %
             // (Revert's question: ours, the same box)
+            // measured: 459 x 164 px at 150 %
+            Dialog::PrintSizeAsk => (459.0 / 1.5, 164.0 / 1.5),
             Dialog::TurnAsk(_) | Dialog::RevertAsk => (626.0 / 1.5, 164.0 / 1.5),
             // measured: 726 × 150 px at 150 %
             Dialog::ExportTools { .. } => (726.0 / 1.5, 150.0 / 1.5),
@@ -1737,6 +1742,11 @@ impl Dialog {
         }
         if let Dialog::RevertAsk = self {
             ask(out, r, th, "Go back to the file as last saved? The changes since then are lost.", false);
+            return;
+        }
+        if let Dialog::PrintSizeAsk = self {
+            // two lines of our own: what is missing, and whether to set it now
+            ask(out, r, th, "The display resolution isn't set yet.\nSet it now for the print size view?", false);
             return;
         }
         if let Dialog::ToolProps(t) = self {
@@ -2376,6 +2386,7 @@ impl Dialog {
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
             | Dialog::RevertAsk
+            | Dialog::PrintSizeAsk
             | Dialog::ExportSettings(_)
             | Dialog::BatchExport(_)
             | Dialog::PdfInfo(_)
@@ -2555,7 +2566,15 @@ fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool) {
     let (ix, iy, is) = PROMPT_ICON;
     out.icon(R::new(r.x + ix, body.y + iy, is, is), super::icons::Icon::Question, is, th.icon);
     let text_w = r.w - PROMPT_TEXT_X - 8.0;
-    out.text(R::new(r.x + PROMPT_TEXT_X, body.y + iy, text_w, is), question, TEXT, th.text, Align::Left);
+    let line = R::new(r.x + PROMPT_TEXT_X, body.y + iy, text_w, is);
+    match question.split_once('\n') {
+        // two lines, placed as the quit question's
+        Some((first, second)) => {
+            out.text(R::new(line.x, line.y - 7.0, line.w, line.h), first, TEXT, th.text, Align::Left);
+            out.text(R::new(line.x, line.y + 7.0, line.w, line.h), second, TEXT, th.text, Align::Left);
+        }
+        None => out.text(line, question, TEXT, th.text, Align::Left),
+    }
     let (bw, bh) = PROMPT_BUTTON;
     let by = r.bottom() - PROMPT_MARGIN - bh;
     let cancel = R::new(r.right() - PROMPT_MARGIN - bw, by, bw, bh);

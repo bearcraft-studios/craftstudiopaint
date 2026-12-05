@@ -2712,6 +2712,8 @@ impl Ui {
             Action::AdvancedClose => self.advanced = None,
             Action::SnapRulers => e.set_snap_rulers(!e.snap_rulers()),
             Action::SnapGrid => e.set_snap_grid(!e.snap_grid()),
+            // measured: with no display resolution set (ours has no such setting yet) it asks first
+            Action::PrintSize => self.dialog = Some(Dialog::PrintSizeAsk),
             Action::Grid => e.set_grid_shown(!e.grid().shown),
             Action::DynamicsClose => self.dynamics = None,
             Action::TargetsClose => self.targets = false,
@@ -3043,6 +3045,8 @@ impl Ui {
             Dialog::DivideEqually(d) => {
                 e.divide_frames_equally(if d.cols_on { d.cols } else { 1 }, if d.rows_on { d.rows } else { 1 }, d.mode);
             }
+            // ours: no display resolution setting yet, so OK only closes the print size question
+            Dialog::PrintSizeAsk => {}
             Dialog::RevertAsk => {
                 if let Some(location) = self.location.clone() {
                     self.reverting = Some(location.clone());
