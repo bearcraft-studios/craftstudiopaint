@@ -16,10 +16,14 @@ pub struct LineTone {
     pub monochrome: bool,
     /// Line thickness, px past the first (0..=`THICKNESS_MAX`).
     pub thickness: u8,
-    /// How faint an edge still makes a line (0..=255).
+    /// Gray mode: how faint an edge still makes a line (0..=255).
     pub strength: u8,
-    /// Which neighbours an edge is looked for at: up, left, right, down.
+    /// Gray mode: the edges lined, by the side their lighter pixel faces: up, left, right, down.
     pub directions: [bool; 4],
+    /// Monochrome mode: how faint an edge still makes a line (0..=10, two decimals).
+    pub line_density: f32,
+    /// Monochrome mode: Remove fragments (0..=10, two decimals; kept, its effect not built).
+    pub fragments: f32,
     /// Lines found on the posterized picture rather than on its greys.
     pub posterize: bool,
     /// The tones' densities in percent, darkest band first.
@@ -28,7 +32,8 @@ pub struct LineTone {
     pub splits: [u8; 3],
     /// The darkest greys filled black.
     pub black_fill: bool,
-    /// Black fill threshold (0..=255).
+    /// Black fill threshold (0..=255): luma at most this, or posterized, a band whose top split
+    /// is at most this (measured).
     pub black_threshold: u8,
     /// The Tone tab's tick: tone layers made at all.
     pub tones: bool,
@@ -53,6 +58,8 @@ impl Default for LineTone {
             thickness: 0,
             strength: 165,
             directions: [true; 4],
+            line_density: 2.0,
+            fragments: 6.0,
             posterize: true,
             densities: [70, 50, 30],
             splits: [64, 128, 192],
@@ -72,6 +79,9 @@ impl LineTone {
     /// The settings with every number in its range.
     pub fn clamped(mut self) -> LineTone {
         self.thickness = self.thickness.min(THICKNESS_MAX);
+        let two_places = |v: f32, d: f32| if v.is_finite() { (v.clamp(0.0, 10.0) * 100.0).round() / 100.0 } else { d };
+        self.line_density = two_places(self.line_density, 2.0);
+        self.fragments = two_places(self.fragments, 6.0);
         self.densities = self.densities.map(|d| d.min(100));
         self.angle = if self.angle.is_finite() { self.angle.clamp(0.0, 360.0).round() } else { 45.0 };
         let (lo, hi) = FREQUENCY_RANGE;
@@ -109,45 +119,96 @@ impl LineTone {
         self.splits.iter().take_while(|s| v >= **s).count()
     }
 
-    /// Whether luma `v` is filled black (ours: v x 20 under the threshold; measured only that 40
-    /// blackens greys 0 and 1 and not 2).
+    /// Whether luma `v` is filled black (measured): posterized, pure black and every band whose
+    /// top split is at most the threshold (40: grey 0 only; 127: up to 63; 128: up to 127; 200
+    /// and 255: up to 191); else every luma at most the threshold (40: greys 0 to 40).
     pub fn black(&self, v: u8) -> bool {
-        self.black_fill && u32::from(v) * 20 < u32::from(self.black_threshold)
+        if !self.black_fill {
+            return false;
+        }
+        if !self.posterize {
+            return v <= self.black_threshold;
+        }
+        v == 0 || self.splits.get(self.band(v)).is_some_and(|top| *top <= self.black_threshold)
     }
 
-    /// Where the lines go over lumas `v` (`w` x `h`): a pixel whose neighbour in a chosen
-    /// direction is darker, by a band when posterized before extracting, else by more than
-    /// 256 - strength greys (ours); thickened by the line thickness and with the black fill.
-    pub fn lines(&self, v: &[u8], w: u32, h: u32) -> Vec<bool> {
+    /// The level an edge is measured on: the luma, or posterized, the band's grey (0, 85, 170, 255).
+    fn level(&self, v: u8) -> i32 {
+        if self.posterize { self.band(v) as i32 * 85 } else { i32::from(v) }
+    }
+
+    /// How dark (0..255) a Gray mode line is across an edge `d` levels deep (measured: grey
+    /// 255 x (1 - d / 85)^2, black from 85 on).
+    pub fn gray_line(d: i32) -> u8 {
+        let t = (1.0 - d.clamp(0, 85) as f32 / 85.0).powi(2);
+        (255.0 - 255.0 * t).round() as u8
+    }
+
+    /// Whether an edge `d` levels deep is lined (measured: Gray mode, 3d over 255 - strength;
+    /// Monochrome, d at least 11 x (10 - line density), ours between the measured 80 and 95 at 2).
+    pub fn edge(&self, d: i32) -> bool {
+        if self.monochrome {
+            d >= 1 && d as f32 >= 11.0 * (10.0 - self.line_density)
+        } else {
+            3 * d > 255 - i32::from(self.strength)
+        }
+    }
+
+    /// The lines over lumas `v` (`w` x `h`), each pixel's darkness 0..255 (measured): Gray mode
+    /// marks both pixels of an edge whose lighter side faces a chosen direction, grey by its
+    /// depth; Monochrome marks only the lighter pixel, black, whatever the directions. Thickened
+    /// by the line thickness and with the black fill.
+    pub fn lines(&self, v: &[u8], w: u32, h: u32) -> Vec<u8> {
         let (wi, hi) = (i64::from(w), i64::from(h));
-        let at = |x: i64, y: i64| v.get((y * wi + x) as usize).copied().unwrap_or(255);
-        let level = |l: u8| if self.posterize { self.band(l) as i32 * 64 } else { i32::from(l) };
-        let gap = if self.posterize { 1 } else { 256 - i32::from(self.strength) };
-        let mut on: Vec<bool> = (0..hi * wi)
+        let at = |x: i64, y: i64| {
+            ((0..wi).contains(&x) && (0..hi).contains(&y))
+                .then(|| self.level(v.get((y * wi + x) as usize).copied().unwrap_or(255)))
+        };
+        let mut on: Vec<u8> = (0..hi * wi)
             .map(|i| {
                 let (x, y) = (i % wi, i / wi);
-                let me = level(at(x, y));
-                NEIGHBOURS.iter().zip(self.directions).any(|((dx, dy), chosen)| {
-                    let (nx, ny) = (x + dx, y + dy);
-                    chosen && (0..wi).contains(&nx) && (0..hi).contains(&ny) && me - level(at(nx, ny)) >= gap
-                })
+                let me = at(x, y).unwrap_or(255);
+                let mut a = 0u8;
+                for ((dx, dy), chosen) in NEIGHBOURS.iter().zip(self.directions) {
+                    if self.monochrome {
+                        // the lighter pixel of an edge on any side
+                        if at(x + dx, y + dy).is_some_and(|n| self.edge(me - n)) {
+                            a = 255;
+                        }
+                        continue;
+                    }
+                    if !chosen {
+                        continue;
+                    }
+                    // the darker pixel: its neighbour that way lighter; the lighter one: its
+                    // neighbour the other way darker
+                    for d in
+                        [at(x + dx, y + dy).map(|n| n - me), at(x - dx, y - dy).map(|n| me - n)].into_iter().flatten()
+                    {
+                        if d > 0 && self.edge(d) {
+                            a = a.max(Self::gray_line(d));
+                        }
+                    }
+                }
+                a
             })
             .collect();
         for _ in 0..self.thickness {
             let was = on.clone();
             for (i, o) in on.iter_mut().enumerate() {
                 let (x, y) = (i as i64 % wi, i as i64 / wi);
-                *o = *o
-                    || NEIGHBOURS.iter().any(|(dx, dy)| {
-                        let (nx, ny) = (x + dx, y + dy);
-                        (0..wi).contains(&nx)
-                            && (0..hi).contains(&ny)
-                            && was.get((ny * wi + nx) as usize).copied().unwrap_or(false)
-                    });
+                for (dx, dy) in NEIGHBOURS {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if (0..wi).contains(&nx) && (0..hi).contains(&ny) {
+                        *o = (*o).max(was.get((ny * wi + nx) as usize).copied().unwrap_or(0));
+                    }
+                }
             }
         }
         for (o, l) in on.iter_mut().zip(v) {
-            *o = *o || self.black(*l);
+            if self.black(*l) {
+                *o = 255;
+            }
         }
         on
     }
@@ -160,10 +221,10 @@ impl LineTone {
         let v: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| luma(src.pixel(x, y)))).collect();
         let at = |i: usize| ((i as u32) % w.max(1), (i as u32) / w.max(1));
         let mut outline = Raster::new(w, h);
-        for (i, on) in self.lines(&v, w, h).into_iter().enumerate() {
-            if on {
+        for (i, a) in self.lines(&v, w, h).into_iter().enumerate() {
+            if a > 0 {
                 let (x, y) = at(i);
-                outline.set_pixel(x, y, [0, 0, 0, 255]);
+                outline.set_pixel(x, y, [0, 0, 0, a]);
             }
         }
         let mut tones = Vec::new();
@@ -226,22 +287,61 @@ mod tests {
         let band = |c: [u8; 4]| s.band(luma(c));
         assert_eq!([band([255, 128, 128, 255]), band([0, 128, 128, 255]), band([2, 2, 2, 255])], [2, 1, 0]);
         assert_eq!([s.band(30), s.band(63), s.band(64), s.band(191), s.band(192), s.band(255)], [0, 0, 1, 2, 3, 3]);
-        assert_eq!([s.black(0), s.black(1), s.black(2), s.black(30)], [true, true, false, false]);
+        // measured black fills: posterized, 40 blackens grey 0 only, 127 up to 63, 128 up to
+        // 127, 200 and 255 up to 191; not posterized, 40 blackens 0 to 40
+        let blacks = |t: u8, posterize: bool| {
+            let s = LineTone { black_threshold: t, posterize, ..s };
+            (0..=255u8).filter(|v| s.black(*v)).collect::<Vec<_>>()
+        };
+        assert_eq!(blacks(40, true), vec![0]);
+        assert_eq!(blacks(127, true), (0..=63).collect::<Vec<_>>());
+        assert_eq!(blacks(128, true), (0..=127).collect::<Vec<_>>());
+        assert_eq!(blacks(200, true), (0..=191).collect::<Vec<_>>());
+        assert_eq!(blacks(255, true), (0..=191).collect::<Vec<_>>());
+        assert_eq!(blacks(40, false), (0..=40).collect::<Vec<_>>());
         assert!(!LineTone { black_fill: false, ..s }.black(0));
     }
 
     #[test]
-    fn lines_go_one_pixel_wide_on_the_lighter_side_of_each_band_edge() {
-        // four stripes 5 px wide: greys 30, 100, 160, 255
-        let (w, h) = (20, 3);
-        let v: Vec<u8> = (0..w * h).map(|i| [30, 100, 160, 255][(i % w / 5) as usize]).collect();
+    fn gray_lines_go_two_pixels_wide_by_depth_and_monochrome_ones_on_the_lighter_side() {
+        // five stripes 5 px wide: greys 30, 100, 160, 255 and 100 (the last edge's lighter side
+        // faces left)
+        let (w, h) = (25, 3);
+        let v: Vec<u8> = (0..w * h).map(|i| [30, 100, 160, 255, 100][(i % w / 5) as usize]).collect();
         let s = LineTone { black_fill: false, ..LineTone::default() };
-        let row = |on: &[bool]| (0..w as usize).filter(|x| on.get(w as usize + x) == Some(&true)).collect::<Vec<_>>();
-        assert_eq!(row(&s.lines(&v, w, h)), vec![5, 10, 15]);
-        assert_eq!(row(&LineTone { thickness: 1, ..s }.lines(&v, w, h)), vec![4, 5, 6, 9, 10, 11, 14, 15, 16]);
-        // the left arrow off: no neighbour to the left is looked at
-        assert_eq!(row(&LineTone { directions: [true, false, true, true], ..s }.lines(&v, w, h)), Vec::<usize>::new());
-        // without posterizing, only gaps over 256 - strength greys (165: 91 and more)
-        assert_eq!(row(&LineTone { posterize: false, ..s }.lines(&v, w, h)), vec![15]);
+        let row = |a: &[u8]| (0..w as usize).filter(|x| a[w as usize + x] > 0).collect::<Vec<_>>();
+        // posterized, each band step 85 deep: black on both pixels of each band edge
+        let a = s.lines(&v, w, h);
+        assert_eq!(row(&a), vec![4, 5, 9, 10, 14, 15, 19, 20]);
+        assert_eq!(a[w as usize + 4], 255);
+        assert_eq!(row(&LineTone { thickness: 1, ..s }.lines(&v, w, h))[..4], [3, 4, 5, 6]);
+        // the right arrow off: the edges whose lighter side faces right go; the last edge's
+        // lighter side faces left
+        assert_eq!(row(&LineTone { directions: [true, true, false, true], ..s }.lines(&v, w, h)), vec![19, 20]);
+        // not posterized: measured, a line where 3 x depth passes 255 - strength, grey by depth
+        // (32 deep: 99 measured, so darkness 156)
+        let flat = LineTone { posterize: false, ..s };
+        assert_eq!(row(&flat.lines(&v, w, h)), vec![4, 5, 9, 10, 14, 15, 19, 20]);
+        assert_eq!(LineTone::gray_line(32), 156);
+        assert_eq!([LineTone::gray_line(12), LineTone::gray_line(48), LineTone::gray_line(80)], [67, 207, 254]);
+        // measured cut-offs: strength 60 lines 80 deep, not 64; 165 lines 32, not 24; 230
+        // lines 12, not 8
+        for (st, yes, no) in [(60, 80, 64), (165, 32, 24), (230, 12, 8)] {
+            let f = LineTone { strength: st, ..flat };
+            assert!(f.edge(yes) && !f.edge(no), "{st}");
+        }
+        // Monochrome: one black pixel on the lighter side, every side; line density 2 lines 95
+        // deep, not 80 (measured: posterized, two-band edges lined, one-band ones not), 10 every
+        // edge
+        let mono = LineTone { monochrome: true, directions: [false; 4], ..s };
+        assert_eq!(row(&mono.lines(&v, w, h)), vec![19]);
+        let a = LineTone { line_density: 10.0, ..mono }.lines(&v, w, h);
+        assert_eq!(row(&a), vec![5, 10, 15, 19]);
+        assert_eq!(a[w as usize + 5], 255);
+        let m = LineTone { posterize: false, ..mono };
+        assert!(m.edge(95) && !m.edge(80));
+        assert!(LineTone { line_density: 10.0, ..m }.edge(2));
+        let c = LineTone { line_density: 12.0, fragments: f32::NAN, ..m }.clamped();
+        assert_eq!((c.line_density, c.fragments), (10.0, 6.0));
     }
 }

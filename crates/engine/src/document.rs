@@ -1553,7 +1553,9 @@ mod tests {
             assert_eq!(hidden.len(), 15, "{}", t.name);
             assert!(!hidden.contains(&shown));
         }
-        assert_eq!((outline.pixels.pixel(5, 1), outline.pixels.pixel(4, 1)), ([0, 0, 0, 255], [0; 4]));
+        // measured: Gray mode lines both pixels of a band edge, black at a full band's depth
+        let px = |x| outline.pixels.pixel(x, 1);
+        assert_eq!((px(4), px(5), px(3), px(6)), ([0, 0, 0, 255], [0, 0, 0, 255], [0; 4], [0; 4]));
         // grayscale: grey fills with no tone; a folder can't be converted
         let g = d.add_lines_and_tones(id, &crate::linetone::LineTone { grayscale: true, ..s }).expect("again");
         let again = d.layer(g).expect("the second folder");
