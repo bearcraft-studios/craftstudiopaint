@@ -179,6 +179,30 @@ impl Colours {
         true
     }
 
+    /// Moves tile `from` of the shown set to slot `to` (before the tile there; the set's length
+    /// puts it last); the chosen tile stays chosen where it goes.
+    pub fn move_tile(&mut self, from: usize, to: usize) -> bool {
+        let chosen = self.chosen;
+        let Some(s) = self.set_mut() else { return false };
+        let n = s.colours.len();
+        if from >= n {
+            return false;
+        }
+        let at = if to > from { to.min(n) - 1 } else { to };
+        if at == from {
+            return false;
+        }
+        let c = s.colours.remove(from);
+        s.colours.insert(at, c);
+        self.chosen = chosen.map(|k| match k {
+            k if k == from => at,
+            k if from < k && k <= at => k - 1,
+            k if at <= k && k < from => k + 1,
+            k => k,
+        });
+        true
+    }
+
     /// Shows set `i`.
     pub fn show_set(&mut self, i: usize) -> bool {
         if i >= self.sets.len() || i == self.current {
@@ -320,6 +344,24 @@ mod tests {
         assert!(c.replace(Rgba::WHITE) && !c.replace(Rgba::WHITE));
         assert!(c.delete());
         assert_eq!((c.set().map(|s| s.colours.len()), c.chosen), (Some(49), Some(2)));
+    }
+
+    #[test]
+    fn tiles_move_within_their_set_and_the_chosen_one_follows() {
+        let mut c = Colours::default();
+        c.sets[0].colours = vec![1, 2, 3, 4, 5];
+        let tiles = |c: &Colours| c.set().map(|s| s.colours.clone()).unwrap_or_default();
+        // to its own slot or the next: nothing moves
+        assert!(!c.move_tile(1, 1) && !c.move_tile(1, 2) && !c.move_tile(9, 0));
+        c.chosen = Some(2);
+        // forward: before the tile at the slot; the chosen tile's colour stays chosen
+        assert!(c.move_tile(0, 3));
+        assert_eq!((tiles(&c), c.chosen), (vec![2, 3, 1, 4, 5], Some(1)));
+        // back, and last (past the end)
+        assert!(c.move_tile(4, 0));
+        assert_eq!((tiles(&c), c.chosen), (vec![5, 2, 3, 1, 4], Some(2)));
+        assert!(c.move_tile(2, 99));
+        assert_eq!((tiles(&c), c.chosen), (vec![5, 2, 1, 4, 3], Some(4)));
     }
 
     #[test]

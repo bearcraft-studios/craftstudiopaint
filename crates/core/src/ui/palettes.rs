@@ -1548,9 +1548,11 @@ fn swatches(
             out.rect(R::new(left, y, n as f32 * across + px, pitch + px), SWATCH_LINE);
         }
     }
+    let tile_at = |i: usize| {
+        R::new(left + px + (i % 8) as f32 * across, top + px + (i / 8) as f32 * pitch - offset, across - px, cell)
+    };
     for (i, c) in tiles.iter().enumerate() {
-        let (col, row) = (i % 8, i / 8);
-        let b = R::new(left + px + col as f32 * across, top + px + row as f32 * pitch - offset, across - px, cell);
+        let b = tile_at(i);
         if *c == crate::colours::CLEAR {
             // a clear tile: a checker
             out.rect(b, 0xFFFFFF);
@@ -1567,8 +1569,36 @@ fn swatches(
         }
         out.hit(b, hit(i.min(u16::MAX as usize) as u16));
     }
+    // a set's tile dragged within it: a red line where it will land, the tile at the pointer
+    // (ours, as a set dragged along its list)
+    let dragged = ui.tile_drag.filter(|_| scroll == ScrollId::ColourSet);
+    if let Some((from, (x, y))) = dragged
+        && let Some(c) = tiles.get(from)
+    {
+        let k = super::grid_slot(&out.hits, x, y, |h| if let Hit::Swatch(i) = h { Some(*i) } else { None });
+        let off = |r: &R| if y < r.y { r.y - y } else { (y - r.bottom()).max(0.0) };
+        let before = k.checked_sub(1).map(tile_at);
+        let after = (k < tiles.len()).then(|| tile_at(k));
+        let edge = match (before, after) {
+            (Some(a), Some(b)) if off(&a) < off(&b) => Some((a.right() + px / 2.0, a)),
+            (Some(a), None) => Some((a.right() + px / 2.0, a)),
+            (_, Some(b)) => Some((b.x - px / 2.0, b)),
+            _ => None,
+        };
+        if let Some((lx, t)) = edge {
+            out.rect(R::new(lx - 1.0, t.y - px, 2.0, t.h + 2.0 * px), DROP_LINE);
+        }
+        out.unclip();
+        let ghost = R::new(x - (across - px) / 2.0, y - cell / 2.0, across - px, cell);
+        out.rect_a(ghost, 0x8000_0000 | (c & 0xFF_FFFF), 0.0);
+        out.outline(ghost, SWATCH_LINE, px, 0.0);
+        return;
+    }
     out.unclip();
 }
+
+/// Where a dragged row or tile will land (ours, as the sub tools' measured red).
+const DROP_LINE: u32 = 0xDC5A5F;
 
 /// The lines between colour tiles (measured `#7F7F7F`).
 const SWATCH_LINE: u32 = 0x7F7F7F;

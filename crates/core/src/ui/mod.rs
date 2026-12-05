@@ -426,6 +426,8 @@ pub struct Ui {
     pub(crate) text_launcher: bool,
     /// A layer row dragged along the layer list: its layer and where the pointer is.
     pub(crate) layer_drag: Option<(u64, f32)>,
+    /// A colour set's tile dragged along the set: which, and where the pointer is.
+    pub(crate) tile_drag: Option<(usize, (f32, f32))>,
     /// The dynamics popup open for this setting.
     pub(crate) dynamics: Option<u32>,
     /// The starting and ending targets' popup open.
@@ -536,6 +538,7 @@ impl Ui {
             selection_launcher: true,
             text_launcher: true,
             layer_drag: None,
+            tile_drag: None,
             dynamics: None,
             targets: false,
             sub_view: crate::subview::SubView::default(),
@@ -1306,6 +1309,13 @@ impl Ui {
                     && (self.layer_drag.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
                 {
                     self.layer_drag = Some((id, y));
+                } else if let Hit::Swatch(i) = p.hit
+                    && ev.kind != PointerKind::Touch
+                    && (self.tile_drag.is_some() || (x - p.start.0).hypot(y - p.start.1) > SCROLL_SLOP)
+                {
+                    // a tile dragged within its set: it shows at the pointer, a red line where it
+                    // will land (ours, as a set dragged along its list)
+                    self.tile_drag = Some((usize::from(i), (x, y)));
                 } else if let Some(s) = p.scrolling {
                     self.scroll_by(s, p.last.1 - y);
                 } else if let Some(s) = p.under
@@ -1337,6 +1347,9 @@ impl Ui {
                     if let Some((target, drop)) = self.layer_drop(e, y) {
                         e.move_layer_to(id, target, drop);
                     }
+                } else if let Some((from, _)) = self.tile_drag.take() {
+                    let to = grid_slot(&self.hits, x, y, |h| if let Hit::Swatch(i) = h { Some(*i) } else { None });
+                    e.edit_colours(|c, _| c.move_tile(from, to));
                 } else if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut()
                     && d.drag.take().is_some()
                 {
@@ -1364,6 +1377,7 @@ impl Ui {
                     self.press = None;
                     self.reorder = None;
                     self.layer_drag = None;
+                    self.tile_drag = None;
                     if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
                         d.drag = None;
                     }
@@ -4283,6 +4297,20 @@ fn layer_prop_set(e: &mut Editor, i: u8, v: f32) {
     let n = v.round() as u8;
     let x = if i == 1 { Expression::Mono { threshold: n, alpha } } else { Expression::Mono { threshold, alpha: n } };
     e.set_expression(x);
+}
+
+/// Where a tile dragged to (x, y) lands among a grid's tiles (those `pick` numbers): in the row
+/// nearest it, before the tile whose left half holds it, else after the row's last.
+pub(crate) fn grid_slot(hits: &[(R, Hit)], x: f32, y: f32, pick: impl Fn(&Hit) -> Option<u16>) -> usize {
+    let tiles: Vec<(usize, R)> = hits.iter().filter_map(|(r, h)| pick(h).map(|i| (usize::from(i), *r))).collect();
+    let off = |r: &R| if y < r.y { r.y - y } else { (y - r.bottom()).max(0.0) };
+    let Some(row) = tiles.iter().map(|(_, r)| *r).min_by(|a, b| off(a).total_cmp(&off(b))) else { return 0 };
+    let mut in_row: Vec<(usize, R)> = tiles.into_iter().filter(|(_, r)| (r.y - row.y).abs() < 0.5).collect();
+    in_row.sort_by_key(|(i, _)| *i);
+    in_row
+        .iter()
+        .find(|(_, r)| x < r.x + r.w / 2.0)
+        .map_or_else(|| in_row.last().map_or(0, |(i, _)| i + 1), |(i, _)| *i)
 }
 
 /// Where a row dragged along a list to `y` lands, among the rows `pick` numbers: before the row

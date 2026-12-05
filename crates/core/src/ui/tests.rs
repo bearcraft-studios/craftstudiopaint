@@ -4081,3 +4081,32 @@ fn pick_screen_color_shows_its_box_and_one_press_picks_as_measured() {
     assert!(r.ui.screen_pick.is_none());
     assert_eq!(r.e.colour().rgb_hex(), want);
 }
+
+#[test]
+fn a_colour_sets_tile_dragged_moves_within_the_set() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    let before = r.e.colours().set().map(|s| s.colours.clone()).expect("a set");
+    let (a, b) = (r.rect(Hit::Swatch(0)), r.rect(Hit::Swatch(3)));
+    // held over tile 3's right half: a red line after it, the tile at the pointer
+    let (x, y) = (b.x + b.w * 0.75, b.y + b.h / 2.0);
+    r.ev(Phase::Down, a.x + a.w / 2.0, a.y + a.h / 2.0);
+    r.ev(Phase::Move, x, y);
+    assert_eq!(r.ui.tile_drag, Some((0, (x, y))));
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(*s, Shape::Rect { x: lx, w, colour, .. }
+        if colour == 0xFFDC_5A5F && w == 2.0 && lx > b.right() - 1.0 && lx < b.right() + 1.0)));
+    r.ev(Phase::Up, x, y);
+    assert!(r.ui.tile_drag.is_none());
+    let mut want = before.clone();
+    let t = want.remove(0);
+    want.insert(3, t);
+    assert_eq!(r.e.colours().set().map(|s| s.colours.clone()), Some(want));
+    // dropped back before the first tile's left half: as it was
+    let (a, b) = (r.rect(Hit::Swatch(3)), r.rect(Hit::Swatch(0)));
+    r.drag((a.x + a.w / 2.0, a.y + a.h / 2.0), (b.x + 1.0, b.y + b.h / 2.0));
+    assert_eq!(r.e.colours().set().map(|s| s.colours.clone()), Some(before));
+    // a press without a drag still chooses the tile
+    r.click(Hit::Swatch(5));
+    assert_eq!(r.e.colours().chosen, Some(5));
+}
