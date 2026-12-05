@@ -13,9 +13,13 @@
 //!   pixels. A layer's tone turns its own pixels into dots, its border goes round them, its
 //!   expression colour shows them in grey or black and white, then its layer colour recolours them.
 //!
-//! [`Composite`] keeps the result and works out again only the tiles whose layers changed.
+//! [`Composite`] keeps the result and works out again only the tiles whose layers changed, and
+//! what that took ([`timing`]).
+
+pub mod timing;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::blend::{self, Px};
 use crate::document::{Document, Layer, LayerBlend, LayerKind};
@@ -38,13 +42,20 @@ pub struct Composite {
     keys: Vec<u64>,
     /// The paper's tile, shared by every tile nothing is painted on.
     paper: Option<(u32, Arc<Tile>)>,
+    /// What working the tiles out took since last asked.
+    times: timing::ComposeTimes,
 }
 
 impl Composite {
     pub fn new(width: u32, height: u32) -> Composite {
         let picture = Raster::new(width, height);
         let (cols, rows) = picture.grid();
-        Composite { picture, keys: vec![0; (cols * rows) as usize], paper: None }
+        Composite { picture, keys: vec![0; (cols * rows) as usize], paper: None, times: Default::default() }
+    }
+
+    /// What working the tiles out took since this was last asked (for the log's slow frames).
+    pub fn take_times(&mut self) -> timing::ComposeTimes {
+        std::mem::take(&mut self.times)
     }
 
     /// The picture as last worked out.
@@ -52,11 +63,22 @@ impl Composite {
         &self.picture
     }
 
-    /// Works out again the tiles whose layers changed since the last time; returns how many.
+    /// Works out again the tiles whose layers changed since the last time; returns how many. What
+    /// it took is kept (see [`Composite::take_times`]).
     pub fn update(&mut self, doc: &Document) -> usize {
         if (self.picture.width(), self.picture.height()) != doc.size() {
+            let times = self.take_times();
             *self = Composite::new(doc.width, doc.height);
+            self.times = times;
         }
+        let started = Instant::now();
+        let (done, effects) = timing::timed(|| self.work_out(doc));
+        self.times.add(started.elapsed(), done, effects);
+        done
+    }
+
+    /// The tiles whose layers changed worked out again; how many.
+    fn work_out(&mut self, doc: &Document) -> usize {
         let props = properties_key(doc);
         let (cols, rows) = self.picture.grid();
         let mut done = 0;
@@ -242,6 +264,7 @@ fn frame_lines(folder: &Layer, back: &mut Buf, tx: u32, ty: u32) {
 /// A correction layer worked on what is under it (`back`), as far as its opacity and mask let it.
 fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
     let Some(c) = &layer.correction else { return };
+    let started = timing::start();
     let fade = layer.opacity.clamp(0.0, 1.0);
     // a correction going by brightness alone: its colours worked out once
     let by_brightness = c.by_brightness();
@@ -263,6 +286,7 @@ fn correct(layer: &Layer, back: &mut Buf, tx: u32, ty: u32) {
             }
         }
     }
+    timing::record(c.name(), layer, started);
 }
 
 /// Whether a layer has no effect of its own (a tone or a layer colour).
@@ -304,23 +328,31 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32) -> Buf {
         LayerKind::Correction => vec![[0.0; 4]; TILE_PX],
     };
     if let Some(tone) = &layer.tone {
+        let started = timing::start();
         for (i, p) in buf.iter_mut().enumerate() {
             let i = i as u32;
             *p = tone.apply(*p, tx * TILE + i % TILE, ty * TILE + i / TILE, dpi);
         }
+        timing::record(timing::TONE, layer, started);
     }
     if layer.border.on && (layer.kind == LayerKind::Raster || layer.kind.drawn()) {
+        let started = timing::start();
         border(layer, &mut buf, tx, ty);
+        timing::record(timing::BORDER, layer, started);
     }
     if layer.expression != Expression::Colour {
+        let started = timing::start();
         for p in buf.iter_mut() {
             *p = layer.expression.apply(*p);
         }
+        timing::record(timing::EXPRESSION, layer, started);
     }
     if layer.colour.on {
+        let started = timing::start();
         for p in buf.iter_mut() {
             *p = layer.colour.apply(*p);
         }
+        timing::record(timing::LAYER_COLOUR, layer, started);
     }
     buf
 }
@@ -505,7 +537,7 @@ impl Hasher {
 mod tests {
     use super::*;
     use crate::colour::Rgba;
-    use crate::document::{LayerKind, Mask};
+    use crate::document::{LayerId, LayerKind, Mask};
     use crate::geom::IRect;
 
     fn fill_rect(raster: &mut Raster, rect: IRect, rgba: [u8; 4]) {
@@ -725,5 +757,32 @@ mod tests {
         let mut comp = Composite::new(64, 64);
         comp.update(&doc);
         assert!(comp.picture().pixel(10, 10)[0] > 250);
+    }
+
+    #[test]
+    fn each_filter_and_effect_worked_out_is_timed_with_its_layer() {
+        let mut doc = Document::new(200, 130, 72);
+        let one = doc.layers[0].id;
+        fill_rect(&mut doc.layer_mut(one).unwrap().pixels, IRect::new(40, 40, 64, 64), [220, 30, 30, 255]);
+        doc.layer_mut(one).unwrap().border = crate::fills::Border { on: true, thickness: 3.0, colour: Rgba::BLACK };
+        let c = doc.add_correction(Some(one), crate::adjust::Correction::Reverse);
+        let mut comp = Composite::new(200, 130);
+        let done = comp.update(&doc);
+        let times = comp.take_times();
+        assert_eq!(times.tiles, done);
+        assert!(times.took > std::time::Duration::ZERO);
+        let mut seen: Vec<(&str, LayerId, u32)> = times.effects.iter().map(|e| (e.what, e.layer, e.tiles)).collect();
+        seen.sort();
+        // the correction over every tile, so every tile of the layer under it, its border with it
+        assert_eq!(seen, [(timing::BORDER, one, 12), ("Reverse Gradient", c, 12)]);
+        let name = &doc.layer(c).unwrap().name;
+        assert!(times.effects.iter().any(|e| &e.name == name), "{times:?}");
+        // asked: gone; nothing changed: nothing worked out, only the look over the tiles
+        assert_eq!(comp.update(&doc), 0);
+        let again = comp.take_times();
+        assert_eq!((again.tiles, again.effects.len()), (0, 0));
+        // an export's compositing, unwatched, keeps nothing
+        let _ = compose_tile(&doc, 0, 0);
+        assert_eq!(comp.take_times().effects.len(), 0);
     }
 }

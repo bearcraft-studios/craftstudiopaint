@@ -11,6 +11,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod applog;
 pub mod clip;
 pub mod colours;
 pub mod commands;
@@ -165,11 +166,96 @@ pub(crate) struct Shared {
     pub(crate) state: Mutex<State>,
     pub(crate) wake: Condvar,
     started: Instant,
+    /// The stroke under way's lag, for its log line (taken after `state`, never before).
+    pub(crate) lag: Mutex<applog::stroke_lag::StrokeLag>,
+    /// The canvas frame on its way: when it began and was gathered, what it was of and what its
+    /// compositing took (taken after `state`).
+    frame: Mutex<Option<applog::slow_frames::Gathered>>,
+    /// The slow canvas frames told so far (taken after `state`).
+    slow: Mutex<applog::slow_frames::SlowFrames>,
 }
 
 impl Shared {
     fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
+    }
+
+    /// A frame of the canvas is gathered (call with `state` held; working it out began at `began`,
+    /// on the session's clock, before the editor's flush): the stroke's samples taken in so far
+    /// are the ones it shows.
+    pub(crate) fn frame_gathered(&self, st: &mut State, began: f64) {
+        let now = self.now();
+        self.lag.lock().gathered(now);
+        let compose = st.editor.take_compose_times();
+        let d = st.editor.document();
+        let about = applog::worst::CanvasAbout {
+            width: d.width,
+            height: d.height,
+            layers: d.layers.len(),
+            zoom: st.editor.zoom(),
+            stroking: st.editor.stroking(),
+        };
+        *self.frame.lock() = Some(applog::slow_frames::Gathered { began, gathered: now, about, compose });
+    }
+
+    /// The frame gathered last is shown (presented): the stroke's lag takes it in, and a stroke
+    /// that ended waiting on it is told; a slow one is told and kept among the slowest.
+    pub(crate) fn frame_shown(&self) {
+        let now = self.now();
+        let frame = self.frame.lock().take();
+        if let Some(g) = frame {
+            // the tool's names if the session can be read without waiting
+            let tool = || {
+                self.state.try_lock().map(|st| {
+                    let tools = st.editor.tools();
+                    (tools.tool().map_or(String::new(), |t| t.name.clone()), tools.sub_tool().name.clone())
+                })
+            };
+            let ms = g.ms(now);
+            applog::worst::offer(ms as f32, || g.doing(tool()));
+            let seen = self.slow.lock().due(ms, now);
+            if let Some(seen) = seen {
+                applog::tell("frame", &applog::slow_frames::slow_line(seen, &g, now, &g.doing(tool())));
+            }
+        }
+        let words = self.lag.lock().shown(now);
+        if let Some(w) = words {
+            applog::tell("stroke", &w);
+        }
+    }
+
+    /// Watches the stroke's lag round a pointer event that arrived at `arrived` (call with the
+    /// state held, after the event was handled; `was`: whether a stroke was under way before).
+    fn watch_stroke(&self, st: &State, ev: &PointerEvent, was: bool, arrived: f64) {
+        let now_on = st.editor.stroking();
+        if !was && !now_on {
+            return;
+        }
+        let stamps = craftstudiopaint_engine::paint::stamps_time();
+        let mut lag = self.lag.lock();
+        let mut told = Vec::new();
+        if !was {
+            let kind = match ev.kind {
+                PointerKind::Pen => "pen",
+                PointerKind::Mouse => "mouse",
+                PointerKind::Touch => "finger",
+            };
+            let tools = st.editor.tools();
+            let about = format!(
+                "{kind}, \u{201c}{}\u{201d} at {} px",
+                tools.sub_tool().name,
+                applog::short(f64::from(tools.settings().size_px()))
+            );
+            told.extend(lag.began(ev.id, about, arrived, stamps));
+        }
+        lag.taken(ev.id, arrived);
+        if !now_on {
+            told.extend(lag.ended(self.now(), stamps));
+        }
+        drop(lag);
+        for w in told {
+            applog::tell("stroke", &w);
+        }
     }
 }
 
@@ -190,7 +276,13 @@ impl std::fmt::Debug for Session {
 impl Session {
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.shared.state.lock();
+        let tool = tool_in_hand(&st.editor);
         let out = f(&mut st);
+        if tool_in_hand(&st.editor) != tool {
+            let tools = st.editor.tools();
+            let name = tools.tool().map_or("", |t| t.name.as_str());
+            applog::actions::remember(&format!("tool: {name} \u{203a} {}", tools.sub_tool().name));
+        }
         st.keep_if_changed(false);
         self.shared.wake.notify_all();
         out
@@ -218,9 +310,17 @@ impl Session {
         size: (u32, u32),
     ) -> wgpu::CommandBuffer {
         let mut st = self.shared.state.lock();
+        let began = self.shared.now();
         st.editor.flush();
+        self.shared.frame_gathered(&mut st, began);
         let surround = st.ui.theme().colours().surround;
         draw(&st.editor, surround, renderer, device, queue, target, size)
+    }
+
+    /// The frame [`Session::render`] drew the canvas for was presented (the desktop app, after
+    /// presenting): the stroke's log line takes it in.
+    pub fn frame_shown(&self) {
+        self.shared.frame_shown();
     }
 
     /// Runs `f` on the interface and the editor (the desktop's headless snapshot and tests).
@@ -232,6 +332,12 @@ impl Session {
     pub fn with_editor<T>(&self, f: impl FnOnce(&mut Editor) -> T) -> T {
         self.edit(f)
     }
+}
+
+/// Which tool and sub tool are in hand (to see them change).
+fn tool_in_hand(e: &Editor) -> (usize, Option<usize>) {
+    let tools = e.tools();
+    (tools.current(), tools.group().map(|g| g.selected))
 }
 
 /// What the canvas's picture depends on: the document and view, and the surround's colour.
@@ -285,7 +391,7 @@ impl Session {
     #[uniffi::constructor]
     pub fn with_canvas(width: u32, height: u32, dpi: u32) -> Arc<Self> {
         #[cfg(target_os = "android")]
-        android_logger::init_once(android_logger::Config::default().with_tag("craftstudiopaint"));
+        applog::init_android_log();
         let document = Document::new(width, height, dpi);
         log::info!("session on a {}×{} canvas at {} dpi", document.width, document.height, document.dpi);
         let state = State {
@@ -302,7 +408,14 @@ impl Session {
             sub_tool_files: std::collections::HashMap::new(),
         };
         Arc::new(Session {
-            shared: Arc::new(Shared { state: Mutex::new(state), wake: Condvar::new(), started: Instant::now() }),
+            shared: Arc::new(Shared {
+                state: Mutex::new(state),
+                wake: Condvar::new(),
+                started: Instant::now(),
+                lag: Mutex::default(),
+                frame: Mutex::default(),
+                slow: Mutex::default(),
+            }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
         })
@@ -368,11 +481,16 @@ impl Session {
 
     /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas.
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
+        let arrived = self.shared.now();
         self.with(|st| {
-            if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
-                return None;
-            }
-            st.touches.handle(&mut st.editor, event)
+            let was = st.editor.stroking();
+            let out = if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
+                None
+            } else {
+                st.touches.handle(&mut st.editor, event)
+            };
+            self.shared.watch_stroke(st, &event, was, arrived);
+            out
         })
     }
 
@@ -444,6 +562,7 @@ impl Session {
 
     /// Does `command`; false when there was nothing to do.
     pub fn command(&self, command: Command) -> bool {
+        applog::actions::remember(&format!("Cmd({command:?})"));
         self.edit(|e| commands::run(e, command))
     }
 
@@ -629,6 +748,7 @@ impl Session {
     /// The file of `kind` was written as `name` at `location` (a path, or the system's address
     /// for it): a project is saved there again next time, and File › Recent lists it.
     pub fn saved_at(&self, name: String, location: String, kind: FileKind) {
+        applog::actions::remember(&format!("saved as {kind:?}"));
         self.with(|st| st.ui.saved(&mut st.editor, &name, kind, Some(location).filter(|l| !l.is_empty())));
     }
 
@@ -647,6 +767,11 @@ impl Session {
     /// unknown): as `open_file`, the document opening beside the others (a new tab); our own
     /// project files are saved back there, and File › Recent lists it.
     pub fn open_file_at(&self, name: String, location: String, bytes: Vec<u8>) -> bool {
+        // what kind of file and how big: never its name
+        let kind = name
+            .rsplit_once('.')
+            .map_or(String::new(), |(_, ext)| ext.chars().take(8).collect::<String>().to_lowercase());
+        applog::actions::remember(&format!("opened a .{kind} file of {} KB", bytes.len() >> 10));
         let location = Some(location).filter(|l| !l.is_empty());
         // what the file is, and whether saving goes back to it in its own format (a .clip holding
         // layers this app doesn't read is saved elsewhere, so they aren't lost)

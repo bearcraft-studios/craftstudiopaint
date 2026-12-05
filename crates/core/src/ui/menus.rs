@@ -713,6 +713,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             sep(),
             item("About...", "", Action::About, true),
             off("Version information...", ""),
+            sep(),
+            item("Share Log...", "", Action::ShareLog, true),
         ],
         _ => nothing_yet(),
     }

@@ -23,6 +23,20 @@ use crate::raster::{Raster, TILE};
 use crate::selection::Selection;
 use crate::stroke::{Dab, SprayDisc};
 use crate::subtool::{BrushSettings, ColourMixing, Texture, TextureMode};
+
+/// The time spent stamping strokes' dabs and working their layers out, in all (nanoseconds; the
+/// whole process's: a stroke's log line takes the difference across it).
+static STAMPS_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn stamped(took: std::time::Duration) {
+    let ns = u64::try_from(took.as_nanos()).unwrap_or(u64::MAX);
+    STAMPS_NS.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The time spent stamping strokes' dabs so far this run, in all.
+pub fn stamps_time() -> std::time::Duration {
+    std::time::Duration::from_nanos(STAMPS_NS.load(std::sync::atomic::Ordering::Relaxed))
+}
 use crate::tip::Shape;
 
 const TILE_PX: usize = (TILE * TILE) as usize;
@@ -222,6 +236,13 @@ impl StrokePaint {
     /// returns the pixels they reached. [`StrokePaint::flush`] works the layer out again, once
     /// for however many dabs came since (a frame's worth, say).
     pub fn add(&mut self, dabs: &[Dab], target: &Raster) -> IRect {
+        let t = std::time::Instant::now();
+        let changed = self.add_untimed(dabs, target);
+        stamped(t.elapsed());
+        changed
+    }
+
+    fn add_untimed(&mut self, dabs: &[Dab], target: &Raster) -> IRect {
         let mut changed = IRect::EMPTY;
         for dab in dabs {
             let r = if self.work.is_some() { self.mix_dab(dab) } else { self.add_dab(dab, target) };
@@ -240,6 +261,13 @@ impl StrokePaint {
     /// Works `target` (the layer) out again wherever dabs went since the last time; returns those
     /// pixels.
     pub fn flush(&mut self, target: &mut Raster) -> IRect {
+        let t = std::time::Instant::now();
+        let changed = self.flush_untimed(target);
+        stamped(t.elapsed());
+        changed
+    }
+
+    fn flush_untimed(&mut self, target: &mut Raster) -> IRect {
         let changed = std::mem::replace(&mut self.pending, IRect::EMPTY);
         if changed.is_empty() {
             return changed;

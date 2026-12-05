@@ -156,6 +156,10 @@ pub enum UiRequest {
     Window {
         op: WindowOp,
     },
+    /// Hand the app's log over: Android's share sheet (`write_log_to_share` into the file
+    /// provider's folder), the desktop's save dialog (into the file picked); `share_log_failed`
+    /// is what to tell when it couldn't be written.
+    ShareLog,
     Quit,
 }
 
@@ -1903,6 +1907,9 @@ impl Ui {
     /// Runs an action.
     pub fn act(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
         self.bump();
+        if !matches!(a, Action::Nothing | Action::TextListBackspace) {
+            crate::applog::actions::remember(&format!("{a:?}"));
+        }
         match a {
             Action::Cmd(c) => {
                 commands::run(e, c);
@@ -2017,6 +2024,7 @@ impl Ui {
                 ))
             }
             Action::About => self.dialog = Some(Dialog::about()),
+            Action::ShareLog => self.requests.push(UiRequest::ShareLog),
             Action::Quit => self.quit(e),
             Action::Clear => {
                 e.clear_layer();

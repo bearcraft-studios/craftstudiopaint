@@ -21,7 +21,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let system = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
+    craftstudiopaint_core::applog::install(Some(Box::new(system)));
+    if args_say_snapshot() {
+        // (a headless snapshot keeps no log file)
+    } else if let Some(dir) = settings_folder().parent() {
+        craftstudiopaint_core::applog::set_log_folder(dir.join("logs").to_string_lossy().into_owned());
+    }
     log::info!("{APP_NAME} {} (core {})", env!("CRAFTSTUDIOPAINT_VERSION"), craftstudiopaint_core::core_version());
     let args: Vec<String> = std::env::args().skip(1).collect();
     // the system's interface face where it has the one the app we match uses
@@ -211,8 +217,16 @@ impl ApplicationHandler for App {
                     }
                     if self.ui.quit {
                         session.keep_settings();
+                        craftstudiopaint_core::applog::log_app_closed();
                         event_loop.exit();
                     }
+                }
+            }
+            // the window losing the focus: as the app going to the background, for the log
+            WindowEvent::Focused(false) => {
+                craftstudiopaint_core::applog::log_app_in_background();
+                if response.repaint {
+                    screen.window.request_redraw();
                 }
             }
             _ => {
@@ -261,6 +275,11 @@ fn window_ops(window: &Window, ui: &mut ui::UiState) {
 
 /// Where the settings are kept: the system's folder for an app's settings, in a folder named
 /// after the app.
+/// Whether the app was started for a headless snapshot.
+fn args_say_snapshot() -> bool {
+    std::env::args().nth(1).is_some_and(|a| a == "--snapshot")
+}
+
 fn settings_folder() -> std::path::PathBuf {
     use std::path::PathBuf;
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from);

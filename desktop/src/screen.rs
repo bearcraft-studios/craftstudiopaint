@@ -148,6 +148,7 @@ impl Screen {
         queue.submit([canvas].into_iter().chain(uploads).chain([encoder.finish()]));
         self.window.pre_present_notify();
         queue.present(frame);
+        session.frame_shown();
     }
 }
 
