@@ -1552,9 +1552,9 @@ fn scale_rotate_shows_handles_takes_the_settings_and_is_kept_by_enter() {
     let b = r.e.document().layer(id).unwrap().pixels.painted_bounds();
     // (the clear-edged resampling softens a pixel round it)
     assert!(((b.x1 - b.x0) - 300).abs() <= 2 && ((b.y1 - b.y0) - 100).abs() <= 2, "{b:?}");
-    // dragging inside the box moves it
-    let c = r.e.to_screen().apply(Vec2::new(800.0, 600.0));
-    let to = r.e.to_screen().apply(Vec2::new(900.0, 600.0));
+    // dragging inside the box (off the reference point's "+" at its middle) moves it
+    let c = r.e.to_screen().apply(Vec2::new(760.0, 620.0));
+    let to = r.e.to_screen().apply(Vec2::new(860.0, 620.0));
     r.drag((c.x, c.y), (to.x, to.y));
     let (p, _, _) = r.e.transform_state().expect("transforming");
     assert!((p.offset.x - 100.0).abs() < 1.0, "{p:?}");
