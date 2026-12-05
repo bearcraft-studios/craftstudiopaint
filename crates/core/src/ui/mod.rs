@@ -3676,6 +3676,7 @@ impl Ui {
             ToggleId::Plus(item) => panels::toggle_plus(e, item),
             ToggleId::DialogPaper
             | ToggleId::TabletLayout
+            | ToggleId::Pref(_)
             | ToggleId::TouchSize
             | ToggleId::DialogEdge
             | ToggleId::DialogRound(_)

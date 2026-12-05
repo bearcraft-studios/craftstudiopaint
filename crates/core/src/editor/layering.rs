@@ -200,6 +200,7 @@ impl Editor {
         self.name_step("Create folder and insert layer");
         self.edit_document(None, |e| match e.document.group(&ids) {
             Some(folder) => {
+                e.new_folder_blend(folder);
                 e.layer = folder;
                 e.on_mask = false;
                 e.others.clear();
@@ -1106,5 +1107,27 @@ mod tests {
         let back = doc.all().into_iter().find(|l| l.kind == LayerKind::Image).unwrap();
         assert_eq!(back.material.as_ref(), e.image_material());
         assert_eq!(back.pixels.pixel(6, 15)[3], 255);
+    }
+
+    #[test]
+    fn new_folders_pass_through_when_the_preference_asks() {
+        use craftstudiopaint_engine::document::LayerBlend;
+        let mut e = Editor::new(Document::new(64, 64, 72));
+        let blend = |e: &Editor, id| e.document().layer(id).map(|l| l.blend);
+        // off (the default): Normal, as measured
+        let plain = e.add_folder();
+        assert_ne!(blend(&e, plain), Some(LayerBlend::Through));
+        e.set_prefs(crate::prefs::Prefs { folders_through: true, ..e.prefs().clone() });
+        let through = e.add_folder();
+        assert_eq!(blend(&e, through), Some(LayerBlend::Through));
+        // one step: undone, the folder goes
+        assert!(e.undo());
+        assert!(e.document().layer(through).is_none());
+        // a folder made round the chosen layers too
+        let one = e.add_layer();
+        e.select_layer(one);
+        assert!(e.group_selected());
+        assert_eq!(blend(&e, e.layer()), Some(LayerBlend::Through));
+        assert_eq!(e.document().layer(e.layer()).map(|l| l.is_folder()), Some(true));
     }
 }

@@ -3,8 +3,8 @@
 //! the dialog's own pixels (at 150 %, y as if the page were one unscrolled sheet). The settings the
 //! app doesn't have yet are drawn greyed with the values shown as measured (group names and notes,
 //! which nothing works, in the page's own colours); the live ones (the interface page's, the canvas
-//! page's rotate step and scale list, the undo levels, the PNG compression level) are drawn by the
-//! dialog itself.
+//! page's rotate step and scale list, the undo levels, the PNG compression level, new folders in Through) are
+//! drawn by the dialog itself.
 
 use super::draw::{Align, Out, R};
 use super::icons::Icon;
@@ -381,7 +381,7 @@ pub(super) const LAYER: &[P] = &[
     P::Group(228.0, 71.0, 948.0, 338.0, "Layer"),
     P::Label(467.0, 116.5, "Copy naming:"),
     P::Drop(483.0, 98.0, 150.0, 37.0, "\"  \" Copy"),
-    P::Check(258.0, 162.0, false, "New layer folders use the [Through] blend mode"),
+    // its check for new folders in Through is drawn live by the dialog
     P::Label(617.0, 206.5, "Selection layer opacity:"),
     P::Field(633.0, 188.0, 60.0, 37.0, "50"),
     P::Text(715.0, 206.5, ">"),

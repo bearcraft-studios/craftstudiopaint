@@ -1138,6 +1138,9 @@ impl Dialog {
     pub fn toggle(&mut self, id: ToggleId) {
         match (self, id) {
             (Dialog::NewCanvas(n), ToggleId::DialogPaper) => n.paper = !n.paper,
+            (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_FOLDERS_THROUGH)) => {
+                live.prefs.folders_through = !live.prefs.folders_through;
+            }
             (Dialog::Preferences { kind, .. }, ToggleId::TabletLayout) => {
                 *kind = if *kind == LayoutKind::Tablet { LayoutKind::Desktop } else { LayoutKind::Tablet };
             }
@@ -2586,6 +2589,10 @@ pub const PERFORMANCE_PAGE: u8 = 5;
 pub const FILE_PAGE: u8 = 11;
 /// The Preferences' lists: File › PNG compression level.
 pub const PREF_PNG_LEVEL: u8 = 0;
+/// The page of the Preferences list that holds the layers' and frames' settings.
+pub const LAYER_PAGE: u8 = 7;
+/// The Preferences' checks: Layer/Frame › new layer folders in Through.
+pub const PREF_FOLDERS_THROUGH: u8 = 0;
 
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
@@ -2720,6 +2727,11 @@ pub(super) fn preferences(
     if page == PERFORMANCE_PAGE {
         let b = at(783.0, 420.0, 60.0, 38.0);
         pref_box(out, b, live.prefs.undo_levels.to_string(), FieldId::Pref(PREF_UNDO_LEVELS), field, th);
+    }
+    if page == LAYER_PAGE {
+        let on = live.prefs.folders_through;
+        let id = Some(ToggleId::Pref(PREF_FOLDERS_THROUGH));
+        check(out, 258.0, 162.0 - offset, on, "New layer folders use the [Through] blend mode", id);
     }
     if page == FILE_PAGE {
         // the PNG group's list (the page scrolled)

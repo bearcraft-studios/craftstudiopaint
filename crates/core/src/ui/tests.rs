@@ -3088,6 +3088,18 @@ fn the_png_compression_level_is_chosen_on_the_file_page_and_kept() {
 }
 
 #[test]
+fn the_layer_page_check_puts_new_folders_in_through() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::LAYER_PAGE)));
+    r.click(Hit::Toggle(ToggleId::Pref(super::dialog::PREF_FOLDERS_THROUGH)));
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.e.prefs().folders_through);
+    let id = r.e.add_folder();
+    assert_eq!(r.e.document().layer(id).map(|l| l.blend), Some(craftstudiopaint_engine::document::LayerBlend::Through));
+}
+
+#[test]
 fn the_undo_levels_set_how_many_steps_can_be_undone() {
     let mut r = Rig::new(LayoutKind::Desktop);
     for _ in 0..5 {

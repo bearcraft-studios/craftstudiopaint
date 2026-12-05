@@ -65,6 +65,9 @@ pub struct Prefs {
     pub undo_levels: u32,
     /// File › PNG compression level.
     pub png_level: PngLevel,
+    /// Layer/Frame › new layer folders start in Through (else Normal; frame border folders are
+    /// made Normal either way).
+    pub folders_through: bool,
 }
 
 impl Default for Prefs {
@@ -74,6 +77,7 @@ impl Default for Prefs {
             zoom_steps: ZOOM_STEPS.to_vec(),
             undo_levels: UNDO_STEPS as u32,
             png_level: PngLevel::Mid,
+            folders_through: false,
         }
     }
 }
@@ -122,6 +126,7 @@ impl Prefs {
             "zoomSteps": self.zoom_steps,
             "undoLevels": self.undo_levels,
             "pngLevel": self.png_level.index(),
+            "foldersThrough": self.folders_through,
         })
     }
 
@@ -142,6 +147,9 @@ impl Prefs {
         if let Some(i) = m.get("pngLevel").and_then(Value::as_u64).filter(|i| *i < PNG_LEVELS.len() as u64) {
             p.png_level = PngLevel::from_index(i as usize);
         }
+        if let Some(on) = m.get("foldersThrough").and_then(Value::as_bool) {
+            p.folders_through = on;
+        }
         p
     }
 }
@@ -156,6 +164,7 @@ mod tests {
         assert_eq!(p.rotation_step, 5.0);
         assert_eq!(p.undo_levels, 200);
         assert_eq!(p.png_level.name(), "Mid (recommended)");
+        assert!(!p.folders_through);
         let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
         assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
         assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
@@ -165,8 +174,13 @@ mod tests {
 
     #[test]
     fn kept_preferences_come_back_and_bad_ones_keep_their_defaults() {
-        let p =
-            Prefs { rotation_step: 15.0, zoom_steps: vec![0.5, 1.0, 3.0], undo_levels: 40, png_level: PngLevel::High };
+        let p = Prefs {
+            rotation_step: 15.0,
+            zoom_steps: vec![0.5, 1.0, 3.0],
+            undo_levels: 40,
+            png_level: PngLevel::High,
+            folders_through: true,
+        };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let low = Prefs { png_level: PngLevel::Low, ..Prefs::default() };
         assert_eq!(Prefs::from_json(&low.to_json()).png_level, PngLevel::Low);

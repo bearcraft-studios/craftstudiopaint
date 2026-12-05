@@ -401,6 +401,8 @@ pub enum ToggleId {
     Plus(u32),
     DialogPaper,
     TabletLayout,
+    /// A check on a Preferences page (see `dialog::PREF_FOLDERS_THROUGH`).
+    Pref(u8),
     /// Preferences: the interface in the touch sizes.
     TouchSize,
     /// The Shrink dialog's "at the canvas's edge", and either dialog's corner shape.

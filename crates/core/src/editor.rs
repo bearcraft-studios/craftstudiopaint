@@ -585,7 +585,23 @@ impl Editor {
     /// A new folder just above the chosen layer, chosen.
     pub fn add_folder(&mut self) -> LayerId {
         self.name_step("New Layer Folder");
-        self.add_kind(LayerKind::Folder)
+        self.add_with(
+            |e| {
+                let id = e.document.add_above(Some(e.layer), LayerKind::Folder);
+                e.new_folder_blend(id);
+                id
+            },
+            false,
+        )
+    }
+
+    /// Folder `id`, just made by a command, put in Through when the preferences ask.
+    pub(crate) fn new_folder_blend(&mut self, id: LayerId) {
+        if self.prefs.folders_through
+            && let Some(l) = self.document.layer_mut(id)
+        {
+            l.blend = LayerBlend::Through;
+        }
     }
 
     /// A new vector layer just above the chosen one, chosen.
