@@ -1,8 +1,8 @@
 //! The canvas's slow frames in the log: a frame taking [`SLOW_FRAME_MS`] or more from working the
 //! canvas out to showing it gets a line saying where its time went, the filters (correction
-//! layers) and layer effects it worked out, the slowest [`EFFECTS_NAMED`] named, and what the app
-//! was doing. Bounded: the first [`TOLD_FIRST`], then one each [`TOLD_EVERY`] s, each saying how
-//! many there were so far.
+//! layers) and layer effects it worked out, the slowest [`EFFECTS_NAMED`] named, what the app was
+//! doing and how hot the device runs. Bounded: the first [`TOLD_FIRST`], then one each
+//! [`TOLD_EVERY`] s, each saying how many there were so far.
 
 use std::cmp::Reverse;
 
@@ -37,12 +37,12 @@ impl Gathered {
     }
 
     /// What the app was doing in words: the tool in hand (`tool`: its name and its sub tool's), the
-    /// canvas, and the filters and effects worked out.
+    /// canvas, the filters and effects worked out, and how hot the device runs (as last told).
     pub(crate) fn doing(&self, tool: Option<(String, String)>) -> String {
         let mut words = self.about.words(tool);
-        if let Some(effects) = effects_said(&self.compose) {
+        for part in [effects_said(&self.compose), super::device::heat_said()].into_iter().flatten() {
             words.push_str("; ");
-            words.push_str(&effects);
+            words.push_str(&part);
         }
         words
     }

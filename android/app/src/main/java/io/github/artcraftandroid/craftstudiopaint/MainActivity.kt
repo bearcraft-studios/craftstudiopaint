@@ -31,12 +31,15 @@ import io.github.artcraftandroid.craftstudiopaint.ui.EditorScreen
 class MainActivity : ComponentActivity() {
     private val vm: CanvasViewModel by viewModels()
     private var held = HeldKeys(space = false, shift = false, ctrl = false, alt = false)
+    private val heat by lazy { DeviceHeat(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         // the log kept in a file of the app's own too (Help › Share Log hands it over)
         setLogFolder(java.io.File(filesDir, "logs").absolutePath)
+        // how hot the device runs and the battery saver, for the log's slow frames
+        heat.start()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         hideSystemBars()
         val model = vm
@@ -86,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
     /** The app closed as it should (not a configuration change): the log says so. */
     override fun onDestroy() {
+        heat.stop()
         if (isFinishing) logAppClosed()
         super.onDestroy()
     }
