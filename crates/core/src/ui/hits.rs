@@ -140,6 +140,8 @@ pub enum Action {
     ClearOutside,
     /// Edit › Convert to drawing color.
     ToDrawingColour,
+    /// Edit › Convert brightness to opacity.
+    BrightnessToOpacity,
     /// The selected pixels onto a new layer, taken off the chosen one (cut) or not.
     CutPaste,
     CopyPaste,

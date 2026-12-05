@@ -213,7 +213,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             off("Shading Assist(F)...", ""),
             item("Convert to drawing color(H)", "", Action::ToDrawingColour, paintable && raster_kind),
             off("Outline Selection(G)...", ""),
-            off("Convert brightness to opacity", ""),
+            item("Convert brightness to opacity", "", Action::BrightnessToOpacity, paintable && raster_kind),
             sep(),
             off_sub("Register Material(J)"),
             sub(

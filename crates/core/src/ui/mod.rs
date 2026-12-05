@@ -2068,6 +2068,9 @@ impl Ui {
             Action::ToDrawingColour => {
                 e.to_drawing_colour();
             }
+            Action::BrightnessToOpacity => {
+                e.brightness_to_opacity();
+            }
             Action::Fill => {
                 let c = e.colour();
                 e.fill_layer(c);

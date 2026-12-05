@@ -813,6 +813,21 @@ impl Editor {
         true
     }
 
+    /// Edit › Convert brightness to opacity: the chosen raster layer's drawn pixels turn black,
+    /// as opaque as they were dark (inside the selection when there is one).
+    pub fn brightness_to_opacity(&mut self) -> bool {
+        self.name_step("Convert brightness to opacity");
+        let Some(id) = self.paintable_raster() else { return false };
+        let sel = self.selection.clone();
+        let before = self.snapshot();
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        if !craftstudiopaint_engine::fills::brightness_to_opacity(&mut l.pixels, sel.as_ref().map(|s| &s.selection)) {
+            return false;
+        }
+        self.record(before);
+        true
+    }
+
     /// Deletes the chosen layer's pixels inside the selection (outside it with `outside`).
     pub fn clear_selected(&mut self, outside: bool) -> bool {
         self.name_step(if outside { "Delete Outside Selection" } else { "Delete" });
@@ -1697,6 +1712,22 @@ mod tests {
             l.locked = true;
         }
         assert!(!e.to_drawing_colour());
+    }
+
+    #[test]
+    fn convert_brightness_to_opacity_is_one_step_on_raster_layers() {
+        let mut e = editor();
+        let id = e.add_layer();
+        if let Some(l) = e.document.layer_mut(id) {
+            l.pixels.set_pixel(5, 5, [255, 50, 100, 255]);
+        }
+        assert!(e.brightness_to_opacity());
+        assert_eq!(e.document().layer(id).unwrap().pixels.pixel(5, 5), [0, 0, 0, 138]);
+        assert!(e.undo());
+        assert_eq!(e.document().layer(id).unwrap().pixels.pixel(5, 5), [255, 50, 100, 255]);
+        // a vector layer isn't offered it
+        e.add_vector_layer();
+        assert!(!e.brightness_to_opacity());
     }
 
     #[test]

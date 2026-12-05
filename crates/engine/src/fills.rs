@@ -440,8 +440,83 @@ pub fn to_colour(
     changed
 }
 
+/// Convert brightness to opacity: every drawn pixel turns black, its opacity scaled down by how
+/// light it was (Rec. 601 luma: white goes clear, black keeps its opacity; measured: a full
+/// (255, 50, 100) became black at 138 / 255); with `selection`, as far as each pixel is selected
+/// (measured: outside it nothing changes). True when a pixel changed.
+pub fn brightness_to_opacity(
+    target: &mut crate::raster::Raster,
+    selection: Option<&crate::selection::Selection>,
+) -> bool {
+    use crate::raster::TILE;
+    let (cols, rows) = target.grid();
+    let mut changed = false;
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let Some(tile) = target.tile(tx, ty) else { continue };
+            let mut px = tile.px.clone();
+            let mut any = false;
+            for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if p[3] == 0 {
+                    continue;
+                }
+                let i = i as u32;
+                let (x, y) = (tx * TILE + i % TILE, ty * TILE + i / TILE);
+                let s = selection.map_or(1.0, |s| s.amount(x as i32, y as i32));
+                if s <= 0.0 {
+                    continue;
+                }
+                // premultiplied: the luma at the pixel's opacity, taken off that opacity
+                let luma = 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]);
+                let alpha = (f32::from(p[3]) - luma).max(0.0);
+                let want = [0.0, 0.0, 0.0, alpha];
+                for (v, want) in p.iter_mut().zip(want) {
+                    let was = f32::from(*v);
+                    let now = (was + (want - was) * s).round().clamp(0.0, 255.0) as u8;
+                    any |= now != *v;
+                    *v = now;
+                }
+            }
+            if any && let Some(t) = target.tile_mut(tx, ty) {
+                t.px = px;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn brightness_to_opacity_turns_pixels_black_as_opaque_as_they_were_dark() {
+        use crate::raster::Raster;
+        use crate::selection::Selection;
+        let mut r = Raster::new(70, 2);
+        r.set_pixel(0, 0, [255, 50, 100, 255]);
+        r.set_pixel(1, 0, [255, 255, 255, 255]);
+        r.set_pixel(2, 0, [0, 0, 0, 200]);
+        r.set_pixel(3, 0, [64, 64, 64, 128]);
+        r.set_pixel(69, 1, [255, 50, 100, 255]);
+        let mut cover = vec![255u8; 140];
+        cover[139] = 0;
+        let sel = Selection::from_cover(70, 2, cover).expect("a selection");
+        assert!(super::brightness_to_opacity(&mut r, Some(&sel)));
+        // the measured colour: black at 138 (over white it shows 117 grey, as measured)
+        assert_eq!(r.pixel(0, 0), [0, 0, 0, 138]);
+        assert_eq!(255 - (255 * 138 + 127) / 255, 117);
+        // white goes clear, black keeps its opacity, a half-clear grey half its own
+        assert_eq!(r.pixel(1, 0), [0, 0, 0, 0]);
+        assert_eq!(r.pixel(2, 0), [0, 0, 0, 200]);
+        assert_eq!(r.pixel(3, 0), [0, 0, 0, 64]);
+        // outside the selection nothing changes
+        assert_eq!(r.pixel(69, 1), [255, 50, 100, 255]);
+        // black already: nothing more to change
+        let mut b = Raster::new(4, 4);
+        b.set_pixel(1, 1, [0, 0, 0, 255]);
+        assert!(!super::brightness_to_opacity(&mut b, None));
+    }
+
     #[test]
     fn convert_to_drawing_color_keeps_each_pixels_opacity_and_the_selection() {
         use crate::raster::Raster;
