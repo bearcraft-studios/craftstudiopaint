@@ -1261,6 +1261,10 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_PNG_LEVEL)) => {
                 (crate::prefs::PNG_LEVELS.iter().map(|s| (*s).to_owned()).collect(), Some(live.prefs.png_level.index()))
             }
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_COPY_NAMING)) => (
+                crate::prefs::COPY_NAMINGS.iter().map(|s| (*s).to_owned()).collect(),
+                Some(crate::prefs::copy_naming_index(live.prefs.copy_naming)),
+            ),
             (Dialog::Adjust(a), id) => a.choices(id),
             (Dialog::ConvertLayer(c), ChoiceId::AdjustList(CONVERT_KIND_LIST)) => {
                 (CONVERT_KINDS.iter().map(|s| (*s).to_owned()).collect(), Some(c.kind))
@@ -1351,6 +1355,9 @@ impl Dialog {
             }
             (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_PNG_LEVEL)) => {
                 live.prefs.png_level = crate::prefs::PngLevel::from_index(i);
+            }
+            (Dialog::Preferences { live, .. }, ChoiceId::Pref(PREF_COPY_NAMING)) => {
+                live.prefs.copy_naming = crate::prefs::copy_naming(i);
             }
             (Dialog::Adjust(a), id) => a.choose(id, i),
             (Dialog::Resolution(r), ChoiceId::Interp) => {
@@ -2646,6 +2653,8 @@ pub const PERFORMANCE_PAGE: u8 = 5;
 pub const FILE_PAGE: u8 = 11;
 /// The Preferences' lists: File › PNG compression level.
 pub const PREF_PNG_LEVEL: u8 = 0;
+/// The Preferences' lists: Layer/Frame › copy naming.
+pub const PREF_COPY_NAMING: u8 = 1;
 /// The page of the Preferences list that holds the layers' and frames' settings.
 pub const LAYER_PAGE: u8 = 7;
 /// The Preferences' checks: Layer/Frame › new layer folders in Through.
@@ -2797,6 +2806,11 @@ pub(super) fn preferences(
         check(out, 258.0, 200.0 - offset, on, "Finish a transform with a double click or double tap", id);
     }
     if page == LAYER_PAGE {
+        // copy naming's list (measured place; its rows the three forms)
+        label(out, 467.0, 116.5 - offset, "Copy naming:", true);
+        let b = at(483.0, 98.0 - offset, 150.0, 37.0);
+        let naming = crate::prefs::copy_naming_name(live.prefs.copy_naming);
+        dropdown(out, b, naming, Some(ChoiceId::Pref(PREF_COPY_NAMING)));
         let on = live.prefs.folders_through;
         let id = Some(ToggleId::Pref(PREF_FOLDERS_THROUGH));
         check(out, 258.0, 162.0 - offset, on, "New layer folders use the [Through] blend mode", id);

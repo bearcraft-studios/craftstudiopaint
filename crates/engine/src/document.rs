@@ -427,16 +427,25 @@ impl Document {
         out
     }
 
-    /// The name a copy of a layer named `base` takes: "<base> Copy", then "<base> Copy 2",
-    /// "<base> Copy 3" while those are taken (measured: pasting and Duplicate Layer).
-    pub fn copy_name(&self, base: &str) -> String {
+    /// The name a copy of a layer named `base` takes as `naming` asks (measured: pasting and
+    /// Duplicate Layer): "<base> Copy", then "<base> Copy 2", "<base> Copy 3" while those are
+    /// taken; or "<base> 2", "<base> 3"; or `base` itself.
+    pub fn copy_name(&self, base: &str, naming: CopyNaming) -> String {
         let mut names = Vec::new();
         visit(&self.layers, 0, &mut |_, l| names.push(l.name.clone()));
-        let first = format!("{base} Copy");
-        if !names.contains(&first) {
-            return first;
+        match naming {
+            CopyNaming::Copy => {
+                let first = format!("{base} Copy");
+                if !names.contains(&first) {
+                    return first;
+                }
+                (2..).map(|n| format!("{base} Copy {n}")).find(|n| !names.contains(n)).unwrap_or(first)
+            }
+            CopyNaming::Number => {
+                (2..).map(|n| format!("{base} {n}")).find(|n| !names.contains(n)).unwrap_or_else(|| format!("{base} 2"))
+            }
+            CopyNaming::Keep => base.to_owned(),
         }
-        (2..).map(|n| format!("{base} Copy {n}")).find(|n| !names.contains(n)).unwrap_or(first)
     }
 
     /// `layer` (a copy of one, or one from elsewhere) given this document's next ids, its
@@ -468,10 +477,10 @@ impl Document {
     }
 
     /// Layer › Duplicate Layer: a copy of layer `id` (and what it holds) just above it, named as
-    /// copies are, its settings kept (measured); its id.
-    pub fn duplicate(&mut self, id: LayerId) -> Option<LayerId> {
+    /// `naming` asks, its settings kept (measured); its id.
+    pub fn duplicate(&mut self, id: LayerId, naming: CopyNaming) -> Option<LayerId> {
         let mut copy = self.layer(id)?.clone();
-        copy.name = self.copy_name(&copy.name);
+        copy.name = self.copy_name(&copy.name, naming);
         Some(self.insert_above(Some(id), copy))
     }
 
@@ -878,6 +887,18 @@ impl Document {
             }
         }
     }
+}
+
+/// How a copied layer is named (the preferences' copy naming; measured).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopyNaming {
+    /// "<name> Copy", then "<name> Copy 2", "<name> Copy 3" (the first chosen at first).
+    #[default]
+    Copy,
+    /// "<name> 2", then "<name> 3": the first number from 2 not taken.
+    Number,
+    /// The name kept.
+    Keep,
 }
 
 /// Where a layer dragged in the layer palette lands beside `target`.
@@ -1406,9 +1427,9 @@ mod tests {
         let one = d.layers[0].id;
         d.layer_mut(one).unwrap().opacity = 0.5;
         d.layer_mut(one).unwrap().pixels.set_pixel(1, 1, [9, 9, 9, 255]);
-        assert_eq!(d.copy_name("Layer 1"), "Layer 1 Copy");
-        let a = d.duplicate(one).unwrap();
-        let b = d.duplicate(one).unwrap();
+        assert_eq!(d.copy_name("Layer 1", CopyNaming::Copy), "Layer 1 Copy");
+        let a = d.duplicate(one, CopyNaming::Copy).unwrap();
+        let b = d.duplicate(one, CopyNaming::Copy).unwrap();
         let (la, lb) = (d.layer(a).unwrap(), d.layer(b).unwrap());
         assert_eq!((la.name.as_str(), lb.name.as_str()), ("Layer 1 Copy", "Layer 1 Copy 2"));
         assert!(la.opacity == 0.5 && la.pixels.pixel(1, 1) == [9, 9, 9, 255]);
@@ -1418,10 +1439,27 @@ mod tests {
         let folder = d.add_above(Some(one), LayerKind::Folder);
         let inner = d.add_above(Some(folder), LayerKind::Raster);
         assert!(d.move_to(inner, folder, Drop::Into));
-        let copy = d.duplicate(folder).unwrap();
+        let copy = d.duplicate(folder, CopyNaming::Copy).unwrap();
         let ids: Vec<LayerId> = d.layer(copy).unwrap().children.iter().map(|l| l.id).collect();
         assert!(ids.len() == 1 && ids[0] != inner && d.layer(ids[0]).is_some());
-        assert_eq!(d.copy_name("Layer 1 Copy"), "Layer 1 Copy Copy");
+        assert_eq!(d.copy_name("Layer 1 Copy", CopyNaming::Copy), "Layer 1 Copy Copy");
+    }
+
+    #[test]
+    fn copies_take_a_number_or_keep_the_name_when_asked() {
+        // measured: "Layer 1 2", its copy "Layer 1 2 2", "Layer 1" again "Layer 1 3"; kept: the same name
+        let mut d = Document::new(64, 64, 72);
+        let one = d.layers[0].id;
+        let a = d.duplicate(one, CopyNaming::Number).unwrap();
+        let b = d.duplicate(a, CopyNaming::Number).unwrap();
+        let c = d.duplicate(one, CopyNaming::Number).unwrap();
+        let named = |d: &Document, id| d.layer(id).map(|l| l.name.clone()).unwrap_or_default();
+        assert_eq!([named(&d, a), named(&d, b), named(&d, c)], ["Layer 1 2", "Layer 1 2 2", "Layer 1 3"]);
+        let names: Vec<&str> = d.listed().into_iter().map(|(_, l)| l.name.as_str()).collect();
+        assert_eq!(names, ["Layer 1 2 2", "Layer 1 2", "Layer 1 3", "Layer 1"]);
+        let kept = d.duplicate(c, CopyNaming::Keep).unwrap();
+        assert_eq!(named(&d, kept), "Layer 1 3");
+        assert_eq!(d.layers.iter().filter(|l| l.name == "Layer 1 3").count(), 2);
     }
 
     #[test]

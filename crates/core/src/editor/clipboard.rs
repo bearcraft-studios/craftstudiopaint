@@ -88,7 +88,7 @@ impl Editor {
     /// its drawing's middle moved to the middle of the screen). One "Paste" step.
     pub fn paste(&mut self, shown: bool) -> bool {
         let Some(mut layer) = self.clipboard.clone() else { return false };
-        layer.name = self.document.copy_name(&layer.name);
+        layer.name = self.document.copy_name(&layer.name, self.prefs.copy_naming);
         if shown {
             let b = layer.pixels.painted_bounds();
             if let Some(mid) = self.screen_to_canvas(self.view_centre())
@@ -136,15 +136,16 @@ impl Editor {
         true
     }
 
-    /// Layer › Duplicate Layer: a copy right above, chosen, named as copies are, its settings
-    /// kept (measured). One "Duplicate Layer" step.
+    /// Layer › Duplicate Layer: a copy right above, chosen, named as the preferences ask, its
+    /// settings kept (measured). One "Duplicate Layer" step.
     pub fn duplicate_layer(&mut self) -> bool {
         let id = self.layer;
         if self.document.layer(id).is_none() {
             return false;
         }
         self.name_step("Duplicate Layer");
-        self.add_with(|e| e.document.duplicate(id).unwrap_or(id), false);
+        let naming = self.prefs.copy_naming;
+        self.add_with(|e| e.document.duplicate(id, naming).unwrap_or(id), false);
         true
     }
 

@@ -1936,7 +1936,7 @@ fn a_gradient_map_layer_is_made_and_opened_again_by_a_double_press() {
     assert_eq!(stops(&r).first().map(|s| s.1), Some([0xFF, 0xE9, 0xC8]));
     // Edit › Tonal Correction › Gradient map works on a raster layer, named after it
     let one = r.e.document().layers[0].id;
-    r.e.select_layer(one);
+    assert!(r.e.select_layer(one));
     assert!(r.e.fill_layer(craftstudiopaint_engine::colour::Rgba::from_rgb_hex(0x808080)));
     r.ui.act(&mut r.e, &mut r.t, Action::Adjust(adjust::AdjustKind::GradientMap));
     r.click(Hit::Act(Action::DialogOk));
@@ -3349,4 +3349,41 @@ fn the_layer_menu_hides_the_visible_draft_layers_between_its_lines() {
     assert!(r.e.document().layer(id).is_some_and(|l| l.draft && !l.visible));
     r.ui.act(&mut r.e, &mut r.t, Action::Layer(LayerAction::HideDrafts));
     assert!(r.e.document().layer(id).is_some_and(|l| l.visible));
+}
+
+#[test]
+fn the_layer_page_s_copy_naming_names_duplicates_and_pastes() {
+    use craftstudiopaint_engine::document::CopyNaming;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::LAYER_PAGE)));
+    // measured: three rows, the first chosen at first
+    let naming = ChoiceId::Pref(super::dialog::PREF_COPY_NAMING);
+    let shown = r.ui.dialog.as_ref().map(|d| d.choices(naming));
+    assert_eq!(shown.map(|(names, at)| (names.len(), at)), Some((3, Some(0))));
+    r.click(Hit::Choice(naming));
+    r.click(Hit::PopupItem(1));
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(r.e.prefs().copy_naming, CopyNaming::Number);
+    // measured: "Layer 1 2", the copy's copy "Layer 1 2 2"
+    let one = r.e.layer();
+    assert!(r.e.duplicate_layer());
+    assert!(r.e.duplicate_layer());
+    let name = |r: &Rig| r.e.document().layer(r.e.layer()).map(|l| l.name.clone()).unwrap_or_default();
+    assert_eq!(name(&r), "Layer 1 2 2");
+    // pasting names its layer the same way; kept, the name stays
+    assert!(r.e.select_layer(one));
+    assert!(r.e.copy());
+    assert!(r.e.paste(false));
+    assert_eq!(name(&r), "Layer 1 3");
+    r.e.set_prefs(crate::prefs::Prefs { copy_naming: CopyNaming::Keep, ..r.e.prefs().clone() });
+    assert!(r.e.duplicate_layer());
+    assert_eq!(name(&r), "Layer 1 3");
+    // cancelled, nothing changes
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.click(Hit::Act(Action::PreferencesPage(super::dialog::LAYER_PAGE)));
+    r.click(Hit::Choice(naming));
+    r.click(Hit::PopupItem(0));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(r.e.prefs().copy_naming, CopyNaming::Keep);
 }

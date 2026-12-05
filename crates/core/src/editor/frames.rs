@@ -350,7 +350,8 @@ impl Editor {
             for part in rest {
                 let name = self.next_frame_name();
                 let id = if mode == 0 {
-                    self.document.duplicate(folder)
+                    // renamed below, whatever the copy naming
+                    self.document.duplicate(folder, craftstudiopaint_engine::document::CopyNaming::Copy)
                 } else {
                     Some(self.document.add_frame_folder(Some(folder), with(Vec::new()), false, false).0)
                 };

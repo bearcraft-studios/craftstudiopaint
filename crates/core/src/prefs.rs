@@ -2,6 +2,7 @@
 //! each with its default as measured and the range it is kept in, read back leniently from the
 //! kept settings.
 
+use craftstudiopaint_engine::document::CopyNaming;
 use serde_json::{Map, Value, json};
 
 use crate::editor::{MAX_ZOOM_STEP, MIN_ZOOM_STEP, ROTATION_STEP, UNDO_STEPS, ZOOM_STEPS};
@@ -16,6 +17,38 @@ pub const MAX_ZOOM_LIST: usize = 64;
 pub const GUTTER_RANGE: (f32, f32) = (0.0, 1000.0);
 /// The masked area's opacity's range, percent (ours: the field's own isn't measured).
 pub const MASK_OPACITY_RANGE: (u32, u32) = (0, 100);
+
+/// Layer/Frame › copy naming's list as it shows its rows, in its order (measured: the name as two
+/// quotes then what is added, the third keeps it; its words ours).
+pub const COPY_NAMINGS: [&str; 3] = ["\"  \" Copy", "\"  \" 2", "Keep the name"];
+
+/// The copy naming in the list's row `i` (the last row past the end).
+pub fn copy_naming(i: usize) -> CopyNaming {
+    match i {
+        0 => CopyNaming::Copy,
+        1 => CopyNaming::Number,
+        _ => CopyNaming::Keep,
+    }
+}
+
+/// The copy naming's words as the list shows them.
+pub fn copy_naming_name(naming: CopyNaming) -> &'static str {
+    let [copy, number, keep] = COPY_NAMINGS;
+    match naming {
+        CopyNaming::Copy => copy,
+        CopyNaming::Number => number,
+        CopyNaming::Keep => keep,
+    }
+}
+
+/// The copy naming's row in the list.
+pub fn copy_naming_index(naming: CopyNaming) -> usize {
+    match naming {
+        CopyNaming::Copy => 0,
+        CopyNaming::Number => 1,
+        CopyNaming::Keep => 2,
+    }
+}
 
 /// File › PNG compression level: how hard a PNG export's picture is packed (the picture stays the
 /// same; higher packs smaller, slower).
@@ -83,6 +116,8 @@ pub struct Prefs {
     pub mask_colour: u32,
     pub mask_opacity: u32,
     pub mask_shown_on_make: bool,
+    /// Layer/Frame › copy naming: how Duplicate Layer and Paste name the copy.
+    pub copy_naming: CopyNaming,
 }
 
 impl Default for Prefs {
@@ -99,6 +134,7 @@ impl Default for Prefs {
             mask_colour: 0x00_00FF,
             mask_opacity: 30,
             mask_shown_on_make: false,
+            copy_naming: CopyNaming::Copy,
         }
     }
 }
@@ -165,6 +201,7 @@ impl Prefs {
             "maskColour": self.mask_colour,
             "maskOpacity": self.mask_opacity,
             "maskShownOnMake": self.mask_shown_on_make,
+            "copyNaming": copy_naming_index(self.copy_naming),
         })
     }
 
@@ -206,6 +243,9 @@ impl Prefs {
         if let Some(on) = m.get("maskShownOnMake").and_then(Value::as_bool) {
             p.mask_shown_on_make = on;
         }
+        if let Some(i) = m.get("copyNaming").and_then(Value::as_u64).filter(|i| *i < COPY_NAMINGS.len() as u64) {
+            p.copy_naming = copy_naming(i as usize);
+        }
         p
     }
 }
@@ -224,6 +264,7 @@ mod tests {
         assert!(!p.double_press_finish);
         assert_eq!((p.vertical_gutter, p.horizontal_gutter), (20.0, 50.0));
         assert_eq!((p.mask_colour, p.mask_opacity, p.mask_shown_on_make), (0x0000FF, 30, false));
+        assert_eq!((p.copy_naming, COPY_NAMINGS[0]), (CopyNaming::Copy, "\"  \" Copy"));
         let shown: Vec<String> = p.zoom_steps.iter().rev().map(|z| zoom_label(*z)).collect();
         assert_eq!(shown.first().map(String::as_str), Some("3200.00%"));
         assert_eq!(shown.get(7).map(String::as_str), Some("66.67%"));
@@ -245,8 +286,11 @@ mod tests {
             mask_colour: 0xFF8000,
             mask_opacity: 0,
             mask_shown_on_make: true,
+            copy_naming: CopyNaming::Number,
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
+        let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };
+        assert_eq!(Prefs::from_json(&keep.to_json()), keep);
         let low = Prefs { png_level: PngLevel::Low, ..Prefs::default() };
         assert_eq!(Prefs::from_json(&low.to_json()).png_level, PngLevel::Low);
         assert_eq!(Prefs::from_json(&json!({ "pngLevel": 7 })).png_level, PngLevel::Mid);
@@ -262,6 +306,7 @@ mod tests {
         assert_eq!((g.vertical_gutter, g.horizontal_gutter), (1000.0, 0.0));
         let m = Prefs::from_json(&json!({ "maskColour": 0x1_000000, "maskOpacity": 400 }));
         assert_eq!((m.mask_colour, m.mask_opacity), (0x0000FF, 100));
+        assert_eq!(Prefs::from_json(&json!({ "copyNaming": 9 })).copy_naming, CopyNaming::Copy);
     }
 
     #[test]
