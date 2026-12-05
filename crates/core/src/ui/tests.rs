@@ -3574,3 +3574,65 @@ fn advanced_settings_edits_the_gradient_tools_nodes_in_edit_gradient() {
     let g = d(&r).tool.expect("the tool's").g;
     assert!(matches!(g.nodes[0].colour, NodeColour::Own(c) if c.rgb_hex() == r.e.sub_colour().rgb_hex()));
 }
+
+#[test]
+fn specified_color_takes_the_colour_settings_dialog_and_the_eyedropper() {
+    use super::dialog::ColourTarget;
+    use craftstudiopaint_engine::optools::NodeColour;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Gradient");
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    r.frame();
+    r.click(Hit::Act(Action::GradientOpen));
+    r.click(Hit::Act(Action::GradientEdit));
+    let d = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::Adjust(a)) if a.tool.is_some() => a.as_ref().clone(),
+        _ => panic!("not Edit gradient"),
+    };
+    // the swatch: the colour settings dialog on the node's colour (the first node's: the main one)
+    r.click(Hit::Act(Action::MapSpecify));
+    let Some(Dialog::ColourPick(c)) = r.ui.dialog.clone() else { panic!("no colour settings") };
+    assert_eq!((c.target, c.start), (ColourTarget::GradientNode, r.e.colour().rgb_hex()));
+    // Cancel: Edit gradient again, the node as it was
+    r.click(Hit::Act(Action::DialogCancel));
+    assert_eq!(d(&r).node_kinds, vec![0, 2]);
+    // OK: the node takes the colour as its own
+    r.click(Hit::Act(Action::MapSpecify));
+    if let Some(Dialog::ColourPick(c)) = r.ui.dialog.as_mut() {
+        c.set_rgb(0x3366CC);
+    }
+    r.click(Hit::Act(Action::DialogOk));
+    let g = d(&r).tool.expect("the tool's").g;
+    assert_eq!((d(&r).node_kinds, d(&r).map_shown()), (vec![2, 2], 0x3366CC));
+    assert!(matches!(g.nodes[0].colour, NodeColour::Own(c) if c.rgb_hex() == 0x3366CC));
+    // the eyedropper: lit, then a press on the canvas outside the dialog gives the node the
+    // colour there (white paper), and it is off again
+    r.click(Hit::Act(Action::MapDropper));
+    assert!(d(&r).dropper);
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area);
+    let canvas = r.e.to_screen().apply(Vec2::new(20.0, 20.0));
+    let density = r.ui.density;
+    let (x, y) = (canvas.x / density, canvas.y / density);
+    assert!(!dialog.contains(x, y), "the point is outside the dialog");
+    r.click_at(x, y);
+    assert_eq!((d(&r).map_shown(), d(&r).dropper), (0xFFFFFF, false));
+    // a press on the dialog's own body with it on takes nothing
+    r.click(Hit::Act(Action::MapDropper));
+    r.click_at(dialog.x + 40.0, dialog.bottom() - 6.0);
+    assert!(d(&r).dropper && d(&r).map_shown() == 0xFFFFFF);
+    // the layer's gradient map: Specified color keeps the node's colour, the swatch sets its own
+    r.click(Hit::Act(Action::DialogCancel));
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(adjust::AdjustKind::GradientMap));
+    let Some(Dialog::Adjust(a)) = r.ui.dialog.clone() else { panic!("no gradient map") };
+    let shown = a.map_shown();
+    r.click(Hit::Act(Action::MapColour(2)));
+    let Some(Dialog::Adjust(a)) = r.ui.dialog.clone() else { panic!("no gradient map") };
+    assert_eq!((a.map_shown(), a.node_kinds[0]), (shown, 2));
+    r.click(Hit::Act(Action::MapSpecify));
+    if let Some(Dialog::ColourPick(c)) = r.ui.dialog.as_mut() {
+        c.set_rgb(0x123456);
+    }
+    r.click(Hit::Act(Action::DialogOk));
+    let Some(Dialog::Adjust(a)) = r.ui.dialog.clone() else { panic!("no gradient map") };
+    assert_eq!((a.map_shown(), a.map.stops[0].1), (0x123456, [0x12, 0x34, 0x56]));
+}

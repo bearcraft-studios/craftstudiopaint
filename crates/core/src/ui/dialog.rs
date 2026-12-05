@@ -218,6 +218,8 @@ pub enum ColourTarget {
     IconColour,
     /// Preferences › Layer/Frame › Mask's area colour.
     MaskArea,
+    /// The gradient map's (or Edit gradient's) node worked on: its Specified color.
+    GradientNode,
 }
 
 /// The colour settings dialog's colour (measured: a square and a hue bar, the colour's numbers as

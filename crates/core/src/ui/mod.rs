@@ -2376,8 +2376,8 @@ impl Ui {
                 self.adjust_preview(e);
             }
             Action::MapNode(_) | Action::MapFlip | Action::MapDelete | Action::MapPreset(_) | Action::MapColour(_) => {
-                // the node's colour: the main or sub drawing colour as they are (its own colour
-                // takes the main one: ours has no colour dialog)
+                // the node's colour: the main or sub drawing colour as they are, or the one it
+                // shows as its own
                 let colour = |c: Rgba| {
                     let h = c.rgb_hex();
                     [(h >> 16) as u8, (h >> 8) as u8, h as u8]
@@ -2394,6 +2394,23 @@ impl Ui {
                     }
                 }
                 self.adjust_preview(e);
+            }
+            Action::MapSpecify => {
+                // Specified color's swatch: the colour settings dialog on the node's colour, the
+                // gradient's dialog shown again when it closes
+                if let Some(Dialog::Adjust(d)) = self.dialog.take() {
+                    let start = d.map_shown();
+                    self.dialog = Some(Dialog::ColourPick(Box::new(dialog::ColourPick::new(
+                        start,
+                        ColourTarget::GradientNode,
+                        Some(Box::new(Dialog::Adjust(d))),
+                    ))));
+                }
+            }
+            Action::MapDropper => {
+                if let Some(Dialog::Adjust(d)) = self.dialog.as_mut() {
+                    d.dropper = !d.dropper;
+                }
             }
             Action::GradientOpen => self.bar_open = !self.bar_open,
             Action::GradientFlip => {
@@ -2622,6 +2639,14 @@ impl Ui {
                         t.colour = Some(c.colour);
                     }
                     self.dialog = Some(back);
+                }
+                (ColourTarget::GradientNode, Some(back)) => {
+                    let mut back = *back;
+                    if let Dialog::Adjust(d) = &mut back {
+                        d.map_specify(c.colour);
+                    }
+                    self.dialog = Some(back);
+                    self.adjust_preview(e);
                 }
                 (ColourTarget::MaskArea, Some(back)) => {
                     let mut back = *back;
@@ -3459,11 +3484,26 @@ impl Ui {
                 // the eyedropper: the canvas's colour under the press, then it is off again
                 let d = self.density;
                 let under = e.colour_under(Vec2::new(x * d, y * d));
-                if let Some(Dialog::ColourPick(c)) = self.dialog.as_mut() {
-                    if let Some(rgb) = under {
-                        c.set_rgb(rgb);
+                let mut preview = false;
+                match self.dialog.as_mut() {
+                    Some(Dialog::ColourPick(c)) => {
+                        if let Some(rgb) = under {
+                            c.set_rgb(rgb);
+                        }
+                        c.dropper = false;
                     }
-                    c.dropper = false;
+                    // the gradient map's: the node worked on takes it as its own
+                    Some(Dialog::Adjust(d)) => {
+                        if let Some(rgb) = under {
+                            d.map_specify(rgb);
+                        }
+                        d.dropper = false;
+                        preview = true;
+                    }
+                    _ => {}
+                }
+                if preview {
+                    self.adjust_preview(e);
                 }
                 self.press = None;
             }

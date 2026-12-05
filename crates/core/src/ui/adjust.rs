@@ -261,6 +261,9 @@ pub struct AdjustDialog {
     /// The gradient tool's nodes, when the dialog is its Edit gradient (opened from its bar's
     /// Advanced Settings...): the map and node kinds then only show them.
     pub tool: Option<Box<ToolGradient>>,
+    /// The gradient map's eyedropper on: the next press outside the dialog gives the node worked
+    /// on the colour there.
+    pub dropper: bool,
 }
 
 /// The gradient tool's settings worked on in Edit gradient, and the drawing colours its nodes
@@ -317,6 +320,7 @@ impl AdjustDialog {
             at,
             sources: None,
             tool: None,
+            dropper: false,
         }
     }
 
@@ -545,7 +549,30 @@ impl AdjustDialog {
         self.node = 0;
     }
 
-    /// The node worked on takes colour `c`, being of `kind` (main, sub, its own).
+    /// The colour the node worked on shows, `0xRRGGBB`.
+    pub fn map_shown(&self) -> u32 {
+        self.map_stop().map_or(0, |(_, c)| u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]))
+    }
+
+    /// The node worked on takes `hex` as a colour of its own (Specified color: from the colour
+    /// settings dialog or the eyedropper).
+    pub fn map_specify(&mut self, hex: u32) {
+        if let Some(t) = self.tool.as_deref_mut() {
+            if let Some(n) = t.g.nodes.get_mut(t.g.node) {
+                n.colour = NodeColour::Own(Rgba::from_rgb_hex(hex & 0xFF_FFFF));
+            }
+            return self.sync_tool();
+        }
+        if let Some(s) = self.map.stops.get_mut(self.node) {
+            s.1 = [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
+        }
+        if let Some(k) = self.node_kinds.get_mut(self.node) {
+            *k = 2;
+        }
+    }
+
+    /// The node worked on takes colour `c`, being of `kind` (main, sub, its own: Specified color
+    /// keeps the colour it shows, `c` left unused).
     pub fn map_colour(&mut self, kind: u8, c: [u8; 3]) {
         if let Some(t) = self.tool.as_deref_mut() {
             // Specified color keeps the colour the node shows
@@ -558,7 +585,9 @@ impl AdjustDialog {
             }
             return self.sync_tool();
         }
-        if let Some(s) = self.map.stops.get_mut(self.node) {
+        if let Some(s) = self.map.stops.get_mut(self.node)
+            && kind < 2
+        {
             s.1 = c;
         }
         if let Some(k) = self.node_kinds.get_mut(self.node) {
@@ -876,8 +905,10 @@ impl AdjustDialog {
 
     /// Draws the dialog over `area` (everything else held), placed in it (see [`AdjustDialog::rect`]).
     pub fn draw(&self, out: &mut Out, area: R, th: &Theme, field: Option<FieldId>) {
-        out.hit(area, Hit::Block);
+        // with the gradient map's eyedropper on, a press outside the dialog takes the colour there
+        out.hit(area, if self.dropper { Hit::PickScreen } else { Hit::Block });
         let r = self.rect(area);
+        out.hit(r, Hit::Block);
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
         out.rect(r, th.header);
         let (title, _) = r.split_top(24.0);
@@ -1064,10 +1095,16 @@ impl AdjustDialog {
         }
         let swatch = at(551.0, 362.0, 119.0, 36.0);
         out.rect(swatch, th.button_rim);
-        let c = self.map_stop().map_or([0; 3], |s| s.1);
-        out.rect(swatch.inset(2.0), u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]));
-        out.hit(swatch, Hit::Act(Action::MapColour(2)));
-        out.icon(at(678.0, 362.0, 38.0, 36.0), Icon::ToolEyedropper, 14.0, th.icon_disabled);
+        out.rect(swatch.inset(2.0), self.map_shown());
+        // the swatch opens the colour settings dialog on the node's colour; the eyedropper (lit
+        // while on) takes the next press's colour outside the dialog
+        out.hit(swatch, Hit::Act(Action::MapSpecify));
+        let dropper = at(678.0, 362.0, 38.0, 36.0);
+        if self.dropper {
+            out.rect(dropper, th.segment_chosen);
+        }
+        out.icon(dropper, Icon::ToolEyedropper, 14.0, th.icon);
+        out.hit(dropper, Hit::Act(Action::MapDropper));
         // the mixing rate curve: not built (greyed)
         let check = at(395.0, 410.0, 21.0, 21.0);
         out.rect(check, th.field);

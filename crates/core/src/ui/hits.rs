@@ -175,6 +175,10 @@ pub enum Action {
     MapDelete,
     MapPreset(u8),
     MapColour(u8),
+    /// The gradient map's Specified color: its swatch (the colour settings dialog on the node's
+    /// colour) and its eyedropper (the next press outside the dialog gives the node its colour).
+    MapSpecify,
+    MapDropper,
     /// The chosen layer's border takes the main colour.
     BorderMainColour,
     /// The gradient tool's bar: its (+) opening the buttons under it (or closing them), Flip, and
