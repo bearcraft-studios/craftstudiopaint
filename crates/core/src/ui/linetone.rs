@@ -35,6 +35,8 @@ pub const ANGLE: u8 = 3;
 pub const FREQUENCY: u8 = 4;
 /// The three tone densities' fields, darkest band first.
 pub const DENSITY: u8 = 5;
+/// The split carets under the posterization bar (a drag along them).
+pub const SPLITS: u8 = 8;
 
 /// The tone types the Type list offers.
 pub const TYPES: [&str; 2] = ["Circle", "Line"];
@@ -47,11 +49,13 @@ pub struct LinesTones {
     pub tone_page: bool,
     /// Measured: off at first.
     pub preview: bool,
+    /// The split caret being dragged.
+    pub grab: Option<usize>,
 }
 
 impl LinesTones {
     pub fn new(s: LineTone) -> LinesTones {
-        LinesTones { s, tone_page: false, preview: false }
+        LinesTones { s, tone_page: false, preview: false, grab: None }
     }
 
     /// Number `i`'s range.
@@ -115,8 +119,37 @@ impl LinesTones {
 
     /// Slider `i` dragged to `t` (0..1 along it).
     pub fn slide(&mut self, i: u8, t: f32) {
+        if i == SPLITS {
+            self.drag_split(t);
+            return;
+        }
         let (lo, hi) = Self::range(i);
         self.set(i, lo + t.clamp(0.0, 1.0) * (hi - lo));
+    }
+
+    /// The split carets pressed or dragged at `t` (0..1 along the bar): the caret nearest the
+    /// press is taken (of two at one place, the one on the side pressed) and follows, kept
+    /// between its neighbours (ours: the reference's drag isn't measured).
+    pub fn drag_split(&mut self, t: f32) {
+        if !t.is_finite() {
+            return;
+        }
+        let v = (t.clamp(0.0, 1.0) * 256.0).round().min(255.0) as u8;
+        let splits = &mut self.s.splits;
+        let k = *self.grab.get_or_insert_with(|| {
+            (0..splits.len())
+                .min_by_key(|k| {
+                    let at = splits.get(*k).copied().unwrap_or(0);
+                    let side = if v > at { -(*k as i32) } else { *k as i32 };
+                    ((i32::from(at) - i32::from(v)).abs(), side)
+                })
+                .unwrap_or(0)
+        });
+        let lo = k.checked_sub(1).and_then(|j| splits.get(j)).copied().unwrap_or(0);
+        let hi = splits.get(k + 1).copied().unwrap_or(255);
+        if let Some(s) = splits.get_mut(k) {
+            *s = v.clamp(lo, hi);
+        }
     }
 
     /// Number `i`'s spin arrows: a step up or down (a tenth for the frequency).
@@ -315,6 +348,8 @@ impl Page<'_> {
             }
             x0 = x1;
         }
+        // the carets' strip: a press takes the nearest caret, a drag moves it along the bar
+        self.out.hit(R::new(bar.x, bar.bottom(), bar.w, 14.0), Hit::Slider(SliderId::LineTone(SPLITS)));
     }
 
     /// The Lines page: Mode, Extract lines (thickness, strength, the four directions) and
@@ -417,5 +452,28 @@ mod tests {
         d.toggle(TAB_LINES);
         d.toggle(MODE_GRAY);
         assert!(!d.tone_page && !d.s.monochrome);
+    }
+
+    #[test]
+    fn a_split_caret_follows_the_drag_between_its_neighbours() {
+        let mut d = LinesTones::new(LineTone::default());
+        // a press near 128 takes the middle caret; the drag can't pass its neighbours
+        d.slide(SPLITS, 140.0 / 256.0);
+        assert_eq!((d.grab, d.s.splits), (Some(1), [64, 140, 192]));
+        d.slide(SPLITS, 1.0);
+        assert_eq!(d.s.splits, [64, 192, 192]);
+        d.slide(SPLITS, 0.0);
+        assert_eq!(d.s.splits, [64, 64, 192]);
+        // let go, two carets at one place: the side pressed picks which one moves
+        d.grab = None;
+        d.slide(SPLITS, 70.0 / 256.0);
+        assert_eq!((d.grab, d.s.splits), (Some(1), [64, 70, 192]));
+        d.grab = None;
+        d.slide(SPLITS, 2.0);
+        assert_eq!((d.grab, d.s.splits), (Some(2), [64, 70, 255]));
+        d.slide(SPLITS, f32::NAN);
+        assert_eq!(d.s.splits, [64, 70, 255]);
+        // the bands follow the moved splits
+        assert_eq!([d.s.band(69), d.s.band(70), d.s.band(254)], [1, 2, 2]);
     }
 }

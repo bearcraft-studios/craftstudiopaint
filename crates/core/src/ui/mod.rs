@@ -3768,8 +3768,10 @@ impl Ui {
     /// A slider let go.
     fn drag_done(&mut self, _e: &mut Editor) {
         self.bar_grab = None;
-        if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
-            a.grab = None;
+        match self.dialog.as_mut() {
+            Some(Dialog::Adjust(a)) => a.grab = None,
+            Some(Dialog::LinesTones(d)) => d.grab = None,
+            _ => {}
         }
     }
 

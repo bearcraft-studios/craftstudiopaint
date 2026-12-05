@@ -3748,3 +3748,24 @@ fn convert_to_lines_and_tones_opens_on_the_lines_page_and_keeps_what_ok_left() {
     r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none() && r.e.document().layers.len() == count);
 }
+
+#[test]
+fn a_drag_along_the_split_carets_moves_the_nearest_one_on_either_page() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    let splits = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::LinesTones(l)) => (l.s.splits, l.grab),
+        _ => panic!("the dialog"),
+    };
+    let strip = r.rect(Hit::Slider(SliderId::LineTone(linetone::SPLITS)));
+    let y = strip.y + strip.h * 0.5;
+    // the Lines page: the middle caret (128) taken and dragged to 160, let go
+    r.drag((strip.x + strip.w * 0.5, y), (strip.x + strip.w * 0.625, y));
+    assert_eq!(splits(&r), ([64, 160, 192], None));
+    // the Tone page's bar works the same splits: the first caret to 32
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::TAB_TONE)));
+    let strip = r.rect(Hit::Slider(SliderId::LineTone(linetone::SPLITS)));
+    let y = strip.y + strip.h * 0.5;
+    r.drag((strip.x + strip.w * 0.25, y), (strip.x + strip.w * 0.125, y));
+    assert_eq!(splits(&r), ([32, 160, 192], None));
+}
