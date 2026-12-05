@@ -67,6 +67,10 @@ pub enum Filter {
         scale: f32,
         at_least_one: bool,
     },
+    /// Blocks `size` pixels across and down from the top left corner, each the mean of its pixels.
+    Mosaic {
+        size: f32,
+    },
 }
 
 impl Filter {
@@ -82,6 +86,7 @@ impl Filter {
             Filter::SharpenMore => "Sharpen more",
             Filter::Unsharp { .. } => "Unsharp mask",
             Filter::LineWidth { .. } => "Adjust line width",
+            Filter::Mosaic { .. } => "Mosaic",
         }
     }
 
@@ -117,6 +122,7 @@ impl Filter {
             Filter::LineWidth { thicken, scale, at_least_one } => {
                 img.line_width(*thicken, (scale.clamp(0.0, 100.0) / 2.0).ceil() as usize, *at_least_one)
             }
+            Filter::Mosaic { size } => img.mosaic(size.clamp(1.0, 1000.0).round() as usize),
         };
         let mut r = src.clone();
         for y in 0..h {
@@ -157,6 +163,39 @@ impl Image {
         let x = x.clamp(0, self.w as isize - 1) as usize;
         let y = y.clamp(0, self.h as isize - 1) as usize;
         f32::from(self.px.get((y * self.w + x) * 4 + c).copied().unwrap_or(0))
+    }
+
+    /// Blocks `size` pixels across and down from the top left corner, each the mean of its pixels
+    /// (premultiplied, so a clear pixel adds no colour; a block cut by the edge is of what is there).
+    fn mosaic(&self, size: usize) -> Vec<u8> {
+        let mut out = self.px.clone();
+        if size < 2 {
+            return out;
+        }
+        for top in (0..self.h).step_by(size) {
+            for left in (0..self.w).step_by(size) {
+                let (right, bottom) = ((left + size).min(self.w), (top + size).min(self.h));
+                let mut sum = [0u64; 4];
+                for y in top..bottom {
+                    let row = self.px.get((y * self.w + left) * 4..(y * self.w + right) * 4).unwrap_or(&[]);
+                    for p in row.as_chunks::<4>().0 {
+                        for (s, v) in sum.iter_mut().zip(p) {
+                            *s += u64::from(*v);
+                        }
+                    }
+                }
+                let n = (((right - left) * (bottom - top)) as u64).max(1);
+                let mean = sum.map(|s| ((s + n / 2) / n) as u8);
+                for y in top..bottom {
+                    if let Some(row) = out.get_mut((y * self.w + left) * 4..(y * self.w + right) * 4) {
+                        for p in row.as_chunks_mut::<4>().0 {
+                            *p = mean;
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Bilinear sample at (x, y) (pixel centres at whole numbers).
@@ -572,6 +611,36 @@ mod tests {
         assert_eq!(span(&thin(5.0)), (Some(13), Some(16)));
         // an opaque picture doesn't change
         assert_eq!(Filter::LineWidth { thicken: true, scale: 4.0, at_least_one: false }.apply(&probe(), None), probe());
+    }
+
+    #[test]
+    fn mosaic_blocks_take_their_mean() {
+        // a ramp of opaque greys, 10 a column
+        let mut r = Raster::new(8, 4);
+        for y in 0..4 {
+            for x in 0..8u8 {
+                r.set_pixel(u32::from(x), y, [x * 10, x * 10, x * 10, 255]);
+            }
+        }
+        // blocks of 4: (0 + 10 + 20 + 30) / 4 and (40 + 50 + 60 + 70) / 4, on every row
+        let m = Filter::Mosaic { size: 4.0 }.apply(&r, None);
+        assert_eq!(row(&m, 0, 0..8), [15, 15, 15, 15, 55, 55, 55, 55]);
+        assert_eq!(row(&m, 3, 0..8), [15, 15, 15, 15, 55, 55, 55, 55]);
+        assert_eq!(m.pixel(5, 2), [55, 55, 55, 255]);
+        // blocks of 3: the last is cut by the edge, the mean of its two columns
+        let m = Filter::Mosaic { size: 3.0 }.apply(&r, None);
+        assert_eq!(row(&m, 1, 0..8), [10, 10, 10, 40, 40, 40, 65, 65]);
+        // a pixel a block changes nothing; a block past the picture is its whole mean (35)
+        assert_eq!(row(&Filter::Mosaic { size: 1.0 }.apply(&r, None), 2, 0..8), row(&r, 2, 0..8));
+        assert_eq!(row(&Filter::Mosaic { size: 1000.0 }.apply(&r, None), 2, 0..8), [35; 8]);
+        // half the block clear: half as opaque, its colour kept (a premultiplied mean)
+        let mut r = Raster::new(2, 2);
+        r.set_pixel(0, 0, [200, 0, 0, 255]);
+        r.set_pixel(0, 1, [200, 0, 0, 255]);
+        let m = Filter::Mosaic { size: 2.0 }.apply(&r, None);
+        assert_eq!(m.pixel(1, 1), [100, 0, 0, 128]);
+        assert_eq!(m.pixel(0, 0), [100, 0, 0, 128]);
+        assert_eq!(Filter::Mosaic { size: 2.0 }.name(), "Mosaic");
     }
 
     #[test]

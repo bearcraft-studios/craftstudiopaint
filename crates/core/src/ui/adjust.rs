@@ -43,6 +43,7 @@ pub enum AdjustKind {
     LineWidth,
     UnsharpMask,
     ColorMatch,
+    Mosaic,
 }
 
 impl AdjustKind {
@@ -80,6 +81,7 @@ impl AdjustKind {
             AdjustKind::LineWidth => "Adjust line width",
             AdjustKind::UnsharpMask => "Unsharp mask",
             AdjustKind::ColorMatch => "Color Match",
+            AdjustKind::Mosaic => "Mosaic",
         }
     }
 
@@ -103,6 +105,8 @@ impl AdjustKind {
             AdjustKind::UnsharpMask => px(570.0, 288.0),
             // measured: 729 × 547 px
             AdjustKind::ColorMatch => px(729.0, 547.0),
+            // ours (not measured): the size of the filters' dialogs with one number
+            AdjustKind::Mosaic => px(906.0, 159.0),
             _ => px(456.0, 159.0),
         }
     }
@@ -150,6 +154,8 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     ];
     // measured: Intensity 100
     const MATCH: [Number; 1] = [num("Intensity:", 0.0, 100.0, 100.0, 0)];
+    // ours (not measured): the blocks' side in pixels
+    const MOSAIC: [Number; 1] = [num("Block size:", 1.0, 1000.0, 20.0, 0)];
     match kind {
         AdjustKind::ColorMatch => &MATCH,
         AdjustKind::GradientMap => &MAP,
@@ -162,6 +168,7 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         AdjustKind::Radial => &RADIAL,
         AdjustKind::LineWidth => &WIDTH,
         AdjustKind::UnsharpMask => &UNSHARP,
+        AdjustKind::Mosaic => &MOSAIC,
         _ => &[],
     }
 }
@@ -695,6 +702,7 @@ impl AdjustDialog {
             AdjustKind::UnsharpMask => {
                 Change::Filter(Filter::Unsharp { radius: v(0), strength: v(1), threshold: v(2) })
             }
+            AdjustKind::Mosaic => Change::Filter(Filter::Mosaic { size: v(0) }),
         }
     }
 
@@ -1362,6 +1370,19 @@ mod tests {
         );
         let g = AdjustDialog::new(AdjustKind::Gaussian, (0.0, 0.0), None);
         assert_eq!(g.field(0), "6.00");
+        // the mosaic's one number: blocks of 20 px at first, 1 to 1000, in the filters' dialog
+        let mut m = AdjustDialog::new(AdjustKind::Mosaic, (0.0, 0.0), None);
+        assert_eq!((AdjustKind::Mosaic.title(), AdjustKind::Mosaic.has_dialog()), ("Mosaic", true));
+        assert_eq!(
+            numbers(AdjustKind::Mosaic).iter().map(|n| (n.label, n.min, n.max)).collect::<Vec<_>>(),
+            [("Block size:", 1.0, 1000.0)]
+        );
+        assert_eq!(m.field(0), "20");
+        assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 20.0 }));
+        m.set(0, 5000.0);
+        assert_eq!(m.field(0), "1000");
+        assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 1000.0 }));
+        assert_eq!(AdjustKind::Mosaic.size(), AdjustKind::Gaussian.size());
         let p = AdjustDialog::new(AdjustKind::Posterize, (0.0, 0.0), None);
         assert_eq!(p.field(0), "8");
         let mut b = AdjustDialog::new(AdjustKind::Binarize, (0.0, 0.0), None);

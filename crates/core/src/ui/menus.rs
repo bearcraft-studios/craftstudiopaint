@@ -668,7 +668,8 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
                 vec![item("Adjust line width...", "", Action::Adjust(AdjustKind::LineWidth), adjustable)],
             ),
             off_sub("Distort"),
-            off_sub("Effect"),
+            // measured: Mosaic... in the Effect group (its other filters not built, left out)
+            sub("Effect", vec![item("Mosaic...", "", Action::Adjust(AdjustKind::Mosaic), adjustable)]),
             off_sub("Render"),
             sub(
                 "Sharpen",
@@ -858,6 +859,9 @@ mod tests {
             ["Quick Filters", "Quick Effects", "Blur", "Correction(L)", "Distort", "Effect", "Render", "Sharpen"]
         );
         assert!(filter.iter().filter(|i| i.label == "Blur" || i.label == "Sharpen").all(|i| i.enabled));
+        let effect = filter.iter().find(|i| i.label == "Effect").expect("effect");
+        assert!(effect.enabled && effect.sub.iter().all(|i| i.enabled));
+        assert_eq!(effect.sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Mosaic..."]);
         // the Select menu: nothing selected yet, so nothing to let go or grow
         let select = items(5, &e, LayoutKind::Desktop, true, &FileInfo::default());
         let labels: Vec<&str> = select.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
