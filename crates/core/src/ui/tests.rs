@@ -3721,14 +3721,15 @@ fn convert_to_lines_and_tones_opens_on_the_lines_page_and_keeps_what_ok_left() {
     let Some(d) = r.ui.dialog.clone() else { panic!("the dialog") };
     assert_eq!((d.title(), d.size()), ("Convert to lines and tones", (811.0 / 1.5, 975.0 / 1.5)));
     assert!(matches!(&d, Dialog::LinesTones(l) if !l.tone_page && !l.preview));
-    // measured places (px at 150 % from its top left): the Tone tab, Monochrome, the up arrow
+    // measured places (px at 150 % from its top left): the Tone tab, the up arrow, Monochrome
+    // (which takes the arrows' place)
     let rect = d.rect_in(r.ui.area);
     let p = 1.0 / 1.5;
     r.click_at(rect.x + 330.0 * p, rect.y + 152.0 * p);
     assert!(matches!(&r.ui.dialog, Some(Dialog::LinesTones(l)) if l.tone_page));
     r.click(Hit::Toggle(ToggleId::LineTone(linetone::TAB_LINES)));
-    r.click_at(rect.x + 480.0 * p, rect.y + 254.0 * p);
     r.click_at(rect.x + 352.0 * p, rect.y + 420.0 * p);
+    r.click_at(rect.x + 480.0 * p, rect.y + 254.0 * p);
     let layer = r.e.layer();
     r.click(Hit::Act(Action::DialogOk));
     assert!(r.ui.dialog.is_none());

@@ -37,6 +37,9 @@ pub const FREQUENCY: u8 = 4;
 pub const DENSITY: u8 = 5;
 /// The split carets under the posterization bar (a drag along them).
 pub const SPLITS: u8 = 8;
+/// Monochrome mode's Line density and Remove fragments (0..10, two decimals).
+pub const LINE_DENSITY: u8 = 9;
+pub const FRAGMENTS: u8 = 10;
 
 /// The tone types the Type list offers.
 pub const TYPES: [&str; 2] = ["Circle", "Line"];
@@ -63,6 +66,7 @@ impl LinesTones {
         match i {
             THICKNESS => (0.0, f32::from(THICKNESS_MAX)),
             STRENGTH | THRESHOLD => (0.0, 255.0),
+            LINE_DENSITY | FRAGMENTS => (0.0, 10.0),
             ANGLE => (0.0, 360.0),
             FREQUENCY => FREQUENCY_RANGE,
             _ => (0.0, 100.0),
@@ -76,6 +80,8 @@ impl LinesTones {
             THICKNESS => f32::from(s.thickness),
             STRENGTH => f32::from(s.strength),
             THRESHOLD => f32::from(s.black_threshold),
+            LINE_DENSITY => s.line_density,
+            FRAGMENTS => s.fragments,
             ANGLE => s.angle,
             FREQUENCY => s.frequency,
             _ => s.densities.get(usize::from(i.saturating_sub(DENSITY))).map_or(0.0, |d| f32::from(*d)),
@@ -95,6 +101,8 @@ impl LinesTones {
             THICKNESS => s.thickness = whole,
             STRENGTH => s.strength = whole,
             THRESHOLD => s.black_threshold = whole,
+            LINE_DENSITY => s.line_density = (v * 100.0).round() / 100.0,
+            FRAGMENTS => s.fragments = (v * 100.0).round() / 100.0,
             ANGLE => s.angle = v.round(),
             FREQUENCY => s.frequency = (v * 10.0).round() / 10.0,
             _ => {
@@ -107,7 +115,11 @@ impl LinesTones {
 
     /// Field `i`'s text.
     pub fn field(&self, i: u8) -> String {
-        if i == FREQUENCY { format!("{:.1}", self.value(i)) } else { format!("{}", self.value(i).round()) }
+        match i {
+            FREQUENCY => format!("{:.1}", self.value(i)),
+            LINE_DENSITY | FRAGMENTS => format!("{:.2}", self.value(i)),
+            _ => format!("{}", self.value(i).round()),
+        }
     }
 
     /// Field `i` typed in: a number sets it, anything else leaves it.
@@ -352,7 +364,8 @@ impl Page<'_> {
         self.out.hit(R::new(bar.x, bar.bottom(), bar.w, 14.0), Hit::Slider(SliderId::LineTone(SPLITS)));
     }
 
-    /// The Lines page: Mode, Extract lines (thickness, strength, the four directions) and
+    /// The Lines page: Mode, Extract lines (thickness; Gray: strength and the four directions;
+    /// Monochrome, measured: Line density and Remove fragments in their place) and
     /// Posterization (before extracting, black fill threshold).
     fn lines(mut self, d: &LinesTones) {
         let th = self.th;
@@ -369,6 +382,24 @@ impl Page<'_> {
         self.heading(295.0, 294.0, "Extract lines");
         self.label(326.0, "Line thickness(U):");
         self.number(d, THICKNESS, R::new(310.0, 337.0, 235.0, 13.0), 329.0, 611.0);
+        if d.s.monochrome {
+            self.label(371.0, "Line density:");
+            self.number(d, LINE_DENSITY, R::new(310.0, 383.0, 235.0, 13.0), 375.0, 611.0);
+            self.label(416.0, "Remove fragments(H):");
+            self.number(d, FRAGMENTS, R::new(310.0, 428.0, 235.0, 13.0), 419.0, 611.0);
+        } else {
+            self.directions(d);
+        }
+        self.heading(530.0, 528.0, "Posterization");
+        self.checkbox(55.0, 550.0, d.s.posterize, "Posterize before extracting", POSTERIZE);
+        self.stops(d, 574.0);
+        self.checkbox(55.0, 625.0, d.s.black_fill, "Black fill threshold", BLACK_FILL);
+        self.number(d, THRESHOLD, R::new(310.0, 648.0, 235.0, 13.0), 639.0, 611.0);
+    }
+
+    /// Gray mode's Strength and the four Direction arrows.
+    fn directions(&mut self, d: &LinesTones) {
+        let th = self.th;
         self.label(371.0, "Strength:");
         self.number(d, STRENGTH, R::new(310.0, 383.0, 235.0, 13.0), 375.0, 611.0);
         self.label(415.0, "Direction:");
@@ -385,11 +416,6 @@ impl Page<'_> {
             self.out.icon(b, icon, 12.0, th.icon);
             self.out.hit(b, toggle_hit(DIRECTION + k as u8));
         }
-        self.heading(530.0, 528.0, "Posterization");
-        self.checkbox(55.0, 550.0, d.s.posterize, "Posterize before extracting", POSTERIZE);
-        self.stops(d, 574.0);
-        self.checkbox(55.0, 625.0, d.s.black_fill, "Black fill threshold", BLACK_FILL);
-        self.number(d, THRESHOLD, R::new(310.0, 648.0, 235.0, 13.0), 639.0, 611.0);
     }
 
     /// The Tone page: Tone settings (posterization, grayscale, type, angle, frequency).
@@ -420,6 +446,19 @@ impl Page<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monochrome_takes_line_density_and_remove_fragments_to_two_places() {
+        // measured: 2.00 and 6.00 at first, 10.00 the most of both
+        let mut d = LinesTones::new(LineTone::default());
+        assert_eq!((d.field(LINE_DENSITY), d.field(FRAGMENTS)), ("2.00".into(), "6.00".into()));
+        d.type_in(LINE_DENSITY, "999");
+        d.type_in(FRAGMENTS, "3.456");
+        assert_eq!((d.field(LINE_DENSITY), d.field(FRAGMENTS)), ("10.00".into(), "3.46".into()));
+        assert_eq!((d.s.line_density, d.s.fragments), (10.0, 3.46));
+        d.type_in(FRAGMENTS, "-4");
+        assert_eq!(d.s.fragments, 0.0);
+    }
 
     #[test]
     fn lines_and_tones_dialog_keeps_its_numbers_in_range_and_flips_its_toggles() {
