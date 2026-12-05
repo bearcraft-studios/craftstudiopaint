@@ -31,9 +31,17 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// The window's screen, on the graphics backend this start begins from or the first after it
+    /// that can be made (`craftstudiopaint_core::gpu_start`).
     pub fn new(window: Arc<Window>, display: &OwnedDisplayHandle) -> Result<Screen, String> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone())));
+        craftstudiopaint_core::gpu_start::start(|backends| Screen::on(Arc::clone(&window), display, backends))
+    }
+
+    /// The window's screen on one of `backends`.
+    fn on(window: Arc<Window>, display: &OwnedDisplayHandle, backends: wgpu::Backends) -> Result<Screen, String> {
+        let mut instance = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()));
+        instance.backends = backends;
+        let instance = wgpu::Instance::new(instance);
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -43,7 +51,7 @@ impl Screen {
         }))
         .map_err(|e| format!("no GPU: {e}"))?;
         let info = adapter.get_info();
-        log::info!("GPU: {} ({:?})", info.name, info.backend);
+        log::info!("GPU: {} ({:?}), driver {} {}", info.name, info.backend, info.driver, info.driver_info);
         let (device, queue) = pollster::block_on(
             adapter.request_device(&wgpu::DeviceDescriptor { label: Some("craftstudiopaint"), ..Default::default() }),
         )
@@ -148,6 +156,7 @@ impl Screen {
         queue.submit([canvas].into_iter().chain(uploads).chain([encoder.finish()]));
         self.window.pre_present_notify();
         queue.present(frame);
+        craftstudiopaint_core::gpu_start::drew();
         session.frame_shown();
     }
 }

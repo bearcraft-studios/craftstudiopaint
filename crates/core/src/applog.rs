@@ -279,6 +279,10 @@ pub fn share_log_failed() -> String {
 /// focus): the log says so (a run that ends after this ended as the system may end it).
 #[uniffi::export]
 pub fn log_app_in_background() {
+    // (the desktop's window only loses the focus: the system doesn't end it for that)
+    if cfg!(target_os = "android") {
+        crate::gpu_start::left();
+    }
     worst::tell_worst(IN_BACKGROUND);
     tell("app", IN_BACKGROUND);
     log::logger().flush();
@@ -287,6 +291,7 @@ pub fn log_app_in_background() {
 /// The app closes as it should: the log says so (the next run reads it as a run that ended well).
 #[uniffi::export]
 pub fn log_app_closed() {
+    crate::gpu_start::left();
     worst::tell_worst(CLOSED);
     tell("app", CLOSED);
     log::logger().flush();

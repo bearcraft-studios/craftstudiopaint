@@ -50,7 +50,7 @@ impl Gpu {
         }))
         .map_err(|e| format!("no GPU: {e}"))?;
         let info = adapter.get_info();
-        log::info!("GPU: {} ({:?})", info.name, info.backend);
+        log::info!("GPU: {} ({:?}), driver {} {}", info.name, info.backend, info.driver, info.driver_info);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("craftstudiopaint"),
             required_limits: adapter.limits(),

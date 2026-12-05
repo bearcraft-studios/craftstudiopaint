@@ -18,6 +18,7 @@ pub mod commands;
 pub mod detail;
 pub mod editor;
 pub mod files;
+pub mod gpu_start;
 pub mod icc;
 pub mod imports;
 pub mod layers;
