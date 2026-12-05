@@ -3463,3 +3463,42 @@ fn the_gradient_bar_adds_moves_and_drops_nodes() {
     r.drag((x_at(1.0), y), (x_at(1.0), bar.bottom() + 60.0));
     assert_eq!(nodes(&r).0.len(), 2);
 }
+
+#[test]
+fn the_gradient_bars_plus_shows_flip_and_advanced_settings() {
+    use craftstudiopaint_engine::optools::{NodeColour, OpSettings, item as op};
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_tool_named("Gradient");
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    let shape = r.rect(Hit::PropButton(op::SHAPE, 0));
+    let plus = r.rect(Hit::Act(Action::GradientOpen));
+    let bar = r.rect(Hit::Slider(SliderId::GradientBar));
+    // measured: a 17 px box left of the bar, level with it
+    assert!((plus.w - 17.0 / 1.5).abs() < 0.01 && plus.right() < bar.x);
+    assert!((plus.y + plus.h / 2.0 - (bar.y + (super::palettes::GRADIENT_ROW - 22.0) / 2.0)).abs() < 0.01);
+    assert!(!r.ui.hits.iter().any(|h| h.1 == Hit::Act(Action::GradientFlip)));
+    // pressed: two buttons 36 px tall, 41 px apart, under the bar; the rows below move down 82 px
+    r.click(Hit::Act(Action::GradientOpen));
+    let flip = r.rect(Hit::Act(Action::GradientFlip));
+    let edit = r.rect(Hit::Act(Action::GradientEdit));
+    assert!((flip.h - 24.0).abs() < 0.01 && (edit.y - flip.y - 41.0 / 1.5).abs() < 0.01);
+    assert!(flip.y > bar.y + super::palettes::GRADIENT_ROW - 22.0 && flip.x > plus.right() && flip.w == edit.w);
+    assert!((r.rect(Hit::PropButton(op::SHAPE, 0)).y - shape.y - 82.0 / 1.5).abs() < 0.01);
+    // Flip turns the gradient round: the clear white end first, the chosen node kept
+    let nodes = |r: &Rig| match r.e.tools().op() {
+        Some(OpSettings::Gradient(g)) => (g.nodes.clone(), g.node),
+        _ => panic!("no gradient tool"),
+    };
+    let (before, chosen) = nodes(&r);
+    r.click(Hit::Act(Action::GradientFlip));
+    let (after, now) = nodes(&r);
+    assert_eq!(after.len(), before.len());
+    assert!(matches!(after[0].colour, NodeColour::Own(_)) && after[0].opacity == 0.0 && after[0].at == 0.0);
+    assert!(matches!(after[1].colour, NodeColour::Main) && after[1].at == 1.0);
+    assert_eq!(now, before.len() - 1 - chosen);
+    // the (-) closes them again
+    r.click(Hit::Act(Action::GradientOpen));
+    r.frame();
+    assert!(!r.ui.hits.iter().any(|h| h.1 == Hit::Act(Action::GradientFlip)));
+    assert_eq!(r.rect(Hit::PropButton(op::SHAPE, 0)).y, shape.y);
+}

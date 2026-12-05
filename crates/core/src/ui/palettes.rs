@@ -649,6 +649,10 @@ fn gradient_colours(g: &GradientTool, e: &Editor, listed: bool) -> Vec<u32> {
 pub(crate) const GRADIENT_INSET: f32 = 6.0;
 /// How far under the bar's hit a node is dragged to take it away.
 pub(crate) const GRADIENT_OFF: f32 = 24.0;
+/// The gradient bar's row, and how much taller its (+) makes it (measured at 150 %: two 36 px
+/// buttons 41 px apart, 82 px in all).
+pub(crate) const GRADIENT_ROW: f32 = 44.0;
+pub(crate) const GRADIENT_OPEN: f32 = 82.0 / 1.5;
 
 /// A gradient drawn across `r` in slices over a checkerboard (its clear parts showing it).
 fn gradient_bar(out: &mut Out, r: R, colours: &[u32], th: &Theme) {
@@ -829,9 +833,10 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         _ if !drawing => return,
         _ => panels::property_rows(e),
     };
+    let open = if ui.bar_open { GRADIENT_OPEN } else { 0.0 };
     let height = |row: &panels::PropertyRow| match &row.control {
         Control::Slider { .. } => m.settings_slider_row,
-        Control::Gradient { .. } => 44.0,
+        Control::Gradient { .. } => GRADIENT_ROW + open,
         Control::Radio { options, .. } => options.len() as f32 * RADIO_PITCH + 8.0,
         _ => m.settings_row,
     };
@@ -1051,8 +1056,43 @@ pub(super) fn setting_row(
             }
         }
         Control::Gradient { colours, places, node_colours, chosen } => {
-            let bar = R::new(x + 26.0, top + 10.0, w - 34.0, row_h - 22.0);
+            let bar = R::new(x + 26.0, top + 10.0, w - 34.0, GRADIENT_ROW - 22.0);
             gradient_bar(out, bar, &colours, th);
+            // measured at 150 %: the (+) a 17 px box 6 px in, its sign 13 px across; pressed, a
+            // (-) with Flip and Advanced Settings... under the bar, a bracket from the box down to
+            // the second button's middle
+            let u = |px: f32| px / 1.5;
+            let mid = bar.y + bar.h / 2.0;
+            let plus = R::new(x + u(6.0), mid - u(8.5), u(17.0), u(17.0));
+            out.round(plus, th.segment, u(2.0));
+            out.outline(plus, th.segment_rim, u(1.0), u(2.0));
+            out.rect(R::new(plus.x + u(2.0), mid - u(0.5), u(13.0), u(1.0)), th.text);
+            if !ui.bar_open {
+                out.rect(R::new(plus.x + u(8.0), mid - u(6.5), u(1.0), u(13.0)), th.text);
+            }
+            if row.enabled {
+                out.hit(plus, Hit::Act(Action::GradientOpen));
+            }
+            if ui.bar_open {
+                let bx = x + u(25.0);
+                let b =
+                    |i: f32| R::new(bx, top + GRADIENT_ROW - u(1.0) + i * u(41.0), x + w - 4.0 + u(1.0) - bx, u(36.0));
+                let (flip, edit) = (b(0.0), b(1.0));
+                let line = x + u(12.0);
+                let foot = edit.y + edit.h / 2.0;
+                out.rect(R::new(line, plus.bottom(), u(1.0), foot - plus.bottom() + u(1.0)), th.divider);
+                out.rect(R::new(line, foot, u(10.0), u(1.0)), th.divider);
+                for (r, label, a) in
+                    [(flip, "Flip", Action::GradientFlip), (edit, "Advanced Settings...", Action::GradientEdit)]
+                {
+                    out.rect(r, th.segment_rim);
+                    out.rect(r.inset(u(1.0)), th.segment);
+                    out.text(r, label, TEXT, text_c, Align::Centre);
+                    if row.enabled {
+                        out.hit(r, Hit::Act(a));
+                    }
+                }
+            }
             out.outline(bar, th.segment_rim, 1.0, 0.0);
             // measured: each node's colour in a square over the bar, a wedge under it (the chosen
             // one lit)
@@ -1066,7 +1106,7 @@ pub(super) fn setting_row(
                 super::adjust::wedge(out, cx, bar.bottom() + 1.0, if i == chosen { 0xFFFFFF } else { th.icon });
             }
             if row.enabled {
-                let hit = R::new(bar.x - GRADIENT_INSET, bar.y, bar.w + 2.0 * GRADIENT_INSET, row_h - 10.0);
+                let hit = R::new(bar.x - GRADIENT_INSET, bar.y, bar.w + 2.0 * GRADIENT_INSET, GRADIENT_ROW - 10.0);
                 out.hit(hit, Hit::Slider(SliderId::GradientBar));
             }
         }

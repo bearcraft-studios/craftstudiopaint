@@ -297,6 +297,8 @@ pub struct Ui {
     bar_grab: Option<Option<usize>>,
     /// The pointer's height in that drag.
     bar_y: f32,
+    /// The gradient bar's (+) pressed: Flip and Advanced Settings... show under it.
+    pub(crate) bar_open: bool,
     pub(crate) menu: Option<OpenMenu>,
     pub(crate) popup: Option<Popup>,
     pub(crate) dialog: Option<Dialog>,
@@ -434,6 +436,7 @@ impl Ui {
             press: None,
             bar_grab: None,
             bar_y: 0.0,
+            bar_open: false,
             menu: None,
             popup: None,
             dialog: None,
@@ -2392,6 +2395,13 @@ impl Ui {
                 }
                 self.adjust_preview(e);
             }
+            Action::GradientOpen => self.bar_open = !self.bar_open,
+            Action::GradientFlip => {
+                if let Some(craftstudiopaint_engine::optools::OpSettings::Gradient(g)) = e.tools_mut().op_mut() {
+                    g.flip();
+                }
+            }
+            Action::GradientEdit => {}
             Action::BorderMainColour => {
                 let c = e.colour();
                 e.set_border_colour(c);

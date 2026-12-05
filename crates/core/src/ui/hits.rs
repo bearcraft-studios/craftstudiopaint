@@ -177,6 +177,11 @@ pub enum Action {
     MapColour(u8),
     /// The chosen layer's border takes the main colour.
     BorderMainColour,
+    /// The gradient tool's bar: its (+) opening the buttons under it (or closing them), Flip, and
+    /// Advanced Settings... (the Edit gradient dialog).
+    GradientOpen,
+    GradientFlip,
+    GradientEdit,
     /// Edit › Transform: Scale/Rotate (0), Flip Horizontal (1), Flip Vertical (2), Free Transform to
     /// Perspective (3 to 6), Mesh Transformation (7), Scale (8), Rotate (9); and the
     /// transform under way kept, called off, set back, mirrored across or down.
