@@ -245,6 +245,8 @@ pub struct Editor {
     tools: ToolSet,
     colour: Rgba,
     sub_colour: Rgba,
+    /// The clear colour is the one in use: drawing and filling take pixels away.
+    clear_colour: bool,
     /// Strokes begun, to seed each one's random values.
     strokes: u64,
     view: View,
@@ -342,6 +344,7 @@ impl Editor {
             tools: ToolSet::defaults(),
             colour: Rgba::BLACK,
             sub_colour: Rgba::WHITE,
+            clear_colour: false,
             strokes: 0,
             view: View::fit((1, 1), (1, 1)),
             flipped: false,
@@ -401,6 +404,7 @@ impl Editor {
         std::mem::swap(&mut self.tools, &mut other.tools);
         std::mem::swap(&mut self.colour, &mut other.colour);
         std::mem::swap(&mut self.sub_colour, &mut other.sub_colour);
+        std::mem::swap(&mut self.clear_colour, &mut other.clear_colour);
         std::mem::swap(&mut self.colours, &mut other.colours);
         std::mem::swap(&mut self.clipboard, &mut other.clipboard);
         std::mem::swap(&mut self.figure, &mut other.figure);
@@ -1243,6 +1247,8 @@ impl Editor {
 
     pub fn set_colour(&mut self, c: Rgba) {
         self.colour = c.clamped();
+        // a colour chosen is the one drawn with
+        self.clear_colour = false;
         self.setting_changes += 1;
         // a text being typed: its selected characters take it (measured), or the whole text
         if let Some((from, to)) = self.text_selection() {
@@ -1276,6 +1282,19 @@ impl Editor {
         self.sub_colour = c.clamped();
         self.setting_changes += 1;
         self.changed();
+    }
+
+    /// Whether the clear colour is the one in use (drawing and filling take pixels away).
+    pub fn clear_colour(&self) -> bool {
+        self.clear_colour
+    }
+
+    /// The clear colour in use, or the colour it took over from back in use.
+    pub fn set_clear_colour(&mut self, on: bool) {
+        if self.clear_colour != on {
+            self.clear_colour = on;
+            self.changed();
+        }
     }
 
     /// The main and sub colours change places.
@@ -1554,6 +1573,11 @@ impl Editor {
         }
         let kind = target.kind;
         let mut settings = self.tools.settings().clone();
+        // the clear colour in use: the drawing tools erase (on a mask: hide)
+        if self.clear_colour && !matches!(settings.ink.blend, BlendMode::Erase | BlendMode::EraseCompare) {
+            settings.ink.blend = BlendMode::Erase;
+            settings.ink.mixing = ColourMixing::None;
+        }
         let (pixels, colour) = match (&target.mask, on_mask) {
             (Some(m), true) => {
                 // the mask keeps what it hides: drawing shows, erasing hides

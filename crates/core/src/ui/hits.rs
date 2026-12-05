@@ -103,6 +103,8 @@ pub enum Action {
     /// Finger drawing on or off (the command bar's touch button).
     TouchGestures,
     SwapColours,
+    /// The clear colour in use, or back to the colour before it (C).
+    ClearColour,
     /// The workspace back as it starts.
     ResetLayout,
     Theme(ThemeKind),
@@ -534,6 +536,8 @@ pub enum Hit {
     Tool(u8),
     MainColour,
     SubColour,
+    /// The clear colour's chip under the main and sub colours.
+    ClearColour,
     Group(u8),
     SubTool(u8),
     Tab {

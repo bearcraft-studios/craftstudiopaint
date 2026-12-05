@@ -397,9 +397,71 @@ pub fn apply_cover(
     changed
 }
 
+/// Lays `cover` onto `target` in the clear colour: each pixel loses that much of itself (times
+/// `opacity` and the selection's amount), as an eraser would; nothing changes where `keep_alpha`
+/// holds the pixels' opacity. The changed area.
+pub fn clear_cover(
+    target: &mut Raster,
+    cover: &[u8],
+    opacity: f32,
+    keep_alpha: bool,
+    selection: Option<&Selection>,
+) -> IRect {
+    let (w, h) = (target.width(), target.height());
+    if keep_alpha || cover.len() != w as usize * h as usize {
+        return IRect::EMPTY;
+    }
+    let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
+    let mut changed = IRect::EMPTY;
+    for (i, v) in cover.iter().enumerate() {
+        if *v == 0 {
+            continue;
+        }
+        let (x, y) = ((i % w as usize) as u32, (i / w as usize) as u32);
+        let sel = selection.map_or(1.0, |s| s.amount(x as i32, y as i32));
+        let a = f32::from(*v) / 255.0 * opacity * sel;
+        let was = target.pixel(x, y);
+        if a <= 0.0 || was[3] == 0 {
+            continue;
+        }
+        // premultiplied: every channel keeps (1 - a) of itself
+        let bytes = was.map(|b| (f32::from(b) * (1.0 - a)).round() as u8);
+        if bytes != was {
+            target.set_pixel(x, y, bytes);
+            changed = changed.union(IRect::new(x as i32, y as i32, x as i32 + 1, y as i32 + 1));
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clear_colour_takes_away_what_it_covers() {
+        let mut r = Raster::new(4, 1);
+        for x in 0..4 {
+            r.set_pixel(x, 0, [200, 100, 50, 200]);
+        }
+        let cover = [255, 128, 0, 255];
+        let changed = clear_cover(&mut r, &cover, 1.0, false, None);
+        assert_eq!(changed, IRect::new(0, 0, 4, 1));
+        assert_eq!(r.pixel(0, 0), [0, 0, 0, 0], "a full cover clears the pixel");
+        let half = r.pixel(1, 0);
+        assert!((99..=101).contains(&half[0]) && (99..=101).contains(&half[3]), "half a cover halves it: {half:?}");
+        assert_eq!(r.pixel(2, 0), [200, 100, 50, 200], "no cover, no change");
+        // at 50 % opacity a full cover takes half
+        let mut r2 = Raster::new(1, 1);
+        r2.set_pixel(0, 0, [255, 255, 255, 255]);
+        clear_cover(&mut r2, &[255], 0.5, false, None);
+        assert_eq!(r2.pixel(0, 0), [128, 128, 128, 128]);
+        // the pixels' opacity locked: nothing changes
+        let mut r3 = Raster::new(1, 1);
+        r3.set_pixel(0, 0, [10, 20, 30, 255]);
+        assert_eq!(clear_cover(&mut r3, &[255], 1.0, true, None), IRect::EMPTY);
+        assert_eq!(r3.pixel(0, 0), [10, 20, 30, 255]);
+    }
 
     /// A clear `w` × `h` picture with a black box outline of `line` pixels round (x0, y0)–(x1, y1),
     /// a gap `gap` pixels tall in its right side.

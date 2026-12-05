@@ -1182,6 +1182,7 @@ impl Ui {
                             | Hit::Scroll(_)
                             | Hit::MainColour
                             | Hit::SubColour
+                            | Hit::ClearColour
                             | Hit::Swatch(_)
                             | Hit::HistorySwatch(_)
                             | Hit::ColourRing
@@ -1706,8 +1707,15 @@ impl Ui {
             }
             Hit::Act(a) => self.act(e, t, a),
             Hit::Tool(i) => self.select_slot(e, t, i),
-            Hit::MainColour => self.set_sub_active(e, false),
-            Hit::SubColour => self.set_sub_active(e, true),
+            Hit::MainColour => {
+                e.set_clear_colour(false);
+                self.set_sub_active(e, false);
+            }
+            Hit::SubColour => {
+                e.set_clear_colour(false);
+                self.set_sub_active(e, true);
+            }
+            Hit::ClearColour => e.set_clear_colour(true),
             Hit::Group(i) => {
                 if palettes::slot_mode(self.slot) == ToolMode::Draw {
                     e.tools_mut().select_group(i as usize);
@@ -1828,9 +1836,11 @@ impl Ui {
                     chosen = c.choose(usize::from(i));
                     chosen.is_some()
                 });
-                // a clear tile leaves the drawing colour as it is (ours has no clear colour)
-                if let Some(c) = chosen.filter(|c| *c != crate::colours::CLEAR) {
-                    self.set_colour(e, Rgba::from_rgb_hex(c));
+                // a clear tile puts the clear colour in use
+                match chosen {
+                    Some(crate::colours::CLEAR) => e.set_clear_colour(true),
+                    Some(c) => self.set_colour(e, Rgba::from_rgb_hex(c)),
+                    None => {}
                 }
             }
             Hit::HistorySwatch(i) => {
@@ -2311,6 +2321,10 @@ impl Ui {
             Action::TouchGestures => t.settings.finger_drawing = !t.settings.finger_drawing,
             Action::SwapColours => {
                 e.swap_colours();
+            }
+            Action::ClearColour => {
+                let on = !e.clear_colour();
+                e.set_clear_colour(on);
             }
             Action::ResetLayout => {
                 self.work = Workspace::sized(self.work.kind, self.size);

@@ -771,6 +771,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Action>
         (true, false, false, "V") => Action::Paste,
         (true, true, false, "V") => Action::PasteShown,
         (false, false, false, "X") => Action::SwapColours,
+        (false, false, false, "C") => Action::ClearColour,
         (true, false, false, "A") => Action::SelectAll,
         (true, false, false, "D") => Action::Deselect,
         (true, true, false, "D") => Action::Reselect,

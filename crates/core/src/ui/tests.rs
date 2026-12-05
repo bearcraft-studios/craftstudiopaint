@@ -1818,11 +1818,26 @@ fn colours_drawn_with_go_into_the_history_and_the_set_takes_new_ones() {
     r.click(Hit::Act(Action::ColourSetsNew));
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.colours().sets.len(), 3);
-    // the second standard set's clear tile leaves the drawing colour as it is
+    // the second standard set's clear tile puts the clear colour in use, the drawing colour kept
     r.e.edit_colours(|c, _| c.show_set(2));
     let before = r.e.colour();
     r.click(Hit::Swatch(13));
     assert_eq!(r.e.colour(), before);
+    assert!(r.e.clear_colour());
+    // the main colour's disc pressed: back in use
+    r.click(Hit::MainColour);
+    assert!(!r.e.clear_colour());
+    // the chip under the discs, then C turning it off and on
+    r.click(Hit::ClearColour);
+    assert!(r.e.clear_colour());
+    assert_eq!(super::menus::shortcut("c", false, false, false), Some(Action::ClearColour));
+    r.ui.act(&mut r.e, &mut r.t, Action::ClearColour);
+    assert!(!r.e.clear_colour() && r.e.colour() == before);
+    r.ui.act(&mut r.e, &mut r.t, Action::ClearColour);
+    assert!(r.e.clear_colour());
+    // a colour chosen ends it
+    r.click(Hit::Swatch(0));
+    assert!(!r.e.clear_colour());
 }
 
 #[test]

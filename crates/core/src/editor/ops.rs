@@ -652,7 +652,8 @@ impl Editor {
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
         let keep = l.lock_alpha;
-        let changed = flood::apply_cover(&mut l.pixels, shape.cover(), colour, t.opacity / 100.0, keep, sel.as_ref());
+        let changed =
+            lay_cover(self.clear_colour, &mut l.pixels, shape.cover(), colour, t.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
             return false;
         }
@@ -689,7 +690,8 @@ impl Editor {
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
         let keep = l.lock_alpha;
-        let changed = flood::apply_cover(&mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
+        let changed =
+            lay_cover(self.clear_colour, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
             return false;
         }
@@ -1011,7 +1013,8 @@ impl Editor {
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
         let keep = l.lock_alpha;
-        let changed = flood::apply_cover(&mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
+        let changed =
+            lay_cover(self.clear_colour, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
             return false;
         }
@@ -1566,6 +1569,23 @@ fn hidden_outside(sel: &Selection) -> Raster {
     r
 }
 
+/// Lays `cover` in the colour in use: `colour`, or the clear colour (`clear`) taking pixels away.
+fn lay_cover(
+    clear: bool,
+    pixels: &mut Raster,
+    cover: &[u8],
+    colour: Rgba,
+    opacity: f32,
+    keep: bool,
+    sel: Option<&Selection>,
+) -> IRect {
+    if clear {
+        flood::clear_cover(pixels, cover, opacity, keep, sel)
+    } else {
+        flood::apply_cover(pixels, cover, colour, opacity, keep, sel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1843,6 +1863,39 @@ mod tests {
         e.stroke_begin(at, PenState::new(1.0, 0.0));
         let l = e.document().layer(paint).unwrap();
         assert_eq!((l.pixels.pixel(10, 10)[3], l.pixels.pixel(199, 99)[3]), (255, 255));
+    }
+
+    #[test]
+    fn the_clear_colour_makes_the_pen_and_the_fill_take_pixels_away() {
+        let mut e = editor();
+        let id = e.add_layer();
+        if let Some(l) = e.document.layer_mut(id) {
+            for y in 0..100 {
+                for x in 0..200 {
+                    l.pixels.set_pixel(x, y, [255, 0, 0, 255]);
+                }
+            }
+        }
+        e.set_clear_colour(true);
+        // the pen erases along its line, the rest stays
+        take(&mut e, "Pen", 0);
+        drag(&mut e, (5.0, 50.0), (195.0, 50.0));
+        let l = e.document().layer(id).unwrap();
+        assert!(l.pixels.pixel(100, 50)[3] < 30, "the line erased: {:?}", l.pixels.pixel(100, 50));
+        assert_eq!(l.pixels.pixel(100, 10), [255, 0, 0, 255]);
+        // erasing puts no colour into the history
+        assert!(e.colours().history.is_empty());
+        // the fill tool clears the area pressed (referring to the editing layer: all of it)
+        take(&mut e, "Fill", 1);
+        let at = e.to_screen().apply(Vec2::new(100.0, 10.0));
+        e.stroke_begin(at, PenState::new(1.0, 0.0));
+        assert_eq!(e.document().layer(id).unwrap().pixels.pixel(100, 10)[3], 0);
+        // a colour chosen is in use again: the pen paints
+        e.set_colour(Rgba::BLACK);
+        assert!(!e.clear_colour());
+        take(&mut e, "Pen", 0);
+        drag(&mut e, (5.0, 80.0), (195.0, 80.0));
+        assert!(e.document().layer(id).unwrap().pixels.pixel(100, 80)[3] > 200);
     }
 
     #[test]

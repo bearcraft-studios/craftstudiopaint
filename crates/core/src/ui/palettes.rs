@@ -272,20 +272,27 @@ fn colour_icons(out: &mut Out, ui: &Ui, e: &Editor, (x, y): (f32, f32), scale: f
         out.disc(cx, cy, outer - width, th.bar);
         out.disc(cx, cy, r, c.rgb_hex());
     };
-    // the one in use in front
+    // the one in use in front; neither ringed in the focus colour while the clear colour is in use
+    let clear = e.clear_colour();
     if ui.sub_active {
         draw_disc(out, x, y, mr, main, false);
-        draw_disc(out, sx, sy, sr, sub, true);
+        draw_disc(out, sx, sy, sr, sub, !clear);
     } else {
         draw_disc(out, sx, sy, sr, sub, false);
-        draw_disc(out, x, y, mr, main, true);
+        draw_disc(out, x, y, mr, main, !clear);
     }
     out.hit(R::new(x - mr, y - mr, 2.0 * mr, 2.0 * mr), Hit::MainColour);
     // the sub colour's part showing below and right of the main one's
     out.hit(R::new(sx - sr * 0.2, sy - sr * 0.2, sr * 1.2, sr * 1.2), Hit::SubColour);
     let (cx, cy) = (x + 6.0 * px, y + 47.5 * px);
     let chip = R::new(cx - 27.2 * px, cy - 11.5 * px, 54.4 * px, 23.0 * px);
-    out.outline(chip, TOOL_LINE, 1.3 * ring_px, chip.h / 2.0);
+    if clear {
+        // in use: 4 px of the focus colour, as the discs' ring (ours: the chip's isn't measured)
+        out.outline(chip, th.focus, 4.0 * ring_px, chip.h / 2.0);
+    } else {
+        out.outline(chip, TOOL_LINE, 1.3 * ring_px, chip.h / 2.0);
+    }
+    out.hit(chip, Hit::ClearColour);
     let inner = R::new(cx - 22.5 * px, cy - 6.5 * px, 45.0 * px, 13.0 * px);
     out.round(inner, 0xFFFFFF, inner.h / 2.0);
     let (cell_w, cell_h) = (inner.w / 6.0, inner.h / 2.0);
