@@ -124,6 +124,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
     let selected = e.selection().is_some();
     let editable = layer.is_some_and(|l| !l.locked);
     let raster_kind = layer.is_some_and(|l| l.kind == craftstudiopaint_engine::document::LayerKind::Raster);
+    let vector_kind = layer.is_some_and(|l| l.kind == craftstudiopaint_engine::document::LayerKind::Vector);
     match index {
         0 => {
             let mut v = vec![
@@ -211,7 +212,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             off("Advanced Fill...", ""),
             off_sub("Colorize (Technology preview)"),
             off("Shading Assist(F)...", ""),
-            item("Convert to drawing color(H)", "", Action::ToDrawingColour, paintable && raster_kind),
+            item("Convert to drawing color(H)", "", Action::ToDrawingColour, paintable && (raster_kind || vector_kind)),
             off("Outline Selection(G)...", ""),
             item("Convert brightness to opacity", "", Action::BrightnessToOpacity, paintable && raster_kind),
             sep(),

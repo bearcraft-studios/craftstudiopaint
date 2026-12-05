@@ -667,6 +667,62 @@ fn segment_cross(p0: (f32, f32), p1: (f32, f32), q0: (f32, f32), q1: (f32, f32))
     ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
 }
 
+/// Convert to drawing color on a vector layer: `strokes` in colour `colour` (each keeping its own
+/// opacity). With `selection`, only what lies in it: a line partly in it is cut at the
+/// selection's edge, the part inside recoloured (the user guide). Strokes left alone stay shared.
+pub fn recoloured(
+    strokes: &[Arc<VectorStroke>],
+    colour: Rgba,
+    selection: Option<&crate::selection::Selection>,
+) -> Vec<Arc<VectorStroke>> {
+    let paint = |s: &VectorStroke| {
+        let mut t = s.clone();
+        t.colour = Rgba::new(colour.r, colour.g, colour.b, s.colour.a);
+        t.sub = Rgba::new(colour.r, colour.g, colour.b, s.sub.a);
+        t
+    };
+    let inside =
+        |p: &PathPoint, sel: &crate::selection::Selection| sel.amount(p.x.floor() as i32, p.y.floor() as i32) >= 0.5;
+    let mut out = Vec::new();
+    for s in strokes {
+        let Some(sel) = selection else {
+            out.push(Arc::new(paint(s)));
+            continue;
+        };
+        let ins: Vec<bool> = s.path.iter().map(|p| inside(p, sel)).collect();
+        if ins.iter().all(|i| !*i) {
+            out.push(s.clone());
+            continue;
+        }
+        if ins.iter().all(|i| *i) {
+            out.push(Arc::new(paint(s)));
+            continue;
+        }
+        // cut where the line crosses the selection's edge, each run keeping its own side
+        let even = resample(&s.path, 1.0);
+        let mut run: Vec<PathPoint> = Vec::new();
+        let mut run_in = even.first().is_some_and(|p| inside(p, sel));
+        for p in even {
+            let here = inside(&p, sel);
+            if here != run_in {
+                if run.len() > 1 {
+                    let piece = s.with_path(run.clone());
+                    out.push(Arc::new(if run_in { paint(&piece) } else { piece }));
+                }
+                // the next run starts where this one ended, so the line stays joined
+                run = run.last().copied().into_iter().collect();
+                run_in = here;
+            }
+            run.push(p);
+        }
+        if run.len() > 1 {
+            let piece = s.with_path(run);
+            out.push(Arc::new(if run_in { paint(&piece) } else { piece }));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,6 +887,40 @@ mod tests {
         assert_eq!(r.pixel(50, 30)[3], 0);
         // the same picture every time
         assert_eq!(render(&[s], 100, 40).read_rect(r.bounds()), r.read_rect(r.bounds()));
+    }
+
+    #[test]
+    fn convert_to_drawing_color_recolours_lines_and_cuts_them_at_the_selection() {
+        let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+        let a = stroke((10.0, 10.0), (90.0, 10.0));
+        let b = stroke((10.0, 40.0), (40.0, 40.0));
+        let all = recoloured(&[a.clone(), b.clone()], red, None);
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|s| s.colour == red));
+        assert_eq!((&all[0].path, &all[1].path), (&a.path, &b.path));
+        // the left half selected: line a cut at x 50, its left part red; line b wholly inside
+        let mut cover = vec![0u8; 100 * 60];
+        for y in 0..60 {
+            for x in 0..50 {
+                cover[y * 100 + x] = 255;
+            }
+        }
+        let sel = crate::selection::Selection::from_cover(100, 60, cover).expect("a selection");
+        let cut = recoloured(&[a.clone(), b.clone()], red, Some(&sel));
+        assert_eq!(cut.len(), 3);
+        let (left, right) = (&cut[0], &cut[1]);
+        assert_eq!(left.colour, red);
+        assert_eq!(right.colour, a.colour);
+        let end = left.path.last().map(|p| p.x).unwrap_or_default();
+        assert!((49.0..=51.0).contains(&end), "cut at {end}");
+        // joined: the right part starts where the left one ends
+        assert_eq!(right.path.first().map(|p| p.x), Some(end));
+        assert!(right.path.last().is_some_and(|p| (p.x - 90.0).abs() < 1.0));
+        assert!(cut[2].colour == red && cut[2].path == b.path);
+        // a line wholly outside stays shared
+        let c = stroke((60.0, 50.0), (90.0, 50.0));
+        let kept = recoloured(std::slice::from_ref(&c), red, Some(&sel));
+        assert!(Arc::ptr_eq(&kept[0], &c));
     }
 
     #[test]

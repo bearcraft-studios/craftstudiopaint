@@ -798,19 +798,39 @@ impl Editor {
     }
 
     /// Edit › Convert to drawing color: the chosen raster layer's drawn pixels take the main
-    /// colour, their opacity kept (inside the selection when there is one).
+    /// colour, their opacity kept (inside the selection when there is one); a vector layer's
+    /// lines take it, those crossing the selection's edge cut there.
     pub fn to_drawing_colour(&mut self) -> bool {
         self.name_step("Convert to drawing color");
-        let Some(id) = self.paintable_raster() else { return false };
-        let rgb = self.colour().rgb_hex();
+        let colour = self.colour();
         let sel = self.selection.clone();
+        let sel = sel.as_ref().map(|s| &s.selection);
+        if let Some(id) = self.paintable_vector() {
+            let before = self.snapshot();
+            let Some(l) = self.document.layer_mut(id) else { return false };
+            let strokes = craftstudiopaint_engine::vector::recoloured(&l.strokes, colour, sel);
+            if strokes == l.strokes {
+                return false;
+            }
+            l.strokes = strokes;
+            self.document.redraw(id);
+            self.record(before);
+            return true;
+        }
+        let Some(id) = self.paintable_raster() else { return false };
         let before = self.snapshot();
         let Some(l) = self.document.layer_mut(id) else { return false };
-        if !craftstudiopaint_engine::fills::to_colour(&mut l.pixels, rgb, sel.as_ref().map(|s| &s.selection)) {
+        if !craftstudiopaint_engine::fills::to_colour(&mut l.pixels, colour.rgb_hex(), sel) {
             return false;
         }
         self.record(before);
         true
+    }
+
+    /// The chosen vector layer, for changing its lines (none when it can't be painted).
+    fn paintable_vector(&self) -> Option<LayerId> {
+        let l = self.document.layer(self.layer)?;
+        (l.kind == LayerKind::Vector && l.paintable() && !self.on_mask).then_some(l.id)
     }
 
     /// Edit › Convert brightness to opacity: the chosen raster layer's drawn pixels turn black,
@@ -1712,6 +1732,50 @@ mod tests {
             l.locked = true;
         }
         assert!(!e.to_drawing_colour());
+    }
+
+    #[test]
+    fn convert_to_drawing_color_recolours_a_vector_layers_lines() {
+        use craftstudiopaint_engine::stroke::PathPoint;
+        let mut e = editor();
+        let id = e.add_vector_layer();
+        let p = |x: f32| PathPoint {
+            x,
+            y: 20.0,
+            pressure: 1.0,
+            tilt: 1.0,
+            azimuth: 0.0,
+            twist: 0.0,
+            time: 0.0,
+            speed: 0.0,
+            scale: 1.0,
+            opacity: 1.0,
+        };
+        let line = craftstudiopaint_engine::vector::VectorStroke {
+            path: vec![p(10.0), p(60.0)],
+            pins: vec![],
+            corners: vec![],
+            settings: std::sync::Arc::new(craftstudiopaint_engine::subtool::BrushSettings::round(4.0)),
+            colour: Rgba::BLACK,
+            sub: Rgba::BLACK,
+            zoom: 1.0,
+            seed: 1,
+        };
+        if let Some(l) = e.document.layer_mut(id) {
+            l.strokes = vec![std::sync::Arc::new(line)];
+        }
+        e.document.redraw(id);
+        e.set_colour(Rgba::from_rgb_hex(0x00FF00));
+        assert!(e.to_drawing_colour());
+        let l = e.document().layer(id).unwrap();
+        assert_eq!(l.strokes[0].colour.rgb_hex(), 0x00FF00);
+        // its pixels drawn again in the new colour
+        let px = l.pixels.pixel(30, 20);
+        assert!(px[3] > 0 && px[1] > 0 && px[0] == 0, "{px:?}");
+        // again: nothing to change; one undo brings the black back
+        assert!(!e.to_drawing_colour());
+        assert!(e.undo());
+        assert_eq!(e.document().layer(id).unwrap().strokes[0].colour, Rgba::BLACK);
     }
 
     #[test]
