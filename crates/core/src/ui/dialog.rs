@@ -6,7 +6,7 @@
 use super::FileKind;
 use super::adjust::AdjustDialog;
 use super::draw::{Align, Out, R};
-use super::hits::{Action, ChoiceId, FieldId, Hit, ToggleId};
+use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId, ToggleId};
 use super::icons::Icon;
 use super::layout::{InterfaceSize, LayoutKind, Scaling, TEXT};
 use super::theme::{Theme, ThemeKind};
@@ -70,6 +70,10 @@ pub struct ColourGamut {
     pub refer: craftstudiopaint_engine::optools::Refer,
     /// The selection changes the canvas presses made while it was open (Cancel undoes them).
     pub steps: u32,
+    /// The margin's ">" popup while open: its top, in the dialog's pixels at 150 % from the
+    /// dialog's top (measured: set so its thumb is level with the margin field as it opens, then
+    /// left there while the value moves).
+    pub popup: Option<f32>,
 }
 
 impl Default for ColourGamut {
@@ -80,11 +84,45 @@ impl Default for ColourGamut {
             refer_multiple: false,
             refer: craftstudiopaint_engine::optools::Refer::All,
             steps: 0,
+            popup: None,
         }
     }
 }
 
+/// The margin popup (measured at 150 %, pixels): its size and left edge in the dialog, the
+/// track's ends (100 at the top) and the step buttons' middles.
+pub const GAMUT_POPUP: (f32, f32, f32) = (57.0, 114.0, 347.0);
+pub const GAMUT_TRACK: (f32, f32) = (12.0, 102.0);
+pub const GAMUT_STEPS: [f32; 4] = [19.0, 43.0, 68.0, 93.0];
+
 impl ColourGamut {
+    /// The margin popup opened (its thumb level with the field's middle, 71 px down) or closed.
+    pub fn flip_popup(&mut self) {
+        let (top, bottom) = GAMUT_TRACK;
+        self.popup = match self.popup {
+            Some(_) => None,
+            None => Some(71.0 - top - (100.0 - self.margin) / 100.0 * (bottom - top)),
+        };
+    }
+
+    /// A step button: double up to the next ten above, up one, down one, double down to the next
+    /// ten below (measured: 50 up 51, double up 60, down 59, double down 50), within 0..100.
+    pub fn step(&mut self, k: u8) {
+        let m = self.margin;
+        let to = match k {
+            0 => ((m / 10.0).floor() + 1.0) * 10.0,
+            1 => m + 1.0,
+            2 => m - 1.0,
+            _ => ((m / 10.0).ceil() - 1.0) * 10.0,
+        };
+        self.margin = to.clamp(0.0, 100.0);
+    }
+
+    /// The popup's track pressed or dragged, `t` from its top (100) to its foot (0).
+    pub fn slide(&mut self, t: f32) {
+        self.margin = ((1.0 - t.clamp(0.0, 1.0)) * 100.0).round();
+    }
+
     /// The layers a press looks at: none for the chosen layer alone.
     pub fn refer(&self) -> Option<craftstudiopaint_engine::optools::Refer> {
         self.refer_multiple.then_some(self.refer)
@@ -1306,6 +1344,8 @@ impl Dialog {
             (Dialog::ColourGamut(g), ToggleId::GamutReset) => {
                 *g = ColourGamut { steps: g.steps, ..ColourGamut::default() }
             }
+            (Dialog::ColourGamut(g), ToggleId::GamutPopup) => g.flip_popup(),
+            (Dialog::ColourGamut(g), ToggleId::GamutStep(k)) => g.step(k),
             (Dialog::Adjust(a), id) => a.toggle(id),
             (Dialog::ToolProps(t), ToggleId::IconColour) => {
                 t.colour = match t.colour {
@@ -3634,7 +3674,9 @@ fn colour_gamut(out: &mut Out, area: R, r: R, g: &ColourGamut, th: &Theme, field
         field,
         th,
     );
-    out.icon(at(348.0, 53.0, 24.0, 36.0), Icon::ChevronRight, 12.0, th.icon);
+    let more = at(348.0, 53.0, 24.0, 36.0);
+    out.icon(more, Icon::ChevronRight, 12.0, th.icon);
+    out.hit(more, Hit::Toggle(ToggleId::GamutPopup));
     out.text(at(0.0, 107.0, 230.0, 36.0), "Selection type:", TEXT, th.text, Align::Right);
     for (i, mode) in [SelectMode::New, SelectMode::Add, SelectMode::Remove].into_iter().enumerate() {
         let b = at(236.0 + i as f32 * 40.0, 107.0, 36.0, 36.0);
@@ -3684,6 +3726,39 @@ fn colour_gamut(out: &mut Out, area: R, r: R, g: &ColourGamut, th: &Theme, field
     button(out, at(18.0, 208.0, 119.0, 37.0), "Reset", Hit::Toggle(ToggleId::GamutReset), false);
     button(out, at(438.0, 50.0, 119.0, 38.0), "OK", Hit::Act(Action::DialogOk), true);
     button(out, at(438.0, 97.0, 119.0, 36.0), "Cancel", Hit::Act(Action::DialogCancel), false);
+    if let Some(top) = g.popup {
+        // a press anywhere else only closes the popup (measured)
+        out.hit(area, Hit::Toggle(ToggleId::GamutPopup));
+        let (w, h, left) = GAMUT_POPUP;
+        let box_ = at(left, top, w, h);
+        out.rect_a(R::new(box_.x + 2.0, box_.y + 2.0, box_.w, box_.h), 0x5000_0000, 2.0);
+        out.rect(box_, th.bar);
+        out.outline(box_, th.menu_rim, 1.0, 0.0);
+        out.hit(box_, Hit::Block);
+        let (t0, t1) = GAMUT_TRACK;
+        let track = at(left + 4.0, top + t0, 26.0, t1 - t0);
+        let cx = box_.x + 17.0 * p;
+        out.line(cx, track.y, cx, track.bottom(), th.field, 4.0 * p);
+        let ty = track.y + (1.0 - g.margin.clamp(0.0, 100.0) / 100.0) * track.h;
+        out.disc(cx, ty, 9.0 * p, th.text);
+        out.hit(track, Hit::Slider(SliderId::GamutMargin));
+        for (k, mid) in GAMUT_STEPS.iter().enumerate() {
+            let b = at(left + 28.0, top + mid - 12.0, 20.0, 24.0);
+            let (icon, double) = match k {
+                0 => (Icon::ChevronUp, true),
+                1 => (Icon::ChevronUp, false),
+                2 => (Icon::ChevronDown, false),
+                _ => (Icon::ChevronDown, true),
+            };
+            if double {
+                out.icon(R::new(b.x, b.y - 2.5, b.w, b.h), icon, 9.0, th.icon);
+                out.icon(R::new(b.x, b.y + 2.5, b.w, b.h), icon, 9.0, th.icon);
+            } else {
+                out.icon(b, icon, 9.0, th.icon);
+            }
+            out.hit(b, Hit::Toggle(ToggleId::GamutStep(k as u8)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3714,6 +3789,34 @@ mod tests {
         // Reset puts the values back, the presses' steps kept for Cancel
         d.toggle(ToggleId::GamutReset);
         assert_eq!(d, Dialog::ColourGamut(ColourGamut { steps: 2, ..ColourGamut::default() }));
+    }
+
+    #[test]
+    fn colour_gamut_popup_steps_to_the_tens_and_opens_level_with_the_field() {
+        let mut g = ColourGamut { margin: 50.0, ..ColourGamut::default() };
+        let mut seen = vec![];
+        for k in [1, 0, 2, 3, 3, 0, 0] {
+            g.step(k);
+            seen.push(g.margin);
+        }
+        // measured: 50 up 51, double up 60, down 59, double down 50; then ours on from there
+        assert_eq!(seen, [51.0, 60.0, 59.0, 50.0, 40.0, 50.0, 60.0]);
+        for (from, k, to) in [(100.0, 0, 100.0), (99.5, 1, 100.0), (0.0, 3, 0.0), (0.4, 2, 0.0), (10.2, 0, 20.0)] {
+            g.margin = from;
+            g.step(k);
+            assert_eq!(g.margin, to, "{from} by {k}");
+        }
+        // the popup's top: 14 px down at 50, 22 px above the dialog at 10 (measured)
+        for (m, top) in [(50.0, 14.0), (10.0, -22.0)] {
+            g.margin = m;
+            g.popup = None;
+            g.flip_popup();
+            assert!(g.popup.is_some_and(|t| (t - top).abs() < 0.01), "{m}: {:?}", g.popup);
+        }
+        g.flip_popup();
+        assert_eq!(g.popup, None);
+        g.slide(0.25);
+        assert_eq!(g.margin, 75.0);
     }
 
     #[test]

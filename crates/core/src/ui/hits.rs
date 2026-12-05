@@ -309,6 +309,8 @@ pub enum SliderId {
     /// A correction or filter dialog's slider (its numbers by index, the level wedges, the tone
     /// curve's graph: see `adjust`).
     Adjust(u8),
+    /// The Select Color Gamut margin popup's upright track.
+    GamutMargin,
     /// The layer properties' sliders: the border's thickness, the black and white expression's
     /// thresholds.
     LayerProp(u8),
@@ -435,6 +437,10 @@ pub enum ToggleId {
     GamutMode(u8),
     GamutRefer,
     GamutReset,
+    /// Its margin's ">" popup opened or closed, and the popup's step buttons (0 double up, 1 up,
+    /// 2 down, 3 double down).
+    GamutPopup,
+    GamutStep(u8),
     /// Preferences: Interface Scaling Large (else Default).
     Scaling(bool),
     /// A correction or filter dialog's Preview, its own check box, the colour balance's range.

@@ -389,6 +389,9 @@ pub struct Ui {
     pub(crate) bar_folded: bool,
     /// Where each correction and filter dialog was last moved to (from its place over the canvas).
     adjust_at: HashMap<adjust::AdjustKind, (f32, f32)>,
+    /// Select Color Gamut's settings as its last OK left them (measured: it opens with them again;
+    /// a change cancelled is dropped).
+    gamut: dialog::ColourGamut,
     /// Color Match's source pictures (ours, then those added from files).
     match_pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
     /// What the font list's search holds.
@@ -493,6 +496,7 @@ impl Ui {
             last_new: None,
             bar_folded: false,
             adjust_at: HashMap::new(),
+            gamut: dialog::ColourGamut::default(),
             match_pictures: craftstudiopaint_engine::colormatch::our_pictures(),
             font_search: String::new(),
             advanced: None,
@@ -2297,7 +2301,7 @@ impl Ui {
                 }
             }
             Action::ColourGamut => {
-                self.dialog = Some(Dialog::ColourGamut(dialog::ColourGamut::default()));
+                self.dialog = Some(Dialog::ColourGamut(dialog::ColourGamut { steps: 0, popup: None, ..self.gamut }));
             }
             Action::ShrinkSelection => {
                 if e.selection().is_some() {
@@ -2800,8 +2804,8 @@ impl Ui {
                     e.turn_canvas(*t);
                 }
             }
-            // the selection stays as the presses left it
-            Dialog::ColourGamut(_) => {}
+            // the selection stays as the presses left it; the settings are kept for next time
+            Dialog::ColourGamut(g) => self.gamut = dialog::ColourGamut { steps: 0, popup: None, ..g },
             Dialog::Selection(c) => {
                 if c.shrink {
                     e.shrink_selection(c.width, c.round, c.at_edge);
@@ -3701,6 +3705,11 @@ impl Ui {
                     self.scroll_by(list, dy * content.max(view) / r.h);
                 }
             }
+            SliderId::GamutMargin => {
+                if let Some(Dialog::ColourGamut(g)) = self.dialog.as_mut() {
+                    g.slide(ty);
+                }
+            }
             SliderId::Adjust(id) => {
                 let area = self.area;
                 let (x, y) = (r.x + tx * r.w, r.y + ty * r.h);
@@ -3772,6 +3781,11 @@ impl Ui {
             SliderId::LayerOpacity => {
                 let now = e.document().layer(e.layer()).map_or(1.0, |l| l.opacity);
                 e.set_layer_opacity((now + sign * 0.01).clamp(0.0, 1.0));
+            }
+            SliderId::GamutMargin => {
+                if let Some(Dialog::ColourGamut(g)) = self.dialog.as_mut() {
+                    g.step(if up { 1 } else { 2 });
+                }
             }
             SliderId::Adjust(i) => {
                 if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
@@ -3868,7 +3882,9 @@ impl Ui {
             | ToggleId::DivideMode(_)
             | ToggleId::GamutMode(_)
             | ToggleId::GamutRefer
-            | ToggleId::GamutReset => {
+            | ToggleId::GamutReset
+            | ToggleId::GamutPopup
+            | ToggleId::GamutStep(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }

@@ -1886,6 +1886,43 @@ mod tests {
     }
 
     #[test]
+    fn colour_gamut_margin_is_the_largest_channel_gap_rounded_as_measured() {
+        // measured on grey 128: at 10 a gap of 26 joins (in one channel or all three), 27 does not;
+        // 10.2 still stops at 26; at 50 from black, 128 joins and 136 does not
+        let mut e = editor();
+        let id = e.add_layer();
+        let patches: [(u32, [u8; 3]); 8] = [
+            (0, [128, 128, 128]),
+            (1, [154, 128, 128]),
+            (2, [102, 128, 128]),
+            (3, [154, 154, 154]),
+            (4, [128, 128, 154]),
+            (5, [155, 128, 128]),
+            (6, [0, 0, 0]),
+            (7, [136, 136, 136]),
+        ];
+        if let Some(l) = e.document.layer_mut(id) {
+            for (i, [r, g, b]) in patches {
+                for y in 0..10 {
+                    for x in 0..10 {
+                        l.pixels.set_pixel(i * 20 + x, y, [r, g, b, 255]);
+                    }
+                }
+            }
+        }
+        let at = |e: &Editor, i: i32| e.selection().map_or(0, |s| s.selection.at(i * 20 + 5, 5));
+        let row = |e: &Editor| (0..8).map(|i| at(e, i)).collect::<Vec<_>>();
+        for (i, margin) in [10.0, 10.2].into_iter().enumerate() {
+            // the second picks the same pixels: no change, no step
+            let changed = e.select_colour_gamut(Vec2::new(5.0, 5.0), margin, SelectMode::New, None);
+            assert_eq!(changed, i == 0);
+            assert_eq!(row(&e), [255, 255, 255, 255, 255, 0, 0, 255], "margin {margin}");
+        }
+        assert!(e.select_colour_gamut(Vec2::new(125.0, 5.0), 50.0, SelectMode::New, None));
+        assert_eq!(row(&e), [255, 0, 255, 0, 0, 0, 255, 0]);
+    }
+
+    #[test]
     fn auto_select_selects_the_area_pressed_up_to_the_lines() {
         let mut e = editor();
         let lines = e.add_layer();

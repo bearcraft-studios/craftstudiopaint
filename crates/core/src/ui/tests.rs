@@ -3664,3 +3664,52 @@ fn select_colour_gamut_selects_by_canvas_presses_and_cancel_takes_them_back() {
     r.click(Hit::Act(Action::DialogOk));
     assert!(r.ui.dialog.is_none() && r.e.selection().is_some());
 }
+
+#[test]
+fn select_colour_gamut_keeps_what_ok_left_and_its_popup_steps_the_margin() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let margin = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::ColourGamut(g)) => Some((g.margin, g.mode)),
+        _ => None,
+    };
+    let field = |r: &mut Rig, v: &str| {
+        if let Some(d) = r.ui.dialog.as_mut() {
+            d.set_field(FieldId::DialogAmount, v);
+        }
+    };
+    use craftstudiopaint_engine::selection::SelectMode;
+    // measured: the margin OK left shows when it opens again; a change cancelled is dropped
+    r.ui.act(&mut r.e, &mut r.t, Action::ColourGamut);
+    field(&mut r, "50");
+    r.click(Hit::Toggle(ToggleId::GamutMode(1)));
+    r.click(Hit::Act(Action::DialogOk));
+    r.ui.act(&mut r.e, &mut r.t, Action::ColourGamut);
+    assert_eq!(margin(&r), Some((50.0, SelectMode::Add)));
+    field(&mut r, "10");
+    r.click(Hit::Act(Action::DialogCancel));
+    r.ui.act(&mut r.e, &mut r.t, Action::ColourGamut);
+    assert_eq!(margin(&r), Some((50.0, SelectMode::Add)));
+    // the ">" opens the popup with its thumb level with the field; its buttons step the margin
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area);
+    let p = 1.0 / 1.5;
+    r.click_at(dialog.x + 360.0 * p, dialog.y + 71.0 * p);
+    let Some(Dialog::ColourGamut(g)) = r.ui.dialog.clone() else { panic!("the gamut dialog") };
+    assert_eq!(g.popup, Some(14.0));
+    let step = |r: &mut Rig, k: usize| {
+        let mid = dialog::GAMUT_STEPS[k];
+        r.click_at(dialog.x + (347.0 + 38.0) * p, dialog.y + (14.0 + mid) * p);
+    };
+    let mut seen = vec![];
+    for k in [1, 0, 2, 3] {
+        step(&mut r, k);
+        seen.push(margin(&r).map(|m| m.0));
+    }
+    assert_eq!(seen, [Some(51.0), Some(60.0), Some(59.0), Some(50.0)]);
+    // the track's top is 100; a press elsewhere (Cancel) only closes the popup
+    r.click_at(dialog.x + (347.0 + 17.0) * p, dialog.y + (14.0 + 12.5) * p);
+    assert_eq!(margin(&r).map(|m| m.0), Some(99.0));
+    r.click_at(dialog.x + 497.0 * p, dialog.y + 115.0 * p);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::ColourGamut(g)) if g.popup.is_none()));
+    r.click_at(dialog.x + 497.0 * p, dialog.y + 115.0 * p);
+    assert!(r.ui.dialog.is_none());
+}
