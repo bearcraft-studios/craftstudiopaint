@@ -1,16 +1,20 @@
 //! A crash in native code (a driver's, or the system's under the app) written into the log as it
 //! happens: what stopped the app, where, and which file that is in. A panic is the app's own and
-//! its hook writes it; this is for what no hook sees. On Windows so far: the app's filter for the
-//! exceptions nothing handled writes the lines, then hands on to the filter there was before it
-//! and to the system's own report.
+//! its hook writes it; this is for what no hook sees.
 //!
-//! The filter runs in a process that is already broken, so it takes no memory and no lock of the
-//! app's: its lines are put together on its stack and written straight to the log's file.
+//! - On Windows the app's filter for the exceptions nothing handled writes the lines, then hands
+//!   on to the filter there was before it and to the system's own report.
+//! - On Linux, the Mac and Android the app's handler for the signals that end a process writes
+//!   them, with the frames that led there, and leaves the crash to the handlers there were before
+//!   it (Android's own crash dump among them) and the system's default.
+//!
+//! Either runs in a process that is already broken, so it takes no memory and no lock of the
+//! app's: its lines are put together in place and written straight to the log's file.
 //!
 //! Also the system's name and version, for the log's first lines.
 #![allow(unsafe_code)]
-// (the lines are put together on every system, and written on Windows so far)
-#![cfg_attr(not(windows), allow(dead_code))]
+// (the lines are put together on every system; each writes its own of them)
+#![allow(dead_code)]
 
 use std::fmt::Write;
 
@@ -104,6 +108,148 @@ pub(crate) fn where_line(line: &mut Line, unix_ms: i64, path: &[u16], offset: us
     line.end();
 }
 
+/// A signal's first line: which one stopped the app (`words`, its number and the system's code
+/// for why) and, for a fault, the address that couldn't be reached,
+/// `14:03:07.250 ERROR crash: native: segmentation fault (signal 11, code 1) at address 0x10`.
+pub(crate) fn signal_line(line: &mut Line, unix_ms: i64, words: &str, signal: i32, code: i32, address: Option<usize>) {
+    head(line, unix_ms);
+    let _ = write!(line, "{words} (signal {signal}, code {code})");
+    if let Some(address) = address {
+        let _ = write!(line, " at address 0x{address:X}");
+    }
+    line.end();
+}
+
+/// One of the frames that led to a crash, the innermost first: the file its code is in (by name
+/// alone) and how far past where that file starts in memory, or the bare address when the file
+/// isn't known: `... crash: native: frame 2: libdriver.so + 0x1A2B`.
+pub(crate) fn frame_line(line: &mut Line, unix_ms: i64, number: usize, address: usize, place: &Place) {
+    head(line, unix_ms);
+    let _ = write!(line, "frame {number}: ");
+    let _ = if place.known {
+        write!(line, "{} + 0x{:X}", place.name(), place.offset)
+    } else {
+        write!(line, "0x{address:X}")
+    };
+    line.end();
+}
+
+/// The most frames of a crash written.
+pub(crate) const FRAMES_MOST: usize = 24;
+
+/// The most of a file's name kept, bytes.
+const NAME_MOST: usize = 64;
+
+/// The most of a line of the system's list of mappings looked at, bytes.
+const MAP_LINE_MOST: usize = 256;
+
+/// Where an address is: the file mapped there, by its name alone, and how far past the file's
+/// start in memory.
+#[derive(Clone, Copy)]
+pub(crate) struct Place {
+    name: [u8; NAME_MOST],
+    len: usize,
+    offset: usize,
+    known: bool,
+}
+
+impl Place {
+    pub(crate) const fn new() -> Place {
+        Place { name: [0; NAME_MOST], len: 0, offset: 0, known: false }
+    }
+
+    fn named(name: &[u8], offset: usize) -> Place {
+        let mut place = Place::new();
+        for (slot, b) in place.name.iter_mut().zip(name) {
+            *slot = *b;
+        }
+        place.len = name.len().min(NAME_MOST);
+        place.offset = offset;
+        place.known = true;
+        place
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.name.get(..self.len).unwrap_or(&[])
+    }
+
+    fn name(&self) -> &str {
+        std::str::from_utf8(self.bytes()).unwrap_or("?")
+    }
+}
+
+/// Finds which file each of some addresses is in, from the system's list of what is mapped where
+/// (`/proc/self/maps`: a line a mapping, `start-end rights offset device number  path`), fed in
+/// the pieces it is read in. It takes no memory, and a line it can't read is passed over.
+pub(crate) struct Mapped<'a> {
+    addresses: &'a [usize],
+    places: &'a mut [Place],
+    line: [u8; MAP_LINE_MOST],
+    len: usize,
+    /// The file the lines before were of and where its first mapping starts (a file's pieces
+    /// follow each other; offsets are told from the first).
+    run: Place,
+}
+
+impl<'a> Mapped<'a> {
+    /// `places` get what is found for `addresses`, one each in the same order.
+    pub(crate) fn new(addresses: &'a [usize], places: &'a mut [Place]) -> Mapped<'a> {
+        Mapped { addresses, places, line: [0; MAP_LINE_MOST], len: 0, run: Place::new() }
+    }
+
+    pub(crate) fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if b == b'\n' {
+                self.end();
+            } else if let Some(slot) = self.line.get_mut(self.len) {
+                *slot = b;
+                self.len += 1;
+            }
+        }
+    }
+
+    /// The list is at its end (its last line may have had no line end).
+    pub(crate) fn end(&mut self) {
+        self.line_done();
+        self.len = 0;
+    }
+
+    fn line_done(&mut self) {
+        let line = self.line.get(..self.len).unwrap_or(&[]);
+        let mut fields = line.splitn(6, |b| *b == b' ');
+        let mut ends = fields.next().unwrap_or(&[]).splitn(2, |b| *b == b'-');
+        let (Some(start), Some(end)) = (ends.next().and_then(hex), ends.next().and_then(hex)) else { return };
+        // (its rights, offset, device and number passed over)
+        let path = fields.nth(4).unwrap_or(&[]).trim_ascii();
+        let name = path.rsplit(|b| *b == b'/').next().unwrap_or(path);
+        let name = name.get(..NAME_MOST).unwrap_or(name);
+        if name.is_empty() {
+            // nothing of a file's: an address there stays bare
+            return;
+        }
+        if self.run.bytes() != name {
+            self.run = Place::named(name, start);
+        }
+        let base = self.run.offset;
+        for (address, place) in self.addresses.iter().zip(self.places.iter_mut()) {
+            if (start..end).contains(address) {
+                *place = Place::named(name, address.wrapping_sub(base));
+            }
+        }
+    }
+}
+
+/// A number written in hexadecimal digits alone.
+fn hex(digits: &[u8]) -> Option<usize> {
+    if digits.is_empty() {
+        return None;
+    }
+    digits.iter().try_fold(0usize, |v, b| {
+        let digit = usize::try_from(char::from(*b).to_digit(16)?).ok()?;
+        v.checked_mul(16)?.checked_add(digit)
+    })
+}
+
 /// The system the app runs on, for the log: its name, its version where the system tells it, and
 /// what the app was built for.
 pub(crate) fn system_said() -> String {
@@ -119,7 +265,9 @@ pub(crate) fn system_said() -> String {
 pub(crate) fn watch(file: &std::fs::File) {
     #[cfg(windows)]
     windows::watch(file);
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    unix::watch(file);
+    #[cfg(not(any(windows, unix)))]
     let _ = file;
 }
 
@@ -287,9 +435,328 @@ mod windows {
     }
 }
 
+#[cfg(unix)]
+mod unix {
+    use std::cell::UnsafeCell;
+    use std::ffi::{c_int, c_void};
+    use std::mem::MaybeUninit;
+    use std::os::fd::IntoRawFd;
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+    use super::{FRAMES_MOST, Line, Place};
+
+    /// The signals native code ends the app with, each in the log's words.
+    const SIGNALS: [(c_int, &str); 6] = [
+        (libc::SIGSEGV, "segmentation fault"),
+        (libc::SIGBUS, "bus error"),
+        (libc::SIGILL, "illegal instruction"),
+        (libc::SIGFPE, "arithmetic fault"),
+        (libc::SIGABRT, "abort"),
+        (libc::SIGSYS, "bad system call"),
+    ];
+
+    /// The handlers there were before the app's, one a signal (zeroed, the system's default,
+    /// until the system fills it in).
+    struct Before(UnsafeCell<[MaybeUninit<libc::sigaction>; 6]>);
+    // SAFETY: written by the system as the app's handlers go in (once, `WATCH`), read after.
+    unsafe impl Sync for Before {}
+    static BEFORE: Before = Before(UnsafeCell::new([MaybeUninit::zeroed(); 6]));
+
+    /// What the handler works in, so that it takes no memory and little of its small stack.
+    struct Scratch {
+        addresses: [usize; FRAMES_MOST],
+        count: usize,
+        places: [Place; FRAMES_MOST],
+        chunk: [u8; 4096],
+    }
+    struct Shared(UnsafeCell<Scratch>);
+    // SAFETY: only the one crash that took `WRITING` touches it.
+    unsafe impl Sync for Shared {}
+    static SCRATCH: Shared = Shared(UnsafeCell::new(Scratch {
+        addresses: [0; FRAMES_MOST],
+        count: 0,
+        places: [Place::new(); FRAMES_MOST],
+        chunk: [0; 4096],
+    }));
+
+    /// The log's file as the handler writes to it: a descriptor of its own onto the same file,
+    /// never closed (a run names one folder, a few at most).
+    static LOG: AtomicI32 = AtomicI32::new(-1);
+    static WATCH: Once = Once::new();
+    /// A crash's lines are being written, or were (one crash a run is written).
+    static WRITING: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn watch(file: &std::fs::File) {
+        let Ok(own) = file.try_clone() else { return };
+        LOG.store(own.into_raw_fd(), Ordering::Release);
+        WATCH.call_once(|| {
+            let before = BEFORE.0.get().cast::<libc::sigaction>();
+            for (i, (signal, _)) in SIGNALS.iter().enumerate() {
+                // SAFETY: `crashed` is a handler as the system calls one (it is told the three
+                // arguments) and is there for the whole run; the handler before goes into this
+                // signal's own slot of `BEFORE`. It runs on the thread's other stack where there
+                // is one (a stack that ran out has no room), with the signal left open: by then
+                // the handlers before are back, and a second fault is theirs.
+                unsafe {
+                    let mut action: libc::sigaction = std::mem::zeroed();
+                    action.sa_sigaction = crashed as *const () as usize;
+                    action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
+                    libc::sigemptyset(&raw mut action.sa_mask);
+                    libc::sigaction(*signal, &raw const action, before.add(i));
+                }
+            }
+        });
+    }
+
+    /// Puts the handlers there were before the app's back.
+    fn restore() {
+        let before = BEFORE.0.get().cast::<libc::sigaction>();
+        for (i, (signal, _)) in SIGNALS.iter().enumerate() {
+            // SAFETY: each slot is what the system gave when the app's handler went in, or still
+            // zeroed (the system's default); nothing writes them after that.
+            unsafe {
+                libc::sigaction(*signal, before.add(i), std::ptr::null_mut());
+            }
+        }
+    }
+
+    /// Writes `line` straight to the log's file.
+    fn write(line: &Line) {
+        let file = LOG.load(Ordering::Acquire);
+        let bytes = line.as_bytes();
+        if file >= 0 {
+            // SAFETY: the descriptor is the log's own and never closed; the bytes outlive the call.
+            unsafe {
+                libc::write(file, bytes.as_ptr().cast(), bytes.len());
+            }
+        }
+    }
+
+    /// Has the system put what was written on the disk.
+    fn sync() {
+        let file = LOG.load(Ordering::Acquire);
+        if file >= 0 {
+            // SAFETY: the log's own descriptor, never closed.
+            unsafe {
+                libc::fsync(file);
+            }
+        }
+    }
+
+    /// The app's handler: the crash's lines into the log, then the crash is the handlers' there
+    /// were before it. Nothing here takes memory or a lock.
+    unsafe extern "C" fn crashed(signal: c_int, info: *mut libc::siginfo_t, _context: *mut c_void) {
+        // first of all: whatever goes wrong from here on is no longer the app's to handle
+        restore();
+        // SAFETY: the system hands its handler the signal's record (the pointer may be null).
+        let info = unsafe { info.as_ref() };
+        let code = info.map_or(0, |i| i.si_code);
+        if !WRITING.swap(true, Ordering::AcqRel) {
+            let fault = code > 0 && matches!(signal, libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE);
+            // SAFETY: a fault's record holds the address it was about.
+            let address = info.filter(|_| fault).map(|i| unsafe { i.si_addr() } as usize);
+            let words = SIGNALS.iter().find(|(s, _)| *s == signal).map_or("signal", |(_, w)| *w);
+            let now = super::super::unix_now_ms();
+            let mut line = Line::new();
+            super::signal_line(&mut line, now, words, signal, code, address);
+            write(&line);
+            sync();
+            frames(now);
+            sync();
+        }
+        // A fault comes again by itself when the handler returns and the instruction is tried
+        // again, to the handler before. A signal someone sent (an abort) doesn't: sent again.
+        if code <= 0 || signal == libc::SIGABRT {
+            // SAFETY: a signal sent to the thread this runs on.
+            unsafe {
+                libc::raise(signal);
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    unsafe extern "C" {
+        /// The unwinder the app is linked with walks the stack, `each` called a frame.
+        fn _Unwind_Backtrace(each: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int, to: *mut c_void) -> c_int;
+        /// The address of the code a frame is at.
+        fn _Unwind_GetIP(context: *mut c_void) -> usize;
+    }
+
+    /// Notes a frame's address in the scratch; the walk ends once there are `FRAMES_MOST`.
+    #[cfg(not(target_arch = "arm"))]
+    unsafe extern "C" fn each(context: *mut c_void, to: *mut c_void) -> c_int {
+        // SAFETY: `to` is the scratch `frames` handed the unwinder, and the context is its own.
+        let (scratch, address) = unsafe { (&mut *to.cast::<Scratch>(), _Unwind_GetIP(context)) };
+        match scratch.addresses.get_mut(scratch.count) {
+            Some(slot) => {
+                *slot = address;
+                scratch.count += 1;
+                0
+            }
+            // (anything but 0 ends the walk: this is "the end of the stack")
+            None => 5,
+        }
+    }
+
+    /// The frames that led to the crash into the log, the handler's own first (32-bit ARM's
+    /// unwinder has no such walk: none there).
+    #[cfg(target_arch = "arm")]
+    fn frames(_now: i64) {}
+
+    /// The frames that led to the crash into the log: the handler's own first, then the code
+    /// that crashed and its callers.
+    #[cfg(not(target_arch = "arm"))]
+    fn frames(now: i64) {
+        // SAFETY: the one crash that took `WRITING` is alone in the scratch.
+        let scratch = unsafe { &mut *SCRATCH.0.get() };
+        scratch.count = 0;
+        // SAFETY: `each` is a callback as the unwinder calls one, given the scratch it notes in.
+        unsafe {
+            _Unwind_Backtrace(each, std::ptr::from_mut(scratch).cast());
+        }
+        let Scratch { addresses, count, places, chunk } = scratch;
+        let addresses = addresses.get(..*count).unwrap_or(&[]);
+        // Which file each is in: the system's list of what is mapped where, read with nothing but
+        // open and read (the loader's own answer takes a lock the crash may have left held).
+        // Where there is no such list (the Mac) the addresses are written bare.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // SAFETY: a path that ends in a zero, a buffer as long as the call is told, and a
+            // descriptor of this function's own, closed once.
+            let maps = unsafe { libc::open(c"/proc/self/maps".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+            if maps >= 0 {
+                let mut mapped = super::Mapped::new(addresses, places);
+                loop {
+                    // SAFETY: as above.
+                    let read = unsafe { libc::read(maps, chunk.as_mut_ptr().cast(), chunk.len()) };
+                    let piece = usize::try_from(read).ok().filter(|n| *n > 0).and_then(|n| chunk.get(..n));
+                    let Some(piece) = piece else { break };
+                    mapped.feed(piece);
+                }
+                mapped.end();
+                // SAFETY: as above.
+                unsafe {
+                    libc::close(maps);
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = chunk;
+        for (number, (address, place)) in addresses.iter().zip(places.iter()).enumerate() {
+            let mut line = Line::new();
+            super::frame_line(&mut line, now, number, *address, place);
+            write(&line);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 14:03:07.250.
+    const AT: i64 = 50_587_250;
+
+    const MAPS: &str = "\
+7f0000001000-7f0000002000 r--p 00000000 fd:01 1234                       /vendor/lib64/libdriver.so
+7f0000002000-7f0000008000 r-xp 00001000 fd:01 1234                       /vendor/lib64/libdriver.so
+7f0000008000-7f0000009000 rw-p 00007000 fd:01 1234                       /vendor/lib64/libdriver.so
+7f0000009000-7f000000a000 rw-p 00000000 00:00 0
+not a line of the list at all
+zz-7f r-xp 0 0 0 /nowhere
+7f0000010000-7f0000020000 r-xp 00000000 fd:01 99                         /data/app/some one/base.apk
+7ffc00000000-7ffc00021000 rw-p 00000000 00:00 0                          [stack]";
+
+    /// The places found for `addresses` in `MAPS` fed `piece` bytes at a time, as frame lines.
+    fn found(addresses: &[usize], piece: usize) -> Vec<String> {
+        let mut places = [Place::new(); 8];
+        let mut mapped = Mapped::new(addresses, &mut places);
+        for bytes in MAPS.as_bytes().chunks(piece) {
+            mapped.feed(bytes);
+        }
+        mapped.end();
+        addresses
+            .iter()
+            .zip(&places)
+            .enumerate()
+            .map(|(n, (a, p))| {
+                let mut line = Line::new();
+                frame_line(&mut line, AT, n, *a, p);
+                text(&line).split_once(MARK).unwrap().1.to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_signal_s_line_says_which_one_and_what_it_couldn_t_reach() {
+        let mut line = Line::new();
+        signal_line(&mut line, AT, "segmentation fault", 11, 1, Some(0x10));
+        assert_eq!(
+            text(&line),
+            "14:03:07.250 ERROR crash: native: segmentation fault (signal 11, code 1) at address 0x10\n"
+        );
+        // one that was sent has no address
+        let mut line = Line::new();
+        signal_line(&mut line, AT, "abort", 6, -6, None);
+        assert_eq!(text(&line), "14:03:07.250 ERROR crash: native: abort (signal 6, code -6)\n");
+        assert!(text(&line).contains(MARK), "the next run finds it by the mark");
+    }
+
+    #[test]
+    fn a_crash_s_frames_are_told_by_file_and_how_far_into_it() {
+        // in the driver's code (its second mapping: told from where the file starts), in the
+        // memory after it that is no file's, in a file inside a folder with a space in its name,
+        // on the stack, and nowhere that is mapped
+        let addresses = [0x7f00_0000_3a2b, 0x7f00_0000_9010, 0x7f00_0001_0040, 0x7ffc_0000_0100, 0x1234];
+        let whole = found(&addresses, MAPS.len());
+        assert_eq!(
+            whole,
+            [
+                "frame 0: libdriver.so + 0x2A2B\n",
+                "frame 1: 0x7F0000009010\n",
+                "frame 2: base.apk + 0x40\n",
+                "frame 3: [stack] + 0x100\n",
+                "frame 4: 0x1234\n",
+            ]
+        );
+        // the list comes in whatever pieces a read gives
+        for piece in [1, 7, 64, 100] {
+            assert_eq!(found(&addresses, piece), whole, "{piece} bytes at a time");
+        }
+        // no addresses, nothing mapped: nothing to do, nothing goes wrong
+        assert!(found(&[], 16).is_empty());
+        let mut places = [Place::new(); 2];
+        Mapped::new(&[1, 2], &mut places).end();
+        assert!(places.iter().all(|p| !p.known));
+    }
+
+    #[test]
+    fn an_odd_list_of_mappings_is_read_as_far_as_it_makes_sense() {
+        // a line longer than is looked at, a name longer than is kept, numbers too big, bytes
+        // that are no text: never a crash inside the crash
+        let long = format!("1000-2000 r-xp 0 0 0 /{}/{}.so\n", "d".repeat(400), "n".repeat(90));
+        let named = format!("3000-4000 r-xp 0 0 0 /lib/{}\n", "n".repeat(90));
+        let mut list = long.into_bytes();
+        list.extend_from_slice(named.as_bytes());
+        list.extend_from_slice(b"ffffffffffffffffffffffff-1 r 0 0 0 /x\n5000-6000 r-xp 0 0 0 /lib/\xff\xfe.so\n");
+        list.extend_from_slice(b"7000-8000 r-xp 0 0 0 /lib/last.so");
+        let addresses = [0x1800, 0x3800, 0x5800, 0x7800];
+        let mut places = [Place::new(); 4];
+        let mut mapped = Mapped::new(&addresses, &mut places);
+        mapped.feed(&list);
+        mapped.end();
+        assert!(places.iter().all(|p| p.known));
+        assert_eq!(places[1].name(), "n".repeat(64));
+        assert_eq!(places[2].name(), "?");
+        assert_eq!((places[3].name(), places[3].offset), ("last.so", 0x800));
+        let mut line = Line::new();
+        frame_line(&mut line, AT, 23, 0x1800, &places[0]);
+        assert!(text(&line).ends_with('\n') && line.as_bytes().len() <= LINE_MOST);
+        assert_eq!(hex(b"7fA0"), Some(0x7fa0));
+        assert_eq!(hex(b""), None);
+        assert_eq!(hex(b"12 "), None);
+    }
 
     fn text(line: &Line) -> &str {
         std::str::from_utf8(line.as_bytes()).unwrap()
