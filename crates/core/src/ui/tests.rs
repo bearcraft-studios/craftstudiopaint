@@ -3329,7 +3329,7 @@ fn the_layer_menu_has_file_object_and_lines_and_tones_in_the_measured_places() {
     assert_eq!(file.sub.last().map(|i| i.label.as_str()), Some("Update all file objects"));
     // greyed until they work
     assert!(file.sub.iter().all(|i| !i.enabled && !i.separator));
-    assert!(items.iter().any(|i| i.label == "Convert to lines and tones..." && !i.enabled));
+    assert!(items.iter().any(|i| i.label == "Convert to lines and tones..." && i.enabled));
 }
 
 #[test]
@@ -3711,5 +3711,35 @@ fn select_colour_gamut_keeps_what_ok_left_and_its_popup_steps_the_margin() {
     r.click_at(dialog.x + 497.0 * p, dialog.y + 115.0 * p);
     assert!(matches!(&r.ui.dialog, Some(Dialog::ColourGamut(g)) if g.popup.is_none()));
     r.click_at(dialog.x + 497.0 * p, dialog.y + 115.0 * p);
+    assert!(r.ui.dialog.is_none());
+}
+
+#[test]
+fn convert_to_lines_and_tones_opens_on_the_lines_page_and_keeps_what_ok_left() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    let Some(d) = r.ui.dialog.clone() else { panic!("the dialog") };
+    assert_eq!((d.title(), d.size()), ("Convert to lines and tones", (811.0 / 1.5, 975.0 / 1.5)));
+    assert!(matches!(&d, Dialog::LinesTones(l) if !l.tone_page && !l.preview));
+    // measured places (px at 150 % from its top left): the Tone tab, Monochrome, the up arrow
+    let rect = d.rect_in(r.ui.area);
+    let p = 1.0 / 1.5;
+    r.click_at(rect.x + 330.0 * p, rect.y + 152.0 * p);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::LinesTones(l)) if l.tone_page));
+    r.click(Hit::Toggle(ToggleId::LineTone(linetone::TAB_LINES)));
+    r.click_at(rect.x + 480.0 * p, rect.y + 254.0 * p);
+    r.click_at(rect.x + 352.0 * p, rect.y + 420.0 * p);
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.ui.dialog.is_none());
+    // it opens again with what OK left, on the Lines page
+    r.ui.act(&mut r.e, &mut r.t, Action::LinesTones);
+    match &r.ui.dialog {
+        Some(Dialog::LinesTones(l)) => {
+            assert!(!l.tone_page && l.s.monochrome);
+            assert_eq!(l.s.directions, [false, true, true, true]);
+        }
+        _ => panic!("the dialog again"),
+    }
+    r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none());
 }

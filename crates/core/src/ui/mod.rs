@@ -15,6 +15,7 @@ mod icon_data;
 pub mod icons;
 pub mod images;
 pub mod layout;
+pub mod linetone;
 pub mod menus;
 mod palettes;
 mod prefs;
@@ -392,6 +393,8 @@ pub struct Ui {
     /// Select Color Gamut's settings as its last OK left them (measured: it opens with them again;
     /// a change cancelled is dropped).
     gamut: dialog::ColourGamut,
+    /// Convert to lines and tones' settings as the last OK left them.
+    line_tone: craftstudiopaint_engine::linetone::LineTone,
     /// Color Match's source pictures (ours, then those added from files).
     match_pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
     /// What the font list's search holds.
@@ -497,6 +500,7 @@ impl Ui {
             bar_folded: false,
             adjust_at: HashMap::new(),
             gamut: dialog::ColourGamut::default(),
+            line_tone: craftstudiopaint_engine::linetone::LineTone::default(),
             match_pictures: craftstudiopaint_engine::colormatch::our_pictures(),
             font_search: String::new(),
             advanced: None,
@@ -1533,6 +1537,7 @@ impl Ui {
             | FieldId::DialogDpi
             | FieldId::DialogAmount
             | FieldId::Pref(_)
+            | FieldId::LineTone(_)
             | FieldId::Adjust(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.set_field(id, &text);
@@ -2300,6 +2305,12 @@ impl Ui {
                     self.dialog = Some(Dialog::selection_change(false));
                 }
             }
+            Action::LinesTones => {
+                // measured: the Lines page at first, Preview off
+                if e.document().layer(e.layer()).is_some_and(|l| !l.is_folder()) {
+                    self.dialog = Some(Dialog::LinesTones(Box::new(linetone::LinesTones::new(self.line_tone))));
+                }
+            }
             Action::ColourGamut => {
                 self.dialog = Some(Dialog::ColourGamut(dialog::ColourGamut { steps: 0, popup: None, ..self.gamut }));
             }
@@ -2806,6 +2817,7 @@ impl Ui {
             }
             // the selection stays as the presses left it; the settings are kept for next time
             Dialog::ColourGamut(g) => self.gamut = dialog::ColourGamut { steps: 0, popup: None, ..g },
+            Dialog::LinesTones(d) => self.line_tone = d.s,
             Dialog::Selection(c) => {
                 if c.shrink {
                     e.shrink_selection(c.width, c.round, c.at_edge);
@@ -3710,6 +3722,11 @@ impl Ui {
                     g.slide(ty);
                 }
             }
+            SliderId::LineTone(i) => {
+                if let Some(Dialog::LinesTones(d)) = self.dialog.as_mut() {
+                    d.slide(i, tx);
+                }
+            }
             SliderId::Adjust(id) => {
                 let area = self.area;
                 let (x, y) = (r.x + tx * r.w, r.y + ty * r.h);
@@ -3785,6 +3802,11 @@ impl Ui {
             SliderId::GamutMargin => {
                 if let Some(Dialog::ColourGamut(g)) = self.dialog.as_mut() {
                     g.step(if up { 1 } else { 2 });
+                }
+            }
+            SliderId::LineTone(i) => {
+                if let Some(Dialog::LinesTones(d)) = self.dialog.as_mut() {
+                    d.spin(i, up);
                 }
             }
             SliderId::Adjust(i) => {
@@ -3884,7 +3906,8 @@ impl Ui {
             | ToggleId::GamutRefer
             | ToggleId::GamutReset
             | ToggleId::GamutPopup
-            | ToggleId::GamutStep(_) => {
+            | ToggleId::GamutStep(_)
+            | ToggleId::LineTone(_) => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.toggle(id);
                 }

@@ -283,6 +283,8 @@ pub enum Dialog {
     ColourPick(Box<ColourPick>),
     /// Select › Color Gamut: canvas presses pick a colour and select by it while it is open.
     ColourGamut(ColourGamut),
+    /// Layer › Convert to lines and tones...: its two pages.
+    LinesTones(Box<super::linetone::LinesTones>),
 }
 
 /// What the colour settings dialog's colour goes to.
@@ -1000,6 +1002,7 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
             (Dialog::ColourGamut(g), FieldId::DialogAmount) => format!("{:.2}", g.margin),
+            (Dialog::LinesTones(d), FieldId::LineTone(i)) => d.field(i),
             (Dialog::Resolution(r), FieldId::DialogWidth) => r.width.to_string(),
             (Dialog::Resolution(r), FieldId::DialogHeight) => r.height.to_string(),
             (Dialog::Resolution(r), FieldId::DialogAmount) => format!("{:.2}", r.scale()),
@@ -1211,6 +1214,10 @@ impl Dialog {
             }
             return;
         }
+        if let (Dialog::LinesTones(d), FieldId::LineTone(i)) = (&mut *self, id) {
+            d.type_in(i, text);
+            return;
+        }
         if let (Dialog::ColourGamut(g), FieldId::DialogAmount) = (&mut *self, id) {
             if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
                 g.margin = (v.clamp(0.0, 100.0) * 100.0).round() / 100.0;
@@ -1346,6 +1353,7 @@ impl Dialog {
             }
             (Dialog::ColourGamut(g), ToggleId::GamutPopup) => g.flip_popup(),
             (Dialog::ColourGamut(g), ToggleId::GamutStep(k)) => g.step(k),
+            (Dialog::LinesTones(d), ToggleId::LineTone(t)) => d.toggle(t),
             (Dialog::Adjust(a), id) => a.toggle(id),
             (Dialog::ToolProps(t), ToggleId::IconColour) => {
                 t.colour = match t.colour {
@@ -1408,6 +1416,7 @@ impl Dialog {
                 crate::pdf::COMPRESSIONS.iter().map(|(n, _)| (*n).to_owned()).collect(),
                 Some(usize::from(p.settings.options.pdf.compression)),
             ),
+            (Dialog::LinesTones(d), ChoiceId::AdjustList(0)) => d.types(),
             (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => (
                 GAMUT_REFER.iter().map(|n| (*n).to_owned()).collect(),
                 craftstudiopaint_engine::optools::Refer::ALL.iter().position(|r| *r == g.refer),
@@ -1477,6 +1486,7 @@ impl Dialog {
                 live.prefs.copy_naming = crate::prefs::copy_naming(i);
             }
             (Dialog::Adjust(a), id) => a.choose(id, i),
+            (Dialog::LinesTones(d), ChoiceId::AdjustList(0)) => d.choose_type(i),
             (Dialog::ColourGamut(g), ChoiceId::AdjustList(0)) => {
                 if let Some(r) = craftstudiopaint_engine::optools::Refer::ALL.get(i) {
                     g.refer = *r;
@@ -1523,6 +1533,7 @@ impl Dialog {
             Dialog::ExportPreview(_) => "Export preview",
             Dialog::ColourPick(_) => "Color settings",
             Dialog::ColourGamut(_) => "Select Color Gamut",
+            Dialog::LinesTones(_) => "Convert to lines and tones",
             Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
@@ -1565,6 +1576,7 @@ impl Dialog {
             Dialog::Perspective { .. } => (486.0 / 1.5, 257.0 / 1.5),
             // measured: 591 x 257 px at 150 %
             Dialog::ColourGamut(_) => (591.0 / 1.5, 257.0 / 1.5),
+            Dialog::LinesTones(_) => super::linetone::SIZE,
             // measured: about 471 × 377 and 621 × 294 px at 150 % (their frames included)
             Dialog::Resolution(_) => (471.0 / 1.5, 377.0 / 1.5),
             Dialog::CanvasSize(_) => (621.0 / 1.5, 294.0 / 1.5),
@@ -1653,6 +1665,10 @@ impl Dialog {
             // (its pictures are asked for where the frame is built)
             let shown = PickShown { pictures: [0; 5], set: &[], set_name: "", history: &[] };
             colour_pick(out, area, c, th, field, &shown);
+            return;
+        }
+        if let Dialog::LinesTones(d) = self {
+            super::linetone::draw(out, r, d, th, field);
             return;
         }
         if let Dialog::ColourGamut(g) = self {
@@ -2225,6 +2241,7 @@ impl Dialog {
             | Dialog::ExportPreview(_)
             | Dialog::ColourPick(_)
             | Dialog::ColourGamut(_)
+            | Dialog::LinesTones(_)
             | Dialog::ColourSets(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);

@@ -138,6 +138,8 @@ pub enum Action {
     ShrinkSelection,
     /// Select › Color Gamut (its dialog).
     ColourGamut,
+    /// Layer › Convert to lines and tones...
+    LinesTones,
     /// The chosen layer's pixels outside the selection deleted.
     ClearOutside,
     /// Edit › Convert to drawing color.
@@ -311,6 +313,8 @@ pub enum SliderId {
     Adjust(u8),
     /// The Select Color Gamut margin popup's upright track.
     GamutMargin,
+    /// Convert to lines and tones' numbers (`ui::linetone`).
+    LineTone(u8),
     /// The layer properties' sliders: the border's thickness, the black and white expression's
     /// thresholds.
     LayerProp(u8),
@@ -441,6 +445,8 @@ pub enum ToggleId {
     /// 2 down, 3 double down).
     GamutPopup,
     GamutStep(u8),
+    /// Convert to lines and tones' toggles (`ui::linetone`).
+    LineTone(u8),
     /// Preferences: Interface Scaling Large (else Default).
     Scaling(bool),
     /// A correction or filter dialog's Preview, its own check box, the colour balance's range.
@@ -492,6 +498,8 @@ pub enum FieldId {
     LayerText,
     /// The Expand / Shrink selected area dialog's width.
     DialogAmount,
+    /// Convert to lines and tones' numbers (`ui::linetone`).
+    LineTone(u8),
     /// A tool setting's number typed (the close gap's).
     Prop(u32),
     /// The text being typed on the canvas.

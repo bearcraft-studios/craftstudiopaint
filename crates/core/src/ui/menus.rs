@@ -513,7 +513,7 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
             ),
             item("Rasterize", "", Action::Layer(LayerAction::Rasterize), e.can_rasterize()),
             item("Convert Layer...", "", Action::ConvertLayer, layer.is_some() && !folder),
-            off("Convert to lines and tones...", ""),
+            item("Convert to lines and tones...", "", Action::LinesTones, layer.is_some() && !folder),
             sep(),
             item("Transfer To Lower Layer", "", Action::Layer(LayerAction::TransferDown), e.can_transfer_down()),
             item("Merge with layer below", "Ctrl+E", Action::Layer(LayerAction::MergeDown), e.can_merge_down()),
