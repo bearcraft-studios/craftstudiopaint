@@ -49,6 +49,13 @@ const THUMBS_TOP: f32 = 103.0;
 const THUMB_STEP: f32 = 60.0;
 const PAPER_H: f32 = 30.0;
 const THUMB_FRAME: f32 = 2.4;
+/// A folder's thumbnail and its open or close mark (a box at its foot's left), the lines down the
+/// strip's edge beside a folder's layers (one per folder, this far apart), a hidden layer's veil.
+const FOLDER_FILL: u32 = 0x3A3A3A;
+pub const FOLDER_MARK: f32 = 18.0;
+const NEST_STEP: f32 = 2.0;
+const NEST_LINE: u32 = 0x757575;
+const HIDDEN_VEIL: u32 = 0x99202020;
 /// The bottom row: the sliders' middle line above the window's bottom, their tracks' and value
 /// boxes' left and right, the knob, the box's height.
 pub const SLIDERS_UP: f32 = 58.0;
@@ -219,6 +226,12 @@ pub fn layers_rect(area: R, rows: usize) -> R {
     R::new(area.right() - LAYERS_W, area.y + BAR_TOP, LAYERS_W, h)
 }
 
+/// A folder thumbnail's open or close mark.
+pub fn folder_mark(thumb: R) -> R {
+    let inner = thumb.inset(THUMB_FRAME);
+    R::new(inner.x + 1.0, inner.bottom() - FOLDER_MARK - 1.0, FOLDER_MARK, FOLDER_MARK)
+}
+
 /// The brush size slider's position (0 to 1) for a size in pixels, as the slider reads it.
 fn size_position(px: f32) -> f32 {
     use craftstudiopaint_engine::subtool::{MAX_SIZE, MIN_SIZE};
@@ -338,15 +351,34 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     let mut y = strip.y + THUMBS_TOP;
     for row in rows {
         let thumb = R::new(x, y, LAYER_BOX, LAYER_BOX);
+        // a folder's layers: a line down the strip's edge for each folder they are in
+        for d in 0..row.depth {
+            out.vline(strip.x + 2.0 + NEST_STEP * d as f32, thumb.y, thumb.bottom(), NEST_LINE);
+        }
         if row.selected {
             out.round(thumb, BLUE, 6.0);
         }
         let pic = thumb.inset(THUMB_FRAME);
-        out.checker(pic, 4.0, 0xFFFFFF, 0xCCCCCC);
-        let id = images::THUMBNAIL + row.id;
-        let v = ui.images.want(id, pic.w, pic.h, ui.density, e.revision(), 0.0);
-        out.image(pic, id, v);
+        if row.folder {
+            out.round(pic, FOLDER_FILL, 4.0);
+            out.icon(pic, Icon::Folder, 26.0, ICON);
+        } else {
+            out.checker(pic, 4.0, 0xFFFFFF, 0xCCCCCC);
+            let id = images::THUMBNAIL + row.id;
+            let v = ui.images.want(id, pic.w, pic.h, ui.density, e.revision(), 0.0);
+            out.image(pic, id, v);
+        }
+        if !row.visible {
+            out.rect_a(pic, HIDDEN_VEIL, 0.0);
+        }
         out.hit(thumb, Hit::LayerRow(row.id));
+        if row.folder {
+            // its open or close mark at the thumbnail's foot (over the row's own hit)
+            let mark = folder_mark(thumb);
+            out.round(mark, BUTTON_FILL, 3.0);
+            out.icon(mark, if row.open { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0, ICON);
+            out.hit(mark, Hit::LayerFolder(row.id));
+        }
         y += THUMB_STEP;
     }
     let paper = R::new(x, y, LAYER_BOX, PAPER_H);

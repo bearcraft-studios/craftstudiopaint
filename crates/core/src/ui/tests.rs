@@ -5197,3 +5197,38 @@ fn simple_modes_colour_card_rings_the_square_as_measured() {
     r.click_at(400.0, 900.0);
     assert_eq!(r.ui.card, simple::Card::None);
 }
+
+#[test]
+fn simple_modes_folders_show_their_layers_while_open() {
+    let mut r = simple_rig();
+    let layer = r.e.layer();
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewLayer);
+    let other = r.e.layer();
+    crate::layers::select(&mut r.e, layer);
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewFolder);
+    let folder = r.e.layer();
+    assert!(r.e.document().layer(folder).is_some_and(|l| l.is_folder()));
+    r.e.move_layer_to(layer, folder, craftstudiopaint_engine::document::Drop::Into);
+    r.e.set_folder_open(folder, true);
+    // the folder's thumbnail, its mark at its foot's left, the layer under it a line in from the edge
+    let ft = r.rect(Hit::LayerRow(folder));
+    let mark = r.rect(Hit::LayerFolder(folder));
+    assert_eq!(mark, simple::folder_mark(ft));
+    let lt = r.rect(Hit::LayerRow(layer));
+    assert!(lt.y > ft.y);
+    // closed, the layer goes from the strip; open, it comes back
+    r.click(Hit::LayerFolder(folder));
+    assert_eq!(r.e.document().layer(folder).map(|l| l.open), Some(false));
+    r.frame();
+    assert!(r.ui.hits.iter().all(|(_, h)| *h != Hit::LayerRow(layer)));
+    r.click(Hit::LayerFolder(folder));
+    assert!(r.find(Hit::LayerRow(layer)).is_some());
+    // a layer dragged onto a folder's middle goes into it
+    let depth =
+        |r: &Rig, id| crate::layers::layer_panel(&r.e).rows.iter().find(|row| row.id == id).map(|row| row.depth);
+    assert_eq!(depth(&r, other), Some(0));
+    let from = middle(r.rect(Hit::LayerRow(other)));
+    let to = middle(r.rect(Hit::LayerRow(folder)));
+    r.drag(from, (to.0, to.1 - 4.0));
+    assert_eq!(depth(&r, other), Some(1));
+}
