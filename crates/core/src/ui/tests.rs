@@ -4971,3 +4971,48 @@ fn the_colour_sets_numbers_are_those_of_the_tile_under_the_pointer() {
     r.ui.hover_gone(&mut r.e);
     assert_eq!(numbers(&r.frame()), Vec::<String>::new());
 }
+
+#[test]
+fn display_resolution_settings_arrows_step_at_the_press_and_repeat_while_held() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_screen(2560.0, 328.0, 1.5);
+    r.ui.act(&mut r.e, &mut r.t, Action::PrintSize);
+    r.click(Hit::Act(Action::DialogOk));
+    let dpi = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::DisplayResolution(d)) => d.dpi,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(dpi(&r), 198.2);
+    // measured: two small arrows right of the number, one over the other, a tenth a press
+    let up = r.find(Hit::Spin(SliderId::DisplayDpi, true)).expect("the up arrow");
+    let down = r.find(Hit::Spin(SliderId::DisplayDpi, false)).expect("the down arrow");
+    assert!((up.0 - down.0).abs() < 0.01 && ((down.1 - up.1) * 1.5 - 13.0).abs() < 0.5, "{up:?} {down:?}");
+    assert!(r.click_at(up.0, up.1));
+    assert!((dpi(&r) - 198.3).abs() < 0.01, "one step a press: {}", dpi(&r));
+    // measured: held 2 s an arrow makes 15 steps, the press's own among them (ours: none more in
+    // the first half second, nine a second after)
+    r.ev(Phase::Down, down.0, down.1);
+    assert!((dpi(&r) - 198.2).abs() < 0.01, "the press steps: {}", dpi(&r));
+    r.ui.set_clock(20.0);
+    let wake = r.ui.wake_after(&r.e, 20.0).expect("a held arrow wakes the interface");
+    assert!(wake <= 0.5, "{wake}");
+    r.ui.set_clock(20.4);
+    assert!((dpi(&r) - 198.2).abs() < 0.01, "nothing more in the first half second: {}", dpi(&r));
+    let before = r.ui.revision();
+    r.ui.set_clock(22.0);
+    assert!((dpi(&r) - 196.8).abs() < 0.01, "15 steps in 2 s: {}", dpi(&r));
+    assert_ne!(r.ui.revision(), before, "the interface redraws as it steps");
+    // let go: no step more, then or later
+    r.ev(Phase::Up, down.0, down.1);
+    r.ui.set_clock(25.0);
+    assert!((dpi(&r) - 196.8).abs() < 0.01, "{}", dpi(&r));
+    // the ends hold (measured: 600.0 stays 600.0 under the up arrow)
+    if let Some(Dialog::DisplayResolution(d)) = r.ui.dialog.as_mut() {
+        d.dpi = 600.0;
+    }
+    assert!(r.click_at(up.0, up.1));
+    assert_eq!(dpi(&r), 600.0);
+    // the number stands as plain text: no box is drawn round it
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "600.0dpi")));
+}

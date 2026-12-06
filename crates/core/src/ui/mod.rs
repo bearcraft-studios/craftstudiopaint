@@ -230,6 +230,30 @@ pub struct UiFrame {
     pub resize_edge: Option<WindowEdge>,
 }
 
+/// A spin arrow that repeats while it is held: which way it steps, when the hold began by the
+/// session's clock (none until the clock is next read) and the repeats made so far.
+#[derive(Clone, Copy, Debug)]
+struct SpinHold {
+    up: bool,
+    since: Option<f64>,
+    done: u32,
+}
+
+/// A held spin arrow: how long before it repeats, and how many times a second then (measured: a
+/// 2 s hold makes 15 steps, the press's own among them; the wait and the rate apart are ours).
+const SPIN_HOLD_DELAY: f64 = 0.5;
+const SPIN_HOLD_RATE: f64 = 9.0;
+
+/// The repeats a spin arrow has made `held` seconds into its hold.
+fn spin_repeats(held: f64) -> u32 {
+    if held < SPIN_HOLD_DELAY { 0 } else { 1 + ((held - SPIN_HOLD_DELAY) * SPIN_HOLD_RATE) as u32 }
+}
+
+/// When (seconds into the hold) the repeat after `done` of them comes.
+fn spin_repeat_at(done: u32) -> f64 {
+    SPIN_HOLD_DELAY + f64::from(done) / SPIN_HOLD_RATE
+}
+
 /// A press on the interface being followed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Press {
@@ -396,6 +420,8 @@ pub struct Ui {
     pub(crate) size: InterfaceSize,
     /// The selection border's march, steps since the session began.
     pub(crate) ants: u64,
+    /// A spin arrow held down, repeating (none: no arrow that repeats is pressed).
+    spin_hold: Option<SpinHold>,
     /// Interface Scaling (with the touch sizes on the desktop).
     pub(crate) scaling: Scaling,
     /// Pixels a unit as the app gave them (the interface's units are these times the scaling).
@@ -542,6 +568,7 @@ impl Ui {
             desktop,
             size: InterfaceSize::Touch,
             ants: 0,
+            spin_hold: None,
             scaling: Scaling::Default,
             app_density: 1.0,
             pending: None,
@@ -639,8 +666,33 @@ impl Ui {
         if now.is_finite() && now >= 0.0 {
             self.ants = (now / build::ANTS_STEP) as u64;
             self.clock = now;
+            self.spin_held(now);
             self.refresh_tip();
         }
+    }
+
+    /// The held spin arrow's repeats due by `now`. The hold counts from the clock's first reading
+    /// after the press, so a clock that stood while nothing moved makes no burst of steps.
+    fn spin_held(&mut self, now: f64) {
+        let Some(mut h) = self.spin_hold else { return };
+        if self.press.is_none() {
+            self.spin_hold = None;
+            return;
+        }
+        let since = *h.since.get_or_insert(now);
+        let due = spin_repeats(now - since);
+        if due > h.done
+            && let Some(Dialog::DisplayResolution(d)) = self.dialog.as_mut()
+        {
+            let step = if h.up { crate::prefs::DISPLAY_DPI_STEP } else { -crate::prefs::DISPLAY_DPI_STEP };
+            // never more than the whole range in one reading (a clock that jumped)
+            for _ in 0..(due - h.done).min(5500) {
+                d.dpi = crate::prefs::display_dpi(d.dpi + step);
+            }
+            self.bump();
+        }
+        h.done = h.done.max(due);
+        self.spin_hold = Some(h);
     }
 
     /// The tooltip shown or put away as the clock says (the interface redrawn when that changes).
@@ -719,10 +771,12 @@ impl Ui {
             let next = (self.ants + 1) as f64 * build::ANTS_STEP;
             (next - now).clamp(0.01, build::ANTS_STEP)
         });
-        match (ants, tip) {
-            (Some(a), Some(t)) => Some(a.min(t)),
-            (a, t) => a.or(t),
-        }
+        // a spin arrow held: its next repeat
+        let hold = self.spin_hold.map(|h| match h.since {
+            Some(since) => (since + spin_repeat_at(h.done) - now).clamp(0.01, SPIN_HOLD_DELAY),
+            None => 0.01,
+        });
+        [ants, tip, hold].into_iter().flatten().reduce(f64::min)
     }
 
     fn bump(&mut self) {
@@ -1301,6 +1355,11 @@ impl Ui {
                         self.popup = None;
                         self.press = None;
                     }
+                    // Display resolution settings' arrows step at the press and go on while held
+                    Hit::Spin(SliderId::DisplayDpi, up) => {
+                        self.spin(e, SliderId::DisplayDpi, up);
+                        self.spin_hold = Some(SpinHold { up, since: None, done: 0 });
+                    }
                     h if h.drags() => self.drag(e, t, x, y),
                     _ => {}
                 }
@@ -1370,6 +1429,8 @@ impl Ui {
                     return true;
                 }
                 self.press = None;
+                // an arrow that stepped at its press doesn't step again when let go
+                let held = self.spin_hold.take().is_some();
                 if let Some((from, _)) = self.reorder.take() {
                     let to = self.drop_slot(y);
                     e.tools_mut().move_sub_tool(from, to);
@@ -1391,7 +1452,7 @@ impl Ui {
                     let now = draw::Out::hit_at(&self.hits, x, y).map(|h| h.1);
                     match (p.hit, now) {
                         (_, Some(h @ Hit::MenuItem(..))) => self.activate(e, t, h),
-                        (h, Some(n)) if h == n && !matches!(h, Hit::MenuTitle(_)) => self.activate(e, t, h),
+                        (h, Some(n)) if h == n && !held && !matches!(h, Hit::MenuTitle(_)) => self.activate(e, t, h),
                         _ => {}
                     }
                 } else if matches!(p.hit, Hit::Slider(_)) {
@@ -1405,6 +1466,7 @@ impl Ui {
                 let took = self.press.is_some_and(|p| p.id == ev.id);
                 if took {
                     self.press = None;
+                    self.spin_hold = None;
                     self.reorder = None;
                     self.layer_drag = None;
                     self.tile_drag = None;

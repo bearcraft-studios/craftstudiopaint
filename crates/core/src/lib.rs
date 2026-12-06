@@ -646,6 +646,13 @@ impl Session {
         self.with(|st| st.ui.set_touch_screen(&mut st.editor, touch));
     }
 
+    /// The screen the app shows on: its width in pixels and in millimetres as the system reports
+    /// them, and its pixels to one unit of the interface. Display resolution settings start from
+    /// the resolution they make (without them: from 96 dpi).
+    pub fn set_screen(&self, width_px: f32, width_mm: f32, unit: f32) {
+        self.with(|st| st.ui.set_screen(width_px, width_mm, unit));
+    }
+
     /// Reads the settings kept in folder `path` (made when first kept) and puts them back, and
     /// keeps them there from now on. Call it once, after `set_touch_screen` (a kept choice of the
     /// interface's sizes beats the touch screen's rule).
@@ -1456,6 +1463,22 @@ mod tests {
         g.finger_drawing = false;
         s.set_gesture_settings(g);
         assert!(!s.gesture_settings().finger_drawing);
+    }
+
+    #[test]
+    fn the_screen_an_app_reports_starts_display_resolution_settings() {
+        let s = Session::with_canvas(100, 100, 72);
+        s.set_viewport(2560.0, 1440.0, 1.5, 0.0, 0.0, 0.0, 0.0);
+        // 2560 px over the 328 mm the system gives: 198.2 dpi (measured), not the 96 without them
+        s.set_screen(2560.0, 328.0, 1.5);
+        s.with(|st| {
+            st.ui.act(&mut st.editor, &mut st.touches, crate::ui::Action::PrintSize);
+            st.ui.act(&mut st.editor, &mut st.touches, crate::ui::Action::DialogOk);
+        });
+        let f = s.ui_frame();
+        let shows =
+            |text: &str| f.shapes.iter().any(|s| matches!(s, crate::ui::Shape::Text { text: t, .. } if t == text));
+        assert!(shows("198.2dpi") && !shows("96.0dpi"));
     }
 
     #[test]

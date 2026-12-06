@@ -106,6 +106,10 @@ impl ApplicationHandler for App {
         // the interface's sizes follow whether there is a touch screen (the core's rule), unless
         // the kept settings say otherwise
         session.set_touch_screen(touch_screen::present());
+        // Display resolution settings start from the screen's own resolution
+        if let Some((px, mm)) = touch_screen::width() {
+            session.set_screen(px, mm, window.scale_factor() as f32);
+        }
         session.set_own_title_bar(own_title);
         session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
         // pictures copied in other apps paste in, and our own copies take the clipboard

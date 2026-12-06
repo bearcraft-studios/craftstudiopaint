@@ -45,6 +45,13 @@ class MainActivity : ComponentActivity() {
         val model = vm
         // the settings kept between launches, in the app's own files
         model.start(java.io.File(filesDir, "settings"))
+        // Display resolution settings start from the screen's own resolution: its width in
+        // pixels, and in millimetres by the pixels an inch the system reports across it
+        val screen = resources.displayMetrics
+        if (screen.xdpi > 0f) {
+            val widthMm = screen.widthPixels / screen.xdpi * 25.4f
+            model.session.setScreen(screen.widthPixels.toFloat(), widthMm, screen.density)
+        }
         // laid out left to right in every language, as the core lays it out
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {

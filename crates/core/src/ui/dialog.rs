@@ -2378,11 +2378,24 @@ impl Dialog {
                 let track = at(27.0, 150.0, 571.0, 12.0);
                 out.rect(track, th.field);
                 let knob = track.x + ((d.dpi - lo) / (hi - lo)).clamp(0.0, 1.0) * track.w;
-                out.rect(R::new(knob - 4.0, r.y + 141.0 / 1.5, 8.0, 29.0 / 1.5), th.text);
+                // the knob: a thin upright bar (measured about 5 px wide)
+                out.rect(R::new(knob - 2.5 / 1.5, r.y + 141.0 / 1.5, 5.0 / 1.5, 29.0 / 1.5), th.text);
                 out.hit(at(27.0, 141.0, 571.0, 29.0), Hit::Slider(SliderId::DisplayDpi));
-                value_box(out, at(620.0, 143.0, 84.0, 28.0), format!("{:.1}dpi", d.dpi), FieldId::DialogDpi);
-                out.icon(at(705.0, 144.0, 16.0, 13.0), super::icons::Icon::ChevronUp, 8.0, th.icon);
-                out.icon(at(705.0, 157.0, 16.0, 13.0), super::icons::Icon::ChevronDown, 8.0, th.icon);
+                // the number is plain text with no box round it (measured), typed into where it
+                // stands; its two arrows right of it step it, and go on while held
+                let number = at(620.0, 143.0, 84.0, 28.0);
+                if field != Some(FieldId::DialogDpi) {
+                    let text = R::new(number.x + 5.0, number.y, number.w - 8.0, number.h);
+                    out.text(text, format!("{:.1}dpi", d.dpi), TEXT, th.text, Align::Left);
+                }
+                out.hit(number, Hit::Field(FieldId::DialogDpi));
+                let arrows =
+                    [(144.0, super::icons::Icon::ChevronUp, true), (157.0, super::icons::Icon::ChevronDown, false)];
+                for (top, icon, up) in arrows {
+                    let arrow = at(705.0, top, 16.0, 13.0);
+                    out.icon(arrow, icon, 8.0, th.icon);
+                    out.hit(arrow, Hit::Spin(SliderId::DisplayDpi, up));
+                }
                 out.text(at(20.0, 195.0, 200.0, 22.0), "Unit : cm", TEXT, th.text, Align::Left);
                 // a centimetre of the ruler is the resolution over 2.54 of the screen's pixels
                 let tenth = (d.dpi / 25.4 / d.unit.max(0.01)).max(0.5);
