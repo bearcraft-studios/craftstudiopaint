@@ -4844,3 +4844,79 @@ fn view_ruler_bar_shows_bars_along_the_canvas_window_and_keeps_the_view_centred(
     assert!((back.x - before.x).abs() < 0.6 && (back.y - before.y).abs() < 0.6, "{before:?} {back:?}");
     assert!(!r.e.can_undo());
 }
+
+/// The colour set's foot (measured at 150 %): red, green and blue squares 10 px across, 48 px
+/// apart, the first 3 px in and 5 px above the foot's bottom; the numbers are those of the tile
+/// under the pointer, each starting 15 px after its square's left, and there are none with the
+/// pointer elsewhere, a tile chosen or not.
+#[test]
+fn the_colour_sets_numbers_are_those_of_the_tile_under_the_pointer() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    let squares = |f: &UiFrame| -> Vec<(f32, f32, f32)> {
+        [0xFFB5_0000u32, 0xFF00_B500, 0xFF00_00DC]
+            .iter()
+            .filter_map(|c| {
+                f.shapes.iter().find_map(|s| match *s {
+                    Shape::Rect { x, y, w, h, colour, .. }
+                        if colour == *c && (w - 10.0 / 1.5).abs() < 0.01 && w == h =>
+                    {
+                        Some((x, y, w))
+                    }
+                    _ => None,
+                })
+            })
+            .collect()
+    };
+    let numbers = |f: &UiFrame| -> Vec<String> {
+        squares(f)
+            .iter()
+            .filter_map(|&(x, y, w)| {
+                f.shapes.iter().find_map(|s| match s {
+                    Shape::Text { x: tx, y: ty, h, text, .. }
+                        if (tx - x - 10.0).abs() < 0.01 && *ty <= y && ty + h >= y + w =>
+                    {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+            })
+            .collect()
+    };
+    let of = |r: &Rig, i: usize| {
+        let c = r.e.colours().set().map(|s| s.colours[i]).expect("a set") & 0xFF_FFFF;
+        [c >> 16, (c >> 8) & 0xFF, c & 0xFF].map(|n| format!("{n:3}")).to_vec()
+    };
+    // a tile chosen, the pointer gone: the three squares and no numbers
+    r.click(Hit::Swatch(3));
+    r.ui.hover_gone(&mut r.e);
+    let f = r.frame();
+    let s = squares(&f);
+    assert_eq!(s.len(), 3, "the three squares");
+    assert!((s[1].0 - s[0].0 - 32.0).abs() < 0.01 && (s[2].0 - s[1].0 - 32.0).abs() < 0.01, "48 px apart: {s:?}");
+    assert!(s.iter().all(|q| q.1 == s[0].1));
+    let first = r.rect(Hit::Swatch(0));
+    // 3 px in from the palette's left: 1 to 2 px right of the first tile's left (measured 69 against 67 and 68)
+    let d = (s[0].0 - first.x) * 1.5;
+    assert!((0.99..=2.01).contains(&d), "3 px in: {} against the tiles' {}", s[0].0, first.x);
+    let bar = f.shapes.iter().find_map(|sh| match *sh {
+        Shape::Rect { x, y, w, h, .. }
+            if h == 24.0 && x <= s[0].0 && x + w > s[2].0 && y < s[0].1 && y + h > s[0].1 =>
+        {
+            Some(y + h)
+        }
+        _ => None,
+    });
+    let bar = bar.expect("the foot's bar");
+    assert!((bar - (s[0].1 + s[0].2) - 5.0 / 1.5).abs() < 0.01, "5 px above the foot's bottom");
+    assert_eq!(numbers(&f), Vec::<String>::new(), "no numbers with the pointer away");
+    // over another tile: that tile's numbers, three characters wide; over the chosen one: its own
+    for i in [5usize, 3] {
+        let tile = r.rect(Hit::Swatch(i as u16));
+        r.ui.hover(&mut r.e, tile.x + tile.w / 2.0, tile.y + tile.h / 2.0);
+        assert_eq!(numbers(&r.frame()), of(&r, i), "tile {i}");
+    }
+    // off the tiles again: none
+    r.ui.hover_gone(&mut r.e);
+    assert_eq!(numbers(&r.frame()), Vec::<String>::new());
+}

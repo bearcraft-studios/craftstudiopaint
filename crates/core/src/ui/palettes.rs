@@ -1472,7 +1472,8 @@ const SLIDER_MENU_FILL: u32 = 0x676767;
 
 /// The colour set palette (measured): the set's list, the wrench (the Edit color sets dialog) and
 /// the add-set button (downloads: not built, greyed); the tiles, the chosen one framed red, white
-/// and grey; the foot with the chosen colour's R G B and Replace, Add and Delete color.
+/// and grey; the foot with the R G B of the tile under the pointer and Replace, Add and Delete
+/// color.
 fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     // measured at 150 %: the set's field 36 px tall at the palette's top-left with a 1 px light
@@ -1496,7 +1497,11 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // the foot
     out.rect(foot, th.bar);
     let chosen = colours.chosen.and_then(|i| tiles.get(i)).copied();
-    rgb_readout(out, foot, chosen.filter(|c| *c != crate::colours::CLEAR), th);
+    let under = match ui.hover {
+        Some(Hit::Swatch(i)) => tiles.get(usize::from(i)).copied(),
+        _ => None,
+    };
+    rgb_readout(out, foot, under.filter(|c| *c != crate::colours::CLEAR), th);
     let has = chosen.is_some();
     for (i, (icon, action, on)) in [
         (Icon::ColourReplace, Action::ColourReplace, has),
@@ -1515,7 +1520,7 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 }
 
 /// The colour history palette (measured): the colours drawn with, newest first, as the set's
-/// tiles; the foot's R G B.
+/// tiles; the foot's R G B of the tile under the pointer (ours, as the colour set's).
 fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
     let (foot, body) = r.split_bottom(COLOUR_FOOT);
@@ -1523,7 +1528,11 @@ fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let chosen = (!tiles.is_empty()).then_some(0);
     swatches(out, ui, body, &tiles, chosen, ScrollId::ColourHistory, Hit::HistorySwatch, th);
     out.rect(foot, th.bar);
-    rgb_readout(out, foot, tiles.first().copied(), th);
+    let under = match ui.hover {
+        Some(Hit::HistorySwatch(i)) => tiles.get(usize::from(i)).copied(),
+        _ => None,
+    };
+    rgb_readout(out, foot, under.filter(|c| *c != crate::colours::CLEAR), th);
 }
 
 /// The colour palettes' foot height (measured 24 lp).
@@ -1620,17 +1629,21 @@ const DROP_LINE: u32 = 0xDC5A5F;
 /// The lines between colour tiles (measured `#7F7F7F`).
 const SWATCH_LINE: u32 = 0x7F7F7F;
 
-/// The colour palettes' readout: small red, green and blue squares, each with its number.
+/// The colour palettes' readout (measured at 150 %): red, green and blue squares 10 px across and
+/// 48 px apart, the first 3 px in, 5 px above the foot's bottom. `colour` is the tile under the
+/// pointer: its numbers, three characters wide, start 15 px after their squares' left, level with
+/// them; with the pointer elsewhere the squares stand alone.
 fn rgb_readout(out: &mut Out, foot: R, colour: Option<u32>, th: &Theme) {
-    let mut x = foot.x + 4.0;
-    for (i, c) in [0xE00000u32, 0x00B000, 0x0000E0].into_iter().enumerate() {
-        out.rect(R::new(x, foot.y + foot.h / 2.0 - 3.0, 6.0, 6.0), c);
-        x += 8.0;
+    let side = 10.0 / 1.5;
+    let top = foot.bottom() - 5.0 / 1.5 - side;
+    for (i, c) in [0xB50000u32, 0x00B500, 0x0000DC].into_iter().enumerate() {
+        let x = foot.x + 2.0 + 32.0 * i as f32;
+        out.rect(R::new(x, top, side, side), c);
         if let Some(v) = colour {
             let n = (v >> (16 - 8 * i)) & 0xFF;
-            out.text(R::new(x, foot.y, 24.0, foot.h), n.to_string(), TEXT, th.text, Align::Left);
+            let line = R::new(x + 10.0, top + side / 2.0 - 7.0, 22.0, 14.0);
+            out.text(line, format!("{n:3}"), TEXT, th.text, Align::Left);
         }
-        x += 24.0;
     }
 }
 
