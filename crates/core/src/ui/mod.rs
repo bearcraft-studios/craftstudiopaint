@@ -266,6 +266,8 @@ pub(crate) struct Press {
     /// It became a drag of the list under it.
     scrolling: Option<ScrollId>,
     under: Option<ScrollId>,
+    /// When it went down, seconds.
+    at: f64,
 }
 
 /// Edit › Pick screen color under way: where the pointer is (units), the canvas's colour shown
@@ -1375,6 +1377,7 @@ impl Ui {
                     last: start,
                     scrolling: None,
                     under: None,
+                    at: self.now,
                 });
             }
             self.bump();
@@ -1444,7 +1447,16 @@ impl Ui {
                 if self.field.is_some() && !matches!(hit, Hit::Field(_)) && !keeps {
                     self.field_done(e, true);
                 }
-                self.press = Some(Press { id: ev.id, hit, rect, start: (x, y), last: (x, y), scrolling: None, under });
+                self.press = Some(Press {
+                    id: ev.id,
+                    hit,
+                    rect,
+                    start: (x, y),
+                    last: (x, y),
+                    scrolling: None,
+                    under,
+                    at: self.now,
+                });
                 if hit == Hit::TextTurn {
                     e.text_turn_begin();
                 }
@@ -1507,7 +1519,9 @@ impl Ui {
                         d.drag = Some((usize::from(i), y));
                     }
                 } else if let Hit::LayerRow(id) = p.hit
-                    && ev.kind != PointerKind::Touch
+                    && (ev.kind != PointerKind::Touch
+                        || self.layer_drag.is_some()
+                        || (self.simple && simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP)))
                     && (self.layer_drag.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
                 {
                     self.layer_drag = Some((id, y));

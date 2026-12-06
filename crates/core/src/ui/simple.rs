@@ -244,6 +244,13 @@ pub fn is_swipe_left(from: (f32, f32), to: (f32, f32)) -> bool {
     dx >= SWIPE && dx > dy
 }
 
+/// A finger held this long on a thumbnail, still, before it moves drags the layer up or down the
+/// strip (ours: the system's usual long press); moved sooner it doesn't.
+pub const HOLD: f64 = 0.5;
+pub fn held_to_drag(held: f64, start: (f32, f32), last: (f32, f32), slop: f32) -> bool {
+    held >= HOLD && (last.0 - start.0).abs() <= slop && (last.1 - start.1).abs() <= slop
+}
+
 /// The brush size slider's position (0 to 1) for a size in pixels, as the slider reads it.
 fn size_position(px: f32) -> f32 {
     use craftstudiopaint_engine::subtool::{MAX_SIZE, MIN_SIZE};

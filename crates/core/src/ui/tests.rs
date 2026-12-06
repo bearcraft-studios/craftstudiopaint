@@ -5321,3 +5321,35 @@ fn simple_modes_start_sheet_offers_new_canvases_from_the_screen() {
     r.click(Hit::Act(Action::SimpleCloseCard));
     assert_eq!(r.ui.card, simple::Card::None);
 }
+
+#[test]
+fn simple_modes_thumbnails_move_by_a_finger_held_then_dragged() {
+    let mut r = simple_rig();
+    let first = r.e.layer();
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewLayer);
+    let top = r.e.layer();
+    let order = |r: &Rig| crate::layers::layer_panel(&r.e).rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    assert_eq!(order(&r), [top, first]);
+    let (x, y) = middle(r.rect(Hit::LayerRow(first)));
+    let above = r.rect(Hit::LayerRow(top)).y + 5.0;
+    let finger = |r: &mut Rig, phase: Phase, y: f32, at: f64| {
+        let d = r.ui.density;
+        let ev = PointerEvent::new(7, phase, PointerKind::Touch, x * d, y * d, 1.0, 0.0, at);
+        r.ui.pointer(&mut r.e, &mut r.t, &ev);
+    };
+    // moved at once, it doesn't drag
+    finger(&mut r, Phase::Down, y, 10.0);
+    finger(&mut r, Phase::Move, above, 10.1);
+    finger(&mut r, Phase::Up, above, 10.2);
+    assert_eq!(order(&r), [top, first]);
+    // held still past the long press, then moved: the layer goes where it is let go
+    r.frame();
+    finger(&mut r, Phase::Down, y, 20.0);
+    finger(&mut r, Phase::Move, y + 1.0, 20.2);
+    finger(&mut r, Phase::Move, y + 1.0, 20.0 + simple::HOLD + 0.05);
+    finger(&mut r, Phase::Move, above, 20.8);
+    finger(&mut r, Phase::Up, above, 20.9);
+    assert_eq!(order(&r), [first, top]);
+    assert!(!simple::held_to_drag(0.4, (0.0, 0.0), (0.0, 0.0), 8.0));
+    assert!(!simple::held_to_drag(0.6, (0.0, 0.0), (0.0, 9.0), 8.0));
+}
