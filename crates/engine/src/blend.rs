@@ -202,27 +202,41 @@ pub fn blend_colour(mode: BlendMode, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
         BlendMode::Overlay => sep(&|b, s| hard_light(s, b)),
         BlendMode::SoftLight => sep(&soft_light),
         BlendMode::HardLight => sep(&hard_light),
+        // a black or white layer gives black or white whatever is under it
         BlendMode::VividLight => sep(&|b, s| {
-            if s <= 0.5 { color_burn(b, 2.0 * s) } else { color_dodge(b, 2.0 * (s - 0.5)) }
+            if s <= 0.0 {
+                0.0
+            } else if s >= 1.0 {
+                1.0
+            } else if s < 0.5 {
+                color_burn(b, 2.0 * s)
+            } else {
+                color_dodge(b, 2.0 * s - 1.0)
+            }
         }),
         BlendMode::LinearLight => sep(&|b, s| (b + 2.0 * s - 1.0).clamp(0.0, 1.0)),
         BlendMode::PinLight => sep(&|b, s| if s <= 0.5 { b.min(2.0 * s) } else { b.max(2.0 * s - 1.0) }),
-        BlendMode::HardMix => sep(&|b, s| if b + s >= 1.0 { 1.0 } else { 0.0 }),
+        // a dark backdrop needs the sum a 256th past 1
+        BlendMode::HardMix => sep(&|b, s| {
+            let bias = if b < 0.5 { 1.0 / 256.0 } else { 0.0 };
+            if b + s - bias >= 1.0 { 1.0 } else { 0.0 }
+        }),
         BlendMode::Difference => sep(&|b, s| (b - s).abs()),
         BlendMode::Exclusion => sep(&|b, s| b + s - 2.0 * b * s),
-        BlendMode::Divide => sep(&|b, s| if s <= 0.0 { if b > 0.0 { 1.0 } else { 0.0 } } else { (b / s).min(1.0) }),
+        BlendMode::Divide => sep(&|b, s| (b / (s.max(0.0) + 0.001)).min(1.0)),
+        // a tie in lightness takes the layer's colour
         BlendMode::DarkerColor => {
-            if lum(s) < lum(b) {
-                s
-            } else {
+            if lum(s) > lum(b) {
                 b
+            } else {
+                s
             }
         }
         BlendMode::LighterColor => {
-            if lum(s) > lum(b) {
-                s
-            } else {
+            if lum(s) < lum(b) {
                 b
+            } else {
+                s
             }
         }
         BlendMode::Hue => set_lum(set_sat(s, sat(b)), lum(b)),
@@ -647,6 +661,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hard_mix_divide_vivid_light_and_the_colour_ties_at_their_edges() {
+        let one = |m, b: f32, s: f32| blend_colour(m, [b; 3], [s; 3])[0];
+        // hard mix: a dark backdrop needs the sum a 256th past 1, a light one just 1
+        assert_eq!(one(BlendMode::HardMix, 0.25, 0.75), 0.0);
+        assert_eq!(one(BlendMode::HardMix, 0.25, 0.76), 1.0);
+        assert_eq!(one(BlendMode::HardMix, 0.75, 0.25), 1.0);
+        assert_eq!(one(BlendMode::HardMix, 0.5, 0.5), 1.0);
+        assert_eq!(one(BlendMode::HardMix, 0.75, 0.24), 0.0);
+        // divide: by the layer's colour and a thousandth
+        assert!((one(BlendMode::Divide, 0.5, 0.5) - 0.5 / 0.501).abs() < 1e-6);
+        assert!((one(BlendMode::Divide, 0.0005, 0.0) - 0.5).abs() < 1e-4);
+        assert_eq!(one(BlendMode::Divide, 0.0, 0.0), 0.0);
+        assert_eq!(one(BlendMode::Divide, 0.9, 0.25), 1.0);
+        // vivid light: black or white layers give black or white over anything
+        assert_eq!(one(BlendMode::VividLight, 1.0, 0.0), 0.0);
+        assert_eq!(one(BlendMode::VividLight, 0.0, 1.0), 1.0);
+        assert!((one(BlendMode::VividLight, 0.6, 0.25) - 0.2).abs() < 1e-6);
+        assert!((one(BlendMode::VividLight, 0.3, 0.75) - 0.6).abs() < 1e-6);
+        assert!((one(BlendMode::VividLight, 0.4, 0.5) - 0.4).abs() < 1e-6);
+        // darker and lighter colour: a tie in lightness takes the layer's colour
+        let (b, s) = ([0.0, 0.3, 0.0], [0.59, 0.0, 0.0]);
+        assert_eq!(lum(b), lum(s));
+        assert_eq!(blend_colour(BlendMode::DarkerColor, b, s), s);
+        assert_eq!(blend_colour(BlendMode::LighterColor, b, s), s);
+        assert_eq!(blend_colour(BlendMode::DarkerColor, b, [0.5, 0.0, 0.0]), [0.5, 0.0, 0.0]);
+        assert_eq!(blend_colour(BlendMode::LighterColor, b, [0.5, 0.0, 0.0]), b);
     }
 
     #[test]
