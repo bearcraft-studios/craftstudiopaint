@@ -5154,3 +5154,46 @@ fn simple_modes_menu_lists_the_measured_lines() {
     let app = build::menu_items(&r.ui, &r.e, APP_MENU);
     assert_eq!(app.last().map(|i| i.label.as_str()), Some("Switch to Simple Mode"));
 }
+
+#[test]
+fn simple_modes_colour_card_rings_the_square_as_measured() {
+    let mut r = simple_rig();
+    // the main colour drawn with: pressed again, its card opens
+    r.click(Hit::Act(Action::SimpleColour(0)));
+    assert_eq!(r.ui.card, simple::Card::Colour);
+    // units from the screen's top left: the ring's middle at (259, 267.4), 123.8 out, the square 128
+    let ring = r.rect(Hit::ColourRing);
+    assert!(close(middle(ring), (259.0, 267.4)) && close((ring.w, ring.h), (247.6, 247.6)), "{ring:?}");
+    let sq = r.rect(Hit::ColourSquare);
+    assert!(close(middle(sq), (259.0, 267.4)) && close((sq.w, sq.h), (128.0, 128.0)), "{sq:?}");
+    // the markers: red's on the band at the upper left (164.4, 212.8), black's at the square's
+    // lower left (195.2, 330.8), as measured
+    let card = simple::colour_card_rect(r.ui.area);
+    assert!(close(simple::hue_marker(card, 0.0), (164.6, 212.9)), "{:?}", simple::hue_marker(card, 0.0));
+    assert!(close(simple::colour_marker(card, 0.0, 0.0), (195.0, 331.4)));
+    // the ring sets the hue, the square the saturation and value (whatever the Studio wheel shows)
+    r.ui.wheel_hls = true;
+    let a = images::hue_angle(240.0).to_radians();
+    let rad = simple::RING_OUTER - simple::RING_BAND / 2.0;
+    r.click_at(259.0 + rad * a.cos(), 267.4 + rad * a.sin());
+    r.click_at(sq.right() - 0.5, sq.y + 0.5);
+    let (h, s, v) = r.e.colour().to_hsv();
+    assert!((h - 240.0).abs() < 2.0 && s > 0.98 && v > 0.98, "{h} {s} {v}");
+    r.click_at(sq.x + sq.w * 0.25, sq.y + sq.h * 0.5);
+    let (_, s, v) = r.e.colour().to_hsv();
+    assert!((s - 0.25).abs() < 0.02 && (v - 0.5).abs() < 0.02, "{s} {v}");
+    // the set's tiles 43.5 x 40, eight to a row from (85, 484.4)
+    let t = r.rect(Hit::Swatch(9));
+    assert!(close((t.x, t.y), (85.0 + 43.5, 524.4)) && close((t.w, t.h), simple::TILE), "{t:?}");
+    r.click(Hit::Swatch(0));
+    assert_eq!(r.e.colour().rgb_hex() & 0xFF_FFFF, r.e.colours().sets[r.e.colours().current].colours[0] & 0xFF_FFFF);
+    // the slider tab: red, green and blue
+    r.click(Hit::Act(Action::SimpleColourTab(1)));
+    let red = r.rect(Hit::Slider(SliderId::Red));
+    r.click_at(red.right() - 0.1, middle(red).1);
+    assert!(r.e.colour().r > 0.99);
+    assert!(r.ui.hits.iter().all(|(_, h)| !matches!(h, Hit::Swatch(_))));
+    // a press on the canvas closes the card
+    r.click_at(400.0, 900.0);
+    assert_eq!(r.ui.card, simple::Card::None);
+}

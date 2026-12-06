@@ -10,6 +10,7 @@ use super::icons::Icon;
 use super::{Editor, Ui, images, palettes};
 use crate::commands::Command;
 use crate::layers::{self, LayerAction};
+use craftstudiopaint_engine::colour::Rgba;
 
 /// The top row's round buttons: their size, their top, the outer ones' distance from the
 /// window's sides and the distance between neighbours' middles.
@@ -71,6 +72,28 @@ const CATEGORY_STEP: f32 = 75.0;
 const SUB_FIRST: f32 = 50.0;
 const SUB_H: f32 = 60.0;
 const SUB_STEP: f32 = 69.0;
+/// The colour card (from its top left): the hex's left and middle; the ring's middle, outer radius
+/// and band; the square; the markers' radius and their white rim; the tabs' labels' middle line,
+/// their line, its first left and each tab's width, the blue's length; the colour set's header
+/// (top, height, list mark's and name's left) and its tiles (top, bottom of what shows, size).
+const HEX: (f32, f32) = (12.0, 30.0);
+pub const RING_MID: (f32, f32) = (184.0, 145.4);
+pub const RING_OUTER: f32 = 123.8;
+pub const RING_BAND: f32 = 29.6;
+pub const SV_SIDE: f32 = 128.0;
+pub const MARKER: f32 = 14.8;
+const MARKER_RIM: f32 = 2.0;
+const TABS_MID: f32 = 287.0;
+const TABS_LINE: f32 = 305.5;
+const TABS_LEFT: f32 = 9.0;
+pub const TAB_W: f32 = 175.0;
+const TAB_BLUE: f32 = 172.0;
+const SET_HEAD: (f32, f32, f32, f32) = (322.4, 38.0, 24.0, 62.0);
+const TILES_TOP: f32 = 362.4;
+const TILES_BOTTOM: f32 = 552.0;
+pub const TILE: (f32, f32) = (43.5, 40.0);
+/// The colour card's tabs.
+pub const COLOUR_TABS: [&str; 2] = ["Color Set", "Color Slider"];
 
 /// Measured colours (dark: switching to Simple Mode turns the dark interface on).
 pub const SURROUND: u32 = 0x2D2D2D;
@@ -86,7 +109,9 @@ const TRACK: u32 = 0xB0B0B0;
 const BOX: u32 = 0x212121;
 const SWITCH_FILL: u32 = 0x3B3B3B;
 const SWITCH_RIM: u32 = 0xCACACA;
-const CARD_FILL: u32 = 0x2A2A2A;
+/// The colour card's fill: about 97 % opaque (reads `#202020` over the surround, `#272727` over white).
+const CARD_FILL: u32 = 0xF61F1F1F;
+const SET_FILL: u32 = 0x424242;
 const CARD_ROW: u32 = 0x3A3A3A;
 
 /// The tool bar, top to bottom: its icon and the tool palette slot it takes (none: the filters'
@@ -248,7 +273,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
     match ui.card {
         Card::None => {}
         Card::Brushes => brush_card(out, ui, e, a),
-        Card::Colour => colour_card(out, e, a),
+        Card::Colour => colour_card(out, ui, e, a),
     }
 }
 
@@ -371,7 +396,7 @@ fn brush_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
     // a press on the canvas closes it
     out.hit(a, Hit::Act(Action::SimpleCloseCard));
     let card = card_rect(a, CARD_H);
-    out.round(card, CARD_FILL, 12.0);
+    out.rect_a(card, CARD_FILL, 12.0);
     out.hit(card, Hit::Block);
     for (i, (name, slot)) in CATEGORIES.iter().enumerate() {
         let r = R::new(card.x, card.y + CATEGORY_FIRST + CATEGORY_STEP * i as f32 - 37.0, CATEGORY_W, CATEGORY_STEP);
@@ -409,25 +434,130 @@ fn brush_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
     }
 }
 
-fn colour_card(out: &mut Out, e: &Editor, a: R) {
+/// The colour card's place: under the top row, beside the tool bar.
+pub fn colour_card_rect(a: R) -> R {
+    card_rect(a, 564.0)
+}
+
+/// The colour card's ring and its square, from the card's place.
+pub fn ring_rect(card: R) -> R {
+    let (cx, cy) = (card.x + RING_MID.0, card.y + RING_MID.1);
+    R::new(cx - RING_OUTER, cy - RING_OUTER, RING_OUTER * 2.0, RING_OUTER * 2.0)
+}
+pub fn square_rect(card: R) -> R {
+    ring_rect(card).centred(SV_SIDE, SV_SIDE)
+}
+
+/// Where the hue marker sits for `hue`: on the band's middle line, round the ring's middle.
+pub fn hue_marker(card: R, hue: f32) -> (f32, f32) {
+    let ring = ring_rect(card);
+    let a = images::hue_angle(hue).to_radians();
+    let mid = RING_OUTER - RING_BAND / 2.0;
+    (ring.x + RING_OUTER + mid * a.cos(), ring.y + RING_OUTER + mid * a.sin())
+}
+
+/// Where the colour marker sits in the square: saturation across, value up.
+pub fn colour_marker(card: R, s: f32, v: f32) -> (f32, f32) {
+    let sq = square_rect(card);
+    (sq.x + s.clamp(0.0, 1.0) * sq.w, sq.y + (1.0 - v.clamp(0.0, 1.0)) * sq.h)
+}
+
+fn marker(out: &mut Out, (x, y): (f32, f32), rgb: u32) {
+    out.disc(x, y, MARKER, 0xFFFFFF);
+    out.disc(x, y, MARKER - MARKER_RIM, rgb);
+}
+
+fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     out.hit(a, Hit::Act(Action::SimpleCloseCard));
-    let card = card_rect(a, 564.0);
-    out.round(card, CARD_FILL, 12.0);
+    let card = colour_card_rect(a);
+    out.rect_a(card, CARD_FILL, 12.0);
     out.hit(card, Hit::Block);
+    // the point at the card's left, at the colour it sets
+    let lit = if ui.sub_active { SUB } else { MAIN };
+    let py = a.y + BAR_TOP + lit;
+    for k in 0..9 {
+        let x = card.x - 9.0 + k as f32 + 0.5;
+        out.vline(x, py - k as f32, py + k as f32, 0x202020);
+    }
+    let c = e.colour();
+    let now = c.rgb_hex();
+    let hex = R::new(card.x + HEX.0, card.y + HEX.1 - 10.0, 64.0, 20.0);
+    out.text(hex, format!("#{now:06X}"), 13.0, ICON, Align::Left);
+    let pencil = R::new(hex.right(), hex.y, 20.0, 20.0);
+    out.icon(pencil, Icon::PenEdit, 14.0, ICON);
+    // the ring round the square (the hue rising clockwise, red at the upper left)
+    let ring = ring_rect(card);
+    let v = ui.images.want(images::RING, ring.w, ring.h, ui.density, 1, RING_BAND / RING_OUTER);
+    out.image(ring, images::RING, v);
+    out.hit(ring, Hit::ColourRing);
+    let square = square_rect(card);
+    let hue = ui.hue;
+    let v = ui.images.want(images::SQUARE, square.w, square.h, ui.density, (hue * 10.0) as u64, hue);
+    out.image(square, images::SQUARE, v);
+    out.hit(square, Hit::ColourSquare);
+    let (_, sat, val) = c.to_hsv();
+    marker(out, hue_marker(card, hue), Rgba::from_hsv(hue, 1.0, 1.0, 1.0).rgb_hex());
+    marker(out, colour_marker(card, sat, val), now);
+    // the tabs: the colour set, or the sliders
+    let line = card.y + TABS_LINE;
+    out.hline(card.x + TABS_LEFT, card.x + TABS_LEFT + TAB_W * 2.0, line, RIM);
+    for (i, name) in COLOUR_TABS.iter().enumerate() {
+        let x = card.x + TABS_LEFT + TAB_W * i as f32;
+        let on = usize::from(ui.simple_colour_tab) == i;
+        let label = R::new(x, card.y + TABS_MID - 10.0, TAB_W, 20.0);
+        out.text(label, *name, 12.0, if on { BLUE } else { ICON }, Align::Centre);
+        if on {
+            out.rect(R::new(x, line - 1.0, TAB_BLUE, 2.0), BLUE);
+        }
+        out.hit(R::new(x, label.y - 8.0, TAB_W, line - label.y + 8.0), Hit::Act(Action::SimpleColourTab(i as u8)));
+    }
+    let body = R::new(card.x + TABS_LEFT, card.y + SET_HEAD.0, TAB_W * 2.0, TILES_BOTTOM + 2.0 - SET_HEAD.0);
+    if ui.simple_colour_tab == 1 {
+        colour_sliders(out, ui, e, body);
+        return;
+    }
+    // the colour set: its header, then its tiles eight to a row (they scroll under the header)
     let colours = e.colours();
-    let now = e.colour().rgb_hex();
-    out.text(R::new(card.x + 12.0, card.y + 20.0, 120.0, 20.0), format!("#{now:06X}"), 12.0, ICON, Align::Left);
-    // the colour set's tiles, eight to a row
     let Some(set) = colours.sets.get(colours.current) else { return };
-    let (top, tw, th) = (card.y + 362.0, (card.w - 20.0) / 8.0, 40.0);
-    out.text(R::new(card.x + 60.0, top - 30.0, 200.0, 20.0), set.name.clone(), 11.0, ICON, Align::Left);
+    out.round(body, SET_FILL, 8.0);
+    out.outline(body, RIM, 1.0, 8.0);
+    let head = R::new(body.x, body.y, body.w, SET_HEAD.1);
+    out.icon(R::new(card.x + SET_HEAD.2 - 10.0, head.y, 20.0, head.h), Icon::Menu, 16.0, ICON);
+    out.text(R::new(card.x + SET_HEAD.3, head.y, 200.0, head.h), set.name.clone(), 12.0, ICON, Align::Left);
+    let (top, bottom) = (card.y + TILES_TOP, card.y + TILES_BOTTOM);
+    out.clip(R::new(card.x + 10.0, top, TILE.0 * 8.0, bottom - top));
     for (i, c) in set.colours.iter().enumerate() {
         let (col, row) = ((i % 8) as f32, (i / 8) as f32);
-        let r = R::new(card.x + 10.0 + col * tw, top + row * th, tw, th);
-        if r.bottom() > card.bottom() - 10.0 {
+        let r = R::new(card.x + 10.0 + col * TILE.0, top + row * TILE.1, TILE.0, TILE.1);
+        if r.y >= bottom {
             break;
         }
         out.rect(r, *c);
-        out.hit(r, Hit::Swatch(i as u16));
+        out.hit(r.intersect(&R::new(r.x, top, r.w, bottom - top)), Hit::Swatch(i as u16));
+    }
+    out.unclip();
+}
+
+/// The colour card's slider tab: red, green and blue.
+fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, body: R) {
+    let c = e.colour();
+    let rows = [
+        ("R", c.r, images::RED_TRACK, SliderId::Red),
+        ("G", c.g, images::GREEN_TRACK, SliderId::Green),
+        ("B", c.b, images::BLUE_TRACK, SliderId::Blue),
+    ];
+    for (i, (letter, value, id, slider)) in rows.into_iter().enumerate() {
+        let y = body.y + 24.0 + 56.0 * i as f32;
+        out.text(R::new(body.x + 4.0, y - 10.0, 20.0, 20.0), letter, 12.0, ICON, Align::Left);
+        let track = R::new(body.x + 28.0, y - 6.0, body.w - 80.0, 12.0);
+        let key = (u64::from(c.rgb_hex()) << 16) | (ui.hue as u64);
+        let v = ui.images.want(id, track.w, track.h, ui.density, key, 0.0);
+        out.image(track, id, v);
+        let kx = track.x + track.w * value.clamp(0.0, 1.0);
+        out.disc(kx, y, KNOB / 2.0, 0xFFFFFF);
+        out.hit(R::new(track.x, y - KNOB / 2.0, track.w, KNOB), Hit::Slider(slider));
+        let b = R::new(track.right() + 10.0, y - BOX_H / 2.0, 40.0, BOX_H);
+        out.round(b, BOX, b.h / 2.0);
+        out.text(b, format!("{}", (value * 255.0).round()), 11.0, 0xFFFFFF, Align::Centre);
     }
 }

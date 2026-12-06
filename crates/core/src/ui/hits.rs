@@ -19,6 +19,8 @@ pub enum Action {
     SimpleColour(u8),
     SimpleCategory(u8),
     SimpleCloseCard,
+    /// Simple Mode's colour card's tab `n`.
+    SimpleColourTab(u8),
     SimpleFoldLayers,
     /// The new canvas dialog.
     New,

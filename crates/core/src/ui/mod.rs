@@ -369,6 +369,8 @@ pub struct Ui {
     pub(crate) simple_tool: u8,
     pub(crate) simple_brush: u8,
     pub(crate) simple_layers_folded: bool,
+    /// Simple Mode's colour card's tab (the set, or the sliders).
+    pub(crate) simple_colour_tab: u8,
     /// The view tools' and eyedropper's sub tool in hand.
     pub(crate) mode_sub: u8,
     /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
@@ -544,6 +546,7 @@ impl Ui {
             simple_tool: 0,
             simple_brush: palettes::slot_of_tool("Sketch"),
             simple_layers_folded: false,
+            simple_colour_tab: 0,
             now: 0.0,
             tip: None,
             clock: 0.0,
@@ -2623,7 +2626,8 @@ impl Ui {
             Action::SimpleColour(i) => {
                 let drawn = if e.clear_colour() { 2 } else { u8::from(self.sub_active) };
                 if i == drawn && i < 2 {
-                    self.card = if self.card == simple::Card::Colour { simple::Card::None } else { simple::Card::Colour };
+                    self.card =
+                        if self.card == simple::Card::Colour { simple::Card::None } else { simple::Card::Colour };
                 } else {
                     self.card = simple::Card::None;
                     e.set_clear_colour(i == 2);
@@ -2642,6 +2646,7 @@ impl Ui {
                 }
             }
             Action::SimpleCloseCard => self.card = simple::Card::None,
+            Action::SimpleColourTab(i) => self.simple_colour_tab = i.min(1),
             Action::SimpleFoldLayers => self.simple_layers_folded = !self.simple_layers_folded,
             Action::SelectAll => {
                 e.select_all();
@@ -3964,7 +3969,7 @@ impl Ui {
                 let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
                 let hue = images::ring_hue((y - cy).atan2(x - cx).to_degrees());
                 self.hue = hue;
-                if self.wheel_hls {
+                if self.wheel_hls && !self.simple {
                     let (_, l, s) = crate::spaces::to_hls(e.colour());
                     e.set_colour(crate::spaces::from_hls(hue, l, s));
                 } else {
@@ -3973,7 +3978,7 @@ impl Ui {
                 }
             }
             // the triangle: lightness down it, saturation across the width it has there
-            Hit::ColourSquare if self.wheel_hls => {
+            Hit::ColourSquare if self.wheel_hls && !self.simple => {
                 let l = (1.0 - ty).clamp(0.0, 1.0);
                 let span = 1.0 - (2.0 * l - 1.0).abs();
                 let s = if span > 1e-4 { (tx / span).clamp(0.0, 1.0) } else { 0.0 };
