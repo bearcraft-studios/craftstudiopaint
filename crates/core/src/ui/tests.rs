@@ -5303,6 +5303,12 @@ fn simple_modes_start_sheet_offers_new_canvases_from_the_screen() {
     r.click(Hit::Act(Action::SimpleTile(3)));
     assert_eq!(r.ui.card, simple::Card::None);
     assert_eq!((r.e.document().width, r.e.document().height), (1600, 1600));
+    // fitted with Simple Mode's 4.4 units each side (1578 of the screen's 1600 px), also after a turn
+    assert!((r.e.zoom() - 1578.0 / 1600.0).abs() < 0.003, "{}", r.e.zoom());
+    r.ui.set_window(&mut r.e, 2560.0, 1600.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.ui.set_window(&mut r.e, 1600.0, 2560.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.e.fit();
+    assert!((r.e.zoom() - 1578.0 / 1600.0).abs() < 0.003, "{}", r.e.zoom());
     // the history offers the size last made
     let history = simple::start_tiles(5, (1600.0, 2560.0), r.ui.last_new.as_ref().map(|n| (n.width, n.height)));
     assert!(history.iter().any(|t| matches!(t, simple::StartTile::Size { width: 1600, height: 1600, .. })));

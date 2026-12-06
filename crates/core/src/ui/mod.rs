@@ -838,7 +838,7 @@ impl Ui {
     /// Tells the editor where the canvas window is, so the view fits and centres in it.
     pub(crate) fn sync_viewport(&self, e: &mut Editor) {
         let vp = self.viewport();
-        e.set_fit_margin(layout::FIT_MARGIN);
+        e.set_fit_margin(self.fit_margin());
         e.set_viewport(vp);
     }
 
@@ -855,6 +855,11 @@ impl Ui {
             density: d,
             insets: [(c.x + bar) * d, (c.y + bar) * d, (w - c.right() * d).max(0.0), (h - c.bottom() * d).max(0.0)],
         }
+    }
+
+    /// The room a canvas fitted to the window leaves at each side: Simple Mode's or the canvas window's.
+    fn fit_margin(&self) -> f32 {
+        if self.simple { simple::FIT_MARGIN } else { layout::FIT_MARGIN }
     }
 
     /// Switches between Simple Mode and Studio Mode: the document, its history and the tools stay
@@ -879,7 +884,7 @@ impl Ui {
             }
         }
         self.simple = on;
-        e.set_fit_margin(if on { simple::FIT_MARGIN } else { layout::FIT_MARGIN });
+        e.set_fit_margin(self.fit_margin());
         let vp = self.viewport();
         e.set_viewport_keeping_view(vp);
         self.bump();
@@ -954,7 +959,7 @@ impl Ui {
             ((h - insets[1] - insets[3]) / d).max(1.0),
         );
         let vp = self.viewport();
-        e.set_fit_margin(layout::FIT_MARGIN);
+        e.set_fit_margin(self.fit_margin());
         e.set_viewport_keeping_view(vp);
         self.bump();
     }
@@ -2800,7 +2805,7 @@ impl Ui {
             Action::RulerBar => {
                 // the canvas window loses the bars' strip, the view keeping its middle (measured)
                 self.ruler_bar = !self.ruler_bar;
-                e.set_fit_margin(layout::FIT_MARGIN);
+                e.set_fit_margin(self.fit_margin());
                 e.set_viewport_keeping_view(self.viewport());
             }
             Action::AlwaysTabs => {
