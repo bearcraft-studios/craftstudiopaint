@@ -650,6 +650,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     let mut m = Map::new();
     m.insert("version".into(), json!(VERSION));
     m.insert("theme".into(), json!(if ui.theme == ThemeKind::Light { "light" } else { "dark" }));
+    m.insert("simple".into(), json!(ui.simple));
     m.insert("layout".into(), json!(if ui.work.kind == LayoutKind::Tablet { "tablet" } else { "desktop" }));
     if ui.desktop {
         m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
@@ -764,6 +765,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
         Some("light") => ui.theme = ThemeKind::Light,
         Some("dark") => ui.theme = ThemeKind::Dark,
         _ => {}
+    }
+    if let Some(s) = v.get("simple").and_then(Value::as_bool) {
+        ui.simple = s;
     }
     let kind = match v.get("layout").and_then(Value::as_str) {
         Some("tablet") => LayoutKind::Tablet,

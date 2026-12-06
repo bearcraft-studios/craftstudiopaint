@@ -9,6 +9,17 @@ use crate::layers::LayerAction;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Cmd(Command),
+    /// Simple Mode on (or Studio Mode back).
+    SimpleMode(bool),
+    /// Simple Mode's menu, its layer strip's list, its tool bar's button `n`, its main, sub or
+    /// clear colour, a brush category of its brush list, closing its card, folding its layers.
+    SimpleMenu,
+    SimpleLayerMenu,
+    SimpleTool(u8),
+    SimpleColour(u8),
+    SimpleCategory(u8),
+    SimpleCloseCard,
+    SimpleFoldLayers,
     /// The new canvas dialog.
     New,
     Open,
@@ -309,6 +320,9 @@ pub enum Action {
 pub enum SliderId {
     /// The tool slider strip's brush size and opacity.
     BrushSize,
+    /// Simple Mode's bottom sliders (across).
+    SimpleSize,
+    SimpleOpacity,
     Opacity,
     /// A tool setting's row.
     Prop(u32),

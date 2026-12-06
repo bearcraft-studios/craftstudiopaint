@@ -62,52 +62,56 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     let f = ui.layout_frame();
     // the window under everything: the canvas shows through the canvas window
     let a = ui.area;
-    out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
-    if f.title_bar.h > 0.0 {
-        title_bar(&mut out, ui, e, f.title_bar, th);
-    }
-    if f.menu_bar.h > 0.0 {
-        menu_bar(&mut out, ui, f.menu_bar, th);
-    }
-    if f.command_bar.h > 0.0 {
-        command_bar(&mut out, ui, e, t, f.command_bar, th);
-    }
-    out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
-    canvas_bars(&mut out, ui, e, &f, th);
-    if f.tab_bar.h > 0.0 {
-        tab_bar(&mut out, ui, e, f.tab_bar);
-    }
-    canvas_overlay(&mut out, ui, e, f.canvas, th);
-    ruler_bars(&mut out, ui, e, f.canvas);
-    for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
-        for (i, (rect, split)) in list.iter().enumerate() {
-            let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
-            let Some(col) = cols.get(i).cloned() else { continue };
-            if rect.w <= 0.0 {
-                // hidden with the strip beside it
-                continue;
-            }
-            column(&mut out, ui, e, t, side, i as u8, &col, *rect, th);
-            out.rect(*split, th.splitter);
-            if !col.collapsed {
-                // the splitter, a little wider to take the pointer
-                out.hit(
-                    R::new(split.x - 2.0, split.y, split.w + 4.0, split.h),
-                    Hit::ColumnSplit { side, col: i as u8 },
-                );
+    if ui.simple {
+        super::simple::draw(&mut out, ui, e);
+    } else {
+        out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
+        if f.title_bar.h > 0.0 {
+            title_bar(&mut out, ui, e, f.title_bar, th);
+        }
+        if f.menu_bar.h > 0.0 {
+            menu_bar(&mut out, ui, f.menu_bar, th);
+        }
+        if f.command_bar.h > 0.0 {
+            command_bar(&mut out, ui, e, t, f.command_bar, th);
+        }
+        out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
+        canvas_bars(&mut out, ui, e, &f, th);
+        if f.tab_bar.h > 0.0 {
+            tab_bar(&mut out, ui, e, f.tab_bar);
+        }
+        canvas_overlay(&mut out, ui, e, f.canvas, th);
+        ruler_bars(&mut out, ui, e, f.canvas);
+        for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
+            for (i, (rect, split)) in list.iter().enumerate() {
+                let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
+                let Some(col) = cols.get(i).cloned() else { continue };
+                if rect.w <= 0.0 {
+                    // hidden with the strip beside it
+                    continue;
+                }
+                column(&mut out, ui, e, t, side, i as u8, &col, *rect, th);
+                out.rect(*split, th.splitter);
+                if !col.collapsed {
+                    // the splitter, a little wider to take the pointer
+                    out.hit(
+                        R::new(split.x - 2.0, split.y, split.w + 4.0, split.h),
+                        Hit::ColumnSplit { side, col: i as u8 },
+                    );
+                }
             }
         }
+        // the Sub View's image list hangs over the palettes under it
+        if ui.sub_view.list_open
+            && let Some(anchor) = ui.sub_list_at
+        {
+            super::palettes::sub_view_list(&mut out, ui, anchor, th);
+        }
+        // the advanced tool settings float over the palettes, under any dialog or menu
+        super::advanced::draw(&mut out, ui, e, th);
+        super::advanced::draw_dynamics(&mut out, ui, e, th);
+        super::advanced::draw_targets(&mut out, ui, e, th);
     }
-    // the Sub View's image list hangs over the palettes under it
-    if ui.sub_view.list_open
-        && let Some(anchor) = ui.sub_list_at
-    {
-        super::palettes::sub_view_list(&mut out, ui, anchor, th);
-    }
-    // the advanced tool settings float over the palettes, under any dialog or menu
-    super::advanced::draw(&mut out, ui, e, th);
-    super::advanced::draw_dynamics(&mut out, ui, e, th);
-    super::advanced::draw_targets(&mut out, ui, e, th);
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
     if let Some(d) = ui.dialog.clone() {
         let field = ui.field.as_ref().map(|f| f.0);
@@ -352,9 +356,41 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
                     separator: false,
                 }
             })
+            .chain(simple_items(vec![("Switch to Simple Mode", Some(Action::SimpleMode(true)), true)]))
             .collect(),
+        super::SIMPLE_MENU => simple_items(super::simple::menu()),
+        super::SIMPLE_LAYER_MENU => simple_items(super::simple::layer_menu()),
         i => menus::items(i as usize, e, ui.work.kind, ui.desktop, &file_info(ui)),
     }
+}
+
+/// A list's lines from their labels and actions (none: not built yet, greyed), a separator
+/// before those that start a group.
+fn simple_items(lines: Vec<(&str, Option<Action>, bool)>) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (label, action, group) in lines {
+        if group {
+            items.push(Item {
+                label: String::new(),
+                keys: "",
+                action: None,
+                enabled: false,
+                checked: false,
+                sub: Vec::new(),
+                separator: true,
+            });
+        }
+        items.push(Item {
+            label: label.to_owned(),
+            keys: "",
+            enabled: action.is_some(),
+            action,
+            checked: false,
+            sub: Vec::new(),
+            separator: false,
+        });
+    }
+    items
 }
 
 /// The tool group palette's menu: what the app can do of the measured list, in its order and

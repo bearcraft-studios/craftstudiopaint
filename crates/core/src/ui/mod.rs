@@ -19,6 +19,7 @@ pub mod linetone;
 pub mod menus;
 mod palettes;
 mod prefs;
+pub mod simple;
 pub mod theme;
 mod tips;
 
@@ -299,6 +300,9 @@ pub(crate) struct OpenMenu {
 /// The command bar's save button's list and the menu button's: menus not on the menu bar.
 pub(crate) const SAVE_MENU: u8 = 100;
 pub(crate) const APP_MENU: u8 = 101;
+/// Simple Mode's menu and its layer strip's list button's.
+pub(crate) const SIMPLE_MENU: u8 = 110;
+pub(crate) const SIMPLE_LAYER_MENU: u8 = 111;
 /// The tab bar's list of the open documents.
 pub(crate) const DOC_MENU: u8 = 102;
 /// The tool group palette's menu (its tab row's menu mark).
@@ -357,6 +361,14 @@ pub struct Ui {
     revision: u64,
     /// The tool palette's slot in hand.
     pub(crate) slot: u8,
+    /// Simple Mode is shown (else Studio Mode): the same document and tools under another interface.
+    pub(crate) simple: bool,
+    /// Simple Mode's card open over the canvas, its tool bar's chosen button, the brush category
+    /// its brush button takes, and its layer strip folded.
+    pub(crate) card: simple::Card,
+    pub(crate) simple_tool: u8,
+    pub(crate) simple_brush: u8,
+    pub(crate) simple_layers_folded: bool,
     /// The view tools' and eyedropper's sub tool in hand.
     pub(crate) mode_sub: u8,
     /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
@@ -527,6 +539,11 @@ impl Ui {
             images: images::Images::default(),
             revision: 1,
             slot: palettes::slot_of_tool("Sketch"),
+            simple: false,
+            card: simple::Card::None,
+            simple_tool: 0,
+            simple_brush: palettes::slot_of_tool("Sketch"),
+            simple_layers_folded: false,
             now: 0.0,
             tip: None,
             clock: 0.0,
@@ -825,14 +842,63 @@ impl Ui {
         let f = self.layout_frame();
         let d = self.density;
         let (w, h) = self.window;
-        let c = f.canvas;
-        let bar = if self.ruler_bar { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
+        let c = if self.simple { self.area } else { f.canvas };
+        let bar = if self.ruler_bar && !self.simple { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
         Viewport {
             width: w.max(1.0),
             height: h.max(1.0),
             density: d,
             insets: [(c.x + bar) * d, (c.y + bar) * d, (w - c.right() * d).max(0.0), (h - c.bottom() * d).max(0.0)],
         }
+    }
+
+    /// Switches between Simple Mode and Studio Mode: the document, its history and the tools stay
+    /// as they are, only the interface around the canvas changes. Simple Mode turns the dark
+    /// interface on (a light one chosen there holds for both).
+    pub fn set_simple(&mut self, e: &mut Editor, on: bool) {
+        self.menu = None;
+        self.popup = None;
+        self.card = simple::Card::None;
+        if on && !self.simple {
+            self.theme = ThemeKind::Dark;
+            // the tool bar's button for the tool in hand (the brush button for any brush)
+            let held = e.tools().tool().map(|tool| tool.name.as_str());
+            let slot = palettes::SLOTS
+                .iter()
+                .position(|s| s.mode == ToolMode::Draw && s.tool.is_some() && s.tool == held)
+                .map_or(self.slot, |i| i as u8);
+            self.simple_tool = simple::TOOLS.iter().position(|(_, s)| *s == Some(slot)).map_or(0, |i| i as u8);
+            if simple::CATEGORIES.iter().any(|(_, s)| *s == slot && *s != 4) {
+                self.simple_brush = slot;
+                self.simple_tool = 0;
+            }
+        }
+        self.simple = on;
+        e.set_fit_margin(if on { simple::FIT_MARGIN } else { layout::FIT_MARGIN });
+        let vp = self.viewport();
+        e.set_viewport_keeping_view(vp);
+        self.bump();
+    }
+
+    /// Simple Mode's tool bar button `i` pressed: its tool taken, or (pressed again) the brush or
+    /// eraser list opened or closed.
+    fn simple_tool(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        let Some((_, slot)) = simple::TOOLS.get(usize::from(i)) else { return };
+        let Some(slot) = *slot else {
+            // the filters' list: the Filter menu's
+            let r = simple::tool_rect(self.area, usize::from(i));
+            self.card = simple::Card::None;
+            self.toggle_menu(7, R::new(r.right(), r.y, 1.0, 1.0));
+            return;
+        };
+        if self.simple_tool == i && i < 2 {
+            self.card = if self.card == simple::Card::Brushes { simple::Card::None } else { simple::Card::Brushes };
+            return;
+        }
+        self.card = simple::Card::None;
+        let slot = if i == 0 { self.simple_brush } else { slot };
+        self.select_slot(e, t, slot);
+        self.simple_tool = i;
     }
 
     /// Another layout: the palettes laid out afresh, the canvas keeping its zoom and its middle
@@ -924,6 +990,10 @@ impl Ui {
 
     /// The canvas window's rectangle, units.
     pub fn canvas_rect(&self) -> R {
+        // Simple Mode's canvas fills the window under its floating controls (measured)
+        if self.simple {
+            return self.area;
+        }
         self.layout_frame().canvas
     }
 
@@ -2540,6 +2610,39 @@ impl Ui {
                 e.mark_changed();
             }
             Action::Layout(k) => self.switch_layout(e, k),
+            Action::SimpleMode(on) => self.set_simple(e, on),
+            Action::SimpleMenu => {
+                self.card = simple::Card::None;
+                self.toggle_menu(SIMPLE_MENU, simple::top_right(self.area, 0));
+            }
+            Action::SimpleLayerMenu => {
+                let r = simple::layers_rect(self.area, 0);
+                self.toggle_menu(SIMPLE_LAYER_MENU, R::new(r.x - 190.0, r.y, 1.0, 1.0));
+            }
+            Action::SimpleTool(i) => self.simple_tool(e, t, i),
+            Action::SimpleColour(i) => {
+                let drawn = if e.clear_colour() { 2 } else { u8::from(self.sub_active) };
+                if i == drawn && i < 2 {
+                    self.card = if self.card == simple::Card::Colour { simple::Card::None } else { simple::Card::Colour };
+                } else {
+                    self.card = simple::Card::None;
+                    e.set_clear_colour(i == 2);
+                    if i < 2 {
+                        self.set_sub_active(e, i == 1);
+                    }
+                }
+            }
+            Action::SimpleCategory(slot) => {
+                self.select_slot(e, t, slot);
+                if slot == simple::TOOLS[1].1.unwrap_or(4) {
+                    self.simple_tool = 1;
+                } else {
+                    self.simple_brush = slot;
+                    self.simple_tool = 0;
+                }
+            }
+            Action::SimpleCloseCard => self.card = simple::Card::None,
+            Action::SimpleFoldLayers => self.simple_layers_folded = !self.simple_layers_folded,
             Action::SelectAll => {
                 e.select_all();
             }
@@ -4011,6 +4114,17 @@ impl Ui {
                     1.0 - ty,
                 ));
             }
+            SliderId::SimpleSize => {
+                e.set_brush_size(panels::slider_value(
+                    craftstudiopaint_engine::subtool::MIN_SIZE,
+                    craftstudiopaint_engine::subtool::MAX_SIZE,
+                    0.1,
+                    true,
+                    tx,
+                ));
+            }
+            // 1 to 100
+            SliderId::SimpleOpacity => e.set_opacity(((tx * 100.0).round() / 100.0).max(0.01)),
             SliderId::Opacity => e.set_opacity(((1.0 - ty) * 100.0).round() / 100.0),
             SliderId::GradientBar => {
                 // the hit is the bar widened by its inset each side, the wedges and a margin under it

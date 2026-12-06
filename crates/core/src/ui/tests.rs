@@ -37,7 +37,9 @@ impl Rig {
 
     fn ev(&mut self, phase: Phase, x: f32, y: f32) -> bool {
         self.clock += 0.01;
-        let ev = PointerEvent::new(1, phase, PointerKind::Mouse, x, y, 1.0, 0.0, self.clock);
+        // Simple Mode's rig is a tablet's: its points are units, its events pixels
+        let k = if self.ui.simple { self.ui.density } else { 1.0 };
+        let ev = PointerEvent::new(1, phase, PointerKind::Mouse, x * k, y * k, 1.0, 0.0, self.clock);
         let took = self.ui.pointer(&mut self.e, &mut self.t, &ev);
         if !took {
             self.t.handle(&mut self.e, ev);
@@ -5015,4 +5017,140 @@ fn display_resolution_settings_arrows_step_at_the_press_and_repeat_while_held() 
     // the number stands as plain text: no box is drawn round it
     let f = r.frame();
     assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "600.0dpi")));
+}
+
+/// A 1600 x 2560 px tablet in portrait at 2.5 px a unit, its status bar's 40 units above the window
+/// (as measured), in Simple Mode.
+fn simple_rig() -> Rig {
+    let mut r = Rig {
+        e: Editor::new(Document::new(1600, 1600, 72)),
+        t: Touches::default(),
+        ui: Ui::new(LayoutKind::Tablet, false),
+        clock: 0.0,
+    };
+    r.ui.set_window(&mut r.e, 1600.0, 2560.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.ui.set_simple(&mut r.e, true);
+    r.frame();
+    r
+}
+
+fn middle(r: R) -> (f32, f32) {
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn close(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 0.6 && (a.1 - b.1).abs() < 0.6
+}
+
+#[test]
+fn simple_mode_lays_its_controls_out_as_measured() {
+    let mut r = simple_rig();
+    // units from the screen's top left: the top row's round buttons 40 across, middles at y 68
+    let menu = r.rect(Hit::Act(Action::SimpleMenu));
+    assert!(close(middle(menu), (602.0, 68.0)) && menu.w == 40.0, "{menu:?}");
+    assert!(close(middle(r.rect(Hit::Act(Action::Save))), (94.0, 68.0)));
+    assert!(close(middle(r.rect(Hit::Act(Action::New))), (38.0, 68.0)));
+    // the tool bar's tools 44 apart from y 142; the colours at 554 and 614
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(0)))), (38.0, 142.0)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(7)))), (38.0, 450.0)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(8)))), (38.0, 494.0)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(0)))), (38.0, 554.0)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(1)))), (38.0, 578.0)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(2)))), (38.0, 614.0)));
+    // the layer strip's + box 54 x 55 at x 573 from y 125, the list button under it at 185
+    let plus = r.rect(Hit::Act(Action::Layer(crate::layers::LayerAction::NewLayer)));
+    assert!(close((plus.x, plus.y), (573.0, 125.0)) && close((plus.w, plus.h), (54.0, 55.0)), "{plus:?}");
+    let dots = r.rect(Hit::Act(Action::SimpleLayerMenu));
+    assert!(close((dots.x, dots.y), (573.0, 185.0)), "{dots:?}");
+    // the sliders' tracks along y 966; the switch button 50 across, 37 in from the left and bottom
+    let size = r.rect(Hit::Slider(SliderId::SimpleSize));
+    assert!(close((size.x, size.right()), (49.0, 236.0)) && (middle(size).1 - 966.0).abs() < 0.6, "{size:?}");
+    let opacity = r.rect(Hit::Slider(SliderId::SimpleOpacity));
+    assert!(close((opacity.x, opacity.right()), (347.0, 535.0)), "{opacity:?}");
+    let switch = r.rect(Hit::Act(Action::SimpleMode(false)));
+    assert!(close(middle(switch), (37.0, 987.0)) && switch.w == 50.0, "{switch:?}");
+    // the canvas fills the window under the controls
+    let (c, a) = (r.ui.canvas_rect(), r.ui.area);
+    assert!(close((c.x, c.y), (a.x, a.y)) && close((c.w, c.h), (a.w, a.h)) && close((a.y, a.h), (40.0, 984.0)));
+}
+
+#[test]
+fn switching_modes_keeps_the_document_and_the_tools() {
+    let mut r = simple_rig();
+    r.ui.set_simple(&mut r.e, false);
+    assert!(!r.ui.simple);
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewLayer);
+    r.e.select_tool_named("Eraser");
+    r.e.set_brush_size(33.0);
+    let before = |r: &Rig| {
+        (
+            crate::layers::layer_panel(&r.e).rows.len(),
+            r.e.edits(),
+            r.e.can_undo(),
+            r.e.tools().tool().map(|t| t.name.clone()),
+            r.e.settings().size_px(),
+        )
+    };
+    let was = before(&r);
+    r.ui.open_menu(0);
+    r.ui.set_simple(&mut r.e, true);
+    r.frame();
+    assert!(r.ui.simple && r.ui.menu.is_none());
+    assert_eq!(before(&r), was);
+    // the tool bar shows the eraser chosen
+    assert_eq!(r.ui.simple_tool, 1);
+    // back through the switch button
+    r.click(Hit::Act(Action::SimpleMode(false)));
+    assert!(!r.ui.simple);
+    assert_eq!(before(&r), was);
+}
+
+#[test]
+fn simple_modes_brush_button_pressed_again_lists_the_brushes() {
+    let mut r = simple_rig();
+    assert_eq!(r.ui.simple_tool, 0);
+    r.click(Hit::Act(Action::SimpleTool(0)));
+    assert_eq!(r.ui.card, simple::Card::Brushes);
+    r.click(Hit::Act(Action::SimpleCategory(1)));
+    assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Pen"));
+    // a press on the canvas closes the list without drawing
+    let rev = r.e.revision();
+    assert!(r.click_at(600.0, 900.0));
+    assert_eq!(r.ui.card, simple::Card::None);
+    assert_eq!(r.e.revision(), rev);
+    // the eraser button takes the eraser; the brush button gives the pen back
+    r.click(Hit::Act(Action::SimpleTool(1)));
+    assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Eraser"));
+    r.click(Hit::Act(Action::SimpleTool(0)));
+    assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Pen"));
+    assert_eq!(r.ui.card, simple::Card::None);
+}
+
+#[test]
+fn simple_modes_sliders_set_the_size_and_opacity_across() {
+    let mut r = simple_rig();
+    let t = r.rect(Hit::Slider(SliderId::SimpleOpacity));
+    r.click_at(t.x + t.w * 0.5, middle(t).1);
+    assert!((r.e.settings().ink.opacity - 50.0).abs() < 1.1, "{}", r.e.settings().ink.opacity);
+    // the opacity runs 1 to 100
+    r.click_at(t.x, middle(t).1);
+    assert!((r.e.settings().ink.opacity - 1.0).abs() < 1e-3, "{}", r.e.settings().ink.opacity);
+    let s = r.rect(Hit::Slider(SliderId::SimpleSize));
+    r.click_at(s.right() - 0.01, middle(s).1);
+    let max = craftstudiopaint_engine::subtool::MAX_SIZE;
+    assert!((r.e.settings().size_px() - max).abs() < max * 0.01, "{}", r.e.settings().size_px());
+}
+
+#[test]
+fn simple_modes_menu_lists_the_measured_lines() {
+    let mut r = simple_rig();
+    r.click(Hit::Act(Action::SimpleMenu));
+    let items = build::menu_items(&r.ui, &r.e, SIMPLE_MENU);
+    let labels: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+    assert_eq!(labels.first(), Some(&"New canvas"));
+    assert!(labels.contains(&"Switch to Studio Mode"));
+    assert_eq!(items.iter().filter(|i| i.separator).count(), 5);
+    // Studio Mode's app menu ends with the way back
+    let app = build::menu_items(&r.ui, &r.e, APP_MENU);
+    assert_eq!(app.last().map(|i| i.label.as_str()), Some("Switch to Simple Mode"));
 }
