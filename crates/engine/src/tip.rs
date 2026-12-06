@@ -1,8 +1,9 @@
 //! One dab's shape: how much of each pixel round it the tip covers.
 //!
 //! A hard circle is solid to its rim, faded over the anti-aliasing's width just inside it (none:
-//! each pixel in or out by its centre); a soft one fades along a band round its rim that widens as
-//! the hardness falls (both measured). A dab under two pixels wide is drawn two pixels wide, its
+//! each pixel in or out by its centre); a soft one is full out to a share of its reach that falls
+//! with the hardness, then fades by a quadratic S curve to nothing at its reach, which lies past
+//! the rim the softer it is (see [`soft_falloff`]). A dab under two pixels wide is drawn two pixels wide, its
 //! coverage scaled by its size; without anti-aliasing it covers the pixels whose middles it covers,
 //! however small. A picture tip
 //! is read from its picture, scaled so the picture's side is the brush size. Either may be squashed
@@ -39,7 +40,7 @@ impl Shape<'_> {
         let r = self.radius.max(1.0);
         let t = if self.thickness.is_finite() { self.thickness.max(1.0) } else { 1.0 };
         // a picture's corners reach out to its diagonal; a soft circle's band past its rim
-        let out = if self.picture.is_some() { std::f32::consts::SQRT_2 } else { soft_band(self.hardness).1 };
+        let out = if self.picture.is_some() { std::f32::consts::SQRT_2 } else { soft_reach(self.hardness) };
         r * t * out + 1.0
     }
 
@@ -122,44 +123,46 @@ impl Shape<'_> {
     }
 }
 
-/// Where a circle of `hardness` 0..1 (the stored 1..100 over 100) fades, as shares of its radius:
-/// full inside the first, nothing past the second (hard: both 1). Measured at stored hardness 1,
-/// 15, 30, 45, 60, 80, 95 (and 100, hard); straight lines between.
-pub fn soft_band(hardness: f32) -> (f32, f32) {
-    const POINTS: [(f32, f32, f32); 8] = [
-        (0.01, -0.16, 1.36),
-        (0.15, -0.04, 1.34),
-        (0.30, 0.18, 1.28),
-        (0.45, 0.40, 1.24),
-        (0.60, 0.60, 1.18),
-        (0.80, 0.82, 1.08),
-        (0.95, 0.96, 1.02),
-        (1.0, 1.0, 1.0),
-    ];
-    let h = if hardness.is_finite() { hardness.clamp(0.0, 1.0) } else { 1.0 };
-    let mut prev = POINTS[0];
-    for p in POINTS {
-        if h <= p.0 {
-            let t = (h - prev.0) / (p.0 - prev.0).max(1e-6);
-            return (prev.1 + (p.1 - prev.1) * t, prev.2 + (p.2 - prev.2) * t);
-        }
-        prev = p;
+/// The hardness 0..1 (the stored 1..100 over 100), anything else hard.
+fn hardness_of(hardness: f32) -> f32 {
+    if hardness.is_finite() { hardness.clamp(0.0, 1.0) } else { 1.0 }
+}
+
+/// How far a soft circle of `hardness` 0..1 reaches, as a share of its radius: half as far again
+/// at its softest, falling straight to the rim when hard (measured: the soft airbrush's 150 px
+/// clicks at stored hardness 1, 30 and 60 fade to nothing at 1.49, 1.34 and 1.20 times the radius).
+pub fn soft_reach(hardness: f32) -> f32 {
+    1.5 - 0.5 * hardness_of(hardness)
+}
+
+/// A soft circle's strength at `x`, a share of its [`soft_reach`] from its centre: full out to
+/// k = 1.3 h - 0.3, then a quadratic S curve, 1 - 2u² over the first half of the rest and 2(1 - u)²
+/// over the second, u running 0..1 from k to the reach. Below a hardness of 0.3 / 1.3, k is
+/// negative and the centre is already on the curve (0.894 at the softest).
+pub fn soft_falloff(hardness: f32, x: f32) -> f32 {
+    let k = 1.3 * hardness_of(hardness) - 0.3;
+    if x.is_nan() || x >= 1.0 {
+        return 0.0;
     }
-    (1.0, 1.0)
+    if x <= k {
+        return 1.0;
+    }
+    let u = ((x - k) / (1.0 - k)).clamp(0.0, 1.0);
+    if u < 0.5 { 1.0 - 2.0 * u * u } else { 2.0 * (1.0 - u) * (1.0 - u) }
 }
 
 /// A circle of radius `r` at (`u`, `v`) in its own squashed frame (`su`, `sv` the squash).
 ///
 /// Hard: full to `edge` inside the rim, falling straight to nothing at the rim (the edge never
-/// wider than the radius). Soft: a cosine fall across its [`soft_band`] (the anti-aliasing doesn't
-/// change it).
+/// wider than the radius). Soft: its [`soft_falloff`] out to its [`soft_reach`] (the
+/// anti-aliasing doesn't change it).
 fn circle(u: f32, v: f32, su: f32, sv: f32, r: f32, hardness: f32, edge: f32) -> f32 {
     let d = (u * u + v * v).sqrt();
-    let (a, b) = soft_band(hardness);
-    // a band narrower than a pixel draws as the hard rim with its anti-aliasing
-    if (b - a) * r >= 1.0 {
-        let t = ((d / r - a) / (b - a)).clamp(0.0, 1.0);
-        return 0.5 + 0.5 * (std::f32::consts::PI * t).cos();
+    let reach = soft_reach(hardness) * r;
+    let k = 1.3 * hardness_of(hardness) - 0.3;
+    // a fall narrower than a pixel draws as the hard rim with its anti-aliasing
+    if (1.0 - k) * reach >= 1.0 {
+        return soft_falloff(hardness, d / reach);
     }
     // the distance to the rim in canvas pixels: the squashed distance over its gradient
     let grad = if d > 1e-6 { ((su * u).powi(2) + (sv * v).powi(2)).sqrt() / d } else { su.max(sv) };
@@ -283,7 +286,7 @@ mod tests {
     #[test]
     fn a_soft_circle_fades_as_measured() {
         // the soft airbrush's 150 px clicks at the first three hardness steps (stored 1, 30, 60),
-        // every 5 px out from the middle, as a share of the middle's coverage (within 0.05)
+        // every 5 px out from the middle, as a share of the middle's coverage (within 0.015)
         let measured: [(f32, [f32; 19]); 3] = [
             (
                 0.01,
@@ -309,17 +312,48 @@ mod tests {
         ];
         for (h, row) in measured {
             let s = circle_shape(75.0, h, 2.5);
+            let middle = s.coverage(0.5, 0.0);
             for (k, want) in row.iter().enumerate() {
                 let d = 0.5 + 5.0 * k as f32;
-                let got = s.coverage(d, 0.0);
-                assert!((got - want).abs() < 0.05, "hardness {h} at {d}: {got} (measured {want})");
+                let got = s.coverage(d, 0.0) / middle;
+                assert!((got - want).abs() < 0.015, "hardness {h} at {d}: {got} (measured {want})");
             }
             // it reaches past its rim
-            assert!(s.reach() >= 75.0 * soft_band(h).1);
+            assert!(s.reach() >= 75.0 * soft_reach(h));
         }
-        // harder steps: a sharp rim
-        let (a, b) = soft_band(1.0);
-        assert_eq!((a, b), (1.0, 1.0));
+        // hard: no reach past the rim
+        assert_eq!(soft_reach(1.0), 1.0);
+    }
+
+    #[test]
+    fn a_soft_circle_is_full_to_its_inner_share_then_falls_by_a_quadratic_s() {
+        // radius 100: the reach 150 px at hardness 0, 125 at 0.5, 110 at 0.8
+        let at = |h: f32, d: f32| circle_shape(100.0, h, 2.5).coverage(d, 0.0);
+        let near = |got: f32, want: f32, what: &str| assert!((got - want).abs() < 1e-4, "{what}: {got} (want {want})");
+        // hardness 0: never full, 1 - 2 (0.3 / 1.3)² at the centre, a half at 0.35 of the reach
+        near(at(0.0, 0.0), 0.893_491, "h 0 centre");
+        near(at(0.0, 52.5), 0.5, "h 0 at 0.35");
+        near(at(0.0, 75.0), 0.295_858, "h 0 at 0.5");
+        near(at(0.0, 149.9), 0.0, "h 0 at its reach");
+        assert_eq!(at(0.0, 150.5), 0.0);
+        // hardness 0.5: full to 0.35 of the reach, a half at 0.675
+        near(at(0.5, 0.0), 1.0, "h 0.5 centre");
+        near(at(0.5, 43.0), 1.0, "h 0.5 inside 0.35");
+        near(at(0.5, 62.5), 0.893_491, "h 0.5 at 0.5");
+        near(at(0.5, 84.375), 0.5, "h 0.5 at 0.675");
+        near(at(0.5, 93.75), 0.295_858, "h 0.5 at 0.75");
+        assert_eq!(at(0.5, 125.5), 0.0);
+        // hardness 0.8: a half at 0.87 of the reach
+        near(at(0.8, 95.7), 0.5, "h 0.8 at 0.87");
+        // hardness 1: the hard rim, no fall
+        assert_eq!(at(1.0, 97.0), 1.0);
+        assert_eq!(at(1.0, 100.5), 0.0);
+        assert_eq!(circle_shape(100.0, 1.0, 0.0).coverage(99.9, 0.0), 1.0);
+        // the curve itself, as a share of the reach
+        near(soft_falloff(0.2, 0.0), 0.997_041, "h 0.2 centre");
+        near(soft_falloff(0.2, 0.48), 0.5, "h 0.2 at 0.48");
+        assert_eq!(soft_falloff(0.5, 1.0), 0.0);
+        assert_eq!(soft_falloff(0.5, f32::NAN), 0.0);
     }
 
     #[test]
