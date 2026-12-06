@@ -128,6 +128,9 @@ pub struct Prefs {
     pub mask_colour: u32,
     pub mask_opacity: u32,
     pub mask_shown_on_make: bool,
+    /// View › Print size: the screen's dots per inch as set in Display resolution settings (none
+    /// until it is set there).
+    pub display_dpi: Option<f32>,
     /// Layer/Frame › copy naming: how Duplicate Layer and Paste name the copy.
     pub copy_naming: CopyNaming,
 }
@@ -149,6 +152,7 @@ impl Default for Prefs {
             mask_colour: 0x00_00FF,
             mask_opacity: 30,
             mask_shown_on_make: false,
+            display_dpi: None,
             copy_naming: CopyNaming::Copy,
         }
     }
@@ -157,6 +161,20 @@ impl Default for Prefs {
 /// The temporary tool switch's hold time kept in its range.
 pub fn tool_hold_ms(ms: u64) -> u32 {
     ms.clamp(u64::from(TOOL_HOLD_RANGE.0), u64::from(TOOL_HOLD_RANGE.1)) as u32
+}
+
+/// Display resolution settings' range and its arrows' step, dots per inch (measured).
+pub const DISPLAY_DPI: (f32, f32) = (50.0, 600.0);
+pub const DISPLAY_DPI_STEP: f32 = 0.1;
+
+/// A display resolution inside the range, kept to a tenth of a dot per inch (as it is shown).
+pub fn display_dpi(dpi: f32) -> f32 {
+    if dpi.is_finite() { ((dpi * 10.0).round() / 10.0).clamp(DISPLAY_DPI.0, DISPLAY_DPI.1) } else { DISPLAY_DPI.0 }
+}
+
+/// The screen's own dots per inch: its width in pixels over the width in millimetres it reports.
+pub fn screen_dpi(width_px: f32, width_mm: f32) -> Option<f32> {
+    (width_px > 0.0 && width_mm > 0.0).then(|| display_dpi(width_px * 25.4 / width_mm))
 }
 
 /// The masked area's opacity kept in its range.
@@ -224,6 +242,7 @@ impl Prefs {
             "maskColour": self.mask_colour,
             "maskOpacity": self.mask_opacity,
             "maskShownOnMake": self.mask_shown_on_make,
+            "displayDpi": self.display_dpi,
             "copyNaming": copy_naming_index(self.copy_naming),
         })
     }
@@ -271,6 +290,9 @@ impl Prefs {
         }
         if let Some(n) = m.get("maskOpacity").and_then(Value::as_u64) {
             p.mask_opacity = mask_opacity(n);
+        }
+        if let Some(d) = m.get("displayDpi").and_then(Value::as_f64) {
+            p.display_dpi = Some(display_dpi(d as f32));
         }
         if let Some(on) = m.get("maskShownOnMake").and_then(Value::as_bool) {
             p.mask_shown_on_make = on;
@@ -324,6 +346,7 @@ mod tests {
             mask_opacity: 0,
             mask_shown_on_make: true,
             copy_naming: CopyNaming::Number,
+            display_dpi: Some(198.2),
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };

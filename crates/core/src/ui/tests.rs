@@ -4686,10 +4686,61 @@ fn view_print_size_asks_for_the_display_resolution_first_and_leaves_the_view() {
     r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none());
     r.ui.act(&mut r.e, &mut r.t, Action::PrintSize);
+    // (OK goes on to Display resolution settings; leaving those changes nothing either)
     r.click(Hit::Act(Action::DialogOk));
+    assert!(matches!(r.ui.dialog, Some(Dialog::DisplayResolution(_))));
+    r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none() && r.ui.take_requests().is_empty());
-    assert_eq!(view(&r), was);
+    assert_eq!((view(&r), r.e.prefs().display_dpi), (was, None));
     assert!(!r.e.can_undo() && !r.ui.unsaved(&r.e));
+}
+
+#[test]
+fn print_sizes_ok_opens_display_resolution_settings() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    // the shell's screen: 2560 px over the 328 mm it reports, 1.5 px to a unit
+    r.ui.set_screen(2560.0, 328.0, 1.5);
+    r.ui.act(&mut r.e, &mut r.t, Action::PrintSize);
+    r.click(Hit::Act(Action::DialogOk));
+    // measured (px at 150 %): OK opens Display resolution settings, 909 x 288 by its window, OK over
+    // Cancel at its right (middles 816.5 px in, 69.5 and 114.5 px down)
+    let d = r.ui.dialog.as_ref().expect("the settings open");
+    assert_eq!(d.title(), "Display resolution settings");
+    let (w, h) = d.size();
+    assert!((w * 1.5 - 909.0).abs() < 0.5 && (h * 1.5 - 288.0).abs() < 0.5, "{w} {h}");
+    let ok = r.find(Hit::Act(Action::DialogOk)).expect("OK");
+    let cancel = r.find(Hit::Act(Action::DialogCancel)).expect("Cancel");
+    assert!((cancel.0 - ok.0).abs() < 0.01 && ((cancel.1 - ok.1) * 1.5 - 45.0).abs() < 0.5, "{ok:?} {cancel:?}");
+    // measured: the first value is the screen's own (2560 px over 328 mm: 198.2 dpi), shown to a tenth
+    let dpi = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::DisplayResolution(d)) => d.dpi,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(dpi(&r), 198.2);
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "198.2dpi")));
+    // measured: the track is 571 px long, its middle 504 px left of the buttons' and 86 under OK's
+    let track = r.find(Hit::Slider(SliderId::DisplayDpi)).expect("the track");
+    assert!(((ok.0 - track.0) * 1.5 - 504.0).abs() < 0.5 && ((track.1 - ok.1) * 1.5 - 86.0).abs() < 0.75, "{track:?}");
+    // measured: the range, typed numbers outside it going to its ends
+    let (lo, hi) = crate::prefs::DISPLAY_DPI;
+    assert_eq!((lo, hi, crate::prefs::DISPLAY_DPI_STEP), (50.0, 600.0, 0.1));
+    for (typed, shown) in [("1", lo), ("100000", hi), ("200", 200.0)] {
+        r.ui.dialog.as_mut().expect("open").set_field(FieldId::DialogDpi, typed);
+        assert_eq!(dpi(&r), shown, "{typed}");
+    }
+    // OK keeps it with the preferences; Print size then shows an inch of the picture as an inch of the
+    // screen, with no question
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.e.prefs().display_dpi, Some(200.0));
+    let back = crate::prefs::Prefs::from_json(&r.e.prefs().to_json());
+    assert_eq!(back.display_dpi, Some(200.0));
+    r.ui.act(&mut r.e, &mut r.t, Action::PrintSize);
+    assert!(r.ui.dialog.is_none());
+    let m = r.e.to_screen();
+    let zoom = (m.a * m.a + m.b * m.b).sqrt();
+    assert!((zoom - 200.0 / r.e.document().dpi as f32).abs() < 1.0e-3, "{zoom}");
 }
 
 #[test]

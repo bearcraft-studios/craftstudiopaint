@@ -303,6 +303,9 @@ pub fn slot_named(name: &str) -> usize {
 
 /// The interface's state.
 pub struct Ui {
+    /// The screen as the shell reports it: its own dots per inch (its pixels over its width in
+    /// millimetres) and its pixels to one unit of the interface. None until a shell says.
+    pub screen: Option<(f32, f32)>,
     pub(crate) theme: ThemeKind,
     pub(crate) work: Workspace,
     pub(crate) hover: Option<Hit>,
@@ -469,8 +472,16 @@ pub struct Ui {
 const DOUBLE_PRESS: f64 = 0.5;
 
 impl Ui {
+    /// The shell's screen: its width in pixels and in millimetres as the system reports them, and its
+    /// pixels to one unit of the interface. Display resolution settings start from it.
+    pub fn set_screen(&mut self, width_px: f32, width_mm: f32, unit: f32) {
+        let unit = if unit.is_finite() && unit > 0.0 { unit } else { 1.0 };
+        self.screen = crate::prefs::screen_dpi(width_px, width_mm).map(|dpi| (dpi, unit));
+    }
+
     pub fn new(kind: LayoutKind, desktop: bool) -> Ui {
         Ui {
+            screen: None,
             theme: ThemeKind::Dark,
             work: Workspace::new(kind),
             hover: None,
@@ -2712,8 +2723,15 @@ impl Ui {
             Action::AdvancedClose => self.advanced = None,
             Action::SnapRulers => e.set_snap_rulers(!e.snap_rulers()),
             Action::SnapGrid => e.set_snap_grid(!e.snap_grid()),
-            // measured: with no display resolution set (ours has no such setting yet) it asks first
-            Action::PrintSize => self.dialog = Some(Dialog::PrintSizeAsk),
+            // measured: with no display resolution set it asks first; with one, an inch of the picture
+            // takes an inch of the screen
+            Action::PrintSize => match e.prefs().display_dpi {
+                Some(dpi) => {
+                    let c = e.view_centre();
+                    e.zoom_to(dpi / e.document().dpi.max(1) as f32, c);
+                }
+                None => self.dialog = Some(Dialog::PrintSizeAsk),
+            },
             Action::Grid => e.set_grid_shown(!e.grid().shown),
             Action::DynamicsClose => self.dynamics = None,
             Action::TargetsClose => self.targets = false,
@@ -3061,8 +3079,20 @@ impl Ui {
             Dialog::DivideEqually(d) => {
                 e.divide_frames_equally(if d.cols_on { d.cols } else { 1 }, if d.rows_on { d.rows } else { 1 }, d.mode);
             }
-            // ours: no display resolution setting yet, so OK only closes the print size question
-            Dialog::PrintSizeAsk => {}
+            // measured: OK opens Display resolution settings, at the screen's own resolution at first
+            // (ours: 96 until a shell reports its screen)
+            Dialog::PrintSizeAsk => {
+                let (dpi, unit) = self.screen.unwrap_or((crate::prefs::display_dpi(96.0), 1.0));
+                self.dialog = Some(Dialog::DisplayResolution(dialog::DisplayResolution { dpi, unit }));
+            }
+            // kept with the preferences; the view stays until Print size is chosen again
+            Dialog::DisplayResolution(d) => {
+                e.set_prefs(crate::prefs::Prefs {
+                    display_dpi: Some(crate::prefs::display_dpi(d.dpi)),
+                    ..e.prefs().clone()
+                });
+                e.mark_changed();
+            }
             Dialog::RevertAsk => {
                 if let Some(location) = self.location.clone() {
                     self.reverting = Some(location.clone());
@@ -4015,6 +4045,12 @@ impl Ui {
                     g.slide(ty);
                 }
             }
+            SliderId::DisplayDpi => {
+                if let Some(Dialog::DisplayResolution(d)) = self.dialog.as_mut() {
+                    let (lo, hi) = crate::prefs::DISPLAY_DPI;
+                    d.dpi = crate::prefs::display_dpi(lo + tx.clamp(0.0, 1.0) * (hi - lo));
+                }
+            }
             SliderId::LineTone(i) => {
                 if let Some(Dialog::LinesTones(d)) = self.dialog.as_mut() {
                     d.slide(i, if i == linetone::ROWS { ty } else { tx });
@@ -4097,6 +4133,11 @@ impl Ui {
             SliderId::GamutMargin => {
                 if let Some(Dialog::ColourGamut(g)) = self.dialog.as_mut() {
                     g.step(if up { 1 } else { 2 });
+                }
+            }
+            SliderId::DisplayDpi => {
+                if let Some(Dialog::DisplayResolution(d)) = self.dialog.as_mut() {
+                    d.dpi = crate::prefs::display_dpi(d.dpi + sign * crate::prefs::DISPLAY_DPI_STEP);
                 }
             }
             SliderId::LineTone(i) => {

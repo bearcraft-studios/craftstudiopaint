@@ -346,6 +346,8 @@ pub enum SliderId {
     Adjust(u8),
     /// The Select Color Gamut margin popup's upright track.
     GamutMargin,
+    /// Display resolution settings' track.
+    DisplayDpi,
     /// Convert to lines and tones' numbers (`ui::linetone`).
     LineTone(u8),
     /// The layer properties' sliders: the border's thickness, the black and white expression's

@@ -266,6 +266,8 @@ pub enum Dialog {
     RevertAsk,
     /// View › Print size with no display resolution set: whether to set it now (measured).
     PrintSizeAsk,
+    /// The print size question's OK: Display resolution settings, the screen's dots per inch.
+    DisplayResolution(DisplayResolution),
     /// Layer › Ruler/Frame › Divide frame border equally.
     DivideEqually(DivideEqually),
     /// View › Grid/Ruler Bar Settings...
@@ -814,6 +816,21 @@ impl ExportSettings {
     }
 }
 
+/// Display resolution settings' values: the screen's dots per inch, and the screen's pixels to one
+/// unit of the interface (the ruler is drawn at that resolution).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayResolution {
+    pub dpi: f32,
+    pub unit: f32,
+}
+
+/// Its three lines of help (our own words).
+const DISPLAY_HELP: [&str; 3] = [
+    "Hold a ruler against the one drawn below and move the slider until the two agree.",
+    "View > Print size then shows the picture as large as it prints.",
+    "The number is the screen's dots per inch.",
+];
+
 /// Divide frame border equally's values (measured: two across and two down, both ticked, each
 /// part its own folder with copies of the layers).
 #[derive(Clone, Debug, PartialEq)]
@@ -1044,6 +1061,7 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
             (Dialog::ColourGamut(g), FieldId::DialogAmount) => format!("{:.2}", g.margin),
+            (Dialog::DisplayResolution(d), FieldId::DialogDpi) => format!("{:.1}", d.dpi),
             (Dialog::LinesTones(d), FieldId::LineTone(i)) => d.field(i),
             (Dialog::Resolution(r), FieldId::DialogWidth) => r.width.to_string(),
             (Dialog::Resolution(r), FieldId::DialogHeight) => r.height.to_string(),
@@ -1098,6 +1116,13 @@ impl Dialog {
 
     /// A field typed in.
     pub fn set_field(&mut self, id: FieldId, text: &str) {
+        if let (Dialog::DisplayResolution(d), FieldId::DialogDpi) = (&mut *self, id) {
+            // a number outside the range goes to its nearer end (measured)
+            if let Ok(v) = text.trim().trim_end_matches("dpi").trim().parse::<f32>() {
+                d.dpi = crate::prefs::display_dpi(v);
+            }
+            return;
+        }
         if let (Dialog::ColourPick(c), FieldId::Adjust(i)) = (&mut *self, id) {
             c.set_field(usize::from(i), text);
             return;
@@ -1603,6 +1628,7 @@ impl Dialog {
             Dialog::Perspective { .. } => "Create Perspective Ruler",
             Dialog::Resolution(_) => "Change Image Resolution",
             Dialog::CanvasSize(_) => "Change Canvas Size",
+            Dialog::DisplayResolution(_) => "Display resolution settings",
             Dialog::DivideEqually(_) => "Divide frame border equally",
             Dialog::GridSettings(_) => "Grid/Ruler bar settings",
             Dialog::ExportTools { .. } => "Export tool(s)",
@@ -1666,6 +1692,8 @@ impl Dialog {
             // measured: about 471 × 377 and 621 × 294 px at 150 % (their frames included)
             Dialog::Resolution(_) => (471.0 / 1.5, 377.0 / 1.5),
             Dialog::CanvasSize(_) => (621.0 / 1.5, 294.0 / 1.5),
+            // measured: 909 x 288 px at 150 % by its window
+            Dialog::DisplayResolution(_) => (909.0 / 1.5, 288.0 / 1.5),
             // measured: 801 × 294 px at 150 %
             Dialog::DivideEqually(_) => (801.0 / 1.5, 294.0 / 1.5),
             // measured: 689 x 444 px at 150 % (its frame and title bar included)
@@ -2334,6 +2362,47 @@ impl Dialog {
                     if px {
                         out.text(at(417.0, y, 40.0, 37.0), "px", TEXT, th.text, Align::Left);
                     }
+                }
+            }
+            Dialog::DisplayResolution(d) => {
+                // measured (px at 150 % from the window's corner): the track x 27 to 598 at y 150 to
+                // 162 with its knob, the number and its arrows right of it, the unit, a ruler drawn
+                // at that resolution from x 19; OK over Cancel at the right (x 757 to 876)
+                let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x / 1.5, r.y + y / 1.5, w / 1.5, h / 1.5);
+                button(out, at(757.0, 51.0, 119.0, 37.0), "OK", Action::DialogOk, true);
+                button(out, at(757.0, 96.0, 119.0, 37.0), "Cancel", Action::DialogCancel, false);
+                for (line, top) in DISPLAY_HELP.into_iter().zip([44.0, 71.0, 98.0]) {
+                    out.text(at(20.0, top, 720.0, 24.0), line, TEXT, th.text, Align::Left);
+                }
+                let (lo, hi) = crate::prefs::DISPLAY_DPI;
+                let track = at(27.0, 150.0, 571.0, 12.0);
+                out.rect(track, th.field);
+                let knob = track.x + ((d.dpi - lo) / (hi - lo)).clamp(0.0, 1.0) * track.w;
+                out.rect(R::new(knob - 4.0, r.y + 141.0 / 1.5, 8.0, 29.0 / 1.5), th.text);
+                out.hit(at(27.0, 141.0, 571.0, 29.0), Hit::Slider(SliderId::DisplayDpi));
+                value_box(out, at(620.0, 143.0, 84.0, 28.0), format!("{:.1}dpi", d.dpi), FieldId::DialogDpi);
+                out.icon(at(705.0, 144.0, 16.0, 13.0), super::icons::Icon::ChevronUp, 8.0, th.icon);
+                out.icon(at(705.0, 157.0, 16.0, 13.0), super::icons::Icon::ChevronDown, 8.0, th.icon);
+                out.text(at(20.0, 195.0, 200.0, 22.0), "Unit : cm", TEXT, th.text, Align::Left);
+                // a centimetre of the ruler is the resolution over 2.54 of the screen's pixels
+                let tenth = (d.dpi / 25.4 / d.unit.max(0.01)).max(0.5);
+                let (x0, y0) = (r.x + 19.0 / 1.5, r.y + 228.0 / 1.5);
+                let mut k = 0_u16;
+                while x0 + f32::from(k) * tenth <= r.x + 740.0 / 1.5 {
+                    let x = x0 + f32::from(k) * tenth;
+                    let long = if k.is_multiple_of(10) {
+                        14.0
+                    } else if k.is_multiple_of(5) {
+                        9.0
+                    } else {
+                        5.0
+                    };
+                    out.line(x, y0, x, y0 + long, th.text, 1.0);
+                    if k.is_multiple_of(10) {
+                        let number = R::new(x + 3.0, y0 + 10.0, 28.0, 14.0);
+                        out.text(number, (k / 10).to_string(), 11.0, th.text, Align::Left);
+                    }
+                    k += 1;
                 }
             }
             Dialog::DivideEqually(dv) => {
