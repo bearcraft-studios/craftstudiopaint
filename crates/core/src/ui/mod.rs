@@ -1511,6 +1511,13 @@ impl Ui {
                     if let Some((target, drop)) = self.layer_drop(e, y) {
                         e.move_layer_to(id, target, drop);
                     }
+                } else if let Hit::LayerRow(id) = p.hit
+                    && self.simple
+                    && simple::is_swipe_left(p.start, (x, y))
+                {
+                    // Simple Mode: a thumbnail swiped to the left shows the layer's settings
+                    layers::select(e, id);
+                    self.card = simple::Card::Layer;
                 } else if let Some((from, _)) = self.tile_drag.take() {
                     let to = grid_slot(&self.hits, x, y, |h| if let Hit::Swatch(i) = h { Some(*i) } else { None });
                     e.edit_colours(|c, _| c.move_tile(from, to));
@@ -2114,6 +2121,18 @@ impl Ui {
             Hit::ColourSetRow(i) | Hit::ColourSetHandle(i) => {
                 if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
                     d.colours.show_set(usize::from(i));
+                }
+            }
+            Hit::LayerRow(id) if self.simple => {
+                // Simple Mode: a thumbnail pressed twice shows the layer's settings
+                let again = self.last_thumb.is_some_and(|(h, at)| h == hit && self.now - at < DOUBLE_PRESS);
+                self.last_thumb = Some((hit, self.now));
+                layers::select(e, id);
+                if again {
+                    self.last_thumb = None;
+                    self.card = simple::Card::Layer;
+                } else if self.card == simple::Card::Layer {
+                    self.card = simple::Card::None;
                 }
             }
             Hit::LayerRow(id) => {

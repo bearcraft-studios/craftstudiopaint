@@ -185,6 +185,8 @@ pub enum Card {
     Brushes,
     /// The colour card of the main or sub colour pressed again.
     Colour,
+    /// The chosen layer's settings (its thumbnail pressed twice, or swiped to the left).
+    Layer,
 }
 
 /// Where the tool bar's `i`th tool's button is.
@@ -230,6 +232,14 @@ pub fn layers_rect(area: R, rows: usize) -> R {
 pub fn folder_mark(thumb: R) -> R {
     let inner = thumb.inset(THUMB_FRAME);
     R::new(inner.x + 1.0, inner.bottom() - FOLDER_MARK - 1.0, FOLDER_MARK, FOLDER_MARK)
+}
+
+/// A press that went this far to the left of where it started, more across than down, is a swipe
+/// (a layer swiped this way shows its settings).
+pub const SWIPE: f32 = 24.0;
+pub fn is_swipe_left(from: (f32, f32), to: (f32, f32)) -> bool {
+    let (dx, dy) = (from.0 - to.0, (to.1 - from.1).abs());
+    dx >= SWIPE && dx > dy
 }
 
 /// The brush size slider's position (0 to 1) for a size in pixels, as the slider reads it.
@@ -287,6 +297,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
         Card::None => {}
         Card::Brushes => brush_card(out, ui, e, a),
         Card::Colour => colour_card(out, ui, e, a),
+        Card::Layer => layer_card(out, ui, e, a),
     }
 }
 
@@ -592,4 +603,93 @@ fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, body: R) {
         out.round(b, BOX, b.h / 2.0);
         out.text(b, format!("{}", (value * 255.0).round()), 11.0, 0xFFFFFF, Align::Centre);
     }
+}
+
+/// The layer settings card (beside the layer strip, its top at the chosen layer's thumbnail): its
+/// width, the gap to the strip, the inner padding, each row's height, the opacity track's width.
+pub const LAYER_CARD_W: f32 = 264.0;
+const LAYER_CARD_GAP: f32 = 8.0;
+const LAYER_CARD_PAD: f32 = 10.0;
+pub const LAYER_CARD_ROW: f32 = 44.0;
+const LAYER_CARD_TRACK: f32 = 120.0;
+
+/// The layer settings card's rows, top to bottom.
+pub const LAYER_ROWS: [&str; 4] = ["Name", "Blending mode", "Opacity", "Show layer"];
+
+/// The layer settings card's place, for the chosen layer's thumbnail `thumb` in window `a`: left
+/// of the strip, as tall as its rows, kept inside the window.
+pub fn layer_card_rect(a: R, thumb: R) -> R {
+    let h = LAYER_CARD_PAD * 2.0 + LAYER_CARD_ROW * LAYER_ROWS.len() as f32;
+    let x = a.right() - LAYERS_W - LAYER_CARD_GAP - LAYER_CARD_W;
+    let y = thumb.y.min(a.bottom() - h - 8.0).max(a.y + BAR_TOP);
+    R::new(x, y, LAYER_CARD_W, h)
+}
+
+/// Layer `id`'s thumbnail in the strip (the strip's top while it is folded or the layer is in a
+/// closed folder).
+pub fn thumb_rect(ui: &Ui, e: &Editor, a: R, id: u64) -> R {
+    let strip = layers_rect(a, 0);
+    let at = if ui.simple_layers_folded { None } else { layers::layer_panel(e).rows.iter().position(|r| r.id == id) };
+    let y = strip.y + at.map_or(PLUS_TOP, |i| THUMBS_TOP + THUMB_STEP * i as f32);
+    R::new(strip.x + LAYERS_PAD, y, LAYER_BOX, LAYER_BOX)
+}
+
+fn layer_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
+    let chosen = e.layer();
+    let Some(layer) = e.document().layer(chosen) else { return };
+    out.hit(a, Hit::Act(Action::SimpleCloseCard));
+    let card = layer_card_rect(a, thumb_rect(ui, e, a, chosen));
+    out.rect_a(card, CARD_FILL, 12.0);
+    out.hit(card, Hit::Block);
+    let panel = layers::layer_panel(e);
+    let row = |i: usize| {
+        R::new(
+            card.x + LAYER_CARD_PAD,
+            card.y + LAYER_CARD_PAD + LAYER_CARD_ROW * i as f32,
+            card.w - LAYER_CARD_PAD * 2.0,
+            LAYER_CARD_ROW,
+        )
+    };
+    let label = |out: &mut Out, r: R, text: &str| {
+        out.text(R::new(r.x + 4.0, r.y, 110.0, r.h), text, 11.0, 0x9E9E9E, Align::Left);
+    };
+    let value = |r: R| R::new(r.x + 110.0, r.y + 7.0, r.w - 110.0, r.h - 14.0);
+    // the name: pressed, it can be typed afresh
+    let r = row(0);
+    out.text(R::new(r.x + 4.0, r.y, r.w - 34.0, r.h), layer.name.clone(), 13.0, 0xFFFFFF, Align::Left);
+    out.icon(R::new(r.right() - 28.0, r.y, 28.0, r.h), Icon::PenEdit, 16.0, ICON);
+    out.hit(r, Hit::Act(Action::LayerName));
+    out.hline(r.x, r.right(), r.bottom(), 0x3A3A3A);
+    // the blending mode: its list
+    let r = row(1);
+    label(out, r, LAYER_ROWS[1]);
+    let v = value(r);
+    out.round(v, SET_FILL, 6.0);
+    let mode = panel.modes.get(panel.mode as usize).cloned().unwrap_or_default();
+    out.text(R::new(v.x + 8.0, v.y, v.w - 28.0, v.h), mode, 11.0, 0xFFFFFF, Align::Left);
+    out.icon(R::new(v.right() - 20.0, v.y, 18.0, v.h), Icon::ChevronDown, 12.0, ICON);
+    out.hit(v, Hit::Choice(super::hits::ChoiceId::LayerBlend));
+    // the opacity: a track and its number
+    let r = row(2);
+    label(out, r, LAYER_ROWS[2]);
+    let cy = r.y + r.h / 2.0;
+    let t = R::new(r.x + 110.0, cy - KNOB / 2.0, LAYER_CARD_TRACK - 10.0, KNOB);
+    let bar = R::new(t.x, cy - 3.0, t.w, 6.0);
+    out.clip(bar);
+    out.checker(bar, 3.0, 0x969696, 0x737373);
+    out.unclip();
+    out.disc(t.x + t.w * (panel.opacity / 100.0).clamp(0.0, 1.0), cy, KNOB / 2.0 - 2.0, 0xFFFFFF);
+    out.hit(t, Hit::Slider(SliderId::LayerOpacity));
+    let b = R::new(r.right() - 40.0, cy - BOX_H / 2.0, 40.0, BOX_H);
+    out.round(b, BOX, b.h / 2.0);
+    out.text(b, format!("{:.0}", panel.opacity), 11.0, 0xFFFFFF, Align::Centre);
+    // shown or hidden: a switch
+    let r = row(3);
+    let cy = r.y + r.h / 2.0;
+    out.icon(R::new(r.x, r.y, 24.0, r.h), Icon::Eye, 16.0, ICON);
+    out.text(R::new(r.x + 30.0, r.y, 120.0, r.h), LAYER_ROWS[3], 11.0, 0x9E9E9E, Align::Left);
+    let sw = R::new(r.right() - 40.0, cy - 10.0, 40.0, 20.0);
+    out.round(sw, if layer.visible { BLUE } else { 0x5A5A5A }, 10.0);
+    out.disc(if layer.visible { sw.right() - 10.0 } else { sw.x + 10.0 }, cy, 8.0, 0xFFFFFF);
+    out.hit(r, Hit::LayerEye(chosen));
 }

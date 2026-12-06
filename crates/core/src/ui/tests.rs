@@ -5199,6 +5199,46 @@ fn simple_modes_colour_card_rings_the_square_as_measured() {
 }
 
 #[test]
+fn simple_modes_layer_settings_open_on_a_second_press_or_a_swipe() {
+    let mut r = simple_rig();
+    let first = r.e.layer();
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewLayer);
+    let thumb = r.rect(Hit::LayerRow(first));
+    // one press chooses the layer, a second soon after shows its settings
+    r.click(Hit::LayerRow(first));
+    assert_eq!((r.e.layer(), r.ui.card), (first, simple::Card::None));
+    r.click(Hit::LayerRow(first));
+    assert_eq!(r.ui.card, simple::Card::Layer);
+    // left of the strip (8 apart), its top at the thumbnail's
+    let name = r.rect(Hit::Act(Action::LayerName));
+    let card = simple::layer_card_rect(r.ui.area, thumb);
+    assert!(close((card.right(), card.y), (640.0 - simple::LAYERS_W - 8.0, thumb.y)), "{card:?}");
+    assert!(card.contains(name.x, name.y));
+    // its opacity, its blending mode's list, shown or hidden
+    let o = r.rect(Hit::Slider(SliderId::LayerOpacity));
+    r.click_at(o.x + o.w * 0.5, middle(o).1);
+    let opacity = r.e.document().layer(first).map(|l| l.opacity);
+    assert!(opacity.is_some_and(|o| (o - 0.5).abs() < 0.011), "{opacity:?}");
+    r.click(Hit::LayerEye(first));
+    assert_eq!(r.e.document().layer(first).map(|l| l.visible), Some(false));
+    r.click(Hit::Choice(ChoiceId::LayerBlend));
+    assert!(r.ui.popup.is_some());
+    // a press on the canvas closes it; a swipe to the left on another thumbnail opens it for that one
+    r.ui.popup = None;
+    r.click_at(300.0, 900.0);
+    assert_eq!(r.ui.card, simple::Card::None);
+    r.clock += 1.0;
+    let top = crate::layers::layer_panel(&r.e).rows[0].id;
+    let (x, y) = middle(r.rect(Hit::LayerRow(top)));
+    r.drag((x, y), (x - 40.0, y + 2.0));
+    assert_eq!((r.e.layer(), r.ui.card), (top, simple::Card::Layer));
+    // what counts as a swipe
+    assert!(simple::is_swipe_left((600.0, 200.0), (600.0 - simple::SWIPE, 205.0)));
+    assert!(!simple::is_swipe_left((600.0, 200.0), (590.0, 200.0)));
+    assert!(!simple::is_swipe_left((600.0, 200.0), (570.0, 240.0)));
+}
+
+#[test]
 fn simple_modes_folders_show_their_layers_while_open() {
     let mut r = simple_rig();
     let layer = r.e.layer();
