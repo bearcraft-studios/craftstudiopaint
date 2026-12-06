@@ -19,8 +19,11 @@ pub enum Action {
     SimpleColour(u8),
     SimpleCategory(u8),
     SimpleCloseCard,
-    /// Simple Mode's colour card's tab `n`.
+    /// Simple Mode's colour card's tab `n`; its start sheet opened, its tab `n`, its tile `n`.
     SimpleColourTab(u8),
+    SimpleStart,
+    SimpleStartTab(u8),
+    SimpleTile(u8),
     SimpleFoldLayers,
     /// The new canvas dialog.
     New,

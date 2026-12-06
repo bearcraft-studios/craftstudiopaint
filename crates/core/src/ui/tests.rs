@@ -5049,7 +5049,7 @@ fn simple_mode_lays_its_controls_out_as_measured() {
     let menu = r.rect(Hit::Act(Action::SimpleMenu));
     assert!(close(middle(menu), (602.0, 68.0)) && menu.w == 40.0, "{menu:?}");
     assert!(close(middle(r.rect(Hit::Act(Action::Save))), (94.0, 68.0)));
-    assert!(close(middle(r.rect(Hit::Act(Action::New))), (38.0, 68.0)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleStart))), (38.0, 68.0)));
     // the tool bar's tools 44 apart from y 142; the colours at 554 and 614
     assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(0)))), (38.0, 142.0)));
     assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(7)))), (38.0, 450.0)));
@@ -5271,4 +5271,47 @@ fn simple_modes_folders_show_their_layers_while_open() {
     let to = middle(r.rect(Hit::LayerRow(folder)));
     r.drag(from, (to.0, to.1 - 4.0));
     assert_eq!(depth(&r, other), Some(1));
+}
+
+#[test]
+fn simple_modes_start_sheet_offers_new_canvases_from_the_screen() {
+    let mut r = simple_rig();
+    // the tiles for a 1600 x 2560 screen, as measured
+    let tiles = simple::start_tiles(0, (1600.0, 2560.0), None);
+    let sizes: Vec<(u32, u32)> = tiles
+        .iter()
+        .filter_map(
+            |t| if let simple::StartTile::Size { width, height, .. } = t { Some((*width, *height)) } else { None },
+        )
+        .collect();
+    assert_eq!(sizes, [(1600, 2560), (1600, 1600), (1600, 1200)]);
+    assert_eq!(&tiles[..2], &[simple::StartTile::FromImage, simple::StartTile::Custom]);
+    // the previews in a 74.8 box: 46.8 x 74.8 for the screen
+    let (w, h) = simple::preview_size(1600, 2560);
+    assert!((w - 46.75).abs() < 0.1 && (h - 74.8).abs() < 0.01);
+    // the logo opens it, in the window's middle: 576 x 440.4 from (32, 311.6)
+    r.click(Hit::Act(Action::SimpleStart));
+    assert_eq!(r.ui.card, simple::Card::Start);
+    let sheet = simple::sheet_rect(r.ui.area);
+    assert!(close((sheet.x, sheet.y), (32.0, 311.6)) && close((sheet.w, sheet.h), simple::SHEET), "{sheet:?}");
+    // the tiles 102 square, 122 apart from (50, 407.6); the tabs' labels' middles 91 apart
+    let t2 = r.rect(Hit::Act(Action::SimpleTile(2)));
+    assert!(close((t2.x, t2.y), (294.0, 407.6)) && close((t2.w, t2.h), (102.0, 102.0)), "{t2:?}");
+    let tab = r.rect(Hit::Act(Action::SimpleStartTab(5)));
+    assert!((middle(tab).0 - 547.5).abs() < 0.6, "{tab:?}");
+    // Square: a new canvas 1600 across and down, the sheet gone
+    r.click(Hit::Act(Action::SimpleTile(3)));
+    assert_eq!(r.ui.card, simple::Card::None);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 1600));
+    // the history offers the size last made
+    let history = simple::start_tiles(5, (1600.0, 2560.0), r.ui.last_new.as_ref().map(|n| (n.width, n.height)));
+    assert!(history.iter().any(|t| matches!(t, simple::StartTile::Size { width: 1600, height: 1600, .. })));
+    // Custom size: the new canvas dialog; its close mark shuts the sheet
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleTile(1)));
+    assert!(matches!(r.ui.dialog, Some(Dialog::NewCanvas(_))));
+    r.ui.dialog = None;
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleCloseCard));
+    assert_eq!(r.ui.card, simple::Card::None);
 }

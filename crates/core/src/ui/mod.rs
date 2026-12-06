@@ -369,8 +369,9 @@ pub struct Ui {
     pub(crate) simple_tool: u8,
     pub(crate) simple_brush: u8,
     pub(crate) simple_layers_folded: bool,
-    /// Simple Mode's colour card's tab (the set, or the sliders).
+    /// Simple Mode's colour card's tab (the set, or the sliders) and its start sheet's tab.
     pub(crate) simple_colour_tab: u8,
+    pub(crate) simple_start_tab: u8,
     /// The view tools' and eyedropper's sub tool in hand.
     pub(crate) mode_sub: u8,
     /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
@@ -547,6 +548,7 @@ impl Ui {
             simple_brush: palettes::slot_of_tool("Sketch"),
             simple_layers_folded: false,
             simple_colour_tab: 0,
+            simple_start_tab: 0,
             now: 0.0,
             tip: None,
             clock: 0.0,
@@ -902,6 +904,39 @@ impl Ui {
         let slot = if i == 0 { self.simple_brush } else { slot };
         self.select_slot(e, t, slot);
         self.simple_tool = i;
+    }
+
+    /// The start sheet's tile `i` pressed: a canvas from a picture, the new canvas dialog, or a new
+    /// canvas of the tile's size (in place of the sheet).
+    fn simple_tile(&mut self, e: &mut Editor, i: u8) {
+        let last = self.last_new.as_ref().map(|n| (n.width, n.height));
+        let tiles = simple::start_tiles(self.simple_start_tab, self.window, last);
+        let Some(tile) = tiles.into_iter().nth(usize::from(i)) else { return };
+        self.card = simple::Card::None;
+        match tile {
+            simple::StartTile::FromImage => self.requests.push(UiRequest::Open),
+            simple::StartTile::Custom => {
+                let mut d = Dialog::new_canvas(&self.name, self.last_new.as_ref());
+                if let Dialog::NewCanvas(n) = &mut d {
+                    n.name = self.fresh_name();
+                }
+                self.dialog = Some(d);
+            }
+            simple::StartTile::Size { width, height, .. } => {
+                let dpi = self.last_new.as_ref().map_or(dialog::DEFAULT_CANVAS.2, |n| n.dpi);
+                let doc = craftstudiopaint_engine::document::Document::new(width, height, dpi);
+                let name = self.fresh_name();
+                self.last_new = Some(NewCanvas {
+                    name: name.clone(),
+                    width,
+                    height,
+                    dpi,
+                    paper: true,
+                    size: dialog::SIZES.len() - 1,
+                });
+                self.add_doc(e, doc, &name, false, None, FileKind::Project);
+            }
+        }
     }
 
     /// Another layout: the palettes laid out afresh, the canvas keeping its zoom and its middle
@@ -2666,6 +2701,12 @@ impl Ui {
             }
             Action::SimpleCloseCard => self.card = simple::Card::None,
             Action::SimpleColourTab(i) => self.simple_colour_tab = i.min(1),
+            Action::SimpleStart => {
+                self.menu = None;
+                self.card = simple::Card::Start;
+            }
+            Action::SimpleStartTab(i) => self.simple_start_tab = i.min(simple::START_TABS.len() as u8 - 1),
+            Action::SimpleTile(i) => self.simple_tile(e, i),
             Action::SimpleFoldLayers => self.simple_layers_folded = !self.simple_layers_folded,
             Action::SelectAll => {
                 e.select_all();

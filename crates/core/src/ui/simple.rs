@@ -151,8 +151,8 @@ pub const CATEGORIES: [(&str, u8); 8] = [
 /// The menu's lines, in the measured order and groups (a separator before each group's first).
 pub fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
     vec![
-        ("New canvas", Some(Action::New), false),
-        ("Open another canvas", Some(Action::Open), false),
+        ("New canvas", Some(Action::SimpleStart), false),
+        ("Open another canvas", Some(Action::SimpleStart), false),
         ("Save Duplicate", Some(Action::SaveAs), false),
         ("Export image", Some(Action::ExportPng), true),
         ("Export timelapse", None, false),
@@ -187,6 +187,8 @@ pub enum Card {
     Colour,
     /// The chosen layer's settings (its thumbnail pressed twice, or swiped to the left).
     Layer,
+    /// The start sheet: a new canvas from the presets, or another drawing.
+    Start,
 }
 
 /// Where the tool bar's `i`th tool's button is.
@@ -262,7 +264,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
     // the top row: logo, save, tips; undo and redo; materials, menu
     let logo = top_left(a, 0);
     round_button(out, logo, Icon::AppLaunch, ICON);
-    out.hit(logo, Hit::Act(Action::New));
+    out.hit(logo, Hit::Act(Action::SimpleStart));
     let save = top_left(a, 1);
     round_button(out, save, Icon::Save, ICON);
     out.hit(save, Hit::Act(Action::Save));
@@ -298,6 +300,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
         Card::Brushes => brush_card(out, ui, e, a),
         Card::Colour => colour_card(out, ui, e, a),
         Card::Layer => layer_card(out, ui, e, a),
+        Card::Start => start_sheet(out, ui, a),
     }
 }
 
@@ -602,6 +605,158 @@ fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, body: R) {
         let b = R::new(track.right() + 10.0, y - BOX_H / 2.0, 40.0, BOX_H);
         out.round(b, BOX, b.h / 2.0);
         out.text(b, format!("{}", (value * 255.0).round()), 11.0, 0xFFFFFF, Align::Centre);
+    }
+}
+
+/// The start sheet (from its top left; it sits in the window's middle): its size and fill; the
+/// title's left and middle line, the close mark's middle; the tabs' first left, width and labels'
+/// middle line, the blue line under the chosen one (top, inset); the tiles' left, top, side and
+/// step, the strip's right end; the preview's box, the labels' and sizes' middle lines; "Continue
+/// drawing"'s middle line and its two buttons' left and right ends and height; the recent
+/// drawings' first top and step.
+pub const SHEET: (f32, f32) = (576.0, 440.4);
+const SHEET_FILL: u32 = 0x212121;
+const SHEET_TITLE: (f32, f32) = (19.0, 29.4);
+const SHEET_CLOSE: (f32, f32) = (542.0, 29.4);
+pub const SHEET_TABS: (f32, f32, f32) = (15.0, 91.0, 65.4);
+const SHEET_TAB_LINE: (f32, f32) = (82.4, 3.0);
+pub const SHEET_TILES: (f32, f32, f32, f32) = (18.0, 96.0, 102.0, 122.0);
+const SHEET_TILES_END: f32 = 558.0;
+const SHEET_TILE_FILL: u32 = 0x525252;
+pub const SHEET_PREVIEW: f32 = 74.8;
+const SHEET_LABEL: f32 = 209.8;
+const SHEET_SIZE: f32 = 226.2;
+const SHEET_CONTINUE: f32 = 273.8;
+pub const SHEET_BUTTONS: [(f32, f32); 2] = [(312.0, 428.0), (442.0, 558.0)];
+const SHEET_BUTTON_H: f32 = 27.6;
+const SHEET_RECENT: (f32, f32) = (300.0, 28.0);
+
+/// The start sheet's tabs.
+pub const START_TABS: [&str; 6] = ["Illustration", "Webtoon", "Comic", "Animation", "My presets", "History"];
+
+/// A tile of the start sheet's strip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartTile {
+    /// A new canvas from a picture.
+    FromImage,
+    /// The new canvas dialog, to set any size.
+    Custom,
+    /// A new canvas this many pixels across and down.
+    Size { name: String, width: u32, height: u32 },
+}
+
+/// The tiles of start sheet tab `tab` for a screen `screen` pixels across and down, the size
+/// last made (`last`): Illustration's from the screen (its size, a square and 4:3 on its short
+/// side, as measured); the history's the size last made; the other tabs' presets aren't noted yet.
+pub fn start_tiles(tab: u8, screen: (f32, f32), last: Option<(u32, u32)>) -> Vec<StartTile> {
+    let (w, h) = (screen.0.round().max(1.0) as u32, screen.1.round().max(1.0) as u32);
+    let short = w.min(h);
+    let mut out = vec![StartTile::FromImage, StartTile::Custom];
+    match tab {
+        0 => {
+            out.push(StartTile::Size { name: "Screen size".into(), width: w, height: h });
+            out.push(StartTile::Size { name: "Square".into(), width: short, height: short });
+            out.push(StartTile::Size { name: "4:3".into(), width: short, height: short * 3 / 4 });
+        }
+        5 => {
+            out.retain(|t| *t != StartTile::FromImage);
+            if let Some((width, height)) = last {
+                out.push(StartTile::Size { name: "Last".into(), width, height });
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The start sheet's place: in the window's middle.
+pub fn sheet_rect(a: R) -> R {
+    a.centred(SHEET.0, SHEET.1)
+}
+
+/// A size's preview in a tile: as wide and tall as the size's shape allows in the preview box.
+pub fn preview_size(width: u32, height: u32) -> (f32, f32) {
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let k = SHEET_PREVIEW / w.max(h);
+    (w * k, h * k)
+}
+
+fn start_sheet(out: &mut Out, ui: &Ui, a: R) {
+    // a press outside leaves it open (it is closed by its mark)
+    out.hit(a, Hit::Block);
+    let sheet = sheet_rect(a);
+    out.round(sheet, SHEET_FILL, 12.0);
+    let title = R::new(sheet.x + SHEET_TITLE.0, sheet.y + SHEET_TITLE.1 - 14.0, 300.0, 28.0);
+    out.text(title, "New canvas", 20.0, 0xFFFFFF, Align::Left);
+    let close = R::new(sheet.x + SHEET_CLOSE.0 - 16.0, sheet.y + SHEET_CLOSE.1 - 16.0, 32.0, 32.0);
+    out.icon(close, Icon::Close, 18.0, 0xFFFFFF);
+    out.hit(close, Hit::Act(Action::SimpleCloseCard));
+    let (tx, tw, ty) = SHEET_TABS;
+    for (i, name) in START_TABS.iter().enumerate() {
+        let r = R::new(sheet.x + tx + tw * i as f32, sheet.y + ty - 14.0, tw, 28.0);
+        let on = usize::from(ui.simple_start_tab) == i;
+        out.text(r, *name, 12.0, if on { BLUE } else { 0xFFFFFF }, Align::Centre);
+        if on {
+            let (top, inset) = SHEET_TAB_LINE;
+            out.rect(R::new(r.x + inset, sheet.y + top, tw - inset * 2.0, 2.0), BLUE);
+        }
+        out.hit(
+            R::new(r.x, r.y, r.w, sheet.y + SHEET_TAB_LINE.0 + 2.0 - r.y),
+            Hit::Act(Action::SimpleStartTab(i as u8)),
+        );
+    }
+    let tiles = start_tiles(ui.simple_start_tab, ui.window, ui.last_new.as_ref().map(|n| (n.width, n.height)));
+    let (lx, top, side, step) = SHEET_TILES;
+    out.clip(R::new(sheet.x + lx, sheet.y + top, SHEET_TILES_END - lx, SHEET_SIZE + 10.0 - top));
+    for (i, tile) in tiles.iter().enumerate() {
+        let r = R::new(sheet.x + lx + step * i as f32, sheet.y + top, side, side);
+        out.round(r, SHEET_TILE_FILL, 6.0);
+        let (label, size) = match tile {
+            StartTile::FromImage => {
+                out.icon(r, Icon::Open, 40.0, 0xE0E0E0);
+                ("Create from image".to_owned(), None)
+            }
+            StartTile::Custom => {
+                out.icon(r, Icon::New, 40.0, 0xE0E0E0);
+                ("Custom size".to_owned(), None)
+            }
+            StartTile::Size { name, width, height } => {
+                let (pw, ph) = preview_size(*width, *height);
+                out.rect(r.centred(pw, ph), 0xFFFFFF);
+                (name.clone(), Some(format!("{width} x {height}px")))
+            }
+        };
+        let mid = |y: f32, h: f32| R::new(r.x - step / 2.0 + side / 2.0, sheet.y + y - h / 2.0, step, h);
+        out.text(mid(SHEET_LABEL, 16.0), label, 11.0, 0xFFFFFF, Align::Centre);
+        if let Some(size) = size {
+            out.text(mid(SHEET_SIZE, 14.0), size, 9.0, 0xFFFFFF, Align::Centre);
+        }
+        if r.x < sheet.x + SHEET_TILES_END {
+            out.hit(
+                r.intersect(&R::new(r.x, r.y, sheet.x + SHEET_TILES_END - r.x, r.h)),
+                Hit::Act(Action::SimpleTile(i as u8)),
+            );
+        }
+    }
+    out.unclip();
+    // another drawing: a file, or one of the recent ones under the buttons
+    let cy = sheet.y + SHEET_CONTINUE;
+    out.text(R::new(sheet.x + SHEET_TITLE.0, cy - 14.0, 280.0, 28.0), "Continue drawing", 17.0, 0xFFFFFF, Align::Left);
+    for ((l, r), (name, icon)) in SHEET_BUTTONS.iter().zip([("Import", Icon::Open), ("Projects", Icon::Folder)]) {
+        let b = R::new(sheet.x + l, cy - SHEET_BUTTON_H / 2.0, r - l, SHEET_BUTTON_H);
+        out.outline(b, 0xE0E0E0, 1.2, b.h / 2.0);
+        out.icon(R::new(b.x + 14.0, b.y, 16.0, b.h), icon, 13.0, 0xE0E0E0);
+        out.text(R::new(b.x + 30.0, b.y, b.w - 36.0, b.h), name, 12.0, 0xFFFFFF, Align::Centre);
+        out.hit(b, Hit::Act(Action::Open));
+    }
+    let (first, row) = SHEET_RECENT;
+    for (i, (stem, _)) in ui.recent.iter().enumerate() {
+        let r = R::new(sheet.x + SHEET_TITLE.0, sheet.y + first + row * i as f32, SHEET.0 - SHEET_TITLE.0 * 2.0, row);
+        if r.bottom() > sheet.bottom() - 8.0 {
+            break;
+        }
+        out.text(r, stem.clone(), 12.0, ICON, Align::Left);
+        out.hit(r, Hit::Act(Action::OpenRecent(i as u8)));
     }
 }
 
