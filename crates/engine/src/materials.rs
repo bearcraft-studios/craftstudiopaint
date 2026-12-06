@@ -995,9 +995,11 @@ fn draw_tip(id: u16) -> Vec<u8> {
             if grain < keep * 0.97 { 1.0 } else { 0.0 }
         }),
         STAR => field(TIP_SIZE, |x, y| {
-            // the star as wide as the tip (measured: the stars' biggest 58-59 px across at a size of
-            // 60), its outline's box in the middle
-            let (outer, inner) = (0.515, 0.212);
+            // the star nearly as wide as the tip, its points rounded off a little so that they keep
+            // their ink to their ends (measured: a star's box 0.975 of its size where it is over
+            // 0.3 of its paint, the biggest 58-59 px across at a size of 60), its outline's box in
+            // the middle
+            let (outer, inner, round) = (0.512, 0.2108, 0.008);
             let mid_y = 0.5 + outer * (1.0 - (PI / 5.0).cos()) / 2.0;
             let corners: Vec<(f32, f32)> = (0..10)
                 .map(|i| {
@@ -1008,7 +1010,8 @@ fn draw_tip(id: u16) -> Vec<u8> {
                 .collect();
             // a crisp edge, so the thin points keep their length
             let (d, inside) = polygon(&corners, x, y);
-            if inside { smooth(d * 200.0) } else { 0.0 }
+            let signed = if inside { d } else { -d };
+            smooth((signed + round) * 200.0)
         }),
         DASH => field(TIP_SIZE, |x, y| {
             smooth((1.0 - (x - 0.5).abs() / 0.35) * 8.0) * smooth((1.0 - (y - 0.5).abs() / 0.12) * 8.0)

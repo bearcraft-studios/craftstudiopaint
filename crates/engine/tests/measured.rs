@@ -27,9 +27,21 @@ fn pen(size: f32, aa: AntiAliasing) -> BrushSettings {
 
 /// A straight stroke of `s` from (x0, y) to (x1, y) on a clear layer, a sample every 2 px at
 /// 400 px/s with `pressure` (as the measurement's mouse and pen drew them), in `colour`.
-fn stroke_on(layer: &mut Raster, s: &BrushSettings, (x0, x1, y): (f32, f32, f32), pressure: f32, colour: Rgba) {
-    let mut e = StrokeEngine::new(s, colour, Rgba::WHITE, 1.0, 1);
-    let mut p = StrokePaint::new(layer, s, colour, 1);
+fn stroke_on(layer: &mut Raster, s: &BrushSettings, line: (f32, f32, f32), pressure: f32, colour: Rgba) {
+    stroke_seeded(layer, s, line, pressure, colour, 1);
+}
+
+/// [`stroke_on`] with the stroke's chances drawn from `seed`.
+fn stroke_seeded(
+    layer: &mut Raster,
+    s: &BrushSettings,
+    (x0, x1, y): (f32, f32, f32),
+    pressure: f32,
+    colour: Rgba,
+    seed: u32,
+) {
+    let mut e = StrokeEngine::new(s, colour, Rgba::WHITE, 1.0, u64::from(seed));
+    let mut p = StrokePaint::new(layer, s, colour, seed);
     let n = ((x1 - x0).abs() / 2.0).round() as usize;
     for i in 0..=n {
         let x = x0 + (x1 - x0) * i as f32 / n as f32;
@@ -185,6 +197,84 @@ fn sub_tool(name: &str) -> Option<BrushSettings> {
         .flat_map(|g| &g.sub_tools)
         .find(|s| s.name == name)
         .map(|s| s.settings.clone())
+}
+
+/// The marks `s` lays along `lines` 1400 px lines in black, boxed as the measuring run boxed them:
+/// each joined patch of pixels over 0.3 of black, the patches up to 5 px wide left out. Their
+/// widths in pixels, smallest first, and how many a line.
+fn mark_widths(s: &BrushSettings, lines: u32) -> (Vec<f32>, f32) {
+    let (w, h) = (1600usize, 92usize);
+    let mut widths = Vec::new();
+    for seed in 1..=lines {
+        let mut layer = Raster::new(w as u32, h as u32);
+        stroke_seeded(&mut layer, s, (100.0, 1500.0, 46.0), 1.0, Rgba::BLACK, seed);
+        let mut ink: Vec<bool> =
+            (0..w * h).map(|i| f32::from(layer.pixel((i % w) as u32, (i / w) as u32)[3]) > 0.3 * 255.0).collect();
+        for first in 0..w * h {
+            if !ink.get(first).copied().unwrap_or(false) {
+                continue;
+            }
+            // one patch: every inked pixel joined to this one by its sides
+            let (mut x0, mut x1) = (first % w, first % w);
+            let mut todo = vec![first];
+            while let Some(i) = todo.pop() {
+                match ink.get_mut(i) {
+                    Some(p) if *p => *p = false,
+                    _ => continue,
+                }
+                let (x, y) = (i % w, i / w);
+                (x0, x1) = (x0.min(x), x1.max(x));
+                if x > 0 {
+                    todo.push(i - 1);
+                }
+                if x + 1 < w {
+                    todo.push(i + 1);
+                }
+                if y > 0 {
+                    todo.push(i - w);
+                }
+                if y + 1 < h {
+                    todo.push(i + w);
+                }
+            }
+            if x1 + 1 - x0 > 5 {
+                widths.push((x1 + 1 - x0) as f32);
+            }
+        }
+    }
+    widths.sort_by(f32::total_cmp);
+    let a_line = widths.len() as f32 / lines as f32;
+    (widths, a_line)
+}
+
+#[test]
+fn the_stars_are_as_wide_as_measured() {
+    // measured (1400 px lines at a size of 60, each star boxed where it is over 0.3 of black):
+    // 20.5 stars a line, 44.6 px wide on average, the biggest 58-59 px, the widths at every
+    // quantile 0.975 of the sizes their chance draws
+    let Some(s) = sub_tool("Stars") else { panic!("no stars") };
+    let size = s.size_px();
+    // every star at the whole size: 58.5 px in 60
+    let mut whole = s.clone();
+    whole.size_effector = Effector::default();
+    whole.start_end.start = false;
+    whole.start_end.end = false;
+    let (w, _) = mark_widths(&whole, 3);
+    assert!(w.len() > 30, "{}", w.len());
+    let half = &w[w.len() / 4..w.len() * 3 / 4];
+    let middle = half.iter().sum::<f32>() / half.len() as f32;
+    assert!((middle / size - 0.975).abs() < 0.0125, "{middle} px at a size of {size}: {}", middle / size);
+    // as the sub tool lays them, sizes by chance
+    let (w, a_line) = mark_widths(&s, 12);
+    let mean = w.iter().sum::<f32>() / w.len() as f32;
+    let biggest = w[w.len() - 1];
+    assert!((a_line * size / 60.0 - 20.5).abs() < 1.5, "{a_line} a line");
+    assert!(
+        (mean / size / (44.6 / 60.0) - 1.0).abs() < 0.025,
+        "{mean} px on average at {size}: {}",
+        mean / size * 60.0
+    );
+    assert!((57.5..=59.5).contains(&(biggest / size * 60.0)), "{biggest} px at most at {size}");
 }
 
 /// A stroke at `speed` px/s along y = 50 from x0 to x1, a sample every 1/200 s (as the pen was
