@@ -99,7 +99,9 @@ pub fn composite(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, noise: f32) ->
 /// Not clipped and over a partly clear `dst`, a mode other than normal first takes the backdrop
 /// toward the blend by the source's share of the result's alpha (its opacity over that alpha, not
 /// the opacity itself), then the source toward that by the backdrop's share; a backdrop under
-/// 0.001 opaque counts as clear. Over an opaque backdrop this is the usual sum.
+/// 0.001 opaque counts as clear. Screen, color dodge, glow dodge, soft light and hard light then
+/// add their opacity to the backdrop's (up to 1) instead of laying it over. Over an opaque
+/// backdrop this is the usual sum.
 pub fn layer_over(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, atop: bool) -> Px {
     let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
     if a <= 0.0 {
@@ -148,7 +150,15 @@ fn mode_over(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32) -> Px {
         _ => toward(cb, blend_colour(mode, cb, rgb), own),
     };
     let [o0, o1, o2] = toward(rgb, blended, under);
-    [o0 * out_a, o1 * out_a, o2 * out_a, out_a]
+    let alpha = match mode {
+        BlendMode::Screen
+        | BlendMode::ColorDodge
+        | BlendMode::GlowDodge
+        | BlendMode::SoftLight
+        | BlendMode::HardLight => (a + da).min(1.0),
+        _ => out_a,
+    };
+    [o0 * alpha, o1 * alpha, o2 * alpha, alpha]
 }
 
 /// [`layer_over`] by the normal mode, not clipped: the same sums in the same order (the same
@@ -594,6 +604,49 @@ mod tests {
         // normal and clipped layers as before
         near(layer_over(BlendMode::Normal, UNDER, SRC, 0.5, false), [0.475, 0.35, 0.325, 0.75]);
         near(layer_over(BlendMode::Difference, UNDER, SRC, 0.5, true), [0.2, 0.2, 0.4, 0.5]);
+    }
+
+    #[test]
+    fn five_modes_add_their_opacity_to_a_partly_clear_backdrops() {
+        // half over half: the colour as by the other modes, its alpha 1 (not 0.75)
+        near(layer_over(BlendMode::Screen, UNDER, SRC, 0.5, false), [0.715_556, 0.604_444, 0.675_556, 1.0]);
+        near(layer_over(BlendMode::GlowDodge, UNDER, SRC, 0.5, false), [0.6, 0.633_333, 0.733_333, 1.0]);
+        near(
+            layer_over(BlendMode::Screen, [0.075, 0.15, 0.225, 0.25], SRC, 0.25, false),
+            [0.348_571, 0.283_265, 0.303_265, 0.5],
+        );
+        // the alpha at each pair of opacities 0, 0.25, 0.5, 1
+        let adding = [
+            BlendMode::Screen,
+            BlendMode::ColorDodge,
+            BlendMode::GlowDodge,
+            BlendMode::SoftLight,
+            BlendMode::HardLight,
+        ];
+        let laying = [
+            BlendMode::Normal,
+            BlendMode::Multiply,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+            BlendMode::Add,
+            BlendMode::AddGlow,
+            BlendMode::Overlay,
+            BlendMode::Difference,
+            BlendMode::Hue,
+        ];
+        for fa in [0.0, 0.25, 0.5, 1.0] {
+            for ba in [0.0f32, 0.25, 0.5, 1.0] {
+                let under = [0.3 * ba, 0.6 * ba, 0.9 * ba, ba];
+                for (modes, want) in [(&adding[..], (fa + ba).min(1.0)), (&laying[..], fa + ba * (1.0 - fa))] {
+                    for &m in modes {
+                        let got = layer_over(m, under, SRC, fa, false)[3];
+                        assert!((got - want).abs() < 1e-6, "{m:?} {fa} over {ba}: alpha {got} (want {want})");
+                        // clipped: the backdrop's alpha kept
+                        assert_eq!(layer_over(m, under, SRC, fa, true)[3], ba, "{m:?} clipped");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
