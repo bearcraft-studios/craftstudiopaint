@@ -95,10 +95,18 @@ pub fn composite(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, noise: f32) ->
 /// The blended colour goes where both are, the source alone where `dst` is clear, `dst` alone
 /// outside the source. The glow modes don't fade their result by the source's opacity: they
 /// dodge or add the source's colour times its opacity.
+///
+/// Not clipped and over a partly clear `dst`, a mode other than normal first takes the backdrop
+/// toward the blend by the source's share of the result's alpha (its opacity over that alpha, not
+/// the opacity itself), then the source toward that by the backdrop's share; a backdrop under
+/// 0.001 opaque counts as clear. Over an opaque backdrop this is the usual sum.
 pub fn layer_over(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, atop: bool) -> Px {
     let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 0.0 };
     if a <= 0.0 {
         return dst;
+    }
+    if !atop && mode != BlendMode::Normal {
+        return mode_over(mode, dst, rgb, a);
     }
     let cb = straight(dst);
     let [d0, d1, d2, da] = dst;
@@ -117,6 +125,30 @@ pub fn layer_over(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32, atop: bool) -
         }
     };
     [o0, o1, o2, out_a]
+}
+
+/// [`layer_over`] by a mode other than normal, not clipped (`a` in 0..1, above 0).
+fn mode_over(mode: BlendMode, dst: Px, rgb: [f32; 3], a: f32) -> Px {
+    let da = dst[3];
+    if da < 0.001 {
+        return [rgb[0] * a, rgb[1] * a, rgb[2] * a, a];
+    }
+    let cb = straight(dst);
+    let out_a = a + da * (1.0 - a);
+    // the source's and the backdrop's shares of the result
+    let (own, under) = (a / out_a, da / out_a);
+    let toward = |from: [f32; 3], to: [f32; 3], t: f32| zip3(from, to, |x, y| x + (y - x) * t);
+    let blended = match mode {
+        // the source's colour times its opacity dodged into the backdrop, laid as it is
+        BlendMode::GlowDodge => zip3(cb, rgb, |b, s| color_dodge(b, a * s)),
+        // the source added at its share, then held to 1
+        BlendMode::AddGlow => zip3(cb, rgb, |b, s| (b + s * own).min(1.0)),
+        // multiply takes the backdrop toward the product by the opacity itself
+        BlendMode::Multiply => toward(cb, blend_colour(mode, cb, rgb), a),
+        _ => toward(cb, blend_colour(mode, cb, rgb), own),
+    };
+    let [o0, o1, o2] = toward(rgb, blended, under);
+    [o0 * out_a, o1 * out_a, o2 * out_a, out_a]
 }
 
 /// [`layer_over`] by the normal mode, not clipped: the same sums in the same order (the same
@@ -530,6 +562,38 @@ mod tests {
                 assert!(p[0] <= p[3] + 1e-4 && p[1] <= p[3] + 1e-4, "{m:?} premultiplied: {p:?}");
             }
         }
+    }
+
+    /// Every part of `got` within 1e-5 of `want`.
+    fn near(got: Px, want: Px) {
+        assert!(got.iter().zip(want).all(|(x, y)| (x - y).abs() < 1e-5), "{got:?} (want {want:?})");
+    }
+
+    /// Straight (0.8, 0.4, 0.2) laid on (0.3, 0.6, 0.9) half opaque.
+    const SRC: [f32; 3] = [0.8, 0.4, 0.2];
+    const UNDER: Px = [0.15, 0.3, 0.45, 0.5];
+
+    #[test]
+    fn over_a_partly_clear_backdrop_the_blend_weighs_by_the_layers_share() {
+        // both half opaque: the backdrop taken toward the blend by 0.5 / 0.75, the layer's colour
+        // then toward that by 0.5 / 0.75
+        near(layer_over(BlendMode::Overlay, UNDER, SRC, 0.5, false), [0.41, 0.373_333, 0.48, 0.75]);
+        near(layer_over(BlendMode::Difference, UNDER, SRC, 0.5, false), [0.416_667, 0.266_667, 0.433_333, 0.75]);
+        near(layer_over(BlendMode::Hue, UNDER, SRC, 0.5, false), [0.531_667, 0.348_333, 0.281_667, 0.75]);
+        // a quarter-opaque layer over the half-opaque backdrop
+        near(layer_over(BlendMode::Hue, UNDER, SRC, 0.25, false), [0.359, 0.319, 0.344, 0.625]);
+        // multiply weighs by the opacity itself, as before
+        near(layer_over(BlendMode::Multiply, UNDER, SRC, 0.5, false), [0.335, 0.31, 0.32, 0.75]);
+        // add (glow) adds the layer's colour at its share before holding to 1
+        near(layer_over(BlendMode::AddGlow, UNDER, SRC, 0.5, false), [0.616_667, 0.533_333, 0.55, 0.75]);
+        // an opaque layer: the usual sum
+        near(layer_over(BlendMode::Overlay, [0.075, 0.15, 0.225, 0.25], SRC, 1.0, false), [0.72, 0.43, 0.36, 1.0]);
+        // a clear backdrop, or one under 0.001 opaque: the layer as it is
+        near(layer_over(BlendMode::Difference, [0.0; 4], SRC, 0.25, false), [0.2, 0.1, 0.05, 0.25]);
+        near(layer_over(BlendMode::Difference, [0.0, 0.0, 0.0005, 0.0005], SRC, 0.25, false), [0.2, 0.1, 0.05, 0.25]);
+        // normal and clipped layers as before
+        near(layer_over(BlendMode::Normal, UNDER, SRC, 0.5, false), [0.475, 0.35, 0.325, 0.75]);
+        near(layer_over(BlendMode::Difference, UNDER, SRC, 0.5, true), [0.2, 0.2, 0.4, 0.5]);
     }
 
     #[test]
