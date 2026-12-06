@@ -1672,8 +1672,8 @@ impl Dialog {
             Dialog::GridSettings(_) => (689.0 / 1.5, 444.0 / 1.5),
             // measured: 626 × 164 px at 150 %
             // (Revert's question: ours, the same box)
-            // measured: 459 x 164 px at 150 %
-            Dialog::PrintSizeAsk => (459.0 / 1.5, 164.0 / 1.5),
+            // measured: 471 x 155 px at 150 % by its window (no icon in it)
+            Dialog::PrintSizeAsk => (471.0 / 1.5, 155.0 / 1.5),
             Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
             // measured: 825 × 164 px at 150 % around its one line (82 px before it, 18 after); ours, not
             // measured: never under the save prompt's narrower box
@@ -1758,7 +1758,7 @@ impl Dialog {
         }
         if let Dialog::PrintSizeAsk = self {
             // two lines of our own: what is missing, and whether to set it now
-            ask(out, r, th, "The display resolution isn't set yet.\nSet it now for the print size view?", false, false);
+            ask_plain(out, r, th, ["The display resolution isn't set yet.", "Set it now for the print size view?"]);
             return;
         }
         if let Dialog::ToolProps(t) = self {
@@ -2616,6 +2616,30 @@ fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool, yes_no:
     out.rect(b, th.field);
     out.outline(b, th.button_rim, 0.7, 0.0);
     out.text(R::new(b.right() + 4.0, by, 120.0, bh), "Do not show again", TEXT, th.text_disabled, Align::Left);
+}
+
+/// A question with no icon (measured on Print size's, 471 x 155 px at 150 %): two lines from 18 px
+/// in, their middles 61 and 83 px down, OK (the default) and Cancel 16 px inside the frame.
+fn ask_plain(out: &mut Out, r: R, th: &Theme, lines: [&str; 2]) {
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.header);
+    let (title, rest) = r.split_top(24.0);
+    out.text(title, crate::APP_NAME, TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, super::icons::Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    let body = R::new(rest.x + PROMPT_FRAME, rest.y, rest.w - 2.0 * PROMPT_FRAME, rest.h - PROMPT_FRAME);
+    out.rect(body, th.bar);
+    for (text, middle) in lines.into_iter().zip([61.0, 83.0]) {
+        let line = R::new(r.x + PROMPT_PAD, r.y + middle / 1.5 - 10.0, r.w - 2.0 * PROMPT_PAD, 20.0);
+        out.text(line, text, TEXT, th.text, Align::Left);
+    }
+    let (bw, bh) = PROMPT_BUTTON;
+    let by = body.bottom() - PROMPT_MARGIN - bh;
+    let cancel = R::new(body.right() - PROMPT_MARGIN - bw, by, bw, bh);
+    let ok = R::new(cancel.x - PROMPT_GAP - bw, by, bw, bh);
+    super::adjust::button(out, ok, "OK", Some(Action::DialogOk), true, th);
+    super::adjust::button(out, cancel, "Cancel", Some(Action::DialogCancel), false, th);
 }
 
 /// The tool properties (and duplicate tool) dialog, as measured: its name, the processes it uses,

@@ -4647,13 +4647,40 @@ fn view_print_size_asks_for_the_display_resolution_first_and_leaves_the_view() {
         (m.a, m.b, o.x, o.y)
     };
     let was = view(&r);
-    // no display resolution is set: a question first (measured: 459 x 164 px at 150 %, OK and Cancel), the
-    // view staying where it is behind it
+    // no display resolution is set: a question first (measured: 471 x 155 px at 150 % by its window, no
+    // icon, OK and Cancel), the view staying where it is behind it
     r.ui.act(&mut r.e, &mut r.t, Action::PrintSize);
     assert_eq!(r.ui.dialog, Some(Dialog::PrintSizeAsk));
     let (w, h) = r.ui.dialog.as_ref().expect("open").size();
-    assert!((w * 1.5 - 459.0).abs() < 0.5 && (h * 1.5 - 164.0).abs() < 0.5, "{w} {h}");
-    assert!(r.find(Hit::Act(Action::DialogOk)).is_some() && r.find(Hit::Act(Action::DialogCancel)).is_some());
+    assert!((w * 1.5 - 471.0).abs() < 0.5 && (h * 1.5 - 155.0).abs() < 0.5, "{w} {h}");
+    let ok = r.find(Hit::Act(Action::DialogOk)).expect("OK");
+    let cancel = r.find(Hit::Act(Action::DialogCancel)).expect("Cancel");
+    // measured (px at 150 %): the buttons' middles 135 apart; OK's 239 right of where the two lines
+    // start (18 px in), and 60.5 and 38.5 under the lines' middles
+    let f = r.frame();
+    // (the question's box from OK's middle, 257 px in and 121.5 px down: other question marks stay behind it)
+    let (left, top) = (ok.0 - 257.0 / 1.5, ok.1 - 121.5 / 1.5);
+    let inside = |x: f32, y: f32| x >= left && x < left + w && y >= top && y < top + h;
+    let asks = |s: &Shape| matches!(s, Shape::Glyph { x, y, icon: super::icons::Icon::Question, .. } if inside(*x, *y));
+    assert!(!f.shapes.iter().any(asks));
+    let lines: Vec<(f32, f32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { x, y, h, text, .. }
+                if text == "The display resolution isn't set yet." || text == "Set it now for the print size view?" =>
+            {
+                Some((*x, *y + *h / 2.0))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(((cancel.0 - ok.0) * 1.5 - 135.0).abs() < 0.5 && (cancel.1 - ok.1).abs() < 0.01, "{ok:?} {cancel:?}");
+    for ((x, middle), under) in lines.iter().zip([60.5, 38.5]) {
+        assert!(((ok.0 - x) * 1.5 - 239.0).abs() < 0.5, "{x} {ok:?}");
+        assert!(((ok.1 - middle) * 1.5 - under).abs() < 0.75, "{middle} {ok:?}");
+    }
     assert_eq!(view(&r), was);
     // either answer closes it; the view and the document are as they were
     r.click(Hit::Act(Action::DialogCancel));
