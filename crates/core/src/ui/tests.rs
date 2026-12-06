@@ -4666,6 +4666,48 @@ fn view_print_size_asks_for_the_display_resolution_first_and_leaves_the_view() {
 }
 
 #[test]
+fn change_color_name_opens_for_the_chosen_tile_and_names_it() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    let line = |r: &Rig| {
+        let items = build::menu_items(&r.ui, &r.e, super::COLOUR_SET_MENU);
+        items.iter().find(|i| i.label == "Change color name...").map(|i| (i.enabled, i.action))
+    };
+    // greyed with no tile chosen, lit with one
+    assert_eq!(line(&r).map(|l| l.0), Some(false));
+    r.click(Hit::Swatch(1));
+    let (lit, action) = line(&r).expect("its line");
+    assert!(lit, "the line stays greyed with a tile chosen");
+    let action = action.expect("its action");
+    r.ui.act(&mut r.e, &mut r.t, action);
+    // measured: 561 x 137 px at 150 %, the field holding the tile's name, OK over Cancel
+    let d = r.ui.dialog.as_ref().expect("the dialog");
+    assert_eq!(d.title(), "Change color name");
+    let (w, h) = d.size();
+    assert!((w * 1.5 - 561.0).abs() < 0.5 && (h * 1.5 - 137.0).abs() < 0.5, "{w} {h}");
+    assert_eq!(r.ui.field.as_ref().map(|(id, t)| (*id, t.as_str())), Some((FieldId::DialogName, "White")));
+    let ok = r.find(Hit::Act(Action::DialogOk)).expect("OK");
+    let cancel = r.find(Hit::Act(Action::DialogCancel)).expect("Cancel");
+    assert!((ok.0 - cancel.0).abs() < 0.01 && cancel.1 > ok.1, "{ok:?} {cancel:?}");
+    // Cancel keeps the old name
+    r.ui.set_field_text(&mut r.e, "Paper".to_owned());
+    r.ui.field_done(&mut r.e, true);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    assert_eq!(r.e.colours().set().and_then(|s| s.tile_name(1)), Some("White"));
+    // OK names the tile (what its tooltip says), one with no name too
+    for (tile, name) in [(1, "Paper"), (5, "Skin")] {
+        r.click(Hit::Swatch(tile));
+        r.ui.act(&mut r.e, &mut r.t, action);
+        r.ui.set_field_text(&mut r.e, name.to_owned());
+        r.ui.field_done(&mut r.e, true);
+        r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+        assert!(r.ui.dialog.is_none());
+        assert_eq!(r.e.colours().set().and_then(|s| s.tile_name(usize::from(tile))), Some(name));
+    }
+    assert_eq!(r.e.colours().set().and_then(|s| s.tile_name(0)), Some("Black"));
+}
+
+#[test]
 fn view_ruler_bar_shows_bars_along_the_canvas_window_and_keeps_the_view_centred() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let item = |r: &Rig| {

@@ -2754,6 +2754,19 @@ impl Ui {
                     self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
                 }
             }
+            Action::ColourName => {
+                // measured: opens holding the chosen tile's name; all of it selected, as the layer
+                // name's is (ours: not measured here)
+                let name = e.colours().chosen.and_then(|i| {
+                    let set = e.colours().set()?;
+                    (i < set.colours.len()).then(|| set.tile_name(i).unwrap_or_default().to_owned())
+                });
+                if let Some(name) = name {
+                    self.dialog = Some(Dialog::ColourName(name));
+                    self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                    self.field_selected.clone_from(&self.field);
+                }
+            }
             Action::LayerName => {
                 // measured: opens holding the chosen layer's name, all of it selected
                 if let Some(l) = e.document().layer(e.layer()) {
@@ -2963,6 +2976,9 @@ impl Ui {
             }
             Dialog::LayerName(name) => {
                 e.rename_layer(&name);
+            }
+            Dialog::ColourName(name) => {
+                e.edit_colours(|c, _| c.name_tile(&name));
             }
             Dialog::ConvertLayer(c) => {
                 if c.kind == 0 {

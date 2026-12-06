@@ -234,6 +234,8 @@ pub enum Action {
     ColourAdd,
     ColourReplace,
     ColourDelete,
+    /// The colour set's menu: the chosen tile's name changed (its dialog opened).
+    ColourName,
     /// The colour history's menu: its colours as a new colour set.
     HistoryToSet,
     /// The colour history's menu: the history emptied.

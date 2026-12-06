@@ -202,6 +202,19 @@ impl Colours {
         }
     }
 
+    /// Names the chosen tile (an empty name: none again).
+    pub fn name_tile(&mut self, name: &str) -> bool {
+        let Some(i) = self.chosen else { return false };
+        let Some(s) = self.set_mut() else { return false };
+        if i >= s.colours.len() || s.tile_name(i).unwrap_or_default() == name {
+            return false;
+        }
+        if let Some(n) = s.names_as_tiles().get_mut(i) {
+            name.clone_into(n);
+        }
+        true
+    }
+
     /// Deletes the chosen tile (the next one, else the last, chosen after).
     pub fn delete(&mut self) -> bool {
         let Some(i) = self.chosen else { return false };

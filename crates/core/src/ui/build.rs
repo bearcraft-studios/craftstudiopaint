@@ -523,7 +523,7 @@ fn colour_set_menu(e: &Editor) -> Vec<Item> {
         line("Replace color", Some(Action::ColourReplace), chosen),
         line("Add color(N)", Some(Action::ColourAdd), c.set().is_some()),
         line("Delete color", Some(Action::ColourDelete), chosen),
-        off("Change color name...", false),
+        line("Change color name...", Some(Action::ColourName), chosen),
         sep(),
         off("Auto-register color in eyedropper", false),
         sep(),
