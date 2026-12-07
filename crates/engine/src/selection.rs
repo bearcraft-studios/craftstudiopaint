@@ -203,10 +203,8 @@ impl Selection {
                     }
                     crossings.sort_by(f32::total_cmp);
                     // inside between each odd crossing and the next
-                    for pair in crossings.chunks_exact(2) {
-                        if let [xa, xb] = *pair {
-                            span(&mut cover, row, width, xa, xb, weight, smooth);
-                        }
+                    for &[xa, xb] in crossings.as_chunks::<2>().0 {
+                        span(&mut cover, row, width, xa, xb, weight, smooth);
                     }
                 }
             }

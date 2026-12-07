@@ -2424,7 +2424,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             let bar = R::new(body.x + 2.0, rr.y + 10.0 / 3.0, 4.0, rr.h - 20.0 / 3.0);
             if layer.is_some_and(|l| l.clip) {
                 // measured: grey on a correction layer, which clips nothing
-                let works = doc.clip_base(row.id).is_none_or(|b| b.kind != LayerKind::Correction);
+                let works = doc.clip_base(row.id).is_none_or(|b| b.kind != craftstudiopaint_engine::document::LayerKind::Correction);
                 out.rect(bar, if works { LAYER_CLIP_BAR } else { LAYER_CLIP_BAR_IDLE });
             } else if layer.is_some_and(|l| l.draft) {
                 out.rect(bar, LAYER_DRAFT_BAR);
