@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use craftstudiopaint_engine::adjust::{Correction, Levels};
+use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, MAX_SIDE, Mask, Paper};
 use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
@@ -324,7 +324,8 @@ struct Record {
 }
 
 /// The correction an adjustment layer's block (`key`, its `data`) stands for, where ours has one:
-/// levels, invert, posterize, threshold, colour balance, hue/saturation and brightness/contrast.
+/// levels, curves, invert, posterize, threshold, colour balance, hue/saturation and
+/// brightness/contrast.
 fn adjustment(key: &[u8], data: &[u8]) -> Option<Correction> {
     let mut d = Rd { b: data, at: 0 };
     let signed = |d: &mut Rd| d.u16().map(|v| f32::from(v as i16));
@@ -357,6 +358,31 @@ fn adjustment(key: &[u8], data: &[u8]) -> Option<Correction> {
                 saturation: saturation.clamp(-100.0, 100.0),
                 luminosity: luminosity.clamp(-100.0, 100.0),
             })
+        }
+        b"curv" => {
+            // points (not a table), version, a bit for each channel given (all, red, green, blue,
+            // ...), then each given channel's points: output then input, 0..255
+            if d.u8()? != 0 {
+                return None;
+            }
+            d.skip(2)?;
+            let given = u32::from(d.u16()?) << 16 | u32::from(d.u16()?);
+            let mut out: [Curve; 4] = std::array::from_fn(|_| Curve::linear());
+            for bit in 0..32u32 {
+                if given & (1 << bit) == 0 {
+                    continue;
+                }
+                let n = d.u16()?;
+                let mut pts = Vec::with_capacity(usize::from(n.min(19)));
+                for _ in 0..n {
+                    let (y, x) = (d.u16()?, d.u16()?);
+                    pts.push((f32::from(x.min(255)) / 255.0, f32::from(y.min(255)) / 255.0));
+                }
+                if let Some(c) = out.get_mut(bit as usize) {
+                    *c = Curve::new(&pts);
+                }
+            }
+            Some(Correction::ToneCurve(out))
         }
         b"levl" => {
             d.skip(2)?;
@@ -833,6 +859,12 @@ mod tests {
             Correction::ColourBalance { levels: [[10.0, -5.0, 0.0], [0.0; 3], [0.0, 0.0, 40.0]], keep: false },
             Correction::HueSaturation { hue: 90.0, saturation: -50.0, luminosity: 15.0 },
             Correction::Levels(levels),
+            Correction::ToneCurve([
+                Curve::new(&[(0.0, 0.0), (64.0 / 255.0, 128.0 / 255.0), (1.0, 1.0)]),
+                Curve::linear(),
+                Curve::new(&[(0.0, 20.0 / 255.0), (1.0, 200.0 / 255.0)]),
+                Curve::linear(),
+            ]),
         ];
         let mut d = Document::new(16, 16, 72);
         let mut above = Some(d.layers[0].id);

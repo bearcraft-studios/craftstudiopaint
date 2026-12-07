@@ -1773,6 +1773,21 @@ fn adjustment_block(c: &Correction) -> Option<(&'static [u8; 4], Vec<u8>)> {
             }
             b"hue2"
         }
+        Correction::ToneCurve(curves) => {
+            // points, version 1, all four channels given (all, red, green, blue), each with its
+            // points (up to 19): output then input, 0..255
+            d.extend_from_slice(&[0, 0, 1, 0, 0, 0, 0b1111]);
+            for c in curves {
+                let pts: Vec<(f32, f32)> = c.points().iter().take(19).copied().collect();
+                d.extend_from_slice(&(pts.len() as u16).to_be_bytes());
+                for (x, y) in pts {
+                    for v in [y, x] {
+                        d.extend_from_slice(&((v * 255.0).round().clamp(0.0, 255.0) as u16).to_be_bytes());
+                    }
+                }
+            }
+            b"curv"
+        }
         Correction::Levels(all) => {
             // version 2, then 29 channels' levels: all, red, green, blue and the rest unchanged
             d.extend_from_slice(&[0, 2]);
