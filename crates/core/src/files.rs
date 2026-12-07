@@ -1953,7 +1953,20 @@ fn psd_layers(
             );
         } else if let Some(c) = l.correction.as_ref().filter(|c| adjustment_block(c).is_some()) {
             // a correction the format has: an adjustment layer, no pixels
-            psd_record(records, channels, &l.name, None, l.blend, l.opacity, l.clip, l.visible, psd_locks(l), None, Some(c), big);
+            psd_record(
+                records,
+                channels,
+                &l.name,
+                None,
+                l.blend,
+                l.opacity,
+                l.clip,
+                l.visible,
+                psd_locks(l),
+                None,
+                Some(c),
+                big,
+            );
         } else {
             let pic = layer_picture(doc, l);
             psd_record(

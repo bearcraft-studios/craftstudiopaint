@@ -465,7 +465,18 @@ fn record(rd: &mut Rd) -> Option<Record> {
             _ => {}
         }
     }
-    Some(Record { name, rect: (left, top, right, bottom), channels, blend, opacity, clip, flags, divider, locks, adjust })
+    Some(Record {
+        name,
+        rect: (left, top, right, bottom),
+        channels,
+        blend,
+        opacity,
+        clip,
+        flags,
+        divider,
+        locks,
+        adjust,
+    })
 }
 
 /// A PSD as a document: its layers, no paper.
@@ -822,10 +833,7 @@ mod tests {
             hs.extend_from_slice(&v.to_be_bytes());
         }
         hs.extend_from_slice(&[0; 48]);
-        assert_eq!(
-            opened(b"hue2", &hs),
-            Correction::HueSaturation { hue: -40.0, saturation: 30.0, luminosity: -10.0 }
-        );
+        assert_eq!(opened(b"hue2", &hs), Correction::HueSaturation { hue: -40.0, saturation: 30.0, luminosity: -10.0 });
         // levels: the master 10..240 out 5..250 at gamma 2 (brighter: the middle wedge at a
         // quarter), the channels as they were
         let mut lv = vec![0, 2];
@@ -878,7 +886,10 @@ mod tests {
             match (g, want) {
                 (Correction::Levels(a), Correction::Levels(b)) => {
                     for (x, y) in a.iter().zip(b) {
-                        assert_eq!((x.shadow, x.highlight, x.out_low, x.out_high), (y.shadow, y.highlight, y.out_low, y.out_high));
+                        assert_eq!(
+                            (x.shadow, x.highlight, x.out_low, x.out_high),
+                            (y.shadow, y.highlight, y.out_low, y.out_high)
+                        );
                         // the gamma kept to hundredths as the format holds it
                         assert!((1.0 / x.gamma() - 1.0 / y.gamma()).abs() < 0.006, "{} {}", x.gamma(), y.gamma());
                     }

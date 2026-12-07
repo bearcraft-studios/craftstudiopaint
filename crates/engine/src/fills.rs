@@ -457,7 +457,9 @@ fn dot_threshold(shape: ToneShape, (u, v, q): (i64, i64, i64)) -> f32 {
             // ellipses √2 times as long as wide, from the middle up to half, then light ones
             // shrinking to the corners; a pixel goes with the nearer of the two
             let (au, av) = (fu.abs(), fv.abs());
-            let e = |u: f32, v: f32| std::f32::consts::PI * (u * u / std::f32::consts::SQRT_2 + v * v * std::f32::consts::SQRT_2);
+            let e = |u: f32, v: f32| {
+                std::f32::consts::PI * (u * u / std::f32::consts::SQRT_2 + v * v * std::f32::consts::SQRT_2)
+            };
             let (mid, corner) = (e(au, av), e(0.5 - au, 0.5 - av));
             if mid <= corner { mid.min(0.5) } else { (1.0 - corner).max(0.5) }
         }
@@ -951,7 +953,10 @@ mod tests {
                     let (s, c) = a.to_radians().sin_cos();
                     let (fu, fv) = (0.5 - r * c, 0.5 - r * s);
                     let q = 1 << 20;
-                    dot_threshold(ToneShape::Circle, (((fu + 0.5) * q as f32) as i64, ((fv + 0.5) * q as f32) as i64, q))
+                    dot_threshold(
+                        ToneShape::Circle,
+                        (((fu + 0.5) * q as f32) as i64, ((fv + 0.5) * q as f32) as i64, q),
+                    )
                 })
                 .collect();
             assert!(ts.iter().all(|v| (v - ts[0]).abs() < 1e-3 && *v > 0.5), "{r}: {ts:?}");
@@ -994,7 +999,10 @@ mod tests {
         // small cells keep the diamonds' own share
         assert!((ToneShape::Diamond.cover(0.15) - 0.045).abs() < 1e-6);
         // the list, and the words files keep them by
-        assert_eq!(ToneShape::ALL.map(ToneShape::name), ["Circle", "Square", "Diamond", "Line", "Cross", "Ellipse", "Noise"]);
+        assert_eq!(
+            ToneShape::ALL.map(ToneShape::name),
+            ["Circle", "Square", "Diamond", "Line", "Cross", "Ellipse", "Noise"]
+        );
         for s in ToneShape::ALL {
             assert_eq!(ToneShape::from_id(s.id()), s);
         }
@@ -1026,7 +1034,8 @@ mod tests {
         assert!((tone_darkness(0.0, 0.0, 1.0) - 0.410).abs() < 0.002);
         assert_eq!((tone_darkness(1.0, 1.0, 1.0), tone_darkness(0.0, 0.0, 0.0)), (0.0, 1.0));
         let t = Tone { frequency: 10.0, ..Tone::default() };
-        let share = |p: Px| (0..120 * 120).filter(|i| t.apply(p, i % 120, i / 120, 600)[3] > 0.0).count() as f32 / 14400.0;
+        let share =
+            |p: Px| (0..120 * 120).filter(|i| t.apply(p, i % 120, i / 120, 600)[3] > 0.0).count() as f32 / 14400.0;
         assert!((share([1.0, 0.0, 0.0, 1.0]) - 0.891).abs() < 0.02);
         assert!((share([0.0, 0.0, 1.0, 1.0]) - 0.410).abs() < 0.02);
     }
@@ -1061,9 +1070,8 @@ mod tests {
             for k in 0..=32 {
                 let ink = ((k as f32 + 0.3) / 32.0).min(1.0);
                 let grey = 1.0 - ink;
-                let inked = (0..32 * 32)
-                    .filter(|i| t.apply([grey, grey, grey, 1.0], i % 32, i / 32, 350)[3] > 0.0)
-                    .count();
+                let inked =
+                    (0..32 * 32).filter(|i| t.apply([grey, grey, grey, 1.0], i % 32, i / 32, 350)[3] > 0.0).count();
                 let want = (32.0 * ink).round() as usize * 32;
                 assert_eq!(inked, want, "{shape:?} {k}");
             }
