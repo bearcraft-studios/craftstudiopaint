@@ -90,22 +90,15 @@ impl Grid {
     }
 
     /// The lines over a `width` x `height` canvas, both ways from the start point to the
-    /// canvas's edges. Lines closer than `min_gap` canvas pixels are left out: the divisions
-    /// first, then the main lines too.
+    /// canvas's edges. While lines would come closer than `min_gap` canvas pixels the divisions
+    /// are halved (down to one), then the gap between main lines doubled, so a grid zoomed out
+    /// thins to every 2nd, 4th, ... main line and never vanishes.
     pub fn lines(&self, width: u32, height: u32, min_gap: f32) -> Vec<GridLine> {
-        let step = self.gap;
-        let parts = self.divisions.max(1);
-        let sub = step / parts as f32;
+        let (step, parts) = self.thinned(min_gap);
         if !step.is_finite() || step <= 0.0 {
             return Vec::new();
         }
-        let (each, every) = if sub >= min_gap {
-            (sub, parts)
-        } else if step >= min_gap {
-            (step, 1)
-        } else {
-            return Vec::new();
-        };
+        let (each, every) = (step / parts as f32, parts);
         let start = self.start(width, height);
         let mut out = Vec::new();
         for (down, len, o) in [(true, width, start.0), (false, height, start.1)] {
@@ -120,6 +113,27 @@ impl Grid {
             }));
         }
         out
+    }
+
+    /// The gap between main lines and the divisions drawn when lines may come no closer than
+    /// `min_gap`: the divisions halved while too close, then the gap doubled.
+    fn thinned(&self, min_gap: f32) -> (f32, u32) {
+        let (mut step, mut parts) = (self.gap, self.divisions.max(1));
+        if !min_gap.is_finite() || min_gap <= 0.0 || !step.is_finite() || step <= 0.0 {
+            return (step, parts);
+        }
+        // a hundred doublings reach past any canvas from the smallest gap
+        for _ in 0..100 {
+            if step / parts as f32 >= min_gap {
+                break;
+            }
+            if parts > 1 {
+                parts /= 2;
+            } else {
+                step *= 2.0;
+            }
+        }
+        (step, parts)
     }
 
     /// Where a stroke snapping to the grid (View › Snap › Snap to grid, measured) goes for canvas
@@ -456,15 +470,25 @@ mod tests {
     }
 
     #[test]
-    fn crowded_lines_are_left_out_divisions_first() {
+    fn crowded_grids_halve_their_divisions_then_double_their_gap() {
         let g = mm10();
-        // divisions 7.09 px apart: kept at a 7 px gap, dropped at 8 (main lines alone, all main)
+        // divisions 7.09 px apart: kept at a 7 px gap; at 8 halved to two (14.17 px, every 2nd main)
         assert_eq!(g.lines(100, 100, 7.0).len(), 30);
-        let mains = g.lines(100, 100, 8.0);
-        assert_eq!(mains.len(), 8);
-        assert!(mains.iter().all(|l| l.main));
-        // main lines 28.35 px apart: none at a 30 px gap
-        assert!(g.lines(100, 100, 30.0).is_empty());
+        let halved = g.lines(100, 100, 8.0);
+        assert_eq!(halved.len(), 16);
+        assert_eq!(halved.iter().filter(|l| l.main).count(), 8);
+        // main lines 28.35 px apart: at a 30 px gap one division and every 2nd main line
+        let doubled = g.lines(100, 100, 30.0);
+        assert_eq!(doubled.len(), 4);
+        assert!(doubled.iter().all(|l| l.main) && doubled.iter().any(|l| (l.at - 56.69).abs() < 0.01));
+        // a 100 px grid of 4 divisions seen at 3 % (4 screen px = 133 canvas px): every 200 px
+        let g = Grid::default();
+        let far = g.lines(1000, 1000, 4.0 / 0.03);
+        let at: Vec<f32> = far.iter().filter(|l| l.down).map(|l| l.at).collect();
+        assert_eq!(at, vec![0.0, 200.0, 400.0, 600.0, 800.0, 1000.0]);
+        assert!(far.iter().all(|l| l.main));
+        // never vanishes: a single main line through the start point at any distance
+        assert!(g.lines(1000, 1000, 1e9).iter().any(|l| l.at == 0.0));
         // a huge canvas at a tiny gap stays bounded
         assert!(g.lines(1_000_000, 10, 0.0).len() <= 2 * (MOST_LINES as usize + 1));
     }
