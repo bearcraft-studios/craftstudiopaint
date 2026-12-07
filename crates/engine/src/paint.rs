@@ -571,7 +571,8 @@ impl StrokePaint {
                             let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
                             let [e, t] = rim.get(k).copied().unwrap_or([0.0, 1.0]);
                             if e > 0.0 {
-                                (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, cover, e, t);
+                                let grain = edge_grain(x, y);
+                                (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, cover, e, t, grain);
                             }
                         }
                         let noise = if dissolve { pixel_hash(x, y, self.seed) } else { 0.0 };
@@ -983,7 +984,7 @@ fn keep_alpha(px: Px, was: Px) -> Px {
 /// opacity. Fitted to the measured rims: within the rim the paint is laid at its full coverage, not
 /// the stroke's opacity (by min(1, (opacity / 5)²): opacity 5 already lays it whole), and darkened
 /// by 0.79 × darkness × (1 − e^(−9.4 × opacity × (1 − 0.98 t))) (mean 0.021 off the measured
-/// darkening across four rims).
+/// darkening across four rims), times the edge's `grain` there ([`edge_grain`]).
 fn water_edge(
     we: &crate::subtool::WaterEdge,
     rgb: [f32; 3],
@@ -991,6 +992,7 @@ fn water_edge(
     cover: f32,
     e: f32,
     t: f32,
+    grain: f32,
 ) -> ([f32; 3], f32) {
     if we.vivid {
         let strength = we.strength / 100.0 * e;
@@ -1002,9 +1004,23 @@ fn water_edge(
         let o = (we.opacity / 100.0).clamp(0.0, 1.0);
         let gain = ((we.opacity / 5.0).powi(2)).clamp(0.0, 1.0) * e;
         let alpha = (alpha + (cover.clamp(0.0, 1.0) - alpha).max(0.0) * gain).clamp(0.0, 1.0);
-        let dark = 0.79 * (we.darkness / 100.0).clamp(0.0, 1.0) * (1.0 - (-9.4 * o * (1.0 - 0.98 * t)).exp()) * e;
+        let dark =
+            (0.79 * (we.darkness / 100.0).clamp(0.0, 1.0) * (1.0 - (-9.4 * o * (1.0 - 0.98 * t)).exp()) * e * grain)
+                .min(1.0);
         (rgb.map(|c| c * (1.0 - dark)), alpha)
     }
+}
+
+/// The watercolour edge's grain at canvas pixel (`x`, `y`): how much more or less it darkens
+/// there, 0.95 to 1.052 from a fixed 16 x 16 tile of our own, so the rim varies by about 5 % with
+/// a 16 px period.
+pub fn edge_grain(x: i32, y: i32) -> f32 {
+    let (i, j) = (x.rem_euclid(16) as u32, y.rem_euclid(16) as u32);
+    let mut h = (i * 16 + j).wrapping_mul(0x9E37_79B9) ^ 0x5BD1_E995;
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    0.95 + 0.0004 * (h & 0xFF) as f32
 }
 
 /// Each pixel's distance to the nearest pixel outside the stroke (coverage under a half) in a
@@ -1460,6 +1476,11 @@ mod tests {
         );
         // darker in the rim: its colour (straight) under the grey
         assert!(f32::from(rim[0]) / f32::from(rim[3]) < 0.45, "{rim:?}");
+        // the rim's darkening has a grain: two places alike but for it differ, by under 6 %
+        let other = layer.pixel(50, 78);
+        let dark = |p: [u8; 4]| 1.0 - f32::from(p[0]) / f32::from(p[3]) / (128.0 / 255.0);
+        let (d1, d2) = (dark(rim), dark(other));
+        assert!(rim != other && (d1 / d2 - 1.0).abs() < 0.06, "{rim:?} {other:?}");
         // a weak edge darkens a little and lays the rim whole at opacity 5
         s.water_edge.opacity = 5.0;
         s.water_edge.darkness = 50.0;
@@ -1476,6 +1497,20 @@ mod tests {
         let before = layer.pixel(78, 50);
         assert!(!p.finish(&mut layer).is_empty());
         assert!(layer.pixel(78, 50)[3] > before[3]);
+    }
+
+    #[test]
+    fn the_watercolour_edge_grain_is_a_16_px_tile_within_5_percent() {
+        let tile: Vec<f32> = (0..16).flat_map(|y| (0..16).map(move |x| edge_grain(x, y))).collect();
+        assert!(tile.iter().all(|g| (0.95..=1.052).contains(g)));
+        let mean = tile.iter().sum::<f32>() / 256.0;
+        assert!((mean - 1.0).abs() < 0.01, "{mean}");
+        let (lo, hi) = tile.iter().fold((2.0f32, 0.0f32), |(l, h), g| (l.min(*g), h.max(*g)));
+        assert!(lo < 0.96 && hi > 1.04, "{lo} {hi}");
+        for (x, y) in [(3, 7), (-5, 12), (100, -40)] {
+            assert_eq!(edge_grain(x, y), edge_grain(x + 16, y));
+            assert_eq!(edge_grain(x, y), edge_grain(x, y - 32));
+        }
     }
 
     #[test]
