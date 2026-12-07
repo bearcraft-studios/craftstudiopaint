@@ -5323,6 +5323,54 @@ fn simple_modes_start_sheet_offers_new_canvases_from_the_screen() {
 }
 
 #[test]
+fn simple_modes_new_canvas_takes_the_shown_ones_place() {
+    let mut r = simple_rig();
+    // unchanged: the square tile's canvas takes its place at once
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleTile(3)));
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 1600));
+    // changed: asked first, the sheet gone; let go, the screen-sized canvas takes its place
+    r.e.add_layer();
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleTile(2)));
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::Tile(2), .. })));
+    assert_eq!(r.ui.card, simple::Card::None);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogDiscard);
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 2560));
+    assert!(!r.ui.unsaved(&r.e));
+    // saved first: the new canvas comes once the file is written
+    r.e.add_layer();
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleTile(3)));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 2560));
+    r.ui.take_requests();
+    r.ui.saved(&mut r.e, "Kept.craft", FileKind::Project, Some("C:/art/Kept.craft".into()));
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 1600));
+    // opening a file asks too, then the picker; the file read takes the canvas's place
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Open);
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::Open, .. })));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogDiscard);
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::Open]);
+    assert!(r.ui.add_doc(&mut r.e, Document::new(300, 200, 72), "Read", true, None, FileKind::Project));
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!((r.e.document().width, r.e.document().height), (300, 200));
+    // a canvas brought in unasked (a picture pasted as a new one) leaves a changed one open
+    r.e.add_layer();
+    assert!(!r.ui.add_doc(&mut r.e, Document::new(100, 100, 72), "Pasted", false, None, FileKind::Project));
+    assert_eq!(r.ui.doc_count(), 2);
+    // Studio Mode opens canvases beside the others
+    r.ui.set_simple(&mut r.e, false);
+    assert!(!r.ui.add_doc(&mut r.e, Document::new(100, 100, 72), "More", false, None, FileKind::Project));
+    assert_eq!(r.ui.doc_count(), 3);
+}
+
+#[test]
 fn simple_modes_thumbnails_move_by_a_finger_held_then_dragged() {
     let mut r = simple_rig();
     let first = r.e.layer();

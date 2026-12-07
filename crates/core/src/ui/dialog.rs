@@ -143,6 +143,10 @@ pub enum Pending {
     Close,
     /// Quitting goes through the documents not saved: this one closes, then the next is asked.
     QuitNext,
+    /// Simple Mode's start sheet's tile `n` (its canvas takes the shown one's place).
+    Tile(u8),
+    /// File › Recent's file `n` opened.
+    Recent(u8),
 }
 
 /// The widths a selection may grow or shrink by, pixels.

@@ -445,6 +445,9 @@ pub struct Ui {
     app_density: f32,
     /// What waits on a save the prompt asked for.
     pending: Option<Pending>,
+    /// Simple Mode keeps one canvas: the shown document, at this count of edits, was saved or let
+    /// go for another, which takes its place when it comes.
+    let_go: Option<u64>,
     /// The New dialog's values when last OK'd.
     pub(crate) last_new: Option<NewCanvas>,
     /// The bottom bar's tools folded away (the mouse sizes).
@@ -596,6 +599,7 @@ impl Ui {
             scaling: Scaling::Default,
             app_density: 1.0,
             pending: None,
+            let_go: None,
             last_new: None,
             bar_folded: false,
             adjust_at: HashMap::new(),
@@ -913,8 +917,15 @@ impl Ui {
         self.simple_tool = i;
     }
 
-    /// The start sheet's tile `i` pressed: a canvas from a picture, the new canvas dialog, or a new
-    /// canvas of the tile's size (in place of the sheet).
+    /// Simple Mode keeps one canvas: the sheet goes and the shown document is asked about (when it
+    /// changed since it was saved) before `then` brings another in its place.
+    fn simple_replace(&mut self, e: &mut Editor, then: Pending) {
+        self.card = simple::Card::None;
+        self.close_then(e, then);
+    }
+
+    /// The start sheet's tile `i` (the shown canvas saved or let go): a canvas from a picture, the
+    /// new canvas dialog, or a new canvas of the tile's size.
     fn simple_tile(&mut self, e: &mut Editor, i: u8) {
         let last = self.last_new.as_ref().map(|n| (n.width, n.height));
         let tiles = simple::start_tiles(self.simple_start_tab, self.window, last);
@@ -1140,6 +1151,7 @@ impl Ui {
         let Some(mut other) = self.tabs.get_mut(i).and_then(|t| t.editor.take()) else { return false };
         e.settle();
         self.field = None;
+        self.let_go = None;
         std::mem::swap(e, &mut *other);
         e.take_shared_from(&mut other);
         let parked = DocTab { editor: Some(other), ..self.shown_tab() };
@@ -1158,7 +1170,9 @@ impl Ui {
         true
     }
 
-    /// Opens `doc` beside the open documents and shows it (measured: a new tab at the end).
+    /// Opens `doc` beside the open documents and shows it (measured: a new tab at the end). Simple
+    /// Mode keeps one canvas: there it takes the shown one's place when that one was saved or let
+    /// go (else both stay open, nothing lost); true then.
     pub fn add_doc(
         &mut self,
         e: &mut Editor,
@@ -1167,13 +1181,16 @@ impl Ui {
         on_disk: bool,
         location: Option<String>,
         format: FileKind,
-    ) {
+    ) -> bool {
         e.settle();
         self.field = None;
+        let replace = self.simple && (!self.unsaved(e) || self.let_go == Some(e.edits()));
+        self.let_go = None;
         if self.tabs.is_empty() {
             self.tabs.push(self.shown_tab());
             self.active_tab = 0;
         }
+        let old = self.active_tab;
         let mut fresh = Box::new(Editor::new(doc));
         std::mem::swap(e, &mut *fresh);
         e.take_shared_from(&mut fresh);
@@ -1200,6 +1217,10 @@ impl Ui {
         self.location = location;
         self.format = format;
         self.after_doc_change(e, true);
+        if replace {
+            self.replace_doc(e, old);
+        }
+        replace
     }
 
     /// Closes the document shown: the next one takes its place, else the one before (measured).
@@ -2343,6 +2364,7 @@ impl Ui {
                 }
                 self.dialog = Some(d);
             }
+            Action::Open if self.simple => self.simple_replace(e, Pending::Open),
             Action::Open => self.requests.push(UiRequest::Open),
             Action::Close => {
                 if self.doc_count() > 1 {
@@ -2363,11 +2385,8 @@ impl Ui {
                 let anchor = R::new(bar.right() - 16.0, bar.y, 16.0, bar.h);
                 self.menu = Some(OpenMenu { menu: DOC_MENU, sub: None, anchor });
             }
-            Action::OpenRecent(i) => {
-                if let Some((_, location)) = self.recent.get(usize::from(i)).cloned() {
-                    self.requests.push(UiRequest::OpenLocation { location });
-                }
-            }
+            Action::OpenRecent(i) if self.simple => self.simple_replace(e, Pending::Recent(i)),
+            Action::OpenRecent(i) => self.open_recent(i),
             Action::Revert => {
                 if self.location.is_some() {
                     self.dialog = Some(Dialog::RevertAsk);
@@ -2725,7 +2744,7 @@ impl Ui {
                 self.card = simple::Card::Start;
             }
             Action::SimpleStartTab(i) => self.simple_start_tab = i.min(simple::START_TABS.len() as u8 - 1),
-            Action::SimpleTile(i) => self.simple_tile(e, i),
+            Action::SimpleTile(i) => self.simple_replace(e, Pending::Tile(i)),
             Action::SimpleFoldLayers => self.simple_layers_folded = !self.simple_layers_folded,
             Action::SelectAll => {
                 e.select_all();
@@ -3684,11 +3703,23 @@ impl Ui {
         self.bump();
     }
 
+    /// File › Recent's file `i` opened.
+    fn open_recent(&mut self, i: u8) {
+        if let Some((_, location)) = self.recent.get(usize::from(i)).cloned() {
+            self.requests.push(UiRequest::OpenLocation { location });
+        }
+    }
+
     /// What closed the document goes on.
     fn proceed(&mut self, e: &mut Editor, then: Pending) {
+        if matches!(then, Pending::Open | Pending::Tile(_) | Pending::Recent(_)) {
+            self.let_go = Some(e.edits());
+        }
         match then {
             Pending::New => self.dialog = Some(Dialog::new_canvas(&self.name, self.last_new.as_ref())),
             Pending::Open => self.requests.push(UiRequest::Open),
+            Pending::Tile(i) => self.simple_tile(e, i),
+            Pending::Recent(i) => self.open_recent(i),
             Pending::Quit => self.requests.push(UiRequest::Quit),
             Pending::Close => {
                 self.close_doc(e);
@@ -3743,9 +3774,9 @@ impl Ui {
         let name = if stem.is_empty() { "Illustration" } else { &stem };
         let revert = self.reverting.take().is_some_and(|r| location.as_ref() == Some(&r));
         let old = self.active_tab;
-        self.add_doc(e, doc, name, ours, location.filter(|_| ours), format);
+        let replaced = self.add_doc(e, doc, name, ours, location.filter(|_| ours), format);
         e.select_layer(chosen);
-        if revert {
+        if revert && !replaced {
             self.replace_doc(e, old);
         }
     }
