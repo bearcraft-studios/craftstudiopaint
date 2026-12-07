@@ -483,7 +483,8 @@ impl Image {
                 let a = self.at(x, y, 3);
                 let around = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)];
                 let na: f32 = around.iter().map(|(nx, ny)| self.at(*nx, *ny, 3)).sum();
-                let alpha = (a + k * (4.0 * a - na)).floor().clamp(0.0, 255.0);
+                // (a hair over, so a level the sums land on stays whole)
+                let alpha = (a + k * (4.0 * a - na) + 1e-3).floor().clamp(0.0, 255.0);
                 if alpha <= 0.0 {
                     continue;
                 }
@@ -501,7 +502,7 @@ impl Image {
                 let i = (y as usize * self.w + x as usize) * 4;
                 for c in 0..3 {
                     let (v, s) = (here.get(c).copied().unwrap_or(0.0), sum.get(c).copied().unwrap_or(0.0));
-                    let colour = (v * (1.0 + k * n) - k * s).floor().clamp(0.0, 255.0);
+                    let colour = (v * (1.0 + k * n) - k * s + 1e-3).floor().clamp(0.0, 255.0);
                     if let Some(o) = out.get_mut(i + c) {
                         *o = (colour * alpha / 255.0).round() as u8;
                     }
