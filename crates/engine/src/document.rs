@@ -613,6 +613,7 @@ impl Document {
                 angle: s.angle,
                 shape: s.shape,
                 noise: s.noise,
+                origin: (0, 0),
             });
             t.mask = Some(Mask { hidden, enabled: true, linked: true });
             folder.children.push(t);
@@ -1200,6 +1201,10 @@ impl Document {
         let linked = from.mask.as_ref().is_none_or(|m| m.linked);
         if linked || !mask {
             l.pixels = from.pixels.shifted(dx, dy);
+            // a tone's dots go with the drawing
+            if let (Some(t), Some(was)) = (l.tone.as_mut(), from.tone.as_ref()) {
+                t.origin = (was.origin.0.saturating_add(dx), was.origin.1.saturating_add(dy));
+            }
         }
         if (linked || mask)
             && let (Some(m), Some(was)) = (l.mask.as_mut(), from.mask.as_ref())
@@ -1558,7 +1563,8 @@ mod tests {
                     frequency: 60.0,
                     angle: 45.0,
                     shape: crate::fills::ToneShape::Circle,
-                    noise: crate::fills::Noise::default()
+                    noise: crate::fills::Noise::default(),
+                    origin: (0, 0),
                 })
             );
             let mask = t.mask.as_ref().expect("a mask");

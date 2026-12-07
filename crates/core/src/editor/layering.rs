@@ -1018,13 +1018,15 @@ mod tests {
         let l = e.document().layer(id).unwrap();
         let m = l.mask.as_ref().unwrap();
         assert_eq!((l.pixels.pixel(15, 5)[3], m.hidden.pixel(35, 30)[3], m.hidden.pixel(30, 30)[3]), (255, 255, 0));
-        // linked again: both move together
+        // linked again: both move together, and a tone's screen with them
         assert!(e.toggle_mask_link(id));
+        e.document.layer_mut(id).unwrap().tone = Some(craftstudiopaint_engine::fills::Tone::default());
         let was = e.document().layer(id).cloned().unwrap();
         e.document.shift_pixels(id, &was, 0, 5, false);
         let l = e.document().layer(id).unwrap();
         let m = l.mask.as_ref().unwrap();
         assert_eq!((l.pixels.pixel(15, 10)[3], m.hidden.pixel(35, 35)[3]), (255, 255));
+        assert_eq!(l.tone.map(|t| t.origin), Some((0, 5)));
     }
 
     #[test]

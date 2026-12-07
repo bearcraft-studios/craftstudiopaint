@@ -316,6 +316,9 @@ pub struct Tone {
     pub shape: ToneShape,
     /// The grain when the shape is noise.
     pub noise: Noise,
+    /// Where the screen starts, in the layer's pixels: moving the layer's drawing moves it along,
+    /// so the dots stay with the drawing.
+    pub origin: (i32, i32),
 }
 
 /// The densities at which each pixel of an 8 × 8 tile turns black when the screen is finer than
@@ -338,7 +341,13 @@ pub const TONE_ANGLE: f32 = 45.0;
 
 impl Default for Tone {
     fn default() -> Tone {
-        Tone { frequency: TONE_FREQUENCY, angle: TONE_ANGLE, shape: ToneShape::Circle, noise: Noise::default() }
+        Tone {
+            frequency: TONE_FREQUENCY,
+            angle: TONE_ANGLE,
+            shape: ToneShape::Circle,
+            noise: Noise::default(),
+            origin: (0, 0),
+        }
     }
 }
 
@@ -350,6 +359,8 @@ impl Tone {
         if a <= 0.0 {
             return [0.0; 4];
         }
+        // the pixel from the screen's start
+        let (x, y) = (i64::from(x) - i64::from(self.origin.0), i64::from(y) - i64::from(self.origin.1));
         let [r, g, b] = [px[0] / a, px[1] / a, px[2] / a].map(|v| v.clamp(0.0, 1.0));
         let ink = tone_darkness(r, g, b) * a;
         if ink <= 0.0 {
@@ -360,7 +371,11 @@ impl Tone {
         // a screen finer than two pixels: the measured 8 × 8 pattern (circles at 45°, 60 lines
         // per inch at 72 dpi: each pixel black past its own density, every pixel black or clear)
         if raw < 2.0 && self.shape == ToneShape::Circle {
-            let t = SMALL_SCREEN.get((y % 8) as usize).and_then(|r| r.get((x % 8) as usize)).copied().unwrap_or(0.5);
+            let t = SMALL_SCREEN
+                .get(y.rem_euclid(8) as usize)
+                .and_then(|r| r.get(x.rem_euclid(8) as usize))
+                .copied()
+                .unwrap_or(0.5);
             return if ink > t { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
         }
         let (s, c) = self.angle.to_radians().sin_cos();
@@ -393,10 +408,12 @@ impl Tone {
         } else {
             0
         };
+        let origin = (u64::from(self.origin.0 as u32) << 20) ^ (u64::from(self.origin.1 as u32) << 40);
         (u64::from(self.frequency.to_bits()) << 32)
             ^ u64::from(self.angle.to_bits())
             ^ ((self.shape as u64) << 56)
             ^ noise
+            ^ origin.rotate_left(3)
     }
 }
 
@@ -420,9 +437,9 @@ pub fn screen_step(period: f32, angle: f32) -> (i64, i64) {
 /// Where the centre of pixel (`x`, `y`) sits in its cell of a screen stepping (`dx`, `dy`)
 /// ([`screen_step`]): along the screen and across it in whole parts of `q` (the cell's middle at
 /// q/2), and `q`. Worked out in whole numbers so every cell is drawn alike.
-fn screen_place(dx: i64, dy: i64, x: u32, y: u32) -> (i64, i64, i64) {
+fn screen_place(dx: i64, dy: i64, x: i64, y: i64) -> (i64, i64, i64) {
     // twice the pixel centre, so the sums stay whole
-    let (nx, ny) = (2 * i64::from(x) + 1, 2 * i64::from(y) + 1);
+    let (nx, ny) = (2 * x + 1, 2 * y + 1);
     let q = (2 * (dx * dx + dy * dy)).max(1);
     ((nx * dx + ny * dy).rem_euclid(q), (ny * dx - nx * dy).rem_euclid(q), q)
 }
@@ -495,7 +512,7 @@ fn screen_rank(screen: (i64, i64, ToneShape), threshold: f32, place: (i64, i64, 
             let mut list = Vec::new();
             for y in 0..n {
                 for x in 0..n {
-                    let at = screen_place(dx, dy, x, y);
+                    let at = screen_place(dx, dy, i64::from(x), i64::from(y));
                     if seen.insert(at.0 * at.2 + at.1) {
                         list.push((dot_threshold(shape, at), at.0 * at.2 + at.1));
                     }
@@ -982,6 +999,23 @@ mod tests {
             assert_eq!(ToneShape::from_id(s.id()), s);
         }
         assert_eq!(ToneShape::from_id("?"), ToneShape::Circle);
+    }
+
+    #[test]
+    fn the_screen_starts_where_the_layer_moved_it() {
+        // a tone moved 7 px right and 3 down draws each pixel as the unmoved one 7 left, 3 up
+        let t = Tone { frequency: 10.0, ..Tone::default() };
+        let moved = Tone { origin: (7, -3), ..t };
+        let g = [0.6, 0.6, 0.6, 1.0];
+        for (x, y) in [(10, 10), (40, 33), (0, 0), (5, 90)] {
+            assert_eq!(moved.apply(g, x + 7, y + 100 - 3, 600), t.apply(g, x, y + 100, 600), "{x}, {y}");
+        }
+        // the small screen's tile moves too
+        let small = Tone { origin: (3, 5), ..Tone::default() };
+        for (x, y) in [(0, 0), (4, 9), (11, 2)] {
+            assert_eq!(small.apply(g, x + 3, y + 5, 72), Tone::default().apply(g, x, y, 72));
+        }
+        assert_ne!(moved.key(), t.key());
     }
 
     #[test]

@@ -467,6 +467,7 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             "shape": t.shape.id(),
             "noiseSize": t.noise.size,
             "noiseFactor": t.noise.factor,
+            "origin": [t.origin.0, t.origin.1],
         })),
         "border": { "on": l.border.on, "thickness": l.border.thickness, "colour": rgba(l.border.colour) },
         "correction": l.correction.as_ref().map(correction_json),
@@ -776,6 +777,15 @@ fn layer_from(
                 factor: f(t, "noiseFactor", 1000.0),
             }
             .clamped(),
+            origin: {
+                let at = |i: usize| {
+                    t.get("origin")
+                        .and_then(|o| o.get(i))
+                        .and_then(Value::as_i64)
+                        .map_or(0, |v| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+                };
+                (at(0), at(1))
+            },
         });
     }
     if let Some(bd) = v.get("border").filter(|x| x.is_object()) {
