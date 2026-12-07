@@ -316,6 +316,8 @@ struct Record {
     flags: u8,
     /// Section divider: 1 open folder, 2 closed folder, 3 a folder's end.
     divider: u32,
+    /// The protection flags (none when the record has no `lspf` block).
+    locks: u32,
 }
 
 fn record(rd: &mut Rd) -> Option<Record> {
@@ -343,6 +345,7 @@ fn record(rd: &mut Rd) -> Option<Record> {
     let padded = (nlen + 1).div_ceil(4) * 4;
     ex.skip(padded - nlen - 1)?;
     let mut divider = 0;
+    let mut locks = 0;
     let mut blend = blend_of(&key);
     while ex.at + 12 <= extra.len() {
         let sig = ex.take(4)?;
@@ -363,6 +366,7 @@ fn record(rd: &mut Rd) -> Option<Record> {
                     name = s.to_owned();
                 }
             }
+            b"lspf" => locks = d.u32().unwrap_or(0),
             b"lsct" => {
                 divider = d.u32().unwrap_or(0);
                 if d.take(4).is_some_and(|s| s == b"8BIM")
@@ -374,7 +378,7 @@ fn record(rd: &mut Rd) -> Option<Record> {
             _ => {}
         }
     }
-    Some(Record { name, rect: (left, top, right, bottom), channels, blend, opacity, clip, flags, divider })
+    Some(Record { name, rect: (left, top, right, bottom), channels, blend, opacity, clip, flags, divider, locks })
 }
 
 /// A PSD as a document: its layers, no paper.
@@ -495,6 +499,8 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
             };
             l.clip = rec.clip;
             l.visible = rec.flags & 2 == 0;
+            // pixels or everything protected: the whole layer locked
+            l.locked = rec.locks & (crate::files::PSD_LOCK_PIXELS | crate::files::PSD_LOCK_ALL) != 0;
             l
         };
         match rec.divider {
@@ -510,7 +516,7 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
             }
             _ => {
                 let mut l = make(LayerKind::Raster, &mut next);
-                l.lock_alpha = rec.flags & 1 != 0;
+                l.lock_alpha = rec.flags & 1 != 0 || rec.locks & crate::files::PSD_LOCK_ALPHA != 0;
                 l.pixels = pic;
                 if let Some(top) = stack.last_mut() {
                     top.push(l);
@@ -652,8 +658,31 @@ mod tests {
         assert_eq!(t.blend, LayerBlend::Mode(BlendMode::Multiply));
         assert_eq!(t.pixels.pixel(5, 6), [0, 0, 100, 100]);
         assert_eq!(back.layers[1].pixels.pixel(1, 1), [200, 10, 10, 255]);
+        assert!(!t.locked && !t.lock_alpha && !f.locked);
         assert!(read_psd("x", b"8BPS\x00\x02").is_err());
         assert!(read_psd("x", b"nope").is_err());
+    }
+
+    #[test]
+    fn locked_layers_and_folders_come_back_locked() {
+        let mut d = Document::new(20, 20, 72);
+        let base = d.layers[0].id;
+        d.layer_mut(base).unwrap().pixels.set_pixel(1, 1, [200, 10, 10, 255]);
+        d.layer_mut(base).unwrap().lock_alpha = true;
+        let folder = d.add_above(Some(base), LayerKind::Folder);
+        d.layer_mut(folder).unwrap().locked = true;
+        let top = d.add_above(Some(folder), LayerKind::Raster);
+        d.layer_mut(top).unwrap().locked = true;
+        d.layer_mut(top).unwrap().pixels.set_pixel(2, 2, [0, 0, 100, 255]);
+        let bytes = crate::files::psd_bytes(&d);
+        // each protected layer carries a protection block
+        assert_eq!(bytes.windows(8).filter(|w| *w == b"8BIMlspf").count(), 3);
+        let (back, _) = read_psd("locks.psd", &bytes).unwrap();
+        let named = |n: &str| back.layers.iter().find(|l| l.name == n).unwrap();
+        let (b, f, t) = (named("Layer 1"), &back.layers[2], &back.layers[3]);
+        assert!(b.lock_alpha && !b.locked);
+        assert!(f.is_folder() && f.locked);
+        assert!(t.locked && !t.lock_alpha);
     }
 
     #[test]

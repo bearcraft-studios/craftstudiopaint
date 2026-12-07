@@ -1714,6 +1714,17 @@ fn tagged(out: &mut Vec<u8>, key: &[u8; 4], data: &[u8]) {
     out.extend(std::iter::repeat_n(0, pad));
 }
 
+/// A PSD layer's protection flags (its `lspf` block): transparent pixels, pixels, position, all.
+pub(crate) const PSD_LOCK_ALPHA: u32 = 1;
+pub(crate) const PSD_LOCK_PIXELS: u32 = 2;
+pub(crate) const PSD_LOCK_ALL: u32 = 0x8000_0000;
+
+/// The protection flags a layer is written with: its transparent pixels locked, or the whole
+/// layer.
+fn psd_locks(l: &Layer) -> u32 {
+    (if l.lock_alpha { PSD_LOCK_ALPHA } else { 0 }) | (if l.locked { PSD_LOCK_ALL } else { 0 })
+}
+
 /// A layer record (into `records`) and its channels (into `channels`).
 #[allow(clippy::too_many_arguments)]
 fn psd_record(
@@ -1725,7 +1736,7 @@ fn psd_record(
     opacity: f32,
     clipped: bool,
     visible: bool,
-    alpha_locked: bool,
+    locks: u32,
     divider: Option<u32>,
     big: bool,
 ) {
@@ -1779,7 +1790,7 @@ fn psd_record(
     records.push((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
     records.push(u8::from(clipped));
     let mut flags = 8u8;
-    if alpha_locked {
+    if locks & PSD_LOCK_ALPHA != 0 {
         flags |= 1;
     }
     if !visible {
@@ -1806,6 +1817,9 @@ fn psd_record(
     let mut luni = Vec::new();
     unicode(&mut luni, name);
     tagged(&mut extra, b"luni", &luni);
+    if locks != 0 {
+        tagged(&mut extra, b"lspf", &locks.to_be_bytes());
+    }
     if let Some(kind) = divider {
         let mut d = kind.to_be_bytes().to_vec();
         d.extend_from_slice(b"8BIM");
@@ -1834,7 +1848,7 @@ fn psd_layers(
             continue;
         }
         if l.is_folder() {
-            psd_record(records, channels, "</Layer group>", None, l.blend, 1.0, false, true, false, Some(3), big);
+            psd_record(records, channels, "</Layer group>", None, l.blend, 1.0, false, true, 0, Some(3), big);
             *count += 1;
             psd_layers(doc, &l.children, records, channels, count, big);
             psd_record(
@@ -1846,7 +1860,7 @@ fn psd_layers(
                 l.opacity,
                 l.clip,
                 l.visible,
-                false,
+                psd_locks(l),
                 Some(if l.open { 1 } else { 2 }),
                 big,
             );
@@ -1861,7 +1875,7 @@ fn psd_layers(
                 l.opacity,
                 l.clip,
                 l.visible,
-                l.lock_alpha,
+                psd_locks(l),
                 None,
                 big,
             );
@@ -1922,7 +1936,7 @@ fn photoshop_bytes(doc: &Document, big: bool) -> Vec<u8> {
             1.0,
             false,
             true,
-            false,
+            0,
             None,
             big,
         );
