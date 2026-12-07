@@ -303,10 +303,8 @@ impl Tone {
             let (u, v) = ((px_ * c + py_ * s) / grain, (-px_ * s + py_ * c) / grain);
             return if ink > self.noise.threshold(u, v) { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
         }
-        // the screen cell in pixels, never under two
-        let cell = raw.max(2.0);
-        let (u, v) = ((px_ * c + py_ * s) / cell, (-px_ * s + py_ * c) / cell);
-        let (fu, fv) = (u - u.floor() - 0.5, v - v.floor() - 0.5);
+        // where the pixel sits in its screen cell, -0.5..0.5 both ways from the cell's middle
+        let (fu, fv) = screen_cell(raw.max(2.0), self.angle, x, y);
         let threshold = match self.shape {
             ToneShape::Line | ToneShape::Noise => fv.abs() * 2.0,
             ToneShape::Circle => {
@@ -331,6 +329,29 @@ impl Tone {
             ^ ((self.shape as u64) << 62)
             ^ noise
     }
+}
+
+/// The screen's step from one cell to the next, rounded to whole pixels across and down from
+/// `period` pixels at `angle` degrees, so the cells land on whole pixels: the period and angle
+/// used move slightly from those asked (60 lines per inch at 350 dpi, 45°: 4 px across and down,
+/// 5.657 px apart). Never shorter than a pixel.
+pub fn screen_step(period: f32, angle: f32) -> (i64, i64) {
+    let (s, c) = if angle.is_finite() { angle.to_radians().sin_cos() } else { (0.0, 1.0) };
+    let p = if period.is_finite() { period.clamp(1.0, 1e6) } else { 1.0 };
+    let (dx, dy) = ((p * c).round() as i64, (p * s).round() as i64);
+    if dx == 0 && dy == 0 { (1, 0) } else { (dx, dy) }
+}
+
+/// Where the centre of pixel (`x`, `y`) sits in its cell of a screen of `period` pixels at
+/// `angle` degrees ([`screen_step`]): -0.5..0.5 along the screen and across it, 0 at the cell's
+/// middle; worked out in whole numbers so every cell is drawn alike.
+fn screen_cell(period: f32, angle: f32, x: u32, y: u32) -> (f32, f32) {
+    let (dx, dy) = screen_step(period, angle);
+    // twice the pixel centre, so the sums stay whole
+    let (nx, ny) = (2 * i64::from(x) + 1, 2 * i64::from(y) + 1);
+    let q = 2 * (dx * dx + dy * dy);
+    let at = |n: i64| n.rem_euclid(q) as f32 / q as f32 - 0.5;
+    (at(nx * dx + ny * dy), at(ny * dx - nx * dy))
 }
 
 /// The border effect: a band round the layer's drawn pixels.
@@ -733,6 +754,28 @@ mod tests {
         assert_eq!(t.apply([1.0; 4], 3, 3, 600), [0.0; 4]);
         assert_eq!(t.apply([0.0; 4], 3, 3, 600), [0.0; 4]);
         assert_eq!(t.apply([0.0, 0.0, 0.0, 1.0], 3, 3, 600), [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn the_screen_lands_on_whole_pixels() {
+        // 60 lines per inch at 350 dpi, 45°: 5.833 px asked, cells 4 px across and 4 down
+        assert_eq!(screen_step(350.0 / 60.0, 45.0), (4, 4));
+        assert_eq!(screen_step(10.0, 0.0), (10, 0));
+        assert_eq!(screen_step(0.1, 45.0), (1, 0));
+        let t = Tone::default();
+        let grey = 1.0 - TONE_DENSITY;
+        let at = |x: u32, y: u32| t.apply([grey, grey, grey, 1.0], x, y, 350)[3] > 0.0;
+        let mut inked = 0;
+        for y in 4..100 {
+            for x in 0..100 {
+                // every cell alike: the same pixel one step on along and across the screen
+                assert_eq!(at(x, y), at(x + 4, y + 4), "{x}, {y}");
+                assert_eq!(at(x, y), at(x + 4, y - 4), "{x}, {y}");
+                inked += usize::from(at(x, y));
+            }
+        }
+        let share = inked as f32 / 9600.0;
+        assert!((share - 0.4).abs() < 0.05, "{share}");
     }
 
     #[test]
