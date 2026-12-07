@@ -821,6 +821,42 @@ mod tests {
     }
 
     #[test]
+    fn correction_layers_go_out_as_adjustment_layers_and_come_back() {
+        let mut levels = [Levels::default(); 4];
+        levels[0] = Levels { shadow: 10.0, middle: 0.25, highlight: 240.0, out_low: 5.0, out_high: 250.0 };
+        levels[2] = Levels { middle: 0.7, ..Levels::default() };
+        let corrections = [
+            Correction::Reverse,
+            Correction::Posterize { levels: 6 },
+            Correction::Binarize { threshold: 90, keep_alpha: true },
+            Correction::BrightnessContrast { brightness: 30.0, contrast: -20.0 },
+            Correction::ColourBalance { levels: [[10.0, -5.0, 0.0], [0.0; 3], [0.0, 0.0, 40.0]], keep: false },
+            Correction::HueSaturation { hue: 90.0, saturation: -50.0, luminosity: 15.0 },
+            Correction::Levels(levels),
+        ];
+        let mut d = Document::new(16, 16, 72);
+        let mut above = Some(d.layers[0].id);
+        for c in &corrections {
+            above = Some(d.add_correction(above, c.clone()));
+        }
+        let (back, _) = read_psd("out.psd", &crate::files::psd_bytes(&d)).unwrap();
+        let got: Vec<Correction> = back.layers.iter().filter_map(|l| l.correction.clone()).collect();
+        assert_eq!(got.len(), corrections.len());
+        for (g, want) in got.iter().zip(&corrections) {
+            match (g, want) {
+                (Correction::Levels(a), Correction::Levels(b)) => {
+                    for (x, y) in a.iter().zip(b) {
+                        assert_eq!((x.shadow, x.highlight, x.out_low, x.out_high), (y.shadow, y.highlight, y.out_low, y.out_high));
+                        // the gamma kept to hundredths as the format holds it
+                        assert!((1.0 / x.gamma() - 1.0 / y.gamma()).abs() < 0.006, "{} {}", x.gamma(), y.gamma());
+                    }
+                }
+                _ => assert_eq!(g, want),
+            }
+        }
+    }
+
+    #[test]
     fn locked_layers_and_folders_come_back_locked() {
         let mut d = Document::new(20, 20, 72);
         let base = d.layers[0].id;

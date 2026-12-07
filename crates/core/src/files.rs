@@ -1725,6 +1725,71 @@ fn psd_locks(l: &Layer) -> u32 {
     (if l.lock_alpha { PSD_LOCK_ALPHA } else { 0 }) | (if l.locked { PSD_LOCK_ALL } else { 0 })
 }
 
+/// The adjustment layer block a correction is written as (its key and data), where the format
+/// has one: levels, invert, posterize, threshold, colour balance, hue/saturation and
+/// brightness/contrast.
+fn adjustment_block(c: &Correction) -> Option<(&'static [u8; 4], Vec<u8>)> {
+    let mut d = Vec::new();
+    let i16s = |d: &mut Vec<u8>, vs: &[f32]| {
+        for v in vs {
+            d.extend_from_slice(&(v.round().clamp(-32768.0, 32767.0) as i16).to_be_bytes());
+        }
+    };
+    let key: &'static [u8; 4] = match c {
+        Correction::Reverse => b"nvrt",
+        Correction::Posterize { levels } => {
+            d.extend_from_slice(&(*levels.min(&255) as u16).to_be_bytes());
+            d.extend_from_slice(&[0, 0]);
+            b"post"
+        }
+        Correction::Binarize { threshold, .. } => {
+            d.extend_from_slice(&(*threshold.min(&255) as u16).to_be_bytes());
+            d.extend_from_slice(&[0, 0]);
+            b"thrs"
+        }
+        Correction::BrightnessContrast { brightness, contrast } => {
+            // and the mean level, and not Lab only
+            i16s(&mut d, &[*brightness, *contrast, 127.0]);
+            d.push(0);
+            b"brit"
+        }
+        Correction::ColourBalance { levels, keep } => {
+            for range in levels {
+                i16s(&mut d, range);
+            }
+            d.push(u8::from(*keep));
+            b"blnc"
+        }
+        Correction::HueSaturation { hue, saturation, luminosity } => {
+            // version 2, not colourised (and its three numbers), the master's, then the six
+            // colour ranges as they come (reds, yellows, greens, cyans, blues, magentas) unchanged
+            d.extend_from_slice(&[0, 2, 0, 0]);
+            i16s(&mut d, &[0.0, 0.0, 0.0, *hue, *saturation, *luminosity]);
+            for k in 0..6 {
+                let at = (315.0 + 60.0 * k as f32) % 360.0;
+                i16s(&mut d, &[at, at + 30.0, at + 60.0, at + 90.0, 0.0, 0.0, 0.0]);
+            }
+            b"hue2"
+        }
+        Correction::Levels(all) => {
+            // version 2, then 29 channels' levels: all, red, green, blue and the rest unchanged
+            d.extend_from_slice(&[0, 2]);
+            for k in 0..29 {
+                let l = all.get(k).copied().unwrap_or_default();
+                // the gamma brightens above 1, in hundredths
+                let gamma = (100.0 / l.gamma().max(1e-3)).round().clamp(10.0, 999.0);
+                for v in [l.shadow, l.highlight, l.out_low, l.out_high] {
+                    d.extend_from_slice(&(v.round().clamp(0.0, 255.0) as u16).to_be_bytes());
+                }
+                d.extend_from_slice(&(gamma as u16).to_be_bytes());
+            }
+            b"levl"
+        }
+        _ => return None,
+    };
+    Some((key, d))
+}
+
 /// A layer record (into `records`) and its channels (into `channels`).
 #[allow(clippy::too_many_arguments)]
 fn psd_record(
@@ -1738,6 +1803,7 @@ fn psd_record(
     visible: bool,
     locks: u32,
     divider: Option<u32>,
+    adjust: Option<&Correction>,
     big: bool,
 ) {
     let (rect, data) = match picture {
@@ -1820,6 +1886,9 @@ fn psd_record(
     if locks != 0 {
         tagged(&mut extra, b"lspf", &locks.to_be_bytes());
     }
+    if let Some((key, data)) = adjust.and_then(adjustment_block) {
+        tagged(&mut extra, key, &data);
+    }
     if let Some(kind) = divider {
         let mut d = kind.to_be_bytes().to_vec();
         d.extend_from_slice(b"8BIM");
@@ -1848,7 +1917,7 @@ fn psd_layers(
             continue;
         }
         if l.is_folder() {
-            psd_record(records, channels, "</Layer group>", None, l.blend, 1.0, false, true, 0, Some(3), big);
+            psd_record(records, channels, "</Layer group>", None, l.blend, 1.0, false, true, 0, Some(3), None, big);
             *count += 1;
             psd_layers(doc, &l.children, records, channels, count, big);
             psd_record(
@@ -1862,8 +1931,12 @@ fn psd_layers(
                 l.visible,
                 psd_locks(l),
                 Some(if l.open { 1 } else { 2 }),
+                None,
                 big,
             );
+        } else if let Some(c) = l.correction.as_ref().filter(|c| adjustment_block(c).is_some()) {
+            // a correction the format has: an adjustment layer, no pixels
+            psd_record(records, channels, &l.name, None, l.blend, l.opacity, l.clip, l.visible, psd_locks(l), None, Some(c), big);
         } else {
             let pic = layer_picture(doc, l);
             psd_record(
@@ -1876,6 +1949,7 @@ fn psd_layers(
                 l.clip,
                 l.visible,
                 psd_locks(l),
+                None,
                 None,
                 big,
             );
@@ -1937,6 +2011,7 @@ fn photoshop_bytes(doc: &Document, big: bool) -> Vec<u8> {
             false,
             true,
             0,
+            None,
             None,
             big,
         );
