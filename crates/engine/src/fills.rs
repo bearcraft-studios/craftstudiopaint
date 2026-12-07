@@ -489,7 +489,7 @@ fn diamond_disc(r: f32) -> f32 {
 }
 
 /// Screens whose cells hold up to this many pixels have their dots matched in whole pixels.
-const WHOLE_PIXEL_CELLS: i64 = 64;
+const WHOLE_PIXEL_CELLS: i64 = 400;
 
 /// A screen (its step and dot shape) and its cell's pixels in the order they turn black: their
 /// thresholds and places (along * q + across).
@@ -1045,7 +1045,8 @@ mod tests {
         // 60 lines per inch at 350 dpi, 45°: 5.833 px asked, cells 4 px across and 4 down
         assert_eq!(screen_step(350.0 / 60.0, 45.0), (4, 4));
         assert_eq!(screen_step(10.0, 0.0), (10, 0));
-        assert_eq!(screen_step(0.1, 45.0), (1, 0));
+        assert_eq!(screen_step(0.1, 45.0), (1, 1));
+        assert_eq!(screen_step(0.1, 10.0), (1, 0));
         let t = Tone::default();
         let grey = 1.0 - TONE_DENSITY;
         let at = |x: u32, y: u32| t.apply([grey, grey, grey, 1.0], x, y, 350)[3] > 0.0;
