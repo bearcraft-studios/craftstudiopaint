@@ -290,13 +290,13 @@ mod tests {
             offset: (0.0, 0.0),
         });
         assert!(e.apply_change(&clouds));
-        let px = |x, y| e.document().layer(id).unwrap().pixels.pixel(x, y);
-        assert_eq!(px(2, 5), [0; 4]);
-        assert_eq!(px(12, 5)[3], 128);
-        assert!(px(12, 5)[0] == px(12, 5)[1] && px(12, 5)[0] <= 128);
+        let px = |e: &Editor, x, y| e.document().layer(id).unwrap().pixels.pixel(x, y);
+        assert_eq!(px(&e, 2, 5), [0; 4]);
+        assert_eq!(px(&e, 12, 5)[3], 128);
+        assert!(px(&e, 12, 5)[0] == px(&e, 12, 5)[1] && px(&e, 12, 5)[0] <= 128);
         // a blur keeps the band's edges as opaque as they were
         assert!(e.apply_change(&Change::Filter(Filter::Gaussian { strength: 20.0 })));
-        assert_eq!((px(7, 5)[3], px(8, 5)[3], px(23, 5)[3], px(24, 5)[3]), (0, 128, 128, 0));
+        assert_eq!((px(&e, 7, 5)[3], px(&e, 8, 5)[3], px(&e, 23, 5)[3], px(&e, 24, 5)[3]), (0, 128, 128, 0));
     }
 
     #[test]
