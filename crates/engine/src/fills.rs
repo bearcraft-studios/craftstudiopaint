@@ -194,11 +194,76 @@ impl Gradient {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToneShape {
     Circle,
+    /// Squares along the screen, never turned into holes: dark tones leave thin light lines.
+    Square,
+    /// Squares along the picture's sides (diamonds on the screen), their ink not the density:
+    /// small ones stay small, then they meet as a checkerboard (measured 15 %: 5 % inked).
+    Diamond,
     /// Lines across the screen's angle.
     Line,
+    /// Bands along both of the screen's axes, leaving square holes.
+    Cross,
+    /// Ellipses √2 times as long as they are wide, along the screen; light ellipses past half.
+    Ellipse,
     /// Grains scattered at random, as big as the noise's size (ours: the reference's grain isn't
     /// measured).
     Noise,
+}
+
+impl ToneShape {
+    /// The dot types in the list's order.
+    pub const ALL: [ToneShape; 7] = [
+        ToneShape::Circle,
+        ToneShape::Square,
+        ToneShape::Diamond,
+        ToneShape::Line,
+        ToneShape::Cross,
+        ToneShape::Ellipse,
+        ToneShape::Noise,
+    ];
+
+    /// The name the list shows.
+    pub fn name(self) -> &'static str {
+        match self {
+            ToneShape::Circle => "Circle",
+            ToneShape::Square => "Square",
+            ToneShape::Diamond => "Diamond",
+            ToneShape::Line => "Line",
+            ToneShape::Cross => "Cross",
+            ToneShape::Ellipse => "Ellipse",
+            ToneShape::Noise => "Noise",
+        }
+    }
+
+    /// The word a project file keeps it by.
+    pub fn id(self) -> &'static str {
+        match self {
+            ToneShape::Circle => "circle",
+            ToneShape::Square => "square",
+            ToneShape::Diamond => "diamond",
+            ToneShape::Line => "line",
+            ToneShape::Cross => "cross",
+            ToneShape::Ellipse => "ellipse",
+            ToneShape::Noise => "noise",
+        }
+    }
+
+    /// The dot type a project file's word names (circles for any other).
+    pub fn from_id(id: &str) -> ToneShape {
+        ToneShape::ALL.into_iter().find(|s| s.id() == id).unwrap_or(ToneShape::Circle)
+    }
+
+    /// The share of a cell inked at darkness `ink` (0..1): the darkness itself, but for the
+    /// diamonds, which start small and catch up at half (measured 15 / 50 / 60 / 85 %: .050,
+    /// .476, .697, .953).
+    pub fn cover(self, ink: f32) -> f32 {
+        let ink = ink.clamp(0.0, 1.0);
+        match self {
+            ToneShape::Diamond if ink <= 0.5 => 2.0 * ink * ink,
+            ToneShape::Diamond => 1.0 - 2.0 * (1.0 - ink) * (1.0 - ink),
+            _ => ink,
+        }
+    }
 }
 
 /// A noise tone's grain: its size and how strongly the grains scatter (measured: 50 and 1000
@@ -314,7 +379,7 @@ impl Tone {
         let black = if cell <= WHOLE_PIXEL_CELLS {
             // a small cell: as many of its pixels black as its share of the density, to the
             // nearest whole pixel, darkest first
-            let want = (cell as f32 * ink.min(1.0)).round() as usize;
+            let want = (cell as f32 * self.shape.cover(ink)).round() as usize;
             screen_rank((dx, dy, self.shape), threshold, place) < want
         } else {
             ink > threshold
@@ -330,7 +395,7 @@ impl Tone {
         };
         (u64::from(self.frequency.to_bits()) << 32)
             ^ u64::from(self.angle.to_bits())
-            ^ ((self.shape as u64) << 62)
+            ^ ((self.shape as u64) << 56)
             ^ noise
     }
 }
@@ -367,6 +432,18 @@ fn dot_threshold(shape: ToneShape, (u, v, q): (i64, i64, i64)) -> f32 {
     let (fu, fv) = (u as f32 / q as f32 - 0.5, v as f32 / q as f32 - 0.5);
     match shape {
         ToneShape::Line | ToneShape::Noise => fv.abs() * 2.0,
+        ToneShape::Square => (2.0 * fu.abs().max(fv.abs())).powi(2),
+        ToneShape::Cross => 1.0 - (2.0 * fu.abs().max(fv.abs())).powi(2),
+        // a diamond of half-width s holds 2 s² of the cell, as `cover` asks at darkness s
+        ToneShape::Diamond => fu.abs() + fv.abs(),
+        ToneShape::Ellipse => {
+            // ellipses √2 times as long as wide, from the middle up to half, then light ones
+            // shrinking to the corners; a pixel goes with the nearer of the two
+            let (au, av) = (fu.abs(), fv.abs());
+            let e = |u: f32, v: f32| std::f32::consts::PI * (u * u / std::f32::consts::SQRT_2 + v * v * std::f32::consts::SQRT_2);
+            let (mid, corner) = (e(au, av), e(0.5 - au, 0.5 - av));
+            if mid <= corner { mid.min(0.5) } else { (1.0 - corner).max(0.5) }
+        }
         ToneShape::Circle => {
             // round dots grow from the cell's middle up to half, where they meet corner to
             // corner as a checkerboard (the diamond joining the sides' middles); past half the
@@ -865,6 +942,46 @@ mod tests {
         // a disc inside the diamond covers π r²; reaching the diamond's corners, half the cell
         assert!((diamond_disc(0.5) - 0.5).abs() < 1e-5);
         assert!((diamond_disc(0.2) - std::f32::consts::PI * 0.04).abs() < 1e-6);
+    }
+
+    #[test]
+    fn each_dot_type_inks_its_share_in_its_shape() {
+        // 10 lines per inch at 600 dpi, 45°: cells big enough to draw by threshold
+        let share = |shape: ToneShape, d: f32| {
+            let t = Tone { frequency: 10.0, shape, ..Tone::default() };
+            let g = 1.0 - d;
+            (0..168 * 168).filter(|i| t.apply([g, g, g, 1.0], i % 168, i / 168, 600)[3] > 0.0).count() as f32
+                / (168.0 * 168.0)
+        };
+        // measured at 15 / 50 / 60 / 85 %
+        let measured: [(ToneShape, [f32; 4], f32); 4] = [
+            (ToneShape::Square, [0.153, 0.493, 0.601, 0.841], 0.015),
+            (ToneShape::Diamond, [0.050, 0.476, 0.697, 0.953], 0.03),
+            (ToneShape::Cross, [0.159, 0.507, 0.600, 0.850], 0.015),
+            (ToneShape::Ellipse, [0.148, 0.496, 0.654, 0.858], 0.06),
+        ];
+        for (shape, want, near) in measured {
+            for (d, w) in [0.15, 0.5, 0.6, 0.85].into_iter().zip(want) {
+                let got = share(shape, d);
+                assert!((got - w).abs() < near, "{shape:?} {d}: {got} (measured {w})");
+            }
+        }
+        // squares never turn into holes: at 85 % the cell's middle inked, its sides' middles light
+        let mid = |shape: ToneShape, fu: f32, fv: f32| {
+            let q = 1 << 20;
+            dot_threshold(shape, (((fu + 0.5) * q as f32) as i64, ((fv + 0.5) * q as f32) as i64, q))
+        };
+        assert!(mid(ToneShape::Square, 0.0, 0.0) < 0.85 && mid(ToneShape::Square, 0.49, 0.0) > 0.85);
+        // the cross is the square turned inside out
+        assert!(mid(ToneShape::Cross, 0.0, 0.0) > 0.99 && mid(ToneShape::Cross, 0.49, 0.1) < 0.1);
+        // small cells keep the diamonds' own share
+        assert!((ToneShape::Diamond.cover(0.15) - 0.045).abs() < 1e-6);
+        // the list, and the words files keep them by
+        assert_eq!(ToneShape::ALL.map(ToneShape::name), ["Circle", "Square", "Diamond", "Line", "Cross", "Ellipse", "Noise"]);
+        for s in ToneShape::ALL {
+            assert_eq!(ToneShape::from_id(s.id()), s);
+        }
+        assert_eq!(ToneShape::from_id("?"), ToneShape::Circle);
     }
 
     #[test]
