@@ -367,7 +367,7 @@ fn adjustment(key: &[u8], data: &[u8]) -> Option<Correction> {
             }
             d.skip(2)?;
             let given = (u32::from(d.u16()?) << 16) | u32::from(d.u16()?);
-            let mut out: [Curve; 4] = std::array::from_fn(|_| Curve::linear());
+            let mut out: [Curve; 4] = std::array::from_fn(|_| Curve::default());
             for bit in 0..32u32 {
                 if given & (1 << bit) == 0 {
                     continue;
@@ -376,10 +376,13 @@ fn adjustment(key: &[u8], data: &[u8]) -> Option<Correction> {
                 let mut pts = Vec::with_capacity(usize::from(n.min(19)));
                 for _ in 0..n {
                     let (y, x) = (d.u16()?, d.u16()?);
-                    pts.push((f32::from(x.min(255)) / 255.0, f32::from(y.min(255)) / 255.0));
+                    pts.push((f32::from(x.min(255)), f32::from(y.min(255))));
                 }
                 if let Some(c) = out.get_mut(bit as usize) {
-                    *c = Curve::new(&pts);
+                    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    if pts.len() >= 2 {
+                        *c = Curve { points: pts };
+                    }
                 }
             }
             Some(Correction::ToneCurve(out))
@@ -868,10 +871,10 @@ mod tests {
             Correction::HueSaturation { hue: 90.0, saturation: -50.0, luminosity: 15.0 },
             Correction::Levels(levels),
             Correction::ToneCurve([
-                Curve::new(&[(0.0, 0.0), (64.0 / 255.0, 128.0 / 255.0), (1.0, 1.0)]),
-                Curve::linear(),
-                Curve::new(&[(0.0, 20.0 / 255.0), (1.0, 200.0 / 255.0)]),
-                Curve::linear(),
+                Curve { points: vec![(0.0, 0.0), (64.0, 128.0), (255.0, 255.0)] },
+                Curve::default(),
+                Curve { points: vec![(0.0, 20.0), (255.0, 200.0)] },
+                Curve::default(),
             ]),
         ];
         let mut d = Document::new(16, 16, 72);
