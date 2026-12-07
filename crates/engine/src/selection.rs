@@ -173,9 +173,10 @@ impl Selection {
         Selection { width, height, cover: Arc::new(cover) }
     }
 
-    /// The area inside the outline through `points` (closed back to the first; parts it winds
-    /// round more than once count once), its edges smoothed when `smooth`, else each pixel in or
-    /// out by its centre.
+    /// The area inside the outline through `points` (closed back to the first; where it crosses
+    /// itself, the parts it rounds twice are left out: a five-pointed star keeps its points and
+    /// not its middle, measured), its edges smoothed when `smooth`, else each pixel in or out by
+    /// its centre.
     pub fn polygon(width: u32, height: u32, points: &[Vec2], smooth: bool) -> Selection {
         let mut cover = vec![0.0f32; width as usize * height as usize];
         let pts: Vec<Vec2> = points.iter().copied().filter(|p| p.is_finite()).collect();
@@ -186,7 +187,7 @@ impl Selection {
             let samples: Vec<f32> =
                 if smooth { (0..SUB).map(|s| (s as f32 + 0.5) / SUB as f32).collect() } else { vec![0.5] };
             let weight = 1.0 / samples.len() as f32;
-            let mut crossings: Vec<(f32, i32)> = Vec::new();
+            let mut crossings: Vec<f32> = Vec::new();
             for y in y0..y1 {
                 let row = y as usize * width as usize;
                 for s in &samples {
@@ -198,28 +199,14 @@ impl Selection {
                             continue;
                         }
                         let t = (sy - a.y) / (b.y - a.y);
-                        crossings.push((a.x + (b.x - a.x) * t, if b.y > a.y { 1 } else { -1 }));
+                        crossings.push(a.x + (b.x - a.x) * t);
                     }
-                    crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
-                    let mut winding = 0;
-                    for k in 0..crossings.len() {
-                        let Some(&(xa, d)) = crossings.get(k) else { break };
-                        let was = winding;
-                        winding += d;
-                        if was != 0 || winding == 0 {
-                            continue;
+                    crossings.sort_by(f32::total_cmp);
+                    // inside between each odd crossing and the next
+                    for pair in crossings.chunks_exact(2) {
+                        if let [xa, xb] = *pair {
+                            span(&mut cover, row, width, xa, xb, weight, smooth);
                         }
-                        // inside from xa to where the winding comes back to nothing
-                        let mut w = winding;
-                        let mut xb = xa;
-                        for &(x, d2) in crossings.iter().skip(k + 1) {
-                            w += d2;
-                            xb = x;
-                            if w == 0 {
-                                break;
-                            }
-                        }
-                        span(&mut cover, row, width, xa, xb, weight, smooth);
                     }
                 }
             }
@@ -642,6 +629,23 @@ mod tests {
         // the canvas's edge closes a selection reaching it
         assert_eq!(Selection::all(3, 2).outline().len(), 4);
         assert!(Selection::none(3, 2).outline().is_empty());
+    }
+
+    #[test]
+    fn a_self_crossing_outline_leaves_out_what_it_rounds_twice() {
+        // a five-pointed star drawn in one line: its points selected, its middle not
+        let star: Vec<Vec2> = (0..5)
+            .map(|k| {
+                let a = (k as f32 * 144.0 - 90.0).to_radians();
+                Vec2::new(50.0 + 40.0 * a.cos(), 50.0 + 40.0 * a.sin())
+            })
+            .collect();
+        for smooth in [false, true] {
+            let s = Selection::polygon(100, 100, &star, smooth);
+            assert_eq!(s.at(50, 50), 0, "{smooth}");
+            assert_eq!(s.at(50, 15), 255, "{smooth}");
+            assert_eq!(s.at(5, 5), 0, "{smooth}");
+        }
     }
 
     #[test]
