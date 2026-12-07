@@ -20,7 +20,8 @@ pub enum Interp {
     Nearest,
     #[default]
     Bicubic,
-    /// Bicubic, each pixel the mean of four samples (shrinking keeps more).
+    /// Each pixel the mean of what it covers of the picture, its edge pixels weighed by the part
+    /// covered: enlarging by a whole factor copies each pixel to a block (measured).
     Average,
 }
 
@@ -236,28 +237,19 @@ pub fn place(taken: &Raster, rest: &Raster, p: &Placement, interp: Interp) -> Ra
         return out;
     }
     let src = Grid::of(taken, p.from);
-    // smaller than it was (the quad's area against the box's)
-    let area = |c: [Vec2; 4]| {
-        let [p0, p1, p2, p3] = c;
-        let a = [(p0, p1), (p1, p2), (p2, p3), (p3, p0)].iter().map(|(u, v)| u.x * v.y - v.x * u.y).sum::<f32>();
-        (a / 2.0).abs()
-    };
-    let shrink = area(corners) < area(p.box_corners());
     for y in (y0.floor() as i32 - 2).max(0)..((y1.ceil() as i32 + 2).min(h)) {
         for x in (x0.floor() as i32 - 2).max(0)..((x1.ceil() as i32 + 2).min(w)) {
-            let s = if interp == Interp::Average && shrink {
-                let mut acc = [0.0f32; 4];
-                for (dx, dy) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
-                    let Some(q) = inv.apply(Vec2::new(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy)) else { continue };
-                    let v = src.sample(q.x - 0.5, q.y - 0.5, Interp::Bicubic);
-                    for (a, b) in acc.iter_mut().zip(v) {
-                        *a += b / 4.0;
-                    }
+            let s = if interp == Interp::Average {
+                // the pixel's footprint on the picture: the box round its corners mapped back
+                let (mut u0, mut v0, mut u1, mut v1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for (cx, cy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                    let Some(q) = inv.apply(Vec2::new(x as f32 + cx, y as f32 + cy)) else { continue };
+                    (u0, v0, u1, v1) = (u0.min(q.x), v0.min(q.y), u1.max(q.x), v1.max(q.y));
                 }
-                acc
+                src.area_mean(u0, v0, u1, v1)
             } else {
                 let Some(q) = inv.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5)) else { continue };
-                src.sample(q.x - 0.5, q.y - 0.5, if interp == Interp::Average { Interp::Bicubic } else { interp })
+                src.sample(q.x - 0.5, q.y - 0.5, interp)
             };
             let a = s[3].clamp(0.0, 255.0);
             if a < 0.5 {
@@ -478,6 +470,30 @@ impl Grid {
         self.px.get((v * self.w + u) as usize).copied().unwrap_or([0.0; 4])
     }
 
+    /// The mean over the box from (`u0`, `v0`) to (`u1`, `v1`) (pixels span whole numbers to the
+    /// next), each pixel weighed by the part of it inside; clear outside the taken box.
+    fn area_mean(&self, u0: f32, v0: f32, u1: f32, v1: f32) -> [f32; 4] {
+        let size = (u1 - u0) * (v1 - v0);
+        if !(size.is_finite() && size > 1e-9) {
+            return [0.0; 4];
+        }
+        let mut out = [0.0; 4];
+        let (ix0, ix1) = ((u0.floor() as i32).max(self.x0), (u1.ceil() as i32).min(self.x0 + self.w));
+        let (iy0, iy1) = ((v0.floor() as i32).max(self.y0), (v1.ceil() as i32).min(self.y0 + self.h));
+        for iy in iy0..iy1 {
+            let ky = (v1.min(iy as f32 + 1.0) - v0.max(iy as f32)).max(0.0);
+            for ix in ix0..ix1 {
+                let k = ky * (u1.min(ix as f32 + 1.0) - u0.max(ix as f32)).max(0.0);
+                if k > 0.0 {
+                    for (o, c) in out.iter_mut().zip(self.at(ix, iy)) {
+                        *o += c * k;
+                    }
+                }
+            }
+        }
+        out.map(|v| v / size)
+    }
+
     /// The value at (x, y), pixel centres at whole numbers; clear outside the box.
     fn sample(&self, x: f32, y: f32, interp: Interp) -> [f32; 4] {
         if !(x.is_finite() && y.is_finite()) {
@@ -500,6 +516,7 @@ impl Grid {
                 out
             }
             Interp::Bicubic | Interp::Average => {
+                // (Average reaches here only from the mesh, which samples points)
                 let (fx, fy) = (x.floor(), y.floor());
                 let (tx, ty) = (x - fx, y - fy);
                 let (ix, iy) = (fx as i32, fy as i32);
@@ -520,10 +537,12 @@ impl Grid {
     }
 }
 
-/// Catmull-Rom weights for the four pixels round a point `t` (0..1) past the second.
+/// Cubic convolution weights (the kernel's a = −1, measured: a lone black pixel on white
+/// enlarged twice reads 53, 188 and 233 a quarter and three quarters of a pixel off) for the four
+/// pixels round a point `t` (0..1) past the second.
 fn cubic_weights(t: f32) -> [f32; 4] {
     let (t2, t3) = (t * t, t * t * t);
-    [-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]
+    [-t3 + 2.0 * t2 - t, t3 - 2.0 * t2 + 1.0, -t3 + t2 + t, t3 - t2]
 }
 
 #[cfg(test)]
@@ -595,6 +614,55 @@ mod tests {
         let half = Placement { scale: (0.5, 0.5), ..Placement::new([10.0, 20.0, 20.0, 40.0]) };
         let small = place(&taken, &rest, &half, Interp::Average);
         assert_eq!(small.pixel(15, 30), [200, 20, 20, 255]);
+    }
+
+    #[test]
+    fn average_is_an_area_mean_and_bicubic_a_sharp_cubic() {
+        let resample = |r: &Raster, w: u32, h: u32, interp: Interp| {
+            let mut p = Placement::new([0.0, 0.0, r.width() as f32, r.height() as f32]);
+            let (w_, h_) = (w as f32, h as f32);
+            p.quad = Some([Vec2::new(0.0, 0.0), Vec2::new(w_, 0.0), Vec2::new(w_, h_), Vec2::new(0.0, h_)]);
+            place(r, &Raster::new(w, h), &p, interp)
+        };
+        // a 1 px checkerboard with a lone magenta pixel, enlarged twice: each pixel an exact 2 x 2
+        // block, no blending at any edge
+        let mut r = Raster::new(12, 12);
+        for y in 0..12 {
+            for x in 0..12 {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                r.set_pixel(x, y, [v, v, v, 255]);
+            }
+        }
+        r.set_pixel(5, 5, [255, 0, 255, 255]);
+        let big = resample(&r, 24, 24, Interp::Average);
+        for y in 0..24 {
+            for x in 0..24 {
+                assert_eq!(big.pixel(x, y), r.pixel(x / 2, y / 2), "{x}, {y}");
+            }
+        }
+        // shrunk to a third: each pixel the mean of the 3 x 3 it covers (5 dark of 9, or 4)
+        let small = resample(&r, 4, 4, Interp::Average);
+        assert_eq!(small.pixel(0, 0)[0], (255.0f32 * 4.0 / 9.0).round() as u8);
+        assert_eq!(small.pixel(1, 0)[0], (255.0f32 * 5.0 / 9.0).round() as u8);
+        // halved: a 1 px checkerboard averages to a flat half
+        let flat = resample(&r, 6, 6, Interp::Average);
+        for (x, y) in [(0, 0), (1, 0), (4, 1), (5, 5), (3, 4)] {
+            assert!((i16::from(flat.pixel(x, y)[0]) - 128).abs() <= 1, "{x}, {y}: {:?}", flat.pixel(x, y));
+        }
+        // clear edges: a lone black pixel on white enlarged twice reads 53 a quarter pixel off
+        // its middle, 188 three quarters off along one side, 233 along both (measured)
+        let mut lone = Raster::new(8, 8);
+        for y in 0..8 {
+            for x in 0..8 {
+                lone.set_pixel(x, y, [255, 255, 255, 255]);
+            }
+        }
+        lone.set_pixel(4, 4, [0, 0, 0, 255]);
+        let cubic = resample(&lone, 16, 16, Interp::Bicubic);
+        let near = |x: u32, y: u32, want: i16| (i16::from(cubic.pixel(x, y)[0]) - want).abs() <= 1;
+        assert!(near(8, 8, 53) && near(9, 9, 53), "{:?}", cubic.pixel(8, 8));
+        assert!(near(10, 8, 188) && near(8, 10, 188), "{:?}", cubic.pixel(10, 8));
+        assert!(near(10, 10, 233), "{:?}", cubic.pixel(10, 10));
     }
 
     #[test]
