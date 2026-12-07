@@ -303,19 +303,20 @@ impl Tone {
             let (u, v) = ((px_ * c + py_ * s) / grain, (-px_ * s + py_ * c) / grain);
             return if ink > self.noise.threshold(u, v) { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
         }
-        // where the pixel sits in its screen cell, -0.5..0.5 both ways from the cell's middle
-        let (fu, fv) = screen_cell(raw.max(2.0), self.angle, x, y);
-        let threshold = match self.shape {
-            ToneShape::Line | ToneShape::Noise => fv.abs() * 2.0,
-            ToneShape::Circle => {
-                // dots grow from the cell's middle; past touching, holes shrink to its corners
-                let d2 = fu * fu + fv * fv;
-                let corner = (0.5 - fu.abs()).powi(2) + (0.5 - fv.abs()).powi(2);
-                let quarter = std::f32::consts::FRAC_PI_4;
-                if d2 <= 0.25 { std::f32::consts::PI * d2 } else { (1.0 - std::f32::consts::PI * corner).max(quarter) }
-            }
+        // where the pixel sits in its screen cell
+        let (dx, dy) = screen_step(raw.max(2.0), self.angle);
+        let place = screen_place(dx, dy, x, y);
+        let threshold = dot_threshold(self.shape, place);
+        let cell = dx * dx + dy * dy;
+        let black = if cell <= WHOLE_PIXEL_CELLS {
+            // a small cell: as many of its pixels black as its share of the density, to the
+            // nearest whole pixel, darkest first
+            let want = (cell as f32 * ink.min(1.0)).round() as usize;
+            screen_rank((dx, dy, self.shape), threshold, place) < want
+        } else {
+            ink > threshold
         };
-        if ink > threshold { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] }
+        if black { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] }
     }
 
     pub fn key(&self) -> u64 {
@@ -342,16 +343,69 @@ pub fn screen_step(period: f32, angle: f32) -> (i64, i64) {
     if dx == 0 && dy == 0 { (1, 0) } else { (dx, dy) }
 }
 
-/// Where the centre of pixel (`x`, `y`) sits in its cell of a screen of `period` pixels at
-/// `angle` degrees ([`screen_step`]): -0.5..0.5 along the screen and across it, 0 at the cell's
-/// middle; worked out in whole numbers so every cell is drawn alike.
-fn screen_cell(period: f32, angle: f32, x: u32, y: u32) -> (f32, f32) {
-    let (dx, dy) = screen_step(period, angle);
+/// Where the centre of pixel (`x`, `y`) sits in its cell of a screen stepping (`dx`, `dy`)
+/// ([`screen_step`]): along the screen and across it in whole parts of `q` (the cell's middle at
+/// q/2), and `q`. Worked out in whole numbers so every cell is drawn alike.
+fn screen_place(dx: i64, dy: i64, x: u32, y: u32) -> (i64, i64, i64) {
     // twice the pixel centre, so the sums stay whole
     let (nx, ny) = (2 * i64::from(x) + 1, 2 * i64::from(y) + 1);
-    let q = 2 * (dx * dx + dy * dy);
-    let at = |n: i64| n.rem_euclid(q) as f32 / q as f32 - 0.5;
-    (at(nx * dx + ny * dy), at(ny * dx - nx * dy))
+    let q = (2 * (dx * dx + dy * dy)).max(1);
+    ((nx * dx + ny * dy).rem_euclid(q), (ny * dx - nx * dy).rem_euclid(q), q)
+}
+
+/// The darkness past which a pixel at `place` ([`screen_place`]) in its cell turns black.
+fn dot_threshold(shape: ToneShape, (u, v, q): (i64, i64, i64)) -> f32 {
+    let (fu, fv) = (u as f32 / q as f32 - 0.5, v as f32 / q as f32 - 0.5);
+    match shape {
+        ToneShape::Line | ToneShape::Noise => fv.abs() * 2.0,
+        ToneShape::Circle => {
+            // dots grow from the cell's middle; past touching, holes shrink to its corners
+            let d2 = fu * fu + fv * fv;
+            let corner = (0.5 - fu.abs()).powi(2) + (0.5 - fv.abs()).powi(2);
+            let quarter = std::f32::consts::FRAC_PI_4;
+            if d2 <= 0.25 { std::f32::consts::PI * d2 } else { (1.0 - std::f32::consts::PI * corner).max(quarter) }
+        }
+    }
+}
+
+/// Screens whose cells hold up to this many pixels have their dots matched in whole pixels.
+const WHOLE_PIXEL_CELLS: i64 = 64;
+
+/// A screen (its step and dot shape) and its cell's pixels in the order they turn black: their
+/// thresholds and places (along * q + across).
+type ScreenOrder = ((i64, i64, ToneShape), Vec<(f32, i64)>);
+
+thread_local! {
+    /// The last screen's order, kept while the same screen is drawn.
+    static SCREEN_ORDER: std::cell::RefCell<Option<ScreenOrder>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How many of its cell's pixels turn black before the one at `place` with `threshold` (ties in
+/// the order of their places).
+fn screen_rank(screen: (i64, i64, ToneShape), threshold: f32, place: (i64, i64, i64)) -> usize {
+    let (dx, dy, shape) = screen;
+    let key = place.0 * place.2 + place.1;
+    SCREEN_ORDER.with(|order| {
+        let mut order = order.borrow_mut();
+        if order.as_ref().is_none_or(|(s, _)| *s != screen) {
+            // a cell's worth of pixels: the n x n square holds every place n times over
+            let n = (dx * dx + dy * dy).clamp(1, WHOLE_PIXEL_CELLS) as u32;
+            let mut seen = std::collections::HashSet::new();
+            let mut list = Vec::new();
+            for y in 0..n {
+                for x in 0..n {
+                    let at = screen_place(dx, dy, x, y);
+                    if seen.insert(at.0 * at.2 + at.1) {
+                        list.push((dot_threshold(shape, at), at.0 * at.2 + at.1));
+                    }
+                }
+            }
+            list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            *order = Some((screen, list));
+        }
+        let list = order.as_ref().map_or(&[][..], |(_, l)| l.as_slice());
+        list.partition_point(|(t, k)| t.total_cmp(&threshold).then(k.cmp(&key)).is_lt())
+    })
 }
 
 /// The border effect: a band round the layer's drawn pixels.
@@ -776,6 +830,23 @@ mod tests {
         }
         let share = inked as f32 / 9600.0;
         assert!((share - 0.4).abs() < 0.05, "{share}");
+    }
+
+    #[test]
+    fn small_cells_ink_whole_pixels_for_their_density() {
+        // 60 lines per inch at 350 dpi, 45°: 32 pixels a cell, so a 32 x 32 square holds 32 cells
+        for shape in [ToneShape::Circle, ToneShape::Line] {
+            let t = Tone { shape, ..Tone::default() };
+            for k in 0..=32 {
+                let ink = ((k as f32 + 0.3) / 32.0).min(1.0);
+                let grey = 1.0 - ink;
+                let inked = (0..32 * 32)
+                    .filter(|i| t.apply([grey, grey, grey, 1.0], i % 32, i / 32, 350)[3] > 0.0)
+                    .count();
+                let want = (32.0 * ink).round() as usize * 32;
+                assert_eq!(inked, want, "{shape:?} {k}");
+            }
+        }
     }
 
     #[test]
