@@ -158,15 +158,15 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     ];
     // measured: Intensity 100
     const MATCH: [Number; 1] = [num("Intensity:", 0.0, 100.0, 100.0, 0)];
-    // the blocks' side in pixels, its whole part used
-    const MOSAIC: [Number; 1] = [num("Block size:", 0.2, 280.0, 14.1, 1)];
+    // the tiles' side in pixels, its whole part used (two decimals shown, measured)
+    const MOSAIC: [Number; 1] = [num("Tile size:", 0.2, 280.0, 14.1, 2)];
     // the widest cells' side in pixels, the swing about the middle grey, how much of it each finer
     // layer keeps, the layers, the clouds moved in pixels
     const PERLIN: [Number; 6] = [
         num("Scale:", 1.0, 500.0, 50.0, 2),
         num("Amplitude:", 0.0, 2.0, 1.0, 2),
-        num("Attenuation:", 0.0, 1.0, 0.4, 2),
-        num("Repeat:", 1.0, 8.0, 4.0, 0),
+        num("Attenuation(R):", 0.0, 1.0, 0.4, 2),
+        num("Repetition:", 1.0, 8.0, 4.0, 0),
         num("Offset X:", -1000.0, 1000.0, 0.0, 0),
         num("Offset Y:", -1000.0, 1000.0, 0.0, 0),
     ];
@@ -1397,12 +1397,12 @@ mod tests {
         assert_eq!((AdjustKind::Mosaic.title(), AdjustKind::Mosaic.has_dialog()), ("Mosaic", true));
         assert_eq!(
             numbers(AdjustKind::Mosaic).iter().map(|n| (n.label, n.min, n.max)).collect::<Vec<_>>(),
-            [("Block size:", 0.2, 280.0)]
+            [("Tile size:", 0.2, 280.0)]
         );
-        assert_eq!(m.field(0), "14.1");
+        assert_eq!(m.field(0), "14.10");
         assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 14.1 }));
         m.set(0, 5000.0);
-        assert_eq!(m.field(0), "280.0");
+        assert_eq!(m.field(0), "280.00");
         assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 280.0 }));
         // the blurs' and line width's strengths
         let ranges = |k: AdjustKind| numbers(k).iter().map(|n| (n.min, n.max, n.start)).collect::<Vec<_>>();
@@ -1418,8 +1418,8 @@ mod tests {
             [
                 ("Scale:", 1.0, 500.0),
                 ("Amplitude:", 0.0, 2.0),
-                ("Attenuation:", 0.0, 1.0),
-                ("Repeat:", 1.0, 8.0),
+                ("Attenuation(R):", 0.0, 1.0),
+                ("Repetition:", 1.0, 8.0),
                 ("Offset X:", -1000.0, 1000.0),
                 ("Offset Y:", -1000.0, 1000.0)
             ]
