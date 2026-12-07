@@ -366,7 +366,7 @@ fn adjustment(key: &[u8], data: &[u8]) -> Option<Correction> {
                 return None;
             }
             d.skip(2)?;
-            let given = u32::from(d.u16()?) << 16 | u32::from(d.u16()?);
+            let given = (u32::from(d.u16()?) << 16) | u32::from(d.u16()?);
             let mut out: [Curve; 4] = std::array::from_fn(|_| Curve::linear());
             for bit in 0..32u32 {
                 if given & (1 << bit) == 0 {
