@@ -146,7 +146,7 @@ impl Editor {
             return;
         }
         let pixels = match change {
-            Some(c) => self.worked(c, &p.original),
+            Some(c) => self.worked(c, &p.original, p.layer),
             None => p.original.clone(),
         };
         let id = p.layer;
@@ -218,7 +218,7 @@ impl Editor {
         self.name_step(change.name());
         self.edit_document(None, |e| {
             let Some(before) = e.document.layer(id).map(|l| l.pixels.clone()) else { return false };
-            let after = e.worked(change, &before);
+            let after = e.worked(change, &before, id);
             if after == before {
                 return false;
             }
@@ -229,20 +229,75 @@ impl Editor {
         })
     }
 
-    /// `change` worked on `pixels`, inside the selection when there is one.
-    fn worked(&self, change: &Change, pixels: &Raster) -> Raster {
+    /// `change` worked on `pixels` (layer `id`'s), inside the selection when there is one; a
+    /// layer whose transparent pixels are locked keeps its opacity everywhere.
+    fn worked(&self, change: &Change, pixels: &Raster, id: LayerId) -> Raster {
         let selection = self.selection.as_ref().map(|s| &s.selection);
-        match change {
+        let out = match change {
             Change::Correction(c) => c.apply(pixels, selection),
             Change::Filter(f) => f.apply(pixels, selection),
+        };
+        if self.document.layer(id).is_some_and(|l| l.lock_alpha) { with_alpha_of(&out, pixels) } else { out }
+    }
+}
+
+/// `filtered` with the opacity of `original` kept pixel by pixel, its colours as they came out
+/// (a layer whose transparency is locked).
+fn with_alpha_of(filtered: &Raster, original: &Raster) -> Raster {
+    let mut r = filtered.clone();
+    for y in 0..original.height() {
+        for x in 0..original.width() {
+            let (n, o) = (filtered.pixel(x, y), original.pixel(x, y));
+            if n[3] == o[3] {
+                continue;
+            }
+            // the filtered colour, straight, at the original opacity
+            let p = if n[3] == 0 {
+                [0, 0, 0, o[3]]
+            } else {
+                let k = f32::from(o[3]) / f32::from(n[3]);
+                let c = |v: u8| (f32::from(v) * k).round().clamp(0.0, f32::from(o[3])) as u8;
+                [c(n[0]), c(n[1]), c(n[2]), o[3]]
+            };
+            r.set_pixel(x, y, p);
         }
     }
+    r.drop_clear_tiles();
+    r
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use craftstudiopaint_engine::document::Document;
+
+    #[test]
+    fn filters_keep_the_opacity_of_a_layer_with_locked_transparency() {
+        let mut e = Editor::new(Document::new(32, 32, 72));
+        let id = e.layer();
+        for x in 8..24 {
+            for y in 0..32 {
+                e.document.layer_mut(id).unwrap().pixels.set_pixel(x, y, [0, 0, 128, 128]);
+            }
+        }
+        assert!(e.toggle_layer_flag(crate::editor::LayerFlag::LockAlpha));
+        // Perlin clouds fill the layer opaque unless its transparency is locked
+        let clouds = Change::Filter(Filter::Perlin {
+            scale: 8.0,
+            amplitude: 1.0,
+            attenuation: 0.4,
+            repeat: 4.0,
+            offset: (0.0, 0.0),
+        });
+        assert!(e.apply_change(&clouds));
+        let px = |x, y| e.document().layer(id).unwrap().pixels.pixel(x, y);
+        assert_eq!(px(2, 5), [0; 4]);
+        assert_eq!(px(12, 5)[3], 128);
+        assert!(px(12, 5)[0] == px(12, 5)[1] && px(12, 5)[0] <= 128);
+        // a blur keeps the band's edges as opaque as they were
+        assert!(e.apply_change(&Change::Filter(Filter::Gaussian { strength: 20.0 })));
+        assert_eq!((px(7, 5)[3], px(8, 5)[3], px(23, 5)[3], px(24, 5)[3]), (0, 128, 128, 0));
+    }
 
     #[test]
     fn a_change_shows_as_set_and_is_one_step_when_kept() {
