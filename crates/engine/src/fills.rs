@@ -10,6 +10,9 @@
 //! - **Tone** (screentone) turns a layer's darkness into black dots on a screen of its frequency
 //!   (lines per inch at the document's resolution) and angle: a pixel is inked where the dot of
 //!   its screen cell covers it, nothing elsewhere (measured: binary dots, black, the rest clear).
+//!   Its darkness weighs red 28, green 77 and blue 151 parts in 256 (measured on pure red, green
+//!   and blue: 0.892, 0.699 and 0.403 inked); round dots meet as a checkerboard at half and turn
+//!   into round holes past it.
 //!
 //! - **Border** (edge) draws a band of a colour round a layer's drawn pixels, under them: a pixel
 //!   is covered by T + 1.5 − D (clamped to 0..1), D its distance to the nearest drawn pixel and T
@@ -283,7 +286,7 @@ impl Tone {
             return [0.0; 4];
         }
         let [r, g, b] = [px[0] / a, px[1] / a, px[2] / a].map(|v| v.clamp(0.0, 1.0));
-        let ink = (1.0 - luma(r, g, b)) * a;
+        let ink = tone_darkness(r, g, b) * a;
         if ink <= 0.0 {
             return [0.0; 4];
         }
@@ -332,6 +335,12 @@ impl Tone {
     }
 }
 
+/// How dark a colour is to a tone, 0..1: red, green and blue weigh 28, 77 and 151 parts in 256
+/// (measured), so pure blue inks least.
+pub fn tone_darkness(r: f32, g: f32, b: f32) -> f32 {
+    (1.0 - (28.0 * r + 77.0 * g + 151.0 * b) / 256.0).clamp(0.0, 1.0)
+}
+
 /// The screen's step from one cell to the next, rounded to whole pixels across and down from
 /// `period` pixels at `angle` degrees, so the cells land on whole pixels: the period and angle
 /// used move slightly from those asked (60 lines per inch at 350 dpi, 45°: 4 px across and down,
@@ -359,13 +368,28 @@ fn dot_threshold(shape: ToneShape, (u, v, q): (i64, i64, i64)) -> f32 {
     match shape {
         ToneShape::Line | ToneShape::Noise => fv.abs() * 2.0,
         ToneShape::Circle => {
-            // dots grow from the cell's middle; past touching, holes shrink to its corners
-            let d2 = fu * fu + fv * fv;
-            let corner = (0.5 - fu.abs()).powi(2) + (0.5 - fv.abs()).powi(2);
-            let quarter = std::f32::consts::FRAC_PI_4;
-            if d2 <= 0.25 { std::f32::consts::PI * d2 } else { (1.0 - std::f32::consts::PI * corner).max(quarter) }
+            // round dots grow from the cell's middle up to half, where they meet corner to
+            // corner as a checkerboard (the diamond joining the sides' middles); past half the
+            // corners' round holes shrink alike (measured)
+            let (au, av) = (fu.abs(), fv.abs());
+            if au + av <= 0.5 { diamond_disc(fu.hypot(fv)) } else { 1.0 - diamond_disc((0.5 - au).hypot(0.5 - av)) }
         }
     }
+}
+
+/// The share of a 1 × 1 cell covered by a disc of radius `r` about its middle, cut by the
+/// diamond joining the middles of its sides: π r² until the disc reaches the diamond, a half at
+/// the diamond's corners.
+fn diamond_disc(r: f32) -> f32 {
+    let h = 0.25 * std::f32::consts::SQRT_2;
+    let r = r.clamp(0.0, 0.5);
+    let disc = std::f32::consts::PI * r * r;
+    if r <= h {
+        return disc;
+    }
+    // the four caps past the diamond's sides
+    let cap = r * r * (h / r).acos() - h * (r * r - h * h).sqrt();
+    (disc - 4.0 * cap).clamp(0.0, 0.5)
 }
 
 /// Screens whose cells hold up to this many pixels have their dots matched in whole pixels.
@@ -808,6 +832,52 @@ mod tests {
         assert_eq!(t.apply([1.0; 4], 3, 3, 600), [0.0; 4]);
         assert_eq!(t.apply([0.0; 4], 3, 3, 600), [0.0; 4]);
         assert_eq!(t.apply([0.0, 0.0, 0.0, 1.0], 3, 3, 600), [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn round_dots_meet_as_a_checkerboard_at_half_then_turn_into_round_holes() {
+        // 10 lines per inch at 600 dpi, 45°: 42 px steps, cells big enough to draw by threshold
+        let t10 = Tone { frequency: 10.0, ..Tone::default() };
+        let at10 = |d: f32, x: u32, y: u32| t10.apply([1.0 - d, 1.0 - d, 1.0 - d, 1.0], x, y, 600)[3] > 0.0;
+        // the ink share is the density at 15, 50, 60 and 85 % (measured .146, .500, .609, .859)
+        for d in [0.15, 0.5, 0.6, 0.85] {
+            let n = (0..168 * 168).filter(|i| at10(d, i % 168, i / 168)).count();
+            let share = n as f32 / (168.0 * 168.0);
+            assert!((share - d).abs() < 0.01, "{d}: {share}");
+        }
+        // at half a checkerboard of 42 px squares along the picture: each pixel the opposite of
+        // the one a square on (only the edges' pixels may differ)
+        let same = (0..168 * 168).filter(|i| at10(0.5, i % 168, i / 168) == at10(0.5, i % 168 + 42, i / 168)).count();
+        assert!(same < 168 * 168 / 25, "{same}");
+        // past half the holes are round: as far from a corner in any direction, the same threshold
+        for r in [0.1_f32, 0.2, 0.3] {
+            let ts: Vec<f32> = [0.0_f32, 20.0, 45.0, 70.0]
+                .iter()
+                .map(|a| {
+                    let (s, c) = a.to_radians().sin_cos();
+                    let (fu, fv) = (0.5 - r * c, 0.5 - r * s);
+                    let q = 1 << 20;
+                    dot_threshold(ToneShape::Circle, (((fu + 0.5) * q as f32) as i64, ((fv + 0.5) * q as f32) as i64, q))
+                })
+                .collect();
+            assert!(ts.iter().all(|v| (v - ts[0]).abs() < 1e-3 && *v > 0.5), "{r}: {ts:?}");
+        }
+        // a disc inside the diamond covers π r²; reaching the diamond's corners, half the cell
+        assert!((diamond_disc(0.5) - 0.5).abs() < 1e-5);
+        assert!((diamond_disc(0.2) - std::f32::consts::PI * 0.04).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_tone_weighs_blue_most_and_red_least() {
+        // measured on pure red, green and blue: 0.892, 0.699 and 0.403 inked
+        assert!((tone_darkness(1.0, 0.0, 0.0) - 0.891).abs() < 0.002);
+        assert!((tone_darkness(0.0, 1.0, 0.0) - 0.699).abs() < 0.002);
+        assert!((tone_darkness(0.0, 0.0, 1.0) - 0.410).abs() < 0.002);
+        assert_eq!((tone_darkness(1.0, 1.0, 1.0), tone_darkness(0.0, 0.0, 0.0)), (0.0, 1.0));
+        let t = Tone { frequency: 10.0, ..Tone::default() };
+        let share = |p: Px| (0..120 * 120).filter(|i| t.apply(p, i % 120, i / 120, 600)[3] > 0.0).count() as f32 / 14400.0;
+        assert!((share([1.0, 0.0, 0.0, 1.0]) - 0.891).abs() < 0.02);
+        assert!((share([0.0, 0.0, 1.0, 1.0]) - 0.410).abs() < 0.02);
     }
 
     #[test]
