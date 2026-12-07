@@ -5239,6 +5239,24 @@ fn simple_modes_layer_settings_open_on_a_second_press_or_a_swipe() {
 }
 
 #[test]
+fn simple_modes_layer_settings_clip_and_lock_transparency() {
+    let mut r = simple_rig();
+    r.ui.card = simple::Card::Layer;
+    r.frame();
+    let chosen = r.e.layer();
+    let flags = |r: &Rig| r.e.document().layer(chosen).map(|l| (l.clip, l.lock_alpha));
+    assert_eq!(flags(&r), Some((false, false)));
+    r.click(Hit::Act(Action::Layer(LayerAction::Clip)));
+    assert_eq!(flags(&r), Some((true, false)));
+    r.click(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert_eq!(flags(&r), Some((true, true)));
+    // the card keeps its six rows inside the window
+    let card = simple::layer_card_rect(r.ui.area, simple::thumb_rect(&r.ui, &r.e, r.ui.area, chosen));
+    assert!((card.h - (20.0 + simple::LAYER_CARD_ROW * 6.0)).abs() < 1e-3 && card.bottom() <= r.ui.area.bottom());
+    assert_eq!(r.ui.card, simple::Card::Layer);
+}
+
+#[test]
 fn simple_modes_folders_show_their_layers_while_open() {
     let mut r = simple_rig();
     let layer = r.e.layer();

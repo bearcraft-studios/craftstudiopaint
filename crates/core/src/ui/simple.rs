@@ -776,7 +776,8 @@ pub const LAYER_CARD_ROW: f32 = 44.0;
 const LAYER_CARD_TRACK: f32 = 120.0;
 
 /// The layer settings card's rows, top to bottom.
-pub const LAYER_ROWS: [&str; 4] = ["Name", "Blending mode", "Opacity", "Show layer"];
+pub const LAYER_ROWS: [&str; 6] =
+    ["Name", "Blending mode", "Opacity", "Show layer", "Clip to layer below", "Lock transparency"];
 
 /// The layer settings card's place, for the chosen layer's thumbnail `thumb` in window `a`: left
 /// of the strip, as tall as its rows, kept inside the window.
@@ -845,13 +846,26 @@ fn layer_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
     let b = R::new(r.right() - 40.0, cy - BOX_H / 2.0, 40.0, BOX_H);
     out.round(b, BOX, b.h / 2.0);
     out.text(b, format!("{:.0}", panel.opacity), 11.0, 0xFFFFFF, Align::Centre);
-    // shown or hidden: a switch
+    // shown or hidden, clipped to the layer below, its transparent pixels locked: switches
     let r = row(3);
-    let cy = r.y + r.h / 2.0;
     out.icon(R::new(r.x, r.y, 24.0, r.h), Icon::Eye, 16.0, ICON);
-    out.text(R::new(r.x + 30.0, r.y, 120.0, r.h), LAYER_ROWS[3], 11.0, 0x9E9E9E, Align::Left);
-    let sw = R::new(r.right() - 40.0, cy - 10.0, 40.0, 20.0);
-    out.round(sw, if layer.visible { BLUE } else { 0x5A5A5A }, 10.0);
-    out.disc(if layer.visible { sw.right() - 10.0 } else { sw.x + 10.0 }, cy, 8.0, 0xFFFFFF);
+    switch(out, R::new(r.x + 26.0, r.y, r.w - 26.0, r.h), LAYER_ROWS[3], layer.visible);
     out.hit(r, Hit::LayerEye(chosen));
+    for (i, label, on, act) in [
+        (4, LAYER_ROWS[4], layer.clip, LayerAction::Clip),
+        (5, LAYER_ROWS[5], layer.lock_alpha, LayerAction::LockAlpha),
+    ] {
+        let r = row(i);
+        switch(out, r, label, on);
+        out.hit(r, Hit::Act(Action::Layer(act)));
+    }
+}
+
+/// A layer settings card's row: its label at the left, a switch at the right.
+fn switch(out: &mut Out, r: R, label: &str, on: bool) {
+    let cy = r.y + r.h / 2.0;
+    out.text(R::new(r.x + 4.0, r.y, r.w - 50.0, r.h), label, 11.0, 0x9E9E9E, Align::Left);
+    let sw = R::new(r.right() - 40.0, cy - 10.0, 40.0, 20.0);
+    out.round(sw, if on { BLUE } else { 0x5A5A5A }, 10.0);
+    out.disc(if on { sw.right() - 10.0 } else { sw.x + 10.0 }, cy, 8.0, 0xFFFFFF);
 }
