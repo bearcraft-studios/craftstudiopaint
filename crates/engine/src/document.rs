@@ -1130,6 +1130,16 @@ impl Document {
 }
 
 impl Document {
+    /// The layer a clipped layer `id` sits on: the nearest under it in its folder without the
+    /// clip flag.
+    pub fn clip_base(&self, id: LayerId) -> Option<&Layer> {
+        let mut at = self.below(id)?;
+        while at.clip {
+            at = self.below(at.id)?;
+        }
+        Some(at)
+    }
+
     /// The layer under `id` in its folder (none at the bottom).
     pub fn below(&self, id: LayerId) -> Option<&Layer> {
         let p = self.place(id)?;

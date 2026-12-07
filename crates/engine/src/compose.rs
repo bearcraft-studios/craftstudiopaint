@@ -942,6 +942,8 @@ mod tests {
         let stripe = doc.add_layer();
         fill_rect(&mut doc.layer_mut(stripe).unwrap().pixels, IRect::new(0, 30, 64, 34), [0, 0, 255, 255]);
         doc.layer_mut(stripe).unwrap().clip = true;
+        assert_eq!(doc.clip_base(stripe).map(|l| l.id), Some(c));
+        assert_eq!(doc.clip_base(c).map(|l| l.id), Some(base));
         for x in [2, 12, 40, 60] {
             let p = pixel(&doc, x, 31);
             assert!(p[0] < 0.01 && p[1] < 0.01 && p[2] > 0.99, "{x}: {p:?}");
