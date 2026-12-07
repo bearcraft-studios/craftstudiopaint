@@ -5,15 +5,19 @@
 //! - **Gaussian blur**: a gaussian of σ = 0.3 × the strength (at least 0.6).
 //! - **Motion blur**: an even (or a tapering) smear along a direction, 5 × the strength pixels long,
 //!   centred on the pixel or behind or ahead of it.
-//! - **Radial blur**: a smear along the line to the canvas's middle, longer with the distance from
-//!   it.
-//! - **Sharpen**: each pixel pushed away from its four neighbours' mean (by a quarter of the
-//!   difference times 4, or 0.8 of it for **sharpen more**), rounded down.
+//! - **Radial blur**: a smear along the line to the canvas's middle, 0.018 × the strength × the
+//!   distance from it long.
+//! - **Sharpen**: each pixel's colour pushed away from its drawn neighbours' (by a quarter of the
+//!   difference from each, or 0.8 of it for **sharpen more**), rounded down; clear neighbours and
+//!   those off the picture lend no colour.
 //! - **Unsharp mask**: each channel pushed from its gaussian blur (σ = 0.3 × the radius) by the
-//!   strength / 100, only where it differs from the blur by more than the threshold (fitted to
-//!   the measured pixels within a level).
-//! - **Adjust line width**: the drawn pixels grown or thinned by half the scale (rounded up) on
-//!   every side, hard edged, new pixels taking the colour of the drawing next to them.
+//!   strength / 100 (the push cut to whole levels), only where it differs from the blur by more
+//!   than the threshold (fitted to the measured pixels within a level).
+//! - **Adjust line width**: the drawn pixels grown or thinned by half the scale (rounded half up)
+//!   on every side, hard edged, new pixels taking the colour of the drawing next to them.
+//! - **Mosaic**: blocks the whole part of the size across, each the plain mean of its pixels'
+//!   colours (a clear pixel counting as white) and opacities, rounded down.
+//! - **Perlin noise**: octaves of gradient noise, their sum divided by the sum of their gains.
 //!
 //! Filters work on premultiplied pixels; inside a selection the change goes only as far as each
 //! pixel is selected. Off the picture's edges the edge pixels repeat.
@@ -34,19 +38,19 @@ pub enum Direction {
 pub enum Filter {
     Blur,
     BlurStrong,
-    /// Strength 0..200.
+    /// Strength 0..200 (0 to 2 alike).
     Gaussian {
         strength: f32,
     },
-    /// Strength, angle in degrees (clockwise on the screen), which way, and whether the smear
-    /// tapers (Smooth) rather than being even (Box).
+    /// Strength (1..100), angle in degrees (clockwise on the screen), which way, and whether the
+    /// smear tapers (Smooth) rather than being even (Box).
     Motion {
         strength: f32,
         angle: f32,
         direction: Direction,
         smooth: bool,
     },
-    /// Strength, which way (towards or away from the middle), tapering.
+    /// Strength (1..20), which way (towards or away from the middle), tapering.
     Radial {
         strength: f32,
         direction: Direction,
@@ -60,21 +64,22 @@ pub enum Filter {
         strength: f32,
         threshold: f32,
     },
-    /// Thicken (else thin) by `scale` pixels across; `at_least_one` keeps every line at least a
-    /// pixel wide.
+    /// Thicken (else thin) by `scale` (1..20) pixels across; `at_least_one` keeps every line at
+    /// least a pixel wide.
     LineWidth {
         thicken: bool,
         scale: f32,
         at_least_one: bool,
     },
-    /// Blocks `size` pixels across and down from the top left corner, each the mean of its pixels.
+    /// Blocks the whole part of `size` (0.2..280) pixels across and down from the top left corner,
+    /// each the mean of its pixels.
     Mosaic {
         size: f32,
     },
     /// Opaque grey clouds over the whole layer, whatever was on it: `repeat` layers of gradient
-    /// noise (1..10), the first with cells `scale` pixels across (1..1000), each next one half as
-    /// wide and `attenuation` (0..1) as strong, `amplitude` (0..10) about the middle grey, moved
-    /// by `offset` pixels.
+    /// noise (1..8), the first with cells `scale` pixels across (1..500), each next one half as
+    /// wide and `attenuation` (0..1) as strong, their sum over the sum of their strengths,
+    /// `amplitude` (0..2) about the middle grey, moved by `offset` pixels (-1000..1000).
     Perlin {
         scale: f32,
         amplitude: f32,
@@ -115,13 +120,13 @@ impl Filter {
             Filter::BlurStrong => img.kernel(&[1, 2, 2, 2, 1], 8),
             Filter::Gaussian { strength } => img.gaussian((0.3 * strength.clamp(0.0, 200.0)).max(0.6)),
             Filter::Motion { strength, angle, direction, smooth } => {
-                let len = 5.0 * strength.clamp(0.0, 1000.0);
+                let len = 5.0 * strength.clamp(1.0, 100.0);
                 let a = angle.to_radians();
                 img.smear(*direction, *smooth, |_, _| (a.cos() * len, a.sin() * len))
             }
             Filter::Radial { strength, direction, smooth } => {
                 let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-                let k = strength.clamp(0.0, 100.0) / 50.0;
+                let k = RADIAL_PER_STRENGTH * strength.clamp(1.0, 20.0);
                 img.smear(*direction, *smooth, |x, y| ((x - cx) * k, (y - cy) * k))
             }
             Filter::Sharpen => img.sharpen(0.25),
@@ -132,15 +137,15 @@ impl Filter {
                 threshold.clamp(0.0, 255.0),
             ),
             Filter::LineWidth { thicken, scale, at_least_one } => {
-                img.line_width(*thicken, (scale.clamp(0.0, 100.0) / 2.0).ceil() as usize, *at_least_one)
+                img.line_width(*thicken, line_width_steps(*scale), *at_least_one)
             }
-            Filter::Mosaic { size } => img.mosaic(size.clamp(1.0, 1000.0).round() as usize),
+            Filter::Mosaic { size } => img.mosaic(size.clamp(0.2, 280.0).floor() as usize),
             Filter::Perlin { scale, amplitude, attenuation, repeat, offset } => img.perlin(
-                scale.clamp(1.0, 1000.0),
-                amplitude.clamp(0.0, 10.0),
+                scale.clamp(1.0, 500.0),
+                amplitude.clamp(0.0, 2.0),
                 attenuation.clamp(0.0, 1.0),
-                repeat.clamp(1.0, 10.0).round() as u32,
-                *offset,
+                repeat.clamp(1.0, 8.0).round() as u32,
+                (offset.0.clamp(-1000.0, 1000.0), offset.1.clamp(-1000.0, 1000.0)),
             ),
         };
         let mut r = src.clone();
@@ -168,6 +173,24 @@ impl Filter {
         r.drop_clear_tiles();
         r
     }
+}
+
+/// How long a radial blur's smear is per strength, as a share of the pixel's distance from the
+/// centre.
+pub const RADIAL_PER_STRENGTH: f32 = 0.018;
+
+/// The steps Adjust line width grows or thins by: half the scale (1..20), rounded half up.
+pub fn line_width_steps(scale: f32) -> usize {
+    (scale.clamp(1.0, 20.0) * 0.5 + 0.5).floor() as usize
+}
+
+/// A premultiplied pixel's straight colour, 0..255 each; white for a clear one.
+fn straight(p: &[u8]) -> [f32; 3] {
+    let a = f32::from(p.get(3).copied().unwrap_or(0));
+    if a <= 0.0 {
+        return [255.0; 3];
+    }
+    [0, 1, 2].map(|c| (f32::from(p.get(c).copied().unwrap_or(0)) * 255.0 / a).round().min(255.0))
 }
 
 /// The ways a cell's corner can lean (unit lengths).
@@ -215,8 +238,9 @@ impl Image {
         f32::from(self.px.get((y * self.w + x) * 4 + c).copied().unwrap_or(0))
     }
 
-    /// Blocks `size` pixels across and down from the top left corner, each the mean of its pixels
-    /// (premultiplied, so a clear pixel adds no colour; a block cut by the edge is of what is there).
+    /// Blocks `size` pixels across and down from the top left corner, each the plain mean of its
+    /// pixels' straight colours (a clear pixel counting as white) and of their opacities, rounded
+    /// down; a block cut by the edge is of what is there.
     fn mosaic(&self, size: usize) -> Vec<u8> {
         let mut out = self.px.clone();
         if size < 2 {
@@ -229,13 +253,17 @@ impl Image {
                 for y in top..bottom {
                     let row = self.px.get((y * self.w + left) * 4..(y * self.w + right) * 4).unwrap_or(&[]);
                     for p in row.as_chunks::<4>().0 {
-                        for (s, v) in sum.iter_mut().zip(p) {
-                            *s += u64::from(*v);
+                        let colour = straight(p);
+                        for (s, v) in sum.iter_mut().zip(colour) {
+                            *s += v as u64;
                         }
+                        sum[3] += u64::from(p[3]);
                     }
                 }
                 let n = (((right - left) * (bottom - top)) as u64).max(1);
-                let mean = sum.map(|s| ((s + n / 2) / n) as u8);
+                let [r, g, b, a] = sum.map(|s| (s / n).min(255) as u8);
+                let pm = |v: u8| (f32::from(v) * f32::from(a) / 255.0).round() as u8;
+                let mean = [pm(r), pm(g), pm(b), a];
                 for y in top..bottom {
                     if let Some(row) = out.get_mut((y * self.w + left) * 4..(y * self.w + right) * 4) {
                         for p in row.as_chunks_mut::<4>().0 {
@@ -249,21 +277,24 @@ impl Image {
     }
 
     /// Opaque greys over the whole picture: `repeat` layers of gradient noise, the first with cells
-    /// `scale` pixels across, each next one half as wide and `attenuation` as strong, `amplitude`
-    /// about the middle grey, moved by `offset` pixels.
+    /// `scale` pixels across, each next one half as wide and `attenuation` as strong, their sum
+    /// over the sum of their strengths, `amplitude` about the middle grey (rounded down), moved by
+    /// `offset` pixels.
     fn perlin(&self, scale: f32, amplitude: f32, attenuation: f32, repeat: u32, offset: (f32, f32)) -> Vec<u8> {
         let mut out = vec![255u8; self.w * self.h * 4];
         for y in 0..self.h {
             for x in 0..self.w {
                 let (mut at_x, mut at_y) = ((x as f32 + offset.0) / scale, (y as f32 + offset.1) / scale);
-                let (mut sum, mut gain) = (0.0f32, 1.0f32);
+                let (mut sum, mut gain, mut gains) = (0.0f32, 1.0f32, 0.0f32);
                 for layer in 0..repeat {
                     sum += gain * gradient_noise(at_x, at_y, layer);
+                    gains += gain;
                     gain *= attenuation;
                     at_x *= 2.0;
                     at_y *= 2.0;
                 }
-                let grey = ((0.5 + 0.5 * amplitude * sum) * 255.0).round().clamp(0.0, 255.0) as u8;
+                let v = amplitude * sum / gains.max(1e-6);
+                let grey = ((0.5 * v + 0.5) * 255.0).floor().clamp(0.0, 255.0) as u8;
                 let i = (y * self.w + x) * 4;
                 if let Some(p) = out.get_mut(i..i + 3) {
                     p.fill(grey);
@@ -336,7 +367,7 @@ impl Image {
                 let v = f32::from(*o);
                 let d = v - b;
                 if d.abs() > threshold {
-                    *o = (v + amount * d).round().clamp(0.0, 255.0) as u8;
+                    *o = (v + (amount * d).trunc()).clamp(0.0, 255.0) as u8;
                 }
             }
         }
@@ -437,18 +468,46 @@ impl Image {
         out
     }
 
-    /// Each pixel pushed from its four neighbours by `k` × (4 × it − their sum), rounded down.
+    /// Each pixel's straight colour pushed from its drawn neighbours' by `k` × (it × their count −
+    /// their sum), rounded down: clear neighbours and those off the picture lend nothing. The
+    /// opacity is pushed from all four neighbours' alike (the edge pixels repeating).
     fn sharpen(&self, k: f32) -> Vec<u8> {
+        let (w, h) = (self.w as isize, self.h as isize);
         let mut out = vec![0u8; self.w * self.h * 4];
-        for y in 0..self.h as isize {
-            for x in 0..self.w as isize {
-                for c in 0..4 {
-                    let v = self.at(x, y, c);
-                    let n = self.at(x - 1, y, c) + self.at(x + 1, y, c) + self.at(x, y - 1, c) + self.at(x, y + 1, c);
-                    let r = (v + k * (4.0 * v - n)).floor().clamp(0.0, 255.0);
-                    if let Some(o) = out.get_mut((y as usize * self.w + x as usize) * 4 + c) {
-                        *o = r as u8;
+        let pixel = |x: isize, y: isize| {
+            let i = (y as usize * self.w + x as usize) * 4;
+            self.px.get(i..i + 4).unwrap_or(&[0; 4])
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let a = self.at(x, y, 3);
+                let around = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)];
+                let na: f32 = around.iter().map(|(nx, ny)| self.at(*nx, *ny, 3)).sum();
+                let alpha = (a + k * (4.0 * a - na)).floor().clamp(0.0, 255.0);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let here = straight(pixel(x, y));
+                let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+                for (nx, ny) in around {
+                    if nx < 0 || ny < 0 || nx >= w || ny >= h || pixel(nx, ny).get(3).is_none_or(|a| *a == 0) {
+                        continue;
                     }
+                    for (s, v) in sum.iter_mut().zip(straight(pixel(nx, ny))) {
+                        *s += v;
+                    }
+                    n += 1.0;
+                }
+                let i = (y as usize * self.w + x as usize) * 4;
+                for c in 0..3 {
+                    let (v, s) = (here.get(c).copied().unwrap_or(0.0), sum.get(c).copied().unwrap_or(0.0));
+                    let colour = (v * (1.0 + k * n) - k * s).floor().clamp(0.0, 255.0);
+                    if let Some(o) = out.get_mut(i + c) {
+                        *o = (colour * alpha / 255.0).round() as u8;
+                    }
+                }
+                if let Some(o) = out.get_mut(i + 3) {
+                    *o = alpha as u8;
                 }
             }
         }
@@ -509,42 +568,46 @@ impl Image {
 
 const NEIGHBOURS: [(isize, isize); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
 
-/// One pass of a float kernel across (`across`) or down a plane, edges repeating.
+/// One pass of a float kernel across (`across`) or down a plane; at the picture's edges the
+/// kernel is cut there and the rest weighed whole again.
 fn convolve(p: &[f32], w: usize, h: usize, k: &[f32], across: bool) -> Vec<f32> {
     let r = (k.len() / 2) as isize;
     let mut out = vec![0.0; w * h];
     for y in 0..h {
         for x in 0..w {
-            let mut s = 0.0;
+            let (mut s, mut used) = (0.0, 0.0);
             for (i, kv) in k.iter().enumerate() {
                 let d = i as isize - r;
-                let (sx, sy) = if across {
-                    ((x as isize + d).clamp(0, w as isize - 1) as usize, y)
-                } else {
-                    (x, (y as isize + d).clamp(0, h as isize - 1) as usize)
-                };
-                s += kv * p.get(sy * w + sx).copied().unwrap_or(0.0);
+                let (sx, sy) = if across { (x as isize + d, y as isize) } else { (x as isize, y as isize + d) };
+                if sx < 0 || sy < 0 || sx >= w as isize || sy >= h as isize {
+                    continue;
+                }
+                s += kv * p.get(sy as usize * w + sx as usize).copied().unwrap_or(0.0);
+                used += kv;
             }
             if let Some(o) = out.get_mut(y * w + x) {
-                *o = s;
+                *o = if used > 0.0 { s / used } else { 0.0 };
             }
         }
     }
     out
 }
 
-/// One box blur pass of radius `r` across or down a plane (a running sum), edges repeating.
+/// One box blur pass of radius `r` across or down a plane (a running sum); at the picture's
+/// edges the mean of the pixels the box still covers.
 fn box_pass(p: &[f32], w: usize, h: usize, r: usize, across: bool) -> Vec<f32> {
     let mut out = vec![0.0; w * h];
     let (len, lines) = if across { (w, h) } else { (h, w) };
     let idx = |line: usize, i: usize| if across { line * w + i } else { i * w + line };
-    let n = (2 * r + 1) as f32;
     for line in 0..lines {
-        let get = |i: isize| p.get(idx(line, i.clamp(0, len as isize - 1) as usize)).copied().unwrap_or(0.0);
+        let get = |i: isize| {
+            if i < 0 || i >= len as isize { 0.0 } else { p.get(idx(line, i as usize)).copied().unwrap_or(0.0) }
+        };
         let mut s: f32 = (-(r as isize)..=r as isize).map(get).sum();
         for i in 0..len {
+            let (lo, hi) = (i.saturating_sub(r), (i + r).min(len - 1));
             if let Some(o) = out.get_mut(idx(line, i)) {
-                *o = s / n;
+                *o = s / (hi - lo + 1) as f32;
             }
             s += get(i as isize + r as isize + 1) - get(i as isize - r as isize);
         }
@@ -633,6 +696,29 @@ mod tests {
         // big ones by box passes keep the total and spread wide
         let big = Filter::Gaussian { strength: 60.0 }.apply(&probe(), None);
         assert!(big.pixel(23, 15)[0] > 100 && big.pixel(23, 15)[0] < 160);
+        // at the picture's edge the kernel is cut and the rest weighed whole: a white first
+        // column on black keeps only the share its own weights give it (not the edge repeated)
+        let mut r = Raster::new(16, 4);
+        for y in 0..4 {
+            for x in 0..16 {
+                r.set_pixel(x, y, if x == 0 { [255; 4] } else { [0, 0, 0, 255] });
+            }
+        }
+        let k: Vec<f32> = (0..=6).map(|i: i32| (-(i * i) as f32 / (2.0 * 1.8 * 1.8)).exp()).collect();
+        let own = k[0] / k.iter().sum::<f32>();
+        let edge = f32::from(Filter::Gaussian { strength: 6.0 }.apply(&r, None).pixel(0, 2)[0]);
+        assert!((edge - 255.0 * own).abs() <= 1.5, "{edge} vs {}", 255.0 * own);
+        // a flat picture stays flat to its edges, small or big blur
+        let mut flat = Raster::new(30, 20);
+        for y in 0..20 {
+            for x in 0..30 {
+                flat.set_pixel(x, y, [90, 90, 90, 255]);
+            }
+        }
+        for strength in [3.0, 60.0] {
+            let f = Filter::Gaussian { strength }.apply(&flat, None);
+            assert_eq!((f.pixel(0, 0), f.pixel(29, 19)), ([90, 90, 90, 255], [90, 90, 90, 255]));
+        }
     }
 
     #[test]
@@ -652,6 +738,23 @@ mod tests {
     }
 
     #[test]
+    fn a_radial_blur_smears_0_018_of_the_distance_per_strength() {
+        // one white pixel 100 px right of the middle of a 300 px row: at strength 20 the pixels
+        // whose 0.36 × distance smear reaches it light, about 36 px of them
+        let mut r = Raster::new(300, 1);
+        for x in 0..300 {
+            r.set_pixel(x, 0, if x == 250 { [255; 4] } else { [0, 0, 0, 255] });
+        }
+        let out = Filter::Radial { strength: 20.0, direction: Direction::Both, smooth: false }.apply(&r, None);
+        let lit: Vec<u32> = (0..300).filter(|x| out.pixel(*x, 0)[0] > 0).collect();
+        let (first, last) = (lit.first().copied().unwrap(), lit.last().copied().unwrap());
+        assert!((233..=236).contains(&first) && (270..=274).contains(&last), "{first}..{last}");
+        // strength stays within 1..20
+        let over = Filter::Radial { strength: 100.0, direction: Direction::Both, smooth: false }.apply(&r, None);
+        assert_eq!(over, out);
+    }
+
+    #[test]
     fn sharpen_as_measured() {
         let mut r = Raster::new(8, 3);
         for y in 0..3 {
@@ -662,6 +765,29 @@ mod tests {
         }
         assert_eq!(row(&Filter::Sharpen.apply(&r, None), 1, 2..6), [128, 144, 48, 64]);
         assert_eq!(row(&Filter::SharpenMore.apply(&r, None), 1, 2..6), [128, 179, 12, 64]);
+    }
+
+    #[test]
+    fn sharpen_takes_no_colour_from_clear_pixels() {
+        // an opaque grey band on a clear layer, its edge pixels half clear: no light rim, the
+        // half-clear edge as opaque as it was
+        let mut r = Raster::new(12, 3);
+        for y in 0..3 {
+            r.set_pixel(3, y, [64, 64, 64, 128]);
+            for x in 4..8 {
+                r.set_pixel(x, y, [128, 128, 128, 255]);
+            }
+            r.set_pixel(8, y, [64, 64, 64, 128]);
+        }
+        for f in [Filter::Sharpen, Filter::SharpenMore] {
+            let out = f.apply(&r, None);
+            assert_eq!(out.pixel(5, 1), [128, 128, 128, 255]);
+            assert_eq!(out.pixel(4, 1)[3], 255);
+            assert_eq!(out.pixel(1, 1), [0; 4]);
+        }
+        let out = Filter::Sharpen.apply(&r, None);
+        assert_eq!(out.pixel(3, 1), [64, 64, 64, 128]);
+        assert_eq!(out.pixel(4, 1), [128, 128, 128, 255]);
     }
 
     #[test]
@@ -684,6 +810,10 @@ mod tests {
         assert_eq!(thick(2.0).pixel(9, 5), [200, 20, 20, 255]);
         assert_eq!(span(&thin(1.0)), (Some(11), Some(18)));
         assert_eq!(span(&thin(5.0)), (Some(13), Some(16)));
+        // half the scale rounded half up: 2.2 a pixel, 3 two
+        assert_eq!(span(&thick(2.2)), (Some(9), Some(20)));
+        assert_eq!(span(&thick(3.0)), (Some(8), Some(21)));
+        assert_eq!([0.0, 1.0, 2.9, 3.0, 20.0, 99.0].map(line_width_steps), [1, 1, 1, 2, 10, 10]);
         // an opaque picture doesn't change
         assert_eq!(Filter::LineWidth { thicken: true, scale: 4.0, at_least_one: false }.apply(&probe(), None), probe());
     }
@@ -708,13 +838,21 @@ mod tests {
         // a pixel a block changes nothing; a block past the picture is its whole mean (35)
         assert_eq!(row(&Filter::Mosaic { size: 1.0 }.apply(&r, None), 2, 0..8), row(&r, 2, 0..8));
         assert_eq!(row(&Filter::Mosaic { size: 1000.0 }.apply(&r, None), 2, 0..8), [35; 8]);
-        // half the block clear: half as opaque, its colour kept (a premultiplied mean)
+        // the whole part of the size: 3.9 makes blocks of 3
+        assert_eq!(row(&Filter::Mosaic { size: 3.9 }.apply(&r, None), 1, 0..8), [10, 10, 10, 40, 40, 40, 65, 65]);
+        // one opaque red and one clear pixel: the clear one counts as white, means rounded down
+        // (255, 127, 127 at 127)
+        let mut r = Raster::new(2, 1);
+        r.set_pixel(0, 0, [255, 0, 0, 255]);
+        let m = Filter::Mosaic { size: 2.0 }.apply(&r, None);
+        assert_eq!(m.pixel(0, 0), [127, 63, 63, 127]);
+        assert_eq!(m.pixel(1, 0), [127, 63, 63, 127]);
+        // half the block clear: half as opaque, the white mixed in
         let mut r = Raster::new(2, 2);
         r.set_pixel(0, 0, [200, 0, 0, 255]);
         r.set_pixel(0, 1, [200, 0, 0, 255]);
         let m = Filter::Mosaic { size: 2.0 }.apply(&r, None);
-        assert_eq!(m.pixel(1, 1), [100, 0, 0, 128]);
-        assert_eq!(m.pixel(0, 0), [100, 0, 0, 128]);
+        assert_eq!(m.pixel(1, 1), [113, 63, 63, 127]);
         assert_eq!(Filter::Mosaic { size: 2.0 }.name(), "Mosaic");
     }
 
@@ -730,9 +868,9 @@ mod tests {
             (0..96).flat_map(|y| (0..128).map(move |x| (x, y))).map(|(x, y)| one.pixel(x, y)).collect();
         assert_eq!(all.len(), 128 * 96);
         assert!(all.iter().all(|p| p[3] == 255 && p[0] == p[1] && p[1] == p[2]));
-        // the cells' corners are the middle grey, whatever the finer layers add
+        // the cells' corners are the middle grey (rounded down), whatever the finer layers add
         for (x, y) in [(0, 0), (32, 0), (64, 32), (96, 64)] {
-            assert_eq!((one.pixel(x, y)[0], four.pixel(x, y)[0]), (128, 128));
+            assert_eq!((one.pixel(x, y)[0], four.pixel(x, y)[0]), (127, 127));
         }
         // between them it swings both ways, by small steps (noise a pixel wide steps by up to 255)
         let (low, high) = all.iter().fold((255u8, 0u8), |(l, h), p| (l.min(p[0]), h.max(p[0])));
@@ -746,7 +884,18 @@ mod tests {
             .unwrap_or(255);
         assert!(step <= 36, "{step}");
         // no amplitude: the middle grey everywhere
-        assert!(row(&noise(0.0, 0.5, 4.0, (0.0, 0.0)), 7, 0..128).iter().all(|g| *g == 128));
+        assert!(row(&noise(0.0, 0.5, 4.0, (0.0, 0.0)), 7, 0..128).iter().all(|g| *g == 127));
+        // the layers' sum over the sum of their strengths: two even layers are their mean
+        let even = noise(1.0, 1.0, 2.0, (0.0, 0.0));
+        for (x, y) in [(5, 7), (20, 40), (77, 13), (100, 90), (51, 66)] {
+            let (u, v) = (x as f32 / 32.0, y as f32 / 32.0);
+            let mean = (gradient_noise(u, v, 0) + gradient_noise(2.0 * u, 2.0 * v, 1)) / 2.0;
+            let want = ((0.5 * mean + 0.5) * 255.0).floor();
+            assert!((f32::from(even.pixel(x, y)[0]) - want).abs() <= 1.0, "{x}, {y}");
+        }
+        // many even layers never push past the first's swing
+        let many = noise(1.0, 1.0, 8.0, (0.0, 0.0));
+        assert!((0..96).all(|y| row(&many, y, 0..128).iter().all(|g| (1..255).contains(g))));
         // the finer layers change the picture; attenuated to nothing they leave the first alone
         assert_ne!(row(&four, 5, 0..128), row(&one, 5, 0..128));
         assert_eq!(row(&noise(1.0, 0.0, 4.0, (0.0, 0.0)), 5, 0..128), row(&one, 5, 0..128));

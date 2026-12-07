@@ -146,9 +146,9 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     const POSTER: [Number; 1] = [num("Levels(N):", 2.0, 20.0, 8.0, 0)];
     const BIN: [Number; 1] = [num("Threshold(A):", 1.0, 255.0, 127.0, 0)];
     const GAUSS: [Number; 1] = [num("Strength:", 0.0, 200.0, 6.0, 2)];
-    const MOTION: [Number; 2] = [num("Strength:", 0.0, 100.0, 10.0, 2), num("Angle(D):", -180.0, 180.0, 0.0, 0)];
-    const RADIAL: [Number; 1] = [num("Strength:", 0.0, 100.0, 5.0, 2)];
-    const WIDTH: [Number; 1] = [num("Scale(V):", 0.0, 100.0, 2.0, 2)];
+    const MOTION: [Number; 2] = [num("Strength:", 1.0, 100.0, 10.0, 2), num("Angle(D):", -180.0, 180.0, 0.0, 0)];
+    const RADIAL: [Number; 1] = [num("Strength:", 1.0, 20.0, 5.0, 2)];
+    const WIDTH: [Number; 1] = [num("Scale(V):", 1.0, 20.0, 2.0, 2)];
     const MAP: [Number; 1] = [num("Position:", 0.0, 100.0, 0.0, 0)];
     // measured: each 0 … 255, 0 at first
     const UNSHARP: [Number; 3] = [
@@ -158,17 +158,17 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     ];
     // measured: Intensity 100
     const MATCH: [Number; 1] = [num("Intensity:", 0.0, 100.0, 100.0, 0)];
-    // ours (not measured): the blocks' side in pixels
-    const MOSAIC: [Number; 1] = [num("Block size:", 1.0, 1000.0, 20.0, 0)];
-    // ours (not measured): the widest cells' side in pixels, the swing about the middle grey, how
-    // much of it each finer layer keeps, the layers, the clouds moved in pixels
+    // the blocks' side in pixels, its whole part used
+    const MOSAIC: [Number; 1] = [num("Block size:", 0.2, 280.0, 14.1, 1)];
+    // the widest cells' side in pixels, the swing about the middle grey, how much of it each finer
+    // layer keeps, the layers, the clouds moved in pixels
     const PERLIN: [Number; 6] = [
-        num("Scale:", 1.0, 1000.0, 100.0, 2),
-        num("Amplitude:", 0.0, 10.0, 1.0, 2),
-        num("Attenuation:", 0.0, 1.0, 0.5, 2),
-        num("Repeat:", 1.0, 10.0, 4.0, 0),
-        num("Offset X:", 0.0, 1000.0, 0.0, 0),
-        num("Offset Y:", 0.0, 1000.0, 0.0, 0),
+        num("Scale:", 1.0, 500.0, 50.0, 2),
+        num("Amplitude:", 0.0, 2.0, 1.0, 2),
+        num("Attenuation:", 0.0, 1.0, 0.4, 2),
+        num("Repeat:", 1.0, 8.0, 4.0, 0),
+        num("Offset X:", -1000.0, 1000.0, 0.0, 0),
+        num("Offset Y:", -1000.0, 1000.0, 0.0, 0),
     ];
     match kind {
         AdjustKind::ColorMatch => &MATCH,
@@ -1392,18 +1392,23 @@ mod tests {
         );
         let g = AdjustDialog::new(AdjustKind::Gaussian, (0.0, 0.0), None);
         assert_eq!(g.field(0), "6.00");
-        // the mosaic's one number: blocks of 20 px at first, 1 to 1000, in the filters' dialog
+        // the mosaic's one number: blocks of 14.1 px at first, 0.2 to 280, in the filters' dialog
         let mut m = AdjustDialog::new(AdjustKind::Mosaic, (0.0, 0.0), None);
         assert_eq!((AdjustKind::Mosaic.title(), AdjustKind::Mosaic.has_dialog()), ("Mosaic", true));
         assert_eq!(
             numbers(AdjustKind::Mosaic).iter().map(|n| (n.label, n.min, n.max)).collect::<Vec<_>>(),
-            [("Block size:", 1.0, 1000.0)]
+            [("Block size:", 0.2, 280.0)]
         );
-        assert_eq!(m.field(0), "20");
-        assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 20.0 }));
+        assert_eq!(m.field(0), "14.1");
+        assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 14.1 }));
         m.set(0, 5000.0);
-        assert_eq!(m.field(0), "1000");
-        assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 1000.0 }));
+        assert_eq!(m.field(0), "280.0");
+        assert_eq!(m.change(), Change::Filter(Filter::Mosaic { size: 280.0 }));
+        // the blurs' and line width's strengths
+        let ranges = |k: AdjustKind| numbers(k).iter().map(|n| (n.min, n.max, n.start)).collect::<Vec<_>>();
+        assert_eq!(ranges(AdjustKind::Motion), [(1.0, 100.0, 10.0), (-180.0, 180.0, 0.0)]);
+        assert_eq!(ranges(AdjustKind::Radial), [(1.0, 20.0, 5.0)]);
+        assert_eq!(ranges(AdjustKind::LineWidth), [(1.0, 20.0, 2.0)]);
         assert_eq!(AdjustKind::Mosaic.size(), AdjustKind::Gaussian.size());
         // the Perlin noise's six numbers, a row each
         let mut clouds = AdjustDialog::new(AdjustKind::PerlinNoise, (0.0, 0.0), None);
@@ -1411,28 +1416,28 @@ mod tests {
         assert_eq!(
             numbers(AdjustKind::PerlinNoise).iter().map(|n| (n.label, n.min, n.max)).collect::<Vec<_>>(),
             [
-                ("Scale:", 1.0, 1000.0),
-                ("Amplitude:", 0.0, 10.0),
+                ("Scale:", 1.0, 500.0),
+                ("Amplitude:", 0.0, 2.0),
                 ("Attenuation:", 0.0, 1.0),
-                ("Repeat:", 1.0, 10.0),
-                ("Offset X:", 0.0, 1000.0),
-                ("Offset Y:", 0.0, 1000.0)
+                ("Repeat:", 1.0, 8.0),
+                ("Offset X:", -1000.0, 1000.0),
+                ("Offset Y:", -1000.0, 1000.0)
             ]
         );
-        assert_eq!((0..6).map(|i| clouds.field(i)).collect::<Vec<_>>(), ["100.00", "1.00", "0.50", "4", "0", "0"]);
+        assert_eq!((0..6).map(|i| clouds.field(i)).collect::<Vec<_>>(), ["50.00", "1.00", "0.40", "4", "0", "0"]);
         let perlin = |repeat: f32, down: f32| {
             Change::Filter(Filter::Perlin {
-                scale: 100.0,
+                scale: 50.0,
                 amplitude: 1.0,
-                attenuation: 0.5,
+                attenuation: 0.4,
                 repeat,
                 offset: (0.0, down),
             })
         };
         assert_eq!(clouds.change(), perlin(4.0, 0.0));
         clouds.set(3, 99.0);
-        clouds.set(5, 250.0);
-        assert_eq!(clouds.change(), perlin(10.0, 250.0));
+        clouds.set(5, -250.0);
+        assert_eq!(clouds.change(), perlin(8.0, -250.0));
         assert_eq!(AdjustKind::PerlinNoise.size(), (906.0 / 1.5, 559.0 / 1.5));
         let p = AdjustDialog::new(AdjustKind::Posterize, (0.0, 0.0), None);
         assert_eq!(p.field(0), "8");
