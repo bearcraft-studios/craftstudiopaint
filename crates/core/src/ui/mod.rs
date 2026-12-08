@@ -315,6 +315,9 @@ pub(crate) const COLOUR_SET_MENU: u8 = 107;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 
+/// The window's size until the app first tells it.
+const NO_WINDOW: (f32, f32) = (1.0, 1.0);
+
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
 
@@ -568,7 +571,7 @@ impl Ui {
             system_clipboard: false,
             area: R::new(0.0, 0.0, 1.0, 1.0),
             density: 1.0,
-            window: (1.0, 1.0),
+            window: NO_WINDOW,
             insets: [0.0; 4],
             edge: edge::EdgeKeyboard::default(),
             desktop,
@@ -806,10 +809,23 @@ impl Ui {
         if (app, window, insets) == (self.app_density, self.window, self.insets) {
             return;
         }
+        // measured on the tablet: turned (or resized), the canvas keeps its zoom and the point in
+        // the middle of the canvas window stays there; the first size fits it
+        let turned = !self.desktop && self.window != NO_WINDOW && window != self.window;
         self.app_density = app;
         self.window = window;
         self.insets = insets;
-        self.lay_out_again(e);
+        if turned {
+            // an open menu hung from where its title or button was (ours: closed)
+            self.menu = None;
+            self.density = self.app_density * self.zoom();
+            self.area = self.interface_area();
+            e.set_fit_margin(self.fit_margin());
+            e.set_viewport_keeping_view(self.viewport());
+            self.bump();
+        } else {
+            self.lay_out_again(e);
+        }
     }
 
     /// The gap kept round a fitted canvas, in units: the desktop's measured one; the tablet app's
@@ -943,6 +959,12 @@ impl Ui {
     /// The canvas window's rectangle, units.
     pub fn canvas_rect(&self) -> R {
         self.layout_frame().canvas
+    }
+
+    /// How far dialogs stand above the middle of the area: the desktop's half its window's title bar,
+    /// the tablet app's none (measured: centred in the app's area).
+    pub(crate) fn dialog_lift(&self) -> f32 {
+        if self.desktop { dialog::DIALOG_LIFT } else { 0.0 }
     }
 
     /// The window's parts as they stand (the tab bar while several documents are open).
@@ -2322,9 +2344,10 @@ impl Ui {
             }
             Action::PreviewZoom(k) => {
                 let doc = e.document();
+                let lift = self.dialog_lift();
                 if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
                     let picture = p.settings.options.out_size(doc.width, doc.height, doc.dpi);
-                    let view = batch::preview_view(Dialog::ExportPreview(p.clone()).rect_in(self.area));
+                    let view = batch::preview_view(Dialog::ExportPreview(p.clone()).rect_in(self.area, lift));
                     let now = batch::preview_zoom(p, view, picture, self.density);
                     p.zoom = match k {
                         0 => Some((now / 1.25).max(0.01)),
@@ -4197,12 +4220,12 @@ impl Ui {
                 }
             }
             SliderId::Adjust(id) => {
-                let area = self.area;
+                let (area, lift) = (self.area, self.dialog_lift());
                 let (x, y) = (r.x + tx * r.w, r.y + ty * r.h);
                 if let Some(Dialog::Adjust(a)) = self.dialog.as_mut() {
                     let (t, u) = if (adjust::WEDGE..adjust::CURVE).contains(&id) {
                         // the level wedges along the histogram's width
-                        let hb = adjust::AdjustDialog::histogram_track(a.rect(area));
+                        let hb = adjust::AdjustDialog::histogram_track(a.rect(area, lift));
                         (if hb.w > 0.0 { (x - hb.x) / hb.w } else { 0.0 }, 0.0)
                     } else {
                         // the hit is the track (or graph) widened by 4 units each side

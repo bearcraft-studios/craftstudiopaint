@@ -746,7 +746,8 @@ impl VectorConversion {
 const VECTOR_AA_NAMES: [&str; 4] = ["None", "Weak", "Middle", "Strong"];
 const VECTOR_AA_LIST: u8 = 113;
 
-/// How far dialogs stand above the middle of the area: half the window's title bar (measured).
+/// How far the desktop's dialogs stand above the middle of the area: half the window's title bar
+/// (measured). The tablet app's stand in the middle (measured: no lift).
 pub(super) const DIALOG_LIFT: f32 = 18.0 / 1.5;
 
 const CONVERT_KINDS: [&str; 3] = ["Raster layer", "Vector layer", "Image material layer"];
@@ -1732,18 +1733,19 @@ impl Dialog {
         }
     }
 
-    /// Where the dialog stands in `area`: centred on the window with its title bar (measured: 18 px
-    /// above the middle of the area under the title bar at 150 %), never above the area.
-    pub fn rect_in(&self, area: R) -> R {
+    /// Where the dialog stands in `area`: centred, `lift` units higher (the desktop's: centred on the
+    /// window with its title bar, measured 18 px above the middle of the area under the title bar at
+    /// 150 %; the tablet's none, see [`super::Ui::dialog_lift`]), never above the area.
+    pub fn rect_in(&self, area: R, lift: f32) -> R {
         let (w, h) = self.size();
         let r = area.centred(w.min(area.w), h.min(area.h));
-        R::new(r.x, (r.y - DIALOG_LIFT).max(area.y), r.w, r.h)
+        R::new(r.x, (r.y - lift).max(area.y), r.w, r.h)
     }
 
     /// Draws the dialog in `area` (see [`Dialog::rect_in`]), over a hold on everything else.
-    pub fn draw(&self, out: &mut Out, area: R, th: &Theme, field: Option<FieldId>) {
+    pub fn draw(&self, out: &mut Out, area: R, lift: f32, th: &Theme, field: Option<FieldId>) {
         out.hit(area, Hit::Block);
-        let r = self.rect_in(area);
+        let r = self.rect_in(area, lift);
         if let Dialog::SavePrompt { name, .. } = self {
             save_prompt(out, r, name, th);
             return;
@@ -1800,7 +1802,7 @@ impl Dialog {
         if let Dialog::ColourPick(c) = self {
             // (its pictures are asked for where the frame is built)
             let shown = PickShown { pictures: [0; 5], set: &[], set_name: "", history: &[] };
-            colour_pick(out, area, c, th, field, &shown);
+            colour_pick(out, area, lift, c, th, field, &shown);
             return;
         }
         if let Dialog::LinesTones(d) = self {
@@ -1812,7 +1814,7 @@ impl Dialog {
             return;
         }
         if let Dialog::Adjust(a) = self {
-            a.draw(out, area, th, field);
+            a.draw(out, area, lift, th, field);
             return;
         }
         // a soft shadow, the frame, its title bar
@@ -3640,6 +3642,7 @@ pub(super) struct PickShown<'a> {
 pub(super) fn colour_pick(
     out: &mut Out,
     area: R,
+    lift: f32,
     c: &ColourPick,
     th: &Theme,
     field: Option<FieldId>,
@@ -3650,7 +3653,7 @@ pub(super) fn colour_pick(
     let p = 1.0 / 1.5;
     // with the eyedropper on, a press anywhere else takes the colour there
     out.hit(area, if c.dropper { Hit::PickScreen } else { Hit::Block });
-    let r = Dialog::ColourPick(Box::new(ColourPick { back: None, ..c.clone() })).rect_in(area);
+    let r = Dialog::ColourPick(Box::new(ColourPick { back: None, ..c.clone() })).rect_in(area, lift);
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x * p, r.y + y * p, w * p, h * p);
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
@@ -4227,7 +4230,7 @@ mod tests {
         // the buttons: 120 × 29 px, 15 px apart, 16 px from the body's right and bottom edges
         let mut out = Out::default();
         let area = R::new(0.0, 0.0, 1000.0, 800.0);
-        d.draw(&mut out, area, ThemeKind::Dark.colours(), None);
+        d.draw(&mut out, area, DIALOG_LIFT, ThemeKind::Dark.colours(), None);
         let hits: Vec<R> = out
             .hits
             .iter()
@@ -4248,14 +4251,14 @@ mod tests {
         assert!((w * 1.5 - (82.0 + text * 1.5 + 18.0)).abs() < 1e-2 && (h * 1.5 - 164.0).abs() < 1e-3, "{w} {h}");
         let mut out = Out::default();
         let area = R::new(0.0, 0.0, 1000.0, 800.0);
-        d.draw(&mut out, area, ThemeKind::Dark.colours(), None);
+        d.draw(&mut out, area, DIALOG_LIFT, ThemeKind::Dark.colours(), None);
         // measured: Yes (the default) and No, 120 × 29 px, 15 px apart, 16 px inside the 3 px frame
         let said =
             |t: &str| out.shapes.iter().any(|s| matches!(s, crate::ui::draw::Shape::Text { text, .. } if text == t));
         assert!(said("Yes") && said("No") && !said("OK") && !said("Cancel"));
         let at =
             |a: Action| out.hits.iter().rev().find(|(_, h)| *h == Hit::Act(a)).map(|(r, _)| *r).expect("its button");
-        let (yes, no, r) = (at(Action::DialogOk), at(Action::DialogCancel), d.rect_in(area));
+        let (yes, no, r) = (at(Action::DialogOk), at(Action::DialogCancel), d.rect_in(area, DIALOG_LIFT));
         assert!((yes.w * 1.5 - 120.0).abs() < 0.01 && (yes.h * 1.5 - 29.0).abs() < 0.01 && (no.w - yes.w).abs() < 1e-3);
         assert!(((no.x - yes.right()) * 1.5 - 15.0).abs() < 0.01);
         assert!(((r.right() - no.right()) * 1.5 - 19.0).abs() < 0.01, "{}", (r.right() - no.right()) * 1.5);

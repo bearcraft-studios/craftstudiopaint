@@ -513,7 +513,7 @@ fn the_colour_settings_eyedropper_and_ways_list_work() {
     // the eyedropper: a press on the canvas outside the dialog takes the colour there (white paper)
     r.click(Hit::Act(Action::PickDropper));
     assert!(matches!(&r.ui.dialog, Some(Dialog::ColourPick(c)) if c.dropper && c.colour == 0x000000));
-    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area);
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area, r.ui.dialog_lift());
     let canvas = r.e.to_screen().apply(Vec2::new(20.0, 20.0));
     let d = r.ui.density;
     let (x, y) = (canvas.x / d, canvas.y / d);
@@ -2989,7 +2989,7 @@ fn correction_dialogs_stand_half_a_title_bar_above_the_middle() {
     r.ui.set_window(&mut r.e, 1707.0, 995.0, 1.0, [0.0; 4]);
     r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::BrightnessContrast));
     let Some(Dialog::Adjust(a)) = &r.ui.dialog else { panic!("no dialog") };
-    let d = a.rect(r.ui.area);
+    let d = a.rect(r.ui.area, r.ui.dialog_lift());
     // measured at 150 % in a 2560 x 1492 window: the dialog's top at 623 px, centred across
     assert!((d.y * 1.5 - 623.0).abs() < 2.0, "{} px", d.y * 1.5);
     assert!((d.x + d.w / 2.0 - r.ui.area.x - r.ui.area.w / 2.0).abs() < 0.01);
@@ -3983,7 +3983,7 @@ fn specified_color_takes_the_colour_settings_dialog_and_the_eyedropper() {
     // colour there (white paper), and it is off again
     r.click(Hit::Act(Action::MapDropper));
     assert!(d(&r).dropper);
-    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area);
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area, r.ui.dialog_lift());
     let canvas = r.e.to_screen().apply(Vec2::new(20.0, 20.0));
     let density = r.ui.density;
     let (x, y) = (canvas.x / density, canvas.y / density);
@@ -4015,7 +4015,7 @@ fn specified_color_takes_the_colour_settings_dialog_and_the_eyedropper() {
 fn select_colour_gamut_selects_by_canvas_presses_and_cancel_takes_them_back() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.act(&mut r.e, &mut r.t, Action::ColourGamut);
-    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area);
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area, r.ui.dialog_lift());
     // measured: 591 x 257 px at 150 %
     assert!(((dialog.w * 1.5) - 591.0).abs() < 0.5 && ((dialog.h * 1.5) - 257.0).abs() < 0.5);
     // a press on the dialog's own face does nothing
@@ -4064,7 +4064,7 @@ fn select_colour_gamut_keeps_what_ok_left_and_its_popup_steps_the_margin() {
     r.ui.act(&mut r.e, &mut r.t, Action::ColourGamut);
     assert_eq!(margin(&r), Some((50.0, SelectMode::Add)));
     // the ">" opens the popup with its thumb level with the field; its buttons step the margin
-    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area);
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area, r.ui.dialog_lift());
     let p = 1.0 / 1.5;
     r.click_at(dialog.x + 360.0 * p, dialog.y + 71.0 * p);
     let Some(Dialog::ColourGamut(g)) = r.ui.dialog.clone() else { panic!("the gamut dialog") };
@@ -4097,7 +4097,7 @@ fn convert_to_lines_and_tones_opens_on_the_lines_page_and_keeps_what_ok_left() {
     assert!(matches!(&d, Dialog::LinesTones(l) if !l.tone_page && !l.preview));
     // measured places (px at 150 % from its top left): the Tone tab, the up arrow, Monochrome
     // (which takes the arrows' place)
-    let rect = d.rect_in(r.ui.area);
+    let rect = d.rect_in(r.ui.area, r.ui.dialog_lift());
     let p = 1.0 / 1.5;
     r.click_at(rect.x + 330.0 * p, rect.y + 152.0 * p);
     assert!(matches!(&r.ui.dialog, Some(Dialog::LinesTones(l)) if l.tone_page));
@@ -5107,4 +5107,78 @@ fn the_tablet_command_bars_chevron_drops_the_rest_in_a_column_under_it() {
     assert!(r.ui.work.hidden.is_some());
     r.click(Hit::Act(Action::HidePalettes));
     assert_eq!(r.ui.work, before);
+}
+
+#[test]
+fn the_tablet_apps_dialogs_stand_in_the_middle_of_its_area() {
+    // measured: the New dialog's middle the area's, no lift (the desktop's stand half its window's
+    // title bar higher)
+    let mut r = Rig::tablet(1024.0, 1400.0);
+    assert_eq!(r.ui.dialog_lift(), 0.0);
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    let at = r.ui.dialog.clone().expect("open").rect_in(r.ui.area, r.ui.dialog_lift());
+    let a = r.ui.area;
+    assert!((at.y + at.h / 2.0 - (a.y + a.h / 2.0)).abs() < 1e-3, "{at:?} {a:?}");
+    assert!((at.x + at.w / 2.0 - (a.x + a.w / 2.0)).abs() < 1e-3, "{at:?} {a:?}");
+    let ok = r.rect(Hit::Act(Action::DialogOk));
+    assert!(at.x <= ok.x && ok.right() <= at.right() && at.y <= ok.y && ok.bottom() <= at.bottom(), "{ok:?} {at:?}");
+    let desktop = Rig::new(LayoutKind::Tablet);
+    assert_eq!(desktop.ui.dialog_lift(), dialog::DIALOG_LIFT);
+}
+
+#[test]
+fn the_tablet_apps_menus_are_set_closer_without_their_keys() {
+    let mut r = Rig::tablet(1024.0, 1400.0);
+    let title = r.rect(Hit::MenuTitle(0));
+    r.click(Hit::MenuTitle(0));
+    let items = build::menu_items(&r.ui, &r.e, 0);
+    let shapes = r.frame().shapes;
+    let tops: Vec<(usize, R)> = (0..items.len())
+        .filter_map(|i| r.ui.hits.iter().rev().find(|(_, h)| *h == Hit::MenuItem(i as u8, None)).map(|(b, _)| (i, *b)))
+        .collect();
+    assert!(tops.len() > 5);
+    // measured: lines 18.8 units apart, a separator 3.2 more; the panel's top 22.8 under the bar's
+    for w in tops.windows(2) {
+        let ((i, a), (j, b)) = (w[0], w[1]);
+        let seps = items[i + 1..j].iter().filter(|it| it.separator).count();
+        let want = 18.8 * (j - i - seps) as f32 + 3.2 * seps as f32;
+        assert!((b.y - a.y - want).abs() < 1e-3, "lines {i} and {j}: {} for {want}", b.y - a.y);
+        assert!((a.h - 18.8).abs() < 1e-3);
+    }
+    assert!((tops[0].1.y - (title.y + 22.8 + 1.0)).abs() < 1e-3, "{:?} {title:?}", tops[0]);
+    // the words 32.8 units in, capitals 9.6 tall; no keys
+    let label = shapes.iter().find_map(|s| match s {
+        Shape::Text { x, text, size, .. } if *text == items[0].label => Some((*x, *size)),
+        _ => None,
+    });
+    let (x, size) = label.expect("the first line's words");
+    assert!((x - (tops[0].1.x - 1.0 + 32.8)).abs() < 1e-3, "{x} {:?}", tops[0].1);
+    assert!((size * 0.72 - 9.6).abs() < 1e-3);
+    let keys: Vec<&str> = items.iter().map(|it| it.keys).filter(|k| !k.is_empty()).collect();
+    assert!(!keys.is_empty(), "the File menu has keys to leave out");
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if keys.contains(&text.as_str()))));
+    // the desktop's keep their own measures
+    let mut d = Rig::new(LayoutKind::Tablet);
+    assert_eq!(build::menu_look(&d.ui).item, d.ui.work.metrics().menu_item);
+    d.click(Hit::MenuTitle(0));
+    assert!(d.frame().shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if keys.contains(&text.as_str()))));
+}
+
+#[test]
+fn turning_the_tablet_keeps_the_canvas_zoom_and_its_middle() {
+    // measured: turned to landscape and back, the canvas keeps its zoom and the point in the middle
+    // of the canvas window (no fit again); the first size fits it
+    let mut r = Rig::tablet(640.0, 1024.0);
+    let zoom = r.e.view().zoom();
+    let under = r.e.screen_to_canvas(r.e.view_centre()).expect("a point under the middle");
+    assert!((under.x - 800.0).abs() < 0.5 && (under.y - 600.0).abs() < 0.5, "fitted and centred: {under:?}");
+    r.ui.set_window(&mut r.e, 1024.0, 640.0, 1.0, [0.0; 4]);
+    assert!((r.e.view().zoom() - zoom).abs() < 1e-5);
+    let now = r.e.screen_to_canvas(r.e.view_centre()).expect("a point under the middle");
+    assert!((now - under).length() < 0.01, "{now:?} {under:?}");
+    // the desktop's window fits it again
+    let mut d = Rig::new(LayoutKind::Tablet);
+    let zoom = d.e.view().zoom();
+    d.ui.set_window(&mut d.e, 1200.0, 900.0, 1.0, [0.0; 4]);
+    assert!((d.e.view().zoom() - zoom).abs() > 1e-3);
 }

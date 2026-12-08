@@ -923,10 +923,10 @@ impl AdjustDialog {
     /// The window's rectangle: centred on `area` (the app's window) half a title bar above its
     /// middle, as the other dialogs (measured: the brightness and contrast dialog's top 623 px down
     /// a 1492 px window at 150 %), then moved by `at`.
-    pub fn rect(&self, area: R) -> R {
+    pub fn rect(&self, area: R, lift: f32) -> R {
         let (w, h) = self.kind.size();
         let r = area.centred(w, h);
-        R::new(r.x + self.at.0, (r.y - super::dialog::DIALOG_LIFT).max(area.y) + self.at.1, w, h)
+        R::new(r.x + self.at.0, (r.y - lift).max(area.y) + self.at.1, w, h)
     }
 
     /// The tone curve's graph inside window `r`.
@@ -940,10 +940,10 @@ impl AdjustDialog {
     }
 
     /// Draws the dialog over `area` (everything else held), placed in it (see [`AdjustDialog::rect`]).
-    pub fn draw(&self, out: &mut Out, area: R, th: &Theme, field: Option<FieldId>) {
+    pub fn draw(&self, out: &mut Out, area: R, lift: f32, th: &Theme, field: Option<FieldId>) {
         // with the gradient map's eyedropper on, a press outside the dialog takes the colour there
         out.hit(area, if self.dropper { Hit::PickScreen } else { Hit::Block });
-        let r = self.rect(area);
+        let r = self.rect(area, lift);
         out.hit(r, Hit::Block);
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
         out.rect(r, th.header);

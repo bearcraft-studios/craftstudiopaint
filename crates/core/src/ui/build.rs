@@ -56,6 +56,61 @@ const LABEL_X: f32 = 39.0;
 const KEYS_RIGHT: f32 = 40.0;
 const MENU_PAD: f32 = 2.0;
 
+/// A menu's measures in this app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MenuLook {
+    /// A line's height and a separator's.
+    pub item: f32,
+    pub separator: f32,
+    /// Where the words start, and the room after the widest line's words (its keys included).
+    pub label_x: f32,
+    pub right: f32,
+    /// The room above the first line and below the last.
+    pub pad: f32,
+    /// The words' size.
+    pub text: f32,
+    /// The panel's top under the menu bar's, and the open title's box (from, tall).
+    pub top: f32,
+    pub title_lit: (f32, f32),
+    /// The lines show their keys.
+    pub keys: bool,
+}
+
+/// The tablet app's menus (measured: lines 18.8 units apart, a separator 3.2 more with its line at
+/// its middle from just before the words to the rim, the words 32.8 units in with their capitals
+/// 9.6 tall, 31.6 units after the widest, no keys, the panel's top at the menu bar's foot 22.8 units
+/// under its top, the open title's box from 1.2 units down 21.6 tall).
+const TABLET_MENU: MenuLook = MenuLook {
+    item: 18.8,
+    separator: 3.2,
+    label_x: 32.8,
+    right: 31.6,
+    pad: 1.0,
+    // the interface's faces set capitals about 0.72 of their size
+    text: 9.6 / 0.72,
+    top: 22.8,
+    title_lit: (1.2, 21.6),
+    keys: false,
+};
+
+pub(crate) fn menu_look(ui: &Ui) -> MenuLook {
+    if ui.desktop {
+        MenuLook {
+            item: ui.work.metrics().menu_item,
+            separator: SEPARATOR,
+            label_x: LABEL_X,
+            right: KEYS_RIGHT,
+            pad: MENU_PAD,
+            text: layout::TEXT,
+            top: MENU_TOP,
+            title_lit: TITLE_LIT,
+            keys: true,
+        }
+    } else {
+        TABLET_MENU
+    }
+}
+
 /// The frame.
 pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     let th = ui.theme.colours();
@@ -116,11 +171,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         let field = ui.field.as_ref().map(|f| f.0);
         match &d {
             // the corrections and filters open over the canvas (measured)
-            super::Dialog::Adjust(a) => a.draw(&mut out, ui.area, th, field),
+            super::Dialog::Adjust(a) => a.draw(&mut out, ui.area, ui.dialog_lift(), th, field),
             // the export preview shows the export's picture, made by the core
             super::Dialog::ExportPreview(p) => {
                 out.hit(ui.area, Hit::Block);
-                let r = d.rect_in(ui.area);
+                let r = d.rect_in(ui.area, ui.dialog_lift());
                 let doc = e.document();
                 let picture = p.settings.options.out_size(doc.width, doc.height, doc.dpi);
                 let view = super::batch::preview_view(r);
@@ -134,7 +189,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             // the colour settings dialog shows its pictures (the way of picking's), made by the core
             super::Dialog::ColourPick(c) => {
                 use super::images::{PICK_DISC, PICK_HUE, PICK_RING, PICK_SQUARE, PICK_VALUE};
-                let dr = d.rect_in(ui.area);
+                let dr = d.rect_in(ui.area, ui.dialog_lift());
                 let (square, bar) = super::dialog::pick_rects(dr);
                 let w = super::dialog::way_rects(dr);
                 let (hue, s, v) = c.hsv;
@@ -176,16 +231,16 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                     set_name: set.map_or("", |s| s.name.as_str()),
                     history: &colours.history,
                 };
-                super::dialog::colour_pick(&mut out, ui.area, c, th, field, &shown);
+                super::dialog::colour_pick(&mut out, ui.area, ui.dialog_lift(), c, th, field, &shown);
             }
             // the Preferences' page scrolls
             super::Dialog::Preferences { theme, kind, size, scaling, page, live } => {
                 out.hit(ui.area, Hit::Block);
-                let r = d.rect_in(ui.area);
+                let r = d.rect_in(ui.area, ui.dialog_lift());
                 let (shown, live) = ((*theme, *kind, *size, *scaling, *page), live.clone());
                 super::dialog::preferences(&mut out, r, shown, &live, th, Some(ui), field);
             }
-            _ => d.draw(&mut out, ui.area, th, field),
+            _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field),
         }
     }
     // a window drawing its own frame resizes from its edges (4 px, the corners 8 px) unless maximised
@@ -218,14 +273,15 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     } else if let Some(m) = ui.menu {
         let items = menu_items(ui, e, m.menu);
         // a menu bar's menu hangs from under its title's box, the others from under their button
-        let top = if m.menu < SAVE_MENU { m.anchor.y + MENU_TOP } else { m.anchor.bottom() };
+        let look = menu_look(ui);
+        let top = if m.menu < SAVE_MENU { m.anchor.y + look.top } else { m.anchor.bottom() };
         let panel = menu_panel(&mut out, ui, &items, m.anchor.x, top, None, th);
         if let Some(s) = m.sub
             && let Some(item) = items.get(s as usize)
             && !item.sub.is_empty()
         {
-            let y = item_top(&items, s as usize, ui.work.metrics().menu_item) + panel.y;
-            menu_panel(&mut out, ui, &item.sub, panel.right() - 2.0, y - MENU_PAD, Some(s), th);
+            let y = item_top(&items, s as usize, &look) + panel.y;
+            menu_panel(&mut out, ui, &item.sub, panel.right() - 2.0, y - look.pad, Some(s), th);
         }
     }
     if let Some((anchor, block)) = ui.text_list
@@ -778,7 +834,8 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
     for (i, (r, title)) in title_boxes(bar).into_iter().zip(menus::TITLES).enumerate() {
         let open = ui.menu.is_some_and(|m| m.menu == i as u8);
         if open || ui.hover == Some(Hit::MenuTitle(i as u8)) {
-            out.rect(R::new(r.x, r.y + TITLE_LIT.0, r.w, TITLE_LIT.1), if open { th.chosen } else { th.hover });
+            let (y, h) = menu_look(ui).title_lit;
+            out.rect(R::new(r.x, r.y + y, r.w, h), if open { th.chosen } else { th.hover });
         }
         // measured: the words 1 px lower than the bar's middle puts them in the built-in face; the
         // system's face, set lower in its line, 1 px higher and 1 px further left
@@ -799,23 +856,25 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
 }
 
 /// Where line `i` of a menu starts below its panel's top.
-fn item_top(items: &[Item], i: usize, item: f32) -> f32 {
-    MENU_PAD + items.iter().take(i).map(|it| if it.separator { SEPARATOR } else { item }).sum::<f32>()
+fn item_top(items: &[Item], i: usize, look: &MenuLook) -> f32 {
+    look.pad + items.iter().take(i).map(|it| if it.separator { look.separator } else { look.item }).sum::<f32>()
 }
 
 /// A menu's panel hanging from (x, y), kept inside the window; `parent` is the line of the menu
 /// it opens from (a submenu). Returns its rectangle.
 fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Option<u8>, th: &Theme) -> R {
+    let look = menu_look(ui);
+    let keys_of = |it: &Item| if look.keys { it.keys } else { "" };
     let width = items
         .iter()
         .map(|it| {
-            let keys =
-                if it.keys.is_empty() { 0.0 } else { menu_text_width() * text_width(it.keys, layout::TEXT) + KEYS_GAP };
-            LABEL_X + menu_text_width() * text_width(&it.label, layout::TEXT) + keys + KEYS_RIGHT
+            let keys = keys_of(it);
+            let keys = if keys.is_empty() { 0.0 } else { menu_text_width() * text_width(keys, look.text) + KEYS_GAP };
+            look.label_x + menu_text_width() * text_width(&it.label, look.text) + keys + look.right
         })
         .fold(0.0f32, f32::max);
-    let item = ui.work.metrics().menu_item;
-    let height = item_top(items, items.len(), item) + MENU_PAD;
+    let item = look.item;
+    let height = item_top(items, items.len(), &look) + look.pad;
     let a = ui.area;
     let x = x.min(a.right() - width).max(a.x);
     let y = y.min(a.bottom() - height).max(a.y);
@@ -829,9 +888,14 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
     out.hit(panel, Hit::Block);
     let open_sub = ui.menu.and_then(|m| m.sub);
     for (i, it) in items.iter().enumerate() {
-        let top = y + item_top(items, i, item);
+        let top = y + item_top(items, i, &look);
         if it.separator {
-            out.hline(x + LABEL_X - 5.0, panel.right() - 3.0, top + SEPARATOR / 2.0 - 0.5, th.separator);
+            let (from, to) = if ui.desktop {
+                (x + look.label_x - 5.0, panel.right() - 3.0)
+            } else {
+                (x + look.label_x - 0.4, panel.right() - HAIR)
+            };
+            out.hline(from, to, top + look.separator / 2.0 - 0.5, th.separator);
             continue;
         }
         let r = R::new(x + 1.0, top, width - 2.0, item);
@@ -847,12 +911,20 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
         if it.checked {
             out.icon(R::new(x + 12.0, top, 18.0, item), Icon::Check, 13.0, colour);
         }
-        out.text(R::new(x + LABEL_X, top, width - LABEL_X, item), it.label.clone(), layout::TEXT, colour, Align::Left);
-        if !it.keys.is_empty() {
-            out.text(R::new(x, top, width - KEYS_RIGHT, item), it.keys, layout::TEXT, colour, Align::Right);
+        let label = R::new(x + look.label_x, top, width - look.label_x, item);
+        out.text(label, it.label.clone(), look.text, colour, Align::Left);
+        let keys = keys_of(it);
+        if !keys.is_empty() {
+            out.text(R::new(x, top, width - look.right, item), keys, look.text, colour, Align::Right);
         }
         if !it.sub.is_empty() {
-            out.icon(R::new(panel.right() - 20.0, top, 14.0, item), Icon::ChevronRight, 12.0, colour);
+            // measured on the tablet: the chevron 8.4 units tall, its middle 6.8 units in from the rim
+            let chevron = if ui.desktop {
+                (R::new(panel.right() - 20.0, top, 14.0, item), 12.0)
+            } else {
+                (R::new(panel.right() - 6.8 - 7.0, top, 14.0, item), 21.0)
+            };
+            out.icon(chevron.0, Icon::ChevronRight, chevron.1, colour);
         }
         out.hit(r, hit);
     }
