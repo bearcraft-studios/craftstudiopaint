@@ -25,6 +25,19 @@ impl Rig {
         r
     }
 
+    /// The tablet app's interface in a window `w` units wide.
+    fn tablet(w: f32, h: f32) -> Rig {
+        let mut r = Rig {
+            e: Editor::new(Document::new(1600, 1200, 72)),
+            t: Touches::default(),
+            ui: Ui::new(LayoutKind::Tablet, false),
+            clock: 0.0,
+        };
+        r.ui.set_window(&mut r.e, w, h, 1.0, [0.0; 4]);
+        r.frame();
+        r
+    }
+
     fn frame(&mut self) -> UiFrame {
         self.ui.frame(&self.e, &self.t)
     }
@@ -5015,4 +5028,83 @@ fn display_resolution_settings_arrows_step_at_the_press_and_repeat_while_held() 
     // the number stands as plain text: no box is drawn round it
     let f = r.frame();
     assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "600.0dpi")));
+}
+
+#[test]
+fn the_tablet_command_bar_narrows_its_buttons_then_drops_the_groups_that_do_not_fit() {
+    let tablet = Ui::new(LayoutKind::Tablet, false);
+    let bar = |w: f32| R::new(0.0, 0.0, w, layout::COMMAND_BAR);
+    // measured in landscape (890 units): every button 42 wide, the separators at the gaps' middles
+    let l = build::command_layout(&tablet, bar(890.0));
+    assert_eq!((l.overflow, l.hidden, l.buttons.len()), (None, 8, 17));
+    for (s, at) in l.separators.iter().zip([172.0, 326.0, 418.0, 552.0, 602.0, 652.0, 702.0]) {
+        assert!((s + 0.5 - at).abs() < 1e-3, "{s} {at}");
+    }
+    assert_eq!(l.separators.len(), 7);
+    // the first group: the menu, Hide all palettes, touch gestures, the companion app
+    assert_eq!(l.buttons.iter().filter(|b| b.0 == 0).count(), 4);
+    assert!(l.buttons.iter().all(|b| b.2.w == 42.0 || b.2.w == 20.0));
+    // measured in portrait (505.6): 28 wide, the groups through the phone's, a separator after it,
+    // the chevron 24 wide at the bar's right end
+    let l = build::command_layout(&tablet, bar(505.6));
+    assert_eq!(l.hidden, 6);
+    assert_eq!(l.overflow, Some(R::new(505.6 - 24.0, 0.0, 24.0, layout::COMMAND_BAR)));
+    assert!(l.buttons.iter().all(|b| b.2.w == 28.0 || b.2.w == 20.0));
+    assert_eq!(l.buttons.last().map(|b| b.2.right()), Some(452.0));
+    assert_eq!(l.separators.len(), 6);
+    // measured with the edge keyboard open (441.6): through flip, no separator before the chevron
+    let l = build::command_layout(&tablet, bar(441.6));
+    assert_eq!((l.hidden, l.separators.len()), (5, 4));
+    // all at 28 when they fit so
+    let l = build::command_layout(&tablet, bar(600.0));
+    assert_eq!((l.overflow, l.hidden), (None, 8));
+    assert_eq!(l.buttons.first().map(|b| b.2.w), Some(28.0));
+    // the desktop keeps its buttons and its own first group
+    let desktop = Ui::new(LayoutKind::Tablet, true);
+    let l = build::command_layout(&desktop, bar(505.6));
+    assert_eq!((l.overflow, l.hidden), (None, 8));
+    assert_eq!(l.buttons.iter().filter(|b| b.0 == 0).count(), 3);
+    assert_eq!(l.buttons.first().map(|b| b.2.w), Some(desktop.work.metrics().command_button));
+}
+
+#[test]
+fn the_tablet_command_bars_chevron_drops_the_rest_in_a_column_under_it() {
+    let mut r = Rig::tablet(555.0, 1024.0);
+    let bar = r.ui.layout_frame().command_bar;
+    assert!((404.0..440.0).contains(&bar.w), "the bar holds through the clear group: {}", bar.w);
+    assert!(r.find(Hit::Act(Action::Cmd(Command::FlipHorizontal))).is_none());
+    let chevron = r.rect(Hit::MenuTitle(OVERFLOW_MENU));
+    assert!((chevron.right() - bar.right()).abs() < 1e-3 && chevron.w == layout::OVERFLOW_BUTTON, "{chevron:?}");
+    // tapped: the hidden buttons stacked 28 units each from the chevron's left edge, under the bar
+    r.click(Hit::MenuTitle(OVERFLOW_MENU));
+    assert!(r.ui.menu.is_some_and(|m| m.menu == OVERFLOW_MENU));
+    let flip = r.rect(Hit::Act(Action::Cmd(Command::FlipHorizontal)));
+    assert!((flip.x - chevron.x).abs() < 1.0 && flip.w == 28.0 && flip.h == 28.0, "{flip:?}");
+    assert!((flip.y - (bar.bottom() + layout::COMMAND_LINE)).abs() < 1.0, "{flip:?}");
+    let lines = r
+        .frame()
+        .shapes
+        .iter()
+        .filter(|s| {
+            matches!(s, Shape::Rect { x, y, w, colour, .. }
+                if *colour & 0xFF_FFFF == 0x72_7272 && (*w - layout::OVERFLOW_LINE).abs() < 0.01
+                    && *y > bar.bottom() && *x >= chevron.x - 5.0)
+        })
+        .count();
+    assert_eq!(lines, 3, "a line between each of the four groups");
+    // a button in it acts and closes it
+    r.click(Hit::Act(Action::Cmd(Command::FlipHorizontal)));
+    assert!(r.e.flipped());
+    assert!(r.ui.menu.is_none());
+    // the chevron opens it and closes it again
+    r.click(Hit::MenuTitle(OVERFLOW_MENU));
+    assert!(r.ui.menu.is_some());
+    r.click_at(chevron.x + chevron.w / 2.0, chevron.y + chevron.h / 2.0);
+    assert!(r.ui.menu.is_none());
+    // Hide all palettes from the bar folds every column and brings them back
+    let before = r.ui.work.clone();
+    r.click(Hit::Act(Action::HidePalettes));
+    assert!(r.ui.work.hidden.is_some());
+    r.click(Hit::Act(Action::HidePalettes));
+    assert_eq!(r.ui.work, before);
 }

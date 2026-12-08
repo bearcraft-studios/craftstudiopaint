@@ -66,6 +66,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Control | Idea |
 |---|---|
 | Menu | three bars |
+| Hide all palettes | a rounded square with a two-way arrow across it from corner to corner |
 | Touch gestures | a fingertip's dot with two ripples over it |
 | New | a page with a folded corner and a plus |
 | Open | an open folder |
@@ -77,6 +78,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Open the companion app | a rounded window with an arrow leaving its corner |
 | Scale/Rotate | a square frame with handles at its corners and sides |
 | Connect to a phone | a handset's outline, a speaker line and a button |
+| More (the buttons that didn't fit) | a wide, shallow chevron down |
 | Support | the Question icon: a round speech balloon with a question mark |
 | Command bar settings | a strip of three buttons over a cog |
 

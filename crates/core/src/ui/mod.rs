@@ -312,6 +312,8 @@ pub(crate) const SUB_MENU: u8 = 105;
 pub(crate) const HISTORY_MENU: u8 = 106;
 /// The colour set's menu (its tab row's menu mark).
 pub(crate) const COLOUR_SET_MENU: u8 = 107;
+/// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
+pub(crate) const OVERFLOW_MENU: u8 = 108;
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
@@ -1916,7 +1918,13 @@ impl Ui {
                     c.set_rgb(rgb);
                 }
             }
-            Hit::Act(a) => self.act(e, t, a),
+            Hit::Act(a) => {
+                // a button from the command bar's column closes it (ours)
+                if self.menu.is_some_and(|m| m.menu == OVERFLOW_MENU) {
+                    self.menu = None;
+                }
+                self.act(e, t, a)
+            }
             Hit::Tool(i) => self.select_slot(e, t, i),
             Hit::MainColour => {
                 e.set_clear_colour(false);

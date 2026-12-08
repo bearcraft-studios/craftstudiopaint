@@ -156,6 +156,8 @@ pub enum Icon {
     ScaleRotate,
     LauncherSettings,
     AppLaunch,
+    HidePalettes,
+    MoreChevron,
     Phone,
     BarSettings,
     TabSubView,
@@ -189,7 +191,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 176] = [
+    pub const ALL: [Icon; 178] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -337,6 +339,8 @@ impl Icon {
         Icon::ScaleRotate,
         Icon::LauncherSettings,
         Icon::AppLaunch,
+        Icon::HidePalettes,
+        Icon::MoreChevron,
         Icon::Phone,
         Icon::BarSettings,
         Icon::TabSubView,
@@ -2175,6 +2179,25 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[11.000, 13.000, 19.500, 4.500] },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[14.000, 4.500, 19.500, 4.500] },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[19.500, 4.500, 19.500, 10.000] },
+        ],
+        Icon::HidePalettes => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[5.500, 4.500, 18.500, 4.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[18.500, 4.500, 19.500, 5.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[19.500, 5.500, 19.500, 18.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[19.500, 18.500, 18.500, 19.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[18.500, 19.500, 5.500, 19.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[5.500, 19.500, 4.500, 18.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.500, 18.500, 4.500, 5.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.500, 5.500, 5.500, 4.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.500, 15.500, 15.500, 8.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.000, 16.000, 8.000, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.000, 16.000, 12.000, 16.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.000, 8.000, 12.000, 8.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.000, 8.000, 16.000, 12.000] },
+        ],
+        Icon::MoreChevron => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[4.900, 8.700, 12.000, 15.300] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.900, v: &[12.000, 15.300, 19.100, 8.700] },
         ],
         Icon::Phone => &[
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.000, 3.000, 17.000, 3.000] },

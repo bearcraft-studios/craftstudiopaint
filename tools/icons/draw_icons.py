@@ -951,6 +951,20 @@ def app_launch():
     return out
 
 
+def hide_palettes():
+    # a rounded square with a two-way arrow across it from corner to corner (every palette folded
+    # away, the canvas given the room)
+    out = line([(5.5, 4.5), (18.5, 4.5), (19.5, 5.5), (19.5, 18.5), (18.5, 19.5), (5.5, 19.5), (4.5, 18.5), (4.5, 5.5)], W, True)
+    out += [cap((8.5, 15.5), (15.5, 8.5))]
+    out += [cap((8, 16), (8, 12)), cap((8, 16), (12, 16)), cap((16, 8), (12, 8)), cap((16, 8), (16, 12))]
+    return out
+
+
+def more_chevron():
+    # a wide, shallow chevron down (the command bar's buttons that didn't fit, listed under it)
+    return [cap((4.9, 8.7), (12, 15.3), 0.9), cap((12, 15.3), (19.1, 8.7), 0.9)]
+
+
 def phone():
     # a handset: a tall rounded outline, a speaker line at its top and a button at its foot
     return frame(7, 3, 17, 21, 0.8) + [cap((10.5, 5.8), (13.5, 5.8), 0.6), dot((12, 18.2), 1.1)]
@@ -1243,7 +1257,8 @@ ICONS = [
     ('DeleteOutside', delete_outside), ('CutPaste', cut_paste), ('CopyPaste', copy_paste),
     ('ScaleRotate', thin(scale_rotate)), ('LauncherSettings', launcher_settings),
     # the command bar's other buttons
-    ('AppLaunch', thin(app_launch)), ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)),
+    ('AppLaunch', thin(app_launch)), ('HidePalettes', thin(hide_palettes)), ('MoreChevron', more_chevron),
+    ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)),
     # the right icon strip's other palettes
     ('TabSubView', tab_sub_view), ('MaterialPattern', material_pattern), ('MaterialBody', material_body),
     ('MaterialHead', material_head), ('MaterialPose', material_pose),

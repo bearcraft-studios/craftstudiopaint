@@ -11,7 +11,8 @@ use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
 use super::{
-    APP_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, SAVE_MENU, SUB_MENU, Ui, palettes,
+    APP_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, OVERFLOW_MENU, SAVE_MENU, SUB_MENU, Ui,
+    palettes,
 };
 use crate::commands::Command;
 use crate::editor::Editor;
@@ -210,7 +211,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             titles_hits(&mut out, f.menu_bar);
         }
     }
-    if let Some(m) = ui.menu {
+    if let Some(m) = ui.menu
+        && m.menu == OVERFLOW_MENU
+    {
+        command_overflow(&mut out, ui, e, t, m.anchor, th);
+    } else if let Some(m) = ui.menu {
         let items = menu_items(ui, e, m.menu);
         // a menu bar's menu hangs from under its title's box, the others from under their button
         let top = if m.menu < SAVE_MENU { m.anchor.y + MENU_TOP } else { m.anchor.bottom() };
@@ -1127,57 +1132,183 @@ const COMMANDS: [&[CommandButton]; 8] = [
     &[button(Icon::BarSettings, Action::Nothing)],
 ];
 
-fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &Theme) {
+/// The tablet app's first group: the menu, Hide all palettes, touch gestures and the companion app
+/// (measured).
+const TABLET_FIRST: &[CommandButton] = &[
+    CommandButton { icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
+    button(Icon::HidePalettes, Action::HidePalettes),
+    button(Icon::Touch, Action::TouchGestures),
+    button(Icon::AppLaunch, Action::Nothing),
+];
+
+/// The command bar's groups in this app.
+fn command_groups(desktop: bool) -> [&'static [CommandButton]; 8] {
+    let mut groups = COMMANDS;
+    if !desktop && let Some(first) = groups.first_mut() {
+        *first = TABLET_FIRST;
+    }
+    groups
+}
+
+/// The command bar laid out: each shown button's group, place in it and rectangle, the separators'
+/// lines, and on the tablet the chevron holding the groups that didn't fit (from `hidden`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CommandLayout {
+    pub buttons: Vec<(usize, usize, R)>,
+    pub separators: Vec<f32>,
+    pub overflow: Option<R>,
+    pub hidden: usize,
+}
+
+impl CommandButton {
+    /// The save button's list: a narrow button with a small chevron.
+    fn is_drop(&self) -> bool {
+        self.list.is_some() && self.icon == Icon::ChevronDown
+    }
+}
+
+/// A command bar button's width: the save button's list narrower.
+fn command_width(b: &CommandButton, m: &layout::Metrics, button: f32) -> f32 {
+    if b.is_drop() { m.command_drop } else { button }
+}
+
+/// Lays the command bar out (measured on the tablet: every button 42 units while all fit; else 28,
+/// the groups that fit before a 24 unit chevron at the bar's right end, the separator after the last
+/// group shown while it clears the chevron; the desktop's bar keeps its buttons and clips them).
+pub(crate) fn command_layout(ui: &Ui, bar: R) -> CommandLayout {
     let m = ui.work.metrics();
+    let groups = command_groups(ui.desktop);
+    let span = |button: f32, n: usize| {
+        groups.iter().take(n).map(|g| g.iter().map(|b| command_width(b, &m, button)).sum::<f32>()).sum::<f32>()
+            + n.saturating_sub(1) as f32 * m.command_gap
+    };
+    let (button, shown, overflow) = if ui.desktop || span(m.command_button, groups.len()) <= bar.w {
+        (m.command_button, groups.len(), None)
+    } else if span(layout::NARROW_COMMAND, groups.len()) <= bar.w {
+        (layout::NARROW_COMMAND, groups.len(), None)
+    } else {
+        let chevron = R::new(bar.right() - layout::OVERFLOW_BUTTON, bar.y, layout::OVERFLOW_BUTTON, bar.h);
+        let fit = (1..groups.len()).rev().find(|&n| span(layout::NARROW_COMMAND, n) <= chevron.x - bar.x).unwrap_or(0);
+        (layout::NARROW_COMMAND, fit, Some(chevron))
+    };
+    let mut out = CommandLayout { buttons: Vec::new(), separators: Vec::new(), overflow, hidden: shown };
+    let mut x = bar.x;
+    for (g, group) in groups.iter().enumerate() {
+        if g > 0 {
+            let line = x + m.command_gap / 2.0 - 0.5;
+            if g < shown || overflow.is_some_and(|c| g == shown && line + 1.0 <= c.x) {
+                out.separators.push(line);
+            }
+            x += m.command_gap;
+        }
+        if g >= shown {
+            break;
+        }
+        for (i, b) in group.iter().enumerate() {
+            let w = command_width(b, &m, button);
+            out.buttons.push((g, i, R::new(x, bar.y, w, bar.h)));
+            x += w;
+        }
+    }
+    out
+}
+
+/// A command bar button drawn in `r`: lit, hovered or greyed by the state, with its hit.
+fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandButton, r: R, th: &Theme) {
+    let m = ui.work.metrics();
+    let paintable = e.document().layer(e.layer()).is_some_and(|l| l.paintable());
+    let (hit, lit, enabled) = match (b.list, b.action) {
+        (Some(m), _) => (Hit::MenuTitle(m), ui.menu.is_some_and(|o| o.menu == m), true),
+        (None, a) => {
+            let lit = match a {
+                Action::TouchGestures => t.settings.finger_drawing,
+                Action::Cmd(Command::FlipHorizontal) => e.flipped(),
+                _ => false,
+            };
+            let enabled = match a {
+                Action::Cmd(Command::Undo) => e.can_undo(),
+                Action::Cmd(Command::Redo) => e.can_redo(),
+                Action::Clear | Action::Fill | Action::Transform(0) => paintable,
+                // measured: greyed while the document has nothing to save
+                Action::Save => ui.unsaved(e),
+                Action::Nothing => false,
+                _ => true,
+            };
+            (Hit::Act(a), lit, enabled)
+        }
+    };
+    if lit {
+        out.rect(r, th.chosen);
+    } else if enabled && ui.hover == Some(hit) {
+        out.rect(r, th.hover);
+    }
+    // measured on the tablet: the narrow buttons keep the icons' size
+    let size = if b.is_drop() { layout::SMALL_ICON } else { layout::ICON.min(m.command_bar - 6.0) };
+    out.icon(r, b.icon, size, if enabled { th.icon } else { th.icon_disabled });
+    if enabled {
+        out.hit(r, hit);
+    }
+}
+
+fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &Theme) {
     out.rect(bar, th.bar);
     // measured at 150 %: a 1 px line along its top, under the menu bar, between the docks
     out.rect(R::new(bar.x, bar.y, bar.w, 1.0 / 1.5), th.splitter);
     out.hit(bar, Hit::Block);
     out.clip(bar);
-    let paintable = e.document().layer(e.layer()).is_some_and(|l| l.paintable());
-    let mut x = bar.x;
-    for (g, group) in COMMANDS.iter().enumerate() {
-        if g > 0 {
-            out.vline(x + m.command_gap / 2.0 - 0.5, bar.y + 1.0, bar.bottom(), th.separator);
-            x += m.command_gap;
-        }
-        for b in group.iter() {
-            let w = if b.list.is_some() && b.icon == Icon::ChevronDown { m.command_drop } else { m.command_button };
-            let r = R::new(x, bar.y, w, bar.h);
-            let (hit, lit, enabled) = match (b.list, b.action) {
-                (Some(m), _) => (Hit::MenuTitle(m), ui.menu.is_some_and(|o| o.menu == m), true),
-                (None, a) => {
-                    let lit = match a {
-                        Action::TouchGestures => t.settings.finger_drawing,
-                        Action::Cmd(Command::FlipHorizontal) => e.flipped(),
-                        _ => false,
-                    };
-                    let enabled = match a {
-                        Action::Cmd(Command::Undo) => e.can_undo(),
-                        Action::Cmd(Command::Redo) => e.can_redo(),
-                        Action::Clear | Action::Fill | Action::Transform(0) => paintable,
-                        // measured: greyed while the document has nothing to save
-                        Action::Save => ui.unsaved(e),
-                        Action::Nothing => false,
-                        _ => true,
-                    };
-                    (Hit::Act(a), lit, enabled)
-                }
-            };
-            if lit {
-                out.rect(r, th.chosen);
-            } else if enabled && ui.hover == Some(hit) {
-                out.rect(r, th.hover);
-            }
-            let size = if w < m.command_button { layout::SMALL_ICON } else { layout::ICON.min(m.command_bar - 6.0) };
-            out.icon(r, b.icon, size, if enabled { th.icon } else { th.icon_disabled });
-            if enabled {
-                out.hit(r, hit);
-            }
-            x += w;
+    let groups = command_groups(ui.desktop);
+    let l = command_layout(ui, bar);
+    for x in &l.separators {
+        out.vline(*x, bar.y + 1.0, bar.bottom(), th.separator);
+    }
+    for &(g, i, r) in &l.buttons {
+        if let Some(b) = groups.get(g).and_then(|g| g.get(i)) {
+            command_button(out, ui, e, t, b, r, th);
         }
     }
+    if let Some(c) = l.overflow {
+        let hit = Hit::MenuTitle(OVERFLOW_MENU);
+        if ui.menu.is_some_and(|o| o.menu == OVERFLOW_MENU) {
+            out.rect(c, th.chosen);
+        } else if ui.hover == Some(hit) {
+            out.rect(c, th.hover);
+        }
+        out.icon(c, Icon::MoreChevron, layout::OVERFLOW_BUTTON, th.icon);
+        out.hit(c, hit);
+    }
     out.unclip();
+}
+
+/// The command bar's groups that didn't fit, stacked in a column under its chevron (measured: from
+/// the chevron's left edge, down from the bar's foot, a 28 unit button each, a 20 unit line between
+/// groups, a two-line rim and a soft shadow).
+fn command_overflow(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, anchor: R, th: &Theme) {
+    let f = ui.layout_frame();
+    let l = command_layout(ui, f.command_bar);
+    let groups = command_groups(ui.desktop);
+    let rest = groups.get(l.hidden..).unwrap_or(&[]);
+    let n = rest.iter().map(|g| g.len()).sum::<usize>();
+    if n == 0 {
+        return;
+    }
+    let side = layout::NARROW_COMMAND;
+    let panel =
+        R::new(anchor.x, anchor.bottom() + layout::COMMAND_LINE, side + 2.0 * HAIR, n as f32 * side + 2.0 * HAIR);
+    out.rect_a(R::new(panel.x + 2.0, panel.y + 2.0, panel.w, panel.h), 0x4000_0000, 0.0);
+    out.rect(panel, th.bar);
+    out.outline(panel, th.splitter, HAIR, 0.0);
+    out.hit(panel, Hit::Block);
+    let mut y = panel.y + HAIR;
+    for (g, group) in rest.iter().enumerate() {
+        if g > 0 {
+            let mid = panel.x + panel.w / 2.0;
+            out.hline(mid - layout::OVERFLOW_LINE / 2.0, mid + layout::OVERFLOW_LINE / 2.0, y - 0.5, th.separator);
+        }
+        for b in group.iter() {
+            command_button(out, ui, e, t, b, R::new(panel.x + HAIR, y, side, side), th);
+            y += side;
+        }
+    }
 }
 
 /// The canvas window's own bars: zoom and angle with their wedges, and the scroll bars.

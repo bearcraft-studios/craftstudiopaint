@@ -11,6 +11,12 @@ pub const MENU_BAR: f32 = 24.0;
 pub const COMMAND_BAR: f32 = 47.0 / 1.5;
 pub const COMMAND_BUTTON: f32 = 42.0;
 pub const COMMAND_LINE: f32 = 4.0 / 3.0;
+/// The tablet's command bar when its buttons don't all fit at full width (measured): each button
+/// 28 units, a 24 unit chevron at the bar's right end for the rest, and the lines between groups in
+/// the column it drops 20 units long.
+pub const NARROW_COMMAND: f32 = 28.0;
+pub const OVERFLOW_BUTTON: f32 = 24.0;
+pub const OVERFLOW_LINE: f32 = 20.0;
 /// A column's header (collapse button, grip) and the line under it.
 pub const HEADER: f32 = 20.0;
 pub const HEADER_LINE: f32 = 1.0;
