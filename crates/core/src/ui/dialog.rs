@@ -1658,6 +1658,15 @@ impl Dialog {
         }
     }
 
+    /// Its size in the tablet app (`tablet`) or the desktop app's (see [`Dialog::size`]): the New
+    /// dialog is shorter on the tablet ([`TABLET_NEW_HEIGHT`]).
+    pub(crate) fn size_on(&self, tablet: bool) -> (f32, f32) {
+        match self {
+            Dialog::NewCanvas(_) if tablet => (NEW_SIZE.0, TABLET_NEW_HEIGHT),
+            _ => self.size(),
+        }
+    }
+
     /// Its size, units (its title bar included).
     pub(crate) fn size(&self) -> (f32, f32) {
         match self {
@@ -1740,16 +1749,21 @@ impl Dialog {
     /// window with its title bar, measured 18 px above the middle of the area under the title bar at
     /// 150 %; the tablet's none, see [`super::Ui::dialog_lift`]), never above the area.
     pub fn rect_in(&self, area: R, lift: f32) -> R {
-        let (w, h) = self.size();
+        self.rect_on(area, lift, false)
+    }
+
+    /// [`Dialog::rect_in`] in the tablet app (`tablet`) or the desktop app's.
+    pub fn rect_on(&self, area: R, lift: f32, tablet: bool) -> R {
+        let (w, h) = self.size_on(tablet);
         let r = area.centred(w.min(area.w), h.min(area.h));
         R::new(r.x, (r.y - lift).max(area.y), r.w, r.h)
     }
 
-    /// Draws the dialog in `area` (see [`Dialog::rect_in`]), over a hold on everything else; `tablet`:
-    /// framed as the tablet app's ([`TABLET_FRAME`]).
+    /// Draws the dialog in `area` (see [`Dialog::rect_on`]), over a hold on everything else; `tablet`:
+    /// framed and laid out as the tablet app's ([`TABLET_FRAME`]).
     pub fn draw(&self, out: &mut Out, area: R, lift: f32, th: &Theme, field: Option<FieldId>, tablet: bool) {
         out.hit(area, Hit::Block);
-        let r = self.rect_in(area, lift);
+        let r = self.rect_on(area, lift, tablet);
         if let Dialog::SavePrompt { name, .. } = self {
             save_prompt(out, r, name, th);
             return;
@@ -2933,7 +2947,13 @@ fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
 /// track.
 fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<FieldId>, tablet: bool) {
     let px = |v: f32| v / 1.5;
-    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
+    // the tablet's title bar is shorter: what stands under the project row moves up by as much
+    let dy = if tablet { TABLET_TITLE - px(38.0) } else { 0.0 };
+    let head = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y) + dy, px(w), px(h));
+    // the tablet's lines one device pixel; its fields on the canvas block darker (measured)
+    let rim = if tablet { super::layout::DEVICE_LINE } else { 1.0 / 1.5 };
+    let block_field = if tablet { th.segment } else { th.field };
     // what the dialog lacks of its measured width, in the 150 % pixels `at` takes
     let short = (NEW_SIZE.0 - r.w).max(0.0) * 1.5;
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
@@ -2948,18 +2968,18 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.clip(r);
     let label = |out: &mut Out, right: f32, cy: f32, text: &str, live: bool| {
         let w = super::build::text_width(text, TEXT) + 4.0;
-        let b = R::new(r.x + px(right) - w, r.y + px(cy) - 9.0, w, 18.0);
+        let b = R::new(r.x + px(right) - w, r.y + px(cy) + dy - 9.0, w, 18.0);
         out.text(b, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Right);
     };
     let button = |out: &mut Out, b: R, text: &str, action: Action, chosen: bool| {
         out.round(b, if chosen { th.default_button } else { th.field }, 2.0);
-        out.outline(b, if chosen { th.default_button_rim } else { th.button_rim }, 1.0 / 1.5, 2.0);
+        out.outline(b, if chosen { th.default_button_rim } else { th.button_rim }, rim, 2.0);
         out.text(b, text, TEXT, th.text, Align::Centre);
         out.hit(b, Hit::Act(action));
     };
-    let value_box = |out: &mut Out, b: R, text: String, id: Option<FieldId>| {
-        out.rect(b, th.field);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+    let value_box = |out: &mut Out, b: R, text: String, id: Option<FieldId>, fill: u32| {
+        out.rect(b, fill);
+        out.outline(b, th.button_rim, rim, 0.0);
         if id.is_none() || field != id {
             let colour = if id.is_some() { th.text } else { th.text_disabled };
             out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, colour, Align::Left);
@@ -2968,9 +2988,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             out.hit(b, Hit::Field(id));
         }
     };
-    let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>| {
-        out.rect(b, th.field);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+    let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>, fill: u32| {
+        out.rect(b, fill);
+        out.outline(b, th.button_rim, rim, 0.0);
         let colour = if id.is_some() { th.text } else { th.text_disabled };
         out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, TEXT, colour, Align::Centre);
         out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
@@ -2982,7 +3002,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
         let b = at(x, cy - 11.5, 23.0, 23.0);
         out.rect(b, th.field);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        out.outline(b, th.button_rim, rim, 0.0);
         if on {
             out.icon(b, Icon::Check, 12.0, if id.is_some() { th.text } else { th.text_disabled });
         }
@@ -2994,40 +3014,56 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
     };
     let rule =
-        |out: &mut Out, x0: f32, x1: f32, y: f32| out.hline(r.x + px(x0), r.x + px(x1), r.y + px(y), th.separator);
+        |out: &mut Out, x0: f32, x1: f32, y: f32| out.hline(r.x + px(x0), r.x + px(x1), r.y + px(y) + dy, th.separator);
     // the project kinds: the illustration chosen (the others: pages and animation aren't built)
-    label(out, 127.0, 90.0, "Project:", true);
-    let strip = at(150.0, 52.0, 405.0, 74.0);
+    // (the project row and OK and Cancel stand where the desktop's do, under either title bar)
+    label(out, 127.0, 90.0 - dy * 1.5, "Project:", true);
+    let (kind, chevron, chosen) = if tablet {
+        let [x, y, w, h] = TABLET_KINDS;
+        (R::new(r.x + x, r.y + y, w, h), TABLET_KINDS_CHEVRON, th.segment_chosen)
+    } else {
+        (head(150.0, 52.0, 64.0, 74.0), px(21.0), th.default_button)
+    };
+    let line = if tablet { rim } else { 0.0 };
+    let strip = R::new(kind.x - line, kind.y - line, 6.0 * kind.w + chevron + 2.0 * line, kind.h + 2.0 * line);
     out.rect(strip, th.field);
-    out.outline(strip, th.button_rim, 1.0 / 1.5, 0.0);
+    out.outline(strip, th.button_rim, rim, 0.0);
     let kinds = [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
     for (k, icon) in kinds.iter().enumerate() {
-        let b = at(150.0 + 64.0 * k as f32, 52.0, 64.0, 74.0);
+        let b = R::new(kind.x + kind.w * k as f32, kind.y, kind.w, kind.h);
         if k == 0 {
-            out.rect(b, th.default_button);
+            out.rect(b, chosen);
         }
         out.icon(b, *icon, 26.0, if k == 0 { th.text_chosen } else { th.icon_disabled });
     }
-    out.icon(at(534.0, 52.0, 21.0, 74.0), Icon::ChevronDown, 11.0, th.icon_disabled);
+    let more = R::new(kind.x + 6.0 * kind.w, kind.y, chevron, kind.h);
+    out.icon(more, Icon::ChevronDown, 11.0, th.icon_disabled);
     // OK and Cancel
-    button(out, at(862.0 - short, 52.0, 120.0, 37.0), "OK", Action::DialogOk, true);
-    button(out, at(862.0 - short, 97.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
+    button(out, head(862.0 - short, 52.0, 120.0, 37.0), "OK", Action::DialogOk, true);
+    button(out, head(862.0 - short, 97.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
     // the file's name
     label(out, 127.0, 154.0, "File name:", true);
-    value_box(out, at(142.0, 136.0, 660.0 - short, 36.0), n.name.clone(), Some(FieldId::DialogName));
+    value_box(out, at(142.0, 136.0, 660.0 - short, 36.0), n.name.clone(), Some(FieldId::DialogName), th.field);
     // the preset and the unit (not built: greyed)
     label(out, 127.0, 245.0, "Preset:", true);
-    dropdown(out, at(142.0, 226.0, 555.0 - short, 37.0), "Custom", None);
+    dropdown(out, at(142.0, 226.0, 555.0 - short, 37.0), "Custom", None, th.field);
     for (k, icon) in [Icon::DownloadTray, Icon::Delete].iter().enumerate() {
         let b = at(705.0 + 47.0 * k as f32 - short, 226.0, 37.0, 37.0);
         out.rect(b, th.field);
-        out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
+        out.outline(b, th.button_rim, rim, 0.0);
         out.icon(b, *icon, 14.0, if k == 0 { th.icon } else { th.icon_disabled });
     }
     label(out, 900.0 - short, 245.0, "Unit:", true);
-    dropdown(out, at(908.0 - short, 226.0, 75.0, 37.0), "px", None);
-    // the canvas block on its darker panel
-    let block = at(22.0, 274.0, 960.0 - short, 732.0);
+    dropdown(out, at(908.0 - short, 226.0, 75.0, 37.0), "px", None, th.field);
+    // the canvas block on its darker panel (the tablet's: its own measured top and foot, as far in
+    // from either side)
+    let block = if tablet {
+        let (top, foot) = TABLET_NEW_BLOCK;
+        let x = TABLET_NEW_BLOCK_IN;
+        R::new(r.x + x, r.y + top, r.w - 2.0 * x, foot - top)
+    } else {
+        at(22.0, 274.0, 960.0 - short, 732.0)
+    };
     out.rect(block, th.list);
     let track = R::new(block.right() - NEW_TRACK, block.y, NEW_TRACK, block.h);
     if short > 0.0 {
@@ -3036,27 +3072,27 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.text(at(31.0, 278.0, 80.0, 24.0), "Canvas", TEXT, th.text, Align::Left);
     rule(out, 99.0, 954.0 - short, 289.0);
     let swap = at(51.0, 315.0, 30.0, 61.0);
-    out.rect(swap, th.field);
-    out.outline(swap, th.button_rim, 1.0 / 1.5, 0.0);
+    out.rect(swap, block_field);
+    out.outline(swap, th.button_rim, rim, 0.0);
     out.icon(swap, Icon::Swap, 16.0, th.icon);
     out.hit(swap, Hit::Act(Action::DialogSwap));
     label(out, 234.0, 326.0, "Width:", true);
-    value_box(out, at(242.0, 307.0, 127.0, 37.0), n.width.to_string(), Some(FieldId::DialogWidth));
+    value_box(out, at(242.0, 307.0, 127.0, 37.0), n.width.to_string(), Some(FieldId::DialogWidth), block_field);
     out.icon(at(385.0, 307.0, 20.0, 37.0), Icon::ChevronRight, 11.0, th.icon);
     let size_name = SIZES.get(n.size).map_or("Custom", |s| s.0);
-    dropdown(out, at(421.0, 307.0, 135.0, 37.0), size_name, Some(ChoiceId::DialogSize));
+    dropdown(out, at(421.0, 307.0, 135.0, 37.0), size_name, Some(ChoiceId::DialogSize), block_field);
     label(out, 234.0, 371.0, "Height:", true);
-    value_box(out, at(242.0, 352.0, 127.0, 37.0), n.height.to_string(), Some(FieldId::DialogHeight));
+    value_box(out, at(242.0, 352.0, 127.0, 37.0), n.height.to_string(), Some(FieldId::DialogHeight), block_field);
     out.icon(at(385.0, 352.0, 20.0, 37.0), Icon::ChevronRight, 11.0, th.icon);
     label(out, 234.0, 417.0, "Resolution:", true);
-    value_box(out, at(242.0, 398.0, 127.0, 37.0), n.dpi.to_string(), Some(FieldId::DialogDpi));
-    dropdown(out, at(377.0, 398.0, 37.0, 37.0), "", Some(ChoiceId::DialogDpi));
+    value_box(out, at(242.0, 398.0, 127.0, 37.0), n.dpi.to_string(), Some(FieldId::DialogDpi), block_field);
+    dropdown(out, at(377.0, 398.0, 37.0, 37.0), "", Some(ChoiceId::DialogDpi), block_field);
     label(out, 234.0, 462.0, "Basic expression color:", true);
-    dropdown(out, at(241.0, 443.0, 176.0, 37.0), "Color", None);
+    dropdown(out, at(241.0, 443.0, 176.0, 37.0), "Color", None, block_field);
     // the canvas's shape
     let p = if short > 0.0 {
         let x = r.x + 374.8;
-        R::new(x, r.y + px(318.0), (track.x - 19.6 - x).max(1.0), px(264.0))
+        R::new(x, r.y + px(318.0) + dy, (track.x - 19.6 - x).max(1.0), px(264.0))
     } else {
         at(575.0, 318.0, 352.0, 264.0)
     };
@@ -3064,18 +3100,18 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let s = (p.w / n.width.max(1) as f32).min(p.h / n.height.max(1) as f32);
     let shape = p.centred(n.width as f32 * s, n.height as f32 * s);
     out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
-    out.outline(shape, th.button_rim, 1.0 / 1.5, 0.0);
+    out.outline(shape, th.button_rim, rim, 0.0);
     check(out, 46.0, 552.5, n.paper, "Paper color", Some(ToggleId::DialogPaper));
     let swatch = at(241.0, 532.0, 173.0, 38.0);
-    out.rect(swatch, th.field);
-    out.outline(swatch, th.button_rim, 1.0 / 1.5, 0.0);
+    out.rect(swatch, block_field);
+    out.outline(swatch, th.button_rim, rim, 0.0);
     out.rect(swatch.inset(px(6.0)), 0xFFFFFF);
     check(out, 46.0, 595.5, false, "Template", None);
     // the colour profile (ours sRGB: shown, not changeable)
     check(out, 31.0, 643.5, true, "Color profile", None);
     rule(out, 160.0, 954.0 - short, 643.0);
     label(out, 249.0, 682.0, "Working profile:", false);
-    dropdown(out, at(256.0, 664.0, 373.0, 36.0), "sRGB IEC61966-2.1 (Default)", None);
+    dropdown(out, at(256.0, 664.0, 373.0, 36.0), "sRGB IEC61966-2.1 (Default)", None, block_field);
     label(out, 249.0, 728.0, "Embedded profile:", false);
     out.text(at(300.0, 716.0, 286.0, 24.0), "sRGB IEC61966-2.1", TEXT, th.text_disabled, Align::Centre);
     out.text(at(46.0, 787.0, 200.0, 24.0), "About color profiles", TEXT, th.text_disabled, Align::Left);
@@ -3084,8 +3120,16 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     rule(out, 265.0, 954.0 - short, 843.0);
     out.icon(at(34.0, 868.0, 42.0, 40.0), Icon::Question, 20.0, th.icon_disabled);
     out.text(at(84.0, 874.0, 600.0, 24.0), "Animation isn't built yet.", TEXT, th.text_disabled, Align::Left);
-    label(out, 200.0, 1033.0, "Record timelapse:", false);
-    dropdown(out, at(337.0, 1015.0, 270.0, 36.0), "Off", None);
+    // (the tablet's: the words at the block's left, the list 20 units tall, both measured)
+    if tablet {
+        let (y, h) = TABLET_NEW_TIMELAPSE;
+        let words = R::new(block.x, r.y + y, px(337.0) - (block.x - r.x), h);
+        out.text(words, "Record timelapse:", TEXT, th.text_disabled, Align::Left);
+        dropdown(out, R::new(r.x + px(337.0), r.y + y, px(270.0), h), "Off", None, th.field);
+    } else {
+        label(out, 200.0, 1033.0, "Record timelapse:", false);
+        dropdown(out, at(337.0, 1015.0, 270.0, 36.0), "Off", None, th.field);
+    }
     out.unclip();
 }
 
@@ -3099,6 +3143,17 @@ const NEW_TRACK: f32 = 5.2;
 /// round and a title bar 60 px tall over it, both the title bar's grey (`#383838`).
 pub const TABLET_FRAME: f32 = 5.2;
 pub const TABLET_TITLE: f32 = 24.0;
+
+/// The tablet app's New dialog (measured, 2.5 px a unit, from its top): 1772 px tall; the project
+/// kinds 103 px across from 244 px in and 86 px down, 123 px tall, with a 29 px chevron after the
+/// sixth, all in a one-pixel rim; the canvas block from 448 to 1672 px down, 38 px in from either
+/// side; "Record timelapse:" at the block's left with its list 50 px tall from 1692 px.
+pub const TABLET_NEW_HEIGHT: f32 = 708.8;
+const TABLET_KINDS: [f32; 4] = [97.6, 34.4, 41.2, 49.2];
+const TABLET_KINDS_CHEVRON: f32 = 11.6;
+const TABLET_NEW_BLOCK: (f32, f32) = (179.2, 668.8);
+const TABLET_NEW_BLOCK_IN: f32 = 15.2;
+const TABLET_NEW_TIMELAPSE: (f32, f32) = (676.8, 20.0);
 
 /// The Preferences dialog's pages, as its list names them (measured; the last, a tablet
 /// controller's page, left out).

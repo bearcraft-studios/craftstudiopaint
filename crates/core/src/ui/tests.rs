@@ -6258,7 +6258,7 @@ fn the_tablet_apps_dialogs_have_the_measured_frame() {
     // and foot, the title bar 60 px of it, the body #4E4E4E inside
     let mut r = Rig::tablet(640.0, 984.8);
     r.ui.dialog = Some(Dialog::new_canvas("x", None));
-    let d = r.ui.dialog.as_ref().map(|d| d.rect_in(r.ui.area, r.ui.dialog_lift())).expect("open");
+    let d = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).expect("open");
     let shapes = r.frame().shapes;
     let frame = shapes.iter().find_map(|s| match s {
         Shape::Outline { x, y, w, h, colour, width, .. } if (*x - d.x).abs() < 1e-3 && (*y - d.y).abs() < 1e-3 => {
@@ -6285,6 +6285,146 @@ fn the_tablet_apps_dialogs_have_the_measured_frame() {
     let shapes = k.frame().shapes;
     assert!(shapes.iter().any(|s| matches!(s, Shape::Outline { x, y, width, .. }
         if (*x - d.x).abs() < 1e-3 && (*y - d.y).abs() < 1e-3 && (*width - 1.0).abs() < 1e-3)));
+}
+
+#[test]
+fn the_tablet_apps_new_dialog_has_the_measured_heights() {
+    // measured on the tablet (portrait, 2.5 px a unit, the app's area from 98 px; px from the
+    // dialog's top and left): 1772 px tall from 443 px; the project kinds 103 px across from 244 px
+    // and 86 to 208 px down, the chosen one #798DB9; OK 86 px down; the file name's box 223 px down;
+    // the canvas block 448 to 1671 px down and 38 to 1561 across, its fields #585858 (Width 509 px
+    // down); "Record timelapse:" from the block's left, its list 1692 to 1741 px down
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.click(Hit::MenuTitle(0));
+    r.click(Hit::MenuItem(0, None));
+    assert!(matches!(r.ui.dialog, Some(Dialog::NewCanvas(_))), "File > New opens it");
+    let d = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).expect("open");
+    assert!((d.h * 2.5 - 1772.0).abs() < 1e-2 && ((d.y - r.ui.area.y) * 2.5 + 98.0 - 443.0).abs() <= 1.0, "{d:?}");
+    let (x, y) = (|v: f32| (v - d.x) * 2.5, |v: f32| (v - d.y) * 2.5);
+    let near = |got: f32, want: f32| (got - want).abs() <= 1.0;
+    let shapes = r.frame().shapes;
+    let rects: Vec<(R, u32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. } => Some((R::new(*x, *y, *w, *h), *colour)),
+            _ => None,
+        })
+        .collect();
+    let find = |colour: u32, f: &dyn Fn(&R) -> bool| rects.iter().find(|(b, c)| *c == theme::opaque(colour) && f(b));
+    let (kind, _) = find(theme::DARK.segment_chosen, &|b| b.h > 40.0).expect("the chosen kind");
+    assert!(near(x(kind.x), 244.0) && near(x(kind.right()), 347.0), "{kind:?}");
+    assert!(near(y(kind.y), 86.0) && near(y(kind.bottom()), 209.0), "{kind:?}");
+    let ok = r.rect(Hit::Act(Action::DialogOk));
+    assert!(near(y(ok.y), 86.7), "{ok:?}");
+    let name = r.rect(Hit::Field(FieldId::DialogName));
+    assert!(near(y(name.y), 223.0), "{name:?}");
+    let (block, _) = find(theme::DARK.list, &|b| b.h > 400.0 && b.w > 500.0).expect("the canvas block");
+    assert!(near(y(block.y), 448.0) && near(y(block.bottom()), 1672.0), "{block:?}");
+    assert!(near(x(block.x), 38.0) && near(x(block.right()), 1562.0), "{block:?}");
+    let width = r.rect(Hit::Field(FieldId::DialogWidth));
+    assert!(near(y(width.y), 509.0), "{width:?}");
+    // (the hits are clipped to the dialog: compare within a thousandth)
+    let same = |a: &R, b: &R| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() + (a.h - b.h).abs() < 1e-3;
+    assert!(find(theme::DARK.segment, &|b| same(b, &width)).is_some(), "the block's fields #585858");
+    assert!(find(theme::DARK.field, &|b| same(b, &name)).is_some(), "the file name's box stays");
+    let (list, _) = find(theme::DARK.field, &|b| near(x(b.x), 561.7) && b.h < 30.0).expect("the timelapse list");
+    assert!(near(y(list.y), 1692.0) && near(y(list.bottom()), 1742.0), "{list:?}");
+    let words = shapes.iter().find_map(|s| match s {
+        Shape::Text { x, text, align, .. } if text == "Record timelapse:" => Some((*x, *align)),
+        _ => None,
+    });
+    assert_eq!(words.map(|(wx, a)| (near(x(wx), 38.0), a)), Some((true, Align::Left)));
+    // the desktop's keeps its measured height and its block
+    let mut w = Rig::new(LayoutKind::Desktop);
+    w.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let d = w.ui.dialog.as_ref().map(|d| d.rect_on(w.ui.area, w.ui.dialog_lift(), false)).expect("open");
+    assert!((d.h - 1066.0 / 1.5).abs() < 1e-3);
+    let width = w.rect(Hit::Field(FieldId::DialogWidth));
+    assert!((width.y - d.y - 307.0 / 1.5).abs() < 1e-3, "{width:?} {d:?}");
+}
+
+#[test]
+fn the_tablet_apps_column_headers_have_a_one_pixel_line_and_a_light_menu_mark() {
+    // measured on the tablet (portrait, 2.5 px a unit, the app's area from 98 px): under the left
+    // columns' 50 px headers (from 158) a #313131 line one pixel tall at 208, the tab row from 209,
+    // the tool palette from 274; the palette menu mark three bars 18 x 2.5 px from x 18 (the
+    // column from 1), 228, 235.5 and 243 px down, the disabled icons' grey
+    let mut r = Rig::tablet(640.0, 984.8);
+    let top = r.ui.area.y;
+    let px = move |v: f32| (v - top) * 2.5 + 98.0;
+    let f = r.ui.layout_frame();
+    let (column, _) = f.left[0];
+    let booths = layout::booths(&r.ui.work.left[0], column, &r.ui.work.metrics());
+    assert!((px(booths[0].0.y) - 209.0).abs() < 1e-2, "{:?}", booths[0]);
+    let shapes = r.frame().shapes;
+    let rects: Vec<(R, u32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. } => Some((R::new(*x, *y, *w, *h), *colour)),
+            _ => None,
+        })
+        .collect();
+    let line = rects.iter().find(|(b, c)| {
+        *c == theme::opaque(theme::DARK.splitter) && (b.x - column.x).abs() < 1e-3 && (px(b.y) - 208.0).abs() < 1e-2
+    });
+    let (line, _) = line.expect("the header's line");
+    assert!((line.h * 2.5 - 1.0).abs() < 1e-3, "{line:?}");
+    let mut bars: Vec<R> = rects
+        .iter()
+        .filter(|(b, c)| *c == theme::opaque(theme::DARK.icon_disabled) && b.right() < column.right())
+        .map(|(b, _)| *b)
+        .collect();
+    bars.sort_by(|a, b| a.y.total_cmp(&b.y));
+    assert_eq!(bars.len(), 3, "{bars:?}");
+    for (b, top) in bars.iter().zip([228.0, 235.5, 243.0]) {
+        assert!(
+            (b.x * 2.5 - 18.0).abs() <= 0.5 && (b.w * 2.5 - 18.0).abs() < 1e-3 && (b.h * 2.5 - 2.5).abs() < 1e-3,
+            "{b:?}"
+        );
+        assert!((px(b.y) - top).abs() <= 0.5, "{} for {top}", px(b.y));
+    }
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::Menu, x, .. } if *x < column.right())));
+    // the header's grip at the device's density: three #676767 lines one pixel wide at 81, 86 and
+    // 91 px, 168 to 198 px down
+    r.ui.set_window(&mut r.e, 640.0, 984.8, 2.5, [0.0; 4]);
+    let shapes = r.frame().shapes;
+    let grip: Vec<R> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. } if *colour == theme::opaque(0x676767) && *x < column.right() => {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(grip.len(), 3, "{grip:?}");
+    for (g, at) in grip.iter().zip([81.0, 86.0, 91.0]) {
+        assert!((g.x * 2.5 - at).abs() < 1e-2 && (g.w * 2.5 - 1.0).abs() < 1e-3, "{g:?} for {at}");
+        assert!((px(g.y) - 168.0).abs() <= 0.5 && (px(g.bottom()) - 198.0).abs() <= 0.5, "{g:?}");
+    }
+    // the desktop app keeps its 1 unit line and its drawn mark
+    let d = Rig::new(LayoutKind::Tablet);
+    assert!((d.ui.work.metrics().header_line - layout::HEADER_LINE).abs() < 1e-3);
+}
+
+#[test]
+fn the_tablet_apps_logo_is_as_big_as_measured() {
+    // measured on the tablet (2.5 px a unit): the menu bar's logo ink 43 px across, x 38 to 80
+    let mut r = Rig::tablet(640.0, 984.8);
+    let shapes = r.frame().shapes;
+    let glyph = shapes.iter().find_map(|s| match s {
+        Shape::Glyph { x, y, w, icon: Icon::AppLaunch, .. } if *y < 24.0 => Some((*x, *w)),
+        _ => None,
+    });
+    let (gx, gw) = glyph.expect("the logo");
+    let n = (gw * 2.5).round() as u32;
+    let m = icons::mask(Icon::AppLaunch, n);
+    let cols: Vec<u32> = (0..n).filter(|&c| (0..n).any(|row| m[(row * n + c) as usize] > 102)).collect();
+    let (first, last) = (cols[0] as f32, cols[cols.len() - 1] as f32);
+    let ink = last - first + 1.0;
+    assert!((ink - 43.0).abs() <= 2.0, "{ink} px of ink");
+    let left = gx * 2.5 + first;
+    assert!((left - 38.0).abs() <= 2.0, "from {left}");
 }
 
 #[test]

@@ -31,10 +31,15 @@ const TITLE_WORDS: f32 = 17.3 / 1.5;
 /// The tablet app's menu bar (measured, its units): the logo's box from 2 to 46 and the titles' boxes
 /// edge to edge after it to 544.8 (lit: the logo 5 to 114 px, File 115 to 204, Edit 205 to 301,
 /// Layer 615 to 734; the others' edges 22 px before their words), each title's words 8.8 in from its
-/// box's left, as big as the menus' lines (capitals 24 px), the logo's picture 41 px across.
+/// box's left, as big as the menus' lines (capitals 24 px), the logo's picture's ink 43 x 41 px (ours
+/// at 18.8: our picture's ink 11/12 of its size, 55 px at 24 on the tablet).
 const TABLET_TITLE_EDGES: [f32; 12] = [2.0, 46.0, 82.0, 120.8, 168.0, 246.0, 294.0, 345.6, 391.6, 436.8, 502.4, 544.8];
 const TABLET_TITLE_WORDS: f32 = 8.8;
-const TABLET_LOGO: f32 = 24.0;
+const TABLET_LOGO: f32 = 18.8;
+/// The tablet app's palette menu mark on a tab row: its middle bar's centre (in from the row's left,
+/// down from its top), each bar's width and height and the bars' pitch (measured: x 18-35 px, bars
+/// from 228, 235.5 and 243 px with the row from 209, in a column from 1 px).
+const TAB_MENU_MARK: [f32; 5] = [10.4, 11.1, 7.2, 1.0, 3.0];
 /// The logo menu's panel (measured: 846 px across, rim to rim).
 const LOGO_MENU_WIDTH: f32 = 338.4;
 
@@ -2525,7 +2530,7 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     out.rect(r, th.header);
     out.hit(r, Hit::Block);
     let (head, _) = r.split_top(layout::HEADER);
-    out.rect(R::new(r.x, head.bottom(), r.w, layout::HEADER_LINE), th.splitter);
+    out.rect(R::new(r.x, head.bottom(), r.w, ui.work.metrics().header_line), th.splitter);
     let collapse = Hit::Collapse { side, col: c };
     // a strip kept while open sits at the column's outer edge, the column beside it
     let r = if col.pinned_strip && !col.collapsed {
@@ -2603,14 +2608,14 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
             out.icon(one, Icon::DockChevronLeft, DOCK_CHEVRON, th.icon_disabled);
             out.hit(one, Hit::Fold { side, col: c });
         }
-        grip(out, head, head.right() - 12.0 * px, ui.density);
+        grip(out, head, head.right() - 12.0 * px, ui.density, ui.work.app);
     } else {
         if beside.is_none() {
             let b = R::new(head.right() - 20.0 * px, head.y, 20.0 * px, head.h);
             out.icon(b, Icon::DockChevronsRight, DOCK_CHEVRON, th.icon_disabled);
             out.hit(b, collapse);
         }
-        grip(out, head, head.x + 5.0 * px, ui.density);
+        grip(out, head, head.x + 5.0 * px, ui.density, ui.work.app);
     }
     let m = ui.work.metrics();
     for (i, (booth_r, split)) in layout::booths(col, r, &m).into_iter().enumerate() {
@@ -2632,11 +2637,13 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
 /// A dock header's grip: three lines a pixel wide, 3 px apart, the first's left at `x` (units), 18 px
 /// tall from 6 px down the header (measured at 150 %, `#676767`), set on whole pixels at `density` so
 /// they stay crisp.
-fn grip(out: &mut Out, head: R, x: f32, density: f32) {
+/// The tablet app's lines are one device pixel (`app`; measured: x 81, 86 and 91 px, 168 to 197
+/// down, at 2.5 px a unit).
+fn grip(out: &mut Out, head: R, x: f32, density: f32, app: bool) {
     let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
     let px = 1.0 / 1.5;
     let snap = |v: f32| (v * d).round() / d;
-    let w = (px * d).round().max(1.0) / d;
+    let w = if app { 1.0 / d } else { (px * d).round().max(1.0) / d };
     let y = snap(head.y + 6.0 * px);
     let h = snap(head.y + 24.0 * px) - y;
     for k in 0..3 {
@@ -2680,7 +2687,17 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     // measured at 150 %: the menu mark's middle 16 px in, the first tab's line 32 px in
     let px = 1.0 / 1.5;
     let menu = R::new(row.x + 16.0 * px - 8.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
-    out.icon(menu, Icon::Menu, 11.0, th.icon);
+    if ui.work.app {
+        // the tablet app's (measured, 2.5 px a unit): three bars 18 x 2.5 px, 7.5 px apart, the
+        // disabled icons' grey, the middle one's centre 26 px in and 27.75 px down the row
+        let (cx, cy) = (row.x + TAB_MENU_MARK[0], row.y + TAB_MENU_MARK[1]);
+        let [_, _, w, h, gap] = TAB_MENU_MARK;
+        for k in [-1.0, 0.0, 1.0] {
+            out.rect(R::new(cx - w / 2.0, cy + k * gap - h / 2.0, w, h), th.icon_disabled);
+        }
+    } else {
+        out.icon(menu, Icon::Menu, 11.0, th.icon);
+    }
     // the tool group's, the layer palette's, the Sub View's, the colour history's and the colour
     // set's menus (the other palettes' menus aren't built)
     match booth.tabs.get(booth.front) {
@@ -2739,7 +2756,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
 /// A collapsed column's icon strip: a button a palette, grouped by booth.
 fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &Theme) {
     let step = ui.work.metrics().strip_button;
-    let mut y = r.y + layout::HEADER + layout::HEADER_LINE + 2.0;
+    let mut y = r.y + layout::HEADER + ui.work.metrics().header_line + 2.0;
     // the desktop's strip at the right edge (measured): a tab for each palette of the dock beside
     // it, set in one well (the front palettes' tabs joined to the rail, their icons bright; a press
     // brings that palette forward), then the four material palettes (not built)

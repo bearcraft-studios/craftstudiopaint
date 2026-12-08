@@ -134,6 +134,8 @@ pub struct Metrics {
     /// The lines between the docks' columns, and the room a tool palette separator takes.
     pub split: f32,
     pub slot_separator: f32,
+    /// The line under a column's header.
+    pub header_line: f32,
 }
 
 impl Metrics {
@@ -168,6 +170,7 @@ impl Metrics {
                 layer_row: 34.0,
                 split: SPLITTER,
                 slot_separator: SLOT_SEPARATOR,
+                header_line: HEADER_LINE,
             },
             InterfaceSize::Mouse => Metrics {
                 command_bar: 37.0 / 1.5,
@@ -195,6 +198,7 @@ impl Metrics {
                 layer_row: 34.0,
                 split: SPLITTER,
                 slot_separator: SLOT_SEPARATOR,
+                header_line: HEADER_LINE,
             },
         }
     }
@@ -219,13 +223,15 @@ impl Metrics {
     }
 
     /// The tablet app's sizes where they differ from the touch sizes (measured on the tablet, 2.5 px
-    /// a unit): its lines one device pixel; the right strip 109 px across; the tool palette's
+    /// a unit): its lines one device pixel, the one under a column's header too (at 208 px, the
+    /// header from 158, the tab row from 209); the right strip 109 px across; the tool palette's
     /// separators 3 px tall and 83 px long, 0, 3.3 and 0.7 px after the slots above them and 4.3 px
     /// before the foot (lines from 367, 1120 and 1497 px with the slots from 274 px, 93.3 px apart).
     pub fn tablet_app(self) -> Metrics {
         let px = |px: f32| px / 2.5;
         Metrics {
             split: DEVICE_LINE,
+            header_line: DEVICE_LINE,
             strip: px(109.0),
             slot_line: px(83.0),
             slot_separator: px(3.0),
@@ -651,7 +657,7 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
 
 /// A column's booths in `r` (under its header): each booth's rectangle and the splitter under it.
 pub fn booths(col: &Column, r: R, m: &Metrics) -> Vec<(R, R)> {
-    let (_, body) = r.split_top(HEADER + HEADER_LINE);
+    let (_, body) = r.split_top(HEADER + m.header_line);
     let n = col.booths.len();
     if n == 0 {
         return Vec::new();

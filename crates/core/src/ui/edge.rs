@@ -48,10 +48,17 @@ pub const NAME_UNDER: (f32, f32) = (44.4, 18.8);
 pub const NAME_UNDER_SIZE: f32 = 14.0;
 pub const NAME_UNDER_COLOUR: u32 = 0xFFD9_D9D9;
 
+/// (The ring measured on screen #DADADA, 5 px thick at 2.5 px a unit.)
 pub const BUTTON: f32 = 50.0;
 pub const BUTTON_RING: f32 = 2.0;
 pub const BUTTON_FILL: u32 = 0x6660_6060;
-pub const BUTTON_RING_COLOUR: u32 = 0xFFA8_A8A8;
+pub const BUTTON_RING_COLOUR: u32 = 0xFFDA_DADA;
+/// Where the button's middle starts, as a share of the area's height (measured on screen in two
+/// sessions: 1944 px down a 2462 px area from 98 px, three quarters of the way).
+pub const BUTTON_AT: f32 = 0.75;
+/// The chevron on the button (measured, from the button's middle): its point 16.9 units left of it,
+/// its arms' ends 11.2 left and 5.6 up and down, its lines 1.6 thick.
+pub const CHEVRON: [f32; 4] = [16.9, 11.2, 5.6, 1.6];
 /// How far a finger moves the button before it is a drag rather than a tap.
 const DRAG_SLOP: f32 = 6.0;
 
@@ -143,7 +150,7 @@ impl Default for EdgeKeyboard {
         EdgeKeyboard {
             open: false,
             mode: ModifierMode::Toggle,
-            at: 0.5,
+            at: BUTTON_AT,
             held: Vec::new(),
             latched: HeldKeys::default(),
             drag: None,
@@ -313,9 +320,10 @@ impl EdgeKeyboard {
             width: 1.5,
             radius: 2.0,
         });
-        let (point, open) = if self.open { (cx - 9.0, cx - 13.0) } else { (cx - 13.0, cx - 9.0) };
-        for dy in [-4.0, 4.0] {
-            out.line_a(open, cy + dy, point, cy, BUTTON_RING_COLOUR, 1.5);
+        let [tip, ends, reach, width] = CHEVRON;
+        let (point, open) = if self.open { (cx - ends, cx - tip) } else { (cx - tip, cx - ends) };
+        for dy in [-reach, reach] {
+            out.line_a(open, cy + dy, point, cy, BUTTON_RING_COLOUR, width);
         }
     }
 }
@@ -408,12 +416,36 @@ mod tests {
     }
 
     #[test]
-    fn the_button_sits_half_past_the_right_edge_at_mid_height_until_the_keys_show() {
+    fn the_button_sits_half_past_the_right_edge_three_quarters_down_until_the_keys_show() {
+        // measured on the tablet (portrait, 2.5 px a unit, the area from 98 px): its ring 1882 to
+        // 2006 px down, 1537 px to the screen's edge across, #DADADA
         let mut k = EdgeKeyboard::default();
         let b = k.button(area());
         assert_eq!((b.w, b.h), (50.0, 50.0));
         assert_eq!(b.x + b.w / 2.0, 640.0);
-        assert!((b.y + b.h / 2.0 - (39.2 + 984.8 / 2.0)).abs() < 1e-3);
+        let px = |v: f32| (v - 39.2) * 2.5 + 98.0;
+        assert!((px(b.y) - 1882.0).abs() <= 1.0 && (px(b.bottom()) - 2007.0).abs() <= 1.0, "{b:?}");
+        assert!((b.x * 2.5 - 1537.0).abs() <= 1.0, "{b:?}");
+        let mut out = Out::default();
+        k.draw(&mut out, area());
+        assert!(out.shapes.iter().any(|s| matches!(s, Shape::Ring { colour, width, .. }
+            if *colour == 0xFFDA_DADA && (*width * 2.5 - 5.0).abs() < 1e-3)));
+        // its chevron: the point 42 px left of the middle, the arms' ends 28 px left and 14 px up
+        // and down (ink 1555-1575 px across, 1928-1961 down)
+        let lines: Vec<(f32, f32, f32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Line { x0, y0, x1, y1, .. } => Some((*x0, *y0, *x1, *y1)),
+                _ => None,
+            })
+            .collect();
+        let (cx, cy) = (b.x + 25.0, b.y + 25.0);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (x0, y0, x1, y1) in lines {
+            assert!(((cx - x1) * 2.5 - 42.25).abs() <= 1.0 && (y1 - cy).abs() < 1e-3, "the point");
+            assert!(((cx - x0) * 2.5 - 28.0).abs() <= 1.0 && (((y0 - cy).abs()) * 2.5 - 14.0).abs() <= 1.0, "an end");
+        }
         // measured: it stays at the edge, over the key column
         k.open = true;
         assert_eq!(k.button(area()).x + 25.0, 640.0);
@@ -476,10 +508,10 @@ mod tests {
         k.let_go(true);
         assert!(k.open);
         k.grab(2, 500.0);
-        k.drag_to(a, 500.0 + 0.25 * a.h);
+        k.drag_to(a, 500.0 - 0.25 * a.h);
         k.let_go(true);
         assert!(k.open, "a drag doesn't toggle");
-        assert!((k.at - 0.75).abs() < 1e-4);
+        assert!((k.at - 0.5).abs() < 1e-4);
         k.grab(3, 500.0);
         k.drag_to(a, 5000.0);
         k.let_go(true);
