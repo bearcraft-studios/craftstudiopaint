@@ -41,6 +41,9 @@ pub const SUB_TOOL_TEXT: f32 = 11.1;
 /// The gap a fitted canvas keeps from the canvas window's edges, on the side that binds
 /// (measured: 10 screen pixels at 150 %).
 pub const FIT_MARGIN: f32 = 20.0 / 3.0;
+/// The same gap in screen pixels (measured on the tablet too: 10 px at 2.5 px a unit), which the
+/// tablet app keeps whatever its density.
+pub const FIT_MARGIN_PX: f32 = 10.0;
 /// The narrowest a column may be dragged.
 pub const MIN_COLUMN: f32 = 30.0;
 
@@ -325,6 +328,9 @@ pub struct Workspace {
     pub command_bar: bool,
     /// The canvas window's scroll bars show (View › Scroll Bar; on at first, measured).
     pub scroll_bar: bool,
+    /// The canvas window's bottom bar and scroll bars at all (measured: the tablet app has neither,
+    /// its canvas window reaching the screen's foot).
+    pub canvas_bars: bool,
     /// Window › Hide Title Bar (Shift+Tab): 0 the title and menu bars shown, 1 the title bar hidden,
     /// 2 the menu bar hidden too (measured).
     pub bars_hidden: u8,
@@ -393,6 +399,7 @@ impl Workspace {
                 large: false,
                 command_bar: true,
                 scroll_bar: true,
+                canvas_bars: true,
                 bars_hidden: 0,
                 always_tabs: false,
                 hidden: None,
@@ -418,6 +425,7 @@ impl Workspace {
                     large: false,
                     command_bar: true,
                     scroll_bar: true,
+                    canvas_bars: true,
                     bars_hidden: 0,
                     always_tabs: false,
                     hidden: None,
@@ -571,9 +579,9 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (command_bar, r) = rest.split_top(if w.command_bar { m.command_bar } else { 0.0 });
     let (_, window) = r.split_top(COMMAND_LINE);
     let (tab_bar, window) = window.split_top(if tabs { TAB_BAR } else { 0.0 });
-    let (bottom_bar, r) = window.split_bottom(m.bottom_bar);
+    let (bottom_bar, r) = window.split_bottom(if w.canvas_bars { m.bottom_bar } else { 0.0 });
     // View › Scroll Bar off: the canvas window takes the vertical bar's strip too (ours, not measured)
-    let (vscroll, canvas) = r.split_right(if w.scroll_bar { SCROLL_BAR } else { 0.0 });
+    let (vscroll, canvas) = r.split_right(if w.scroll_bar && w.canvas_bars { SCROLL_BAR } else { 0.0 });
     Frame { title_bar, menu_bar, command_bar, tab_bar, canvas, bottom_bar, vscroll, left, right }
 }
 

@@ -577,5 +577,27 @@ mod tests {
             let frame = d.frame(&e, &t);
             assert!(!frame.shapes.iter().any(|s| matches!(s, Shape::Disc { colour: BUTTON_FILL, .. })));
         }
+
+        #[test]
+        fn the_tablet_app_has_no_canvas_bars_and_fits_the_canvas_ten_pixels_in() {
+            let mut e = Editor::new(Document::new(1600, 1200, 72));
+            let t = Touches::default();
+            let mut ui = Ui::new(LayoutKind::Tablet, false);
+            // the tablet in portrait: 1600 x 2560 px at 2.5 px a unit under a 98 px status bar
+            ui.set_window(&mut e, 1600.0, 2560.0, 2.5, [0.0, 98.0, 0.0, 0.0]);
+            let f = ui.layout_frame();
+            assert_eq!((f.bottom_bar.h, f.vscroll.w), (0.0, 0.0));
+            assert_eq!(f.canvas.bottom(), ui.area.bottom());
+            // measured: the 1600 x 1200 canvas fitted by its width, 10 px inside the canvas window
+            let left = e.to_screen().apply(craftstudiopaint_engine::geom::Vec2::ZERO).x;
+            assert!((left - (f.canvas.x * 2.5 + 10.0)).abs() < 0.01, "{left} vs {}", f.canvas.x * 2.5 + 10.0);
+            let frame = ui.frame(&e, &t);
+            assert!(!frame.shapes.is_empty());
+            // the desktop's tablet layout keeps them, and its own margin
+            let mut d = Ui::new(LayoutKind::Tablet, true);
+            d.set_window(&mut e, 1600.0, 2560.0, 2.5, [0.0; 4]);
+            assert!(d.layout_frame().bottom_bar.h > 0.0);
+            assert!(d.layout_frame().vscroll.w > 0.0);
+        }
     }
 }

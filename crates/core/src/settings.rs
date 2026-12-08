@@ -780,7 +780,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
             _ => {}
         }
     }
-    ui.work = Workspace::sized(kind, ui.size);
+    ui.work = Workspace { canvas_bars: ui.desktop, ..Workspace::sized(kind, ui.size) };
     if let Some(w) = v.get("workspace") {
         apply_workspace(&mut ui.work, w);
     }

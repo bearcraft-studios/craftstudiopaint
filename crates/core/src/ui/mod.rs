@@ -512,7 +512,7 @@ impl Ui {
         Ui {
             screen: None,
             theme: ThemeKind::Dark,
-            work: Workspace::new(kind),
+            work: Workspace { canvas_bars: desktop, ..Workspace::new(kind) },
             hover: None,
             press: None,
             bar_grab: None,
@@ -648,7 +648,7 @@ impl Ui {
         let size = InterfaceSize::default_for(touch);
         if size != self.size {
             self.size = size;
-            self.work = Workspace::sized(self.work.kind, size);
+            self.work = Workspace { canvas_bars: self.desktop, ..Workspace::sized(self.work.kind, size) };
             self.lay_out_again(e);
         }
     }
@@ -810,6 +810,12 @@ impl Ui {
         self.lay_out_again(e);
     }
 
+    /// The gap kept round a fitted canvas, in units: the desktop's measured one; the tablet app's
+    /// 10 screen pixels (measured: 4 units at 2.5 px a unit).
+    fn fit_margin(&self) -> f32 {
+        if self.desktop { layout::FIT_MARGIN } else { layout::FIT_MARGIN_PX / self.density.max(0.01) }
+    }
+
     /// The window's area under the system's bars (units).
     fn whole_area(&self) -> R {
         let d = self.density;
@@ -833,7 +839,7 @@ impl Ui {
     /// Tells the editor where the canvas window is, so the view fits and centres in it.
     pub(crate) fn sync_viewport(&self, e: &mut Editor) {
         let vp = self.viewport();
-        e.set_fit_margin(layout::FIT_MARGIN);
+        e.set_fit_margin(self.fit_margin());
         e.set_viewport(vp);
     }
 
@@ -855,12 +861,12 @@ impl Ui {
     /// Another layout: the palettes laid out afresh, the canvas keeping its zoom and its middle
     /// (measured: switching to the tablet interface doesn't fit the canvas again).
     fn switch_layout(&mut self, e: &mut Editor, kind: LayoutKind) {
-        self.work = Workspace::sized(kind, self.size);
+        self.work = Workspace { canvas_bars: self.desktop, ..Workspace::sized(kind, self.size) };
         let d = self.app_density * self.zoom();
         self.density = d;
         self.area = self.interface_area();
         let vp = self.viewport();
-        e.set_fit_margin(layout::FIT_MARGIN);
+        e.set_fit_margin(self.fit_margin());
         e.set_viewport_keeping_view(vp);
         self.bump();
     }
@@ -2547,7 +2553,7 @@ impl Ui {
                 e.set_clear_colour(on);
             }
             Action::ResetLayout => {
-                self.work = Workspace::sized(self.work.kind, self.size);
+                self.work = Workspace { canvas_bars: self.desktop, ..Workspace::sized(self.work.kind, self.size) };
                 self.sync_viewport(e);
             }
             Action::Theme(k) => {
@@ -2647,7 +2653,7 @@ impl Ui {
             Action::RulerBar => {
                 // the canvas window loses the bars' strip, the view keeping its middle (measured)
                 self.ruler_bar = !self.ruler_bar;
-                e.set_fit_margin(layout::FIT_MARGIN);
+                e.set_fit_margin(self.fit_margin());
                 e.set_viewport_keeping_view(self.viewport());
             }
             Action::AlwaysTabs => {
@@ -3051,7 +3057,7 @@ impl Ui {
                 if size != self.size || scaling != self.scaling {
                     self.size = size;
                     self.scaling = scaling;
-                    self.work = Workspace::sized(kind, size);
+                    self.work = Workspace { canvas_bars: self.desktop, ..Workspace::sized(kind, size) };
                     self.lay_out_again(e);
                 } else if kind != self.work.kind {
                     self.switch_layout(e, kind);

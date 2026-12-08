@@ -73,7 +73,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         command_bar(&mut out, ui, e, t, f.command_bar, th);
     }
     out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
-    canvas_bars(&mut out, ui, e, &f, th);
+    if f.bottom_bar.h > 0.0 {
+        canvas_bars(&mut out, ui, e, &f, th);
+    }
     if f.tab_bar.h > 0.0 {
         tab_bar(&mut out, ui, e, f.tab_bar);
     }
