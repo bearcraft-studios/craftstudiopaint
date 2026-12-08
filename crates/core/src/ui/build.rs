@@ -249,6 +249,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         // the window takes every press while picking
         out.hit(ui.area, Hit::Block);
     }
+    // the tablet app's edge keyboard lies over everything
+    if !ui.desktop {
+        ui.edge.draw(&mut out, ui.edge_area());
+    }
     out
 }
 

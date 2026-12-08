@@ -10,6 +10,7 @@ pub mod batch;
 mod build;
 pub mod dialog;
 pub mod draw;
+pub mod edge;
 pub mod hits;
 mod icon_data;
 pub mod icons;
@@ -414,6 +415,8 @@ pub struct Ui {
     window: (f32, f32),
     /// The system's bars over the window's edges (left, top, right, bottom pixels).
     insets: [f32; 4],
+    /// The tablet app's on-screen edge keyboard (not on the desktop).
+    pub(crate) edge: edge::EdgeKeyboard,
     /// Whether this is the desktop app (it has a Quit, and the touch option).
     pub(crate) desktop: bool,
     /// The interface's sizes chosen (the desktop workspace's; the tablet's are always touch).
@@ -565,6 +568,7 @@ impl Ui {
             density: 1.0,
             window: (1.0, 1.0),
             insets: [0.0; 4],
+            edge: edge::EdgeKeyboard::default(),
             desktop,
             size: InterfaceSize::Touch,
             ants: 0,
@@ -632,15 +636,8 @@ impl Ui {
     /// The window's area and units worked out again (the scaling changed).
     fn lay_out_again(&mut self, e: &mut Editor) {
         let d = self.app_density * self.zoom();
-        let (w, h) = self.window;
-        let insets = self.insets;
         self.density = d;
-        self.area = R::new(
-            insets[0] / d,
-            insets[1] / d,
-            ((w - insets[0] - insets[2]) / d).max(1.0),
-            ((h - insets[1] - insets[3]) / d).max(1.0),
-        );
+        self.area = self.interface_area();
         self.sync_viewport(e);
         self.bump();
     }
@@ -813,6 +810,26 @@ impl Ui {
         self.lay_out_again(e);
     }
 
+    /// The window's area under the system's bars (units).
+    fn whole_area(&self) -> R {
+        let d = self.density;
+        let (w, h) = self.window;
+        let i = self.insets;
+        R::new(i[0] / d, i[1] / d, ((w - i[0] - i[2]) / d).max(1.0), ((h - i[1] - i[3]) / d).max(1.0))
+    }
+
+    /// The area the interface is laid out in: the whole area, less the edge keyboard's key column
+    /// while it shows (measured: the interface is laid out again beside it).
+    fn interface_area(&self) -> R {
+        let a = self.whole_area();
+        if !self.desktop && self.edge.open { R::new(a.x, a.y, (a.w - edge::CELL).max(1.0), a.h) } else { a }
+    }
+
+    /// The edge keyboard's area: the whole area under the system's bars.
+    pub(crate) fn edge_area(&self) -> R {
+        self.whole_area()
+    }
+
     /// Tells the editor where the canvas window is, so the view fits and centres in it.
     pub(crate) fn sync_viewport(&self, e: &mut Editor) {
         let vp = self.viewport();
@@ -840,15 +857,8 @@ impl Ui {
     fn switch_layout(&mut self, e: &mut Editor, kind: LayoutKind) {
         self.work = Workspace::sized(kind, self.size);
         let d = self.app_density * self.zoom();
-        let (w, h) = self.window;
-        let insets = self.insets;
         self.density = d;
-        self.area = R::new(
-            insets[0] / d,
-            insets[1] / d,
-            ((w - insets[0] - insets[2]) / d).max(1.0),
-            ((h - insets[1] - insets[3]) / d).max(1.0),
-        );
+        self.area = self.interface_area();
         let vp = self.viewport();
         e.set_fit_margin(layout::FIT_MARGIN);
         e.set_viewport_keeping_view(vp);
@@ -1264,6 +1274,11 @@ impl Ui {
                     under: None,
                 });
             }
+            self.bump();
+            return true;
+        }
+        // the edge keyboard lies over everything, its keys held alongside other fingers and the pen
+        if !self.desktop && self.edge_pointer(e, t, ev, x, y) {
             self.bump();
             return true;
         }
@@ -3809,6 +3824,55 @@ impl Ui {
             });
         }
         rows.last().map(|(id, _)| (*id, Drop::Below))
+    }
+
+    /// A pointer on the edge keyboard: its button (tapped shows or hides the keys, dragged moves it
+    /// up and down) or a key (held, or latched; Esc acts at once). True when it took the event.
+    fn edge_pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent, x: f32, y: f32) -> bool {
+        let area = self.edge_area();
+        match ev.phase {
+            Phase::Down => {
+                if self.press.is_none() && self.edge.drag.is_none() && self.edge.button(area).contains(x, y) {
+                    self.edge.grab(ev.id, y);
+                    return true;
+                }
+                // the key column's ground below its last key takes the press too
+                let Some(key) = self.edge.key_at(area, x, y) else {
+                    return self.edge.open && x >= area.right() - edge::CELL;
+                };
+                if self.edge.press(ev.id, key) == edge::Pressed::Escape {
+                    self.key_event(e, t, "Escape", false, false, false);
+                }
+                t.set_edge_keys(e, self.edge.held_keys());
+                true
+            }
+            Phase::Move => {
+                if self.edge.drag.is_some_and(|d| d.id == ev.id) {
+                    self.edge.drag_to(area, y);
+                    return true;
+                }
+                self.edge.holds(ev.id)
+            }
+            Phase::Up | Phase::Cancel => {
+                if self.edge.drag.is_some_and(|d| d.id == ev.id) {
+                    let was = self.edge.open;
+                    self.edge.let_go(ev.phase == Phase::Up);
+                    if self.edge.open != was {
+                        // the interface laid out again beside the key column, the view keeping its
+                        // zoom and middle (measured)
+                        self.area = self.interface_area();
+                        e.set_viewport_keeping_view(self.viewport());
+                        self.bump();
+                    }
+                    return true;
+                }
+                if self.edge.release(ev.id) {
+                    t.set_edge_keys(e, self.edge.held_keys());
+                    return true;
+                }
+                false
+            }
+        }
     }
 
     fn drag(&mut self, e: &mut Editor, t: &mut Touches, x: f32, y: f32) {

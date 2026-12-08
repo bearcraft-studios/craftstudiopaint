@@ -203,6 +203,9 @@ pub struct Touches {
     /// Wheel notches turned but not yet acted on (a trackpad turns it a little at a time).
     wheel: f32,
     pub keys: HeldKeys,
+    /// The keyboard's keys held and the on-screen edge keyboard's: `keys` is either.
+    physical: HeldKeys,
+    edge: HeldKeys,
     pub settings: GestureSettings,
     pub mode: ToolMode,
     /// A tool's key held down (the temporary tool switch).
@@ -229,6 +232,24 @@ impl Touches {
     /// The keys held changed: Ctrl let go ends the object tool's moment (measured: what it
     /// picked goes).
     pub fn set_keys(&mut self, e: &mut Editor, keys: HeldKeys) {
+        self.physical = keys;
+        self.held_keys_changed(e);
+    }
+
+    /// The on-screen edge keyboard's keys held changed.
+    pub fn set_edge_keys(&mut self, e: &mut Editor, keys: HeldKeys) {
+        self.edge = keys;
+        self.held_keys_changed(e);
+    }
+
+    fn held_keys_changed(&mut self, e: &mut Editor) {
+        let (p, q) = (self.physical, self.edge);
+        let keys = HeldKeys {
+            space: p.space || q.space,
+            shift: p.shift || q.shift,
+            ctrl: p.ctrl || q.ctrl,
+            alt: p.alt || q.alt,
+        };
         if self.keys.ctrl && !keys.ctrl {
             if self.mode == ToolMode::Draw {
                 self.operating = None;
