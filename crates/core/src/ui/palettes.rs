@@ -1647,43 +1647,119 @@ fn rgb_readout(out: &mut Out, foot: R, colour: Option<u32>, th: &Theme) {
     }
 }
 
+/// The tool slider strip's sizes in units: the desktop's (measured at 150 %) and the tablet app's
+/// (measured on an Android tablet at 2.5 px a unit).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SliderLook {
+    /// The readout discs' radius (at most: a narrow strip narrows them).
+    pub disc_r: f32,
+    /// From the strip's top to the size's disc, from a disc to its track, from the size's track to
+    /// the opacity's disc, and what is left under the opacity's track.
+    pub top: f32,
+    pub under_disc: f32,
+    pub between: f32,
+    pub bottom: f32,
+    /// The tracks' width, and the size track's empty part's above its knob.
+    pub track_w: f32,
+    pub groove_w: f32,
+    pub knob_r: f32,
+    /// The readouts' text size, and the middles of their two lines (the number, its unit) from the
+    /// disc's middle.
+    pub text: f32,
+    pub number_dy: f32,
+    pub unit_dy: f32,
+    /// The tablet's: the opacity's disc a dark checkerboard, its track round-ended over a
+    /// stronger checker (the desktop's: a plain disc, a square-ended track).
+    pub tablet: bool,
+}
+
+/// The desktop's strip (measured at 150 %, px): the readouts 43 across, 2 below the strip's top
+/// and 30 below the size's track; each track 22 under its readout and 8 wide; 28 left under the
+/// opacity's.
+pub(crate) const DESKTOP_SLIDERS: SliderLook = SliderLook {
+    disc_r: 43.0 / 3.0,
+    top: 4.0 / 3.0,
+    under_disc: 44.0 / 3.0,
+    between: 20.0,
+    bottom: 28.0 / 1.5,
+    track_w: 16.0 / 3.0,
+    groove_w: 16.0 / 3.0,
+    knob_r: 10.0,
+    text: TEXT - 0.5,
+    number_dy: -5.5,
+    unit_dy: 6.5,
+    tablet: false,
+};
+
+/// The tablet app's strip (measured, px at 2.5 a unit): the discs 75 across, the size's 5 under
+/// the strip's top; each track 35 under its disc and 15 wide, the size's empty part a 10 px
+/// groove; 48 from the size's track to the opacity's disc; 125 left under the opacity's track
+/// (the two tracks 944 px each on a 2286 px strip); knobs 53 across; the number's digits 20 px
+/// tall with their middle 18 px over the disc's, the unit's 16 px under it.
+pub(crate) const TABLET_SLIDERS: SliderLook = SliderLook {
+    disc_r: 15.0,
+    top: 2.0,
+    under_disc: 14.0,
+    between: 19.2,
+    bottom: 50.0,
+    track_w: 6.0,
+    groove_w: 4.0,
+    knob_r: 10.6,
+    text: 11.0,
+    number_dy: -7.2,
+    unit_dy: 6.4,
+    tablet: true,
+};
+
+/// The strip's sizes for this app.
+pub(crate) fn slider_look(ui: &Ui) -> SliderLook {
+    if ui.desktop { DESKTOP_SLIDERS } else { TABLET_SLIDERS }
+}
+
 fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
+    let look = slider_look(ui);
     let cx = r.x + r.w / 2.0;
-    // measured at 150 % (px): the readouts 43 across, 2 below the strip's top and 30 below the
-    // size's track; each track 22 under its readout and 8 wide; 28 left under the opacity's; the
-    // two tracks share the rest alike
-    let disc_r = (r.w / 2.0 - 2.0).min(43.0 / 3.0);
-    let (top_gap, under_disc, between, bottom_gap) = (4.0 / 3.0, 44.0 / 3.0, 20.0, 28.0 / 1.5);
-    let fixed = top_gap + 2.0 * (2.0 * disc_r + under_disc) + between + bottom_gap;
+    let disc_r = (r.w / 2.0 - 2.0).min(look.disc_r);
+    let fixed = look.top + 2.0 * (2.0 * disc_r + look.under_disc) + look.between + look.bottom;
     let track_h = ((r.h - fixed) / 2.0).max(10.0);
-    let track_w = 16.0 / 3.0;
-    let readout = |out: &mut Out, y: f32, fill: u32, top: String, bottom: &str| {
-        out.disc(cx, y, disc_r, fill);
-        out.text(R::new(cx - disc_r, y - 12.0, 2.0 * disc_r, 13.0), top, TEXT - 0.5, th.readout_text, Align::Centre);
-        out.text(R::new(cx - disc_r, y, 2.0 * disc_r, 13.0), bottom, TEXT - 0.5, th.readout_text, Align::Centre);
+    let track_w = look.track_w;
+    let readout = |out: &mut Out, y: f32, top: String, bottom: &str| {
+        let line = |dy: f32| R::new(cx - disc_r, y + dy - 6.5, 2.0 * disc_r, 13.0);
+        out.text(line(look.number_dy), top, look.text, th.readout_text, Align::Centre);
+        out.text(line(look.unit_dy), bottom, look.text, th.readout_text, Align::Centre);
     };
     // the brush size: its readout and a slider (the top the biggest)
     let size = e.settings().size_px();
-    let y0 = r.y + top_gap + disc_r;
+    let y0 = r.y + look.top + disc_r;
     let label = if size < 100.0 { format!("{size:.1}") } else { format!("{size:.0}") };
-    readout(out, y0, th.readout, label, "px");
-    let track = R::new(cx - track_w / 2.0, y0 + disc_r + under_disc, track_w, track_h);
+    out.disc(cx, y0, disc_r, th.readout);
+    readout(out, y0, label, "px");
+    let track = R::new(cx - track_w / 2.0, y0 + disc_r + look.under_disc, track_w, track_h);
     let t = panels::slider_position(MIN_SIZE, MAX_SIZE, true, size);
     let ky = track.bottom() - t * track.h;
-    out.round(track, th.track, track_w / 2.0);
+    let groove = R::new(cx - look.groove_w / 2.0, track.y, look.groove_w, track.h);
+    out.round(groove, th.track, look.groove_w / 2.0);
     out.round(R::new(track.x, ky, track.w, track.bottom() - ky), th.track_fill, track_w / 2.0);
-    out.disc(cx, ky, 10.0, th.track_fill);
+    out.disc(cx, ky, look.knob_r, th.track_fill);
     out.hit(R::new(r.x, track.y, r.w, track.h), Hit::Slider(SliderId::BrushSize));
     // the opacity
     let opacity = e.settings().ink.opacity;
-    let y1 = track.bottom() + between + disc_r;
-    readout(out, y1, th.readout_opacity, format!("{opacity:.0}"), "%");
-    let track = R::new(cx - track_w / 2.0, y1 + disc_r + under_disc, track_w, track_h);
-    let v = ui.images.want(images::OPACITY_TRACK, track.w, track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
-    out.image(track, images::OPACITY_TRACK, v);
+    let y1 = track.bottom() + look.between + disc_r;
+    if look.tablet {
+        let disc = R::new(cx - disc_r, y1 - disc_r, 2.0 * disc_r, 2.0 * disc_r);
+        let v = ui.images.want(images::CHECKER_DISC, disc.w, disc.h, ui.density, 0, 0.0);
+        out.image(disc, images::CHECKER_DISC, v);
+    } else {
+        out.disc(cx, y1, disc_r, th.readout_opacity);
+    }
+    readout(out, y1, format!("{opacity:.0}"), "%");
+    let track = R::new(cx - track_w / 2.0, y1 + disc_r + look.under_disc, track_w, track_h);
+    let id = if look.tablet { images::ROUND_OPACITY_TRACK } else { images::OPACITY_TRACK };
+    let v = ui.images.want(id, track.w, track.h, ui.density, u64::from(e.colour().rgb_hex()), 0.0);
+    out.image(track, id, v);
     let ky = track.bottom() - opacity / 100.0 * track.h;
-    out.disc(cx, ky, 10.0, th.track_fill);
+    out.disc(cx, ky, look.knob_r, th.track_fill);
     out.hit(R::new(r.x, track.y, r.w, track.h), Hit::Slider(SliderId::Opacity));
 }
 

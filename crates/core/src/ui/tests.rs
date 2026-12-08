@@ -5895,3 +5895,68 @@ fn turning_the_tablet_keeps_the_canvas_zoom_and_its_middle() {
     d.ui.set_window(&mut d.e, 1200.0, 900.0, 1.0, [0.0; 4]);
     assert!((d.e.view().zoom() - zoom).abs() > 1e-3);
 }
+
+#[test]
+fn the_tablet_slider_strip_stands_as_measured() {
+    // the reference's portrait app area, 1600 x 2462 px at 2.5 px a unit; measured (px from the
+    // area's top): the size's disc 75 across with its middle at 218.5, its track 291..1235 with
+    // the knob for 10 px at 796.5; the opacity's disc's middle at 1320.5, its track 1393..2337
+    // with the knob for 90 % at 1488.5; knobs 53 across; the size track's empty part 10 px wide,
+    // its full part and the opacity's track 15
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.e.set_brush_size(10.0);
+    r.e.set_opacity(0.9);
+    let px = |v: f32| v * 2.5;
+    let near = |got: f32, want: f32| (px(got) - want).abs() <= 2.0;
+    let size = r.rect(Hit::Slider(SliderId::BrushSize));
+    let opacity = r.rect(Hit::Slider(SliderId::Opacity));
+    assert!(near(size.y, 291.0) && near(size.bottom(), 1235.0), "{size:?}");
+    assert!(near(opacity.y, 1393.0) && near(opacity.bottom(), 2337.0), "{opacity:?}");
+    // 50 units left under the opacity's track, to the area's foot
+    assert!((984.8 - opacity.bottom() - 50.0).abs() < 1e-3, "{opacity:?}");
+    let f = r.frame();
+    let in_strip = |x: f32| (x - (size.x + size.w / 2.0)).abs() < 0.5;
+    let discs: Vec<(f32, f32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Disc { x, y, r, .. } if in_strip(*x) => Some((*y, *r)),
+            _ => None,
+        })
+        .collect();
+    // the size's readout, then the knobs
+    let readout = discs.iter().find(|d| (d.1 - 15.0).abs() < 1e-3).expect("the size's disc");
+    assert!(near(readout.0, 218.5), "{readout:?}");
+    let knobs: Vec<f32> = discs.iter().filter(|d| (px(2.0 * d.1) - 53.0).abs() < 0.5).map(|d| d.0).collect();
+    assert_eq!(knobs.len(), 2, "{discs:?}");
+    assert!(near(knobs[0], 796.5) && near(knobs[1], 1488.5), "{knobs:?}");
+    // the opacity's disc a checkerboard picture 30 units square
+    let checker = f.shapes.iter().find_map(|s| match s {
+        Shape::Image { x, y, w, h, id, .. } if *id == images::CHECKER_DISC => Some(R::new(*x, *y, *w, *h)),
+        _ => None,
+    });
+    let checker = checker.expect("the opacity's checkerboard disc");
+    assert!((checker.w - 30.0).abs() < 1e-3 && near(checker.y + 15.0, 1320.5), "{checker:?}");
+    // the size track: a 10 px groove above the knob, 15 px below; the opacity's track round-ended
+    let widths: Vec<f32> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, w, h, .. } if in_strip(x + w / 2.0) && *h > 100.0 && *w < 10.0 => Some(px(*w)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(widths, vec![10.0, 15.0]);
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Image { id, w, .. } if *id == images::ROUND_OPACITY_TRACK && (px(*w) - 15.0).abs() < 1e-3)));
+    // the readouts' numbers: digits 20 px tall (an 11 unit face), their middle 18 px over the disc's
+    let number = f.shapes.iter().find_map(|s| match s {
+        Shape::Text { y, h, size, text, .. } if text == "10.0" => Some((y + h / 2.0, *size)),
+        _ => None,
+    });
+    let (middle, face) = number.expect("the size's number");
+    assert!((px(face * 0.727) - 20.0).abs() <= 0.5 && (px(readout.0 - middle) - 18.0).abs() <= 0.5, "{middle} {face}");
+    // the desktop keeps its own strip
+    let mut d = Rig::new(LayoutKind::Desktop);
+    let f = d.frame();
+    assert!(!f.shapes.iter().any(|s| matches!(s, Shape::Image { id, .. } if *id == images::CHECKER_DISC)));
+}

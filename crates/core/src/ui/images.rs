@@ -57,6 +57,13 @@ pub const LAB_B_TRACK: u64 = 28;
 /// The colour wheel's triangle of lightness (white at its top corner, black at its foot) and
 /// saturation (the hue itself at its right corner) at a hue.
 pub const TRIANGLE: u64 = 29;
+/// The tablet's opacity readout: a dark checkerboard disc (measured: #151515 and #1A1A1A squares
+/// a sixth of its width, the first edge 3.2/30 of it in from its box's left and top, the corner
+/// square the lighter).
+pub const CHECKER_DISC: u64 = 30;
+/// The tablet's opacity track: the main colour fading out over a white and #7F7F7F checker of
+/// squares 2.5/6 of its width, its ends round (measured).
+pub const ROUND_OPACITY_TRACK: u64 = 31;
 /// A face's name drawn in that face (the font list): this plus its place in the list.
 pub const FONT_NAME: u64 = 1 << 36;
 /// A sub tool's stroke preview: this plus its tool, group and place (8 bits each).
@@ -234,6 +241,8 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         SETTINGS_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         ADVANCED_PREVIEW => stroke_preview(e.settings(), width, height, w.value, BAND_STROKE, 0x000000, None),
         OPACITY_TRACK => opacity_track(e.colour(), width, height),
+        CHECKER_DISC => checker_disc(width, height),
+        ROUND_OPACITY_TRACK => round_opacity_track(e.colour(), width, height),
         HUE_TRACK | SATURATION_TRACK | VALUE_TRACK => hsv_track(id, e, width, height),
         RED_TRACK | GREEN_TRACK | BLUE_TRACK => rgb_track(id, e.colour(), width, height),
         LAB_L_TRACK | LAB_A_TRACK | LAB_B_TRACK => lab_track(id, e.colour(), width, height),
@@ -387,6 +396,55 @@ fn opacity_track(colour: Rgba, width: u32, height: u32) -> Vec<u8> {
             let bg = if check { 1.0 } else { 0.8 };
             let mix = |c: f32| c * a + bg * (1.0 - a);
             put(&mut out, [mix(colour.r), mix(colour.g), mix(colour.b), 1.0]);
+        }
+    }
+    out
+}
+
+/// The light and dark squares of the tablet's opacity readout.
+pub const CHECKER_LIGHT: u32 = 0x1A1A1A;
+pub const CHECKER_DARK: u32 = 0x151515;
+
+fn checker_disc(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    let side = width.min(height).max(1) as f32;
+    let (cx, cy, radius) = (width as f32 / 2.0, height as f32 / 2.0, side / 2.0);
+    // six squares across, the first edge 3.2 / 30 of the way in: the grid starts 1.8 / 30 before
+    // the box
+    let cell = side / 6.0;
+    let start = -side * 1.8 / 30.0;
+    let channel = |rgb: u32, shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
+    for j in 0..height {
+        for i in 0..width {
+            let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
+            let a = (radius - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() + 0.5).clamp(0.0, 1.0);
+            let k = ((x - start) / cell).floor() as i64 + ((y - start) / cell).floor() as i64;
+            let c = if k % 2 == 0 { CHECKER_LIGHT } else { CHECKER_DARK };
+            put(&mut out, [channel(c, 16), channel(c, 8), channel(c, 0), a]);
+        }
+    }
+    out
+}
+
+fn round_opacity_track(colour: Rgba, width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let radius = w / 2.0;
+    let cell = w / 2.4;
+    for j in 0..height {
+        let y = j as f32 + 0.5;
+        // opaque at the top, clear at the bottom
+        let a = 1.0 - y / h;
+        // the round ends: how far the pixel is past the end's half circle
+        let end_y = y.clamp(radius, (h - radius).max(radius));
+        for i in 0..width {
+            let x = i as f32 + 0.5;
+            let d = ((x - radius).powi(2) + (y - end_y).powi(2)).sqrt();
+            let cover = (radius - d + 0.5).clamp(0.0, 1.0);
+            let light = ((x / cell).floor() as u32 + (y / cell).floor() as u32).is_multiple_of(2);
+            let bg = if light { 1.0 } else { 127.0 / 255.0 };
+            let mix = |c: f32| c * a + bg * (1.0 - a);
+            put(&mut out, [mix(colour.r), mix(colour.g), mix(colour.b), cover]);
         }
     }
     out
@@ -834,6 +892,37 @@ fn straight_line(pressure: f32, speed: f32) -> PreviewShape {
 mod tests {
     use super::*;
     use craftstudiopaint_engine::document::Document;
+
+    #[test]
+    fn the_tablets_opacity_pictures_are_as_measured() {
+        // the readout disc at 2.5 px a unit (75 px): the first square's edge 8 px in from the
+        // box, squares 12.5 px, the middle one the lighter; clear past the rim
+        let d = checker_disc(75, 75);
+        let at = |x: usize, y: usize| {
+            let i = (y * 75 + x) * 4;
+            (u32::from(d[i]) << 16 | u32::from(d[i + 1]) << 8 | u32::from(d[i + 2]), d[i + 3])
+        };
+        assert_eq!(at(37, 37), (CHECKER_LIGHT, 255));
+        // measured across the middle row: 142.5 the box's left, #151515 to 150, #1A1A1A from 151
+        assert_eq!(at(7, 37).0, CHECKER_DARK);
+        assert_eq!(at(8, 37).0, CHECKER_LIGHT);
+        // the top row's squares: #151515 at 162, #1A1A1A from 163 (20 and 21 px in)
+        assert_eq!(at(19, 3).0, CHECKER_DARK);
+        assert_eq!(at(21, 3).0, CHECKER_LIGHT);
+        assert_eq!(at(0, 0).1, 0);
+        // the track, 15 x 944 px in black: round ends (the top row only its middle seven pixels
+        // over half covered), white and #7F7F7F squares 6.25 px at the clear foot
+        let t = round_opacity_track(Rgba::BLACK, 15, 944);
+        let px = |x: usize, y: usize| {
+            let i = (y * 15 + x) * 4;
+            (t[i], t[i + 3])
+        };
+        assert_eq!(px(7, 0), (0, 255));
+        assert!(px(4, 0).1 > 64 && px(4, 0).1 < 160 && px(2, 0).1 == 0, "{:?} {:?}", px(4, 0), px(2, 0));
+        assert_eq!(px(0, 470).1, 255);
+        // measured 939 px down the track (its left 173): white at 174..178, #7F7F7F at 179..184
+        assert!(px(3, 939).0 >= 250 && (125..=128).contains(&px(8, 939).0), "{:?} {:?}", px(3, 939), px(8, 939));
+    }
 
     #[test]
     fn the_ring_runs_round_the_hues_as_measured() {
