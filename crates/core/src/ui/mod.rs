@@ -2711,8 +2711,7 @@ impl Ui {
                 self.toggle_menu(SIMPLE_MENU, simple::top_right(self.area, 0));
             }
             Action::SimpleLayerMenu => {
-                let r = simple::layers_rect(self.area, 0);
-                self.toggle_menu(SIMPLE_LAYER_MENU, R::new(r.x - 190.0, r.y, 1.0, 1.0));
+                self.toggle_menu(SIMPLE_LAYER_MENU, simple::layer_menu_anchor(self.area));
             }
             Action::SimpleTool(i) => self.simple_tool(e, t, i),
             Action::SimpleColour(i) => {

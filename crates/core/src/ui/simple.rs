@@ -7,6 +7,7 @@
 use super::draw::{Align, Out, R};
 use super::hits::{Action, Hit, SliderId};
 use super::icons::Icon;
+use super::menus::Item;
 use super::{Editor, Ui, images, palettes};
 use crate::commands::Command;
 use crate::layers::{self, LayerAction};
@@ -15,40 +16,52 @@ use craftstudiopaint_engine::colour::Rgba;
 /// The top row's round buttons: their size, their top, the outer ones' distance from the
 /// window's sides and the distance between neighbours' middles.
 pub const BUTTON: f32 = 40.0;
-pub const TOP: f32 = 8.0;
+pub const TOP: f32 = 9.2;
 pub const EDGE: f32 = 18.0;
 pub const STEP: f32 = 56.0;
 /// The undo and redo pill: its width and its icons' distance apart.
-pub const PILL: f32 = 84.0;
+pub const PILL: f32 = 90.0;
 const PILL_ICONS: f32 = 42.0;
-/// The tool bar: its left, width, top and height; its tools' first middle (from its top) and
-/// their step; the separator, the main, sub and clear colours' middles (from its top).
+/// The tool bar: its left, width and top, the room left under it; its tools' first middle (from
+/// its top). It is as tall as the window allows, at most the tallest measured.
 pub const BAR_X: f32 = 18.0;
 pub const BAR_W: f32 = 40.0;
-pub const BAR_TOP: f32 = 75.0;
-pub const BAR_H: f32 = 533.0;
-pub const TOOL_FIRST: f32 = 27.0;
-pub const TOOL_STEP: f32 = 44.0;
-const SEPARATOR: f32 = 407.0;
-const MAIN: f32 = 439.0;
-const SUB: f32 = 463.0;
-const CLEAR: f32 = 499.0;
-/// The colours' discs, the blue ring round the one drawn with.
-const DISC: f32 = 25.0;
-const RING: f32 = 2.0;
-/// The layer strip: its width (to the window's right edge), its inner padding and boxes' width,
-/// the + box's and the list button's heights and tops, the thumbnails' step and the paper row.
-pub const LAYERS_W: f32 = 74.0;
-const LAYERS_PAD: f32 = 7.0;
-pub const LAYER_BOX: f32 = 54.0;
+pub const BAR_TOP: f32 = 74.4;
+const BAR_BELOW: f32 = 76.0;
+pub const TOOL_FIRST: f32 = 26.7;
+/// The tool bar as measured in a short (landscape) and a tall (portrait) window: its height, its
+/// tools' step and its separator (from its top). The tools spread with the height in between.
+const BAR_SHORT: (f32, f32, f32) = (449.6, 35.0, 327.2);
+const BAR_TALL: (f32, f32, f32) = (534.8, 44.3, 408.0);
+/// The shortest the bar gets: its icons (24 across) then touch.
+const BAR_MIN: f32 = 348.9;
+/// The main, sub and clear colours' middles, up from the bar's foot (they keep their place while
+/// the tools spread).
+const MAIN_UP: f32 = 95.2;
+const SUB_UP: f32 = 72.0;
+const CLEAR_UP: f32 = 35.0;
+/// The colours' discs and their rim (blue round the one drawn with, grey round the others).
+const DISC: f32 = 25.2;
+const RING: f32 = 2.2;
+/// The layer strip: its width (to the window's right edge), its top, its inner padding and boxes'
+/// width, the + box's and the list button's heights and tops, the thumbnails' step and the paper
+/// row; the + box's folded corner (its legs, its inset from the box's corner); the grabber beside
+/// the strip (its width and height, its gap to the strip).
+pub const LAYERS_W: f32 = 74.4;
+const LAYERS_TOP: f32 = 75.2;
+const LAYERS_PAD: f32 = 7.2;
+pub const LAYER_BOX: f32 = 55.2;
 const PLUS_TOP: f32 = 10.0;
-const PLUS_H: f32 = 55.0;
+const PLUS_H: f32 = 54.8;
 const DOTS_TOP: f32 = 70.0;
-const DOTS_H: f32 = 28.0;
-const THUMBS_TOP: f32 = 103.0;
-const THUMB_STEP: f32 = 60.0;
-const PAPER_H: f32 = 30.0;
+const DOTS_H: f32 = 27.6;
+const THUMBS_TOP: f32 = 102.4;
+const THUMB_STEP: f32 = 60.4;
+const PAPER_H: f32 = 29.6;
+const CHEVRON_H: f32 = 29.6;
 const THUMB_FRAME: f32 = 2.4;
+const CORNER: (f32, f32) = (13.6, 3.0);
+const GRABBER: (f32, f32, f32) = (4.8, 54.8, 5.2);
 /// A folder's thumbnail and its open or close mark (a box at its foot's left), the lines down the
 /// strip's edge beside a folder's layers (one per folder, this far apart), a hidden layer's veil.
 const FOLDER_FILL: u32 = 0x3A3A3A;
@@ -56,13 +69,17 @@ pub const FOLDER_MARK: f32 = 18.0;
 const NEST_STEP: f32 = 2.0;
 const NEST_LINE: u32 = 0x757575;
 const HIDDEN_VEIL: u32 = 0x99202020;
-/// The bottom row: the sliders' middle line above the window's bottom, their tracks' and value
-/// boxes' left and right, the knob, the box's height.
-pub const SLIDERS_UP: f32 = 58.0;
-pub const SIZE_TRACK: (f32, f32) = (49.0, 236.0);
-pub const SIZE_BOX: (f32, f32) = (253.0, 310.0);
-pub const OPACITY_TRACK: (f32, f32) = (347.0, 535.0);
-pub const OPACITY_BOX: (f32, f32) = (553.0, 610.0);
+/// The bottom row: the sliders' middle line above the window's bottom. Each slider is a pad, its
+/// track, a gap and its value box; the two are as long as the window allows between the margins
+/// (within the longest and shortest), the gap between them, and centred.
+pub const SLIDERS_UP: f32 = 57.6;
+const SLIDER_LONGEST: f32 = 370.0;
+const SLIDER_SHORTEST: f32 = 150.0;
+const SLIDER_MARGIN: f32 = 30.0;
+const SLIDER_GAP: f32 = 19.0;
+const SLIDER_PAD: f32 = 18.0;
+const TRACK_TO_BOX: f32 = 17.0;
+pub const VALUE_BOX: (f32, f32) = (58.0, 17.0);
 const KNOB: f32 = 22.0;
 const BOX_H: f32 = 16.0;
 /// The mode switch button: a disc this wide, its middle this far from the left and bottom edges.
@@ -70,9 +87,12 @@ pub const SWITCH: f32 = 50.0;
 pub const SWITCH_IN: f32 = 37.0;
 /// The room a new canvas leaves at each side when fitted.
 pub const FIT_MARGIN: f32 = 4.4;
-/// The brush list and colour cards: left, right and top.
+/// The brush list and colour cards: left, right and top; their heights (the most: a short window
+/// leaves this much room under them).
 const CARD: (f32, f32, f32) = (75.0, 443.0, 82.0);
 const CARD_H: f32 = 818.0;
+const COLOUR_CARD_H: f32 = 564.0;
+const CARD_BELOW: f32 = 84.0;
 const CATEGORY_W: f32 = 90.0;
 const CATEGORY_FIRST: f32 = 83.0;
 const CATEGORY_STEP: f32 = 75.0;
@@ -98,23 +118,26 @@ const TAB_BLUE: f32 = 172.0;
 const SET_HEAD: (f32, f32, f32, f32) = (322.4, 38.0, 24.0, 62.0);
 const TILES_TOP: f32 = 362.4;
 const TILES_BOTTOM: f32 = 552.0;
+const TILES_TO_FOOT: f32 = 9.6;
 pub const TILE: (f32, f32) = (43.5, 40.0);
 /// The colour card's tabs.
 pub const COLOUR_TABS: [&str; 2] = ["Color Set", "Color Slider"];
 
 /// Measured colours (dark: switching to Simple Mode turns the dark interface on).
 pub const SURROUND: u32 = 0x2D2D2D;
-pub const BUTTON_FILL: u32 = 0x232323;
+/// The round buttons: about 80 % opaque (read `#232323` over the surround, `#4D4D4D` over white).
+pub const BUTTON_FILL: u32 = 0xCC202020;
 const BAR_FILL: u32 = 0xF2202020;
 const ICON: u32 = 0xE0E0E0;
 pub const BLUE: u32 = 0x2196F3;
 const RIM: u32 = 0x525252;
-const PLUS_RIM: u32 = 0x454545;
-const DOTS_RIM: u32 = 0x494949;
+const PLUS_RIM: u32 = 0x474747;
+const DOTS_RIM: u32 = 0x4D4D4D;
 const PAPER_RIM: u32 = 0x424242;
 const TRACK: u32 = 0xB0B0B0;
 const BOX: u32 = 0x212121;
 const SWITCH_FILL: u32 = 0x3B3B3B;
+const SAVE_GREYED: u32 = 0x616161;
 const SWITCH_RIM: u32 = 0xCACACA;
 /// The colour card's fill: about 97 % opaque (reads `#202020` over the surround, `#272727` over white).
 const CARD_FILL: u32 = 0xF61F1F1F;
@@ -166,6 +189,50 @@ pub fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
     ]
 }
 
+/// The menu button's and the layer list button's menus: their width, the gap under the button, the
+/// room above and below the lines, each line's and each separator's height, the words' left and
+/// size, the separator's rule (its inset at each side, its top in the separator); colours.
+pub const MENU_W: f32 = 210.0;
+pub const MENU_GAP: f32 = 5.6;
+const MENU_PAD: f32 = 9.0;
+pub const MENU_ROW: f32 = 35.8;
+pub const MENU_SEP: f32 = 9.0;
+const MENU_TEXT: (f32, f32) = (17.2, 14.0);
+const MENU_RULE: (f32, f32) = (16.0, 3.7);
+const MENU_FILL: u32 = 0x424242;
+const MENU_RULE_RGB: u32 = 0x505050;
+const MENU_GREYED: u32 = 0x8A8A8A;
+
+/// A menu's panel hung from its right edge `right` and top `top` (kept inside the window), its
+/// lines pressed as the menu's own.
+pub fn menu_panel(out: &mut Out, area: R, items: &[Item], right: f32, top: f32) -> R {
+    let lines: f32 = items.iter().map(|i| if i.separator { MENU_SEP } else { MENU_ROW }).sum();
+    let h = MENU_PAD * 2.0 + lines;
+    let x = (right - MENU_W).max(area.x);
+    let y = top.min(area.bottom() - h).max(area.y);
+    let panel = R::new(x, y, MENU_W, h);
+    // a soft shadow
+    for k in 1..=4 {
+        let k = k as f32;
+        out.rect_a(R::new(x - k, y - k + 1.5, MENU_W + k * 2.0, h + k * 2.0), 0x0E00_0000, 8.0 + k);
+    }
+    out.round(panel, MENU_FILL, 8.0);
+    out.hit(panel, Hit::Block);
+    let mut top = y + MENU_PAD;
+    for (i, it) in items.iter().enumerate() {
+        if it.separator {
+            out.rect(R::new(x + MENU_RULE.0, top + MENU_RULE.1, MENU_W - MENU_RULE.0 * 2.0, 0.8), MENU_RULE_RGB);
+            top += MENU_SEP;
+            continue;
+        }
+        let words = R::new(x + MENU_TEXT.0, top, MENU_W - MENU_TEXT.0 - 8.0, MENU_ROW);
+        out.text(words, it.label.clone(), MENU_TEXT.1, if it.enabled { 0xFFFFFF } else { MENU_GREYED }, Align::Left);
+        out.hit(R::new(x, top, MENU_W, MENU_ROW), Hit::MenuItem(i as u8, None));
+        top += MENU_ROW;
+    }
+    panel
+}
+
 /// The layer list button's lines (a separator after the first).
 pub fn layer_menu() -> Vec<(&'static str, Option<Action>, bool)> {
     vec![
@@ -191,10 +258,38 @@ pub enum Card {
     Start,
 }
 
+/// The tool bar: as tall as the window leaves room for under the top row, within the measured
+/// tallest and the shortest that keeps its icons apart.
+pub fn bar_rect(area: R) -> R {
+    let h = (area.h - BAR_TOP - BAR_BELOW).clamp(BAR_MIN, BAR_TALL.0);
+    R::new(area.x + BAR_X, area.y + BAR_TOP, BAR_W, h)
+}
+
+/// The bar's step between tools and its separator (from its top), spread between the two measured
+/// layouts by its height.
+fn bar_spread(bar: R) -> (f32, f32) {
+    let t = (bar.h - BAR_SHORT.0) / (BAR_TALL.0 - BAR_SHORT.0);
+    let lerp = |a: f32, b: f32| a + (b - a) * t;
+    (lerp(BAR_SHORT.1, BAR_TALL.1), lerp(BAR_SHORT.2, BAR_TALL.2))
+}
+
+/// The distance between the tool bar's tools.
+pub fn tool_step(area: R) -> f32 {
+    bar_spread(bar_rect(area)).0
+}
+
 /// Where the tool bar's `i`th tool's button is.
 pub fn tool_rect(area: R, i: usize) -> R {
-    let y = area.y + BAR_TOP + TOOL_FIRST + TOOL_STEP * i as f32;
-    R::new(area.x + BAR_X, y - TOOL_STEP / 2.0, BAR_W, TOOL_STEP)
+    let step = tool_step(area);
+    let y = area.y + BAR_TOP + TOOL_FIRST + step * i as f32;
+    R::new(area.x + BAR_X, y - step / 2.0, BAR_W, step)
+}
+
+/// The middle of the tool bar's main (0), sub (1) or clear (2) colour.
+pub fn colour_mid(area: R, i: usize) -> (f32, f32) {
+    let bar = bar_rect(area);
+    let up = [MAIN_UP, SUB_UP, CLEAR_UP].get(i).copied().unwrap_or(MAIN_UP);
+    (bar.x + BAR_W / 2.0, bar.bottom() - up)
 }
 
 /// The top row's buttons from the left (logo, save, tips) and from the right (materials, menu),
@@ -215,19 +310,37 @@ pub fn switch_rect(area: R) -> R {
     R::new(area.x + SWITCH_IN - SWITCH / 2.0, area.bottom() - SWITCH_IN - SWITCH / 2.0, SWITCH, SWITCH)
 }
 
-/// A slider's track (taking the pointer a knob's height tall) and its value box.
-pub fn track(area: R, span: (f32, f32)) -> R {
-    let y = area.bottom() - SLIDERS_UP;
-    R::new(area.x + span.0, y - KNOB / 2.0, span.1 - span.0, KNOB)
+/// The size (0) or opacity (1) slider's track, left and right from the window's left: each
+/// slider as long as half the window between the margins allows, within the longest and the
+/// shortest, the two centred with their gap.
+pub fn track_span(area: R, i: usize) -> (f32, f32) {
+    let long = ((area.w - SLIDER_MARGIN * 2.0 - SLIDER_GAP) / 2.0).clamp(SLIDER_SHORTEST, SLIDER_LONGEST);
+    let left = (area.w - long * 2.0 - SLIDER_GAP) / 2.0 + (long + SLIDER_GAP) * i as f32;
+    (left + SLIDER_PAD, left + long - VALUE_BOX.0 - TRACK_TO_BOX)
 }
-pub fn value_box(area: R, span: (f32, f32)) -> R {
-    R::new(area.x + span.0, area.bottom() - SLIDERS_UP - BOX_H / 2.0, span.1 - span.0, BOX_H)
+
+/// A slider's track (taking the pointer a knob's height tall) and its value box.
+pub fn track(area: R, i: usize) -> R {
+    let (l, r) = track_span(area, i);
+    let y = area.bottom() - SLIDERS_UP;
+    R::new(area.x + l, y - KNOB / 2.0, r - l, KNOB)
+}
+pub fn value_box(area: R, i: usize) -> R {
+    let x = area.x + track_span(area, i).1 + TRACK_TO_BOX;
+    R::new(x, area.bottom() - SLIDERS_UP - VALUE_BOX.1 / 2.0, VALUE_BOX.0, VALUE_BOX.1)
 }
 
 /// The layer strip, as tall as its rows.
 pub fn layers_rect(area: R, rows: usize) -> R {
-    let h = THUMBS_TOP + THUMB_STEP * rows as f32 + PAPER_H + 29.0;
-    R::new(area.right() - LAYERS_W, area.y + BAR_TOP, LAYERS_W, h)
+    let h = THUMBS_TOP + THUMB_STEP * rows as f32 + PAPER_H + CHEVRON_H;
+    R::new(area.right() - LAYERS_W, area.y + LAYERS_TOP, LAYERS_W, h)
+}
+
+/// Where the layer list button's menu hangs: its right edge and top (left of the strip, level
+/// with the button; not measured).
+pub fn layer_menu_anchor(area: R) -> R {
+    let strip = layers_rect(area, 0);
+    R::new(strip.x - 8.0, strip.y + DOTS_TOP, 1.0, 1.0)
 }
 
 /// A folder thumbnail's open or close mark.
@@ -261,23 +374,36 @@ fn size_position(px: f32) -> f32 {
 }
 
 fn round_button(out: &mut Out, r: R, icon: Icon, rgb: u32) {
-    out.round(r, BUTTON_FILL, r.h / 2.0);
+    out.rect_a(r, BUTTON_FILL, r.h / 2.0);
     out.icon(r, icon, 22.0, rgb);
+}
+
+/// The tips button's light bulb (our own drawing): a globe, its neck and two bands under it.
+fn bulb(out: &mut Out, r: R, rgb: u32) {
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0 - 2.4);
+    out.ring(cx, cy, 6.4, rgb, 1.4);
+    out.line(cx - 3.0, cy + 5.6, cx - 2.6, cy + 7.6, rgb, 1.4);
+    out.line(cx + 3.0, cy + 5.6, cx + 2.6, cy + 7.6, rgb, 1.4);
+    out.line(cx - 3.0, cy + 9.0, cx + 3.0, cy + 9.0, rgb, 1.4);
+    out.line(cx - 2.0, cy + 11.2, cx + 2.0, cy + 11.2, rgb, 1.4);
 }
 
 /// Draws Simple Mode's controls (the canvas shows through everywhere else).
 pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
     let a = ui.area;
-    // the top row: logo, save, tips; undo and redo; materials, menu
+    // the top row: logo, save (greyed while there is nothing to save), tips; undo and redo;
+    // materials (not built: greyed), menu
     let logo = top_left(a, 0);
     round_button(out, logo, Icon::AppLaunch, ICON);
     out.hit(logo, Hit::Act(Action::SimpleStart));
     let save = top_left(a, 1);
-    round_button(out, save, Icon::Save, ICON);
+    round_button(out, save, Icon::DownloadTray, if ui.unsaved(e) { ICON } else { SAVE_GREYED });
     out.hit(save, Hit::Act(Action::Save));
-    round_button(out, top_left(a, 2), Icon::Question, 0x6A6A6A);
+    let tips = top_left(a, 2);
+    out.rect_a(tips, BUTTON_FILL, tips.h / 2.0);
+    bulb(out, tips, 0x6A6A6A);
     let p = pill(a);
-    out.round(p, BUTTON_FILL, p.h / 2.0);
+    out.rect_a(p, BUTTON_FILL, p.h / 2.0);
     let mid = p.x + p.w / 2.0;
     for (i, (icon, cmd, can)) in
         [(Icon::Undo, Command::Undo, e.can_undo()), (Icon::Redo, Command::Redo, e.can_redo())].into_iter().enumerate()
@@ -312,7 +438,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
 }
 
 fn tool_bar(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
-    let bar = R::new(a.x + BAR_X, a.y + BAR_TOP, BAR_W, BAR_H);
+    let bar = bar_rect(a);
     out.rect_a(bar, BAR_FILL, BAR_W / 2.0);
     out.hit(bar, Hit::Block);
     for (i, (icon, slot)) in TOOLS.iter().enumerate() {
@@ -321,9 +447,8 @@ fn tool_bar(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
         out.icon(r, *icon, 22.0, if chosen { BLUE } else { ICON });
         out.hit(r, Hit::Act(Action::SimpleTool(i as u8)));
     }
-    let y = bar.y + SEPARATOR;
-    out.hline(bar.x + 8.0, bar.right() - 8.0, y, 0x555555);
-    let cx = bar.x + BAR_W / 2.0;
+    let y = bar.y + bar_spread(bar).1;
+    out.rect(R::new(bar.x + 8.0, y, BAR_W - 16.0, 0.8), 0x555555);
     let clear = e.clear_colour();
     let lit = if clear {
         2
@@ -332,26 +457,43 @@ fn tool_bar(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
     } else {
         0
     };
-    // the sub colour under the main one, then the clear one
-    for (i, rgb, y) in [(1, e.sub_colour(), SUB), (0, e.colour(), MAIN)] {
-        let (cy, r) = (bar.y + y, DISC / 2.0);
-        if lit == i {
-            out.disc(cx, cy, r + RING + 1.0, BLUE);
-        }
-        out.disc(cx, cy, r + 1.0, 0x2C2C2C);
+    // the sub colour under the main one, then the clear one: each disc in a rim, blue round the
+    // one drawn with
+    let r = DISC / 2.0;
+    for (i, rgb) in [(1, e.sub_colour()), (0, e.colour())] {
+        let (cx, cy) = colour_mid(a, i);
+        out.disc(cx, cy, r + RING, if lit == i { BLUE } else { RIM });
         out.disc(cx, cy, r, rgb.rgb_hex());
-        out.hit(R::new(cx - r, cy - r, DISC, DISC), Hit::Act(Action::SimpleColour(i)));
+        out.hit(R::new(cx - r, cy - r, DISC, DISC), Hit::Act(Action::SimpleColour(i as u8)));
     }
-    let cy = bar.y + CLEAR;
-    let r = R::new(cx - DISC / 2.0 - 2.0, cy - DISC / 2.0 - 2.0, DISC + 4.0, DISC + 4.0);
-    if lit == 2 {
-        out.disc(cx, cy, r.w / 2.0 + RING, BLUE);
+    let (cx, cy) = colour_mid(a, 2);
+    round_checker(out, cx, cy, r);
+    out.ring(cx, cy, r + RING / 2.0, if lit == 2 { BLUE } else { RIM }, RING);
+    out.hit(R::new(cx - r, cy - r, DISC, DISC).inset(-RING), Hit::Act(Action::SimpleColour(2)));
+}
+
+/// The clear colour's disc: a checker inside a circle `r` round (`cx`, `cy`), its grey cells cut
+/// to the circle in thin strips (the rim drawn over hides their ends).
+fn round_checker(out: &mut Out, cx: f32, cy: f32, r: f32) {
+    const CELL: f32 = 3.2;
+    const STRIP: f32 = 0.8;
+    out.disc(cx, cy, r, 0xFFFFFF);
+    let (x0, y0) = (cx - r, cy - r);
+    let cells = (r * 2.0 / CELL).ceil() as usize;
+    let strips = (r * 2.0 / STRIP).ceil() as usize;
+    for k in 0..strips {
+        let y = y0 + STRIP * k as f32;
+        let dy = (y + STRIP / 2.0 - cy).abs();
+        let half = (r * r - dy * dy).max(0.0).sqrt();
+        let row = ((y - y0) / CELL) as usize;
+        for col in (0..cells).filter(|c| (c + row) % 2 == 1) {
+            let left = (x0 + CELL * col as f32).max(cx - half);
+            let right = (x0 + CELL * (col + 1) as f32).min(cx + half);
+            if right > left {
+                out.rect(R::new(left, y, right - left, STRIP), 0xD2D2D2);
+            }
+        }
     }
-    out.disc(cx, cy, r.w / 2.0, RIM);
-    out.clip(R::new(cx - DISC / 2.0, cy - DISC / 2.0, DISC, DISC));
-    out.checker(R::new(cx - DISC / 2.0, cy - DISC / 2.0, DISC, DISC), 3.2, 0xFFFFFF, 0xD2D2D2);
-    out.unclip();
-    out.hit(r, Hit::Act(Action::SimpleColour(2)));
 }
 
 fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
@@ -360,9 +502,16 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     let strip = layers_rect(a, rows.len());
     out.rect_a(R::new(strip.x, strip.y, strip.w + 20.0, strip.h), BAR_FILL, 12.0);
     out.hit(strip, Hit::Block);
+    // the grabber beside it, at its middle height
+    let (gw, gh, gap) = GRABBER;
+    out.rect_a(R::new(strip.x - gap - gw, strip.y + (strip.h - gh) / 2.0, gw, gh), BAR_FILL, gw / 2.0);
     let x = strip.x + LAYERS_PAD;
     let plus = R::new(x, strip.y + PLUS_TOP, LAYER_BOX, PLUS_H);
     out.outline(plus, PLUS_RIM, 2.0, 8.0);
+    // its folded corner at the foot's right
+    let (leg, inset) = CORNER;
+    let (cx, cy) = (plus.right() - inset, plus.bottom() - inset);
+    half_square(out, R::new(cx - leg, cy - leg, leg, leg), cx + cy - leg, false, PLUS_RIM);
     out.icon(plus, Icon::New, 24.0, ICON);
     out.hit(plus, Hit::Act(Action::Layer(LayerAction::NewLayer)));
     let dots = R::new(x, strip.y + DOTS_TOP, LAYER_BOX, DOTS_H);
@@ -379,7 +528,8 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
         if row.selected {
             out.round(thumb, BLUE, 6.0);
         }
-        let pic = thumb.inset(THUMB_FRAME);
+        out.round(thumb.inset(THUMB_FRAME), 0x000000, 4.0);
+        let pic = thumb.inset(THUMB_FRAME + 0.8);
         if row.folder {
             out.round(pic, FOLDER_FILL, 4.0);
             out.icon(pic, Icon::Folder, 26.0, ICON);
@@ -396,28 +546,48 @@ fn layer_strip(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
         if row.folder {
             // its open or close mark at the thumbnail's foot (over the row's own hit)
             let mark = folder_mark(thumb);
-            out.round(mark, BUTTON_FILL, 3.0);
+            out.rect_a(mark, BUTTON_FILL, 3.0);
             out.icon(mark, if row.open { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0, ICON);
             out.hit(mark, Hit::LayerFolder(row.id));
         }
         y += THUMB_STEP;
     }
+    // the paper: a white sheet in a rim, cut at 45 degrees from its foot's left, a page mark in the cut
     let paper = R::new(x, y, LAYER_BOX, PAPER_H);
     out.round(paper, PAPER_RIM, 6.0);
-    out.round(paper.inset(1.6), 0xFFFFFF, 5.0);
-    let chevron = R::new(x, paper.bottom(), LAYER_BOX, 29.0);
+    out.round(paper.inset(2.0), 0x000000, 4.8);
+    out.round(paper.inset(2.8), 0xFFFFFF, 4.0);
+    let inner = paper.inset(2.0);
+    let c = paper.x + paper.bottom() - 2.4;
+    half_square(out, inner, c, true, PAPER_RIM);
+    out.clip(inner);
+    out.line(inner.x - 4.0, c - inner.x + 4.0, inner.right() + 4.0, c - inner.right() - 4.0, 0x000000, 0.8);
+    out.unclip();
+    out.icon(R::new(paper.x + 4.0, paper.y + 4.0, 7.2, 7.2), Icon::Paper, 7.0, 0xD6D6D6);
+    let chevron = R::new(x, paper.bottom(), LAYER_BOX, CHEVRON_H);
     out.icon(chevron, if ui.simple_layers_folded { Icon::ChevronDown } else { Icon::ChevronUp }, 16.0, 0x757575);
     out.hit(chevron, Hit::Act(Action::SimpleFoldLayers));
+}
+
+/// Fills the part of `r` on one side of the 45 degree line x + y = `c` (the side towards the top
+/// left when `upper`) with `rgb`: a stroke as wide as `r` is round along the line, cut to `r`.
+fn half_square(out: &mut Out, r: R, c: f32, upper: bool, rgb: u32) {
+    let w = r.w + r.h;
+    let k = (if upper { -w } else { w }) / 2.0 / std::f32::consts::SQRT_2;
+    let (x0, x1) = (r.x - r.h - 1.0, r.right() + r.h + 1.0);
+    out.clip(r);
+    out.line(x0 + k, c - x0 + k, x1 + k, c - x1 + k, rgb, w);
+    out.unclip();
 }
 
 fn sliders(out: &mut Out, e: &Editor, a: R) {
     let size = e.settings().size_px();
     let opacity = e.settings().ink.opacity / 100.0;
-    for (span, boxed, id, at, text) in [
-        (SIZE_TRACK, SIZE_BOX, SliderId::SimpleSize, size_position(size), format!("{size:.1}")),
-        (OPACITY_TRACK, OPACITY_BOX, SliderId::SimpleOpacity, opacity, format!("{}", (opacity * 100.0).round())),
+    for (i, id, at, text) in [
+        (0, SliderId::SimpleSize, size_position(size), format!("{size:.1}")),
+        (1, SliderId::SimpleOpacity, opacity, format!("{}", (opacity * 100.0).round())),
     ] {
-        let t = track(a, span);
+        let t = track(a, i);
         let cy = t.y + t.h / 2.0;
         if id == SliderId::SimpleSize {
             // a wedge, thin at the left
@@ -435,7 +605,7 @@ fn sliders(out: &mut Out, e: &Editor, a: R) {
         let kx = t.x + t.w * at.clamp(0.0, 1.0);
         out.disc(kx, cy, KNOB / 2.0, 0xFFFFFF);
         out.hit(t, Hit::Slider(id));
-        let b = value_box(a, boxed);
+        let b = value_box(a, i);
         out.round(b, BOX, b.h / 2.0);
         out.text(b, text, 11.0, 0xFFFFFF, Align::Centre);
     }
@@ -489,7 +659,7 @@ fn brush_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
 
 /// The colour card's place: under the top row, beside the tool bar.
 pub fn colour_card_rect(a: R) -> R {
-    card_rect(a, 564.0)
+    card_rect(a, COLOUR_CARD_H.min(a.h - CARD.2 - CARD_BELOW))
 }
 
 /// The colour card's ring and its square, from the card's place.
@@ -526,8 +696,7 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     out.rect_a(card, CARD_FILL, 12.0);
     out.hit(card, Hit::Block);
     // the point at the card's left, at the colour it sets
-    let lit = if ui.sub_active { SUB } else { MAIN };
-    let py = a.y + BAR_TOP + lit;
+    let py = colour_mid(a, usize::from(ui.sub_active)).1;
     for k in 0..9 {
         let x = card.x - 9.0 + k as f32 + 0.5;
         out.vline(x, py - k as f32, py + k as f32, 0x202020);
@@ -564,7 +733,8 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
         }
         out.hit(R::new(x, label.y - 8.0, TAB_W, line - label.y + 8.0), Hit::Act(Action::SimpleColourTab(i as u8)));
     }
-    let body = R::new(card.x + TABS_LEFT, card.y + SET_HEAD.0, TAB_W * 2.0, TILES_BOTTOM + 2.0 - SET_HEAD.0);
+    let foot = TILES_BOTTOM.min(card.h - TILES_TO_FOOT);
+    let body = R::new(card.x + TABS_LEFT, card.y + SET_HEAD.0, TAB_W * 2.0, foot + 2.0 - SET_HEAD.0);
     if ui.simple_colour_tab == 1 {
         colour_sliders(out, ui, e, body);
         return;
@@ -577,7 +747,7 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     let head = R::new(body.x, body.y, body.w, SET_HEAD.1);
     out.icon(R::new(card.x + SET_HEAD.2 - 10.0, head.y, 20.0, head.h), Icon::Menu, 16.0, ICON);
     out.text(R::new(card.x + SET_HEAD.3, head.y, 200.0, head.h), set.name.clone(), 12.0, ICON, Align::Left);
-    let (top, bottom) = (card.y + TILES_TOP, card.y + TILES_BOTTOM);
+    let (top, bottom) = (card.y + TILES_TOP, card.y + TILES_BOTTOM.min(card.h - TILES_TO_FOOT));
     out.clip(R::new(card.x + 10.0, top, TILE.0 * 8.0, bottom - top));
     for (i, c) in set.colours.iter().enumerate() {
         let (col, row) = ((i % 8) as f32, (i / 8) as f32);
@@ -784,7 +954,7 @@ pub const LAYER_ROWS: [&str; 6] =
 pub fn layer_card_rect(a: R, thumb: R) -> R {
     let h = LAYER_CARD_PAD * 2.0 + LAYER_CARD_ROW * LAYER_ROWS.len() as f32;
     let x = a.right() - LAYERS_W - LAYER_CARD_GAP - LAYER_CARD_W;
-    let y = thumb.y.min(a.bottom() - h - 8.0).max(a.y + BAR_TOP);
+    let y = thumb.y.min(a.bottom() - h - 8.0).max(a.y + LAYERS_TOP);
     R::new(x, y, LAYER_CARD_W, h)
 }
 

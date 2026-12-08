@@ -212,7 +212,19 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             titles_hits(&mut out, f.menu_bar);
         }
     }
-    if let Some(m) = ui.menu {
+    if let Some(m) = ui.menu
+        && (m.menu == super::SIMPLE_MENU || m.menu == super::SIMPLE_LAYER_MENU)
+    {
+        // Simple Mode's: the menu button's under it, its right edge at the button's; the layer
+        // list button's from its anchor's left and top
+        let items = menu_items(ui, e, m.menu);
+        let (right, top) = if m.menu == super::SIMPLE_MENU {
+            (m.anchor.right(), m.anchor.bottom() + super::simple::MENU_GAP)
+        } else {
+            (m.anchor.x, m.anchor.y)
+        };
+        super::simple::menu_panel(&mut out, ui.area, &items, right, top);
+    } else if let Some(m) = ui.menu {
         let items = menu_items(ui, e, m.menu);
         // a menu bar's menu hangs from under its title's box, the others from under their button
         let top = if m.menu < SAVE_MENU { m.anchor.y + MENU_TOP } else { m.anchor.bottom() };

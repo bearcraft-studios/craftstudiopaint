@@ -5045,33 +5045,109 @@ fn close(a: (f32, f32), b: (f32, f32)) -> bool {
 #[test]
 fn simple_mode_lays_its_controls_out_as_measured() {
     let mut r = simple_rig();
-    // units from the screen's top left: the top row's round buttons 40 across, middles at y 68
+    // units from the screen's top left: the top row's round buttons 40 across, middles at y 69.2
     let menu = r.rect(Hit::Act(Action::SimpleMenu));
-    assert!(close(middle(menu), (602.0, 68.0)) && menu.w == 40.0, "{menu:?}");
-    assert!(close(middle(r.rect(Hit::Act(Action::Save))), (94.0, 68.0)));
-    assert!(close(middle(r.rect(Hit::Act(Action::SimpleStart))), (38.0, 68.0)));
-    // the tool bar's tools 44 apart from y 142; the colours at 554 and 614
-    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(0)))), (38.0, 142.0)));
-    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(7)))), (38.0, 450.0)));
-    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(8)))), (38.0, 494.0)));
+    assert!(close(middle(menu), (602.0, 69.2)) && menu.w == 40.0, "{menu:?}");
+    assert!(close(middle(r.rect(Hit::Act(Action::Save))), (94.0, 69.2)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleStart))), (38.0, 69.2)));
+    // the undo and redo pill 90 across, 16 left of the materials button
+    let pill = simple::pill(r.ui.area);
+    assert!(close((pill.x, pill.right()), (420.4, 510.4)), "{pill:?}");
+    // the tool bar 534.8 tall from y 114.4, its tools 44.3 apart from y 141.1; the colours at
+    // 554, 577.2 and 614.2
+    assert!(close((simple::bar_rect(r.ui.area).y, simple::bar_rect(r.ui.area).h), (114.4, 534.8)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(0)))), (38.0, 141.1)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(7)))), (38.0, 451.2)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(8)))), (38.0, 495.5)));
     assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(0)))), (38.0, 554.0)));
-    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(1)))), (38.0, 578.0)));
-    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(2)))), (38.0, 614.0)));
-    // the layer strip's + box 54 x 55 at x 573 from y 125, the list button under it at 185
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(1)))), (38.0, 577.2)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(2)))), (38.0, 614.2)));
+    // the layer strip's + box 55.2 x 54.8 at x 572.8 from y 125.2, the list button under it at 185.2
     let plus = r.rect(Hit::Act(Action::Layer(crate::layers::LayerAction::NewLayer)));
-    assert!(close((plus.x, plus.y), (573.0, 125.0)) && close((plus.w, plus.h), (54.0, 55.0)), "{plus:?}");
+    assert!(close((plus.x, plus.y), (572.8, 125.2)) && close((plus.w, plus.h), (55.2, 54.8)), "{plus:?}");
     let dots = r.rect(Hit::Act(Action::SimpleLayerMenu));
-    assert!(close((dots.x, dots.y), (573.0, 185.0)), "{dots:?}");
-    // the sliders' tracks along y 966; the switch button 50 across, 37 in from the left and bottom
+    assert!(close((dots.x, dots.y), (572.8, 185.2)), "{dots:?}");
+    // the sliders' tracks along y 966.4, their value boxes 58 x 17 at 252.5 and 552; the switch
+    // button 50 across, 37 in from the left and bottom
     let size = r.rect(Hit::Slider(SliderId::SimpleSize));
-    assert!(close((size.x, size.right()), (49.0, 236.0)) && (middle(size).1 - 966.0).abs() < 0.6, "{size:?}");
+    assert!(close((size.x, size.right()), (48.0, 235.5)) && (middle(size).1 - 966.4).abs() < 0.1, "{size:?}");
     let opacity = r.rect(Hit::Slider(SliderId::SimpleOpacity));
-    assert!(close((opacity.x, opacity.right()), (347.0, 535.0)), "{opacity:?}");
+    assert!(close((opacity.x, opacity.right()), (347.5, 535.0)), "{opacity:?}");
+    let boxes = (simple::value_box(r.ui.area, 0), simple::value_box(r.ui.area, 1));
+    assert!(close((boxes.0.x, boxes.1.right()), (252.5, 610.0)) && close((boxes.0.w, boxes.0.h), simple::VALUE_BOX));
     let switch = r.rect(Hit::Act(Action::SimpleMode(false)));
     assert!(close(middle(switch), (37.0, 987.0)) && switch.w == 50.0, "{switch:?}");
     // the canvas fills the window under the controls
     let (c, a) = (r.ui.canvas_rect(), r.ui.area);
     assert!(close((c.x, c.y), (a.x, a.y)) && close((c.w, c.h), (a.w, a.h)) && close((a.y, a.h), (40.0, 984.0)));
+}
+
+#[test]
+fn simple_mode_fits_a_landscape_window_as_measured() {
+    let mut r = simple_rig();
+    r.ui.set_window(&mut r.e, 2560.0, 1600.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.frame();
+    let a = r.ui.area;
+    assert!(close((a.w, a.h), (1024.0, 600.0)), "{a:?}");
+    // the tool bar shortens to 449.6, its tools 35 apart; the colours keep their place over its foot
+    let bar = simple::bar_rect(a);
+    assert!(close((bar.y, bar.bottom()), (114.4, 564.0)), "{bar:?}");
+    assert!((simple::tool_step(a) - 35.0).abs() < 0.01);
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(0)))), (38.0, 141.1)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(8)))), (38.0, 421.1)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(0)))), (38.0, 468.8)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(2)))), (38.0, 529.0)));
+    // the sliders at their longest (370 each, track and box), centred: tracks 150.5 to 427.5 and
+    // 539.5 to 816.5, boxes ending at 502.5 and 891.5, along y 582.4
+    let size = r.rect(Hit::Slider(SliderId::SimpleSize));
+    assert!(close((size.x, size.right()), (150.5, 427.5)) && (middle(size).1 - 582.4).abs() < 0.1, "{size:?}");
+    let opacity = r.rect(Hit::Slider(SliderId::SimpleOpacity));
+    assert!(close((opacity.x, opacity.right()), (539.5, 816.5)), "{opacity:?}");
+    assert!(close((simple::value_box(a, 0).right(), simple::value_box(a, 1).right()), (502.5, 891.5)));
+    // the strip 74.4 wide at the right edge; the menu button 18 in from it
+    let plus = r.rect(Hit::Act(Action::Layer(crate::layers::LayerAction::NewLayer)));
+    assert!(close((plus.x, plus.right()), (956.8, 1012.0)), "{plus:?}");
+    assert!(close((r.rect(Hit::Act(Action::SimpleMenu)).right(), 0.0), (1006.0, 0.0)));
+    // the colour card shortens to 433.6, its swatches stopping 9.6 above its foot
+    let card = simple::colour_card_rect(a);
+    assert!(close((card.y, card.h), (122.0, 434.0)) && card.bottom() <= a.bottom(), "{card:?}");
+    r.click(Hit::Act(Action::SimpleColour(0)));
+    r.frame();
+    let last =
+        r.ui.hits.iter().filter(|(_, h)| matches!(h, Hit::Swatch(_))).map(|(r, _)| r.bottom()).fold(0.0, f32::max);
+    assert!(last > 0.0 && last <= card.bottom() - 9.6 + 0.01, "{last} {card:?}");
+    // in a window shorter still, the bar keeps its icons apart
+    r.ui.set_window(&mut r.e, 2560.0, 800.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    assert!(simple::tool_step(r.ui.area) >= 24.0 - 1e-3);
+}
+
+#[test]
+fn simple_modes_menus_hang_in_their_measured_panels() {
+    let mut r = simple_rig();
+    let button = r.rect(Hit::Act(Action::SimpleMenu));
+    r.click(Hit::Act(Action::SimpleMenu));
+    r.frame();
+    let items = build::menu_items(&r.ui, &r.e, SIMPLE_MENU);
+    let lines: Vec<R> =
+        (0..items.len()).filter(|&i| !items[i].separator).map(|i| r.rect(Hit::MenuItem(i as u8, None))).collect();
+    // 210 across, its right edge at the button's, 5.6 under it; lines 35.8 tall from 9 under its
+    // top, a separator adding 9
+    let first = lines[0];
+    assert!(close((first.right(), first.y), (button.right(), button.bottom() + 5.6 + 9.0)), "{first:?}");
+    assert!(close((first.w, first.h), (simple::MENU_W, simple::MENU_ROW)));
+    assert!(close((lines[1].y - first.y, lines[3].y - lines[2].y), (35.8, 35.8 + simple::MENU_SEP)));
+    // a line pressed does its own: the way back to Studio Mode
+    let back = items.iter().position(|i| i.label == "Switch to Studio Mode").map(|i| i as u8);
+    r.click(Hit::MenuItem(back.unwrap_or(0), None));
+    assert!(!r.ui.simple && r.ui.menu.is_none());
+    // the layer list button's menu: left of the strip, level with the button
+    r.ui.set_simple(&mut r.e, true);
+    r.frame();
+    let dots = r.rect(Hit::Act(Action::SimpleLayerMenu));
+    r.click(Hit::Act(Action::SimpleLayerMenu));
+    r.frame();
+    let add = r.rect(Hit::MenuItem(0, None));
+    assert!(close((add.right(), add.y), (dots.x - 7.2 - 8.0, dots.y + 9.0)), "{add:?} {dots:?}");
 }
 
 #[test]
