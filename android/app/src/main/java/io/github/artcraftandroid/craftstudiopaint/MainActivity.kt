@@ -108,11 +108,15 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    /** The canvas uses the whole screen; the system's bars come back with a swipe from the edge. */
+    /**
+     * The system's status bar stays shown over the app (as measured, in both modes and both ways up);
+     * the navigation bar is hidden and comes back with a swipe from the edge.
+     */
     private fun hideSystemBars() {
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsetsCompat.Type.systemBars())
+            show(WindowInsetsCompat.Type.statusBars())
+            hide(WindowInsetsCompat.Type.navigationBars())
         }
     }
 }

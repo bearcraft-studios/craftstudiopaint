@@ -200,9 +200,26 @@ pub fn with_alpha(rgb: u32, alpha: f32) -> u32 {
     (a << 24) | (rgb & 0x00FF_FFFF)
 }
 
+/// The system's status bar over the tablet app, which keeps it shown (measured: in both modes and
+/// both ways up, 98 px of #303030 at 2.5 px a unit with light icons; the navigation bar hidden).
+pub const STATUS_BAR: u32 = 0x303030;
+
+/// The colour the tablet app gives the system's status bar, `0xRRGGBB` (the app is laid out under
+/// it; the navigation bar stays hidden).
+#[uniffi::export]
+pub fn status_bar_colour() -> u32 {
+    STATUS_BAR
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tablets_status_bar_is_the_measured_grey() {
+        // read from the reference's captures: the rows above its menu bar, 0..97 px, all #303030
+        assert_eq!(status_bar_colour(), 0x303030);
+    }
 
     #[test]
     fn the_themes_keep_their_measured_greys() {

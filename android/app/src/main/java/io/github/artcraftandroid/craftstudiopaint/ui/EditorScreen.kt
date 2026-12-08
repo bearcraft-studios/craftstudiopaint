@@ -9,11 +9,15 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -73,6 +77,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.TextField
 import io.github.artcraftandroid.craftstudiopaint.core.UiFrame
 import io.github.artcraftandroid.craftstudiopaint.core.UiRequest
 import io.github.artcraftandroid.craftstudiopaint.core.iconMask
+import io.github.artcraftandroid.craftstudiopaint.core.statusBarColour
 import io.github.artcraftandroid.craftstudiopaint.core.keepSave
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaveBytes
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaves
@@ -244,13 +249,16 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        AndroidView(
-            factory = { c -> CanvasSurfaceView(c, vm).also { v -> v.setOnDragListener { _, e -> dropped(c, vm, e) } } },
-            modifier = Modifier.fillMaxSize(),
-        )
-        Canvas(Modifier.fillMaxSize()) { paint(frame, vm, measurer, pictures, inter) }
-        frame.field?.let { Field(it, vm, inter) }
+    // the system's status bar stays over the app, on the core's grey; the app is laid out under it
+    Box(Modifier.fillMaxSize().background(argb(0xFF000000u or statusBarColour()))) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+            AndroidView(
+                factory = { c -> CanvasSurfaceView(c, vm).also { v -> v.setOnDragListener { _, e -> dropped(c, vm, e) } } },
+                modifier = Modifier.fillMaxSize(),
+            )
+            Canvas(Modifier.fillMaxSize()) { paint(frame, vm, measurer, pictures, inter) }
+            frame.field?.let { Field(it, vm, inter) }
+        }
     }
 }
 
