@@ -50,7 +50,9 @@ impl Rig {
 
     fn ev(&mut self, phase: Phase, x: f32, y: f32) -> bool {
         self.clock += 0.01;
-        let ev = PointerEvent::new(1, phase, PointerKind::Mouse, x, y, 1.0, 0.0, self.clock);
+        // Simple Mode's rig is a tablet's: its points are units, its events pixels
+        let k = if self.ui.simple { self.ui.density } else { 1.0 };
+        let ev = PointerEvent::new(1, phase, PointerKind::Mouse, x * k, y * k, 1.0, 0.0, self.clock);
         let took = self.ui.pointer(&mut self.e, &mut self.t, &ev);
         if !took {
             self.t.handle(&mut self.e, ev);
@@ -4230,7 +4232,7 @@ fn grayscale_the_tone_tick_and_black_fill_grey_their_rows_out_of_reach() {
     assert!(shown(&mut r, grayscale) && shown(&mut r, strip));
     // a noise type's Size and Factor grey alike
     if let Some(Dialog::LinesTones(d)) = r.ui.dialog.as_mut() {
-        d.choose_type(2);
+        d.choose_type(6);
     }
     assert!(!shown(&mut r, Hit::Field(FieldId::LineTone(linetone::NOISE_SIZE))));
     // the Tone tab's tick off greys the whole page
@@ -5028,6 +5030,717 @@ fn display_resolution_settings_arrows_step_at_the_press_and_repeat_while_held() 
     // the number stands as plain text: no box is drawn round it
     let f = r.frame();
     assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "600.0dpi")));
+}
+
+/// A 1600 x 2560 px tablet in portrait at 2.5 px a unit, its status bar's 40 units above the window
+/// (as measured), in Simple Mode.
+fn simple_rig() -> Rig {
+    let mut r = Rig {
+        e: Editor::new(Document::new(1600, 1600, 72)),
+        t: Touches::default(),
+        ui: Ui::new(LayoutKind::Tablet, false),
+        clock: 0.0,
+    };
+    r.ui.set_window(&mut r.e, 1600.0, 2560.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.ui.set_simple(&mut r.e, true);
+    r.frame();
+    r
+}
+
+fn middle(r: R) -> (f32, f32) {
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn close(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 0.6 && (a.1 - b.1).abs() < 0.6
+}
+
+#[test]
+fn simple_mode_lays_its_controls_out_as_measured() {
+    let mut r = simple_rig();
+    // units from the screen's top left: the top row's round buttons 40 across, middles at y 69.2
+    let menu = r.rect(Hit::Act(Action::SimpleMenu));
+    assert!(close(middle(menu), (602.0, 69.2)) && menu.w == 40.0, "{menu:?}");
+    assert!(close(middle(r.rect(Hit::Act(Action::Save))), (94.0, 69.2)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleStart))), (38.0, 69.2)));
+    // the undo and redo pill 90 across, 16 left of the materials button
+    let pill = simple::pill(r.ui.area);
+    assert!(close((pill.x, pill.right()), (420.4, 510.4)), "{pill:?}");
+    // the tool bar 534.8 tall from y 114.4, its tools 44.3 apart from y 141.1; the colours at
+    // 554, 577.2 and 614.2
+    assert!(close((simple::bar_rect(r.ui.area).y, simple::bar_rect(r.ui.area).h), (114.4, 534.8)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(0)))), (38.0, 141.1)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(7)))), (38.0, 451.2)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(8)))), (38.0, 495.5)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(0)))), (38.0, 554.0)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(1)))), (38.0, 577.2)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(2)))), (38.0, 614.2)));
+    // the layer strip's + box 55.2 x 54.8 at x 572.8 from y 125.2, the list button under it at 185.2
+    let plus = r.rect(Hit::Act(Action::Layer(crate::layers::LayerAction::NewLayer)));
+    assert!(close((plus.x, plus.y), (572.8, 125.2)) && close((plus.w, plus.h), (55.2, 54.8)), "{plus:?}");
+    let dots = r.rect(Hit::Act(Action::SimpleLayerMenu));
+    assert!(close((dots.x, dots.y), (572.8, 185.2)), "{dots:?}");
+    // the sliders' tracks along y 966.4, their value boxes 58 x 17 at 252.5 and 552; the switch
+    // button 50 across, 37 in from the left and bottom
+    let size = r.rect(Hit::Slider(SliderId::SimpleSize));
+    assert!(close((size.x, size.right()), (48.0, 235.5)) && (middle(size).1 - 966.4).abs() < 0.1, "{size:?}");
+    let opacity = r.rect(Hit::Slider(SliderId::SimpleOpacity));
+    assert!(close((opacity.x, opacity.right()), (347.5, 535.0)), "{opacity:?}");
+    let boxes = (simple::value_box(r.ui.area, 0), simple::value_box(r.ui.area, 1));
+    assert!(close((boxes.0.x, boxes.1.right()), (252.5, 610.0)) && close((boxes.0.w, boxes.0.h), simple::VALUE_BOX));
+    let switch = r.rect(Hit::Act(Action::SimpleSwitch));
+    assert!(close(middle(switch), (37.0, 987.0)) && switch.w == 50.0, "{switch:?}");
+    // the canvas fills the window under the controls
+    let (c, a) = (r.ui.canvas_rect(), r.ui.area);
+    assert!(close((c.x, c.y), (a.x, a.y)) && close((c.w, c.h), (a.w, a.h)) && close((a.y, a.h), (40.0, 984.0)));
+}
+
+#[test]
+fn simple_mode_fits_a_landscape_window_as_measured() {
+    let mut r = simple_rig();
+    r.ui.set_window(&mut r.e, 2560.0, 1600.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.frame();
+    let a = r.ui.area;
+    assert!(close((a.w, a.h), (1024.0, 600.0)), "{a:?}");
+    // the tool bar shortens to 449.6, its tools 35 apart; the colours keep their place over its foot
+    let bar = simple::bar_rect(a);
+    assert!(close((bar.y, bar.bottom()), (114.4, 564.0)), "{bar:?}");
+    assert!((simple::tool_step(a) - 35.0).abs() < 0.01);
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(0)))), (38.0, 141.1)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleTool(8)))), (38.0, 421.1)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(0)))), (38.0, 468.8)));
+    assert!(close(middle(r.rect(Hit::Act(Action::SimpleColour(2)))), (38.0, 529.0)));
+    // the sliders at their longest (370 each, track and box), centred: tracks 150.5 to 427.5 and
+    // 539.5 to 816.5, boxes ending at 502.5 and 891.5, along y 582.4
+    let size = r.rect(Hit::Slider(SliderId::SimpleSize));
+    assert!(close((size.x, size.right()), (150.5, 427.5)) && (middle(size).1 - 582.4).abs() < 0.1, "{size:?}");
+    let opacity = r.rect(Hit::Slider(SliderId::SimpleOpacity));
+    assert!(close((opacity.x, opacity.right()), (539.5, 816.5)), "{opacity:?}");
+    assert!(close((simple::value_box(a, 0).right(), simple::value_box(a, 1).right()), (502.5, 891.5)));
+    // the strip 74.4 wide at the right edge; the menu button 18 in from it
+    let plus = r.rect(Hit::Act(Action::Layer(crate::layers::LayerAction::NewLayer)));
+    assert!(close((plus.x, plus.right()), (956.8, 1012.0)), "{plus:?}");
+    assert!(close((r.rect(Hit::Act(Action::SimpleMenu)).right(), 0.0), (1006.0, 0.0)));
+    // the colour card shortens to 433.6, its swatches stopping 9.6 above its foot
+    let card = simple::colour_card_rect(a);
+    assert!(close((card.y, card.h), (122.0, 434.0)) && card.bottom() <= a.bottom(), "{card:?}");
+    r.click(Hit::Act(Action::SimpleColour(0)));
+    r.frame();
+    let last =
+        r.ui.hits.iter().filter(|(_, h)| matches!(h, Hit::Swatch(_))).map(|(r, _)| r.bottom()).fold(0.0, f32::max);
+    assert!(last > 0.0 && last <= card.bottom() - 9.6 + 0.01, "{last} {card:?}");
+    // in a window shorter still, the bar keeps its icons apart
+    r.ui.set_window(&mut r.e, 2560.0, 800.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    assert!(simple::tool_step(r.ui.area) >= 24.0 - 1e-3);
+}
+
+#[test]
+fn simple_modes_menus_hang_in_their_measured_panels() {
+    let mut r = simple_rig();
+    let button = r.rect(Hit::Act(Action::SimpleMenu));
+    r.click(Hit::Act(Action::SimpleMenu));
+    r.frame();
+    let items = build::menu_items(&r.ui, &r.e, SIMPLE_MENU);
+    let lines: Vec<R> =
+        (0..items.len()).filter(|&i| !items[i].separator).map(|i| r.rect(Hit::MenuItem(i as u8, None))).collect();
+    // 210 across, its right edge at the button's, 5.6 under it; lines 35.8 tall from 9 under its
+    // top, a separator adding 9
+    let first = lines[0];
+    assert!(close((first.right(), first.y), (button.right(), button.bottom() + 5.6 + 9.0)), "{first:?}");
+    assert!(close((first.w, first.h), (simple::MENU_W, simple::MENU_ROW)));
+    assert!(close((lines[1].y - first.y, lines[3].y - lines[2].y), (35.8, 35.8 + simple::MENU_SEP)));
+    // a line pressed does its own: the way back to Studio Mode, asked about first
+    let back = items.iter().position(|i| i.label == "Switch to Studio Mode").map(|i| i as u8);
+    r.click(Hit::MenuItem(back.unwrap_or(0), None));
+    assert!(r.ui.simple && r.ui.menu.is_none() && r.ui.card == simple::Card::SwitchAsk);
+    r.click(Hit::Act(Action::SimpleMode(false)));
+    assert!(!r.ui.simple && r.ui.card == simple::Card::None);
+    // the layer list button's menu: left of the strip, level with the button
+    r.ui.set_simple(&mut r.e, true);
+    r.frame();
+    let dots = r.rect(Hit::Act(Action::SimpleLayerMenu));
+    r.click(Hit::Act(Action::SimpleLayerMenu));
+    r.frame();
+    let add = r.rect(Hit::MenuItem(0, None));
+    assert!(close((add.right(), add.y), (dots.x - 7.2 - 8.0, dots.y + 9.0)), "{add:?} {dots:?}");
+}
+
+#[test]
+fn switching_modes_keeps_the_document_and_the_tools() {
+    let mut r = simple_rig();
+    r.ui.set_simple(&mut r.e, false);
+    assert!(!r.ui.simple);
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewLayer);
+    r.e.select_tool_named("Eraser");
+    r.e.set_brush_size(33.0);
+    let before = |r: &Rig| {
+        (
+            crate::layers::layer_panel(&r.e).rows.len(),
+            r.e.edits(),
+            r.e.can_undo(),
+            r.e.tools().tool().map(|t| t.name.clone()),
+            r.e.settings().size_px(),
+        )
+    };
+    let was = before(&r);
+    r.ui.open_menu(0);
+    r.ui.set_simple(&mut r.e, true);
+    r.frame();
+    assert!(r.ui.simple && r.ui.menu.is_none());
+    assert_eq!(before(&r), was);
+    // the tool bar shows the eraser chosen
+    assert_eq!(r.ui.simple_tool, 1);
+    // back through the switch button and its question
+    r.click(Hit::Act(Action::SimpleSwitch));
+    r.click(Hit::Act(Action::SimpleMode(false)));
+    assert!(!r.ui.simple);
+    assert_eq!(before(&r), was);
+}
+
+#[test]
+fn simple_modes_brush_button_pressed_again_lists_the_brushes() {
+    let mut r = simple_rig();
+    assert_eq!(r.ui.simple_tool, 0);
+    r.click(Hit::Act(Action::SimpleTool(0)));
+    assert_eq!(r.ui.card, simple::Card::Brushes);
+    r.click(Hit::Act(Action::SimpleCategory(1)));
+    assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Pen"));
+    // a press on the canvas closes the list without drawing
+    let rev = r.e.revision();
+    assert!(r.click_at(600.0, 900.0));
+    assert_eq!(r.ui.card, simple::Card::None);
+    assert_eq!(r.e.revision(), rev);
+    // the eraser button takes the eraser; the brush button gives the pen back
+    r.click(Hit::Act(Action::SimpleTool(1)));
+    assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Eraser"));
+    r.click(Hit::Act(Action::SimpleTool(0)));
+    assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Pen"));
+    assert_eq!(r.ui.card, simple::Card::None);
+}
+
+#[test]
+fn simple_modes_sliders_set_the_size_and_opacity_across() {
+    let mut r = simple_rig();
+    let t = r.rect(Hit::Slider(SliderId::SimpleOpacity));
+    r.click_at(t.x + t.w * 0.5, middle(t).1);
+    assert!((r.e.settings().ink.opacity - 50.0).abs() < 1.1, "{}", r.e.settings().ink.opacity);
+    // the opacity runs 1 to 100
+    r.click_at(t.x, middle(t).1);
+    assert!((r.e.settings().ink.opacity - 1.0).abs() < 1e-3, "{}", r.e.settings().ink.opacity);
+    let s = r.rect(Hit::Slider(SliderId::SimpleSize));
+    r.click_at(s.right() - 0.01, middle(s).1);
+    let max = craftstudiopaint_engine::subtool::MAX_SIZE;
+    assert!((r.e.settings().size_px() - max).abs() < max * 0.01, "{}", r.e.settings().size_px());
+}
+
+#[test]
+fn simple_modes_menu_lists_the_measured_lines() {
+    let mut r = simple_rig();
+    r.click(Hit::Act(Action::SimpleMenu));
+    let items = build::menu_items(&r.ui, &r.e, SIMPLE_MENU);
+    let labels: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+    assert_eq!(labels.first(), Some(&"New canvas"));
+    assert!(labels.contains(&"Switch to Studio Mode"));
+    assert_eq!(items.iter().filter(|i| i.separator).count(), 5);
+    // Studio Mode's app menu ends with the way back
+    let app = build::menu_items(&r.ui, &r.e, APP_MENU);
+    assert_eq!(app.last().map(|i| i.label.as_str()), Some("Switch to Simple Mode"));
+}
+
+#[test]
+fn simple_modes_colour_card_rings_the_square_as_measured() {
+    let mut r = simple_rig();
+    // the main colour drawn with: pressed again, its card opens
+    r.click(Hit::Act(Action::SimpleColour(0)));
+    assert_eq!(r.ui.card, simple::Card::Colour);
+    // units from the screen's top left: the ring's middle at (259, 267.4), 123.8 out, the square 128
+    let ring = r.rect(Hit::ColourRing);
+    assert!(close(middle(ring), (259.0, 267.4)) && close((ring.w, ring.h), (247.6, 247.6)), "{ring:?}");
+    let sq = r.rect(Hit::ColourSquare);
+    assert!(close(middle(sq), (259.0, 267.4)) && close((sq.w, sq.h), (128.0, 128.0)), "{sq:?}");
+    // the markers: red's on the band at the upper left (164.4, 212.8), black's at the square's
+    // lower left (195.2, 330.8), as measured
+    let card = simple::colour_card_rect(r.ui.area);
+    assert!(close(simple::hue_marker(card, 0.0), (164.6, 212.9)), "{:?}", simple::hue_marker(card, 0.0));
+    assert!(close(simple::colour_marker(card, 0.0, 0.0), (195.0, 331.4)));
+    // the ring sets the hue, the square the saturation and value (whatever the Studio wheel shows)
+    r.ui.wheel_hls = true;
+    let a = images::hue_angle(240.0).to_radians();
+    let rad = simple::RING_OUTER - simple::RING_BAND / 2.0;
+    r.click_at(259.0 + rad * a.cos(), 267.4 + rad * a.sin());
+    r.click_at(sq.right() - 0.5, sq.y + 0.5);
+    let (h, s, v) = r.e.colour().to_hsv();
+    assert!((h - 240.0).abs() < 2.0 && s > 0.98 && v > 0.98, "{h} {s} {v}");
+    r.click_at(sq.x + sq.w * 0.25, sq.y + sq.h * 0.5);
+    let (_, s, v) = r.e.colour().to_hsv();
+    assert!((s - 0.25).abs() < 0.02 && (v - 0.5).abs() < 0.02, "{s} {v}");
+    // the set's tiles 43.5 x 40, eight to a row from (85, 484.4)
+    let t = r.rect(Hit::Swatch(9));
+    assert!(close((t.x, t.y), (85.0 + 43.5, 524.4)) && close((t.w, t.h), simple::TILE), "{t:?}");
+    r.click(Hit::Swatch(0));
+    assert_eq!(r.e.colour().rgb_hex() & 0xFF_FFFF, r.e.colours().sets[r.e.colours().current].colours[0] & 0xFF_FFFF);
+    // the slider tab: red, green and blue
+    r.click(Hit::Act(Action::SimpleColourTab(1)));
+    r.click(Hit::Act(Action::SimpleRgb(true)));
+    let red = r.rect(Hit::Slider(SliderId::Red));
+    r.click_at(red.right() - 0.1, middle(red).1);
+    assert!(r.e.colour().r > 0.99);
+    assert!(r.ui.hits.iter().all(|(_, h)| !matches!(h, Hit::Swatch(_))));
+    // a press on the canvas closes the card
+    r.click_at(400.0, 900.0);
+    assert_eq!(r.ui.card, simple::Card::None);
+}
+
+#[test]
+fn simple_modes_layer_settings_open_on_a_second_press_or_a_swipe() {
+    let mut r = simple_rig();
+    let first = r.e.layer();
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewLayer);
+    let thumb = r.rect(Hit::LayerRow(first));
+    // one press chooses the layer, a second soon after shows its settings
+    r.click(Hit::LayerRow(first));
+    assert_eq!((r.e.layer(), r.ui.card), (first, simple::Card::None));
+    r.click(Hit::LayerRow(first));
+    assert_eq!(r.ui.card, simple::Card::Layer);
+    // left of the strip (11.6 apart), centred on the thumbnail
+    let name = r.rect(Hit::Act(Action::LayerName));
+    let card = simple::layer_card_rect(r.ui.area, thumb);
+    assert!(close((card.right(), middle(card).1), (640.0 - simple::LAYERS_W - 11.6, middle(thumb).1)), "{card:?}");
+    assert!(card.contains(name.x, name.y));
+    // its opacity, its blending mode's list, shown or hidden
+    let o = r.rect(Hit::Slider(SliderId::LayerOpacity));
+    r.click_at(o.x + o.w * 0.5, middle(o).1);
+    let opacity = r.e.document().layer(first).map(|l| l.opacity);
+    assert!(opacity.is_some_and(|o| (o - 0.5).abs() < 0.011), "{opacity:?}");
+    r.click(Hit::LayerEye(first));
+    assert_eq!(r.e.document().layer(first).map(|l| l.visible), Some(false));
+    r.click(Hit::Choice(ChoiceId::LayerBlend));
+    assert!(r.ui.popup.is_some());
+    // a press on the canvas closes it; a swipe to the left on another thumbnail opens it for that one
+    r.ui.popup = None;
+    r.click_at(300.0, 900.0);
+    assert_eq!(r.ui.card, simple::Card::None);
+    r.clock += 1.0;
+    let top = crate::layers::layer_panel(&r.e).rows[0].id;
+    let (x, y) = middle(r.rect(Hit::LayerRow(top)));
+    r.drag((x, y), (x - 40.0, y + 2.0));
+    assert_eq!((r.e.layer(), r.ui.card), (top, simple::Card::Layer));
+    // what counts as a swipe
+    assert!(simple::is_swipe_left((600.0, 200.0), (600.0 - simple::SWIPE, 205.0)));
+    assert!(!simple::is_swipe_left((600.0, 200.0), (590.0, 200.0)));
+    assert!(!simple::is_swipe_left((600.0, 200.0), (570.0, 240.0)));
+}
+
+#[test]
+fn simple_modes_layer_settings_clip_and_lock_transparency() {
+    let mut r = simple_rig();
+    r.ui.card = simple::Card::Layer;
+    r.frame();
+    let chosen = r.e.layer();
+    let flags = |r: &Rig| r.e.document().layer(chosen).map(|l| (l.clip, l.lock_alpha));
+    assert_eq!(flags(&r), Some((false, false)));
+    r.click(Hit::Act(Action::Layer(LayerAction::Clip)));
+    assert_eq!(flags(&r), Some((true, false)));
+    r.click(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert_eq!(flags(&r), Some((true, true)));
+    // the card keeps inside the window; its rows show what is on in blue
+    let card = simple::layer_card_rect(r.ui.area, simple::thumb_rect(&r.ui, &r.e, r.ui.area, chosen));
+    assert!(
+        (card.h - simple::LAYER_CARD_H).abs() < 1e-3 && card.y >= r.ui.area.y && card.bottom() <= r.ui.area.bottom()
+    );
+    assert_eq!(r.ui.card, simple::Card::Layer);
+    let rows = simple::layer_rows(&r.e);
+    let on: Vec<&str> = rows.iter().filter(|row| row.on).map(|row| row.words).collect();
+    assert_eq!(on, ["Clip to Layer Below", "Lock Transparent Pixels"]);
+}
+
+/// The tablet's Simple Mode in landscape (2560 x 1600 px), as captured.
+fn simple_landscape_rig() -> Rig {
+    let mut r = simple_rig();
+    r.ui.set_window(&mut r.e, 2560.0, 1600.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.frame();
+    r
+}
+
+#[test]
+fn simple_modes_layer_settings_card_is_laid_out_as_measured() {
+    let mut r = simple_landscape_rig();
+    let chosen = r.e.layer();
+    // one press on the chosen layer's thumbnail shows its settings, a second hides them
+    r.click(Hit::LayerRow(chosen));
+    assert_eq!(r.ui.card, simple::Card::Layer);
+    // units from the screen's top left: 353.6 x 315.2 from (584.4, 87.6), centred on the thumbnail
+    // (its middle at y 245.2) and pointing at it
+    let a = r.ui.area;
+    let thumb = simple::thumb_rect(&r.ui, &r.e, a, chosen);
+    let card = simple::layer_card_rect(a, thumb);
+    assert!(close((card.x, card.y), (584.4, 87.6)) && close((card.w, card.h), (353.6, 315.2)), "{card:?}");
+    assert!((middle(thumb).1 - 245.2).abs() < 0.1, "{thumb:?}");
+    // the blending mode's pill 275.8 x 25 from (623.6, 161.6); the opacity knob's middle runs to
+    // x 827.4 along y 212.6
+    let pill = r.rect(Hit::Choice(ChoiceId::LayerBlend));
+    assert!(close((pill.x, pill.y), (623.6, 161.6)) && close((pill.w, pill.h), (275.8, 25.0)), "{pill:?}");
+    let o = r.rect(Hit::Slider(SliderId::LayerOpacity));
+    assert!(close((o.x, o.right()), (637.4, 827.4)) && (middle(o).1 - 212.6).abs() < 0.1, "{o:?}");
+    assert!((card.x + simple::layer_knob(1.0) - 827.4).abs() < 0.1);
+    // the action rows: their middles 36.3 apart from y 262.6, across the card; Delete greyed (the
+    // only layer can't go)
+    let hide = r.rect(Hit::LayerEye(chosen));
+    let clear = r.rect(Hit::Act(Action::Clear));
+    let clip = r.rect(Hit::Act(Action::Layer(LayerAction::Clip)));
+    assert!(close((middle(hide).1, middle(clear).1), (262.6, 298.9)), "{hide:?} {clear:?}");
+    assert!(close((middle(clip).1, clip.x), (371.5, 584.4)) && (clip.w - 353.6).abs() < 0.1, "{clip:?}");
+    assert!(r.find(Hit::Act(Action::Layer(LayerAction::Delete))).is_none());
+    let rows = simple::layer_rows(&r.e);
+    let words: Vec<&str> = rows.iter().map(|row| row.words).collect();
+    assert_eq!(words[..4], ["Hide Layer", "Clear Layer", "Delete Layer", "Clip to Layer Below"]);
+    assert!(rows[2].hit.is_none() && rows.iter().all(|row| !row.on));
+    // its colours as captured: the card #212121, the pill and the value box #525252, the track's
+    // checker fading into grey (the dark cell 166 and the light 181 halfway, 129 and 134 near its end)
+    let f = r.frame();
+    let at = |x: f32, y: f32| draw::colour_at(&f.shapes, x, y, 0xFFFFFF);
+    assert_eq!(at(card.x + 10.0, card.y + 150.0), 0x212121);
+    assert_eq!(at(pill.x + 10.0, middle(pill).1), 0x525252);
+    assert_eq!(at(card.x + 261.8 + 4.0, 212.6), 0x525252);
+    let grey = |x: f32, y: f32| (at(x, y) & 0xFF) as i32;
+    for (x, top, bottom) in [(729.6, 166, 181), (793.6, 129, 134)] {
+        let (t, b) = (grey(x, 210.1), grey(x, 215.1));
+        assert!((t - top).abs() <= 4 && (b - bottom).abs() <= 4, "{x}: {t} {b}");
+    }
+    // a press on the thumbnail again hides the card; the name still says which layer
+    r.click(Hit::LayerRow(chosen));
+    assert_eq!(r.ui.card, simple::Card::None);
+}
+
+#[test]
+fn simple_modes_layer_settings_scroll_to_their_last_rows() {
+    let mut r = simple_rig();
+    let chosen = r.e.layer();
+    r.click(Hit::LayerRow(chosen));
+    let card = simple::layer_card_rect(r.ui.area, simple::thumb_rect(&r.ui, &r.e, r.ui.area, chosen));
+    let rows = simple::layer_rows(&r.e).len();
+    assert!(simple::layer_card_content(rows) > card.h);
+    // the last row shows cut by the card's foot
+    let lock = r.rect(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert!((lock.bottom() - card.bottom()).abs() < 1e-3 && lock.h < simple::LAYER_ROW.1, "{lock:?} {card:?}");
+    // a finger dragged up the card brings it in whole, 12 over the foot, without pressing a row
+    let (x, y) = middle(r.rect(Hit::Act(Action::Clear)));
+    let edits = r.e.edits();
+    r.drag((x, y), (x, y - 120.0));
+    assert!(r.e.edits() == edits && r.ui.card == simple::Card::Layer);
+    let lock = r.rect(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert!(close((lock.h, lock.bottom()), (simple::LAYER_ROW.1, card.bottom() - 12.0)), "{lock:?}");
+    r.click(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert_eq!(r.e.document().layer(chosen).map(|l| l.lock_alpha), Some(true));
+    // opened again, it starts at its top
+    r.click(Hit::LayerRow(chosen));
+    r.click(Hit::LayerRow(chosen));
+    let lock = r.rect(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert!((lock.bottom() - card.bottom()).abs() < 1e-3, "{lock:?}");
+    // with a second layer, Delete takes the chosen one and the card goes with it
+    crate::layers::layer_action(&mut r.e, LayerAction::NewLayer);
+    let new = r.e.layer();
+    r.ui.card = simple::Card::Layer;
+    r.click(Hit::Act(Action::Layer(LayerAction::Delete)));
+    assert!(r.e.document().layer(new).is_none() && r.ui.card == simple::Card::None);
+}
+
+#[test]
+fn simple_modes_colour_sliders_are_hsv_or_rgb_as_measured() {
+    let mut r = simple_landscape_rig();
+    r.click(Hit::Act(Action::SimpleColour(0)));
+    r.click(Hit::Act(Action::SimpleColourTab(1)));
+    // HSV first: two pills 171 x 28 from (84, 444.4), 8 apart, the chosen one outlined in blue
+    let hsv = r.rect(Hit::Act(Action::SimpleRgb(false)));
+    let rgb = r.rect(Hit::Act(Action::SimpleRgb(true)));
+    assert!(close((hsv.x, hsv.y), (84.0, 444.4)) && close((hsv.w, hsv.h), (171.0, 28.0)), "{hsv:?}");
+    assert!(close((rgb.x, rgb.right()), (263.0, 434.0)), "{rgb:?}");
+    let f = r.frame();
+    let at = |x: f32, y: f32| draw::colour_at(&f.shapes, x, y, 0xFFFFFF);
+    assert_eq!((at(hsv.x + 1.0, middle(hsv).1), at(hsv.x + 30.0, middle(hsv).1)), (simple::BLUE, 0x212121));
+    assert_eq!(at(rgb.x + 30.0, middle(rgb).1), 0x525252);
+    // the hue's row: its knob's middle runs from x 92.8 to 353.6 along y 532, its number in a
+    // 52 x 28 box from (381, 513.1); the rows under it are under the card's foot
+    let hue = r.rect(Hit::Slider(SliderId::Hue));
+    assert!(close((hue.x, hue.right()), (92.8, 353.6)) && (middle(hue).1 - 532.0).abs() < 0.1, "{hue:?}");
+    assert_eq!(at(381.0 + 4.0, 513.1 + 14.0), 0x525252);
+    assert!(r.find(Hit::Slider(SliderId::Saturation)).is_none());
+    r.click_at(middle(hue).0, middle(hue).1);
+    assert!((r.ui.hue - 180.0).abs() < 1.0, "{}", r.ui.hue);
+    // RGB: red, green and blue in the same rows, 0 to 255
+    r.click(Hit::Act(Action::SimpleRgb(true)));
+    assert!(r.ui.simple_rgb);
+    let red = r.rect(Hit::Slider(SliderId::Red));
+    assert_eq!(red, hue);
+    r.click_at(red.right() - 0.01, middle(red).1);
+    assert_eq!(r.e.colour().rgb_hex(), 0xFF0000);
+    let rows = simple::slider_rows(true, r.e.colour(), r.ui.hue);
+    assert_eq!(rows.map(|row| (row.0, row.5)), [("Red", 255.0), ("Green", 0.0), ("Blue", 0.0)]);
+    // back to HSV: the tab scrolls up to its last rows; saturation at none makes the red white
+    r.click(Hit::Act(Action::SimpleRgb(false)));
+    let rows = simple::slider_rows(false, r.e.colour(), r.ui.hue);
+    assert_eq!(rows.map(|row| (row.0, row.5)), [("Hue", 0.0), ("Saturation", 100.0), ("Value", 100.0)]);
+    r.drag((200.0, 500.0), (200.0, 380.0));
+    let s = r.rect(Hit::Slider(SliderId::Saturation));
+    let v = r.rect(Hit::Slider(SliderId::Value));
+    assert!(close((v.y - s.y, s.x), (simple::ROW_STEP, 92.8)), "{s:?} {v:?}");
+    r.click_at(s.x + 0.01, middle(s).1);
+    assert_eq!(r.e.colour().rgb_hex(), 0xFFFFFF);
+    // in portrait the card is tall enough for all three rows
+    let mut r = simple_rig();
+    let card = simple::colour_card_rect(r.ui.area);
+    let (view, content) = simple::sliders_view(card);
+    assert!(content <= view.h, "{content} {view:?}");
+    r.click(Hit::Act(Action::SimpleColour(0)));
+    r.click(Hit::Act(Action::SimpleColourTab(1)));
+    assert!(r.find(Hit::Slider(SliderId::Value)).is_some());
+}
+
+#[test]
+fn simple_modes_way_to_studio_mode_asks_first_as_measured() {
+    let mut r = simple_rig();
+    r.click(Hit::Act(Action::SimpleSwitch));
+    assert!(r.ui.simple && r.ui.card == simple::Card::SwitchAsk);
+    // 360 x 317.2 in the window's middle; its buttons 300 x 46, 30 in, 147.2 and 207.6 down; the
+    // "do not show again" row 40 in from each side along 281
+    let a = r.ui.area;
+    let ask = simple::ask_rect(a);
+    assert!(close(middle(ask), middle(a)) && close((ask.w, ask.h), simple::ASK), "{ask:?}");
+    let go = r.rect(Hit::Act(Action::SimpleMode(false)));
+    let shut = r.rect(Hit::Act(Action::SimpleCloseCard));
+    assert!(close((go.x - ask.x, go.y - ask.y), (30.0, 147.2)) && close((go.w, go.h), (300.0, 46.0)), "{go:?}");
+    assert!(close((shut.x - ask.x, shut.y - ask.y), (30.0, 207.6)) && shut.w == go.w, "{shut:?}");
+    let never = r.rect(Hit::Act(Action::SimpleNeverAsk));
+    assert!(
+        close((never.x - ask.x, never.right() - ask.x), (40.0, 320.0))
+            && close(middle(never), (middle(never).0, ask.y + 281.0))
+    );
+    // the screen dims under it (white reads #9F9F9F); the box #212121, the buttons blue and grey,
+    // the switch off #9F9F9F
+    let f = r.frame();
+    let at = |x: f32, y: f32| draw::colour_at(&f.shapes, x, y, 0xFFFFFF);
+    assert_eq!(at(ask.x + 10.0, ask.y - 30.0), 0x9F9F9F);
+    assert_eq!(at(ask.x + 10.0, ask.y + 100.0), 0x212121);
+    assert_eq!((at(go.x + 30.0, middle(go).1), at(shut.x + 30.0, middle(shut).1)), (simple::BLUE, 0x757575));
+    assert_eq!(at(never.right() - 4.0, middle(never).1), 0x9F9F9F);
+    // a press beside it leaves it up; Close keeps Simple Mode
+    r.click_at(ask.x + 10.0, ask.y - 30.0);
+    assert_eq!(r.ui.card, simple::Card::SwitchAsk);
+    r.click(Hit::Act(Action::SimpleCloseCard));
+    assert!(r.ui.simple && r.ui.card == simple::Card::None && r.ui.simple_switch_asks);
+    // told not to show it again, then answered: the next time Simple Mode goes at once
+    r.click(Hit::Act(Action::SimpleSwitch));
+    r.click(Hit::Act(Action::SimpleNeverAsk));
+    assert!(r.ui.simple_never_ask && r.ui.simple_switch_asks);
+    let f = r.frame();
+    let on = |x: f32| draw::colour_at(&f.shapes, x, middle(never).1, 0xFFFFFF);
+    assert_eq!((on(never.right() - 44.0), on(never.right() - 12.0)), (simple::BLUE, 0xFFFFFF));
+    r.click(Hit::Act(Action::SimpleMode(false)));
+    assert!(!r.ui.simple && !r.ui.simple_switch_asks);
+    r.ui.set_simple(&mut r.e, true);
+    r.frame();
+    r.click(Hit::Act(Action::SimpleSwitch));
+    assert!(!r.ui.simple);
+}
+
+#[test]
+fn simple_modes_folders_show_their_layers_while_open() {
+    let mut r = simple_rig();
+    let layer = r.e.layer();
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewLayer);
+    let other = r.e.layer();
+    crate::layers::select(&mut r.e, layer);
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewFolder);
+    let folder = r.e.layer();
+    assert!(r.e.document().layer(folder).is_some_and(|l| l.is_folder()));
+    r.e.move_layer_to(layer, folder, craftstudiopaint_engine::document::Drop::Into);
+    r.e.set_folder_open(folder, true);
+    // the folder's thumbnail, its mark at its foot's left, the layer under it a line in from the edge
+    let ft = r.rect(Hit::LayerRow(folder));
+    let mark = r.rect(Hit::LayerFolder(folder));
+    assert_eq!(mark, simple::folder_mark(ft));
+    let lt = r.rect(Hit::LayerRow(layer));
+    assert!(lt.y > ft.y);
+    // closed, the layer goes from the strip; open, it comes back
+    r.click(Hit::LayerFolder(folder));
+    assert_eq!(r.e.document().layer(folder).map(|l| l.open), Some(false));
+    r.frame();
+    assert!(r.ui.hits.iter().all(|(_, h)| *h != Hit::LayerRow(layer)));
+    r.click(Hit::LayerFolder(folder));
+    assert!(r.find(Hit::LayerRow(layer)).is_some());
+    // a layer dragged onto a folder's middle goes into it
+    let depth =
+        |r: &Rig, id| crate::layers::layer_panel(&r.e).rows.iter().find(|row| row.id == id).map(|row| row.depth);
+    assert_eq!(depth(&r, other), Some(0));
+    let from = middle(r.rect(Hit::LayerRow(other)));
+    let to = middle(r.rect(Hit::LayerRow(folder)));
+    r.drag(from, (to.0, to.1 - 4.0));
+    assert_eq!(depth(&r, other), Some(1));
+}
+
+#[test]
+fn simple_modes_start_sheet_offers_new_canvases_from_the_screen() {
+    let mut r = simple_rig();
+    // the tiles for a 1600 x 2560 screen, as measured
+    let tiles = simple::start_tiles(0, (1600.0, 2560.0), None);
+    let sizes: Vec<(u32, u32)> = tiles
+        .iter()
+        .filter_map(
+            |t| if let simple::StartTile::Size { width, height, .. } = t { Some((*width, *height)) } else { None },
+        )
+        .collect();
+    assert_eq!(sizes, [(1600, 2560), (1600, 1600), (1600, 1200)]);
+    assert_eq!(&tiles[..2], &[simple::StartTile::FromImage, simple::StartTile::Custom]);
+    // the previews in a 74.8 box: 46.8 x 74.8 for the screen
+    let (w, h) = simple::preview_size(1600, 2560);
+    assert!((w - 46.75).abs() < 0.1 && (h - 74.8).abs() < 0.01);
+    // the logo opens it, in the window's middle: 576 x 440.4 from (32, 311.6)
+    r.click(Hit::Act(Action::SimpleStart));
+    assert_eq!(r.ui.card, simple::Card::Start);
+    let sheet = simple::sheet_rect(r.ui.area);
+    assert!(close((sheet.x, sheet.y), (32.0, 311.6)) && close((sheet.w, sheet.h), simple::SHEET), "{sheet:?}");
+    // the tiles 102 square, 122 apart from (50, 407.6); the tabs' labels' middles 91 apart
+    let t2 = r.rect(Hit::Act(Action::SimpleTile(2)));
+    assert!(close((t2.x, t2.y), (294.0, 407.6)) && close((t2.w, t2.h), (102.0, 102.0)), "{t2:?}");
+    let tab = r.rect(Hit::Act(Action::SimpleStartTab(5)));
+    assert!((middle(tab).0 - 547.5).abs() < 0.6, "{tab:?}");
+    // Square: a new canvas 1600 across and down, the sheet gone
+    r.click(Hit::Act(Action::SimpleTile(3)));
+    assert_eq!(r.ui.card, simple::Card::None);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 1600));
+    // fitted with Simple Mode's 4.4 units each side (1578 of the screen's 1600 px), also after a turn
+    assert!((r.e.zoom() - 1578.0 / 1600.0).abs() < 0.003, "{}", r.e.zoom());
+    r.ui.set_window(&mut r.e, 2560.0, 1600.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.ui.set_window(&mut r.e, 1600.0, 2560.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.e.fit();
+    assert!((r.e.zoom() - 1578.0 / 1600.0).abs() < 0.003, "{}", r.e.zoom());
+    // the history offers the size last made
+    let history = simple::start_tiles(5, (1600.0, 2560.0), r.ui.last_new.as_ref().map(|n| (n.width, n.height)));
+    assert!(history.iter().any(|t| matches!(t, simple::StartTile::Size { width: 1600, height: 1600, .. })));
+    // Custom size: the new canvas dialog; its close mark shuts the sheet
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleTile(1)));
+    assert!(matches!(r.ui.dialog, Some(Dialog::NewCanvas(_))));
+    r.ui.dialog = None;
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleCloseCard));
+    assert_eq!(r.ui.card, simple::Card::None);
+}
+
+#[test]
+fn simple_modes_new_canvas_takes_the_shown_ones_place() {
+    let mut r = simple_rig();
+    // unchanged: the square tile's canvas takes its place at once
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleTile(3)));
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 1600));
+    // changed: asked first, the sheet gone; let go, the screen-sized canvas takes its place
+    r.e.add_layer();
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleTile(2)));
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::Tile(2), .. })));
+    assert_eq!(r.ui.card, simple::Card::None);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogDiscard);
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 2560));
+    assert!(!r.ui.unsaved(&r.e));
+    // saved first: the new canvas comes once the file is written
+    r.e.add_layer();
+    r.click(Hit::Act(Action::SimpleStart));
+    r.click(Hit::Act(Action::SimpleTile(3)));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 2560));
+    r.ui.take_requests();
+    r.ui.saved(&mut r.e, "Kept.craft", FileKind::Project, Some("C:/art/Kept.craft".into()));
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!((r.e.document().width, r.e.document().height), (1600, 1600));
+    // opening a file asks too, then the picker; the file read takes the canvas's place
+    r.e.add_layer();
+    r.ui.act(&mut r.e, &mut r.t, Action::Open);
+    assert!(matches!(r.ui.dialog, Some(Dialog::SavePrompt { then: Pending::Open, .. })));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogDiscard);
+    assert_eq!(r.ui.take_requests(), vec![UiRequest::Open]);
+    assert!(r.ui.add_doc(&mut r.e, Document::new(300, 200, 72), "Read", true, None, FileKind::Project));
+    assert_eq!(r.ui.doc_count(), 1);
+    assert_eq!((r.e.document().width, r.e.document().height), (300, 200));
+    // a canvas brought in unasked (a picture pasted as a new one) leaves a changed one open
+    r.e.add_layer();
+    assert!(!r.ui.add_doc(&mut r.e, Document::new(100, 100, 72), "Pasted", false, None, FileKind::Project));
+    assert_eq!(r.ui.doc_count(), 2);
+    // Studio Mode opens canvases beside the others
+    r.ui.set_simple(&mut r.e, false);
+    assert!(!r.ui.add_doc(&mut r.e, Document::new(100, 100, 72), "More", false, None, FileKind::Project));
+    assert_eq!(r.ui.doc_count(), 3);
+}
+
+#[test]
+fn simple_modes_thumbnails_move_by_a_finger_held_then_dragged() {
+    let mut r = simple_rig();
+    let first = r.e.layer();
+    crate::layers::layer_action(&mut r.e, crate::layers::LayerAction::NewLayer);
+    let top = r.e.layer();
+    let order = |r: &Rig| crate::layers::layer_panel(&r.e).rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    assert_eq!(order(&r), [top, first]);
+    let (x, y) = middle(r.rect(Hit::LayerRow(first)));
+    let above = r.rect(Hit::LayerRow(top)).y + 5.0;
+    let finger = |r: &mut Rig, phase: Phase, y: f32, at: f64| {
+        let d = r.ui.density;
+        let ev = PointerEvent::new(7, phase, PointerKind::Touch, x * d, y * d, 1.0, 0.0, at);
+        r.ui.pointer(&mut r.e, &mut r.t, &ev);
+    };
+    // moved at once, it doesn't drag
+    finger(&mut r, Phase::Down, y, 10.0);
+    finger(&mut r, Phase::Move, above, 10.1);
+    finger(&mut r, Phase::Up, above, 10.2);
+    assert_eq!(order(&r), [top, first]);
+    // held still past the long press, then moved: the layer goes where it is let go
+    r.frame();
+    finger(&mut r, Phase::Down, y, 20.0);
+    finger(&mut r, Phase::Move, y + 1.0, 20.2);
+    finger(&mut r, Phase::Move, y + 1.0, 20.0 + simple::HOLD + 0.05);
+    finger(&mut r, Phase::Move, above, 20.8);
+    finger(&mut r, Phase::Up, above, 20.9);
+    assert_eq!(order(&r), [first, top]);
+    assert!(!simple::held_to_drag(0.4, (0.0, 0.0), (0.0, 0.0), 8.0));
+    assert!(!simple::held_to_drag(0.6, (0.0, 0.0), (0.0, 9.0), 8.0));
+}
+
+#[test]
+fn a_selection_rectangle_drags_a_plain_line_and_its_launcher_sits_24_px_under_it() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    take_sub(&mut r.e, "Selection area", "Rectangle");
+    let c = r.ui.canvas_rect();
+    // the 1 px lines of a colour in the frame
+    let lines = |r: &mut Rig, rgb: u32| {
+        let thin = |s: &&Shape| matches!(s, Shape::Line { colour, width, .. } if colour & 0x00FF_FFFF == rgb && (*width - 1.0).abs() < 1e-3);
+        r.frame().shapes.iter().filter(thin).count()
+    };
+    let (grey, white) = (lines(&mut r, 0x55_5555), lines(&mut r, 0xFF_FFFF));
+    // measured: while it is dragged out the rectangle is a plain 1 px line (#555555 over white
+    // paper), with no dashes
+    r.ev(Phase::Down, c.x + 300.0, c.y + 200.0);
+    r.ev(Phase::Move, c.x + 420.0, c.y + 260.0);
+    r.ev(Phase::Move, c.x + 500.0, c.y + 330.0);
+    assert_eq!(lines(&mut r, 0x55_5555), grey + 4, "four plain sides, 1 px wide");
+    assert_eq!(lines(&mut r, 0xFF_FFFF), white, "no dashes while it is dragged");
+    // let go: the plain line goes, the border marches in black and white
+    r.ev(Phase::Up, c.x + 500.0, c.y + 330.0);
+    assert_eq!(lines(&mut r, 0x55_5555), grey);
+    assert!(lines(&mut r, 0xFF_FFFF) >= white + 4);
+    // measured (px at 150 %): the launcher's top 24 px under the selection's bottom edge, its
+    // left edge 282 px left of the selection's middle (560 px wide: 2 px left of centred)
+    let b = r.e.selection().expect("a selection").bounds;
+    let m = r.e.to_screen();
+    let lo = m.apply(Vec2::new(b.x0 as f32, b.y1 as f32));
+    let hi = m.apply(Vec2::new(b.x1 as f32, b.y1 as f32));
+    r.frame();
+    let size = |q: &R| (q.w - build::LAUNCHER_W).abs() < 1e-3 && (q.h - build::LAUNCHER_H).abs() < 1e-3;
+    let bar = r.ui.hits.iter().find(|(q, h)| *h == Hit::Block && size(q)).map(|(q, _)| *q).expect("the launcher");
+    assert!(((bar.y - lo.y) * 1.5 - 24.0).abs() < 0.01, "{} px under", (bar.y - lo.y) * 1.5);
+    let left = ((lo.x + hi.x) / 2.0 - bar.x) * 1.5;
+    assert!((left - 282.0).abs() < 0.01, "{left} px left of the middle");
 }
 
 #[test]

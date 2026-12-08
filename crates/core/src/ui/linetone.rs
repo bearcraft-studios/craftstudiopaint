@@ -141,11 +141,7 @@ pub fn stock_presets() -> Vec<Preset> {
 pub fn preset_json(p: &Preset) -> Value {
     let s = &p.s;
     let bands = |b: &Bands| json!({ "splits": b.splits(), "densities": b.densities() });
-    let shape = match s.shape {
-        ToneShape::Circle => "circle",
-        ToneShape::Line => "line",
-        ToneShape::Noise => "noise",
-    };
+    let shape = s.shape.id();
     json!({
         "name": p.name,
         "monochrome": s.monochrome,
@@ -200,11 +196,7 @@ pub fn preset_of(v: &Value) -> Option<Preset> {
             }
         }
     }
-    let shape = match v.get("shape").and_then(Value::as_str) {
-        Some("line") => ToneShape::Line,
-        Some("noise") => ToneShape::Noise,
-        _ => ToneShape::Circle,
-    };
+    let shape = ToneShape::from_id(v.get("shape").and_then(Value::as_str).unwrap_or(""));
     let s = LineTone {
         monochrome: flag("monochrome", d.monochrome),
         thickness: byte("thickness", d.thickness),
@@ -247,7 +239,7 @@ pub const LINE_DENSITY: u8 = 9;
 pub const FRAGMENTS: u8 = 10;
 
 /// The tone types the Type list offers.
-pub const TYPES: [&str; 3] = ["Circle", "Line", "Noise"];
+pub const TYPES: [ToneShape; 7] = ToneShape::ALL;
 
 /// The Frequency list's values, lines per inch (measured: ten, one decimal, none lit).
 pub const FREQUENCIES: [f32; 10] = [27.5, 30.0, 32.5, 42.5, 50.0, 55.0, 60.0, 65.0, 70.0, 85.0];
@@ -535,20 +527,12 @@ impl LinesTones {
 
     /// The Type list's items and which is chosen.
     pub fn types(&self) -> (Vec<String>, Option<usize>) {
-        let at = match self.s.shape {
-            ToneShape::Circle => 0,
-            ToneShape::Line => 1,
-            ToneShape::Noise => 2,
-        };
-        (TYPES.iter().map(|t| (*t).to_owned()).collect(), Some(at))
+        let at = TYPES.iter().position(|t| *t == self.s.shape);
+        (TYPES.iter().map(|t| t.name().to_owned()).collect(), at)
     }
 
     pub fn choose_type(&mut self, i: usize) {
-        self.s.shape = match i {
-            1 => ToneShape::Line,
-            2 => ToneShape::Noise,
-            _ => ToneShape::Circle,
-        };
+        self.s.shape = TYPES.get(i).copied().unwrap_or(ToneShape::Circle);
     }
 
     /// The Frequency list's values; none lit, whatever the frequency (measured).
@@ -908,7 +892,7 @@ impl Page<'_> {
         self.off = !d.s.tones || d.s.grayscale;
         self.label(351.0, "Type(G):");
         let list = self.at(301.0, 339.0, 330.0, 36.0);
-        let name = TYPES.get(d.types().1.unwrap_or(0)).copied().unwrap_or("");
+        let name = d.s.shape.name();
         self.list(list, name, Hit::Choice(ChoiceId::AdjustList(0)));
         self.label(395.0, "Angle(K):");
         self.number(d, ANGLE, R::new(310.0, 408.0, 235.0, 11.0), 399.0, 611.0);
@@ -952,9 +936,9 @@ mod tests {
     fn the_noise_type_takes_size_and_factor_in_the_frequencys_place() {
         let mut d = LinesTones::new(LineTone::default());
         let (items, _) = d.types();
-        assert_eq!(items, ["Circle", "Line", "Noise"]);
-        d.choose_type(2);
-        assert_eq!((d.s.shape, d.types().1), (ToneShape::Noise, Some(2)));
+        assert_eq!(items, ["Circle", "Square", "Diamond", "Line", "Cross", "Ellipse", "Noise"]);
+        d.choose_type(6);
+        assert_eq!((d.s.shape, d.types().1), (ToneShape::Noise, Some(6)));
         // measured in a preset: 50 and 1000
         assert_eq!((d.field(NOISE_SIZE), d.field(NOISE_FACTOR)), ("50".into(), "1000".into()));
         // measured: Size 10..1000, Factor 0..1000 (99999 and 0 typed)

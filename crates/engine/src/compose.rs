@@ -295,11 +295,17 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
         }
         let clipped = layers.get(i + 1..j).unwrap_or(&[]);
         i = j;
-        if !base.visible {
+        if base.kind == LayerKind::Correction {
+            if base.visible {
+                correct(base, back, tx, ty);
+            }
+            // a correction layer is no clipping base: the layers clipped to it draw as their own
+            for c in clipped {
+                compose_list(std::slice::from_ref(c), back, tx, ty, dpi, quick);
+            }
             continue;
         }
-        if base.kind == LayerKind::Correction {
-            correct(base, back, tx, ty);
+        if !base.visible {
             continue;
         }
         let shown: Vec<&Layer> = clipped.iter().filter(|l| l.visible).collect();
@@ -313,6 +319,11 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
         }
         let mut own = content(base, tx, ty, dpi, quick);
         for c in shown {
+            if c.kind == LayerKind::Correction {
+                // a clipped correction works on the base's own pixels alone
+                correct(c, &mut own, tx, ty);
+                continue;
+            }
             let theirs = content(c, tx, ty, dpi, quick);
             let fade = c.opacity.clamp(0.0, 1.0);
             let mode = mode_of(c);
@@ -905,6 +916,41 @@ mod tests {
         let mut comp = Composite::new(64, 64);
         comp.update(&doc);
         assert!(comp.picture().pixel(10, 10)[0] > 250);
+    }
+
+    #[test]
+    fn a_clipped_correction_works_on_its_base_and_layers_clipped_to_a_correction_still_draw() {
+        // a red square on a clear layer, a Reverse correction clipped to it: only the square
+        // turns cyan, the paper round it stays white
+        let mut doc = Document::new(64, 64, 72);
+        let base = doc.layers[0].id;
+        fill_rect(&mut doc.layer_mut(base).unwrap().pixels, IRect::new(8, 8, 24, 24), [255, 0, 0, 255]);
+        let c = doc.add_correction(Some(base), crate::adjust::Correction::Reverse);
+        doc.layer_mut(c).unwrap().clip = true;
+        let cyan = pixel(&doc, 12, 12);
+        assert!(cyan[0] < 0.01 && cyan[1] > 0.99 && cyan[2] > 0.99, "{cyan:?}");
+        assert!(pixel(&doc, 40, 40).iter().all(|v| *v > 0.99));
+        // at half its opacity, half way, still only inside the square
+        doc.layer_mut(c).unwrap().opacity = 0.5;
+        assert!((pixel(&doc, 12, 12)[1] - 0.5).abs() < 0.01);
+        assert!(pixel(&doc, 40, 40).iter().all(|v| *v > 0.99));
+        // unclipped, a Reverse correction turns the paper black and the red layer under it cyan;
+        // a black stripe clipped above it draws whole, everywhere it is painted
+        doc.layer_mut(c).unwrap().opacity = 1.0;
+        doc.layer_mut(c).unwrap().clip = false;
+        assert!(pixel(&doc, 40, 40)[0] < 0.01);
+        let stripe = doc.add_layer();
+        fill_rect(&mut doc.layer_mut(stripe).unwrap().pixels, IRect::new(0, 30, 64, 34), [0, 0, 255, 255]);
+        doc.layer_mut(stripe).unwrap().clip = true;
+        assert_eq!(doc.clip_base(stripe).map(|l| l.id), Some(c));
+        assert_eq!(doc.clip_base(c).map(|l| l.id), Some(base));
+        for x in [2, 12, 40, 60] {
+            let p = pixel(&doc, x, 31);
+            assert!(p[0] < 0.01 && p[1] < 0.01 && p[2] > 0.99, "{x}: {p:?}");
+        }
+        // hidden correction: the clipped stripe still shows, the rest as drawn
+        doc.layer_mut(c).unwrap().visible = false;
+        assert!(pixel(&doc, 40, 31)[2] > 0.99 && pixel(&doc, 40, 40)[0] > 0.99);
     }
 
     #[test]

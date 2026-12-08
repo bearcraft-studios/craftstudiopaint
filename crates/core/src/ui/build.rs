@@ -118,54 +118,58 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     let f = ui.layout_frame();
     // the window under everything: the canvas shows through the canvas window
     let a = ui.area;
-    out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
-    if f.title_bar.h > 0.0 {
-        title_bar(&mut out, ui, e, f.title_bar, th);
-    }
-    if f.menu_bar.h > 0.0 {
-        menu_bar(&mut out, ui, f.menu_bar, th);
-    }
-    if f.command_bar.h > 0.0 {
-        command_bar(&mut out, ui, e, t, f.command_bar, th);
-    }
-    out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
-    if f.bottom_bar.h > 0.0 {
-        canvas_bars(&mut out, ui, e, &f, th);
-    }
-    if f.tab_bar.h > 0.0 {
-        tab_bar(&mut out, ui, e, f.tab_bar);
-    }
-    canvas_overlay(&mut out, ui, e, f.canvas, th);
-    ruler_bars(&mut out, ui, e, f.canvas);
-    for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
-        for (i, (rect, split)) in list.iter().enumerate() {
-            let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
-            let Some(col) = cols.get(i).cloned() else { continue };
-            if rect.w <= 0.0 {
-                // hidden with the strip beside it
-                continue;
-            }
-            column(&mut out, ui, e, t, side, i as u8, &col, *rect, th);
-            out.rect(*split, th.splitter);
-            if !col.collapsed {
-                // the splitter, a little wider to take the pointer
-                out.hit(
-                    R::new(split.x - 2.0, split.y, split.w + 4.0, split.h),
-                    Hit::ColumnSplit { side, col: i as u8 },
-                );
+    if ui.simple {
+        super::simple::draw(&mut out, ui, e);
+    } else {
+        out.rect(R::new(a.x, a.y, a.w, f.canvas.y - a.y), th.bar);
+        if f.title_bar.h > 0.0 {
+            title_bar(&mut out, ui, e, f.title_bar, th);
+        }
+        if f.menu_bar.h > 0.0 {
+            menu_bar(&mut out, ui, f.menu_bar, th);
+        }
+        if f.command_bar.h > 0.0 {
+            command_bar(&mut out, ui, e, t, f.command_bar, th);
+        }
+        out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
+        if f.bottom_bar.h > 0.0 {
+            canvas_bars(&mut out, ui, e, &f, th);
+        }
+        if f.tab_bar.h > 0.0 {
+            tab_bar(&mut out, ui, e, f.tab_bar);
+        }
+        canvas_overlay(&mut out, ui, e, f.canvas, th);
+        ruler_bars(&mut out, ui, e, f.canvas);
+        for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
+            for (i, (rect, split)) in list.iter().enumerate() {
+                let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
+                let Some(col) = cols.get(i).cloned() else { continue };
+                if rect.w <= 0.0 {
+                    // hidden with the strip beside it
+                    continue;
+                }
+                column(&mut out, ui, e, t, side, i as u8, &col, *rect, th);
+                out.rect(*split, th.splitter);
+                if !col.collapsed {
+                    // the splitter, a little wider to take the pointer
+                    out.hit(
+                        R::new(split.x - 2.0, split.y, split.w + 4.0, split.h),
+                        Hit::ColumnSplit { side, col: i as u8 },
+                    );
+                }
             }
         }
+        // the Sub View's image list hangs over the palettes under it
+        if ui.sub_view.list_open
+            && let Some(anchor) = ui.sub_list_at
+        {
+            super::palettes::sub_view_list(&mut out, ui, anchor, th);
+        }
+        // the advanced tool settings float over the palettes, under any dialog or menu
+        super::advanced::draw(&mut out, ui, e, th);
+        super::advanced::draw_dynamics(&mut out, ui, e, th);
+        super::advanced::draw_targets(&mut out, ui, e, th);
     }
-    // the Sub View's image list hangs over the palettes under it
-    if ui.sub_view.list_open
-        && let Some(anchor) = ui.sub_list_at
-    {
-        super::palettes::sub_view_list(&mut out, ui, anchor, th);
-    }
-    // the advanced tool settings float over the palettes, under any dialog or menu
-    super::advanced::draw(&mut out, ui, e, th);
-    super::advanced::draw_dynamics(&mut out, ui, e, th);
-    super::advanced::draw_targets(&mut out, ui, e, th);
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
     if let Some(d) = ui.dialog.clone() {
         let field = ui.field.as_ref().map(|f| f.0);
@@ -270,6 +274,18 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         && m.menu == OVERFLOW_MENU
     {
         command_overflow(&mut out, ui, e, t, m.anchor, th);
+    } else if let Some(m) = ui.menu
+        && (m.menu == super::SIMPLE_MENU || m.menu == super::SIMPLE_LAYER_MENU)
+    {
+        // Simple Mode's: the menu button's under it, its right edge at the button's; the layer
+        // list button's from its anchor's left and top
+        let items = menu_items(ui, e, m.menu);
+        let (right, top) = if m.menu == super::SIMPLE_MENU {
+            (m.anchor.right(), m.anchor.bottom() + super::simple::MENU_GAP)
+        } else {
+            (m.anchor.x, m.anchor.y)
+        };
+        super::simple::menu_panel(&mut out, ui.area, &items, right, top);
     } else if let Some(m) = ui.menu {
         let items = menu_items(ui, e, m.menu);
         // a menu bar's menu hangs from under its title's box, the others from under their button
@@ -419,9 +435,41 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
                     separator: false,
                 }
             })
+            .chain(simple_items(vec![("Switch to Simple Mode", Some(Action::SimpleMode(true)), true)]))
             .collect(),
+        super::SIMPLE_MENU => simple_items(super::simple::menu()),
+        super::SIMPLE_LAYER_MENU => simple_items(super::simple::layer_menu()),
         i => menus::items(i as usize, e, ui.work.kind, ui.desktop, &file_info(ui)),
     }
+}
+
+/// A list's lines from their labels and actions (none: not built yet, greyed), a separator
+/// before those that start a group.
+fn simple_items(lines: Vec<(&str, Option<Action>, bool)>) -> Vec<Item> {
+    let mut items = Vec::new();
+    for (label, action, group) in lines {
+        if group {
+            items.push(Item {
+                label: String::new(),
+                keys: "",
+                action: None,
+                enabled: false,
+                checked: false,
+                sub: Vec::new(),
+                separator: true,
+            });
+        }
+        items.push(Item {
+            label: label.to_owned(),
+            keys: "",
+            enabled: action.is_some(),
+            action,
+            checked: false,
+            sub: Vec::new(),
+            separator: false,
+        });
+    }
+    items
 }
 
 /// The tool group palette's menu: what the app can do of the measured list, in its order and
@@ -1485,8 +1533,7 @@ const LAUNCHER: [(Icon, Option<Action>); 13] = [
     (Icon::LauncherSettings, None),
 ];
 
-/// The launcher's size and button pitch, and how far under the selection it sits (measured:
-/// 560 × 41 px, 42 px a button, 25 px under it, at 150 %).
+/// The launcher's size and button pitch (measured: 560 × 41 px, 42 px a button, at 150 %).
 pub const LAUNCHER_W: f32 = 560.0 / 1.5;
 pub const LAUNCHER_H: f32 = 41.0 / 1.5;
 const LAUNCHER_PITCH: f32 = 28.0;
@@ -1513,7 +1560,11 @@ const TEXT_BAR_GAP: f32 = 59.0 / 1.5;
 pub const FONT_ROW: f32 = 24.0;
 const FONT_LIST_W: f32 = 200.0;
 const FONT_LIST_ROWS: usize = 9;
-const LAUNCHER_GAP: f32 = 25.0 / 1.5;
+/// Where the launcher sits by its selection (measured at 150 %): its top 24 px under the
+/// selection's bottom edge, its left edge 282 px left of the selection's middle (2 px left of
+/// centred).
+const LAUNCHER_GAP: f32 = 24.0 / 1.5;
+const LAUNCHER_LEFT: f32 = 282.0 / 1.5;
 
 /// The transform's box (measured: a 1 px `#0097FF` line, discs `#52A3D9` with a white rim at the
 /// corners and the sides' middles, the turning handle above the top's middle on a line, a "+" in
@@ -1712,7 +1763,8 @@ const PERSPECTIVE_HANDLE: u32 = 0x3C9BE0;
 /// A ruler being made: thin black (measured).
 const RULER_SKETCH: u32 = 0x000000;
 /// The grid's lines and divisions (Preferences › Ruler/Unit's colours at its 40 % opacity,
-/// measured), and the closest they come on screen before they are left out (ours).
+/// measured), and the closest they come on screen before the divisions halve and then the gap
+/// doubles (4 px).
 const GRID_LINE: u32 = 0x6680_8080;
 const GRID_DIVISION: u32 = 0x66C0_C0C0;
 const GRID_MIN_GAP: f32 = 4.0;
@@ -2041,7 +2093,7 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             }
             let (Some(a), Some(b)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
             match o.solid {
-                Some(colour) => out.line(a.0, a.1, b.0, b.1, colour, 2.0 / d),
+                Some(colour) => out.line(a.0, a.1, b.0, b.1, colour, o.line_width() / d),
                 None => dashes(out, *a, *b, d, 0.0, true),
             }
         }
@@ -2165,7 +2217,8 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         let (x0, x1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, c), p| (a.min(p.0), c.max(p.0)));
         let bottom = corners.iter().fold(f32::NEG_INFINITY, |a, p| a.max(p.1));
         let w = LAUNCHER_W.min(canvas.w);
-        let x = ((x0 + x1) / 2.0 - w / 2.0).clamp(canvas.x, (canvas.right() - w).max(canvas.x));
+        let left = (x0 + x1) / 2.0 - LAUNCHER_LEFT + (LAUNCHER_W - w) / 2.0;
+        let x = left.clamp(canvas.x, (canvas.right() - w).max(canvas.x));
         let y = (bottom + LAUNCHER_GAP).clamp(canvas.y, (canvas.bottom() - LAUNCHER_H - 12.0).max(canvas.y));
         if x.is_finite() && y.is_finite() {
             launcher(out, ui, e, R::new(x, y, w, LAUNCHER_H), th);

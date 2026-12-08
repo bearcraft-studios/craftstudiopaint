@@ -20,6 +20,7 @@ pub mod linetone;
 pub mod menus;
 mod palettes;
 mod prefs;
+pub mod simple;
 pub mod theme;
 mod tips;
 
@@ -266,6 +267,8 @@ pub(crate) struct Press {
     /// It became a drag of the list under it.
     scrolling: Option<ScrollId>,
     under: Option<ScrollId>,
+    /// When it went down, seconds.
+    at: f64,
 }
 
 /// Edit › Pick screen color under way: where the pointer is (units), the canvas's colour shown
@@ -300,6 +303,9 @@ pub(crate) struct OpenMenu {
 /// The command bar's save button's list and the menu button's: menus not on the menu bar.
 pub(crate) const SAVE_MENU: u8 = 100;
 pub(crate) const APP_MENU: u8 = 101;
+/// Simple Mode's menu and its layer strip's list button's.
+pub(crate) const SIMPLE_MENU: u8 = 110;
+pub(crate) const SIMPLE_LAYER_MENU: u8 = 111;
 /// The tab bar's list of the open documents.
 pub(crate) const DOC_MENU: u8 = 102;
 /// The tool group palette's menu (its tab row's menu mark).
@@ -363,6 +369,23 @@ pub struct Ui {
     revision: u64,
     /// The tool palette's slot in hand.
     pub(crate) slot: u8,
+    /// Simple Mode is shown (else Studio Mode): the same document and tools under another interface.
+    pub(crate) simple: bool,
+    /// Simple Mode's card open over the canvas, its tool bar's chosen button, the brush category
+    /// its brush button takes, and its layer strip folded.
+    pub(crate) card: simple::Card,
+    pub(crate) simple_tool: u8,
+    pub(crate) simple_brush: u8,
+    pub(crate) simple_layers_folded: bool,
+    /// Simple Mode's colour card's tab (the set, or the sliders), its sliders' kind (red, green
+    /// and blue, else hue, saturation and value) and its start sheet's tab.
+    pub(crate) simple_colour_tab: u8,
+    pub(crate) simple_rgb: bool,
+    pub(crate) simple_start_tab: u8,
+    /// Simple Mode asks before Studio Mode comes back (until told not to), and its question's
+    /// "do not show again" switch.
+    pub(crate) simple_switch_asks: bool,
+    pub(crate) simple_never_ask: bool,
     /// The view tools' and eyedropper's sub tool in hand.
     pub(crate) mode_sub: u8,
     /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
@@ -436,6 +459,9 @@ pub struct Ui {
     app_density: f32,
     /// What waits on a save the prompt asked for.
     pending: Option<Pending>,
+    /// Simple Mode keeps one canvas: the shown document, at this count of edits, was saved or let
+    /// go for another, which takes its place when it comes.
+    let_go: Option<u64>,
     /// The New dialog's values when last OK'd.
     pub(crate) last_new: Option<NewCanvas>,
     /// The bottom bar's tools folded away (the mouse sizes).
@@ -535,6 +561,16 @@ impl Ui {
             images: images::Images::default(),
             revision: 1,
             slot: palettes::slot_of_tool("Sketch"),
+            simple: false,
+            card: simple::Card::None,
+            simple_tool: 0,
+            simple_brush: palettes::slot_of_tool("Sketch"),
+            simple_layers_folded: false,
+            simple_colour_tab: 0,
+            simple_rgb: false,
+            simple_start_tab: 0,
+            simple_switch_asks: true,
+            simple_never_ask: false,
             now: 0.0,
             tip: None,
             clock: 0.0,
@@ -581,6 +617,7 @@ impl Ui {
             scaling: Scaling::Default,
             app_density: 1.0,
             pending: None,
+            let_go: None,
             last_new: None,
             bar_folded: false,
             adjust_at: HashMap::new(),
@@ -828,10 +865,17 @@ impl Ui {
         }
     }
 
-    /// The gap kept round a fitted canvas, in units: the desktop's measured one; the tablet app's
-    /// 10 screen pixels (measured: 4 units at 2.5 px a unit).
+    /// The room a canvas fitted to the window leaves at each side, in units: Simple Mode's; the
+    /// desktop's canvas window's measured one; the tablet app's canvas window's 10 screen pixels
+    /// (measured: 4 units at 2.5 px a unit).
     fn fit_margin(&self) -> f32 {
-        if self.desktop { layout::FIT_MARGIN } else { layout::FIT_MARGIN_PX / self.density.max(0.01) }
+        if self.simple {
+            simple::FIT_MARGIN
+        } else if self.desktop {
+            layout::FIT_MARGIN
+        } else {
+            layout::FIT_MARGIN_PX / self.density.max(0.01)
+        }
     }
 
     /// The window's area under the system's bars (units).
@@ -866,13 +910,115 @@ impl Ui {
         let f = self.layout_frame();
         let d = self.density;
         let (w, h) = self.window;
-        let c = f.canvas;
-        let bar = if self.ruler_bar { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
+        let c = if self.simple { self.area } else { f.canvas };
+        let bar = if self.ruler_bar && !self.simple { build::RULER_BAR_SIDE.min(c.w.min(c.h) / 2.0) } else { 0.0 };
         Viewport {
             width: w.max(1.0),
             height: h.max(1.0),
             density: d,
             insets: [(c.x + bar) * d, (c.y + bar) * d, (w - c.right() * d).max(0.0), (h - c.bottom() * d).max(0.0)],
+        }
+    }
+
+    /// Switches between Simple Mode and Studio Mode: the document, its history and the tools stay
+    /// as they are, only the interface around the canvas changes. Simple Mode turns the dark
+    /// interface on (a light one chosen there holds for both).
+    pub fn set_simple(&mut self, e: &mut Editor, on: bool) {
+        self.menu = None;
+        self.popup = None;
+        self.card = simple::Card::None;
+        if on && !self.simple {
+            self.theme = ThemeKind::Dark;
+            // the tool bar's button for the tool in hand (the brush button for any brush)
+            let held = e.tools().tool().map(|tool| tool.name.as_str());
+            let slot = palettes::SLOTS
+                .iter()
+                .position(|s| s.mode == ToolMode::Draw && s.tool.is_some() && s.tool == held)
+                .map_or(self.slot, |i| i as u8);
+            self.simple_tool = simple::TOOLS.iter().position(|(_, s)| *s == Some(slot)).map_or(0, |i| i as u8);
+            if simple::CATEGORIES.iter().any(|(_, s)| *s == slot && *s != 4) {
+                self.simple_brush = slot;
+                self.simple_tool = 0;
+            }
+        }
+        self.simple = on;
+        e.set_fit_margin(self.fit_margin());
+        let vp = self.viewport();
+        e.set_viewport_keeping_view(vp);
+        self.bump();
+    }
+
+    /// Simple Mode's tool bar button `i` pressed: its tool taken, or (pressed again) the brush or
+    /// eraser list opened or closed.
+    fn simple_tool(&mut self, e: &mut Editor, t: &mut Touches, i: u8) {
+        let Some((_, slot)) = simple::TOOLS.get(usize::from(i)) else { return };
+        let Some(slot) = *slot else {
+            // the filters' list: the Filter menu's
+            let r = simple::tool_rect(self.area, usize::from(i));
+            self.card = simple::Card::None;
+            self.toggle_menu(7, R::new(r.right(), r.y, 1.0, 1.0));
+            return;
+        };
+        if self.simple_tool == i && i < 2 {
+            self.card = if self.card == simple::Card::Brushes { simple::Card::None } else { simple::Card::Brushes };
+            return;
+        }
+        self.card = simple::Card::None;
+        let slot = if i == 0 { self.simple_brush } else { slot };
+        self.select_slot(e, t, slot);
+        self.simple_tool = i;
+    }
+
+    /// Simple Mode's layer settings card opened for the chosen layer, scrolled to its top.
+    fn open_layer_card(&mut self) {
+        self.card = simple::Card::Layer;
+        self.scroll.remove(&ScrollId::SimpleLayer);
+    }
+
+    /// The question before Studio Mode answered (or closed): its "do not show again" kept.
+    fn keep_never_ask(&mut self) {
+        if self.card == simple::Card::SwitchAsk && self.simple_never_ask {
+            self.simple_switch_asks = false;
+        }
+    }
+
+    /// Simple Mode keeps one canvas: the sheet goes and the shown document is asked about (when it
+    /// changed since it was saved) before `then` brings another in its place.
+    fn simple_replace(&mut self, e: &mut Editor, then: Pending) {
+        self.card = simple::Card::None;
+        self.close_then(e, then);
+    }
+
+    /// The start sheet's tile `i` (the shown canvas saved or let go): a canvas from a picture, the
+    /// new canvas dialog, or a new canvas of the tile's size.
+    fn simple_tile(&mut self, e: &mut Editor, i: u8) {
+        let last = self.last_new.as_ref().map(|n| (n.width, n.height));
+        let tiles = simple::start_tiles(self.simple_start_tab, self.window, last);
+        let Some(tile) = tiles.into_iter().nth(usize::from(i)) else { return };
+        self.card = simple::Card::None;
+        match tile {
+            simple::StartTile::FromImage => self.requests.push(UiRequest::Open),
+            simple::StartTile::Custom => {
+                let mut d = Dialog::new_canvas(&self.name, self.last_new.as_ref());
+                if let Dialog::NewCanvas(n) = &mut d {
+                    n.name = self.fresh_name();
+                }
+                self.dialog = Some(d);
+            }
+            simple::StartTile::Size { width, height, .. } => {
+                let dpi = self.last_new.as_ref().map_or(dialog::DEFAULT_CANVAS.2, |n| n.dpi);
+                let doc = craftstudiopaint_engine::document::Document::new(width, height, dpi);
+                let name = self.fresh_name();
+                self.last_new = Some(NewCanvas {
+                    name: name.clone(),
+                    width,
+                    height,
+                    dpi,
+                    paper: true,
+                    size: dialog::SIZES.len() - 1,
+                });
+                self.add_doc(e, doc, &name, false, None, FileKind::Project);
+            }
         }
     }
 
@@ -958,6 +1104,10 @@ impl Ui {
 
     /// The canvas window's rectangle, units.
     pub fn canvas_rect(&self) -> R {
+        // Simple Mode's canvas fills the window under its floating controls (measured)
+        if self.simple {
+            return self.area;
+        }
         self.layout_frame().canvas
     }
 
@@ -1065,6 +1215,7 @@ impl Ui {
         let Some(mut other) = self.tabs.get_mut(i).and_then(|t| t.editor.take()) else { return false };
         e.settle();
         self.field = None;
+        self.let_go = None;
         std::mem::swap(e, &mut *other);
         e.take_shared_from(&mut other);
         let parked = DocTab { editor: Some(other), ..self.shown_tab() };
@@ -1083,7 +1234,9 @@ impl Ui {
         true
     }
 
-    /// Opens `doc` beside the open documents and shows it (measured: a new tab at the end).
+    /// Opens `doc` beside the open documents and shows it (measured: a new tab at the end). Simple
+    /// Mode keeps one canvas: there it takes the shown one's place when that one was saved or let
+    /// go (else both stay open, nothing lost); true then.
     pub fn add_doc(
         &mut self,
         e: &mut Editor,
@@ -1092,13 +1245,16 @@ impl Ui {
         on_disk: bool,
         location: Option<String>,
         format: FileKind,
-    ) {
+    ) -> bool {
         e.settle();
         self.field = None;
+        let replace = self.simple && (!self.unsaved(e) || self.let_go == Some(e.edits()));
+        self.let_go = None;
         if self.tabs.is_empty() {
             self.tabs.push(self.shown_tab());
             self.active_tab = 0;
         }
+        let old = self.active_tab;
         let mut fresh = Box::new(Editor::new(doc));
         std::mem::swap(e, &mut *fresh);
         e.take_shared_from(&mut fresh);
@@ -1125,6 +1281,10 @@ impl Ui {
         self.location = location;
         self.format = format;
         self.after_doc_change(e, true);
+        if replace {
+            self.replace_doc(e, old);
+        }
+        replace
     }
 
     /// Closes the document shown: the next one takes its place, else the one before (measured).
@@ -1302,6 +1462,7 @@ impl Ui {
                     last: start,
                     scrolling: None,
                     under: None,
+                    at: self.now,
                 });
             }
             self.bump();
@@ -1376,7 +1537,16 @@ impl Ui {
                 if self.field.is_some() && !matches!(hit, Hit::Field(_)) && !keeps {
                     self.field_done(e, true);
                 }
-                self.press = Some(Press { id: ev.id, hit, rect, start: (x, y), last: (x, y), scrolling: None, under });
+                self.press = Some(Press {
+                    id: ev.id,
+                    hit,
+                    rect,
+                    start: (x, y),
+                    last: (x, y),
+                    scrolling: None,
+                    under,
+                    at: self.now,
+                });
                 if hit == Hit::TextTurn {
                     e.text_turn_begin();
                 }
@@ -1439,7 +1609,9 @@ impl Ui {
                         d.drag = Some((usize::from(i), y));
                     }
                 } else if let Hit::LayerRow(id) = p.hit
-                    && ev.kind != PointerKind::Touch
+                    && (ev.kind != PointerKind::Touch
+                        || self.layer_drag.is_some()
+                        || (self.simple && simple::held_to_drag(self.now - p.at, p.start, p.last, SCROLL_SLOP)))
                     && (self.layer_drag.is_some() || (y - p.start.1).abs() > SCROLL_SLOP)
                 {
                     self.layer_drag = Some((id, y));
@@ -1483,6 +1655,13 @@ impl Ui {
                     if let Some((target, drop)) = self.layer_drop(e, y) {
                         e.move_layer_to(id, target, drop);
                     }
+                } else if let Hit::LayerRow(id) = p.hit
+                    && self.simple
+                    && simple::is_swipe_left(p.start, (x, y))
+                {
+                    // Simple Mode: a thumbnail swiped to the left shows the layer's settings
+                    layers::select(e, id);
+                    self.open_layer_card();
                 } else if let Some((from, _)) = self.tile_drag.take() {
                     let to = grid_slot(&self.hits, x, y, |h| if let Hit::Swatch(i) = h { Some(*i) } else { None });
                     e.edit_colours(|c, _| c.move_tile(from, to));
@@ -2094,6 +2273,17 @@ impl Ui {
                     d.colours.show_set(usize::from(i));
                 }
             }
+            Hit::LayerRow(id) if self.simple => {
+                // Simple Mode: the chosen layer's thumbnail pressed shows its settings, pressed
+                // again hides them; another's is chosen (measured)
+                let chosen = e.layer() == id;
+                layers::select(e, id);
+                if self.card == simple::Card::Layer {
+                    self.card = simple::Card::None;
+                } else if chosen {
+                    self.open_layer_card();
+                }
+            }
             Hit::LayerRow(id) => {
                 // Ctrl adds the layer to those selected (or takes it out), Shift selects the run
                 if t.keys.ctrl {
@@ -2248,6 +2438,7 @@ impl Ui {
                 }
                 self.dialog = Some(d);
             }
+            Action::Open if self.simple => self.simple_replace(e, Pending::Open),
             Action::Open => self.requests.push(UiRequest::Open),
             Action::Close => {
                 if self.doc_count() > 1 {
@@ -2268,11 +2459,8 @@ impl Ui {
                 let anchor = R::new(bar.right() - 16.0, bar.y, 16.0, bar.h);
                 self.menu = Some(OpenMenu { menu: DOC_MENU, sub: None, anchor });
             }
-            Action::OpenRecent(i) => {
-                if let Some((_, location)) = self.recent.get(usize::from(i)).cloned() {
-                    self.requests.push(UiRequest::OpenLocation { location });
-                }
-            }
+            Action::OpenRecent(i) if self.simple => self.simple_replace(e, Pending::Recent(i)),
+            Action::OpenRecent(i) => self.open_recent(i),
             Action::Revert => {
                 if self.location.is_some() {
                     self.dialog = Some(Dialog::RevertAsk);
@@ -2562,6 +2750,10 @@ impl Ui {
             }
             Action::Layer(l) => {
                 layers::layer_action(e, l);
+                if self.simple && l == LayerAction::Delete {
+                    // the settings card goes with its layer
+                    self.card = simple::Card::None;
+                }
                 if l == LayerAction::NewText {
                     // its text is typed in the layer properties
                     if let Some((side, c, b, tab)) = self.work.find(Palette::LayerProperty)
@@ -2592,6 +2784,63 @@ impl Ui {
                 e.mark_changed();
             }
             Action::Layout(k) => self.switch_layout(e, k),
+            Action::SimpleMode(on) => {
+                self.keep_never_ask();
+                self.set_simple(e, on);
+            }
+            Action::SimpleSwitch => {
+                self.menu = None;
+                if self.simple_switch_asks {
+                    self.simple_never_ask = false;
+                    self.card = simple::Card::SwitchAsk;
+                } else {
+                    self.set_simple(e, false);
+                }
+            }
+            Action::SimpleNeverAsk => self.simple_never_ask = !self.simple_never_ask,
+            Action::SimpleMenu => {
+                self.card = simple::Card::None;
+                self.toggle_menu(SIMPLE_MENU, simple::top_right(self.area, 0));
+            }
+            Action::SimpleLayerMenu => {
+                self.toggle_menu(SIMPLE_LAYER_MENU, simple::layer_menu_anchor(self.area));
+            }
+            Action::SimpleTool(i) => self.simple_tool(e, t, i),
+            Action::SimpleColour(i) => {
+                let drawn = if e.clear_colour() { 2 } else { u8::from(self.sub_active) };
+                if i == drawn && i < 2 {
+                    self.card =
+                        if self.card == simple::Card::Colour { simple::Card::None } else { simple::Card::Colour };
+                } else {
+                    self.card = simple::Card::None;
+                    e.set_clear_colour(i == 2);
+                    if i < 2 {
+                        self.set_sub_active(e, i == 1);
+                    }
+                }
+            }
+            Action::SimpleCategory(slot) => {
+                self.select_slot(e, t, slot);
+                if slot == simple::TOOLS[1].1.unwrap_or(4) {
+                    self.simple_tool = 1;
+                } else {
+                    self.simple_brush = slot;
+                    self.simple_tool = 0;
+                }
+            }
+            Action::SimpleCloseCard => {
+                self.keep_never_ask();
+                self.card = simple::Card::None;
+            }
+            Action::SimpleColourTab(i) => self.simple_colour_tab = i.min(1),
+            Action::SimpleRgb(on) => self.simple_rgb = on,
+            Action::SimpleStart => {
+                self.menu = None;
+                self.card = simple::Card::Start;
+            }
+            Action::SimpleStartTab(i) => self.simple_start_tab = i.min(simple::START_TABS.len() as u8 - 1),
+            Action::SimpleTile(i) => self.simple_replace(e, Pending::Tile(i)),
+            Action::SimpleFoldLayers => self.simple_layers_folded = !self.simple_layers_folded,
             Action::SelectAll => {
                 e.select_all();
             }
@@ -3549,11 +3798,23 @@ impl Ui {
         self.bump();
     }
 
+    /// File › Recent's file `i` opened.
+    fn open_recent(&mut self, i: u8) {
+        if let Some((_, location)) = self.recent.get(usize::from(i)).cloned() {
+            self.requests.push(UiRequest::OpenLocation { location });
+        }
+    }
+
     /// What closed the document goes on.
     fn proceed(&mut self, e: &mut Editor, then: Pending) {
+        if matches!(then, Pending::Open | Pending::Tile(_) | Pending::Recent(_)) {
+            self.let_go = Some(e.edits());
+        }
         match then {
             Pending::New => self.dialog = Some(Dialog::new_canvas(&self.name, self.last_new.as_ref())),
             Pending::Open => self.requests.push(UiRequest::Open),
+            Pending::Tile(i) => self.simple_tile(e, i),
+            Pending::Recent(i) => self.open_recent(i),
             Pending::Quit => self.requests.push(UiRequest::Quit),
             Pending::Close => {
                 self.close_doc(e);
@@ -3608,9 +3869,9 @@ impl Ui {
         let name = if stem.is_empty() { "Illustration" } else { &stem };
         let revert = self.reverting.take().is_some_and(|r| location.as_ref() == Some(&r));
         let old = self.active_tab;
-        self.add_doc(e, doc, name, ours, location.filter(|_| ours), format);
+        let replaced = self.add_doc(e, doc, name, ours, location.filter(|_| ours), format);
         e.select_layer(chosen);
-        if revert {
+        if revert && !replaced {
             self.replace_doc(e, old);
         }
     }
@@ -3962,7 +4223,7 @@ impl Ui {
                 let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
                 let hue = images::ring_hue((y - cy).atan2(x - cx).to_degrees());
                 self.hue = hue;
-                if self.wheel_hls {
+                if self.wheel_hls && !self.simple {
                     let (_, l, s) = crate::spaces::to_hls(e.colour());
                     e.set_colour(crate::spaces::from_hls(hue, l, s));
                 } else {
@@ -3971,7 +4232,7 @@ impl Ui {
                 }
             }
             // the triangle: lightness down it, saturation across the width it has there
-            Hit::ColourSquare if self.wheel_hls => {
+            Hit::ColourSquare if self.wheel_hls && !self.simple => {
                 let l = (1.0 - ty).clamp(0.0, 1.0);
                 let span = 1.0 - (2.0 * l - 1.0).abs();
                 let s = if span > 1e-4 { (tx / span).clamp(0.0, 1.0) } else { 0.0 };
@@ -4112,6 +4373,17 @@ impl Ui {
                     1.0 - ty,
                 ));
             }
+            SliderId::SimpleSize => {
+                e.set_brush_size(panels::slider_value(
+                    craftstudiopaint_engine::subtool::MIN_SIZE,
+                    craftstudiopaint_engine::subtool::MAX_SIZE,
+                    0.1,
+                    true,
+                    tx,
+                ));
+            }
+            // 1 to 100
+            SliderId::SimpleOpacity => e.set_opacity(((tx * 100.0).round() / 100.0).max(0.01)),
             SliderId::Opacity => e.set_opacity(((1.0 - ty) * 100.0).round() / 100.0),
             SliderId::GradientBar => {
                 // the hit is the bar widened by its inset each side, the wedges and a margin under it

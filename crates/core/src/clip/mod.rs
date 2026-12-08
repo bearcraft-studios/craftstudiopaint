@@ -1278,7 +1278,10 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     }
     let mut chunks: HashMap<Vec<u8>, &[u8]> = HashMap::new();
     let mut sqli: Option<&[u8]> = None;
-    let mut at = 24usize;
+    // the first chunk starts where the number at byte 16 says (24 in every file seen); a number
+    // pointing into the header or past the end is read as 24
+    let first = bytes.get(16..24).and_then(|b| b.try_into().ok()).map_or(24, u64::from_be_bytes);
+    let mut at = usize::try_from(first).ok().filter(|f| (24..bytes.len()).contains(f)).unwrap_or(24);
     while let (Some(tag), Some(len)) = (bytes.get(at..at + 8), bytes.get(at + 8..at + 16)) {
         let len = u64::from_be_bytes(len.try_into().map_err(|_| "a damaged chunk")?) as usize;
         let Some(body) = bytes.get(at + 16..(at + 16).saturating_add(len)) else { break };
@@ -1516,6 +1519,26 @@ mod tests {
         let (back, _, _) = read(&bytes).unwrap();
         assert_eq!(back.layers[0].palette, Some(0xFFAA82));
         assert_eq!(back.layers[1].palette, None);
+    }
+
+    #[test]
+    fn the_first_chunk_starts_where_the_header_says() {
+        let (doc, first) = sample();
+        let bytes = write(&doc, first);
+        assert_eq!(u64::from_be_bytes(bytes[16..24].try_into().unwrap()), 24);
+        // eight bytes of padding before the first chunk, the header pointing past them
+        let mut padded = bytes[..24].to_vec();
+        padded[16..24].copy_from_slice(&32u64.to_be_bytes());
+        padded.extend_from_slice(&[0xAB; 8]);
+        padded.extend_from_slice(&bytes[24..]);
+        let (back, _, whole) = read(&padded).unwrap();
+        let (want, _, _) = read(&bytes).unwrap();
+        assert!(whole);
+        assert_eq!((back.width, back.height, back.layers.len()), (want.width, want.height, want.layers.len()));
+        // a header pointing nowhere is read from byte 24
+        let mut lost = bytes.clone();
+        lost[16..24].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert!(read(&lost).is_ok());
     }
 
     #[test]

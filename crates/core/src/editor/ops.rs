@@ -111,9 +111,20 @@ pub struct Overlay {
     pub points: Vec<Vec2>,
     pub closed: bool,
     /// Drawn as a plain line of this colour (a lasso taking several presses: measured 2 px
-    /// `#00CCFF`) rather than marching.
+    /// `#00CCFF`; a selection rectangle dragged out: 1 px `#555555`) rather than dashed.
     pub solid: Option<u32>,
 }
+
+impl Overlay {
+    /// The plain line's width, screen pixels.
+    pub fn line_width(&self) -> f32 {
+        if self.solid == Some(LASSO_LINE) { 2.0 } else { 1.0 }
+    }
+}
+
+/// A selection rectangle being dragged out: its line (measured: 1 px, `#555555` over white paper,
+/// no dashes until the pointer lets go).
+pub const DRAG_LINE: u32 = 0x555555;
 
 /// A lasso taking several presses: its live line (measured 2 px `#00CCFF`).
 pub const LASSO_LINE: u32 = 0x00CCFF;
@@ -163,7 +174,7 @@ impl Editor {
             Job::Shape { shape, from, to, points, .. } => match shape {
                 SelectShape::Rectangle => {
                     let to = self.constrained(*from, *to);
-                    Some(Overlay { points: corners(*from, to), closed: true, solid: None })
+                    Some(Overlay { points: corners(*from, to), closed: true, solid: Some(DRAG_LINE) })
                 }
                 SelectShape::Ellipse => {
                     let to = self.constrained(*from, *to);

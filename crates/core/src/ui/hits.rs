@@ -9,6 +9,28 @@ use crate::layers::LayerAction;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Cmd(Command),
+    /// Simple Mode on (or Studio Mode back).
+    SimpleMode(bool),
+    /// Simple Mode's way back to Studio Mode: asked about first (unless told not to); the
+    /// question's "do not show again" switch.
+    SimpleSwitch,
+    SimpleNeverAsk,
+    /// Simple Mode's menu, its layer strip's list, its tool bar's button `n`, its main, sub or
+    /// clear colour, a brush category of its brush list, closing its card, folding its layers.
+    SimpleMenu,
+    SimpleLayerMenu,
+    SimpleTool(u8),
+    SimpleColour(u8),
+    SimpleCategory(u8),
+    SimpleCloseCard,
+    /// Simple Mode's colour card's tab `n`, its sliders' kind (red, green and blue, or hue,
+    /// saturation and value); its start sheet opened, its tab `n`, its tile `n`.
+    SimpleColourTab(u8),
+    SimpleRgb(bool),
+    SimpleStart,
+    SimpleStartTab(u8),
+    SimpleTile(u8),
+    SimpleFoldLayers,
     /// The new canvas dialog.
     New,
     Open,
@@ -309,6 +331,9 @@ pub enum Action {
 pub enum SliderId {
     /// The tool slider strip's brush size and opacity.
     BrushSize,
+    /// Simple Mode's bottom sliders (across).
+    SimpleSize,
+    SimpleOpacity,
     Opacity,
     /// A tool setting's row.
     Prop(u32),
@@ -365,6 +390,9 @@ pub enum ScrollId {
     Tools,
     SubTools,
     Settings,
+    /// Simple Mode's layer settings card and its colour card's slider tab.
+    SimpleLayer,
+    SimpleSliders,
     BrushSizes,
     ColourSet,
     ColourHistory,
