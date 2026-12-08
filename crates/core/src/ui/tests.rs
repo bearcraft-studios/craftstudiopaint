@@ -5495,3 +5495,39 @@ fn simple_modes_thumbnails_move_by_a_finger_held_then_dragged() {
     assert!(!simple::held_to_drag(0.4, (0.0, 0.0), (0.0, 0.0), 8.0));
     assert!(!simple::held_to_drag(0.6, (0.0, 0.0), (0.0, 9.0), 8.0));
 }
+
+#[test]
+fn a_selection_rectangle_drags_a_plain_line_and_its_launcher_sits_24_px_under_it() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    take_sub(&mut r.e, "Selection area", "Rectangle");
+    let c = r.ui.canvas_rect();
+    // the 1 px lines of a colour in the frame
+    let lines = |r: &mut Rig, rgb: u32| {
+        let thin = |s: &&Shape| matches!(s, Shape::Line { colour, width, .. } if colour & 0x00FF_FFFF == rgb && (*width - 1.0).abs() < 1e-3);
+        r.frame().shapes.iter().filter(thin).count()
+    };
+    let (grey, white) = (lines(&mut r, 0x55_5555), lines(&mut r, 0xFF_FFFF));
+    // measured: while it is dragged out the rectangle is a plain 1 px line (#555555 over white
+    // paper), with no dashes
+    r.ev(Phase::Down, c.x + 300.0, c.y + 200.0);
+    r.ev(Phase::Move, c.x + 420.0, c.y + 260.0);
+    r.ev(Phase::Move, c.x + 500.0, c.y + 330.0);
+    assert_eq!(lines(&mut r, 0x55_5555), grey + 4, "four plain sides, 1 px wide");
+    assert_eq!(lines(&mut r, 0xFF_FFFF), white, "no dashes while it is dragged");
+    // let go: the plain line goes, the border marches in black and white
+    r.ev(Phase::Up, c.x + 500.0, c.y + 330.0);
+    assert_eq!(lines(&mut r, 0x55_5555), grey);
+    assert!(lines(&mut r, 0xFF_FFFF) >= white + 4);
+    // measured (px at 150 %): the launcher's top 24 px under the selection's bottom edge, its
+    // left edge 282 px left of the selection's middle (560 px wide: 2 px left of centred)
+    let b = r.e.selection().expect("a selection").bounds;
+    let m = r.e.to_screen();
+    let lo = m.apply(Vec2::new(b.x0 as f32, b.y1 as f32));
+    let hi = m.apply(Vec2::new(b.x1 as f32, b.y1 as f32));
+    r.frame();
+    let size = |q: &R| (q.w - build::LAUNCHER_W).abs() < 1e-3 && (q.h - build::LAUNCHER_H).abs() < 1e-3;
+    let bar = r.ui.hits.iter().find(|(q, h)| *h == Hit::Block && size(q)).map(|(q, _)| *q).expect("the launcher");
+    assert!(((bar.y - lo.y) * 1.5 - 24.0).abs() < 0.01, "{} px under", (bar.y - lo.y) * 1.5);
+    let left = ((lo.x + hi.x) / 2.0 - bar.x) * 1.5;
+    assert!((left - 282.0).abs() < 0.01, "{left} px left of the middle");
+}

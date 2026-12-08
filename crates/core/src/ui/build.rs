@@ -1324,8 +1324,7 @@ const LAUNCHER: [(Icon, Option<Action>); 13] = [
     (Icon::LauncherSettings, None),
 ];
 
-/// The launcher's size and button pitch, and how far under the selection it sits (measured:
-/// 560 × 41 px, 42 px a button, 25 px under it, at 150 %).
+/// The launcher's size and button pitch (measured: 560 × 41 px, 42 px a button, at 150 %).
 pub const LAUNCHER_W: f32 = 560.0 / 1.5;
 pub const LAUNCHER_H: f32 = 41.0 / 1.5;
 const LAUNCHER_PITCH: f32 = 28.0;
@@ -1352,7 +1351,11 @@ const TEXT_BAR_GAP: f32 = 59.0 / 1.5;
 pub const FONT_ROW: f32 = 24.0;
 const FONT_LIST_W: f32 = 200.0;
 const FONT_LIST_ROWS: usize = 9;
-const LAUNCHER_GAP: f32 = 25.0 / 1.5;
+/// Where the launcher sits by its selection (measured at 150 %): its top 24 px under the
+/// selection's bottom edge, its left edge 282 px left of the selection's middle (2 px left of
+/// centred).
+const LAUNCHER_GAP: f32 = 24.0 / 1.5;
+const LAUNCHER_LEFT: f32 = 282.0 / 1.5;
 
 /// The transform's box (measured: a 1 px `#0097FF` line, discs `#52A3D9` with a white rim at the
 /// corners and the sides' middles, the turning handle above the top's middle on a line, a "+" in
@@ -1881,7 +1884,7 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             }
             let (Some(a), Some(b)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
             match o.solid {
-                Some(colour) => out.line(a.0, a.1, b.0, b.1, colour, 2.0 / d),
+                Some(colour) => out.line(a.0, a.1, b.0, b.1, colour, o.line_width() / d),
                 None => dashes(out, *a, *b, d, 0.0, true),
             }
         }
@@ -2005,7 +2008,8 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         let (x0, x1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, c), p| (a.min(p.0), c.max(p.0)));
         let bottom = corners.iter().fold(f32::NEG_INFINITY, |a, p| a.max(p.1));
         let w = LAUNCHER_W.min(canvas.w);
-        let x = ((x0 + x1) / 2.0 - w / 2.0).clamp(canvas.x, (canvas.right() - w).max(canvas.x));
+        let left = (x0 + x1) / 2.0 - LAUNCHER_LEFT + (LAUNCHER_W - w) / 2.0;
+        let x = left.clamp(canvas.x, (canvas.right() - w).max(canvas.x));
         let y = (bottom + LAUNCHER_GAP).clamp(canvas.y, (canvas.bottom() - LAUNCHER_H - 12.0).max(canvas.y));
         if x.is_finite() && y.is_finite() {
             launcher(out, ui, e, R::new(x, y, w, LAUNCHER_H), th);
