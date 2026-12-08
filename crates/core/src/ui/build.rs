@@ -329,7 +329,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         out.hit(ui.area, Hit::Block);
     }
     // the tablet app's edge keyboard lies over everything
-    if !ui.desktop {
+    if ui.edge_shown() {
         ui.edge.draw(&mut out, ui.edge_area());
     }
     out

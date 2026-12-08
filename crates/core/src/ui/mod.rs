@@ -878,6 +878,12 @@ impl Ui {
         }
     }
 
+    /// The edge keyboard is there: the tablet app's, in Studio Mode (measured: Simple Mode has no
+    /// edge keyboard).
+    pub(crate) fn edge_shown(&self) -> bool {
+        !self.desktop && !self.simple
+    }
+
     /// The window's area under the system's bars (units).
     fn whole_area(&self) -> R {
         let d = self.density;
@@ -890,7 +896,7 @@ impl Ui {
     /// while it shows (measured: the interface is laid out again beside it).
     fn interface_area(&self) -> R {
         let a = self.whole_area();
-        if !self.desktop && self.edge.open { R::new(a.x, a.y, (a.w - edge::CELL).max(1.0), a.h) } else { a }
+        if self.edge_shown() && self.edge.open { R::new(a.x, a.y, (a.w - edge::CELL).max(1.0), a.h) } else { a }
     }
 
     /// The edge keyboard's area: the whole area under the system's bars.
@@ -942,6 +948,8 @@ impl Ui {
             }
         }
         self.simple = on;
+        // the edge keyboard's column goes with Studio Mode and comes back with it
+        self.area = self.interface_area();
         e.set_fit_margin(self.fit_margin());
         let vp = self.viewport();
         e.set_viewport_keeping_view(vp);
@@ -1469,7 +1477,7 @@ impl Ui {
             return true;
         }
         // the edge keyboard lies over everything, its keys held alongside other fingers and the pen
-        if !self.desktop && self.edge_pointer(e, t, ev, x, y) {
+        if self.edge_shown() && self.edge_pointer(e, t, ev, x, y) {
             self.bump();
             return true;
         }
@@ -2787,6 +2795,11 @@ impl Ui {
             Action::SimpleMode(on) => {
                 self.keep_never_ask();
                 self.set_simple(e, on);
+                // the edge keyboard's keys let go with it (ours)
+                if on {
+                    self.edge.clear();
+                    t.set_edge_keys(e, crate::touch::HeldKeys::default());
+                }
             }
             Action::SimpleSwitch => {
                 self.menu = None;

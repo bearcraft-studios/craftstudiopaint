@@ -275,6 +275,12 @@ impl EdgeKeyboard {
         self.drag = None;
     }
 
+    /// Lets go of every key, the latched ones too (the keyboard went away).
+    pub fn clear(&mut self) {
+        self.release_all();
+        self.latched = HeldKeys::default();
+    }
+
     pub fn draw(&self, out: &mut Out, area: R) {
         if self.open {
             out.rect_a(R::new(area.right() - CELL, area.y, CELL, area.h), COLUMN_FILL, 0.0);
@@ -576,6 +582,44 @@ mod tests {
             d.set_window(&mut e, 640.0, 1024.0, 1.0, [0.0; 4]);
             let frame = d.frame(&e, &t);
             assert!(!frame.shapes.iter().any(|s| matches!(s, Shape::Disc { colour: BUTTON_FILL, .. })));
+        }
+
+        #[test]
+        fn simple_mode_has_no_edge_keyboard_and_lets_its_latched_keys_go() {
+            let mut e = Editor::new(Document::new(800, 600, 72));
+            let mut t = Touches::default();
+            let mut ui = Ui::new(LayoutKind::Tablet, false);
+            ui.set_window(&mut e, 640.0, 1024.0, 1.0, [0.0; 4]);
+            ui.frame(&e, &t);
+            let finger = |id, phase, x, y| PointerEvent::new(id, phase, PointerKind::Touch, x, y, 1.0, 0.0, 0.0);
+            // Studio Mode: the keys shown, Ctrl latched (the keys toggle at first)
+            let b = ui.edge.button(ui.edge_area());
+            assert!(ui.pointer(&mut e, &mut t, &finger(1, Phase::Down, b.x + 10.0, b.y + 25.0)));
+            assert!(ui.pointer(&mut e, &mut t, &finger(1, Phase::Up, b.x + 10.0, b.y + 25.0)));
+            let ctrl = ui.edge.keys(ui.edge_area())[1].1;
+            assert!(ui.pointer(&mut e, &mut t, &finger(2, Phase::Down, ctrl.x + 32.0, ctrl.y + 32.0)));
+            assert!(ui.pointer(&mut e, &mut t, &finger(2, Phase::Up, ctrl.x + 32.0, ctrl.y + 32.0)));
+            assert!(t.keys.ctrl);
+            assert_eq!(ui.area.right(), 640.0 - CELL);
+            // Simple Mode (measured: no edge keyboard there): the whole width, nothing drawn or
+            // taken at the edge, Ctrl let go
+            ui.act(&mut e, &mut t, crate::ui::Action::SimpleMode(true));
+            assert!(ui.simple && !ui.edge_shown());
+            assert!(!t.keys.ctrl);
+            assert_eq!(ui.area.right(), 640.0);
+            let frame = ui.frame(&e, &t);
+            assert!(!frame.shapes.iter().any(|s| matches!(s, Shape::Disc { colour: BUTTON_FILL, .. })));
+            assert!(!frame.shapes.iter().any(|s| matches!(s, Shape::Rect { colour: CELL_FILL, .. })));
+            let b = ui.edge.button(ui.edge_area());
+            ui.pointer(&mut e, &mut t, &finger(3, Phase::Down, b.x + 10.0, b.y + 25.0));
+            ui.pointer(&mut e, &mut t, &finger(3, Phase::Up, b.x + 10.0, b.y + 25.0));
+            assert!(ui.edge.drag.is_none() && !ui.edge.holds(3));
+            // back in Studio Mode the column comes back as it was, no key latched
+            ui.set_simple(&mut e, false);
+            assert_eq!(ui.area.right(), 640.0 - CELL);
+            assert_eq!(ui.edge.held_keys(), HeldKeys::default());
+            let frame = ui.frame(&e, &t);
+            assert!(frame.shapes.iter().any(|s| matches!(s, Shape::Disc { colour: BUTTON_FILL, .. })));
         }
 
         #[test]
