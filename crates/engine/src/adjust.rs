@@ -41,10 +41,12 @@ impl Default for Levels {
 }
 
 impl Levels {
-    /// The gamma the middle wedge stands for: its place raised to it gives one half (measured).
+    /// The gamma the middle wedge stands for: its place raised to it gives one half (measured),
+    /// in steps of 1/4096, never under 0.1 or over 9.99.
     pub fn gamma(&self) -> f32 {
-        let f = self.middle.clamp(0.01, 0.99);
-        0.5f32.ln() / f.ln()
+        let f = if self.middle.is_finite() { self.middle.clamp(1e-6, 1.0 - 1e-6) } else { 0.5 };
+        let g = (0.5f32.ln() / f.ln()).clamp(0.1, 9.99);
+        (g * 4096.0).round() / 4096.0
     }
 
     /// Level `v` (0..255) corrected.
@@ -665,6 +667,20 @@ mod tests {
         let out = Levels { out_low: 49.0, out_high: 205.0, middle: 150.0 / 380.0, ..Levels::default() };
         assert!((i32::from(l(out, 128)) - 143).abs() <= 1 && (i32::from(l(out, 16)) - 69).abs() <= 1);
         assert_eq!(l(out, 0), 49);
+    }
+
+    #[test]
+    fn the_levels_gamma_stays_within_a_tenth_and_9_99() {
+        let g = |middle: f32| Levels { middle, ..Levels::default() }.gamma();
+        assert_eq!(g(0.5), 1.0);
+        // the middle wedge near the highlight: x^9.99, near the shadow: x^0.1
+        assert!((g(0.98) - 9.99).abs() < 1.0 / 4096.0, "{}", g(0.98));
+        assert!((g(0.0001) - 0.1).abs() < 1.0 / 4096.0, "{}", g(0.0001));
+        assert_eq!(g(f32::NAN), 1.0);
+        let far = Levels { middle: 0.98, ..Levels::default() };
+        assert!((far.map(127.5) - 255.0 * 0.5f32.powf(9.99)).abs() < 0.01, "{}", far.map(127.5));
+        // in steps of 1/4096
+        assert_eq!(g(0.7) * 4096.0, (g(0.7) * 4096.0).round());
     }
 
     #[test]

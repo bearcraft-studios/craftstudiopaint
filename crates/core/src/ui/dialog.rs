@@ -931,8 +931,8 @@ impl Resolution {
 
 /// The interpolation methods in their measured order (the dialog's list), and their names.
 pub const INTERPS: [(craftstudiopaint_engine::transform::Interp, &str); 4] = [
-    (craftstudiopaint_engine::transform::Interp::Nearest, "Hard edges (nearest neighbor)"),
     (craftstudiopaint_engine::transform::Interp::Bilinear, "Smooth edges (bilinear)"),
+    (craftstudiopaint_engine::transform::Interp::Nearest, "Hard edges (nearest neighbor)"),
     (craftstudiopaint_engine::transform::Interp::Bicubic, "Clear edges (bicubic)"),
     (craftstudiopaint_engine::transform::Interp::Average, "High accuracy (average colors)"),
 ];
@@ -4092,6 +4092,16 @@ fn colour_gamut(out: &mut Out, area: R, r: R, g: &ColourGamut, th: &Theme, field
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_resolution_dialog_lists_its_methods_in_order_with_average_chosen() {
+        use craftstudiopaint_engine::transform::Interp;
+        assert_eq!(INTERPS.map(|(m, _)| m), [Interp::Bilinear, Interp::Nearest, Interp::Bicubic, Interp::Average]);
+        let mut d = Dialog::Resolution(Resolution::new(1200, 800, 600));
+        assert_eq!(d.choices(ChoiceId::Interp).1, Some(3));
+        d.choose(ChoiceId::Interp, 0);
+        assert!(matches!(&d, Dialog::Resolution(r) if r.interp == Interp::Bilinear));
+    }
 
     #[test]
     fn colour_gamut_dialog_keeps_its_margin_in_range_and_resets() {

@@ -2423,7 +2423,11 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             // row's top and bottom: clipped red, draft light blue
             let bar = R::new(body.x + 2.0, rr.y + 10.0 / 3.0, 4.0, rr.h - 20.0 / 3.0);
             if layer.is_some_and(|l| l.clip) {
-                out.rect(bar, LAYER_CLIP_BAR);
+                // measured: grey on a correction layer, which clips nothing
+                let works = doc
+                    .clip_base(row.id)
+                    .is_none_or(|b| b.kind != craftstudiopaint_engine::document::LayerKind::Correction);
+                out.rect(bar, if works { LAYER_CLIP_BAR } else { LAYER_CLIP_BAR_IDLE });
             } else if layer.is_some_and(|l| l.draft) {
                 out.rect(bar, LAYER_DRAFT_BAR);
             }
@@ -2570,8 +2574,10 @@ const THUMB_RIM: f32 = 4.0 / 3.0;
 const LAYER_THUMB_RIM: u32 = 0x222222;
 const LAYER_THUMB_FRAME: u32 = 0xE6E6E6;
 
-/// The layer rows' bars (measured): clipped to the layer below, a draft layer.
+/// The layer rows' bars (measured): clipped to the layer below (grey when that is a correction
+/// layer), a draft layer.
 const LAYER_CLIP_BAR: u32 = 0xE68080;
+const LAYER_CLIP_BAR_IDLE: u32 = 0xC0C0C0;
 const LAYER_DRAFT_BAR: u32 = 0x96DCF0;
 
 /// The layer rows' tick (measured `#B2B2B2`), the empty tick box's side (17 px at 150 %), and the

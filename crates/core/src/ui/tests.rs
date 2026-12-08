@@ -4219,7 +4219,7 @@ fn grayscale_the_tone_tick_and_black_fill_grey_their_rows_out_of_reach() {
     assert!(shown(&mut r, grayscale) && shown(&mut r, strip));
     // a noise type's Size and Factor grey alike
     if let Some(Dialog::LinesTones(d)) = r.ui.dialog.as_mut() {
-        d.choose_type(2);
+        d.choose_type(6);
     }
     assert!(!shown(&mut r, Hit::Field(FieldId::LineTone(linetone::NOISE_SIZE))));
     // the Tone tab's tick off greys the whole page

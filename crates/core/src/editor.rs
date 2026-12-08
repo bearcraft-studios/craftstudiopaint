@@ -866,6 +866,7 @@ impl Editor {
                         angle: craftstudiopaint_engine::fills::TONE_ANGLE,
                         shape: craftstudiopaint_engine::fills::ToneShape::Circle,
                         noise: craftstudiopaint_engine::fills::Noise::default(),
+                        origin: (0, 0),
                     }),
                 };
                 true

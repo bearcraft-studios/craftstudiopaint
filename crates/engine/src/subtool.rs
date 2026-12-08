@@ -299,20 +299,12 @@ impl Gap {
 }
 
 /// How much wider a round tip of `hardness` (1..100) spaces its dabs at the automatic gaps than a
-/// hard one (measured: the period of a 150 px soft tip's dabs at 100, 95, 60, 30 and 1; straight
-/// lines between). The fixed gap isn't widened.
+/// hard one: 3.5 - 2.5 x the hardness's share, flat at 3 below hardness 20 (it meets the measured
+/// periods of a 150 px soft tip's dabs at 100, 95, 60, 30 and 1 exactly). The fixed gap isn't
+/// widened.
 pub fn soft_gap_factor(hardness: f32) -> f32 {
-    const POINTS: [(f32, f32); 5] = [(1.0, 3.0), (30.0, 2.75), (60.0, 2.0), (95.0, 1.125), (100.0, 1.0)];
     let h = if hardness.is_finite() { hardness.clamp(1.0, 100.0) } else { 100.0 };
-    let mut prev = POINTS[0];
-    for p in POINTS {
-        if h <= p.0 {
-            let t = (h - prev.0) / (p.0 - prev.0).max(1e-6);
-            return prev.1 + (p.1 - prev.1) * t;
-        }
-        prev = p;
-    }
-    1.0
+    3.5 - 2.5 * (h / 100.0).max(0.2)
 }
 
 /// The share of a soft round tip's widened automatic gap its density follows when adjusted by the
@@ -1291,6 +1283,10 @@ mod tests {
             assert!((ours - period).abs() < 0.6, "{h}: {ours} vs {period}");
         }
         assert_eq!(soft_gap_factor(f32::NAN), 1.0);
+        // flat at 3 up to hardness 20, then a straight line down to 1 at 100
+        for (h, f) in [(1.0, 3.0), (10.0, 3.0), (20.0, 3.0), (30.0, 2.75), (45.0, 2.375), (80.0, 1.5), (97.0, 1.075)] {
+            assert!((soft_gap_factor(h) - f).abs() < 1e-5, "{h}: {} vs {f}", soft_gap_factor(h));
+        }
     }
 
     #[test]

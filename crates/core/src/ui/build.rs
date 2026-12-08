@@ -1551,7 +1551,8 @@ const PERSPECTIVE_HANDLE: u32 = 0x3C9BE0;
 /// A ruler being made: thin black (measured).
 const RULER_SKETCH: u32 = 0x000000;
 /// The grid's lines and divisions (Preferences › Ruler/Unit's colours at its 40 % opacity,
-/// measured), and the closest they come on screen before they are left out (ours).
+/// measured), and the closest they come on screen before the divisions halve and then the gap
+/// doubles (4 px).
 const GRID_LINE: u32 = 0x6680_8080;
 const GRID_DIVISION: u32 = 0x66C0_C0C0;
 const GRID_MIN_GAP: f32 = 4.0;

@@ -7,7 +7,8 @@
 
 use std::sync::Arc;
 
-use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, MAX_SIDE, Paper};
+use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
+use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, MAX_SIDE, Mask, Paper};
 use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
@@ -316,6 +317,95 @@ struct Record {
     flags: u8,
     /// Section divider: 1 open folder, 2 closed folder, 3 a folder's end.
     divider: u32,
+    /// The protection flags (none when the record has no `lspf` block).
+    locks: u32,
+    /// The correction of an adjustment layer.
+    adjust: Option<Correction>,
+}
+
+/// The correction an adjustment layer's block (`key`, its `data`) stands for, where ours has one:
+/// levels, curves, invert, posterize, threshold, colour balance, hue/saturation and
+/// brightness/contrast.
+fn adjustment(key: &[u8], data: &[u8]) -> Option<Correction> {
+    let mut d = Rd { b: data, at: 0 };
+    let signed = |d: &mut Rd| d.u16().map(|v| f32::from(v as i16));
+    match key {
+        b"nvrt" => Some(Correction::Reverse),
+        b"post" => Some(Correction::Posterize { levels: u32::from(d.u16()?).clamp(2, 20) }),
+        b"thrs" => Some(Correction::Binarize { threshold: u32::from(d.u16()?).clamp(1, 255), keep_alpha: true }),
+        b"brit" => {
+            let (brightness, contrast) = (signed(&mut d)?, signed(&mut d)?);
+            Some(Correction::BrightnessContrast {
+                brightness: brightness.clamp(-100.0, 100.0),
+                contrast: contrast.clamp(-100.0, 100.0),
+            })
+        }
+        b"blnc" => {
+            let mut levels = [[0.0f32; 3]; 3];
+            for range in &mut levels {
+                for v in range.iter_mut() {
+                    *v = signed(&mut d)?.clamp(-100.0, 100.0);
+                }
+            }
+            Some(Correction::ColourBalance { levels, keep: d.u8().unwrap_or(1) != 0 })
+        }
+        b"hue2" => {
+            // version, colourise and its three numbers, then the master's hue, saturation, lightness
+            d.skip(2 + 2 + 6)?;
+            let (hue, saturation, luminosity) = (signed(&mut d)?, signed(&mut d)?, signed(&mut d)?);
+            Some(Correction::HueSaturation {
+                hue: hue.clamp(-180.0, 180.0),
+                saturation: saturation.clamp(-100.0, 100.0),
+                luminosity: luminosity.clamp(-100.0, 100.0),
+            })
+        }
+        b"curv" => {
+            // points (not a table), version, a bit for each channel given (all, red, green, blue,
+            // ...), then each given channel's points: output then input, 0..255
+            if d.u8()? != 0 {
+                return None;
+            }
+            d.skip(2)?;
+            let given = (u32::from(d.u16()?) << 16) | u32::from(d.u16()?);
+            let mut out: [Curve; 4] = std::array::from_fn(|_| Curve::default());
+            for bit in 0..32u32 {
+                if given & (1 << bit) == 0 {
+                    continue;
+                }
+                let n = d.u16()?;
+                let mut pts = Vec::with_capacity(usize::from(n.min(19)));
+                for _ in 0..n {
+                    let (y, x) = (d.u16()?, d.u16()?);
+                    pts.push((f32::from(x.min(255)), f32::from(y.min(255))));
+                }
+                if let Some(c) = out.get_mut(bit as usize) {
+                    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    if pts.len() >= 2 {
+                        *c = Curve { points: pts };
+                    }
+                }
+            }
+            Some(Correction::ToneCurve(out))
+        }
+        b"levl" => {
+            d.skip(2)?;
+            let mut out = [Levels::default(); 4];
+            for l in &mut out {
+                let (floor, ceiling, out_low, out_high) = (d.u16()?, d.u16()?, d.u16()?, d.u16()?);
+                // its gamma brightens above 1 (in hundredths): the middle wedge's place it stands for
+                let gamma = (f32::from(d.u16()?) / 100.0).clamp(0.1, 9.99);
+                *l = Levels {
+                    shadow: f32::from(floor.min(255)),
+                    middle: 0.5f32.powf(gamma),
+                    highlight: f32::from(ceiling.min(255)),
+                    out_low: f32::from(out_low.min(255)),
+                    out_high: f32::from(out_high.min(255)),
+                };
+            }
+            Some(Correction::Levels(out))
+        }
+        _ => None,
+    }
 }
 
 fn record(rd: &mut Rd) -> Option<Record> {
@@ -343,6 +433,8 @@ fn record(rd: &mut Rd) -> Option<Record> {
     let padded = (nlen + 1).div_ceil(4) * 4;
     ex.skip(padded - nlen - 1)?;
     let mut divider = 0;
+    let mut locks = 0;
+    let mut adjust = None;
     let mut blend = blend_of(&key);
     while ex.at + 12 <= extra.len() {
         let sig = ex.take(4)?;
@@ -363,6 +455,8 @@ fn record(rd: &mut Rd) -> Option<Record> {
                     name = s.to_owned();
                 }
             }
+            b"lspf" => locks = d.u32().unwrap_or(0),
+            k if adjust.is_none() && adjustment(k, data).is_some() => adjust = adjustment(k, data),
             b"lsct" => {
                 divider = d.u32().unwrap_or(0);
                 if d.take(4).is_some_and(|s| s == b"8BIM")
@@ -374,7 +468,18 @@ fn record(rd: &mut Rd) -> Option<Record> {
             _ => {}
         }
     }
-    Some(Record { name, rect: (left, top, right, bottom), channels, blend, opacity, clip, flags, divider })
+    Some(Record {
+        name,
+        rect: (left, top, right, bottom),
+        channels,
+        blend,
+        opacity,
+        clip,
+        flags,
+        divider,
+        locks,
+        adjust,
+    })
 }
 
 /// A PSD as a document: its layers, no paper.
@@ -495,6 +600,8 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
             };
             l.clip = rec.clip;
             l.visible = rec.flags & 2 == 0;
+            // pixels or everything protected: the whole layer locked
+            l.locked = rec.locks & (crate::files::PSD_LOCK_PIXELS | crate::files::PSD_LOCK_ALL) != 0;
             l
         };
         match rec.divider {
@@ -508,9 +615,18 @@ pub fn read_psd(name: &str, bytes: &[u8]) -> Result<(Document, LayerId), String>
                     top.push(f);
                 }
             }
+            _ if rec.adjust.is_some() => {
+                // an adjustment layer: a correction layer, nothing masked
+                let mut l = make(LayerKind::Correction, &mut next);
+                l.correction = rec.adjust.clone();
+                l.mask = Some(Mask::clear(w, h));
+                if let Some(top) = stack.last_mut() {
+                    top.push(l);
+                }
+            }
             _ => {
                 let mut l = make(LayerKind::Raster, &mut next);
-                l.lock_alpha = rec.flags & 1 != 0;
+                l.lock_alpha = rec.flags & 1 != 0 || rec.locks & crate::files::PSD_LOCK_ALPHA != 0;
                 l.pixels = pic;
                 if let Some(top) = stack.last_mut() {
                     top.push(l);
@@ -652,8 +768,160 @@ mod tests {
         assert_eq!(t.blend, LayerBlend::Mode(BlendMode::Multiply));
         assert_eq!(t.pixels.pixel(5, 6), [0, 0, 100, 100]);
         assert_eq!(back.layers[1].pixels.pixel(1, 1), [200, 10, 10, 255]);
+        assert!(!t.locked && !t.lock_alpha && !f.locked);
         assert!(read_psd("x", b"8BPS\x00\x02").is_err());
         assert!(read_psd("x", b"nope").is_err());
+    }
+
+    /// A 2 x 2 grey PSD whose one layer (no pixels) carries the block `key` with `data`.
+    fn adjustment_psd(key: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut rec = Vec::new();
+        for v in [0u32, 0, 2, 2] {
+            rec.extend_from_slice(&v.to_be_bytes());
+        }
+        rec.extend_from_slice(&0u16.to_be_bytes());
+        rec.extend_from_slice(b"8BIMnorm");
+        rec.extend_from_slice(&[255, 0, 8, 0]);
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&[0; 8]);
+        extra.extend_from_slice(&[3, b'A', b'd', b'j']);
+        extra.extend_from_slice(b"8BIM");
+        extra.extend_from_slice(key);
+        let pad = (4 - data.len() % 4) % 4;
+        extra.extend_from_slice(&((data.len() + pad) as u32).to_be_bytes());
+        extra.extend_from_slice(data);
+        extra.extend(std::iter::repeat_n(0, pad));
+        rec.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+        rec.extend_from_slice(&extra);
+        let mut info = 1u16.to_be_bytes().to_vec();
+        info.extend_from_slice(&rec);
+        let mut lmi = (info.len() as u32).to_be_bytes().to_vec();
+        lmi.extend_from_slice(&info);
+        lmi.extend_from_slice(&0u32.to_be_bytes());
+        let mut out = b"8BPS".to_vec();
+        out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 2, 0, 8, 0, 3]);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&(lmi.len() as u32).to_be_bytes());
+        out.extend_from_slice(&lmi);
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&[128; 12]);
+        out
+    }
+
+    #[test]
+    fn adjustment_layers_open_as_correction_layers() {
+        let opened = |key: &[u8; 4], data: &[u8]| {
+            let (doc, _) = read_psd("adj.psd", &adjustment_psd(key, data)).unwrap();
+            let l = doc.layers.iter().find(|l| l.name == "Adj").unwrap().clone();
+            assert_eq!(l.kind, LayerKind::Correction);
+            l.correction.unwrap()
+        };
+        assert_eq!(opened(b"nvrt", &[]), Correction::Reverse);
+        assert_eq!(opened(b"post", &[0, 4, 0, 0]), Correction::Posterize { levels: 4 });
+        assert_eq!(opened(b"thrs", &[0, 100, 0, 0]), Correction::Binarize { threshold: 100, keep_alpha: true });
+        // colour balance: shadows red +20, highlights blue -30, luminosity kept
+        let mut cb = Vec::new();
+        for v in [20i16, 0, 0, 0, 0, 0, 0, 0, -30] {
+            cb.extend_from_slice(&v.to_be_bytes());
+        }
+        cb.push(1);
+        assert_eq!(
+            opened(b"blnc", &cb),
+            Correction::ColourBalance { levels: [[20.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, -30.0]], keep: true }
+        );
+        // hue/saturation: the master's numbers
+        let mut hs = vec![0, 2, 0, 0, 0, 0, 0, 25, 0, 0];
+        for v in [-40i16, 30, -10] {
+            hs.extend_from_slice(&v.to_be_bytes());
+        }
+        hs.extend_from_slice(&[0; 48]);
+        assert_eq!(opened(b"hue2", &hs), Correction::HueSaturation { hue: -40.0, saturation: 30.0, luminosity: -10.0 });
+        // levels: the master 10..240 out 5..250 at gamma 2 (brighter: the middle wedge at a
+        // quarter), the channels as they were
+        let mut lv = vec![0, 2];
+        for v in [10u16, 240, 5, 250, 200] {
+            lv.extend_from_slice(&v.to_be_bytes());
+        }
+        for _ in 0..28 {
+            for v in [0u16, 255, 0, 255, 100] {
+                lv.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+        let Correction::Levels([all, red, ..]) = opened(b"levl", &lv) else { panic!("not levels") };
+        assert_eq!((all.shadow, all.highlight, all.out_low, all.out_high), (10.0, 240.0, 5.0, 250.0));
+        assert!((all.middle - 0.25).abs() < 1e-6 && (all.gamma() - 0.5).abs() < 1e-3);
+        assert!(red.is_identity());
+        // an ordinary layer stays a raster layer
+        let (doc, _) = read_psd("plain.psd", &adjustment_psd(b"luni", &[0, 0, 0, 0])).unwrap();
+        assert!(doc.layers.iter().all(|l| l.kind != LayerKind::Correction));
+    }
+
+    #[test]
+    fn correction_layers_go_out_as_adjustment_layers_and_come_back() {
+        let mut levels = [Levels::default(); 4];
+        levels[0] = Levels { shadow: 10.0, middle: 0.25, highlight: 240.0, out_low: 5.0, out_high: 250.0 };
+        levels[2] = Levels { middle: 0.7, ..Levels::default() };
+        let corrections = [
+            Correction::Reverse,
+            Correction::Posterize { levels: 6 },
+            Correction::Binarize { threshold: 90, keep_alpha: true },
+            Correction::BrightnessContrast { brightness: 30.0, contrast: -20.0 },
+            Correction::ColourBalance { levels: [[10.0, -5.0, 0.0], [0.0; 3], [0.0, 0.0, 40.0]], keep: false },
+            Correction::HueSaturation { hue: 90.0, saturation: -50.0, luminosity: 15.0 },
+            Correction::Levels(levels),
+            Correction::ToneCurve([
+                Curve { points: vec![(0.0, 0.0), (64.0, 128.0), (255.0, 255.0)] },
+                Curve::default(),
+                Curve { points: vec![(0.0, 20.0), (255.0, 200.0)] },
+                Curve::default(),
+            ]),
+        ];
+        let mut d = Document::new(16, 16, 72);
+        let mut above = Some(d.layers[0].id);
+        for c in &corrections {
+            above = Some(d.add_correction(above, c.clone()));
+        }
+        let (back, _) = read_psd("out.psd", &crate::files::psd_bytes(&d)).unwrap();
+        let got: Vec<Correction> = back.layers.iter().filter_map(|l| l.correction.clone()).collect();
+        assert_eq!(got.len(), corrections.len());
+        for (g, want) in got.iter().zip(&corrections) {
+            match (g, want) {
+                (Correction::Levels(a), Correction::Levels(b)) => {
+                    for (x, y) in a.iter().zip(b) {
+                        assert_eq!(
+                            (x.shadow, x.highlight, x.out_low, x.out_high),
+                            (y.shadow, y.highlight, y.out_low, y.out_high)
+                        );
+                        // the gamma kept to hundredths as the format holds it
+                        assert!((1.0 / x.gamma() - 1.0 / y.gamma()).abs() < 0.006, "{} {}", x.gamma(), y.gamma());
+                    }
+                }
+                _ => assert_eq!(g, want),
+            }
+        }
+    }
+
+    #[test]
+    fn locked_layers_and_folders_come_back_locked() {
+        let mut d = Document::new(20, 20, 72);
+        let base = d.layers[0].id;
+        d.layer_mut(base).unwrap().pixels.set_pixel(1, 1, [200, 10, 10, 255]);
+        d.layer_mut(base).unwrap().lock_alpha = true;
+        let folder = d.add_above(Some(base), LayerKind::Folder);
+        d.layer_mut(folder).unwrap().locked = true;
+        let top = d.add_above(Some(folder), LayerKind::Raster);
+        d.layer_mut(top).unwrap().locked = true;
+        d.layer_mut(top).unwrap().pixels.set_pixel(2, 2, [0, 0, 100, 255]);
+        let bytes = crate::files::psd_bytes(&d);
+        // each protected layer carries a protection block
+        assert_eq!(bytes.windows(8).filter(|w| *w == b"8BIMlspf").count(), 3);
+        let (back, _) = read_psd("locks.psd", &bytes).unwrap();
+        let named = |n: &str| back.layers.iter().find(|l| l.name == n).unwrap();
+        let (b, f, t) = (named("Layer 1"), &back.layers[2], &back.layers[3]);
+        assert!(b.lock_alpha && !b.locked);
+        assert!(f.is_folder() && f.locked);
+        assert!(t.locked && !t.lock_alpha);
     }
 
     #[test]
