@@ -371,9 +371,15 @@ pub struct Ui {
     pub(crate) simple_tool: u8,
     pub(crate) simple_brush: u8,
     pub(crate) simple_layers_folded: bool,
-    /// Simple Mode's colour card's tab (the set, or the sliders) and its start sheet's tab.
+    /// Simple Mode's colour card's tab (the set, or the sliders), its sliders' kind (red, green
+    /// and blue, else hue, saturation and value) and its start sheet's tab.
     pub(crate) simple_colour_tab: u8,
+    pub(crate) simple_rgb: bool,
     pub(crate) simple_start_tab: u8,
+    /// Simple Mode asks before Studio Mode comes back (until told not to), and its question's
+    /// "do not show again" switch.
+    pub(crate) simple_switch_asks: bool,
+    pub(crate) simple_never_ask: bool,
     /// The view tools' and eyedropper's sub tool in hand.
     pub(crate) mode_sub: u8,
     /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
@@ -553,7 +559,10 @@ impl Ui {
             simple_brush: palettes::slot_of_tool("Sketch"),
             simple_layers_folded: false,
             simple_colour_tab: 0,
+            simple_rgb: false,
             simple_start_tab: 0,
+            simple_switch_asks: true,
+            simple_never_ask: false,
             now: 0.0,
             tip: None,
             clock: 0.0,
@@ -915,6 +924,19 @@ impl Ui {
         let slot = if i == 0 { self.simple_brush } else { slot };
         self.select_slot(e, t, slot);
         self.simple_tool = i;
+    }
+
+    /// Simple Mode's layer settings card opened for the chosen layer, scrolled to its top.
+    fn open_layer_card(&mut self) {
+        self.card = simple::Card::Layer;
+        self.scroll.remove(&ScrollId::SimpleLayer);
+    }
+
+    /// The question before Studio Mode answered (or closed): its "do not show again" kept.
+    fn keep_never_ask(&mut self) {
+        if self.card == simple::Card::SwitchAsk && self.simple_never_ask {
+            self.simple_switch_asks = false;
+        }
     }
 
     /// Simple Mode keeps one canvas: the sheet goes and the shown document is asked about (when it
@@ -1592,7 +1614,7 @@ impl Ui {
                 {
                     // Simple Mode: a thumbnail swiped to the left shows the layer's settings
                     layers::select(e, id);
-                    self.card = simple::Card::Layer;
+                    self.open_layer_card();
                 } else if let Some((from, _)) = self.tile_drag.take() {
                     let to = grid_slot(&self.hits, x, y, |h| if let Hit::Swatch(i) = h { Some(*i) } else { None });
                     e.edit_colours(|c, _| c.move_tile(from, to));
@@ -2199,15 +2221,14 @@ impl Ui {
                 }
             }
             Hit::LayerRow(id) if self.simple => {
-                // Simple Mode: a thumbnail pressed twice shows the layer's settings
-                let again = self.last_thumb.is_some_and(|(h, at)| h == hit && self.now - at < DOUBLE_PRESS);
-                self.last_thumb = Some((hit, self.now));
+                // Simple Mode: the chosen layer's thumbnail pressed shows its settings, pressed
+                // again hides them; another's is chosen (measured)
+                let chosen = e.layer() == id;
                 layers::select(e, id);
-                if again {
-                    self.last_thumb = None;
-                    self.card = simple::Card::Layer;
-                } else if self.card == simple::Card::Layer {
+                if self.card == simple::Card::Layer {
                     self.card = simple::Card::None;
+                } else if chosen {
+                    self.open_layer_card();
                 }
             }
             Hit::LayerRow(id) => {
@@ -2675,6 +2696,10 @@ impl Ui {
             }
             Action::Layer(l) => {
                 layers::layer_action(e, l);
+                if self.simple && l == LayerAction::Delete {
+                    // the settings card goes with its layer
+                    self.card = simple::Card::None;
+                }
                 if l == LayerAction::NewText {
                     // its text is typed in the layer properties
                     if let Some((side, c, b, tab)) = self.work.find(Palette::LayerProperty)
@@ -2705,7 +2730,20 @@ impl Ui {
                 e.mark_changed();
             }
             Action::Layout(k) => self.switch_layout(e, k),
-            Action::SimpleMode(on) => self.set_simple(e, on),
+            Action::SimpleMode(on) => {
+                self.keep_never_ask();
+                self.set_simple(e, on);
+            }
+            Action::SimpleSwitch => {
+                self.menu = None;
+                if self.simple_switch_asks {
+                    self.simple_never_ask = false;
+                    self.card = simple::Card::SwitchAsk;
+                } else {
+                    self.set_simple(e, false);
+                }
+            }
+            Action::SimpleNeverAsk => self.simple_never_ask = !self.simple_never_ask,
             Action::SimpleMenu => {
                 self.card = simple::Card::None;
                 self.toggle_menu(SIMPLE_MENU, simple::top_right(self.area, 0));
@@ -2736,8 +2774,12 @@ impl Ui {
                     self.simple_tool = 0;
                 }
             }
-            Action::SimpleCloseCard => self.card = simple::Card::None,
+            Action::SimpleCloseCard => {
+                self.keep_never_ask();
+                self.card = simple::Card::None;
+            }
             Action::SimpleColourTab(i) => self.simple_colour_tab = i.min(1),
+            Action::SimpleRgb(on) => self.simple_rgb = on,
             Action::SimpleStart => {
                 self.menu = None;
                 self.card = simple::Card::Start;

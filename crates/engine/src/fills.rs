@@ -495,10 +495,17 @@ const WHOLE_PIXEL_CELLS: i64 = 400;
 /// thresholds and places (along * q + across).
 type ScreenOrder = ((i64, i64, ToneShape), Vec<(f32, i64)>);
 
-thread_local! {
-    /// The last screen's order, kept while the same screen is drawn.
-    static SCREEN_ORDER: std::cell::RefCell<Option<ScreenOrder>> = const { std::cell::RefCell::new(None) };
+// (const already: the lint misreads the Android target's thread locals)
+#[allow(clippy::missing_const_for_thread_local)]
+mod per_thread {
+    thread_local! {
+        /// The last screen's order, kept while the same screen is drawn.
+        pub(super) static SCREEN_ORDER: std::cell::RefCell<Option<super::ScreenOrder>> =
+            const { std::cell::RefCell::new(None) };
+    }
 }
+
+use per_thread::SCREEN_ORDER;
 
 /// How many of its cell's pixels turn black before the one at `place` with `threshold` (ties in
 /// the order of their places).
