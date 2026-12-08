@@ -2530,20 +2530,39 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     out.rect(r, th.header);
     out.hit(r, Hit::Block);
     let (head, _) = r.split_top(layout::HEADER);
-    out.rect(R::new(r.x, head.bottom(), r.w, ui.work.metrics().header_line), th.splitter);
+    // the tablet app's right strip keeps no line under its header (measured): the line runs under the
+    // dock beside it alone, to the strip's rail
+    let app_strip = ui.work.app && col.pinned_strip;
+    let strip_w = ui.work.metrics().strip;
+    let line = match (app_strip, col.collapsed, side) {
+        (false, _, _) => R::new(r.x, head.bottom(), r.w, ui.work.metrics().header_line),
+        (true, true, _) => R::new(r.x, head.bottom(), 0.0, 0.0),
+        (true, false, Side::Right) => R::new(r.x, head.bottom(), r.w - strip_w, ui.work.metrics().header_line),
+        (true, false, Side::Left) => R::new(r.x + strip_w, head.bottom(), r.w - strip_w, ui.work.metrics().header_line),
+    };
+    out.rect(line, th.splitter);
     let collapse = Hit::Collapse { side, col: c };
+    if app_strip && col.collapsed {
+        if col.strip {
+            strip(out, ui, side, c, col, r, th);
+        } else {
+            // folded to its bar by its double chevron: a double chevron pointing in unfolds it
+            out.icon(head, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
+            out.hit(head, Hit::Fold { side, col: c });
+        }
+        return;
+    }
     // a strip kept while open sits at the column's outer edge, the column beside it
     let r = if col.pinned_strip && !col.collapsed {
-        let (strip_r, rest) = if side == Side::Right {
-            r.split_right(ui.work.metrics().strip)
-        } else {
-            r.split_left(ui.work.metrics().strip)
-        };
+        let (strip_r, rest) = if side == Side::Right { r.split_right(strip_w) } else { r.split_left(strip_w) };
         strip(out, ui, side, c, col, strip_r, th);
-        out.rect(
-            R::new(if side == Side::Right { strip_r.x - 1.0 } else { strip_r.right() }, r.y, 1.0, r.h),
-            th.splitter,
-        );
+        // (the tablet app's strip draws its own rail against the dock)
+        if !app_strip {
+            out.rect(
+                R::new(if side == Side::Right { strip_r.x - 1.0 } else { strip_r.right() }, r.y, 1.0, r.h),
+                th.splitter,
+            );
+        }
         rest
     } else {
         r
@@ -2610,7 +2629,9 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
         }
         grip(out, head, head.right() - 12.0 * px, ui.density, ui.work.app);
     } else {
-        if beside.is_none() {
+        // (the tablet app's dock beside its strip: its header only its grip, the strip's header holding
+        // the chevrons, measured)
+        if beside.is_none() && !app_strip {
             let b = R::new(head.right() - 20.0 * px, head.y, 20.0 * px, head.h);
             out.icon(b, Icon::DockChevronsRight, DOCK_CHEVRON, th.icon_disabled);
             out.hit(b, collapse);
@@ -2755,6 +2776,10 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
 
 /// A collapsed column's icon strip: a button a palette, grouped by booth.
 fn strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &Theme) {
+    if ui.work.app && col.pinned_strip {
+        tablet_strip(out, ui, side, c, col, r, th);
+        return;
+    }
     let step = ui.work.metrics().strip_button;
     let mut y = r.y + layout::HEADER + ui.work.metrics().header_line + 2.0;
     // the desktop's strip at the right edge (measured): a tab for each palette of the dock beside
@@ -2804,6 +2829,126 @@ fn materials(out: &mut Out, r: R, mut y: f32, step: f32, th: &Theme) {
         out.outline(button, th.splitter, 1.0, 0.0);
         out.icon(button, icon, layout::ICON, th.icon_disabled);
         y += step;
+    }
+}
+
+/// The tablet app's right strip (measured on the tablet in px, 2.5 a unit, from the strip's left and
+/// its column's top): its buttons 3 px in and 104 px across, one-pixel lines round a `#4E4E4E` face;
+/// the first group's palettes in one frame from 52 px down, 263/3 px a palette inside its lines; each
+/// other button 95 px tall with its lines, 4 px between them and after the group; then the four
+/// material palettes and the timeline (by its picture: frames and keys), not built; the header's
+/// single chevron's middle 18 px in, the double one's 18 px before the strip's right.
+pub(crate) const TABLET_STRIP_PX: f32 = 2.5;
+pub(crate) const TABLET_STRIP_X: (f32, f32) = (3.0, 104.0);
+pub(crate) const TABLET_STRIP_TOP: f32 = 52.0;
+pub(crate) const TABLET_STRIP_SLOT: f32 = 263.0 / 3.0;
+pub(crate) const TABLET_STRIP_BUTTON: f32 = 95.0;
+pub(crate) const TABLET_STRIP_GAP: f32 = 4.0;
+pub(crate) const TABLET_STRIP_CHEVRON: f32 = 18.0;
+/// The strip while its dock shows (measured): a rail at its left from the header's foot (a line, two
+/// light pixels, a line), the group's frame a well (`#3B3B3B`, a light pixel inside its top, right and
+/// foot lines), its tabs between lines from 12 px under the frame's top to 12 px over its foot, the
+/// front one 76 px tall and joined to the rail, the ones behind sharing the rest (two side by side
+/// with no line between), each tab's right line 93 px in.
+pub(crate) const TABLET_STRIP_TABS_IN: f32 = 12.0;
+pub(crate) const TABLET_STRIP_FRONT: f32 = 76.0;
+pub(crate) const TABLET_STRIP_TAB_RIGHT: f32 = 93.0;
+/// The buttons after the first group (not built).
+pub(crate) const TABLET_STRIP_MORE: [Icon; 5] =
+    [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose, Icon::Timeline];
+
+/// The tablet app's right strip (see [`TABLET_STRIP_X`]): its header's chevrons (the dock's single
+/// one pointing in while the dock is hidden, out while it shows, opening or closing it; the strip's
+/// double one pointing out, folding the strip to its bar), the first group in one frame (a well with
+/// tabs while the dock shows), then the other buttons.
+fn tablet_strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, th: &Theme) {
+    let px = |v: f32| v / TABLET_STRIP_PX;
+    let line = px(1.0);
+    let (head, _) = r.split_top(layout::HEADER);
+    let open = !col.collapsed;
+    let k = TABLET_STRIP_CHEVRON;
+    let one = R::new(r.x, head.y, px(2.0 * k), head.h);
+    out.icon(one, if open { Icon::DockChevronRight } else { Icon::DockChevronLeft }, DOCK_CHEVRON, th.icon_disabled);
+    out.hit(one, Hit::Collapse { side, col: c });
+    let two = R::new(r.right() - px(2.0 * k), head.y, px(2.0 * k), head.h);
+    out.icon(two, Icon::DockChevronsRight, DOCK_CHEVRON, th.icon_disabled);
+    out.hit(two, Hit::Fold { side, col: c });
+    if open {
+        let h = (r.bottom() - head.bottom()).max(0.0);
+        out.rect(R::new(r.x, head.bottom(), line, h), th.splitter);
+        out.rect(R::new(r.x + line, head.bottom(), 2.0 * line, h), th.bar);
+        out.rect(R::new(r.x + 3.0 * line, head.bottom(), line, h), th.splitter);
+    }
+    let (x, w) = (r.x + px(TABLET_STRIP_X.0), px(TABLET_STRIP_X.1));
+    let mut y = r.y + px(TABLET_STRIP_TOP);
+    for (b, booth) in col.booths.iter().enumerate() {
+        let n = booth.tabs.len();
+        let frame = R::new(x, y, w, 2.0 * line + n as f32 * px(TABLET_STRIP_SLOT));
+        let hit = |i: usize| Hit::StripIcon { side, col: c, booth: b as u8, tab: i as u8 };
+        if open {
+            out.rect(frame, th.strip_well);
+            out.outline(frame, th.splitter, line, 0.0);
+            out.rect(R::new(frame.x + line, frame.y + line, frame.w - 2.0 * line, line), th.bar);
+            out.rect(R::new(frame.right() - 2.0 * line, frame.y + line, line, frame.h - 2.0 * line), th.bar);
+            out.rect(R::new(frame.x + line, frame.bottom() - 2.0 * line, frame.w - 2.0 * line, line), th.bar);
+            let front = booth.front;
+            // two tabs behind the front one side by side have no line between them
+            let joined = |i: usize| i > 0 && i != front && i - 1 != front;
+            let lines = 2 + (1..n).filter(|&i| !joined(i)).count();
+            let span = frame.h - 2.0 * px(TABLET_STRIP_TABS_IN);
+            let behind = if n > 1 {
+                ((span - lines as f32 * line - px(TABLET_STRIP_FRONT)) / (n - 1) as f32).max(0.0)
+            } else {
+                0.0
+            };
+            let rule_w = px(TABLET_STRIP_TAB_RIGHT - TABLET_STRIP_X.0 + 1.0);
+            let mut ty = frame.y + px(TABLET_STRIP_TABS_IN);
+            for (i, p) in booth.tabs.iter().enumerate() {
+                if !joined(i) {
+                    out.rect(R::new(frame.x, ty, rule_w, line), th.splitter);
+                    ty += line;
+                }
+                let is_front = i == front;
+                let h = if is_front { px(TABLET_STRIP_FRONT) } else { behind };
+                let fill = if is_front {
+                    R::new(r.x + line, ty, px(TABLET_STRIP_TAB_RIGHT - 1.0), h)
+                } else {
+                    R::new(frame.x + line, ty, px(TABLET_STRIP_TAB_RIGHT - TABLET_STRIP_X.0 - 1.0), h)
+                };
+                out.rect(fill, th.bar);
+                out.rect(R::new(r.x + px(TABLET_STRIP_TAB_RIGHT), ty, line, h), th.splitter);
+                let face = R::new(frame.x, ty, frame.w, h);
+                let lit = is_front || ui.hover == Some(hit(i));
+                out.icon(face, palettes::tab_icon(*p), layout::ICON, if lit { th.icon } else { th.icon_dim });
+                out.hit(face, hit(i));
+                ty += h;
+            }
+            out.rect(R::new(frame.x, ty, rule_w, line), th.splitter);
+        } else {
+            out.rect(frame, th.bar);
+            out.outline(frame, th.splitter, line, 0.0);
+            for (i, p) in booth.tabs.iter().enumerate() {
+                let slot = R::new(
+                    frame.x + line,
+                    frame.y + line + i as f32 * px(TABLET_STRIP_SLOT),
+                    frame.w - 2.0 * line,
+                    px(TABLET_STRIP_SLOT),
+                );
+                if ui.hover == Some(hit(i)) {
+                    out.rect(slot, th.hover);
+                }
+                out.icon(slot, palettes::tab_icon(*p), layout::ICON, th.icon);
+                out.hit(slot, hit(i));
+            }
+        }
+        y = frame.bottom() + px(TABLET_STRIP_GAP);
+    }
+    for icon in TABLET_STRIP_MORE {
+        let b = R::new(x, y, w, px(TABLET_STRIP_BUTTON));
+        out.rect(b, th.bar);
+        out.outline(b, th.splitter, line, 0.0);
+        out.icon(b, icon, layout::ICON, th.icon);
+        y = b.bottom() + px(TABLET_STRIP_GAP);
     }
 }
 

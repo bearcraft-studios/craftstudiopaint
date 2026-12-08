@@ -81,6 +81,10 @@ pub struct Theme {
     pub default_button: u32,
     pub default_button_rim: u32,
     pub button_rim: u32,
+    /// The tablet app's dialogs' rims (measured on its New dialog): round its fields and buttons, and
+    /// round the fields on its darker blocks.
+    pub tablet_rim: u32,
+    pub tablet_block_rim: u32,
 }
 
 /// The dark theme (the default).
@@ -129,6 +133,8 @@ pub const DARK: Theme = Theme {
     default_button: 0x6879A0,
     default_button_rim: 0x8B8F99,
     button_rim: 0x8A8A8A,
+    tablet_rim: 0x979797,
+    tablet_block_rim: 0x888888,
 };
 
 /// The light theme.
@@ -178,6 +184,9 @@ pub const LIGHT: Theme = Theme {
     default_button: 0xB8D0E5,
     default_button_rim: 0x9DB4CC,
     button_rim: 0xB8B8B8,
+    // not measured in the light theme: its buttons' rim
+    tablet_rim: 0xB8B8B8,
+    tablet_block_rim: 0xB8B8B8,
 };
 
 impl ThemeKind {

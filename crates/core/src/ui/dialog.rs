@@ -2954,6 +2954,13 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     // the tablet's lines one device pixel; its fields on the canvas block darker (measured)
     let rim = if tablet { super::layout::DEVICE_LINE } else { 1.0 / 1.5 };
     let block_field = if tablet { th.segment } else { th.field };
+    // the tablet's rims lighter, the block's fields' a little darker; its words smaller (measured)
+    let rim_of = |fill: u32| match (tablet, fill == block_field) {
+        (false, _) => th.button_rim,
+        (true, true) => th.tablet_block_rim,
+        (true, false) => th.tablet_rim,
+    };
+    let ts = if tablet { TABLET_TEXT } else { TEXT };
     // what the dialog lacks of its measured width, in the 150 % pixels `at` takes
     let short = (NEW_SIZE.0 - r.w).max(0.0) * 1.5;
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
@@ -2961,28 +2968,35 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.outline(r, th.menu_rim, if tablet { TABLET_FRAME } else { 1.0 }, 0.0);
     let title = if tablet { R::new(r.x, r.y, r.w, TABLET_TITLE) } else { at(0.0, 0.0, 1006.0 - short, 38.0) };
     out.rect(title, th.header);
-    out.text(title, "New", TEXT, th.text_dim, Align::Centre);
+    out.text(title, "New", if tablet { TABLET_TITLE_TEXT } else { TEXT }, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
     out.icon(close, Icon::Close, 12.0, th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
     out.clip(r);
     let label = |out: &mut Out, right: f32, cy: f32, text: &str, live: bool| {
-        let w = super::build::text_width(text, TEXT) + 4.0;
+        let w = super::build::text_width(text, ts) + 4.0;
         let b = R::new(r.x + px(right) - w, r.y + px(cy) + dy - 9.0, w, 18.0);
-        out.text(b, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Right);
+        out.text(b, text, ts, if live { th.text } else { th.text_disabled }, Align::Right);
     };
     let button = |out: &mut Out, b: R, text: &str, action: Action, chosen: bool| {
         out.round(b, if chosen { th.default_button } else { th.field }, 2.0);
-        out.outline(b, if chosen { th.default_button_rim } else { th.button_rim }, rim, 2.0);
-        out.text(b, text, TEXT, th.text, Align::Centre);
+        let edge = if tablet {
+            th.tablet_rim
+        } else if chosen {
+            th.default_button_rim
+        } else {
+            th.button_rim
+        };
+        out.outline(b, edge, rim, 2.0);
+        out.text(b, text, ts, th.text, Align::Centre);
         out.hit(b, Hit::Act(action));
     };
     let value_box = |out: &mut Out, b: R, text: String, id: Option<FieldId>, fill: u32| {
         out.rect(b, fill);
-        out.outline(b, th.button_rim, rim, 0.0);
+        out.outline(b, rim_of(fill), rim, 0.0);
         if id.is_none() || field != id {
             let colour = if id.is_some() { th.text } else { th.text_disabled };
-            out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, colour, Align::Left);
+            out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, ts, colour, Align::Left);
         }
         if let Some(id) = id {
             out.hit(b, Hit::Field(id));
@@ -2990,9 +3004,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     };
     let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>, fill: u32| {
         out.rect(b, fill);
-        out.outline(b, th.button_rim, rim, 0.0);
+        out.outline(b, rim_of(fill), rim, 0.0);
         let colour = if id.is_some() { th.text } else { th.text_disabled };
-        out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, TEXT, colour, Align::Centre);
+        out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, ts, colour, Align::Centre);
         out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
         match id {
             Some(c) => out.hit(b, Hit::Choice(c)),
@@ -3000,15 +3014,16 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
     };
     let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
+        // (the checks stand on the canvas block: the tablet's in its fields' grey)
         let b = at(x, cy - 11.5, 23.0, 23.0);
-        out.rect(b, th.field);
-        out.outline(b, th.button_rim, rim, 0.0);
+        out.rect(b, block_field);
+        out.outline(b, rim_of(block_field), rim, 0.0);
         if on {
             out.icon(b, Icon::Check, 12.0, if id.is_some() { th.text } else { th.text_disabled });
         }
         let colour = if id.is_some() { th.text } else { th.text_disabled };
-        let t = R::new(b.right() + 4.0, b.y - 2.0, super::build::text_width(text, TEXT) + 6.0, b.h + 4.0);
-        out.text(t, text, TEXT, colour, Align::Left);
+        let t = R::new(b.right() + 4.0, b.y - 2.0, super::build::text_width(text, ts) + 6.0, b.h + 4.0);
+        out.text(t, text, ts, colour, Align::Left);
         if let Some(id) = id {
             out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(id));
         }
@@ -3027,7 +3042,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let line = if tablet { rim } else { 0.0 };
     let strip = R::new(kind.x - line, kind.y - line, 6.0 * kind.w + chevron + 2.0 * line, kind.h + 2.0 * line);
     out.rect(strip, th.field);
-    out.outline(strip, th.button_rim, rim, 0.0);
+    out.outline(strip, rim_of(th.field), rim, 0.0);
     let kinds = [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
     for (k, icon) in kinds.iter().enumerate() {
         let b = R::new(kind.x + kind.w * k as f32, kind.y, kind.w, kind.h);
@@ -3050,7 +3065,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     for (k, icon) in [Icon::DownloadTray, Icon::Delete].iter().enumerate() {
         let b = at(705.0 + 47.0 * k as f32 - short, 226.0, 37.0, 37.0);
         out.rect(b, th.field);
-        out.outline(b, th.button_rim, rim, 0.0);
+        out.outline(b, rim_of(th.field), rim, 0.0);
         out.icon(b, *icon, 14.0, if k == 0 { th.icon } else { th.icon_disabled });
     }
     label(out, 900.0 - short, 245.0, "Unit:", true);
@@ -3069,11 +3084,11 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     if short > 0.0 {
         out.rect(track, th.scroll_track);
     }
-    out.text(at(31.0, 278.0, 80.0, 24.0), "Canvas", TEXT, th.text, Align::Left);
+    out.text(at(31.0, 278.0, 80.0, 24.0), "Canvas", ts, th.text, Align::Left);
     rule(out, 99.0, 954.0 - short, 289.0);
     let swap = at(51.0, 315.0, 30.0, 61.0);
     out.rect(swap, block_field);
-    out.outline(swap, th.button_rim, rim, 0.0);
+    out.outline(swap, rim_of(block_field), rim, 0.0);
     out.icon(swap, Icon::Swap, 16.0, th.icon);
     out.hit(swap, Hit::Act(Action::DialogSwap));
     label(out, 234.0, 326.0, "Width:", true);
@@ -3104,8 +3119,15 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     check(out, 46.0, 552.5, n.paper, "Paper color", Some(ToggleId::DialogPaper));
     let swatch = at(241.0, 532.0, 173.0, 38.0);
     out.rect(swatch, block_field);
-    out.outline(swatch, th.button_rim, rim, 0.0);
-    out.rect(swatch.inset(px(6.0)), 0xFFFFFF);
+    out.outline(swatch, rim_of(block_field), rim, 0.0);
+    if tablet {
+        // measured: the white 11 px in, a one-pixel gap of the block's grey round it
+        let [gap, white] = TABLET_SWATCH_IN;
+        out.rect(swatch.inset(gap), th.list);
+        out.rect(swatch.inset(white), 0xFFFFFF);
+    } else {
+        out.rect(swatch.inset(px(6.0)), 0xFFFFFF);
+    }
     check(out, 46.0, 595.5, false, "Template", None);
     // the colour profile (ours sRGB: shown, not changeable)
     check(out, 31.0, 643.5, true, "Color profile", None);
@@ -3113,18 +3135,18 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     label(out, 249.0, 682.0, "Working profile:", false);
     dropdown(out, at(256.0, 664.0, 373.0, 36.0), "sRGB IEC61966-2.1 (Default)", None, block_field);
     label(out, 249.0, 728.0, "Embedded profile:", false);
-    out.text(at(300.0, 716.0, 286.0, 24.0), "sRGB IEC61966-2.1", TEXT, th.text_disabled, Align::Centre);
-    out.text(at(46.0, 787.0, 200.0, 24.0), "About color profiles", TEXT, th.text_disabled, Align::Left);
+    out.text(at(300.0, 716.0, 286.0, 24.0), "sRGB IEC61966-2.1", ts, th.text_disabled, Align::Centre);
+    out.text(at(46.0, 787.0, 200.0, 24.0), "About color profiles", ts, th.text_disabled, Align::Left);
     // animation and timelapse (not built: greyed)
     check(out, 31.0, 843.5, false, "Create animated illustration", None);
     rule(out, 265.0, 954.0 - short, 843.0);
     out.icon(at(34.0, 868.0, 42.0, 40.0), Icon::Question, 20.0, th.icon_disabled);
-    out.text(at(84.0, 874.0, 600.0, 24.0), "Animation isn't built yet.", TEXT, th.text_disabled, Align::Left);
+    out.text(at(84.0, 874.0, 600.0, 24.0), "Animation isn't built yet.", ts, th.text_disabled, Align::Left);
     // (the tablet's: the words at the block's left, the list 20 units tall, both measured)
     if tablet {
         let (y, h) = TABLET_NEW_TIMELAPSE;
         let words = R::new(block.x, r.y + y, px(337.0) - (block.x - r.x), h);
-        out.text(words, "Record timelapse:", TEXT, th.text_disabled, Align::Left);
+        out.text(words, "Record timelapse:", ts, th.text_disabled, Align::Left);
         dropdown(out, R::new(r.x + px(337.0), r.y + y, px(270.0), h), "Off", None, th.field);
     } else {
         label(out, 200.0, 1033.0, "Record timelapse:", false);
@@ -3143,6 +3165,12 @@ const NEW_TRACK: f32 = 5.2;
 /// round and a title bar 60 px tall over it, both the title bar's grey (`#383838`).
 pub const TABLET_FRAME: f32 = 5.2;
 pub const TABLET_TITLE: f32 = 24.0;
+/// The tablet app's New dialog's words (measured: capitals 20 px tall at 2.5 px a unit, "File name:"
+/// 122 px across; the title's 25 px), in the size our faces set them so (capitals 0.733 of it).
+pub const TABLET_TEXT: f32 = 20.0 / 2.5 / 0.733;
+pub const TABLET_TITLE_TEXT: f32 = 25.0 / 2.5 / 0.733;
+/// Its paper swatch (measured): a one-pixel gap of the block's grey 10 px in, the white from 11 px.
+const TABLET_SWATCH_IN: [f32; 2] = [4.0, 4.4];
 
 /// The tablet app's New dialog (measured, 2.5 px a unit, from its top): 1772 px tall; the project
 /// kinds 103 px across from 244 px in and 86 px down, 123 px tall, with a 29 px chevron after the

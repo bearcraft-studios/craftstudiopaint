@@ -59,6 +59,11 @@ pub const BUTTON_AT: f32 = 0.75;
 /// The chevron on the button (measured, from the button's middle): its point 16.9 units left of it,
 /// its arms' ends 11.2 left and 5.6 up and down, its lines 1.6 thick.
 pub const CHEVRON: [f32; 4] = [16.9, 11.2, 5.6, 1.6];
+/// The tall bar beside the chevron (the key column's picture; measured, from the button's middle): its
+/// outer left edge 6 units left of it, 32 units tall round the middle, a 2-unit line in the ring's
+/// colour round a `#6D6D6D` face, its corners rounded about 1.6; it runs on past the screen's edge.
+pub const BAR: [f32; 4] = [6.0, 32.0, 2.0, 1.6];
+pub const BAR_FILL: u32 = 0xFF6D_6D6D;
 /// How far a finger moves the button before it is a drag rather than a tap.
 const DRAG_SLOP: f32 = 6.0;
 
@@ -309,17 +314,11 @@ impl EdgeKeyboard {
             colour: BUTTON_RING_COLOUR,
             width: BUTTON_RING,
         });
-        // ours: a key and a chevron pointing the way the column will go
-        let key = R::new(cx - 6.0, cy - 4.5, 12.0, 9.0);
-        out.shapes.push(Shape::Outline {
-            x: key.x,
-            y: key.y,
-            w: key.w,
-            h: key.h,
-            colour: BUTTON_RING_COLOUR,
-            width: 1.5,
-            radius: 2.0,
-        });
+        // the key column as a tall bar at the edge, and a chevron pointing the way it will go
+        let [left, tall, line, radius] = BAR;
+        let bar = R::new(cx - left, cy - tall / 2.0, 2.0 * left, tall);
+        out.rect_a(bar, BAR_FILL, radius);
+        edge(out, bar, BUTTON_RING_COLOUR, line, radius);
         let [tip, ends, reach, width] = CHEVRON;
         let (point, open) = if self.open { (cx - ends, cx - tip) } else { (cx - tip, cx - ends) };
         for dy in [-reach, reach] {
@@ -446,6 +445,24 @@ mod tests {
             assert!(((cx - x1) * 2.5 - 42.25).abs() <= 1.0 && (y1 - cy).abs() < 1e-3, "the point");
             assert!(((cx - x0) * 2.5 - 28.0).abs() <= 1.0 && (((y0 - cy).abs()) * 2.5 - 14.0).abs() <= 1.0, "an end");
         }
+        // its tall bar: the outer left edge at 1585 px (15 px left of the middle), 1905 to 1985 px
+        // down, a 5 px #DADADA line round a #6D6D6D face; no other outline (ours had a key there)
+        let outlines: Vec<(R, u32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Outline { x, y, w, h, colour, width, .. } => Some((R::new(*x, *y, *w, *h), *colour, *width)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outlines.len(), 1, "{outlines:?}");
+        let (bar, colour, width) = outlines[0];
+        assert_eq!(colour, 0xFFDA_DADA);
+        assert!((width * 2.5 - 5.0).abs() < 1e-3 && (bar.x * 2.5 - 1585.0).abs() <= 0.5, "{bar:?}");
+        assert!((px(bar.y) - 1905.0).abs() <= 1.0 && (px(bar.bottom()) - 1985.0).abs() <= 1.0, "{bar:?}");
+        assert!(bar.right() >= 640.0, "it runs past the edge");
+        assert!(out.shapes.iter().any(|s| matches!(s, Shape::Rect { x, w, colour, .. }
+            if *colour == 0xFF6D_6D6D && (*x - bar.x).abs() < 1e-3 && (*w - bar.w).abs() < 1e-3)));
         // measured: it stays at the edge, over the key column
         k.open = true;
         assert_eq!(k.button(area()).x + 25.0, 640.0);

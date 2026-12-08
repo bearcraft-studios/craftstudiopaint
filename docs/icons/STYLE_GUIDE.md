@@ -87,10 +87,11 @@ The rules for the interface's icons. Every one is our own drawing.
 | Control | Idea |
 |---|---|
 | Sub View | a framed picture: a sun and a hill |
-| A pattern material palette | a frame holding four small diamonds |
-| A body material palette | a standing figure |
-| A head material palette | a head and shoulders |
-| A pose material palette | a figure with an arm raised |
+| A pattern material palette | a folder's outline holding four small diamonds |
+| A body material palette | a folder's outline holding a standing figure |
+| A head material palette | a folder's outline holding a head and shoulders |
+| A pose material palette | a folder's outline holding a figure with an arm raised |
+| Timeline | a frame of upright lines (the current frame's thicker) with two keys as diamonds |
 
 ## Palettes
 
@@ -104,8 +105,8 @@ The rules for the interface's icons. Every one is our own drawing.
 | Color Set tab | nine swatches in a grid |
 | Color History tab | a clock face |
 | Navigator tab | a frame with a smaller solid frame inside |
-| Layer tab | three stacked sheets, the top one solid |
-| Layer Properties tab | two stacked sheets over three dots |
+| Layer tab | three stacked sheets, the top one's outline |
+| Layer Properties tab | two stacked sheets (the top one's outline) over three dots |
 | History tab | a clock with an arrow turning back round it |
 | Palette menu, collapse / expand, grip | three bars; double chevrons; three thin upright lines |
 | Zoom out / in / 100 % | a ring with a minus / a plus / a solid dot |

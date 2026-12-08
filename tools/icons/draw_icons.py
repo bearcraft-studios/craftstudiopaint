@@ -544,9 +544,10 @@ def tab_navigator():
 
 
 def sheets():
-    top = poly([(12, 3.5), (20.5, 8.5), (12, 13.5), (3.5, 8.5)], 0.6)
+    # the top sheet's outline over the next one's edge (outlines, as the strip's measured icons are)
+    top = line([(12, 3.5), (20.5, 8.5), (12, 13.5), (3.5, 8.5)], W, True)
     mid = line([(3.5, 12.5), (12, 17.5), (20.5, 12.5)])
-    return [top] + mid
+    return top + mid
 
 
 def tab_layer():
@@ -986,29 +987,46 @@ def tab_sub_view():
     return frame(3, 5, 21, 19, 0.8) + [dot((8.5, 9.5), 1.6), poly([(5, 17), (10, 12), (13, 15), (16, 11.5), (19.5, 17)], 0.4)]
 
 
+def material_folder():
+    # a folder's outline: what each material palette holds
+    return folder(3, 4.5, 21, 20)
+
+
 def material_pattern():
-    # a tile of a pattern: a frame holding four small diamonds
-    out = frame(4, 4, 20, 20, 0.8)
-    for cx, cy in ((9, 9), (15, 9), (9, 15), (15, 15)):
-        out.append(poly([(cx, cy - 2), (cx + 2, cy), (cx, cy + 2), (cx - 2, cy)]))
+    # a folder holding a tile of a pattern: four small diamonds
+    out = material_folder()
+    for cx, cy in ((9.5, 10.5), (14.5, 10.5), (9.5, 15.5), (14.5, 15.5)):
+        out.append(poly([(cx, cy - 1.7), (cx + 1.7, cy), (cx, cy + 1.7), (cx - 1.7, cy)]))
     return out
 
 
 def material_body():
-    # a standing figure: a head, a body and legs apart
-    return [dot((12, 5), 2.2), cap((12, 8.5), (12, 14)), cap((7.5, 10), (16.5, 10)), cap((12, 14), (9, 20.5)),
-            cap((12, 14), (15, 20.5))]
+    # a folder holding a standing figure: a head, a body and legs apart
+    r = 0.6
+    return material_folder() + [dot((12, 9.4), 1.4), cap((12, 11.2), (12, 14.6), r), cap((9, 12.3), (15, 12.3), r),
+                                cap((12, 14.6), (10.2, 17.6), r), cap((12, 14.6), (13.8, 17.6), r)]
 
 
 def material_head():
-    # a head and shoulders
-    return [ring((12, 9), 4.6), arc((12, 22), 7.5, 200, 340)]
+    # a folder holding a head and shoulders
+    return material_folder() + [ring((12, 11.6), 2.5, 0.6), arc((12, 20.4), 4.6, 205, 335, 0.6)]
 
 
 def material_pose():
-    # a figure with an arm raised
-    return [dot((11, 5), 2.2), cap((11, 8.5), (11, 14)), cap((11, 10), (6.5, 12.5)), cap((11, 10), (16.5, 5.5)),
-            cap((11, 14), (8, 20.5)), cap((11, 14), (15.5, 19))]
+    # a folder holding a figure with an arm raised
+    r = 0.6
+    return material_folder() + [dot((11.4, 9.4), 1.3), cap((11.4, 11.1), (11.4, 14.6), r),
+                                cap((11.4, 12.2), (8.8, 13.8), r), cap((11.4, 12.2), (14.8, 9.4), r),
+                                cap((11.4, 14.6), (9.6, 17.6), r), cap((11.4, 14.6), (13.6, 17.4), r)]
+
+
+def timeline():
+    # a strip of frames with keys: a frame, the current frame's line, two frames' lines and two keys
+    out = line([(4, 4.5), (20, 4.5), (20, 19.5), (4, 19.5)], W, True)
+    out += [cap((8, 5), (8, 19), 0.75), cap((11.5, 5), (11.5, 19), 0.35), cap((16.5, 5), (16.5, 19), 0.35)]
+    for cy in (9.6, 14.4):
+        out.append(poly([(14, cy - 1.9), (15.9, cy), (14, cy + 1.9), (12.1, cy)]))
+    return out
 
 
 # the colour settings dialog's ways of picking (outlines in the tool icons' line; our own glyphs
@@ -1261,7 +1279,7 @@ ICONS = [
     ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)),
     # the right icon strip's other palettes
     ('TabSubView', tab_sub_view), ('MaterialPattern', material_pattern), ('MaterialBody', material_body),
-    ('MaterialHead', material_head), ('MaterialPose', material_pose),
+    ('MaterialHead', material_head), ('MaterialPose', material_pose), ('Timeline', timeline),
     # the advanced settings, sub tool management, correction layers, rulers
     ('Wrench', wrench), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
     # the colour set's foot

@@ -2208,8 +2208,15 @@ impl Ui {
             }
             Hit::Fold { side, col } => {
                 if let Some(c) = self.work.column_mut(side, col) {
-                    c.strip = true;
-                    c.collapsed = !c.collapsed;
+                    if c.pinned_strip {
+                        // the tablet's right strip's double chevron: the strip (its dock with it) folded
+                        // to its bar at the edge, and back (ours, as the desktop's strip's does)
+                        c.strip = !c.strip;
+                        c.collapsed = true;
+                    } else {
+                        c.strip = true;
+                        c.collapsed = !c.collapsed;
+                    }
                 }
                 self.sync_viewport(e);
             }

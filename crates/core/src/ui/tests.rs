@@ -6428,6 +6428,203 @@ fn the_tablet_apps_logo_is_as_big_as_measured() {
 }
 
 #[test]
+fn the_tablet_apps_right_strip_has_one_frame_then_five_buttons_as_measured() {
+    // measured on the tablet (portrait, 2.5 px a unit, the app's area from 98 px; the strip 1491 to
+    // 1599 px across): no line under its header; the first group (Layer, Layer Properties, History)
+    // in one frame 1494 to 1597 px across and 210 to 474 down, one-pixel #313131 lines; then 4 px
+    // gaps and five buttons 95 px tall with their lines from 479 px, 99 px apart: the four material
+    // palettes and a fifth (frames and keys: the timeline); every icon #B2B2B2; the header's "<" ink
+    // 1503 to 1514 px across, its ">>" 1571 to 1593
+    let mut r = Rig::tablet(640.0, 984.8);
+    let top = r.ui.area.y;
+    let py = move |v: f32| (v - top) * 2.5 + 98.0;
+    let near = |got: f32, want: f32| (got - want).abs() <= 0.5;
+    let (strip, _) = r.ui.layout_frame().right[0];
+    assert!(near(strip.x * 2.5, 1491.0) && near(strip.right() * 2.5, 1600.0), "{strip:?}");
+    let line = theme::opaque(theme::DARK.splitter);
+    let shapes = r.frame().shapes;
+    let mut frames: Vec<(R, f32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Outline { x, y, w, h, colour, width, .. } if *colour == line && *x >= strip.x => {
+                Some((R::new(*x, *y, *w, *h), *width))
+            }
+            _ => None,
+        })
+        .collect();
+    frames.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    assert_eq!(frames.len(), 6, "{frames:?}");
+    for (f, width) in &frames {
+        assert!(near(f.x * 2.5, 1494.0) && near(f.right() * 2.5, 1598.0) && near(width * 2.5, 1.0), "{f:?}");
+    }
+    assert!(near(py(frames[0].0.y), 210.0) && near(py(frames[0].0.bottom()), 475.0), "{:?}", frames[0]);
+    for (k, (f, _)) in frames[1..].iter().enumerate() {
+        let at = 479.0 + 99.0 * k as f32;
+        assert!(near(py(f.y), at) && near(py(f.bottom()), at + 95.0), "{k}: {f:?}");
+    }
+    let mut icons: Vec<(f32, Icon, u32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { x, y, h, icon, colour, .. } if *x >= strip.x && py(*y) > 210.0 => {
+                Some((y + h / 2.0, *icon, *colour))
+            }
+            _ => None,
+        })
+        .collect();
+    icons.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let order: Vec<Icon> = icons.iter().map(|i| i.1).collect();
+    let mut want = vec![Icon::TabLayer, Icon::TabLayerProperty, Icon::TabHistory];
+    want.extend(build::TABLET_STRIP_MORE);
+    assert_eq!(order, want);
+    assert_eq!(order.last(), Some(&Icon::Timeline));
+    assert!(icons.iter().all(|i| i.2 == theme::opaque(0xB2B2B2)), "{icons:?}");
+    let ink = |icon: Icon| -> (f32, f32) {
+        let (gx, gw) = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Glyph { x, w, icon: i, .. } if *i == icon && x + w / 2.0 >= strip.x => Some((*x, *w)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{icon:?} in the header"));
+        let n = (gw * 2.5).round() as u32;
+        let m = icons::mask(icon, n);
+        let cols: Vec<u32> = (0..n).filter(|&c| (0..n).any(|row| m[(row * n + c) as usize] > 102)).collect();
+        (gx * 2.5 + cols[0] as f32, gx * 2.5 + cols[cols.len() - 1] as f32)
+    };
+    let (a, b) = ink(Icon::DockChevronLeft);
+    assert!((a - 1503.0).abs() <= 1.5 && (b - 1514.0).abs() <= 1.5, "< {a}..{b}");
+    let (a, b) = ink(Icon::DockChevronsRight);
+    assert!((a - 1571.0).abs() <= 1.5 && (b - 1593.0).abs() <= 1.5, ">> {a}..{b}");
+    assert!(
+        !shapes.iter().any(|s| matches!(s, Shape::Rect { x, y, w, colour, .. }
+            if *colour == line && near(py(*y), 208.0) && x + w > strip.x + 0.01)),
+        "no line under the strip's header"
+    );
+    // "<" opens the dock beside it (measured with it open: ">" in its place; a rail at the strip's
+    // left, a line at 1491 px, two light pixels and a line from the header's line at 208 px; the front
+    // tab joined to it, 1492 to 1583 px across and 223 to 298 down between lines at 222 and 299; the
+    // two behind it side by side to a line at 462; the dock's own header no chevron)
+    r.click(Hit::Collapse { side: Side::Right, col: 0 });
+    assert!(r.ui.work.shows(Palette::Layer));
+    let shapes = r.frame().shapes;
+    let rects: Vec<(R, u32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. } => Some((R::new(*x, *y, *w, *h), *colour)),
+            _ => None,
+        })
+        .collect();
+    let rail = rects
+        .iter()
+        .any(|(b, c)| *c == line && near(b.x * 2.5, 1491.0) && near(b.w * 2.5, 1.0) && near(py(b.y), 208.0));
+    assert!(rail, "the rail's line");
+    let front = rects.iter().find(|(b, c)| {
+        *c == theme::opaque(theme::DARK.bar) && near(b.x * 2.5, 1492.0) && b.w * 2.5 > 50.0 && b.h > 20.0
+    });
+    let (front, _) = front.expect("the front tab");
+    assert!(
+        near(front.right() * 2.5, 1584.0) && near(py(front.y), 223.0) && near(py(front.bottom()), 299.0),
+        "{front:?}"
+    );
+    let mut rules: Vec<f32> = rects
+        .iter()
+        .filter(|(b, c)| *c == line && near(b.x * 2.5, 1494.0) && near(b.w * 2.5, 91.0))
+        .map(|(b, _)| py(b.y))
+        .collect();
+    rules.sort_by(f32::total_cmp);
+    assert_eq!(rules.len(), 3, "{rules:?}");
+    assert!(near(rules[0], 222.0) && near(rules[1], 299.0) && near(rules[2], 462.0), "{rules:?}");
+    let glyphs = |shapes: &[Shape], icon: Icon| {
+        // (the strip's: their middles right of the dock)
+        let strip_side = |x: f32, w: f32| (x + w / 2.0) * 2.5 > 1491.0;
+        shapes
+            .iter()
+            .filter(|s| matches!(s, Shape::Glyph { x, w, icon: i, .. } if *i == icon && strip_side(*x, *w)))
+            .count()
+    };
+    assert_eq!((glyphs(&shapes, Icon::DockChevronRight), glyphs(&shapes, Icon::DockChevronsRight)), (1, 1));
+    assert_eq!(glyphs(&shapes, Icon::DockChevronLeft), 0);
+    // ">" closes it again; ">>" folds the strip to its bar at the edge, and back
+    r.click(Hit::Collapse { side: Side::Right, col: 0 });
+    assert!(!r.ui.work.shows(Palette::Layer));
+    r.click(Hit::Fold { side: Side::Right, col: 0 });
+    let (bar, _) = r.ui.layout_frame().right[0];
+    assert!((bar.w - layout::COLLAPSED).abs() < 1e-3 && !r.ui.work.right[0].strip, "{bar:?}");
+    assert_eq!(glyphs(&r.frame().shapes, Icon::DockChevronsLeft), 1);
+    r.click(Hit::Fold { side: Side::Right, col: 0 });
+    let c = &r.ui.work.right[0];
+    assert!(c.strip && c.collapsed);
+    // the desktop app's tablet layout keeps its strip of buttons
+    let mut d = Rig::new(LayoutKind::Tablet);
+    let shapes = d.frame().shapes;
+    assert_eq!(glyphs(&shapes, Icon::Timeline), 0);
+}
+
+#[test]
+fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
+    // measured on the tablet's New dialog (2.5 px a unit): the fields' and buttons' rims #979797
+    // (the file name's box, OK), the canvas block's fields' #888888 round #585858 (the width, the
+    // check boxes, the paper swatch); the swatch's white 11 px in with a one-pixel #3F3F3F gap round
+    // it; the words' capitals 20 px tall, the title's 25 px (our faces' capitals 0.733 of the size)
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let name = r.rect(Hit::Field(FieldId::DialogName));
+    let width = r.rect(Hit::Field(FieldId::DialogWidth));
+    let ok = r.rect(Hit::Act(Action::DialogOk));
+    let shapes = r.frame().shapes;
+    let same = |a: &R, b: &R| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() + (a.h - b.h).abs() < 1e-3;
+    let rim = |b: &R| {
+        shapes.iter().find_map(|s| match s {
+            Shape::Outline { x, y, w, h, colour, .. } if same(&R::new(*x, *y, *w, *h), b) => Some(*colour & 0xFF_FFFF),
+            _ => None,
+        })
+    };
+    assert_eq!((rim(&name), rim(&ok), rim(&width)), (Some(0x979797), Some(0x979797), Some(0x888888)));
+    let rects: Vec<(R, u32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. } => Some((R::new(*x, *y, *w, *h), *colour & 0xFF_FFFF)),
+            _ => None,
+        })
+        .collect();
+    let boxes: Vec<R> = rects
+        .iter()
+        .filter(|(b, c)| *c == 0x585858 && (b.w * 2.5 - 23.0 * 2.5 / 1.5).abs() < 0.5 && (b.h - b.w).abs() < 1e-3)
+        .map(|(b, _)| *b)
+        .collect();
+    assert_eq!(boxes.len(), 4, "the check boxes on the block's grey: {boxes:?}");
+    assert!(boxes.iter().all(|b| rim(b) == Some(0x888888)));
+    let swatch = rects.iter().find(|(b, c)| *c == 0x585858 && (b.w - 173.0 / 1.5).abs() < 1e-3).map(|(b, _)| *b);
+    let swatch = swatch.expect("the paper swatch");
+    assert_eq!(rim(&swatch), Some(0x888888));
+    assert!(rects.iter().any(|(b, c)| *c == 0x3F3F3F && same(b, &swatch.inset(0.4 * 10.0))), "the gap 10 px in");
+    assert!(rects.iter().any(|(b, c)| *c == 0xFFFFFF && same(b, &swatch.inset(0.4 * 11.0))), "the white 11 px in");
+    let size = |words: &str| {
+        shapes.iter().find_map(|s| match s {
+            Shape::Text { text, size, .. } if text == words => Some(*size),
+            _ => None,
+        })
+    };
+    let caps = |s: Option<f32>| s.map(|s| s * 2.5 * 0.733);
+    assert!(caps(size("File name:")).is_some_and(|c| (c - 20.0).abs() < 0.1), "{:?}", size("File name:"));
+    assert!(caps(size("New")).is_some_and(|c| (c - 25.0).abs() < 0.1), "{:?}", size("New"));
+    // ours measured on the tablet at 12 units: "File name:" 139 px of ink; at this size within 4 % of
+    // the reference's 122 px (the rest is our faces' own width)
+    let w = 139.0 * dialog::TABLET_TEXT / layout::TEXT;
+    assert!((w / 122.0 - 1.0).abs() < 0.04, "{w}");
+    // the desktop's keep their rims and words
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let name = d.rect(Hit::Field(FieldId::DialogName));
+    let shapes = d.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Outline { x, y, colour, .. }
+        if (x - name.x).abs() < 1e-3 && (y - name.y).abs() < 1e-3 && *colour & 0xFF_FFFF == theme::DARK.button_rim)));
+    assert!(shapes.iter().any(
+        |s| matches!(s, Shape::Text { text, size, .. } if text == "File name:" && (*size - layout::TEXT).abs() < 1e-3)
+    ));
+}
+
+#[test]
 fn the_tablet_apps_layer_rows_have_the_measured_handle_and_summary() {
     // measured on the tablet (2.5 px a unit): "100 %Normal" over the name; at each row's right three
     // #222222 lines 16 x 3 px, 33, 40 and 48 px under the row's top, their right 17 px in from the
