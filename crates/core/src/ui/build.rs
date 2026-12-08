@@ -79,8 +79,9 @@ pub(crate) struct MenuLook {
     /// Where the words start, and the room after the widest line's words (its keys included).
     pub label_x: f32,
     pub right: f32,
-    /// The room above the first line and below the last.
+    /// The room above the first line, and below the last.
     pub pad: f32,
+    pub foot: f32,
     /// The words' size.
     pub text: f32,
     /// The panel's top under the menu bar's, and the open title's box (from, tall).
@@ -92,14 +93,16 @@ pub(crate) struct MenuLook {
 
 /// The tablet app's menus (measured: lines 18.8 units apart, a separator 3.2 more with its line at
 /// its middle from just before the words to the rim, the words 32.8 units in with their capitals
-/// 9.6 tall, 31.6 units after the widest, no keys, the panel's top at the menu bar's foot 22.8 units
-/// under its top, the open title's box from 1.2 units down 21.6 tall).
+/// 9.6 tall, 31.6 units after the widest, no keys, 1 unit over the first line and 2.2 under the last,
+/// the panel's top at the menu bar's foot 22.8 units under its top, the open title's box from 1.2
+/// units down 21.6 tall).
 const TABLET_MENU: MenuLook = MenuLook {
     item: 18.8,
     separator: 3.2,
     label_x: 32.8,
     right: 31.6,
     pad: 1.0,
+    foot: 2.2,
     // the interface's faces set capitals about 0.72 of their size
     text: 9.6 / 0.72,
     top: 22.8,
@@ -115,6 +118,7 @@ pub(crate) fn menu_look(ui: &Ui) -> MenuLook {
             label_x: LABEL_X,
             right: KEYS_RIGHT,
             pad: MENU_PAD,
+            foot: MENU_PAD,
             text: layout::TEXT,
             top: MENU_TOP,
             title_lit: TITLE_LIT,
@@ -962,22 +966,33 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
         })
         .fold(least, f32::max);
     let item = look.item;
-    let height = item_top(items, items.len(), &look) + look.pad;
+    let height = item_top(items, items.len(), &look) + look.foot;
     let a = ui.area;
     let x = x.min(a.right() - width).max(a.x);
     let y = y.min(a.bottom() - height).max(a.y);
     let panel = R::new(x, y, width, height);
-    out.rect_a(R::new(x + 3.0, y + 3.0, width, height), 0x4000_0000, 0.0);
+    // the tablet app's: a soft shadow all round and lines a device pixel (measured)
+    let hair = if ui.work.app { layout::DEVICE_LINE } else { HAIR };
+    if ui.work.app {
+        tablet_menu_shadow(out, panel);
+    } else {
+        out.rect_a(R::new(x + 3.0, y + 3.0, width, height), 0x4000_0000, 0.0);
+    }
     out.rect(panel, th.bar);
-    out.rect(R::new(x, y, width, HAIR), th.menu_rim);
-    out.rect(R::new(x, y + height - HAIR, width, HAIR), th.menu_rim);
-    out.rect(R::new(x, y, HAIR, height), th.menu_rim);
-    out.rect(R::new(x + width - HAIR, y, HAIR, height), th.menu_rim);
+    out.rect(R::new(x, y, width, hair), th.menu_rim);
+    out.rect(R::new(x, y + height - hair, width, hair), th.menu_rim);
+    out.rect(R::new(x, y, hair, height), th.menu_rim);
+    out.rect(R::new(x + width - hair, y, hair, height), th.menu_rim);
     out.hit(panel, Hit::Block);
     let open_sub = ui.menu.and_then(|m| m.sub);
     for (i, it) in items.iter().enumerate() {
         let top = y + item_top(items, i, &look);
         if it.separator {
+            if ui.work.app {
+                let [from, before, down] = TABLET_MENU_SEPARATOR.map(|v| v * layout::DEVICE_LINE);
+                out.rect(R::new(x + from, top + down, width - from - before, layout::DEVICE_LINE), th.separator);
+                continue;
+            }
             let (from, to) = if ui.desktop {
                 (x + look.label_x - 5.0, panel.right() - 3.0)
             } else {
@@ -1017,6 +1032,46 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
         out.hit(r, hit);
     }
     panel
+}
+
+/// The tablet app's menus' separator line (measured on the tablet in px, 2.5 a unit): one device
+/// pixel from the words' left (82 px in from the panel's left) to 3 px before the panel's right, 4.5
+/// px under the separator row's top (its 8 px middle, a pixel down).
+pub(crate) const TABLET_MENU_SEPARATOR: [f32; 3] = [82.0, 3.0, 4.5];
+
+/// The tablet app's menus' shadow (measured on the tablet, 2.5 px a unit, by how much it darkens the
+/// white canvas beside, over and under a panel): 26/255 for 2 px out at the sides and the top and 6 px
+/// at the foot, fading to nothing 18 px out (4 px further at the foot). Each pair is a ring reaching
+/// that many pixels out and how much it darkens (in 255ths); a pixel is darkened by every ring
+/// reaching it.
+pub(crate) const TABLET_MENU_SHADOW: [(f32, u8); 13] = [
+    (2.0, 4),
+    (3.0, 1),
+    (4.0, 3),
+    (5.0, 4),
+    (6.0, 2),
+    (7.0, 3),
+    (8.0, 3),
+    (9.0, 1),
+    (10.0, 2),
+    (11.0, 1),
+    (12.0, 1),
+    (13.0, 1),
+    (17.0, 1),
+];
+/// How much further the shadow reaches under the panel than beside it, in px.
+pub(crate) const TABLET_MENU_SHADOW_DROP: f32 = 4.0;
+
+/// The tablet app's menu panel's shadow round `panel` (see [`TABLET_MENU_SHADOW`]), outermost ring
+/// first.
+fn tablet_menu_shadow(out: &mut Out, panel: R) {
+    let px = layout::DEVICE_LINE;
+    for &(out_px, dark) in TABLET_MENU_SHADOW.iter().rev() {
+        let o = out_px * px;
+        let ring =
+            R::new(panel.x - o, panel.y - o, panel.w + 2.0 * o, panel.h + 2.0 * o + TABLET_MENU_SHADOW_DROP * px);
+        out.rect_a(ring, u32::from(dark) << 24, 0.0);
+    }
 }
 
 /// The text list's blocks (the standard's names and first code points), from Basic Latin.
@@ -2528,6 +2583,8 @@ fn scroll_thumbs(e: &Editor, w: R, density: f32, cw: u32, ch: u32) -> (f32, f32,
 #[allow(clippy::too_many_arguments)]
 fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8, col: &Column, r: R, th: &Theme) {
     out.rect(r, th.header);
+    // the marks on the header: the tablet app's a shade lighter than its greyed icons (measured)
+    let mark = if ui.work.app { th.tablet_mark } else { th.icon_disabled };
     out.hit(r, Hit::Block);
     let (head, _) = r.split_top(layout::HEADER);
     // the tablet app's right strip keeps no line under its header (measured): the line runs under the
@@ -2547,7 +2604,7 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
             strip(out, ui, side, c, col, r, th);
         } else {
             // folded to its bar by its double chevron: a double chevron pointing in unfolds it
-            out.icon(head, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
+            out.icon(head, Icon::DockChevronsLeft, DOCK_CHEVRON, mark);
             out.hit(head, Hit::Fold { side, col: c });
         }
         return;
@@ -2580,12 +2637,12 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
         // folded to its bar by its double chevron (the dock beside it hidden too): only a double chevron
         // pointing in, 10.5 px in from the bar's left (measured at 150 %)
         let b = R::new(head.x, head.y, head.w.min(14.0), head.h);
-        out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
+        out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, mark);
         out.hit(b, Hit::Collapse { side, col: c });
         return;
     }
     if desktop_strip && let Some((k, dock)) = beside {
-        strip_chevrons(out, side, k as u8, c, dock.collapsed, head, th);
+        strip_chevrons(out, side, k as u8, c, dock.collapsed, head, mark);
     }
     let holds_group = col.booths.iter().any(|b| b.tabs.contains(&layout::Palette::ToolGroup));
     if col.collapsed {
@@ -2595,17 +2652,17 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
             // pointing in; either opens it again
             let px = 1.0 / 1.5;
             let b = R::new(head.x, head.y, 20.0 * px, head.h);
-            out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
+            out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, mark);
             out.hit(b, collapse);
             let one = R::new(head.x + 44.0 * px, head.y, 20.0 * px, head.h);
-            out.icon(one, Icon::DockChevronRight, DOCK_CHEVRON, th.icon_disabled);
+            out.icon(one, Icon::DockChevronRight, DOCK_CHEVRON, mark);
             out.hit(one, Hit::Fold { side, col: c });
         } else if !desktop_strip && beside.is_none() {
             // expand: towards the canvas
             let icon = if side == Side::Left { Icon::DockChevronsRight } else { Icon::DockChevronsLeft };
             let b = R::new(head.x, head.y, head.w.min(24.0), head.h);
             let b = if side == Side::Right { R::new(head.right() - b.w, b.y, b.w, b.h) } else { b };
-            out.icon(b, icon, DOCK_CHEVRON, th.icon_disabled);
+            out.icon(b, icon, DOCK_CHEVRON, mark);
             out.hit(b, collapse);
         }
         if col.strip {
@@ -2620,11 +2677,11 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     let px = 1.0 / 1.5;
     if side == Side::Left {
         let b = R::new(head.x, head.y, 20.0 * px, head.h);
-        out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, th.icon_disabled);
+        out.icon(b, Icon::DockChevronsLeft, DOCK_CHEVRON, mark);
         out.hit(b, collapse);
         if holds_group {
             let one = R::new(head.x + 44.0 * px, head.y, 20.0 * px, head.h);
-            out.icon(one, Icon::DockChevronLeft, DOCK_CHEVRON, th.icon_disabled);
+            out.icon(one, Icon::DockChevronLeft, DOCK_CHEVRON, mark);
             out.hit(one, Hit::Fold { side, col: c });
         }
         grip(out, head, head.right() - 12.0 * px, ui.density, ui.work.app);
@@ -2633,7 +2690,7 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
         // the chevrons, measured)
         if beside.is_none() && !app_strip {
             let b = R::new(head.right() - 20.0 * px, head.y, 20.0 * px, head.h);
-            out.icon(b, Icon::DockChevronsRight, DOCK_CHEVRON, th.icon_disabled);
+            out.icon(b, Icon::DockChevronsRight, DOCK_CHEVRON, mark);
             out.hit(b, collapse);
         }
         grip(out, head, head.x + 5.0 * px, ui.density, ui.work.app);
@@ -2683,7 +2740,7 @@ const DOCK_CHEVRON: f32 = 16.0;
 /// dock is open, in while it is hidden. The single one hides or shows that dock (measured: the dock's
 /// column gone, the strip staying); the double one folds the strip itself to a bar, the dock hidden with
 /// it (measured).
-fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed: bool, head: R, th: &Theme) {
+fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed: bool, head: R, mark: u32) {
     let px = 1.0 / 1.5;
     let hit = Hit::Collapse { side, col: dock };
     let (one, two) = if collapsed {
@@ -2692,10 +2749,10 @@ fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed:
         (Icon::DockChevronRight, Icon::DockChevronsRight)
     };
     let a = R::new(head.x + 5.0 * px, head.y, 16.0 * px, head.h);
-    out.icon(a, one, DOCK_CHEVRON, th.icon_disabled);
+    out.icon(a, one, DOCK_CHEVRON, mark);
     out.hit(a, hit);
     let b = R::new(head.right() - 22.0 * px, head.y, 22.0 * px, head.h);
-    out.icon(b, two, DOCK_CHEVRON, th.icon_disabled);
+    out.icon(b, two, DOCK_CHEVRON, mark);
     out.hit(b, Hit::Collapse { side, col: strip_col });
 }
 
@@ -2710,11 +2767,11 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     let menu = R::new(row.x + 16.0 * px - 8.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
     if ui.work.app {
         // the tablet app's (measured, 2.5 px a unit): three bars 18 x 2.5 px, 7.5 px apart, the
-        // disabled icons' grey, the middle one's centre 26 px in and 27.75 px down the row
+        // headers' marks' grey, the middle one's centre 26 px in and 27.75 px down the row
         let (cx, cy) = (row.x + TAB_MENU_MARK[0], row.y + TAB_MENU_MARK[1]);
         let [_, _, w, h, gap] = TAB_MENU_MARK;
         for k in [-1.0, 0.0, 1.0] {
-            out.rect(R::new(cx - w / 2.0, cy + k * gap - h / 2.0, w, h), th.icon_disabled);
+            out.rect(R::new(cx - w / 2.0, cy + k * gap - h / 2.0, w, h), th.tablet_mark);
         }
     } else {
         out.icon(menu, Icon::Menu, 11.0, th.icon);
@@ -2868,10 +2925,10 @@ fn tablet_strip(out: &mut Out, ui: &Ui, side: Side, c: u8, col: &Column, r: R, t
     let open = !col.collapsed;
     let k = TABLET_STRIP_CHEVRON;
     let one = R::new(r.x, head.y, px(2.0 * k), head.h);
-    out.icon(one, if open { Icon::DockChevronRight } else { Icon::DockChevronLeft }, DOCK_CHEVRON, th.icon_disabled);
+    out.icon(one, if open { Icon::DockChevronRight } else { Icon::DockChevronLeft }, DOCK_CHEVRON, th.tablet_mark);
     out.hit(one, Hit::Collapse { side, col: c });
     let two = R::new(r.right() - px(2.0 * k), head.y, px(2.0 * k), head.h);
-    out.icon(two, Icon::DockChevronsRight, DOCK_CHEVRON, th.icon_disabled);
+    out.icon(two, Icon::DockChevronsRight, DOCK_CHEVRON, th.tablet_mark);
     out.hit(two, Hit::Fold { side, col: c });
     if open {
         let h = (r.bottom() - head.bottom()).max(0.0);

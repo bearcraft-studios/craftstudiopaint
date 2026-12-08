@@ -6201,6 +6201,135 @@ fn the_tablet_apps_logo_menu_is_the_measured_list() {
 }
 
 #[test]
+fn the_tablet_apps_menus_have_the_measured_rim_separators_foot_and_shadow() {
+    // measured on the tablet (portrait, 2.5 px a unit): the logo menu's panel in a one-pixel #383838
+    // rim (x 5 and 850, y 155 and 954); its separators one pixel of #727272 from 87 to 847 px, the
+    // first's 101 px under the panel's top; 5.5 px from the last line to the panel's foot (the File,
+    // Edit and Layer menus alike); a soft shadow darkening the white canvas beside the panel by
+    // 26/255 for 2 px, then less to nothing 18 px out, and under it the same 4 px lower
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.click(Hit::MenuTitle(LOGO_MENU));
+    let px = |p: f32| p / 2.5;
+    let near = |got: f32, want_px: f32| (got * 2.5 - want_px).abs() < 0.01;
+    let items = build::menu_items(&r.ui, &r.e, LOGO_MENU);
+    let first = r.rect(Hit::MenuItem(0, None));
+    let last = r.rect(Hit::MenuItem(items.len() as u8 - 1, None));
+    let shapes = r.frame().shapes;
+    let rects: Vec<(usize, R, u32)> = shapes
+        .iter()
+        .enumerate()
+        .filter_map(|(k, s)| match s {
+            Shape::Rect { x, y, w, h, colour, .. } => Some((k, R::new(*x, *y, *w, *h), *colour)),
+            _ => None,
+        })
+        .collect();
+    let bar = theme::opaque(theme::DARK.bar);
+    let (at, panel) = rects
+        .iter()
+        .find(|(_, b, c)| *c == bar && (b.x - (first.x - 1.0)).abs() < 1e-3 && (b.y - (first.y - 1.0)).abs() < 1e-3)
+        .map(|(k, b, _)| (*k, *b))
+        .expect("the panel");
+    assert!(near(panel.x, 5.0) && near(panel.w, 846.0), "{panel:?}");
+    // the rim: four one-pixel lines on the panel's edges
+    let rim = theme::opaque(theme::DARK.menu_rim);
+    let rims: Vec<R> = rects.iter().filter(|(k, _, c)| *k > at && *c == rim).map(|(_, b, _)| *b).take(4).collect();
+    assert_eq!(rims.len(), 4, "{rims:?}");
+    assert!(rims.iter().all(|b| near(b.w.min(b.h), 1.0)), "{rims:?}");
+    assert!(rims.iter().any(|b| near(b.x - panel.x, 0.0) && near(b.w, 1.0)), "the left rim at x 5");
+    assert!(rims.iter().any(|b| near(panel.right() - b.x, 1.0) && near(b.w, 1.0)), "the right rim at x 850");
+    assert!(rims.iter().any(|b| near(panel.bottom() - b.y, 1.0) && near(b.h, 1.0)), "the foot's rim");
+    // the separators
+    let separator = theme::opaque(theme::DARK.separator);
+    let lines: Vec<R> = rects
+        .iter()
+        .filter(|(k, b, c)| *k > at && *c == separator && b.y > panel.y && b.bottom() < panel.bottom())
+        .map(|(_, b, _)| *b)
+        .collect();
+    assert_eq!(lines.len(), items.iter().filter(|it| it.separator).count(), "{lines:?}");
+    for b in &lines {
+        assert!(near(b.h, 1.0) && near(b.x, 87.0) && near(b.right(), 848.0), "{b:?}");
+    }
+    assert!(near(lines[0].y - panel.y, 101.0), "{:?}", lines[0]);
+    // the foot
+    assert!(near(panel.bottom() - last.bottom(), 5.5), "{panel:?} {last:?}");
+    // the shadow, laid over white as drawn
+    let shade: Vec<(R, f32)> = rects
+        .iter()
+        .filter(|(k, b, c)| {
+            *k < at
+                && c & 0xFF_FFFF == 0
+                && c >> 24 < 0x20
+                && b.x < panel.x
+                && b.right() > panel.right()
+                && b.y < panel.y
+        })
+        .map(|(_, b, c)| (*b, (c >> 24) as f32 / 255.0))
+        .collect();
+    let on_white = |x: f32, y: f32| {
+        let v = shade.iter().filter(|(b, _)| b.contains(x, y)).fold(255.0, |v, (_, a)| v * (1.0 - a));
+        v.round() as i32
+    };
+    let beside = [229, 229, 232, 233, 236, 240, 242, 245, 248, 249, 251, 252, 253, 254, 254, 254, 254, 255];
+    let mid = (panel.x + panel.w / 2.0, panel.y + panel.h / 2.0);
+    for (d, want) in beside.iter().enumerate() {
+        let out = px(d as f32 + 0.5);
+        assert!((on_white(panel.right() + out, mid.1) - want).abs() <= 1, "beside, {} px out", d + 1);
+        assert!((on_white(panel.x - out, mid.1) - want).abs() <= 1, "left, {} px out", d + 1);
+        assert!((on_white(mid.0, panel.bottom() + px(4.0) + out) - want).abs() <= 1, "under, {} px", d + 5);
+    }
+    for d in 0..4 {
+        assert!((on_white(mid.0, panel.bottom() + px(d as f32 + 0.5)) - 229).abs() <= 1, "under, {} px", d + 1);
+    }
+    // the desktop's menus keep their own rim and hard shadow
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.click(Hit::MenuTitle(0));
+    let shapes = d.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour == 0x4000_0000)));
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour == 0x0400_0000)));
+}
+
+#[test]
+fn the_tablet_apps_header_marks_are_the_measured_grey() {
+    // measured on the tablet (2.5 px a unit): the columns' chevrons ("<<", ">>"), the right strip's
+    // "<" and ">>" and the palettes' menu marks all #747474; its greyed command buttons (undo, redo)
+    // #6D6D6D, the greyed icons' grey kept
+    let mut r = Rig::tablet(640.0, 984.8);
+    let shapes = r.frame().shapes;
+    let chevron = |i: &Icon| {
+        matches!(i, Icon::DockChevronLeft | Icon::DockChevronRight | Icon::DockChevronsLeft | Icon::DockChevronsRight)
+    };
+    let marks: Vec<u32> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { icon, colour, .. } if chevron(icon) => Some(*colour & 0xFF_FFFF),
+            _ => None,
+        })
+        .collect();
+    assert!(marks.len() >= 5, "{marks:?}");
+    assert!(marks.iter().all(|c| *c == 0x747474), "{marks:x?}");
+    let bars = shapes
+        .iter()
+        .filter(|s| {
+            matches!(s, Shape::Rect { w, h, colour, .. }
+            if *colour & 0xFF_FFFF == 0x747474 && (w * 2.5 - 18.0).abs() < 0.01 && (h * 2.5 - 2.5).abs() < 0.01)
+        })
+        .count();
+    assert!(bars >= 3 && bars % 3 == 0, "{bars}");
+    assert_eq!(theme::DARK.icon_disabled, 0x6E6E6E);
+    // the desktop's chevrons keep the greyed icons' grey
+    let mut d = Rig::new(LayoutKind::Desktop);
+    let shapes = d.frame().shapes;
+    let marks: Vec<u32> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { icon, colour, .. } if chevron(icon) => Some(*colour & 0xFF_FFFF),
+            _ => None,
+        })
+        .collect();
+    assert!(!marks.is_empty() && marks.iter().all(|c| *c == theme::DARK.icon_disabled), "{marks:x?}");
+}
+
+#[test]
 fn the_tablet_apps_lines_are_a_device_pixel() {
     // measured on the tablet (portrait, 2.5 px a unit): a line at x 0, the tool palette 1 to 100 px,
     // a line at 101, the tool group's bar 102 to 136, a line at 137, the tool slider strip 138 to
@@ -6371,7 +6500,7 @@ fn the_tablet_apps_column_headers_have_a_one_pixel_line_and_a_light_menu_mark() 
     assert!((line.h * 2.5 - 1.0).abs() < 1e-3, "{line:?}");
     let mut bars: Vec<R> = rects
         .iter()
-        .filter(|(b, c)| *c == theme::opaque(theme::DARK.icon_disabled) && b.right() < column.right())
+        .filter(|(b, c)| *c == theme::opaque(theme::DARK.tablet_mark) && b.right() < column.right())
         .map(|(b, _)| *b)
         .collect();
     bars.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -6612,6 +6741,43 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
     // the reference's 122 px (the rest is our faces' own width)
     let w = 139.0 * dialog::TABLET_TEXT / layout::TEXT;
     assert!((w / 122.0 - 1.0).abs() < 0.04, "{w}");
+    // the file name's and preset's rows (measured from the dialog's top and edges, rims included):
+    // the name's box 223 to 285 px down, 238 px in to 1261; the preset's 373 to 435, 238 to 1085, its
+    // buttons 1100 to 1161 and (greyed: flat #535353, no rim) 1175 to 1236; the unit's 1438 to 1562
+    let dialog = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Outline { x, y, w, h, width, .. } if (*width - dialog::TABLET_FRAME).abs() < 1e-3 => {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .expect("the dialog's frame");
+    let near = |got: f32, want_px: f32| (got * 2.5 - want_px).abs() < 0.01;
+    let spans = |b: &R| ((b.x - dialog.x) * 2.5, (b.right() - dialog.x) * 2.5, (b.y - dialog.y) * 2.5, b.h * 2.5);
+    assert!(near(name.x - dialog.x, 238.0) && near(name.right() - dialog.x, 1262.0), "{:?}", spans(&name));
+    assert!(near(name.y - dialog.y, 223.0) && near(name.h, 63.0), "{:?}", spans(&name));
+    let mut row: Vec<R> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Outline { x, y, w, h, colour, .. }
+                if *colour & 0xFF_FFFF == 0x979797 && near(*y - dialog.y, 373.0) =>
+            {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .collect();
+    row.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let got: Vec<(f32, f32, f32, f32)> = row.iter().map(spans).collect();
+    assert_eq!(row.len(), 3, "the preset, its save button and the unit: {got:?}");
+    for (b, (from, to)) in row.iter().zip([(238.0, 1086.0), (1100.0, 1162.0), (1438.0, 1563.0)]) {
+        assert!(near(b.x - dialog.x, from) && near(b.right() - dialog.x, to) && near(b.h, 63.0), "{got:?}");
+    }
+    let greyed = rects.iter().find(|(b, c)| *c == 0x535353 && near(b.y - dialog.y, 373.0)).map(|(b, _)| *b);
+    let greyed = greyed.expect("the greyed delete button");
+    assert!(near(greyed.x - dialog.x, 1175.0) && near(greyed.w, 62.0) && near(greyed.h, 63.0), "{:?}", spans(&greyed));
+    assert_eq!(rim(&greyed), None);
     // the desktop's keep their rims and words
     let mut d = Rig::new(LayoutKind::Desktop);
     d.ui.dialog = Some(Dialog::new_canvas("x", None));

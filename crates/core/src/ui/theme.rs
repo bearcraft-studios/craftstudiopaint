@@ -85,6 +85,12 @@ pub struct Theme {
     /// round the fields on its darker blocks.
     pub tablet_rim: u32,
     pub tablet_block_rim: u32,
+    /// The tablet app's marks on its headers: the columns' and the strip's chevrons and the palettes'
+    /// menu marks (measured a shade lighter than its greyed icons).
+    pub tablet_mark: u32,
+    /// The tablet app's greyed button's face, drawn with no rim (measured on its New dialog's preset
+    /// row).
+    pub tablet_greyed: u32,
 }
 
 /// The dark theme (the default).
@@ -135,6 +141,8 @@ pub const DARK: Theme = Theme {
     button_rim: 0x8A8A8A,
     tablet_rim: 0x979797,
     tablet_block_rim: 0x888888,
+    tablet_mark: 0x747474,
+    tablet_greyed: 0x535353,
 };
 
 /// The light theme.
@@ -187,6 +195,9 @@ pub const LIGHT: Theme = Theme {
     // not measured in the light theme: its buttons' rim
     tablet_rim: 0xB8B8B8,
     tablet_block_rim: 0xB8B8B8,
+    // not measured in the light theme: its greyed icons' grey and its headers' grey
+    tablet_mark: 0xAAAAAA,
+    tablet_greyed: 0xE0E0E0,
 };
 
 impl ThemeKind {

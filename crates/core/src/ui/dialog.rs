@@ -3056,20 +3056,53 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     // OK and Cancel
     button(out, head(862.0 - short, 52.0, 120.0, 37.0), "OK", Action::DialogOk, true);
     button(out, head(862.0 - short, 97.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
+    // the file name's box, the preset's, its two buttons and the unit's list (the tablet's as measured:
+    // see [`TABLET_NEW_NAME`])
+    let [name_r, preset_r, save_r, delete_r, unit_r] = if tablet {
+        let p = super::layout::DEVICE_LINE;
+        let row = |[top, left, before]: [f32; 3]| {
+            R::new(r.x + left * p, r.y + top * p, r.w - (left + before) * p, TABLET_NEW_BOX * p)
+        };
+        let from_right = |before: f32, w: f32| {
+            R::new(r.right() - before * p, r.y + TABLET_NEW_PRESET[0] * p, w * p, TABLET_NEW_BOX * p)
+        };
+        let [save, delete, across] = TABLET_NEW_PRESET_BUTTONS;
+        let [unit, unit_w] = TABLET_NEW_UNIT;
+        [
+            row(TABLET_NEW_NAME),
+            row(TABLET_NEW_PRESET),
+            from_right(save, across),
+            from_right(delete, across),
+            from_right(unit, unit_w),
+        ]
+    } else {
+        [
+            at(142.0, 136.0, 660.0 - short, 36.0),
+            at(142.0, 226.0, 555.0 - short, 37.0),
+            at(705.0 - short, 226.0, 37.0, 37.0),
+            at(752.0 - short, 226.0, 37.0, 37.0),
+            at(908.0 - short, 226.0, 75.0, 37.0),
+        ]
+    };
     // the file's name
     label(out, 127.0, 154.0, "File name:", true);
-    value_box(out, at(142.0, 136.0, 660.0 - short, 36.0), n.name.clone(), Some(FieldId::DialogName), th.field);
+    value_box(out, name_r, n.name.clone(), Some(FieldId::DialogName), th.field);
     // the preset and the unit (not built: greyed)
     label(out, 127.0, 245.0, "Preset:", true);
-    dropdown(out, at(142.0, 226.0, 555.0 - short, 37.0), "Custom", None, th.field);
-    for (k, icon) in [Icon::DownloadTray, Icon::Delete].iter().enumerate() {
-        let b = at(705.0 + 47.0 * k as f32 - short, 226.0, 37.0, 37.0);
-        out.rect(b, th.field);
-        out.outline(b, rim_of(th.field), rim, 0.0);
-        out.icon(b, *icon, 14.0, if k == 0 { th.icon } else { th.icon_disabled });
+    dropdown(out, preset_r, "Custom", None, th.field);
+    out.rect(save_r, th.field);
+    out.outline(save_r, rim_of(th.field), rim, 0.0);
+    out.icon(save_r, Icon::DownloadTray, 14.0, th.icon);
+    // (the greyed delete button: the tablet's a flat face with no rim, measured)
+    if tablet {
+        out.rect(delete_r, th.tablet_greyed);
+    } else {
+        out.rect(delete_r, th.field);
+        out.outline(delete_r, rim_of(th.field), rim, 0.0);
     }
+    out.icon(delete_r, Icon::Delete, 14.0, th.icon_disabled);
     label(out, 900.0 - short, 245.0, "Unit:", true);
-    dropdown(out, at(908.0 - short, 226.0, 75.0, 37.0), "px", None, th.field);
+    dropdown(out, unit_r, "px", None, th.field);
     // the canvas block on its darker panel (the tablet's: its own measured top and foot, as far in
     // from either side)
     let block = if tablet {
@@ -3182,6 +3215,17 @@ const TABLET_KINDS_CHEVRON: f32 = 11.6;
 const TABLET_NEW_BLOCK: (f32, f32) = (179.2, 668.8);
 const TABLET_NEW_BLOCK_IN: f32 = 15.2;
 const TABLET_NEW_TIMELAPSE: (f32, f32) = (676.8, 20.0);
+/// The tablet app's New dialog's file name and preset rows (measured in px, 2.5 a unit, from the
+/// dialog's top and its left or right edge, rims included): every box 63 px tall; the file name's
+/// from 223 px down, the preset row's from 373; the file name's box and the preset's from 238 px
+/// in, ending 338 and 514 px before the dialog's right; the preset's two buttons 62 px across from
+/// 500 and 425 px before the right (the second greyed); the unit's list 125 px across from 162 px
+/// before the right.
+pub const TABLET_NEW_BOX: f32 = 63.0;
+pub const TABLET_NEW_NAME: [f32; 3] = [223.0, 238.0, 338.0];
+pub const TABLET_NEW_PRESET: [f32; 3] = [373.0, 238.0, 514.0];
+pub const TABLET_NEW_PRESET_BUTTONS: [f32; 3] = [500.0, 425.0, 62.0];
+pub const TABLET_NEW_UNIT: [f32; 2] = [162.0, 125.0];
 
 /// The Preferences dialog's pages, as its list names them (measured; the last, a tablet
 /// controller's page, left out).
