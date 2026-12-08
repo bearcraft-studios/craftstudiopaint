@@ -8,7 +8,7 @@
 //! radial, line-width, border, mono, transform, gradient-map, points, editing-vector,
 //! curve-ruler, figure-ruler, mask-link, flatten, frames, frame-object, frame-dialog, perspective,
 //! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer,
-//! tooltip-edge, colour-settings-ink-stepper; any of them
+//! tooltip-edge, colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
@@ -415,6 +415,31 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         }
         "tablet" => {
             act(Action::Layout(LayoutKind::Tablet));
+            return;
+        }
+        // Simple Mode with its layer settings card, its colour card's sliders (HSV or RGB) or its
+        // question before Studio Mode
+        "simple-layer" | "simple-hsv" | "simple-rgb" | "simple-ask" => {
+            use craftstudiopaint_core::ui::Hit;
+            act(Action::SimpleMode(true));
+            match scene {
+                "simple-layer" => {
+                    let layer = session.with_editor(|e| e.layer());
+                    let at = session.with_ui(|ui, e, t| {
+                        ui.frame(e, t);
+                        ui.hit_centre(Hit::LayerRow(layer))
+                    });
+                    if let Some((x, y)) = at {
+                        mouse(x, y, x, y);
+                    }
+                }
+                "simple-ask" => act(Action::SimpleSwitch),
+                _ => {
+                    act(Action::SimpleColour(0));
+                    act(Action::SimpleColourTab(1));
+                    act(Action::SimpleRgb(scene == "simple-rgb"));
+                }
+            }
             return;
         }
         "selection-pen" => {

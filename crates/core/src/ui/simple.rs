@@ -5,7 +5,7 @@
 //! the window; the numbers here count from the window's own edges).
 
 use super::draw::{Align, Out, R};
-use super::hits::{Action, Hit, SliderId};
+use super::hits::{Action, Hit, ScrollId, SliderId};
 use super::icons::Icon;
 use super::menus::Item;
 use super::{Editor, Ui, images, palettes};
@@ -81,7 +81,6 @@ const SLIDER_PAD: f32 = 18.0;
 const TRACK_TO_BOX: f32 = 17.0;
 pub const VALUE_BOX: (f32, f32) = (58.0, 17.0);
 const KNOB: f32 = 22.0;
-const BOX_H: f32 = 16.0;
 /// The mode switch button: a disc this wide, its middle this far from the left and bottom edges.
 pub const SWITCH: f32 = 50.0;
 pub const SWITCH_IN: f32 = 37.0;
@@ -184,7 +183,7 @@ pub fn menu() -> Vec<(&'static str, Option<Action>, bool)> {
         ("Create animation", None, true),
         ("Canvas setting", None, true),
         ("Preferences", Some(Action::Preferences), false),
-        ("Switch to Studio Mode", Some(Action::SimpleMode(false)), false),
+        ("Switch to Studio Mode", Some(Action::SimpleSwitch), false),
         ("Help", None, true),
     ]
 }
@@ -256,6 +255,8 @@ pub enum Card {
     Layer,
     /// The start sheet: a new canvas from the presets, or another drawing.
     Start,
+    /// The question before Studio Mode comes back.
+    SwitchAsk,
 }
 
 /// The tool bar: as tall as the window leaves room for under the top row, within the measured
@@ -426,7 +427,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
     out.round(s, SWITCH_RIM, s.h / 2.0);
     out.round(s.inset(1.6), SWITCH_FILL, s.h / 2.0 - 1.6);
     out.icon(s, Icon::Swap, 24.0, SWITCH_RIM);
-    out.hit(s, Hit::Act(Action::SimpleMode(false)));
+    out.hit(s, Hit::Act(Action::SimpleSwitch));
 
     match ui.card {
         Card::None => {}
@@ -434,6 +435,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
         Card::Colour => colour_card(out, ui, e, a),
         Card::Layer => layer_card(out, ui, e, a),
         Card::Start => start_sheet(out, ui, a),
+        Card::SwitchAsk => switch_ask(out, ui, a),
     }
 }
 
@@ -733,12 +735,12 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
         }
         out.hit(R::new(x, label.y - 8.0, TAB_W, line - label.y + 8.0), Hit::Act(Action::SimpleColourTab(i as u8)));
     }
-    let foot = TILES_BOTTOM.min(card.h - TILES_TO_FOOT);
-    let body = R::new(card.x + TABS_LEFT, card.y + SET_HEAD.0, TAB_W * 2.0, foot + 2.0 - SET_HEAD.0);
     if ui.simple_colour_tab == 1 {
-        colour_sliders(out, ui, e, body);
+        colour_sliders(out, ui, e, card);
         return;
     }
+    let foot = TILES_BOTTOM.min(card.h - TILES_TO_FOOT);
+    let body = R::new(card.x + TABS_LEFT, card.y + SET_HEAD.0, TAB_W * 2.0, foot + 2.0 - SET_HEAD.0);
     // the colour set: its header, then its tiles eight to a row (they scroll under the header)
     let colours = e.colours();
     let Some(set) = colours.sets.get(colours.current) else { return };
@@ -761,28 +763,108 @@ fn colour_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     out.unclip();
 }
 
-/// The colour card's slider tab: red, green and blue.
-fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, body: R) {
-    let c = e.colour();
-    let rows = [
-        ("R", c.r, images::RED_TRACK, SliderId::Red),
-        ("G", c.g, images::GREEN_TRACK, SliderId::Green),
-        ("B", c.b, images::BLUE_TRACK, SliderId::Blue),
-    ];
-    for (i, (letter, value, id, slider)) in rows.into_iter().enumerate() {
-        let y = body.y + 24.0 + 56.0 * i as f32;
-        out.text(R::new(body.x + 4.0, y - 10.0, 20.0, 20.0), letter, 12.0, ICON, Align::Left);
-        let track = R::new(body.x + 28.0, y - 6.0, body.w - 80.0, 12.0);
-        let key = (u64::from(c.rgb_hex()) << 16) | (ui.hue as u64);
-        let v = ui.images.want(id, track.w, track.h, ui.density, key, 0.0);
-        out.image(track, id, v);
-        let kx = track.x + track.w * value.clamp(0.0, 1.0);
-        out.disc(kx, y, KNOB / 2.0, 0xFFFFFF);
-        out.hit(R::new(track.x, y - KNOB / 2.0, track.w, KNOB), Hit::Slider(slider));
-        let b = R::new(track.right() + 10.0, y - BOX_H / 2.0, 40.0, BOX_H);
-        out.round(b, BOX, b.h / 2.0);
-        out.text(b, format!("{}", (value * 255.0).round()), 11.0, 0xFFFFFF, Align::Centre);
+/// The colour card's slider tab (from the card's top left; measured with the hue's row showing,
+/// the rows under it a slider bar's height and padding apart): the HSV / RGB toggle's pills (the
+/// first's left, their top, width, height and the gap between); each row's name (left, middle
+/// line), track (left, right, middle line, height, its rim), knob (size, and how far in from the
+/// track's ends its middle stops) and value box (left, width, height, middle line), each row this
+/// far under the one before; colours.
+pub const TOGGLE: (f32, f32, f32, f32, f32) = (9.0, 322.4, 171.0, 28.0, 8.0);
+const ROW_NAME: (f32, f32) = (20.2, 390.6);
+pub const ROW_TRACK: (f32, f32, f32) = (9.4, 287.0, 410.0);
+const ROW_TRACK_H: f32 = 7.2;
+const ROW_TRACK_RIM: f32 = 1.2;
+pub const ROW_KNOB: (f32, f32) = (16.8, 8.4);
+pub const ROW_BOX: (f32, f32, f32, f32) = (306.0, 52.0, 28.0, 405.1);
+pub const ROW_STEP: f32 = 56.0;
+const TOGGLE_OFF: u32 = 0x525252;
+const TOGGLE_OFF_WORDS: u32 = 0xD6D6D6;
+const TOGGLE_ON_FILL: u32 = 0x212121;
+const TRACK_RIM: u32 = 0xE0E0E0;
+
+/// One row of the colour card's slider tab: its name, its track's picture, its slider, where its
+/// knob sits (0 to 1), the knob's colour and the number shown.
+pub type SliderRow = (&'static str, u64, SliderId, f32, u32, f32);
+
+/// The slider tab's rows for colour `c` (with the hue `hue` kept while it is grey): red, green and
+/// blue (0 to 255), or hue (0 to 360), saturation and value (0 to 100).
+pub fn slider_rows(rgb: bool, c: Rgba, hue: f32) -> [SliderRow; 3] {
+    let now = c.rgb_hex();
+    if rgb {
+        let row = |name, id, s, v: f32| (name, id, s, v, now, (v * 255.0).round());
+        return [
+            row("Red", images::RED_TRACK, SliderId::Red, c.r),
+            row("Green", images::GREEN_TRACK, SliderId::Green, c.g),
+            row("Blue", images::BLUE_TRACK, SliderId::Blue, c.b),
+        ];
     }
+    let (_, s, v) = c.to_hsv();
+    let pure = Rgba::from_hsv(hue, 1.0, 1.0, 1.0).rgb_hex();
+    [
+        ("Hue", images::HUE_TRACK, SliderId::Hue, hue / 360.0, pure, hue.round() % 360.0),
+        ("Saturation", images::SATURATION_TRACK, SliderId::Saturation, s, now, (s * 100.0).round()),
+        ("Value", images::VALUE_TRACK, SliderId::Value, v, now, (v * 100.0).round()),
+    ]
+}
+
+/// The slider tab's room under the tabs' line in `card` (it scrolls when the card is too short
+/// for it) and how tall what is in it is.
+pub fn sliders_view(card: R) -> (R, f32) {
+    let top = TABS_LINE + 1.0;
+    let view = R::new(card.x, card.y + top, card.w, (card.h - top - TILES_TO_FOOT).max(0.0));
+    let last = ROW_BOX.3 + ROW_STEP * 2.0 + ROW_BOX.2 / 2.0;
+    (view, last + TILES_TO_FOOT - top)
+}
+
+/// The colour card's slider tab: the HSV / RGB toggle, then a row for each slider.
+fn colour_sliders(out: &mut Out, ui: &mut Ui, e: &Editor, card: R) {
+    let (view, content) = sliders_view(card);
+    let id = ScrollId::SimpleSliders;
+    ui.extents.insert(id, (content, view.h));
+    let off = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, (content - view.h).max(0.0));
+    ui.scroll.insert(id, off);
+    out.hit(view, Hit::Scroll(id));
+    out.clip(view);
+    let top = card.y - off;
+    // the toggle: the chosen kind outlined in blue, the other grey
+    let (x0, ty, tw, th, gap) = TOGGLE;
+    for (i, (name, rgb)) in [("HSV", false), ("RGB", true)].into_iter().enumerate() {
+        let r = R::new(card.x + x0 + (tw + gap) * i as f32, top + ty, tw, th);
+        let on = ui.simple_rgb == rgb;
+        if on {
+            out.round(r, TOGGLE_ON_FILL, th / 2.0);
+            out.outline(r, BLUE, 2.0, th / 2.0);
+        } else {
+            out.round(r, TOGGLE_OFF, th / 2.0);
+        }
+        out.text(r, name, 12.0, if on { BLUE } else { TOGGLE_OFF_WORDS }, Align::Centre);
+        out.hit(r, Hit::Act(Action::SimpleRgb(rgb)));
+    }
+    // the rows: a name over a rimmed track, its knob, its number in a box at the right
+    let c = e.colour();
+    let key = (u64::from(c.rgb_hex()) << 16) | (ui.hue as u64);
+    let (tl, tr, tm) = ROW_TRACK;
+    let (knob, stop) = ROW_KNOB;
+    let (bx, bw, bh, bm) = ROW_BOX;
+    for (i, (name, picture, slider, at, fill, shown)) in slider_rows(ui.simple_rgb, c, ui.hue).into_iter().enumerate() {
+        let y = top + ROW_STEP * i as f32;
+        out.text(R::new(card.x + ROW_NAME.0, y + ROW_NAME.1 - 10.0, 200.0, 20.0), name, 14.0, 0xFFFFFF, Align::Left);
+        let cy = y + tm;
+        let track = R::new(card.x + tl, cy - ROW_TRACK_H / 2.0, tr - tl, ROW_TRACK_H);
+        out.round(track, TRACK_RIM, ROW_TRACK_H / 2.0);
+        let inner = track.inset(ROW_TRACK_RIM);
+        let v = ui.images.want(picture, inner.w, inner.h, ui.density, key, 0.0);
+        out.image(inner, picture, v);
+        let span = R::new(track.x + stop, cy - bh / 2.0, track.w - stop * 2.0, bh);
+        let kx = span.x + span.w * at.clamp(0.0, 1.0);
+        out.disc(kx, cy, knob / 2.0, TRACK_RIM);
+        out.disc(kx, cy, knob / 2.0 - 1.0, fill);
+        out.hit(span, Hit::Slider(slider));
+        let b = R::new(card.x + bx, y + bm - bh / 2.0, bw, bh);
+        out.round(b, TOGGLE_OFF, bh / 2.0);
+        out.text(b, format!("{shown:.0}"), 15.0, 0xFFFFFF, Align::Centre);
+    }
+    out.unclip();
 }
 
 /// The start sheet (from its top left; it sits in the window's middle): its size and fill; the
@@ -937,25 +1019,95 @@ fn start_sheet(out: &mut Out, ui: &Ui, a: R) {
     }
 }
 
-/// The layer settings card (beside the layer strip, its top at the chosen layer's thumbnail): its
-/// width, the gap to the strip, the inner padding, each row's height, the opacity track's width.
-pub const LAYER_CARD_W: f32 = 264.0;
-const LAYER_CARD_GAP: f32 = 8.0;
-const LAYER_CARD_PAD: f32 = 10.0;
-pub const LAYER_CARD_ROW: f32 = 44.0;
-const LAYER_CARD_TRACK: f32 = 120.0;
+/// The layer settings card (left of the layer strip, centred on the chosen layer's thumbnail and
+/// pointing at it; measured in a landscape window, from its top left): its width, its gap to the
+/// strip, its height (the most: what doesn't fit scrolls), its corners, the point's reach, the
+/// room kept to the window's edges; the name's middle line, its size, the pencil's gap and size;
+/// the blending mode's pill (left, top, width, height) and its corners; the opacity slider's
+/// middle line, its track (left, right, height: the knob's middle stops half the height in from
+/// the ends) and its value box (left, width, height); the action rows' first middle line and
+/// step, their icons' middle and words' left; the room under the last row.
+pub const LAYER_CARD_W: f32 = 353.6;
+const LAYER_CARD_GAP: f32 = 11.6;
+pub const LAYER_CARD_H: f32 = 315.2;
+const LAYER_CARD_RADIUS: f32 = 8.0;
+pub const LAYER_CARD_POINT: f32 = 9.6;
+const LAYER_CARD_MARGIN: f32 = 8.0;
+const LAYER_NAME: (f32, f32, f32, f32) = (38.6, 17.0, 8.0, 14.0);
+pub const LAYER_PILL: (f32, f32, f32, f32) = (39.2, 74.0, 275.8, 25.0);
+const LAYER_PILL_RADIUS: f32 = 9.0;
+pub const LAYER_SLIDER: f32 = 125.0;
+pub const LAYER_TRACK: (f32, f32, f32) = (48.0, 248.0, 10.0);
+pub const LAYER_VALUE: (f32, f32, f32) = (261.8, 53.2, 16.8);
+pub const LAYER_ROW: (f32, f32) = (175.0, 36.3);
+const LAYER_ROW_X: (f32, f32) = (55.2, 74.2);
+const LAYER_CARD_FOOT: f32 = 12.0;
+/// Its colours: the card, the pill and value box, the pencil; the opacity track's checker (8 by 5
+/// cells) and the grey it fades into from none at the left to full at the right; a greyed row.
+const LAYER_CARD_FILL: u32 = 0x212121;
+const LAYER_GREY: u32 = 0x525252;
+const PENCIL: u32 = 0xE0E0E0;
+const FADE_CELLS: (f32, f32, u32, u32) = (8.0, 5.0, 0xFAFAFA, 0xDCDCDC);
+const FADE_INTO: u32 = 0x717171;
+const ROW_GREYED: u32 = 0x6A6A6A;
 
-/// The layer settings card's rows, top to bottom.
-pub const LAYER_ROWS: [&str; 6] =
-    ["Name", "Blending mode", "Opacity", "Show layer", "Clip to layer below", "Lock transparency"];
+/// One of the layer settings card's action rows: its icon, its words, what a press on it does
+/// (none: greyed) and whether what it sets is on (shown blue).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardRow {
+    pub icon: Icon,
+    pub words: &'static str,
+    pub hit: Option<Hit>,
+    pub on: bool,
+}
+
+/// The layer settings card's action rows for the chosen layer, top to bottom: shown or hidden,
+/// cleared, deleted (greyed where the layer can't go), clipped to the layer below, its
+/// transparent pixels locked (measured: the first four, more under them).
+pub fn layer_rows(e: &Editor) -> Vec<CardRow> {
+    let id = e.layer();
+    let Some(layer) = e.document().layer(id) else { return Vec::new() };
+    let deletable = layers::layer_panel(e).buttons.iter().any(|b| b.action == LayerAction::Delete && b.enabled);
+    let row = |icon, words, hit: Hit, on| CardRow { icon, words, hit: Some(hit), on };
+    vec![
+        row(Icon::Eye, if layer.visible { "Hide Layer" } else { "Show Layer" }, Hit::LayerEye(id), false),
+        row(Icon::Clear, "Clear Layer", Hit::Act(Action::Clear), false),
+        CardRow {
+            hit: deletable.then_some(Hit::Act(Action::Layer(LayerAction::Delete))),
+            ..row(Icon::Delete, "Delete Layer", Hit::Block, false)
+        },
+        row(Icon::Clip, "Clip to Layer Below", Hit::Act(Action::Layer(LayerAction::Clip)), layer.clip),
+        row(
+            Icon::LockAlpha,
+            "Lock Transparent Pixels",
+            Hit::Act(Action::Layer(LayerAction::LockAlpha)),
+            layer.lock_alpha,
+        ),
+    ]
+}
 
 /// The layer settings card's place, for the chosen layer's thumbnail `thumb` in window `a`: left
-/// of the strip, as tall as its rows, kept inside the window.
+/// of the strip, centred on the thumbnail's middle (kept inside the window), as tall as the
+/// window lets it be up to the measured height.
 pub fn layer_card_rect(a: R, thumb: R) -> R {
-    let h = LAYER_CARD_PAD * 2.0 + LAYER_CARD_ROW * LAYER_ROWS.len() as f32;
+    let h = LAYER_CARD_H.min(a.h - LAYER_CARD_MARGIN * 2.0).max(0.0);
     let x = a.right() - LAYERS_W - LAYER_CARD_GAP - LAYER_CARD_W;
-    let y = thumb.y.min(a.bottom() - h - 8.0).max(a.y + LAYERS_TOP);
+    let mid = thumb.y + thumb.h / 2.0;
+    let y = (mid - h / 2.0).min(a.bottom() - LAYER_CARD_MARGIN - h).max(a.y + LAYER_CARD_MARGIN);
     R::new(x, y, LAYER_CARD_W, h)
+}
+
+/// How tall the layer settings card's content is with `rows` action rows (it scrolls past the
+/// card's height).
+pub fn layer_card_content(rows: usize) -> f32 {
+    LAYER_ROW.0 + LAYER_ROW.1 * (rows as f32 - 0.5) + LAYER_CARD_FOOT
+}
+
+/// Where the layer settings card's opacity knob's middle sits for an opacity of `t` (0 to 1), from
+/// the card's left.
+pub fn layer_knob(t: f32) -> f32 {
+    let (l, r, h) = LAYER_TRACK;
+    l + h / 2.0 + (r - l - h) * t.clamp(0.0, 1.0)
 }
 
 /// Layer `id`'s thumbnail in the strip (the strip's top while it is folded or the layer is in a
@@ -967,75 +1119,205 @@ pub fn thumb_rect(ui: &Ui, e: &Editor, a: R, id: u64) -> R {
     R::new(strip.x + LAYERS_PAD, y, LAYER_BOX, LAYER_BOX)
 }
 
-fn layer_card(out: &mut Out, ui: &Ui, e: &Editor, a: R) {
+fn layer_card(out: &mut Out, ui: &mut Ui, e: &Editor, a: R) {
     let chosen = e.layer();
     let Some(layer) = e.document().layer(chosen) else { return };
     out.hit(a, Hit::Act(Action::SimpleCloseCard));
-    let card = layer_card_rect(a, thumb_rect(ui, e, a, chosen));
-    out.rect_a(card, CARD_FILL, 12.0);
+    let thumb = thumb_rect(ui, e, a, chosen);
+    let card = layer_card_rect(a, thumb);
+    // a soft shadow, the card and its point at the thumbnail
+    for k in 1..=4 {
+        let k = k as f32 * 1.2;
+        out.rect_a(card.inset(-k), 0x0E00_0000, LAYER_CARD_RADIUS + k);
+    }
+    out.round(card, LAYER_CARD_FILL, LAYER_CARD_RADIUS);
+    let py = (thumb.y + thumb.h / 2.0)
+        .clamp(card.y + LAYER_CARD_RADIUS + LAYER_CARD_POINT, card.bottom() - LAYER_CARD_RADIUS - LAYER_CARD_POINT);
+    let steps = (LAYER_CARD_POINT * 2.0).ceil() as usize;
+    for k in 0..steps {
+        let dx = k as f32 * 0.5;
+        out.vline(card.right() - 0.5 + dx, py - (LAYER_CARD_POINT - dx), py + (LAYER_CARD_POINT - dx), LAYER_CARD_FILL);
+    }
     out.hit(card, Hit::Block);
-    let panel = layers::layer_panel(e);
-    let row = |i: usize| {
-        R::new(
-            card.x + LAYER_CARD_PAD,
-            card.y + LAYER_CARD_PAD + LAYER_CARD_ROW * i as f32,
-            card.w - LAYER_CARD_PAD * 2.0,
-            LAYER_CARD_ROW,
-        )
-    };
-    let label = |out: &mut Out, r: R, text: &str| {
-        out.text(R::new(r.x + 4.0, r.y, 110.0, r.h), text, 11.0, 0x9E9E9E, Align::Left);
-    };
-    let value = |r: R| R::new(r.x + 110.0, r.y + 7.0, r.w - 110.0, r.h - 14.0);
-    // the name: pressed, it can be typed afresh
-    let r = row(0);
-    out.text(R::new(r.x + 4.0, r.y, r.w - 34.0, r.h), layer.name.clone(), 13.0, 0xFFFFFF, Align::Left);
-    out.icon(R::new(r.right() - 28.0, r.y, 28.0, r.h), Icon::PenEdit, 16.0, ICON);
-    out.hit(r, Hit::Act(Action::LayerName));
-    out.hline(r.x, r.right(), r.bottom(), 0x3A3A3A);
+    // what is in it scrolls under its edges
+    let rows = layer_rows(e);
+    let content = layer_card_content(rows.len());
+    let id = ScrollId::SimpleLayer;
+    ui.extents.insert(id, (content, card.h));
+    let off = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, (content - card.h).max(0.0));
+    ui.scroll.insert(id, off);
+    out.hit(card, Hit::Scroll(id));
+    out.clip(card);
+    let top = card.y - off;
+    // the name and its pencil, centred: pressed, the name can be typed afresh
+    let (mid, size, gap, pencil) = LAYER_NAME;
+    let words = super::build::text_width(&layer.name, size).min(card.w - 80.0);
+    let left = card.x + (card.w - words - gap - pencil) / 2.0;
+    out.text(R::new(left, top + mid - 14.0, words + 2.0, 28.0), layer.name.clone(), size, 0xFFFFFF, Align::Left);
+    out.icon(R::new(left + words + gap, top + mid - pencil / 2.0, pencil, pencil), Icon::PenEdit, pencil, PENCIL);
+    out.hit(R::new(card.x, top + mid - 18.0, card.w, 36.0), Hit::Act(Action::LayerName));
     // the blending mode: its list
-    let r = row(1);
-    label(out, r, LAYER_ROWS[1]);
-    let v = value(r);
-    out.round(v, SET_FILL, 6.0);
+    let panel = layers::layer_panel(e);
+    let (px, py, pw, ph) = LAYER_PILL;
+    let pill = R::new(card.x + px, top + py, pw, ph);
+    out.round(pill, LAYER_GREY, LAYER_PILL_RADIUS);
     let mode = panel.modes.get(panel.mode as usize).cloned().unwrap_or_default();
-    out.text(R::new(v.x + 8.0, v.y, v.w - 28.0, v.h), mode, 11.0, 0xFFFFFF, Align::Left);
-    out.icon(R::new(v.right() - 20.0, v.y, 18.0, v.h), Icon::ChevronDown, 12.0, ICON);
-    out.hit(v, Hit::Choice(super::hits::ChoiceId::LayerBlend));
-    // the opacity: a track and its number
-    let r = row(2);
-    label(out, r, LAYER_ROWS[2]);
-    let cy = r.y + r.h / 2.0;
-    let t = R::new(r.x + 110.0, cy - KNOB / 2.0, LAYER_CARD_TRACK - 10.0, KNOB);
-    let bar = R::new(t.x, cy - 3.0, t.w, 6.0);
-    out.clip(bar);
-    out.checker(bar, 3.0, 0x969696, 0x737373);
+    out.text(pill, mode, 14.0, 0xFFFFFF, Align::Centre);
+    out.hit(pill, Hit::Choice(super::hits::ChoiceId::LayerBlend));
+    // the opacity: a checker fading into grey, the knob, the number
+    let cy = top + LAYER_SLIDER;
+    let (tl, tr, th) = LAYER_TRACK;
+    let track = R::new(card.x + tl, cy - th / 2.0, tr - tl, th);
+    fade_track(out, track);
+    let t = (panel.opacity / 100.0).clamp(0.0, 1.0);
+    out.disc(card.x + layer_knob(t), cy, KNOB / 2.0, 0xFFFFFF);
+    out.hit(R::new(track.x + th / 2.0, cy - KNOB / 2.0, track.w - th, KNOB), Hit::Slider(SliderId::LayerOpacity));
+    let (vx, vw, vh) = LAYER_VALUE;
+    let b = R::new(card.x + vx, cy - vh / 2.0, vw, vh);
+    out.round(b, LAYER_GREY, vh / 2.0);
+    out.text(b, format!("{:.0}", panel.opacity), 15.0, 0xFFFFFF, Align::Centre);
+    // the action rows: an icon, then words
+    let (first, step) = LAYER_ROW;
+    let (icon_x, words_x) = LAYER_ROW_X;
+    for (i, row) in rows.into_iter().enumerate() {
+        let mid = top + first + step * i as f32;
+        let rgb = match (&row.hit, row.on) {
+            (None, _) => ROW_GREYED,
+            (_, true) => BLUE,
+            _ => 0xFFFFFF,
+        };
+        out.icon(R::new(card.x + icon_x - 10.0, mid - 10.0, 20.0, 20.0), row.icon, 15.0, rgb);
+        out.text(
+            R::new(card.x + words_x, mid - 12.0, card.w - words_x - 12.0, 24.0),
+            row.words,
+            14.0,
+            rgb,
+            Align::Left,
+        );
+        if let Some(hit) = row.hit {
+            out.hit(R::new(card.x, mid - step / 2.0, card.w, step), hit);
+        }
+    }
     out.unclip();
-    out.disc(t.x + t.w * (panel.opacity / 100.0).clamp(0.0, 1.0), cy, KNOB / 2.0 - 2.0, 0xFFFFFF);
-    out.hit(t, Hit::Slider(SliderId::LayerOpacity));
-    let b = R::new(r.right() - 40.0, cy - BOX_H / 2.0, 40.0, BOX_H);
-    out.round(b, BOX, b.h / 2.0);
-    out.text(b, format!("{:.0}", panel.opacity), 11.0, 0xFFFFFF, Align::Centre);
-    // shown or hidden, clipped to the layer below, its transparent pixels locked: switches
-    let r = row(3);
-    out.icon(R::new(r.x, r.y, 24.0, r.h), Icon::Eye, 16.0, ICON);
-    switch(out, R::new(r.x + 26.0, r.y, r.w - 26.0, r.h), LAYER_ROWS[3], layer.visible);
-    out.hit(r, Hit::LayerEye(chosen));
-    for (i, label, on, act) in [
-        (4, LAYER_ROWS[4], layer.clip, LayerAction::Clip),
-        (5, LAYER_ROWS[5], layer.lock_alpha, LayerAction::LockAlpha),
-    ] {
-        let r = row(i);
-        switch(out, r, label, on);
-        out.hit(r, Hit::Act(Action::Layer(act)));
+}
+
+/// The layer opacity's track: a checker of 8 by 5 cells under a grey that runs from none where the
+/// knob's middle stops at the left to full where it stops at the right (the cells and the grey
+/// both start there), its ends round (measured).
+fn fade_track(out: &mut Out, track: R) {
+    let (cw, ch, light, dark) = FADE_CELLS;
+    let r = track.h / 2.0;
+    let inner = R::new(track.x + r, track.y, (track.w - track.h).max(0.0), track.h);
+    let mix = |cell: u32, t: f32| {
+        let c = |s: u32| {
+            let (a, b) = (((cell >> s) & 0xFF) as f32, ((FADE_INTO >> s) & 0xFF) as f32);
+            ((a + (b - a) * t.clamp(0.0, 1.0)).round() as u32) << s
+        };
+        c(16) | c(8) | c(0)
+    };
+    // the round ends: the cells' mean there
+    let mean = |t: f32| {
+        let (l, d) = (mix(light, t), mix(dark, t));
+        let c = |s: u32| ((((l >> s) & 0xFF) + ((d >> s) & 0xFF)) / 2) << s;
+        c(16) | c(8) | c(0)
+    };
+    out.disc(track.x + r, track.y + r, r, mean(0.0));
+    out.disc(track.right() - r, track.y + r, r, mean(1.0));
+    // the cells, in slices half a cell wide so the grey runs smoothly
+    let slice = cw / 2.0;
+    let slices = (inner.w / slice).ceil() as usize;
+    let rows = (track.h / ch).round().max(1.0) as usize;
+    for k in 0..slices {
+        let x = inner.x + slice * k as f32;
+        let w = slice.min(inner.right() - x);
+        let t = if inner.w > 0.0 { (x + w / 2.0 - inner.x) / inner.w } else { 0.0 };
+        let col = k / 2;
+        for j in 0..rows {
+            let cell = if (col + j).is_multiple_of(2) { light } else { dark };
+            out.rect(R::new(x, track.y + ch * j as f32, w, ch), mix(cell, t));
+        }
     }
 }
 
-/// A layer settings card's row: its label at the left, a switch at the right.
-fn switch(out: &mut Out, r: R, label: &str, on: bool) {
-    let cy = r.y + r.h / 2.0;
-    out.text(R::new(r.x + 4.0, r.y, r.w - 50.0, r.h), label, 11.0, 0x9E9E9E, Align::Left);
-    let sw = R::new(r.right() - 40.0, cy - 10.0, 40.0, 20.0);
-    out.round(sw, if on { BLUE } else { 0x5A5A5A }, 10.0);
-    out.disc(if on { sw.right() - 10.0 } else { sw.x + 10.0 }, cy, 8.0, 0xFFFFFF);
+/// The question before Studio Mode (from its top left; it stands in the window's middle over a
+/// dimmed screen): its size, corners and fill, the dimming; the words' left; the title's lines'
+/// middle lines, their size; the close mark's middle (in from the right) and size; the words'
+/// first middle line, their step and size; the two buttons' tops, their size and words' size;
+/// the "do not show again" row (in from each side, its middle line), its switch (size, the
+/// knob's size and its room inside the switch).
+pub const ASK: (f32, f32) = (360.0, 317.2);
+const ASK_RADIUS: f32 = 20.0;
+const ASK_FILL: u32 = 0x212121;
+const ASK_DIM: u32 = 0x6000_0000;
+const ASK_LEFT: f32 = 30.0;
+const ASK_TITLE: (f32, f32, f32) = (32.2, 18.8, 18.0);
+const ASK_CLOSE: (f32, f32, f32) = (38.2, 42.4, 12.8);
+const ASK_WORDS: (f32, f32, f32) = (87.5, 15.6, 13.0);
+pub const ASK_BUTTONS: (f32, f32, f32, f32) = (147.2, 207.6, 300.0, 46.0);
+const ASK_BUTTON_WORDS: f32 = 17.0;
+const ASK_BUTTON_GREY: u32 = 0x757575;
+pub const ASK_ROW: (f32, f32) = (40.0, 281.0);
+const ASK_SWITCH: (f32, f32, f32, f32) = (48.0, 23.6, 17.6, 3.2);
+const ASK_SWITCH_OFF: u32 = 0x9F9F9F;
+
+/// The question's title and words (ours), line by line.
+const ASK_TITLE_LINES: [&str; 2] = ["Would you like to change", "to Studio Mode?"];
+const ASK_LINES: [&str; 3] = [
+    "Studio Mode offers the full set of tools and",
+    "settings, and lets you edit layers whose",
+    "features Simple Mode leaves out.",
+];
+
+/// The question's place: in the window's middle.
+pub fn ask_rect(a: R) -> R {
+    a.centred(ASK.0, ASK.1)
+}
+
+fn switch_ask(out: &mut Out, ui: &Ui, a: R) {
+    // the screen dims; a press outside leaves the question up
+    out.rect_a(a, ASK_DIM, 0.0);
+    out.hit(a, Hit::Block);
+    let r = ask_rect(a);
+    out.round(r, ASK_FILL, ASK_RADIUS);
+    let (first, step, size) = ASK_TITLE;
+    for (i, line) in ASK_TITLE_LINES.iter().enumerate() {
+        let y = r.y + first + step * i as f32;
+        out.text(
+            R::new(r.x + ASK_LEFT, y - 14.0, r.w - ASK_LEFT * 2.0 - 30.0, 28.0),
+            *line,
+            size,
+            0xFFFFFF,
+            Align::Left,
+        );
+    }
+    let (inset, mid, cross) = ASK_CLOSE;
+    let close = R::new(r.right() - inset - 16.0, r.y + mid - 16.0, 32.0, 32.0);
+    out.icon(close, Icon::Close, cross, 0xE0E0E0);
+    out.hit(close, Hit::Act(Action::SimpleCloseCard));
+    let (first, step, size) = ASK_WORDS;
+    for (i, line) in ASK_LINES.iter().enumerate() {
+        let y = r.y + first + step * i as f32;
+        out.text(R::new(r.x + ASK_LEFT, y - 10.0, r.w - ASK_LEFT * 2.0, 20.0), *line, size, 0xFFFFFF, Align::Left);
+    }
+    let (switch_top, close_top, bw, bh) = ASK_BUTTONS;
+    for (top, fill, words, act) in [
+        (switch_top, BLUE, "Switch to Studio Mode", Action::SimpleMode(false)),
+        (close_top, ASK_BUTTON_GREY, "Close", Action::SimpleCloseCard),
+    ] {
+        let b = R::new(r.x + ASK_LEFT, r.y + top, bw, bh);
+        out.round(b, fill, bh / 2.0);
+        out.text(b, words, ASK_BUTTON_WORDS, 0xFFFFFF, Align::Centre);
+        out.hit(b, Hit::Act(act));
+    }
+    // do not show again: a switch at the row's right
+    let (side, mid) = ASK_ROW;
+    let row = R::new(r.x + side, r.y + mid - 18.0, r.w - side * 2.0, 36.0);
+    out.text(R::new(row.x, row.y, row.w - 60.0, row.h), "Do not show again", 14.0, 0xFFFFFF, Align::Left);
+    let (sw, sh, knob, room) = ASK_SWITCH;
+    let s = R::new(row.right() - sw, r.y + mid - sh / 2.0, sw, sh);
+    let on = ui.simple_never_ask;
+    out.round(s, if on { BLUE } else { ASK_SWITCH_OFF }, sh / 2.0);
+    let kx = if on { s.right() - room - knob / 2.0 } else { s.x + room + knob / 2.0 };
+    out.disc(kx, r.y + mid, knob / 2.0, if on { 0xFFFFFF } else { ASK_FILL });
+    out.hit(row, Hit::Act(Action::SimpleNeverAsk));
 }

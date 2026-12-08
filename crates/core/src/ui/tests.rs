@@ -5075,7 +5075,7 @@ fn simple_mode_lays_its_controls_out_as_measured() {
     assert!(close((opacity.x, opacity.right()), (347.5, 535.0)), "{opacity:?}");
     let boxes = (simple::value_box(r.ui.area, 0), simple::value_box(r.ui.area, 1));
     assert!(close((boxes.0.x, boxes.1.right()), (252.5, 610.0)) && close((boxes.0.w, boxes.0.h), simple::VALUE_BOX));
-    let switch = r.rect(Hit::Act(Action::SimpleMode(false)));
+    let switch = r.rect(Hit::Act(Action::SimpleSwitch));
     assert!(close(middle(switch), (37.0, 987.0)) && switch.w == 50.0, "{switch:?}");
     // the canvas fills the window under the controls
     let (c, a) = (r.ui.canvas_rect(), r.ui.area);
@@ -5136,10 +5136,12 @@ fn simple_modes_menus_hang_in_their_measured_panels() {
     assert!(close((first.right(), first.y), (button.right(), button.bottom() + 5.6 + 9.0)), "{first:?}");
     assert!(close((first.w, first.h), (simple::MENU_W, simple::MENU_ROW)));
     assert!(close((lines[1].y - first.y, lines[3].y - lines[2].y), (35.8, 35.8 + simple::MENU_SEP)));
-    // a line pressed does its own: the way back to Studio Mode
+    // a line pressed does its own: the way back to Studio Mode, asked about first
     let back = items.iter().position(|i| i.label == "Switch to Studio Mode").map(|i| i as u8);
     r.click(Hit::MenuItem(back.unwrap_or(0), None));
-    assert!(!r.ui.simple && r.ui.menu.is_none());
+    assert!(r.ui.simple && r.ui.menu.is_none() && r.ui.card == simple::Card::SwitchAsk);
+    r.click(Hit::Act(Action::SimpleMode(false)));
+    assert!(!r.ui.simple && r.ui.card == simple::Card::None);
     // the layer list button's menu: left of the strip, level with the button
     r.ui.set_simple(&mut r.e, true);
     r.frame();
@@ -5175,7 +5177,8 @@ fn switching_modes_keeps_the_document_and_the_tools() {
     assert_eq!(before(&r), was);
     // the tool bar shows the eraser chosen
     assert_eq!(r.ui.simple_tool, 1);
-    // back through the switch button
+    // back through the switch button and its question
+    r.click(Hit::Act(Action::SimpleSwitch));
     r.click(Hit::Act(Action::SimpleMode(false)));
     assert!(!r.ui.simple);
     assert_eq!(before(&r), was);
@@ -5265,6 +5268,7 @@ fn simple_modes_colour_card_rings_the_square_as_measured() {
     assert_eq!(r.e.colour().rgb_hex() & 0xFF_FFFF, r.e.colours().sets[r.e.colours().current].colours[0] & 0xFF_FFFF);
     // the slider tab: red, green and blue
     r.click(Hit::Act(Action::SimpleColourTab(1)));
+    r.click(Hit::Act(Action::SimpleRgb(true)));
     let red = r.rect(Hit::Slider(SliderId::Red));
     r.click_at(red.right() - 0.1, middle(red).1);
     assert!(r.e.colour().r > 0.99);
@@ -5285,10 +5289,10 @@ fn simple_modes_layer_settings_open_on_a_second_press_or_a_swipe() {
     assert_eq!((r.e.layer(), r.ui.card), (first, simple::Card::None));
     r.click(Hit::LayerRow(first));
     assert_eq!(r.ui.card, simple::Card::Layer);
-    // left of the strip (8 apart), its top at the thumbnail's
+    // left of the strip (11.6 apart), centred on the thumbnail
     let name = r.rect(Hit::Act(Action::LayerName));
     let card = simple::layer_card_rect(r.ui.area, thumb);
-    assert!(close((card.right(), card.y), (640.0 - simple::LAYERS_W - 8.0, thumb.y)), "{card:?}");
+    assert!(close((card.right(), middle(card).1), (640.0 - simple::LAYERS_W - 11.6, middle(thumb).1)), "{card:?}");
     assert!(card.contains(name.x, name.y));
     // its opacity, its blending mode's list, shown or hidden
     let o = r.rect(Hit::Slider(SliderId::LayerOpacity));
@@ -5326,10 +5330,204 @@ fn simple_modes_layer_settings_clip_and_lock_transparency() {
     assert_eq!(flags(&r), Some((true, false)));
     r.click(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
     assert_eq!(flags(&r), Some((true, true)));
-    // the card keeps its six rows inside the window
+    // the card keeps inside the window; its rows show what is on in blue
     let card = simple::layer_card_rect(r.ui.area, simple::thumb_rect(&r.ui, &r.e, r.ui.area, chosen));
-    assert!((card.h - (20.0 + simple::LAYER_CARD_ROW * 6.0)).abs() < 1e-3 && card.bottom() <= r.ui.area.bottom());
+    assert!(
+        (card.h - simple::LAYER_CARD_H).abs() < 1e-3 && card.y >= r.ui.area.y && card.bottom() <= r.ui.area.bottom()
+    );
     assert_eq!(r.ui.card, simple::Card::Layer);
+    let rows = simple::layer_rows(&r.e);
+    let on: Vec<&str> = rows.iter().filter(|row| row.on).map(|row| row.words).collect();
+    assert_eq!(on, ["Clip to Layer Below", "Lock Transparent Pixels"]);
+}
+
+/// The tablet's Simple Mode in landscape (2560 x 1600 px), as captured.
+fn simple_landscape_rig() -> Rig {
+    let mut r = simple_rig();
+    r.ui.set_window(&mut r.e, 2560.0, 1600.0, 2.5, [0.0, 100.0, 0.0, 0.0]);
+    r.frame();
+    r
+}
+
+#[test]
+fn simple_modes_layer_settings_card_is_laid_out_as_measured() {
+    let mut r = simple_landscape_rig();
+    let chosen = r.e.layer();
+    // one press on the chosen layer's thumbnail shows its settings, a second hides them
+    r.click(Hit::LayerRow(chosen));
+    assert_eq!(r.ui.card, simple::Card::Layer);
+    // units from the screen's top left: 353.6 x 315.2 from (584.4, 87.6), centred on the thumbnail
+    // (its middle at y 245.2) and pointing at it
+    let a = r.ui.area;
+    let thumb = simple::thumb_rect(&r.ui, &r.e, a, chosen);
+    let card = simple::layer_card_rect(a, thumb);
+    assert!(close((card.x, card.y), (584.4, 87.6)) && close((card.w, card.h), (353.6, 315.2)), "{card:?}");
+    assert!((middle(thumb).1 - 245.2).abs() < 0.1, "{thumb:?}");
+    // the blending mode's pill 275.8 x 25 from (623.6, 161.6); the opacity knob's middle runs to
+    // x 827.4 along y 212.6
+    let pill = r.rect(Hit::Choice(ChoiceId::LayerBlend));
+    assert!(close((pill.x, pill.y), (623.6, 161.6)) && close((pill.w, pill.h), (275.8, 25.0)), "{pill:?}");
+    let o = r.rect(Hit::Slider(SliderId::LayerOpacity));
+    assert!(close((o.x, o.right()), (637.4, 827.4)) && (middle(o).1 - 212.6).abs() < 0.1, "{o:?}");
+    assert!((card.x + simple::layer_knob(1.0) - 827.4).abs() < 0.1);
+    // the action rows: their middles 36.3 apart from y 262.6, across the card; Delete greyed (the
+    // only layer can't go)
+    let hide = r.rect(Hit::LayerEye(chosen));
+    let clear = r.rect(Hit::Act(Action::Clear));
+    let clip = r.rect(Hit::Act(Action::Layer(LayerAction::Clip)));
+    assert!(close((middle(hide).1, middle(clear).1), (262.6, 298.9)), "{hide:?} {clear:?}");
+    assert!(close((middle(clip).1, clip.x), (371.5, 584.4)) && (clip.w - 353.6).abs() < 0.1, "{clip:?}");
+    assert!(r.find(Hit::Act(Action::Layer(LayerAction::Delete))).is_none());
+    let rows = simple::layer_rows(&r.e);
+    let words: Vec<&str> = rows.iter().map(|row| row.words).collect();
+    assert_eq!(words[..4], ["Hide Layer", "Clear Layer", "Delete Layer", "Clip to Layer Below"]);
+    assert!(rows[2].hit.is_none() && rows.iter().all(|row| !row.on));
+    // its colours as captured: the card #212121, the pill and the value box #525252, the track's
+    // checker fading into grey (the dark cell 166 and the light 181 halfway, 129 and 134 near its end)
+    let f = r.frame();
+    let at = |x: f32, y: f32| draw::colour_at(&f.shapes, x, y, 0xFFFFFF);
+    assert_eq!(at(card.x + 10.0, card.y + 150.0), 0x212121);
+    assert_eq!(at(pill.x + 10.0, middle(pill).1), 0x525252);
+    assert_eq!(at(card.x + 261.8 + 4.0, 212.6), 0x525252);
+    let grey = |x: f32, y: f32| (at(x, y) & 0xFF) as i32;
+    for (x, top, bottom) in [(729.6, 166, 181), (793.6, 129, 134)] {
+        let (t, b) = (grey(x, 210.1), grey(x, 215.1));
+        assert!((t - top).abs() <= 4 && (b - bottom).abs() <= 4, "{x}: {t} {b}");
+    }
+    // a press on the thumbnail again hides the card; the name still says which layer
+    r.click(Hit::LayerRow(chosen));
+    assert_eq!(r.ui.card, simple::Card::None);
+}
+
+#[test]
+fn simple_modes_layer_settings_scroll_to_their_last_rows() {
+    let mut r = simple_rig();
+    let chosen = r.e.layer();
+    r.click(Hit::LayerRow(chosen));
+    let card = simple::layer_card_rect(r.ui.area, simple::thumb_rect(&r.ui, &r.e, r.ui.area, chosen));
+    let rows = simple::layer_rows(&r.e).len();
+    assert!(simple::layer_card_content(rows) > card.h);
+    // the last row shows cut by the card's foot
+    let lock = r.rect(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert!((lock.bottom() - card.bottom()).abs() < 1e-3 && lock.h < simple::LAYER_ROW.1, "{lock:?} {card:?}");
+    // a finger dragged up the card brings it in whole, 12 over the foot, without pressing a row
+    let (x, y) = middle(r.rect(Hit::Act(Action::Clear)));
+    let edits = r.e.edits();
+    r.drag((x, y), (x, y - 120.0));
+    assert!(r.e.edits() == edits && r.ui.card == simple::Card::Layer);
+    let lock = r.rect(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert!(close((lock.h, lock.bottom()), (simple::LAYER_ROW.1, card.bottom() - 12.0)), "{lock:?}");
+    r.click(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert_eq!(r.e.document().layer(chosen).map(|l| l.lock_alpha), Some(true));
+    // opened again, it starts at its top
+    r.click(Hit::LayerRow(chosen));
+    r.click(Hit::LayerRow(chosen));
+    let lock = r.rect(Hit::Act(Action::Layer(LayerAction::LockAlpha)));
+    assert!((lock.bottom() - card.bottom()).abs() < 1e-3, "{lock:?}");
+    // with a second layer, Delete takes the chosen one and the card goes with it
+    crate::layers::layer_action(&mut r.e, LayerAction::NewLayer);
+    let new = r.e.layer();
+    r.ui.card = simple::Card::Layer;
+    r.click(Hit::Act(Action::Layer(LayerAction::Delete)));
+    assert!(r.e.document().layer(new).is_none() && r.ui.card == simple::Card::None);
+}
+
+#[test]
+fn simple_modes_colour_sliders_are_hsv_or_rgb_as_measured() {
+    let mut r = simple_landscape_rig();
+    r.click(Hit::Act(Action::SimpleColour(0)));
+    r.click(Hit::Act(Action::SimpleColourTab(1)));
+    // HSV first: two pills 171 x 28 from (84, 444.4), 8 apart, the chosen one outlined in blue
+    let hsv = r.rect(Hit::Act(Action::SimpleRgb(false)));
+    let rgb = r.rect(Hit::Act(Action::SimpleRgb(true)));
+    assert!(close((hsv.x, hsv.y), (84.0, 444.4)) && close((hsv.w, hsv.h), (171.0, 28.0)), "{hsv:?}");
+    assert!(close((rgb.x, rgb.right()), (263.0, 434.0)), "{rgb:?}");
+    let f = r.frame();
+    let at = |x: f32, y: f32| draw::colour_at(&f.shapes, x, y, 0xFFFFFF);
+    assert_eq!((at(hsv.x + 1.0, middle(hsv).1), at(hsv.x + 30.0, middle(hsv).1)), (simple::BLUE, 0x212121));
+    assert_eq!(at(rgb.x + 30.0, middle(rgb).1), 0x525252);
+    // the hue's row: its knob's middle runs from x 92.8 to 353.6 along y 532, its number in a
+    // 52 x 28 box from (381, 513.1); the rows under it are under the card's foot
+    let hue = r.rect(Hit::Slider(SliderId::Hue));
+    assert!(close((hue.x, hue.right()), (92.8, 353.6)) && (middle(hue).1 - 532.0).abs() < 0.1, "{hue:?}");
+    assert_eq!(at(381.0 + 4.0, 513.1 + 14.0), 0x525252);
+    assert!(r.find(Hit::Slider(SliderId::Saturation)).is_none());
+    r.click_at(middle(hue).0, middle(hue).1);
+    assert!((r.ui.hue - 180.0).abs() < 1.0, "{}", r.ui.hue);
+    // RGB: red, green and blue in the same rows, 0 to 255
+    r.click(Hit::Act(Action::SimpleRgb(true)));
+    assert!(r.ui.simple_rgb);
+    let red = r.rect(Hit::Slider(SliderId::Red));
+    assert_eq!(red, hue);
+    r.click_at(red.right() - 0.01, middle(red).1);
+    assert_eq!(r.e.colour().rgb_hex(), 0xFF0000);
+    let rows = simple::slider_rows(true, r.e.colour(), r.ui.hue);
+    assert_eq!(rows.map(|row| (row.0, row.5)), [("Red", 255.0), ("Green", 0.0), ("Blue", 0.0)]);
+    // back to HSV: the tab scrolls up to its last rows; saturation at none makes the red white
+    r.click(Hit::Act(Action::SimpleRgb(false)));
+    let rows = simple::slider_rows(false, r.e.colour(), r.ui.hue);
+    assert_eq!(rows.map(|row| (row.0, row.5)), [("Hue", 0.0), ("Saturation", 100.0), ("Value", 100.0)]);
+    r.drag((200.0, 500.0), (200.0, 380.0));
+    let s = r.rect(Hit::Slider(SliderId::Saturation));
+    let v = r.rect(Hit::Slider(SliderId::Value));
+    assert!(close((v.y - s.y, s.x), (simple::ROW_STEP, 92.8)), "{s:?} {v:?}");
+    r.click_at(s.x + 0.01, middle(s).1);
+    assert_eq!(r.e.colour().rgb_hex(), 0xFFFFFF);
+    // in portrait the card is tall enough for all three rows
+    let mut r = simple_rig();
+    let card = simple::colour_card_rect(r.ui.area);
+    let (view, content) = simple::sliders_view(card);
+    assert!(content <= view.h, "{content} {view:?}");
+    r.click(Hit::Act(Action::SimpleColour(0)));
+    r.click(Hit::Act(Action::SimpleColourTab(1)));
+    assert!(r.find(Hit::Slider(SliderId::Value)).is_some());
+}
+
+#[test]
+fn simple_modes_way_to_studio_mode_asks_first_as_measured() {
+    let mut r = simple_rig();
+    r.click(Hit::Act(Action::SimpleSwitch));
+    assert!(r.ui.simple && r.ui.card == simple::Card::SwitchAsk);
+    // 360 x 317.2 in the window's middle; its buttons 300 x 46, 30 in, 147.2 and 207.6 down; the
+    // "do not show again" row 40 in from each side along 281
+    let a = r.ui.area;
+    let ask = simple::ask_rect(a);
+    assert!(close(middle(ask), middle(a)) && close((ask.w, ask.h), simple::ASK), "{ask:?}");
+    let go = r.rect(Hit::Act(Action::SimpleMode(false)));
+    let shut = r.rect(Hit::Act(Action::SimpleCloseCard));
+    assert!(close((go.x - ask.x, go.y - ask.y), (30.0, 147.2)) && close((go.w, go.h), (300.0, 46.0)), "{go:?}");
+    assert!(close((shut.x - ask.x, shut.y - ask.y), (30.0, 207.6)) && shut.w == go.w, "{shut:?}");
+    let never = r.rect(Hit::Act(Action::SimpleNeverAsk));
+    assert!(
+        close((never.x - ask.x, never.right() - ask.x), (40.0, 320.0))
+            && close(middle(never), (middle(never).0, ask.y + 281.0))
+    );
+    // the screen dims under it (white reads #9F9F9F); the box #212121, the buttons blue and grey,
+    // the switch off #9F9F9F
+    let f = r.frame();
+    let at = |x: f32, y: f32| draw::colour_at(&f.shapes, x, y, 0xFFFFFF);
+    assert_eq!(at(ask.x + 10.0, ask.y - 30.0), 0x9F9F9F);
+    assert_eq!(at(ask.x + 10.0, ask.y + 100.0), 0x212121);
+    assert_eq!((at(go.x + 30.0, middle(go).1), at(shut.x + 30.0, middle(shut).1)), (simple::BLUE, 0x757575));
+    assert_eq!(at(never.right() - 4.0, middle(never).1), 0x9F9F9F);
+    // a press beside it leaves it up; Close keeps Simple Mode
+    r.click_at(ask.x + 10.0, ask.y - 30.0);
+    assert_eq!(r.ui.card, simple::Card::SwitchAsk);
+    r.click(Hit::Act(Action::SimpleCloseCard));
+    assert!(r.ui.simple && r.ui.card == simple::Card::None && r.ui.simple_switch_asks);
+    // told not to show it again, then answered: the next time Simple Mode goes at once
+    r.click(Hit::Act(Action::SimpleSwitch));
+    r.click(Hit::Act(Action::SimpleNeverAsk));
+    assert!(r.ui.simple_never_ask && r.ui.simple_switch_asks);
+    let f = r.frame();
+    let on = |x: f32| draw::colour_at(&f.shapes, x, middle(never).1, 0xFFFFFF);
+    assert_eq!((on(never.right() - 44.0), on(never.right() - 12.0)), (simple::BLUE, 0xFFFFFF));
+    r.click(Hit::Act(Action::SimpleMode(false)));
+    assert!(!r.ui.simple && !r.ui.simple_switch_asks);
+    r.ui.set_simple(&mut r.e, true);
+    r.frame();
+    r.click(Hit::Act(Action::SimpleSwitch));
+    assert!(!r.ui.simple);
 }
 
 #[test]

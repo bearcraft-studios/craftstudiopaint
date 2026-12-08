@@ -651,6 +651,8 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("version".into(), json!(VERSION));
     m.insert("theme".into(), json!(if ui.theme == ThemeKind::Light { "light" } else { "dark" }));
     m.insert("simple".into(), json!(ui.simple));
+    m.insert("simpleSwitchAsks".into(), json!(ui.simple_switch_asks));
+    m.insert("simpleRgb".into(), json!(ui.simple_rgb));
     m.insert("layout".into(), json!(if ui.work.kind == LayoutKind::Tablet { "tablet" } else { "desktop" }));
     if ui.desktop {
         m.insert("touch".into(), json!(ui.size == InterfaceSize::Touch));
@@ -768,6 +770,12 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(s) = v.get("simple").and_then(Value::as_bool) {
         ui.simple = s;
+    }
+    if let Some(s) = v.get("simpleSwitchAsks").and_then(Value::as_bool) {
+        ui.simple_switch_asks = s;
+    }
+    if let Some(s) = v.get("simpleRgb").and_then(Value::as_bool) {
+        ui.simple_rgb = s;
     }
     let kind = match v.get("layout").and_then(Value::as_str) {
         Some("tablet") => LayoutKind::Tablet,
@@ -975,6 +983,9 @@ mod tests {
             e.set_prefs(p);
             ui.selection_launcher = false;
             ui.selection_border = false;
+            // Simple Mode told not to ask before Studio Mode, its colour sliders red, green and blue
+            ui.simple_switch_asks = false;
+            ui.simple_rgb = true;
         });
         s.keep_settings();
         let file = dir.join(FILE);
@@ -991,6 +1002,7 @@ mod tests {
             assert!(!ui.selection_launcher && ui.text_launcher);
             // View › Selection Border's tick kept
             assert!(!ui.selection_border);
+            assert!(!ui.simple_switch_asks && ui.simple_rgb);
             // the kept choice beats the touch screen's rule
             assert_eq!(ui.interface_size(), InterfaceSize::Mouse);
             assert_eq!(ui.scaling, Scaling::Large);
