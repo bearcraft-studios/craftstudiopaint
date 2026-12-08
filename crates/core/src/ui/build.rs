@@ -11,8 +11,8 @@ use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
 use super::{
-    APP_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, OVERFLOW_MENU, SAVE_MENU, SUB_MENU, Ui,
-    palettes,
+    APP_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, LOGO_MENU, OVERFLOW_MENU, SAVE_MENU,
+    SUB_MENU, Ui, bar_menu, palettes,
 };
 use crate::commands::Command;
 use crate::editor::Editor;
@@ -28,6 +28,15 @@ pub fn text_width(text: &str, size: f32) -> f32 {
 /// px, the words 16 to 18 px in).
 const TITLE_EDGES: [f32; 11] = [5.0, 63.0, 125.0, 219.0, 334.0, 408.0, 487.0, 557.0, 628.0, 726.0, 795.0];
 const TITLE_WORDS: f32 = 17.3 / 1.5;
+/// The tablet app's menu bar (measured, its units): the logo's box from 2 to 46 and the titles' boxes
+/// edge to edge after it to 544.8 (lit: the logo 5 to 114 px, File 115 to 204, Edit 205 to 301,
+/// Layer 615 to 734; the others' edges 22 px before their words), each title's words 8.8 in from its
+/// box's left, as big as the menus' lines (capitals 24 px), the logo's picture 41 px across.
+const TABLET_TITLE_EDGES: [f32; 12] = [2.0, 46.0, 82.0, 120.8, 168.0, 246.0, 294.0, 345.6, 391.6, 436.8, 502.4, 544.8];
+const TABLET_TITLE_WORDS: f32 = 8.8;
+const TABLET_LOGO: f32 = 24.0;
+/// The logo menu's panel (measured: 846 px across, rim to rim).
+const LOGO_MENU_WIDTH: f32 = 338.4;
 
 /// Select area by dragging's rectangle (measured).
 const AREA_RECT: u32 = 0x555555;
@@ -140,6 +149,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         }
         canvas_overlay(&mut out, ui, e, f.canvas, th);
         ruler_bars(&mut out, ui, e, f.canvas);
+        if f.edge.w > 0.0 {
+            out.rect(f.edge, th.splitter);
+        }
         for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
             for (i, (rect, split)) in list.iter().enumerate() {
                 let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
@@ -244,7 +256,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 let (shown, live) = ((*theme, *kind, *size, *scaling, *page), live.clone());
                 super::dialog::preferences(&mut out, r, shown, &live, th, Some(ui), field);
             }
-            _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field),
+            _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }
     }
     // a window drawing its own frame resizes from its edges (4 px, the corners 8 px) unless maximised
@@ -266,8 +278,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     }
     if ui.menu.is_some() || ui.popup.is_some() {
         out.hit(ui.area, Hit::Backdrop);
-        if ui.menu.is_some_and(|m| m.menu < SAVE_MENU) {
-            titles_hits(&mut out, f.menu_bar);
+        if ui.menu.is_some_and(|m| bar_menu(m.menu)) {
+            titles_hits(&mut out, ui, f.menu_bar);
         }
     }
     if let Some(m) = ui.menu
@@ -290,14 +302,16 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         let items = menu_items(ui, e, m.menu);
         // a menu bar's menu hangs from under its title's box, the others from under their button
         let look = menu_look(ui);
-        let top = if m.menu < SAVE_MENU { m.anchor.y + look.top } else { m.anchor.bottom() };
-        let panel = menu_panel(&mut out, ui, &items, m.anchor.x, top, None, th);
+        let top = if bar_menu(m.menu) { m.anchor.y + look.top } else { m.anchor.bottom() };
+        // measured: the logo menu as wide as its widest row, which isn't ours (the maker's plans)
+        let least = if m.menu == LOGO_MENU { LOGO_MENU_WIDTH } else { 0.0 };
+        let panel = menu_panel(&mut out, ui, &items, m.anchor.x, top, None, least, th);
         if let Some(s) = m.sub
             && let Some(item) = items.get(s as usize)
             && !item.sub.is_empty()
         {
             let y = item_top(&items, s as usize, &look) + panel.y;
-            menu_panel(&mut out, ui, &item.sub, panel.right() - 2.0, y - look.pad, Some(s), th);
+            menu_panel(&mut out, ui, &item.sub, panel.right() - 2.0, y - look.pad, Some(s), 0.0, th);
         }
     }
     if let Some((anchor, block)) = ui.text_list
@@ -401,6 +415,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         ],
         GROUP_MENU => group_menu(e),
         LAYER_MENU => layer_menu(ui, e),
+        LOGO_MENU => menus::logo_items(),
         SUB_MENU => sub_view_menu(ui),
         HISTORY_MENU => history_menu(e),
         COLOUR_SET_MENU => colour_set_menu(e),
@@ -824,16 +839,25 @@ fn tab_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R) {
 }
 
 /// The menu bar's titles' boxes (as measured, edge to edge).
-pub(super) fn title_boxes(bar: R) -> Vec<R> {
-    TITLE_EDGES
-        .iter()
-        .zip(TITLE_EDGES.iter().skip(1))
-        .map(|(a, b)| R::new(bar.x + a / 1.5, bar.y, (b - a) / 1.5, bar.h))
-        .collect()
+pub(super) fn title_boxes(bar: R, desktop: bool) -> Vec<R> {
+    let (edges, px): (&[f32], f32) = match TABLET_TITLE_EDGES.get(1..) {
+        Some(tablet) if !desktop => (tablet, 1.0),
+        _ => (TITLE_EDGES.as_slice(), 1.5),
+    };
+    edges.iter().zip(edges.iter().skip(1)).map(|(a, b)| R::new(bar.x + a / px, bar.y, (b - a) / px, bar.h)).collect()
 }
 
-fn titles_hits(out: &mut Out, bar: R) {
-    for (i, r) in title_boxes(bar).into_iter().enumerate() {
+/// The tablet app's logo at the menu bar's left: its box (it opens [`menus::logo_items`]).
+pub(super) fn logo_box(bar: R) -> R {
+    let [from, to, ..] = TABLET_TITLE_EDGES;
+    R::new(bar.x + from, bar.y, to - from, bar.h)
+}
+
+fn titles_hits(out: &mut Out, ui: &Ui, bar: R) {
+    if !ui.desktop {
+        out.hit(logo_box(bar), Hit::MenuTitle(LOGO_MENU));
+    }
+    for (i, r) in title_boxes(bar, ui.desktop).into_iter().enumerate() {
         out.hit(r, Hit::MenuTitle(i as u8));
     }
 }
@@ -879,12 +903,22 @@ fn title_bar(out: &mut Out, ui: &Ui, e: &Editor, bar: R, th: &Theme) {
 fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
     out.rect(bar, th.bar);
     out.hit(bar, Hit::Block);
-    for (i, (r, title)) in title_boxes(bar).into_iter().zip(menus::TITLES).enumerate() {
-        let open = ui.menu.is_some_and(|m| m.menu == i as u8);
-        if open || ui.hover == Some(Hit::MenuTitle(i as u8)) {
+    let lit = |out: &mut Out, r: R, menu: u8| {
+        let open = ui.menu.is_some_and(|m| m.menu == menu);
+        if open || ui.hover == Some(Hit::MenuTitle(menu)) {
             let (y, h) = menu_look(ui).title_lit;
             out.rect(R::new(r.x, r.y + y, r.w, h), if open { th.chosen } else { th.hover });
         }
+    };
+    if !ui.desktop {
+        let logo = logo_box(bar);
+        lit(out, logo, LOGO_MENU);
+        out.icon(logo, Icon::AppLaunch, TABLET_LOGO, th.icon);
+        out.hit(logo, Hit::MenuTitle(LOGO_MENU));
+    }
+    let (words, size) = if ui.desktop { (TITLE_WORDS, title_text()) } else { (TABLET_TITLE_WORDS, TABLET_MENU.text) };
+    for (i, (r, title)) in title_boxes(bar, ui.desktop).into_iter().zip(menus::TITLES).enumerate() {
+        lit(out, r, i as u8);
         // measured: the words 1 px lower than the bar's middle puts them in the built-in face; the
         // system's face, set lower in its line, 1 px higher and 1 px further left
         let (dx, dy) = if craftstudiopaint_engine::text::interface_face_is_built_in() {
@@ -893,9 +927,9 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
             (-1.0 / 1.5, -1.0 / 1.5)
         };
         out.text(
-            R::new(r.x + TITLE_WORDS + dx, r.y + dy, r.w - TITLE_WORDS, r.h),
+            R::new(r.x + words + dx, r.y + dy, r.w - words, r.h),
             if ui.desktop { title.to_owned() } else { menus::tablet_words(title) },
-            title_text(),
+            size,
             th.text,
             Align::Left,
         );
@@ -910,7 +944,8 @@ fn item_top(items: &[Item], i: usize, look: &MenuLook) -> f32 {
 
 /// A menu's panel hanging from (x, y), kept inside the window; `parent` is the line of the menu
 /// it opens from (a submenu). Returns its rectangle.
-fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Option<u8>, th: &Theme) -> R {
+#[allow(clippy::too_many_arguments)]
+fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Option<u8>, least: f32, th: &Theme) -> R {
     let look = menu_look(ui);
     let keys_of = |it: &Item| if look.keys { it.keys } else { "" };
     let width = items
@@ -920,7 +955,7 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
             let keys = if keys.is_empty() { 0.0 } else { menu_text_width() * text_width(keys, look.text) + KEYS_GAP };
             look.label_x + menu_text_width() * text_width(&it.label, look.text) + keys + look.right
         })
-        .fold(0.0f32, f32::max);
+        .fold(least, f32::max);
     let item = look.item;
     let height = item_top(items, items.len(), &look) + look.pad;
     let a = ui.area;
@@ -1271,13 +1306,15 @@ fn command_groups(desktop: bool) -> [&'static [CommandButton]; 8] {
 }
 
 /// The command bar laid out: each shown button's group, place in it and rectangle, the separators'
-/// lines, and on the tablet the chevron holding the groups that didn't fit (from `hidden`).
+/// lines, and on the tablet the chevron holding the buttons that didn't fit (from group `hidden`'s
+/// button `cut`).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CommandLayout {
     pub buttons: Vec<(usize, usize, R)>,
     pub separators: Vec<f32>,
     pub overflow: Option<R>,
     pub hidden: usize,
+    pub cut: usize,
 }
 
 impl CommandButton {
@@ -1293,8 +1330,10 @@ fn command_width(b: &CommandButton, m: &layout::Metrics, button: f32) -> f32 {
 }
 
 /// Lays the command bar out (measured on the tablet: every button 42 units while all fit; else 28,
-/// the groups that fit before a 24 unit chevron at the bar's right end, the separator after the last
-/// group shown while it clears the chevron; the desktop's bar keeps its buttons and clips them).
+/// the buttons that fit before a 24 unit chevron at the bar's right end, a group's first ones
+/// staying without the rest (with the layer palette open: New and Open of the file group), the
+/// separator after the last whole group shown while it clears the chevron; the desktop's bar keeps
+/// its buttons and clips them).
 pub(crate) fn command_layout(ui: &Ui, bar: R) -> CommandLayout {
     let m = ui.work.metrics();
     let groups = command_groups(ui.desktop);
@@ -1302,29 +1341,46 @@ pub(crate) fn command_layout(ui: &Ui, bar: R) -> CommandLayout {
         groups.iter().take(n).map(|g| g.iter().map(|b| command_width(b, &m, button)).sum::<f32>()).sum::<f32>()
             + n.saturating_sub(1) as f32 * m.command_gap
     };
-    let (button, shown, overflow) = if ui.desktop || span(m.command_button, groups.len()) <= bar.w {
-        (m.command_button, groups.len(), None)
+    let (button, overflow) = if ui.desktop || span(m.command_button, groups.len()) <= bar.w {
+        (m.command_button, None)
     } else if span(layout::NARROW_COMMAND, groups.len()) <= bar.w {
-        (layout::NARROW_COMMAND, groups.len(), None)
+        (layout::NARROW_COMMAND, None)
     } else {
         let chevron = R::new(bar.right() - layout::OVERFLOW_BUTTON, bar.y, layout::OVERFLOW_BUTTON, bar.h);
-        let fit = (1..groups.len()).rev().find(|&n| span(layout::NARROW_COMMAND, n) <= chevron.x - bar.x).unwrap_or(0);
-        (layout::NARROW_COMMAND, fit, Some(chevron))
+        (layout::NARROW_COMMAND, Some(chevron))
     };
-    let mut out = CommandLayout { buttons: Vec::new(), separators: Vec::new(), overflow, hidden: shown };
+    // the first button that doesn't fit before the chevron
+    let (mut hidden, mut cut) = (groups.len(), 0);
+    if let Some(c) = overflow {
+        let mut x = bar.x;
+        'fit: for (g, group) in groups.iter().enumerate() {
+            if g > 0 {
+                x += m.command_gap;
+            }
+            for (i, b) in group.iter().enumerate() {
+                x += command_width(b, &m, button);
+                if x > c.x {
+                    (hidden, cut) = (g, i);
+                    break 'fit;
+                }
+            }
+        }
+    }
+    let mut out = CommandLayout { buttons: Vec::new(), separators: Vec::new(), overflow, hidden, cut };
     let mut x = bar.x;
     for (g, group) in groups.iter().enumerate() {
         if g > 0 {
             let line = x + m.command_gap / 2.0 - 0.5;
-            if g < shown || overflow.is_some_and(|c| g == shown && line + 1.0 <= c.x) {
+            let starts = g < hidden || (g == hidden && cut > 0);
+            if starts || overflow.is_some_and(|c| g == hidden && line + 1.0 <= c.x) {
                 out.separators.push(line);
             }
             x += m.command_gap;
         }
-        if g >= shown {
-            break;
-        }
         for (i, b) in group.iter().enumerate() {
+            if g > hidden || (g == hidden && i >= cut) {
+                return out;
+            }
             let w = command_width(b, &m, button);
             out.buttons.push((g, i, R::new(x, bar.y, w, bar.h)));
             x += w;
@@ -1406,7 +1462,12 @@ fn command_overflow(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, anchor: R, 
     let f = ui.layout_frame();
     let l = command_layout(ui, f.command_bar);
     let groups = command_groups(ui.desktop);
-    let rest = groups.get(l.hidden..).unwrap_or(&[]);
+    let rest: Vec<&[CommandButton]> = groups
+        .iter()
+        .enumerate()
+        .skip(l.hidden)
+        .map(|(g, group)| if g == l.hidden { group.get(l.cut..).unwrap_or(&[]) } else { *group })
+        .collect();
     let n = rest.iter().map(|g| g.len()).sum::<usize>();
     if n == 0 {
         return;
@@ -2833,7 +2894,7 @@ mod tests {
 
     #[test]
     fn titles_follow_one_another_edge_to_edge() {
-        let b = title_boxes(R::new(0.0, 0.0, 1000.0, 24.0));
+        let b = title_boxes(R::new(0.0, 0.0, 1000.0, 24.0), true);
         assert_eq!(b.len(), 10);
         // measured at 150 %: the first box from 5 px, the last to 795 px
         assert!((b[0].x * 1.5 - 5.0).abs() < 1e-3 && (b[9].right() * 1.5 - 795.0).abs() < 1e-3);
@@ -2849,7 +2910,7 @@ mod tests {
     fn titles_stand_where_measured() {
         // where each title's words start at 150 % (px), measured: within 4 px
         let measured = [23.0, 81.0, 142.0, 235.0, 352.0, 426.0, 503.0, 575.0, 644.0, 744.0];
-        let b = title_boxes(R::new(0.0, 0.0, 1707.0, 24.0));
+        let b = title_boxes(R::new(0.0, 0.0, 1707.0, 24.0), true);
         for ((r, title), want) in b.iter().zip(menus::TITLES).zip(measured) {
             let words = (r.x + TITLE_WORDS) * 1.5;
             assert!((words - want).abs() <= 2.0, "{title}: {words} px, measured {want}");

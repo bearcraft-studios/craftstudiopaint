@@ -61,8 +61,6 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolEyedropper, "Eyedropper", None, ToolMode::Eyedropper, false),
 ];
 
-/// The room a separator line between the tool palette's groups takes, units (measured 2 px).
-const SLOT_SEPARATOR: f32 = 4.0 / 3.0;
 /// The line inside the chosen tool's square (measured `#222222`).
 const CHOSEN_LINE: u32 = 0x222222;
 
@@ -325,7 +323,7 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let m = ui.work.metrics();
     let (slot_h, square_s) = (m.slot, m.slot_square);
     let gaps = m.slot_gaps;
-    let content: f32 = SLOTS.iter().map(|s| slot_h + if s.group_end { SLOT_SEPARATOR } else { 0.0 }).sum::<f32>()
+    let content: f32 = SLOTS.iter().map(|s| slot_h + if s.group_end { m.slot_separator } else { 0.0 }).sum::<f32>()
         + gaps.iter().sum::<f32>()
         + 60.0;
     let offset = scroll_list(out, ui, ScrollId::Tools, r, content, th);
@@ -365,10 +363,12 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         if s.group_end {
             y += gaps.get(separators).copied().unwrap_or(0.0);
             separators += 1;
-            // measured: 2 px tall, from 7 px in
-            let x0 = cx + px - m.slot_line / 2.0;
-            out.rect(R::new(x0, y, m.slot_line, SLOT_SEPARATOR), TOOL_LINE);
-            y += SLOT_SEPARATOR;
+            // measured: 2 px tall, from 7 px in; on the tablet from 10 px, half a pixel right of
+            // the middle
+            let nudge = if ui.desktop { px } else { 0.2 };
+            let x0 = cx + nudge - m.slot_line / 2.0;
+            out.rect(R::new(x0, y, m.slot_line, m.slot_separator), TOOL_LINE);
+            y += m.slot_separator;
         }
     }
     y += gaps.get(3).copied().unwrap_or(0.0);
@@ -2347,6 +2347,9 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(body, th.chosen_row);
         }
         layer_row_lines(out, rr, th);
+        if !ui.desktop {
+            layer_handle(out, rr);
+        }
         let eye = R::new(rr.x, rr.y, LAYER_EYE, rr.h);
         let target = R::new(rr.x + LAYER_EYE + LIST_LINE, rr.y, LAYER_TARGET, rr.h);
         // a palette colour fills the eye's and the editing mark's columns, their marks dark on it
@@ -2515,20 +2518,18 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                     .filter_map(|(on, i)| on.then_some(i))
                     .collect()
             });
+            // the tablet app's: left of its drag handle (ours, not measured)
+            let handle = if ui.desktop { 0.0 } else { LAYER_HANDLE_FROM };
             for (k, icon) in marks.iter().rev().enumerate() {
-                let cx = rr.right() - 40.0 / 3.0 - k as f32 * 18.0;
+                let cx = rr.right() - handle - 40.0 / 3.0 - k as f32 * 18.0;
                 out.icon(R::new(cx - 7.0, rr.y + 12.3 - 7.0, 14.0, 14.0), *icon, 13.0, th.icon);
             }
         }
         // measured: the text 58 px after the row's own part begins
         let tx = x + 34.7;
-        out.text(
-            R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0),
-            row.summary.clone(),
-            TEXT - 1.0,
-            text_colour,
-            Align::Left,
-        );
+        // measured on the tablet: its mode straight after the "%" ("100 %Normal")
+        let summary = if ui.desktop { row.summary.clone() } else { row.summary.replacen(" % ", " %", 1) };
+        out.text(R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0), summary, TEXT - 1.0, text_colour, Align::Left);
         out.text(
             R::new(tx, rr.y + 16.0, rr.right() - tx - 2.0, 16.0),
             row.name.clone(),
@@ -2573,6 +2574,9 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     }
     let rr = R::new(view.x, y, w, row_h - LIST_LINE);
     layer_row_lines(out, rr, th);
+    if !ui.desktop {
+        layer_handle(out, rr);
+    }
     let eye = R::new(rr.x, rr.y, LAYER_EYE, rr.h);
     if doc.paper.visible {
         out.icon(eye, Icon::Eye, 16.0, th.icon);
@@ -2607,6 +2611,18 @@ const LAYER_BODY: f32 = LAYER_EYE + LIST_LINE + LAYER_TARGET + LIST_LINE;
 /// The result's row while Convert to lines and tones is open (measured): lit, an empty box in
 /// the eye's column, the editing pen, an empty (checked) thumbnail and "100 % Normal" with no
 /// name under it.
+/// The tablet app's drag handle at a layer row's right (measured on the tablet, 2.5 px a unit: three
+/// `#222222` lines 16 px across and 3 px tall, 33, 40 and 48 px under the row's top, their right
+/// 17 px in from the row's).
+const LAYER_HANDLE: u32 = 0x222222;
+const LAYER_HANDLE_FROM: f32 = 33.0 / 2.5;
+
+fn layer_handle(out: &mut Out, rr: R) {
+    for top in [33.0, 40.0, 48.0] {
+        out.rect(R::new(rr.right() - LAYER_HANDLE_FROM, rr.y + top / 2.5, 16.0 / 2.5, 3.0 / 2.5), LAYER_HANDLE);
+    }
+}
+
 fn pending_row(out: &mut Out, rr: R, indent: f32, th: &Theme) {
     let body = R::new(rr.x + LAYER_BODY, rr.y, rr.w - LAYER_BODY, rr.h);
     out.rect(body, th.chosen_row);

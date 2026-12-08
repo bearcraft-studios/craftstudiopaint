@@ -123,10 +123,15 @@ fn recent_items(recent: &[(String, String)]) -> Vec<Item> {
 }
 
 /// The lines of menu `index` for the editor as it stands; `desktop` adds Quit, and the tablet app's
-/// are [`tablet_lines`].
+/// are [`tablet_lines`], its Help without About and Version information (measured: they are in its
+/// logo menu).
 pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &FileInfo) -> Vec<Item> {
     let v = lines(index, e, kind, desktop, files);
-    if desktop { v } else { tablet_lines(v) }
+    if desktop {
+        return v;
+    }
+    let in_logo = |it: &Item| it.action == Some(Action::About) || it.label == "Version information...";
+    tablet_lines(if index == HELP { v.into_iter().filter(|it| !in_logo(it)).collect() } else { v })
 }
 
 /// The single-layer export's formats (File › Export (Single Layer)).
@@ -146,7 +151,7 @@ fn single_layer_formats() -> Vec<Item> {
 /// The tablet app's File menu (measured): new canvases from the app's clipboard and from the
 /// device's storage (a picture opened as a new canvas), saving and exporting to the device's
 /// storage, the photo library and sharing (not built: greyed). The settings' rows the desktop
-/// keeps in File stay at its foot until the app menu holds them.
+/// keeps in File are in the tablet's logo menu ([`logo_items`]).
 fn tablet_file(files: &FileInfo) -> Vec<Item> {
     vec![
         item("New...", "Ctrl+N", Action::New, true),
@@ -187,16 +192,37 @@ fn tablet_file(files: &FileInfo) -> Vec<Item> {
         sep(),
         off("File operation/Share...", ""),
         off("Quick Share...", ""),
-        sep(),
-        item("Preferences...", "Ctrl+K", Action::Preferences, true),
-        off("Privacy Settings...", ""),
-        off("Command Bar Settings...", ""),
-        off("Shortcut Settings...", "Ctrl+Shift+Alt+K"),
-        off("Modifier Key Settings...", "Ctrl+Shift+Alt+Y"),
-        sep(),
-        off("Manage fonts...", ""),
     ]
 }
+
+/// The tablet app's logo menu, at the menu bar's left (measured: its rows in their order and
+/// groups): About and Version information, the settings, fonts, the pen's devices, Simple Mode. The
+/// measured rows for the maker's own companion app, purchases and licence aren't ours; the paired
+/// remote's row keeps its place greyed, in our words.
+pub fn logo_items() -> Vec<Item> {
+    vec![
+        item(&format!("About {}...", crate::APP_NAME), "", Action::About, true),
+        off("Version information...", ""),
+        sep(),
+        item("Preferences...", "", Action::Preferences, true),
+        off("Privacy Settings...", ""),
+        off("Command Bar Settings...", ""),
+        off("Shortcut Settings...", ""),
+        off("Air Action Settings...", ""),
+        off("Modifier Key Settings...", ""),
+        sep(),
+        off("Manage fonts...", ""),
+        sep(),
+        off("Connect to smartphone...", ""),
+        off_sub("Remote controller"),
+        off("Pen Pressure Settings...", ""),
+        sep(),
+        item("Switch to Simple Mode", "", Action::SimpleMode(true), true),
+    ]
+}
+
+/// The Help menu's place on the menu bar.
+const HELP: usize = 9;
 
 /// The desktop's lines the tablet app's menus don't have (measured: its Edit menu).
 const DESKTOP_ONLY: [&str; 3] =

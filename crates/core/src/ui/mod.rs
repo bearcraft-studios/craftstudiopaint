@@ -320,6 +320,14 @@ pub(crate) const HISTORY_MENU: u8 = 106;
 pub(crate) const COLOUR_SET_MENU: u8 = 107;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
+/// The tablet app's logo menu, at the menu bar's left.
+pub(crate) const LOGO_MENU: u8 = 109;
+
+/// A menu of the menu bar (its titles' and the tablet's logo's): it hangs from the bar's foot, and
+/// moving over another title opens that one.
+pub(crate) fn bar_menu(menu: u8) -> bool {
+    menu < SAVE_MENU || menu == LOGO_MENU
+}
 
 /// The window's size until the app first tells it.
 const NO_WINDOW: (f32, f32) = (1.0, 1.0);
@@ -543,7 +551,7 @@ impl Ui {
         Ui {
             screen: None,
             theme: ThemeKind::Dark,
-            work: Workspace { canvas_bars: desktop, ..Workspace::new(kind) },
+            work: Workspace::for_app(kind, InterfaceSize::Touch, desktop),
             hover: None,
             press: None,
             bar_grab: None,
@@ -690,7 +698,7 @@ impl Ui {
         let size = InterfaceSize::default_for(touch);
         if size != self.size {
             self.size = size;
-            self.work = Workspace { canvas_bars: self.desktop, ..Workspace::sized(self.work.kind, size) };
+            self.work = Workspace::for_app(self.work.kind, size, self.desktop);
             self.lay_out_again(e);
         }
     }
@@ -1033,7 +1041,7 @@ impl Ui {
     /// Another layout: the palettes laid out afresh, the canvas keeping its zoom and its middle
     /// (measured: switching to the tablet interface doesn't fit the canvas again).
     fn switch_layout(&mut self, e: &mut Editor, kind: LayoutKind) {
-        self.work = Workspace { canvas_bars: self.desktop, ..Workspace::sized(kind, self.size) };
+        self.work = Workspace::for_app(kind, self.size, self.desktop);
         let d = self.app_density * self.zoom();
         self.density = d;
         self.area = self.interface_area();
@@ -1046,8 +1054,13 @@ impl Ui {
     /// Opens menu `menu` of the menu bar (as a press on its title does).
     pub fn open_menu(&mut self, menu: u8) {
         let bar = self.layout_frame().menu_bar;
-        if let Some(anchor) = build::title_boxes(bar).get(menu as usize) {
-            self.menu = Some(OpenMenu { menu, sub: None, anchor: *anchor });
+        let anchor = if menu == LOGO_MENU && !self.desktop {
+            Some(build::logo_box(bar))
+        } else {
+            build::title_boxes(bar, self.desktop).get(menu as usize).copied()
+        };
+        if let Some(anchor) = anchor {
+            self.menu = Some(OpenMenu { menu, sub: None, anchor });
         }
         self.bump();
     }
@@ -1790,7 +1803,7 @@ impl Ui {
     fn hover_menu(&mut self, x: f32, y: f32) {
         let Some(m) = self.menu else { return };
         match draw::Out::hit_at(&self.hits, x, y) {
-            Some((r, Hit::MenuTitle(i))) if i != m.menu && m.menu < SAVE_MENU => {
+            Some((r, Hit::MenuTitle(i))) if i != m.menu && bar_menu(m.menu) && bar_menu(i) => {
                 self.menu = Some(OpenMenu { menu: i, sub: None, anchor: r });
                 self.bump();
             }
@@ -2784,7 +2797,7 @@ impl Ui {
                 e.set_clear_colour(on);
             }
             Action::ResetLayout => {
-                self.work = Workspace { canvas_bars: self.desktop, ..Workspace::sized(self.work.kind, self.size) };
+                self.work = Workspace::for_app(self.work.kind, self.size, self.desktop);
                 self.sync_viewport(e);
             }
             Action::Theme(k) => {
@@ -3350,7 +3363,7 @@ impl Ui {
                 if size != self.size || scaling != self.scaling {
                     self.size = size;
                     self.scaling = scaling;
-                    self.work = Workspace { canvas_bars: self.desktop, ..Workspace::sized(kind, size) };
+                    self.work = Workspace::for_app(kind, size, self.desktop);
                     self.lay_out_again(e);
                 } else if kind != self.work.kind {
                     self.switch_layout(e, kind);

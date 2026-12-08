@@ -6074,8 +6074,8 @@ fn the_tablet_apps_edit_menu_is_the_measured_list() {
 
 #[test]
 fn the_tablet_apps_file_menu_is_the_measured_list() {
-    // read from the reference's tablet File menu (its rows to Quick Share...); the settings' rows
-    // follow until the app menu holds them
+    // read from the reference's tablet File menu (its rows to Quick Share..., the last); the
+    // settings' rows are in the logo menu
     let r = Rig::tablet(640.0, 984.8);
     let file = build::menu_items(&r.ui, &r.e, 0);
     let words: Vec<&str> = file.iter().map(|it| if it.separator { "|" } else { it.label.as_str() }).collect();
@@ -6107,7 +6107,7 @@ fn the_tablet_apps_file_menu_is_the_measured_list() {
         "File operation/Share...",
         "Quick Share...",
     ];
-    assert_eq!(&words[..measured.len()], &measured[..]);
+    assert_eq!(&words[..], &measured[..]);
     // what we have is wired: a new canvas from the clipboard, from a picture on the device, the
     // single layer's formats saved to the device; the photo library and sharing greyed
     let at = |w: &str| file.iter().find(|it| it.label == w).expect(w);
@@ -6118,6 +6118,234 @@ fn the_tablet_apps_file_menu_is_the_measured_list() {
     for greyed in ["Export to photo library", "File operation/Share...", "Quick Share..."] {
         assert!(!at(greyed).enabled, "{greyed}");
     }
-    assert!(at("Preferences...").enabled);
-    assert!(!file.iter().any(|it| it.action == Some(Action::Quit)));
+    assert!(!file.iter().any(|it| it.action == Some(Action::Quit) || it.action == Some(Action::Preferences)));
+}
+
+#[test]
+fn the_tablet_apps_logo_menu_is_the_measured_list() {
+    // measured on the tablet (portrait, 2.5 px a unit, the app's top at 98 px): the logo lit from 5
+    // to 114 px, File 115 to 204, Edit 205 to 301, Layer 615 to 734; the titles' words from 137
+    // (File), 323 (Story), 442 (Animation) and 1278 px (Help), capitals 24 px tall
+    let mut r = Rig::tablet(640.0, 984.8);
+    let px = |p: f32| p / 2.5;
+    let logo = r.rect(Hit::MenuTitle(LOGO_MENU));
+    assert!((logo.x - px(5.0)).abs() <= 0.4 && (logo.right() - px(115.0)).abs() <= 0.4, "{logo:?}");
+    for (menu, from, to) in [(0u8, 115.0, 205.0), (1, 205.0, 302.0), (4, 615.0, 735.0)] {
+        let b = r.rect(Hit::MenuTitle(menu));
+        assert!((b.x - px(from)).abs() <= 0.4 && (b.right() - px(to)).abs() <= 0.4, "{menu}: {b:?}");
+    }
+    let shapes = r.frame().shapes;
+    for (title, ink) in [("File", 137.0), ("Story", 323.0), ("Animation", 442.0), ("Help", 1278.0)] {
+        let (x, size) = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text { x, text, size, .. } if text == title => Some((*x, *size)),
+                _ => None,
+            })
+            .expect(title);
+        assert!((x - px(ink)).abs() <= 0.5, "{title}: {x}");
+        assert!((size * 0.72 - px(24.0)).abs() < 1e-3, "{title}: {size}");
+    }
+    // a press on the logo opens its menu: the measured rows less the maker's companion app,
+    // purchases and licence, the paired remote's row greyed in our words
+    r.click(Hit::MenuTitle(LOGO_MENU));
+    assert_eq!(r.ui.menu.map(|m| m.menu), Some(LOGO_MENU));
+    let items = build::menu_items(&r.ui, &r.e, LOGO_MENU);
+    let words: Vec<&str> = items.iter().map(|it| if it.separator { "|" } else { it.label.as_str() }).collect();
+    let about = format!("About {}...", crate::APP_NAME);
+    let measured = [
+        about.as_str(),
+        "Version information...",
+        "|",
+        "Preferences...",
+        "Privacy Settings...",
+        "Command Bar Settings...",
+        "Shortcut Settings...",
+        "Air Action Settings...",
+        "Modifier Key Settings...",
+        "|",
+        "Manage fonts...",
+        "|",
+        "Connect to smartphone...",
+        "Remote controller",
+        "Pen Pressure Settings...",
+        "|",
+        "Switch to Simple Mode",
+    ];
+    assert_eq!(&words[..], &measured[..]);
+    let at = |w: &str| items.iter().find(|it| it.label == w).expect(w);
+    assert_eq!(at(&about).action, Some(Action::About));
+    assert_eq!(at("Preferences...").action, Some(Action::Preferences));
+    assert_eq!(at("Switch to Simple Mode").action, Some(Action::SimpleMode(true)));
+    assert!(!at("Remote controller").enabled && !at("Remote controller").sub.is_empty());
+    assert!(items.iter().all(|it| it.keys.is_empty()));
+    // its panel: from 5 px, 846 px across rim to rim, its top 57 px under the bar's (the lines'
+    // boxes 1 unit inside the rims)
+    let row = r.rect(Hit::MenuItem(0, None));
+    assert!((row.x - 1.0 - px(5.0)).abs() < 1e-3 && (row.w + 2.0 - px(846.0)).abs() < 1e-3, "{row:?}");
+    assert!((row.y - 1.0 - (logo.y + px(57.0))).abs() < 1e-3, "{row:?} {logo:?}");
+    // with it open, a press on File opens File; on the logo again, closes it
+    r.click(Hit::MenuTitle(0));
+    assert_eq!(r.ui.menu.map(|m| m.menu), Some(0));
+    r.click(Hit::MenuTitle(LOGO_MENU));
+    r.click(Hit::MenuTitle(LOGO_MENU));
+    assert_eq!(r.ui.menu, None);
+    // About and Version information left the tablet's Help; the desktop keeps them
+    let help = build::menu_items(&r.ui, &r.e, 9);
+    assert!(!help.iter().any(|it| it.action == Some(Action::About) || it.label.starts_with("Version")));
+    assert!(help.first().is_some_and(|it| !it.separator) && help.last().is_some_and(|it| !it.separator));
+    let d = Rig::new(LayoutKind::Tablet);
+    let help = build::menu_items(&d.ui, &d.e, 9);
+    assert!(help.iter().any(|it| it.action == Some(Action::About)));
+    assert!(!d.ui.hits.iter().any(|(_, h)| *h == Hit::MenuTitle(LOGO_MENU)));
+}
+
+#[test]
+fn the_tablet_apps_lines_are_a_device_pixel() {
+    // measured on the tablet (portrait, 2.5 px a unit): a line at x 0, the tool palette 1 to 100 px,
+    // a line at 101, the tool group's bar 102 to 136, a line at 137, the tool slider strip 138 to
+    // 222, a line 223 to 224, the canvas window from 225; the right strip 1491 to 1599, a line at 1490
+    let mut r = Rig::tablet(640.0, 984.8);
+    let f = r.ui.layout_frame();
+    let px = |p: f32| p / 2.5;
+    let close = |got: f32, want: f32| (got - px(want)).abs() < 1e-3;
+    assert!(close(f.edge.x, 0.0) && close(f.edge.w, 1.0), "{:?}", f.edge);
+    let want = [(1.0, 100.0, 101.0, 1.0), (102.0, 35.0, 137.0, 1.0), (138.0, 85.0, 223.0, 2.0)];
+    assert_eq!(f.left.len(), want.len());
+    for ((c, s), (x, w, sx, sw)) in f.left.iter().zip(want) {
+        assert!(close(c.x, x) && close(c.w, w) && close(s.x, sx) && close(s.w, sw), "{c:?} {s:?}");
+    }
+    assert!(close(f.canvas.x, 225.0), "{:?}", f.canvas);
+    let (strip, line) = f.right[0];
+    assert!(close(strip.right(), 1600.0) && close(strip.w, 109.0), "{strip:?}");
+    assert!(close(line.x, 1490.0) && close(line.w, 1.0), "{line:?}");
+    // the tool palette's separators: #727272 lines 3 px tall and 83 px long from x 10, their tops
+    // 3 px over the second slot's top (the first, Downloads, takes no press), 750 and 1127 px under it
+    let second = r.rect(Hit::Tool(1));
+    let lines: Vec<(f32, f32, f32, f32)> = r
+        .frame()
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if *colour & 0xFF_FFFF == 0x727272 && *x < second.right() && *w > second.w / 2.0 =>
+            {
+                Some((*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for ((x, y, w, h), top) in lines.into_iter().zip([-3.0, 750.0, 1127.0]) {
+        assert!((x - px(10.0)).abs() < 0.2 && (w - px(83.0)).abs() < 1e-3 && (h - px(3.0)).abs() < 1e-3, "{x} {w} {h}");
+        assert!((y - second.y - px(top)).abs() <= px(1.0), "{} for {top}", (y - second.y) * 2.5);
+    }
+    // the layer palette open beside the strip: from 771 px, a line at 770
+    r.ui.work.right[0].collapsed = false;
+    let f = r.ui.layout_frame();
+    let (column, line) = f.right[0];
+    assert!(close(column.x, 771.0) && close(column.right(), 1600.0) && close(line.x, 770.0), "{column:?} {line:?}");
+    // the desktop app's tablet layout keeps its lines 2 px at 150 %
+    let mut d = Rig::new(LayoutKind::Tablet);
+    d.frame();
+    let f = d.ui.layout_frame();
+    assert!(f.edge.w == 0.0 && f.left.iter().all(|(_, s)| (s.w - layout::SPLITTER).abs() < 1e-3), "{f:?}");
+}
+
+#[test]
+fn the_tablet_apps_dialogs_have_the_measured_frame() {
+    // measured on the tablet's New dialog (2.5 px a unit): #383838 13 px thick at its left, right
+    // and foot, the title bar 60 px of it, the body #4E4E4E inside
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let d = r.ui.dialog.as_ref().map(|d| d.rect_in(r.ui.area, r.ui.dialog_lift())).expect("open");
+    let shapes = r.frame().shapes;
+    let frame = shapes.iter().find_map(|s| match s {
+        Shape::Outline { x, y, w, h, colour, width, .. } if (*x - d.x).abs() < 1e-3 && (*y - d.y).abs() < 1e-3 => {
+            Some((R::new(*x, *y, *w, *h), *colour, *width))
+        }
+        _ => None,
+    });
+    let (b, colour, width) = frame.expect("the dialog's frame");
+    assert_eq!((b, colour & 0xFF_FFFF), (d, 0x383838));
+    assert!((width * 2.5 - 13.0).abs() < 1e-3, "{width}");
+    let title = shapes.iter().find_map(|s| match s {
+        Shape::Rect { x, y, w, h, colour, .. }
+            if (*x - d.x).abs() < 1e-3 && (*y - d.y).abs() < 1e-3 && (*w - d.w).abs() < 1e-3 && *h < 40.0 =>
+        {
+            Some((*h, *colour & 0xFF_FFFF))
+        }
+        _ => None,
+    });
+    assert_eq!(title, Some((24.0, 0x383838)), "the title bar 60 px");
+    // the desktop's stays a 1 unit rim under the 38 px title bar at 150 %
+    let mut k = Rig::new(LayoutKind::Tablet);
+    k.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let d = k.ui.dialog.as_ref().map(|d| d.rect_in(k.ui.area, k.ui.dialog_lift())).expect("open");
+    let shapes = k.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Outline { x, y, width, .. }
+        if (*x - d.x).abs() < 1e-3 && (*y - d.y).abs() < 1e-3 && (*width - 1.0).abs() < 1e-3)));
+}
+
+#[test]
+fn the_tablet_apps_layer_rows_have_the_measured_handle_and_summary() {
+    // measured on the tablet (2.5 px a unit): "100 %Normal" over the name; at each row's right three
+    // #222222 lines 16 x 3 px, 33, 40 and 48 px under the row's top, their right 17 px in from the
+    // row's; the paper's row too
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    let row = r.rect(Hit::LayerRow(r.e.document().layers[0].id));
+    let shapes = r.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "100 %Normal")));
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "100 % Normal")));
+    let lines = |shapes: &[Shape]| -> Vec<R> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect { x, y, w, h, colour, .. }
+                    if *colour & 0xFF_FFFF == 0x222222
+                        && (w * 2.5 - 16.0).abs() < 0.01
+                        && (h * 2.5 - 3.0).abs() < 0.01 =>
+                {
+                    Some(R::new(*x, *y, *w, *h))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let handle = lines(&shapes);
+    let rows = r.e.document().layers.len() + usize::from(r.e.document().paper.present);
+    assert!(rows >= 2 && handle.len() == 3 * rows, "{rows} rows: {handle:?}");
+    for (b, top) in handle.iter().zip([33.0, 40.0, 48.0]) {
+        assert!((b.y - row.y - top / 2.5).abs() < 1e-3, "{b:?} {row:?}");
+        assert!((b.w * 2.5 - 16.0).abs() < 1e-3 && (b.h * 2.5 - 3.0).abs() < 1e-3);
+        assert!(((row.right() - b.right()) * 2.5 - 17.0).abs() < 1e-3, "{b:?} {row:?}");
+    }
+    // the desktop's rows keep "100 % Normal" and no handle
+    let mut d = Rig::new(LayoutKind::Desktop);
+    let shapes = d.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "100 % Normal")));
+    assert!(lines(&shapes).is_empty());
+}
+
+#[test]
+fn the_tablet_command_bar_drops_single_buttons_with_the_layer_palette_open() {
+    // measured on the tablet in portrait with the layer palette open: the bar from 225 to 769 px
+    // (2.5 a unit) holds the first group, a line, New and Open, then the chevron; no line after Open
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    let bar = r.ui.layout_frame().command_bar;
+    assert!((bar.x * 2.5 - 225.0).abs() < 1e-3 && (bar.right() * 2.5 - 770.0).abs() < 1e-3, "{bar:?}");
+    let l = build::command_layout(&r.ui, bar);
+    assert_eq!((l.hidden, l.cut, l.buttons.len(), l.separators.len()), (1, 2, 6, 1));
+    assert!(l.overflow.is_some());
+    assert!(r.find(Hit::Act(Action::New)).is_some() && r.find(Hit::Act(Action::Open)).is_some());
+    assert!(r.find(Hit::Act(Action::Cmd(Command::Undo))).is_none());
+    // the chevron's column starts with the rest of that group: Save (greyed, nothing to save), then
+    // its list
+    r.click(Hit::MenuTitle(OVERFLOW_MENU));
+    let chevron = r.rect(Hit::MenuTitle(OVERFLOW_MENU));
+    let list = r.rect(Hit::MenuTitle(SAVE_MENU));
+    let top = bar.bottom() + layout::COMMAND_LINE;
+    assert!((list.x - chevron.x).abs() < 1.0 && (list.y - top - layout::NARROW_COMMAND).abs() < 1.0, "{list:?}");
 }

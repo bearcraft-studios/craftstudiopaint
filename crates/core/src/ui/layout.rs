@@ -26,6 +26,10 @@ pub const TAB_HEIGHT: f32 = 20.0;
 pub const TAB_BAND: f32 = 16.0 / 3.0;
 /// Splitters between columns and between booths.
 pub const SPLITTER: f32 = 4.0 / 3.0;
+/// The tablet app's lines (measured on the tablet, 2.5 px a unit): one device pixel, between the
+/// left dock's columns, along its outer edge and beside the right strip, two between the left dock
+/// and the canvas window.
+pub const DEVICE_LINE: f32 = 0.4;
 /// A collapsed column: an icon strip, or (with nothing to show) its header alone.
 pub const STRIP: f32 = 45.0;
 pub const COLLAPSED: f32 = 14.0;
@@ -127,6 +131,9 @@ pub struct Metrics {
     pub menu_item: f32,
     pub sub_row: f32,
     pub layer_row: f32,
+    /// The lines between the docks' columns, and the room a tool palette separator takes.
+    pub split: f32,
+    pub slot_separator: f32,
 }
 
 impl Metrics {
@@ -159,6 +166,8 @@ impl Metrics {
                 menu_item: 22.0,
                 sub_row: 36.0,
                 layer_row: 34.0,
+                split: SPLITTER,
+                slot_separator: SLOT_SEPARATOR,
             },
             InterfaceSize::Mouse => Metrics {
                 command_bar: 37.0 / 1.5,
@@ -184,6 +193,8 @@ impl Metrics {
                 menu_item: 22.0,
                 sub_row: 36.0,
                 layer_row: 34.0,
+                split: SPLITTER,
+                slot_separator: SLOT_SEPARATOR,
             },
         }
     }
@@ -206,7 +217,26 @@ impl Metrics {
             ..self
         }
     }
+
+    /// The tablet app's sizes where they differ from the touch sizes (measured on the tablet, 2.5 px
+    /// a unit): its lines one device pixel; the right strip 109 px across; the tool palette's
+    /// separators 3 px tall and 83 px long, 0, 3.3 and 0.7 px after the slots above them and 4.3 px
+    /// before the foot (lines from 367, 1120 and 1497 px with the slots from 274 px, 93.3 px apart).
+    pub fn tablet_app(self) -> Metrics {
+        let px = |px: f32| px / 2.5;
+        Metrics {
+            split: DEVICE_LINE,
+            strip: px(109.0),
+            slot_line: px(83.0),
+            slot_separator: px(3.0),
+            slot_gaps: [0.0, px(10.0 / 3.0), px(2.0 / 3.0), px(13.0 / 3.0)],
+            ..self
+        }
+    }
 }
+
+/// The room a separator line between the tool palette's groups takes (measured 2 px at 150 %).
+pub const SLOT_SEPARATOR: f32 = 4.0 / 3.0;
 
 /// Which of the two default workspaces the window starts in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
@@ -337,6 +367,8 @@ pub struct Workspace {
     /// The canvas window's bottom bar and scroll bars at all (measured: the tablet app has neither,
     /// its canvas window reaching the screen's foot).
     pub canvas_bars: bool,
+    /// The tablet app's ([`Metrics::tablet_app`]): its lines a device pixel, its columns as measured.
+    pub app: bool,
     /// Window › Hide Title Bar (Shift+Tab): 0 the title and menu bars shown, 1 the title bar hidden,
     /// 2 the menu bar hidden too (measured).
     pub bars_hidden: u8,
@@ -376,6 +408,26 @@ impl Workspace {
         Workspace::sized(kind, InterfaceSize::Touch)
     }
 
+    /// The workspace `kind` in the sizes `size` as the desktop app or (not `desktop`) the tablet app
+    /// starts it: the tablet app without the canvas window's bars, its tablet layout's tool palette
+    /// 100 px across, its tool slider strip 85 px and the layer palette beside the right strip 720 px
+    /// (measured on the tablet, 2.5 px a unit).
+    pub fn for_app(kind: LayoutKind, size: InterfaceSize, desktop: bool) -> Workspace {
+        let mut w = Workspace { canvas_bars: desktop, app: !desktop, ..Workspace::sized(kind, size) };
+        if w.app && kind == LayoutKind::Tablet {
+            // (the tool group's column between them keeps its open width, folded to its bar)
+            for (k, width) in [(0, 40.0), (2, 34.0)] {
+                if let Some(c) = w.left.get_mut(k) {
+                    c.width = width;
+                }
+            }
+            if let Some(c) = w.right.first_mut() {
+                c.width = 288.0;
+            }
+        }
+        w
+    }
+
     /// The workspace `kind` in the sizes `size` (the tablet's always in the touch sizes, as
     /// measured).
     pub fn sized(kind: LayoutKind, size: InterfaceSize) -> Workspace {
@@ -406,6 +458,7 @@ impl Workspace {
                 command_bar: true,
                 scroll_bar: true,
                 canvas_bars: true,
+                app: false,
                 bars_hidden: 0,
                 always_tabs: false,
                 hidden: None,
@@ -432,6 +485,7 @@ impl Workspace {
                     command_bar: true,
                     scroll_bar: true,
                     canvas_bars: true,
+                    app: false,
                     bars_hidden: 0,
                     always_tabs: false,
                     hidden: None,
@@ -468,7 +522,8 @@ impl Workspace {
     /// The sizes this workspace is laid out in.
     pub fn metrics(&self) -> Metrics {
         let m = Metrics::of(self.size);
-        if self.large { m.large() } else { m }
+        let m = if self.large { m.large() } else { m };
+        if self.app { m.tablet_app() } else { m }
     }
 
     /// Interface Scaling Large on or off: the tool slider strip takes its width for it.
@@ -539,6 +594,8 @@ pub struct Frame {
     /// Each column's rectangle (header included) and the splitter beside it (towards the canvas).
     pub left: Vec<(R, R)>,
     pub right: Vec<(R, R)>,
+    /// The line along the left dock's outer edge (the tablet app's; no width elsewhere).
+    pub edge: R,
 }
 
 /// The tab bar over the canvas window while several documents are open (measured: 30 px at
@@ -556,11 +613,12 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (title_bar, area) = area.split_top(if title { TITLE_BAR } else { 0.0 });
     // measured: Shift+Tab's second state hides the menu bar too, the command bar at the top
     let (menu_bar, body) = area.split_top(if w.bars_hidden >= 2 { 0.0 } else { MENU_BAR });
-    let mut rest = body;
+    let (edge, mut rest) = body.split_left(if w.app && !w.left.is_empty() { m.split } else { 0.0 });
     let mut left = Vec::new();
-    for col in &w.left {
+    for (k, col) in w.left.iter().enumerate() {
         let (c, r) = rest.split_left(col.shown_width(&m));
-        let (s, r) = r.split_left(SPLITTER);
+        let last = w.app && k + 1 == w.left.len();
+        let (s, r) = r.split_left(if last { 2.0 * m.split } else { m.split });
         left.push((c, s));
         rest = r;
     }
@@ -575,7 +633,7 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
         }
         let (c, r) = rest.split_right(col.shown_width(&m));
         // measured: no splitter beside the desktop's empty strip, the column next to it straight on
-        let gap = if col.collapsed && col.booths.is_empty() { 0.0 } else { SPLITTER };
+        let gap = if col.collapsed && col.booths.is_empty() { 0.0 } else { m.split };
         let (s, r) = r.split_right(gap);
         right.push((c, s));
         rest = r;
@@ -588,7 +646,7 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (bottom_bar, r) = window.split_bottom(if w.canvas_bars { m.bottom_bar } else { 0.0 });
     // View › Scroll Bar off: the canvas window takes the vertical bar's strip too (ours, not measured)
     let (vscroll, canvas) = r.split_right(if w.scroll_bar && w.canvas_bars { SCROLL_BAR } else { 0.0 });
-    Frame { title_bar, menu_bar, command_bar, tab_bar, canvas, bottom_bar, vscroll, left, right }
+    Frame { title_bar, menu_bar, command_bar, tab_bar, canvas, bottom_bar, vscroll, left, right, edge }
 }
 
 /// A column's booths in `r` (under its header): each booth's rectangle and the splitter under it.

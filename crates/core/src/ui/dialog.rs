@@ -1745,8 +1745,9 @@ impl Dialog {
         R::new(r.x, (r.y - lift).max(area.y), r.w, r.h)
     }
 
-    /// Draws the dialog in `area` (see [`Dialog::rect_in`]), over a hold on everything else.
-    pub fn draw(&self, out: &mut Out, area: R, lift: f32, th: &Theme, field: Option<FieldId>) {
+    /// Draws the dialog in `area` (see [`Dialog::rect_in`]), over a hold on everything else; `tablet`:
+    /// framed as the tablet app's ([`TABLET_FRAME`]).
+    pub fn draw(&self, out: &mut Out, area: R, lift: f32, th: &Theme, field: Option<FieldId>, tablet: bool) {
         out.hit(area, Hit::Block);
         let r = self.rect_in(area, lift);
         if let Dialog::SavePrompt { name, .. } = self {
@@ -1766,7 +1767,7 @@ impl Dialog {
             return;
         }
         if let Dialog::NewCanvas(n) = self {
-            new_canvas(out, r, n, th, field);
+            new_canvas(out, r, n, th, field, tablet);
             return;
         }
         if let Dialog::Preferences { theme, kind, size, scaling, page, live } = self {
@@ -1823,7 +1824,7 @@ impl Dialog {
         // a soft shadow, the frame, its title bar
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
         out.rect(r, th.bar);
-        out.outline(r, th.menu_rim, 1.0, 0.0);
+        out.outline(r, th.menu_rim, if tablet { TABLET_FRAME } else { 1.0 }, 0.0);
         let (title, body) = r.split_top(24.0);
         out.rect(title, th.header);
         out.text(title, self.title(), TEXT, th.text_dim, Align::Centre);
@@ -2930,15 +2931,15 @@ fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
 /// and the fields and the canvas block narrow by as much, the block keeping a scroll track 5.2
 /// units wide at its right and the canvas's shape fitted from 374.8 units in to 19.6 short of the
 /// track.
-fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<FieldId>) {
+fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<FieldId>, tablet: bool) {
     let px = |v: f32| v / 1.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
     // what the dialog lacks of its measured width, in the 150 % pixels `at` takes
     let short = (NEW_SIZE.0 - r.w).max(0.0) * 1.5;
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.bar);
-    out.outline(r, th.menu_rim, 1.0, 0.0);
-    let title = at(0.0, 0.0, 1006.0 - short, 38.0);
+    out.outline(r, th.menu_rim, if tablet { TABLET_FRAME } else { 1.0 }, 0.0);
+    let title = if tablet { R::new(r.x, r.y, r.w, TABLET_TITLE) } else { at(0.0, 0.0, 1006.0 - short, 38.0) };
     out.rect(title, th.header);
     out.text(title, "New", TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
@@ -3093,6 +3094,11 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
 /// units, the scroll tracks' grey).
 pub const NEW_SIZE: (f32, f32) = (1006.0 / 1.5, 1066.0 / 1.5);
 const NEW_TRACK: f32 = 5.2;
+
+/// The tablet app's dialogs (measured on its New dialog, 2.5 px a unit): a frame 13 px thick all
+/// round and a title bar 60 px tall over it, both the title bar's grey (`#383838`).
+pub const TABLET_FRAME: f32 = 5.2;
+pub const TABLET_TITLE: f32 = 24.0;
 
 /// The Preferences dialog's pages, as its list names them (measured; the last, a tablet
 /// controller's page, left out).
@@ -4266,7 +4272,7 @@ mod tests {
         // the buttons: 120 × 29 px, 15 px apart, 16 px from the body's right and bottom edges
         let mut out = Out::default();
         let area = R::new(0.0, 0.0, 1000.0, 800.0);
-        d.draw(&mut out, area, DIALOG_LIFT, ThemeKind::Dark.colours(), None);
+        d.draw(&mut out, area, DIALOG_LIFT, ThemeKind::Dark.colours(), None, false);
         let hits: Vec<R> = out
             .hits
             .iter()
@@ -4287,7 +4293,7 @@ mod tests {
         assert!((w * 1.5 - (82.0 + text * 1.5 + 18.0)).abs() < 1e-2 && (h * 1.5 - 164.0).abs() < 1e-3, "{w} {h}");
         let mut out = Out::default();
         let area = R::new(0.0, 0.0, 1000.0, 800.0);
-        d.draw(&mut out, area, DIALOG_LIFT, ThemeKind::Dark.colours(), None);
+        d.draw(&mut out, area, DIALOG_LIFT, ThemeKind::Dark.colours(), None, false);
         // measured: Yes (the default) and No, 120 × 29 px, 15 px apart, 16 px inside the 3 px frame
         let said =
             |t: &str| out.shapes.iter().any(|s| matches!(s, crate::ui::draw::Shape::Text { text, .. } if text == t));
