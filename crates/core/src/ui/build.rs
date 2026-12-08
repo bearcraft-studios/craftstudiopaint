@@ -426,7 +426,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
             .map(|(i, title)| {
                 let sub = menus::items(i, e, ui.work.kind, ui.desktop, &file_info(ui));
                 Item {
-                    label: (*title).to_owned(),
+                    label: if ui.desktop { (*title).to_owned() } else { menus::tablet_words(title) },
                     keys: "",
                     action: None,
                     enabled: sub.iter().any(|s| s.enabled),
@@ -894,7 +894,7 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
         };
         out.text(
             R::new(r.x + TITLE_WORDS + dx, r.y + dy, r.w - TITLE_WORDS, r.h),
-            title,
+            if ui.desktop { title.to_owned() } else { menus::tablet_words(title) },
             title_text(),
             th.text,
             Align::Left,

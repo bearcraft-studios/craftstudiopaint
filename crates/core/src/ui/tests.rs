@@ -6011,3 +6011,63 @@ fn the_new_dialog_reflows_on_the_tablets_narrow_screen() {
     assert!((ok.x - d.x - 862.0 / 1.5).abs() < 1e-3, "{ok:?} {d:?}");
     assert!(!w.frame().shapes.iter().any(|s| matches!(s, Shape::Rect { w, .. } if (*w - 5.2).abs() < 1e-3)));
 }
+
+#[test]
+fn the_tablet_apps_edit_menu_is_the_measured_list() {
+    // read from the reference's tablet Edit menu: no key letters, no "(Technology preview)", none
+    // of the desktop's SVG copy or screen colour picks; separators before Cut, Delete, Register
+    // Material, Change Image Resolution... and Clear work history
+    let mut r = Rig::tablet(640.0, 984.8);
+    let edit = build::menu_items(&r.ui, &r.e, 1);
+    let mut groups: Vec<Vec<&str>> = vec![Vec::new()];
+    for it in &edit {
+        if it.separator {
+            groups.push(Vec::new());
+        } else if let Some(g) = groups.last_mut() {
+            g.push(it.label.as_str());
+        }
+    }
+    let want: Vec<Vec<&str>> = vec![
+        vec!["Undo", "Redo"],
+        vec!["Cut", "Copy", "Paste", "Paste to shown position"],
+        vec![
+            "Delete",
+            "Delete Outside Selection",
+            "Smart Smoothing...",
+            "Remove tones",
+            "Fill",
+            "Advanced Fill...",
+            "Colorize",
+            "Shading Assist...",
+            "Convert to drawing color",
+            "Outline Selection...",
+            "Convert brightness to opacity",
+        ],
+        vec!["Register Material", "Tonal Correction", "Transform", "Align/Distribute", "Smart Shape"],
+        vec![
+            "Change Image Resolution...",
+            "Change Canvas Size...",
+            "Change canvas height",
+            "Crop",
+            "Rotate/Flip canvas",
+            "Canvas Properties...",
+        ],
+        vec!["Clear work history"],
+    ];
+    assert_eq!(groups, want);
+    // no key letter left in any menu, the bar's titles included
+    for m in 0..menus::TITLES.len() as u8 {
+        for it in build::menu_items(&r.ui, &r.e, m) {
+            assert_eq!(it.label, menus::tablet_words(&it.label), "menu {m}");
+        }
+    }
+    let f = r.frame();
+    assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Story")));
+    assert!(!f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Story(P)")));
+    assert_eq!(menus::tablet_words("Export (Single Layer)"), "Export (Single Layer)");
+    // the desktop keeps its own
+    let d = Rig::new(LayoutKind::Desktop);
+    let edit = build::menu_items(&d.ui, &d.e, 1);
+    assert!(edit.iter().any(|it| it.label == "Convert to drawing color(H)"));
+    assert!(edit.iter().any(|it| it.label == "Pick screen color(X)..."));
+}

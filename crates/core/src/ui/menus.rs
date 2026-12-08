@@ -122,8 +122,59 @@ fn recent_items(recent: &[(String, String)]) -> Vec<Item> {
         .collect()
 }
 
-/// The lines of menu `index` for the editor as it stands; `desktop` adds Quit.
+/// The lines of menu `index` for the editor as it stands; `desktop` adds Quit, and the tablet app's
+/// are [`tablet_lines`].
 pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &FileInfo) -> Vec<Item> {
+    let v = lines(index, e, kind, desktop, files);
+    if desktop { v } else { tablet_lines(v) }
+}
+
+/// The desktop's lines the tablet app's menus don't have (measured: its Edit menu).
+const DESKTOP_ONLY: [&str; 3] =
+    ["Copy vectors as SVG(K)", "Pick screen color(X)...", "Hide windows and pick screen color(Y)..."];
+
+/// A menu's or title's words as the tablet app shows them: without the desktop's key letter at
+/// their end or before "..." ("Convert to drawing color(H)" is "Convert to drawing color") or
+/// "(Technology preview)".
+pub fn tablet_words(label: &str) -> String {
+    let label = label.replace(" (Technology preview)", "");
+    let (words, dots) = match label.strip_suffix("...") {
+        Some(w) => (w, "..."),
+        None => (label.as_str(), ""),
+    };
+    let b = words.as_bytes();
+    let key = b.len() >= 3
+        && b.get(b.len() - 3) == Some(&b'(')
+        && b.get(b.len() - 2).is_some_and(u8::is_ascii_uppercase)
+        && b.last() == Some(&b')');
+    match words.get(..words.len().saturating_sub(3)) {
+        Some(w) if key => format!("{w}{dots}"),
+        _ => label.clone(),
+    }
+}
+
+/// The tablet app's menus (measured): the desktop's lines less [`DESKTOP_ONLY`], each in
+/// [`tablet_words`], with no separator left at either end or doubled.
+pub fn tablet_lines(v: Vec<Item>) -> Vec<Item> {
+    let kept: Vec<Item> = v
+        .into_iter()
+        .filter(|it| !DESKTOP_ONLY.contains(&it.label.as_str()))
+        .map(|it| Item { label: tablet_words(&it.label), sub: tablet_lines(it.sub), ..it })
+        .collect();
+    let mut out: Vec<Item> = Vec::with_capacity(kept.len());
+    for it in kept {
+        if it.separator && out.last().is_none_or(|l| l.separator) {
+            continue;
+        }
+        out.push(it);
+    }
+    if out.last().is_some_and(|l| l.separator) {
+        out.pop();
+    }
+    out
+}
+
+fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &FileInfo) -> Vec<Item> {
     let doc = e.document();
     let layer = doc.layer(e.layer());
     let raster = layer.is_some_and(|l| !l.is_folder());
