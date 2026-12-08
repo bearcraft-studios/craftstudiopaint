@@ -6071,3 +6071,53 @@ fn the_tablet_apps_edit_menu_is_the_measured_list() {
     assert!(edit.iter().any(|it| it.label == "Convert to drawing color(H)"));
     assert!(edit.iter().any(|it| it.label == "Pick screen color(X)..."));
 }
+
+#[test]
+fn the_tablet_apps_file_menu_is_the_measured_list() {
+    // read from the reference's tablet File menu (its rows to Quick Share...); the settings' rows
+    // follow until the app menu holds them
+    let r = Rig::tablet(640.0, 984.8);
+    let file = build::menu_items(&r.ui, &r.e, 0);
+    let words: Vec<&str> = file.iter().map(|it| if it.separator { "|" } else { it.label.as_str() }).collect();
+    let measured = [
+        "New...",
+        "Create new from app clipboard",
+        "Create new from device storage...",
+        "Open...",
+        "Recent",
+        "|",
+        "Close",
+        "Save",
+        "Save as...",
+        "Save Duplicate",
+        "Revert...",
+        "|",
+        "Export to photo library",
+        "Export (Single Layer)",
+        "Flatten and save to device storage",
+        "Export multiple pages",
+        "Export animation",
+        "Special Export",
+        "|",
+        "Timelapse",
+        "|",
+        "Import",
+        "Batch process...",
+        "|",
+        "File operation/Share...",
+        "Quick Share...",
+    ];
+    assert_eq!(&words[..measured.len()], &measured[..]);
+    // what we have is wired: a new canvas from the clipboard, from a picture on the device, the
+    // single layer's formats saved to the device; the photo library and sharing greyed
+    let at = |w: &str| file.iter().find(|it| it.label == w).expect(w);
+    assert_eq!(at("Create new from app clipboard").action, Some(Action::NewFromClipboard));
+    assert_eq!(at("Create new from device storage...").action, Some(Action::Open));
+    assert_eq!(at("Flatten and save to device storage").sub, at("Export (Single Layer)").sub);
+    assert!(at("Flatten and save to device storage").sub.iter().any(|it| it.action == Some(Action::ExportPng)));
+    for greyed in ["Export to photo library", "File operation/Share...", "Quick Share..."] {
+        assert!(!at(greyed).enabled, "{greyed}");
+    }
+    assert!(at("Preferences...").enabled);
+    assert!(!file.iter().any(|it| it.action == Some(Action::Quit)));
+}

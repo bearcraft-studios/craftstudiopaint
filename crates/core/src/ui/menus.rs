@@ -129,6 +129,75 @@ pub fn items(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &
     if desktop { v } else { tablet_lines(v) }
 }
 
+/// The single-layer export's formats (File › Export (Single Layer)).
+fn single_layer_formats() -> Vec<Item> {
+    vec![
+        item(".bmp (BMP)...", "", Action::Export(FileKind::Bmp), true),
+        item(".jpg (JPEG)...", "", Action::Export(FileKind::Jpeg), true),
+        item(".png (PNG)...", "", Action::ExportPng, true),
+        item(".tif (TIFF)...", "", Action::Export(FileKind::Tiff), true),
+        item(".tga (Targa)...", "", Action::Export(FileKind::Tga), true),
+        item(".webp (WebP)...", "", Action::Export(FileKind::Webp), true),
+        item(".psb(Photoshop Big Document)...", "", Action::Export(FileKind::Psb), true),
+        item(".psd (Photoshop Document)...", "", Action::ExportPsd, true),
+    ]
+}
+
+/// The tablet app's File menu (measured): new canvases from the app's clipboard and from the
+/// device's storage (a picture opened as a new canvas), saving and exporting to the device's
+/// storage, the photo library and sharing (not built: greyed). The settings' rows the desktop
+/// keeps in File stay at its foot until the app menu holds them.
+fn tablet_file(files: &FileInfo) -> Vec<Item> {
+    vec![
+        item("New...", "Ctrl+N", Action::New, true),
+        item("Create new from app clipboard", "", Action::NewFromClipboard, true),
+        item("Create new from device storage...", "", Action::Open, true),
+        item("Open...", "Ctrl+O", Action::Open, true),
+        sub("Recent", recent_items(&files.recent)),
+        sep(),
+        item("Close", "Ctrl+W", Action::Close, files.docs > 1),
+        item("Save", "Ctrl+S", Action::Save, true),
+        item("Save as...", "Shift+Alt+S", Action::SaveAs, true),
+        sub(
+            "Save Duplicate",
+            vec![
+                item(".craft...", "", Action::Export(FileKind::Project), true),
+                item(".clip...", "", Action::Export(FileKind::Clip), true),
+            ],
+        ),
+        item("Revert...", "", Action::Revert, files.revert),
+        sep(),
+        off("Export to photo library", ""),
+        sub("Export (Single Layer)", single_layer_formats()),
+        sub("Flatten and save to device storage", single_layer_formats()),
+        sub(
+            "Export multiple pages",
+            vec![
+                item(".pdf(PDF format)...", "", Action::ExportPdf, true),
+                item("Batch export...", "", Action::BatchExport, true),
+            ],
+        ),
+        off_sub("Export animation"),
+        off_sub("Special Export"),
+        sep(),
+        off_sub("Timelapse"),
+        sep(),
+        off_sub("Import"),
+        off("Batch process...", ""),
+        sep(),
+        off("File operation/Share...", ""),
+        off("Quick Share...", ""),
+        sep(),
+        item("Preferences...", "Ctrl+K", Action::Preferences, true),
+        off("Privacy Settings...", ""),
+        off("Command Bar Settings...", ""),
+        off("Shortcut Settings...", "Ctrl+Shift+Alt+K"),
+        off("Modifier Key Settings...", "Ctrl+Shift+Alt+Y"),
+        sep(),
+        off("Manage fonts...", ""),
+    ]
+}
+
 /// The desktop's lines the tablet app's menus don't have (measured: its Edit menu).
 const DESKTOP_ONLY: [&str; 3] =
     ["Copy vectors as SVG(K)", "Pick screen color(X)...", "Hide windows and pick screen color(Y)..."];
@@ -188,6 +257,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
     let raster_kind = layer.is_some_and(|l| l.kind == craftstudiopaint_engine::document::LayerKind::Raster);
     let vector_kind = layer.is_some_and(|l| l.kind == craftstudiopaint_engine::document::LayerKind::Vector);
     match index {
+        0 if !desktop => tablet_file(files),
         0 => {
             let mut v = vec![
                 item("New...", "Ctrl+N", Action::New, true),
