@@ -5960,3 +5960,54 @@ fn the_tablet_slider_strip_stands_as_measured() {
     let f = d.frame();
     assert!(!f.shapes.iter().any(|s| matches!(s, Shape::Image { id, .. } if *id == images::CHECKER_DISC)));
 }
+
+#[test]
+fn the_new_dialog_reflows_on_the_tablets_narrow_screen() {
+    // measured on the reference's portrait tablet (px at 2.5 a unit, from the dialog's left): the
+    // dialog the screen's 1600 px; OK and Cancel 1363..1561, the unit's list 1439..1561, the file
+    // name 239..1261, the preset 239..1085 and its save button 1101..1161; the canvas block's
+    // scroll track 1548..1561; a 4:3 canvas's shape 937..1500
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let d = r.ui.dialog.as_ref().map(|d| d.rect_in(r.ui.area, r.ui.dialog_lift())).expect("open");
+    assert!((d.w - 640.0).abs() < 1e-3, "{d:?}");
+    let px = |v: f32| (v - d.x) * 2.5;
+    let near = |got: f32, want: f32| (px(got) - want).abs() <= 3.0;
+    for hit in [Hit::Act(Action::DialogOk), Hit::Act(Action::DialogCancel)] {
+        let b = r.rect(hit);
+        assert!(near(b.x, 1363.0) && near(b.right(), 1561.0), "{hit:?} {b:?}");
+    }
+    let name = r.rect(Hit::Field(FieldId::DialogName));
+    assert!(near(name.x, 239.0) && near(name.right(), 1261.0), "{name:?}");
+    let f = r.frame();
+    let rects: Vec<(R, u32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. } => Some((R::new(*x, *y, *w, *h), *colour)),
+            _ => None,
+        })
+        .collect();
+    let track = rects.iter().find(|(b, c)| *c == theme::opaque(theme::DARK.scroll_track) && (b.w - 5.2).abs() < 1e-3);
+    let (track, _) = track.expect("the canvas block's scroll track");
+    assert!(near(track.x, 1548.0) && near(track.right(), 1561.0), "{track:?}");
+    let shape = rects.iter().find(|(b, c)| *c == 0xFFFF_FFFF && b.x > d.x + 300.0 && b.h > 100.0);
+    let (shape, _) = shape.expect("the canvas's shape");
+    assert!(near(shape.x, 937.0) && near(shape.right(), 1500.0), "{shape:?}");
+    // the unit's list and the preset's save button, right of the preset
+    let unit = rects
+        .iter()
+        .find(|(b, c)| *c == theme::opaque(theme::DARK.field) && near(b.x, 1439.0) && near(b.right(), 1561.0));
+    assert!(unit.is_some(), "the unit's list");
+    let save = rects
+        .iter()
+        .find(|(b, c)| *c == theme::opaque(theme::DARK.field) && near(b.x, 1101.0) && near(b.right(), 1161.0));
+    assert!(save.is_some(), "the preset's save button");
+    // the desktop's dialog keeps its measured places
+    let mut w = Rig::new(LayoutKind::Desktop);
+    w.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let d = w.ui.dialog.as_ref().map(|d| d.rect_in(w.ui.area, w.ui.dialog_lift())).expect("open");
+    let ok = w.rect(Hit::Act(Action::DialogOk));
+    assert!((ok.x - d.x - 862.0 / 1.5).abs() < 1e-3, "{ok:?} {d:?}");
+    assert!(!w.frame().shapes.iter().any(|s| matches!(s, Shape::Rect { w, .. } if (*w - 5.2).abs() < 1e-3)));
+}

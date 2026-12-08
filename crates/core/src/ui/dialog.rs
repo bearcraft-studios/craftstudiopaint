@@ -1661,8 +1661,7 @@ impl Dialog {
     /// Its size, units (its title bar included).
     pub(crate) fn size(&self) -> (f32, f32) {
         match self {
-            // measured: 1006 x 1066 px at 150 % (its title bar included)
-            Dialog::NewCanvas(_) => (1006.0 / 1.5, 1066.0 / 1.5),
+            Dialog::NewCanvas(_) => NEW_SIZE,
             // measured: 1124 x 763 px at 150 % (its title bar included)
             Dialog::Preferences { .. } => (1124.0 / 1.5, 763.0 / 1.5),
             // measured: 459 × 164 px at 150 % (its title bar included) with a seven-letter name, 564 wide
@@ -2926,13 +2925,20 @@ fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
 /// unit, the canvas block (orientation, width and height with the sizes list, resolution, the
 /// expression colour, paper colour, template, the canvas's shape), the colour profile, the
 /// animation option and timelapse recording (greyed: not built).
+/// Narrower than that (the tablet's screen, measured at 640 units), the left part stays where it
+/// is, the right column (OK, Cancel, the unit, the preset's buttons) moves left by what is missing
+/// and the fields and the canvas block narrow by as much, the block keeping a scroll track 5.2
+/// units wide at its right and the canvas's shape fitted from 374.8 units in to 19.6 short of the
+/// track.
 fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<FieldId>) {
     let px = |v: f32| v / 1.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
+    // what the dialog lacks of its measured width, in the 150 % pixels `at` takes
+    let short = (NEW_SIZE.0 - r.w).max(0.0) * 1.5;
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.bar);
     out.outline(r, th.menu_rim, 1.0, 0.0);
-    let title = at(0.0, 0.0, 1006.0, 38.0);
+    let title = at(0.0, 0.0, 1006.0 - short, 38.0);
     out.rect(title, th.header);
     out.text(title, "New", TEXT, th.text_dim, Align::Centre);
     let close = R::new(title.right() - 24.0, title.y, 24.0, title.h);
@@ -3003,26 +3009,31 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     }
     out.icon(at(534.0, 52.0, 21.0, 74.0), Icon::ChevronDown, 11.0, th.icon_disabled);
     // OK and Cancel
-    button(out, at(862.0, 52.0, 120.0, 37.0), "OK", Action::DialogOk, true);
-    button(out, at(862.0, 97.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
+    button(out, at(862.0 - short, 52.0, 120.0, 37.0), "OK", Action::DialogOk, true);
+    button(out, at(862.0 - short, 97.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
     // the file's name
     label(out, 127.0, 154.0, "File name:", true);
-    value_box(out, at(142.0, 136.0, 660.0, 36.0), n.name.clone(), Some(FieldId::DialogName));
+    value_box(out, at(142.0, 136.0, 660.0 - short, 36.0), n.name.clone(), Some(FieldId::DialogName));
     // the preset and the unit (not built: greyed)
     label(out, 127.0, 245.0, "Preset:", true);
-    dropdown(out, at(142.0, 226.0, 555.0, 37.0), "Custom", None);
+    dropdown(out, at(142.0, 226.0, 555.0 - short, 37.0), "Custom", None);
     for (k, icon) in [Icon::DownloadTray, Icon::Delete].iter().enumerate() {
-        let b = at(705.0 + 47.0 * k as f32, 226.0, 37.0, 37.0);
+        let b = at(705.0 + 47.0 * k as f32 - short, 226.0, 37.0, 37.0);
         out.rect(b, th.field);
         out.outline(b, th.button_rim, 1.0 / 1.5, 0.0);
         out.icon(b, *icon, 14.0, if k == 0 { th.icon } else { th.icon_disabled });
     }
-    label(out, 900.0, 245.0, "Unit:", true);
-    dropdown(out, at(908.0, 226.0, 75.0, 37.0), "px", None);
+    label(out, 900.0 - short, 245.0, "Unit:", true);
+    dropdown(out, at(908.0 - short, 226.0, 75.0, 37.0), "px", None);
     // the canvas block on its darker panel
-    out.rect(at(22.0, 274.0, 960.0, 732.0), th.list);
+    let block = at(22.0, 274.0, 960.0 - short, 732.0);
+    out.rect(block, th.list);
+    let track = R::new(block.right() - NEW_TRACK, block.y, NEW_TRACK, block.h);
+    if short > 0.0 {
+        out.rect(track, th.scroll_track);
+    }
     out.text(at(31.0, 278.0, 80.0, 24.0), "Canvas", TEXT, th.text, Align::Left);
-    rule(out, 99.0, 954.0, 289.0);
+    rule(out, 99.0, 954.0 - short, 289.0);
     let swap = at(51.0, 315.0, 30.0, 61.0);
     out.rect(swap, th.field);
     out.outline(swap, th.button_rim, 1.0 / 1.5, 0.0);
@@ -3042,7 +3053,12 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     label(out, 234.0, 462.0, "Basic expression color:", true);
     dropdown(out, at(241.0, 443.0, 176.0, 37.0), "Color", None);
     // the canvas's shape
-    let p = at(575.0, 318.0, 352.0, 264.0);
+    let p = if short > 0.0 {
+        let x = r.x + 374.8;
+        R::new(x, r.y + px(318.0), (track.x - 19.6 - x).max(1.0), px(264.0))
+    } else {
+        at(575.0, 318.0, 352.0, 264.0)
+    };
     out.rect(p, th.list);
     let s = (p.w / n.width.max(1) as f32).min(p.h / n.height.max(1) as f32);
     let shape = p.centred(n.width as f32 * s, n.height as f32 * s);
@@ -3056,7 +3072,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     check(out, 46.0, 595.5, false, "Template", None);
     // the colour profile (ours sRGB: shown, not changeable)
     check(out, 31.0, 643.5, true, "Color profile", None);
-    rule(out, 160.0, 954.0, 643.0);
+    rule(out, 160.0, 954.0 - short, 643.0);
     label(out, 249.0, 682.0, "Working profile:", false);
     dropdown(out, at(256.0, 664.0, 373.0, 36.0), "sRGB IEC61966-2.1 (Default)", None);
     label(out, 249.0, 728.0, "Embedded profile:", false);
@@ -3064,13 +3080,19 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.text(at(46.0, 787.0, 200.0, 24.0), "About color profiles", TEXT, th.text_disabled, Align::Left);
     // animation and timelapse (not built: greyed)
     check(out, 31.0, 843.5, false, "Create animated illustration", None);
-    rule(out, 265.0, 954.0, 843.0);
+    rule(out, 265.0, 954.0 - short, 843.0);
     out.icon(at(34.0, 868.0, 42.0, 40.0), Icon::Question, 20.0, th.icon_disabled);
     out.text(at(84.0, 874.0, 600.0, 24.0), "Animation isn't built yet.", TEXT, th.text_disabled, Align::Left);
     label(out, 200.0, 1033.0, "Record timelapse:", false);
     dropdown(out, at(337.0, 1015.0, 270.0, 36.0), "Off", None);
     out.unclip();
 }
+
+/// The New dialog's measured size (1006 x 1066 px at 150 %, its title bar included), and the
+/// scroll track its canvas block keeps when the dialog is narrower (measured on the tablet: 5.2
+/// units, the scroll tracks' grey).
+pub const NEW_SIZE: (f32, f32) = (1006.0 / 1.5, 1066.0 / 1.5);
+const NEW_TRACK: f32 = 5.2;
 
 /// The Preferences dialog's pages, as its list names them (measured; the last, a tablet
 /// controller's page, left out).
