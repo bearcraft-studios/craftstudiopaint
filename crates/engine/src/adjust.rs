@@ -378,9 +378,13 @@ impl Correction {
                         contrast_level(x, *brightness, *contrast)
                     }
                     Correction::Posterize { levels } => {
+                        // in 16 bits: the step is how many of the n - 1 boundaries lie below the
+                        // level, each step an even share of 65535, back to 8 bits (measured: at
+                        // 20 levels 165 gives 161 and 166 gives 175)
                         let n = (*levels).clamp(2, 20);
-                        let k = v as u32 * n / 256;
-                        if k == 0 { 0 } else { ((256 * k - 1) / (n - 1)).min(255) as u8 }
+                        let x = (257 * v as u32).saturating_sub(1);
+                        let step = (x * n / 65536).min(n - 1);
+                        ((step * 65535 / (n - 1)) >> 8) as u8
                     }
                     Correction::Reverse => 255 - v as u8,
                     Correction::Levels(l) => {
@@ -667,6 +671,11 @@ mod tests {
         assert_eq!([0, 32, 64, 96, 128, 160, 192, 224].map(|v| p(8, v)), [0, 36, 73, 109, 146, 182, 219, 255]);
         assert_eq!([0, 85, 86, 170, 171].map(|v| p(3, v)), [0, 0, 127, 127, 255]);
         assert_eq!([16, 32, 40, 224].map(|v| p(20, v)), [13, 26, 40, 229]);
+        // the steps' edges in 16 bits (measured at 20 levels on a grey ramp)
+        assert_eq!(
+            [115, 165, 166, 179, 217, 230, 243, 255].map(|v| p(20, v)),
+            [121, 161, 175, 188, 229, 242, 255, 255]
+        );
         assert_eq!(p(1, 200), p(2, 200));
         assert_eq!(Correction::Reverse.colour([0, 128, 255]), [255, 127, 0]);
         let b = |t: u32, c: [u8; 3]| Correction::Binarize { threshold: t, keep_alpha: true }.colour(c)[0];
