@@ -54,11 +54,7 @@ impl Picture {
             let a = TAU * i as f32 / ANGLES as f32;
             let (s, c) = a.sin_cos();
             // the farthest point inside along the ray, in steps of 1/200
-            *r = (1..=300)
-                .rev()
-                .map(|k| k as f32 * 1.5 / 300.0)
-                .find(|&r| inside(kind, r * c, -r * s))
-                .unwrap_or(0.0);
+            *r = (1..=300).rev().map(|k| k as f32 * 1.5 / 300.0).find(|&r| inside(kind, r * c, -r * s)).unwrap_or(0.0);
         }
         let mut p = Picture { reach, order: Vec::new() };
         let mut order = Vec::with_capacity(GRID * GRID / 2);
@@ -85,7 +81,8 @@ impl Picture {
         let a = (-v).atan2(u).rem_euclid(TAU) / TAU * ANGLES as f32;
         let i = a.floor() as usize % ANGLES;
         let f = a - a.floor();
-        let reach = self.reach[i] * (1.0 - f) + self.reach[(i + 1) % ANGLES] * f;
+        let at = |k: usize| self.reach.get(k % ANGLES).copied().unwrap_or(1.0);
+        let reach = at(i) * (1.0 - f) + at(i + 1) * f;
         r / reach.max(1e-6)
     }
 
@@ -112,7 +109,7 @@ fn dark_share(ink: &[f32; 4], x: f32) -> f32 {
     let points = [(0.0, 0.0), (0.15, i15), (0.4, 1.0 - i60), (0.5, 1.0 - i50)];
     let x = x.clamp(0.0, 0.5);
     for w in points.windows(2) {
-        let ((x0, s0), (x1, s1)) = (w[0], w[1]);
+        let [(x0, s0), (x1, s1)] = [w.first(), w.get(1)].map(|p| p.copied().unwrap_or((0.5, 1.0 - i50)));
         if x <= x1 {
             let f = (x - x0) / (x1 - x0);
             let r = s0.sqrt() + (s1.sqrt() - s0.sqrt()) * f;
@@ -226,9 +223,8 @@ fn segment_distance((px, py): (f32, f32), (bx, by): (f32, f32)) -> f32 {
 }
 
 fn in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
-    let side = |p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| {
-        (p1.0 - p3.0) * (p2.1 - p3.1) - (p2.0 - p3.0) * (p1.1 - p3.1)
-    };
+    let side =
+        |p1: (f32, f32), p2: (f32, f32), p3: (f32, f32)| (p1.0 - p3.0) * (p2.1 - p3.1) - (p2.0 - p3.0) * (p1.1 - p3.1);
     let (d1, d2, d3) = (side(p, a, b), side(p, b, c), side(p, c, a));
     !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
 }
