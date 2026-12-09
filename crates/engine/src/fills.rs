@@ -398,6 +398,10 @@ pub struct Tone {
     /// Where the screen starts, in the layer's pixels: moving the layer's drawing moves it along,
     /// so the dots stay with the drawing.
     pub origin: (i32, i32),
+    /// Reflect layer opacity: the layer's opacity scales the tone's density and screens its
+    /// opacity (smaller dots, every pixel black, white or clear), the layer then put on whole;
+    /// off, the tone is faded by the opacity as any layer is (measured, on at first).
+    pub reflect_opacity: bool,
 }
 
 /// The densities at which each pixel of an 8 × 8 tile turns black when the screen is three pixels
@@ -431,25 +435,50 @@ impl Default for Tone {
             shape: ToneShape::Circle,
             noise: Noise::default(),
             origin: (0, 0),
+            reflect_opacity: true,
         }
     }
 }
 
 impl Tone {
-    /// The pixel at (`x`, `y`) of a layer at `dpi` turned into the tone: black where its cell's
-    /// dot covers it (the dot as big as the pixel is dark, times its opacity), else nothing.
+    /// The pixel at (`x`, `y`) of a layer at `dpi` turned into the tone's ink alone: black where
+    /// its cell's dot covers it (the dot as big as the pixel is dark, times its opacity), else
+    /// nothing.
     pub fn apply(&self, px: Px, x: u32, y: u32, dpi: u32) -> Px {
         let a = px[3];
         if a <= 0.0 {
             return [0.0; 4];
         }
-        // the pixel from the screen's start
-        let (x, y) = (i64::from(x) - i64::from(self.origin.0), i64::from(y) - i64::from(self.origin.1));
         let [r, g, b] = [px[0] / a, px[1] / a, px[2] / a].map(|v| v.clamp(0.0, 1.0));
         let ink = tone_darkness(r, g, b) * a;
-        if ink <= 0.0 {
+        if ink > 0.0 && self.covers(ink, x, y, dpi) { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] }
+    }
+
+    /// The pixel at (`x`, `y`) of a layer at `dpi` and `opacity` (0..1) as the tone shows it: its
+    /// ink black where the dot of its darkness times its opacity and the layer's covers it, the
+    /// rest white where a dot of its opacity times the layer's covers it (all of it when both are
+    /// full), else clear; every pixel black, white or clear (measured: at layer opacity 50 % the
+    /// ink about halves and half the layer stays opaque, in white round patches about the dots;
+    /// at 100 % the layer's white stays opaque white).
+    pub fn apply_at(&self, px: Px, x: u32, y: u32, dpi: u32, opacity: f32) -> Px {
+        let k = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+        let a0 = px[3];
+        let a = a0 * k;
+        if a <= 0.0 {
             return [0.0; 4];
         }
+        let [r, g, b] = [px[0] / a0, px[1] / a0, px[2] / a0].map(|v| v.clamp(0.0, 1.0));
+        let ink = tone_darkness(r, g, b) * a;
+        if ink > 0.0 && self.covers(ink, x, y, dpi) {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
+        if a >= 1.0 - 1e-6 || self.covers(a, x, y, dpi) { [1.0; 4] } else { [0.0; 4] }
+    }
+
+    /// Whether the dot of density `ink` (0..1) covers pixel (`x`, `y`) of a layer at `dpi`.
+    fn covers(&self, ink: f32, x: u32, y: u32, dpi: u32) -> bool {
+        // the pixel from the screen's start
+        let (x, y) = (i64::from(x) - i64::from(self.origin.0), i64::from(y) - i64::from(self.origin.1));
         let freq = if self.frequency.is_finite() { self.frequency.clamp(1.0, 1000.0) } else { TONE_FREQUENCY };
         let raw = dpi.max(1) as f32 / freq;
         // a screen of three pixels or finer, once its step is rounded to whole pixels: the
@@ -464,7 +493,7 @@ impl Tone {
                 .and_then(|r| r.get(x.rem_euclid(8) as usize))
                 .copied()
                 .unwrap_or(0.5);
-            return if ink > t { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
+            return ink > t;
         }
         let (s, c) = self.angle.to_radians().sin_cos();
         let (px_, py_) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -472,7 +501,7 @@ impl Tone {
         if self.shape == ToneShape::Noise {
             let grain = (self.noise.size / 25.0).max(1.0);
             let (u, v) = ((px_ * c + py_ * s) / grain, (-px_ * s + py_ * c) / grain);
-            return if ink > self.noise.threshold(u, v) { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
+            return ink > self.noise.threshold(u, v);
         }
         // where the pixel sits in its screen cell
         let (dx, dy) = screen_step(raw.max(2.0), self.angle);
@@ -480,19 +509,18 @@ impl Tone {
         if let Some(kind) = self.shape.picture() {
             let (u, v, q) = place;
             let (fu, fv) = (u as f32 / q as f32 - 0.5, v as f32 / q as f32 - 0.5);
-            return if crate::tone_pictures::black(kind, ink, fu, fv) { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
+            return crate::tone_pictures::black(kind, ink, fu, fv);
         }
         let threshold = dot_threshold(self.shape, place);
         let cell = dx * dx + dy * dy;
-        let black = if cell <= WHOLE_PIXEL_CELLS {
+        if cell <= WHOLE_PIXEL_CELLS {
             // a small cell: as many of its pixels black as its share of the density, to the
             // nearest whole pixel, darkest first
             let want = (cell as f32 * self.shape.cover(ink)).round() as usize;
             screen_rank((dx, dy, self.shape), threshold, place) < want
         } else {
             ink > threshold
-        };
-        if black { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] }
+        }
     }
 
     pub fn key(&self) -> u64 {
@@ -507,6 +535,7 @@ impl Tone {
             ^ ((self.shape as u64) << 56)
             ^ noise
             ^ origin.rotate_left(3)
+            ^ (u64::from(self.reflect_opacity) << 63)
     }
 }
 
@@ -1197,6 +1226,42 @@ mod tests {
             |p: Px| (0..120 * 120).filter(|i| t.apply(p, i % 120, i / 120, 600)[3] > 0.0).count() as f32 / 14400.0;
         assert!((share([1.0, 0.0, 0.0, 1.0]) - 0.891).abs() < 0.02);
         assert!((share([0.0, 0.0, 1.0, 1.0]) - 0.410).abs() < 0.02);
+    }
+
+    #[test]
+    fn the_layer_opacity_shrinks_the_dots_and_screens_the_white() {
+        // measured at 10 lines per inch, 600 dpi, circles: the black share in grey squares of
+        // densities 15 / 50 / 60 / 85 % and the opaque (black and white) share, at layer opacity
+        // 100, 50 and 25 %; every pixel black, white or clear
+        let t = Tone { frequency: 10.0, ..Tone::default() };
+        let shares = |d: f32, k: f32| {
+            let (mut black, mut opaque) = (0usize, 0usize);
+            for i in 0..120 * 120u32 {
+                let p = t.apply_at([1.0 - d, 1.0 - d, 1.0 - d, 1.0], i % 120, i / 120, 600, k);
+                assert!(p == [0.0, 0.0, 0.0, 1.0] || p == [1.0; 4] || p == [0.0; 4], "{p:?}");
+                black += usize::from(p == [0.0, 0.0, 0.0, 1.0]);
+                opaque += usize::from(p[3] > 0.0);
+            }
+            (black as f32 / 14400.0, opaque as f32 / 14400.0)
+        };
+        let measured = [
+            (1.0, [0.141, 0.500, 0.612, 0.860], [1.0; 4]),
+            (0.5, [0.071, 0.241, 0.293, 0.405], [0.499, 0.502, 0.498, 0.501]),
+            (0.25, [0.036, 0.116, 0.142, 0.202], [0.235, 0.245, 0.235, 0.246]),
+        ];
+        for (k, inks, opaques) in measured {
+            for ((d, ink), op) in [0.15, 0.5, 0.6, 0.85].into_iter().zip(inks).zip(opaques) {
+                let (b, o) = shares(d, k);
+                assert!((b - ink).abs() < 0.03, "density {d} at {k}: black {b}, measured {ink}");
+                assert!((o - op).abs() < 0.03, "density {d} at {k}: opaque {o}, measured {op}");
+            }
+        }
+        // the ink alone is the same dots as at full opacity, and a clear pixel stays clear
+        let grey = [0.5, 0.5, 0.5, 1.0];
+        assert!((0..400).all(|i| (t.apply_at(grey, i % 20, i / 20, 600, 1.0) == [0.0, 0.0, 0.0, 1.0])
+            == (t.apply(grey, i % 20, i / 20, 600)[3] > 0.0)));
+        assert_eq!(t.apply_at([0.0; 4], 3, 3, 600, 1.0), [0.0; 4]);
+        assert_eq!(t.apply_at(grey, 3, 3, 600, 0.0), [0.0; 4]);
     }
 
     #[test]

@@ -224,6 +224,8 @@ pub enum Action {
     MapDropper,
     /// The chosen layer's border takes the main colour.
     BorderMainColour,
+    /// The chosen layer's tone's Reflect layer opacity tick turned over.
+    ToneReflectOpacity,
     /// The gradient tool's bar: its (+) opening the buttons under it (or closing them), Flip, and
     /// Advanced Settings... (the Edit gradient dialog).
     GradientOpen,

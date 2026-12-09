@@ -614,6 +614,7 @@ impl Document {
                 shape: s.shape,
                 noise: s.noise,
                 origin: (0, 0),
+                reflect_opacity: true,
             });
             t.mask = Some(Mask { hidden, enabled: true, linked: true });
             folder.children.push(t);
@@ -1071,7 +1072,12 @@ impl Document {
             return false;
         }
         let pixels = crate::compose::layer_picture(l, w, h, dpi);
+        // a tone that took the layer's opacity in (Reflect layer opacity) shows whole from now on
+        let reflected = l.tone.is_some_and(|t| t.reflect_opacity);
         let Some(l) = self.layer_mut(id) else { return false };
+        if reflected {
+            l.opacity = 1.0;
+        }
         l.pixels = pixels;
         l.kind = LayerKind::Raster;
         l.strokes.clear();
@@ -1575,6 +1581,7 @@ mod tests {
                     shape: crate::fills::ToneShape::Circle,
                     noise: crate::fills::Noise::default(),
                     origin: (0, 0),
+                    reflect_opacity: true,
                 })
             );
             let mask = t.mask.as_ref().expect("a mask");

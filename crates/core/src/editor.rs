@@ -861,13 +861,7 @@ impl Editor {
             Some(l) if !l.is_folder() => {
                 l.tone = match l.tone {
                     Some(_) => None,
-                    None => Some(craftstudiopaint_engine::fills::Tone {
-                        frequency: craftstudiopaint_engine::fills::TONE_FREQUENCY,
-                        angle: craftstudiopaint_engine::fills::TONE_ANGLE,
-                        shape: craftstudiopaint_engine::fills::ToneShape::Circle,
-                        noise: craftstudiopaint_engine::fills::Noise::default(),
-                        origin: (0, 0),
-                    }),
+                    None => Some(craftstudiopaint_engine::fills::Tone::default()),
                 };
                 true
             }
@@ -926,6 +920,20 @@ impl Editor {
         self.edit_document(None, |e| match e.document.layer_mut(id) {
             Some(l) if l.border.colour != c => {
                 l.border.colour = c;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// The chosen layer's tone's Reflect layer opacity tick (see [`fills::Tone::reflect_opacity`]);
+    /// false without a tone or when it was so already.
+    pub fn set_tone_reflects_opacity(&mut self, on: bool) -> bool {
+        let id = self.layer;
+        self.name_step("Reflect layer opacity");
+        self.edit_document(None, |e| match e.document.layer_mut(id).and_then(|l| l.tone.as_mut()) {
+            Some(t) if t.reflect_opacity != on => {
+                t.reflect_opacity = on;
                 true
             }
             _ => false,
@@ -1796,9 +1804,10 @@ impl Editor {
         let end = stroke.engine.finish();
         // a black-and-white layer keeps whole pixels: what the stroke covered at all is drawn solid
         let whole = !stroke.on_mask
-            && self.document.layer(stroke.layer).is_some_and(|l| {
-                l.kind == LayerKind::Raster && matches!(l.expression, fills::Expression::Mono { .. })
-            });
+            && self
+                .document
+                .layer(stroke.layer)
+                .is_some_and(|l| l.kind == LayerKind::Raster && matches!(l.expression, fills::Expression::Mono { .. }));
         if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
             // the tail shown goes; the end lays it for good
             stroke.paint.refresh(stroke.tail);
@@ -2471,6 +2480,21 @@ mod tests {
         // the fill itself takes no strokes
         assert!(e.edit_mask(false));
         assert!(!e.stroke_begin(Vec2::new(50.0, 50.0), pen(1.0)));
+    }
+
+    #[test]
+    fn the_tones_reflect_opacity_tick_is_a_step_and_starts_on() {
+        let mut e = editor();
+        assert!(!e.set_tone_reflects_opacity(false), "no tone yet");
+        assert!(e.toggle_tone());
+        let reflects = |e: &Editor| e.document().layer(e.layer()).and_then(|l| l.tone).map(|t| t.reflect_opacity);
+        assert_eq!(reflects(&e), Some(true));
+        let steps = e.history_done();
+        assert!(e.set_tone_reflects_opacity(false));
+        assert!(!e.set_tone_reflects_opacity(false));
+        assert_eq!((reflects(&e), e.history_done()), (Some(false), steps + 1));
+        assert!(e.undo());
+        assert_eq!(reflects(&e), Some(true));
     }
 
     /// The widths (pixels) of the chosen layer's row through `y` painted at all and fully, and

@@ -468,6 +468,7 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
             "noiseSize": t.noise.size,
             "noiseFactor": t.noise.factor,
             "origin": [t.origin.0, t.origin.1],
+            "reflectOpacity": t.reflect_opacity,
         })),
         "border": { "on": l.border.on, "thickness": l.border.thickness, "colour": rgba(l.border.colour) },
         "correction": l.correction.as_ref().map(correction_json),
@@ -786,6 +787,7 @@ fn layer_from(
                 };
                 (at(0), at(1))
             },
+            reflect_opacity: b(t, "reflectOpacity", true),
         });
     }
     if let Some(bd) = v.get("border").filter(|x| x.is_object()) {
@@ -1613,7 +1615,9 @@ fn layer_picture(doc: &Document, l: &Layer) -> Raster {
                     continue;
                 }
                 if let Some(t) = l.tone {
-                    px = t.apply(px, x, y, doc.dpi);
+                    // with Reflect layer opacity the opacity works inside the tone
+                    let k = if t.reflect_opacity { l.opacity } else { 1.0 };
+                    px = t.apply_at(px, x, y, doc.dpi, k);
                 }
                 if l.colour.on {
                     px = l.colour.apply(px);
@@ -2012,7 +2016,8 @@ fn psd_layers(
                 &l.name,
                 Some(&pic),
                 l.blend,
-                l.opacity,
+                // a tone that took the opacity in goes on whole
+                if l.tone.is_some_and(|t| t.reflect_opacity) { 1.0 } else { l.opacity },
                 l.clip,
                 l.visible,
                 psd_locks(l),

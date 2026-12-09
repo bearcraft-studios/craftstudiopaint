@@ -325,7 +325,7 @@ fn compose_list(layers: &[Layer], back: &mut Buf, tx: u32, ty: u32, dpi: u32, qu
                 continue;
             }
             let theirs = content(c, tx, ty, dpi, quick);
-            let fade = c.opacity.clamp(0.0, 1.0);
+            let fade = own_fade(c);
             let mode = mode_of(c);
             for ((o, s), k) in own.iter_mut().zip(&theirs).zip(mask_factors(c, tx, ty)) {
                 if s[3] > 0.0 && o[3] > 0.0 {
@@ -422,9 +422,11 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
     };
     if let Some(tone) = &layer.tone {
         let started = timing::start();
+        // with Reflect layer opacity the opacity works inside the tone (see `own_fade`)
+        let k = if tone.reflect_opacity { layer.opacity.clamp(0.0, 1.0) } else { 1.0 };
         for (i, p) in buf.iter_mut().enumerate() {
             let i = i as u32;
-            *p = tone.apply(*p, tx * TILE + i % TILE, ty * TILE + i / TILE, dpi);
+            *p = tone.apply_at(*p, tx * TILE + i % TILE, ty * TILE + i / TILE, dpi, k);
         }
         timing::record(timing::TONE, layer, started);
     }
@@ -517,7 +519,7 @@ fn mode_of(layer: &Layer) -> BlendMode {
 /// `own` (a layer's or a clipping group's pixels) onto `back` by the layer's mode, opacity and
 /// mask.
 fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32) {
-    let fade = layer.opacity.clamp(0.0, 1.0);
+    let fade = own_fade(layer);
     let mode = mode_of(layer);
     for ((b, s), k) in back.iter_mut().zip(own).zip(mask_factors(layer, tx, ty)) {
         let a = s[3] * fade * k;
@@ -525,6 +527,12 @@ fn place(layer: &Layer, own: &Buf, back: &mut Buf, tx: u32, ty: u32) {
             *b = blend::layer_over(mode, *b, blend::straight(*s), a, false);
         }
     }
+}
+
+/// How far a layer's own pixels are faded as they go on: by its opacity, unless its tone took the
+/// opacity in already (Reflect layer opacity), then not at all.
+fn own_fade(layer: &Layer) -> f32 {
+    if layer.tone.is_some_and(|t| t.reflect_opacity) { 1.0 } else { layer.opacity.clamp(0.0, 1.0) }
 }
 
 /// Whether a layer shows just its own pixels: nothing to work out between them and [`place`].
@@ -838,6 +846,46 @@ mod tests {
         let t = d.add_text(Some(tone), text);
         assert_eq!(d.layer(t).unwrap().name, "W");
         assert!((0..120).any(|y| (0..120).any(|x| bytes(&d, x, y)[0] < 50)));
+    }
+
+    /// A 128 × 128 document's picture worked out a tile at a time.
+    fn picture128(d: &Document) -> Vec<[u8; 4]> {
+        let mut out = vec![[0u8; 4]; 128 * 128];
+        for (tx, ty) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            for (i, p) in compose_tile(d, tx, ty).iter().enumerate() {
+                let (x, y) = (tx * TILE + i as u32 % TILE, ty * TILE + i as u32 / TILE);
+                out[(y * 128 + x) as usize] = to_bytes(*p);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_tone_layer_takes_its_opacity_in_while_the_tick_is_on() {
+        // a 40 % tone layer at half opacity over red, at 600 dpi to see the cells
+        let mut d = Document::new(128, 128, 600);
+        let red = d.add_fill(None, Rgba::new(1.0, 0.0, 0.0, 1.0));
+        let tone = d.add_tone(Some(red));
+        d.layer_mut(tone).unwrap().opacity = 0.5;
+        let count = |d: &Document, what: [u8; 4]| picture128(d).iter().filter(|p| **p == what).count() as f32 / 16384.0;
+        let (black, white, under) =
+            (count(&d, [0, 0, 0, 255]), count(&d, [255, 255, 255, 255]), count(&d, [255, 0, 0, 255]));
+        // ticked (as a tone starts): smaller solid dots in white patches, the red between
+        assert!((black + white + under - 1.0).abs() < 1e-6, "only black, white or the red");
+        assert!((black - 0.2).abs() < 0.03, "ink {black}");
+        assert!((black + white - 0.5).abs() < 0.03, "opaque {}", black + white);
+        // unticked: the 40 % dots and the white faded half way over the red
+        d.layer_mut(tone).unwrap().tone.as_mut().unwrap().reflect_opacity = false;
+        assert_eq!(count(&d, [0, 0, 0, 255]), 0.0);
+        let half = count(&d, [128, 0, 0, 255]);
+        assert!((half - 0.4).abs() < 0.03, "half-black {half}");
+        assert!((half + count(&d, [255, 128, 128, 255]) - 1.0).abs() < 1e-6);
+        // made a raster layer, it looks the same (the opacity taken in, the layer put on whole)
+        d.layer_mut(tone).unwrap().tone.as_mut().unwrap().reflect_opacity = true;
+        let before = picture128(&d);
+        assert!(d.rasterize(tone));
+        assert_eq!(d.layer(tone).unwrap().opacity, 1.0);
+        assert!(picture128(&d) == before);
     }
 
     #[test]

@@ -3068,6 +3068,11 @@ impl Ui {
                 let c = e.colour();
                 e.set_border_colour(c);
             }
+            Action::ToneReflectOpacity => {
+                if let Some(t) = e.document().layer(e.layer()).and_then(|l| l.tone) {
+                    e.set_tone_reflects_opacity(!t.reflect_opacity);
+                }
+            }
             Action::Transform(7) => {
                 if !e.transform_begin_mesh() {
                     self.tell("There is nothing to transform on this layer.".to_owned());

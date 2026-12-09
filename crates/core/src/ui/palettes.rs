@@ -2816,6 +2816,22 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         if let Some(tone) = layer.and_then(|l| l.tone) {
             label(out, yy + 4.0, &format!("Frequency  {:.1}    Angle  {:.0}", tone.frequency, tone.angle), th.text);
             yy += 28.0;
+            // Reflect layer opacity: a working tick (the layer's opacity shrinks the dots)
+            let b = R::new(r.x + 16.0, yy - 7.0, 14.0, 14.0);
+            out.rect(b, th.field);
+            if tone.reflect_opacity {
+                out.icon(b, Icon::Check, 13.0, th.icon);
+            }
+            let row = R::new(b.x, b.y - 3.0, r.w - 32.0, 20.0);
+            out.text(
+                R::new(b.right() + 4.0, yy - 10.0, r.w - 50.0, 20.0),
+                "Reflect layer opacity",
+                TEXT,
+                th.text,
+                Align::Left,
+            );
+            out.hit(row, Hit::Act(Action::ToneReflectOpacity));
+            yy += 24.0;
         }
         y = y.max(yy);
     }
