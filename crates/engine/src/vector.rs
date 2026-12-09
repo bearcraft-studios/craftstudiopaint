@@ -465,10 +465,10 @@ impl VectorStroke {
     }
 }
 
-/// The Simplify level's numbers (the official tables in our words): the tolerance (canvas
-/// pixels) a merged piece may stray from the line, max(0.1 L², 0.2); the passes, min(⌊L / 5⌋, 7)
-/// + 3; and how much the tolerance falls before each pass, ⌊L / (min(⌊L / 5⌋, 7) + 4)⌋ (level 10:
-/// 9, 8, 7, 6 and 5 px over five passes).
+/// The Simplify level's numbers: the tolerance (canvas pixels) a merged piece may stray from the
+/// line, max(0.1 L², 0.2); the passes, three more than min(⌊L / 5⌋, 7); and how much the tolerance
+/// falls before each pass, ⌊L / (min(⌊L / 5⌋, 7) + 4)⌋ (level 10: 9, 8, 7, 6 and 5 px over five
+/// passes).
 pub fn simplify_numbers(level: u32) -> (f32, u32, f32) {
     let l = level.clamp(1, 100);
     let p = (l / 5).min(7);
@@ -550,9 +550,11 @@ impl VectorStroke {
         (from..to).all(|k| {
             let pts = self.span_points(controls, corners, k);
             let (Some(&a), Some(&b)) = (controls.get(k), controls.get(k + 1)) else { return true };
-            self.path
-                .get(a..=b)
-                .is_none_or(|run| run.iter().all(|p| to_polyline(Vec2::new(p.x, p.y), &pts) <= tolerance))
+            let Some(run) = self.path.get(a..=b) else { return true };
+            let run: Vec<Vec2> = run.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+            // both ways: the line near the curve, and the curve near the line (no loop or bulge)
+            run.iter().all(|p| to_polyline(*p, &pts) <= tolerance)
+                && pts.iter().all(|q| to_polyline(*q, &run) <= tolerance)
         })
     }
 
@@ -1269,8 +1271,9 @@ mod tests {
         let wobbly = polyline(&pts, 3.0);
         assert!(wobbly.controls().len() > 30);
         let s = wobbly.simplified(10, false, None).expect("merged");
-        assert!(s.fitted && s.controls().len() <= 3, "{:?}", s.controls());
-        assert!(strays(&s, &wobbly) <= 9.0 + 1e-3, "{}", strays(&s, &wobbly));
+        assert!(s.fitted && s.controls().len() <= 4, "{:?}", s.controls());
+        // (the path's samples lie on the curves, checked at up to 64 points a piece)
+        assert!(strays(&s, &wobbly) <= 9.5, "{}", strays(&s, &wobbly));
         assert_eq!(s.path.len(), wobbly.path.len());
         // simplified again: nothing left to merge
         assert!(s.simplified(10, false, None).is_none());

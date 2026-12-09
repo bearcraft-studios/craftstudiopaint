@@ -652,7 +652,7 @@ mod tests {
         assert!(e.undo());
         assert!(e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
         e.fix_release();
-        assert!(line(&e, id, 0).controls().len() <= 4, "{:?}", line(&e, id, 0).controls());
+        assert!(line(&e, id, 0).controls().len() <= 5, "{:?}", line(&e, id, 0).controls());
         // nothing touched: no step
         let steps = e.history_done();
         assert!(e.fix_press(m.apply(Vec2::new(100.0, 190.0))));
