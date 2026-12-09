@@ -785,7 +785,7 @@ fn every_frame_keeps_its_shapes_finite_and_clips_paired() {
         let mut r = Rig::new(kind);
         for (w, h) in [(1707.0, 1019.0), (1280.0, 800.0), (800.0, 1280.0), (300.0, 200.0), (1.0, 1.0)] {
             r.ui.set_window(&mut r.e, w, h, 1.0, [0.0; 4]);
-            r.ui.menu = Some(OpenMenu { menu: 4, sub: Some(1), anchor: R::new(0.0, 0.0, 40.0, 24.0) });
+            r.ui.menu = Some(OpenMenu { sub: Some(1), ..OpenMenu::new(4, R::new(0.0, 0.0, 40.0, 24.0)) });
             let f = r.frame();
             r.ui.menu = None;
             let mut depth = 0i32;
@@ -6892,4 +6892,245 @@ fn the_tablet_command_bar_drops_single_buttons_with_the_layer_palette_open() {
     let list = r.rect(Hit::MenuTitle(SAVE_MENU));
     let top = bar.bottom() + layout::COMMAND_LINE;
     assert!((list.x - chevron.x).abs() < 1.0 && (list.y - top - layout::NARROW_COMMAND).abs() < 1.0, "{list:?}");
+}
+
+#[test]
+fn the_tablet_apps_submenu_opens_left_of_its_menu_at_the_screens_right() {
+    // measured upright (2.5 px a unit): the Window menu's left rim at 1032 px; its Workspace submenu
+    // opens to the left, its right rim at 1035 px (4 px over the menu's edge), its top rim at the
+    // Workspace row's top; the menu's own rows stay uncovered
+    let mut r = Rig::tablet(640.0, 984.8);
+    let window = 8u8;
+    r.click(Hit::MenuTitle(window));
+    let items = build::menu_items(&r.ui, &r.e, window);
+    let ws = items.iter().position(|it| it.label == "Workspace").expect("Workspace") as u8;
+    let row = r.rect(Hit::MenuItem(ws, None));
+    r.click(Hit::MenuItem(ws, None));
+    let first = r.rect(Hit::MenuItem(ws, Some(0)));
+    let parent_left = row.x - 1.0;
+    let sub_right = first.right() + 1.0;
+    assert!(((sub_right - parent_left) * 2.5 - 4.0).abs() < 0.01, "{first:?} beside {row:?}");
+    assert!(first.x - 1.0 >= r.ui.area.x - 1e-3, "{first:?}");
+    assert!((first.y - 1.0 - row.y).abs() < 1e-3, "the submenu's top at the row's: {first:?} {row:?}");
+    // the menu's rows right of the submenu still take presses
+    r.frame();
+    let at = |r: &Rig, x: f32, y: f32| draw::Out::hit_at(&r.ui.hits, x, y).map(|h| h.1);
+    assert_eq!(at(&r, row.x + row.w / 2.0, row.y + row.h / 2.0), Some(Hit::MenuItem(ws, None)));
+    // with room at the right (the File menu's submenus) they still open there
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.click(Hit::MenuTitle(0));
+    let items = build::menu_items(&r.ui, &r.e, 0);
+    let sub = items.iter().position(|it| !it.sub.is_empty() && it.enabled).expect("a submenu") as u8;
+    let row = r.rect(Hit::MenuItem(sub, None));
+    r.click(Hit::MenuItem(sub, None));
+    let first = r.rect(Hit::MenuItem(sub, Some(0)));
+    assert!(first.x > row.right() - 4.0, "{first:?} right of {row:?}");
+}
+
+#[test]
+fn the_tablet_apps_menu_taller_than_the_screen_goes_beside_its_title_and_scrolls() {
+    // measured in landscape (2.5 px a unit, the app's area from 98 px): the Window menu's panel from
+    // its title box's right edge (1256 px), from the area's top to the screen's foot; an arrow row 49
+    // px at its top (the arrow greyed: nothing above) and at its foot, the lines cut between them
+    let mut r = Rig::tablet(1024.0, 600.8);
+    let window = 8u8;
+    let title = r.rect(Hit::MenuTitle(window));
+    r.click(Hit::MenuTitle(window));
+    let a = r.ui.area;
+    let up = r.rect(Hit::MenuScroll(false));
+    let down = r.rect(Hit::MenuScroll(true));
+    assert!((up.x - title.right()).abs() < 1e-3, "beside the title: {up:?} {title:?}");
+    assert!((up.y - a.y).abs() < 1e-3 && (up.h * 2.5 - 49.0).abs() < 0.01, "{up:?}");
+    assert!((down.bottom() - a.bottom()).abs() < 1e-3 && (down.h * 2.5 - 49.0).abs() < 0.01, "{down:?}");
+    let items = build::menu_items(&r.ui, &r.e, window);
+    let first = r.rect(Hit::MenuItem(0, None));
+    assert!((first.y - (up.bottom() + 1.0)).abs() < 1e-3, "the first line under the arrow row: {first:?}");
+    // the lines past the foot's arrow row take no presses
+    r.frame();
+    let last = items.len() as u8 - 1;
+    assert!(!r.ui.hits.iter().any(|(_, h)| *h == Hit::MenuItem(last, None)), "the last line hidden");
+    assert!(
+        r.ui.hits
+            .iter()
+            .filter_map(|(b, h)| matches!(h, Hit::MenuItem(_, None)).then_some(b))
+            .all(|b| b.y >= up.bottom() - 1e-3 && b.bottom() <= down.y + 1e-3)
+    );
+    // the foot's arrow scrolls a line at a time, as far as the last line showing
+    assert!(!items[0].separator);
+    let k = (2..items.len()).find(|&i| !items[i].separator).expect("a line") as u8;
+    let before = r.rect(Hit::MenuItem(k, None));
+    r.click(Hit::MenuScroll(true));
+    let after = r.rect(Hit::MenuItem(k, None));
+    assert!((before.y - after.y - 18.8).abs() < 1e-3, "one line up: {before:?} {after:?}");
+    for _ in 0..80 {
+        r.click(Hit::MenuScroll(true));
+    }
+    let shown = r.rect(Hit::MenuItem(last, None));
+    assert!(shown.bottom() <= down.y + 1e-3 && shown.bottom() > down.y - 18.8 - 3.2 - 2.3, "{shown:?} {down:?}");
+    for _ in 0..80 {
+        r.click(Hit::MenuScroll(false));
+    }
+    assert!((r.rect(Hit::MenuItem(0, None)).y - first.y).abs() < 1e-3, "back at the top");
+    // upright the same menu fits under its title, kept to the screen's right edge (measured: its
+    // left rim at 1032 px, its right at the screen's edge)
+    let mut r = Rig::tablet(640.0, 984.8);
+    let title = r.rect(Hit::MenuTitle(window));
+    r.click(Hit::MenuTitle(window));
+    r.frame();
+    assert!(!r.ui.hits.iter().any(|(_, h)| matches!(h, Hit::MenuScroll(_))));
+    let first = r.rect(Hit::MenuItem(0, None));
+    assert!((first.right() + 1.0 - r.ui.area.right()).abs() < 1e-3 && first.y > title.y + 20.0, "{first:?}");
+}
+
+#[test]
+fn the_tablet_apps_preferences_fit_an_upright_screen_as_measured() {
+    // measured upright (2.5 px a unit): the dialog 1326 x 1423 px; the pages in a dropdown 375 x 63
+    // px, 38 px in and 85 down; OK and Cancel 200 x 63 px ending 38 px before the right, 85 and 160
+    // down; the page's box from 38 px in and 235 down, to 38 px before the right
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    let a = r.ui.area;
+    let d = r.ui.dialog.as_ref().expect("the dialog").rect_on(a, 0.0, true);
+    let px = |v: f32| v * 2.5;
+    assert!((px(d.w) - 1326.0).abs() < 3.0 && (px(d.h) - 1423.0).abs() < 2.0, "{d:?}");
+    assert!(d.x >= a.x && d.right() <= a.right() && d.y >= a.y && d.bottom() <= a.bottom(), "inside: {d:?}");
+    let pages = r.rect(Hit::Choice(ChoiceId::PrefsPage));
+    assert!((px(pages.x - d.x) - 38.0).abs() < 1.0 && (px(pages.y - d.y) - 85.0).abs() < 1.0, "{pages:?}");
+    assert!((px(pages.w) - 375.0).abs() < 1.0 && (px(pages.h) - 63.0).abs() < 1.0, "{pages:?}");
+    let ok = r.rect(Hit::Act(Action::DialogOk));
+    let cancel = r.rect(Hit::Act(Action::DialogCancel));
+    assert!((px(d.right() - ok.right()) - 38.0).abs() < 1.5 && (px(ok.w) - 200.0).abs() < 1.0, "{ok:?}");
+    assert!((px(ok.y - d.y) - 85.0).abs() < 1.0 && (px(cancel.y - d.y) - 160.0).abs() < 1.0, "{cancel:?}");
+    assert!(cancel.right() <= d.right() && ok.right() <= a.right());
+    // no list: the pages come from the dropdown
+    r.frame();
+    assert!(!r.ui.hits.iter().any(|(_, h)| matches!(h, Hit::Act(Action::PreferencesPage(_)))));
+    let page_box = r.rect(Hit::Scroll(ScrollId::Preferences));
+    assert!((px(page_box.x - d.x) - 38.0).abs() < 1.0 && (px(page_box.y - d.y) - 235.0).abs() < 1.0, "{page_box:?}");
+    assert!(page_box.right() <= d.right() - 1.0, "{page_box:?} in {d:?}");
+    r.click(Hit::Choice(ChoiceId::PrefsPage));
+    r.click(Hit::PopupItem(u16::from(super::dialog::INTERFACE_PAGE)));
+    assert!(matches!(r.ui.dialog, Some(Dialog::Preferences { page, .. }) if page == super::dialog::INTERFACE_PAGE));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none());
+    // in landscape the list again (measured 300 px wide), every page's name inside its row
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    let rows: Vec<R> = {
+        r.frame();
+        r.ui.hits.iter().filter_map(|(b, h)| matches!(h, Hit::Act(Action::PreferencesPage(_))).then_some(*b)).collect()
+    };
+    assert_eq!(rows.len(), super::dialog::PREFERENCE_PAGES.len());
+    let shapes = r.frame().shapes;
+    for (name, row) in super::dialog::PREFERENCE_PAGES.iter().zip(&rows) {
+        let size = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text { text, size, .. } if text.as_str() == *name => Some(*size),
+                _ => None,
+            })
+            .expect("the name");
+        let wide = build::text_width(name, size);
+        assert!(row.x + 4.0 + wide <= row.right() + 0.01, "{name} {wide} in {row:?}");
+    }
+}
+
+#[test]
+fn the_tablet_apps_canvas_keeps_its_zoom_and_middle_when_a_palette_opens() {
+    // measured in landscape: opening the layer palette narrowed the canvas window and moved the canvas
+    // to its middle at the same size (as turning the tablet does); upright too, a fitted canvas
+    for (w, h) in [(1024.0, 600.8), (640.0, 984.8)] {
+        let mut r = Rig::tablet(w, h);
+        let zoom = r.e.zoom();
+        let centre = r.e.view_centre();
+        let under = r.e.screen_to_canvas(centre).expect("a view");
+        r.click(Hit::StripIcon { side: Side::Right, col: 0, booth: 0, tab: 0 });
+        assert!(r.ui.work.shows(Palette::Layer));
+        let now = r.e.view_centre();
+        assert!(now.x < centre.x - 50.0, "the window narrower: {now:?} {centre:?}");
+        assert!((r.e.zoom() - zoom).abs() < 1e-4, "{w}: zoom {} was {zoom}", r.e.zoom());
+        let at = r.e.to_screen().apply(under);
+        assert!((at.x - now.x).abs() < 0.01 && (at.y - now.y).abs() < 0.01, "{w}: {at:?} {now:?}");
+    }
+}
+
+#[test]
+fn the_tablet_apps_colours_keep_the_tool_palettes_foot_when_the_tools_overflow() {
+    // measured in landscape (2.5 px a unit): the tools scroll above a 133 px foot holding the colours,
+    // the main colour's middle 93.5 px over the palette's foot line; upright the colours follow the
+    // tools (the main colour's middle 107.8 units over the screen's foot)
+    let mut r = Rig::tablet(1024.0, 600.8);
+    let main = r.rect(Hit::MainColour);
+    let above = r.ui.area.bottom() - (main.y + main.h / 2.0);
+    assert!((above * 2.5 - 93.5).abs() < 2.5, "{above}");
+    let slots: Vec<R> = r.ui.hits.iter().filter_map(|(b, h)| matches!(h, Hit::Tool(_)).then_some(*b)).collect();
+    assert!(
+        slots.iter().all(|b| b.bottom() <= r.ui.area.bottom() - palettes::TOOL_FOOT + 0.01),
+        "the tools cut above the foot"
+    );
+    let mut r = Rig::tablet(640.0, 984.8);
+    let main = r.rect(Hit::MainColour);
+    let above = r.ui.area.bottom() - (main.y + main.h / 2.0);
+    assert!((above - 107.8).abs() < 1.5, "{above}");
+}
+
+#[test]
+fn the_tablet_apps_mode_switch_button_floats_in_studio_mode_too() {
+    // measured upright (2.5 px a unit): a 125 px disc 30 px from the left and bottom edges, a 3 px
+    // #CACACA ring, its fill reading #454545 over the palette's #4E4E4E foot (#7A7A7A over white in
+    // Simple Mode, #3B3B3B over its dark surround); it switches to Simple Mode
+    let mut r = Rig::tablet(640.0, 984.8);
+    let s = r.rect(Hit::Act(Action::SimpleMode(true)));
+    let a = r.ui.area;
+    assert!((s.x - a.x - 12.0).abs() < 1e-3 && (a.bottom() - s.bottom() - 12.0).abs() < 1e-3 && s.w == 50.0, "{s:?}");
+    let shapes = r.frame().shapes;
+    let grey = |c: u32, want: u32| ((c >> 16) & 0xFF).abs_diff(want) <= 1 && (c & 0xFF).abs_diff(want) <= 1;
+    let ring = draw::colour_at(&shapes, s.x + 0.6, s.y + s.h / 2.0, 0x4E4E4E);
+    assert_eq!(ring, 0xCACACA);
+    assert!((simple::SWITCH_RING * 2.5 - 3.0).abs() < 0.01);
+    let over = |under: u32| {
+        draw::colour_at(
+            &[Shape::Rect { x: 0.0, y: 0.0, w: 50.0, h: 50.0, colour: simple::SWITCH_FILL, radius: 0.0 }],
+            25.0,
+            25.0,
+            under,
+        )
+    };
+    assert!(grey(over(0x4E4E4E), 0x45), "{:06X}", over(0x4E4E4E));
+    assert!(grey(over(0xFFFFFF), 0x7A) && grey(over(0x2D2D2D), 0x3B), "{:06X} {:06X}", over(0xFFFFFF), over(0x2D2D2D));
+    r.click(Hit::Act(Action::SimpleMode(true)));
+    assert!(r.ui.simple);
+}
+
+#[test]
+fn the_tablet_apps_new_dialog_block_fields_are_63_px_tall_from_their_measured_tops() {
+    // measured (2.5 px a unit, from the dialog's top, rims included): Width 509-571, Height 584-646,
+    // Resolution 659-721 (the reference's 63 px; ours were 60)
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let d = r.ui.dialog.as_ref().expect("the dialog").rect_on(r.ui.area, 0.0, true);
+    for (id, top) in [(FieldId::DialogWidth, 509.0), (FieldId::DialogHeight, 584.0), (FieldId::DialogDpi, 659.0)] {
+        let b = r.rect(Hit::Field(id));
+        assert!(((b.y - d.y) * 2.5 - top).abs() < 0.01 && (b.h * 2.5 - 63.0).abs() < 0.01, "{id:?} {b:?}");
+    }
+}
+
+#[test]
+fn the_desktop_app_keeps_its_own_menus_preferences_and_canvas_rules() {
+    // the tablet app's measured rules (menus beside their title and scrolling, the narrow
+    // Preferences, the canvas kept on a palette's opening, the floating switch) stay out of the
+    // desktop app, which keeps its own
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 700.0, 400.0, 1.0, [0.0; 4]);
+    r.click(Hit::MenuTitle(8));
+    r.frame();
+    assert!(!r.ui.hits.iter().any(|(_, h)| matches!(h, Hit::MenuScroll(_))));
+    r.ui.menu = None;
+    r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    r.frame();
+    assert!(r.ui.hits.iter().any(|(_, h)| matches!(h, Hit::Act(Action::PreferencesPage(_)))), "the list");
+    assert!(!r.ui.hits.iter().any(|(_, h)| *h == Hit::Choice(ChoiceId::PrefsPage)));
+    assert!(!r.ui.hits.iter().any(|(_, h)| *h == Hit::Act(Action::SimpleMode(true))));
+    let d = r.ui.dialog.as_ref().expect("open").rect_on(r.ui.area, 0.0, false);
+    assert!((d.w - 700.0).abs() < 1e-3, "the desktop's dialog clamped to the window: {d:?}");
 }

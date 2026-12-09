@@ -11,8 +11,8 @@ use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
 use super::{
-    APP_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, LOGO_MENU, OVERFLOW_MENU, SAVE_MENU,
-    SUB_MENU, Ui, bar_menu, palettes,
+    APP_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, LOGO_MENU, OVERFLOW_MENU, OpenMenu,
+    SAVE_MENU, SUB_MENU, Ui, bar_menu, palettes,
 };
 use crate::commands::Command;
 use crate::editor::Editor;
@@ -270,7 +270,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             // the Preferences' page scrolls
             super::Dialog::Preferences { theme, kind, size, scaling, page, live } => {
                 out.hit(ui.area, Hit::Block);
-                let r = d.rect_in(ui.area, ui.dialog_lift());
+                // the tablet app's narrower layout where the window is narrower than the dialog
+                let r = d.rect_on(ui.area, ui.dialog_lift(), ui.work.app);
                 let (shown, live) = ((*theme, *kind, *size, *scaling, *page), live.clone());
                 super::dialog::preferences(&mut out, r, shown, &live, th, Some(ui), field);
             }
@@ -318,18 +319,19 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         super::simple::menu_panel(&mut out, ui.area, &items, right, top);
     } else if let Some(m) = ui.menu {
         let items = menu_items(ui, e, m.menu);
-        // a menu bar's menu hangs from under its title's box, the others from under their button
         let look = menu_look(ui);
-        let top = if bar_menu(m.menu) { m.anchor.y + look.top } else { m.anchor.bottom() };
         // measured: the logo menu as wide as its widest row, which isn't ours (the maker's plans)
         let least = if m.menu == LOGO_MENU { LOGO_MENU_WIDTH } else { 0.0 };
-        let panel = menu_panel(&mut out, ui, &items, m.anchor.x, top, None, least, th);
+        let place = menu_place(ui, &m, &items);
+        let scroll = place.scrolls.then(|| m.scroll.min(menu_scroll_most(ui, e, &m)));
+        let (panel, shift) = menu_panel(&mut out, ui, &items, place.x, place.y, None, least, scroll, th);
         if let Some(s) = m.sub
             && let Some(item) = items.get(s as usize)
             && !item.sub.is_empty()
         {
-            let y = item_top(&items, s as usize, &look) + panel.y;
-            menu_panel(&mut out, ui, &item.sub, panel.right() - 2.0, y - look.pad, Some(s), 0.0, th);
+            let row = item_top(&items, s as usize, &look) + panel.y + shift;
+            let (x, y) = submenu_place(ui, panel, row, menu_width(ui, &item.sub, 0.0));
+            menu_panel(&mut out, ui, &item.sub, x, y, Some(s), 0.0, None, th);
         }
     }
     if let Some((anchor, block)) = ui.text_list
@@ -345,6 +347,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         } else {
             popup(&mut out, ui, &p, th);
         }
+    }
+    // the tablet app's mode switch button floats over everything in Studio Mode too (measured: at
+    // Simple Mode's place, over the palettes, menus and dialogs), here switching to Simple Mode
+    if ui.work.app && !ui.simple {
+        super::simple::switch_button(&mut out, super::simple::switch_rect(ui.area), Action::SimpleMode(true));
     }
     // the tooltip over everything
     if ui.tip_shown
@@ -972,25 +979,125 @@ fn item_top(items: &[Item], i: usize, look: &MenuLook) -> f32 {
     look.pad + items.iter().take(i).map(|it| if it.separator { look.separator } else { look.item }).sum::<f32>()
 }
 
-/// A menu's panel hanging from (x, y), kept inside the window; `parent` is the line of the menu
-/// it opens from (a submenu). Returns its rectangle.
-#[allow(clippy::too_many_arguments)]
-fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Option<u8>, least: f32, th: &Theme) -> R {
+/// A menu's width: its widest line's words (and keys) with the room before and after, at least
+/// `least`.
+fn menu_width(ui: &Ui, items: &[Item], least: f32) -> f32 {
     let look = menu_look(ui);
-    let keys_of = |it: &Item| if look.keys { it.keys } else { "" };
-    let width = items
+    items
         .iter()
         .map(|it| {
-            let keys = keys_of(it);
+            let keys = if look.keys { it.keys } else { "" };
             let keys = if keys.is_empty() { 0.0 } else { menu_text_width() * text_width(keys, look.text) + KEYS_GAP };
             look.label_x + menu_text_width() * text_width(&it.label, look.text) + keys + look.right
         })
-        .fold(least, f32::max);
-    let item = look.item;
-    let height = item_top(items, items.len(), &look) + look.foot;
+        .fold(least, f32::max)
+}
+
+/// A menu's full height: its lines, separators and the room over and under them.
+fn menu_height(ui: &Ui, items: &[Item]) -> f32 {
+    let look = menu_look(ui);
+    item_top(items, items.len(), &look) + look.foot
+}
+
+/// The tablet app's scroll arrows' rows at the top and foot of a menu taller than the window, rims
+/// included (measured: 49 px, 2.5 a unit, with the arrow, 24 x 14 px, in their middle), and the
+/// arrow's size (its ink 0.4 of it across).
+pub(crate) const TABLET_MENU_ARROW_ROW: f32 = 19.6;
+pub(crate) const TABLET_MENU_ARROW: f32 = 24.0;
+
+/// The scroll arrows' rows of a menu taller than the window: the tablet app's as measured, a line
+/// high elsewhere.
+fn menu_arrow_row(ui: &Ui) -> f32 {
+    if ui.work.app { TABLET_MENU_ARROW_ROW } else { menu_look(ui).item }
+}
+
+/// Where an open menu's panel goes.
+pub(crate) struct MenuPlace {
+    pub x: f32,
+    pub y: f32,
+    /// Taller than the window: it fills the window's height and scrolls by its arrows.
+    pub scrolls: bool,
+}
+
+/// An open menu's place: a menu bar's menu under its title's box, the others under their button.
+/// In the tablet app one taller than the room under it goes beside its title instead (measured on
+/// the tablet: the panel's left rim at the title box's right edge, its top at the window's, its foot
+/// at the window's foot), and one taller than the window scrolls.
+pub(crate) fn menu_place(ui: &Ui, m: &OpenMenu, items: &[Item]) -> MenuPlace {
+    let look = menu_look(ui);
     let a = ui.area;
+    let top = if bar_menu(m.menu) { m.anchor.y + look.top } else { m.anchor.bottom() };
+    let height = menu_height(ui, items);
+    // the desktop app's: kept inside the window by [`menu_panel`] (not measured there)
+    if top + height <= a.bottom() + 0.01 || !ui.work.app {
+        return MenuPlace { x: m.anchor.x, y: top, scrolls: false };
+    }
+    let x = if bar_menu(m.menu) { m.anchor.right() } else { m.anchor.x };
+    MenuPlace { x, y: (a.bottom() - height).max(a.y), scrolls: height > a.h + 0.01 }
+}
+
+/// The most lines an open menu can be scrolled by (0 when it fits).
+pub(crate) fn menu_scroll_most(ui: &Ui, e: &Editor, m: &OpenMenu) -> u8 {
+    let items = menu_items(ui, e, m.menu);
+    if !menu_place(ui, m, &items).scrolls {
+        return 0;
+    }
+    let look = menu_look(ui);
+    let room = ui.area.h - 2.0 * menu_arrow_row(ui);
+    let all = menu_height(ui, &items);
+    (0..items.len()).find(|&s| all - (item_top(&items, s, &look) - look.pad) <= room).unwrap_or(items.len()) as u8
+}
+
+/// A submenu's place beside its parent's panel, from the row `row` (that line's top) it opens
+/// from: to the right, a little over the parent's rim; where it doesn't fit there, to the left,
+/// its right rim 4 px over the parent's left rim (measured on the tablet, where its top rim is
+/// the row's top).
+fn submenu_place(ui: &Ui, parent: R, row: f32, width: f32) -> (f32, f32) {
+    let look = menu_look(ui);
+    let y = if ui.work.app { row } else { row - look.pad };
+    let right = parent.right() - 2.0;
+    if right + width <= ui.area.right() + 0.01 {
+        (right, y)
+    } else {
+        let over = if ui.work.app { TABLET_SUBMENU_OVER * layout::DEVICE_LINE } else { 2.0 };
+        ((parent.x + over - width).max(ui.area.x), y)
+    }
+}
+
+/// The tablet app's submenu opened to the left: how far its right edge reaches over the parent's
+/// left edge, in px (measured: the parent's rim at 1032 px, the submenu's at 1035).
+pub(crate) const TABLET_SUBMENU_OVER: f32 = 4.0;
+
+/// A menu's panel hanging from (x, y), kept inside the window; `parent` is the line of the menu
+/// it opens from (a submenu); `scroll`, for a menu taller than the window, the lines scrolled
+/// past (it then fills the window's height between its arrows' rows). Returns its rectangle and
+/// how far its lines sit from where an unscrolled panel's would.
+#[allow(clippy::too_many_arguments)]
+fn menu_panel(
+    out: &mut Out,
+    ui: &Ui,
+    items: &[Item],
+    x: f32,
+    y: f32,
+    parent: Option<u8>,
+    least: f32,
+    scroll: Option<u8>,
+    th: &Theme,
+) -> (R, f32) {
+    let look = menu_look(ui);
+    let keys_of = |it: &Item| if look.keys { it.keys } else { "" };
+    let width = menu_width(ui, items, least);
+    let item = look.item;
+    let a = ui.area;
+    let (height, shift) = match scroll {
+        Some(s) => {
+            let past = item_top(items, (s as usize).min(items.len()), &look) - look.pad;
+            (a.h, menu_arrow_row(ui) - past)
+        }
+        None => (menu_height(ui, items), 0.0),
+    };
     let x = x.min(a.right() - width).max(a.x);
-    let y = y.min(a.bottom() - height).max(a.y);
+    let y = if scroll.is_some() { a.y } else { y.min(a.bottom() - height).max(a.y) };
     let panel = R::new(x, y, width, height);
     // the tablet app's: a soft shadow all round and lines a device pixel (measured)
     let hair = if ui.work.app { layout::DEVICE_LINE } else { HAIR };
@@ -1005,9 +1112,22 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
     out.rect(R::new(x, y, hair, height), th.menu_rim);
     out.rect(R::new(x + width - hair, y, hair, height), th.menu_rim);
     out.hit(panel, Hit::Block);
+    if let Some(s) = scroll {
+        // the arrows' rows, and the lines cut between them
+        let row = menu_arrow_row(ui);
+        let more = y + shift + menu_height(ui, items) > panel.bottom() - row + 0.01;
+        for (r, icon, can, down) in [
+            (R::new(x, y, width, row), Icon::ChevronUp, s > 0, false),
+            (R::new(x, panel.bottom() - row, width, row), Icon::ChevronDown, more, true),
+        ] {
+            out.icon(r, icon, TABLET_MENU_ARROW, if can { th.text } else { th.text_disabled });
+            out.hit(r, Hit::MenuScroll(down));
+        }
+        out.clip(R::new(x, y + row, width, height - 2.0 * row));
+    }
     let open_sub = ui.menu.and_then(|m| m.sub);
     for (i, it) in items.iter().enumerate() {
-        let top = y + item_top(items, i, &look);
+        let top = y + shift + item_top(items, i, &look);
         if it.separator {
             if ui.work.app {
                 let [from, before, down] = TABLET_MENU_SEPARATOR.map(|v| v * layout::DEVICE_LINE);
@@ -1052,7 +1172,10 @@ fn menu_panel(out: &mut Out, ui: &Ui, items: &[Item], x: f32, y: f32, parent: Op
         }
         out.hit(r, hit);
     }
-    panel
+    if scroll.is_some() {
+        out.unclip();
+    }
+    (panel, shift)
 }
 
 /// The tablet app's menus' separator line (measured on the tablet in px, 2.5 a unit): one device

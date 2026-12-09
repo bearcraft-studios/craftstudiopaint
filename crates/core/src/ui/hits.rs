@@ -421,6 +421,8 @@ pub enum ChoiceId {
     DialogSize,
     DialogDpi,
     Theme,
+    /// The narrow Preferences dialog's pages.
+    PrefsPage,
     /// A correction or filter dialog's list (the channel, the direction, the mode, the process).
     AdjustList(u8),
     /// The layer properties' expression colour.
@@ -596,6 +598,8 @@ pub enum Hit {
     MenuTitle(u8),
     /// An item of the open menu: its index, and the index in its submenu (or none).
     MenuItem(u8, Option<u8>),
+    /// A menu taller than the window: its arrow at the foot (true) or the top scrolls it a line.
+    MenuScroll(bool),
     /// Round an open menu or list: closes it.
     Backdrop,
     Act(Action),
