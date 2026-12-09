@@ -1764,7 +1764,10 @@ impl Dialog {
 
     /// [`Dialog::rect_in`] in the tablet app (`tablet`) or the desktop app's.
     pub fn rect_on(&self, area: R, lift: f32, tablet: bool) -> R {
-        let (w, h) = self.size_on(tablet);
+        let (w, h) = match self {
+            Dialog::Preferences { .. } if tablet && prefs_narrow(area.w) => PREFS_NARROW,
+            _ => self.size_on(tablet),
+        };
         let r = area.centred(w.min(area.w), h.min(area.h));
         R::new(r.x, (r.y - lift).max(area.y), r.w, r.h)
     }
@@ -3134,19 +3137,40 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.outline(swap, rim_of(block_field), rim, 0.0);
     out.icon(swap, Icon::Swap, 16.0, th.icon);
     out.hit(swap, Hit::Act(Action::DialogSwap));
+    // the tablet's block fields 63 px tall from their measured tops (see [`TABLET_NEW_FIELDS`])
+    let field_at = |x: f32, y: f32, w: f32, h: f32, k: usize| {
+        let b = at(x, y, w, h);
+        let p = super::layout::DEVICE_LINE;
+        match TABLET_NEW_FIELDS.get(k) {
+            Some(top) if tablet => R::new(b.x, r.y + top * p, b.w, TABLET_NEW_BOX * p),
+            _ => b,
+        }
+    };
     label(out, 234.0, 326.0, "Width:", true);
-    value_box(out, at(242.0, 307.0, 127.0, 37.0), n.width.to_string(), Some(FieldId::DialogWidth), block_field);
-    out.icon(at(385.0, 307.0, 20.0, 37.0), Icon::ChevronRight, 11.0, th.icon);
+    value_box(
+        out,
+        field_at(242.0, 307.0, 127.0, 37.0, 0),
+        n.width.to_string(),
+        Some(FieldId::DialogWidth),
+        block_field,
+    );
+    out.icon(field_at(385.0, 307.0, 20.0, 37.0, 0), Icon::ChevronRight, 11.0, th.icon);
     let size_name = SIZES.get(n.size).map_or("Custom", |s| s.0);
-    dropdown(out, at(421.0, 307.0, 135.0, 37.0), size_name, Some(ChoiceId::DialogSize), block_field);
+    dropdown(out, field_at(421.0, 307.0, 135.0, 37.0, 0), size_name, Some(ChoiceId::DialogSize), block_field);
     label(out, 234.0, 371.0, "Height:", true);
-    value_box(out, at(242.0, 352.0, 127.0, 37.0), n.height.to_string(), Some(FieldId::DialogHeight), block_field);
-    out.icon(at(385.0, 352.0, 20.0, 37.0), Icon::ChevronRight, 11.0, th.icon);
+    value_box(
+        out,
+        field_at(242.0, 352.0, 127.0, 37.0, 1),
+        n.height.to_string(),
+        Some(FieldId::DialogHeight),
+        block_field,
+    );
+    out.icon(field_at(385.0, 352.0, 20.0, 37.0, 1), Icon::ChevronRight, 11.0, th.icon);
     label(out, 234.0, 417.0, "Resolution:", true);
-    value_box(out, at(242.0, 398.0, 127.0, 37.0), n.dpi.to_string(), Some(FieldId::DialogDpi), block_field);
-    dropdown(out, at(377.0, 398.0, 37.0, 37.0), "", Some(ChoiceId::DialogDpi), block_field);
+    value_box(out, field_at(242.0, 398.0, 127.0, 37.0, 2), n.dpi.to_string(), Some(FieldId::DialogDpi), block_field);
+    dropdown(out, field_at(377.0, 398.0, 37.0, 37.0, 2), "", Some(ChoiceId::DialogDpi), block_field);
     label(out, 234.0, 462.0, "Basic expression color:", true);
-    dropdown(out, at(241.0, 443.0, 176.0, 37.0), "Color", None, block_field);
+    dropdown(out, field_at(241.0, 443.0, 176.0, 37.0, 3), "Color", None, block_field);
     // the canvas's shape
     let p = if short > 0.0 {
         let x = r.x + 374.8;
@@ -3160,7 +3184,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
     out.outline(shape, th.button_rim, rim, 0.0);
     check(out, 46.0, 552.5, n.paper, "Paper color", Some(ToggleId::DialogPaper));
-    let swatch = at(241.0, 532.0, 173.0, 38.0);
+    let swatch = field_at(241.0, 532.0, 173.0, 38.0, 4);
     out.rect(swatch, block_field);
     out.outline(swatch, rim_of(block_field), rim, 0.0);
     if tablet {
@@ -3176,7 +3200,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     check(out, 31.0, 643.5, true, "Color profile", None);
     rule(out, 160.0, 954.0 - short, 643.0);
     label(out, 249.0, 682.0, "Working profile:", false);
-    dropdown(out, at(256.0, 664.0, 373.0, 36.0), "sRGB IEC61966-2.1 (Default)", None, block_field);
+    dropdown(out, field_at(256.0, 664.0, 373.0, 36.0, 5), "sRGB IEC61966-2.1 (Default)", None, block_field);
     label(out, 249.0, 728.0, "Embedded profile:", false);
     out.text(at(300.0, 716.0, 286.0, 24.0), "sRGB IEC61966-2.1", ts, th.text_disabled, Align::Centre);
     out.text(at(46.0, 787.0, 200.0, 24.0), "About color profiles", ts, th.text_disabled, Align::Left);
@@ -3232,6 +3256,10 @@ const TABLET_NEW_TIMELAPSE: (f32, f32) = (676.8, 20.0);
 /// 500 and 425 px before the right (the second greyed); the unit's list 125 px across from 162 px
 /// before the right.
 pub const TABLET_NEW_BOX: f32 = 63.0;
+/// The tablet app's New dialog's canvas block fields' tops (measured in px from the dialog's top,
+/// rims included, each 63 px tall): Width 509, Height 584, Resolution 659, the basic expression
+/// colour 734, the paper colour's swatch 884, the working profile 1101.
+pub const TABLET_NEW_FIELDS: [f32; 6] = [509.0, 584.0, 659.0, 734.0, 884.0, 1101.0];
 pub const TABLET_NEW_NAME: [f32; 3] = [223.0, 238.0, 338.0];
 pub const TABLET_NEW_PRESET: [f32; 3] = [373.0, 238.0, 514.0];
 pub const TABLET_NEW_PRESET_BUTTONS: [f32; 3] = [500.0, 425.0, 62.0];
@@ -3299,6 +3327,20 @@ pub const PREF_TOOL_HOLD: u8 = 4;
 /// The Preferences' temporary tool switch's hold time (Tools).
 pub const PREF_TOOL_HOLD_MS: u8 = 6;
 
+/// The Preferences dialog where the window is narrower than it (measured on the tablet upright,
+/// 2.5 px a unit: 1326 x 1423 px): the pages' list gives way to a dropdown at its place (375 x 63
+/// px, 38 px in, 85 down), OK and Cancel stay 22 px (at 150 %) in from the right, and the page
+/// sits under them from the list's left (its box from 235 px down). Sizes in units; the dropdown
+/// and the page's shift in the dialog's own pixels at 150 %.
+pub const PREFS_NARROW: (f32, f32) = (797.0 / 1.5, 853.0 / 1.5);
+pub const PREFS_NARROW_PAGES: [f32; 4] = [22.8, 51.0, 225.0, 37.8];
+pub const PREFS_NARROW_SHIFT: (f32, f32) = (22.8 - 218.0, 141.0 - 51.0);
+
+/// Whether a window `width` units across takes the narrow Preferences dialog.
+pub fn prefs_narrow(width: f32) -> bool {
+    width < 1124.0 / 1.5 - 0.01
+}
+
 /// The Preferences dialog as measured (1124 x 763 px at 150 %; positions in its own pixels): the
 /// pages' list at the left (Tools first and shown), the page's boxed groups, OK and Cancel. The
 /// settings the app has are live (the interface's, the canvas's rotate step and scale list); the
@@ -3332,20 +3374,42 @@ pub(super) fn preferences(
         out.text(b, text, TEXT, th.text, Align::Centre);
         out.hit(b, Hit::Act(action));
     };
-    button(out, at(982.0, 51.0, 120.0, 37.0), "OK", Action::DialogOk, true);
-    button(out, at(982.0, 96.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
-    // the pages' list
-    let list = at(22.0, 51.0, 180.0, 689.0);
-    out.rect(list, th.list);
-    for (i, name) in PREFERENCE_PAGES.iter().enumerate() {
-        let row = at(24.0, 54.0 + 32.0 * i as f32, 176.0, 30.0);
-        if i == usize::from(page) {
-            out.rect(row, th.chosen_row);
+    // OK and Cancel 22 px in from the right (the narrow dialog's too, measured)
+    let ok_x = r.w * 1.5 - 22.0 - 120.0;
+    button(out, at(ok_x, 51.0, 120.0, 37.0), "OK", Action::DialogOk, true);
+    button(out, at(ok_x, 96.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
+    // the tablet app's (the desktop app's dialog is only clamped to its window)
+    let narrow = ui.as_deref().is_some_and(|u| u.work.app) && r.w < PREFS_NARROW.0 + 0.01;
+    if narrow {
+        // too narrow for the list (measured on the tablet upright): the pages in a dropdown
+        let [x, y, w, h] = PREFS_NARROW_PAGES;
+        let b = at(x, y, w, h);
+        out.rect(b, th.field);
+        out.outline(b, th.tablet_rim, 1.0 / 2.5, 0.0);
+        let name = PREFERENCE_PAGES.get(usize::from(page)).copied().unwrap_or_default();
+        out.text(R::new(b.x, b.y, b.w - 18.0, b.h), name, TEXT, th.text, Align::Centre);
+        out.icon(R::new(b.right() - 20.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
+        out.hit(b, Hit::Choice(ChoiceId::PrefsPage));
+    } else {
+        // the pages' list (words too long for a row squeezed into it)
+        let list = at(22.0, 51.0, 180.0, 689.0);
+        out.rect(list, th.list);
+        for (i, name) in PREFERENCE_PAGES.iter().enumerate() {
+            let row = at(24.0, 54.0 + 32.0 * i as f32, 176.0, 30.0);
+            if i == usize::from(page) {
+                out.rect(row, th.chosen_row);
+            }
+            let room = row.w - 2.0 * px(6.0);
+            let wide = super::build::text_width(name, TEXT);
+            let size = if wide > room { TEXT * room / wide } else { TEXT };
+            out.text(R::new(row.x + px(6.0), row.y, row.w, row.h), *name, size, th.text, Align::Left);
+            out.hit(row, Hit::Act(Action::PreferencesPage(i as u8)));
         }
-        out.text(R::new(row.x + px(6.0), row.y, row.w, row.h), *name, TEXT, th.text, Align::Left);
-        out.hit(row, Hit::Act(Action::PreferencesPage(i as u8)));
     }
-    // the page: a sheet taller than its area scrolls (measured: the scroll bar at x 958-968)
+    // the page (in the narrow dialog under the dropdown, from the list's left: measured)
+    let r = if narrow { R::new(r.x + px(PREFS_NARROW_SHIFT.0), r.y + px(PREFS_NARROW_SHIFT.1), r.w, r.h) } else { r };
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + px(x), r.y + px(y), px(w), px(h));
+    // a sheet taller than its area scrolls (measured: the scroll bar at x 958-968)
     out.rect(at(218.0, 51.0, 740.0, 689.0), th.list);
     let (vx, vy, vw, vh) = super::prefs::VIEW;
     let view = at(vx, vy, vw, vh);

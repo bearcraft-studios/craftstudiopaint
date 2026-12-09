@@ -135,9 +135,10 @@ const DOTS_RIM: u32 = 0x4D4D4D;
 const PAPER_RIM: u32 = 0x424242;
 const TRACK: u32 = 0xB0B0B0;
 const BOX: u32 = 0x212121;
-const SWITCH_FILL: u32 = 0x3B3B3B;
+pub const SWITCH_FILL: u32 = 0xB241_4141;
+pub const SWITCH_RING: f32 = 1.2;
 const SAVE_GREYED: u32 = 0x616161;
-const SWITCH_RIM: u32 = 0xCACACA;
+pub const SWITCH_RIM: u32 = 0xCACACA;
 /// The colour card's fill: about 97 % opaque (reads `#202020` over the surround, `#272727` over white).
 const CARD_FILL: u32 = 0xF61F1F1F;
 const SET_FILL: u32 = 0x424242;
@@ -306,6 +307,15 @@ pub fn pill(area: R) -> R {
     R::new(materials.x - (STEP - BUTTON) - PILL, area.y + TOP, PILL, BUTTON)
 }
 
+/// The mode switch button at `s` (measured in both modes: a 1.2-unit #CACACA ring round a fill
+/// that reads #454545 over #4E4E4E, #3B3B3B over #2D2D2D and #7A7A7A over white: #414141 at 70 %).
+pub fn switch_button(out: &mut Out, s: R, action: Action) {
+    out.rect_a(s, SWITCH_FILL, s.h / 2.0);
+    out.outline(s, SWITCH_RIM, SWITCH_RING, s.h / 2.0);
+    out.icon(s, Icon::Swap, 24.0, SWITCH_RIM);
+    out.hit(s, Hit::Act(action));
+}
+
 /// The mode switch button.
 pub fn switch_rect(area: R) -> R {
     R::new(area.x + SWITCH_IN - SWITCH / 2.0, area.bottom() - SWITCH_IN - SWITCH / 2.0, SWITCH, SWITCH)
@@ -423,11 +433,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
     layer_strip(out, ui, e, a);
     sliders(out, e, a);
 
-    let s = switch_rect(a);
-    out.round(s, SWITCH_RIM, s.h / 2.0);
-    out.round(s.inset(1.6), SWITCH_FILL, s.h / 2.0 - 1.6);
-    out.icon(s, Icon::Swap, 24.0, SWITCH_RIM);
-    out.hit(s, Hit::Act(Action::SimpleSwitch));
+    switch_button(out, switch_rect(a), Action::SimpleSwitch);
 
     match ui.card {
         Card::None => {}

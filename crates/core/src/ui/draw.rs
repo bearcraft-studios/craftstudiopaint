@@ -366,8 +366,10 @@ pub fn colour_at(shapes: &[Shape], x: f32, y: f32, under: u32) -> u32 {
                 clips.push(R::new(cx, cy, w, h));
                 None
             }
+            // each clip shape sets the clip (a nested one's end sets the outer one again), an
+            // unclip lifts it all, as the renderers take them
             Shape::Unclip => {
-                clips.pop();
+                clips.clear();
                 None
             }
             _ if !inside => None,

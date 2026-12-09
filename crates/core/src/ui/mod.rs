@@ -298,6 +298,14 @@ pub(crate) struct OpenMenu {
     sub: Option<u8>,
     /// Where it hangs from (the title's or the button's rectangle).
     anchor: R,
+    /// Lines scrolled past at the top of a menu taller than the window (its arrows scroll it).
+    scroll: u8,
+}
+
+impl OpenMenu {
+    fn new(menu: u8, anchor: R) -> Self {
+        OpenMenu { menu, sub: None, anchor, scroll: 0 }
+    }
 }
 
 /// The command bar's save button's list and the menu button's: menus not on the menu bar.
@@ -325,6 +333,14 @@ pub(crate) const LOGO_MENU: u8 = 109;
 
 /// A menu of the menu bar (its titles' and the tablet's logo's): it hangs from the bar's foot, and
 /// moving over another title opens that one.
+/// Whether the canvas window `now` is `was` with only its left or right edge moved (the same
+/// screen, the same top and foot).
+pub(crate) fn sides_moved(was: &Viewport, now: &Viewport) -> bool {
+    let same = (was.width, was.height, was.density, was.insets[1], was.insets[3])
+        == (now.width, now.height, now.density, now.insets[1], now.insets[3]);
+    same && (was.insets[0], was.insets[2]) != (now.insets[0], now.insets[2])
+}
+
 pub(crate) fn bar_menu(menu: u8) -> bool {
     menu < SAVE_MENU || menu == LOGO_MENU
 }
@@ -912,11 +928,19 @@ impl Ui {
         self.whole_area()
     }
 
-    /// Tells the editor where the canvas window is, so the view fits and centres in it.
+    /// Tells the editor where the canvas window is, so the view fits and centres in it. In the
+    /// tablet app a canvas window that only moves its left or right edge (a palette's column
+    /// opening or closing) keeps the zoom and the canvas point in its middle, as turning the
+    /// tablet and the edge keyboard's column do (measured: opening the layer palette in landscape
+    /// the canvas stayed as large and moved to the narrower window's middle).
     pub(crate) fn sync_viewport(&self, e: &mut Editor) {
         let vp = self.viewport();
         e.set_fit_margin(self.fit_margin());
-        e.set_viewport(vp);
+        if self.work.app && sides_moved(&e.viewport(), &vp) {
+            e.set_viewport_keeping_view(vp);
+        } else {
+            e.set_viewport(vp);
+        }
     }
 
     /// The canvas window's place on the screen as the editor takes it.
@@ -1060,7 +1084,7 @@ impl Ui {
             build::title_boxes(bar, self.desktop).get(menu as usize).copied()
         };
         if let Some(anchor) = anchor {
-            self.menu = Some(OpenMenu { menu, sub: None, anchor });
+            self.menu = Some(OpenMenu::new(menu, anchor));
         }
         self.bump();
     }
@@ -1794,8 +1818,7 @@ impl Ui {
 
     fn toggle_menu(&mut self, i: u8, anchor: R) {
         self.popup = None;
-        self.menu =
-            if self.menu.is_some_and(|m| m.menu == i) { None } else { Some(OpenMenu { menu: i, sub: None, anchor }) };
+        self.menu = if self.menu.is_some_and(|m| m.menu == i) { None } else { Some(OpenMenu::new(i, anchor)) };
     }
 
     /// With a menu open, moving over another title opens it; over an item with a submenu opens
@@ -1804,7 +1827,7 @@ impl Ui {
         let Some(m) = self.menu else { return };
         match draw::Out::hit_at(&self.hits, x, y) {
             Some((r, Hit::MenuTitle(i))) if i != m.menu && bar_menu(m.menu) && bar_menu(i) => {
-                self.menu = Some(OpenMenu { menu: i, sub: None, anchor: r });
+                self.menu = Some(OpenMenu::new(i, r));
                 self.bump();
             }
             Some((_, Hit::MenuItem(i, None))) if m.sub != Some(i) => {
@@ -2387,6 +2410,13 @@ impl Ui {
                 panels::press_button(e, item, i);
             }
             Hit::MenuItem(i, sub) => self.menu_item(e, t, i, sub),
+            Hit::MenuScroll(down) => {
+                if let Some(m) = self.menu {
+                    let most = build::menu_scroll_most(self, e, &m);
+                    let scroll = if down { m.scroll.saturating_add(1) } else { m.scroll.saturating_sub(1) };
+                    self.menu = Some(OpenMenu { scroll: scroll.min(most), sub: None, ..m });
+                }
+            }
             Hit::Backdrop => {
                 self.menu = None;
                 self.popup = None;
@@ -2485,7 +2515,7 @@ impl Ui {
             Action::DocList => {
                 let bar = self.layout_frame().tab_bar;
                 let anchor = R::new(bar.right() - 16.0, bar.y, 16.0, bar.h);
-                self.menu = Some(OpenMenu { menu: DOC_MENU, sub: None, anchor });
+                self.menu = Some(OpenMenu::new(DOC_MENU, anchor));
             }
             Action::OpenRecent(i) if self.simple => self.simple_replace(e, Pending::Recent(i)),
             Action::OpenRecent(i) => self.open_recent(i),
@@ -4774,6 +4804,12 @@ impl Ui {
                 };
                 (items, selected)
             }
+            ChoiceId::PrefsPage => match &self.dialog {
+                Some(Dialog::Preferences { page, .. }) => {
+                    (dialog::PREFERENCE_PAGES.iter().map(|s| (*s).to_owned()).collect(), Some(usize::from(*page)))
+                }
+                _ => (Vec::new(), None),
+            },
             ChoiceId::DialogSize
             | ChoiceId::DialogDpi
             | ChoiceId::Theme
@@ -4857,6 +4893,13 @@ impl Ui {
                         }
                     },
                 }
+            }
+            ChoiceId::PrefsPage => {
+                if let Some(Dialog::Preferences { page, .. }) = self.dialog.as_mut() {
+                    *page = (i as u8).min(dialog::PREFERENCE_PAGES.len() as u8 - 1);
+                }
+                // each page opens at its top
+                self.scroll.insert(ScrollId::Preferences, 0.0);
             }
             ChoiceId::DialogSize
             | ChoiceId::DialogDpi

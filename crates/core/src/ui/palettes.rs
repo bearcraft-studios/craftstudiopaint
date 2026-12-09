@@ -328,10 +328,17 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let m = ui.work.metrics();
     let (slot_h, square_s) = (m.slot, m.slot_square);
     let gaps = m.slot_gaps;
-    let content: f32 = SLOTS.iter().map(|s| slot_h + if s.group_end { m.slot_separator } else { 0.0 }).sum::<f32>()
-        + gaps.iter().sum::<f32>()
-        + 60.0;
-    let offset = scroll_list(out, ui, ScrollId::Tools, r, content, th);
+    let tools: f32 = SLOTS.iter().map(|s| slot_h + if s.group_end { m.slot_separator } else { 0.0 }).sum::<f32>()
+        + gaps.iter().sum::<f32>();
+    let content = tools + 60.0;
+    // the tablet app's: where the tools and the colours don't fit, the colours keep the palette's
+    // foot and the tools scroll above them (measured in landscape)
+    let pinned = ui.work.app && content > r.h;
+    let view = if pinned { R::new(r.x, r.y, r.w, (r.h - TOOL_FOOT).max(0.0)) } else { r };
+    let offset = scroll_list(out, ui, ScrollId::Tools, view, if pinned { tools } else { content }, th);
+    if pinned {
+        out.clip(view);
+    }
     let mut y = r.y - offset;
     let cx = r.x + (r.w - if content > r.h { 8.0 } else { 0.0 }) / 2.0;
     // measured at 150 %: the chosen square 1 px under its slot's top, half a pixel right of the middle
@@ -377,12 +384,21 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
     }
     y += gaps.get(3).copied().unwrap_or(0.0);
+    if pinned {
+        out.unclip();
+        y = view.bottom();
+    }
     // the colours at the foot (measured: the main colour's middle 25.5 px in and 24.5 px under the
     // foot's top)
     out.rect(R::new(r.x, y, r.w, (r.bottom() - y).max(0.0) + 400.0), th.bar);
     colour_icons(out, ui, e, (r.x + 25.5 * px, y + 24.5 * px), 1.0, th);
     let _ = e;
 }
+
+/// The tablet app's tool palette's foot holding the colours where it is pinned to the palette's
+/// foot (measured in landscape, 2.5 px a unit: 133 px from the tools' end to the palette's line,
+/// the main colour's middle 39.5 px under its top).
+pub(crate) const TOOL_FOOT: f32 = 53.2;
 
 /// The icon colour of tool `name`'s sub tool in hand, if it has one.
 fn icon_colour_of(e: &Editor, name: &str) -> Option<u32> {
