@@ -140,6 +140,9 @@ pub struct StrokePaint {
     lock_alpha: bool,
     /// Paint lands only inside this selection.
     selection: Option<Selection>,
+    /// Every pixel the stroke reaches at all goes whole: opaque, or clear when it loses opacity
+    /// (a black-and-white layer).
+    whole: bool,
 }
 
 impl StrokePaint {
@@ -169,6 +172,7 @@ impl StrokePaint {
             seed,
             lock_alpha: false,
             selection: None,
+            whole: false,
             s,
         }
     }
@@ -203,6 +207,12 @@ impl StrokePaint {
     /// erases.
     pub fn lock_alpha(&mut self, on: bool) {
         self.lock_alpha = on;
+    }
+
+    /// Every pixel the stroke reaches at all goes whole (see [`whole_pixel`]): a black-and-white
+    /// layer's strokes (measured: a soft dab draws a solid disc as wide as its faintest edge).
+    pub fn whole_pixels(&mut self, on: bool) {
+        self.whole = on;
     }
 
     /// Paint lands only inside `selection` (as much as each pixel is selected).
@@ -581,6 +591,9 @@ impl StrokePaint {
                             out = keep_alpha(out, was);
                         }
                         out = self.keep_outside(x, y, out, was);
+                        if self.whole {
+                            out = whole_pixel(out, was);
+                        }
                     }
                     if let Some(px) = tile.px.get_mut(i * 4..i * 4 + 4) {
                         for (o, v) in px.iter_mut().zip(out) {
@@ -965,6 +978,19 @@ fn shown_amount(amount: f32) -> f32 {
 /// The premultiplied pixel `px` at the opacity `was` had (the colour `was` had where `px` has
 /// none left), except where `px` has less: erasing still erases (measured: the eraser takes
 /// opacity away on a layer whose transparent pixels are locked; paint only recolours).
+/// A pixel a stroke reached on a black-and-white layer (`px`, premultiplied, over `was`): clear
+/// when it lost opacity, fully opaque in its own colour when it gained any (however little).
+fn whole_pixel(px: Px, was: Px) -> Px {
+    if px[3] < was[3] - 1e-6 {
+        return [0.0; 4];
+    }
+    if px[3] > was[3] && px[3] > 0.0 {
+        let a = px[3];
+        return [(px[0] / a).min(1.0), (px[1] / a).min(1.0), (px[2] / a).min(1.0), 1.0];
+    }
+    px
+}
+
 fn keep_alpha(px: Px, was: Px) -> Px {
     if px[3] < was[3] - 1e-6 {
         return px;

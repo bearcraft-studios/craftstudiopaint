@@ -1649,6 +1649,10 @@ impl Editor {
         let engine = if stabilized { engine } else { engine.unstabilized() };
         let mut paint = StrokePaint::new(pixels, &settings, colour, seed as u32);
         paint.lock_alpha(target.lock_alpha && !on_mask);
+        // a black-and-white layer keeps whole pixels, as it is drawn on too
+        paint.whole_pixels(
+            !on_mask && kind == LayerKind::Raster && matches!(target.expression, fills::Expression::Mono { .. }),
+        );
         paint.select(self.selection.as_ref().map(|s| s.selection.clone()));
         let before = self.snapshot();
         let layer = self.layer;
@@ -2540,8 +2544,9 @@ mod tests {
         click(&mut e);
         let (some, full, whole) = row_widths(&e, 150);
         assert!(whole && some == full, "only whole pixels: {some} {full}");
-        assert_eq!(some, soft, "as wide as the faintest edge");
-        assert!((some as f32 - 223.0).abs() <= 6.0, "{some} px across");
+        // as wide as the dab reaches at all (wider than its faint edge shows on a colour layer)
+        assert!(some >= soft, "{some} {soft}");
+        assert!((some as f32 - 223.0).abs() <= 3.0, "{some} px across");
         // a second dab over the first changes nothing already whole
         let before = e.document().layer(e.layer()).unwrap().pixels.clone();
         click(&mut e);
