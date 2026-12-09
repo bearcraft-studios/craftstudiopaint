@@ -1809,6 +1809,7 @@ mod tests {
             path: vec![p(10.0), p(60.0)],
             pins: vec![],
             corners: vec![],
+            fitted: false,
             settings: std::sync::Arc::new(craftstudiopaint_engine::subtool::BrushSettings::round(4.0)),
             colour: Rgba::BLACK,
             sub: Rgba::BLACK,

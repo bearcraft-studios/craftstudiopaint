@@ -2181,7 +2181,7 @@ impl Ui {
                     e.cancel_job();
                     self.mode_sub = i;
                     t.mode = self.sub_mode(i);
-                    e.set_point_tool(matches!(t.mode, ToolMode::Correct(_)));
+                    e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
                 }
             }
             Hit::Tab { side, col, booth, tab } => {
@@ -3979,7 +3979,7 @@ impl Ui {
             }
             None => {}
         }
-        e.set_point_tool(matches!(t.mode, ToolMode::Correct(_)));
+        e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
     }
 
     /// The slot follows the tool in hand (after a key or command picked another).

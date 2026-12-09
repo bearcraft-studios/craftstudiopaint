@@ -72,8 +72,13 @@ const MOVE_SUBS: [(&str, ToolMode, Icon); 3] = [
 ];
 /// The operation tool's sub tools (built: object and select layer).
 pub const OPERATION_SUBS: [(&str, Icon); 2] = [("Object", Icon::ToolOperation), ("Select layer", Icon::ToolOperation)];
-/// The correct line tool's sub tools (built: control point).
-pub const CORRECT_SUBS: [(&str, Icon); 1] = [("Control point", Icon::ToolCorrectLine)];
+/// The correct line tool's sub tools (built: control point, simplify and connect vector line, in
+/// the measured order).
+pub const CORRECT_SUBS: [(&str, Icon); 3] = [
+    ("Control point", Icon::ToolCorrectLine),
+    ("Simplify vector line", Icon::ToolCorrectLine),
+    ("Connect vector lines", Icon::ToolCorrectLine),
+];
 const EYEDROPPER_SUBS: [(&str, ToolMode, Icon); 1] =
     [("Obtain display color", ToolMode::Eyedropper, Icon::ToolEyedropper)];
 
@@ -842,7 +847,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let rows = match ui.sub_mode(ui.mode_sub) {
         ToolMode::Ruler(_) => panels::ruler_rows(e, ui.mode_sub),
         ToolMode::Operation(_) => panels::operation_rows(e, ui.mode_sub),
-        ToolMode::Correct(_) => panels::correct_rows(e),
+        ToolMode::Correct(sub) => panels::correct_rows(e, sub),
         ToolMode::Frame(sub) => panels::frame_rows(e, sub),
         ToolMode::Balloon(sub) => panels::balloon_rows(e, sub),
         ToolMode::Stream(sub) => panels::stream_rows(e, sub),
@@ -2898,5 +2903,10 @@ mod tests {
         assert_eq!(slot_sub_mode(19, 1), ToolMode::Rotate);
         assert_eq!(slot_sub_mode(20, 0), ToolMode::Eyedropper);
         assert_eq!(crate::colours::BASIC.len() % 8, 0);
+        // the correct line tool's built sub tools, in the measured order
+        assert_eq!(CORRECT_SUBS.map(|s| s.0), ["Control point", "Simplify vector line", "Connect vector lines"]);
+        let correct = SLOTS.iter().position(|s| s.name == "Correct line").unwrap() as u8;
+        assert_eq!(slot_sub_mode(correct, 2), ToolMode::Correct(2));
+        assert_eq!(slot_sub_mode(correct, 9), ToolMode::Correct(2));
     }
 }

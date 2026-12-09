@@ -844,6 +844,9 @@ pub fn set_check(e: &mut Editor, id: u32, on: bool) -> bool {
     if (comic_item::BALLOON..comic_item::STREAM_END).contains(&id) {
         return set_comic_check(e, id, on);
     }
+    if (correct_item::SIMPLIFY..=correct_item::LAST).contains(&id) {
+        return set_correct_check(e, id, on);
+    }
     if id == operation_item::TILING && e.image_material().is_some() {
         return e.edit_image_material(|m| m.tiling = on);
     }
@@ -991,8 +994,8 @@ pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
     if (operation_item::TRANSPARENT..=operation_item::LAST).contains(&id) {
         return operation_rows(e, 0).into_iter().find(|r| r.item == id);
     }
-    if id == correct_item::PROCESS {
-        return correct_rows(e).into_iter().find(|r| r.item == id);
+    if (correct_item::PROCESS..=correct_item::LAST).contains(&id) {
+        return correct_rows(e, e.correct_sub()).into_iter().find(|r| r.item == id);
     }
     if (frame_item::DRAW..=frame_item::LAST).contains(&id) {
         return (0..4).flat_map(|k| frame_rows(e, k)).find(|r| r.item == id);
@@ -1174,20 +1177,93 @@ fn set_figure(e: &mut Editor, item: u32, value: f32) -> bool {
 /// The correct line tool's rows.
 pub mod correct_item {
     pub const PROCESS: u32 = 9400;
+    /// The Simplify and Connect vector line tools' rows (the official manual's Edit line rows).
+    pub const SIMPLIFY: u32 = 9401;
+    pub const SMOOTH_CORNER: u32 = 9402;
+    pub const WHOLE_LINE: u32 = 9403;
+    pub const CONNECT: u32 = 9404;
+    pub const DIFFERENT: u32 = 9405;
+    pub const DUST: u32 = 9406;
+    pub const SIZE: u32 = 9407;
+    pub const LAST: u32 = SIZE;
 }
 
-/// The control point sub tool's one row (measured): its processes as radio buttons, switch corner
-/// greyed (not built).
-pub fn correct_rows(e: &Editor) -> Vec<PropertyRow> {
-    vec![PropertyRow::new(
-        correct_item::PROCESS,
-        "",
-        Control::Radio {
-            options: crate::editor::correct::POINT_PROCESSES.iter().map(|s| (*s).to_owned()).collect(),
-            selected: u32::from(e.point_process()),
-            off: Vec::new(),
-        },
-    )]
+/// The correct line sub tool `sub`'s rows: the control point tool's processes as radio buttons
+/// (measured); the Simplify and Connect vector line tools' rows in their stored order (Simplify,
+/// Smooth corner, Process whole line, then Delete short lines, or Connect lines and its
+/// different-properties box; then the size).
+pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
+    use correct_item::*;
+    if sub == 0 {
+        return vec![PropertyRow::new(
+            PROCESS,
+            "",
+            Control::Radio {
+                options: crate::editor::correct::POINT_PROCESSES.iter().map(|s| (*s).to_owned()).collect(),
+                selected: u32::from(e.point_process()),
+                off: Vec::new(),
+            },
+        )];
+    }
+    let s = e.line_fix(sub);
+    let (lo, hi) = crate::editor::correct::LINE_FIX_LEVELS;
+    let level = |v: u8| slider(f32::from(lo), f32::from(hi), 1.0, f32::from(v), "");
+    let mut rows = vec![
+        PropertyRow::new(SIMPLIFY, "Simplify", level(s.level)).checked(s.simplify),
+        PropertyRow::new(SMOOTH_CORNER, "Smooth corner", Control::Toggle { on: s.smooth_corner }),
+        PropertyRow::new(WHOLE_LINE, "Process whole line", Control::Toggle { on: s.whole_line }),
+    ];
+    if sub == 1 {
+        rows.push(
+            PropertyRow::new(DUST, "Delete short lines", log_slider(0.1, 1000.0, 0.1, s.dust_size, "px"))
+                .checked(s.dust),
+        );
+    } else {
+        rows.push(PropertyRow::new(CONNECT, "Connect lines", level(s.connect_level)).checked(s.connect));
+        rows.push(
+            PropertyRow::new(DIFFERENT, "Connect lines with different properties", Control::Toggle { on: s.different })
+                .under(true)
+                .greyed_if(!s.connect),
+        );
+    }
+    let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
+    rows.push(PropertyRow::new(SIZE, "Brush size", log_slider(min, max, 0.1, s.size, "px")));
+    rows
+}
+
+/// Sets the Simplify or Connect vector line tool's row `id`.
+fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
+    use correct_item::*;
+    let sub = e.correct_sub();
+    let mut s = e.line_fix(sub);
+    let level = value.round().clamp(0.0, 255.0) as u8;
+    match id {
+        SIMPLIFY => s.level = level,
+        SMOOTH_CORNER => s.smooth_corner = value >= 0.5,
+        WHOLE_LINE => s.whole_line = value >= 0.5,
+        CONNECT => s.connect_level = level,
+        DIFFERENT => s.different = value >= 0.5,
+        DUST => s.dust_size = value,
+        SIZE => s.size = value,
+        _ => return false,
+    }
+    e.set_line_fix(sub, s);
+    true
+}
+
+/// Turns the Simplify or Connect vector line tool's box `id` on or off.
+fn set_correct_check(e: &mut Editor, id: u32, on: bool) -> bool {
+    use correct_item::*;
+    let sub = e.correct_sub();
+    let mut s = e.line_fix(sub);
+    match id {
+        SIMPLIFY => s.simplify = on,
+        CONNECT => s.connect = on,
+        DUST => s.dust = on,
+        _ => return false,
+    }
+    e.set_line_fix(sub, s);
+    true
 }
 
 /// The ruler tool's rows (measured, per sub tool).
@@ -2265,6 +2341,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     }
     if (operation_item::TRANSPARENT..=operation_item::LAST).contains(&id) {
         return set_operation(e, id, value);
+    }
+    if (correct_item::SIMPLIFY..=correct_item::LAST).contains(&id) {
+        return set_correct(e, id, value);
     }
     if (frame_item::DRAW..=frame_item::LAST).contains(&id) {
         return set_frame(e, id, value);

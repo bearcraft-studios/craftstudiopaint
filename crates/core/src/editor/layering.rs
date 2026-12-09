@@ -550,6 +550,7 @@ impl Editor {
                     path,
                     pins,
                     corners: Vec::new(),
+                    fitted: false,
                     settings: Arc::new(settings),
                     // measured: Export all in black at first
                     colour,

@@ -52,7 +52,233 @@ pub struct PointFrame {
     pub corners: Vec<bool>,
 }
 
+/// The Simplify vector line and Connect vector lines sub tools' settings (the official manual's
+/// Edit line rows; the stored defaults): what a drag over the lines of the chosen vector layer
+/// does to the lines it touches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineFix {
+    /// Simplify, and its level (1..100).
+    pub simplify: bool,
+    pub level: u8,
+    /// Corners turned smooth too (off: sharp turns stay corners).
+    pub smooth_corner: bool,
+    /// Process whole line: a touched line is worked on whole, not only where it was touched.
+    pub whole_line: bool,
+    /// Connect lines, and how near their ends must be (canvas pixels).
+    pub connect: bool,
+    pub connect_level: u8,
+    /// Connect lines with different properties.
+    pub different: bool,
+    /// Delete short lines, and up to what length (pixels).
+    pub dust: bool,
+    pub dust_size: f32,
+    /// The tool's size, screen pixels (synced to the view).
+    pub size: f32,
+}
+
+impl LineFix {
+    /// Simplify vector line as stored: simplify at level 10, corners kept, 50 px.
+    pub const SIMPLIFY: LineFix = LineFix {
+        simplify: true,
+        level: 10,
+        smooth_corner: false,
+        whole_line: false,
+        connect: false,
+        connect_level: 10,
+        different: false,
+        dust: false,
+        dust_size: 5.0,
+        size: 50.0,
+    };
+    /// Connect vector lines as stored: connect at level 10, no simplifying, smooth corners.
+    pub const CONNECT: LineFix = LineFix { simplify: false, smooth_corner: true, connect: true, ..LineFix::SIMPLIFY };
+}
+
+/// The levels' range (ours: the stored defaults sit at 10).
+pub const LINE_FIX_LEVELS: (u8, u8) = (1, 100);
+
+/// A drag with the Simplify or Connect vector line tool: the layer's lines as they were, which of
+/// their path samples the tool has touched so far, and the state before.
+pub(super) struct FixDrag {
+    layer: LayerId,
+    sub: u8,
+    lines: Vec<Arc<VectorStroke>>,
+    touched: Vec<Vec<bool>>,
+    last: Vec2,
+    before: Snapshot,
+}
+
+/// The steps the line tools make (the tool, its group and the sub tool, as the control point's).
+pub const SIMPLIFY_STEP: &str = "Correct line/Correct line/Simplify vector line";
+pub const CONNECT_STEP: &str = "Correct line/Correct line/Connect vector lines";
+
+/// The lines as a line tool leaves them, from how they were and which of their path samples it
+/// touched: touched lines simplified where touched (or whole), then their touched ends joined,
+/// then touched lines shorter than the dust size taken away, as the settings say.
+fn fix_lines(lines: &[Arc<VectorStroke>], touched: &[Vec<bool>], s: &LineFix) -> Vec<Arc<VectorStroke>> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut untouched = Vec::new();
+    let mut ends = Vec::new();
+    for (l, m) in lines.iter().zip(touched) {
+        let Some(span) = m.iter().position(|t| *t).zip(m.iter().rposition(|t| *t)) else {
+            untouched.push(l.clone());
+            out.push(l.clone());
+            continue;
+        };
+        for i in [0, m.len().saturating_sub(1)] {
+            if m.get(i) == Some(&true)
+                && let Some(p) = l.path.get(i)
+            {
+                ends.push((p.x, p.y));
+            }
+        }
+        let simpler = if s.simplify {
+            l.simplified(u32::from(s.level), s.smooth_corner, (!s.whole_line).then_some(span))
+        } else {
+            None
+        };
+        out.push(simpler.map_or_else(|| l.clone(), Arc::new));
+    }
+    if s.connect {
+        let at_end =
+            |x: f32, y: f32| ends.iter().any(|e: &(f32, f32)| (e.0 - x).abs() < 1e-6 && (e.1 - y).abs() < 1e-6);
+        if let Some(joined) = vector::connected(&out, at_end, f32::from(s.connect_level), s.different) {
+            out = joined;
+        }
+    }
+    if s.dust {
+        let length =
+            |l: &VectorStroke| l.path.windows(2).map(|w| if let [a, b] = w { a.distance(b) } else { 0.0 }).sum::<f32>();
+        out.retain(|l| untouched.iter().any(|u| Arc::ptr_eq(u, l)) || length(l) >= s.dust_size);
+    }
+    out
+}
+
+/// How far point `p` is from the segment `a`–`b`.
+fn to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let d = b - a;
+    let l2 = d.dot(d);
+    let t = if l2 > 1e-9 { ((p - a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + d * t)
+}
+
 impl Editor {
+    /// The correct line sub tool in hand (none: another tool): the control point tool shows its
+    /// lines, the others work by dragging.
+    pub fn set_correct_tool(&mut self, sub: Option<u8>) {
+        self.set_point_tool(sub == Some(0));
+        let s = sub.unwrap_or(0);
+        if s != self.correct_sub {
+            self.correct_sub = s;
+            self.fix_drag = None;
+            self.mark_changed();
+        }
+    }
+
+    /// The correct line sub tool in hand (0 control point, 1 simplify, 2 connect).
+    pub fn correct_sub(&self) -> u8 {
+        self.correct_sub
+    }
+
+    /// The Simplify (`sub` 1) or Connect (2) vector line tool's settings.
+    pub fn line_fix(&self, sub: u8) -> LineFix {
+        let i = usize::from(sub.saturating_sub(1)).min(1);
+        self.line_fix.get(i).copied().unwrap_or(LineFix::SIMPLIFY)
+    }
+
+    pub fn set_line_fix(&mut self, sub: u8, s: LineFix) {
+        let (lo, hi) = LINE_FIX_LEVELS;
+        let fit = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        let s = LineFix {
+            level: s.level.clamp(lo, hi),
+            connect_level: s.connect_level.clamp(lo, hi),
+            dust_size: fit(s.dust_size, 0.1, 1000.0, 5.0),
+            size: fit(
+                s.size,
+                craftstudiopaint_engine::subtool::MIN_SIZE,
+                craftstudiopaint_engine::subtool::MAX_SIZE,
+                50.0,
+            ),
+            ..s
+        };
+        let i = usize::from(sub.saturating_sub(1)).min(1);
+        if let Some(slot) = self.line_fix.get_mut(i)
+            && *slot != s
+        {
+            *slot = s;
+            self.mark_changed();
+        }
+    }
+
+    /// The line tool's reach about the pointer, canvas pixels (its size is on the screen).
+    fn fix_reach(&self, sub: u8) -> f32 {
+        self.line_fix(sub).size * self.viewport.density.max(0.1) / 2.0 / self.zoom().max(1e-3)
+    }
+
+    /// A press with the Simplify or Connect vector line tool at screen point `at`: true when the
+    /// chosen layer is a vector layer it can work on.
+    pub fn fix_press(&mut self, at: Vec2) -> bool {
+        self.end_stroke();
+        self.fix_drag = None;
+        let sub = self.correct_sub;
+        if sub == 0 {
+            return false;
+        }
+        let Some(p) = self.screen_to_canvas(at) else { return false };
+        let Some(l) = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.locked)
+        else {
+            return false;
+        };
+        let lines = l.strokes.clone();
+        let touched = lines.iter().map(|s| vec![false; s.path.len()]).collect();
+        let before = self.snapshot();
+        self.fix_drag = Some(FixDrag { layer: l.id, sub, lines, touched, last: p, before });
+        self.fix_to(at);
+        true
+    }
+
+    /// The line tool's drag goes on to screen point `at`: the lines it has touched worked on
+    /// again from how they were.
+    pub fn fix_to(&mut self, at: Vec2) {
+        let Some(p) = self.screen_to_canvas(at) else { return };
+        let Some(sub) = self.fix_drag.as_ref().map(|d| d.sub) else { return };
+        let reach = self.fix_reach(sub);
+        let s = self.line_fix(sub);
+        let Some(d) = self.fix_drag.as_mut() else { return };
+        let from = d.last;
+        d.last = p;
+        let mut any = false;
+        for (line, marks) in d.lines.iter().zip(d.touched.iter_mut()) {
+            for (q, m) in line.path.iter().zip(marks.iter_mut()) {
+                if !*m && to_segment(Vec2::new(q.x, q.y), from, p) <= reach {
+                    *m = true;
+                    any = true;
+                }
+            }
+        }
+        if !any && self.document.layer(d.layer).is_some_and(|l| !l.strokes.is_empty()) {
+            return;
+        }
+        let worked = fix_lines(&d.lines, &d.touched, &s);
+        let layer = d.layer;
+        if let Some(l) = self.document.layer_mut(layer) {
+            l.strokes = worked;
+        }
+        self.document.redraw(layer);
+        self.changed();
+    }
+
+    /// The line tool's drag ends: one step when it changed the lines.
+    pub fn fix_release(&mut self) {
+        let Some(d) = self.fix_drag.take() else { return };
+        if d.before.document != self.document {
+            let name = if d.sub == 2 { CONNECT_STEP } else { SIMPLIFY_STEP };
+            self.history.record(d.before, name.to_owned());
+            self.edits += 1;
+            self.changed();
+        }
+    }
+
     /// The control point tool's process (see [`POINT_PROCESSES`]).
     pub fn point_process(&self) -> u8 {
         self.point_process
@@ -240,6 +466,7 @@ mod tests {
             path,
             pins: Vec::new(),
             corners: Vec::new(),
+            fitted: false,
             settings: std::sync::Arc::new(set.tools[0].groups[0].sub_tools[0].settings.clone()),
             colour: craftstudiopaint_engine::colour::Rgba::BLACK,
             sub: craftstudiopaint_engine::colour::Rgba::WHITE,
@@ -375,5 +602,121 @@ mod tests {
         // a press off the line does nothing
         assert!(!e.point_press(m.apply(Vec2::new(100.0, 170.0))));
         assert!(e.undo() && e.document().layer(id).unwrap().strokes.len() == 1);
+    }
+
+    /// A line along `pts` (canvas pixels), a path sample a pixel apart.
+    fn line_along(pts: &[(f32, f32)]) -> Arc<VectorStroke> {
+        let mut s = straight();
+        let p0 = s.path[0];
+        s.path = pts.iter().map(|&(x, y)| PathPoint { x, y, ..p0 }).collect();
+        Arc::new(s)
+    }
+
+    /// A 200 × 200 canvas at 100 % with a vector layer holding `lines`, the correct line sub tool
+    /// `sub` in hand.
+    fn editor_with(lines: Vec<Arc<VectorStroke>>, sub: u8) -> (Editor, LayerId) {
+        let mut e = Editor::new(Document::new(200, 200, 72));
+        e.set_viewport(crate::editor::Viewport { width: 200.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e.actual_size();
+        e.add_vector_layer();
+        let id = e.layer();
+        e.document.layer_mut(id).unwrap().strokes = lines;
+        e.set_correct_tool(Some(sub));
+        (e, id)
+    }
+
+    #[test]
+    fn simplify_vector_line_merges_the_touched_part_of_a_line_as_one_step() {
+        // a 160 px line with a 2 px wobble every 20 px
+        let pts: Vec<(f32, f32)> =
+            (20..=180).map(|x| (x as f32, 100.0 + (x as f32 * std::f32::consts::PI / 10.0).sin())).collect();
+        let (mut e, id) = editor_with(vec![line_along(&pts)], 1);
+        assert_eq!(e.line_fix(1), LineFix::SIMPLIFY);
+        let n = line(&e, id, 0).controls().len();
+        let m = e.to_screen();
+        // a drag over its left half only (the tool 50 px across)
+        let steps = e.history_done();
+        assert!(e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
+        e.fix_to(m.apply(Vec2::new(60.0, 100.0)));
+        e.fix_release();
+        let s = line(&e, id, 0);
+        assert!(s.controls().len() < n, "{} of {n}", s.controls().len());
+        let right = |l: &VectorStroke| l.controls().into_iter().filter(|i| *i > 110).collect::<Vec<_>>();
+        assert_eq!(right(&s), right(&line_along(&pts)));
+        assert_eq!(e.history_done(), steps + 1);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(SIMPLIFY_STEP));
+        // Process whole line: a click anywhere works on all of it
+        let mut whole = e.line_fix(1);
+        whole.whole_line = true;
+        e.set_line_fix(1, whole);
+        assert!(e.undo());
+        assert!(e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
+        e.fix_release();
+        assert!(line(&e, id, 0).controls().len() <= 4, "{:?}", line(&e, id, 0).controls());
+        // nothing touched: no step
+        let steps = e.history_done();
+        assert!(e.fix_press(m.apply(Vec2::new(100.0, 190.0))));
+        e.fix_release();
+        assert_eq!(e.history_done(), steps);
+        // the control point tool in hand again: presses don't simplify
+        e.set_correct_tool(Some(0));
+        assert!(!e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
+    }
+
+    #[test]
+    fn connect_vector_lines_joins_the_ends_dragged_over() {
+        let a = line_along(&(20..=90).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
+        let b = line_along(&(98..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
+        let c = line_along(&(20..=180).map(|x| (x as f32, 150.0)).collect::<Vec<_>>());
+        let (mut e, id) = editor_with(vec![a, b, c], 2);
+        assert_eq!(e.line_fix(2), LineFix::CONNECT);
+        let m = e.to_screen();
+        // a drag over the 8 px gap: one line from 20 to 180; the line below stays
+        assert!(e.fix_press(m.apply(Vec2::new(94.0, 95.0))));
+        e.fix_to(m.apply(Vec2::new(94.0, 105.0)));
+        e.fix_release();
+        let lines = &e.document().layer(id).unwrap().strokes;
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[0].path[0].x, lines[0].path.last().unwrap().x), (20.0, 180.0));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(CONNECT_STEP));
+        // with Connect lines at 5 px, the 8 px gap stays open
+        assert!(e.undo());
+        let mut near = e.line_fix(2);
+        near.connect_level = 5;
+        e.set_line_fix(2, near);
+        assert!(e.fix_press(m.apply(Vec2::new(94.0, 95.0))));
+        e.fix_release();
+        assert_eq!(e.document().layer(id).unwrap().strokes.len(), 3);
+    }
+
+    #[test]
+    fn the_line_tools_rows_follow_their_settings() {
+        use crate::panels::{correct_item, correct_rows, set_check, set_property};
+        let (mut e, _) = editor_with(Vec::new(), 1);
+        let labels = |e: &Editor, sub| correct_rows(e, sub).into_iter().map(|r| r.label).collect::<Vec<_>>();
+        assert_eq!(
+            labels(&e, 1),
+            ["Simplify", "Smooth corner", "Process whole line", "Delete short lines", "Brush size"]
+        );
+        assert_eq!(
+            labels(&e, 2),
+            [
+                "Simplify",
+                "Smooth corner",
+                "Process whole line",
+                "Connect lines",
+                "Connect lines with different properties",
+                "Brush size"
+            ]
+        );
+        assert!(set_property(&mut e, correct_item::SIMPLIFY, 25.0));
+        assert_eq!(e.line_fix(1).level, 25);
+        // unticked, its slider can't be set
+        assert!(set_check(&mut e, correct_item::SIMPLIFY, false));
+        assert!(!e.line_fix(1).simplify && !set_property(&mut e, correct_item::SIMPLIFY, 30.0));
+        assert!(set_property(&mut e, correct_item::SIZE, 80.0));
+        assert_eq!(e.line_fix(1).size, 80.0);
+        // the Connect tool's settings are its own
+        assert_eq!(e.line_fix(2), LineFix::CONNECT);
     }
 }

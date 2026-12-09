@@ -397,6 +397,26 @@ impl Touches {
             }
             return true;
         }
+        if let ToolMode::Correct(sub) = self.mode
+            && sub > 0
+        {
+            // Simplify / Connect vector line: worked by dragging over the lines
+            match ev.phase {
+                Phase::Down if self.operating.is_none() => {
+                    self.operating = e.fix_press(at).then_some(ev.id);
+                }
+                Phase::Move if self.operating == Some(ev.id) => e.fix_to(at),
+                Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
+                    if ev.phase == Phase::Up {
+                        e.fix_to(at);
+                    }
+                    e.fix_release();
+                    self.operating = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
         if let ToolMode::Correct(_) = self.mode {
             match ev.phase {
                 Phase::Down if self.operating.is_none() => {

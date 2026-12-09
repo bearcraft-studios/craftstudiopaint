@@ -27,6 +27,9 @@ pub struct VectorStroke {
     /// Control points (path indices) that are corners: the line runs straight into them (one
     /// added by hand starts as a corner, measured); the others are smooth.
     pub corners: Vec<usize>,
+    /// Its control points are its ends and its `pins` alone (a simplified line); else also every
+    /// turn of its path and a point every few pixels along it, as drawn.
+    pub fitted: bool,
     pub settings: Arc<BrushSettings>,
     /// Its colours, its own jitter applied.
     pub colour: Rgba,
@@ -54,7 +57,7 @@ impl VectorStroke {
 
     /// The same stroke along part of its path (its own control points dropped).
     fn with_path(&self, path: Vec<PathPoint>) -> VectorStroke {
-        VectorStroke { path, pins: Vec::new(), corners: Vec::new(), ..self.clone() }
+        VectorStroke { path, pins: Vec::new(), corners: Vec::new(), fitted: false, ..self.clone() }
     }
 }
 
@@ -74,6 +77,15 @@ impl VectorStroke {
     /// its ends, every turn that strays more than [`CONTROL_TOLERANCE`] from a straight line
     /// between its neighbours, and a point at least every [`CONTROL_SPACING`] along it.
     pub fn controls(&self) -> Vec<usize> {
+        if self.fitted {
+            let last = self.path.len().saturating_sub(1);
+            let mut out: Vec<usize> = self.pins.iter().copied().filter(|i| *i < self.path.len()).collect();
+            out.extend([0, last]);
+            out.sort_unstable();
+            out.dedup();
+            out.truncate(self.path.len());
+            return out;
+        }
         let turns = self.turns();
         let mut out = Vec::new();
         let mut since = 0.0f32;
@@ -175,13 +187,16 @@ impl VectorStroke {
     /// corner's along the line to each neighbour, [`CORNER_HANDLE`] of it (fitted to the measured
     /// bend).
     fn handles(&self, controls: &[usize], k: usize) -> (Vec2, Vec2) {
+        self.handles_as(controls, k, self.is_corner(controls, k))
+    }
+
+    /// Control point `k`'s handles as [`VectorStroke::handles`] has them, as a corner or not.
+    fn handles_as(&self, controls: &[usize], k: usize, corner: bool) -> (Vec2, Vec2) {
         let at = |j: usize| controls.get(j).and_then(|i| self.path.get(*i)).map(|p| Vec2::new(p.x, p.y));
         let Some(p) = at(k) else { return (Vec2::ZERO, Vec2::ZERO) };
         let prev = k.checked_sub(1).and_then(at);
         let next = at(k + 1);
-        if !self.is_corner(controls, k)
-            && let (Some(a), Some(b)) = (prev, next)
-        {
+        if !corner && let (Some(a), Some(b)) = (prev, next) {
             let d = (b - a) * SMOOTH_HANDLE;
             return (p - d, p + d);
         }
@@ -429,6 +444,7 @@ impl VectorStroke {
         first.corners = self.corners.iter().copied().filter(|p| *p < at).collect();
         second.pins = self.pins.iter().filter(|p| **p > at).map(|p| p - at).collect();
         second.corners = self.corners.iter().filter(|p| **p > at).map(|p| p - at).collect();
+        (first.fitted, second.fitted) = (self.fitted, self.fitted);
         Some((first, second))
     }
 
@@ -447,6 +463,264 @@ impl VectorStroke {
         }
         out
     }
+}
+
+/// The Simplify level's numbers (the official tables in our words): the tolerance (canvas
+/// pixels) a merged piece may stray from the line, max(0.1 L², 0.2); the passes, min(⌊L / 5⌋, 7)
+/// + 3; and how much the tolerance falls before each pass, ⌊L / (min(⌊L / 5⌋, 7) + 4)⌋ (level 10:
+/// 9, 8, 7, 6 and 5 px over five passes).
+pub fn simplify_numbers(level: u32) -> (f32, u32, f32) {
+    let l = level.clamp(1, 100);
+    let p = (l / 5).min(7);
+    ((0.1 * (l * l) as f32).max(0.2), p + 3, (l / (p + 4)) as f32)
+}
+
+/// Whether the line turns at `b` (between `a` and `c`) sharply enough to stay a corner when
+/// simplified with tolerance `tolerance`: a piece of nothing, a turn past 90°, or a turn past the
+/// limit for the pieces' length (cosine 0.8 / 0.7 / 0.6 / 0.5 / 0.4 under 1 / 3 / 10 / 30 / more
+/// pixels) that folds back or strays 0.3 × the tolerance from the chord.
+pub fn sharp_turn(a: Vec2, b: Vec2, c: Vec2, tolerance: f32) -> bool {
+    let (l1, l2) = (a.distance(b), b.distance(c));
+    if l1 < 1e-4 || l2 < 1e-4 {
+        return true;
+    }
+    let cos = ((b - a) * (1.0 / l1)).dot((c - b) * (1.0 / l2));
+    let s = l1 + l2;
+    let limit = match s {
+        s if s < 1.0 => 0.8,
+        s if s < 3.0 => 0.7,
+        s if s < 10.0 => 0.6,
+        s if s < 30.0 => 0.5,
+        _ => 0.4,
+    };
+    if cos > limit {
+        return false;
+    }
+    if cos < 0.0 {
+        return true;
+    }
+    let chord = a.distance(c);
+    let off = if chord > 1e-6 { ((b - a).cross(c - a) / chord).abs() } else { l1 };
+    chord < 0.5 * s || off >= 0.3 * tolerance
+}
+
+/// How far point `p` is from the polyline through `pts`.
+fn to_polyline(p: Vec2, pts: &[Vec2]) -> f32 {
+    let mut best = f32::INFINITY;
+    for w in pts.windows(2) {
+        let [a, b] = w else { continue };
+        let d = *b - *a;
+        let l2 = d.dot(d);
+        let t = if l2 > 1e-9 { ((p - *a).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        best = best.min(p.distance(*a + d * t));
+    }
+    if pts.len() == 1
+        && let Some(a) = pts.first()
+    {
+        best = p.distance(*a);
+    }
+    best
+}
+
+impl VectorStroke {
+    /// The curve from control point `k` to `k + 1` of `controls` (the corners among them
+    /// `corners`), as points along it.
+    fn span_points(&self, controls: &[usize], corners: &[usize], k: usize) -> Vec<Vec2> {
+        let corner =
+            |j: usize| j == 0 || j + 1 >= controls.len() || controls.get(j).is_some_and(|i| corners.contains(i));
+        let (Some(&a), Some(&b)) = (controls.get(k), controls.get(k + 1)) else { return Vec::new() };
+        let (Some(pa), Some(pb)) = (self.path.get(a), self.path.get(b)) else { return Vec::new() };
+        let p0 = Vec2::new(pa.x, pa.y);
+        let p3 = Vec2::new(pb.x, pb.y);
+        let p1 = self.handles_as(controls, k, corner(k)).1;
+        let p2 = self.handles_as(controls, k + 1, corner(k + 1)).0;
+        let n = (b - a).clamp(4, 64);
+        (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let u = 1.0 - t;
+                p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t)
+            })
+            .collect()
+    }
+
+    /// Whether the line's path stays within `tolerance` of the curves of `controls` (corners
+    /// `corners`) on spans `from..to` (control point numbers).
+    fn spans_fit(&self, controls: &[usize], corners: &[usize], from: usize, to: usize, tolerance: f32) -> bool {
+        (from..to).all(|k| {
+            let pts = self.span_points(controls, corners, k);
+            let (Some(&a), Some(&b)) = (controls.get(k), controls.get(k + 1)) else { return true };
+            self.path
+                .get(a..=b)
+                .is_none_or(|run| run.iter().all(|p| to_polyline(Vec2::new(p.x, p.y), &pts) <= tolerance))
+        })
+    }
+
+    /// The line simplified at `level` (Simplify vector line): neighbouring pieces merged into one
+    /// curve wherever the merged curve stays within the tolerance of the line, in up to the
+    /// level's passes (see [`simplify_numbers`]), each piece merged at most once a pass, the
+    /// tolerance falling before each pass and a pass that merges nothing ending it. Sharp turns
+    /// (see [`sharp_turn`]) and corners stay corners unless `smooth_corners`, when every point
+    /// may go and those kept are smooth. Only control points within path samples `span` (all of
+    /// them when none) may go. The line keeps its kept control points (it is `fitted`) and its
+    /// path runs along their curves where something went. None when nothing went.
+    pub fn simplified(&self, level: u32, smooth_corners: bool, span: Option<(usize, usize)>) -> Option<VectorStroke> {
+        let start = self.controls();
+        if start.len() <= 2 {
+            return None;
+        }
+        let (mut tolerance, passes, drop) = simplify_numbers(level);
+        // the corners that stay: those set, and the sharp turns of the line's outline
+        let mut corners: Vec<usize> = Vec::new();
+        if !smooth_corners {
+            corners.extend(self.corners.iter().copied().filter(|c| start.contains(c)));
+            let outline = if self.fitted { start.clone() } else { self.turns() };
+            let at = |i: usize| self.path.get(i).map(|p| Vec2::new(p.x, p.y));
+            for w in outline.windows(3) {
+                let [a, b, c] = w else { continue };
+                if let (Some(pa), Some(pb), Some(pc)) = (at(*a), at(*b), at(*c))
+                    && start.contains(b)
+                    && sharp_turn(pa, pb, pc, tolerance)
+                {
+                    corners.push(*b);
+                }
+            }
+        }
+        let free = |i: usize| span.is_none_or(|(a, b)| i >= a && i <= b);
+        let mut keep = start.clone();
+        tolerance -= drop;
+        for _ in 0..passes {
+            let mut merged = false;
+            let mut k = 1;
+            while k + 1 < keep.len() {
+                let Some(&i) = keep.get(k) else { break };
+                if !corners.contains(&i) && free(i) {
+                    let mut trial = keep.clone();
+                    trial.remove(k);
+                    // the merged piece and the two either side (their handles move with it)
+                    let (from, to) = (k.saturating_sub(2), (k + 1).min(trial.len().saturating_sub(1)));
+                    if self.spans_fit(&trial, &corners, from, to, tolerance.max(0.0)) {
+                        keep = trial;
+                        merged = true;
+                    }
+                }
+                // the piece just merged waits for the next pass
+                k += 1;
+            }
+            if !merged {
+                break;
+            }
+            tolerance -= drop;
+        }
+        if keep.len() == start.len() {
+            return None;
+        }
+        let mut out = self.clone();
+        out.fitted = true;
+        let last = self.path.len().saturating_sub(1);
+        out.pins = keep.iter().copied().filter(|i| *i != 0 && *i != last).collect();
+        out.corners = keep.iter().copied().filter(|i| corners.contains(i) && *i != 0 && *i != last).collect();
+        // the path laid along the curves that changed (and those beside them)
+        let new_span = |k: usize| match (keep.get(k), keep.get(k + 1)) {
+            (Some(a), Some(b)) => start.iter().position(|s| s == a).is_none_or(|j| start.get(j + 1) != Some(b)),
+            _ => false,
+        };
+        let controls = out.controls();
+        for k in 0..keep.len().saturating_sub(1) {
+            if new_span(k) || (k > 0 && new_span(k - 1)) || new_span(k + 1) {
+                out.reshape_span(&controls, k);
+            }
+        }
+        Some(out)
+    }
+
+    /// The line run the other way round.
+    fn reversed(&self) -> VectorStroke {
+        let n = self.path.len();
+        let mut out = self.clone();
+        out.path.reverse();
+        let t_end = self.path.last().map_or(0.0, |p| p.time);
+        for p in &mut out.path {
+            p.time = t_end - p.time;
+        }
+        let flip = |v: &[usize]| v.iter().filter(|i| **i < n).map(|i| n - 1 - i).collect();
+        out.pins = flip(&self.pins);
+        out.corners = flip(&self.corners);
+        out
+    }
+
+    /// `self` with `next` joined on at its end (both run toward and away from the join).
+    fn joined(&self, next: &VectorStroke) -> VectorStroke {
+        let mut out = self.clone();
+        let offset = out.path.len();
+        let (t_end, t0) = (out.path.last().map_or(0.0, |p| p.time), next.path.first().map_or(0.0, |p| p.time));
+        out.path.extend(next.path.iter().map(|p| PathPoint { time: t_end + 0.001 + (p.time - t0), ..*p }));
+        out.pins.extend(next.pins.iter().map(|i| i + offset));
+        out.corners.extend(next.corners.iter().map(|i| i + offset));
+        if out.fitted || next.fitted {
+            // both lines' control points stay
+            if !self.fitted {
+                out.pins.extend(self.controls());
+            }
+            if !next.fitted {
+                out.pins.extend(next.controls().into_iter().map(|i| i + offset));
+            }
+            out.pins.extend([offset.saturating_sub(1), offset]);
+            out.fitted = true;
+        }
+        out
+    }
+}
+
+/// Connect vector lines: lines of `lines` whose ends both lie where `inside` says and are within
+/// `reach` canvas pixels of each other joined into one, the nearest ends first, again and again
+/// while any are left (a line's own two ends are never joined); only lines drawn alike (the same
+/// sub tool settings and colours) unless `different`. The lower line takes the joined one's place
+/// and its settings. None when nothing joined.
+pub fn connected(
+    lines: &[Arc<VectorStroke>],
+    inside: impl Fn(f32, f32) -> bool,
+    reach: f32,
+    different: bool,
+) -> Option<Vec<Arc<VectorStroke>>> {
+    let reach = if reach.is_finite() { reach.max(0.0) + 1e-6 } else { return None };
+    let mut out: Vec<Arc<VectorStroke>> = lines.to_vec();
+    let mut any = false;
+    // each join takes a line away: as many rounds as lines at most
+    for _ in 0..lines.len() {
+        let ends = |s: &VectorStroke| -> [Option<(f32, f32)>; 2] {
+            [s.path.first().map(|p| (p.x, p.y)), s.path.last().map(|p| (p.x, p.y))]
+        };
+        let mut best: Option<(f32, usize, usize, usize, usize)> = None;
+        for (i, a) in out.iter().enumerate() {
+            for (j, b) in out.iter().enumerate().skip(i + 1) {
+                if !different && (a.settings != b.settings || a.colour != b.colour || a.sub != b.sub) {
+                    continue;
+                }
+                for (ea, pa) in ends(a).into_iter().enumerate() {
+                    for (eb, pb) in ends(b).into_iter().enumerate() {
+                        let (Some(pa), Some(pb)) = (pa, pb) else { continue };
+                        let d = (pa.0 - pb.0).hypot(pa.1 - pb.1);
+                        if d <= reach && inside(pa.0, pa.1) && inside(pb.0, pb.1) && best.is_none_or(|b| d < b.0) {
+                            best = Some((d, i, j, ea, eb));
+                        }
+                    }
+                }
+            }
+        }
+        let Some((_, i, j, ea, eb)) = best else { break };
+        let (Some(a), Some(b)) = (out.get(i), out.get(j)) else { break };
+        // the lower line runs into the join, the other away from it
+        let a = if ea == 0 { a.reversed() } else { (**a).clone() };
+        let b = if eb == 1 { b.reversed() } else { (**b).clone() };
+        let line = Arc::new(a.joined(&b));
+        out.remove(j);
+        if let Some(slot) = out.get_mut(i) {
+            *slot = line;
+        }
+        any = true;
+    }
+    any.then_some(out)
 }
 
 /// The top line of `strokes` (the last drawn) within `reach` canvas pixels of point (`x`, `y`).
@@ -756,6 +1030,7 @@ mod tests {
             path,
             pins: Vec::new(),
             corners: Vec::new(),
+            fitted: false,
             settings: Arc::new(settings),
             colour: Rgba::BLACK,
             sub: Rgba::WHITE,
@@ -955,5 +1230,97 @@ mod tests {
         let (l1, r0) = (ends(&left[0]).1, ends(&left[1]).0);
         assert!((46.0..48.0).contains(&l1) && (52.0..54.0).contains(&r0), "{l1} {r0}");
         assert_eq!(VectorErase::from_code(1), VectorErase::UpToIntersection);
+    }
+
+    /// A line through `pts`, a path sample every pixel along it, `size` px across.
+    fn polyline(pts: &[(f32, f32)], size: f32) -> VectorStroke {
+        let mut path = Vec::new();
+        for w in pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let n = (a.0 - b.0).hypot(a.1 - b.1).round().max(1.0) as usize;
+            let from = usize::from(!path.is_empty());
+            for k in from..=n {
+                let t = k as f32 / n as f32;
+                path.push(point(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+        }
+        let mut s = (*stroke((0.0, 0.0), (1.0, 0.0))).clone();
+        s.path = path;
+        s.settings = Arc::new(BrushSettings::round(size));
+        s
+    }
+
+    /// How far `s`'s path ever strays from `from`'s.
+    fn strays(s: &VectorStroke, from: &VectorStroke) -> f32 {
+        let pts: Vec<Vec2> = from.path.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+        s.path.iter().map(|p| to_polyline(Vec2::new(p.x, p.y), &pts)).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn simplify_merges_a_wobbly_line_into_a_curve_or_two_and_keeps_right_angles() {
+        // the level's numbers: level 10, 5 passes at 9, 8, 7, 6, 5 px; level 5, 2.5 px less 1
+        assert_eq!(simplify_numbers(10), (10.0, 5, 1.0));
+        assert_eq!(simplify_numbers(5), (2.5, 4, 1.0));
+        assert_eq!(simplify_numbers(1), (0.2, 3, 0.0));
+        assert_eq!(simplify_numbers(100), (1000.0, 10, 9.0));
+        // a 200 px line with a 2 px wobble every 20 px
+        let pts: Vec<(f32, f32)> =
+            (0..=200).map(|x| (x as f32, 100.0 + (x as f32 * std::f32::consts::PI / 10.0).sin())).collect();
+        let wobbly = polyline(&pts, 3.0);
+        assert!(wobbly.controls().len() > 30);
+        let s = wobbly.simplified(10, false, None).expect("merged");
+        assert!(s.fitted && s.controls().len() <= 3, "{:?}", s.controls());
+        assert!(strays(&s, &wobbly) <= 9.0 + 1e-3, "{}", strays(&s, &wobbly));
+        assert_eq!(s.path.len(), wobbly.path.len());
+        // simplified again: nothing left to merge
+        assert!(s.simplified(10, false, None).is_none());
+        // level 1: three passes at 0.2 px halve the pieces three times at most (33 to 5)
+        let fine = wobbly.simplified(1, false, None).map_or(wobbly.controls().len(), |l| l.controls().len());
+        assert!(fine >= 6, "{fine}");
+        // only the part touched: the control points past it stay where they were
+        let part = wobbly.simplified(10, false, Some((0, 80))).expect("merged");
+        let after = |l: &VectorStroke| l.controls().into_iter().filter(|i| *i > 90).collect::<Vec<_>>();
+        assert_eq!(after(&part), after(&wobbly));
+        assert!(part.controls().len() < wobbly.controls().len());
+        // a right angle stays a corner, its arms each one curve
+        let angle = polyline(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)], 3.0);
+        let s = angle.simplified(10, false, None).expect("merged");
+        assert_eq!(s.controls(), vec![0, 100, 200]);
+        assert!(s.corner_at(1) && strays(&s, &angle) < 0.5);
+        // with Smooth corner the corner goes smooth (or goes)
+        let smooth = angle.simplified(10, true, None).expect("merged");
+        assert!(smooth.controls().len() < 3 || !smooth.corner_at(1));
+        assert!(sharp_turn(Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 100.0), 10.0));
+        // a 22° turn over 20 px is gentle
+        assert!(!sharp_turn(Vec2::new(0.0, 0.0), Vec2::new(10.0, 2.0), Vec2::new(20.0, 0.0), 10.0));
+    }
+
+    #[test]
+    fn connect_joins_alike_lines_whose_ends_are_near_enough() {
+        let everywhere = |_: f32, _: f32| true;
+        let a = Arc::new(polyline(&[(0.0, 0.0), (100.0, 0.0)], 3.0));
+        // its far end 9 px past the first's end, drawn the other way
+        let b = Arc::new(polyline(&[(200.0, 0.0), (109.0, 0.0)], 3.0));
+        let joined = connected(&[a.clone(), b.clone()], everywhere, 10.0, false).expect("joined");
+        assert_eq!(joined.len(), 1);
+        let l = &joined[0];
+        assert_eq!(l.path.len(), a.path.len() + b.path.len());
+        assert_eq!((l.path[0].x, l.path[l.path.len() - 1].x), (0.0, 200.0));
+        assert!(l.path.windows(2).all(|w| (w[1].x - w[0].x) > 0.0 && (w[1].x - w[0].x) <= 9.0 + 1e-3));
+        assert!(l.path.windows(2).all(|w| w[1].time >= w[0].time));
+        // 11 px apart: not joined
+        let far = Arc::new(polyline(&[(111.0, 0.0), (200.0, 0.0)], 3.0));
+        assert!(connected(&[a.clone(), far], everywhere, 10.0, false).is_none());
+        // a 3 px and a 5 px line: only with different widths allowed
+        let wide = Arc::new(polyline(&[(105.0, 0.0), (200.0, 0.0)], 5.0));
+        assert!(connected(&[a.clone(), wide.clone()], everywhere, 10.0, false).is_none());
+        assert_eq!(connected(&[a.clone(), wide.clone()], everywhere, 10.0, true).map(|v| v.len()), Some(1));
+        // only ends where the tool went
+        assert!(connected(&[a.clone(), b.clone()], |x, _| x < 50.0, 10.0, false).is_none());
+        // three in a row join into one, nearest first
+        let c = Arc::new(polyline(&[(205.0, 0.0), (300.0, 0.0)], 3.0));
+        let all = connected(&[a, b, c], everywhere, 10.0, false).expect("joined");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].path.last().map(|p| p.x), Some(300.0));
     }
 }
