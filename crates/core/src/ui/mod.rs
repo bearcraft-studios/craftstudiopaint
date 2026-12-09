@@ -3466,7 +3466,8 @@ impl Ui {
                 }
             }
             Dialog::Resolution(r) => {
-                e.change_resolution(r.width, r.height, r.dpi, r.interp);
+                let (width, height) = r.applied();
+                e.change_resolution(width, height, r.dpi, r.interp);
             }
             Dialog::CanvasSize(c) => {
                 e.resize_canvas(c.width, c.height, (c.anchor % 3, c.anchor / 3));
@@ -4311,6 +4312,13 @@ impl Ui {
                             && e.select_colour_gamut(at, g.margin, g.mode, g.refer())
                         {
                             g.steps += 1;
+                        }
+                    }
+                    // the radial blur's centre: the canvas point pressed
+                    Some(Dialog::Adjust(a)) if a.kind == adjust::AdjustKind::Radial && !a.dropper => {
+                        if let Some(at) = e.screen_to_canvas(Vec2::new(x * d, y * d)) {
+                            a.centre = Some((at.x, at.y));
+                            preview = true;
                         }
                     }
                     // the gradient map's: the node worked on takes it as its own

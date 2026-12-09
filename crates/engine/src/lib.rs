@@ -35,6 +35,7 @@ pub mod stroke;
 pub mod subtool;
 pub mod text;
 pub mod tip;
+pub mod tone_pictures;
 pub mod tools;
 pub mod trace;
 pub mod transform;

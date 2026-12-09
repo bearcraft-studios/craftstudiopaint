@@ -1728,8 +1728,8 @@ fn psd_locks(l: &Layer) -> u32 {
 }
 
 /// The adjustment layer block a correction is written as (its key and data), where the format
-/// has one: levels, invert, posterize, threshold, colour balance, hue/saturation and
-/// brightness/contrast.
+/// has one: levels, curves, invert, posterize, threshold, colour balance, hue/saturation,
+/// brightness/contrast and gradient map.
 fn adjustment_block(c: &Correction) -> Option<(&'static [u8; 4], Vec<u8>)> {
     let mut d = Vec::new();
     let i16s = |d: &mut Vec<u8>, vs: &[f32]| {
@@ -1801,6 +1801,43 @@ fn adjustment_block(c: &Correction) -> Option<(&'static [u8; 4], Vec<u8>)> {
                 d.extend_from_slice(&(gamma as u16).to_be_bytes());
             }
             b"levl"
+        }
+        Correction::GradientMap(m) => {
+            // version 1, or 3 naming the way it mixes; not reversed or dithered, no name
+            let way: Option<&[u8; 4]> = match m.mix {
+                0 => None,
+                3 => Some(b"Lnr "),
+                _ => Some(b"Perc"),
+            };
+            d.extend_from_slice(&[0, if way.is_some() { 3 } else { 1 }, 0, 0]);
+            if let Some(w) = way {
+                d.extend_from_slice(w);
+            }
+            d.extend_from_slice(&0u32.to_be_bytes());
+            // each colour stop: place 0..4096, middle 50 %, RGB in 0..65535, two spare bytes
+            d.extend_from_slice(&(m.stops.len().min(usize::from(u16::MAX)) as u16).to_be_bytes());
+            for (t, c) in &m.stops {
+                d.extend_from_slice(&((t.clamp(0.0, 1.0) * 4096.0).round() as u32).to_be_bytes());
+                d.extend_from_slice(&50u32.to_be_bytes());
+                d.extend_from_slice(&0u16.to_be_bytes());
+                for v in c {
+                    d.extend_from_slice(&(u16::from(*v) * 257).to_be_bytes());
+                }
+                d.extend_from_slice(&[0; 4]);
+            }
+            // opaque at both ends (opacity in 255ths)
+            d.extend_from_slice(&2u16.to_be_bytes());
+            for t in [0u32, 4096] {
+                d.extend_from_slice(&t.to_be_bytes());
+                d.extend_from_slice(&50u32.to_be_bytes());
+                d.extend_from_slice(&255u16.to_be_bytes());
+            }
+            // expansion 2, smooth (4096ths), length 32, solid; no seed, transparency or vector
+            // colour; roughness (4096ths), RGB, its least and most (32768ths), a spare short
+            for v in [2u16, 4096, 32, 0, 0, 0, 0, 0, 0, 4096, 3, 0, 0, 0, 0, 32768, 32768, 32768, 32768, 0] {
+                d.extend_from_slice(&v.to_be_bytes());
+            }
+            b"grdm"
         }
         _ => return None,
     };

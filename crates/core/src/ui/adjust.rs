@@ -145,7 +145,7 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     ];
     const POSTER: [Number; 1] = [num("Levels(N):", 2.0, 20.0, 8.0, 0)];
     const BIN: [Number; 1] = [num("Threshold(A):", 1.0, 255.0, 127.0, 0)];
-    const GAUSS: [Number; 1] = [num("Strength:", 0.0, 200.0, 6.0, 2)];
+    const GAUSS: [Number; 1] = [num("Strength:", 2.0, 200.0, 6.0, 2)];
     const MOTION: [Number; 2] = [num("Strength:", 1.0, 100.0, 10.0, 2), num("Angle(D):", -180.0, 180.0, 0.0, 0)];
     const RADIAL: [Number; 1] = [num("Strength:", 1.0, 20.0, 5.0, 2)];
     const WIDTH: [Number; 1] = [num("Scale(V):", 1.0, 20.0, 2.0, 2)];
@@ -286,6 +286,9 @@ pub struct AdjustDialog {
     /// The gradient map's eyedropper on: the next press outside the dialog gives the node worked
     /// on the colour there.
     pub dropper: bool,
+    /// The radial blur's centre on the canvas (canvas pixels; the canvas's middle when none):
+    /// a press outside the dialog sets it.
+    pub centre: Option<(f32, f32)>,
 }
 
 /// The gradient tool's settings worked on in Edit gradient, and the drawing colours its nodes
@@ -343,6 +346,7 @@ impl AdjustDialog {
             sources: None,
             tool: None,
             dropper: false,
+            centre: None,
         }
     }
 
@@ -706,6 +710,7 @@ impl AdjustDialog {
                 strength: v(0),
                 direction: direction(self.options[0]),
                 smooth: self.options[1] == 1,
+                centre: self.centre,
             }),
             AdjustKind::Sharpen => Change::Filter(Filter::Sharpen),
             AdjustKind::SharpenMore => Change::Filter(Filter::SharpenMore),
@@ -941,8 +946,9 @@ impl AdjustDialog {
 
     /// Draws the dialog over `area` (everything else held), placed in it (see [`AdjustDialog::rect`]).
     pub fn draw(&self, out: &mut Out, area: R, lift: f32, th: &Theme, field: Option<FieldId>) {
-        // with the gradient map's eyedropper on, a press outside the dialog takes the colour there
-        out.hit(area, if self.dropper { Hit::PickScreen } else { Hit::Block });
+        // with the gradient map's eyedropper on, a press outside the dialog takes the colour
+        // there; the radial blur's sets its centre
+        out.hit(area, if self.dropper || self.kind == AdjustKind::Radial { Hit::PickScreen } else { Hit::Block });
         let r = self.rect(area, lift);
         out.hit(r, Hit::Block);
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
@@ -1408,6 +1414,8 @@ mod tests {
         let ranges = |k: AdjustKind| numbers(k).iter().map(|n| (n.min, n.max, n.start)).collect::<Vec<_>>();
         assert_eq!(ranges(AdjustKind::Motion), [(1.0, 100.0, 10.0), (-180.0, 180.0, 0.0)]);
         assert_eq!(ranges(AdjustKind::Radial), [(1.0, 20.0, 5.0)]);
+        // 0 typed into the gaussian's strength keeps 2 (measured)
+        assert_eq!(ranges(AdjustKind::Gaussian), [(2.0, 200.0, 6.0)]);
         assert_eq!(ranges(AdjustKind::LineWidth), [(1.0, 20.0, 2.0)]);
         assert_eq!(AdjustKind::Mosaic.size(), AdjustKind::Gaussian.size());
         // the Perlin noise's six numbers, a row each

@@ -654,11 +654,7 @@ impl Editor {
         if len < AIM_REACH * self.viewport.density.max(0.1) {
             return None;
         }
-        let h = d * (1.0 / len);
-        let way = r
-            .perspective_ways(start)
-            .into_iter()
-            .max_by(|a, b| (a.x * h.x + a.y * h.y).abs().total_cmp(&(b.x * h.x + b.y * h.y).abs()))?;
+        let way = r.perspective_way(start, d * (1.0 / len))?;
         Some(Ruler::Line { a: start, b: start + way * 100.0 })
     }
 

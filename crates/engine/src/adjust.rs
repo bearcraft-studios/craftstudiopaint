@@ -378,9 +378,13 @@ impl Correction {
                         contrast_level(x, *brightness, *contrast)
                     }
                     Correction::Posterize { levels } => {
+                        // in 16 bits: the step is how many of the n - 1 boundaries lie below the
+                        // level, each step an even share of 65535, back to 8 bits (measured: at
+                        // 20 levels 165 gives 161 and 166 gives 175)
                         let n = (*levels).clamp(2, 20);
-                        let k = v as u32 * n / 256;
-                        if k == 0 { 0 } else { ((256 * k - 1) / (n - 1)).min(255) as u8 }
+                        let x = (257 * v as u32).saturating_sub(1);
+                        let step = (x * n / 65536).min(n - 1);
+                        ((step * 65535 / (n - 1)) >> 8) as u8
                     }
                     Correction::Reverse => 255 - v as u8,
                     Correction::Levels(l) => {
@@ -503,41 +507,65 @@ fn mix(a: u8, b: u8, k: f32) -> u8 {
 /// Channel `c` (0 red, 1 green, 2 blue) of level `v` through the colour balance.
 fn balance(v: f32, c: usize, levels: &[[f32; 3]; 3], keep: bool) -> f32 {
     let get = |r: usize, ch: usize| levels.get(r).and_then(|l| l.get(ch)).copied().unwrap_or(0.0).clamp(-100.0, 100.0);
+    if !keep {
+        return balance_level(v, get(0, c), get(1, c), get(2, c));
+    }
     let mut x = v;
-    // shadows
+    // shadows: the other channels' black points rise instead (measured: +100 red puts green's
+    // and blue's at 99.5)
     let sh = [get(0, 0), get(0, 1), get(0, 2)];
-    if keep {
-        // the other channels' black points rise instead (measured: +100 red puts green's and
-        // blue's at 99.5)
-        let top = sh.iter().copied().fold(f32::MIN, f32::max);
-        let black = (top - sh.get(c).copied().unwrap_or(0.0)) * 0.995;
-        if black > 0.0 {
-            x = ((x - black) * 255.0 / (255.0 - black)).max(0.0);
-        }
-    } else {
-        x = bend(x, 0.2 * sh.get(c).copied().unwrap_or(0.0));
+    let top = sh.iter().copied().fold(f32::MIN, f32::max);
+    let black = (top - sh.get(c).copied().unwrap_or(0.0)) * 0.995;
+    if black > 0.0 {
+        x = ((x - black) * 255.0 / (255.0 - black)).max(0.0);
     }
     // half tones
     let mid = [get(1, 0), get(1, 1), get(1, 2)];
-    let d = if keep {
-        let mean = mid.iter().sum::<f32>() / 3.0;
-        1.15 * (mid.get(c).copied().unwrap_or(0.0) - mean)
-    } else {
-        mid.get(c).copied().unwrap_or(0.0)
-    };
-    x = bend(x, 0.5 * d);
+    let mean = mid.iter().sum::<f32>() / 3.0;
+    x = bend(x, 0.5 * 1.15 * (mid.get(c).copied().unwrap_or(0.0) - mean));
     // highlights
     let hi = [get(2, 0), get(2, 1), get(2, 2)];
-    if keep {
-        let low = hi.iter().copied().fold(f32::MAX, f32::min);
-        let white = 255.0 - (hi.get(c).copied().unwrap_or(0.0) - low) * 0.995;
-        if white < 255.0 {
-            x = (x * 255.0 / white.max(1.0)).min(255.0);
-        }
-    } else {
-        x = bend(x, 0.2 * hi.get(c).copied().unwrap_or(0.0));
+    let low = hi.iter().copied().fold(f32::MAX, f32::min);
+    let white = 255.0 - (hi.get(c).copied().unwrap_or(0.0) - low) * 0.995;
+    if white < 255.0 {
+        x = (x * 255.0 / white.max(1.0)).min(255.0);
     }
     x
+}
+
+/// Colour balance without keeping the brightness, for one channel's level `v` (0..255) and its
+/// shadow `s`, half-tone `m` and highlight `h` numbers: one level from a black point to a white
+/// point with its middle at a share of the way, as the level correction draws it. Lowered shadows
+/// lift the black point 0.96 a unit and raised highlights lower the white point alike; each
+/// number also moves the middle (measured: shadows -100 on red take 128 to 25, highlights +100 take
+/// it to 218).
+fn balance_level(v: f32, s: f32, m: f32, h: f32) -> f32 {
+    let mut share = 0.5 - 0.2 * m / 100.0;
+    let (mut black, mut white) = (0.0f32, 255.0f32);
+    if h > 0.0 {
+        share -= 0.12 * h / 100.0;
+        white = (255.0 - 0.96 * h).trunc();
+    } else {
+        share -= 0.08 * h / 100.0;
+    }
+    if s > 0.0 {
+        share -= 0.08 * s / 100.0;
+    } else {
+        black = (0.96 * -s).trunc();
+        share -= 0.12 * s / 100.0;
+    }
+    if v <= black {
+        return 0.0;
+    }
+    if v >= white {
+        return 255.0;
+    }
+    // the middle in whole levels, strictly inside, and the gamma that takes it to half (in
+    // 4096ths, 0.1..9.99)
+    let middle = (black + (white - black) * share).trunc().clamp(black + 1.0, white - 1.0);
+    let t = (middle - black) / (white - black);
+    let gamma = ((0.5f32.ln() / t.ln()) * 4096.0).round() / 4096.0;
+    (255.0 * ((v - black) / (white - black)).powf(gamma.clamp(0.1, 9.99)) + 0.5).trunc()
 }
 
 /// How many pixels of `src` have each level, per channel (red, green, blue) and for their mean,
@@ -643,6 +671,11 @@ mod tests {
         assert_eq!([0, 32, 64, 96, 128, 160, 192, 224].map(|v| p(8, v)), [0, 36, 73, 109, 146, 182, 219, 255]);
         assert_eq!([0, 85, 86, 170, 171].map(|v| p(3, v)), [0, 0, 127, 127, 255]);
         assert_eq!([16, 32, 40, 224].map(|v| p(20, v)), [13, 26, 40, 229]);
+        // the steps' edges in 16 bits (measured at 20 levels on a grey ramp)
+        assert_eq!(
+            [115, 165, 166, 179, 217, 230, 243, 255].map(|v| p(20, v)),
+            [121, 161, 175, 188, 229, 242, 255, 255]
+        );
         assert_eq!(p(1, 200), p(2, 200));
         assert_eq!(Correction::Reverse.colour([0, 128, 255]), [255, 127, 0]);
         let b = |t: u32, c: [u8; 3]| Correction::Binarize { threshold: t, keep_alpha: true }.colour(c)[0];
@@ -721,6 +754,14 @@ mod tests {
         // shadows and highlights without: a gentler bend
         assert!(near(cb([[100.0, 0.0, 0.0], z, z], false, 128), [147, 128, 128], 1));
         assert!(near(cb([z, z, [-100.0, 0.0, 0.0]], false, 128), [106, 128, 128], 1));
+        // lowered shadows and raised highlights move the black and white points (measured on a
+        // grey ramp: black 96 and white 159, the middle moved)
+        let shadows = |v: u8| cb([[-100.0, 0.0, 0.0], z, z], false, v);
+        assert!(near(shadows(128), [25, 128, 128], 1) && near(shadows(160), [69, 160, 160], 1));
+        assert!(near(shadows(224), [187, 224, 224], 1) && shadows(96)[0] == 0 && shadows(97)[0] <= 1);
+        let highlights = |v: u8| cb([z, z, [100.0, 0.0, 0.0]], false, v);
+        assert!(near(highlights(128), [218, 128, 128], 1) && near(highlights(64), [132, 64, 64], 1));
+        assert_eq!((highlights(159)[0], highlights(158)[0] >= 254), (255, true));
         // with: the other channels' ends move
         assert!(near(cb([[100.0, 0.0, 0.0], z, z], true, 160), [160, 99, 99], 1));
         assert!(near(cb([z, z, [-100.0, 0.0, 0.0]], true, 64), [64, 105, 105], 1));

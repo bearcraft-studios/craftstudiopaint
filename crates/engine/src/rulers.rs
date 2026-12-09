@@ -198,8 +198,8 @@ impl Ruler {
     }
 
     /// The ways a stroke from `p` may run on a perspective ruler: toward each vanishing point,
-    /// and along the eye level and square to it with one point, square to it with two (the
-    /// measured snapping). Unit vectors.
+    /// then square to the eye level with one or two points, then along it with one (the measured
+    /// snapping; a stroke between two ways takes the earlier). Unit vectors.
     pub fn perspective_ways(&self, p: Vec2) -> Vec<Vec2> {
         let Ruler::Perspective { points, .. } = self else { return Vec::new() };
         let unit = |v: Vec2| {
@@ -210,11 +210,24 @@ impl Ruler {
         let level = self.eye_level().map_or(Vec2::new(1.0, 0.0), |(_, u)| u);
         let up = Vec2::new(-level.y, level.x);
         match points.len() {
-            1 => out.extend([level, up]),
+            1 => out.extend([up, level]),
             2 => out.push(up),
             _ => {}
         }
         out
+    }
+
+    /// The way of [`Ruler::perspective_ways`] from `p` nearest heading `h` (a unit vector, either
+    /// sense alike); of equally near ways, the earlier.
+    pub fn perspective_way(&self, p: Vec2, h: Vec2) -> Option<Vec2> {
+        let mut best: Option<(f32, Vec2)> = None;
+        for w in self.perspective_ways(p) {
+            let near = (w.x * h.x + w.y * h.y).abs();
+            if best.is_none_or(|(b, _)| near > b) {
+                best = Some((near, w));
+            }
+        }
+        best.map(|(_, w)| w)
     }
 
     /// A perspective ruler's eye level: a point on it and its way (across through the first
@@ -535,7 +548,9 @@ impl Ruler {
         let Ruler::Symmetry { lines, mirror, .. } = *self else { return Vec::new() };
         let n = lines.clamp(1, MAX_LINES);
         let tau = std::f32::consts::TAU;
-        if mirror {
+        // an odd count turns only, whatever line symmetry says (measured: 3 and 5 lines give 3
+        // and 5 turned copies)
+        if mirror && n % 2 == 0 {
             let turns = (n / 2).max(1);
             (0..turns)
                 .flat_map(|k| {
@@ -684,6 +699,15 @@ mod tests {
         let two = Ruler::perspective(2, 1600, 1200);
         assert_eq!(two.ends(), (Vec2::new(0.0, 600.0), Vec2::new(1600.0, 600.0)));
         assert_eq!(two.perspective_ways(Vec2::new(800.0, 900.0)).len(), 3);
+        // a heading exactly between the two points' ways takes the first point's
+        let from = Vec2::new(800.0, 900.0);
+        let (w0, w1) = (two.perspective_ways(from)[0], two.perspective_ways(from)[1]);
+        let between = (w0 + w1) * (1.0 / (w0 + w1).length());
+        let mid = Vec2::new(-between.y, between.x);
+        assert_eq!(two.perspective_way(from, mid), Some(w0));
+        // one point: toward it, then upright, then across
+        let ways = one.perspective_ways(Vec2::new(300.0, 300.0));
+        assert!(ways[1].x.abs() < 1e-6 && ways[2].y.abs() < 1e-6, "{ways:?}");
         assert_eq!(two.upright().map(|u| u.0), Some(Vec2::new(800.0, 600.0)));
         // three: one more a width above the middle, no plain ways
         let three = Ruler::perspective(3, 1600, 1200);
@@ -733,6 +757,16 @@ mod tests {
         let turns = Ruler::Symmetry { a, b, lines: 6, mirror: false };
         let (q, _) = turns.place(turns.copies()[3], Vec2::new(110.0, 0.0), 0.0);
         assert!(q.distance(Vec2::new(90.0, 0.0)) < 1e-3);
+        // odd counts with line symmetry ticked: n copies turned 360°/n apart, none mirrored
+        for n in [3u8, 5] {
+            let odd = Ruler::Symmetry { a, b, lines: n, mirror: true }.copies();
+            assert_eq!(odd.len(), usize::from(n));
+            assert!(odd.iter().all(|c| !c.mirror));
+            let step = std::f32::consts::TAU / f32::from(n);
+            assert!(odd.iter().enumerate().all(|(k, c)| (c.turn - step * k as f32).abs() < 1e-5));
+        }
+        // four with it: two turns, each mirrored
+        assert_eq!(Ruler::Symmetry { a, b, lines: 4, mirror: true }.copies().len(), 4);
     }
     #[test]
     fn a_quadratic_curve_runs_through_the_middles_of_its_control_points() {

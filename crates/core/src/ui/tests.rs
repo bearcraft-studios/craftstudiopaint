@@ -1818,6 +1818,11 @@ fn the_ruler_tool_drags_out_rulers_and_the_snap_menu_turns_snapping_off() {
     r.click(Hit::Tab { side: Side::Left, col: 1, booth: 0, tab: 1 });
     r.click(Hit::Spin(SliderId::Prop(crate::panels::ruler_item::LINES), true));
     assert_eq!(r.e.symmetry_settings().0, 3);
+    // three lines: Line symmetry greyed (as measured), still as it was
+    let mirror_row = |r: &Rig| {
+        crate::panels::ruler_rows(&r.e, 7).into_iter().find(|row| row.item == crate::panels::ruler_item::MIRROR)
+    };
+    assert!(mirror_row(&r).is_some_and(|row| !row.enabled));
     let c = r.ui.canvas_rect();
     r.drag((c.x + 300.0, c.y + 100.0), (c.x + 300.0, c.y + 400.0));
     assert_eq!(r.e.rulers_shown().len(), 1);
@@ -3943,6 +3948,35 @@ fn advanced_settings_edits_the_gradient_tools_nodes_in_edit_gradient() {
     r.click(Hit::Act(Action::MapColour(2)));
     let g = d(&r).tool.expect("the tool's").g;
     assert!(matches!(g.nodes[0].colour, NodeColour::Own(c) if c.rgb_hex() == r.e.sub_colour().rgb_hex()));
+}
+
+#[test]
+fn a_press_outside_the_radial_blur_dialog_sets_its_centre() {
+    use super::adjust::AdjustKind;
+    use crate::editor::Change;
+    use craftstudiopaint_engine::filters::Filter;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.frame();
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Radial));
+    r.frame();
+    let d = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::Adjust(a)) => a.as_ref().clone(),
+        _ => panic!("no radial blur dialog"),
+    };
+    // it starts at the canvas's middle
+    assert_eq!(d(&r).centre, None);
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area, r.ui.dialog_lift());
+    let canvas = r.e.to_screen().apply(Vec2::new(30.0, 40.0));
+    let density = r.ui.density;
+    let (x, y) = (canvas.x / density, canvas.y / density);
+    assert!(!dialog.contains(x, y), "the point is outside the dialog");
+    r.click_at(x, y);
+    let (cx, cy) = d(&r).centre.expect("a centre");
+    assert!((cx - 30.0).abs() < 1.0 && (cy - 40.0).abs() < 1.0, "{cx}, {cy}");
+    // the filter it applies smears about that point; a press on the dialog leaves it
+    assert!(matches!(d(&r).change(), Change::Filter(Filter::Radial { centre: Some(c), .. }) if c == (cx, cy)));
+    r.click_at(dialog.x + 40.0, dialog.bottom() - 6.0);
+    assert_eq!(d(&r).centre, Some((cx, cy)));
 }
 
 #[test]

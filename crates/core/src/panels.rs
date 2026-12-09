@@ -1292,7 +1292,8 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
         ],
         7 => vec![
             PropertyRow::new(LINES, "Number of lines", slider(2.0, 20.0, 1.0, f32::from(lines), "")),
-            PropertyRow::new(MIRROR, "Line symmetry", Control::Toggle { on: mirror }),
+            // greyed (still ticked) for an odd count, which only turns (measured)
+            PropertyRow::new(MIRROR, "Line symmetry", Control::Toggle { on: mirror }).greyed_if(lines % 2 == 1),
             snap,
             on_layer(true),
         ],

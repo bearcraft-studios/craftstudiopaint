@@ -196,7 +196,16 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         let field = ui.field.as_ref().map(|f| f.0);
         match &d {
             // the corrections and filters open over the canvas (measured)
-            super::Dialog::Adjust(a) => a.draw(&mut out, ui.area, ui.dialog_lift(), th, field),
+            super::Dialog::Adjust(a) => {
+                a.draw(&mut out, ui.area, ui.dialog_lift(), th, field);
+                // the radial blur's centre mark on the canvas (the canvas's middle until set)
+                if a.kind == super::adjust::AdjustKind::Radial {
+                    let doc = e.document();
+                    let (cx, cy) = a.centre.unwrap_or((doc.width as f32 / 2.0, doc.height as f32 / 2.0));
+                    let p = e.to_screen().apply(Vec2::new(cx, cy));
+                    centre_mark(&mut out, p.x / ui.density, p.y / ui.density);
+                }
+            }
             // the export preview shows the export's picture, made by the core
             super::Dialog::ExportPreview(p) => {
                 out.hit(ui.area, Hit::Block);
@@ -365,6 +374,18 @@ pub(crate) const PICK_BOX_W: f32 = 150.0;
 const PICK_BOX_BAND: f32 = 20.0;
 const PICK_BOX_SWATCH: f32 = 30.0;
 pub(crate) const PICK_BOX_GAP: f32 = 20.0 / 1.5;
+
+/// A centre mark at (`x`, `y`): a cross of black lines, each arm from 2 to 8.5 px out, edged in
+/// white.
+fn centre_mark(out: &mut Out, x: f32, y: f32) {
+    for (w, colour) in [(3.0, 0xFFFFFF), (1.0, 0x000000)] {
+        let edge = (w - 1.0) / 2.0;
+        for (a, b) in [(-8.5f32, -2.0f32), (2.0, 8.5)] {
+            out.rect(R::new(x + a - edge, y - w / 2.0, b - a + 2.0 * edge, w), colour);
+            out.rect(R::new(x - w / 2.0, y + a - edge, w, b - a + 2.0 * edge), colour);
+        }
+    }
+}
 
 fn screen_pick_box(out: &mut Out, area: R, sp: super::ScreenPick) {
     let h = 2.0 * PICK_BOX_BAND + PICK_BOX_SWATCH;
