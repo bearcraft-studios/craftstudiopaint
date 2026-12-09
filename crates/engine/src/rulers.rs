@@ -267,7 +267,8 @@ pub fn radial_curve_guide(centre: Vec2, path: &[Vec2], s: Vec2) -> Option<Vec<Ve
             q = (t >= 0.0).then(|| last + d1 * t);
         }
     }
-    let q = q.or_else(|| pts.iter().copied().min_by(|a, b| (radius(*a) - r).abs().total_cmp(&(radius(*b) - r).abs())))?;
+    let q =
+        q.or_else(|| pts.iter().copied().min_by(|a, b| (radius(*a) - r).abs().total_cmp(&(radius(*b) - r).abs())))?;
     let (qv, sv) = (q - centre, s - centre);
     let turn = sv.y.atan2(sv.x) - qv.y.atan2(qv.x);
     let (sn, cs) = turn.sin_cos();
@@ -443,9 +444,10 @@ impl Ruler {
                 Some(Ruler::Ellipse { centre: *centre, radii: Vec2::new(rx * k, ry * k), angle: *angle })
             }
             Ruler::ParallelCurve { points, curve } => {
-                let (x0, x1, y0, y1) = points.iter().fold((f32::MAX, f32::MIN, f32::MAX, f32::MIN), |(a, b, c, d), p| {
-                    (a.min(p.x), b.max(p.x), c.min(p.y), d.max(p.y))
-                });
+                let (x0, x1, y0, y1) =
+                    points.iter().fold((f32::MAX, f32::MIN, f32::MAX, f32::MIN), |(a, b, c, d), p| {
+                        (a.min(p.x), b.max(p.x), c.min(p.y), d.max(p.y))
+                    });
                 let extent = (x1 - x0) + (y1 - y0);
                 let points = parallel_curve_guide(&special_curve_path(points, *curve), extent, s)?;
                 Some(Ruler::Polyline { points })
@@ -928,11 +930,9 @@ impl Ruler {
                 Ruler::ParallelCurve { points: points.iter().map(|p| f(*p)).collect(), curve: *curve }
             }
             Ruler::Radial { centre } => Ruler::Radial { centre: f(*centre) },
-            Ruler::RadialCurve { centre, points, curve } => Ruler::RadialCurve {
-                centre: f(*centre),
-                points: points.iter().map(|p| f(*p)).collect(),
-                curve: *curve,
-            },
+            Ruler::RadialCurve { centre, points, curve } => {
+                Ruler::RadialCurve { centre: f(*centre), points: points.iter().map(|p| f(*p)).collect(), curve: *curve }
+            }
             Ruler::Guide { at, across } => {
                 // across or down still when moved square (a quarter turn swaps them); turned any
                 // other way (onto a turned view, say), a straight line
@@ -1339,13 +1339,17 @@ mod tests {
     #[test]
     fn special_rulers_move_whole() {
         let d = Vec2::new(5.0, -3.0);
-        let r = Ruler::RadialCurve { centre: Vec2::new(1.0, 1.0), points: vec![Vec2::ZERO, Vec2::new(4.0, 0.0)], curve: 2 };
+        let r =
+            Ruler::RadialCurve { centre: Vec2::new(1.0, 1.0), points: vec![Vec2::ZERO, Vec2::new(4.0, 0.0)], curve: 2 };
         assert_eq!(
             r.moved_by(d),
             Ruler::RadialCurve { centre: Vec2::new(6.0, -2.0), points: vec![d, Vec2::new(9.0, -3.0)], curve: 2 }
         );
         let c = Ruler::Concentric { centre: Vec2::ZERO, radii: Vec2::new(10.0, 5.0), angle: 0.0 };
-        assert_eq!(c.mapped(|p| p * 2.0), Ruler::Concentric { centre: Vec2::ZERO, radii: Vec2::new(20.0, 10.0), angle: 0.0 });
+        assert_eq!(
+            c.mapped(|p| p * 2.0),
+            Ruler::Concentric { centre: Vec2::ZERO, radii: Vec2::new(20.0, 10.0), angle: 0.0 }
+        );
         // a guide turned a quarter goes down; turned less, a straight line
         let g = Ruler::Guide { at: Vec2::new(0.0, 40.0), across: true };
         assert!(matches!(g.mapped(|p| Vec2::new(-p.y, p.x)), Ruler::Guide { across: false, .. }));
@@ -1405,7 +1409,8 @@ mod tests {
             assert!(inf.perspective_ways(p)[0].distance(w) < 1e-5);
         }
         // a third point with no guide goes square to the eye level, a second along it
-        let bare = Ruler::new_perspective(vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(50.0, -900.0)], vec![]);
+        let bare =
+            Ruler::new_perspective(vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(50.0, -900.0)], vec![]);
         assert!((bare.infinite_way(1).unwrap()).abs() < 1e-6);
         assert!((bare.infinite_way(2).unwrap() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         // turned a quarter, its way turns with it
@@ -1426,7 +1431,8 @@ mod tests {
         assert_eq!(two.point_flags(1).map(|f| f.snap), Some(true));
         // a point added where two guides meet starts with its snap on
         let one = Ruler::perspective(1, 1600, 1200).with_point_flags(0, |f| f.snap = false);
-        let added = one.with_vanishing_point((Vec2::ZERO, Vec2::new(10.0, 0.0)), (Vec2::new(20.0, 5.0), Vec2::new(20.0, 10.0)));
+        let added =
+            one.with_vanishing_point((Vec2::ZERO, Vec2::new(10.0, 0.0)), (Vec2::new(20.0, 5.0), Vec2::new(20.0, 10.0)));
         assert_eq!(added.unwrap().point_flags(1).map(|f| f.snap), Some(true));
     }
 }

@@ -890,7 +890,8 @@ fn layer_from(
                 for (slot, f) in flags.points.iter_mut().zip(saved) {
                     slot.snap = b(f, "snap", true);
                     slot.fixed = b(f, "fixed", false);
-                    slot.infinite = f.get("infinite").and_then(Value::as_f64).map(|a| a as f32).filter(|a| a.is_finite());
+                    slot.infinite =
+                        f.get("infinite").and_then(Value::as_f64).map(|a| a as f32).filter(|a| a.is_finite());
                 }
                 if !points.is_empty() {
                     l.rulers.push(Ruler::Perspective { points, guides, flags });
@@ -2278,9 +2279,16 @@ mod tests {
         let e = painted();
         let rulers = vec![
             Ruler::Parallel { a: Vec2::new(1.0, 2.0), b: Vec2::new(30.0, 4.0) },
-            Ruler::ParallelCurve { points: vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 5.0), Vec2::new(20.0, 0.0)], curve: 0 },
+            Ruler::ParallelCurve {
+                points: vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 5.0), Vec2::new(20.0, 0.0)],
+                curve: 0,
+            },
             Ruler::Radial { centre: Vec2::new(50.0, 60.0) },
-            Ruler::RadialCurve { centre: Vec2::new(5.0, 5.0), points: vec![Vec2::new(9.0, 5.0), Vec2::new(20.0, 9.0)], curve: 2 },
+            Ruler::RadialCurve {
+                centre: Vec2::new(5.0, 5.0),
+                points: vec![Vec2::new(9.0, 5.0), Vec2::new(20.0, 9.0)],
+                curve: 2,
+            },
             Ruler::Concentric { centre: Vec2::new(40.0, 30.0), radii: Vec2::new(12.0, 6.0), angle: 0.5 },
             Ruler::Guide { at: Vec2::new(0.0, 33.0), across: true },
             Ruler::Guide { at: Vec2::new(44.0, 0.0), across: false },

@@ -1375,14 +1375,15 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
         // the special ruler's rows in their stored order, each greyed where its kind takes none
         4 => {
             use crate::editor::rulers::{
-                ASPECT_RATE, SPECIAL_CONCENTRIC, SPECIAL_CURVES, SPECIAL_KINDS, SPECIAL_MULTI_CURVE, SPECIAL_PARALLEL_CURVE,
-                SPECIAL_RADIAL_CURVE,
+                ASPECT_RATE, SPECIAL_CONCENTRIC, SPECIAL_CURVES, SPECIAL_KINDS, SPECIAL_MULTI_CURVE,
+                SPECIAL_PARALLEL_CURVE, SPECIAL_RADIAL_CURVE,
             };
             let s = e.ruler_shapes();
             let curved = matches!(s.special, SPECIAL_PARALLEL_CURVE | SPECIAL_MULTI_CURVE | SPECIAL_RADIAL_CURVE);
             let circle = s.special == SPECIAL_CONCENTRIC;
             let rate = |id: u32, name: &str, v: f32| {
-                PropertyRow::new(id, name, slider(ASPECT_RATE.0, ASPECT_RATE.1, 0.01, v, "")).greyed_if(!(circle && s.keep_aspect))
+                PropertyRow::new(id, name, slider(ASPECT_RATE.0, ASPECT_RATE.1, 0.01, v, ""))
+                    .greyed_if(!(circle && s.keep_aspect))
             };
             vec![
                 PropertyRow::new(
@@ -1396,7 +1397,8 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
                     Control::Choice { options: names(&SPECIAL_CURVES), selected: u32::from(s.special_curve) },
                 )
                 .greyed_if(!curved),
-                PropertyRow::new(KEEP_ASPECT, "Keep aspect ratio", Control::Toggle { on: s.keep_aspect }).greyed_if(!circle),
+                PropertyRow::new(KEEP_ASPECT, "Keep aspect ratio", Control::Toggle { on: s.keep_aspect })
+                    .greyed_if(!circle),
                 rate(ASPECT_W, "W", s.aspect.0),
                 rate(ASPECT_H, "H", s.aspect.1),
                 PropertyRow::new(SPECIAL_ADJUST, "Adjust angle after fixed", Control::Toggle { on: s.adjust_angle })

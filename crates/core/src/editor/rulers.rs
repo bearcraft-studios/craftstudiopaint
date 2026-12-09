@@ -497,9 +497,7 @@ impl Editor {
                     | RulerMaking::Special { .. },
                 ),
                 _,
-            ) => {
-                self.mark_changed()
-            }
+            ) => self.mark_changed(),
             _ => {}
         }
     }
@@ -698,7 +696,9 @@ impl Editor {
         if let Some(d) = self.ruler_drag.filter(|d| d.kind == PERSPECTIVE) {
             return Some(RulerSketch::Guide { a: d.from, b: d.to });
         }
-        if let Some(d) = self.ruler_drag.filter(|d| d.kind == SPECIAL && self.ruler_shapes.special == SPECIAL_CONCENTRIC) {
+        if let Some(d) =
+            self.ruler_drag.filter(|d| d.kind == SPECIAL && self.ruler_shapes.special == SPECIAL_CONCENTRIC)
+        {
             let e = self.concentric_in(d.from, d.to);
             return Some(RulerSketch::Ellipse { centre: d.from, path: e.path() });
         }
@@ -1350,12 +1350,24 @@ mod tests {
     fn the_special_ruler_starts_as_a_parallel_line_with_a_spline_curve() {
         let mut e = editor();
         let s = e.ruler_shapes();
-        assert_eq!((s.special, s.special_curve, s.keep_aspect, s.aspect, s.adjust_angle), (0, 1, false, (1.0, 1.0), true));
+        assert_eq!(
+            (s.special, s.special_curve, s.keep_aspect, s.aspect, s.adjust_angle),
+            (0, 1, false, (1.0, 1.0), true)
+        );
         let rows = crate::panels::ruler_rows(&e, SPECIAL);
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Special ruler", "Curve", "Keep aspect ratio", "W", "H", "Adjust angle after fixed", "Snap angle", "Create at editing layer"]
+            [
+                "Special ruler",
+                "Curve",
+                "Keep aspect ratio",
+                "W",
+                "H",
+                "Adjust angle after fixed",
+                "Snap angle",
+                "Create at editing layer"
+            ]
         );
         // a parallel line takes no curve; a parallel curve does; the aspect only for a circle
         assert!(!rows[1].enabled && !rows[2].enabled);
@@ -1453,7 +1465,9 @@ mod tests {
         // a double press on the last point ends it
         press(&mut e, SPECIAL, 150.0, 250.0);
         assert!(!e.ruler_making());
-        assert!(matches!(e.rulers_shown().last(), Some(Ruler::ParallelCurve { points, curve: 0 }) if points.len() == 3));
+        assert!(
+            matches!(e.rulers_shown().last(), Some(Ruler::ParallelCurve { points, curve: 0 }) if points.len() == 3)
+        );
         assert_eq!(e.history_names().0.last().map(String::as_str), Some("Special ruler"));
         // 30 px outside: along y 70, round the corner, down x 180
         stroke(&mut e, &[(100.0, 70.0), (140.0, 65.0), (175.0, 80.0), (185.0, 150.0)]);
