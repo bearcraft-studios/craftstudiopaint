@@ -5424,18 +5424,18 @@ fn simple_modes_layer_settings_card_is_laid_out_as_measured() {
     let o = r.rect(Hit::Slider(SliderId::LayerOpacity));
     assert!(close((o.x, o.right()), (637.4, 827.4)) && (middle(o).1 - 212.6).abs() < 0.1, "{o:?}");
     assert!((card.x + simple::layer_knob(1.0) - 827.4).abs() < 0.1);
-    // the action rows: their middles 36.3 apart from y 262.6, across the card; Delete greyed (the
-    // only layer can't go)
+    // the action rows: their middles 36.3 apart from y 262.6, across the card; Delete lit (the
+    // paper counts as a layer, as Studio Mode's, measured there)
     let hide = r.rect(Hit::LayerEye(chosen));
     let clear = r.rect(Hit::Act(Action::Clear));
     let clip = r.rect(Hit::Act(Action::Layer(LayerAction::Clip)));
     assert!(close((middle(hide).1, middle(clear).1), (262.6, 298.9)), "{hide:?} {clear:?}");
     assert!(close((middle(clip).1, clip.x), (371.5, 584.4)) && (clip.w - 353.6).abs() < 0.1, "{clip:?}");
-    assert!(r.find(Hit::Act(Action::Layer(LayerAction::Delete))).is_none());
+    assert!(r.find(Hit::Act(Action::Layer(LayerAction::Delete))).is_some());
     let rows = simple::layer_rows(&r.e);
     let words: Vec<&str> = rows.iter().map(|row| row.words).collect();
     assert_eq!(words[..4], ["Hide Layer", "Clear Layer", "Delete Layer", "Clip to Layer Below"]);
-    assert!(rows[2].hit.is_none() && rows.iter().all(|row| !row.on));
+    assert!(rows[2].hit.is_some() && rows.iter().all(|row| !row.on));
     // its colours as captured: the card #212121, the pill and the value box #525252, the track's
     // checker fading into grey (the dark cell 166 and the light 181 halfway, 129 and 134 near its end)
     let f = r.frame();
@@ -7462,6 +7462,57 @@ fn the_tablet_apps_touch_button_is_lit_while_fingers_dont_draw() {
     assert!(lit(&mut r));
     let mut d = Rig::new(LayoutKind::Desktop);
     assert!(d.t.settings.finger_drawing && lit(&mut d));
+}
+
+#[test]
+fn the_paper_row_chooses_the_paper_and_delete_lasts_while_a_layer_or_the_paper_is_left() {
+    // measured on the tablet: Delete lit with Layer 1 and the paper; Layer 1 deleted, the paper is
+    // chosen (its row lit), Delete greyed, the mode's box greyed (#535353) and empty, the opacity an
+    // empty frame with no figure; a new layer goes above the paper; the paper's row pressed chooses
+    // it, and it can be deleted while a layer is left
+    let lit = |r: &mut Rig| {
+        let row = r.rect(Hit::PaperRow);
+        let f = r.frame();
+        f.shapes.iter().any(|s| {
+            matches!(s, Shape::Rect { x, y, w, colour, .. }
+                if *colour == theme::opaque(theme::DARK.chosen_row) && (*x - row.x).abs() < 1e-3 && (*y - row.y).abs() < 1e-3 && (*w - row.w).abs() < 1e-3)
+        })
+    };
+    let delete = Hit::Act(Action::Layer(LayerAction::Delete));
+    let hundreds = |r: &mut Rig| {
+        let f = r.frame();
+        f.shapes.iter().filter(|s| matches!(s, Shape::Text { text, .. } if text == "100")).count()
+    };
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    assert!(!lit(&mut r) && r.find(delete).is_some());
+    let figures = hundreds(&mut r);
+    r.click(delete);
+    assert!(r.e.paper_chosen() && r.e.document().layers.is_empty());
+    assert!(lit(&mut r) && r.find(delete).is_none());
+    assert!(
+        r.find(Hit::Slider(SliderId::LayerOpacity)).is_none() && r.find(Hit::Choice(ChoiceId::LayerBlend)).is_none()
+    );
+    let f = r.frame();
+    let mode = f.shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour & 0xFF_FFFF == 0x535353));
+    assert!(mode && hundreds(&mut r) + 1 == figures, "{figures}");
+    // a new layer: above the paper, chosen; the paper's row unlit
+    r.click(Hit::Act(Action::Layer(LayerAction::NewLayer)));
+    let one = r.e.layer();
+    assert!(
+        r.e.document().layer(one).is_some() && !lit(&mut r) && r.find(Hit::Slider(SliderId::LayerOpacity)).is_some()
+    );
+    // the paper's row pressed: chosen, and Delete takes it, the layer chosen after
+    r.click(Hit::PaperRow);
+    assert!(r.e.paper_chosen() && lit(&mut r));
+    r.click(delete);
+    assert!(!r.e.document().paper.present && r.e.layer() == one);
+    assert!(r.find(Hit::PaperRow).is_none() && r.find(delete).is_none());
+    // the desktop's palette chooses the paper the same way, its opacity hidden then
+    let mut d = Rig::new(LayoutKind::Desktop);
+    assert!(d.find(Hit::Slider(SliderId::LayerOpacity)).is_some());
+    d.click(Hit::PaperRow);
+    assert!(d.e.paper_chosen() && d.find(Hit::Slider(SliderId::LayerOpacity)).is_none());
 }
 
 #[test]

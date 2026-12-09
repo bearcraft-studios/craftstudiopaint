@@ -2390,6 +2390,9 @@ impl Ui {
             Hit::PaperEye => {
                 layers::layer_action(e, LayerAction::Paper);
             }
+            Hit::PaperRow => {
+                e.select_paper();
+            }
             Hit::Field(id) => {
                 let text = self.field_text(e, id);
                 self.field = Some((id, text));

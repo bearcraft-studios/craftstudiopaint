@@ -140,6 +140,8 @@ pub struct LayerPanel {
     pub text: Option<String>,
     /// The chosen layer's own palette colour (`0xRRGGBB`; none: no colour).
     pub palette: Option<u32>,
+    /// The paper is chosen (no layer: no mode or opacity to show).
+    pub paper: bool,
 }
 
 /// The modes `layer` can take, in the list's order.
@@ -210,6 +212,8 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
     let paintable = layer.is_some_and(|l| l.paintable());
     let has_mask = layer.is_some_and(|l| l.mask.is_some());
     let flag = |f: fn(&Layer) -> bool| layer.is_some_and(f);
+    // the paper chosen: only the new layers and Delete (measured)
+    let any = layer.is_some();
     let b = |action, label: &str, on, enabled| LayerButton { action, label: label.to_owned(), on, enabled };
     let buttons = vec![
         b(LayerAction::NewLayer, "New layer", false, true),
@@ -219,18 +223,18 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
         b(LayerAction::NewTone, "New tone", false, true),
         b(LayerAction::NewText, "New text", false, true),
         b(LayerAction::NewFolder, "New folder", false, true),
-        b(LayerAction::Delete, "Delete", false, d.raster_count() > 1 || !raster),
-        b(LayerAction::MoveUp, "Up", false, true),
-        b(LayerAction::MoveDown, "Down", false, true),
-        b(LayerAction::Clip, "Clip", flag(|l| l.clip), true),
-        b(LayerAction::Reference, "Reference", flag(|l| l.reference), true),
+        b(LayerAction::Delete, "Delete", false, e.can_delete_layer()),
+        b(LayerAction::MoveUp, "Up", false, any),
+        b(LayerAction::MoveDown, "Down", false, any),
+        b(LayerAction::Clip, "Clip", flag(|l| l.clip), any),
+        b(LayerAction::Reference, "Reference", flag(|l| l.reference), any),
         b(LayerAction::Draft, "Draft", flag(|l| l.draft), raster),
-        b(LayerAction::Lock, "Lock", flag(|l| l.locked), true),
+        b(LayerAction::Lock, "Lock", flag(|l| l.locked), any),
         b(LayerAction::LockAlpha, "Lock transparency", flag(|l| l.lock_alpha), raster),
-        b(LayerAction::Mask, if has_mask { "Delete mask" } else { "Add mask" }, has_mask, true),
+        b(LayerAction::Mask, if has_mask { "Delete mask" } else { "Add mask" }, has_mask, any),
         b(LayerAction::MaskOnOff, "Mask on", flag(|l| l.mask.as_ref().is_some_and(|m| m.enabled)), has_mask),
         b(LayerAction::EditMask, "Edit mask", e.on_mask(), has_mask && paintable),
-        b(LayerAction::LayerColour, "Layer colour", flag(|l| l.colour.on), true),
+        b(LayerAction::LayerColour, "Layer colour", flag(|l| l.colour.on), any),
         b(LayerAction::Paper, "Paper", d.paper.visible, d.paper.present),
         b(LayerAction::MergeDown, "Merge with layer below", false, e.can_merge_down()),
         b(LayerAction::TransferDown, "Transfer To Lower Layer", false, e.can_transfer_down()),
@@ -238,7 +242,7 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
     ];
     let text = layer.and_then(|l| l.text.as_ref()).map(|t| t.text.clone());
     let palette = layer.and_then(|l| l.palette);
-    LayerPanel { rows, modes, mode, opacity, buttons, text, palette }
+    LayerPanel { rows, modes, mode, opacity, buttons, text, palette, paper: e.paper_chosen() }
 }
 
 /// Runs a panel button on the chosen layer; false when nothing changed.
@@ -375,9 +379,10 @@ mod tests {
             ("Layer 1", "100 % Normal", true)
         );
         assert_eq!((p.modes.len(), p.modes[0].as_str(), p.mode, p.opacity), (28, "Normal", 0, 100.0));
-        // the last raster layer can't be deleted
+        // the one layer over the paper can be deleted (measured: Delete lit with Layer 1 and the
+        // paper), and the paper isn't chosen
         let delete = p.buttons.iter().find(|b| b.action == LayerAction::Delete).unwrap();
-        assert!(!delete.enabled);
+        assert!(delete.enabled && !p.paper);
         assert!(layer_action(&mut e, LayerAction::NewFolder));
         assert!(layer_action(&mut e, LayerAction::NewLayer));
         let p = layer_panel(&e);

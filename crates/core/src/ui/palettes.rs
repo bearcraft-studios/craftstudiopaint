@@ -2540,6 +2540,12 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         return;
     }
     let rr = R::new(view.x, y, w, row_h - LIST_LINE);
+    // pressed, the paper is chosen: lit with the editing mark, as a layer's row (measured)
+    let body = R::new(rr.x + LAYER_BODY, rr.y, rr.w - LAYER_BODY, rr.h);
+    out.hit(body, Hit::PaperRow);
+    if p.paper {
+        out.rect(body, th.chosen_row);
+    }
     layer_row_lines(out, rr, th);
     if !ui.desktop {
         layer_handle(out, rr);
@@ -2549,14 +2555,15 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.icon(eye, Icon::Eye, 16.0, th.icon);
     }
     out.hit(eye, Hit::PaperEye);
-    // its tick column's empty box (measured)
-    let tick = R::new(
-        rr.x + LAYER_EYE + LIST_LINE + (LAYER_TARGET - TICK_BOX) / 2.0,
-        rr.y + (rr.h - TICK_BOX) / 2.0,
-        TICK_BOX,
-        TICK_BOX,
-    );
-    out.outline(tick, th.tick_box, 4.0 / 3.0, 0.0);
+    let target = R::new(rr.x + LAYER_EYE + LIST_LINE, rr.y, LAYER_TARGET, rr.h);
+    if p.paper {
+        out.icon(target, Icon::PenEdit, 15.0, th.icon);
+    } else {
+        // its tick column's empty box (measured)
+        let tick =
+            R::new(target.x + (LAYER_TARGET - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
+        out.outline(tick, th.tick_box, 4.0 / 3.0, 0.0);
+    }
     let thumb = layer_thumb(rr.x + LAYER_BODY + 4.0, rr);
     out.rect(thumb, LAYER_THUMB_RIM);
     out.rect(thumb.inset(THUMB_RIM), doc.paper.colour.rgb_hex());
@@ -2594,7 +2601,9 @@ fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) 
     let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
     out.text(R::new(mode.x + 4.0, mode.y, mode.w - 20.0, mode.h), mode_name, TEXT, th.text, Align::Centre);
     out.icon(R::new(mode.right() - 17.0, mode.y, 16.0, mode.h), Icon::ChevronDown, 12.0, th.icon);
-    out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
+    if !p.paper {
+        out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
+    }
     let value_w = 40.0;
     // measured: a bar 13 px tall at 150 %, its handle 29 px
     let slider =
@@ -2608,26 +2617,29 @@ fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) 
         let x = slider.x + slider.w * k as f32 / steps as f32;
         out.rect_a(R::new(x, slider.y, slider.w / steps as f32 + 0.05, slider.h), with_alpha(0xF4F4F4, 0.5 * u), 0.0);
     }
-    let t = p.opacity / 100.0;
-    let knob = R::new(slider.x + slider.w * t - 2.0, top.y + 1.0, 4.0, 19.0);
-    out.rect(knob, NAV_KNOB);
-    out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
-    out.hit(R::new(slider.x, top.y, slider.w, top.h), Hit::Slider(SliderId::LayerOpacity));
-    // measured at 150 %: the number's figures from 7 px under the row's top, 5 px higher and further
-    // right than the row's middle and our old box put them
-    out.text(
-        R::new(slider.right(), top.y - 10.0 / 3.0, value_w - 26.0 / 3.0, top.h),
-        format!("{:.0}", p.opacity),
-        TEXT,
-        th.text,
-        Align::Right,
-    );
-    let up = R::new(top.right() - 13.0, top.y, 12.0, 10.0);
-    let down = R::new(top.right() - 13.0, top.y + 10.0, 12.0, 10.0);
-    out.icon(up, Icon::ChevronUp, 9.0, th.icon);
-    out.icon(down, Icon::ChevronDown, 9.0, th.icon);
-    out.hit(up, Hit::Spin(SliderId::LayerOpacity, true));
-    out.hit(down, Hit::Spin(SliderId::LayerOpacity, false));
+    // the paper chosen: no opacity to show or change (as the tablet's, measured there)
+    if !p.paper {
+        let t = p.opacity / 100.0;
+        let knob = R::new(slider.x + slider.w * t - 2.0, top.y + 1.0, 4.0, 19.0);
+        out.rect(knob, NAV_KNOB);
+        out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
+        out.hit(R::new(slider.x, top.y, slider.w, top.h), Hit::Slider(SliderId::LayerOpacity));
+        // measured at 150 %: the number's figures from 7 px under the row's top, 5 px higher and
+        // further right than the row's middle and our old box put them
+        out.text(
+            R::new(slider.right(), top.y - 10.0 / 3.0, value_w - 26.0 / 3.0, top.h),
+            format!("{:.0}", p.opacity),
+            TEXT,
+            th.text,
+            Align::Right,
+        );
+        let up = R::new(top.right() - 13.0, top.y, 12.0, 10.0);
+        let down = R::new(top.right() - 13.0, top.y + 10.0, 12.0, 10.0);
+        out.icon(up, Icon::ChevronUp, 9.0, th.icon);
+        out.icon(down, Icon::ChevronDown, 9.0, th.icon);
+        out.hit(up, Hit::Spin(SliderId::LayerOpacity, true));
+        out.hit(down, Hit::Spin(SliderId::LayerOpacity, false));
+    }
     // the flags, then the actions
     let button_of = |a: LayerAction| p.buttons.iter().find(|b| b.action == a);
     // as measured, left to right (none: a button whose job isn't built yet, shown greyed)
@@ -2730,13 +2742,31 @@ fn tablet_layer_head(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel,
     tablet_list_arrow(out, colour_b.right() - TABLET_ARROW_FROM, colour_b.y + colour_b.h / 2.0, SPIN_INK);
     out.hit(colour_b, Hit::Choice(ChoiceId::LayerPalette));
     let mode = R::new(r.x + 43.6, r.y, 100.4, 24.0);
-    field(out, mode);
-    let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
     let words = TABLET_TEXT;
-    out.text(R::new(mode.x + 4.0, mode.y, mode.w - 23.2, mode.h), mode_name, words, th.text, Align::Centre);
-    tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, SPIN_INK);
-    out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
-    // the opacity
+    if p.paper {
+        // the paper chosen: the mode's box greyed and empty, the opacity's bar an empty frame, no
+        // figure (measured)
+        out.rect(mode, TABLET_PAPER_MODE);
+        tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, SPIN_INK);
+        let bar = R::new(r.x + 150.0, r.y + 5.2, (r.right() - 38.0 - (r.x + 150.0)).max(10.0), 9.2);
+        out.outline(bar, TABLET_FIELD_RIM, rim, 0.0);
+    } else {
+        field(out, mode);
+        let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
+        out.text(R::new(mode.x + 4.0, mode.y, mode.w - 23.2, mode.h), mode_name, words, th.text, Align::Centre);
+        tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, SPIN_INK);
+        out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
+        tablet_opacity(out, p, r, rim, th);
+    }
+    tablet_layer_flags(out, ui, e, p, r, th)
+}
+
+/// The paper chosen: the mode's box (measured #535353, no rim).
+const TABLET_PAPER_MODE: u32 = 0x535353;
+
+/// The tablet head's opacity: the bar, its handle, the figure and the spin arrows.
+fn tablet_opacity(out: &mut Out, p: &layers::LayerPanel, r: R, rim: f32, th: &Theme) {
+    let words = TABLET_TEXT;
     let bar = R::new(r.x + 150.0, r.y + 5.2, (r.right() - 39.6 - (r.x + 150.0)).max(10.0), 9.2);
     let inner = bar.inset(rim);
     out.checker(inner, 4.0, th.checker_a, th.checker_b);
@@ -2768,6 +2798,15 @@ fn tablet_layer_head(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel,
         let hit = R::new(cx - 6.0, if up { r.y } else { mid }, 12.0, if up { mid - r.y } else { 12.0 });
         out.hit(hit, Hit::Spin(SliderId::LayerOpacity, up));
     }
+}
+
+/// The tablet head's flags and actions; returns the list's top.
+fn tablet_layer_flags(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel, r: R, th: &Theme) -> f32 {
+    let rim = super::layout::DEVICE_LINE;
+    let field = |out: &mut Out, b: R| {
+        out.rect(b, th.field);
+        out.outline(b, TABLET_FIELD_RIM, rim, 0.0);
+    };
     // the flags: five buttons, then three lists
     let button_of = |a: LayerAction| p.buttons.iter().find(|b| b.action == a);
     let button = |out: &mut Out, b: R, icon: Icon, size: f32, a: Option<LayerAction>, flag: bool| {

@@ -684,6 +684,8 @@ pub enum Hit {
     LayerLink(u64),
     LayerFolder(u64),
     PaperEye,
+    /// The paper's row: the paper chosen (nothing paints on it).
+    PaperRow,
     /// The navigator's preview: the view goes where it is pressed.
     NavPreview,
     /// The Sub View's picture: dragged it moves; with the eyedropper it gives its colour.

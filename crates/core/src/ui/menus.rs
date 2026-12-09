@@ -529,7 +529,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             item("Create folder and insert layer", "Ctrl+G", Action::Layer(LayerAction::Group), true),
             item("Ungroup Layer Folder", "Ctrl+Shift+G", Action::Layer(LayerAction::Ungroup), e.can_ungroup()),
             item("Duplicate Layer", "", Action::Layer(LayerAction::Duplicate), layer.is_some()),
-            item("Delete Layer", "", Action::Layer(LayerAction::Delete), doc.raster_count() > 1 || !raster),
+            item("Delete Layer", "", Action::Layer(LayerAction::Delete), e.can_delete_layer()),
             sub(
                 "Delete layers",
                 vec![
@@ -987,9 +987,9 @@ mod tests {
         // nothing to undo yet
         let edit = items(1, &e, LayoutKind::Desktop, true, &FileInfo::default());
         assert!(!edit[0].enabled && !edit[1].enabled);
-        // the one layer can't be deleted
+        // the one layer over the paper can be deleted (measured: the paper counts)
         let layer = items(4, &e, LayoutKind::Desktop, true, &FileInfo::default());
-        assert!(layer.iter().any(|i| i.label == "Delete Layer" && !i.enabled));
+        assert!(layer.iter().any(|i| i.label == "Delete Layer" && i.enabled));
         // a menu the app has nothing for yet says so, greyed
         assert!(items(2, &e, LayoutKind::Desktop, true, &FileInfo::default()).iter().all(|i| !i.enabled));
         // the corrections and filters as measured, usable on the raster layer

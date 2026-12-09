@@ -33,6 +33,10 @@ pub const MAX_DEPTH: usize = 32;
 /// A layer's id, unique within its document.
 pub type LayerId = u64;
 
+/// The paper's place where a layer's id is wanted (the paper chosen in the layer palette): no
+/// layer has it, their ids start at 1.
+pub const PAPER: LayerId = 0;
+
 /// The blending modes a layer can take, as the layer palette lists them (measured).
 pub const LAYER_MODES: [BlendMode; 28] = [
     BlendMode::Normal,
@@ -535,6 +539,11 @@ impl Document {
     /// Puts `layer` just above `above` (as [`Document::add_above`] places a new one); its id.
     fn place_above(&mut self, above: Option<LayerId>, layer: Layer) -> LayerId {
         let id = layer.id;
+        if above == Some(PAPER) && self.paper.present {
+            // the paper chosen: just above it, the very bottom (measured)
+            self.layers.insert(0, layer);
+            return id;
+        }
         let place = above.and_then(|a| self.place(a)).filter(|p| self.depth_of(p.parent) < MAX_DEPTH);
         match place.and_then(|p| self.list_mut(p.parent).map(|list| (p, list))) {
             Some((p, list)) => {
@@ -835,6 +844,37 @@ impl Document {
     /// How many raster layers there are.
     pub fn raster_count(&self) -> usize {
         self.all().iter().filter(|l| l.kind == LayerKind::Raster).count()
+    }
+
+    /// Whether the layer palette's Delete can take layer `id` (a folder with its layers) or the
+    /// paper (`PAPER`): only while something, a layer or the paper, is left after it (measured:
+    /// lit while the canvas has more than one layer, the paper counted; the paper can go too).
+    pub fn can_delete(&self, id: LayerId) -> bool {
+        if id == PAPER {
+            return self.paper.present && !self.layers.is_empty();
+        }
+        self.place(id).is_some_and(|p| p.parent.is_some() || self.layers.len() > 1 || self.paper.present)
+    }
+
+    /// Deletes layer `id` (a folder with its layers) or the paper (`PAPER`) as the layer
+    /// palette's Delete does (see [`Document::can_delete`]); false when it can't. The paper gone,
+    /// the canvas shows clear where no layer covers it (measured).
+    pub fn delete(&mut self, id: LayerId) -> bool {
+        if !self.can_delete(id) {
+            return false;
+        }
+        if id == PAPER {
+            self.paper = Paper { colour: self.paper.colour, ..Paper::NONE };
+            return true;
+        }
+        let Some(place) = self.place(id) else { return false };
+        match self.list_mut(place.parent) {
+            Some(list) if place.index < list.len() => {
+                list.remove(place.index);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Takes layer `id` (and, a folder, its layers) out; returns it. The last raster layer stays.
@@ -1470,6 +1510,34 @@ mod tests {
         assert!(d.remove(three).is_some());
         assert!(d.remove(one).is_none());
         assert_eq!(d.raster_count(), 1);
+    }
+
+    #[test]
+    fn delete_leaves_a_layer_or_the_paper_and_takes_the_paper_too() {
+        // measured: Delete lit while the canvas has more than one layer, the paper counted
+        let mut d = Document::new(40, 30, DEFAULT_DPI);
+        let one = d.layers[0].id;
+        // one layer over the paper: either can go (measured); the layer gone, the paper alone stays
+        assert!(d.can_delete(PAPER));
+        assert!(d.can_delete(one) && d.delete(one));
+        assert!(d.layers.is_empty() && d.paper.present);
+        assert!(!d.can_delete(PAPER) && !d.delete(PAPER));
+        // a new layer with the paper chosen goes just above it, at the bottom
+        let top = d.add_above(None, LayerKind::Raster);
+        let low = d.add_above(Some(PAPER), LayerKind::Raster);
+        assert_eq!(d.layers.iter().map(|l| l.id).collect::<Vec<_>>(), vec![low, top]);
+        // the paper can go while a layer is left; then the last layer stays
+        assert!(d.delete(low) && d.can_delete(PAPER) && d.delete(PAPER));
+        assert!(!d.paper.present && !d.paper.shows() && d.paper.colour == Rgba::WHITE);
+        assert!(!d.can_delete(top) && !d.delete(top) && d.layers.len() == 1);
+        // a layer in a folder can go, leaving the folder; the folder alone can't
+        let folder = d.add_above(Some(top), LayerKind::Folder);
+        assert!(d.delete(top));
+        let inner = d.add_above(None, LayerKind::Raster);
+        assert!(d.shift(inner, false) && d.place(inner).is_some_and(|p| p.parent == Some(folder)));
+        assert!(d.can_delete(inner) && !d.can_delete(folder));
+        // no such layer: nothing
+        assert!(!d.can_delete(999) && !d.delete(999));
     }
 
     #[test]

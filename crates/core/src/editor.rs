@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
-use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask};
+use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, PAPER};
 use craftstudiopaint_engine::fills;
 use craftstudiopaint_engine::geom::{Affine, IRect, Vec2};
 use craftstudiopaint_engine::history::History;
@@ -535,8 +535,8 @@ impl Editor {
         self.on_mask = s.on_mask;
         self.selection = s.selection.filter(|sel| sel.fits(self.document.size()));
         self.quick_mask = s.quick_mask.filter(|(id, _)| self.document.layer(*id).is_some());
-        if self.document.layer(self.layer).is_none() {
-            self.layer = self.document.layers.last().map_or(0, |l| l.id);
+        if self.chosen_gone() {
+            self.layer = self.document.layers.last().map_or(PAPER, |l| l.id);
         }
         self.on_mask &= self.document.layer(self.layer).is_some_and(|l| l.mask.is_some());
         let (doc, chosen) = (&self.document, self.layer);
@@ -546,6 +546,36 @@ impl Editor {
     }
 
     // ---- layers ----
+
+    /// Whether the chosen layer is gone (neither a layer nor the paper is chosen).
+    pub(crate) fn chosen_gone(&self) -> bool {
+        self.document.layer(self.layer).is_none() && !self.paper_chosen()
+    }
+
+    /// Whether the paper is chosen in the layer palette (nothing paints on it: measured).
+    pub fn paper_chosen(&self) -> bool {
+        self.layer == PAPER && self.document.paper.present
+    }
+
+    /// Chooses the paper (its row pressed in the layer palette); false when there is none.
+    pub fn select_paper(&mut self) -> bool {
+        if !self.document.paper.present {
+            return false;
+        }
+        self.end_stroke();
+        self.layer = PAPER;
+        self.on_mask = false;
+        self.others.clear();
+        self.picked = None;
+        self.changed();
+        true
+    }
+
+    /// Whether the layer palette's Delete can take the chosen layer, or the paper when it is
+    /// chosen: something, a layer or the paper, is always left (measured).
+    pub fn can_delete_layer(&self) -> bool {
+        self.document.can_delete(self.layer)
+    }
 
     /// Chooses layer `id` to work on (its picture, not its mask); false if there is none.
     pub fn select_layer(&mut self, id: LayerId) -> bool {
@@ -974,11 +1004,20 @@ impl Editor {
         })
     }
 
-    /// Deletes the chosen layer (the last raster layer stays); the next one down the list is
-    /// chosen (else the one above).
+    /// Deletes the chosen layer, or the paper when it is chosen (something always stays: see
+    /// [`Editor::can_delete_layer`]); the next one down the list is chosen (else the one above,
+    /// else the paper, measured); the paper gone, the bottom row.
     pub fn delete_layer(&mut self) -> bool {
         self.name_step("Delete Layer");
         self.edit_document(None, |e| {
+            if e.layer == PAPER {
+                if !e.document.delete(PAPER) {
+                    return false;
+                }
+                e.layer = e.document.listed().last().map_or(PAPER, |(_, l)| l.id);
+                e.on_mask = false;
+                return true;
+            }
             let next = {
                 let listed = e.document.listed();
                 listed.iter().position(|(_, l)| l.id == e.layer).and_then(|i| {
@@ -991,10 +1030,10 @@ impl Editor {
                         .map(|(_, l)| l.id)
                 })
             };
-            if e.document.remove(e.layer).is_none() {
+            if !e.document.delete(e.layer) {
                 return false;
             }
-            e.layer = next.or_else(|| e.document.layers.last().map(|l| l.id)).unwrap_or(0);
+            e.layer = next.or_else(|| e.document.layers.last().map(|l| l.id)).unwrap_or(PAPER);
             e.on_mask = false;
             true
         })
@@ -2315,14 +2354,41 @@ mod tests {
         e.select_layer(folder);
         assert!(e.delete_layer());
         assert_eq!((e.layer(), e.document().raster_count()), (one, 1));
-        // the last raster layer stays
-        assert!(!e.delete_layer());
+        // the last layer can go too, leaving the paper chosen (measured); the paper alone stays
+        assert!(e.can_delete_layer() && e.delete_layer());
+        assert!(e.paper_chosen() && e.layer() == PAPER && e.document().layers.is_empty());
+        assert!(!e.can_delete_layer() && !e.delete_layer());
         // every change undoes, the chosen layer with it
+        assert!(e.undo());
+        assert_eq!((e.layer(), e.document().raster_count()), (one, 1));
         assert!(e.undo());
         assert_eq!((e.layer(), e.document().raster_count()), (folder, 2));
         assert!(e.undo() && e.undo() && e.undo());
         assert_eq!((e.layer(), e.document().all().len()), (one, 1));
         assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn the_paper_can_be_chosen_and_deleted_and_nothing_paints_on_it() {
+        let mut e = editor();
+        let one = e.layer();
+        // measured: the paper chosen, a stroke draws nothing and makes no layer
+        assert!(e.select_paper() && e.paper_chosen() && e.layer() == PAPER);
+        assert!(!e.stroke_begin(Vec2::new(50.0, 50.0), pen(1.0)));
+        assert_eq!(e.document().layers.len(), 1);
+        // a new layer goes just above the paper, chosen
+        let low = e.add_layer();
+        assert_eq!(e.document().layers.iter().map(|l| l.id).collect::<Vec<_>>(), vec![low, one]);
+        assert!(e.layer() == low && !e.paper_chosen());
+        // the paper can go while a layer is left; the bottom row is chosen after it
+        assert!(e.select_paper() && e.can_delete_layer() && e.delete_layer());
+        assert!(!e.document().paper.present && e.layer() == low && !e.paper_chosen());
+        // undone, the paper comes back chosen
+        assert!(e.undo());
+        assert!(e.document().paper.present && e.paper_chosen());
+        // without a paper it can't be chosen
+        assert!(e.redo());
+        assert!(!e.select_paper() && e.layer() == low);
     }
 
     #[test]

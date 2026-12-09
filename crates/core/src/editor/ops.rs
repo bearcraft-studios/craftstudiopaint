@@ -294,7 +294,7 @@ impl Editor {
         self.selection = None;
         self.last_selection = None;
         self.quick_mask = None;
-        if self.document.layer(self.layer).is_none() {
+        if self.chosen_gone() {
             self.layer = self.document.layers.last().map_or(0, |l| l.id);
         }
         self.record(before);
@@ -354,7 +354,8 @@ impl Editor {
                 };
                 self.document.remove(id);
                 self.selection = Selection::from_cover(w, h, cover).and_then(Selected::new);
-                if self.document.layer(prev).is_some() {
+                if self.document.layer(prev).is_some() || (prev == 0 && self.document.paper.present) {
+                    // back to the layer (or the paper) chosen before
                     self.layer = prev;
                 } else if self.document.layer(self.layer).is_none() {
                     self.layer = self.document.layers.last().map_or(0, |l| l.id);
