@@ -224,15 +224,20 @@ pub fn logo_items() -> Vec<Item> {
 /// The Help menu's place on the menu bar.
 const HELP: usize = 9;
 
+/// The desktop's lines the tablet app names its own way (measured: its Window menu).
+const TABLET_RENAMED: [(&str, &str); 1] = [("Hide Title Bar(J)", "Hide Menu Bar")];
+
 /// The desktop's lines the tablet app's menus don't have (measured: its Edit menu).
 const DESKTOP_ONLY: [&str; 3] =
     ["Copy vectors as SVG(K)", "Pick screen color(X)...", "Hide windows and pick screen color(Y)..."];
 
-/// A menu's or title's words as the tablet app shows them: without the desktop's key letter at
-/// their end or before "..." ("Convert to drawing color(H)" is "Convert to drawing color") or
-/// "(Technology preview)".
+/// A menu's or title's words as the tablet app shows them: without the desktop's key letter or
+/// figure at their end or before "..." ("Convert to drawing color(H)" is "Convert to drawing
+/// color", "Tool Sliders(3)" "Tool Sliders") or "(Technology preview)", and in the tablet's own
+/// words where they differ ([`TABLET_RENAMED`]).
 pub fn tablet_words(label: &str) -> String {
     let label = label.replace(" (Technology preview)", "");
+    let label = TABLET_RENAMED.iter().find(|(d, _)| *d == label).map_or(label, |(_, t)| (*t).to_owned());
     let (words, dots) = match label.strip_suffix("...") {
         Some(w) => (w, "..."),
         None => (label.as_str(), ""),
@@ -240,7 +245,7 @@ pub fn tablet_words(label: &str) -> String {
     let b = words.as_bytes();
     let key = b.len() >= 3
         && b.get(b.len() - 3) == Some(&b'(')
-        && b.get(b.len() - 2).is_some_and(u8::is_ascii_uppercase)
+        && b.get(b.len() - 2).is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         && b.last() == Some(&b')');
     match words.get(..words.len().saturating_sub(3)) {
         Some(w) if key => format!("{w}{dots}"),

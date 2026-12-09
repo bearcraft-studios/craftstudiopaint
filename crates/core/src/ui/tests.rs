@@ -6107,11 +6107,21 @@ fn the_tablet_apps_edit_menu_is_the_measured_list() {
     assert!(f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Story")));
     assert!(!f.shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Story(P)")));
     assert_eq!(menus::tablet_words("Export (Single Layer)"), "Export (Single Layer)");
+    // measured on the tablet's Window menu: key figures go too, and the menu bar is hidden by name
+    let window = build::menu_items(&r.ui, &r.e, 8);
+    let words: Vec<&str> = window.iter().map(|it| it.label.as_str()).collect();
+    for w in ["Tool Sliders", "Layer Comps", "Align/Distribute", "Hide Menu Bar", "Always Show Tab in Canvas"] {
+        assert!(words.contains(&w), "{w} in {words:?}");
+    }
+    assert!(!words.iter().any(|w| w.contains('(') || w.contains("Title Bar")), "{words:?}");
     // the desktop keeps its own
     let d = Rig::new(LayoutKind::Desktop);
     let edit = build::menu_items(&d.ui, &d.e, 1);
     assert!(edit.iter().any(|it| it.label == "Convert to drawing color(H)"));
     assert!(edit.iter().any(|it| it.label == "Pick screen color(X)..."));
+    let window = build::menu_items(&d.ui, &d.e, 8);
+    assert!(window.iter().any(|it| it.label == "Hide Title Bar(J)"));
+    assert!(window.iter().any(|it| it.label == "Tool Sliders(3)"));
 }
 
 #[test]
