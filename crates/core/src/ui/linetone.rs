@@ -239,7 +239,7 @@ pub const LINE_DENSITY: u8 = 9;
 pub const FRAGMENTS: u8 = 10;
 
 /// The tone types the Type list offers.
-pub const TYPES: [ToneShape; 7] = ToneShape::ALL;
+pub const TYPES: [ToneShape; ToneShape::ALL.len()] = ToneShape::ALL;
 
 /// The Frequency list's values, lines per inch (measured: ten, one decimal, none lit).
 pub const FREQUENCIES: [f32; 10] = [27.5, 30.0, 32.5, 42.5, 50.0, 55.0, 60.0, 65.0, 70.0, 85.0];
@@ -936,7 +936,11 @@ mod tests {
     fn the_noise_type_takes_size_and_factor_in_the_frequencys_place() {
         let mut d = LinesTones::new(LineTone::default());
         let (items, _) = d.types();
-        assert_eq!(items, ["Circle", "Square", "Diamond", "Line", "Cross", "Ellipse", "Noise"]);
+        assert_eq!(items[..7], ["Circle", "Square", "Diamond", "Line", "Cross", "Ellipse", "Noise"]);
+        // the picture dots follow, 24 types in all
+        assert_eq!((items.len(), items[9].as_str(), items[23].as_str()), (24, "Star", "Spade"));
+        d.choose_type(21);
+        assert_eq!(d.s.shape, ToneShape::Heart);
         d.choose_type(6);
         assert_eq!((d.s.shape, d.types().1), (ToneShape::Noise, Some(6)));
         // measured in a preset: 50 and 1000

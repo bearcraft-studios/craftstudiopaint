@@ -208,11 +208,32 @@ pub enum ToneShape {
     /// Grains scattered at random, as big as the noise's size (ours: the reference's grain isn't
     /// measured).
     Noise,
+    /// Picture dots, upright along the screen, each with its own share of ink
+    /// ([`crate::tone_pictures`]): a spiky ball, six spokes, a star, a rounded pentagon, notched
+    /// and plain five-petal flowers (round, mid, thin), four-leaf clovers (round, thin), a fat and
+    /// a thin four-pointed star, a heart, a club and a spade.
+    Burst,
+    Asterisk,
+    Star,
+    Bloom,
+    BlossomRound,
+    BlossomMid,
+    BlossomThin,
+    FlowerRound,
+    FlowerMid,
+    FlowerThin,
+    CloverRound,
+    CloverThin,
+    ThrowingStar,
+    Sparkle,
+    Heart,
+    Club,
+    Spade,
 }
 
 impl ToneShape {
     /// The dot types in the list's order.
-    pub const ALL: [ToneShape; 7] = [
+    pub const ALL: [ToneShape; 24] = [
         ToneShape::Circle,
         ToneShape::Square,
         ToneShape::Diamond,
@@ -220,6 +241,23 @@ impl ToneShape {
         ToneShape::Cross,
         ToneShape::Ellipse,
         ToneShape::Noise,
+        ToneShape::Burst,
+        ToneShape::Asterisk,
+        ToneShape::Star,
+        ToneShape::Bloom,
+        ToneShape::BlossomRound,
+        ToneShape::BlossomMid,
+        ToneShape::BlossomThin,
+        ToneShape::FlowerRound,
+        ToneShape::FlowerMid,
+        ToneShape::FlowerThin,
+        ToneShape::CloverRound,
+        ToneShape::CloverThin,
+        ToneShape::ThrowingStar,
+        ToneShape::Sparkle,
+        ToneShape::Heart,
+        ToneShape::Club,
+        ToneShape::Spade,
     ];
 
     /// The name the list shows.
@@ -232,6 +270,23 @@ impl ToneShape {
             ToneShape::Cross => "Cross",
             ToneShape::Ellipse => "Ellipse",
             ToneShape::Noise => "Noise",
+            ToneShape::Burst => "Burst",
+            ToneShape::Asterisk => "Asterisk",
+            ToneShape::Star => "Star",
+            ToneShape::Bloom => "Bloom",
+            ToneShape::BlossomRound => "Blossom (round)",
+            ToneShape::BlossomMid => "Blossom (mid)",
+            ToneShape::BlossomThin => "Blossom (thin)",
+            ToneShape::FlowerRound => "Flower (round)",
+            ToneShape::FlowerMid => "Flower (mid)",
+            ToneShape::FlowerThin => "Flower (thin)",
+            ToneShape::CloverRound => "Clover (round)",
+            ToneShape::CloverThin => "Clover (thin)",
+            ToneShape::ThrowingStar => "Throwing star",
+            ToneShape::Sparkle => "Sparkle",
+            ToneShape::Heart => "Heart",
+            ToneShape::Club => "Club",
+            ToneShape::Spade => "Spade",
         }
     }
 
@@ -245,12 +300,36 @@ impl ToneShape {
             ToneShape::Cross => "cross",
             ToneShape::Ellipse => "ellipse",
             ToneShape::Noise => "noise",
+            ToneShape::Burst => "burst",
+            ToneShape::Asterisk => "asterisk",
+            ToneShape::Star => "star",
+            ToneShape::Bloom => "bloom",
+            ToneShape::BlossomRound => "blossom-round",
+            ToneShape::BlossomMid => "blossom-mid",
+            ToneShape::BlossomThin => "blossom-thin",
+            ToneShape::FlowerRound => "flower-round",
+            ToneShape::FlowerMid => "flower-mid",
+            ToneShape::FlowerThin => "flower-thin",
+            ToneShape::CloverRound => "clover-round",
+            ToneShape::CloverThin => "clover-thin",
+            ToneShape::ThrowingStar => "throwing-star",
+            ToneShape::Sparkle => "sparkle",
+            ToneShape::Heart => "heart",
+            ToneShape::Club => "club",
+            ToneShape::Spade => "spade",
         }
     }
 
     /// The dot type a project file's word names (circles for any other).
     pub fn from_id(id: &str) -> ToneShape {
         ToneShape::ALL.into_iter().find(|s| s.id() == id).unwrap_or(ToneShape::Circle)
+    }
+
+    /// Which picture shape this is ([`crate::tone_pictures`]), if it is one: they follow Noise in
+    /// the list.
+    pub fn picture(self) -> Option<usize> {
+        let at = ToneShape::ALL.iter().position(|s| *s == self)?;
+        at.checked_sub(7)
     }
 
     /// The share of a cell inked at darkness `ink` (0..1): the darkness itself, but for the
@@ -321,8 +400,8 @@ pub struct Tone {
     pub origin: (i32, i32),
 }
 
-/// The densities at which each pixel of an 8 × 8 tile turns black when the screen is finer than
-/// two pixels (measured on a black-to-clear gradient: circles at 45°, 60 lines per inch, 72 dpi).
+/// The densities at which each pixel of an 8 × 8 tile turns black when the screen is three pixels
+/// or finer (measured on a black-to-clear gradient: circles at 45°, 60 lines per inch, 72 dpi).
 const SMALL_SCREEN: [[f32; 8]; 8] = [
     [0.941, 0.424, 0.173, 0.800, 0.992, 0.396, 0.141, 0.769],
     [0.184, 0.573, 0.925, 0.486, 0.235, 0.616, 0.894, 0.443],
@@ -333,6 +412,11 @@ const SMALL_SCREEN: [[f32; 8]; 8] = [
     [0.094, 0.722, 0.996, 0.329, 0.078, 0.706, 0.996, 0.349],
     [0.843, 0.549, 0.294, 0.675, 0.827, 0.518, 0.267, 0.643],
 ];
+
+/// The squared step (whole pixels across and down) up to which a circle screen draws the 8 × 8
+/// pattern: a period of 3 px (measured: 3.5 px cells at 45° step 2 px and draw it, 3.6 px cells
+/// step 3 px and draw dots).
+const SMALL_SCREEN_STEP: i64 = 9;
 
 /// What a new tone starts with (measured: 60 lines per inch, a density of 40 %, circles at 45°).
 pub const TONE_FREQUENCY: f32 = 60.0;
@@ -368,9 +452,13 @@ impl Tone {
         }
         let freq = if self.frequency.is_finite() { self.frequency.clamp(1.0, 1000.0) } else { TONE_FREQUENCY };
         let raw = dpi.max(1) as f32 / freq;
-        // a screen finer than two pixels: the measured 8 × 8 pattern (circles at 45°, 60 lines
-        // per inch at 72 dpi: each pixel black past its own density, every pixel black or clear)
-        if raw < 2.0 && self.shape == ToneShape::Circle {
+        // a screen of three pixels or finer, once its step is rounded to whole pixels: the
+        // measured 8 × 8 pattern (circles at 45°, 60 lines per inch from 72 to 210 dpi: each pixel
+        // black past its own density, every pixel black or clear)
+        if self.shape == ToneShape::Circle && {
+            let (dx, dy) = screen_step(raw, self.angle);
+            dx * dx + dy * dy <= SMALL_SCREEN_STEP
+        } {
             let t = SMALL_SCREEN
                 .get(y.rem_euclid(8) as usize)
                 .and_then(|r| r.get(x.rem_euclid(8) as usize))
@@ -389,6 +477,11 @@ impl Tone {
         // where the pixel sits in its screen cell
         let (dx, dy) = screen_step(raw.max(2.0), self.angle);
         let place = screen_place(dx, dy, x, y);
+        if let Some(kind) = self.shape.picture() {
+            let (u, v, q) = place;
+            let (fu, fv) = (u as f32 / q as f32 - 0.5, v as f32 / q as f32 - 0.5);
+            return if crate::tone_pictures::black(kind, ink, fu, fv) { [0.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
+        }
         let threshold = dot_threshold(self.shape, place);
         let cell = dx * dx + dy * dy;
         let black = if cell <= WHOLE_PIXEL_CELLS {
@@ -1007,13 +1100,71 @@ mod tests {
         assert!((ToneShape::Diamond.cover(0.15) - 0.045).abs() < 1e-6);
         // the list, and the words files keep them by
         assert_eq!(
-            ToneShape::ALL.map(ToneShape::name),
+            ToneShape::ALL[..7].iter().map(|s| s.name()).collect::<Vec<_>>(),
             ["Circle", "Square", "Diamond", "Line", "Cross", "Ellipse", "Noise"]
         );
+        assert_eq!((ToneShape::ALL.len(), ToneShape::ALL[23].name(), ToneShape::Noise.picture()), (24, "Spade", None));
+        assert_eq!((ToneShape::Burst.picture(), ToneShape::Spade.picture()), (Some(0), Some(16)));
         for s in ToneShape::ALL {
             assert_eq!(ToneShape::from_id(s.id()), s);
         }
         assert_eq!(ToneShape::from_id("?"), ToneShape::Circle);
+    }
+
+    #[test]
+    fn picture_dots_ink_their_measured_shares() {
+        // 10 lines per inch at 600 dpi, 45°: a 168 px square holds eight whole cells
+        let share = |shape: ToneShape, d: f32| {
+            let t = Tone { frequency: 10.0, shape, ..Tone::default() };
+            let g = 1.0 - d;
+            (0..168 * 168).filter(|i| t.apply([g, g, g, 1.0], i % 168, i / 168, 600)[3] > 0.0).count() as f32
+                / (168.0 * 168.0)
+        };
+        // measured at 15 / 50 / 60 / 85 %
+        let measured: [(ToneShape, [f32; 4]); 17] = [
+            (ToneShape::Burst, [0.064, 0.515, 0.587, 0.877]),
+            (ToneShape::Asterisk, [0.068, 0.589, 0.656, 0.870]),
+            (ToneShape::Star, [0.035, 0.673, 0.761, 0.933]),
+            (ToneShape::Bloom, [0.081, 0.500, 0.532, 0.845]),
+            (ToneShape::BlossomRound, [0.081, 0.502, 0.533, 0.847]),
+            (ToneShape::BlossomMid, [0.070, 0.528, 0.590, 0.866]),
+            (ToneShape::BlossomThin, [0.078, 0.536, 0.595, 0.850]),
+            (ToneShape::FlowerRound, [0.081, 0.500, 0.535, 0.844]),
+            (ToneShape::FlowerMid, [0.069, 0.531, 0.595, 0.868]),
+            (ToneShape::FlowerThin, [0.062, 0.598, 0.662, 0.880]),
+            (ToneShape::CloverRound, [0.072, 0.573, 0.617, 0.861]),
+            (ToneShape::CloverThin, [0.089, 0.516, 0.552, 0.829]),
+            (ToneShape::ThrowingStar, [0.062, 0.568, 0.632, 0.882]),
+            (ToneShape::Sparkle, [0.044, 0.657, 0.732, 0.916]),
+            (ToneShape::Heart, [0.058, 0.559, 0.635, 0.889]),
+            (ToneShape::Club, [0.071, 0.524, 0.558, 0.866]),
+            (ToneShape::Spade, [0.068, 0.506, 0.586, 0.874]),
+        ];
+        for (shape, want) in measured {
+            for (d, w) in [0.15, 0.5, 0.6, 0.85].into_iter().zip(want) {
+                let got = share(shape, d);
+                assert!((got - w).abs() < 0.015, "{shape:?} {d}: {got} (measured {w})");
+            }
+            // darker greys never ink less within each side of half
+            let s: Vec<f32> = [0.05, 0.15, 0.3, 0.45].map(|d| share(shape, d)).to_vec();
+            assert!(s.windows(2).all(|w| w[0] < w[1]), "{shape:?} {s:?}");
+        }
+        // light shapes: one a cell at 60 % (at the corners, the middles all black), two at 85 %
+        let t = |shape| Tone { frequency: 10.0, shape, ..Tone::default() };
+        let px = |d: f32, x: u32, y: u32| t(ToneShape::Heart).apply([1.0 - d, 1.0 - d, 1.0 - d, 1.0], x, y, 600)[3];
+        // the cell middles sit at whole multiples of 42 px across and down with an odd sum
+        assert_eq!((px(0.15, 42, 0), px(0.15, 0, 0)), (1.0, 0.0));
+        assert_eq!((px(0.6, 42, 0), px(0.6, 0, 0)), (1.0, 0.0));
+        assert_eq!((px(0.85, 42, 0), px(0.85, 0, 0)), (0.0, 0.0));
+        // the heart turns with the 45° screen: its point, the ink reaching farthest down and to
+        // the left of the middle at (42, 84), lies on that diagonal, not straight down
+        let dark: Vec<(f32, f32)> = (0..42 * 42)
+            .map(|i| (i % 42 + 21, i / 42 + 63))
+            .filter(|&(x, y)| px(0.15, x, y) > 0.0)
+            .map(|(x, y)| (x as f32 + 0.5 - 42.0, y as f32 + 0.5 - 84.0))
+            .collect();
+        let far = dark.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).copied().unwrap_or_default();
+        assert!(far.0 < -3.0 && far.1 > 3.0, "{far:?}");
     }
 
     #[test]
@@ -1087,7 +1238,7 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_finer_than_two_pixels_uses_the_measured_pattern() {
+    fn a_screen_of_three_pixels_or_finer_uses_the_measured_pattern() {
         // 60 lines per inch at 72 dpi (the firework's tone): each pixel of the 8 × 8 tile black
         // past its own density, as measured on a gradient (the measured pixels below)
         let t = Tone::default();
@@ -1098,6 +1249,21 @@ mod tests {
         assert!((share(0.5) - 0.5).abs() < 0.08, "{}", share(0.5));
         assert_eq!(share(1.0), 1.0);
         assert_eq!(share(0.02), 0.0);
+        // the pattern holds while the step rounds to 2 px at 45° (cells up to 3.5 px: 144 to
+        // 210 dpi, measured), and real dots take over at 3 px steps (216 and 240 dpi, measured)
+        let grey = |d: f32| [1.0 - d, 1.0 - d, 1.0 - d, 1.0];
+        let like_tile = |dpi: u32, d: f32| {
+            (0..256u32).all(|k| {
+                let (x, y) = (k % 16, k / 16);
+                (t.apply(grey(d), x, y, dpi)[3] > 0.0) == (t.apply(grey(d), x, y, 72)[3] > 0.0)
+            })
+        };
+        for dpi in [144, 160, 180, 200, 210] {
+            assert!([0.3, 0.5, 0.7].iter().all(|&d| like_tile(dpi, d)), "{dpi}");
+        }
+        for dpi in [216, 240] {
+            assert!(![0.3, 0.5, 0.7].iter().all(|&d| like_tile(dpi, d)), "{dpi}");
+        }
     }
 
     #[test]
