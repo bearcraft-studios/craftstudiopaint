@@ -1443,12 +1443,18 @@ mod tests {
         let Some(Ruler::Concentric { radii, angle, .. }) = e.rulers_shown().last().cloned() else { panic!() };
         let want = canvas(&e, 250.0, 175.0) - canvas(&e, 200.0, 150.0);
         assert!(radii.distance(want) < 0.1 && angle == 0.0, "{radii:?} {want:?}");
-        // a stroke from twice as far follows the ellipse twice the size
-        // (run on past the points looked at: a stroke's ends taper away)
+        // a stroke from twice as far follows the ellipse twice the size: from 0 to about 85 deg
+        // round, looked at away from its ends (where it tapers away)
         dense_stroke(&mut e, &[(300.0, 150.0), (295.0, 185.0), (255.0, 205.0), (205.0, 212.0)]);
-        assert!(painted(&e, 286.6, 175.0), "30 deg round");
-        assert!(painted(&e, 250.0, 193.3), "60 deg round");
-        assert!(!painted(&e, 295.0, 185.0));
+        let seen: Vec<(u16, bool)> = (0..=90)
+            .step_by(5)
+            .map(|deg: u16| {
+                let (sn, cs) = f32::from(deg).to_radians().sin_cos();
+                (deg, painted(&e, 200.0 + 100.0 * cs, 150.0 + 50.0 * sn))
+            })
+            .collect();
+        assert!(seen.iter().filter(|(deg, _)| (25..=70).contains(deg)).all(|(_, on)| *on), "{seen:?}");
+        assert!(!painted(&e, 295.0, 185.0), "{seen:?}");
         // Adjust angle after fixed (on at first): let go, it turns with the pointer until a press
         e.set_ruler_shapes(RulerShapes { adjust_angle: true, ..s });
         e.undo();

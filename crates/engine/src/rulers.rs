@@ -1331,9 +1331,20 @@ mod tests {
         assert!((first.y.atan2(first.x) - turn).abs() < 1e-3);
         // a start between the curve's points: the point at its radius is found between them,
         // linearly by radius (so a little inside it here: 29.2 for 30), and turned onto the
-        // start's ray
+        // start's ray, so the guide crosses that ray there; it crosses at an angle, so it passes
+        // the start a little off the ray
         let s2 = Vec2::new(-30.0, 0.0);
         let Some(Ruler::Polyline { points: g2 }) = r.special_guide(s2) else { panic!() };
+        let (a, b) = (pts[0], pts[1]);
+        let q = a + (b - a) * ((30.0 - a.length()) / (b.length() - a.length()));
+        assert!(q.length() < 29.5, "{q:?}");
+        let crossing = g2
+            .windows(2)
+            .filter(|w| w[0].y * w[1].y <= 0.0 && w[0].y != w[1].y)
+            .map(|w| w[0].x + (w[1].x - w[0].x) * (w[0].y / (w[0].y - w[1].y)))
+            .filter(|x| *x < 0.0)
+            .min_by(|x, y| (x + 30.0).abs().total_cmp(&(y + 30.0).abs()));
+        assert!(crossing.is_some_and(|x| (x + q.length()).abs() < 1e-3), "{crossing:?} {q:?} {g2:?}");
         let near = Ruler::Polyline { points: g2 }.nearest(s2);
         assert!(near.1 < 1.0 && near.0.x < 0.0, "{near:?}");
         assert!(r.special_guide(c).is_none());
