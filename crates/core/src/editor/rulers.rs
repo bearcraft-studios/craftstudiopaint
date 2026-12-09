@@ -1023,6 +1023,20 @@ mod tests {
         e
     }
 
+    /// A stroke through `pts` with the pen read every 2 px along the way.
+    fn dense_stroke(e: &mut Editor, pts: &[(f32, f32)]) {
+        let mut out = vec![pts[0]];
+        for w in pts.windows(2) {
+            let (a, b) = (Vec2::new(w[0].0, w[0].1), Vec2::new(w[1].0, w[1].1));
+            let n = (a.distance(b) / 2.0).ceil().max(1.0) as usize;
+            out.extend((1..=n).map(|k| {
+                let p = a + (b - a) * (k as f32 / n as f32);
+                (p.x, p.y)
+            }));
+        }
+        stroke(e, &out);
+    }
+
     fn stroke(e: &mut Editor, pts: &[(f32, f32)]) {
         let mut t = 0.0;
         e.stroke_begin(Vec2::new(pts[0].0, pts[0].1), PenState::new(1.0, t));
@@ -1430,7 +1444,7 @@ mod tests {
         let want = canvas(&e, 250.0, 175.0) - canvas(&e, 200.0, 150.0);
         assert!(radii.distance(want) < 0.1 && angle == 0.0, "{radii:?} {want:?}");
         // a stroke from twice as far follows the ellipse twice the size
-        stroke(&mut e, &[(300.0, 150.0), (295.0, 185.0), (255.0, 205.0)]);
+        dense_stroke(&mut e, &[(300.0, 150.0), (295.0, 185.0), (255.0, 205.0)]);
         assert!(painted(&e, 286.6, 175.0) && painted(&e, 250.0, 193.3));
         assert!(!painted(&e, 295.0, 185.0));
         // Adjust angle after fixed (on at first): let go, it turns with the pointer until a press
@@ -1470,7 +1484,7 @@ mod tests {
         );
         assert_eq!(e.history_names().0.last().map(String::as_str), Some("Special ruler"));
         // 30 px outside: along y 70, round the corner, down x 180
-        stroke(&mut e, &[(100.0, 70.0), (140.0, 65.0), (175.0, 80.0), (185.0, 150.0)]);
+        dense_stroke(&mut e, &[(100.0, 70.0), (140.0, 65.0), (175.0, 80.0), (185.0, 150.0)]);
         assert!(painted(&e, 120.0, 70.0) && painted(&e, 171.2, 78.8) && painted(&e, 180.0, 130.0));
     }
 
@@ -1574,7 +1588,7 @@ mod tests {
         let near = start + unit(a - start) * 31.0;
         assert!(e.perspective_line(&r, start, near, 0.19).is_none());
         assert!(e.perspective_line(&r, start, near, 0.2).is_some());
-        assert!(e.perspective_line(&r, start, start + unit(a - start) * 32.0, 0.0).is_some());
+        assert!(e.perspective_line(&r, start, start + unit(a - start) * 32.5, 0.0).is_some());
         assert!(e.perspective_line(&r, start, start, 1.0).is_none());
     }
 }

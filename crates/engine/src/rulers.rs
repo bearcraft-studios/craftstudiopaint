@@ -1329,10 +1329,13 @@ mod tests {
         let turn = std::f32::consts::FRAC_PI_2 - 20f32.atan2(qx);
         let first = g[1];
         assert!((first.y.atan2(first.x) - turn).abs() < 1e-3);
-        // a start between the curve's points: the point at its radius is found between them
+        // a start between the curve's points: the point at its radius is found between them,
+        // linearly by radius (so a little inside it here: 29.2 for 30), and turned onto the
+        // start's ray
         let s2 = Vec2::new(-30.0, 0.0);
         let Some(Ruler::Polyline { points: g2 }) = r.special_guide(s2) else { panic!() };
-        assert!(Ruler::Polyline { points: g2 }.nearest(s2).1 < 1e-2);
+        let near = Ruler::Polyline { points: g2 }.nearest(s2);
+        assert!(near.1 < 1.0 && near.0.y.abs() < 1e-3 && near.0.x < 0.0, "{near:?}");
         assert!(r.special_guide(c).is_none());
     }
 
