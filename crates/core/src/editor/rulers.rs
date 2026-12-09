@@ -19,9 +19,11 @@ use super::Editor;
 /// How near (screen pixels at 150 %) a stroke must start to a ruler to follow it (measured: 48
 /// snapped, 55 didn't).
 pub const SNAP_REACH: f32 = 50.0 / 1.5;
-/// How far (interface units) a stroke on a perspective ruler's layer goes before its way is
-/// chosen (its first heading; ours).
-pub const AIM_REACH: f32 = 4.0;
+/// A stroke on a perspective ruler's layer is held at its start until the pen is this far from
+/// it (interface units) or this long (seconds) has passed since pen-down, whichever comes first;
+/// then its way is chosen from its heading.
+pub const AIM_REACH: f32 = 32.0;
+pub const AIM_TIME: f64 = 0.2;
 
 /// The ruler kinds the tool makes (its sub tools in the measured order; the ones not built yet
 /// make nothing).
@@ -956,12 +958,13 @@ impl Editor {
     }
 
     /// The straight line a stroke from screen point `start` heading to `now` takes on perspective
-    /// ruler `r` (on the screen): along the way nearest its heading (measured); none until it has
-    /// gone [`AIM_REACH`].
-    pub(super) fn perspective_line(&self, r: &Ruler, start: Vec2, now: Vec2) -> Option<Ruler> {
+    /// ruler `r` (on the screen), the pen held `held` seconds: along the way nearest its heading
+    /// (measured); none until it has gone [`AIM_REACH`] or been held [`AIM_TIME`] (and moved at
+    /// all).
+    pub(super) fn perspective_line(&self, r: &Ruler, start: Vec2, now: Vec2, held: f64) -> Option<Ruler> {
         let d = now - start;
         let len = d.length();
-        if len < AIM_REACH * self.viewport.density.max(0.1) {
+        if (len < AIM_REACH * self.viewport.density.max(0.1) && held < AIM_TIME) || len < 1e-3 {
             return None;
         }
         let way = r.perspective_way_with(start, d * (1.0 / len), self.perspective_toggles)?;
@@ -1540,9 +1543,9 @@ mod tests {
         let r = e.perspective_for().unwrap();
         let (a, b) = (e.perspective_handles().points[0], e.perspective_handles().points[1]);
         let start = (a + b) * 0.5 + Vec2::new(0.0, 60.0);
-        let toward_a = start + (a - start) * 0.2;
+        let toward_a = start + (a - start) * 0.5;
         let way = |e: &Editor| {
-            let Some(Ruler::Line { a: p, b: q }) = e.perspective_line(&r, start, toward_a) else { panic!() };
+            let Some(Ruler::Line { a: p, b: q }) = e.perspective_line(&r, start, toward_a, 0.0) else { panic!() };
             (q - p) * (1.0 / q.distance(p))
         };
         let unit = |v: Vec2| v * (1.0 / v.length());
@@ -1553,5 +1556,11 @@ mod tests {
         assert!(way(&e).distance(unit(b - start)) < 1e-3 || way(&e).distance(unit(start - b)) < 1e-3);
         e.set_perspective_toggle(0, true);
         assert!(way(&e).distance(unit(a - start)) < 1e-3);
+        // the way waits for 32 px of travel or 200 ms held, whichever comes first
+        let near = start + unit(a - start) * 31.0;
+        assert!(e.perspective_line(&r, start, near, 0.19).is_none());
+        assert!(e.perspective_line(&r, start, near, 0.2).is_some());
+        assert!(e.perspective_line(&r, start, start + unit(a - start) * 32.0, 0.0).is_some());
+        assert!(e.perspective_line(&r, start, start, 1.0).is_none());
     }
 }

@@ -158,9 +158,9 @@ struct Stroke {
     /// copying it.
     snap: Option<craftstudiopaint_engine::rulers::Ruler>,
     copies: Option<craftstudiopaint_engine::rulers::Ruler>,
-    /// A perspective ruler (on the screen) and where the stroke started, until the stroke's way
-    /// along it is chosen.
-    aim: Option<(craftstudiopaint_engine::rulers::Ruler, Vec2)>,
+    /// A perspective ruler (on the screen), where the stroke started and when (seconds), until
+    /// the stroke's way along it is chosen.
+    aim: Option<(craftstudiopaint_engine::rulers::Ruler, Vec2, f64)>,
     /// Whether it snaps to the grid, and the grid line it is on (none before its first point).
     snap_grid: bool,
     grid_on: Option<grid::GridOn>,
@@ -1669,7 +1669,7 @@ impl Editor {
         // layer's first special ruler); a symmetry ruler copies it
         let snap = self.ruler_for(at).or_else(|| self.guide_for(at)).or_else(|| self.special_for(at));
         let copies = self.symmetry_for();
-        let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at)) } else { None };
+        let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at, pen.time)) } else { None };
         let snap_grid = snap.is_none() && aim.is_none() && self.snap_grid && self.grid.shown;
         // snapped to the grid, laid as snapped: its staircase's corners sharp (measured)
         let engine = if snap_grid { engine.unstabilized() } else { engine };
@@ -1708,8 +1708,8 @@ impl Editor {
             return;
         }
         // on a perspective ruler's layer: held at the start until its way is chosen
-        if let Some((r, start)) = self.stroke.as_ref().and_then(|s| s.aim.clone()) {
-            match self.perspective_line(&r, start, at) {
+        if let Some((r, start, t0)) = self.stroke.as_ref().and_then(|s| s.aim.clone()) {
+            match self.perspective_line(&r, start, at, pen.time - t0) {
                 Some(line) => {
                     if let Some(s) = self.stroke.as_mut() {
                         s.snap = Some(line);
