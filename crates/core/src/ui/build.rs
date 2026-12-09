@@ -158,6 +158,11 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         }
         canvas_overlay(&mut out, ui, e, f.canvas, th);
         ruler_bars(&mut out, ui, e, f.canvas);
+        if ui.work.app {
+            // the line along the screen's foot under the canvas window too, as under the palettes
+            let l = layout::DEVICE_LINE;
+            out.rect(R::new(f.canvas.x, a.bottom() - l, f.canvas.w + f.vscroll.w, l), th.splitter);
+        }
         if f.edge.w > 0.0 {
             out.rect(f.edge, th.splitter);
         }
@@ -1001,9 +1006,9 @@ fn menu_height(ui: &Ui, items: &[Item]) -> f32 {
 
 /// The tablet app's scroll arrows' rows at the top and foot of a menu taller than the window, rims
 /// included (measured: 49 px, 2.5 a unit, with the arrow, 24 x 14 px, in their middle), and the
-/// arrow's size (its ink 0.4 of it across).
+/// arrow's size (the chevron's ink 0.4 of its drawing across, the drawing GLYPH_SCALE of the size).
 pub(crate) const TABLET_MENU_ARROW_ROW: f32 = 19.6;
-pub(crate) const TABLET_MENU_ARROW: f32 = 24.0;
+pub(crate) const TABLET_MENU_ARROW: f32 = 24.0 / 2.5 / (0.4 * super::draw::GLYPH_SCALE);
 
 /// The scroll arrows' rows of a menu taller than the window: the tablet app's as measured, a line
 /// high elsewhere.
@@ -1601,7 +1606,10 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
         (Some(m), _) => (Hit::MenuTitle(m), ui.menu.is_some_and(|o| o.menu == m), true),
         (None, a) => {
             let lit = match a {
-                Action::TouchGestures => t.settings.finger_drawing,
+                // the tablet app's reads "use different tools with fingers and pen": lit while a
+                // finger doesn't draw (measured: unlit with fingers drawing); the desktop's lit
+                // while they do (measured lit)
+                Action::TouchGestures => t.settings.finger_drawing != ui.work.app,
                 Action::Cmd(Command::FlipHorizontal) => e.flipped(),
                 _ => false,
             };
@@ -2876,6 +2884,10 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
         grip(out, head, head.x + 5.0 * px, ui.density, ui.work.app);
     }
     let m = ui.work.metrics();
+    // the tablet app's palettes stop a device pixel over the screen's foot, a line under them
+    // (measured: #313131 along the last row under the palettes and the canvas window, upright and in
+    // landscape, the folded strips running to the foot)
+    let (foot, r) = r.split_bottom(if ui.work.app { layout::DEVICE_LINE } else { 0.0 });
     for (i, (booth_r, split)) in layout::booths(col, r, &m).into_iter().enumerate() {
         let Some(booth) = col.booths.get(i) else { continue };
         let content = tab_row(out, ui, side, c, i as u8, booth, booth_r, th);
@@ -2889,6 +2901,9 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
                 Hit::BoothSplit { side, col: c, booth: i as u8 },
             );
         }
+    }
+    if foot.h > 0.0 {
+        out.rect(foot, th.splitter);
     }
 }
 
@@ -2936,6 +2951,22 @@ fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed:
     out.hit(b, Hit::Collapse { side, col: strip_col });
 }
 
+/// The tablet app's palette tabs (measured, 2.5 px a unit; see `tab_row`).
+pub(crate) const TABLET_TAB_FROM: f32 = 53.0 / 2.5;
+pub(crate) const TABLET_TAB_HEIGHT: f32 = 52.0 / 2.5;
+/// The words' size: the tablet's capitals are 19 px, but its face is narrower than ours (measured
+/// ink: "Layer" 64 px, "Layer Properties" 190, "History" 86), so ours are set a little smaller to
+/// take the same room (capitals 18.2 px) and the tabs come out as wide as the tablet's.
+pub(crate) const TABLET_TAB_TEXT: f32 = 19.0 / 2.5 / 0.733 * TABLET_TAB_FIT;
+const TABLET_TAB_FIT: f32 = 0.957;
+const TABLET_TAB_WORDS: f32 = 72.0 / 2.5;
+const TABLET_TAB_END: f32 = 9.5 / 2.5;
+const TABLET_TAB_WORDS_H: f32 = 50.0 / 2.5;
+const TABLET_TAB_ICON: f32 = 13.0;
+const TABLET_TAB_ICON_X: f32 = 35.5 / 2.5;
+const TABLET_TAB_ICON_Y: f32 = 22.0 / 2.5;
+const TABLET_TAB_BOLD: f32 = 1.1 / 2.5;
+
 /// A booth's tab row; returns the room left for its palette.
 #[allow(clippy::too_many_arguments)]
 fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Booth, r: R, th: &Theme) -> R {
@@ -2966,46 +2997,70 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         Some(&layout::Palette::ColourSet) => out.hit(menu, Hit::MenuTitle(COLOUR_SET_MENU)),
         _ => {}
     }
-    let mut x = row.x + 33.0 * px;
+    // the tablet app's (measured, 2.5 px a unit): the first tab's face 53 px in, its top 52 px over
+    // the palette, lines one device pixel; the icon's middle 35.5 px in and 22 px down, the words
+    // from 72 px in, bold, capitals 19 px (ours fitted to the words' width: `TABLET_TAB_TEXT`), 9.5 px
+    // short of the tab's right; the front tab's words
+    // #DADADA and icon #B2B2B2, those behind #828282 and #7F7F7F
+    let tablet = ui.work.app;
+    let line = if tablet { layout::DEVICE_LINE } else { px };
+    let size = if tablet { TABLET_TAB_TEXT } else { layout::TAB_TEXT };
+    let (words_x, words_end) = if tablet { (TABLET_TAB_WORDS, TABLET_TAB_END) } else { (24.0, 8.0) };
+    let tab_h = if tablet { TABLET_TAB_HEIGHT } else { layout::TAB_HEIGHT };
+    let mut x = row.x + if tablet { TABLET_TAB_FROM } else { 33.0 * px };
     out.clip(row);
     // every tab shows its name when they all fit, the ones behind greyed; else those behind show
     // their icons alone (measured: "Sub View", "Layer Properties", "History" named beside the
     // front tab; the tool group's other two as icons)
-    let full = |p: &layout::Palette| 4.0 + 16.0 + 4.0 + text_width(p.name(), layout::TAB_TEXT) + 8.0;
+    let full = |p: &layout::Palette| words_x + text_width(p.name(), size) + words_end;
     let all: f32 = booth.tabs.iter().map(|p| full(p) + 2.0).sum();
     // the last tab may run past the edge (measured: "History" cut by the dock's edge)
     let last = booth.tabs.last().map_or(0.0, |p| full(p) / 2.0);
     let named_all = x + all - last <= row.right();
     for (i, p) in booth.tabs.iter().enumerate() {
         let front = i == booth.front;
-        let label_w = text_width(p.name(), layout::TAB_TEXT);
+        let label_w = text_width(p.name(), size);
         let w = if (front && x + full(p) <= row.right()) || named_all { full(p) } else { 28.0 };
-        let tab = R::new(x, row.bottom() - layout::TAB_HEIGHT, w, layout::TAB_HEIGHT);
+        let tab = R::new(x, row.bottom() - tab_h, w, tab_h);
         // measured: each tab framed by a line above and at its sides (one line between two tabs),
         // the ones behind stopping a pixel over the band
-        let fill = if front { tab } else { R::new(tab.x, tab.y, tab.w, tab.h - layout::TAB_BAND - px) };
+        let fill = if front { tab } else { R::new(tab.x, tab.y, tab.w, tab.h - layout::TAB_BAND - line) };
         out.rect(fill, th.bar);
-        out.rect(R::new(tab.x - px, tab.y - px, tab.w + 2.0 * px, px), th.splitter);
-        out.rect(R::new(tab.x - px, tab.y, px, fill.h), th.splitter);
-        out.rect(R::new(tab.right(), tab.y, px, fill.h), th.splitter);
+        out.rect(R::new(tab.x - line, tab.y - line, tab.w + 2.0 * line, line), th.splitter);
+        out.rect(R::new(tab.x - line, tab.y, line, fill.h), th.splitter);
+        out.rect(R::new(tab.right(), tab.y, line, fill.h), th.splitter);
         let colour = if front { th.text } else { th.text_disabled };
-        out.icon(
-            R::new(tab.x + 4.0, tab.y, 16.0, tab.h - layout::TAB_BAND + 2.0),
-            palettes::tab_icon(*p),
-            14.0,
-            colour,
-        );
-        if w > 28.0 {
-            out.text(
-                R::new(tab.x + 24.0, tab.y, label_w + 4.0, tab.h - layout::TAB_BAND + 2.0),
-                p.name(),
-                layout::TAB_TEXT,
+        if tablet {
+            let (words, icon) = if front { (th.text, th.icon) } else { (th.icon_dim, th.icon_dim) };
+            let s = TABLET_TAB_ICON;
+            let at = R::new(tab.x + TABLET_TAB_ICON_X - s / 2.0, tab.y + TABLET_TAB_ICON_Y - s / 2.0, s, s);
+            out.icon(at, palettes::tab_icon(*p), s, icon);
+            if w > 28.0 {
+                // bold: the words twice, a device pixel apart
+                for dx in [0.0, TABLET_TAB_BOLD] {
+                    let r = R::new(tab.x + words_x + dx, tab.y, label_w + 4.0, TABLET_TAB_WORDS_H);
+                    out.text(r, p.name(), size, words, Align::Left);
+                }
+            }
+        } else {
+            out.icon(
+                R::new(tab.x + 4.0, tab.y, 16.0, tab.h - layout::TAB_BAND + 2.0),
+                palettes::tab_icon(*p),
+                14.0,
                 colour,
-                Align::Left,
             );
+            if w > 28.0 {
+                out.text(
+                    R::new(tab.x + 24.0, tab.y, label_w + 4.0, tab.h - layout::TAB_BAND + 2.0),
+                    p.name(),
+                    layout::TAB_TEXT,
+                    colour,
+                    Align::Left,
+                );
+            }
         }
         out.hit(tab, Hit::Tab { side, col: c, booth: b, tab: i as u8 });
-        x += w + px;
+        x += w + line;
     }
     out.unclip();
     content

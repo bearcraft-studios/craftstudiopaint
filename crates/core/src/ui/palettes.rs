@@ -9,6 +9,7 @@ use craftstudiopaint_engine::subtool::{MAX_SIZE, MIN_SIZE};
 
 use super::Ui;
 use super::build::text_width;
+use super::dialog::TABLET_TEXT;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
 use super::icons::Icon;
@@ -236,23 +237,45 @@ pub(super) fn scroll_list(out: &mut Out, ui: &mut Ui, id: ScrollId, view: R, con
     out.hit(view, Hit::Scroll(id));
     if max > 0.0 {
         // measured at 150 %: a 12 px track 1 px in from the right, its thumb 10 px wide
-        let bar = scroll_track(view);
+        let bar = scroll_track(ui, view);
         out.rect(bar, th.scroll_track);
-        let h = (view.h * view.h / content).max(16.0);
-        let y = bar.y + (bar.h - h) * offset / max;
-        out.round(R::new(bar.x + 2.0 / 3.0, y, 20.0 / 3.0, h), th.scroll_thumb, 2.0);
+        // the tablet app's thumb a pill a device pixel inside its track all round (measured: 11 px
+        // wide in a 13 px track, from a pixel under the track's top)
+        let (inset, thumb, ends) = if ui.work.app {
+            (TABLET_THUMB_INSET, bar.w - 2.0 * TABLET_THUMB_INSET, TABLET_THUMB_INSET)
+        } else {
+            (2.0 / 3.0, 20.0 / 3.0, 0.0)
+        };
+        let room = bar.h - 2.0 * ends;
+        let h = (room * view.h / content).max(16.0);
+        let y = bar.y + ends + (room - h) * offset / max;
+        let round = if ui.work.app { thumb / 2.0 } else { 2.0 };
+        out.round(R::new(bar.x + inset, y, thumb, h), th.scroll_thumb, round);
         out.hit(bar, Hit::Slider(SliderId::List(id)));
     }
     offset
 }
 
-/// Where a list's scroll track stands (measured: 12 px wide, 1 px in from the list's right).
-fn scroll_track(view: R) -> R {
+/// Where a list's scroll track stands (measured: 12 px wide, 1 px in from the list's right; the
+/// tablet app's 13 px at the list's right, 2.5 px a unit).
+fn scroll_track(ui: &Ui, view: R) -> R {
+    if ui.work.app {
+        return R::new(view.right() - TABLET_TRACK, view.y, TABLET_TRACK, view.h);
+    }
     R::new(view.right() - SCROLL_TRACK_SPACE, view.y, 8.0, view.h)
 }
 
 /// The width a list's scroll track keeps at its right, units.
+fn track_space(ui: &Ui) -> f32 {
+    if ui.work.app { TABLET_TRACK } else { SCROLL_TRACK_SPACE }
+}
+/// The desktop's.
 const SCROLL_TRACK_SPACE: f32 = 26.0 / 3.0;
+/// The tablet app's scroll tracks (measured on the tablet, 2.5 px a unit: the tool palette's, the
+/// layer list's, the Preferences page's): 13 px wide at the list's right, the thumb 11 px, a pixel
+/// in from each side.
+pub(crate) const TABLET_TRACK: f32 = 13.0 / 2.5;
+const TABLET_THUMB_INSET: f32 = 1.0 / 2.5;
 
 /// The main and sub colour icons, the main one's middle at (x, y); the clear colour's chip under
 /// them (measured at 150 %: the main colour's disc 19.75 px in radius, the sub colour's 14.5 px with
@@ -326,33 +349,64 @@ const CHIP_GREY: u32 = 0x7F7F7F;
 fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
     let m = ui.work.metrics();
-    let (slot_h, square_s) = (m.slot, m.slot_square);
+    let tablet = ui.work.app;
     let gaps = m.slot_gaps;
-    let tools: f32 = SLOTS.iter().map(|s| slot_h + if s.group_end { m.slot_separator } else { 0.0 }).sum::<f32>()
-        + gaps.iter().sum::<f32>();
-    let content = tools + 60.0;
+    let tools_at = |slot_h: f32| {
+        SLOTS.iter().map(|s| slot_h + if s.group_end { m.slot_separator } else { 0.0 }).sum::<f32>()
+            + gaps.iter().sum::<f32>()
+    };
+    let content = tools_at(m.slot) + 60.0;
     // the tablet app's: where the tools and the colours don't fit, the colours keep the palette's
     // foot and the tools scroll above them (measured in landscape)
-    let pinned = ui.work.app && content > r.h;
+    let pinned = tablet && content > r.h;
+    // and while they scroll their slots give the scroll track its room (measured in landscape: 82.3
+    // px apart against 93.3 upright, the chosen square 81 px against 92, the separator lines 70 px
+    // against 83, centred in what the track leaves; the icons keep their size)
+    let shrink = if pinned { TABLET_SCROLL_SLOT_SHRINK } else { 0.0 };
+    let (slot_h, square_s) = (m.slot - shrink, m.slot_square - shrink);
+    let slot_line = m.slot_line - if pinned { TABLET_TRACK } else { 0.0 };
+    let tools = tools_at(slot_h);
     let view = if pinned { R::new(r.x, r.y, r.w, (r.h - TOOL_FOOT).max(0.0)) } else { r };
-    let offset = scroll_list(out, ui, ScrollId::Tools, view, if pinned { tools } else { content }, th);
+    // the track a device pixel inside the palette at its right and top (measured: x 87-99 px in a
+    // palette from 1 to 100, from 275 px under its top at 274 to the foot's top at 1466), kept even
+    // where the smaller slots would fit
+    let track_view = if pinned {
+        let l = super::layout::DEVICE_LINE;
+        R::new(view.x, view.y + l, view.w - l, (view.h - l).max(0.0))
+    } else {
+        view
+    };
+    if pinned {
+        out.rect(scroll_track(ui, track_view), th.scroll_track);
+    }
+    let offset = scroll_list(out, ui, ScrollId::Tools, track_view, if pinned { tools } else { content }, th);
     if pinned {
         out.clip(view);
     }
     let mut y = r.y - offset;
-    let cx = r.x + (r.w - if content > r.h { 8.0 } else { 0.0 }) / 2.0;
-    // measured at 150 %: the chosen square 1 px under its slot's top, half a pixel right of the middle
+    let track = match (content > r.h, tablet) {
+        (false, _) => 0.0,
+        (true, true) => TABLET_TRACK,
+        (true, false) => 8.0,
+    };
+    let cx = r.x + (r.w - track) / 2.0;
+    // measured at 150 %: the chosen square 1 px under its slot's top, half a pixel right of the
+    // middle, its dark line 1 px inside its edge; the tablet app's (2.5 px a unit) at the slot's top
+    // and in the middle (upright 5-96 px in a palette from 1 to 100, from 464 px for a slot from
+    // 463.7), its line a device pixel in
     let px = 1.0 / 1.5;
+    let (nudge, drop, line) =
+        if tablet { (0.0, 0.0, super::layout::DEVICE_LINE) } else { (0.5 * px, (slot_h - square_s).min(px), px) };
     let mut separators = 0;
     for (i, s) in SLOTS.iter().enumerate() {
         let cell = R::new(r.x, y, r.w, slot_h);
-        let square = R::new(cx + 0.5 * px - square_s / 2.0, y + (slot_h - square_s).min(px), square_s, square_s);
+        let square = R::new(cx + nudge - square_s / 2.0, y + drop, square_s, square_s);
         let available = s.tool.is_some() || s.mode != ToolMode::Draw;
         let hit = Hit::Tool(i as u8);
         if ui.slot == i as u8 {
             // measured: the chosen colour with a dark line 1 px inside its edge
             out.rect(square, th.chosen_row);
-            out.outline(square.inset(px), CHOSEN_LINE, px, 0.0);
+            out.outline(square.inset(line), CHOSEN_LINE, line, 0.0);
         } else if available && ui.hover == Some(hit) {
             out.rect(square, th.hover);
         }
@@ -378,8 +432,8 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             // measured: 2 px tall, from 7 px in; on the tablet from 10 px, half a pixel right of
             // the middle
             let nudge = if ui.desktop { px } else { 0.2 };
-            let x0 = cx + nudge - m.slot_line / 2.0;
-            out.rect(R::new(x0, y, m.slot_line, m.slot_separator), TOOL_LINE);
+            let x0 = cx + nudge - slot_line / 2.0;
+            out.rect(R::new(x0, y, slot_line, m.slot_separator), TOOL_LINE);
             y += m.slot_separator;
         }
     }
@@ -389,16 +443,28 @@ fn tool_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         y = view.bottom();
     }
     // the colours at the foot (measured: the main colour's middle 25.5 px in and 24.5 px under the
-    // foot's top)
+    // foot's top; the tablet app's a little smaller, as far under it)
     out.rect(R::new(r.x, y, r.w, (r.bottom() - y).max(0.0) + 400.0), th.bar);
-    colour_icons(out, ui, e, (r.x + 25.5 * px, y + 24.5 * px), 1.0, th);
+    let s = if tablet { TABLET_COLOUR_ICONS } else { 1.0 };
+    colour_icons(out, ui, e, (r.x + 25.5 * px * s, y + 24.5 * px), s, th);
     let _ = e;
 }
+
+/// The tablet app's tool palette's colour icons against the touch size's (measured upright, 2.5 px
+/// a unit: the main colour's disc 63 px across in a ring 80 px across, its middle 40 px from the
+/// palette's left; the sub colour's disc 47 px across, its middle 28 px right of and 22 px under
+/// the main one's; the clear colour chip's outline 86 x 37 px, its middle 9 px right of and 74 px
+/// under the main one's; the rings' widths as they are).
+pub(crate) const TABLET_COLOUR_ICONS: f32 = 0.945;
 
 /// The tablet app's tool palette's foot holding the colours where it is pinned to the palette's
 /// foot (measured in landscape, 2.5 px a unit: 133 px from the tools' end to the palette's line,
 /// the main colour's middle 39.5 px under its top).
 pub(crate) const TOOL_FOOT: f32 = 53.2;
+
+/// How much shorter and narrower the tablet app's tool slots and their chosen square are while the
+/// tools scroll (measured in landscape, 2.5 px a unit: 11 px).
+pub(crate) const TABLET_SCROLL_SLOT_SHRINK: f32 = 11.0 / 2.5;
 
 /// The icon colour of tool `name`'s sub tool in hand, if it has one.
 fn icon_colour_of(e: &Editor, name: &str) -> Option<u32> {
@@ -562,10 +628,10 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.clip(view);
     // measured: the list keeps its scroll track at the right even when everything fits
     if count as f32 * row_h <= view.h {
-        out.rect(scroll_track(view), th.scroll_track);
+        out.rect(scroll_track(ui, view), th.scroll_track);
     }
     let offset = scroll_list(out, ui, ScrollId::SubTools, view, count as f32 * row_h, th);
-    let w = view.w - SCROLL_TRACK_SPACE;
+    let w = view.w - track_space(ui);
     if downloads {
         // measured at 150 %: a filled 18 px disc with a plus and the words 10 px after it, the
         // two centred across the list (its scroll track too) and 43.5 px under the last row's top
@@ -1579,7 +1645,7 @@ fn swatches(
     let pitch = cell + px;
     let rows = tiles.len().div_ceil(8).max(1);
     out.rect(body, th.list);
-    let track = scroll_track(body);
+    let track = scroll_track(ui, body);
     out.rect(track, th.scroll_track);
     let offset = scroll_list(out, ui, scroll, body, rows as f32 * pitch + 2.0 * px, th);
     out.clip(R::new(body.x, body.y, (track.x - body.x).max(0.0), body.h));
@@ -1742,7 +1808,10 @@ fn tool_slider(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let look = slider_look(ui);
     let cx = r.x + r.w / 2.0;
     let disc_r = (r.w / 2.0 - 2.0).min(look.disc_r);
-    let fixed = look.top + 2.0 * (2.0 * disc_r + look.under_disc) + look.between + look.bottom;
+    // (the 125 px measured under the opacity's track take in the tablet app's line at the foot,
+    // which the strip stops over)
+    let bottom = look.bottom - if ui.work.app { super::layout::DEVICE_LINE } else { 0.0 };
+    let fixed = look.top + 2.0 * (2.0 * disc_r + look.under_disc) + look.between + bottom;
     let track_h = ((r.h - fixed) / 2.0).max(10.0);
     let track_w = look.track_w;
     let readout = |out: &mut Out, y: f32, top: String, bottom: &str| {
@@ -2201,146 +2270,21 @@ fn lines_tones_open(ui: &Ui) -> bool {
 
 fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
-    let pitch = ui.work.metrics().layer_head_row + 1.0;
     let p = layers::layer_panel(e);
     let doc = e.document();
     // measured: while Convert to lines and tones is open, the result's empty row over the
     // source layer, the source unlit
     let pending = lines_tones_open(ui);
-    // the mode and the opacity
-    let top = R::new(r.x, r.y + 2.0, r.w, 22.0);
-    // measured at 150 %: both fields 36 px tall from the palette's top with a 1 px light rim, the
-    // colour's 58 px wide from 2 px in (its square 22 px from 7 px in, its arrow's middle 13.5 px from
-    // its right), the mode's 114 px 6 px on
-    let colour_b = R::new(r.x + 4.0 / 3.0, r.y, 116.0 / 3.0, 24.0);
-    // the chosen layer's palette colour: its square filled with it, empty without one
-    out.rect(colour_b, th.field);
-    out.outline(colour_b, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
-    let square = R::new(colour_b.x + 14.0 / 3.0, colour_b.y + 5.0, 44.0 / 3.0, 14.0);
-    if let Some(c) = p.palette {
-        out.rect(square, c);
-    }
-    out.outline(square, th.icon, 1.0, 0.0);
-    out.icon(R::new(colour_b.right() - 15.0, colour_b.y, 12.0, colour_b.h), Icon::ChevronDown, 11.0, th.icon);
-    out.hit(colour_b, Hit::Choice(ChoiceId::LayerPalette));
-    let mode = R::new(colour_b.right() + 4.0, r.y, 76.0, 24.0);
-    out.rect(mode, th.field);
-    out.outline(mode, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
-    let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
-    out.text(R::new(mode.x + 4.0, mode.y, mode.w - 20.0, mode.h), mode_name, TEXT, th.text, Align::Centre);
-    out.icon(R::new(mode.right() - 17.0, mode.y, 16.0, mode.h), Icon::ChevronDown, 12.0, th.icon);
-    out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
-    let value_w = 40.0;
-    // measured: a bar 13 px tall at 150 %, its handle 29 px
-    let slider =
-        R::new(mode.right() + 20.0 / 3.0, top.y + 6.0, (top.right() - mode.right() - 12.0 - value_w).max(10.0), 8.7);
-    // measured: the checks fading to white along the bar whatever the value, the handle a light
-    // bar standing at the value
-    out.checker(slider, 4.0, th.checker_a, th.checker_b);
-    let steps = 32;
-    for k in 0..steps {
-        let u = (k as f32 + 0.5) / steps as f32;
-        let x = slider.x + slider.w * k as f32 / steps as f32;
-        out.rect_a(R::new(x, slider.y, slider.w / steps as f32 + 0.05, slider.h), with_alpha(0xF4F4F4, 0.5 * u), 0.0);
-    }
-    let t = p.opacity / 100.0;
-    let knob = R::new(slider.x + slider.w * t - 2.0, top.y + 1.0, 4.0, 19.0);
-    out.rect(knob, NAV_KNOB);
-    out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
-    out.hit(R::new(slider.x, top.y, slider.w, top.h), Hit::Slider(SliderId::LayerOpacity));
-    // measured at 150 %: the number's figures from 7 px under the row's top, 5 px higher and further
-    // right than the row's middle and our old box put them
-    out.text(
-        R::new(slider.right(), top.y - 10.0 / 3.0, value_w - 26.0 / 3.0, top.h),
-        format!("{:.0}", p.opacity),
-        TEXT,
-        th.text,
-        Align::Right,
-    );
-    let up = R::new(top.right() - 13.0, top.y, 12.0, 10.0);
-    let down = R::new(top.right() - 13.0, top.y + 10.0, 12.0, 10.0);
-    out.icon(up, Icon::ChevronUp, 9.0, th.icon);
-    out.icon(down, Icon::ChevronDown, 9.0, th.icon);
-    out.hit(up, Hit::Spin(SliderId::LayerOpacity, true));
-    out.hit(down, Hit::Spin(SliderId::LayerOpacity, false));
-    // the flags, then the actions
-    let button_of = |a: LayerAction| p.buttons.iter().find(|b| b.action == a);
-    // as measured, left to right (none: a button whose job isn't built yet, shown greyed)
-    let flags = [
-        (Icon::Clip, Some(LayerAction::Clip)),
-        (Icon::Reference, Some(LayerAction::Reference)),
-        (Icon::Draft, Some(LayerAction::Draft)),
-        (Icon::Lock, Some(LayerAction::Lock)),
-        (Icon::LockAlpha, Some(LayerAction::LockAlpha)),
-        (Icon::Mask, Some(LayerAction::MaskOnOff)),
-        (Icon::ToolRuler, None),
-        (Icon::LayerColour, Some(LayerAction::LayerColour)),
-    ];
-    let actions = [
-        (Icon::NewRaster, Some(LayerAction::NewLayer)),
-        (Icon::NewVector, Some(LayerAction::NewVector)),
-        (Icon::NewFolder, Some(LayerAction::NewFolder)),
-        (Icon::TransferDown, Some(LayerAction::TransferDown)),
-        (Icon::MergeDown, Some(LayerAction::MergeDown)),
-        (Icon::Mask, Some(LayerAction::Mask)),
-        (Icon::ApplyMask, Some(LayerAction::ApplyMask)),
-        (Icon::Delete, Some(LayerAction::Delete)),
-    ];
-    let mouse = ui.work.size == super::layout::InterfaceSize::Mouse;
-    for (row, list, right) in [(1.0, &flags[..], false), (2.0, &actions[..], true)] {
-        let y = r.y + 2.0 + row * pitch;
-        if right && mouse {
-            // the mouse sizes' actions row starts with the layer list's own button (measured;
-            // not built: greyed)
-            out.icon(R::new(r.x + 4.0, y, 24.0, pitch - 2.0), Icon::TabLayer, 16.0, th.icon_disabled);
-        }
-        for (k, (icon, a)) in list.iter().enumerate() {
-            let b = if mouse {
-                let x0 = if right { r.right() - 4.0 - list.len() as f32 * 25.0 } else { r.x + 4.0 + 8.0 };
-                R::new(x0 + k as f32 * 25.0, y, 24.0, pitch - 2.0)
-            } else if right {
-                // measured at 150 %: the actions' middles 49.5 px from the palette's left, 41.7 apart
-                R::new(r.x + 33.0 + k as f32 * 27.8 - 12.0, y, 24.0, pitch - 2.0)
-            } else if k < 5 {
-                // the first five flags' middles 28.5 px from the left, 41.4 apart
-                R::new(r.x + 19.0 + k as f32 * 27.6 - 12.0, y, 24.0, pitch - 2.0)
-            } else {
-                // then three buttons with a menu arrow, 48 px wide and 2 apart from 216 px
-                let b = R::new(r.x + 144.0 + (k - 5) as f32 * (100.0 / 3.0), y, 32.0, pitch - 2.0);
-                // measured: the first two a shade lighter than the palette, the layer colour's
-                // a field with a light rim
-                if k == 7 {
-                    out.rect(b, th.field);
-                    out.outline(b, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
-                } else {
-                    out.rect_a(b, with_alpha(0xFFFFFF, 0.03), 0.0);
-                }
-                out.icon(R::new(b.right() - 12.0, y, 9.0, b.h), Icon::ChevronDown, 9.0, th.icon);
-                R::new(b.x, y, 22.0, b.h)
-            };
-            let Some(a) = *a else {
-                out.icon(b, *icon, 16.0, th.icon_disabled);
-                continue;
-            };
-            let (on, enabled) = button_of(a).map_or((false, true), |b| (b.on && !right, b.enabled));
-            let hit = Hit::Act(Action::Layer(a));
-            if on {
-                out.rect(b, th.chosen);
-            } else if enabled && ui.hover == Some(hit) {
-                out.rect(b, th.hover);
-            }
-            out.icon(b, *icon, 16.0, if enabled { th.icon } else { th.icon_disabled });
-            if enabled {
-                out.hit(b, hit);
-            }
-        }
-    }
+    let list_top = if ui.work.app && ui.work.size != super::layout::InterfaceSize::Mouse {
+        tablet_layer_head(out, ui, e, &p, r, th)
+    } else {
+        layer_head(out, ui, &p, r, th)
+    };
     // measured at 150 %: the list straight under the rows above (no line), its first row 1 px down,
     // rows 49 px with a 2 px line under each, the 12 px scroll track always shown
-    let list_top = r.y + 2.0 + 3.0 * pitch;
     let view = R::new(r.x, list_top, r.w, (r.bottom() - list_top).max(0.0));
     out.rect(view, th.list);
-    let track = scroll_track(view);
+    let track = scroll_track(ui, view);
     out.rect(track, th.scroll_track);
     let row_h = ui.work.metrics().layer_row;
     // the rows and the paper's (none without paper: measured)
@@ -2546,15 +2490,17 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 out.icon(R::new(cx - 7.0, rr.y + 12.3 - 7.0, 14.0, 14.0), *icon, 13.0, th.icon);
             }
         }
-        // measured: the text 58 px after the row's own part begins
-        let tx = x + 34.7;
+        // measured: the text 58 px after the row's own part begins (the tablet's: 81 px after it,
+        // 2.5 px a unit, both lines' capitals 20 px)
+        let (tx, sizes) =
+            if ui.desktop { (x + 34.7, (TEXT - 1.0, TEXT)) } else { (x + 28.4, (TABLET_TEXT, TABLET_TEXT)) };
         // measured on the tablet: its mode straight after the "%" ("100 %Normal")
         let summary = if ui.desktop { row.summary.clone() } else { row.summary.replacen(" % ", " %", 1) };
-        out.text(R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0), summary, TEXT - 1.0, text_colour, Align::Left);
+        out.text(R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0), summary, sizes.0, text_colour, Align::Left);
         out.text(
             R::new(tx, rr.y + 16.0, rr.right() - tx - 2.0, 16.0),
             row.name.clone(),
-            TEXT,
+            sizes.1,
             text_colour,
             Align::Left,
         );
@@ -2620,6 +2566,309 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.icon(R::new(thumb.right() + 20.0 * px, rr.y + 6.0 * px, 25.0 * px, 25.0 * px), Icon::Paper, 16.3, th.icon);
     out.text(R::new(thumb.right() + 52.0 * px, rr.y + 14.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
     out.unclip();
+}
+
+/// The layer palette's rows over the list (the mode and opacity, the flags, the actions) at the
+/// desktop's sizes; returns the list's top.
+fn layer_head(out: &mut Out, ui: &Ui, p: &layers::LayerPanel, r: R, th: &Theme) -> f32 {
+    let pitch = ui.work.metrics().layer_head_row + 1.0;
+    // the mode and the opacity
+    let top = R::new(r.x, r.y + 2.0, r.w, 22.0);
+    // measured at 150 %: both fields 36 px tall from the palette's top with a 1 px light rim, the
+    // colour's 58 px wide from 2 px in (its square 22 px from 7 px in, its arrow's middle 13.5 px from
+    // its right), the mode's 114 px 6 px on
+    let colour_b = R::new(r.x + 4.0 / 3.0, r.y, 116.0 / 3.0, 24.0);
+    // the chosen layer's palette colour: its square filled with it, empty without one
+    out.rect(colour_b, th.field);
+    out.outline(colour_b, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
+    let square = R::new(colour_b.x + 14.0 / 3.0, colour_b.y + 5.0, 44.0 / 3.0, 14.0);
+    if let Some(c) = p.palette {
+        out.rect(square, c);
+    }
+    out.outline(square, th.icon, 1.0, 0.0);
+    out.icon(R::new(colour_b.right() - 15.0, colour_b.y, 12.0, colour_b.h), Icon::ChevronDown, 11.0, th.icon);
+    out.hit(colour_b, Hit::Choice(ChoiceId::LayerPalette));
+    let mode = R::new(colour_b.right() + 4.0, r.y, 76.0, 24.0);
+    out.rect(mode, th.field);
+    out.outline(mode, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
+    let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
+    out.text(R::new(mode.x + 4.0, mode.y, mode.w - 20.0, mode.h), mode_name, TEXT, th.text, Align::Centre);
+    out.icon(R::new(mode.right() - 17.0, mode.y, 16.0, mode.h), Icon::ChevronDown, 12.0, th.icon);
+    out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
+    let value_w = 40.0;
+    // measured: a bar 13 px tall at 150 %, its handle 29 px
+    let slider =
+        R::new(mode.right() + 20.0 / 3.0, top.y + 6.0, (top.right() - mode.right() - 12.0 - value_w).max(10.0), 8.7);
+    // measured: the checks fading to white along the bar whatever the value, the handle a light
+    // bar standing at the value
+    out.checker(slider, 4.0, th.checker_a, th.checker_b);
+    let steps = 32;
+    for k in 0..steps {
+        let u = (k as f32 + 0.5) / steps as f32;
+        let x = slider.x + slider.w * k as f32 / steps as f32;
+        out.rect_a(R::new(x, slider.y, slider.w / steps as f32 + 0.05, slider.h), with_alpha(0xF4F4F4, 0.5 * u), 0.0);
+    }
+    let t = p.opacity / 100.0;
+    let knob = R::new(slider.x + slider.w * t - 2.0, top.y + 1.0, 4.0, 19.0);
+    out.rect(knob, NAV_KNOB);
+    out.outline(knob, NAV_KNOB_RIM, 1.0 / 1.5, 0.0);
+    out.hit(R::new(slider.x, top.y, slider.w, top.h), Hit::Slider(SliderId::LayerOpacity));
+    // measured at 150 %: the number's figures from 7 px under the row's top, 5 px higher and further
+    // right than the row's middle and our old box put them
+    out.text(
+        R::new(slider.right(), top.y - 10.0 / 3.0, value_w - 26.0 / 3.0, top.h),
+        format!("{:.0}", p.opacity),
+        TEXT,
+        th.text,
+        Align::Right,
+    );
+    let up = R::new(top.right() - 13.0, top.y, 12.0, 10.0);
+    let down = R::new(top.right() - 13.0, top.y + 10.0, 12.0, 10.0);
+    out.icon(up, Icon::ChevronUp, 9.0, th.icon);
+    out.icon(down, Icon::ChevronDown, 9.0, th.icon);
+    out.hit(up, Hit::Spin(SliderId::LayerOpacity, true));
+    out.hit(down, Hit::Spin(SliderId::LayerOpacity, false));
+    // the flags, then the actions
+    let button_of = |a: LayerAction| p.buttons.iter().find(|b| b.action == a);
+    // as measured, left to right (none: a button whose job isn't built yet, shown greyed)
+    let flags = [
+        (Icon::Clip, Some(LayerAction::Clip)),
+        (Icon::Reference, Some(LayerAction::Reference)),
+        (Icon::Draft, Some(LayerAction::Draft)),
+        (Icon::Lock, Some(LayerAction::Lock)),
+        (Icon::LockAlpha, Some(LayerAction::LockAlpha)),
+        (Icon::Mask, Some(LayerAction::MaskOnOff)),
+        (Icon::ToolRuler, None),
+        (Icon::LayerColour, Some(LayerAction::LayerColour)),
+    ];
+    let actions = [
+        (Icon::NewRaster, Some(LayerAction::NewLayer)),
+        (Icon::NewVector, Some(LayerAction::NewVector)),
+        (Icon::NewFolder, Some(LayerAction::NewFolder)),
+        (Icon::TransferDown, Some(LayerAction::TransferDown)),
+        (Icon::MergeDown, Some(LayerAction::MergeDown)),
+        (Icon::Mask, Some(LayerAction::Mask)),
+        (Icon::ApplyMask, Some(LayerAction::ApplyMask)),
+        (Icon::Delete, Some(LayerAction::Delete)),
+    ];
+    let mouse = ui.work.size == super::layout::InterfaceSize::Mouse;
+    for (row, list, right) in [(1.0, &flags[..], false), (2.0, &actions[..], true)] {
+        let y = r.y + 2.0 + row * pitch;
+        if right && mouse {
+            // the mouse sizes' actions row starts with the layer list's own button (measured;
+            // not built: greyed)
+            out.icon(R::new(r.x + 4.0, y, 24.0, pitch - 2.0), Icon::TabLayer, 16.0, th.icon_disabled);
+        }
+        for (k, (icon, a)) in list.iter().enumerate() {
+            let b = if mouse {
+                let x0 = if right { r.right() - 4.0 - list.len() as f32 * 25.0 } else { r.x + 4.0 + 8.0 };
+                R::new(x0 + k as f32 * 25.0, y, 24.0, pitch - 2.0)
+            } else if right {
+                // measured at 150 %: the actions' middles 49.5 px from the palette's left, 41.7 apart
+                R::new(r.x + 33.0 + k as f32 * 27.8 - 12.0, y, 24.0, pitch - 2.0)
+            } else if k < 5 {
+                // the first five flags' middles 28.5 px from the left, 41.4 apart
+                R::new(r.x + 19.0 + k as f32 * 27.6 - 12.0, y, 24.0, pitch - 2.0)
+            } else {
+                // then three buttons with a menu arrow, 48 px wide and 2 apart from 216 px
+                let b = R::new(r.x + 144.0 + (k - 5) as f32 * (100.0 / 3.0), y, 32.0, pitch - 2.0);
+                // measured: the first two a shade lighter than the palette, the layer colour's
+                // a field with a light rim
+                if k == 7 {
+                    out.rect(b, th.field);
+                    out.outline(b, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
+                } else {
+                    out.rect_a(b, with_alpha(0xFFFFFF, 0.03), 0.0);
+                }
+                out.icon(R::new(b.right() - 12.0, y, 9.0, b.h), Icon::ChevronDown, 9.0, th.icon);
+                R::new(b.x, y, 22.0, b.h)
+            };
+            let Some(a) = *a else {
+                out.icon(b, *icon, 16.0, th.icon_disabled);
+                continue;
+            };
+            let (on, enabled) = button_of(a).map_or((false, true), |b| (b.on && !right, b.enabled));
+            let hit = Hit::Act(Action::Layer(a));
+            if on {
+                out.rect(b, th.chosen);
+            } else if enabled && ui.hover == Some(hit) {
+                out.rect(b, th.hover);
+            }
+            out.icon(b, *icon, 16.0, if enabled { th.icon } else { th.icon_disabled });
+            if enabled {
+                out.hit(b, hit);
+            }
+        }
+    }
+    r.y + 2.0 + 3.0 * pitch
+}
+
+/// The tablet app's layer palette rows over the list (measured on the tablet, 2.5 px a unit, from
+/// the palette's left, right and top): rows 63 px apart (the mode and opacity, the flags, the
+/// actions, then the list from 189 px). The colour box 4 px in, 97 px wide; the mode's 251 px from
+/// 109 px; both 60 px tall, `#676767` in a one-pixel `#979797` rim, their arrows 23 px from their
+/// right. The opacity bar 23 px tall 13 px down, from 375 px to 99 px short of the right, in the
+/// same rim; its handle 10 x 50 px from the palette's top; the value's figures 20 px tall ending 37
+/// px from the right; the spin arrows 19 px from it. The flags and the actions in 70 px buttons set
+/// against the palette's right: the last three flags lists 90 px wide, 3 px apart, from 275 px short
+/// of the right (the layer colour's showing its two colours); the actions after the layer list's
+/// button at the palette's left. Returns the list's top.
+fn tablet_layer_head(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel, r: R, th: &Theme) -> f32 {
+    let rim = super::layout::DEVICE_LINE;
+    let field = |out: &mut Out, b: R| {
+        out.rect(b, th.field);
+        out.outline(b, TABLET_FIELD_RIM, rim, 0.0);
+    };
+    // the colour box and the mode
+    let colour_b = R::new(r.x + 1.6, r.y, 38.8, 24.0);
+    field(out, colour_b);
+    let square = R::new(colour_b.x + 4.0, colour_b.y + 4.8, 16.4, 14.4);
+    if let Some(c) = p.palette {
+        out.rect(square, c);
+    }
+    out.outline(square, th.icon, 0.6, 0.0);
+    tablet_list_arrow(out, colour_b.right() - TABLET_ARROW_FROM, colour_b.y + colour_b.h / 2.0, SPIN_INK);
+    out.hit(colour_b, Hit::Choice(ChoiceId::LayerPalette));
+    let mode = R::new(r.x + 43.6, r.y, 100.4, 24.0);
+    field(out, mode);
+    let mode_name = p.modes.get(p.mode as usize).cloned().unwrap_or_default();
+    let words = TABLET_TEXT;
+    out.text(R::new(mode.x + 4.0, mode.y, mode.w - 23.2, mode.h), mode_name, words, th.text, Align::Centre);
+    tablet_list_arrow(out, mode.right() - TABLET_ARROW_FROM, mode.y + mode.h / 2.0, SPIN_INK);
+    out.hit(mode, Hit::Choice(ChoiceId::LayerBlend));
+    // the opacity
+    let bar = R::new(r.x + 150.0, r.y + 5.2, (r.right() - 39.6 - (r.x + 150.0)).max(10.0), 9.2);
+    let inner = bar.inset(rim);
+    out.checker(inner, 4.0, th.checker_a, th.checker_b);
+    let steps = 32;
+    for k in 0..steps {
+        let u = (k as f32 + 0.5) / steps as f32;
+        let x = inner.x + inner.w * k as f32 / steps as f32;
+        out.rect_a(R::new(x, inner.y, inner.w / steps as f32 + 0.05, inner.h), with_alpha(0xF4F4F4, 0.5 * u), 0.0);
+    }
+    out.outline(bar, TABLET_FIELD_RIM, rim, 0.0);
+    let t = p.opacity / 100.0;
+    let knob = R::new(bar.x + bar.w * t - rim, r.y, 4.0, 20.0);
+    out.rect(knob, NAV_KNOB);
+    out.outline(knob, TABLET_FIELD_RIM, rim, 0.0);
+    out.hit(R::new(bar.x, r.y, bar.w, 24.0), Hit::Slider(SliderId::LayerOpacity));
+    let mid = r.y + 9.8;
+    out.text(
+        R::new(bar.right() + 2.0, mid - 8.0, r.right() - 14.8 - bar.right() - 2.0, 16.0),
+        format!("{:.0}", p.opacity),
+        words,
+        th.text,
+        Align::Right,
+    );
+    let cx = r.right() - 7.6;
+    for (sign, up) in [(-1.0f32, true), (1.0, false)] {
+        let (tip, foot) = (mid + sign * 4.9, mid + sign * 1.9);
+        out.line(cx - 3.6, foot, cx, tip, SPIN_INK, 0.85);
+        out.line(cx, tip, cx + 3.6, foot, SPIN_INK, 0.85);
+        let hit = R::new(cx - 6.0, if up { r.y } else { mid }, 12.0, if up { mid - r.y } else { 12.0 });
+        out.hit(hit, Hit::Spin(SliderId::LayerOpacity, up));
+    }
+    // the flags: five buttons, then three lists
+    let button_of = |a: LayerAction| p.buttons.iter().find(|b| b.action == a);
+    let button = |out: &mut Out, b: R, icon: Icon, size: f32, a: Option<LayerAction>, flag: bool| {
+        let Some(a) = a else {
+            out.icon(b, icon, size, th.icon_disabled);
+            return false;
+        };
+        let (on, enabled) = button_of(a).map_or((false, true), |b| (b.on && flag, b.enabled));
+        let hit = Hit::Act(Action::Layer(a));
+        if on {
+            out.rect(b, th.chosen);
+        } else if enabled && ui.hover == Some(hit) {
+            out.rect(b, th.hover);
+        }
+        out.icon(b, icon, size, if enabled { th.icon } else { th.icon_disabled });
+        if enabled {
+            out.hit(b, hit);
+        }
+        enabled
+    };
+    let y = r.y + TABLET_LAYER_PITCH;
+    let lists_x = r.right() - 110.0;
+    let plain = [
+        (Icon::Clip, LayerAction::Clip),
+        (Icon::Reference, LayerAction::Reference),
+        (Icon::Draft, LayerAction::Draft),
+        (Icon::Lock, LayerAction::Lock),
+        (Icon::LockAlpha, LayerAction::LockAlpha),
+    ];
+    for (k, (icon, a)) in plain.into_iter().enumerate() {
+        let b = R::new(lists_x - (5 - k) as f32 * TABLET_LAYER_BUTTON, y, TABLET_LAYER_BUTTON, 24.0);
+        button(out, b, icon, TABLET_FLAG_ICON, Some(a), true);
+    }
+    let lists = [(Icon::Mask, Some(LayerAction::MaskOnOff)), (Icon::ToolRuler, None)];
+    for (j, (icon, a)) in lists.into_iter().enumerate() {
+        let b = R::new(lists_x + j as f32 * 37.2, y, 36.0, 24.0);
+        out.rect_a(b, with_alpha(0xFFFFFF, 0.03), 0.0);
+        let enabled = button(out, R::new(b.x + 4.0, y, 16.0, b.h), icon, TABLET_FLAG_ICON, a, true);
+        let ink = if enabled { SPIN_INK } else { TABLET_ARROW_GREYED };
+        tablet_list_arrow(out, b.right() - TABLET_ARROW_FROM, y + b.h / 2.0, ink);
+    }
+    // the layer colour's list: the chosen layer's two colours, its main one in front
+    let b = R::new(lists_x + 2.0 * 37.2, y, (r.right() - lists_x - 74.4).min(36.0), 24.0);
+    field(out, b);
+    let (on, enabled) = button_of(LayerAction::LayerColour).map_or((false, true), |b| (b.on, b.enabled));
+    if on {
+        out.rect(b.inset(rim), th.chosen);
+    }
+    let colours = e.document().layer(e.layer()).map_or_else(Default::default, |l| l.colour);
+    for (dx, dy, c) in [(8.0, 9.2, colours.sub), (4.0, 5.2, colours.main)] {
+        let s = R::new(b.x + dx, b.y + dy, 10.0, 10.0);
+        out.rect(s, LAYER_SWATCH_RIM);
+        out.rect(s.inset(rim), c.rgb_hex());
+    }
+    tablet_list_arrow(
+        out,
+        b.right() - TABLET_ARROW_FROM,
+        y + b.h / 2.0,
+        if enabled { SPIN_INK } else { TABLET_ARROW_GREYED },
+    );
+    if enabled {
+        out.hit(R::new(b.x, y, b.w - 2.0 * TABLET_ARROW_FROM, b.h), Hit::Act(Action::Layer(LayerAction::LayerColour)));
+    }
+    // the actions: the layer list's own button at the left (not built: greyed), the rest at the right
+    let y = r.y + 2.0 * TABLET_LAYER_PITCH;
+    out.icon(R::new(r.x, y, TABLET_LAYER_BUTTON, 24.0), Icon::TabLayer, TABLET_FLAG_ICON, th.icon_disabled);
+    let actions = [
+        (Icon::NewRaster, LayerAction::NewLayer),
+        (Icon::NewVector, LayerAction::NewVector),
+        (Icon::NewFolder, LayerAction::NewFolder),
+        (Icon::TransferDown, LayerAction::TransferDown),
+        (Icon::MergeDown, LayerAction::MergeDown),
+        (Icon::Mask, LayerAction::Mask),
+        (Icon::ApplyMask, LayerAction::ApplyMask),
+        (Icon::Delete, LayerAction::Delete),
+    ];
+    let n = actions.len() as f32;
+    for (k, (icon, a)) in actions.into_iter().enumerate() {
+        let b = R::new(r.right() - (n - k as f32) * TABLET_LAYER_BUTTON, y, TABLET_LAYER_BUTTON, 24.0);
+        button(out, b, icon, 16.0, Some(a), false);
+    }
+    r.y + 3.0 * TABLET_LAYER_PITCH
+}
+
+/// The tablet app's layer palette (measured, see `tablet_layer_head`): its rows' pitch, its buttons'
+/// width, the flags' icons (ink 35 px against the actions' 40), the fields' rim, a list's arrow's
+/// middle from its box's right, a greyed list's arrow, the layer colour swatches' rim.
+pub(crate) const TABLET_LAYER_PITCH: f32 = 25.2;
+pub(crate) const TABLET_LAYER_BUTTON: f32 = 28.0;
+const TABLET_FLAG_ICON: f32 = 14.4;
+const TABLET_FIELD_RIM: u32 = 0x979797;
+const TABLET_ARROW_FROM: f32 = 9.2;
+const TABLET_ARROW_GREYED: u32 = 0x989898;
+const LAYER_SWATCH_RIM: u32 = 0xA0A4A8;
+
+/// A list's arrow on the tablet: two strokes about 2.5 px thick, its ink 27 x 15 px (measured),
+/// centred on (cx, cy).
+fn tablet_list_arrow(out: &mut Out, cx: f32, cy: f32, ink: u32) {
+    let (a, b) = (4.7, 2.3);
+    out.line(cx - a, cy - b, cx, cy + b, ink, 1.0);
+    out.line(cx, cy + b, cx + a, cy - b, ink, 1.0);
 }
 
 /// The layer rows' columns (measured at 150 %): the eye's 37 px, a 2 px line, the editing column's

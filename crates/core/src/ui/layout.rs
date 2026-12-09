@@ -226,16 +226,19 @@ impl Metrics {
     /// a unit): its lines one device pixel, the one under a column's header too (at 208 px, the
     /// header from 158, the tab row from 209); the right strip 109 px across; the tool palette's
     /// separators 3 px tall and 83 px long, 0, 3.3 and 0.7 px after the slots above them and 4.3 px
-    /// before the foot (lines from 367, 1120 and 1497 px with the slots from 274 px, 93.3 px apart).
+    /// before the foot (lines from 367, 1120 and 1497 px with the slots from 274 px, 93.3 px apart),
+    /// the chosen square 92 px; the layer rows 86 px apart (83 px and a 3 px line).
     pub fn tablet_app(self) -> Metrics {
         let px = |px: f32| px / 2.5;
         Metrics {
             split: DEVICE_LINE,
             header_line: DEVICE_LINE,
             strip: px(109.0),
+            slot_square: px(92.0),
             slot_line: px(83.0),
             slot_separator: px(3.0),
             slot_gaps: [0.0, px(10.0 / 3.0), px(2.0 / 3.0), px(13.0 / 3.0)],
+            layer_row: px(86.0),
             ..self
         }
     }

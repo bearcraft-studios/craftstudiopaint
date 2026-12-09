@@ -4,7 +4,7 @@
 //! the bottom (measured on a 640 x 1024 unit tablet in portrait, the status bar's 40 units above
 //! the window; the numbers here count from the window's own edges).
 
-use super::draw::{Align, Out, R};
+use super::draw::{Align, Out, R, Shape};
 use super::hits::{Action, Hit, ScrollId, SliderId};
 use super::icons::Icon;
 use super::menus::Item;
@@ -133,7 +133,6 @@ const RIM: u32 = 0x525252;
 const PLUS_RIM: u32 = 0x474747;
 const DOTS_RIM: u32 = 0x4D4D4D;
 const PAPER_RIM: u32 = 0x424242;
-const TRACK: u32 = 0xB0B0B0;
 const BOX: u32 = 0x212121;
 pub const SWITCH_FILL: u32 = 0xB241_4141;
 pub const SWITCH_RING: f32 = 1.2;
@@ -431,7 +430,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
 
     tool_bar(out, ui, e, a);
     layer_strip(out, ui, e, a);
-    sliders(out, e, a);
+    sliders(out, e, a, 1.0 / ui.density.max(0.1));
 
     switch_button(out, switch_rect(a), Action::SimpleSwitch);
 
@@ -588,7 +587,7 @@ fn half_square(out: &mut Out, r: R, c: f32, upper: bool, rgb: u32) {
     out.unclip();
 }
 
-fn sliders(out: &mut Out, e: &Editor, a: R) {
+fn sliders(out: &mut Out, e: &Editor, a: R, px: f32) {
     let size = e.settings().size_px();
     let opacity = e.settings().ink.opacity / 100.0;
     for (i, id, at, text) in [
@@ -598,12 +597,7 @@ fn sliders(out: &mut Out, e: &Editor, a: R) {
         let t = track(a, i);
         let cy = t.y + t.h / 2.0;
         if id == SliderId::SimpleSize {
-            // a wedge, thin at the left
-            for k in 0..24 {
-                let f = k as f32 / 24.0;
-                let h = 2.0 + 8.0 * f;
-                out.round(R::new(t.x + t.w * f, cy - h / 2.0, t.w / 24.0 + 0.5, h), TRACK, 0.0);
-            }
+            size_wedge(out, t, cy, px);
         } else {
             let bar = R::new(t.x, cy - 5.0, t.w, 10.0);
             out.clip(bar);
@@ -618,6 +612,45 @@ fn sliders(out: &mut Out, e: &Editor, a: R) {
         out.text(b, text, 11.0, 0xFFFFFF, Align::Centre);
     }
 }
+
+/// The size slider's wedge (measured on the tablet, 2.5 px a unit): from 5 to 25 px tall, round at
+/// its right end, white at 60 % (it reads `#ABABAB` over the surround and white over a white canvas),
+/// with a soft shadow round it outside (about 12 % black at its edge, gone 7 px out). Its steps meet
+/// on whole pixels (`px` units), so no seam shows between them.
+fn size_wedge(out: &mut Out, t: R, cy: f32, px: f32) {
+    let (h0, h1) = WEDGE;
+    let end = t.right() - h1 / 2.0;
+    let height = |x: f32| h0 + (h1 - h0) * ((x - t.x) / (end - t.x).max(1.0)).clamp(0.0, 1.0);
+    let snap = |x: f32| (x / px).round() * px;
+    let steps = 60;
+    let mut x0 = snap(t.x);
+    for k in 1..=steps {
+        let x1 = snap(t.x + (end - t.x) * k as f32 / steps as f32);
+        let h = height((x0 + x1) / 2.0);
+        out.rect_a(R::new(x0, cy - h / 2.0, x1 - x0, h), WEDGE_FILL, 0.0);
+        x0 = x1;
+    }
+    // the round end: a disc's right half
+    let cap = R::new(x0, cy - h1, h1, 2.0 * h1);
+    out.clip(cap);
+    out.rect_a(R::new(x0 - h1 / 2.0, cy - h1 / 2.0, h1, h1), WEDGE_FILL, h1 / 2.0);
+    out.unclip();
+    // the shadow, outside the wedge only: bands along its top and foot and round its end
+    for (off, w, argb) in WEDGE_SHADOW {
+        for s in [-1.0f32, 1.0] {
+            out.line_a(t.x, cy + s * (h0 / 2.0 + off), x0, cy + s * (h1 / 2.0 + off), argb, w);
+        }
+        out.clip(cap);
+        out.shapes.push(Shape::Ring { x: x0, y: cy, r: h1 / 2.0 + off, colour: argb, width: w });
+        out.unclip();
+    }
+}
+
+/// The size wedge's heights at its ends, its fill, and its shadow's bands (from the wedge's edge
+/// to the band's middle, the band's width, its colour).
+pub(crate) const WEDGE: (f32, f32) = (2.0, 10.0);
+pub(crate) const WEDGE_FILL: u32 = 0x99FF_FFFF;
+const WEDGE_SHADOW: [(f32, f32, u32); 3] = [(0.4, 0.8, 0x1C00_0000), (1.2, 0.8, 0x0E00_0000), (2.2, 1.2, 0x0400_0000)];
 
 fn card_rect(a: R, h: f32) -> R {
     R::new(a.x + CARD.0, a.y + CARD.2, CARD.1 - CARD.0, h)

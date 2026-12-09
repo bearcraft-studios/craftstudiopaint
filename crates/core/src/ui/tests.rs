@@ -5953,8 +5953,9 @@ fn the_tablet_slider_strip_stands_as_measured() {
     let opacity = r.rect(Hit::Slider(SliderId::Opacity));
     assert!(near(size.y, 291.0) && near(size.bottom(), 1235.0), "{size:?}");
     assert!(near(opacity.y, 1393.0) && near(opacity.bottom(), 2337.0), "{opacity:?}");
-    // 50 units left under the opacity's track, to the area's foot
+    // 50 units left under the opacity's track, to the area's foot (the line along it included)
     assert!((984.8 - opacity.bottom() - 50.0).abs() < 1e-3, "{opacity:?}");
+    assert_eq!(draw::colour_at(&r.frame().shapes, size.x + size.w / 2.0, 984.8 - 0.2, 0), 0x313131);
     let f = r.frame();
     let in_strip = |x: f32| (x - (size.x + size.w / 2.0)).abs() < 0.5;
     let discs: Vec<(f32, f32)> = f
@@ -6942,6 +6943,26 @@ fn the_tablet_apps_menu_taller_than_the_screen_goes_beside_its_title_and_scrolls
     assert!((up.x - title.right()).abs() < 1e-3, "beside the title: {up:?} {title:?}");
     assert!((up.y - a.y).abs() < 1e-3 && (up.h * 2.5 - 49.0).abs() < 0.01, "{up:?}");
     assert!((down.bottom() - a.bottom()).abs() < 1e-3 && (down.h * 2.5 - 49.0).abs() < 0.01, "{down:?}");
+    // the arrows 24 x 14 px of ink in their rows' middles (ours were 33 x 19 px on the tablet)
+    let shapes = r.frame().shapes;
+    for (row, icon) in [(up, Icon::ChevronUp), (down, Icon::ChevronDown)] {
+        let (gx, gy, gw, gh) = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Glyph { x, y, w, h, icon: i, .. } if *i == icon && row.contains(x + w / 2.0, y + h / 2.0) => {
+                    Some((*x, *y, *w, *h))
+                }
+                _ => None,
+            })
+            .expect("the arrow");
+        let [l, t, rr, b] = super::icons::ink_box(icon);
+        let (ink_w, ink_h) = ((rr - l) / 24.0 * gw * 2.5, (b - t) / 24.0 * gh * 2.5);
+        assert!((ink_w - 24.0).abs() < 1.0 && (ink_h - 14.0).abs() < 1.0, "{icon:?}: {ink_w} x {ink_h} px");
+        assert!(
+            (gx + gw / 2.0 - (row.x + row.w / 2.0)).abs() < 1e-3
+                && (gy + gh / 2.0 - (row.y + row.h / 2.0)).abs() < 1e-3
+        );
+    }
     let items = build::menu_items(&r.ui, &r.e, window);
     let first = r.rect(Hit::MenuItem(0, None));
     assert!((first.y - (up.bottom() + 1.0)).abs() < 1e-3, "the first line under the arrow row: {first:?}");
@@ -7075,6 +7096,180 @@ fn the_tablet_apps_colours_keep_the_tool_palettes_foot_when_the_tools_overflow()
 }
 
 #[test]
+fn the_tablet_apps_colour_icons_are_as_measured() {
+    // measured upright (2.5 px a unit): the main colour's disc 63 px across, its middle 40 px from
+    // the palette's left; the sub colour's middle 28 px right of the main one's; the clear colour
+    // chip's outline 86 x 37 px, its middle 9 px right of and 74 px under the main one's (ours were
+    // 66 px, 42.5 px, 30, 91 x 38 and 79 px)
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(640.0, 984.8);
+    let palette = r.rect(Hit::Tool(1));
+    let main = r.rect(Hit::MainColour);
+    let chip = r.rect(Hit::ClearColour);
+    let (mx, my) = (main.x + main.w / 2.0, main.y + main.h / 2.0);
+    assert!((px(main.w) - 63.0).abs() < 1.2 && (px(mx - palette.x) - 40.0).abs() < 1.2, "{main:?} {palette:?}");
+    assert!((px(chip.w) - 86.0).abs() < 1.2 && (px(chip.h) - 37.0).abs() < 1.2, "{chip:?}");
+    let (cx, cy) = (chip.x + chip.w / 2.0, chip.y + chip.h / 2.0);
+    assert!((px(cx - mx) - 9.0).abs() < 1.2 && (px(cy - my) - 74.0).abs() < 1.2, "{chip:?} {main:?}");
+    let shapes = r.frame().shapes;
+    let sub = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Disc { x, y, r: rad, .. } if *x > mx + 1.0 && *x < palette.right() && *y > my && *y < cy => {
+                Some((*x, *rad))
+            }
+            _ => None,
+        })
+        .expect("the sub colour's disc");
+    assert!((px(sub.0 - mx) - 28.0).abs() < 1.2, "{sub:?}");
+    // the desktop's keep the touch size's
+    let mut d = Rig::new(LayoutKind::Tablet);
+    let main = d.rect(Hit::MainColour);
+    assert!((main.w - 2.0 * 19.75 / 1.5).abs() < 1e-3, "{main:?}");
+}
+
+#[test]
+fn the_tablet_apps_palettes_and_canvas_window_end_over_a_line_at_the_foot() {
+    // measured (2.5 px a unit): the screen's last row #313131 under the palettes and the canvas
+    // window (0-101 and 137-2450 px in landscape, 137-1490 upright), the folded tool group's strip
+    // (102-136 px) and the right strip running to the foot in their own #383838; the tool palette's
+    // pinned foot from 1466 px in landscape
+    for (w, h) in [(1024.0, 600.8), (640.0, 984.8)] {
+        let mut r = Rig::tablet(w, h);
+        let a = r.ui.area;
+        let shapes = r.frame().shapes;
+        let at = |x: f32, up: f32| draw::colour_at(&shapes, x / 2.5, a.bottom() - up, 0);
+        for x in [20.0, 60.0, 180.0, 400.0, w * 1.25] {
+            assert_eq!(at(x, 0.2), 0x313131, "{w}: x {x} px");
+        }
+        for x in [120.0, w * 2.5 - 50.0] {
+            assert_eq!(at(x, 0.2), 0x383838, "{w}: x {x} px");
+        }
+        // a device pixel up, the palettes' own colours (left of the clear colour chip, whose
+        // outline reaches that row in landscape, as the reference's does at 25-75 px)
+        assert_eq!(at(4.0, 0.6), 0x4E4E4E, "{w}");
+        assert_eq!(at(180.0, 0.6), 0x4E4E4E, "{w}");
+    }
+    let mut r = Rig::tablet(1024.0, 600.8);
+    let main = r.rect(Hit::MainColour);
+    let foot = r.ui.area.bottom() - layout::DEVICE_LINE - palettes::TOOL_FOOT;
+    assert!((98.0 + foot * 2.5 - 1466.0).abs() < 0.01, "{foot}");
+    assert!(main.y > foot, "{main:?}");
+    // the desktop's palettes run to the window's foot
+    let mut d = Rig::new(LayoutKind::Tablet);
+    let a = d.ui.area;
+    let shapes = d.frame().shapes;
+    let tool = d.rect(Hit::Tool(1));
+    assert_ne!(draw::colour_at(&shapes, tool.x + 4.0, a.bottom() - 0.2, 0), 0x313131);
+}
+
+/// The tool palette's slots, separator lines, chosen square, scroll track and icon size as drawn.
+struct ToolSlots {
+    pitch: f32,
+    lines: Vec<R>,
+    square: R,
+    chosen: R,
+    track: Option<R>,
+    icon: f32,
+}
+
+fn tool_slots(r: &mut Rig) -> ToolSlots {
+    let first = r.rect(Hit::Tool(1));
+    let pitch = r.rect(Hit::Tool(2)).y - first.y;
+    let chosen = r.rect(Hit::Tool(r.ui.slot));
+    let shapes = r.frame().shapes;
+    // (a touch-size desktop palette's square may start just left of the column, cut)
+    let column = |x: f32| x >= first.x - 2.0 && x < first.right();
+    let rects = |colour: u32| -> Vec<R> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect { x, y, w, h, colour: c, .. }
+                    if *c & 0xFF_FFFF == colour && column(*x) && *y >= first.y - 200.0 =>
+                {
+                    Some(R::new(*x, *y, *w, *h))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let lines = rects(0x727272).into_iter().filter(|b| b.w > first.w / 2.0 && b.h < 2.0).collect();
+    let square =
+        rects(theme::DARK.chosen_row).into_iter().find(|b| (b.w - b.h).abs() < 1e-3).expect("the chosen square");
+    let track = rects(theme::DARK.scroll_track).into_iter().find(|b| b.h > first.h);
+    let icon = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Glyph { x, y, w, h, .. } if first.contains(x + w / 2.0, y + h / 2.0) => Some(*w),
+            _ => None,
+        })
+        .expect("the pen's icon");
+    ToolSlots { pitch, lines, square, chosen, track, icon }
+}
+
+#[test]
+fn the_tablet_apps_tool_slots_give_the_scroll_track_room_while_the_tools_scroll() {
+    // measured in landscape (2.5 px a unit, the app's area from 98 px, the palette from 1 to 100 px):
+    // the slots 82.3 px apart, the separator lines 70 px long from 10 px with their tops at 356, 1021
+    // and 1354 px, the chosen square 81 px from 4 px at its slot's top, the track 13 px at 87-99 px
+    // from 275 px; upright the slots 93.3 px apart, the lines 83 px, the square 92 px from 5 px, no
+    // track; the icons the same size both ways
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(1024.0, 600.8);
+    let land = tool_slots(&mut r);
+    assert!((px(land.pitch) - 82.333).abs() < 0.01, "{}", land.pitch);
+    assert_eq!(land.lines.len(), 3, "{:?}", land.lines);
+    for (b, top) in land.lines.iter().zip([356.0, 1021.0, 1354.0]) {
+        assert!((px(b.x) - 10.0).abs() < 0.5 && (px(b.w) - 70.0).abs() < 0.01, "{b:?}");
+        assert!((98.0 + px(b.y) - top).abs() < 1.0, "{b:?} {top}");
+    }
+    let s = land.square;
+    assert!((px(s.w) - 81.0).abs() < 0.5 && (px(s.x) - 4.0).abs() < 0.5, "{s:?}");
+    assert!((s.y - land.chosen.y).abs() < 1e-3, "at its slot's top: {s:?} {:?}", land.chosen);
+    let t = land.track.expect("the track");
+    assert!((px(t.x) - 87.0).abs() < 0.01 && (px(t.w) - 13.0).abs() < 0.01, "{t:?}");
+    assert!((98.0 + px(t.y) - 275.0).abs() < 0.01 && (98.0 + px(t.bottom()) - 1466.0).abs() < 0.01, "{t:?}");
+    // its thumb a pill 11 px wide from a pixel under the track's top (measured 276-1084 px)
+    let thumb = r
+        .frame()
+        .shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, radius }
+                if *colour & 0xFF_FFFF == theme::DARK.scroll_thumb && t.contains(*x, *y) =>
+            {
+                Some((R::new(*x, *y, *w, *h), *radius))
+            }
+            _ => None,
+        })
+        .expect("the thumb");
+    let (b, round) = thumb;
+    assert!(
+        (px(b.x) - 88.0).abs() < 0.01 && (px(b.w) - 11.0).abs() < 0.01 && (round - b.w / 2.0).abs() < 1e-3,
+        "{thumb:?}"
+    );
+    assert!((98.0 + px(b.y) - 276.0).abs() < 0.01 && (98.0 + px(b.bottom()) - 1085.0).abs() < 4.0, "{thumb:?}");
+    let mut r = Rig::tablet(640.0, 984.8);
+    let up = tool_slots(&mut r);
+    assert!((px(up.pitch) - 93.333).abs() < 0.01, "{}", up.pitch);
+    assert!(up.lines.iter().all(|b| (px(b.w) - 83.0).abs() < 0.01), "{:?}", up.lines);
+    let s = up.square;
+    assert!((px(s.w) - 92.0).abs() < 0.01 && (px(s.x) - 5.0).abs() < 0.5, "{s:?}");
+    assert!((s.y - up.chosen.y).abs() < 1e-3, "{s:?} {:?}", up.chosen);
+    assert!(up.track.is_none(), "{:?}", up.track);
+    assert!((land.icon - up.icon).abs() < 1e-3, "{} {}", land.icon, up.icon);
+    // the desktop keeps its slots and square, a pixel under the slot's top, whatever the room
+    for kind in [LayoutKind::Desktop, LayoutKind::Tablet] {
+        let mut d = Rig::new(kind);
+        d.ui.set_window(&mut d.e, 1707.0, 500.0, 1.0, [0.0; 4]);
+        let m = d.ui.work.metrics();
+        let desk = tool_slots(&mut d);
+        assert!((desk.pitch - m.slot).abs() < 1e-3 && (desk.square.w - m.slot_square).abs() < 1e-3, "{kind:?}");
+        assert!((desk.square.y - desk.chosen.y - (m.slot - m.slot_square).min(1.0 / 1.5)).abs() < 1e-3, "{kind:?}");
+    }
+}
+
+#[test]
 fn the_tablet_apps_mode_switch_button_floats_in_studio_mode_too() {
     // measured upright (2.5 px a unit): a 125 px disc 30 px from the left and bottom edges, a 3 px
     // #CACACA ring, its fill reading #454545 over the palette's #4E4E4E foot (#7A7A7A over white in
@@ -7133,4 +7328,197 @@ fn the_desktop_app_keeps_its_own_menus_preferences_and_canvas_rules() {
     assert!(!r.ui.hits.iter().any(|(_, h)| *h == Hit::Act(Action::SimpleMode(true))));
     let d = r.ui.dialog.as_ref().expect("open").rect_on(r.ui.area, 0.0, false);
     assert!((d.w - 700.0).abs() < 1e-3, "the desktop's dialog clamped to the window: {d:?}");
+}
+
+#[test]
+fn the_tablet_apps_layer_palette_head_sits_as_measured() {
+    // measured on the tablet upright (2.5 px a unit; the app's area from 98 px down): the palette
+    // 771-1490 px across from 274 down; the colour box 775-871, the mode 880-1130, the opacity bar
+    // 1146-1391, rows 63 px apart; the flags' and actions' 70 px buttons set against the right, the
+    // lists 90 px wide from 1215, 3 px apart; the list from 463, its rows 86 px apart; its track 13 px
+    use crate::layers::LayerAction;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    r.frame();
+    let px = |v: f32| v * 2.5;
+    let near = |v: f32, want: f32| (px(v) - want).abs() <= 1.0;
+    let colour = r.rect(Hit::Choice(ChoiceId::LayerPalette));
+    assert!(near(colour.x, 775.0) && near(colour.right(), 872.0) && near(colour.y, 176.0), "{colour:?}");
+    assert!(near(colour.h, 60.0), "{colour:?}");
+    let mode = r.rect(Hit::Choice(ChoiceId::LayerBlend));
+    assert!(near(mode.x, 880.0) && near(mode.right(), 1131.0) && near(mode.y, 176.0), "{mode:?}");
+    let bar = r.rect(Hit::Slider(SliderId::LayerOpacity));
+    assert!(near(bar.x, 1146.0) && near(bar.right(), 1392.0), "{bar:?}");
+    assert!(r.find(Hit::Spin(SliderId::LayerOpacity, true)).is_some());
+    assert!(r.find(Hit::Spin(SliderId::LayerOpacity, false)).is_some());
+    // the five flags' buttons, then the layer colour's list at the right
+    let at = |r: &mut Rig, a: LayerAction| r.rect(Hit::Act(Action::Layer(a)));
+    let clip = at(&mut r, LayerAction::Clip);
+    let alpha = at(&mut r, LayerAction::LockAlpha);
+    assert!(near(clip.x, 865.0) && near(clip.w, 70.0) && near(clip.y, 239.0), "{clip:?}");
+    assert!(near(alpha.x, 1145.0) && near(alpha.right(), 1215.0), "{alpha:?}");
+    let colours = at(&mut r, LayerAction::LayerColour);
+    assert!(near(colours.x, 1401.0) && near(colours.y, 239.0), "{colours:?}");
+    // the actions from 930 to the palette's right, 302 down
+    let new = at(&mut r, LayerAction::NewLayer);
+    assert!(near(new.x, 930.0) && near(new.w, 70.0) && near(new.y, 302.0), "{new:?}");
+    r.click(Hit::Act(Action::Layer(LayerAction::NewLayer)));
+    let delete = at(&mut r, LayerAction::Delete);
+    assert!(near(delete.x, 1420.0) && near(delete.right(), 1490.0), "{delete:?}");
+    // the list: its first row from 366 (464 on the screen), the next 86 px on
+    let rows: Vec<R> = r.ui.hits.iter().filter_map(|(b, h)| matches!(h, Hit::LayerRow(_)).then_some(*b)).collect();
+    assert!(rows.len() >= 2, "{rows:?}");
+    let (top, next) =
+        (rows.iter().map(|b| b.y).fold(f32::MAX, f32::min), rows.iter().map(|b| b.y).fold(f32::MIN, f32::max));
+    assert!(near(top, 366.0) && (px(next - top) - 86.0).abs() < 0.5, "{rows:?}");
+    // the layer colour's list shows the layer's two colours, its main one (62, 140, 236) in front
+    let f = r.frame();
+    let swatch = |c: u32| {
+        f.shapes.iter().find_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. } if *colour & 0xFF_FFFF == c && (px(*w) - 23.0).abs() < 0.5 => {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+    };
+    let main = swatch(0x3E8CEC).expect("the main colour");
+    let sub = swatch(0xFFFFFF).expect("the sub colour");
+    assert!(near(main.x, 1412.0) && near(main.y, 253.0) && near(sub.x - main.x, 10.0), "{main:?} {sub:?}");
+    // the scroll track 13 px wide at the list's right
+    let track = f.shapes.iter().any(|s| {
+        matches!(s, Shape::Rect { x, w, colour, .. }
+            if *colour == theme::opaque(theme::DARK.scroll_track) && (px(*w) - 13.0).abs() < 0.01 && near(*x, 1477.0))
+    });
+    assert!(track);
+    // the desktop keeps its own: its colour box 58 px at 150 %, its mode 76 units, no lists' swatches
+    let mut d = Rig::new(LayoutKind::Desktop);
+    let colour = d.rect(Hit::Choice(ChoiceId::LayerPalette));
+    let mode = d.rect(Hit::Choice(ChoiceId::LayerBlend));
+    assert!((colour.w - 116.0 / 3.0).abs() < 1e-3 && (mode.w - 76.0).abs() < 1e-3, "{colour:?} {mode:?}");
+    assert!(
+        !d.frame().shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if *colour & 0xFF_FFFF == 0x3E8CEC))
+    );
+}
+
+#[test]
+fn the_tablet_apps_palette_tabs_are_as_wide_and_bold_as_measured() {
+    // measured on the tablet upright: the layer palette's tabs' faces 824-968, 970-1243 and
+    // 1245-1413 px, one-pixel lines between; the words twice, a pixel apart, capitals 19 px in a
+    // face narrower than ours (ours fitted to the words' width, so the tabs' edges land as measured)
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    let f = r.frame();
+    let mut tabs: Vec<R> =
+        r.ui.hits.iter().filter_map(|(b, h)| matches!(h, Hit::Tab { side: Side::Right, .. }).then_some(*b)).collect();
+    tabs.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(tabs.len(), 3, "{tabs:?}");
+    let px = |v: f32| v * 2.5;
+    assert!((px(tabs[0].x) - 824.0).abs() <= 1.0 && (px(tabs[0].y) - (222.0 - 98.0)).abs() <= 1.0, "{tabs:?}");
+    for (t, want) in tabs.iter().zip([145.0, 274.0, 169.0]) {
+        assert!((px(t.w) - want).abs() <= 5.0, "{t:?} {} {want}", px(t.w));
+    }
+    // the faces' right edges (969, 1244, 1414 px) within 4 px
+    for (t, want) in tabs.iter().zip([969.0, 1244.0, 1414.0]) {
+        assert!((px(t.right()) - want).abs() <= 4.0, "{t:?} {} {want}", px(t.right()));
+    }
+    assert!((px(tabs[1].x - tabs[0].right()) - 1.0).abs() < 0.01);
+    let layer: Vec<f32> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { x, text, size, .. } if text == "Layer" => Some((*x, *size)),
+            _ => None,
+        })
+        .filter(|(_, size)| (size - build::TABLET_TAB_TEXT).abs() < 1e-3)
+        .map(|(x, _)| x)
+        .collect();
+    assert_eq!(layer.len(), 2, "{layer:?}");
+    assert!((px(layer[1] - layer[0]) - 1.1).abs() < 0.01);
+    // the desktop's tabs keep their size and one face of words
+    let mut d = Rig::new(LayoutKind::Desktop);
+    let f = d.frame();
+    assert!(
+        !f.shapes.iter().any(|s| matches!(s, Shape::Text { size, .. } if (size - build::TABLET_TAB_TEXT).abs() < 1e-3))
+    );
+}
+
+#[test]
+fn the_tablet_apps_touch_button_is_lit_while_fingers_dont_draw() {
+    // measured: the tablet's "use different tools with fingers and pen" unlit with fingers drawing
+    // (the default); the desktop's button lit then
+    let lit = |r: &mut Rig| {
+        let b = r.rect(Hit::Act(Action::TouchGestures));
+        let f = r.frame();
+        f.shapes.iter().any(|s| {
+            matches!(s, Shape::Rect { x, y, w, colour, .. }
+                if *colour == theme::opaque(theme::DARK.chosen) && (*x - b.x).abs() < 1e-3 && (*y - b.y).abs() < 1e-3 && (*w - b.w).abs() < 1e-3)
+        })
+    };
+    let mut r = Rig::tablet(1024.0, 600.0);
+    assert!(r.t.settings.finger_drawing);
+    assert!(!lit(&mut r));
+    r.click(Hit::Act(Action::TouchGestures));
+    assert!(!r.t.settings.finger_drawing);
+    assert!(lit(&mut r));
+    let mut d = Rig::new(LayoutKind::Desktop);
+    assert!(d.t.settings.finger_drawing && lit(&mut d));
+}
+
+#[test]
+fn simple_modes_size_wedge_shows_through_with_a_round_end() {
+    // measured on the tablet: the wedge reads #ABABAB over the surround (white at 60 %) and white
+    // over a white canvas, round at its right end, in a soft shadow outside it; its steps meet on
+    // whole pixels (no seams), from 2 to 10 units tall
+    let mut r = simple_rig();
+    let t = r.rect(Hit::Slider(SliderId::SimpleSize));
+    let f = r.frame();
+    let mut steps: Vec<R> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, radius } if *colour == simple::WEDGE_FILL && *radius == 0.0 => {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .collect();
+    steps.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert!(steps.len() >= 40, "{}", steps.len());
+    let whole = |v: f32| ((v * 2.5).round() - v * 2.5).abs() < 1e-3;
+    for w in steps.windows(2) {
+        assert!((w[0].right() - w[1].x).abs() < 1e-4, "{w:?}");
+        assert!(w[1].h >= w[0].h, "{w:?}");
+    }
+    assert!(steps.iter().all(|s| whole(s.x) && whole(s.right())));
+    let (first, last) = (steps[0], steps[steps.len() - 1]);
+    assert!((first.h - simple::WEDGE.0).abs() < 0.3 && (last.h - simple::WEDGE.1).abs() < 0.3, "{first:?} {last:?}");
+    // the round end reaches the track's right
+    let cap = f.shapes.iter().any(|s| {
+        matches!(s, Shape::Rect { x, w, colour, radius, .. }
+            if *colour == simple::WEDGE_FILL && (*radius - simple::WEDGE.1 / 2.0).abs() < 1e-3 && (x + w - t.right()).abs() < 0.5)
+    });
+    assert!(cap);
+    // over the surround it reads #ABABAB; just outside it the shadow darkens the surround a little
+    // (four fifths along: the size's knob, about half way at 10 px, covers the middle)
+    let mid = steps[steps.len() * 4 / 5];
+    let (x, y) = (mid.x + mid.w / 2.0, mid.y + mid.h / 2.0);
+    let c = draw::colour_at(&f.shapes, x, y, simple::SURROUND);
+    assert!(((c >> 8) & 0xFF).abs_diff(0xAB) <= 2, "{c:06X}");
+    let c = draw::colour_at(&f.shapes, x, mid.y - 0.3, simple::SURROUND);
+    assert!((c & 0xFF) < 0x2D && (c & 0xFF) >= 0x24, "{c:06X}");
+    // over white it stays white inside, the shadow's edge about 12 % darker
+    let white: Vec<Shape> = f
+        .shapes
+        .iter()
+        .filter(|s| match s {
+            Shape::Rect { colour, .. } => *colour == simple::WEDGE_FILL,
+            Shape::Line { colour, .. } | Shape::Ring { colour, .. } => *colour >> 24 < 0x40,
+            Shape::Clip { .. } | Shape::Unclip => true,
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    assert_eq!(draw::colour_at(&white, x, y, 0xFFFFFF) & 0xFF, 0xFF);
+    let edge = draw::colour_at(&white, x, mid.y - 0.2, 0xFFFFFF) & 0xFF;
+    assert!((0xDA..=0xE6).contains(&edge), "{edge:02X}");
 }
