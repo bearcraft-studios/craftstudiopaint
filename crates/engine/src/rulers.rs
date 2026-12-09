@@ -535,7 +535,9 @@ impl Ruler {
         let Ruler::Symmetry { lines, mirror, .. } = *self else { return Vec::new() };
         let n = lines.clamp(1, MAX_LINES);
         let tau = std::f32::consts::TAU;
-        if mirror {
+        // an odd count turns only, whatever line symmetry says (measured: 3 and 5 lines give 3
+        // and 5 turned copies)
+        if mirror && n % 2 == 0 {
             let turns = (n / 2).max(1);
             (0..turns)
                 .flat_map(|k| {
@@ -733,6 +735,16 @@ mod tests {
         let turns = Ruler::Symmetry { a, b, lines: 6, mirror: false };
         let (q, _) = turns.place(turns.copies()[3], Vec2::new(110.0, 0.0), 0.0);
         assert!(q.distance(Vec2::new(90.0, 0.0)) < 1e-3);
+        // odd counts with line symmetry ticked: n copies turned 360°/n apart, none mirrored
+        for n in [3u8, 5] {
+            let odd = Ruler::Symmetry { a, b, lines: n, mirror: true }.copies();
+            assert_eq!(odd.len(), usize::from(n));
+            assert!(odd.iter().all(|c| !c.mirror));
+            let step = std::f32::consts::TAU / f32::from(n);
+            assert!(odd.iter().enumerate().all(|(k, c)| (c.turn - step * k as f32).abs() < 1e-5));
+        }
+        // four with it: two turns, each mirrored
+        assert_eq!(Ruler::Symmetry { a, b, lines: 4, mirror: true }.copies().len(), 4);
     }
     #[test]
     fn a_quadratic_curve_runs_through_the_middles_of_its_control_points() {

@@ -1818,6 +1818,11 @@ fn the_ruler_tool_drags_out_rulers_and_the_snap_menu_turns_snapping_off() {
     r.click(Hit::Tab { side: Side::Left, col: 1, booth: 0, tab: 1 });
     r.click(Hit::Spin(SliderId::Prop(crate::panels::ruler_item::LINES), true));
     assert_eq!(r.e.symmetry_settings().0, 3);
+    // three lines: Line symmetry greyed (as measured), still as it was
+    let mirror_row = |r: &Rig| {
+        crate::panels::ruler_rows(&r.e, 7).into_iter().find(|row| row.item == crate::panels::ruler_item::MIRROR)
+    };
+    assert!(mirror_row(&r).is_some_and(|row| !row.enabled));
     let c = r.ui.canvas_rect();
     r.drag((c.x + 300.0, c.y + 100.0), (c.x + 300.0, c.y + 400.0));
     assert_eq!(r.e.rulers_shown().len(), 1);
