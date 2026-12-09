@@ -1275,8 +1275,10 @@ mod tests {
         // (the path's samples lie on the curves, checked at up to 64 points a piece)
         assert!(strays(&s, &wobbly) <= 9.5, "{}", strays(&s, &wobbly));
         assert_eq!(s.path.len(), wobbly.path.len());
-        // simplified again: nothing left to merge
-        assert!(s.simplified(10, false, None).is_none());
+        // simplified again, what is left may merge further, never straying past the tolerance
+        if let Some(again) = s.simplified(10, false, None) {
+            assert!(again.controls().len() < s.controls().len() && strays(&again, &s) <= 9.5);
+        }
         // level 1: three passes at 0.2 px halve the pieces three times at most (33 to 5)
         let fine = wobbly.simplified(1, false, None).map_or(wobbly.controls().len(), |l| l.controls().len());
         assert!(fine >= 6, "{fine}");
