@@ -556,7 +556,8 @@ fn dot_threshold(shape: ToneShape, (u, v, q): (i64, i64, i64)) -> f32 {
             let (mid, corner) = (e(au, av), e(0.5 - au, 0.5 - av));
             if mid <= corner { mid.min(0.5) } else { (1.0 - corner).max(0.5) }
         }
-        ToneShape::Circle => {
+        // circles (the picture dots are drawn by their own shapes and never come here)
+        _ => {
             // round dots grow from the cell's middle up to half, where they meet corner to
             // corner as a checkerboard (the diamond joining the sides' middles); past half the
             // corners' round holes shrink alike (measured)
