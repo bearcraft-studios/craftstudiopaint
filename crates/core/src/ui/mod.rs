@@ -3466,7 +3466,8 @@ impl Ui {
                 }
             }
             Dialog::Resolution(r) => {
-                e.change_resolution(r.width, r.height, r.dpi, r.interp);
+                let (width, height) = r.applied();
+                e.change_resolution(width, height, r.dpi, r.interp);
             }
             Dialog::CanvasSize(c) => {
                 e.resize_canvas(c.width, c.height, (c.anchor % 3, c.anchor / 3));

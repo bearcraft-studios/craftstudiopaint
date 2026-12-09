@@ -916,6 +916,16 @@ impl Resolution {
         self.width as f32 / self.from.0.max(1) as f32
     }
 
+    /// The size OK makes: the height shown, and the width worked out again from it in the
+    /// canvas's shape (measured: 400 typed across a 1200 x 800 canvas shows 400 x 267 and makes
+    /// 401 x 267).
+    pub fn applied(&self) -> (u32, u32) {
+        let (w, h) = (self.from.0.max(1) as f32, self.from.1.max(1) as f32);
+        let width = ((self.height as f32 * w / h).round() as u32)
+            .clamp(craftstudiopaint_engine::document::MIN_SIDE, craftstudiopaint_engine::document::MAX_SIDE);
+        (width, self.height)
+    }
+
     /// Both sides at `scale` times the canvas's (the shape kept).
     pub fn set_scale(&mut self, scale: f32) {
         if !(scale.is_finite() && scale > 0.0) {
@@ -4259,6 +4269,14 @@ mod tests {
         assert_eq!(d.choices(ChoiceId::Interp).1, Some(3));
         d.choose(ChoiceId::Interp, 0);
         assert!(matches!(&d, Dialog::Resolution(r) if r.interp == Interp::Bilinear));
+        // 400 typed across: the dialog shows 400 x 267, OK makes 401 x 267 (measured)
+        d.set_field(FieldId::DialogWidth, "400");
+        let Dialog::Resolution(r) = &d else { panic!() };
+        assert_eq!(((r.width, r.height), r.applied()), ((400, 267), (401, 267)));
+        // a size that divides evenly comes out as shown
+        d.set_field(FieldId::DialogWidth, "600");
+        let Dialog::Resolution(r) = &d else { panic!() };
+        assert_eq!(r.applied(), (600, 400));
     }
 
     #[test]
