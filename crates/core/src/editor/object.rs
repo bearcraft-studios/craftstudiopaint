@@ -540,7 +540,7 @@ impl Editor {
                 }
                 PerspectiveGrab::GuideTurn(g) => was.with_guide_through(g, p),
                 PerspectiveGrab::GuideSlide(g) => match was {
-                    Ruler::Perspective { points, guides } => {
+                    Ruler::Perspective { points, guides, .. } => {
                         let vp = guides.get(g).and_then(|(k, _)| points.get(usize::from(*k))).copied().unwrap_or(p);
                         was.with_point_along_guide(g, vp + (p - *from))
                     }
@@ -691,7 +691,7 @@ impl Editor {
         else {
             return PerspectiveHandles::default();
         };
-        let Ruler::Perspective { points, guides } = r else { return PerspectiveHandles::default() };
+        let Ruler::Perspective { points, guides, .. } = r else { return PerspectiveHandles::default() };
         let unit = |v: Vec2| {
             let l = v.length();
             if l > 1e-6 { v * (1.0 / l) } else { Vec2::new(1.0, 0.0) }

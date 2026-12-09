@@ -304,6 +304,8 @@ pub struct Editor {
     snap_rulers: bool,
     /// View › Snap › Snap to special rulers (guides and special rulers).
     snap_special: bool,
+    /// The stroke tool's perspective snap toggles (see [`Editor::perspective_toggles`]).
+    perspective_toggles: [bool; 3],
     snap_grid: bool,
     /// View › Grid: shown or not, its size and divisions (each document its own).
     grid: grid::Grid,
@@ -396,6 +398,7 @@ impl Editor {
             frame_making: None,
             snap_rulers: true,
             snap_special: true,
+            perspective_toggles: [true; 3],
             snap_grid: false,
             grid: grid::Grid::default(),
             ruler_lines: 2,
@@ -443,6 +446,7 @@ impl Editor {
         std::mem::swap(&mut self.ruler_shapes, &mut other.ruler_shapes);
         std::mem::swap(&mut self.snap_rulers, &mut other.snap_rulers);
         std::mem::swap(&mut self.snap_special, &mut other.snap_special);
+        std::mem::swap(&mut self.perspective_toggles, &mut other.perspective_toggles);
         std::mem::swap(&mut self.snap_grid, &mut other.snap_grid);
         std::mem::swap(&mut self.ruler_lines, &mut other.ruler_lines);
         std::mem::swap(&mut self.ruler_mirror, &mut other.ruler_mirror);

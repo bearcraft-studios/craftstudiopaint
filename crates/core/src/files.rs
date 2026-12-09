@@ -502,10 +502,15 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
                 "kind": "polygon", "a": [centre.x, centre.y], "b": [radii.x, radii.y], "angle": angle,
                 "corners": corners, "rect": rect,
             }),
-            Ruler::Perspective { points, guides } => json!({
+            Ruler::Perspective { points, guides, flags } => json!({
                 "kind": "perspective",
                 "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
                 "guides": guides.iter().map(|(k, g)| json!([k, g.x, g.y])).collect::<Vec<_>>(),
+                "pointFlags": flags.points.iter().take(points.len())
+                    .map(|f| json!({ "snap": f.snap, "fixed": f.fixed, "infinite": f.infinite }))
+                    .collect::<Vec<_>>(),
+                "eyeLevelSnap": flags.level,
+                "uprightSnap": flags.upright,
             }),
             Ruler::Parallel { a, b } => json!({ "kind": "parallel", "a": [a.x, a.y], "b": [b.x, b.y] }),
             Ruler::ParallelCurve { points, curve } => json!({
@@ -876,8 +881,19 @@ fn layer_from(
                     })
                     .filter(|(k, _)| usize::from(*k) < points.len())
                     .collect();
+                let mut flags = craftstudiopaint_engine::rulers::PerspectiveFlags {
+                    level: b(r, "eyeLevelSnap", true),
+                    upright: b(r, "uprightSnap", true),
+                    ..Default::default()
+                };
+                let saved = r.get("pointFlags").and_then(Value::as_array).into_iter().flatten();
+                for (slot, f) in flags.points.iter_mut().zip(saved) {
+                    slot.snap = b(f, "snap", true);
+                    slot.fixed = b(f, "fixed", false);
+                    slot.infinite = f.get("infinite").and_then(Value::as_f64).map(|a| a as f32).filter(|a| a.is_finite());
+                }
                 if !points.is_empty() {
-                    l.rulers.push(Ruler::Perspective { points, guides });
+                    l.rulers.push(Ruler::Perspective { points, guides, flags });
                 }
                 continue;
             }
@@ -2268,6 +2284,13 @@ mod tests {
             Ruler::Concentric { centre: Vec2::new(40.0, 30.0), radii: Vec2::new(12.0, 6.0), angle: 0.5 },
             Ruler::Guide { at: Vec2::new(0.0, 33.0), across: true },
             Ruler::Guide { at: Vec2::new(44.0, 0.0), across: false },
+            Ruler::perspective(2, 400, 300)
+                .with_point_flags(0, |f| {
+                    f.snap = false;
+                    f.fixed = true;
+                })
+                .with_point_flags(1, |f| f.infinite = Some(0.25))
+                .with_extra_ways(true, false),
         ];
         let id = e.layer();
         let mut doc = e.document().clone();

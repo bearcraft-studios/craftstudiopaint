@@ -2062,7 +2062,7 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         let (pa, pb) = (at(a), at(b));
         match &r {
             craftstudiopaint_engine::rulers::Ruler::Line { .. } => out.line(pa.0, pa.1, pb.0, pb.1, RULER, 1.0),
-            craftstudiopaint_engine::rulers::Ruler::Perspective { points, guides } => {
+            craftstudiopaint_engine::rulers::Ruler::Perspective { points, guides, flags } => {
                 // measured: the eye level light blue across, each guide lilac from its point on
                 // past the window, the upright line, a small lilac cross on each point
                 let far = canvas.w + canvas.h;
@@ -2080,15 +2080,24 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 if let Some((o, way)) = r.upright() {
                     endless(out, at(o), at(o + way * 100.0), RULER);
                 }
+                // a point at infinity: its guides run its way through their handles, no cross
+                let infinite = |k: usize| flags.points.get(k).and_then(|f| f.infinite);
                 for (k, g) in guides {
                     let Some(vp) = points.get(usize::from(*k)) else { continue };
+                    if let Some(a) = infinite(usize::from(*k)) {
+                        endless(out, at(*g), at(*g + Vec2::new(a.cos(), a.sin()) * 100.0), RULER);
+                        continue;
+                    }
                     let (p, q) = (at(*vp), at(*g));
                     let (dx, dy) = (q.0 - p.0, q.1 - p.1);
                     let len = (dx * dx + dy * dy).sqrt().max(1e-3);
                     let k = far * 2.0 / len;
                     out.line(p.0, p.1, p.0 + dx * k, p.1 + dy * k, RULER, 1.0);
                 }
-                for vp in points {
+                for (k, vp) in points.iter().enumerate() {
+                    if infinite(k).is_some() {
+                        continue;
+                    }
                     let (x, y) = at(*vp);
                     out.line(x - 5.0, y, x + 5.0, y, RULER, 2.0);
                     out.line(x, y - 5.0, x, y + 5.0, RULER, 2.0);

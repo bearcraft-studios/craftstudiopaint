@@ -70,14 +70,17 @@ pub const GUIDE_LAYER: &str = "Guide";
 pub const FIGURE_RECTANGLE: u8 = 0;
 pub const FIGURE_ELLIPSE: u8 = 1;
 pub const FIGURE_POLYGON: u8 = 2;
-/// The perspective ruler sub tool's processes (measured list; fixing a point and sending it to
-/// infinity aren't built: they do nothing).
+/// The perspective ruler sub tool's processes (measured list): a press adds or takes away a
+/// vanishing point or a guide, fixes a vanishing point in place (or frees it) or sends it to
+/// infinity.
 pub const PERSPECTIVE_PROCESSES: [&str; 6] =
     ["Add vanishing point", "Delete vanishing point", "Add guide", "Delete guide", "Fix vanishing point", "Infinitize"];
 pub const PROCESS_ADD_POINT: u8 = 0;
 pub const PROCESS_DELETE_POINT: u8 = 1;
 pub const PROCESS_ADD_GUIDE: u8 = 2;
 pub const PROCESS_DELETE_GUIDE: u8 = 3;
+pub const PROCESS_FIX_POINT: u8 = 4;
+pub const PROCESS_INFINITIZE: u8 = 5;
 
 /// How near (screen pixels) a press must land on a curve ruler's last point to end it (the second
 /// press of a double press).
@@ -312,7 +315,13 @@ impl Editor {
                 self.perspective_take_away(at, point);
                 return false;
             }
-            (PERSPECTIVE, _) if self.ruler_shapes.process > PROCESS_DELETE_GUIDE => return false,
+            // a press on a vanishing point fixes it (or frees it), or sends it to infinity
+            (PERSPECTIVE, _) if matches!(self.ruler_shapes.process, PROCESS_FIX_POINT | PROCESS_INFINITIZE) => {
+                let fix = self.ruler_shapes.process == PROCESS_FIX_POINT;
+                self.perspective_point_switch(at, fix);
+                return false;
+            }
+            (PERSPECTIVE, _) if self.ruler_shapes.process > PROCESS_INFINITIZE => return false,
             _ => self.ruler_drag = Some(RulerDrag { kind, from: p, to: p }),
         }
         self.mark_changed();
@@ -588,7 +597,7 @@ impl Editor {
         else {
             return false;
         };
-        let Ruler::Perspective { points, guides } = &r else { return false };
+        let Ruler::Perspective { points, guides, .. } = &r else { return false };
         if point {
             let Some(k) = points.iter().position(|q| m.apply(*q).distance(at) <= reach) else { return false };
             return self.perspective_replace_with(r.without_point(k), "Perspective ruler");
@@ -607,6 +616,56 @@ impl Editor {
         });
         let Some(g) = near else { return false };
         self.perspective_replace(r.without_guide(g), "Perspective ruler")
+    }
+
+    /// The chosen layer's perspective ruler's vanishing point under screen point `at` fixed in
+    /// place or freed again (`fix`), or sent to infinity (its way: see [`Ruler::infinite_way`]);
+    /// one step "Perspective ruler".
+    fn perspective_point_switch(&mut self, at: Vec2, fix: bool) -> bool {
+        let reach = super::object::OBJECT_REACH * self.viewport.density.max(0.1);
+        let m = self.to_screen();
+        let Some(r) = self
+            .document
+            .layer(self.layer)
+            .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })))
+            .cloned()
+        else {
+            return false;
+        };
+        let Ruler::Perspective { points, .. } = &r else { return false };
+        let Some(k) = points.iter().position(|q| m.apply(*q).distance(at) <= reach) else { return false };
+        let way = r.infinite_way(k);
+        let changed = r.with_point_flags(k, |f| {
+            if fix {
+                f.fixed = !f.fixed;
+            } else if f.infinite.is_none() {
+                f.infinite = way;
+            }
+        });
+        self.perspective_replace(changed, "Perspective ruler")
+    }
+
+    /// The stroke tool's snap toggles for a perspective ruler's ways (all on at first): one
+    /// point: its point, the eye level, the upright; two: each point, the upright; three: each
+    /// point.
+    pub fn perspective_toggles(&self) -> [bool; 3] {
+        self.perspective_toggles
+    }
+
+    /// Snap toggle `i` (0..3) turned on or off.
+    pub fn set_perspective_toggle(&mut self, i: usize, on: bool) {
+        if let Some(t) = self.perspective_toggles.get_mut(i) {
+            *t = on;
+            self.mark_changed();
+        }
+    }
+
+    /// Only snap toggle `i` on (the exclusive snap commands).
+    pub fn perspective_toggle_only(&mut self, i: usize) {
+        if i < 3 {
+            self.perspective_toggles = [i == 0, i == 1, i == 2];
+            self.mark_changed();
+        }
     }
 
     /// Layer › Ruler/Frame › Create Perspective Ruler: a perspective ruler of `points` vanishing
@@ -762,7 +821,7 @@ impl Editor {
                     .layer(self.layer)
                     .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })))
                     .cloned()
-                    .unwrap_or(Ruler::Perspective { points: Vec::new(), guides: Vec::new() });
+                    .unwrap_or(Ruler::new_perspective(Vec::new(), Vec::new()));
                 let Some(r) = base.with_vanishing_point((a, b), (d.from, d.to)) else { return false };
                 let on_layer = self.ruler_shapes.perspective_on_layer;
                 return self.perspective_add(r, on_layer);
@@ -905,7 +964,7 @@ impl Editor {
         if len < AIM_REACH * self.viewport.density.max(0.1) {
             return None;
         }
-        let way = r.perspective_way(start, d * (1.0 / len))?;
+        let way = r.perspective_way_with(start, d * (1.0 / len), self.perspective_toggles)?;
         Some(Ruler::Line { a: start, b: start + way * 100.0 })
     }
 
@@ -1223,15 +1282,15 @@ mod tests {
         assert!(e.object_press(circle));
         e.object_to(circle + Vec2::new(0.0, 30.0));
         e.object_release();
-        let Some(Ruler::Perspective { points, guides }) = persp(&e) else { panic!() };
-        let Some(Ruler::Perspective { points: p0, guides: g0 }) = Some(before.clone()) else { panic!() };
+        let Some(Ruler::Perspective { points, guides, .. }) = persp(&e) else { panic!() };
+        let Some(Ruler::Perspective { points: p0, guides: g0, .. }) = Some(before.clone()) else { panic!() };
         assert_eq!(points, p0);
         assert!(guides[0].1.distance(g0[0].1) > 20.0 && guides[1] == g0[1]);
         assert!(e.undo());
         assert!(e.object_press(gdots[0]));
         e.object_to(gdots[0] + Vec2::new(-40.0, 0.0));
         e.object_release();
-        let Some(Ruler::Perspective { points, guides }) = persp(&e) else { panic!() };
+        let Some(Ruler::Perspective { points, guides, .. }) = persp(&e) else { panic!() };
         // the point slid along its guide: still on the line through the guide's point
         let (vp, g) = (points[0], guides[0].1);
         let on = Ruler::Line { a: p0[0], b: g0[0].1 };
@@ -1241,7 +1300,7 @@ mod tests {
         e.set_ruler_shapes(RulerShapes { process: PROCESS_DELETE_POINT, ..e.ruler_shapes() });
         let vp1 = e.to_screen().apply(p0[1]);
         assert!(!e.ruler_begin(vp1, PERSPECTIVE));
-        let Some(Ruler::Perspective { points, guides }) = persp(&e) else { panic!() };
+        let Some(Ruler::Perspective { points, guides, .. }) = persp(&e) else { panic!() };
         assert!(points.len() == 1 && guides.len() == 2 && guides.iter().all(|(k, _)| *k == 0));
         // Delete guide: a press on one
         e.set_ruler_shapes(RulerShapes { process: PROCESS_DELETE_GUIDE, ..e.ruler_shapes() });
@@ -1440,5 +1499,59 @@ mod tests {
         assert!(drag(&mut e, SPECIAL, (10.0, 10.0), (12.0, 90.0)));
         let l = e.document().layer(chosen).unwrap();
         assert!(matches!(l.rulers.last(), Some(Ruler::Guide { across: false, .. })));
+    }
+
+    #[test]
+    fn the_perspective_processes_fix_a_point_and_send_one_to_infinity() {
+        let mut e = editor();
+        assert!(e.create_perspective(2, false));
+        let persp = |e: &Editor| {
+            e.document()
+                .layer(e.layer())
+                .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })).cloned())
+                .unwrap()
+        };
+        let first = e.perspective_handles().points[0];
+        // Fix vanishing point: a press fixes it, a second frees it
+        e.set_ruler_shapes(RulerShapes { process: PROCESS_FIX_POINT, ..e.ruler_shapes() });
+        assert!(!e.ruler_begin(first, PERSPECTIVE));
+        assert!(persp(&e).point_flags(0).is_some_and(|f| f.fixed));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Perspective ruler"));
+        let fixed = persp(&e);
+        assert_eq!(fixed.with_point_moved(0, Vec2::new(1.0, 1.0)), fixed);
+        assert!(!e.ruler_begin(first, PERSPECTIVE));
+        assert!(persp(&e).point_flags(0).is_some_and(|f| !f.fixed));
+        // Infinitize: the point's way is its first guide's from then on
+        e.set_ruler_shapes(RulerShapes { process: PROCESS_INFINITIZE, ..e.ruler_shapes() });
+        let way = persp(&e).infinite_way(0);
+        assert!(!e.ruler_begin(first, PERSPECTIVE));
+        assert_eq!(persp(&e).point_flags(0).and_then(|f| f.infinite), way);
+        // a press off every point does nothing
+        let steps = e.history_names().0.len();
+        assert!(!e.ruler_begin(Vec2::new(200.0, 20.0), PERSPECTIVE));
+        assert_eq!(e.history_names().0.len(), steps);
+    }
+
+    #[test]
+    fn the_perspective_snap_toggles_limit_a_strokes_ways() {
+        let mut e = editor();
+        assert!(e.create_perspective(2, false));
+        assert_eq!(e.perspective_toggles(), [true; 3]);
+        let r = e.perspective_for().unwrap();
+        let (a, b) = (e.perspective_handles().points[0], e.perspective_handles().points[1]);
+        let start = (a + b) * 0.5 + Vec2::new(0.0, 60.0);
+        let toward_a = start + (a - start) * 0.2;
+        let way = |e: &Editor| {
+            let Some(Ruler::Line { a: p, b: q }) = e.perspective_line(&r, start, toward_a) else { panic!() };
+            (q - p) * (1.0 / q.distance(p))
+        };
+        let unit = |v: Vec2| v * (1.0 / v.length());
+        assert!(way(&e).distance(unit(a - start)) < 1e-3);
+        // only the second point's toggle on: every stroke toward the second point
+        e.perspective_toggle_only(1);
+        assert_eq!(e.perspective_toggles(), [false, true, false]);
+        assert!(way(&e).distance(unit(b - start)) < 1e-3 || way(&e).distance(unit(start - b)) < 1e-3);
+        e.set_perspective_toggle(0, true);
+        assert!(way(&e).distance(unit(a - start)) < 1e-3);
     }
 }
