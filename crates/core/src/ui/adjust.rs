@@ -145,7 +145,7 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
     ];
     const POSTER: [Number; 1] = [num("Levels(N):", 2.0, 20.0, 8.0, 0)];
     const BIN: [Number; 1] = [num("Threshold(A):", 1.0, 255.0, 127.0, 0)];
-    const GAUSS: [Number; 1] = [num("Strength:", 0.0, 200.0, 6.0, 2)];
+    const GAUSS: [Number; 1] = [num("Strength:", 2.0, 200.0, 6.0, 2)];
     const MOTION: [Number; 2] = [num("Strength:", 1.0, 100.0, 10.0, 2), num("Angle(D):", -180.0, 180.0, 0.0, 0)];
     const RADIAL: [Number; 1] = [num("Strength:", 1.0, 20.0, 5.0, 2)];
     const WIDTH: [Number; 1] = [num("Scale(V):", 1.0, 20.0, 2.0, 2)];
@@ -1414,6 +1414,8 @@ mod tests {
         let ranges = |k: AdjustKind| numbers(k).iter().map(|n| (n.min, n.max, n.start)).collect::<Vec<_>>();
         assert_eq!(ranges(AdjustKind::Motion), [(1.0, 100.0, 10.0), (-180.0, 180.0, 0.0)]);
         assert_eq!(ranges(AdjustKind::Radial), [(1.0, 20.0, 5.0)]);
+        // 0 typed into the gaussian's strength keeps 2 (measured)
+        assert_eq!(ranges(AdjustKind::Gaussian), [(2.0, 200.0, 6.0)]);
         assert_eq!(ranges(AdjustKind::LineWidth), [(1.0, 20.0, 2.0)]);
         assert_eq!(AdjustKind::Mosaic.size(), AdjustKind::Gaussian.size());
         // the Perlin noise's six numbers, a row each
