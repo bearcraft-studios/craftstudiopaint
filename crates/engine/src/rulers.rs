@@ -37,6 +37,218 @@ pub enum Ruler {
     /// A perspective ruler: its vanishing points (one to three; the first two on the eye level)
     /// and its guides, each a point the line from its vanishing point runs through.
     Perspective { points: Vec<Vec2>, guides: Vec<(u8, Vec2)> },
+    /// A parallel line special ruler: every stroke on its layer runs the way of the line from `a`
+    /// to `b` (either sense), wherever it starts.
+    Parallel { a: Vec2, b: Vec2 },
+    /// A parallel curve special ruler: its points, made into a curve as `curve` says
+    /// ([`CURVE_STRAIGHT`], [`CURVE_SPLINE`] or [`CURVE_QUADRATIC`]); a stroke runs along the curve
+    /// offset to where it starts.
+    ParallelCurve { points: Vec<Vec2>, curve: u8 },
+    /// A radial line special ruler: every stroke runs along the line through its start and
+    /// `centre`.
+    Radial { centre: Vec2 },
+    /// A radial curve special ruler: its centre and curve; a stroke runs along the curve turned
+    /// about the centre to meet its start.
+    RadialCurve { centre: Vec2, points: Vec<Vec2>, curve: u8 },
+    /// A concentric circle special ruler: its middle, half widths and turn (radians); a stroke runs
+    /// along the ellipse of the same shape through its start.
+    Concentric { centre: Vec2, radii: Vec2, angle: f32 },
+    /// A guide: a line across (or down) through `at`; a stroke started near it keeps to it.
+    Guide { at: Vec2, across: bool },
+}
+
+/// How a special ruler's points make its curve: straight pieces, a spline through them, or
+/// quadratic Bézier pieces (the curve ruler's first three ways).
+pub const CURVE_STRAIGHT: u8 = 0;
+pub const CURVE_SPLINE: u8 = 1;
+pub const CURVE_QUADRATIC: u8 = 2;
+/// How far past a curve's ends its straight run-on reaches for a stroke following it (endless,
+/// in effect).
+const RUN_ON_FAR: f32 = 1.0e5;
+/// The widest turn one piece of a parallel curve's round join takes, and the points each piece
+/// is drawn with.
+const JOIN_STEP: f32 = std::f32::consts::PI / 6.0;
+const JOIN_SAMPLES: usize = 6;
+
+/// The curve through special ruler points as `curve` says.
+pub fn special_curve_path(points: &[Vec2], curve: u8) -> Vec<Vec2> {
+    match curve {
+        CURVE_STRAIGHT => points.to_vec(),
+        CURVE_QUADRATIC => quadratic_path(points),
+        _ => spline_path(points),
+    }
+}
+
+/// The smooth curve through `points` (see [`Ruler::Curve`]).
+fn spline_path(points: &[Vec2]) -> Vec<Vec2> {
+    let n = points.len();
+    let at = |i: isize| points.get(i.clamp(0, n as isize - 1) as usize).copied().unwrap_or(Vec2::ZERO);
+    let mut out = Vec::with_capacity(n * SPAN_STEPS + 1);
+    for i in 0..n.saturating_sub(1) as isize {
+        for k in 0..SPAN_STEPS {
+            let t = k as f32 / SPAN_STEPS as f32;
+            out.push(catmull_rom(at(i - 1), at(i), at(i + 1), at(i + 2), t));
+        }
+    }
+    out.extend(points.last().copied());
+    out
+}
+
+fn unit(v: Vec2) -> Option<Vec2> {
+    let l = v.length();
+    (l > 1e-6).then(|| v * (1.0 / l))
+}
+
+/// `path` without points repeated one after another.
+fn without_repeats(path: &[Vec2]) -> Vec<Vec2> {
+    let mut out: Vec<Vec2> = Vec::with_capacity(path.len());
+    for p in path {
+        if out.last().is_none_or(|q| q.distance(*p) > 1e-6) {
+            out.push(*p);
+        }
+    }
+    out
+}
+
+/// The ways a path leaves its first point and comes into its last.
+fn end_ways(path: &[Vec2]) -> Option<(Vec2, Vec2)> {
+    let first = path.windows(2).find_map(|w| unit(*w.get(1)? - *w.first()?))?;
+    let last = path.windows(2).rev().find_map(|w| unit(*w.get(1)? - *w.first()?))?;
+    Some((first, last))
+}
+
+/// `path` run on straight by `by` past both its ends.
+fn run_on(path: &[Vec2], by: f32) -> Option<Vec<Vec2>> {
+    let (d0, d1) = end_ways(path)?;
+    let (first, last) = (*path.first()?, *path.last()?);
+    let mut out = Vec::with_capacity(path.len() + 2);
+    out.push(first - d0 * by);
+    out.extend_from_slice(path);
+    out.push(last + d1 * by);
+    Some(out)
+}
+
+/// The line a stroke from `s` follows on a parallel curve whose points' box measures `extent`
+/// (width + height) and whose curve is `path`: the curve run on straight by `extent` past both
+/// ends, offset along its normals by how far `s` is from it (signed by its side), its outer turns
+/// joined by round arcs in pieces of at most 30°, its inner ones where the offset pieces meet;
+/// then run on without end.
+pub fn parallel_curve_guide(path: &[Vec2], extent: f32, s: Vec2) -> Option<Vec<Vec2>> {
+    let pts = without_repeats(path);
+    let run = run_on(&pts, extent)?;
+    let segs: Vec<(Vec2, Vec2, Vec2)> = run
+        .windows(2)
+        .filter_map(|w| {
+            let (a, b) = (*w.first()?, *w.get(1)?);
+            Some((a, b, unit(b - a)?))
+        })
+        .collect();
+    // the nearest point of the run-on curve, and which side `s` is on
+    let mut best = (f32::INFINITY, 0.0f32);
+    for (a, b, d) in &segs {
+        let len = a.distance(*b);
+        let t = (s - *a).dot(*d).clamp(0.0, len);
+        let q = *a + *d * t;
+        let dist = q.distance(s);
+        if dist < best.0 {
+            best = (dist, if d.cross(s - q) >= 0.0 { dist } else { -dist });
+        }
+    }
+    let off = best.1;
+    let normal = |d: Vec2| Vec2::new(-d.y, d.x) * off;
+    let dir = |t: f32| Vec2::new(t.cos(), t.sin());
+    let mut out = Vec::with_capacity(segs.len() * 2);
+    for (i, (a, b, d)) in segs.iter().enumerate() {
+        let n = normal(*d);
+        if i == 0 {
+            out.push(*a + n);
+        }
+        let Some((_, _, d2)) = segs.get(i + 1) else {
+            out.push(*b + n);
+            break;
+        };
+        let (cross, dot) = (d.cross(*d2), d.dot(*d2));
+        let turn = cross.atan2(dot);
+        let n2 = normal(*d2);
+        if turn.abs() < 1e-6 || off.abs() < 1e-6 {
+            out.push(*b + n);
+        } else if cross * off < 0.0 {
+            // the outer side: a round join about the corner
+            out.push(*b + n);
+            let pieces = (turn.abs() / JOIN_STEP).ceil().max(1.0);
+            let step = turn / pieces;
+            let r = off.abs();
+            let start = n.y.atan2(n.x);
+            for k in 0..pieces as usize {
+                let t0 = start + step * k as f32;
+                let (p0, p2) = (*b + dir(t0) * r, *b + dir(t0 + step) * r);
+                let c = *b + dir(t0 + step * 0.5) * (r / (step * 0.5).cos());
+                for j in 1..=JOIN_SAMPLES {
+                    let t = j as f32 / JOIN_SAMPLES as f32;
+                    let u = 1.0 - t;
+                    out.push(p0 * (u * u) + c * (2.0 * u * t) + p2 * (t * t));
+                }
+            }
+        } else {
+            // the inner side: where the two offset pieces meet
+            let next = *b + n2;
+            match Ruler::meeting(*a + n, *b + n, next, next + *d2) {
+                Some(m) if turn.abs() < 150f32.to_radians() => out.push(m),
+                _ => out.extend([*b + n, next]),
+            }
+        }
+    }
+    let (d0, d1) = (segs.first()?.2, segs.last()?.2);
+    let (first, last) = (*out.first()?, *out.last()?);
+    out.insert(0, first - d0 * RUN_ON_FAR);
+    out.push(last + d1 * RUN_ON_FAR);
+    Some(out)
+}
+
+/// The line a stroke from `s` follows on a radial curve about `centre` whose curve is `path`:
+/// the curve turned about the centre (never scaled) so that its first point as far from the
+/// centre as `s` (between two of its points, or on its straight run-on past the end) lands on
+/// `s`; run on straight past both ends. None from the centre itself.
+pub fn radial_curve_guide(centre: Vec2, path: &[Vec2], s: Vec2) -> Option<Vec<Vec2>> {
+    let pts = without_repeats(path);
+    let r = s.distance(centre);
+    if r < 1e-8 {
+        return None;
+    }
+    let (d0, d1) = end_ways(&pts)?;
+    let (first, last) = (*pts.first()?, *pts.last()?);
+    let radius = |p: Vec2| p.distance(centre);
+    let mut q = (radius(first) - r).abs().lt(&1e-6).then_some(first);
+    if q.is_none() {
+        q = pts.windows(2).find_map(|w| {
+            let (a, b) = (*w.first()?, *w.get(1)?);
+            let (r1, r2) = (radius(a), radius(b));
+            ((r1 - r) * (r2 - r) <= 0.0 && (r2 - r1).abs() > 1e-9).then(|| a + (b - a) * ((r - r1) / (r2 - r1)))
+        });
+    }
+    if q.is_none() {
+        // on the straight run-on past the end, as far from the centre as `s`
+        let v = last - centre;
+        let bq = d1.dot(v);
+        let disc = bq * bq - (v.dot(v) - r * r);
+        if disc >= 0.0 {
+            let t = -bq + disc.sqrt();
+            q = (t >= 0.0).then(|| last + d1 * t);
+        }
+    }
+    let q = q.or_else(|| pts.iter().copied().min_by(|a, b| (radius(*a) - r).abs().total_cmp(&(radius(*b) - r).abs())))?;
+    let (qv, sv) = (q - centre, s - centre);
+    let turn = sv.y.atan2(sv.x) - qv.y.atan2(qv.x);
+    let (sn, cs) = turn.sin_cos();
+    let rot = |p: Vec2| {
+        let v = p - centre;
+        centre + Vec2::new(v.x * cs - v.y * sn, v.x * sn + v.y * cs)
+    };
+    let mut out = Vec::with_capacity(pts.len() + 2);
+    out.push(rot(first - d0 * RUN_ON_FAR));
+    out.extend(pts.iter().map(|p| rot(*p)));
+    out.push(rot(last + d1 * RUN_ON_FAR));
+    Some(out)
 }
 
 /// The most corners a polygon figure ruler takes, and the fewest.
@@ -136,14 +348,84 @@ impl Ruler {
                 let first = points.first().copied().unwrap_or(Vec2::ZERO);
                 (first, points.get(1).copied().unwrap_or(first + Vec2::new(1.0, 0.0)))
             }
+            Ruler::Parallel { a, b } => (*a, *b),
+            Ruler::ParallelCurve { points, .. } => {
+                let first = points.first().copied().unwrap_or(Vec2::ZERO);
+                (first, points.last().copied().unwrap_or(first))
+            }
+            Ruler::Radial { centre } => (*centre, *centre + Vec2::new(1.0, 0.0)),
+            Ruler::RadialCurve { centre, points, .. } => (*centre, points.first().copied().unwrap_or(*centre)),
+            Ruler::Concentric { centre, radii, angle } => {
+                let (s, c) = angle.sin_cos();
+                (*centre, *centre + Vec2::new(c, s) * radii.x)
+            }
+            Ruler::Guide { at, across } => (*at, *at + if *across { Vec2::new(1.0, 0.0) } else { Vec2::new(0.0, 1.0) }),
         }
     }
 
     /// Whether strokes started near it follow it (the symmetry ruler copies them instead; a
     /// perspective ruler takes every stroke on its layer its own way: see
-    /// [`Ruler::perspective_ways`]).
+    /// [`Ruler::perspective_ways`]; special rulers and guides take strokes by their own rules:
+    /// see [`Ruler::special_rank`]).
     pub fn snaps(&self) -> bool {
-        !matches!(self, Ruler::Symmetry { .. } | Ruler::Perspective { .. })
+        matches!(
+            self,
+            Ruler::Line { .. }
+                | Ruler::Curve { .. }
+                | Ruler::Ellipse { .. }
+                | Ruler::Polyline { .. }
+                | Ruler::Bezier { .. }
+                | Ruler::Quadratic { .. }
+                | Ruler::Polygon { .. }
+        )
+    }
+
+    /// A special ruler's place in the order strokes try them (parallel line, parallel curve,
+    /// radial line, radial curve, concentric circle: the first of these on the layer takes every
+    /// stroke, however far it starts); none for other rulers.
+    pub fn special_rank(&self) -> Option<u8> {
+        match self {
+            Ruler::Parallel { .. } => Some(0),
+            Ruler::ParallelCurve { .. } => Some(1),
+            Ruler::Radial { .. } => Some(2),
+            Ruler::RadialCurve { .. } => Some(3),
+            Ruler::Concentric { .. } => Some(4),
+            _ => None,
+        }
+    }
+
+    /// The line (or curve) a stroke starting at `s` follows on a special ruler: a parallel line
+    /// through `s`; the line through `s` and a radial ruler's centre; the ellipse through `s` of
+    /// a concentric ruler's shape and turn about its middle; a parallel curve's offset curve, a
+    /// radial curve's turned curve (see [`parallel_curve_guide`], [`radial_curve_guide`]); a
+    /// guide's own line. None for other rulers, and from a radial ruler's centre.
+    pub fn special_guide(&self, s: Vec2) -> Option<Ruler> {
+        match self {
+            Ruler::Parallel { .. } => Some(Ruler::Line { a: s, b: s + self.way() }),
+            Ruler::Radial { centre } => (centre.distance(s) > 1e-6).then_some(Ruler::Line { a: s, b: *centre }),
+            Ruler::Concentric { centre, radii, angle } => {
+                let (sn, cs) = angle.sin_cos();
+                let d = s - *centre;
+                let (u, v) = (d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
+                let (rx, ry) = (radii.x.max(1e-8), radii.y.max(1e-8));
+                let k = ((u / rx).powi(2) + (v / ry).powi(2)).sqrt();
+                Some(Ruler::Ellipse { centre: *centre, radii: Vec2::new(rx * k, ry * k), angle: *angle })
+            }
+            Ruler::ParallelCurve { points, curve } => {
+                let (x0, x1, y0, y1) = points.iter().fold((f32::MAX, f32::MIN, f32::MAX, f32::MIN), |(a, b, c, d), p| {
+                    (a.min(p.x), b.max(p.x), c.min(p.y), d.max(p.y))
+                });
+                let extent = (x1 - x0) + (y1 - y0);
+                let points = parallel_curve_guide(&special_curve_path(points, *curve), extent, s)?;
+                Some(Ruler::Polyline { points })
+            }
+            Ruler::RadialCurve { centre, points, curve } => {
+                let points = radial_curve_guide(*centre, &special_curve_path(points, *curve), s)?;
+                Some(Ruler::Polyline { points })
+            }
+            Ruler::Guide { .. } => Some(Ruler::Line { a: self.ends().0, b: self.ends().1 }),
+            _ => None,
+        }
     }
 
     /// A perspective ruler of `points` vanishing points as the Create Perspective Ruler dialog
@@ -440,20 +722,11 @@ impl Ruler {
                 c.extend(c.first().copied());
                 c
             }
-            Ruler::Curve { points } => {
-                let n = points.len();
-                let at = |i: isize| points.get(i.clamp(0, n as isize - 1) as usize).copied().unwrap_or(Vec2::ZERO);
-                let mut out = Vec::with_capacity(n * SPAN_STEPS + 1);
-                for i in 0..n.saturating_sub(1) as isize {
-                    for k in 0..SPAN_STEPS {
-                        let t = k as f32 / SPAN_STEPS as f32;
-                        out.push(catmull_rom(at(i - 1), at(i), at(i + 1), at(i + 2), t));
-                    }
-                }
-                out.extend(points.last().copied());
-                out
+            Ruler::Curve { points } => spline_path(points),
+            Ruler::ParallelCurve { points, curve } | Ruler::RadialCurve { points, curve, .. } => {
+                special_curve_path(points, *curve)
             }
-            Ruler::Ellipse { centre, radii, angle } => {
+            Ruler::Ellipse { centre, radii, angle } | Ruler::Concentric { centre, radii, angle } => {
                 let (s, c) = angle.sin_cos();
                 (0..=ELLIPSE_STEPS)
                     .map(|k| {
@@ -470,10 +743,11 @@ impl Ruler {
     /// The point of what it draws nearest `p`, and how far that is.
     pub fn nearest(&self, p: Vec2) -> (Vec2, f32) {
         match self {
-            Ruler::Line { .. } | Ruler::Symmetry { .. } => {
+            Ruler::Line { .. } | Ruler::Symmetry { .. } | Ruler::Parallel { .. } | Ruler::Guide { .. } => {
                 let q = self.project(p);
                 (q, q.distance(p))
             }
+            Ruler::Radial { centre } => (*centre, centre.distance(p)),
             Ruler::Perspective { .. } => (p, f32::INFINITY),
             _ => nearest_on(&self.path(), p).unwrap_or((p, f32::INFINITY)),
         }
@@ -510,12 +784,39 @@ impl Ruler {
                     rect: *rect,
                 }
             }
-            Ruler::Ellipse { centre, radii, angle } => {
+            Ruler::Ellipse { centre, radii, angle } | Ruler::Concentric { centre, radii, angle } => {
                 let (s, c) = angle.sin_cos();
                 let o = f(*centre);
                 let ax = f(*centre + Vec2::new(c, s) * radii.x) - o;
                 let ay = f(*centre + Vec2::new(-s, c) * radii.y) - o;
-                Ruler::Ellipse { centre: o, radii: Vec2::new(ax.length(), ay.length()), angle: ax.y.atan2(ax.x) }
+                let (centre, radii, angle) = (o, Vec2::new(ax.length(), ay.length()), ax.y.atan2(ax.x));
+                if matches!(self, Ruler::Concentric { .. }) {
+                    Ruler::Concentric { centre, radii, angle }
+                } else {
+                    Ruler::Ellipse { centre, radii, angle }
+                }
+            }
+            Ruler::Parallel { a, b } => Ruler::Parallel { a: f(*a), b: f(*b) },
+            Ruler::ParallelCurve { points, curve } => {
+                Ruler::ParallelCurve { points: points.iter().map(|p| f(*p)).collect(), curve: *curve }
+            }
+            Ruler::Radial { centre } => Ruler::Radial { centre: f(*centre) },
+            Ruler::RadialCurve { centre, points, curve } => Ruler::RadialCurve {
+                centre: f(*centre),
+                points: points.iter().map(|p| f(*p)).collect(),
+                curve: *curve,
+            },
+            Ruler::Guide { at, across } => {
+                // across or down still when moved square (a quarter turn swaps them); turned any
+                // other way (onto a turned view, say), a straight line
+                let o = f(*at);
+                let way = f(*at + if *across { Vec2::new(1.0, 0.0) } else { Vec2::new(0.0, 1.0) }) - o;
+                let square = way.x.abs().min(way.y.abs()) <= 1e-4 * way.length();
+                if square || !way.is_finite() {
+                    Ruler::Guide { at: o, across: if way.is_finite() { way.x.abs() >= way.y.abs() } else { *across } }
+                } else {
+                    Ruler::Line { a: o, b: o + way }
+                }
             }
         }
     }
@@ -790,5 +1091,138 @@ mod tests {
         assert_eq!((path.first().copied(), path.last().copied()), (pts.first().copied(), pts.last().copied()));
         assert_eq!(quadratic_path(&pts[..2]), pts[..2].to_vec());
         assert_eq!(r.mapped(|p| p * 2.0).ends().1, Vec2::new(2900.0, 600.0));
+    }
+
+    #[test]
+    fn a_parallel_line_ruler_takes_strokes_its_way_from_any_start() {
+        // 30° either sense, wherever the stroke starts
+        let (sn, cs) = 30f32.to_radians().sin_cos();
+        let r = Ruler::Parallel { a: Vec2::new(10.0, 10.0), b: Vec2::new(10.0 + cs * 50.0, 10.0 + sn * 50.0) };
+        assert!(!r.snaps() && r.special_rank() == Some(0));
+        for s in [Vec2::new(300.0, -40.0), Vec2::new(-5.0, 900.0)] {
+            let g = r.special_guide(s).unwrap();
+            let q = g.nearest(s + Vec2::new(100.0, 0.0)).0 - s;
+            let deg = q.y.atan2(q.x).to_degrees();
+            assert!((deg - 30.0).abs() < 1e-3 || (deg + 150.0).abs() < 1e-3, "{deg}");
+            assert!(g.nearest(s).1 < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_radial_line_ruler_takes_strokes_along_the_ray_through_its_centre() {
+        let c = Vec2::new(200.0, 100.0);
+        let r = Ruler::Radial { centre: c };
+        let s = Vec2::new(260.0, 180.0);
+        let g = r.special_guide(s).unwrap();
+        // a point off the ray goes onto it: the ray through s and the centre
+        let q = g.nearest(Vec2::new(300.0, 180.0)).0;
+        assert!((q - c).cross(s - c).abs() < 1e-2);
+        assert!(r.special_guide(c).is_none());
+        assert_eq!(r.special_rank(), Some(2));
+    }
+
+    #[test]
+    fn a_concentric_ruler_follows_the_ellipse_of_its_shape_through_the_start() {
+        // half widths 100 x 50, start 200 right of the middle: the 200 x 100 ellipse
+        let c = Vec2::new(500.0, 400.0);
+        let r = Ruler::Concentric { centre: c, radii: Vec2::new(100.0, 50.0), angle: 0.0 };
+        let g = r.special_guide(c + Vec2::new(200.0, 0.0)).unwrap();
+        assert_eq!(g, Ruler::Ellipse { centre: c, radii: Vec2::new(200.0, 100.0), angle: 0.0 });
+        // a pen drifting off it is taken back onto it
+        let q = g.nearest(c + Vec2::new(0.0, 130.0)).0;
+        assert!(q.distance(c + Vec2::new(0.0, 100.0)) < 0.5, "{q:?}");
+        // turned, the start's scale is read in the ruler's own frame
+        let turned = Ruler::Concentric { centre: c, radii: Vec2::new(100.0, 50.0), angle: std::f32::consts::FRAC_PI_2 };
+        let Some(Ruler::Ellipse { radii, .. }) = turned.special_guide(c + Vec2::new(0.0, 300.0)) else { panic!() };
+        assert!((radii.x - 300.0).abs() < 1e-2 && (radii.y - 150.0).abs() < 1e-2, "{radii:?}");
+        assert_eq!(r.special_rank(), Some(4));
+    }
+
+    #[test]
+    fn a_parallel_curve_guide_is_the_offset_curve_with_round_outer_corners() {
+        // straight right, then a 90° turn down; a start 50 px outside the corner's side
+        let pts = vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 100.0)];
+        let r = Ruler::ParallelCurve { points: pts, curve: CURVE_STRAIGHT };
+        let Some(Ruler::Polyline { points: g }) = r.special_guide(Vec2::new(50.0, -50.0)) else { panic!() };
+        // the guide's points near the corner sit on a radius-50 quarter arc from (100, -50) to
+        // (150, 0)
+        let corner = Vec2::new(100.0, 0.0);
+        let arc: Vec<Vec2> = g.iter().copied().filter(|p| p.x > 100.01 && p.y < -0.01).collect();
+        assert!(arc.len() >= 3, "{arc:?}");
+        assert!(arc.iter().all(|p| (p.distance(corner) - 50.0).abs() < 0.2), "{arc:?}");
+        assert!(g.iter().any(|p| p.distance(Vec2::new(100.0, -50.0)) < 1e-3));
+        assert!(g.iter().any(|p| p.distance(Vec2::new(150.0, 0.0)) < 1e-3));
+        // the straight pieces 50 px off; past the ends it runs on straight
+        let follow = Ruler::Polyline { points: g.clone() };
+        assert!((follow.nearest(Vec2::new(-400.0, -60.0)).0.y + 50.0).abs() < 1e-2);
+        assert!((follow.nearest(Vec2::new(160.0, 2000.0)).0.x - 150.0).abs() < 1e-2);
+        // on the inner side the corner stays sharp: the offset pieces meet at (75, 25)
+        let Some(Ruler::Polyline { points: inner }) = r.special_guide(Vec2::new(50.0, 25.0)) else { panic!() };
+        assert!(inner.iter().any(|p| p.distance(Vec2::new(75.0, 25.0)) < 1e-3), "{inner:?}");
+        // a start on the curve follows the curve itself
+        let Some(Ruler::Polyline { points: on }) = r.special_guide(Vec2::new(40.0, 0.0)) else { panic!() };
+        assert!(on.iter().any(|p| p.distance(corner) < 1e-3));
+    }
+
+    #[test]
+    fn a_parallel_curve_runs_on_past_its_ends_by_its_box() {
+        // the offset is read off the curve run on by the points' box width + height (here 400):
+        // a start 250 past the end, 20 above, is 20 off the run-on line, not off the end
+        let pts = vec![Vec2::new(0.0, 0.0), Vec2::new(200.0, 0.0), Vec2::new(300.0, 100.0)];
+        let r = Ruler::ParallelCurve { points: pts, curve: CURVE_STRAIGHT };
+        let (sn, cs) = 45f32.to_radians().sin_cos();
+        let way = Vec2::new(cs, sn);
+        let s = Vec2::new(300.0, 100.0) + way * 250.0 + Vec2::new(sn, -cs) * 20.0;
+        let Some(Ruler::Polyline { points: g }) = r.special_guide(s) else { panic!() };
+        let follow = Ruler::Polyline { points: g };
+        assert!(follow.nearest(s).1 < 1e-2);
+        // the first straight piece offset by 20 too (the same side)
+        assert!((follow.nearest(Vec2::new(100.0, -30.0)).0.y + 20.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn a_radial_curve_is_turned_onto_the_start_never_scaled() {
+        let c = Vec2::new(0.0, 0.0);
+        let pts = vec![Vec2::new(20.0, 0.0), Vec2::new(40.0, 20.0), Vec2::new(60.0, 20.0)];
+        let far = Vec2::new(60.0, 20.0).length();
+        let r = Ruler::RadialCurve { centre: c, points: pts.clone(), curve: CURVE_STRAIGHT };
+        assert_eq!(r.special_rank(), Some(3));
+        // a start twice as far as the far end: the curve turned, then its straight run-on
+        let s = Vec2::new(0.0, 2.0 * far);
+        let Some(Ruler::Polyline { points: g }) = r.special_guide(s) else { panic!() };
+        let follow = Ruler::Polyline { points: g.clone() };
+        assert!(follow.nearest(s).1 < 1e-2, "{}", follow.nearest(s).1);
+        // the turned curve keeps its distances from the centre (20, 44.7, 63.2): no scaling
+        let radii: Vec<f32> = g[1..g.len() - 1].iter().map(|p| p.distance(c)).collect();
+        for (got, want) in radii.iter().zip(pts.iter().map(|p| p.distance(c))) {
+            assert!((got - want).abs() < 1e-3, "{radii:?}");
+        }
+        // turned by angle(s) - angle(q), q on the run-on at (124.9, 20)
+        let qx = ((2.0 * far).powi(2) - 400.0).sqrt();
+        let turn = std::f32::consts::FRAC_PI_2 - 20f32.atan2(qx);
+        let first = g[1];
+        assert!((first.y.atan2(first.x) - turn).abs() < 1e-3);
+        // a start between the curve's points: the point at its radius is found between them
+        let s2 = Vec2::new(-30.0, 0.0);
+        let Some(Ruler::Polyline { points: g2 }) = r.special_guide(s2) else { panic!() };
+        assert!(Ruler::Polyline { points: g2 }.nearest(s2).1 < 1e-2);
+        assert!(r.special_guide(c).is_none());
+    }
+
+    #[test]
+    fn special_rulers_move_whole() {
+        let d = Vec2::new(5.0, -3.0);
+        let r = Ruler::RadialCurve { centre: Vec2::new(1.0, 1.0), points: vec![Vec2::ZERO, Vec2::new(4.0, 0.0)], curve: 2 };
+        assert_eq!(
+            r.moved_by(d),
+            Ruler::RadialCurve { centre: Vec2::new(6.0, -2.0), points: vec![d, Vec2::new(9.0, -3.0)], curve: 2 }
+        );
+        let c = Ruler::Concentric { centre: Vec2::ZERO, radii: Vec2::new(10.0, 5.0), angle: 0.0 };
+        assert_eq!(c.mapped(|p| p * 2.0), Ruler::Concentric { centre: Vec2::ZERO, radii: Vec2::new(20.0, 10.0), angle: 0.0 });
+        // a guide turned a quarter goes down; turned less, a straight line
+        let g = Ruler::Guide { at: Vec2::new(0.0, 40.0), across: true };
+        assert!(matches!(g.mapped(|p| Vec2::new(-p.y, p.x)), Ruler::Guide { across: false, .. }));
+        assert!(matches!(g.mapped(|p| Vec2::new(p.x - p.y * 0.5, p.y + p.x * 0.5)), Ruler::Line { .. }));
+        assert!((g.nearest(Vec2::new(70.0, 10.0)).0 - Vec2::new(70.0, 40.0)).length() < 1e-4);
     }
 }

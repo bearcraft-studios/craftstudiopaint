@@ -39,6 +39,8 @@ pub const RULER_KINDS: [&str; 8] = [
 pub const LINEAR: u8 = 0;
 pub const CURVE: u8 = 1;
 pub const FIGURE: u8 = 2;
+pub const SPECIAL: u8 = 4;
+pub const GUIDE: u8 = 5;
 pub const PERSPECTIVE: u8 = 6;
 pub const SYMMETRY: u8 = 7;
 /// The curve ruler's curves (measured list) and the figure ruler's figures, in order; the ones
@@ -49,6 +51,22 @@ pub const CURVE_SPLINE: u8 = 1;
 pub const CURVE_QUADRATIC: u8 = 2;
 pub const CURVE_BEZIER: u8 = 3;
 pub const FIGURES: [&str; 3] = ["Rectangle", "Ellipse", "Polygon"];
+/// The special ruler sub tool's kinds (the list as the interface names them; parallel line at
+/// first) and the ways its points make a curve (spline at first).
+pub const SPECIAL_KINDS: [&str; 7] =
+    ["Parallel line", "Parallel curve", "Multiple curve", "Radial line", "Radial curve", "Concentric circle", "Guide"];
+pub const SPECIAL_PARALLEL: u8 = 0;
+pub const SPECIAL_PARALLEL_CURVE: u8 = 1;
+pub const SPECIAL_MULTI_CURVE: u8 = 2;
+pub const SPECIAL_RADIAL: u8 = 3;
+pub const SPECIAL_RADIAL_CURVE: u8 = 4;
+pub const SPECIAL_CONCENTRIC: u8 = 5;
+pub const SPECIAL_GUIDE: u8 = 6;
+pub const SPECIAL_CURVES: [&str; 3] = ["Straight line", "Spline", "Quadratic Bezier"];
+/// The concentric circle's width and height rates' range when its aspect is kept (ours).
+pub const ASPECT_RATE: (f32, f32) = (0.1, 10.0);
+/// The layer the guide sub tool puts its guides on (made when there is none).
+pub const GUIDE_LAYER: &str = "Guide";
 pub const FIGURE_RECTANGLE: u8 = 0;
 pub const FIGURE_ELLIPSE: u8 = 1;
 pub const FIGURE_POLYGON: u8 = 2;
@@ -83,6 +101,11 @@ pub(crate) enum RulerMaking {
     Guide(Vec2, Vec2),
     /// The figure tool's curve: its ends dragged out, bent by the pointer until a press.
     Bend(Vec2, Vec2),
+    /// A special ruler's curve pressed out point by point (a radial curve's centre first).
+    Special {
+        centre: Option<Vec2>,
+        points: Vec<Vec2>,
+    },
 }
 
 /// What shows of a ruler being made (canvas): the points pressed so far and the line through
@@ -114,6 +137,14 @@ pub struct RulerShapes {
     pub perspective_on_layer: bool,
     /// The perspective ruler sub tool's process (see [`PERSPECTIVE_PROCESSES`]).
     pub process: u8,
+    /// The special ruler sub tool's kind (see [`SPECIAL_KINDS`]) and curve (see
+    /// [`SPECIAL_CURVES`]); a concentric circle's aspect kept (off at first) at its width and
+    /// height rates (1 : 1), and whether it is turned by the pointer once dragged out (on).
+    pub special: u8,
+    pub special_curve: u8,
+    pub keep_aspect: bool,
+    pub aspect: (f32, f32),
+    pub adjust_angle: bool,
 }
 
 impl Default for RulerShapes {
@@ -124,6 +155,11 @@ impl Default for RulerShapes {
             corners: DEFAULT_CORNERS,
             perspective_on_layer: false,
             process: PROCESS_ADD_POINT,
+            special: SPECIAL_PARALLEL,
+            special_curve: craftstudiopaint_engine::rulers::CURVE_SPLINE,
+            keep_aspect: false,
+            aspect: (1.0, 1.0),
+            adjust_angle: true,
         }
     }
 }
@@ -161,11 +197,20 @@ impl Editor {
             figure: s.figure.min(FIGURE_POLYGON),
             corners: s.corners.clamp(MIN_CORNERS, MAX_CORNERS),
             process: s.process.min(PERSPECTIVE_PROCESSES.len() as u8 - 1),
+            special: s.special.min(SPECIAL_GUIDE),
+            special_curve: s.special_curve.min(SPECIAL_CURVES.len() as u8 - 1),
+            aspect: (
+                if s.aspect.0.is_finite() { s.aspect.0.clamp(ASPECT_RATE.0, ASPECT_RATE.1) } else { 1.0 },
+                if s.aspect.1.is_finite() { s.aspect.1.clamp(ASPECT_RATE.0, ASPECT_RATE.1) } else { 1.0 },
+            ),
             ..s
         };
         if s != self.ruler_shapes {
-            // a curve being made the other way is dropped
-            if s.curve != self.ruler_shapes.curve {
+            // a curve being made the other way (or another special ruler) is dropped
+            if s.curve != self.ruler_shapes.curve
+                || s.special != self.ruler_shapes.special
+                || s.special_curve != self.ruler_shapes.special_curve
+            {
                 self.ruler_making = None;
             }
             self.ruler_shapes = s;
@@ -183,8 +228,9 @@ impl Editor {
     /// As [`Editor::ruler_begin`], for the ruler tool (`figure` none) or figure sub tool `figure`
     /// (what it makes is laid as a stroke).
     pub(super) fn ruler_begin_as(&mut self, at: Vec2, kind: u8, figure: Option<u8>) -> bool {
-        if !matches!(kind, LINEAR | CURVE | FIGURE | PERSPECTIVE | SYMMETRY)
+        if !matches!(kind, LINEAR | CURVE | FIGURE | SPECIAL | GUIDE | PERSPECTIVE | SYMMETRY)
             || self.document.layer(self.layer).is_none()
+            || (kind == SPECIAL && self.ruler_shapes.special == SPECIAL_MULTI_CURVE)
         {
             return false;
         }
@@ -231,8 +277,30 @@ impl Editor {
                 }
             }
             (CURVE, _) => self.ruler_making = Some(RulerMaking::Curve(vec![p])),
-            (FIGURE, Some(RulerMaking::Turning { ellipse, .. })) => {
-                self.ruler_add(ellipse, FIGURE);
+            (FIGURE | SPECIAL, Some(RulerMaking::Turning { ellipse, .. })) => {
+                self.ruler_add(ellipse, kind);
+            }
+            // a special ruler's curve: a radial curve's centre, then its points; a double press
+            // on the last point ends it
+            (SPECIAL, Some(RulerMaking::Special { centre, mut points }))
+                if matches!(self.ruler_shapes.special, SPECIAL_PARALLEL_CURVE | SPECIAL_RADIAL_CURVE) =>
+            {
+                let last = points.last().copied().or(centre);
+                let on_last = last.is_some_and(|q| m.apply(q).distance(at) <= reach) && !points.is_empty();
+                if on_last && self.prefs.double_press_shape && points.len() >= 2 {
+                    self.special_curve_done(centre, points);
+                } else {
+                    if !on_last {
+                        points.push(p);
+                    }
+                    self.ruler_making = Some(RulerMaking::Special { centre, points });
+                }
+            }
+            (SPECIAL, _) if self.ruler_shapes.special == SPECIAL_PARALLEL_CURVE => {
+                self.ruler_making = Some(RulerMaking::Special { centre: None, points: vec![p] });
+            }
+            (SPECIAL, _) if self.ruler_shapes.special == SPECIAL_RADIAL_CURVE => {
+                self.ruler_making = Some(RulerMaking::Special { centre: Some(p), points: Vec::new() });
             }
             (PERSPECTIVE, Some(g @ RulerMaking::Guide(..))) => {
                 self.ruler_making = Some(g);
@@ -277,8 +345,99 @@ impl Editor {
         }
     }
 
+    /// A special ruler's curve pressed out is done: kept with two points or more (a parallel
+    /// curve, or a radial curve about `centre`).
+    fn special_curve_done(&mut self, centre: Option<Vec2>, points: Vec<Vec2>) -> bool {
+        if points.len() < 2 {
+            return false;
+        }
+        let curve = self.ruler_shapes.special_curve;
+        let r = match centre {
+            Some(centre) => Ruler::RadialCurve { centre, points, curve },
+            None => Ruler::ParallelCurve { points, curve },
+        };
+        self.ruler_add(r, SPECIAL)
+    }
+
+    /// The concentric circle special ruler dragged out from its middle `from` to `to`: its half
+    /// widths the drag's across and down (with the aspect kept, the width and height rates scaled
+    /// to cover the drag), upright.
+    fn concentric_in(&self, from: Vec2, to: Vec2) -> Ruler {
+        let s = self.ruler_shapes;
+        let (dx, dy) = ((to.x - from.x).abs(), (to.y - from.y).abs());
+        let radii = if s.keep_aspect {
+            let (w, h) = s.aspect;
+            let k = (dx / w).max(dy / h);
+            Vec2::new(w * k, h * k)
+        } else {
+            Vec2::new(dx, dy)
+        };
+        Ruler::Concentric { centre: from, radii, angle: 0.0 }
+    }
+
+    /// The special ruler (or the guide sub tool's guide) a drag from `d.from` to `d.to` makes,
+    /// laid as one step (a concentric circle first turned by the pointer when Adjust angle after
+    /// fixed is on; a radial line wants only a press).
+    fn special_end(&mut self, d: RulerDrag) -> bool {
+        let kind = if d.kind == GUIDE { SPECIAL_GUIDE } else { self.ruler_shapes.special };
+        let moved = d.from.distance(d.to) >= 1.0;
+        let r = match kind {
+            SPECIAL_RADIAL => Ruler::Radial { centre: d.from },
+            _ if !moved => return false,
+            SPECIAL_PARALLEL => Ruler::Parallel { a: d.from, b: d.to },
+            SPECIAL_GUIDE => {
+                let v = d.to - d.from;
+                Ruler::Guide { at: d.to, across: v.x.abs() >= v.y.abs() }
+            }
+            SPECIAL_CONCENTRIC => {
+                let r = self.concentric_in(d.from, d.to);
+                if self.ruler_shapes.adjust_angle {
+                    let v = d.to - d.from;
+                    self.ruler_making = Some(RulerMaking::Turning { ellipse: r, from_angle: v.y.atan2(v.x) });
+                    return false;
+                }
+                r
+            }
+            _ => return false,
+        };
+        if d.kind == GUIDE {
+            return self.guide_add(r);
+        }
+        self.ruler_add(r, SPECIAL)
+    }
+
+    /// The guide sub tool's guide goes on the layer named [`GUIDE_LAYER`] (a new one right above
+    /// the paper when there is none; the chosen layer stays chosen), one step "Guide".
+    fn guide_add(&mut self, r: Ruler) -> bool {
+        let before = self.snapshot();
+        let found = self.document.all().iter().find(|l| l.name == GUIDE_LAYER).map(|l| l.id);
+        let id = match found {
+            Some(id) => id,
+            None => {
+                let id = self.document.add_layer_at_bottom();
+                if let Some(l) = self.document.layer_mut(id) {
+                    l.name = GUIDE_LAYER.to_owned();
+                }
+                id
+            }
+        };
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        l.rulers.push(r);
+        self.history.record(before, "Guide".to_owned());
+        self.edits += 1;
+        self.changed();
+        true
+    }
+
     /// A curve ruler being made is done (Enter): kept when it has two points or more.
     pub fn ruler_curve_done(&mut self) -> bool {
+        if let Some(RulerMaking::Special { centre, points }) = self.ruler_making.clone() {
+            if points.len() < 2 {
+                return false;
+            }
+            self.ruler_making = None;
+            return self.special_curve_done(centre, points);
+        }
         match self.ruler_making.take() {
             Some(RulerMaking::Curve(points)) if points.len() >= 2 => {
                 let r = self.curve_of(points);
@@ -305,7 +464,10 @@ impl Editor {
         match (&mut self.ruler_making, p) {
             (
                 Some(RulerMaking::Turning {
-                    ellipse: Ruler::Ellipse { centre, angle, .. } | Ruler::Polygon { centre, angle, .. },
+                    ellipse:
+                        Ruler::Ellipse { centre, angle, .. }
+                        | Ruler::Polygon { centre, angle, .. }
+                        | Ruler::Concentric { centre, angle, .. },
                     from_angle,
                 }),
                 Some(p),
@@ -316,7 +478,15 @@ impl Editor {
                 }
                 self.mark_changed();
             }
-            (Some(RulerMaking::Curve(_) | RulerMaking::Bezier { .. } | RulerMaking::Bend(..)), _) => {
+            (
+                Some(
+                    RulerMaking::Curve(_)
+                    | RulerMaking::Bezier { .. }
+                    | RulerMaking::Bend(..)
+                    | RulerMaking::Special { .. },
+                ),
+                _,
+            ) => {
                 self.mark_changed()
             }
             _ => {}
@@ -467,6 +637,10 @@ impl Editor {
         if let Some(d) = self.ruler_drag.filter(|d| d.kind == PERSPECTIVE) {
             return Some(RulerSketch::Guide { a: d.from, b: d.to });
         }
+        if let Some(d) = self.ruler_drag.filter(|d| d.kind == SPECIAL && self.ruler_shapes.special == SPECIAL_CONCENTRIC) {
+            let e = self.concentric_in(d.from, d.to);
+            return Some(RulerSketch::Ellipse { centre: d.from, path: e.path() });
+        }
         // the figure tool's line being dragged out
         if let Some(d) = self.ruler_drag.filter(|d| d.kind == LINEAR && self.figure.is_some()) {
             return Some(RulerSketch::Curve { points: Vec::new(), path: vec![d.from, d.to] });
@@ -490,6 +664,14 @@ impl Editor {
                 Some(RulerSketch::Ellipse { centre: ellipse.ends().0, path: ellipse.path() })
             }
             Some(RulerMaking::Guide(a, b)) => Some(RulerSketch::Guide { a: *a, b: *b }),
+            Some(RulerMaking::Special { centre, points }) => {
+                let mut through = points.clone();
+                through.extend(self.hover.filter(|_| !points.is_empty()));
+                let curve = self.ruler_shapes.special_curve;
+                let path = craftstudiopaint_engine::rulers::special_curve_path(&through, curve);
+                let path = if through.len() >= 2 { path } else { Vec::new() };
+                Some(RulerSketch::Curve { points: centre.iter().chain(points.iter()).copied().collect(), path })
+            }
             Some(RulerMaking::Bend(a, b)) => {
                 let c = self.hover.unwrap_or((*a + *b) * 0.5);
                 let path = Ruler::Quadratic { points: vec![*a, c, *b] }.path();
@@ -533,6 +715,9 @@ impl Editor {
         }
         let Some(d) = self.ruler_drag.take() else { return false };
         self.mark_changed();
+        if matches!(d.kind, SPECIAL | GUIDE) {
+            return self.special_end(d);
+        }
         if d.from.distance(d.to) < 1.0 {
             return false;
         }
@@ -592,11 +777,29 @@ impl Editor {
         self.ruler_add(ruler, d.kind)
     }
 
-    /// The rulers to show (canvas): the chosen layer's, and the one being dragged out.
+    /// The rulers to show (canvas): the chosen layer's, every layer's guides, and the one being
+    /// dragged out.
     pub fn rulers_shown(&self) -> Vec<Ruler> {
         let mut out = self.document.layer(self.layer).map_or(Vec::new(), |l| l.rulers.clone());
+        for l in self.document.all() {
+            if l.id != self.layer {
+                out.extend(l.rulers.iter().filter(|r| matches!(r, Ruler::Guide { .. })).cloned());
+            }
+        }
         if let Some(d) = self.ruler_drag {
             match d.kind {
+                SPECIAL | GUIDE => {
+                    let kind = if d.kind == GUIDE { SPECIAL_GUIDE } else { self.ruler_shapes.special };
+                    let v = d.to - d.from;
+                    match kind {
+                        SPECIAL_PARALLEL if v.length() >= 1.0 => out.push(Ruler::Parallel { a: d.from, b: d.to }),
+                        SPECIAL_GUIDE if v.length() >= 1.0 => {
+                            out.push(Ruler::Guide { at: d.to, across: v.x.abs() >= v.y.abs() })
+                        }
+                        SPECIAL_RADIAL => out.push(Ruler::Radial { centre: d.from }),
+                        _ => {}
+                    }
+                }
                 SYMMETRY => {
                     out.push(Ruler::Symmetry { a: d.from, b: d.to, lines: self.ruler_lines, mirror: self.ruler_mirror })
                 }
@@ -628,6 +831,54 @@ impl Editor {
             .filter(|(d, _)| *d <= reach)
             .min_by(|x, y| x.0.total_cmp(&y.0))
             .map(|(_, r)| r)
+    }
+
+    /// Whether strokes snap to guides and special rulers (View › Snap › Snap to special rulers,
+    /// on at first).
+    pub fn snap_special(&self) -> bool {
+        self.snap_special
+    }
+
+    pub fn set_snap_special(&mut self, on: bool) {
+        self.snap_special = on;
+        self.mark_changed();
+    }
+
+    /// The guide (on any layer) a stroke starting at screen point `at` keeps to: the nearest within
+    /// the snapping reach, as it shows on the screen; when snapping to special rulers is on.
+    pub(super) fn guide_for(&self, at: Vec2) -> Option<Ruler> {
+        if !self.snap_special {
+            return None;
+        }
+        let m = self.to_screen();
+        let reach = SNAP_REACH * self.viewport.density.max(0.1);
+        self.document
+            .all()
+            .iter()
+            .flat_map(|l| l.rulers.iter())
+            .filter(|r| matches!(r, Ruler::Guide { .. }))
+            .map(|r| {
+                let on_screen = r.mapped(|p| m.apply(p));
+                (on_screen.nearest(at).1, on_screen)
+            })
+            .filter(|(d, _)| *d <= reach)
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, r)| r)
+    }
+
+    /// The line (or curve) a stroke starting at screen point `at` follows on the chosen layer's
+    /// special rulers, on the screen: the first of them in the order parallel line, parallel
+    /// curve, radial line, radial curve, concentric circle takes it, however far it starts; when
+    /// snapping to special rulers is on.
+    pub(super) fn special_for(&self, at: Vec2) -> Option<Ruler> {
+        if !self.snap_special {
+            return None;
+        }
+        let m = self.to_screen();
+        let rulers = &self.document.layer(self.layer)?.rulers;
+        (0..5).find_map(|rank| {
+            rulers.iter().find(|r| r.special_rank() == Some(rank))?.mapped(|p| m.apply(p)).special_guide(at)
+        })
     }
 
     /// The chosen layer's perspective ruler as it shows on the screen (every stroke on its layer
@@ -1013,5 +1264,181 @@ mod tests {
         let only = e.to_screen().apply(vp);
         e.ruler_begin(only, PERSPECTIVE);
         assert!(persp(&e).is_none());
+    }
+
+    fn special_kind(e: &mut Editor, kind: u8) {
+        let s = e.ruler_shapes();
+        e.set_ruler_shapes(RulerShapes { special: kind, ..s });
+    }
+
+    fn drag(e: &mut Editor, kind: u8, a: (f32, f32), b: (f32, f32)) -> bool {
+        assert!(e.ruler_begin(Vec2::new(a.0, a.1), kind));
+        e.ruler_to(Vec2::new(b.0, b.1));
+        e.ruler_end()
+    }
+
+    /// Whether the chosen layer has paint within 3 px of screen point (x, y).
+    fn painted(e: &Editor, x: f32, y: f32) -> bool {
+        let px = &e.document().layer(e.layer()).unwrap().pixels;
+        let p = canvas(e, x, y);
+        (-3i32..=3).any(|dy| (-3i32..=3).any(|dx| px.pixel((p.x as i32 + dx) as u32, (p.y as i32 + dy) as u32)[3] > 0))
+    }
+
+    #[test]
+    fn the_special_ruler_starts_as_a_parallel_line_with_a_spline_curve() {
+        let mut e = editor();
+        let s = e.ruler_shapes();
+        assert_eq!((s.special, s.special_curve, s.keep_aspect, s.aspect, s.adjust_angle), (0, 1, false, (1.0, 1.0), true));
+        let rows = crate::panels::ruler_rows(&e, SPECIAL);
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Special ruler", "Curve", "Keep aspect ratio", "W", "H", "Adjust angle after fixed", "Snap angle", "Create at editing layer"]
+        );
+        // a parallel line takes no curve; a parallel curve does; the aspect only for a circle
+        assert!(!rows[1].enabled && !rows[2].enabled);
+        special_kind(&mut e, SPECIAL_PARALLEL_CURVE);
+        assert!(crate::panels::ruler_rows(&e, SPECIAL)[1].enabled);
+        special_kind(&mut e, SPECIAL_CONCENTRIC);
+        assert!(crate::panels::set_property(&mut e, crate::panels::ruler_item::KEEP_ASPECT, 1.0));
+        assert!(crate::panels::set_property(&mut e, crate::panels::ruler_item::ASPECT_H, 0.5));
+        assert_eq!(e.ruler_shapes().aspect, (1.0, 0.5));
+        assert!(crate::panels::set_property(&mut e, crate::panels::ruler_item::ASPECT_W, 50.0));
+        assert_eq!(e.ruler_shapes().aspect.0, ASPECT_RATE.1);
+        // the guide sub tool shows nothing; the multiple curve isn't built
+        assert!(crate::panels::ruler_rows(&e, GUIDE).is_empty());
+        special_kind(&mut e, SPECIAL_MULTI_CURVE);
+        assert!(!e.ruler_begin(Vec2::new(10.0, 10.0), SPECIAL));
+    }
+
+    #[test]
+    fn a_parallel_line_ruler_takes_every_stroke_at_its_angle() {
+        let mut e = editor();
+        // dragged at 30° (down the screen to the right)
+        assert!(drag(&mut e, SPECIAL, (100.0, 100.0), (186.6, 150.0)));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Special ruler"));
+        assert!(matches!(e.rulers_shown().last(), Some(Ruler::Parallel { .. })));
+        // a stroke far from it runs at 30° from its own start
+        stroke(&mut e, &[(50.0, 150.0), (100.0, 140.0), (150.0, 150.0), (200.0, 160.0)]);
+        assert!(painted(&e, 125.0, 193.3));
+        assert!(!painted(&e, 150.0, 150.0));
+        // with Snap to special rulers off, strokes go free
+        e.set_snap_special(false);
+        stroke(&mut e, &[(250.0, 50.0), (300.0, 50.0)]);
+        assert!(painted(&e, 280.0, 50.0));
+        e.set_snap_special(true);
+        // a straight ruler near the start comes first
+        assert!(drag(&mut e, LINEAR, (200.0, 250.0), (380.0, 250.0)));
+        stroke(&mut e, &[(220.0, 240.0), (300.0, 230.0)]);
+        assert!(painted(&e, 280.0, 250.0) && !painted(&e, 300.0, 230.0));
+    }
+
+    #[test]
+    fn a_radial_line_ruler_is_one_press_and_strokes_run_through_its_centre() {
+        let mut e = editor();
+        special_kind(&mut e, SPECIAL_RADIAL);
+        // a press without a drag makes it
+        assert!(drag(&mut e, SPECIAL, (200.0, 150.0), (200.0, 150.0)));
+        assert!(matches!(e.rulers_shown().last(), Some(Ruler::Radial { .. })));
+        stroke(&mut e, &[(300.0, 150.0), (350.0, 130.0), (380.0, 160.0)]);
+        assert!(painted(&e, 360.0, 150.0));
+        assert!(!painted(&e, 350.0, 130.0));
+    }
+
+    #[test]
+    fn a_concentric_ruler_is_dragged_from_its_middle_then_turned() {
+        let mut e = editor();
+        special_kind(&mut e, SPECIAL_CONCENTRIC);
+        let s = e.ruler_shapes();
+        e.set_ruler_shapes(RulerShapes { adjust_angle: false, ..s });
+        assert!(drag(&mut e, SPECIAL, (200.0, 150.0), (250.0, 175.0)));
+        let Some(Ruler::Concentric { radii, angle, .. }) = e.rulers_shown().last().cloned() else { panic!() };
+        let want = canvas(&e, 250.0, 175.0) - canvas(&e, 200.0, 150.0);
+        assert!(radii.distance(want) < 0.1 && angle == 0.0, "{radii:?} {want:?}");
+        // a stroke from twice as far follows the ellipse twice the size
+        stroke(&mut e, &[(300.0, 150.0), (295.0, 185.0), (255.0, 205.0)]);
+        assert!(painted(&e, 286.6, 175.0) && painted(&e, 250.0, 193.3));
+        assert!(!painted(&e, 295.0, 185.0));
+        // Adjust angle after fixed (on at first): let go, it turns with the pointer until a press
+        e.set_ruler_shapes(RulerShapes { adjust_angle: true, ..s });
+        e.undo();
+        e.undo();
+        assert!(!drag(&mut e, SPECIAL, (200.0, 150.0), (250.0, 150.0)));
+        assert!(e.ruler_making());
+        e.hover_at(Some(Vec2::new(200.0, 200.0)));
+        press(&mut e, SPECIAL, 200.0, 200.0);
+        let Some(Ruler::Concentric { angle, .. }) = e.rulers_shown().last().cloned() else { panic!() };
+        assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{angle}");
+        // with the aspect kept, the rates scaled to cover the drag
+        e.set_ruler_shapes(RulerShapes { adjust_angle: false, keep_aspect: true, aspect: (2.0, 1.0), ..s });
+        assert!(drag(&mut e, SPECIAL, (100.0, 100.0), (110.0, 140.0)));
+        let Some(Ruler::Concentric { radii, .. }) = e.rulers_shown().last().cloned() else { panic!() };
+        let down = canvas(&e, 110.0, 140.0).y - canvas(&e, 100.0, 100.0).y;
+        assert!((radii.x / radii.y - 2.0).abs() < 1e-3 && (radii.y - down).abs() < 0.1, "{radii:?}");
+    }
+
+    #[test]
+    fn a_parallel_curve_is_pressed_out_and_strokes_follow_it_offset() {
+        let mut e = editor();
+        special_kind(&mut e, SPECIAL_PARALLEL_CURVE);
+        let s = e.ruler_shapes();
+        e.set_ruler_shapes(RulerShapes { special_curve: 0, ..s });
+        press(&mut e, SPECIAL, 50.0, 100.0);
+        press(&mut e, SPECIAL, 150.0, 100.0);
+        press(&mut e, SPECIAL, 150.0, 250.0);
+        assert!(e.ruler_making() && e.rulers_shown().is_empty());
+        assert!(matches!(e.ruler_sketch(), Some(RulerSketch::Curve { points, .. }) if points.len() == 3));
+        // a double press on the last point ends it
+        press(&mut e, SPECIAL, 150.0, 250.0);
+        assert!(!e.ruler_making());
+        assert!(matches!(e.rulers_shown().last(), Some(Ruler::ParallelCurve { points, curve: 0 }) if points.len() == 3));
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Special ruler"));
+        // 30 px outside: along y 70, round the corner, down x 180
+        stroke(&mut e, &[(100.0, 70.0), (140.0, 65.0), (175.0, 80.0), (185.0, 150.0)]);
+        assert!(painted(&e, 120.0, 70.0) && painted(&e, 171.2, 78.8) && painted(&e, 180.0, 130.0));
+    }
+
+    #[test]
+    fn a_radial_curve_takes_its_centre_then_its_points() {
+        let mut e = editor();
+        special_kind(&mut e, SPECIAL_RADIAL_CURVE);
+        press(&mut e, SPECIAL, 200.0, 150.0);
+        press(&mut e, SPECIAL, 250.0, 150.0);
+        press(&mut e, SPECIAL, 300.0, 170.0);
+        assert!(matches!(e.ruler_sketch(), Some(RulerSketch::Curve { points, .. }) if points.len() == 3));
+        // Enter ends it too
+        assert!(e.ruler_curve_done());
+        let Some(Ruler::RadialCurve { centre, points, curve: 1 }) = e.rulers_shown().last().cloned() else { panic!() };
+        assert!(centre.distance(canvas(&e, 200.0, 150.0)) < 1e-3 && points.len() == 2);
+        // a stroke starting on the curve's own start follows the curve itself
+        stroke(&mut e, &[(250.0, 150.0), (280.0, 150.0), (300.0, 175.0)]);
+        assert!(painted(&e, 300.0, 170.0));
+    }
+
+    #[test]
+    fn the_guide_sub_tool_lays_guides_on_a_guide_layer_strokes_on_any_layer_keep_to() {
+        let mut e = editor();
+        let chosen = e.layer();
+        // a drag mostly across makes a guide across through where it was let go
+        assert!(drag(&mut e, GUIDE, (50.0, 120.0), (150.0, 125.0)));
+        assert_eq!(e.layer(), chosen);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Guide"));
+        let guide_layers: Vec<_> = e.document().all().iter().filter(|l| l.name == GUIDE_LAYER).map(|l| l.id).collect();
+        assert_eq!(guide_layers.len(), 1);
+        assert!(matches!(e.rulers_shown().last(), Some(Ruler::Guide { across: true, .. })));
+        // a second goes on the same layer, down this time
+        assert!(drag(&mut e, GUIDE, (300.0, 50.0), (305.0, 150.0)));
+        assert_eq!(e.document().all().iter().filter(|l| l.name == GUIDE_LAYER).count(), 1);
+        assert!(matches!(e.rulers_shown().last(), Some(Ruler::Guide { across: false, .. })));
+        // a stroke started 10 px off keeps to it; one started far from it goes free
+        stroke(&mut e, &[(100.0, 115.0), (200.0, 105.0)]);
+        assert!(painted(&e, 150.0, 125.0) && !painted(&e, 200.0, 105.0));
+        stroke(&mut e, &[(100.0, 250.0), (200.0, 240.0)]);
+        assert!(painted(&e, 190.0, 241.0));
+        // the special ruler's own guide kind goes on the chosen layer
+        special_kind(&mut e, SPECIAL_GUIDE);
+        assert!(drag(&mut e, SPECIAL, (10.0, 10.0), (12.0, 90.0)));
+        let l = e.document().layer(chosen).unwrap();
+        assert!(matches!(l.rulers.last(), Some(Ruler::Guide { across: false, .. })));
     }
 }

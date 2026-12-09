@@ -277,6 +277,8 @@ pub enum Action {
     ColourSetsRename,
     /// View › Snap › Snap to rulers on or off.
     SnapRulers,
+    /// View › Snap › Snap to special rulers on or off.
+    SnapSpecial,
     /// View › Snap › Snap to grid on or off.
     SnapGrid,
     /// View › Grid: the document's grid shown or hidden.

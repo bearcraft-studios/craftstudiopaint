@@ -1285,7 +1285,13 @@ pub mod ruler_item {
     pub const PERSPECTIVE_LAYER: u32 = 9214;
     pub const CHANGE_TYPE: u32 = 9215;
     pub const FISHEYE: u32 = 9216;
-    pub const LAST: u32 = 9216;
+    pub const SPECIAL: u32 = 9217;
+    pub const SPECIAL_CURVE: u32 = 9218;
+    pub const KEEP_ASPECT: u32 = 9219;
+    pub const ASPECT_W: u32 = 9220;
+    pub const ASPECT_H: u32 = 9221;
+    pub const SPECIAL_ADJUST: u32 = 9222;
+    pub const LAST: u32 = 9222;
 }
 
 /// The ruler tool's sub tool `kind`'s rows (measured): the symmetry ruler's number of lines and
@@ -1366,6 +1372,42 @@ pub fn ruler_rows(e: &Editor, kind: u8) -> Vec<PropertyRow> {
                 Control::Toggle { on: e.ruler_shapes().perspective_on_layer },
             ),
         ],
+        // the special ruler's rows in their stored order, each greyed where its kind takes none
+        4 => {
+            use crate::editor::rulers::{
+                ASPECT_RATE, SPECIAL_CONCENTRIC, SPECIAL_CURVES, SPECIAL_KINDS, SPECIAL_MULTI_CURVE, SPECIAL_PARALLEL_CURVE,
+                SPECIAL_RADIAL_CURVE,
+            };
+            let s = e.ruler_shapes();
+            let curved = matches!(s.special, SPECIAL_PARALLEL_CURVE | SPECIAL_MULTI_CURVE | SPECIAL_RADIAL_CURVE);
+            let circle = s.special == SPECIAL_CONCENTRIC;
+            let rate = |id: u32, name: &str, v: f32| {
+                PropertyRow::new(id, name, slider(ASPECT_RATE.0, ASPECT_RATE.1, 0.01, v, "")).greyed_if(!(circle && s.keep_aspect))
+            };
+            vec![
+                PropertyRow::new(
+                    SPECIAL,
+                    "Special ruler",
+                    Control::Choice { options: names(&SPECIAL_KINDS), selected: u32::from(s.special) },
+                ),
+                PropertyRow::new(
+                    SPECIAL_CURVE,
+                    "Curve",
+                    Control::Choice { options: names(&SPECIAL_CURVES), selected: u32::from(s.special_curve) },
+                )
+                .greyed_if(!curved),
+                PropertyRow::new(KEEP_ASPECT, "Keep aspect ratio", Control::Toggle { on: s.keep_aspect }).greyed_if(!circle),
+                rate(ASPECT_W, "W", s.aspect.0),
+                rate(ASPECT_H, "H", s.aspect.1),
+                PropertyRow::new(SPECIAL_ADJUST, "Adjust angle after fixed", Control::Toggle { on: s.adjust_angle })
+                    .greyed_if(!circle),
+                // for a parallel line or a concentric circle turned after; not built (greyed)
+                snap,
+                on_layer(true),
+            ]
+        }
+        // the guide sub tool shows no settings
+        5 => Vec::new(),
         7 => vec![
             PropertyRow::new(LINES, "Number of lines", slider(2.0, 20.0, 1.0, f32::from(lines), "")),
             // greyed (still ticked) for an odd count, which only turns (measured)
@@ -2310,6 +2352,30 @@ fn set_ruler(e: &mut Editor, id: u32, value: f32) -> bool {
         }
         ruler_item::PROCESS => {
             s.process = index;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::SPECIAL => {
+            s.special = index;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::SPECIAL_CURVE => {
+            s.special_curve = index;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::KEEP_ASPECT => {
+            s.keep_aspect = value >= 0.5;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::ASPECT_W => {
+            s.aspect.0 = value;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::ASPECT_H => {
+            s.aspect.1 = value;
+            e.set_ruler_shapes(s);
+        }
+        ruler_item::SPECIAL_ADJUST => {
+            s.adjust_angle = value >= 0.5;
             e.set_ruler_shapes(s);
         }
         _ => return false,

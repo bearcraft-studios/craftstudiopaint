@@ -154,7 +154,8 @@ struct Stroke {
     tail: IRect,
     /// The editor before the stroke.
     before: Snapshot,
-    /// The straight ruler it follows, and the symmetry ruler copying it.
+    /// The ruler (or a special ruler's line through its start) it follows, and the symmetry ruler
+    /// copying it.
     snap: Option<craftstudiopaint_engine::rulers::Ruler>,
     copies: Option<craftstudiopaint_engine::rulers::Ruler>,
     /// A perspective ruler (on the screen) and where the stroke started, until the stroke's way
@@ -301,6 +302,8 @@ pub struct Editor {
     comic_making: Option<comic::ComicMaking>,
     frame_making: Option<frames::FrameMaking>,
     snap_rulers: bool,
+    /// View › Snap › Snap to special rulers (guides and special rulers).
+    snap_special: bool,
     snap_grid: bool,
     /// View › Grid: shown or not, its size and divisions (each document its own).
     grid: grid::Grid,
@@ -392,6 +395,7 @@ impl Editor {
             comic_making: None,
             frame_making: None,
             snap_rulers: true,
+            snap_special: true,
             snap_grid: false,
             grid: grid::Grid::default(),
             ruler_lines: 2,
@@ -438,6 +442,7 @@ impl Editor {
         std::mem::swap(&mut self.comic, &mut other.comic);
         std::mem::swap(&mut self.ruler_shapes, &mut other.ruler_shapes);
         std::mem::swap(&mut self.snap_rulers, &mut other.snap_rulers);
+        std::mem::swap(&mut self.snap_special, &mut other.snap_special);
         std::mem::swap(&mut self.snap_grid, &mut other.snap_grid);
         std::mem::swap(&mut self.ruler_lines, &mut other.ruler_lines);
         std::mem::swap(&mut self.ruler_mirror, &mut other.ruler_mirror);
@@ -1656,8 +1661,9 @@ impl Editor {
         paint.select(self.selection.as_ref().map(|s| s.selection.clone()));
         let before = self.snapshot();
         let layer = self.layer;
-        // a ruler near the start takes the stroke along it; a symmetry ruler copies it
-        let snap = self.ruler_for(at);
+        // a ruler near the start takes the stroke along it (else a guide near it, else the
+        // layer's first special ruler); a symmetry ruler copies it
+        let snap = self.ruler_for(at).or_else(|| self.guide_for(at)).or_else(|| self.special_for(at));
         let copies = self.symmetry_for();
         let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at)) } else { None };
         let snap_grid = snap.is_none() && aim.is_none() && self.snap_grid && self.grid.shown;

@@ -4570,6 +4570,13 @@ fn view_snap_lists_its_measured_lines_and_ctrl_3_snaps_to_the_grid() {
     assert!(snap(&r).iter().any(|i| i.label == "Snap to grid" && i.checked));
     assert!(r.ui.key(&mut r.e, &mut r.t, "3", true, false, false));
     assert!(!r.e.snap_grid());
+    // Snap to special rulers live and on at first (measured); Ctrl+2 turns it off and on
+    assert_eq!(lines[2], ("Snap to special rulers".to_owned(), true, true));
+    assert!(r.ui.key(&mut r.e, &mut r.t, "2", true, false, false));
+    assert!(!r.e.snap_special());
+    assert!(snap(&r).iter().any(|i| i.label == "Snap to special rulers" && !i.checked));
+    assert!(r.ui.key(&mut r.e, &mut r.t, "2", true, false, false));
+    assert!(r.e.snap_special());
 }
 
 #[test]

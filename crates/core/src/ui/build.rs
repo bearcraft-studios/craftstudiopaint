@@ -2094,6 +2094,25 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                     out.line(x, y - 5.0, x, y + 5.0, RULER, 2.0);
                 }
             }
+            // a parallel line ruler and a guide: their line across the whole canvas window (ours)
+            craftstudiopaint_engine::rulers::Ruler::Parallel { .. }
+            | craftstudiopaint_engine::rulers::Ruler::Guide { .. } => {
+                let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+                let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+                let far = (canvas.w + canvas.h) * 2.0 / len;
+                out.line(pa.0 - dx * far, pa.1 - dy * far, pa.0 + dx * far, pa.1 + dy * far, RULER, 1.0);
+            }
+            // a radial line ruler: rays every 30° from its centre out past the window, a cross on
+            // the centre (ours)
+            craftstudiopaint_engine::rulers::Ruler::Radial { .. } => {
+                let far = (canvas.w + canvas.h) * 2.0;
+                for k in 0..12 {
+                    let (s, c) = (k as f32 * std::f32::consts::PI / 6.0).sin_cos();
+                    out.line(pa.0 + c * 8.0, pa.1 + s * 8.0, pa.0 + c * far, pa.1 + s * far, RULER, 1.0);
+                }
+                out.line(pa.0 - 5.0, pa.1, pa.0 + 5.0, pa.1, RULER, 1.0);
+                out.line(pa.0, pa.1 - 5.0, pa.0, pa.1 + 5.0, RULER, 1.0);
+            }
             craftstudiopaint_engine::rulers::Ruler::Symmetry { .. } => {
                 let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
                 let len = (dx * dx + dy * dy).sqrt().max(1e-3);
@@ -2108,6 +2127,14 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                         let (p, q) = (at(*p), at(*q));
                         out.line(p.0, p.1, q.0, q.1, RULER, 1.0);
                     }
+                }
+                // a radial curve's and a concentric circle's centre: a small cross (ours)
+                if let craftstudiopaint_engine::rulers::Ruler::RadialCurve { centre, .. }
+                | craftstudiopaint_engine::rulers::Ruler::Concentric { centre, .. } = &r
+                {
+                    let (x, y) = at(*centre);
+                    out.line(x - 5.0, y, x + 5.0, y, RULER, 1.0);
+                    out.line(x, y - 5.0, x, y + 5.0, RULER, 1.0);
                 }
             }
         }

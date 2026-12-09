@@ -507,6 +507,20 @@ fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
                 "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
                 "guides": guides.iter().map(|(k, g)| json!([k, g.x, g.y])).collect::<Vec<_>>(),
             }),
+            Ruler::Parallel { a, b } => json!({ "kind": "parallel", "a": [a.x, a.y], "b": [b.x, b.y] }),
+            Ruler::ParallelCurve { points, curve } => json!({
+                "kind": "parallelCurve", "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+                "curve": curve,
+            }),
+            Ruler::Radial { centre } => json!({ "kind": "radial", "a": [centre.x, centre.y] }),
+            Ruler::RadialCurve { centre, points, curve } => json!({
+                "kind": "radialCurve", "a": [centre.x, centre.y],
+                "points": points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(), "curve": curve,
+            }),
+            Ruler::Concentric { centre, radii, angle } => json!({
+                "kind": "concentric", "a": [centre.x, centre.y], "b": [radii.x, radii.y], "angle": angle,
+            }),
+            Ruler::Guide { at, across } => json!({ "kind": "guide", "a": [at.x, at.y], "across": across }),
         }).collect::<Vec<_>>(),
         "expression": match l.expression {
             Expression::Colour => json!({ "kind": "colour" }),
@@ -867,6 +881,25 @@ fn layer_from(
                 }
                 continue;
             }
+            Some(kind @ ("parallelCurve" | "radialCurve")) => {
+                let points: Vec<_> = list().filter_map(pair).collect();
+                let curve = r.get("curve").and_then(Value::as_u64).map_or(1, |c| c.min(2) as u8);
+                match (kind, point("a")) {
+                    _ if points.len() < 2 => {}
+                    ("radialCurve", Some(centre)) => l.rulers.push(Ruler::RadialCurve { centre, points, curve }),
+                    ("parallelCurve", _) => l.rulers.push(Ruler::ParallelCurve { points, curve }),
+                    _ => {}
+                }
+                continue;
+            }
+            Some("radial") => {
+                l.rulers.extend(point("a").map(|centre| Ruler::Radial { centre }));
+                continue;
+            }
+            Some("guide") => {
+                l.rulers.extend(point("a").map(|at| Ruler::Guide { at, across: b(r, "across", true) }));
+                continue;
+            }
             _ => {}
         }
         let (Some(a), Some(bb)) = (point("a"), point("b")) else { continue };
@@ -887,6 +920,12 @@ fn layer_from(
                     ) as u8
                 }),
                 rect: b(r, "rect", false),
+            },
+            Some("parallel") => Ruler::Parallel { a, b: bb },
+            Some("concentric") => Ruler::Concentric {
+                centre: a,
+                radii: craftstudiopaint_engine::geom::Vec2::new(bb.x.abs(), bb.y.abs()),
+                angle: f(r, "angle", 0.0),
             },
             Some("symmetry") => Ruler::Symmetry {
                 a,
@@ -2215,6 +2254,26 @@ mod tests {
         e.add_gradient_layer();
         e.add_text_layer("Hi");
         e
+    }
+
+    #[test]
+    fn special_rulers_and_guides_read_back_as_saved() {
+        use craftstudiopaint_engine::geom::Vec2;
+        let e = painted();
+        let rulers = vec![
+            Ruler::Parallel { a: Vec2::new(1.0, 2.0), b: Vec2::new(30.0, 4.0) },
+            Ruler::ParallelCurve { points: vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 5.0), Vec2::new(20.0, 0.0)], curve: 0 },
+            Ruler::Radial { centre: Vec2::new(50.0, 60.0) },
+            Ruler::RadialCurve { centre: Vec2::new(5.0, 5.0), points: vec![Vec2::new(9.0, 5.0), Vec2::new(20.0, 9.0)], curve: 2 },
+            Ruler::Concentric { centre: Vec2::new(40.0, 30.0), radii: Vec2::new(12.0, 6.0), angle: 0.5 },
+            Ruler::Guide { at: Vec2::new(0.0, 33.0), across: true },
+            Ruler::Guide { at: Vec2::new(44.0, 0.0), across: false },
+        ];
+        let id = e.layer();
+        let mut doc = e.document().clone();
+        doc.layer_mut(id).unwrap().rulers = rulers.clone();
+        let (doc, _) = read_project(&project_bytes(&doc, id)).expect("read");
+        assert_eq!(doc.layer(id).unwrap().rulers, rulers);
     }
 
     #[test]

@@ -3123,6 +3123,7 @@ impl Ui {
             }
             Action::AdvancedClose => self.advanced = None,
             Action::SnapRulers => e.set_snap_rulers(!e.snap_rulers()),
+            Action::SnapSpecial => e.set_snap_special(!e.snap_special()),
             Action::SnapGrid => e.set_snap_grid(!e.snap_grid()),
             // measured: with no display resolution set it asks first; with one, an inch of the picture
             // takes an inch of the screen
