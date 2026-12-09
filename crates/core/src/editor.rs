@@ -1794,6 +1794,11 @@ impl Editor {
         }
         let Some(mut stroke) = self.stroke.take() else { return };
         let end = stroke.engine.finish();
+        // a black-and-white layer keeps whole pixels: what the stroke covered at all is drawn solid
+        let whole = !stroke.on_mask
+            && self.document.layer(stroke.layer).is_some_and(|l| {
+                l.kind == LayerKind::Raster && matches!(l.expression, fills::Expression::Mono { .. })
+            });
         if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
             // the tail shown goes; the end lays it for good
             stroke.paint.refresh(stroke.tail);
@@ -1806,6 +1811,9 @@ impl Editor {
                 }
             }
             stroke.paint.finish(pixels);
+            if whole && let Some(was) = find_target(&stroke.before.document, stroke.layer, false) {
+                pixels.make_changes_whole(was);
+            }
             pixels.drop_clear_tiles();
         }
         if stroke.kind == LayerKind::Vector && !stroke.on_mask {
@@ -2463,5 +2471,46 @@ mod tests {
         // the fill itself takes no strokes
         assert!(e.edit_mask(false));
         assert!(!e.stroke_begin(Vec2::new(50.0, 50.0), pen(1.0)));
+    }
+
+    /// The widths (pixels) of the chosen layer's row through `y` painted at all and fully, and
+    /// whether every pixel there is whole (clear or opaque).
+    fn row_widths(e: &Editor, y: u32) -> (usize, usize, bool) {
+        let px: Vec<[u8; 4]> = (0..e.document().size().0).map(|x| pixel(e, x, y)).collect();
+        let some = px.iter().filter(|p| p[3] > 0).count();
+        let full = px.iter().filter(|p| p[3] == 255).count();
+        (some, full, px.iter().all(|p| p[3] == 0 || p[3] == 255))
+    }
+
+    #[test]
+    fn a_soft_dab_on_a_black_and_white_layer_draws_a_solid_disc_as_wide_as_its_reach() {
+        // measured: the soft airbrush's 150 px click on a Monochrome layer, a solid disc 223 px
+        // across, every pixel black, white or clear
+        let mut e = Editor::new(Document::new(300, 300, 72));
+        e.set_viewport(Viewport { width: 332.0, height: 332.0, density: 1.0, insets: [0.0; 4] });
+        e.select_tool_named("Airbrush");
+        assert_eq!(e.tools().sub_tool().name, "Soft");
+        e.tools_mut().settings_mut().size_effector = craftstudiopaint_engine::dynamics::Effector::off();
+        e.set_brush_size(150.0);
+        let click = |e: &mut Editor| {
+            let at = e.to_screen().apply(Vec2::new(150.0, 150.0));
+            e.stroke_begin(at, pen(1.0));
+            e.stroke_end();
+        };
+        click(&mut e);
+        let (soft, full, whole) = row_widths(&e, 150);
+        assert!(!whole && full < soft / 2, "a colour layer keeps the soft edge: {soft} {full}");
+        assert!(e.undo());
+        assert!(e.set_expression(fills::Expression::from_index(2)));
+        click(&mut e);
+        let (some, full, whole) = row_widths(&e, 150);
+        assert!(whole && some == full, "only whole pixels: {some} {full}");
+        assert_eq!(some, soft, "as wide as the faintest edge");
+        assert!((some as f32 - 223.0).abs() <= 6.0, "{some} px across");
+        // a second dab over the first changes nothing already whole
+        let before = e.document().layer(e.layer()).unwrap().pixels.clone();
+        click(&mut e);
+        assert_eq!(row_widths(&e, 150).0, some);
+        assert_eq!(e.document().layer(e.layer()).unwrap().pixels.pixel(150, 150), before.pixel(150, 150));
     }
 }

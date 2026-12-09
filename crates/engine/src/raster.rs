@@ -148,6 +148,51 @@ impl Raster {
         *self = Raster::new(self.width, self.height);
     }
 
+    /// Makes every pixel that changed since `before` (a picture of the same size) whole, as a
+    /// black-and-white layer keeps them: one that gained opacity turns fully opaque in its own
+    /// colour, one that lost some turns clear (measured: a soft dab on such a layer draws a solid
+    /// disc as wide as its faintest edge, every pixel black, white or clear). True when a pixel
+    /// changed.
+    pub fn make_changes_whole(&mut self, before: &Raster) -> bool {
+        if (self.width, self.height) != (before.width, before.height) {
+            return false;
+        }
+        let mut changed = false;
+        for ty in 0..self.rows {
+            for tx in 0..self.cols {
+                let now = self.tile(tx, ty);
+                let was = before.tile(tx, ty);
+                let differs = match (now, was) {
+                    (Some(a), Some(b)) => !Arc::ptr_eq(a, b) && a.px != b.px,
+                    (Some(t), None) => !t.is_clear(),
+                    _ => false,
+                };
+                if !differs {
+                    continue;
+                }
+                let old = was.map(|t| t.px.clone());
+                let Some(tile) = self.tile_mut(tx, ty) else { continue };
+                for (i, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let a0 = old.as_ref().and_then(|o| o.get(i * 4 + 3)).copied().unwrap_or(0);
+                    let a = p[3];
+                    if a > a0 && a < 255 {
+                        // its colour kept, at full opacity
+                        let k = 255.0 / f32::from(a);
+                        for c in p.iter_mut().take(3) {
+                            *c = (f32::from(*c) * k).round().min(255.0) as u8;
+                        }
+                        p[3] = 255;
+                        changed = true;
+                    } else if a < a0 && a > 0 {
+                        *p = [0; 4];
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// Lets go of tiles that are fully transparent.
     pub fn drop_clear_tiles(&mut self) {
         if self.tiles.iter().flatten().any(|t| t.is_clear()) {
@@ -276,6 +321,28 @@ mod tests {
         assert!(b.tile_version(1, 1) > v);
         assert_eq!(a.tile_version(0, 0), 0);
         assert!(a.tile_mut(2, 0).is_none());
+    }
+
+    #[test]
+    fn changed_pixels_turn_whole_and_the_rest_stay() {
+        let mut was = Raster::new(130, 70);
+        was.set_pixel(1, 1, [40, 40, 40, 128]);
+        was.set_pixel(2, 1, [100, 100, 100, 200]);
+        was.set_pixel(3, 1, [10, 10, 10, 60]);
+        let mut now = was.clone();
+        // painted on: 128 -> 192 grey; erased: 200 -> 100; untouched: 60; new in another tile: 1
+        now.set_pixel(1, 1, [96, 96, 96, 192]);
+        now.set_pixel(2, 1, [50, 50, 50, 100]);
+        now.set_pixel(100, 5, [0, 0, 0, 1]);
+        assert!(now.make_changes_whole(&was));
+        assert_eq!(now.pixel(1, 1), [128, 128, 128, 255]);
+        assert_eq!(now.pixel(2, 1), [0; 4]);
+        assert_eq!(now.pixel(3, 1), [10, 10, 10, 60]);
+        assert_eq!(now.pixel(100, 5), [0, 0, 0, 255]);
+        // nothing changed since: nothing to do
+        let again = now.clone();
+        assert!(!now.make_changes_whole(&again));
+        assert!(!now.make_changes_whole(&Raster::new(10, 10)));
     }
 
     #[test]
