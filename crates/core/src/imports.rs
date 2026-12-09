@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, MAX_SIDE, Mask, Paper};
+use craftstudiopaint_engine::gradmap::GradientMap;
 use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
@@ -324,8 +325,8 @@ struct Record {
 }
 
 /// The correction an adjustment layer's block (`key`, its `data`) stands for, where ours has one:
-/// levels, curves, invert, posterize, threshold, colour balance, hue/saturation and
-/// brightness/contrast.
+/// levels, curves, invert, posterize, threshold, colour balance, hue/saturation,
+/// brightness/contrast and gradient map.
 fn adjustment(key: &[u8], data: &[u8]) -> Option<Correction> {
     let mut d = Rd { b: data, at: 0 };
     let signed = |d: &mut Rd| d.u16().map(|v| f32::from(v as i16));
@@ -404,7 +405,67 @@ fn adjustment(key: &[u8], data: &[u8]) -> Option<Correction> {
             }
             Some(Correction::Levels(out))
         }
+        b"grdm" => {
+            // version (1, or 3 with the way it mixes), reversed, dithered, the way, the name, then
+            // the colour stops: place (0..4096), middle (%), colour space and four numbers, two
+            // spare bytes (the opacity stops and the rest dropped: ours has neither)
+            let version = d.u16()?;
+            let reversed = d.u8()? != 0;
+            d.skip(1)?;
+            let mix = if version == 3 {
+                match d.take(4)? {
+                    b"Perc" => 2,
+                    b"Lnr " => 3,
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+            let name = d.u32()? as usize;
+            d.skip(name.checked_mul(2)?)?;
+            let n = d.u16()?;
+            let mut stops = Vec::with_capacity(usize::from(n.min(256)));
+            for _ in 0..n {
+                let place = (d.u32()?.min(4096) as f32) / 4096.0;
+                d.skip(4)?;
+                let space = d.u16()?;
+                let c = [d.u16()?, d.u16()?, d.u16()?];
+                d.skip(4)?;
+                stops.push((if reversed { 1.0 - place } else { place }, psd_colour(space, c)));
+            }
+            if stops.is_empty() {
+                return None;
+            }
+            let mut map = GradientMap::new(stops);
+            map.mix = mix;
+            Some(Correction::GradientMap(map))
+        }
         _ => None,
+    }
+}
+
+/// A PSD colour (its space and first three numbers, 0..65535) as straight sRGB bytes: RGB, and
+/// HSB (hue in 1/65536ths of a turn); any other space reads as grey from its first number.
+fn psd_colour(space: u16, [a, b, c]: [u16; 3]) -> [u8; 3] {
+    let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    let unit = |v: u16| f32::from(v) / 65535.0;
+    match space {
+        0 => [a, b, c].map(|v| byte(unit(v))),
+        1 => {
+            let (h, s, v) = (unit(a) * 6.0, unit(b), unit(c));
+            let f = h.fract();
+            let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+            let rgb = match h as u32 % 6 {
+                0 => [v, t, p],
+                1 => [q, v, p],
+                2 => [p, v, t],
+                3 => [p, q, v],
+                4 => [t, p, v],
+                _ => [v, p, q],
+            };
+            rgb.map(byte)
+        }
+        _ => [byte(unit(a)); 3],
     }
 }
 
@@ -852,6 +913,27 @@ mod tests {
         assert_eq!((all.shadow, all.highlight, all.out_low, all.out_high), (10.0, 240.0, 5.0, 250.0));
         assert!((all.middle - 0.25).abs() < 1e-6 && (all.gamma() - 0.5).abs() < 1e-3);
         assert!(red.is_identity());
+        // gradient map: version 3, mixed linearly, reversed, named "Gm", red at 0 then RGB blue at
+        // a quarter and HSB green (hue a third of a turn) at the end, two opacity stops
+        let mut gm = vec![0, 3, 1, 0];
+        gm.extend_from_slice(b"Lnr ");
+        gm.extend_from_slice(&[0, 0, 0, 2, 0, b'G', 0, b'm', 0, 3]);
+        for (place, space, c) in [(0u32, 0u16, [65535u16, 0, 0]), (1024, 0, [0, 0, 65535]), (4096, 1, [21845, 65535, 65535])] {
+            gm.extend_from_slice(&place.to_be_bytes());
+            gm.extend_from_slice(&50u32.to_be_bytes());
+            gm.extend_from_slice(&space.to_be_bytes());
+            for v in [c[0], c[1], c[2], 0, 0] {
+                gm.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+        gm.extend_from_slice(&[0, 2, 0, 0, 0, 0, 0, 0, 0, 50, 0, 255, 0, 0, 16, 0, 0, 0, 0, 50, 0, 255]);
+        gm.extend_from_slice(&[0; 40]);
+        let Correction::GradientMap(m) = opened(b"grdm", &gm) else { panic!("not a gradient map") };
+        assert_eq!(m.stops, vec![(0.0, [0, 255, 0]), (0.75, [0, 0, 255]), (1.0, [255, 0, 0])]);
+        assert_eq!(m.mix, 3);
+        // HSB without saturation is grey, and other spaces read as grey from their first number
+        assert_eq!(psd_colour(1, [0, 0, 32896]), [128; 3]);
+        assert_eq!(psd_colour(8, [65535, 0, 0]), [255; 3]);
         // an ordinary layer stays a raster layer
         let (doc, _) = read_psd("plain.psd", &adjustment_psd(b"luni", &[0, 0, 0, 0])).unwrap();
         assert!(doc.layers.iter().all(|l| l.kind != LayerKind::Correction));
@@ -876,6 +958,9 @@ mod tests {
                 Curve { points: vec![(0.0, 20.0), (255.0, 200.0)] },
                 Curve::default(),
             ]),
+            Correction::GradientMap(GradientMap::new(vec![(0.0, [10, 20, 30]), (0.4, [200, 0, 90]), (1.0, [255; 3])])),
+            Correction::GradientMap(GradientMap { mix: 3, ..GradientMap::new(vec![(0.25, [0, 0, 0]), (1.0, [9, 99, 199])]) }),
+            Correction::GradientMap(GradientMap { mix: 0, ..GradientMap::default() }),
         ];
         let mut d = Document::new(16, 16, 72);
         let mut above = Some(d.layers[0].id);
@@ -896,6 +981,15 @@ mod tests {
                         // the gamma kept to hundredths as the format holds it
                         assert!((1.0 / x.gamma() - 1.0 / y.gamma()).abs() < 0.006, "{} {}", x.gamma(), y.gamma());
                     }
+                }
+                // places in 4096ths; our own perceptual mix comes back as the format's
+                (Correction::GradientMap(a), Correction::GradientMap(b)) => {
+                    assert_eq!(a.stops.len(), b.stops.len());
+                    for (x, y) in a.stops.iter().zip(&b.stops) {
+                        assert!((x.0 - y.0).abs() <= 0.5 / 4096.0 && x.1 == y.1, "{x:?} {y:?}");
+                    }
+                    assert_eq!(a.mix, if b.mix == 1 { 2 } else { b.mix });
+                    assert_eq!(a.correction, b.correction);
                 }
                 _ => assert_eq!(g, want),
             }
