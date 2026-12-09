@@ -3946,6 +3946,35 @@ fn advanced_settings_edits_the_gradient_tools_nodes_in_edit_gradient() {
 }
 
 #[test]
+fn a_press_outside_the_radial_blur_dialog_sets_its_centre() {
+    use super::adjust::AdjustKind;
+    use crate::editor::Change;
+    use craftstudiopaint_engine::filters::Filter;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.frame();
+    r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::Radial));
+    r.frame();
+    let d = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::Adjust(a)) => a.as_ref().clone(),
+        _ => panic!("no radial blur dialog"),
+    };
+    // it starts at the canvas's middle
+    assert_eq!(d(&r).centre, None);
+    let dialog = r.ui.dialog.clone().expect("open").rect_in(r.ui.area, r.ui.dialog_lift());
+    let canvas = r.e.to_screen().apply(Vec2::new(30.0, 40.0));
+    let density = r.ui.density;
+    let (x, y) = (canvas.x / density, canvas.y / density);
+    assert!(!dialog.contains(x, y), "the point is outside the dialog");
+    r.click_at(x, y);
+    let (cx, cy) = d(&r).centre.expect("a centre");
+    assert!((cx - 30.0).abs() < 1.0 && (cy - 40.0).abs() < 1.0, "{cx}, {cy}");
+    // the filter it applies smears about that point; a press on the dialog leaves it
+    assert!(matches!(d(&r).change(), Change::Filter(Filter::Radial { centre: Some(c), .. }) if c == (cx, cy)));
+    r.click_at(dialog.x + 40.0, dialog.bottom() - 6.0);
+    assert_eq!(d(&r).centre, Some((cx, cy)));
+}
+
+#[test]
 fn specified_color_takes_the_colour_settings_dialog_and_the_eyedropper() {
     use super::dialog::ColourTarget;
     use craftstudiopaint_engine::optools::NodeColour;

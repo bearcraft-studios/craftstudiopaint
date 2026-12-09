@@ -286,6 +286,9 @@ pub struct AdjustDialog {
     /// The gradient map's eyedropper on: the next press outside the dialog gives the node worked
     /// on the colour there.
     pub dropper: bool,
+    /// The radial blur's centre on the canvas (canvas pixels; the canvas's middle when none):
+    /// a press outside the dialog sets it.
+    pub centre: Option<(f32, f32)>,
 }
 
 /// The gradient tool's settings worked on in Edit gradient, and the drawing colours its nodes
@@ -343,6 +346,7 @@ impl AdjustDialog {
             sources: None,
             tool: None,
             dropper: false,
+            centre: None,
         }
     }
 
@@ -706,6 +710,7 @@ impl AdjustDialog {
                 strength: v(0),
                 direction: direction(self.options[0]),
                 smooth: self.options[1] == 1,
+                centre: self.centre,
             }),
             AdjustKind::Sharpen => Change::Filter(Filter::Sharpen),
             AdjustKind::SharpenMore => Change::Filter(Filter::SharpenMore),
@@ -941,8 +946,9 @@ impl AdjustDialog {
 
     /// Draws the dialog over `area` (everything else held), placed in it (see [`AdjustDialog::rect`]).
     pub fn draw(&self, out: &mut Out, area: R, lift: f32, th: &Theme, field: Option<FieldId>) {
-        // with the gradient map's eyedropper on, a press outside the dialog takes the colour there
-        out.hit(area, if self.dropper { Hit::PickScreen } else { Hit::Block });
+        // with the gradient map's eyedropper on, a press outside the dialog takes the colour
+        // there; the radial blur's sets its centre
+        out.hit(area, if self.dropper || self.kind == AdjustKind::Radial { Hit::PickScreen } else { Hit::Block });
         let r = self.rect(area, lift);
         out.hit(r, Hit::Block);
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);

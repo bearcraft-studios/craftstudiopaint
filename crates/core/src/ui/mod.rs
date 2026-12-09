@@ -4313,6 +4313,13 @@ impl Ui {
                             g.steps += 1;
                         }
                     }
+                    // the radial blur's centre: the canvas point pressed
+                    Some(Dialog::Adjust(a)) if a.kind == adjust::AdjustKind::Radial && !a.dropper => {
+                        if let Some(at) = e.screen_to_canvas(Vec2::new(x * d, y * d)) {
+                            a.centre = Some((at.x, at.y));
+                            preview = true;
+                        }
+                    }
                     // the gradient map's: the node worked on takes it as its own
                     Some(Dialog::Adjust(d)) => {
                         if let Some(rgb) = under {
