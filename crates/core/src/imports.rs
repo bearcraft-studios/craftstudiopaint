@@ -918,7 +918,9 @@ mod tests {
         let mut gm = vec![0, 3, 1, 0];
         gm.extend_from_slice(b"Lnr ");
         gm.extend_from_slice(&[0, 0, 0, 2, 0, b'G', 0, b'm', 0, 3]);
-        for (place, space, c) in [(0u32, 0u16, [65535u16, 0, 0]), (1024, 0, [0, 0, 65535]), (4096, 1, [21845, 65535, 65535])] {
+        for (place, space, c) in
+            [(0u32, 0u16, [65535u16, 0, 0]), (1024, 0, [0, 0, 65535]), (4096, 1, [21845, 65535, 65535])]
+        {
             gm.extend_from_slice(&place.to_be_bytes());
             gm.extend_from_slice(&50u32.to_be_bytes());
             gm.extend_from_slice(&space.to_be_bytes());
@@ -959,7 +961,10 @@ mod tests {
                 Curve::default(),
             ]),
             Correction::GradientMap(GradientMap::new(vec![(0.0, [10, 20, 30]), (0.4, [200, 0, 90]), (1.0, [255; 3])])),
-            Correction::GradientMap(GradientMap { mix: 3, ..GradientMap::new(vec![(0.25, [0, 0, 0]), (1.0, [9, 99, 199])]) }),
+            Correction::GradientMap(GradientMap {
+                mix: 3,
+                ..GradientMap::new(vec![(0.25, [0, 0, 0]), (1.0, [9, 99, 199])])
+            }),
             Correction::GradientMap(GradientMap { mix: 0, ..GradientMap::default() }),
         ];
         let mut d = Document::new(16, 16, 72);

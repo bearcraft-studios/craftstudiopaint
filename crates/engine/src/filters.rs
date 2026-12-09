@@ -127,9 +127,8 @@ impl Filter {
                 img.smear(*direction, *smooth, |_, _| (a.cos() * len, a.sin() * len))
             }
             Filter::Radial { strength, direction, smooth, centre } => {
-                let (cx, cy) = centre
-                    .filter(|(x, y)| x.is_finite() && y.is_finite())
-                    .unwrap_or((w as f32 / 2.0, h as f32 / 2.0));
+                let (cx, cy) =
+                    centre.filter(|(x, y)| x.is_finite() && y.is_finite()).unwrap_or((w as f32 / 2.0, h as f32 / 2.0));
                 let k = RADIAL_PER_STRENGTH * strength.clamp(1.0, 20.0);
                 img.smear(*direction, *smooth, |x, y| ((x - cx) * k, (y - cy) * k))
             }
@@ -738,7 +737,8 @@ mod tests {
         let d = Filter::Motion { strength: 2.0, angle: 45.0, direction: Direction::Both, smooth: false }
             .apply(&probe(), None);
         assert!(d.pixel(10, 10)[0] > 0 && d.pixel(10, 6)[0] == 0);
-        let rad = Filter::Radial { strength: 5.0, direction: Direction::Both, smooth: false, centre: None }.apply(&probe(), None);
+        let rad = Filter::Radial { strength: 5.0, direction: Direction::Both, smooth: false, centre: None }
+            .apply(&probe(), None);
         assert_ne!(rad, probe());
     }
 
@@ -750,21 +750,25 @@ mod tests {
         for x in 0..300 {
             r.set_pixel(x, 0, if x == 250 { [255; 4] } else { [0, 0, 0, 255] });
         }
-        let out = Filter::Radial { strength: 20.0, direction: Direction::Both, smooth: false, centre: None }.apply(&r, None);
+        let out =
+            Filter::Radial { strength: 20.0, direction: Direction::Both, smooth: false, centre: None }.apply(&r, None);
         let lit: Vec<u32> = (0..300).filter(|x| out.pixel(*x, 0)[0] > 0).collect();
         let (first, last) = (lit.first().copied().unwrap(), lit.last().copied().unwrap());
         assert!((233..=236).contains(&first) && (270..=274).contains(&last), "{first}..{last}");
         // strength stays within 1..20
-        let over = Filter::Radial { strength: 100.0, direction: Direction::Both, smooth: false, centre: None }.apply(&r, None);
+        let over =
+            Filter::Radial { strength: 100.0, direction: Direction::Both, smooth: false, centre: None }.apply(&r, None);
         assert_eq!(over, out);
         // a centre set at x 50: the pixel now 200 px out is reached from about 220 to 294
-        let moved = Filter::Radial { strength: 20.0, direction: Direction::Both, smooth: false, centre: Some((50.0, 0.5)) }
-            .apply(&r, None);
+        let moved =
+            Filter::Radial { strength: 20.0, direction: Direction::Both, smooth: false, centre: Some((50.0, 0.5)) }
+                .apply(&r, None);
         let lit: Vec<u32> = (0..300).filter(|x| moved.pixel(*x, 0)[0] > 0).collect();
         let (first, last) = (lit.first().copied().unwrap(), lit.last().copied().unwrap());
         assert!((217..=222).contains(&first) && (291..=297).contains(&last), "{first}..{last}");
         // the middle set as the centre draws as no centre does
-        let mid = Filter::Radial { strength: 20.0, direction: Direction::Both, smooth: false, centre: Some((150.0, 0.5)) };
+        let mid =
+            Filter::Radial { strength: 20.0, direction: Direction::Both, smooth: false, centre: Some((150.0, 0.5)) };
         assert_eq!(mid.apply(&r, None), out);
     }
 
