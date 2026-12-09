@@ -1444,8 +1444,10 @@ mod tests {
         let want = canvas(&e, 250.0, 175.0) - canvas(&e, 200.0, 150.0);
         assert!(radii.distance(want) < 0.1 && angle == 0.0, "{radii:?} {want:?}");
         // a stroke from twice as far follows the ellipse twice the size
-        dense_stroke(&mut e, &[(300.0, 150.0), (295.0, 185.0), (255.0, 205.0)]);
-        assert!(painted(&e, 286.6, 175.0) && painted(&e, 250.0, 193.3));
+        // (run on past the points looked at: a stroke's ends taper away)
+        dense_stroke(&mut e, &[(300.0, 150.0), (295.0, 185.0), (255.0, 205.0), (205.0, 212.0)]);
+        assert!(painted(&e, 286.6, 175.0), "30 deg round");
+        assert!(painted(&e, 250.0, 193.3), "60 deg round");
         assert!(!painted(&e, 295.0, 185.0));
         // Adjust angle after fixed (on at first): let go, it turns with the pointer until a press
         e.set_ruler_shapes(RulerShapes { adjust_angle: true, ..s });

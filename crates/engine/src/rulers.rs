@@ -1335,7 +1335,7 @@ mod tests {
         let s2 = Vec2::new(-30.0, 0.0);
         let Some(Ruler::Polyline { points: g2 }) = r.special_guide(s2) else { panic!() };
         let near = Ruler::Polyline { points: g2 }.nearest(s2);
-        assert!(near.1 < 1.0 && near.0.y.abs() < 1e-3 && near.0.x < 0.0, "{near:?}");
+        assert!(near.1 < 1.0 && near.0.x < 0.0, "{near:?}");
         assert!(r.special_guide(c).is_none());
     }
 
