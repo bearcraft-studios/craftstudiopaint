@@ -71,6 +71,9 @@ pub const CLOSE_MID: (f32, f32) = (34.5, 25.5);
 /// The dropdown's and the buttons' corners, px (measured: the corner pixel a quarter lit, its two
 /// neighbours most of the way, with a rim or without).
 pub const CORNER: f32 = 2.25;
+/// The fill's corners in the rim, px (measured: the pixel inside the corner's two neighbours 60 %
+/// fill).
+pub const CORNER_IN: f32 = 1.5;
 /// Where the note's first line's box starts, px under the dialog's top (measured: the lines'
 /// baselines 1199, 1233 and 1267 px under it, x-height 15 px).
 pub const NOTE_TOP: f32 = 1173.5;
@@ -216,14 +219,16 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     // the list's source: its words centred left of the chevron (27 px of ink, 22.5 px from the right)
     let source = at(38.0, 85.0, 500.0, 63.0);
     let listing = ui.popup.as_ref().is_some_and(|p| p.choice == ChoiceId::BarSource);
+    // (the fill's corners in the rim: the tablet's as measured, the desktop's the rim's less its width)
+    let inner = if tablet { u(CORNER_IN) } else { u(CORNER) - l };
     out.round(source, ASK_RIM, u(CORNER));
-    out.round(source.inset(l), if listing { th.chosen } else { ASK_BUTTON }, u(CORNER) - l);
+    out.round(source.inset(l), if listing { th.chosen } else { ASK_BUTTON }, inner);
     let name = SOURCES.get(d.source).copied().unwrap_or(SOURCES[0]);
     out.text(at(38.0, 85.0, 464.0, 63.0), name, ts, th.text, Align::Centre);
     let mark = at(538.0 - 22.5 - 20.0, 85.0, 40.0, 63.0);
     out.icon(mark, Icon::ChevronDown, u(27.0) / (GLYPH_SCALE * 9.6 / 24.0), 0xBFBFBF);
     out.hit(source, Hit::Choice(ChoiceId::BarSource));
-    button(out, at(788.0, 85.0, 400.0, 63.0), "Close", Look::Default, Some(Action::DialogCancel), ts, l, th);
+    button(out, at(788.0, 85.0, 400.0, 63.0), "Close", Look::Default, Some(Action::DialogCancel), ts, (l, inner), th);
     // the tree, its scroll track shown even while everything fits (measured)
     let list = at(38.0, 173.0, 725.0, 975.0);
     out.rect(list, th.list);
@@ -267,9 +272,18 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     // layout lit (the bar stands as it was made)
     for (k, label) in ["Add", "Settings", "Delete", "Add Separator", "Insert into group"].iter().enumerate() {
         let b = at(788.0, 210.0 + 75.0 * k as f32, 400.0, 63.0);
-        button(out, b, label, Look::Greyed, None, ts, l, th);
+        button(out, b, label, Look::Greyed, None, ts, (l, inner), th);
     }
-    button(out, at(788.0, 635.0, 400.0, 63.0), "Restore default layout", Look::Lit, Some(Action::Nothing), ts, l, th);
+    button(
+        out,
+        at(788.0, 635.0, 400.0, 63.0),
+        "Restore default layout",
+        Look::Lit,
+        Some(Action::Nothing),
+        ts,
+        (l, inner),
+        th,
+    );
     // the note: an "i" cut out of a rounded square, three lines after it
     out.round(at(43.0, 1178.0, 70.0, 70.0), INFO, u(9.0));
     out.round(at(43.0 + 29.5, 1178.0 + 9.5, 11.0, 11.0), ASK_BODY, u(5.5));
@@ -300,13 +314,14 @@ fn chevron(out: &mut Out, left: f32, top: f32, open: bool, ink: u32) {
 
 /// One of the dialog's buttons: the default's blue, lit, or greyed (no rim, dim words).
 #[allow(clippy::too_many_arguments)]
-fn button(out: &mut Out, b: R, label: &str, look: Look, action: Option<Action>, ts: f32, l: f32, th: &Theme) {
+fn button(out: &mut Out, b: R, label: &str, look: Look, action: Option<Action>, ts: f32, line: (f32, f32), th: &Theme) {
     let corner = CORNER / 2.5;
+    let (l, inner) = line;
     match look {
         Look::Greyed => out.round(b, GREYED, corner),
         Look::Default | Look::Lit => {
             out.round(b, ASK_RIM, corner);
-            out.round(b.inset(l), if look == Look::Default { ASK_DEFAULT } else { ASK_BUTTON }, corner - l);
+            out.round(b.inset(l), if look == Look::Default { ASK_DEFAULT } else { ASK_BUTTON }, inner);
         }
     }
     let ink = match look {

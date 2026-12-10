@@ -1687,6 +1687,12 @@ impl Dialog {
     pub(crate) fn size_on(&self, tablet: bool) -> (f32, f32) {
         match self {
             Dialog::NewCanvas(_) if tablet => (NEW_SIZE.0, TABLET_NEW_HEIGHT),
+            // the tablet's save question as wide as its line needs, as measured
+            Dialog::SavePrompt { name, .. } if tablet => {
+                let (left, right) = TABLET_SAVE_MARGINS;
+                let text = super::build::text_width(&prompt_text(name), TABLET_TEXT);
+                (((left + right) / 2.5 + text).max(DELETE_ASK.0 / 2.5), DELETE_ASK.1 / 2.5)
+            }
             _ => self.size(),
         }
     }
@@ -1813,7 +1819,16 @@ impl Dialog {
         out.hit(area, Hit::Block);
         let r = self.rect_on(area, lift, tablet);
         if let Dialog::SavePrompt { name, .. } = self {
-            save_prompt(out, r, name, th);
+            if tablet {
+                let buttons = [
+                    ("Do Not Save", Action::DialogDiscard, false),
+                    ("Cancel", Action::DialogCancel, false),
+                    ("Save", Action::DialogOk, true),
+                ];
+                tablet_ask(out, r, &prompt_text(name), None, &buttons, th);
+            } else {
+                save_prompt(out, r, name, th);
+            }
             return;
         }
         if let Dialog::QuitAsk { count } = self {
@@ -2591,6 +2606,16 @@ impl Dialog {
                 );
                 button(out, foot.centred(88.0, 26.0), "OK", Action::DialogOk, true);
             }
+            Dialog::Message(m) if tablet => {
+                // the tablet's words and default button as its questions' (measured: 200 x 50 px,
+                // rimmed, rounded, the default's blue)
+                let (foot, text) = body.split_bottom(28.0);
+                out.text(text, m.clone(), TABLET_TEXT, th.text, Align::Centre);
+                let ok = foot.centred(TABLET_ASK_BUTTON.0, TABLET_ASK_BUTTON.1);
+                tablet_rimmed(out, ok, ASK_RIM, ASK_DEFAULT);
+                out.text(ok, "OK", TABLET_TEXT, ASK_DEFAULT_TEXT, Align::Centre);
+                out.hit(ok, Hit::Act(Action::DialogOk));
+            }
             Dialog::Message(m) => {
                 let (foot, text) = body.split_bottom(28.0);
                 out.text(text, m.clone(), TEXT, th.text, Align::Centre);
@@ -2781,7 +2806,7 @@ fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool, yes_no:
 /// 126.5 px in; the line (ours) from 135 px in, its middle 124 px down; "Do not show again" with its
 /// 40 px box (`#676767`, rim `#979797`) 28 x 195 px in, the words 46 px after the box's left;
 /// Cancel and Delete 200 x 50 px with that rim from 329 and 554 px in, 190 px down, Delete the
-/// default (`#6879A0`, words `#DBEBF0`).
+/// default (`#6879A0`, words `#DBEBF0`); the box and the buttons with rounded corners.
 pub(crate) const DELETE_ASK: (f32, f32) = (783.0, 269.0);
 pub(crate) const DELETE_ASK_LINE: &str = "Delete the chosen layer?";
 pub(super) const ASK_FRAME: u32 = 0x383838;
@@ -2794,43 +2819,71 @@ pub(super) const ASK_BUTTON: u32 = 0x676767;
 pub(super) const ASK_RIM: u32 = 0x979797;
 pub(super) const ASK_DEFAULT: u32 = 0x6879A0;
 pub(super) const ASK_DEFAULT_TEXT: u32 = 0xDBEBF0;
+/// The tablet's questions' buttons, units (measured: 200 x 50 px, as the layer delete question's).
+pub(super) const TABLET_ASK_BUTTON: (f32, f32) = (200.0 / 2.5, 50.0 / 2.5);
 
 fn delete_layer_ask(out: &mut Out, r: R, never: bool, th: &Theme) {
+    let buttons = [("Cancel", Action::DialogCancel, false), ("Delete", Action::DialogOk, true)];
+    tablet_ask(out, r, DELETE_ASK_LINE, Some(never), &buttons, th);
+}
+
+/// The tablet app's save question (measured upright, 2.5 px a unit, on the reference's own line): the
+/// Delete question's box, as wide as its line needs (the line from 135 px in to 29 px short of the
+/// right; ours never narrower than the Delete question's); Do Not Save, Cancel and Save (the
+/// default) 200 x 50 px, 25 px apart, the last 29 px short of the right, 190 px down (the box at
+/// 320-1278 x 829-1097 with its 795 px line).
+pub(crate) const TABLET_SAVE_MARGINS: (f32, f32) = (135.0, 29.0);
+
+/// The tablet app's message box in `r` (measured on its Delete and save questions, see
+/// [`DELETE_ASK`] and [`TABLET_SAVE_MARGINS`]): the title bar with the app's name, the close mark,
+/// the question mark and `line`; with `never`, "Do not show again" and its box (ticked or not);
+/// `buttons` 200 x 50 px from the left, 25 px apart, the last 29 px short of the right, each with its
+/// action and whether it is the default (the blue one).
+fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<bool>, buttons: &[(&str, Action, bool)], th: &Theme) {
     let u = |px: f32| px / 2.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
+    let (w, h) = (r.w * 2.5, r.h * 2.5);
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, ASK_FRAME);
     // the title bold (measured: stems 4.5 px against our face's 3.3): the words twice, 1.1 px apart
     for dx in [-ASK_TITLE_BOLD / 2.0, ASK_TITLE_BOLD / 2.0] {
-        out.text(at(dx, 0.0, DELETE_ASK.0, 60.0), crate::APP_NAME, 13.6, ASK_TITLE, Align::Centre);
+        out.text(at(dx, 0.0, w, 60.0), crate::APP_NAME, 13.6, ASK_TITLE, Align::Centre);
     }
     // the close mark's ink 21 px across, its middle 24.5 px from the right and 25.5 down (measured:
     // 1156-1176 x 844-864 in the box at 408-1190 x 829)
-    let close = at(DELETE_ASK.0 - 24.5 - 30.0, 0.0, 60.0, 51.0);
+    let close = at(w - 24.5 - 30.0, 0.0, 60.0, 51.0);
     out.icon(close, super::icons::Icon::Close, u(21.0) / (super::draw::GLYPH_SCALE * CLOSE_INK), th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
-    out.rect(at(3.0, 60.0, DELETE_ASK.0 - 6.0, DELETE_ASK.1 - 63.0), ASK_BODY);
+    out.rect(at(3.0, 60.0, w - 6.0, h - 63.0), ASK_BODY);
     out.icon(at(67.5 - 37.0, 126.5 - 37.0, 74.0, 74.0), super::icons::Icon::Question, u(74.0), th.icon);
-    out.text(at(135.0, 104.0, DELETE_ASK.0 - 150.0, 40.0), DELETE_ASK_LINE, TABLET_TEXT, th.text, Align::Left);
-    let tick = at(28.0, 195.0, 40.0, 40.0);
-    out.rect(tick, ASK_RIM);
-    out.rect(tick.inset(super::layout::DEVICE_LINE), ASK_BUTTON);
-    if never {
-        out.icon(tick, super::icons::Icon::Check, u(30.0), th.text);
+    out.text(at(135.0, 104.0, w - 150.0, 40.0), line, TABLET_TEXT, th.text, Align::Left);
+    if let Some(never) = never {
+        let tick = at(28.0, 195.0, 40.0, 40.0);
+        tablet_rimmed(out, tick, ASK_RIM, ASK_BUTTON);
+        if never {
+            out.icon(tick, super::icons::Icon::Check, u(30.0), th.text);
+        }
+        out.text(at(74.0, 195.0, 250.0, 40.0), "Do not show again", TABLET_TEXT, th.text, Align::Left);
+        // the box and its words turn it (ours: the words' width as drawn)
+        out.hit(at(28.0, 190.0, 290.0, 50.0), Hit::Toggle(ToggleId::DoNotAsk));
     }
-    out.text(at(74.0, 195.0, 250.0, 40.0), "Do not show again", TABLET_TEXT, th.text, Align::Left);
-    // the box and its words turn it (ours: the words' width as drawn)
-    out.hit(at(28.0, 190.0, 290.0, 50.0), Hit::Toggle(ToggleId::DoNotAsk));
-    for (x, label, fill, ink, action) in [
-        (329.0, "Cancel", ASK_BUTTON, th.text, Action::DialogCancel),
-        (554.0, "Delete", ASK_DEFAULT, ASK_DEFAULT_TEXT, Action::DialogOk),
-    ] {
+    let (_, right) = TABLET_SAVE_MARGINS;
+    let n = buttons.len();
+    for (i, (label, action, default)) in buttons.iter().enumerate() {
+        let x = w - right - 200.0 - 225.0 * (n - 1 - i) as f32;
         let b = at(x, 190.0, 200.0, 50.0);
-        out.rect(b, ASK_RIM);
-        out.rect(b.inset(super::layout::DEVICE_LINE), fill);
-        out.text(b, label, TABLET_TEXT, ink, Align::Centre);
-        out.hit(b, Hit::Act(action));
+        let (fill, ink) = if *default { (ASK_DEFAULT, ASK_DEFAULT_TEXT) } else { (ASK_BUTTON, th.text) };
+        tablet_rimmed(out, b, ASK_RIM, fill);
+        out.text(b, *label, TABLET_TEXT, ink, Align::Centre);
+        out.hit(b, Hit::Act(*action));
     }
+}
+
+/// The tablet app's rimmed box: a one device pixel rim, both it and the fill rounded as measured
+/// ([`super::layout::TABLET_CORNER`]).
+pub(super) fn tablet_rimmed(out: &mut Out, b: R, rim: u32, fill: u32) {
+    use super::layout::{DEVICE_LINE, TABLET_CORNER, TABLET_CORNER_IN};
+    out.rimmed(b, rim, fill, DEVICE_LINE, TABLET_CORNER, TABLET_CORNER_IN);
 }
 
 /// A question with no icon (measured on Print size's, 471 x 155 px at 150 %): two lines from 18 px
@@ -3073,6 +3126,15 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         (true, true) => th.tablet_block_rim,
         (true, false) => th.tablet_rim,
     };
+    // a rimmed box: the tablet's rounded (measured), the desktop's square
+    let boxed = |out: &mut Out, b: R, fill: u32| {
+        if tablet {
+            tablet_rimmed(out, b, rim_of(fill), fill);
+        } else {
+            out.rect(b, fill);
+            out.outline(b, rim_of(fill), rim, 0.0);
+        }
+    };
     let ts = if tablet { TABLET_TEXT } else { TEXT };
     // what the dialog lacks of its measured width, in the 150 % pixels `at` takes
     let short = (NEW_SIZE.0 - r.w).max(0.0) * 1.5;
@@ -3092,21 +3154,18 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         out.text(b, text, ts, if live { th.text } else { th.text_disabled }, Align::Right);
     };
     let button = |out: &mut Out, b: R, text: &str, action: Action, chosen: bool| {
-        out.round(b, if chosen { th.default_button } else { th.field }, 2.0);
-        let edge = if tablet {
-            th.tablet_rim
-        } else if chosen {
-            th.default_button_rim
+        let fill = if chosen { th.default_button } else { th.field };
+        if tablet {
+            tablet_rimmed(out, b, th.tablet_rim, fill);
         } else {
-            th.button_rim
-        };
-        out.outline(b, edge, rim, 2.0);
+            out.round(b, fill, 2.0);
+            out.outline(b, if chosen { th.default_button_rim } else { th.button_rim }, rim, 2.0);
+        }
         out.text(b, text, ts, th.text, Align::Centre);
         out.hit(b, Hit::Act(action));
     };
     let value_box = |out: &mut Out, b: R, text: String, id: Option<FieldId>, fill: u32| {
-        out.rect(b, fill);
-        out.outline(b, rim_of(fill), rim, 0.0);
+        boxed(out, b, fill);
         if id.is_none() || field != id {
             let colour = if id.is_some() { th.text } else { th.text_disabled };
             out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, ts, colour, Align::Left);
@@ -3116,8 +3175,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
     };
     let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>, fill: u32| {
-        out.rect(b, fill);
-        out.outline(b, rim_of(fill), rim, 0.0);
+        boxed(out, b, fill);
         let colour = if id.is_some() { th.text } else { th.text_disabled };
         out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, ts, colour, Align::Centre);
         out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
@@ -3129,8 +3187,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
         // (the checks stand on the canvas block: the tablet's in its fields' grey)
         let b = at(x, cy - 11.5, 23.0, 23.0);
-        out.rect(b, block_field);
-        out.outline(b, rim_of(block_field), rim, 0.0);
+        boxed(out, b, block_field);
         if on {
             out.icon(b, Icon::Check, 12.0, if id.is_some() { th.text } else { th.text_disabled });
         }
@@ -3154,12 +3211,15 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     };
     let line = if tablet { rim } else { 0.0 };
     let strip = R::new(kind.x - line, kind.y - line, 6.0 * kind.w + chevron + 2.0 * line, kind.h + 2.0 * line);
-    out.rect(strip, th.field);
-    out.outline(strip, rim_of(th.field), rim, 0.0);
+    boxed(out, strip, th.field);
     let kinds = [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
     for (k, icon) in kinds.iter().enumerate() {
         let b = R::new(kind.x + kind.w * k as f32, kind.y, kind.w, kind.h);
-        if k == 0 {
+        if k == 0 && tablet {
+            // in the strip's rounded rim: its left corners rounded as the rim's inside (measured)
+            out.round(b, chosen, super::layout::TABLET_CORNER_IN);
+            out.rect(R::new(b.x + b.w / 2.0, b.y, b.w / 2.0, b.h), chosen);
+        } else if k == 0 {
             out.rect(b, chosen);
         }
         out.icon(b, *icon, 26.0, if k == 0 { th.text_chosen } else { th.icon_disabled });
@@ -3203,12 +3263,11 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     // the preset and the unit (not built: greyed)
     label(out, 127.0, 245.0, "Preset:", true);
     dropdown(out, preset_r, "Custom", None, th.field);
-    out.rect(save_r, th.field);
-    out.outline(save_r, rim_of(th.field), rim, 0.0);
+    boxed(out, save_r, th.field);
     out.icon(save_r, Icon::DownloadTray, 14.0, th.icon);
     // (the greyed delete button: the tablet's a flat face with no rim, measured)
     if tablet {
-        out.rect(delete_r, th.tablet_greyed);
+        out.round(delete_r, th.tablet_greyed, super::layout::TABLET_CORNER);
     } else {
         out.rect(delete_r, th.field);
         out.outline(delete_r, rim_of(th.field), rim, 0.0);
@@ -3233,8 +3292,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.text(at(31.0, 278.0, 80.0, 24.0), "Canvas", ts, th.text, Align::Left);
     rule(out, 99.0, 954.0 - short, 289.0);
     let swap = at(51.0, 315.0, 30.0, 61.0);
-    out.rect(swap, block_field);
-    out.outline(swap, rim_of(block_field), rim, 0.0);
+    boxed(out, swap, block_field);
     out.icon(swap, Icon::Swap, 16.0, th.icon);
     out.hit(swap, Hit::Act(Action::DialogSwap));
     // the tablet's block fields 63 px tall from their measured tops (see [`TABLET_NEW_FIELDS`])
@@ -3285,8 +3343,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.outline(shape, th.button_rim, rim, 0.0);
     check(out, 46.0, 552.5, n.paper, "Paper color", Some(ToggleId::DialogPaper));
     let swatch = field_at(241.0, 532.0, 173.0, 38.0, 4);
-    out.rect(swatch, block_field);
-    out.outline(swatch, rim_of(block_field), rim, 0.0);
+    boxed(out, swatch, block_field);
     if tablet {
         // measured: the white 11 px in, a one-pixel gap of the block's grey round it
         let [gap, white] = TABLET_SWATCH_IN;

@@ -81,6 +81,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | More (the buttons that didn't fit) | a wide, shallow chevron down |
 | Support | a round speech balloon's outline with a question mark in it |
 | Command bar settings | a window with a wrench over its lower right corner |
+| The mode switch (the round button) | a card, its lower right half solid, between two arrows turning round it |
 
 ## The right icon strip
 

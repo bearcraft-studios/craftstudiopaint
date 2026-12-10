@@ -161,6 +161,7 @@ pub enum Icon {
     Phone,
     BarSettings,
     Support,
+    ModeSwitch,
     TabSubView,
     MaterialPattern,
     MaterialBody,
@@ -195,7 +196,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 182] = [
+    pub const ALL: [Icon; 183] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -348,6 +349,7 @@ impl Icon {
         Icon::Phone,
         Icon::BarSettings,
         Icon::Support,
+        Icon::ModeSwitch,
         Icon::TabSubView,
         Icon::MaterialPattern,
         Icon::MaterialBody,
@@ -2254,6 +2256,29 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[14.300, 10.100, 12.600, 11.600] },
             Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[12.600, 11.600, 12.600, 12.900] },
             Prim { kind: Kind::Disc, cut: false, r: 0.850, v: &[12.600, 15.300] },
+        ],
+        Icon::ModeSwitch => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[9.600, 6.400, 14.400, 6.400] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[15.800, 7.800, 15.800, 16.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[14.400, 17.600, 9.600, 17.600] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.200, 16.200, 8.200, 7.800] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[9.600, 7.800, 1.400, 180.000, 270.000] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[14.400, 7.800, 1.400, 270.000, 360.000] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[14.400, 16.200, 1.400, 0.000, 90.000] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[9.600, 16.200, 1.400, 90.000, 180.000] },
+            Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[14.500, 8.600, 14.500, 16.300, 9.500, 16.300] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[19.600, 9.800, 19.600, 6.200] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[16.000, 6.200, 3.600, 270.000, 360.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.000, 2.600, 8.000, 2.600] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[8.000, 6.200, 3.600, 180.000, 270.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.400, 6.200, 4.400, 9.400] },
+            Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[4.400, 12.000, 2.300, 9.200, 6.500, 9.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.400, 14.200, 4.400, 17.800] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[8.000, 17.800, 3.600, 90.000, 180.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.000, 21.400, 16.000, 21.400] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[16.000, 17.800, 3.600, 0.000, 90.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[19.600, 17.800, 19.600, 14.600] },
+            Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[19.600, 12.000, 21.700, 14.800, 17.500, 14.800] },
         ],
         Icon::TabSubView => &[
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[3.000, 5.000, 21.000, 5.000] },

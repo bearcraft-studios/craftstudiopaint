@@ -84,6 +84,9 @@ const KNOB: f32 = 22.0;
 /// The mode switch button: a disc this wide, its middle this far from the left and bottom edges.
 pub const SWITCH: f32 = 50.0;
 pub const SWITCH_IN: f32 = 37.0;
+/// Its picture's size (measured in both modes: the picture's ink 77 px across and 78 down in the
+/// 125 px disc, centred; ours, a card between two turning arrows, 20 of its 24 units across).
+pub const SWITCH_ICON: f32 = 27.4;
 /// The room a new canvas leaves at each side when fitted.
 pub const FIT_MARGIN: f32 = 4.4;
 /// The brush list and colour cards: left, right and top; their heights (the most: a short window
@@ -307,11 +310,12 @@ pub fn pill(area: R) -> R {
 }
 
 /// The mode switch button at `s` (measured in both modes: a 1.2-unit #CACACA ring round a fill
-/// that reads #454545 over #4E4E4E, #3B3B3B over #2D2D2D and #7A7A7A over white: #414141 at 70 %).
+/// that reads #454545 over #4E4E4E, #3B3B3B over #2D2D2D and #7A7A7A over white: #414141 at 70 %;
+/// its picture as big as the reference's, [`SWITCH_ICON`]).
 pub fn switch_button(out: &mut Out, s: R, action: Action) {
     out.rect_a(s, SWITCH_FILL, s.h / 2.0);
     out.outline(s, SWITCH_RIM, SWITCH_RING, s.h / 2.0);
-    out.icon(s, Icon::Swap, 24.0, SWITCH_RIM);
+    out.icon(s, Icon::ModeSwitch, SWITCH_ICON, SWITCH_RIM);
     out.hit(s, Hit::Act(action));
 }
 

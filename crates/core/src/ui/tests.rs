@@ -6642,9 +6642,10 @@ fn the_tablet_apps_new_dialog_has_the_measured_heights() {
     assert!(near(y(width.y), 509.0), "{width:?}");
     // (the hits are clipped to the dialog: compare within a thousandth)
     let same = |a: &R, b: &R| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() + (a.h - b.h).abs() < 1e-3;
-    assert!(find(theme::DARK.segment, &|b| same(b, &width)).is_some(), "the block's fields #585858");
-    assert!(find(theme::DARK.field, &|b| same(b, &name)).is_some(), "the file name's box stays");
-    let (list, _) = find(theme::DARK.field, &|b| near(x(b.x), 561.7) && b.h < 30.0).expect("the timelapse list");
+    // (the fills a device pixel in from their rounded rims)
+    assert!(find(theme::DARK.segment, &|b| same(b, &width.inset(0.4))).is_some(), "the block's fields #585858");
+    assert!(find(theme::DARK.field, &|b| same(b, &name.inset(0.4))).is_some(), "the file name's box stays");
+    let (list, _) = find(theme::DARK.tablet_rim, &|b| near(x(b.x), 561.7) && b.h < 30.0).expect("the timelapse list");
     assert!(near(y(list.y), 1692.0) && near(y(list.bottom()), 1742.0), "{list:?}");
     let words = shapes.iter().find_map(|s| match s {
         Shape::Text { x, text, align, .. } if text == "Record timelapse:" => Some((*x, *align)),
@@ -6890,32 +6891,33 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
     let ok = r.rect(Hit::Act(Action::DialogOk));
     let shapes = r.frame().shapes;
     let same = |a: &R, b: &R| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() + (a.h - b.h).abs() < 1e-3;
-    let rim = |b: &R| {
-        shapes.iter().find_map(|s| match s {
-            Shape::Outline { x, y, w, h, colour, .. } if same(&R::new(*x, *y, *w, *h), b) => Some(*colour & 0xFF_FFFF),
-            _ => None,
-        })
-    };
-    assert_eq!((rim(&name), rim(&ok), rim(&width)), (Some(0x979797), Some(0x979797), Some(0x888888)));
-    let rects: Vec<(R, u32)> = shapes
+    let rects: Vec<(R, u32, f32)> = shapes
         .iter()
         .filter_map(|s| match s {
-            Shape::Rect { x, y, w, h, colour, .. } => Some((R::new(*x, *y, *w, *h), *colour & 0xFF_FFFF)),
+            Shape::Rect { x, y, w, h, colour, radius } => Some((R::new(*x, *y, *w, *h), *colour & 0xFF_FFFF, *radius)),
             _ => None,
         })
         .collect();
+    // a rim: the box rounded 2.25 px with its fill a device pixel in, rounded 1.5 px (measured)
+    let rim = |b: &R| {
+        let filled = rects.iter().any(|(f, _, r)| same(f, &b.inset(0.4)) && (r * 2.5 - 1.5).abs() < 1e-3);
+        rects.iter().find(|(f, _, r)| same(f, b) && (r * 2.5 - 2.25).abs() < 1e-3 && filled).map(|(_, c, _)| *c)
+    };
+    assert_eq!((rim(&name), rim(&ok), rim(&width)), (Some(0x979797), Some(0x979797), Some(0x888888)));
     let boxes: Vec<R> = rects
         .iter()
-        .filter(|(b, c)| *c == 0x585858 && (b.w * 2.5 - 23.0 * 2.5 / 1.5).abs() < 0.5 && (b.h - b.w).abs() < 1e-3)
-        .map(|(b, _)| *b)
+        .filter(|(b, c, _)| *c == 0x888888 && (b.w * 2.5 - 23.0 * 2.5 / 1.5).abs() < 0.5 && (b.h - b.w).abs() < 1e-3)
+        .map(|(b, _, _)| *b)
         .collect();
     assert_eq!(boxes.len(), 4, "the check boxes on the block's grey: {boxes:?}");
     assert!(boxes.iter().all(|b| rim(b) == Some(0x888888)));
-    let swatch = rects.iter().find(|(b, c)| *c == 0x585858 && (b.w - 173.0 / 1.5).abs() < 1e-3).map(|(b, _)| *b);
+    let fill = |b: &R| rects.iter().find(|(f, _, _)| same(f, &b.inset(0.4))).map(|(_, c, _)| *c);
+    assert!(boxes.iter().all(|b| fill(b) == Some(0x585858)));
+    let swatch = rects.iter().find(|(b, c, _)| *c == 0x888888 && (b.w - 173.0 / 1.5).abs() < 1e-3).map(|(b, _, _)| *b);
     let swatch = swatch.expect("the paper swatch");
     assert_eq!(rim(&swatch), Some(0x888888));
-    assert!(rects.iter().any(|(b, c)| *c == 0x3F3F3F && same(b, &swatch.inset(0.4 * 10.0))), "the gap 10 px in");
-    assert!(rects.iter().any(|(b, c)| *c == 0xFFFFFF && same(b, &swatch.inset(0.4 * 11.0))), "the white 11 px in");
+    assert!(rects.iter().any(|(b, c, _)| *c == 0x3F3F3F && same(b, &swatch.inset(0.4 * 10.0))), "the gap 10 px in");
+    assert!(rects.iter().any(|(b, c, _)| *c == 0xFFFFFF && same(b, &swatch.inset(0.4 * 11.0))), "the white 11 px in");
     let size = |words: &str| {
         shapes.iter().find_map(|s| match s {
             Shape::Text { text, size, .. } if text == words => Some(*size),
@@ -6945,16 +6947,10 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
     let spans = |b: &R| ((b.x - dialog.x) * 2.5, (b.right() - dialog.x) * 2.5, (b.y - dialog.y) * 2.5, b.h * 2.5);
     assert!(near(name.x - dialog.x, 238.0) && near(name.right() - dialog.x, 1262.0), "{:?}", spans(&name));
     assert!(near(name.y - dialog.y, 223.0) && near(name.h, 63.0), "{:?}", spans(&name));
-    let mut row: Vec<R> = shapes
+    let mut row: Vec<R> = rects
         .iter()
-        .filter_map(|s| match s {
-            Shape::Outline { x, y, w, h, colour, .. }
-                if *colour & 0xFF_FFFF == 0x979797 && near(*y - dialog.y, 373.0) =>
-            {
-                Some(R::new(*x, *y, *w, *h))
-            }
-            _ => None,
-        })
+        .filter(|(b, c, _)| *c == 0x979797 && near(b.y - dialog.y, 373.0) && rim(b).is_some())
+        .map(|(b, _, _)| *b)
         .collect();
     row.sort_by(|a, b| a.x.total_cmp(&b.x));
     let got: Vec<(f32, f32, f32, f32)> = row.iter().map(spans).collect();
@@ -6962,10 +6958,11 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
     for (b, (from, to)) in row.iter().zip([(238.0, 1086.0), (1100.0, 1162.0), (1438.0, 1563.0)]) {
         assert!(near(b.x - dialog.x, from) && near(b.right() - dialog.x, to) && near(b.h, 63.0), "{got:?}");
     }
-    let greyed = rects.iter().find(|(b, c)| *c == 0x535353 && near(b.y - dialog.y, 373.0)).map(|(b, _)| *b);
-    let greyed = greyed.expect("the greyed delete button");
+    let greyed = rects.iter().find(|(b, c, _)| *c == 0x535353 && near(b.y - dialog.y, 373.0));
+    let (greyed, _, round) = *greyed.expect("the greyed delete button");
     assert!(near(greyed.x - dialog.x, 1175.0) && near(greyed.w, 62.0) && near(greyed.h, 63.0), "{:?}", spans(&greyed));
     assert_eq!(rim(&greyed), None);
+    assert!((round * 2.5 - 2.25).abs() < 1e-3, "its face rounded as the rims: {round}");
     // the desktop's keep their rims and words
     let mut d = Rig::new(LayoutKind::Desktop);
     d.ui.dialog = Some(Dialog::new_canvas("x", None));
@@ -7184,6 +7181,188 @@ fn the_tablet_app_shows_a_sign_on_the_finger_while_its_stroke_is_refused() {
     }
 }
 
+/// The rim and the fill of a box `b` drawn as the tablet's rounded rimmed boxes: the rim rounded
+/// 2.25 px, the fill a device pixel in rounded 1.5 px.
+fn tablet_rounded(shapes: &[Shape], b: R) -> Option<(u32, u32)> {
+    let px = |u: f32| u * 2.5;
+    let same = |x: f32, y: f32, w: f32, h: f32, q: R| {
+        (x - q.x).abs() + (y - q.y).abs() + (w - q.w).abs() + (h - q.h).abs() < 1e-3
+    };
+    let find = |q: R, want: f32| {
+        shapes.iter().find_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, radius }
+                if same(*x, *y, *w, *h, q) && (px(*radius) - want).abs() < 1e-3 =>
+            {
+                Some(*colour & 0xFF_FFFF)
+            }
+            _ => None,
+        })
+    };
+    Some((find(b, 2.25)?, find(b.inset(0.4), 1.5)?))
+}
+
+#[test]
+fn the_tablet_apps_dialog_buttons_and_boxes_have_the_measured_round_corners() {
+    // measured on the tablet (2.5 px a unit): the layer delete question's Cancel, Delete and its
+    // "Do not show again" box, like every rimmed button and box of its dialogs, have rounded corners
+    // (the corner pixel a quarter lit, its two neighbours 84 %, the pixel inside them 60 % fill: the
+    // rim rounded 2.25 px, the fill a pixel in 1.5); our notice's OK as the questions' default
+    // button (200 x 50 px, #6879A0 in a #979797 rim, its words #DBEBF0); the desktop's notice keeps
+    // its own button
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    crate::layers::layer_action(&mut r.e, LayerAction::NewLayer);
+    r.click(Hit::Act(Action::Layer(LayerAction::Delete)));
+    let (cancel, ok) = (r.rect(Hit::Act(Action::DialogCancel)), r.rect(Hit::Act(Action::DialogOk)));
+    // the box 28 x 195 px into the question, Delete 554 x 190
+    let (dx, dy) = (ok.x - 554.0 / 2.5, ok.y - 190.0 / 2.5);
+    let tick = R::new(dx + 28.0 / 2.5, dy + 195.0 / 2.5, 16.0, 16.0);
+    let shapes = r.frame().shapes;
+    assert_eq!(tablet_rounded(&shapes, cancel), Some((0x979797, 0x676767)), "Cancel");
+    assert_eq!(tablet_rounded(&shapes, ok), Some((0x979797, 0x6879A0)), "Delete");
+    assert_eq!(tablet_rounded(&shapes, tick), Some((0x979797, 0x676767)), "the box");
+    // our notice
+    let mut n = Rig::tablet(1024.0, 600.8);
+    n.ui.tell(NOT_YET.to_owned());
+    let ok = n.rect(Hit::Act(Action::DialogOk));
+    assert!((px(ok.w) - 200.0).abs() < 1e-3 && (px(ok.h) - 50.0).abs() < 1e-3, "{ok:?}");
+    let shapes = n.frame().shapes;
+    assert_eq!(tablet_rounded(&shapes, ok), Some((0x979797, 0x6879A0)));
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, colour, size, .. }
+        if text == "OK" && *colour & 0xFF_FFFF == 0xDBEBF0 && (*size - dialog::TABLET_TEXT).abs() < 1e-3)));
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.tell(NOT_YET.to_owned());
+    let ok = d.rect(Hit::Act(Action::DialogOk));
+    let shapes = d.frame().shapes;
+    assert_eq!(tablet_rounded(&shapes, ok), None);
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Rect { x, y, colour, radius, .. }
+        if (x - ok.x).abs() < 1e-3 && (y - ok.y).abs() < 1e-3 && *colour & 0xFF_FFFF == theme::DARK.chosen
+            && (*radius - 2.0).abs() < 1e-3)));
+}
+
+#[test]
+fn the_tablet_apps_save_question_is_laid_out_as_its_message_boxes() {
+    // measured upright (2.5 px a unit): the Delete question's box (269 px tall, placed the same way),
+    // as wide as its line needs (the line from 135 px in to 29 px short of the right); Do Not Save,
+    // Cancel and Save (the default, #6879A0) 200 x 50 px, 25 px apart, the last 29 px short of the
+    // right, 190 px down, all rimmed with rounded corners; the desktop keeps Save first
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::save_prompt("Illustration 20261210", Pending::Close));
+    let d = r.ui.dialog.clone().expect("the question");
+    let (w, h) = d.size_on(true);
+    let text = build::text_width(&dialog::prompt_text("Illustration 20261210"), dialog::TABLET_TEXT);
+    assert!((px(h) - 269.0).abs() < 1e-3 && (px(w) - (164.0 + px(text)).max(783.0)).abs() < 1e-3, "{w} {h}");
+    let (discard, cancel, ok) = (
+        r.rect(Hit::Act(Action::DialogDiscard)),
+        r.rect(Hit::Act(Action::DialogCancel)),
+        r.rect(Hit::Act(Action::DialogOk)),
+    );
+    let at = d.rect_on(r.ui.area, r.ui.dialog_lift(), true);
+    assert!((px(at.y - r.ui.area.y) - 731.0).abs() < 1e-3, "a third of the way down, as the Delete question: {at:?}");
+    for b in [discard, cancel, ok] {
+        assert!(
+            (px(b.w) - 200.0).abs() < 1e-3 && (px(b.h) - 50.0).abs() < 1e-3 && (px(b.y - at.y) - 190.0).abs() < 1e-3,
+            "{b:?}"
+        );
+    }
+    assert!((px(at.right() - ok.right()) - 29.0).abs() < 1e-3, "{at:?} {ok:?}");
+    assert!((px(ok.x - cancel.x) - 225.0).abs() < 1e-3 && (px(cancel.x - discard.x) - 225.0).abs() < 1e-3);
+    let shapes = r.frame().shapes;
+    assert_eq!(tablet_rounded(&shapes, ok), Some((0x979797, 0x6879A0)), "Save");
+    assert_eq!(tablet_rounded(&shapes, cancel), Some((0x979797, 0x676767)), "Cancel");
+    assert_eq!(tablet_rounded(&shapes, discard), Some((0x979797, 0x676767)), "Do Not Save");
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Do not show again")));
+    // the desktop's order and look stay its own (measured there: Save, Do Not Save, Cancel)
+    let mut dk = Rig::new(LayoutKind::Desktop);
+    dk.ui.dialog = Some(Dialog::save_prompt("Illustration 20261210", Pending::Close));
+    let (discard, ok) = (dk.rect(Hit::Act(Action::DialogDiscard)), dk.rect(Hit::Act(Action::DialogOk)));
+    assert!(ok.x < discard.x);
+    assert_eq!(tablet_rounded(&dk.frame().shapes, ok), None);
+}
+
+#[test]
+fn the_tablet_apps_tool_settings_boxes_have_the_measured_round_corners() {
+    // measured on the tablet (2.5 px a unit), the Pencil's rows: the density's "+" box, the
+    // pressure buttons and the texture's list button rounded as the dialogs' boxes (2.25 px, the
+    // fill a pixel in 1.5), the list button's foot cut off a pixel above its rim's (the rounded
+    // corners' second row its last); a slider's filled part with its top corner pixels softened
+    // (#717171: 68 % of the rim, their neighbours the rim's own), its foot's the line under it, that
+    // line from 0.14 px in to 208.58 (its end pixels #7E7E7E and #696969, 86 % and 58 % lit)
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    let shapes = r.frame().shapes;
+    let rims = |w: f32, h: f32| -> Vec<(R, f32)> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect { x, y, w: rw, h: rh, colour, radius }
+                    if *colour & 0xFF_FFFF == 0x888888 && (px(*rw) - w).abs() < 1e-3 && (px(*rh) - h).abs() < 1e-3 =>
+                {
+                    Some((R::new(*x, *y, *rw, *rh), *radius))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let plus = rims(28.0, 28.0);
+    assert_eq!(plus.len(), 1, "{plus:?}");
+    assert_eq!(tablet_rounded(&shapes, plus[0].0), Some((0x888888, 0x585858)));
+    let pressure = rims(38.0, 60.0);
+    assert!(
+        !pressure.is_empty() && pressure.iter().all(|(b, _)| tablet_rounded(&shapes, *b) == Some((0x888888, 0x585858)))
+    );
+    let list = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if *colour & 0xFF_FFFF == 0x888888 && (px(*h) - 61.0).abs() < 1e-3 && px(*w) > 200.0 =>
+            {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .expect("the texture's button");
+    assert_eq!(tablet_rounded(&shapes, list), Some((0x888888, 0x585858)));
+    let clipped = shapes.iter().any(|s| {
+        matches!(s, Shape::Clip { y, h, .. }
+        if (y - list.y).abs() < 1e-3 && (px(*h) - 60.0).abs() < 1e-3)
+    });
+    assert!(clipped, "its foot cut off");
+    // every slider's filled part: its rim without corner pixels, the top ones 68 % of the rim, the
+    // fill a pixel in, the line under it softened at its ends
+    let filled: Vec<R> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if *colour & 0xFF_FFFF == 0x585858 && (px(*h) - 20.0).abs() < 1e-3 && (px(*x) - 195.0).abs() < 1e-3 =>
+            {
+                Some(R::new(*x, *y, *w, *h).inset(-0.4))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(filled.len() >= 3, "{filled:?}");
+    let rect = |q: R, argb: u32| {
+        shapes.iter().any(|s| {
+            matches!(s, Shape::Rect { x, y, w, h, colour, radius }
+            if *colour == argb && *radius == 0.0
+                && (x - q.x).abs() + (y - q.y).abs() + (w - q.w).abs() + (h - q.h).abs() < 1e-3)
+        })
+    };
+    for b in &filled {
+        assert!(rect(R::new(b.x + 0.4, b.y, b.w - 0.8, b.h), 0xFF88_8888), "{b:?}");
+        assert!(rect(R::new(b.x, b.y + 0.4, b.w, b.h - 0.8), 0xFF88_8888), "{b:?}");
+        for x in [b.x, b.right() - 0.4] {
+            assert!(rect(R::new(x, b.y, 0.4, 0.4), 0xAF88_8888), "{b:?} at {x}");
+        }
+        assert!((0xAF as f32 / 255.0 - 50.0 / 73.0).abs() < 0.003, "68 % of the way from #3F to #88");
+        assert!(rect(R::new(b.x + 0.14 / 2.5, b.bottom() - 0.4, 208.44 / 2.5, 0.4), 0xFF88_8888), "{b:?}");
+    }
+}
+
 #[test]
 fn the_tablet_apps_delete_question_is_laid_out_as_measured() {
     // measured upright (2.5 px a unit): 783 x 269 px; Cancel and Delete 200 x 50 px, 329 and 554 px
@@ -7340,15 +7519,17 @@ fn the_tablet_apps_tool_settings_rows_are_as_measured() {
     assert_eq!(gaps.get(..3), Some(&[76.0, 76.0, 144.0][..]), "{gaps:?}");
     let first = lines[0];
     let list_x = first.x - 11.0 / 2.5;
-    // the sliders: Brush Size's filled box and the line at its foot
-    let fills: Vec<R> = rects(0x585858).into_iter().filter(|b| (px(b.h) - 22.0).abs() < 1e-3).collect();
+    // the sliders: Brush Size's filled box (its fill a pixel in from its rim) and the line at its foot
+    // (its ends softened: from 0.14 px in to 208.58)
+    let fills: Vec<R> =
+        rects(0x585858).into_iter().filter(|b| (px(b.h) - 20.0).abs() < 1e-3).map(|b| b.inset(-0.4)).collect();
     let fill = *fills.iter().find(|b| b.y > first.y && b.y < lines[1].y).expect("Brush Size's slider");
     assert!((px(fill.y - first.y) - 45.0).abs() < 1e-3 && (px(fill.x - list_x) - 91.0).abs() < 1e-3, "{fill:?}");
-    assert!(rects(0x888888).iter().any(|b| (px(b.w) - 209.0).abs() < 1e-3
+    assert!(rects(0x888888).iter().any(|b| (px(b.w) - 208.44).abs() < 1e-3
         && (px(b.h) - 1.0).abs() < 1e-3
-        && (b.x - fill.x).abs() < 1e-3
+        && (px(b.x - fill.x) - 0.14).abs() < 1e-3
         && (px(b.y - fill.y) - 21.0).abs() < 1e-3));
-    let button = rects(0x585858)
+    let button = rects(0x888888)
         .into_iter()
         .find(|b| (px(b.w) - 38.0).abs() < 1e-3 && (px(b.h) - 60.0).abs() < 1e-3 && b.y > first.y && b.y < lines[1].y)
         .expect("the pressure button");
@@ -7371,13 +7552,19 @@ fn the_tablet_apps_tool_settings_rows_are_as_measured() {
         .find(|b| (px(b.w) - 13.0).abs() < 1e-3 && b.y > light.y)
         .expect("the track, though nothing scrolls");
     assert!((px(track.x) - 590.0).abs() < 1e-3 && (px(track.y - light.bottom()) - 2.0).abs() < 1e-3, "{track:?}");
-    let tex = rects(0x585858)
+    // (its rim a pixel taller than the button, cut off at the button's foot by a clip)
+    let tex = rects(0x888888)
         .into_iter()
-        .find(|b| (px(b.h) - 60.0).abs() < 1e-3 && px(b.w) > 200.0)
+        .find(|b| (px(b.h) - 61.0).abs() < 1e-3 && px(b.w) > 200.0)
         .expect("the texture's button");
     assert!((px(tex.x) - 279.0).abs() < 1e-3 && (px(tex.right()) - 518.0).abs() < 1e-3, "{tex:?}");
-    let foot_rim = rects(0x888888).into_iter().any(|b| (b.y - (tex.bottom() - 0.4)).abs() < 1e-3 && b.w > tex.w / 2.0);
-    assert!(!foot_rim, "no rim at the button's foot");
+    let cut = shapes.iter().any(|s| {
+        matches!(s, Shape::Clip { x, y, w, h }
+        if (x - tex.x).abs() < 1e-3 && (y - tex.y).abs() < 1e-3 && (w - tex.w).abs() < 1e-3
+            && (px(*h) - 60.0).abs() < 1e-3)
+    });
+    assert!(cut, "no rim at the button's foot");
+    let tex = R::new(tex.x, tex.y, tex.w, tex.h - 0.4);
     let dual = craftstudiopaint_engine::subtool::item::DUAL_TEXTURE;
     assert!(r.e.settings().dual.texture.paper.is_some(), "the Pencil has a paper");
     let trash = r.rect(Hit::PropButton(dual, 0));
@@ -7401,7 +7588,7 @@ fn the_tablet_apps_tool_settings_rows_are_as_measured() {
             .any(|s| matches!(s, Shape::Text { text, .. } if text == "Brush size" || text.starts_with("2 - ")))
     );
     assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect { colour, h, .. }
-        if *colour & 0xFF_FFFF == 0x585858 && (h * 2.5 - 22.0).abs() < 1e-3)));
+        if *colour & 0xFF_FFFF == 0x585858 && (h * 2.5 - 20.0).abs() < 1e-3)));
 }
 
 #[test]
@@ -7481,7 +7668,8 @@ fn the_tablet_apps_texture_density_plus_opens_its_scale_ratio_as_measured() {
     // down from under the box (53 px under the row's top) to the row's foot, on down the new row
     // to 39 px under its top, across 15 px
     assert!(has(121.0, 53.0, 1.0, 15.0) && has(121.0, 68.0, 1.0, 40.0) && has(121.0, 107.0, 15.0, 1.0), "{tree:?}");
-    let fill = rects(&mut r, 0x585858).into_iter().find(|q| (px(q.h) - 22.0).abs() < 1e-3 && q.y > under);
+    let fill = rects(&mut r, 0x585858).into_iter().find(|q| (px(q.h) - 20.0).abs() < 1e-3 && q.y > under);
+    let fill = fill.map(|q| q.inset(-0.4));
     assert!(fill.is_some_and(|q| (px(q.y - under) - 45.0).abs() < 1e-3), "{fill:?}");
     // its spin arrows set it
     let scale = craftstudiopaint_engine::subtool::item::DUAL_TEXTURE_SCALE;
@@ -7510,7 +7698,8 @@ fn the_tablet_apps_slider_rows_fill_whole_pixels_with_figures_and_arrows_as_meas
     // ours were); the spin arrows (the up one's ink 29-39 px down, the down one's 46-56, 19 px
     // across, fitted pixel for pixel): strokes 2.1 px wide from feet 9.25 px either side of a middle
     // 529.5 px across, 3 px from the arrows' middle 42.5 px down, to tips 12.5 px from it, each
-    // running on 0.5 px past its tip
+    // running on 0.5 px past its tip; the down one a pixel lower than the up one's mirror image (ours
+    // came 45-55 on the Legion)
     use craftstudiopaint_engine::subtool::item;
     let px = |u: f32| u * 2.5;
     let mut r = Rig::tablet(640.0, 984.8);
@@ -7526,13 +7715,14 @@ fn the_tablet_apps_slider_rows_fill_whole_pixels_with_figures_and_arrows_as_meas
     }
     r.click(Hit::Toggle(ToggleId::Plus(item::DUAL_TEXTURE_DENSITY)));
     let shapes = r.frame().shapes;
+    // (each filled part from its fill, a pixel in from its rim)
     let mut fills: Vec<R> = shapes
         .iter()
         .filter_map(|s| match s {
             Shape::Rect { x, y, w, h, colour, .. }
-                if *colour & 0xFF_FFFF == 0x585858 && (px(*h) - 22.0).abs() < 1e-3 =>
+                if *colour & 0xFF_FFFF == 0x585858 && (px(*h) - 20.0).abs() < 1e-3 =>
             {
-                Some(R::new(*x, *y, *w, *h))
+                Some(R::new(*x, *y, *w, *h).inset(-0.4))
             }
             _ => None,
         })
@@ -7547,7 +7737,7 @@ fn the_tablet_apps_slider_rows_fill_whole_pixels_with_figures_and_arrows_as_meas
         let f = r.frame().shapes.into_iter().find_map(|s| match s {
             Shape::Rect { x, y, w, h, colour, .. }
                 if colour & 0xFF_FFFF == 0x585858
-                    && (px(h) - 22.0).abs() < 1e-3
+                    && (px(h) - 20.0).abs() < 1e-3
                     && y < fills[2].y
                     && y > fills[0].y =>
             {
@@ -7596,8 +7786,9 @@ fn the_tablet_apps_slider_rows_fill_whole_pixels_with_figures_and_arrows_as_meas
     let want = [
         [520.25, 39.5, 529.5 + o, 30.0 - o],
         [529.5 - o, 30.0 - o, 538.75, 39.5],
-        [520.25, 45.5, 529.5 + o, 55.0 + o],
-        [529.5 - o, 55.0 + o, 538.75, 45.5],
+        // (the down arrow a pixel lower than the up one's mirror image: measured 702-712 in every row)
+        [520.25, 46.5, 529.5 + o, 56.0 + o],
+        [529.5 - o, 56.0 + o, 538.75, 46.5],
     ];
     assert_eq!(strokes.len(), 4, "{strokes:?}");
     for w in want {
@@ -8052,8 +8243,28 @@ fn the_tablet_apps_mode_switch_button_floats_in_studio_mode_too() {
     };
     assert!(grey(over(0x4E4E4E), 0x45), "{:06X}", over(0x4E4E4E));
     assert!(grey(over(0xFFFFFF), 0x7A) && grey(over(0x2D2D2D), 0x3B), "{:06X} {:06X}", over(0xFFFFFF), over(0x2D2D2D));
+    // its picture (measured in both modes: a card between two turning arrows, its ink 77 x 78 px,
+    // centred in the disc): ours the same idea, as big
+    let picture = |shapes: &[Shape]| {
+        shapes.iter().find_map(|sh| match sh {
+            Shape::Glyph { x, y, w, h, icon: icons::Icon::ModeSwitch, .. } => Some(R::new(*x, *y, *w, *h)),
+            _ => None,
+        })
+    };
+    let g = picture(&shapes).expect("the picture");
+    let [l, t, rr, b] = icons::ink_box(icons::Icon::ModeSwitch);
+    let k = g.w / 24.0 * 2.5;
+    assert!(
+        ((rr - l) * k - 77.0).abs() < 1.5 && ((b - t) * k - 78.0).abs() < 2.5,
+        "{} x {} px",
+        (rr - l) * k,
+        (b - t) * k
+    );
+    let mid = (g.x + (l + rr) / 2.0 * g.w / 24.0, g.y + (t + b) / 2.0 * g.h / 24.0);
+    assert!((mid.0 - (s.x + s.w / 2.0)).abs() < 0.1 && (mid.1 - (s.y + s.h / 2.0)).abs() < 0.1, "{mid:?} {s:?}");
     r.click(Hit::Act(Action::SimpleMode(true)));
     assert!(r.ui.simple);
+    assert!(picture(&r.frame().shapes).is_some(), "the same picture in Simple Mode");
 }
 
 #[test]
@@ -9295,7 +9506,8 @@ fn command_bar_settings_title_close_mark_corners_and_note_as_measured() {
     let rims = radii(0x979797);
     assert!(rims.len() == 3 && rims.iter().all(|r| (r - 2.25).abs() < 1e-3), "{rims:?}");
     let blue = radii(0x6879A0);
-    assert!(blue.len() == 1 && (blue[0] - 1.25).abs() < 1e-3, "{blue:?}");
+    // (its corners 1.5 px: the pixel inside the corner's neighbours 60 % fill, as measured)
+    assert!(blue.len() == 1 && (blue[0] - 1.5).abs() < 1e-3, "{blue:?}");
     let tops: Vec<f32> = bar_settings::NOTE
         .iter()
         .filter_map(|line| {

@@ -30,6 +30,13 @@ pub const SPLITTER: f32 = 4.0 / 3.0;
 /// left dock's columns, along its outer edge and beside the right strip, two between the left dock
 /// and the canvas window.
 pub const DEVICE_LINE: f32 = 0.4;
+/// The tablet app's rimmed boxes' corners (measured on its dialogs' buttons, fields, lists and
+/// check boxes and on Tool Settings' buttons, 2.5 px a unit: the corner pixel 27 % lit, its two
+/// neighbours 84 %, the pixel inside them 60 % fill; our corners light a pixel by how far its middle
+/// lies inside, 37 % at a 2 px radius as seen on the tablet): the rim rounded 2.25 px, the fill in it
+/// 1.5.
+pub const TABLET_CORNER: f32 = 2.25 / 2.5;
+pub const TABLET_CORNER_IN: f32 = 1.5 / 2.5;
 /// A collapsed column: an icon strip, or (with nothing to show) its header alone.
 pub const STRIP: f32 = 45.0;
 pub const COLLAPSED: f32 = 14.0;

@@ -237,6 +237,12 @@ impl Out {
         self.rect_a(r, opaque(rgb), radius);
     }
 
+    /// `fill` in a rim `line` thick, both rounded: the rim by `radius`, the fill by `inner`.
+    pub fn rimmed(&mut self, r: R, rim: u32, fill: u32, line: f32, radius: f32, inner: f32) {
+        self.round(r, rim, radius);
+        self.round(r.inset(line), fill, inner);
+    }
+
     /// A rectangle in an `0xAARRGGBB` colour.
     pub fn rect_a(&mut self, r: R, argb: u32, radius: f32) {
         if r.w > 0.0 && r.h > 0.0 {

@@ -756,6 +756,22 @@ def support():
     return bubble + mark
 
 
+def mode_switch():
+    # the round button that changes the mode: a card, its lower right half solid, between two
+    # arrows turning round it (one over the top and down the left, the other under the foot and up
+    # the right), in the thin lines of the command bar
+    card = [cap((8.2 + 1.4, 6.4), (15.8 - 1.4, 6.4), T), cap((15.8, 6.4 + 1.4), (15.8, 17.6 - 1.4), T),
+            cap((15.8 - 1.4, 17.6), (8.2 + 1.4, 17.6), T), cap((8.2, 17.6 - 1.4), (8.2, 6.4 + 1.4), T),
+            arc((9.6, 7.8), 1.4, 180, 270, T), arc((14.4, 7.8), 1.4, 270, 360, T),
+            arc((14.4, 16.2), 1.4, 0, 90, T), arc((9.6, 16.2), 1.4, 90, 180, T),
+            poly([(14.5, 8.6), (14.5, 16.3), (9.5, 16.3)], 0.3)]
+    over = [cap((19.6, 9.8), (19.6, 6.2), T), arc((16.0, 6.2), 3.6, 270, 360, T), cap((16.0, 2.6), (8.0, 2.6), T),
+            arc((8.0, 6.2), 3.6, 180, 270, T), cap((4.4, 6.2), (4.4, 9.4), T), arrowhead((4.4, 12.0), (0, 1), 2.8)]
+    under = [cap((4.4, 14.2), (4.4, 17.8), T), arc((8.0, 17.8), 3.6, 90, 180, T), cap((8.0, 21.4), (16.0, 21.4), T),
+             arc((16.0, 17.8), 3.6, 0, 90, T), cap((19.6, 17.8), (19.6, 14.6), T), arrowhead((19.6, 12.0), (0, -1), 2.8)]
+    return card + over + under
+
+
 def question():
     # a round speech bubble, its tail at the lower left, a question mark cut out of it
     bubble = [dot((12.5, 11), 9.0), poly([(5.2, 15.0), (3.0, 21.5), (10.5, 18.8)])]
@@ -1329,6 +1345,8 @@ ICONS = [
     # the command bar's other buttons
     ('AppLaunch', thin(app_launch)), ('HidePalettes', thin(hide_palettes)), ('MoreChevron', more_chevron),
     ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)), ('Support', support),
+    # the round button that changes the mode
+    ('ModeSwitch', mode_switch),
     # the right icon strip's other palettes
     ('TabSubView', tab_sub_view), ('MaterialPattern', material_pattern), ('MaterialBody', material_body),
     ('MaterialHead', material_head), ('MaterialPose', material_pose), ('Timeline', timeline),

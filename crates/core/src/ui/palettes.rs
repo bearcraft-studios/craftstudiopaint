@@ -1223,8 +1223,7 @@ const TABLET_TREE_DOWN: f32 = 39.0 / 2.5;
 
 fn tablet_plus_box(out: &mut Out, b: R, open: bool) {
     let l = super::layout::DEVICE_LINE;
-    out.round(b, TABLET_SLIDER_RIM, 2.0 * l);
-    out.round(b.inset(l), TABLET_SLIDER_FILL, l);
+    super::dialog::tablet_rimmed(out, b, TABLET_SLIDER_RIM, TABLET_SLIDER_FILL);
     let mid = |v: f32, w: f32| v + (w / l / 2.0).floor() * l;
     out.rect(R::new(b.x + 2.0 * l, mid(b.y, b.h), b.w - 4.0 * l, l), TABLET_PLUS_INK);
     if !open {
@@ -1240,6 +1239,13 @@ fn tablet_plus_place(x: f32, top: f32) -> R {
 /// The tablet's Tool Settings slider: the filled part's right rim ends this many whole pixels after
 /// its left one at the far right (measured: floor(208 t) px for every slider, the track 209 px).
 pub(super) const TABLET_FILL_CELLS: f32 = 208.0;
+/// The filled part's top corner pixels' share of the rim (measured: `#717171` between the rim's
+/// `#888888` and the list's `#3F3F3F`, 68 %, their neighbours the rim's own), as an alpha; its foot's
+/// corner pixels the line under it.
+pub(super) const TABLET_FILL_CORNER: u32 = 0xAF;
+/// The line under the slider, px from the filled part's left: from 0.14 to 208.58 (measured: its
+/// end pixels 86 % and 58 % lit, `#7E7E7E` and `#696969`).
+pub(super) const TABLET_FOOT_LINE: (f32, f32) = (0.14, 208.58);
 /// The tablet's slider figures' box middle, px under the row's top (measured: capitals 28-47 px down,
 /// 396-415 px on the screen for Brush Size).
 pub(super) const TABLET_FIGURES_MID: f32 = 38.5;
@@ -1248,6 +1254,9 @@ pub(super) const TABLET_FIGURES_MID: f32 = 38.5;
 /// track and 42.5 down, the strokes' tips 12.5 px from it and their feet 3 px, 9.25 px either side,
 /// 2.1 px wide, each running on 0.5 px past the tip.
 pub(super) const TABLET_SPIN: [f32; 7] = [60.5, 42.5, 12.5, 3.0, 9.25, 2.1, 0.5];
+/// The down arrow a pixel lower than the up one's mirror image (measured in every row: its ink 17-27 px
+/// under the up one's top, 702-712 against 685-695, where ours came 701-711).
+pub(super) const TABLET_SPIN_DOWN: f32 = 1.0;
 
 /// A setting's name as the Tool Settings palette writes it (measured on the tablet and the
 /// desktop: "Brush Size", "2-Texture", "2-Texture density").
@@ -1314,19 +1323,24 @@ fn tablet_setting_row(
             let mid = top + px(25.5);
             out.text(R::new(label_x, mid - 7.5, track_x - label_x, 15.0), label, TABLET_TEXT, text_c, Align::Left);
             let (sx, sw) = (body.x + px(91.0), px(209.0));
-            out.rect(R::new(sx, top + px(66.0), sw, l), TABLET_SLIDER_RIM);
             if row.enabled {
                 let t = panels::slider_position(*min, *max, *log, *value).clamp(0.0, 1.0);
                 // the filled part ends on a whole pixel (measured: its right rim floor(208 t) px
-                // after its left one, 30 of a log 1..1000 at 296 px, 10 of 0.1..2000 at 290)
+                // after its left one, 30 of a log 1..1000 at 296 px, 10 of 0.1..2000 at 290); its
+                // rim's top corners softened, its foot the line under the slider (measured)
                 let end = (TABLET_FILL_CELLS * t + 1e-4).floor();
-                let fill = R::new(sx, top + px(45.0), px(end + 1.0), px(22.0));
-                if fill.w >= 2.0 * l {
-                    out.rect(fill, TABLET_SLIDER_FILL);
-                    out.outline(fill, TABLET_SLIDER_RIM, l, 0.0);
+                let rim = R::new(sx, top + px(45.0), px(end + 1.0), px(22.0));
+                if rim.w >= 2.0 * l {
+                    notched(out, rim, TABLET_SLIDER_RIM);
+                    for x in [rim.x, rim.right() - l] {
+                        out.rect_a(R::new(x, rim.y, l, l), (TABLET_FILL_CORNER << 24) | TABLET_SLIDER_RIM, 0.0);
+                    }
+                    out.rect(rim.inset(l), TABLET_SLIDER_FILL);
                 }
                 out.hit(R::new(sx, top + px(30.0), sw, px(46.0)), Hit::Slider(SliderId::Prop(row.item)));
             }
+            let (from, to) = TABLET_FOOT_LINE;
+            out.rect(R::new(sx + px(from), top + px(66.0), px(to - from), l), TABLET_SLIDER_RIM);
             let shown = if *step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
             let value_c = if row.enabled { th.text } else { th.text_disabled };
             let fig = top + px(TABLET_FIGURES_MID);
@@ -1344,7 +1358,8 @@ fn tablet_setting_row(
                 // tip's row one lit pixel between two half lit, as measured)
                 let over = px(past) * std::f32::consts::FRAC_1_SQRT_2;
                 for (sign, up) in [(-1.0f32, true), (1.0, false)] {
-                    let (tip, foot) = (mid + sign * px(tip_off), mid + sign * px(foot_off));
+                    let lower = if up { 0.0 } else { px(TABLET_SPIN_DOWN) };
+                    let (tip, foot) = (mid + sign * px(tip_off) + lower, mid + sign * px(foot_off) + lower);
                     out.line(cx - px(half), foot, cx + over, tip + sign * over, SPIN_INK, px(width));
                     out.line(cx - over, tip + sign * over, cx + px(half), foot, SPIN_INK, px(width));
                     let hit = if up {
@@ -1363,11 +1378,11 @@ fn tablet_setting_row(
             let bx = (body.x + px(176.0)).max(label_x + text_width(&label, TABLET_TEXT) + px(8.0));
             let b = R::new(bx, top + px(9.0), (track_x - px(72.0) - bx).max(px(40.0)), px(60.0));
             out.text(R::new(label_x, mid - 7.5, bx - label_x, 15.0), label, TABLET_TEXT, text_c, Align::Left);
-            out.rect(b, TABLET_SLIDER_FILL);
-            // rimmed at its top and sides, none at its foot (measured)
-            out.rect(R::new(b.x, b.y, b.w, l), TABLET_SLIDER_RIM);
-            out.rect(R::new(b.x, b.y, l, b.h), TABLET_SLIDER_RIM);
-            out.rect(R::new(b.right() - l, b.y, l, b.h), TABLET_SLIDER_RIM);
+            // rimmed and rounded at its top and sides, its foot cut off a pixel above the rim's
+            // (measured: the rounded corners' second row its last)
+            out.clip(b);
+            super::dialog::tablet_rimmed(out, R::new(b.x, b.y, b.w, b.h + l), TABLET_SLIDER_RIM, TABLET_SLIDER_FILL);
+            out.unclip();
             let shown = options.get(*selected as usize).cloned().unwrap_or_default();
             let words = if row.enabled { TABLET_CHOICE_WORDS } else { th.text_disabled };
             out.text(R::new(b.x + px(6.0), b.y, b.w - px(12.0), b.h), shown, TABLET_TEXT, words, Align::Centre);
@@ -1393,8 +1408,7 @@ fn tablet_setting_row(
     if dynamic {
         let b = R::new(track_x - px(41.0), top + px(9.0), px(38.0), px(60.0));
         if let Some(f) = crate::detail::effector(e.settings(), row.item) {
-            out.rect(b, TABLET_SLIDER_FILL);
-            out.outline(b, TABLET_SLIDER_RIM, l, 0.0);
+            super::dialog::tablet_rimmed(out, b, TABLET_SLIDER_RIM, TABLET_SLIDER_FILL);
             let ink = if row.enabled { th.icon } else { th.icon_disabled };
             let mid = b.y + b.h / 2.0;
             if f.is_on() {
