@@ -749,6 +749,7 @@ pub fn write(doc: &Document, chosen: LayerId) -> Vec<u8> {
         let c = doc.paper.colour;
         for (name, v) in [
             ("LayerVisibility", i64::from(doc.paper.visible)),
+            ("LayerLock", i64::from(doc.paper.locked)),
             ("LayerRenderMipmap", render),
             ("LayerRenderThumbnail", thumb),
             ("DrawColorMainRed", channel(c.r)),
@@ -1316,7 +1317,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     let info = Rows::of(&db, "MipmapInfo");
     let off = Rows::of(&db, "Offscreen");
     let base = Document::new(width, height, dpi.round() as u32);
-    let mut paper = Paper { colour: Rgba::WHITE, visible: false, present: false };
+    let mut paper = Paper::NONE;
     let mut next_id: LayerId = 1;
     let mut chosen: LayerId = 0;
     // the layers of folder `parent`, bottom to top
@@ -1363,6 +1364,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
                 ),
                 visible,
                 present: true,
+                locked: t.int(row, "LayerLock") & 1 == 1,
             };
             return None;
         }
@@ -1499,6 +1501,7 @@ mod tests {
             f.name = "Folder 1".into();
         }
         doc.paper.colour = Rgba::from_rgb_hex(0xF0E0D0);
+        doc.paper.locked = true;
         (doc, first)
     }
 
@@ -1550,7 +1553,7 @@ mod tests {
         let (back, chosen, whole) = read(&bytes).unwrap();
         assert!(whole);
         assert_eq!((back.width, back.height, back.dpi), (300, 200, 72));
-        assert!(back.paper.present && back.paper.visible);
+        assert!(back.paper.present && back.paper.visible && back.paper.locked);
         assert_eq!(back.paper.colour.rgb_hex(), 0xF0E0D0);
         assert_eq!(back.layers.len(), 2);
         let strokes = &back.layers[0];

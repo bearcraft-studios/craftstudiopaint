@@ -254,7 +254,7 @@ fn make(id: u64, w: Want, e: &Editor) -> Option<Vec<u8>> {
         }
         _ if id >= THUMBNAIL => {
             let layer = e.document().all().into_iter().find(|l| l.id == id - THUMBNAIL)?;
-            thumbnail(layer, e.document().paper.colour, width, height)
+            thumbnail(layer, width, height, w.value)
         }
         _ if id >= PREVIEW => {
             let k = id - PREVIEW;
@@ -593,15 +593,24 @@ fn navigator(e: &Editor, width: u32, height: u32) -> Vec<u8> {
 }
 
 /// A layer's thumbnail: its pixels fitted over a checker (a fill or gradient layer its colours).
-fn thumbnail(layer: &Layer, paper: Rgba, width: u32, height: u32) -> Vec<u8> {
+/// `cell` (pixels) is the tablet app's: its picture fills the box the canvas's shape gave (no clear
+/// edge where the box's whole pixels and the canvas's ratio differ), over a checker of `cell` px
+/// squares that start a fifth of a square before the picture's corner (measured, 2.5 px a unit:
+/// 10 px squares, the first whole ones 8 px in, in 60 x 44 and 36 x 60 pictures alike).
+fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32) -> Vec<u8> {
     let (cw, ch) = (layer.pixels.width(), layer.pixels.height());
-    let (s, ox, oy) = fit(cw, ch, width as f32, height as f32);
-    let cell = (width as f32 / 6.0).max(2.0);
+    let tablet = cell > 0.0;
+    let (sx, sy, ox, oy) = if tablet {
+        (width as f32 / cw.max(1) as f32, height as f32 / ch.max(1) as f32, 0.0, 0.0)
+    } else {
+        let (s, ox, oy) = fit(cw, ch, width as f32, height as f32);
+        (s, s, ox, oy)
+    };
+    let (cell, phase) = if tablet { (cell, cell / 5.0) } else { ((width as f32 / 6.0).max(2.0), 0.0) };
     let mut out = Vec::with_capacity((width * height * 4) as usize);
-    let _ = paper;
     for j in 0..height {
         for i in 0..width {
-            let (x, y) = ((i as f32 + 0.5 - ox) / s, (j as f32 + 0.5 - oy) / s);
+            let (x, y) = ((i as f32 + 0.5 - ox) / sx, (j as f32 + 0.5 - oy) / sy);
             let inside = x >= 0.0 && y >= 0.0 && x < cw as f32 && y < ch as f32;
             if !inside {
                 put(&mut out, [0.0; 4]);
@@ -619,7 +628,7 @@ fn thumbnail(layer: &Layer, paper: Rgba, width: u32, height: u32) -> Vec<u8> {
                 }
                 _ => sample(&layer.pixels, x, y),
             };
-            let check = ((i as f32 / cell) as u32 + (j as f32 / cell) as u32).is_multiple_of(2);
+            let check = (((i as f32 + phase) / cell) as u32 + ((j as f32 + phase) / cell) as u32).is_multiple_of(2);
             let bg = if check { 1.0 } else { 0.8 } * (1.0 - a);
             put(&mut out, [r + bg, g + bg, b + bg, 1.0]);
         }
@@ -971,6 +980,40 @@ mod tests {
         assert_eq!(&n.rgba[mid..mid + 4], &[255, 255, 255, 255]);
         // an id nothing asked for gives nothing
         assert!(images.get(99, &e).is_none());
+    }
+
+    #[test]
+    fn the_tablet_apps_clear_thumbnail_fills_its_box_over_ten_pixel_squares() {
+        // measured on the tablet (2.5 px a unit): a clear 1600 x 1200 layer's picture fills all
+        // 60 x 44 px (the fitted 4:3 would leave a clear pixel either side), squares of 10 px,
+        // white / #CCCCCC, the first whole ones 8 px in, the corner's white
+        let e = Editor::new(Document::new(1600, 1200, 72));
+        let mut images = Images::default();
+        let id = THUMBNAIL + e.layer();
+        images.want(id, 60.0 / 2.5, 44.0 / 2.5, 2.5, 1, 10.0);
+        let t = images.get(id, &e).expect("thumbnail");
+        assert_eq!((t.width, t.height), (60, 44));
+        let px = |x: u32, y: u32| t.rgba[((y * 60 + x) * 4) as usize];
+        assert!(t.rgba.chunks(4).all(|p| p[3] == 255), "no clear pixel at the picture's edges");
+        let row: Vec<u8> = (0..60).map(|x| px(x, 0)).collect();
+        let col: Vec<u8> = (0..44).map(|y| px(0, y)).collect();
+        let starts = |v: &[u8]| (1..v.len()).filter(|&k| v[k] != v[k - 1]).collect::<Vec<_>>();
+        assert_eq!(starts(&row), vec![8, 18, 28, 38, 48, 58], "across: {row:?}");
+        assert_eq!(starts(&col), vec![8, 18, 28, 38], "down: {col:?}");
+        assert_eq!((px(0, 0), px(8, 0), px(0, 8), px(59, 19)), (255, 204, 204, 255));
+        // an upright 1200 x 2000 canvas's 36 x 60 picture alike (measured: 8 px, then 10 px squares)
+        let e = Editor::new(Document::new(1200, 2000, 72));
+        let id = THUMBNAIL + e.layer();
+        images.want(id, 36.0 / 2.5, 60.0 / 2.5, 2.5, 1, 10.0);
+        let t = images.get(id, &e).expect("thumbnail");
+        let row: Vec<u8> = (0..36).map(|x| t.rgba[(x * 4) as usize]).collect();
+        assert_eq!(starts(&row), vec![8, 18, 28], "across: {row:?}");
+        // the desktop's (no cell given) still fits the canvas, clear at the sides
+        let e = Editor::new(Document::new(1600, 1200, 72));
+        let id = THUMBNAIL + e.layer();
+        images.want(id, 60.0, 44.0, 1.0, 1, 0.0);
+        let t = images.get(id, &e).expect("thumbnail");
+        assert_eq!(t.rgba[3], 0, "the fitted picture leaves the left column clear");
     }
 
     /// A white-on-clear picture's column sums of coverage and the ink's middle down each column.

@@ -229,7 +229,13 @@ pub fn layer_panel(e: &Editor) -> LayerPanel {
         b(LayerAction::Clip, "Clip", flag(|l| l.clip), any),
         b(LayerAction::Reference, "Reference", flag(|l| l.reference), any),
         b(LayerAction::Draft, "Draft", flag(|l| l.draft), raster),
-        b(LayerAction::Lock, "Lock", flag(|l| l.locked), any),
+        // the paper chosen: its own lock (measured: lit, and lit while on)
+        b(
+            LayerAction::Lock,
+            "Lock",
+            flag(|l| l.locked) || (e.paper_chosen() && d.paper.locked),
+            any || e.paper_chosen(),
+        ),
         b(LayerAction::LockAlpha, "Lock transparency", flag(|l| l.lock_alpha), raster),
         b(LayerAction::Mask, if has_mask { "Delete mask" } else { "Add mask" }, has_mask, any),
         b(LayerAction::MaskOnOff, "Mask on", flag(|l| l.mask.as_ref().is_some_and(|m| m.enabled)), has_mask),
@@ -285,6 +291,7 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
         LayerAction::Clip => e.toggle_layer_flag(LayerFlag::Clip),
         LayerAction::Reference => e.toggle_layer_flag(LayerFlag::Reference),
         LayerAction::Draft => e.toggle_layer_flag(LayerFlag::Draft),
+        LayerAction::Lock if e.paper_chosen() => e.toggle_paper_lock(),
         LayerAction::Lock => e.toggle_layer_flag(LayerFlag::Lock),
         LayerAction::LockAlpha => e.toggle_layer_flag(LayerFlag::LockAlpha),
         LayerAction::Mask if has_mask => e.delete_mask(),

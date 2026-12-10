@@ -279,6 +279,11 @@ const TARGET_NAMES: [&str; 3] = ["Main and sub", "Main", "Sub"];
 const VECTOR_ERASER_NAMES: [&str; 4] = ["Off", "Touched areas", "Up to crossing", "Whole line"];
 
 /// The paper list: none, our papers, then the papers brought in with sub tool files.
+/// Whether row `id` picks a paper texture ("None" first).
+pub(crate) fn is_paper_choice(id: u32) -> bool {
+    id == item::TEXTURE || id == item::DUAL_TEXTURE
+}
+
 fn paper_choice(t: &Texture) -> Control {
     let added = materials::added_papers();
     let mut options = vec!["None".to_owned()];
@@ -897,6 +902,8 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
             true
         }
         Control::Buttons { .. } | Control::Swatches { .. } => set_property(e, id, f32::from(i)),
+        // a paper's trash beside its button (the tablet app's): the paper taken off (option 0)
+        Control::Choice { .. } if is_paper_choice(id) => set_property(e, id, f32::from(i)),
         Control::Radio { .. } if id == correct_item::PROCESS => {
             e.set_point_process(i);
             true

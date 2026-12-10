@@ -523,6 +523,9 @@ pub struct Ui {
     pub(crate) grid_default: Option<dialog::GridSettings>,
     /// A layer row dragged along the layer list: its layer and where the pointer is.
     pub(crate) layer_drag: Option<(u64, f32)>,
+    /// The tablet app's layer list split in two (its list button on): how tall its lower part is,
+    /// the bar with it (units; it keeps this when the screen turns).
+    pub(crate) layer_split: Option<f32>,
     /// A colour set's tile dragged along the set: which, and where the pointer is.
     pub(crate) tile_drag: Option<(usize, (f32, f32))>,
     /// The dynamics popup open for this setting.
@@ -660,6 +663,7 @@ impl Ui {
             ruler_bar: false,
             grid_default: None,
             layer_drag: None,
+            layer_split: None,
             tile_drag: None,
             dynamics: None,
             targets: false,
@@ -4298,6 +4302,12 @@ impl Ui {
                 }
                 self.sync_viewport(e);
             }
+            // the split list's bar: dragged up, the lower pane opens (its room checked as it draws)
+            Hit::LayerSplitBar => {
+                if let Some(h) = self.layer_split.as_mut() {
+                    *h = (*h - dy).max(palettes::LAYER_SPLIT_BAR);
+                }
+            }
             Hit::BoothSplit { side, col, booth } => {
                 let tab = self.work.metrics().tab_row;
                 if let Some(c) = self.work.column_mut(side, col) {
@@ -4746,6 +4756,10 @@ impl Ui {
                 }
             }
             ToggleId::Plus(item) => panels::toggle_plus(e, item),
+            // the list button: split in two, the bar at the list's foot at first (measured)
+            ToggleId::LayerSplit => {
+                self.layer_split = if self.layer_split.is_some() { None } else { Some(palettes::LAYER_SPLIT_BAR) };
+            }
             ToggleId::DialogPaper
             | ToggleId::DoNotAsk
             | ToggleId::TabletLayout

@@ -319,13 +319,15 @@ pub struct Paper {
     pub colour: Rgba,
     pub visible: bool,
     pub present: bool,
+    /// Locked by the lock flag while it is chosen: it can't be deleted (its colour field greyed).
+    pub locked: bool,
 }
 
 impl Paper {
     /// White paper, shown.
-    pub const WHITE: Paper = Paper { colour: Rgba::WHITE, visible: true, present: true };
+    pub const WHITE: Paper = Paper { colour: Rgba::WHITE, visible: true, present: true, locked: false };
     /// No paper at all.
-    pub const NONE: Paper = Paper { colour: Rgba::WHITE, visible: false, present: false };
+    pub const NONE: Paper = Paper { colour: Rgba::WHITE, visible: false, present: false, locked: false };
 
     /// Whether the paper shows under the layers.
     pub fn shows(&self) -> bool {
@@ -851,7 +853,8 @@ impl Document {
     /// lit while the canvas has more than one layer, the paper counted; the paper can go too).
     pub fn can_delete(&self, id: LayerId) -> bool {
         if id == PAPER {
-            return self.paper.present && !self.layers.is_empty();
+            // a locked paper stays (measured: Delete greyed)
+            return self.paper.present && !self.paper.locked && !self.layers.is_empty();
         }
         self.place(id).is_some_and(|p| p.parent.is_some() || self.layers.len() > 1 || self.paper.present)
     }

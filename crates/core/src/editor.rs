@@ -577,6 +577,18 @@ impl Editor {
         self.document.can_delete(self.layer)
     }
 
+    /// Locks or unlocks the paper while it is chosen (the lock flag; an undo step, measured).
+    pub fn toggle_paper_lock(&mut self) -> bool {
+        if !self.paper_chosen() {
+            return false;
+        }
+        self.name_step("Lock Layer");
+        self.edit_document(None, |e| {
+            e.document.paper.locked = !e.document.paper.locked;
+            true
+        })
+    }
+
     /// Chooses layer `id` to work on (its picture, not its mask); false if there is none.
     pub fn select_layer(&mut self, id: LayerId) -> bool {
         if self.document.layer(id).is_none() {

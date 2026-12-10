@@ -7185,6 +7185,38 @@ fn the_tablet_apps_tool_settings_rows_are_as_measured() {
     assert!((px(button.y - first.y) - 9.0).abs() < 1e-3, "{button:?}");
     // the lines end a pixel short of the button's right (measured: 585 and 586 px)
     assert!((px(button.right() - first.right()) - 1.0).abs() < 1e-3, "{first:?} {button:?}");
+    // on the screen, the column open 21 px narrower than the desktop's (measured): the slider from
+    // 194 px, the names' boxes from 140.5 (their ink from 142-143), the pressure button 549-586,
+    // the track 590-602 always shown, the texture's button 279-517 rimmed at its top and sides with
+    // a trash after it (its middle 38 px short of the track), which takes the paper off
+    assert!((px(fill.x) - 194.0).abs() < 1e-3, "{fill:?}");
+    let name_x = shapes.iter().find_map(|s| match s {
+        Shape::Text { text, x, .. } if text == "Brush Size" => Some(*x),
+        _ => None,
+    });
+    assert!(name_x.is_some_and(|x| (px(x) - 140.5).abs() < 1e-3), "{name_x:?}");
+    assert!((px(button.x) - 549.0).abs() < 1e-3 && (px(button.right()) - 587.0).abs() < 1e-3, "{button:?}");
+    let track = rects(0x434343)
+        .into_iter()
+        .find(|b| (px(b.w) - 13.0).abs() < 1e-3 && b.y > light.y)
+        .expect("the track, though nothing scrolls");
+    assert!((px(track.x) - 590.0).abs() < 1e-3 && (px(track.y - light.bottom()) - 2.0).abs() < 1e-3, "{track:?}");
+    let tex = rects(0x585858)
+        .into_iter()
+        .find(|b| (px(b.h) - 60.0).abs() < 1e-3 && px(b.w) > 200.0)
+        .expect("the texture's button");
+    assert!((px(tex.x) - 279.0).abs() < 1e-3 && (px(tex.right()) - 518.0).abs() < 1e-3, "{tex:?}");
+    let foot_rim = rects(0x888888).into_iter().any(|b| (b.y - (tex.bottom() - 0.4)).abs() < 1e-3 && b.w > tex.w / 2.0);
+    assert!(!foot_rim, "no rim at the button's foot");
+    let dual = craftstudiopaint_engine::subtool::item::DUAL_TEXTURE;
+    assert!(r.e.settings().dual.texture.paper.is_some(), "the Pencil has a paper");
+    let trash = r.rect(Hit::PropButton(dual, 0));
+    let mid = |v: f32, w: f32| px(v + w / 2.0);
+    assert!((mid(trash.x, trash.w) - 552.0).abs() < 1e-3, "{trash:?}");
+    assert!((mid(trash.y, trash.h) - mid(tex.y, tex.h)).abs() < 1e-3, "{trash:?} {tex:?}");
+    r.click(Hit::PropButton(dual, 0));
+    assert!(r.e.settings().dual.texture.paper.is_none(), "the trash took the paper off");
+    assert!(r.find(Hit::PropButton(dual, 0)).is_none(), "no trash without a paper");
     // the desktop's rows keep their names and bars
     let mut d = Rig::new(LayoutKind::Desktop);
     d.ui.show_palette(&mut d.e, Palette::ToolSettings);
@@ -7911,4 +7943,140 @@ fn simple_modes_size_wedge_shows_through_with_a_round_end() {
     assert_eq!(draw::colour_at(&white, x, y, 0xFFFFFF) & 0xFF, 0xFF);
     let edge = draw::colour_at(&white, x, mid.y - 0.2, 0xFFFFFF) & 0xFF;
     assert!((0xDA..=0xE6).contains(&edge), "{edge:02X}");
+}
+
+/// The frame's plain rectangles of colour `colour` (units).
+fn rects_of(shapes: &[Shape], colour: u32) -> Vec<R> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour: c, .. } if *c & 0xFF_FFFF == colour => Some(R::new(*x, *y, *w, *h)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_tablet_apps_layer_list_splits_in_two_panes_as_measured() {
+    // measured on the tablet (2.5 px a unit; the rig 98 px under the screen's top): the list button
+    // 772-841 px, lit #677187 while on; on, a 10 px bar at the list's foot (2549 on the screen) with
+    // five 3 px #BFBFBF dots 10 px apart from 1110, 4 px down it; the bar dragged up to 1595, the
+    // lower pane's rows from 1606 showing the same layers; turned, the lower part keeps its height
+    // (the bar at 635 in landscape); off, one list again
+    let px = |u: f32| u * 2.5;
+    let screen = |u: f32| u * 2.5 + 98.0;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    let button = r.rect(Hit::Toggle(ToggleId::LayerSplit));
+    assert!(near(px(button.x), 772.0) && near(px(button.right()), 842.0), "{button:?}");
+    let lit = |r: &mut Rig| rects_of(&r.frame().shapes, 0x677187).iter().any(|b| b.x == button.x && b.y == button.y);
+    assert!(!lit(&mut r) && r.find(Hit::LayerSplitBar).is_none());
+    r.click(Hit::Toggle(ToggleId::LayerSplit));
+    assert!(lit(&mut r), "lit while on");
+    let bar = r.rect(Hit::LayerSplitBar);
+    let bar_y = bar.y + 2.0;
+    assert!(near(screen(bar_y), 2549.0), "{bar:?}");
+    let shapes = r.frame().shapes;
+    let mut dots: Vec<R> = rects_of(&shapes, 0xBFBFBF).into_iter().filter(|d| near(px(d.w), 3.0)).collect();
+    dots.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let xs: Vec<f32> = dots.iter().map(|d| px(d.x).round()).collect();
+    assert_eq!(xs, vec![1110.0, 1120.0, 1130.0, 1140.0, 1150.0]);
+    assert!(dots.iter().all(|d| near(px(d.y - bar_y), 4.0) && near(px(d.h), 3.0)), "{dots:?}");
+    // the bar's ground, a pixel of #313131 at either end
+    assert!(
+        rects_of(&shapes, 0x4E4E4E)
+            .iter()
+            .any(|b| near(b.y, bar_y) && near(px(b.x), 773.0) && near(px(b.right()), 1490.0))
+    );
+    // one row per layer while the lower pane is closed
+    let id = r.e.layer();
+    let rows = |r: &mut Rig| -> Vec<R> {
+        r.frame();
+        r.ui.hits.iter().filter(|(_, h)| *h == Hit::LayerRow(id)).map(|(b, _)| *b).collect()
+    };
+    assert_eq!(rows(&mut r).len(), 1);
+    let x = bar.x + bar.w / 3.0;
+    r.drag((x, bar_y + 2.0), (x, bar_y + 2.0 - (2549.0 - 1595.0) / 2.5));
+    let bar = r.rect(Hit::LayerSplitBar);
+    assert!(near(screen(bar.y + 2.0), 1595.0), "{bar:?}");
+    let mut both = rows(&mut r);
+    both.sort_by(|a, b| a.y.total_cmp(&b.y));
+    assert_eq!(both.len(), 2, "the same layer in both panes");
+    assert!(near(screen(both[0].y), 464.0) && near(screen(both[1].y), 1606.0), "{both:?}");
+    // each pane scrolls on its own
+    let offsets = |r: &mut Rig| {
+        r.frame();
+        (r.ui.scroll.get(&ScrollId::Layers).copied(), r.ui.scroll.get(&ScrollId::LayersLower).copied())
+    };
+    assert_eq!(offsets(&mut r), (Some(0.0), Some(0.0)));
+    // the screen turned: the lower part keeps its 964 px, the upper takes the rest
+    let mut l = Rig::tablet(1024.0, 600.8);
+    l.ui.work.right[0].collapsed = false;
+    l.ui.layer_split = r.ui.layer_split;
+    let bar = l.rect(Hit::LayerSplitBar);
+    assert!(near(screen(bar.y + 2.0), 635.0), "{bar:?}");
+    // off: one list again
+    r.click(Hit::Toggle(ToggleId::LayerSplit));
+    assert!(r.ui.layer_split.is_none() && r.find(Hit::LayerSplitBar).is_none() && !lit(&mut r));
+    assert_eq!(rows(&mut r).len(), 1);
+    // the desktop's list has no such button
+    let mut d = Rig::new(LayoutKind::Desktop);
+    assert!(d.find(Hit::Toggle(ToggleId::LayerSplit)).is_none());
+}
+
+#[test]
+fn the_tablet_apps_paper_locks_with_the_lock_flag() {
+    // measured on the tablet: with the paper chosen the lock flag stays lit; a tap locks the paper
+    // (the flag lit #677187, a lock mark in its row 84 px from the row's right and 28.5 px down, the
+    // layer colour field greyed: #535353 with no rim, the square #606060 in a #686869 rim, Delete
+    // greyed); a second tap unlocks; both undo
+    let px = |u: f32| u * 2.5;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    r.click(Hit::PaperRow);
+    assert!(r.e.paper_chosen());
+    let lock = Hit::Act(Action::Layer(LayerAction::Lock));
+    let delete = Hit::Act(Action::Layer(LayerAction::Delete));
+    assert!(r.find(delete).is_some(), "Delete lit while unlocked");
+    let locks = |r: &mut Rig| -> Vec<(f32, f32)> {
+        r.frame()
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Glyph { icon: super::icons::Icon::Lock, x, y, w, h, .. } => Some((x + w / 2.0, y + h / 2.0)),
+                _ => None,
+            })
+            .collect()
+    };
+    let before = locks(&mut r).len();
+    r.click(lock);
+    assert!(r.e.document().paper.locked);
+    let b = r.rect(lock);
+    let shapes = r.frame().shapes;
+    assert!(rects_of(&shapes, 0x677187).iter().any(|c| near(c.x, b.x) && near(c.y, b.y)), "the flag lit");
+    assert!(r.find(delete).is_none(), "Delete greyed");
+    assert!(
+        rects_of(&shapes, 0x606060).iter().any(|s| near(px(s.w), 33.0) && near(px(s.h), 33.0)),
+        "the square greyed"
+    );
+    assert!(rects_of(&shapes, 0x686869).iter().any(|s| near(px(s.w), 35.0)));
+    let row = r.rect(Hit::PaperRow);
+    let marks = locks(&mut r);
+    assert_eq!(marks.len(), before + 1);
+    assert!(
+        marks.iter().any(|(x, y)| near(px(row.right() - x), 84.0) && near(px(y - row.y), 28.5)),
+        "{marks:?} {row:?}"
+    );
+    // a second tap unlocks; both are undo steps
+    r.click(lock);
+    assert!(!r.e.document().paper.locked && r.find(delete).is_some());
+    assert!(r.e.undo() && r.e.document().paper.locked);
+    assert!(r.e.undo() && !r.e.document().paper.locked);
+    // a layer chosen, the flag locks the layer as before
+    let first = r.e.document().layers[0].id;
+    r.click(Hit::LayerRow(first));
+    r.click(lock);
+    assert!(r.e.document().layers[0].locked && !r.e.document().paper.locked);
 }

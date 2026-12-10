@@ -391,6 +391,10 @@ pub struct Workspace {
     pub hidden: Option<Vec<(bool, bool)>>,
 }
 
+/// The tablet app's tool group column open (measured on the tablet, 2.5 px a unit: 21 px narrower
+/// than the desktop's 209 units).
+pub const TABLET_GROUP_COLUMN: f32 = 209.0 - 21.0 / 2.5;
+
 /// The tool group column's booths (as measured: the colour wheel and colour set booths keep
 /// their heights, the tool group booth takes the rest).
 fn tool_group_column(width: f32) -> Column {
@@ -427,8 +431,10 @@ impl Workspace {
     pub fn for_app(kind: LayoutKind, size: InterfaceSize, desktop: bool) -> Workspace {
         let mut w = Workspace { canvas_bars: desktop, app: !desktop, ..Workspace::sized(kind, size) };
         if w.app && kind == LayoutKind::Tablet {
-            // (the tool group's column between them keeps its open width, folded to its bar)
-            for (k, width) in [(0, 40.0), (2, 34.0)] {
+            // the tool group's column between them, folded to its bar, opens 21 px narrower than
+            // the desktop's (measured: Tool Settings' panel to its line at 603 px, the slider strip
+            // after it 605-689, the canvas window from 692)
+            for (k, width) in [(0, 40.0), (1, TABLET_GROUP_COLUMN), (2, 34.0)] {
                 if let Some(c) = w.left.get_mut(k) {
                     c.width = width;
                 }

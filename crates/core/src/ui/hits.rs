@@ -401,6 +401,8 @@ pub enum ScrollId {
     ColourSet,
     ColourHistory,
     Layers,
+    /// The split layer list's lower pane.
+    LayersLower,
     History,
     /// The font list.
     Fonts,
@@ -492,6 +494,8 @@ impl SliderPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToggleId {
     Prop(u32),
+    /// The tablet app's layer list button: the list split in two panes, or one again.
+    LayerSplit,
     /// A tool setting row's checkbox (the setting on or off).
     Check(u32),
     /// A tool setting row's "+" (the rows under it shown or not).
@@ -685,6 +689,8 @@ pub enum Hit {
     /// The mark between a layer's thumbnail and its mask's: the link turned on or off.
     LayerLink(u64),
     LayerFolder(u64),
+    /// The bar between the split layer list's panes: dragged, it moves.
+    LayerSplitBar,
     PaperEye,
     /// The paper's row: the paper chosen (nothing paints on it).
     PaperRow,
@@ -735,6 +741,7 @@ impl Hit {
                 | Hit::TextTurn
                 | Hit::ColumnSplit { .. }
                 | Hit::BoothSplit { .. }
+                | Hit::LayerSplitBar
                 | Hit::ColourRing
                 | Hit::ColourSquare
                 | Hit::NavPreview

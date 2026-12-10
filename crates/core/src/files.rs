@@ -583,7 +583,12 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
         "width": doc.width,
         "height": doc.height,
         "dpi": doc.dpi,
-        "paper": { "colour": rgba(doc.paper.colour), "visible": doc.paper.visible, "present": doc.paper.present },
+        "paper": {
+            "colour": rgba(doc.paper.colour),
+            "visible": doc.paper.visible,
+            "present": doc.paper.present,
+            "locked": doc.paper.locked,
+        },
         "chosen": chosen,
         "layers": layers,
     });
@@ -1118,7 +1123,12 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
     let clamp = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
     let paper = head.get("paper").map_or(Paper::WHITE, |p| {
         let present = b(p, "present", true);
-        Paper { colour: colour(p.get("colour"), Rgba::WHITE), visible: present && b(p, "visible", true), present }
+        Paper {
+            colour: colour(p.get("colour"), Rgba::WHITE),
+            visible: present && b(p, "visible", true),
+            present,
+            locked: b(p, "locked", false),
+        }
     });
     let shell = Document::from_parts(clamp(width), clamp(height), clamp(dpi).min(100_000), paper, Vec::new());
     let set = ToolSet::defaults();
@@ -2305,6 +2315,17 @@ mod tests {
         doc.layer_mut(id).unwrap().rulers = rulers.clone();
         let (doc, _) = read_project(&project_bytes(&doc, id)).expect("read");
         assert_eq!(doc.layer(id).unwrap().rulers, rulers);
+    }
+
+    #[test]
+    fn a_locked_paper_stays_locked_in_a_project() {
+        let mut doc = Document::new(8, 8, 72);
+        doc.paper.locked = true;
+        let (back, _) = read_project(&project_bytes(&doc, 0)).expect("read");
+        assert!(back.paper.locked);
+        doc.paper.locked = false;
+        let (back, _) = read_project(&project_bytes(&doc, 0)).expect("read");
+        assert!(!back.paper.locked);
     }
 
     #[test]
