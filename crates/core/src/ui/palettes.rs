@@ -818,15 +818,31 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.hit(wrench, Hit::Act(Action::Advanced));
     }
     let op = e.tools().op().cloned();
+    let tablet = ui.work.app;
+    let l = super::layout::DEVICE_LINE;
+    // the tablet app's (measured, 2.5 px a unit): a second device pixel of the splitter's colour
+    // down the palette's left (a third beside the preview), a line over and under the preview,
+    // which is 98 px tall
+    if tablet {
+        out.rect(R::new(list_r.x, list_r.y, l, list_r.h), th.splitter);
+    }
     // the sub tool's name over its stroke (a tool laying no strokes: over a plain band, the lock
     // at its right)
-    let (head, body) = list_r.split_top(38.0);
-    let band = R::new(head.x, head.y, head.w - 26.0, head.h - 1.0);
+    let (head, body) = list_r.split_top(if tablet { TABLET_PREVIEW_ROOM } else { 38.0 });
+    let pv = if tablet {
+        out.rect(R::new(head.x, head.y, head.w, l), th.splitter);
+        out.rect(R::new(head.x, head.y, 2.0 * l, head.h), th.splitter);
+        R::new(head.x + 2.0 * l, head.y + l, head.w - 2.0 * l, head.h - 2.0 * l)
+    } else {
+        R::new(head.x, head.y, head.w, head.h - 1.0)
+    };
+    let body = if tablet { R::new(body.x + l, body.y, body.w - l, body.h) } else { body };
+    let band = R::new(pv.x, pv.y, pv.w - 26.0, pv.h);
     match (drawing, &op) {
         (true, None) => {
             // measured: a black stroke over the band's light left half and its dark right half,
             // the band running under the lock
-            let full = R::new(head.x, head.y, head.w, head.h - 1.0);
+            let full = pv;
             out.rect(full, th.bar);
             out.rect(R::new(full.x, full.y, full.w / 2.0, full.h), 0xB4B4B4);
             let v = ui.images.want(images::SETTINGS_PREVIEW, full.w, full.h, ui.density, e.revision() / 64, ui.density);
@@ -854,7 +870,11 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         (false, _) => out.rect(band, 0xE6E6E6),
     }
-    out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
+    if tablet {
+        out.rect(R::new(list_r.x, head.bottom() - l, list_r.w, l), th.splitter);
+    } else {
+        out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
+    }
     out.icon(R::new(head.right() - 22.0, head.bottom() - 20.0, 18.0, 18.0), Icon::Unlocked, 13.0, th.icon);
     // the sub tool in hand (measured: "Curve ruler", "Figure ruler")
     let name = match ui.sub_mode(ui.mode_sub) {
@@ -918,6 +938,13 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         );
     if plain_band && editing.is_none() {
         out.text(R::new(head.x + 2.0, head.y + 1.0, head.w - 30.0, 17.0), name, TEXT, th.text, Align::Left);
+    } else if tablet && editing.is_none() {
+        // measured: #808080 a pixel in from the preview's corner, 36 px tall, the name 3 px in
+        // (capitals 20 px)
+        let px = |v: f32| v / 2.5;
+        let chip = R::new(pv.x + l, pv.y + l, text_width(&name, TABLET_TEXT) + px(10.0), px(36.0));
+        out.rect(chip, TABLET_NAME_CHIP);
+        out.text(R::new(chip.x + px(3.0), chip.y, chip.w, chip.h), name, TABLET_TEXT, th.text, Align::Left);
     } else {
         let chip = R::new(head.x + 1.0, head.y + 1.0, text_width(&name, TEXT) + 8.0, 16.0);
         out.rect(chip, th.bar);
@@ -958,12 +985,19 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             .collect()
     };
     const HEADING: f32 = 18.0;
-    let content: f32 = rows.iter().map(height).sum::<f32>() + headings.iter().flatten().count() as f32 * HEADING + 4.0;
+    // the tablet app's first row from 6 px over the list's top (measured: its own line hidden, its
+    // name 15 px under where the line would be)
+    let first = if tablet { -TABLET_FIRST_ROW_UP } else { 2.0 };
+    let content: f32 =
+        rows.iter().map(height).sum::<f32>() + headings.iter().flatten().count() as f32 * HEADING + first + 2.0;
     out.rect(body, th.list);
     out.clip(body);
     let offset = scroll_list(out, ui, ScrollId::Settings, body, content, th);
     let w = body.w - 8.0;
-    let mut y = body.y + 2.0 - offset;
+    let mut y = body.y + first - offset;
+    // the tablet app's rows each with a line at their top but a texture's density under its
+    // texture (measured; ours: a row named after the row above it)
+    let mut above = String::new();
     for (row, head) in rows.into_iter().zip(headings) {
         if let Some(name) = head {
             out.text(R::new(body.x + 8.0, y, w - 12.0, HEADING), name, TEXT, th.text, Align::Left);
@@ -978,7 +1012,13 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let row_h = height(&row);
         let top = y;
         y += row_h;
+        let line = above.is_empty() || !row.label.starts_with(above.as_str());
+        above.clone_from(&row.label);
         if top + row_h < body.y || top > body.bottom() {
+            continue;
+        }
+        if tablet {
+            tablet_setting_row(out, ui, e, &row, body, top, row_h, line, th);
             continue;
         }
         // the separator under each row
@@ -992,6 +1032,142 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
     }
     out.unclip();
+}
+
+/// The tablet app's Tool Settings sizes and colours (measured on the tablet, 2.5 px a unit): the
+/// preview's room (a line, 98 px, a line), the first row's offset over the list, the name's chip,
+/// the sliders' rim and fill, a list's words.
+const TABLET_PREVIEW_ROOM: f32 = 100.0 / 2.5;
+const TABLET_FIRST_ROW_UP: f32 = 6.0 / 2.5;
+const TABLET_NAME_CHIP: u32 = 0x808080;
+const TABLET_SLIDER_RIM: u32 = 0x888888;
+const TABLET_SLIDER_FILL: u32 = 0x585858;
+const TABLET_CHOICE_WORDS: u32 = 0xD8D8D8;
+
+/// A setting's name as the tablet app writes it (measured: "Brush Size", "2-Texture",
+/// "2-Texture density").
+fn tablet_label(label: &str) -> String {
+    let l = label.replace("2 - ", "2-");
+    if l == "Brush size" { "Brush Size".to_owned() } else { l }
+}
+
+/// The tablet app's Tool Settings row in `body` at `top` (measured on the tablet, 2.5 px a unit,
+/// from the row's top; the scroll track's 13 px kept at the list's right): a one-px `#727272` line
+/// at its top from 11 px in to 4 px short of the track (none on a texture's density: `line`); the
+/// name from 40 px in, its capitals 15 px down; a slider's filled part a box 22 px tall 45 px down
+/// with a one-px `#888888` rim round `#585858`, from 91 px in, its empty part only the line at its
+/// foot, 209 px in all; the figures 20 px tall, 28 px down, ending 78 px short of the track; the
+/// spin arrows 19 px wide, their middle 61 px short of the track, tips 29 and 56 px down; the
+/// pressure button 38 x 60 px, 9 px down, 4 px short of the track, rimmed as the slider; a list's
+/// button 60 px tall from 176 px in to 73 px short of the track, its words `#D8D8D8` centred, its
+/// name centred on it. Slider rows 76 px apart, the others 68.
+#[allow(clippy::too_many_arguments)]
+fn tablet_setting_row(
+    out: &mut Out,
+    ui: &Ui,
+    e: &Editor,
+    row: &panels::PropertyRow,
+    body: R,
+    top: f32,
+    row_h: f32,
+    line: bool,
+    th: &Theme,
+) {
+    let px = |v: f32| v / 2.5;
+    let l = super::layout::DEVICE_LINE;
+    let track_x = body.right() - TABLET_TRACK;
+    if line {
+        let x0 = body.x + px(11.0);
+        out.rect(R::new(x0, top, (track_x - px(4.0) - x0).max(0.0), l), th.separator);
+    }
+    let text_c = if row.enabled || row.check.is_some() { th.text } else { th.text_disabled };
+    let label_x = body.x + px(40.0);
+    let label = tablet_label(&row.label);
+    let dynamic = crate::detail::effector(e.settings(), row.item).is_some() && e.tools().op().is_none();
+    // a row with a checkbox or on a "+" row's tree keeps the desktop's drawing (not measured)
+    let plain = row.check.is_none() && row.plus.is_none() && row.under.is_none();
+    match &row.control {
+        Control::Slider { min, max, step, value, log, .. } if plain => {
+            let mid = top + px(25.5);
+            out.text(R::new(label_x, mid - 7.5, track_x - label_x, 15.0), label, TABLET_TEXT, text_c, Align::Left);
+            let (sx, sw) = (body.x + px(91.0), px(209.0));
+            out.rect(R::new(sx, top + px(66.0), sw, l), TABLET_SLIDER_RIM);
+            if row.enabled {
+                let t = panels::slider_position(*min, *max, *log, *value).clamp(0.0, 1.0);
+                let fill = R::new(sx, top + px(45.0), sw * t, px(22.0));
+                if fill.w >= 2.0 * l {
+                    out.rect(fill, TABLET_SLIDER_FILL);
+                    out.outline(fill, TABLET_SLIDER_RIM, l, 0.0);
+                }
+                out.hit(R::new(sx, top + px(30.0), sw, px(46.0)), Hit::Slider(SliderId::Prop(row.item)));
+            }
+            let shown = if *step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
+            let value_c = if row.enabled { th.text } else { th.text_disabled };
+            let fig = top + px(37.5);
+            out.text(
+                R::new(label_x, fig - 8.0, track_x - px(78.0) - label_x, 16.0),
+                shown,
+                TABLET_TEXT,
+                value_c,
+                Align::Right,
+            );
+            if row.enabled {
+                let (cx, mid) = (track_x - px(61.0), top + px(42.5));
+                for (sign, up) in [(-1.0f32, true), (1.0, false)] {
+                    let (tip, foot) = (mid + sign * px(12.5), mid + sign * px(4.5));
+                    out.line(cx - px(8.5), foot, cx, tip, SPIN_INK, px(2.1));
+                    out.line(cx, tip, cx + px(8.5), foot, SPIN_INK, px(2.1));
+                    let hit = if up {
+                        R::new(cx - px(12.0), top, px(24.0), mid - top)
+                    } else {
+                        R::new(cx - px(12.0), mid, px(24.0), (top + row_h - mid).max(0.0))
+                    };
+                    out.hit(hit, Hit::Spin(SliderId::Prop(row.item), up));
+                }
+            }
+        }
+        Control::Choice { options, selected } if plain => {
+            let mid = top + px(39.0);
+            // a name longer than the room before the button pushes the button on (ours: the
+            // measured rows' names fit)
+            let bx = (body.x + px(176.0)).max(label_x + text_width(&label, TABLET_TEXT) + px(8.0));
+            let b = R::new(bx, top + px(9.0), (track_x - px(73.0) - bx).max(px(40.0)), px(60.0));
+            out.text(R::new(label_x, mid - 7.5, bx - label_x, 15.0), label, TABLET_TEXT, text_c, Align::Left);
+            out.rect(b, TABLET_SLIDER_FILL);
+            out.outline(b, TABLET_SLIDER_RIM, l, 0.0);
+            let shown = options.get(*selected as usize).cloned().unwrap_or_default();
+            let words = if row.enabled { TABLET_CHOICE_WORDS } else { th.text_disabled };
+            out.text(R::new(b.x + px(6.0), b.y, b.w - px(12.0), b.h), shown, TABLET_TEXT, words, Align::Centre);
+            if row.enabled {
+                out.hit(b, Hit::Choice(ChoiceId::Prop(row.item)));
+            }
+        }
+        _ => {
+            let shown = panels::PropertyRow { label, ..row.clone() };
+            let room = track_x - px(4.0) - body.x - if dynamic { px(42.0) } else { 0.0 };
+            setting_row(out, ui, &shown, body.x, top, room, row_h, th);
+        }
+    }
+    if dynamic {
+        let b = R::new(track_x - px(41.0), top + px(9.0), px(38.0), px(60.0));
+        if let Some(f) = crate::detail::effector(e.settings(), row.item) {
+            out.rect(b, TABLET_SLIDER_FILL);
+            out.outline(b, TABLET_SLIDER_RIM, l, 0.0);
+            let ink = if row.enabled { th.icon } else { th.icon_disabled };
+            let mid = b.y + b.h / 2.0;
+            if f.is_on() {
+                out.icon(R::new(b.x, mid - px(17.0), b.w, px(20.0)), Icon::ChevronDown, 12.0, ink);
+                out.icon(R::new(b.x, mid - px(3.0), b.w, px(20.0)), Icon::ChevronDown, 12.0, ink);
+            } else {
+                let c = b.centred(px(22.0), px(22.0));
+                out.outline(c, ink, l * 2.0, 0.0);
+                out.line(c.x, c.bottom(), c.right(), c.y, ink, l * 2.0);
+            }
+            if row.enabled {
+                out.hit(b, Hit::DynamicsButton(row.item));
+            }
+        }
+    }
 }
 
 /// One setting's row: its separator, checkbox, label and control, `row_h` tall at `top`, `w`
@@ -2282,28 +2458,40 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     // measured at 150 %: the list straight under the rows above (no line), its first row 1 px down,
     // rows 49 px with a 2 px line under each, the 12 px scroll track always shown
-    let view = R::new(r.x, list_top, r.w, (r.bottom() - list_top).max(0.0));
-    out.rect(view, th.list);
-    let track = scroll_track(ui, view);
-    out.rect(track, th.scroll_track);
     let cols = RowCols::of(ui);
+    let l = super::layout::DEVICE_LINE;
+    // the tablet app's (measured, 2.5 px a unit): a second device pixel of the splitter's colour down
+    // the palette's left, the list after it; the list's track a device pixel in from its top, right
+    // and foot
+    let view = if cols.tablet {
+        out.rect(R::new(r.x, r.y, l, r.h), th.splitter);
+        R::new(r.x + l, list_top, r.w - l, (r.bottom() - list_top).max(0.0))
+    } else {
+        R::new(r.x, list_top, r.w, (r.bottom() - list_top).max(0.0))
+    };
+    out.rect(view, th.list);
+    let track_view =
+        if cols.tablet { R::new(view.x, view.y + l, view.w - l, (view.h - 2.0 * l).max(0.0)) } else { view };
+    let track = scroll_track(ui, track_view);
+    out.rect(track, th.scroll_track);
     // the tablet app's rows follow the canvas's shape (measured)
     let shape = cols.tablet.then(|| tablet_thumb(doc.size()));
     let row_h = if cols.tablet { tablet_row_pitch(doc.size()) } else { ui.work.metrics().layer_row };
     // the rows and the paper's (none without paper: measured)
     let n = p.rows.len() + usize::from(doc.paper.present) + usize::from(pending);
     out.clip(view);
-    let offset = scroll_list(out, ui, ScrollId::Layers, view, n as f32 * row_h + cols.line, th);
+    let offset = scroll_list(out, ui, ScrollId::Layers, track_view, n as f32 * row_h + cols.line, th);
     let w = track.x - view.x;
-    let mut y = view.y + cols.top - offset;
+    let rows_at = RowsAt::new(view.x, view.y + cols.top - offset, w, row_h, cols);
+    let mut k = 0;
     for row in &p.rows {
         if pending && row.selected {
-            pending_row(out, R::new(view.x, y, w, row_h - cols.line), row.depth as f32 * 12.0, cols, shape, th);
-            y += row_h;
+            pending_row(out, rows_at.row(k), row.depth as f32 * 12.0, cols, shape, th);
+            k += 1;
         }
         let lit = row.selected && !pending;
-        let rr = R::new(view.x, y, w, row_h - cols.line);
-        y += row_h;
+        let rr = rows_at.row(k);
+        k += 1;
         if rr.bottom() < view.y || rr.y > view.bottom() {
             continue;
         }
@@ -2529,8 +2717,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         && let Some(i) = p.rows.iter().position(|r| r.id == target)
     {
         use craftstudiopaint_engine::document::Drop;
-        let ty = view.y + cols.top + i as f32 * row_h - offset;
-        let t = R::new(view.x, ty, w, row_h - cols.line);
+        let t = rows_at.row(i);
         match drop {
             Drop::Into => out.outline(t, LAYER_DROP, 2.0, 0.0),
             Drop::Above => out.rect(R::new(t.x, t.y - 2.0, t.w, 2.0), LAYER_DROP),
@@ -2553,7 +2740,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.unclip();
         return;
     }
-    let rr = R::new(view.x, y, w, row_h - cols.line);
+    let rr = rows_at.row(k);
     // pressed, the paper is chosen: lit with the editing mark, as a layer's row (measured)
     let body = R::new(rr.x + cols.body(), rr.y, rr.w - cols.body(), rr.h);
     out.hit(body, Hit::PaperRow);
@@ -3020,11 +3207,13 @@ impl RowCols {
 }
 
 /// The tablet app's thumbnail picture (measured, 2.5 px a unit): the canvas fitted in 60 x 60 px
-/// (a 1600 x 1200 canvas 60 x 44, an upright one 36 x 60), in units.
+/// (a 1600 x 1200 canvas 60 x 44, a 1200 x 2000 one 36 x 60), in units. The short side is 60 px
+/// over the sides' ratio (a single-precision ratio, divided in double), cut to whole pixels: that
+/// gives both measured sizes (45 and 36 exactly would give 45 for the first).
 pub(crate) fn tablet_thumb(canvas: (u32, u32)) -> (f32, f32) {
     let (w, h) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
-    let (pw, ph) =
-        if w >= h { (60.0, (60.0 * h / w).floor().max(1.0)) } else { ((60.0 * w / h).floor().max(1.0), 60.0) };
+    let short = |ratio: f32| (60.0 / f64::from(ratio)).floor().max(1.0) as f32;
+    let (pw, ph) = if w >= h { (60.0, short(w / h)) } else { (short(h / w), 60.0) };
     (pw / 2.5, ph / 2.5)
 }
 
@@ -3034,6 +3223,43 @@ pub(crate) fn tablet_thumb(canvas: (u32, u32)) -> (f32, f32) {
 pub(crate) fn tablet_row_pitch(canvas: (u32, u32)) -> f32 {
     let (_, h) = tablet_thumb(canvas);
     (h + 2.0 * TABLET_COLS.rim + 16.5 / 2.5).max(76.5 / 2.5) + TABLET_COLS.line
+}
+
+/// Where a layer list's rows stand: `pitch` apart from `top`, each a line short of the next. The
+/// tablet app's on whole device pixels (measured: 79.5 px apart, rows 77 and 76 px tall, the half
+/// pixel going to the row above), the list scrolled by whole pixels too.
+#[derive(Clone, Copy, Debug)]
+struct RowsAt {
+    x: f32,
+    top: f32,
+    w: f32,
+    pitch: f32,
+    line: f32,
+    snap: bool,
+}
+
+impl RowsAt {
+    fn new(x: f32, top: f32, w: f32, pitch: f32, cols: RowCols) -> RowsAt {
+        let l = super::layout::DEVICE_LINE;
+        let top = if cols.tablet { (top / l).round() * l } else { top };
+        RowsAt { x, top, w, pitch, line: cols.line, snap: cols.tablet }
+    }
+
+    fn edge(self, k: usize) -> f32 {
+        let y = self.top + k as f32 * self.pitch;
+        if self.snap { on_device_pixels(y) } else { y }
+    }
+
+    fn row(self, k: usize) -> R {
+        let y = self.edge(k);
+        R::new(self.x, y, self.w, self.edge(k + 1) - self.line - y)
+    }
+}
+
+/// `v` (units) on the nearest device pixel of the tablet's (2.5 px a unit), a half going up.
+fn on_device_pixels(v: f32) -> f32 {
+    let l = super::layout::DEVICE_LINE;
+    (v / l + 0.5 + 1e-3).floor() * l
 }
 
 /// The tablet app's thumbnail from the row's own part's left (+ 4 units, as the desktop's): 18 px
@@ -3124,7 +3350,8 @@ const RADIO_PITCH: f32 = 31.0 / 1.5;
 fn layer_thumb(x: f32, rr: R, shape: Option<(f32, f32)>) -> R {
     if let Some((w, h)) = shape {
         let (w, h) = (w + 2.0 * TABLET_COLS.rim, h + 2.0 * TABLET_COLS.rim);
-        return R::new(x + TABLET_THUMB_IN, rr.y + (rr.h - h) / 2.0, w, h);
+        // centred in the row on whole pixels (measured: 14 px down a 77 px row, 13 down a 76)
+        return R::new(x + TABLET_THUMB_IN, rr.y + on_device_pixels((rr.h - h) / 2.0), w, h);
     }
     R::new(x + 2.67, rr.y + 8.0, 22.67, 17.33)
 }

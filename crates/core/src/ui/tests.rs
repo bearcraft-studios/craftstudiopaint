@@ -6888,11 +6888,14 @@ fn the_tablet_apps_layer_rows_have_the_measured_handle_and_summary() {
 #[test]
 fn the_tablet_apps_layer_rows_follow_the_canvas_shape_as_measured() {
     // measured on the tablet (2.5 px a unit) with a 1600 x 1200 canvas: rows 77 and 76 px with a
-    // 3 px line, 79.5 px apart; the eye's column 59 px, 3 px lines, the editing column 55 px, the
-    // row's own part 120 px in; the thumbnail 60 x 44 px in a 3 px #222222 rim, 18 px into the row's
-    // own part, centred; the chosen layer's framed #E6E6E6 3 px wide, 2 px outside the rim; the text
-    // 22 px after the rim; the paper's mark a 45 px white square 30 px after its thumbnail, 7 px down.
-    // An upright canvas (thumbnail 36 x 60): rows 83 and 82 px, 85.5 apart.
+    // 3 px line, 79.5 px apart on whole pixels (the second row 80 px under the first); the eye's
+    // column 59 px, 3 px lines, the editing column 55 px, the row's own part 120 px in; the
+    // thumbnail 60 x 44 px in a 3 px #222222 rim, 18 px into the row's own part, 14 px down; the
+    // chosen layer's framed #E6E6E6 3 px wide, 2 px outside the rim; the text 22 px after the rim;
+    // the paper's mark a 45 px white square 30 px after its thumbnail, 7 px down. A 1200 x 2000
+    // canvas (thumbnail 36 x 60): rows 83 and 82 px, 86 apart, the thumbnail 9 px down. The list
+    // after a second device pixel of the splitter's colour, its track a pixel in from its top,
+    // right and foot.
     let px = |u: f32| u * 2.5;
     let rim_boxes = |shapes: &[Shape]| -> Vec<R> {
         shapes
@@ -6907,8 +6910,8 @@ fn the_tablet_apps_layer_rows_follow_the_canvas_shape_as_measured() {
             })
             .collect()
     };
-    for (size, row_px, pitch_px, thumb_px) in
-        [((1600, 1200), 76.5, 79.5, (60.0, 44.0)), ((1200, 2000), 82.5, 85.5, (36.0, 60.0))]
+    for (size, row_px, pitch_px, paper_px, thumb_px, down_px) in
+        [((1600, 1200), 77.0, 80.0, 76.0, (60.0, 44.0), 14.0), ((1200, 2000), 83.0, 86.0, 82.0, (36.0, 60.0), 9.0)]
     {
         let mut r = Rig::tablet(640.0, 984.8);
         r.e = Editor::new(Document::new(size.0, size.1, 72));
@@ -6920,19 +6923,42 @@ fn the_tablet_apps_layer_rows_follow_the_canvas_shape_as_measured() {
         let eye = r.rect(Hit::LayerEye(id));
         assert!((px(row.h) - row_px).abs() < 1e-3, "{size:?}: row {row:?}");
         assert!((px(paper.y - row.y) - pitch_px).abs() < 1e-3, "{size:?}: {row:?} {paper:?}");
+        assert!((px(paper.h) - paper_px).abs() < 1e-3, "{size:?}: paper {paper:?}");
+        // on whole device pixels
+        for v in [row.y, row.h, paper.y, paper.h] {
+            assert!((px(v) - px(v).round()).abs() < 1e-3, "{size:?}: {v}");
+        }
         assert!((px(eye.w) - 59.0).abs() < 1e-3 && (px(row.x - eye.x) - 120.0).abs() < 1e-3, "{eye:?} {row:?}");
         let shapes = r.frame().shapes;
+        let rect_of = |colour: u32, f: &dyn Fn(&R) -> bool| {
+            shapes.iter().find_map(|s| match s {
+                Shape::Rect { x, y, w, h, colour: c, .. } if *c & 0xFF_FFFF == colour && f(&R::new(*x, *y, *w, *h)) => {
+                    Some(R::new(*x, *y, *w, *h))
+                }
+                _ => None,
+            })
+        };
+        let list = rect_of(0x3F3F3F, &|b| (b.x - eye.x).abs() < 1e-3 && b.contains(eye.x + 1.0, eye.y + 1.0))
+            .expect("the list starts at the eye's column");
+        let line = rect_of(0x313131, &|b| (px(b.w) - 1.0).abs() < 1e-3 && (b.right() - list.x).abs() < 1e-3);
+        assert!(line.is_some_and(|b| b.y <= list.y && b.bottom() >= list.bottom()), "{line:?} {list:?}");
+        let track = rect_of(0x434343, &|b| {
+            (px(b.w) - 13.0).abs() < 1e-3 && b.x > list.x && b.right() <= list.right() + 1e-3 && b.y >= list.y
+        })
+        .expect("the list's track");
+        assert!((px(list.right() - track.right()) - 1.0).abs() < 1e-3, "{track:?} {list:?}");
+        assert!((px(track.y - list.y) - 1.0).abs() < 1e-3 && (px(list.bottom() - track.bottom()) - 1.0).abs() < 1e-3);
+        assert!((row.right() - track.x).abs() < 1e-3, "the rows end at the track: {row:?} {track:?}");
         // the two thumbnails and the paper's mark, top to bottom
         let boxes = rim_boxes(&shapes);
         let inside = |b: &R, row: R| b.y > row.y && b.y < row.bottom();
         let thumb = *boxes.iter().find(|b| inside(b, row)).expect("the layer's thumbnail");
-        // the 4:3 picture's height within a pixel (ours 45: the canvas's own shape)
         assert!(
-            (px(thumb.w) - thumb_px.0 - 6.0).abs() < 1e-3 && (px(thumb.h) - thumb_px.1 - 6.0).abs() <= 1.0,
+            (px(thumb.w) - thumb_px.0 - 6.0).abs() < 1e-3 && (px(thumb.h) - thumb_px.1 - 6.0).abs() < 1e-3,
             "{thumb:?}"
         );
         assert!((px(thumb.x - row.x) - 18.0).abs() < 1e-3, "{thumb:?} {row:?}");
-        assert!(((thumb.y + thumb.h / 2.0) - (row.y + row.h / 2.0)).abs() < 1e-3);
+        assert!((px(thumb.y - row.y) - down_px).abs() < 1e-3, "{size:?}: {thumb:?} {row:?}");
         assert!(shapes.iter().any(|s| matches!(s, Shape::Outline { x, y, colour, width, .. }
             if *colour & 0xFF_FFFF == 0xE6E6E6 && (px(thumb.x - x) - 5.0).abs() < 1e-3
                 && (px(thumb.y - y) - 5.0).abs() < 1e-3 && (px(*width) - 3.0).abs() < 1e-3)));
@@ -7034,12 +7060,18 @@ fn the_tablet_apps_delete_question_is_laid_out_as_measured() {
     let layers = r.e.document().layers.len();
     r.click(Hit::Act(Action::Layer(LayerAction::Delete)));
     let d = r.ui.dialog.clone().expect("the question");
-    assert!(matches!(d, Dialog::DeleteLayerAsk));
+    assert!(matches!(d, Dialog::DeleteLayerAsk { never: false }));
     let (w, h) = d.size();
     assert!((px(w) - 783.0).abs() < 1e-3 && (px(h) - 269.0).abs() < 1e-3);
     let (cancel, ok) = (r.rect(Hit::Act(Action::DialogCancel)), r.rect(Hit::Act(Action::DialogOk)));
     assert!((px(ok.w) - 200.0).abs() < 1e-3 && (px(ok.h) - 50.0).abs() < 1e-3, "{ok:?}");
     assert!((px(ok.x - cancel.x) - 225.0).abs() < 1e-3 && (ok.y - cancel.y).abs() < 1e-3, "{cancel:?} {ok:?}");
+    // placed as measured: centred across on whole pixels, its top a third of the way down the room
+    // (upright the box at 408 x 829 px on the screen, 731 under the status bar; Delete 554 px in and
+    // 190 down)
+    let at = |ok: R| (px(ok.x) - 554.0, px(ok.y) - 190.0);
+    let (bx, by) = at(ok);
+    assert!((bx - 408.0).abs() < 1e-3 && (by - 731.0).abs() < 1e-3, "{bx} {by}");
     let shapes = r.frame().shapes;
     assert!(shapes.iter().any(|s| matches!(s, Shape::Rect { x, y, colour, .. }
         if *colour & 0xFF_FFFF == 0x6879A0 && (x - ok.x - 0.4).abs() < 1e-3 && (y - ok.y - 0.4).abs() < 1e-3)));
@@ -7048,11 +7080,118 @@ fn the_tablet_apps_delete_question_is_laid_out_as_measured() {
     assert_eq!(r.e.document().layers.len(), layers);
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.document().layers.len(), layers - 1);
+    // landscape (2560 x 1502 px under the status bar): the box at 888 x 411 (509 on the screen)
+    let mut l = Rig::tablet(1024.0, 600.8);
+    l.ui.work.right[0].collapsed = false;
+    crate::layers::layer_action(&mut l.e, LayerAction::NewLayer);
+    l.click(Hit::Act(Action::Layer(LayerAction::Delete)));
+    assert!(matches!(l.ui.dialog, Some(Dialog::DeleteLayerAsk { .. })));
+    let (bx, by) = at(l.rect(Hit::Act(Action::DialogOk)));
+    assert!((bx - 888.0).abs() < 1e-3 && (by - 411.0).abs() < 1e-3, "{bx} {by}");
     let mut dk = Rig::new(LayoutKind::Desktop);
     crate::layers::layer_action(&mut dk.e, LayerAction::NewLayer);
     let n = dk.e.document().layers.len();
     dk.click(Hit::Act(Action::Layer(LayerAction::Delete)));
     assert!(dk.ui.dialog.is_none() && dk.e.document().layers.len() == n - 1);
+}
+
+#[test]
+fn the_tablet_apps_delete_question_is_not_asked_again_once_told_not_to() {
+    // "Do not show again" ticked and Delete pressed: kept as a preference, later Deletes delete
+    // at once; ticked and cancelled: nothing kept
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.right[0].collapsed = false;
+    for _ in 0..3 {
+        crate::layers::layer_action(&mut r.e, LayerAction::NewLayer);
+    }
+    let n = r.e.document().layers.len();
+    let delete = Hit::Act(Action::Layer(LayerAction::Delete));
+    let ticks = |r: &mut Rig| {
+        r.frame().shapes.iter().filter(|s| matches!(s, Shape::Glyph { icon: super::icons::Icon::Check, .. })).count()
+    };
+    r.click(delete);
+    let unticked = ticks(&mut r);
+    r.click(Hit::Toggle(ToggleId::DoNotAsk));
+    assert!(matches!(r.ui.dialog, Some(Dialog::DeleteLayerAsk { never: true })));
+    assert_eq!(ticks(&mut r), unticked + 1, "the box ticked");
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.e.prefs().ask_delete_layer && r.e.document().layers.len() == n);
+    r.click(delete);
+    assert!(matches!(r.ui.dialog, Some(Dialog::DeleteLayerAsk { never: false })), "asked again, unticked");
+    r.click(Hit::Toggle(ToggleId::DoNotAsk));
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(!r.e.prefs().ask_delete_layer);
+    assert_eq!(r.e.document().layers.len(), n - 1);
+    r.click(delete);
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.e.document().layers.len(), n - 2);
+    assert!(!crate::prefs::Prefs::from_json(&r.e.prefs().to_json()).ask_delete_layer, "kept");
+    assert!(crate::prefs::Prefs::default().ask_delete_layer);
+}
+
+#[test]
+fn the_tablet_apps_tool_settings_rows_are_as_measured() {
+    // measured on the tablet (2.5 px a unit), the Pencil's rows: the preview 98 px tall between
+    // one-px #313131 lines; slider rows 76 px apart with a one-px #727272 line at their top (none
+    // on a texture's density), the texture's row 68; the names "Brush Size", "2-Texture"; a
+    // slider's filled part a 22 px box (#585858 in a #888888 rim) 45 px under the row's top from
+    // 91 px in, the empty part only the #888888 line at its foot, 209 px in all; the pressure
+    // button 38 x 60 px 9 px down, 4 px short of the 13 px track; the desktop keeps its own
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    let shapes = r.frame().shapes;
+    let rects = |colour: u32| -> Vec<R> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect { x, y, w, h, colour: c, .. } if *c & 0xFF_FFFF == colour => Some(R::new(*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect()
+    };
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    for name in ["Brush Size", "Opacity", "2-Texture", "2-Texture density"] {
+        assert!(texts.iter().any(|t| t == name), "{name}: {texts:?}");
+    }
+    let light = rects(0xB4B4B4).into_iter().find(|b| px(b.h) > 50.0).expect("the preview");
+    assert!((px(light.h) - 98.0).abs() < 1e-3, "{light:?}");
+    let mut lines: Vec<R> =
+        rects(0x727272).into_iter().filter(|b| (px(b.h) - 1.0).abs() < 1e-3 && px(b.w) > 300.0).collect();
+    lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let gaps: Vec<f32> = lines.windows(2).map(|w| (px(w[1].y - w[0].y) * 10.0).round() / 10.0).collect();
+    // Brush Size, Opacity, 2-Texture (68) and its density (76) under one line
+    assert_eq!(gaps.get(..3), Some(&[76.0, 76.0, 144.0][..]), "{gaps:?}");
+    let first = lines[0];
+    let list_x = first.x - 11.0 / 2.5;
+    // the sliders: Brush Size's filled box and the line at its foot
+    let fills: Vec<R> = rects(0x585858).into_iter().filter(|b| (px(b.h) - 22.0).abs() < 1e-3).collect();
+    let fill = *fills.iter().find(|b| b.y > first.y && b.y < lines[1].y).expect("Brush Size's slider");
+    assert!((px(fill.y - first.y) - 45.0).abs() < 1e-3 && (px(fill.x - list_x) - 91.0).abs() < 1e-3, "{fill:?}");
+    assert!(rects(0x888888).iter().any(|b| (px(b.w) - 209.0).abs() < 1e-3
+        && (px(b.h) - 1.0).abs() < 1e-3
+        && (b.x - fill.x).abs() < 1e-3
+        && (px(b.y - fill.y) - 21.0).abs() < 1e-3));
+    let button = rects(0x585858)
+        .into_iter()
+        .find(|b| (px(b.w) - 38.0).abs() < 1e-3 && (px(b.h) - 60.0).abs() < 1e-3 && b.y > first.y && b.y < lines[1].y)
+        .expect("the pressure button");
+    assert!((px(button.y - first.y) - 9.0).abs() < 1e-3, "{button:?}");
+    // the lines end a pixel short of the button's right (measured: 585 and 586 px)
+    assert!((px(button.right() - first.right()) - 1.0).abs() < 1e-3, "{first:?} {button:?}");
+    // the desktop's rows keep their names and bars
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.show_palette(&mut d.e, Palette::ToolSettings);
+    let shapes = d.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Brush size")));
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect { colour, h, .. }
+        if *colour & 0xFF_FFFF == 0x585858 && (h * 2.5 - 22.0).abs() < 1e-3)));
 }
 
 #[test]
@@ -7547,13 +7686,13 @@ fn the_tablet_apps_layer_palette_head_sits_as_measured() {
     r.click(Hit::Act(Action::Layer(LayerAction::NewLayer)));
     let delete = at(&mut r, LayerAction::Delete);
     assert!(near(delete.x, 1420.0) && near(delete.right(), 1490.0), "{delete:?}");
-    // the list: its first row from 366 (464 on the screen), the next 79.5 px on (a 4:3 canvas's rows:
-    // measured on the 1600 x 1200 throwaway; a tall canvas's 85.5)
+    // the list: its first row from 366 (464 on the screen), the next 79.5 px on, on whole pixels: 80
+    // (a 4:3 canvas's rows: measured on the 1600 x 1200 throwaway, 464 and 544; a tall canvas's 85.5)
     let rows: Vec<R> = r.ui.hits.iter().filter_map(|(b, h)| matches!(h, Hit::LayerRow(_)).then_some(*b)).collect();
     assert!(rows.len() >= 2, "{rows:?}");
     let (top, next) =
         (rows.iter().map(|b| b.y).fold(f32::MAX, f32::min), rows.iter().map(|b| b.y).fold(f32::MIN, f32::max));
-    assert!(near(top, 366.0) && (px(next - top) - 79.5).abs() < 0.5, "{rows:?}");
+    assert!(near(top, 366.0) && (px(next - top) - 80.0).abs() < 1e-3, "{rows:?}");
     // the layer colour's list shows the layer's two colours, its main one (62, 140, 236) in front
     let f = r.frame();
     let swatch = |c: u32| {
@@ -7605,6 +7744,16 @@ fn the_tablet_apps_palette_tabs_are_as_wide_and_bold_as_measured() {
         assert!((px(t.right()) - want).abs() <= 4.0, "{t:?} {} {want}", px(t.right()));
     }
     assert!((px(tabs[1].x - tabs[0].right()) - 1.0).abs() < 0.01);
+    // the band under the tabs 13 px on whole pixels (261-273 px), the tabs behind a pixel over it
+    let band = f.shapes.iter().find_map(|s| match s {
+        Shape::Rect { y, h, colour, w, .. }
+            if *colour & 0xFF_FFFF == 0x4E4E4E && (px(*h) - 13.0).abs() < 1e-3 && px(*w) > 600.0 =>
+        {
+            Some(*y)
+        }
+        _ => None,
+    });
+    assert!(band.is_some_and(|y| (px(y) - (261.0 - 98.0)).abs() < 1e-3), "{band:?}");
     let layer: Vec<f32> = f
         .shapes
         .iter()
@@ -7672,7 +7821,7 @@ fn the_paper_row_chooses_the_paper_and_delete_lasts_while_a_layer_or_the_paper_i
     let figures = hundreds(&mut r);
     // the tablet asks first (measured): Cancel keeps the layer, Delete deletes
     r.click(delete);
-    assert!(matches!(r.ui.dialog, Some(Dialog::DeleteLayerAsk)) && r.e.document().layers.len() == 1);
+    assert!(matches!(r.ui.dialog, Some(Dialog::DeleteLayerAsk { .. })) && r.e.document().layers.len() == 1);
     r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none() && r.e.document().layers.len() == 1);
     r.click(delete);

@@ -31,9 +31,10 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// A device with no window (tests, exports).
+    /// A device with no window (tests, exports). `WGPU_BACKEND` (e.g. `gl`) names its backends by
+    /// hand, so the GPU tests can run on each backend a device has.
     pub fn headless() -> Result<Gpu, String> {
-        Gpu::create(wgpu::Instance::default(), None)
+        Gpu::create(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()), None)
     }
 
     /// A device that can draw into `surface`, made from `instance`.

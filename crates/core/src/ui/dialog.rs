@@ -268,8 +268,11 @@ pub enum Dialog {
     TurnAsk(u8),
     /// Asked before File › Revert reads the document shown again from its file.
     RevertAsk,
-    /// The tablet app's question before the layer palette's Delete deletes (measured: every time).
-    DeleteLayerAsk,
+    /// The tablet app's question before the layer palette's Delete deletes (measured: every time
+    /// until "Do not show again" is ticked: `never`, kept when Delete is pressed).
+    DeleteLayerAsk {
+        never: bool,
+    },
     /// View › Print size with no display resolution set: whether to set it now (measured).
     PrintSizeAsk,
     /// The print size question's OK: Display resolution settings, the screen's dots per inch.
@@ -1384,6 +1387,7 @@ impl Dialog {
     pub fn toggle(&mut self, id: ToggleId) {
         match (self, id) {
             (Dialog::NewCanvas(n), ToggleId::DialogPaper) => n.paper = !n.paper,
+            (Dialog::DeleteLayerAsk { never }, ToggleId::DoNotAsk) => *never = !*never,
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_FOLDERS_THROUGH)) => {
                 live.prefs.folders_through = !live.prefs.folders_through;
             }
@@ -1666,7 +1670,7 @@ impl Dialog {
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
             | Dialog::RevertAsk
-            | Dialog::DeleteLayerAsk
+            | Dialog::DeleteLayerAsk { .. }
             | Dialog::PrintSizeAsk => crate::APP_NAME,
         }
     }
@@ -1729,7 +1733,7 @@ impl Dialog {
             // measured: 471 x 155 px at 150 % by its window (no icon in it)
             Dialog::PrintSizeAsk => (471.0 / 1.5, 155.0 / 1.5),
             // measured on the tablet (2.5 px a unit): 783 x 269 px with its title bar and frame
-            Dialog::DeleteLayerAsk => (DELETE_ASK.0 / 2.5, DELETE_ASK.1 / 2.5),
+            Dialog::DeleteLayerAsk { .. } => (DELETE_ASK.0 / 2.5, DELETE_ASK.1 / 2.5),
             Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
             // measured: 825 × 164 px at 150 % around its one line (82 px before it, 18 after); ours, not
             // measured: never under the save prompt's narrower box
@@ -1774,6 +1778,15 @@ impl Dialog {
             _ => self.size_on(tablet),
         };
         let r = area.centred(w.min(area.w), h.min(area.h));
+        // the tablet app's message boxes (measured, the Delete question and the save question,
+        // upright and in landscape): centred across on whole pixels, their top a third of the way
+        // down the room left under them (829 px upright: 98 + (2462 - 269) / 3; 509 in landscape)
+        if tablet && matches!(self, Dialog::DeleteLayerAsk { .. } | Dialog::SavePrompt { .. }) {
+            let l = super::layout::DEVICE_LINE;
+            let x = area.x + ((area.w - r.w).max(0.0) / 2.0 / l + 1e-3).floor() * l;
+            let y = area.y + ((area.h - r.h).max(0.0) / 3.0 / l + 1e-3).floor() * l;
+            return R::new(x, y, r.w, r.h);
+        }
         R::new(r.x, (r.y - lift).max(area.y), r.w, r.h)
     }
 
@@ -1822,8 +1835,8 @@ impl Dialog {
             ask(out, r, th, REVERT_TEXT, false, true);
             return;
         }
-        if let Dialog::DeleteLayerAsk = self {
-            delete_layer_ask(out, r, th);
+        if let Dialog::DeleteLayerAsk { never } = self {
+            delete_layer_ask(out, r, *never, th);
             return;
         }
         if let Dialog::PrintSizeAsk = self {
@@ -2532,7 +2545,7 @@ impl Dialog {
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
             | Dialog::RevertAsk
-            | Dialog::DeleteLayerAsk
+            | Dialog::DeleteLayerAsk { .. }
             | Dialog::PrintSizeAsk
             | Dialog::ExportSettings(_)
             | Dialog::BatchExport(_)
@@ -2761,7 +2774,7 @@ const ASK_RIM: u32 = 0x979797;
 const ASK_DEFAULT: u32 = 0x6879A0;
 const ASK_DEFAULT_TEXT: u32 = 0xDBEBF0;
 
-fn delete_layer_ask(out: &mut Out, r: R, th: &Theme) {
+fn delete_layer_ask(out: &mut Out, r: R, never: bool, th: &Theme) {
     let u = |px: f32| px / 2.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
@@ -2776,7 +2789,12 @@ fn delete_layer_ask(out: &mut Out, r: R, th: &Theme) {
     let tick = at(28.0, 195.0, 40.0, 40.0);
     out.rect(tick, ASK_RIM);
     out.rect(tick.inset(super::layout::DEVICE_LINE), ASK_BUTTON);
+    if never {
+        out.icon(tick, super::icons::Icon::Check, u(30.0), th.text);
+    }
     out.text(at(74.0, 195.0, 250.0, 40.0), "Do not show again", TABLET_TEXT, th.text, Align::Left);
+    // the box and its words turn it (ours: the words' width as drawn)
+    out.hit(at(28.0, 190.0, 290.0, 50.0), Hit::Toggle(ToggleId::DoNotAsk));
     for (x, label, fill, ink, action) in [
         (329.0, "Cancel", ASK_BUTTON, th.text, Action::DialogCancel),
         (554.0, "Delete", ASK_DEFAULT, ASK_DEFAULT_TEXT, Action::DialogOk),

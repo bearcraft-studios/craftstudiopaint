@@ -623,12 +623,16 @@ impl Session {
     }
 
     /// Changes whenever the interface's own state changes (not with every stroke): an app redraws
-    /// the interface when it does, and when a press ends.
+    /// the interface when it does, and when a press ends. The sign under a refused stroke's
+    /// pointer follows it, so its place counts too.
     pub fn ui_revision(&self) -> u64 {
         let now = self.shared.now();
         self.with(|st| {
             st.ui.set_clock(now);
-            st.ui.revision() ^ st.ui.overlay_key(&st.editor)
+            let refused = st.touches.refused_at().map_or(0, |p| {
+                ((u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits())).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1
+            });
+            st.ui.revision() ^ st.ui.overlay_key(&st.editor) ^ refused
         })
     }
 
@@ -1383,6 +1387,30 @@ mod tests {
         assert_eq!(tool(&s), held);
         assert!(s.key_up("p".into()));
         assert_eq!(tool(&s), "Blend");
+    }
+
+    #[test]
+    fn the_interface_is_read_again_while_a_refused_strokes_sign_follows_the_finger() {
+        // measured on the tablet: the sign follows the finger while it is down. The app reads the
+        // interface again on a move only when this revision changes (seen on the device: the sign
+        // stayed where the stroke began)
+        let s = Session::for_app(LayoutKind::Tablet, false);
+        s.set_viewport(1600.0, 2560.0, 2.5, 0.0, 98.0, 0.0, 0.0);
+        let mid = s.with_editor(|e| e.to_screen().apply(craftstudiopaint_engine::geom::Vec2::new(800.0, 600.0)));
+        assert!(s.with_editor(|e| e.select_paper()));
+        let finger = |phase, dx: f32| {
+            s.pointer(PointerEvent::new(5, phase, PointerKind::Pen, mid.x + dx, mid.y, 0.5, 0.0, 0.0));
+            s.ui_revision()
+        };
+        let before = s.ui_revision();
+        let mut seen = vec![before, finger(Phase::Down, 0.0)];
+        assert!(s.with(|st| st.touches.refused_at().is_some()), "the paper takes no stroke");
+        for dx in [12.0, 24.0, 36.0] {
+            seen.push(finger(Phase::Move, dx));
+        }
+        seen.push(finger(Phase::Up, 36.0));
+        assert!(seen.windows(2).all(|w| w[0] != w[1]), "{seen:x?}");
+        assert!(s.with(|st| st.touches.refused_at().is_none()), "lifted: the sign goes");
     }
 
     #[test]

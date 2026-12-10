@@ -331,9 +331,12 @@ private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextM
                     }
                 }
                 pictures.images[s.id]?.second?.let { bm ->
+                    // to the nearest pixel: a picture set on whole pixels (a layer's thumbnail in its
+                    // rim) mustn't fall a pixel short of its place by the units' rounding
                     drawImage(
-                        bm, IntOffset.Zero, IntSize(bm.width, bm.height), IntOffset((s.x * d).toInt(), (s.y * d).toInt()),
-                        IntSize((s.w * d).toInt().coerceAtLeast(1), (s.h * d).toInt().coerceAtLeast(1)),
+                        bm, IntOffset.Zero, IntSize(bm.width, bm.height),
+                        IntOffset(kotlin.math.round(s.x * d).toInt(), kotlin.math.round(s.y * d).toInt()),
+                        IntSize(kotlin.math.round(s.w * d).toInt().coerceAtLeast(1), kotlin.math.round(s.h * d).toInt().coerceAtLeast(1)),
                         filterQuality = FilterQuality.Medium,
                     )
                 }

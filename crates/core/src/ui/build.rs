@@ -2982,6 +2982,7 @@ fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed:
 /// The tablet app's palette tabs (measured, 2.5 px a unit; see `tab_row`).
 pub(crate) const TABLET_TAB_FROM: f32 = 53.0 / 2.5;
 pub(crate) const TABLET_TAB_HEIGHT: f32 = 52.0 / 2.5;
+const TABLET_TAB_BAND: f32 = 13.0 / 2.5;
 /// The words' size: the tablet's capitals are 19 px, but its face is narrower than ours (measured
 /// ink: "Layer" 64 px, "Layer Properties" 190, "History" 86), so ours are set a little smaller to
 /// take the same room (capitals 18.2 px) and the tabs come out as wide as the tablet's.
@@ -3000,7 +3001,10 @@ const TABLET_TAB_BOLD: f32 = 1.1 / 2.5;
 fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Booth, r: R, th: &Theme) -> R {
     let (row, content) = r.split_top(ui.work.metrics().tab_row);
     out.rect(row, th.header);
-    out.rect(R::new(row.x, row.bottom() - layout::TAB_BAND, row.w, layout::TAB_BAND), th.bar);
+    // the tablet app's band 13 px on whole pixels (measured: 261-273 px under the header's 209-260,
+    // the tabs behind stopping at 259)
+    let band = if ui.work.app { TABLET_TAB_BAND } else { layout::TAB_BAND };
+    out.rect(R::new(row.x, row.bottom() - band, row.w, band), th.bar);
     // measured at 150 %: the menu mark's middle 16 px in, the first tab's line 32 px in
     let px = 1.0 / 1.5;
     let menu = R::new(row.x + 16.0 * px - 8.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
@@ -3052,7 +3056,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         let tab = R::new(x, row.bottom() - tab_h, w, tab_h);
         // measured: each tab framed by a line above and at its sides (one line between two tabs),
         // the ones behind stopping a pixel over the band
-        let fill = if front { tab } else { R::new(tab.x, tab.y, tab.w, tab.h - layout::TAB_BAND - line) };
+        let fill = if front { tab } else { R::new(tab.x, tab.y, tab.w, tab.h - band - line) };
         out.rect(fill, th.bar);
         out.rect(R::new(tab.x - line, tab.y - line, tab.w + 2.0 * line, line), th.splitter);
         out.rect(R::new(tab.x - line, tab.y, line, fill.h), th.splitter);

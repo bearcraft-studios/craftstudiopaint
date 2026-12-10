@@ -133,6 +133,9 @@ pub struct Prefs {
     pub display_dpi: Option<f32>,
     /// Layer/Frame › copy naming: how Duplicate Layer and Paste name the copy.
     pub copy_naming: CopyNaming,
+    /// The tablet app's layer palette asks before Delete deletes (off once "Do not show again"
+    /// is ticked in the question).
+    pub ask_delete_layer: bool,
 }
 
 impl Default for Prefs {
@@ -154,6 +157,7 @@ impl Default for Prefs {
             mask_shown_on_make: false,
             display_dpi: None,
             copy_naming: CopyNaming::Copy,
+            ask_delete_layer: true,
         }
     }
 }
@@ -244,6 +248,7 @@ impl Prefs {
             "maskShownOnMake": self.mask_shown_on_make,
             "displayDpi": self.display_dpi,
             "copyNaming": copy_naming_index(self.copy_naming),
+            "askDeleteLayer": self.ask_delete_layer,
         })
     }
 
@@ -293,6 +298,9 @@ impl Prefs {
         }
         if let Some(d) = m.get("displayDpi").and_then(Value::as_f64) {
             p.display_dpi = Some(display_dpi(d as f32));
+        }
+        if let Some(on) = m.get("askDeleteLayer").and_then(Value::as_bool) {
+            p.ask_delete_layer = on;
         }
         if let Some(on) = m.get("maskShownOnMake").and_then(Value::as_bool) {
             p.mask_shown_on_make = on;
@@ -347,6 +355,7 @@ mod tests {
             mask_shown_on_make: true,
             copy_naming: CopyNaming::Number,
             display_dpi: Some(198.2),
+            ask_delete_layer: false,
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };

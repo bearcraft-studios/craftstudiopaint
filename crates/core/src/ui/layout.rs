@@ -239,6 +239,9 @@ impl Metrics {
             slot_separator: px(3.0),
             slot_gaps: [0.0, px(10.0 / 3.0), px(2.0 / 3.0), px(13.0 / 3.0)],
             layer_row: px(86.0),
+            // Tool Settings: slider rows 76 px apart, a list's row 68
+            settings_slider_row: px(76.0),
+            settings_row: px(68.0),
             ..self
         }
     }

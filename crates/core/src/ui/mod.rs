@@ -2811,8 +2811,13 @@ impl Ui {
             }
             // the tablet app asks first (measured)
             Action::Layer(LayerAction::Delete) if self.work.app && !self.simple => {
+                // unless "Do not show again" was ticked (a preference, kept)
                 if e.can_delete_layer() {
-                    self.dialog = Some(Dialog::DeleteLayerAsk);
+                    if e.prefs().ask_delete_layer {
+                        self.dialog = Some(Dialog::DeleteLayerAsk { never: false });
+                    } else {
+                        layers::layer_action(e, LayerAction::Delete);
+                    }
                 }
             }
             Action::Layer(l) => {
@@ -3362,7 +3367,10 @@ impl Ui {
     fn dialog_ok(&mut self, e: &mut Editor) {
         let Some(d) = self.dialog.take() else { return };
         match d {
-            Dialog::DeleteLayerAsk => {
+            Dialog::DeleteLayerAsk { never } => {
+                if never {
+                    e.set_prefs(crate::prefs::Prefs { ask_delete_layer: false, ..e.prefs().clone() });
+                }
                 layers::layer_action(e, LayerAction::Delete);
             }
             Dialog::ColourPick(c) => match (c.target, c.back) {
@@ -4739,6 +4747,7 @@ impl Ui {
             }
             ToggleId::Plus(item) => panels::toggle_plus(e, item),
             ToggleId::DialogPaper
+            | ToggleId::DoNotAsk
             | ToggleId::TabletLayout
             | ToggleId::Pref(_)
             | ToggleId::TouchSize

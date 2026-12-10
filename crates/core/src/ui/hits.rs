@@ -497,6 +497,8 @@ pub enum ToggleId {
     /// A tool setting row's "+" (the rows under it shown or not).
     Plus(u32),
     DialogPaper,
+    /// The tablet's Delete question's "Do not show again".
+    DoNotAsk,
     TabletLayout,
     /// A check on a Preferences page (see `dialog::PREF_FOLDERS_THROUGH`).
     Pref(u8),
