@@ -412,6 +412,11 @@ pub struct Ui {
     pub(crate) simple_never_ask: bool,
     /// The view tools' and eyedropper's sub tool in hand.
     pub(crate) mode_sub: u8,
+    /// The tool in hand as the app started (the first frame's, or the one the kept settings put
+    /// back) and whether another has been in hand since: the tablet app's tool group foot stays
+    /// greyed until then (measured).
+    pub(crate) start_tool: Option<[usize; 5]>,
+    pub(crate) tool_chosen: bool,
     /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
     pub(crate) comic_group: u8,
     /// The sub colour is the one drawn with (its icon chosen).
@@ -606,6 +611,8 @@ impl Ui {
             pointer_at: (0.0, 0.0),
             last_thumb: None,
             mode_sub: 0,
+            start_tool: None,
+            tool_chosen: false,
             comic_group: 0,
             sub_active: false,
             hue: 0.0,
@@ -4035,6 +4042,19 @@ impl Ui {
             None => {}
         }
         e.set_correct_tool(if let ToolMode::Correct(s) = t.mode { Some(s) } else { None });
+    }
+
+    /// Notes the tool in hand (each frame): the first one seen is the one the app started with;
+    /// once another is in hand a tool has been chosen, for good.
+    pub(crate) fn note_tool_in_hand(&mut self, e: &Editor) {
+        if self.tool_chosen {
+            return;
+        }
+        let now = palettes::tool_in_hand(self, e);
+        match self.start_tool {
+            None => self.start_tool = Some(now),
+            Some(start) => self.tool_chosen = start != now,
+        }
     }
 
     /// The slot follows the tool in hand (after a key or command picked another).

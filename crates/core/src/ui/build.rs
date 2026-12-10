@@ -131,6 +131,7 @@ pub(crate) fn menu_look(ui: &Ui) -> MenuLook {
 
 /// The frame.
 pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
+    ui.note_tool_in_hand(e);
     let th = ui.theme.colours();
     let mut out = Out::default();
     let f = ui.layout_frame();
@@ -1230,7 +1231,15 @@ fn menu_panel(
         };
         let lit = (ui.hover == Some(hit) || (parent.is_none() && open_sub == Some(i as u8))) && it.enabled;
         if lit {
-            out.rect(r, th.chosen);
+            let b = if ui.work.app {
+                // the tablet's on whole pixels, as measured (see `TABLET_MENU_LIT`)
+                let l = layout::DEVICE_LINE;
+                let [side, down, tall] = TABLET_MENU_LIT.map(|v| v * l);
+                R::new(x + side, ((top + down) / l + 0.5 + 1e-3).floor() * l, width - 2.0 * side, tall)
+            } else {
+                r
+            };
+            out.rect(b, th.chosen);
         }
         let colour = if it.enabled { th.text } else { th.text_disabled };
         if it.checked {
@@ -1278,6 +1287,12 @@ fn menu_panel(
     }
     (panel, shift)
 }
+
+/// The tablet app's lit menu line (its submenu open, or under the pen), in px (measured upright, 2.5
+/// a unit: the Window menu's Workspace lit 214-260 for our line 212.5-259.5, to 1595 in a panel to
+/// 1599): 4 px in from the panel's sides, from 1.5 px under the line's top (on the nearest whole
+/// pixel, a half to the pixel below), 47 px tall.
+pub(crate) const TABLET_MENU_LIT: [f32; 3] = [4.0, 1.5, 47.0];
 
 /// The tablet app's menus' separator line (measured on the tablet in px, 2.5 a unit): one device
 /// pixel from the words' left (82 px in from the panel's left) to 3 px before the panel's right, 4.5

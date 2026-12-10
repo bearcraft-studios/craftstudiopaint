@@ -469,6 +469,23 @@ pub(crate) const TOOL_FOOT: f32 = 53.2;
 /// tools scroll (measured in landscape, 2.5 px a unit: 11 px).
 pub(crate) const TABLET_SCROLL_SLOT_SHRINK: f32 = 11.0 / 2.5;
 
+/// The tool in hand: the tool palette's slot, a drawing tool's tool, group and sub tool, and the
+/// view tools' sub tool with the comic tool's group.
+pub(crate) fn tool_in_hand(ui: &Ui, e: &Editor) -> [usize; 5] {
+    let set = e.tools();
+    [
+        usize::from(ui.slot),
+        set.current(),
+        set.tool().map_or(0, |t| t.selected),
+        set.group().map_or(0, |g| g.selected),
+        usize::from(ui.mode_sub) | (usize::from(ui.comic_group) << 8),
+    ]
+}
+
+/// The tablet app's tool group foot's select button: its square's left in from the foot's (measured:
+/// its ink's middle 34.5 px in, 2.5 px a unit; the desktop's 4).
+pub(crate) const TABLET_FOOT_SELECT: f32 = 1.8;
+
 /// The icon colour of tool `name`'s sub tool in hand, if it has one.
 fn icon_colour_of(e: &Editor, name: &str) -> Option<u32> {
     let t = e.tools().tools.iter().find(|t| t.name == name)?;
@@ -485,16 +502,20 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let slot = ui.slot;
     let mode = slot_mode(slot);
     // the foot (measured): select with checkbox at the left (not built), then add from downloads
-    // (not built), make a copy, delete
-    let drawing = mode == ToolMode::Draw;
-    out.icon(R::new(foot.x + 4.0, foot.y, 24.0, foot.h), Icon::SelectCheck, SMALL_ICON, th.icon_disabled);
-    out.icon(R::new(foot.right() - 82.0, foot.y, 24.0, foot.h), Icon::DownloadTray, SMALL_ICON, th.icon_disabled);
+    // (not built), make a copy, delete; the tablet app's four greyed from the start until a tool
+    // is chosen, then lit (select and downloads still taking no press)
+    let live = mode == ToolMode::Draw && (!tablet || ui.tool_chosen);
+    let lit = |on: bool| if on { th.icon } else { th.icon_disabled };
+    let select_x = if tablet { TABLET_FOOT_SELECT } else { 4.0 };
+    out.icon(R::new(foot.x + select_x, foot.y, 24.0, foot.h), Icon::SelectCheck, SMALL_ICON, lit(tablet && live));
+    let tray = R::new(foot.right() - 82.0, foot.y, 24.0, foot.h);
+    out.icon(tray, Icon::DownloadTray, SMALL_ICON, lit(tablet && live));
     let copy = R::new(foot.right() - 54.0, foot.y, 24.0, foot.h);
     let delete = R::new(foot.right() - 26.0, foot.y, 24.0, foot.h);
-    let can_delete = drawing && e.tools().group().is_some_and(|g| g.sub_tools.len() > 1);
-    out.icon(copy, Icon::Duplicate, SMALL_ICON, if drawing { th.icon } else { th.icon_disabled });
-    out.icon(delete, Icon::Delete, SMALL_ICON, if can_delete { th.icon } else { th.icon_disabled });
-    if drawing {
+    let can_delete = live && e.tools().group().is_some_and(|g| g.sub_tools.len() > 1);
+    out.icon(copy, Icon::Duplicate, SMALL_ICON, lit(live));
+    out.icon(delete, Icon::Delete, SMALL_ICON, lit(can_delete));
+    if live {
         out.hit(copy, Hit::Act(Action::DuplicateSubTool));
     }
     if can_delete {

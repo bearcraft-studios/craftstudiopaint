@@ -8382,6 +8382,133 @@ fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
     assert!(!sizes.is_empty() && sizes.iter().all(|s| (s - layout::SUB_TOOL_TEXT).abs() < 1e-4), "{sizes:?}");
 }
 
+/// The tool group foot's four buttons as drawn (select, downloads, copy, delete): each one's glyph,
+/// in the foot under the upright tablet's tool group palette (1350-1408 px).
+fn tablet_tool_foot(shapes: &[Shape]) -> Vec<(super::icons::Icon, u32, R)> {
+    use super::icons::Icon;
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { icon, x, y, w, h, colour }
+                if matches!(icon, Icon::SelectCheck | Icon::DownloadTray | Icon::Duplicate | Icon::Delete)
+                    && (1350.0..1409.0).contains(&((y + h / 2.0) * 2.5 + 98.0))
+                    && (x + w / 2.0) * 2.5 < 603.0 =>
+            {
+                Some((*icon, *colour & 0xFF_FFFF, R::new(*x, *y, *w, *h)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_tablet_apps_tool_group_foot_greys_until_a_tool_is_chosen() {
+    // measured on the tablet (the reference upright, 2.5 px a unit): from the start the foot's four
+    // buttons (select with checkbox, add from downloads, copy, delete) greyed and taking no press,
+    // through a press on the chosen sub tool and the palette folded and opened again; once another
+    // tool is chosen all four lit, and they stay lit with the first tool chosen back; the select
+    // button's ink 120-154 px (its middle 34.5 px in from the palette's left at 103), the others'
+    // where ours were
+    use super::icons::Icon;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+    let th = r.ui.theme.colours();
+    let (on, off) = (th.icon & 0xFF_FFFF, th.icon_disabled & 0xFF_FFFF);
+    let takes = |r: &Rig, a: Action| r.ui.hits.iter().any(|(_, h)| *h == Hit::Act(a));
+    let foot = tablet_tool_foot(&r.frame().shapes);
+    let order: Vec<Icon> = foot.iter().map(|f| f.0).collect();
+    assert_eq!(order, [Icon::SelectCheck, Icon::DownloadTray, Icon::Duplicate, Icon::Delete]);
+    assert!(foot.iter().all(|f| f.1 == off), "greyed from the start: {foot:?}");
+    assert!(!takes(&r, Action::DuplicateSubTool) && !takes(&r, Action::AskDelete));
+    // the select button's ink's middle
+    let [il, _, ir, _] = super::icons::ink_box(Icon::SelectCheck);
+    let g = foot[0].2;
+    let middle = (g.x + (il + ir) / 2.0 * g.w / 24.0) * 2.5;
+    assert!((middle - 137.5).abs() < 0.75, "{middle}");
+    // the chosen sub tool pressed again is no choice
+    let chosen = r.e.tools().group().map(|g| g.selected).expect("a group") as u8;
+    r.click(Hit::SubTool(chosen));
+    assert!(tablet_tool_foot(&r.frame().shapes).iter().all(|f| f.1 == off));
+    // another tool chosen: all four lit, copy and delete taking presses; the first tool back: still
+    let first = r.ui.slot;
+    r.click(Hit::Tool(super::palettes::slot_of_tool("Eraser")));
+    assert_ne!(r.ui.slot, first);
+    let foot = tablet_tool_foot(&r.frame().shapes);
+    assert!(foot.len() == 4 && foot.iter().all(|f| f.1 == on), "lit once a tool is chosen: {foot:?}");
+    assert!(takes(&r, Action::DuplicateSubTool) && takes(&r, Action::AskDelete));
+    r.click(Hit::Tool(first));
+    assert_eq!(r.ui.slot, first);
+    let foot = tablet_tool_foot(&r.frame().shapes);
+    assert!(foot.len() == 4 && foot.iter().all(|f| f.1 == on), "still lit: {foot:?}");
+    // the kept settings putting a tool back at the start make it the start's
+    let mut s = Rig::tablet(640.0, 984.8);
+    s.ui.show_palette(&mut s.e, Palette::ToolGroup);
+    s.e.select_tool_named("Eraser");
+    s.ui.follow_tool(&s.e, &mut s.t);
+    s.ui.start_tool = None;
+    let foot = tablet_tool_foot(&s.frame().shapes);
+    assert!(foot.len() == 4 && foot.iter().all(|f| f.1 == off), "{foot:?}");
+    // the desktop keeps its own: copy and delete lit from the start
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.show_palette(&mut d.e, Palette::ToolGroup);
+    let copy = d.rect(Hit::Act(Action::DuplicateSubTool));
+    let lit = d.ui.theme.colours().icon & 0xFF_FFFF;
+    let shapes = d.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::Duplicate, x, y, w, h, colour }
+        if copy.contains(x + w / 2.0, y + h / 2.0) && *colour & 0xFF_FFFF == lit)));
+    assert!(takes(&d, Action::AskDelete));
+}
+
+#[test]
+fn the_tablet_apps_lit_menu_line_is_on_whole_pixels_as_measured() {
+    // measured upright (2.5 px a unit, the app's area from 98 px): the Window menu's Workspace with
+    // its submenu open lit #677187 from 214 to 260 px (our line 212.5-259.5) and to 1595 in a panel
+    // to 1599; 4 px in from the panel's left too (the pen over the line, the submenu shut)
+    let at = |shapes: &[Shape], x: f32, y: f32| {
+        draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.click(Hit::MenuTitle(8));
+    let items = build::menu_items(&r.ui, &r.e, 8);
+    let ws = items.iter().position(|it| it.label == "Workspace").expect("Workspace") as u8;
+    let row = r.rect(Hit::MenuItem(ws, None));
+    assert!((row.y * 2.5 + 98.0 - 212.5).abs() < 1e-3, "{row:?}");
+    let lit = r.ui.theme.colours().chosen & 0xFF_FFFF;
+    assert_eq!(lit, 0x677187);
+    let bar = 0x4E4E4E;
+    r.ui.hover = Some(Hit::MenuItem(ws, None));
+    let shapes = r.frame().shapes;
+    for (x, y, want) in [(1035.0, 230.0, bar), (1036.0, 230.0, lit), (1595.0, 230.0, lit), (1596.0, 230.0, bar)] {
+        assert_eq!(at(&shapes, x, y), want, "under the pen: {x} {y}");
+    }
+    r.ui.hover = None;
+    r.click(Hit::MenuItem(ws, None));
+    assert_eq!(r.ui.menu.and_then(|m| m.sub), Some(ws), "Workspace's submenu open");
+    let shapes = r.frame().shapes;
+    for (x, y, want) in [
+        (1300.0, 213.0, bar),
+        (1300.0, 214.0, lit),
+        (1300.0, 260.0, lit),
+        (1300.0, 261.0, bar),
+        (1595.0, 230.0, lit),
+        (1596.0, 230.0, bar),
+    ] {
+        assert_eq!(at(&shapes, x, y), want, "its submenu open: {x} {y}");
+    }
+    // the desktop's lit line keeps the line's own box
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.click(Hit::MenuTitle(8));
+    let ditems = build::menu_items(&d.ui, &d.e, 8);
+    let dws = ditems.iter().position(|it| it.label == "Workspace").expect("Workspace") as u8;
+    let drow = d.rect(Hit::MenuItem(dws, None));
+    d.ui.hover = Some(Hit::MenuItem(dws, None));
+    let dlit = d.ui.theme.colours().chosen;
+    let shapes = d.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Rect { x, y, w, h, colour, .. }
+        if *colour == theme::opaque(dlit) && (*x - drow.x).abs() < 1e-3 && (*y - drow.y).abs() < 1e-3
+            && (*w - drow.w).abs() < 1e-3 && (*h - drow.h).abs() < 1e-3)));
+}
+
 #[test]
 fn the_tablet_apps_colour_set_grid_is_on_whole_pixels_as_measured() {
     // measured on the tablet (2.5 px a unit, the app's area from 98 px), upright and in landscape:

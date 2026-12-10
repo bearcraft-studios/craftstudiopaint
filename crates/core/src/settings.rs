@@ -889,6 +889,10 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
         apply_tools(e, t, &st.sub_tool_files);
     }
     ui.follow_tool(e, &mut st.touches);
+    // the tool put back is the one the app starts with (the next frame notes it)
+    if !ui.tool_chosen {
+        ui.start_tool = None;
+    }
     ui.relaid(e);
 }
 
