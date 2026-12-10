@@ -309,6 +309,12 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 let (shown, live) = ((*theme, *kind, *size, *scaling, *page), live.clone());
                 super::dialog::preferences(&mut out, r, shown, &live, th, Some(ui), field);
             }
+            // Command Bar Settings' tree reads the menus and scrolls
+            super::Dialog::BarSettings(b) => {
+                out.hit(ui.area, Hit::Block);
+                let r = d.rect_on(ui.area, ui.dialog_lift(), ui.work.app);
+                super::bar_settings::draw(&mut out, ui, e, r, b, th);
+            }
             _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }
     }
@@ -1583,8 +1589,8 @@ const fn button(icon: Icon, action: Action) -> CommandButton {
 
 /// The command bar's groups, left to right (measured: the menu, touch gestures and the companion
 /// app | new, open, save and its list | undo, redo | clear, fill, scale/rotate | flip | connect to a
-/// phone | support | the bar's settings; the buttons the app has no use for show greyed; the ones
-/// needing an online service lit, telling it isn't there yet).
+/// phone | support | the bar's settings, opening Command Bar Settings; the ones needing an online
+/// service lit, telling it isn't there yet).
 const COMMANDS: [&[CommandButton]; 8] = [
     &[
         CommandButton { icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
@@ -1605,8 +1611,8 @@ const COMMANDS: [&[CommandButton]; 8] = [
     ],
     &[button(Icon::FlipHorizontal, Action::Cmd(Command::FlipHorizontal))],
     &[button(Icon::Phone, Action::NotYet)],
-    &[button(Icon::Question, Action::NotYet)],
-    &[button(Icon::BarSettings, Action::Nothing)],
+    &[button(Icon::Support, Action::NotYet)],
+    &[button(Icon::BarSettings, Action::BarSettings)],
 ];
 
 /// The tablet app's first group: the menu, Hide all palettes, touch gestures and the companion app
@@ -1724,6 +1730,8 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 // while they do (measured lit)
                 Action::TouchGestures => t.settings.finger_drawing != ui.work.app,
                 Action::Cmd(Command::FlipHorizontal) => e.flipped(),
+                // measured: lit while its dialog shows
+                Action::BarSettings => matches!(ui.dialog, Some(super::Dialog::BarSettings(_))),
                 _ => false,
             };
             let enabled = match a {

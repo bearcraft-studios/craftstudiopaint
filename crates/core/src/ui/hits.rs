@@ -299,6 +299,8 @@ pub enum Action {
     /// A button whose work needs an online service we don't have: a plain notice that it isn't
     /// available yet (the companion app, connecting a phone, support).
     NotYet,
+    /// Command Bar Settings opened (the command bar's last button, the menus' line).
+    BarSettings,
     /// Edit › Cut, Copy, Paste and Paste to shown position.
     Cut,
     Copy,
@@ -415,6 +417,8 @@ pub enum ScrollId {
     Preferences,
     /// The Preferences' scale list (the canvas page).
     PreferencesScales,
+    /// Command Bar Settings' tree.
+    BarSettings,
 }
 
 /// A dropdown that opens a list.
@@ -448,6 +452,8 @@ pub enum ChoiceId {
     PickHueCircle,
     /// A list on a Preferences page (see `dialog::PREF_PNG_LEVEL`).
     Pref(u8),
+    /// Command Bar Settings' list source.
+    BarSource,
 }
 
 /// Which edge or corner of the window a press resizes it from.
@@ -673,6 +679,8 @@ pub enum Hit {
     HistorySwatch(u16),
     /// A set's row in the Edit color sets dialog.
     ColourSetRow(u8),
+    /// A row of Command Bar Settings' tree, by its place among the rows shown.
+    BarRow(u16),
     /// The ≡ handle at a set's row's right: dragged, it moves the set along the list.
     ColourSetHandle(u8),
     ColourRing,

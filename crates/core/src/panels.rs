@@ -2967,9 +2967,13 @@ mod tests {
         let row = property_rows(&e).into_iter().find(|r| r.item == scale).expect("the scale ratio");
         assert_eq!(row.label, "2-Scale ratio");
         match row.control {
-            // the reference's 30, ours within 3 % (our defaults)
-            Control::Slider { min, max, value, .. } => {
-                assert!((min, max) == (1.0, 1000.0) && (value / 30.0 - 1.0).abs() <= 0.03, "{value}")
+            // the reference's 30, ours within 3 % (our defaults); its track by the logarithm
+            // (measured on the tablet: 30 fills 194-296 px of the 194-402 px track)
+            Control::Slider { min, max, value, log, .. } => {
+                assert!((min, max) == (1.0, 1000.0) && (value / 30.0 - 1.0).abs() <= 0.03, "{value}");
+                assert!(log, "a log slider");
+                let filled = slider_position(min, max, log, 30.0) * 209.0;
+                assert!((filled - 103.0).abs() < 1.0, "30 fills {filled} px of 209");
             }
             c => panic!("{c:?}"),
         }

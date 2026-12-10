@@ -305,6 +305,8 @@ pub enum Dialog {
     ColourGamut(ColourGamut),
     /// Layer › Convert to lines and tones...: its two pages.
     LinesTones(Box<super::linetone::LinesTones>),
+    /// Command Bar Settings: the list's source, the tree's open and chosen lines.
+    BarSettings(super::bar_settings::BarSettings),
 }
 
 /// What the colour settings dialog's colour goes to.
@@ -1553,6 +1555,9 @@ impl Dialog {
             (Dialog::Resolution(r), ChoiceId::DialogDpi) => {
                 (RESOLUTIONS.iter().map(|d| d.to_string()).collect(), RESOLUTIONS.iter().position(|d| *d == r.dpi))
             }
+            (Dialog::BarSettings(b), ChoiceId::BarSource) => {
+                (super::bar_settings::SOURCES.iter().map(|s| (*s).to_owned()).collect(), Some(b.source))
+            }
             _ => (Vec::new(), None),
         }
     }
@@ -1629,6 +1634,7 @@ impl Dialog {
                     d.set_field(FieldId::DialogDpi, &v.to_string());
                 }
             }
+            (Dialog::BarSettings(b), ChoiceId::BarSource) => b.choose_source(i),
             _ => {}
         }
     }
@@ -1664,6 +1670,7 @@ impl Dialog {
             Dialog::ColourPick(_) => "Color settings",
             Dialog::ColourGamut(_) => "Select Color Gamut",
             Dialog::LinesTones(_) => "Convert to lines and tones",
+            Dialog::BarSettings(_) => "Command Bar Settings",
             Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
@@ -1719,6 +1726,8 @@ impl Dialog {
             // measured: 591 x 257 px at 150 %
             Dialog::ColourGamut(_) => (591.0 / 1.5, 257.0 / 1.5),
             Dialog::LinesTones(_) => super::linetone::SIZE,
+            // measured on the tablet (2.5 px a unit): 1226 x 1323 px with its title bar and frame
+            Dialog::BarSettings(_) => (super::bar_settings::SIZE.0 / 2.5, super::bar_settings::SIZE.1 / 2.5),
             // measured: about 471 × 377 and 621 × 294 px at 150 % (their frames included)
             Dialog::Resolution(_) => (471.0 / 1.5, 377.0 / 1.5),
             Dialog::CanvasSize(_) => (621.0 / 1.5, 294.0 / 1.5),
@@ -1785,6 +1794,14 @@ impl Dialog {
             let l = super::layout::DEVICE_LINE;
             let x = area.x + ((area.w - r.w).max(0.0) / 2.0 / l + 1e-3).floor() * l;
             let y = area.y + ((area.h - r.h).max(0.0) / 3.0 / l + 1e-3).floor() * l;
+            return R::new(x, y, r.w, r.h);
+        }
+        // Command Bar Settings (measured in landscape: 667 x 187 px on the screen, 2.5 px a unit):
+        // centred under the status bar on whole pixels
+        if tablet && matches!(self, Dialog::BarSettings(_)) {
+            let l = super::layout::DEVICE_LINE;
+            let x = area.x + ((area.w - r.w).max(0.0) / 2.0 / l + 1e-3).floor() * l;
+            let y = area.y + ((area.h - r.h).max(0.0) / 2.0 / l + 1e-3).floor() * l;
             return R::new(x, y, r.w, r.h);
         }
         R::new(r.x, (r.y - lift).max(area.y), r.w, r.h)
@@ -2554,6 +2571,7 @@ impl Dialog {
             | Dialog::ColourPick(_)
             | Dialog::ColourGamut(_)
             | Dialog::LinesTones(_)
+            | Dialog::BarSettings(_)
             | Dialog::ColourSets(_) => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
@@ -2766,16 +2784,16 @@ fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool, yes_no:
 /// default (`#6879A0`, words `#DBEBF0`).
 pub(crate) const DELETE_ASK: (f32, f32) = (783.0, 269.0);
 pub(crate) const DELETE_ASK_LINE: &str = "Delete the chosen layer?";
-const ASK_FRAME: u32 = 0x383838;
-const ASK_BODY: u32 = 0x4E4E4E;
-const ASK_TITLE: u32 = 0xA1A1A1;
-const ASK_TITLE_BOLD: f32 = 1.1;
+pub(super) const ASK_FRAME: u32 = 0x383838;
+pub(super) const ASK_BODY: u32 = 0x4E4E4E;
+pub(super) const ASK_TITLE: u32 = 0xA1A1A1;
+pub(super) const ASK_TITLE_BOLD: f32 = 1.1;
 /// How much of its drawing our close mark's ink spans (its two strokes, 5.1 to 18.9 of 24).
-const CLOSE_INK: f32 = 13.8 / 24.0;
-const ASK_BUTTON: u32 = 0x676767;
-const ASK_RIM: u32 = 0x979797;
-const ASK_DEFAULT: u32 = 0x6879A0;
-const ASK_DEFAULT_TEXT: u32 = 0xDBEBF0;
+pub(super) const CLOSE_INK: f32 = 13.8 / 24.0;
+pub(super) const ASK_BUTTON: u32 = 0x676767;
+pub(super) const ASK_RIM: u32 = 0x979797;
+pub(super) const ASK_DEFAULT: u32 = 0x6879A0;
+pub(super) const ASK_DEFAULT_TEXT: u32 = 0xDBEBF0;
 
 fn delete_layer_ask(out: &mut Out, r: R, never: bool, th: &Theme) {
     let u = |px: f32| px / 2.5;

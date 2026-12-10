@@ -6,6 +6,7 @@
 
 pub mod adjust;
 mod advanced;
+pub mod bar_settings;
 pub mod batch;
 mod build;
 pub mod dialog;
@@ -2332,6 +2333,15 @@ impl Ui {
                     self.set_colour(e, Rgba::from_rgb_hex(c));
                 }
             }
+            Hit::BarRow(i) => {
+                if let Some(Dialog::BarSettings(b)) = self.dialog.as_ref() {
+                    let rows = bar_settings::shown(self, e, b);
+                    if let (Some(row), Some(Dialog::BarSettings(b))) = (rows.get(usize::from(i)), self.dialog.as_mut())
+                    {
+                        b.press(row);
+                    }
+                }
+            }
             Hit::ColourSetRow(i) | Hit::ColourSetHandle(i) => {
                 if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
                     d.colours.show_set(usize::from(i));
@@ -3375,6 +3385,10 @@ impl Ui {
             }
             Action::Nothing => {}
             Action::NotYet => self.tell(NOT_YET.to_owned()),
+            Action::BarSettings => {
+                self.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings::default()));
+                self.scroll.insert(ScrollId::BarSettings, 0.0);
+            }
         }
     }
 
@@ -3600,7 +3614,7 @@ impl Ui {
                 e.adjust_keep(&change);
                 self.adjust_at.insert(a.kind, a.at);
             }
-            Dialog::About | Dialog::Message(_) => {}
+            Dialog::About | Dialog::Message(_) | Dialog::BarSettings(_) => {}
             Dialog::ToolProps(t) => {
                 if t.duplicate {
                     e.tools_mut().duplicate_sub_tool(&t.name, t.colour);
@@ -4874,6 +4888,7 @@ impl Ui {
             | ChoiceId::Theme
             | ChoiceId::Pref(_)
             | ChoiceId::AdjustList(_)
+            | ChoiceId::BarSource
             | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
             ChoiceId::PickWays => {
@@ -4965,9 +4980,13 @@ impl Ui {
             | ChoiceId::Theme
             | ChoiceId::Pref(_)
             | ChoiceId::AdjustList(_)
+            | ChoiceId::BarSource
             | ChoiceId::Interp => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.choose(id, i);
+                }
+                if id == ChoiceId::BarSource {
+                    self.scroll.insert(ScrollId::BarSettings, 0.0);
                 }
                 self.adjust_preview(e);
             }

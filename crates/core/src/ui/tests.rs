@@ -7387,11 +7387,19 @@ fn the_tablet_apps_tool_settings_rows_are_as_measured() {
     r.click(Hit::PropButton(dual, 0));
     assert!(r.e.settings().dual.texture.paper.is_none(), "the trash took the paper off");
     assert!(r.find(Hit::PropButton(dual, 0)).is_none(), "no trash without a paper");
-    // the desktop's rows keep their names and bars
+    // the desktop's rows keep their bars; their names as the desktop's palette writes them
+    // (measured on the desktop's default pencil: "Brush Size", "2-Texture", "2-Texture density")
     let mut d = Rig::new(LayoutKind::Desktop);
     d.ui.show_palette(&mut d.e, Palette::ToolSettings);
     let shapes = d.frame().shapes;
-    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Brush size")));
+    for name in ["Brush Size", "2-Texture", "2-Texture density"] {
+        assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == name)), "{name}");
+    }
+    assert!(
+        !shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Text { text, .. } if text == "Brush size" || text.starts_with("2 - ")))
+    );
     assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect { colour, h, .. }
         if *colour & 0xFF_FFFF == 0x585858 && (h * 2.5 - 22.0).abs() < 1e-3)));
 }
@@ -7503,7 +7511,7 @@ fn the_command_bars_online_buttons_are_lit_and_say_they_are_not_available_yet() 
     let shown = tablet.ui.hits.iter().filter(|h| h.1 == Hit::Act(Action::NotYet)).count();
     assert_eq!(shown, 3);
     let theme = tablet.ui.theme.colours().for_app(true);
-    for icon in [super::icons::Icon::Phone, super::icons::Icon::Question] {
+    for icon in [super::icons::Icon::Phone, super::icons::Icon::Support] {
         let lit = tablet.frame().shapes.iter().any(|s| {
             matches!(s, Shape::Glyph { icon: i, y, colour, .. } if *i == icon && *y < 40.0 && *colour & 0xFF_FFFF == theme.icon & 0xFF_FFFF)
         });
@@ -9039,4 +9047,183 @@ fn the_tablet_apps_window_menu_is_as_wide_as_measured_with_its_tick_and_chevron(
     assert_eq!(glyphs(&shapes, super::icons::Icon::ChevronRight, row).len(), 1);
     let ticks = glyphs(&shapes, super::icons::Icon::Check, line);
     assert!(ticks.len() == 1 && (ticks[0].w - 13.0 * draw::GLYPH_SCALE).abs() < 1e-3, "{ticks:?}");
+}
+
+#[test]
+fn command_bar_settings_opens_from_the_bars_last_button_as_measured() {
+    // measured on the tablet in landscape (2.5 px a unit): the bar's last button opens Command Bar
+    // Settings, 1226 x 1323 px, 667 px in and 89 under the status bar (187 on the screen), the
+    // button lit while it shows; from the dialog's corner the source dropdown 500 x 63 px at 38 x 85,
+    // Close 400 x 63 at 788 x 85; the tree's rows 64 px tall from 174 px down, 65 apart: the app's
+    // own menu, File .. Help; Add, Settings, Delete, Add Separator, Insert into group greyed
+    // (#535353, words #989898) 75 px apart from 210 down; Restore default layout lit
+    let px = |u: f32| u * 2.5;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.click(Hit::Act(Action::BarSettings));
+    assert!(matches!(r.ui.dialog, Some(Dialog::BarSettings(_))), "{:?}", r.ui.dialog);
+    let at = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).unwrap_or_default();
+    let area = r.ui.area;
+    assert!(near(px(at.x - area.x), 667.0) && near(px(at.y - area.y), 89.0), "{at:?} in {area:?}");
+    assert!(near(px(at.w), 1226.0) && near(px(at.h), 1323.0), "{at:?}");
+    let rel = |q: R| (px(q.x - at.x), px(q.y - at.y), px(q.w), px(q.h));
+    let is = |q: (f32, f32, f32, f32), want: (f32, f32, f32, f32)| {
+        near(q.0, want.0) && near(q.1, want.1) && near(q.2, want.2) && near(q.3, want.3)
+    };
+    assert!(is(rel(r.rect(Hit::Choice(ChoiceId::BarSource))), (38.0, 85.0, 500.0, 63.0)));
+    let closes: Vec<_> = r.ui.hits.iter().filter(|h| h.1 == Hit::Act(Action::DialogCancel)).map(|h| rel(h.0)).collect();
+    assert!(closes.iter().any(|q| is(*q, (788.0, 85.0, 400.0, 63.0))), "{closes:?}");
+    let rows: Vec<R> =
+        (0..40u16).filter_map(|i| r.ui.hits.iter().find(|h| h.1 == Hit::BarRow(i)).map(|h| h.0)).collect();
+    assert_eq!(rows.len(), 11, "the app's menu and the menu bar's ten");
+    for (i, q) in rows.iter().enumerate() {
+        assert!(is(rel(*q), (38.0, 174.0 + 65.0 * i as f32, 711.0, 64.0)), "row {i}: {:?}", rel(*q));
+    }
+    let f = r.frame();
+    let words: Vec<(String, u32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { text, colour, .. } => Some((text.clone(), *colour & 0xFF_FFFF)),
+            _ => None,
+        })
+        .collect();
+    let has = |t: &str, c: u32| words.iter().any(|(w, k)| w == t && *k == c);
+    assert!(has(&crate::APP_NAME.to_uppercase(), 0xDADADA));
+    for n in ["File", "Edit", "Story", "Animation", "Layer", "Select", "View", "Filter", "Window", "Help"] {
+        assert!(has(n, 0xDADADA), "{n}");
+    }
+    for n in ["Add", "Settings", "Delete", "Add Separator", "Insert into group"] {
+        assert!(has(n, 0x989898), "{n} greyed");
+    }
+    assert!(has("Restore default layout", 0xDADADA) && has("Close", 0xDBEBF0) && has("Menu commands", 0xDADADA));
+    assert!(has("Command Bar Settings", 0xA1A1A1));
+    let greyed: Vec<R> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. } if *colour & 0xFF_FFFF == 0x535353 => Some(R::new(*x, *y, *w, *h)),
+            _ => None,
+        })
+        .collect();
+    for k in 0..5 {
+        let want = (788.0, 210.0 + 75.0 * k as f32, 400.0, 63.0);
+        assert!(greyed.iter().any(|q| is(rel(*q), want)), "button {k}");
+    }
+    // the bar's button lit while the dialog shows; Close shuts it
+    let button = r.rect(Hit::Act(Action::BarSettings));
+    let chosen = r.ui.theme.colours().for_app(true).chosen & 0xFF_FFFF;
+    let lit = |f: &UiFrame| {
+        f.shapes.iter().any(|s| {
+            matches!(s, Shape::Rect { x, y, w, colour, .. } if *colour & 0xFF_FFFF == chosen
+                && (*x - button.x).abs() < 1e-3 && (*y - button.y).abs() < 1e-3 && (*w - button.w).abs() < 1e-3)
+        })
+    };
+    assert!(lit(&r.frame()));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.dialog.is_none());
+    assert!(!lit(&r.frame()));
+    // upright: centred the same way (ours, not measured upright): 187 px in, 569 down
+    // (upright the bar's last button waits under its chevron)
+    let mut up = Rig::tablet(640.0, 984.8);
+    up.ui.act(&mut up.e, &mut up.t, Action::BarSettings);
+    let at = up.ui.dialog.as_ref().map(|d| d.rect_on(up.ui.area, up.ui.dialog_lift(), true)).unwrap_or_default();
+    let area = up.ui.area;
+    assert!(near(px(at.x - area.x), 187.0) && near(px(at.y - area.y), 569.0), "{at:?} in {area:?}");
+}
+
+#[test]
+fn command_bar_settings_tree_opens_menus_and_chooses_their_lines() {
+    // measured: File opened lists its lines a level down without the "..." of those opening a dialog
+    // and without the recent files; the line under File from 47 px in (85 from the dialog's left),
+    // the app's menu's right across; Save Duplicate keeps a chevron; pressed again File shuts; the
+    // dropdown lists the six sources
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.click(Hit::Act(Action::BarSettings));
+    r.click(Hit::BarRow(1));
+    let shown = |r: &Rig| match r.ui.dialog.as_ref() {
+        Some(Dialog::BarSettings(b)) => bar_settings::shown(&r.ui, &r.e, b),
+        d => panic!("{d:?}"),
+    };
+    let rows = shown(&r);
+    let labels: Vec<&str> = rows.iter().map(|w| w.label.as_str()).collect();
+    let file = [
+        "File",
+        "New",
+        "Create new from app clipboard",
+        "Create new from device storage",
+        "Open",
+        "Close",
+        "Save",
+        "Save as",
+        "Save Duplicate",
+        "Revert",
+        "Export to photo library",
+    ];
+    assert_eq!(labels[1..12], file);
+    assert!(rows[1].parent && rows[1].open && rows[2].depth == 1 && !rows[2].parent);
+    assert!(rows[9].parent && !rows[9].open && rows[9].depth == 1);
+    assert!(!labels.contains(&"Recent"));
+    let at = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).unwrap_or_default();
+    let f = r.frame();
+    let lines: Vec<(f32, f32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, colour, .. } if *colour & 0xFF_FFFF == 0x222222 => Some((px(*x - at.x), px(*y - at.y))),
+            _ => None,
+        })
+        .collect();
+    let line = |x: f32, y: f32| lines.iter().any(|&(lx, ly)| (lx - x).abs() < 1e-2 && (ly - y).abs() < 1e-2);
+    assert!(line(38.0, 238.0) && line(85.0, 303.0) && line(85.0, 368.0), "{lines:?}");
+    let chevrons = |f: &UiFrame, icon: super::icons::Icon| {
+        f.shapes.iter().filter(|s| matches!(s, Shape::Glyph { icon: i, .. } if *i == icon)).count()
+    };
+    assert!(chevrons(&f, super::icons::Icon::ChevronDown) >= 1 && chevrons(&f, super::icons::Icon::ChevronRight) >= 5);
+    // a line without lines of its own is chosen, lit
+    r.click(Hit::BarRow(2));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.chosen == Some(vec![1, 0])));
+    let chosen_row = r.ui.theme.colours().for_app(true).chosen_row & 0xFF_FFFF;
+    let row2 = r.rect(Hit::BarRow(2));
+    let lit = r.frame().shapes.iter().any(|s| {
+        matches!(s, Shape::Rect { y, h, colour, .. } if *colour & 0xFF_FFFF == chosen_row
+            && (*y - row2.y).abs() < 1e-3 && (*h - row2.h).abs() < 1e-3)
+    });
+    assert!(lit);
+    r.click(Hit::BarRow(1));
+    assert_eq!(shown(&r).len(), 11);
+    // the sources
+    r.click(Hit::Choice(ChoiceId::BarSource));
+    let items = r.ui.popup.as_ref().map(|p| p.items.clone()).unwrap_or_default();
+    assert_eq!(items, bar_settings::SOURCES);
+    r.click(Hit::PopupItem(3));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.source == 3 && b.open.is_empty()));
+    assert!(shown(&r).is_empty());
+}
+
+#[test]
+fn the_menus_command_bar_settings_line_opens_it_on_both_apps() {
+    // measured: the tablet's own menu's "Command Bar Settings..."; the desktop's File menu has it
+    // too. The desktop's dialog isn't measured: the tablet's in units, its tree from File (no app
+    // menu there)
+    let t = Rig::tablet(1024.0, 600.8);
+    let opens = |items: &[menus::Item]| {
+        items
+            .iter()
+            .any(|it| it.label == "Command Bar Settings..." && it.enabled && it.action == Some(Action::BarSettings))
+    };
+    assert!(opens(&build::menu_items(&t.ui, &t.e, LOGO_MENU)));
+    let mut d = Rig::new(LayoutKind::Desktop);
+    assert!(opens(&build::menu_items(&d.ui, &d.e, 0)));
+    d.ui.act(&mut d.e, &mut d.t, Action::BarSettings);
+    let rows = match d.ui.dialog.as_ref() {
+        Some(Dialog::BarSettings(b)) => bar_settings::shown(&d.ui, &d.e, b),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(rows.first().map(|w| w.label.as_str()), Some("File"));
+    assert_eq!(rows.len(), 10);
+    assert!(d.find(Hit::BarRow(9)).is_some());
+    let r = d.ui.dialog.as_ref().map(|x| x.rect_on(d.ui.area, d.ui.dialog_lift(), false)).unwrap_or_default();
+    assert!((r.w - 490.4).abs() < 1e-3 && (r.h - 529.2).abs() < 1e-3, "{r:?}");
 }

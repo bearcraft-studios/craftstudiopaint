@@ -457,7 +457,9 @@ fn texture_rows(id: u32, t: &Texture, dual: bool) -> Option<PropertyRow> {
     let r = match id {
         INVERT | DUAL_INVERT => new_row(id, &n("Invert texture"), toggle(t.invert)),
         EMPHASIZE | DUAL_EMPHASIZE => new_row(id, &n("Emphasize density"), toggle(t.emphasize)),
-        SCALE | DUAL_SCALE => new_row(id, &n("Scale ratio"), slider(1.0, 1000.0, 1.0, t.scale)),
+        // its track by the value's logarithm (measured on the tablet: 30 fills 103 px of the 209 px
+        // track, as ln 30 / ln 1000 does)
+        SCALE | DUAL_SCALE => new_row(id, &n("Scale ratio"), log_slider(1.0, 1000.0, 1.0, t.scale)),
         ROTATION | DUAL_ROTATION => new_row(id, &n("Rotation angle"), slider(0.0, 360.0, 1.0, t.rotation)),
         BRIGHTNESS | DUAL_BRIGHTNESS => new_row(id, &n("Brightness"), slider(-100.0, 100.0, 1.0, t.brightness)),
         CONTRAST | DUAL_CONTRAST => new_row(id, &n("Contrast"), slider(-100.0, 100.0, 1.0, t.contrast)),

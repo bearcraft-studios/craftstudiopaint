@@ -1167,7 +1167,8 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.hline(body.x + 10.0, body.x + w - 4.0, top + row_h - 0.5, th.separator);
         let dynamic = crate::detail::effector(e.settings(), row.item).is_some() && e.tools().op().is_none();
         let dyn_w = if dynamic { super::advanced::DYN_BUTTON + 2.0 } else { 0.0 };
-        setting_row(out, ui, &row, body.x, top, w - dyn_w, row_h, th);
+        let named = panels::PropertyRow { label: palette_label(&row.label), ..row.clone() };
+        setting_row(out, ui, &named, body.x, top, w - dyn_w, row_h, th);
         if dynamic {
             let b = R::new(body.x + w - dyn_w, top + (row_h - 22.7) / 2.0, super::advanced::DYN_BUTTON, 22.7);
             super::advanced::dynamics_button(out, e, row.item, b, row.enabled, th);
@@ -1236,9 +1237,9 @@ fn tablet_plus_place(x: f32, top: f32) -> R {
     R::new(x + 7.0 / 2.5, top + 25.0 / 2.5, 28.0 / 2.5, 28.0 / 2.5)
 }
 
-/// A setting's name as the tablet app writes it (measured: "Brush Size", "2-Texture",
-/// "2-Texture density").
-fn tablet_label(label: &str) -> String {
+/// A setting's name as the Tool Settings palette writes it (measured on the tablet and the
+/// desktop: "Brush Size", "2-Texture", "2-Texture density").
+fn palette_label(label: &str) -> String {
     let l = label.replace("2 - ", "2-");
     if l == "Brush size" { "Brush Size".to_owned() } else { l }
 }
@@ -1291,7 +1292,7 @@ fn tablet_setting_row(
     }
     let text_c = if row.enabled || row.check.is_some() { th.text } else { th.text_disabled };
     let label_x = body.x + px(37.5);
-    let label = tablet_label(&row.label);
+    let label = palette_label(&row.label);
     let dynamic = crate::detail::effector(e.settings(), row.item).is_some() && e.tools().op().is_none();
     // a row with a checkbox, or a list on a "+" row's tree, keeps the desktop's drawing (not
     // measured); a slider's "+" and the sliders under it are measured
