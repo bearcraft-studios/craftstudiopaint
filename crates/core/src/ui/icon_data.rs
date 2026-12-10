@@ -189,11 +189,12 @@ pub enum Icon {
     FigurePolygon,
     ImageList,
     LockMark,
+    FieldChevronDown,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 180] = [
+    pub const ALL: [Icon; 181] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -374,6 +375,7 @@ impl Icon {
         Icon::FigurePolygon,
         Icon::ImageList,
         Icon::LockMark,
+        Icon::FieldChevronDown,
     ];
 }
 
@@ -2517,6 +2519,16 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 1.000, v: &[16.200, 8.200, 16.200, 12.000] },
             Prim { kind: Kind::Disc, cut: true, r: 1.500, v: &[12.000, 15.600] },
             Prim { kind: Kind::Cap, cut: true, r: 0.600, v: &[12.000, 15.600, 12.000, 18.200] },
+        ],
+        Icon::FieldChevronDown => &[
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.000,
+                v: &[2.326, 8.112, 12.000, 17.786, 21.674, 8.112, 20.102, 6.539, 12.000, 14.641, 3.898, 6.539],
+            },
+            Prim { kind: Kind::Disc, cut: false, r: 1.112, v: &[3.112, 7.326] },
+            Prim { kind: Kind::Disc, cut: false, r: 1.112, v: &[20.888, 7.326] },
         ],
     }
 }

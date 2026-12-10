@@ -120,6 +120,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Draft layer | a frame hatched across its corner |
 | Lock | a padlock, its keyhole cut out |
 | Lock mark (the tablet's layer rows) | the padlock taller, its shackle standing high, a keyhole with its slot |
+| A field's list arrow (the tablet's colour set field) | a thin V, its arms at 45 degrees with round ends, meeting in a sharp point |
 | Lock transparency | a frame with a checker |
 | Mask | a frame with a solid disc |
 | Layer colour | a solid square behind an outlined one |

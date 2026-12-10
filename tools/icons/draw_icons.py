@@ -487,6 +487,22 @@ def dock_chevron(direction):
     return chevron(direction, 3.95, (12, 12), T)
 
 
+def field_chevron_down():
+    """The tablet's fields' down arrow: a thin V, its arms at 45 degrees with round ends meeting in a
+    sharp point (the measured arrow's ink 25.9 x 15 px in a 2.9 px line); on the grid 20 units
+    across between the ends' outer edges, its line 2.22 units wide, its ink's middle the grid's."""
+    h = 1.112  # half the line
+    d = 10.0 - h  # each arm's run across, from its end's middle to the point's
+    q = h * math.sqrt(2)  # how far the point's edges stand from its middle line, up and down
+    cy = 12 - (h + d + q) / 2 + h  # the ends' middles
+    py = cy + d  # the point's middle line
+    s = h / math.sqrt(2)
+    l, r = (12 - d, cy), (12 + d, cy)
+    pts = [(l[0] - s, l[1] + s), (12, py + q), (r[0] + s, r[1] + s), (r[0] - s, r[1] - s), (12, py - q),
+           (l[0] + s, l[1] - s)]
+    return [poly(pts), dot(l, h), dot(r, h)]
+
+
 def dock_chevrons(direction):
     """Two dock chevrons side by side, 4.44 units apart (measured: 6 px at 150 %)."""
     dx, _ = direction
@@ -1306,6 +1322,8 @@ ICONS = [
     ('ImageList', image_list),
     # the tablet's layer rows' lock mark
     ('LockMark', lock_mark),
+    # the tablet's fields' down arrow
+    ('FieldChevronDown', field_chevron_down),
 ]
 
 

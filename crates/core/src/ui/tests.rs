@@ -8328,7 +8328,10 @@ fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
         assert_eq!(at(&shapes, 596.0, y), want, "the thumb at {y}");
     }
     // the chosen row's name: its words' advance 2.5 px short of the row's right, a #3E3E3E box at
-    // half from 3 px before them to 3 px short of the right, 51 px under the row's top, 36 px tall
+    // half from 1.5 px before them (4 px before their ink) to 3 px short of the right, 51 px under
+    // the row's top, 36 px tall; the names set a little smaller than the desktop's, so "Pencil"'s box
+    // starts at 510 px as the reference's (its ink 67 px for our 72 at the desktop's size; the six
+    // names measured 608 px for our 636)
     let mut r = Rig::tablet(640.0, 984.8);
     r.ui.show_palette(&mut r.e, Palette::ToolGroup);
     let (sel, name) = r.e.tools().group().map(|g| (g.selected, g.sub_tool().map(|s| s.name.clone()))).expect("a group");
@@ -8346,22 +8349,37 @@ fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
             _ => None,
         })
         .expect("the chosen name's box");
-    let words = shapes
+    let (words, size) = shapes
         .iter()
         .find_map(|s| match s {
-            Shape::Text { text, x, y, w, h, .. } if *text == name => Some(R::new(*x, *y, *w, *h)),
+            Shape::Text { text, x, y, w, h, size, .. } if *text == name => Some((R::new(*x, *y, *w, *h), *size)),
             _ => None,
         })
         .expect("the name");
+    assert!((super::palettes::TABLET_SUB_NAME_FIT - 608.0 / 636.0).abs() < 1e-6);
+    assert!((size - layout::SUB_TOOL_TEXT * super::palettes::TABLET_SUB_NAME_FIT).abs() < 1e-4, "{size}");
+    assert_eq!(name, "Pencil");
+    assert!((px(chip.x) - 510.0).abs() < 1.0, "{chip:?}");
     assert!((px(row.right() - words.right()) - 2.5).abs() < 1e-3, "{words:?} {row:?}");
-    assert!((px(words.x - chip.x) - 3.0).abs() < 1e-3 && (px(row.right() - chip.right()) - 3.0).abs() < 1e-3);
+    assert!((px(words.x - chip.x) - 1.5).abs() < 1e-3 && (px(row.right() - chip.right()) - 3.0).abs() < 1e-3);
     assert!((px(chip.y - row.y) - 51.0).abs() < 1e-3 && (px(chip.h) - 36.0).abs() < 1e-3, "{chip:?}");
     assert!((words.y - chip.y).abs() < 1e-3 && (words.h - chip.h).abs() < 1e-3);
-    // the desktop keeps its own: 24 unit buttons 2 units in
+    // the desktop keeps its own: 24 unit buttons 2 units in, the names at their size
     let mut d = Rig::new(LayoutKind::Desktop);
     d.ui.show_palette(&mut d.e, Palette::ToolGroup);
     let b = d.rect(Hit::Group(0));
     assert!((b.h - 24.0).abs() < 1e-3, "{b:?}");
+    let row = d.rect(Hit::SubTool(sel as u8));
+    let sizes: Vec<f32> = d
+        .frame()
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { text, x, y, h, size, .. } if *text == name && row.contains(*x, *y + *h / 2.0) => Some(*size),
+            _ => None,
+        })
+        .collect();
+    assert!(!sizes.is_empty() && sizes.iter().all(|s| (s - layout::SUB_TOOL_TEXT).abs() < 1e-4), "{sizes:?}");
 }
 
 #[test]
@@ -8459,6 +8477,110 @@ fn the_tablet_apps_colour_set_grid_is_on_whole_pixels_as_measured() {
 }
 
 #[test]
+fn the_tablet_apps_colour_set_field_arrow_words_and_add_button_are_as_measured() {
+    // measured upright (2.5 px a unit, the app's area from 98 px): the set's field 103-463 x
+    // 2051-2110 px; its arrow a thin #BFBFBF V over the field's #676767, these rows' grey levels from
+    // x 425 to 457; the set's name smaller than the body text (202 px of ink for our 229) and still
+    // centred at 266; the add-set button lit beside the wrench
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    let field = r.rect(Hit::Choice(ChoiceId::ColourSet));
+    assert!((px(field.x) - 103.0).abs() < 1e-3 && (px(field.right()) - 464.0).abs() < 1e-3, "{field:?}");
+    assert!((px(field.y) + 98.0 - 2051.0).abs() < 1e-3, "{field:?}");
+    let shapes = r.frame().shapes;
+    let (g, colour) = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Glyph { icon: super::icons::Icon::FieldChevronDown, x, y, w, h, colour } => {
+                Some((R::new(*x, *y, *w, *h), *colour))
+            }
+            _ => None,
+        })
+        .expect("the field's arrow");
+    assert_eq!(colour & 0xFF_FFFF, 0xBFBFBF);
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: super::icons::Icon::ChevronDown, x, y, .. }
+        if field.contains(*x, *y))));
+    // the picture as the app sets it: on the whole pixel at or before its square's top left, the
+    // drawing shifted in by the eighths of a pixel left over
+    let (gx, gy) = (px(g.x), px(g.y) + 98.0);
+    let (left, top) = (gx.floor(), gy.floor());
+    let eighths = |v: f32| (v * 8.0).round() as u32;
+    let m = super::icons::icon_mask_placed(
+        super::icons::Icon::FieldChevronDown,
+        eighths(px(g.w)),
+        eighths(gx - left),
+        eighths(gy - top),
+    );
+    let alpha = |x: f32, y: f32| -> f32 {
+        let (i, j) = (x - left, y - top);
+        if i < 0.0 || j < 0.0 || i >= m.width as f32 || j >= m.height as f32 {
+            return 0.0;
+        }
+        m.alpha.get((j as u32 * m.width + i as u32) as usize).map_or(0.0, |a| f32::from(*a) / 255.0)
+    };
+    for (y, row) in [
+        (2072.0, "676767676767676767676767676767676767676767676767676767676767676767"),
+        (2073.0, "676767677874676767676767676767676767676767676767676767747867676767"),
+        (2074.0, "67676788BFBF836767676767676767676767676767676767676783BFBF88676767"),
+        (2075.0, "67676794BFBFBF83676767676767676767676767676767676783BFBFBF94676767"),
+        (2078.0, "67676767676AA8BFBFBF83676767676767676767676783BFBFBFA86A6767676767"),
+        (2081.0, "67676767676767676AA8BFBFBF83676767676783BFBFBFA86A6767676767676767"),
+        (2084.0, "67676767676767676767676AA8BFBFBF96BFBFBFA86A6767676767676767676767"),
+        (2086.0, "676767676767676767676767676AA8BFBFBFA86A67676767676767676767676767"),
+        (2088.0, "6767676767676767676767676767676A986A676767676767676767676767676767"),
+        (2089.0, "676767676767676767676767676767676767676767676767676767676767676767"),
+    ] {
+        for (k, hex) in row.as_bytes().chunks(2).enumerate() {
+            let grey = u8::from_str_radix(std::str::from_utf8(hex).expect("hex"), 16).expect("hex");
+            let want = (f32::from(grey) - 103.0) / (191.0 - 103.0);
+            let x = 425.0 + k as f32;
+            let got = alpha(x, y);
+            assert!((got - want).abs() <= 0.25, "the arrow at {x} {y}: {got} for {want}");
+        }
+    }
+    // the name
+    let name = r.e.colours().set().map(|s| s.name.clone()).expect("its name");
+    let words = |shapes: &[Shape]| {
+        shapes.iter().find_map(|s| match s {
+            Shape::Text { text, x, w, size, .. } if *text == name => Some((px(*x + *w / 2.0), *size)),
+            _ => None,
+        })
+    };
+    let (middle, size) = words(&shapes).expect("the set's name");
+    assert!((middle - 266.0).abs() < 1e-3 && (size / layout::TEXT - 202.0 / 229.0).abs() < 1e-4, "{middle} {size}");
+    // the add-set button lit, past the wrench
+    let lit = r.ui.theme.colours().icon;
+    let add = |shapes: &[Shape], field: R| {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Glyph { icon: super::icons::Icon::DownloadTray, x, y, w, h, colour }
+                    if *x > field.right() && field.contains(field.x, *y + *h / 2.0) =>
+                {
+                    Some((*x + *w / 2.0, *colour & 0xFF_FFFF))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let tray = add(&shapes, field);
+    assert_eq!(tray.len(), 1, "{tray:?}");
+    assert_eq!(tray[0].1, lit & 0xFF_FFFF);
+    assert!((px(tray[0].0) - 568.0).abs() < 2.0, "{tray:?}");
+    // the desktop keeps its own: the plain chevron, the body text, the button greyed
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.show_palette(&mut d.e, Palette::ColourSet);
+    let field = d.rect(Hit::Choice(ChoiceId::ColourSet));
+    let shapes = d.frame().shapes;
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: super::icons::Icon::FieldChevronDown, .. })));
+    assert!(words(&shapes).is_some_and(|w| (w.1 - layout::TEXT).abs() < 1e-4));
+    let tray = add(&shapes, field);
+    assert_eq!(tray.len(), 1, "{tray:?}");
+    assert_eq!(tray[0].1, d.ui.theme.colours().icon_disabled & 0xFF_FFFF);
+}
+
+#[test]
 fn the_tablet_apps_tool_settings_list_scrolls_with_a_short_thumb_in_landscape() {
     // measured in landscape (2.5 px a unit, the app's area from 98 px): Tool Settings' list 374-414
     // px, its track 375-413 a pixel inside its ends, the thumb at the top 10 px tall (its share would
@@ -8490,11 +8612,13 @@ fn the_tablet_apps_tool_settings_list_scrolls_with_a_short_thumb_in_landscape() 
 
 #[test]
 fn the_tablet_apps_window_menu_is_as_wide_as_measured_with_its_tick_and_chevron() {
-    // measured upright (2.5 px a unit): the Window menu 568 px rim to rim (its left rim at 1032), the
-    // File menu 667, whatever our face makes of their widest lines; a tick's ink 1061-1079 x 283-301
-    // under its line's top at 267, two round-ended strokes 4 to 5 px across; a submenu's chevron's ink
-    // 21 px tall (our thin chevron), its middle 6.8 units in and 1.5 px under the line's middle; in
-    // landscape the Window menu as wide
+    // measured upright (2.5 px a unit, the app's area from 98 px): the Window menu 568 px rim to rim
+    // (its left rim at 1032), the File menu 667, whatever our face makes of their widest lines; a
+    // tick's ink 1061-1079 x 283-301 (the device pixels whose middles it covers; ours a pixel low
+    // when it hung from our line's top a half pixel down), two round-ended strokes 4 to 5 px across;
+    // a submenu's chevron's ink 21 px tall (our thin chevron), its middle 18.5 px in from the panel's
+    // right (1575-1587 in a panel to 1599) and 1.5 px under the line's middle; in landscape the
+    // Window menu as wide
     let px = |u: f32| u * 2.5;
     // the glyphs `want` with their middles on `line`
     let glyphs = |shapes: &[Shape], want: super::icons::Icon, line: R| -> Vec<R> {
@@ -8529,26 +8653,26 @@ fn the_tablet_apps_window_menu_is_as_wide_as_measured_with_its_tick_and_chevron(
                 _ => None,
             })
             .expect("its tick's strokes");
-        // the pixels whose middles the tick covers, px from the rim and the line's top
-        let inked = |dx: f32, dy: f32| {
-            draw::colour_at(&shapes, (px(left) + dx + 0.5) / 2.5, (px(line.y) + dy + 0.5) / 2.5, 0) == ink
-        };
+        // the device pixels whose middles the tick covers
+        let inked =
+            |x: i32, y: i32| draw::colour_at(&shapes, (x as f32 + 0.5) / 2.5, (y as f32 + 0.5 - 98.0) / 2.5, 0) == ink;
+        let (rim, line_top) = (px(left).round() as i32, (px(line.y) + 98.0).floor() as i32);
         let mut b = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
-        for dy in 0..60 {
-            for dx in 0..80 {
-                if inked(dx as f32, dy as f32) {
-                    b = [b[0].min(dx), b[1].min(dy), b[2].max(dx), b[3].max(dy)];
+        for y in line_top..line_top + 60 {
+            for x in rim..rim + 80 {
+                if inked(x, y) {
+                    b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
                 }
             }
         }
-        assert_eq!([b[0], b[2]], [1061 - 1032, 1079 - 1032], "{w}: the tick's ink across");
-        assert!((18..=19).contains(&(b[3] - b[1] + 1)), "{w}: the tick's ink down {b:?}");
+        assert_eq!([b[0] - rim, b[2] - rim], [1061 - 1032, 1079 - 1032], "{w}: the tick's ink across");
+        assert_eq!(b[3] - b[1] + 1, 19, "{w}: the tick's ink down {b:?}");
         if w < h {
-            assert_eq!([b[1], b[3]], [283 - 267, 301 - 267], "the tick's ink down");
+            assert_eq!([b[1], b[3]], [283, 301], "the tick's ink down");
             // the long stroke across 1072-1076 at 290, the short one across 1062-1066 at 295 (left
             // of the long one there)
             for (y, from, to, end) in [(290, 1072, 1076, 1085), (295, 1062, 1066, 1068)] {
-                let run: Vec<i32> = (1055..end).filter(|x| inked((x - 1032) as f32, (y - 267) as f32)).collect();
+                let run: Vec<i32> = (1055..end).filter(|x| inked(*x, y)).collect();
                 assert_eq!(run, (from..=to).collect::<Vec<_>>(), "the tick's row {y}");
             }
         }
@@ -8556,7 +8680,13 @@ fn the_tablet_apps_window_menu_is_as_wide_as_measured_with_its_tick_and_chevron(
         let chevron =
             glyphs(&shapes, super::icons::Icon::DockChevronRight, row).into_iter().next().expect("Workspace's chevron");
         assert!((px((cb - ct) * chevron.h / 24.0) - 21.0).abs() <= 1.0, "{chevron:?}");
-        assert!((left + width - (chevron.x + chevron.w / 2.0) - 6.8).abs() < 1e-3, "{chevron:?}");
+        assert!((px(left + width - (chevron.x + chevron.w / 2.0)) - 18.5).abs() < 1e-3, "{chevron:?}");
+        if w < h {
+            // its ink 1575-1587 (the pixels it covers more than half of; the reference's)
+            let [cl, _, cr, _] = super::icons::ink_box(super::icons::Icon::DockChevronRight);
+            let (from, to) = (px(chevron.x + cl * chevron.w / 24.0), px(chevron.x + cr * chevron.w / 24.0));
+            assert!((from - 1575.5).abs() < 0.5 && (to - 1587.5).abs() < 0.5, "{from} {to}");
+        }
         assert!((px(chevron.y + chevron.h / 2.0 - (row.y + row.h / 2.0)) - 1.5).abs() < 1e-3, "{chevron:?}");
     }
     let mut r = Rig::tablet(640.0, 984.8);

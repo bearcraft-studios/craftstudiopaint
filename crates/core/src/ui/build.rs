@@ -1135,16 +1135,19 @@ fn submenu_place(ui: &Ui, parent: R, row: f32, width: f32) -> (f32, f32) {
 pub(crate) const TABLET_SUBMENU_OVER: f32 = 4.0;
 
 /// The tablet app's menu tick (measured, 2.5 px a unit): its ink 19 px square (1061-1079 x 283-301
-/// under a line from 267 in a panel whose rim is at 1032), its middle 38.5 px in from the rim and
-/// 25.5 px under the line's top; two strokes 3.75 px wide with round ends, a short one down to the
-/// turn and a long one up from it, their middle lines through these points, px from the ink's
-/// middle (fitted to the measured ink).
-pub(crate) const TABLET_MENU_CHECK: [f32; 2] = [38.5 / 2.5, 25.5 / 2.5];
+/// in a panel whose rim is at 1032), its middle 38.5 px in from the rim and 292.5 px down: 25 px
+/// under our line's top, which stands on a half pixel there (267.5: our lines are 47.5 px); two
+/// strokes 3.75 px wide with round ends, a short one down to the turn and a long one up from it,
+/// their middle lines through these points, px from the ink's middle (fitted to the measured ink).
+pub(crate) const TABLET_MENU_CHECK: [f32; 2] = [38.5 / 2.5, 25.0 / 2.5];
 pub(crate) const TABLET_TICK: [(f32, f32); 3] = [(-7.625, 1.67), (-2.16, 7.625), (7.625, -7.625)];
 pub(crate) const TABLET_TICK_STROKE: f32 = 3.75;
 /// The tablet app's submenu chevron's ink height (measured: 21 px), and how much of its drawing our
 /// thin chevron's ink spans down (7.55 to 16.45 of 24).
 pub(crate) const TABLET_SUB_CHEVRON: f32 = 21.0 / 2.5;
+/// How far in from the panel's right edge the tablet's submenu chevron's middle stands (measured:
+/// its ink 1575-1587 px in a panel to 1599, so its middle 18.5 px in).
+pub(crate) const TABLET_SUB_CHEVRON_IN: f32 = 18.5 / 2.5;
 pub(crate) const THIN_CHEVRON_INK: f32 = 8.9 / 24.0;
 
 /// A menu's panel `width` across hanging from (x, y), kept inside the window; `parent` is the line
@@ -1256,10 +1259,11 @@ fn menu_panel(
         }
         if !it.sub.is_empty() {
             // measured on the tablet: the chevron's ink 8.4 units tall in about 1 unit lines (our
-            // thin chevron), its middle 6.8 units in from the rim and 0.6 under the line's
+            // thin chevron), its middle 18.5 px in from the panel's right and 0.6 units under the
+            // line's
             if ui.work.app {
                 let size = TABLET_SUB_CHEVRON / (super::draw::GLYPH_SCALE * THIN_CHEVRON_INK);
-                let b = R::new(panel.right() - 6.8 - 7.0, top + 0.6, 14.0, item);
+                let b = R::new(panel.right() - TABLET_SUB_CHEVRON_IN - 7.0, top + 0.6, 14.0, item);
                 out.icon(b, Icon::DockChevronRight, size, colour);
             } else if ui.desktop {
                 out.icon(R::new(panel.right() - 20.0, top, 14.0, item), Icon::ChevronRight, 12.0, colour);

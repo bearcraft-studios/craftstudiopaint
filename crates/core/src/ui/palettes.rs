@@ -718,19 +718,23 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             }
             (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
         }
-        let tw = text_width(&name, super::layout::SUB_TOOL_TEXT);
+        // the tablet's names a little narrower than ours at the desktop's size (see
+        // `TABLET_SUB_NAME_FIT`)
+        let name_size = super::layout::SUB_TOOL_TEXT * if tablet { TABLET_SUB_NAME_FIT } else { 1.0 };
+        let tw = text_width(&name, name_size);
         if tablet {
             // measured on the tablet (2.5 px a unit): the words' ink ends 8 px short of the row's
             // right (ours: their advance 2.5 px short, as the desktop's) and their capitals' middle
-            // 69 px under its top; on the chosen row a 36 px box from 4 px before their ink to 3 px
-            // short of the right, 51 px under the top, #3E3E3E at half over the row
+            // 69 px under its top; on the chosen row a 36 px box from 4 px before their ink (1.5 px
+            // before our words' advance: our face's first letters start about 2.5 px into it) to
+            // 3 px short of the right, 51 px under the top, #3E3E3E at half over the row
             let [before, after, down, tall, end] = TABLET_SUB_NAME;
             let tx = row.right() - end - tw;
             let chip = R::new(tx - before, row.y + down, row.right() - after - (tx - before), tall);
             if i == chosen {
                 out.rect_a(chip, with_alpha(TABLET_SUB_CHIP, 0.5), 0.0);
             }
-            out.text(R::new(tx, chip.y, tw, chip.h), name.clone(), super::layout::SUB_TOOL_TEXT, th.text, Align::Left);
+            out.text(R::new(tx, chip.y, tw, chip.h), name.clone(), name_size, th.text, Align::Left);
         } else {
             // measured: the name ends 3 px short of the row's right, its box (on the chosen row) at
             // the edge
@@ -1118,7 +1122,12 @@ const TABLET_SETTINGS_FOOT: f32 = 59.0 / 2.5;
 const TABLET_GROUP_BUTTON: (f32, f32) = (374.0 / 2.5, 64.0 / 2.5);
 const TABLET_GROUP_WORDS: f32 = 64.0 / 2.5;
 const TABLET_GROUP_AFTER: f32 = 40.0 / 2.5;
-const TABLET_SUB_NAME: [f32; 5] = [3.0 / 2.5, 3.0 / 2.5, 51.0 / 2.5, 36.0 / 2.5, 1.0];
+const TABLET_SUB_NAME: [f32; 5] = [1.5 / 2.5, 3.0 / 2.5, 51.0 / 2.5, 36.0 / 2.5, 1.0];
+/// How much smaller than the desktop's size the tablet sets a sub tool's name, so the words take the
+/// tablet's room in our face (measured ink, px: the tablet's "Pencil" 67, "Mechanical pencil" 214,
+/// "Charcoal" 104, "Crayon" 86, "Pastel" 69, "Chalk" 68; ours at the desktop's size 72, 227, 109,
+/// 87, 71, 70: 608 px for our 636).
+pub(crate) const TABLET_SUB_NAME_FIT: f32 = 608.0 / 636.0;
 const TABLET_SUB_CHIP: u32 = 0x3E3E3E;
 
 /// `b` filled but for its four corner device pixels (the tablet app's buttons' rims, measured).
@@ -1853,9 +1862,9 @@ const SLIDER_MENU_RIM: u32 = 0x979797;
 const SLIDER_MENU_FILL: u32 = 0x676767;
 
 /// The colour set palette (measured): the set's list, the wrench (the Edit color sets dialog) and
-/// the add-set button (downloads: not built, greyed); the tiles, the chosen one framed red, white
-/// and grey; the foot with the R G B of the tile under the pointer and Replace, Add and Delete
-/// color.
+/// the add-set button (downloads: not built; greyed, lit on the tablet as measured, taking no press
+/// there either); the tiles, the chosen one framed red, white and grey; the foot with the R G B of
+/// the tile under the pointer and Replace, Add and Delete color.
 fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     // measured at 150 %: the set's field 36 px tall at the palette's top-left with a 1 px light
@@ -1880,14 +1889,23 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let name = colours.set().map_or(String::new(), |s| s.name.clone());
     // the tablet app's name centred left of the field's last 35 px (measured: its middle at 266 in
     // the field 103-463)
-    let words = if tablet { TABLET_SET_NAME_SHORT } else { 18.0 };
-    out.text(R::new(field.x, field.y, field.w - words, field.h), name, TEXT, th.text, Align::Centre);
-    out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
+    let (words, size) = if tablet { (TABLET_SET_NAME_SHORT, TABLET_SET_NAME_TEXT) } else { (18.0, TEXT) };
+    out.text(R::new(field.x, field.y, field.w - words, field.h), name, size, th.text, Align::Centre);
+    if tablet {
+        // the tablet's thin V (measured; see `TABLET_SET_ARROW`)
+        let [wide, from_right, down] = TABLET_SET_ARROW;
+        let size = wide / FIELD_CHEVRON_ACROSS / 2.5 / super::draw::GLYPH_SCALE;
+        let (cx, cy) = (field.right() - from_right / 2.5, field.y + down / 2.5);
+        out.icon(R::new(cx - 8.0, cy - 8.0, 16.0, 16.0), Icon::FieldChevronDown, size, TABLET_SET_ARROW_INK);
+    } else {
+        out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
+    }
     out.hit(field, Hit::Choice(ChoiceId::ColourSet));
     let wrench = R::new(field.right() + 4.0, field.y, 24.0, field.h);
     out.icon(wrench, Icon::Wrench, SMALL_ICON, th.icon);
     out.hit(wrench, Hit::Act(Action::ColourSetsDialog));
-    out.icon(R::new(wrench.right() + 2.0, field.y, 24.0, field.h), Icon::DownloadTray, SMALL_ICON, th.icon_disabled);
+    let add_set = if tablet { th.icon } else { th.icon_disabled };
+    out.icon(R::new(wrench.right() + 2.0, field.y, 24.0, field.h), Icon::DownloadTray, SMALL_ICON, add_set);
     let tiles: Vec<u32> = colours.set().map_or(Vec::new(), |s| s.colours.clone());
     swatches(out, ui, body, &tiles, colours.chosen, ScrollId::ColourSet, Hit::Swatch, th);
     // the foot
@@ -1938,6 +1956,17 @@ const COLOUR_FOOT: f32 = 24.0;
 const TABLET_SET_FIELD_SHORT: f32 = 139.0 / 2.5;
 /// How much of the set's field's right the set's name leaves out on the tablet (measured: 35 px).
 const TABLET_SET_NAME_SHORT: f32 = 35.0 / 2.5;
+/// The set's name's size on the tablet: smaller than the body text (measured: "Default color set"
+/// 202 px of ink, its "D" 16 x 20 px, where ours at the body text's size came out 229 px, "D" 18 x 22).
+const TABLET_SET_NAME_TEXT: f32 = TEXT * 202.0 / 229.0;
+/// The tablet's set field's arrow (measured, px): a thin V of ink 25.9 px across between its round
+/// ends' outer edges and 15 down (25 x 15 pixels over half covered), arms at 45 degrees in a 2.9 px
+/// line meeting in a sharp point; its middle 22.5 px in from the field's right and 30.3 under its
+/// top; `#BFBFBF`.
+const TABLET_SET_ARROW: [f32; 3] = [25.9, 22.5, 30.3];
+const TABLET_SET_ARROW_INK: u32 = 0xBFBFBF;
+/// How much of its 24-unit grid `Icon::FieldChevronDown`'s ink spans across (2 to 22).
+const FIELD_CHEVRON_ACROSS: f32 = 20.0 / 24.0;
 /// The tablet app's colour tiles' rows (measured: 60 px apart, 2.5 px a unit).
 const TABLET_SWATCH_PITCH: f32 = 60.0 / 2.5;
 
