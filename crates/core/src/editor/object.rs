@@ -211,6 +211,16 @@ impl Editor {
         self.mark_changed();
     }
 
+    /// The texture density's "+" open (the second brush's with `dual`): its scale ratio shown under it.
+    pub fn texture_plus_open(&self, dual: bool) -> bool {
+        self.texture_plus & (1 << u8::from(dual)) != 0
+    }
+
+    pub fn toggle_texture_plus(&mut self, dual: bool) {
+        self.texture_plus ^= 1 << u8::from(dual);
+        self.mark_changed();
+    }
+
     /// The object tool's "Operation of transparent part" section open (its rows shown).
     pub fn transparent_open(&self) -> bool {
         self.transparent_open

@@ -6,8 +6,8 @@
 
 use craftstudiopaint_engine::dynamics::{self, Effector};
 use craftstudiopaint_engine::subtool::{
-    BrushSettings, ColourMixing, DualMode, Flip, InOutKind, Length, Quality, Spray, StrokeSettings, Texture, ToolKind,
-    item as shown, target,
+    BrushSettings, ColourMixing, DualMode, Flip, InOutKind, Length, Quality, Spray, StrokeSettings, Texture,
+    TextureMode, ToolKind, item as shown, target,
 };
 
 use crate::editor::Editor;
@@ -60,11 +60,13 @@ pub mod item {
     pub const DARKEN_TIPS: u32 = 8062;
     pub const INVERT: u32 = 8070;
     pub const EMPHASIZE: u32 = 8071;
-    pub const SCALE: u32 = 8072;
+    /// The scale ratios are the shown lists' own items (under the density's "+").
+    pub const SCALE: u32 = craftstudiopaint_engine::subtool::item::TEXTURE_SCALE;
     pub const ROTATION: u32 = 8073;
     pub const BRIGHTNESS: u32 = 8074;
     pub const CONTRAST: u32 = 8075;
     pub const PER_PLOT: u32 = 8076;
+    pub const TEXTURE_MODE: u32 = 8077;
     pub const DUAL: u32 = 8100;
     pub const DUAL_MODE: u32 = 8101;
     pub const DUAL_RGB: u32 = 8102;
@@ -87,11 +89,12 @@ pub mod item {
     pub const DUAL_DARKEN: u32 = 8125;
     pub const DUAL_INVERT: u32 = 8130;
     pub const DUAL_EMPHASIZE: u32 = 8131;
-    pub const DUAL_SCALE: u32 = 8132;
+    pub const DUAL_SCALE: u32 = craftstudiopaint_engine::subtool::item::DUAL_TEXTURE_SCALE;
     pub const DUAL_ROTATION: u32 = 8133;
     pub const DUAL_BRIGHTNESS: u32 = 8134;
     pub const DUAL_CONTRAST: u32 = 8135;
     pub const DUAL_PER_PLOT: u32 = 8136;
+    pub const DUAL_TEXTURE_MODE: u32 = 8137;
     pub const WATER_EDGE: u32 = 8140;
     pub const WATER_STYLE: u32 = 8141;
     pub const WATER_AFTER: u32 = 8142;
@@ -200,7 +203,7 @@ const LAYOUT: [&[Place]; 19] = [
         b(ROTATION),
         b(BRIGHTNESS),
         b(CONTRAST),
-        p(shown::TEXTURE_MODE),
+        p(TEXTURE_MODE),
         b(PER_PLOT),
     ],
     &[p(DUAL), b(DUAL_MODE), b(DUAL_RGB), s(shown::DUAL_SIZE), b(DUAL_LINK), s(DUAL_AA)],
@@ -233,7 +236,7 @@ const LAYOUT: [&[Place]; 19] = [
         b(DUAL_ROTATION),
         b(DUAL_BRIGHTNESS),
         b(DUAL_CONTRAST),
-        p(shown::DUAL_TEXTURE_MODE),
+        p(DUAL_TEXTURE_MODE),
         b(DUAL_PER_PLOT),
     ],
     &[
@@ -458,6 +461,7 @@ fn texture_rows(id: u32, t: &Texture, dual: bool) -> Option<PropertyRow> {
         ROTATION | DUAL_ROTATION => new_row(id, &n("Rotation angle"), slider(0.0, 360.0, 1.0, t.rotation)),
         BRIGHTNESS | DUAL_BRIGHTNESS => new_row(id, &n("Brightness"), slider(-100.0, 100.0, 1.0, t.brightness)),
         CONTRAST | DUAL_CONTRAST => new_row(id, &n("Contrast"), slider(-100.0, 100.0, 1.0, t.contrast)),
+        TEXTURE_MODE | DUAL_TEXTURE_MODE => new_row(id, &n("Texture mode"), panels::texture_mode(t.mode)),
         PER_PLOT | DUAL_PER_PLOT => new_row(id, &n("Apply by each plot"), toggle(t.per_dab)),
         _ => return None,
     };
@@ -556,8 +560,8 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
         shown::CONTINUOUS | shown::REPEAT => panels::palette_row(id, s)?,
         ADJUST_VELOCITY | RIBBON | DARKEN_TIPS => stroke_rows(id, &s.stroke, false)?,
         shown::TEXTURE => panels::palette_row(id, s)?,
-        shown::TEXTURE_DENSITY | shown::TEXTURE_MODE => grey(panels::palette_row(id, s)?, s.texture.paper.is_some()),
-        INVERT | EMPHASIZE | SCALE | ROTATION | BRIGHTNESS | CONTRAST | PER_PLOT => {
+        shown::TEXTURE_DENSITY => grey(panels::palette_row(id, s)?, s.texture.paper.is_some()),
+        INVERT | EMPHASIZE | SCALE | ROTATION | BRIGHTNESS | CONTRAST | TEXTURE_MODE | PER_PLOT => {
             texture_rows(id, &s.texture, false)?
         }
         DUAL => new_row(id, "Dual brush", toggle(dual)),
@@ -618,12 +622,9 @@ fn row(id: u32, s: &BrushSettings, initial: &BrushSettings) -> Option<PropertyRo
             grey(stroke_rows(id, &s.dual.stroke, true)?, dual)
         }
         shown::DUAL_TEXTURE => grey(panels::palette_row(id, s)?, dual),
-        shown::DUAL_TEXTURE_DENSITY | shown::DUAL_TEXTURE_MODE => {
-            grey(panels::palette_row(id, s)?, dual && s.dual.texture.paper.is_some())
-        }
-        DUAL_INVERT | DUAL_EMPHASIZE | DUAL_SCALE | DUAL_ROTATION | DUAL_BRIGHTNESS | DUAL_CONTRAST | DUAL_PER_PLOT => {
-            grey(texture_rows(id, &s.dual.texture, true)?, dual)
-        }
+        shown::DUAL_TEXTURE_DENSITY => grey(panels::palette_row(id, s)?, dual && s.dual.texture.paper.is_some()),
+        DUAL_INVERT | DUAL_EMPHASIZE | DUAL_SCALE | DUAL_ROTATION | DUAL_BRIGHTNESS | DUAL_CONTRAST
+        | DUAL_TEXTURE_MODE | DUAL_PER_PLOT => grey(texture_rows(id, &s.dual.texture, true)?, dual),
         WATER_EDGE => {
             let mut r = new_row(id, "Watercolor edge", slider(1.0, 20.0, 0.1, s.water_edge.width.pixels()));
             r.check = Some(s.water_edge.on);
@@ -761,6 +762,7 @@ pub fn set(e: &mut Editor, id: u32, value: f32) -> bool {
         ROTATION => s.texture.rotation = unit(value, 0.0, 360.0),
         BRIGHTNESS => s.texture.brightness = unit(value, -100.0, 100.0),
         CONTRAST => s.texture.contrast = unit(value, -100.0, 100.0),
+        TEXTURE_MODE => s.texture.mode = TextureMode::from_code(index as i32),
         PER_PLOT => s.texture.per_dab = on,
         DUAL => s.dual.on = on,
         DUAL_MODE => s.dual.mode = DualMode::from_code(index.min(12) as i32),
@@ -791,6 +793,7 @@ pub fn set(e: &mut Editor, id: u32, value: f32) -> bool {
         DUAL_ROTATION => s.dual.texture.rotation = unit(value, 0.0, 360.0),
         DUAL_BRIGHTNESS => s.dual.texture.brightness = unit(value, -100.0, 100.0),
         DUAL_CONTRAST => s.dual.texture.contrast = unit(value, -100.0, 100.0),
+        DUAL_TEXTURE_MODE => s.dual.texture.mode = TextureMode::from_code(index as i32),
         DUAL_PER_PLOT => s.dual.texture.per_dab = on,
         WATER_EDGE => s.water_edge.width = Length::px(unit(value, 0.1, 100.0)),
         WATER_STYLE => s.water_edge.vivid = index == 1,

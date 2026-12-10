@@ -1210,7 +1210,9 @@ pub mod item {
     pub const TAPER: u32 = 50;
     pub const TEXTURE: u32 = 100;
     pub const TEXTURE_DENSITY: u32 = 110;
-    pub const TEXTURE_MODE: u32 = 120;
+    /// The texture's scale ratio, shown under the texture density's "+" (measured: the pencil's
+    /// 2-Scale ratio, folded under its 2-Texture density on the tablet and the desktop).
+    pub const TEXTURE_SCALE: u32 = 120;
     pub const SIZE: u32 = 1000;
     pub const SIZE_ON_SCREEN: u32 = 1002;
     pub const FLOW: u32 = 1020;
@@ -1252,7 +1254,7 @@ pub mod item {
     pub const JITTER_TARGET: u32 = 1280;
     pub const DUAL_TEXTURE: u32 = 50100;
     pub const DUAL_TEXTURE_DENSITY: u32 = 50110;
-    pub const DUAL_TEXTURE_MODE: u32 = 50120;
+    pub const DUAL_TEXTURE_SCALE: u32 = 50120;
     pub const DUAL_SIZE: u32 = 51000;
     pub const DUAL_FLOW: u32 = 51020;
     pub const DUAL_SPRAY: u32 = 51130;

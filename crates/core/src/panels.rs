@@ -330,7 +330,6 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         item::TAPER => ("Taper", slider(0.0, 10.0, 1.0, s.correction.taper, "")),
         item::TEXTURE => ("Texture", paper_choice(&s.texture)),
         item::TEXTURE_DENSITY => ("Texture density", slider(1.0, 100.0, 1.0, s.texture.density, "")),
-        item::TEXTURE_MODE => ("Texture mode", texture_mode(s.texture.mode)),
         item::SIZE_ON_SCREEN => ("Size on screen", Control::Toggle { on: s.size_on_screen }),
         item::FLOW => ("Brush density", slider(1.0, 100.0, 1.0, s.tip.flow, "")),
         item::HARDNESS => (
@@ -417,7 +416,6 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         ),
         item::DUAL_TEXTURE => ("2 - Texture", paper_choice(&s.dual.texture)),
         item::DUAL_TEXTURE_DENSITY => ("2 - Texture density", slider(1.0, 100.0, 1.0, s.dual.texture.density, "")),
-        item::DUAL_TEXTURE_MODE => ("2 - Texture mode", texture_mode(s.dual.texture.mode)),
         item::DUAL_SIZE => (
             "2 - Brush size",
             log_slider(0.1, 2000.0, 0.1, s.dual.size.pixels(), if s.dual.size_linked { "%" } else { "px" }),
@@ -936,7 +934,7 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
 /// What a drag with the text tool does (measured list).
 const TEXT_DRAG_NAMES: [&str; 3] = ["Create text box", "Select text", "None"];
 
-fn texture_mode(m: TextureMode) -> Control {
+pub(crate) fn texture_mode(m: TextureMode) -> Control {
     choice(&TextureMode::ALL, m, |m| TEXTURE_MODE_NAMES.get(m.code() as usize).copied().unwrap_or(""))
 }
 
@@ -990,7 +988,33 @@ pub fn property_rows(e: &Editor) -> Vec<PropertyRow> {
     if !rows.iter().any(|r| r.item == item::SIZE) {
         rows.extend(palette_row(item::SIZE, s));
     }
-    rows
+    fold_plus_rows(e, rows)
+}
+
+/// The rows shown under another's "+" (measured: the texture's scale ratio under its density, the
+/// second brush's alike; a press on the "+" shows or hides it, the same in every sub tool).
+const PLUS_ROWS: [(u32, u32); 2] =
+    [(item::TEXTURE_DENSITY, item::TEXTURE_SCALE), (item::DUAL_TEXTURE_DENSITY, item::DUAL_TEXTURE_SCALE)];
+
+/// `rows` with each "+" row's own row right after it folded under it: the "+" row marked open or
+/// shut, the row under it kept only while it is open. A row shown without its "+" row stays as it is.
+fn fold_plus_rows(e: &Editor, rows: Vec<PropertyRow>) -> Vec<PropertyRow> {
+    let mut out = Vec::with_capacity(rows.len());
+    let mut rows = rows.into_iter().peekable();
+    while let Some(row) = rows.next() {
+        let child = PLUS_ROWS.iter().find(|(parent, _)| *parent == row.item).map(|&(_, child)| child);
+        match child {
+            Some(child) if rows.peek().is_some_and(|r| r.item == child) => {
+                let open = e.texture_plus_open(row.item == item::DUAL_TEXTURE_DENSITY);
+                out.push(row.plus(open));
+                if let Some(under) = rows.next().filter(|_| open) {
+                    out.push(under.under(true));
+                }
+            }
+            _ => out.push(row),
+        }
+    }
+    out
 }
 
 /// Row `id` as the tool settings show it, else as the advanced settings do (or the ruler tool's).
@@ -1626,6 +1650,10 @@ fn plus_bit(r: u32) -> u32 {
 
 /// Opens or closes the rows under lines row `id`'s "+" (in every lines tool, measured).
 pub fn toggle_plus(e: &mut Editor, id: u32) {
+    if let Some(&(parent, _)) = PLUS_ROWS.iter().find(|(parent, _)| *parent == id) {
+        e.toggle_texture_plus(parent == item::DUAL_TEXTURE_DENSITY);
+        return;
+    }
     if id == operation_item::TILING {
         e.toggle_tiling_open();
         return;
@@ -2395,7 +2423,8 @@ fn set_ruler(e: &mut Editor, id: u32, value: f32) -> bool {
 /// Sets item `id` as a kept setting comes back: the advanced settings' own rows whether or not
 /// they are enabled now (their switch may come later in the list), the rest as a press would.
 pub fn set_kept(e: &mut Editor, id: u32, value: f32) -> bool {
-    if (8000..8200).contains(&id) { crate::detail::set(e, id, value) } else { set_property(e, id, value) }
+    let advanced = (8000..8200).contains(&id) || matches!(id, item::TEXTURE_SCALE | item::DUAL_TEXTURE_SCALE);
+    if advanced { crate::detail::set(e, id, value) } else { set_property(e, id, value) }
 }
 
 /// Sets item `id` of the sub tool in hand to `value` (a slider's number, a toggle's 0 or 1, a
@@ -2475,7 +2504,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         item::TAPER => s.correction.taper = unit(value, 0.0, 10.0),
         item::TEXTURE => s.texture.paper = paper_pick(index),
         item::TEXTURE_DENSITY => s.texture.density = unit(value, 1.0, 100.0),
-        item::TEXTURE_MODE => s.texture.mode = TextureMode::from_code(index as i32),
+        item::TEXTURE_SCALE => s.texture.scale = unit(value, 1.0, 1000.0),
         item::SIZE_ON_SCREEN => s.size_on_screen = on,
         item::FLOW => s.tip.flow = unit(value, 1.0, 100.0),
         item::HARDNESS => {
@@ -2536,7 +2565,7 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
         item::JITTER_TARGET => s.jitter.target = JitterTarget::from_code(index as i32),
         item::DUAL_TEXTURE => s.dual.texture.paper = paper_pick(index),
         item::DUAL_TEXTURE_DENSITY => s.dual.texture.density = unit(value, 1.0, 100.0),
-        item::DUAL_TEXTURE_MODE => s.dual.texture.mode = TextureMode::from_code(index as i32),
+        item::DUAL_TEXTURE_SCALE => s.dual.texture.scale = unit(value, 1.0, 1000.0),
         item::DUAL_SIZE => s.dual.size.value = unit(value, 0.1, 2000.0) / if s.dual.size.tens { 10.0 } else { 1.0 },
         item::DUAL_FLOW => s.dual.tip.flow = unit(value, 1.0, 100.0),
         item::DUAL_SPRAY => s.dual.spray.on = on,
@@ -2908,6 +2937,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_pencils_texture_density_folds_its_scale_ratio_under_its_plus() {
+        // measured (the tablet's and the desktop's default pencil): Brush Size, Opacity, 2-Texture,
+        // 2-Texture density with a shut "+", Stabilization; no texture mode row. The "+" shows
+        // "2-Scale ratio" (30) under the density; pressed again it folds away
+        let mut e = editor();
+        assert_eq!(e.settings().shown, [1000, 10, 50100, 50110, 50120, 40], "the start's pencil");
+        let items = |e: &Editor| property_rows(e).iter().map(|r| (r.item, r.plus, r.under)).collect::<Vec<_>>();
+        let (density, scale) = (item::DUAL_TEXTURE_DENSITY, item::DUAL_TEXTURE_SCALE);
+        assert_eq!(
+            items(&e),
+            [
+                (item::SIZE, None, None),
+                (item::OPACITY, None, None),
+                (item::DUAL_TEXTURE, None, None),
+                (density, Some(false), None),
+                (item::STABILIZATION, None, None)
+            ]
+        );
+        assert!(!property_rows(&e).iter().any(|r| r.label.contains("Texture mode")));
+        toggle_plus(&mut e, density);
+        assert_eq!(
+            items(&e)[3..],
+            [(density, Some(true), None), (scale, None, Some(true)), (item::STABILIZATION, None, None)]
+        );
+        let row = property_rows(&e).into_iter().find(|r| r.item == scale).expect("the scale ratio");
+        assert_eq!(row.label, "2-Scale ratio");
+        match row.control {
+            // the reference's 30, ours within 3 % (our defaults)
+            Control::Slider { min, max, value, .. } => {
+                assert!((min, max) == (1.0, 1000.0) && (value / 30.0 - 1.0).abs() <= 0.03, "{value}")
+            }
+            c => panic!("{c:?}"),
+        }
+        assert!(set_property(&mut e, scale, 45.0));
+        assert_eq!(e.settings().dual.texture.scale, 45.0);
+        assert!(set_property(&mut e, scale, 5000.0) && e.settings().dual.texture.scale == 1000.0);
+        // kept by the editor for every sub tool (ours), the main texture's "+" apart
+        assert!(!e.texture_plus_open(false) && e.texture_plus_open(true));
+        toggle_plus(&mut e, density);
+        assert_eq!(items(&e).len(), 5);
+        assert!(find_row(&e, scale).is_some_and(|r| r.enabled), "still set from the advanced settings");
+        // a scale ratio shown without its density stays a row of its own
+        e.tools_mut().settings_mut().shown = vec![1000, 50120];
+        assert_eq!(items(&e), [(item::SIZE, None, None), (scale, None, None)]);
+        // the texture mode is still the advanced settings' row, shown when its eye is lit
+        let mode = crate::detail::item::DUAL_TEXTURE_MODE;
+        assert!(crate::detail::toggle_shown(&mut e, mode));
+        let row = property_rows(&e).into_iter().find(|r| r.item == mode).expect("the texture mode");
+        assert_eq!(row.label, "2-Texture mode");
+        assert!(set_property(&mut e, mode, 1.0));
+        assert_eq!(e.settings().dual.texture.mode.code(), 1);
     }
 
     #[test]

@@ -237,6 +237,9 @@ pub struct Editor {
     object_area_of: u8,
     /// The object tool's Tiling "+" open.
     tiling_open: bool,
+    /// The texture densities' "+" open (bit 0 the texture's, bit 1 the second brush's), shared by
+    /// every sub tool.
+    texture_plus: u8,
     /// The control point tool: its process, whether it is in hand, the line under the pointer
     /// and its drag under way.
     point_process: u8,
@@ -358,6 +361,7 @@ impl Editor {
             object_area: false,
             object_area_of: 1,
             tiling_open: false,
+            texture_plus: 0,
             point_process: correct::POINT_PROCESS_DEFAULT,
             point_tool: false,
             point_hover: None,

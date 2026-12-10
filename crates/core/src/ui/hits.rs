@@ -296,6 +296,9 @@ pub enum Action {
     NewCorrection(super::adjust::AdjustKind),
     /// Nothing (a control that can't be used yet).
     Nothing,
+    /// A button whose work needs an online service we don't have: a plain notice that it isn't
+    /// available yet (the companion app, connecting a phone, support).
+    NotYet,
     /// Edit › Cut, Copy, Paste and Paste to shown position.
     Cut,
     Copy,

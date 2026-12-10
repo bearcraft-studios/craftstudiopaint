@@ -7397,6 +7397,127 @@ fn the_tablet_apps_tool_settings_rows_are_as_measured() {
 }
 
 #[test]
+fn the_tablet_apps_texture_density_plus_opens_its_scale_ratio_as_measured() {
+    // measured on the tablet (2.5 px a unit), the Pencil's rows: the density row's "+" box 28 px at
+    // 110-137 x 613-640 (7 px in, 25 px under the row's top 588), the "+" one-px #DADADA lines 24 px
+    // long; pressed, a minus (the across line alone) and "2-Scale ratio" 30 under the density: the
+    // density row 68 px while open (76 shut), the new row 76 with no line between them, so the next
+    // line 212 px under the texture's (144 shut); a one-px #222222 tree line down x 121 from under
+    // the box (641) to 695, then across y 695 from 121 to 135; the new row's slider as every
+    // slider's (its box 45 px under its top); pressed again it folds away
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    let density = craftstudiopaint_engine::subtool::item::DUAL_TEXTURE_DENSITY;
+    let plus = Hit::Toggle(ToggleId::Plus(density));
+    let rects = |r: &mut Rig, colour: u32| -> Vec<R> {
+        r.frame()
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect { x, y, w, h, colour: c, .. } if *c & 0xFF_FFFF == colour => Some(R::new(*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect()
+    };
+    let lines = |r: &mut Rig| -> Vec<f32> {
+        let mut l: Vec<f32> = rects(r, 0x727272)
+            .into_iter()
+            .filter(|b| (px(b.h) - 1.0).abs() < 1e-3 && px(b.w) > 300.0)
+            .map(|b| b.y)
+            .collect();
+        l.sort_by(f32::total_cmp);
+        l
+    };
+    let texts = |r: &mut Rig| -> Vec<String> {
+        r.frame()
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let marks = |r: &mut Rig| {
+        let ink = rects(r, 0xDADADA);
+        let n = |w: f32, h: f32| {
+            ink.iter().filter(|q| (px(q.w) - w).abs() < 1e-3 && (px(q.h) - h).abs() < 1e-3 && px(q.x) < 140.0).count()
+        };
+        (n(24.0, 1.0), n(1.0, 24.0))
+    };
+    let shut = lines(&mut r);
+    assert!((px(shut[3] - shut[2]) - 144.0).abs() < 1e-3, "{shut:?}");
+    let top = shut[2] + 68.0 / 2.5;
+    let b = r.rect(plus);
+    assert!((px(b.x) - 104.0).abs() < 1e-3 && (px(b.w) - 40.0).abs() < 1e-3, "{b:?}");
+    assert!((px(b.y - top) - 19.0).abs() < 1e-3 && (px(b.h) - 40.0).abs() < 1e-3, "{b:?}");
+    assert_eq!(marks(&mut r), (1, 1), "a plus");
+    assert!(!texts(&mut r).iter().any(|t| t == "2-Scale ratio"));
+    r.click(plus);
+    let open = lines(&mut r);
+    assert!((px(open[3] - open[2]) - 212.0).abs() < 1e-3, "{open:?}");
+    let t = texts(&mut r);
+    assert!(t.iter().any(|t| t == "2-Scale ratio") && t.iter().any(|t| t == "30"), "{t:?}");
+    assert_eq!(marks(&mut r), (1, 0), "a minus");
+    let under = top + 68.0 / 2.5;
+    let tree = rects(&mut r, 0x222222);
+    let has = |x: f32, y: f32, w: f32, h: f32| {
+        tree.iter().any(|q| {
+            (px(q.x) - x).abs() < 1e-3
+                && (px(q.y - top) - y).abs() < 1e-3
+                && (px(q.w) - w).abs() < 1e-3
+                && (px(q.h) - h).abs() < 1e-3
+        })
+    };
+    // down from under the box (53 px under the row's top) to the row's foot, on down the new row
+    // to 39 px under its top, across 15 px
+    assert!(has(121.0, 53.0, 1.0, 15.0) && has(121.0, 68.0, 1.0, 40.0) && has(121.0, 107.0, 15.0, 1.0), "{tree:?}");
+    let fill = rects(&mut r, 0x585858).into_iter().find(|q| (px(q.h) - 22.0).abs() < 1e-3 && q.y > under);
+    assert!(fill.is_some_and(|q| (px(q.y - under) - 45.0).abs() < 1e-3), "{fill:?}");
+    // its spin arrows set it
+    let scale = craftstudiopaint_engine::subtool::item::DUAL_TEXTURE_SCALE;
+    let before = r.e.settings().dual.texture.scale;
+    r.click(Hit::Spin(SliderId::Prop(scale), true));
+    assert!(r.e.settings().dual.texture.scale > before);
+    r.click(plus);
+    assert_eq!(lines(&mut r), shut);
+    assert_eq!(marks(&mut r), (1, 1));
+    // the desktop's pencil shows its own "+" on the density (the measured capture) and folds the
+    // same row
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.show_palette(&mut d.e, Palette::ToolSettings);
+    assert!(d.find(plus).is_some());
+    assert!(!texts(&mut d).iter().any(|t| t.contains("Texture mode") || t.contains("Scale ratio")));
+    d.click(plus);
+    assert!(texts(&mut d).iter().any(|t| t == "2-Scale ratio"));
+}
+
+#[test]
+fn the_command_bars_online_buttons_are_lit_and_say_they_are_not_available_yet() {
+    // measured on the tablet (landscape, every button shown): the companion app, connect to a phone
+    // and support buttons lit (the reference opens its online start page, a phone pairing code, its
+    // support web page); ours tell plainly that they aren't available yet; the desktop's the same
+    let mut tablet = Rig::tablet(1024.0, 600.8);
+    tablet.frame();
+    let shown = tablet.ui.hits.iter().filter(|h| h.1 == Hit::Act(Action::NotYet)).count();
+    assert_eq!(shown, 3);
+    let theme = tablet.ui.theme.colours().for_app(true);
+    for icon in [super::icons::Icon::Phone, super::icons::Icon::Question] {
+        let lit = tablet.frame().shapes.iter().any(|s| {
+            matches!(s, Shape::Glyph { icon: i, y, colour, .. } if *i == icon && *y < 40.0 && *colour & 0xFF_FFFF == theme.icon & 0xFF_FFFF)
+        });
+        assert!(lit, "{icon:?} lit");
+    }
+    for mut r in [tablet, Rig::new(LayoutKind::Desktop)] {
+        r.click(Hit::Act(Action::NotYet));
+        assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == NOT_YET), "{:?}", r.ui.dialog);
+        r.click(Hit::Act(Action::DialogOk));
+        assert!(r.ui.dialog.is_none());
+    }
+}
+
+#[test]
 fn the_tablet_command_bar_drops_single_buttons_with_the_layer_palette_open() {
     // measured on the tablet in portrait with the layer palette open: the bar from 225 to 769 px
     // (2.5 a unit) holds the first group, a line, New and Open, then the chevron; no line after Open

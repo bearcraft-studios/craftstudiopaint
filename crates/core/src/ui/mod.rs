@@ -244,6 +244,8 @@ struct SpinHold {
 /// A held spin arrow: how long before it repeats, and how many times a second then (measured: a
 /// 2 s hold makes 15 steps, the press's own among them; the wait and the rate apart are ours).
 const SPIN_HOLD_DELAY: f64 = 0.5;
+/// The notice of a button needing an online service (our own words).
+pub(crate) const NOT_YET: &str = "Not available yet.";
 const SPIN_HOLD_RATE: f64 = 9.0;
 
 /// The repeats a spin arrow has made `held` seconds into its hold.
@@ -3372,6 +3374,7 @@ impl Ui {
                 e.toggle_tone();
             }
             Action::Nothing => {}
+            Action::NotYet => self.tell(NOT_YET.to_owned()),
         }
     }
 
@@ -3995,7 +3998,7 @@ impl Ui {
         self.after_doc_change(e, false);
     }
 
-    /// Something went wrong that the user should know.
+    /// Something the user should know.
     pub fn tell(&mut self, message: String) {
         self.pending = None;
         self.reverting = None;

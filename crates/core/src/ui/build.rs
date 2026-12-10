@@ -1583,12 +1583,13 @@ const fn button(icon: Icon, action: Action) -> CommandButton {
 
 /// The command bar's groups, left to right (measured: the menu, touch gestures and the companion
 /// app | new, open, save and its list | undo, redo | clear, fill, scale/rotate | flip | connect to a
-/// phone | support | the bar's settings; the buttons the app has no use for show greyed).
+/// phone | support | the bar's settings; the buttons the app has no use for show greyed; the ones
+/// needing an online service lit, telling it isn't there yet).
 const COMMANDS: [&[CommandButton]; 8] = [
     &[
         CommandButton { icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
         button(Icon::Touch, Action::TouchGestures),
-        button(Icon::AppLaunch, Action::Nothing),
+        button(Icon::AppLaunch, Action::NotYet),
     ],
     &[
         button(Icon::New, Action::New),
@@ -1603,8 +1604,8 @@ const COMMANDS: [&[CommandButton]; 8] = [
         button(Icon::ScaleRotate, Action::Transform(0)),
     ],
     &[button(Icon::FlipHorizontal, Action::Cmd(Command::FlipHorizontal))],
-    &[button(Icon::Phone, Action::Nothing)],
-    &[button(Icon::Question, Action::Nothing)],
+    &[button(Icon::Phone, Action::NotYet)],
+    &[button(Icon::Question, Action::NotYet)],
     &[button(Icon::BarSettings, Action::Nothing)],
 ];
 
@@ -1614,7 +1615,7 @@ const TABLET_FIRST: &[CommandButton] = &[
     CommandButton { icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
     button(Icon::HidePalettes, Action::HidePalettes),
     button(Icon::Touch, Action::TouchGestures),
-    button(Icon::AppLaunch, Action::Nothing),
+    button(Icon::AppLaunch, Action::NotYet),
 ];
 
 /// The command bar's groups in this app.

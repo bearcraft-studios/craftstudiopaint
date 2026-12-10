@@ -26,6 +26,22 @@ pub const FILE: &str = "settings.json";
 /// The version written.
 const VERSION: u64 = 1;
 
+/// The numbering of the kept rows' items: 2 since the texture's 120 and 50120 are its scale ratios
+/// (before, our texture modes; the scale ratios were 8072 and 8132).
+const ITEM_NUMBERS: u64 = 2;
+
+/// Item `id` as an entry kept with the first numbering names it now.
+fn renumbered(id: u32) -> u32 {
+    use craftstudiopaint_engine::subtool::item;
+    match id {
+        120 => crate::detail::item::TEXTURE_MODE,
+        50120 => crate::detail::item::DUAL_TEXTURE_MODE,
+        8072 => item::TEXTURE_SCALE,
+        8132 => item::DUAL_TEXTURE_SCALE,
+        other => other,
+    }
+}
+
 /// A settings file that couldn't be read, kept beside under this name.
 pub const DAMAGED_FILE: &str = "settings.damaged.json";
 
@@ -495,7 +511,7 @@ fn tools_json(e: &mut Editor) -> Value {
         let s = e.settings();
         let mut entry = json!({
             "tool": tool, "group": group, "sub": sub,
-            "rows": values, "checks": checks,
+            "rows": values, "checks": checks, "ids": ITEM_NUMBERS,
             "size": s.size_px(), "opacity": s.ink.opacity,
             "shown": s.shown,
             // the starting and ending targets, and every setting's dynamics
@@ -557,13 +573,16 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
                 }
             }
         });
+        // an entry kept before the texture's scale ratios had their own numbers names them as then
+        let old = entry.get("ids").and_then(Value::as_u64).unwrap_or(1) < ITEM_NUMBERS;
+        let id = |n: u32| if old { renumbered(n) } else { n };
         let pairs = |key: &str| -> Vec<(u32, Value)> {
             entry
                 .get(key)
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|p| Some((u32::try_from(p.get(0)?.as_u64()?).ok()?, p.get(1)?.clone())))
+                .filter_map(|p| Some((id(u32::try_from(p.get(0)?.as_u64()?).ok()?), p.get(1)?.clone())))
                 .collect()
         };
         let checks = pairs("checks");
@@ -595,7 +614,10 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
             crate::detail::set_dynamics_kept(e, id, on, [n(2), n(3), n(4), n(5), n(6)].map(|x| x.map(|v| v as f32)));
         }
         if let Some(shown) = entry.get("shown").and_then(Value::as_array) {
-            let list: Vec<u32> = shown.iter().filter_map(|x| u32::try_from(x.as_u64()?).ok()).take(200).collect();
+            // (a shown list's 120 was always the reference's: only our old scale numbers move)
+            let moved = |n: u32| if old && matches!(n, 8072 | 8132) { renumbered(n) } else { n };
+            let list: Vec<u32> =
+                shown.iter().filter_map(|x| u32::try_from(x.as_u64()?).ok()).map(moved).take(200).collect();
             if e.tools().op().is_none() {
                 e.tools_mut().settings_mut().shown = list;
             }
@@ -908,6 +930,33 @@ mod tests {
     /// The group in hand's index in its tool.
     fn g_index(e: &Editor) -> usize {
         e.tools().tool().map_or(0, |t| t.selected)
+    }
+
+    #[test]
+    fn kept_pencils_from_before_the_scale_ratios_had_their_numbers_come_back_right() {
+        // kept before: 50120 our second brush's texture mode, 8132 its scale ratio, 8072 the main
+        // texture's; kept now (marked "ids": 2): 50120 the scale ratio, 8137 the texture mode
+        let mut e = Editor::new(craftstudiopaint_engine::document::Document::new(64, 64, 72));
+        let (tool, group, sub) = {
+            let t = e.tools();
+            (t.tool().map(|t| t.name.clone()), t.group().map(|g| g.name.clone()), t.sub_tool().name.clone())
+        };
+        let entry = |rows: Value, ids: Option<u64>| {
+            let mut v = json!({ "tool": tool, "group": group, "sub": sub, "rows": rows, "shown": [1000, 8132] });
+            if let Some(n) = ids {
+                v["ids"] = json!(n);
+            }
+            json!({ "changed": [v] })
+        };
+        apply_tools(&mut e, &entry(json!([[50120, 2], [8132, 45], [8072, 60]]), None), &HashMap::new());
+        let s = e.settings();
+        assert_eq!((s.dual.texture.mode.code(), s.dual.texture.scale, s.texture.scale), (2, 45.0, 60.0));
+        assert_eq!(s.shown, [1000, 50120], "the old scale's eye kept under its number now");
+        apply_tools(&mut e, &entry(json!([[50120, 70], [8137, 3]]), Some(2)), &HashMap::new());
+        assert_eq!((e.settings().dual.texture.mode.code(), e.settings().dual.texture.scale), (3, 70.0));
+        assert_eq!(e.settings().shown, [1000, 8132], "a new entry's numbers as they are");
+        let kept = tools_json(&mut e);
+        assert!(kept["changed"].as_array().is_some_and(|c| !c.is_empty() && c.iter().all(|c| c["ids"] == json!(2))));
     }
 
     #[test]

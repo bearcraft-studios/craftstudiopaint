@@ -1106,8 +1106,27 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // the tablet app's first row from 6 px over the list's top (measured: its own line hidden, its
     // name 15 px under where the line would be)
     let first = if tablet { -TABLET_FIRST_ROW_UP } else { 2.0 };
-    let content: f32 =
-        rows.iter().map(height).sum::<f32>() + headings.iter().flatten().count() as f32 * HEADING + first + 2.0;
+    // the tablet app's rows each with a line at their top but a texture's density under its
+    // texture and a row under a "+" (measured; ours: a row named after the row above it)
+    let lines: Vec<bool> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let above = i.checked_sub(1).and_then(|k| rows.get(k));
+            r.under.is_none() && above.is_none_or(|a| !r.label.starts_with(a.label.as_str()))
+        })
+        .collect();
+    // and a slider row 8 px shorter with the next row joined to it (measured: the texture density
+    // 68 px while its "+" is open, 76 shut)
+    let heights: Vec<f32> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let joined = matches!(r.control, Control::Slider { .. }) && lines.get(i + 1) == Some(&false);
+            if tablet && joined { m.settings_row } else { height(r) }
+        })
+        .collect();
+    let content: f32 = heights.iter().sum::<f32>() + headings.iter().flatten().count() as f32 * HEADING + first + 2.0;
     out.rect(body, th.list);
     if tablet {
         // the tablet app's track always shows, a pixel inside the list at its top and foot
@@ -1124,10 +1143,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let offset = scroll_list(out, ui, ScrollId::Settings, scrolled, content, th);
     let w = body.w - 8.0;
     let mut y = body.y + first - offset;
-    // the tablet app's rows each with a line at their top but a texture's density under its
-    // texture (measured; ours: a row named after the row above it)
-    let mut above = String::new();
-    for (row, head) in rows.into_iter().zip(headings) {
+    for (((row, head), row_h), line) in rows.into_iter().zip(headings).zip(heights).zip(lines) {
         if let Some(name) = head {
             out.text(R::new(body.x + 8.0, y, w - 12.0, HEADING), name, TEXT, th.text, Align::Left);
             out.hline(
@@ -1138,11 +1154,8 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             );
             y += HEADING;
         }
-        let row_h = height(&row);
         let top = y;
         y += row_h;
-        let line = above.is_empty() || !row.label.starts_with(above.as_str());
-        above.clone_from(&row.label);
         if top + row_h < body.y || top > body.bottom() {
             continue;
         }
@@ -1198,16 +1211,29 @@ const TABLET_CHOICE_WORDS: u32 = 0xD8D8D8;
 /// The tablet app's "+" box before a texture's density (measured on the tablet, 2.5 px a unit: 28 px
 /// square, a one-px `#888888` rim with its corners softened round `#585858`, a "+" of one-px
 /// `#DADADA` lines 24 px long through its middle pixel; 7 px in from the list's left, 25 px under
-/// the row's top). What it opens isn't measured yet: drawn closed, it takes no press.
+/// the row's top); open, a minus (the "+" without its upright).
 const TABLET_PLUS_INK: u32 = 0xDADADA;
+/// The tree line from an open "+" to the rows under it (measured: one px `#222222`, 11 px in from
+/// the box's left, from under the box down to 39 px under the last row's top, then across to 2 px
+/// short of the box's right).
+const TABLET_TREE: u32 = 0x222222;
+const TABLET_TREE_IN: f32 = 11.0 / 2.5;
+const TABLET_TREE_DOWN: f32 = 39.0 / 2.5;
 
-fn tablet_plus_box(out: &mut Out, b: R) {
+fn tablet_plus_box(out: &mut Out, b: R, open: bool) {
     let l = super::layout::DEVICE_LINE;
     out.round(b, TABLET_SLIDER_RIM, 2.0 * l);
     out.round(b.inset(l), TABLET_SLIDER_FILL, l);
     let mid = |v: f32, w: f32| v + (w / l / 2.0).floor() * l;
     out.rect(R::new(b.x + 2.0 * l, mid(b.y, b.h), b.w - 4.0 * l, l), TABLET_PLUS_INK);
-    out.rect(R::new(mid(b.x, b.w), b.y + 2.0 * l, l, b.h - 4.0 * l), TABLET_PLUS_INK);
+    if !open {
+        out.rect(R::new(mid(b.x, b.w), b.y + 2.0 * l, l, b.h - 4.0 * l), TABLET_PLUS_INK);
+    }
+}
+
+/// The tablet app's "+" box on a row at `top` in a list from `x` (7 px in, 25 px down, 28 px).
+fn tablet_plus_place(x: f32, top: f32) -> R {
+    R::new(x + 7.0 / 2.5, top + 25.0 / 2.5, 28.0 / 2.5, 28.0 / 2.5)
 }
 
 /// A setting's name as the tablet app writes it (measured: "Brush Size", "2-Texture",
@@ -1246,15 +1272,30 @@ fn tablet_setting_row(
     if line {
         let x0 = body.x + px(11.0);
         out.rect(R::new(x0, top, (track_x - px(4.0) - x0).max(0.0), l), th.separator);
-    } else {
-        tablet_plus_box(out, R::new(body.x + px(7.0), top + px(25.0), px(28.0), px(28.0)));
+    }
+    // a slider's "+" and the tree line to the sliders under it (measured); other rows' as the desktop's
+    let slider = matches!(row.control, Control::Slider { .. });
+    if let Some(open) = row.plus.filter(|_| slider) {
+        let b = tablet_plus_place(body.x, top);
+        tablet_plus_box(out, b, open);
+        if open {
+            out.rect(R::new(b.x + TABLET_TREE_IN, b.bottom(), l, (top + row_h - b.bottom()).max(0.0)), TABLET_TREE);
+        }
+        out.hit(b.inset(-px(6.0)), Hit::Toggle(ToggleId::Plus(row.item)));
+    }
+    if let Some(last) = row.under.filter(|_| slider) {
+        let b = tablet_plus_place(body.x, top);
+        let x = b.x + TABLET_TREE_IN;
+        out.rect(R::new(x, top, l, if last { TABLET_TREE_DOWN + l } else { row_h }), TABLET_TREE);
+        out.rect(R::new(x, top + TABLET_TREE_DOWN, b.right() - 2.0 * l - x, l), TABLET_TREE);
     }
     let text_c = if row.enabled || row.check.is_some() { th.text } else { th.text_disabled };
     let label_x = body.x + px(37.5);
     let label = tablet_label(&row.label);
     let dynamic = crate::detail::effector(e.settings(), row.item).is_some() && e.tools().op().is_none();
-    // a row with a checkbox or on a "+" row's tree keeps the desktop's drawing (not measured)
-    let plain = row.check.is_none() && row.plus.is_none() && row.under.is_none();
+    // a row with a checkbox, or a list on a "+" row's tree, keeps the desktop's drawing (not
+    // measured); a slider's "+" and the sliders under it are measured
+    let plain = row.check.is_none() && (slider || (row.plus.is_none() && row.under.is_none()));
     match &row.control {
         Control::Slider { min, max, step, value, log, .. } if plain => {
             let mid = top + px(25.5);
