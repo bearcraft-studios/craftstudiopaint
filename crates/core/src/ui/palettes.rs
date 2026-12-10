@@ -488,10 +488,11 @@ pub(crate) const TABLET_FOOT_SELECT: f32 = 1.8;
 
 /// The tablet app's "Add from downloads" row, in px (measured upright, 2.5 px a unit): its disc's
 /// radius (30 px across) and its middle under the row's top, its plus cut out on whole pixels (arms
-/// 20 px long and 5 thick); the gap from the disc to the words' box, and the box's middle over the
-/// disc's; the disc, gap and words' advance centred across the list (its track too), then shifted
-/// right (our words' advance runs about 6.7 px past their ink, theirs centred by their ink: so the
-/// disc's middle 138.5 px left of the list's, the words' ink 243.5-509.5 for theirs 245-508).
+/// 20 px long and 5 thick); the gap from the disc to the words' box, and the box's middle under the
+/// disc's (half a pixel over it put our capitals' ink at 943-962, theirs 944-963); the disc, gap
+/// and words' advance centred across the list (its track too), then shifted right (our words'
+/// advance runs about 6.7 px past their ink, theirs centred by their ink: so the disc's middle
+/// 138.5 px left of the list's, the words' ink 243-509 for theirs 245-507, the same middle).
 pub(crate) const TABLET_DOWNLOADS: [f32; 5] = [15.0, 72.0, 12.5, 0.5, 4.6];
 /// Its plus: arms' length and thickness, px.
 pub(crate) const TABLET_DOWNLOADS_PLUS: [f32; 2] = [20.0, 5.0];
@@ -715,7 +716,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let text_w = text_width(label, super::layout::SUB_TOOL_TEXT);
         if tablet {
             // measured on the tablet (see `TABLET_DOWNLOADS`): lit, the plus on whole pixels
-            let [radius, down, gap, up, shift] = TABLET_DOWNLOADS.map(|v| v * l);
+            let [radius, down, gap, under, shift] = TABLET_DOWNLOADS.map(|v| v * l);
             let left = view.x + (view.w - 2.0 * radius - gap - text_w) / 2.0 + shift;
             let (cx, cy) = (left + radius, row.y + down);
             out.disc(cx, cy, radius, TABLET_DOWNLOADS_DISC);
@@ -726,7 +727,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             let (px_, py_) = ((cx / l + 0.5).floor() * l, (cy / l + 0.5).floor() * l);
             out.rect(R::new(whole(px_ - long / 2.0), whole(py_ - thick / 2.0), long, thick), th.list);
             out.rect(R::new(whole(px_ - thick / 2.0), whole(py_ - long / 2.0), thick, long), th.list);
-            let text = R::new(cx + radius + gap, cy - up - 8.5, text_w + 4.0, 17.0);
+            let text = R::new(cx + radius + gap, cy + under - 8.5, text_w + 4.0, 17.0);
             out.text(text, label, super::layout::SUB_TOOL_TEXT, th.text, Align::Left);
         } else {
             let (disc_r, gap) = (6.0, 20.0 / 3.0);
