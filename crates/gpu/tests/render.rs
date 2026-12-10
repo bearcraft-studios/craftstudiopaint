@@ -110,6 +110,39 @@ fn the_canvas_shows_through_the_view_over_the_surround() {
 }
 
 #[test]
+fn a_clear_canvas_shows_a_checker_of_eight_screen_pixels() {
+    // measured on the tablet with the paper deleted: 8 px squares, white and #CCCCCC, white at the
+    // canvas's corner, whatever the zoom
+    let Some(gpu) = gpu() else { return };
+    let ink = Raster::new(40, 40);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let frame = Frame {
+        canvas: (40, 40),
+        paper: None,
+        layers: vec![FrameLayer { id: 7, pixels: &ink, opacity: 1.0, tint: None }],
+        revision: 1,
+    };
+    let (tw, th) = (100, 100);
+    let out = target(&gpu, tw, th);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let surround = [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0];
+    for (zoom, e, f) in [(2.0, 10.0, 20.0), (1.0, 4.0, 4.0)] {
+        let map = [zoom, 0.0, 0.0, zoom, e, f];
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, surround)]);
+        let px = read_texture(&gpu, &out, tw, th).unwrap();
+        let (x0, y0) = (e as u32, f as u32);
+        assert!(close(at(&px, tw, x0 + 2, y0 + 2), [255, 255, 255, 255]), "{zoom}");
+        assert!(close(at(&px, tw, x0 + 12, y0 + 2), [204, 204, 204, 255]), "{zoom}");
+        assert!(close(at(&px, tw, x0 + 2, y0 + 12), [204, 204, 204, 255]), "{zoom}");
+        assert!(close(at(&px, tw, x0 + 12, y0 + 10), [255, 255, 255, 255]), "{zoom}");
+        assert!(close(at(&px, tw, x0 + 18, y0 + 2), [255, 255, 255, 255]), "{zoom}");
+    }
+    // the surround stays outside it
+    let px = read_texture(&gpu, &out, tw, th).unwrap();
+    assert!(close(at(&px, tw, 1, 1), [20, 20, 20, 255]));
+}
+
+#[test]
 fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
     let Some(gpu) = gpu() else { return };
     let (w, h) = (130, 70);

@@ -272,7 +272,7 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                uniform_entry(2, wgpu::ShaderStages::VERTEX, false, size_of::<DisplayParams>() as u64),
+                uniform_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, false, size_of::<DisplayParams>() as u64),
             ],
         });
         let list = wgpu::PrimitiveTopology::TriangleList;

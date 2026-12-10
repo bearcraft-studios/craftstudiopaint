@@ -1,5 +1,6 @@
 // The canvas on the screen: its corners carried by the view (canvas pixels to screen pixels), its
-// picture sampled smooth when small and crisp when large. Premultiplied.
+// picture sampled smooth when small and crisp when large. Premultiplied. Where it is clear, a checker
+// shows through: 8 screen pixels a square, white and #CCCCCC, white at the canvas's corner (measured).
 
 struct Display {
     // the view's linear part: a, b, c, d
@@ -32,5 +33,11 @@ fn vs_display(@builtin(vertex_index) i: u32) -> Out {
 
 @fragment
 fn fs_display(in: Out) -> @location(0) vec4<f32> {
-    return textureSample(canvas, canvas_sampler, in.uv);
+    let c = textureSample(canvas, canvas_sampler, in.uv);
+    // screen pixels from the canvas's corner along its edges
+    let zoom = length(d.m.xy);
+    let cell = floor(in.uv * d.t.zw * zoom / 8.0);
+    let light = (u32(max(cell.x, 0.0)) + u32(max(cell.y, 0.0))) % 2u == 0u;
+    let back = select(0.8, 1.0, light);
+    return vec4<f32>(c.rgb + vec3<f32>(back) * (1.0 - c.a), 1.0);
 }
