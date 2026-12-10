@@ -8478,8 +8478,8 @@ fn the_tablet_apps_add_from_downloads_row_is_lit_as_measured() {
     // Sketch group's last row (from 882 px) "Add from downloads", lit: a #BFBFBF disc 30 px across
     // (200-229 x 939-968, its middle 215 x 954), its plus cut out on whole pixels (205-224 x 951-955
     // and 212-216 x 944-963), the words #DADADA, their ink 245-507 with capitals 944-963 (ours a
-    // little wider: their box from 242.5 px, its middle 954.5, half a pixel under the disc's: at
-    // 953.5 our capitals' ink was 943-962 on the tablet, a pixel high); no press (no downloads)
+    // little wider: their box from 242.5 px, its middle the disc's 954: at 953.5 our capitals' ink
+    // was 943-962 on the tablet, at 954.5 945-964); no press (no downloads)
     let at = |shapes: &[Shape], x: f32, y: f32| {
         draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
     };
@@ -8529,7 +8529,7 @@ fn the_tablet_apps_add_from_downloads_row_is_lit_as_measured() {
             _ => None,
         })
         .expect("the row's words");
-    assert!((words.0 - 242.5).abs() < 0.05 && (words.1 - 954.5).abs() < 0.05, "{words:?}");
+    assert!((words.0 - 242.5).abs() < 0.05 && (words.1 - 954.0).abs() < 0.05, "{words:?}");
     assert_eq!(words.2, r.ui.theme.colours().text & 0xFF_FFFF);
     assert!((words.3 - layout::SUB_TOOL_TEXT).abs() < 1e-4);
     // no press there
