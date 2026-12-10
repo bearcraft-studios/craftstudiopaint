@@ -76,7 +76,7 @@ import io.github.artcraftandroid.craftstudiopaint.core.Shape
 import io.github.artcraftandroid.craftstudiopaint.core.TextField
 import io.github.artcraftandroid.craftstudiopaint.core.UiFrame
 import io.github.artcraftandroid.craftstudiopaint.core.UiRequest
-import io.github.artcraftandroid.craftstudiopaint.core.iconMask
+import io.github.artcraftandroid.craftstudiopaint.core.iconMaskPlaced
 import io.github.artcraftandroid.craftstudiopaint.core.statusBarColour
 import io.github.artcraftandroid.craftstudiopaint.core.keepSave
 import io.github.artcraftandroid.craftstudiopaint.core.keptSaveBytes
@@ -90,9 +90,12 @@ import kotlinx.coroutines.withContext
 /** An `0xAARRGGBB` colour from the core. */
 fun argb(c: UInt): Color = Color(c.toInt())
 
+/** An icon's picture: its square in eighths of a pixel, the drawing's shift in from the picture's top left. */
+private data class GlyphKey(val icon: Icon, val size8: Int, val fx: Int, val fy: Int)
+
 /** The pictures the core made, sent to the GPU once a version. */
 private class Pictures {
-    val icons = HashMap<Pair<Icon, Int>, ImageBitmap>()
+    val icons = HashMap<GlyphKey, ImageBitmap>()
     val images = HashMap<ULong, Pair<ULong, ImageBitmap>>()
 }
 
@@ -308,10 +311,20 @@ private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextM
                 }
             }
             is Shape.Glyph -> {
-                val px = (s.w * d).toInt().coerceIn(1, 512)
-                val bitmap = pictures.icons.getOrPut(s.icon to px) { iconBitmap(s.icon, px) }
+                // the picture on the whole pixel at or before the square's top left, the drawing
+                // shifted inside it by the rest, so it lands where the core puts it
+                val gx = s.x * d
+                val gy = s.y * d
+                val left = kotlin.math.floor(gx).toInt()
+                val top = kotlin.math.floor(gy).toInt()
+                val key = GlyphKey(
+                    s.icon, kotlin.math.round(s.w * d * 8f).toInt().coerceIn(8, 512 * 8),
+                    kotlin.math.round((gx - left) * 8f).toInt(), kotlin.math.round((gy - top) * 8f).toInt(),
+                )
+                val bitmap = pictures.icons.getOrPut(key) { iconBitmap(key) }
+                val size = IntSize(bitmap.width, bitmap.height)
                 drawImage(
-                    bitmap, IntOffset.Zero, IntSize(px, px), IntOffset((s.x * d).toInt(), (s.y * d).toInt()), IntSize(px, px),
+                    bitmap, IntOffset.Zero, size, IntOffset(left, top), size,
                     colorFilter = ColorFilter.tint(argb(s.colour), BlendMode.SrcIn), filterQuality = FilterQuality.Medium,
                 )
             }
@@ -370,10 +383,12 @@ private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextM
 }
 
 /** An icon's mask as a white picture with its alpha, to tint. */
-private fun iconBitmap(icon: Icon, px: Int): ImageBitmap {
-    val mask = iconMask(icon, px.toUInt())
-    val pixels = IntArray(px * px) { i -> ((mask.getOrElse(i) { 0 }.toInt() and 0xFF) shl 24) or 0xFFFFFF }
-    return Bitmap.createBitmap(pixels, px, px, Bitmap.Config.ARGB_8888).asImageBitmap()
+private fun iconBitmap(k: GlyphKey): ImageBitmap {
+    val mask = iconMaskPlaced(k.icon, k.size8.toUInt(), k.fx.toUInt(), k.fy.toUInt())
+    val w = mask.width.toInt().coerceAtLeast(1)
+    val h = mask.height.toInt().coerceAtLeast(1)
+    val pixels = IntArray(w * h) { i -> ((mask.alpha.getOrElse(i) { 0 }.toInt() and 0xFF) shl 24) or 0xFFFFFF }
+    return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
 }
 
 /** The text field the core asks for, over its box, with the system's keyboard. */

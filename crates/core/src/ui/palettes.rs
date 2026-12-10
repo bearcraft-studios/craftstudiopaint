@@ -1861,13 +1861,27 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // measured at 150 %: the set's field 36 px tall at the palette's top-left with a 1 px light
     // rim, ending 85 px short of the palette's right; the tiles' grid from just under it
     let (head, rest) = r.split_top(24.0);
-    let (foot, body) = rest.split_bottom(COLOUR_FOOT);
+    let tablet = ui.work.app;
+    let (foot, body) = rest.split_bottom(if tablet { TABLET_SETTINGS_FOOT } else { COLOUR_FOOT });
     let colours = e.colours();
-    let field = R::new(head.x, head.y, (head.w - 56.0).clamp(44.0, 164.0), 24.0);
+    // the tablet app's field (measured, 2.5 px a unit): 103-463 x 2051-2110 px, ending 139 px short
+    // of the palette's right, its rim a device pixel
+    let field = if tablet {
+        R::new(head.x, head.y, (head.w - TABLET_SET_FIELD_SHORT).max(44.0), 24.0)
+    } else {
+        R::new(head.x, head.y, (head.w - 56.0).clamp(44.0, 164.0), 24.0)
+    };
     out.rect(field, th.field);
-    out.outline(field, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
+    if tablet {
+        out.outline(field, TABLET_FIELD_RIM, super::layout::DEVICE_LINE, 0.0);
+    } else {
+        out.outline(field, LAYER_CHIP_RIM, 2.0 / 3.0, 0.0);
+    }
     let name = colours.set().map_or(String::new(), |s| s.name.clone());
-    out.text(R::new(field.x, field.y, field.w - 18.0, field.h), name, TEXT, th.text, Align::Centre);
+    // the tablet app's name centred left of the field's last 35 px (measured: its middle at 266 in
+    // the field 103-463)
+    let words = if tablet { TABLET_SET_NAME_SHORT } else { 18.0 };
+    out.text(R::new(field.x, field.y, field.w - words, field.h), name, TEXT, th.text, Align::Centre);
     out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
     out.hit(field, Hit::Choice(ChoiceId::ColourSet));
     let wrench = R::new(field.right() + 4.0, field.y, 24.0, field.h);
@@ -1905,7 +1919,7 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 /// tiles; the foot's R G B of the tile under the pointer (ours, as the colour set's).
 fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
-    let (foot, body) = r.split_bottom(COLOUR_FOOT);
+    let (foot, body) = r.split_bottom(if ui.work.app { TABLET_SETTINGS_FOOT } else { COLOUR_FOOT });
     let tiles = e.colours().history.clone();
     let chosen = (!tiles.is_empty()).then_some(0);
     swatches(out, ui, body, &tiles, chosen, ScrollId::ColourHistory, Hit::HistorySwatch, th);
@@ -1917,13 +1931,24 @@ fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     rgb_readout(out, foot, under.filter(|c| *c != crate::colours::CLEAR), th);
 }
 
-/// The colour palettes' foot height (measured 24 lp).
+/// The colour palettes' foot height (measured 24 lp; the tablet app's 59 px, as Tool Settings').
 const COLOUR_FOOT: f32 = 24.0;
+/// How far short of the colour set palette's right its set's field ends on the tablet (measured:
+/// 139 px, 2.5 px a unit).
+const TABLET_SET_FIELD_SHORT: f32 = 139.0 / 2.5;
+/// How much of the set's field's right the set's name leaves out on the tablet (measured: 35 px).
+const TABLET_SET_NAME_SHORT: f32 = 35.0 / 2.5;
+/// The tablet app's colour tiles' rows (measured: 60 px apart, 2.5 px a unit).
+const TABLET_SWATCH_PITCH: f32 = 60.0 / 2.5;
 
 /// A grid of colour tiles, eight to a row, the chosen one framed (measured at 150 %: on the list's
 /// grey, a 1 px grey line round every tile, the grid from 1 px in to 14 px short of the right
 /// where the 12 px scroll track stands, shown though nothing scrolls; the tiles share the width,
-/// rows 37 px apart; the chosen tile 1 px red, 1 px white, 1 px grey inside).
+/// rows 37 px apart; the chosen tile 1 px red, 1 px white, 1 px grey inside). The tablet app's on
+/// whole pixels (measured, 2.5 px a unit): the list from 2111 px, its track 590-602 a pixel inside
+/// its top and foot, the grid's lines a device pixel from 104 x 2112, a line at 104 + the floor of
+/// k * 486 / 8 px for the k-th column and the last at 589 (the track's left less a pixel), rows
+/// 60 px apart, so the tiles 59 or 60 px across and 59 down.
 #[allow(clippy::too_many_arguments)]
 fn swatches(
     out: &mut Out,
@@ -1935,29 +1960,45 @@ fn swatches(
     hit: fn(u16) -> Hit,
     th: &Theme,
 ) {
-    let px = 1.0 / 1.5;
-    let cell = ui.work.metrics().swatch;
+    let tablet = ui.work.app;
+    let px = if tablet { super::layout::DEVICE_LINE } else { 1.0 / 1.5 };
+    let cell = if tablet { TABLET_SWATCH_PITCH - px } else { ui.work.metrics().swatch };
     let pitch = cell + px;
     let rows = tiles.len().div_ceil(8).max(1);
     out.rect(body, th.list);
     let track = scroll_track(ui, body);
+    let track = if tablet { R::new(track.x, track.y + px, track.w, (track.h - 2.0 * px).max(0.0)) } else { track };
     out.rect(track, th.scroll_track);
-    let offset = scroll_list(out, ui, scroll, body, rows as f32 * pitch + 2.0 * px, th);
-    out.clip(R::new(body.x, body.y, (track.x - body.x).max(0.0), body.h));
+    // the tablet app's grid scrolls inside the list's first and last pixels
+    let view = if tablet { R::new(body.x, body.y + px, body.w, (body.h - 2.0 * px).max(0.0)) } else { body };
+    let content = rows as f32 * pitch + if tablet { px } else { 2.0 * px };
+    let offset = scroll_list(out, ui, scroll, view, content, th);
+    // on whole device pixels on the tablet
+    let offset = if tablet { (offset / px).round() * px } else { offset };
+    out.clip(R::new(view.x, view.y, (track.x - view.x).max(0.0), view.h));
     let (left, right) = (body.x + px, track.x - px);
     let across = ((right - left) / 8.0).max(px);
-    let top = body.y + px;
+    // where each column's line stands (the last closes the grid)
+    let lines: [f32; 9] = std::array::from_fn(|k| match (tablet, k) {
+        (true, 8) => right,
+        (true, _) => left + ((k as f32 * (track.x - left) / 8.0) / px + 1e-3).floor() * px,
+        (false, _) => left + k as f32 * across,
+    });
+    let top = view.y + if tablet { 0.0 } else { px };
     // the grid's lines: a grey box round each row's tiles, a line between each two
     let shown = tiles.len();
     for row in 0..rows {
         let y = top + row as f32 * pitch - offset;
         let n = shown.saturating_sub(row * 8).min(8);
         if n > 0 {
-            out.rect(R::new(left, y, n as f32 * across + px, pitch + px), SWATCH_LINE);
+            let end = lines.get(n).copied().unwrap_or(right);
+            out.rect(R::new(left, y, end - left + px, pitch + px), SWATCH_LINE);
         }
     }
     let tile_at = |i: usize| {
-        R::new(left + px + (i % 8) as f32 * across, top + px + (i / 8) as f32 * pitch - offset, across - px, cell)
+        let c = i % 8;
+        let (from, to) = (lines.get(c).copied().unwrap_or(left), lines.get(c + 1).copied().unwrap_or(right));
+        R::new(from + px, top + px + (i / 8) as f32 * pitch - offset, to - from - px, cell)
     };
     for (i, c) in tiles.iter().enumerate() {
         let b = tile_at(i);

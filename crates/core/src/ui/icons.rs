@@ -126,6 +126,38 @@ pub fn mask(icon: Icon, size: u32) -> Vec<u8> {
     out
 }
 
+/// An icon's mask for an app that sets its pictures on whole pixels: `width` x `height` pixels,
+/// row by row (0 clear, 255 solid).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PlacedMask {
+    pub width: u32,
+    pub height: u32,
+    pub alpha: Vec<u8>,
+}
+
+/// `icon` drawn `size8` eighths of a pixel square, from (`fx`, `fy`) eighths of a pixel in from the
+/// mask's top left (0..=8 each): the app sets the mask's top left on the whole pixel at or before
+/// where the frame puts the icon's square and the drawing lands where the frame puts it, to an
+/// eighth of a pixel (a mask cut to whole pixels from there would stand up to a pixel and a half
+/// up and left of it, and a pixel small).
+#[uniffi::export]
+pub fn icon_mask_placed(icon: Icon, size8: u32, fx: u32, fy: u32) -> PlacedMask {
+    let side = size8.clamp(8, MAX_ICON_PX * 8) as f32 / 8.0;
+    let (ox, oy) = (fx.min(8) as f32 / 8.0, fy.min(8) as f32 / 8.0);
+    let (width, height) =
+        (((ox + side).ceil() as u32).min(MAX_ICON_PX + 1), ((oy + side).ceil() as u32).min(MAX_ICON_PX + 1));
+    let shapes = super::icon_data::shapes(icon);
+    let px = 24.0 / side;
+    let mut alpha = Vec::with_capacity((width * height) as usize);
+    for j in 0..height {
+        for i in 0..width {
+            let (x, y) = ((i as f32 + 0.5 - ox) * px, (j as f32 + 0.5 - oy) * px);
+            alpha.push((coverage(shapes, x, y, px) * 255.0).round() as u8);
+        }
+    }
+    PlacedMask { width, height, alpha }
+}
+
 /// Where `icon`'s ink sits on its 24-unit grid: left, top, right, bottom (its shapes' extent).
 pub fn ink_box(icon: Icon) -> [f32; 4] {
     let m = mask(icon, 96);
@@ -205,6 +237,40 @@ mod tests {
         // nonsense sizes are kept within bounds
         assert_eq!(mask(Icon::Menu, 0).len(), 1);
         assert_eq!(mask(Icon::Menu, 100_000).len(), (MAX_ICON_PX * MAX_ICON_PX) as usize);
+    }
+
+    #[test]
+    fn a_placed_mask_puts_the_drawing_where_the_frame_puts_it() {
+        // measured on the tablet: the paper's lock mark drawn 44 px square from 1371.5 px landed a
+        // pixel left of its measured ink (1380-1404 against 1381-1405) when its square was cut to
+        // 1371 and 43 px; placed, its ink's middle keeps the half pixel
+        let ink_middle = |m: &PlacedMask| {
+            let (mut sx, mut sy, mut s) = (0.0f64, 0.0f64, 0.0f64);
+            for (k, a) in m.alpha.iter().enumerate() {
+                let (x, y) = ((k as u32 % m.width) as f64 + 0.5, (k as u32 / m.width) as f64 + 0.5);
+                (sx, sy, s) = (sx + x * f64::from(*a), sy + y * f64::from(*a), s + f64::from(*a));
+            }
+            (sx / s, sy / s)
+        };
+        // whole pixels and no shift: the plain mask
+        let plain = icon_mask_placed(Icon::LockMark, 44 * 8, 0, 0);
+        assert_eq!((plain.width, plain.height), (44, 44));
+        assert_eq!(plain.alpha, mask(Icon::LockMark, 44));
+        // half a pixel in each way: a pixel more each way, the ink's middle half a pixel on
+        let (x0, y0) = ink_middle(&plain);
+        let half = icon_mask_placed(Icon::LockMark, 44 * 8, 4, 4);
+        assert_eq!((half.width, half.height), (45, 45));
+        let (x1, y1) = ink_middle(&half);
+        assert!((x1 - x0 - 0.5).abs() < 0.02 && (y1 - y0 - 0.5).abs() < 0.02, "{x0} {y0} -> {x1} {y1}");
+        // a square a fraction of a pixel across (the Delete question's close mark is 36.5 px; cut
+        // to 36 its ink came out 20 px for the measured 21), its middle where the frame puts it
+        let close = icon_mask_placed(Icon::Close, 292, 2, 6);
+        assert_eq!((close.width, close.height), (37, 38));
+        let (cx, cy) = ink_middle(&close);
+        assert!((cx - (0.25 + 36.5 / 2.0)).abs() < 0.05 && (cy - (0.75 + 36.5 / 2.0)).abs() < 0.05, "{cx} {cy}");
+        // nonsense is kept within bounds
+        let tiny = icon_mask_placed(Icon::Menu, 0, 99, 99);
+        assert_eq!((tiny.width, tiny.height, tiny.alpha.len()), (2, 2, 4));
     }
 
     #[test]

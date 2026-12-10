@@ -1134,11 +1134,14 @@ fn submenu_place(ui: &Ui, parent: R, row: f32, width: f32) -> (f32, f32) {
 /// left edge, in px (measured: the parent's rim at 1032 px, the submenu's at 1035).
 pub(crate) const TABLET_SUBMENU_OVER: f32 = 4.0;
 
-/// The tablet app's menu tick (measured, 2.5 px a unit): its middle in from the panel's rim and down
-/// from the line's top, and its ink across; how much of its drawing our tick's ink spans across
-/// (3.9 to 20.1 of 24).
-pub(crate) const TABLET_MENU_CHECK: [f32; 3] = [38.5 / 2.5, 25.5 / 2.5, 19.0 / 2.5];
-pub(crate) const CHECK_INK: f32 = 16.2 / 24.0;
+/// The tablet app's menu tick (measured, 2.5 px a unit): its ink 19 px square (1061-1079 x 283-301
+/// under a line from 267 in a panel whose rim is at 1032), its middle 38.5 px in from the rim and
+/// 25.5 px under the line's top; two strokes 3.75 px wide with round ends, a short one down to the
+/// turn and a long one up from it, their middle lines through these points, px from the ink's
+/// middle (fitted to the measured ink).
+pub(crate) const TABLET_MENU_CHECK: [f32; 2] = [38.5 / 2.5, 25.5 / 2.5];
+pub(crate) const TABLET_TICK: [(f32, f32); 3] = [(-7.625, 1.67), (-2.16, 7.625), (7.625, -7.625)];
+pub(crate) const TABLET_TICK_STROKE: f32 = 3.75;
 /// The tablet app's submenu chevron's ink height (measured: 21 px), and how much of its drawing our
 /// thin chevron's ink spans down (7.55 to 16.45 of 24).
 pub(crate) const TABLET_SUB_CHEVRON: f32 = 21.0 / 2.5;
@@ -1229,11 +1232,18 @@ fn menu_panel(
         let colour = if it.enabled { th.text } else { th.text_disabled };
         if it.checked {
             if ui.work.app {
-                // measured: the tick's ink 19 px across, its middle 38.5 px in from the rim and
-                // 25.5 px under the line's top (ours as wide, a little flatter)
-                let [cx, cy, across] = TABLET_MENU_CHECK;
-                let size = across / (super::draw::GLYPH_SCALE * CHECK_INK);
-                out.icon(R::new(x + cx - 4.0, top + cy - 4.0, 8.0, 8.0), Icon::Check, size, colour);
+                // the tablet's tick as measured: two round-ended strokes
+                let [cx, cy] = TABLET_MENU_CHECK;
+                let p = TABLET_TICK.map(|(a, b)| (x + cx + a / 2.5, top + cy + b / 2.5));
+                let w = TABLET_TICK_STROKE / 2.5;
+                for s in p.windows(2) {
+                    if let [(x0, y0), (x1, y1)] = *s {
+                        out.line(x0, y0, x1, y1, colour, w);
+                    }
+                }
+                for (px, py) in p {
+                    out.disc(px, py, w / 2.0, colour);
+                }
             } else {
                 out.icon(R::new(x + 12.0, top, 18.0, item), Icon::Check, 13.0, colour);
             }
