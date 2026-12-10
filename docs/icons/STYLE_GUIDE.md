@@ -119,6 +119,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Reference layer | a target: two rings and a dot |
 | Draft layer | a frame hatched across its corner |
 | Lock | a padlock, its keyhole cut out |
+| Lock mark (the tablet's layer rows) | the padlock taller, its shackle standing high, a keyhole with its slot |
 | Lock transparency | a frame with a checker |
 | Mask | a frame with a solid disc |
 | Layer colour | a solid square behind an outlined one |

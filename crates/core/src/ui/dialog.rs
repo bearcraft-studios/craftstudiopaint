@@ -2758,8 +2758,8 @@ fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool, yes_no:
 
 /// The tablet app's question before a layer is deleted, measured on the tablet (2.5 px a unit, from
 /// the box's top left, its frame included): 783 x 269 px, a 3 px `#383838` frame and a 60 px title
-/// bar with the app's name centred (`#A1A1A1`, capitals 25 px) and the close mark's middle 24 px
-/// from the right; the body `#4E4E4E`; the question mark (`#B2B2B2`, 74 px) its middle 67.5 x
+/// bar with the app's name centred (`#A1A1A1`, capitals 25 px) and the close mark (21 px of ink) its
+/// middle 24.5 px from the right; the body `#4E4E4E`; the question mark (`#B2B2B2`, 74 px) its middle 67.5 x
 /// 126.5 px in; the line (ours) from 135 px in, its middle 124 px down; "Do not show again" with its
 /// 40 px box (`#676767`, rim `#979797`) 28 x 195 px in, the words 46 px after the box's left;
 /// Cancel and Delete 200 x 50 px with that rim from 329 and 554 px in, 190 px down, Delete the
@@ -2770,6 +2770,8 @@ const ASK_FRAME: u32 = 0x383838;
 const ASK_BODY: u32 = 0x4E4E4E;
 const ASK_TITLE: u32 = 0xA1A1A1;
 const ASK_TITLE_BOLD: f32 = 1.1;
+/// How much of its drawing our close mark's ink spans (its two strokes, 5.1 to 18.9 of 24).
+const CLOSE_INK: f32 = 13.8 / 24.0;
 const ASK_BUTTON: u32 = 0x676767;
 const ASK_RIM: u32 = 0x979797;
 const ASK_DEFAULT: u32 = 0x6879A0;
@@ -2784,8 +2786,10 @@ fn delete_layer_ask(out: &mut Out, r: R, never: bool, th: &Theme) {
     for dx in [-ASK_TITLE_BOLD / 2.0, ASK_TITLE_BOLD / 2.0] {
         out.text(at(dx, 0.0, DELETE_ASK.0, 60.0), crate::APP_NAME, 13.6, ASK_TITLE, Align::Centre);
     }
-    let close = at(DELETE_ASK.0 - 24.0 - 30.0, 0.0, 60.0, 50.0);
-    out.icon(close, super::icons::Icon::Close, u(21.0), th.icon);
+    // the close mark's ink 21 px across, its middle 24.5 px from the right and 25.5 down (measured:
+    // 1156-1176 x 844-864 in the box at 408-1190 x 829)
+    let close = at(DELETE_ASK.0 - 24.5 - 30.0, 0.0, 60.0, 51.0);
+    out.icon(close, super::icons::Icon::Close, u(21.0) / (super::draw::GLYPH_SCALE * CLOSE_INK), th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
     out.rect(at(3.0, 60.0, DELETE_ASK.0 - 6.0, DELETE_ASK.1 - 63.0), ASK_BODY);
     out.icon(at(67.5 - 37.0, 126.5 - 37.0, 74.0, 74.0), super::icons::Icon::Question, u(74.0), th.icon);

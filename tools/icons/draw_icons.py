@@ -626,6 +626,16 @@ def lock():
     return [box(5, 11, 19, 20, 1.2), arc((12, 11), 4.2, 180, 360)] + cut(dot((12, 15.5), 1.4))
 
 
+def lock_mark():
+    """The tablet's layer rows' lock mark: a padlock taller than Lock, its shackle standing high on
+    the body, a keyhole with its slot cut out; ink 18 units tall and 13.64 across round the middle
+    (the measured mark's 33 x 25 px box)."""
+    half = 25.0 / 33.0 * 9.0
+    legs = [cap((x, 8.2), (x, 12.0), 1.0) for x in (7.8, 16.2)]
+    return ([box(12 - half, 11.4, 12 + half, 21.0, 1.4), arc((12, 8.2), 4.2, 180, 360, 1.0)] + legs
+            + cut([dot((12, 15.6), 1.5), cap((12, 15.6), (12, 18.2), 0.6)]))
+
+
 def lock_alpha():
     out = frame(4, 4, 20, 20)
     for i in range(4):
@@ -1294,6 +1304,8 @@ ICONS = [
     ('FigureRect', figure_rect), ('FigureEllipse', figure_ellipse), ('FigurePolygon', figure_polygon),
     # the Sub View's image list
     ('ImageList', image_list),
+    # the tablet's layer rows' lock mark
+    ('LockMark', lock_mark),
 ]
 
 

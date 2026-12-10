@@ -354,16 +354,18 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         let look = menu_look(ui);
         // measured: the logo menu as wide as its widest row, which isn't ours (the maker's plans)
         let least = if m.menu == LOGO_MENU { LOGO_MENU_WIDTH } else { 0.0 };
+        let width = tablet_menu_width(ui, m.menu).unwrap_or_else(|| menu_width(ui, &items, least));
         let place = menu_place(ui, &m, &items);
         let scroll = place.scrolls.then(|| m.scroll.min(menu_scroll_most(ui, e, &m)));
-        let (panel, shift) = menu_panel(&mut out, ui, &items, place.x, place.y, None, least, scroll, th);
+        let (panel, shift) = menu_panel(&mut out, ui, &items, place.x, place.y, None, width, scroll, th);
         if let Some(s) = m.sub
             && let Some(item) = items.get(s as usize)
             && !item.sub.is_empty()
         {
             let row = item_top(&items, s as usize, &look) + panel.y + shift;
-            let (x, y) = submenu_place(ui, panel, row, menu_width(ui, &item.sub, 0.0));
-            menu_panel(&mut out, ui, &item.sub, x, y, Some(s), 0.0, None, th);
+            let width = menu_width(ui, &item.sub, 0.0);
+            let (x, y) = submenu_place(ui, panel, row, width);
+            menu_panel(&mut out, ui, &item.sub, x, y, Some(s), width, None, th);
         }
     }
     if let Some((anchor, block)) = ui.text_list
@@ -1047,6 +1049,16 @@ fn menu_width(ui: &Ui, items: &[Item], least: f32) -> f32 {
         .fold(least, f32::max)
 }
 
+/// The tablet app's menus whose panels were measured rim to rim (2.5 px a unit: File 667 px, Window
+/// 568): set as measured, whatever our face makes of their widest line (it sets the Window menu's
+/// "Always Show Tab in Canvas" wider than the File menu's lines against the measured face). The
+/// others take their width from their words ([`menu_width`]).
+const TABLET_MENU_WIDTHS: [(u8, f32); 2] = [(0, 667.0 / 2.5), (8, 568.0 / 2.5)];
+
+pub(crate) fn tablet_menu_width(ui: &Ui, menu: u8) -> Option<f32> {
+    ui.work.app.then(|| TABLET_MENU_WIDTHS.iter().find(|(m, _)| *m == menu).map(|(_, w)| *w)).flatten()
+}
+
 /// A menu's full height: its lines, separators and the room over and under them.
 fn menu_height(ui: &Ui, items: &[Item]) -> f32 {
     let look = menu_look(ui);
@@ -1122,10 +1134,20 @@ fn submenu_place(ui: &Ui, parent: R, row: f32, width: f32) -> (f32, f32) {
 /// left edge, in px (measured: the parent's rim at 1032 px, the submenu's at 1035).
 pub(crate) const TABLET_SUBMENU_OVER: f32 = 4.0;
 
-/// A menu's panel hanging from (x, y), kept inside the window; `parent` is the line of the menu
-/// it opens from (a submenu); `scroll`, for a menu taller than the window, the lines scrolled
-/// past (it then fills the window's height between its arrows' rows). Returns its rectangle and
-/// how far its lines sit from where an unscrolled panel's would.
+/// The tablet app's menu tick (measured, 2.5 px a unit): its middle in from the panel's rim and down
+/// from the line's top, and its ink across; how much of its drawing our tick's ink spans across
+/// (3.9 to 20.1 of 24).
+pub(crate) const TABLET_MENU_CHECK: [f32; 3] = [38.5 / 2.5, 25.5 / 2.5, 19.0 / 2.5];
+pub(crate) const CHECK_INK: f32 = 16.2 / 24.0;
+/// The tablet app's submenu chevron's ink height (measured: 21 px), and how much of its drawing our
+/// thin chevron's ink spans down (7.55 to 16.45 of 24).
+pub(crate) const TABLET_SUB_CHEVRON: f32 = 21.0 / 2.5;
+pub(crate) const THIN_CHEVRON_INK: f32 = 8.9 / 24.0;
+
+/// A menu's panel `width` across hanging from (x, y), kept inside the window; `parent` is the line
+/// of the menu it opens from (a submenu); `scroll`, for a menu taller than the window, the lines
+/// scrolled past (it then fills the window's height between its arrows' rows). Returns its
+/// rectangle and how far its lines sit from where an unscrolled panel's would.
 #[allow(clippy::too_many_arguments)]
 fn menu_panel(
     out: &mut Out,
@@ -1134,13 +1156,12 @@ fn menu_panel(
     x: f32,
     y: f32,
     parent: Option<u8>,
-    least: f32,
+    width: f32,
     scroll: Option<u8>,
     th: &Theme,
 ) -> (R, f32) {
     let look = menu_look(ui);
     let keys_of = |it: &Item| if look.keys { it.keys } else { "" };
-    let width = menu_width(ui, items, least);
     let item = look.item;
     let a = ui.area;
     let (height, shift) = match scroll {
@@ -1207,7 +1228,15 @@ fn menu_panel(
         }
         let colour = if it.enabled { th.text } else { th.text_disabled };
         if it.checked {
-            out.icon(R::new(x + 12.0, top, 18.0, item), Icon::Check, 13.0, colour);
+            if ui.work.app {
+                // measured: the tick's ink 19 px across, its middle 38.5 px in from the rim and
+                // 25.5 px under the line's top (ours as wide, a little flatter)
+                let [cx, cy, across] = TABLET_MENU_CHECK;
+                let size = across / (super::draw::GLYPH_SCALE * CHECK_INK);
+                out.icon(R::new(x + cx - 4.0, top + cy - 4.0, 8.0, 8.0), Icon::Check, size, colour);
+            } else {
+                out.icon(R::new(x + 12.0, top, 18.0, item), Icon::Check, 13.0, colour);
+            }
         }
         let label = R::new(x + look.label_x, top, width - look.label_x, item);
         out.text(label, it.label.clone(), look.text, colour, Align::Left);
@@ -1216,13 +1245,17 @@ fn menu_panel(
             out.text(R::new(x, top, width - look.right, item), keys, look.text, colour, Align::Right);
         }
         if !it.sub.is_empty() {
-            // measured on the tablet: the chevron 8.4 units tall, its middle 6.8 units in from the rim
-            let chevron = if ui.desktop {
-                (R::new(panel.right() - 20.0, top, 14.0, item), 12.0)
+            // measured on the tablet: the chevron's ink 8.4 units tall in about 1 unit lines (our
+            // thin chevron), its middle 6.8 units in from the rim and 0.6 under the line's
+            if ui.work.app {
+                let size = TABLET_SUB_CHEVRON / (super::draw::GLYPH_SCALE * THIN_CHEVRON_INK);
+                let b = R::new(panel.right() - 6.8 - 7.0, top + 0.6, 14.0, item);
+                out.icon(b, Icon::DockChevronRight, size, colour);
+            } else if ui.desktop {
+                out.icon(R::new(panel.right() - 20.0, top, 14.0, item), Icon::ChevronRight, 12.0, colour);
             } else {
-                (R::new(panel.right() - 6.8 - 7.0, top, 14.0, item), 21.0)
-            };
-            out.icon(chevron.0, Icon::ChevronRight, chevron.1, colour);
+                out.icon(R::new(panel.right() - 6.8 - 7.0, top, 14.0, item), Icon::ChevronRight, 21.0, colour);
+            }
         }
         out.hit(r, hit);
     }

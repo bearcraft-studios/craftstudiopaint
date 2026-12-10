@@ -7218,6 +7218,22 @@ fn the_tablet_apps_delete_question_is_laid_out_as_measured() {
         (titles[1] - titles[0] - 1.1).abs() < 1e-3 && ((titles[0] + titles[1]) / 2.0 - middle).abs() < 1e-3,
         "{titles:?}"
     );
+    // the close mark's ink 21 px across, its middle 24.5 px from the box's right and 25.5 px under its
+    // top (measured: 1156-1176 x 844-864 in the box at 408-1190 x 829)
+    let close = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Glyph { icon: super::icons::Icon::Close, x, y, w, h, .. } if *y < ok.y => {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .expect("the close mark");
+    let [cl, _, cr, _] = super::icons::ink_box(super::icons::Icon::Close);
+    assert!((px((cr - cl) * close.w / 24.0) - 21.0).abs() <= 1.0, "{close:?}");
+    let (left, top) = (px(ok.x) - 554.0, px(ok.y) - 190.0);
+    assert!((px(close.x + close.w / 2.0) - (left + 783.0 - 24.5)).abs() < 1e-3, "{close:?}");
+    assert!((px(close.y + close.h / 2.0) - (top + 25.5)).abs() < 1e-3, "{close:?}");
     assert_eq!(r.e.document().layers.len(), layers);
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.document().layers.len(), layers - 1);
@@ -8172,9 +8188,9 @@ fn the_tablet_apps_layer_list_splits_in_two_panes_as_measured() {
 #[test]
 fn the_tablet_apps_paper_locks_with_the_lock_flag() {
     // measured on the tablet: with the paper chosen the lock flag stays lit; a tap locks the paper
-    // (the flag lit #677187, a lock mark in its row 84 px from the row's right and 28.5 px down, the
-    // layer colour field greyed: #535353 with no rim, the square #606060 in a #686869 rim, Delete
-    // greyed); a second tap unlocks; both undo
+    // (the flag lit #677187, a lock mark in its row, its ink 25 x 33 px with its middle 83.5 px from
+    // the row's right and 29.5 px down, the layer colour field greyed: #535353 with no rim, the square
+    // #606060 in a #686869 rim, Delete greyed); a second tap unlocks; both undo
     let px = |u: f32| u * 2.5;
     let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
     let mut r = Rig::tablet(640.0, 984.8);
@@ -8184,12 +8200,12 @@ fn the_tablet_apps_paper_locks_with_the_lock_flag() {
     let lock = Hit::Act(Action::Layer(LayerAction::Lock));
     let delete = Hit::Act(Action::Layer(LayerAction::Delete));
     assert!(r.find(delete).is_some(), "Delete lit while unlocked");
-    let locks = |r: &mut Rig| -> Vec<(f32, f32)> {
+    let locks = |r: &mut Rig| -> Vec<R> {
         r.frame()
             .shapes
             .iter()
             .filter_map(|s| match s {
-                Shape::Glyph { icon: super::icons::Icon::Lock, x, y, w, h, .. } => Some((x + w / 2.0, y + h / 2.0)),
+                Shape::Glyph { icon: super::icons::Icon::LockMark, x, y, w, h, .. } => Some(R::new(*x, *y, *w, *h)),
                 _ => None,
             })
             .collect()
@@ -8214,8 +8230,15 @@ fn the_tablet_apps_paper_locks_with_the_lock_flag() {
     let row = r.rect(Hit::PaperRow);
     let marks = locks(&mut r);
     assert_eq!(marks.len(), before + 1);
+    // the drawing's middle where the ink's was measured (our drawing's ink round its middle, a
+    // quarter unit of its grid either way), its ink as big
+    let [l, t, rr, b] = super::icons::ink_box(super::icons::Icon::LockMark);
+    assert!(((l + rr) / 2.0 - 12.0).abs() <= 0.25 && ((t + b) / 2.0 - 12.0).abs() <= 0.25, "{l} {t} {rr} {b}");
     assert!(
-        marks.iter().any(|(x, y)| near(px(row.right() - x), 84.0) && near(px(y - row.y), 28.5)),
+        marks.iter().any(|g| near(px(row.right() - (g.x + g.w / 2.0)), 83.5)
+            && near(px(g.y + g.h / 2.0 - row.y), 29.5)
+            && (px((rr - l) * g.w / 24.0) - 25.0).abs() <= 1.0
+            && (px((b - t) * g.h / 24.0) - 33.0).abs() <= 1.0),
         "{marks:?} {row:?}"
     );
     // a second tap unlocks; both are undo steps
@@ -8228,4 +8251,208 @@ fn the_tablet_apps_paper_locks_with_the_lock_flag() {
     r.click(Hit::LayerRow(first));
     r.click(lock);
     assert!(r.e.document().layers[0].locked && !r.e.document().paper.locked);
+}
+
+#[test]
+fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
+    // measured on the tablet (2.5 px a unit, the app's area from 98 px), the Tool Group tab upright
+    // and in landscape alike: a line over the head (274 px) and down its left (103), the group's
+    // button 104-477 x 275-338 (a one-px #313131 rim, its corner pixels out, #677187 inside), a pixel
+    // of the bar under it, the line over the list (340); the list from 341, its rows from 104 x 342,
+    // 89 px and a #222222 line (431), a line at their right (589) before the track (590-602 from 342
+    // to the pixel over the list's last); the foot 59 px
+    let at = |shapes: &[Shape], x: f32, y: f32| {
+        draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let px = |u: f32| u * 2.5;
+    for (w, h, last) in [(640.0, 984.8, 1349.0), (1024.0, 600.8, 414.0)] {
+        let mut r = Rig::tablet(w, h);
+        r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+        let shapes = r.frame().shapes;
+        for (x, y, want) in [
+            (520.0, 273.0, 0x4E4E4E),
+            (520.0, 274.0, 0x313131),
+            (520.0, 275.0, 0x4E4E4E),
+            (520.0, 339.0, 0x4E4E4E),
+            (520.0, 340.0, 0x313131),
+            (520.0, 341.0, 0x3F3F3F),
+            (103.0, 300.0, 0x313131),
+            (103.0, 340.0, 0x313131),
+            (103.0, 341.0, 0x3F3F3F),
+            (103.0, 400.0, 0x3F3F3F),
+            (104.0, 275.0, 0x4E4E4E),
+            (105.0, 275.0, 0x313131),
+            (104.0, 276.0, 0x313131),
+            (105.0, 276.0, 0x313131),
+            (106.0, 276.0, 0x677187),
+            (105.0, 277.0, 0x677187),
+            (300.0, 337.0, 0x677187),
+            (300.0, 338.0, 0x313131),
+            (300.0, 339.0, 0x4E4E4E),
+            (476.0, 300.0, 0x677187),
+            (477.0, 300.0, 0x313131),
+            (478.0, 300.0, 0x4E4E4E),
+            (477.0, 338.0, 0x4E4E4E),
+            (596.0, 341.0, 0x3F3F3F),
+            (596.0, 342.0, 0x434343),
+            (589.0, 400.0, 0x222222),
+            (590.0, 400.0, 0x434343),
+            (596.0, last - 1.0, 0x434343),
+            (596.0, last, 0x3F3F3F),
+            (300.0, last + 1.0, 0x4E4E4E),
+            (300.0, last + 59.0, 0x4E4E4E),
+        ] {
+            assert_eq!(at(&shapes, x, y), want, "{w}: {x} {y}");
+        }
+        let b = r.rect(Hit::Group(0));
+        assert!((px(b.x) - 104.0).abs() < 1e-3 && (px(b.w) - 374.0).abs() < 1e-3, "{b:?}");
+        assert!((px(b.y) + 98.0 - 275.0).abs() < 1e-3 && (px(b.h) - 64.0).abs() < 1e-3, "{b:?}");
+        // the rows 90 px apart from 342, a line under each (upright: in landscape the list ends at 414)
+        if w < h {
+            assert_eq!(at(&shapes, 104.0, 431.0), 0x222222);
+        }
+        let first = r.rect(Hit::SubTool(0));
+        assert!((px(first.x) - 104.0).abs() < 1e-3 && (px(first.y) + 98.0 - 342.0).abs() < 1e-3, "{first:?}");
+        // 89 px (its press cut over the list's last pixel)
+        let foot = (342.0_f32 + 89.0).min(last);
+        assert!(
+            (px(first.bottom()) + 98.0 - foot).abs() < 1e-3 && (px(first.right()) - 590.0).abs() < 1e-3,
+            "{first:?}"
+        );
+    }
+    // in landscape the list scrolls: its thumb 10 px from a pixel under the track's top
+    let mut l = Rig::tablet(1024.0, 600.8);
+    l.ui.show_palette(&mut l.e, Palette::ToolGroup);
+    let shapes = l.frame().shapes;
+    for (y, want) in [(342.0, 0x434343), (343.0, 0x5A5A5A), (352.0, 0x5A5A5A), (353.0, 0x434343)] {
+        assert_eq!(at(&shapes, 596.0, y), want, "the thumb at {y}");
+    }
+    // the chosen row's name: its words' advance 2.5 px short of the row's right, a #3E3E3E box at
+    // half from 3 px before them to 3 px short of the right, 51 px under the row's top, 36 px tall
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+    let (sel, name) = r.e.tools().group().map(|g| (g.selected, g.sub_tool().map(|s| s.name.clone()))).expect("a group");
+    let name = name.expect("its sub tool");
+    let row = r.rect(Hit::SubTool(sel as u8));
+    let shapes = r.frame().shapes;
+    let chip = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if *colour & 0xFF_FFFF == 0x3E3E3E && (*colour >> 24).abs_diff(128) <= 1 =>
+            {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .expect("the chosen name's box");
+    let words = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Text { text, x, y, w, h, .. } if *text == name => Some(R::new(*x, *y, *w, *h)),
+            _ => None,
+        })
+        .expect("the name");
+    assert!((px(row.right() - words.right()) - 2.5).abs() < 1e-3, "{words:?} {row:?}");
+    assert!((px(words.x - chip.x) - 3.0).abs() < 1e-3 && (px(row.right() - chip.right()) - 3.0).abs() < 1e-3);
+    assert!((px(chip.y - row.y) - 51.0).abs() < 1e-3 && (px(chip.h) - 36.0).abs() < 1e-3, "{chip:?}");
+    assert!((words.y - chip.y).abs() < 1e-3 && (words.h - chip.h).abs() < 1e-3);
+    // the desktop keeps its own: 24 unit buttons 2 units in
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.show_palette(&mut d.e, Palette::ToolGroup);
+    let b = d.rect(Hit::Group(0));
+    assert!((b.h - 24.0).abs() < 1e-3, "{b:?}");
+}
+
+#[test]
+fn the_tablet_apps_tool_settings_list_scrolls_with_a_short_thumb_in_landscape() {
+    // measured in landscape (2.5 px a unit, the app's area from 98 px): Tool Settings' list 374-414
+    // px, its track 375-413 a pixel inside its ends, the thumb at the top 10 px tall (its share would
+    // be 3) and 11 across from a pixel in (591-601 x 376-385); upright the track the same way
+    let at = |shapes: &[Shape], x: f32, y: f32| {
+        draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let mut l = Rig::tablet(1024.0, 600.8);
+    l.ui.show_palette(&mut l.e, Palette::ToolSettings);
+    let shapes = l.frame().shapes;
+    for (x, y, want) in [
+        (596.0, 374.0, 0x3F3F3F),
+        (596.0, 375.0, 0x434343),
+        (596.0, 376.0, 0x5A5A5A),
+        (596.0, 385.0, 0x5A5A5A),
+        (596.0, 386.0, 0x434343),
+        (596.0, 413.0, 0x434343),
+        (596.0, 414.0, 0x3F3F3F),
+        (590.0, 380.0, 0x434343),
+        (591.0, 380.0, 0x5A5A5A),
+        (601.0, 380.0, 0x5A5A5A),
+        (602.0, 380.0, 0x434343),
+    ] {
+        assert_eq!(at(&shapes, x, y), want, "{x} {y}");
+    }
+    let bar = l.rect(Hit::Slider(SliderId::List(ScrollId::Settings)));
+    assert!((bar.y * 2.5 + 98.0 - 375.0).abs() < 1e-3 && (bar.h * 2.5 - 39.0).abs() < 1e-3, "{bar:?}");
+}
+
+#[test]
+fn the_tablet_apps_window_menu_is_as_wide_as_measured_with_its_tick_and_chevron() {
+    // measured upright (2.5 px a unit): the Window menu 568 px rim to rim (its left rim at 1032), the
+    // File menu 667, whatever our face makes of their widest lines; a tick's ink 19 px across with
+    // its middle 38.5 px in from the rim and 25.5 px under its line's top; a submenu's chevron's ink
+    // 21 px tall (our thin chevron), its middle 6.8 units in and 1.5 px under the line's middle; in
+    // landscape the Window menu as wide
+    let px = |u: f32| u * 2.5;
+    // the glyphs `want` with their middles on `line`
+    let glyphs = |shapes: &[Shape], want: super::icons::Icon, line: R| -> Vec<R> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Glyph { icon, x, y, w, h, .. } if *icon == want => Some(R::new(*x, *y, *w, *h)),
+                _ => None,
+            })
+            .filter(|g| line.contains(g.x + g.w / 2.0, g.y + g.h / 2.0))
+            .collect()
+    };
+    for (w, h) in [(640.0, 984.8), (1024.0, 600.8)] {
+        let mut r = Rig::tablet(w, h);
+        r.click(Hit::MenuTitle(8));
+        let items = build::menu_items(&r.ui, &r.e, 8);
+        let ws = items.iter().position(|it| it.label == "Workspace").expect("Workspace") as u8;
+        let row = r.rect(Hit::MenuItem(ws, None));
+        let (left, width) = (row.x - 1.0, row.w + 2.0);
+        assert!((px(width) - 568.0).abs() < 1e-3, "{w}: {}", px(width));
+        if w < h {
+            assert!((px(left) - 1032.0).abs() < 1e-3, "{}", px(left));
+        }
+        let shapes = r.frame().shapes;
+        let checked = items.iter().position(|it| it.checked && !it.separator).expect("a ticked line") as u8;
+        let line = r.rect(Hit::MenuItem(checked, None));
+        let [cl, _, cr, _] = super::icons::ink_box(super::icons::Icon::Check);
+        let tick = glyphs(&shapes, super::icons::Icon::Check, line).into_iter().next().expect("its tick");
+        assert!((px((cr - cl) * tick.w / 24.0) - 19.0).abs() <= 1.0, "{tick:?}");
+        assert!((px(tick.x + tick.w / 2.0 - left) - 38.5).abs() < 1e-3, "{tick:?} {left}");
+        assert!((px(tick.y + tick.h / 2.0 - line.y) - 25.5).abs() < 1e-3, "{tick:?} {line:?}");
+        let [_, ct, _, cb] = super::icons::ink_box(super::icons::Icon::DockChevronRight);
+        let chevron =
+            glyphs(&shapes, super::icons::Icon::DockChevronRight, row).into_iter().next().expect("Workspace's chevron");
+        assert!((px((cb - ct) * chevron.h / 24.0) - 21.0).abs() <= 1.0, "{chevron:?}");
+        assert!((left + width - (chevron.x + chevron.w / 2.0) - 6.8).abs() < 1e-3, "{chevron:?}");
+        assert!((px(chevron.y + chevron.h / 2.0 - (row.y + row.h / 2.0)) - 1.5).abs() < 1e-3, "{chevron:?}");
+    }
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.click(Hit::MenuTitle(0));
+    let first = r.rect(Hit::MenuItem(0, None));
+    assert!((px(first.w + 2.0) - 667.0).abs() < 1e-3, "{first:?}");
+    // the desktop's keep their own: the tick at 13 units, the plain chevron
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.click(Hit::MenuTitle(8));
+    let items = build::menu_items(&d.ui, &d.e, 8);
+    let ws = items.iter().position(|it| it.label == "Workspace").expect("Workspace") as u8;
+    let checked = items.iter().position(|it| it.checked && !it.separator).expect("a ticked line") as u8;
+    let (row, line) = (d.rect(Hit::MenuItem(ws, None)), d.rect(Hit::MenuItem(checked, None)));
+    let shapes = d.frame().shapes;
+    assert!(glyphs(&shapes, super::icons::Icon::DockChevronRight, row).is_empty());
+    assert_eq!(glyphs(&shapes, super::icons::Icon::ChevronRight, row).len(), 1);
+    let ticks = glyphs(&shapes, super::icons::Icon::Check, line);
+    assert!(ticks.len() == 1 && (ticks[0].w - 13.0 * draw::GLYPH_SCALE).abs() < 1e-3, "{ticks:?}");
 }

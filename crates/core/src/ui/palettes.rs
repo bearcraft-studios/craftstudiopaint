@@ -247,7 +247,7 @@ pub(super) fn scroll_list(out: &mut Out, ui: &mut Ui, id: ScrollId, view: R, con
             (2.0 / 3.0, 20.0 / 3.0, 0.0)
         };
         let room = bar.h - 2.0 * ends;
-        let h = (room * view.h / content).max(16.0);
+        let h = (room * view.h / content).max(if ui.work.app { TABLET_THUMB_LEAST } else { 16.0 });
         let y = bar.y + ends + (room - h) * offset / max;
         let round = if ui.work.app { thumb / 2.0 } else { 2.0 };
         out.round(R::new(bar.x + inset, y, thumb, h), th.scroll_thumb, round);
@@ -276,6 +276,9 @@ const SCROLL_TRACK_SPACE: f32 = 26.0 / 3.0;
 /// in from each side.
 pub(crate) const TABLET_TRACK: f32 = 13.0 / 2.5;
 const TABLET_THUMB_INSET: f32 = 1.0 / 2.5;
+/// The tablet app's shortest thumb (measured: 10 px in Tool Settings' 39 px track in landscape,
+/// where its share would be 3).
+pub(crate) const TABLET_THUMB_LEAST: f32 = 10.0 / 2.5;
 
 /// The main and sub colour icons, the main one's middle at (x, y); the clear colour's chip under
 /// them (measured at 150 %: the main colour's disc 19.75 px in radius, the sub colour's 14.5 px with
@@ -474,7 +477,10 @@ fn icon_colour_of(e: &Editor, name: &str) -> Option<u32> {
 
 fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
-    let (foot, list_r) = r.split_bottom(24.0);
+    let tablet = ui.work.app;
+    let l = super::layout::DEVICE_LINE;
+    // the tablet app's foot as Tool Settings' (measured: 1350-1408 px under the list's last pixel)
+    let (foot, list_r) = r.split_bottom(if tablet { TABLET_SETTINGS_FOOT } else { 24.0 });
     out.rect(foot, th.bar);
     let slot = ui.slot;
     let mode = slot_mode(slot);
@@ -509,52 +515,83 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let icon = SLOTS.get(slot as usize).map_or(Icon::ToolPen, |s| s.icon);
     // the group row's height: its buttons wrap into rows (the comic tool's three a row, their
     // names cut short: measured)
+    // the room before the first button and between two (the tablet app's a device pixel)
+    let gap = if tablet { l } else { 2.0 };
     let widths: Vec<f32> = if comic || groups.len() > 1 {
         // measured: two groups share a row, three or more go three a row
         let per_row = groups.len().clamp(1, 3) as f32;
-        groups.iter().map(|_| ((r.w - 8.0) / per_row - 2.0).max(40.0)).collect()
+        groups.iter().map(|_| ((r.w - 4.0 * gap) / per_row - gap).max(40.0)).collect()
+    } else if tablet {
+        groups
+            .iter()
+            .map(|n| {
+                (TABLET_GROUP_WORDS + text_width(n, super::layout::SUB_TOOL_TEXT) + TABLET_GROUP_AFTER)
+                    .max(TABLET_GROUP_BUTTON.0)
+                    .min(r.w - 2.0 * gap)
+            })
+            .collect()
     } else {
         groups.iter().map(|n| (text_width(n, TEXT) + 40.0).max(148.0).min(r.w - 4.0)).collect()
     };
     let mut rows = 1.0;
-    let mut x = r.x + 2.0;
+    let mut x = r.x + gap;
     for w in &widths {
-        if x + w > r.right() - 2.0 && x > r.x + 2.0 {
-            x = r.x + 2.0;
+        if x + w > r.right() - gap && x > r.x + gap {
+            x = r.x + gap;
             rows += 1.0;
         }
-        x += w + 2.0;
+        x += w + gap;
     }
-    // measured at 150 %: the buttons 36 px tall from 1-2 px under the top, rows 39 px apart, two
-    // 1 px lines under each row, the list 41-42 px under the top for one row (on whole pixels)
-    let (button_h, pitch, hair, top) = (24.0, 26.0, 2.0 / 3.0, 8.0 / 9.0);
-    let head = top + button_h + 4.0 * hair + (rows - 1.0) * pitch;
-    out.rect(R::new(r.x, r.y, r.w, head), th.bar);
-    for k in 0..rows as usize {
-        let ly = r.y + top + k as f32 * pitch + button_h;
-        out.rect(R::new(r.x, ly, r.w, hair), th.splitter);
-        out.rect(R::new(r.x, ly + 2.0 * hair, r.w, hair), th.splitter);
-    }
-    let mut x = r.x + 2.0;
+    let head = if tablet {
+        // measured on the tablet (2.5 px a unit): a line at the top and down its left (after the
+        // column's two), the buttons from under it, 64 px tall, a pixel of the bar under them, then
+        // the line over the list
+        let pitch = TABLET_GROUP_BUTTON.1 + l;
+        let head = l + rows * pitch + l;
+        out.rect(R::new(r.x, r.y, r.w, head), th.bar);
+        out.rect(R::new(r.x, r.y, r.w, l), th.splitter);
+        out.rect(R::new(r.x, r.y + head - l, r.w, l), th.splitter);
+        out.rect(R::new(r.x, r.y, l, head), th.splitter);
+        head
+    } else {
+        // measured at 150 %: the buttons 36 px tall from 1-2 px under the top, rows 39 px apart,
+        // two 1 px lines under each row, the list 41-42 px under the top for one row (on whole
+        // pixels)
+        let (button_h, pitch, hair, top) = (24.0, 26.0, 2.0 / 3.0, 8.0 / 9.0);
+        let head = top + button_h + 4.0 * hair + (rows - 1.0) * pitch;
+        out.rect(R::new(r.x, r.y, r.w, head), th.bar);
+        for k in 0..rows as usize {
+            let ly = r.y + top + k as f32 * pitch + button_h;
+            out.rect(R::new(r.x, ly, r.w, hair), th.splitter);
+            out.rect(R::new(r.x, ly + 2.0 * hair, r.w, hair), th.splitter);
+        }
+        head
+    };
+    let (button_h, pitch, top) =
+        if tablet { (TABLET_GROUP_BUTTON.1, TABLET_GROUP_BUTTON.1 + l, l) } else { (24.0, 26.0, 8.0 / 9.0) };
+    let mut x = r.x + gap;
     let mut y = r.y + top;
     for (i, (name, w)) in groups.iter().zip(widths).enumerate() {
-        if x + w > r.right() - 2.0 && x > r.x + 2.0 {
-            x = r.x + 2.0;
+        if x + w > r.right() - gap && x > r.x + gap {
+            x = r.x + gap;
             y += pitch;
         }
         let b = R::new(x, y, w, button_h);
         let hit = Hit::Group(i as u8);
-        out.round(
-            b,
-            if i == chosen_group {
-                th.chosen
-            } else if ui.hover == Some(hit) {
-                th.hover
-            } else {
-                th.bar
-            },
-            2.0,
-        );
+        let fill = if i == chosen_group {
+            th.chosen
+        } else if ui.hover == Some(hit) {
+            th.hover
+        } else {
+            th.bar
+        };
+        if tablet {
+            // a one-pixel rim of the lines' colour, its corner pixels left out (measured)
+            notched(out, b, th.splitter);
+            notched(out, b.inset(l), fill);
+        } else {
+            out.round(b, fill, 2.0);
+        }
         let tile = (i == chosen_group && mode == ToolMode::Draw)
             .then(|| e.tools().group().and_then(|g| g.sub_tool()).and_then(|sub| sub.icon_colour))
             .flatten();
@@ -564,19 +601,20 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let group_icon = if comic { comic_group_icon(i as u8) } else { group_icon(name, icon) };
         // measured: the group's icon 22 px and its name 11 units at 150 %
         out.icon(R::new(b.x + 3.0, b.y, 20.0, b.h), group_icon, 15.0, if tile.is_some() { 0x4D4D4D } else { th.icon });
-        out.clip(R::new(b.x + 26.0, b.y, b.w - 28.0, b.h));
-        out.text(
-            R::new(b.x + 26.0, b.y, b.w - 28.0, b.h),
-            name.clone(),
-            super::layout::SUB_TOOL_TEXT,
-            th.text,
-            Align::Left,
-        );
+        let words = if tablet { TABLET_GROUP_WORDS } else { 26.0 };
+        let text = R::new(b.x + words, b.y, b.w - words - 2.0, b.h);
+        out.clip(text);
+        out.text(text, name.clone(), super::layout::SUB_TOOL_TEXT, th.text, Align::Left);
         out.unclip();
         out.hit(b, hit);
-        x += w + 2.0;
+        x += w + gap;
     }
     let view = R::new(list_r.x, list_r.y + head, list_r.w, (list_r.h - head).max(0.0));
+    // the tablet app's rows and track from a pixel inside the list at its left, top and foot
+    // (measured: the list from 103 x 341 px, its rows from 104 x 342, the track 342-1348 over the
+    // list's last pixel)
+    let rows_view =
+        if tablet { R::new(view.x + l, view.y + l, (view.w - l).max(0.0), (view.h - 2.0 * l).max(0.0)) } else { view };
     let mut gradients: Vec<Option<Vec<u32>>> = Vec::new();
     let names: Vec<(String, Option<u64>, Icon)> = match mode {
         ToolMode::Draw => {
@@ -625,6 +663,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // a drawing tool's list ends with "Add from downloads" (measured; ours greyed: no downloads)
     let downloads = mode == ToolMode::Draw;
     let count = names.len() + usize::from(downloads);
+    let view = rows_view;
     out.clip(view);
     // measured: the list keeps its scroll track at the right even when everything fits
     if count as f32 * row_h <= view.h {
@@ -632,6 +671,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     }
     let offset = scroll_list(out, ui, ScrollId::SubTools, view, count as f32 * row_h, th);
     let w = view.w - track_space(ui);
+    // the line under each row and at its right (the tablet app's a device pixel, measured)
+    let line = if tablet { l } else { 2.0 / 3.0 };
     if downloads {
         // measured at 150 %: a filled 18 px disc with a plus and the words 10 px after it, the
         // two centred across the list (its scroll track too) and 43.5 px under the last row's top
@@ -649,8 +690,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     }
     let mut dragged = None;
     for (i, (name, preview, icon)) in names.into_iter().enumerate() {
-        // measured: 53 px of row and a 1 px line under it at 150 %
-        let row = R::new(view.x, view.y + i as f32 * row_h - offset, w, row_h - 2.0 / 3.0);
+        // measured: 53 px of row and a 1 px line under it at 150 % (the tablet's 89 px and 1 px)
+        let row = R::new(view.x, view.y + i as f32 * row_h - offset, w, row_h - line);
         if row.bottom() < view.y || row.y > view.bottom() {
             continue;
         }
@@ -660,9 +701,9 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         } else if ui.hover == Some(hit) {
             out.rect(row, th.hover);
         }
-        out.rect(R::new(row.x, row.bottom(), row.w, 2.0 / 3.0), th.divider);
+        out.rect(R::new(row.x, row.bottom(), row.w, line), th.divider);
         // measured: a 1 px line closes the row at its right, before the scroll track
-        out.rect(R::new(row.right() - 2.0 / 3.0, row.y, 2.0 / 3.0, row.h + 1.0), th.divider);
+        out.rect(R::new(row.right() - line, row.y, line, row.h + if tablet { l } else { 1.0 }), th.divider);
         match (preview, gradients.get(i).cloned().flatten()) {
             (_, Some(colours)) => {
                 let bar = R::new(row.x + 1.0, row.y + 1.0, (row.w * 0.63).min(128.0), row.h * 0.64);
@@ -678,18 +719,33 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             (None, None) => out.icon(R::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0), icon, 16.0, th.icon),
         }
         let tw = text_width(&name, super::layout::SUB_TOOL_TEXT);
-        // measured: the name ends 3 px short of the row's right, its box (on the chosen row) at the edge
-        let label = R::new(row.right() - tw - 4.0, row.y + 16.0, tw + 4.0, 17.0);
-        if i == chosen {
-            out.rect_a(label, with_alpha(0x000000, 0.18), 0.0);
+        if tablet {
+            // measured on the tablet (2.5 px a unit): the words' ink ends 8 px short of the row's
+            // right (ours: their advance 2.5 px short, as the desktop's) and their capitals' middle
+            // 69 px under its top; on the chosen row a 36 px box from 4 px before their ink to 3 px
+            // short of the right, 51 px under the top, #3E3E3E at half over the row
+            let [before, after, down, tall, end] = TABLET_SUB_NAME;
+            let tx = row.right() - end - tw;
+            let chip = R::new(tx - before, row.y + down, row.right() - after - (tx - before), tall);
+            if i == chosen {
+                out.rect_a(chip, with_alpha(TABLET_SUB_CHIP, 0.5), 0.0);
+            }
+            out.text(R::new(tx, chip.y, tw, chip.h), name.clone(), super::layout::SUB_TOOL_TEXT, th.text, Align::Left);
+        } else {
+            // measured: the name ends 3 px short of the row's right, its box (on the chosen row) at
+            // the edge
+            let label = R::new(row.right() - tw - 4.0, row.y + 16.0, tw + 4.0, 17.0);
+            if i == chosen {
+                out.rect_a(label, with_alpha(0x000000, 0.18), 0.0);
+            }
+            out.text(
+                R::new(label.x + 3.0, label.y, label.w - 3.0, label.h),
+                name.clone(),
+                super::layout::SUB_TOOL_TEXT,
+                th.text,
+                Align::Left,
+            );
         }
-        out.text(
-            R::new(label.x + 3.0, label.y, label.w - 3.0, label.h),
-            name.clone(),
-            super::layout::SUB_TOOL_TEXT,
-            th.text,
-            Align::Left,
-        );
         out.hit(row, hit);
         if let Some((from, y)) = ui.reorder
             && from == i
@@ -1005,7 +1061,10 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         );
     }
     out.clip(body);
-    let offset = scroll_list(out, ui, ScrollId::Settings, body, content, th);
+    // the tablet app's track a pixel inside the list at its ends while it scrolls too (measured in
+    // landscape: 375-413 px under the list's 374-414)
+    let scrolled = if tablet { R::new(body.x, body.y + l, body.w, (body.h - 2.0 * l).max(0.0)) } else { body };
+    let offset = scroll_list(out, ui, ScrollId::Settings, scrolled, content, th);
     let w = body.w - 8.0;
     let mut y = body.y + first - offset;
     // the tablet app's rows each with a line at their top but a texture's density under its
@@ -1052,6 +1111,22 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 /// the sliders' rim and fill, a list's words.
 const TABLET_PREVIEW_ROOM: f32 = 100.0 / 2.5;
 const TABLET_SETTINGS_FOOT: f32 = 59.0 / 2.5;
+/// The tablet app's tool group (measured on the tablet, 2.5 px a unit): a group's button 374 x 64 px
+/// (at least: a longer name widens it by the room after its words, ours), its words 64 px in; a
+/// sub tool's name in its row: the room before its words and after the chosen row's box, the box's
+/// top and height, the room after the words (see `tool_group`), and the box's colour (at half).
+const TABLET_GROUP_BUTTON: (f32, f32) = (374.0 / 2.5, 64.0 / 2.5);
+const TABLET_GROUP_WORDS: f32 = 64.0 / 2.5;
+const TABLET_GROUP_AFTER: f32 = 40.0 / 2.5;
+const TABLET_SUB_NAME: [f32; 5] = [3.0 / 2.5, 3.0 / 2.5, 51.0 / 2.5, 36.0 / 2.5, 1.0];
+const TABLET_SUB_CHIP: u32 = 0x3E3E3E;
+
+/// `b` filled but for its four corner device pixels (the tablet app's buttons' rims, measured).
+fn notched(out: &mut Out, b: R, colour: u32) {
+    let l = super::layout::DEVICE_LINE;
+    out.rect(R::new(b.x + l, b.y, (b.w - 2.0 * l).max(0.0), b.h), colour);
+    out.rect(R::new(b.x, b.y + l, b.w, (b.h - 2.0 * l).max(0.0)), colour);
+}
 const TABLET_FIRST_ROW_UP: f32 = 6.0 / 2.5;
 const TABLET_NAME_CHIP: u32 = 0x808080;
 const TABLET_SLIDER_RIM: u32 = 0x888888;
@@ -2776,12 +2851,13 @@ fn layer_list(
             });
             // the tablet app's as the paper's lock (measured) and the desktop's apart
             for (k, icon) in marks.iter().rev().enumerate() {
-                let (cx, cy) = if cols.tablet {
-                    (rr.right() - TABLET_MARK_FROM - k as f32 * 18.0, rr.y + TABLET_MARK_DOWN)
-                } else {
-                    let handle = if ui.desktop { 0.0 } else { LAYER_HANDLE_FROM };
-                    (rr.right() - handle - 40.0 / 3.0 - k as f32 * 18.0, rr.y + 12.3)
-                };
+                if cols.tablet {
+                    let at = (rr.right() - TABLET_MARK_FROM - k as f32 * 18.0, rr.y + TABLET_MARK_DOWN);
+                    tablet_mark(out, *icon, at, th);
+                    continue;
+                }
+                let handle = if ui.desktop { 0.0 } else { LAYER_HANDLE_FROM };
+                let (cx, cy) = (rr.right() - handle - 40.0 / 3.0 - k as f32 * 18.0, rr.y + 12.3);
                 out.icon(R::new(cx - 7.0, cy - 7.0, 14.0, 14.0), *icon, 13.0, th.icon);
             }
         }
@@ -2890,8 +2966,7 @@ fn layer_list(
         let line = text_lines(rr, true)[1];
         out.text(R::new(tx, line.0, rr.right() - tx - 2.0, line.1), "Paper", TABLET_TEXT, th.text, Align::Left);
         if doc.paper.locked {
-            let (cx, cy) = (rr.right() - TABLET_MARK_FROM, rr.y + TABLET_MARK_DOWN);
-            out.icon(R::new(cx - 7.0, cy - 7.0, 14.0, 14.0), Icon::Lock, 13.0, th.icon);
+            tablet_mark(out, Icon::Lock, (rr.right() - TABLET_MARK_FROM, rr.y + TABLET_MARK_DOWN), th);
         }
         out.unclip();
         return;
@@ -3412,10 +3487,25 @@ const TABLET_PAPER_TEXT_AFTER: f32 = 8.3 / 2.5;
 /// `#222222` lines 16 px across and 3 px tall, 33, 40 and 48 px under the row's top, their right
 /// 17 px in from the row's).
 const LAYER_HANDLE: u32 = 0x222222;
-/// The tablet app's lock mark in a row (measured on the paper's: ink 25 x 32 px, its middle 84 px
-/// from the row's right, 28.5 px under its top, left of the handle).
-const TABLET_MARK_FROM: f32 = 84.0 / 2.5;
-const TABLET_MARK_DOWN: f32 = 28.5 / 2.5;
+/// The tablet app's marks in a row (measured on the paper's lock: ink 25 x 33 px, 2341-2365 x 557-589
+/// in the row 544-619 ending at 2437, so its middle 83.5 px from the row's right and 29.5 px under
+/// its top, left of the handle); the lock's ink height, and how much of its drawing our tall
+/// lock's ink spans down (3 to 21 of 24; across 13.6, the measured 25 px).
+const TABLET_MARK_FROM: f32 = 83.5 / 2.5;
+const TABLET_MARK_DOWN: f32 = 29.5 / 2.5;
+pub(crate) const TABLET_LOCK_MARK: f32 = 33.0 / 2.5;
+pub(crate) const LOCK_MARK_INK: f32 = 18.0 / 24.0;
+
+/// The tablet app's row mark `icon` with its middle at (cx, cy): its lock our tall one, as tall as
+/// measured; the others as the desktop's.
+fn tablet_mark(out: &mut Out, icon: Icon, (cx, cy): (f32, f32), th: &Theme) {
+    let b = R::new(cx - 7.0, cy - 7.0, 14.0, 14.0);
+    if icon == Icon::Lock {
+        out.icon(b, Icon::LockMark, TABLET_LOCK_MARK / (super::draw::GLYPH_SCALE * LOCK_MARK_INK), th.icon);
+    } else {
+        out.icon(b, icon, 13.0, th.icon);
+    }
+}
 const LAYER_HANDLE_FROM: f32 = 33.0 / 2.5;
 
 fn layer_handle(out: &mut Out, rr: R) {
