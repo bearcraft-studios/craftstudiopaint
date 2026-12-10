@@ -416,7 +416,13 @@ def menu():
 
 
 def touch():
-    return [dot((12, 13), 2.6), arc((12, 13), 6.0, 200, 340), arc((12, 13), 9.5, 205, 335)]
+    # a hand pointing up with a pen beside it (fingers and the pen each do their own work)
+    pen = along([cap((0, 0), (2.6, -1.1), T), cap((0, 0), (2.6, 1.1), T)]
+                + outline([(2.6, -1.1), (9.8, -1.1), (9.8, 1.1), (2.6, 1.1)]), (3.6, 20.6))
+    finger = [cap((13.0, 13.2), (13.0, 5.4), T), arc((14.6, 5.4), 1.6, 180, 360, T), cap((16.2, 5.4), (16.2, 12.6), T)]
+    knuckles = [arc((17.5, 11.2), 1.3, 180, 360, T), arc((19.6, 12.0), 1.0, 180, 360, T), cap((20.6, 12.0), (20.6, 16.2), T)]
+    palm = [arc((16.6, 16.2), 4.0, 0, 120, T), cap((13.0, 13.2), (11.6, 15.0), T), arc((13.4, 16.4), 2.3, 160, 220, T)]
+    return pen + finger + knuckles + palm
 
 
 def new_doc():
@@ -462,7 +468,13 @@ def redo():
 
 
 def clear():
-    return sheet(5, 3, 19, 21) + [cap((9, 10), (15, 16)), cap((15, 10), (9, 16))]
+    # a burst of dashes flying out from the middle (the layer's drawing cleared away)
+    out = []
+    for k in range(8):
+        a = math.radians(22.5 + 45 * k)
+        r0 = 3.6 if k % 2 == 0 else 5.4
+        out.append(cap((12 + r0 * math.cos(a), 12 + r0 * math.sin(a)), (12 + 8.6 * math.cos(a), 12 + 8.6 * math.sin(a))))
+    return out
 
 
 def flip_h():
@@ -732,6 +744,18 @@ def swap():
     return arc_arrow((12, 12), 7, 200, 340, W, 3.0) + arc_arrow((12, 12), 7, 20, 160, W, 3.0)
 
 
+def support():
+    # a round speech balloon's outline, its tail at the lower left, a question mark in it (help
+    # from the maker)
+    c, r = (12.6, 10.8), 7.8
+    a0, a1 = 112, 152
+    end = lambda a: (c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a)))
+    tail = (4.6, 20.6)
+    bubble = [arc(c, r, a1, a0 + 360, T), cap(end(a0), tail, T), cap(end(a1), tail, T)]
+    mark = [arc((12.6, 8.4), 2.4, 190, 405, 0.6)] + line([(14.3, 10.1), (12.6, 11.6), (12.6, 12.9)], 0.6) + [dot((12.6, 15.3), 0.85)]
+    return bubble + mark
+
+
 def question():
     # a round speech bubble, its tail at the lower left, a question mark cut out of it
     bubble = [dot((12.5, 11), 9.0), poly([(5.2, 15.0), (3.0, 21.5), (10.5, 18.8)])]
@@ -993,19 +1017,21 @@ def more_chevron():
 
 
 def phone():
-    # a handset: a tall rounded outline, a speaker line at its top and a button at its foot
-    return frame(7, 3, 17, 21, 0.8) + [cap((10.5, 5.8), (13.5, 5.8), 0.6), dot((12, 18.2), 1.1)]
+    # a handset: a tall rounded outline, a speaker line at its top and a grid of keys
+    out = frame(7.0, 3.2, 17.0, 20.8, 0.8) + [cap((10.6, 5.7), (13.4, 5.7), 0.6)]
+    for row in range(4):
+        for col in range(3):
+            out.append(dot((9.5 + 2.5 * col, 9.0 + 2.6 * row), 0.75))
+    return out
 
 
 def bar_settings():
-    # a strip of three buttons over a cog (the command bar's own settings)
-    out = frame(3, 4, 21, 10, 0.7)
-    out += [cap((9, 4.5), (9, 9.5), 0.6), cap((15, 4.5), (15, 9.5), 0.6)]
-    out += [ring((12, 16.5), 2.6, 0.9)]
-    for a in range(0, 360, 60):
-        t = math.radians(a)
-        out.append(cap((12 + 3.4 * math.cos(t), 16.5 + 3.4 * math.sin(t)), (12 + 4.8 * math.cos(t), 16.5 + 4.8 * math.sin(t)), 0.9))
-    return out
+    # a window with a wrench over its lower right corner (the command bar's own settings)
+    out = frame(3.5, 4, 17, 15.5) + [cap((3.5, 7.2), (17, 7.2))]
+    key = moved(scaled(wrench(), 0.62), 3.6, 3.6)
+    gap = [dict(q, r=q['r'] + 1.2) for q in key if not q.get('cut') and q['k'] in ('cap', 'ring')]
+    head = [q for q in key if q['k'] == 'ring'][0]['p']
+    return out + cut(gap + [dot((head[0], head[1]), head[2])]) + key
 
 
 def tab_sub_view():
@@ -1302,7 +1328,7 @@ ICONS = [
     ('ScaleRotate', thin(scale_rotate)), ('LauncherSettings', launcher_settings),
     # the command bar's other buttons
     ('AppLaunch', thin(app_launch)), ('HidePalettes', thin(hide_palettes)), ('MoreChevron', more_chevron),
-    ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)),
+    ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)), ('Support', support),
     # the right icon strip's other palettes
     ('TabSubView', tab_sub_view), ('MaterialPattern', material_pattern), ('MaterialBody', material_body),
     ('MaterialHead', material_head), ('MaterialPose', material_pose), ('Timeline', timeline),

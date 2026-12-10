@@ -226,6 +226,25 @@ mod tests {
     }
 
     #[test]
+    fn the_command_bars_own_icons_are_thin_outlines_of_the_measured_size() {
+        // measured: the command bar's icons drawn like the tool palette's (about 27 px of ink in
+        // 1.5 px lines at 150 %, 17.8 units); ours: touch gestures a hand pointing up with a pen,
+        // clear a burst of dashes, the phone with a grid of keys, support a balloon's outline with
+        // a question mark, the bar's settings a window with a wrench
+        for icon in [Icon::Touch, Icon::Clear, Icon::Phone, Icon::Support, Icon::BarSettings] {
+            let [l, t, r, b] = ink_box(icon);
+            let side = (r - l).max(b - t);
+            assert!((16.5..=19.25).contains(&side), "{icon:?}: {side} units");
+            let m = mask(icon, 36);
+            let inked = m.iter().filter(|a| **a > 128).count() as f32 / m.len() as f32;
+            assert!(inked < 0.3, "{icon:?} {inked}");
+        }
+        // the support button's balloon is an outline, unlike the dialogs' solid question mark
+        let solid = |icon: Icon| mask(icon, 36).iter().filter(|a| **a > 128).count();
+        assert!(solid(Icon::Support) * 2 < solid(Icon::Question));
+    }
+
+    #[test]
     fn masks_are_antialiased_and_sized() {
         let m = mask(Icon::ZoomIn, 27);
         assert_eq!(m.len(), 27 * 27);

@@ -67,20 +67,20 @@ The rules for the interface's icons. Every one is our own drawing.
 |---|---|
 | Menu | three bars |
 | Hide all palettes | a rounded square with a two-way arrow across it from corner to corner |
-| Touch gestures | a fingertip's dot with two ripples over it |
+| Touch gestures | a hand pointing up with a pen beside it |
 | New | a page with a folded corner and a plus |
 | Open | an open folder |
 | Save | a tray with an arrow down into it |
 | Undo / Redo | the user's arrow / it mirrored |
-| Clear | a page with a cross on it |
+| Clear | a burst of dashes flying out from the middle |
 | Fill | the Fill tool's bucket |
 | Flip horizontal | a solid triangle and its outline mirrored across a dashed line |
 | Open the companion app | a rounded window with an arrow leaving its corner |
 | Scale/Rotate | a square frame with handles at its corners and sides |
-| Connect to a phone | a handset's outline, a speaker line and a button |
+| Connect to a phone | a handset's outline, a speaker line and a grid of keys |
 | More (the buttons that didn't fit) | a wide, shallow chevron down |
-| Support | the Question icon: a round speech balloon with a question mark |
-| Command bar settings | a strip of three buttons over a cog |
+| Support | a round speech balloon's outline with a question mark in it |
+| Command bar settings | a window with a wrench over its lower right corner |
 
 ## The right icon strip
 
