@@ -6344,7 +6344,7 @@ fn the_tablet_apps_menus_have_the_measured_rim_separators_foot_and_shadow() {
 fn the_tablet_apps_header_marks_are_the_measured_grey() {
     // measured on the tablet (2.5 px a unit): the columns' chevrons ("<<", ">>"), the right strip's
     // "<" and ">>" and the palettes' menu marks all #747474; its greyed command buttons (undo, redo)
-    // #6D6D6D, the greyed icons' grey kept
+    // #6D6D6D (the desktop's #6E6E6E)
     let mut r = Rig::tablet(640.0, 984.8);
     let shapes = r.frame().shapes;
     let chevron = |i: &Icon| {
@@ -6367,10 +6367,23 @@ fn the_tablet_apps_header_marks_are_the_measured_grey() {
         })
         .count();
     assert!(bars >= 3 && bars % 3 == 0, "{bars}");
+    let greyed = |shapes: &[Shape]| -> Vec<u32> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Glyph { icon: Icon::Undo | Icon::Redo, colour, .. } => Some(*colour & 0xFF_FFFF),
+                _ => None,
+            })
+            .collect()
+    };
+    let g = greyed(&shapes);
+    assert!(g.len() >= 2 && g.iter().all(|c| *c == 0x6D6D6D), "nothing to undo or redo: {g:x?}");
     assert_eq!(theme::DARK.icon_disabled, 0x6E6E6E);
     // the desktop's chevrons keep the greyed icons' grey
     let mut d = Rig::new(LayoutKind::Desktop);
     let shapes = d.frame().shapes;
+    let g = greyed(&shapes);
+    assert!(g.len() >= 2 && g.iter().all(|c| *c == 0x6E6E6E), "the desktop's own grey: {g:x?}");
     let marks: Vec<u32> = shapes
         .iter()
         .filter_map(|s| match s {
@@ -8412,8 +8425,8 @@ fn the_tablet_apps_tool_group_foot_greys_until_a_tool_is_chosen() {
     use super::icons::Icon;
     let mut r = Rig::tablet(640.0, 984.8);
     r.ui.show_palette(&mut r.e, Palette::ToolGroup);
-    let th = r.ui.theme.colours();
-    let (on, off) = (th.icon & 0xFF_FFFF, th.icon_disabled & 0xFF_FFFF);
+    // lit #B2B2B2, greyed #6D6D6D (measured)
+    let (on, off) = (r.ui.theme.colours().icon & 0xFF_FFFF, 0x6D6D6D);
     let takes = |r: &Rig, a: Action| r.ui.hits.iter().any(|(_, h)| *h == Hit::Act(a));
     let foot = tablet_tool_foot(&r.frame().shapes);
     let order: Vec<Icon> = foot.iter().map(|f| f.0).collect();
@@ -8457,6 +8470,78 @@ fn the_tablet_apps_tool_group_foot_greys_until_a_tool_is_chosen() {
     assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::Duplicate, x, y, w, h, colour }
         if copy.contains(x + w / 2.0, y + h / 2.0) && *colour & 0xFF_FFFF == lit)));
     assert!(takes(&d, Action::AskDelete));
+}
+
+#[test]
+fn the_tablet_apps_add_from_downloads_row_is_lit_as_measured() {
+    // measured on the tablet (the reference upright, 2.5 px a unit, the app's area from 98 px): the
+    // Sketch group's last row (from 882 px) "Add from downloads", lit: a #BFBFBF disc 30 px across
+    // (200-229 x 939-968, its middle 215 x 954), its plus cut out on whole pixels (205-224 x 951-955
+    // and 212-216 x 944-963), the words #DADADA, their ink 245-507 with capitals 944-963 (ours a
+    // little wider: their box from 242.5 px, its middle 953.5); no press (no downloads)
+    let at = |shapes: &[Shape], x: f32, y: f32| {
+        draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+    let n = r.e.tools().group().map_or(0, |g| g.sub_tools.len());
+    assert_eq!(n, 6, "the Sketch group's six");
+    let last = r.rect(Hit::SubTool(n as u8 - 1));
+    let shapes = r.frame().shapes;
+    let disc = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Disc { x, y, r, colour } if *y > last.bottom() && (*r * 2.5 - 15.0).abs() < 1e-3 => {
+                Some((*x * 2.5, *y * 2.5 + 98.0, *colour & 0xFF_FFFF))
+            }
+            _ => None,
+        })
+        .expect("the downloads row's disc");
+    assert!((disc.0 - 215.0).abs() < 0.05 && (disc.1 - 954.0).abs() < 0.05, "{disc:?}");
+    assert_eq!(disc.2, super::palettes::TABLET_DOWNLOADS_DISC);
+    let (bg, list) = (0xBFBFBF, 0x3F3F3F);
+    for (x, y, want) in [
+        (204.0, 953.0, bg),
+        (205.0, 953.0, list),
+        (224.0, 953.0, list),
+        (225.0, 953.0, bg),
+        (208.0, 950.0, bg),
+        (208.0, 951.0, list),
+        (208.0, 955.0, list),
+        (208.0, 956.0, bg),
+        (211.0, 944.0, bg),
+        (212.0, 944.0, list),
+        (216.0, 944.0, list),
+        (217.0, 944.0, bg),
+        (214.0, 943.0, bg),
+        (214.0, 963.0, list),
+        (214.0, 964.0, bg),
+    ] {
+        assert_eq!(at(&shapes, x, y), want, "{x} {y}");
+    }
+    let words = shapes
+        .iter()
+        .find_map(|s| match s {
+            Shape::Text { text, x, y, h, colour, size, .. } if text == "Add from downloads" => {
+                Some((*x * 2.5, (*y + *h / 2.0) * 2.5 + 98.0, *colour & 0xFF_FFFF, *size))
+            }
+            _ => None,
+        })
+        .expect("the row's words");
+    assert!((words.0 - 242.5).abs() < 0.05 && (words.1 - 953.5).abs() < 0.05, "{words:?}");
+    assert_eq!(words.2, r.ui.theme.colours().text & 0xFF_FFFF);
+    assert!((words.3 - layout::SUB_TOOL_TEXT).abs() < 1e-4);
+    // no press there
+    let middle = (disc.0 / 2.5, (disc.1 - 98.0) / 2.5);
+    assert!(!r.ui.hits.iter().any(|(b, _)| b.contains(middle.0, middle.1) && b.h < 60.0), "no press");
+    // the desktop's greyed
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.show_palette(&mut d.e, Palette::ToolGroup);
+    let shapes = d.frame().shapes;
+    let grey = d.ui.theme.colours().text_disabled & 0xFF_FFFF;
+    assert!(shapes.iter().any(
+        |s| matches!(s, Shape::Text { text, colour, .. } if text == "Add from downloads" && *colour & 0xFF_FFFF == grey)
+    ));
 }
 
 #[test]

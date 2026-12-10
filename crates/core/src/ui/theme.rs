@@ -91,6 +91,16 @@ pub struct Theme {
     /// The tablet app's greyed button's face, drawn with no rim (measured on its New dialog's preset
     /// row).
     pub tablet_greyed: u32,
+    /// The tablet app's greyed icons (measured a level darker than the desktop's: its greyed undo
+    /// and redo, the layer palette's trash, the tool group palette's foot).
+    pub tablet_icon_disabled: u32,
+}
+
+impl Theme {
+    /// The colours a frame draws with: in the tablet app (`app`) its greyed icons take its own grey.
+    pub fn for_app(&self, app: bool) -> Theme {
+        if app { Theme { icon_disabled: self.tablet_icon_disabled, ..*self } } else { *self }
+    }
 }
 
 /// The dark theme (the default).
@@ -143,6 +153,7 @@ pub const DARK: Theme = Theme {
     tablet_block_rim: 0x888888,
     tablet_mark: 0x747474,
     tablet_greyed: 0x535353,
+    tablet_icon_disabled: 0x6D6D6D,
 };
 
 /// The light theme.
@@ -198,6 +209,8 @@ pub const LIGHT: Theme = Theme {
     // not measured in the light theme: its greyed icons' grey and its headers' grey
     tablet_mark: 0xAAAAAA,
     tablet_greyed: 0xE0E0E0,
+    // not measured in the light theme: its greyed icons keep their grey
+    tablet_icon_disabled: 0xAAAAAA,
 };
 
 impl ThemeKind {
@@ -248,5 +261,15 @@ mod tests {
         assert_eq!(ThemeKind::default().colours(), &DARK);
         assert_eq!(opaque(0x123456), 0xFF12_3456);
         assert_eq!(with_alpha(0x123456, 0.5), 0x8012_3456);
+    }
+
+    #[test]
+    fn the_tablet_apps_greyed_icons_are_their_measured_grey() {
+        // measured on the tablet: greyed undo / redo, the layer palette's trash and the tool group's
+        // foot all #6D6D6D; the desktop keeps its #6E6E6E, the light theme its own
+        assert_eq!(DARK.for_app(true).icon_disabled, 0x6D6D6D);
+        assert_eq!(DARK.for_app(false).icon_disabled, 0x6E6E6E);
+        assert_eq!(DARK.for_app(true), Theme { icon_disabled: 0x6D6D6D, ..DARK });
+        assert_eq!(LIGHT.for_app(true).icon_disabled, LIGHT.icon_disabled);
     }
 }

@@ -132,7 +132,8 @@ pub(crate) fn menu_look(ui: &Ui) -> MenuLook {
 /// The frame.
 pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
     ui.note_tool_in_hand(e);
-    let th = ui.theme.colours();
+    // the tablet app's greyed icons in its own grey
+    let th = &ui.theme.colours().for_app(ui.work.app);
     let mut out = Out::default();
     let f = ui.layout_frame();
     // the window under everything: the canvas shows through the canvas window

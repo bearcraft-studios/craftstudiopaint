@@ -486,6 +486,18 @@ pub(crate) fn tool_in_hand(ui: &Ui, e: &Editor) -> [usize; 5] {
 /// its ink's middle 34.5 px in, 2.5 px a unit; the desktop's 4).
 pub(crate) const TABLET_FOOT_SELECT: f32 = 1.8;
 
+/// The tablet app's "Add from downloads" row, in px (measured upright, 2.5 px a unit): its disc's
+/// radius (30 px across) and its middle under the row's top, its plus cut out on whole pixels (arms
+/// 20 px long and 5 thick); the gap from the disc to the words' box, and the box's middle over the
+/// disc's; the disc, gap and words' advance centred across the list (its track too), then shifted
+/// right (our words' advance runs about 6.7 px past their ink, theirs centred by their ink: so the
+/// disc's middle 138.5 px left of the list's, the words' ink 243.5-509.5 for theirs 245-508).
+pub(crate) const TABLET_DOWNLOADS: [f32; 5] = [15.0, 72.0, 12.5, 0.5, 4.6];
+/// Its plus: arms' length and thickness, px.
+pub(crate) const TABLET_DOWNLOADS_PLUS: [f32; 2] = [20.0, 5.0];
+/// Its disc's grey (lit, measured).
+pub(crate) const TABLET_DOWNLOADS_DISC: u32 = 0xBFBFBF;
+
 /// The icon colour of tool `name`'s sub tool in hand, if it has one.
 fn icon_colour_of(e: &Editor, name: &str) -> Option<u32> {
     let t = e.tools().tools.iter().find(|t| t.name == name)?;
@@ -681,7 +693,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         _ => ui.mode_sub as usize,
     };
     let row_h = ui.work.metrics().sub_row;
-    // a drawing tool's list ends with "Add from downloads" (measured; ours greyed: no downloads)
+    // a drawing tool's list ends with "Add from downloads" (measured; ours takes no press: no
+    // downloads; greyed on the desktop, lit on the tablet as measured there)
     let downloads = mode == ToolMode::Draw;
     let count = names.len() + usize::from(downloads);
     let view = rows_view;
@@ -700,14 +713,31 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let row = R::new(view.x, view.y + names.len() as f32 * row_h - offset, w, row_h - 1.0);
         let label = "Add from downloads";
         let text_w = text_width(label, super::layout::SUB_TOOL_TEXT);
-        let (disc_r, gap) = (6.0, 20.0 / 3.0);
-        let left = view.x + (view.w - 2.0 * disc_r - gap - text_w) / 2.0;
-        let (cx, cy) = (left + disc_r, row.y + 29.0);
-        out.disc(cx, cy, disc_r, th.text_disabled);
-        out.rect(R::new(cx - 3.5, cy - 0.75, 7.0, 1.5), th.list);
-        out.rect(R::new(cx - 0.75, cy - 3.5, 1.5, 7.0), th.list);
-        let text = R::new(cx + disc_r + gap, cy - 8.5, text_w + 4.0, 17.0);
-        out.text(text, label, super::layout::SUB_TOOL_TEXT, th.text_disabled, Align::Left);
+        if tablet {
+            // measured on the tablet (see `TABLET_DOWNLOADS`): lit, the plus on whole pixels
+            let [radius, down, gap, up, shift] = TABLET_DOWNLOADS.map(|v| v * l);
+            let left = view.x + (view.w - 2.0 * radius - gap - text_w) / 2.0 + shift;
+            let (cx, cy) = (left + radius, row.y + down);
+            out.disc(cx, cy, radius, TABLET_DOWNLOADS_DISC);
+            let [long, thick] = TABLET_DOWNLOADS_PLUS.map(|v| v * l);
+            // the plus's middle on the nearest pixel corner, its arms from the whole pixels at or
+            // before their ends (its 5 px arms half a pixel up and left of the disc's middle)
+            let whole = |v: f32| (v / l + 1e-3).floor() * l;
+            let (px_, py_) = ((cx / l + 0.5).floor() * l, (cy / l + 0.5).floor() * l);
+            out.rect(R::new(whole(px_ - long / 2.0), whole(py_ - thick / 2.0), long, thick), th.list);
+            out.rect(R::new(whole(px_ - thick / 2.0), whole(py_ - long / 2.0), thick, long), th.list);
+            let text = R::new(cx + radius + gap, cy - up - 8.5, text_w + 4.0, 17.0);
+            out.text(text, label, super::layout::SUB_TOOL_TEXT, th.text, Align::Left);
+        } else {
+            let (disc_r, gap) = (6.0, 20.0 / 3.0);
+            let left = view.x + (view.w - 2.0 * disc_r - gap - text_w) / 2.0;
+            let (cx, cy) = (left + disc_r, row.y + 29.0);
+            out.disc(cx, cy, disc_r, th.text_disabled);
+            out.rect(R::new(cx - 3.5, cy - 0.75, 7.0, 1.5), th.list);
+            out.rect(R::new(cx - 0.75, cy - 3.5, 1.5, 7.0), th.list);
+            let text = R::new(cx + disc_r + gap, cy - 8.5, text_w + 4.0, 17.0);
+            out.text(text, label, super::layout::SUB_TOOL_TEXT, th.text_disabled, Align::Left);
+        }
     }
     let mut dragged = None;
     for (i, (name, preview, icon)) in names.into_iter().enumerate() {
