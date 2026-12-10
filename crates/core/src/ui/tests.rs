@@ -7502,6 +7502,113 @@ fn the_tablet_apps_texture_density_plus_opens_its_scale_ratio_as_measured() {
 }
 
 #[test]
+fn the_tablet_apps_slider_rows_fill_whole_pixels_with_figures_and_arrows_as_measured() {
+    // measured on the tablet (2.5 px a unit), the Pencil at the reference's own values (Brush Size
+    // 10.0, Opacity 90, 2-Texture density 20, 2-Scale ratio 30 under its "+", Stabilization 5):
+    // each filled part from 194 px, its right rim floor(208 t) px after its left one, at 290, 381,
+    // 233, 296 and 293 px; the figures' capitals 28-47 px under the row's top (a pixel lower than
+    // ours were); the spin arrows (the up one's ink 29-39 px down, the down one's 46-56, 19 px
+    // across, fitted pixel for pixel): strokes 2.1 px wide from feet 9.25 px either side of a middle
+    // 529.5 px across, 3 px from the arrows' middle 42.5 px down, to tips 12.5 px from it, each
+    // running on 0.5 px past its tip
+    use craftstudiopaint_engine::subtool::item;
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    for (id, v) in [
+        (item::SIZE, 10.0),
+        (item::OPACITY, 90.0),
+        (item::DUAL_TEXTURE_DENSITY, 20.0),
+        (item::DUAL_TEXTURE_SCALE, 30.0),
+        (item::STABILIZATION, 5.0),
+    ] {
+        assert!(crate::panels::set_property(&mut r.e, id, v), "{id}");
+    }
+    r.click(Hit::Toggle(ToggleId::Plus(item::DUAL_TEXTURE_DENSITY)));
+    let shapes = r.frame().shapes;
+    let mut fills: Vec<R> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if *colour & 0xFF_FFFF == 0x585858 && (px(*h) - 22.0).abs() < 1e-3 =>
+            {
+                Some(R::new(*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .collect();
+    fills.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let rims: Vec<f32> = fills.iter().map(|f| (px(f.right()) * 100.0).round() / 100.0 - 1.0).collect();
+    assert_eq!(rims, [290.0, 381.0, 233.0, 296.0, 293.0], "{fills:?}");
+    assert!(fills.iter().all(|f| (px(f.x) - 194.0).abs() < 1e-3), "{fills:?}");
+    // every value's rim on a whole pixel
+    for v in [0.5, 1.0, 3.3, 47.0, 99.0] {
+        assert!(crate::panels::set_property(&mut r.e, item::OPACITY, v));
+        let f = r.frame().shapes.into_iter().find_map(|s| match s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if colour & 0xFF_FFFF == 0x585858
+                    && (px(h) - 22.0).abs() < 1e-3
+                    && y < fills[2].y
+                    && y > fills[0].y =>
+            {
+                Some(R::new(x, y, w, h))
+            }
+            _ => None,
+        });
+        if let Some(f) = f {
+            let w = px(f.w);
+            assert!((w - w.round()).abs() < 1e-3, "{v}: {w}");
+        }
+    }
+    assert!(crate::panels::set_property(&mut r.e, item::OPACITY, 90.0));
+    let mut lines: Vec<f32> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { y, w, h, colour, .. }
+                if *colour & 0xFF_FFFF == 0x727272 && (px(*h) - 1.0).abs() < 1e-3 && px(*w) > 300.0 =>
+            {
+                Some(*y)
+            }
+            _ => None,
+        })
+        .collect();
+    lines.sort_by(f32::total_cmp);
+    for (figure, top) in [("10.0", lines[0]), ("90", lines[1])] {
+        let mid = shapes.iter().find_map(|s| match s {
+            Shape::Text { text, y, h, .. } if text == figure => Some(px(y + h / 2.0 - top)),
+            _ => None,
+        });
+        assert!(mid.is_some_and(|m| (m - 38.5).abs() < 1e-3), "{figure}: {mid:?}");
+    }
+    let top = lines[0];
+    let strokes: Vec<[f32; 5]> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Line { x0, y0, x1, y1, colour, width }
+                if *colour & 0xFF_FFFF == 0xBFBFBF && *y0 > top && *y0 < lines[1] =>
+            {
+                Some([px(*x0), px(y0 - top), px(*x1), px(y1 - top), px(*width)])
+            }
+            _ => None,
+        })
+        .collect();
+    let o = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    let want = [
+        [520.25, 39.5, 529.5 + o, 30.0 - o],
+        [529.5 - o, 30.0 - o, 538.75, 39.5],
+        [520.25, 45.5, 529.5 + o, 55.0 + o],
+        [529.5 - o, 55.0 + o, 538.75, 45.5],
+    ];
+    assert_eq!(strokes.len(), 4, "{strokes:?}");
+    for w in want {
+        assert!(
+            strokes.iter().any(|s| (0..4).all(|k| (s[k] - w[k]).abs() < 1e-3) && (s[4] - 2.1).abs() < 1e-3),
+            "{w:?} in {strokes:?}"
+        );
+    }
+}
+
+#[test]
 fn the_command_bars_online_buttons_are_lit_and_say_they_are_not_available_yet() {
     // measured on the tablet (landscape, every button shown): the companion app, connect to a phone
     // and support buttons lit (the reference opens its online start page, a phone pairing code, its
@@ -9133,6 +9240,78 @@ fn command_bar_settings_opens_from_the_bars_last_button_as_measured() {
 }
 
 #[test]
+fn command_bar_settings_title_close_mark_corners_and_note_as_measured() {
+    // measured on the tablet in landscape (2.5 px a unit, from the dialog's top left at 667 x 187):
+    // the title lighter and smaller than the other dialogs' bold ones (capitals 24 px, stems 4 px,
+    // 343 px across, centred); the close mark's 23 px of ink on whole pixels (its middle 34.5 px from
+    // the right, 25.5 down); the dropdown's and the buttons' corners rounded (the corner pixel a
+    // quarter lit, its neighbours most of the way); the note's lines 2 px lower than ours were
+    // (baselines 1199, 1233 and 1267 px down)
+    let px = |u: f32| u * 2.5;
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.click(Hit::Act(Action::BarSettings));
+    let at = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).unwrap_or_default();
+    let f = r.frame();
+    let titles: Vec<(f32, f32, f32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { text, x, w, size, .. } if text == "Command Bar Settings" => {
+                Some((px(*x - at.x), px(*w), *size))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles.len(), 1, "drawn once: {titles:?}");
+    let (x, w, size) = titles[0];
+    assert!((size * 0.733 * 2.5 - 24.0).abs() < 1e-3, "{size}");
+    assert!((x + w / 2.0 - 613.0).abs() < 1e-3, "centred: {x} {w}");
+    let across = super::build::text_width("Command Bar Settings", size) * 2.5;
+    assert!((across - 343.0).abs() < 15.0, "{across} px against the measured 343");
+    let inside = |x: f32, y: f32| x >= at.x && x < at.right() && y >= at.y && y < at.bottom();
+    let close = f.shapes.iter().find_map(|s| match s {
+        Shape::Glyph { x, y, w, h, icon: super::icons::Icon::Close, .. } if inside(*x, *y) => {
+            Some((px(x + w / 2.0 - at.x), px(y + h / 2.0 - at.y)))
+        }
+        _ => None,
+    });
+    assert!(close.is_some_and(|(cx, cy)| (cx - 1191.5).abs() < 1e-3 && (cy - 25.5).abs() < 1e-3), "{close:?}");
+    let radii = |colour: u32| -> Vec<f32> {
+        f.shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect { x, y, w, colour: c, radius, .. }
+                    if *c & 0xFF_FFFF == colour && px(*w) > 390.0 && inside(*x, *y) =>
+                {
+                    Some(px(*radius))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let greyed = radii(0x535353);
+    assert!(greyed.len() == 5 && greyed.iter().all(|r| (r - 2.25).abs() < 1e-3), "{greyed:?}");
+    // the dropdown's, Close's and Restore default layout's rims, Close's blue a pixel in
+    let rims = radii(0x979797);
+    assert!(rims.len() == 3 && rims.iter().all(|r| (r - 2.25).abs() < 1e-3), "{rims:?}");
+    let blue = radii(0x6879A0);
+    assert!(blue.len() == 1 && (blue[0] - 1.25).abs() < 1e-3, "{blue:?}");
+    let tops: Vec<f32> = bar_settings::NOTE
+        .iter()
+        .filter_map(|line| {
+            f.shapes.iter().find_map(|s| match s {
+                Shape::Text { text, y, .. } if text == line => Some(px(y - at.y)),
+                _ => None,
+            })
+        })
+        .collect();
+    assert_eq!(tops.len(), 3);
+    for (k, t) in tops.iter().enumerate() {
+        assert!((t - (1173.5 + 34.0 * k as f32)).abs() < 1e-3, "{tops:?}");
+    }
+}
+
+#[test]
 fn command_bar_settings_tree_opens_menus_and_chooses_their_lines() {
     // measured: File opened lists its lines a level down without the "..." of those opening a dialog
     // and without the recent files; the line under File from 47 px in (85 from the dialog's left),
@@ -9177,10 +9356,35 @@ fn command_bar_settings_tree_opens_menus_and_chooses_their_lines() {
         .collect();
     let line = |x: f32, y: f32| lines.iter().any(|&(lx, ly)| (lx - x).abs() < 1e-2 && (ly - y).abs() < 1e-2);
     assert!(line(38.0, 238.0) && line(85.0, 303.0) && line(85.0, 368.0), "{lines:?}");
-    let chevrons = |f: &UiFrame, icon: super::icons::Icon| {
-        f.shapes.iter().filter(|s| matches!(s, Shape::Glyph { icon: i, .. } if *i == icon)).count()
-    };
-    assert!(chevrons(&f, super::icons::Icon::ChevronDown) >= 1 && chevrons(&f, super::icons::Icon::ChevronRight) >= 5);
+    // the chevrons: two thin strokes each (measured: 2.4 px wide, 10.75 px each way from the tip,
+    // running on 1 px past it); File's open one 21.5 px in, its feet 28.25 px under its row's top and
+    // its tip 39; a shut one's feet 18.25 px in and its tip 29, 31.5 px down (the app's menu's row)
+    let strokes: Vec<[f32; 5]> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Line { x0, y0, x1, y1, colour, width } if *colour & 0xFF_FFFF == 0xDADADA => {
+                Some([px(x0 - at.x), px(y0 - at.y), px(x1 - at.x), px(y1 - at.y), px(*width)])
+            }
+            _ => None,
+        })
+        .collect();
+    let o = std::f32::consts::FRAC_1_SQRT_2;
+    let (left, row0, row1) = (38.0, 174.0, 239.0);
+    let want = [
+        // shut, the app's menu
+        [left + 18.25, row0 + 31.5 - 10.75, left + 29.0 + o, row0 + 31.5 + o],
+        [left + 29.0 + o, row0 + 31.5 - o, left + 18.25, row0 + 31.5 + 10.75],
+        // open, File
+        [left + 21.5 - 10.75, row1 + 28.25, left + 21.5 + o, row1 + 39.0 + o],
+        [left + 21.5 - o, row1 + 39.0 + o, left + 21.5 + 10.75, row1 + 28.25],
+    ];
+    for w in want {
+        let found = strokes.iter().any(|s| (0..4).all(|k| (s[k] - w[k]).abs() < 1e-2) && (s[4] - 2.4).abs() < 1e-3);
+        assert!(found, "{w:?} in {strokes:?}");
+    }
+    // the app's menu, File, and File's four lines holding others shown in the 15 rows: two strokes each
+    assert!(strokes.len() >= 2 * 6, "{}", strokes.len());
     // a line without lines of its own is chosen, lit
     r.click(Hit::BarRow(2));
     assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.chosen == Some(vec![1, 0])));

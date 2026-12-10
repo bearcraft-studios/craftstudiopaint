@@ -1237,6 +1237,18 @@ fn tablet_plus_place(x: f32, top: f32) -> R {
     R::new(x + 7.0 / 2.5, top + 25.0 / 2.5, 28.0 / 2.5, 28.0 / 2.5)
 }
 
+/// The tablet's Tool Settings slider: the filled part's right rim ends this many whole pixels after
+/// its left one at the far right (measured: floor(208 t) px for every slider, the track 209 px).
+pub(super) const TABLET_FILL_CELLS: f32 = 208.0;
+/// The tablet's slider figures' box middle, px under the row's top (measured: capitals 28-47 px down,
+/// 396-415 px on the screen for Brush Size).
+pub(super) const TABLET_FIGURES_MID: f32 = 38.5;
+/// The tablet's spin arrows, px (measured, the up arrow's ink 29-39 px under the row's top and the
+/// down arrow's 46-56, 19 px across, fitted pixel for pixel): their middle 60.5 px short of the
+/// track and 42.5 down, the strokes' tips 12.5 px from it and their feet 3 px, 9.25 px either side,
+/// 2.1 px wide, each running on 0.5 px past the tip.
+pub(super) const TABLET_SPIN: [f32; 7] = [60.5, 42.5, 12.5, 3.0, 9.25, 2.1, 0.5];
+
 /// A setting's name as the Tool Settings palette writes it (measured on the tablet and the
 /// desktop: "Brush Size", "2-Texture", "2-Texture density").
 fn palette_label(label: &str) -> String {
@@ -1250,7 +1262,7 @@ fn palette_label(label: &str) -> String {
 /// name from 37.5 px in (its ink from 142-143 px on the screen), its capitals 15 px down; a
 /// slider's filled part a box 22 px tall 45 px down with a one-px `#888888` rim round `#585858`,
 /// from 91 px in, its empty part only the line at its foot, 209 px in all; the figures 20 px tall,
-/// 28 px down, ending 78 px short of the track; the spin arrows 19 px wide, their middle 61 px short
+/// 28 px down, ending 78 px short of the track; the spin arrows 19 px wide, their middle 60.5 px short
 /// of the track, tips 29 and 56 px down; the pressure button 38 x 60 px, 9 px down, 4 px short of
 /// the track, rimmed as the slider; a list's button 60 px tall from 176 px in to 72 px short of the
 /// track (279-517 px on the screen), rimmed at its top and sides, its words `#D8D8D8` centred, its
@@ -1305,7 +1317,10 @@ fn tablet_setting_row(
             out.rect(R::new(sx, top + px(66.0), sw, l), TABLET_SLIDER_RIM);
             if row.enabled {
                 let t = panels::slider_position(*min, *max, *log, *value).clamp(0.0, 1.0);
-                let fill = R::new(sx, top + px(45.0), sw * t, px(22.0));
+                // the filled part ends on a whole pixel (measured: its right rim floor(208 t) px
+                // after its left one, 30 of a log 1..1000 at 296 px, 10 of 0.1..2000 at 290)
+                let end = (TABLET_FILL_CELLS * t + 1e-4).floor();
+                let fill = R::new(sx, top + px(45.0), px(end + 1.0), px(22.0));
                 if fill.w >= 2.0 * l {
                     out.rect(fill, TABLET_SLIDER_FILL);
                     out.outline(fill, TABLET_SLIDER_RIM, l, 0.0);
@@ -1314,7 +1329,7 @@ fn tablet_setting_row(
             }
             let shown = if *step < 1.0 { format!("{value:.1}") } else { format!("{value:.0}") };
             let value_c = if row.enabled { th.text } else { th.text_disabled };
-            let fig = top + px(37.5);
+            let fig = top + px(TABLET_FIGURES_MID);
             out.text(
                 R::new(label_x, fig - 8.0, track_x - px(78.0) - label_x, 16.0),
                 shown,
@@ -1323,11 +1338,15 @@ fn tablet_setting_row(
                 Align::Right,
             );
             if row.enabled {
-                let (cx, mid) = (track_x - px(61.0), top + px(42.5));
+                let [short, down, tip_off, foot_off, half, width, past] = TABLET_SPIN;
+                let (cx, mid) = (track_x - px(short), top + px(down));
+                // each stroke runs on a little past the tip, so the two meet in a fuller corner (the
+                // tip's row one lit pixel between two half lit, as measured)
+                let over = px(past) * std::f32::consts::FRAC_1_SQRT_2;
                 for (sign, up) in [(-1.0f32, true), (1.0, false)] {
-                    let (tip, foot) = (mid + sign * px(12.5), mid + sign * px(4.5));
-                    out.line(cx - px(8.5), foot, cx, tip, SPIN_INK, px(2.1));
-                    out.line(cx, tip, cx + px(8.5), foot, SPIN_INK, px(2.1));
+                    let (tip, foot) = (mid + sign * px(tip_off), mid + sign * px(foot_off));
+                    out.line(cx - px(half), foot, cx + over, tip + sign * over, SPIN_INK, px(width));
+                    out.line(cx - over, tip + sign * over, cx + px(half), foot, SPIN_INK, px(width));
                     let hit = if up {
                         R::new(cx - px(12.0), top, px(24.0), mid - top)
                     } else {

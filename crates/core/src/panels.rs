@@ -67,6 +67,18 @@ pub fn panel_layout() -> PanelLayout {
     }
 }
 
+/// Where the logarithm of a log slider whose range starts at 0 begins: 0 itself sits at the track's
+/// left (measured on stabilization, 0..100, on the tablet and the desktop: 2, 5 and 10 fill 40, 61
+/// and 76 px of the desktop's 128 px track, 5 fills 99 of the tablet's 208; a logarithm from 0.3165
+/// to 0.3269 fits them all).
+pub const LOG_FROM_ZERO: f32 = 0.32;
+
+/// The bottom of a log slider's logarithm: its own least value, or `LOG_FROM_ZERO` for one from 0.
+fn log_bottom(min: f32, max: f32, log: bool) -> Option<f32> {
+    let bottom = if min > 0.0 { min } else { LOG_FROM_ZERO };
+    (log && max > bottom).then_some(bottom)
+}
+
 /// Where `value` sits along a slider row's track, 0..1 (a log slider by its value's logarithm).
 #[uniffi::export]
 pub fn slider_position(min: f32, max: f32, log: bool, value: f32) -> f32 {
@@ -74,7 +86,11 @@ pub fn slider_position(min: f32, max: f32, log: bool, value: f32) -> f32 {
         return 0.0;
     }
     let v = value.clamp(min, max);
-    let t = if log && min > 0.0 { (v / min).ln() / (max / min).ln() } else { (v - min) / (max - min) };
+    let t = match log_bottom(min, max, log) {
+        Some(b) if v <= b => 0.0,
+        Some(b) => (v / b).ln() / (max / b).ln(),
+        None => (v - min) / (max - min),
+    };
     t.clamp(0.0, 1.0)
 }
 
@@ -85,7 +101,12 @@ pub fn slider_value(min: f32, max: f32, step: f32, log: bool, position: f32) -> 
         return min;
     }
     let t = if position.is_finite() { position.clamp(0.0, 1.0) } else { 0.0 };
-    let v = if log && min > 0.0 { min * (max / min).powf(t) } else { min + (max - min) * t };
+    let v = match log_bottom(min, max, log) {
+        // a range from 0: the track's left end is 0 itself
+        Some(_) if t <= 0.0 => min,
+        Some(b) => b * (max / b).powf(t),
+        None => min + (max - min) * t,
+    };
     let v = if step.is_finite() && step > 0.0 { (v / step).round() * step } else { v };
     v.clamp(min, max)
 }
@@ -244,7 +265,7 @@ fn slider(min: f32, max: f32, step: f32, value: f32, unit: &str) -> Control {
 }
 
 /// A slider whose track runs by the value's logarithm (measured: brush and particle sizes,
-/// thickness, the fixed interval, starting and ending lengths).
+/// thickness, the fixed interval, starting and ending lengths, stabilization).
 pub(crate) fn log_slider(min: f32, max: f32, step: f32, value: f32, unit: &str) -> Control {
     Control::Slider { min, max, step, value: value.clamp(min, max), unit: unit.to_owned(), log: true }
 }
@@ -319,7 +340,9 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
             choice(&AntiAliasing::ALL, s.anti_aliasing, |a| AA_NAMES.get(a.code() as usize).copied().unwrap_or("")),
         ),
         item::BLEND_MODE => ("Blending mode", choice(&BlendMode::ALL, s.ink.blend, BlendMode::name)),
-        item::STABILIZATION => ("Stabilization", slider(0.0, 100.0, 1.0, f32::from(s.correction.stabilization), "")),
+        item::STABILIZATION => {
+            ("Stabilization", log_slider(0.0, 100.0, 1.0, f32::from(s.correction.stabilization), ""))
+        }
         item::STABILIZATION_BY_SPEED => ("Adjust by speed", Control::Toggle { on: s.correction.by_speed }),
         item::STABILIZATION_MODE => (
             "Stabilization mode",
@@ -650,7 +673,7 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     PropertyRow::new(id, "Anti-aliasing", buttons(&AA_ICONS, t.anti_aliasing.code() as usize))
                 }
                 (OpSettings::LassoFill(t), item::STABILIZATION) => {
-                    PropertyRow::new(id, "Stabilization", slider(0.0, 100.0, 1.0, f32::from(t.stabilization), ""))
+                    PropertyRow::new(id, "Stabilization", log_slider(0.0, 100.0, 1.0, f32::from(t.stabilization), ""))
                 }
                 (OpSettings::Text(_), op::APPLY_TO) => {
                     PropertyRow::new(id, "Apply to", buttons(&[Icon::ToolText, Icon::Border], 0)).greyed()
@@ -1785,7 +1808,7 @@ pub fn balloon_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             .greyed(),
     );
     if sub == crate::editor::comic::BALLOON_PEN {
-        rows.push(PropertyRow::new(id(STABILIZATION), "Stabilization", slider(0.0, 100.0, 1.0, 4.0, "")).greyed());
+        rows.push(PropertyRow::new(id(STABILIZATION), "Stabilization", log_slider(0.0, 100.0, 1.0, 4.0, "")).greyed());
     }
     rows
 }
@@ -2937,6 +2960,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn stabilization_runs_by_its_logarithm_from_zero_as_measured() {
+        // measured on the desktop and the tablet: 2, 5 and 10 fill 40, 61 and 76 px of the desktop's
+        // 128 px track, 5 fills 99 px of the tablet's 208 (a slider's rim floor(cells t) px after its
+        // left one); 0 at the far left, 100 at the far right
+        let e = editor();
+        let row = property_rows(&e).into_iter().find(|r| r.item == item::STABILIZATION).expect("stabilization");
+        let &Control::Slider { min, max, step, log, .. } = &row.control else { panic!("{:?}", row.control) };
+        assert!((min, max, step, log) == (0.0, 100.0, 1.0, true), "{:?}", row.control);
+        let t = |v: f32| slider_position(min, max, log, v);
+        for (v, desktop, tablet) in [(2.0, 40.0, None), (5.0, 61.0, Some(99.0)), (10.0, 76.0, None)] {
+            assert_eq!((t(v) * 128.0).floor(), desktop, "{v}: {}", t(v));
+            if let Some(n) = tablet {
+                assert_eq!((t(v) * 208.0).floor(), n, "{v}: {}", t(v));
+            }
+        }
+        assert_eq!((t(0.0), t(100.0)), (0.0, 1.0));
+        // dragged: the left end is 0, the right 100, every value back where it fills
+        assert_eq!(slider_value(min, max, step, log, 0.0), 0.0);
+        assert_eq!(slider_value(min, max, step, log, 1.0), 100.0);
+        for v in [1.0, 2.0, 5.0, 10.0, 18.0, 50.0] {
+            assert_eq!(slider_value(min, max, step, log, t(v)), v);
+        }
+        // a log slider from a value of its own keeps its logarithm from there
+        assert!((slider_position(1.0, 1000.0, true, 30.0) - 30f32.ln() / 1000f32.ln()).abs() < 1e-6);
+        assert_eq!(slider_value(1.0, 1000.0, 1.0, true, 0.0), 1.0);
     }
 
     #[test]

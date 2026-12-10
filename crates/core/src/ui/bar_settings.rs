@@ -14,8 +14,8 @@
 
 use super::Ui;
 use super::dialog::{
-    ASK_BODY, ASK_BUTTON, ASK_DEFAULT, ASK_DEFAULT_TEXT, ASK_FRAME, ASK_RIM, ASK_TITLE, ASK_TITLE_BOLD, CLOSE_INK,
-    TABLET_FRAME, TABLET_TEXT, TABLET_TITLE_TEXT,
+    ASK_BODY, ASK_BUTTON, ASK_DEFAULT, ASK_DEFAULT_TEXT, ASK_FRAME, ASK_RIM, ASK_TITLE, CLOSE_INK, TABLET_FRAME,
+    TABLET_TEXT,
 };
 use super::draw::{Align, GLYPH_SCALE, Out, R};
 use super::hits::{Action, ChoiceId, Hit, ScrollId};
@@ -44,11 +44,14 @@ pub const INDENT: f32 = 38.0;
 /// 43 px to the ink), and a line with none (49 px a level down).
 pub const WORDS_AFTER_CHEVRON: f32 = 42.0;
 pub const WORDS_ALONE: f32 = 10.0;
-/// The chevrons' middles (measured: a shut one's ink 13 x 23 px, its middle 24.5 px in; an open
-/// one's 23 x 13, 21.5 px in), and the size that draws our chevron's ink 23 px long.
-pub const CHEVRON_SHUT: f32 = 24.5;
-pub const CHEVRON_OPEN: f32 = 21.5;
-pub const CHEVRON_SIZE: f32 = 23.0 / 2.5 / (GLYPH_SCALE * 9.6 / 24.0);
+/// The tree's chevrons, px (measured: a shut one's ink 13 x 23 px, its middle 24.5 px in; an open
+/// one's 23 x 13, 21.5 px in; fitted pixel for pixel): two strokes `[width, reach, past]` 2.4 px
+/// wide at 45 degrees, reaching 10.75 px each way from the tip, each running on 1 px past it.
+pub const CHEVRON: [f32; 3] = [2.4, 10.75, 1.0];
+/// A shut chevron's feet and tip, px in from the row's left, and its middle under the row's top.
+pub const CHEVRON_SHUT: (f32, f32, f32) = (18.25, 29.0, 31.5);
+/// An open chevron's middle, px in, and its feet and tip under the row's top.
+pub const CHEVRON_OPEN: (f32, f32, f32) = (21.5, 28.25, 39.0);
 /// The line under a row of a level down starts this far in (measured: 47 px a level down; a menu's
 /// own line right across).
 pub const LINE_IN: f32 = 9.0;
@@ -59,6 +62,18 @@ pub const GREYED: u32 = 0x535353;
 pub const GREYED_TEXT: u32 = 0x989898;
 /// The info square (measured).
 pub const INFO: u32 = 0xB2B2B2;
+/// The title's size (measured: capitals 24 px, stems 4 px, the words 343 px across, so lighter and
+/// smaller than the other dialogs' titles): our face set once with capitals 24 px.
+pub const TITLE_TEXT: f32 = 24.0 / 2.5 / 0.733;
+/// The close mark's middle, px from the dialog's right and top (measured: its 23 px of ink on whole
+/// pixels, 1847-1869 x 201-223 with the dialog at 667 x 187).
+pub const CLOSE_MID: (f32, f32) = (34.5, 25.5);
+/// The dropdown's and the buttons' corners, px (measured: the corner pixel a quarter lit, its two
+/// neighbours most of the way, with a rim or without).
+pub const CORNER: f32 = 2.25;
+/// Where the note's first line's box starts, px under the dialog's top (measured: the lines'
+/// baselines 1199, 1233 and 1267 px under it, x-height 15 px).
+pub const NOTE_TOP: f32 = 1173.5;
 
 /// The note at the foot: what the buttons do, in our words.
 pub const NOTE: [&str; 3] = [
@@ -192,23 +207,21 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     out.rect(r, ASK_FRAME);
     let frame = if tablet { TABLET_FRAME } else { 1.0 };
     out.rect(R::new(r.x + frame, r.y + u(60.0), r.w - 2.0 * frame, r.h - u(60.0) - frame), ASK_BODY);
-    // the title bold, as the tablet's other dialogs': the words twice, 1.1 px apart
-    for dx in [-ASK_TITLE_BOLD / 2.0, ASK_TITLE_BOLD / 2.0] {
-        out.text(at(dx, 0.0, SIZE.0, 60.0), "Command Bar Settings", TABLET_TITLE_TEXT, ASK_TITLE, Align::Centre);
-    }
-    // the close mark (measured: 23 px of ink, its middle 35 px from the right and 25 down)
-    let close = at(SIZE.0 - 35.0 - 30.0, 0.0, 60.0, 50.0);
+    // the title once, lighter than the other dialogs' bold ones (measured)
+    out.text(at(0.0, 0.0, SIZE.0, 60.0), "Command Bar Settings", TITLE_TEXT, ASK_TITLE, Align::Centre);
+    // the close mark (measured: 23 px of ink)
+    let close = at(SIZE.0 - CLOSE_MID.0 - 30.0, CLOSE_MID.1 - 25.0, 60.0, 50.0);
     out.icon(close, Icon::Close, u(23.0) / (GLYPH_SCALE * CLOSE_INK), th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));
     // the list's source: its words centred left of the chevron (27 px of ink, 22.5 px from the right)
     let source = at(38.0, 85.0, 500.0, 63.0);
     let listing = ui.popup.as_ref().is_some_and(|p| p.choice == ChoiceId::BarSource);
-    out.rect(source, ASK_RIM);
-    out.rect(source.inset(l), if listing { th.chosen } else { ASK_BUTTON });
+    out.round(source, ASK_RIM, u(CORNER));
+    out.round(source.inset(l), if listing { th.chosen } else { ASK_BUTTON }, u(CORNER) - l);
     let name = SOURCES.get(d.source).copied().unwrap_or(SOURCES[0]);
     out.text(at(38.0, 85.0, 464.0, 63.0), name, ts, th.text, Align::Centre);
-    let chevron = at(538.0 - 22.5 - 20.0, 85.0, 40.0, 63.0);
-    out.icon(chevron, Icon::ChevronDown, u(27.0) / (GLYPH_SCALE * 9.6 / 24.0), 0xBFBFBF);
+    let mark = at(538.0 - 22.5 - 20.0, 85.0, 40.0, 63.0);
+    out.icon(mark, Icon::ChevronDown, u(27.0) / (GLYPH_SCALE * 9.6 / 24.0), 0xBFBFBF);
     out.hit(source, Hit::Choice(ChoiceId::BarSource));
     button(out, at(788.0, 85.0, 400.0, 63.0), "Close", Look::Default, Some(Action::DialogCancel), ts, l, th);
     // the tree, its scroll track shown even while everything fits (measured)
@@ -238,9 +251,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
             out.rect(box_, th.chosen_row);
         }
         if row.parent {
-            let (icon, mid) =
-                if row.open { (Icon::ChevronDown, CHEVRON_OPEN) } else { (Icon::ChevronRight, CHEVRON_SHUT) };
-            out.icon(R::new(view.x + indent + u(mid) - u(20.0), y, u(40.0), box_.h), icon, CHEVRON_SIZE, th.text);
+            chevron(out, view.x + indent, y, row.open, th.text);
         }
         let x = view.x + indent + u(if row.parent { WORDS_AFTER_CHEVRON } else { WORDS_ALONE });
         out.text(R::new(x, y, (box_.right() - x).max(0.0), box_.h), row.label.clone(), ts, th.text, Align::Left);
@@ -264,18 +275,38 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     out.round(at(43.0 + 29.5, 1178.0 + 9.5, 11.0, 11.0), ASK_BODY, u(5.5));
     out.rect(at(43.0 + 30.0, 1178.0 + 25.0, 10.0, 35.0), ASK_BODY);
     for (k, line) in NOTE.iter().enumerate() {
-        out.text(at(137.0, 1171.5 + 34.0 * k as f32, 1050.0, 34.0), *line, ts, th.text, Align::Left);
+        out.text(at(137.0, NOTE_TOP + 34.0 * k as f32, 1050.0, 34.0), *line, ts, th.text, Align::Left);
+    }
+}
+
+/// A tree row's chevron, the row's left at `left` and its top at `top`: pointing at the words while
+/// shut, down while open (measured: thin strokes meeting in a fuller corner).
+fn chevron(out: &mut Out, left: f32, top: f32, open: bool, ink: u32) {
+    let u = |px: f32| px / 2.5;
+    let [width, reach, past] = CHEVRON;
+    let (w, r, o) = (u(width), u(reach), u(past) * std::f32::consts::FRAC_1_SQRT_2);
+    if open {
+        let (mid, feet, tip) = CHEVRON_OPEN;
+        let (cx, feet, tip) = (left + u(mid), top + u(feet), top + u(tip));
+        out.line(cx - r, feet, cx + o, tip + o, ink, w);
+        out.line(cx - o, tip + o, cx + r, feet, ink, w);
+    } else {
+        let (feet, tip, mid) = CHEVRON_SHUT;
+        let (feet, tip, mid) = (left + u(feet), left + u(tip), top + u(mid));
+        out.line(feet, mid - r, tip + o, mid + o, ink, w);
+        out.line(tip + o, mid - o, feet, mid + r, ink, w);
     }
 }
 
 /// One of the dialog's buttons: the default's blue, lit, or greyed (no rim, dim words).
 #[allow(clippy::too_many_arguments)]
 fn button(out: &mut Out, b: R, label: &str, look: Look, action: Option<Action>, ts: f32, l: f32, th: &Theme) {
+    let corner = CORNER / 2.5;
     match look {
-        Look::Greyed => out.rect(b, GREYED),
+        Look::Greyed => out.round(b, GREYED, corner),
         Look::Default | Look::Lit => {
-            out.rect(b, ASK_RIM);
-            out.rect(b.inset(l), if look == Look::Default { ASK_DEFAULT } else { ASK_BUTTON });
+            out.round(b, ASK_RIM, corner);
+            out.round(b.inset(l), if look == Look::Default { ASK_DEFAULT } else { ASK_BUTTON }, corner - l);
         }
     }
     let ink = match look {
