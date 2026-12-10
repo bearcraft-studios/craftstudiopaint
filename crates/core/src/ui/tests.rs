@@ -6434,6 +6434,129 @@ fn the_tablet_apps_lines_are_a_device_pixel() {
 }
 
 #[test]
+fn the_tablet_apps_open_tool_group_column_has_two_pixel_lines_and_booths_as_measured() {
+    // measured on the tablet (2.5 px a unit, the app's area from 98 px). Over the left dock's headers
+    // (158-207) no line between the columns nor at the screen's edge, one beside the command bar
+    // (224 folded, 691 open); the folded column's bar no line under its header (208)
+    let at = |shapes: &[Shape], x: f32, y: f32| {
+        draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let mut r = Rig::tablet(640.0, 984.8);
+    let shapes = r.frame().shapes;
+    for (x, y, want) in [
+        (0.0, 180.0, 0x383838),
+        (101.0, 180.0, 0x383838),
+        (137.0, 180.0, 0x383838),
+        (223.0, 180.0, 0x383838),
+        (224.0, 180.0, 0x313131),
+        (101.0, 208.0, 0x313131),
+        (120.0, 208.0, 0x383838),
+        (0.0, 230.0, 0x313131),
+        (101.0, 230.0, 0x313131),
+        (102.0, 230.0, 0x383838),
+    ] {
+        assert_eq!(at(&shapes, x, y), want, "folded: {x} {y}");
+    }
+    // opened upright: its panel 103-602 px between two-pixel lines (101-102, 603-604), the slider
+    // strip 605-689, a line 690-691, the canvas window from 692
+    r.ui.show_palette(&mut r.e, Palette::ToolSettings);
+    let f = r.ui.layout_frame();
+    let px = |p: f32| p / 2.5;
+    let close = |got: f32, want: f32| (got - px(want)).abs() < 1e-3;
+    let want = [(1.0, 100.0, 101.0, 2.0), (103.0, 500.0, 603.0, 2.0), (605.0, 85.0, 690.0, 2.0)];
+    for ((c, s), (x, w, sx, sw)) in f.left.iter().zip(want) {
+        assert!(close(c.x, x) && close(c.w, w) && close(s.x, sx) && close(s.w, sw), "{c:?} {s:?}");
+    }
+    assert!(close(f.canvas.x, 692.0), "{:?}", f.canvas);
+    // its booths 209-1408, 1411-1983 and 1986-2558 with two-pixel lines between, the foot line at
+    // 2559; Tool Settings' foot 1350-1408 under the list's last pixel at 1349, the track to 1348
+    let booths = |r: &Rig| -> Vec<(f32, f32, f32)> {
+        let (column, _) = r.ui.layout_frame().left[1];
+        let (_, body) = column.split_bottom(layout::DEVICE_LINE);
+        let m = r.ui.work.metrics();
+        layout::booths(&r.ui.work.left[1], body, &m)
+            .into_iter()
+            .map(|(b, s)| (b.y * 2.5 + 98.0, b.bottom() * 2.5 + 98.0, s.h * 2.5))
+            .collect()
+    };
+    let got = booths(&r);
+    let want = [(209.0, 1409.0, 2.0), (1411.0, 1984.0, 2.0), (1986.0, 2559.0, 0.0)];
+    assert_eq!(got.len(), 3);
+    for (g, w) in got.iter().zip(want) {
+        assert!((g.0 - w.0).abs() < 1e-2 && (g.1 - w.1).abs() < 1e-2 && (g.2 - w.2).abs() < 1e-3, "{got:?}");
+    }
+    let shapes = r.frame().shapes;
+    for (x, y, want) in [
+        (100.0, 1000.0, 0x3F3F3F),
+        (101.0, 1000.0, 0x313131),
+        (102.0, 1000.0, 0x313131),
+        (103.0, 1000.0, 0x3F3F3F),
+        (602.0, 1000.0, 0x434343),
+        (603.0, 1000.0, 0x313131),
+        (604.0, 1000.0, 0x313131),
+        (605.0, 1000.0, 0x4E4E4E),
+        (689.0, 1000.0, 0x4E4E4E),
+        (690.0, 1000.0, 0x313131),
+        (691.0, 1000.0, 0x313131),
+        (101.0, 230.0, 0x313131),
+        (102.0, 230.0, 0x313131),
+        (103.0, 230.0, 0x383838),
+        (101.0, 180.0, 0x383838),
+        (603.0, 180.0, 0x383838),
+        (690.0, 180.0, 0x383838),
+        (691.0, 180.0, 0x313131),
+        (300.0, 1349.0, 0x3F3F3F),
+        (300.0, 1350.0, 0x4E4E4E),
+        (300.0, 1408.0, 0x4E4E4E),
+        (300.0, 1409.0, 0x313131),
+        (300.0, 1410.0, 0x313131),
+        (300.0, 1411.0, 0x383838),
+        (595.0, 1348.0, 0x434343),
+        (595.0, 1349.0, 0x3F3F3F),
+    ] {
+        assert_eq!(at(&shapes, x, y), want, "open: {x} {y}");
+    }
+    // a texture's density row: the "+" box 28 px square from 110 x 613 px, its "+" through 124 x 627
+    let plus = shapes.iter().find_map(|s| match s {
+        Shape::Rect { x, y, w, h, colour, .. }
+            if *colour & 0xFF_FFFF == 0x888888 && (w * 2.5 - 28.0).abs() < 1e-3 && (h * 2.5 - 28.0).abs() < 1e-3 =>
+        {
+            Some((x * 2.5, y * 2.5 + 98.0))
+        }
+        _ => None,
+    });
+    let (bx, by) = plus.expect("the density row's box");
+    assert!((bx - 110.0).abs() < 1e-2 && (by - 613.0).abs() < 1e-2, "{bx} {by}");
+    for (x, y) in [(124.0, 615.0), (124.0, 638.0), (112.0, 627.0), (135.0, 627.0)] {
+        assert_eq!(at(&shapes, x, y), 0xDADADA, "the plus at {x} {y}");
+    }
+    assert_eq!(at(&shapes, 120.0, 620.0), 0x585858);
+    // the layer palette open beside the right strip: two pixels of line from under its header, its
+    // tab row too (measured: 770-771 px at 230), one over the header band (770 at 180)
+    r.ui.work.right[0].collapsed = false;
+    let shapes = r.frame().shapes;
+    for (x, y, want) in
+        [(770.0, 230.0, 0x313131), (771.0, 230.0, 0x313131), (772.0, 230.0, 0x383838), (771.0, 180.0, 0x383838)]
+    {
+        assert_eq!(at(&shapes, x, y), want, "layers: {x} {y}");
+    }
+    // landscape (1502 px under the status bar): the tool group booth keeps 265 px, the colour wheel's
+    // 573, the colour set's giving up the rest (209-473, 476-1048, 1051-1598)
+    let mut l = Rig::tablet(1024.0, 600.8);
+    l.ui.show_palette(&mut l.e, Palette::ToolSettings);
+    let got = booths(&l);
+    let want = [(209.0, 474.0, 2.0), (476.0, 1049.0, 2.0), (1051.0, 1599.0, 0.0)];
+    for (g, w) in got.iter().zip(want) {
+        assert!((g.0 - w.0).abs() < 1e-2 && (g.1 - w.1).abs() < 1e-2 && (g.2 - w.2).abs() < 1e-3, "{got:?}");
+    }
+    // the desktop keeps its booths and lines
+    let d = Rig::new(LayoutKind::Desktop);
+    let m = d.ui.work.metrics();
+    assert!((m.booth_split - layout::SPLITTER).abs() < 1e-6 && m.booth_floor.is_none());
+    assert_eq!(d.ui.work.left[1].booths[1].height, Some(229.0));
+}
+
+#[test]
 fn the_tablet_apps_dialogs_have_the_measured_frame() {
     // measured on the tablet's New dialog (2.5 px a unit): #383838 13 px thick at its left, right
     // and foot, the title bar 60 px of it, the body #4E4E4E inside
@@ -7077,6 +7200,24 @@ fn the_tablet_apps_delete_question_is_laid_out_as_measured() {
         if *colour & 0xFF_FFFF == 0x6879A0 && (x - ok.x - 0.4).abs() < 1e-3 && (y - ok.y - 0.4).abs() < 1e-3)));
     assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Do not show again")));
     assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Delete")));
+    // the title as heavy as the tablet's (measured: stems 4.5 px, our face's 3.3): the app's name
+    // twice, 1.1 px apart, about the box's middle
+    let mut titles: Vec<f32> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { text, x, w, colour, .. } if text == crate::APP_NAME && *colour & 0xFF_FFFF == 0xA1A1A1 => {
+                Some(px(*x + *w / 2.0))
+            }
+            _ => None,
+        })
+        .collect();
+    titles.sort_by(f32::total_cmp);
+    let middle = px(ok.x) - 554.0 + 783.0 / 2.0;
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert!(
+        (titles[1] - titles[0] - 1.1).abs() < 1e-3 && ((titles[0] + titles[1]) / 2.0 - middle).abs() < 1e-3,
+        "{titles:?}"
+    );
     assert_eq!(r.e.document().layers.len(), layers);
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.document().layers.len(), layers - 1);
@@ -7712,6 +7853,9 @@ fn the_tablet_apps_layer_palette_head_sits_as_measured() {
     assert!(near(alpha.x, 1145.0) && near(alpha.right(), 1215.0), "{alpha:?}");
     let colours = at(&mut r, LayerAction::LayerColour);
     assert!(near(colours.x, 1401.0) && near(colours.y, 239.0), "{colours:?}");
+    // on the very pixels (the Legion: the lists a pixel right of the reference's before)
+    let exact = |v: f32, want: f32| (px(v) - want).abs() < 1e-2;
+    assert!(exact(alpha.right(), 1215.0) && exact(colours.x, 1401.0), "{alpha:?} {colours:?}");
     // the actions from 930 to the palette's right, 302 down
     let new = at(&mut r, LayerAction::NewLayer);
     assert!(near(new.x, 930.0) && near(new.w, 70.0) && near(new.y, 302.0), "{new:?}");
@@ -8062,6 +8206,11 @@ fn the_tablet_apps_paper_locks_with_the_lock_flag() {
         "the square greyed"
     );
     assert!(rects_of(&shapes, 0x686869).iter().any(|s| near(px(s.w), 35.0)));
+    // the field 1401-1490 px and its square 1429-1463 x 350-384 on whole pixels (measured upright)
+    let square = rects_of(&shapes, 0x686869).into_iter().find(|s| near(px(s.w), 35.0)).expect("the square");
+    assert!(near(px(square.x), 1429.0) && near(px(square.y) + 98.0, 350.0), "{square:?}");
+    let field = rects_of(&shapes, 0x535353).into_iter().find(|f| near(px(f.h), 60.0) && f.x > square.x - 15.0);
+    assert!(field.is_some_and(|f| near(px(f.x), 1401.0) && near(px(f.right()), 1491.0)), "{field:?}");
     let row = r.rect(Hit::PaperRow);
     let marks = locks(&mut r);
     assert_eq!(marks.len(), before + 1);

@@ -163,8 +163,14 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             let l = layout::DEVICE_LINE;
             out.rect(R::new(f.canvas.x, a.bottom() - l, f.canvas.w + f.vscroll.w, l), th.splitter);
         }
+        // the tablet app's left dock: its columns' headers one band across its lines and its outer
+        // edge, only the line beside the canvas window's last device pixel showing there (measured:
+        // #383838 from 0 to 690 px between 158 and 207, a line at 691)
+        let band = if ui.work.app { layout::HEADER } else { 0.0 };
         if f.edge.w > 0.0 {
-            out.rect(f.edge, th.splitter);
+            let (head, rest) = f.edge.split_top(band);
+            out.rect(head, th.header);
+            out.rect(rest, th.splitter);
         }
         for (side, list) in [(Side::Left, &f.left), (Side::Right, &f.right)] {
             for (i, (rect, split)) in list.iter().enumerate() {
@@ -175,7 +181,22 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                     continue;
                 }
                 column(&mut out, ui, e, t, side, i as u8, &col, *rect, th);
-                out.rect(*split, th.splitter);
+                if side == Side::Left && band > 0.0 && split.w > 0.0 {
+                    let (head, rest) = split.split_top(band);
+                    let keep = if i + 1 == list.len() { layout::DEVICE_LINE } else { 0.0 };
+                    let (line, head) = head.split_right(keep);
+                    out.rect(head, th.header);
+                    out.rect(line, th.splitter);
+                    out.rect(rest, th.splitter);
+                } else {
+                    out.rect(*split, th.splitter);
+                }
+                // the tablet app's open dock beside the right strip: a second device pixel of line
+                // down its left under its header, its tab rows too (measured: 770-771 px from 209)
+                if side == Side::Right && ui.work.app && !col.collapsed && col.pinned_strip {
+                    let top = rect.y + layout::HEADER + ui.work.metrics().header_line;
+                    out.rect(R::new(rect.x, top, layout::DEVICE_LINE, (rect.bottom() - top).max(0.0)), th.splitter);
+                }
                 if !col.collapsed {
                     // the splitter, a little wider to take the pointer
                     out.hit(
@@ -2807,7 +2828,10 @@ fn column(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, side: Side, c: u8
     // dock beside it alone, to the strip's rail
     let app_strip = ui.work.app && col.pinned_strip;
     let strip_w = ui.work.metrics().strip;
+    // (the tablet app's folded column: its bar runs on under its header, measured)
+    let folded_bar = ui.work.app && col.collapsed && !col.strip && side == Side::Left;
     let line = match (app_strip, col.collapsed, side) {
+        _ if folded_bar => R::new(r.x, head.bottom(), 0.0, 0.0),
         (false, _, _) => R::new(r.x, head.bottom(), r.w, ui.work.metrics().header_line),
         (true, true, _) => R::new(r.x, head.bottom(), 0.0, 0.0),
         (true, false, Side::Right) => R::new(r.x, head.bottom(), r.w - strip_w, ui.work.metrics().header_line),

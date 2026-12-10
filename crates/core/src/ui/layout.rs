@@ -136,6 +136,11 @@ pub struct Metrics {
     pub slot_separator: f32,
     /// The line under a column's header.
     pub header_line: f32,
+    /// The splitter between a column's booths.
+    pub booth_split: f32,
+    /// The least a booth sharing its column's room keeps, the booths keeping heights giving up
+    /// theirs from the last up (none: they all shrink together).
+    pub booth_floor: Option<f32>,
 }
 
 impl Metrics {
@@ -171,6 +176,8 @@ impl Metrics {
                 split: SPLITTER,
                 slot_separator: SLOT_SEPARATOR,
                 header_line: HEADER_LINE,
+                booth_split: SPLITTER,
+                booth_floor: None,
             },
             InterfaceSize::Mouse => Metrics {
                 command_bar: 37.0 / 1.5,
@@ -199,6 +206,8 @@ impl Metrics {
                 split: SPLITTER,
                 slot_separator: SLOT_SEPARATOR,
                 header_line: HEADER_LINE,
+                booth_split: SPLITTER,
+                booth_floor: None,
             },
         }
     }
@@ -242,6 +251,11 @@ impl Metrics {
             // Tool Settings: slider rows 76 px apart, a list's row 68
             settings_slider_row: px(76.0),
             settings_row: px(68.0),
+            // booths: two device pixels between them, a sharing booth keeping 265 px (measured in
+            // landscape: the tool group booth 265 px, the colour wheel's 573, the colour set's
+            // giving up the rest)
+            booth_split: px(2.0),
+            booth_floor: Some(px(265.0)),
             ..self
         }
     }
@@ -391,9 +405,13 @@ pub struct Workspace {
     pub hidden: Option<Vec<(bool, bool)>>,
 }
 
-/// The tablet app's tool group column open (measured on the tablet, 2.5 px a unit: 21 px narrower
-/// than the desktop's 209 units).
-pub const TABLET_GROUP_COLUMN: f32 = 209.0 - 21.0 / 2.5;
+/// The tablet app's tool group column open (measured on the tablet, 2.5 px a unit: its panel 103 to
+/// 602 px between two-pixel lines, 500 px).
+pub const TABLET_GROUP_COLUMN: f32 = 500.0 / 2.5;
+
+/// The tablet app's colour wheel and colour set booths in the tool group column (measured upright:
+/// both 573 px, from 1411 and 1986 px, the tool group booth 209 to 1408).
+pub const TABLET_COLOUR_BOOTH: f32 = 573.0 / 2.5;
 
 /// The tool group column's booths (as measured: the colour wheel and colour set booths keep
 /// their heights, the tool group booth takes the rest).
@@ -431,12 +449,17 @@ impl Workspace {
     pub fn for_app(kind: LayoutKind, size: InterfaceSize, desktop: bool) -> Workspace {
         let mut w = Workspace { canvas_bars: desktop, app: !desktop, ..Workspace::sized(kind, size) };
         if w.app && kind == LayoutKind::Tablet {
-            // the tool group's column between them, folded to its bar, opens 21 px narrower than
-            // the desktop's (measured: Tool Settings' panel to its line at 603 px, the slider strip
-            // after it 605-689, the canvas window from 692)
+            // the tool group's column between them, folded to its bar, opens narrower than the
+            // desktop's (measured: Tool Settings' panel to its line at 603 px, the slider strip
+            // after it 605-689, the canvas window from 692), its colour booths as measured
             for (k, width) in [(0, 40.0), (1, TABLET_GROUP_COLUMN), (2, 34.0)] {
                 if let Some(c) = w.left.get_mut(k) {
                     c.width = width;
+                }
+            }
+            if let Some(c) = w.left.get_mut(1) {
+                for b in c.booths.iter_mut().skip(1) {
+                    b.height = b.height.map(|_| TABLET_COLOUR_BOOTH);
                 }
             }
             if let Some(c) = w.right.first_mut() {
@@ -636,7 +659,10 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     for (k, col) in w.left.iter().enumerate() {
         let (c, r) = rest.split_left(col.shown_width(&m));
         let last = w.app && k + 1 == w.left.len();
-        let (s, r) = r.split_left(if last { 2.0 * m.split } else { m.split });
+        // the tablet app's line between two open columns is two device pixels too (measured: 101-102
+        // and 603-604 px either side of the open tool group column, one beside its folded bar)
+        let open_pair = w.app && !col.collapsed && w.left.get(k + 1).is_some_and(|n| !n.collapsed);
+        let (s, r) = r.split_left(if last || open_pair { 2.0 * m.split } else { m.split });
         left.push((c, s));
         rest = r;
     }
@@ -674,25 +700,41 @@ pub fn booths(col: &Column, r: R, m: &Metrics) -> Vec<(R, R)> {
     if n == 0 {
         return Vec::new();
     }
-    let splitters = SPLITTER * (n.saturating_sub(1)) as f32;
+    let splitters = m.booth_split * (n.saturating_sub(1)) as f32;
     let room = (body.h - splitters).max(0.0);
-    let fixed: f32 = col.booths.iter().filter_map(|b| b.height).sum();
-    let flexible = col.booths.iter().filter(|b| b.height.is_none()).count();
-    // the booths keeping heights shrink together when there isn't room for them and the rest
-    let min_rest = if flexible > 0 { m.tab_row * 2.0 * flexible as f32 } else { 0.0 };
-    let scale =
-        if fixed > 0.0 && fixed > room - min_rest { ((room - min_rest).max(0.0) / fixed).min(1.0) } else { 1.0 };
-    let shared = if flexible > 0 { ((room - fixed * scale) / flexible as f32).max(0.0) } else { 0.0 };
+    let mut heights: Vec<Option<f32>> = col.booths.iter().map(|b| b.height).collect();
+    let fixed: f32 = heights.iter().flatten().sum();
+    let flexible = heights.iter().filter(|h| h.is_none()).count();
+    let scale = match m.booth_floor {
+        // the tablet app's: the sharing booths keep their floor, the booths keeping heights give up
+        // the room from the last up, each keeping its tab row and as much again
+        Some(floor) if flexible > 0 => {
+            let mut short = fixed - (room - floor * flexible as f32);
+            for h in heights.iter_mut().rev().flatten() {
+                let give = short.min(*h - m.tab_row * 2.0).max(0.0);
+                *h -= give;
+                short -= give;
+            }
+            1.0
+        }
+        // the booths keeping heights shrink together when there isn't room for them and the rest
+        _ => {
+            let min_rest = if flexible > 0 { m.tab_row * 2.0 * flexible as f32 } else { 0.0 };
+            if fixed > 0.0 && fixed > room - min_rest { ((room - min_rest).max(0.0) / fixed).min(1.0) } else { 1.0 }
+        }
+    };
+    let kept: f32 = heights.iter().flatten().sum();
+    let shared = if flexible > 0 { ((room - kept * scale) / flexible as f32).max(0.0) } else { 0.0 };
     let mut y = body.y;
     let mut out = Vec::new();
-    for (i, b) in col.booths.iter().enumerate() {
-        let mut h = b.height.map_or(shared, |h| h * scale);
+    for (i, h) in heights.into_iter().enumerate() {
+        let mut h = h.map_or(shared, |h| h * scale);
         // with no booth sharing, the last takes what is left
         if flexible == 0 && i + 1 == n {
             h = (body.bottom() - y).max(0.0);
         }
         let booth = R::new(body.x, y, body.w, h);
-        let split = R::new(body.x, y + h, body.w, if i + 1 < n { SPLITTER } else { 0.0 });
+        let split = R::new(body.x, y + h, body.w, if i + 1 < n { m.booth_split } else { 0.0 });
         out.push((booth, split));
         y += h + split.h;
     }

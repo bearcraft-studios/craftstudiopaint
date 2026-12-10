@@ -2769,6 +2769,7 @@ pub(crate) const DELETE_ASK_LINE: &str = "Delete the chosen layer?";
 const ASK_FRAME: u32 = 0x383838;
 const ASK_BODY: u32 = 0x4E4E4E;
 const ASK_TITLE: u32 = 0xA1A1A1;
+const ASK_TITLE_BOLD: f32 = 1.1;
 const ASK_BUTTON: u32 = 0x676767;
 const ASK_RIM: u32 = 0x979797;
 const ASK_DEFAULT: u32 = 0x6879A0;
@@ -2779,7 +2780,10 @@ fn delete_layer_ask(out: &mut Out, r: R, never: bool, th: &Theme) {
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, ASK_FRAME);
-    out.text(at(0.0, 0.0, DELETE_ASK.0, 60.0), crate::APP_NAME, 13.6, ASK_TITLE, Align::Centre);
+    // the title bold (measured: stems 4.5 px against our face's 3.3): the words twice, 1.1 px apart
+    for dx in [-ASK_TITLE_BOLD / 2.0, ASK_TITLE_BOLD / 2.0] {
+        out.text(at(dx, 0.0, DELETE_ASK.0, 60.0), crate::APP_NAME, 13.6, ASK_TITLE, Align::Centre);
+    }
     let close = at(DELETE_ASK.0 - 24.0 - 30.0, 0.0, 60.0, 50.0);
     out.icon(close, super::icons::Icon::Close, u(21.0), th.icon);
     out.hit(close, Hit::Act(Action::DialogCancel));

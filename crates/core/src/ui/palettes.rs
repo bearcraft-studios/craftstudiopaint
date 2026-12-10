@@ -806,7 +806,8 @@ fn segments(
 fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.bar);
     let m = ui.work.metrics();
-    let (foot, list_r) = r.split_bottom(24.0);
+    // (the tablet app's foot 59 px, measured: 1350-1408 px under the list's last pixel at 1349)
+    let (foot, list_r) = r.split_bottom(if ui.work.app { TABLET_SETTINGS_FOOT } else { 24.0 });
     // the foot: reset to default, then the advanced settings (measured)
     let drawing = slot_mode(ui.slot) == ToolMode::Draw;
     let reset = R::new(foot.right() - 54.0, foot.y, 24.0, foot.h);
@@ -820,19 +821,16 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let op = e.tools().op().cloned();
     let tablet = ui.work.app;
     let l = super::layout::DEVICE_LINE;
-    // the tablet app's (measured, 2.5 px a unit): a second device pixel of the splitter's colour
-    // down the palette's left (a third beside the preview), a line over and under the preview,
-    // which is 98 px tall
-    if tablet {
-        out.rect(R::new(list_r.x, list_r.y, l, list_r.h), th.splitter);
-    }
+    // the tablet app's (measured, 2.5 px a unit): a third device pixel of the splitter's colour
+    // beside the preview after the column's two, a line over and under the preview, which is 98 px
+    // tall
     // the sub tool's name over its stroke (a tool laying no strokes: over a plain band, the lock
     // at its right)
     let (head, body) = list_r.split_top(if tablet { TABLET_PREVIEW_ROOM } else { 38.0 });
     let pv = if tablet {
         out.rect(R::new(head.x, head.y, head.w, l), th.splitter);
-        out.rect(R::new(head.x, head.y, 2.0 * l, head.h), th.splitter);
-        R::new(head.x + 2.0 * l, head.y + l, head.w - 2.0 * l, head.h - 2.0 * l)
+        out.rect(R::new(head.x, head.y, l, head.h), th.splitter);
+        R::new(head.x + l, head.y + l, head.w - l, head.h - 2.0 * l)
     } else {
         R::new(head.x, head.y, head.w, head.h - 1.0)
     };
@@ -840,7 +838,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // rims crisp)
     let body = if tablet {
         let right = (body.right() / l + 1e-3).floor() * l;
-        R::new(body.x + l, body.y, (right - body.x - l).max(0.0), body.h)
+        R::new(body.x, body.y, (right - body.x).max(0.0), body.h)
     } else {
         body
     };
@@ -999,9 +997,12 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         rows.iter().map(height).sum::<f32>() + headings.iter().flatten().count() as f32 * HEADING + first + 2.0;
     out.rect(body, th.list);
     if tablet {
-        // the tablet app's track always shows, from a pixel under the list's top (measured: 375 px
-        // under the preview's line at 373, to the list's foot)
-        out.rect(R::new(body.right() - TABLET_TRACK, body.y + l, TABLET_TRACK, (body.h - l).max(0.0)), th.scroll_track);
+        // the tablet app's track always shows, a pixel inside the list at its top and foot
+        // (measured: 375 px under the preview's line at 373, to 1348 over the list's last pixel)
+        out.rect(
+            R::new(body.right() - TABLET_TRACK, body.y + l, TABLET_TRACK, (body.h - 2.0 * l).max(0.0)),
+            th.scroll_track,
+        );
     }
     out.clip(body);
     let offset = scroll_list(out, ui, ScrollId::Settings, body, content, th);
@@ -1050,11 +1051,27 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 /// preview's room (a line, 98 px, a line), the first row's offset over the list, the name's chip,
 /// the sliders' rim and fill, a list's words.
 const TABLET_PREVIEW_ROOM: f32 = 100.0 / 2.5;
+const TABLET_SETTINGS_FOOT: f32 = 59.0 / 2.5;
 const TABLET_FIRST_ROW_UP: f32 = 6.0 / 2.5;
 const TABLET_NAME_CHIP: u32 = 0x808080;
 const TABLET_SLIDER_RIM: u32 = 0x888888;
 const TABLET_SLIDER_FILL: u32 = 0x585858;
 const TABLET_CHOICE_WORDS: u32 = 0xD8D8D8;
+
+/// The tablet app's "+" box before a texture's density (measured on the tablet, 2.5 px a unit: 28 px
+/// square, a one-px `#888888` rim with its corners softened round `#585858`, a "+" of one-px
+/// `#DADADA` lines 24 px long through its middle pixel; 7 px in from the list's left, 25 px under
+/// the row's top). What it opens isn't measured yet: drawn closed, it takes no press.
+const TABLET_PLUS_INK: u32 = 0xDADADA;
+
+fn tablet_plus_box(out: &mut Out, b: R) {
+    let l = super::layout::DEVICE_LINE;
+    out.round(b, TABLET_SLIDER_RIM, 2.0 * l);
+    out.round(b.inset(l), TABLET_SLIDER_FILL, l);
+    let mid = |v: f32, w: f32| v + (w / l / 2.0).floor() * l;
+    out.rect(R::new(b.x + 2.0 * l, mid(b.y, b.h), b.w - 4.0 * l, l), TABLET_PLUS_INK);
+    out.rect(R::new(mid(b.x, b.w), b.y + 2.0 * l, l, b.h - 4.0 * l), TABLET_PLUS_INK);
+}
 
 /// A setting's name as the tablet app writes it (measured: "Brush Size", "2-Texture",
 /// "2-Texture density").
@@ -1092,6 +1109,8 @@ fn tablet_setting_row(
     if line {
         let x0 = body.x + px(11.0);
         out.rect(R::new(x0, top, (track_x - px(4.0) - x0).max(0.0), l), th.separator);
+    } else {
+        tablet_plus_box(out, R::new(body.x + px(7.0), top + px(25.0), px(28.0), px(28.0)));
     }
     let text_c = if row.enabled || row.check.is_some() { th.text } else { th.text_disabled };
     let label_x = body.x + px(37.5);
@@ -3138,7 +3157,9 @@ fn tablet_layer_flags(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel
         enabled
     };
     let y = r.y + TABLET_LAYER_PITCH;
-    let lists_x = r.right() - 110.0;
+    // (measured: the lists 90 px wide from 1215 px in a palette ending at 1490, 3 px apart, the
+    // layer colour's field 1401-1490, the flags' buttons ending at 1215)
+    let lists_x = r.right() - 276.0 / 2.5;
     let plain = [
         (Icon::Clip, LayerAction::Clip),
         (Icon::Reference, LayerAction::Reference),
@@ -3153,7 +3174,8 @@ fn tablet_layer_flags(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel
     let lists = [(Icon::Mask, Some(LayerAction::MaskOnOff)), (Icon::ToolRuler, None)];
     for (j, (icon, a)) in lists.into_iter().enumerate() {
         let b = R::new(lists_x + j as f32 * 37.2, y, 36.0, 24.0);
-        out.rect_a(b, with_alpha(0xFFFFFF, 0.03), 0.0);
+        // (#535353 over the palette's #4E4E4E, measured)
+        out.rect_a(b, with_alpha(0xFFFFFF, 7.0 / 255.0), 0.0);
         let enabled = button(out, R::new(b.x + 4.0, y, 16.0, b.h), icon, TABLET_FLAG_ICON, a, true);
         let ink = if enabled { SPIN_INK } else { TABLET_ARROW_GREYED };
         tablet_list_arrow(out, b.right() - TABLET_ARROW_FROM, y + b.h / 2.0, ink);
@@ -3171,7 +3193,10 @@ fn tablet_layer_flags(out: &mut Out, ui: &Ui, e: &Editor, p: &layers::LayerPanel
     if p.paper {
         // the paper chosen (measured): its colour in a 35 px square with the swatches' rim, in the
         // field's middle, no arrow; locked, the square greyed
-        let s = R::new(b.x + (b.w - PAPER_SWATCH) / 2.0, b.y + (b.h - PAPER_SWATCH) / 2.0, PAPER_SWATCH, PAPER_SWATCH);
+        // (on whole pixels, the odd one after it: 1429-1463 x 350-384 px in the field 1401-1490 x
+        // 337-396)
+        let half = |room: f32| ((room - PAPER_SWATCH) / 2.0 / rim).ceil() * rim;
+        let s = R::new(b.x + half(b.w), b.y + half(b.h), PAPER_SWATCH, PAPER_SWATCH);
         out.rect(s, if locked { PAPER_SWATCH_RIM_LOCKED } else { LAYER_SWATCH_RIM });
         out.rect(s.inset(rim), if locked { PAPER_SWATCH_LOCKED } else { e.document().paper.colour.rgb_hex() });
     } else {
