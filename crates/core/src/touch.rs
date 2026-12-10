@@ -200,6 +200,8 @@ pub struct Touches {
     ruling: Option<u64>,
     /// The pointer working the object tool.
     operating: Option<u64>,
+    /// The pointer whose stroke was refused, and where it is (screen points).
+    refused: Option<(u64, Vec2)>,
     /// Wheel notches turned but not yet acted on (a trackpad turns it a little at a time).
     wheel: f32,
     pub keys: HeldKeys,
@@ -213,9 +215,20 @@ pub struct Touches {
 }
 
 impl Touches {
+    /// Where the pointer whose stroke was refused is (screen points), while it is down.
+    pub fn refused_at(&self) -> Option<Vec2> {
+        self.refused.map(|(_, at)| at)
+    }
+
     /// Takes one event; returns what it did beyond drawing and moving the canvas.
     pub fn handle(&mut self, e: &mut Editor, ev: PointerEvent) -> Option<TouchOutcome> {
         let at = Vec2::new(ev.x, ev.y);
+        // a refused stroke's pointer is followed until it lifts
+        if let Some((id, _)) = self.refused
+            && id == ev.id
+        {
+            self.refused = matches!(ev.phase, Phase::Move).then_some((id, at));
+        }
         if !at.is_finite() {
             return None;
         }
@@ -284,6 +297,7 @@ impl Touches {
                 // a mouse's strokes aren't stabilized (measured)
                 let stabilized = ev.kind != PointerKind::Mouse;
                 self.drawing = e.stroke_begin_as(at, ev.pen_state(pressure), stabilized).then_some((ev.id, ev.time));
+                self.refused = (self.drawing.is_none() && e.refuses_strokes()).then_some((ev.id, at));
             }
             Phase::Move if self.drawing.is_some_and(|(id, _)| id == ev.id) => e.stroke_to(at, ev.pen_state(pressure)),
             Phase::Up if self.drawing.is_some_and(|(id, _)| id == ev.id) => {
@@ -570,9 +584,11 @@ impl Touches {
                 } else if n == 1 {
                     if self.settings.finger_drawing && self.drawing.is_none() && !self.held {
                         self.drawing = e.stroke_begin(at, ev.pen_state(1.0)).then_some((ev.id, ev.time));
+                        self.refused = (self.drawing.is_none() && e.refuses_strokes()).then_some((ev.id, at));
                     }
                 } else if n == 2 {
                     self.view_drag = None;
+                    self.refused = None;
                     self.picking = None;
                     // a second finger calls a ruler being dragged out off
                     if self.ruling.take().is_some() {

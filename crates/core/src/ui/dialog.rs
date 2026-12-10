@@ -268,6 +268,8 @@ pub enum Dialog {
     TurnAsk(u8),
     /// Asked before File › Revert reads the document shown again from its file.
     RevertAsk,
+    /// The tablet app's question before the layer palette's Delete deletes (measured: every time).
+    DeleteLayerAsk,
     /// View › Print size with no display resolution set: whether to set it now (measured).
     PrintSizeAsk,
     /// The print size question's OK: Display resolution settings, the screen's dots per inch.
@@ -1664,6 +1666,7 @@ impl Dialog {
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
             | Dialog::RevertAsk
+            | Dialog::DeleteLayerAsk
             | Dialog::PrintSizeAsk => crate::APP_NAME,
         }
     }
@@ -1725,6 +1728,8 @@ impl Dialog {
             // (Revert's question: ours, the same box)
             // measured: 471 x 155 px at 150 % by its window (no icon in it)
             Dialog::PrintSizeAsk => (471.0 / 1.5, 155.0 / 1.5),
+            // measured on the tablet (2.5 px a unit): 783 x 269 px with its title bar and frame
+            Dialog::DeleteLayerAsk => (DELETE_ASK.0 / 2.5, DELETE_ASK.1 / 2.5),
             Dialog::TurnAsk(_) => (626.0 / 1.5, 164.0 / 1.5),
             // measured: 825 × 164 px at 150 % around its one line (82 px before it, 18 after); ours, not
             // measured: never under the save prompt's narrower box
@@ -1815,6 +1820,10 @@ impl Dialog {
         }
         if let Dialog::RevertAsk = self {
             ask(out, r, th, REVERT_TEXT, false, true);
+            return;
+        }
+        if let Dialog::DeleteLayerAsk = self {
+            delete_layer_ask(out, r, th);
             return;
         }
         if let Dialog::PrintSizeAsk = self {
@@ -2523,6 +2532,7 @@ impl Dialog {
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
             | Dialog::RevertAsk
+            | Dialog::DeleteLayerAsk
             | Dialog::PrintSizeAsk
             | Dialog::ExportSettings(_)
             | Dialog::BatchExport(_)
@@ -2731,6 +2741,52 @@ fn ask(out: &mut Out, r: R, th: &Theme, question: &str, dont_show: bool, yes_no:
     out.rect(b, th.field);
     out.outline(b, th.button_rim, 0.7, 0.0);
     out.text(R::new(b.right() + 4.0, by, 120.0, bh), "Do not show again", TEXT, th.text_disabled, Align::Left);
+}
+
+/// The tablet app's question before a layer is deleted, measured on the tablet (2.5 px a unit, from
+/// the box's top left, its frame included): 783 x 269 px, a 3 px `#383838` frame and a 60 px title
+/// bar with the app's name centred (`#A1A1A1`, capitals 25 px) and the close mark's middle 24 px
+/// from the right; the body `#4E4E4E`; the question mark (`#B2B2B2`, 74 px) its middle 67.5 x
+/// 126.5 px in; the line (ours) from 135 px in, its middle 124 px down; "Do not show again" with its
+/// 40 px box (`#676767`, rim `#979797`) 28 x 195 px in, the words 46 px after the box's left;
+/// Cancel and Delete 200 x 50 px with that rim from 329 and 554 px in, 190 px down, Delete the
+/// default (`#6879A0`, words `#DBEBF0`).
+pub(crate) const DELETE_ASK: (f32, f32) = (783.0, 269.0);
+pub(crate) const DELETE_ASK_LINE: &str = "Delete the chosen layer?";
+const ASK_FRAME: u32 = 0x383838;
+const ASK_BODY: u32 = 0x4E4E4E;
+const ASK_TITLE: u32 = 0xA1A1A1;
+const ASK_BUTTON: u32 = 0x676767;
+const ASK_RIM: u32 = 0x979797;
+const ASK_DEFAULT: u32 = 0x6879A0;
+const ASK_DEFAULT_TEXT: u32 = 0xDBEBF0;
+
+fn delete_layer_ask(out: &mut Out, r: R, th: &Theme) {
+    let u = |px: f32| px / 2.5;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, ASK_FRAME);
+    out.text(at(0.0, 0.0, DELETE_ASK.0, 60.0), crate::APP_NAME, 13.6, ASK_TITLE, Align::Centre);
+    let close = at(DELETE_ASK.0 - 24.0 - 30.0, 0.0, 60.0, 50.0);
+    out.icon(close, super::icons::Icon::Close, u(21.0), th.icon);
+    out.hit(close, Hit::Act(Action::DialogCancel));
+    out.rect(at(3.0, 60.0, DELETE_ASK.0 - 6.0, DELETE_ASK.1 - 63.0), ASK_BODY);
+    out.icon(at(67.5 - 37.0, 126.5 - 37.0, 74.0, 74.0), super::icons::Icon::Question, u(74.0), th.icon);
+    out.text(at(135.0, 104.0, DELETE_ASK.0 - 150.0, 40.0), DELETE_ASK_LINE, TABLET_TEXT, th.text, Align::Left);
+    let tick = at(28.0, 195.0, 40.0, 40.0);
+    out.rect(tick, ASK_RIM);
+    out.rect(tick.inset(super::layout::DEVICE_LINE), ASK_BUTTON);
+    out.text(at(74.0, 195.0, 250.0, 40.0), "Do not show again", TABLET_TEXT, th.text, Align::Left);
+    for (x, label, fill, ink, action) in [
+        (329.0, "Cancel", ASK_BUTTON, th.text, Action::DialogCancel),
+        (554.0, "Delete", ASK_DEFAULT, ASK_DEFAULT_TEXT, Action::DialogOk),
+    ] {
+        let b = at(x, 190.0, 200.0, 50.0);
+        out.rect(b, ASK_RIM);
+        out.rect(b.inset(super::layout::DEVICE_LINE), fill);
+        out.text(b, label, TABLET_TEXT, ink, Align::Centre);
+        out.hit(b, Hit::Act(action));
+    }
 }
 
 /// A question with no icon (measured on Print size's, 471 x 155 px at 150 %): two lines from 18 px

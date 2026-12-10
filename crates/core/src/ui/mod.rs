@@ -2809,6 +2809,12 @@ impl Ui {
                 let now = e.rotation_degrees();
                 e.rotate_by(f32::from(deg) - now);
             }
+            // the tablet app asks first (measured)
+            Action::Layer(LayerAction::Delete) if self.work.app && !self.simple => {
+                if e.can_delete_layer() {
+                    self.dialog = Some(Dialog::DeleteLayerAsk);
+                }
+            }
             Action::Layer(l) => {
                 layers::layer_action(e, l);
                 if self.simple && l == LayerAction::Delete {
@@ -3356,6 +3362,9 @@ impl Ui {
     fn dialog_ok(&mut self, e: &mut Editor) {
         let Some(d) = self.dialog.take() else { return };
         match d {
+            Dialog::DeleteLayerAsk => {
+                layers::layer_action(e, LayerAction::Delete);
+            }
             Dialog::ColourPick(c) => match (c.target, c.back) {
                 (ColourTarget::IconColour, Some(back)) => {
                     let mut back = *back;

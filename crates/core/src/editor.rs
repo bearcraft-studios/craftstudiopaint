@@ -1645,6 +1645,19 @@ impl Editor {
         Some(Sample { x: p.x, y: p.y, pressure: pen.pressure, tilt: upright, azimuth, twist, time })
     }
 
+    /// Whether a stroke started now is refused: the drawing tools (no transform or operation under
+    /// way) with nothing that can be painted chosen (the paper, a folder, a fill, a hidden or locked
+    /// layer).
+    pub fn refuses_strokes(&self) -> bool {
+        if self.transform.is_some() || self.tools.op().is_some() {
+            return false;
+        }
+        self.document.layer(self.layer).is_none_or(|t| {
+            let on_mask = self.on_mask && t.mask.is_some();
+            !(if on_mask { t.mask_paintable() } else { t.paintable() })
+        })
+    }
+
     /// A stroke starts at screen point `at`. False when the layer can't be painted (none, a
     /// folder, a fill, hidden or locked; any layer's mask can be).
     pub fn stroke_begin(&mut self, at: Vec2, pen: PenState) -> bool {

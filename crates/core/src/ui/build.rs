@@ -196,6 +196,12 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         super::advanced::draw_dynamics(&mut out, ui, e, th);
         super::advanced::draw_targets(&mut out, ui, e, th);
     }
+    // the tablet app's sign while a stroke is refused, on the pointer
+    if ui.work.app
+        && let Some(at) = t.refused_at()
+    {
+        refused_sign(&mut out, at.x / ui.density, at.y / ui.density);
+    }
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
     if let Some(d) = ui.dialog.clone() {
         let field = ui.field.as_ref().map(|f| f.0);
@@ -389,6 +395,28 @@ pub(crate) const PICK_BOX_GAP: f32 = 20.0 / 1.5;
 
 /// A centre mark at (`x`, `y`): a cross of black lines, each arm from 2 to 8.5 px out, edged in
 /// white.
+/// The tablet app's sign while a stroke is refused (measured, 2.5 px a unit: a red ring and a bar
+/// from its top left to its bottom right, 40 px across and 4.5 px thick, centred on the finger,
+/// #D46666 above its middle and #C00000 below; gone when the finger lifts).
+pub(crate) const REFUSED_SIGN: f32 = 40.0 / 2.5;
+pub(crate) const REFUSED_STROKE: f32 = 4.5 / 2.5;
+pub(crate) const REFUSED_HIGH: u32 = 0xD46666;
+pub(crate) const REFUSED_LOW: u32 = 0xC00000;
+
+fn refused_sign(out: &mut Out, x: f32, y: f32) {
+    let r = REFUSED_SIGN / 2.0;
+    let mid = r - REFUSED_STROKE / 2.0;
+    let d = mid / std::f32::consts::SQRT_2;
+    for (half, colour) in
+        [(R::new(x - r, y - r, 2.0 * r, r), REFUSED_HIGH), (R::new(x - r, y, 2.0 * r, r), REFUSED_LOW)]
+    {
+        out.clip(half);
+        out.ring(x, y, mid, colour, REFUSED_STROKE);
+        out.line(x - d, y - d, x + d, y + d, colour, REFUSED_STROKE);
+        out.unclip();
+    }
+}
+
 fn centre_mark(out: &mut Out, x: f32, y: f32) {
     for (w, colour) in [(3.0, 0xFFFFFF), (1.0, 0x000000)] {
         let edge = (w - 1.0) / 2.0;
