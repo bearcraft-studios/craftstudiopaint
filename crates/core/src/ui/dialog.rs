@@ -3472,10 +3472,14 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.icon(field_at(385.0, 352.0, 20.0, 37.0, 1), Icon::ChevronRight, 11.0, th.icon);
     label(out, 234.0, 417.0, "Resolution:", true);
     value_box(out, field_at(242.0, 398.0, 127.0, 37.0, 2), n.dpi.to_string(), Some(FieldId::DialogDpi), block_field);
-    let dpi_list = field_at(377.0, 398.0, 37.0, 37.0, 2);
+    // (the tablet's measured: rims 627 and 689 px)
+    let (dpi_x, dpi_w) = if tablet { (376.0, 38.0) } else { (377.0, 37.0) };
+    let dpi_list = field_at(dpi_x, 398.0, dpi_w, 37.0, 2);
     dropdown(out, dpi_list, "", Some(Hit::Choice(ChoiceId::DialogDpi)), block_field, mark);
     label(out, 234.0, 462.0, "Basic expression color:", true);
-    dropdown(out, field_at(241.0, 443.0, 176.0, 37.0, 3), "Color", None, block_field, lit_mark);
+    // (the tablet's measured: rims 402 and 695 px)
+    let expression = field_at(241.0, 443.0, if tablet { 176.5 } else { 176.0 }, 37.0, 3);
+    dropdown(out, expression, "Color", None, block_field, lit_mark);
     // the canvas's shape
     let p = if short > 0.0 {
         let x = r.x + 374.8;

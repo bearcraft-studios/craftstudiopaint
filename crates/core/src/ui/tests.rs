@@ -9145,6 +9145,90 @@ fn the_tablet_apps_dialog_lists_open_lit_and_keep_a_white_rim_after_as_measured(
 }
 
 #[test]
+fn the_tablet_apps_command_bar_lines_stand_on_whole_pixels_as_measured() {
+    // measured on the tablet (`csp-android-25\r01`/`r31`, ours `csp-android-34\n07`; 2.5 px a unit,
+    // the app's area from 98 px): the command bar 158-236 px with a one-pixel #313131 line at 158,
+    // the 2 px line under it at 237-238, the canvas window from 239, upright and in landscape (ours
+    // drew 1.67 px at 158-159 and 3.33 px from 236.33, the desktop's lines at 150 %)
+    for (w, h) in [(640.0, 984.8), (1024.0, 600.8)] {
+        let mut r = Rig::tablet(w, h);
+        let f = r.ui.layout_frame();
+        let px = |v: f32| v * 2.5 + 98.0;
+        assert!((px(f.command_bar.y) - 158.0).abs() < 1e-3 && (f.command_bar.h * 2.5 - 79.0).abs() < 1e-3, "{f:?}");
+        assert!((px(f.canvas.y) - 239.0).abs() < 1e-3, "{:?}", f.canvas);
+        let shapes = r.frame().shapes;
+        let splitter = r.ui.theme().colours().splitter;
+        for k in 1..8 {
+            let x = f.command_bar.x + f.command_bar.w * k as f32 / 8.0;
+            let at = |y: f32| draw::colour_at(&shapes, x, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF;
+            assert_eq!((at(158.0), at(237.0), at(238.0)), (splitter, splitter, splitter), "the lines at {x}");
+            for y in [157.0, 159.0, 236.0, 239.0] {
+                assert_ne!(at(y), splitter, "no line at {y} px ({x})");
+            }
+        }
+    }
+    // the desktop keeps its own (a 47 px bar with its 1 px line, 2 px under it, at 150 %)
+    let r = Rig::new(LayoutKind::Desktop);
+    let f = r.ui.layout_frame();
+    assert_eq!(((f.command_bar.h * 1.5).round(), ((f.canvas.y - f.command_bar.bottom()) * 1.5).round()), (47.0, 2.0));
+}
+
+#[test]
+fn the_tablet_apps_new_dialog_resolution_list_is_wider_for_its_words_as_measured() {
+    // measured on the tablet (`csp-android-34\s02`..`s05`; 2.5 px a unit): the resolution list's box
+    // 627-689 px (ours 628), the expression colour's 402-695 (ours 694); the resolution list's panel
+    // from the box's left rim, its right rim 751 px, "1200 dpi"'s ink ending 17 px short of it (the
+    // box is narrower than its words); the size list's panel as wide as its box and 2 px, its ten
+    // rows 50 px apart, Custom lit
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let dpi = r.rect(Hit::Choice(ChoiceId::DialogDpi));
+    assert_eq!(((dpi.x * 2.5).round(), (dpi.right() * 2.5).round()), (627.0, 690.0), "{dpi:?}");
+    let shapes = r.frame().shapes;
+    let rim = r.ui.theme().colours().tablet_block_rim | 0xFF00_0000;
+    let expression = shapes.iter().any(|s| {
+        matches!(*s, Shape::Rect { x, w, h, colour, .. }
+            if colour == rim && (x * 2.5 - 402.0).abs() < 0.01 && (w * 2.5 - 294.0).abs() < 0.01 && (h * 2.5 - 63.0).abs() < 0.01)
+    });
+    assert!(expression, "the expression colour's box 402-695 px");
+    // the resolution list wider than its box
+    r.click(Hit::Choice(ChoiceId::DialogDpi));
+    let shapes = r.frame().shapes;
+    let tw = build::text_width("1200 dpi", dialog::TABLET_TEXT) * 2.5;
+    let right = (11.0 + tw + build::TABLET_LIST_PAST + 1.0).ceil() - 1.0;
+    assert!(right > 63.0 + 1.0, "{right}");
+    let at = |x: f32, y: f32| {
+        draw::colour_at(&shapes, dpi.x + (x + 0.5) / 2.5, dpi.bottom() + (y + 0.5) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    assert_eq!(
+        (at(0.0, 100.0), at(right, 100.0), at(right - 1.0, 100.0)),
+        (0x383838, 0x383838, 0x3F3F3F),
+        "rims at 0 and {right}"
+    );
+    assert_eq!(
+        (at(3.0, 20.0), at(right - 3.0, 20.0), at(right - 2.0, 20.0)),
+        (0x606A80, 0x606A80, 0x3F3F3F),
+        "72 dpi lit"
+    );
+    assert_eq!((at(100.0, 303.0), at(100.0, 302.0)), (0x383838, 0x3F3F3F), "six rows");
+    // the size list as wide as its box and 2 px, ten rows, Custom lit
+    r.click_at(dpi.right() + 300.0 / 2.5, dpi.y + dpi.h / 2.0);
+    let size = r.rect(Hit::Choice(ChoiceId::DialogSize));
+    r.click(Hit::Choice(ChoiceId::DialogSize));
+    let shapes = r.frame().shapes;
+    let w = (size.w * 2.5).round();
+    let at = |x: f32, y: f32| {
+        draw::colour_at(&shapes, size.x + (x + 0.5) / 2.5, size.bottom() + (y + 0.5) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    assert_eq!((at(w + 1.0, 100.0), at(w, 100.0)), (0x383838, 0x3F3F3F), "its right rim 2 px past the box's");
+    assert_eq!(
+        (at(100.0, 503.0), at(100.0, 452.0 + 3.0), at(100.0, 452.0)),
+        (0x383838, 0x606A80, 0x3F3F3F),
+        "Custom lit last"
+    );
+}
+
+#[test]
 fn the_tablet_apps_new_dialog_block_fields_are_63_px_tall_from_their_measured_tops() {
     // measured (2.5 px a unit, from the dialog's top, rims included): Width 509-571, Height 584-646,
     // Resolution 659-721 (the reference's 63 px; ours were 60)

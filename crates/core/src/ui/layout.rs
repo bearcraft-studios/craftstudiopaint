@@ -119,6 +119,8 @@ impl Scaling {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
     pub command_bar: f32,
+    /// The line under the command bar, over the canvas window.
+    pub command_line: f32,
     pub command_button: f32,
     /// The command bar's narrow list button and the room round each of its separators.
     pub command_drop: f32,
@@ -169,6 +171,7 @@ impl Metrics {
         match size {
             InterfaceSize::Touch => Metrics {
                 command_bar: COMMAND_BAR,
+                command_line: COMMAND_LINE,
                 command_button: COMMAND_BUTTON,
                 command_drop: 20.0,
                 command_gap: 8.0,
@@ -202,6 +205,7 @@ impl Metrics {
             },
             InterfaceSize::Mouse => Metrics {
                 command_bar: 37.0 / 1.5,
+                command_line: COMMAND_LINE,
                 command_button: 24.0,
                 command_drop: 14.0,
                 command_gap: 8.0,
@@ -258,10 +262,14 @@ impl Metrics {
     /// header from 158, the tab row from 209); the right strip 109 px across; the tool palette's
     /// separators 3 px tall and 83 px long, 0, 3.3 and 0.7 px after the slots above them and 4.3 px
     /// before the foot (lines from 367, 1120 and 1497 px with the slots from 274 px, 93.3 px apart),
-    /// the chosen square 92 px; the layer rows 86 px apart (83 px and a 3 px line).
+    /// the chosen square 92 px; the layer rows 86 px apart (83 px and a 3 px line); the command bar 79
+    /// px with its one-pixel top line (158-236 px), the line under it 2 px (237-238), the canvas
+    /// window from 239.
     pub fn tablet_app(self) -> Metrics {
         let px = |px: f32| px / 2.5;
         Metrics {
+            command_bar: px(79.0),
+            command_line: px(2.0),
             split: DEVICE_LINE,
             header_line: DEVICE_LINE,
             strip: px(109.0),
@@ -918,7 +926,7 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     // measured: the command bar gone (Window › Command Bar), the docks and canvas window move up to
     // the line under the menu bar
     let (command_bar, r) = rest.split_top(if w.command_bar { m.command_bar } else { 0.0 });
-    let (_, window) = r.split_top(COMMAND_LINE);
+    let (_, window) = r.split_top(m.command_line);
     let (tab_bar, window) = window.split_top(if tabs { TAB_BAR } else { 0.0 });
     let (bottom_bar, r) = window.split_bottom(if w.canvas_bars { m.bottom_bar } else { 0.0 });
     // View › Scroll Bar off: the canvas window takes the vertical bar's strip too (ours, not measured)

@@ -158,7 +158,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         if f.command_bar.h > 0.0 {
             command_bar(&mut out, ui, e, t, f.command_bar, th);
         }
-        out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, layout::COMMAND_LINE), th.splitter);
+        let line = ui.work.metrics().command_line;
+        out.rect(R::new(f.command_bar.x, f.command_bar.bottom(), f.command_bar.w, line), th.splitter);
         if f.bottom_bar.h > 0.0 {
             canvas_bars(&mut out, ui, e, &f, th);
         }
@@ -1709,6 +1710,10 @@ pub const TABLET_PROFILE_ROWS: [f32; 4] = [50.0, 2.0, 3.0, 1.0];
 /// into its box): the source list's rows and the profiles' headings from 12, the profiles from 35,
 /// all `#DADADA`.
 pub const TABLET_PROFILE_WORDS: [f32; 2] = [11.0, 34.0];
+/// A tablet dialog's list wider than its box where its words need it (measured on New's resolution
+/// list: rims 627 and 751 px for the box's 627 and 689, "1200 dpi"'s ink ending 17 px short of the
+/// right rim): the right rim this many px past the widest words.
+pub const TABLET_LIST_PAST: f32 = 17.0;
 /// The dialogs' lists that open so on the tablet: New's working profile list (measured), size and
 /// resolution lists (the same dialog's), Command Bar Settings' source list (measured).
 const TABLET_DIALOG_LISTS: [super::hits::ChoiceId; 4] = [
@@ -1770,7 +1775,13 @@ fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     let headings: &[(usize, &str)] = if profiles { &WORKING_PROFILE_HEADINGS } else { &[] };
     let [pitch, top, lit_in, lit_down] = TABLET_PROFILE_ROWS.map(|v| v * l);
     let rows = p.items.len() + headings.len();
-    let (width, height) = (p.anchor.w + 2.0 * l, rows as f32 * pitch + 2.0 * top);
+    // as wide as the box and 2 px, or wider for its words (on whole pixels)
+    let [plain_in, under_in] = TABLET_PROFILE_WORDS;
+    let words_in = if headings.is_empty() { plain_in } else { under_in };
+    let widest = p.items.iter().map(|s| text_width(s, TABLET_TEXT)).fold(0.0, f32::max);
+    let words = ((words_in + TABLET_LIST_PAST + 1.0) * l + widest) / l;
+    let width = (p.anchor.w + 2.0 * l).max(words.ceil() * l);
+    let height = rows as f32 * pitch + 2.0 * top;
     let a = ui.area;
     let below = p.anchor.bottom() + height <= a.bottom() + 0.01;
     let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
@@ -1779,8 +1790,8 @@ fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     out.rect(panel, th.list);
     out.outline(panel, th.menu_rim, l, 0.0);
     out.hit(panel, Hit::Block);
-    let [heading_in, under_in] = TABLET_PROFILE_WORDS.map(|v| v * l);
-    let words_in = if headings.is_empty() { heading_in } else { under_in };
+    let heading_in = plain_in * l;
+    let words_in = words_in * l;
     let [line_h, line_down, rgb_from, cmyk_from, line_short] = TABLET_PROFILE_LINE.map(|v| v * l);
     let row_at = |k: usize| R::new(panel.x, panel.y + top + k as f32 * pitch, width, pitch);
     let mut k = 0;
@@ -2175,8 +2186,10 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
 
 fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &Theme) {
     out.rect(bar, th.bar);
-    // measured at 150 %: a 1 px line along its top, under the menu bar, between the docks
-    out.rect(R::new(bar.x, bar.y, bar.w, 1.0 / 1.5), th.splitter);
+    // measured at 150 %: a 1 px line along its top, under the menu bar, between the docks (the
+    // tablet's one device pixel)
+    let top = if ui.work.app { layout::DEVICE_LINE } else { 1.0 / 1.5 };
+    out.rect(R::new(bar.x, bar.y, bar.w, top), th.splitter);
     out.hit(bar, Hit::Block);
     out.clip(bar);
     let kept = e.prefs().command_bar.as_deref();
@@ -2279,8 +2292,12 @@ fn command_overflow(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, anchor: R, 
         return;
     }
     let side = layout::NARROW_COMMAND;
-    let panel =
-        R::new(anchor.x, anchor.bottom() + layout::COMMAND_LINE, side + 2.0 * HAIR, n as f32 * side + 2.0 * HAIR);
+    let panel = R::new(
+        anchor.x,
+        anchor.bottom() + ui.work.metrics().command_line,
+        side + 2.0 * HAIR,
+        n as f32 * side + 2.0 * HAIR,
+    );
     out.rect_a(R::new(panel.x + 2.0, panel.y + 2.0, panel.w, panel.h), 0x4000_0000, 0.0);
     out.rect(panel, th.bar);
     out.outline(panel, th.splitter, HAIR, 0.0);
