@@ -1682,18 +1682,40 @@ impl Dialog {
         }
     }
 
+    /// The tablet app's message box for this question, laid out as its Delete and save questions
+    /// (measured): its one line (ours), its "Do not show again" (greyed where the desktop's is) and its
+    /// buttons, the default last; `None` for the dialogs that aren't such questions or have their own.
+    fn tablet_question(&self) -> Option<Question> {
+        let cancel = ("Cancel", Action::DialogCancel, false);
+        let ok = |label: &'static str| (label, Action::DialogOk, true);
+        Some(match self {
+            Dialog::Confirm { delete: true, name } => {
+                (format!("Delete the tool '{name}'?"), Some(Never::Greyed), vec![cancel, ok("Delete")])
+            }
+            Dialog::Confirm { name, .. } => (
+                format!("Put the tool '{name}' back to its default settings?"),
+                Some(Never::Greyed),
+                vec![cancel, ok("OK")],
+            ),
+            Dialog::TurnAsk(_) => (TURN_TEXT.to_owned(), Some(Never::Greyed), vec![cancel, ok("OK")]),
+            Dialog::RevertAsk => (REVERT_TEXT.to_owned(), None, vec![("No", Action::DialogCancel, false), ok("Yes")]),
+            Dialog::PrintSizeAsk => (PRINT_SIZE_LINES.join(" "), None, vec![cancel, ok("OK")]),
+            _ => return None,
+        })
+    }
+
     /// Its size in the tablet app (`tablet`) or the desktop app's (see [`Dialog::size`]): the New
     /// dialog is shorter on the tablet ([`TABLET_NEW_HEIGHT`]).
     pub(crate) fn size_on(&self, tablet: bool) -> (f32, f32) {
         match self {
             Dialog::NewCanvas(_) if tablet => (NEW_SIZE.0, TABLET_NEW_HEIGHT),
-            // the tablet's save question as wide as its line needs, as measured
-            Dialog::SavePrompt { name, .. } if tablet => {
-                let (left, right) = TABLET_SAVE_MARGINS;
-                let text = super::build::text_width(&prompt_text(name), TABLET_TEXT);
-                (((left + right) / 2.5 + text).max(DELETE_ASK.0 / 2.5), DELETE_ASK.1 / 2.5)
-            }
-            _ => self.size(),
+            // the tablet's save question as wide as its line needs, as measured; its other questions
+            // the same message box
+            Dialog::SavePrompt { name, .. } if tablet => tablet_ask_size(&prompt_text(name)),
+            _ => match self.tablet_question() {
+                Some((line, ..)) if tablet => tablet_ask_size(&line),
+                _ => self.size(),
+            },
         }
     }
 
@@ -1796,7 +1818,8 @@ impl Dialog {
         // the tablet app's message boxes (measured, the Delete question and the save question,
         // upright and in landscape): centred across on whole pixels, their top a third of the way
         // down the room left under them (829 px upright: 98 + (2462 - 269) / 3; 509 in landscape)
-        if tablet && matches!(self, Dialog::DeleteLayerAsk { .. } | Dialog::SavePrompt { .. }) {
+        let message = matches!(self, Dialog::DeleteLayerAsk { .. } | Dialog::SavePrompt { .. });
+        if tablet && (message || self.tablet_question().is_some()) {
             let l = super::layout::DEVICE_LINE;
             let x = area.x + ((area.w - r.w).max(0.0) / 2.0 / l + 1e-3).floor() * l;
             let y = area.y + ((area.h - r.h).max(0.0) / 3.0 / l + 1e-3).floor() * l;
@@ -1835,6 +1858,10 @@ impl Dialog {
             quit_prompt(out, r, *count, th);
             return;
         }
+        if tablet && let Some((line, never, buttons)) = self.tablet_question() {
+            tablet_ask(out, r, &line, never, &buttons, th);
+            return;
+        }
         if let Dialog::Confirm { delete, name } = self {
             confirm(out, r, *delete, name, th);
             return;
@@ -1860,7 +1887,7 @@ impl Dialog {
             return;
         }
         if let Dialog::TurnAsk(_) = self {
-            ask(out, r, th, "Text layers will be made raster layers first. Go on?", true, false);
+            ask(out, r, th, TURN_TEXT, true, false);
             return;
         }
         if let Dialog::RevertAsk = self {
@@ -1873,7 +1900,7 @@ impl Dialog {
         }
         if let Dialog::PrintSizeAsk = self {
             // two lines of our own: what is missing, and whether to set it now
-            ask_plain(out, r, th, ["The display resolution isn't set yet.", "Set it now for the print size view?"]);
+            ask_plain(out, r, th, PRINT_SIZE_LINES);
             return;
         }
         if let Dialog::ToolProps(t) = self {
@@ -2636,6 +2663,20 @@ pub fn prompt_text(name: &str) -> String {
 /// Revert's question (our own words).
 const REVERT_TEXT: &str = "Go back to the file as last saved? The changes since then are lost.";
 
+/// The question before the canvas is turned with text layers in it (our own words).
+const TURN_TEXT: &str = "Text layers will be made raster layers first. Go on?";
+
+/// The question before the print size view without a display resolution (our own words).
+const PRINT_SIZE_LINES: [&str; 2] = ["The display resolution isn't set yet.", "Set it now for the print size view?"];
+
+/// A tablet message box's size around its one line `line` (measured on the save question): the line
+/// from 135 px in to 29 px short of the right, never narrower than the Delete question, 269 px tall.
+pub(crate) fn tablet_ask_size(line: &str) -> (f32, f32) {
+    let (left, right) = TABLET_SAVE_MARGINS;
+    let text = super::build::text_width(line, TABLET_TEXT);
+    (((left + right) / 2.5 + text).max(DELETE_ASK.0 / 2.5), DELETE_ASK.1 / 2.5)
+}
+
 /// The quit question's two lines (our own words).
 pub fn quit_text(count: usize) -> (String, String) {
     let n = if count == 1 { "1 canvas has".to_owned() } else { format!("{count} canvases have") };
@@ -2827,7 +2868,7 @@ pub(super) const TABLET_ASK_BUTTON: (f32, f32) = (200.0 / 2.5, 50.0 / 2.5);
 
 fn delete_layer_ask(out: &mut Out, r: R, never: bool, th: &Theme) {
     let buttons = [("Cancel", Action::DialogCancel, false), ("Delete", Action::DialogOk, true)];
-    tablet_ask(out, r, DELETE_ASK_LINE, Some(never), &buttons, th);
+    tablet_ask(out, r, DELETE_ASK_LINE, Some(Never::Live(never)), &buttons, th);
 }
 
 /// The tablet app's save question (measured upright, 2.5 px a unit, on the reference's own line): the
@@ -2837,12 +2878,23 @@ fn delete_layer_ask(out: &mut Out, r: R, never: bool, th: &Theme) {
 /// 320-1278 x 829-1097 with its 795 px line).
 pub(crate) const TABLET_SAVE_MARGINS: (f32, f32) = (135.0, 29.0);
 
+/// A tablet message box's line, its "Do not show again" and its buttons (each with its action and
+/// whether it is the default).
+type Question = (String, Option<Never>, Vec<(&'static str, Action, bool)>);
+
+/// The "Do not show again" of a tablet message box: working (ticked or not), or greyed (not built).
+#[derive(Clone, Copy)]
+enum Never {
+    Live(bool),
+    Greyed,
+}
+
 /// The tablet app's message box in `r` (measured on its Delete and save questions, see
 /// [`DELETE_ASK`] and [`TABLET_SAVE_MARGINS`]): the title bar with the app's name, the close mark,
-/// the question mark and `line`; with `never`, "Do not show again" and its box (ticked or not);
-/// `buttons` 200 x 50 px from the left, 25 px apart, the last 29 px short of the right, each with its
-/// action and whether it is the default (the blue one).
-fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<bool>, buttons: &[(&str, Action, bool)], th: &Theme) {
+/// the question mark and `line`; with `never`, "Do not show again" and its box (ticked or not, or
+/// greyed); `buttons` 200 x 50 px from the left, 25 px apart, the last 29 px short of the right, each
+/// with its action and whether it is the default (the blue one).
+fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<Never>, buttons: &[(&str, Action, bool)], th: &Theme) {
     let u = |px: f32| px / 2.5;
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
     let (w, h) = (r.w * 2.5, r.h * 2.5);
@@ -2860,15 +2912,25 @@ fn tablet_ask(out: &mut Out, r: R, line: &str, never: Option<bool>, buttons: &[(
     out.rect(at(3.0, 60.0, w - 6.0, h - 63.0), ASK_BODY);
     out.icon(at(67.5 - 37.0, 126.5 - 37.0, 74.0, 74.0), super::icons::Icon::Question, u(74.0), th.icon);
     out.text(at(135.0, 104.0, w - 150.0, 40.0), line, TABLET_TEXT, th.text, Align::Left);
-    if let Some(never) = never {
-        let tick = at(28.0, 195.0, 40.0, 40.0);
-        tablet_rimmed(out, tick, ASK_RIM, ASK_BUTTON);
-        if never {
-            out.icon(tick, super::icons::Icon::Check, u(30.0), th.text);
+    let tick = at(28.0, 195.0, 40.0, 40.0);
+    let words = at(74.0, 195.0, 250.0, 40.0);
+    match never {
+        Some(Never::Live(ticked)) => {
+            tablet_rimmed(out, tick, ASK_RIM, ASK_BUTTON);
+            if ticked {
+                out.icon(tick, super::icons::Icon::Check, u(30.0), th.text);
+            }
+            out.text(words, "Do not show again", TABLET_TEXT, th.text, Align::Left);
+            // the box and its words turn it (ours: the words' width as drawn)
+            out.hit(at(28.0, 190.0, 290.0, 50.0), Hit::Toggle(ToggleId::DoNotAsk));
         }
-        out.text(at(74.0, 195.0, 250.0, 40.0), "Do not show again", TABLET_TEXT, th.text, Align::Left);
-        // the box and its words turn it (ours: the words' width as drawn)
-        out.hit(at(28.0, 190.0, 290.0, 50.0), Hit::Toggle(ToggleId::DoNotAsk));
+        // greyed as the tablet's other greyed boxes (measured in New and Command Bar Settings: a flat
+        // face with no rim, the words dim)
+        Some(Never::Greyed) => {
+            out.round(tick, th.tablet_greyed, super::layout::TABLET_CORNER);
+            out.text(words, "Do not show again", TABLET_TEXT, super::bar_settings::GREYED_TEXT, Align::Left);
+        }
+        None => {}
     }
     let (_, right) = TABLET_SAVE_MARGINS;
     let n = buttons.len();
@@ -3214,15 +3276,25 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     };
     let line = if tablet { rim } else { 0.0 };
     let strip = R::new(kind.x - line, kind.y - line, 6.0 * kind.w + chevron + 2.0 * line, kind.h + 2.0 * line);
-    boxed(out, strip, th.field);
+    if tablet {
+        // the chosen kind's blue reaches under the strip's rim to its outer edge, and the rim's inside
+        // corners show the blue, not the strip's grey (measured: the corner pixel #6B7280, its
+        // neighbours #8F939D, the pixel inside them #8591AA, 60 % blue and 40 % rim; a rim over the
+        // grey gives #626262): the blue under the rim, the strip filled blue, its grey from the
+        // chosen kind's right edge (square there, rounded at the strip's right end)
+        out.round(R::new(strip.x, strip.y, kind.w + line, strip.h), chosen, TABLET_KIND_UNDER * line);
+        tablet_rimmed(out, strip, rim_of(th.field), chosen);
+        let inner = strip.inset(line);
+        let grey = R::new(kind.x + kind.w, inner.y, inner.right() - kind.x - kind.w, inner.h);
+        out.round(grey, th.field, super::layout::TABLET_CORNER_IN);
+        out.rect(R::new(grey.x, grey.y, super::layout::TABLET_CORNER_IN, grey.h), th.field);
+    } else {
+        boxed(out, strip, th.field);
+    }
     let kinds = [Icon::New, Icon::FramePanels, Icon::FrameDivide, Icon::Open, Icon::LauncherSettings, Icon::Flash];
     for (k, icon) in kinds.iter().enumerate() {
         let b = R::new(kind.x + kind.w * k as f32, kind.y, kind.w, kind.h);
-        if k == 0 && tablet {
-            // in the strip's rounded rim: its left corners rounded as the rim's inside (measured)
-            out.round(b, chosen, super::layout::TABLET_CORNER_IN);
-            out.rect(R::new(b.x + b.w / 2.0, b.y, b.w / 2.0, b.h), chosen);
-        } else if k == 0 {
+        if k == 0 && !tablet {
             out.rect(b, chosen);
         }
         out.icon(b, *icon, 26.0, if k == 0 { th.text_chosen } else { th.icon_disabled });
@@ -3416,6 +3488,10 @@ const TABLET_SWATCH_IN: [f32; 2] = [4.0, 4.4];
 pub const TABLET_NEW_HEIGHT: f32 = 708.8;
 const TABLET_KINDS: [f32; 4] = [97.6, 34.4, 41.2, 49.2];
 const TABLET_KINDS_CHEVRON: f32 = 11.6;
+/// The corner, in px, of the chosen kind's blue under the kinds strip's rim on the tablet: fitted to
+/// the measured corner pixel #6B7280 and its neighbours #8F939D under the rim's 2.25 px corner (the
+/// blue lights 35 % of the corner pixel, 90 % of its neighbours).
+pub const TABLET_KIND_UNDER: f32 = 2.07;
 const TABLET_NEW_BLOCK: (f32, f32) = (179.2, 668.8);
 const TABLET_NEW_BLOCK_IN: f32 = 15.2;
 const TABLET_NEW_TIMELAPSE: (f32, f32) = (676.8, 20.0);

@@ -6929,6 +6929,34 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
     let x = |v: f32| (v - d.x) * 2.5;
     assert!((x(swatch.x) - 402.0).abs() < 1e-3 && (x(swatch.right()) - 690.0).abs() < 1e-3, "{swatch:?}");
     assert_eq!(rim(&swatch), Some(0x888888));
+    // the chosen kind's blue reaches under the kinds strip's rim (measured: the strip 243-891 x 528-652,
+    // its left corner pixel #6B7280 where the rim over the strip's grey alone gives #626262): drawn
+    // first from the strip's outer left edge, its corners 2.07 px, then the strip's rim over it
+    let strip = rects
+        .iter()
+        .position(|(b, c, r)| *c == 0x979797 && (r * 2.5 - 2.25).abs() < 1e-3 && (b.h * 2.5 - 125.0).abs() < 0.01)
+        .expect("the kinds strip");
+    let s = rects[strip].0;
+    assert!((x(s.x) - 243.0).abs() < 1e-3 && (x(s.right()) - 892.0).abs() < 1e-3, "{s:?}");
+    let under = rects.iter().position(|(b, c, r)| {
+        *c == theme::DARK.segment_chosen
+            && (r * 2.5 - dialog::TABLET_KIND_UNDER).abs() < 1e-3
+            && same(&R::new(s.x, s.y, b.w, s.h), b)
+            && (b.w * 2.5 - 104.0).abs() < 0.01
+    });
+    assert!(under.is_some_and(|u| u < strip), "the blue under the rim: {under:?} {strip}");
+    assert_eq!(rim(&s), Some(0x979797));
+    // inside the rim the strip is the chosen blue (measured: the pixel inside the corner 60 % blue and
+    // 40 % rim, no grey), its grey from the chosen kind's right edge (347 px) to the rim's inside
+    let fill =
+        rects.iter().find(|(b, _, r)| same(b, &s.inset(0.4)) && (r * 2.5 - 1.5).abs() < 1e-3).map(|(_, c, _)| *c);
+    assert_eq!(fill, Some(theme::DARK.segment_chosen));
+    assert!(
+        rects.iter().any(|(b, c, _)| *c == theme::DARK.field
+            && (x(b.x) - 347.0).abs() < 1e-3
+            && (x(b.right()) - 891.0).abs() < 1e-3),
+        "the strip's grey after the chosen kind"
+    );
     assert!(rects.iter().any(|(b, c, _)| *c == 0x3F3F3F && same(b, &swatch.inset(0.4 * 10.0))), "the gap 10 px in");
     assert!(rects.iter().any(|(b, c, _)| *c == 0xFFFFFF && same(b, &swatch.inset(0.4 * 11.0))), "the white 11 px in");
     let size = |words: &str| {
@@ -7295,6 +7323,59 @@ fn the_tablet_apps_save_question_is_laid_out_as_its_message_boxes() {
     let (discard, ok) = (dk.rect(Hit::Act(Action::DialogDiscard)), dk.rect(Hit::Act(Action::DialogOk)));
     assert!(ok.x < discard.x);
     assert_eq!(tablet_rounded(&dk.frame().shapes, ok), None);
+}
+
+#[test]
+fn the_tablet_apps_other_questions_are_laid_out_as_its_message_boxes() {
+    // the tablet's questions share one message box (measured on its Delete and save questions, 2.5 px
+    // a unit): 269 px tall, as wide as the line needs (135 px before it, 29 after) and never under
+    // 783, a third of the way down; the buttons 200 x 50 px, 25 px apart, 190 px down, the last (the
+    // default, #6879A0) 29 px short of the right, all rimmed and rounded; a "Do not show again" the
+    // desktop greys drawn greyed (flat #535353, words #989898) and taking no press; the desktop keeps
+    // its own boxes
+    let px = |u: f32| u * 2.5;
+    let questions = [
+        (Dialog::Confirm { delete: true, name: "Pencil".into() }, ["Cancel", "Delete"], true),
+        (Dialog::Confirm { delete: false, name: "Pencil".into() }, ["Cancel", "OK"], true),
+        (Dialog::TurnAsk(1), ["Cancel", "OK"], true),
+        (Dialog::RevertAsk, ["No", "Yes"], false),
+        (Dialog::PrintSizeAsk, ["Cancel", "OK"], false),
+    ];
+    for (d, labels, greyed) in questions {
+        let mut r = Rig::tablet(640.0, 984.8);
+        r.ui.dialog = Some(d.clone());
+        let (w, h) = d.size_on(true);
+        assert!((px(h) - 269.0).abs() < 1e-3 && px(w) >= 783.0 - 1e-3, "{d:?}: {w} {h}");
+        let at = d.rect_on(r.ui.area, r.ui.dialog_lift(), true);
+        assert!((px(at.y - r.ui.area.y) - 731.0).abs() < 1e-3, "{d:?} {at:?}");
+        let (cancel, ok) = (r.rect(Hit::Act(Action::DialogCancel)), r.rect(Hit::Act(Action::DialogOk)));
+        for b in [cancel, ok] {
+            assert!(
+                (px(b.w) - 200.0).abs() < 1e-3
+                    && (px(b.h) - 50.0).abs() < 1e-3
+                    && (px(b.y - at.y) - 190.0).abs() < 1e-3,
+                "{d:?} {b:?}"
+            );
+        }
+        assert!((px(at.right() - ok.right()) - 29.0).abs() < 1e-3 && (px(ok.x - cancel.x) - 225.0).abs() < 1e-3);
+        let shapes = r.frame().shapes;
+        assert_eq!(tablet_rounded(&shapes, ok), Some((0x979797, 0x6879A0)), "{d:?}");
+        assert_eq!(tablet_rounded(&shapes, cancel), Some((0x979797, 0x676767)), "{d:?}");
+        let said = |words: &str| shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == words));
+        assert!(said(labels[0]) && said(labels[1]), "{d:?}");
+        let never = shapes.iter().find_map(|s| match s {
+            Shape::Text { text, colour, .. } if text == "Do not show again" => Some(*colour & 0xFF_FFFF),
+            _ => None,
+        });
+        assert_eq!(never, greyed.then_some(super::bar_settings::GREYED_TEXT), "{d:?}");
+        assert_eq!(r.find(Hit::Toggle(ToggleId::DoNotAsk)), None, "{d:?}");
+        // the desktop's own box
+        let mut dk = Rig::new(LayoutKind::Desktop);
+        dk.ui.dialog = Some(d.clone());
+        let ok = dk.rect(Hit::Act(Action::DialogOk));
+        assert_eq!(tablet_rounded(&dk.frame().shapes, ok), None, "{d:?}");
+        assert_eq!(d.size_on(false), d.size(), "{d:?}");
+    }
 }
 
 #[test]
