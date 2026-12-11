@@ -315,6 +315,48 @@ impl Selection {
         }
         out
     }
+
+    /// The selection's border as [`Selection::outline`] has it, each run also split where the
+    /// selected side changes and given that side: (x0, y0, x1, y1, nx, ny), (nx, ny) the step from
+    /// the edge into the selected pixels (the border is drawn on the pixels just inside the edge).
+    pub fn border(&self) -> Vec<[f32; 6]> {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let on = |x: i32, y: i32| self.at(x, y) >= 128;
+        let mut out = Vec::new();
+        // across: the edge above each row, its selected side below (+1) or above (-1)
+        for y in 0..=h {
+            let mut start: Option<(i32, f32)> = None;
+            for x in 0..=w {
+                let side = (x < w && on(x, y) != on(x, y - 1)).then(|| if on(x, y) { 1.0 } else { -1.0 });
+                if let Some((s, n)) = start
+                    && side != Some(n)
+                {
+                    out.push([s as f32, y as f32, x as f32, y as f32, 0.0, n]);
+                    start = None;
+                }
+                if let (Some(n), None) = (side, start) {
+                    start = Some((x, n));
+                }
+            }
+        }
+        // down: the edge left of each column, its selected side right (+1) or left (-1)
+        for x in 0..=w {
+            let mut start: Option<(i32, f32)> = None;
+            for y in 0..=h {
+                let side = (y < h && on(x, y) != on(x - 1, y)).then(|| if on(x, y) { 1.0 } else { -1.0 });
+                if let Some((s, n)) = start
+                    && side != Some(n)
+                {
+                    out.push([x as f32, s as f32, x as f32, y as f32, n, 0.0]);
+                    start = None;
+                }
+                if let (Some(n), None) = (side, start) {
+                    start = Some((y, n));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// An ellipse's outline inside the box with corners `a` and `b`, as many corners as keep it round.
@@ -627,6 +669,33 @@ mod tests {
         // the canvas's edge closes a selection reaching it
         assert_eq!(Selection::all(3, 2).outline().len(), 4);
         assert!(Selection::none(3, 2).outline().is_empty());
+    }
+
+    #[test]
+    fn the_border_knows_which_side_is_selected() {
+        let s = Selection::rectangle(10, 10, Vec2::new(2.0, 3.0), Vec2::new(6.0, 5.0), false);
+        let mut o = s.border();
+        o.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // the left and top edges have the selection after them, the right and bottom before
+        assert_eq!(
+            o,
+            vec![
+                [2.0, 3.0, 2.0, 5.0, 1.0, 0.0],
+                [2.0, 3.0, 6.0, 3.0, 0.0, 1.0],
+                [2.0, 5.0, 6.0, 5.0, 0.0, -1.0],
+                [6.0, 3.0, 6.0, 5.0, -1.0, 0.0]
+            ]
+        );
+        // two squares touching at a row: the shared edge splits where the selected side changes
+        let a = Selection::rectangle(10, 10, Vec2::new(0.0, 0.0), Vec2::new(3.0, 3.0), false);
+        let b = Selection::rectangle(10, 10, Vec2::new(3.0, 3.0), Vec2::new(6.0, 6.0), false);
+        let both = a.combine(&b, SelectMode::Add).border();
+        let row3: Vec<_> = both.iter().filter(|s| s[1] == 3.0 && s[3] == 3.0).collect();
+        assert_eq!(row3, vec![&[0.0, 3.0, 3.0, 3.0, 0.0, -1.0], &[3.0, 3.0, 6.0, 3.0, 0.0, 1.0]]);
+        // the same edges as the outline, none lost
+        let len = |v: &[[f32; 4]]| v.iter().map(|s| (s[2] - s[0]) + (s[3] - s[1])).sum::<f32>();
+        let blen: f32 = both.iter().map(|s| (s[2] - s[0]) + (s[3] - s[1])).sum();
+        assert_eq!(blen, len(&a.combine(&b, SelectMode::Add).outline()));
     }
 
     #[test]

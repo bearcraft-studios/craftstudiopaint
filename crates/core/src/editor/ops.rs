@@ -25,8 +25,9 @@ use super::{Editor, Snapshot};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selected {
     pub selection: Selection,
-    /// The border's segments, canvas pixels (x0, y0, x1, y1).
-    pub outline: Arc<Vec<[f32; 4]>>,
+    /// The border's segments, canvas pixels (x0, y0, x1, y1), each with the step into the selected
+    /// side (nx, ny).
+    pub outline: Arc<Vec<[f32; 6]>>,
     pub bounds: IRect,
 }
 
@@ -37,7 +38,7 @@ impl Selected {
         if bounds.is_empty() {
             return None;
         }
-        let outline = Arc::new(selection.outline());
+        let outline = Arc::new(selection.border());
         Some(Selected { selection, outline, bounds })
     }
 

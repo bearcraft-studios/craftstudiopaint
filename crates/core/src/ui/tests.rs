@@ -2752,6 +2752,44 @@ fn view_scroll_bar_hides_the_canvas_windows_scroll_bars_and_keeps_the_view() {
 }
 
 #[test]
+fn the_selection_border_stands_on_the_pixels_just_inside_the_selection() {
+    // measured at 100 %: a 400 x 260 px selection's dashes on its first and last columns and rows,
+    // so each 1 px line runs half a screen pixel inside the selection's edge
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.e.select_all();
+    r.e.shrink_selection(300.0, false, true);
+    let b = r.e.selection().map(|s| s.bounds).expect("a selection");
+    let m = r.e.to_screen();
+    let d = r.ui.density;
+    let (lo, hi) = (m.apply(Vec2::new(b.x0 as f32, b.y0 as f32)), m.apply(Vec2::new(b.x1 as f32, b.y1 as f32)));
+    assert!(hi.x - lo.x > 100.0 && hi.y - lo.y > 100.0, "{lo:?} {hi:?}");
+    let f = r.frame();
+    let white: Vec<(f32, f32, f32, f32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match *s {
+            Shape::Line { x0, y0, x1, y1, colour, .. } if colour & 0xFF_FFFF == 0xFF_FFFF => {
+                Some((x0 * d, y0 * d, x1 * d, y1 * d))
+            }
+            _ => None,
+        })
+        .collect();
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let sides = [
+        white.iter().filter(|l| near(l.0, lo.x + 0.5) && near(l.2, lo.x + 0.5)).count(),
+        white.iter().filter(|l| near(l.0, hi.x - 0.5) && near(l.2, hi.x - 0.5)).count(),
+        white.iter().filter(|l| near(l.1, lo.y + 0.5) && near(l.3, lo.y + 0.5)).count(),
+        white.iter().filter(|l| near(l.1, hi.y - 0.5) && near(l.3, hi.y - 0.5)).count(),
+    ];
+    assert_eq!(sides, [1, 1, 1, 1], "left, right, top, bottom inside the edge: {white:?} {lo:?} {hi:?}");
+    // none on the edge itself (an upright line by its x, a level one by its y)
+    let on_edge = white.iter().filter(|l| {
+        if near(l.0, l.2) { near(l.0, lo.x) || near(l.0, hi.x) } else { near(l.1, lo.y) || near(l.1, hi.y) }
+    });
+    assert_eq!(on_edge.count(), 0, "{white:?}");
+}
+
+#[test]
 fn view_selection_border_hides_and_shows_the_selections_border() {
     // measured: View › Selection Border greyed and unticked without a selection; ours, not measured:
     // with a selection ticked at first, unticked the marching border goes and the selection stays
