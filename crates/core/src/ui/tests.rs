@@ -9567,8 +9567,23 @@ fn the_tablet_apps_palette_tabs_are_as_wide_and_bold_as_measured() {
     tabs.sort_by(|a, b| a.x.total_cmp(&b.x));
     assert_eq!(tabs.len(), 3, "{tabs:?}");
     let px = |v: f32| v * 2.5;
-    // (52 px from our booth's first pixel: 823, our right column standing 0.8 px left of the reference's)
-    assert!((px(tabs[0].x) - 824.0).abs() <= 1.001 && (px(tabs[0].y) - (222.0 - 98.0)).abs() <= 1.0, "{tabs:?}");
+    // (52 px from the pixel after the dock's second line, 770-771 px, as a column's from its booth's
+    // first pixel; the tabs counted from 771 stood a pixel left)
+    assert!((px(tabs[0].x) - 824.0).abs() < 0.01 && (px(tabs[0].y) - (222.0 - 98.0)).abs() <= 1.0, "{tabs:?}");
+    // the dock's menu marks 789-806 px, 17 px after its line as the tool group's 120-137 after 103
+    let marks: Vec<f32> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect { x, w, colour, .. }
+                if *colour & 0xFF_FFFF == theme::DARK.tablet_mark && (px(*w) - 18.0).abs() < 1e-3 && px(*x) > 700.0 =>
+            {
+                Some(px(*x))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!marks.is_empty() && marks.iter().all(|x| (x - 789.0).abs() < 0.01), "{marks:?}");
     for (t, want) in tabs.iter().zip([145.0, 274.0, 169.0]) {
         assert!((px(t.w) - want).abs() <= 5.0, "{t:?} {} {want}", px(t.w));
     }

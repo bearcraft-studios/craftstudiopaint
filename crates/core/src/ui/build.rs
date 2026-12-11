@@ -220,9 +220,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 }
                 // the tablet app's open dock beside the right strip: a second device pixel of line
                 // down its left under its header, its tab rows too (measured: 770-771 px from 209)
-                if side == Side::Right && ui.work.app && !col.collapsed && col.pinned_strip {
+                let lined = dock_line(ui, side, &col);
+                if lined > 0.0 {
                     let top = rect.y + layout::HEADER + ui.work.metrics().header_line;
-                    out.rect(R::new(rect.x, top, layout::DEVICE_LINE, (rect.bottom() - top).max(0.0)), th.splitter);
+                    out.rect(R::new(rect.x, top, lined, (rect.bottom() - top).max(0.0)), th.splitter);
                 }
                 if !col.collapsed {
                     // the splitter, a little wider to take the pointer
@@ -3714,6 +3715,12 @@ const TABLET_TAB_BOLD: f32 = 1.1 / 2.5;
 /// two behind 368-439 and 441-512 px, lines at 440 and 513).
 pub(crate) const TABLET_ICON_TAB: f32 = 72.0 / 2.5;
 
+/// The width of the second line the tablet app draws down an open dock's left beside the right strip
+/// (one device pixel, measured), or 0.
+fn dock_line(ui: &Ui, side: Side, col: &Column) -> f32 {
+    if side == Side::Right && ui.work.app && !col.collapsed && col.pinned_strip { layout::DEVICE_LINE } else { 0.0 }
+}
+
 /// A booth's tab row; returns the room left for its palette.
 #[allow(clippy::too_many_arguments)]
 fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Booth, r: R, th: &Theme) -> R {
@@ -3723,6 +3730,13 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     // the tabs behind stopping at 259)
     let band = tab_band(ui);
     out.rect(R::new(row.x, row.bottom() - band, row.w, band), th.bar);
+    // the tablet app's open dock beside the right strip: its menu mark and tabs count from the pixel
+    // after its second line, as a column's do from its booth's first pixel (measured: the layer
+    // palette's mark 789-806 px and first tab from 824 with the line at 771, the tool group's 120-137
+    // and 155 with its booth from 103)
+    let cols = if side == Side::Left { &ui.work.left } else { &ui.work.right };
+    let lined = cols.get(usize::from(c)).map_or(0.0, |k| dock_line(ui, side, k));
+    let row = R::new(row.x + lined, row.y, row.w - lined, row.h);
     // measured at 150 %: the menu mark's middle 16 px in, the first tab's line 32 px in
     let px = 1.0 / 1.5;
     let menu = if ui.work.app {
