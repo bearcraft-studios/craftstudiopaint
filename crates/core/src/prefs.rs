@@ -136,6 +136,9 @@ pub struct Prefs {
     /// The tablet app's layer palette asks before Delete deletes (off once "Do not show again"
     /// is ticked in the question).
     pub ask_delete_layer: bool,
+    /// The command bar as changed in Command Bar Settings: its groups of buttons, each button by its
+    /// key, left to right (none: the bar as made).
+    pub command_bar: Option<Vec<Vec<String>>>,
 }
 
 impl Default for Prefs {
@@ -158,6 +161,7 @@ impl Default for Prefs {
             display_dpi: None,
             copy_naming: CopyNaming::Copy,
             ask_delete_layer: true,
+            command_bar: None,
         }
     }
 }
@@ -249,6 +253,7 @@ impl Prefs {
             "displayDpi": self.display_dpi,
             "copyNaming": copy_naming_index(self.copy_naming),
             "askDeleteLayer": self.ask_delete_layer,
+            "commandBar": self.command_bar,
         })
     }
 
@@ -308,6 +313,13 @@ impl Prefs {
         if let Some(i) = m.get("copyNaming").and_then(Value::as_u64).filter(|i| *i < COPY_NAMINGS.len() as u64) {
             p.copy_naming = copy_naming(i as usize);
         }
+        // the command bar's groups: lists of keys (anything else read as the bar as made)
+        if let Some(groups) = m.get("commandBar").and_then(Value::as_array) {
+            let keys = |g: &Value| -> Option<Vec<String>> {
+                g.as_array()?.iter().map(|k| k.as_str().map(str::to_owned)).collect()
+            };
+            p.command_bar = groups.iter().map(keys).collect();
+        }
         p
     }
 }
@@ -315,6 +327,21 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_bar_layout_is_kept_and_read_back_leniently() {
+        assert_eq!(Prefs::default().command_bar, None);
+        let p = Prefs {
+            command_bar: Some(vec![vec!["menu".into(), "touch".into()], vec!["undo".into()]]),
+            ..Prefs::default()
+        };
+        assert_eq!(Prefs::from_json(&p.to_json()), p);
+        assert_eq!(Prefs::from_json(&Prefs::default().to_json()).command_bar, None);
+        // something else there: the bar as made
+        assert_eq!(Prefs::from_json(&json!({ "commandBar": [["menu", 3]] })).command_bar, None);
+        assert_eq!(Prefs::from_json(&json!({ "commandBar": "menu" })).command_bar, None);
+        assert_eq!(Prefs::from_json(&json!({ "commandBar": [] })).command_bar, Some(Vec::new()));
+    }
 
     #[test]
     fn the_defaults_are_the_measured_ones() {
@@ -356,6 +383,7 @@ mod tests {
             copy_naming: CopyNaming::Number,
             display_dpi: Some(198.2),
             ask_delete_layer: false,
+            command_bar: Some(vec![vec!["undo".into(), "redo".into()]]),
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };

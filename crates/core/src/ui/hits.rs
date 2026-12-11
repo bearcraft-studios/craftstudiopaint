@@ -301,6 +301,14 @@ pub enum Action {
     NotYet,
     /// Command Bar Settings opened (the command bar's last button, the menus' line).
     BarSettings,
+    /// Command Bar Settings' Add: the chosen line's command put on the bar.
+    BarAdd,
+    /// Command Bar Settings' Delete: the bar's chosen button taken off.
+    BarDelete,
+    /// Command Bar Settings' Add Separator: a line after the bar's chosen button.
+    BarSeparator,
+    /// Command Bar Settings' Restore default layout: the bar as made.
+    BarRestore,
     /// Edit › Cut, Copy, Paste and Paste to shown position.
     Cut,
     Copy,
@@ -681,6 +689,9 @@ pub enum Hit {
     ColourSetRow(u8),
     /// A row of Command Bar Settings' tree, by its place among the rows shown.
     BarRow(u16),
+    /// A command bar button while Command Bar Settings shows (it chooses the button), by its group
+    /// and its place in it.
+    BarButton(u8, u8),
     /// The ≡ handle at a set's row's right: dragged, it moves the set along the list.
     ColourSetHandle(u8),
     ColourRing,

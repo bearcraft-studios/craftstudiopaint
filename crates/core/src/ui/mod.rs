@@ -2333,6 +2333,11 @@ impl Ui {
                     self.set_colour(e, Rgba::from_rgb_hex(c));
                 }
             }
+            Hit::BarButton(g, i) => {
+                if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() {
+                    b.button = Some((g, i));
+                }
+            }
             Hit::BarRow(i) => {
                 if let Some(Dialog::BarSettings(b)) = self.dialog.as_ref() {
                     let rows = bar_settings::shown(self, e, b);
@@ -3388,6 +3393,44 @@ impl Ui {
             Action::BarSettings => {
                 self.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings::default()));
                 self.scroll.insert(ScrollId::BarSettings, 0.0);
+            }
+            Action::BarDelete | Action::BarSeparator => {
+                let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() else { return };
+                let Some((g, i)) = b.button.take() else { return };
+                // the bar as shown, by its buttons' keys
+                let groups = build::command_groups(self.desktop, e.prefs().command_bar.as_deref());
+                let mut layout: Vec<Vec<String>> =
+                    groups.iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect();
+                let (g, i) = (usize::from(g), usize::from(i));
+                let changed = if a == Action::BarDelete {
+                    bar_settings::delete_button(&mut layout, g, i)
+                } else {
+                    bar_settings::separate_after(&mut layout, g, i)
+                };
+                if changed {
+                    e.set_prefs(crate::prefs::Prefs { command_bar: Some(layout), ..e.prefs().clone() });
+                    e.mark_settings_changed();
+                }
+            }
+            Action::BarAdd => {
+                let Some(Dialog::BarSettings(b)) = self.dialog.as_ref() else { return };
+                let Some(key) = bar_settings::adding(self, e, b) else { return };
+                let at = b.button.map(|(g, i)| (usize::from(g), usize::from(i)));
+                let groups = build::command_groups(self.desktop, e.prefs().command_bar.as_deref());
+                let mut layout: Vec<Vec<String>> =
+                    groups.iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect();
+                bar_settings::add_button(&mut layout, key, at);
+                e.set_prefs(crate::prefs::Prefs { command_bar: Some(layout), ..e.prefs().clone() });
+                e.mark_settings_changed();
+            }
+            Action::BarRestore => {
+                if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() {
+                    b.button = None;
+                }
+                if e.prefs().command_bar.is_some() {
+                    e.set_prefs(crate::prefs::Prefs { command_bar: None, ..e.prefs().clone() });
+                    e.mark_settings_changed();
+                }
             }
         }
     }

@@ -16,6 +16,7 @@ use super::{
 };
 use crate::commands::Command;
 use crate::editor::Editor;
+use crate::layers::LayerAction;
 use crate::touch::Touches;
 
 /// How wide `text` is at `size` in the interface's face, units.
@@ -314,6 +315,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 out.hit(ui.area, Hit::Block);
                 let r = d.rect_on(ui.area, ui.dialog_lift(), ui.work.app);
                 super::bar_settings::draw(&mut out, ui, e, r, b, th);
+                bar_picks(&mut out, ui, e, b.button, r, th);
             }
             _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }
@@ -1575,16 +1577,18 @@ fn font_list(out: &mut Out, ui: &mut Ui, p: &super::Popup, th: &Theme) {
 }
 
 /// One button of the command bar.
-#[derive(Clone, Copy)]
-struct CommandButton {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CommandButton {
+    /// Its name in the kept layout (`Prefs::command_bar`).
+    pub key: &'static str,
     icon: Icon,
     action: Action,
     /// A narrow button opening a list (the save button's).
     list: Option<u8>,
 }
 
-const fn button(icon: Icon, action: Action) -> CommandButton {
-    CommandButton { icon, action, list: None }
+const fn button(key: &'static str, icon: Icon, action: Action) -> CommandButton {
+    CommandButton { key, icon, action, list: None }
 }
 
 /// The command bar's groups, left to right (measured: the menu, touch gestures and the companion
@@ -1593,44 +1597,90 @@ const fn button(icon: Icon, action: Action) -> CommandButton {
 /// service lit, telling it isn't there yet).
 const COMMANDS: [&[CommandButton]; 8] = [
     &[
-        CommandButton { icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
-        button(Icon::Touch, Action::TouchGestures),
-        button(Icon::AppLaunch, Action::NotYet),
+        CommandButton { key: "menu", icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
+        button("touch", Icon::Touch, Action::TouchGestures),
+        button("companion", Icon::AppLaunch, Action::NotYet),
     ],
     &[
-        button(Icon::New, Action::New),
-        button(Icon::Open, Action::Open),
-        button(Icon::Save, Action::Save),
-        CommandButton { icon: Icon::ChevronDown, action: Action::Nothing, list: Some(SAVE_MENU) },
+        button("new", Icon::New, Action::New),
+        button("open", Icon::Open, Action::Open),
+        button("save", Icon::Save, Action::Save),
+        CommandButton { key: "saveList", icon: Icon::ChevronDown, action: Action::Nothing, list: Some(SAVE_MENU) },
     ],
-    &[button(Icon::Undo, Action::Cmd(Command::Undo)), button(Icon::Redo, Action::Cmd(Command::Redo))],
+    &[button("undo", Icon::Undo, Action::Cmd(Command::Undo)), button("redo", Icon::Redo, Action::Cmd(Command::Redo))],
     &[
-        button(Icon::Clear, Action::Clear),
-        button(Icon::ToolFill, Action::Fill),
-        button(Icon::ScaleRotate, Action::Transform(0)),
+        button("clear", Icon::Clear, Action::Clear),
+        button("fill", Icon::ToolFill, Action::Fill),
+        button("scaleRotate", Icon::ScaleRotate, Action::Transform(0)),
     ],
-    &[button(Icon::FlipHorizontal, Action::Cmd(Command::FlipHorizontal))],
-    &[button(Icon::Phone, Action::NotYet)],
-    &[button(Icon::Support, Action::NotYet)],
-    &[button(Icon::BarSettings, Action::BarSettings)],
+    &[button("flipHorizontal", Icon::FlipHorizontal, Action::Cmd(Command::FlipHorizontal))],
+    &[button("phone", Icon::Phone, Action::NotYet)],
+    &[button("support", Icon::Support, Action::NotYet)],
+    &[button("barSettings", Icon::BarSettings, Action::BarSettings)],
 ];
 
 /// The tablet app's first group: the menu, Hide all palettes, touch gestures and the companion app
 /// (measured).
 const TABLET_FIRST: &[CommandButton] = &[
-    CommandButton { icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
-    button(Icon::HidePalettes, Action::HidePalettes),
-    button(Icon::Touch, Action::TouchGestures),
-    button(Icon::AppLaunch, Action::NotYet),
+    CommandButton { key: "menu", icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
+    button("hidePalettes", Icon::HidePalettes, Action::HidePalettes),
+    button("touch", Icon::Touch, Action::TouchGestures),
+    button("companion", Icon::AppLaunch, Action::NotYet),
 ];
 
-/// The command bar's groups in this app.
-fn command_groups(desktop: bool) -> [&'static [CommandButton]; 8] {
-    let mut groups = COMMANDS;
+/// The commands Command Bar Settings' Add puts on the bar besides the bar's own (those our icons draw
+/// so far), each with its key, its picture and its menu line's action.
+const ADDABLE: &[CommandButton] = &[
+    button("zoomIn", Icon::ZoomIn, Action::Cmd(Command::ZoomIn)),
+    button("zoomOut", Icon::ZoomOut, Action::Cmd(Command::ZoomOut)),
+    button("actualSize", Icon::ActualSize, Action::Cmd(Command::ActualSize)),
+    button("fit", Icon::Fit, Action::Cmd(Command::Fit)),
+    button("rotateLeft", Icon::RotateLeft, Action::Cmd(Command::RotateLeft)),
+    button("rotateRight", Icon::RotateRight, Action::Cmd(Command::RotateRight)),
+    button("resetRotation", Icon::ResetRotation, Action::Cmd(Command::ResetRotation)),
+    button("flipVertical", Icon::FlipVertical, Action::FlipVertical),
+    button("deselect", Icon::Deselect, Action::Deselect),
+    button("invertSelection", Icon::Invert, Action::InvertSelection),
+    button("expandSelection", Icon::Expand, Action::ExpandSelection),
+    button("shrinkSelection", Icon::Shrink, Action::ShrinkSelection),
+    button("crop", Icon::Crop, Action::CropToSelection),
+    button("newRasterLayer", Icon::NewRaster, Action::Layer(LayerAction::NewLayer)),
+    button("duplicateLayer", Icon::Duplicate, Action::Layer(LayerAction::Duplicate)),
+    button("deleteLayer", Icon::Delete, Action::Layer(LayerAction::Delete)),
+    button("mergeDown", Icon::MergeDown, Action::Layer(LayerAction::MergeDown)),
+];
+
+/// Every button the bar can hold: its own, then the ones Add puts on it.
+fn every_button() -> impl Iterator<Item = &'static CommandButton> {
+    TABLET_FIRST.iter().chain(COMMANDS.iter().flat_map(|g| g.iter())).chain(ADDABLE.iter())
+}
+
+/// The key of the button that runs `action` (a menu line's), for Command Bar Settings' Add.
+pub(crate) fn button_key(action: Action) -> Option<&'static str> {
+    every_button().find(|b| b.list.is_none() && b.action == action).map(|b| b.key)
+}
+
+/// The command bar's groups as made in this app (its default layout).
+fn default_groups(desktop: bool) -> Vec<Vec<CommandButton>> {
+    let mut groups: Vec<Vec<CommandButton>> = COMMANDS.iter().map(|g| g.to_vec()).collect();
     if !desktop && let Some(first) = groups.first_mut() {
-        *first = TABLET_FIRST;
+        *first = TABLET_FIRST.to_vec();
     }
     groups
+}
+
+/// The command bar's default layout by its buttons' keys.
+#[cfg(test)]
+pub(crate) fn default_bar(desktop: bool) -> Vec<Vec<String>> {
+    default_groups(desktop).iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect()
+}
+
+/// The command bar's groups in this app: the kept `layout` (each button by its key; unknown keys and
+/// emptied groups left out), or the default layout.
+pub(crate) fn command_groups(desktop: bool, layout: Option<&[Vec<String>]>) -> Vec<Vec<CommandButton>> {
+    let Some(layout) = layout else { return default_groups(desktop) };
+    let known = |key: &str| every_button().find(|b| b.key == key).copied();
+    layout.iter().map(|g| g.iter().filter_map(|k| known(k)).collect::<Vec<_>>()).filter(|g| !g.is_empty()).collect()
 }
 
 /// The command bar laid out: each shown button's group, place in it and rectangle, the separators'
@@ -1662,9 +1712,9 @@ fn command_width(b: &CommandButton, m: &layout::Metrics, button: f32) -> f32 {
 /// staying without the rest (with the layer palette open: New and Open of the file group), the
 /// separator after the last whole group shown while it clears the chevron; the desktop's bar keeps
 /// its buttons and clips them).
-pub(crate) fn command_layout(ui: &Ui, bar: R) -> CommandLayout {
+pub(crate) fn command_layout(ui: &Ui, kept: Option<&[Vec<String>]>, bar: R) -> CommandLayout {
     let m = ui.work.metrics();
-    let groups = command_groups(ui.desktop);
+    let groups = command_groups(ui.desktop, kept);
     let span = |button: f32, n: usize| {
         groups.iter().take(n).map(|g| g.iter().map(|b| command_width(b, &m, button)).sum::<f32>()).sum::<f32>()
             + n.saturating_sub(1) as f32 * m.command_gap
@@ -1738,6 +1788,13 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 Action::Cmd(Command::Undo) => e.can_undo(),
                 Action::Cmd(Command::Redo) => e.can_redo(),
                 Action::Clear | Action::Fill | Action::Transform(0) => paintable,
+                // the added ones as their menu lines
+                Action::Deselect | Action::ExpandSelection | Action::ShrinkSelection | Action::CropToSelection => {
+                    e.selection().is_some()
+                }
+                Action::Layer(LayerAction::Delete) => e.can_delete_layer(),
+                Action::Layer(LayerAction::MergeDown) => e.can_merge_down(),
+                Action::Layer(LayerAction::Duplicate) => e.document().layer(e.layer()).is_some(),
                 // measured: greyed while the document has nothing to save
                 Action::Save => ui.unsaved(e),
                 Action::Nothing => false,
@@ -1765,8 +1822,9 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     out.rect(R::new(bar.x, bar.y, bar.w, 1.0 / 1.5), th.splitter);
     out.hit(bar, Hit::Block);
     out.clip(bar);
-    let groups = command_groups(ui.desktop);
-    let l = command_layout(ui, bar);
+    let kept = e.prefs().command_bar.as_deref();
+    let groups = command_groups(ui.desktop, kept);
+    let l = command_layout(ui, kept, bar);
     for x in &l.separators {
         out.vline(*x, bar.y + 1.0, bar.bottom(), th.separator);
     }
@@ -1788,18 +1846,42 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     out.unclip();
 }
 
+/// While Command Bar Settings shows (in `dialog`), the bar's buttons shown choose themselves for its
+/// Delete and Add Separator, the one `chosen` framed in the chosen colour (ours); the presses stop at
+/// the dialog's top.
+fn bar_picks(out: &mut Out, ui: &Ui, e: &Editor, chosen: Option<(u8, u8)>, dialog: R, th: &Theme) {
+    let bar = ui.layout_frame().command_bar;
+    if bar.h <= 0.0 {
+        return;
+    }
+    let l = command_layout(ui, e.prefs().command_bar.as_deref(), bar);
+    let line = if ui.work.app { 2.0 * layout::DEVICE_LINE } else { 2.0 / 1.5 };
+    for &(g, i, r) in &l.buttons {
+        let (Ok(g), Ok(i)) = (u8::try_from(g), u8::try_from(i)) else { continue };
+        if chosen == Some((g, i)) {
+            out.outline(r.inset(line / 2.0), th.chosen, line, 0.0);
+        }
+        let over = r.x < dialog.right() && dialog.x < r.right() && dialog.y < r.bottom();
+        let bottom = if over { r.bottom().min(dialog.y) } else { r.bottom() };
+        if bottom > r.y {
+            out.hit(R::new(r.x, r.y, r.w, bottom - r.y), Hit::BarButton(g, i));
+        }
+    }
+}
+
 /// The command bar's groups that didn't fit, stacked in a column under its chevron (measured: from
 /// the chevron's left edge, down from the bar's foot, a 28 unit button each, a 20 unit line between
 /// groups, a two-line rim and a soft shadow).
 fn command_overflow(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, anchor: R, th: &Theme) {
     let f = ui.layout_frame();
-    let l = command_layout(ui, f.command_bar);
-    let groups = command_groups(ui.desktop);
+    let kept = e.prefs().command_bar.as_deref();
+    let l = command_layout(ui, kept, f.command_bar);
+    let groups = command_groups(ui.desktop, kept);
     let rest: Vec<&[CommandButton]> = groups
         .iter()
         .enumerate()
         .skip(l.hidden)
-        .map(|(g, group)| if g == l.hidden { group.get(l.cut..).unwrap_or(&[]) } else { *group })
+        .map(|(g, group)| if g == l.hidden { group.get(l.cut..).unwrap_or(&[]) } else { group.as_slice() })
         .collect();
     let n = rest.iter().map(|g| g.len()).sum::<usize>();
     if n == 0 {

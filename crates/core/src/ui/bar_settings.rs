@@ -1,7 +1,9 @@
 //! Command Bar Settings (the command bar's last button, and the menus' "Command Bar Settings..."):
 //! which commands the list shows, the tree of the menus' lines, Close, the buttons that change the
-//! bar, Restore default layout and a note at the foot. The bar takes no new buttons yet, so the
-//! buttons that would change it stay greyed.
+//! bar, Restore default layout and a note at the foot. While it shows, a press on a bar button
+//! chooses it: Delete takes it off and Add Separator puts a line after it; Restore default layout
+//! puts the bar back as made; the bar as changed is kept in the preferences. Adding commands, their
+//! settings and groups are not built yet (those buttons stay greyed).
 //!
 //! Measured on the tablet app in landscape (2.5 px a unit, from the dialog's top left): 1226 x 1323
 //! px, centred under the status bar on whole pixels; the frame and title bar as the tablet's other
@@ -92,6 +94,67 @@ pub struct BarSettings {
     pub source: usize,
     pub open: Vec<Vec<u16>>,
     pub chosen: Option<Vec<u16>>,
+    /// The bar's button chosen (pressed on the bar while the dialog shows): its group and its place.
+    pub button: Option<(u8, u8)>,
+}
+
+/// The key of the button Add would put on the bar: the chosen line's command, when our pictures draw
+/// it and the bar doesn't hold it yet.
+pub(crate) fn adding(ui: &Ui, e: &Editor, d: &BarSettings) -> Option<&'static str> {
+    let path = d.chosen.as_ref()?;
+    let tree = tree(ui, e, d.source);
+    let mut items: &[Item] = &tree;
+    let mut found = None;
+    for &k in path {
+        let it = items.iter().filter(|it| kept(it)).nth(usize::from(k))?;
+        items = &it.sub;
+        found = Some(it);
+    }
+    let key = super::build::button_key(found?.action?)?;
+    let groups = super::build::command_groups(ui.desktop, e.prefs().command_bar.as_deref());
+    (!groups.iter().flatten().any(|b| b.key == key)).then_some(key)
+}
+
+/// The bar's `layout` with `key` added after group `g`'s button `i` (`at`), else at the end of its
+/// last group (a group of its own on an empty bar).
+pub fn add_button(layout: &mut Vec<Vec<String>>, key: &str, at: Option<(usize, usize)>) {
+    match at.filter(|(g, i)| layout.get(*g).is_some_and(|group| *i < group.len())) {
+        Some((g, i)) => {
+            if let Some(group) = layout.get_mut(g) {
+                group.insert(i + 1, key.to_owned());
+            }
+        }
+        None => match layout.last_mut() {
+            Some(last) => last.push(key.to_owned()),
+            None => layout.push(vec![key.to_owned()]),
+        },
+    }
+}
+
+/// The bar's `layout` (groups of keys) without group `g`'s button `i`, a group left empty dropped;
+/// whether it changed.
+pub fn delete_button(layout: &mut Vec<Vec<String>>, g: usize, i: usize) -> bool {
+    let Some(group) = layout.get_mut(g) else { return false };
+    if i >= group.len() {
+        return false;
+    }
+    group.remove(i);
+    if group.is_empty() {
+        layout.remove(g);
+    }
+    true
+}
+
+/// The bar's `layout` with a line after group `g`'s button `i` (the group split there); nothing
+/// after a group's last button (a line stands there already); whether it changed.
+pub fn separate_after(layout: &mut Vec<Vec<String>>, g: usize, i: usize) -> bool {
+    let Some(group) = layout.get_mut(g) else { return false };
+    if i + 1 >= group.len() {
+        return false;
+    }
+    let rest = group.split_off(i + 1);
+    layout.insert(g + 1, rest);
+    true
 }
 
 /// One row of the tree as shown.
@@ -268,18 +331,33 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
         out.hit(box_, Hit::BarRow(u16::try_from(i).unwrap_or(u16::MAX)));
     }
     out.unclip();
-    // the buttons that change the bar: greyed while it takes no new buttons; Restore default
-    // layout lit (the bar stands as it was made)
-    for (k, label) in ["Add", "Settings", "Delete", "Add Separator", "Insert into group"].iter().enumerate() {
+    // the buttons that change the bar: Add lit with a line chosen whose command our pictures draw and
+    // the bar lacks; Delete and Add Separator lit with a bar button chosen (Add Separator not after a
+    // group's last); the rest greyed (not built); Restore default layout lit (measured lit with the bar
+    // as made)
+    let groups = super::build::command_groups(ui.desktop, e.prefs().command_bar.as_deref());
+    let adds = adding(ui, e, d).is_some();
+    let chosen = d.button.filter(|(g, i)| groups.get(usize::from(*g)).is_some_and(|g| usize::from(*i) < g.len()));
+    let splits = chosen.is_some_and(|(g, i)| groups.get(usize::from(g)).is_some_and(|g| usize::from(i) + 1 < g.len()));
+    let looks = [
+        (Some(Action::BarAdd), adds),
+        (None, false),
+        (Some(Action::BarDelete), chosen.is_some()),
+        (Some(Action::BarSeparator), splits),
+        (None, false),
+    ];
+    let labels = ["Add", "Settings", "Delete", "Add Separator", "Insert into group"];
+    for (k, (label, (action, lit))) in labels.iter().zip(looks).enumerate() {
         let b = at(788.0, 210.0 + 75.0 * k as f32, 400.0, 63.0);
-        button(out, b, label, Look::Greyed, None, ts, (l, inner), th);
+        let (look, action) = if lit { (Look::Lit, action) } else { (Look::Greyed, None) };
+        button(out, b, label, look, action, ts, (l, inner), th);
     }
     button(
         out,
         at(788.0, 635.0, 400.0, 63.0),
         "Restore default layout",
         Look::Lit,
-        Some(Action::Nothing),
+        Some(Action::BarRestore),
         ts,
         (l, inner),
         th,

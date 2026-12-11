@@ -5789,7 +5789,7 @@ fn the_tablet_command_bar_narrows_its_buttons_then_drops_the_groups_that_do_not_
     let tablet = Ui::new(LayoutKind::Tablet, false);
     let bar = |w: f32| R::new(0.0, 0.0, w, layout::COMMAND_BAR);
     // measured in landscape (890 units): every button 42 wide, the separators at the gaps' middles
-    let l = build::command_layout(&tablet, bar(890.0));
+    let l = build::command_layout(&tablet, None, bar(890.0));
     assert_eq!((l.overflow, l.hidden, l.buttons.len()), (None, 8, 17));
     for (s, at) in l.separators.iter().zip([172.0, 326.0, 418.0, 552.0, 602.0, 652.0, 702.0]) {
         assert!((s + 0.5 - at).abs() < 1e-3, "{s} {at}");
@@ -5800,22 +5800,22 @@ fn the_tablet_command_bar_narrows_its_buttons_then_drops_the_groups_that_do_not_
     assert!(l.buttons.iter().all(|b| b.2.w == 42.0 || b.2.w == 20.0));
     // measured in portrait (505.6): 28 wide, the groups through the phone's, a separator after it,
     // the chevron 24 wide at the bar's right end
-    let l = build::command_layout(&tablet, bar(505.6));
+    let l = build::command_layout(&tablet, None, bar(505.6));
     assert_eq!(l.hidden, 6);
     assert_eq!(l.overflow, Some(R::new(505.6 - 24.0, 0.0, 24.0, layout::COMMAND_BAR)));
     assert!(l.buttons.iter().all(|b| b.2.w == 28.0 || b.2.w == 20.0));
     assert_eq!(l.buttons.last().map(|b| b.2.right()), Some(452.0));
     assert_eq!(l.separators.len(), 6);
     // measured with the edge keyboard open (441.6): through flip, no separator before the chevron
-    let l = build::command_layout(&tablet, bar(441.6));
+    let l = build::command_layout(&tablet, None, bar(441.6));
     assert_eq!((l.hidden, l.separators.len()), (5, 4));
     // all at 28 when they fit so
-    let l = build::command_layout(&tablet, bar(600.0));
+    let l = build::command_layout(&tablet, None, bar(600.0));
     assert_eq!((l.overflow, l.hidden), (None, 8));
     assert_eq!(l.buttons.first().map(|b| b.2.w), Some(28.0));
     // the desktop keeps its buttons and its own first group
     let desktop = Ui::new(LayoutKind::Tablet, true);
-    let l = build::command_layout(&desktop, bar(505.6));
+    let l = build::command_layout(&desktop, None, bar(505.6));
     assert_eq!((l.overflow, l.hidden), (None, 8));
     assert_eq!(l.buttons.iter().filter(|b| b.0 == 0).count(), 3);
     assert_eq!(l.buttons.first().map(|b| b.2.w), Some(desktop.work.metrics().command_button));
@@ -7927,7 +7927,7 @@ fn the_tablet_command_bar_drops_single_buttons_with_the_layer_palette_open() {
     r.ui.work.right[0].collapsed = false;
     let bar = r.ui.layout_frame().command_bar;
     assert!((bar.x * 2.5 - 225.0).abs() < 1e-3 && (bar.right() * 2.5 - 770.0).abs() < 1e-3, "{bar:?}");
-    let l = build::command_layout(&r.ui, bar);
+    let l = build::command_layout(&r.ui, None, bar);
     assert_eq!((l.hidden, l.cut, l.buttons.len(), l.separators.len()), (1, 2, 6, 1));
     assert!(l.overflow.is_some());
     assert!(r.find(Hit::Act(Action::New)).is_some() && r.find(Hit::Act(Action::Open)).is_some());
@@ -9738,4 +9738,144 @@ fn the_menus_command_bar_settings_line_opens_it_on_both_apps() {
     assert!(d.find(Hit::BarRow(9)).is_some());
     let r = d.ui.dialog.as_ref().map(|x| x.rect_on(d.ui.area, d.ui.dialog_lift(), false)).unwrap_or_default();
     assert!((r.w - 490.4).abs() < 1e-3 && (r.h - 529.2).abs() < 1e-3, "{r:?}");
+}
+
+#[test]
+fn command_bar_settings_takes_a_bar_button_off_puts_a_line_after_one_and_restores_the_bar() {
+    // while Command Bar Settings shows, a press on a bar button chooses it (it doesn't run): Delete
+    // and Add Separator light; Delete takes it off, Add Separator splits its group after it (not
+    // after a group's last); Restore default layout puts the bar back as made; the bar as changed is
+    // kept in the preferences and read back
+    let mut r = Rig::tablet(1024.0, 600.8);
+    let bar = r.ui.layout_frame().command_bar;
+    let shown = |r: &Rig| build::command_layout(&r.ui, r.e.prefs().command_bar.as_deref(), bar);
+    let before = shown(&r);
+    assert_eq!((before.buttons.len(), before.separators.len(), before.overflow), (17, 7, None));
+    r.click(Hit::Act(Action::BarSettings));
+    assert!(r.find(Hit::Act(Action::BarDelete)).is_none() && r.find(Hit::Act(Action::BarSeparator)).is_none());
+    // the file group's New: chosen, not run
+    let new = before.buttons.iter().position(|b| b.0 == 1 && b.1 == 0).expect("New");
+    r.click(Hit::BarButton(1, 0));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.button == Some((1, 0))), "{:?}", r.ui.dialog);
+    assert!(r.find(Hit::Act(Action::BarDelete)).is_some() && r.find(Hit::Act(Action::BarSeparator)).is_some());
+    // Delete: one button fewer, the rest of its group kept, kept in the preferences
+    r.click(Hit::Act(Action::BarDelete));
+    let after = shown(&r);
+    assert_eq!((after.buttons.len(), after.separators.len()), (16, 7));
+    assert_eq!(after.buttons[new].0, 1);
+    let kept = r.e.prefs().command_bar.clone().expect("kept");
+    assert_eq!(kept[1], ["open", "save", "saveList"]);
+    assert_eq!(crate::prefs::Prefs::from_json(&r.e.prefs().to_json()).command_bar, Some(kept));
+    assert!(r.find(Hit::Act(Action::BarDelete)).is_none(), "nothing chosen after Delete");
+    // Add Separator after Undo (undo | redo), not after Redo (its group's last)
+    r.click(Hit::BarButton(2, 1));
+    assert!(r.find(Hit::Act(Action::BarSeparator)).is_none() && r.find(Hit::Act(Action::BarDelete)).is_some());
+    r.click(Hit::BarButton(2, 0));
+    r.click(Hit::Act(Action::BarSeparator));
+    let split = shown(&r);
+    assert_eq!((split.buttons.len(), split.separators.len()), (16, 8));
+    assert_eq!(
+        r.e.prefs().command_bar.as_ref().map(|k| k[2..4].to_vec()),
+        Some(vec![vec!["undo".to_owned()], vec!["redo".to_owned()]])
+    );
+    // a whole group taken off drops its line
+    r.click(Hit::BarButton(2, 0));
+    r.click(Hit::Act(Action::BarDelete));
+    assert_eq!(shown(&r).separators.len(), 7);
+    // Restore default layout: the bar as made
+    r.click(Hit::Act(Action::BarRestore));
+    assert_eq!(r.e.prefs().command_bar, None);
+    assert_eq!(shown(&r), before);
+    // the presses on the bar stop at the dialog's top
+    r.frame();
+    let d = r.ui.dialog.as_ref().map(|x| x.rect_on(r.ui.area, r.ui.dialog_lift(), true)).expect("open");
+    let picks: Vec<R> = r.ui.hits.iter().filter(|(_, h)| matches!(h, Hit::BarButton(..))).map(|(q, _)| *q).collect();
+    assert_eq!(picks.len(), 17);
+    assert!(picks.iter().all(|q| q.bottom() <= d.y + 1e-3 || q.right() <= d.x || q.x >= d.right()), "{picks:?} {d:?}");
+    // closed, the bar's buttons run again
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.find(Hit::BarButton(1, 0)).is_none() && r.find(Hit::Act(Action::New)).is_some());
+}
+
+#[test]
+fn the_bars_layout_helpers_take_buttons_off_and_split_groups() {
+    let mut l: Vec<Vec<String>> = vec![vec!["a".into(), "b".into(), "c".into()], vec!["d".into()]];
+    assert!(!bar_settings::separate_after(&mut l, 0, 2) && !bar_settings::separate_after(&mut l, 5, 0));
+    assert!(bar_settings::separate_after(&mut l, 0, 0));
+    assert_eq!(l, [vec!["a"], vec!["b", "c"], vec!["d"]]);
+    assert!(bar_settings::delete_button(&mut l, 2, 0));
+    assert_eq!(l, [vec!["a"], vec!["b", "c"]]);
+    assert!(!bar_settings::delete_button(&mut l, 1, 2) && !bar_settings::delete_button(&mut l, 4, 0));
+    // the kept keys read back as the bar's buttons; unknown ones and emptied groups left out
+    let kept =
+        vec![vec!["undo".to_owned(), "nonsense".to_owned()], vec!["nonsense".to_owned()], vec!["redo".to_owned()]];
+    let groups = build::command_groups(false, Some(&kept));
+    assert_eq!(
+        groups.iter().map(|g| g.iter().map(|b| b.key).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        [vec!["undo"], vec!["redo"]]
+    );
+    assert_eq!(build::command_groups(false, None).len(), 8);
+    assert_eq!(build::default_bar(false)[0], ["menu", "hidePalettes", "touch", "companion"]);
+    assert_eq!(build::default_bar(true)[0], ["menu", "touch", "companion"]);
+}
+
+#[test]
+fn command_bar_settings_adds_a_chosen_menu_command_our_pictures_draw() {
+    // Add lights with a tree line chosen whose command our pictures draw and the bar lacks; it puts the
+    // button after the bar's chosen one (else at the bar's end); kept in the preferences; once on the
+    // bar, Add greys for it; a line without a picture of ours keeps Add greyed
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.click(Hit::Act(Action::BarSettings));
+    let rows = |r: &Rig| match r.ui.dialog.as_ref() {
+        Some(Dialog::BarSettings(b)) => bar_settings::shown(&r.ui, &r.e, b),
+        d => panic!("{d:?}"),
+    };
+    let at = |r: &Rig, label: &str| rows(r).iter().position(|w| w.label == label).unwrap_or_else(|| panic!("{label}"));
+    let choose = |r: &mut Rig, row: usize| {
+        let path = rows(r)[row].path.clone();
+        if let Some(Dialog::BarSettings(b)) = r.ui.dialog.as_mut() {
+            b.chosen = Some(path);
+        }
+    };
+    assert!(r.find(Hit::Act(Action::BarAdd)).is_none());
+    let view = at(&r, "View");
+    r.click(Hit::BarRow(u16::try_from(view).unwrap_or_default()));
+    let zoom = at(&r, "Zoom In");
+    choose(&mut r, zoom);
+    assert!(r.find(Hit::Act(Action::BarAdd)).is_some());
+    r.click(Hit::BarButton(2, 0));
+    r.click(Hit::Act(Action::BarAdd));
+    let kept = r.e.prefs().command_bar.clone().expect("kept");
+    assert_eq!(kept[2], ["undo", "zoomIn", "redo"]);
+    assert_eq!(crate::prefs::Prefs::from_json(&r.e.prefs().to_json()).command_bar, Some(kept.clone()));
+    assert!(r.find(Hit::Act(Action::BarAdd)).is_none(), "already on the bar");
+    // a line our pictures don't draw yet: Add greyed
+    let file = at(&r, "File");
+    r.click(Hit::BarRow(u16::try_from(file).unwrap_or_default()));
+    let save_as = at(&r, "Save as");
+    choose(&mut r, save_as);
+    assert!(r.find(Hit::Act(Action::BarAdd)).is_none());
+    // closed: the new button runs its command
+    r.click(Hit::Act(Action::DialogCancel));
+    let groups = build::command_groups(false, r.e.prefs().command_bar.as_deref());
+    assert_eq!(groups[2].iter().map(|b| b.key).collect::<Vec<_>>(), ["undo", "zoomIn", "redo"]);
+    let before = r.e.zoom();
+    r.click(Hit::Act(Action::Cmd(Command::ZoomIn)));
+    assert!(r.e.zoom() > before, "{before} {}", r.e.zoom());
+}
+
+#[test]
+fn the_bars_add_helper_puts_a_button_after_the_chosen_one_or_at_the_end() {
+    let mut l: Vec<Vec<String>> = vec![vec!["a".into(), "b".into()], vec!["c".into()]];
+    bar_settings::add_button(&mut l, "x", Some((0, 0)));
+    bar_settings::add_button(&mut l, "y", None);
+    bar_settings::add_button(&mut l, "z", Some((9, 0)));
+    assert_eq!(l, [vec!["a", "x", "b"], vec!["c", "y", "z"]]);
+    let mut empty: Vec<Vec<String>> = Vec::new();
+    bar_settings::add_button(&mut empty, "a", None);
+    assert_eq!(empty, [vec!["a"]]);
+    assert_eq!(build::button_key(Action::Cmd(Command::ZoomIn)), Some("zoomIn"));
+    assert_eq!(build::button_key(Action::Cmd(Command::Undo)), Some("undo"));
+    assert_eq!(build::button_key(Action::Save), Some("save"));
+    assert_eq!(build::button_key(Action::Nothing), None);
 }
