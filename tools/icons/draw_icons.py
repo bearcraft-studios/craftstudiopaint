@@ -1312,7 +1312,10 @@ def download_tray():
 
 
 def select_check():
-    return frame(4, 4, 20, 20) + [cap((8, 12.5), (11, 15.5), 0.9), cap((11, 15.5), (16.5, 9), 0.9)]
+    # a ticked box with a solid one stacked behind it, down to the right, cut away a unit round the
+    # front box (the tablet's measures: the front box 28 px of a 35 px picture, the gap 2 px)
+    return ([box(8.4, 8.4, 21.3, 21.3, 2.5)] + cut([box(2.2, 2.2, 18.7, 18.7, 1.8)]) + frame(4, 4, 16.9, 16.9)
+            + [cap((7.2, 10.8), (9.6, 13.3), 0.9), cap((9.6, 13.3), (14.1, 8.0), 0.9)])
 
 
 def colour_add():

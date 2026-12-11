@@ -9224,6 +9224,48 @@ fn tablet_tool_foot(shapes: &[Shape]) -> Vec<(super::icons::Icon, u32, R)> {
 }
 
 #[test]
+fn the_tool_group_foots_select_picture_has_a_solid_box_stacked_behind_as_measured() {
+    // measured on the tablet (`csp-android-caps\1016`, the reference with Select with checkbox on and
+    // its foot greyed, 2.5 px a unit, the foot from 1350 px as ours): the select picture a ticked
+    // rounded box, 28 px of ink from 120 x 1362, with a solid box stacked behind it down to the right
+    // to 154 x 1396, cut away about 2 px round the front box; ours was one ticked square over the
+    // whole 35 px. Our drawing of that idea (tools/icons/draw_icons.py), probed on its raster.
+    use super::icons::{Icon, ink_box, mask};
+    let n = 96usize;
+    let m = mask(Icon::SelectCheck, n as u32);
+    let at = |gx: f32, gy: f32| m[(gy / 24.0 * n as f32) as usize * n + (gx / 24.0 * n as f32) as usize];
+    for (gx, gy, inked, what) in [
+        (11.0, 4.0, true, "the front box's top line"),
+        (4.0, 11.0, true, "the front box's left line"),
+        (6.0, 6.0, false, "the front box's hollow"),
+        (18.3, 12.0, false, "the gap at the front box's right"),
+        (12.0, 18.3, false, "the gap under the front box"),
+        (17.9, 17.9, false, "the gap at its corner"),
+        (20.0, 14.0, true, "the back box at the right"),
+        (14.0, 20.0, true, "the back box under"),
+        (20.0, 20.0, true, "the back box's corner"),
+        (5.0, 20.0, false, "nothing left of the back box"),
+    ] {
+        assert_eq!(at(gx, gy) > 128, inked, "{what} ({gx}, {gy}): {}", at(gx, gy));
+    }
+    // as the foot draws it: its ink 120-154 px across and 1362-1396 down, the front box 28 px of it
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+    let foot = tablet_tool_foot(&r.frame().shapes);
+    let (icon, _, g) = foot[0];
+    assert_eq!(icon, Icon::SelectCheck);
+    let [il, it, ir, ib] = ink_box(Icon::SelectCheck);
+    let x = |gx: f32| (g.x + gx * g.w / 24.0) * 2.5;
+    let y = |gy: f32| (g.y + gy * g.h / 24.0) * 2.5 + 98.0;
+    let (left, right, top, foot_y) = (x(il), x(ir), y(it), y(ib));
+    assert!((left - 120.0).abs() < 1.0 && (right - 155.0).abs() < 1.0, "across {left}-{right}");
+    assert!((top - 1362.0).abs() < 1.0 && (foot_y - 1397.0).abs() < 1.0, "down {top}-{foot_y}");
+    // (the front box's line 1.6 units, our style's, centred on its bounds 4 to 16.9)
+    let front = x(16.9 + 0.8) - left;
+    assert!((front - 28.0).abs() < 1.0, "the front box {front} px");
+}
+
+#[test]
 fn the_tablet_apps_tool_group_foot_greys_until_a_tool_is_chosen() {
     // measured on the tablet (the reference upright, 2.5 px a unit): from the start the foot's four
     // buttons (select with checkbox, add from downloads, copy, delete) greyed and taking no press,
