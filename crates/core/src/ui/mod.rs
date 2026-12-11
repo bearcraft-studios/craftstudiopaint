@@ -329,6 +329,8 @@ pub(crate) const SUB_MENU: u8 = 105;
 pub(crate) const HISTORY_MENU: u8 = 106;
 /// The colour set's menu (its tab row's menu mark).
 pub(crate) const COLOUR_SET_MENU: u8 = 107;
+/// The Intermediate Color palette's menu.
+pub(crate) const BLEND_MENU: u8 = 112;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 /// The tablet app's logo menu, at the menu bar's left.
@@ -443,6 +445,10 @@ pub struct Ui {
     pub(crate) slider_cmyk: Option<(u32, [f32; 4])>,
     /// The colour wheel shows its triangle of hue, lightness and saturation (else its square).
     pub(crate) wheel_hls: bool,
+    /// The layer palette's thumbnails' size (its menu's Thumbnail size; Small at first, measured).
+    pub(crate) thumbs: layout::ThumbSize,
+    /// The Intermediate Color palette's grid as last drawn: its rows and columns.
+    pub(crate) blend_cells: (usize, usize),
     /// The window draws its own title bar and frame (the desktop on Windows), and is maximised.
     pub(crate) own_title_bar: bool,
     pub(crate) window_maximised: bool,
@@ -635,6 +641,8 @@ impl Ui {
             slider_order: SliderPage::FIRST,
             slider_cmyk: None,
             wheel_hls: false,
+            thumbs: layout::ThumbSize::Small,
+            blend_cells: (10, 10),
             own_title_bar: false,
             window_maximised: false,
             title_press: f64::NEG_INFINITY,
@@ -1161,7 +1169,27 @@ impl Ui {
     }
 
     /// Brings `palette` to the front of its booth, opening its column.
+    /// The Window menu's palette line (measured): a palette that shows is hidden, any other shown in
+    /// front (a hidden one back in its booth).
+    pub fn toggle_palette(&mut self, e: &mut Editor, palette: Palette) {
+        if self.work.shows(palette) {
+            self.hide_palette(e, palette);
+        } else {
+            self.show_palette(e, palette);
+        }
+    }
+
+    /// Hides `palette` (its tab leaves its booth; see [`layout::Workspace::hide`]).
+    pub fn hide_palette(&mut self, e: &mut Editor, palette: Palette) {
+        if self.work.hide(palette) {
+            self.sync_viewport(e);
+            self.bump();
+        }
+    }
+
     pub fn show_palette(&mut self, e: &mut Editor, palette: Palette) {
+        // a hidden palette's tab comes back first, in its place in its booth
+        self.work.restore(palette);
         if let Some((side, c, b, tab)) = self.work.find(palette)
             && let Some(col) = self.work.column_mut(side, c)
         {
@@ -1598,6 +1626,8 @@ impl Ui {
                             | Hit::ClearColour
                             | Hit::Swatch(_)
                             | Hit::HistorySwatch(_)
+                            | Hit::BlendCell(_)
+                            | Hit::BlendCorner(_)
                             | Hit::ColourRing
                             | Hit::ColourSquare
                             | Hit::TextHandle(_)
@@ -2380,6 +2410,31 @@ impl Ui {
                     self.set_colour(e, Rgba::from_rgb_hex(c));
                 }
             }
+            // measured: a tile of the Intermediate Color palette takes its colour (and is framed); a
+            // corner takes the colour in use, the grid following
+            Hit::BlendCell(i) => {
+                let (rows, cols) = self.blend_cells;
+                let i = usize::from(i);
+                let tiles = crate::colours::blend_tiles(e.colours().blend.corners, rows, cols);
+                if let Some(c) = tiles.get(i).copied() {
+                    e.edit_colours(|c, _| {
+                        c.blend.chosen = Some((i / cols.max(1), i % cols.max(1)));
+                        true
+                    });
+                    self.set_colour(e, Rgba::from_rgb_hex(c));
+                }
+            }
+            Hit::BlendCorner(k) => {
+                e.edit_colours(|c, main| match c.blend.corners.get_mut(usize::from(k)) {
+                    Some(corner) => {
+                        let was = *corner;
+                        *corner = main.clamped().rgb_hex();
+                        was != *corner
+                    }
+                    None => false,
+                });
+                self.bump();
+            }
             Hit::BarButton(g, i) => {
                 if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() {
                     b.button = Some((g, i));
@@ -2642,6 +2697,27 @@ impl Ui {
             }
             Action::BatchFolder => self.requests.push(UiRequest::ChooseFolder),
             Action::ShowPalette(p) => self.show_palette(e, p),
+            Action::TogglePalette(p) => self.toggle_palette(e, p),
+            Action::HidePalette(p) => self.hide_palette(e, p),
+            Action::BlendGrid(g) => {
+                e.edit_colours(|c, _| {
+                    let was = c.blend.grid;
+                    c.blend.grid = g;
+                    was != g
+                });
+            }
+            Action::BlendLines => {
+                e.edit_colours(|c, _| {
+                    c.blend.lines = !c.blend.lines;
+                    true
+                });
+            }
+            Action::ThumbSize(s) => {
+                if self.thumbs != s {
+                    self.thumbs = s;
+                    self.bump();
+                }
+            }
             Action::PreferencesPage(n) => {
                 if let Some(Dialog::Preferences { page, .. }) = self.dialog.as_mut() {
                     *page = n.min(dialog::PREFERENCE_PAGES.len() as u8 - 1);
@@ -4575,9 +4651,14 @@ impl Ui {
                 let tab = self.work.metrics().tab_row;
                 if let Some(c) = self.work.column_mut(side, col) {
                     let n = booth as usize;
+                    // the booth under the splitter: the next one shown (one with every palette hidden
+                    // takes no room)
+                    let next = (n + 1..c.booths.len())
+                        .find(|k| c.booths.get(*k).is_some_and(|b| !b.tabs.is_empty()))
+                        .unwrap_or(n + 1);
                     if let Some(h) = c.booths.get_mut(n).and_then(|b| b.height.as_mut()) {
                         *h = (*h + dy).max(tab * 2.0);
-                    } else if let Some(h) = c.booths.get_mut(n + 1).and_then(|b| b.height.as_mut()) {
+                    } else if let Some(h) = c.booths.get_mut(next).and_then(|b| b.height.as_mut()) {
                         *h = (*h - dy).max(tab * 2.0);
                     }
                 }

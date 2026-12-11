@@ -9634,12 +9634,12 @@ fn the_tool_group_palettes_menu_has_the_measured_lines_and_view_submenu() {
         ("Select with checkbox", Action::SubToolChecks),
         ("Show Tool Settings palette", Action::ShowPalette(Palette::ToolSettings)),
         ("Show Brush Size palette", Action::ShowPalette(Palette::BrushSize)),
+        ("Hide Tool Group palette", Action::HidePalette(Palette::ToolGroup)),
     ] {
         let it = line(label);
         assert!(it.enabled && it.action == Some(action), "{label}");
     }
-    for greyed in ["Rename tool group...", "Lock", "Modifier Key Settings...", "Add tool...", "Hide Tool Group palette"]
-    {
+    for greyed in ["Rename tool group...", "Lock", "Modifier Key Settings...", "Add tool..."] {
         assert!(!line(greyed).enabled, "{greyed}");
     }
     // the desktop's carry their key letters
@@ -11118,4 +11118,232 @@ fn the_bars_add_helper_puts_a_button_after_the_chosen_one_or_at_the_end() {
     assert_eq!(build::button_key(Action::Cmd(Command::Undo)), Some("undo"));
     assert_eq!(build::button_key(Action::Save), Some("save"));
     assert_eq!(build::button_key(Action::Nothing), None);
+}
+
+#[test]
+fn the_window_menus_palette_lines_hide_a_palette_that_shows_and_show_it_back_in_its_place() {
+    // measured (the Window menu at 150 %): a palette in front ticked; its line pressed, its tab leaves
+    // its booth (the Color Wheel's: the Color Slider alone in front, the booth's height kept); pressed
+    // again, it comes back before the Color Slider, in front; Intermediate Color, unticked at first,
+    // comes in as the colour set booth's third tab, in front, and goes again leaving the Color Set in
+    // front; the Tool palette hidden, its column goes and the tool group's stands at the window's edge
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let window = |r: &Rig, label: &str| {
+        menus::items(8, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui))
+            .into_iter()
+            .find(|i| i.label == label)
+            .unwrap_or_else(|| panic!("{label}"))
+    };
+    let wheel = window(&r, "Color Wheel");
+    assert!(wheel.enabled && wheel.checked && wheel.action == Some(Action::TogglePalette(Palette::ColourWheel)));
+    let booth = |r: &Rig, p: Palette| {
+        let (side, c, b) =
+            r.ui.work
+                .left
+                .iter()
+                .chain(&r.ui.work.right)
+                .enumerate()
+                .find_map(|(k, col)| {
+                    col.booths.iter().position(|bt| bt.all.contains(&p)).map(|b| {
+                        let left = r.ui.work.left.len();
+                        if k < left { (Side::Left, k as u8, b) } else { (Side::Right, (k - left) as u8, b) }
+                    })
+                })
+                .expect("a booth holds it");
+        r.ui.work.column(side, c).and_then(|col| col.booths.get(b)).cloned().expect("its booth")
+    };
+    let height = booth(&r, Palette::ColourWheel).height;
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::ColourWheel));
+    let b = booth(&r, Palette::ColourWheel);
+    assert_eq!((b.tabs.clone(), b.front, b.height), (vec![Palette::ColourSlider], 0, height));
+    assert!(!r.ui.work.shows(Palette::ColourWheel) && r.ui.work.shows(Palette::ColourSlider));
+    let wheel = window(&r, "Color Wheel");
+    assert!(wheel.enabled && !wheel.checked);
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::ColourWheel));
+    let b = booth(&r, Palette::ColourWheel);
+    assert_eq!((b.tabs, b.front), (vec![Palette::ColourWheel, Palette::ColourSlider], 0));
+    // Intermediate Color
+    let line = window(&r, "Intermediate Color(Z)");
+    assert!(line.enabled && !line.checked && r.ui.work.find(Palette::IntermediateColour).is_none());
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::IntermediateColour));
+    let b = booth(&r, Palette::IntermediateColour);
+    assert_eq!(
+        (b.tabs.clone(), b.front),
+        (vec![Palette::ColourSet, Palette::ColourHistory, Palette::IntermediateColour], 2)
+    );
+    assert!(window(&r, "Intermediate Color(Z)").checked);
+    assert!(r.frame().shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Intermediate Color")));
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::IntermediateColour));
+    let b = booth(&r, Palette::IntermediateColour);
+    assert_eq!((b.tabs, b.front), (vec![Palette::ColourSet, Palette::ColourHistory], 0));
+    // a palette behind another (Tool Settings behind Tool Group) is unticked: its line brings it forward
+    assert!(!window(&r, "Tool Settings(P)").checked);
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::ToolSettings));
+    assert!(r.ui.work.shows(Palette::ToolSettings) && booth(&r, Palette::ToolSettings).tabs.len() == 3);
+    // the Tool palette's column goes with its splitter, the canvas window widening by both
+    let (f, canvas) = (r.ui.layout_frame(), r.ui.canvas_rect());
+    let tool = f.left[0].0.w + f.left[0].1.w;
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::Tool));
+    let g = r.ui.layout_frame();
+    assert_eq!((g.left[0].0.w, g.left[0].1.w), (0.0, 0.0));
+    assert!(g.left[1].0.x.abs() < 1e-3, "the tool group's column at the window's edge: {:?}", g.left[1]);
+    assert!((r.ui.canvas_rect().w - canvas.w - tool).abs() < 1e-3);
+    r.frame();
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::Tool));
+    assert_eq!(r.ui.layout_frame(), f);
+    // a palette's own menu hides it too, and what is hidden is kept with the layout
+    r.ui.act(&mut r.e, &mut r.t, Action::HidePalette(Palette::ColourHistory));
+    let kept = crate::settings::workspace_json(&r.ui.work);
+    let mut fresh = Workspace::new(LayoutKind::Desktop);
+    crate::settings::apply_workspace(&mut fresh, &kept);
+    assert_eq!(booth(&r, Palette::ColourSet).tabs, vec![Palette::ColourSet]);
+    let fresh_booth = fresh.left.get(1).and_then(|c| c.booths.get(2)).cloned().expect("the colour set booth");
+    assert_eq!(fresh_booth.tabs, vec![Palette::ColourSet]);
+    // a layout kept before palettes could be hidden still applies (its booths' "tabs" only)
+    let mut old = crate::settings::workspace_json(&Workspace::new(LayoutKind::Desktop));
+    if let Some(cols) = old.get_mut("left").and_then(|v| v.as_array_mut()) {
+        for c in cols {
+            c["width"] = serde_json::json!(150.0);
+            if let Some(bs) = c.get_mut("booths").and_then(|v| v.as_array_mut()) {
+                for b in bs {
+                    if let Some(o) = b.as_object_mut() {
+                        o.remove("all");
+                    }
+                }
+            }
+        }
+    }
+    let mut w = Workspace::new(LayoutKind::Desktop);
+    crate::settings::apply_workspace(&mut w, &old);
+    assert!(w.left.iter().all(|c| c.width == 150.0), "{:?}", w.left.iter().map(|c| c.width).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_intermediate_colour_palette_lays_out_its_corners_and_grid_as_measured() {
+    // measured at 150 % on a 313 x 312 px palette (round 91): corner tiles 24 x 25 px, 6 px in, 14 px
+    // under the top and 24 px over the foot; the grid from 21 px in and 31 down to 22 px short of the
+    // right and 41 over the foot, 10 x 10; a tile pressed takes its colour and is framed, a corner pressed
+    // takes the colour in use
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1497.0, 1.5, [0.0; 4]);
+    r.ui.act(&mut r.e, &mut r.t, Action::ShowPalette(Palette::IntermediateColour));
+    let f = r.ui.layout_frame();
+    let (side, c, b, _) = r.ui.work.find(Palette::IntermediateColour).expect("shown");
+    assert_eq!(side, Side::Left);
+    let col = r.ui.work.column(side, c).cloned().expect("its column");
+    let m = r.ui.work.metrics();
+    let booth = layout::booths(&col, f.left[c as usize].0, &m)[b as usize].0;
+    let (_, pal) = booth.split_top(m.tab_row);
+    let px = |v: f32| v / 1.5;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let corner = |r: &mut Rig, k: u8| r.rect(Hit::BlendCorner(k));
+    let (tl, tr, bl, br) = (corner(&mut r, 0), corner(&mut r, 1), corner(&mut r, 2), corner(&mut r, 3));
+    assert!(near(tl.w, px(24.0)) && near(tl.h, px(25.0)), "{tl:?}");
+    assert!(near(tl.x, pal.x + px(6.0)) && near(tl.y, pal.y + px(14.0)), "{tl:?} {pal:?}");
+    assert!(near(tr.right(), pal.right() - px(6.0)) && near(tr.y, tl.y));
+    assert!(near(bl.bottom(), pal.bottom() - px(24.0)) && near(bl.x, tl.x));
+    assert!(near(br.right(), tr.right()) && near(br.bottom(), bl.bottom()));
+    r.frame();
+    let cells: Vec<(R, u16)> =
+        r.ui.hits
+            .iter()
+            .filter_map(|(rect, h)| if let Hit::BlendCell(i) = h { Some((*rect, *i)) } else { None })
+            .collect();
+    assert_eq!(cells.len(), 100);
+    let first = cells.iter().find(|(_, i)| *i == 0).map(|c| c.0).expect("the first tile");
+    let last = cells.iter().find(|(_, i)| *i == 99).map(|c| c.0).expect("the last tile");
+    assert!(near(first.x, pal.x + px(21.0)) && near(first.y, pal.y + px(31.0)), "{first:?}");
+    assert!(near(last.right(), pal.right() - px(22.0)) && near(last.bottom(), pal.bottom() - px(41.0)), "{last:?}");
+    assert!(near(first.w, (pal.w - px(43.0)) / 10.0) && near(first.h, (pal.h - px(72.0)) / 10.0));
+    // the tiles' colours as measured: the top right a share short of red, the second row's right
+    let shapes = r.frame().shapes;
+    let filled = |c: u32| shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if colour & 0xFF_FFFF == c));
+    assert!(filled(0xFF1919) && filled(0xE81919) && filled(0xFDE6E6), "the measured tiles");
+    // the second row's last tile pressed: its colour in use, framed red (the rig's presses are in
+    // pixels, 1.5 a unit here)
+    let press = |r: &mut Rig, hit: Hit| {
+        let t = r.rect(hit);
+        assert!(r.click_at((t.x + t.w / 2.0) * 1.5, (t.y + t.h / 2.0) * 1.5), "{hit:?} not taken");
+    };
+    press(&mut r, Hit::BlendCell(19));
+    assert_eq!(r.e.colour().clamped().rgb_hex(), 0xE81919);
+    assert_eq!(r.e.colours().blend.chosen, Some((1, 9)));
+    let shapes = r.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Outline { colour, .. } if colour & 0xFF_FFFF == 0xFF0000)));
+    // the top left corner pressed takes it, the grid following
+    press(&mut r, Hit::BlendCorner(0));
+    assert_eq!(r.e.colours().blend.corners[0], 0xE81919);
+    let shapes = r.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if colour & 0xFF_FFFF == 0xE81919)));
+    // the palette's menu as measured, 20 x 20 chosen there
+    let items = build::menu_items(&r.ui, &r.e, super::BLEND_MENU);
+    let labels: Vec<&str> = items.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "10-by-10 grid(L)",
+            "20-by-20 grid(M)",
+            "30-by-30 grid(S)",
+            "Small tiles (7 pt)(Q)",
+            "Medium tiles (10 pt)(W)",
+            "Large tiles (15 pt)",
+            "Show grid",
+            "Show Color Set palette",
+            "Show Color History palette",
+            "Show Color Mixing palette",
+            "Show Approximate Color palette(F)",
+            "Hide Intermediate Color palette"
+        ]
+    );
+    let ticked: Vec<&str> = items.iter().filter(|i| i.checked).map(|i| i.label.as_str()).collect();
+    assert_eq!(ticked, ["10-by-10 grid(L)", "Show grid"]);
+    r.ui.act(&mut r.e, &mut r.t, Action::BlendGrid(crate::colours::BlendGrid::Divided(20)));
+    r.frame();
+    assert_eq!(r.ui.hits.iter().filter(|(_, h)| matches!(h, Hit::BlendCell(_))).count(), 400);
+}
+
+#[test]
+fn the_layer_palettes_thumbnail_sizes_change_its_rows_and_thumbnails_as_measured() {
+    // measured at 150 % (round 90 and 91): the rows 41, 51, 51, 51, 55 and 109 px apart for None,
+    // Smallest, Small, Medium, Large and Largest; the thumbnail with its rim 27 x 27 (None's white box),
+    // 26 x 26, 34 x 26, 50 x 34, 66 x 44 and 130 x 98 px, 7, 12, 12, 8, 5 and 5 px under the row's top;
+    // None's row its name alone
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1497.0, 1.5, [0.0; 4]);
+    let pitch_of = |r: &mut Rig| {
+        r.frame();
+        let layer = r.ui.hits.iter().find(|(_, h)| matches!(h, Hit::LayerRow(_))).map(|h| h.0).expect("a layer row");
+        let paper = r.ui.hits.iter().find(|(_, h)| *h == Hit::PaperRow).map(|h| h.0).expect("the paper's row");
+        (layer, (paper.y - layer.y) * 1.5)
+    };
+    let want = [
+        (layout::ThumbSize::None, 41.0, (27.0, 27.0, 7.0)),
+        (layout::ThumbSize::Smallest, 51.0, (26.0, 26.0, 12.0)),
+        (layout::ThumbSize::Small, 51.0, (34.0, 26.0, 12.0)),
+        (layout::ThumbSize::Medium, 51.0, (50.0, 34.0, 8.0)),
+        (layout::ThumbSize::Large, 55.0, (66.0, 44.0, 5.0)),
+        (layout::ThumbSize::Largest, 109.0, (130.0, 98.0, 5.0)),
+    ];
+    for (size, pitch, (w, h, down)) in want {
+        r.ui.act(&mut r.e, &mut r.t, Action::ThumbSize(size));
+        let (row, got) = pitch_of(&mut r);
+        assert!((got - pitch).abs() < 0.01, "{size:?}: rows {got} px apart");
+        let shapes = r.frame().shapes;
+        let rim = shapes.iter().find_map(|s| match *s {
+            Shape::Rect { x, y, w: sw, h: sh, colour, .. }
+                if colour & 0xFF_FFFF == 0x222222 && (sw * 1.5 - w).abs() < 0.01 && (sh * 1.5 - h).abs() < 0.01 =>
+            {
+                Some((x, y))
+            }
+            _ => None,
+        });
+        let (_, y) = rim.unwrap_or_else(|| panic!("{size:?}: no {w} x {h} px thumbnail"));
+        assert!(((y - row.y) * 1.5 - down).abs() < 0.01, "{size:?}: {} px down", (y - row.y) * 1.5);
+        let summary = shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text.contains("% Normal")));
+        assert_eq!(summary, size != layout::ThumbSize::None, "{size:?}");
+        let menu = build::menu_items(&r.ui, &r.e, super::LAYER_MENU);
+        let sizes = menu.iter().find(|i| i.label == "Thumbnail size").expect("its line");
+        let ticked: Vec<&str> = sizes.sub.iter().filter(|i| i.checked).map(|i| i.label.as_str()).collect();
+        assert_eq!(ticked, [size.name()]);
+    }
 }

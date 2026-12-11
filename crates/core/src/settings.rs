@@ -182,6 +182,7 @@ pub(crate) fn workspace_json(w: &Workspace) -> Value {
                     "collapsed": kept.get(from + i).copied().unwrap_or(c.collapsed),
                     "booths": c.booths.iter().map(|b| json!({
                         "tabs": b.tabs.iter().map(|p| p.name()).collect::<Vec<_>>(),
+                        "all": b.all.iter().map(|p| p.name()).collect::<Vec<_>>(),
                         "front": b.front,
                         "height": b.height,
                     })).collect::<Vec<_>>(),
@@ -221,14 +222,21 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
         }
         for (c, cv) in cols.iter_mut().zip(list) {
             let booths = cv.get("booths").and_then(Value::as_array);
+            let names = |bv: &Value, key: &str| -> Option<Vec<String>> {
+                bv.get(key)
+                    .and_then(Value::as_array)
+                    .map(|t| t.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            };
+            // the same booths: each holding the same palettes (kept before palettes could be hidden,
+            // the ones it shows at first)
             let same = booths.is_some_and(|b| {
                 b.len() == c.booths.len()
-                    && b.iter().zip(&c.booths).all(|(bv, booth)| {
-                        let tabs: Vec<&str> = bv
-                            .get("tabs")
-                            .and_then(Value::as_array)
-                            .map_or(Vec::new(), |t| t.iter().filter_map(Value::as_str).collect());
-                        tabs == booth.tabs.iter().map(|p: &Palette| p.name()).collect::<Vec<_>>()
+                    && b.iter().zip(&c.booths).all(|(bv, booth)| match names(bv, "all") {
+                        Some(all) => all == booth.all.iter().map(|p: &Palette| p.name()).collect::<Vec<_>>(),
+                        None => {
+                            names(bv, "tabs").unwrap_or_default()
+                                == booth.tabs.iter().map(|p: &Palette| p.name()).collect::<Vec<_>>()
+                        }
                     })
             });
             if !same {
@@ -241,6 +249,12 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
                 c.collapsed = col;
             }
             for (booth, bv) in c.booths.iter_mut().zip(booths.into_iter().flatten()) {
+                // the palettes it shows (the others hidden from the Window menu)
+                if bv.get("all").is_some()
+                    && let Some(tabs) = names(bv, "tabs")
+                {
+                    booth.tabs = booth.all.iter().copied().filter(|p| tabs.iter().any(|t| t == p.name())).collect();
+                }
                 if let Some(f) = bv.get("front").and_then(Value::as_u64) {
                     booth.front = (f as usize).min(booth.tabs.len().saturating_sub(1));
                 }
@@ -695,6 +709,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     m.insert("sliderPage".into(), json!(ui.slider_page.name()));
     m.insert("sliderOrder".into(), json!(ui.slider_order.iter().map(|p| p.name()).collect::<Vec<_>>()));
     m.insert("wheelHls".into(), json!(ui.wheel_hls));
+    m.insert("layerThumbnails".into(), json!(ui.thumbs.name()));
     m.insert("selectionLauncher".into(), json!(ui.selection_launcher));
     m.insert("selectionBorder".into(), json!(ui.selection_border));
     m.insert("textLauncher".into(), json!(ui.text_launcher));
@@ -736,7 +751,34 @@ fn colours_json(c: &crate::colours::Colours) -> Value {
             .collect::<Vec<_>>(),
         "current": c.current,
         "history": tiles(&c.history),
+        "intermediate": {
+            "corners": c.blend.corners.iter().map(|x| format!("{x:06X}")).collect::<Vec<_>>(),
+            "grid": c.blend.grid.key(),
+            "lines": c.blend.lines,
+        },
     })
+}
+
+/// The Intermediate Color palette as kept (each part that is there and readable, else as at first).
+fn blend_of(v: Option<&Value>) -> crate::colours::Blend {
+    let mut b = crate::colours::Blend::default();
+    let Some(v) = v else { return b };
+    if let Some(list) = v.get("corners").and_then(Value::as_array)
+        && list.len() == 4
+    {
+        for (corner, x) in b.corners.iter_mut().zip(list) {
+            if let Some(c) = colour_of(Some(x)) {
+                *corner = c.rgb_hex();
+            }
+        }
+    }
+    if let Some(g) = v.get("grid").and_then(Value::as_str).and_then(crate::colours::BlendGrid::from_key) {
+        b.grid = g;
+    }
+    if let Some(l) = v.get("lines").and_then(Value::as_bool) {
+        b.lines = l;
+    }
+    b
 }
 
 /// The colour sets as kept (unreadable parts left out; at least one set).
@@ -778,7 +820,7 @@ fn colours_of(v: &Value) -> Option<crate::colours::Colours> {
     }
     let current = v.get("current").and_then(Value::as_u64).map_or(0, |c| c as usize).min(sets.len() - 1);
     let history = tiles(v.get("history"), crate::colours::MAX_HISTORY);
-    Some(crate::colours::Colours { sets, current, chosen: None, history })
+    Some(crate::colours::Colours { sets, current, chosen: None, history, blend: blend_of(v.get("intermediate")) })
 }
 
 /// Puts kept settings `v` back (each that is there and readable).
@@ -860,6 +902,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(h) = v.get("wheelHls").and_then(Value::as_bool) {
         ui.wheel_hls = h;
+    }
+    if let Some(t) = v.get("layerThumbnails").and_then(Value::as_str).and_then(crate::ui::layout::ThumbSize::named) {
+        ui.thumbs = t;
     }
     if let Some(c) = colour_of(v.get("colour")) {
         e.set_colour(c);
@@ -1096,6 +1141,45 @@ mod tests {
                 assert!((st.ink.opacity_effector.pressure_min - 0.35).abs() < 1e-4);
                 assert_eq!(st.start_end.target(craftstudiopaint_engine::subtool::target::SIZE), Some(0.2));
             }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_thumbnails_the_intermediate_colours_and_hidden_palettes_are_kept_between_launches() {
+        let dir = temp("hidden");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_touch_screen(false);
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        s.with_ui(|ui, e, t| {
+            use crate::ui::{Action, Palette};
+            ui.act(e, t, Action::ThumbSize(crate::ui::layout::ThumbSize::Largest));
+            ui.act(e, t, Action::BlendGrid(crate::colours::BlendGrid::Tiles(15)));
+            ui.act(e, t, Action::BlendLines);
+            e.set_colour(Rgba::from_rgb_hex(0x336699));
+            e.edit_colours(|c, main| {
+                c.blend.corners[3] = main.rgb_hex();
+                true
+            });
+            ui.act(e, t, Action::TogglePalette(Palette::IntermediateColour));
+            ui.act(e, t, Action::HidePalette(Palette::ColourHistory));
+        });
+        s.keep_settings();
+        let back = Session::new();
+        back.set_touch_screen(false);
+        back.set_settings_folder(dir.to_string_lossy().into_owned());
+        back.with_ui(|ui, e, _| {
+            use crate::ui::Palette;
+            assert_eq!(ui.thumbs, crate::ui::layout::ThumbSize::Largest);
+            let b = &e.colours().blend;
+            assert_eq!(
+                (b.grid, b.lines, b.corners),
+                (crate::colours::BlendGrid::Tiles(15), false, [0xFFFFFF, 0xFF0000, 0xFFFFFF, 0x336699])
+            );
+            let booth = ui.workspace().column(crate::ui::Side::Left, 1).and_then(|c| c.booths.get(2)).cloned().unwrap();
+            assert_eq!(booth.tabs, vec![Palette::ColourSet, Palette::IntermediateColour]);
+            assert_eq!(booth.palette(), Some(Palette::IntermediateColour));
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

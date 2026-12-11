@@ -153,6 +153,40 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
     };
     match scene {
         "fresh" => return,
+        // the Intermediate Color palette shown from the Window menu, its second row's last tile taken
+        // (picked: as the reference after a tile and then the top left corner were pressed)
+        "intermediate" | "intermediate-picked" => {
+            act(Action::TogglePalette(Palette::IntermediateColour));
+            if scene == "intermediate-picked" {
+                session.with_editor(|e| {
+                    e.set_colour(craftstudiopaint_core::engine::colour::Rgba::from_rgb_hex(0xCC8080));
+                    e.edit_colours(|c, main| {
+                        c.blend.chosen = Some((4, 5));
+                        c.blend.corners[0] = main.clamped().rgb_hex();
+                        true
+                    });
+                });
+            }
+            return;
+        }
+        // the Tool palette hidden from the Window menu
+        "hide-tool" => {
+            act(Action::TogglePalette(Palette::Tool));
+            return;
+        }
+        // the layer palette's thumbnails at each size
+        "thumbs-none" | "thumbs-smallest" | "thumbs-medium" | "thumbs-large" | "thumbs-largest" => {
+            use craftstudiopaint_core::ui::layout::ThumbSize;
+            let size = match scene {
+                "thumbs-none" => ThumbSize::None,
+                "thumbs-smallest" => ThumbSize::Smallest,
+                "thumbs-medium" => ThumbSize::Medium,
+                "thumbs-large" => ThumbSize::Large,
+                _ => ThumbSize::Largest,
+            };
+            act(Action::ThumbSize(size));
+            return;
+        }
         "select" | "select-settings" => {
             tool("M", 1, 1);
             mouse(800.0, 364.0, 1400.0, 864.0);

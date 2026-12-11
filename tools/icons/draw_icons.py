@@ -563,6 +563,18 @@ def tab_colour_set():
     return out
 
 
+def tab_intermediate():
+    # four corner colours and the mixes between them: a square at each corner joined to the next along
+    # the sides, the last one filled
+    out = []
+    for x, y in ((3.5, 3.5), (15.5, 3.5), (3.5, 15.5)):
+        out += frame(x, y, x + 5, y + 5, 0.7)
+    out.append(box(14.8, 14.8, 21.2, 21.2, 0.6))
+    out += [cap((9.2, 6), (14.8, 6), 0.7), cap((6, 9.2), (6, 14.8), 0.7), cap((18, 9.2), (18, 14.8), 0.7),
+            cap((9.2, 18), (14.8, 18), 0.7)]
+    return out
+
+
 def tab_colour_history():
     return [ring((12, 12), 8, W), cap((12, 12), (12, 7)), cap((12, 12), (15.5, 14))]
 
@@ -1536,6 +1548,8 @@ ICONS = [
     ('Preferences', thin(preferences)), ('ToneCurve', thin(tone_curve)),
     ('BrightnessContrast', thin(brightness_contrast)), ('HueSaturation', thin(hue_saturation)),
     ('GaussianBlur', thin(gaussian_blur)), ('LevelCorrection', thin(level_correction)),
+    # the Intermediate Color palette's tab
+    ('TabIntermediate', tab_intermediate),
 ]
 
 

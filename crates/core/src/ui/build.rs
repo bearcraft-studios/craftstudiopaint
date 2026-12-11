@@ -12,8 +12,8 @@ use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
 use super::{
-    APP_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, LOGO_MENU, OVERFLOW_MENU, OpenMenu,
-    SAVE_MENU, SUB_MENU, Ui, bar_menu, palettes,
+    APP_MENU, BLEND_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, LOGO_MENU, OVERFLOW_MENU,
+    OpenMenu, SAVE_MENU, SUB_MENU, Ui, bar_menu, palettes,
 };
 use crate::commands::Command;
 use crate::editor::Editor;
@@ -537,6 +537,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         SUB_MENU => sub_view_menu(ui),
         HISTORY_MENU => history_menu(e),
         COLOUR_SET_MENU => colour_set_menu(e),
+        BLEND_MENU => blend_menu(e),
         DOC_MENU => {
             let (names, shown) = ui.doc_names();
             names
@@ -665,7 +666,7 @@ fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         Item { enabled: true, sub: orders, ..off("Change Order(T)", false) },
         Item { checked: e.prefs().sub_tool_checks, ..line("Select with checkbox", Action::SubToolChecks, true) },
         sep(),
-        off("Hide Tool Group palette(S)", false),
+        line("Hide Tool Group palette(S)", Action::HidePalette(Palette::ToolGroup), true),
         line("Show Tool Settings palette", Action::ShowPalette(Palette::ToolSettings), true),
         line("Show Brush Size palette", Action::ShowPalette(Palette::BrushSize), true),
     ];
@@ -698,10 +699,10 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         sub: Vec::new(),
         separator: true,
     };
-    // the thumbnails as they are (small, measured ticked; the other sizes not built)
-    let sizes = ["None", "Smallest", "Small", "Medium", "Large", "Largest"]
+    // the thumbnails' sizes, the one in use ticked (Small at first, measured)
+    let sizes = layout::ThumbSize::ALL
         .iter()
-        .map(|s| line(s, None, *s == "Small", *s == "Small"))
+        .map(|s| line(s.name(), Some(Action::ThumbSize(*s)), true, *s == ui.thumbs))
         .collect();
     v.push(sep());
     v.push(Item { sub: sizes, ..line("Thumbnail size", None, true, false) });
@@ -711,7 +712,7 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     v.push(line("Set command bar below list", None, false, false));
     v.push(sep());
     use super::layout::Palette;
-    v.push(line("Hide Layer palette", None, false, false));
+    v.push(line("Hide Layer palette", Some(Action::HidePalette(Palette::Layer)), true, false));
     v.push(line("Show Layer Properties palette", Some(Action::ShowPalette(Palette::LayerProperty)), true, false));
     v.push(line("Show History palette", Some(Action::ShowPalette(Palette::History)), true, false));
     for name in [
@@ -752,10 +753,46 @@ fn history_menu(e: &Editor) -> Vec<Item> {
         line("View(S)", None, false),
         sep(),
         line("Show Color Set palette", Some(Action::ShowPalette(layout::Palette::ColourSet)), true),
-        line("Hide Color History palette", None, false),
+        line("Hide Color History palette", Some(Action::HidePalette(layout::Palette::ColourHistory)), true),
         line("Show Color Mixing palette", None, false),
         line("Show Approximate Color palette(F)", None, false),
-        line("Show Intermediate Color palette", None, false),
+        line("Show Intermediate Color palette", Some(Action::ShowPalette(layout::Palette::IntermediateColour)), true),
+    ]
+}
+
+/// The Intermediate Color palette's menu, its lines as measured: the grid divided 10, 20 or 30 each way
+/// (10 ticked at first) or tiles of 7, 10 or 15 pt, Show grid (ticked), the booth's other palettes to
+/// show and Hide Intermediate Color palette; Color Mixing and Approximate Color (not built) greyed.
+fn blend_menu(e: &Editor) -> Vec<Item> {
+    let b = &e.colours().blend;
+    let line = |label: &str, action: Option<Action>, checked: bool| Item {
+        label: label.to_owned(),
+        keys: "",
+        enabled: action.is_some(),
+        action,
+        checked,
+        sub: Vec::new(),
+        separator: false,
+    };
+    let sep = || Item { separator: true, ..line("", None, false) };
+    let grid = |label: &str, g: crate::colours::BlendGrid| line(label, Some(Action::BlendGrid(g)), b.grid == g);
+    use crate::colours::BlendGrid;
+    vec![
+        grid("10-by-10 grid(L)", BlendGrid::Divided(10)),
+        grid("20-by-20 grid(M)", BlendGrid::Divided(20)),
+        grid("30-by-30 grid(S)", BlendGrid::Divided(30)),
+        sep(),
+        grid("Small tiles (7 pt)(Q)", BlendGrid::Tiles(7)),
+        grid("Medium tiles (10 pt)(W)", BlendGrid::Tiles(10)),
+        grid("Large tiles (15 pt)", BlendGrid::Tiles(15)),
+        sep(),
+        line("Show grid", Some(Action::BlendLines), b.lines),
+        sep(),
+        line("Show Color Set palette", Some(Action::ShowPalette(layout::Palette::ColourSet)), false),
+        line("Show Color History palette", Some(Action::ShowPalette(layout::Palette::ColourHistory)), false),
+        line("Show Color Mixing palette", None, false),
+        line("Show Approximate Color palette(F)", None, false),
+        line("Hide Intermediate Color palette", Some(Action::HidePalette(layout::Palette::IntermediateColour)), false),
     ]
 }
 
@@ -809,11 +846,11 @@ fn colour_set_menu(e: &Editor) -> Vec<Item> {
         off("Show command bar", true),
         off("Change Order", false),
         sep(),
-        off("Hide Color Set palette", false),
+        line("Hide Color Set palette", Some(Action::HidePalette(layout::Palette::ColourSet)), true),
         line("Show Color History palette", Some(Action::ShowPalette(layout::Palette::ColourHistory)), true),
         off("Show Color Mixing palette", false),
         off("Show Approximate Color palette(F)", false),
-        off("Show Intermediate Color palette", false),
+        line("Show Intermediate Color palette", Some(Action::ShowPalette(layout::Palette::IntermediateColour)), true),
     ]
 }
 
@@ -874,7 +911,7 @@ fn sub_view_menu(ui: &Ui) -> Vec<Item> {
         line("Show command bar", None, false, true),
         line("Show Rotate/Flip on the command bar", None, false, true),
         sep(),
-        line("Hide Sub View palette", None, false, false),
+        line("Hide Sub View palette", Some(Action::HidePalette(layout::Palette::SubView)), true, false),
         line("Show Navigator palette", Some(Action::ShowPalette(layout::Palette::Navigator)), true, false),
     ]
 }
@@ -891,6 +928,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         layout::Palette::ColourSlider,
         layout::Palette::ColourSet,
         layout::Palette::ColourHistory,
+        layout::Palette::IntermediateColour,
         layout::Palette::Layer,
         layout::Palette::LayerProperty,
         layout::Palette::Navigator,
@@ -3474,6 +3512,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         Some(&layout::Palette::SubView) => out.hit(menu, Hit::MenuTitle(SUB_MENU)),
         Some(&layout::Palette::ColourHistory) => out.hit(menu, Hit::MenuTitle(HISTORY_MENU)),
         Some(&layout::Palette::ColourSet) => out.hit(menu, Hit::MenuTitle(COLOUR_SET_MENU)),
+        Some(&layout::Palette::IntermediateColour) => out.hit(menu, Hit::MenuTitle(BLEND_MENU)),
         _ => {}
     }
     // the tablet app's (measured, 2.5 px a unit): the first tab's face 53 px in, its top 52 px over

@@ -1,7 +1,8 @@
 //! The colour sets and the colour history: the Color Set palette's sets of tiles (one chosen,
 //! colours added in front of the chosen tile, replaced or deleted; sets made, copied, deleted,
 //! renamed and ordered in the edit dialog) and the Color History palette's recent drawing colours,
-//! newest first. Both are kept between launches.
+//! newest first, and the Intermediate Color palette's four corners and grid. All are kept between
+//! launches.
 
 use craftstudiopaint_engine::colour::Rgba;
 
@@ -127,7 +128,113 @@ impl ColourSet {
     }
 }
 
-/// The sets, the one shown, its chosen tile, and the history.
+/// How the Intermediate Color palette's grid is divided (its menu, measured): so many tiles across and
+/// down, stretched over the palette (10 x 10 ticked at first), or tiles of a size (7, 10 or 15 pt), as
+/// many as fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlendGrid {
+    Divided(u8),
+    Tiles(u8),
+}
+
+impl BlendGrid {
+    /// The menu's choices in its order.
+    pub const ALL: [BlendGrid; 6] = [
+        BlendGrid::Divided(10),
+        BlendGrid::Divided(20),
+        BlendGrid::Divided(30),
+        BlendGrid::Tiles(7),
+        BlendGrid::Tiles(10),
+        BlendGrid::Tiles(15),
+    ];
+
+    /// How it is kept: "10x10", "20x20", "30x30", "7pt", "10pt" or "15pt".
+    pub fn key(self) -> String {
+        match self {
+            BlendGrid::Divided(n) => format!("{n}x{n}"),
+            BlendGrid::Tiles(pt) => format!("{pt}pt"),
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<BlendGrid> {
+        BlendGrid::ALL.into_iter().find(|g| g.key() == k)
+    }
+
+    /// The grid's tiles across and down in `w` x `h` (any length unit with `pt` the length of a point):
+    /// a division as it is; tiles of a size as many as fit, at least five each way (ours: the
+    /// tablet library's floor of five).
+    pub fn cells(self, w: f32, h: f32, pt: f32) -> (usize, usize) {
+        match self {
+            BlendGrid::Divided(n) => (usize::from(n.max(1)), usize::from(n.max(1))),
+            BlendGrid::Tiles(size) => {
+                let side = (f32::from(size) * pt).max(1e-3);
+                let fit = |len: f32| if len.is_finite() { ((len / side).floor() as usize).max(5) } else { 5 };
+                (fit(w), fit(h))
+            }
+        }
+    }
+}
+
+/// The Intermediate Color palette: its corners (top left, top right, bottom left, bottom right, `0xRRGGBB`;
+/// white, red, white and black at first, as the reference's first settings hold them), its grid, whether
+/// the grid's lines show, and the tile last taken (its row and column).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blend {
+    pub corners: [u32; 4],
+    pub grid: BlendGrid,
+    pub lines: bool,
+    pub chosen: Option<(usize, usize)>,
+}
+
+impl Default for Blend {
+    fn default() -> Blend {
+        Blend {
+            corners: [0xFFFFFF, 0xFF0000, 0xFFFFFF, 0x000000],
+            grid: BlendGrid::Divided(10),
+            lines: true,
+            chosen: None,
+        }
+    }
+}
+
+/// The Intermediate Color palette's tiles, `rows` x `cols` row by row from the top left, mixed from the
+/// four `corners` (top left, top right, bottom left, bottom right) as measured to the level on every
+/// tile: each column's top and bottom colours first, the top corners and the bottom ones mixed by the
+/// column's share j / cols (the left corner's weight 1 - j / cols) and rounded to 8 bits, then each tile
+/// between its column's two by the row's share i / rows, rounded again; plain 8-bit sRGB, a half
+/// rounding up. So the first tile is the top left corner's colour and the last stops a share short of
+/// the bottom right's.
+pub fn blend_tiles(corners: [u32; 4], rows: usize, cols: usize) -> Vec<u32> {
+    let rows = rows.max(1);
+    let cols = cols.max(1);
+    let channels = |c: u32| [f64::from((c >> 16) & 0xFF), f64::from((c >> 8) & 0xFF), f64::from(c & 0xFF)];
+    let [tl, tr, bl, br] = corners.map(channels);
+    // a half rounding up, onto 8 bits
+    let level = |v: f64| (v + 0.5).floor().clamp(0.0, 255.0);
+    let mix = |a: [f64; 3], b: [f64; 3], s: f64| {
+        let t = 1.0 - s;
+        [level(s * a[0] + t * b[0]), level(s * a[1] + t * b[1]), level(s * a[2] + t * b[2])]
+    };
+    let step_across = 1.0 / cols as f64;
+    let step_down = 1.0 / rows as f64;
+    let columns: Vec<([f64; 3], [f64; 3])> = (0..cols)
+        .map(|j| {
+            let s = 1.0 - j as f64 * step_across;
+            (mix(tl, tr, s), mix(bl, br, s))
+        })
+        .collect();
+    let mut out = Vec::with_capacity(rows * cols);
+    for i in 0..rows {
+        let s = 1.0 - i as f64 * step_down;
+        for (top, bottom) in &columns {
+            let c = mix(*top, *bottom, s);
+            out.push(((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32);
+        }
+    }
+    out
+}
+
+/// The sets, the one shown, its chosen tile, the history, and the Intermediate Color palette.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colours {
     pub sets: Vec<ColourSet>,
@@ -135,6 +242,7 @@ pub struct Colours {
     pub chosen: Option<usize>,
     /// Newest first, `0xRRGGBB` each.
     pub history: Vec<u32>,
+    pub blend: Blend,
 }
 
 impl Default for Colours {
@@ -145,6 +253,7 @@ impl Default for Colours {
             current: 0,
             chosen: None,
             history: Vec::new(),
+            blend: Blend::default(),
         }
     }
 }
@@ -382,6 +491,53 @@ impl Colours {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_intermediate_tiles_mix_their_columns_first_as_measured_to_the_level() {
+        // measured on the reference's palette (10 x 10, 150 %): its first corners and, after the top
+        // left corner took 204, 128, 128, those; every tile matched to the level by mixing each
+        // column's top and bottom first (the order the other way round is off by one on 18 and 28 of
+        // the 100 tiles)
+        let first = blend_tiles([0xFFFFFF, 0xFF0000, 0xFFFFFF, 0x000000], 10, 10);
+        assert_eq!(first.len(), 100);
+        let at = |t: &[u32], i: usize, j: usize| t.get(i * 10 + j).copied();
+        // the top row: white to a share short of red; the right column falling towards black
+        assert_eq!(at(&first, 0, 0), Some(0xFFFFFF));
+        assert_eq!(at(&first, 0, 9), Some(0xFF1919));
+        assert_eq!(at(&first, 1, 1), Some(0xFDE6E6));
+        assert_eq!(at(&first, 1, 9), Some(0xE81919));
+        assert_eq!(at(&first, 1, 3), Some(0xF7B3B3));
+        assert_eq!(at(&first, 1, 5), Some(0xF28080));
+        assert_eq!(at(&first, 3, 9), Some(0xBA1919));
+        assert_eq!(at(&first, 8, 9), Some(0x471919));
+        // the left column stays white (both left corners white)
+        assert!((0..10).all(|i| at(&first, i, 0) == Some(0xFFFFFF)));
+        let picked = blend_tiles([0xCC8080, 0xFF0000, 0xFFFFFF, 0x000000], 10, 10);
+        assert_eq!(at(&picked, 0, 0), Some(0xCC8080));
+        assert_eq!(at(&picked, 1, 2), Some(0xD57070));
+        assert_eq!(at(&picked, 1, 5), Some(0xDC4646));
+        assert_eq!(at(&picked, 1, 8), Some(0xE21D1D));
+        assert_eq!(at(&picked, 2, 3), Some(0xD36C6C));
+        // no tiles asked for: one
+        assert_eq!(blend_tiles([0x123456; 4], 0, 0), vec![0x123456]);
+    }
+
+    #[test]
+    fn the_intermediate_grid_divides_or_fits_tiles_and_is_kept_by_its_key() {
+        assert_eq!(BlendGrid::Divided(20).cells(300.0, 100.0, 2.0), (20, 20));
+        // 10 pt tiles at 2 a point: 20 across a 300-long row (15), 5 at least down a short one
+        assert_eq!(BlendGrid::Tiles(10).cells(300.0, 60.0, 2.0), (15, 5));
+        assert_eq!(BlendGrid::Tiles(7).cells(f32::NAN, 0.0, 2.0), (5, 5));
+        for g in BlendGrid::ALL {
+            assert_eq!(BlendGrid::from_key(&g.key()), Some(g));
+        }
+        assert_eq!(BlendGrid::from_key("11x11"), None);
+        let b = Blend::default();
+        assert_eq!(
+            (b.corners, b.grid, b.lines),
+            ([0xFFFFFF, 0xFF0000, 0xFFFFFF, 0x000000], BlendGrid::Divided(10), true)
+        );
+    }
 
     #[test]
     fn a_set_kept_before_names_takes_the_standard_names_only_when_it_is_the_standard_set() {

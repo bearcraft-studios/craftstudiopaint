@@ -14,7 +14,7 @@ use super::draw::{Align, Out, R};
 use super::hits::{Action, ChoiceId, FieldId, Hit, ScrollId, SliderId, ToggleId};
 use super::icons::Icon;
 use super::images;
-use super::layout::{ICON, Palette, SMALL_ICON, TEXT};
+use super::layout::{ICON, Palette, SMALL_ICON, TEXT, ThumbSize};
 use super::theme::{Theme, with_alpha};
 use crate::commands::{Command, SIZE_STEPS};
 use crate::editor::Editor;
@@ -190,6 +190,7 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::Layer => Icon::TabLayer,
         Palette::LayerProperty => Icon::TabLayerProperty,
         Palette::History => Icon::TabHistory,
+        Palette::IntermediateColour => Icon::TabIntermediate,
     }
 }
 
@@ -222,6 +223,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         }
         Palette::LayerProperty => layer_property(out, ui, e, r, th),
         Palette::History => history(out, ui, e, r, th),
+        Palette::IntermediateColour => intermediate_colour(out, ui, e, r, th),
     }
     let _ = t;
     out.unclip();
@@ -2208,6 +2210,78 @@ fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     rgb_readout(out, foot, under.filter(|c| *c != crate::colours::CLEAR), th);
 }
 
+/// The Intermediate Color palette (measured at 150 %, px, on a 313 x 312 px palette): on the palette's
+/// grey its four corner tiles, 24 x 25 px in a 1 px `#606060` line, 6 px in from its sides, the top two
+/// 14 px under its top and the bottom two 24 px over its foot; the grid between, from 21 px in at the left
+/// and 31 under the top to 22 px short of the right and 41 over the foot, its tiles sharing it evenly
+/// (10 x 10 at first: 27 x 24 px each with its line), a 1 px `#606060` line at each tile's left and top
+/// and one closing the grid on its last column and row (Show grid; ours without: the tiles touch); the
+/// tile last taken framed 1 px red, white and grey as the colour set's chosen tile is, from its line
+/// in; under the pointer, a tile's (or corner's) red, green and blue numbers at the foot as the colour
+/// set's, its squares 4 px further in. A tile pressed takes its colour; a corner pressed takes the
+/// colour in use and the grid follows (measured).
+fn intermediate_colour(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    let px = 1.0 / 1.5;
+    out.rect(r, th.bar);
+    let b = e.colours().blend.clone();
+    let [cw, ch, side, top, bottom] = BLEND_CORNER.map(|v| v * px);
+    let corners = [
+        R::new(r.x + side, r.y + top, cw, ch),
+        R::new(r.right() - side - cw, r.y + top, cw, ch),
+        R::new(r.x + side, r.bottom() - bottom - ch, cw, ch),
+        R::new(r.right() - side - cw, r.bottom() - bottom - ch, cw, ch),
+    ];
+    let [gl, gt, gr, gb] = BLEND_GRID.map(|v| v * px);
+    let grid = R::new(r.x + gl, r.y + gt, (r.w - gl - gr).max(0.0), (r.h - gt - gb).max(0.0));
+    // a point is 4/3 of a unit (a unit a pixel at 96 dpi)
+    let (cols, rows) = b.grid.cells(grid.w, grid.h, 4.0 / 3.0);
+    ui.blend_cells = (rows, cols);
+    let tiles = crate::colours::blend_tiles(b.corners, rows, cols);
+    let edge_x = |j: usize| grid.x + grid.w * j as f32 / cols as f32;
+    let edge_y = |i: usize| grid.y + grid.h * i as f32 / rows as f32;
+    let line = if b.lines { px } else { 0.0 };
+    if b.lines && grid.w > 0.0 && grid.h > 0.0 {
+        out.rect(grid, BLEND_LINE);
+    }
+    for (k, colour) in tiles.iter().enumerate() {
+        let (i, j) = (k / cols, k % cols);
+        let (x0, x1, y0, y1) = (edge_x(j), edge_x(j + 1), edge_y(i), edge_y(i + 1));
+        // each tile inside its line at its left and top; the last column and row also inside the
+        // grid's closing line
+        let right = if j + 1 == cols { x1 - line } else { x1 };
+        let foot = if i + 1 == rows { y1 - line } else { y1 };
+        out.rect(R::new(x0 + line, y0 + line, (right - x0 - line).max(0.0), (foot - y0 - line).max(0.0)), *colour);
+        let cell = R::new(x0, y0, right - x0, foot - y0);
+        if b.chosen == Some((i, j)) {
+            out.outline(cell, 0xFF0000, px, 0.0);
+            out.outline(cell.inset(px), 0xFFFFFF, px, 0.0);
+            out.outline(cell.inset(2.0 * px), 0x7F7F7F, px, 0.0);
+        }
+        out.hit(R::new(x0, y0, x1 - x0, y1 - y0), Hit::BlendCell(k.min(u16::MAX as usize) as u16));
+    }
+    for (k, (tile, colour)) in corners.iter().zip(b.corners).enumerate() {
+        out.rect(*tile, BLEND_LINE);
+        out.rect(tile.inset(px), colour);
+        out.hit(*tile, Hit::BlendCorner(k as u8));
+    }
+    let under = match ui.hover {
+        Some(Hit::BlendCell(i)) => tiles.get(usize::from(i)).copied(),
+        Some(Hit::BlendCorner(k)) => b.corners.get(usize::from(k)).copied(),
+        _ => None,
+    };
+    let foot = R::new(r.x, r.bottom() - COLOUR_FOOT, r.w, COLOUR_FOOT);
+    rgb_readout_from(out, foot, 7.0 * px, under, th);
+}
+
+/// The Intermediate Color palette's corner tiles (measured at 150 %, px): across and down with their
+/// line, in from the palette's sides, under its top, over its foot.
+const BLEND_CORNER: [f32; 5] = [24.0, 25.0, 6.0, 14.0, 24.0];
+/// Its grid's room in the palette (measured at 150 %, px): in from the left, under the top, short of
+/// the right, over the foot.
+const BLEND_GRID: [f32; 4] = [21.0, 31.0, 22.0, 41.0];
+/// Its tiles' and corners' lines (measured).
+const BLEND_LINE: u32 = 0x606060;
+
 /// The colour palettes' foot height (measured 24 lp; the tablet app's 59 px, as Tool Settings').
 const COLOUR_FOOT: f32 = 24.0;
 /// How far short of the colour set palette's right its set's field ends on the tablet (measured:
@@ -2345,10 +2419,15 @@ const SWATCH_LINE: u32 = 0x7F7F7F;
 /// pointer: its numbers, three characters wide, start 15 px after their squares' left, level with
 /// them; with the pointer elsewhere the squares stand alone.
 fn rgb_readout(out: &mut Out, foot: R, colour: Option<u32>, th: &Theme) {
+    rgb_readout_from(out, foot, 2.0, colour, th);
+}
+
+/// [`rgb_readout`] with its first square `inset` in from the foot's left.
+fn rgb_readout_from(out: &mut Out, foot: R, inset: f32, colour: Option<u32>, th: &Theme) {
     let side = 10.0 / 1.5;
     let top = foot.bottom() - 5.0 / 1.5 - side;
     for (i, c) in [0xB50000u32, 0x00B500, 0x0000DC].into_iter().enumerate() {
-        let x = foot.x + 2.0 + 32.0 * i as f32;
+        let x = foot.x + inset + 32.0 * i as f32;
         out.rect(R::new(x, top, side, side), c);
         if let Some(v) = colour {
             let n = (v >> (16 - 8 * i)) & 0xFF;
@@ -2975,7 +3054,11 @@ fn layer_list(
     out.rect(track, th.scroll_track);
     // the tablet app's rows follow the canvas's shape (measured)
     let shape = cols.tablet.then(|| tablet_thumb(doc.size()));
-    let row_h = if cols.tablet { tablet_row_pitch(doc.size()) } else { ui.work.metrics().layer_row };
+    let row_h = if cols.tablet {
+        tablet_row_pitch(doc.size())
+    } else {
+        ui.work.metrics().layer_row + cols.thumbs.taller_px() / 1.5
+    };
     // the rows and the paper's (none without paper: measured)
     let n = p.rows.len() + usize::from(doc.paper.present) + usize::from(pending);
     out.clip(view);
@@ -3063,7 +3146,7 @@ fn layer_list(
             match frame.and_then(|l| l.mask.as_ref()) {
                 // a frame folder (measured): its mark on white, the link and the frames' mask
                 Some(m) => {
-                    let tile = layer_thumb(x, rr, shape);
+                    let tile = layer_thumb(x, rr, shape, cols.thumbs);
                     out.rect(tile, 0xFFFFFF);
                     out.icon(tile, Icon::FramePanels, 18.0, 0x404040);
                     let mt = R::new(tile.right() + 8.0, tile.y, tile.w, tile.h);
@@ -3077,13 +3160,13 @@ fn layer_list(
                     out.hit(mt, Hit::LayerThumb(row.id, true));
                     x += mt.right() - tile.right();
                 }
-                None => out.icon(layer_thumb(x, rr, shape), Icon::Folder, 20.0, th.icon),
+                None => out.icon(layer_thumb(x, rr, shape, cols.thumbs), Icon::Folder, 20.0, th.icon),
             }
         } else {
-            let thumb = layer_thumb(x, rr, shape);
+            let thumb = layer_thumb(x, rr, shape, cols.thumbs);
             // the tablet's thumbnail is wider and further in than the desktop's: the marks after it
             // move on with it
-            let grow = thumb.right() - layer_thumb(x, rr, None).right();
+            let grow = thumb.right() - layer_thumb(x, rr, None, ThumbSize::Small).right();
             let layer = doc.layer(row.id);
             let masked = layer.and_then(|l| l.mask.as_ref());
             if let Some(m) = masked {
@@ -3118,6 +3201,16 @@ fn layer_list(
                 // a correction layer shows its mark on white (measured), not a picture
                 out.rect(thumb, 0xFFFFFF);
                 out.icon(thumb, Icon::Correction, thumb.h.min(thumb.w) - 2.0, 0x404040);
+            } else if cols.thumbs == ThumbSize::None {
+                // measured: Thumbnail size None, a white box in a 1 px dark rim with the layer's kind
+                // drawn in it (a rounded sheet), framed when chosen as a picture is
+                let px = 1.0 / 1.5;
+                out.rect(thumb, LAYER_THUMB_RIM);
+                out.rect(thumb.inset(px), 0xFFFFFF);
+                out.outline(thumb.inset(4.0 * px), NO_THUMB_SHEET, 2.0 * px, 3.0 * px);
+                if lit && !e.on_mask() {
+                    thumb_frame(out, thumb, cols);
+                }
             } else {
                 // measured: the picture in a 2 px dark rim, the chosen layer's framed light grey
                 // 2 px outside it (the tablet's: a 3 px rim, the frame 3 px wide 2 px outside it)
@@ -3194,7 +3287,7 @@ fn layer_list(
         // thumbnail's rim, 2.5 px a unit, both lines' capitals 20 px; the tablet app's lines as
         // `text_lines`)
         let (tx, sizes) = if ui.desktop {
-            (x + 34.7, (TEXT - 1.0, TEXT))
+            (cols.text_from(x), (TEXT - 1.0, TEXT))
         } else if let Some((sw, _)) = shape {
             // `x` is the thumbnail's start moved on by what came before it and after it
             (x + TABLET_THUMB_IN + sw + 2.0 * cols.rim + TABLET_TEXT_AFTER, (TABLET_TEXT, TABLET_TEXT))
@@ -3203,8 +3296,17 @@ fn layer_list(
         };
         // measured on the tablet: its mode straight after the "%" ("100 %Normal")
         let summary = if ui.desktop { row.summary.clone() } else { row.summary.replacen(" % ", " %", 1) };
-        let lines = text_lines(rr, cols.tablet);
-        out.text(R::new(tx, lines[0].0, rr.right() - tx - 2.0, lines[0].1), summary, sizes.0, text_colour, Align::Left);
+        let lines = text_lines(rr, cols);
+        // (measured: no thumbnails, no opacity and mode line)
+        if cols.tablet || cols.thumbs != ThumbSize::None {
+            out.text(
+                R::new(tx, lines[0].0, rr.right() - tx - 2.0, lines[0].1),
+                summary,
+                sizes.0,
+                text_colour,
+                Align::Left,
+            );
+        }
         out.text(
             R::new(tx, lines[1].0, rr.right() - tx - 2.0, lines[1].1),
             row.name.clone(),
@@ -3272,7 +3374,7 @@ fn layer_list(
             R::new(target.x + (cols.target - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
         out.outline(tick, th.tick_box, 4.0 / 3.0, 0.0);
     }
-    let thumb = layer_thumb(rr.x + cols.body() + 4.0, rr, shape);
+    let thumb = layer_thumb(rr.x + cols.body() + 4.0, rr, shape, cols.thumbs);
     out.rect(thumb, LAYER_THUMB_RIM);
     out.rect(thumb.inset(cols.rim), doc.paper.colour.rgb_hex());
     // chosen, framed as a chosen layer's (measured on the tablet)
@@ -3292,7 +3394,7 @@ fn layer_list(
         out.rect(mark.inset(super::layout::DEVICE_LINE), 0xFFFFFF);
         out.icon(mark, Icon::Paper, 14.0, TABLET_PAPER_INK);
         let tx = mark.right() + TABLET_PAPER_TEXT_AFTER;
-        let line = text_lines(rr, true)[1];
+        let line = text_lines(rr, cols)[1];
         out.text(R::new(tx, line.0, rr.right() - tx - 2.0, line.1), "Paper", TABLET_TEXT, th.text, Align::Left);
         if doc.paper.locked {
             tablet_mark(out, Icon::Lock, (rr.right() - TABLET_MARK_FROM, rr.y + TABLET_MARK_DOWN), th);
@@ -3304,7 +3406,8 @@ fn layer_list(
     // row's top; its name 52 px after the thumbnail, low in the row
     let px = 1.0 / 1.5;
     out.icon(R::new(thumb.right() + 20.0 * px, rr.y + 6.0 * px, 25.0 * px, 25.0 * px), Icon::Paper, 16.3, th.icon);
-    out.text(R::new(thumb.right() + 52.0 * px, rr.y + 14.0, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
+    let down = text_lines(rr, cols)[1].0 - text_lines(rr, DESKTOP_COLS)[1].0;
+    out.text(R::new(thumb.right() + 52.0 * px, rr.y + 14.0 + down, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
     out.unclip();
 }
 
@@ -3705,6 +3808,8 @@ pub(crate) struct RowCols {
     pub rim: f32,
     pub eye_icon: f32,
     pub tablet: bool,
+    /// The desktop's thumbnails' size (the layer palette's menu; the tablet app's follow the canvas).
+    pub thumbs: ThumbSize,
 }
 
 const DESKTOP_COLS: RowCols = RowCols {
@@ -3715,6 +3820,7 @@ const DESKTOP_COLS: RowCols = RowCols {
     rim: THUMB_RIM,
     eye_icon: 16.0,
     tablet: false,
+    thumbs: ThumbSize::Small,
 };
 pub(crate) const TABLET_COLS: RowCols = RowCols {
     eye: 59.0 / 2.5,
@@ -3724,16 +3830,23 @@ pub(crate) const TABLET_COLS: RowCols = RowCols {
     rim: 3.0 / 2.5,
     eye_icon: 14.0,
     tablet: true,
+    thumbs: ThumbSize::Small,
 };
 
 impl RowCols {
     pub(crate) fn of(ui: &Ui) -> RowCols {
-        if ui.work.app { TABLET_COLS } else { DESKTOP_COLS }
+        if ui.work.app { TABLET_COLS } else { RowCols { thumbs: ui.thumbs, ..DESKTOP_COLS } }
     }
 
     /// Where the row's own part begins.
     pub(crate) fn body(self) -> f32 {
         self.eye + self.line + self.target + self.line
+    }
+
+    /// Where a row's text starts from `x`, the thumbnail's start (measured: 14 px after the thumbnail's
+    /// rim at every size).
+    fn text_from(self, x: f32) -> f32 {
+        x + 34.7 + (self.thumbs.box_px().0 - 34.0) / 1.5
     }
 }
 
@@ -3856,10 +3969,10 @@ fn pending_row(out: &mut Out, rr: R, indent: f32, cols: RowCols, shape: Option<(
     out.outline(boxed(rr.x + (cols.eye - cols.target) / 2.0), th.tick_box, 4.0 / 3.0, 0.0);
     out.icon(R::new(rr.x + cols.eye + cols.line, rr.y, cols.target, rr.h), Icon::PenEdit, 15.0, th.icon);
     let x = body.x + 4.0 + indent;
-    let thumb = layer_thumb(x, rr, shape);
+    let thumb = layer_thumb(x, rr, shape, cols.thumbs);
     out.rect(thumb, LAYER_THUMB_RIM);
     out.checker(thumb.inset(cols.rim), 4.0, th.checker_a, th.checker_b);
-    let tx = if cols.tablet { thumb.right() + TABLET_TEXT_AFTER } else { x + 34.7 };
+    let tx = if cols.tablet { thumb.right() + TABLET_TEXT_AFTER } else { cols.text_from(x) };
     out.text(
         R::new(tx, rr.y + 2.0, rr.right() - tx - 2.0, 15.0),
         "100 % Normal",
@@ -3875,15 +3988,21 @@ fn thumb_frame(out: &mut Out, thumb: R, cols: RowCols) {
     out.outline(thumb.inset(-2.0), LAYER_THUMB_FRAME, cols.rim, 0.0);
 }
 
-/// A row's two text lines (top, height): the desktop's fixed under the row's top; the tablet app's
-/// each centred a little in from its half of the row (measured: the capitals' middles h / 4 + 3.5 px
-/// and 3 h / 4 - 3 px down, in 77 and 83 px rows).
-fn text_lines(rr: R, tablet: bool) -> [(f32, f32); 2] {
-    if tablet {
-        [(rr.y + rr.h / 4.0 + 3.5 / 2.5 - 7.5, 15.0), (rr.y + rr.h * 0.75 - 3.0 / 2.5 - 8.0, 16.0)]
-    } else {
-        [(rr.y + 2.0, 15.0), (rr.y + 16.0, 16.0)]
+/// A row's two text lines (top, height): the desktop's under the row's top with Small's thumbnails, a
+/// taller row's first line moved down a quarter of what it gained and its second all of it but a pixel
+/// (measured at 150 %: Large's 4 px taller rows 1 and 3 px, Largest's 58 px 15 and 57), with none
+/// (None) the name alone centred (its ink's middle 20 px down a 40 px row); the tablet app's each
+/// centred a little in from its half of the row (measured: the capitals' middles h / 4 + 3.5 px and
+/// 3 h / 4 - 3 px down, in 77 and 83 px rows).
+fn text_lines(rr: R, cols: RowCols) -> [(f32, f32); 2] {
+    if cols.tablet {
+        return [(rr.y + rr.h / 4.0 + 3.5 / 2.5 - 7.5, 15.0), (rr.y + rr.h * 0.75 - 3.0 / 2.5 - 8.0, 16.0)];
     }
+    if cols.thumbs == ThumbSize::None {
+        return [(rr.y, 15.0), (rr.y + 6.0, 16.0)];
+    }
+    let gained = cols.thumbs.taller_px() / 1.5;
+    [(rr.y + 2.0 + gained / 4.0, 15.0), (rr.y + 16.0 + (gained - 1.0 / 1.5).max(0.0), 16.0)]
 }
 
 /// A layer row's lines: under it, and after the eye and the editing columns.
@@ -3896,17 +4015,21 @@ fn layer_row_lines(out: &mut Out, rr: R, cols: RowCols, th: &Theme) {
 /// A radio list's lines apart (measured 31 px at 150 %).
 const RADIO_PITCH: f32 = 31.0 / 1.5;
 
-/// A layer row's thumbnail box from its left `x` (measured: 34 × 26 px at 150 % with its rim, 12 px
-/// under the row's top, 3 px in).
+/// A layer row's thumbnail box from its left `x` at the thumbnails' `size` (measured: Small's 34 × 26 px
+/// at 150 % with its rim, 12 px under the row's top, 3 px in; the others' in [`ThumbSize::box_px`]).
 /// The tablet app's: the canvas's shape (`shape`, its picture's size) in its rim, centred in the row.
-fn layer_thumb(x: f32, rr: R, shape: Option<(f32, f32)>) -> R {
+fn layer_thumb(x: f32, rr: R, shape: Option<(f32, f32)>, size: ThumbSize) -> R {
     if let Some((w, h)) = shape {
         let (w, h) = (w + 2.0 * TABLET_COLS.rim, h + 2.0 * TABLET_COLS.rim);
         // centred in the row on whole pixels (measured: 14 px down a 77 px row, 13 down a 76)
         return R::new(x + TABLET_THUMB_IN, rr.y + on_device_pixels((rr.h - h) / 2.0), w, h);
     }
-    R::new(x + 2.67, rr.y + 8.0, 22.67, 17.33)
+    let (w, h, down) = size.box_px();
+    R::new(x + 2.67, rr.y + down / 1.5, w / 1.5, h / 1.5)
 }
+
+/// Thumbnail size None's sheet drawn in its white box (measured `#4D4D4D`).
+const NO_THUMB_SHEET: u32 = 0x4D4D4D;
 
 /// The thumbnails' dark rim (2 px) and the chosen layer's light frame (measured).
 const THUMB_RIM: f32 = 4.0 / 3.0;

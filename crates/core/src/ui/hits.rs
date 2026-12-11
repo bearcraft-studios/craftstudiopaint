@@ -65,6 +65,16 @@ pub enum Action {
     PreviewZoom(u8),
     /// A palette shown (the layer palette's menu's Show lines).
     ShowPalette(super::layout::Palette),
+    /// The Window menu's palette line: a palette that shows hidden, another shown.
+    TogglePalette(super::layout::Palette),
+    /// A palette's menu's Hide line.
+    HidePalette(super::layout::Palette),
+    /// The Intermediate Color palette's menu: how its grid is divided.
+    BlendGrid(crate::colours::BlendGrid),
+    /// The Intermediate Color palette's menu's Show grid.
+    BlendLines,
+    /// The layer palette's menu's Thumbnail size.
+    ThumbSize(super::layout::ThumbSize),
     /// The text list's Backspace: the character before the caret (or the selection) goes.
     TextListBackspace,
     Preferences,
@@ -692,6 +702,10 @@ pub enum Hit {
     Swatch(u16),
     /// A tile of the colour history.
     HistorySwatch(u16),
+    /// A tile of the Intermediate Color palette's grid (row by row from its top left).
+    BlendCell(u16),
+    /// A corner of the Intermediate Color palette: top left, top right, bottom left, bottom right.
+    BlendCorner(u8),
     /// A set's row in the Edit color sets dialog.
     ColourSetRow(u8),
     /// A row of Command Bar Settings' tree, by its place among the rows shown.

@@ -214,11 +214,12 @@ pub enum Icon {
     HueSaturation,
     GaussianBlur,
     LevelCorrection,
+    TabIntermediate,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 205] = [
+    pub const ALL: [Icon; 206] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -424,6 +425,7 @@ impl Icon {
         Icon::HueSaturation,
         Icon::GaussianBlur,
         Icon::LevelCorrection,
+        Icon::TabIntermediate,
     ];
 }
 
@@ -3014,6 +3016,30 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Poly, cut: false, r: 0.200, v: &[4.800, 18.800, 3.200, 21.200, 6.400, 21.200] },
             Prim { kind: Kind::Poly, cut: false, r: 0.200, v: &[12.000, 18.800, 10.400, 21.200, 13.600, 21.200] },
             Prim { kind: Kind::Poly, cut: false, r: 0.200, v: &[19.200, 18.800, 17.600, 21.200, 20.800, 21.200] },
+        ],
+        Icon::TabIntermediate => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[3.500, 3.500, 8.500, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[8.500, 3.500, 8.500, 8.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[8.500, 8.500, 3.500, 8.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[3.500, 8.500, 3.500, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[15.500, 3.500, 20.500, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[20.500, 3.500, 20.500, 8.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[20.500, 8.500, 15.500, 8.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[15.500, 8.500, 15.500, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[3.500, 15.500, 8.500, 15.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[8.500, 15.500, 8.500, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[8.500, 20.500, 3.500, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[3.500, 20.500, 3.500, 15.500] },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.600,
+                v: &[15.400, 15.400, 20.600, 15.400, 20.600, 20.600, 15.400, 20.600],
+            },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[9.200, 6.000, 14.800, 6.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[6.000, 9.200, 6.000, 14.800] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[18.000, 9.200, 18.000, 14.800] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[9.200, 18.000, 14.800, 18.000] },
         ],
     }
 }

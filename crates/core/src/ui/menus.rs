@@ -835,8 +835,9 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
         ],
         8 => {
             use crate::ui::layout::Palette;
+            // measured: a palette that shows ticked, its line hiding it; any other's showing it
             let show =
-                |label: &str, p: Palette| checked(label, "", Action::ShowPalette(p), true, files.shown.contains(&p));
+                |label: &str, p: Palette| checked(label, "", Action::TogglePalette(p), true, files.shown.contains(&p));
             vec![
                 off_sub("Canvas"),
                 sep(),
@@ -875,7 +876,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 show("Color Wheel", Palette::ColourWheel),
                 show("Color Slider", Palette::ColourSlider),
                 show("Color Set", Palette::ColourSet),
-                off("Intermediate Color(Z)", ""),
+                show("Intermediate Color(Z)", Palette::IntermediateColour),
                 off("Approximate Color(F)", ""),
                 show("Color History(Q)", Palette::ColourHistory),
                 off("Color Mixing", ""),

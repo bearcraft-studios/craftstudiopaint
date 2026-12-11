@@ -309,12 +309,15 @@ pub enum Palette {
     Layer,
     LayerProperty,
     History,
+    /// A grid of colours mixed between four corner colours.
+    IntermediateColour,
 }
 
 impl Palette {
     /// The palette's name on its tab.
     pub fn name(self) -> &'static str {
         match self {
+            Palette::IntermediateColour => "Intermediate Color",
             Palette::Tool => "Tool",
             Palette::ToolGroup => "Tool Group",
             Palette::ToolSettings => "Tool Settings",
@@ -336,15 +339,25 @@ impl Palette {
 /// Palettes framed together, one in front.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Booth {
+    /// The palettes shown, each a tab.
     pub tabs: Vec<Palette>,
     pub front: usize,
     /// Its height (the tab row with it) when it keeps one; none: it shares what is left.
     pub height: Option<f32>,
+    /// Every palette it holds in order, the hidden ones too: a palette shown again from the Window menu
+    /// takes its place back among the others (measured: the Color Wheel back before the Color Slider,
+    /// Intermediate Color after the Color History).
+    pub all: Vec<Palette>,
 }
 
 impl Booth {
     fn new(tabs: &[Palette], height: Option<f32>) -> Booth {
-        Booth { tabs: tabs.to_vec(), front: 0, height }
+        Booth::holding(tabs, &[], height)
+    }
+
+    /// A booth showing `tabs` and holding `hidden` after them, hidden.
+    fn holding(tabs: &[Palette], hidden: &[Palette], height: Option<f32>) -> Booth {
+        Booth { tabs: tabs.to_vec(), front: 0, height, all: [tabs, hidden].concat() }
     }
 
     pub fn palette(&self) -> Option<Palette> {
@@ -370,8 +383,17 @@ impl Column {
         Column { width, collapsed: false, strip: true, pinned_strip: false, booths }
     }
 
+    /// Every palette it holds is hidden (measured: the Tool palette hidden from the Window menu, its
+    /// column gone and the next one at the window's edge).
+    pub fn hides_all(&self) -> bool {
+        !self.booths.is_empty() && self.booths.iter().all(|b| b.tabs.is_empty())
+    }
+
     /// Its width as it shows with the sizes `m`.
     pub fn shown_width(&self, m: &Metrics) -> f32 {
+        if self.hides_all() {
+            return 0.0;
+        }
         match (self.collapsed, self.strip) {
             (false, _) if self.pinned_strip => self.width + m.strip,
             (false, _) => self.width,
@@ -428,7 +450,8 @@ fn tool_group_column(width: f32) -> Column {
         vec![
             Booth::new(&[Palette::ToolGroup, Palette::ToolSettings, Palette::BrushSize], None),
             Booth::new(&[Palette::ColourWheel, Palette::ColourSlider], Some(229.0)),
-            Booth::new(&[Palette::ColourSet, Palette::ColourHistory], Some(230.0)),
+            // measured: Intermediate Color shown from the Window menu comes in as this booth's third tab
+            Booth::holding(&[Palette::ColourSet, Palette::ColourHistory], &[Palette::IntermediateColour], Some(230.0)),
         ],
     );
     // collapsed, only its header shows (measured in the tablet interface)
@@ -616,6 +639,49 @@ impl Workspace {
         None
     }
 
+    /// Hides `palette` (the Window menu's line of a palette that shows): its tab leaves its booth, the
+    /// booth's first palette coming forward when it was the front one, as measured (the Color Wheel
+    /// hidden: the Color Slider in front; Intermediate Color hidden: the Color Set). A booth left with
+    /// nothing gives its room to the others and a column left with nothing goes (measured: the Tool
+    /// palette's). False when it wasn't shown.
+    pub fn hide(&mut self, palette: Palette) -> bool {
+        let Some((side, c, b, t)) = self.find(palette) else { return false };
+        let Some(booth) = self.column_mut(side, c).and_then(|col| col.booths.get_mut(b as usize)) else {
+            return false;
+        };
+        let t = t as usize;
+        if t >= booth.tabs.len() {
+            return false;
+        }
+        booth.tabs.remove(t);
+        booth.front = match booth.front {
+            f if f == t => 0,
+            f if f > t => f - 1,
+            f => f,
+        };
+        true
+    }
+
+    /// Puts a hidden `palette`'s tab back in its booth, in its place among the others shown (false when
+    /// it shows already or no booth holds it).
+    pub fn restore(&mut self, palette: Palette) -> bool {
+        if self.find(palette).is_some() {
+            return false;
+        }
+        for booth in self.left.iter_mut().chain(self.right.iter_mut()).flat_map(|c| c.booths.iter_mut()) {
+            if !booth.all.contains(&palette) {
+                continue;
+            }
+            let at = booth.all.iter().take_while(|p| **p != palette).filter(|p| booth.tabs.contains(p)).count();
+            booth.tabs.insert(at.min(booth.tabs.len()), palette);
+            if booth.tabs.len() > 1 && booth.front >= at {
+                booth.front += 1;
+            }
+            return true;
+        }
+        false
+    }
+
     /// Whether `palette` shows now (its column open and it in front of its booth).
     pub fn shows(&self, palette: Palette) -> bool {
         self.find(palette).is_some_and(|(side, c, b, t)| {
@@ -623,6 +689,72 @@ impl Workspace {
                 !col.collapsed && col.booths.get(b as usize).is_some_and(|booth| booth.front == t as usize)
             })
         })
+    }
+}
+
+/// The layer palette's thumbnails (its menu's Thumbnail size; Small at first, measured).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThumbSize {
+    /// No picture: the layer's kind in a white box, the row one line (its name).
+    None,
+    Smallest,
+    Small,
+    Medium,
+    Large,
+    Largest,
+}
+
+impl ThumbSize {
+    /// The menu's choices in its order.
+    pub const ALL: [ThumbSize; 6] = [
+        ThumbSize::None,
+        ThumbSize::Smallest,
+        ThumbSize::Small,
+        ThumbSize::Medium,
+        ThumbSize::Large,
+        ThumbSize::Largest,
+    ];
+
+    /// Its name in the menu (and as it is kept).
+    pub fn name(self) -> &'static str {
+        match self {
+            ThumbSize::None => "None",
+            ThumbSize::Smallest => "Smallest",
+            ThumbSize::Small => "Small",
+            ThumbSize::Medium => "Medium",
+            ThumbSize::Large => "Large",
+            ThumbSize::Largest => "Largest",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<ThumbSize> {
+        ThumbSize::ALL.into_iter().find(|t| t.name() == name)
+    }
+
+    /// The thumbnail's box with its rim, across and down, and how far under its row's top it stands
+    /// (measured at 150 %, px: 27 x 27 7 down for None's white box with its 1 px rim; 26 x 26, 34 x 26
+    /// and 50 x 34 for Smallest, Small and Medium, 12, 12 and 8 down; 66 x 44 and 130 x 98 for Large and
+    /// Largest, 5 down; each centred in its row).
+    pub fn box_px(self) -> (f32, f32, f32) {
+        match self {
+            ThumbSize::None => (27.0, 27.0, 7.0),
+            ThumbSize::Smallest => (26.0, 26.0, 12.0),
+            ThumbSize::Small => (34.0, 26.0, 12.0),
+            ThumbSize::Medium => (50.0, 34.0, 8.0),
+            ThumbSize::Large => (66.0, 44.0, 5.0),
+            ThumbSize::Largest => (130.0, 98.0, 5.0),
+        }
+    }
+
+    /// How much taller its rows are than Small's (measured at 150 %, px: the rows 41, 51, 51, 51, 55 and
+    /// 109 px apart with their 2 px line; under Large and Largest the thumbnail and 5 px either side).
+    pub fn taller_px(self) -> f32 {
+        match self {
+            ThumbSize::None => -10.0,
+            ThumbSize::Smallest | ThumbSize::Small | ThumbSize::Medium => 0.0,
+            ThumbSize::Large => 4.0,
+            ThumbSize::Largest => 58.0,
+        }
     }
 }
 
@@ -669,7 +801,13 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
         // the tablet app's line between two open columns is two device pixels too (measured: 101-102
         // and 603-604 px either side of the open tool group column, one beside its folded bar)
         let open_pair = w.app && !col.collapsed && w.left.get(k + 1).is_some_and(|n| !n.collapsed);
-        let (s, r) = r.split_left(if last || open_pair { 2.0 * m.split } else { m.split });
+        let split = match () {
+            // a column with every palette hidden goes with its splitter (measured)
+            _ if col.hides_all() => 0.0,
+            _ if last || open_pair => 2.0 * m.split,
+            _ => m.split,
+        };
+        let (s, r) = r.split_left(split);
         left.push((c, s));
         rest = r;
     }
@@ -684,7 +822,7 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
         }
         let (c, r) = rest.split_right(col.shown_width(&m));
         // measured: no splitter beside the desktop's empty strip, the column next to it straight on
-        let gap = if col.collapsed && col.booths.is_empty() { 0.0 } else { m.split };
+        let gap = if (col.collapsed && col.booths.is_empty()) || col.hides_all() { 0.0 } else { m.split };
         let (s, r) = r.split_right(gap);
         right.push((c, s));
         rest = r;
@@ -703,13 +841,36 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
 /// A column's booths in `r` (under its header): each booth's rectangle and the splitter under it.
 pub fn booths(col: &Column, r: R, m: &Metrics) -> Vec<(R, R)> {
     let (_, body) = r.split_top(HEADER + m.header_line);
-    let n = col.booths.len();
+    if col.booths.is_empty() {
+        return Vec::new();
+    }
+    // a booth with every palette hidden takes no room and no splitter (the others share it)
+    let shown: Vec<usize> =
+        (0..col.booths.len()).filter(|i| col.booths.get(*i).is_some_and(|b| !b.tabs.is_empty())).collect();
+    let laid = shown_booths(col, &shown, body, m);
+    let mut out = Vec::new();
+    let mut at = body.y;
+    for i in 0..col.booths.len() {
+        match shown.iter().position(|k| *k == i).and_then(|k| laid.get(k)) {
+            Some(&(booth, split)) => {
+                at = split.bottom();
+                out.push((booth, split));
+            }
+            None => out.push((R::new(body.x, at, body.w, 0.0), R::new(body.x, at, body.w, 0.0))),
+        }
+    }
+    out
+}
+
+/// The booths `shown` (their places in the column) laid out down `body`.
+fn shown_booths(col: &Column, shown: &[usize], body: R, m: &Metrics) -> Vec<(R, R)> {
+    let n = shown.len();
     if n == 0 {
         return Vec::new();
     }
     let splitters = m.booth_split * (n.saturating_sub(1)) as f32;
     let room = (body.h - splitters).max(0.0);
-    let mut heights: Vec<Option<f32>> = col.booths.iter().map(|b| b.height).collect();
+    let mut heights: Vec<Option<f32>> = shown.iter().filter_map(|i| col.booths.get(*i)).map(|b| b.height).collect();
     let fixed: f32 = heights.iter().flatten().sum();
     let flexible = heights.iter().filter(|h| h.is_none()).count();
     let scale = match m.booth_floor {
