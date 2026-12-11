@@ -17,9 +17,10 @@ pub const COMMAND_LINE: f32 = 4.0 / 3.0;
 pub const NARROW_COMMAND: f32 = 28.0;
 pub const OVERFLOW_BUTTON: f32 = 24.0;
 pub const OVERFLOW_LINE: f32 = 20.0;
-/// A column's header (collapse button, grip) and the line under it.
+/// A column's header (collapse button, grip) and the line under it (measured at 150 %: the header
+/// 30 px, its line 1 px, the tab rows from 67 px).
 pub const HEADER: f32 = 20.0;
-pub const HEADER_LINE: f32 = 1.0;
+pub const HEADER_LINE: f32 = 1.0 / 1.5;
 /// A booth's tab row, a tab's height on it and the band of the palette's colour at its foot.
 pub const TAB_ROW: f32 = 26.0;
 pub const TAB_HEIGHT: f32 = 20.0;

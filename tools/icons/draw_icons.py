@@ -516,9 +516,10 @@ def field_chevron_down():
 
 
 def dock_chevrons(direction):
-    """Two dock chevrons side by side, 4.44 units apart (measured: 6 px at 150 %)."""
+    """Two dock chevrons side by side, 5.01 units apart (measured: their points 6.8 px apart at 150 %,
+    the one in front where it was)."""
     dx, _ = direction
-    return chevron(direction, 3.95, (12 - dx * 2.22, 12), T) + chevron(direction, 3.95, (12 + dx * 2.22, 12), T)
+    return chevron(direction, 3.95, (12 - dx * 2.22, 12), T) + chevron(direction, 3.95, (12 + dx * 2.79, 12), T)
 
 
 def grip():

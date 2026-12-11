@@ -688,21 +688,18 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.rect(R::new(r.x, r.y, l, head), th.splitter);
         head
     } else {
-        // measured at 150 %: the buttons 36 px tall from 1-2 px under the top, rows 39 px apart,
-        // two 1 px lines under each row, the list 41-42 px under the top for one row (on whole
-        // pixels)
-        let (button_h, pitch, hair, top) = (24.0, 26.0, 2.0 / 3.0, 8.0 / 9.0);
-        let head = top + button_h + 4.0 * hair + (rows - 1.0) * pitch;
+        // measured at 150 % (round 94's captures, the tab row from 67): a 1 px line along the top
+        // (106), the buttons 36 px tall from 2 px under it (108-143), rows 39 px apart, a pixel of
+        // the bar under the last row's rims and a 1 px line across (146), the list from 147
+        let (button_h, pitch, hair, top) = (24.0, 26.0, 2.0 / 3.0, 4.0 / 3.0);
+        let head = top + button_h + 3.0 * hair + (rows - 1.0) * pitch;
         out.rect(R::new(r.x, r.y, r.w, head), th.bar);
-        for k in 0..rows as usize {
-            let ly = r.y + top + k as f32 * pitch + button_h;
-            out.rect(R::new(r.x, ly, r.w, hair), th.splitter);
-            out.rect(R::new(r.x, ly + 2.0 * hair, r.w, hair), th.splitter);
-        }
+        out.rect(R::new(r.x, r.y, r.w, hair), th.splitter);
+        out.rect(R::new(r.x, r.y + head - hair, r.w, hair), th.splitter);
         head
     };
     let (button_h, pitch, top) =
-        if tablet { (TABLET_GROUP_BUTTON.1, TABLET_GROUP_BUTTON.1 + l, l) } else { (24.0, 26.0, 8.0 / 9.0) };
+        if tablet { (TABLET_GROUP_BUTTON.1, TABLET_GROUP_BUTTON.1 + l, l) } else { (24.0, 26.0, 4.0 / 3.0) };
     let mut x = r.x + gap;
     let mut y = r.y + top;
     for (i, (name, w)) in groups.iter().zip(widths).enumerate() {
@@ -724,6 +721,11 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             notched(out, b, th.splitter);
             notched(out, b.inset(l), fill);
         } else {
+            // the chosen one in a 1 px rim of the lines' colour (measured: 107 and 144 round the
+            // fill's 108-143, its corners rounded)
+            if i == chosen_group {
+                out.round(b.inset(-2.0 / 3.0), th.splitter, 2.0 + 2.0 / 3.0);
+            }
             out.round(b, fill, 2.0);
         }
         let tile = (i == chosen_group && mode == ToolMode::Draw)
@@ -747,8 +749,13 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // the tablet app's rows and track from a pixel inside the list at its left, top and foot
     // (measured: the list from 103 x 341 px, its rows from 104 x 342, the track 342-1348 over the
     // list's last pixel)
-    let rows_view =
-        if tablet { R::new(view.x + l, view.y + l, (view.w - l).max(0.0), (view.h - 2.0 * l).max(0.0)) } else { view };
+    // the desktop's from a pixel under the list's top, the track too (measured at 150 %: the list's
+    // grey at 147, the rows and the track from 148)
+    let rows_view = if tablet {
+        R::new(view.x + l, view.y + l, (view.w - l).max(0.0), (view.h - 2.0 * l).max(0.0))
+    } else {
+        R::new(view.x, view.y + 2.0 / 3.0, view.w, (view.h - 2.0 / 3.0).max(0.0))
+    };
     let mut gradients: Vec<Option<Vec<u32>>> = Vec::new();
     let names: Vec<(String, Option<u64>, Icon)> = match mode {
         ToolMode::Draw => {
@@ -854,8 +861,10 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let checks = checks && mode == ToolMode::Draw;
     let ticked = if checks { ui.ticked_sub_tools(e) } else { Vec::new() };
     for (i, (name, preview, icon)) in names.into_iter().enumerate() {
-        // measured: 53 px of row and a 1 px line under it at 150 % (the tablet's 89 px and 1 px)
-        let row = R::new(view.x, view.y + i as f32 * row_h - offset, w, row_h - line);
+        // measured: 53 px of row and a 1 px line under it at 150 % (the tablet's 89 px and 1 px), the
+        // desktop's from a pixel in (the list's grey at the column's first pixel)
+        let inset = if tablet { 0.0 } else { 1.0 / 1.5 };
+        let row = R::new(view.x + inset, view.y + i as f32 * row_h - offset, w - inset, row_h - line);
         if row.bottom() < view.y || row.y > view.bottom() {
             continue;
         }
@@ -2211,11 +2220,16 @@ fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 }
 
 /// The Intermediate Color palette (measured at 150 %, px, on a 313 x 312 px palette): on the palette's
-/// grey its four corner tiles, 24 x 25 px in a 1 px `#606060` line, 6 px in from its sides, the top two
-/// 14 px under its top and the bottom two 24 px over its foot; the grid between, from 21 px in at the left
-/// and 31 under the top to 22 px short of the right and 41 over the foot, its tiles sharing it evenly
-/// (10 x 10 at first: 27 x 24 px each with its line), a 1 px `#606060` line at each tile's left and top
-/// and one closing the grid on its last column and row (Show grid; ours without: the tiles touch); the
+/// grey its four corner tiles in a 1 px `#606060` line, 6 px in from its sides, the top two 14 px under
+/// its top and the bottom two 24 px over its foot; the grid's room between, from 21 px in at the left
+/// and 31 under the top to 22 px short of the right and 41 over the foot (270 x 240 px). The tiles stand
+/// on whole pixels: a division's as many pixels apart as share the room whole (10 x 10: 27 x 24 px, 20 x
+/// 20: 13 x 12, 30 x 30: 9 x 8), a tile size's that many pixels apart (7, 10 or 15 pt: 7, 10 or 15 px)
+/// as many as fit, the grid centred in the room by whole pixels (20 x 20 from 26 px in, 7 pt tiles 23 px
+/// in and 32 down). A 1 px `#606060` line at each tile's left and top and one closing the grid on its
+/// last column and row (the last tile a pixel narrower); Show grid off keeps the grid's frame, the
+/// tiles touching inside it. A corner tile reaches a third of a tile into the grid, at least 20 px
+/// (10 x 10: 24 x 25 px, 20 x 20: 24 x 21, 30 x 30 and the tile sizes 20 x 20, 15 pt 20 x 22). The
 /// tile last taken framed 1 px red, white and grey as the colour set's chosen tile is, from its line
 /// in; under the pointer, a tile's (or corner's) red, green and blue numbers at the foot as the colour
 /// set's, its squares 4 px further in. A tile pressed takes its colour; a corner pressed takes the
@@ -2227,37 +2241,42 @@ fn intermediate_colour(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme)
     let band = super::build::tab_band(ui);
     let pal = R::new(r.x, r.y - band, r.w, r.h + band);
     let b = e.colours().blend.clone();
-    let [cw, ch, side, top, bottom] = BLEND_CORNER.map(|v| v * px);
+    let [gl, gt, gr, gb] = BLEND_GRID.map(|v| v * px);
+    let room = R::new(pal.x + gl, pal.y + gt, (pal.w - gl - gr).max(0.0), (pal.h - gt - gb).max(0.0));
+    // a point one screen pixel on the desktop (measured); the tablet app's 4/3 of a unit (ours)
+    let d = if ui.density > 0.0 { ui.density } else { 1.0 };
+    let pt = if ui.work.app { 4.0 / 3.0 } else { 1.0 / d };
+    let (cols, rows) = b.grid.cells(room.w, room.h, pt);
+    ui.blend_cells = (rows, cols);
+    let tiles = crate::colours::blend_tiles(b.corners, rows, cols);
+    let ((pw, ox), (ph, oy)) = (b.grid.spacing(room.w, cols, pt, d), b.grid.spacing(room.h, rows, pt, d));
+    let grid = R::new(room.x + ox, room.y + oy, pw * cols as f32, ph * rows as f32);
+    // the corner tiles a third of a tile into the grid, at least 20 px (in the measured pixels)
+    let [side, top, bottom] = BLEND_CORNER.map(|v| v * px);
+    let reach = |into: f32, pitch: f32| ((into + pitch / 3.0) / px + 1e-3).floor().max(BLEND_CORNER_LEAST) * px;
+    let (cw, ch) = (reach(grid.x - (pal.x + side), pw), reach(grid.y - (pal.y + top), ph));
     let corners = [
         R::new(pal.x + side, pal.y + top, cw, ch),
         R::new(pal.right() - side - cw, pal.y + top, cw, ch),
         R::new(pal.x + side, pal.bottom() - bottom - ch, cw, ch),
         R::new(pal.right() - side - cw, pal.bottom() - bottom - ch, cw, ch),
     ];
-    let [gl, gt, gr, gb] = BLEND_GRID.map(|v| v * px);
-    let grid = R::new(pal.x + gl, pal.y + gt, (pal.w - gl - gr).max(0.0), (pal.h - gt - gb).max(0.0));
-    // a point is 4/3 of a unit (a unit a pixel at 96 dpi)
-    let (cols, rows) = b.grid.cells(grid.w, grid.h, 4.0 / 3.0);
-    ui.blend_cells = (rows, cols);
-    let tiles = crate::colours::blend_tiles(b.corners, rows, cols);
-    // the tiles' edges on whole device pixels from the grid's corner (measured: every line one pixel,
-    // none blurred), the grid's own edges where they are
-    let d = if ui.density > 0.0 { ui.density } else { 1.0 };
-    let whole = |v: f32| (v * d + 1e-3).floor() / d;
-    let edge_x = |j: usize| if j >= cols { grid.right() } else { grid.x + whole(grid.w * j as f32 / cols as f32) };
-    let edge_y = |i: usize| if i >= rows { grid.bottom() } else { grid.y + whole(grid.h * i as f32 / rows as f32) };
-    let line = if b.lines { px } else { 0.0 };
-    if b.lines && grid.w > 0.0 && grid.h > 0.0 {
+    // a line one device pixel (measured: every line one pixel, none blurred)
+    let one = 1.0 / d;
+    if grid.w > 0.0 && grid.h > 0.0 {
         out.rect(grid, BLEND_LINE);
     }
     for (k, colour) in tiles.iter().enumerate() {
         let (i, j) = (k / cols, k % cols);
-        let (x0, x1, y0, y1) = (edge_x(j), edge_x(j + 1), edge_y(i), edge_y(i + 1));
-        // each tile inside its line at its left and top; the last column and row also inside the
-        // grid's closing line
-        let right = if j + 1 == cols { x1 - line } else { x1 };
-        let foot = if i + 1 == rows { y1 - line } else { y1 };
-        out.rect(R::new(x0 + line, y0 + line, (right - x0 - line).max(0.0), (foot - y0 - line).max(0.0)), *colour);
+        let (x0, y0) = (grid.x + pw * j as f32, grid.y + ph * i as f32);
+        let (x1, y1) = (x0 + pw, y0 + ph);
+        // each tile inside its line at its left and top (without the grid's lines, only the frame's),
+        // the last column and row also inside the grid's closing line
+        let (left, up) =
+            if b.lines { (one, one) } else { (if j == 0 { one } else { 0.0 }, if i == 0 { one } else { 0.0 }) };
+        let right = if j + 1 == cols { x1 - one } else { x1 };
+        let foot = if i + 1 == rows { y1 - one } else { y1 };
+        out.rect(R::new(x0 + left, y0 + up, (right - x0 - left).max(0.0), (foot - y0 - up).max(0.0)), *colour);
         let cell = R::new(x0, y0, right - x0, foot - y0);
         if b.chosen == Some((i, j)) {
             out.outline(cell, 0xFF0000, px, 0.0);
@@ -2280,9 +2299,10 @@ fn intermediate_colour(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme)
     rgb_readout_from(out, foot, 7.0 * px, under, th);
 }
 
-/// The Intermediate Color palette's corner tiles (measured at 150 %, px): across and down with their
-/// line, in from the palette's sides, under its top, over its foot.
-const BLEND_CORNER: [f32; 5] = [24.0, 25.0, 6.0, 14.0, 24.0];
+/// The Intermediate Color palette's corner tiles (measured at 150 %, px): in from the palette's sides,
+/// under its top, over its foot; and the least they are across and down with their line.
+const BLEND_CORNER: [f32; 3] = [6.0, 14.0, 24.0];
+const BLEND_CORNER_LEAST: f32 = 20.0;
 /// Its grid's room in the palette (measured at 150 %, px): in from the left, under the top, short of
 /// the right, over the foot.
 const BLEND_GRID: [f32; 4] = [21.0, 31.0, 22.0, 41.0];
@@ -2472,15 +2492,16 @@ pub(crate) struct SliderLook {
     pub tablet: bool,
 }
 
-/// The desktop's strip (measured at 150 %, px): the readouts 43 across, 2 below the strip's top
-/// and 30 below the size's track; each track 22 under its readout and 8 wide; 28 left under the
-/// opacity's.
+/// The desktop's strip (measured at 150 %, px): the readouts 43 across, 4 below the band under the
+/// tabs (110-152 with the tab row from 67) and 30 below the size's track; each track 22 under its
+/// readout and 8 wide (175-771 and 867-1463); 26 left under the opacity's, over the window's two foot
+/// lines (28 to the window's foot).
 pub(crate) const DESKTOP_SLIDERS: SliderLook = SliderLook {
     disc_r: 43.0 / 3.0,
-    top: 4.0 / 3.0,
+    top: 8.0 / 3.0,
     under_disc: 44.0 / 3.0,
     between: 20.0,
-    bottom: 28.0 / 1.5,
+    bottom: 26.0 / 1.5,
     track_w: 16.0 / 3.0,
     groove_w: 16.0 / 3.0,
     knob_r: 10.0,
@@ -2574,9 +2595,11 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let nav_row = ui.work.metrics().nav_row;
     let mouse = ui.work.size == super::layout::InterfaceSize::Mouse;
     let px = 1.0 / 1.5;
-    // measured at 150 %: the controls 76 px under a line, the preview over them between that line
-    // and one at its top, the canvas fitted into it with no margin (the touch sizes)
+    // measured at 150 %: the controls 76 px from a line, the preview over them in a 1 px frame
+    // (that line, the controls' first pixel, one at its top and one down each side), the canvas
+    // fitted into it with no margin (the touch sizes)
     let (rows, preview) = r.split_bottom(if mouse { 2.0 * nav_row + 2.0 } else { 76.0 * px });
+    let preview = if mouse { preview } else { R::new(preview.x, preview.y, preview.w, preview.h + px) };
     out.rect(preview, th.surround);
     let img = if mouse {
         preview.inset(3.0)
@@ -2587,6 +2610,10 @@ fn navigator(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     let v = ui.images.want(images::NAVIGATOR, img.w, img.h, ui.density, e.revision(), 0.0);
     out.image(img, images::NAVIGATOR, v);
+    if !mouse {
+        out.rect(R::new(preview.x, preview.y, px, preview.h), th.splitter);
+        out.rect(R::new(preview.right() - px, preview.y, px, preview.h), th.splitter);
+    }
     out.hit(img, Hit::NavPreview);
     // the part in view, framed in red
     let (cw, ch) = e.canvas_size();

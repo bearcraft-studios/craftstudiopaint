@@ -172,6 +172,15 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             let (line, under) = f.foot.split_top(f.foot.h / 2.0);
             out.rect(line, th.splitter);
             out.rect(under, th.foot);
+            // under the right strip the line keeps the strip's colour, its rail's light pixels running
+            // down to it (measured at 150 %: 2495-2496 the palettes' grey, from 2498 #383838)
+            for (k, (r, _)) in f.right.iter().enumerate() {
+                if ui.work.right.get(k).is_some_and(|c| c.booths.is_empty()) && r.w > 0.0 {
+                    let p = 1.0 / 1.5;
+                    out.rect(R::new(r.x + p, line.y, 2.0 * p, line.h), th.bar);
+                    out.rect(R::new(r.x + 4.0 * p, line.y, (r.w - 4.0 * p).max(0.0), line.h), th.header);
+                }
+            }
         }
         if ui.work.app {
             // the line along the screen's foot under the canvas window too, as under the palettes

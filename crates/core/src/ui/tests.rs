@@ -2887,16 +2887,25 @@ fn the_left_column_stands_as_measured() {
     r.ui.set_window(&mut r.e, 2560.0, 1492.0, 1.5, [0.0; 4]);
     let px = |v: f32| v * 1.5;
     let near = |got: f32, want: f32| (px(got) - want).abs() <= 2.0;
-    // the tool slider strip: the size's track 175..772, the opacity's 867..1464
+    // the tool slider strip (round 94's captures): the size's readout 110..153, its track 175..772, the
+    // opacity's 867..1464, 26 px of strip under it over the foot's two lines, on whole pixels
     let size = r.rect(Hit::Slider(SliderId::BrushSize));
     let opacity = r.rect(Hit::Slider(SliderId::Opacity));
-    assert!(near(size.y, 175.0) && near(size.bottom(), 772.0), "{size:?}");
-    assert!(near(opacity.y, 867.0) && near(opacity.bottom(), 1464.0), "{opacity:?}");
+    let on = |got: f32, want: f32| (px(got) - want).abs() < 0.01;
+    assert!(on(size.y, 175.0) && on(size.bottom(), 772.0), "{size:?}");
+    assert!(on(opacity.y, 867.0) && on(opacity.bottom(), 1464.0), "{opacity:?}");
+    let disc = r.frame().shapes.iter().find_map(|s| match s {
+        Shape::Disc { x, y, r, .. } if (*r * 1.5 - 21.5).abs() < 0.01 && (*x - (size.x + size.w / 2.0)).abs() < 0.5 => {
+            Some(*y)
+        }
+        _ => None,
+    });
+    assert!(disc.is_some_and(|y| on(y, 131.5)), "the size's readout {disc:?}");
     // the group button 108..144, the first sub tool row from 148, the rows 54 apart
     let group = r.rect(Hit::Group(0));
-    assert!(near(group.y, 108.0) && near(group.bottom(), 144.0), "{group:?}");
+    assert!(on(group.y, 108.0) && on(group.bottom(), 144.0), "{group:?}");
     let (first, second) = (r.rect(Hit::SubTool(0)), r.rect(Hit::SubTool(1)));
-    assert!(near(first.y, 148.0) && near(second.y - first.y, 54.0), "{first:?} {second:?}");
+    assert!(on(first.y, 148.0) && on(second.y - first.y, 54.0), "{first:?} {second:?}");
     // the rows stop at 365 for the scroll track (366..377), shown though nothing scrolls
     assert!(near(first.right(), 365.0), "{first:?}");
     let f = r.frame();
@@ -11377,6 +11386,14 @@ fn pixel(shapes: &[Shape], x: f32, y: f32) -> u32 {
     draw::colour_at(shapes, (x + 0.5) / 1.5, (y + 0.5) / 1.5, 0x123456)
 }
 
+/// A pixel's colour when it is one colour all over (its four quarters alike), else none: a line half a
+/// pixel off shares the pixel with what is beside it.
+fn whole_pixel(shapes: &[Shape], x: f32, y: f32) -> Option<u32> {
+    let at = |dx: f32, dy: f32| draw::colour_at(shapes, (x + dx) / 1.5, (y + dy) / 1.5, 0x123456);
+    let c = at(0.25, 0.25);
+    [at(0.75, 0.25), at(0.25, 0.75), at(0.75, 0.75)].iter().all(|o| *o == c).then_some(c)
+}
+
 #[test]
 fn the_desktop_window_draws_its_edge_and_foot_lines_with_the_columns_on_whole_pixels() {
     // measured at 150 % (rounds 90 and 91): a 1 px line down the window's left edge from under the
@@ -11406,7 +11423,7 @@ fn the_desktop_window_draws_its_edge_and_foot_lines_with_the_columns_on_whole_pi
     let at = |x: f32, y: f32| pixel(&shapes, x, y);
     assert_eq!((at(0.0, 50.0), at(0.0, 66.0), at(0.0, 700.0)), (0x383838, 0x313131, 0x313131));
     assert_ne!(at(1.0, 1000.0), 0x313131);
-    for x in [0.0, 30.0, 455.0, 1200.0, 2120.0, 2300.0, 2520.0, 2559.0] {
+    for x in [0.0, 30.0, 455.0, 1200.0, 2120.0, 2300.0, 2494.0, 2497.0] {
         assert_eq!((at(x, 1490.0), at(x, 1491.0)), (0x313131, 0x000000), "x {x}");
     }
     // the splitters in the header rows
@@ -11525,4 +11542,116 @@ fn thumbnail_size_nones_sheet_has_its_corner_folded() {
     assert_eq!(at(3.5, 2.5), 0xD2D2D2, "the fold's back");
     assert_eq!(at(4.5, 4.5), 0x4D4D4D, "the crease");
     assert_eq!((at(8.5, 8.5), at(3.0, 12.0), at(12.0, 3.0)), (0xFFFFFF, 0xFFFFFF, 0xFFFFFF), "the sheet past it");
+}
+
+#[test]
+fn the_header_line_navigator_frame_sub_tool_rows_and_strip_foot_stand_as_measured() {
+    // measured at 150 % (rounds 93 and 94): the line under the columns' headers 1 px at 66, the tab rows
+    // from 67 (the tabs' top line at 75, the front tab's fill from 76); the navigator's preview in a 1 px
+    // frame (2133 and 2493, 106 and 333); the chosen sub tool's fill and its line from 67, the list's grey at 66; under the right
+    // strip the foot's first line in the strip's colour, the rail's light pixels down to it
+    let mut r = desktop_at_150();
+    let shapes = r.frame().shapes;
+    let at = |x: f32, y: f32| pixel(&shapes, x, y);
+    let whole = |x: f32, y: f32| whole_pixel(&shapes, x, y);
+    // every pixel whole (a 1.5 px line would leave 67 half line, the tab's top line half off 75)
+    assert_eq!(
+        [65.0, 66.0, 67.0, 74.0, 75.0, 76.0].map(|y| whole(200.0, y)),
+        [0x383838, 0x313131, 0x383838, 0x383838, 0x313131, 0x4E4E4E].map(Some)
+    );
+    // the frame: the top line at 106, the bottom one on the controls' first pixel (333, the bar from 334)
+    assert_eq!([at(2133.0, 200.0), at(2493.0, 200.0)], [0x313131; 2]);
+    assert_eq!(
+        [105.0, 106.0, 333.0, 334.0].map(|y| whole(2300.0, y)),
+        [0x4E4E4E, 0x313131, 0x313131, 0x4E4E4E].map(Some)
+    );
+    assert_ne!(at(2134.0, 200.0), 0x313131);
+    assert_eq!(
+        [at(66.0, 200.0), at(67.0, 200.0), at(66.0, 201.0), at(67.0, 201.0)],
+        [0x3F3F3F, 0x606A80, 0x3F3F3F, 0x222222]
+    );
+    // the tool group's head (round 94's captures): a line along its top at 106 and one across at 146,
+    // the chosen group's button 108-143 in a rim at 107 and 144, the list's grey at 147, the rows and
+    // the scroll track from 148
+    assert_eq!(
+        [106.0, 107.0, 144.0, 145.0, 146.0, 147.0, 148.0].map(|y| whole(300.0, y)),
+        [0x313131, 0x4E4E4E, 0x4E4E4E, 0x4E4E4E, 0x313131, 0x3F3F3F, 0x606A80].map(Some)
+    );
+    assert_eq!(
+        [106.0, 107.0, 108.0, 143.0, 144.0, 145.0].map(|y| whole(100.0, y)),
+        [0x313131, 0x313131, 0x677187, 0x677187, 0x313131, 0x4E4E4E].map(Some)
+    );
+    assert_eq!([147.0, 148.0].map(|y| whole(372.0, y)), [0x3F3F3F, 0x434343].map(Some));
+    assert_eq!(
+        [at(2494.0, 1490.0), at(2495.0, 1490.0), at(2496.0, 1490.0), at(2497.0, 1490.0)],
+        [0x313131, 0x4E4E4E, 0x4E4E4E, 0x313131]
+    );
+    assert_eq!([at(2498.0, 1490.0), at(2559.0, 1490.0), at(2520.0, 1491.0)], [0x383838, 0x383838, 0x000000]);
+}
+
+#[test]
+fn the_dock_headers_double_chevrons_points_stand_7_px_apart() {
+    // measured at 150 %: the two chevrons' points 6.8 px apart, the one in front where it was
+    let tips: Vec<f32> = super::icon_data::shapes(Icon::DockChevronsLeft)
+        .iter()
+        .flat_map(|p| [(p.v[0], p.v[1]), (p.v[2], p.v[3])])
+        .filter(|(_, y)| (*y - 12.0).abs() < 1e-3)
+        .map(|(x, _)| x)
+        .collect();
+    let mut xs = tips.clone();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    assert_eq!(xs.len(), 2, "{tips:?}");
+    // 16 units drawn GLYPH_SCALE as big on the 24-unit grid, 1.5 px a unit
+    let gap = (xs[1] - xs[0]) * 16.0 * draw::GLYPH_SCALE / 24.0 * 1.5;
+    assert!((6.6..6.9).contains(&gap) && (xs[1] - 12.245).abs() < 1e-3, "{xs:?} {gap}");
+}
+
+#[test]
+fn the_intermediate_grids_and_tile_sizes_stand_on_whole_pixels_as_measured() {
+    // measured at 150 % (round 94) on the 313 x 312 px palette, its grid's room 270 x 240 px: per grid the
+    // first tile's place in the palette, the tiles' pitch, how many, and the corner tiles with their line
+    use crate::colours::BlendGrid;
+    let mut r = desktop_at_150();
+    r.ui.act(&mut r.e, &mut r.t, Action::ShowPalette(Palette::IntermediateColour));
+    let f = r.ui.layout_frame();
+    let (side, c, b, _) = r.ui.work.find(Palette::IntermediateColour).expect("shown");
+    let col = r.ui.work.column(side, c).cloned().expect("its column");
+    let m = r.ui.work.metrics();
+    let booth = layout::booths(&col, f.left[c as usize].0, &m)[b as usize].0;
+    let (_, pal) = booth.split_top(m.tab_row - layout::TAB_BAND);
+    let px = |v: f32| (v * 1.5 * 100.0).round() / 100.0;
+    for (grid, first, pitch, count, corner) in [
+        (BlendGrid::Divided(10), (21.0, 31.0), (27.0, 24.0), (10, 10), (24.0, 25.0)),
+        (BlendGrid::Divided(20), (26.0, 31.0), (13.0, 12.0), (20, 20), (24.0, 21.0)),
+        (BlendGrid::Divided(30), (21.0, 31.0), (9.0, 8.0), (30, 30), (20.0, 20.0)),
+        (BlendGrid::Tiles(7), (23.0, 32.0), (7.0, 7.0), (38, 34), (20.0, 20.0)),
+        (BlendGrid::Tiles(10), (21.0, 31.0), (10.0, 10.0), (27, 24), (20.0, 20.0)),
+        (BlendGrid::Tiles(15), (21.0, 31.0), (15.0, 15.0), (18, 16), (20.0, 22.0)),
+    ] {
+        r.ui.act(&mut r.e, &mut r.t, Action::BlendGrid(grid));
+        r.frame();
+        let cell = |r: &Rig, k: usize| {
+            r.ui.hits.iter().find(|(_, h)| *h == Hit::BlendCell(k as u16)).map(|h| h.0).expect("a tile")
+        };
+        let (t0, t1, below) = (cell(&r, 0), cell(&r, 1), cell(&r, count.0));
+        assert_eq!((px(t0.x - pal.x), px(t0.y - pal.y)), first, "{grid:?}");
+        assert_eq!((px(t1.x - t0.x), px(below.y - t0.y)), pitch, "{grid:?}");
+        assert_eq!(r.ui.blend_cells, (count.1, count.0), "{grid:?}");
+        let tl = r.rect(Hit::BlendCorner(0));
+        assert_eq!((px(tl.w), px(tl.h)), corner, "{grid:?}");
+        assert_eq!((px(tl.x - pal.x), px(tl.y - pal.y)), (6.0, 14.0), "{grid:?}");
+    }
+    // Show grid off: the grid's frame stays, the tiles touching inside it
+    r.ui.act(&mut r.e, &mut r.t, Action::BlendGrid(BlendGrid::Divided(10)));
+    r.ui.act(&mut r.e, &mut r.t, Action::BlendLines);
+    assert!(!r.e.colours().blend.lines);
+    let shapes = r.frame().shapes;
+    let frame = shapes.iter().any(|s| {
+        matches!(s, Shape::Rect { colour, w, h, .. } if colour & 0xFF_FFFF == 0x606060 && (w * 1.5 - 270.0).abs() < 0.01 && (h * 1.5 - 240.0).abs() < 0.01)
+    });
+    assert!(frame, "the grid's frame");
+    let t1 = r.rect(Hit::BlendCell(1));
+    let second = shapes.iter().any(|s| matches!(s, Shape::Rect { x, w, colour, .. } if colour & 0xFF_FFFF == 0xF5E6E6 && (x - t1.x).abs() < 1e-3 && (w * 1.5 - 27.0).abs() < 0.01));
+    assert!(second, "the second tile from its own line");
 }

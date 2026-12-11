@@ -979,14 +979,14 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
         Icon::DockChevronsLeft => &[
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.195, 8.050, 12.245, 12.000] },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[12.245, 12.000, 16.195, 15.950] },
-            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[11.755, 8.050, 7.805, 12.000] },
-            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.805, 12.000, 11.755, 15.950] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[11.185, 8.050, 7.235, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.235, 12.000, 11.185, 15.950] },
         ],
         Icon::DockChevronsRight => &[
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.805, 15.950, 11.755, 12.000] },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[11.755, 12.000, 7.805, 8.050] },
-            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[12.245, 15.950, 16.195, 12.000] },
-            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.195, 12.000, 12.245, 8.050] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[12.815, 15.950, 16.765, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.765, 12.000, 12.815, 8.050] },
         ],
         Icon::Grip => &[
             Prim { kind: Kind::Cap, cut: false, r: 0.550, v: &[9.037, 3.600, 9.037, 20.400] },

@@ -168,10 +168,28 @@ impl BlendGrid {
             BlendGrid::Divided(n) => (usize::from(n.max(1)), usize::from(n.max(1))),
             BlendGrid::Tiles(size) => {
                 let side = (f32::from(size) * pt).max(1e-3);
-                let fit = |len: f32| if len.is_finite() { ((len / side).floor() as usize).max(5) } else { 5 };
+                // (a hair over before the floor, so a room of whole tiles isn't one short by rounding)
+                let fit = |len: f32| if len.is_finite() { ((len / side + 1e-3).floor() as usize).max(5) } else { 5 };
                 (fit(w), fit(h))
             }
         }
+    }
+
+    /// How far apart `n` tiles stand along a room `len` long, and how far in the first starts, on
+    /// whole device pixels (`density` of them a unit; `pt` the length of a point): a division's the
+    /// room's share in whole pixels, a tile size's its points rounded to pixels, the tiles centred in
+    /// the room by whole pixels (measured at 150 %: 20 tiles across 270 px 13 px apart from 5 px in).
+    pub fn spacing(self, len: f32, n: usize, pt: f32, density: f32) -> (f32, f32) {
+        let d = if density > 0.0 && density.is_finite() { density } else { 1.0 };
+        let room = if len.is_finite() { (len * d + 1e-3).floor().max(0.0) } else { 0.0 };
+        let n = n.max(1) as f32;
+        let pitch = match self {
+            BlendGrid::Divided(_) => (room / n).floor(),
+            BlendGrid::Tiles(size) => (f32::from(size) * pt * d).round(),
+        }
+        .max(1.0);
+        let from = ((room - pitch * n) / 2.0).floor().max(0.0);
+        (pitch / d, from / d)
     }
 }
 
@@ -532,6 +550,15 @@ mod tests {
             assert_eq!(BlendGrid::from_key(&g.key()), Some(g));
         }
         assert_eq!(BlendGrid::from_key("11x11"), None);
+        // on whole pixels, centred (measured at 150 %: 20 tiles across 270 px 13 px apart from 5 px in,
+        // 7 pt tiles across 240 px 7 px apart from 1 px in)
+        let near = |(a, b): (f32, f32), (c, d): (f32, f32)| (a * 1.5 - c).abs() < 1e-3 && (b * 1.5 - d).abs() < 1e-3;
+        assert!(near(BlendGrid::Divided(20).spacing(180.0, 20, 1.0 / 1.5, 1.5), (13.0, 5.0)));
+        assert!(near(BlendGrid::Divided(10).spacing(160.0, 10, 1.0 / 1.5, 1.5), (24.0, 0.0)));
+        assert!(near(BlendGrid::Tiles(7).spacing(160.0, 34, 1.0 / 1.5, 1.5), (7.0, 1.0)));
+        // a room of whole tiles holds them all (180 units of 10 pt tiles at 150 %: 27, not 26 by rounding)
+        assert_eq!(BlendGrid::Tiles(10).cells(180.0, 160.0, 1.0 / 1.5), (27, 24));
+        assert_eq!(BlendGrid::Tiles(15).cells(180.0, 160.0, 1.0 / 1.5), (18, 16));
         let b = Blend::default();
         assert_eq!(
             (b.corners, b.grid, b.lines),
