@@ -55,6 +55,15 @@ pub const CHEVRON: [f32; 3] = [2.4, 10.75, 1.0];
 pub const CHEVRON_SHUT: (f32, f32, f32) = (18.25, 29.0, 31.5);
 /// An open chevron's middle, px in, and its feet and tip under the row's top.
 pub const CHEVRON_OPEN: (f32, f32, f32) = (21.5, 28.25, 39.0);
+/// The tablet's list boxes' chevron, px for a box 63 px tall (measured in the New dialog's lists and
+/// this dialog's source list: 27 x 15 px of ink halfway down the box; fitted pixel for pixel): two
+/// strokes `[width, reach, past, tip]` 2.9 px wide at 45 degrees, reaching 12.47 px up and out from
+/// the tip, each running on 1.31 px past it, the tip 5.79 px under the ink's middle. A shorter box's
+/// is as much smaller (the timelapse list's, 50 px tall: 21 x 12 px of ink).
+pub const LIST_CHEVRON: [f32; 4] = [2.9, 12.47, 1.31, 5.79];
+/// The box height [`LIST_CHEVRON`] is measured in, and its middle's distance from the box's right
+/// edge, px (measured).
+pub const LIST_CHEVRON_BOX: [f32; 2] = [63.0, 22.5];
 /// The line under a row of a level down starts this far in (measured: 47 px a level down; a menu's
 /// own line right across).
 pub const LINE_IN: f32 = 9.0;
@@ -328,8 +337,12 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     out.round(source.inset(l), if listing { th.chosen } else { ASK_BUTTON }, inner);
     let name = SOURCES.get(d.source).copied().unwrap_or(SOURCES[0]);
     out.text(at(38.0, 85.0, 464.0, 63.0), name, ts, th.text, Align::Centre);
-    let mark = at(538.0 - 22.5 - 20.0, 85.0, 40.0, 63.0);
-    out.icon(mark, Icon::ChevronDown, u(27.0) / (GLYPH_SCALE * 9.6 / 24.0), 0xBFBFBF);
+    if tablet {
+        list_chevron(out, source.right() - u(LIST_CHEVRON_BOX[1]), source.y + source.h / 2.0, 1.0, 0xBFBFBF);
+    } else {
+        let mark = at(538.0 - 22.5 - 20.0, 85.0, 40.0, 63.0);
+        out.icon(mark, Icon::ChevronDown, u(27.0) / (GLYPH_SCALE * 9.6 / 24.0), 0xBFBFBF);
+    }
     out.hit(source, Hit::Choice(ChoiceId::BarSource));
     button(out, at(788.0, 85.0, 400.0, 63.0), "Close", Look::Default, Some(Action::DialogCancel), ts, (l, inner), th);
     // the tree, its scroll track shown even while everything fits (measured)
@@ -426,6 +439,16 @@ fn chevron(out: &mut Out, left: f32, top: f32, open: bool, ink: u32) {
         out.line(feet, mid - r, tip + o, mid + o, ink, w);
         out.line(tip + o, mid - o, feet, mid + r, ink, w);
     }
+}
+
+/// A list box's chevron (see [`LIST_CHEVRON`]): its ink's middle at `cx`, `cy`, `scale` of the measured
+/// size.
+pub(crate) fn list_chevron(out: &mut Out, cx: f32, cy: f32, scale: f32, ink: u32) {
+    let u = |px: f32| px / 2.5 * scale;
+    let [width, reach, past, tip] = LIST_CHEVRON;
+    let (w, r, o, tip) = (u(width), u(reach), u(past) * std::f32::consts::FRAC_1_SQRT_2, cy + u(tip));
+    out.line(cx - r, tip - r, cx + o, tip + o, ink, w);
+    out.line(cx + r, tip - r, cx - o, tip + o, ink, w);
 }
 
 /// One of the dialog's buttons: the default's blue, lit, or greyed (no rim, dim words).

@@ -465,6 +465,8 @@ pub enum ChoiceId {
     Pref(u8),
     /// Command Bar Settings' list source.
     BarSource,
+    /// The New dialog's working profile list.
+    WorkingProfile,
 }
 
 /// Which edge or corner of the window a press resizes it from.

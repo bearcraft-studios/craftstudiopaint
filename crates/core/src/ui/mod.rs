@@ -5093,6 +5093,7 @@ impl Ui {
             | ChoiceId::Pref(_)
             | ChoiceId::AdjustList(_)
             | ChoiceId::BarSource
+            | ChoiceId::WorkingProfile
             | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
             ChoiceId::PickWays => {
@@ -5193,6 +5194,12 @@ impl Ui {
                     self.scroll.insert(ScrollId::BarSettings, 0.0);
                 }
                 self.adjust_preview(e);
+            }
+            // ours sRGB only: another working profile isn't built (said over the dialog, which stays)
+            ChoiceId::WorkingProfile => {
+                if i != 0 {
+                    self.tell_over(NOT_YET.to_owned());
+                }
             }
             ChoiceId::Expression => {
                 e.set_expression(craftstudiopaint_engine::fills::Expression::from_index(i));

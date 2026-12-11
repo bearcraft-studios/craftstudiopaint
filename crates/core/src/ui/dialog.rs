@@ -1559,6 +1559,9 @@ impl Dialog {
             (Dialog::Resolution(r), ChoiceId::DialogDpi) => {
                 (RESOLUTIONS.iter().map(|d| d.to_string()).collect(), RESOLUTIONS.iter().position(|d| *d == r.dpi))
             }
+            (Dialog::NewCanvas(_), ChoiceId::WorkingProfile) => {
+                (WORKING_PROFILES.iter().map(|s| (*s).to_owned()).collect(), Some(0))
+            }
             (Dialog::BarSettings(b), ChoiceId::BarSource) => {
                 (super::bar_settings::SOURCES.iter().map(|s| (*s).to_owned()).collect(), Some(b.source))
             }
@@ -3253,13 +3256,23 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             out.hit(b, Hit::Field(id));
         }
     };
-    let dropdown = |out: &mut Out, b: R, text: &str, press: Option<Hit>, fill: u32| {
+    // (the tablet's chevron as measured, [`TABLET_LIST_MARK`]: its ink and place; centred in a box
+    // with no words, as large as the box is tall)
+    let dropdown = |out: &mut Out, b: R, text: &str, press: Option<Hit>, fill: u32, mark: (u32, f32)| {
         boxed(out, b, fill);
         let colour = if press.is_some() { th.text } else { th.text_disabled };
         out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, ts, colour, Align::Centre);
-        out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
+        if tablet {
+            let [measured, _] = super::bar_settings::LIST_CHEVRON_BOX;
+            let (ink, inset) = mark;
+            let cx = if text.is_empty() { b.x + b.w / 2.0 } else { b.right() - inset / 2.5 };
+            super::bar_settings::list_chevron(out, cx, b.y + b.h / 2.0, b.h * 2.5 / measured, ink);
+        } else {
+            out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
+        }
         out.hit(b, press.unwrap_or(Hit::Block));
     };
+    let [lit_mark, mark, short_mark] = TABLET_LIST_MARK;
     // what isn't built yet but stands lit in the measured dialog: a press says so, the dialog kept
     let not_yet = Some(Hit::Act(Action::NotYet));
     // (the tablet's boxes 40 px on whole pixels at their measured places, `tablet_box`: px from the
@@ -3335,8 +3348,13 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
         out.icon(b, *icon, 26.0, if k == 0 { th.text_chosen } else { th.icon_disabled });
     }
-    let more = R::new(kind.x + 6.0 * kind.w, kind.y, chevron, kind.h);
-    out.icon(more, Icon::ChevronDown, 11.0, th.icon_disabled);
+    if tablet {
+        let (ink, inset) = TABLET_KINDS_MARK;
+        super::bar_settings::list_chevron(out, strip.right() - inset / 2.5, strip.y + strip.h / 2.0, 1.0, ink);
+    } else {
+        let more = R::new(kind.x + 6.0 * kind.w, kind.y, chevron, kind.h);
+        out.icon(more, Icon::ChevronDown, 11.0, th.icon_disabled);
+    }
     // OK and Cancel (the tablet's on whole pixels as measured, see [`TABLET_NEW_BUTTONS`])
     let (ok_r, cancel_r) = if tablet {
         let p = super::layout::DEVICE_LINE;
@@ -3381,7 +3399,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     value_box(out, name_r, n.name.clone(), Some(FieldId::DialogName), th.field);
     // the preset and the unit (not built: greyed)
     label(out, 127.0, 245.0, "Preset:", true);
-    dropdown(out, preset_r, "Custom", None, th.field);
+    dropdown(out, preset_r, "Custom", None, th.field, lit_mark);
     boxed(out, save_r, th.field);
     out.icon(save_r, Icon::DownloadTray, 14.0, th.icon);
     // (the greyed delete button: the tablet's a flat face with no rim, measured)
@@ -3393,7 +3411,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     }
     out.icon(delete_r, Icon::Delete, 14.0, th.icon_disabled);
     label(out, 900.0 - short, 245.0, "Unit:", true);
-    dropdown(out, unit_r, "px", None, th.field);
+    dropdown(out, unit_r, "px", None, th.field, mark);
     // the canvas block on its darker panel (the tablet's: its own measured top and foot, as far in
     // from either side)
     let block = if tablet {
@@ -3441,6 +3459,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         size_name,
         Some(Hit::Choice(ChoiceId::DialogSize)),
         block_field,
+        mark,
     );
     label(out, 234.0, 371.0, "Height:", true);
     value_box(
@@ -3453,9 +3472,10 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.icon(field_at(385.0, 352.0, 20.0, 37.0, 1), Icon::ChevronRight, 11.0, th.icon);
     label(out, 234.0, 417.0, "Resolution:", true);
     value_box(out, field_at(242.0, 398.0, 127.0, 37.0, 2), n.dpi.to_string(), Some(FieldId::DialogDpi), block_field);
-    dropdown(out, field_at(377.0, 398.0, 37.0, 37.0, 2), "", Some(Hit::Choice(ChoiceId::DialogDpi)), block_field);
+    let dpi_list = field_at(377.0, 398.0, 37.0, 37.0, 2);
+    dropdown(out, dpi_list, "", Some(Hit::Choice(ChoiceId::DialogDpi)), block_field, mark);
     label(out, 234.0, 462.0, "Basic expression color:", true);
-    dropdown(out, field_at(241.0, 443.0, 176.0, 37.0, 3), "Color", None, block_field);
+    dropdown(out, field_at(241.0, 443.0, 176.0, 37.0, 3), "Color", None, block_field, lit_mark);
     // the canvas's shape
     let p = if short > 0.0 {
         let x = r.x + 374.8;
@@ -3490,7 +3510,10 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         if tablet { TABLET_NEW_PROFILE } else { [0.0, 0.0, 1.0, 1.0] };
     label(out, 249.0, 682.0 - work_up * 1.5, "Working profile:", true);
     let work_w = if tablet { TABLET_NEW_WORKING_W } else { 373.0 };
-    dropdown(out, field_at(256.0, 664.0, work_w, 36.0, 5), "sRGB IEC61966-2.1 (Default)", not_yet, block_field);
+    // its list: the profiles under their headings (ours sRGB only: another says it isn't built)
+    let work_list = field_at(256.0, 664.0, work_w, 36.0, 5);
+    let profiles = Some(Hit::Choice(ChoiceId::WorkingProfile));
+    dropdown(out, work_list, WORKING_PROFILES[0], profiles, block_field, lit_mark);
     // the embedded profile's words 3 px higher and as wide as the tablet's (its face narrower than
     // ours: set a little smaller to take the measured room, as the palettes' tabs)
     let embed = "Embedded profile:";
@@ -3534,10 +3557,10 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         let (y, h) = TABLET_NEW_TIMELAPSE;
         let words = R::new(block.x, r.y + y, px(337.0) - (block.x - r.x), h);
         out.text(words, "Record timelapse:", ts, th.text_disabled, Align::Left);
-        dropdown(out, R::new(r.x + px(337.0), r.y + y, px(270.0), h), "Off", None, th.field);
+        dropdown(out, R::new(r.x + px(337.0), r.y + y, px(270.0), h), "Off", None, th.field, short_mark);
     } else {
         label(out, 200.0, 1033.0, "Record timelapse:", false);
-        dropdown(out, at(337.0, 1015.0, 270.0, 36.0), "Off", None, th.field);
+        dropdown(out, at(337.0, 1015.0, 270.0, 36.0), "Off", None, th.field, mark);
     }
     out.unclip();
 }
@@ -3589,6 +3612,36 @@ pub const TABLET_NEW_CHECK_WORDS: [f32; 2] = [4.0 / 2.5, 1.0 / 2.5];
 pub const TABLET_NEW_PROFILE: [f32; 4] = [1.0 / 2.5, 3.0 / 2.5, 225.0 / 235.0, 218.0 / 239.0];
 /// The working profile list's width at 150 % (measured: its right rim at 1050 px; ours at 1047).
 const TABLET_NEW_WORKING_W: f32 = 374.5;
+/// The working profiles a new canvas may take, by their fixed names: five RGB, then ten CMYK; the first
+/// is ours (the others aren't built).
+pub const WORKING_PROFILES: [&str; 15] = [
+    "sRGB IEC61966-2.1 (Default)",
+    "Adobe RGB (1998)",
+    "Apple RGB",
+    "ColorMatch RGB",
+    "Display P3",
+    "Europe ISO Coated FOGRA27",
+    "Euroscale Uncoated v2",
+    "Japan Color 2001 Coated",
+    "Japan Color 2001 Uncoated",
+    "Japan Color 2002 Newspaper",
+    "Japan Web Coated (Ad)",
+    "U.S. Sheetfed Coated v2",
+    "U.S. Sheetfed Uncoated v2",
+    "U.S. Web Coated (SWOP) v2",
+    "U.S. Web Uncoated v2",
+];
+/// The tablet's working profile list's headings (measured): each before the profile at its place.
+pub const WORKING_PROFILE_HEADINGS: [(usize, &str); 2] = [(0, "RGB"), (5, "CMYK")];
+/// The tablet's New dialog's list chevrons (measured, see `bar_settings::LIST_CHEVRON`): their ink and
+/// their middle's distance from the box's right edge in px: the preset's, the expression colour's and
+/// the working profile's `#DADADA`, the unit's, the size's and the resolution's `#BFBFBF`, 22.5 px in
+/// (the resolution's centred in its box with no words); the timelapse's `#BFBFBF`, 19.5 px in (its box
+/// 50 px tall, the chevron 21 x 12 px of ink).
+const TABLET_LIST_MARK: [(u32, f32); 3] = [(0xDADADA, 22.5), (0xBFBFBF, 22.5), (0xBFBFBF, 19.5)];
+/// The project kinds' chevron (measured): `#BFBFBF`, 27 x 15 px of ink halfway down the strip, its
+/// middle 17.5 px from the strip's right edge.
+const TABLET_KINDS_MARK: (u32, f32) = (0xBFBFBF, 17.5);
 /// "About color profiles" (measured): blue, two pixels higher than ours stood (ink from 1758 px with
 /// the dialog at 443); underlined 1.35 px from 1337.7 px under the dialog's top (a third of the pixel
 /// row 1780, all of 1781, a twentieth of 1782), from 77 px in under the words; in units.

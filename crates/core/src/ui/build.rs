@@ -394,6 +394,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             font_list(&mut out, ui, &p, th);
         } else if p.choice == super::hits::ChoiceId::LayerPalette {
             palette_list(&mut out, ui, &p, th);
+        } else if p.choice == super::hits::ChoiceId::WorkingProfile && ui.work.app {
+            profile_list(&mut out, ui, &p, th);
         } else {
             popup(&mut out, ui, &p, th);
         }
@@ -1549,6 +1551,73 @@ fn palette_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
 
 /// A palette colour swatch's rim (measured `#C0C0C0`).
 const PALETTE_SWATCH_RIM: u32 = 0xC0C0C0;
+
+/// The tablet's working profile list (measured on the New dialog's, px, 2.5 a unit): right under its
+/// box from the box's left, 2 px wider, rimmed `#383838` a pixel wide over the lists' `#3F3F3F`, with
+/// the menus' soft shadow; rows `[pitch, top, lit_in, lit_down]` 50 px apart from 2 px in (the rim and
+/// a pixel; as much under the last), the lit one `#606A80` 3 px in from the panel's sides and a pixel
+/// in from its row's top and foot.
+pub const TABLET_PROFILE_ROWS: [f32; 4] = [50.0, 2.0, 3.0, 1.0];
+/// Its words `[heading, profile]` from 12 and 35 px in (ink; our face's first column a pixel into its
+/// box), the headings' and the profiles' alike `#DADADA`.
+pub const TABLET_PROFILE_WORDS: [f32; 2] = [11.0, 34.0];
+/// Its headings' lines `[height, down, from RGB, from CMYK, short]` (measured): 2 px of `#888888` 24 px
+/// down the heading's row, from 75 px in for "RGB" and 99 px for "CMYK" to 3 px short of the panel's
+/// right.
+pub const TABLET_PROFILE_LINE: [f32; 5] = [2.0, 24.0, 75.0, 99.0, 3.0];
+pub const TABLET_PROFILE_LINE_INK: u32 = 0x888888;
+/// A list's box while its list is open (measured): rimmed white over `#576074` (the list's shadow
+/// darkens its foot).
+pub const TABLET_LIST_OPEN: [u32; 2] = [0xFFFFFF, 0x576074];
+
+/// The tablet's working profile list (see [`TABLET_PROFILE_ROWS`]): the profiles under their headings,
+/// the box lit above it.
+fn profile_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
+    use super::bar_settings::{LIST_CHEVRON_BOX, list_chevron};
+    use super::dialog::{TABLET_TEXT, WORKING_PROFILE_HEADINGS as HEADINGS};
+    let l = layout::DEVICE_LINE;
+    let [pitch, top, lit_in, lit_down] = TABLET_PROFILE_ROWS.map(|v| v * l);
+    let rows = p.items.len() + HEADINGS.len();
+    let (width, height) = (p.anchor.w + 2.0 * l, rows as f32 * pitch + 2.0 * top);
+    let a = ui.area;
+    let below = p.anchor.bottom() + height <= a.bottom() + 0.01;
+    let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
+    let panel = R::new(p.anchor.x, y, width, height);
+    // the box lit while its list shows, under the list's shadow
+    let b = p.anchor;
+    let [rim, fill] = TABLET_LIST_OPEN;
+    super::dialog::tablet_rimmed(out, b, rim, fill);
+    let shown = p.selected.and_then(|i| p.items.get(i)).cloned().unwrap_or_default();
+    out.text(R::new(b.x, b.y, b.w - 18.0, b.h), shown, TABLET_TEXT, th.text, Align::Centre);
+    let [measured, inset] = LIST_CHEVRON_BOX;
+    list_chevron(out, b.right() - inset * l, b.y + b.h / 2.0, b.h / (measured * l), th.text);
+    tablet_menu_shadow(out, panel);
+    out.rect(panel, th.list);
+    out.outline(panel, th.menu_rim, l, 0.0);
+    out.hit(panel, Hit::Block);
+    let [heading_in, profile_in] = TABLET_PROFILE_WORDS.map(|v| v * l);
+    let [line_h, line_down, rgb_from, cmyk_from, line_short] = TABLET_PROFILE_LINE.map(|v| v * l);
+    let row_at = |k: usize| R::new(panel.x, panel.y + top + k as f32 * pitch, width, pitch);
+    let mut k = 0;
+    for (i, label) in p.items.iter().enumerate() {
+        if let Some((h, (_, heading))) = HEADINGS.iter().enumerate().find(|(_, (before, _))| *before == i) {
+            let r = row_at(k);
+            let from = if h == 0 { rgb_from } else { cmyk_from };
+            out.text(R::new(r.x + heading_in, r.y, r.w - heading_in, r.h), *heading, TABLET_TEXT, th.text, Align::Left);
+            out.rect(R::new(r.x + from, r.y + line_down, r.w - from - line_short, line_h), TABLET_PROFILE_LINE_INK);
+            k += 1;
+        }
+        let r = row_at(k);
+        let hit = Hit::PopupItem(i as u16);
+        if p.selected == Some(i) || ui.hover == Some(hit) {
+            out.rect(R::new(r.x + lit_in, r.y + lit_down, r.w - 2.0 * lit_in, r.h - 2.0 * lit_down), th.chosen_row);
+        }
+        let words = R::new(r.x + profile_in, r.y, r.w - profile_in - lit_in, r.h);
+        out.text(words, label.clone(), TABLET_TEXT, th.text, Align::Left);
+        out.hit(r, hit);
+        k += 1;
+    }
+}
 
 /// The font list (measured: 200 units wide under the Font row, a face a row, each named in its
 /// own face, the chosen one lit, scrolled; above the row when there's no room below).

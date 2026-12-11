@@ -8523,7 +8523,7 @@ fn the_tablet_apps_new_dialogs_template_profile_and_animation_rows_are_lit_as_me
     // (the dialog's own: its hits from its name field on; the screen behind has such parts too)
     let first = r.ui.hits.iter().position(|(_, h)| *h == Hit::Field(FieldId::DialogName)).expect("the name");
     let presses = r.ui.hits[first..].iter().filter(|(_, h)| *h == Hit::Act(Action::NotYet)).count();
-    assert_eq!(presses, 5, "Template, Color profile, the working profile, the link, animation");
+    assert_eq!(presses, 4, "Template, Color profile, the link, animation (the working profile has its list)");
     // (the dialog named as a new canvas is: `new_canvas`'s first word isn't its name)
     let before = format!("{:?}", r.ui.dialog);
     let [bx, by] = dialog::TABLET_NEW_CHECKS[1].map(|v| v / 2.5);
@@ -8543,6 +8543,200 @@ fn the_tablet_apps_new_dialogs_template_profile_and_animation_rows_are_lit_as_me
     r.ui.act(&mut r.e, &mut r.t, Action::NotYet);
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     assert!(r.ui.dialog.is_none());
+}
+
+/// The list chevrons among `shapes` drawn at `scale` of the measured size (see
+/// [`bar_settings::LIST_CHEVRON`]), each checked for its strokes' shape: (its middle x, its ink's
+/// middle y, both in device px with the app's area from 98 px, its ink).
+fn list_chevrons(shapes: &[Shape], scale: f32) -> Vec<(f32, f32, u32)> {
+    let [width, reach, past, tip] = bar_settings::LIST_CHEVRON;
+    let w = width * scale / 2.5;
+    let strokes: Vec<(f32, f32, f32, f32, u32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Line { x0, y0, x1, y1, colour, width } if (width - w).abs() < 1e-4 => {
+                Some((*x0 * 2.5, *y0 * 2.5 + 98.0, *x1 * 2.5, *y1 * 2.5 + 98.0, *colour & 0xFF_FFFF))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strokes.len() % 2, 0, "{strokes:?}");
+    let on = (reach + past * std::f32::consts::FRAC_1_SQRT_2) * scale;
+    strokes
+        .chunks(2)
+        .map(|p| {
+            let ((lx, ly, ex, ey, ink), (rx, ry, qx, qy, other)) = (p[0], p[1]);
+            // the feet level and twice the reach apart, each stroke running past the tip, one ink
+            assert!((ly - ry).abs() < 1e-3 && (rx - lx - 2.0 * reach * scale).abs() < 1e-3, "{p:?}");
+            assert!((ex - lx - on).abs() < 1e-3 && (ey - ly - on).abs() < 1e-3, "{p:?}");
+            assert!((rx - qx - on).abs() < 1e-3 && (qy - ry - on).abs() < 1e-3 && ink == other, "{p:?}");
+            ((lx + rx) / 2.0, ly + (reach - tip) * scale, ink)
+        })
+        .collect()
+}
+
+#[test]
+fn the_tablet_apps_list_chevrons_are_27_by_15_px_of_ink_as_measured() {
+    // measured on the tablet (`m03`, `75-new`, `r48`; 2.5 px a unit): every list box's chevron two
+    // strokes 2.9 px wide at 45 degrees, 27 x 15 px of ink halfway down its 63 px box, its middle
+    // 22.5 px from the box's right edge: in New the preset's, the expression colour's and the working
+    // profile's #DADADA; the unit's, the size's, the resolution's (centred in its box) and the project
+    // kinds' (17.5 px from the strip's right) #BFBFBF; the timelapse's box 50 px tall, its chevron 21 x
+    // 12 px of #BFBFBF; Command Bar Settings' source list's #BFBFBF. Ours were 16 x 9 px.
+    let [width, reach, _, tip] = bar_settings::LIST_CHEVRON;
+    let ink_w = 2.0 * reach + width * std::f32::consts::FRAC_1_SQRT_2;
+    assert!((ink_w - 27.0).abs() < 0.05, "{ink_w}");
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let shapes = r.frame().shapes;
+    let full = list_chevrons(&shapes, 1.0);
+    let lit = full.iter().filter(|c| c.2 == 0xDADADA).count();
+    let dim = full.iter().filter(|c| c.2 == 0xBFBFBF).count();
+    assert_eq!((lit, dim, full.len()), (3, 4, 7), "{full:?}");
+    for (hit, ink, centred) in [
+        (Hit::Choice(ChoiceId::DialogSize), 0xBFBFBF, false),
+        (Hit::Choice(ChoiceId::DialogDpi), 0xBFBFBF, true),
+        (Hit::Choice(ChoiceId::WorkingProfile), 0xDADADA, false),
+    ] {
+        let b = r.rect(hit);
+        let mid = (b.y + b.h / 2.0) * 2.5 + 98.0;
+        let x = if centred { (b.x + b.w / 2.0) * 2.5 } else { b.right() * 2.5 - 22.5 };
+        let found = full.iter().any(|c| (c.0 - x).abs() < 1e-3 && (c.1 - mid).abs() < 1e-3 && c.2 == ink);
+        assert!(found, "{hit:?} {b:?}: {full:?}");
+    }
+    // its pixels: the strokes 2.9 px wide, the box's grey between and under them
+    let b = r.rect(Hit::Choice(ChoiceId::WorkingProfile));
+    let (cx, tip_y) = (b.right() - 22.5 / 2.5, b.y + b.h / 2.0 + tip / 2.5);
+    let at = |dx: f32, dy: f32| draw::colour_at(&shapes, cx + dx / 2.5, tip_y + dy / 2.5, 0xFFFFFF) & 0xFF_FFFF;
+    for (dx, dy, want, what) in [
+        (-6.0, -6.0, 0xDADADA, "on the left stroke"),
+        (6.0, -6.0, 0xDADADA, "on the right stroke"),
+        (-12.0, -12.0, 0xDADADA, "near its foot"),
+        (0.0, -6.0, 0x585858, "between them"),
+        (0.0, 3.0, 0x585858, "under the tip"),
+        (-8.0, -5.5, 0x585858, "beside the left stroke"),
+        (-14.0, -14.0, 0x585858, "past its foot"),
+    ] {
+        assert_eq!(at(dx, dy), want, "{what}: {dx} {dy}");
+    }
+    // the timelapse's, smaller in its 50 px box
+    let short = list_chevrons(&shapes, 50.0 / 63.0);
+    assert_eq!(short.iter().map(|c| c.2).collect::<Vec<_>>(), [0xBFBFBF], "{short:?}");
+    // Command Bar Settings' source list
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.ui.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings::default()));
+    let shapes = r.frame().shapes;
+    let b = r.rect(Hit::Choice(ChoiceId::BarSource));
+    let (x, mid) = (b.right() * 2.5 - 22.5, (b.y + b.h / 2.0) * 2.5 + 98.0);
+    let source = list_chevrons(&shapes, 1.0);
+    assert!(source.len() == 1 && (source[0].0 - x).abs() < 1e-3 && (source[0].1 - mid).abs() < 1e-3, "{source:?}");
+    assert_eq!(source[0].2, 0xBFBFBF);
+    // the desktop keeps its own
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let shapes = r.frame().shapes;
+    assert!(list_chevrons(&shapes, 1.0).is_empty());
+}
+
+#[test]
+fn the_tablet_apps_working_profile_list_shows_rgb_and_cmyk_headings_as_measured() {
+    // measured on the tablet (`m04`, 2.5 px a unit): the list right under its box from the box's left
+    // rim, 2 px wider (rims 427 and 1052 for the box's 427 and 1050), #383838 over #3F3F3F; rows 50 px
+    // apart from 2 px in: "RGB" with a 2 px #888888 line 24 px down from 75 px in, the five RGB
+    // profiles, "CMYK" with its line from 99 px in, the ten CMYK profiles (17 rows: the foot's rim 853
+    // px under the top's); sRGB lit #606A80 3 px in from the sides and a pixel in from its row; the
+    // headings' words from 12 px in, the profiles' from 35 (ink); the box rimmed white over #576074
+    // while its list shows. sRGB keeps the dialog as it was; another says it isn't built, over the
+    // dialog, which comes back.
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let b = r.rect(Hit::Choice(ChoiceId::WorkingProfile));
+    r.click(Hit::Choice(ChoiceId::WorkingProfile));
+    let shapes = r.frame().shapes;
+    // px from the box's left and foot
+    let at = |x: f32, y: f32| {
+        draw::colour_at(&shapes, b.x + (x + 0.5) / 2.5, b.bottom() + (y + 0.5) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let (rim, list, line, lit) = (0x383838, 0x3F3F3F, 0x888888, 0x606A80);
+    for (x, y, want, what) in [
+        (0.0, 400.0, rim, "the left rim"),
+        (1.0, 400.0, list, "inside it"),
+        (625.0, 400.0, rim, "the right rim, 2 px past the box's"),
+        (624.0, 400.0, list, "inside it"),
+        (300.0, 0.0, rim, "the top rim"),
+        (300.0, 1.0, list, "under it"),
+        (300.0, 853.0, rim, "the foot's rim"),
+        (300.0, 852.0, list, "over it"),
+        (100.0, 25.0, list, "over RGB's line"),
+        (100.0, 26.0, line, "RGB's line"),
+        (100.0, 27.0, line, "its second row"),
+        (100.0, 28.0, list, "under it"),
+        (74.0, 26.0, list, "before RGB's line"),
+        (75.0, 26.0, line, "RGB's line from 75 px"),
+        (622.0, 26.0, line, "to 3 px short of the right"),
+        (623.0, 26.0, list, "past it"),
+        (98.0, 326.0, list, "before CMYK's line"),
+        (99.0, 326.0, line, "CMYK's line from 99 px"),
+        (300.0, 52.0, list, "over sRGB's lit row"),
+        (300.0, 53.0, lit, "sRGB lit"),
+        (300.0, 100.0, lit, "the lit row's foot"),
+        (300.0, 101.0, list, "under it"),
+        (2.0, 70.0, list, "beside it"),
+        (3.0, 70.0, lit, "3 px in"),
+        (622.0, 70.0, lit, "3 px in from the right"),
+        (623.0, 70.0, list, "past it"),
+        (0.0, -30.0, 0xFFFFFF, "the box's rim"),
+        (300.0, -40.0, 0x576074, "the box lit"),
+    ] {
+        assert_eq!(at(x, y), want, "{what}: {x} {y}");
+    }
+    // the headings and the profiles, in order, each a row
+    let start = shapes.iter().position(|s| matches!(s, Shape::Text { text, .. } if text == "RGB")).expect("RGB");
+    let words: Vec<(String, f32, f32)> = shapes[start..]
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { text, x, y, h, .. } => {
+                Some((text.clone(), (x - b.x) * 2.5, (y + h / 2.0 - b.bottom()) * 2.5))
+            }
+            _ => None,
+        })
+        .filter(|w| w.2 < 853.0)
+        .collect();
+    let mut want = vec!["RGB"];
+    want.extend(&dialog::WORKING_PROFILES[..5]);
+    want.push("CMYK");
+    want.extend(&dialog::WORKING_PROFILES[5..]);
+    assert_eq!(words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), want);
+    for (k, (text, x, mid)) in words.iter().enumerate() {
+        let heading = text == "RGB" || text == "CMYK";
+        assert!((x - if heading { 11.0 } else { 34.0 }).abs() < 0.01, "{text} from {x}");
+        assert!((mid - (27.0 + 50.0 * k as f32)).abs() < 0.01, "{text}'s middle {mid}");
+    }
+    // sRGB: the list closes, the dialog as it was
+    r.click(Hit::PopupItem(0));
+    assert!(r.ui.popup.is_none());
+    assert!(
+        matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if n.name.starts_with("Illustration")),
+        "{:?}",
+        r.ui.dialog
+    );
+    // another profile: not built, said over the dialog, which comes back
+    r.click(Hit::Choice(ChoiceId::WorkingProfile));
+    r.click(Hit::PopupItem(7));
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == NOT_YET), "{:?}", r.ui.dialog);
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(
+        matches!(&r.ui.dialog, Some(Dialog::NewCanvas(n)) if n.name.starts_with("Illustration")),
+        "{:?}",
+        r.ui.dialog
+    );
+    // the desktop's list plain, the same profiles
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    r.click(Hit::Choice(ChoiceId::WorkingProfile));
+    assert_eq!(r.ui.popup.as_ref().map(|p| p.items.len()), Some(15));
+    let shapes = r.frame().shapes;
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "CMYK")));
 }
 
 #[test]
