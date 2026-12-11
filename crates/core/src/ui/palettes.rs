@@ -2223,22 +2223,29 @@ fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 fn intermediate_colour(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let px = 1.0 / 1.5;
     out.rect(r, th.bar);
+    // measured from the palette's grey, which begins in the band at the foot of the tab row
+    let band = super::build::tab_band(ui);
+    let pal = R::new(r.x, r.y - band, r.w, r.h + band);
     let b = e.colours().blend.clone();
     let [cw, ch, side, top, bottom] = BLEND_CORNER.map(|v| v * px);
     let corners = [
-        R::new(r.x + side, r.y + top, cw, ch),
-        R::new(r.right() - side - cw, r.y + top, cw, ch),
-        R::new(r.x + side, r.bottom() - bottom - ch, cw, ch),
-        R::new(r.right() - side - cw, r.bottom() - bottom - ch, cw, ch),
+        R::new(pal.x + side, pal.y + top, cw, ch),
+        R::new(pal.right() - side - cw, pal.y + top, cw, ch),
+        R::new(pal.x + side, pal.bottom() - bottom - ch, cw, ch),
+        R::new(pal.right() - side - cw, pal.bottom() - bottom - ch, cw, ch),
     ];
     let [gl, gt, gr, gb] = BLEND_GRID.map(|v| v * px);
-    let grid = R::new(r.x + gl, r.y + gt, (r.w - gl - gr).max(0.0), (r.h - gt - gb).max(0.0));
+    let grid = R::new(pal.x + gl, pal.y + gt, (pal.w - gl - gr).max(0.0), (pal.h - gt - gb).max(0.0));
     // a point is 4/3 of a unit (a unit a pixel at 96 dpi)
     let (cols, rows) = b.grid.cells(grid.w, grid.h, 4.0 / 3.0);
     ui.blend_cells = (rows, cols);
     let tiles = crate::colours::blend_tiles(b.corners, rows, cols);
-    let edge_x = |j: usize| grid.x + grid.w * j as f32 / cols as f32;
-    let edge_y = |i: usize| grid.y + grid.h * i as f32 / rows as f32;
+    // the tiles' edges on whole device pixels from the grid's corner (measured: every line one pixel,
+    // none blurred), the grid's own edges where they are
+    let d = if ui.density > 0.0 { ui.density } else { 1.0 };
+    let whole = |v: f32| (v * d + 1e-3).floor() / d;
+    let edge_x = |j: usize| if j >= cols { grid.right() } else { grid.x + whole(grid.w * j as f32 / cols as f32) };
+    let edge_y = |i: usize| if i >= rows { grid.bottom() } else { grid.y + whole(grid.h * i as f32 / rows as f32) };
     let line = if b.lines { px } else { 0.0 };
     if b.lines && grid.w > 0.0 && grid.h > 0.0 {
         out.rect(grid, BLEND_LINE);
@@ -3894,9 +3901,12 @@ impl RowsAt {
         if self.snap { on_device_pixels(y) } else { y }
     }
 
+    /// Row `k`; the desktop's line under it reaches a pixel into the next row (measured at 150 %: a 40 px
+    /// fill, its 2 px line, the next row 41 px down).
     fn row(self, k: usize) -> R {
         let y = self.edge(k);
-        R::new(self.x, y, self.w, self.edge(k + 1) - self.line - y)
+        let over = if self.snap { 0.0 } else { self.line / 2.0 };
+        R::new(self.x, y, self.w, self.edge(k + 1) - self.line + over - y)
     }
 }
 

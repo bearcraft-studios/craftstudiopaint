@@ -3458,6 +3458,13 @@ fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed:
 pub(crate) const TABLET_TAB_FROM: f32 = 53.0 / 2.5;
 pub(crate) const TABLET_TAB_HEIGHT: f32 = 52.0 / 2.5;
 const TABLET_TAB_BAND: f32 = 13.0 / 2.5;
+
+/// The band of a palette's colour at the foot of its booth's tab row: where the palette's grey begins
+/// (the tablet app's 13 px on whole pixels).
+pub(super) fn tab_band(ui: &Ui) -> f32 {
+    if ui.work.app { TABLET_TAB_BAND } else { layout::TAB_BAND }
+}
+
 /// The words' size: the tablet's capitals are 19 px, but its face is narrower than ours (measured
 /// ink: "Layer" 64 px, "Layer Properties" 190, "History" 86), so ours are set a little smaller to
 /// take the same room (capitals 18.2 px) and the tabs come out as wide as the tablet's.
@@ -3478,7 +3485,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     out.rect(row, th.header);
     // the tablet app's band 13 px on whole pixels (measured: 261-273 px under the header's 209-260,
     // the tabs behind stopping at 259)
-    let band = if ui.work.app { TABLET_TAB_BAND } else { layout::TAB_BAND };
+    let band = tab_band(ui);
     out.rect(R::new(row.x, row.bottom() - band, row.w, band), th.bar);
     // measured at 150 %: the menu mark's middle 16 px in, the first tab's line 32 px in
     let px = 1.0 / 1.5;

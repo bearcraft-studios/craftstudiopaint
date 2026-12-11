@@ -11233,7 +11233,8 @@ fn the_intermediate_colour_palette_lays_out_its_corners_and_grid_as_measured() {
     let col = r.ui.work.column(side, c).cloned().expect("its column");
     let m = r.ui.work.metrics();
     let booth = layout::booths(&col, f.left[c as usize].0, &m)[b as usize].0;
-    let (_, pal) = booth.split_top(m.tab_row);
+    // the palette from where its grey begins: the band at the tab row's foot
+    let (_, pal) = booth.split_top(m.tab_row - layout::TAB_BAND);
     let px = |v: f32| v / 1.5;
     let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
     let corner = |r: &mut Rig, k: u8| r.rect(Hit::BlendCorner(k));
@@ -11254,7 +11255,12 @@ fn the_intermediate_colour_palette_lays_out_its_corners_and_grid_as_measured() {
     let last = cells.iter().find(|(_, i)| *i == 99).map(|c| c.0).expect("the last tile");
     assert!(near(first.x, pal.x + px(21.0)) && near(first.y, pal.y + px(31.0)), "{first:?}");
     assert!(near(last.right(), pal.right() - px(22.0)) && near(last.bottom(), pal.bottom() - px(41.0)), "{last:?}");
-    assert!(near(first.w, (pal.w - px(43.0)) / 10.0) && near(first.h, (pal.h - px(72.0)) / 10.0));
+    // the tiles on whole pixels, sharing the grid within a pixel
+    assert!(
+        (first.w - (pal.w - px(43.0)) / 10.0).abs() < px(1.0) && (first.h - (pal.h - px(72.0)) / 10.0).abs() < px(1.0)
+    );
+    let on_pixels = |v: f32| ((v * 1.5) - (v * 1.5).round()).abs() < 1e-2;
+    assert!(cells.iter().all(|(t, _)| on_pixels(t.x - first.x) && on_pixels(t.y - first.y)), "tiles off the pixels");
     // the tiles' colours as measured: the top right a share short of red, the second row's right
     let shapes = r.frame().shapes;
     let filled = |c: u32| shapes.iter().any(|s| matches!(s, Shape::Rect { colour, .. } if colour & 0xFF_FFFF == c));
@@ -11328,6 +11334,8 @@ fn the_layer_palettes_thumbnail_sizes_change_its_rows_and_thumbnails_as_measured
         r.ui.act(&mut r.e, &mut r.t, Action::ThumbSize(size));
         let (row, got) = pitch_of(&mut r);
         assert!((got - pitch).abs() < 0.01, "{size:?}: rows {got} px apart");
+        // the row's fill a pixel short of the pitch, its 2 px line reaching into the next row
+        assert!((row.h * 1.5 - (pitch - 1.0)).abs() < 0.01, "{size:?}: a {} px fill", row.h * 1.5);
         let shapes = r.frame().shapes;
         let rim = shapes.iter().find_map(|s| match *s {
             Shape::Rect { x, y, w: sw, h: sh, colour, .. }
