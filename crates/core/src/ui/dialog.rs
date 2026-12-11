@@ -3253,23 +3253,22 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             out.hit(b, Hit::Field(id));
         }
     };
-    let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>, fill: u32| {
+    let dropdown = |out: &mut Out, b: R, text: &str, press: Option<Hit>, fill: u32| {
         boxed(out, b, fill);
-        let colour = if id.is_some() { th.text } else { th.text_disabled };
+        let colour = if press.is_some() { th.text } else { th.text_disabled };
         out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, ts, colour, Align::Centre);
         out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
-        match id {
-            Some(c) => out.hit(b, Hit::Choice(c)),
-            None => out.hit(b, Hit::Block),
-        }
+        out.hit(b, press.unwrap_or(Hit::Block));
     };
+    // what isn't built yet but stands lit in the measured dialog: a press says so, the dialog kept
+    let not_yet = Some(Hit::Act(Action::NotYet));
     // (the tablet's boxes 40 px on whole pixels at their measured places, `tablet_box`: px from the
     // dialog's left and top; their tick the sub tool rows' (measured the same); their words from
     // `TABLET_NEW_CHECK_WORDS` after the box)
-    let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>, tablet_box: [f32; 2]| {
+    let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, press: Option<Hit>, tablet_box: [f32; 2]| {
         // (the checks stand on the canvas block: the tablet's in its fields' grey)
         let words_by = at(x, cy - 11.5, 23.0, 23.0);
-        let ink = if id.is_some() { th.text } else { th.text_disabled };
+        let ink = if press.is_some() { th.text } else { th.text_disabled };
         let b = if tablet {
             let [left, top] = tablet_box.map(|v| v / 2.5);
             let [_, size] = super::palettes::SUB_CHECK;
@@ -3283,7 +3282,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         } else if on {
             out.icon(b, Icon::Check, 12.0, ink);
         }
-        let colour = if id.is_some() { th.text } else { th.text_disabled };
+        let colour = if press.is_some() { th.text } else { th.text_disabled };
         let (wx, wy) = if tablet {
             let [after, up] = TABLET_NEW_CHECK_WORDS;
             (b.right() + after, words_by.y - 2.0 - up)
@@ -3292,8 +3291,8 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         };
         let t = R::new(wx, wy, super::build::text_width(text, ts) + 6.0, words_by.h + 4.0);
         out.text(t, text, ts, colour, Align::Left);
-        if let Some(id) = id {
-            out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(id));
+        if let Some(press) = press {
+            out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), press);
         }
     };
     let rule =
@@ -3436,7 +3435,13 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     );
     out.icon(field_at(385.0, 307.0, 20.0, 37.0, 0), Icon::ChevronRight, 11.0, th.icon);
     let size_name = SIZES.get(n.size).map_or("Custom", |s| s.0);
-    dropdown(out, field_at(421.0, 307.0, 135.0, 37.0, 0), size_name, Some(ChoiceId::DialogSize), block_field);
+    dropdown(
+        out,
+        field_at(421.0, 307.0, 135.0, 37.0, 0),
+        size_name,
+        Some(Hit::Choice(ChoiceId::DialogSize)),
+        block_field,
+    );
     label(out, 234.0, 371.0, "Height:", true);
     value_box(
         out,
@@ -3448,7 +3453,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.icon(field_at(385.0, 352.0, 20.0, 37.0, 1), Icon::ChevronRight, 11.0, th.icon);
     label(out, 234.0, 417.0, "Resolution:", true);
     value_box(out, field_at(242.0, 398.0, 127.0, 37.0, 2), n.dpi.to_string(), Some(FieldId::DialogDpi), block_field);
-    dropdown(out, field_at(377.0, 398.0, 37.0, 37.0, 2), "", Some(ChoiceId::DialogDpi), block_field);
+    dropdown(out, field_at(377.0, 398.0, 37.0, 37.0, 2), "", Some(Hit::Choice(ChoiceId::DialogDpi)), block_field);
     label(out, 234.0, 462.0, "Basic expression color:", true);
     dropdown(out, field_at(241.0, 443.0, 176.0, 37.0, 3), "Color", None, block_field);
     // the canvas's shape
@@ -3463,7 +3468,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let shape = p.centred(n.width as f32 * s, n.height as f32 * s);
     out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
     out.outline(shape, th.button_rim, rim, 0.0);
-    check(out, 46.0, 552.5, n.paper, "Paper color", Some(ToggleId::DialogPaper), TABLET_NEW_CHECKS[0]);
+    check(out, 46.0, 552.5, n.paper, "Paper color", Some(Hit::Toggle(ToggleId::DialogPaper)), TABLET_NEW_CHECKS[0]);
     let swatch = field_at(241.0, 532.0, 173.0, 38.0, 4);
     boxed(out, swatch, block_field);
     if tablet {
@@ -3474,20 +3479,56 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     } else {
         out.rect(swatch.inset(px(6.0)), 0xFFFFFF);
     }
-    check(out, 46.0, 595.5, false, "Template", None, TABLET_NEW_CHECKS[1]);
+    // the template, the colour profile and the animated illustration lit, as measured; what they do
+    // isn't built (no templates, sRGB only, no animation): a press on one says so
+    check(out, 46.0, 595.5, false, "Template", not_yet, TABLET_NEW_CHECKS[1]);
     // the colour profile (ours sRGB: shown, not changeable)
-    check(out, 31.0, 643.5, true, "Color profile", None, TABLET_NEW_CHECKS[2]);
+    check(out, 31.0, 643.5, true, "Color profile", not_yet, TABLET_NEW_CHECKS[2]);
     rule(out, 160.0, 954.0 - short, 643.0);
-    label(out, 249.0, 682.0, "Working profile:", false);
-    dropdown(out, field_at(256.0, 664.0, 373.0, 36.0, 5), "sRGB IEC61966-2.1 (Default)", None, block_field);
-    label(out, 249.0, 728.0, "Embedded profile:", false);
-    out.text(at(300.0, 716.0, 286.0, 24.0), "sRGB IEC61966-2.1", ts, th.text_disabled, Align::Centre);
-    out.text(at(46.0, 787.0, 200.0, 24.0), "About color profiles", ts, th.text_disabled, Align::Left);
-    // animation and timelapse (not built: greyed)
-    check(out, 31.0, 843.5, false, "Create animated illustration", None, TABLET_NEW_CHECKS[3]);
+    // (the tablet's words a pixel higher, the list's right rim at 1050 px: measured)
+    let [work_up, embed_up, embed_label_fit, embed_value_fit] =
+        if tablet { TABLET_NEW_PROFILE } else { [0.0, 0.0, 1.0, 1.0] };
+    label(out, 249.0, 682.0 - work_up * 1.5, "Working profile:", true);
+    let work_w = if tablet { TABLET_NEW_WORKING_W } else { 373.0 };
+    dropdown(out, field_at(256.0, 664.0, work_w, 36.0, 5), "sRGB IEC61966-2.1 (Default)", not_yet, block_field);
+    // the embedded profile's words 3 px higher and as wide as the tablet's (its face narrower than
+    // ours: set a little smaller to take the measured room, as the palettes' tabs)
+    let embed = "Embedded profile:";
+    let ets = ts * embed_label_fit;
+    let w = super::build::text_width(embed, ets) + 4.0;
+    let b = R::new(r.x + px(249.0) - w, r.y + px(728.0 - embed_up * 1.5) + dy - 9.0, w, 18.0);
+    out.text(b, embed, ets, th.text, Align::Right);
+    let value = at(300.0, 716.0 - embed_up * 1.5, 286.0, 24.0);
+    out.text(value, "sRGB IEC61966-2.1", ts * embed_value_fit, th.text, Align::Centre);
+    // the link (the tablet's: blue, underlined, measured); it would go online: not built
+    let link_up = if tablet { TABLET_NEW_LINK[0] * 1.5 } else { 0.0 };
+    let link = at(46.0, 787.0 - link_up, 200.0, 24.0);
+    let link_text = "About color profiles";
+    out.text(link, link_text, ts, NEW_LINK, Align::Left);
+    let link_w = super::build::text_width(link_text, ts);
+    if tablet {
+        let [_, top, thick, from] = TABLET_NEW_LINK;
+        out.rect_a(R::new(r.x + from, r.y + top, link_w, thick), 0xFF00_0000 | NEW_LINK, 0.0);
+    } else {
+        out.rect(R::new(link.x, link.bottom() - 2.0, link_w, 1.0 / 1.5), NEW_LINK);
+    }
+    out.hit(R::new(link.x, link.y, link_w, link.h), Hit::Act(Action::NotYet));
+    // the animated illustration and its note (our words), the timelapse (not built: greyed)
+    check(out, 31.0, 843.5, false, "Create animated illustration", not_yet, TABLET_NEW_CHECKS[3]);
     rule(out, 265.0, 954.0 - short, 843.0);
-    out.icon(at(34.0, 868.0, 42.0, 40.0), Icon::Question, 20.0, th.icon_disabled);
-    out.text(at(84.0, 874.0, 600.0, 24.0), "Animation isn't built yet.", ts, th.text_disabled, Align::Left);
+    if tablet {
+        let [left, top, size, words, first, pitch] = TABLET_NEW_NOTE.map(|v| v / 2.5);
+        super::bar_settings::info_mark(out, R::new(r.x + left, r.y + top, size, size), th.list);
+        for (k, line) in NEW_ANIMATION_NOTE.iter().enumerate() {
+            let b = R::new(r.x + words, r.y + first + pitch * k as f32, r.w - words, pitch);
+            out.text(b, *line, ts, th.text, Align::Left);
+        }
+    } else {
+        super::bar_settings::info_mark(out, at(34.0, 868.0, 42.0, 42.0), th.list);
+        for (k, line) in NEW_ANIMATION_NOTE.iter().enumerate() {
+            out.text(at(84.0, 866.0 + 24.0 * k as f32, 600.0, 24.0), *line, ts, th.text, Align::Left);
+        }
+    }
     // (the tablet's: the words at the block's left, the list 20 units tall, both measured)
     if tablet {
         let (y, h) = TABLET_NEW_TIMELAPSE;
@@ -3541,6 +3582,27 @@ pub const TABLET_NEW_CHECKS: [[f32; 2]; 4] = [[77.0, 897.0], [77.0, 969.0], [52.
 /// 91, a pixel higher than ours; ours were 4 px right: our faces' first letters start a pixel or two
 /// into their advance).
 pub const TABLET_NEW_CHECK_WORDS: [f32; 2] = [4.0 / 2.5, 1.0 / 2.5];
+/// The tablet's New dialog's colour profile rows (measured in `75-new`, units): "Working profile:" a
+/// pixel higher than ours (ink from 1564 px), "Embedded profile:" and its value three higher (1639 and
+/// 1640); those two set at 0.957 and 0.912 of the dialog's size so they take the measured room (their
+/// ink 225 and 218 px across; ours were 235 and 239: the tablet's face is narrower, its figures most).
+pub const TABLET_NEW_PROFILE: [f32; 4] = [1.0 / 2.5, 3.0 / 2.5, 225.0 / 235.0, 218.0 / 239.0];
+/// The working profile list's width at 150 % (measured: its right rim at 1050 px; ours at 1047).
+const TABLET_NEW_WORKING_W: f32 = 374.5;
+/// "About color profiles" (measured): blue, two pixels higher than ours stood (ink from 1758 px with
+/// the dialog at 443); underlined 1.35 px from 1337.7 px under the dialog's top (a third of the pixel
+/// row 1780, all of 1781, a twentieth of 1782), from 77 px in under the words; in units.
+pub const TABLET_NEW_LINK: [f32; 4] = [2.0 / 2.5, 1337.7 / 2.5, 1.35 / 2.5, 77.0 / 2.5];
+/// The link's blue (measured on the tablet).
+pub const NEW_LINK: u32 = 0x7EAAD3;
+/// The animated illustration's note on the tablet, px from the dialog's left and top (measured in
+/// `75-new`): the info mark's 70 px square from 57 x 1438; its two lines' words from 138 px in, their
+/// boxes 34 px tall from 1433.5 (the x-height's foot 25.5 px under the box's top, as in Command Bar
+/// Settings' note: their last x-height rows 1902 and 1936 with the dialog at 443).
+pub const TABLET_NEW_NOTE: [f32; 6] = [57.0, 1438.0, 70.0, 138.0, 1433.5, 34.0];
+/// The animated illustration's note, in our words.
+pub const NEW_ANIMATION_NOTE: [&str; 2] =
+    ["Tick this box to draw an animated illustration", "of up to 24 cels (not available yet)."];
 const TABLET_NEW_BLOCK: (f32, f32) = (179.2, 668.8);
 const TABLET_NEW_BLOCK_IN: f32 = 15.2;
 const TABLET_NEW_TIMELAPSE: (f32, f32) = (676.8, 20.0);

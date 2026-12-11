@@ -8031,7 +8031,8 @@ fn the_tablet_apps_submenu_opens_left_of_its_menu_at_the_screens_right() {
     let sub_right = first.right() + 1.0;
     assert!(((sub_right - parent_left) * 2.5 - 4.0).abs() < 0.01, "{first:?} beside {row:?}");
     assert!(first.x - 1.0 >= r.ui.area.x - 1e-3, "{first:?}");
-    assert!((first.y - 1.0 - row.y).abs() < 1e-3, "the submenu's top at the row's: {first:?} {row:?}");
+    let top = (first.y - 1.0) * 2.5 + 98.0;
+    assert!((top - 214.0).abs() < 1e-3, "the submenu's top rim at the lit row's top: {top} ({row:?})");
     // the menu's rows right of the submenu still take presses
     r.frame();
     let at = |r: &Rig, x: f32, y: f32| draw::Out::hit_at(&r.ui.hits, x, y).map(|h| h.1);
@@ -8434,6 +8435,114 @@ fn the_tablet_apps_mode_switch_button_floats_in_studio_mode_too() {
     r.click(Hit::Act(Action::SimpleMode(true)));
     assert!(r.ui.simple);
     assert!(picture(&r.frame().shapes).is_some(), "the same picture in Simple Mode");
+}
+
+#[test]
+fn the_tablet_apps_new_dialogs_template_profile_and_animation_rows_are_lit_as_measured() {
+    // measured on the tablet's New dialog (`75-new`, its top at 443 px, 2.5 px a unit; px below from
+    // the dialog's top-left): Template, Color profile (its tick #DADADA), Working profile, Embedded
+    // profile and its value, Create animated illustration lit #DADADA; "About color profiles" #7EAAD3,
+    // underlined 1.35 px from 1337.7; the animation's note an info mark (a 70 px #B2B2B2 square from
+    // 57 x 1438, corners 15.25 px, an "i" cut out) and two lines; the working profile list rimmed at
+    // 427 and 1050; "Working profile:" a pixel higher than ours stood, "Embedded profile:" and its value
+    // three (ink from 1121, 1196, 1197), set to the measured widths (225 and 218 px of ink; ours 235,
+    // 239). What isn't built (templates, other profiles, the link, animation) says so over the dialog.
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let shapes = r.frame().shapes;
+    let d = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).expect("open");
+    assert!((d.y * 2.5 + 98.0 - 443.0).abs() < 0.5, "the dialog's top {}", d.y * 2.5 + 98.0);
+    let text = |words: &str| {
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text { text, x, y, w, h, size, colour, .. } if text.as_str() == words => {
+                    Some((R::new(*x, *y, *w, *h), *size, *colour & 0xFF_FFFF))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{words}"))
+    };
+    for words in [
+        "Template",
+        "Color profile",
+        "Working profile:",
+        "sRGB IEC61966-2.1 (Default)",
+        "Embedded profile:",
+        "sRGB IEC61966-2.1",
+        "Create animated illustration",
+        dialog::NEW_ANIMATION_NOTE[0],
+        dialog::NEW_ANIMATION_NOTE[1],
+    ] {
+        assert_eq!(text(words).2, 0xDADADA, "{words} lit");
+    }
+    assert_eq!(text("About color profiles").2, 0x7EAAD3);
+    // the Color profile box's tick lit
+    let [bx, by] = dialog::TABLET_NEW_CHECKS[2].map(|v| v / 2.5);
+    let tick: Vec<u32> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Line { x0, y0, colour, .. } if R::new(d.x + bx, d.y + by, 16.0, 16.0).contains(*x0, *y0) => {
+                Some(*colour & 0xFF_FFFF)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(tick.len() == 2 && tick.iter().all(|c| *c == 0xDADADA), "{tick:?}");
+    // pixels, px from the dialog's top-left
+    let at =
+        |x: f32, y: f32| draw::colour_at(&shapes, d.x + (x + 0.5) / 2.5, d.y + (y + 0.5) / 2.5, 0xFFFFFF) & 0xFF_FFFF;
+    let (block, info, list_rim, list) = (0x3F3F3F, 0xB2B2B2, 0x888888, 0x585858);
+    for (x, y, want, what) in [
+        (200.0, 1336.0, block, "over the underline"),
+        (200.0, 1338.0, 0x7EAAD3, "the underline"),
+        (200.0, 1340.0, block, "under the underline"),
+        (70.0, 1472.0, info, "the info square"),
+        (91.0, 1472.0, block, "the i's stem cut out"),
+        (91.0, 1452.0, block, "the i's dot cut out"),
+        (91.0, 1445.0, info, "over the dot"),
+        (57.0, 1438.0, block, "the square's corner"),
+        (60.0, 1441.0, block, "inside a 9 px corner, outside the measured 15.25"),
+        (64.0, 1445.0, info, "inside the corner"),
+        (427.0, 1132.0, list_rim, "the working profile list's left rim"),
+        (428.0, 1132.0, list, "its fill"),
+        (1049.0, 1132.0, list, "its fill at the right"),
+        (1050.0, 1132.0, list_rim, "its right rim"),
+    ] {
+        assert_eq!(at(x, y), want, "{what}: {x} {y}");
+    }
+    // the profile rows' words: the embedded profile's 75 px under the working profile's (measured ink
+    // tops 1564 and 1639), set at the measured widths' share of the dialog's size
+    let (work, embed, value) = (text("Working profile:"), text("Embedded profile:"), text("sRGB IEC61966-2.1"));
+    let mid = |b: R| (b.y + b.h / 2.0) * 2.5;
+    let apart = mid(embed.0) - mid(work.0);
+    assert!((apart - 75.0).abs() < 0.5, "{apart}");
+    assert!((mid(value.0) - mid(embed.0)).abs() < 0.01, "the value beside its words");
+    assert!((embed.1 / work.1 - 225.0 / 235.0).abs() < 1e-4 && (value.1 / work.1 - 218.0 / 239.0).abs() < 1e-4);
+    // five parts not built take a press: each says so over the dialog, which comes back as it was
+    // (the dialog's own: its hits from its name field on; the screen behind has such parts too)
+    let first = r.ui.hits.iter().position(|(_, h)| *h == Hit::Field(FieldId::DialogName)).expect("the name");
+    let presses = r.ui.hits[first..].iter().filter(|(_, h)| *h == Hit::Act(Action::NotYet)).count();
+    assert_eq!(presses, 5, "Template, Color profile, the working profile, the link, animation");
+    // (the dialog named as a new canvas is: `new_canvas`'s first word isn't its name)
+    let before = format!("{:?}", r.ui.dialog);
+    let [bx, by] = dialog::TABLET_NEW_CHECKS[1].map(|v| v / 2.5);
+    let (px, py) = (d.x + bx + 8.0, d.y + by + 8.0);
+    let under = draw::Out::hit_at(&r.ui.hits, px, py);
+    assert_eq!(under.map(|h| h.1), Some(Hit::Act(Action::NotYet)), "Template's box: {under:?}");
+    assert!(r.click_at(px, py), "Template not taken");
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Message(m)) if m == NOT_YET), "{:?}", r.ui.dialog);
+    r.click(Hit::Act(Action::DialogOk));
+    assert_eq!(format!("{:?}", r.ui.dialog), before, "New back as it was");
+    r.ui.act(&mut r.e, &mut r.t, Action::NotYet);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::NewCanvas(_))), "Cancel on the notice: {:?}", r.ui.dialog);
+    // with no dialog the notice stands alone, and closes to nothing
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    assert!(r.ui.dialog.is_none());
+    r.ui.act(&mut r.e, &mut r.t, Action::NotYet);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(r.ui.dialog.is_none());
 }
 
 #[test]
@@ -9202,6 +9311,70 @@ fn the_tool_group_palettes_menu_has_the_measured_lines_and_view_submenu() {
         assert!(desk.iter().any(|l| l == keyed), "{keyed}: {desk:?}");
     }
     assert_eq!(desk.len(), tablet.len());
+}
+
+#[test]
+fn the_tablet_apps_tool_group_menu_and_its_submenus_stand_on_whole_pixels_as_measured() {
+    // measured on the tablet (the reference upright `r03` / `r04` / `r16`, the same in landscape
+    // `r09` / `r10`, 2.5 px a unit, the app's area from 98 px): the tool group palette's menu rimmed
+    // #383838 at 105 and 766 px across, from 260 down (the booth from 102, its tab row from 209), its
+    // separators one #727272 pixel (361, 557, 1412); View's submenu rimmed at 763 and 1058, 1174 and
+    // 1369 (its top the lit View line's); Change Order's at 763 and 1083 from 1315. Ours stood half a
+    // pixel off and 4 px to the right (the rims at 109.5 and 768.5, blurred).
+    let at = |shapes: &[Shape], x: f32, y: f32| {
+        draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let (rim, bar, sep) = (0x383838, 0x4E4E4E, 0x727272);
+    for (w, h) in [(640.0, 984.8), (1024.0, 600.8)] {
+        let mut r = Rig::tablet(w, h);
+        r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+        r.click(Hit::MenuTitle(GROUP_MENU));
+        let shapes = r.frame().shapes;
+        for (x, y, want) in [
+            (105.0, 300.0, rim),
+            (106.0, 300.0, bar),
+            (765.0, 300.0, bar),
+            (766.0, 300.0, rim),
+            (400.0, 260.0, rim),
+            (400.0, 261.0, bar),
+            (740.0, 360.0, bar),
+            (740.0, 361.0, sep),
+            (740.0, 362.0, bar),
+            (740.0, 557.0, sep),
+            (740.0, 1412.0, sep),
+            (740.0, 1413.0, bar),
+        ] {
+            assert_eq!(at(&shapes, x, y), want, "the menu ({w} x {h}): {x} {y}");
+        }
+        let items = build::menu_items(&r.ui, &r.e, GROUP_MENU);
+        let line = |label: &str| items.iter().position(|it| it.label == label).expect(label) as u8;
+        r.click(Hit::MenuItem(line("View"), None));
+        let shapes = r.frame().shapes;
+        for (x, y, want) in [
+            (763.0, 1300.0, rim),
+            (764.0, 1300.0, bar),
+            (1057.0, 1300.0, bar),
+            (1058.0, 1300.0, rim),
+            (900.0, 1174.0, rim),
+            (900.0, 1175.0, bar),
+            (900.0, 1368.0, bar),
+            (900.0, 1369.0, rim),
+        ] {
+            assert_eq!(at(&shapes, x, y), want, "View's submenu ({w} x {h}): {x} {y}");
+        }
+        r.click(Hit::MenuItem(line("Change Order"), None));
+        let shapes = r.frame().shapes;
+        for (x, y, want) in [
+            (763.0, 1350.0, rim),
+            (764.0, 1350.0, bar),
+            (1082.0, 1350.0, bar),
+            (1083.0, 1350.0, rim),
+            (900.0, 1315.0, rim),
+            (900.0, 1316.0, bar),
+        ] {
+            assert_eq!(at(&shapes, x, y), want, "Change Order's submenu ({w} x {h}): {x} {y}");
+        }
+    }
 }
 
 /// The tool group foot's four buttons as drawn (select, downloads, copy, delete): each one's glyph,

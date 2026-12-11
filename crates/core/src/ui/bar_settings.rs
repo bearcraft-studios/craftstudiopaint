@@ -81,6 +81,21 @@ pub const CORNER_IN: f32 = 1.5;
 /// baselines 1199, 1233 and 1267 px under it, x-height 15 px).
 pub const NOTE_TOP: f32 = 1173.5;
 
+/// The info mark's square's corners, px at its measured 70 px (fitted to the tablet's pixels: 15.25 px,
+/// the same in Command Bar Settings and the New dialog; ours were 9).
+pub const INFO_CORNER: f32 = 15.25;
+
+/// The info mark in the square `b` (measured 70 px at 2.5 a unit, `#B2B2B2`): an "i" cut out of it in
+/// `cut`, the dialog's grey under it: its dot 11 px round from 29.5 px in and 9.5 down, its stem 10 x
+/// 35 px from 30 in and 25 down.
+pub(crate) fn info_mark(out: &mut Out, b: R, cut: u32) {
+    let k = b.w / 70.0;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(b.x + x * k, b.y + y * k, w * k, h * k);
+    out.round(b, INFO, INFO_CORNER * k);
+    out.round(at(29.5, 9.5, 11.0, 11.0), cut, 5.5 * k);
+    out.rect(at(30.0, 25.0, 10.0, 35.0), cut);
+}
+
 /// The note at the foot: what the buttons do, in our words.
 pub const NOTE: [&str; 3] = [
     "Pick a command in the list and press [Add] to put it on the",
@@ -388,9 +403,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
         th,
     );
     // the note: an "i" cut out of a rounded square, three lines after it
-    out.round(at(43.0, 1178.0, 70.0, 70.0), INFO, u(9.0));
-    out.round(at(43.0 + 29.5, 1178.0 + 9.5, 11.0, 11.0), ASK_BODY, u(5.5));
-    out.rect(at(43.0 + 30.0, 1178.0 + 25.0, 10.0, 35.0), ASK_BODY);
+    info_mark(out, at(43.0, 1178.0, 70.0, 70.0), ASK_BODY);
     for (k, line) in NOTE.iter().enumerate() {
         out.text(at(137.0, NOTE_TOP + 34.0 * k as f32, 1050.0, 34.0), *line, ts, th.text, Align::Left);
     }

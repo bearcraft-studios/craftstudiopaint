@@ -456,6 +456,8 @@ pub struct Ui {
     pub(crate) format: FileKind,
     /// File › Revert under way: the file at this location, once read, takes the shown document's place.
     reverting: Option<String>,
+    /// The dialog a notice was shown over ([`Ui::tell_over`]): it comes back when the notice closes.
+    told_over: Option<Box<Dialog>>,
     /// A Save Duplicate under way: the file written isn't the document's own.
     duplicating: Option<FileKind>,
     /// The last export's settings (the dialog starts from them).
@@ -639,6 +641,7 @@ impl Ui {
             location: None,
             format: FileKind::Project,
             reverting: None,
+            told_over: None,
             duplicating: None,
             export_options: crate::files::ExportOptions::default(),
             batch_folder: None,
@@ -3427,6 +3430,8 @@ impl Ui {
                 e.toggle_tone();
             }
             Action::Nothing => {}
+            // (over a dialog, its unbuilt parts: the dialog stays under the notice)
+            Action::NotYet if self.dialog.is_some() => self.tell_over(NOT_YET.to_owned()),
             Action::NotYet => self.tell(NOT_YET.to_owned()),
             Action::BarSettings => {
                 self.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings::default()));
@@ -3474,6 +3479,9 @@ impl Ui {
     }
 
     fn dialog_ok(&mut self, e: &mut Editor) {
+        if self.give_back_told_over() {
+            return;
+        }
         let Some(d) = self.dialog.take() else { return };
         match d {
             Dialog::DeleteLayerAsk { never } => {
@@ -3821,6 +3829,9 @@ impl Ui {
     }
 
     fn close_dialog(&mut self, e: &mut Editor) {
+        if self.give_back_told_over() {
+            return;
+        }
         match self.dialog.take() {
             Some(Dialog::Adjust(a)) if a.tool.is_some() => {}
             Some(Dialog::Adjust(a)) => {
@@ -4112,8 +4123,27 @@ impl Ui {
     pub fn tell(&mut self, message: String) {
         self.pending = None;
         self.reverting = None;
+        self.told_over = None;
         self.dialog = Some(Dialog::Message(message));
         self.bump();
+    }
+
+    /// Shows `message` over the open dialog, which comes back as it was when the notice closes.
+    pub fn tell_over(&mut self, message: String) {
+        let under = self.dialog.take().map(Box::new);
+        self.dialog = Some(Dialog::Message(message));
+        self.told_over = under;
+        self.bump();
+    }
+
+    /// A notice shown over a dialog closing: that dialog back. Whether it was one.
+    fn give_back_told_over(&mut self) -> bool {
+        if !matches!(self.dialog, Some(Dialog::Message(_))) || self.told_over.is_none() {
+            return false;
+        }
+        self.dialog = self.told_over.take().map(|d| *d);
+        self.bump();
+        true
     }
 
     /// Whether the document changed since it was saved.

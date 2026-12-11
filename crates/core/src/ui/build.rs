@@ -42,6 +42,11 @@ const TABLET_LOGO: f32 = 18.8;
 /// down from its top), each bar's width and height and the bars' pitch (measured: x 18-35 px, bars
 /// from 228, 235.5 and 243 px with the row from 209, in a column from 1 px).
 const TAB_MENU_MARK: [f32; 5] = [10.4, 11.1, 7.2, 1.0, 3.0];
+/// Where the tablet app's palette menus hang from their tab row, in px: the panel's left rim 2 px in
+/// from the booth's first pixel and its top 51 px under the row's top (measured upright and in
+/// landscape: the tool group palette's menu 105-766 from 260 px, the booth from 103 and its tab row
+/// from 209).
+pub(crate) const TABLET_PALETTE_MENU: [f32; 2] = [2.0, 51.0];
 /// The logo menu's panel (measured: 846 px across, rim to rim).
 const LOGO_MENU_WIDTH: f32 = 338.4;
 
@@ -374,7 +379,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             && !item.sub.is_empty()
         {
             let row = item_top(&items, s as usize, &look) + panel.y + shift;
-            let width = menu_width(ui, &item.sub, 0.0);
+            let width = submenu_width(ui, m.menu, item);
             let (x, y) = submenu_place(ui, panel, row, width);
             menu_panel(&mut out, ui, &item.sub, x, y, Some(s), width, None, th);
         }
@@ -1093,10 +1098,23 @@ fn menu_width(ui: &Ui, items: &[Item], least: f32) -> f32 {
 /// 568): set as measured, whatever our face makes of their widest line (it sets the Window menu's
 /// "Always Show Tab in Canvas" wider than the File menu's lines against the measured face). The
 /// others take their width from their words ([`menu_width`]).
-const TABLET_MENU_WIDTHS: [(u8, f32); 2] = [(0, 667.0 / 2.5), (8, 568.0 / 2.5)];
+const TABLET_MENU_WIDTHS: [(u8, f32); 3] = [(0, 667.0 / 2.5), (8, 568.0 / 2.5), (GROUP_MENU, 662.0 / 2.5)];
 
 pub(crate) fn tablet_menu_width(ui: &Ui, menu: u8) -> Option<f32> {
     ui.work.app.then(|| TABLET_MENU_WIDTHS.iter().find(|(m, _)| *m == menu).map(|(_, w)| *w)).flatten()
+}
+
+/// The tablet app's submenus measured rim to rim, by their menu and line (2.5 px a unit: the tool
+/// group palette's View 763-1058 px, Change Order 763-1083); the others take their words' width.
+const TABLET_SUBMENU_WIDTHS: [(u8, &str, f32); 2] =
+    [(GROUP_MENU, "View", 296.0 / 2.5), (GROUP_MENU, "Change Order", 321.0 / 2.5)];
+
+fn submenu_width(ui: &Ui, menu: u8, line: &Item) -> f32 {
+    let measured = TABLET_SUBMENU_WIDTHS.iter().find(|(m, l, _)| *m == menu && *l == line.label);
+    match measured {
+        Some((_, _, w)) if ui.work.app => *w,
+        _ => menu_width(ui, &line.sub, 0.0),
+    }
 }
 
 /// A menu's full height: its lines, separators and the room over and under them.
@@ -1155,13 +1173,16 @@ pub(crate) fn menu_scroll_most(ui: &Ui, e: &Editor, m: &OpenMenu) -> u8 {
 }
 
 /// A submenu's place beside its parent's panel, from the row `row` (that line's top) it opens
-/// from: to the right, a little over the parent's rim; where it doesn't fit there, to the left,
-/// its right rim 4 px over the parent's left rim (measured on the tablet, where its top rim is
-/// the row's top).
+/// from: to the right, a little over the parent's rim; where it doesn't fit there, to the left.
+/// The tablet's (measured): either way 4 px over the parent's edge (to the right its left rim 3 px
+/// inside the parent's right rim: 763 px for 766; to the left its right rim at 1035 for 1032), its
+/// top rim at the lit line's top (the line's top 1.5 px down on a whole pixel: Workspace's 214 px,
+/// the tool group menu's View 1174 and Change Order 1315).
 fn submenu_place(ui: &Ui, parent: R, row: f32, width: f32) -> (f32, f32) {
     let look = menu_look(ui);
-    let y = if ui.work.app { row } else { row - look.pad };
-    let right = parent.right() - 2.0;
+    let l = layout::DEVICE_LINE;
+    let y = if ui.work.app { ((row + TABLET_MENU_LIT[1] * l) / l + 0.5 + 1e-3).floor() * l } else { row - look.pad };
+    let right = if ui.work.app { parent.right() - TABLET_SUBMENU_OVER * l } else { parent.right() - 2.0 };
     if right + width <= ui.area.right() + 0.01 {
         (right, y)
     } else {
@@ -3301,7 +3322,17 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     out.rect(R::new(row.x, row.bottom() - band, row.w, band), th.bar);
     // measured at 150 %: the menu mark's middle 16 px in, the first tab's line 32 px in
     let px = 1.0 / 1.5;
-    let menu = R::new(row.x + 16.0 * px - 8.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND);
+    let menu = if ui.work.app {
+        // the tablet's menus open from this box's left and foot (`TABLET_PALETTE_MENU`), on whole
+        // pixels: from the pixels the row stands nearest (on the tablet it stood a sixth of a pixel
+        // short of them: the panel at 109.5 x 260.5 px from the old box)
+        let l = layout::DEVICE_LINE;
+        let [left, foot] = TABLET_PALETTE_MENU;
+        let (x, y) = (((row.x / l).round() + left) * l, ((row.y / l).round() + foot) * l);
+        R::new(x, row.y + 6.0, 16.0, y - row.y - 6.0)
+    } else {
+        R::new(row.x + 16.0 * px - 8.0, row.y + 6.0, 16.0, layout::TAB_HEIGHT - layout::TAB_BAND)
+    };
     if ui.work.app {
         // the tablet app's (measured, 2.5 px a unit): three bars 18 x 2.5 px, 7.5 px apart, the
         // headers' marks' grey, the middle one's centre 26 px in and 27.75 px down the row
