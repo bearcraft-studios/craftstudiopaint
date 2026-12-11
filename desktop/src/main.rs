@@ -5,6 +5,7 @@
 // no console window behind the app on Windows (a debug build keeps it, for the log)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod memory;
 mod screen;
 mod snap;
 mod snapshot;
@@ -57,6 +58,7 @@ fn main() {
         started: std::time::Instant::now(),
         framed: false,
         snap_over: false,
+        memory_read: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("the window's event loop stopped: {e}");
@@ -76,6 +78,8 @@ struct App {
     framed: bool,
     /// The pointer over the maximise button as the system last told (its snap layouts showing).
     snap_over: bool,
+    /// When the system's memory in use was last asked (the Information palette shows it).
+    memory_read: Option<std::time::Instant>,
 }
 
 impl ApplicationHandler for App {
@@ -189,6 +193,13 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Some(session) = &self.session {
+                    // the memory in use, asked again each minute at most
+                    if self.memory_read.is_none_or(|at| at.elapsed() >= memory::EVERY) {
+                        self.memory_read = Some(std::time::Instant::now());
+                        if let Some((system, app)) = memory::in_use() {
+                            session.set_memory_use(system, app);
+                        }
+                    }
                     let before = session.revision();
                     screen.frame(session, &mut self.ui);
                     if !self.framed {

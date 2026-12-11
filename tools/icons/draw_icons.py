@@ -159,12 +159,14 @@ def along(prims, tip=(4.5, 19.5)):
     return moved(turned(prims, -45, (0, 0)), tip[0], tip[1])
 
 
-def arrowhead(tip, direction, size=3.2):
+def arrowhead(tip, direction, size=3.2, spread=0.75):
+    """A filled triangle pointing along direction to tip, size long, spread * size wide each side."""
     dx, dy = direction
     n = math.hypot(dx, dy) or 1.0
     dx, dy = dx / n, dy / n
     bx, by = tip[0] - dx * size, tip[1] - dy * size
-    return poly([tip, (bx - dy * size * 0.75, by + dx * size * 0.75), (bx + dy * size * 0.75, by - dx * size * 0.75)], 0.3)
+    w = size * spread
+    return poly([tip, (bx - dy * w, by + dx * w), (bx + dy * w, by - dx * w)], 0.3)
 
 
 def arc_arrow(c, r, a0, a1, w=W, head=3.0):
@@ -594,53 +596,75 @@ def tab_information():
 
 
 INFO_BOX = (4.5, 4.5, 19.5, 19.5)
+# the readouts' arrows: a line along a side a pixel inside the square, small heads (2.9 long, 7 px
+# across at 150 %) whose tips stand a pixel past the square's rim
+INFO_ARROW = 5.5
+INFO_HEAD = (2.9, 0.95)
+INFO_TIP = 21.0
+INFO_DASH = 1.17
 
 
-def info_box(skip=()):
-    # the Information palette's readouts: a square of short dashes (what is measured), the sides named
-    # in `skip` left for an arrow
-    x0, y0, x1, y1 = INFO_BOX
+def info_box(skip=(), top=INFO_BOX[1], left=INFO_BOX[0]):
+    # the Information palette's readouts: a square of short dashes (what is measured), a dash at each
+    # corner and two more along each side, as long as the gaps between them; the sides named in
+    # `skip` left for an arrow, which moves that side to `top` or `left`
+    x0, y0, x1, y1 = left, top, INFO_BOX[2], INFO_BOX[3]
     sides = (('top', (x0, y0), (x1, y0)), ('right', (x1, y0), (x1, y1)), ('bottom', (x1, y1), (x0, y1)),
              ('left', (x0, y1), (x0, y0)))
     out = []
-    for name, (ax, ay), (bx, by) in sides:
+    for k, (name, (ax, ay), (bx, by)) in enumerate(sides):
         if name in skip:
             continue
-        for k in range(4):
-            t0, t1 = (k + 0.25) / 4, (k + 0.75) / 4
-            out.append(cap((ax + (bx - ax) * t0, ay + (by - ay) * t0), (ax + (bx - ax) * t1, ay + (by - ay) * t1), 0.6))
+        n = math.hypot(bx - ax, by - ay)
+        ux, uy = (bx - ax) / n, (by - ay) / n
+        h = INFO_DASH / 2
+        for t in (1 / 3, 2 / 3):
+            cx, cy = ax + (bx - ax) * t, ay + (by - ay) * t
+            out.append(cap((cx - ux * h, cy - uy * h), (cx + ux * h, cy + uy * h), 0.6))
+        # the side's parts of the corners at its two ends (none where the side next to it is an arrow's)
+        if sides[k - 1][0] not in skip:
+            out.append(cap((ax, ay), (ax + ux * INFO_DASH, ay + uy * INFO_DASH), 0.6))
+        if sides[(k + 1) % 4][0] not in skip:
+            out.append(cap((bx, by), (bx - ux * INFO_DASH, by - uy * INFO_DASH), 0.6))
     return out
 
 
 def info_x():
-    # across: an arrow along the square's top, to the right
-    y = INFO_BOX[1]
-    return info_box(('top',)) + [cap((2.5, y), (19.8, y), 0.7), arrowhead((22.5, y), (1, 0), 4.0)]
+    # across: an arrow along the square's top from its left, to the right
+    y = INFO_ARROW
+    return info_box(('top',), top=y) + [cap((INFO_BOX[0], y), (INFO_TIP - INFO_HEAD[0], y), 0.6),
+                                        arrowhead((INFO_TIP, y), (1, 0), *INFO_HEAD)]
 
 
 def info_y():
-    # down: an arrow down the square's left
-    x = INFO_BOX[0]
-    return info_box(('left',)) + [cap((x, 2.5), (x, 19.8), 0.7), arrowhead((x, 22.5), (0, 1), 4.0)]
+    # down: an arrow down the square's left from its top
+    x = INFO_ARROW
+    return info_box(('left',), left=x) + [cap((x, INFO_BOX[1]), (x, INFO_TIP - INFO_HEAD[0]), 0.6),
+                                          arrowhead((x, INFO_TIP), (0, 1), *INFO_HEAD)]
 
 
 def info_h():
     # a width: a double arrow along the square's top
-    y = INFO_BOX[1]
-    return info_box(('top',)) + [cap((4.2, y), (19.8, y), 0.7), arrowhead((1.5, y), (-1, 0), 4.0),
-                                 arrowhead((22.5, y), (1, 0), 4.0)]
+    y, back = INFO_ARROW, 24 - INFO_TIP
+    return info_box(('top',), top=y) + [cap((back + INFO_HEAD[0], y), (INFO_TIP - INFO_HEAD[0], y), 0.6),
+                                        arrowhead((back, y), (-1, 0), *INFO_HEAD),
+                                        arrowhead((INFO_TIP, y), (1, 0), *INFO_HEAD)]
 
 
 def info_v():
     # a height: a double arrow down the square's left
-    x = INFO_BOX[0]
-    return info_box(('left',)) + [cap((x, 4.2), (x, 19.8), 0.7), arrowhead((x, 1.5), (0, -1), 4.0),
-                                  arrowhead((x, 22.5), (0, 1), 4.0)]
+    x, back = INFO_ARROW, 24 - INFO_TIP
+    return info_box(('left',), left=x) + [cap((x, back + INFO_HEAD[0]), (x, INFO_TIP - INFO_HEAD[0]), 0.6),
+                                          arrowhead((x, back), (0, -1), *INFO_HEAD),
+                                          arrowhead((x, INFO_TIP), (0, 1), *INFO_HEAD)]
 
 
 def info_l():
-    # a length: an arrow across the square from its bottom right to its top left
-    return info_box() + [cap((18.5, 18.5), (8.2, 8.2), 0.7), arrowhead((5.5, 5.5), (-1, -1), 4.4)]
+    # a length: an arrow across the square from its bottom right to its top left, the head filling
+    # that corner
+    x0, y0, x1, y1 = INFO_BOX
+    tip = x0 - 0.3
+    return info_box() + [cap((x1, y1), (6.6, 6.6), 0.6), arrowhead((tip, tip), (-1, -1), *INFO_HEAD)]
 
 
 def tab_colour_history():

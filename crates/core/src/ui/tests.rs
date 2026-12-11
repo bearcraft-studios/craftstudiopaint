@@ -11817,7 +11817,9 @@ fn the_approximate_colour_palette_stands_and_takes_colours_as_measured() {
 #[test]
 fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() {
     // measured at 150 % (rounds 94 and 96) on the 361 px palette from 2133: px from its left and from
-    // where its grey begins, the words placed by their capitals' middles (ours a pixel under the box's)
+    // where its grey begins, the words placed by their capitals' middles (ours a pixel and a half under
+    // the box's, the box's middle on a whole pixel so every line rounds alike: round 98 had the rows a
+    // pixel low at half pixels)
     let mut r = desktop_at_150();
     let window = |r: &Rig| {
         menus::items(8, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui))
@@ -11871,24 +11873,26 @@ fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() 
     };
     let read = words(&mut r);
     let expected: Vec<(String, f32, f32)> = [
-        ("System:", 3.0, 19.5),
-        ("Application:", 101.0, 19.5),
-        ("50%", 97.0, 19.5),
-        ("3%", 231.0, 19.5),
-        ("X", 25.0, 50.5),
-        ("722", 45.0, 50.5),
-        ("Y:", 25.0, 74.5),
-        ("492", 45.0, 74.5),
-        ("H:", 150.0, 50.5),
-        ("V:", 150.0, 74.5),
-        ("L:", 150.0, 98.5),
-        ("Work time:", 0.0, 125.5),
-        ("0 h 02 m", 121.0, 125.5),
+        ("System:", 2.0, 19.0),
+        ("Application:", 101.0, 19.0),
+        ("50%", 96.0, 19.0),
+        ("3%", 230.0, 19.0),
+        ("X", 25.0, 50.0),
+        ("722", 45.0, 50.0),
+        ("Y:", 25.0, 74.0),
+        ("492", 45.0, 74.0),
+        ("H:", 150.0, 50.0),
+        ("V:", 150.0, 74.0),
+        ("L:", 150.0, 98.0),
+        ("Work time:", 0.0, 125.0),
+        ("0 h 02 m", 121.0, 125.0),
     ]
     .iter()
     .map(|(s, x, y)| ((*s).to_owned(), *x, *y))
     .collect();
     assert_eq!(read, expected);
+    // every box's middle on a whole pixel (a half pixel rounds either way)
+    assert!(read.iter().all(|(_, _, y)| y.fract() == 0.0), "{read:?}");
     // the pictures, 23 px: X's and H's on the first row, Y's and V's on the second, L's on the third
     let shapes = r.frame().shapes;
     // (by their middles: a glyph's box keeps a margin round the picture)
@@ -11905,8 +11909,8 @@ fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() 
     assert_eq!(
         glyphs,
         [
-            (Icon::InfoX, 13.5, 51.5),
-            (Icon::InfoY, 13.5, 75.5),
+            (Icon::InfoX, 12.5, 51.5),
+            (Icon::InfoY, 12.5, 75.5),
             (Icon::InfoH, 137.5, 51.5),
             (Icon::InfoV, 137.5, 75.5),
             (Icon::InfoL, 137.5, 99.5)
@@ -11983,7 +11987,7 @@ fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() 
     r.ui.act(&mut r.e, &mut r.t, Action::InfoShows(0));
     let read = words(&mut r);
     assert!(!read.iter().any(|(s, ..)| s == "System:"));
-    assert!(read.contains(&("X".to_owned(), 25.0, 50.5 - 37.0)), "{read:?}");
+    assert!(read.contains(&("X".to_owned(), 25.0, 50.0 - 37.0)), "{read:?}");
     assert!(!build::menu_items(&r.ui, &r.e, super::INFO_MENU)[0].checked);
     r.ui.act(&mut r.e, &mut r.t, Action::InfoShows(3));
     assert_eq!(r.ui.wake_after(&r.e, 4000.0), None);

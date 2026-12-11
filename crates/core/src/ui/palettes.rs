@@ -2442,7 +2442,7 @@ const APPROX_HOVER: u32 = 0x5E677B;
 /// "System: 50% Application:  3%" (each number right-aligned in two places), its capitals 14-26 px
 /// down, "System:" from 3 px in and "Application:" from 101, the numbers' "%" ending at 95 and 229; under
 /// it a 1 px `#727272` line 35 px down from 3 px in to 3 px short of the right. Three rows 24 px apart
-/// (capitals 45-57, 69-81, 93-105): on the left a 23 px picture from 2 px in, "X" and "Y:" from 25 and
+/// (capitals 45-57, 69-81, 93-105): on the left a 23 px picture from 1 px in, "X" and "Y:" from 25 and
 /// the pointer's canvas pixel from 45 (empty off the canvas); on the right the picture from 126, "H:",
 /// "V:" and "L:" from 150, their lengths empty (ours: the measuring isn't built). "Work time:" from 0 px
 /// in and the hours and minutes the shown document has been open from 121, capitals 120-132. A part
@@ -2517,20 +2517,22 @@ pub(crate) fn work_time(seconds: f64) -> String {
 /// its grey; the room the memory part takes; the rows' first capitals' middle under the top of their
 /// part, their pitch and the room they take; the columns' picture, name and value; the work time's words
 /// and its time; the pictures' size; our words' box and how far under its middle our capitals' middle
-/// sits (measured on ours: a pixel under it).
-const INFO_MEMORY: [f32; 5] = [20.5, 3.0, 97.0, 101.0, 231.0];
+/// sits (measured on ours: a pixel and a half, the box's middle then on a whole pixel, so that every
+/// line rounds the same way; at a half pixel the rows came out a pixel lower than the memory line).
+/// "System:" begins at 2 (its S a pixel in) and the numbers end at 96 and 230 (measured by their ink).
+const INFO_MEMORY: [f32; 5] = [20.5, 2.0, 96.0, 101.0, 230.0];
 const INFO_LINE: [f32; 2] = [35.0, 3.0];
 const INFO_LINE_INK: u32 = 0x727272;
 const INFO_MEMORY_PART: f32 = 37.0;
 const INFO_FIRST: f32 = 14.5;
 const INFO_PITCH: f32 = 24.0;
 const INFO_ROWS_PART: f32 = 75.0;
-const INFO_LEFT: [f32; 3] = [2.0, 25.0, 45.0];
+const INFO_LEFT: [f32; 3] = [1.0, 25.0, 45.0];
 const INFO_RIGHT: [f32; 3] = [126.0, 150.0, 170.0];
 const INFO_WORK: [f32; 2] = [0.0, 121.0];
 const INFO_ICON: f32 = 23.0;
 const INFO_BOX: f32 = 20.0;
-const INFO_RAISE: f32 = 1.0;
+const INFO_RAISE: f32 = 1.5;
 
 /// The Intermediate Color palette's corner tiles (measured at 150 %, px): in from the palette's sides,
 /// under its top, over its foot; and the least they are across and down with their line.
