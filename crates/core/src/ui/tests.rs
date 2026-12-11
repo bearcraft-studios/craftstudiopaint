@@ -6932,6 +6932,20 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
         let (bx, by) = ((b.x - frame.x) * 2.5, (b.y - frame.y) * 2.5);
         assert!((bx - left).abs() < 1e-3 && (by - top).abs() < 1e-3, "{bx} {by} for {left} {top}");
     }
+    // their words 4 px after the box (measured: "Paper color"'s ink from 123 px, its box 77-116;
+    // ours were 4 px further right) and a pixel higher than ours were (on the Legion: ink 1350-1375,
+    // the reference's 1349-1374)
+    assert_eq!(dialog::TABLET_NEW_CHECK_WORDS, [4.0 / 2.5, 1.0 / 2.5]);
+    for (b, words) in boxes.iter().zip(["Paper color", "Template", "Color profile", "Create animated illustration"]) {
+        let t = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text { text, x, y, .. } if text.as_str() == words => Some((*x, *y)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{words}"));
+        assert!(((t.0 - b.right()) * 2.5 - 4.0).abs() < 1e-3, "{words} at {t:?}, its box {b:?}");
+    }
     // Paper color ticked with the sub tool rows' tick (the same, measured): its two 5 px strokes
     let paper = boxes[0];
     let ticks = shapes
@@ -8874,8 +8888,9 @@ fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
     // and in landscape alike: a line over the head (274 px) and down its left (103), the group's
     // button 104-477 x 275-338 (a one-px #313131 rim, its corner pixels out, #677187 inside), a pixel
     // of the bar under it, the line over the list (340); the list from 341, its rows from 104 x 342,
-    // 89 px and a #222222 line (431), a line at their right (589) before the track (590-602 from 342
-    // to the pixel over the list's last); the foot 59 px
+    // 89 px and a #222222 line (431; in landscape, where the list is 72 px, 59 px and the line at
+    // 401), a line at their right (589) before the track (590-602 from 342 to the pixel over the
+    // list's last); the foot 59 px
     let at = |shapes: &[Shape], x: f32, y: f32| {
         draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
     };
@@ -8922,14 +8937,14 @@ fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
         let b = r.rect(Hit::Group(0));
         assert!((px(b.x) - 104.0).abs() < 1e-3 && (px(b.w) - 374.0).abs() < 1e-3, "{b:?}");
         assert!((px(b.y) + 98.0 - 275.0).abs() < 1e-3 && (px(b.h) - 64.0).abs() < 1e-3, "{b:?}");
-        // the rows 90 px apart from 342, a line under each (upright: in landscape the list ends at 414)
-        if w < h {
-            assert_eq!(at(&shapes, 104.0, 431.0), 0x222222);
-        }
+        // the rows 90 px apart from 342 upright, 60 in landscape, a line under each
+        let tall = if w < h { 89.0 } else { 59.0 };
+        assert_eq!(at(&shapes, 104.0, 342.0 + tall), 0x222222);
+        assert_eq!(at(&shapes, 300.0, 342.0 + tall - 1.0), 0x606A80);
         let first = r.rect(Hit::SubTool(0));
         assert!((px(first.x) - 104.0).abs() < 1e-3 && (px(first.y) + 98.0 - 342.0).abs() < 1e-3, "{first:?}");
-        // 89 px (its press cut over the list's last pixel)
-        let foot = (342.0_f32 + 89.0).min(last);
+        // its press cut over the list's last pixel
+        let foot = (342.0_f32 + tall).min(last);
         assert!(
             (px(first.bottom()) + 98.0 - foot).abs() < 1e-3 && (px(first.right()) - 590.0).abs() < 1e-3,
             "{first:?}"
@@ -8995,6 +9010,198 @@ fn the_tablet_apps_tool_group_head_and_rows_are_as_measured() {
         })
         .collect();
     assert!(!sizes.is_empty() && sizes.iter().all(|s| (s - layout::SUB_TOOL_TEXT).abs() < 1e-4), "{sizes:?}");
+}
+
+#[test]
+fn the_tablet_apps_short_tool_group_list_shows_short_rows_as_measured() {
+    // measured on the tablet (2.5 px a unit, the app's area from 98 px), the Pencil's group in the
+    // landscape workspace, whose list is 72 px (342-413): rows 59 px (342-400) with the #222222 line
+    // at 401 and the next row from 402; the stroke's picture where it is upright (ink 358-384); the
+    // chosen name's box 363-398 (upright 393-428: as far over the row's foot), "Pencil"'s capitals
+    // 371-391 (upright 401-421); the scroll thumb 10 px (343-352) of the 70 px it may run, a
+    // seventh: one of the seven rows shows whole. The View submenu's "Stroke" is ticked upright and
+    // in landscape alike (`csp-android-31\r04` / `r10`), so the rows follow the list's height.
+    let at = |shapes: &[Shape], x: f32, y: f32| {
+        draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let px = |u: f32| u * 2.5;
+    let mut l = Rig::tablet(1024.0, 600.8);
+    l.ui.show_palette(&mut l.e, Palette::ToolGroup);
+    let shapes = l.frame().shapes;
+    for (x, y, want) in [
+        (300.0, 342.0, 0x606A80),
+        (300.0, 400.0, 0x606A80),
+        (300.0, 401.0, 0x222222),
+        (300.0, 402.0, 0x3F3F3F),
+        (300.0, 413.0, 0x3F3F3F),
+        (589.0, 405.0, 0x222222),
+        (520.0, 362.0, 0x606A80),
+        (520.0, 364.0, 0x4F545F),
+        (520.0, 397.0, 0x4F545F),
+        (520.0, 399.0, 0x606A80),
+    ] {
+        assert_eq!(at(&shapes, x, y), want, "({x}, {y})");
+    }
+    let second = l.rect(Hit::SubTool(1));
+    assert!((px(second.y) + 98.0 - 402.0).abs() < 1e-3, "{second:?}");
+    // the chosen name's box and words 30 px higher than upright
+    let name_box = |r: &mut Rig| {
+        let shapes = r.frame().shapes;
+        let chip = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Rect { x, y, w, h, colour, .. }
+                    if *colour & 0xFF_FFFF == 0x3E3E3E && (*colour >> 24).abs_diff(128) <= 1 =>
+                {
+                    Some(R::new(*x, *y, *w, *h))
+                }
+                _ => None,
+            })
+            .expect("the chosen name's box");
+        let words = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text { text, x, y, w, h, .. } if text.as_str() == "Pencil" => Some(R::new(*x, *y, *w, *h)),
+                _ => None,
+            })
+            .expect("the name");
+        (chip, words)
+    };
+    let (chip, words) = name_box(&mut l);
+    assert!((px(chip.y) + 98.0 - 363.0).abs() < 1e-3 && (px(chip.bottom()) + 98.0 - 399.0).abs() < 1e-3, "{chip:?}");
+    let mut u = Rig::tablet(640.0, 984.8);
+    u.ui.show_palette(&mut u.e, Palette::ToolGroup);
+    let (up_chip, up_words) = name_box(&mut u);
+    assert!((px(up_chip.y) + 98.0 - 393.0).abs() < 1e-3, "{up_chip:?}");
+    assert!((px(up_words.y - words.y) - 30.0).abs() < 1e-3 && (words.x - up_words.x).abs() < 1e-3);
+    // the stroke's picture the same size and place as upright
+    let picture = |r: &mut Rig| {
+        r.frame().shapes.iter().find_map(|s| match s {
+            Shape::Image { x, y, w, h, .. } if (*y * 2.5 + 98.0 - 342.0).abs() < 0.5 => Some(R::new(*x, *y, *w, *h)),
+            _ => None,
+        })
+    };
+    let (lp, up) = (picture(&mut l).expect("landscape picture"), picture(&mut u).expect("upright picture"));
+    assert!((lp.x - up.x).abs() < 1e-3 && (lp.w - up.w).abs() < 1e-3 && (lp.h - up.h).abs() < 1e-3, "{lp:?} {up:?}");
+    assert!(px(lp.h) <= 59.0, "{lp:?}");
+    // the thumb: a seventh of the 70 px it runs in, from a pixel under the track's top
+    for (y, want) in [(342.0, 0x434343), (343.0, 0x5A5A5A), (352.0, 0x5A5A5A), (353.0, 0x434343)] {
+        assert_eq!(at(&shapes, 596.0, y), want, "the thumb at {y}");
+    }
+    // whole rows again once the list has room for one (ours: where it changes isn't measured)
+    let full = layout::Metrics::of(layout::InterfaceSize::Touch).sub_row;
+    assert!((super::palettes::TABLET_SUB_ROW_SHORT * 2.5 - 60.0).abs() < 1e-4);
+    assert_eq!(super::palettes::sub_row_pitch(full, true, 72.0 / 2.5), 60.0 / 2.5);
+    assert_eq!(super::palettes::sub_row_pitch(full, true, full - 0.01), 60.0 / 2.5);
+    assert_eq!(super::palettes::sub_row_pitch(full, true, full), full);
+    assert_eq!(super::palettes::sub_row_pitch(full, true, 1007.0 / 2.5), full);
+    // the desktop keeps whole rows in any list
+    assert_eq!(super::palettes::sub_row_pitch(full, false, 10.0), full);
+}
+
+#[test]
+fn the_tool_group_palettes_menu_has_the_measured_lines_and_view_submenu() {
+    // measured on the tablet (`csp-android-31\r03`, `r04`, `r10`, `r16`, upright and in landscape
+    // alike) and on the desktop (round 5's notes): the lines in order with their separators, the
+    // tablet's without the desktop's key letters; View's submenu "Stroke" (ticked), "Tile", "Tile
+    // small", "Text"; Change Order's "Drag" (ticked), "Ctrl + Drag"; the materials' switches, the
+    // group names and the command bar ticked. Ours: the lines the app can't do yet greyed.
+    let tablet = [
+        "Rename tool group...",
+        "Delete tool group...",
+        "|",
+        "Duplicate tool...",
+        "Tool Properties...",
+        "Delete tool",
+        "Create custom tool...",
+        "|",
+        "Add from default...",
+        "|",
+        "Lock",
+        "Reset to default",
+        "Save as default",
+        "|",
+        "Modifier Key Settings...",
+        "|",
+        "Export tool group...",
+        "|",
+        "Import tool...",
+        "Export tool(s)...",
+        "Register tool as material...",
+        "Add tool...",
+        "|",
+        "Auto-install downloaded materials",
+        "|",
+        "Alert to add materials to palette",
+        "View",
+        "Show tool group name",
+        "Show command bar",
+        "Change Order",
+        "Select with checkbox",
+        "|",
+        "Hide Tool Group palette",
+        "Show Tool Settings palette",
+        "Show Brush Size palette",
+    ];
+    let labels = |items: &[menus::Item]| -> Vec<String> {
+        items.iter().map(|i| if i.separator { "|".into() } else { i.label.clone() }).collect()
+    };
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+    let items = super::build::menu_items(&r.ui, &r.e, GROUP_MENU);
+    assert_eq!(labels(&items), tablet);
+    let line = |label: &str| items.iter().find(|i| i.label == label).cloned().expect(label);
+    for ticked in [
+        "Auto-install downloaded materials",
+        "Alert to add materials to palette",
+        "Show tool group name",
+        "Show command bar",
+    ] {
+        assert!(line(ticked).checked, "{ticked}");
+    }
+    let view = line("View");
+    assert!(view.enabled && !view.checked);
+    assert_eq!(labels(&view.sub), ["Stroke", "Tile", "Tile small", "Text"]);
+    assert!(view.sub[0].checked && view.sub[0].enabled, "Stroke ticked, as shown");
+    assert!(view.sub[1..].iter().all(|i| !i.checked && !i.enabled), "the other views not built: greyed");
+    let order = line("Change Order");
+    assert_eq!(labels(&order.sub), ["Drag", "Ctrl + Drag"]);
+    assert!(order.sub[0].checked && order.sub[0].enabled && !order.sub[1].enabled);
+    // what the app does: lit with its action
+    for (label, action) in [
+        ("Duplicate tool...", Action::DuplicateSubTool),
+        ("Tool Properties...", Action::ToolProperties),
+        ("Reset to default", Action::AskReset),
+        ("Save as default", Action::SaveSubToolDefault),
+        ("Export tool group...", Action::ExportToolGroup),
+        ("Import tool...", Action::ImportSubTool),
+        ("Export tool(s)...", Action::ExportSubTool),
+        ("Select with checkbox", Action::SubToolChecks),
+        ("Show Tool Settings palette", Action::ShowPalette(Palette::ToolSettings)),
+        ("Show Brush Size palette", Action::ShowPalette(Palette::BrushSize)),
+    ] {
+        let it = line(label);
+        assert!(it.enabled && it.action == Some(action), "{label}");
+    }
+    for greyed in ["Rename tool group...", "Lock", "Modifier Key Settings...", "Add tool...", "Hide Tool Group palette"]
+    {
+        assert!(!line(greyed).enabled, "{greyed}");
+    }
+    // the desktop's carry their key letters
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.show_palette(&mut d.e, Palette::ToolGroup);
+    let desk = labels(&super::build::menu_items(&d.ui, &d.e, GROUP_MENU));
+    for keyed in [
+        "Create custom tool(N)...",
+        "Save as default(I)",
+        "Export tool group(W)...",
+        "Add tool(U)...",
+        "Change Order(T)",
+        "Hide Tool Group palette(S)",
+    ] {
+        assert!(desk.iter().any(|l| l == keyed), "{keyed}: {desk:?}");
+    }
+    assert_eq!(desk.len(), tablet.len());
 }
 
 /// The tool group foot's four buttons as drawn (select, downloads, copy, delete): each one's glyph,
@@ -9077,7 +9284,7 @@ fn the_tablet_apps_tool_group_foot_greys_until_a_tool_is_chosen() {
 #[test]
 fn select_with_checkbox_boxes_the_rows_ticks_them_and_deletes_the_ticked_ones_as_measured() {
     // measured on the tablet (the reference, upright and in landscape alike, 2.5 px a unit, the
-    // app's area from 98 px): the palette menu's last line "Select with checkbox", ticked while on;
+    // app's area from 98 px): the palette menu's line "Select with checkbox", ticked while on;
     // each row a 40 px box 5 px in from its left and top (109-148 x 347-386 on the first row, its
     // top 342), over the stroke's picture; the sub tool in hand's box #585858 with a #B2B2B2 square
     // 2.5 px inside it and the tick cut out of it; another ticked row's box rimmed #888888 round
@@ -9090,7 +9297,12 @@ fn select_with_checkbox_boxes_the_rows_ticks_them_and_deletes_the_ticked_ones_as
     };
     let mut r = Rig::tablet(640.0, 984.8);
     r.ui.show_palette(&mut r.e, Palette::ToolGroup);
-    let last_line = |r: &Rig| super::build::menu_items(&r.ui, &r.e, GROUP_MENU).pop().expect("a line");
+    let last_line = |r: &Rig| {
+        super::build::menu_items(&r.ui, &r.e, GROUP_MENU)
+            .into_iter()
+            .find(|it| it.label == "Select with checkbox")
+            .expect("the line")
+    };
     let line = last_line(&r);
     assert_eq!(
         (line.label.as_str(), line.checked, line.action, line.enabled),
@@ -9176,6 +9388,12 @@ fn select_with_checkbox_boxes_the_rows_ticks_them_and_deletes_the_ticked_ones_as
     for (x, y, want) in [(104.0, 1352.0, 0x545C6E), (171.0, 1407.0, 0x545C6E), (173.0, 1380.0, 0x4E4E4E)] {
         assert_eq!(at(&s, x, y), want, "the greyed foot's select square at ({x}, {y})");
     }
+    // its icon over the greyed square #717683 (measured), the foot's other greyed icons as before
+    let foot = tablet_tool_foot(&s);
+    let select = foot.iter().find(|f| f.0 == super::icons::Icon::SelectCheck).expect("the select icon");
+    assert_eq!(select.1, 0x717683);
+    let greyed = r.ui.theme.colours().for_app(true).icon_disabled & 0xFF_FFFF;
+    assert!(foot.iter().filter(|f| f.0 != super::icons::Icon::SelectCheck).all(|f| f.1 == greyed), "{foot:?}");
     // several ticked: delete takes them all after its question (the official guide); copy copies
     // the first ticked one (ours: not documented)
     let names = |r: &Rig| -> Vec<String> {
@@ -10078,10 +10296,10 @@ fn command_bar_settings_adds_a_chosen_menu_command_our_pictures_draw() {
     assert_eq!(crate::prefs::Prefs::from_json(&r.e.prefs().to_json()).command_bar, Some(kept.clone()));
     assert!(r.find(Hit::Act(Action::BarAdd)).is_none(), "already on the bar");
     // a line our pictures don't draw yet: Add greyed
-    let file = at(&r, "File");
-    r.click(Hit::BarRow(u16::try_from(file).unwrap_or_default()));
-    let save_as = at(&r, "Save as");
-    choose(&mut r, save_as);
+    let edit = at(&r, "Edit");
+    r.click(Hit::BarRow(u16::try_from(edit).unwrap_or_default()));
+    let shown_paste = at(&r, "Paste to shown position");
+    choose(&mut r, shown_paste);
     assert!(r.find(Hit::Act(Action::BarAdd)).is_none());
     // closed: the new button runs its command
     r.click(Hit::Act(Action::DialogCancel));
@@ -10130,7 +10348,7 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 36);
+    assert_eq!(addable.len(), 51);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
@@ -10158,6 +10376,84 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     r.click(Hit::Act(Action::DialogCancel));
     let shapes = r.frame().shapes;
     assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::Cut, .. })), "Cut's picture on the bar");
+}
+
+#[test]
+fn command_bar_settings_adds_save_as_grid_corrections_and_more_with_our_new_pictures() {
+    // fifteen more menu commands with pictures of our own (tools/icons/draw_icons.py, our style:
+    // Save as, Close, Revert, canvas size, image resolution, Grid, Ruler Bar, Quick Mask, Select
+    // Color Gamut, Preferences, Tone Curve, Brightness/Contrast, Hue/Saturation, Gaussian blur,
+    // Level Correction): each found by its menu line's action, on offer with its picture, every
+    // picture on offer its own; one chosen in the tree, added and shown on the bar
+    use super::adjust::AdjustKind;
+    use super::icons::{Icon, ink_box};
+    let new = [
+        (Action::SaveAs, "saveAs", Icon::SaveAs),
+        (Action::Close, "close", Icon::CloseDoc),
+        (Action::Revert, "revert", Icon::Revert),
+        (Action::CanvasSize, "canvasSize", Icon::CanvasSize),
+        (Action::ImageResolution, "imageResolution", Icon::ImageResolution),
+        (Action::Grid, "grid", Icon::Grid),
+        (Action::RulerBar, "rulerBar", Icon::RulerBar),
+        (Action::QuickMask, "quickMask", Icon::QuickMask),
+        (Action::ColourGamut, "colourGamut", Icon::ColourGamut),
+        (Action::Preferences, "preferences", Icon::Preferences),
+        (Action::Adjust(AdjustKind::ToneCurve), "toneCurve", Icon::ToneCurve),
+        (Action::Adjust(AdjustKind::BrightnessContrast), "brightnessContrast", Icon::BrightnessContrast),
+        (Action::Adjust(AdjustKind::HueSaturation), "hueSaturation", Icon::HueSaturation),
+        (Action::Adjust(AdjustKind::Gaussian), "gaussianBlur", Icon::GaussianBlur),
+        (Action::Adjust(AdjustKind::Levels), "levelCorrection", Icon::LevelCorrection),
+    ];
+    let addable = build::addable();
+    for (action, key, icon) in new {
+        assert_eq!(build::button_key(action), Some(key), "{action:?}");
+        assert!(addable.contains(&(key, icon)), "{key} on offer with {icon:?}");
+        let [x0, y0, x1, y1] = ink_box(icon);
+        assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
+    }
+    let mut pictures: Vec<String> = addable.iter().map(|(_, i)| format!("{i:?}")).collect();
+    pictures.sort_unstable();
+    pictures.dedup();
+    assert_eq!(pictures.len(), addable.len(), "two commands on offer share a picture");
+    // through the dialog: File opened, Save as chosen, Add lit, Save as at the bar's end with its
+    // picture
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.click(Hit::Act(Action::BarSettings));
+    let rows = |r: &Rig| match r.ui.dialog.as_ref() {
+        Some(Dialog::BarSettings(b)) => bar_settings::shown(&r.ui, &r.e, b),
+        d => panic!("{d:?}"),
+    };
+    let at = |r: &Rig, label: &str| rows(r).iter().position(|w| w.label == label).unwrap_or_else(|| panic!("{label}"));
+    let file = at(&r, "File");
+    r.click(Hit::BarRow(u16::try_from(file).unwrap_or_default()));
+    let save_as = at(&r, "Save as");
+    r.click(Hit::BarRow(u16::try_from(save_as).unwrap_or_default()));
+    assert!(r.find(Hit::Act(Action::BarAdd)).is_some(), "Add lit for Save as");
+    r.click(Hit::Act(Action::BarAdd));
+    let mut kept = r.e.prefs().command_bar.clone().expect("kept");
+    assert_eq!(kept.last().and_then(|g| g.last()).map(String::as_str), Some("saveAs"));
+    r.click(Hit::Act(Action::DialogCancel));
+    let shapes = r.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::SaveAs, .. })), "its picture on the bar");
+    // Grid kept on the bar (as Add keeps it) shows its picture
+    if let Some(g) = kept.last_mut() {
+        g.push("grid".to_owned());
+    }
+    let mut prefs = r.e.prefs().clone();
+    prefs.command_bar = Some(kept);
+    r.e.set_prefs(prefs);
+    let shapes = r.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::Grid, .. })), "Grid's picture on the bar");
+    // its press shows the grid, as the menu line does, and the button is lit while it shows (ours,
+    // as the flip button)
+    let b = r.rect(Hit::Act(Action::Grid));
+    let chosen = r.ui.theme.colours().chosen & 0xFF_FFFF;
+    let corner = |r: &mut Rig| draw::colour_at(&r.frame().shapes, b.x + 0.5, b.y + 1.5, 0) & 0xFF_FFFF;
+    assert!(!r.e.grid().shown);
+    assert_ne!(corner(&mut r), chosen);
+    r.click(Hit::Act(Action::Grid));
+    assert!(r.e.grid().shown);
+    assert_eq!(corner(&mut r), chosen);
 }
 
 #[test]

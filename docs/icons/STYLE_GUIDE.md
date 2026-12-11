@@ -85,6 +85,12 @@ The rules for the interface's icons. Every one is our own drawing.
 | Cut / Copy / Paste (put on the bar in Command Bar Settings) | scissors / two pages, the front one's corner folded / a clipboard with two lines on it |
 | Select all / Reselect | a dashed square, its inside solid / a small dashed square with an arrow turning round at its lower right |
 | Merge visible layers / Flatten image | two page outlines bracketed into an arrow and a solid page / two stacked page outlines, an arrow down, one solid page |
+| Save as / Close / Revert | Save's tray and arrow with a pen writing at the top right / a page with a cross over its lower right corner / a page with an arrow turning back inside it |
+| Change canvas size / Change image resolution | a square outline with a two-headed arrow corner to corner / a square of pixels, every other one solid |
+| Grid / Ruler bar / Quick mask | a square cut in thirds each way / two rulers along the top and the left, their marks reaching in / a solid sheet with a round hole |
+| Select color gamut / Preferences | a dashed ring round a solid drop / a gear: a thin ring, eight solid teeth, a small ring in its middle |
+| Tone curve / Brightness and contrast / Hue and saturation | a frame with an S-shaped curve rising across it / a disc, its left half solid / three rings overlapping |
+| Gaussian blur / Level correction | a solid dot in rings of smaller dots / a histogram's bars over a line with three small triangles under it |
 
 ## The right icon strip
 

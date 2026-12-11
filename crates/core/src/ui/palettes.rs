@@ -230,6 +230,20 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
 /// A list scrolled in `view` (content `content` tall): records its extent, draws its scroll bar
 /// at the right (when it scrolls) and takes drags; returns the offset.
 pub(super) fn scroll_list(out: &mut Out, ui: &mut Ui, id: ScrollId, view: R, content: f32, th: &Theme) -> f32 {
+    scroll_list_by(out, ui, id, view, content, None, th)
+}
+
+/// [`scroll_list`] with the thumb's share of its track given (`share`, else the view's share of the
+/// content).
+fn scroll_list_by(
+    out: &mut Out,
+    ui: &mut Ui,
+    id: ScrollId,
+    view: R,
+    content: f32,
+    share: Option<f32>,
+    th: &Theme,
+) -> f32 {
     ui.extents.insert(id, (content, view.h));
     let max = (content - view.h).max(0.0);
     let offset = ui.scroll.get(&id).copied().unwrap_or(0.0).clamp(0.0, max);
@@ -247,7 +261,8 @@ pub(super) fn scroll_list(out: &mut Out, ui: &mut Ui, id: ScrollId, view: R, con
             (2.0 / 3.0, 20.0 / 3.0, 0.0)
         };
         let room = bar.h - 2.0 * ends;
-        let h = (room * view.h / content).max(if ui.work.app { TABLET_THUMB_LEAST } else { 16.0 });
+        let share = share.unwrap_or(view.h / content).min(1.0);
+        let h = (room * share).max(if ui.work.app { TABLET_THUMB_LEAST } else { 16.0 });
         let y = bar.y + ends + (room - h) * offset / max;
         let round = if ui.work.app { thumb / 2.0 } else { 2.0 };
         out.round(R::new(bar.x + inset, y, thumb, h), th.scroll_thumb, round);
@@ -490,6 +505,9 @@ pub(crate) const TABLET_FOOT_SELECT: f32 = 1.8;
 /// (measured before a tool was chosen).
 pub(crate) const TABLET_FOOT_SELECT_ON: f32 = 70.0 / 2.5;
 pub(crate) const TABLET_FOOT_SELECT_GREYED: u32 = 0x545C6E;
+/// The select button's icon over that greyed square (measured: `#717683`, the lit icon's grey at
+/// the greyed icons' 31 % over the square, as the greyed `#6D6D6D` is over the foot's `#4E4E4E`).
+pub(crate) const TABLET_FOOT_SELECT_GREYED_ICON: u32 = 0x717683;
 pub(crate) const TABLET_FOOT_SELECT_CORNER: f32 = 2.0 / 2.5;
 
 /// Select with checkbox's box on each sub tool row, in units (measured on the tablet, 2.5 px a unit,
@@ -596,7 +614,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             out.rect(select, fill);
         }
     }
-    out.icon(R::new(foot.x + select_x, foot.y, 24.0, foot.h), Icon::SelectCheck, SMALL_ICON, lit(live));
+    let select_ink = if tablet && checks && !live { TABLET_FOOT_SELECT_GREYED_ICON } else { lit(live) };
+    out.icon(R::new(foot.x + select_x, foot.y, 24.0, foot.h), Icon::SelectCheck, SMALL_ICON, select_ink);
     if live {
         out.hit(select, Hit::Act(Action::SubToolChecks));
     }
@@ -772,7 +791,12 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Draw => e.tools().group().map_or(0, |g| g.selected),
         _ => ui.mode_sub as usize,
     };
-    let row_h = ui.work.metrics().sub_row;
+    // the tablet app's rows while its list hasn't room for a whole one (measured in landscape, the
+    // list 72 px tall): as tall as the stroke's picture, the name and its box as far over the row's
+    // foot as on a whole row; whole rows once the list holds one (`sub_row_pitch`)
+    let full_row = ui.work.metrics().sub_row;
+    let row_h = sub_row_pitch(full_row, tablet, rows_view.h);
+    let raise = full_row - row_h;
     // a drawing tool's list ends with "Add from downloads" (measured; ours takes no press: no
     // downloads; greyed on the desktop, lit on the tablet as measured there)
     let downloads = mode == ToolMode::Draw;
@@ -783,7 +807,10 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     if count as f32 * row_h <= view.h {
         out.rect(scroll_track(ui, view), th.scroll_track);
     }
-    let offset = scroll_list(out, ui, ScrollId::SubTools, view, count as f32 * row_h, th);
+    // the tablet app's thumb the share of the rows shown whole (measured in landscape: 10 px of the
+    // 70 px track, seven rows of which one shows whole; their pixels' share would be 12 px)
+    let share = tablet.then(|| (view.h / row_h).floor().max(1.0) / count.max(1) as f32);
+    let offset = scroll_list_by(out, ui, ScrollId::SubTools, view, count as f32 * row_h, share, th);
     let w = view.w - track_space(ui);
     // the line under each row and at its right (the tablet app's a device pixel, measured)
     let line = if tablet { l } else { 2.0 / 3.0 };
@@ -797,7 +824,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             // measured on the tablet (see `TABLET_DOWNLOADS`): lit, the plus on whole pixels
             let [radius, down, gap, shift] = TABLET_DOWNLOADS.map(|v| v * l);
             let left = view.x + (view.w - 2.0 * radius - gap - text_w) / 2.0 + shift;
-            let (cx, cy) = (left + radius, row.y + down);
+            let (cx, cy) = (left + radius, row.y + down - raise);
             out.disc(cx, cy, radius, TABLET_DOWNLOADS_DISC);
             let [long, thick] = TABLET_DOWNLOADS_PLUS.map(|v| v * l);
             // the plus's middle on the nearest pixel corner, its arms from the whole pixels at or
@@ -844,7 +871,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.rect(R::new(row.right() - line, row.y, line, row.h + if tablet { l } else { 1.0 }), th.divider);
         match (preview, gradients.get(i).cloned().flatten()) {
             (_, Some(colours)) => {
-                let bar = R::new(row.x + 1.0, row.y + 1.0, (row.w * 0.63).min(128.0), row.h * 0.64);
+                // as tall on a short row as on a whole one (as the stroke pictures stay)
+                let bar = R::new(row.x + 1.0, row.y + 1.0, (row.w * 0.63).min(128.0), (full_row - line) * 0.64);
                 gradient_bar(out, bar, &colours, th);
             }
             (Some(id), None) => {
@@ -868,7 +896,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             // 3 px short of the right, 51 px under the top, #3E3E3E at half over the row
             let [before, after, down, tall, end] = TABLET_SUB_NAME;
             let tx = row.right() - end - tw;
-            let chip = R::new(tx - before, row.y + down, row.right() - after - (tx - before), tall);
+            let chip = R::new(tx - before, row.y + down - raise, row.right() - after - (tx - before), tall);
             if i == chosen || tick {
                 out.rect_a(chip, with_alpha(TABLET_SUB_CHIP, 0.5), 0.0);
             }
@@ -1280,6 +1308,19 @@ const TABLET_GROUP_BUTTON: (f32, f32) = (374.0 / 2.5, 64.0 / 2.5);
 const TABLET_GROUP_WORDS: f32 = 64.0 / 2.5;
 const TABLET_GROUP_AFTER: f32 = 40.0 / 2.5;
 const TABLET_SUB_NAME: [f32; 5] = [1.5 / 2.5, 3.0 / 2.5, 51.0 / 2.5, 36.0 / 2.5, 1.0];
+/// The tablet app's short sub tool rows, with their line (measured in landscape: rows 342-400 px,
+/// the line at 401, the next row from 402; the stroke's picture where it is on a whole row, 358-384,
+/// the name's box 363-398, 30 px higher than on a whole row).
+pub(crate) const TABLET_SUB_ROW_SHORT: f32 = 60.0 / 2.5;
+
+/// A sub tool row's pitch in a list `list_h` tall: the tablet app's rows short while the list has
+/// no room for a whole row (measured: the landscape workspace's 72 px list shows 59 px rows, the
+/// upright one's 1007 px list whole 89 px rows, the View submenu's "Stroke" ticked in both), else
+/// whole. Where between the two it changes isn't measured: ours, at a whole row.
+pub(crate) fn sub_row_pitch(full: f32, tablet: bool, list_h: f32) -> f32 {
+    if tablet && list_h < full { TABLET_SUB_ROW_SHORT } else { full }
+}
+
 /// How much smaller than the desktop's size the tablet sets a sub tool's name, so the words take the
 /// tablet's room in our face (measured ink, px: the tablet's "Pencil" 67, "Mechanical pencil" 214,
 /// "Charcoal" 104, "Crayon" 86, "Pastel" 69, "Chalk" 68; ours at the desktop's size 72, 227, 109,

@@ -4,6 +4,7 @@
 
 use craftstudiopaint_engine::geom::Vec2;
 
+use super::adjust::AdjustKind;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, FieldId, Hit, SliderId};
 use super::icons::Icon;
@@ -590,45 +591,71 @@ fn simple_items(lines: Vec<(&str, Option<Action>, bool)>) -> Vec<Item> {
     items
 }
 
-/// The tool group palette's menu: what the app can do of the measured list, in its order and
-/// groups (a drawing sub tool's own lines greyed for the other tools); Select with checkbox last
-/// (measured: after Change Order, ticked while on).
+/// The tool group palette's menu, its lines as measured (the desktop's and the tablet's alike, the
+/// tablet's without the key letters): renaming and deleting the group, the sub tool's lines (a
+/// drawing sub tool's own greyed for the other tools), adding from the defaults, Lock and the
+/// defaults, the modifier keys, exporting and importing, the materials' switches, View (the rows'
+/// look: "Stroke" ticked, measured upright and in landscape), the group names and the command bar
+/// (ticked, as measured), Change Order ("Drag" ticked), Select with checkbox (ticked while on), and
+/// the palettes. What isn't built is greyed.
 fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
-    let line = |label: &str, action: Action, enabled: bool| Item {
+    let item = |label: &str, action: Option<Action>, enabled: bool, checked: bool| Item {
         label: label.to_owned(),
         keys: "",
-        action: Some(action),
-        enabled,
-        checked: false,
+        enabled: enabled && action.is_some(),
+        action,
+        checked,
         sub: Vec::new(),
         separator: false,
     };
-    let sep = || Item {
-        label: String::new(),
-        keys: "",
-        action: None,
-        enabled: false,
-        checked: false,
-        sub: Vec::new(),
-        separator: true,
-    };
+    let line = |label: &str, action: Action, enabled: bool| item(label, Some(action), enabled, false);
+    let off = |label: &str, checked: bool| item(label, None, false, checked);
+    // a line ticked as it is, the others of its list not built (pressing it changes nothing)
+    let shown = |label: &str| Item { enabled: true, ..off(label, true) };
+    let sep = || Item { separator: true, ..off("", false) };
     let drawing = e.tools().op().is_none();
     let can_delete = ui.can_delete_sub_tools(e);
-    vec![
+    let views = vec![shown("Stroke"), off("Tile", false), off("Tile small", false), off("Text", false)];
+    let orders = vec![shown("Drag"), off("Ctrl + Drag", false)];
+    use super::layout::Palette;
+    let v = vec![
+        off("Rename tool group...", false),
+        off("Delete tool group...", false),
+        sep(),
         line("Duplicate tool...", Action::DuplicateSubTool, drawing),
         line("Tool Properties...", Action::ToolProperties, drawing),
         line("Delete tool", Action::AskDelete, can_delete),
+        off("Create custom tool(N)...", false),
         sep(),
+        off("Add from default...", false),
+        sep(),
+        off("Lock", false),
         line("Reset to default", Action::AskReset, true),
-        line("Save as default", Action::SaveSubToolDefault, true),
+        line("Save as default(I)", Action::SaveSubToolDefault, true),
         sep(),
-        line("Export tool group...", Action::ExportToolGroup, drawing),
+        off("Modifier Key Settings...", false),
+        sep(),
+        line("Export tool group(W)...", Action::ExportToolGroup, drawing),
         sep(),
         line("Import tool...", Action::ImportSubTool, true),
         line("Export tool(s)...", Action::ExportSubTool, drawing),
+        off("Register tool as material...", false),
+        off("Add tool(U)...", false),
         sep(),
+        off("Auto-install downloaded materials", true),
+        sep(),
+        off("Alert to add materials to palette", true),
+        Item { enabled: true, sub: views, ..off("View", false) },
+        off("Show tool group name", true),
+        off("Show command bar", true),
+        Item { enabled: true, sub: orders, ..off("Change Order(T)", false) },
         Item { checked: e.prefs().sub_tool_checks, ..line("Select with checkbox", Action::SubToolChecks, true) },
-    ]
+        sep(),
+        off("Hide Tool Group palette(S)", false),
+        line("Show Tool Settings palette", Action::ShowPalette(Palette::ToolSettings), true),
+        line("Show Brush Size palette", Action::ShowPalette(Palette::BrushSize), true),
+    ];
+    if ui.desktop { v } else { menus::tablet_lines(v) }
 }
 
 /// The layer palette's menu (measured): the Layer menu's lines without their keys, then the
@@ -1671,6 +1698,21 @@ const ADDABLE: &[CommandButton] = &[
     button("transferDown", Icon::TransferDown, Action::Layer(LayerAction::TransferDown)),
     button("mergeVisible", Icon::MergeVisible, Action::Layer(LayerAction::MergeVisible)),
     button("flatten", Icon::Flatten, Action::Layer(LayerAction::Flatten)),
+    button("saveAs", Icon::SaveAs, Action::SaveAs),
+    button("close", Icon::CloseDoc, Action::Close),
+    button("revert", Icon::Revert, Action::Revert),
+    button("canvasSize", Icon::CanvasSize, Action::CanvasSize),
+    button("imageResolution", Icon::ImageResolution, Action::ImageResolution),
+    button("grid", Icon::Grid, Action::Grid),
+    button("rulerBar", Icon::RulerBar, Action::RulerBar),
+    button("quickMask", Icon::QuickMask, Action::QuickMask),
+    button("colourGamut", Icon::ColourGamut, Action::ColourGamut),
+    button("preferences", Icon::Preferences, Action::Preferences),
+    button("toneCurve", Icon::ToneCurve, Action::Adjust(AdjustKind::ToneCurve)),
+    button("brightnessContrast", Icon::BrightnessContrast, Action::Adjust(AdjustKind::BrightnessContrast)),
+    button("hueSaturation", Icon::HueSaturation, Action::Adjust(AdjustKind::HueSaturation)),
+    button("gaussianBlur", Icon::GaussianBlur, Action::Adjust(AdjustKind::Gaussian)),
+    button("levelCorrection", Icon::LevelCorrection, Action::Adjust(AdjustKind::Levels)),
 ];
 
 /// Every button the bar can hold: its own, then the ones Add puts on it.
@@ -1817,6 +1859,11 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 Action::Cmd(Command::FlipHorizontal) => e.flipped(),
                 // measured: lit while its dialog shows
                 Action::BarSettings => matches!(ui.dialog, Some(super::Dialog::BarSettings(_))),
+                // the switches Add puts on the bar lit while on, as the flip button (ours: not
+                // measured for them)
+                Action::Grid => e.grid().shown,
+                Action::RulerBar => ui.ruler_bar,
+                Action::QuickMask => e.quick_mask_on(),
                 _ => false,
             };
             let enabled = match a {

@@ -1036,6 +1036,121 @@ def flatten():
     return top + under + [arrowhead((12, 16.6), (0, 1), 2.6)] + [page]
 
 
+def save_as():
+    # Save's tray and arrow, moved left, and a pen writing at the top right (kept under a new name)
+    tray = line([(4, 13), (4, 20), (20, 20), (20, 13)])
+    pen = [cap((15.0, 11.0), (20.0, 6.0), 1.1), poly([(13.1, 12.9), (13.9, 10.2), (15.8, 12.1)], 0.2)]
+    return tray + [cap((9.5, 3), (9.5, 12.5)), arrowhead((9.5, 15.5), (0, 1), 3.4)] + pen
+
+
+def close_doc():
+    # a page and, over its lower right corner, a cross in a gap of its own (the document put away)
+    page = sheet(4, 3, 16, 20)
+    return page + cut(dot((17.5, 17.5), 4.4)) + [cap((15.2, 15.2), (19.8, 19.8)), cap((19.8, 15.2), (15.2, 19.8))]
+
+
+def revert():
+    # a page with an arrow turning back round inside it (the last saved state back)
+    return sheet(5, 3, 19, 21) + arc_arrow((12, 13.5), 4.0, 20, -250, W, 2.6)
+
+
+def canvas_size():
+    # the canvas's outline with a two-headed arrow across it, corner to corner (its size changed)
+    body = [cap((9.2, 14.8), (14.8, 9.2))]
+    return frame(3.5, 3.5, 20.5, 20.5) + body + [arrowhead((7.0, 17.0), (-1, 1), 3.0), arrowhead((17.0, 7.0), (1, -1), 3.0)]
+
+
+def image_resolution():
+    # a square of pixels, every other one solid (the picture's pixels counted again)
+    out = frame(4, 4, 20, 20)
+    s = 4.0
+    for i in range(4):
+        for j in range(4):
+            if (i + j) % 2 == 0:
+                out.append(box(4 + i * s, 4 + j * s, 4 + (i + 1) * s, 4 + (j + 1) * s))
+    return out
+
+
+def grid_icon():
+    # a square cut in thirds each way
+    out = frame(3.5, 3.5, 20.5, 20.5)
+    for t in (9.17, 14.83):
+        out += [cap((t, 3.5), (t, 20.5)), cap((3.5, t), (20.5, t))]
+    return out
+
+
+def ruler_bar():
+    # rulers along the top and the left, their marks reaching in from the canvas's side
+    edge = line([(3, 3), (21, 3), (21, 8), (8, 8), (8, 21), (3, 21)], W, True)
+    marks = [cap((x, 8), (x, 5.2)) for x in (12, 16.5)] + [cap((8, y), (5.2, y)) for y in (12, 16.5)]
+    return edge + marks
+
+
+def quick_mask():
+    # a solid sheet with a round hole in it (what the mask leaves open)
+    return [box(3.5, 5, 20.5, 19, 1.0)] + cut(dot((12, 12), 4.6))
+
+
+def colour_gamut():
+    # a dashed ring round a drop (the pixels of one colour chosen)
+    out = [arc((12, 12), 8.5, a, a + 24) for a in range(0, 360, 40)]
+    return out + [poly(drop((12, 14.2), 3.3, 7.6), 0.3)]
+
+
+def preferences():
+    # a gear: a ring with eight teeth, a hole in its middle
+    out = [ring((12, 12), 5.6)]
+    for a in range(0, 360, 45):
+        t = math.radians(a + 22.5)
+        out.append(cap((12 + 6.7 * math.cos(t), 12 + 6.7 * math.sin(t)), (12 + 8.3 * math.cos(t), 12 + 8.3 * math.sin(t)), 1.3))
+    return out + [ring((12, 12), 2.2)]
+
+
+def tone_curve():
+    # a graph's frame and an S-shaped curve rising across it
+    pts = []
+    for k in range(17):
+        t = k / 16
+        e = t * t * (3 - 2 * t)
+        e = e * e * (3 - 2 * e)
+        pts.append((5.5 + 13 * t, 18.5 - 13 * e))
+    return frame(3.5, 3.5, 20.5, 20.5) + line(pts)
+
+
+def brightness_contrast():
+    # a disc, its left half solid (light and dark side by side)
+    return [dot((12, 12), 8.0)] + cut(box(12, 2, 22, 22)) + [ring((12, 12), 8.0)]
+
+
+def hue_saturation():
+    # three rings overlapping (colours mixed)
+    return [ring((12, 8.6), 5.0), ring((8.4, 14.8), 5.0), ring((15.6, 14.8), 5.0)]
+
+
+def gaussian_blur():
+    # a solid dot fading out in rings of smaller dots (softened)
+    out = [dot((12, 12), 3.0)]
+    for k in range(8):
+        t = math.radians(k * 45)
+        out.append(dot((12 + 6.3 * math.cos(t), 12 + 6.3 * math.sin(t)), 1.1))
+    for k in range(12):
+        t = math.radians(k * 30 + 15)
+        out.append(dot((12 + 9.4 * math.cos(t), 12 + 9.4 * math.sin(t)), 0.7))
+    return out
+
+
+def level_correction():
+    # a histogram's bars over a line, three marks under it (shadows, middle, highlights)
+    out = []
+    for i, h in enumerate([4, 7, 11, 14, 10, 6, 9, 5]):
+        x = 4 + i * 2.0
+        out.append(box(x, 16 - h, x + 1.5, 16))
+    out.append(cap((3.5, 17.4), (20.5, 17.4)))
+    for x in (4.8, 12, 19.2):
+        out.append(poly([(x, 18.8), (x - 1.6, 21.2), (x + 1.6, 21.2)], 0.2))
+    return out
+
+
 def scale_rotate():
     out = frame(5, 5, 19, 19)
     for x, y in ((5, 5), (19, 5), (5, 19), (19, 19), (12, 5), (12, 19), (5, 12), (19, 12)):
@@ -1412,6 +1527,12 @@ ICONS = [
     # commands Command Bar Settings puts on the bar
     ('Cut', thin(cut_icon)), ('Copy', thin(copy_icon)), ('Paste', thin(paste_icon)), ('SelectAll', thin(select_all)),
     ('Reselect', thin(reselect)), ('MergeVisible', thin(merge_visible)), ('Flatten', thin(flatten)),
+    ('SaveAs', thin(save_as)), ('CloseDoc', thin(close_doc)), ('Revert', thin(revert)),
+    ('CanvasSize', thin(canvas_size)), ('ImageResolution', thin(image_resolution)), ('Grid', thin(grid_icon)),
+    ('RulerBar', thin(ruler_bar)), ('QuickMask', thin(quick_mask)), ('ColourGamut', thin(colour_gamut)),
+    ('Preferences', thin(preferences)), ('ToneCurve', thin(tone_curve)),
+    ('BrightnessContrast', thin(brightness_contrast)), ('HueSaturation', thin(hue_saturation)),
+    ('GaussianBlur', thin(gaussian_blur)), ('LevelCorrection', thin(level_correction)),
 ]
 
 

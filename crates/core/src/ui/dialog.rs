@@ -3264,7 +3264,8 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         }
     };
     // (the tablet's boxes 40 px on whole pixels at their measured places, `tablet_box`: px from the
-    // dialog's left and top; their tick the sub tool rows' (measured the same); the words stay put)
+    // dialog's left and top; their tick the sub tool rows' (measured the same); their words from
+    // `TABLET_NEW_CHECK_WORDS` after the box)
     let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>, tablet_box: [f32; 2]| {
         // (the checks stand on the canvas block: the tablet's in its fields' grey)
         let words_by = at(x, cy - 11.5, 23.0, 23.0);
@@ -3283,12 +3284,13 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             out.icon(b, Icon::Check, 12.0, ink);
         }
         let colour = if id.is_some() { th.text } else { th.text_disabled };
-        let t = R::new(
-            words_by.right() + 4.0,
-            words_by.y - 2.0,
-            super::build::text_width(text, ts) + 6.0,
-            words_by.h + 4.0,
-        );
+        let (wx, wy) = if tablet {
+            let [after, up] = TABLET_NEW_CHECK_WORDS;
+            (b.right() + after, words_by.y - 2.0 - up)
+        } else {
+            (words_by.right() + 4.0, words_by.y - 2.0)
+        };
+        let t = R::new(wx, wy, super::build::text_width(text, ts) + 6.0, words_by.h + 4.0);
         out.text(t, text, ts, colour, Align::Left);
         if let Some(id) = id {
             out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(id));
@@ -3533,6 +3535,12 @@ pub const TABLET_KIND_UNDER: f32 = 2.07;
 /// Color profile 52-91 x 1491-1530, Create animated illustration 52-91 x 1823-1862; ours were 38.3 px
 /// boxes on half pixels, up to 3.4 px off).
 pub const TABLET_NEW_CHECKS: [[f32; 2]; 4] = [[77.0, 897.0], [77.0, 969.0], [52.0, 1048.0], [52.0, 1380.0]];
+/// The tablet's New dialog's check boxes' words: their start after the box's right edge and how much
+/// higher than ours were, units (measured in `75-new`: the ink of "Paper color" from 123 px after its
+/// box's 116, "Template" from 121, "Color profile" and "Create animated illustration" from 97 after
+/// 91, a pixel higher than ours; ours were 4 px right: our faces' first letters start a pixel or two
+/// into their advance).
+pub const TABLET_NEW_CHECK_WORDS: [f32; 2] = [4.0 / 2.5, 1.0 / 2.5];
 const TABLET_NEW_BLOCK: (f32, f32) = (179.2, 668.8);
 const TABLET_NEW_BLOCK_IN: f32 = 15.2;
 const TABLET_NEW_TIMELAPSE: (f32, f32) = (676.8, 20.0);
