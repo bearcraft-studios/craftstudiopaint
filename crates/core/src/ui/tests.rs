@@ -6632,7 +6632,14 @@ fn the_tablet_apps_new_dialog_has_the_measured_heights() {
     assert!(near(x(kind.x), 244.0) && near(x(kind.right()), 347.0), "{kind:?}");
     assert!(near(y(kind.y), 86.0) && near(y(kind.bottom()), 209.0), "{kind:?}");
     let ok = r.rect(Hit::Act(Action::DialogOk));
-    assert!(near(y(ok.y), 86.7), "{ok:?}");
+    // OK and Cancel on whole pixels (measured: 1362-1561 x 528-590 and 603-665, the dialog at 443;
+    // ours were 1.5 px lower and 2 px left, their rims blurred over two rows)
+    let cancel = r.rect(Hit::Act(Action::DialogCancel));
+    let whole = |v: f32| (v * 2.5 - (v * 2.5).round()).abs() < 1e-3;
+    for (b, top) in [(ok, 85.0), (cancel, 160.0)] {
+        assert!((y(b.y) - top).abs() < 1e-3 && (b.h * 2.5 - 63.0).abs() < 1e-3, "{b:?}");
+        assert!((x(b.x) - 1362.0).abs() < 1e-3 && (b.w * 2.5 - 200.0).abs() < 1e-3 && whole(b.y), "{b:?}");
+    }
     let name = r.rect(Hit::Field(FieldId::DialogName));
     assert!(near(y(name.y), 223.0), "{name:?}");
     let (block, _) = find(theme::DARK.list, &|b| b.h > 400.0 && b.w > 500.0).expect("the canvas block");
@@ -6640,6 +6647,8 @@ fn the_tablet_apps_new_dialog_has_the_measured_heights() {
     assert!(near(x(block.x), 38.0) && near(x(block.right()), 1562.0), "{block:?}");
     let width = r.rect(Hit::Field(FieldId::DialogWidth));
     assert!(near(y(width.y), 509.0), "{width:?}");
+    // its edges on whole pixels (measured: 403 to 614; ours started a third of a pixel in)
+    assert!((x(width.x) - 403.0).abs() < 1e-3 && (x(width.right()) - 615.0).abs() < 1e-3, "{width:?}");
     // (the hits are clipped to the dialog: compare within a thousandth)
     let same = |a: &R, b: &R| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.w - b.w).abs() + (a.h - b.h).abs() < 1e-3;
     // (the fills a device pixel in from their rounded rims)
@@ -6913,8 +6922,12 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
     assert!(boxes.iter().all(|b| rim(b) == Some(0x888888)));
     let fill = |b: &R| rects.iter().find(|(f, _, _)| same(f, &b.inset(0.4))).map(|(_, c, _)| *c);
     assert!(boxes.iter().all(|b| fill(b) == Some(0x585858)));
-    let swatch = rects.iter().find(|(b, c, _)| *c == 0x888888 && (b.w - 173.0 / 1.5).abs() < 1e-3).map(|(b, _, _)| *b);
+    // the swatch on whole pixels, 288 px across (measured 402 to 689 with the dialog at the screen's left)
+    let swatch = rects.iter().find(|(b, c, _)| *c == 0x888888 && (b.w * 2.5 - 288.0).abs() < 0.5).map(|(b, _, _)| *b);
     let swatch = swatch.expect("the paper swatch");
+    let d = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).expect("open");
+    let x = |v: f32| (v - d.x) * 2.5;
+    assert!((x(swatch.x) - 402.0).abs() < 1e-3 && (x(swatch.right()) - 690.0).abs() < 1e-3, "{swatch:?}");
     assert_eq!(rim(&swatch), Some(0x888888));
     assert!(rects.iter().any(|(b, c, _)| *c == 0x3F3F3F && same(b, &swatch.inset(0.4 * 10.0))), "the gap 10 px in");
     assert!(rects.iter().any(|(b, c, _)| *c == 0xFFFFFF && same(b, &swatch.inset(0.4 * 11.0))), "the white 11 px in");
@@ -7227,6 +7240,8 @@ fn the_tablet_apps_dialog_buttons_and_boxes_have_the_measured_round_corners() {
     n.ui.tell(NOT_YET.to_owned());
     let ok = n.rect(Hit::Act(Action::DialogOk));
     assert!((px(ok.w) - 200.0).abs() < 1e-3 && (px(ok.h) - 50.0).abs() < 1e-3, "{ok:?}");
+    // on whole pixels (ours came on a half pixel on the Legion, its rim blurred over two rows)
+    assert!((px(ok.x) - px(ok.x).round()).abs() < 1e-3 && (px(ok.y) - px(ok.y).round()).abs() < 1e-3, "{ok:?}");
     let shapes = n.frame().shapes;
     assert_eq!(tablet_rounded(&shapes, ok), Some((0x979797, 0x6879A0)));
     assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, colour, size, .. }

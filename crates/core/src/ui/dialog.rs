@@ -2612,6 +2612,9 @@ impl Dialog {
                 let (foot, text) = body.split_bottom(28.0);
                 out.text(text, m.clone(), TABLET_TEXT, th.text, Align::Centre);
                 let ok = foot.centred(TABLET_ASK_BUTTON.0, TABLET_ASK_BUTTON.1);
+                // (on whole pixels, its rim crisp)
+                let l = super::layout::DEVICE_LINE;
+                let ok = R::new((ok.x / l).round() * l, (ok.y / l).round() * l, ok.w, ok.h);
                 tablet_rimmed(out, ok, ASK_RIM, ASK_DEFAULT);
                 out.text(ok, "OK", TABLET_TEXT, ASK_DEFAULT_TEXT, Align::Centre);
                 out.hit(ok, Hit::Act(Action::DialogOk));
@@ -3226,9 +3229,17 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     }
     let more = R::new(kind.x + 6.0 * kind.w, kind.y, chevron, kind.h);
     out.icon(more, Icon::ChevronDown, 11.0, th.icon_disabled);
-    // OK and Cancel
-    button(out, head(862.0 - short, 52.0, 120.0, 37.0), "OK", Action::DialogOk, true);
-    button(out, head(862.0 - short, 97.0, 120.0, 37.0), "Cancel", Action::DialogCancel, false);
+    // OK and Cancel (the tablet's on whole pixels as measured, see [`TABLET_NEW_BUTTONS`])
+    let (ok_r, cancel_r) = if tablet {
+        let p = super::layout::DEVICE_LINE;
+        let [before, ok_top, cancel_top, w, h] = TABLET_NEW_BUTTONS;
+        let at_top = |top: f32| R::new(r.right() - before * p, r.y + top * p, w * p, h * p);
+        (at_top(ok_top), at_top(cancel_top))
+    } else {
+        (head(862.0 - short, 52.0, 120.0, 37.0), head(862.0 - short, 97.0, 120.0, 37.0))
+    };
+    button(out, ok_r, "OK", Action::DialogOk, true);
+    button(out, cancel_r, "Cancel", Action::DialogCancel, false);
     // the file name's box, the preset's, its two buttons and the unit's list (the tablet's as measured:
     // see [`TABLET_NEW_NAME`])
     let [name_r, preset_r, save_r, delete_r, unit_r] = if tablet {
@@ -3299,8 +3310,10 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let field_at = |x: f32, y: f32, w: f32, h: f32, k: usize| {
         let b = at(x, y, w, h);
         let p = super::layout::DEVICE_LINE;
+        // (the tablet's edges on whole pixels: measured, Width 403-614 and its list 702-926)
+        let snap = |v: f32| (v / p).round() * p;
         match TABLET_NEW_FIELDS.get(k) {
-            Some(top) if tablet => R::new(b.x, r.y + top * p, b.w, TABLET_NEW_BOX * p),
+            Some(top) if tablet => R::new(snap(b.x), r.y + top * p, snap(b.right()) - snap(b.x), TABLET_NEW_BOX * p),
             _ => b,
         }
     };
@@ -3420,6 +3433,10 @@ pub const TABLET_NEW_FIELDS: [f32; 6] = [509.0, 584.0, 659.0, 734.0, 884.0, 1101
 pub const TABLET_NEW_NAME: [f32; 3] = [223.0, 238.0, 338.0];
 pub const TABLET_NEW_PRESET: [f32; 3] = [373.0, 238.0, 514.0];
 pub const TABLET_NEW_PRESET_BUTTONS: [f32; 3] = [500.0, 425.0, 62.0];
+/// The tablet app's New dialog's OK and Cancel (measured in px, 2.5 a unit, rims included): 200 x 63
+/// px from 238 px before the dialog's right, OK from 85 px under its top, Cancel from 160 (1362-1561 x
+/// 528-590 and 603-665 with the dialog at 443).
+pub const TABLET_NEW_BUTTONS: [f32; 5] = [238.0, 85.0, 160.0, 200.0, 63.0];
 pub const TABLET_NEW_UNIT: [f32; 2] = [162.0, 125.0];
 
 /// The Preferences dialog's pages, as its list names them (measured; the last, a tablet
