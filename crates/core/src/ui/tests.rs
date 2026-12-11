@@ -670,7 +670,7 @@ fn columns_collapse_resize_and_the_tablet_strip_opens_its_palettes() {
     // dragging the splitter beside the right dock widens it
     let (x, y) = r.find(Hit::ColumnSplit { side: Side::Right, col: 1 }).expect("splitter");
     r.drag((x, y), (x - 40.0, y));
-    assert!((r.ui.work.right[1].width - 280.0).abs() < 1e-3);
+    assert!((r.ui.work.right[1].width - (layout::DESKTOP_DOCK + 40.0)).abs() < 1e-3);
     // the tablet layout: the layers behind an icon, which opens and closes them
     let mut t = Rig::new(LayoutKind::Tablet);
     assert!(!t.ui.work.shows(Palette::Layer));
@@ -6478,11 +6478,15 @@ fn the_tablet_apps_lines_are_a_device_pixel() {
     let f = r.ui.layout_frame();
     let (column, line) = f.right[0];
     assert!(close(column.x, 771.0) && close(column.right(), 1600.0) && close(line.x, 770.0), "{column:?} {line:?}");
-    // the desktop app's tablet layout keeps its lines 2 px at 150 %
+    // the desktop app's tablet layout keeps its lines 2 px at 150 %, the window's edge line 1 px
     let mut d = Rig::new(LayoutKind::Tablet);
     d.frame();
     let f = d.ui.layout_frame();
-    assert!(f.edge.w == 0.0 && f.left.iter().all(|(_, s)| (s.w - layout::SPLITTER).abs() < 1e-3), "{f:?}");
+    assert!(
+        (f.edge.w - layout::EDGE_LINE).abs() < 1e-3
+            && f.left.iter().all(|(_, s)| (s.w - layout::SPLITTER).abs() < 1e-3),
+        "{f:?}"
+    );
 }
 
 #[test]
@@ -6605,7 +6609,7 @@ fn the_tablet_apps_open_tool_group_column_has_two_pixel_lines_and_booths_as_meas
     let d = Rig::new(LayoutKind::Desktop);
     let m = d.ui.work.metrics();
     assert!((m.booth_split - layout::SPLITTER).abs() < 1e-6 && m.booth_floor.is_none());
-    assert_eq!(d.ui.work.left[1].booths[1].height, Some(229.0));
+    assert_eq!(d.ui.work.left[1].booths[1].height, Some(layout::COLOUR_BOOTH));
 }
 
 #[test]
@@ -11186,7 +11190,11 @@ fn the_window_menus_palette_lines_hide_a_palette_that_shows_and_show_it_back_in_
     r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::Tool));
     let g = r.ui.layout_frame();
     assert_eq!((g.left[0].0.w, g.left[0].1.w), (0.0, 0.0));
-    assert!(g.left[1].0.x.abs() < 1e-3, "the tool group's column at the window's edge: {:?}", g.left[1]);
+    assert!(
+        (g.left[1].0.x - layout::EDGE_LINE).abs() < 1e-3,
+        "the tool group's column at the window's edge line: {:?}",
+        g.left[1]
+    );
     assert!((r.ui.canvas_rect().w - canvas.w - tool).abs() < 1e-3);
     r.frame();
     r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::Tool));
@@ -11354,4 +11362,167 @@ fn the_layer_palettes_thumbnail_sizes_change_its_rows_and_thumbnails_as_measured
         let ticked: Vec<&str> = sizes.sub.iter().filter(|i| i.checked).map(|i| i.label.as_str()).collect();
         assert_eq!(ticked, [size.name()]);
     }
+}
+
+/// The desktop at the reference's client (2560 x 1492 px at 150 %), and the colour its frame paints at
+/// pixel (x, y).
+fn desktop_at_150() -> Rig {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.0, 1492.0, 1.5, [0.0; 4]);
+    r.frame();
+    r
+}
+
+fn pixel(shapes: &[Shape], x: f32, y: f32) -> u32 {
+    draw::colour_at(shapes, (x + 0.5) / 1.5, (y + 0.5) / 1.5, 0x123456)
+}
+
+#[test]
+fn the_desktop_window_draws_its_edge_and_foot_lines_with_the_columns_on_whole_pixels() {
+    // measured at 150 % (rounds 90 and 91): a 1 px line down the window's left edge from under the
+    // columns' headers, the tool palette after it to 64 px, the tool group column 66-378, the slider
+    // strip 381-443, the canvas window from 446; two lines along the foot under everything (#313131 at
+    // 1490, black at 1491); in the header rows only a pixel of line beside the canvas window (445, 2131)
+    let mut r = desktop_at_150();
+    let f = r.ui.layout_frame();
+    let px = |v: f32| v * 1.5;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    assert_eq!(f.menu_bar.y, 0.0);
+    assert!(near(px(f.edge.x), 0.0) && near(px(f.edge.w), 1.0), "{:?}", f.edge);
+    assert!(near(px(f.foot.y), 1490.0) && near(px(f.foot.h), 2.0), "{:?}", f.foot);
+    let spans = |f: &layout::Frame| f.left.iter().map(|(c, _)| (px(c.x), px(c.right()))).collect::<Vec<_>>();
+    let got = spans(&f);
+    for (g, w) in got.iter().zip([(1.0, 64.0), (66.0, 379.0), (381.0, 444.0)]) {
+        assert!(near(g.0, w.0) && near(g.1, w.1), "{got:?}");
+    }
+    assert!(near(px(f.command_bar.x), 446.0) && near(px(f.bottom_bar.bottom()), 1490.0), "{:?}", f.bottom_bar);
+    // the colour wheel and colour set booths 343 px each, their splitters at 800 and 1145
+    let col = r.ui.work.left[1].clone();
+    let b = layout::booths(&col, f.left[1].0, &r.ui.work.metrics());
+    let ys: Vec<(f32, f32)> = b.iter().map(|(booth, _)| (px(booth.y), px(booth.bottom()))).collect();
+    assert!(near(ys[1].0, 802.0) && near(ys[1].1, 1145.0), "{ys:?}");
+    assert!(near(ys[2].0, 1147.0) && near(ys[2].1, 1490.0), "{ys:?}");
+    let shapes = r.frame().shapes;
+    let at = |x: f32, y: f32| pixel(&shapes, x, y);
+    assert_eq!((at(0.0, 50.0), at(0.0, 66.0), at(0.0, 700.0)), (0x383838, 0x313131, 0x313131));
+    assert_ne!(at(1.0, 1000.0), 0x313131);
+    for x in [0.0, 30.0, 455.0, 1200.0, 2120.0, 2300.0, 2520.0, 2559.0] {
+        assert_eq!((at(x, 1490.0), at(x, 1491.0)), (0x313131, 0x000000), "x {x}");
+    }
+    // the splitters in the header rows
+    assert_eq!([at(64.0, 50.0), at(65.0, 50.0), at(379.0, 50.0), at(444.0, 50.0)], [0x383838; 4]);
+    assert_eq!([at(445.0, 50.0), at(2131.0, 50.0), at(2132.0, 50.0)], [0x313131, 0x313131, 0x383838]);
+    assert_eq!([at(445.0, 700.0), at(444.0, 700.0), at(2132.0, 700.0)], [0x313131; 3]);
+    // the tool palette hidden: the tool group column from the edge line, the canvas window from 381
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::Tool));
+    let f = r.ui.layout_frame();
+    let shown: Vec<(f32, f32)> = spans(&f).into_iter().filter(|(a, b)| b > a).collect();
+    assert!(near(shown[0].0, 1.0) && near(shown[0].1, 314.0) && near(px(f.command_bar.x), 381.0), "{shown:?}");
+}
+
+#[test]
+fn the_desktop_right_strip_is_66_px_from_its_rail_and_the_dock_beside_it_361() {
+    // measured at 150 %: the rail's line at 2494, two light pixels and a line to 2497, then 62 px of
+    // #383838 to the window's edge; the dock 2133-2493, its splitter 2131-2132; the canvas window's
+    // vertical scroll bar 2113-2130, its thumb 2114-2129 with round ends
+    let mut r = desktop_at_150();
+    let f = r.ui.layout_frame();
+    let px = |v: f32| v * 1.5;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    let (strip, dock, split) = (f.right[0].0, f.right[1].0, f.right[1].1);
+    assert!(near(px(strip.x), 2494.0) && near(px(strip.right()), 2560.0), "{strip:?}");
+    assert!(near(px(dock.x), 2133.0) && near(px(dock.right()), 2494.0), "{dock:?}");
+    assert!(near(px(split.x), 2131.0) && near(px(split.w), 2.0), "{split:?}");
+    assert!(near(px(f.vscroll.x), 2113.0) && near(px(f.vscroll.right()), 2131.0), "{:?}", f.vscroll);
+    let shapes = r.frame().shapes;
+    let at = |x: f32, y: f32| pixel(&shapes, x, y);
+    assert_eq!(
+        [at(2494.0, 1000.0), at(2495.0, 1000.0), at(2496.0, 1000.0), at(2497.0, 1000.0)],
+        [0x313131, 0x4E4E4E, 0x4E4E4E, 0x313131]
+    );
+    assert!((2498..2560).all(|x| at(x as f32, 1000.0) == 0x383838));
+    assert_ne!(at(2493.0, 1000.0), 0x383838);
+    // the well's sides: its line from 2497, its right line at 2556 (measured at the dock's top)
+    assert_eq!([at(2497.0, 68.0), at(2556.0, 68.0), at(2557.0, 68.0)], [0x313131, 0x313131, 0x383838]);
+    let thumb = shapes.iter().find_map(|s| match *s {
+        Shape::Rect { x, w, h, colour, radius, .. }
+            if colour & 0xFF_FFFF == 0x5A5A5A
+                && x >= f.vscroll.x - 1e-3
+                && x + w <= f.vscroll.right() + 1e-3
+                && h > w =>
+        {
+            Some((x, w, radius))
+        }
+        _ => None,
+    });
+    let (x, w, radius) = thumb.expect("the vertical thumb");
+    assert!(near(px(x), 2114.0) && near(px(w), 16.0) && near(radius, w / 2.0), "{} {} {}", px(x), px(w), radius);
+}
+
+#[test]
+fn the_colour_readouts_squares_stand_in_rounded_rims() {
+    // measured at 150 %: each square 10 px in a 1 px #313131 rim rounded 2 px, the red one's colour at
+    // 69-78 px across and 1475-1484 down (the foot's lines under it)
+    let mut r = desktop_at_150();
+    let shapes = r.frame().shapes;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    for (k, c) in [0xB50000u32, 0x00B500, 0x0000DC].into_iter().enumerate() {
+        let sq = shapes
+            .iter()
+            .find_map(|s| match *s {
+                Shape::Rect { x, y, w, h, colour, .. } if colour & 0xFF_FFFF == c && near(w * 1.5, 10.0) => {
+                    Some(R::new(x, y, w, h))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {c:06X} square"));
+        assert!(near(sq.x * 1.5, 69.0 + 48.0 * k as f32) && near(sq.y * 1.5, 1475.0), "{c:06X}: {sq:?}");
+        let rim = shapes.iter().any(|s| {
+            matches!(*s, Shape::Rect { x, y, w, h, colour, radius }
+                if colour & 0xFF_FFFF == 0x313131 && near((sq.x - x) * 1.5, 1.0) && near((sq.y - y) * 1.5, 1.0)
+                    && near(w * 1.5, 12.0) && near(h * 1.5, 12.0) && near(radius * 1.5, 2.0))
+        });
+        assert!(rim, "{c:06X}: no rim");
+    }
+}
+
+#[test]
+fn thumbnail_size_nones_sheet_has_its_corner_folded() {
+    // measured at 150 %: a 21 px sheet 3 px in from its 27 px box's edge, its line 1.5 px rounded
+    // 3.5 px; its lower left corner folded along a crease from 9 px up to 9 px along, the fold's back
+    // #D2D2D2, the sheet white past it
+    let mut r = desktop_at_150();
+    r.ui.act(&mut r.e, &mut r.t, Action::ThumbSize(layout::ThumbSize::None));
+    let shapes = r.frame().shapes;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    let (sheet, width, radius) = shapes
+        .iter()
+        .find_map(|s| match *s {
+            Shape::Outline { x, y, w, h, colour, width, radius }
+                if colour & 0xFF_FFFF == 0x4D4D4D && (w * 1.5 - 21.0).abs() < 0.5 =>
+            {
+                Some((R::new(x, y, w, h), width, radius))
+            }
+            _ => None,
+        })
+        .expect("None's sheet");
+    assert!(near(sheet.w * 1.5, 21.0) && near(sheet.h * 1.5, 21.0), "{sheet:?}");
+    assert!(near(width * 1.5, 1.5) && near(radius * 1.5, 3.5), "{width} {radius}");
+    let rim = shapes.iter().find_map(|s| match *s {
+        Shape::Rect { x, y, w, h, colour, .. }
+            if colour & 0xFF_FFFF == 0x222222
+                && near(w * 1.5, 27.0)
+                && R::new(x, y, w, h).contains(sheet.x, sheet.y) =>
+        {
+            Some(R::new(x, y, w, h))
+        }
+        _ => None,
+    });
+    let rim = rim.expect("its box");
+    assert!(near((sheet.x - rim.x) * 1.5, 3.0) && near((sheet.y - rim.y) * 1.5, 3.0), "{rim:?} {sheet:?}");
+    // px across from the sheet's left and up from its foot
+    let at = |dx: f32, up: f32| draw::colour_at(&shapes, sheet.x + dx / 1.5, sheet.bottom() - up / 1.5, 0x123456);
+    assert_eq!(at(3.5, 2.5), 0xD2D2D2, "the fold's back");
+    assert_eq!(at(4.5, 4.5), 0x4D4D4D, "the crease");
+    assert_eq!((at(8.5, 8.5), at(3.0, 12.0), at(12.0, 3.0)), (0xFFFFFF, 0xFFFFFF, 0xFFFFFF), "the sheet past it");
 }

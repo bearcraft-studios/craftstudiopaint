@@ -26,6 +26,18 @@ pub const TAB_HEIGHT: f32 = 20.0;
 pub const TAB_BAND: f32 = 16.0 / 3.0;
 /// Splitters between columns and between booths.
 pub const SPLITTER: f32 = 4.0 / 3.0;
+/// The desktop window's own lines (measured at 150 %): one pixel down its left edge beside the left
+/// dock (the columns' headers drawn across it, the first column after it), and two along its foot
+/// under the docks and the canvas window, the splitters' colour then black.
+pub const EDGE_LINE: f32 = 1.0 / 1.5;
+pub const FOOT: f32 = 2.0 / 1.5;
+/// The desktop's right strip and the dock beside it (measured at 150 %: the strip 66 px from its
+/// rail to the window's edge, the dock 361 px from the splitter to the rail).
+pub const DESKTOP_STRIP: f32 = 66.0 / 1.5;
+pub const DESKTOP_DOCK: f32 = 361.0 / 1.5;
+/// The desktop's colour wheel and colour set booths with their tab rows (measured at 150 %: both
+/// 343 px, from 802 and 1147 px, the foot's lines from 1490).
+pub const COLOUR_BOOTH: f32 = 343.0 / 1.5;
 /// The tablet app's lines (measured on the tablet, 2.5 px a unit): one device pixel, between the
 /// left dock's columns, along its outer edge and beside the right strip, two between the left dock
 /// and the canvas window.
@@ -159,10 +171,10 @@ impl Metrics {
                 command_drop: 20.0,
                 command_gap: 8.0,
                 tab_row: TAB_ROW,
-                // measured at 150 %: the tool palette 64 px wide, its slots 56 px apart, the chosen
-                // square 55 px, the separator lines 52 px long with 1, 7 and 3 px before them and 7
-                // px before the foot
-                tool_column: 64.0 / 1.5,
+                // measured at 150 %: the tool palette 64 px wide with the window's edge line (63 after
+                // it), its slots 56 px apart, the chosen square 55 px, the separator lines 52 px long
+                // with 1, 7 and 3 px before them and 7 px before the foot
+                tool_column: 63.0 / 1.5,
                 slider_column: 42.0,
                 slot: 56.0 / 1.5,
                 slot_square: 55.0 / 1.5,
@@ -192,7 +204,8 @@ impl Metrics {
                 command_drop: 14.0,
                 command_gap: 8.0,
                 tab_row: TAB_ROW - 4.0,
-                tool_column: 61.0 / 1.5,
+                // (61 px with the window's edge line)
+                tool_column: 60.0 / 1.5,
                 slider_column: 52.0 / 1.5,
                 slot: 38.2 / 1.5,
                 slot_square: 37.0 / 1.5,
@@ -396,6 +409,8 @@ impl Column {
         }
         match (self.collapsed, self.strip) {
             (false, _) if self.pinned_strip => self.width + m.strip,
+            // the desktop's empty strip at the window's edge keeps its own width
+            (true, true) if self.booths.is_empty() => self.width,
             (false, _) => self.width,
             (true, true) => m.strip,
             (true, false) => COLLAPSED,
@@ -449,9 +464,13 @@ fn tool_group_column(width: f32) -> Column {
         width,
         vec![
             Booth::new(&[Palette::ToolGroup, Palette::ToolSettings, Palette::BrushSize], None),
-            Booth::new(&[Palette::ColourWheel, Palette::ColourSlider], Some(229.0)),
+            Booth::new(&[Palette::ColourWheel, Palette::ColourSlider], Some(COLOUR_BOOTH)),
             // measured: Intermediate Color shown from the Window menu comes in as this booth's third tab
-            Booth::holding(&[Palette::ColourSet, Palette::ColourHistory], &[Palette::IntermediateColour], Some(230.0)),
+            Booth::holding(
+                &[Palette::ColourSet, Palette::ColourHistory],
+                &[Palette::IntermediateColour],
+                Some(COLOUR_BOOTH),
+            ),
         ],
     );
     // collapsed, only its header shows (measured in the tablet interface)
@@ -510,15 +529,22 @@ impl Workspace {
                 size,
                 left: vec![
                     tool_column(m.tool_column),
-                    // measured: the slider strip from 416 px at 150 % with the tool palette 64 px wide
-                    tool_group_column(if size == InterfaceSize::Touch { 209.0 - 1.0 / 1.5 } else { 209.0 }),
+                    // measured at 150 %: 313 px (from 66 px beside the tool palette, from 1 px with it
+                    // hidden)
+                    tool_group_column(if size == InterfaceSize::Touch { 313.0 / 1.5 } else { 209.0 }),
                     Column::new(m.slider_column, vec![Booth::new(&[Palette::ToolSlider], None)]),
                 ],
                 right: vec![
                     // the collapsed strip at the window's edge (its palettes aren't built yet)
-                    Column { width: m.strip, collapsed: true, strip: true, pinned_strip: false, booths: Vec::new() },
+                    Column {
+                        width: if size == InterfaceSize::Touch { DESKTOP_STRIP } else { m.strip },
+                        collapsed: true,
+                        strip: true,
+                        pinned_strip: false,
+                        booths: Vec::new(),
+                    },
                     Column::new(
-                        240.0,
+                        DESKTOP_DOCK,
                         vec![
                             Booth::new(&[Palette::Navigator, Palette::SubView], Some(228.0)),
                             Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None),
@@ -774,8 +800,10 @@ pub struct Frame {
     /// Each column's rectangle (header included) and the splitter beside it (towards the canvas).
     pub left: Vec<(R, R)>,
     pub right: Vec<(R, R)>,
-    /// The line along the left dock's outer edge (the tablet app's; no width elsewhere).
+    /// The line along the left dock's outer edge (the desktop's and the tablet app's).
     pub edge: R,
+    /// The desktop window's lines along its foot (no height in the tablet app).
+    pub foot: R,
 }
 
 /// The tab bar over the canvas window while several documents are open (measured: 30 px at
@@ -793,7 +821,14 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (title_bar, area) = area.split_top(if title { TITLE_BAR } else { 0.0 });
     // measured: Shift+Tab's second state hides the menu bar too, the command bar at the top
     let (menu_bar, body) = area.split_top(if w.bars_hidden >= 2 { 0.0 } else { MENU_BAR });
-    let (edge, mut rest) = body.split_left(if w.app && !w.left.is_empty() { m.split } else { 0.0 });
+    // the desktop window's lines along its foot and down its left edge (measured)
+    let (foot, body) = body.split_bottom(if w.app { 0.0 } else { FOOT });
+    let edge = match () {
+        _ if w.left.is_empty() => 0.0,
+        _ if w.app => m.split,
+        _ => EDGE_LINE,
+    };
+    let (edge, mut rest) = body.split_left(edge);
     let mut left = Vec::new();
     for (k, col) in w.left.iter().enumerate() {
         let (c, r) = rest.split_left(col.shown_width(&m));
@@ -835,7 +870,7 @@ pub fn frame(w: &Workspace, area: R, tabs: bool, title: bool) -> Frame {
     let (bottom_bar, r) = window.split_bottom(if w.canvas_bars { m.bottom_bar } else { 0.0 });
     // View › Scroll Bar off: the canvas window takes the vertical bar's strip too (ours, not measured)
     let (vscroll, canvas) = r.split_right(if w.scroll_bar && w.canvas_bars { SCROLL_BAR } else { 0.0 });
-    Frame { title_bar, menu_bar, command_bar, tab_bar, canvas, bottom_bar, vscroll, left, right, edge }
+    Frame { title_bar, menu_bar, command_bar, tab_bar, canvas, bottom_bar, vscroll, left, right, edge, foot }
 }
 
 /// A column's booths in `r` (under its header): each booth's rectangle and the splitter under it.
@@ -920,19 +955,19 @@ mod tests {
         assert_eq!(f.menu_bar, R::new(0.0, 0.0, 1707.0, MENU_BAR));
         // tool palette, tool group column, tool slider strip
         let widths: Vec<f32> = f.left.iter().map(|(c, _)| c.w * 1.5).collect();
-        for (got, want) in widths.iter().zip([64.0, 312.5, 63.0]) {
+        for (got, want) in widths.iter().zip([63.0, 313.0, 63.0]) {
             assert!((got - want).abs() < 1e-3, "{widths:?}");
         }
-        // the canvas column starts after them and their splitters, under the command bar
-        assert!((f.command_bar.x - (293.0 + 3.0 * SPLITTER)).abs() < 1e-3);
+        // the canvas column starts after the edge line, them and their splitters, under the command bar
+        assert!((f.command_bar.x * 1.5 - 446.0).abs() < 1e-3, "{}", f.command_bar.x * 1.5);
         assert_eq!((f.command_bar.y, f.command_bar.h), (MENU_BAR, COMMAND_BAR));
         assert_eq!(f.canvas.y, MENU_BAR + COMMAND_BAR + COMMAND_LINE);
-        // the strip at the right edge, then the 240-unit dock
-        assert!((f.right[0].0.x - (1707.0 - STRIP)).abs() < 1e-3 && f.right[0].0.w == STRIP);
-        assert_eq!(f.right[1].0.w, 240.0);
+        // the strip at the right edge, then the dock
+        assert!((f.right[0].0.x - (1707.0 - DESKTOP_STRIP)).abs() < 1e-3 && f.right[0].0.w == DESKTOP_STRIP);
+        assert_eq!(f.right[1].0.w, DESKTOP_DOCK);
         // (no splitter beside the empty strip: measured)
-        assert!((f.vscroll.right() - (1707.0 - STRIP - 240.0 - SPLITTER)).abs() < 1e-3);
-        assert!((f.bottom_bar.bottom() - 1019.0).abs() < 1e-3);
+        assert!((f.vscroll.right() - (1707.0 - DESKTOP_STRIP - DESKTOP_DOCK - SPLITTER)).abs() < 1e-3);
+        assert!((f.bottom_bar.bottom() - (1019.0 - FOOT)).abs() < 1e-3);
         assert!(w.shows(Palette::Navigator) && w.shows(Palette::ToolGroup) && !w.shows(Palette::ToolSettings));
     }
 
@@ -953,7 +988,7 @@ mod tests {
         let f = frame(&w, R::new(0.0, 0.0, 1707.0, 1019.0), false, false);
         // measured at 150 %: tool palette 61 px, slider strip 52 px, command bar 37 px, bottom bar 18 px
         let widths: Vec<f32> = f.left.iter().map(|(c, _)| (c.w * 1.5).round()).collect();
-        assert_eq!(widths, vec![61.0, 314.0, 52.0]);
+        assert_eq!(widths, vec![60.0, 314.0, 52.0]);
         assert_eq!(((f.command_bar.h * 1.5).round(), (f.bottom_bar.h * 1.5).round()), (37.0, 18.0));
         let touch = Workspace::sized(LayoutKind::Desktop, InterfaceSize::Touch);
         assert_eq!(touch, Workspace::new(LayoutKind::Desktop));
@@ -973,7 +1008,7 @@ mod tests {
         let m = Metrics::of(InterfaceSize::Touch);
         let b = booths(&col, R::new(0.0, 24.0, 209.0, 995.0), &m);
         assert_eq!(b.len(), 3);
-        assert!((b[1].0.h - 229.0).abs() < 1e-3 && (b[2].0.h - 230.0).abs() < 1e-3);
+        assert!((b[1].0.h - COLOUR_BOOTH).abs() < 1e-3 && (b[2].0.h - COLOUR_BOOTH).abs() < 1e-3);
         let top = 24.0 + HEADER + HEADER_LINE;
         assert!((b[0].0.y - top).abs() < 1e-3);
         assert!((b[2].0.bottom() - 1019.0).abs() < 1e-3);

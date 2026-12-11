@@ -2422,7 +2422,8 @@ const DROP_LINE: u32 = 0xDC5A5F;
 const SWATCH_LINE: u32 = 0x7F7F7F;
 
 /// The colour palettes' readout (measured at 150 %): red, green and blue squares 10 px across and
-/// 48 px apart, the first 3 px in, 5 px above the foot's bottom. `colour` is the tile under the
+/// 48 px apart, the first 3 px in, 5 px above the foot's bottom, each in a 1 px rim of the splitters'
+/// colour rounded 2 px. `colour` is the tile under the
 /// pointer: its numbers, three characters wide, start 15 px after their squares' left, level with
 /// them; with the pointer elsewhere the squares stand alone.
 fn rgb_readout(out: &mut Out, foot: R, colour: Option<u32>, th: &Theme) {
@@ -2435,7 +2436,8 @@ fn rgb_readout_from(out: &mut Out, foot: R, inset: f32, colour: Option<u32>, th:
     let top = foot.bottom() - 5.0 / 1.5 - side;
     for (i, c) in [0xB50000u32, 0x00B500, 0x0000DC].into_iter().enumerate() {
         let x = foot.x + inset + 32.0 * i as f32;
-        out.rect(R::new(x, top, side, side), c);
+        let px = 1.0 / 1.5;
+        out.rimmed(R::new(x - px, top - px, side + 2.0 * px, side + 2.0 * px), th.splitter, c, px, 2.0 * px, 2.0 * px);
         if let Some(v) = colour {
             let n = (v >> (16 - 8 * i)) & 0xFF;
             let line = R::new(x + 10.0, top + side / 2.0 - 7.0, 22.0, 14.0);
@@ -3210,11 +3212,11 @@ fn layer_list(
                 out.icon(thumb, Icon::Correction, thumb.h.min(thumb.w) - 2.0, 0x404040);
             } else if cols.thumbs == ThumbSize::None {
                 // measured: Thumbnail size None, a white box in a 1 px dark rim with the layer's kind
-                // drawn in it (a rounded sheet), framed when chosen as a picture is
+                // drawn in it, framed when chosen as a picture is
                 let px = 1.0 / 1.5;
                 out.rect(thumb, LAYER_THUMB_RIM);
                 out.rect(thumb.inset(px), 0xFFFFFF);
-                out.outline(thumb.inset(4.0 * px), NO_THUMB_SHEET, 2.0 * px, 3.0 * px);
+                no_thumb_sheet(out, thumb.inset(3.0 * px));
                 if lit && !e.on_mask() {
                     thumb_frame(out, thumb, cols);
                 }
@@ -4038,8 +4040,26 @@ fn layer_thumb(x: f32, rr: R, shape: Option<(f32, f32)>, size: ThumbSize) -> R {
     R::new(x + 2.67, rr.y + down / 1.5, w / 1.5, h / 1.5)
 }
 
-/// Thumbnail size None's sheet drawn in its white box (measured `#4D4D4D`).
+/// Thumbnail size None's sheet drawn in its white box (measured `#4D4D4D`), and its folded corner's
+/// back (measured `#D2D2D2`).
 const NO_THUMB_SHEET: u32 = 0x4D4D4D;
+const NO_THUMB_FOLD: u32 = 0xD2D2D2;
+
+/// Thumbnail size None's sheet in `r` (measured at 150 %: 21 px square 3 px in from its box's edge,
+/// its line 1.5 px and rounded 3.5 px, its lower left corner folded over along a crease from 9 px up
+/// its left side to 9 px along its foot, the fold's back light grey).
+fn no_thumb_sheet(out: &mut Out, r: R) {
+    let px = 1.0 / 1.5;
+    let (line, fold) = (1.5 * px, 9.0 * px);
+    let (x, b) = (r.x, r.bottom());
+    // the fold's back: a band along the crease as deep as the corner, cut to the sheet's inside
+    out.clip(r.inset(line));
+    let q = fold / 4.0;
+    out.line(x - q, b - fold + q, x + fold - q, b + q, NO_THUMB_FOLD, fold / std::f32::consts::SQRT_2);
+    out.unclip();
+    out.outline(r, NO_THUMB_SHEET, line, 3.5 * px);
+    out.line(x, b - fold, x + fold, b, NO_THUMB_SHEET, line);
+}
 
 /// The thumbnails' dark rim (2 px) and the chosen layer's light frame (measured).
 const THUMB_RIM: f32 = 4.0 / 3.0;

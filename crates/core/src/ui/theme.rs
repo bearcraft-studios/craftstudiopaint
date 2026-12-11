@@ -31,6 +31,8 @@ pub struct Theme {
     pub focus: u32,
     /// Splitters between columns and booths, frames round icon strip buttons.
     pub splitter: u32,
+    /// The desktop window's second line along its foot, under the splitter-coloured one.
+    pub foot: u32,
     /// Separators inside palettes and menus.
     pub separator: u32,
     /// Dividers between list rows.
@@ -115,6 +117,7 @@ pub const DARK: Theme = Theme {
     chosen: 0x677187,
     focus: 0x7C91C0,
     splitter: 0x313131,
+    foot: 0x000000,
     separator: 0x727272,
     divider: 0x222222,
     field: 0x676767,
@@ -168,6 +171,8 @@ pub const LIGHT: Theme = Theme {
     chosen: 0xB8D0E5,
     focus: 0x7C91C0,
     splitter: 0xB8B8B8,
+    // (ours: the light colours' foot isn't measured)
+    foot: 0x8C8C8C,
     separator: 0xBDBDBD,
     divider: 0xAEAEAE,
     field: 0xFFFFFF,

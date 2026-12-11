@@ -167,15 +167,23 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         }
         canvas_overlay(&mut out, ui, e, f.canvas, th);
         ruler_bars(&mut out, ui, e, f.canvas);
+        // the desktop window's foot: a line in the splitters' colour, then black (measured)
+        if f.foot.h > 0.0 {
+            let (line, under) = f.foot.split_top(f.foot.h / 2.0);
+            out.rect(line, th.splitter);
+            out.rect(under, th.foot);
+        }
         if ui.work.app {
             // the line along the screen's foot under the canvas window too, as under the palettes
             let l = layout::DEVICE_LINE;
             out.rect(R::new(f.canvas.x, a.bottom() - l, f.canvas.w + f.vscroll.w, l), th.splitter);
         }
-        // the tablet app's left dock: its columns' headers one band across its lines and its outer
-        // edge, only the line beside the canvas window's last device pixel showing there (measured:
-        // #383838 from 0 to 690 px between 158 and 207, a line at 691)
-        let band = if ui.work.app { layout::HEADER } else { 0.0 };
+        // the docks' columns' headers one band across their lines and the left edge, only a line
+        // beside the canvas window showing there (measured: the tablet app's left dock #383838 from 0
+        // to 690 px between 158 and 207, a line at 691; the desktop's two docks, a pixel of line at
+        // 445 and at 2131 px at 150 %, the left edge's line from under the headers)
+        let band = layout::HEADER;
+        let beside_canvas = if ui.work.app { layout::DEVICE_LINE } else { layout::EDGE_LINE };
         if f.edge.w > 0.0 {
             let (head, rest) = f.edge.split_top(band);
             out.rect(head, th.header);
@@ -190,10 +198,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                     continue;
                 }
                 column(&mut out, ui, e, t, side, i as u8, &col, *rect, th);
-                if side == Side::Left && band > 0.0 && split.w > 0.0 {
+                if (side == Side::Left || !ui.work.app) && split.w > 0.0 {
                     let (head, rest) = split.split_top(band);
-                    let keep = if i + 1 == list.len() { layout::DEVICE_LINE } else { 0.0 };
-                    let (line, head) = head.split_right(keep);
+                    let keep = if i + 1 == list.len() { beside_canvas } else { 0.0 };
+                    let (line, head) = if side == Side::Left { head.split_right(keep) } else { head.split_left(keep) };
                     out.rect(head, th.header);
                     out.rect(line, th.splitter);
                     out.rect(rest, th.splitter);
@@ -2268,9 +2276,11 @@ fn canvas_bars(out: &mut Out, ui: &Ui, e: &Editor, f: &layout::Frame, th: &Theme
     let thumb = R::new(track.x + track.w * h0, track.y + 2.0, (track.w * (h1 - h0)).max(8.0), track.h - 4.0);
     out.round(thumb, th.scroll_thumb, 2.0);
     out.hit(track, Hit::Slider(SliderId::HScroll));
+    // measured at 150 %: the vertical thumb 16 px across in its 18 px track, its ends round
     let vt = f.vscroll;
-    let vthumb = R::new(vt.x + 2.0, vt.y + vt.h * v0, vt.w - 4.0, (vt.h * (v1 - v0)).max(8.0));
-    out.round(vthumb, th.scroll_thumb, 2.0);
+    let inset = 1.0 / 1.5;
+    let vthumb = R::new(vt.x + inset, vt.y + vt.h * v0, (vt.w - 2.0 * inset).max(0.0), (vt.h * (v1 - v0)).max(8.0));
+    out.round(vthumb, th.scroll_thumb, vthumb.w / 2.0);
     out.hit(vt, Hit::Slider(SliderId::VScroll));
 }
 
@@ -3788,7 +3798,7 @@ pub(crate) fn strip_tab_heights(tabs: usize, front: usize) -> Vec<f32> {
 }
 
 /// The desktop's right strip (measured at 150 %, pixels from the strip's left and the dock's top):
-/// a rail (a line, two light pixels, a line) at 1-4; the palettes' tabs in a well from 68 down
+/// a rail (a line, two light pixels, a line) at 0-3; the palettes' tabs in a well from 68 down
 /// (its frame a line and a light pixel), each group's tabs one under another with a line between,
 /// 8 px of well between groups; then the four material palettes' buttons, 55 px with 6 px between.
 fn desktop_strip(out: &mut Out, ui: &Ui, side: Side, k: u8, dock: &Column, r: R, th: &Theme) {
@@ -3800,9 +3810,9 @@ fn desktop_strip(out: &mut Out, ui: &Ui, side: Side, k: u8, dock: &Column, r: R,
     // the rail, from the header's foot down
     let rail_top = top + px(30.0);
     let rail_h = (r.bottom() - rail_top).max(0.0);
-    out.rect(R::new(r.x + px(1.0), rail_top, px(1.0), rail_h), th.splitter);
-    out.rect(R::new(r.x + px(2.0), rail_top, px(2.0), rail_h), th.bar);
-    out.rect(R::new(r.x + px(4.0), rail_top, px(1.0), rail_h), th.splitter);
+    out.rect(R::new(r.x, rail_top, px(1.0), rail_h), th.splitter);
+    out.rect(R::new(r.x + px(1.0), rail_top, px(2.0), rail_h), th.bar);
+    out.rect(R::new(r.x + px(3.0), rail_top, px(1.0), rail_h), th.splitter);
     // the tabs' places first, to size the well
     let mut tabs = Vec::new();
     let mut y = top + px(40.0);
@@ -3824,45 +3834,45 @@ fn desktop_strip(out: &mut Out, ui: &Ui, side: Side, k: u8, dock: &Column, r: R,
     }
     let well_bottom = y + px(5.0);
     // the well: a line and a light pixel round it (the rail's line its left side)
-    line(out, 4.0, 63.0, top + px(32.0));
-    out.rect(R::new(r.x + px(5.0), top + px(33.0), px(58.0), px(1.0)), th.bar);
-    out.rect(R::new(r.x + px(5.0), top + px(34.0), px(57.0), (well_bottom - top - px(34.0)).max(0.0)), th.strip_well);
-    out.rect(R::new(r.x + px(62.0), top + px(34.0), px(1.0), (well_bottom - top - px(34.0)).max(0.0)), th.bar);
-    out.rect(R::new(r.x + px(63.0), top + px(33.0), px(1.0), (well_bottom - top - px(33.0)).max(0.0)), th.splitter);
-    out.rect(R::new(r.x + px(5.0), well_bottom, px(58.0), px(1.0)), th.bar);
-    line(out, 4.0, 63.0, well_bottom + px(1.0));
+    line(out, 3.0, 62.0, top + px(32.0));
+    out.rect(R::new(r.x + px(4.0), top + px(33.0), px(58.0), px(1.0)), th.bar);
+    out.rect(R::new(r.x + px(4.0), top + px(34.0), px(57.0), (well_bottom - top - px(34.0)).max(0.0)), th.strip_well);
+    out.rect(R::new(r.x + px(61.0), top + px(34.0), px(1.0), (well_bottom - top - px(34.0)).max(0.0)), th.bar);
+    out.rect(R::new(r.x + px(62.0), top + px(33.0), px(1.0), (well_bottom - top - px(33.0)).max(0.0)), th.splitter);
+    out.rect(R::new(r.x + px(4.0), well_bottom, px(58.0), px(1.0)), th.bar);
+    line(out, 3.0, 62.0, well_bottom + px(1.0));
     for &(b, i, p, front, joined_above, joined_below, ty, h) in &tabs {
         // a tab: a line above (none between two behind the front one) and below, its right side a
         // line; the front one joins the rail and its right line is two pixels, two pixels in
         let fill =
-            if front { R::new(r.x + px(2.0), ty, px(52.0), px(h)) } else { R::new(r.x + px(5.0), ty, px(51.0), px(h)) };
-        let right = if front { 55.0 } else { 56.0 };
+            if front { R::new(r.x + px(1.0), ty, px(52.0), px(h)) } else { R::new(r.x + px(4.0), ty, px(51.0), px(h)) };
+        let right = if front { 54.0 } else { 55.0 };
         if !joined_above {
-            line(out, 4.0, right, ty - px(1.0));
+            line(out, 3.0, right, ty - px(1.0));
         }
         if !joined_below {
-            line(out, 4.0, right, ty + px(h));
+            line(out, 3.0, right, ty + px(h));
         }
         out.rect(fill, th.bar);
         if front {
-            out.rect(R::new(r.x + px(54.0), ty, px(2.0), px(h)), th.splitter);
+            out.rect(R::new(r.x + px(53.0), ty, px(2.0), px(h)), th.splitter);
         } else {
-            out.rect(R::new(r.x + px(56.0), ty, px(1.0), px(h)), th.splitter);
+            out.rect(R::new(r.x + px(55.0), ty, px(1.0), px(h)), th.splitter);
         }
         let hit = Hit::Tab { side, col: k, booth: b as u8, tab: i as u8 };
         let lit = front || ui.hover == Some(hit);
-        let face = R::new(r.x + px(5.0), ty, px(51.0), px(h));
+        let face = R::new(r.x + px(4.0), ty, px(51.0), px(h));
         out.icon(face, palettes::tab_icon(p), layout::ICON, if lit { th.icon } else { th.icon_dim });
-        out.hit(R::new(r.x + px(2.0), ty - px(1.0), px(55.0), px(h + 2.0)), hit);
+        out.hit(R::new(r.x + px(1.0), ty - px(1.0), px(55.0), px(h + 2.0)), hit);
     }
     // the material palettes (not built)
     let mut y = well_bottom + px(2.0 + 4.0 + 1.0);
     for icon in [Icon::MaterialPattern, Icon::MaterialBody, Icon::MaterialHead, Icon::MaterialPose] {
-        line(out, 4.0, 63.0, y - px(1.0));
-        out.rect(R::new(r.x + px(5.0), y, px(58.0), px(55.0)), th.bar);
-        out.rect(R::new(r.x + px(63.0), y, px(1.0), px(55.0)), th.splitter);
-        line(out, 4.0, 63.0, y + px(55.0));
-        out.icon(R::new(r.x + px(5.0), y, px(58.0), px(55.0)), icon, layout::ICON, th.icon_dim);
+        line(out, 3.0, 62.0, y - px(1.0));
+        out.rect(R::new(r.x + px(4.0), y, px(58.0), px(55.0)), th.bar);
+        out.rect(R::new(r.x + px(62.0), y, px(1.0), px(55.0)), th.splitter);
+        line(out, 3.0, 62.0, y + px(55.0));
+        out.icon(R::new(r.x + px(4.0), y, px(58.0), px(55.0)), icon, layout::ICON, th.icon_dim);
         y += px(55.0 + 6.0);
     }
 }
