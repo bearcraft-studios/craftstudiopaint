@@ -334,7 +334,8 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     // (the fill's corners in the rim: the tablet's as measured, the desktop's the rim's less its width)
     let inner = if tablet { u(CORNER_IN) } else { u(CORNER) - l };
     out.round(source, ASK_RIM, u(CORNER));
-    out.round(source.inset(l), if listing { th.chosen } else { ASK_BUTTON }, inner);
+    // (the tablet's lit while listing by `build::light_list_box`, as measured)
+    out.round(source.inset(l), if listing && !tablet { th.chosen } else { ASK_BUTTON }, inner);
     let name = SOURCES.get(d.source).copied().unwrap_or(SOURCES[0]);
     out.text(at(38.0, 85.0, 464.0, 63.0), name, ts, th.text, Align::Centre);
     if tablet {

@@ -325,6 +325,13 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             }
             _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }
+        // the tablet's list box lit while its list shows, white-rimmed after (measured)
+        if ui.work.app {
+            let open = ui.popup.as_ref().map(|p| p.choice);
+            if let Some(id) = open.or(ui.list_focus) {
+                light_list_box(&mut out, Hit::Choice(id), open.is_some());
+            }
+        }
     }
     // a window drawing its own frame resizes from its edges (4 px, the corners 8 px) unless maximised
     if ui.own_title_bar && !ui.window_maximised {
@@ -394,8 +401,8 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             font_list(&mut out, ui, &p, th);
         } else if p.choice == super::hits::ChoiceId::LayerPalette {
             palette_list(&mut out, ui, &p, th);
-        } else if p.choice == super::hits::ChoiceId::WorkingProfile && ui.work.app {
-            profile_list(&mut out, ui, &p, th);
+        } else if ui.work.app && ui.dialog.is_some() && TABLET_DIALOG_LISTS.contains(&p.choice) {
+            tablet_list(&mut out, ui, &p, th);
         } else {
             popup(&mut out, ui, &p, th);
         }
@@ -1552,55 +1559,94 @@ fn palette_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
 /// A palette colour swatch's rim (measured `#C0C0C0`).
 const PALETTE_SWATCH_RIM: u32 = 0xC0C0C0;
 
-/// The tablet's working profile list (measured on the New dialog's, px, 2.5 a unit): right under its
-/// box from the box's left, 2 px wider, rimmed `#383838` a pixel wide over the lists' `#3F3F3F`, with
-/// the menus' soft shadow; rows `[pitch, top, lit_in, lit_down]` 50 px apart from 2 px in (the rim and
-/// a pixel; as much under the last), the lit one `#606A80` 3 px in from the panel's sides and a pixel
-/// in from its row's top and foot.
+/// The tablet's dialog lists (measured on the New dialog's working profile list and Command Bar
+/// Settings' source list, px, 2.5 a unit): right under the box from the box's left, 2 px wider,
+/// rimmed `#383838` a pixel wide over the lists' `#3F3F3F`, with the menus' soft shadow; rows
+/// `[pitch, top, lit_in, lit_down]` 50 px apart from 2 px in (the rim and a pixel; as much under the
+/// last), the lit one `#606A80` 3 px in from the panel's sides and a pixel in from its row's top and
+/// foot.
 pub const TABLET_PROFILE_ROWS: [f32; 4] = [50.0, 2.0, 3.0, 1.0];
-/// Its words `[heading, profile]` from 12 and 35 px in (ink; our face's first column a pixel into its
-/// box), the headings' and the profiles' alike `#DADADA`.
+/// Its words `[plain, under a heading]` from 12 and 35 px in (ink; our face's first column a pixel
+/// into its box): the source list's rows and the profiles' headings from 12, the profiles from 35,
+/// all `#DADADA`.
 pub const TABLET_PROFILE_WORDS: [f32; 2] = [11.0, 34.0];
+/// The dialogs' lists that open so on the tablet: New's working profile list (measured), size and
+/// resolution lists (the same dialog's), Command Bar Settings' source list (measured).
+const TABLET_DIALOG_LISTS: [super::hits::ChoiceId; 4] = [
+    super::hits::ChoiceId::WorkingProfile,
+    super::hits::ChoiceId::DialogSize,
+    super::hits::ChoiceId::DialogDpi,
+    super::hits::ChoiceId::BarSource,
+];
 /// Its headings' lines `[height, down, from RGB, from CMYK, short]` (measured): 2 px of `#888888` 24 px
 /// down the heading's row, from 75 px in for "RGB" and 99 px for "CMYK" to 3 px short of the panel's
 /// right.
 pub const TABLET_PROFILE_LINE: [f32; 5] = [2.0, 24.0, 75.0, 99.0, 3.0];
 pub const TABLET_PROFILE_LINE_INK: u32 = 0x888888;
-/// A list's box while its list is open (measured): rimmed white over `#576074` (the list's shadow
-/// darkens its foot).
-pub const TABLET_LIST_OPEN: [u32; 2] = [0xFFFFFF, 0x576074];
+/// A tablet list's box while its list shows (measured): rimmed white, its fill under `#56678C` at
+/// 136 / 255 (`#585858` to `#576074` in New, `#676767` to `#5E677B` in Command Bar Settings; the
+/// words and the chevron as they were, the list's shadow darkening its foot). After the list closes
+/// the rim stays white, the fill as it was, until another of the dialog's controls is pressed.
+pub const TABLET_LIST_OPEN: [u32; 2] = [0xFFFFFF, 0x8856_678C];
 
-/// The tablet's working profile list (see [`TABLET_PROFILE_ROWS`]): the profiles under their headings,
-/// the box lit above it.
-fn profile_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
-    use super::bar_settings::{LIST_CHEVRON_BOX, list_chevron};
-    use super::dialog::{TABLET_TEXT, WORKING_PROFILE_HEADINGS as HEADINGS};
+/// Lights the tablet's list box `hit` (see [`TABLET_LIST_OPEN`]): the rim and, while `open`, the fill
+/// the dialog drew for it recoloured where they are, so its words and chevron stay over them.
+fn light_list_box(out: &mut Out, hit: Hit, open: bool) {
+    let Some(b) = out.hits.iter().rev().find_map(|(r, h)| (*h == hit).then_some(*r)) else {
+        return;
+    };
+    let [rim, tint] = TABLET_LIST_OPEN;
+    let under = |dst: u32| {
+        let a = tint >> 24;
+        let mix = |s: u32| ((((tint >> s) & 0xFF) * a + ((dst >> s) & 0xFF) * (255 - a) + 127) / 255) << s;
+        0xFF00_0000 | mix(16) | mix(8) | mix(0)
+    };
+    let inner = b.inset(layout::DEVICE_LINE);
+    let same = |x: f32, y: f32, w: f32, h: f32, r: R| {
+        (x - r.x).abs() < 1e-3 && (y - r.y).abs() < 1e-3 && (w - r.w).abs() < 1e-3 && (h - r.h).abs() < 1e-3
+    };
+    let (mut rim_done, mut fill_done) = (false, !open);
+    for s in out.shapes.iter_mut().rev() {
+        if let super::draw::Shape::Rect { x, y, w, h, colour, .. } = s {
+            if !fill_done && same(*x, *y, *w, *h, inner) {
+                *colour = under(*colour);
+                fill_done = true;
+            } else if !rim_done && same(*x, *y, *w, *h, b) {
+                *colour = 0xFF00_0000 | rim;
+                rim_done = true;
+            }
+        }
+        if rim_done && fill_done {
+            break;
+        }
+    }
+}
+
+/// A tablet dialog's list (see [`TABLET_PROFILE_ROWS`]): its rows, the working profiles under their
+/// headings.
+fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
+    use super::dialog::{TABLET_TEXT, WORKING_PROFILE_HEADINGS};
     let l = layout::DEVICE_LINE;
+    let profiles = p.choice == super::hits::ChoiceId::WorkingProfile;
+    let headings: &[(usize, &str)] = if profiles { &WORKING_PROFILE_HEADINGS } else { &[] };
     let [pitch, top, lit_in, lit_down] = TABLET_PROFILE_ROWS.map(|v| v * l);
-    let rows = p.items.len() + HEADINGS.len();
+    let rows = p.items.len() + headings.len();
     let (width, height) = (p.anchor.w + 2.0 * l, rows as f32 * pitch + 2.0 * top);
     let a = ui.area;
     let below = p.anchor.bottom() + height <= a.bottom() + 0.01;
     let y = if below { p.anchor.bottom() } else { (p.anchor.y - height).max(a.y) };
     let panel = R::new(p.anchor.x, y, width, height);
-    // the box lit while its list shows, under the list's shadow
-    let b = p.anchor;
-    let [rim, fill] = TABLET_LIST_OPEN;
-    super::dialog::tablet_rimmed(out, b, rim, fill);
-    let shown = p.selected.and_then(|i| p.items.get(i)).cloned().unwrap_or_default();
-    out.text(R::new(b.x, b.y, b.w - 18.0, b.h), shown, TABLET_TEXT, th.text, Align::Centre);
-    let [measured, inset] = LIST_CHEVRON_BOX;
-    list_chevron(out, b.right() - inset * l, b.y + b.h / 2.0, b.h / (measured * l), th.text);
     tablet_menu_shadow(out, panel);
     out.rect(panel, th.list);
     out.outline(panel, th.menu_rim, l, 0.0);
     out.hit(panel, Hit::Block);
-    let [heading_in, profile_in] = TABLET_PROFILE_WORDS.map(|v| v * l);
+    let [heading_in, under_in] = TABLET_PROFILE_WORDS.map(|v| v * l);
+    let words_in = if headings.is_empty() { heading_in } else { under_in };
     let [line_h, line_down, rgb_from, cmyk_from, line_short] = TABLET_PROFILE_LINE.map(|v| v * l);
     let row_at = |k: usize| R::new(panel.x, panel.y + top + k as f32 * pitch, width, pitch);
     let mut k = 0;
     for (i, label) in p.items.iter().enumerate() {
-        if let Some((h, (_, heading))) = HEADINGS.iter().enumerate().find(|(_, (before, _))| *before == i) {
+        if let Some((h, (_, heading))) = headings.iter().enumerate().find(|(_, (before, _))| *before == i) {
             let r = row_at(k);
             let from = if h == 0 { rgb_from } else { cmyk_from };
             out.text(R::new(r.x + heading_in, r.y, r.w - heading_in, r.h), *heading, TABLET_TEXT, th.text, Align::Left);
@@ -1612,7 +1658,7 @@ fn profile_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
         if p.selected == Some(i) || ui.hover == Some(hit) {
             out.rect(R::new(r.x + lit_in, r.y + lit_down, r.w - 2.0 * lit_in, r.h - 2.0 * lit_down), th.chosen_row);
         }
-        let words = R::new(r.x + profile_in, r.y, r.w - profile_in - lit_in, r.h);
+        let words = R::new(r.x + words_in, r.y, r.w - words_in - lit_in, r.h);
         out.text(words, label.clone(), TABLET_TEXT, th.text, Align::Left);
         out.hit(r, hit);
         k += 1;

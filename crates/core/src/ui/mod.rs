@@ -381,6 +381,9 @@ pub struct Ui {
     pub(crate) bar_open: bool,
     pub(crate) menu: Option<OpenMenu>,
     pub(crate) popup: Option<Popup>,
+    /// The dialog's list whose list was open last: the tablet's box keeps a white rim (measured)
+    /// until another of the dialog's controls is pressed.
+    pub(crate) list_focus: Option<ChoiceId>,
     pub(crate) dialog: Option<Dialog>,
     /// The field typed in and what it holds.
     pub(crate) field: Option<(FieldId, String)>,
@@ -593,6 +596,7 @@ impl Ui {
             bar_open: false,
             menu: None,
             popup: None,
+            list_focus: None,
             dialog: None,
             field: None,
             field_selected: None,
@@ -1635,6 +1639,7 @@ impl Ui {
                     }
                     Hit::Backdrop => {
                         self.menu = None;
+                        self.keep_list_focus();
                         self.popup = None;
                         self.press = None;
                     }
@@ -1853,6 +1858,15 @@ impl Ui {
         *v = (*v + dy).clamp(0.0, max);
     }
 
+    /// A dialog's list closing, chosen from or not, keeps the focus (see [`Ui::list_focus`]).
+    fn keep_list_focus(&mut self) {
+        if self.dialog.is_some()
+            && let Some(p) = &self.popup
+        {
+            self.list_focus = Some(p.choice);
+        }
+    }
+
     fn toggle_menu(&mut self, i: u8, anchor: R) {
         self.popup = None;
         self.menu = if self.menu.is_some_and(|m| m.menu == i) { None } else { Some(OpenMenu::new(i, anchor)) };
@@ -1944,6 +1958,7 @@ impl Ui {
             let open = self.menu.is_some() || self.popup.is_some() || self.dialog.is_some() || self.field.is_some();
             self.menu = None;
             self.popup = None;
+            self.list_focus = None;
             if self.field.is_some() {
                 self.field_done(e, false);
             } else {
@@ -2162,6 +2177,11 @@ impl Ui {
     }
 
     fn activate(&mut self, e: &mut Editor, t: &mut Touches, hit: Hit) {
+        // another control takes the focus from a dialog's list (a press on blank space or on the
+        // list's own rows leaves it)
+        if !matches!(hit, Hit::Block | Hit::Backdrop | Hit::PopupItem(_) | Hit::Scroll(_)) {
+            self.list_focus = None;
+        }
         // the Sub View's image list closes on a press elsewhere
         if self.sub_view.list_open
             && !matches!(
@@ -2332,6 +2352,7 @@ impl Ui {
                 if self.field.as_ref().is_some_and(|f| f.0 == FieldId::FontSearch) {
                     self.field = None;
                 }
+                self.keep_list_focus();
                 if let Some(p) = self.popup.take() {
                     self.choose(e, p.choice, i as usize);
                 }
@@ -2476,6 +2497,7 @@ impl Ui {
             }
             Hit::Backdrop => {
                 self.menu = None;
+                self.keep_list_focus();
                 self.popup = None;
             }
             _ => {}

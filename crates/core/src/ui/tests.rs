@@ -8740,6 +8740,120 @@ fn the_tablet_apps_working_profile_list_shows_rgb_and_cmyk_headings_as_measured(
 }
 
 #[test]
+fn the_tablet_apps_dialog_lists_open_lit_and_keep_a_white_rim_after_as_measured() {
+    // measured on the tablet (`csp-android-25\r48`..`r50`, `csp-android-32\m03`..`m05`; 2.5 px a
+    // unit): Command Bar Settings' source list opens right under its box from the box's left rim, 2 px
+    // wider (rims 705 and 1206 for the box's 705 and 1204), #383838 over #3F3F3F; six rows 50 px apart
+    // from 2 px in (the foot's rim 303 px under the top's), "Menu commands" lit #606A80 3 px in from the
+    // sides and a pixel in from its row, the words from 12 px (ink); while it shows the box is rimmed
+    // white over #5E677B (shut: #979797 over #676767), its chevron #BFBFBF as it was. A press on blank
+    // space closes it and the box keeps a white rim over #676767; another control's press puts the rim
+    // back. New's working profile list the same: white over #585858 after (shut: #888888).
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.ui.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings::default()));
+    let b = r.rect(Hit::Choice(ChoiceId::BarSource));
+    // px from the box's top left
+    let look = |r: &mut Rig, pts: &[(f32, f32, u32, &str)]| {
+        let shapes = r.frame().shapes;
+        for &(x, y, want, what) in pts {
+            let got = draw::colour_at(&shapes, b.x + (x + 0.5) / 2.5, b.y + (y + 0.5) / 2.5, 0xFFFFFF) & 0xFF_FFFF;
+            assert_eq!(got, want, "{what}: {x} {y}");
+        }
+        shapes
+    };
+    look(&mut r, &[(0.0, 30.0, 0x979797, "the rim shut"), (60.0, 10.0, 0x676767, "the fill shut")]);
+    r.click(Hit::Choice(ChoiceId::BarSource));
+    let (cx, tip) = (500.0 - 22.5, 31.5 + bar_settings::LIST_CHEVRON[3]);
+    let (rim, list, lit) = (0x383838, 0x3F3F3F, 0x606A80);
+    let shapes = look(
+        &mut r,
+        &[
+            (0.0, 30.0, 0xFFFFFF, "the rim white while it shows"),
+            (499.0, 30.0, 0xFFFFFF, "its right"),
+            (60.0, 10.0, 0x5E677B, "the fill lit"),
+            (cx - 6.0, tip - 6.0, 0xBFBFBF, "the chevron as it was"),
+            (100.0, 63.0, rim, "the list's top rim under the box"),
+            (100.0, 64.0, list, "under it"),
+            (100.0, 65.0, list, "the first row's top"),
+            (100.0, 66.0, lit, "lit a pixel in"),
+            (100.0, 113.0, lit, "the lit row's foot"),
+            (100.0, 114.0, list, "under it"),
+            (0.0, 200.0, rim, "the left rim at the box's"),
+            (2.0, 90.0, list, "beside the lit row"),
+            (3.0, 90.0, lit, "3 px in"),
+            (498.0, 90.0, lit, "3 px in from the right"),
+            (499.0, 90.0, list, "past it"),
+            (501.0, 200.0, rim, "the right rim 2 px past the box's"),
+            (500.0, 200.0, list, "inside it"),
+            (100.0, 366.0, rim, "the foot's rim, six rows down"),
+            (100.0, 365.0, list, "over it"),
+        ],
+    );
+    // the rows' words from 11 px (ink from 12), each in the middle of its row
+    let start = shapes
+        .iter()
+        .rposition(|s| matches!(s, Shape::Text { text, .. } if text == bar_settings::SOURCES[0]))
+        .expect("words");
+    let words: Vec<(String, f32, f32)> = shapes[start..]
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { text, x, y, h, .. } => Some((text.clone(), (x - b.x) * 2.5, (y + h / 2.0 - b.y) * 2.5)),
+            _ => None,
+        })
+        .filter(|w| w.1 >= 0.0 && w.1 < 501.0 && w.2 > 63.0 && w.2 < 366.0)
+        .collect();
+    assert_eq!(words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), bar_settings::SOURCES, "{words:?}");
+    for (k, (text, x, mid)) in words.iter().enumerate() {
+        assert!((x - 11.0).abs() < 0.01 && (mid - (90.0 + 50.0 * k as f32)).abs() < 0.01, "{text}: {x} {mid}");
+    }
+    // a press on blank space (right of the box): the list shuts, the rim stays white
+    assert!(r.click_at(b.right() + 40.0 / 2.5, b.y + b.h / 2.0));
+    assert!(r.ui.popup.is_none());
+    let keep = [(0.0, 30.0, 0xFFFFFF, "the rim kept white"), (60.0, 10.0, 0x676767, "the fill as it was")];
+    look(&mut r, &keep);
+    // blank space again keeps it; a tree row's press takes it
+    r.click_at(b.right() + 40.0 / 2.5, b.y + b.h / 2.0);
+    look(&mut r, &keep);
+    r.click(Hit::BarRow(0));
+    look(&mut r, &[(0.0, 30.0, 0x979797, "the rim back"), (60.0, 10.0, 0x676767, "the fill shut")]);
+    // a row chosen keeps it too
+    r.click(Hit::Choice(ChoiceId::BarSource));
+    r.click(Hit::PopupItem(0));
+    look(&mut r, &keep);
+
+    // New's working profile list
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let b = r.rect(Hit::Choice(ChoiceId::WorkingProfile));
+    let at = |r: &mut Rig, x: f32, y: f32| {
+        let shapes = r.frame().shapes;
+        draw::colour_at(&shapes, b.x + (x + 0.5) / 2.5, b.y + (y + 0.5) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    assert_eq!((at(&mut r, 0.0, 30.0), at(&mut r, 100.0, 10.0)), (0x888888, 0x585858), "shut");
+    r.click(Hit::Choice(ChoiceId::WorkingProfile));
+    assert_eq!((at(&mut r, 0.0, 30.0), at(&mut r, 100.0, 10.0)), (0xFFFFFF, 0x576074), "open");
+    assert!(r.click_at(b.right() + 100.0 / 2.5, b.y + b.h / 2.0));
+    assert!(r.ui.popup.is_none());
+    assert_eq!((at(&mut r, 0.0, 30.0), at(&mut r, 100.0, 10.0)), (0xFFFFFF, 0x585858), "kept");
+    r.click(Hit::Act(Action::DialogSwap));
+    assert_eq!((at(&mut r, 0.0, 30.0), at(&mut r, 100.0, 10.0)), (0x888888, 0x585858), "taken by the swap");
+    // Cancel and a new dialog: nothing kept
+    r.click(Hit::Choice(ChoiceId::WorkingProfile));
+    r.click(Hit::PopupItem(0));
+    r.click(Hit::Act(Action::DialogCancel));
+    assert!(r.ui.list_focus.is_none());
+
+    // the desktop's box keeps its own look
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings::default()));
+    let b = r.rect(Hit::Choice(ChoiceId::BarSource));
+    r.click(Hit::Choice(ChoiceId::BarSource));
+    let shapes = r.frame().shapes;
+    let rim = draw::colour_at(&shapes, b.x + 0.2, b.y + b.h / 2.0, 0xFFFFFF) & 0xFF_FFFF;
+    assert_ne!(rim, 0xFFFFFF);
+}
+
+#[test]
 fn the_tablet_apps_new_dialog_block_fields_are_63_px_tall_from_their_measured_tops() {
     // measured (2.5 px a unit, from the dialog's top, rims included): Width 509-571, Height 584-646,
     // Resolution 659-721 (the reference's 63 px; ours were 60)
