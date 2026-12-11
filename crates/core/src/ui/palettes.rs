@@ -506,6 +506,9 @@ pub(crate) fn tool_in_hand(ui: &Ui, e: &Editor) -> [usize; 5] {
 /// The tablet app's tool group foot's select button: its square's left in from the foot's (measured:
 /// its ink's middle 34.5 px in, 2.5 px a unit; the desktop's 4).
 pub(crate) const TABLET_FOOT_SELECT: f32 = 1.8;
+/// Its picture drawn half a pixel up and to the left of its place (measured: the front box's edges on
+/// whole pixels, 120 and 147 px across from 1362 down; ours stood half a pixel right and lower).
+pub(crate) const TABLET_FOOT_SELECT_NUDGE: f32 = 0.5 / 2.5;
 /// Select with checkbox on: the tablet app's select button's square from the foot's left, 70 px
 /// across (measured), in the lit menu line's blue, or this darker one while the foot is greyed
 /// (measured before a tool was chosen).
@@ -621,7 +624,13 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
     }
     let select_ink = if tablet && checks && !live { TABLET_FOOT_SELECT_GREYED_ICON } else { lit(live) };
-    out.icon(R::new(foot.x + select_x, foot.y, 24.0, foot.h), Icon::SelectCheck, SMALL_ICON, select_ink);
+    let nudge = if tablet { TABLET_FOOT_SELECT_NUDGE } else { 0.0 };
+    out.icon(
+        R::new(foot.x + select_x - nudge, foot.y - nudge, 24.0, foot.h),
+        Icon::SelectCheck,
+        SMALL_ICON,
+        select_ink,
+    );
     if live {
         out.hit(select, Hit::Act(Action::SubToolChecks));
     }

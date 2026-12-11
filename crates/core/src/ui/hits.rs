@@ -489,6 +489,8 @@ pub enum ChoiceId {
     BarSource,
     /// The New dialog's working profile list.
     WorkingProfile,
+    /// The New dialog's basic expression colour.
+    NewExpression,
 }
 
 /// Which edge or corner of the window a press resizes it from.

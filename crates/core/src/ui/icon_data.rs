@@ -222,11 +222,17 @@ pub enum Icon {
     InfoH,
     InfoV,
     InfoL,
+    ExpressionRed,
+    ExpressionGreen,
+    ExpressionBlue,
+    ExpressionGreyLight,
+    ExpressionGreyDark,
+    ExpressionMono,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 213] = [
+    pub const ALL: [Icon; 219] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -440,6 +446,12 @@ impl Icon {
         Icon::InfoH,
         Icon::InfoV,
         Icon::InfoL,
+        Icon::ExpressionRed,
+        Icon::ExpressionGreen,
+        Icon::ExpressionBlue,
+        Icon::ExpressionGreyLight,
+        Icon::ExpressionGreyDark,
+        Icon::ExpressionMono,
     ];
 }
 
@@ -3177,6 +3189,42 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[4.500, 4.500, 4.500, 5.670] },
             Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[19.500, 19.500, 6.600, 6.600] },
             Prim { kind: Kind::Poly, cut: false, r: 0.300, v: &[4.200, 4.200, 8.199, 4.303, 4.303, 8.199] },
+        ],
+        Icon::ExpressionRed => &[
+            Prim { kind: Kind::Disc, cut: false, r: 5.600, v: &[12.000, 8.085] },
+            Prim { kind: Kind::Disc, cut: true, r: 6.800, v: &[7.570, 15.915] },
+            Prim { kind: Kind::Disc, cut: true, r: 6.800, v: &[16.430, 15.915] },
+        ],
+        Icon::ExpressionGreen => &[
+            Prim { kind: Kind::Disc, cut: false, r: 5.600, v: &[7.570, 15.915] },
+            Prim { kind: Kind::Disc, cut: true, r: 6.800, v: &[16.430, 15.915] },
+        ],
+        Icon::ExpressionBlue => &[Prim { kind: Kind::Disc, cut: false, r: 5.600, v: &[16.430, 15.915] }],
+        Icon::ExpressionGreyLight => &[
+            Prim { kind: Kind::Disc, cut: false, r: 6.800, v: &[12.000, 12.000] },
+            Prim {
+                kind: Kind::Poly,
+                cut: true,
+                r: 0.000,
+                v: &[2.000, 2.000, 12.600, 2.000, 12.600, 22.000, 2.000, 22.000],
+            },
+            Prim { kind: Kind::Ring, cut: false, r: 0.500, v: &[12.000, 12.000, 8.500] },
+        ],
+        Icon::ExpressionGreyDark => &[
+            Prim { kind: Kind::Disc, cut: false, r: 6.800, v: &[12.000, 12.000] },
+            Prim {
+                kind: Kind::Poly,
+                cut: true,
+                r: 0.000,
+                v: &[11.400, 2.000, 22.000, 2.000, 22.000, 22.000, 11.400, 22.000],
+            },
+        ],
+        Icon::ExpressionMono => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.500, 3.500, 20.500, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[20.500, 3.500, 20.500, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[20.500, 20.500, 3.500, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.500, 20.500, 3.500, 3.500] },
+            Prim { kind: Kind::Poly, cut: false, r: 0.000, v: &[18.800, 5.200, 18.800, 18.800, 5.200, 18.800] },
         ],
     }
 }

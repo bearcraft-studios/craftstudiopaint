@@ -234,6 +234,7 @@ pub fn resampled(doc: &Document, width: u32, height: u32, dpi: u32, interp: Inte
     pictures(&mut layers, width, height, interp);
     map_shapes(&mut layers, &|p| Vec2::new(p.x * sx, p.y * sy), (sx * sy).sqrt());
     let mut out = Document::from_parts(width, height, dpi, doc.paper, layers);
+    out.basic = doc.basic;
     redraw_all(&mut out);
     out
 }
@@ -271,7 +272,9 @@ pub fn turned(doc: &Document, turn: Turn) -> Document {
     pictures(&mut layers, turn);
     map_shapes(&mut layers, &|p| turn.point(p, w, h), 1.0);
     let (nw, nh) = if turn.swaps() { (doc.height, doc.width) } else { (doc.width, doc.height) };
-    Document::from_parts(nw, nh, doc.dpi, doc.paper, layers)
+    let mut out = Document::from_parts(nw, nh, doc.dpi, doc.paper, layers);
+    out.basic = doc.basic;
+    out
 }
 
 #[cfg(test)]

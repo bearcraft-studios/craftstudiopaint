@@ -1149,6 +1149,7 @@ impl Ui {
                     dpi,
                     paper: true,
                     size: dialog::SIZES.len() - 1,
+                    expression: 0,
                 });
                 self.add_doc(e, doc, &name, false, None, FileKind::Project);
             }
@@ -3739,7 +3740,9 @@ impl Ui {
             }
             Dialog::NewCanvas(n) => {
                 self.last_new = Some(n.clone());
-                let mut doc = craftstudiopaint_engine::document::Document::new(n.width, n.height, n.dpi);
+                // its layers expressed as its basic expression colour (the official help)
+                let basic = craftstudiopaint_engine::fills::Expression::from_index(n.expression);
+                let mut doc = craftstudiopaint_engine::document::Document::expressed(n.width, n.height, n.dpi, basic);
                 doc.paper.visible = n.paper;
                 self.add_doc(e, doc, &n.name, false, None, FileKind::Project);
             }
@@ -5342,6 +5345,7 @@ impl Ui {
             | ChoiceId::AdjustList(_)
             | ChoiceId::BarSource
             | ChoiceId::WorkingProfile
+            | ChoiceId::NewExpression
             | ChoiceId::Interp => self.dialog.as_ref().map_or((Vec::new(), None), |d| d.choices(id)),
             ChoiceId::CopyValue(_) => (crate::detail::COPY_TO.iter().map(|s| (*s).to_owned()).collect(), None),
             ChoiceId::PickWays => {
@@ -5434,6 +5438,7 @@ impl Ui {
             | ChoiceId::Pref(_)
             | ChoiceId::AdjustList(_)
             | ChoiceId::BarSource
+            | ChoiceId::NewExpression
             | ChoiceId::Interp => {
                 if let Some(d) = self.dialog.as_mut() {
                     d.choose(id, i);

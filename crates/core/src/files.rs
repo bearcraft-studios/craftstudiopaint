@@ -583,11 +583,18 @@ pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
     let layers: Vec<Value> = doc.layers.iter().map(|l| layer_json(&set, l, &mut pictures)).collect();
     // each picture's tiles packed on its own, several at once
     let blobs = crate::par::map(&pictures, |r| tiles_blob(r));
+    // the basic expression colour new layers take
+    let basic = match doc.basic {
+        Expression::Colour => "colour",
+        Expression::Grey => "grey",
+        Expression::Mono { .. } => "mono",
+    };
     let head = json!({
         "app": crate::APP_NAME,
         "width": doc.width,
         "height": doc.height,
         "dpi": doc.dpi,
+        "basic": basic,
         "paper": {
             "colour": rgba(doc.paper.colour),
             "visible": doc.paper.visible,
@@ -1199,6 +1206,12 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
         doc = Document::from_parts(shell.width, shell.height, shell.dpi, shell.paper, Vec::new());
         doc.add_layer();
     }
+    // the basic expression colour new layers take (colour in files from before it was kept)
+    doc.basic = match head.get("basic").and_then(Value::as_str) {
+        Some("grey") => Expression::Grey,
+        Some("mono") => Expression::from_index(2),
+        _ => Expression::Colour,
+    };
     // vector and text layers draw their pixels again
     let redraw: Vec<u64> = doc.all().iter().filter(|l| l.kind.drawn()).map(|l| l.id).collect();
     for id in redraw {
@@ -2371,6 +2384,20 @@ mod tests {
         doc.layer_mut(id).unwrap().rulers = rulers.clone();
         let (doc, _) = read_project(&project_bytes(&doc, id)).expect("read");
         assert_eq!(doc.layer(id).unwrap().rulers, rulers);
+    }
+
+    #[test]
+    fn a_grey_canvas_keeps_its_basic_expression_colour_in_a_project() {
+        let doc = Document::expressed(8, 8, 72, Expression::Grey);
+        let (mut back, _) = read_project(&project_bytes(&doc, 0)).expect("read");
+        assert_eq!(back.basic, Expression::Grey);
+        let id = back.add_layer();
+        assert_eq!(back.layer(id).map(|l| l.expression), Some(Expression::Grey), "a new layer after");
+        let mono = Document::expressed(8, 8, 72, Expression::from_index(2));
+        let (back, _) = read_project(&project_bytes(&mono, 0)).expect("read");
+        assert!(matches!(back.basic, Expression::Mono { .. }));
+        let (back, _) = read_project(&project_bytes(&Document::new(8, 8, 72), 0)).expect("read");
+        assert_eq!(back.basic, Expression::Colour);
     }
 
     #[test]

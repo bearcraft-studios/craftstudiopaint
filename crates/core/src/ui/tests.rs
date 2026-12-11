@@ -6594,13 +6594,8 @@ fn the_tablet_apps_menus_have_the_measured_rim_separators_foot_and_shadow() {
     // the shadow, laid over white as drawn
     let shade: Vec<(R, f32)> = rects
         .iter()
-        .filter(|(k, b, c)| {
-            *k < at
-                && c & 0xFF_FFFF == 0
-                && c >> 24 < 0x20
-                && b.x < panel.x
-                && b.right() > panel.right()
-                && b.y < panel.y
+        .filter(|(k, _, c)| {
+            *k < at && at - *k <= 4 * build::TABLET_MENU_SHADOW.len() && c & 0xFF_FFFF == 0 && c >> 24 < 0x20
         })
         .map(|(_, b, c)| (*b, (c >> 24) as f32 / 255.0))
         .collect();
@@ -9177,8 +9172,8 @@ fn the_tablet_apps_command_bar_lines_stand_on_whole_pixels_as_measured() {
 fn the_tablet_apps_new_dialog_resolution_list_is_wider_for_its_words_as_measured() {
     // measured on the tablet (`csp-android-34\s02`..`s05`; 2.5 px a unit): the resolution list's box
     // 627-689 px (ours 628), the expression colour's 402-695 (ours 694); the resolution list's panel
-    // from the box's left rim, its right rim 751 px, "1200 dpi"'s ink ending 17 px short of it (the
-    // box is narrower than its words); the size list's panel as wide as its box and 2 px, its ten
+    // from the box's left rim, its right rim 751 px (125 px rim to rim; ours 139 before), "1200 dpi"'s
+    // ink 637-740 (the box is narrower than its words); the size list's panel as wide as its box and 2 px, its ten
     // rows 50 px apart, Custom lit
     let mut r = Rig::tablet(640.0, 984.8);
     r.ui.dialog = Some(Dialog::new_canvas("x", None));
@@ -9195,8 +9190,8 @@ fn the_tablet_apps_new_dialog_resolution_list_is_wider_for_its_words_as_measured
     r.click(Hit::Choice(ChoiceId::DialogDpi));
     let shapes = r.frame().shapes;
     let tw = build::text_width("1200 dpi", dialog::TABLET_TEXT) * 2.5;
-    let right = (11.0 + tw + build::TABLET_LIST_PAST + 1.0).ceil() - 1.0;
-    assert!(right > 63.0 + 1.0, "{right}");
+    let right = build::TABLET_DPI_LIST_W - 1.0;
+    assert!(11.0 + tw + build::TABLET_LIST_PAST <= right + 1.0, "our words fit the measured width: {tw}");
     let at = |x: f32, y: f32| {
         draw::colour_at(&shapes, dpi.x + (x + 0.5) / 2.5, dpi.bottom() + (y + 0.5) / 2.5, 0xFFFFFF) & 0xFF_FFFF
     };
@@ -9226,6 +9221,152 @@ fn the_tablet_apps_new_dialog_resolution_list_is_wider_for_its_words_as_measured
         (0x383838, 0x606A80, 0x3F3F3F),
         "Custom lit last"
     );
+}
+
+#[test]
+fn the_tablet_apps_basic_expression_color_list_shows_our_pictures_as_measured() {
+    // measured on the tablet (`csp-android-32\m06`, 2.5 px a unit): the box 402-695 px, Color's
+    // picture's ink 474-512 (its middle 91.5 px in) and its words' from 525; the list's panel from the
+    // box's left rim, 2 px wider (rims 402 / 697), three rows 61 px apart from 2 px in (the foot's rim
+    // 186 px under the top's), Color lit 3 px in from the sides and 59 px tall; each picture's middle
+    // 32.5 px in and halfway down its row (Color's ink 39 x 37 px, Gray's and Monochrome's 35 x 35),
+    // the words' ink from 64 px; Gray chosen shows in the box, and OK makes a grey canvas whose new
+    // layers are grey (the official help)
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let b = r.rect(Hit::Choice(ChoiceId::NewExpression));
+    assert!((b.w * 2.5 - 294.0).abs() < 0.01 && (b.h * 2.5 - 63.0).abs() < 0.01, "{b:?}");
+    // each picture's ink (its layers together) as measured
+    let side = dialog::EXPRESSION_PICTURE_PX;
+    for (k, want) in [(39.0, 37.0), (35.0, 35.0), (35.0, 35.0)].into_iter().enumerate() {
+        let n = (side * 10.0).round() as u32;
+        let (mut x0, mut x1, mut y0, mut y1) = (u32::MAX, 0, u32::MAX, 0);
+        for (icon, _) in dialog::EXPRESSION_PICTURES[k] {
+            for (i, a) in icons::mask(*icon, n).iter().enumerate() {
+                if *a >= 128 {
+                    let (x, y) = (i as u32 % n, i as u32 / n);
+                    (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+                }
+            }
+        }
+        let across = ((x1 - x0 + 1) as f32 / 10.0, (y1 - y0 + 1) as f32 / 10.0);
+        assert!((across.0 - want.0).abs() <= 0.5 && (across.1 - want.1).abs() <= 0.5, "picture {k}: {across:?}");
+    }
+    // (icon, middle across from the box's left and down from its top, px; colour)
+    let glyphs = |shapes: &[Shape]| -> Vec<(Icon, f32, f32, u32)> {
+        shapes
+            .iter()
+            .filter_map(|s| match *s {
+                Shape::Glyph { x, y, w, h, icon, colour } => {
+                    Some((icon, (x + w / 2.0 - b.x) * 2.5, (y + h / 2.0 - b.y) * 2.5, colour & 0xFF_FFFF))
+                }
+                _ => None,
+            })
+            .filter(|(icon, ..)| dialog::EXPRESSION_PICTURES.iter().any(|p| p.iter().any(|(i, _)| i == icon)))
+            .collect()
+    };
+    let shapes = r.frame().shapes;
+    let in_box = glyphs(&shapes);
+    let colour_icons: Vec<(Icon, u32)> = dialog::EXPRESSION_PICTURES[0].to_vec();
+    assert_eq!(in_box.iter().map(|g| (g.0, g.3)).collect::<Vec<_>>(), colour_icons, "Color's picture in the box");
+    let tw = build::text_width("Color", dialog::TABLET_TEXT) * 2.5;
+    let [slot, after, short] = dialog::TABLET_EXPRESSION_BOX;
+    let middle = (294.0 - short) / 2.0 - (slot + after + tw) / 2.0 + slot / 2.0;
+    for g in &in_box {
+        assert!((g.1 - middle).abs() < 0.01 && (g.2 - 31.5).abs() < 0.01, "{g:?} for {middle}");
+        assert!((g.1 - 91.5).abs() < 4.0, "within our face's difference of the measured 91.5 px: {g:?}");
+    }
+    // the list
+    r.click(Hit::Choice(ChoiceId::NewExpression));
+    let shapes = r.frame().shapes;
+    let at = |x: f32, y: f32| {
+        draw::colour_at(&shapes, b.x + (x + 0.5) / 2.5, b.bottom() + (y + 0.5) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    assert_eq!((at(0.0, 100.0), at(295.0, 100.0), at(294.0, 100.0)), (0x383838, 0x383838, 0x3F3F3F), "rims");
+    assert_eq!((at(3.0, 3.0), at(3.0, 61.0), at(3.0, 62.0), at(2.0, 10.0)), (0x606A80, 0x606A80, 0x3F3F3F, 0x3F3F3F));
+    assert_eq!((at(292.0, 10.0), at(293.0, 10.0)), (0x606A80, 0x3F3F3F), "Color lit 3 px in");
+    assert_eq!((at(100.0, 186.0), at(100.0, 185.0)), (0x383838, 0x3F3F3F), "three rows 61 px apart");
+    let rim = draw::colour_at(&shapes, b.x + 0.5 / 2.5, b.y + 30.0 / 2.5, 0) & 0xFF_FFFF;
+    assert_eq!(rim, 0xFFFFFF, "the box rimmed white while its list shows");
+    let listed: Vec<_> = glyphs(&shapes).into_iter().filter(|g| g.2 > 63.0).collect();
+    let rows: Vec<(Icon, u32)> = dialog::EXPRESSION_PICTURES.iter().flat_map(|p| p.iter().copied()).collect();
+    assert_eq!(listed.iter().map(|g| (g.0, g.3)).collect::<Vec<_>>(), rows, "each row's picture in its colours");
+    let mut k = 0;
+    for (row, p) in dialog::EXPRESSION_PICTURES.iter().enumerate() {
+        for _ in p.iter() {
+            let g = listed[k];
+            let down = 63.0 + 2.0 + 61.0 * row as f32 + 30.5;
+            assert!((g.1 - 32.5).abs() < 0.01 && (g.2 - down).abs() < 0.01, "row {row}: {g:?}");
+            k += 1;
+        }
+    }
+    for name in craftstudiopaint_engine::fills::Expression::NAMES {
+        let x = shapes.iter().find_map(|s| match s {
+            Shape::Text { x, y, text, .. } if text == name && *y > b.bottom() => Some((x - b.x) * 2.5),
+            _ => None,
+        });
+        assert!(x.is_some_and(|x| (x - 63.0).abs() < 0.01), "{name} from 63 px (ink 64): {x:?}");
+    }
+    // Gray chosen: in the box, and the canvas made grey
+    r.click(Hit::PopupItem(1));
+    assert!(matches!(r.ui.dialog.as_ref(), Some(Dialog::NewCanvas(n)) if n.expression == 1));
+    let shapes = r.frame().shapes;
+    let grey: Vec<(Icon, u32)> = dialog::EXPRESSION_PICTURES[1].to_vec();
+    assert_eq!(glyphs(&shapes).iter().map(|g| (g.0, g.3)).collect::<Vec<_>>(), grey, "Gray's picture in the box");
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Gray")));
+    r.click(Hit::Act(Action::DialogOk));
+    let grey = craftstudiopaint_engine::fills::Expression::Grey;
+    assert_eq!(r.e.document().basic, grey);
+    assert!(r.e.document().layers.iter().all(|l| l.expression == grey), "its first layer grey");
+    let id = r.e.add_layer();
+    assert_eq!(r.e.document().layer(id).map(|l| l.expression), Some(grey), "a new layer grey too");
+}
+
+#[test]
+fn the_tablet_apps_dialog_list_shadow_darkens_its_box_and_the_dialog_as_measured() {
+    // measured on the tablet (`csp-android-34\s05`, New's resolution list; 2.5 px a unit): over the lit
+    // box, from the white rim right over the panel, #E5E5E5, #4E5668, #4F576A, #4F586A, #51596B, #525A6D,
+    // #535B6E, #545C6F, #555D71, #555E71, #565E72, #565F73 twice, then the box's own #576074 14 px up;
+    // beside the panel over the dialog's #3F3F3F: #393939 for 3 px, #3A3A3A for 2, #3B3B3B, #3C3C3C,
+    // #3D3D3D for 2, #3E3E3E for 3, nothing 13 px out (ours before: 9 rows over the box from #50596B,
+    // 8 px beside, the rings' faint steps rounded away)
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.dialog = Some(Dialog::new_canvas("x", None));
+    let b = r.rect(Hit::Choice(ChoiceId::DialogDpi));
+    r.click(Hit::Choice(ChoiceId::DialogDpi));
+    let shapes = r.frame().shapes;
+    let at = |x: f32, y: f32| draw::colour_at(&shapes, x, y, 0xFFFFFF) & 0xFF_FFFF;
+    let over: Vec<u32> = (1..=14).map(|d| at(b.x + b.w / 2.0, b.bottom() - (d as f32 - 0.5) / 2.5)).collect();
+    let want = [
+        0xE5E5E5, 0x4E5668, 0x4F576A, 0x4F586A, 0x51596B, 0x525A6D, 0x535B6E, 0x545C6F, 0x555D71, 0x555E71, 0x565E72,
+        0x565F73, 0x565F73, 0x576074,
+    ];
+    assert_eq!(over, want, "over the box");
+    // (130 px under the box, as measured: higher up a #585858 field stands beside the panel)
+    let mid = b.bottom() + 130.0 / 2.5;
+    let beside: Vec<u32> = (1..=13).map(|d| at(b.x - (d as f32 - 0.5) / 2.5, mid)).collect();
+    let want = [
+        0x393939, 0x393939, 0x393939, 0x3A3A3A, 0x3A3A3A, 0x3B3B3B, 0x3C3C3C, 0x3D3D3D, 0x3D3D3D, 0x3E3E3E, 0x3E3E3E,
+        0x3E3E3E, 0x3F3F3F,
+    ];
+    assert_eq!(beside, want, "beside the panel");
+}
+
+#[test]
+fn the_desktop_new_dialog_lists_the_basic_expression_colours_by_name() {
+    // the desktop keeps its plain list (no pictures measured there); Monochrome chosen makes the canvas so
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::New);
+    r.click(Hit::Choice(ChoiceId::NewExpression));
+    let shapes = r.frame().shapes;
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::ExpressionRed, .. })), "no pictures");
+    for name in craftstudiopaint_engine::fills::Expression::NAMES {
+        assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == name)), "{name}");
+    }
+    r.click(Hit::PopupItem(2));
+    assert!(matches!(r.ui.dialog.as_ref(), Some(Dialog::NewCanvas(n)) if n.expression == 2));
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(matches!(r.e.document().basic, craftstudiopaint_engine::fills::Expression::Mono { .. }));
 }
 
 #[test]
@@ -9336,6 +9477,84 @@ fn the_tablet_apps_layer_palette_head_sits_as_measured() {
 }
 
 #[test]
+fn the_tablet_apps_tabs_stand_52_px_in_on_whole_pixels_their_lines_stopping_over_the_band() {
+    // measured upright with the column open (`csp-android-25\r02`, 2.5 px a unit; the app's area from
+    // 98 px): the tool group booth from 103 px, its tab row 209-273; the front tab's face 155-366, its
+    // lines at 154 and 367 from 222 to 259 (the face running on into the band 261-273), the two behind
+    // icons alone, 368-439 and 441-512, lines at 440 and 513 (ours were a pixel right, the lines through
+    // the band, the icon tabs 70 px and on half pixels)
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.work.left[1].collapsed = false;
+    let f = r.frame();
+    let mut tabs: Vec<R> =
+        r.ui.hits
+            .iter()
+            .filter_map(|(b, h)| matches!(h, Hit::Tab { side: Side::Left, col: 1, booth: 0, .. }).then_some(*b))
+            .filter(|b| b.x * 2.5 > 100.0 && b.x * 2.5 < 600.0)
+            .collect();
+    tabs.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(tabs.len(), 3, "{tabs:?}");
+    let px = |v: f32| v * 2.5;
+    assert!((px(tabs[0].x) - 155.0).abs() < 1e-3, "the face 52 px in from the booth's 103: {tabs:?}");
+    for t in &tabs {
+        assert!((px(t.x) - px(t.x).round()).abs() < 1e-3 && (px(t.w) - px(t.w).round()).abs() < 1e-3, "{t:?}");
+    }
+    // (the front tab as wide as its words: ours in our face, within a pixel of the measured 212)
+    assert!((px(tabs[0].w) - 212.0).abs() <= 1.001, "{}", px(tabs[0].w));
+    assert_eq!((px(tabs[1].w).round(), px(tabs[2].w).round()), (72.0, 72.0), "icon tabs");
+    assert!((px(tabs[2].x - tabs[1].right()) - 1.0).abs() < 1e-3);
+    // the side lines: a device pixel wide, 38 px tall from the tab's top (222-259 px)
+    let splitter = r.ui.theme().colours().splitter | 0xFF00_0000;
+    let lines: Vec<(f32, f32)> = f
+        .shapes
+        .iter()
+        .filter_map(|s| match *s {
+            Shape::Rect { x, y, w, h, colour, .. }
+                if colour == splitter && (px(w) - 1.0).abs() < 1e-3 && (y - tabs[0].y).abs() < 1e-3 =>
+            {
+                Some((px(x), px(h)))
+            }
+            _ => None,
+        })
+        .filter(|(x, _)| *x > 100.0 && *x < 600.0)
+        .collect();
+    // (measured at 154, 367, 440 and 513: ours from the front tab's right edge on as its words make it)
+    let edges = [px(tabs[0].x) - 1.0, px(tabs[0].right()), px(tabs[1].right()), px(tabs[2].right())];
+    assert!((edges[0] - 154.0).abs() < 1e-3 && (edges[1] - 367.0).abs() <= 1.001, "{edges:?}");
+    for want in edges {
+        let l = lines.iter().find(|(x, _)| (x - want).abs() < 1e-3);
+        assert!(l.is_some_and(|(_, h)| (h - 38.0).abs() < 1e-3), "the line at {want}: {lines:?}");
+    }
+    // the two behind show their icons alone, no words
+    let named = |t: &R| {
+        f.shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Text { x, y, .. } if *x >= t.x && *x < t.right() && (*y - t.y).abs() < 1.0))
+    };
+    assert_eq!((named(&tabs[0]), named(&tabs[1]), named(&tabs[2])), (true, false, false), "only the front tab named");
+    // each icon's middle 35.5 px in and 26.5 px down (measured: the sliders' ink 237-259 under the tab's
+    // 222, ours 232-255 before; the Tool Group's and Layer's ink middles 249), a behind tab's icon cut at
+    // its face's foot (the reference's third icon cut at 259), the front tab's running on into the band
+    for (k, t) in tabs.iter().enumerate() {
+        let icon = |(i, s): (usize, &Shape)| match s {
+            Shape::Glyph { x, y, w, h, .. } => {
+                let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                (cx > t.x && cx < t.right() && cy > t.y && cy < t.bottom()).then_some((i, cx, cy))
+            }
+            _ => None,
+        };
+        let (at, cx, cy) = f.shapes.iter().enumerate().find_map(icon).unwrap_or_else(|| panic!("tab {k}'s icon"));
+        assert!((px(cx - t.x) - 35.5).abs() < 1e-3 && (px(cy - t.y) - 26.5).abs() < 1e-3, "tab {k}: {cx} {cy}");
+        let clip = f.shapes[..at].iter().rev().find_map(|s| match *s {
+            Shape::Clip { y, h, .. } => Some((px(y - t.y), px(h))),
+            _ => None,
+        });
+        let want = if k == 0 { 52.0 } else { 38.0 };
+        assert!(clip.is_some_and(|(y, h)| y.abs() < 1e-3 && (h - want).abs() < 1e-3), "tab {k}: {clip:?}");
+    }
+}
+
+#[test]
 fn the_tablet_apps_palette_tabs_are_as_wide_and_bold_as_measured() {
     // measured on the tablet upright: the layer palette's tabs' faces 824-968, 970-1243 and
     // 1245-1413 px, one-pixel lines between; the words twice, a pixel apart, capitals 19 px in a
@@ -9348,7 +9567,8 @@ fn the_tablet_apps_palette_tabs_are_as_wide_and_bold_as_measured() {
     tabs.sort_by(|a, b| a.x.total_cmp(&b.x));
     assert_eq!(tabs.len(), 3, "{tabs:?}");
     let px = |v: f32| v * 2.5;
-    assert!((px(tabs[0].x) - 824.0).abs() <= 1.0 && (px(tabs[0].y) - (222.0 - 98.0)).abs() <= 1.0, "{tabs:?}");
+    // (52 px from our booth's first pixel: 823, our right column standing 0.8 px left of the reference's)
+    assert!((px(tabs[0].x) - 824.0).abs() <= 1.001 && (px(tabs[0].y) - (222.0 - 98.0)).abs() <= 1.0, "{tabs:?}");
     for (t, want) in tabs.iter().zip([145.0, 274.0, 169.0]) {
         assert!((px(t.w) - want).abs() <= 5.0, "{t:?} {} {want}", px(t.w));
     }
@@ -10165,6 +10385,8 @@ fn the_tool_group_foots_select_picture_has_a_solid_box_stacked_behind_as_measure
     let (left, right, top, foot_y) = (x(il), x(ir), y(it), y(ib));
     assert!((left - 120.0).abs() < 1.0 && (right - 155.0).abs() < 1.0, "across {left}-{right}");
     assert!((top - 1362.0).abs() < 1.0 && (foot_y - 1397.0).abs() < 1.0, "down {top}-{foot_y}");
+    // the front box's edges on whole pixels (the device showed ours at 120.5 and 147.5 before)
+    assert!((left - 120.0).abs() < 0.3 && (top - 1362.0).abs() < 0.3, "the front box from {left} x {top}");
     // (the front box's line 1.6 units, our style's, centred on its bounds 4 to 16.9)
     let front = x(16.9 + 0.8) - left;
     assert!((front - 28.0).abs() < 1.0, "the front box {front} px");

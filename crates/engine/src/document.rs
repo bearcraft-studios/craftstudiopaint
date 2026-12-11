@@ -352,6 +352,9 @@ pub struct Document {
     /// Bottom to top.
     pub layers: Vec<Layer>,
     next_id: LayerId,
+    /// The basic expression colour: new raster and vector layers are expressed so (the official
+    /// help; colour unless the canvas was made otherwise).
+    pub basic: Expression,
 }
 
 impl Document {
@@ -371,8 +374,15 @@ impl Document {
     /// A new document of `width` × `height` pixels (kept within the limits): white paper and one
     /// clear layer, "Layer 1".
     pub fn new(width: u32, height: u32, dpi: u32) -> Document {
+        Document::expressed(width, height, dpi, Expression::Colour)
+    }
+
+    /// A new document whose basic expression colour is `basic`: its first layer, as every raster
+    /// and vector layer added later, expressed so.
+    pub fn expressed(width: u32, height: u32, dpi: u32, basic: Expression) -> Document {
         let (width, height) = (width.clamp(MIN_SIDE, MAX_SIDE), height.clamp(MIN_SIDE, MAX_SIDE));
-        let mut d = Document { width, height, dpi: dpi.max(1), paper: Paper::WHITE, layers: Vec::new(), next_id: 1 };
+        let mut d =
+            Document { width, height, dpi: dpi.max(1), paper: Paper::WHITE, layers: Vec::new(), next_id: 1, basic };
         d.add_layer();
         d
     }
@@ -389,6 +399,7 @@ impl Document {
             paper,
             layers,
             next_id: top + 1,
+            basic: Expression::Colour,
         }
     }
 
@@ -420,6 +431,7 @@ impl Document {
         let mut layers = cut(&self.layers, rect);
         crate::canvas::map_shapes(&mut layers, &|p| crate::geom::Vec2::new(p.x - dx, p.y - dy), 1.0);
         let mut out = Document::from_parts(w, h, self.dpi, self.paper, layers);
+        out.basic = self.basic;
         // a frame folder's mask and line drawn again for the new edges
         let mut frames = Vec::new();
         visit(&out.layers, 0, &mut |_, l| {
@@ -511,7 +523,11 @@ impl Document {
         let mut names = Vec::new();
         visit(&self.layers, 0, &mut |_, l| names.push(l.name.clone()));
         let n = (1..).find(|n| !names.contains(&format!("{prefix} {n}"))).unwrap_or(1);
-        Layer::new(id, format!("{prefix} {n}"), kind, self.width, self.height)
+        let mut layer = Layer::new(id, format!("{prefix} {n}"), kind, self.width, self.height);
+        if matches!(kind, LayerKind::Raster | LayerKind::Vector) {
+            layer.expression = self.basic;
+        }
+        layer
     }
 
     /// Adds a clear raster layer at the very top; returns its id.
@@ -1426,6 +1442,44 @@ fn find_mut(list: &mut [Layer], id: LayerId) -> Option<&mut Layer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grey_canvas_makes_its_raster_and_vector_layers_grey() {
+        // the official help: new raster and vector layers take the canvas's basic expression colour
+        let mut d = Document::expressed(16, 16, 72, Expression::Grey);
+        assert_eq!(d.basic, Expression::Grey);
+        assert_eq!(d.layers.first().map(|l| l.expression), Some(Expression::Grey), "the first layer");
+        let raster = d.add_layer();
+        let vector = d.add_above(Some(raster), LayerKind::Vector);
+        let folder = d.add_above(Some(vector), LayerKind::Folder);
+        let expressed = |d: &Document, id| d.layer(id).map(|l| l.expression);
+        assert_eq!(expressed(&d, raster), Some(Expression::Grey));
+        assert_eq!(expressed(&d, vector), Some(Expression::Grey));
+        assert_eq!(expressed(&d, folder), Some(Expression::Colour), "only raster and vector layers");
+        let mono = Document::expressed(16, 16, 72, Expression::from_index(2));
+        assert!(matches!(mono.layers.first().map(|l| l.expression), Some(Expression::Mono { .. })));
+        let plain = Document::new(16, 16, 72);
+        assert_eq!(
+            (plain.basic, plain.layers.first().map(|l| l.expression)),
+            (Expression::Colour, Some(Expression::Colour))
+        );
+    }
+
+    #[test]
+    fn a_grey_canvas_stays_grey_cropped_resized_resampled_and_turned() {
+        let d = Document::expressed(16, 12, 72, Expression::Grey);
+        let kept = [
+            d.cropped(IRect::new(2, 2, 10, 10)),
+            crate::canvas::resized(&d, 20, 20, (1, 1)),
+            crate::canvas::resampled(&d, 8, 6, 36, crate::transform::Interp::Bilinear),
+            crate::canvas::turned(&d, crate::canvas::Turn::Clockwise),
+        ];
+        for (i, mut k) in kept.into_iter().enumerate() {
+            assert_eq!(k.basic, Expression::Grey, "{i}");
+            let id = k.add_layer();
+            assert_eq!(k.layer(id).map(|l| l.expression), Some(Expression::Grey), "{i}: a new layer after");
+        }
+    }
 
     #[test]
     fn palette_colours_show_on_folders_and_over_the_canvas_as_set() {

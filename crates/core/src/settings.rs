@@ -728,7 +728,10 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     if let Some(n) = &ui.last_new {
         m.insert(
             "newCanvas".into(),
-            json!({ "width": n.width, "height": n.height, "dpi": n.dpi, "paper": n.paper, "size": n.size }),
+            json!({
+                "width": n.width, "height": n.height, "dpi": n.dpi, "paper": n.paper, "size": n.size,
+                "expression": n.expression
+            }),
         );
     }
     if !ui.recent.is_empty() {
@@ -988,6 +991,7 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
                 .get("size")
                 .and_then(Value::as_u64)
                 .map_or(crate::ui::dialog::SIZES.len() - 1, |s| (s as usize).min(crate::ui::dialog::SIZES.len() - 1)),
+            expression: n.get("expression").and_then(Value::as_u64).map_or(0, |x| x.min(2) as usize),
         });
     }
     if let Some(t) = v.get("tools") {
@@ -1105,8 +1109,15 @@ mod tests {
             e.select_tool_named("Fill");
             crate::panels::set_property(e, craftstudiopaint_engine::optools::item::TOLERANCE, 42.0);
             crate::panels::set_check(e, craftstudiopaint_engine::optools::item::CLOSE_GAP, false);
-            ui.last_new =
-                Some(NewCanvas { name: String::new(), width: 640, height: 480, dpi: 300, paper: false, size: 9 });
+            ui.last_new = Some(NewCanvas {
+                name: String::new(),
+                width: 640,
+                height: 480,
+                dpi: 300,
+                paper: false,
+                size: 9,
+                expression: 1,
+            });
             if let Some(c) = ui.work.column_mut(crate::ui::Side::Left, 1) {
                 c.width = 250.0;
             }
@@ -1157,7 +1168,10 @@ mod tests {
             assert!(matches!(tol.control, Control::Slider { value, .. } if (value - 42.0).abs() < 1e-3));
             let gap = rows.iter().find(|r| r.item == craftstudiopaint_engine::optools::item::CLOSE_GAP).unwrap();
             assert_eq!(gap.check, Some(false));
-            assert_eq!(ui.last_new.as_ref().map(|n| (n.width, n.height, n.dpi, n.paper)), Some((640, 480, 300, false)));
+            assert_eq!(
+                ui.last_new.as_ref().map(|n| (n.width, n.height, n.dpi, n.paper, n.expression)),
+                Some((640, 480, 300, false, 1))
+            );
             assert_eq!(ui.workspace().column(crate::ui::Side::Left, 1).map(|c| c.width), Some(250.0));
             e.select_tool_named("Pen");
             let g = e.tools().group().unwrap();

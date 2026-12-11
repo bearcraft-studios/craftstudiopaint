@@ -1545,6 +1545,35 @@ def group_ruled_line():
     # four ruled lines
     return [cap((3.5, y), (20.5, y), 0.6) for y in (5, 10, 15, 20)]
 
+# the expression colour pictures, each in layers of one colour that the core tints (Color red, green
+# and blue; Gray dark and light; Monochrome light); 18 units across for the tablet's 35 px
+EXPRESSION_DISC = 5.6
+EXPRESSION_DISCS = [(12.0, 8.085), (7.57, 15.915), (16.43, 15.915)]
+
+
+def expression_disc(k):
+    # three discs in a triangle, chained: each cut a knockout round the ones drawn over it
+    out = [dot(EXPRESSION_DISCS[k], EXPRESSION_DISC)]
+    for c in EXPRESSION_DISCS[k + 1:]:
+        out += cut(dot(c, EXPRESSION_DISC + GAP))
+    return out
+
+
+def expression_grey_light():
+    # a thin ring round a disc split down its middle by a knockout: the ring and the right half
+    return [dot((12, 12), 6.8)] + cut(box(2, 2, 12 + GAP / 2, 22)) + [ring((12, 12), 8.5, T)]
+
+
+def expression_grey_dark():
+    # the disc's left half
+    return [dot((12, 12), 6.8)] + cut(box(12 - GAP / 2, 2, 22, 22))
+
+
+def expression_mono():
+    # a thin square frame round a solid half, cut on the diagonal from its lower left to its upper right
+    return frame(3.5, 3.5, 20.5, 20.5, T) + [poly([(18.8, 5.2), (18.8, 18.8), (5.2, 18.8)])]
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -1647,6 +1676,10 @@ ICONS = [
     # the Information palette's tab and its readouts' pictures
     ('TabInformation', tab_information), ('InfoX', info_x), ('InfoY', info_y), ('InfoH', info_h), ('InfoV', info_v),
     ('InfoL', info_l),
+    # the basic expression colour's pictures (drawn in layers)
+    ('ExpressionRed', lambda: expression_disc(0)), ('ExpressionGreen', lambda: expression_disc(1)),
+    ('ExpressionBlue', lambda: expression_disc(2)), ('ExpressionGreyLight', expression_grey_light),
+    ('ExpressionGreyDark', expression_grey_dark), ('ExpressionMono', expression_mono),
 ]
 
 

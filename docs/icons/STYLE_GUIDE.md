@@ -24,7 +24,9 @@ The rules for the interface's icons. Every one is our own drawing.
 - A 24-unit square; the drawing stays inside the live area 2 to 22, its ink about 16 to 18 units
   across. The core scales the square to the icon's slot.
 - One colour (the interface tints it: light grey on the dark theme, dark grey on the light one,
-  dimmer when the control can't be used). No gradients, shadows or text.
+  dimmer when the control can't be used). No gradients, shadows or text. A picture that needs more
+  colours (the expression colours) is drawn as layers, each its own one-colour drawing, laid over
+  one another by the core in their measured colours.
 - Built from plain geometry: lines with round ends, discs, rings, arcs, polygons with rounded
   corners. **Line icons**: outlines and strokes 1.6 units thick, with small solid parts where a
   part is the point of the idea (a bristle tuft, a nib, a lead). **The tool palette's and the
@@ -91,6 +93,14 @@ The rules for the interface's icons. Every one is our own drawing.
 | Select color gamut / Preferences | a dashed ring round a solid drop / a gear: a thin ring, eight solid teeth, a small ring in its middle |
 | Tone curve / Brightness and contrast / Hue and saturation | a frame with an S-shaped curve rising across it / a disc, its left half solid / three rings overlapping |
 | Gaussian blur / Level correction | a solid dot in rings of smaller dots / a histogram's bars over a line with three small triangles under it |
+
+## Expression colours (the New dialog, in layers)
+
+| Picture | Idea |
+|---|---|
+| Color | three discs in a triangle, red, green and blue, chained: each cut a knockout round the next |
+| Gray | a thin light ring round a disc split down its middle by a knockout, its left half dark, its right light |
+| Monochrome | a thin light square frame round a solid half, cut on the diagonal from lower left to upper right |
 
 ## The right icon strip
 

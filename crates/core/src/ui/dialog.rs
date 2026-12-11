@@ -44,6 +44,8 @@ pub struct NewCanvas {
     pub paper: bool,
     /// The size list's choice (Custom when the numbers were typed).
     pub size: usize,
+    /// The basic expression colour: 0 Color, 1 Gray, 2 Monochrome (`fills::Expression::NAMES`).
+    pub expression: usize,
 }
 
 /// The Expand / Shrink selected area dialog's values.
@@ -1028,7 +1030,7 @@ impl Dialog {
         let (width, height, dpi) = DEFAULT_CANVAS;
         let n = match last {
             Some(l) => NewCanvas { name, ..l.clone() },
-            None => NewCanvas { name, width, height, dpi, paper: true, size: SIZES.len() - 1 },
+            None => NewCanvas { name, width, height, dpi, paper: true, size: SIZES.len() - 1, expression: 0 },
         };
         Dialog::NewCanvas(n)
     }
@@ -1562,6 +1564,10 @@ impl Dialog {
             (Dialog::NewCanvas(_), ChoiceId::WorkingProfile) => {
                 (WORKING_PROFILES.iter().map(|s| (*s).to_owned()).collect(), Some(0))
             }
+            (Dialog::NewCanvas(n), ChoiceId::NewExpression) => (
+                craftstudiopaint_engine::fills::Expression::NAMES.iter().map(|s| (*s).to_owned()).collect(),
+                Some(n.expression),
+            ),
             (Dialog::BarSettings(b), ChoiceId::BarSource) => {
                 (super::bar_settings::SOURCES.iter().map(|s| (*s).to_owned()).collect(), Some(b.source))
             }
@@ -1642,6 +1648,7 @@ impl Dialog {
                 }
             }
             (Dialog::BarSettings(b), ChoiceId::BarSource) => b.choose_source(i),
+            (Dialog::NewCanvas(n), ChoiceId::NewExpression) => n.expression = i.min(2),
             _ => {}
         }
     }
@@ -3479,7 +3486,33 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     label(out, 234.0, 462.0, "Basic expression color:", true);
     // (the tablet's measured: rims 402 and 695 px)
     let expression = field_at(241.0, 443.0, if tablet { 176.5 } else { 176.0 }, 37.0, 3);
-    dropdown(out, expression, "Color", None, block_field, lit_mark);
+    let expression_name =
+        craftstudiopaint_engine::fills::Expression::NAMES.get(n.expression).copied().unwrap_or("Color");
+    let expression_press = Some(Hit::Choice(ChoiceId::NewExpression));
+    if tablet {
+        // its picture and its words side by side, centred as measured (see [`TABLET_EXPRESSION_BOX`])
+        boxed(out, expression, block_field);
+        let p = super::layout::DEVICE_LINE;
+        let [slot, after, short] = TABLET_EXPRESSION_BOX.map(|v| v * p);
+        let words = super::build::text_width(expression_name, ts);
+        let left = expression.x + (expression.w - short) / 2.0 - (slot + after + words) / 2.0;
+        let middle = expression.y + expression.h / 2.0;
+        expression_picture(out, left + slot / 2.0, middle, n.expression);
+        let words_at = R::new(left + slot + after, expression.y, words + 4.0, expression.h);
+        out.text(words_at, expression_name, ts, th.text, Align::Left);
+        let [measured, _] = super::bar_settings::LIST_CHEVRON_BOX;
+        let (ink, inset) = lit_mark;
+        super::bar_settings::list_chevron(
+            out,
+            expression.right() - inset / 2.5,
+            middle,
+            expression.h * 2.5 / measured,
+            ink,
+        );
+        out.hit(expression, Hit::Choice(ChoiceId::NewExpression));
+    } else {
+        dropdown(out, expression, expression_name, expression_press, block_field, lit_mark);
+    }
     // the canvas's shape
     let p = if short > 0.0 {
         let x = r.x + 374.8;
@@ -3643,6 +3676,33 @@ pub const WORKING_PROFILE_HEADINGS: [(usize, &str); 2] = [(0, "RGB"), (5, "CMYK"
 /// (the resolution's centred in its box with no words); the timelapse's `#BFBFBF`, 19.5 px in (its box
 /// 50 px tall, the chevron 21 x 12 px of ink).
 const TABLET_LIST_MARK: [(u32, f32); 3] = [(0xDADADA, 22.5), (0xBFBFBF, 22.5), (0xBFBFBF, 19.5)];
+/// The tablet's basic expression colour box (measured in New, the box 402-695 px): its picture and its
+/// words side by side, the pair centred in the box less 35 px at its right (Color's picture's ink
+/// 474-512 px, its words' 525-588: the pair's middle at 531.5); `[slot, words after, short]` px: the
+/// picture centred in a 39 px slot (Color's ink across), the words' box 11 px after it (our face's ink
+/// a pixel into its box: 12 px clear, as measured).
+pub const TABLET_EXPRESSION_BOX: [f32; 3] = [39.0, 11.0, 35.0];
+/// The expression colour pictures (our own drawings, `tools/icons/draw_icons.py`), each drawn in
+/// layers of one colour, in order: Color three discs chained red, green and blue; Gray a ring round
+/// a disc split dark and light down its middle; Monochrome a frame round a solid half. The colours as
+/// measured on the tablet (the discs `#CD5E5E`, `#75CD62`, `#609BCD`; the greys `#5C5C5C`, `#B2B2B2`).
+pub const EXPRESSION_PICTURES: [&[(Icon, u32)]; 3] = [
+    &[(Icon::ExpressionRed, 0xCD5E5E), (Icon::ExpressionGreen, 0x75CD62), (Icon::ExpressionBlue, 0x609BCD)],
+    &[(Icon::ExpressionGreyDark, 0x5C5C5C), (Icon::ExpressionGreyLight, 0xB2B2B2)],
+    &[(Icon::ExpressionMono, 0xB2B2B2)],
+];
+/// Their square in device px (measured: Gray's and Monochrome's ink 35 px across, Color's 39 x 37;
+/// ours span 18 of the drawing's 24 units, Color's 20.06 x 19.03).
+pub const EXPRESSION_PICTURE_PX: f32 = 24.0 * 35.0 / 18.0;
+
+/// Expression colour `i`'s picture (see [`EXPRESSION_PICTURES`]) centred on (`cx`, `cy`).
+pub(crate) fn expression_picture(out: &mut Out, cx: f32, cy: f32, i: usize) {
+    let side = EXPRESSION_PICTURE_PX * super::layout::DEVICE_LINE;
+    let r = R::new(cx - side / 2.0, cy - side / 2.0, side, side);
+    for (icon, colour) in EXPRESSION_PICTURES.get(i).copied().unwrap_or(&[]) {
+        out.icon(r, *icon, side / super::draw::GLYPH_SCALE, *colour);
+    }
+}
 /// The project kinds' chevron (measured): `#BFBFBF`, 27 x 15 px of ink halfway down the strip, its
 /// middle 17.5 px from the strip's right edge.
 const TABLET_KINDS_MARK: (u32, f32) = (0xBFBFBF, 17.5);

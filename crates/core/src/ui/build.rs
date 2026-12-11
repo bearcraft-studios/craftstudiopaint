@@ -1508,38 +1508,31 @@ pub(crate) const TABLET_MENU_LIT: [f32; 3] = [4.0, 1.5, 47.0];
 /// px under the separator row's top (its 8 px middle, a pixel down).
 pub(crate) const TABLET_MENU_SEPARATOR: [f32; 3] = [82.0, 3.0, 4.5];
 
-/// The tablet app's menus' shadow (measured on the tablet, 2.5 px a unit, by how much it darkens the
-/// white canvas beside, over and under a panel): 26/255 for 2 px out at the sides and the top and 6 px
-/// at the foot, fading to nothing 18 px out (4 px further at the foot). Each pair is a ring reaching
-/// that many pixels out and how much it darkens (in 255ths); a pixel is darkened by every ring
-/// reaching it.
-pub(crate) const TABLET_MENU_SHADOW: [(f32, u8); 13] = [
-    (2.0, 4),
-    (3.0, 1),
-    (4.0, 3),
-    (5.0, 4),
-    (6.0, 2),
-    (7.0, 3),
-    (8.0, 3),
-    (9.0, 1),
-    (10.0, 2),
-    (11.0, 1),
-    (12.0, 1),
-    (13.0, 1),
-    (17.0, 1),
-];
+/// The tablet app's menus' and dialog lists' shadow (measured on the tablet, 2.5 px a unit, by how much
+/// it darkens what lies beside, over and under a panel: the white canvas beside a menu; New's lists over
+/// the dialog's `#3F3F3F` and over their lit box, row for row the same): in 255ths, a pixel at a time
+/// from the panel's edge out, nothing 18 px out (at the foot 4 px further, the 4 px straight under the
+/// panel darkened as the first).
+pub(crate) const TABLET_MENU_SHADOW: [u8; 17] = [26, 26, 23, 22, 19, 15, 13, 10, 7, 6, 4, 3, 2, 1, 1, 1, 1];
 /// How much further the shadow reaches under the panel than beside it, in px.
 pub(crate) const TABLET_MENU_SHADOW_DROP: f32 = 4.0;
 
-/// The tablet app's menu panel's shadow round `panel` (see [`TABLET_MENU_SHADOW`]), outermost ring
-/// first.
+/// The tablet app's menu or list panel's shadow round `panel` (see [`TABLET_MENU_SHADOW`]): each band
+/// a pixel wide drawn once in its own darkness (rings laid over each other would lose their faint
+/// steps over a dark surround, each blend rounded to 8 bits: ours reached 8 px for the measured 12).
 fn tablet_menu_shadow(out: &mut Out, panel: R) {
     let px = layout::DEVICE_LINE;
-    for &(out_px, dark) in TABLET_MENU_SHADOW.iter().rev() {
-        let o = out_px * px;
-        let ring =
-            R::new(panel.x - o, panel.y - o, panel.w + 2.0 * o, panel.h + 2.0 * o + TABLET_MENU_SHADOW_DROP * px);
-        out.rect_a(ring, u32::from(dark) << 24, 0.0);
+    let mut inner = panel;
+    for (k, &dark) in TABLET_MENU_SHADOW.iter().enumerate() {
+        let o = (k + 1) as f32 * px;
+        let drop = TABLET_MENU_SHADOW_DROP * px;
+        let ring = R::new(panel.x - o, panel.y - o, panel.w + 2.0 * o, panel.h + 2.0 * o + drop);
+        let shade = u32::from(dark) << 24;
+        out.rect_a(R::new(ring.x, ring.y, ring.w, inner.y - ring.y), shade, 0.0);
+        out.rect_a(R::new(ring.x, inner.bottom(), ring.w, ring.bottom() - inner.bottom()), shade, 0.0);
+        out.rect_a(R::new(ring.x, inner.y, inner.x - ring.x, inner.h), shade, 0.0);
+        out.rect_a(R::new(inner.right(), inner.y, ring.right() - inner.right(), inner.h), shade, 0.0);
+        inner = ring;
     }
 }
 
@@ -1710,17 +1703,25 @@ pub const TABLET_PROFILE_ROWS: [f32; 4] = [50.0, 2.0, 3.0, 1.0];
 /// into its box): the source list's rows and the profiles' headings from 12, the profiles from 35,
 /// all `#DADADA`.
 pub const TABLET_PROFILE_WORDS: [f32; 2] = [11.0, 34.0];
-/// A tablet dialog's list wider than its box where its words need it (measured on New's resolution
-/// list: rims 627 and 751 px for the box's 627 and 689, "1200 dpi"'s ink ending 17 px short of the
-/// right rim): the right rim this many px past the widest words.
-pub const TABLET_LIST_PAST: f32 = 17.0;
-/// The dialogs' lists that open so on the tablet: New's working profile list (measured), size and
-/// resolution lists (the same dialog's), Command Bar Settings' source list (measured).
-const TABLET_DIALOG_LISTS: [super::hits::ChoiceId; 4] = [
+/// New's resolution list on the tablet, rim to rim in px (measured: rims 627 and 751 px for the box's
+/// 627 and 689, wider than the box for its words: "1200 dpi"'s ink 637-740, 10 px clear either side).
+pub const TABLET_DPI_LIST_W: f32 = 125.0;
+/// A tablet dialog's list never narrower than its widest words and this many px after their box (our
+/// face's words a little wider than the reference's: room kept where a measured width is too tight).
+pub const TABLET_LIST_PAST: f32 = 3.0;
+/// The tablet's lists of pictures, px (measured on New's basic expression colour list: the same panel,
+/// rows 61 px apart, the lit one 59 px tall): `[pitch, picture's middle, words]`, the pictures' middle
+/// 32.5 px in from the panel's left edge and halfway down the row, the words' box 63 px in (ink from
+/// 64).
+pub const TABLET_PICTURE_ROWS: [f32; 3] = [61.0, 32.5, 63.0];
+/// The dialogs' lists that open so on the tablet: New's working profile, size, resolution and basic
+/// expression colour lists (measured), Command Bar Settings' source list (measured).
+const TABLET_DIALOG_LISTS: [super::hits::ChoiceId; 5] = [
     super::hits::ChoiceId::WorkingProfile,
     super::hits::ChoiceId::DialogSize,
     super::hits::ChoiceId::DialogDpi,
     super::hits::ChoiceId::BarSource,
+    super::hits::ChoiceId::NewExpression,
 ];
 /// Its headings' lines `[height, down, from RGB, from CMYK, short]` (measured): 2 px of `#888888` 24 px
 /// down the heading's row, from 75 px in for "RGB" and 99 px for "CMYK" to 3 px short of the panel's
@@ -1773,14 +1774,23 @@ fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
     let l = layout::DEVICE_LINE;
     let profiles = p.choice == super::hits::ChoiceId::WorkingProfile;
     let headings: &[(usize, &str)] = if profiles { &WORKING_PROFILE_HEADINGS } else { &[] };
+    let pictures = p.choice == super::hits::ChoiceId::NewExpression;
     let [pitch, top, lit_in, lit_down] = TABLET_PROFILE_ROWS.map(|v| v * l);
+    let [picture_pitch, picture_mid, picture_words] = TABLET_PICTURE_ROWS;
+    let pitch = if pictures { picture_pitch * l } else { pitch };
     let rows = p.items.len() + headings.len();
-    // as wide as the box and 2 px, or wider for its words (on whole pixels)
+    // as wide as the box and 2 px (New's resolution list as measured), and never narrower than its
+    // words (on whole pixels)
     let [plain_in, under_in] = TABLET_PROFILE_WORDS;
-    let words_in = if headings.is_empty() { plain_in } else { under_in };
+    let words_in = match (pictures, headings.is_empty()) {
+        (true, _) => picture_words,
+        (false, true) => plain_in,
+        (false, false) => under_in,
+    };
     let widest = p.items.iter().map(|s| text_width(s, TABLET_TEXT)).fold(0.0, f32::max);
-    let words = ((words_in + TABLET_LIST_PAST + 1.0) * l + widest) / l;
-    let width = (p.anchor.w + 2.0 * l).max(words.ceil() * l);
+    let words = ((words_in + TABLET_LIST_PAST) * l + widest) / l;
+    let measured = if p.choice == super::hits::ChoiceId::DialogDpi { TABLET_DPI_LIST_W * l } else { 0.0 };
+    let width = (p.anchor.w + 2.0 * l).max(measured).max(words.ceil() * l);
     let height = rows as f32 * pitch + 2.0 * top;
     let a = ui.area;
     let below = p.anchor.bottom() + height <= a.bottom() + 0.01;
@@ -1807,6 +1817,9 @@ fn tablet_list(out: &mut Out, ui: &Ui, p: &super::Popup, th: &Theme) {
         let hit = Hit::PopupItem(i as u16);
         if p.selected == Some(i) || ui.hover == Some(hit) {
             out.rect(R::new(r.x + lit_in, r.y + lit_down, r.w - 2.0 * lit_in, r.h - 2.0 * lit_down), th.chosen_row);
+        }
+        if pictures {
+            super::dialog::expression_picture(out, r.x + picture_mid * l, r.y + r.h / 2.0, i);
         }
         let words = R::new(r.x + words_in, r.y, r.w - words_in - lit_in, r.h);
         out.text(words, label.clone(), TABLET_TEXT, th.text, Align::Left);
@@ -3670,8 +3683,10 @@ fn strip_chevrons(out: &mut Out, side: Side, dock: u8, strip_col: u8, collapsed:
     out.hit(b, Hit::Collapse { side, col: strip_col });
 }
 
-/// The tablet app's palette tabs (measured, 2.5 px a unit; see `tab_row`).
-pub(crate) const TABLET_TAB_FROM: f32 = 53.0 / 2.5;
+/// The tablet app's palette tabs (measured, 2.5 px a unit; see `tab_row`): the first tab's face 52 px
+/// from the booth's first pixel (the tool group's from 155 with the booth from 103, the layer palette's
+/// from 824 with it from 772, a folded strip's from 53 with it from 1), its line the pixel before.
+pub(crate) const TABLET_TAB_FROM: f32 = 52.0 / 2.5;
 pub(crate) const TABLET_TAB_HEIGHT: f32 = 52.0 / 2.5;
 const TABLET_TAB_BAND: f32 = 13.0 / 2.5;
 
@@ -3691,9 +3706,12 @@ const TABLET_TAB_END: f32 = 9.5 / 2.5;
 const TABLET_TAB_WORDS_H: f32 = 50.0 / 2.5;
 const TABLET_TAB_ICON: f32 = 13.0;
 const TABLET_TAB_ICON_X: f32 = 35.5 / 2.5;
-const TABLET_TAB_ICON_Y: f32 = 22.0 / 2.5;
+/// The tab icons' middle under the tab's top (measured upright: the sliders' ink 237-259 px under a tab
+/// from 222, ours 232-255 at 22 px; the Tool Group's ink 231-267 and Layer's 230-268, their middles 249).
+const TABLET_TAB_ICON_Y: f32 = 26.5 / 2.5;
 const TABLET_TAB_BOLD: f32 = 1.1 / 2.5;
-/// A tab behind showing its icon alone: 72 device pixels between its lines.
+/// A tab behind showing its icon alone: 72 device pixels between its lines (measured: the tool group's
+/// two behind 368-439 and 441-512 px, lines at 440 and 513).
 pub(crate) const TABLET_ICON_TAB: f32 = 72.0 / 2.5;
 
 /// A booth's tab row; returns the room left for its palette.
@@ -3742,8 +3760,9 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         Some(&layout::Palette::Information) => out.hit(menu, Hit::MenuTitle(INFO_MENU)),
         _ => {}
     }
-    // the tablet app's (measured, 2.5 px a unit): the first tab's face 53 px in, its top 52 px over
-    // the palette, lines one device pixel; the icon's middle 35.5 px in and 22 px down, the words
+    // the tablet app's (measured, 2.5 px a unit): the first tab's face 52 px in, its top 52 px over
+    // the palette, lines one device pixel; the icon's middle 35.5 px in and 26.5 px down (a tab behind
+    // cuts it at its face's foot, the front tab's runs on into the band), the words
     // from 72 px in, bold, capitals 19 px (ours fitted to the words' width: `TABLET_TAB_TEXT`), 9.5 px
     // short of the tab's right; the front tab's words
     // #DADADA and icon #B2B2B2, those behind #828282 and #7F7F7F
@@ -3752,7 +3771,8 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     let size = if tablet { TABLET_TAB_TEXT } else { layout::TAB_TEXT };
     let (words_x, words_end) = if tablet { (TABLET_TAB_WORDS, TABLET_TAB_END) } else { (24.0, 8.0) };
     let tab_h = if tablet { TABLET_TAB_HEIGHT } else { layout::TAB_HEIGHT };
-    let mut x = row.x + if tablet { TABLET_TAB_FROM } else { 33.0 * px };
+    // (the tablet's tabs on whole pixels from the pixel the row stands nearest)
+    let mut x = if tablet { (row.x / line).round() * line + TABLET_TAB_FROM } else { row.x + 33.0 * px };
     out.clip(row);
     // every tab shows its name when they all fit and the front one whole, the ones behind greyed;
     // else those behind show their icons alone and the front one its name, as wide as it is or as
@@ -3785,14 +3805,18 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
             (false, false) => icon_w,
         };
         let cut = named && w < full(p) - 1e-3;
+        // (the tablet's on whole pixels)
+        let w = if tablet { (w / line).round() * line } else { w };
         let tab = R::new(x, row.bottom() - tab_h, w, tab_h);
         // measured: each tab framed by a line above and at its sides (one line between two tabs),
-        // the ones behind stopping a pixel over the band
+        // the ones behind stopping a pixel over the band (on the tablet the front tab's lines too,
+        // its face running on into the band)
         let fill = if front { tab } else { R::new(tab.x, tab.y, tab.w, tab.h - band - line) };
+        let sides = if tablet { tab.h - band - line } else { fill.h };
         out.rect(fill, th.bar);
         out.rect(R::new(tab.x - line, tab.y - line, tab.w + 2.0 * line, line), th.splitter);
-        out.rect(R::new(tab.x - line, tab.y, line, fill.h), th.splitter);
-        out.rect(R::new(tab.right(), tab.y, line, fill.h), th.splitter);
+        out.rect(R::new(tab.x - line, tab.y, line, sides), th.splitter);
+        out.rect(R::new(tab.right(), tab.y, line, sides), th.splitter);
         let colour = if front { th.text } else { th.text_disabled };
         // measured: the front tab's words cut at its face's edge ("Approximate Co")
         if cut {
@@ -3803,7 +3827,9 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
             let s = TABLET_TAB_ICON;
             let mid = if named { TABLET_TAB_ICON_X } else { w / 2.0 };
             let at = R::new(tab.x + mid - s / 2.0, tab.y + TABLET_TAB_ICON_Y - s / 2.0, s, s);
+            out.clip(fill);
             out.icon(at, palettes::tab_icon(*p), s, icon);
+            out.unclip();
             if named {
                 // bold: the words twice, a device pixel apart
                 for dx in [0.0, TABLET_TAB_BOLD] {
