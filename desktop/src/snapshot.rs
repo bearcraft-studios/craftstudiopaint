@@ -175,6 +175,17 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             act(Action::TogglePalette(Palette::ApproximateColour));
             return;
         }
+        // the Information palette shown from the Window menu, the pointer over the canvas's pixel
+        // (722, 492), the memory and the work time as measured
+        "information" => {
+            act(Action::TogglePalette(Palette::Information));
+            session.set_memory_use(50, 3);
+            session.set_work_time(130.0);
+            let at = session
+                .with_editor(|e| e.to_screen().apply(craftstudiopaint_core::engine::geom::Vec2::new(722.5, 492.5)));
+            session.hover(at.x, at.y);
+            return;
+        }
         // the Tool palette hidden from the Window menu
         "hide-tool" => {
             act(Action::TogglePalette(Palette::Tool));

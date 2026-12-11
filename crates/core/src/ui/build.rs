@@ -12,8 +12,8 @@ use super::layout::{self, Column, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
 use super::{
-    APP_MENU, APPROX_MENU, BLEND_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, LAYER_MENU, LOGO_MENU,
-    OVERFLOW_MENU, OpenMenu, SAVE_MENU, SUB_MENU, Ui, bar_menu, palettes,
+    APP_MENU, APPROX_MENU, BLEND_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, INFO_MENU, LAYER_MENU,
+    LOGO_MENU, OVERFLOW_MENU, OpenMenu, SAVE_MENU, SUB_MENU, Ui, bar_menu, palettes,
 };
 use crate::commands::Command;
 use crate::editor::Editor;
@@ -556,6 +556,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         COLOUR_SET_MENU => colour_set_menu(e),
         BLEND_MENU => blend_menu(e),
         APPROX_MENU => approx_menu(e),
+        INFO_MENU => info_menu(ui),
         DOC_MENU => {
             let (names, shown) = ui.doc_names();
             names
@@ -851,6 +852,42 @@ fn approx_menu(e: &Editor) -> Vec<Item> {
     ]
 }
 
+/// The Information palette's menu, its lines as measured: what it shows (all ticked at first), Unit of
+/// Coordinate/Length › (not built), the booth's other palettes and Item bank (not built) to show, and
+/// Hide Information palette.
+fn info_menu(ui: &Ui) -> Vec<Item> {
+    let line = |label: &str, action: Option<Action>, checked: bool| Item {
+        label: label.to_owned(),
+        keys: "",
+        enabled: action.is_some(),
+        action,
+        checked,
+        sub: Vec::new(),
+        separator: false,
+    };
+    let sep = || Item { separator: true, ..line("", None, false) };
+    let shows = |label: &str, k: u8| {
+        line(label, Some(Action::InfoShows(k)), ui.info_shows.get(usize::from(k)).copied().unwrap_or(false))
+    };
+    vec![
+        shows("Show Memory Usage", 0),
+        shows("Show coordinate information", 1),
+        shows("Show length information", 2),
+        shows("Show work time", 3),
+        sep(),
+        Item {
+            enabled: true,
+            sub: vec![line("(Not available)", None, false)],
+            ..line("Unit of Coordinate/Length", None, false)
+        },
+        sep(),
+        line("Show Navigator palette", Some(Action::ShowPalette(layout::Palette::Navigator)), false),
+        line("Show Sub View palette", Some(Action::ShowPalette(layout::Palette::SubView)), false),
+        line("Show Item bank palette", None, false),
+        line("Hide Information palette(Y)", Some(Action::HidePalette(layout::Palette::Information)), false),
+    ]
+}
+
 /// The colour set's menu, its lines as measured: Edit color sets..., Switch color set's list of
 /// sets (the shown one ticked), adding a colour, replacing and deleting the chosen one (greyed with
 /// no tile chosen, measured), Show Color History palette; the ticks as measured; what isn't built
@@ -985,6 +1022,7 @@ pub(crate) fn file_info(ui: &Ui) -> menus::FileInfo {
         layout::Palette::ColourHistory,
         layout::Palette::IntermediateColour,
         layout::Palette::ApproximateColour,
+        layout::Palette::Information,
         layout::Palette::Layer,
         layout::Palette::LayerProperty,
         layout::Palette::Navigator,
@@ -3579,6 +3617,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         Some(&layout::Palette::ColourSet) => out.hit(menu, Hit::MenuTitle(COLOUR_SET_MENU)),
         Some(&layout::Palette::IntermediateColour) => out.hit(menu, Hit::MenuTitle(BLEND_MENU)),
         Some(&layout::Palette::ApproximateColour) => out.hit(menu, Hit::MenuTitle(APPROX_MENU)),
+        Some(&layout::Palette::Information) => out.hit(menu, Hit::MenuTitle(INFO_MENU)),
         _ => {}
     }
     // the tablet app's (measured, 2.5 px a unit): the first tab's face 53 px in, its top 52 px over

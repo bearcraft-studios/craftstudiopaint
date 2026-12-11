@@ -185,6 +185,8 @@ pub(crate) struct DocTab {
     location: Option<String>,
     format: FileKind,
     editor: Option<Box<Editor>>,
+    /// The session's clock when it opened.
+    work_from: f64,
 }
 
 /// How many files File › Recent keeps.
@@ -333,6 +335,8 @@ pub(crate) const COLOUR_SET_MENU: u8 = 107;
 pub(crate) const BLEND_MENU: u8 = 112;
 /// The Approximate Color palette's menu.
 pub(crate) const APPROX_MENU: u8 = 113;
+/// The Information palette's menu.
+pub(crate) const INFO_MENU: u8 = 114;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 /// The tablet app's logo menu, at the menu bar's left.
@@ -453,6 +457,14 @@ pub struct Ui {
     pub(crate) blend_cells: (usize, usize),
     /// The Approximate Color palette's grid as last drawn: its rows and columns.
     pub(crate) approx_cells: (usize, usize),
+    /// What the Information palette shows (its menu's ticks, all on at first, measured): the memory
+    /// use, the pointer's place, the lengths and the work time.
+    pub(crate) info_shows: [bool; 4],
+    /// The memory in use as the app's shell reads it, percent of the system's: the whole system's and
+    /// this app's (none: the shell can't tell, the numbers left blank).
+    pub(crate) memory: Option<(u8, u8)>,
+    /// The session's clock when the shown document opened (its work time counts from it).
+    pub(crate) work_from: f64,
     /// The window draws its own title bar and frame (the desktop on Windows), and is maximised.
     pub(crate) own_title_bar: bool,
     pub(crate) window_maximised: bool,
@@ -648,6 +660,9 @@ impl Ui {
             thumbs: layout::ThumbSize::Small,
             blend_cells: (10, 10),
             approx_cells: (11, 11),
+            info_shows: [true; 4],
+            memory: None,
+            work_from: 0.0,
             own_title_bar: false,
             window_maximised: false,
             title_press: f64::NEG_INFINITY,
@@ -768,6 +783,11 @@ impl Ui {
     pub fn set_clock(&mut self, now: f64) {
         if now.is_finite() && now >= 0.0 {
             self.ants = (now / build::ANTS_STEP) as u64;
+            // the Information palette's work time shows whole minutes: redrawn when one passes
+            let minute = |t: f64| ((t - self.work_from) / 60.0).floor() as i64;
+            if self.work_time_shows() && minute(now) != minute(self.clock) {
+                self.bump();
+            }
             self.clock = now;
             self.spin_held(now);
             self.refresh_tip();
@@ -843,6 +863,9 @@ impl Ui {
 
     /// The pointer left the window: nothing is lit and no tip shows.
     pub fn hover_gone(&mut self, e: &mut Editor) {
+        if e.pointer_pixel().is_some() && self.work.shows(layout::Palette::Information) {
+            self.bump();
+        }
         e.hover_at(None);
         self.tip = None;
         self.refresh_tip();
@@ -879,7 +902,37 @@ impl Ui {
             Some(since) => (since + spin_repeat_at(h.done) - now).clamp(0.01, SPIN_HOLD_DELAY),
             None => 0.01,
         });
-        [ants, tip, hold].into_iter().flatten().reduce(f64::min)
+        // the work time's next minute
+        let work = self.work_time_shows().then(|| (60.0 - (now - self.work_from).rem_euclid(60.0)).clamp(0.01, 60.0));
+        [ants, tip, hold, work].into_iter().flatten().reduce(f64::min)
+    }
+
+    /// Whether the Information palette shows, with its work time.
+    fn work_time_shows(&self) -> bool {
+        self.info_shows[3] && self.work.shows(layout::Palette::Information)
+    }
+
+    /// The memory in use, percent of the system's: the whole system's and this app's, as the shell
+    /// reads them (none: it can't tell). The Information palette shows them.
+    pub fn set_memory(&mut self, memory: Option<(u8, u8)>) {
+        let memory = memory.map(|(s, a)| (s.min(100), a.min(100)));
+        if self.memory != memory {
+            self.memory = memory;
+            self.bump();
+        }
+    }
+
+    /// The shown document's work time counts from `seconds` ago.
+    pub fn set_work_time(&mut self, seconds: f64) {
+        if seconds.is_finite() {
+            self.work_from = self.clock - seconds.max(0.0);
+            self.bump();
+        }
+    }
+
+    /// How long the shown document has been open, seconds.
+    pub(crate) fn work_seconds(&self) -> f64 {
+        (self.clock - self.work_from).max(0.0)
     }
 
     fn bump(&mut self) {
@@ -1309,6 +1362,7 @@ impl Ui {
             location: self.location.clone(),
             format: self.format,
             editor: None,
+            work_from: self.work_from,
         }
     }
 
@@ -1333,6 +1387,7 @@ impl Ui {
             self.on_disk = t.on_disk;
             self.location = t.location.clone();
             self.format = t.format;
+            self.work_from = t.work_from;
         }
         self.active_tab = i;
         self.after_doc_change(e, false);
@@ -1378,8 +1433,10 @@ impl Ui {
             location: location.clone(),
             format,
             editor: None,
+            work_from: self.clock,
         });
         self.active_tab = self.tabs.len() - 1;
+        self.work_from = self.clock;
         self.name = name.to_owned();
         self.saved = Some(e.edits());
         self.on_disk = on_disk;
@@ -1844,7 +1901,12 @@ impl Ui {
         }
         let now = draw::Out::hit_at(&self.hits, x, y).map(|h| h.1);
         let on_canvas = now.is_none() || now == Some(Hit::Field(FieldId::CanvasText));
+        let was = e.pointer_pixel();
         e.hover_at(on_canvas.then_some(Vec2::new(sx, sy)));
+        // the Information palette follows the pointer's canvas pixel
+        if self.info_shows[1] && e.pointer_pixel() != was && self.work.shows(layout::Palette::Information) {
+            self.bump();
+        }
         if self.menu.is_some() {
             self.hover_menu(x, y);
         }
@@ -2748,6 +2810,12 @@ impl Ui {
                     c.approx.lines = !c.approx.lines;
                     true
                 });
+            }
+            Action::InfoShows(k) => {
+                if let Some(on) = self.info_shows.get_mut(usize::from(k)) {
+                    *on = !*on;
+                    self.bump();
+                }
             }
             Action::ThumbSize(s) => {
                 if self.thumbs != s {

@@ -327,6 +327,8 @@ pub enum Palette {
     IntermediateColour,
     /// A grid of colours around the colour in use, its value across and its saturation down.
     ApproximateColour,
+    /// The memory in use, the pointer's place on the canvas and the work time.
+    Information,
 }
 
 impl Palette {
@@ -335,6 +337,7 @@ impl Palette {
         match self {
             Palette::IntermediateColour => "Intermediate Color",
             Palette::ApproximateColour => "Approximate Color",
+            Palette::Information => "Information",
             Palette::Tool => "Tool",
             Palette::ToolGroup => "Tool Group",
             Palette::ToolSettings => "Tool Settings",
@@ -551,7 +554,13 @@ impl Workspace {
                     Column::new(
                         DESKTOP_DOCK,
                         vec![
-                            Booth::new(&[Palette::Navigator, Palette::SubView], Some(228.0)),
+                            // measured: Information shown from the Window menu comes in as this booth's
+                            // third tab
+                            Booth::holding(
+                                &[Palette::Navigator, Palette::SubView],
+                                &[Palette::Information],
+                                Some(228.0),
+                            ),
                             Booth::new(&[Palette::Layer, Palette::LayerProperty, Palette::History], None),
                         ],
                     ),

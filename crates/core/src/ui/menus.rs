@@ -895,7 +895,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 sep(),
                 show("History", Palette::History),
                 off("Auto Action", ""),
-                off("Information(Y)", ""),
+                show("Information(Y)", Palette::Information),
                 off("Item bank", ""),
                 off("Align/Distribute(1)", ""),
                 sep(),

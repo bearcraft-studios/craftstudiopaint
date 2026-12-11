@@ -153,6 +153,14 @@ impl Editor {
 
     /// The pointer hovers at screen point `at` (none: it left): a polyline's next side follows it.
     /// True when what shows changed.
+    /// The canvas pixel under the pointer (none off the canvas or with no pointer over it).
+    pub fn pointer_pixel(&self) -> Option<(u32, u32)> {
+        let p = self.hover?;
+        let (w, h) = self.canvas_size();
+        let (x, y) = (p.x.floor(), p.y.floor());
+        (x >= 0.0 && y >= 0.0 && x < w as f32 && y < h as f32).then_some((x as u32, y as u32))
+    }
+
     pub fn hover_at(&mut self, at: Option<Vec2>) -> bool {
         let p = at.and_then(|a| self.screen_to_canvas(a));
         if self.hover == p {

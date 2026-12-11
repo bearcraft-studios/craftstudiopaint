@@ -588,6 +588,61 @@ def tab_approximate():
     return out
 
 
+def tab_information():
+    # a letter i in a ring: facts about the canvas
+    return [ring((12, 12), 8.5), dot((12, 7.7), 1.3), cap((12, 10.9), (12, 16.7), 1.0)]
+
+
+INFO_BOX = (4.5, 4.5, 19.5, 19.5)
+
+
+def info_box(skip=()):
+    # the Information palette's readouts: a square of short dashes (what is measured), the sides named
+    # in `skip` left for an arrow
+    x0, y0, x1, y1 = INFO_BOX
+    sides = (('top', (x0, y0), (x1, y0)), ('right', (x1, y0), (x1, y1)), ('bottom', (x1, y1), (x0, y1)),
+             ('left', (x0, y1), (x0, y0)))
+    out = []
+    for name, (ax, ay), (bx, by) in sides:
+        if name in skip:
+            continue
+        for k in range(4):
+            t0, t1 = (k + 0.25) / 4, (k + 0.75) / 4
+            out.append(cap((ax + (bx - ax) * t0, ay + (by - ay) * t0), (ax + (bx - ax) * t1, ay + (by - ay) * t1), 0.6))
+    return out
+
+
+def info_x():
+    # across: an arrow along the square's top, to the right
+    y = INFO_BOX[1]
+    return info_box(('top',)) + [cap((2.5, y), (19.8, y), 0.7), arrowhead((22.5, y), (1, 0), 4.0)]
+
+
+def info_y():
+    # down: an arrow down the square's left
+    x = INFO_BOX[0]
+    return info_box(('left',)) + [cap((x, 2.5), (x, 19.8), 0.7), arrowhead((x, 22.5), (0, 1), 4.0)]
+
+
+def info_h():
+    # a width: a double arrow along the square's top
+    y = INFO_BOX[1]
+    return info_box(('top',)) + [cap((4.2, y), (19.8, y), 0.7), arrowhead((1.5, y), (-1, 0), 4.0),
+                                 arrowhead((22.5, y), (1, 0), 4.0)]
+
+
+def info_v():
+    # a height: a double arrow down the square's left
+    x = INFO_BOX[0]
+    return info_box(('left',)) + [cap((x, 4.2), (x, 19.8), 0.7), arrowhead((x, 1.5), (0, -1), 4.0),
+                                  arrowhead((x, 22.5), (0, 1), 4.0)]
+
+
+def info_l():
+    # a length: an arrow across the square from its bottom right to its top left
+    return info_box() + [cap((18.5, 18.5), (8.2, 8.2), 0.7), arrowhead((5.5, 5.5), (-1, -1), 4.4)]
+
+
 def tab_colour_history():
     return [ring((12, 12), 8, W), cap((12, 12), (12, 7)), cap((12, 12), (15.5, 14))]
 
@@ -1565,6 +1620,9 @@ ICONS = [
     ('TabIntermediate', tab_intermediate),
     # the Approximate Color palette's tab
     ('TabApproximate', tab_approximate),
+    # the Information palette's tab and its readouts' pictures
+    ('TabInformation', tab_information), ('InfoX', info_x), ('InfoY', info_y), ('InfoH', info_h), ('InfoV', info_v),
+    ('InfoL', info_l),
 ]
 
 

@@ -650,6 +650,22 @@ impl Session {
         self.with(|st| st.ui.set_touch_screen(&mut st.editor, touch));
     }
 
+    /// The memory in use as the system reports it, percent of the system's: the whole system's and
+    /// this app's. The Information palette shows them (blank until an app tells them).
+    pub fn set_memory_use(&self, system: u8, application: u8) {
+        self.with(|st| st.ui.set_memory(Some((system, application))));
+    }
+
+    /// The Information palette's work time counts from this many seconds ago (the headless
+    /// snapshots show a document open a while).
+    pub fn set_work_time(&self, seconds: f64) {
+        let now = self.shared.now();
+        self.with(|st| {
+            st.ui.set_clock(now);
+            st.ui.set_work_time(seconds);
+        });
+    }
+
     /// The screen the app shows on: its width in pixels and in millimetres as the system reports
     /// them, and its pixels to one unit of the interface. Display resolution settings start from
     /// the resolution they make (without them: from 96 dpi).

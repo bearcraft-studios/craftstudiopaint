@@ -76,6 +76,9 @@ pub enum Action {
     /// The Approximate Color palette's menu: how its grid is divided, and its Show grid.
     ApproxGrid(crate::colours::BlendGrid),
     ApproxLines,
+    /// The Information palette's menu's ticks: its memory use (0), coordinates (1), lengths (2) and
+    /// work time (3) shown or not.
+    InfoShows(u8),
     /// The layer palette's menu's Thumbnail size.
     ThumbSize(super::layout::ThumbSize),
     /// The text list's Backspace: the character before the caret (or the selection) goes.

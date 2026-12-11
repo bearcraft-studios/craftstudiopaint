@@ -192,6 +192,7 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::History => Icon::TabHistory,
         Palette::IntermediateColour => Icon::TabIntermediate,
         Palette::ApproximateColour => Icon::TabApproximate,
+        Palette::Information => Icon::TabInformation,
     }
 }
 
@@ -226,6 +227,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::History => history(out, ui, e, r, th),
         Palette::IntermediateColour => intermediate_colour(out, ui, e, r, th),
         Palette::ApproximateColour => approximate_colour(out, ui, e, r, th),
+        Palette::Information => information(out, ui, e, r, th),
     }
     let _ = t;
     out.unclip();
@@ -2434,6 +2436,101 @@ const APPROX_S_PITCH: f32 = 9.0;
 const APPROX_S_IN: f32 = 3.0;
 const APPROX_GRID: [f32; 4] = [57.0, 65.0, 14.0, 27.0];
 const APPROX_HOVER: u32 = 0x5E677B;
+
+/// The Information palette (measured at 150 %, px from the palette's left and from where its grey begins
+/// in the band under the tabs; the words' capitals 13 px tall, placed by their middles). The memory use,
+/// "System: 50% Application:  3%" (each number right-aligned in two places), its capitals 14-26 px
+/// down, "System:" from 3 px in and "Application:" from 101, the numbers' "%" ending at 95 and 229; under
+/// it a 1 px `#727272` line 35 px down from 3 px in to 3 px short of the right. Three rows 24 px apart
+/// (capitals 45-57, 69-81, 93-105): on the left a 23 px picture from 2 px in, "X" and "Y:" from 25 and
+/// the pointer's canvas pixel from 45 (empty off the canvas); on the right the picture from 126, "H:",
+/// "V:" and "L:" from 150, their lengths empty (ours: the measuring isn't built). "Work time:" from 0 px
+/// in and the hours and minutes the shown document has been open from 121, capitals 120-132. A part
+/// unticked in its menu goes and those under it move up (ours: not measured).
+fn information(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    let px = 1.0 / 1.5;
+    out.rect(r, th.bar);
+    let band = super::build::tab_band(ui);
+    let pal = R::new(r.x, r.y - band, r.w, r.h + band);
+    let [memory, coords, lengths, work] = ui.info_shows;
+    // words from `x` px in (to `x` with `Align::Right`), their capitals' middle `mid` px down
+    let words = |out: &mut Out, x: f32, mid: f32, s: String, align: Align| {
+        let y = pal.y + (mid - INFO_RAISE - INFO_BOX / 2.0) * px;
+        let b = match align {
+            Align::Right => R::new(pal.x, y, x * px, INFO_BOX * px),
+            _ => R::new(pal.x + x * px, y, (pal.w - x * px).max(0.0), INFO_BOX * px),
+        };
+        out.text(b, s, TEXT, th.text, align);
+    };
+    let mut top = 0.0;
+    if memory {
+        let [mid, system, system_to, app, app_to] = INFO_MEMORY;
+        words(out, system, mid, "System:".into(), Align::Left);
+        words(out, app, mid, "Application:".into(), Align::Left);
+        if let Some((s, a)) = ui.memory {
+            words(out, system_to, mid, format!("{s}%"), Align::Right);
+            words(out, app_to, mid, format!("{a}%"), Align::Right);
+        }
+        let [down, inset] = INFO_LINE;
+        out.rect(R::new(pal.x + inset * px, pal.y + down * px, (pal.w - 2.0 * inset * px).max(0.0), px), INFO_LINE_INK);
+        top += INFO_MEMORY_PART;
+    }
+    if coords || lengths {
+        let at = e.pointer_pixel();
+        let column = |out: &mut Out, [icon, label, value]: [f32; 3], lines: &[(Icon, &'static str, Option<u32>)]| {
+            for (k, (pic, name, v)) in lines.iter().enumerate() {
+                let mid = top + INFO_FIRST + INFO_PITCH * k as f32;
+                let cell =
+                    R::new(pal.x + icon * px, pal.y + (mid - INFO_ICON / 2.0) * px, INFO_ICON * px, INFO_ICON * px);
+                out.icon(cell, *pic, INFO_ICON * px, th.text);
+                words(out, label, mid, (*name).to_owned(), Align::Left);
+                if let Some(v) = v {
+                    words(out, value, mid, v.to_string(), Align::Left);
+                }
+            }
+        };
+        if coords {
+            let lines = [(Icon::InfoX, "X", at.map(|p| p.0)), (Icon::InfoY, "Y:", at.map(|p| p.1))];
+            column(out, INFO_LEFT, &lines);
+        }
+        if lengths {
+            column(out, INFO_RIGHT, &[(Icon::InfoH, "H:", None), (Icon::InfoV, "V:", None), (Icon::InfoL, "L:", None)]);
+        }
+        top += INFO_ROWS_PART;
+    }
+    if work {
+        let [from, time] = INFO_WORK;
+        words(out, from, top + INFO_FIRST, "Work time:".into(), Align::Left);
+        words(out, time, top + INFO_FIRST, work_time(ui.work_seconds()), Align::Left);
+    }
+}
+
+/// A work time in whole hours and minutes, "0 h 02 m" (measured).
+pub(crate) fn work_time(seconds: f64) -> String {
+    let minutes = if seconds.is_finite() { (seconds.max(0.0) / 60.0).floor() as u64 } else { 0 };
+    format!("{} h {:02} m", minutes / 60, minutes % 60)
+}
+
+/// The Information palette's places (measured at 150 %, px; see [`information`]): the memory line's
+/// capitals' middle, where "System:" begins and its number ends, where "Application:" begins and its
+/// number ends (our "%" ends a pixel short of its box); the line under it (down, in from each side) and
+/// its grey; the room the memory part takes; the rows' first capitals' middle under the top of their
+/// part, their pitch and the room they take; the columns' picture, name and value; the work time's words
+/// and its time; the pictures' size; our words' box and how far under its middle our capitals' middle
+/// sits (measured on ours: a pixel under it).
+const INFO_MEMORY: [f32; 5] = [20.5, 3.0, 97.0, 101.0, 231.0];
+const INFO_LINE: [f32; 2] = [35.0, 3.0];
+const INFO_LINE_INK: u32 = 0x727272;
+const INFO_MEMORY_PART: f32 = 37.0;
+const INFO_FIRST: f32 = 14.5;
+const INFO_PITCH: f32 = 24.0;
+const INFO_ROWS_PART: f32 = 75.0;
+const INFO_LEFT: [f32; 3] = [2.0, 25.0, 45.0];
+const INFO_RIGHT: [f32; 3] = [126.0, 150.0, 170.0];
+const INFO_WORK: [f32; 2] = [0.0, 121.0];
+const INFO_ICON: f32 = 23.0;
+const INFO_BOX: f32 = 20.0;
+const INFO_RAISE: f32 = 1.0;
 
 /// The Intermediate Color palette's corner tiles (measured at 150 %, px): in from the palette's sides,
 /// under its top, over its foot; and the least they are across and down with their line.

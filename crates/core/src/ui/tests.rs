@@ -11813,3 +11813,195 @@ fn the_approximate_colour_palette_stands_and_takes_colours_as_measured() {
         Some(vec![Palette::ColourSet, Palette::ColourHistory, Palette::IntermediateColour, Palette::ApproximateColour])
     );
 }
+
+#[test]
+fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() {
+    // measured at 150 % (rounds 94 and 96) on the 361 px palette from 2133: px from its left and from
+    // where its grey begins, the words placed by their capitals' middles (ours a pixel under the box's)
+    let mut r = desktop_at_150();
+    let window = |r: &Rig| {
+        menus::items(8, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui))
+            .into_iter()
+            .find(|i| i.label == "Information(Y)")
+            .expect("the Window menu's line")
+    };
+    assert!(window(&r).enabled && !window(&r).checked && r.ui.work.find(Palette::Information).is_none());
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::Information));
+    assert!(window(&r).checked);
+    let (side, c, b, _) = r.ui.work.find(Palette::Information).expect("shown");
+    let col = r.ui.work.column(side, c).cloned().expect("its column");
+    let booth = col.booths.get(b as usize).cloned().expect("its booth");
+    assert_eq!(
+        (booth.tabs.clone(), booth.front),
+        (vec![Palette::Navigator, Palette::SubView, Palette::Information], 2),
+        "the navigator booth's third tab, in front"
+    );
+    let f = r.ui.layout_frame();
+    let x0 = match side {
+        layout::Side::Left => f.left[c as usize].0,
+        layout::Side::Right => f.right[c as usize].0,
+    };
+    let m = r.ui.work.metrics();
+    let area = layout::booths(&col, x0, &m)[b as usize].0;
+    let (_, pal) = area.split_top(m.tab_row - layout::TAB_BAND);
+    let px = |v: f32| (v * 1.5 * 100.0).round() / 100.0;
+    assert_eq!((px(pal.x), px(pal.w)), (2133.0, 361.0));
+    r.ui.set_memory(Some((50, 3)));
+    r.ui.set_clock(130.0);
+    let (w, h) = r.e.canvas_size();
+    assert!(w > 722 && h > 492);
+    let screen = |r: &Rig, x: f32, y: f32| r.e.to_screen().apply(craftstudiopaint_engine::geom::Vec2::new(x, y));
+    let at = screen(&r, 722.5, 492.5);
+    r.frame();
+    r.ui.hover(&mut r.e, at.x, at.y);
+    assert_eq!(r.e.pointer_pixel(), Some((722, 492)));
+    // every piece of words: its box's left (its right for numbers set right) and its middle
+    let words = |r: &mut Rig| -> Vec<(String, f32, f32)> {
+        r.frame()
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text { x, y, w, h, text, align, .. } if pal.contains(*x + 0.1, *y + *h / 2.0) => {
+                    let edge = if matches!(align, Align::Right) { *x + *w } else { *x };
+                    Some((text.clone(), px(edge - pal.x), px(*y + *h / 2.0 - pal.y)))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let read = words(&mut r);
+    let expected: Vec<(String, f32, f32)> = [
+        ("System:", 3.0, 19.5),
+        ("Application:", 101.0, 19.5),
+        ("50%", 97.0, 19.5),
+        ("3%", 231.0, 19.5),
+        ("X", 25.0, 50.5),
+        ("722", 45.0, 50.5),
+        ("Y:", 25.0, 74.5),
+        ("492", 45.0, 74.5),
+        ("H:", 150.0, 50.5),
+        ("V:", 150.0, 74.5),
+        ("L:", 150.0, 98.5),
+        ("Work time:", 0.0, 125.5),
+        ("0 h 02 m", 121.0, 125.5),
+    ]
+    .iter()
+    .map(|(s, x, y)| ((*s).to_owned(), *x, *y))
+    .collect();
+    assert_eq!(read, expected);
+    // the pictures, 23 px: X's and H's on the first row, Y's and V's on the second, L's on the third
+    let shapes = r.frame().shapes;
+    // (by their middles: a glyph's box keeps a margin round the picture)
+    let tenth = |v: f32| (v * 1.5 * 10.0).round() / 10.0;
+    let glyphs: Vec<(Icon, f32, f32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { x, y, w, h, icon, .. } if pal.contains(*x + *w / 2.0, *y + *h / 2.0) => {
+                Some((*icon, tenth(*x + *w / 2.0 - pal.x), tenth(*y + *h / 2.0 - pal.y)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        glyphs,
+        [
+            (Icon::InfoX, 13.5, 51.5),
+            (Icon::InfoY, 13.5, 75.5),
+            (Icon::InfoH, 137.5, 51.5),
+            (Icon::InfoV, 137.5, 75.5),
+            (Icon::InfoL, 137.5, 99.5)
+        ]
+    );
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::TabInformation, .. })), "its tab");
+    // the 1 px #727272 line 35 px down from 3 px in to 3 px short of the right
+    let (left, right, top) = (px(pal.x), px(pal.right()), px(pal.y));
+    assert_eq!(
+        [whole_pixel(&shapes, left + 3.0, top + 35.0), whole_pixel(&shapes, right - 4.0, top + 35.0)],
+        [Some(0x727272); 2]
+    );
+    assert!(
+        ![
+            whole_pixel(&shapes, left + 2.0, top + 35.0),
+            whole_pixel(&shapes, right - 3.0, top + 35.0),
+            whole_pixel(&shapes, left + 100.0, top + 34.0),
+            whole_pixel(&shapes, left + 100.0, top + 36.0)
+        ]
+        .contains(&Some(0x727272)),
+        "one pixel, 3 px in from each side"
+    );
+    // the pointer moved over the canvas redraws it; off the canvas its place is empty
+    let rev = r.ui.revision();
+    let next = screen(&r, 100.5, 200.5);
+    r.ui.hover(&mut r.e, next.x, next.y);
+    assert_ne!(r.ui.revision(), rev, "redrawn as the pointer moves");
+    assert!(words(&mut r).iter().any(|(s, ..)| s == "100") && words(&mut r).iter().any(|(s, ..)| s == "200"));
+    let rev = r.ui.revision();
+    r.ui.hover_gone(&mut r.e);
+    assert_ne!(r.ui.revision(), rev);
+    let read = words(&mut r);
+    assert!(read.iter().any(|(s, ..)| s == "X") && !read.iter().any(|(s, ..)| s == "100" || s == "200"));
+    // the work time: whole minutes since the document opened, redrawn as each passes
+    let rev = r.ui.revision();
+    r.ui.set_clock(150.0);
+    assert_eq!(r.ui.revision(), rev, "the same minute");
+    r.ui.set_clock(3600.0 + 5.0 * 60.0 + 1.0);
+    assert_ne!(r.ui.revision(), rev, "the next minute");
+    assert!(words(&mut r).iter().any(|(s, ..)| s == "1 h 05 m"));
+    let wake = r.ui.wake_after(&r.e, 3600.0 + 5.0 * 60.0 + 1.0).expect("woken for the next minute");
+    assert!((wake - 59.0).abs() < 1e-6, "{wake}");
+    // no memory from the app: its numbers blank
+    r.ui.set_memory(None);
+    let read = words(&mut r);
+    assert!(read.iter().any(|(s, ..)| s == "System:") && !read.iter().any(|(s, ..)| s.ends_with('%')));
+    // its menu as measured, from its tab row's mark
+    assert!(r.ui.hits.iter().any(|(_, h)| *h == Hit::MenuTitle(super::INFO_MENU)));
+    let items = build::menu_items(&r.ui, &r.e, super::INFO_MENU);
+    let labels: Vec<&str> = items.iter().map(|i| if i.separator { "|" } else { i.label.as_str() }).collect();
+    assert_eq!(
+        labels,
+        [
+            "Show Memory Usage",
+            "Show coordinate information",
+            "Show length information",
+            "Show work time",
+            "|",
+            "Unit of Coordinate/Length",
+            "|",
+            "Show Navigator palette",
+            "Show Sub View palette",
+            "Show Item bank palette",
+            "Hide Information palette(Y)"
+        ]
+    );
+    let ticked: Vec<&str> = items.iter().filter(|i| i.checked).map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        ticked,
+        ["Show Memory Usage", "Show coordinate information", "Show length information", "Show work time"]
+    );
+    assert!(!items[5].sub.is_empty() && !items[9].enabled && items[10].enabled);
+    // the memory unticked: it goes and the rows move up; the work time unticked: no more minutes
+    r.ui.act(&mut r.e, &mut r.t, Action::InfoShows(0));
+    let read = words(&mut r);
+    assert!(!read.iter().any(|(s, ..)| s == "System:"));
+    assert!(read.contains(&("X".to_owned(), 25.0, 50.5 - 37.0)), "{read:?}");
+    assert!(!build::menu_items(&r.ui, &r.e, super::INFO_MENU)[0].checked);
+    r.ui.act(&mut r.e, &mut r.t, Action::InfoShows(3));
+    assert_eq!(r.ui.wake_after(&r.e, 4000.0), None);
+    assert!(!words(&mut r).iter().any(|(s, ..)| s == "Work time:"));
+    // hidden from its menu: the pointer's moves no longer redraw
+    r.ui.act(&mut r.e, &mut r.t, Action::HidePalette(Palette::Information));
+    assert!(!r.ui.work.shows(Palette::Information));
+    r.frame();
+    let rev = r.ui.revision();
+    let p = screen(&r, 300.5, 300.5);
+    r.ui.hover(&mut r.e, p.x, p.y);
+    assert_eq!(r.ui.revision(), rev);
+}
+
+#[test]
+fn work_time_reads_whole_hours_and_minutes() {
+    assert_eq!(
+        [0.0, 59.9, 130.0, 3600.0 * 10.0 + 59.0 * 60.0 + 59.0, -5.0, f64::NAN].map(palettes::work_time),
+        ["0 h 00 m", "0 h 00 m", "0 h 02 m", "10 h 59 m", "0 h 00 m", "0 h 00 m"]
+    );
+}
