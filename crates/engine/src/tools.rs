@@ -281,9 +281,15 @@ impl ToolSet {
     /// A copy of the sub tool in hand called `name` (made free in its group) at the end of its
     /// group, chosen (measured); its settings now are the copy's defaults too.
     pub fn duplicate_sub_tool(&mut self, name: &str, icon_colour: Option<u32>) -> bool {
-        let name = self.free_name(name);
-        let mut copy = self.sub_tool().clone();
-        copy.name = name;
+        let Some(i) = self.group().map(|g| g.selected) else { return false };
+        self.duplicate_sub_tool_at(i, name, icon_colour)
+    }
+
+    /// A copy of the group in hand's sub tool `i` called `name` (made free in its group) at the end
+    /// of its group, chosen; as [`Self::duplicate_sub_tool`] does for the one in hand.
+    pub fn duplicate_sub_tool_at(&mut self, i: usize, name: &str, icon_colour: Option<u32>) -> bool {
+        let Some(mut copy) = self.group().and_then(|g| g.sub_tools.get(i)).cloned() else { return false };
+        copy.name = self.free_name(name);
         copy.icon_colour = icon_colour;
         let Some(g) = self.group_mut() else { return false };
         g.sub_tools.push(copy);
@@ -366,6 +372,27 @@ impl ToolSet {
         }
         g.sub_tools.remove(g.selected);
         g.selected = g.selected.saturating_sub(1).min(g.sub_tools.len() - 1);
+        true
+    }
+
+    /// The group in hand's sub tools `which` (indices) taken out of it at once, never all of them;
+    /// the nearest one left above the one in hand is chosen, else the first one left (as one
+    /// delete chooses the one above).
+    pub fn delete_sub_tools(&mut self, which: &[usize]) -> bool {
+        let Some(g) = self.group_mut() else { return false };
+        let n = g.sub_tools.len();
+        let gone = |i: usize| which.contains(&i);
+        let count = (0..n).filter(|i| gone(*i)).count();
+        if count == 0 || count >= n {
+            return false;
+        }
+        let keep_above = (0..=g.selected.min(n - 1)).rev().find(|i| !gone(*i));
+        g.selected = keep_above.map_or(0, |i| (0..i).filter(|k| !gone(*k)).count());
+        let mut k = 0;
+        g.sub_tools.retain(|_| {
+            k += 1;
+            !gone(k - 1)
+        });
         true
     }
 
@@ -505,6 +532,49 @@ mod tests {
             assert!(set.delete_sub_tool());
         }
         assert!(!set.delete_sub_tool());
+    }
+
+    #[test]
+    fn several_sub_tools_are_deleted_at_once_and_any_one_copied() {
+        // the Sketch group: Pencil, Mechanical pencil, Charcoal, Crayon, Pastel, Chalk (or as many)
+        let mut set = ToolSet::defaults();
+        let names =
+            |set: &ToolSet| -> Vec<String> { set.group().unwrap().sub_tools.iter().map(|s| s.name.clone()).collect() };
+        let before = names(&set);
+        let n = before.len();
+        assert!(n >= 4, "{before:?}");
+        // the third chosen, the second and third ticked: both go, the first (above) chosen
+        assert!(set.select_sub_tool(2));
+        assert!(set.delete_sub_tools(&[1, 2]));
+        let after = names(&set);
+        assert_eq!(after.len(), n - 2);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1], before[3]);
+        assert_eq!(set.group().unwrap().selected, 0);
+        // the first chosen and ticked with the next: the first left is chosen
+        let mut set = ToolSet::defaults();
+        assert!(set.delete_sub_tools(&[0, 1]));
+        assert_eq!(set.group().unwrap().selected, 0);
+        assert_eq!(names(&set)[0], before[2]);
+        // a chosen one not ticked stays chosen where it now stands
+        let mut set = ToolSet::defaults();
+        assert!(set.select_sub_tool(3));
+        assert!(set.delete_sub_tools(&[0, 2]));
+        assert_eq!(set.sub_tool().name, before[3]);
+        // never all of them, never none, indices past the end ignored
+        let mut set = ToolSet::defaults();
+        let all: Vec<usize> = (0..n).collect();
+        assert!(!set.delete_sub_tools(&all));
+        assert!(!set.delete_sub_tools(&[]));
+        assert!(!set.delete_sub_tools(&[n + 3]));
+        assert_eq!(names(&set), before);
+        // a copy of any sub tool of the group, last and chosen, named free
+        assert!(set.duplicate_sub_tool_at(1, &before[1], None));
+        let g = set.group().unwrap();
+        assert_eq!((g.sub_tools.len(), g.selected), (n + 1, n));
+        assert_eq!(set.sub_tool().name, format!("{} 2", before[1]));
+        assert_eq!(set.sub_tool().settings, set.group().unwrap().sub_tools[1].settings);
+        assert!(!set.duplicate_sub_tool_at(n + 5, "x", None));
     }
 
     #[test]

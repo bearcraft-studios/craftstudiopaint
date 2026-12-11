@@ -420,6 +420,11 @@ pub struct Ui {
     /// greyed until then (measured).
     pub(crate) start_tool: Option<[usize; 5]>,
     pub(crate) tool_chosen: bool,
+    /// The tool group palette's rows ticked while Select with checkbox is on, besides the sub tool in
+    /// hand (whose box is always ticked): the tool, group and sub tool in hand they were ticked
+    /// with, and the rows. Another sub tool in hand, or a press on a row, leaves only its own ticked
+    /// (measured: a press on the chosen row took the second row's tick off).
+    pub(crate) sub_ticks: ([usize; 3], Vec<usize>),
     /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
     pub(crate) comic_group: u8,
     /// The sub colour is the one drawn with (its icon chosen).
@@ -616,6 +621,7 @@ impl Ui {
             mode_sub: 0,
             start_tool: None,
             tool_chosen: false,
+            sub_ticks: ([0; 3], Vec::new()),
             comic_group: 0,
             sub_active: false,
             hue: 0.0,
@@ -1681,6 +1687,13 @@ impl Ui {
                     // a tile dragged within its set: it shows at the pointer, a red line where it
                     // will land (ours, as a set dragged along its list)
                     self.tile_drag = Some((usize::from(i), (x, y)));
+                } else if let Hit::BarRow(i) = p.hit
+                    && ev.kind != PointerKind::Touch
+                    && (x - p.start.0).hypot(y - p.start.1) > SCROLL_SLOP
+                    && self.bar_drag_move(e, i, x, y)
+                {
+                    // a command line of Command Bar Settings' tree follows the pointer (pen and mouse;
+                    // fingers scroll the tree)
                 } else if let Some(s) = p.scrolling {
                     self.scroll_by(s, p.last.1 - y);
                 } else if let Some(s) = p.under
@@ -1729,6 +1742,10 @@ impl Ui {
                 {
                     let to = slot_among(&self.hits, y, |h| if let Hit::ColourSetRow(i) = h { Some(*i) } else { None });
                     d.colours.move_shown_to(to);
+                } else if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut()
+                    && let Some(drag) = b.drag.take()
+                {
+                    self.bar_drop(e, drag.key, x, y);
                 } else if !p.hit.drags() && p.scrolling.is_none() {
                     // it acts when let go over what it pressed (a menu's item: over any item)
                     self.relayout(e, t);
@@ -1755,6 +1772,9 @@ impl Ui {
                     self.tile_drag = None;
                     if let Some(Dialog::ColourSets(d)) = self.dialog.as_mut() {
                         d.drag = None;
+                    }
+                    if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() {
+                        b.drag = None;
                     }
                     self.bump();
                 }
@@ -2205,9 +2225,12 @@ impl Ui {
                     t.mode = self.sub_mode(0);
                 }
             }
+            Hit::SubToolCheck(i) => self.tick_sub_tool(e, usize::from(i)),
             Hit::SubTool(i) => {
                 if palettes::slot_mode(self.slot) == ToolMode::Draw {
                     e.tools_mut().select_sub_tool(i as usize);
+                    // a press on a row leaves only it ticked (measured on the chosen row)
+                    self.sub_ticks.1.clear();
                 } else {
                     if matches!(t.mode, ToolMode::Operation(0)) {
                         e.unpick();
@@ -3222,12 +3245,27 @@ impl Ui {
                 }
             }
             Action::AskReset => {
-                self.dialog = Some(Dialog::Confirm { delete: false, name: e.tools().sub_tool().name.clone() });
+                self.dialog = Some(Dialog::Confirm {
+                    delete: false,
+                    name: e.tools().sub_tool().name.clone(),
+                    several: Vec::new(),
+                });
             }
             Action::AskDelete => {
-                if e.tools().group().is_some_and(|g| g.sub_tools.len() > 1) {
-                    self.dialog = Some(Dialog::Confirm { delete: true, name: e.tools().sub_tool().name.clone() });
+                // with several rows ticked (Select with checkbox) they all go (the official guide:
+                // several chosen sub tools are deleted together)
+                let ticked = self.ticked_sub_tools(e);
+                if self.can_delete_sub_tools(e) {
+                    let several = if ticked.len() > 1 { ticked } else { Vec::new() };
+                    self.dialog =
+                        Some(Dialog::Confirm { delete: true, name: e.tools().sub_tool().name.clone(), several });
                 }
+            }
+            Action::SubToolChecks => {
+                let on = !e.prefs().sub_tool_checks;
+                e.set_prefs(crate::prefs::Prefs { sub_tool_checks: on, ..e.prefs().clone() });
+                e.mark_settings_changed();
+                self.sub_ticks.1.clear();
             }
             Action::SaveSubToolDefault => e.tools_mut().save_as_default(),
             Action::ImportSubTool => self.requests.push(UiRequest::ImportSubTool),
@@ -3660,13 +3698,21 @@ impl Ui {
             Dialog::About | Dialog::Message(_) | Dialog::BarSettings(_) => {}
             Dialog::ToolProps(t) => {
                 if t.duplicate {
-                    e.tools_mut().duplicate_sub_tool(&t.name, t.colour);
+                    match t.source {
+                        Some(i) => e.tools_mut().duplicate_sub_tool_at(i, &t.name, t.colour),
+                        None => e.tools_mut().duplicate_sub_tool(&t.name, t.colour),
+                    };
                 } else {
                     e.tools_mut().set_properties(&t.name, t.colour);
                 }
             }
-            Dialog::Confirm { delete: true, .. } => {
-                e.tools_mut().delete_sub_tool();
+            Dialog::Confirm { delete: true, several, .. } => {
+                if several.len() > 1 {
+                    e.tools_mut().delete_sub_tools(&several);
+                } else {
+                    e.tools_mut().delete_sub_tool();
+                }
+                self.sub_ticks.1.clear();
             }
             Dialog::Confirm { .. } => e.tools_mut().reset_sub_tool(),
         }
@@ -3687,7 +3733,13 @@ impl Ui {
     /// The tool properties dialog for the sub tool in hand (its copy's, `duplicate`: named after
     /// it with the next free number, measured).
     fn tool_props(&self, e: &Editor, duplicate: bool) -> dialog::ToolProps {
-        let sub = e.tools().sub_tool();
+        // a copy with several rows ticked (Select with checkbox) is of the first ticked one (what the
+        // reference copies then is not documented nor measured: ours)
+        let ticked = self.ticked_sub_tools(e);
+        let source = if duplicate && ticked.len() > 1 { ticked.first().copied() } else { None };
+        let sub = source
+            .and_then(|i| e.tools().group().and_then(|g| g.sub_tools.get(i)))
+            .unwrap_or_else(|| e.tools().sub_tool());
         let name = if duplicate { e.tools().free_name(&format!("{} 2", sub.name)) } else { sub.name.clone() };
         let (output, input) = match (&sub.op, sub.settings.kind) {
             (Some(_), _) => ("Operation", "Pointer"),
@@ -3698,6 +3750,7 @@ impl Ui {
         let slot = palettes::SLOTS.get(usize::from(self.slot));
         dialog::ToolProps {
             duplicate,
+            source,
             name,
             colour: sub.icon_colour,
             swatch: 0x000000,
@@ -4114,6 +4167,84 @@ impl Ui {
         match self.start_tool {
             None => self.start_tool = Some(now),
             Some(start) => self.tool_chosen = start != now,
+        }
+    }
+
+    /// Command Bar Settings' tree line `i` dragged to (`x`, `y`): a command line our pictures draw and
+    /// the bar lacks follows the pointer; false for any other line (it scrolls the tree instead).
+    fn bar_drag_move(&mut self, e: &Editor, i: u16, x: f32, y: f32) -> bool {
+        let Some(Dialog::BarSettings(b)) = self.dialog.as_ref() else { return false };
+        let picked = match &b.drag {
+            Some(d) => Some((d.key, d.label.clone())),
+            None => {
+                let rows = bar_settings::shown(self, e, b);
+                rows.get(usize::from(i))
+                    .filter(|row| !row.parent)
+                    .and_then(|row| bar_settings::line_key(self, e, b, &row.path).map(|k| (k, row.label.clone())))
+            }
+        };
+        let Some((key, label)) = picked else { return false };
+        if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() {
+            b.drag = Some(bar_settings::BarDrag { key, label, at: (x, y) });
+        }
+        true
+    }
+
+    /// A command dragged from Command Bar Settings' tree let go at (`x`, `y`): put on the bar where it
+    /// lands (see `build::bar_drop_at`), kept in the preferences; nothing elsewhere.
+    fn bar_drop(&mut self, e: &mut Editor, key: &'static str, x: f32, y: f32) {
+        let Some(d) = self.dialog.as_ref() else { return };
+        let dialog = d.rect_on(self.area, self.dialog_lift(), self.work.app);
+        let Some((g, i, _)) = build::bar_drop_at(self, e, dialog, x, y) else { return };
+        let groups = build::command_groups(self.desktop, e.prefs().command_bar.as_deref());
+        let mut layout: Vec<Vec<String>> =
+            groups.iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect();
+        bar_settings::insert_button(&mut layout, key, g, i);
+        e.set_prefs(crate::prefs::Prefs { command_bar: Some(layout), ..e.prefs().clone() });
+        e.mark_settings_changed();
+    }
+
+    /// The tool, group and sub tool in hand (what the ticks of Select with checkbox go with).
+    fn sub_hand(e: &Editor) -> [usize; 3] {
+        let set = e.tools();
+        [set.current(), set.tool().map_or(0, |t| t.selected), set.group().map_or(0, |g| g.selected)]
+    }
+
+    /// The tool group palette's ticked rows in list order while Select with checkbox is on (the
+    /// sub tool in hand's among them), else the sub tool in hand's alone.
+    pub(crate) fn ticked_sub_tools(&self, e: &Editor) -> Vec<usize> {
+        let Some(g) = e.tools().group() else { return Vec::new() };
+        let mut ticked = vec![g.selected];
+        if e.prefs().sub_tool_checks && self.sub_ticks.0 == Self::sub_hand(e) {
+            ticked.extend(self.sub_ticks.1.iter().copied().filter(|i| *i < g.sub_tools.len()));
+        }
+        ticked.sort_unstable();
+        ticked.dedup();
+        ticked
+    }
+
+    /// The ticked sub tools can be deleted: some of the group's are left (one delete keeps a
+    /// group's last sub tool, measured).
+    pub(crate) fn can_delete_sub_tools(&self, e: &Editor) -> bool {
+        e.tools().op().is_none()
+            && e.tools().group().is_some_and(|g| self.ticked_sub_tools(e).len() < g.sub_tools.len())
+    }
+
+    /// Row `i`'s checkbox pressed: ticked or unticked (the sub tool in hand's stays ticked: what a
+    /// press on its own box does is not measured).
+    fn tick_sub_tool(&mut self, e: &Editor, i: usize) {
+        let hand = Self::sub_hand(e);
+        if self.sub_ticks.0 != hand {
+            self.sub_ticks = (hand, Vec::new());
+        }
+        if i == hand[2] || e.tools().group().is_none_or(|g| i >= g.sub_tools.len()) {
+            return;
+        }
+        match self.sub_ticks.1.iter().position(|t| *t == i) {
+            Some(k) => {
+                self.sub_ticks.1.remove(k);
+            }
+            None => self.sub_ticks.1.push(i),
         }
     }
 

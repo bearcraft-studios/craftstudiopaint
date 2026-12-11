@@ -485,6 +485,62 @@ pub(crate) fn tool_in_hand(ui: &Ui, e: &Editor) -> [usize; 5] {
 /// The tablet app's tool group foot's select button: its square's left in from the foot's (measured:
 /// its ink's middle 34.5 px in, 2.5 px a unit; the desktop's 4).
 pub(crate) const TABLET_FOOT_SELECT: f32 = 1.8;
+/// Select with checkbox on: the tablet app's select button's square from the foot's left, 70 px
+/// across (measured), in the lit menu line's blue, or this darker one while the foot is greyed
+/// (measured before a tool was chosen).
+pub(crate) const TABLET_FOOT_SELECT_ON: f32 = 70.0 / 2.5;
+pub(crate) const TABLET_FOOT_SELECT_GREYED: u32 = 0x545C6E;
+pub(crate) const TABLET_FOOT_SELECT_CORNER: f32 = 2.0 / 2.5;
+
+/// Select with checkbox's box on each sub tool row, in units (measured on the tablet, 2.5 px a unit,
+/// upright and in landscape alike): 40 px square, 5 px in from the row's left and top, over the
+/// stroke's picture (which stays where it is); rimmed `#888888` round `#585858` as the dialogs'
+/// check boxes, rounded as they are.
+pub(crate) const SUB_CHECK: [f32; 2] = [5.0 / 2.5, 40.0 / 2.5];
+pub(crate) const SUB_CHECK_RIM: u32 = 0x888888;
+pub(crate) const SUB_CHECK_FILL: u32 = 0x585858;
+/// A ticked row's tick (the New dialog's check boxes' too), from the box's top left in px: two
+/// strokes 5 px wide with round ends and join, from (10, 21.88) down to (16.88, 30) and up to
+/// (30, 10) (a raster fit to the reference's pixels, within 0.12 of their coverage), `#DADADA`.
+pub(crate) const SUB_TICK: [f32; 7] = [10.0, 21.88, 16.88, 30.0, 30.0, 10.0, 5.0];
+pub(crate) const SUB_TICK_INK: u32 = 0xDADADA;
+/// The sub tool in hand's box: no rim, a `#B2B2B2` square 2.5 px inside it rounded 2.5 px, the tick
+/// cut out of it in the box's grey, a little wider (fitted: (10.04, 21.32), (17.51, 29.98),
+/// (29.97, 10.05), 5.5 px).
+pub(crate) const SUB_CHECK_HAND: [f32; 2] = [2.5, 2.5];
+pub(crate) const SUB_CHECK_HAND_FILL: u32 = 0xB2B2B2;
+pub(crate) const SUB_TICK_HAND: [f32; 7] = [10.04, 21.32, 17.51, 29.98, 29.97, 10.05, 5.5];
+
+/// A tick in box `b` (`SUB_TICK`'s numbers, px from its top left, on the tablet's 2.5 px a unit).
+pub(crate) fn sub_tick(out: &mut Out, b: R, tick: [f32; 7], colour: u32) {
+    let [ax, ay, vx, vy, bx, by, w] = tick.map(|v| v / 2.5);
+    let at = |x: f32, y: f32| (b.x + x, b.y + y);
+    let (a, v, e) = (at(ax, ay), at(vx, vy), at(bx, by));
+    out.line(a.0, a.1, v.0, v.1, colour, w);
+    out.line(v.0, v.1, e.0, e.1, colour, w);
+    for (x, y) in [a, v, e] {
+        out.disc(x, y, w / 2.0, colour);
+    }
+}
+
+/// Select with checkbox's box on a sub tool's row (see [`SUB_CHECK`]): the sub tool in hand's
+/// (`hand`) light with its tick cut out, a ticked one's rimmed with a light tick, the rest empty.
+fn sub_check(out: &mut Out, row: R, hand: bool, ticked: bool) {
+    use super::layout::{TABLET_CORNER, TABLET_CORNER_IN};
+    let [inset, size] = SUB_CHECK;
+    let b = R::new(row.x + inset, row.y + inset, size, size);
+    if hand {
+        let [d, radius] = SUB_CHECK_HAND.map(|v| v / 2.5);
+        out.round(b, SUB_CHECK_FILL, TABLET_CORNER);
+        out.round(b.inset(d), SUB_CHECK_HAND_FILL, radius);
+        sub_tick(out, b, SUB_TICK_HAND, SUB_CHECK_FILL);
+    } else {
+        out.rimmed(b, SUB_CHECK_RIM, SUB_CHECK_FILL, super::layout::DEVICE_LINE, TABLET_CORNER, TABLET_CORNER_IN);
+        if ticked {
+            sub_tick(out, b, SUB_TICK, SUB_TICK_INK);
+        }
+    }
+}
 
 /// The tablet app's "Add from downloads" row, in px (measured upright, 2.5 px a unit): its disc's
 /// radius (30 px across) and its middle under the row's top, its plus cut out on whole pixels (arms
@@ -515,18 +571,40 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(foot, th.bar);
     let slot = ui.slot;
     let mode = slot_mode(slot);
-    // the foot (measured): select with checkbox at the left (not built), then add from downloads
-    // (not built), make a copy, delete; the tablet app's four greyed from the start until a tool
-    // is chosen, then lit (select and downloads still taking no press)
+    // the foot (measured): select with checkbox at the left, then add from downloads (not built),
+    // make a copy, delete; the tablet app's four greyed from the start until a tool is chosen, then
+    // lit (downloads still taking no press). Select with checkbox on: its button's square in the lit
+    // menu line's blue (greyed: darker), the icon as it is (measured: 103-172 x 1350-1408 px upright,
+    // the foot's whole height)
     let live = mode == ToolMode::Draw && (!tablet || ui.tool_chosen);
+    let checks = e.prefs().sub_tool_checks;
     let lit = |on: bool| if on { th.icon } else { th.icon_disabled };
     let select_x = if tablet { TABLET_FOOT_SELECT } else { 4.0 };
-    out.icon(R::new(foot.x + select_x, foot.y, 24.0, foot.h), Icon::SelectCheck, SMALL_ICON, lit(tablet && live));
+    let select = if tablet {
+        R::new(foot.x, foot.y, TABLET_FOOT_SELECT_ON, foot.h)
+    } else {
+        R::new(foot.x + select_x, foot.y, 24.0, foot.h)
+    };
+    if checks {
+        let fill = if live { th.chosen } else { TABLET_FOOT_SELECT_GREYED };
+        if tablet {
+            // its top corners rounded about 2 px, its foot square (measured: the corner pixels
+            // #595E69 at the top, #667085 at the foot)
+            out.round(select, fill, TABLET_FOOT_SELECT_CORNER);
+            out.rect(R::new(select.x, select.y + select.h / 2.0, select.w, select.h / 2.0), fill);
+        } else {
+            out.rect(select, fill);
+        }
+    }
+    out.icon(R::new(foot.x + select_x, foot.y, 24.0, foot.h), Icon::SelectCheck, SMALL_ICON, lit(live));
+    if live {
+        out.hit(select, Hit::Act(Action::SubToolChecks));
+    }
     let tray = R::new(foot.right() - 82.0, foot.y, 24.0, foot.h);
     out.icon(tray, Icon::DownloadTray, SMALL_ICON, lit(tablet && live));
     let copy = R::new(foot.right() - 54.0, foot.y, 24.0, foot.h);
     let delete = R::new(foot.right() - 26.0, foot.y, 24.0, foot.h);
-    let can_delete = live && e.tools().group().is_some_and(|g| g.sub_tools.len() > 1);
+    let can_delete = live && ui.can_delete_sub_tools(e);
     out.icon(copy, Icon::Duplicate, SMALL_ICON, lit(live));
     out.icon(delete, Icon::Delete, SMALL_ICON, lit(can_delete));
     if live {
@@ -742,6 +820,10 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
     }
     let mut dragged = None;
+    // Select with checkbox (a drawing tool's rows): a box on each row, the ticked rows other than
+    // the one in hand in the selected rows' blue with the chosen name's box (measured: #4F545F)
+    let checks = checks && mode == ToolMode::Draw;
+    let ticked = if checks { ui.ticked_sub_tools(e) } else { Vec::new() };
     for (i, (name, preview, icon)) in names.into_iter().enumerate() {
         // measured: 53 px of row and a 1 px line under it at 150 % (the tablet's 89 px and 1 px)
         let row = R::new(view.x, view.y + i as f32 * row_h - offset, w, row_h - line);
@@ -749,8 +831,11 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             continue;
         }
         let hit = Hit::SubTool(i as u8);
+        let tick = ticked.contains(&i);
         if i == chosen {
             out.rect(row, th.chosen_row);
+        } else if tick {
+            out.rect(row, th.selected_row);
         } else if ui.hover == Some(hit) {
             out.rect(row, th.hover);
         }
@@ -784,7 +869,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             let [before, after, down, tall, end] = TABLET_SUB_NAME;
             let tx = row.right() - end - tw;
             let chip = R::new(tx - before, row.y + down, row.right() - after - (tx - before), tall);
-            if i == chosen {
+            if i == chosen || tick {
                 out.rect_a(chip, with_alpha(TABLET_SUB_CHIP, 0.5), 0.0);
             }
             out.text(R::new(tx, chip.y, tw, chip.h), name.clone(), name_size, th.text, Align::Left);
@@ -792,7 +877,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             // measured: the name ends 3 px short of the row's right, its box (on the chosen row) at
             // the edge
             let label = R::new(row.right() - tw - 4.0, row.y + 16.0, tw + 4.0, 17.0);
-            if i == chosen {
+            if i == chosen || tick {
                 out.rect_a(label, with_alpha(0x000000, 0.18), 0.0);
             }
             out.text(
@@ -804,6 +889,11 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             );
         }
         out.hit(row, hit);
+        if checks {
+            sub_check(out, row, i == chosen, tick);
+            let [inset, size] = SUB_CHECK;
+            out.hit(R::new(row.x + inset, row.y + inset, size, size), Hit::SubToolCheck(i as u8));
+        }
         if let Some((from, y)) = ui.reorder
             && from == i
         {

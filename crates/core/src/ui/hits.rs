@@ -249,6 +249,9 @@ pub enum Action {
     DuplicateSubTool,
     AskDelete,
     ToolProperties,
+    /// The tool group palette's "Select with checkbox" turned on or off (its menu's line, its foot's
+    /// first button).
+    SubToolChecks,
     /// The tool properties dialog's icon colour takes the main colour.
     IconMainColour,
     /// Preferences › Layer/Frame › Mask's area colour: the colour settings dialog.
@@ -634,6 +637,8 @@ pub enum Hit {
     ClearColour,
     Group(u8),
     SubTool(u8),
+    /// Sub tool row `n`'s checkbox (Select with checkbox on).
+    SubToolCheck(u8),
     Tab {
         side: Side,
         col: u8,

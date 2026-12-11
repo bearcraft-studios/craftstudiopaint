@@ -245,10 +245,12 @@ pub enum Dialog {
     Message(String),
     /// A sub tool's properties, or the copy about to be made of it.
     ToolProps(ToolProps),
-    /// Asked before the sub tool `name` is deleted or reset to its defaults.
+    /// Asked before the sub tool `name` is deleted or reset to its defaults; `several`: the ticked
+    /// rows deleted together (Select with checkbox, more than one), else empty.
     Confirm {
         delete: bool,
         name: String,
+        several: Vec<usize>,
     },
     /// The colour sets being edited (OK keeps them, Cancel drops the changes).
     ColourSets(ColourSets),
@@ -986,6 +988,8 @@ pub struct ColourSets {
 pub struct ToolProps {
     /// Making a copy (the duplicate tool dialog) rather than changing the sub tool.
     pub duplicate: bool,
+    /// The group's sub tool copied (the first ticked one with several ticked), else the one in hand.
+    pub source: Option<usize>,
     pub name: String,
     /// The icon colour, `0xRRGGBB`, when ticked.
     pub colour: Option<u32>,
@@ -1689,7 +1693,10 @@ impl Dialog {
         let cancel = ("Cancel", Action::DialogCancel, false);
         let ok = |label: &'static str| (label, Action::DialogOk, true);
         Some(match self {
-            Dialog::Confirm { delete: true, name } => {
+            Dialog::Confirm { delete: true, several, .. } if several.len() > 1 => {
+                (format!("Delete the {} ticked tools?", several.len()), Some(Never::Greyed), vec![cancel, ok("Delete")])
+            }
+            Dialog::Confirm { delete: true, name, .. } => {
                 (format!("Delete the tool '{name}'?"), Some(Never::Greyed), vec![cancel, ok("Delete")])
             }
             Dialog::Confirm { name, .. } => (
@@ -1862,8 +1869,8 @@ impl Dialog {
             tablet_ask(out, r, &line, never, &buttons, th);
             return;
         }
-        if let Dialog::Confirm { delete, name } = self {
-            confirm(out, r, *delete, name, th);
+        if let Dialog::Confirm { delete, name, several } = self {
+            confirm(out, r, *delete, name, several.len(), th);
             return;
         }
         if let Dialog::ExportSettings(x) = self {
@@ -2771,7 +2778,7 @@ fn quit_prompt(out: &mut Out, r: R, count: usize, th: &Theme) {
 /// The question before a sub tool is deleted or reset (measured: its own window with a question
 /// icon, the sub tool's name in quotes, "Do not show again" (not built: greyed), then Delete or OK
 /// (the default) and Cancel).
-fn confirm(out: &mut Out, r: R, delete: bool, name: &str, th: &Theme) {
+fn confirm(out: &mut Out, r: R, delete: bool, name: &str, several: usize, th: &Theme) {
     out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
     out.rect(r, th.header);
     let (title, rest) = r.split_top(24.0);
@@ -2783,10 +2790,15 @@ fn confirm(out: &mut Out, r: R, delete: bool, name: &str, th: &Theme) {
     out.rect(body, th.bar);
     let (ix, iy, is) = PROMPT_ICON;
     out.icon(R::new(r.x + ix, body.y + iy, is, is), super::icons::Icon::Question, is, th.icon);
-    let line = if delete { "Delete this tool?" } else { "Put this tool back to its default settings?" };
+    let line = match (delete, several > 1) {
+        (true, true) => "Delete the ticked tools?",
+        (true, false) => "Delete this tool?",
+        _ => "Put this tool back to its default settings?",
+    };
     let text_w = r.w - PROMPT_TEXT_X - 8.0;
     out.text(R::new(r.x + PROMPT_TEXT_X, body.y + 6.0, text_w, 20.0), line, TEXT, th.text, Align::Left);
-    out.text(R::new(r.x + PROMPT_TEXT_X, body.y + 32.0, text_w, 20.0), format!("'{name}'"), TEXT, th.text, Align::Left);
+    let what = if several > 1 { format!("{several} tools") } else { format!("'{name}'") };
+    out.text(R::new(r.x + PROMPT_TEXT_X, body.y + 32.0, text_w, 20.0), what, TEXT, th.text, Align::Left);
     let (bw, bh) = PROMPT_BUTTON;
     let by = r.bottom() - PROMPT_MARGIN - bh;
     let cancel = R::new(r.right() - PROMPT_MARGIN - bw, by, bw, bh);
@@ -3226,7 +3238,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             out.round(b, fill, 2.0);
             out.outline(b, if chosen { th.default_button_rim } else { th.button_rim }, rim, 2.0);
         }
-        out.text(b, text, ts, th.text, Align::Centre);
+        // the tablet's default button's words as its message boxes' (measured on OK: #DBEBF0)
+        let words = if tablet && chosen { ASK_DEFAULT_TEXT } else { th.text };
+        out.text(b, text, ts, words, Align::Centre);
         out.hit(b, Hit::Act(action));
     };
     let value_box = |out: &mut Out, b: R, text: String, id: Option<FieldId>, fill: u32| {
@@ -3249,15 +3263,32 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
             None => out.hit(b, Hit::Block),
         }
     };
-    let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
+    // (the tablet's boxes 40 px on whole pixels at their measured places, `tablet_box`: px from the
+    // dialog's left and top; their tick the sub tool rows' (measured the same); the words stay put)
+    let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>, tablet_box: [f32; 2]| {
         // (the checks stand on the canvas block: the tablet's in its fields' grey)
-        let b = at(x, cy - 11.5, 23.0, 23.0);
+        let words_by = at(x, cy - 11.5, 23.0, 23.0);
+        let ink = if id.is_some() { th.text } else { th.text_disabled };
+        let b = if tablet {
+            let [left, top] = tablet_box.map(|v| v / 2.5);
+            let [_, size] = super::palettes::SUB_CHECK;
+            R::new(r.x + left, r.y + top, size, size)
+        } else {
+            words_by
+        };
         boxed(out, b, block_field);
-        if on {
-            out.icon(b, Icon::Check, 12.0, if id.is_some() { th.text } else { th.text_disabled });
+        if on && tablet {
+            super::palettes::sub_tick(out, b, super::palettes::SUB_TICK, ink);
+        } else if on {
+            out.icon(b, Icon::Check, 12.0, ink);
         }
         let colour = if id.is_some() { th.text } else { th.text_disabled };
-        let t = R::new(b.right() + 4.0, b.y - 2.0, super::build::text_width(text, ts) + 6.0, b.h + 4.0);
+        let t = R::new(
+            words_by.right() + 4.0,
+            words_by.y - 2.0,
+            super::build::text_width(text, ts) + 6.0,
+            words_by.h + 4.0,
+        );
         out.text(t, text, ts, colour, Align::Left);
         if let Some(id) = id {
             out.hit(R::new(b.x, b.y, t.right() - b.x, b.h), Hit::Toggle(id));
@@ -3280,14 +3311,18 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
         // the chosen kind's blue reaches under the strip's rim to its outer edge, and the rim's inside
         // corners show the blue, not the strip's grey (measured: the corner pixel #6B7280, its
         // neighbours #8F939D, the pixel inside them #8591AA, 60 % blue and 40 % rim; a rim over the
-        // grey gives #626262): the blue under the rim, the strip filled blue, its grey from the
-        // chosen kind's right edge (square there, rounded at the strip's right end)
+        // grey gives #626262): the blue under the rim, then the rimmed strip filled blue up to the
+        // chosen kind's right edge and grey after it, each drawn whole and clipped at that edge (a
+        // grey drawn over the blue left a blue tint in the right end's inside corners, #747883
+        // where the reference has #7A7A7A)
         out.round(R::new(strip.x, strip.y, kind.w + line, strip.h), chosen, TABLET_KIND_UNDER * line);
+        let split = kind.x + kind.w;
+        out.clip(R::new(strip.x, strip.y, split - strip.x, strip.h));
         tablet_rimmed(out, strip, rim_of(th.field), chosen);
-        let inner = strip.inset(line);
-        let grey = R::new(kind.x + kind.w, inner.y, inner.right() - kind.x - kind.w, inner.h);
-        out.round(grey, th.field, super::layout::TABLET_CORNER_IN);
-        out.rect(R::new(grey.x, grey.y, super::layout::TABLET_CORNER_IN, grey.h), th.field);
+        out.unclip();
+        out.clip(R::new(split, strip.y, strip.right() - split, strip.h));
+        tablet_rimmed(out, strip, rim_of(th.field), th.field);
+        out.unclip();
     } else {
         boxed(out, strip, th.field);
     }
@@ -3426,7 +3461,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     let shape = p.centred(n.width as f32 * s, n.height as f32 * s);
     out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
     out.outline(shape, th.button_rim, rim, 0.0);
-    check(out, 46.0, 552.5, n.paper, "Paper color", Some(ToggleId::DialogPaper));
+    check(out, 46.0, 552.5, n.paper, "Paper color", Some(ToggleId::DialogPaper), TABLET_NEW_CHECKS[0]);
     let swatch = field_at(241.0, 532.0, 173.0, 38.0, 4);
     boxed(out, swatch, block_field);
     if tablet {
@@ -3437,9 +3472,9 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     } else {
         out.rect(swatch.inset(px(6.0)), 0xFFFFFF);
     }
-    check(out, 46.0, 595.5, false, "Template", None);
+    check(out, 46.0, 595.5, false, "Template", None, TABLET_NEW_CHECKS[1]);
     // the colour profile (ours sRGB: shown, not changeable)
-    check(out, 31.0, 643.5, true, "Color profile", None);
+    check(out, 31.0, 643.5, true, "Color profile", None, TABLET_NEW_CHECKS[2]);
     rule(out, 160.0, 954.0 - short, 643.0);
     label(out, 249.0, 682.0, "Working profile:", false);
     dropdown(out, field_at(256.0, 664.0, 373.0, 36.0, 5), "sRGB IEC61966-2.1 (Default)", None, block_field);
@@ -3447,7 +3482,7 @@ fn new_canvas(out: &mut Out, r: R, n: &NewCanvas, th: &Theme, field: Option<Fiel
     out.text(at(300.0, 716.0, 286.0, 24.0), "sRGB IEC61966-2.1", ts, th.text_disabled, Align::Centre);
     out.text(at(46.0, 787.0, 200.0, 24.0), "About color profiles", ts, th.text_disabled, Align::Left);
     // animation and timelapse (not built: greyed)
-    check(out, 31.0, 843.5, false, "Create animated illustration", None);
+    check(out, 31.0, 843.5, false, "Create animated illustration", None, TABLET_NEW_CHECKS[3]);
     rule(out, 265.0, 954.0 - short, 843.0);
     out.icon(at(34.0, 868.0, 42.0, 40.0), Icon::Question, 20.0, th.icon_disabled);
     out.text(at(84.0, 874.0, 600.0, 24.0), "Animation isn't built yet.", ts, th.text_disabled, Align::Left);
@@ -3492,6 +3527,12 @@ const TABLET_KINDS_CHEVRON: f32 = 11.6;
 /// the measured corner pixel #6B7280 and its neighbours #8F939D under the rim's 2.25 px corner (the
 /// blue lights 35 % of the corner pixel, 90 % of its neighbours).
 pub const TABLET_KIND_UNDER: f32 = 2.07;
+
+/// The tablet's New dialog's check boxes, px from the dialog's left and top (measured upright in
+/// `75-new`, the dialog's top at 443 px: Paper color 77-116 x 1340-1379, Template 77-116 x 1412-1451,
+/// Color profile 52-91 x 1491-1530, Create animated illustration 52-91 x 1823-1862; ours were 38.3 px
+/// boxes on half pixels, up to 3.4 px off).
+pub const TABLET_NEW_CHECKS: [[f32; 2]; 4] = [[77.0, 897.0], [77.0, 969.0], [52.0, 1048.0], [52.0, 1380.0]];
 const TABLET_NEW_BLOCK: (f32, f32) = (179.2, 668.8);
 const TABLET_NEW_BLOCK_IN: f32 = 15.2;
 const TABLET_NEW_TIMELAPSE: (f32, f32) = (676.8, 20.0);

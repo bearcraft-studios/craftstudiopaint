@@ -2,8 +2,9 @@
 //! which commands the list shows, the tree of the menus' lines, Close, the buttons that change the
 //! bar, Restore default layout and a note at the foot. While it shows, a press on a bar button
 //! chooses it: Delete takes it off and Add Separator puts a line after it; Restore default layout
-//! puts the bar back as made; the bar as changed is kept in the preferences. Adding commands, their
-//! settings and groups are not built yet (those buttons stay greyed).
+//! puts the bar back as made; the bar as changed is kept in the preferences. Add, or a command line
+//! dragged from the tree onto the bar, puts a command our pictures draw on it. Its buttons' settings
+//! and groups are not built yet (those buttons stay greyed).
 //!
 //! Measured on the tablet app in landscape (2.5 px a unit, from the dialog's top left): 1226 x 1323
 //! px, centred under the status bar on whole pixels; the frame and title bar as the tablet's other
@@ -96,12 +97,27 @@ pub struct BarSettings {
     pub chosen: Option<Vec<u16>>,
     /// The bar's button chosen (pressed on the bar while the dialog shows): its group and its place.
     pub button: Option<(u8, u8)>,
+    /// A tree line being dragged onto the bar (the note says a command can be dragged there).
+    pub drag: Option<BarDrag>,
+}
+
+/// A command dragged from the tree: the key of its button, its words and where the pointer is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarDrag {
+    pub key: &'static str,
+    pub label: String,
+    pub at: (f32, f32),
 }
 
 /// The key of the button Add would put on the bar: the chosen line's command, when our pictures draw
 /// it and the bar doesn't hold it yet.
 pub(crate) fn adding(ui: &Ui, e: &Editor, d: &BarSettings) -> Option<&'static str> {
-    let path = d.chosen.as_ref()?;
+    line_key(ui, e, d, d.chosen.as_ref()?)
+}
+
+/// The key of the button tree line `path` would put on the bar (Add, or dragged there): its command,
+/// when our pictures draw it and the bar doesn't hold it yet.
+pub(crate) fn line_key(ui: &Ui, e: &Editor, d: &BarSettings, path: &[u16]) -> Option<&'static str> {
     let tree = tree(ui, e, d.source);
     let mut items: &[Item] = &tree;
     let mut found = None;
@@ -128,6 +144,15 @@ pub fn add_button(layout: &mut Vec<Vec<String>>, key: &str, at: Option<(usize, u
             Some(last) => last.push(key.to_owned()),
             None => layout.push(vec![key.to_owned()]),
         },
+    }
+}
+
+/// The bar's `layout` with `key` put in group `g` at place `i` (its end at most), else at the end of
+/// its last group (a group of its own on an empty bar): where a dragged line lands.
+pub fn insert_button(layout: &mut Vec<Vec<String>>, key: &str, g: usize, i: usize) {
+    match layout.get_mut(g) {
+        Some(group) => group.insert(i.min(group.len()), key.to_owned()),
+        None => add_button(layout, key, None),
     }
 }
 

@@ -82,6 +82,9 @@ The rules for the interface's icons. Every one is our own drawing.
 | Support | a round speech balloon's outline with a question mark in it |
 | Command bar settings | a window with a wrench over its lower right corner |
 | The mode switch (the round button) | a card, its lower right half solid, between two arrows turning round it |
+| Cut / Copy / Paste (put on the bar in Command Bar Settings) | scissors / two pages, the front one's corner folded / a clipboard with two lines on it |
+| Select all / Reselect | a dashed square, its inside solid / a small dashed square with an arrow turning round at its lower right |
+| Merge visible layers / Flatten image | two page outlines bracketed into an arrow and a solid page / two stacked page outlines, an arrow down, one solid page |
 
 ## The right icon strip
 

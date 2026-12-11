@@ -572,6 +572,7 @@ fn the_icon_colour_swatch_opens_the_colour_settings_and_comes_back() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.dialog = Some(Dialog::ToolProps(crate::ui::dialog::ToolProps {
         duplicate: false,
+        source: None,
         name: "Pen".into(),
         colour: Some(0x000000),
         swatch: 0x000000,
@@ -6913,15 +6914,34 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
         rects.iter().find(|(f, _, r)| same(f, b) && (r * 2.5 - 2.25).abs() < 1e-3 && filled).map(|(_, c, _)| *c)
     };
     assert_eq!((rim(&name), rim(&ok), rim(&width)), (Some(0x979797), Some(0x979797), Some(0x888888)));
-    let boxes: Vec<R> = rects
+    // the check boxes 40 px on whole pixels at their measured places (`75-new`: Paper color 77-116 x
+    // 1340-1379, Template 77-116 x 1412-1451, Color profile 52-91 x 1491-1530, Create animated
+    // illustration 52-91 x 1823-1862, the dialog's top at 443 px; ours were 38.3 px on half pixels)
+    let mut boxes: Vec<R> = rects
         .iter()
-        .filter(|(b, c, _)| *c == 0x888888 && (b.w * 2.5 - 23.0 * 2.5 / 1.5).abs() < 0.5 && (b.h - b.w).abs() < 1e-3)
+        .filter(|(b, c, _)| *c == 0x888888 && (b.w * 2.5 - 40.0).abs() < 0.01 && (b.h - b.w).abs() < 1e-3)
         .map(|(b, _, _)| *b)
         .collect();
+    boxes.sort_by(|a, b| a.y.total_cmp(&b.y));
     assert_eq!(boxes.len(), 4, "the check boxes on the block's grey: {boxes:?}");
     assert!(boxes.iter().all(|b| rim(b) == Some(0x888888)));
     let fill = |b: &R| rects.iter().find(|(f, _, _)| same(f, &b.inset(0.4))).map(|(_, c, _)| *c);
     assert!(boxes.iter().all(|b| fill(b) == Some(0x585858)));
+    let frame = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).expect("open");
+    for (b, [left, top]) in boxes.iter().zip(dialog::TABLET_NEW_CHECKS) {
+        let (bx, by) = ((b.x - frame.x) * 2.5, (b.y - frame.y) * 2.5);
+        assert!((bx - left).abs() < 1e-3 && (by - top).abs() < 1e-3, "{bx} {by} for {left} {top}");
+    }
+    // Paper color ticked with the sub tool rows' tick (the same, measured): its two 5 px strokes
+    let paper = boxes[0];
+    let ticks = shapes
+        .iter()
+        .filter(|s| {
+            matches!(s, Shape::Line { x0, y0, width, .. }
+            if paper.contains(*x0, *y0) && (width * 2.5 - 5.0).abs() < 1e-3)
+        })
+        .count();
+    assert_eq!(ticks, 2, "the tick's two strokes in the Paper color box");
     // the swatch on whole pixels, 288 px across (measured 402 to 689 with the dialog at the screen's left)
     let swatch = rects.iter().find(|(b, c, _)| *c == 0x888888 && (b.w * 2.5 - 288.0).abs() < 0.5).map(|(b, _, _)| *b);
     let swatch = swatch.expect("the paper swatch");
@@ -6947,16 +6967,55 @@ fn the_tablet_apps_new_dialog_has_the_measured_rims_swatch_and_words() {
     assert!(under.is_some_and(|u| u < strip), "the blue under the rim: {under:?} {strip}");
     assert_eq!(rim(&s), Some(0x979797));
     // inside the rim the strip is the chosen blue (measured: the pixel inside the corner 60 % blue and
-    // 40 % rim, no grey), its grey from the chosen kind's right edge (347 px) to the rim's inside
+    // 40 % rim, no grey) up to the chosen kind's right edge (347 px), grey after it to the strip's right
+    // end, whose inside corners are the rim's over the grey alone (measured `75-new`: #7A7A7A next to
+    // #8B8B8B and #626262; a grey drawn over the blue left a blue tint there, #747883 on the Legion):
+    // the rimmed strip drawn whole twice, clipped at that edge, blue before it and grey after it
     let fill =
         rects.iter().find(|(b, _, r)| same(b, &s.inset(0.4)) && (r * 2.5 - 1.5).abs() < 1e-3).map(|(_, c, _)| *c);
     assert_eq!(fill, Some(theme::DARK.segment_chosen));
+    let halves: Vec<(f32, f32, u32)> = shapes
+        .windows(3)
+        .filter_map(|w| match w {
+            [
+                Shape::Clip { x: cx, w: cw, .. },
+                Shape::Rect { x: ox, y: oy, w: ow, h: oh, colour: oc, .. },
+                Shape::Rect { x: fx, y: fy, w: fw, h: fh, colour: fc, radius: fr },
+            ] if same(&R::new(*ox, *oy, *ow, *oh), &s)
+                && *oc & 0xFF_FFFF == 0x979797
+                && same(&R::new(*fx, *fy, *fw, *fh), &s.inset(0.4))
+                && (fr * 2.5 - 1.5).abs() < 1e-3 =>
+            {
+                Some((x(*cx), x(cx + cw), *fc & 0xFF_FFFF))
+            }
+            _ => None,
+        })
+        .collect();
+    let near_px = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    assert_eq!(halves.len(), 2, "{halves:?}");
     assert!(
-        rects.iter().any(|(b, c, _)| *c == theme::DARK.field
-            && (x(b.x) - 347.0).abs() < 1e-3
-            && (x(b.right()) - 891.0).abs() < 1e-3),
-        "the strip's grey after the chosen kind"
+        near_px(halves[0].0, 243.0) && near_px(halves[0].1, 347.0) && halves[0].2 == theme::DARK.segment_chosen,
+        "the blue half: {halves:?}"
     );
+    assert!(
+        near_px(halves[1].0, 347.0) && near_px(halves[1].1, 892.0) && halves[1].2 == theme::DARK.field,
+        "the grey half: {halves:?}"
+    );
+    // nothing grey drawn over the blue inside the strip (the tint's cause)
+    assert!(
+        !rects.iter().any(|(b, c, _)| *c == theme::DARK.field && near_px(x(b.x), 347.0) && b.h < s.h),
+        "no grey laid over the blue"
+    );
+    // the default button's words in the message boxes' #DBEBF0 (measured on OK in `75-new`; ours were
+    // #DADADA), Cancel's in the words' grey
+    let words = |label: &str| {
+        shapes.iter().find_map(|sh| match sh {
+            Shape::Text { text, colour, .. } if text == label => Some(*colour & 0xFF_FFFF),
+            _ => None,
+        })
+    };
+    assert_eq!(words("OK"), Some(0xDBEBF0));
+    assert_eq!(words("Cancel"), Some(theme::DARK.text & 0xFF_FFFF));
     assert!(rects.iter().any(|(b, c, _)| *c == 0x3F3F3F && same(b, &swatch.inset(0.4 * 10.0))), "the gap 10 px in");
     assert!(rects.iter().any(|(b, c, _)| *c == 0xFFFFFF && same(b, &swatch.inset(0.4 * 11.0))), "the white 11 px in");
     let size = |words: &str| {
@@ -7335,8 +7394,8 @@ fn the_tablet_apps_other_questions_are_laid_out_as_its_message_boxes() {
     // its own boxes
     let px = |u: f32| u * 2.5;
     let questions = [
-        (Dialog::Confirm { delete: true, name: "Pencil".into() }, ["Cancel", "Delete"], true),
-        (Dialog::Confirm { delete: false, name: "Pencil".into() }, ["Cancel", "OK"], true),
+        (Dialog::Confirm { delete: true, name: "Pencil".into(), several: Vec::new() }, ["Cancel", "Delete"], true),
+        (Dialog::Confirm { delete: false, name: "Pencil".into(), several: Vec::new() }, ["Cancel", "OK"], true),
         (Dialog::TurnAsk(1), ["Cancel", "OK"], true),
         (Dialog::RevertAsk, ["No", "Yes"], false),
         (Dialog::PrintSizeAsk, ["Cancel", "OK"], false),
@@ -9016,6 +9075,175 @@ fn the_tablet_apps_tool_group_foot_greys_until_a_tool_is_chosen() {
 }
 
 #[test]
+fn select_with_checkbox_boxes_the_rows_ticks_them_and_deletes_the_ticked_ones_as_measured() {
+    // measured on the tablet (the reference, upright and in landscape alike, 2.5 px a unit, the
+    // app's area from 98 px): the palette menu's last line "Select with checkbox", ticked while on;
+    // each row a 40 px box 5 px in from its left and top (109-148 x 347-386 on the first row, its
+    // top 342), over the stroke's picture; the sub tool in hand's box #585858 with a #B2B2B2 square
+    // 2.5 px inside it and the tick cut out of it; another ticked row's box rimmed #888888 round
+    // #585858 with a #DADADA tick, the row #4F545F; unticked rows' boxes empty; the foot's select
+    // button's square 103-172 x 1350-1408 (its top corners rounded) in #545C6E while the foot is
+    // greyed, #677187 once lit;
+    // a press on the chosen row leaves only it ticked. Pixels probed from `1016` / `1017` / `g04`.
+    let at = |shapes: &[Shape], x: f32, y: f32| {
+        draw::colour_at(shapes, (x + 0.5) / 2.5, (y + 0.5 - 98.0) / 2.5, 0xFFFFFF) & 0xFF_FFFF
+    };
+    let mut r = Rig::tablet(640.0, 984.8);
+    r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+    let last_line = |r: &Rig| super::build::menu_items(&r.ui, &r.e, GROUP_MENU).pop().expect("a line");
+    let line = last_line(&r);
+    assert_eq!(
+        (line.label.as_str(), line.checked, line.action, line.enabled),
+        ("Select with checkbox", false, Some(Action::SubToolChecks), true)
+    );
+    let boxes = |r: &mut Rig| -> Vec<(u8, R)> {
+        r.frame();
+        r.ui.hits.iter().filter_map(|(b, h)| if let Hit::SubToolCheck(i) = h { Some((*i, *b)) } else { None }).collect()
+    };
+    assert!(boxes(&mut r).is_empty(), "off: no boxes");
+    let before = r.frame().shapes;
+    // on from the menu while the foot is greyed (measured): a box on each of the six rows
+    r.ui.act(&mut r.e, &mut r.t, Action::SubToolChecks);
+    assert!(r.e.prefs().sub_tool_checks && last_line(&r).checked);
+    let shown = boxes(&mut r);
+    assert_eq!(shown.len(), 6, "{shown:?}");
+    for (i, b) in &shown {
+        let row = r.rect(Hit::SubTool(*i));
+        assert!(((b.x - row.x) * 2.5 - 5.0).abs() < 1e-3 && ((b.y - row.y) * 2.5 - 5.0).abs() < 1e-3, "{b:?} {row:?}");
+        assert!((b.w * 2.5 - 40.0).abs() < 1e-3 && (b.h * 2.5 - 40.0).abs() < 1e-3, "{b:?}");
+    }
+    let first = shown.iter().find(|(i, _)| *i == 0).map(|(_, b)| *b).expect("the first row's box");
+    assert!((first.x * 2.5 - 109.0).abs() < 1e-3 && (first.y * 2.5 + 98.0 - 347.0).abs() < 1e-3, "{first:?}");
+    let s = r.frame().shapes;
+    // the sub tool in hand's box (row 342): the grey edge, the light square, the tick cut out
+    for (x, y, want) in [
+        (110.0, 360.0, 0x585858),
+        (113.0, 355.0, 0xB2B2B2),
+        (140.0, 375.0, 0xB2B2B2),
+        (118.0, 367.0, 0x585858),
+        (138.0, 356.0, 0x585858),
+        (125.0, 373.0, 0x585858),
+        (300.0, 350.0, 0x606A80),
+    ] {
+        assert_eq!(at(&s, x, y), want, "the in-hand box at ({x}, {y})");
+    }
+    // unticked rows: the rim and the grey, no tick, the list's grey round them
+    for (x, y, want) in [(109.0, 457.0, 0x888888), (118.0, 457.0, 0x585858), (300.0, 440.0, 0x3F3F3F)] {
+        assert_eq!(at(&s, x, y), want, "an unticked box at ({x}, {y})");
+    }
+    // the stroke pictures, names and everything else as before (only the boxes are new)
+    let pictures = |shapes: &[Shape]| -> Vec<(u64, i32, i32)> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Image { id, x, y, .. } => Some((*id, (x * 100.0) as i32, (y * 100.0) as i32)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(pictures(&s), pictures(&before));
+    // the second row's box pressed: ticked, the row in the selected rows' blue with the name's box
+    r.click(Hit::SubToolCheck(1));
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [0, 1]);
+    let s = r.frame().shapes;
+    for (x, y, want) in [
+        (109.0, 457.0, 0x888888),
+        (113.0, 450.0, 0x585858),
+        (130.0, 450.0, 0x585858),
+        (118.0, 457.0, 0xDADADA),
+        (125.0, 463.0, 0xDADADA),
+        (124.0, 466.0, 0xDADADA),
+        (138.0, 446.0, 0xDADADA),
+        (140.0, 465.0, 0x585858),
+        (300.0, 440.0, 0x4F545F),
+    ] {
+        assert_eq!(at(&s, x, y), want, "the ticked box at ({x}, {y})");
+    }
+    // pressed again: unticked; the in-hand box takes no untick; the chosen row pressed: only it
+    r.click(Hit::SubToolCheck(1));
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [0]);
+    r.click(Hit::SubToolCheck(0));
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [0]);
+    r.click(Hit::SubToolCheck(1));
+    r.click(Hit::SubToolCheck(3));
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [0, 1, 3]);
+    r.click(Hit::SubTool(0));
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [0]);
+    // the foot greyed: the select button's square #545C6E and no press; the menu's line still works
+    let takes = |r: &Rig, a: Action| r.ui.hits.iter().any(|(_, h)| *h == Hit::Act(a));
+    let s = r.frame().shapes;
+    assert!(!takes(&r, Action::SubToolChecks));
+    for (x, y, want) in [(104.0, 1352.0, 0x545C6E), (171.0, 1407.0, 0x545C6E), (173.0, 1380.0, 0x4E4E4E)] {
+        assert_eq!(at(&s, x, y), want, "the greyed foot's select square at ({x}, {y})");
+    }
+    // several ticked: delete takes them all after its question (the official guide); copy copies
+    // the first ticked one (ours: not documented)
+    let names = |r: &Rig| -> Vec<String> {
+        r.e.tools().group().map_or(Vec::new(), |g| g.sub_tools.iter().map(|s| s.name.clone()).collect())
+    };
+    let six = names(&r);
+    r.click(Hit::SubTool(2));
+    r.click(Hit::SubToolCheck(1));
+    r.click(Hit::SubToolCheck(3));
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [1, 2, 3]);
+    // a tool chosen: the foot lit, its select square #677187, taking presses
+    let s = r.frame().shapes;
+    assert!(takes(&r, Action::SubToolChecks));
+    assert_eq!(at(&s, 106.0, 1355.0), 0x677187);
+    r.ui.act(&mut r.e, &mut r.t, Action::DuplicateSubTool);
+    match &r.ui.dialog {
+        Some(Dialog::ToolProps(t)) => {
+            assert!(t.duplicate && t.source == Some(1), "{:?}", t.source);
+            assert_eq!(t.name, format!("{} 2", six[1]));
+        }
+        _ => panic!("the duplicate dialog"),
+    }
+    r.click(Hit::Act(Action::DialogOk));
+    let seven = names(&r);
+    assert_eq!(seven.len(), 7);
+    assert_eq!(seven[6], format!("{} 2", six[1]));
+    assert_eq!(r.e.tools().group().map(|g| g.selected), Some(6));
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [6], "the copy in hand, alone ticked");
+    r.click(Hit::SubTool(2));
+    r.click(Hit::SubToolCheck(1));
+    r.click(Hit::SubToolCheck(3));
+    r.ui.act(&mut r.e, &mut r.t, Action::AskDelete);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::Confirm { delete: true, several, .. }) if several == &[1, 2, 3]));
+    let q = r.frame().shapes;
+    assert!(q.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Delete the 3 ticked tools?")));
+    r.click(Hit::Act(Action::DialogOk));
+    let left = names(&r);
+    assert_eq!(left, [seven[0].clone(), seven[4].clone(), seven[5].clone(), seven[6].clone()]);
+    assert_eq!(r.e.tools().group().map(|g| g.selected), Some(0), "the one above the ticked ones");
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [0]);
+    // every row ticked: no delete (a group keeps a sub tool)
+    for i in 1..4 {
+        r.click(Hit::SubToolCheck(i));
+    }
+    assert!(!r.ui.can_delete_sub_tools(&r.e));
+    r.frame();
+    assert!(!takes(&r, Action::AskDelete));
+    // off again from the foot's button: no boxes, the rows as they were
+    r.click(Hit::Act(Action::SubToolChecks));
+    assert!(!r.e.prefs().sub_tool_checks && boxes(&mut r).is_empty());
+    assert_eq!(r.ui.ticked_sub_tools(&r.e), [0]);
+    // landscape: the boxes at the same place on the rows (measured: 109-148 x 347-386)
+    let mut l = Rig::tablet(1024.0, 600.8);
+    l.ui.show_palette(&mut l.e, Palette::ToolGroup);
+    l.ui.act(&mut l.e, &mut l.t, Action::SubToolChecks);
+    let b = boxes(&mut l).into_iter().find(|(i, _)| *i == 0).map(|(_, b)| b).expect("the first row's box");
+    assert!((b.x * 2.5 - 109.0).abs() < 1e-3 && (b.y * 2.5 + 98.0 - 347.0).abs() < 1e-3, "{b:?}");
+    let s = l.frame().shapes;
+    assert_eq!(at(&s, 113.0, 355.0), 0xB2B2B2);
+    // the desktop: the same line and boxes (ours, not measured there)
+    let mut d = Rig::new(LayoutKind::Desktop);
+    d.ui.show_palette(&mut d.e, Palette::ToolGroup);
+    d.ui.act(&mut d.e, &mut d.t, Action::SubToolChecks);
+    let shown = boxes(&mut d).len();
+    assert!(shown > 0 && shown <= d.e.tools().group().map_or(0, |g| g.sub_tools.len()), "{shown}");
+}
+
+#[test]
 fn the_tablet_apps_add_from_downloads_row_is_lit_as_measured() {
     // measured on the tablet (the reference upright, 2.5 px a unit, the app's area from 98 px): the
     // Sketch group's last row (from 882 px) "Add from downloads", lit: a #BFBFBF disc 30 px across
@@ -9862,6 +10090,161 @@ fn command_bar_settings_adds_a_chosen_menu_command_our_pictures_draw() {
     let before = r.e.zoom();
     r.click(Hit::Act(Action::Cmd(Command::ZoomIn)));
     assert!(r.e.zoom() > before, "{before} {}", r.e.zoom());
+}
+
+#[test]
+fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_now_draw() {
+    // our own pictures for more menu commands (Cut, Copy, Paste, Select All, Reselect, Merge visible
+    // layers, Flatten image, drawn in our style by tools/icons/draw_icons.py) and the commands whose
+    // pictures the layer palette and selection launcher already had: each found by its menu line's
+    // action, every key once, every picture with ink of its own
+    use super::icons::{Icon, ink_box};
+    use crate::layers::LayerAction;
+    for (action, key) in [
+        (Action::Cut, "cut"),
+        (Action::Copy, "copy"),
+        (Action::Paste, "paste"),
+        (Action::ClearOutside, "clearOutside"),
+        (Action::SelectAll, "selectAll"),
+        (Action::Reselect, "reselect"),
+        (Action::FitNavigator, "fitNavigator"),
+        (Action::Layer(LayerAction::NewVector), "newVectorLayer"),
+        (Action::Layer(LayerAction::NewFolder), "newLayerFolder"),
+        (Action::Layer(LayerAction::Mask), "layerMask"),
+        (Action::Layer(LayerAction::ApplyMask), "applyMask"),
+        (Action::Layer(LayerAction::Reference), "referenceLayer"),
+        (Action::Layer(LayerAction::Draft), "draftLayer"),
+        (Action::Layer(LayerAction::Clip), "clipBelow"),
+        (Action::Layer(LayerAction::Lock), "lockLayer"),
+        (Action::Layer(LayerAction::LockAlpha), "lockAlpha"),
+        (Action::Layer(LayerAction::TransferDown), "transferDown"),
+        (Action::Layer(LayerAction::MergeVisible), "mergeVisible"),
+        (Action::Layer(LayerAction::Flatten), "flatten"),
+    ] {
+        assert_eq!(build::button_key(action), Some(key), "{action:?}");
+    }
+    let mut keys = build::every_key();
+    let all = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
+    assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
+    let addable = build::addable();
+    assert_eq!(addable.len(), 36);
+    for (key, icon) in &addable {
+        let [x0, y0, x1, y1] = ink_box(*icon);
+        assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
+    }
+    for icon in [Icon::Cut, Icon::Copy, Icon::Paste, Icon::SelectAll, Icon::Reselect, Icon::MergeVisible, Icon::Flatten]
+    {
+        assert!(addable.iter().any(|(_, i)| *i == icon), "{icon:?} on offer");
+    }
+    // through the dialog: Edit opened, Cut chosen, Add lit, Cut at the bar's end showing its picture
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.click(Hit::Act(Action::BarSettings));
+    let rows = |r: &Rig| match r.ui.dialog.as_ref() {
+        Some(Dialog::BarSettings(b)) => bar_settings::shown(&r.ui, &r.e, b),
+        d => panic!("{d:?}"),
+    };
+    let at = |r: &Rig, label: &str| rows(r).iter().position(|w| w.label == label).unwrap_or_else(|| panic!("{label}"));
+    let edit = at(&r, "Edit");
+    r.click(Hit::BarRow(u16::try_from(edit).unwrap_or_default()));
+    let cut = at(&r, "Cut");
+    r.click(Hit::BarRow(u16::try_from(cut).unwrap_or_default()));
+    assert!(r.find(Hit::Act(Action::BarAdd)).is_some(), "Add lit for Cut");
+    r.click(Hit::Act(Action::BarAdd));
+    let kept = r.e.prefs().command_bar.clone().expect("kept");
+    assert_eq!(kept.last().and_then(|g| g.last()).map(String::as_str), Some("cut"));
+    r.click(Hit::Act(Action::DialogCancel));
+    let shapes = r.frame().shapes;
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::Cut, .. })), "Cut's picture on the bar");
+}
+
+#[test]
+fn command_bar_settings_takes_a_command_dragged_from_its_tree_onto_the_bar() {
+    // the dialog's note says a command can be dragged onto the bar (the reference's note too): a
+    // command line our pictures draw dragged with the pen or the mouse follows the pointer, a red line
+    // on the bar where it will land (ours); let go over the bar outside the dialog it lands before
+    // the button whose middle is right of the pointer, kept in the preferences; let go anywhere else
+    // nothing changes
+    let mut r = Rig::tablet(1024.0, 600.8);
+    r.click(Hit::Act(Action::BarSettings));
+    let rows = |r: &Rig| match r.ui.dialog.as_ref() {
+        Some(Dialog::BarSettings(b)) => bar_settings::shown(&r.ui, &r.e, b),
+        d => panic!("{d:?}"),
+    };
+    let at = |r: &Rig, label: &str| rows(r).iter().position(|w| w.label == label).unwrap_or_else(|| panic!("{label}"));
+    let edit = at(&r, "Edit");
+    r.click(Hit::BarRow(u16::try_from(edit).unwrap_or_default()));
+    let cut = u16::try_from(at(&r, "Cut")).unwrap_or_default();
+    let from = r.find(Hit::BarRow(cut)).expect("the Cut line");
+    // the undo button (its group's first): the drop point a quarter of the way in, above the dialog
+    let bar = r.ui.layout_frame().command_bar;
+    let layout = build::command_layout(&r.ui, None, bar);
+    let groups = build::command_groups(false, None);
+    let (g, i, undo) = *layout.buttons.iter().find(|(g, i, _)| groups[*g][*i].key == "undo").expect("the undo button");
+    let dialog = r.ui.dialog.as_ref().map(|d| d.rect_on(r.ui.area, r.ui.dialog_lift(), true)).expect("open");
+    let to = (undo.x + undo.w / 4.0, bar.y + 2.0);
+    assert!(to.1 < dialog.y && bar.contains(to.0, to.1), "{to:?} {dialog:?}");
+    r.ev(Phase::Down, from.0, from.1);
+    for k in 1..=8 {
+        let t = k as f32 / 8.0;
+        r.ev(Phase::Move, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+    }
+    let shapes = r.frame().shapes;
+    assert!(
+        shapes.iter().any(|s| matches!(s, Shape::Rect { x, w, colour, .. }
+            if (x + w / 2.0 - undo.x).abs() < 1e-3 && *colour & 0xFF_FFFF == 0xDC5A5F)),
+        "the red line before undo"
+    );
+    assert!(
+        shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Text { text, y, h, .. } if text == "Cut" && (y + h / 2.0 - to.1).abs() < 1e-3)),
+        "the line's words at the pointer"
+    );
+    r.ev(Phase::Up, to.0, to.1);
+    let kept = r.e.prefs().command_bar.clone().expect("kept");
+    assert_eq!(kept[g], ["cut", "undo", "redo"], "{i}");
+    assert!(matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.drag.is_none()));
+    // let go past the last button: after it, in the last group
+    let line_at = |r: &mut Rig, label: &str| {
+        let row = u16::try_from(rows(r).iter().position(|w| w.label == label).expect("a line")).unwrap_or_default();
+        r.find(Hit::BarRow(row)).expect("shown")
+    };
+    let last = build::command_layout(&r.ui, Some(&kept), bar).buttons.last().map(|b| b.2).expect("buttons");
+    let end = (last.right() + 2.0, bar.y + 2.0);
+    assert!(bar.contains(end.0, end.1) && !dialog.contains(end.0, end.1), "{end:?}");
+    let p = line_at(&mut r, "Paste");
+    r.drag(p, end);
+    let kept = r.e.prefs().command_bar.clone().expect("kept");
+    assert_eq!(kept.last().and_then(|g| g.last()).map(String::as_str), Some("paste"));
+    assert_eq!(kept.last().map(Vec::len), Some(2), "{kept:?}");
+    // over the canvas or the dialog: nothing
+    let c = r.ui.canvas_rect();
+    let p = line_at(&mut r, "Copy");
+    r.drag(p, (c.x + c.w / 2.0, c.y + c.h - 4.0));
+    let p = line_at(&mut r, "Copy");
+    r.drag(p, (dialog.x + 20.0, dialog.y + 20.0));
+    assert_eq!(r.e.prefs().command_bar.as_ref(), Some(&kept));
+    // a line the bar holds already or a menu (a line holding others) isn't dragged (moved across, so
+    // the tree doesn't scroll either)
+    let dragging = |r: &Rig| matches!(&r.ui.dialog, Some(Dialog::BarSettings(b)) if b.drag.is_some());
+    for label in ["Cut", "File", "Copy"] {
+        let (x, y) = r.find(Hit::BarRow(u16::try_from(at(&r, label)).unwrap_or_default())).expect("shown");
+        r.ev(Phase::Down, x, y);
+        r.ev(Phase::Move, x + 30.0, y);
+        let dragged = dragging(&r);
+        r.ev(Phase::Cancel, x + 30.0, y);
+        assert_eq!(dragged, label == "Copy", "{label}");
+        assert!(!dragging(&r));
+    }
+    assert_eq!(r.e.prefs().command_bar.as_ref(), Some(&kept));
+    let mut ins: Vec<Vec<String>> = vec![vec!["a".into()], vec!["b".into(), "c".into()]];
+    bar_settings::insert_button(&mut ins, "x", 1, 0);
+    bar_settings::insert_button(&mut ins, "y", 1, 9);
+    bar_settings::insert_button(&mut ins, "z", 7, 0);
+    assert_eq!(ins, [vec!["a"], vec!["x", "b", "c", "y", "z"]]);
 }
 
 #[test]

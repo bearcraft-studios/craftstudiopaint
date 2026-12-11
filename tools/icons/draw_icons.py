@@ -995,6 +995,47 @@ def copy_paste():
     return frame(3.5, 3.5, 13, 15) + [box(6, 6, 10.5, 12.5)] + sheet(12, 9, 21, 21, 2.5)
 
 
+def cut_icon():
+    # scissors: two finger rings at the foot, the blades crossing up to their points
+    return [ring((7.5, 17.5), 3.0), ring((16.5, 17.5), 3.0), cap((9.6, 15.4), (16.2, 3.5)), cap((14.4, 15.4), (7.8, 3.5))]
+
+
+def copy_icon():
+    # two pages, the front one's corner folded (Duplicate's carries a plus, this one none)
+    return line([(4, 7.5), (4, 21), (14.5, 21)]) + sheet(8, 3, 20, 17.5, 3.5)
+
+
+def paste_icon():
+    # a clipboard: its board, the clip at its top, two lines of what is on it
+    board = line([(8.6, 5), (5, 5), (5, 21), (19, 21), (19, 5), (15.4, 5)])
+    return board + [box(8.6, 2.8, 15.4, 7.4, 1.0), cap((8.5, 12), (15.5, 12)), cap((8.5, 16.5), (13.5, 16.5))]
+
+
+def select_all():
+    # a dashed square, its whole inside solid
+    return dashed_rect(3.5, 3.5, 20.5, 20.5) + [box(7.5, 7.5, 16.5, 16.5, 0.8)]
+
+
+def reselect():
+    # a dashed square and, at its lower right, an arrow turning round (the last selection back)
+    return dashed_rect(2.5, 2.5, 13, 13, 2) + arc_arrow((16.6, 16.6), 4.4, 250, 500, W, 2.8)
+
+
+def merge_visible():
+    # two pages' outlines joined by a bracket and an arrow into one solid page
+    pages = frame(3, 4, 9, 9) + frame(3, 14, 9, 19)
+    bracket = line([(9, 6.5), (11.5, 6.5), (11.5, 16.5), (9, 16.5)])
+    return pages + bracket + [cap((11.5, 11.5), (13.2, 11.5)), arrowhead((15.8, 11.5), (1, 0), 2.6), box(16.6, 6, 21.5, 17, 0.8)]
+
+
+def flatten():
+    # a stack of pages pressed into one: two outlines above, an arrow down, one solid page
+    top = line([(12, 2.5), (19, 5.8), (12, 9.1), (5, 5.8)], W, True)
+    under = line([(5, 9.3), (12, 12.6), (19, 9.3)])
+    page = poly([(12, 17.2), (19, 20.3), (12, 23.0 - 0.4), (5, 20.3)], 0.4)
+    return top + under + [arrowhead((12, 16.6), (0, 1), 2.6)] + [page]
+
+
 def scale_rotate():
     out = frame(5, 5, 19, 19)
     for x, y in ((5, 5), (19, 5), (5, 19), (19, 19), (12, 5), (12, 19), (5, 12), (19, 12)):
@@ -1368,6 +1409,9 @@ ICONS = [
     ('LockMark', lock_mark),
     # the tablet's fields' down arrow
     ('FieldChevronDown', field_chevron_down),
+    # commands Command Bar Settings puts on the bar
+    ('Cut', thin(cut_icon)), ('Copy', thin(copy_icon)), ('Paste', thin(paste_icon)), ('SelectAll', thin(select_all)),
+    ('Reselect', thin(reselect)), ('MergeVisible', thin(merge_visible)), ('Flatten', thin(flatten)),
 ]
 
 

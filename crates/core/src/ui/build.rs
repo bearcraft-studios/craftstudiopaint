@@ -315,7 +315,7 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 out.hit(ui.area, Hit::Block);
                 let r = d.rect_on(ui.area, ui.dialog_lift(), ui.work.app);
                 super::bar_settings::draw(&mut out, ui, e, r, b, th);
-                bar_picks(&mut out, ui, e, b.button, r, th);
+                bar_picks(&mut out, ui, e, b, r, th);
             }
             _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }
@@ -516,7 +516,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
                 separator: false,
             },
         ],
-        GROUP_MENU => group_menu(e),
+        GROUP_MENU => group_menu(ui, e),
         LAYER_MENU => layer_menu(ui, e),
         LOGO_MENU => menus::logo_items(),
         SUB_MENU => sub_view_menu(ui),
@@ -591,8 +591,9 @@ fn simple_items(lines: Vec<(&str, Option<Action>, bool)>) -> Vec<Item> {
 }
 
 /// The tool group palette's menu: what the app can do of the measured list, in its order and
-/// groups (a drawing sub tool's own lines greyed for the other tools).
-fn group_menu(e: &Editor) -> Vec<Item> {
+/// groups (a drawing sub tool's own lines greyed for the other tools); Select with checkbox last
+/// (measured: after Change Order, ticked while on).
+fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     let line = |label: &str, action: Action, enabled: bool| Item {
         label: label.to_owned(),
         keys: "",
@@ -612,7 +613,7 @@ fn group_menu(e: &Editor) -> Vec<Item> {
         separator: true,
     };
     let drawing = e.tools().op().is_none();
-    let can_delete = drawing && e.tools().group().is_some_and(|g| g.sub_tools.len() > 1);
+    let can_delete = ui.can_delete_sub_tools(e);
     vec![
         line("Duplicate tool...", Action::DuplicateSubTool, drawing),
         line("Tool Properties...", Action::ToolProperties, drawing),
@@ -625,6 +626,8 @@ fn group_menu(e: &Editor) -> Vec<Item> {
         sep(),
         line("Import tool...", Action::ImportSubTool, true),
         line("Export tool(s)...", Action::ExportSubTool, drawing),
+        sep(),
+        Item { checked: e.prefs().sub_tool_checks, ..line("Select with checkbox", Action::SubToolChecks, true) },
     ]
 }
 
@@ -1629,7 +1632,8 @@ const TABLET_FIRST: &[CommandButton] = &[
 ];
 
 /// The commands Command Bar Settings' Add puts on the bar besides the bar's own (those our icons draw
-/// so far), each with its key, its picture and its menu line's action.
+/// so far), each with its key, its picture and its menu line's action; any other menu line needs its
+/// own picture first (`tools/icons/draw_icons.py`, our style).
 const ADDABLE: &[CommandButton] = &[
     button("zoomIn", Icon::ZoomIn, Action::Cmd(Command::ZoomIn)),
     button("zoomOut", Icon::ZoomOut, Action::Cmd(Command::ZoomOut)),
@@ -1648,11 +1652,42 @@ const ADDABLE: &[CommandButton] = &[
     button("duplicateLayer", Icon::Duplicate, Action::Layer(LayerAction::Duplicate)),
     button("deleteLayer", Icon::Delete, Action::Layer(LayerAction::Delete)),
     button("mergeDown", Icon::MergeDown, Action::Layer(LayerAction::MergeDown)),
+    button("cut", Icon::Cut, Action::Cut),
+    button("copy", Icon::Copy, Action::Copy),
+    button("paste", Icon::Paste, Action::Paste),
+    button("clearOutside", Icon::DeleteOutside, Action::ClearOutside),
+    button("selectAll", Icon::SelectAll, Action::SelectAll),
+    button("reselect", Icon::Reselect, Action::Reselect),
+    button("fitNavigator", Icon::FitNavigator, Action::FitNavigator),
+    button("newVectorLayer", Icon::NewVector, Action::Layer(LayerAction::NewVector)),
+    button("newLayerFolder", Icon::NewFolder, Action::Layer(LayerAction::NewFolder)),
+    button("layerMask", Icon::Mask, Action::Layer(LayerAction::Mask)),
+    button("applyMask", Icon::ApplyMask, Action::Layer(LayerAction::ApplyMask)),
+    button("referenceLayer", Icon::Reference, Action::Layer(LayerAction::Reference)),
+    button("draftLayer", Icon::Draft, Action::Layer(LayerAction::Draft)),
+    button("clipBelow", Icon::Clip, Action::Layer(LayerAction::Clip)),
+    button("lockLayer", Icon::Lock, Action::Layer(LayerAction::Lock)),
+    button("lockAlpha", Icon::LockAlpha, Action::Layer(LayerAction::LockAlpha)),
+    button("transferDown", Icon::TransferDown, Action::Layer(LayerAction::TransferDown)),
+    button("mergeVisible", Icon::MergeVisible, Action::Layer(LayerAction::MergeVisible)),
+    button("flatten", Icon::Flatten, Action::Layer(LayerAction::Flatten)),
 ];
 
 /// Every button the bar can hold: its own, then the ones Add puts on it.
 fn every_button() -> impl Iterator<Item = &'static CommandButton> {
     TABLET_FIRST.iter().chain(COMMANDS.iter().flat_map(|g| g.iter())).chain(ADDABLE.iter())
+}
+
+/// Every button's key, the bar's own and the ones Add puts on it.
+#[cfg(test)]
+pub(crate) fn every_key() -> Vec<&'static str> {
+    every_button().map(|b| b.key).collect()
+}
+
+/// The keys of the buttons Add puts on the bar besides its own, with their pictures.
+#[cfg(test)]
+pub(crate) fn addable() -> Vec<(&'static str, Icon)> {
+    ADDABLE.iter().map(|b| (b.key, b.icon)).collect()
 }
 
 /// The key of the button that runs `action` (a menu line's), for Command Bar Settings' Add.
@@ -1846,11 +1881,45 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     out.unclip();
 }
 
-/// While Command Bar Settings shows (in `dialog`), the bar's buttons shown choose themselves for its
-/// Delete and Add Separator, the one `chosen` framed in the chosen colour (ours); the presses stop at
-/// the dialog's top.
-fn bar_picks(out: &mut Out, ui: &Ui, e: &Editor, chosen: Option<(u8, u8)>, dialog: R, th: &Theme) {
+/// Where a command dragged from Command Bar Settings' tree lands when let go at (`x`, `y`): over the
+/// bar, outside the dialog (`dialog`), before the button whose middle the pointer is left of (else
+/// after the last one shown); its group, its place in it and the x of the line marking it.
+pub(crate) fn bar_drop_at(ui: &Ui, e: &Editor, dialog: R, x: f32, y: f32) -> Option<(usize, usize, f32)> {
     let bar = ui.layout_frame().command_bar;
+    if bar.h <= 0.0 || !bar.contains(x, y) || dialog.contains(x, y) {
+        return None;
+    }
+    let l = command_layout(ui, e.prefs().command_bar.as_deref(), bar);
+    if let Some(&(g, i, r)) = l.buttons.iter().find(|(_, _, r)| x < r.x + r.w / 2.0) {
+        return Some((g, i, r.x));
+    }
+    match l.buttons.last() {
+        Some(&(g, i, r)) => Some((g, i + 1, r.right())),
+        None => Some((0, 0, bar.x)),
+    }
+}
+
+/// The colour of the line marking where a dragged command lands on the bar (ours: the sub tool
+/// list's drop line's red).
+const BAR_DROP_LINE: u32 = 0xDC5A5F;
+
+/// While Command Bar Settings shows (in `dialog`), the bar's buttons shown choose themselves for its
+/// Delete and Add Separator, the one chosen framed in the chosen colour (ours); the presses stop at
+/// the dialog's top. A line dragged from its tree follows the pointer, a red line on the bar where
+/// it will land (ours).
+fn bar_picks(out: &mut Out, ui: &Ui, e: &Editor, d: &super::bar_settings::BarSettings, dialog: R, th: &Theme) {
+    let chosen = d.button;
+    let bar = ui.layout_frame().command_bar;
+    if let Some(drag) = &d.drag {
+        let (x, y) = drag.at;
+        if let Some((_, _, lx)) = bar_drop_at(ui, e, dialog, x, y) {
+            out.rect(R::new(lx - 1.0, bar.y + 2.0, 2.0, bar.h - 4.0), BAR_DROP_LINE);
+        }
+        let w = text_width(&drag.label, layout::TEXT) + 12.0;
+        let ghost = R::new(x - w / 2.0, y - 12.0, w, 24.0);
+        out.rect_a(ghost, 0xC000_0000 | th.chosen, 2.0);
+        out.text(ghost, drag.label.clone(), layout::TEXT, th.text, Align::Centre);
+    }
     if bar.h <= 0.0 {
         return;
     }

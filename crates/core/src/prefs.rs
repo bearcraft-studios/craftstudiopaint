@@ -139,6 +139,8 @@ pub struct Prefs {
     /// The command bar as changed in Command Bar Settings: its groups of buttons, each button by its
     /// key, left to right (none: the bar as made).
     pub command_bar: Option<Vec<Vec<String>>>,
+    /// The tool group palette's "Select with checkbox": each sub tool's row shows a checkbox.
+    pub sub_tool_checks: bool,
 }
 
 impl Default for Prefs {
@@ -162,6 +164,7 @@ impl Default for Prefs {
             copy_naming: CopyNaming::Copy,
             ask_delete_layer: true,
             command_bar: None,
+            sub_tool_checks: false,
         }
     }
 }
@@ -254,6 +257,7 @@ impl Prefs {
             "copyNaming": copy_naming_index(self.copy_naming),
             "askDeleteLayer": self.ask_delete_layer,
             "commandBar": self.command_bar,
+            "subToolChecks": self.sub_tool_checks,
         })
     }
 
@@ -320,6 +324,9 @@ impl Prefs {
             };
             p.command_bar = groups.iter().map(keys).collect();
         }
+        if let Some(on) = m.get("subToolChecks").and_then(Value::as_bool) {
+            p.sub_tool_checks = on;
+        }
         p
     }
 }
@@ -327,6 +334,15 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_with_checkbox_is_kept_off_at_first_and_read_back_leniently() {
+        assert!(!Prefs::default().sub_tool_checks);
+        let on = Prefs { sub_tool_checks: true, ..Prefs::default() };
+        assert_eq!(Prefs::from_json(&on.to_json()), on);
+        assert!(!Prefs::from_json(&json!({ "subToolChecks": "yes" })).sub_tool_checks);
+        assert!(Prefs::from_json(&json!({ "subToolChecks": true })).sub_tool_checks);
+    }
 
     #[test]
     fn the_command_bar_layout_is_kept_and_read_back_leniently() {
@@ -384,6 +400,7 @@ mod tests {
             display_dpi: Some(198.2),
             ask_delete_layer: false,
             command_bar: Some(vec![vec!["undo".into(), "redo".into()]]),
+            sub_tool_checks: true,
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };
