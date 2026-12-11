@@ -11655,3 +11655,161 @@ fn the_intermediate_grids_and_tile_sizes_stand_on_whole_pixels_as_measured() {
     let second = shapes.iter().any(|s| matches!(s, Shape::Rect { x, w, colour, .. } if colour & 0xFF_FFFF == 0xF5E6E6 && (x - t1.x).abs() < 1e-3 && (w * 1.5 - 27.0).abs() < 0.01));
     assert!(second, "the second tile from its own line");
 }
+
+#[test]
+fn the_approximate_colour_palette_stands_and_takes_colours_as_measured() {
+    // measured at 150 % (round 94) on the 313 x 312 px palette with #CC8080 in use: the V bar 165 x 15 px
+    // 50 in and 26 down, its knob 10 px with its middle at 40 % (client 177-186); the S bar 15 x 133 px 18
+    // in and 58 down, its knob 220-229 (box: 106 under the grey's top); an 11 x 11 grid from 57 in and 65
+    // down, tiles 22 x 20 px, the closing lines at client x 364 and 334 px under the grey's top
+    let mut r = desktop_at_150();
+    let window = |r: &Rig, label: &str| {
+        menus::items(8, &r.e, LayoutKind::Desktop, true, &build::file_info(&r.ui))
+            .into_iter()
+            .find(|i| i.label == label)
+            .unwrap_or_else(|| panic!("{label}"))
+    };
+    let line = window(&r, "Approximate Color(F)");
+    assert!(line.enabled && !line.checked && r.ui.work.find(Palette::ApproximateColour).is_none());
+    r.e.set_colour(Rgba::from_rgb_hex(0xCC8080));
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::ApproximateColour));
+    assert!(window(&r, "Approximate Color(F)").checked);
+    let f = r.ui.layout_frame();
+    let (side, c, b, _) = r.ui.work.find(Palette::ApproximateColour).expect("shown");
+    let col = r.ui.work.column(side, c).cloned().expect("its column");
+    let booth = col.booths.get(b as usize).cloned().expect("its booth");
+    assert_eq!(
+        (booth.tabs.clone(), booth.front),
+        (vec![Palette::ColourSet, Palette::ColourHistory, Palette::ApproximateColour], 2),
+        "after the others, in front"
+    );
+    let m = r.ui.work.metrics();
+    let area = layout::booths(&col, f.left[c as usize].0, &m)[b as usize].0;
+    let (_, pal) = area.split_top(m.tab_row - layout::TAB_BAND);
+    let px = |v: f32| (v * 1.5 * 100.0).round() / 100.0;
+    assert_eq!((px(pal.x), px(pal.w), px(pal.h)), (66.0, 313.0, 312.0));
+    let at = |t: R| (px(t.x - pal.x), px(t.y - pal.y), px(t.w), px(t.h));
+    assert_eq!(at(r.rect(Hit::Slider(SliderId::ApproxV))), (50.0, 26.0, 165.0, 15.0));
+    assert_eq!(at(r.rect(Hit::Slider(SliderId::ApproxS))), (18.0, 58.0, 15.0, 133.0));
+    // the grid: 121 tiles 22 x 20 px apart from 57, 65, the last one a pixel short of the closing line
+    r.frame();
+    assert_eq!(r.ui.hits.iter().filter(|(_, h)| matches!(h, Hit::ApproxCell(_))).count(), 121);
+    let (t0, t1, below, last) = (
+        r.rect(Hit::ApproxCell(0)),
+        r.rect(Hit::ApproxCell(1)),
+        r.rect(Hit::ApproxCell(11)),
+        r.rect(Hit::ApproxCell(120)),
+    );
+    assert_eq!((px(t0.x - pal.x), px(t0.y - pal.y), px(t1.x - t0.x), px(below.y - t0.y)), (57.0, 65.0, 22.0, 20.0));
+    assert_eq!((px(last.right()) - 1.0, px(last.bottom() - pal.y) - 1.0), (364.0, 284.0));
+    let shapes = r.frame().shapes;
+    let whole = |x: f32, y: f32| whole_pixel(&shapes, x, y);
+    let top = px(pal.y);
+    // the knobs' white frames and the bars' rims, the ramp's ends; the middle tile the colour in use,
+    // framed red; the closing lines
+    assert_eq!(
+        [whole(177.0, top + 30.0), whole(186.0, top + 30.0), whole(116.0, top + 30.0), whole(116.0, top + 26.0)],
+        [Some(0xFFFFFF), Some(0xFFFFFF), Some(0x979797), Some(0x979797)]
+    );
+    assert!(![whole(176.0, top + 30.0), whole(187.0, top + 30.0)].contains(&Some(0xFFFFFF)), "the knob 10 px");
+    assert_eq!([whole(117.0, top + 33.0), whole(279.0, top + 33.0)], [Some(0x646464), Some(0xDBDBDB)]);
+    assert_eq!([whole(90.0, top + 106.0), whole(90.0, top + 115.0)], [Some(0xFFFFFF), Some(0xFFFFFF)]);
+    let mid = r.rect(Hit::ApproxCell(60));
+    assert_eq!(whole(px(mid.x) + 11.0, px(mid.y) + 10.0), Some(0xCC8080));
+    assert_eq!(whole(px(mid.x), px(mid.y) + 10.0), Some(0xFF0000), "the middle framed as chosen");
+    assert_eq!([whole(364.0, top + 100.0), whole(200.0, top + 284.0)], [Some(0x606060), Some(0x606060)]);
+    assert!(shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "V  40 %")));
+    // "S  40 %" written up a character every 9 px from 268 px under the grey's top (the measured ink:
+    // S 375-381, 4 348-354, 0 339-345, % 320-327 with the grey's top at 114), from the bar's left
+    let ups: Vec<(&str, f32, f32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::TextUp { x, y, w, h, text, .. } if pal.contains(*x + *w / 2.0, *y + *h / 2.0) => {
+                Some((text.as_str(), px(*x + *w / 2.0 - pal.x), px(*y + *h / 2.0 - pal.y)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ups, [("S", 22.5, 263.5), ("4", 22.5, 236.5), ("0", 22.5, 227.5), ("%", 22.5, 209.5)]);
+    // under the pointer: a 2 px frame and the tile's numbers at the foot
+    r.ui.hover = Some(Hit::ApproxCell(13));
+    let shapes = r.frame().shapes;
+    let t13 = r.rect(Hit::ApproxCell(13));
+    assert_eq!(
+        [whole_pixel(&shapes, px(t13.x), px(t13.y) + 10.0), whole_pixel(&shapes, px(t13.x) + 1.0, px(t13.y) + 10.0)],
+        [Some(0x5E677B), Some(0x5E677B)]
+    );
+    let words: Vec<&str> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { text, x, y, .. } if *y > pal.bottom() - 20.0 && *y < pal.bottom() && pal.contains(*x, *y) => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(words, ["176", "136", "136"]);
+    r.ui.hover = None;
+    // a tile pressed takes its colour and the frame, the grid staying as it was
+    assert!(r.click_at((t13.x + t13.w / 2.0) * 1.5, (t13.y + t13.h / 2.0) * 1.5));
+    assert_eq!(r.e.colour().clamped().rgb_hex(), 0xB08888);
+    let shapes = r.frame().shapes;
+    assert_eq!(whole_pixel(&shapes, px(mid.x) + 11.0, px(mid.y) + 10.0), Some(0xCC8080), "the grid as it was");
+    assert_eq!(whole_pixel(&shapes, px(t13.x), px(t13.y) + 10.0), Some(0xFF0000), "the frame moved");
+    assert_eq!(whole_pixel(&shapes, px(mid.x), px(mid.y) + 10.0), Some(0x606060));
+    // another colour in use: the grid made from it
+    r.e.set_colour(Rgba::from_rgb_hex(0x336699));
+    let shapes = r.frame().shapes;
+    assert_eq!(whole_pixel(&shapes, px(mid.x) + 11.0, px(mid.y) + 10.0), Some(0x336699));
+    // the V bar pressed at three quarters spreads it 75 %
+    let v = r.rect(Hit::Slider(SliderId::ApproxV));
+    assert!(r.click_at((v.x + v.w * 0.75) * 1.5, (v.y + v.h / 2.0) * 1.5));
+    assert!((r.e.colours().approx.v_range - 0.75).abs() < 1e-9);
+    let s = r.rect(Hit::Slider(SliderId::ApproxS));
+    assert!(r.click_at((s.x + s.w / 2.0) * 1.5, (s.y + s.h * 0.1) * 1.5));
+    assert!((r.e.colours().approx.s_range - 0.1).abs() < 1e-6);
+    assert!(r.frame().shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "V  75 %")));
+    // its menu as measured, from its tab row's mark
+    let items = build::menu_items(&r.ui, &r.e, super::APPROX_MENU);
+    let labels: Vec<&str> = items.iter().map(|i| if i.separator { "|" } else { i.label.as_str() }).collect();
+    assert_eq!(
+        labels,
+        [
+            "10-by-10 grid(L)",
+            "20-by-20 grid(M)",
+            "30-by-30 grid(S)",
+            "|",
+            "Small tiles (7 pt)(Q)",
+            "Medium tiles (10 pt)(W)",
+            "Large tiles (15 pt)",
+            "|",
+            "Show grid",
+            "|",
+            "Show Color Set palette",
+            "Show Color History palette",
+            "Show Color Mixing palette",
+            "|",
+            "Hide Approximate Color palette(F)",
+            "Show Intermediate Color palette"
+        ]
+    );
+    let ticked: Vec<&str> = items.iter().filter(|i| i.checked).map(|i| i.label.as_str()).collect();
+    assert_eq!(ticked, ["10-by-10 grid(L)", "Show grid"]);
+    assert!(r.ui.hits.iter().any(|(_, h)| *h == Hit::MenuTitle(super::APPROX_MENU)));
+    r.ui.act(&mut r.e, &mut r.t, Action::ApproxGrid(crate::colours::BlendGrid::Divided(20)));
+    r.frame();
+    assert_eq!(r.ui.blend_cells, (10, 10));
+    assert_eq!(r.ui.approx_cells, (21, 21));
+    // the Intermediate palette's menu shows it; shown after it, it comes in after it
+    let blend = build::menu_items(&r.ui, &r.e, super::BLEND_MENU);
+    assert!(blend.iter().any(|i| i.label == "Show Approximate Color palette(F)" && i.enabled));
+    r.ui.act(&mut r.e, &mut r.t, Action::HidePalette(Palette::ApproximateColour));
+    r.ui.act(&mut r.e, &mut r.t, Action::ShowPalette(Palette::IntermediateColour));
+    r.ui.act(&mut r.e, &mut r.t, Action::ShowPalette(Palette::ApproximateColour));
+    let (side, c, b, _) = r.ui.work.find(Palette::ApproximateColour).expect("shown");
+    let tabs = r.ui.work.column(side, c).and_then(|col| col.booths.get(b as usize)).map(|b| b.tabs.clone());
+    assert_eq!(
+        tabs,
+        Some(vec![Palette::ColourSet, Palette::ColourHistory, Palette::IntermediateColour, Palette::ApproximateColour])
+    );
+}

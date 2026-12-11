@@ -1,8 +1,8 @@
 //! The colour sets and the colour history: the Color Set palette's sets of tiles (one chosen,
 //! colours added in front of the chosen tile, replaced or deleted; sets made, copied, deleted,
 //! renamed and ordered in the edit dialog) and the Color History palette's recent drawing colours,
-//! newest first, and the Intermediate Color palette's four corners and grid. All are kept between
-//! launches.
+//! newest first, the Intermediate Color palette's four corners and grid, and the Approximate Color
+//! palette's grid and spreads. All are kept between launches.
 
 use craftstudiopaint_engine::colour::Rgba;
 
@@ -175,6 +175,20 @@ impl BlendGrid {
         }
     }
 
+    /// The Approximate Color palette's tiles across and down in `w` x `h`: a division one more each
+    /// way, so one is the middle (measured: 11 x 11 under 10-by-10); tiles of a size as many as fit,
+    /// one fewer when that is even (ours: not measured).
+    pub fn odd_cells(self, w: f32, h: f32, pt: f32) -> (usize, usize) {
+        match self {
+            BlendGrid::Divided(n) => (usize::from(n.max(1)) + 1, usize::from(n.max(1)) + 1),
+            BlendGrid::Tiles(_) => {
+                let (c, r) = self.cells(w, h, pt);
+                let odd = |n: usize| if n.is_multiple_of(2) { n.saturating_sub(1).max(1) } else { n };
+                (odd(c), odd(r))
+            }
+        }
+    }
+
     /// How far apart `n` tiles stand along a room `len` long, and how far in the first starts, on
     /// whole device pixels (`density` of them a unit; `pt` the length of a point): a division's the
     /// room's share in whole pixels, a tile size's its points rounded to pixels, the tiles centred in
@@ -252,7 +266,102 @@ pub fn blend_tiles(corners: [u32; 4], rows: usize, cols: usize) -> Vec<u32> {
     out
 }
 
-/// The sets, the one shown, its chosen tile, the history, and the Intermediate Color palette.
+/// How far the Approximate Color palette's grid spreads value and saturation at first: its sliders'
+/// measured 40 %, which the 121 measured tiles pin between 0.39966 and 0.39968 of the whole (a hair
+/// under 0.4; exactly 0.4 leaves one tile a level dark).
+pub const APPROX_RANGE: f64 = 0.39967;
+
+/// The Approximate Color palette: its grid (the Intermediate palette's choices), whether its lines
+/// show, how far it spreads value across and saturation down (0 to 1), the colour it was last made
+/// from, the colour last taken from it and that tile (its row and column).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Approx {
+    pub grid: BlendGrid,
+    pub lines: bool,
+    pub v_range: f64,
+    pub s_range: f64,
+    pub base: u32,
+    pub taken: Option<u32>,
+    pub chosen: Option<(usize, usize)>,
+}
+
+impl Default for Approx {
+    fn default() -> Approx {
+        // measured: 10-by-10 and Show grid ticked at first, both sliders at 40 %
+        Approx {
+            grid: BlendGrid::Divided(10),
+            lines: true,
+            v_range: APPROX_RANGE,
+            s_range: APPROX_RANGE,
+            base: 0,
+            taken: None,
+            chosen: None,
+        }
+    }
+}
+
+impl Approx {
+    /// The colour the grid is made from and its framed tile, `current` (`0xRRGGBB`) in use: the grid
+    /// follows the colour in use with its middle framed, except while that colour is the one last
+    /// taken from it (measured: a tile pressed moves the frame and leaves the grid as it was).
+    pub fn view(&self, current: u32, rows: usize, cols: usize) -> (u32, Option<(usize, usize)>) {
+        let current = current & 0xFF_FFFF;
+        if self.taken == Some(current) { (self.base, self.chosen) } else { (current, Some((rows / 2, cols / 2))) }
+    }
+}
+
+/// The Approximate Color palette's tiles, `rows` x `cols` row by row from the top left, around `base`
+/// (`0xRRGGBB`, the middle tile): its hue kept, the value stepping `v_range / cols` a tile across
+/// (darker to the left) and the saturation `s_range / rows` a tile down (less at the top), each clamped
+/// to 0-1 (ours: past the ends not measured); worked out in doubles, each channel's 16 bits cut to 8 by
+/// dropping the low byte (measured to the level on all 121 tiles of a 10-by-10 grid).
+pub fn approx_tiles(base: u32, rows: usize, cols: usize, v_range: f64, s_range: f64) -> Vec<u32> {
+    let (rows, cols) = (rows.max(1), cols.max(1));
+    let [r, g, b] = [16, 8, 0].map(|s| f64::from((base >> s) & 0xFF) / 255.0);
+    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+    let c = hi - lo;
+    let hue = if c <= 0.0 {
+        0.0
+    } else if hi <= r {
+        ((g - b) / c).rem_euclid(6.0)
+    } else if hi <= g {
+        (b - r) / c + 2.0
+    } else {
+        (r - g) / c + 4.0
+    };
+    let sat = if hi > 0.0 { c / hi } else { 0.0 };
+    let level = |x: f64| ((x.clamp(0.0, 1.0) * 65535.0) as u32) >> 8;
+    let (mid_row, mid_col) = ((rows / 2) as f64, (cols / 2) as f64);
+    let mut out = Vec::with_capacity(rows * cols);
+    for i in 0..rows {
+        let s = (sat + (i as f64 - mid_row) * s_range / rows as f64).clamp(0.0, 1.0);
+        for j in 0..cols {
+            let v = (hi + (j as f64 - mid_col) * v_range / cols as f64).clamp(0.0, 1.0);
+            let [r, g, b] = hsv_rgb(hue, s, v);
+            out.push((level(r) << 16) | (level(g) << 8) | level(b));
+        }
+    }
+    out
+}
+
+/// A colour from its hue (0-6, a sixth of the circle a unit), saturation and value (0-1).
+fn hsv_rgb(h: f64, s: f64, v: f64) -> [f64; 3] {
+    let sector = h.rem_euclid(6.0);
+    let i = sector.floor();
+    let f = sector - i;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    match i as u8 {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
+/// The sets, the one shown, its chosen tile, the history, and the Intermediate and Approximate Color
+/// palettes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Colours {
     pub sets: Vec<ColourSet>,
@@ -261,6 +370,7 @@ pub struct Colours {
     /// Newest first, `0xRRGGBB` each.
     pub history: Vec<u32>,
     pub blend: Blend,
+    pub approx: Approx,
 }
 
 impl Default for Colours {
@@ -272,6 +382,7 @@ impl Default for Colours {
             chosen: None,
             history: Vec::new(),
             blend: Blend::default(),
+            approx: Approx::default(),
         }
     }
 }
@@ -687,5 +798,52 @@ mod tests {
         assert!(c.history_to_set("Recent"));
         assert_eq!(c.set().map(|s| s.colours.len()), Some(MAX_HISTORY));
         assert!(c.clear_history() && c.history.is_empty());
+    }
+
+    #[test]
+    fn the_approximate_grid_matches_the_measured_tiles_to_the_level() {
+        // measured at 150 % (round 94): the 11 x 11 tiles around #CC8080 with both sliders at 40 %
+        const MEASURED: [u32; 121] = [
+            0x9E8080, 0xA78787, 0xB08F8F, 0xBA9696, 0xC39E9E, 0xCCA5A5, 0xD6ADAD, 0xDFB4B4, 0xE8BCBC, 0xF2C3C3,
+            0xFBCBCB, 0x9E7A7A, 0xA78181, 0xB08888, 0xBA8F8F, 0xC39797, 0xCC9E9E, 0xD6A5A5, 0xDFACAC, 0xE8B3B3,
+            0xF2BBBB, 0xFBC2C2, 0x9E7474, 0xA77B7B, 0xB08282, 0xBA8989, 0xC38F8F, 0xCC9696, 0xD69D9D, 0xDFA4A4,
+            0xE8ABAB, 0xF2B2B2, 0xFBB9B9, 0x9E6E6E, 0xA77575, 0xB07B7B, 0xBA8282, 0xC38888, 0xCC8F8F, 0xD69595,
+            0xDF9C9C, 0xE8A2A2, 0xF2A9A9, 0xFBAFAF, 0x9E6969, 0xA76F6F, 0xB07575, 0xBA7B7B, 0xC38181, 0xCC8787,
+            0xD68E8E, 0xDF9494, 0xE89A9A, 0xF2A0A0, 0xFBA6A6, 0x9E6363, 0xA76969, 0xB06E6E, 0xBA7474, 0xC37A7A,
+            0xCC8080, 0xD68686, 0xDF8C8C, 0xE89292, 0xF29797, 0xFB9D9D, 0x9E5D5D, 0xA76363, 0xB06868, 0xBA6E6E,
+            0xC37373, 0xCC7979, 0xD67E7E, 0xDF8484, 0xE88989, 0xF28F8F, 0xFB9494, 0x9E5757, 0xA75C5C, 0xB06262,
+            0xBA6767, 0xC36C6C, 0xCC7171, 0xD67676, 0xDF7B7B, 0xE88181, 0xF28686, 0xFB8B8B, 0x9E5252, 0xA75656,
+            0xB05B5B, 0xBA6060, 0xC36565, 0xCC6A6A, 0xD66E6E, 0xDF7373, 0xE87878, 0xF27D7D, 0xFB8282, 0x9E4C4C,
+            0xA75050, 0xB05555, 0xBA5959, 0xC35E5E, 0xCC6262, 0xD66767, 0xDF6B6B, 0xE87070, 0xF27474, 0xFB7979,
+            0x9E4646, 0xA74A4A, 0xB04E4E, 0xBA5353, 0xC35757, 0xCC5B5B, 0xD65F5F, 0xDF6363, 0xE86767, 0xF26B6B,
+            0xFB7070,
+        ];
+        let tiles = approx_tiles(0xCC8080, 11, 11, APPROX_RANGE, APPROX_RANGE);
+        let off: Vec<(usize, u32, u32)> = tiles
+            .iter()
+            .zip(MEASURED)
+            .enumerate()
+            .filter(|(_, (a, b))| **a != *b)
+            .map(|(k, (a, b))| (k, *a, b))
+            .collect();
+        assert!(off.is_empty(), "{} of 121 tiles off: {off:06X?}", off.len());
+        assert_eq!(tiles.get(60), Some(&0xCC8080), "the middle is the colour it was made from");
+        // a 16-bit channel's low byte dropped, not rounded: V 0.8 + 5 x 0.4/11 gives red 251 (rounding: 250)
+        assert_eq!(tiles.get(10).map(|t| t >> 16), Some(0xFB));
+        // past the ends clamped, a grey keeps no hue
+        let grey = approx_tiles(0xFFFFFF, 3, 3, 1.0, 1.0);
+        assert_eq!(grey.get(2).map(|t| t >> 16), Some(0xFF));
+        assert!(approx_tiles(0x808080, 11, 11, 0.4, 0.4).iter().all(|t| t >> 16 >= (t >> 8) & 0xFF));
+        // the grid follows the colour in use, except while that is the colour last taken from it
+        let mut a = Approx::default();
+        assert_eq!((a.grid, a.lines, a.v_range, a.s_range), (BlendGrid::Divided(10), true, APPROX_RANGE, APPROX_RANGE));
+        assert_eq!(a.view(0xCC8080, 11, 11), (0xCC8080, Some((5, 5))));
+        (a.base, a.taken, a.chosen) = (0xCC8080, Some(0xB08888), Some((1, 2)));
+        assert_eq!(a.view(0xB08888, 11, 11), (0xCC8080, Some((1, 2))));
+        assert_eq!(a.view(0x123456, 11, 11), (0x123456, Some((5, 5))));
+        // one tile more each way than the division, so one is the middle; tile sizes made odd
+        assert_eq!(BlendGrid::Divided(10).odd_cells(160.0, 140.0, 1.0 / 1.5), (11, 11));
+        assert_eq!(BlendGrid::Divided(20).odd_cells(160.0, 140.0, 1.0 / 1.5), (21, 21));
+        assert_eq!(BlendGrid::Tiles(10).odd_cells(160.0, 140.0, 1.0 / 1.5), (23, 21));
     }
 }

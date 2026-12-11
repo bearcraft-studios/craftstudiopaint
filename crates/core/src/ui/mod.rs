@@ -331,6 +331,8 @@ pub(crate) const HISTORY_MENU: u8 = 106;
 pub(crate) const COLOUR_SET_MENU: u8 = 107;
 /// The Intermediate Color palette's menu.
 pub(crate) const BLEND_MENU: u8 = 112;
+/// The Approximate Color palette's menu.
+pub(crate) const APPROX_MENU: u8 = 113;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 /// The tablet app's logo menu, at the menu bar's left.
@@ -449,6 +451,8 @@ pub struct Ui {
     pub(crate) thumbs: layout::ThumbSize,
     /// The Intermediate Color palette's grid as last drawn: its rows and columns.
     pub(crate) blend_cells: (usize, usize),
+    /// The Approximate Color palette's grid as last drawn: its rows and columns.
+    pub(crate) approx_cells: (usize, usize),
     /// The window draws its own title bar and frame (the desktop on Windows), and is maximised.
     pub(crate) own_title_bar: bool,
     pub(crate) window_maximised: bool,
@@ -643,6 +647,7 @@ impl Ui {
             wheel_hls: false,
             thumbs: layout::ThumbSize::Small,
             blend_cells: (10, 10),
+            approx_cells: (11, 11),
             own_title_bar: false,
             window_maximised: false,
             title_press: f64::NEG_INFINITY,
@@ -1628,6 +1633,7 @@ impl Ui {
                             | Hit::HistorySwatch(_)
                             | Hit::BlendCell(_)
                             | Hit::BlendCorner(_)
+                            | Hit::ApproxCell(_)
                             | Hit::ColourRing
                             | Hit::ColourSquare
                             | Hit::TextHandle(_)
@@ -2424,6 +2430,24 @@ impl Ui {
                     self.set_colour(e, Rgba::from_rgb_hex(c));
                 }
             }
+            // measured: a tile of the Approximate Color palette takes its colour and is framed, the
+            // grid staying as it was
+            Hit::ApproxCell(i) => {
+                let (rows, cols) = self.approx_cells;
+                let k = usize::from(i);
+                let a = e.colours().approx.clone();
+                let (base, _) = a.view(e.colour().clamped().rgb_hex(), rows, cols);
+                let tiles = crate::colours::approx_tiles(base, rows, cols, a.v_range, a.s_range);
+                if let Some(c) = tiles.get(k).copied() {
+                    e.edit_colours(|cs, _| {
+                        cs.approx.base = base;
+                        cs.approx.taken = Some(c);
+                        cs.approx.chosen = Some((k / cols.max(1), k % cols.max(1)));
+                        true
+                    });
+                    self.set_colour(e, Rgba::from_rgb_hex(c));
+                }
+            }
             Hit::BlendCorner(k) => {
                 e.edit_colours(|c, main| match c.blend.corners.get_mut(usize::from(k)) {
                     Some(corner) => {
@@ -2709,6 +2733,19 @@ impl Ui {
             Action::BlendLines => {
                 e.edit_colours(|c, _| {
                     c.blend.lines = !c.blend.lines;
+                    true
+                });
+            }
+            Action::ApproxGrid(g) => {
+                e.edit_colours(|c, _| {
+                    let was = c.approx.grid;
+                    c.approx.grid = g;
+                    was != g
+                });
+            }
+            Action::ApproxLines => {
+                e.edit_colours(|c, _| {
+                    c.approx.lines = !c.approx.lines;
                     true
                 });
             }
@@ -4836,6 +4873,17 @@ impl Ui {
             // 1 to 100
             SliderId::SimpleOpacity => e.set_opacity(((tx * 100.0).round() / 100.0).max(0.01)),
             SliderId::Opacity => e.set_opacity(((1.0 - ty) * 100.0).round() / 100.0),
+            // the Approximate Color palette's spreads, 0 to 100 % along their bars in whole percents
+            // (ours: the measured bars' 40 % only)
+            SliderId::ApproxV | SliderId::ApproxS => {
+                let t = (f64::from(if s == SliderId::ApproxV { tx } else { ty }) * 100.0).round() / 100.0;
+                e.edit_colours(|c, _| {
+                    let range = if s == SliderId::ApproxV { &mut c.approx.v_range } else { &mut c.approx.s_range };
+                    let was = *range;
+                    *range = t;
+                    (was - t).abs() > 1e-9
+                });
+            }
             SliderId::GradientBar => {
                 // the hit is the bar widened by its inset each side, the wedges and a margin under it
                 self.bar_y = if self.bar_grab.is_none() { r.y + ty * r.h } else { self.bar_y + dy };

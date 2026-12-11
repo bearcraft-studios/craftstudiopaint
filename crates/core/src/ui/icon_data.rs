@@ -215,11 +215,12 @@ pub enum Icon {
     GaussianBlur,
     LevelCorrection,
     TabIntermediate,
+    TabApproximate,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 206] = [
+    pub const ALL: [Icon; 207] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -426,6 +427,7 @@ impl Icon {
         Icon::GaussianBlur,
         Icon::LevelCorrection,
         Icon::TabIntermediate,
+        Icon::TabApproximate,
     ];
 }
 
@@ -3040,6 +3042,46 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[6.000, 9.200, 6.000, 14.800] },
             Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[18.000, 9.200, 18.000, 14.800] },
             Prim { kind: Kind::Cap, cut: false, r: 0.700, v: &[9.200, 18.000, 14.800, 18.000] },
+        ],
+        Icon::TabApproximate => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 3.500, 7.900, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[7.900, 3.500, 7.900, 7.900] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[7.900, 7.900, 3.500, 7.900] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 7.900, 3.500, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[9.800, 3.500, 14.200, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[14.200, 3.500, 14.200, 7.900] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[14.200, 7.900, 9.800, 7.900] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[9.800, 7.900, 9.800, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[16.100, 3.500, 20.500, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[20.500, 3.500, 20.500, 7.900] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[20.500, 7.900, 16.100, 7.900] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[16.100, 7.900, 16.100, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 9.800, 7.900, 9.800] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[7.900, 9.800, 7.900, 14.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[7.900, 14.200, 3.500, 14.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 14.200, 3.500, 9.800] },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.500,
+                v: &[10.000, 10.000, 14.000, 10.000, 14.000, 14.000, 10.000, 14.000],
+            },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[16.100, 9.800, 20.500, 9.800] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[20.500, 9.800, 20.500, 14.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[20.500, 14.200, 16.100, 14.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[16.100, 14.200, 16.100, 9.800] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 16.100, 7.900, 16.100] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[7.900, 16.100, 7.900, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[7.900, 20.500, 3.500, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[3.500, 20.500, 3.500, 16.100] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[9.800, 16.100, 14.200, 16.100] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[14.200, 16.100, 14.200, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[14.200, 20.500, 9.800, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[9.800, 20.500, 9.800, 16.100] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[16.100, 16.100, 20.500, 16.100] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[20.500, 16.100, 20.500, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[20.500, 20.500, 16.100, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.600, v: &[16.100, 20.500, 16.100, 16.100] },
         ],
     }
 }

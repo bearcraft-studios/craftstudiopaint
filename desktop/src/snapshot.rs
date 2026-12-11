@@ -169,6 +169,12 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             }
             return;
         }
+        // the Approximate Color palette shown from the Window menu around #CC8080 (as measured)
+        "approximate" => {
+            session.with_editor(|e| e.set_colour(craftstudiopaint_core::engine::colour::Rgba::from_rgb_hex(0xCC8080)));
+            act(Action::TogglePalette(Palette::ApproximateColour));
+            return;
+        }
         // the Tool palette hidden from the Window menu
         "hide-tool" => {
             act(Action::TogglePalette(Palette::Tool));

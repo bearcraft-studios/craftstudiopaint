@@ -576,6 +576,18 @@ def tab_intermediate():
     return out
 
 
+def tab_approximate():
+    # a colour among its neighbours: a three-by-three grid of small squares, the middle one filled
+    out = []
+    for y in (3.5, 9.8, 16.1):
+        for x in (3.5, 9.8, 16.1):
+            if (x, y) == (9.8, 9.8):
+                out.append(box(x - 0.3, y - 0.3, x + 4.7, y + 4.7, 0.5))
+            else:
+                out += frame(x, y, x + 4.4, y + 4.4, 0.6)
+    return out
+
+
 def tab_colour_history():
     return [ring((12, 12), 8, W), cap((12, 12), (12, 7)), cap((12, 12), (15.5, 14))]
 
@@ -1551,6 +1563,8 @@ ICONS = [
     ('GaussianBlur', thin(gaussian_blur)), ('LevelCorrection', thin(level_correction)),
     # the Intermediate Color palette's tab
     ('TabIntermediate', tab_intermediate),
+    # the Approximate Color palette's tab
+    ('TabApproximate', tab_approximate),
 ]
 
 

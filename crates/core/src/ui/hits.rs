@@ -73,6 +73,9 @@ pub enum Action {
     BlendGrid(crate::colours::BlendGrid),
     /// The Intermediate Color palette's menu's Show grid.
     BlendLines,
+    /// The Approximate Color palette's menu: how its grid is divided, and its Show grid.
+    ApproxGrid(crate::colours::BlendGrid),
+    ApproxLines,
     /// The layer palette's menu's Thumbnail size.
     ThumbSize(super::layout::ThumbSize),
     /// The text list's Backspace: the character before the caret (or the selection) goes.
@@ -412,6 +415,9 @@ pub enum SliderId {
     Dyn(u32, crate::detail::DynNumber),
     /// A starting and ending target's minimum.
     TargetMin(u32),
+    /// The Approximate Color palette's value spread (across) and saturation spread (down).
+    ApproxV,
+    ApproxS,
 }
 
 /// A list that scrolls.
@@ -706,6 +712,8 @@ pub enum Hit {
     BlendCell(u16),
     /// A corner of the Intermediate Color palette: top left, top right, bottom left, bottom right.
     BlendCorner(u8),
+    /// A tile of the Approximate Color palette's grid (row by row from its top left).
+    ApproxCell(u16),
     /// A set's row in the Edit color sets dialog.
     ColourSetRow(u8),
     /// A row of Command Bar Settings' tree, by its place among the rows shown.

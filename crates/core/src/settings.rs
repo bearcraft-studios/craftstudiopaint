@@ -228,11 +228,19 @@ pub(crate) fn apply_workspace(w: &mut Workspace, v: &Value) {
                     .map(|t| t.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             };
             // the same booths: each holding the same palettes (kept before palettes could be hidden,
-            // the ones it shows at first)
+            // the ones it shows at first; a palette hidden at first that came after the kept list
+            // doesn't count)
             let same = booths.is_some_and(|b| {
                 b.len() == c.booths.len()
                     && b.iter().zip(&c.booths).all(|(bv, booth)| match names(bv, "all") {
-                        Some(all) => all == booth.all.iter().map(|p: &Palette| p.name()).collect::<Vec<_>>(),
+                        Some(all) => {
+                            all == booth
+                                .all
+                                .iter()
+                                .filter(|p| booth.tabs.contains(*p) || all.iter().any(|a| a == p.name()))
+                                .map(|p: &Palette| p.name())
+                                .collect::<Vec<_>>()
+                        }
                         None => {
                             names(bv, "tabs").unwrap_or_default()
                                 == booth.tabs.iter().map(|p: &Palette| p.name()).collect::<Vec<_>>()
@@ -756,7 +764,30 @@ fn colours_json(c: &crate::colours::Colours) -> Value {
             "grid": c.blend.grid.key(),
             "lines": c.blend.lines,
         },
+        "approximate": {
+            "grid": c.approx.grid.key(),
+            "lines": c.approx.lines,
+            "v": c.approx.v_range,
+            "s": c.approx.s_range,
+        },
     })
+}
+
+/// The Approximate Color palette as kept (each part that is there and readable, else as at first; the
+/// colour it was made from follows the colour in use and isn't kept).
+fn approx_of(v: Option<&Value>) -> crate::colours::Approx {
+    let mut a = crate::colours::Approx::default();
+    let Some(v) = v else { return a };
+    if let Some(g) = v.get("grid").and_then(Value::as_str).and_then(crate::colours::BlendGrid::from_key) {
+        a.grid = g;
+    }
+    if let Some(l) = v.get("lines").and_then(Value::as_bool) {
+        a.lines = l;
+    }
+    let range = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0));
+    a.v_range = range("v").unwrap_or(a.v_range);
+    a.s_range = range("s").unwrap_or(a.s_range);
+    a
 }
 
 /// The Intermediate Color palette as kept (each part that is there and readable, else as at first).
@@ -820,7 +851,14 @@ fn colours_of(v: &Value) -> Option<crate::colours::Colours> {
     }
     let current = v.get("current").and_then(Value::as_u64).map_or(0, |c| c as usize).min(sets.len() - 1);
     let history = tiles(v.get("history"), crate::colours::MAX_HISTORY);
-    Some(crate::colours::Colours { sets, current, chosen: None, history, blend: blend_of(v.get("intermediate")) })
+    Some(crate::colours::Colours {
+        sets,
+        current,
+        chosen: None,
+        history,
+        blend: blend_of(v.get("intermediate")),
+        approx: approx_of(v.get("approximate")),
+    })
 }
 
 /// Puts kept settings `v` back (each that is there and readable).
@@ -1164,6 +1202,12 @@ mod tests {
             });
             ui.act(e, t, Action::TogglePalette(Palette::IntermediateColour));
             ui.act(e, t, Action::HidePalette(Palette::ColourHistory));
+            ui.act(e, t, Action::ApproxGrid(crate::colours::BlendGrid::Divided(20)));
+            ui.act(e, t, Action::ApproxLines);
+            e.edit_colours(|c, _| {
+                c.approx.v_range = 0.62;
+                true
+            });
         });
         s.keep_settings();
         let back = Session::new();
@@ -1180,6 +1224,36 @@ mod tests {
             let booth = ui.workspace().column(crate::ui::Side::Left, 1).and_then(|c| c.booths.get(2)).cloned().unwrap();
             assert_eq!(booth.tabs, vec![Palette::ColourSet, Palette::IntermediateColour]);
             assert_eq!(booth.palette(), Some(Palette::IntermediateColour));
+            let a = &e.colours().approx;
+            assert_eq!(
+                (a.grid, a.lines, a.v_range, a.s_range),
+                (crate::colours::BlendGrid::Divided(20), false, 0.62, 0.39967)
+            );
+        });
+        // kept before the Approximate Color palette came in as the colour set booth's: the booth still
+        // takes its kept palettes back
+        fn drop_name(v: &mut Value, name: &str) {
+            match v {
+                Value::Array(a) => {
+                    a.retain(|x| x.as_str() != Some(name));
+                    a.iter_mut().for_each(|x| drop_name(x, name));
+                }
+                Value::Object(o) => o.values_mut().for_each(|x| drop_name(x, name)),
+                _ => {}
+            }
+        }
+        let file = dir.join(FILE);
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        drop_name(&mut v, "Approximate Color");
+        std::fs::write(&file, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+        assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains("Approximate Color"));
+        let old = Session::new();
+        old.set_touch_screen(false);
+        old.set_settings_folder(dir.to_string_lossy().into_owned());
+        old.with_ui(|ui, _, _| {
+            use crate::ui::Palette;
+            let booth = ui.workspace().column(crate::ui::Side::Left, 1).and_then(|c| c.booths.get(2)).cloned().unwrap();
+            assert_eq!(booth.tabs, vec![Palette::ColourSet, Palette::IntermediateColour]);
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -191,6 +191,7 @@ pub fn tab_icon(p: Palette) -> Icon {
         Palette::LayerProperty => Icon::TabLayerProperty,
         Palette::History => Icon::TabHistory,
         Palette::IntermediateColour => Icon::TabIntermediate,
+        Palette::ApproximateColour => Icon::TabApproximate,
     }
 }
 
@@ -224,6 +225,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, t: &Touches, p: Palette, r: 
         Palette::LayerProperty => layer_property(out, ui, e, r, th),
         Palette::History => history(out, ui, e, r, th),
         Palette::IntermediateColour => intermediate_colour(out, ui, e, r, th),
+        Palette::ApproximateColour => approximate_colour(out, ui, e, r, th),
     }
     let _ = t;
     out.unclip();
@@ -2261,30 +2263,7 @@ fn intermediate_colour(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme)
         R::new(pal.x + side, pal.bottom() - bottom - ch, cw, ch),
         R::new(pal.right() - side - cw, pal.bottom() - bottom - ch, cw, ch),
     ];
-    // a line one device pixel (measured: every line one pixel, none blurred)
-    let one = 1.0 / d;
-    if grid.w > 0.0 && grid.h > 0.0 {
-        out.rect(grid, BLEND_LINE);
-    }
-    for (k, colour) in tiles.iter().enumerate() {
-        let (i, j) = (k / cols, k % cols);
-        let (x0, y0) = (grid.x + pw * j as f32, grid.y + ph * i as f32);
-        let (x1, y1) = (x0 + pw, y0 + ph);
-        // each tile inside its line at its left and top (without the grid's lines, only the frame's),
-        // the last column and row also inside the grid's closing line
-        let (left, up) =
-            if b.lines { (one, one) } else { (if j == 0 { one } else { 0.0 }, if i == 0 { one } else { 0.0 }) };
-        let right = if j + 1 == cols { x1 - one } else { x1 };
-        let foot = if i + 1 == rows { y1 - one } else { y1 };
-        out.rect(R::new(x0 + left, y0 + up, (right - x0 - left).max(0.0), (foot - y0 - up).max(0.0)), *colour);
-        let cell = R::new(x0, y0, right - x0, foot - y0);
-        if b.chosen == Some((i, j)) {
-            out.outline(cell, 0xFF0000, px, 0.0);
-            out.outline(cell.inset(px), 0xFFFFFF, px, 0.0);
-            out.outline(cell.inset(2.0 * px), 0x7F7F7F, px, 0.0);
-        }
-        out.hit(R::new(x0, y0, x1 - x0, y1 - y0), Hit::BlendCell(k.min(u16::MAX as usize) as u16));
-    }
+    tile_grid(out, grid, (pw, ph), cols, &tiles, b.lines, 1.0 / d, b.chosen, None, Hit::BlendCell);
     for (k, (tile, colour)) in corners.iter().zip(b.corners).enumerate() {
         out.rect(*tile, BLEND_LINE);
         out.rect(tile.inset(px), colour);
@@ -2298,6 +2277,163 @@ fn intermediate_colour(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme)
     let foot = R::new(r.x, r.bottom() - COLOUR_FOOT, r.w, COLOUR_FOOT);
     rgb_readout_from(out, foot, 7.0 * px, under, th);
 }
+
+/// A grid of colour tiles from `grid`'s corner, `pw` x `ph` apart, `cols` to a row (the Intermediate
+/// and Approximate palettes', measured at 150 %): the grid's frame in a 1 px `#606060` line (`one` a
+/// device pixel), with Show grid a line at each tile's left and top too, the last column and row
+/// inside the closing line (without, the tiles touch inside the frame); the `chosen` tile framed 1 px
+/// red, white and grey from its line in, the `hover`ed one 2 px `#5E677B` (the Approximate palette's,
+/// measured); each tile's press `hit(k)`.
+fn tile_grid(
+    out: &mut Out,
+    grid: R,
+    (pw, ph): (f32, f32),
+    cols: usize,
+    tiles: &[u32],
+    lines: bool,
+    one: f32,
+    chosen: Option<(usize, usize)>,
+    hover: Option<usize>,
+    hit: fn(u16) -> Hit,
+) {
+    let px = 1.0 / 1.5;
+    let cols = cols.max(1);
+    let rows = tiles.len().div_ceil(cols);
+    if grid.w > 0.0 && grid.h > 0.0 {
+        out.rect(grid, BLEND_LINE);
+    }
+    for (k, colour) in tiles.iter().enumerate() {
+        let (i, j) = (k / cols, k % cols);
+        let (x0, y0) = (grid.x + pw * j as f32, grid.y + ph * i as f32);
+        let (x1, y1) = (x0 + pw, y0 + ph);
+        // each tile inside its line at its left and top (without the grid's lines, only the frame's),
+        // the last column and row also inside the grid's closing line
+        let (left, up) =
+            if lines { (one, one) } else { (if j == 0 { one } else { 0.0 }, if i == 0 { one } else { 0.0 }) };
+        let right = if j + 1 == cols { x1 - one } else { x1 };
+        let foot = if i + 1 == rows { y1 - one } else { y1 };
+        out.rect(R::new(x0 + left, y0 + up, (right - x0 - left).max(0.0), (foot - y0 - up).max(0.0)), *colour);
+        let cell = R::new(x0, y0, right - x0, foot - y0);
+        if chosen == Some((i, j)) {
+            out.outline(cell, 0xFF0000, px, 0.0);
+            out.outline(cell.inset(px), 0xFFFFFF, px, 0.0);
+            out.outline(cell.inset(2.0 * px), 0x7F7F7F, px, 0.0);
+        }
+        if hover == Some(k) {
+            out.outline(cell, APPROX_HOVER, 2.0 * px, 0.0);
+        }
+        out.hit(R::new(x0, y0, x1 - x0, y1 - y0), hit(k.min(u16::MAX as usize) as u16));
+    }
+}
+
+/// The Approximate Color palette (measured at 150 %, px from the palette's left and from where its grey
+/// begins in the band under the tabs, the colour in use `#CC8080`). Across the top the V slider: a 165
+/// x 15 px bar 50 px in and 26 down, a 1 px `#979797` frame round a ramp from `#646464` at the left to
+/// `#DBDBDB` at the right, its knob a 10 x 15 px frame 2 px of white with its middle at the spread's
+/// share of the bar, "V  40 %" (two spaces) from 226 px in beside it. Down the left the S slider: a 15 x
+/// 133 px bar 18 px in and 58 down, framed and ramped the same way from its top, its knob 15 x 10 px,
+/// "S  40 %" written up under it a character to every 9 px (a fixed pitch, spaces too), the first
+/// beginning 77 px below the bar, its ink from the bar's left. The grid from 57 px in and 65 down
+/// (ours: its room to 14 px short of the right and 27 over the foot, 242 x 220 px on the measured
+/// palette, shared as the Intermediate grid's), one tile more each way than the division so one is
+/// the middle (11 x 11 tiles 22 x 20 px under 10-by-10), with that grid's lines; the middle the colour the grid was made from,
+/// framed as chosen until a tile is taken. Under the pointer a tile gets a 2 px `#5E677B` frame from
+/// its line in and its numbers show at the foot as the Intermediate palette's. A tile pressed takes
+/// its colour, the grid staying as it was.
+fn approximate_colour(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
+    let px = 1.0 / 1.5;
+    out.rect(r, th.bar);
+    let band = super::build::tab_band(ui);
+    let pal = R::new(r.x, r.y - band, r.w, r.h + band);
+    let a = e.colours().approx.clone();
+    let d = if ui.density > 0.0 { ui.density } else { 1.0 };
+    let one = 1.0 / d;
+    let whole = |v: f32| (v * d).round() / d;
+    let at = |[x, y, w, h]: [f32; 4]| R::new(pal.x + x * px, pal.y + y * px, w * px, h * px);
+    let (vbar, sbar) = (at(APPROX_V_BAR), at(APPROX_S_BAR));
+    for (bar, across, spread, id) in
+        [(vbar, true, a.v_range, SliderId::ApproxV), (sbar, false, a.s_range, SliderId::ApproxS)]
+    {
+        out.rect(bar, APPROX_BAR_RIM);
+        // the ramp a device pixel a step
+        let inner = bar.inset(one);
+        let steps = ((if across { inner.w } else { inner.h }) * d).round().max(1.0) as usize;
+        for k in 0..steps {
+            let t = if steps > 1 { k as f32 / (steps - 1) as f32 } else { 0.0 };
+            let lo = (APPROX_RAMP.0 & 0xFF) as f32;
+            let hi = (APPROX_RAMP.1 & 0xFF) as f32;
+            let level = (lo + (hi - lo) * t).round() as u32;
+            let grey = (level << 16) | (level << 8) | level;
+            let step = if across {
+                R::new(inner.x + k as f32 * one, inner.y, one, inner.h)
+            } else {
+                R::new(inner.x, inner.y + k as f32 * one, inner.w, one)
+            };
+            out.rect(step, grey);
+        }
+        let t = spread.clamp(0.0, 1.0) as f32;
+        let knob = if across {
+            R::new(whole(bar.x + t * bar.w) - 5.0 * px, bar.y, 10.0 * px, bar.h)
+        } else {
+            R::new(bar.x, whole(bar.y + t * bar.h) - 5.0 * px, bar.w, 10.0 * px)
+        };
+        out.outline(knob, 0xFFFFFF, 2.0 * px, 0.0);
+        out.hit(bar, Hit::Slider(id));
+    }
+    let percent = |v: f64| format!("{:.0} %", (v * 100.0).round());
+    out.text(
+        R::new(pal.x + APPROX_V_WORDS * px, vbar.y, (pal.right() - pal.x - APPROX_V_WORDS * px).max(0.0), vbar.h),
+        format!("V  {}", percent(a.v_range)),
+        TEXT,
+        th.text,
+        Align::Left,
+    );
+    // each character centred in its own step up from the start (a box three steps long so none is cut)
+    let start = sbar.bottom() + APPROX_S_WORDS * px;
+    let pitch = APPROX_S_PITCH * px;
+    for (k, c) in format!("S  {}", percent(a.s_range)).chars().enumerate() {
+        if c != ' ' {
+            let mid = start - (k as f32 + 0.5) * pitch;
+            let cell = R::new(sbar.x - APPROX_S_IN * px, mid - 1.5 * pitch, sbar.w, 3.0 * pitch);
+            out.text_up(cell, c.to_string(), TEXT, th.text);
+        }
+    }
+    // the grid
+    let [gl, gt, gr, gb] = APPROX_GRID.map(|v| v * px);
+    let room = R::new(pal.x + gl, pal.y + gt, (pal.w - gl - gr).max(0.0), (pal.h - gt - gb).max(0.0));
+    let pt = if ui.work.app { 4.0 / 3.0 } else { 1.0 / d };
+    let (cols, rows) = a.grid.odd_cells(room.w, room.h, pt);
+    ui.approx_cells = (rows, cols);
+    let (base, chosen) = a.view(e.colour().clamped().rgb_hex(), rows, cols);
+    let tiles = crate::colours::approx_tiles(base, rows, cols, a.v_range, a.s_range);
+    let ((pw, ox), (ph, oy)) = (a.grid.spacing(room.w, cols, pt, d), a.grid.spacing(room.h, rows, pt, d));
+    let grid = R::new(room.x + ox, room.y + oy, pw * cols as f32, ph * rows as f32);
+    let hover = match ui.hover {
+        Some(Hit::ApproxCell(k)) => Some(usize::from(k)),
+        _ => None,
+    };
+    tile_grid(out, grid, (pw, ph), cols, &tiles, a.lines, one, chosen, hover, Hit::ApproxCell);
+    let under = hover.and_then(|k| tiles.get(k).copied());
+    let foot = R::new(r.x, r.bottom() - COLOUR_FOOT, r.w, COLOUR_FOOT);
+    rgb_readout_from(out, foot, 7.0 * px, under, th);
+}
+
+/// The Approximate Color palette's sliders' bars (measured at 150 %, px from the palette's left and
+/// its grey's top: in, down, across, tall), their frame and the ramp's ends, where the V words begin,
+/// how far under the S bar its words begin (the first character's foot), their pitch and how far left
+/// of the bar their box stands (ours: the ink then from the bar's left as measured), the grid's room
+/// (in from the left, under the top, short of the right, over the foot; the last two ours), and the
+/// hovered tile's frame.
+const APPROX_V_BAR: [f32; 4] = [50.0, 26.0, 165.0, 15.0];
+const APPROX_S_BAR: [f32; 4] = [18.0, 58.0, 15.0, 133.0];
+const APPROX_BAR_RIM: u32 = 0x979797;
+const APPROX_RAMP: (u32, u32) = (0x646464, 0xDBDBDB);
+const APPROX_V_WORDS: f32 = 226.0;
+const APPROX_S_WORDS: f32 = 77.0;
+const APPROX_S_PITCH: f32 = 9.0;
+const APPROX_S_IN: f32 = 3.0;
+const APPROX_GRID: [f32; 4] = [57.0, 65.0, 14.0, 27.0];
+const APPROX_HOVER: u32 = 0x5E677B;
 
 /// The Intermediate Color palette's corner tiles (measured at 150 %, px): in from the palette's sides,
 /// under its top, over its foot; and the least they are across and down with their line.

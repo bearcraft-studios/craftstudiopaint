@@ -325,6 +325,8 @@ pub enum Palette {
     History,
     /// A grid of colours mixed between four corner colours.
     IntermediateColour,
+    /// A grid of colours around the colour in use, its value across and its saturation down.
+    ApproximateColour,
 }
 
 impl Palette {
@@ -332,6 +334,7 @@ impl Palette {
     pub fn name(self) -> &'static str {
         match self {
             Palette::IntermediateColour => "Intermediate Color",
+            Palette::ApproximateColour => "Approximate Color",
             Palette::Tool => "Tool",
             Palette::ToolGroup => "Tool Group",
             Palette::ToolSettings => "Tool Settings",
@@ -466,10 +469,11 @@ fn tool_group_column(width: f32) -> Column {
         vec![
             Booth::new(&[Palette::ToolGroup, Palette::ToolSettings, Palette::BrushSize], None),
             Booth::new(&[Palette::ColourWheel, Palette::ColourSlider], Some(COLOUR_BOOTH)),
-            // measured: Intermediate Color shown from the Window menu comes in as this booth's third tab
+            // measured: Intermediate Color and Approximate Color shown from the Window menu come in as
+            // this booth's tabs after the others
             Booth::holding(
                 &[Palette::ColourSet, Palette::ColourHistory],
-                &[Palette::IntermediateColour],
+                &[Palette::IntermediateColour, Palette::ApproximateColour],
                 Some(COLOUR_BOOTH),
             ),
         ],

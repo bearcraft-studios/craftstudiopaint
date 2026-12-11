@@ -877,7 +877,7 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 show("Color Slider", Palette::ColourSlider),
                 show("Color Set", Palette::ColourSet),
                 show("Intermediate Color(Z)", Palette::IntermediateColour),
-                off("Approximate Color(F)", ""),
+                show("Approximate Color(F)", Palette::ApproximateColour),
                 show("Color History(Q)", Palette::ColourHistory),
                 off("Color Mixing", ""),
                 sep(),
