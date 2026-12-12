@@ -300,12 +300,12 @@ mod tests {
         // a blur keeps the band's edges as opaque as they were
         assert!(e.apply_change(&Change::Filter(Filter::Gaussian { strength: 20.0 })));
         assert_eq!((px(&e, 7, 5)[3], px(&e, 8, 5)[3], px(&e, 23, 5)[3], px(&e, 24, 5)[3]), (0, 128, 128, 0));
-        // a distortion's pixel left clear turns white at the opacity it had
+        // a distortion's pixel left clear turns white at the opacity it had: (8, 0) lies 34480
+        // steps out, past the lens's reach of 1.5 × 21845 (where (8, 1), at 32767, reads itself)
         use craftstudiopaint_engine::distort::Distortion;
         let lens = Distortion::FishEye { distortion: 100.0, area: Default::default() };
         assert!(e.apply_change(&Change::Filter(Filter::Distort(lens))));
-        let p = px(&e, 8, 1);
-        assert!(p[3] > 0 && p == [p[3]; 4], "{p:?}");
+        assert_eq!(px(&e, 8, 0), [128; 4]);
     }
 
     #[test]
