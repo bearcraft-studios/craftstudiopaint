@@ -11373,6 +11373,58 @@ fn the_layer_palettes_thumbnail_sizes_change_its_rows_and_thumbnails_as_measured
     }
 }
 
+#[test]
+fn largest_thumbnails_follow_the_canvass_shape_rounded_up_to_whole_pixels() {
+    // measured at 150 % (round 94, a 1200 x 800 picture opened, against round 91's 1600 x 1200 startup
+    // canvas): Largest's box with its 2 px rim 130 x 87 px (126 x 83 of picture: 86.67 rounded up),
+    // against 130 x 98 (97.5 up); the row's fill 97 px against 108, the lines 98 and 109 px apart; the
+    // first line's ink 3 px higher
+    let rows = |size: (u32, u32)| {
+        let mut r = Rig::new(LayoutKind::Desktop);
+        r.e = Editor::new(Document::new(size.0, size.1, 72));
+        r.ui.set_window(&mut r.e, 2560.5, 1497.0, 1.5, [0.0; 4]);
+        r.ui.act(&mut r.e, &mut r.t, Action::ThumbSize(layout::ThumbSize::Largest));
+        let shapes = r.frame().shapes;
+        let layer = r.ui.hits.iter().find(|(_, h)| matches!(h, Hit::LayerRow(_))).map(|h| h.0).expect("a layer row");
+        let paper = r.ui.hits.iter().find(|(_, h)| *h == Hit::PaperRow).map(|h| h.0).expect("the paper's row");
+        let rim = shapes
+            .iter()
+            .find_map(|s| match *s {
+                Shape::Rect { x, y, w, h, colour, .. }
+                    if colour & 0xFF_FFFF == 0x222222 && (w * 1.5 - 130.0).abs() < 0.01 && y >= layer.y =>
+                {
+                    Some(R::new(x, y, w, h))
+                }
+                _ => None,
+            })
+            .expect("Largest's rim");
+        let summary = shapes
+            .iter()
+            .find_map(|s| match s {
+                Shape::Text { text, y, .. } if text.contains("% Normal") => Some(*y),
+                _ => None,
+            })
+            .expect("the first line");
+        (layer, (paper.y - layer.y) * 1.5, rim, (summary - layer.y) * 1.5)
+    };
+    let (row, pitch, rim, first) = rows((1200, 800));
+    assert!((rim.h * 1.5 - 87.0).abs() < 0.01, "a {} px tall box", rim.h * 1.5);
+    assert!(((rim.y - row.y) * 1.5 - 5.0).abs() < 0.01, "{} px down", (rim.y - row.y) * 1.5);
+    assert!((row.h * 1.5 - 97.0).abs() < 0.01, "a {} px fill", row.h * 1.5);
+    assert!((pitch - 98.0).abs() < 0.01, "rows {pitch} px apart");
+    let (_, wide, startup, first_startup) = rows((1600, 1200));
+    assert!((startup.h * 1.5 - 98.0).abs() < 0.01, "the startup canvas's {} px", startup.h * 1.5);
+    assert!((wide - 109.0).abs() < 0.01, "the startup canvas's rows {wide} px apart");
+    assert!((first_startup - first - 3.0).abs() < 0.5, "the first line {} px higher", first_startup - first);
+    // the rule's edges (not measured): an exact share stays exact, an upright canvas stops at a square
+    // box, a very wide one keeps its row as tall as Small's
+    assert_eq!(layout::largest_box_px((1300, 1000)), 100.0);
+    assert_eq!(layout::largest_box_px((1301, 1000)), 100.0);
+    assert_eq!(layout::largest_box_px((1200, 2000)), 130.0);
+    assert_eq!(layout::largest_box_px((10000, 100)), 40.0);
+    assert_eq!(layout::ThumbSize::Largest.taller_px((1200, 800)), 47.0);
+}
+
 /// The desktop at the reference's client (2560 x 1492 px at 150 %), and the colour its frame paints at
 /// pixel (x, y).
 fn desktop_at_150() -> Rig {

@@ -3259,7 +3259,7 @@ fn layer_palette(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     };
     // measured at 150 %: the list straight under the rows above (no line), its first row 1 px down,
     // rows 49 px with a 2 px line under each, the 12 px scroll track always shown
-    let cols = RowCols::of(ui);
+    let cols = RowCols::of(ui, e.document().size());
     let l = super::layout::DEVICE_LINE;
     // the tablet app's (measured, 2.5 px a unit): a second device pixel of the splitter's colour down
     // the palette's left, the list after it; the list's track a device pixel in from its top, right
@@ -3324,7 +3324,7 @@ fn layer_list(
     // measured: while Convert to lines and tones is open, the result's empty row over the
     // source layer, the source unlit
     let pending = lines_tones_open(ui);
-    let cols = RowCols::of(ui);
+    let cols = RowCols::of(ui, doc.size());
     let l = super::layout::DEVICE_LINE;
     let track_view =
         if cols.tablet { R::new(view.x, view.y + l, view.w - l, (view.h - 2.0 * l).max(0.0)) } else { view };
@@ -3332,11 +3332,7 @@ fn layer_list(
     out.rect(track, th.scroll_track);
     // the tablet app's rows follow the canvas's shape (measured)
     let shape = cols.tablet.then(|| tablet_thumb(doc.size()));
-    let row_h = if cols.tablet {
-        tablet_row_pitch(doc.size())
-    } else {
-        ui.work.metrics().layer_row + cols.thumbs.taller_px() / 1.5
-    };
+    let row_h = if cols.tablet { tablet_row_pitch(doc.size()) } else { ui.work.metrics().layer_row + cols.taller() };
     // the rows and the paper's (none without paper: measured)
     let n = p.rows.len() + usize::from(doc.paper.present) + usize::from(pending);
     out.clip(view);
@@ -3424,7 +3420,7 @@ fn layer_list(
             match frame.and_then(|l| l.mask.as_ref()) {
                 // a frame folder (measured): its mark on white, the link and the frames' mask
                 Some(m) => {
-                    let tile = layer_thumb(x, rr, shape, cols.thumbs);
+                    let tile = layer_thumb(x, rr, shape, cols);
                     out.rect(tile, 0xFFFFFF);
                     out.icon(tile, Icon::FramePanels, 18.0, 0x404040);
                     let mt = R::new(tile.right() + 8.0, tile.y, tile.w, tile.h);
@@ -3438,13 +3434,13 @@ fn layer_list(
                     out.hit(mt, Hit::LayerThumb(row.id, true));
                     x += mt.right() - tile.right();
                 }
-                None => out.icon(layer_thumb(x, rr, shape, cols.thumbs), Icon::Folder, 20.0, th.icon),
+                None => out.icon(layer_thumb(x, rr, shape, cols), Icon::Folder, 20.0, th.icon),
             }
         } else {
-            let thumb = layer_thumb(x, rr, shape, cols.thumbs);
+            let thumb = layer_thumb(x, rr, shape, cols);
             // the tablet's thumbnail is wider and further in than the desktop's: the marks after it
             // move on with it
-            let grow = thumb.right() - layer_thumb(x, rr, None, ThumbSize::Small).right();
+            let grow = thumb.right() - layer_thumb(x, rr, None, DESKTOP_COLS).right();
             let layer = doc.layer(row.id);
             let masked = layer.and_then(|l| l.mask.as_ref());
             if let Some(m) = masked {
@@ -3652,7 +3648,7 @@ fn layer_list(
             R::new(target.x + (cols.target - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
         out.outline(tick, th.tick_box, 4.0 / 3.0, 0.0);
     }
-    let thumb = layer_thumb(rr.x + cols.body() + 4.0, rr, shape, cols.thumbs);
+    let thumb = layer_thumb(rr.x + cols.body() + 4.0, rr, shape, cols);
     out.rect(thumb, LAYER_THUMB_RIM);
     out.rect(thumb.inset(cols.rim), doc.paper.colour.rgb_hex());
     // chosen, framed as a chosen layer's (measured on the tablet)
@@ -4088,6 +4084,8 @@ pub(crate) struct RowCols {
     pub tablet: bool,
     /// The desktop's thumbnails' size (the layer palette's menu; the tablet app's follow the canvas).
     pub thumbs: ThumbSize,
+    /// The canvas's size in pixels (Largest's thumbnails follow its shape).
+    pub canvas: (u32, u32),
 }
 
 const DESKTOP_COLS: RowCols = RowCols {
@@ -4099,6 +4097,7 @@ const DESKTOP_COLS: RowCols = RowCols {
     eye_icon: 16.0,
     tablet: false,
     thumbs: ThumbSize::Small,
+    canvas: STARTUP_CANVAS,
 };
 pub(crate) const TABLET_COLS: RowCols = RowCols {
     eye: 59.0 / 2.5,
@@ -4109,11 +4108,16 @@ pub(crate) const TABLET_COLS: RowCols = RowCols {
     eye_icon: 14.0,
     tablet: true,
     thumbs: ThumbSize::Small,
+    canvas: STARTUP_CANVAS,
 };
 
+/// The canvas the app starts with (its size in pixels).
+const STARTUP_CANVAS: (u32, u32) = (super::dialog::DEFAULT_CANVAS.0, super::dialog::DEFAULT_CANVAS.1);
+
 impl RowCols {
-    pub(crate) fn of(ui: &Ui) -> RowCols {
-        if ui.work.app { TABLET_COLS } else { RowCols { thumbs: ui.thumbs, ..DESKTOP_COLS } }
+    /// The rows' columns for the interface `ui` over a `canvas` of that size.
+    pub(crate) fn of(ui: &Ui, canvas: (u32, u32)) -> RowCols {
+        if ui.work.app { TABLET_COLS } else { RowCols { thumbs: ui.thumbs, canvas, ..DESKTOP_COLS } }
     }
 
     /// Where the row's own part begins.
@@ -4121,10 +4125,20 @@ impl RowCols {
         self.eye + self.line + self.target + self.line
     }
 
+    /// The desktop's thumbnail box (with its rim) and how far down it stands, in px at 150 %.
+    fn thumb_box_px(self) -> (f32, f32, f32) {
+        self.thumbs.box_px(self.canvas)
+    }
+
+    /// How much taller the desktop's rows are than Small's, in units.
+    fn taller(self) -> f32 {
+        self.thumbs.taller_px(self.canvas) / 1.5
+    }
+
     /// Where a row's text starts from `x`, the thumbnail's start (measured: 14 px after the thumbnail's
     /// rim at every size).
     fn text_from(self, x: f32) -> f32 {
-        x + 34.7 + (self.thumbs.box_px().0 - 34.0) / 1.5
+        x + 34.7 + (self.thumb_box_px().0 - 34.0) / 1.5
     }
 }
 
@@ -4250,7 +4264,7 @@ fn pending_row(out: &mut Out, rr: R, indent: f32, cols: RowCols, shape: Option<(
     out.outline(boxed(rr.x + (cols.eye - cols.target) / 2.0), th.tick_box, 4.0 / 3.0, 0.0);
     out.icon(R::new(rr.x + cols.eye + cols.line, rr.y, cols.target, rr.h), Icon::PenEdit, 15.0, th.icon);
     let x = body.x + 4.0 + indent;
-    let thumb = layer_thumb(x, rr, shape, cols.thumbs);
+    let thumb = layer_thumb(x, rr, shape, cols);
     out.rect(thumb, LAYER_THUMB_RIM);
     out.checker(thumb.inset(cols.rim), 4.0, th.checker_a, th.checker_b);
     let tx = if cols.tablet { thumb.right() + TABLET_TEXT_AFTER } else { cols.text_from(x) };
@@ -4282,7 +4296,7 @@ fn text_lines(rr: R, cols: RowCols) -> [(f32, f32); 2] {
     if cols.thumbs == ThumbSize::None {
         return [(rr.y, 15.0), (rr.y + 6.0, 16.0)];
     }
-    let gained = cols.thumbs.taller_px() / 1.5;
+    let gained = cols.taller();
     [(rr.y + 2.0 + gained / 4.0, 15.0), (rr.y + 16.0 + (gained - 1.0 / 1.5).max(0.0), 16.0)]
 }
 
@@ -4296,16 +4310,17 @@ fn layer_row_lines(out: &mut Out, rr: R, cols: RowCols, th: &Theme) {
 /// A radio list's lines apart (measured 31 px at 150 %).
 const RADIO_PITCH: f32 = 31.0 / 1.5;
 
-/// A layer row's thumbnail box from its left `x` at the thumbnails' `size` (measured: Small's 34 × 26 px
-/// at 150 % with its rim, 12 px under the row's top, 3 px in; the others' in [`ThumbSize::box_px`]).
-/// The tablet app's: the canvas's shape (`shape`, its picture's size) in its rim, centred in the row.
-fn layer_thumb(x: f32, rr: R, shape: Option<(f32, f32)>, size: ThumbSize) -> R {
+/// A layer row's thumbnail box from its left `x` at the thumbnails' size in `cols` (measured: Small's
+/// 34 × 26 px at 150 % with its rim, 12 px under the row's top, 3 px in; the others' in
+/// [`ThumbSize::box_px`], Largest's down the canvas's shape). The tablet app's: the canvas's shape
+/// (`shape`, its picture's size) in its rim, centred in the row.
+fn layer_thumb(x: f32, rr: R, shape: Option<(f32, f32)>, cols: RowCols) -> R {
     if let Some((w, h)) = shape {
         let (w, h) = (w + 2.0 * TABLET_COLS.rim, h + 2.0 * TABLET_COLS.rim);
         // centred in the row on whole pixels (measured: 14 px down a 77 px row, 13 down a 76)
         return R::new(x + TABLET_THUMB_IN, rr.y + on_device_pixels((rr.h - h) / 2.0), w, h);
     }
-    let (w, h, down) = size.box_px();
+    let (w, h, down) = cols.thumb_box_px();
     R::new(x + 2.67, rr.y + down / 1.5, w / 1.5, h / 1.5)
 }
 

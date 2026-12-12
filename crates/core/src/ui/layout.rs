@@ -771,31 +771,52 @@ impl ThumbSize {
         ThumbSize::ALL.into_iter().find(|t| t.name() == name)
     }
 
-    /// The thumbnail's box with its rim, across and down, and how far under its row's top it stands
-    /// (measured at 150 %, px: 27 x 27 7 down for None's white box with its 1 px rim; 26 x 26, 34 x 26
-    /// and 50 x 34 for Smallest, Small and Medium, 12, 12 and 8 down; 66 x 44 and 130 x 98 for Large and
-    /// Largest, 5 down; each centred in its row).
-    pub fn box_px(self) -> (f32, f32, f32) {
+    /// The thumbnail's box with its rim, across and down, and how far under its row's top it stands,
+    /// with a `canvas` of that size (measured at 150 %, px: 27 x 27 7 down for None's white box with its
+    /// 1 px rim; 26 x 26, 34 x 26 and 50 x 34 for Smallest, Small and Medium, 12, 12 and 8 down; 66 x 44
+    /// for Large and Largest's [`largest_box_px`] down the canvas's shape, 5 down; each centred in its
+    /// row).
+    pub fn box_px(self, canvas: (u32, u32)) -> (f32, f32, f32) {
         match self {
             ThumbSize::None => (27.0, 27.0, 7.0),
             ThumbSize::Smallest => (26.0, 26.0, 12.0),
             ThumbSize::Small => (34.0, 26.0, 12.0),
             ThumbSize::Medium => (50.0, 34.0, 8.0),
             ThumbSize::Large => (66.0, 44.0, 5.0),
-            ThumbSize::Largest => (130.0, 98.0, 5.0),
+            ThumbSize::Largest => (LARGEST_ACROSS_PX as f32, largest_box_px(canvas), 5.0),
         }
     }
 
-    /// How much taller its rows are than Small's (measured at 150 %, px: the rows 41, 51, 51, 51, 55 and
-    /// 109 px apart with their 2 px line; under Large and Largest the thumbnail and 5 px either side).
-    pub fn taller_px(self) -> f32 {
+    /// How much taller its rows are than Small's with a `canvas` of that size (measured at 150 %, px:
+    /// the rows 41, 51, 51, 51 and 55 px apart with their 2 px line; under Large and Largest the
+    /// thumbnail and 5 px either side, so Largest's rows 109 px apart on a 1600 x 1200 canvas and 99 on
+    /// a 1200 x 800 one).
+    pub fn taller_px(self, canvas: (u32, u32)) -> f32 {
         match self {
             ThumbSize::None => -10.0,
             ThumbSize::Smallest | ThumbSize::Small | ThumbSize::Medium => 0.0,
             ThumbSize::Large => 4.0,
-            ThumbSize::Largest => 58.0,
+            ThumbSize::Largest => largest_box_px(canvas) + 10.0 - SMALL_ROW_FILL_PX,
         }
     }
+}
+
+/// Largest's thumbnail box across, with its rim (measured at 150 %: 130 px, 126 of picture).
+const LARGEST_ACROSS_PX: u32 = 130;
+
+/// Small's rows' fill under their line (measured at 150 %: 50 px, 51 apart).
+const SMALL_ROW_FILL_PX: f32 = 50.0;
+
+/// Largest's thumbnail box down, with its rim, for a `canvas` of that size: the canvas's shape over
+/// the box's 130 px across, rounded up to a whole pixel (measured at 150 %: 98 px for a 1600 x 1200
+/// canvas, 97.5 over, and 87 for a 1200 x 800 one, 86.67 over, its picture 83 inside the 2 px rim).
+/// Worked in whole numbers so an exact share stays exact. Not measured past these: an upright canvas
+/// stops at a square box, and a very wide one keeps its row as tall as Small's.
+pub fn largest_box_px(canvas: (u32, u32)) -> f32 {
+    let (w, h) = (u64::from(canvas.0.max(1)), u64::from(canvas.1.max(1)));
+    let down = (u64::from(LARGEST_ACROSS_PX) * h).div_ceil(w);
+    let least = (SMALL_ROW_FILL_PX - 10.0) as u64;
+    down.clamp(least, u64::from(LARGEST_ACROSS_PX)) as f32
 }
 
 /// Where the window's parts are.
