@@ -106,7 +106,7 @@ impl Waves {
         let (ox, oy) = (EDGE * (1.0 - sx) / sx, EDGE * (1.0 - sy) / sy);
         let per = |v: f32| f64::from(v.clamp(0.1, 100.0)) * 655.36;
         let (lmin, lmax, hmin, hmax) = (per(self.length.0), per(self.length.1), per(self.height.0), per(self.height.1));
-        let n = self.count.clamp(1.0, 20.0).round();
+        let n = f64::from(self.count.clamp(1.0, 20.0).round());
         let mut state = self.seed.min(32767);
         let mut draw = || {
             state = state.wrapping_mul(214_013).wrapping_add(2_531_011);
