@@ -142,7 +142,11 @@ impl Waves {
             }
         }
         let (h, v) = (f64::from(self.ratio.0.clamp(0.0, 100.0)), f64::from(self.ratio.1.clamp(0.0, 100.0)));
-        across.iter().map(|a| (4096.0 * a * h / 100.0).trunc()).chain(down.iter().map(|d| (4096.0 * d * v / 100.0).trunc())).collect()
+        across
+            .iter()
+            .map(|a| (4096.0 * a * h / 100.0).trunc())
+            .chain(down.iter().map(|d| (4096.0 * d * v / 100.0).trunc()))
+            .collect()
     }
 }
 
@@ -200,7 +204,7 @@ impl Axis {
 
     /// Whether the pixel `x` is written.
     fn holds(self, x: f64) -> bool {
-        x >= self.lo && x < self.hi
+        (self.lo..self.hi).contains(&x)
     }
 
     /// The pixel `x` in steps from the middle.
@@ -298,7 +302,10 @@ impl Distortion {
         let r = ((bx1 - bx0).min(by1 - by0) * f64::from(a.radius.clamp(0.0, 100.0)) / 100.0).trunc();
         let shape = f64::from(a.shape.clamp(-0.9, 0.9));
         let (hx, hy) = if shape > 0.0 { (((1.0 - shape) * r).trunc(), r) } else { (r, ((1.0 + shape) * r).trunc()) };
-        (Axis { lo: px - hx, hi: px + hx, mid: px, sides: false }, Axis { lo: py - hy, hi: py + hy, mid: py, sides: false })
+        (
+            Axis { lo: px - hx, hi: px + hx, mid: px, sides: false },
+            Axis { lo: py - hy, hi: py + hy, mid: py, sides: false },
+        )
     }
 
     /// Where the pixel (`x`, `y`) of the box from (`x0`, `y0`) to (`x1`, `y1`) (the far edges
@@ -427,7 +434,9 @@ impl Distortion {
                 let at = |k: f64| table.get(k as usize).copied().unwrap_or(0.0);
                 let kx = ((at(v + EDGE) + 4096.0 * u) / 4096.0).floor();
                 let ky = ((at(u + EDGE + 65536.0) + 4096.0 * v) / 4096.0).floor();
-                let edge = |k: f64| if w.repeat_edge { k.clamp(-EDGE, EDGE - 1.0) } else { (k + EDGE).rem_euclid(65536.0) - EDGE };
+                let edge = |k: f64| {
+                    if w.repeat_edge { k.clamp(-EDGE, EDGE - 1.0) } else { (k + EDGE).rem_euclid(65536.0) - EDGE }
+                };
                 back(edge(kx), edge(ky))
             }
         }
@@ -562,12 +571,18 @@ mod tests {
         assert_eq!(t.source(33, 32, AREA), Source::At(32, 31));
         // past the edge's circle nothing turns
         assert_eq!(t.source(2, 2, AREA), Source::At(2, 2));
-        assert_eq!(Distortion::Twirl { twist: 0.0, tension: 2.0, area: WHOLE }.source(40, 20, AREA), Source::At(40, 20));
+        assert_eq!(
+            Distortion::Twirl { twist: 0.0, tension: 2.0, area: WHOLE }.source(40, 20, AREA),
+            Source::At(40, 20)
+        );
     }
 
     #[test]
     fn ripple_and_zigzag_leave_a_flat_wave_alone() {
-        assert_eq!(Distortion::Ripple { rotation: 0.0, waves: 5.0, area: WHOLE }.source(40, 20, AREA), Source::At(40, 20));
+        assert_eq!(
+            Distortion::Ripple { rotation: 0.0, waves: 5.0, area: WHOLE }.source(40, 20, AREA),
+            Source::At(40, 20)
+        );
         assert_eq!(Distortion::Ripple { rotation: 90.0, waves: 5.0, area: WHOLE }.source(1, 1, AREA), Source::Keep);
         assert_eq!(Distortion::ZigZag { angle: 0.0, height: 0.0, waves: 5.0 }.source(40, 20, AREA), Source::At(40, 20));
         // a quarter wave down (one wave): shifted right by the height, 10 % of the half width
@@ -595,7 +610,10 @@ mod tests {
             (out.pixel(16, 16), out.pixel(15, 15), out.pixel(50, 30)),
             ([0; 4], r.pixel(15, 15), r.pixel(50, 30))
         );
-        assert_eq!(Filter::Distort(Distortion::Pinch { strength: 0.0, area: WHOLE }).apply(&r, None).pixel(20, 41), r.pixel(20, 41));
+        assert_eq!(
+            Filter::Distort(Distortion::Pinch { strength: 0.0, area: WHOLE }).apply(&r, None).pixel(20, 41),
+            r.pixel(20, 41)
+        );
         assert_eq!(Filter::Distort(Distortion::Twirl { twist: 90.0, tension: 2.0, area: WHOLE }).name(), "Twirl");
     }
 

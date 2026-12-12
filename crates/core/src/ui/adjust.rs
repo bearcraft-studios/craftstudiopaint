@@ -830,7 +830,9 @@ impl AdjustDialog {
                 repeat: v(3),
                 offset: (v(4), v(5)),
             }),
-            AdjustKind::Pinch => Change::Filter(Filter::Distort(Distortion::Pinch { strength: v(0), area: area(1, 0) })),
+            AdjustKind::Pinch => {
+                Change::Filter(Filter::Distort(Distortion::Pinch { strength: v(0), area: area(1, 0) }))
+            }
             AdjustKind::Twirl => {
                 Change::Filter(Filter::Distort(Distortion::Twirl { twist: v(0), tension: v(1), area: area(2, 0) }))
             }
@@ -1599,7 +1601,10 @@ mod tests {
         assert_eq!((pinch.field(0), AdjustKind::Pinch.has_dialog()), ("50.00".to_owned(), true));
         pinch.set(0, -500.0);
         let whole = Area::default();
-        assert_eq!(pinch.change(), Change::Filter(Filter::Distort(Distortion::Pinch { strength: -100.0, area: whole })));
+        assert_eq!(
+            pinch.change(),
+            Change::Filter(Filter::Distort(Distortion::Pinch { strength: -100.0, area: whole }))
+        );
         // the area: specified with its radius and shape, round the centre pressed
         assert_eq!(pinch.choices(ChoiceId::AdjustList(0)).0.len(), 2);
         pinch.choose(ChoiceId::AdjustList(0), 1);
@@ -1633,7 +1638,10 @@ mod tests {
             Change::Filter(Filter::Distort(Distortion::Curved { strength: 50.0, cylinder: true, angle: 0.0, area }))
         );
         let fish = AdjustDialog::new(AdjustKind::FishEye, (0.0, 0.0), None);
-        assert_eq!(fish.change(), Change::Filter(Filter::Distort(Distortion::FishEye { distortion: 50.0, area: whole })));
+        assert_eq!(
+            fish.change(),
+            Change::Filter(Filter::Distort(Distortion::FishEye { distortion: 50.0, area: whole }))
+        );
         let mut wave = AdjustDialog::new(AdjustKind::Wave, (0.0, 0.0), None);
         assert_eq!((wave.field(0), wave.choices(ChoiceId::AdjustList(1)).0.len()), ("1".to_owned(), 2));
         assert_eq!(wave.change(), Change::Filter(Filter::Distort(Distortion::Wave(Waves::default()))));
@@ -1642,7 +1650,9 @@ mod tests {
         let first = wave.seed;
         wave.reset();
         assert!(first != 0 && wave.seed != first && wave.seed <= 32767);
-        assert!(AdjustKind::Curved.takes_centre() && AdjustKind::FishEye.takes_centre() && !AdjustKind::Wave.takes_centre());
+        assert!(
+            AdjustKind::Curved.takes_centre() && AdjustKind::FishEye.takes_centre() && !AdjustKind::Wave.takes_centre()
+        );
         let mut polar = AdjustDialog::new(AdjustKind::Polar, (0.0, 0.0), None);
         assert_eq!(polar.choices(ChoiceId::AdjustList(0)).0.len(), 3);
         assert_eq!(polar.change(), Change::Filter(Filter::Distort(Distortion::Polar { method: 0 })));
