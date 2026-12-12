@@ -2344,11 +2344,13 @@ fn canvas_bars(out: &mut Out, ui: &Ui, e: &Editor, f: &layout::Frame, th: &Theme
         out.hit(fold, Hit::Act(Action::FoldBar));
         fold.right() - row.x
     } else {
-        field(out, R::new(row.x + 2.0, row.y, 40.0, row.h), zoom_text, super::hits::FieldId::Zoom);
-        wedge(out, R::new(row.x + 44.0, row.y, 30.0, row.h), zoom_position(e.zoom()), SliderId::Zoom);
-        field(out, R::new(row.x + 78.0, row.y, 32.0, row.h), angle_text, super::hits::FieldId::Angle);
-        wedge(out, R::new(row.x + 112.0, row.y, 30.0, row.h), angle_at, SliderId::Angle);
-        150.0
+        let (w, h) = VALUE_BOX;
+        let zoom = R::new(b.x + VALUE_GAPS.0, b.y + (b.h - h) / 2.0, w, h);
+        let angle = R::new(zoom.right() + VALUE_GAPS.1, zoom.y, w, h);
+        let zoom_at = zoom_position(e.zoom());
+        value_box(out, ui, b, zoom, (zoom_text, zoom_at), (FieldId::Zoom, SliderId::Zoom), th);
+        value_box(out, ui, b, angle, (angle_text, angle_at), (FieldId::Angle, SliderId::Angle), th);
+        VALUE_SCROLL_FROM
     };
     // View › Scroll Bar off: no scroll bars (the zoom and angle rows stay)
     if !ui.work.scroll_bar {
@@ -2368,6 +2370,89 @@ fn canvas_bars(out: &mut Out, ui: &Ui, e: &Editor, f: &layout::Frame, th: &Theme
     let vthumb = R::new(vt.x + inset, vt.y + vt.h * v0, (vt.w - 2.0 * inset).max(0.0), (vt.h * (v1 - v0)).max(8.0));
     out.round(vthumb, th.scroll_thumb, vthumb.w / 2.0);
     out.hit(vt, Hit::Slider(SliderId::VScroll));
+}
+
+/// The touch sizes' zoom and angle boxes in the canvas window's bottom bar (measured at 150 %): each
+/// 104 x 19 px with its rim, centred down the bar, the zoom's 5 px in from the bar's left and the
+/// angle's 10 px after it; the scroll bar from 228 px in.
+const VALUE_BOX: (f32, f32) = (104.0 / 1.5, 19.0 / 1.5);
+const VALUE_GAPS: (f32, f32) = (5.0 / 1.5, 10.0 / 1.5);
+const VALUE_SCROLL_FROM: f32 = 228.0 / 1.5;
+/// The angle box's wave (measured, fitted to within a pixel): across the box (`u`, 0 to 1, its rim
+/// included) the dark part stands `0.5 + 0.555 cos(2π (u - peak) / period)` of the inside's height,
+/// held within 0 to 1.
+const WAVE_PEAK: f32 = 0.7067;
+const WAVE_PERIOD: f32 = 0.8077;
+
+fn angle_wave(u: f32) -> f32 {
+    (0.5 + 0.555 * (std::f32::consts::TAU * (u - WAVE_PEAK) / WAVE_PERIOD).cos()).clamp(0.0, 1.0)
+}
+
+/// A value's box in the canvas window's bottom bar (`bar`), the touch sizes' (measured at 150 %): a
+/// dark shape inside (the zoom's the wedge under the box's diagonal, bottom left to top right; the
+/// angle's a wave), a 1 px light rim drawn over it see-through (its corners half as strong), the
+/// number in the interface's text from 3 px in, and a knob 6 px across, the bar's height, at the
+/// value's place `t` (a 1 px `button_rim` round the field grey). A press on the number types it,
+/// one elsewhere in the box slides the value. (Unverified: the shapes are drawn fixed; one capture
+/// only, at 102.9 % and 0.0.)
+fn value_box(
+    out: &mut Out,
+    ui: &Ui,
+    bar: R,
+    r: R,
+    (text, t): (String, f32),
+    (field, slider): (FieldId, SliderId),
+    th: &Theme,
+) {
+    let px = |v: f32| v / 1.5;
+    let one = px(1.0);
+    let inside = r.inset(one);
+    out.clip(r);
+    if slider == SliderId::Angle {
+        // the wave in columns a pixel wide, each standing on the box's foot through the rim
+        let n = (inside.w / one).round().max(1.0) as usize;
+        let cw = inside.w / n as f32;
+        for i in 0..n {
+            let x = inside.x + cw * i as f32;
+            let tall = angle_wave((x + cw / 2.0 - r.x) / r.w) * inside.h;
+            if tall > 0.0 {
+                out.rect(R::new(x, inside.bottom() - tall, cw, tall + one), th.track);
+            }
+        }
+    } else {
+        // the wedge: a line as thick as the box is tall along the box's diagonal, on its lower side,
+        // long enough past both corners for the box to cut its ends off
+        let len = r.w.hypot(r.h).max(1e-3);
+        let (dx, dy) = (r.w / len, -r.h / len);
+        let (nx, ny) = (r.h / len * r.h / 2.0, r.w / len * r.h / 2.0);
+        let (x0, y0) = (r.x + nx - dx * r.h, r.bottom() + ny - dy * r.h);
+        let (x1, y1) = (r.right() + nx + dx * r.h, r.y + ny + dy * r.h);
+        out.line(x0, y0, x1, y1, th.track, r.h);
+    }
+    out.unclip();
+    let rim = th.value_rim;
+    let corner = (((rim >> 24) / 2) << 24) | (rim & 0x00FF_FFFF);
+    let (across, down) = (r.w - 2.0 * one, r.h - 2.0 * one);
+    for side in [
+        R::new(r.x + one, r.y, across, one),
+        R::new(r.x + one, r.bottom() - one, across, one),
+        R::new(r.x, r.y + one, one, down),
+        R::new(r.right() - one, r.y + one, one, down),
+    ] {
+        out.rect_a(side, rim, 0.0);
+    }
+    for (x, y) in [(r.x, r.y), (r.right() - one, r.y), (r.x, r.bottom() - one), (r.right() - one, r.bottom() - one)] {
+        out.rect_a(R::new(x, y, one, one), corner, 0.0);
+    }
+    let room = (text_width(&text, layout::TEXT) + 4.0).clamp(20.0, r.w.max(20.0));
+    if ui.field.as_ref().is_none_or(|f| f.0 != field) {
+        out.text(R::new(r.x + px(3.0), r.y, r.w - px(4.0), r.h), text, layout::TEXT, th.text, Align::Left);
+    }
+    let knob = R::new(r.x + r.w * t.clamp(0.0, 1.0) - px(3.0), bar.y, px(6.0), bar.h);
+    out.rimmed(knob, th.button_rim, th.field, one, one, 0.0);
+    // the number's hit after the box's, so a press on it types and one elsewhere slides
+    out.hit(r, Hit::Slider(slider));
+    out.hit(R::new(r.x, r.y, room, r.h), Hit::Field(field));
 }
 
 /// The selection border's dashes and the step they march by, screen pixels (measured: 4 black,

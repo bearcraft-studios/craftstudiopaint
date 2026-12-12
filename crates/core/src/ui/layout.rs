@@ -56,8 +56,9 @@ pub const COLLAPSED: f32 = 14.0;
 /// An icon strip's buttons and the gap between their groups.
 pub const STRIP_BUTTON: f32 = 38.0;
 pub const STRIP_GAP: f32 = 3.0;
-/// The canvas window's bottom bar (zoom, angle, scroll bar) and its vertical scroll bar.
-pub const BOTTOM_BAR: f32 = 17.0;
+/// The canvas window's bottom bar (zoom, angle, scroll bar; measured 27 px at 150 %) and its
+/// vertical scroll bar.
+pub const BOTTOM_BAR: f32 = 18.0;
 pub const SCROLL_BAR: f32 = 12.0;
 /// Icons in bars and palettes, and the interface's text.
 pub const ICON: f32 = 18.0;

@@ -43,6 +43,8 @@ pub struct Theme {
     pub menu_rim: u32,
     pub scroll_track: u32,
     pub scroll_thumb: u32,
+    /// The rim round the canvas window's zoom and angle boxes, see-through (`0xAARRGGBB`).
+    pub value_rim: u32,
     pub text: u32,
     pub text_dim: u32,
     pub text_disabled: u32,
@@ -124,6 +126,9 @@ pub const DARK: Theme = Theme {
     menu_rim: 0x383838,
     scroll_track: 0x434343,
     scroll_thumb: 0x5A5A5A,
+    // measured `#848484` over the bar and `#7D7D7D` over the boxes' dark shapes: a light grey at
+    // about three quarters
+    value_rim: 0xC195_9595,
     text: 0xDADADA,
     text_dim: 0xA1A1A1,
     text_disabled: 0x989898,
@@ -179,6 +184,8 @@ pub const LIGHT: Theme = Theme {
     menu_rim: 0xB8B8B8,
     scroll_track: 0xEFEFEF,
     scroll_thumb: 0xD9D9D9,
+    // (ours: not measured in the light theme)
+    value_rim: 0xC180_8080,
     text: 0x333333,
     text_dim: 0x4D4D4D,
     text_disabled: 0x9A9A9A,

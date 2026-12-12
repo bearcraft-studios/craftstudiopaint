@@ -11504,6 +11504,91 @@ fn the_desktop_window_draws_its_edge_and_foot_lines_with_the_columns_on_whole_pi
 }
 
 #[test]
+fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_measured() {
+    // measured at 150 % (the touch sizes, at 102.9 % and 0.0): the bar 1463-1489 (27 px) over the
+    // foot's lines; each value a box 104 x 19 px on rows 1467-1485, the zoom's from 451 (5 px in from
+    // the bar's 446), the angle's from 565; their rim #848484 over the bar and #7D7D7D over the dark
+    // shapes, its corners about half; inside, #313131: the zoom's wedge under the box's diagonal,
+    // the angle's wave (fitted: highest at 638, lowest at 596); the numbers #DADADA in the
+    // interface's text from 3 px in; the knobs 6 px across (a 1 px #8A8A8A rim round #676767) the
+    // bar's height, their middles at 512 and 617; the scroll bar from 674
+    let mut r = desktop_at_150();
+    let c = r.e.view_centre();
+    r.e.zoom_to(1.029, c);
+    let px = |v: f32| v * 1.5;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+    let b = r.ui.layout_frame().bottom_bar;
+    assert!(near(px(b.y), 1463.0) && near(px(b.bottom()), 1490.0), "{b:?}");
+    let shapes = r.frame().shapes;
+    let hits = r.ui.hits.clone();
+    let in_bar = |hit: Hit| {
+        hits.iter()
+            .find(|(h, x)| *x == hit && h.y >= b.y - 1e-3 && h.bottom() <= b.bottom() + 1e-3)
+            .map(|(h, _)| *h)
+            .unwrap_or_else(|| panic!("{hit:?} in the bar"))
+    };
+    let (zb, ab) = (in_bar(Hit::Slider(SliderId::Zoom)), in_bar(Hit::Slider(SliderId::Angle)));
+    for (got, x) in [(zb, 451.0), (ab, 565.0)] {
+        assert!(near(px(got.x), x) && near(px(got.y), 1467.0), "{got:?}");
+        assert!(near(px(got.w), 104.0) && near(px(got.h), 19.0), "{got:?}");
+    }
+    assert!(near(px(in_bar(Hit::Slider(SliderId::HScroll)).x), 674.0));
+    // a press on the number types it, one elsewhere in the box slides
+    let zf = in_bar(Hit::Field(FieldId::Zoom));
+    assert!(near(zf.x, zb.x) && zf.w >= 20.0 && zf.w < zb.w, "{zf:?}");
+    let hit_at = |x: f32| super::draw::Out::hit_at(&hits, x / 1.5, 1476.0 / 1.5).map(|(_, h)| h);
+    assert_eq!(hit_at(px(zf.x) + 10.0), Some(Hit::Field(FieldId::Zoom)));
+    assert_eq!(hit_at(px(ab.x) + 10.0), Some(Hit::Field(FieldId::Angle)));
+    assert_eq!((hit_at(545.0), hit_at(660.0)), (Some(Hit::Slider(SliderId::Zoom)), Some(Hit::Slider(SliderId::Angle))));
+    // the rim: over the bar at the zoom's left and both tops, over the dark at the zoom's right and
+    // foot; its corners half
+    let at = |x: f32, y: f32| pixel(&shapes, x, y);
+    assert_eq!([at(451.0, 1476.0), at(480.0, 1467.0), at(600.0, 1467.0)], [0x848484; 3]);
+    assert_eq!([at(554.0, 1476.0), at(540.0, 1485.0)], [0x7D7D7D; 2]);
+    let corner = at(451.0, 1467.0) & 0xFF;
+    assert!((0x58..0x7C).contains(&corner), "{corner:x}");
+    // the dark shapes: how many of a column's 17 inside rows are dark
+    let dark = |x: f32| (1468..=1484).filter(|&y| at(x, y as f32) == 0x313131).count() as f32;
+    for x in [460.0f32, 480.0, 500.0, 530.0, 550.0] {
+        let want = ((x + 0.5 - 451.0) / 104.0 * 19.0 - 1.0).clamp(0.0, 17.0);
+        assert!((dark(x) - want).abs() <= 1.0, "the wedge at {x}: {} against {want}", dark(x));
+    }
+    let wave = |x: f32| {
+        let u = (x + 0.5 - 565.0) / 104.0;
+        (0.5 + 0.555 * (std::f32::consts::TAU * (u - 0.7067) / 0.8077).cos()).clamp(0.0, 1.0) * 17.0
+    };
+    for x in [590.0, 596.0, 605.0, 625.0, 638.0, 645.0, 657.0] {
+        assert!((dark(x) - wave(x)).abs() <= 1.0, "the wave at {x}: {} against {}", dark(x), wave(x));
+    }
+    assert_eq!((dark(596.0), dark(638.0)), (0.0, 17.0));
+    // the knobs, the bar's whole height
+    let row = 1476.0;
+    assert_eq!(
+        [at(509.0, row), at(510.0, row), at(513.0, row), at(514.0, row)],
+        [0x8A8A8A, 0x676767, 0x676767, 0x8A8A8A]
+    );
+    assert_eq!(
+        [at(614.0, row), at(615.0, row), at(618.0, row), at(619.0, row)],
+        [0x8A8A8A, 0x676767, 0x676767, 0x8A8A8A]
+    );
+    assert!(![at(508.0, row), at(515.0, row), at(613.0, row), at(620.0, row)].contains(&0x8A8A8A));
+    assert_eq!([at(511.0, 1464.0), at(511.0, 1488.0), at(616.0, 1464.0), at(616.0, 1488.0)], [0x676767; 4]);
+    // the numbers, the interface's text from 3 px in
+    let number = |want: &str| {
+        shapes.iter().find_map(|s| match s {
+            Shape::Text { x, y, text, size, colour, .. } if text == want && *y >= b.y - 1e-3 && *x < b.x + 200.0 => {
+                Some((px(*x), *size, *colour & 0xFF_FFFF))
+            }
+            _ => None,
+        })
+    };
+    let (zx, zs, zc) = number("102.9").expect("the zoom's number");
+    let (ax, a_s, ac) = number("0.0").expect("the angle's number");
+    assert!(near(zx, 454.0) && near(ax, 568.0), "{zx} {ax}");
+    assert_eq!((zs, a_s, zc, ac), (layout::TEXT, layout::TEXT, 0xDADADA, 0xDADADA));
+}
+
+#[test]
 fn the_desktop_right_strip_is_66_px_from_its_rail_and_the_dock_beside_it_361() {
     // measured at 150 %: the rail's line at 2494, two light pixels and a line to 2497, then 62 px of
     // #383838 to the window's edge; the dock 2133-2493, its splitter 2131-2132; the canvas window's
