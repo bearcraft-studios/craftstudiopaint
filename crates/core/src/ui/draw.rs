@@ -57,7 +57,9 @@ pub enum Shape {
         colour: u32,
         width: f32,
     },
-    /// Text in the interface's font, `size` units tall (its em), in its box.
+    /// Text in the interface's font, `size` units tall (its em), in its box. With `scale_x` it is
+    /// drawn that many times as wide across (its letters squeezed sideways, their height kept),
+    /// about the edge or middle `align` sets it by; without, as laid out.
     Text {
         x: f32,
         y: f32,
@@ -67,6 +69,7 @@ pub enum Shape {
         size: f32,
         colour: u32,
         align: Align,
+        scale_x: Option<f32>,
     },
     /// Text written up its box (turned a quarter turn to the left), centred in it.
     TextUp {
@@ -281,15 +284,28 @@ impl Out {
     }
 
     pub fn text(&mut self, r: R, text: impl Into<String>, size: f32, rgb: u32, align: Align) {
+        self.text_scaled(r, text.into(), size, rgb, align, None);
+    }
+
+    /// Text squeezed sideways into `room` units across where it is wider (its letters keep their
+    /// height; it is never stretched), set by `align` in `r` as [`Out::text`] sets it.
+    pub fn text_fitted(&mut self, r: R, text: impl Into<String>, size: f32, rgb: u32, align: Align, room: f32) {
+        let text = text.into();
+        let k = fit_across(super::build::text_width(&text, size), room);
+        self.text_scaled(r, text, size, rgb, align, k);
+    }
+
+    fn text_scaled(&mut self, r: R, text: String, size: f32, rgb: u32, align: Align, scale_x: Option<f32>) {
         self.shapes.push(Shape::Text {
             x: r.x,
             y: r.y,
             w: r.w,
             h: r.h,
-            text: text.into(),
+            text,
             size,
             colour: opaque(rgb),
             align,
+            scale_x,
         });
     }
 
@@ -350,6 +366,12 @@ impl Out {
     pub fn hit_at(hits: &[(R, Hit)], x: f32, y: f32) -> Option<(R, Hit)> {
         hits.iter().rev().find(|(r, _)| r.contains(x, y)).copied()
     }
+}
+
+/// How much narrower text `width` across is drawn to fit `room`: none where it fits already (or
+/// either isn't a width).
+pub fn fit_across(width: f32, room: f32) -> Option<f32> {
+    (width.is_finite() && room.is_finite() && room > 0.0 && width > room).then(|| room / width)
 }
 
 /// The colour `0xRRGGBB` `shapes` paint at (x, y), laid in order over `under` (what shows beneath
@@ -435,6 +457,40 @@ mod tests {
         assert_eq!(out.shapes.last(), Some(&Shape::Unclip));
         assert_eq!(Out::hit_at(&out.hits, 20.0, 30.0).map(|h| h.1), Some(Hit::Block));
         assert_eq!(Out::hit_at(&out.hits, 60.0, 30.0), None);
+    }
+
+    #[test]
+    fn text_wider_than_its_room_is_squeezed_sideways_into_it() {
+        // only narrower, never stretched, and nothing for a room or width that isn't one
+        assert_eq!(fit_across(80.0, 60.0), Some(0.75));
+        assert_eq!(fit_across(60.0, 60.0), None);
+        assert_eq!(fit_across(40.0, 60.0), None);
+        assert_eq!(fit_across(80.0, 0.0), None);
+        assert_eq!(fit_across(f32::NAN, 60.0), None);
+        let mut out = Out::default();
+        let b = R::new(10.0, 10.0, 200.0, 20.0);
+        let wide = super::super::build::text_width("System:", 12.0);
+        assert!(wide > 20.0, "{wide}");
+        out.text_fitted(b, "System:", 12.0, 0xFFFFFF, Align::Left, wide * 0.8);
+        out.text_fitted(b, "System:", 12.0, 0xFFFFFF, Align::Right, wide + 1.0);
+        out.text(b, "System:", 12.0, 0xFFFFFF, Align::Centre);
+        let scales: Vec<_> = out
+            .shapes
+            .iter()
+            .map(|s| match s {
+                Shape::Text { scale_x, .. } => *scale_x,
+                _ => panic!("{s:?}"),
+            })
+            .collect();
+        assert_eq!(scales.len(), 3);
+        // fitted, the text is exactly as wide as its room
+        let k = scales[0].expect("squeezed");
+        assert!((wide * k - wide * 0.8).abs() < 1e-3, "{k}");
+        assert_eq!(&scales[1..], &[None, None]);
+        // scaling the whole frame keeps the squeeze (a ratio)
+        let mut s = out.shapes[0].clone();
+        s.scale(1.5);
+        assert!(matches!(s, Shape::Text { scale_x: Some(q), w, .. } if q == k && w == 300.0));
     }
 
     #[test]

@@ -125,15 +125,10 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
             Shape::Ring { x, y, r: rad, colour, width } => {
                 painter.circle_stroke(pos2(*x, *y) + o, *rad, Stroke::new(*width, argb(*colour)));
             }
-            Shape::Text { x, y, w, h, text, size, colour, align } => {
+            Shape::Text { x, y, w, h, text, size, colour, align, scale_x } => {
                 let b = r(*x, *y, *w, *h);
-                let (at, anchor) = match align {
-                    Align::Left => (pos2(b.left(), b.center().y), Align2::LEFT_CENTER),
-                    Align::Centre => (b.center(), Align2::CENTER_CENTER),
-                    Align::Right => (pos2(b.right(), b.center().y), Align2::RIGHT_CENTER),
-                };
                 let clip = painter.clip_rect().intersect(b.expand(1.0));
-                painter.with_clip_rect(clip).text(at, anchor, text, FontId::proportional(*size), argb(*colour));
+                words(&painter.with_clip_rect(clip), b, text, *size, argb(*colour), *align, *scale_x);
             }
             Shape::TextUp { x, y, w, h, text, size, colour } => {
                 let b = r(*x, *y, *w, *h);
@@ -195,6 +190,56 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
             Shape::Unclip => painter = ui.painter().with_clip_rect(full),
         }
     }
+}
+
+/// One line of words in box `b`, set across by `align` and centred up and down, `scale_x` times as
+/// wide where the core squeezes it (about the edge or middle it is set by); where it went.
+fn words(
+    painter: &egui::Painter,
+    b: Rect,
+    text: &str,
+    size: f32,
+    colour: Color32,
+    align: Align,
+    scale_x: Option<f32>,
+) -> Rect {
+    let (at, anchor) = match align {
+        Align::Left => (pos2(b.left(), b.center().y), Align2::LEFT_CENTER),
+        Align::Centre => (b.center(), Align2::CENTER_CENTER),
+        Align::Right => (pos2(b.right(), b.center().y), Align2::RIGHT_CENTER),
+    };
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), colour);
+    let galley = match scale_x {
+        Some(k) if k.is_finite() && k > 0.0 && (k - 1.0).abs() > 1e-6 => std::sync::Arc::new(squeezed(&galley, k)),
+        _ => galley,
+    };
+    let rect = anchor.anchor_size(at, galley.size());
+    painter.galley(rect.min, galley, colour);
+    rect
+}
+
+/// `galley` `k` times as wide across from its left: its rows' places and their letters' pictures
+/// (the font's own pictures, kept in their atlas, drawn narrower).
+fn squeezed(galley: &egui::Galley, k: f32) -> egui::Galley {
+    let across = |r: Rect| Rect::from_x_y_ranges(r.min.x * k..=r.max.x * k, r.y_range());
+    let mut g = galley.clone();
+    for placed in &mut g.rows {
+        placed.pos.x *= k;
+        let mut row = (*placed.row).clone();
+        for v in &mut row.visuals.mesh.vertices {
+            v.pos.x *= k;
+        }
+        row.visuals.mesh_bounds = across(row.visuals.mesh_bounds);
+        row.size.x *= k;
+        for glyph in &mut row.glyphs {
+            glyph.pos.x *= k;
+            glyph.advance_width *= k;
+        }
+        placed.row = std::sync::Arc::new(row);
+    }
+    g.rect = across(g.rect);
+    g.mesh_bounds = across(g.mesh_bounds);
+    g
 }
 
 /// The text field the core asks for, over its box: typing goes to it, Enter or a press elsewhere
@@ -665,6 +710,75 @@ fn requests(session: &Session, state: &mut UiState) {
                     Err(e) => session.tell(format!("{} couldn't be saved: {e}", file_name(&path))),
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where each line of words went and its ink's bounds, as the painter sets them in one frame.
+    fn drawn(lines: &[(Align, Option<f32>)]) -> Vec<(Rect, Rect)> {
+        let ctx = egui::Context::default();
+        let b = Rect::from_min_size(pos2(100.0, 50.0), vec2(300.0, 20.0));
+        let mut placed = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            placed.clear();
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            for (align, k) in lines {
+                placed.push(words(&painter, b, "System: 50%", 12.0, Color32::WHITE, *align, *k));
+            }
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        // the letters' pictures' corners, where they land
+        let inks: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(Rect::from_points(
+                    &t.galley
+                        .rows
+                        .iter()
+                        .flat_map(|r| {
+                            r.row.visuals.mesh.vertices.iter().map(move |v| t.pos + r.pos.to_vec2() + v.pos.to_vec2())
+                        })
+                        .collect::<Vec<_>>(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inks.len(), lines.len());
+        placed.into_iter().zip(inks).collect()
+    }
+
+    #[test]
+    fn squeezed_words_are_drawn_narrower_about_the_edge_they_are_set_by() {
+        let near = |a: f32, b: f32, d: f32| (a - b).abs() <= d;
+        let lines = [
+            (Align::Left, None),
+            (Align::Left, Some(0.5)),
+            (Align::Centre, Some(0.5)),
+            (Align::Right, Some(0.5)),
+            (Align::Left, Some(1.0)),
+        ];
+        let d = drawn(&lines);
+        let (full, full_ink) = d[0];
+        assert!(full.width() > 40.0, "{full:?}");
+        for (i, &(at, ink)) in d.iter().enumerate().skip(1) {
+            let k = lines[i].1.unwrap_or(1.0);
+            // the box it takes and its ink both k times as wide, their height kept
+            assert!(near(at.width(), full.width() * k, 0.01), "{i}: {at:?} {full:?}");
+            assert!(near(ink.width(), full_ink.width() * k, 1.0), "{i}: {ink:?} {full_ink:?}");
+            assert!(near(ink.height(), full_ink.height(), 0.01), "{i}: {ink:?} {full_ink:?}");
+        }
+        // set by their left, middle and right as the box asks
+        let (left, centre, right) = (d[1].0, d[2].0, d[3].0);
+        assert!(near(left.left(), 100.0, 0.01) && near(centre.center().x, 250.0, 0.01), "{left:?} {centre:?}");
+        assert!(near(right.right(), 400.0, 0.01), "{right:?}");
+        // the ink inside the place it went
+        for (at, ink) in &d[1..4] {
+            assert!(ink.left() >= at.left() - 1.0 && ink.right() <= at.right() + 1.0, "{at:?} {ink:?}");
         }
     }
 }

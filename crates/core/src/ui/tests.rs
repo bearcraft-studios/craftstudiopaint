@@ -11893,8 +11893,21 @@ fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() 
     assert_eq!(read, expected);
     // every box's middle on a whole pixel (a half pixel rounds either way)
     assert!(read.iter().all(|(_, _, y)| y.fract() == 0.0), "{read:?}");
-    // the pictures, 23 px: X's and H's on the first row, Y's and V's on the second, L's on the third
+    // "System:" squeezed sideways into 53 px (measured: its ink 52 px across where ours took 59), the
+    // other words as laid out
     let shapes = r.frame().shapes;
+    let squeezed: Vec<(String, f32)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Text { x, y, h, text, size, scale_x, .. } if pal.contains(*x + 0.1, *y + *h / 2.0) => {
+                let across = build::text_width(text, *size) * scale_x.unwrap_or(1.0);
+                scale_x.map(|_| (text.clone(), px(across)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(squeezed, [("System:".to_owned(), 53.0)]);
+    // the pictures, 23 px: X's and H's on the first row, Y's and V's on the second, L's on the third
     // (by their middles: a glyph's box keeps a margin round the picture)
     let tenth = |v: f32| (v * 1.5 * 10.0).round() / 10.0;
     let glyphs: Vec<(Icon, f32, f32)> = shapes

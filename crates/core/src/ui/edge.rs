@@ -387,6 +387,7 @@ fn draw_key(out: &mut Out, key: EdgeKey, cell: R, mode: ModifierMode, latched: b
                 size: NAME_UNDER_SIZE,
                 colour: NAME_UNDER_COLOUR,
                 align: Align::Centre,
+                scale_x: None,
             });
         }
         _ => {
@@ -400,6 +401,7 @@ fn draw_key(out: &mut Out, key: EdgeKey, cell: R, mode: ModifierMode, latched: b
                 size,
                 colour: ink,
                 align: Align::Centre,
+                scale_x: None,
             });
         }
     }

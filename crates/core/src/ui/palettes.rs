@@ -2440,7 +2440,7 @@ const APPROX_HOVER: u32 = 0x5E677B;
 /// The Information palette (measured at 150 %, px from the palette's left and from where its grey begins
 /// in the band under the tabs; the words' capitals 13 px tall, placed by their middles). The memory use,
 /// "System: 50% Application:  3%" (each number right-aligned in two places), its capitals 14-26 px
-/// down, "System:" from 3 px in and "Application:" from 101, the numbers' "%" ending at 95 and 229; under
+/// down, "System:" from 3 px in (squeezed sideways) and "Application:" from 101, the numbers' "%" ending at 95 and 229; under
 /// it a 1 px `#727272` line 35 px down from 3 px in to 3 px short of the right. Three rows 24 px apart
 /// (capitals 45-57, 69-81, 93-105): on the left a 23 px picture from 1 px in, "X" and "Y:" from 25 and
 /// the pointer's canvas pixel from 45 (empty off the canvas); on the right the picture from 126, "H:",
@@ -2453,19 +2453,22 @@ fn information(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     let band = super::build::tab_band(ui);
     let pal = R::new(r.x, r.y - band, r.w, r.h + band);
     let [memory, coords, lengths, work] = ui.info_shows;
-    // words from `x` px in (to `x` with `Align::Right`), their capitals' middle `mid` px down
-    let words = |out: &mut Out, x: f32, mid: f32, s: String, align: Align| {
+    // words' box from `x` px in (to `x` with `Align::Right`), their capitals' middle `mid` px down
+    let place = |x: f32, mid: f32, align: Align| {
         let y = pal.y + (mid - INFO_RAISE - INFO_BOX / 2.0) * px;
-        let b = match align {
+        match align {
             Align::Right => R::new(pal.x, y, x * px, INFO_BOX * px),
             _ => R::new(pal.x + x * px, y, (pal.w - x * px).max(0.0), INFO_BOX * px),
-        };
-        out.text(b, s, TEXT, th.text, align);
+        }
+    };
+    let words = |out: &mut Out, x: f32, mid: f32, s: String, align: Align| {
+        out.text(place(x, mid, align), s, TEXT, th.text, align);
     };
     let mut top = 0.0;
     if memory {
         let [mid, system, system_to, app, app_to] = INFO_MEMORY;
-        words(out, system, mid, "System:".into(), Align::Left);
+        let b = place(system, mid, Align::Left);
+        out.text_fitted(b, "System:", TEXT, th.text, Align::Left, INFO_SYSTEM_ROOM * px);
         words(out, app, mid, "Application:".into(), Align::Left);
         if let Some((s, a)) = ui.memory {
             words(out, system_to, mid, format!("{s}%"), Align::Right);
@@ -2521,6 +2524,10 @@ pub(crate) fn work_time(seconds: f64) -> String {
 /// line rounds the same way; at a half pixel the rows came out a pixel lower than the memory line).
 /// "System:" begins at 2 (its S a pixel in) and the numbers end at 96 and 230 (measured by their ink).
 const INFO_MEMORY: [f32; 5] = [20.5, 2.0, 96.0, 101.0, 230.0];
+/// The room "System:" is squeezed sideways into (measured at 150 %, px: its ink 52 px across from the
+/// S to the colon where ours, unsqueezed, took 59; its capitals as tall as the other words', which
+/// aren't squeezed).
+const INFO_SYSTEM_ROOM: f32 = 53.0;
 const INFO_LINE: [f32; 2] = [35.0, 3.0];
 const INFO_LINE_INK: u32 = 0x727272;
 const INFO_MEMORY_PART: f32 = 37.0;
