@@ -819,13 +819,14 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 "Correction(L)",
                 vec![item("Adjust line width...", "", Action::Adjust(AdjustKind::LineWidth), adjustable)],
             ),
-            // measured: the Distort group's names in this order (Convert to Panorama and Geometric
-            // distortion not built, left out)
+            // measured: the Distort group's names in this order
             sub(
                 "Distort",
                 vec![
+                    item("Convert to Panorama...", "", Action::Adjust(AdjustKind::Panorama), adjustable),
                     item("Curved surface...", "", Action::Adjust(AdjustKind::Curved), adjustable),
                     item("Fish-eye lens(D)...", "", Action::Adjust(AdjustKind::FishEye), adjustable),
+                    item("Geometric distortion...", "", Action::Adjust(AdjustKind::Geometric), adjustable),
                     item("Pinch...", "", Action::Adjust(AdjustKind::Pinch), adjustable),
                     item("Polar coordinates...", "", Action::Adjust(AdjustKind::Polar), adjustable),
                     item("Ripple(Z)...", "", Action::Adjust(AdjustKind::Ripple), adjustable),
@@ -1036,8 +1037,10 @@ mod tests {
         assert_eq!(
             distort.sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
             [
+                "Convert to Panorama...",
                 "Curved surface...",
                 "Fish-eye lens(D)...",
+                "Geometric distortion...",
                 "Pinch...",
                 "Polar coordinates...",
                 "Ripple(Z)...",

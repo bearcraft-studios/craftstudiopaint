@@ -14,6 +14,12 @@
 //!   arc (a sphere, or a cylinder across one direction).
 //! - **Fish-eye lens**: t of the way out reads tan(t / F) / tan(1 / F) of it, F by the strength.
 //! - **Wave**: columns and rows shifted by a sum of waves drawn from a seed.
+//! - **Geometric distortion**: bent as by a wide lens (or straightened), and zoomed.
+//! - **Convert to Panorama**: a wide view flattened as onto a cylinder, and zoomed.
+//!
+//! Those last two read their places to a fraction of a pixel and mix the four pixels round it by
+//! their opacity; they measure from the selection's box, else from a square round the centre
+//! reaching the picture's farthest edge.
 //!
 //! The filters with a centre work on the whole box, each side of the centre on its own, or on an
 //! ellipse round it.
@@ -60,6 +66,13 @@ pub enum Distortion {
     FishEye { distortion: f32, area: Area },
     /// Random waves.
     Wave(Waves),
+    /// Bent as by a wide lens by `distortion` (-1..1: above 0 bulging, below 0 pinched, 0 as it
+    /// is), seen at `scale` % (10..500) round `centre` (the picture's middle when none; with a
+    /// selection its box is used and the centre plays no part).
+    Geometric { distortion: f32, scale: f32, centre: Option<(f32, f32)> },
+    /// Flattened by `distortion` (0..100) along a direction turned `angle` degrees (-90..90),
+    /// seen at `scale` % (10..500) round `centre` (as the geometric distortion's).
+    Panorama { distortion: f32, angle: f32, scale: f32, centre: Option<(f32, f32)> },
 }
 
 /// The wave filter's settings.
@@ -258,6 +271,8 @@ impl Distortion {
             Distortion::Curved { .. } => "Curved surface",
             Distortion::FishEye { .. } => "Fish-eye lens",
             Distortion::Wave(_) => "Wave",
+            Distortion::Geometric { .. } => "Geometric distortion",
+            Distortion::Panorama { .. } => "Convert to Panorama",
         }
     }
 
@@ -268,6 +283,7 @@ impl Distortion {
                 arc_lengths(f64::from(strength.min(100.0)) / 100.0)
             }
             Distortion::Wave(w) => w.table(b),
+            Distortion::Geometric { distortion, .. } => lens_table(f64::from(distortion.clamp(-1.0, 1.0))),
             _ => Vec::new(),
         }
     }
@@ -342,20 +358,24 @@ impl Distortion {
             Distortion::Twirl { twist, tension, .. } => {
                 let p = if i < EDGE { ((EDGE - i) / 32767.0).powf(f64::from(tension.clamp(0.1, 4.0))) } else { 0.0 };
                 let turn = (f64::from(twist.clamp(-900.0, 900.0)) * p / 360.0 * 65536.0).trunc();
-                let (c, s) = ((sine(turn + 16384.0) / 4.0).floor(), (sine(turn) / 4.0).floor());
-                let (kx, ky) = (((u * c + v * s) / 16384.0).trunc(), ((-u * s + v * c) / 16384.0).trunc());
+                // 16384 cos and -16384 sin from the sine table
+                let (hi, lo) = ((sine(16384.0 - turn) / 4.0).floor(), (sine(-turn) / 4.0).floor());
+                let (kx, ky) = (((hi * u - lo * v) / 16384.0).trunc(), ((lo * u + hi * v) / 16384.0).trunc());
                 if reach(kx) && reach(ky) { back(kx, ky) } else { Source::At(x, y) }
             }
             Distortion::Ripple { rotation, waves, .. } => {
                 if i >= EDGE {
-                    return Source::Keep;
+                    return Source::At(x, y);
                 }
-                let phase = ((i * f64::from(waves.clamp(0.1, 30.0)) / EDGE).fract() * 65536.0).trunc();
+                // the place in its wave, in 65536ths (one wave every `period` steps)
+                let period = EDGE / f64::from(waves.clamp(0.1, 30.0));
+                let phase = ((i - (i / period).trunc() * period) / period * 65536.0).trunc().rem_euclid(65536.0);
                 let a = (-(std::f64::consts::PI * i / EDGE).sin() * f64::from(rotation.clamp(0.0, 180.0)) / 360.0
                     * sine(phase))
                 .trunc();
-                let (c, s) = ((a / 65536.0 * std::f64::consts::TAU).cos(), (a / 65536.0 * std::f64::consts::TAU).sin());
-                back((u * c - v * s).trunc(), (u * s + v * c).trunc())
+                // 16384 cos and 16384 sin from the sine table
+                let (hi, lo) = ((sine(a + 16384.0) / 4.0).floor(), (sine(a) / 4.0).floor());
+                back(((u * hi - v * lo) / 16384.0).trunc(), ((u * lo + v * hi) / 16384.0).trunc())
             }
             Distortion::ZigZag { angle, height, waves } => {
                 let th = f64::from(angle.clamp(0.0, 180.0)).to_radians();
@@ -439,7 +459,87 @@ impl Distortion {
                 };
                 back(edge(kx), edge(ky))
             }
+            // read to a fraction of a pixel (`place`)
+            Distortion::Geometric { .. } | Distortion::Panorama { .. } => Source::Keep,
         }
+    }
+
+    /// The box the lens distortions measure from (left, top, right, bottom; the far edges
+    /// outside): the selection's box `b` when `selected`, else the square round the centre
+    /// reaching the picture's (`b`) farthest edge. None for the others.
+    fn lens_box(&self, b: (i32, i32, i32, i32), selected: bool) -> Option<[f64; 4]> {
+        let centre = match *self {
+            Distortion::Geometric { centre, .. } | Distortion::Panorama { centre, .. } => centre,
+            _ => return None,
+        };
+        let [x0, y0, x1, y1] = [b.0, b.1, b.2, b.3].map(f64::from);
+        if selected {
+            return Some([x0, y0, x1, y1]);
+        }
+        let finite = centre.filter(|(cx, cy)| cx.is_finite() && cy.is_finite());
+        let (px, py) = finite.map_or(((x0 + x1) / 2.0, (y0 + y1) / 2.0), |(cx, cy)| (f64::from(cx), f64::from(cy)));
+        let m = (px - x0).abs().max((x1 - px).abs()).max((py - y0).abs()).max((y1 - py).abs());
+        Some([px - m, py - m, px + m, py + m])
+    }
+
+    /// Where a lens distortion's pixel (`x`, `y`) reads from in the box `e` (`lens_box`), to a
+    /// fraction of a pixel; None where it is left clear.
+    fn place(&self, x: i32, y: i32, [x0, y0, x1, y1]: [f64; 4], table: &[f64]) -> Option<(f64, f64)> {
+        let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (hx, hy) = (((x1 - x0) / 2.0).max(1e-9), ((y1 - y0) / 2.0).max(1e-9));
+        // steps from the middle, not rounded
+        let (u, v) = (
+            ((f64::from(x) - mx) / hx * EDGE).clamp(-EDGE, EDGE - 1.0),
+            ((f64::from(y) - my) / hy * EDGE).clamp(-EDGE, EDGE - 1.0),
+        );
+        let reach = |k: f64| (-EDGE..EDGE).contains(&k);
+        let (kx, ky) = match *self {
+            Distortion::Geometric { scale, .. } => {
+                let sc = f64::from(scale.clamp(10.0, 500.0)) / 100.0;
+                let r = u.hypot(v) / sc;
+                let i = r.trunc();
+                if i < 1.0 {
+                    return Some((f64::from(x), f64::from(y)));
+                }
+                // the table's reach, between its steps in a straight line
+                let (&a, &b) = (table.get(i as usize)?, table.get(i as usize + 1)?);
+                let far = a + (b - a) * (r - i);
+                let k = (far * u / (sc * r), far * v / (sc * r));
+                if !reach(k.0.round()) || !reach(k.1.round()) {
+                    return None;
+                }
+                k
+            }
+            Distortion::Panorama { distortion, angle, scale, .. } => {
+                let sc = f64::from(scale.clamp(10.0, 500.0)) / 100.0;
+                let (u, v) = (u / sc, v / sc);
+                let d = f64::from(distortion.clamp(0.0, 100.0)) / 100.0;
+                let k = if d < 0.01 {
+                    (u, v)
+                } else {
+                    let th = f64::from(angle.clamp(-90.0, 90.0)) * std::f64::consts::PI / 180.0;
+                    let (c, s) = (th.cos(), th.sin());
+                    // the cylinder's radius in steps: 15 edges flat, 0.2 at the most
+                    let e5 = 5f64.exp();
+                    let kappa = 14.8 * e5 / (e5 - 1.0);
+                    let m = EDGE * (kappa * (-5.0 * d).exp() + 15.0 - kappa);
+                    let (al, be) = ((u * c + v * s) / m, (v * c - u * s) / m);
+                    let quarter = std::f64::consts::FRAC_PI_2;
+                    let inside = |t: f64| t > -quarter && t <= quarter;
+                    if !inside(al) || !inside(be) {
+                        return None;
+                    }
+                    let (px, py) = (m * al.tan(), m * be.tan() / al.cos());
+                    (px * c - py * s, px * s + py * c)
+                };
+                if !reach(k.0.trunc()) || !reach(k.1.trunc()) {
+                    return None;
+                }
+                k
+            }
+            _ => return None,
+        };
+        Some(((mx + kx * hx / EDGE).clamp(x0, x1 - 1.0), (my + ky * hy / EDGE).clamp(y0, y1 - 1.0)))
     }
 
     /// `src` distorted over the selection's box (the whole picture with none). Each pixel mixes
@@ -453,17 +553,25 @@ impl Distortion {
         let mut r = src.clone();
         let (x0, y0, x1, y1) = area;
         let table = self.table(area);
+        let lens = self.lens_box(area, b.is_some());
         for y in y0.max(0)..y1.min(h) {
             for x in x0.max(0)..x1.min(w) {
-                let new = match self.source_in(x, y, area, &table) {
-                    Source::Keep => continue,
-                    // what the filter leaves out is clear black
-                    Source::Clear => [0; 4],
-                    Source::At(sx, sy) if (0..w).contains(&sx) && (0..h).contains(&sy) => {
-                        straight(src.pixel(sx as u32, sy as u32))
+                let new = if let Some(e) = lens {
+                    // the far edges of the 256-pixel tile being written, in the box
+                    let tile = |p: i32, hi: i32| ((p.div_euclid(256) + 1) * 256).min(hi);
+                    self.place(x, y, e, &table)
+                        .map_or([0; 4], |(sx, sy)| bilinear(src, sx, sy, (tile(x, x1.min(w)), tile(y, y1.min(h)))))
+                } else {
+                    match self.source_in(x, y, area, &table) {
+                        Source::Keep => continue,
+                        // what the filter leaves out is clear black
+                        Source::Clear => [0; 4],
+                        Source::At(sx, sy) if (0..w).contains(&sx) && (0..h).contains(&sy) => {
+                            straight(src.pixel(sx as u32, sy as u32))
+                        }
+                        // off the layer: clear white
+                        Source::At(..) => [255, 255, 255, 0],
                     }
-                    // off the layer: clear white
-                    Source::At(..) => [255, 255, 255, 0],
                 };
                 let m = selection.map_or(255, |s| s.at(x, y));
                 if m == 0 {
@@ -476,6 +584,92 @@ impl Distortion {
         r.drop_clear_tiles();
         r
     }
+}
+
+/// The geometric distortion's reach for each step out from the middle (`lens_table`\[i\] steps
+/// for i), by `d` (-1..1): as far as it is at 0, further out above 0, less far below it. It
+/// ends where the reach passes the square's corner (or the lens turns back on itself).
+fn lens_table(d: f64) -> Vec<f64> {
+    // the lens's focal length for a view 140° wide, and a bend kept between 0 and it
+    let f = EDGE / 70f64.to_radians().tan();
+    let corner: f64 = 46_340.242_9;
+    let h = corner.hypot(f);
+    let g = Some(6.0 * f * (h - f) / (6.0 * h - f)).filter(|g| *g > 0.0 && *g < f).unwrap_or(0.1 * f);
+    let mut t = vec![0.0];
+    if d > 0.999 {
+        // all the way: a straight projection of the sphere
+        let mut i = 1.0;
+        while i < f && i <= 46_340.0 {
+            let k = (i * f / (f * f - i * i).sqrt()).round();
+            if k > 46_340.24 {
+                break;
+            }
+            t.push(k);
+            i += 1.0;
+        }
+        return t;
+    }
+    let l = (2.0 * f - 2.0 * g) / (1.0 - d) + 2.0 * g - f;
+    let n = if l > 1.01 * f { (l * f / (l - f)).floor().min(46_340.0) } else { 46_340.0 };
+    let mut i = 1.0;
+    while i <= n {
+        let delta = 2.0 * (f / l) * i * i + f * f - i * i;
+        if delta < 0.0 {
+            break;
+        }
+        let tt = (delta.sqrt() + l - f) * i * l / (l * l + i * i);
+        let y = tt * l / i;
+        if l - y >= f {
+            break;
+        }
+        let k = (tt * f / (f - l + y)).round();
+        if k > 46_340.24 {
+            break;
+        }
+        t.push(k);
+        i += 1.0;
+    }
+    t
+}
+
+/// The picture `src` at (`sx`, `sy`): its four nearest pixels mixed by their opacity, the
+/// colour weighted by it (straight). The right or lower ones are left out once they reach `edge`,
+/// the far edges of the tile being written. Clear below half a step of opacity.
+fn bilinear(src: &Raster, sx: f64, sy: f64, edge: (i32, i32)) -> [u8; 4] {
+    let (w, h) = (src.width() as i32, src.height() as i32);
+    let at = |x: i32, y: i32| {
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            straight(src.pixel(x as u32, y as u32))
+        } else {
+            [255, 255, 255, 0]
+        }
+    };
+    let (fx0, fy0) = (sx.floor(), sy.floor());
+    let (fx, fy) = (sx - fx0, sy - fy0);
+    let (x0, y0) = (fx0 as i32, fy0 as i32);
+    let x1 = if x0 + 1 >= edge.0 { x0 } else { x0 + 1 };
+    let y1 = if y0 + 1 >= edge.1 { y0 } else { y0 + 1 };
+    let ps = [at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)];
+    let ws = [(1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy];
+    let alpha: f64 = ps.iter().zip(ws).map(|(p, w)| f64::from(p[3]) * w).sum();
+    if alpha < 0.5 {
+        return [0; 4];
+    }
+    // each channel mixed as it is and weighted by the opacity
+    let (mut plain, mut weighted) = ([0f64; 3], [0f64; 3]);
+    for (p, w) in ps.iter().zip(ws) {
+        for ((s, t), v) in plain.iter_mut().zip(weighted.iter_mut()).zip(p) {
+            *s += f64::from(*v) * w;
+            *t += f64::from(*v) * f64::from(p[3]) * w;
+        }
+    }
+    let colour = |v: f64| v.trunc().clamp(0.0, 255.0) as u8;
+    if alpha >= 254.5 {
+        let [r, g, b] = plain.map(|s| colour(s + 0.5));
+        return [r, g, b, 255];
+    }
+    let [r, g, b] = weighted.map(|t| colour(t / alpha + 0.5));
+    [r, g, b, (alpha + 0.5).trunc() as u8]
 }
 
 /// The straight pixel `old` mixed with `new` as far as it is selected (`m` of 255), each byte
@@ -571,6 +765,8 @@ mod tests {
         assert_eq!(t.source(33, 32, AREA), Source::At(32, 31));
         // past the edge's circle nothing turns
         assert_eq!(t.source(2, 2, AREA), Source::At(2, 2));
+        // the sine table read at minus the turn for its sine: (19, 7) with the sine's negative
+        assert_eq!(t.source(20, 7, AREA), Source::At(19, 8));
         assert_eq!(
             Distortion::Twirl { twist: 0.0, tension: 2.0, area: WHOLE }.source(40, 20, AREA),
             Source::At(40, 20)
@@ -583,7 +779,14 @@ mod tests {
             Distortion::Ripple { rotation: 0.0, waves: 5.0, area: WHOLE }.source(40, 20, AREA),
             Source::At(40, 20)
         );
-        assert_eq!(Distortion::Ripple { rotation: 90.0, waves: 5.0, area: WHOLE }.source(1, 1, AREA), Source::Keep);
+        // past the edge's circle a pixel reads itself
+        assert_eq!(Distortion::Ripple { rotation: 90.0, waves: 5.0, area: WHOLE }.source(1, 1, AREA), Source::At(1, 1));
+        // the turn's cos and sin come from the sine table, a quarter of it rounded down: (24, 19)
+        // with them worked out exactly
+        assert_eq!(
+            Distortion::Ripple { rotation: 90.0, waves: 5.0, area: WHOLE }.source(37, 17, AREA),
+            Source::At(23, 19)
+        );
         assert_eq!(Distortion::ZigZag { angle: 0.0, height: 0.0, waves: 5.0 }.source(40, 20, AREA), Source::At(40, 20));
         // a quarter wave down (one wave): shifted right by the height, 10 % of the half width
         let z = Distortion::ZigZag { angle: 0.0, height: 10.0, waves: 1.0 };
@@ -702,5 +905,91 @@ mod tests {
         assert_eq!(rings.source(48, 32, AREA), Source::At(48, 32));
         assert_eq!(Distortion::Polar { method: 2 }.source(0, 0, AREA), Source::Clear);
         assert_eq!(Distortion::Polar { method: 2 }.source(32, 32, AREA), Source::At(63, 32));
+    }
+
+    /// A picture `w` × `h` of columns: `col(x)` (premultiplied) down each.
+    fn columns(w: u32, h: u32, col: impl Fn(u32) -> [u8; 4]) -> Raster {
+        let mut r = Raster::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                r.set_pixel(x, y, col(x));
+            }
+        }
+        r
+    }
+
+    #[test]
+    fn the_lens_table_bends_by_the_distortion() {
+        // 0: as it is, out past the square's corner (46340 steps)
+        let flat = lens_table(0.0);
+        assert_eq!((flat.len(), flat[100], flat[30_000]), (46_341, 100.0, 30_000.0));
+        // all the way: f = 32768 / tan 70° = 11926.58; 5000 f / sqrt(f² - 5000²) = 5507.3; it ends
+        // past 46340.24 (i = 11551)
+        let full = lens_table(1.0);
+        assert_eq!((full[5000], full.len()), (5507.0, 11_551));
+        // half way: g = 9341.99, L = 3f - 2g = 17095.75; further out, ending at i = 24253
+        let half = lens_table(0.5);
+        assert_eq!((half[1000], half[5000], half.len()), (1001.0, 5134.0, 24_253));
+        // pinched: less far
+        assert_eq!(lens_table(-1.0)[5000], 4888.0);
+    }
+
+    #[test]
+    fn geometric_distortion_zooms_round_its_centre_in_a_square_to_the_farthest_edge() {
+        let g = |centre| Distortion::Geometric { distortion: 0.0, scale: 200.0, centre };
+        let flat = lens_table(0.0);
+        // no selection, centred in 64 × 64: the square (0, 0)..(64, 64); at 200 % a pixel 16 right
+        // of the middle reads 8 right of it
+        let e = g(None).lens_box(AREA, false).unwrap();
+        assert_eq!(e, [0.0, 0.0, 64.0, 64.0]);
+        assert_eq!(g(None).place(48, 32, e, &flat), Some((40.0, 32.0)));
+        assert_eq!(g(None).place(32, 32, e, &flat), Some((32.0, 32.0)));
+        // centred at (16, 32): half side 48 (to the right edge), 24 right reads 12 right
+        let e = g(Some((16.0, 32.0))).lens_box(AREA, false).unwrap();
+        assert_eq!(e, [-32.0, -16.0, 64.0, 80.0]);
+        assert_eq!(g(None).place(40, 32, e, &flat), Some((28.0, 32.0)));
+        // a selection's box is the box, the centre playing no part
+        assert_eq!(g(Some((16.0, 32.0))).lens_box((8, 8, 24, 40), true), Some([8.0, 8.0, 24.0, 40.0]));
+        assert_eq!(Distortion::Pinch { strength: 0.0, area: WHOLE }.lens_box(AREA, false), None);
+    }
+
+    #[test]
+    fn lens_distortions_mix_four_pixels_by_their_opacity() {
+        // opaque red down column 32, clear beside it: (33, 32) reads 32.5, half red at half opacity
+        let r = columns(64, 64, |x| if x == 32 { [255, 0, 0, 255] } else { [0; 4] });
+        let out = Distortion::Geometric { distortion: 0.0, scale: 200.0, centre: None }.apply_to(&r, None, false);
+        assert_eq!((out.pixel(33, 32), out.pixel(32, 32)), ([128, 0, 0, 128], [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn lens_distortions_leave_the_next_pixel_out_past_the_tiles_edge() {
+        // 320 × 8, grey 200 on even columns and 100 on odd ones; at 40 % round (160, 4) a pixel
+        // reads 2.5 times as far out: (101, 4) reads 12.5, the mean; (207, 4) reads 277.5, past
+        // the edge of its tile (256), so 277 alone
+        let r = columns(320, 8, |x| if x % 2 == 0 { [200, 200, 200, 255] } else { [100, 100, 100, 255] });
+        let out = Distortion::Geometric { distortion: 0.0, scale: 40.0, centre: None }.apply_to(&r, None, false);
+        assert_eq!((out.pixel(101, 4), out.pixel(207, 4)), ([150, 150, 150, 255], [100, 100, 100, 255]));
+    }
+
+    #[test]
+    fn a_panorama_flattens_round_a_cylinder_and_clears_past_a_quarter_turn() {
+        let p = |distortion, scale| Distortion::Panorama { distortion, angle: 0.0, scale, centre: None };
+        let e = [0.0, 0.0, 64.0, 64.0];
+        // below 1 %: only the zoom
+        assert_eq!(p(0.0, 200.0).place(48, 32, e, &[]), Some((40.0, 32.0)));
+        // the most: the cylinder's radius m = 0.2 edges (6553.6 steps); 3 px out (3072 steps)
+        // reads m tan(3072 / m) = 3318.71 steps, 35.2409 px
+        let (sx, sy) = p(100.0, 100.0).place(35, 32, e, &[]).unwrap();
+        assert!((sx - 35.240_92).abs() < 1e-4 && sy == 32.0, "{sx}");
+        // past a quarter turn round it (10294 steps, 10.05 px): clear
+        assert_eq!(p(100.0, 100.0).place(43, 32, e, &[]), None);
+        // through the filter: 100 + 0.2409 × 100
+        let r = columns(64, 64, |x| match x {
+            35 => [100, 100, 100, 255],
+            36 => [200, 200, 200, 255],
+            _ => [0; 4],
+        });
+        let out = p(100.0, 100.0).apply_to(&r, None, false);
+        assert_eq!((out.pixel(35, 32), out.pixel(43, 32)), ([124, 124, 124, 255], [0; 4]));
     }
 }

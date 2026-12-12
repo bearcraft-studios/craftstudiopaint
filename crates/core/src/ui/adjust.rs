@@ -54,6 +54,8 @@ pub enum AdjustKind {
     Curved,
     FishEye,
     Wave,
+    Geometric,
+    Panorama,
 }
 
 impl AdjustKind {
@@ -67,6 +69,8 @@ impl AdjustKind {
                 | AdjustKind::Ripple
                 | AdjustKind::Curved
                 | AdjustKind::FishEye
+                | AdjustKind::Geometric
+                | AdjustKind::Panorama
         )
     }
 
@@ -114,6 +118,8 @@ impl AdjustKind {
             AdjustKind::Curved => "Curved surface",
             AdjustKind::FishEye => "Fish-eye lens",
             AdjustKind::Wave => "Wave",
+            AdjustKind::Geometric => "Geometric distortion",
+            AdjustKind::Panorama => "Convert to Panorama",
         }
     }
 
@@ -147,7 +153,8 @@ impl AdjustKind {
             AdjustKind::Curved => px(906.0, 487.0),
             AdjustKind::Wave => px(906.0, 727.0),
             AdjustKind::Twirl | AdjustKind::Ripple => px(906.0, 443.0),
-            AdjustKind::ZigZag => px(906.0, 319.0),
+            AdjustKind::ZigZag | AdjustKind::Panorama => px(906.0, 319.0),
+            AdjustKind::Geometric => px(906.0, 239.0),
             _ => px(456.0, 159.0),
         }
     }
@@ -240,6 +247,14 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         num("Horizontal:", 0.0, 100.0, 100.0, 2),
         num("Vertical:", 0.0, 100.0, 100.0, 2),
     ];
+    // the lens's bend (above 0 bulging) and the zoom in %, whole
+    const GEOMETRIC: [Number; 2] = [num("Distortion:", -1.0, 1.0, 0.5, 2), num("Scale ratio:", 10.0, 500.0, 200.0, 0)];
+    // how far it flattens, the direction in whole degrees and the zoom in %, whole
+    const PANORAMA: [Number; 3] = [
+        num("Distortion:", 0.0, 100.0, 50.0, 2),
+        num("Angle:", -90.0, 90.0, 0.0, 0),
+        num("Scale ratio:", 10.0, 500.0, 150.0, 0),
+    ];
     const ZIGZAG: [Number; 3] =
         [num("Angle:", 0.0, 180.0, 0.0, 2), num("Wave height:", 0.0, 200.0, 10.0, 2), num("Waves:", 1.0, 20.0, 5.0, 2)];
     match kind {
@@ -263,6 +278,8 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         AdjustKind::Curved => &CURVED,
         AdjustKind::FishEye => &FISH_EYE,
         AdjustKind::Wave => &WAVE,
+        AdjustKind::Geometric => &GEOMETRIC,
+        AdjustKind::Panorama => &PANORAMA,
         _ => &[],
     }
 }
@@ -861,6 +878,17 @@ impl AdjustDialog {
                 repeat_edge: self.options[1] == 1,
                 seed: self.seed,
             }))),
+            AdjustKind::Geometric => Change::Filter(Filter::Distort(Distortion::Geometric {
+                distortion: v(0),
+                scale: v(1),
+                centre: self.centre,
+            })),
+            AdjustKind::Panorama => Change::Filter(Filter::Distort(Distortion::Panorama {
+                distortion: v(0),
+                angle: v(1),
+                scale: v(2),
+                centre: self.centre,
+            })),
         }
     }
 
@@ -1653,6 +1681,35 @@ mod tests {
         assert!(
             AdjustKind::Curved.takes_centre() && AdjustKind::FishEye.takes_centre() && !AdjustKind::Wave.takes_centre()
         );
+        // the geometric distortion and the panorama: a centre, whole zooms (and angle)
+        assert_eq!(spans(AdjustKind::Geometric), [(-1.0, 1.0, 0.5), (10.0, 500.0, 200.0)]);
+        assert_eq!(spans(AdjustKind::Panorama), [(0.0, 100.0, 50.0), (-90.0, 90.0, 0.0), (10.0, 500.0, 150.0)]);
+        let mut lens = AdjustDialog::new(AdjustKind::Geometric, (0.0, 0.0), None);
+        lens.set(1, 123.4);
+        lens.centre = Some((3.0, 4.0));
+        assert_eq!(
+            (lens.field(1), lens.change()),
+            (
+                "123".to_owned(),
+                Change::Filter(Filter::Distort(Distortion::Geometric {
+                    distortion: 0.5,
+                    scale: 123.0,
+                    centre: Some((3.0, 4.0))
+                }))
+            )
+        );
+        let mut pano = AdjustDialog::new(AdjustKind::Panorama, (0.0, 0.0), None);
+        pano.set(1, -120.0);
+        assert_eq!(
+            pano.change(),
+            Change::Filter(Filter::Distort(Distortion::Panorama {
+                distortion: 50.0,
+                angle: -90.0,
+                scale: 150.0,
+                centre: None
+            }))
+        );
+        assert!(AdjustKind::Geometric.takes_centre() && AdjustKind::Panorama.takes_centre());
         let mut polar = AdjustDialog::new(AdjustKind::Polar, (0.0, 0.0), None);
         assert_eq!(polar.choices(ChoiceId::AdjustList(0)).0.len(), 3);
         assert_eq!(polar.change(), Change::Filter(Filter::Distort(Distortion::Polar { method: 0 })));
