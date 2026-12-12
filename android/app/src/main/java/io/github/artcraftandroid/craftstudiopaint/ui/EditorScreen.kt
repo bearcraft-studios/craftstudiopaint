@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -68,7 +69,6 @@ import androidx.core.net.toUri
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.craftstudiopaint.canvas.CanvasViewModel
-import io.github.artcraftandroid.craftstudiopaint.core.Align
 import io.github.artcraftandroid.craftstudiopaint.core.FileKind
 import io.github.artcraftandroid.craftstudiopaint.core.Icon
 import io.github.artcraftandroid.craftstudiopaint.core.SessionException
@@ -287,16 +287,14 @@ private fun DrawScope.paint(frame: UiFrame, vm: CanvasViewModel, measurer: TextM
             is Shape.Text -> {
                 val style = TextStyle(color = argb(s.colour), fontSize = s.size.dp.toSp(), fontFamily = inter)
                 val layout: TextLayoutResult = measurer.measure(s.text, style, overflow = TextOverflow.Clip, softWrap = false, maxLines = 1)
-                val tw = layout.size.width.toFloat()
-                val th = layout.size.height.toFloat()
-                val x = when (s.align) {
-                    Align.LEFT -> s.x * d
-                    Align.CENTRE -> (s.x + s.w / 2) * d - tw / 2
-                    Align.RIGHT -> (s.x + s.w) * d - tw
-                }
-                val y = (s.y + s.h / 2) * d - th / 2
+                val p = textPlace(s, d, layout.size.width.toFloat(), layout.size.height.toFloat())
                 clipRect(s.x * d - d, s.y * d - d, (s.x + s.w) * d + d, (s.y + s.h) * d + d) {
-                    drawText(layout, topLeft = Offset(x, y))
+                    if (p.scaleX == 1f) {
+                        drawText(layout, topLeft = Offset(p.x, p.y))
+                    } else {
+                        // squeezed sideways (the core fits it into its room), its height kept
+                        scale(p.scaleX, 1f, pivot = Offset(p.pivotX, 0f)) { drawText(layout, topLeft = Offset(p.x, p.y)) }
+                    }
                 }
             }
             is Shape.TextUp -> {
