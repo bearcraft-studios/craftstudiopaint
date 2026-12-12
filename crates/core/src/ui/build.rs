@@ -2475,8 +2475,7 @@ fn value_box(
         out.line(x0, y0, x1, y1, th.track, r.h);
     }
     out.unclip();
-    let rim = th.value_rim;
-    let corner = (((rim >> 24) / 2) << 24) | (rim & 0x00FF_FFFF);
+    let (rim, corner) = (th.value_rim, th.value_corner);
     let (across, down) = (r.w - 2.0 * one, r.h - 2.0 * one);
     for side in [
         R::new(r.x + one, r.y, across, one),

@@ -106,6 +106,20 @@ fn on_pixels(r: Rect, ppp: f32) -> Rect {
     Rect::from_min_max(pos2(px(r.min.x), px(r.min.y)), pos2(px(r.max.x), px(r.max.y)))
 }
 
+/// A filled rectangle. One with square corners is laid on whole pixels as its own mesh: egui draws a
+/// rectangle two pixels or less across as a line whose ends it pulls in a quarter pixel each before
+/// rounding them, so a pixel-square one (the value boxes' corners) came out as nothing.
+fn fill(painter: &egui::Painter, r: Rect, radius: f32, colour: Color32, ppp: f32) {
+    let px = on_pixels(r, ppp);
+    if radius > 0.0 || px.width() <= 0.0 || px.height() <= 0.0 {
+        painter.rect_filled(r, radius, colour);
+    } else {
+        let mut mesh = egui::Mesh::default();
+        mesh.add_colored_rect(px, colour);
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
 /// Paints the frame's shapes in order.
 fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     let full = ui.max_rect();
@@ -118,7 +132,7 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     for s in &frame.shapes {
         match s {
             Shape::Rect { x, y, w, h, colour, radius } => {
-                painter.rect_filled(r(*x, *y, *w, *h), *radius, argb(*colour));
+                fill(&painter, r(*x, *y, *w, *h), *radius, argb(*colour), ppp);
             }
             Shape::Outline { x, y, w, h, colour, width, radius } => {
                 let stroke = Stroke::new(*width, argb(*colour));
@@ -787,6 +801,90 @@ mod tests {
         // the ink inside the place it went
         for (at, ink) in &d[1..4] {
             assert!(ink.left() >= at.left() - 1.0 && ink.right() <= at.right() + 1.0, "{at:?} {ink:?}");
+        }
+    }
+
+    /// The colour the meshes leave at `p` (points): the last triangle over it, its corners' colours
+    /// mixed (premultiplied); none where no triangle with an area covers it.
+    fn sample(prims: &[egui::ClippedPrimitive], p: Pos2) -> Option<Color32> {
+        let mut got = None;
+        for prim in prims {
+            let egui::epaint::Primitive::Mesh(m) = &prim.primitive else { continue };
+            for t in m.indices.chunks(3) {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.vertices[i as usize]);
+                let cross = |u: egui::Vec2, v: egui::Vec2| u.x * v.y - u.y * v.x;
+                let d = cross(b.pos - a.pos, c.pos - a.pos);
+                let w1 = cross(p - a.pos, c.pos - a.pos) / d;
+                let w2 = cross(b.pos - a.pos, p - a.pos) / d;
+                let w0 = 1.0 - w1 - w2;
+                // NaN weights (a triangle with no area) count as outside
+                let inside = w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0;
+                if d.abs() < 1e-9 || !inside {
+                    continue;
+                }
+                let mix = |f: fn(&Color32) -> u8| {
+                    (w0 * f(&a.color) as f32 + w1 * f(&b.color) as f32 + w2 * f(&c.color) as f32).round() as u8
+                };
+                got = Some(Color32::from_rgba_premultiplied(
+                    mix(Color32::r),
+                    mix(Color32::g),
+                    mix(Color32::b),
+                    mix(Color32::a),
+                ));
+            }
+        }
+        got
+    }
+
+    #[test]
+    fn a_pixel_square_rectangle_is_painted_whole() {
+        // the value boxes' corner pixels at 150 %: a rectangle a pixel square came out as nothing (egui
+        // drew it as a line it shortened to no length); a pixel-tall rim along it and a wide box as well
+        let ppp = 1.5;
+        let colour = argb(0x718A_8A8A);
+        let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x / ppp, y / ppp), vec2(w / ppp, h / ppp));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            fill(&painter, at(451.0, 1467.0, 1.0, 1.0), 0.0, colour, ppp);
+            fill(&painter, at(452.0, 1467.0, 150.0, 1.0), 0.0, Color32::RED, ppp);
+            fill(&painter, at(451.0, 1500.0, 20.0, 10.0), 0.0, Color32::BLUE, ppp);
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        let prims = ctx.tessellate(shapes, ppp);
+        let centre = |x: f32, y: f32| sample(&prims, pos2((x + 0.5) / ppp, (y + 0.5) / ppp));
+        assert_eq!(centre(451.0, 1467.0), Some(colour), "the corner pixel");
+        for (x, y) in [(450.0, 1467.0), (451.0, 1466.0), (451.0, 1468.0)] {
+            assert_eq!(centre(x, y), None, "next to it: {x}, {y}");
+        }
+        assert_eq!(
+            [centre(452.0, 1467.0), centre(601.0, 1467.0), centre(602.0, 1467.0)],
+            [Some(Color32::RED), Some(Color32::RED), None]
+        );
+        assert_eq!(
+            [centre(451.0, 1500.0), centre(470.0, 1509.0), centre(471.0, 1509.0)],
+            [Some(Color32::BLUE), Some(Color32::BLUE), None]
+        );
+    }
+
+    #[test]
+    fn the_value_boxes_rims_and_corners_blend_to_the_measured_greys() {
+        // the GPU blends the colour premultiplied to whole levels over what is under it: the light rim
+        // at the dark theme's strength came out #A2A2A2 over the bar where #A3A3A3 was measured
+        use craftstudiopaint_core::ui::theme::{DARK, LIGHT};
+        let over = |argb_: u32, under: u32| -> u32 {
+            let c = argb(argb_);
+            let k = 1.0 - c.a() as f32 / 255.0;
+            let d = |s: u32| ((under >> s) & 0xFF) as f32;
+            let mix = |p: u8, s: u32| ((p as f32 + d(s) * k).round() as u32) << s;
+            mix(c.r(), 16) | mix(c.g(), 8) | mix(c.b(), 0)
+        };
+        for (th, rim_bar, rim_shape, corner) in
+            [(&DARK, 0x848484, 0x7D7D7D, 0x6E6E6E), (&LIGHT, 0xA3A3A3, 0x959595, 0xC3C3C3)]
+        {
+            let got = [over(th.value_rim, th.bar), over(th.value_rim, th.track), over(th.value_corner, th.bar)];
+            assert_eq!(got, [rim_bar, rim_shape, corner], "{:06X}", th.bar);
         }
     }
 

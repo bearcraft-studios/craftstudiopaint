@@ -12201,8 +12201,8 @@ fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_
     let at = |x: f32, y: f32| pixel(&shapes, x, y);
     assert_eq!([at(451.0, 1476.0), at(480.0, 1467.0), at(600.0, 1467.0)], [0x848484; 3]);
     assert_eq!([at(554.0, 1476.0), at(540.0, 1485.0)], [0x7D7D7D; 2]);
-    let corner = at(451.0, 1467.0) & 0xFF;
-    assert!((0x58..0x7C).contains(&corner), "{corner:x}");
+    // the corner pixel the same grey fainter (measured `#6E6E6E`)
+    assert_eq!(at(451.0, 1467.0), 0x6E6E6E);
     // the dark shapes: how many of a column's 17 inside rows are dark
     let dark = |x: f32| (1468..=1484).filter(|&y| at(x, y as f32) == 0x313131).count() as f32;
     for x in [460.0f32, 480.0, 500.0, 530.0, 550.0] {
@@ -12302,8 +12302,8 @@ fn the_bottom_bars_boxes_and_knobs_take_the_light_themes_measured_colours() {
     let at = |x: f32, y: f32| pixel(&shapes, x, y);
     assert_eq!([at(451.0, 1476.0), at(480.0, 1467.0), at(600.0, 1467.0)], [0xA3A3A3; 3]);
     assert_eq!([at(554.0, 1476.0), at(540.0, 1485.0)], [0x959595; 2]);
-    let corner = at(451.0, 1467.0) & 0xFF;
-    assert!((0xA4..0xF0).contains(&corner), "{corner:x}");
+    // its corner pixels the same grey fainter (measured `#C3C3C3`)
+    assert_eq!(at(451.0, 1467.0), 0xC3C3C3);
     let row = 1476.0;
     let knobs = |r: &mut Rig| {
         let shapes = r.frame().shapes;
@@ -12321,6 +12321,24 @@ fn the_bottom_bars_boxes_and_knobs_take_the_light_themes_measured_colours() {
     assert_eq!(knobs(&mut r), [rest, lit], "on the angle's box");
     r.ui.hover(&mut r.e, 1000.0, 700.0);
     assert_eq!(knobs(&mut r), [rest, rest], "off the boxes");
+}
+
+#[test]
+fn the_light_themes_foot_tick_boxes_and_dialog_buttons_take_their_measured_colours() {
+    // measured at 150 % in the light theme (run d115): the window's foot a `#B8B8B8` line over black,
+    // as in the dark theme; the Paper row's empty tick box rimmed `#9D9D9D`; the Preferences' OK
+    // `#73B2E6` in a `#8494A1` rim, Cancel white in a `#A7A7A7` rim
+    let mut r = desktop_at_150();
+    r.ui.theme = ThemeKind::Light;
+    let shapes = r.frame().shapes;
+    let at = |x: f32, y: f32| pixel(&shapes, x, y);
+    assert_eq!([at(1000.0, 1490.0), at(1000.0, 1491.0), at(2520.0, 1491.0)], [0xB8B8B8, 0x000000, 0x000000]);
+    let th = ThemeKind::Light.colours();
+    assert_eq!(th.tick_box, 0x9D9D9D);
+    assert_eq!(
+        [th.default_button, th.default_button_rim, th.field, th.button_rim],
+        [0x73B2E6, 0x8494A1, 0xFFFFFF, 0xA7A7A7]
+    );
 }
 
 #[test]

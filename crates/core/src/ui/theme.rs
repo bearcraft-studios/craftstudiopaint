@@ -43,8 +43,12 @@ pub struct Theme {
     pub menu_rim: u32,
     pub scroll_track: u32,
     pub scroll_thumb: u32,
-    /// The rim round the canvas window's zoom and angle boxes, see-through (`0xAARRGGBB`).
+    /// The rim round the canvas window's zoom and angle boxes, see-through (`0xAARRGGBB`), and its
+    /// corner pixels, the same grey fainter (measured over the bar). Each strength is one whose
+    /// colour comes out as measured both blended exactly and with the colour premultiplied to whole
+    /// levels first, as the desktop's painter blends.
     pub value_rim: u32,
+    pub value_corner: u32,
     pub text: u32,
     pub text_dim: u32,
     pub text_disabled: u32,
@@ -136,6 +140,8 @@ pub const DARK: Theme = Theme {
     // measured `#848484` over the bar and `#7D7D7D` over the boxes' dark shapes: a light grey at
     // about three quarters
     value_rim: 0xC195_9595,
+    // measured `#6E6E6E` over the bar
+    value_corner: 0x7295_9595,
     text: 0xDADADA,
     text_dim: 0xA1A1A1,
     text_disabled: 0x989898,
@@ -183,21 +189,24 @@ pub const LIGHT: Theme = Theme {
     surround: 0xC7C7C7,
     chosen_row: 0xB3CBE0,
     selected_row: 0xCDD8E3,
-    tick_box: 0x9A9A9A,
+    // measured: the Paper row's empty box rimmed `#9D9D9D`
+    tick_box: 0x9D9D9D,
     chosen: 0xB8D0E5,
     focus: 0x7C91C0,
     splitter: 0xB8B8B8,
-    // (ours: the light colours' foot isn't measured)
-    foot: 0x8C8C8C,
+    // measured black under the `#B8B8B8` line, as in the dark theme
+    foot: DARK.foot,
     separator: 0xBDBDBD,
     divider: 0xAEAEAE,
     field: 0xFFFFFF,
     menu_rim: 0xB8B8B8,
     scroll_track: 0xEFEFEF,
     scroll_thumb: 0xD9D9D9,
-    // measured `#A3A3A3` over the bar and `#959595` over the boxes' grey shapes: a mid grey at the
-    // dark theme's strength
-    value_rim: 0xC18A_8A8A,
+    // measured `#A3A3A3` over the bar and `#959595` over the boxes' grey shapes: a mid grey at about
+    // the dark theme's strength (a level less: premultiplied at the dark's it came out `#A2A2A2`)
+    value_rim: 0xC08A_8A8A,
+    // measured `#C3C3C3` over the bar
+    value_corner: 0x718A_8A8A,
     text: 0x333333,
     text_dim: 0x4D4D4D,
     text_disabled: 0x9A9A9A,
@@ -228,9 +237,10 @@ pub const LIGHT: Theme = Theme {
     launcher_rim: 0xB8B8B8,
     launcher_grip: 0x8B8B8B,
     font_chosen: 0xB3CBE0,
-    default_button: 0xB8D0E5,
-    default_button_rim: 0x9DB4CC,
-    button_rim: 0xB8B8B8,
+    // measured on the Preferences: OK `#73B2E6` in a `#8494A1` rim, Cancel white in a `#A7A7A7` rim
+    default_button: 0x73B2E6,
+    default_button_rim: 0x8494A1,
+    button_rim: 0xA7A7A7,
     // not measured in the light theme: its buttons' rim
     tablet_rim: 0xB8B8B8,
     tablet_block_rim: 0xB8B8B8,
