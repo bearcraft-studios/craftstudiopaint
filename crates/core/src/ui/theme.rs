@@ -58,9 +58,13 @@ pub struct Theme {
     pub strip_well: u32,
     /// A hovered button.
     pub hover: u32,
-    /// A tool's group button under the pointer: one not chosen, and the chosen one (measured dark).
+    /// A tool's group button under the pointer: one not chosen, and the chosen one (measured).
     pub group_hover: u32,
     pub group_chosen_hover: u32,
+    /// A canvas window bottom bar box's knob: its rim and fill, and the two while the pointer is
+    /// anywhere over its box (measured).
+    pub knob: [u32; 2],
+    pub knob_lit: [u32; 2],
     /// The tool slider strip's readout discs (the brush size's, the opacity's darker: measured).
     pub readout: u32,
     /// A list box's inside (the Preferences' scale list).
@@ -143,6 +147,8 @@ pub const DARK: Theme = Theme {
     hover: 0x5A5A5A,
     group_hover: 0x5E677B,
     group_chosen_hover: 0x7A87A1,
+    knob: [0x8A8A8A, 0x676767],
+    knob_lit: [0x888A8F, 0x5E677B],
     readout: 0x313131,
     list_box: 0x303030,
     readout_opacity: 0x151515,
@@ -189,8 +195,9 @@ pub const LIGHT: Theme = Theme {
     menu_rim: 0xB8B8B8,
     scroll_track: 0xEFEFEF,
     scroll_thumb: 0xD9D9D9,
-    // (ours: not measured in the light theme)
-    value_rim: 0xC180_8080,
+    // measured `#A3A3A3` over the bar and `#959595` over the boxes' grey shapes: a mid grey at the
+    // dark theme's strength
+    value_rim: 0xC18A_8A8A,
     text: 0x333333,
     text_dim: 0x4D4D4D,
     text_disabled: 0x9A9A9A,
@@ -200,9 +207,10 @@ pub const LIGHT: Theme = Theme {
     icon_dim: 0x8F8F8F,
     strip_well: 0xE3E3E3,
     hover: 0xDCDCDC,
-    // (ours: not measured in the light theme)
-    group_hover: 0xDCDCDC,
-    group_chosen_hover: 0xB8D0E5,
+    group_hover: 0xCEDCF2,
+    group_chosen_hover: 0xCCE4FF,
+    knob: [0xA7A7A7, 0xFFFFFF],
+    knob_lit: [0x9B9EA4, 0xCEDCF2],
     readout: 0x313131,
     list_box: 0xFFFFFF,
     readout_opacity: 0x151515,

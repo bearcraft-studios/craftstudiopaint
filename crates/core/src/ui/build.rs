@@ -2389,10 +2389,6 @@ const VALUE_SCROLL_FROM: f32 = 228.0 / 1.5;
 /// on the rim's column, their edges 1.2 px past the box; our digits end about half a pixel inside their
 /// text, so the text ends 2 px past the box).
 const NUMBER_PAST_BOX: f32 = 2.0 / 1.5;
-/// A bottom bar box's knob while the pointer is anywhere over its box, its rim and fill (measured at
-/// 150 % in the dark theme, no press: the zoom's knob 509-514 at 102.9 % lit alike with the pointer
-/// at 470, 505 and 540 in its box, the angle's knob unlit; grey again with the pointer off the box).
-const KNOB_LIT: [u32; 2] = [0x888A8F, 0x5E677B];
 /// The angle box's wave (measured, fitted to within a pixel): across the box (`u`, 0 to 1, its rim
 /// included) the dark part stands `0.5 + 0.555 cos(2π (u - peak) / period)` of the inside's height,
 /// held within 0 to 1.
@@ -2407,7 +2403,7 @@ fn angle_wave(u: f32) -> f32 {
 /// dark shape inside (the zoom's the wedge under the box's diagonal, bottom left to top right; the
 /// angle's a wave), a 1 px light rim drawn over it see-through (its corners half as strong), the
 /// number in the interface's text from 3 px in, and a knob 6 px across, the bar's height, at the
-/// value's place `t` (a 1 px `button_rim` round the field grey). The number keeps away from the
+/// value's place `t` (a 1 px rim round a fill, the theme's `knob`). The number keeps away from the
 /// knob: with the knob left of the middle it keeps right, running a little past the box (measured at
 /// 3.6 % and -110.8: bright on the rim's column, its edge 1.2 px beyond). A press anywhere in the
 /// box, the number too, slides the value over the box's whole width (measured: a press on "102.9"
@@ -2468,8 +2464,11 @@ fn value_box(
         out.text(at, text, layout::TEXT, th.text, side);
     }
     let knob = R::new(r.x + r.w * t.clamp(0.0, 1.0) - px(3.0), bar.y, px(6.0), bar.h);
+    // lit while the pointer is anywhere over its box (measured at 150 %, no press: the zoom's knob
+    // 509-514 at 102.9 % lit alike with the pointer at 470, 505 and 540 in its box, the angle's knob
+    // unlit; as it was again with the pointer off the box; both themes)
     let lit = ui.hover == Some(Hit::Slider(slider));
-    let [knob_rim, knob_fill] = if lit { KNOB_LIT } else { [th.button_rim, th.field] };
+    let [knob_rim, knob_fill] = if lit { th.knob_lit } else { th.knob };
     out.rimmed(knob, knob_rim, knob_fill, one, one, 0.0);
     out.hit(r, Hit::Slider(slider));
 }

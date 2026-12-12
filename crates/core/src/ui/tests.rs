@@ -11904,6 +11904,86 @@ fn the_bottom_bars_knob_lights_while_the_pointer_is_over_its_box_as_measured() {
 }
 
 #[test]
+fn the_bottom_bars_boxes_and_knobs_take_the_light_themes_measured_colours() {
+    // measured at 150 % in the light theme at 102.9 % (no press): the boxes' see-through rim #A3A3A3 over
+    // the bar (the zoom's left, both tops) and #959595 over the grey shapes (the zoom's right and foot),
+    // its corners between those and the bar; each knob (509-514, 614-619) a 1 px #A7A7A7 rim round
+    // white, #9B9EA4 round #CEDCF2 with the pointer over its box, the other knob as it was
+    let mut r = desktop_at_150();
+    r.ui.theme = ThemeKind::Light;
+    let c = r.e.view_centre();
+    r.e.zoom_to(1.029, c);
+    let shapes = r.frame().shapes;
+    let at = |x: f32, y: f32| pixel(&shapes, x, y);
+    assert_eq!([at(451.0, 1476.0), at(480.0, 1467.0), at(600.0, 1467.0)], [0xA3A3A3; 3]);
+    assert_eq!([at(554.0, 1476.0), at(540.0, 1485.0)], [0x959595; 2]);
+    let corner = at(451.0, 1467.0) & 0xFF;
+    assert!((0xA4..0xF0).contains(&corner), "{corner:x}");
+    let row = 1476.0;
+    let knobs = |r: &mut Rig| {
+        let shapes = r.frame().shapes;
+        let at = |x: f32| pixel(&shapes, x, row);
+        [[at(509.0), at(510.0), at(513.0), at(514.0)], [at(614.0), at(615.0), at(618.0), at(619.0)]]
+    };
+    let rest = [0xA7A7A7, 0xFFFFFF, 0xFFFFFF, 0xA7A7A7];
+    let lit = [0x9B9EA4, 0xCEDCF2, 0xCEDCF2, 0x9B9EA4];
+    assert_eq!(knobs(&mut r), [rest, rest]);
+    for x in [470.0, 512.0] {
+        r.ui.hover(&mut r.e, x, 1470.0);
+        assert_eq!(knobs(&mut r), [lit, rest], "the pointer at {x}");
+    }
+    r.ui.hover(&mut r.e, 600.0, 1470.0);
+    assert_eq!(knobs(&mut r), [rest, lit], "on the angle's box");
+    r.ui.hover(&mut r.e, 1000.0, 700.0);
+    assert_eq!(knobs(&mut r), [rest, rest], "off the boxes");
+}
+
+#[test]
+fn the_group_buttons_light_under_the_pointer_in_the_light_theme_as_measured() {
+    // measured at 150 % in the light theme with the brush's two groups: the chosen fill #B8D0E5, #CCE4FF
+    // under the pointer; the other the bar's #F0F0F0, #CEDCF2 under the pointer; the rims #B8B8B8 and
+    // the bar between them throughout
+    let mut r = desktop_at_150();
+    r.ui.theme = ThemeKind::Light;
+    let px = |v: f32| v * 1.5;
+    let several = (1..21u8).any(|i| {
+        if let Some((x, y)) = r.find(Hit::Tool(i)) {
+            r.click_at(x, y);
+        }
+        r.e.tools().tool().is_some_and(|t| t.groups.len() == 2)
+    });
+    assert!(several, "no tool with two groups");
+    let chosen = r.e.tools().tool().map_or(0, |t| t.selected);
+    let y = (px(r.rect(Hit::Group(0)).y) + 18.0).floor();
+    let fill = |g: usize, lit: bool| match (g == chosen, lit) {
+        (true, false) => 0xB8D0E5,
+        (true, true) => 0xCCE4FF,
+        (false, true) => 0xCEDCF2,
+        (false, false) => 0xF0F0F0,
+    };
+    let (rim, bar) = (0xB8B8B8, 0xF0F0F0);
+    for lit in [None, Some(0usize), Some(1)] {
+        r.ui.hover = lit.map(|g| Hit::Group(g as u8));
+        let shapes = r.frame().shapes;
+        let (f0, f1) = (fill(0, lit == Some(0)), fill(1, lit == Some(1)));
+        let want = [
+            (67.0, rim),
+            (68.0, f0),
+            (220.0, f0),
+            (221.0, rim),
+            (222.0, bar),
+            (223.0, rim),
+            (224.0, f1),
+            (375.0, f1),
+            (376.0, rim),
+        ];
+        let got: Vec<Option<u32>> = want.iter().map(|(x, _)| whole_pixel(&shapes, *x, y)).collect();
+        let want: Vec<Option<u32>> = want.iter().map(|(_, c)| Some(*c)).collect();
+        assert_eq!(got, want, "hovering {lit:?}, group {chosen} chosen");
+    }
+}
+
+#[test]
 fn the_bottom_bars_boxes_slide_over_their_whole_width_the_angle_to_a_tenth_as_measured() {
     // measured at 150 % (the touch sizes): presses at 470 and 540 on the zoom's box (451-554) set
     // 3.6 % and 964.1 %, at 585 and 650 on the angle's (565-668) -110.8 and 114.2: each value along the
