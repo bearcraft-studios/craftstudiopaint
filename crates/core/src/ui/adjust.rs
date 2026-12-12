@@ -871,9 +871,10 @@ impl AdjustDialog {
             let i = match self.grab {
                 Some(i) => i,
                 None => {
-                    // a point near the press is taken, else one is added there
+                    // a point near the press is taken, else one is added there (none on a full
+                    // curve: the press does nothing)
                     let near = curve.points.iter().position(|p| (p.0 - x).abs() < 8.0 && (p.1 - y).abs() < 12.0);
-                    let i = near.unwrap_or_else(|| curve.add(x, y));
+                    let Some(i) = near.or_else(|| curve.add(x, y)) else { return };
                     self.grab = Some(i);
                     i
                 }

@@ -131,19 +131,27 @@ impl Curve {
         t
     }
 
+    /// The most control points a curve holds, the two ends included.
+    pub const MAX_POINTS: usize = 32;
+
     /// Adds a control point at `x` (on the curve as it stands), keeping the order; returns its
-    /// index. An input already taken moves that point.
-    pub fn add(&mut self, x: f32, y: f32) -> usize {
+    /// index. An input already taken moves that point. A full curve (`MAX_POINTS`) takes no more:
+    /// the press adds nothing and gives `None`.
+    pub fn add(&mut self, x: f32, y: f32) -> Option<usize> {
         let (x, y) = (x.clamp(0.0, 255.0), y.clamp(0.0, 255.0));
         if let Some(i) = self.points.iter().position(|p| (p.0 - x).abs() < 1.0) {
             if let Some(p) = self.points.get_mut(i) {
                 p.1 = y;
             }
-            return i;
+            return Some(i);
+        }
+        let full = self.points.len() >= Self::MAX_POINTS;
+        if full {
+            return None;
         }
         let i = self.points.iter().position(|p| p.0 > x).unwrap_or(self.points.len());
         self.points.insert(i, (x, y));
-        i
+        Some(i)
     }
 
     /// Moves point `i` (the ends only up and down; inner points between their neighbours).
@@ -730,12 +738,27 @@ mod tests {
         }
         assert_eq!(Curve::default().table()[77], 77);
         let mut c = Curve::default();
-        assert_eq!(c.add(100.0, 150.0), 1);
+        assert_eq!(c.add(100.0, 150.0), Some(1));
         c.move_point(1, 300.0, 400.0);
         assert_eq!(c.points[1], (254.0, 255.0));
         c.remove(0);
         c.remove(1);
         assert!(c.is_identity());
+    }
+
+    #[test]
+    fn the_tone_curve_holds_at_most_32_points() {
+        let mut c = Curve::default();
+        let added: Vec<Option<usize>> = (1..=40).map(|k| c.add(k as f32 * 6.0, 100.0)).collect();
+        assert_eq!(c.points.len(), Curve::MAX_POINTS);
+        assert_eq!(c.points.len(), 32);
+        // the ends and 30 inner points; the 31st new point on is refused
+        assert!(added.iter().take(30).all(Option::is_some));
+        assert!(added.iter().skip(30).all(Option::is_none));
+        assert_eq!(c.points.last(), Some(&(255.0, 255.0)));
+        // a full curve still moves a point at an input it already holds
+        assert_eq!(c.add(6.0, 20.0), Some(1));
+        assert_eq!(c.points[1], (6.0, 20.0));
     }
 
     #[test]

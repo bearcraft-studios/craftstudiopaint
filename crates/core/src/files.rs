@@ -208,7 +208,7 @@ fn correction_from(v: &Value) -> Option<Correction> {
                         [x, y] => Some((x.clamp(0.0, 255.0), y.clamp(0.0, 255.0))),
                         _ => None,
                     })
-                    .take(64)
+                    .take(Curve::MAX_POINTS)
                     .collect();
                 if points.len() >= 2 {
                     *o = Curve { points };
@@ -2379,6 +2379,15 @@ mod tests {
         let (doc, _) = read_project(&bytes).expect("read");
         let l = doc.layer(id).expect("the layer");
         assert_eq!((l.palette, l.palette_in_folder, l.palette_on_canvas), (Some(0x96FF96), false, true));
+    }
+
+    #[test]
+    fn a_saved_tone_curve_reads_back_at_most_32_points() {
+        let pts: Vec<[f32; 2]> = (0..40).map(|k| [k as f32 * 6.0, 100.0]).collect();
+        let v = json!({ "kind": "curve", "curves": [pts] });
+        let Some(Correction::ToneCurve(cs)) = correction_from(&v) else { panic!("not a tone curve") };
+        assert_eq!(cs[0].points.len(), 32);
+        assert_eq!(cs[0].points.last(), Some(&(186.0, 100.0)));
     }
 
     #[test]
