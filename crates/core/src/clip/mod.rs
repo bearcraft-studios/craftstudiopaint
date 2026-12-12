@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, Paper};
-use craftstudiopaint_engine::raster::Raster;
+use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
 use sqlite::Value;
@@ -251,18 +251,29 @@ fn adler32(data: &[u8]) -> u32 {
 }
 
 /// One block's record (its pixels `unpacked`, if any) and its checksum.
+#[cfg(test)]
 fn block_record(index: u32, unpacked_len: usize, unpacked: Option<&[u8]>) -> (Vec<u8>, u32) {
+    let packed = unpacked.map(pack);
+    record_of(index, unpacked_len, packed.as_deref())
+}
+
+/// A block's pixels packed as its record keeps them.
+fn pack(unpacked: &[u8]) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec_zlib(unpacked, 1)
+}
+
+/// One block's record (its pixels `packed` by [`pack`], if any) and its checksum.
+fn record_of(index: u32, unpacked_len: usize, packed: Option<&[u8]>) -> (Vec<u8>, u32) {
     let mut body = Vec::new();
     utf16_name(&mut body, "BlockDataBeginChunk");
-    be32s(&mut body, &[index, unpacked_len as u32, BLOCK, BLOCK, u32::from(unpacked.is_some())]);
+    be32s(&mut body, &[index, unpacked_len as u32, BLOCK, BLOCK, u32::from(packed.is_some())]);
     let mut sum = 0;
-    if let Some(data) = unpacked {
-        let z = miniz_oxide::deflate::compress_to_vec_zlib(data, 1);
+    if let Some(z) = packed {
         let mut le = (z.len() as u32).to_le_bytes().to_vec();
         body.extend_from_slice(&(z.len() as u32 + 4).to_be_bytes());
         body.extend_from_slice(&le);
-        body.extend_from_slice(&z);
-        le.extend_from_slice(&z);
+        body.extend_from_slice(z);
+        le.extend_from_slice(z);
         sum = adler32(&le);
     }
     utf16_name(&mut body, "BlockDataEndChunk");
@@ -271,30 +282,121 @@ fn block_record(index: u32, unpacked_len: usize, unpacked: Option<&[u8]>) -> (Ve
     (rec, sum)
 }
 
-/// A data chunk's payload of `blocks` (each unpacked, or none) and each record's length.
+/// A data chunk's payload of `blocks` (each unpacked, or none) and each record's length; the
+/// blocks packed on several threads at once.
 fn block_stream(blocks: &[Option<Vec<u8>>], unpacked_len: usize) -> (Vec<u8>, Vec<u32>) {
+    let packed = crate::par::map(blocks, |b| b.as_deref().map(pack));
+    let records = packed.iter().enumerate().map(|(i, z)| record_of(i as u32, unpacked_len, z.as_deref()));
+    stream_of(records, blocks.len())
+}
+
+/// [`block_stream`] as it was, one block after another: what it is checked against.
+#[cfg(test)]
+fn block_stream_long(blocks: &[Option<Vec<u8>>], unpacked_len: usize) -> (Vec<u8>, Vec<u32>) {
+    let records = blocks.iter().enumerate().map(|(i, b)| block_record(i as u32, unpacked_len, b.as_deref()));
+    stream_of(records, blocks.len())
+}
+
+/// A data chunk's payload of `n` block records and their checksums, and each record's length.
+fn stream_of(records: impl Iterator<Item = (Vec<u8>, u32)>, n: usize) -> (Vec<u8>, Vec<u32>) {
     let mut out = Vec::new();
-    let mut sizes = Vec::with_capacity(blocks.len());
-    let mut sums = Vec::with_capacity(blocks.len());
-    for (i, b) in blocks.iter().enumerate() {
-        let (rec, sum) = block_record(i as u32, unpacked_len, b.as_deref());
+    let mut sizes = Vec::with_capacity(n);
+    let mut sums = Vec::with_capacity(n);
+    for (rec, sum) in records {
         sizes.push(rec.len() as u32);
         sums.push(sum);
         out.extend(rec);
     }
-    let n = blocks.len() as u32;
     utf16_name(&mut out, "BlockStatus");
-    be32s(&mut out, &[12, n, 4]);
-    be32s(&mut out, &vec![1; blocks.len()]);
+    be32s(&mut out, &[12, n as u32, 4]);
+    be32s(&mut out, &vec![1; n]);
     utf16_name(&mut out, "BlockCheckSum");
-    be32s(&mut out, &[12, n, 4]);
+    be32s(&mut out, &[12, n as u32, 4]);
     be32s(&mut out, &sums);
     (out, sizes)
+}
+
+/// A picture's blocks, row by row, each made by `block` from its column and row (several at
+/// once).
+fn blocks_of(r: &Raster, block: impl Fn(u32, u32) -> Option<Vec<u8>> + Sync) -> Vec<Option<Vec<u8>>> {
+    let (bw, bh) = (r.width().div_ceil(BLOCK).max(1), r.height().div_ceil(BLOCK).max(1));
+    let at: Vec<(u32, u32)> = (0..bh).flat_map(|by| (0..bw).map(move |bx| (bx, by))).collect();
+    crate::par::map(&at, |&(bx, by)| block(bx, by))
+}
+
+/// The row of pixels a block's row `y` reads from `r`'s tiles: each tile's part of it (none where
+/// the tile isn't stored) with the column its first pixel is at.
+fn block_row(r: &Raster, bx: u32, by: u32, y: u32) -> impl Iterator<Item = (u32, &[[u8; 4]])> {
+    const _: () = assert!(BLOCK.is_multiple_of(TILE));
+    let cy = by * BLOCK + y;
+    (0..BLOCK / TILE).filter_map(move |k| {
+        let x = k * TILE;
+        let cx = bx * BLOCK + x;
+        if cy >= r.height() || cx >= r.width() {
+            return None;
+        }
+        let tile = r.tile(cx / TILE, cy / TILE)?;
+        let from = ((cy % TILE) * TILE * 4) as usize;
+        let row = tile.px.get(from..from + (TILE * 4) as usize)?.as_chunks::<4>().0;
+        Some((x, row.get(..(r.width() - cx).min(TILE) as usize)?))
+    })
 }
 
 /// The colour blocks of a picture (premultiplied RGBA): opacity plane, then blue, green, red
 /// and a spare byte, straight; a block with nothing painted is none.
 fn colour_blocks(r: &Raster) -> Vec<Option<Vec<u8>>> {
+    blocks_of(r, |bx, by| {
+        let mut data = vec![0u8; COLOUR_BLOCK];
+        let mut any = false;
+        for y in 0..BLOCK {
+            for (x0, row) in block_row(r, bx, by, y) {
+                for (x, &[pr, pg, pb, a]) in (x0..).zip(row) {
+                    if a == 0 {
+                        continue;
+                    }
+                    any = true;
+                    let un = |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+                    let k = (y * BLOCK + x) as usize;
+                    if let Some(s) = data.get_mut(k) {
+                        *s = a;
+                    }
+                    let at = ALPHA_BLOCK + k * 4;
+                    if let Some(s) = data.get_mut(at..at + 4) {
+                        s.copy_from_slice(&[un(pb), un(pg), un(pr), 0]);
+                    }
+                }
+            }
+        }
+        any.then_some(data)
+    })
+}
+
+/// A mask's blocks: 255 where it shows; a block showing everything is none (the offscreen's
+/// unstored blocks show).
+fn mask_blocks(hidden: &Raster) -> Vec<Option<Vec<u8>>> {
+    blocks_of(hidden, |bx, by| {
+        let mut data = vec![255u8; ALPHA_BLOCK];
+        let mut any = false;
+        for y in 0..BLOCK {
+            for (x0, row) in block_row(hidden, bx, by, y) {
+                for (x, p) in (x0..).zip(row) {
+                    let hide = p[3];
+                    if hide > 0 {
+                        any = true;
+                        if let Some(s) = data.get_mut((y * BLOCK + x) as usize) {
+                            *s = 255 - hide;
+                        }
+                    }
+                }
+            }
+        }
+        any.then_some(data)
+    })
+}
+
+/// [`colour_blocks`] as it was, a pixel at a time: what it is checked against.
+#[cfg(test)]
+fn colour_blocks_long(r: &Raster) -> Vec<Option<Vec<u8>>> {
     let (w, h) = (r.width(), r.height());
     let (bw, bh) = (w.div_ceil(BLOCK).max(1), h.div_ceil(BLOCK).max(1));
     let mut out = Vec::with_capacity((bw * bh) as usize);
@@ -330,9 +432,9 @@ fn colour_blocks(r: &Raster) -> Vec<Option<Vec<u8>>> {
     out
 }
 
-/// A mask's blocks: 255 where it shows; a block showing everything is none (the offscreen's
-/// unstored blocks show).
-fn mask_blocks(hidden: &Raster) -> Vec<Option<Vec<u8>>> {
+/// [`mask_blocks`] as it was, a pixel at a time: what it is checked against.
+#[cfg(test)]
+fn mask_blocks_long(hidden: &Raster) -> Vec<Option<Vec<u8>>> {
     let (w, h) = (hidden.width(), hidden.height());
     let (bw, bh) = (w.div_ceil(BLOCK).max(1), h.div_ceil(BLOCK).max(1));
     let mut out = Vec::with_capacity((bw * bh) as usize);
@@ -1141,8 +1243,48 @@ fn read_attribute(a: &[u8]) -> Option<(u32, u32, bool, bool)> {
     Some((w, h, order == 1, fill))
 }
 
-/// Splits a chunk's payload into its block records' pixels.
+/// Splits a chunk's payload into its block records' pixels, the records unpacked on several
+/// threads at once.
 fn read_blocks(payload: &[u8], count: usize, unpacked_len: usize) -> Vec<Option<Vec<u8>>> {
+    // where each record's packed pixels are, then all of them unpacked
+    let mut packed = Vec::new();
+    let mut at = 0usize;
+    for _ in 0..count {
+        let Some(len) = u32_at(payload, at).map(|v| v as usize) else { break };
+        let Some(rec) = payload.get(at..at + len) else { break };
+        at += len.max(4);
+        let begin = 4 + 4 + 2 * 19;
+        let (Some(index), Some(has)) = (u32_at(rec, begin), u32_at(rec, begin + 16)) else { continue };
+        if has == 0 {
+            continue;
+        }
+        let Some(n) = rec
+            .get(begin + 24..begin + 28)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(|b| u32::from_le_bytes(b) as usize)
+        else {
+            continue;
+        };
+        let Some(z) = rec.get(begin + 28..begin + 28 + n) else { continue };
+        packed.push((index, z));
+    }
+    let unpacked = crate::par::map(&packed, |(_, z)| {
+        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(z, unpacked_len).ok()
+    });
+    let mut out = vec![None; count];
+    // (in the records' order: of two records with one index, the later one's pixels stay)
+    for ((index, _), data) in packed.iter().zip(unpacked) {
+        let Some(data) = data else { continue };
+        if let Some(slot) = out.get_mut(*index as usize) {
+            *slot = Some(data);
+        }
+    }
+    out
+}
+
+/// [`read_blocks`] as it was, one record after another: what it is checked against.
+#[cfg(test)]
+fn read_blocks_long(payload: &[u8], count: usize, unpacked_len: usize) -> Vec<Option<Vec<u8>>> {
     let mut out = vec![None; count];
     let mut at = 0usize;
     for _ in 0..count {
@@ -1192,8 +1334,92 @@ fn full_level(mip: &Rows, info: &Rows, off: &Rows, chunks: &HashMap<Vec<u8>, &[u
     picture(off, chunks, info.int(i, "Offscreen"))
 }
 
+/// Sets pixel (`x`, `y`) of raster `r`, inside it, to `px` as [`Raster::set_pixel`] does, keeping
+/// the tile in `held` (`None` at first; its column and row, and the tile) for the next pixel, so
+/// that its neighbours don't look it up and stamp it again.
+macro_rules! set_held {
+    ($r:expr, $held:expr, $x:expr, $y:expr, $px:expr) => {{
+        let (x, y): (u32, u32) = ($x, $y);
+        let at = (x / TILE, y / TILE);
+        if $held.as_ref().is_none_or(|(t, _)| *t != at) {
+            $held = $r.tile_mut(at.0, at.1).map(|t| (at, t));
+        }
+        if let Some((_, tile)) = $held.as_mut() {
+            let i = (((y % TILE) * TILE + x % TILE) * 4) as usize;
+            if let Some(p) = tile.px.get_mut(i..i + 4) {
+                p.copy_from_slice(&$px);
+            }
+        }
+    }};
+}
+
 /// Lays a colour picture's pixels on `r` from (`x0`, `y0`).
 fn put_colour(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
+    let bw = p.w.div_ceil(BLOCK).max(1);
+    let (w, h) = (i64::from(r.width()), i64::from(r.height()));
+    for (k, b) in p.blocks.iter().enumerate() {
+        let Some(data) = b else { continue };
+        let (bx, by) = (k as u32 % bw, k as u32 / bw);
+        for y in 0..BLOCK {
+            let mut held: Option<((u32, u32), &mut Tile)> = None;
+            for x in 0..BLOCK {
+                let i = (y * BLOCK + x) as usize;
+                let Some(&a) = data.get(i) else { continue };
+                if a == 0 {
+                    continue;
+                }
+                let (cx, cy) = (x0 + i64::from(bx * BLOCK + x), y0 + i64::from(by * BLOCK + y));
+                if cx < 0 || cy < 0 || cx >= w || cy >= h {
+                    continue;
+                }
+                let at = ALPHA_BLOCK + i * 4;
+                let Some(&[b_, g, rr, _]) = data.get(at..at + 4) else { continue };
+                let pre = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+                set_held!(r, held, cx as u32, cy as u32, [pre(rr), pre(g), pre(b_), a]);
+            }
+        }
+    }
+}
+
+/// A mask's pixels as our masks keep them (what it hides).
+fn put_mask(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
+    let bw = p.w.div_ceil(BLOCK).max(1);
+    let (w, h) = (i64::from(r.width()), i64::from(r.height()));
+    if !p.init_shown {
+        // unstored blocks hide: everything hidden first
+        let (cols, rows) = r.grid();
+        for ty in 0..rows {
+            for tx in 0..cols {
+                let (tw, th) = ((r.width() - tx * TILE).min(TILE), (r.height() - ty * TILE).min(TILE));
+                let Some(tile) = r.tile_mut(tx, ty) else { continue };
+                for row in tile.px.as_chunks_mut::<{ (TILE * 4) as usize }>().0.iter_mut().take(th as usize) {
+                    for p in row.as_chunks_mut::<4>().0.iter_mut().take(tw as usize) {
+                        *p = [0, 0, 0, 255];
+                    }
+                }
+            }
+        }
+    }
+    for (k, b) in p.blocks.iter().enumerate() {
+        let Some(data) = b else { continue };
+        let (bx, by) = (k as u32 % bw, k as u32 / bw);
+        for y in 0..BLOCK {
+            let mut held: Option<((u32, u32), &mut Tile)> = None;
+            for x in 0..BLOCK {
+                let (cx, cy) = (x0 + i64::from(bx * BLOCK + x), y0 + i64::from(by * BLOCK + y));
+                if cx < 0 || cy < 0 || cx >= w || cy >= h || bx * BLOCK + x >= p.w || by * BLOCK + y >= p.h {
+                    continue;
+                }
+                let show = data.get((y * BLOCK + x) as usize).copied().unwrap_or(255);
+                set_held!(r, held, cx as u32, cy as u32, if show == 255 { [0; 4] } else { [0, 0, 0, 255 - show] });
+            }
+        }
+    }
+}
+
+/// [`put_colour`] as it was, a pixel at a time: what it is checked against.
+#[cfg(test)]
+fn put_colour_long(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
     let bw = p.w.div_ceil(BLOCK).max(1);
     for (k, b) in p.blocks.iter().enumerate() {
         let Some(data) = b else { continue };
@@ -1218,8 +1444,9 @@ fn put_colour(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
     }
 }
 
-/// A mask's pixels as our masks keep them (what it hides).
-fn put_mask(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
+/// [`put_mask`] as it was, a pixel at a time: what it is checked against.
+#[cfg(test)]
+fn put_mask_long(r: &mut Raster, p: &Picture, x0: i64, y0: i64) {
     let bw = p.w.div_ceil(BLOCK).max(1);
     let (w, h) = (i64::from(r.width()), i64::from(r.height()));
     if !p.init_shown {
@@ -1627,6 +1854,114 @@ mod tests {
         le.extend_from_slice(&rec[74..74 + n]);
         assert_eq!(sum, adler32(&le));
         assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
+    }
+
+    /// A picture whose size isn't a whole number of tiles or blocks, painted with clear pixels and
+    /// half-clear ones, its tiles left unstored in a band.
+    fn patchy(w: u32, h: u32, k: u32) -> Raster {
+        let mut r = Raster::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                if (x / TILE + y / TILE) % 5 == 2 {
+                    continue;
+                }
+                let a = ((x * 7 + y * 13 + k * 31) % 300).min(255) as u8;
+                if (x + y + k).is_multiple_of(11) || a == 0 {
+                    continue;
+                }
+                let c = |m: u32| ((x * m + y + k) % 256 * u32::from(a) / 255) as u8;
+                r.set_pixel(x, y, [c(3), c(5), c(9), a]);
+            }
+        }
+        r
+    }
+
+    fn same_raster(a: &Raster, b: &Raster) -> bool {
+        let (cols, rows) = a.grid();
+        a.read_rect(a.bounds()) == b.read_rect(b.bounds())
+            && (0..rows).all(|ty| (0..cols).all(|tx| a.tile(tx, ty).is_some() == b.tile(tx, ty).is_some()))
+    }
+
+    #[test]
+    fn blocks_are_made_packed_and_laid_as_one_at_a_time_did() {
+        for (w, h, k) in [(600, 300, 0), (256, 512, 1), (70, 1000, 2), (1, 1, 3)] {
+            let r = patchy(w, h, k);
+            let colour = colour_blocks(&r);
+            assert_eq!(colour, colour_blocks_long(&r), "{w} x {h}: colour blocks");
+            assert!(colour.iter().any(Option::is_some));
+            let mask = mask_blocks(&r);
+            assert_eq!(mask, mask_blocks_long(&r), "{w} x {h}: mask blocks");
+            for (blocks, len) in [(&colour, COLOUR_BLOCK), (&mask, ALPHA_BLOCK)] {
+                let stream = block_stream(blocks, len);
+                assert_eq!(stream, block_stream_long(blocks, len), "{w} x {h}: the chunk's bytes");
+                let back = read_blocks(&stream.0, blocks.len(), len);
+                assert_eq!(back, read_blocks_long(&stream.0, blocks.len(), len), "{w} x {h}: unpacked");
+                assert_eq!(&back, blocks);
+                // a record cut short, and one more than the count says
+                let cut = stream.0.len() * 2 / 3;
+                for count in [blocks.len(), blocks.len() + 1] {
+                    let (a, b) =
+                        (read_blocks(&stream.0[..cut], count, len), read_blocks_long(&stream.0[..cut], count, len));
+                    assert_eq!(a, b, "{w} x {h}: cut short");
+                }
+            }
+            for (x0, y0) in [(0, 0), (-37, 15), (70, -100), (300, 7)] {
+                for init_shown in [false, true] {
+                    let p = Picture { w, h, alpha_only: false, blocks: colour.clone(), init_shown };
+                    let (mut quick, mut long) = (Raster::new(w + 20, h + 9), Raster::new(w + 20, h + 9));
+                    put_colour(&mut quick, &p, x0, y0);
+                    put_colour_long(&mut long, &p, x0, y0);
+                    assert!(same_raster(&quick, &long), "{w} x {h} at {x0}, {y0}: colour laid");
+                    let p = Picture { w, h, alpha_only: true, blocks: mask.clone(), init_shown };
+                    let (mut quick, mut long) = (Raster::new(w + 20, h + 9), Raster::new(w + 20, h + 9));
+                    put_mask(&mut quick, &p, x0, y0);
+                    put_mask_long(&mut long, &p, x0, y0);
+                    assert!(same_raster(&quick, &long), "{w} x {h} at {x0}, {y0}, {init_shown}: mask laid");
+                }
+            }
+        }
+    }
+
+    /// Writing and reading a page timed: the quick ways against the ones a block and a pixel at a
+    /// time (`--release --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn blocks_timed() {
+        let r = patchy(2894, 4093, 5);
+        let t = std::time::Instant::now();
+        let quick = block_stream(&colour_blocks(&r), COLOUR_BLOCK);
+        let wrote = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        let long = block_stream_long(&colour_blocks_long(&r), COLOUR_BLOCK);
+        let wrote_long = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(quick, long);
+        let count = colour_blocks(&r).len();
+        let t = std::time::Instant::now();
+        let p = Picture {
+            w: r.width(),
+            h: r.height(),
+            alpha_only: false,
+            blocks: read_blocks(&quick.0, count, COLOUR_BLOCK),
+            init_shown: false,
+        };
+        let mut back = Raster::new(r.width(), r.height());
+        put_colour(&mut back, &p, 0, 0);
+        let read = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        let p = Picture {
+            w: r.width(),
+            h: r.height(),
+            alpha_only: false,
+            blocks: read_blocks_long(&quick.0, count, COLOUR_BLOCK),
+            init_shown: false,
+        };
+        let mut back_long = Raster::new(r.width(), r.height());
+        put_colour_long(&mut back_long, &p, 0, 0);
+        let read_long = t.elapsed().as_secs_f64() * 1000.0;
+        assert!(same_raster(&back, &back_long));
+        println!(
+            "a layer written in {wrote:.0} ms (one at a time {wrote_long:.0}), read in {read:.0} ms (one at a time {read_long:.0})"
+        );
     }
 
     #[test]

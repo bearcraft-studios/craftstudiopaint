@@ -33,6 +33,7 @@ pub mod sut;
 pub mod touch;
 pub mod ui;
 
+mod par;
 #[cfg(target_os = "android")]
 mod render;
 #[cfg(target_os = "android")]

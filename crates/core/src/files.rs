@@ -426,9 +426,11 @@ fn streams_from(v: &Value) -> Option<Streams> {
     })
 }
 
-fn layer_json(set: &ToolSet, l: &Layer, blobs: &mut Vec<Vec<u8>>) -> Value {
-    let mut blob = |r: &Raster| {
-        blobs.push(tiles_blob(r));
+/// A layer's description; the pictures it keeps (their tiles packed later, see [`project_bytes`])
+/// added to `blobs`, the description naming each by its place there.
+fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> Value {
+    let mut blob = |r: &'a Raster| {
+        blobs.push(r);
         blobs.len() - 1
     };
     let pixels = (l.kind == LayerKind::Raster).then(|| blob(&l.pixels));
@@ -576,8 +578,10 @@ fn text_json(t: &TextBox) -> Value {
 /// The project file of `doc` with layer `chosen` chosen.
 pub fn project_bytes(doc: &Document, chosen: u64) -> Vec<u8> {
     let set = ToolSet::defaults();
-    let mut blobs = Vec::new();
-    let layers: Vec<Value> = doc.layers.iter().map(|l| layer_json(&set, l, &mut blobs)).collect();
+    let mut pictures = Vec::new();
+    let layers: Vec<Value> = doc.layers.iter().map(|l| layer_json(&set, l, &mut pictures)).collect();
+    // each picture's tiles packed on its own, several at once
+    let blobs = crate::par::map(&pictures, |r| tiles_blob(r));
     let head = json!({
         "app": crate::APP_NAME,
         "width": doc.width,
@@ -2326,6 +2330,41 @@ mod tests {
         doc.paper.locked = false;
         let (back, _) = read_project(&project_bytes(&doc, 0)).expect("read");
         assert!(!back.paper.locked);
+    }
+
+    #[test]
+    fn a_projects_pictures_are_packed_as_one_at_a_time_did() {
+        let mut e = painted();
+        e.flush();
+        let mut doc = e.document().clone();
+        for (k, l) in doc.layers.iter_mut().enumerate() {
+            let mut m = Mask::clear(doc.width, doc.height);
+            m.hidden.set_pixel(k as u32 * 9, 40, [0, 0, 0, 200]);
+            l.mask = Some(m);
+        }
+        let bytes = project_bytes(&doc, 0);
+        // the pictures in the order the layers' descriptions were written, each packed alone
+        fn walk<'a>(layers: &'a [Layer], out: &mut Vec<&'a Raster>) {
+            for l in layers {
+                if l.kind == LayerKind::Raster {
+                    out.push(&l.pixels);
+                }
+                out.extend(l.mask.as_ref().map(|m| &m.hidden));
+                out.extend(l.material.as_ref().map(|m| &m.picture));
+                walk(&l.children, out);
+            }
+        }
+        let mut pictures = Vec::new();
+        walk(&doc.layers, &mut pictures);
+        assert!(pictures.len() >= 4);
+        let mut rd = Reader { b: &bytes, at: 12 };
+        let n = rd.u32().expect("length") as usize;
+        rd.bytes(n).expect("contents");
+        for r in pictures {
+            let n = rd.u32().expect("a picture") as usize;
+            assert_eq!(rd.bytes(n).expect("its bytes"), tiles_blob(r).as_slice());
+        }
+        assert_eq!(rd.u32(), None);
     }
 
     #[test]
