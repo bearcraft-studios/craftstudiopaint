@@ -2485,7 +2485,8 @@ fn information(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 let mid = top + INFO_FIRST + INFO_PITCH * k as f32;
                 let cell =
                     R::new(pal.x + icon * px, pal.y + (mid - INFO_ICON / 2.0) * px, INFO_ICON * px, INFO_ICON * px);
-                out.icon(cell, *pic, INFO_ICON * px, th.text);
+                // measured: the pictures in the icons' grey (#B2B2B2), the words in the text's
+                out.icon(cell, *pic, INFO_ICON * px, th.icon);
                 words(out, label, mid, (*name).to_owned(), Align::Left);
                 if let Some(v) = v {
                     words(out, value, mid, v.to_string(), Align::Left);

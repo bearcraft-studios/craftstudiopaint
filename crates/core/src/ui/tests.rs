@@ -12212,6 +12212,18 @@ fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() 
             (Icon::InfoL, 137.5, 99.5)
         ]
     );
+    // measured: the pictures' solid pixels #B2B2B2 (the icons' grey), the words' #DADADA
+    let greys: Vec<u32> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { x, y, w, h, colour, icon } if pal.contains(*x + *w / 2.0, *y + *h / 2.0) => {
+                matches!(icon, Icon::InfoX | Icon::InfoY | Icon::InfoH | Icon::InfoV | Icon::InfoL)
+                    .then_some(*colour & 0xFF_FFFF)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(greys, [0xB2B2B2; 5]);
     assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: Icon::TabInformation, .. })), "its tab");
     // the 1 px #727272 line 35 px down from 3 px in to 3 px short of the right
     let (left, right, top) = (px(pal.x), px(pal.right()), px(pal.y));
