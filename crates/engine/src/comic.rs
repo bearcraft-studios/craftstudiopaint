@@ -28,6 +28,9 @@ pub fn balloon_edge(anti_aliasing: u8) -> f32 {
 /// How finely curves are cut into straight pieces, pixels.
 const FLAT: f32 = 1.5;
 
+/// Where an uneven reference's teeth reach furthest out, degrees below the right (measured).
+const JAG_PEAK: f32 = 6.0;
+
 /// A balloon's outline.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BalloonShape {
@@ -1048,11 +1051,12 @@ impl Streams {
                     ray_reach(&ring, c, d)
                 };
                 // an uneven reference: its Number of teeth round the reference, straight up and
-                // down from Height/2 inside to Height/2 outside, furthest out at the right
+                // down from Height/2 inside to Height/2 outside, furthest out 6° below the right
                 // (measured: dense focus lines' inner ends -145..+160 px for 6 teeth of 300, the
-                // flash pattern's ends 80 px in to 94 px out of its ellipse, 32 teeth of 200)
+                // peaks 6° below the right for 2 and 6 teeth alike; the flash pattern's ends 80 px
+                // in to 94 px out of its ellipse, 32 teeth of 200)
                 if let Some((teeth, h)) = s.jag {
-                    let f = (a / std::f32::consts::TAU * teeth.max(1) as f32).rem_euclid(1.0);
+                    let f = ((a - JAG_PEAK.to_radians()) / std::f32::consts::TAU * teeth.max(1) as f32).rem_euclid(1.0);
                     let tooth = (2.0 * f - 1.0).abs();
                     re += h * (tooth - 0.5);
                 }
@@ -1465,13 +1469,14 @@ mod tests {
         let hi = off.iter().map(|o| o.1).fold(f32::MIN, f32::max);
         // measured: -145 .. +160 (half the height either side)
         assert!((lo + 150.0).abs() < 8.0 && (hi - 150.0).abs() < 8.0, "{lo} {hi}");
-        // furthest out at the right and every 60° round, furthest in half a tooth on
+        // furthest out 6° below the right and every 60° round, furthest in half a tooth on
         let near = |deg: f32| {
             off.iter().filter(|o| (o.0 - deg).abs() < 2.0 || (o.0 - deg - 360.0).abs() < 2.0).map(|o| o.1).sum::<f32>()
                 / off.iter().filter(|o| (o.0 - deg).abs() < 2.0 || (o.0 - deg - 360.0).abs() < 2.0).count().max(1)
                     as f32
         };
-        assert!(near(60.0) > 120.0 && near(30.0) < -120.0, "{} {}", near(60.0), near(30.0));
+        assert!(near(66.0) > 120.0 && near(36.0) < -120.0, "{} {}", near(66.0), near(36.0));
+        assert!(near(6.0) > near(0.0) + 40.0, "the peak 6° below the right: {} {}", near(6.0), near(0.0));
     }
 
     #[test]
