@@ -11596,8 +11596,9 @@ fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_
     let (ax, a_s, ac) = number("0.0").expect("the angle's number");
     assert!(near(zx, 454.0) && near(ax, 568.0), "{zx} {ax}");
     assert_eq!((zs, a_s, zc, ac), (layout::TEXT, layout::TEXT, 0xDADADA, 0xDADADA));
-    // with the knob left of the middle the number keeps right, its box's right on the box's
-    // (measured at 3.6 % and -110.8: the ink ending on the rim's column); 0.0 stays left
+    // with the knob left of the middle the number keeps right, running past the box (measured at
+    // 3.6 % and -110.8: bright on the rim's column, the edges 1.2 px beyond: 556.2 and 670.2; our
+    // digits end half a pixel inside their text, so the text ends 2 px past); 0.0 stays left
     let side = |shapes: &[Shape], want: &str| {
         shapes.iter().find_map(|s| match s {
             Shape::Text { x, w, text, align, .. } if text == want => Some((*align, px(*x + *w))),
@@ -11608,7 +11609,7 @@ fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_
     r.e.zoom_to(0.036, c);
     r.e.rotate_by(-110.8);
     let shapes = r.frame().shapes;
-    for (want, right) in [("3.6", 555.0), ("-110.8", 669.0)] {
+    for (want, right) in [("3.6", 557.0), ("-110.8", 671.0)] {
         let (align, end) = side(&shapes, want).unwrap_or_else(|| panic!("{want} drawn"));
         assert!(align == Align::Right && near(end, right), "{want}: {align:?} {end}");
     }

@@ -2378,6 +2378,10 @@ fn canvas_bars(out: &mut Out, ui: &Ui, e: &Editor, f: &layout::Frame, th: &Theme
 const VALUE_BOX: (f32, f32) = (104.0 / 1.5, 19.0 / 1.5);
 const VALUE_GAPS: (f32, f32) = (5.0 / 1.5, 10.0 / 1.5);
 const VALUE_SCROLL_FROM: f32 = 228.0 / 1.5;
+/// How far past its box a right-kept number's text ends (measured at 150 %: "3.6" and "-110.8" bright
+/// on the rim's column, their edges 1.2 px past the box; our digits end about half a pixel inside their
+/// text, so the text ends 2 px past the box).
+const NUMBER_PAST_BOX: f32 = 2.0 / 1.5;
 /// The angle box's wave (measured, fitted to within a pixel): across the box (`u`, 0 to 1, its rim
 /// included) the dark part stands `0.5 + 0.555 cos(2π (u - peak) / period)` of the inside's height,
 /// held within 0 to 1.
@@ -2393,10 +2397,11 @@ fn angle_wave(u: f32) -> f32 {
 /// angle's a wave), a 1 px light rim drawn over it see-through (its corners half as strong), the
 /// number in the interface's text from 3 px in, and a knob 6 px across, the bar's height, at the
 /// value's place `t` (a 1 px `button_rim` round the field grey). The number keeps away from the
-/// knob: with the knob left of the middle its ink ends on the box's last column (measured at 3.6 %
-/// and -110.8: "3.6" and "-110.8" end on the rim's column). A press anywhere in the box, the number
-/// too, slides the value (measured: a press on "102.9" set 3.6 %). The shapes stay put whatever
-/// the values (measured at 3.6, 102.9 and 964.1 %, -110.8, 0.0 and 114.2).
+/// knob: with the knob left of the middle it keeps right, running a little past the box (measured at
+/// 3.6 % and -110.8: bright on the rim's column, its edge 1.2 px beyond). A press anywhere in the
+/// box, the number too, slides the value over the box's whole width (measured: a press on "102.9"
+/// set 3.6 %; presses at 540, 585 and 650 set 964.1 %, -110.8 and 114.2). The shapes stay put
+/// whatever the values (measured at 3.6, 102.9 and 964.1 %, -110.8, 0.0 and 114.2).
 fn value_box(
     out: &mut Out,
     ui: &Ui,
@@ -2447,8 +2452,8 @@ fn value_box(
         out.rect_a(R::new(x, y, one, one), corner, 0.0);
     }
     if ui.field.as_ref().is_none_or(|f| f.0 != field) {
-        let at = R::new(r.x + px(3.0), r.y, r.w - px(3.0), r.h);
-        let side = if t < 0.5 { Align::Right } else { Align::Left };
+        let (side, past) = if t < 0.5 { (Align::Right, NUMBER_PAST_BOX) } else { (Align::Left, 0.0) };
+        let at = R::new(r.x + px(3.0), r.y, r.w - px(3.0) + past, r.h);
         out.text(at, text, layout::TEXT, th.text, side);
     }
     let knob = R::new(r.x + r.w * t.clamp(0.0, 1.0) - px(3.0), bar.y, px(6.0), bar.h);
