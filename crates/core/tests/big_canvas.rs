@@ -23,6 +23,11 @@ const SAMPLES: u32 = 300;
 /// The pen's samples between two frames (a 240 Hz pen on a 60 Hz screen).
 const PER_FRAME: u32 = 4;
 const SCREEN: (u32, u32) = (2560, 1600);
+/// The most the page's files may take, ms: the document file written and read, the project file
+/// written.
+const CLIP_WROTE: f64 = 1700.0;
+const CLIP_READ: f64 = 2500.0;
+const PROJECT_WROTE: f64 = 1400.0;
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
@@ -34,6 +39,18 @@ fn fnv(bytes: &[u8]) -> u64 {
 
 fn picture_hash(r: &Raster) -> u64 {
     fnv(&r.read_rect(r.bounds()))
+}
+
+/// Every layer's pixels (and mask's) of a document, as one number.
+fn layers_hash(doc: &Document) -> u64 {
+    let mut bytes = Vec::new();
+    for l in doc.all() {
+        bytes.extend(fnv(&l.pixels.read_rect(l.pixels.bounds())).to_le_bytes());
+        if let Some(m) = &l.mask {
+            bytes.extend(fnv(&m.hidden.read_rect(m.hidden.bounds())).to_le_bytes());
+        }
+    }
+    fnv(&bytes)
 }
 
 /// Soft paint all over a layer, its own colour and pattern (premultiplied).
@@ -287,25 +304,41 @@ fn a_big_page_with_ten_layers_timed() {
     // saving and opening
     let t = Instant::now();
     let bytes = clip::write(e.document(), e.layer());
-    let wrote = ms(t);
+    let clip_wrote = ms(t);
     let t = Instant::now();
     let read = clip::read(&bytes);
-    println!("document file: written in {wrote:.0} ms ({:.1} MB), read in {:.0} ms", bytes.len() as f64 / 1e6, ms(t));
-    assert!(read.is_ok());
-    drop((bytes, read));
+    let clip_read = ms(t);
+    println!(
+        "document file: written in {clip_wrote:.0} ms ({:.1} MB), read in {clip_read:.0} ms",
+        bytes.len() as f64 / 1e6
+    );
+    let (back, _, _) = read.unwrap();
+    println!("the document file's layers read back: {:016x}", layers_hash(&back));
+    drop((bytes, back));
     let t = Instant::now();
     let bytes = files::project_bytes(e.document(), e.layer());
-    let wrote = ms(t);
+    let project_wrote = ms(t);
     let t = Instant::now();
     let read = files::read_project(&bytes);
-    println!("project file: written in {wrote:.0} ms ({:.1} MB), read in {:.0} ms", bytes.len() as f64 / 1e6, ms(t));
-    assert!(read.is_ok());
+    let project_read = ms(t);
+    println!(
+        "project file: written in {project_wrote:.0} ms ({:.1} MB, {:016x}), read in {project_read:.0} ms",
+        bytes.len() as f64 / 1e6,
+        fnv(&bytes)
+    );
+    let (back, _) = read.unwrap();
+    println!("the project file's layers read back: {:016x}", layers_hash(&back));
 
-    // what the page is held to (before the picture's short cuts and threads: 3700, 116 and 795 ms)
+    // what the page is held to (before the picture's short cuts and threads: 3700, 116 and 795 ms;
+    // before the files were packed and unpacked on all the threads: 3300 to 4400, 6400 to 8700 and
+    // 3700 to 6700 ms)
     let bounds = [
         ("the whole picture", first.flush, 1200.0),
         ("a frame of the 500 px pen", pen_frame, 50.0),
         ("the frame after the undo", undone_frame, 250.0),
+        ("the document file written", clip_wrote, CLIP_WROTE),
+        ("the document file read", clip_read, CLIP_READ),
+        ("the project file written", project_wrote, PROJECT_WROTE),
     ];
     let slow: Vec<_> = bounds.iter().filter(|(_, took, most)| took > most).collect();
     assert!(slow.is_empty(), "too slow (what, ms, the most allowed): {slow:?}");
