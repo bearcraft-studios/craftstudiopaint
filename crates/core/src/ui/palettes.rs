@@ -655,10 +655,23 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     // names cut short: measured)
     // the room before the first button and between two (the tablet app's a device pixel)
     let gap = if tablet { l } else { 2.0 };
+    // the room before a row's first button and after its last: the tablet app's a device pixel; the
+    // desktop's (measured at 150 %, the head's lines at 66 and 378 px) the line before the first rim,
+    // and a pixel of the bar and the line after the last
+    let (lead, tail) = if tablet { (gap, gap) } else { (4.0 / 3.0, 2.0) };
     let widths: Vec<f32> = if comic || groups.len() > 1 {
         // measured: two groups share a row, three or more go three a row
-        let per_row = groups.len().clamp(1, 3) as f32;
-        groups.iter().map(|_| ((r.w - 4.0 * gap) / per_row - gap).max(40.0)).collect()
+        let per_row = groups.len().clamp(1, 3);
+        if tablet {
+            groups.iter().map(|_| ((r.w - 4.0 * gap) / per_row as f32 - gap).max(40.0)).collect()
+        } else {
+            // the row's room shared out in whole pixels, the odd ones to the first (measured at 150 %:
+            // 153 and 152 px of fill, 68-220 and 224-375)
+            let px = 2.0 / 3.0;
+            let room = ((r.w - lead - tail - (per_row - 1) as f32 * gap) / px + 0.01).floor().max(0.0) as usize;
+            let (each, odd) = (room / per_row, room % per_row);
+            (0..groups.len()).map(|i| ((each + usize::from(i % per_row < odd)) as f32 * px).max(40.0)).collect()
+        }
     } else if tablet {
         groups
             .iter()
@@ -669,13 +682,15 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             })
             .collect()
     } else {
-        groups.iter().map(|n| (text_width(n, TEXT) + 40.0).max(148.0).min(r.w - 4.0)).collect()
+        groups.iter().map(|n| (text_width(n, TEXT) + 40.0).max(148.0).min(r.w - lead - tail)).collect()
     };
+    // a button wraps when it would pass the room after the row (a hair's slack for the sums)
+    let wraps = |x: f32, w: f32| x + w > r.right() - tail + 0.01 && x > r.x + lead;
     let mut rows = 1.0;
-    let mut x = r.x + gap;
+    let mut x = r.x + lead;
     for w in &widths {
-        if x + w > r.right() - gap && x > r.x + gap {
-            x = r.x + gap;
+        if wraps(x, *w) {
+            x = r.x + lead;
             rows += 1.0;
         }
         x += w + gap;
@@ -694,31 +709,36 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     } else {
         // measured at 150 % (round 94's captures, the tab row from 67): a 1 px line along the top
         // (106), the buttons 36 px tall from 2 px under it (108-143), rows 39 px apart, a pixel of
-        // the bar under the last row's rims and a 1 px line across (146), the list from 147
+        // the bar under the last row's rims and a 1 px line across (146), the list from 147; a 1 px
+        // line down each side too (round 112's captures: 66 and 378 px, the column 66-378)
         let (button_h, pitch, hair, top) = (24.0, 26.0, 2.0 / 3.0, 4.0 / 3.0);
         let head = top + button_h + 3.0 * hair + (rows - 1.0) * pitch;
         out.rect(R::new(r.x, r.y, r.w, head), th.bar);
         out.rect(R::new(r.x, r.y, r.w, hair), th.splitter);
         out.rect(R::new(r.x, r.y + head - hair, r.w, hair), th.splitter);
+        out.rect(R::new(r.x, r.y, hair, head), th.splitter);
+        out.rect(R::new(r.right() - hair, r.y, hair, head), th.splitter);
         head
     };
     let (button_h, pitch, top) =
         if tablet { (TABLET_GROUP_BUTTON.1, TABLET_GROUP_BUTTON.1 + l, l) } else { (24.0, 26.0, 4.0 / 3.0) };
-    let mut x = r.x + gap;
+    // under the pointer (measured on the desktop, dark): the chosen one lighter, the others the
+    // hovered tab's colour; the tablet app's as its other buttons'
+    let (hover, chosen_hover) = if tablet { (th.hover, th.chosen) } else { (th.group_hover, th.group_chosen_hover) };
+    let mut x = r.x + lead;
     let mut y = r.y + top;
     for (i, (name, w)) in groups.iter().zip(widths).enumerate() {
-        if x + w > r.right() - gap && x > r.x + gap {
-            x = r.x + gap;
+        if wraps(x, w) {
+            x = r.x + lead;
             y += pitch;
         }
         let b = R::new(x, y, w, button_h);
         let hit = Hit::Group(i as u8);
-        let fill = if i == chosen_group {
-            th.chosen
-        } else if ui.hover == Some(hit) {
-            th.hover
-        } else {
-            th.bar
+        let fill = match (i == chosen_group, ui.hover == Some(hit)) {
+            (true, false) => th.chosen,
+            (true, true) => chosen_hover,
+            (false, true) => hover,
+            (false, false) => th.bar,
         };
         if tablet {
             // a one-pixel rim of the lines' colour, its corner pixels left out (measured)

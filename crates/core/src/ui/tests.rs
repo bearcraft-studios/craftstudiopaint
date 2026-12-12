@@ -3002,6 +3002,58 @@ fn the_group_buttons_each_have_a_rim_chosen_or_not_as_measured() {
 }
 
 #[test]
+fn the_group_buttons_stand_and_light_under_the_pointer_as_measured() {
+    // measured at 150 % with the brush's two groups (round 112's captures, client px): a line down the
+    // head's sides at 66 and 378, the fills 68-220 and 224-375 in rims at 67 and 221, 223 and 376,
+    // the bar at 222 and 377; under the pointer the other group's fill #5E677B, the chosen one's
+    // #7A87A1, their rims kept
+    let mut r = desktop_at_150();
+    let px = |v: f32| v * 1.5;
+    let several = (1..21u8).any(|i| {
+        if let Some((x, y)) = r.find(Hit::Tool(i)) {
+            r.click_at(x, y);
+        }
+        r.e.tools().tool().is_some_and(|t| t.groups.len() == 2)
+    });
+    assert!(several, "no tool with two groups");
+    let chosen = r.e.tools().tool().map_or(0, |t| t.selected);
+    let (b0, b1) = (r.rect(Hit::Group(0)), r.rect(Hit::Group(1)));
+    let on = |got: f32, want: f32| (px(got) - want).abs() < 0.01;
+    assert!(on(b0.x, 68.0) && on(b0.right(), 221.0), "{} .. {}", px(b0.x), px(b0.right()));
+    assert!(on(b1.x, 224.0) && on(b1.right(), 376.0), "{} .. {}", px(b1.x), px(b1.right()));
+    let y = (px(b0.y) + 18.0).floor();
+    let fill = |g: usize, lit: bool| match (g == chosen, lit) {
+        (true, false) => theme::DARK.chosen,
+        (true, true) => 0x7A87A1,
+        (false, true) => 0x5E677B,
+        (false, false) => theme::DARK.bar,
+    };
+    let (line, bar) = (theme::DARK.splitter, theme::DARK.bar);
+    for lit in [None, Some(0usize), Some(1)] {
+        r.ui.hover = lit.map(|g| Hit::Group(g as u8));
+        let shapes = r.frame().shapes;
+        let (f0, f1) = (fill(0, lit == Some(0)), fill(1, lit == Some(1)));
+        let want = [
+            (66.0, line),
+            (67.0, line),
+            (68.0, f0),
+            (220.0, f0),
+            (221.0, line),
+            (222.0, bar),
+            (223.0, line),
+            (224.0, f1),
+            (375.0, f1),
+            (376.0, line),
+            (377.0, bar),
+            (378.0, line),
+        ];
+        let got: Vec<Option<u32>> = want.iter().map(|(x, _)| whole_pixel(&shapes, *x, y)).collect();
+        let want: Vec<Option<u32>> = want.iter().map(|(_, c)| Some(*c)).collect();
+        assert_eq!(got, want, "hovering {lit:?}, group {chosen} chosen");
+    }
+}
+
+#[test]
 fn the_right_strip_stands_as_measured() {
     // the reference's window at 150 %: the right strip's palette tabs and the materials' buttons
     // (px below: the tab fills 76..121, 122..168, 178..223, 224..321 with the two palettes behind

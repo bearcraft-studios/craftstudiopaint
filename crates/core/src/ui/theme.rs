@@ -58,6 +58,9 @@ pub struct Theme {
     pub strip_well: u32,
     /// A hovered button.
     pub hover: u32,
+    /// A tool's group button under the pointer: one not chosen, and the chosen one (measured dark).
+    pub group_hover: u32,
+    pub group_chosen_hover: u32,
     /// The tool slider strip's readout discs (the brush size's, the opacity's darker: measured).
     pub readout: u32,
     /// A list box's inside (the Preferences' scale list).
@@ -138,6 +141,8 @@ pub const DARK: Theme = Theme {
     icon_dim: 0x7F7F7F,
     strip_well: 0x3B3B3B,
     hover: 0x5A5A5A,
+    group_hover: 0x5E677B,
+    group_chosen_hover: 0x7A87A1,
     readout: 0x313131,
     list_box: 0x303030,
     readout_opacity: 0x151515,
@@ -195,6 +200,9 @@ pub const LIGHT: Theme = Theme {
     icon_dim: 0x8F8F8F,
     strip_well: 0xE3E3E3,
     hover: 0xDCDCDC,
+    // (ours: not measured in the light theme)
+    group_hover: 0xDCDCDC,
+    group_chosen_hover: 0xB8D0E5,
     readout: 0x313131,
     list_box: 0xFFFFFF,
     readout_opacity: 0x151515,
