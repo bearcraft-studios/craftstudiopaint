@@ -10,6 +10,13 @@
 //! - **Ripple**: turned to and fro by a sine of the distance, the turn fading out to the edge.
 //! - **ZigZag**: shifted along a direction by a sine of the place across it.
 //! - **Polar coordinates**: rows to rings (or back), or a sphere-like fold.
+//! - **Curved surface**: a point t of the way out reads as far round a quarter of an ellipse's
+//!   arc (a sphere, or a cylinder across one direction).
+//! - **Fish-eye lens**: t of the way out reads tan(t / F) / tan(1 / F) of it, F by the strength.
+//! - **Wave**: columns and rows shifted by a sum of waves drawn from a seed.
+//!
+//! The filters with a centre work on the whole box, each side of the centre on its own, or on an
+//! ellipse round it.
 
 use crate::raster::Raster;
 use crate::selection::Selection;
@@ -46,6 +53,117 @@ pub enum Distortion {
     ZigZag { angle: f32, height: f32, waves: f32 },
     /// 0 rows to rings, 1 rings to rows, 2 folded as a sphere.
     Polar { method: usize },
+    /// Bulged as a sphere (or a cylinder at `angle` degrees, -180..180) by `strength`
+    /// (-100..100).
+    Curved { strength: f32, cylinder: bool, angle: f32, area: Area },
+    /// Magnified in the middle as through a lens, by `distortion` (0..100).
+    FishEye { distortion: f32, area: Area },
+    /// Random waves.
+    Wave(Waves),
+}
+
+/// The wave filter's settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waves {
+    /// 0 sine, 1 triangle, 2 square.
+    pub shape: usize,
+    /// How many waves are added up (1..20).
+    pub count: f32,
+    /// The shortest and longest wavelength, % of the box's longer side (0.1..100 each).
+    pub length: (f32, f32),
+    /// The least and most height, % of the box's shorter side shared by the waves (0.1..100).
+    pub height: (f32, f32),
+    /// How much of the waves goes across and how much down, % (0..100 each).
+    pub ratio: (f32, f32),
+    /// Off the box's edge the edge pixels repeat (else the far side comes round).
+    pub repeat_edge: bool,
+    /// The waves' lengths and heights are drawn from this (0..32767).
+    pub seed: u32,
+}
+
+impl Default for Waves {
+    fn default() -> Waves {
+        Waves {
+            shape: 0,
+            count: 1.0,
+            length: (10.0, 40.0),
+            height: (10.0, 40.0),
+            ratio: (100.0, 100.0),
+            repeat_edge: false,
+            seed: 0,
+        }
+    }
+}
+
+impl Waves {
+    /// How far each column's (then each row's) pixels move, in 4096ths of a step, for the box
+    /// `b`: 65536 each.
+    fn table(&self, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> Vec<f64> {
+        let (bw, bh) = (f64::from((x1 - x0).max(1)), f64::from((y1 - y0).max(1)));
+        // the shorter side's steps squeezed to keep the waves round
+        let a = (bw * 65536.0 / bh).trunc() / 65536.0;
+        let (sx, sy) = if a > 1.0 { (1.0 / a, 1.0) } else { (1.0, a) };
+        let (ox, oy) = (EDGE * (1.0 - sx) / sx, EDGE * (1.0 - sy) / sy);
+        let per = |v: f32| f64::from(v.clamp(0.1, 100.0)) * 655.36;
+        let (lmin, lmax, hmin, hmax) = (per(self.length.0), per(self.length.1), per(self.height.0), per(self.height.1));
+        let n = self.count.clamp(1.0, 20.0).round();
+        let mut state = self.seed.min(32767);
+        let mut draw = || {
+            state = state.wrapping_mul(214_013).wrapping_add(2_531_011);
+            f64::from((state >> 16) & 32767)
+        };
+        let shape = |phase: f64, square: f64| match self.shape {
+            0 => (2.0 * HALF_TURN * phase).sin(),
+            1 => {
+                let k = (65536.0 * phase).trunc().rem_euclid(65536.0);
+                if k <= 16384.0 {
+                    k / 16384.0
+                } else if k <= 49152.0 {
+                    (EDGE - k) / 16384.0
+                } else {
+                    (k - 65536.0) / 16384.0
+                }
+            }
+            _ => {
+                let k = (65536.0 * square).trunc().rem_euclid(65536.0);
+                if k <= 16384.0 || (k > EDGE && k <= 49152.0) { 1.0 } else { -1.0 }
+            }
+        };
+        let (mut across, mut down) = (vec![0.0; 65536], vec![0.0; 65536]);
+        for _ in 0..n as usize {
+            // one draw sets both the length and the height
+            let r = draw();
+            let len = lmin + (lmax - lmin) * r / 32767.0;
+            let height = (hmin + (hmax - hmin) * r / 32767.0) / n;
+            for (j, (a, d)) in across.iter_mut().zip(down.iter_mut()).enumerate() {
+                let j = j as f64;
+                *a += height * sx * shape((j + ox) * sx / len, (j + lmin + ox) * sx / len);
+                *d += height * sy * shape((j + oy) * sy / len, (j + lmin + oy) * sy / len);
+            }
+        }
+        let (h, v) = (f64::from(self.ratio.0.clamp(0.0, 100.0)), f64::from(self.ratio.1.clamp(0.0, 100.0)));
+        across.iter().map(|a| (4096.0 * a * h / 100.0).trunc()).chain(down.iter().map(|d| (4096.0 * d * v / 100.0).trunc())).collect()
+    }
+}
+
+/// A curved surface's arc lengths: how far round the quarter of the curve (s cos θ, sin θ) each
+/// of 65536 steps of θ is, as a share of the whole.
+fn arc_lengths(s: f64) -> Vec<f64> {
+    let at = |k: usize| {
+        let th = k as f64 * QUARTER_TURN / 65536.0;
+        (s * th.cos(), th.sin())
+    };
+    let mut c = Vec::with_capacity(65536);
+    let mut sum = 0.0;
+    let mut last = at(0);
+    for k in 0..65536 {
+        let p = at(k);
+        sum += (p.0 - last.0).hypot(p.1 - last.1);
+        c.push(sum);
+        last = p;
+    }
+    let whole = sum.max(1e-12);
+    c.iter().map(|v| v / whole).collect()
 }
 
 /// Where a pixel of the result comes from.
@@ -60,6 +178,9 @@ pub enum Source {
 }
 
 const EDGE: f64 = 32768.0;
+/// Half and a quarter of a turn in radians, held to six decimals.
+const HALF_TURN: f64 = 3_141_592.0 / 1e6;
+const QUARTER_TURN: f64 = 1_570_796.0 / 1e6;
 
 /// One axis of the area: from `lo` to `hi` (the last pixel `hi - 1`), the middle at `mid`.
 #[derive(Clone, Copy, Debug)]
@@ -130,15 +251,31 @@ impl Distortion {
             Distortion::Ripple { .. } => "Ripple",
             Distortion::ZigZag { .. } => "ZigZag",
             Distortion::Polar { .. } => "Polar coordinates",
+            Distortion::Curved { .. } => "Curved surface",
+            Distortion::FishEye { .. } => "Fish-eye lens",
+            Distortion::Wave(_) => "Wave",
+        }
+    }
+
+    /// What it works out once for the box `b`: a curved surface's arc lengths, the waves' moves.
+    fn table(&self, b: (i32, i32, i32, i32)) -> Vec<f64> {
+        match *self {
+            Distortion::Curved { strength, .. } if strength >= 0.0 => {
+                arc_lengths(f64::from(strength.min(100.0)) / 100.0)
+            }
+            Distortion::Wave(w) => w.table(b),
+            _ => Vec::new(),
         }
     }
 
     /// Where it works, for the filters with a centre.
     pub fn area(&self) -> Option<Area> {
         match *self {
-            Distortion::Pinch { area, .. } | Distortion::Twirl { area, .. } | Distortion::Ripple { area, .. } => {
-                Some(area)
-            }
+            Distortion::Pinch { area, .. }
+            | Distortion::Twirl { area, .. }
+            | Distortion::Ripple { area, .. }
+            | Distortion::Curved { area, .. }
+            | Distortion::FishEye { area, .. } => Some(area),
             _ => None,
         }
     }
@@ -167,6 +304,11 @@ impl Distortion {
     /// Where the pixel (`x`, `y`) of the box from (`x0`, `y0`) to (`x1`, `y1`) (the far edges
     /// outside: the selection's, else the picture's) comes from.
     pub fn source(&self, x: i32, y: i32, b: (i32, i32, i32, i32)) -> Source {
+        self.source_in(x, y, b, &self.table(b))
+    }
+
+    /// As `source`, with the table worked out for the box.
+    fn source_in(&self, x: i32, y: i32, b: (i32, i32, i32, i32), table: &[f64]) -> Source {
         let (ax, ay) = self.axes(b);
         if !ax.holds(f64::from(x)) || !ay.holds(f64::from(y)) {
             return Source::Keep;
@@ -237,6 +379,57 @@ impl Distortion {
                     }
                 }
             }
+            Distortion::Curved { strength, cylinder, angle, .. } => {
+                let s = f64::from(strength.clamp(-100.0, 100.0)) / 100.0;
+                // how far `i` steps out reads, in 16384ths of `i`
+                let scale = |i: f64| {
+                    if i <= 0.0 || i > EDGE {
+                        return 16384.0;
+                    }
+                    let t = i / EDGE;
+                    let by = if s < 0.0 {
+                        (t - s * ((HALF_TURN * t / 2.0).sin() - t)) / t
+                    } else {
+                        let k = (t.asin() * 65536.0 / QUARTER_TURN).trunc().min(65535.0);
+                        table.get(k as usize).copied().unwrap_or(t) / t
+                    };
+                    capped(i, by)
+                };
+                let lim = |k: f64| k.trunc().clamp(-EDGE, EDGE - 1.0);
+                if !cylinder {
+                    let k = scale(i);
+                    return back(lim(k * u / 16384.0), lim(k * v / 16384.0));
+                }
+                // across the cylinder's axis only
+                let turn = (f64::from(angle.clamp(-180.0, 180.0)) * 65536.0 / 360.0).trunc();
+                let (c, sn) = ((sine(turn + 16384.0) / 4.0).floor(), (sine(turn) / 4.0).floor());
+                let p = ((u * c + v * sn) / 16384.0).trunc();
+                let w = ((v * c - u * sn) / 16384.0).trunc();
+                let q = (scale(p.abs()) * p / 16384.0).trunc();
+                back(lim((q * c - w * sn) / 16384.0), lim((q * sn + w * c) / 16384.0))
+            }
+            Distortion::FishEye { distortion, .. } => {
+                let dist = f64::from(distortion.clamp(0.0, 100.0));
+                let kappa = if dist >= 10.0 { 1.0 - (dist - 10.0) / 90.0 } else { 1.0 + 0.9 * (10.0 - dist) };
+                let f = EDGE * kappa + 21845.0;
+                // in 1024ths of `i`: a tangent's growth, the edge's circle kept
+                let k = if i <= 0.0 {
+                    1024.0
+                } else if i / f >= 1.5 {
+                    EDGE
+                } else {
+                    ((i / f).tan() / i * 1024.0 * EDGE / (EDGE / f).tan()).trunc()
+                };
+                let (kx, ky) = ((k * u / 1024.0).trunc(), (k * v / 1024.0).trunc());
+                if reach(kx) && reach(ky) { back(kx, ky) } else { Source::Clear }
+            }
+            Distortion::Wave(w) => {
+                let at = |k: f64| table.get(k as usize).copied().unwrap_or(0.0);
+                let kx = ((at(v + EDGE) + 4096.0 * u) / 4096.0).floor();
+                let ky = ((at(u + EDGE + 65536.0) + 4096.0 * v) / 4096.0).floor();
+                let edge = |k: f64| if w.repeat_edge { k.clamp(-EDGE, EDGE - 1.0) } else { (k + EDGE).rem_euclid(65536.0) - EDGE };
+                back(edge(kx), edge(ky))
+            }
         }
     }
 
@@ -250,9 +443,10 @@ impl Distortion {
         let area = b.map_or((0, 0, w, h), |b| (b.x0, b.y0, b.x1, b.y1));
         let mut r = src.clone();
         let (x0, y0, x1, y1) = area;
+        let table = self.table(area);
         for y in y0.max(0)..y1.min(h) {
             for x in x0.max(0)..x1.min(w) {
-                let new = match self.source(x, y, area) {
+                let new = match self.source_in(x, y, area, &table) {
                     Source::Keep => continue,
                     // what the filter leaves out is clear black
                     Source::Clear => [0; 4],
@@ -436,6 +630,49 @@ mod tests {
         let left = Selection::from_cover(64, 64, (0..64 * 64).map(|i| if i % 64 < 32 { 255 } else { 0 }).collect())
             .expect("a selection");
         assert_eq!(z.apply_to(&r, Some(&left), true).pixel(60, 16), r.pixel(60, 16));
+    }
+
+    #[test]
+    fn a_curved_surface_bulges_by_the_arc_of_its_curve() {
+        let c = |strength, cylinder, angle| Distortion::Curved { strength, cylinder, angle, area: WHOLE };
+        // 100: a circle, so half way out reads asin(0.5) of a quarter turn, a third (10922 steps)
+        assert_eq!(c(100.0, false, 0.0).source(48, 32, AREA), Source::At(43, 32));
+        assert_eq!(c(100.0, false, 0.0).source(48, 40, AREA), Source::At(43, 37));
+        // a cylinder: only across its axis (x at 0°, y at 90°)
+        assert_eq!(c(100.0, true, 0.0).source(48, 40, AREA), Source::At(43, 40));
+        assert_eq!(c(100.0, true, 90.0).source(48, 40, AREA), Source::At(48, 37));
+        // -100: sin(π t / 2) / t, half way out reads √0.5 of the way (23170 steps)
+        assert_eq!(c(-100.0, false, 0.0).source(48, 32, AREA), Source::At(55, 32));
+        assert_eq!(c(0.0, false, 0.0).source(50, 20, AREA), Source::At(50, 20));
+    }
+
+    #[test]
+    fn a_fish_eye_magnifies_the_middle_and_clears_past_its_reach() {
+        let f = |distortion| Distortion::FishEye { distortion, area: WHOLE };
+        // 100: F = 21845, half way out reads tan(0.75) / tan(1.5) of the way (135 1024ths)
+        assert_eq!(f(100.0).source(48, 32, AREA), Source::At(34, 32));
+        // 50: F = 32768 × 5/9 + 21845; 4096 steps read 787 1024ths of them
+        assert_eq!(f(50.0).source(36, 32, AREA), Source::At(35, 32));
+        assert_eq!(f(10.0).source(48, 32, AREA), Source::At(46, 32));
+        // past 1.5 F: 32 times as far, off the box
+        assert_eq!(f(100.0).source(1, 1, AREA), Source::Clear);
+    }
+
+    #[test]
+    fn waves_move_columns_and_rows_and_come_round_the_edge() {
+        // one sine wave half the box long, 10 % of it high (6553.6 steps); seed 0 draws 38
+        let w = Waves { length: (50.0, 50.0), height: (10.0, 10.0), ..Waves::default() };
+        // a quarter wave down the column: right by the whole height, 6.4 px
+        assert_eq!(Distortion::Wave(w).source(32, 8, AREA), Source::At(38, 8));
+        // past the right edge: round from the left, or the edge pixel
+        assert_eq!(Distortion::Wave(w).source(63, 8, AREA), Source::At(5, 7));
+        assert_eq!(Distortion::Wave(Waves { repeat_edge: true, ..w }).source(63, 8, AREA), Source::At(63, 7));
+        assert_eq!(Distortion::Wave(Waves { ratio: (0.0, 0.0), ..w }).source(32, 8, AREA), Source::At(32, 8));
+        // square: a whole height down as well (two turns in at the middle column)
+        assert_eq!(Distortion::Wave(Waves { shape: 2, ..w }).source(32, 8, AREA), Source::At(38, 14));
+        // lengths 10..90 %: seed 0 draws 38 (6614 steps), seed 20000 draws 32582 (58686 steps)
+        let drawn = |seed| Distortion::Wave(Waves { length: (10.0, 90.0), seed, ..w }).source(32, 20, AREA);
+        assert_eq!((drawn(0), drawn(20000)), (Source::At(36, 18), Source::At(37, 18)));
     }
 
     #[test]

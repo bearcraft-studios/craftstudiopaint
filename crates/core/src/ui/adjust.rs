@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::distort::Area;
+use craftstudiopaint_engine::distort::{Area, Waves};
 use craftstudiopaint_engine::filters::{Direction, Distortion, Filter};
 use craftstudiopaint_engine::gradmap::{self, GradientMap};
 use craftstudiopaint_engine::optools::{GradientNode, GradientTool, NodeColour};
@@ -51,12 +51,23 @@ pub enum AdjustKind {
     Ripple,
     ZigZag,
     Polar,
+    Curved,
+    FishEye,
+    Wave,
 }
 
 impl AdjustKind {
     /// Whether a press on the canvas sets its centre (shown by a mark there).
     pub fn takes_centre(self) -> bool {
-        matches!(self, AdjustKind::Radial | AdjustKind::Pinch | AdjustKind::Twirl | AdjustKind::Ripple)
+        matches!(
+            self,
+            AdjustKind::Radial
+                | AdjustKind::Pinch
+                | AdjustKind::Twirl
+                | AdjustKind::Ripple
+                | AdjustKind::Curved
+                | AdjustKind::FishEye
+        )
     }
 
     /// Whether it opens a dialog (else it works at once).
@@ -100,6 +111,9 @@ impl AdjustKind {
             AdjustKind::Ripple => "Ripple",
             AdjustKind::ZigZag => "ZigZag",
             AdjustKind::Polar => "Polar coordinates",
+            AdjustKind::Curved => "Curved surface",
+            AdjustKind::FishEye => "Fish-eye lens",
+            AdjustKind::Wave => "Wave",
         }
     }
 
@@ -129,7 +143,9 @@ impl AdjustKind {
             AdjustKind::PerlinNoise => px(906.0, 559.0),
             // ours (not measured): a row of 80 px for each number past the first, 44 px a list
             AdjustKind::Polar => px(906.0, 159.0),
-            AdjustKind::Pinch => px(906.0, 363.0),
+            AdjustKind::Pinch | AdjustKind::FishEye => px(906.0, 363.0),
+            AdjustKind::Curved => px(906.0, 487.0),
+            AdjustKind::Wave => px(906.0, 727.0),
             AdjustKind::Twirl | AdjustKind::Ripple => px(906.0, 443.0),
             AdjustKind::ZigZag => px(906.0, 319.0),
             _ => px(456.0, 159.0),
@@ -206,6 +222,24 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         num("Radius:", 0.1, 100.0, 50.0, 2),
         SHAPE,
     ];
+    const CURVED: [Number; 4] = [
+        num("Strength:", -100.0, 100.0, 50.0, 2),
+        num("Angle:", -180.0, 180.0, 0.0, 2),
+        num("Radius:", 0.1, 100.0, 50.0, 2),
+        SHAPE,
+    ];
+    const FISH_EYE: [Number; 3] = [num("Distortion:", 0.0, 100.0, 50.0, 2), RADIUS, SHAPE];
+    // the waves added up, their shortest and longest lengths (% of the box's longer side), least
+    // and most heights (% of its shorter side), the share across and down
+    const WAVE: [Number; 7] = [
+        num("Number of waves:", 1.0, 20.0, 1.0, 0),
+        num("Wavelength min:", 0.1, 100.0, 10.0, 2),
+        num("Wavelength max:", 0.1, 100.0, 40.0, 2),
+        num("Amplitude min:", 0.1, 100.0, 10.0, 2),
+        num("Amplitude max:", 0.1, 100.0, 40.0, 2),
+        num("Horizontal:", 0.0, 100.0, 100.0, 2),
+        num("Vertical:", 0.0, 100.0, 100.0, 2),
+    ];
     const ZIGZAG: [Number; 3] =
         [num("Angle:", 0.0, 180.0, 0.0, 2), num("Wave height:", 0.0, 200.0, 10.0, 2), num("Waves:", 1.0, 20.0, 5.0, 2)];
     match kind {
@@ -226,6 +260,9 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         AdjustKind::Twirl => &TWIRL,
         AdjustKind::Ripple => &RIPPLE,
         AdjustKind::ZigZag => &ZIGZAG,
+        AdjustKind::Curved => &CURVED,
+        AdjustKind::FishEye => &FISH_EYE,
+        AdjustKind::Wave => &WAVE,
         _ => &[],
     }
 }
@@ -238,11 +275,17 @@ fn options(kind: AdjustKind) -> &'static [(&'static str, &'static [&'static str]
     // three methods (the captions ours)
     const POLAR: [(&str, &[&str]); 1] = [("Method:", &["Rectangular to polar", "Polar to rectangular", "Spherize"])];
     const AREA: [(&str, &[&str]); 1] = [("Area:", &["Entire selection", "Specify area"])];
+    const CURVED: [(&str, &[&str]); 2] =
+        [("Method:", &["Sphere", "Cylinder"]), ("Area:", &["Entire selection", "Specify area"])];
+    const WAVE: [(&str, &[&str]); 2] =
+        [("Type:", &["Sine", "Triangle", "Square"]), ("Edges:", &["Wrap around", "Repeat edge pixels"])];
     match kind {
         AdjustKind::Motion | AdjustKind::Radial => &BLUR,
         AdjustKind::LineWidth => &WIDTH,
         AdjustKind::Polar => &POLAR,
-        AdjustKind::Pinch | AdjustKind::Twirl | AdjustKind::Ripple => &AREA,
+        AdjustKind::Pinch | AdjustKind::Twirl | AdjustKind::Ripple | AdjustKind::FishEye => &AREA,
+        AdjustKind::Curved => &CURVED,
+        AdjustKind::Wave => &WAVE,
         _ => &[],
     }
 }
@@ -336,6 +379,8 @@ pub struct AdjustDialog {
     /// The radial blur's centre on the canvas (canvas pixels; the canvas's middle when none):
     /// a press outside the dialog sets it.
     pub centre: Option<(f32, f32)>,
+    /// The wave filter's seed (0..32767), drawn again by Regenerate.
+    pub seed: u32,
 }
 
 /// The gradient tool's settings worked on in Edit gradient, and the drawing colours its nodes
@@ -394,6 +439,7 @@ impl AdjustDialog {
             tool: None,
             dropper: false,
             centre: None,
+            seed: 0,
         }
     }
 
@@ -795,6 +841,24 @@ impl AdjustDialog {
                 Change::Filter(Filter::Distort(Distortion::ZigZag { angle: v(0), height: v(1), waves: v(2) }))
             }
             AdjustKind::Polar => Change::Filter(Filter::Distort(Distortion::Polar { method: self.options[0] })),
+            AdjustKind::Curved => Change::Filter(Filter::Distort(Distortion::Curved {
+                strength: v(0),
+                cylinder: self.options[0] == 1,
+                angle: v(1),
+                area: area(2, 1),
+            })),
+            AdjustKind::FishEye => {
+                Change::Filter(Filter::Distort(Distortion::FishEye { distortion: v(0), area: area(1, 0) }))
+            }
+            AdjustKind::Wave => Change::Filter(Filter::Distort(Distortion::Wave(Waves {
+                shape: self.options[0],
+                count: v(0),
+                length: (v(1), v(2)),
+                height: (v(3), v(4)),
+                ratio: (v(5), v(6)),
+                repeat_edge: self.options[1] == 1,
+                seed: self.seed,
+            }))),
         }
     }
 
@@ -985,8 +1049,13 @@ impl AdjustDialog {
         }
     }
 
-    /// The tone curve back to straight (all channels).
+    /// The tone curve back to straight (all channels); the wave filter's waves drawn again (a
+    /// new seed, the next of a fixed run of them).
     pub fn reset(&mut self) {
+        if self.kind == AdjustKind::Wave {
+            self.seed = ((self.seed + 1).wrapping_mul(214_013).wrapping_add(2_531_011) >> 16) & 32767;
+            return;
+        }
         self.curves = [Curve::default(), Curve::default(), Curve::default(), Curve::default()];
         self.grab = None;
     }
@@ -1043,6 +1112,10 @@ impl AdjustDialog {
             }
             AdjustKind::ToneCurve => {
                 button(out, R::new(bx, top + 81.3, 80.0, 19.3), "Reset", Some(Action::AdjustReset), false, th);
+            }
+            // (ours: placed as the tone curve's Reset)
+            AdjustKind::Wave => {
+                button(out, R::new(bx, top + 81.3, 80.0, 19.3), "Regenerate", Some(Action::AdjustReset), false, th);
             }
             _ => {}
         }
@@ -1546,6 +1619,30 @@ mod tests {
             twirl.change(),
             Change::Filter(Filter::Distort(Distortion::Twirl { twist: 90.0, tension: 0.1, area: whole }))
         );
+        // the curved surface, fish-eye lens and wave as the filters set them up
+        assert_eq!(spans(AdjustKind::Curved), [(-100.0, 100.0, 50.0), (-180.0, 180.0, 0.0), (0.1, 100.0, 50.0), shape]);
+        assert_eq!(spans(AdjustKind::FishEye), [(0.0, 100.0, 50.0), radius, shape]);
+        let (ten, forty, all) = ((0.1, 100.0, 10.0), (0.1, 100.0, 40.0), (0.0, 100.0, 100.0));
+        assert_eq!(spans(AdjustKind::Wave), [(1.0, 20.0, 1.0), ten, forty, ten, forty, all, all]);
+        let mut curved = AdjustDialog::new(AdjustKind::Curved, (0.0, 0.0), None);
+        curved.choose(ChoiceId::AdjustList(0), 1);
+        curved.choose(ChoiceId::AdjustList(1), 1);
+        let area = Area { specify: true, ..whole };
+        assert_eq!(
+            curved.change(),
+            Change::Filter(Filter::Distort(Distortion::Curved { strength: 50.0, cylinder: true, angle: 0.0, area }))
+        );
+        let fish = AdjustDialog::new(AdjustKind::FishEye, (0.0, 0.0), None);
+        assert_eq!(fish.change(), Change::Filter(Filter::Distort(Distortion::FishEye { distortion: 50.0, area: whole })));
+        let mut wave = AdjustDialog::new(AdjustKind::Wave, (0.0, 0.0), None);
+        assert_eq!((wave.field(0), wave.choices(ChoiceId::AdjustList(1)).0.len()), ("1".to_owned(), 2));
+        assert_eq!(wave.change(), Change::Filter(Filter::Distort(Distortion::Wave(Waves::default()))));
+        // Regenerate: another seed each press
+        wave.reset();
+        let first = wave.seed;
+        wave.reset();
+        assert!(first != 0 && wave.seed != first && wave.seed <= 32767);
+        assert!(AdjustKind::Curved.takes_centre() && AdjustKind::FishEye.takes_centre() && !AdjustKind::Wave.takes_centre());
         let mut polar = AdjustDialog::new(AdjustKind::Polar, (0.0, 0.0), None);
         assert_eq!(polar.choices(ChoiceId::AdjustList(0)).0.len(), 3);
         assert_eq!(polar.change(), Change::Filter(Filter::Distort(Distortion::Polar { method: 0 })));

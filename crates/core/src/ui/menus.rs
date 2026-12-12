@@ -819,14 +819,18 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 "Correction(L)",
                 vec![item("Adjust line width...", "", Action::Adjust(AdjustKind::LineWidth), adjustable)],
             ),
-            // measured: the Distort group's names in this order (its other five not built, left out)
+            // measured: the Distort group's names in this order (Convert to Panorama and Geometric
+            // distortion not built, left out)
             sub(
                 "Distort",
                 vec![
+                    item("Curved surface...", "", Action::Adjust(AdjustKind::Curved), adjustable),
+                    item("Fish-eye lens(D)...", "", Action::Adjust(AdjustKind::FishEye), adjustable),
                     item("Pinch...", "", Action::Adjust(AdjustKind::Pinch), adjustable),
                     item("Polar coordinates...", "", Action::Adjust(AdjustKind::Polar), adjustable),
                     item("Ripple(Z)...", "", Action::Adjust(AdjustKind::Ripple), adjustable),
                     item("Twirl(S)...", "", Action::Adjust(AdjustKind::Twirl), adjustable),
+                    item("Wave(F)...", "", Action::Adjust(AdjustKind::Wave), adjustable),
                     item("ZigZag(W)...", "", Action::Adjust(AdjustKind::ZigZag), adjustable),
                 ],
             ),
@@ -1031,7 +1035,16 @@ mod tests {
         assert!(distort.enabled && distort.sub.iter().all(|i| i.enabled));
         assert_eq!(
             distort.sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
-            ["Pinch...", "Polar coordinates...", "Ripple(Z)...", "Twirl(S)...", "ZigZag(W)..."]
+            [
+                "Curved surface...",
+                "Fish-eye lens(D)...",
+                "Pinch...",
+                "Polar coordinates...",
+                "Ripple(Z)...",
+                "Twirl(S)...",
+                "Wave(F)...",
+                "ZigZag(W)..."
+            ]
         );
         let render = filter.iter().find(|i| i.label == "Render").expect("render");
         assert!(render.enabled && render.sub.iter().all(|i| i.enabled));
