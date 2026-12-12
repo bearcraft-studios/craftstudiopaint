@@ -9090,6 +9090,55 @@ fn the_tablet_apps_palette_tabs_are_as_wide_and_bold_as_measured() {
 }
 
 #[test]
+fn the_tablet_apps_icon_tabs_are_72_device_pixels_with_their_icons_centred_as_measured() {
+    // measured on the tablet upright (1600 x 2560) with the tool group's column open: "Tool Group"
+    // in front, its two tabs behind as icons alone, faces 368-439 and 441-512 px between one-pixel
+    // lines, each icon's ink centred in its face (36 px in)
+    let mut r = Rig::tablet(640.0, 1024.0);
+    for c in r.ui.work.left.iter_mut() {
+        c.collapsed = false;
+    }
+    let (gc, gb) =
+        r.ui.work
+            .left
+            .iter()
+            .enumerate()
+            .find_map(|(c, col)| {
+                col.booths.iter().position(|b| b.tabs[b.front] == Palette::ToolGroup).map(|b| (c as u8, b as u8))
+            })
+            .expect("a booth with Tool Group in front");
+    let f = r.frame();
+    let px = |v: f32| v * 2.5;
+    let mut tabs: Vec<(u8, R)> =
+        r.ui.hits
+            .iter()
+            .filter_map(|(b, h)| match h {
+                Hit::Tab { side: Side::Left, col, booth, tab } if *col == gc && *booth == gb => Some((*tab, *b)),
+                _ => None,
+            })
+            .collect();
+    tabs.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    assert_eq!(tabs.iter().map(|t| t.0).collect::<Vec<_>>(), [0, 1, 2], "{tabs:?}");
+    assert!(px(tabs[0].1.w) > 100.0, "the front tab named: {tabs:?}");
+    for (_, t) in &tabs[1..] {
+        assert!((px(t.w) - 72.0).abs() < 1e-3, "{t:?} {}", px(t.w));
+        let glyph = f.shapes.iter().find_map(|s| match s {
+            Shape::Glyph { x, y, w, h, .. }
+                if *x >= t.x && *x + *w <= t.right() && *y >= t.y && *y + *h <= t.bottom() =>
+            {
+                Some(*x + *w / 2.0)
+            }
+            _ => None,
+        });
+        assert!(glyph.is_some_and(|m| (px(m - t.x) - 36.0).abs() < 0.25), "{t:?} {glyph:?}");
+    }
+    // one pixel of line between neighbours
+    for w in tabs.windows(2) {
+        assert!((px(w[1].1.x - w[0].1.right()) - 1.0).abs() < 0.01, "{w:?}");
+    }
+}
+
+#[test]
 fn the_tablet_apps_touch_button_is_lit_while_fingers_dont_draw() {
     // measured: the tablet's "use different tools with fingers and pen" unlit with fingers drawing
     // (the default); the desktop's button lit then

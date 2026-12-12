@@ -3664,6 +3664,8 @@ const TABLET_TAB_ICON: f32 = 13.0;
 const TABLET_TAB_ICON_X: f32 = 35.5 / 2.5;
 const TABLET_TAB_ICON_Y: f32 = 22.0 / 2.5;
 const TABLET_TAB_BOLD: f32 = 1.1 / 2.5;
+/// A tab behind showing its icon alone: 72 device pixels between its lines.
+pub(crate) const TABLET_ICON_TAB: f32 = 72.0 / 2.5;
 
 /// A booth's tab row; returns the room left for its palette.
 #[allow(clippy::too_many_arguments)]
@@ -3739,8 +3741,9 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     let to_front: f32 = booth.tabs.iter().take(booth.front + 1).map(|p| full(p) + 2.0).sum();
     let front_whole = x + to_front <= row.right();
     let named_all = x + all - last <= row.right() && front_whole;
-    // the icon tabs: 44 px at 150 % on the desktop (measured); the tablet's not measured
-    let icon_w = if tablet { 28.0 } else { 44.0 * px };
+    // the icon tabs: 44 px at 150 % on the desktop, 72 device pixels on the tablet (measured: the tool
+    // group's two behind "Tool Group", faces 368-439 and 441-512, their icons' ink centred)
+    let icon_w = if tablet { TABLET_ICON_TAB } else { 44.0 * px };
     let after = booth.tabs.len().saturating_sub(booth.front + 1) as f32;
     for (i, p) in booth.tabs.iter().enumerate() {
         let front = i == booth.front;
@@ -3769,7 +3772,8 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         if tablet {
             let (words, icon) = if front { (th.text, th.icon) } else { (th.icon_dim, th.icon_dim) };
             let s = TABLET_TAB_ICON;
-            let at = R::new(tab.x + TABLET_TAB_ICON_X - s / 2.0, tab.y + TABLET_TAB_ICON_Y - s / 2.0, s, s);
+            let mid = if named { TABLET_TAB_ICON_X } else { w / 2.0 };
+            let at = R::new(tab.x + mid - s / 2.0, tab.y + TABLET_TAB_ICON_Y - s / 2.0, s, s);
             out.icon(at, palettes::tab_icon(*p), s, icon);
             if named {
                 // bold: the words twice, a device pixel apart
