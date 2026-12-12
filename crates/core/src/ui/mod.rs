@@ -3805,8 +3805,11 @@ impl Ui {
                 // written where it was chosen to go
                 self.export_options = x.options.clone();
                 if x.options.preview && x.kind != FileKind::Pdf {
-                    self.dialog =
-                        Some(Dialog::ExportPreview(Box::new(batch::PreviewDialog { settings: *x, zoom: None })));
+                    self.dialog = Some(Dialog::ExportPreview(Box::new(batch::PreviewDialog {
+                        settings: *x,
+                        zoom: None,
+                        scroll: (0.0, 0.0),
+                    })));
                 } else {
                     self.finish_export(*x);
                 }
@@ -5003,6 +5006,22 @@ impl Ui {
                 e.rotate_by(a - now);
             }
             SliderId::SubZoom => self.sub_view.zoom_slide(tx),
+            SliderId::PreviewScroll(down) => {
+                let doc = e.document();
+                let lift = self.dialog_lift();
+                if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
+                    let picture = p.settings.options.out_size(doc.width, doc.height, doc.dpi);
+                    let outer = batch::preview_view(Dialog::ExportPreview(p.clone()).rect_in(self.area, lift));
+                    let (view, _, _) = batch::preview_bars(outer);
+                    let zoom = batch::preview_zoom(p, outer, picture, self.density) / self.density;
+                    let (pw, ph) = (picture.0 as f32 * zoom, picture.1 as f32 * zoom);
+                    if down {
+                        p.scroll.1 = batch::preview_scrolled(ph, view.h, p.scroll.1, dy, r.h);
+                    } else {
+                        p.scroll.0 = batch::preview_scrolled(pw, view.w, p.scroll.0, dx, r.w);
+                    }
+                }
+            }
             SliderId::SubAngle => {
                 let a = (tx * 360.0 - 180.0).round();
                 let now = self.sub_view.angle;

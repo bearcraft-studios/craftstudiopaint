@@ -382,6 +382,8 @@ pub enum SliderId {
     /// The Sub View's zoom and angle sliders.
     SubZoom,
     SubAngle,
+    /// The export preview's scroll bars (false across, true down).
+    PreviewScroll(bool),
     /// The canvas window's scroll bars.
     HScroll,
     VScroll,

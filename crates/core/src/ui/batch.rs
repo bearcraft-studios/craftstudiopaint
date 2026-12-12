@@ -5,7 +5,7 @@
 use super::FileKind;
 use super::dialog::ExportSettings;
 use super::draw::{Align, Out, R};
-use super::hits::{Action, ChoiceId, FieldId, Hit};
+use super::hits::{Action, ChoiceId, FieldId, Hit, SliderId};
 use super::icons::Icon;
 use super::layout::TEXT;
 use super::theme::Theme;
@@ -70,6 +70,40 @@ pub struct PdfDialog {
 pub struct PreviewDialog {
     pub settings: ExportSettings,
     pub zoom: Option<f32>,
+    /// How far the picture is scrolled from the view's middle, units (across, down).
+    pub scroll: (f32, f32),
+}
+
+/// How far past the picture the preview scrolls on each side, a share of the view (fitted to
+/// the measured thumbs: 205 of 493 px across and 185 of 470 down, both centred, for a 1600 × 1200
+/// picture fitted at 39.2 %).
+pub const PREVIEW_MARGIN: f32 = 0.77;
+
+/// The preview's inner view (inside its scroll bars) and its two tracks (across, down), measured
+/// at 150 %: the across bar 18 px tall from 252 to 744 px under a view from 24, the down bar 12 px
+/// wide.
+pub fn preview_bars(view: R) -> (R, R, R) {
+    let inner = R::new(view.x, view.y, view.w - 8.0, view.h - 12.0);
+    let across = R::new(view.x + 228.0 / 1.5, inner.bottom(), inner.right() - view.x - 228.0 / 1.5, 12.0);
+    (inner, across, R::new(inner.right(), view.y, 8.0, inner.h))
+}
+
+/// The scroll limits and thumb of one axis: the picture `p` long in a view `v` long, scrolled
+/// `s` from the middle; gives the scroll kept in bounds and the thumb's start and end as shares.
+pub fn preview_axis(p: f32, v: f32, s: f32) -> (f32, f32, f32) {
+    let margin = PREVIEW_MARGIN * v;
+    let extent = (p + 2.0 * margin).max(v).max(1e-3);
+    let reach = ((extent - v) / 2.0).max(0.0);
+    let s = s.clamp(-reach, reach);
+    let start = (extent - v) / 2.0 - s;
+    let share = |x: f32| (x / extent).clamp(0.0, 1.0);
+    (s, share(start), share(start + v))
+}
+
+/// A drag of `d` units along a track `track` long moves the scroll by the extent's share.
+pub fn preview_scrolled(p: f32, v: f32, s: f32, d: f32, track: f32) -> f32 {
+    let extent = (p + 2.0 * PREVIEW_MARGIN * v).max(v);
+    preview_axis(p, v, s - d * extent / track.max(1.0)).0
 }
 
 /// The preview's view box inside a dialog at `r` (measured: from 24, 52 to 757, 540 px at 150 %).
@@ -82,7 +116,8 @@ pub fn preview_view(r: R) -> R {
 pub fn preview_zoom(p: &PreviewDialog, view: R, picture: (u32, u32), density: f32) -> f32 {
     p.zoom.unwrap_or_else(|| {
         let (w, h) = (picture.0.max(1) as f32, picture.1.max(1) as f32);
-        ((view.w - 12.0) * density / w).min((view.h - 12.0) * density / h).max(0.001)
+        let inner = preview_bars(view).0;
+        (inner.w * density / w).min(inner.h * density / h).max(0.001)
     })
 }
 
@@ -287,13 +322,22 @@ pub fn preview(
     let view = preview_view(r);
     out.rect(view, 0x2C2C2C);
     out.outline(view, th.splitter, 1.0, 0.0);
-    // the scroll bars' tracks
-    out.rect(R::new(view.right() - 12.0, view.y, 12.0, view.h - 12.0), th.bar);
-    out.rect(R::new(view.x, view.bottom() - 12.0, view.w - 12.0, 12.0), th.bar);
+    // the scroll bars: their tracks and thumbs (where the view sits along all it can scroll over)
+    let (inner, across, down) = preview_bars(view);
+    let (w, h) = (picture.0 as f32 * zoom / density, picture.1 as f32 * zoom / density);
+    let (sx, h0, h1) = preview_axis(w, inner.w, p.scroll.0);
+    let (sy, v0, v1) = preview_axis(h, inner.h, p.scroll.1);
+    let inset = 1.0 / 1.5;
+    out.rect(across, th.scroll_track);
+    let thumb = R::new(across.x + across.w * h0, across.y + inset, across.w * (h1 - h0), across.h - 2.0 * inset);
+    out.round(thumb, th.scroll_thumb, thumb.h / 2.0);
+    out.hit(across, Hit::Slider(SliderId::PreviewScroll(false)));
+    out.rect(down, th.scroll_track);
+    let thumb = R::new(down.x + inset, down.y + down.h * v0, down.w - 2.0 * inset, down.h * (v1 - v0));
+    out.round(thumb, th.scroll_thumb, thumb.w / 2.0);
+    out.hit(down, Hit::Slider(SliderId::PreviewScroll(true)));
     if let Some((id, version)) = image {
-        let (w, h) = (picture.0 as f32 * zoom / density, picture.1 as f32 * zoom / density);
-        let inner = R::new(view.x, view.y, view.w - 12.0, view.h - 12.0);
-        let pic = R::new(inner.x + (inner.w - w) / 2.0, inner.y + (inner.h - h) / 2.0, w, h);
+        let pic = R::new(inner.x + (inner.w - w) / 2.0 + sx, inner.y + (inner.h - h) / 2.0 + sy, w, h);
         out.clip(inner);
         out.image(pic, id, version);
         out.unclip();

@@ -2194,6 +2194,42 @@ fn an_export_asks_where_then_its_settings_then_writes_there() {
 }
 
 #[test]
+fn the_export_preview_scrolls_by_its_bars_with_the_measured_thumbs() {
+    // measured at 150 %: a 1600 × 1200 picture fitted at 39.2 %, the across thumb 205 of 493 px
+    // and the down thumb 185 of 470, both centred
+    let (_, a, b) = batch::preview_axis(1600.0 * 0.3917 / 1.5, 721.0 / 1.5, 0.0);
+    assert!(((b - a) * 493.0 - 205.0).abs() < 3.0 && ((a + b) / 2.0 - 0.5).abs() < 1e-3, "{a} {b}");
+    let (_, a, b) = batch::preview_axis(470.0 / 1.5, 470.0 / 1.5, 0.0);
+    assert!(((b - a) * 470.0 - 185.0).abs() < 3.0, "{a} {b}");
+    // the bars' places: across 252 to 745 px and 18 px tall, down 12 px wide, the view to 522 px
+    let (inner, across, down) = batch::preview_bars(batch::preview_view(R::new(0.0, 0.0, 916.0 / 1.5, 644.0 / 1.5)));
+    let near = |v: f32, px: f32| (v * 1.5 - px).abs() < 0.6;
+    assert!(near(across.x, 252.0) && near(across.right(), 745.0) && near(across.h, 18.0), "{across:?}");
+    assert!(near(down.w, 12.0) && near(inner.bottom(), 522.0) && near(inner.right(), 745.0), "{down:?} {inner:?}");
+    // a drag along the across bar moves the picture the other way, stopping at the bar's end
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Export(FileKind::Png));
+    r.ui.export_chosen(&r.e, "p.png", "/x/p.png", FileKind::Png);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    let bar = r.rect(Hit::Slider(SliderId::PreviewScroll(false)));
+    let (mid, y) = (bar.x + bar.w / 2.0, bar.y + bar.h / 2.0);
+    let scroll = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::ExportPreview(p)) => p.scroll,
+        _ => panic!("no preview"),
+    };
+    r.drag((mid, y), (mid + 20.0, y));
+    let s1 = scroll(&r);
+    assert!(s1.0 < -1.0 && s1.1 == 0.0, "{s1:?}");
+    r.drag((mid, y), (mid + 4000.0, y));
+    let s2 = scroll(&r);
+    r.drag((mid, y), (mid + 4000.0, y));
+    assert!(s2.0 < s1.0 && s2 == scroll(&r), "{s2:?}");
+    let down = r.rect(Hit::Slider(SliderId::PreviewScroll(true)));
+    r.drag((down.x + down.w / 2.0, down.y + 40.0), (down.x + down.w / 2.0, down.y + 10.0));
+    assert!(scroll(&r).1 > 1.0, "{:?}", scroll(&r));
+}
+
+#[test]
 fn a_pdf_goes_through_batch_export_its_settings_and_its_information_into_the_folder() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.act(&mut r.e, &mut r.t, Action::ExportPdf);
