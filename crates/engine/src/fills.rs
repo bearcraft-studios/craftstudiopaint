@@ -59,9 +59,14 @@ impl LayerColour {
     }
 }
 
+/// The weights of red, green and blue in a colour's brightness (a hair off Rec. 601's
+/// 0.299 / 0.587 / 0.114).
+pub const LUMA: [f32; 3] = [0.298912, 0.586611, 0.114478];
+
 /// A colour's brightness, 0..1 (the luma the layer colour and tone read).
 pub fn luma(r: f32, g: f32, b: f32) -> f32 {
-    0.299 * r + 0.587 * g + 0.114 * b
+    let [wr, wg, wb] = LUMA;
+    wr * r + wg * g + wb * b
 }
 
 /// The shape a gradient spreads in.

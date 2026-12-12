@@ -455,9 +455,11 @@ impl Correction {
                 x.map(|v| level_down(v * 255.0))
             }
             Correction::Binarize { threshold, .. } => {
-                let luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-                let t = (*threshold).clamp(1, 255) as f32;
-                if luma >= t - 1e-3 { [255; 3] } else { [0; 3] }
+                // the grey in whole levels, rounded down; white from the threshold up
+                let [wr, wg, wb] = crate::fills::LUMA.map(f64::from);
+                let [r, g, b] = c.map(f64::from);
+                let grey = ((wr * r + wg * g + wb * b) / 255.0).min(1.0) * 255.0;
+                if grey.floor() >= f64::from((*threshold).clamp(1, 255)) { [255; 3] } else { [0; 3] }
             }
             Correction::ColorMatch(m) => m.colour(c.map(level)),
             _ => c.map(level),
@@ -721,6 +723,18 @@ mod tests {
         // the luma decides: red turns white at 215 against 64
         assert_eq!([b(64, [214, 0, 0]), b(64, [215, 0, 0])], [0, 255]);
         assert_eq!([b(127, [0, 255, 0]), b(127, [255, 0, 0])], [255, 0]);
+    }
+
+    #[test]
+    fn binarization_and_the_grey_expression_take_the_stored_luma_weights() {
+        let b = |t: u32, c: [u8; 3]| Correction::Binarize { threshold: t, keep_alpha: true }.colour(c)[0];
+        // (8, 214, 0) comes to 127.93 with these weights (128.01 with Rec. 601's): black at 128
+        assert_eq!([b(128, [8, 214, 0]), b(127, [8, 214, 0]), b(128, [8, 215, 0])], [0, 255, 255]);
+        // greys keep their level: white from their own level up
+        assert_eq!([b(127, [127; 3]), b(128, [127; 3]), b(255, [255; 3]), b(1, [0; 3])], [255, 0, 255, 0]);
+        // the grey expression reads the same weights, rounded down
+        let g = crate::fills::Expression::Grey.apply([8.0 / 255.0, 214.0 / 255.0, 0.0, 1.0]);
+        assert_eq!((g[0] * 255.0).round(), 127.0);
     }
 
     #[test]
