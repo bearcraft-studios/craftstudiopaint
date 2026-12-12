@@ -2989,14 +2989,20 @@ fn the_group_buttons_each_have_a_rim_chosen_or_not_as_measured() {
     });
     assert!(several, "no tool with two groups");
     let f = r.frame();
+    let l = 2.0 / 3.0;
     for g in 0..2 {
         let b = r.rect(Hit::Group(g));
-        let rim = f.shapes.iter().any(|s| {
-            matches!(s, Shape::Rect { x, y, w, h, colour, .. }
-                if (*x - (b.x - 2.0 / 3.0)).abs() < 1e-3 && (*y - (b.y - 2.0 / 3.0)).abs() < 1e-3
-                    && (*w - (b.w + 4.0 / 3.0)).abs() < 1e-3 && (*h - (b.h + 4.0 / 3.0)).abs() < 1e-3
-                    && *colour & 0xFF_FFFF == theme::DARK.splitter)
-        });
+        // the rim's two crossed strips (its corner pixels left out): across the fill a pixel higher
+        // and lower, and along it a pixel wider each side
+        let strip = |sx: f32, sy: f32, sw: f32, sh: f32| {
+            f.shapes.iter().any(|s| {
+                matches!(s, Shape::Rect { x, y, w, h, colour, .. }
+                    if (*x - sx).abs() < 1e-3 && (*y - sy).abs() < 1e-3
+                        && (*w - sw).abs() < 1e-3 && (*h - sh).abs() < 1e-3
+                        && *colour & 0xFF_FFFF == theme::DARK.splitter)
+            })
+        };
+        let rim = strip(b.x, b.y - l, b.w, b.h + 2.0 * l) && strip(b.x - l, b.y, b.w + 2.0 * l, b.h);
         assert!(rim, "group {g}'s rim {b:?}");
     }
 }
@@ -3051,6 +3057,37 @@ fn the_group_buttons_stand_and_light_under_the_pointer_as_measured() {
         let want: Vec<Option<u32>> = want.iter().map(|(_, c)| Some(*c)).collect();
         assert_eq!(got, want, "hovering {lit:?}, group {chosen} chosen");
     }
+    // the corners (measured, rows 143 and 144, 179 and 180): the rim's corner pixels the bar's, the
+    // fill's corner pixels the rim's
+    r.ui.hover = None;
+    let shapes = r.frame().shapes;
+    let (f0, f1) = (fill(0, false), fill(1, false));
+    let (top, bottom) = (px(b0.y) - 1.0, px(b0.bottom()));
+    assert!(on(b0.h, 36.0), "the fill {} px tall", px(b0.h));
+    let want = [
+        (67.0, top, bar),
+        (68.0, top, line),
+        (220.0, top, line),
+        (221.0, top, bar),
+        (223.0, top, bar),
+        (224.0, top, line),
+        (376.0, top, bar),
+        (67.0, top + 1.0, line),
+        (68.0, top + 1.0, line),
+        (69.0, top + 1.0, f0),
+        (219.0, top + 1.0, f0),
+        (220.0, top + 1.0, line),
+        (224.0, top + 1.0, line),
+        (225.0, top + 1.0, f1),
+        (68.0, bottom - 1.0, line),
+        (69.0, bottom - 1.0, f0),
+        (67.0, bottom, bar),
+        (68.0, bottom, line),
+        (376.0, bottom, bar),
+    ];
+    let got: Vec<Option<u32>> = want.iter().map(|(x, y, _)| whole_pixel(&shapes, *x, *y)).collect();
+    let want: Vec<Option<u32>> = want.iter().map(|(_, _, c)| Some(*c)).collect();
+    assert_eq!(got, want, "the corners, group {chosen} chosen");
 }
 
 #[test]

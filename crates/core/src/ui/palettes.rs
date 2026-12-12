@@ -745,10 +745,13 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             notched(out, b, th.splitter);
             notched(out, b.inset(l), fill);
         } else {
-            // each in a 1 px rim of the lines' colour, chosen or not (measured: 107 and 144 round the
-            // fill's 108-143, its corners rounded, the unchosen one's alike)
-            out.round(b.inset(-2.0 / 3.0), th.splitter, 2.0 + 2.0 / 3.0);
-            out.round(b, fill, 2.0);
+            // each in a 1 px rim of the lines' colour, chosen or not, the rim's corner pixels the bar's
+            // and the fill's the rim's (measured at 150 %, round 112's captures: the rim at 143 and 180
+            // round the fill's 144-179, row 143's rim 68-220 with 67 and 221 the bar's, row 144's fill
+            // 69-219 with 68 and 220 the rim's; the unchosen one's alike)
+            let px = 2.0 / 3.0;
+            notched_by(out, b.inset(-px), th.splitter, px);
+            notched_by(out, b, fill, px);
         }
         let tile = (i == chosen_group && mode == ToolMode::Draw)
             .then(|| e.tools().group().and_then(|g| g.sub_tool()).and_then(|sub| sub.icon_colour))
@@ -1363,7 +1366,12 @@ const TABLET_SUB_CHIP: u32 = 0x3E3E3E;
 
 /// `b` filled but for its four corner device pixels (the tablet app's buttons' rims, measured).
 fn notched(out: &mut Out, b: R, colour: u32) {
-    let l = super::layout::DEVICE_LINE;
+    notched_by(out, b, colour, super::layout::DEVICE_LINE);
+}
+
+/// `b` filled but for its four corner squares of `l` units (a device pixel's: the desktop's group
+/// buttons, measured).
+fn notched_by(out: &mut Out, b: R, colour: u32, l: f32) {
     out.rect(R::new(b.x + l, b.y, (b.w - 2.0 * l).max(0.0), b.h), colour);
     out.rect(R::new(b.x, b.y + l, b.w, (b.h - 2.0 * l).max(0.0)), colour);
 }
