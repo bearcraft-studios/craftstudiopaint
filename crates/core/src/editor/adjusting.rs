@@ -233,11 +233,14 @@ impl Editor {
     /// layer whose transparent pixels are locked keeps its opacity everywhere.
     fn worked(&self, change: &Change, pixels: &Raster, id: LayerId) -> Raster {
         let selection = self.selection.as_ref().map(|s| &s.selection);
+        let locked = self.document.layer(id).is_some_and(|l| l.lock_alpha);
         let out = match change {
             Change::Correction(c) => c.apply(pixels, selection),
+            // the distortions keep the opacity their own way
+            Change::Filter(Filter::Distort(d)) => return d.apply_to(pixels, selection, locked),
             Change::Filter(f) => f.apply(pixels, selection),
         };
-        if self.document.layer(id).is_some_and(|l| l.lock_alpha) { with_alpha_of(&out, pixels) } else { out }
+        if locked { with_alpha_of(&out, pixels) } else { out }
     }
 }
 

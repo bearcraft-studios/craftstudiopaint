@@ -11,6 +11,9 @@
 //! - **ZigZag**: shifted along a direction by a sine of the place across it.
 //! - **Polar coordinates**: rows to rings (or back), or a sphere-like fold.
 
+use crate::raster::Raster;
+use crate::selection::Selection;
+
 /// A distortion with its settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Distortion {
@@ -180,29 +183,73 @@ impl Distortion {
         }
     }
 
-    /// The premultiplied picture `px` (`w` × `h`) distorted over the area.
-    pub(crate) fn apply(&self, px: &[u8], w: usize, h: usize, area: (i32, i32, i32, i32)) -> Vec<u8> {
-        let mut out = px.to_vec();
+    /// `src` distorted over the selection's box (the whole picture with none). Each pixel mixes
+    /// the original with the new one as far as it is selected, every byte of the straight colour
+    /// and the opacity alike, rounded down; with `keep_alpha` (transparency locked) a pixel left
+    /// clear turns white and every pixel keeps its opacity.
+    pub fn apply_to(&self, src: &Raster, selection: Option<&Selection>, keep_alpha: bool) -> Raster {
+        let (w, h) = (src.width() as i32, src.height() as i32);
+        let b = selection.map(Selection::bounds).filter(|b| b.x1 > b.x0 && b.y1 > b.y0);
+        let area = b.map_or((0, 0, w, h), |b| (b.x0, b.y0, b.x1, b.y1));
+        let mut r = src.clone();
         let (x0, y0, x1, y1) = area;
-        for y in y0.max(0)..y1.min(h as i32) {
-            for x in x0.max(0)..x1.min(w as i32) {
-                let from = match self.source(x, y, area) {
+        for y in y0.max(0)..y1.min(h) {
+            for x in x0.max(0)..x1.min(w) {
+                let new = match self.source(x, y, area) {
                     Source::Keep => continue,
+                    // what the filter leaves out is clear black
                     Source::Clear => [0; 4],
-                    Source::At(sx, sy) if (0..w as i32).contains(&sx) && (0..h as i32).contains(&sy) => {
-                        let i = (sy as usize * w + sx as usize) * 4;
-                        px.get(i..i + 4).and_then(|p| <[u8; 4]>::try_from(p).ok()).unwrap_or([0; 4])
+                    Source::At(sx, sy) if (0..w).contains(&sx) && (0..h).contains(&sy) => {
+                        straight(src.pixel(sx as u32, sy as u32))
                     }
-                    Source::At(..) => [0; 4],
+                    // off the layer: clear white
+                    Source::At(..) => [255, 255, 255, 0],
                 };
-                let i = (y as usize * w + x as usize) * 4;
-                if let Some(p) = out.get_mut(i..i + 4) {
-                    p.copy_from_slice(&from);
+                let m = selection.map_or(255, |s| s.at(x, y));
+                if m == 0 {
+                    continue;
                 }
+                let old = straight(src.pixel(x as u32, y as u32));
+                r.set_pixel(x as u32, y as u32, premultiplied(mix(old, new, m, keep_alpha)));
             }
         }
-        out
+        r.drop_clear_tiles();
+        r
     }
+}
+
+/// The straight pixel `old` mixed with `new` as far as it is selected (`m` of 255), each byte
+/// rounded down; locked (`keep_alpha`), one left clear turns white and the opacity stays.
+fn mix(old: [u8; 4], new: [u8; 4], m: u8, keep_alpha: bool) -> [u8; 4] {
+    let k = f64::from(m) / 255.0;
+    let mut p = [0u8; 4];
+    for ((v, o), n) in p.iter_mut().zip(old).zip(new) {
+        *v = (f64::from(o) * (1.0 - k) + f64::from(n) * k).trunc().clamp(0.0, 255.0) as u8;
+    }
+    if keep_alpha {
+        if p[3] == 0 {
+            p = [255; 4];
+        }
+        p[3] = old[3];
+    }
+    p
+}
+
+/// A premultiplied pixel with its colour straight (white when clear).
+fn straight(p: [u8; 4]) -> [u8; 4] {
+    let a = u32::from(p[3]);
+    if a == 0 {
+        return [255, 255, 255, 0];
+    }
+    let c = |v: u8| ((u32::from(v) * 255 + a / 2) / a).min(255) as u8;
+    [c(p[0]), c(p[1]), c(p[2]), p[3]]
+}
+
+/// A straight pixel premultiplied, rounded.
+fn premultiplied(p: [u8; 4]) -> [u8; 4] {
+    let a = u32::from(p[3]);
+    let c = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
+    [c(p[0]), c(p[1]), c(p[2]), p[3]]
 }
 
 #[cfg(test)]
@@ -280,6 +327,39 @@ mod tests {
         );
         assert_eq!(Filter::Distort(Distortion::Pinch { strength: 0.0 }).apply(&r, None).pixel(20, 41), r.pixel(20, 41));
         assert_eq!(Filter::Distort(Distortion::Twirl { twist: 90.0, tension: 2.0 }).name(), "Twirl");
+    }
+
+    #[test]
+    fn the_selection_mixes_each_byte_straight_rounded_down() {
+        // half selected (128): 200 × 127/255 = 99.6, 100 × 127/255 = 49.8, 200 × 128/255 = 100.4,
+        // 255 × 127/255 + 128 × 128/255 = 191.25
+        assert_eq!(mix([200, 100, 0, 255], [0, 0, 200, 128], 128, false), [99, 49, 100, 191]);
+        assert_eq!(mix([200, 100, 0, 255], [0, 0, 200, 128], 255, false), [0, 0, 200, 128]);
+        // locked: the opacity stays, and a pixel left clear turns white
+        assert_eq!(mix([200, 100, 0, 255], [0; 4], 128, true), [99, 49, 0, 255]);
+        assert_eq!(mix([200, 100, 0, 255], [0; 4], 255, true), [255, 255, 255, 255]);
+        assert_eq!((straight([0, 0, 100, 128]), premultiplied([0, 0, 199, 128])), ([0, 0, 199, 128], [0, 0, 100, 128]));
+    }
+
+    #[test]
+    fn a_half_selected_layer_mixes_the_clear_in() {
+        use crate::selection::Selection;
+        let mut r = Raster::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                r.set_pixel(x, y, [(x * 4) as u8, (y * 4) as u8, 0, 255]);
+            }
+        }
+        let half = Selection::from_cover(64, 64, vec![128; 64 * 64]).expect("a selection");
+        let z = Distortion::ZigZag { angle: 0.0, height: 200.0, waves: 1.0 };
+        // (60, 16) is left clear: (240, 64, 0, 255) to (119, 31, 0, 127) straight, premultiplied
+        assert_eq!(z.apply_to(&r, Some(&half), false).pixel(60, 16), [59, 15, 0, 127]);
+        // locked: the opacity kept
+        assert_eq!(z.apply_to(&r, Some(&half), true).pixel(60, 16), [119, 31, 0, 255]);
+        // unselected: as it was
+        let left = Selection::from_cover(64, 64, (0..64 * 64).map(|i| if i % 64 < 32 { 255 } else { 0 }).collect())
+            .expect("a selection");
+        assert_eq!(z.apply_to(&r, Some(&left), true).pixel(60, 16), r.pixel(60, 16));
     }
 
     #[test]

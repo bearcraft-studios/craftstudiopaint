@@ -120,6 +120,9 @@ impl Filter {
         if src.is_clear() && !matches!(self, Filter::Perlin { .. }) {
             return src.clone();
         }
+        if let Filter::Distort(d) = self {
+            return d.apply_to(src, selection, false);
+        }
         let (w, h) = (src.width() as usize, src.height() as usize);
         let px = src.read_rect(src.bounds());
         let img = Image { w, h, px };
@@ -149,10 +152,8 @@ impl Filter {
                 img.line_width(*thicken, line_width_steps(*scale), *at_least_one)
             }
             Filter::Mosaic { size } => img.mosaic(size.clamp(0.2, 280.0).floor() as usize),
-            Filter::Distort(d) => {
-                let b = selection.map(Selection::bounds).filter(|b| b.x1 > b.x0 && b.y1 > b.y0);
-                d.apply(&img.px, w, h, b.map_or((0, 0, w as i32, h as i32), |b| (b.x0, b.y0, b.x1, b.y1)))
-            }
+            // its own mix with the selection, above
+            Filter::Distort(_) => img.px.clone(),
             Filter::Perlin { scale, amplitude, attenuation, repeat, offset } => img.perlin(
                 scale.clamp(1.0, 500.0),
                 amplitude.clamp(0.0, 2.0),
