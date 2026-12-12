@@ -2392,9 +2392,11 @@ fn angle_wave(u: f32) -> f32 {
 /// dark shape inside (the zoom's the wedge under the box's diagonal, bottom left to top right; the
 /// angle's a wave), a 1 px light rim drawn over it see-through (its corners half as strong), the
 /// number in the interface's text from 3 px in, and a knob 6 px across, the bar's height, at the
-/// value's place `t` (a 1 px `button_rim` round the field grey). A press on the number types it,
-/// one elsewhere in the box slides the value. (Unverified: the shapes are drawn fixed; one capture
-/// only, at 102.9 % and 0.0.)
+/// value's place `t` (a 1 px `button_rim` round the field grey). The number keeps away from the
+/// knob: with the knob left of the middle its ink ends on the box's last column (measured at 3.6 %
+/// and -110.8: "3.6" and "-110.8" end on the rim's column). A press anywhere in the box, the number
+/// too, slides the value (measured: a press on "102.9" set 3.6 %). The shapes stay put whatever
+/// the values (measured at 3.6, 102.9 and 964.1 %, -110.8, 0.0 and 114.2).
 fn value_box(
     out: &mut Out,
     ui: &Ui,
@@ -2444,15 +2446,14 @@ fn value_box(
     for (x, y) in [(r.x, r.y), (r.right() - one, r.y), (r.x, r.bottom() - one), (r.right() - one, r.bottom() - one)] {
         out.rect_a(R::new(x, y, one, one), corner, 0.0);
     }
-    let room = (text_width(&text, layout::TEXT) + 4.0).clamp(20.0, r.w.max(20.0));
     if ui.field.as_ref().is_none_or(|f| f.0 != field) {
-        out.text(R::new(r.x + px(3.0), r.y, r.w - px(4.0), r.h), text, layout::TEXT, th.text, Align::Left);
+        let at = R::new(r.x + px(3.0), r.y, r.w - px(3.0), r.h);
+        let side = if t < 0.5 { Align::Right } else { Align::Left };
+        out.text(at, text, layout::TEXT, th.text, side);
     }
     let knob = R::new(r.x + r.w * t.clamp(0.0, 1.0) - px(3.0), bar.y, px(6.0), bar.h);
     out.rimmed(knob, th.button_rim, th.field, one, one, 0.0);
-    // the number's hit after the box's, so a press on it types and one elsewhere slides
     out.hit(r, Hit::Slider(slider));
-    out.hit(R::new(r.x, r.y, room, r.h), Hit::Field(field));
 }
 
 /// The selection border's dashes and the step they march by, screen pixels (measured: 4 black,

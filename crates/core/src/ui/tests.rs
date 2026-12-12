@@ -710,6 +710,18 @@ fn lists_scroll_by_the_wheel_and_by_a_finger() {
 #[test]
 fn the_view_fields_take_typed_numbers() {
     let mut r = Rig::new(LayoutKind::Desktop);
+    // the touch sizes: a press on the bar's number slides and opens no editor (measured: a press on
+    // "102.9" set 3.6 %; whether a double press there types is not measured)
+    let b = r.ui.layout_frame().bottom_bar;
+    r.frame();
+    let zb = r.ui.hits.iter().find(|(h, x)| *x == Hit::Slider(SliderId::Zoom) && h.y >= b.y - 1e-3).map(|(h, _)| *h);
+    let zb = zb.expect("the bar's zoom box");
+    assert!(r.find(Hit::Field(FieldId::Zoom)).is_none() && r.find(Hit::Field(FieldId::Angle)).is_none());
+    let z = r.e.zoom();
+    assert!(r.click_at(zb.x + 4.0, zb.y + zb.h / 2.0));
+    assert!(r.frame().field.is_none() && (r.e.zoom() - z).abs() > 1e-3, "{z} {}", r.e.zoom());
+    // the mouse sizes keep the typed fields beside the wedges (measured at 150 %)
+    r.ui.set_touch_screen(&mut r.e, false);
     r.click(Hit::Field(FieldId::Zoom));
     let f = r.frame().field.expect("a field to type in");
     assert!(f.numeric && f.text.parse::<f32>().is_ok());
@@ -11533,12 +11545,10 @@ fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_
         assert!(near(px(got.w), 104.0) && near(px(got.h), 19.0), "{got:?}");
     }
     assert!(near(px(in_bar(Hit::Slider(SliderId::HScroll)).x), 674.0));
-    // a press on the number types it, one elsewhere in the box slides
-    let zf = in_bar(Hit::Field(FieldId::Zoom));
-    assert!(near(zf.x, zb.x) && zf.w >= 20.0 && zf.w < zb.w, "{zf:?}");
+    // a press anywhere in the box slides, on the number too (measured: a press on "102.9" set 3.6 %)
     let hit_at = |x: f32| super::draw::Out::hit_at(&hits, x / 1.5, 1476.0 / 1.5).map(|(_, h)| h);
-    assert_eq!(hit_at(px(zf.x) + 10.0), Some(Hit::Field(FieldId::Zoom)));
-    assert_eq!(hit_at(px(ab.x) + 10.0), Some(Hit::Field(FieldId::Angle)));
+    assert_eq!(hit_at(px(zb.x) + 10.0), Some(Hit::Slider(SliderId::Zoom)));
+    assert_eq!(hit_at(px(ab.x) + 10.0), Some(Hit::Slider(SliderId::Angle)));
     assert_eq!((hit_at(545.0), hit_at(660.0)), (Some(Hit::Slider(SliderId::Zoom)), Some(Hit::Slider(SliderId::Angle))));
     // the rim: over the bar at the zoom's left and both tops, over the dark at the zoom's right and
     // foot; its corners half
@@ -11586,6 +11596,22 @@ fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_
     let (ax, a_s, ac) = number("0.0").expect("the angle's number");
     assert!(near(zx, 454.0) && near(ax, 568.0), "{zx} {ax}");
     assert_eq!((zs, a_s, zc, ac), (layout::TEXT, layout::TEXT, 0xDADADA, 0xDADADA));
+    // with the knob left of the middle the number keeps right, its box's right on the box's
+    // (measured at 3.6 % and -110.8: the ink ending on the rim's column); 0.0 stays left
+    let side = |shapes: &[Shape], want: &str| {
+        shapes.iter().find_map(|s| match s {
+            Shape::Text { x, w, text, align, .. } if text == want => Some((*align, px(*x + *w))),
+            _ => None,
+        })
+    };
+    assert_eq!(side(&shapes, "0.0").map(|s| s.0), Some(Align::Left));
+    r.e.zoom_to(0.036, c);
+    r.e.rotate_by(-110.8);
+    let shapes = r.frame().shapes;
+    for (want, right) in [("3.6", 555.0), ("-110.8", 669.0)] {
+        let (align, end) = side(&shapes, want).unwrap_or_else(|| panic!("{want} drawn"));
+        assert!(align == Align::Right && near(end, right), "{want}: {align:?} {end}");
+    }
 }
 
 #[test]

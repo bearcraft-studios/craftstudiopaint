@@ -186,6 +186,16 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
             session.hover(at.x, at.y);
             return;
         }
+        // the bottom bar's knobs left of the middle (as measured: 3.6 % and -110.8), the numbers
+        // kept to the boxes' right
+        "view-low" => {
+            session.with_editor(|e| {
+                let c = e.view_centre();
+                e.zoom_to(0.036, c);
+                e.rotate_by(-110.8);
+            });
+            return;
+        }
         // the Tool palette hidden from the Window menu
         "hide-tool" => {
             act(Action::TogglePalette(Palette::Tool));
