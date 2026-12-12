@@ -586,7 +586,7 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                     PropertyRow::new(id, "Tolerance", slider(0.0, 100.0, 0.1, f.tolerance, ""))
                 }
                 (OpSettings::Fill(f), op::AREA_SCALING) => {
-                    PropertyRow::new(id, "Area scaling", slider(-100.0, 100.0, 1.0, f.scaling, "px"))
+                    PropertyRow::new(id, "Area scaling", slider(-MAX_SCALING, MAX_SCALING, 1.0, f.scaling, "px"))
                         .checked(f.scaling_on)
                 }
                 (OpSettings::Fill(f), op::REFER_MULTIPLE) => PropertyRow::new(
@@ -798,6 +798,9 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
         .collect()
 }
 
+/// How far (px) a fill's area may grow or shrink.
+const MAX_SCALING: f32 = 20.0;
+
 /// Sets item `id` of a tool that lays no strokes to `value` (a slider's number, a toggle's 0 or
 /// 1, a choice's or button's index).
 fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
@@ -816,7 +819,7 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         (OpSettings::Fill(f), item::SIZE) => f.size = value.clamp(1.0, 1000.0),
         (OpSettings::Fill(f), op::CLOSE_GAP) => f.close_gap = value.clamp(MIN_GAP, MAX_GAP),
         (OpSettings::Fill(f), op::TOLERANCE) => f.tolerance = value.clamp(0.0, 100.0),
-        (OpSettings::Fill(f), op::AREA_SCALING) => f.scaling = value.clamp(-100.0, 100.0).round(),
+        (OpSettings::Fill(f), op::AREA_SCALING) => f.scaling = value.clamp(-MAX_SCALING, MAX_SCALING).round(),
         (OpSettings::Fill(f), op::SCALING_MODE) => f.scale_mode = ScaleMode::from_code(index as i32),
         (OpSettings::Fill(f), op::REFER_MULTIPLE) => f.refer = Refer::ALL.get(index).copied().unwrap_or(Refer::All),
         (OpSettings::Fill(f), item::OPACITY) => f.opacity = value.clamp(0.0, 100.0).round(),
@@ -2803,6 +2806,22 @@ mod tests {
         let mut e = Editor::new(Document::new(200, 100, 72));
         e.set_viewport(Viewport { width: 800.0, height: 600.0, density: 1.0, insets: [0.0; 4] });
         e
+    }
+
+    #[test]
+    fn the_fills_area_scaling_reaches_twenty_pixels_each_way() {
+        let mut e = editor();
+        e.select_tool_named("Fill");
+        let scaling = |e: &Editor| match e.tools().op() {
+            Some(OpSettings::Fill(f)) => f.scaling,
+            _ => f32::NAN,
+        };
+        assert!(set_property(&mut e, op::AREA_SCALING, 50.0));
+        assert_eq!(scaling(&e), 20.0);
+        assert!(set_property(&mut e, op::AREA_SCALING, -30.0));
+        assert_eq!(scaling(&e), -20.0);
+        assert!(set_property(&mut e, op::AREA_SCALING, 7.0));
+        assert_eq!(scaling(&e), 7.0);
     }
 
     #[test]
