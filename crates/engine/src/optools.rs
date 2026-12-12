@@ -173,6 +173,8 @@ pub enum GradientColours {
     Stripe,
     /// Bands of the main and sub colours.
     SubStripe,
+    /// Nodes the sub tool carries itself (the sky, rainbow, erase and manga presets).
+    Own,
 }
 
 /// How a gradient sub tool spreads.
@@ -281,7 +283,90 @@ pub fn preset_nodes(colours: GradientColours) -> Vec<GradientNode> {
             n(0.5, 1.0, NodeColour::Sub),
             n(1.0, 1.0, NodeColour::Sub),
         ],
+        // the sub tool carries its nodes
+        GradientColours::Own => Vec::new(),
     }
+}
+
+/// One of a stock preset's nodes: its place in 32768ths of the bar, its own colour, opacity 1.
+fn stock_node(at: u16, rgb: u32) -> GradientNode {
+    GradientNode::new(f32::from(at) / 32768.0, 1.0, NodeColour::Own(Rgba::from_rgb_hex(rgb)))
+}
+
+/// The stock gradient presets after the four main / sub ones, in the list's order, with the
+/// stored nodes, shape, edge, blending and where each one goes.
+pub fn stock_gradients() -> Vec<(&'static str, GradientTool)> {
+    let tool = |form, edge, blend, new_layer, nodes: Vec<GradientNode>| GradientTool {
+        colours: GradientColours::Own,
+        form,
+        edge,
+        snap: false,
+        snap_step: 45.0,
+        new_layer,
+        opacity: 100.0,
+        blend,
+        nodes,
+        node: 0,
+    };
+    let line = |nodes: &[(u16, u32)]| {
+        let nodes = nodes.iter().map(|&(at, rgb)| stock_node(at, rgb)).collect();
+        tool(GradientForm::Line, EdgeProcess::NoRepeat, BlendMode::Normal, false, nodes)
+    };
+    // a colour to white at opacity 0
+    let to_clear = |rgb| vec![stock_node(0, rgb), GradientNode::new(1.0, 0.0, NodeColour::Own(Rgba::WHITE))];
+    vec![
+        (
+            "Photosphere",
+            tool(
+                GradientForm::Circle,
+                EdgeProcess::NotDraw,
+                BlendMode::Normal,
+                false,
+                vec![
+                    stock_node(3287, 0xFFFFFF),
+                    GradientNode::new(22938.0 / 32768.0, 1.0, NodeColour::Main),
+                    GradientNode::new(1.0, 0.0, NodeColour::Sub),
+                ],
+            ),
+        ),
+        ("Blue sky", line(&[(0, 0x002073), (11241, 0x0069B7), (22482, 0x00A2BF), (32768, 0xB8FFFB)])),
+        ("Midday sky", line(&[(0, 0x187EDD), (17039, 0x73DBFE), (26870, 0xB8F5FF), (32768, 0xDEFCFF)])),
+        (
+            "Sunset",
+            line(&[
+                (0, 0x000000),
+                (8582, 0x772B34),
+                (16384, 0xF73C1C),
+                (22800, 0xFF871D),
+                (28555, 0xFFE235),
+                (32768, 0xFFFFA3),
+            ]),
+        ),
+        ("Night sky", line(&[(0, 0x000000), (15729, 0x1B2155), (32768, 0x3E77BA)])),
+        (
+            "Rainbow",
+            GradientTool {
+                edge: EdgeProcess::Repeat,
+                ..line(&[
+                    (0, 0xFF0000),
+                    (5571, 0xFFFF00),
+                    (10817, 0x00FF00),
+                    (16384, 0x00FFFF),
+                    (21955, 0x0000FF),
+                    (27197, 0xFF00FF),
+                    (32768, 0xFF0000),
+                ])
+            },
+        ),
+        (
+            "Gradient erase",
+            tool(GradientForm::Line, EdgeProcess::NoRepeat, BlendMode::Erase, false, to_clear(0xFFFFFF)),
+        ),
+        (
+            "Manga gradient",
+            tool(GradientForm::Line, EdgeProcess::NoRepeat, BlendMode::Normal, true, to_clear(0x000000)),
+        ),
+    ]
 }
 
 impl GradientTool {
@@ -777,7 +862,10 @@ pub fn tools() -> Vec<OpToolDef> {
                 sub("Foreground to background", gradient(GradientColours::MainToSub)),
                 sub("Stripe", gradient(GradientColours::Stripe)),
                 sub("Background color stripe", gradient(GradientColours::SubStripe)),
-            ],
+            ]
+            .into_iter()
+            .chain(stock_gradients().into_iter().map(|(name, g)| sub(name, OpSettings::Gradient(g))))
+            .collect(),
         },
         OpToolDef {
             name: "Text",
@@ -980,6 +1068,69 @@ mod tests {
         paint_gradient(&mut b, &bands, 1.0, BlendMode::Normal, false, None);
         let on: Vec<bool> = (0..8).map(|x| b.pixel(x, 0)[3] > 128).collect();
         assert_eq!(on, [true, true, false, false, true, true, false, false]);
+    }
+
+    #[test]
+    fn the_gradient_list_has_the_stock_presets_with_their_stored_nodes() {
+        let all = tools();
+        let tool = all.iter().find(|t| t.name == "Gradient").unwrap();
+        let names: Vec<&str> = tool.sub_tools.iter().map(|s| s.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Foreground to transparent",
+                "Foreground to background",
+                "Stripe",
+                "Background color stripe",
+                "Photosphere",
+                "Blue sky",
+                "Midday sky",
+                "Sunset",
+                "Night sky",
+                "Rainbow",
+                "Gradient erase",
+                "Manga gradient"
+            ]
+        );
+        let get = |name: &str| match &tool.sub_tools.iter().find(|s| s.name == name).unwrap().settings {
+            OpSettings::Gradient(g) => g.clone(),
+            _ => panic!("{name}"),
+        };
+        let (red, blue) = (Rgba::new(1.0, 0.0, 0.0, 1.0), Rgba::new(0.0, 0.0, 1.0, 1.0));
+        // the rainbow: red, yellow at 5571 / 32768, cyan halfway, red again, repeating
+        let rainbow = get("Rainbow").gradient(red, blue, (0.0, 0.0), (100.0, 0.0));
+        assert_eq!((rainbow.edge, rainbow.stops.len()), (GradientEdge::Repeat, 7));
+        assert_eq!(rainbow.colour_at(5571.0 / 32768.0).rgb_hex(), 0xFFFF00);
+        assert_eq!((rainbow.colour_at(0.5).rgb_hex(), rainbow.colour_at(1.0).rgb_hex()), (0x00FFFF, 0xFF0000));
+        // the skies: their own colours whatever the drawing colours, ends as stored
+        let sky = get("Blue sky").gradient(red, blue, (0.0, 0.0), (1.0, 0.0));
+        assert_eq!((sky.colour_at(0.0).rgb_hex(), sky.colour_at(1.0).rgb_hex()), (0x002073, 0xB8FFFB));
+        let sunset = get("Sunset").gradient(red, blue, (0.0, 0.0), (1.0, 0.0));
+        assert_eq!((sunset.stops.len(), sunset.colour_at(0.5).rgb_hex()), (6, 0xF73C1C));
+        assert_eq!(get("Night sky").nodes.len(), 3);
+        assert_eq!(get("Midday sky").gradient(red, blue, (0.0, 0.0), (1.0, 0.0)).colour_at(1.0).rgb_hex(), 0xDEFCFF);
+        // photosphere: a circle, white to a tenth, the main colour at 70 %, the sub colour
+        // clear at the end, nothing past it
+        let sphere = get("Photosphere");
+        assert_eq!((sphere.form, sphere.edge), (GradientForm::Circle, EdgeProcess::NotDraw));
+        let glow = sphere.gradient(red, blue, (0.0, 0.0), (1.0, 0.0));
+        assert_eq!(glow.colour_at(0.05).rgb_hex(), 0xFFFFFF);
+        assert_eq!(glow.colour_at(22938.0 / 32768.0).rgb_hex(), 0xFF0000);
+        assert!(glow.colour_at(1.0).a < 1e-4);
+        // gradient erase: a full layer goes clear at the start and stays at the end
+        let erase = get("Gradient erase");
+        assert_eq!(erase.blend, BlendMode::Erase);
+        let mut layer = Raster::new(12, 1);
+        (0..12).for_each(|x| layer.set_pixel(x, 0, [0, 0, 255, 255]));
+        let g = erase.gradient(red, blue, (0.0, 0.0), (10.0, 0.0));
+        paint_gradient(&mut layer, &g, 1.0, erase.blend, false, None);
+        let a: Vec<u8> = (0..12).map(|x| layer.pixel(x, 0)[3]).collect();
+        assert!(a[0] < 30 && a[11] == 255 && a.windows(2).take(10).all(|w| w[0] <= w[1]), "{a:?}");
+        // manga gradient: black to clear, as a gradient layer
+        let manga = get("Manga gradient");
+        let g = manga.gradient(red, blue, (0.0, 0.0), (1.0, 0.0));
+        assert!(manga.new_layer);
+        assert_eq!((g.colour_at(0.0).rgb_hex(), g.colour_at(0.0).a, g.colour_at(1.0).a), (0x000000, 1.0, 0.0));
     }
 
     #[test]
