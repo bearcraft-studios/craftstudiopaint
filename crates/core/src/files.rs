@@ -535,6 +535,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
             Expression::Grey => json!({ "kind": "grey" }),
             Expression::Mono { threshold, alpha } => json!({ "kind": "mono", "threshold": threshold, "alpha": alpha }),
         },
+        "expressionKept": l.expression_kept,
         "fill": rgba(l.fill),
         "gradient": l.gradient.as_ref().map(|g| json!({
             "stops": g.stops.iter().map(|s| json!([s.at, s.colour.r, s.colour.g, s.colour.b, s.colour.a])).collect::<Vec<_>>(),
@@ -1061,6 +1062,7 @@ fn layer_from(
             _ => Expression::Colour,
         };
     }
+    l.expression_kept = v.get("expressionKept").and_then(Value::as_bool).unwrap_or(false);
     l.fill = colour(v.get("fill"), Rgba::WHITE);
     if let Some(g) = v.get("gradient").filter(|g| g.is_object()) {
         let pair = |k: &str| {

@@ -764,6 +764,21 @@ impl Expression {
         }
     }
 
+    /// The colour drawn in `c` onto a layer that stores the expression's colours for good: grey
+    /// keeps its brightness in whole levels (rounded), black and white draws black as dense as
+    /// the colour is dark.
+    pub fn stored_colour(&self, c: Rgba) -> Rgba {
+        let y = luma(c.r, c.g, c.b).clamp(0.0, 1.0);
+        match self {
+            Expression::Colour => c,
+            Expression::Grey => {
+                let v = (y * 255.0 + 0.5).floor() / 255.0;
+                Rgba::new(v, v, v, c.a)
+            }
+            Expression::Mono { .. } => Rgba::new(0.0, 0.0, 0.0, c.a * (1.0 - y)),
+        }
+    }
+
     pub fn key(&self) -> u64 {
         match self {
             Expression::Colour => 0,

@@ -4578,7 +4578,7 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     }
     // the expression colour: colour, grey, black and white (measured)
     let expression = layer.map_or(Expression::Colour, |l| l.expression);
-    let previewed = expression != Expression::Colour;
+    let previewed = expression != Expression::Colour && !layer.is_some_and(|l| l.expression_kept);
     group(out, y, if previewed { "Expression color (preview)" } else { "Expression color" });
     let field = R::new(r.x + 16.0, y + 10.0, 161.3, 23.3);
     out.round(field, th.field, 2.0);
@@ -4587,8 +4587,8 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.icon(R::new(field.right() - 18.0, field.y, 16.0, field.h), Icon::ChevronDown, 12.0, th.icon);
     out.hit(field, Hit::Choice(ChoiceId::Expression));
     let mut y = y + 46.0;
-    if previewed {
-        // which shows (black, white) and making it the layer's pixels: not built, greyed
+    if expression != Expression::Colour {
+        // which shows (black, white): not built; making it the layer's pixels live while previewed
         for (k, colour) in [0x000000u32, 0xFFFFFF].into_iter().enumerate() {
             let b = R::new(field.right() + 2.0 + k as f32 * 24.0, field.y, 22.0, field.h);
             out.rect(b, th.chosen);
@@ -4602,7 +4602,17 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         let apply = R::new(r.x + 34.0, y - 4.0, 197.3, 22.0);
         out.round(apply, th.field, 2.0);
-        out.text(apply, "Apply expression color of preview", TEXT, th.text_disabled, Align::Centre);
+        let live = e.can_keep_expression();
+        out.text(
+            apply,
+            "Apply expression color of preview",
+            TEXT,
+            if live { th.text } else { th.text_disabled },
+            Align::Centre,
+        );
+        if live {
+            out.hit(apply, Hit::Act(Action::Layer(LayerAction::KeepExpression)));
+        }
         y += 30.0;
     }
     if let Some(text) = layer.and_then(|l| l.text.as_ref()) {

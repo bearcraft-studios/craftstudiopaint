@@ -195,6 +195,8 @@ pub struct Layer {
     pub border: Border,
     /// How the layer's colours show (colour, grey, black and white).
     pub expression: Expression,
+    /// The expression's colours stored in the pixels for good (else only shown so).
+    pub expression_kept: bool,
     /// A fill layer's colour.
     pub fill: Rgba,
     /// A gradient layer's gradient.
@@ -237,6 +239,12 @@ pub const PALETTE_COLOURS: [(&str, u32); 6] = [
 ];
 
 impl Layer {
+    /// The colour drawn onto the layer in `c`: once its expression is stored for good, that
+    /// expression's own colour.
+    pub fn drawing_colour(&self, c: Rgba) -> Rgba {
+        if self.expression_kept { self.expression.stored_colour(c) } else { c }
+    }
+
     fn new(id: LayerId, name: String, kind: LayerKind, width: u32, height: u32) -> Layer {
         Layer {
             id,
@@ -258,6 +266,7 @@ impl Layer {
             tone: None,
             border: Border::default(),
             expression: Expression::default(),
+            expression_kept: false,
             fill: Rgba::WHITE,
             gradient: None,
             strokes: Vec::new(),
@@ -1149,6 +1158,30 @@ impl Document {
         l.colour.on = false;
         l.border.on = false;
         l.expression = crate::fills::Expression::Colour;
+        l.expression_kept = false;
+        true
+    }
+
+    /// Raster layer `id`'s grey or black and white expression stored in its pixels for good. False
+    /// for other layers, the colour expression or one already stored.
+    pub fn keep_expression(&mut self, id: LayerId) -> bool {
+        let Some(l) = self.layer_mut(id) else { return false };
+        if l.kind != LayerKind::Raster || l.expression == crate::fills::Expression::Colour || l.expression_kept {
+            return false;
+        }
+        let expression = l.expression;
+        for (tx, ty) in l.pixels.tiles_in(l.pixels.bounds()).collect::<Vec<_>>() {
+            if l.pixels.tile(tx, ty).is_none() {
+                continue;
+            }
+            let Some(tile) = l.pixels.tile_mut(tx, ty) else { continue };
+            for p in tile.px.as_chunks_mut::<4>().0 {
+                let shown = expression.apply(p.map(|v| f32::from(v) / 255.0));
+                *p = shown.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+        }
+        l.pixels.drop_clear_tiles();
+        l.expression_kept = true;
         true
     }
 

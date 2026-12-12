@@ -658,6 +658,29 @@ impl Editor {
         })
     }
 
+    /// Whether the chosen layer's expression colour can be stored for good: an unlocked raster
+    /// layer showing grey or black and white as a preview.
+    pub fn can_keep_expression(&self) -> bool {
+        self.document.layer(self.layer).is_some_and(|l| {
+            l.kind == LayerKind::Raster
+                && !l.locked
+                && !l.expression_kept
+                && l.expression != craftstudiopaint_engine::fills::Expression::Colour
+        })
+    }
+
+    /// The chosen layer's expression colour stored in its pixels for good (Layer Property's Apply
+    /// expression color of preview); what is drawn on it from then on takes that expression's
+    /// colour.
+    pub fn keep_expression(&mut self) -> bool {
+        if !self.can_keep_expression() {
+            return false;
+        }
+        let id = self.layer;
+        self.name_step("Apply expression color of preview");
+        self.edit_document(None, |e| e.document.keep_expression(id))
+    }
+
     // ---- masks ----
 
     /// The chosen layer's mask worked into it and taken away (Layer › Apply mask to layer).

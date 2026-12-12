@@ -1014,6 +1014,7 @@ impl Editor {
         self.edit_document(run.then_some(Edit::Threshold(id)), |e| match e.document.layer_mut(id) {
             Some(l) if l.expression != expression => {
                 l.expression = expression;
+                l.expression_kept = false;
                 true
             }
             _ => false,
@@ -1718,7 +1719,7 @@ impl Editor {
                 settings.ink.mixing = ColourMixing::None;
                 (&m.hidden, Rgba::BLACK)
             }
-            _ => (&target.pixels, self.colour),
+            _ => (&target.pixels, target.drawing_colour(self.colour)),
         };
         self.strokes = self.strokes.wrapping_add(1);
         let seed = self.strokes.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -2624,6 +2625,44 @@ mod tests {
         let some = px.iter().filter(|p| p[3] > 0).count();
         let full = px.iter().filter(|p| p[3] == 255).count();
         (some, full, px.iter().all(|p| p[3] == 0 || p[3] == 255))
+    }
+
+    #[test]
+    fn a_kept_grey_expression_stores_grey_pixels_and_draws_in_grey() {
+        let mut e = editor();
+        plain(&mut e);
+        e.set_brush_size(40.0);
+        e.set_colour(Rgba::from_rgb_hex(0xDC1E1E));
+        let id = e.layer();
+        e.document.layer_mut(id).unwrap().pixels.set_pixel(10, 10, [220, 30, 30, 255]);
+        // a colour layer: nothing to keep
+        assert!(!e.can_keep_expression() && !e.keep_expression());
+        assert!(e.set_expression(fills::Expression::Grey));
+        // shown grey, still stored in colour: drawing keeps the colour
+        assert!(e.can_keep_expression());
+        line(&mut e, 66.0);
+        assert_eq!(pixel(&e, 84, 50), [220, 30, 30, 255]);
+        assert!(e.undo());
+        // kept: the stored pixels as they showed (whole levels, down), the drawing colour's grey
+        // rounded: (220, 30, 30) is 86.79
+        assert!(e.keep_expression());
+        assert!(!e.can_keep_expression());
+        assert_eq!(pixel(&e, 10, 10), [86, 86, 86, 255]);
+        line(&mut e, 66.0);
+        assert_eq!(pixel(&e, 84, 50), [87, 87, 87, 255]);
+        // the drawing colour on a kept black and white layer: black, as dense as it is dark
+        let mono = fills::Expression::Mono { threshold: 128, alpha: 128 };
+        let c = mono.stored_colour(Rgba::from_rgb_hex(0xDC1E1E));
+        assert!(c.r == 0.0 && c.g == 0.0 && c.b == 0.0 && (c.a - (1.0 - 86.79 / 255.0)).abs() < 1e-3, "{c:?}");
+        // kept with the document; another expression is a preview again
+        let doc = e.document().clone();
+        let (back, _) = crate::files::read_project(&crate::files::project_bytes(&doc, id)).expect("read");
+        assert!(back.layer(id).is_some_and(|l| l.expression_kept));
+        assert!(e.undo() && e.undo());
+        assert_eq!(pixel(&e, 10, 10), [220, 30, 30, 255]);
+        assert!(e.redo());
+        assert!(e.set_expression(fills::Expression::Colour));
+        assert!(!e.document().layer(id).unwrap().expression_kept);
     }
 
     #[test]

@@ -53,6 +53,8 @@ pub enum LayerAction {
     Rasterize,
     /// Works the mask into the layer.
     ApplyMask,
+    /// Stores the layer's expression colour for good.
+    KeepExpression,
     /// A mask hiding what is outside the selection.
     MaskOutside,
     /// A mask hiding what is selected.
@@ -310,6 +312,7 @@ pub fn layer_action(e: &mut Editor, action: LayerAction) -> bool {
         LayerAction::MergeVisible => e.merge_visible(),
         LayerAction::Rasterize => e.rasterize_layer(),
         LayerAction::ApplyMask => e.apply_mask(),
+        LayerAction::KeepExpression => e.keep_expression(),
         LayerAction::MaskOutside => e.mask_selection(true),
         LayerAction::MaskSelection => e.mask_selection(false),
         LayerAction::ShowMaskArea => {

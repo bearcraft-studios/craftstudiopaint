@@ -672,7 +672,7 @@ impl Editor {
         let colour = self.colour;
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
-        let keep = l.lock_alpha;
+        let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
         let changed =
             lay_cover(self.clear_colour, &mut l.pixels, shape.cover(), colour, t.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
@@ -710,7 +710,7 @@ impl Editor {
         let colour = self.colour;
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
-        let keep = l.lock_alpha;
+        let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
         let changed =
             lay_cover(self.clear_colour, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
@@ -897,7 +897,7 @@ impl Editor {
         let (w, h) = self.canvas_size();
         let cover = vec![255u8; w as usize * h as usize];
         let Some(l) = self.document.layer_mut(id) else { return false };
-        let keep = l.lock_alpha;
+        let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
         let changed = flood::apply_cover(&mut l.pixels, &cover, colour, 1.0, keep, Some(&sel.selection));
         if changed.is_empty() {
             return false;
@@ -1033,7 +1033,7 @@ impl Editor {
         let colour = self.colour;
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
-        let keep = l.lock_alpha;
+        let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
         let changed =
             lay_cover(self.clear_colour, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
