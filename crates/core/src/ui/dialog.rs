@@ -3805,7 +3805,8 @@ pub(super) fn preferences(
         out.icon(R::new(b.right() - 20.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
         out.hit(b, Hit::Choice(ChoiceId::PrefsPage));
     } else {
-        // the pages' list (words too long for a row squeezed into it)
+        // the pages' list (words too long for a row squeezed sideways into it, their letters keeping
+        // their height: measured, "Smartphone connection" capitals 13 px and x-height 9 as the others)
         let list = at(22.0, 51.0, 180.0, 689.0);
         out.rect(list, th.list);
         for (i, name) in PREFERENCE_PAGES.iter().enumerate() {
@@ -3814,9 +3815,7 @@ pub(super) fn preferences(
                 out.rect(row, th.chosen_row);
             }
             let room = row.w - 2.0 * px(6.0);
-            let wide = super::build::text_width(name, TEXT);
-            let size = if wide > room { TEXT * room / wide } else { TEXT };
-            out.text(R::new(row.x + px(6.0), row.y, row.w, row.h), *name, size, th.text, Align::Left);
+            out.text_fitted(R::new(row.x + px(6.0), row.y, row.w, row.h), *name, TEXT, th.text, Align::Left, room);
             out.hit(row, Hit::Act(Action::PreferencesPage(i as u8)));
         }
     }
@@ -3890,9 +3889,9 @@ pub(super) fn preferences(
                 let chosen = (now == Scaling::Large) == large;
                 out.round(b, if chosen && on { th.chosen } else { th.segment }, 2.0);
                 out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
-                // squeezed into the small button (measured)
-                let size = TEXT * ((b.w - 6.0) / super::build::text_width(name, TEXT)).min(1.0);
-                out.text(b, name, size, colour, Align::Centre);
+                // squeezed sideways into the small button, its letters keeping their height
+                // (measured: capitals 13 px and x-height 9, as in Large)
+                out.text_fitted(b, name, TEXT, colour, Align::Centre, b.w - 6.0);
                 if on {
                     out.hit(b, Hit::Toggle(ToggleId::Scaling(large)));
                 }

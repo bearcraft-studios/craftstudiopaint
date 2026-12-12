@@ -3390,12 +3390,14 @@ fn a_tall_preferences_page_scrolls_and_each_page_opens_at_its_top() {
 
 #[test]
 fn the_preferences_pages_draw_their_parts_as_measured() {
-    // every line ends inside its group's rim (long ones squeezed, measured: x 947) and every value
-    // inside its box; notes' signs #B2B2B2 and 42 px; colour wells their colour 7 px in; the scale
-    // list dark with a scroll bar for its sixteen steps, nine showing
+    // every line ends inside its group's rim (long ones squeezed sideways, measured: x 947) and every
+    // value inside its box, the squeezed words' letters keeping their height (measured: capitals 13 px,
+    // x-height 9, as on the lines that fit); notes' signs #B2B2B2 and 42 px; colour wells their colour
+    // 7 px in; the scale list dark with a scroll bar for its sixteen steps, nine showing
     let px = |v: f32| v / 1.5;
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
+    let mut squeezed = 0;
     for n in 0..super::dialog::PREFERENCE_PAGES.len() as u8 {
         r.click(Hit::Act(Action::PreferencesPage(n)));
         let f = r.frame();
@@ -3404,8 +3406,10 @@ fn the_preferences_pages_draw_their_parts_as_measured() {
         let mut notes = 0;
         for s in &f.shapes {
             match s {
-                Shape::Text { x, w, text, size, align, .. } if *x >= view.x && *x < view.right() => {
-                    let tw = super::build::text_width(text, *size);
+                Shape::Text { x, w, text, size, align, scale_x, .. } if *x >= view.x && *x < view.right() => {
+                    assert_eq!(*size, layout::TEXT, "page {n}: {text:?} drawn smaller");
+                    squeezed += usize::from(scale_x.is_some());
+                    let tw = super::build::text_width(text, *size) * scale_x.unwrap_or(1.0);
                     match align {
                         Align::Left => assert!(x + tw <= rim + 0.5, "page {n}: {text:?} runs past the rim"),
                         Align::Centre => assert!(tw <= w + 0.5, "page {n}: {text:?} wider than its box"),
@@ -3427,6 +3431,15 @@ fn the_preferences_pages_draw_their_parts_as_measured() {
             assert_eq!(notes, table_notes, "page {n}'s notes");
         }
     }
+    assert!(squeezed > 0, "no line or value squeezed sideways");
+    // the pages' list: a name too long for its row squeezed sideways too, its letters as tall
+    let f = r.frame();
+    let name = f.shapes.iter().find_map(|s| match s {
+        Shape::Text { text, size, scale_x, .. } if text == "Smartphone connection" => Some((*size, *scale_x)),
+        _ => None,
+    });
+    let (size, k) = name.expect("the list's Smartphone connection");
+    assert!(size == layout::TEXT && k.is_some_and(|k| k < 1.0), "{size} {k:?}");
     // the animation page's layer colour well: the colour 66 x 24 px
     r.click(Hit::Act(Action::PreferencesPage(8)));
     let f = r.frame();
@@ -8205,7 +8218,8 @@ fn the_tablet_apps_preferences_fit_an_upright_screen_as_measured() {
     assert!(matches!(r.ui.dialog, Some(Dialog::Preferences { page, .. }) if page == super::dialog::INTERFACE_PAGE));
     r.click(Hit::Act(Action::DialogCancel));
     assert!(r.ui.dialog.is_none());
-    // in landscape the list again (measured 300 px wide), every page's name inside its row
+    // in landscape the list again (measured 300 px wide), every page's name inside its row, a long
+    // one squeezed sideways to fit
     let mut r = Rig::tablet(1024.0, 600.8);
     r.ui.act(&mut r.e, &mut r.t, Action::Preferences);
     let rows: Vec<R> = {
@@ -8215,14 +8229,14 @@ fn the_tablet_apps_preferences_fit_an_upright_screen_as_measured() {
     assert_eq!(rows.len(), super::dialog::PREFERENCE_PAGES.len());
     let shapes = r.frame().shapes;
     for (name, row) in super::dialog::PREFERENCE_PAGES.iter().zip(&rows) {
-        let size = shapes
+        let (size, scale_x) = shapes
             .iter()
             .find_map(|s| match s {
-                Shape::Text { text, size, .. } if text.as_str() == *name => Some(*size),
+                Shape::Text { text, size, scale_x, .. } if text.as_str() == *name => Some((*size, *scale_x)),
                 _ => None,
             })
             .expect("the name");
-        let wide = build::text_width(name, size);
+        let wide = build::text_width(name, size) * scale_x.unwrap_or(1.0);
         assert!(row.x + 4.0 + wide <= row.right() + 0.01, "{name} {wide} in {row:?}");
     }
 }

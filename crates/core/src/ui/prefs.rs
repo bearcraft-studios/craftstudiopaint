@@ -109,12 +109,12 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
     let ink = th.text_disabled;
     let words = |out: &mut Out, x: f32, cy: f32, text: &str, align: Align, colour: u32| {
         let wide = super::build::text_width(text, TEXT);
-        // a line running past the group's rim squeezed to end inside it
-        let room = px(RIGHT - x);
-        let size = if align == Align::Left && wide > room { TEXT * (room / wide).max(0.5) } else { TEXT };
-        let w = wide * size / TEXT + 6.0;
+        // a line running past the group's rim squeezed sideways to end inside it, its letters keeping
+        // their height (measured: x-height 9 px and capitals 13 as on the lines that fit)
+        let room = if align == Align::Left { px(RIGHT - x).max(wide * 0.5) } else { wide };
+        let w = wide.min(room) + 6.0;
         let left = if align == Align::Right { r.x + px(x) - w } else { r.x + px(x) };
-        out.text(R::new(left, r.y + px(cy - offset) - 9.0, w, 18.0), text, size, colour, align);
+        out.text_fitted(R::new(left, r.y + px(cy - offset) - 9.0, w, 18.0), text, TEXT, colour, align, room);
     };
     // fields, dropdowns, buttons and boxes (measured: #585858 inside a #7B7B7B rim)
     let boxed = |out: &mut Out, b: R| {
@@ -162,9 +162,10 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
             P::Drop(x, y, w, h, value) => {
                 let b = at(x, y, w, h);
                 boxed(out, b);
-                // a value wider than the box squeezed into it (measured)
-                let size = TEXT * ((b.w - 24.0) / super::build::text_width(value, TEXT)).clamp(0.5, 1.0);
-                out.text(R::new(b.x + 2.0, b.y, b.w - 20.0, b.h), value, size, ink, Align::Centre);
+                // a value wider than the box squeezed sideways into it, its letters keeping their
+                // height (measured: 236 px of ink in a 270 px box, capitals 13 px)
+                let room = (b.w - 24.0).max(super::build::text_width(value, TEXT) * 0.5);
+                out.text_fitted(R::new(b.x + 2.0, b.y, b.w - 20.0, b.h), value, TEXT, ink, Align::Centre, room);
                 out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon_disabled);
             }
             // the colour 7 px in, a line of the page's colour round it (measured)
