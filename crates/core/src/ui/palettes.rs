@@ -2471,8 +2471,13 @@ fn information(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.text_fitted(b, "System:", TEXT, th.text, Align::Left, INFO_SYSTEM_ROOM * px);
         words(out, app, mid, "Application:".into(), Align::Left);
         if let Some((s, a)) = ui.memory {
-            words(out, system_to, mid, format!("{s}%"), Align::Right);
-            words(out, app_to, mid, format!("{a}%"), Align::Right);
+            let [gap, past] = INFO_PERCENT;
+            for (to, n) in [(system_to, s), (app_to, a)] {
+                // the digits set right a little short of the "%", the "%" a little past the edge
+                let digits = to - super::build::text_width("%", TEXT) / px - gap;
+                words(out, digits, mid, n.to_string(), Align::Right);
+                words(out, to + past, mid, "%".into(), Align::Right);
+            }
         }
         let [down, inset] = INFO_LINE;
         out.rect(R::new(pal.x + inset * px, pal.y + down * px, (pal.w - 2.0 * inset * px).max(0.0), px), INFO_LINE_INK);
@@ -2529,6 +2534,13 @@ const INFO_MEMORY: [f32; 5] = [20.5, 2.0, 96.0, 101.0, 230.0];
 /// S to the colon where ours, unsqueezed, took 59; its capitals as tall as the other words', which
 /// aren't squeezed).
 const INFO_SYSTEM_ROOM: f32 = 53.0;
+/// A memory number's digits and its "%" set as two pieces (measured at 150 %, px): how much short of
+/// the "%"'s box the digits end, and how far past the number's edge the "%"'s box ends. There the 3's
+/// ink is 2339-2346 and the "%"'s 2349-2362; ours set as one piece put the 3 at 2340-2347 (the digits'
+/// middles 0.5 to 0.7 px nearer the "%", "50%" and "3%" alike) and the "%" where it is there, but only
+/// because our face draws a letter after others at a part pixel: set alone and ending at the edge the
+/// "%" sat a pixel left, at 2348-2361.
+const INFO_PERCENT: [f32; 2] = [1.0, 1.0];
 const INFO_LINE: [f32; 2] = [35.0, 3.0];
 const INFO_LINE_INK: u32 = 0x727272;
 const INFO_MEMORY_PART: f32 = 37.0;

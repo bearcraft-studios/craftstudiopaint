@@ -12204,11 +12204,17 @@ fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() 
             .collect()
     };
     let read = words(&mut r);
+    // the numbers' digits set right a pixel short of their "%", the "%" a pixel past the edge
+    // (measured: the 3's ink 2339-2346 and the "%"'s 2349-2362 there; ours as one piece of words the 3
+    // at 2340-2347, and a lone "%" ending at the edge at 2348-2361)
+    let digits = |to: f32| to - build::text_width("%", layout::TEXT) * 1.5 - 1.0;
     let expected: Vec<(String, f32, f32)> = [
         ("System:", 2.0, 19.0),
         ("Application:", 101.0, 19.0),
-        ("50%", 96.0, 19.0),
-        ("3%", 230.0, 19.0),
+        ("50", digits(96.0), 19.0),
+        ("%", 97.0, 19.0),
+        ("3", digits(230.0), 19.0),
+        ("%", 231.0, 19.0),
         ("X", 25.0, 50.0),
         ("722", 45.0, 50.0),
         ("Y:", 25.0, 74.0),
@@ -12222,7 +12228,11 @@ fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() 
     .iter()
     .map(|(s, x, y)| ((*s).to_owned(), *x, *y))
     .collect();
-    assert_eq!(read, expected);
+    let names = |l: &[(String, f32, f32)]| l.iter().map(|w| w.0.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&read), names(&expected), "{read:?}");
+    for (a, b) in read.iter().zip(&expected) {
+        assert!((a.1 - b.1).abs() < 0.011 && a.2 == b.2, "{a:?} {b:?}");
+    }
     // every box's middle on a whole pixel (a half pixel rounds either way)
     assert!(read.iter().all(|(_, _, y)| y.fract() == 0.0), "{read:?}");
     // "System:" squeezed sideways into 53 px (measured: its ink 52 px across where ours took 59), the
