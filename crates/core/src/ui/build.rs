@@ -3632,18 +3632,36 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     let tab_h = if tablet { TABLET_TAB_HEIGHT } else { layout::TAB_HEIGHT };
     let mut x = row.x + if tablet { TABLET_TAB_FROM } else { 33.0 * px };
     out.clip(row);
-    // every tab shows its name when they all fit, the ones behind greyed; else those behind show
-    // their icons alone (measured: "Sub View", "Layer Properties", "History" named beside the
-    // front tab; the tool group's other two as icons)
+    // every tab shows its name when they all fit and the front one whole, the ones behind greyed;
+    // else those behind show their icons alone and the front one its name, as wide as it is or as
+    // the room left after the icon tabs beside it, its words cut (measured: "Sub View", "Layer
+    // Properties", "History" named beside the front tab; the tool group's other two as icons; at
+    // 150 % "Navigator" and "Sub View" both named, but with Information in front the two behind as
+    // icons and Information whole; Approximate Color third of four in front, cut 44 px and a line
+    // short of the row's end)
     let full = |p: &layout::Palette| words_x + text_width(p.name(), size) + words_end;
+    // 2 units a tab for its lines (named, Information in front would end at 2503 px, past the row's
+    // 2494)
     let all: f32 = booth.tabs.iter().map(|p| full(p) + 2.0).sum();
-    // the last tab may run past the edge (measured: "History" cut by the dock's edge)
+    // the last tab may run past the edge (measured: "History" cut by the dock's edge), not the front
     let last = booth.tabs.last().map_or(0.0, |p| full(p) / 2.0);
-    let named_all = x + all - last <= row.right();
+    let to_front: f32 = booth.tabs.iter().take(booth.front + 1).map(|p| full(p) + 2.0).sum();
+    let front_whole = x + to_front <= row.right();
+    let named_all = x + all - last <= row.right() && front_whole;
+    // the icon tabs: 44 px at 150 % on the desktop (measured); the tablet's not measured
+    let icon_w = if tablet { 28.0 } else { 44.0 * px };
+    let after = booth.tabs.len().saturating_sub(booth.front + 1) as f32;
     for (i, p) in booth.tabs.iter().enumerate() {
         let front = i == booth.front;
+        let named = front || named_all;
         let label_w = text_width(p.name(), size);
-        let w = if (front && x + full(p) <= row.right()) || named_all { full(p) } else { 28.0 };
+        let w = match (named_all, front) {
+            (true, _) => full(p),
+            // its own line and the icon tabs after it, each with its line, left at the row's end
+            (false, true) => full(p).min(row.right() - x - line - after * (icon_w + line)).max(icon_w),
+            (false, false) => icon_w,
+        };
+        let cut = named && w < full(p) - 1e-3;
         let tab = R::new(x, row.bottom() - tab_h, w, tab_h);
         // measured: each tab framed by a line above and at its sides (one line between two tabs),
         // the ones behind stopping a pixel over the band
@@ -3653,12 +3671,16 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
         out.rect(R::new(tab.x - line, tab.y, line, fill.h), th.splitter);
         out.rect(R::new(tab.right(), tab.y, line, fill.h), th.splitter);
         let colour = if front { th.text } else { th.text_disabled };
+        // measured: the front tab's words cut at its face's edge ("Approximate Co")
+        if cut {
+            out.clip(tab);
+        }
         if tablet {
             let (words, icon) = if front { (th.text, th.icon) } else { (th.icon_dim, th.icon_dim) };
             let s = TABLET_TAB_ICON;
             let at = R::new(tab.x + TABLET_TAB_ICON_X - s / 2.0, tab.y + TABLET_TAB_ICON_Y - s / 2.0, s, s);
             out.icon(at, palettes::tab_icon(*p), s, icon);
-            if w > 28.0 {
+            if named {
                 // bold: the words twice, a device pixel apart
                 for dx in [0.0, TABLET_TAB_BOLD] {
                     let r = R::new(tab.x + words_x + dx, tab.y, label_w + 4.0, TABLET_TAB_WORDS_H);
@@ -3672,7 +3694,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
                 14.0,
                 colour,
             );
-            if w > 28.0 {
+            if named {
                 out.text(
                     R::new(tab.x + 24.0, tab.y, label_w + 4.0, tab.h - layout::TAB_BAND + 2.0),
                     p.name(),
@@ -3681,6 +3703,9 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
                     Align::Left,
                 );
             }
+        }
+        if cut {
+            out.unclip();
         }
         out.hit(tab, Hit::Tab { side, col: c, booth: b, tab: i as u8 });
         x += w + line;

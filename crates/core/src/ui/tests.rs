@@ -12016,6 +12016,88 @@ fn the_information_palette_reads_the_memory_pointer_and_work_time_as_measured() 
 }
 
 #[test]
+fn a_booths_tabs_behind_show_icons_alone_when_the_front_one_would_not_fit_named() {
+    // measured at 150 %: the navigator booth's two tabs both named from 2166, one line between;
+    // with Information shown third and in front, the two behind icons alone, faces 44 px from 2166
+    // and 2211, Information whole from 2256; the colour set booth's four tabs with Approximate Color
+    // third and in front: icon tabs from 99 and 144, Approximate Color from 189 to 332, its words cut
+    // at its face's edge, the fourth from 334 to 377 (the row ends at 379)
+    let mut r = desktop_at_150();
+    let px = |v: f32| (v * 1.5 * 100.0).round() / 100.0;
+    let full = |p: Palette| px(24.0 + build::text_width(p.name(), layout::TAB_TEXT) + 8.0);
+    // the faces (x and width in px) of the booth showing `p`, in order
+    let faces = |r: &mut Rig, p: Palette| {
+        let f = r.frame();
+        let (side, c, b, _) = r.ui.work.find(p).expect("shown");
+        let col = r.ui.work.column(side, c).cloned().expect("its column");
+        let lf = r.ui.layout_frame();
+        let x0 = match side {
+            layout::Side::Left => lf.left[c as usize].0,
+            layout::Side::Right => lf.right[c as usize].0,
+        };
+        let m = r.ui.work.metrics();
+        let area = layout::booths(&col, x0, &m)[b as usize].0;
+        // over the palette's grey
+        let top = area.y + m.tab_row - layout::TAB_BAND;
+        let inside =
+            |h: &R| h.x >= area.x - 0.01 && h.right() <= area.right() + 0.01 && h.y >= area.y - 0.01 && h.y < top;
+        let mut tabs: Vec<(u8, R)> =
+            r.ui.hits
+                .iter()
+                .filter_map(|(h, k)| match k {
+                    Hit::Tab { side: s, col, booth, tab } if *s == side && *col == c && *booth == b && inside(h) => {
+                        Some((*tab, *h))
+                    }
+                    _ => None,
+                })
+                .collect();
+        tabs.sort_by_key(|(t, _)| *t);
+        let named: Vec<String> = f
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text { x, y, text, size, .. }
+                    if (*size - layout::TAB_TEXT).abs() < 1e-3 && inside(&R::new(*x, *y, 0.0, 0.0)) =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let clips: Vec<(f32, f32)> = f
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Clip { x, w, .. } => Some((px(*x), px(*w))),
+                _ => None,
+            })
+            .collect();
+        (tabs.into_iter().map(|(_, h)| (px(h.x), px(h.w))).collect::<Vec<_>>(), named, clips)
+    };
+    // two tabs: both named
+    let (tabs, named, _) = faces(&mut r, Palette::Navigator);
+    let nav = full(Palette::Navigator);
+    assert_eq!(tabs, vec![(2166.0, nav), (2166.0 + nav + 1.0, full(Palette::SubView))]);
+    assert!(named.contains(&"Navigator".to_string()) && named.contains(&"Sub View".to_string()), "{named:?}");
+    // Information third and in front: the two behind icons alone
+    r.ui.act(&mut r.e, &mut r.t, Action::TogglePalette(Palette::Information));
+    let (tabs, named, _) = faces(&mut r, Palette::Information);
+    assert_eq!(tabs, vec![(2166.0, 44.0), (2211.0, 44.0), (2256.0, full(Palette::Information))]);
+    assert_eq!(named, vec!["Information".to_string()]);
+    // the colour set booth's four, Approximate Color third and in front: cut a tab short of the end
+    let (side, c, b, _) = r.ui.work.find(Palette::ColourSet).expect("shown");
+    let booth = r.ui.work.column_mut(side, c).and_then(|col| col.booths.get_mut(b as usize)).expect("its booth");
+    booth.tabs =
+        vec![Palette::ColourSet, Palette::ColourHistory, Palette::ApproximateColour, Palette::IntermediateColour];
+    booth.front = 2;
+    let (tabs, named, clips) = faces(&mut r, Palette::ColourSet);
+    assert_eq!(tabs, vec![(99.0, 44.0), (144.0, 44.0), (189.0, 144.0), (334.0, 44.0)]);
+    assert_eq!(named, vec!["Approximate Color".to_string()]);
+    assert!(full(Palette::ApproximateColour) > 144.0);
+    assert!(clips.contains(&(189.0, 144.0)), "the words cut at the face's edge: {clips:?}");
+}
+
+#[test]
 fn work_time_reads_whole_hours_and_minutes() {
     assert_eq!(
         [0.0, 59.9, 130.0, 3600.0 * 10.0 + 59.0 * 60.0 + 59.0, -5.0, f64::NAN].map(palettes::work_time),
