@@ -87,10 +87,18 @@ pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Ve
     let seed_i = y as usize * wu + x as usize;
     let seed = px(seed_i);
     let limit = i32::from(tolerance_margin(s.tolerance));
+    // opacity and the straight colour each within the margin of the pressed pixel's; about as
+    // clear as a clear pressed pixel counts whatever its colour
+    let straight = |p: [u8; 4]| -> [i32; 4] {
+        let a = i32::from(p[3]);
+        let c = |v: u8| if a == 0 { 0 } else { ((i32::from(v) * 255 + a / 2) / a).min(255) };
+        [c(p[0]), c(p[1]), c(p[2]), a]
+    };
+    let seed_s = straight(seed);
     let similar: Vec<bool> = (0..wu * hu)
         .map(|i| {
-            let p = px(i);
-            p.iter().zip(seed).all(|(a, b)| (i32::from(*a) - i32::from(b)).abs() <= limit)
+            let p = straight(px(i));
+            (seed_s[3] <= limit && p[3] <= limit) || p.iter().zip(seed_s).all(|(a, b)| (a - b).abs() <= limit)
         })
         .collect();
     let mut area: Vec<bool> = if s.connected {
@@ -549,6 +557,17 @@ mod tests {
         }
         let c = region(&line, 0, 0, &FillSettings { tolerance: 100.0, ..settings() }).unwrap();
         assert_eq!(filled(&c), 2);
+        // measured: from opaque black at 60 % no pixel of a white halo counts, at any opacity
+        let mut halo = Raster::new(6, 1);
+        halo.set_pixel(0, 0, [0, 0, 0, 255]);
+        for (x, a) in [(1u32, 128u8), (2, 153), (3, 102), (4, 230), (5, 26)] {
+            halo.set_pixel(x, 0, [a, a, a, a]);
+        }
+        let c = region(&halo, 0, 0, &FillSettings { tolerance: 60.0, ..settings() }).unwrap();
+        assert_eq!(filled(&c), 1);
+        // a half-clear black is as dark: its opacity within the margin, it counts
+        halo.set_pixel(1, 0, [0, 0, 0, 128]);
+        assert_eq!(filled(&region(&halo, 0, 0, &FillSettings { tolerance: 60.0, ..settings() }).unwrap()), 2);
         // not joined: two separate dots of a colour both fill
         let mut dots = Raster::new(5, 1);
         dots.set_pixel(0, 0, [0, 0, 0, 255]);
