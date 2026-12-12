@@ -281,6 +281,7 @@ jobs:
           cp target/release/craftstudiopaint "$app/Contents/MacOS/craftstudiopaint"
           strip -x "$app/Contents/MacOS/craftstudiopaint"
           cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md assets/fonts/Inter-OFL.txt "$app/Contents/Resources/"
+          cp assets/icons/app/craftstudiopaint.icns "$app/Contents/Resources/"
           cat >"$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -290,6 +291,7 @@ jobs:
             <key>CFBundleDisplayName</key><string>Craft Studio Paint</string>
             <key>CFBundleIdentifier</key><string>io.github.artcraftandroid.craftstudiopaint</string>
             <key>CFBundleExecutable</key><string>craftstudiopaint</string>
+            <key>CFBundleIconFile</key><string>craftstudiopaint</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${version%%-*}</string>
             <key>CFBundleVersion</key><string>${version%%-*}</string>

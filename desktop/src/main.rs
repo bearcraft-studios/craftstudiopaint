@@ -91,7 +91,7 @@ impl ApplicationHandler for App {
         let own_title = cfg!(windows);
         let attributes = Window::default_attributes()
             .with_title(APP_NAME)
-            .with_window_icon(blank_icon())
+            .with_window_icon(app_icon())
             .with_decorations(!own_title)
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(LogicalSize::new(640.0, 480.0))
@@ -310,9 +310,51 @@ fn settings_folder() -> std::path::PathBuf {
     base.unwrap_or_else(|| PathBuf::from(".")).join(name).join("settings")
 }
 
-/// The window's icon for now: a plain black square, until the app has its own.
-fn blank_icon() -> Option<winit::window::Icon> {
-    const SIDE: u32 = 32;
-    let pixels = [0u8, 0, 0, 255].repeat((SIDE * SIDE) as usize);
-    winit::window::Icon::from_rgba(pixels, SIDE, SIDE).ok()
+/// The app's icon, a rainbow bear on black, drawn from `assets/icons/app/craftstudiopaint.svg`.
+const ICON_PNG: &[u8] = include_bytes!("../../assets/icons/app/craftstudiopaint-128.png");
+
+/// The icon's pixels: its width, height and RGBA bytes.
+fn icon_rgba() -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    pixels.truncate(info.buffer_size());
+    Some((info.width, info.height, pixels))
+}
+
+/// The window's and the task bar's icon.
+fn app_icon() -> Option<winit::window::Icon> {
+    let (width, height, pixels) = icon_rgba()?;
+    winit::window::Icon::from_rgba(pixels, width, height).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_icon_is_the_bear_on_black() {
+        let (width, height, pixels) = icon_rgba().expect("the icon decodes");
+        assert_eq!((width, height), (128, 128));
+        assert_eq!(pixels.len(), 128 * 128 * 4);
+        let at = |x: usize, y: usize| &pixels[(y * 128 + x) * 4..][..4];
+        // black and opaque in the corners and the middle of the face
+        for (x, y) in [(0, 0), (127, 0), (0, 127), (127, 127), (64, 40)] {
+            assert_eq!(at(x, y), [0, 0, 0, 255], "at {x},{y}");
+        }
+        // the line is bright and coloured: a quarter of the pixels or so
+        let coloured = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap() > 60)
+            .count();
+        assert!((2_000..8_000).contains(&coloured), "{coloured} coloured pixels");
+        assert!(app_icon().is_some());
+    }
 }

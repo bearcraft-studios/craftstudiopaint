@@ -1,11 +1,14 @@
 //! The desktop app's version is the Android app's (craftstudiopaint.version in android/gradle.properties,
 //! the one number a release is tagged with), given to the code as CRAFTSTUDIOPAINT_VERSION. The Windows
-//! .exe carries it with the app's name, for Explorer, the task bar and shortcuts.
+//! .exe carries it with the app's name and icon, for Explorer, the task bar and shortcuts.
 
 const PROPERTIES: &str = "../android/gradle.properties";
+/// The app's icon at 16 to 256 pixels, drawn from `assets/icons/app/craftstudiopaint.svg`.
+const ICON: &str = "../assets/icons/app/craftstudiopaint.ico";
 
 fn main() {
     println!("cargo:rerun-if-changed={PROPERTIES}");
+    println!("cargo:rerun-if-changed={ICON}");
     let version = std::fs::read_to_string(PROPERTIES)
         .ok()
         .and_then(|text| {
@@ -26,6 +29,7 @@ fn main() {
             .fold(0u64, |packed, part| (packed << 16) | part.parse::<u64>().unwrap_or(0).min(0xFFFF));
         let mut resource = winresource::WindowsResource::new();
         resource
+            .set_icon(ICON)
             .set("ProductName", "Craft Studio Paint")
             .set("FileDescription", "Craft Studio Paint")
             .set("ProductVersion", &version)
