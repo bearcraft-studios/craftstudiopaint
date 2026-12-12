@@ -1,0 +1,295 @@
+//! Distortions: each pixel of the area takes the pixel at a place worked out from its own.
+//!
+//! The area is the selection's box (the whole picture with none). Places are measured from the
+//! area's middle in steps where 32768 is the area's edge (each side of the middle on its own for
+//! the filters with a centre), and the pixel nearest the place found is copied as it is.
+//!
+//! - **Pinch**: drawn in towards the middle (or pushed out for a negative strength): a point at
+//!   t of the way to the edge reads t^(1 / (1 + s)) of the way (t^(1 - s) for s below 0).
+//! - **Twirl**: turned about the middle by the twist × ((1 - t))^tension degrees.
+//! - **Ripple**: turned to and fro by a sine of the distance, the turn fading out to the edge.
+//! - **ZigZag**: shifted along a direction by a sine of the place across it.
+//! - **Polar coordinates**: rows to rings (or back), or a sphere-like fold.
+
+/// A distortion with its settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Distortion {
+    /// Strength -100..100.
+    Pinch { strength: f32 },
+    /// Twist in degrees (-900..900, clockwise on the screen) and the tension (0.1..4).
+    Twirl { twist: f32, tension: f32 },
+    /// The swing in degrees (0..180) and the waves across the radius (0.1..30).
+    Ripple { rotation: f32, waves: f32 },
+    /// The waves' direction in degrees (0..180), height in % (0..200) and count (1..20).
+    ZigZag { angle: f32, height: f32, waves: f32 },
+    /// 0 rows to rings, 1 rings to rows, 2 folded as a sphere.
+    Polar { method: usize },
+}
+
+/// Where a pixel of the result comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// As it was.
+    Keep,
+    /// Clear.
+    Clear,
+    /// The pixel at this place.
+    At(i32, i32),
+}
+
+const EDGE: f64 = 32768.0;
+
+/// One axis of the area: from `lo` to `hi` (the last pixel `hi - 1`), the middle at `mid`.
+#[derive(Clone, Copy, Debug)]
+struct Axis {
+    lo: f64,
+    hi: f64,
+    mid: f64,
+    /// Each side of the middle on its own (the filters with a centre), else one scale both ways.
+    sides: bool,
+}
+
+impl Axis {
+    fn new(lo: i32, hi: i32, sides: bool) -> Axis {
+        let (lo, hi) = (f64::from(lo), f64::from(hi));
+        Axis { lo, hi, mid: (lo + hi) / 2.0, sides }
+    }
+
+    /// The pixel `x` in steps from the middle.
+    fn to_steps(self, x: f64) -> f64 {
+        if !self.sides {
+            let half = ((self.hi - self.lo) / 2.0).max(1e-9);
+            return ((x - self.mid) / half * EDGE).trunc().clamp(-EDGE, EDGE - 1.0);
+        }
+        if x > self.mid {
+            ((x - self.mid) / (self.hi - self.mid).max(1e-9) * EDGE).trunc().clamp(0.0, EDGE - 1.0)
+        } else {
+            ((x - self.mid) / (self.mid - self.lo + 1.0) * EDGE).trunc().clamp(-EDGE, 0.0)
+        }
+    }
+
+    /// The pixel nearest `k` steps from the middle.
+    fn to_pixel(self, k: f64) -> i32 {
+        let x = if !self.sides {
+            (self.mid + k * (self.hi - self.lo) / 2.0 / EDGE).clamp(self.lo, self.hi - 1.0)
+        } else if k > 0.0 {
+            (self.mid + k * (self.hi - self.mid) / EDGE).clamp(self.mid, self.hi - 1.0)
+        } else {
+            (self.mid + k * (self.mid - self.lo + 1.0) / EDGE).clamp(self.lo, self.mid)
+        };
+        (x + 0.5).floor() as i32
+    }
+}
+
+/// The sine of `k` 65536ths of a turn, in 65536ths, rounded.
+fn sine(k: f64) -> f64 {
+    let k = k.rem_euclid(65536.0).trunc();
+    (65536.0 * (k * 6.283184 / 65536.0).sin() + 0.5).floor()
+}
+
+/// How far a point `i` steps from the middle is read from, in 16384ths of `i`, capped so the
+/// place stays in reach.
+fn capped(i: f64, scale: f64) -> f64 {
+    let t = (16384.0 * scale).trunc();
+    if t * i >= 536_870_912.0 { (536_854_528.0 / i).trunc() } else { t }
+}
+
+impl Distortion {
+    /// The menu item's and undo step's name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Distortion::Pinch { .. } => "Pinch",
+            Distortion::Twirl { .. } => "Twirl",
+            Distortion::Ripple { .. } => "Ripple",
+            Distortion::ZigZag { .. } => "ZigZag",
+            Distortion::Polar { .. } => "Polar coordinates",
+        }
+    }
+
+    /// Where the pixel (`x`, `y`) of the area from (`x0`, `y0`) to (`x1`, `y1`) (the far edges
+    /// outside) comes from.
+    pub fn source(&self, x: i32, y: i32, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> Source {
+        let sides = matches!(self, Distortion::Pinch { .. } | Distortion::Twirl { .. } | Distortion::Ripple { .. });
+        let (ax, ay) = (Axis::new(x0, x1, sides), Axis::new(y0, y1, sides));
+        let (u, v) = (ax.to_steps(f64::from(x)), ay.to_steps(f64::from(y)));
+        let d = u.hypot(v);
+        let i = d.trunc();
+        let back = |kx: f64, ky: f64| Source::At(ax.to_pixel(kx), ay.to_pixel(ky));
+        let reach = |k: f64| (-EDGE..EDGE).contains(&k);
+        match *self {
+            Distortion::Pinch { strength } => {
+                let s = f64::from(strength.clamp(-100.0, 100.0)) / 100.0;
+                let e = if s >= 0.0 { 1.0 / (1.0 + s) } else { 1.0 - s };
+                let scale = if i <= 0.0 || i >= EDGE {
+                    1.0
+                } else {
+                    let t = i / EDGE;
+                    t.powf(e) / t
+                };
+                let k = if i >= EDGE { 16384.0 } else { capped(i, scale) };
+                let pull = |c: f64| (k * c / 16384.0).trunc().clamp(-EDGE, EDGE);
+                back(pull(u), pull(v))
+            }
+            Distortion::Twirl { twist, tension } => {
+                let p = if i < EDGE { ((EDGE - i) / 32767.0).powf(f64::from(tension.clamp(0.1, 4.0))) } else { 0.0 };
+                let turn = (f64::from(twist.clamp(-900.0, 900.0)) * p / 360.0 * 65536.0).trunc();
+                let (c, s) = ((sine(turn + 16384.0) / 4.0).floor(), (sine(turn) / 4.0).floor());
+                let (kx, ky) = (((u * c + v * s) / 16384.0).trunc(), ((-u * s + v * c) / 16384.0).trunc());
+                if reach(kx) && reach(ky) { back(kx, ky) } else { Source::At(x, y) }
+            }
+            Distortion::Ripple { rotation, waves } => {
+                if i >= EDGE {
+                    return Source::Keep;
+                }
+                let phase = ((i * f64::from(waves.clamp(0.1, 30.0)) / EDGE).fract() * 65536.0).trunc();
+                let a = (-(std::f64::consts::PI * i / EDGE).sin() * f64::from(rotation.clamp(0.0, 180.0)) / 360.0
+                    * sine(phase))
+                .trunc();
+                let (c, s) = ((a / 65536.0 * std::f64::consts::TAU).cos(), (a / 65536.0 * std::f64::consts::TAU).sin());
+                back((u * c - v * s).trunc(), (u * s + v * c).trunc())
+            }
+            Distortion::ZigZag { angle, height, waves } => {
+                let th = f64::from(angle.clamp(0.0, 180.0)).to_radians();
+                let (c, s) = (th.cos(), th.sin());
+                let p = (v * c - u * s).trunc();
+                let phase = (((p + 65536.0) * f64::from(waves.clamp(1.0, 20.0)) / 65535.0).fract() * 65536.0).trunc();
+                let q = (u * c + v * s + f64::from(height.clamp(0.0, 200.0)) / 100.0 * sine(phase)).trunc();
+                let (kx, ky) = ((q * c - p * s).trunc(), (p * c + q * s).trunc());
+                if reach(kx) && reach(ky) { back(kx, ky) } else { Source::Clear }
+            }
+            Distortion::Polar { method } => {
+                let a = (v.atan2(u) / std::f64::consts::TAU * 65536.0).trunc().rem_euclid(65536.0);
+                let r2 = (2.0 * d).trunc();
+                match method {
+                    0 => back((-a - 16384.0).rem_euclid(65536.0) - EDGE, r2.min(65535.0) - EDGE),
+                    1 => {
+                        let r = v + EDGE;
+                        let kx = ((sine(EDGE - u) / 2.0).floor() * r / 65536.0).trunc();
+                        let ky = ((sine(16384.0 - u) / 2.0).floor() * r / 65536.0).trunc();
+                        back(kx, ky)
+                    }
+                    _ if r2 >= 65536.0 => Source::Clear,
+                    _ => {
+                        let rho = 65535.0 - r2;
+                        let kx = ((sine(a + 16384.0) / 2.0).floor() * rho / 65536.0).trunc();
+                        let ky = ((sine(a) / 2.0).floor() * rho / 65536.0).trunc();
+                        back(kx, ky)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The premultiplied picture `px` (`w` × `h`) distorted over the area.
+    pub(crate) fn apply(&self, px: &[u8], w: usize, h: usize, area: (i32, i32, i32, i32)) -> Vec<u8> {
+        let mut out = px.to_vec();
+        let (x0, y0, x1, y1) = area;
+        for y in y0.max(0)..y1.min(h as i32) {
+            for x in x0.max(0)..x1.min(w as i32) {
+                let from = match self.source(x, y, area) {
+                    Source::Keep => continue,
+                    Source::Clear => [0; 4],
+                    Source::At(sx, sy) if (0..w as i32).contains(&sx) && (0..h as i32).contains(&sy) => {
+                        let i = (sy as usize * w + sx as usize) * 4;
+                        px.get(i..i + 4).and_then(|p| <[u8; 4]>::try_from(p).ok()).unwrap_or([0; 4])
+                    }
+                    Source::At(..) => [0; 4],
+                };
+                let i = (y as usize * w + x as usize) * 4;
+                if let Some(p) = out.get_mut(i..i + 4) {
+                    p.copy_from_slice(&from);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AREA: (i32, i32, i32, i32) = (0, 0, 64, 64);
+
+    #[test]
+    fn the_steps_reach_the_areas_edges() {
+        let a = Axis::new(0, 64, true);
+        assert_eq!(
+            (a.to_steps(32.0), a.to_steps(48.0), a.to_steps(63.0), a.to_steps(0.0)),
+            (0.0, 16384.0, 31744.0, -31775.0)
+        );
+        assert_eq!((a.to_pixel(16384.0), a.to_pixel(-32768.0), a.to_pixel(32767.0)), (48, 0, 63));
+        let b = Axis::new(0, 64, false);
+        assert_eq!((b.to_steps(16.0), b.to_pixel(-16384.0)), (-16384.0, 16));
+        assert_eq!((sine(16384.0), sine(0.0), sine(32768.0)), (65536.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn pinch_reads_further_out_by_a_power_of_the_distance() {
+        // 100: t^(1/2), so a quarter of the way out reads half of the way (and nothing at 0)
+        let p = Distortion::Pinch { strength: 100.0 };
+        assert_eq!(p.source(40, 32, AREA), Source::At(48, 32));
+        assert_eq!(p.source(32, 24, AREA), Source::At(32, 16));
+        assert_eq!(Distortion::Pinch { strength: 0.0 }.source(40, 37, AREA), Source::At(40, 37));
+        // -100: t², a half of the way reads a quarter
+        assert_eq!(Distortion::Pinch { strength: -100.0 }.source(48, 32, AREA), Source::At(40, 32));
+        // the middle and the corners stay
+        assert_eq!(p.source(32, 32, AREA), Source::At(32, 32));
+        assert_eq!(p.source(0, 0, AREA), Source::At(0, 0));
+    }
+
+    #[test]
+    fn twirl_turns_the_middle_most_and_the_edge_not_at_all() {
+        let t = Distortion::Twirl { twist: 90.0, tension: 2.0 };
+        // next to the middle nearly the whole 90°: the pixel right of it reads the one above
+        assert_eq!(t.source(33, 32, AREA), Source::At(32, 31));
+        // past the edge's circle nothing turns
+        assert_eq!(t.source(2, 2, AREA), Source::At(2, 2));
+        assert_eq!(Distortion::Twirl { twist: 0.0, tension: 2.0 }.source(40, 20, AREA), Source::At(40, 20));
+    }
+
+    #[test]
+    fn ripple_and_zigzag_leave_a_flat_wave_alone() {
+        assert_eq!(Distortion::Ripple { rotation: 0.0, waves: 5.0 }.source(40, 20, AREA), Source::At(40, 20));
+        assert_eq!(Distortion::Ripple { rotation: 90.0, waves: 5.0 }.source(1, 1, AREA), Source::Keep);
+        assert_eq!(Distortion::ZigZag { angle: 0.0, height: 0.0, waves: 5.0 }.source(40, 20, AREA), Source::At(40, 20));
+        // a quarter wave down (one wave): shifted right by the height, 10 % of the half width
+        let z = Distortion::ZigZag { angle: 0.0, height: 10.0, waves: 1.0 };
+        assert_eq!(z.source(32, 48, AREA), Source::At(38, 48));
+        assert_eq!(Distortion::ZigZag { angle: 0.0, height: 200.0, waves: 1.0 }.source(60, 16, AREA), Source::Clear);
+    }
+
+    #[test]
+    fn a_distortion_stays_in_the_selections_box() {
+        use crate::filters::Filter;
+        use crate::raster::Raster;
+        use crate::selection::Selection;
+        let mut r = Raster::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                r.set_pixel(x, y, [(x * 4) as u8, (y * 4) as u8, 0, 255]);
+            }
+        }
+        // a 32 × 32 box from (16, 16): its corners clear (the sphere's fold), the rest as it was
+        let sel =
+            Selection::rectangle(64, 64, crate::geom::Vec2::new(16.0, 16.0), crate::geom::Vec2::new(48.0, 48.0), false);
+        let out = Filter::Distort(Distortion::Polar { method: 2 }).apply(&r, Some(&sel));
+        assert_eq!(
+            (out.pixel(16, 16), out.pixel(15, 15), out.pixel(50, 30)),
+            ([0; 4], r.pixel(15, 15), r.pixel(50, 30))
+        );
+        assert_eq!(Filter::Distort(Distortion::Pinch { strength: 0.0 }).apply(&r, None).pixel(20, 41), r.pixel(20, 41));
+        assert_eq!(Filter::Distort(Distortion::Twirl { twist: 90.0, tension: 2.0 }).name(), "Twirl");
+    }
+
+    #[test]
+    fn polar_coordinates_turn_rows_into_rings() {
+        let rings = Distortion::Polar { method: 0 };
+        // straight up from the middle reads the left column's top half
+        assert_eq!(rings.source(32, 16, AREA), Source::At(0, 32));
+        // straight right reads a quarter across
+        assert_eq!(rings.source(48, 32, AREA), Source::At(48, 32));
+        assert_eq!(Distortion::Polar { method: 2 }.source(0, 0, AREA), Source::Clear);
+        assert_eq!(Distortion::Polar { method: 2 }.source(32, 32, AREA), Source::At(63, 32));
+    }
+}

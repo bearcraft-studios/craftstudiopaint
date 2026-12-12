@@ -819,7 +819,17 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 "Correction(L)",
                 vec![item("Adjust line width...", "", Action::Adjust(AdjustKind::LineWidth), adjustable)],
             ),
-            off_sub("Distort"),
+            // measured: the Distort group's names in this order (its other five not built, left out)
+            sub(
+                "Distort",
+                vec![
+                    item("Pinch...", "", Action::Adjust(AdjustKind::Pinch), adjustable),
+                    item("Polar coordinates...", "", Action::Adjust(AdjustKind::Polar), adjustable),
+                    item("Ripple(Z)...", "", Action::Adjust(AdjustKind::Ripple), adjustable),
+                    item("Twirl(S)...", "", Action::Adjust(AdjustKind::Twirl), adjustable),
+                    item("ZigZag(W)...", "", Action::Adjust(AdjustKind::ZigZag), adjustable),
+                ],
+            ),
             // measured: Mosaic... in the Effect group (its other filters not built, left out)
             sub("Effect", vec![item("Mosaic...", "", Action::Adjust(AdjustKind::Mosaic), adjustable)]),
             // measured: the Render group's one filter
@@ -1017,6 +1027,12 @@ mod tests {
         let effect = filter.iter().find(|i| i.label == "Effect").expect("effect");
         assert!(effect.enabled && effect.sub.iter().all(|i| i.enabled));
         assert_eq!(effect.sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Mosaic..."]);
+        let distort = filter.iter().find(|i| i.label == "Distort").expect("distort");
+        assert!(distort.enabled && distort.sub.iter().all(|i| i.enabled));
+        assert_eq!(
+            distort.sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+            ["Pinch...", "Polar coordinates...", "Ripple(Z)...", "Twirl(S)...", "ZigZag(W)..."]
+        );
         let render = filter.iter().find(|i| i.label == "Render").expect("render");
         assert!(render.enabled && render.sub.iter().all(|i| i.enabled));
         assert_eq!(render.sub.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Perlin noise..."]);

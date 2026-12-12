@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::colour::Rgba;
-use craftstudiopaint_engine::filters::{Direction, Filter};
+use craftstudiopaint_engine::filters::{Direction, Distortion, Filter};
 use craftstudiopaint_engine::gradmap::{self, GradientMap};
 use craftstudiopaint_engine::optools::{GradientNode, GradientTool, NodeColour};
 
@@ -45,6 +45,11 @@ pub enum AdjustKind {
     ColorMatch,
     Mosaic,
     PerlinNoise,
+    Pinch,
+    Twirl,
+    Ripple,
+    ZigZag,
+    Polar,
 }
 
 impl AdjustKind {
@@ -84,6 +89,11 @@ impl AdjustKind {
             AdjustKind::ColorMatch => "Color Match",
             AdjustKind::Mosaic => "Mosaic",
             AdjustKind::PerlinNoise => "Perlin noise",
+            AdjustKind::Pinch => "Pinch",
+            AdjustKind::Twirl => "Twirl",
+            AdjustKind::Ripple => "Ripple",
+            AdjustKind::ZigZag => "ZigZag",
+            AdjustKind::Polar => "Polar coordinates",
         }
     }
 
@@ -111,6 +121,10 @@ impl AdjustKind {
             AdjustKind::Mosaic => px(906.0, 159.0),
             // ours (not measured): five more rows of 80 px under the first
             AdjustKind::PerlinNoise => px(906.0, 559.0),
+            // ours (not measured): a row of 80 px for each number past the first
+            AdjustKind::Pinch | AdjustKind::Polar => px(906.0, 159.0),
+            AdjustKind::Twirl | AdjustKind::Ripple => px(906.0, 239.0),
+            AdjustKind::ZigZag => px(906.0, 319.0),
             _ => px(456.0, 159.0),
         }
     }
@@ -170,6 +184,12 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         num("Offset X:", -1000.0, 1000.0, 0.0, 0),
         num("Offset Y:", -1000.0, 1000.0, 0.0, 0),
     ];
+    // the distortions' ranges and values at first as the filters set them up (labels ours)
+    const PINCH: [Number; 1] = [num("Strength:", -100.0, 100.0, 50.0, 2)];
+    const TWIRL: [Number; 2] = [num("Twist:", -900.0, 900.0, 90.0, 2), num("Tension:", 0.1, 4.0, 2.0, 2)];
+    const RIPPLE: [Number; 2] = [num("Rotation:", 0.0, 180.0, 5.0, 2), num("Waves:", 0.1, 30.0, 5.0, 2)];
+    const ZIGZAG: [Number; 3] =
+        [num("Angle:", 0.0, 180.0, 0.0, 2), num("Wave height:", 0.0, 200.0, 10.0, 2), num("Waves:", 1.0, 20.0, 5.0, 2)];
     match kind {
         AdjustKind::ColorMatch => &MATCH,
         AdjustKind::GradientMap => &MAP,
@@ -184,6 +204,10 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         AdjustKind::UnsharpMask => &UNSHARP,
         AdjustKind::Mosaic => &MOSAIC,
         AdjustKind::PerlinNoise => &PERLIN,
+        AdjustKind::Pinch => &PINCH,
+        AdjustKind::Twirl => &TWIRL,
+        AdjustKind::Ripple => &RIPPLE,
+        AdjustKind::ZigZag => &ZIGZAG,
         _ => &[],
     }
 }
@@ -193,9 +217,12 @@ fn options(kind: AdjustKind) -> &'static [(&'static str, &'static [&'static str]
     const BLUR: [(&str, &[&str]); 2] =
         [("Direction:", &["Both directions", "Forward", "Backward"]), ("Mode(H):", &["Box", "Smooth"])];
     const WIDTH: [(&str, &[&str]); 1] = [("Process:", &["Thicken", "Narrow"])];
+    // three methods (the captions ours)
+    const POLAR: [(&str, &[&str]); 1] = [("Method:", &["Rectangular to polar", "Polar to rectangular", "Spherize"])];
     match kind {
         AdjustKind::Motion | AdjustKind::Radial => &BLUR,
         AdjustKind::LineWidth => &WIDTH,
+        AdjustKind::Polar => &POLAR,
         _ => &[],
     }
 }
@@ -730,6 +757,13 @@ impl AdjustDialog {
                 repeat: v(3),
                 offset: (v(4), v(5)),
             }),
+            AdjustKind::Pinch => Change::Filter(Filter::Distort(Distortion::Pinch { strength: v(0) })),
+            AdjustKind::Twirl => Change::Filter(Filter::Distort(Distortion::Twirl { twist: v(0), tension: v(1) })),
+            AdjustKind::Ripple => Change::Filter(Filter::Distort(Distortion::Ripple { rotation: v(0), waves: v(1) })),
+            AdjustKind::ZigZag => {
+                Change::Filter(Filter::Distort(Distortion::ZigZag { angle: v(0), height: v(1), waves: v(2) }))
+            }
+            AdjustKind::Polar => Change::Filter(Filter::Distort(Distortion::Polar { method: self.options[0] })),
         }
     }
 
@@ -1017,9 +1051,10 @@ impl AdjustDialog {
                     slider(out, track, t, i as u8, th);
                     y += 53.3;
                 }
-                if matches!(self.kind, AdjustKind::Motion | AdjustKind::Radial) {
-                    // Direction and Mode under the numbers, the list from the label's end (measured)
-                    for k in 0..2 {
+                if self.kind != AdjustKind::LineWidth {
+                    // Direction and Mode under the numbers, the list from the label's end (measured;
+                    // the distortions' lists alike, ours)
+                    for k in 0..options(self.kind).len() {
                         list_row(out, k, y - 2.7, 50.0);
                         y += 29.3;
                     }
@@ -1447,6 +1482,29 @@ mod tests {
         clouds.set(5, -250.0);
         assert_eq!(clouds.change(), perlin(8.0, -250.0));
         assert_eq!(AdjustKind::PerlinNoise.size(), (906.0 / 1.5, 559.0 / 1.5));
+        // the distortions: their ranges and first values as the filters set them up
+        let spans = |k: AdjustKind| numbers(k).iter().map(|n| (n.min, n.max, n.start)).collect::<Vec<_>>();
+        assert_eq!(spans(AdjustKind::Pinch), [(-100.0, 100.0, 50.0)]);
+        assert_eq!(spans(AdjustKind::Twirl), [(-900.0, 900.0, 90.0), (0.1, 4.0, 2.0)]);
+        assert_eq!(spans(AdjustKind::Ripple), [(0.0, 180.0, 5.0), (0.1, 30.0, 5.0)]);
+        assert_eq!(spans(AdjustKind::ZigZag), [(0.0, 180.0, 0.0), (0.0, 200.0, 10.0), (1.0, 20.0, 5.0)]);
+        assert!(spans(AdjustKind::Polar).is_empty());
+        let mut pinch = AdjustDialog::new(AdjustKind::Pinch, (0.0, 0.0), None);
+        assert_eq!((pinch.field(0), AdjustKind::Pinch.has_dialog()), ("50.00".to_owned(), true));
+        pinch.set(0, -500.0);
+        assert_eq!(pinch.change(), Change::Filter(Filter::Distort(Distortion::Pinch { strength: -100.0 })));
+        let mut twirl = AdjustDialog::new(AdjustKind::Twirl, (0.0, 0.0), None);
+        twirl.set(1, 0.0);
+        assert_eq!(twirl.change(), Change::Filter(Filter::Distort(Distortion::Twirl { twist: 90.0, tension: 0.1 })));
+        let mut polar = AdjustDialog::new(AdjustKind::Polar, (0.0, 0.0), None);
+        assert_eq!(polar.choices(ChoiceId::AdjustList(0)).0.len(), 3);
+        assert_eq!(polar.change(), Change::Filter(Filter::Distort(Distortion::Polar { method: 0 })));
+        polar.choose(ChoiceId::AdjustList(0), 2);
+        assert_eq!(polar.change(), Change::Filter(Filter::Distort(Distortion::Polar { method: 2 })));
+        assert_eq!(
+            [AdjustKind::Ripple, AdjustKind::ZigZag].map(|k| (k.title(), k.size().1 * 1.5)),
+            [("Ripple", 239.0), ("ZigZag", 319.0)]
+        );
         let p = AdjustDialog::new(AdjustKind::Posterize, (0.0, 0.0), None);
         assert_eq!(p.field(0), "8");
         let mut b = AdjustDialog::new(AdjustKind::Binarize, (0.0, 0.0), None);

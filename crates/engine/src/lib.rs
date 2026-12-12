@@ -12,6 +12,7 @@ pub mod comic;
 pub mod compose;
 pub mod curve;
 pub mod defaults;
+pub mod distort;
 pub mod document;
 pub mod dynamics;
 pub mod fills;

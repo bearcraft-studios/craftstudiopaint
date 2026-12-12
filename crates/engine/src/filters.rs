@@ -18,10 +18,12 @@
 //! - **Mosaic**: blocks the whole part of the size across, each the plain mean of its pixels'
 //!   colours (a clear pixel counting as white) and opacities, rounded down.
 //! - **Perlin noise**: octaves of gradient noise, their sum divided by the sum of their gains.
+//! - **Distortions** (`crate::distort`): each pixel of the selection's box copied from another.
 //!
 //! Filters work on premultiplied pixels; inside a selection the change goes only as far as each
 //! pixel is selected. Off the picture's edges the edge pixels repeat.
 
+pub use crate::distort::Distortion;
 use crate::raster::Raster;
 use crate::selection::Selection;
 
@@ -78,6 +80,8 @@ pub enum Filter {
     Mosaic {
         size: f32,
     },
+    /// Pinch, Twirl, Ripple, ZigZag and Polar coordinates over the selection's box.
+    Distort(Distortion),
     /// Opaque grey clouds over the whole layer, whatever was on it: `repeat` layers of gradient
     /// noise (1..8), the first with cells `scale` pixels across (1..500), each next one half as
     /// wide and `attenuation` (0..1) as strong, their sum over the sum of their strengths,
@@ -106,6 +110,7 @@ impl Filter {
             Filter::LineWidth { .. } => "Adjust line width",
             Filter::Mosaic { .. } => "Mosaic",
             Filter::Perlin { .. } => "Perlin noise",
+            Filter::Distort(d) => d.name(),
         }
     }
 
@@ -143,6 +148,10 @@ impl Filter {
                 img.line_width(*thicken, line_width_steps(*scale), *at_least_one)
             }
             Filter::Mosaic { size } => img.mosaic(size.clamp(0.2, 280.0).floor() as usize),
+            Filter::Distort(d) => {
+                let b = selection.map(Selection::bounds).filter(|b| b.x1 > b.x0 && b.y1 > b.y0);
+                d.apply(&img.px, w, h, b.map_or((0, 0, w as i32, h as i32), |b| (b.x0, b.y0, b.x1, b.y1)))
+            }
             Filter::Perlin { scale, amplitude, attenuation, repeat, offset } => img.perlin(
                 scale.clamp(1.0, 500.0),
                 amplitude.clamp(0.0, 2.0),
