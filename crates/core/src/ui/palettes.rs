@@ -3490,8 +3490,9 @@ fn layer_list(
                 // 2 px outside it (the tablet's: a 3 px rim, the frame 3 px wide 2 px outside it)
                 let pic = thumb.inset(cols.rim);
                 let id = images::THUMBNAIL + row.id;
-                // the tablet app's picture fills its box over 10 px squares (measured, 4 units)
-                let cell = if cols.tablet { TABLET_THUMB_CELL * ui.density } else { 0.0 };
+                // the tablet app's picture fills its box over 10 px squares (measured, 4 units); the
+                // desktop's is fitted in bands over 6 px squares (measured at 150 %, 4 units)
+                let cell = if cols.tablet { TABLET_THUMB_CELL * ui.density } else { -DESKTOP_THUMB_CELL * ui.density };
                 let v = ui.images.want(id, pic.w, pic.h, ui.density, e.revision(), cell);
                 out.rect(thumb, LAYER_THUMB_RIM);
                 out.image(pic, id, v);
@@ -4206,6 +4207,8 @@ fn on_device_pixels(v: f32) -> f32 {
 const TABLET_THUMB_IN: f32 = 18.0 / 2.5 - 4.0;
 /// The tablet app's thumbnail checker's squares (measured: 10 px, 2.5 px a unit).
 pub(crate) const TABLET_THUMB_CELL: f32 = 10.0 / 2.5;
+/// The desktop's thumbnail checker's squares (measured at 150 %: 6 px, under Smallest and Largest).
+pub(crate) const DESKTOP_THUMB_CELL: f32 = 6.0 / 1.5;
 /// The tablet app's text after the thumbnail's rim (measured: the ink 22 px after it; our face's
 /// first figure sits 0.7 px into its box).
 const TABLET_TEXT_AFTER: f32 = 21.3 / 2.5;

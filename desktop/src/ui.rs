@@ -98,6 +98,14 @@ pub fn editor(ui: &mut Ui, session: &Session, state: &mut UiState) {
     }
 }
 
+/// `r` with its edges on whole pixels, as the painter puts a filled rectangle's: a picture drawn in a
+/// rimmed box keeps its place in it (a thumbnail half a pixel off sat a pixel high in its rim); a half
+/// goes down and right, as the rectangle's did, whichever way the sums' last bit fell.
+fn on_pixels(r: Rect, ppp: f32) -> Rect {
+    let px = |v: f32| (v * ppp + 1e-3).round() / ppp;
+    Rect::from_min_max(pos2(px(r.min.x), px(r.min.y)), pos2(px(r.max.x), px(r.max.y)))
+}
+
 /// Paints the frame's shapes in order.
 fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
     let full = ui.max_rect();
@@ -168,7 +176,7 @@ fn paint(ui: &Ui, session: &Session, state: &mut UiState, frame: &UiFrame) {
                     }
                 }
                 if let Some((_, tex)) = state.images.get(id) {
-                    painter.image(tex.id(), r(*x, *y, *w, *h), whole, Color32::WHITE);
+                    painter.image(tex.id(), on_pixels(r(*x, *y, *w, *h), ppp), whole, Color32::WHITE);
                 }
             }
             Shape::Checker { x, y, w, h, cell, a, b } => {
@@ -780,5 +788,22 @@ mod tests {
         for (at, ink) in &d[1..4] {
             assert!(ink.left() >= at.left() - 1.0 && ink.right() <= at.right() + 1.0, "{at:?} {ink:?}");
         }
+    }
+
+    #[test]
+    fn pictures_sit_on_whole_pixels_as_filled_rectangles_do() {
+        // a thumbnail's rim from 578.5 px fills from 579 (rounded), so its picture 2 px in from 580.5 px
+        // must start at 581 as well, not cover row 580 (seen at 150 %: the picture a pixel high)
+        for ppp in [2.0, 1.5] {
+            let rim = Rect::from_min_size(pos2(10.0, 578.5 / ppp), vec2(26.0 / ppp, 26.0 / ppp));
+            let pic = on_pixels(rim.shrink(2.0 / ppp), ppp);
+            assert_eq!(((pic.min.y * ppp).round(), (pic.max.y * ppp).round()), (581.0, 603.0), "at {ppp}");
+            assert!(((pic.min.y * ppp) - 581.0).abs() < 1e-3, "at {ppp}: {pic:?}");
+        }
+        // a picture already on whole pixels stays where it is
+        let ppp = 1.5;
+        let whole = Rect::from_min_size(pos2(4.0 / ppp, 8.0 / ppp), vec2(22.0 / ppp, 22.0 / ppp));
+        let kept = on_pixels(whole, ppp);
+        assert!((kept.min - whole.min).length() < 1e-4 && (kept.max - whole.max).length() < 1e-4);
     }
 }

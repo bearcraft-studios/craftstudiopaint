@@ -592,28 +592,47 @@ fn navigator(e: &Editor, width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// The desktop thumbnail's bands beside a canvas of another shape than its box (measured `#606060`).
+const DESKTOP_THUMB_BAND: [f32; 4] = [0x60 as f32 / 255.0, 0x60 as f32 / 255.0, 0x60 as f32 / 255.0, 1.0];
+
 /// A layer's thumbnail: its pixels fitted over a checker (a fill or gradient layer its colours).
 /// `cell` (pixels) is the tablet app's: its picture fills the box the canvas's shape gave (no clear
 /// edge where the box's whole pixels and the canvas's ratio differ), over a checker of `cell` px
 /// squares that start a fifth of a square before the picture's corner (measured, 2.5 px a unit:
-/// 10 px squares, the first whole ones 8 px in, in 60 x 44 and 36 x 60 pictures alike).
+/// 10 px squares, the first whole ones 8 px in, in 60 x 44 and 36 x 60 pictures alike). A negative
+/// `cell` is the desktop's: the canvas fitted in whole-pixel `#606060` bands, over squares of `-cell`
+/// px that start a sixth of a square before the box's corner (measured at 150 %: 6 px squares, the
+/// first whole ones 5 px in, under Smallest and Largest alike; a 4:3 canvas in Smallest's 22 px box
+/// 18 px tall between 2 px bands, a 3:2 one 16 px between 3 px bands); none (0) a checker six
+/// squares across.
 fn thumbnail(layer: &Layer, width: u32, height: u32, cell: f32) -> Vec<u8> {
     let (cw, ch) = (layer.pixels.width(), layer.pixels.height());
-    let tablet = cell > 0.0;
+    let (tablet, desktop) = (cell > 0.0, cell < 0.0);
     let (sx, sy, ox, oy) = if tablet {
         (width as f32 / cw.max(1) as f32, height as f32 / ch.max(1) as f32, 0.0, 0.0)
+    } else if desktop {
+        let (_, ox, oy) = fit(cw, ch, width as f32, height as f32);
+        let (ox, oy) = (ox.max(0.0).floor(), oy.max(0.0).floor());
+        ((width as f32 - 2.0 * ox) / cw.max(1) as f32, (height as f32 - 2.0 * oy) / ch.max(1) as f32, ox, oy)
     } else {
         let (s, ox, oy) = fit(cw, ch, width as f32, height as f32);
         (s, s, ox, oy)
     };
-    let (cell, phase) = if tablet { (cell, cell / 5.0) } else { ((width as f32 / 6.0).max(2.0), 0.0) };
+    let (cell, phase) = if tablet {
+        (cell, cell / 5.0)
+    } else if desktop {
+        (-cell, -cell / 6.0)
+    } else {
+        ((width as f32 / 6.0).max(2.0), 0.0)
+    };
+    let band = if desktop { DESKTOP_THUMB_BAND } else { [0.0; 4] };
     let mut out = Vec::with_capacity((width * height * 4) as usize);
     for j in 0..height {
         for i in 0..width {
             let (x, y) = ((i as f32 + 0.5 - ox) / sx, (j as f32 + 0.5 - oy) / sy);
             let inside = x >= 0.0 && y >= 0.0 && x < cw as f32 && y < ch as f32;
             if !inside {
-                put(&mut out, [0.0; 4]);
+                put(&mut out, band);
                 continue;
             }
             let [r, g, b, a] = match layer.kind {
@@ -980,6 +999,35 @@ mod tests {
         assert_eq!(&n.rgba[mid..mid + 4], &[255, 255, 255, 255]);
         // an id nothing asked for gives nothing
         assert!(images.get(99, &e).is_none());
+    }
+
+    #[test]
+    fn the_desktops_clear_thumbnail_is_six_pixel_squares_in_whole_pixel_bands_as_measured() {
+        // measured at 150 % on the 1600 x 1200 startup canvas: Largest's 126 x 94 px picture fills its
+        // box over 6 px squares (white / #CCCCCC), the first whole ones 5 px in across and down
+        let e = Editor::new(Document::new(1600, 1200, 72));
+        let mut images = Images::default();
+        let id = THUMBNAIL + e.layer();
+        let cell = -super::super::palettes::DESKTOP_THUMB_CELL * 1.5;
+        images.want(id, 126.0 / 1.5, 94.0 / 1.5, 1.5, 1, cell);
+        let t = images.get(id, &e).expect("thumbnail");
+        assert_eq!((t.width, t.height), (126, 94));
+        let px = |t: &UiImage, x: u32, y: u32| t.rgba[((y * t.width + x) * 4) as usize];
+        let starts = |v: &[u8]| (1..v.len()).filter(|&k| v[k] != v[k - 1]).collect::<Vec<_>>();
+        let row: Vec<u8> = (0..126).map(|x| px(&t, x, 0)).collect();
+        let col: Vec<u8> = (0..94).map(|y| px(&t, 0, y)).collect();
+        assert_eq!(starts(&row), (0..21).map(|k| 5 + 6 * k).collect::<Vec<_>>(), "across: {row:?}");
+        assert_eq!(starts(&col), (0..15).map(|k| 5 + 6 * k).collect::<Vec<_>>(), "down: {col:?}");
+        // measured: (89, 230) of the capture, 1 px and 21 px into the picture, is #CCCCCC
+        assert_eq!((px(&t, 0, 0), px(&t, 0, 20), px(&t, 5, 20)), (255, 204, 255));
+        // Smallest's 22 px square: the 4:3 canvas 18 px tall between 2 px #606060 bands, the squares
+        // counted from the box's corner (measured: rows 219-221 #CCCCCC at x 98, 2 px under the band)
+        images.want(id, 22.0 / 1.5, 22.0 / 1.5, 1.5, 1, cell);
+        let t = images.get(id, &e).expect("thumbnail");
+        let col: Vec<u8> = (0..22).map(|y| px(&t, 9, y)).collect();
+        assert_eq!(&col[..3], &[96, 96, 204], "down: {col:?}");
+        assert_eq!(&col[19..], &[255, 96, 96], "down: {col:?}");
+        assert!(t.rgba.chunks(4).all(|p| p[3] == 255), "no clear pixel in the box");
     }
 
     #[test]
