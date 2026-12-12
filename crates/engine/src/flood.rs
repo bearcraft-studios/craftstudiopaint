@@ -276,15 +276,14 @@ fn flood(open: &[bool], w: usize, h: usize, seed: usize) -> Vec<bool> {
     out
 }
 
-/// How dark a premultiplied pixel shows (0 clear or white, 1 opaque black): its straight colour's
-/// [`crate::fills::LUMA`] brightness.
-fn darkness(p: [u8; 4]) -> f32 {
+/// A premultiplied pixel's straight colour's [`crate::fills::LUMA`] brightness, 0..1 (a clear pixel
+/// counts as the lightest).
+fn brightness(p: [u8; 4]) -> f32 {
     let a = f32::from(p[3]) / 255.0;
     if a <= 0.0 {
-        return 0.0;
+        return 1.0;
     }
-    let luma = crate::fills::luma(f32::from(p[0]), f32::from(p[1]), f32::from(p[2])) / 255.0 / a;
-    a * (1.0 - luma.clamp(0.0, 1.0))
+    (crate::fills::luma(f32::from(p[0]), f32::from(p[1]), f32::from(p[2])) / 255.0 / a).clamp(0.0, 1.0)
 }
 
 /// `area` grown (or shrunk) by `by` pixels.
@@ -301,26 +300,32 @@ fn scale(area: &[bool], bytes: &[u8], w: u32, h: u32, by: f32, mode: ScaleMode) 
             d.into_iter().map(|dist| dist <= by + 1e-3).collect()
         }
         ScaleMode::Darkest => {
-            let dark: Vec<f32> = (0..wu * hu)
-                .map(|i| {
-                    let k = i * 4;
-                    darkness([0, 1, 2, 3].map(|c| bytes.get(k + c).copied().unwrap_or(0)))
-                })
-                .collect();
+            let px = |i: usize| -> [u8; 4] {
+                let k = i * 4;
+                [0, 1, 2, 3].map(|c| bytes.get(k + c).copied().unwrap_or(0))
+            };
+            let light: Vec<f32> = (0..wu * hu).map(|i| brightness(px(i))).collect();
+            let alpha = |i: usize| bytes.get(i * 4 + 3).copied().unwrap_or(0);
+            let lum = |i: usize| light.get(i).copied().unwrap_or(1.0);
+            // a pixel beside the area joins it when at least as opaque and at least as dark as the
+            // area pixel; one just like it joins unless the pixel past it is lighter or clearer
+            let joins = |from: usize, to: usize, past: Option<usize>| -> bool {
+                if alpha(to) < alpha(from) || lum(to) > lum(from) + 1e-6 {
+                    return false;
+                }
+                if px(to) != px(from) {
+                    return true;
+                }
+                past.is_none_or(|q| alpha(q) >= alpha(to) && lum(q) <= lum(to) + 1e-6)
+            };
             let mut out = area.to_vec();
             let mut front: Vec<usize> = (0..wu * hu).filter(|i| area.get(*i).copied().unwrap_or(false)).collect();
             for _ in 0..by.round().max(1.0) as usize {
                 let mut next = Vec::new();
                 for &i in &front {
                     let (x, y) = (i % wu, i / wu);
-                    let here = dark.get(i).copied().unwrap_or(0.0);
-                    // the darkest reached: no further from it
-                    if here >= 0.999 && area.get(i).copied() != Some(true) {
-                        continue;
-                    }
-                    let mut look = |j: usize| {
-                        let there = dark.get(j).copied().unwrap_or(0.0);
-                        if !out.get(j).copied().unwrap_or(true) && there > here + 1e-3 {
+                    let mut look = |j: usize, past: Option<usize>| {
+                        if !out.get(j).copied().unwrap_or(true) && joins(i, j, past) {
                             if let Some(o) = out.get_mut(j) {
                                 *o = true;
                             }
@@ -328,16 +333,16 @@ fn scale(area: &[bool], bytes: &[u8], w: u32, h: u32, by: f32, mode: ScaleMode) 
                         }
                     };
                     if x > 0 {
-                        look(i - 1);
+                        look(i - 1, (x > 1).then(|| i - 2));
                     }
                     if x + 1 < wu {
-                        look(i + 1);
+                        look(i + 1, (x + 2 < wu).then(|| i + 2));
                     }
                     if y > 0 {
-                        look(i - wu);
+                        look(i - wu, (y > 1).then(|| i - 2 * wu));
                     }
                     if y + 1 < hu {
-                        look(i + wu);
+                        look(i + wu, (y + 2 < hu).then(|| i + 2 * wu));
                     }
                 }
                 if next.is_empty() {
@@ -542,11 +547,38 @@ mod tests {
     #[test]
     fn darkness_weighs_the_straight_colour_by_the_stored_luma() {
         // opaque blue: its brightness is 0.114478 (not 0.114)
-        assert!((darkness([0, 0, 255, 255]) - (1.0 - 0.114478)).abs() < 1e-5, "{}", darkness([0, 0, 255, 255]));
-        // half-clear blue: the straight colour's brightness, at that opacity
-        let half = 128.0 / 255.0 * (1.0 - 0.114478);
-        assert!((darkness([0, 0, 128, 128]) - half).abs() < 1e-5, "{}", darkness([0, 0, 128, 128]));
-        assert_eq!(darkness([0, 0, 0, 0]), 0.0);
+        assert!((brightness([0, 0, 255, 255]) - 0.114478).abs() < 1e-5, "{}", brightness([0, 0, 255, 255]));
+        // half-clear blue: the straight colour's brightness, opacity not taken in
+        assert!((brightness([0, 0, 128, 128]) - 0.114478).abs() < 1e-5, "{}", brightness([0, 0, 128, 128]));
+        assert_eq!(brightness([0, 0, 0, 0]), 1.0);
+    }
+
+    /// An opaque white row with these greys from x = 1 on, filled from x = 0 grown 10 px to the
+    /// darkest pixel: how many of the greys it takes.
+    fn darkest_reach(greys: &[u8]) -> usize {
+        let mut r = Raster::new(greys.len() as u32 + 1, 1);
+        r.set_pixel(0, 0, [255; 4]);
+        for (x, g) in greys.iter().enumerate() {
+            r.set_pixel(x as u32 + 1, 0, [*g, *g, *g, 255]);
+        }
+        let s = FillSettings { scaling: Some((10.0, ScaleMode::Darkest)), ..settings() };
+        filled(&region(&r, 0, 0, &s).unwrap()) - 1
+    }
+
+    #[test]
+    fn darkest_scaling_crosses_flat_runs_by_its_whole_length() {
+        // measured: a 70 px black bar and flat greys taken exactly the scaling's 10 px
+        assert_eq!(darkest_reach(&[0; 70]), 10);
+        for g in [217u8, 128, 102, 38] {
+            assert_eq!(darkest_reach(&[g; 30]), 10, "grey {g}");
+        }
+        // measured: a 6 px pen line from inside takes 160, 19 and the first 0; the second 0 not,
+        // the pixel past it lighter
+        assert_eq!(darkest_reach(&[160, 19, 0, 0, 19, 160, 255, 255]), 3);
+        // a lighter or clearer pixel never joins
+        assert_eq!(darkest_reach(&[100, 120, 90]), 1);
+        // a run to the canvas' edge is taken to its end
+        assert_eq!(darkest_reach(&[50; 4]), 4);
     }
 
     #[test]
