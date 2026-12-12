@@ -564,9 +564,13 @@ impl Editor {
                 self.comic.tails.get(k).is_some_and(|t| t.bend != TailBend::Straight)
             }
             ComicTool::Balloon(_) => false,
-            ComicTool::Stream(s) => {
-                self.comic.streams.get(usize::from(s)).is_some_and(|t| t.input == StreamInput::Points)
-            }
+            // focus lines with Make curve ticked take their reference from pressed points
+            // (measured), as the curved focus lines always do
+            ComicTool::Stream(s) => self
+                .comic
+                .streams
+                .get(usize::from(s))
+                .is_some_and(|t| t.input == StreamInput::Points || (t.kind == StreamKind::Focus && t.make_curve)),
         }
     }
 
@@ -1029,6 +1033,34 @@ mod tests {
         // lines reach the canvas's corners; its middle stays clear
         assert!(!l.pixels.is_clear());
         assert_eq!(l.pixels.pixel(200, 150)[3], 0);
+    }
+
+    #[test]
+    fn focus_lines_with_make_curve_take_pressed_points() {
+        // measured: for focus lines Make curve is the points-pressed input, a double press ending it
+        let mut e = editor();
+        let s = stream_index(FOCUS, 0).unwrap();
+        e.comic_settings_mut().streams[usize::from(s)].make_curve = true;
+        let m = e.to_screen();
+        let pts = [Vec2::new(150.0, 100.0), Vec2::new(260.0, 120.0), Vec2::new(250.0, 210.0), Vec2::new(140.0, 190.0)];
+        for p in pts {
+            e.comic_begin(m.apply(p), ComicTool::Stream(s));
+            e.comic_release();
+            assert!(e.comic_making());
+        }
+        e.comic_begin(m.apply(pts[3]), ComicTool::Stream(s));
+        assert!(!e.comic_making());
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!((l.kind, l.name.as_str()), (LayerKind::Streams, "Scattered focus lines"));
+        let got = &l.streams.as_ref().unwrap().points;
+        assert_eq!(got.len(), 4);
+        assert!(got.iter().zip(pts).all(|(a, b)| a.distance(b) < 0.01), "{got:?}");
+        assert!(!l.pixels.is_clear());
+        // unticked: the drag's ellipse again, a press alone making nothing
+        let mut e = editor();
+        e.comic_begin(m.apply(pts[0]), ComicTool::Stream(s));
+        e.comic_release();
+        assert!(!e.comic_making());
     }
 
     #[test]
