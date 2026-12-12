@@ -2,7 +2,8 @@
 //!
 //! - **Blur**: a 3 × 3 binomial (1 2 1 across and down); **blur (strong)**: (1 2 2 2 1) / 8 across
 //!   and down; both rounded down.
-//! - **Gaussian blur**: a gaussian of σ = 0.3 × the strength (at least 0.6).
+//! - **Gaussian blur**: a gaussian of σ = strength / √(2 ln 255) (about 0.3 × the strength; the
+//!   strength at least 2).
 //! - **Motion blur**: an even (or a tapering) smear along a direction, 5 × the strength pixels long,
 //!   centred on the pixel or behind or ahead of it.
 //! - **Radial blur**: a smear along the line to its centre (the canvas's middle unless one is set),
@@ -10,9 +11,9 @@
 //! - **Sharpen**: each pixel's colour pushed away from its drawn neighbours' (by a quarter of the
 //!   difference from each, or 0.8 of it for **sharpen more**), rounded down; clear neighbours and
 //!   those off the picture lend no colour.
-//! - **Unsharp mask**: each channel pushed from its gaussian blur (σ = 0.3 × the radius) by the
-//!   strength / 100 (the push cut to whole levels), only where it differs from the blur by more
-//!   than the threshold (fitted to the measured pixels within a level).
+//! - **Unsharp mask**: each channel pushed from its gaussian blur (σ as the gaussian blur's at the
+//!   radius) by the strength / 100 (the push cut to whole levels), only where it differs from the
+//!   blur by more than the threshold (fitted to the measured pixels within a level).
 //! - **Adjust line width**: the drawn pixels grown or thinned by half the scale (rounded half up)
 //!   on every side, hard edged, new pixels taking the colour of the drawing next to them.
 //! - **Mosaic**: blocks the whole part of the size across, each the plain mean of its pixels'
@@ -125,7 +126,7 @@ impl Filter {
         let out = match self {
             Filter::Blur => img.kernel(&[1, 2, 1], 4),
             Filter::BlurStrong => img.kernel(&[1, 2, 2, 2, 1], 8),
-            Filter::Gaussian { strength } => img.gaussian((0.3 * strength.clamp(0.0, 200.0)).max(0.6)),
+            Filter::Gaussian { strength } => img.gaussian(gaussian_sigma(strength.clamp(2.0, 200.0))),
             Filter::Motion { strength, angle, direction, smooth } => {
                 let len = 5.0 * strength.clamp(1.0, 100.0);
                 let a = angle.to_radians();
@@ -140,7 +141,7 @@ impl Filter {
             Filter::Sharpen => img.sharpen(0.25),
             Filter::SharpenMore => img.sharpen(0.8),
             Filter::Unsharp { radius, strength, threshold } => img.unsharp(
-                0.3 * radius.clamp(0.0, 255.0),
+                gaussian_sigma(radius.clamp(0.0, 255.0)),
                 strength.clamp(0.0, 255.0) / 100.0,
                 threshold.clamp(0.0, 255.0),
             ),
@@ -190,6 +191,12 @@ impl Filter {
 /// How long a radial blur's smear is per strength, as a share of the pixel's distance from the
 /// centre.
 pub const RADIAL_PER_STRENGTH: f32 = 0.018;
+
+/// The σ of the gaussian blur at `strength` (or the unsharp mask at its radius): the weights fall
+/// to 1/255 of the centre's at that distance, so σ = strength / √(2 ln 255), about 0.3004 × it.
+pub fn gaussian_sigma(strength: f32) -> f32 {
+    strength / (2.0 * 255f32.ln()).sqrt()
+}
 
 /// The steps Adjust line width grows or thins by: half the scale (1..20), rounded half up.
 pub fn line_width_steps(scale: f32) -> usize {
@@ -405,6 +412,8 @@ impl Image {
         let mut planes: Vec<Vec<f32>> = (0..4)
             .map(|c| (0..self.w * self.h).map(|i| f32::from(self.px.get(i * 4 + c).copied().unwrap_or(0))).collect())
             .collect();
+        // exact up to σ 4: the measured strength 6 line peaks at the exact kernel's 56 (three
+        // boxes would give 51)
         if sigma <= 4.0 {
             let r = (3.0 * sigma).ceil() as isize;
             let mut k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
@@ -732,6 +741,27 @@ mod tests {
             let f = Filter::Gaussian { strength }.apply(&flat, None);
             assert_eq!((f.pixel(0, 0), f.pixel(29, 19)), ([90, 90, 90, 255], [90, 90, 90, 255]));
         }
+    }
+
+    #[test]
+    fn gaussian_sigma_is_the_strength_over_root_two_ln_255() {
+        // strength 20 is σ 6.008, three box passes of 11, 13 and 13 px (σ 6.0 would take 11, 11
+        // and 13): a 1 px line spreads to these levels beside its middle
+        let mut r = Raster::new(80, 60);
+        for y in 0..60 {
+            for x in 0..80 {
+                r.set_pixel(x, y, if x == 40 { [255; 4] } else { [0, 0, 0, 255] });
+            }
+        }
+        let b = Filter::Gaussian { strength: 20.0 }.apply(&r, None);
+        let right: Vec<u8> = (41..48).map(|x| b.pixel(x, 30)[0]).collect();
+        let left: Vec<u8> = (33..40).rev().map(|x| b.pixel(x, 30)[0]).collect();
+        assert_eq!(right, [15, 15, 14, 13, 12, 11, 9]);
+        assert_eq!(left, right);
+        assert!((gaussian_sigma(100.0) - 30.038_66).abs() < 1e-3, "{}", gaussian_sigma(100.0));
+        // below the least strength, the least
+        let line = |strength: f32| col(&Filter::Gaussian { strength }.apply(&probe(), None), 4, 25..36);
+        assert_eq!(line(0.5), line(2.0));
     }
 
     #[test]
