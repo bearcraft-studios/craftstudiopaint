@@ -11725,6 +11725,33 @@ fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_
 }
 
 #[test]
+fn the_bottom_bars_knob_lights_while_the_pointer_is_over_its_box_as_measured() {
+    // measured at 150 % at 102.9 % (no press): with the pointer at 470, 505 and 540 on the zoom's box
+    // its knob (509-514) a 1 px #888A8F rim round #5E677B, the angle's knob (614-619) as it was; both
+    // the grey #8A8A8A round #676767 with the pointer off the boxes
+    let mut r = desktop_at_150();
+    let c = r.e.view_centre();
+    r.e.zoom_to(1.029, c);
+    let row = 1476.0;
+    let knobs = |r: &mut Rig| {
+        let shapes = r.frame().shapes;
+        let at = |x: f32| pixel(&shapes, x, row);
+        [[at(509.0), at(510.0), at(513.0), at(514.0)], [at(614.0), at(615.0), at(618.0), at(619.0)]]
+    };
+    let grey = [0x8A8A8A, 0x676767, 0x676767, 0x8A8A8A];
+    let lit = [0x888A8F, 0x5E677B, 0x5E677B, 0x888A8F];
+    assert_eq!(knobs(&mut r), [grey, grey]);
+    for x in [470.0, 505.0, 540.0] {
+        r.ui.hover(&mut r.e, x, 1470.0);
+        assert_eq!(knobs(&mut r), [lit, grey], "the pointer at {x}");
+    }
+    r.ui.hover(&mut r.e, 600.0, 1470.0);
+    assert_eq!(knobs(&mut r), [grey, lit], "on the angle's box");
+    r.ui.hover(&mut r.e, 1000.0, 700.0);
+    assert_eq!(knobs(&mut r), [grey, grey], "off the boxes");
+}
+
+#[test]
 fn the_bottom_bars_boxes_slide_over_their_whole_width_the_angle_to_a_tenth_as_measured() {
     // measured at 150 % (the touch sizes): presses at 470 and 540 on the zoom's box (451-554) set
     // 3.6 % and 964.1 %, at 585 and 650 on the angle's (565-668) -110.8 and 114.2: each value along the

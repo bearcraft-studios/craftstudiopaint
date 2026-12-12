@@ -2382,6 +2382,10 @@ const VALUE_SCROLL_FROM: f32 = 228.0 / 1.5;
 /// on the rim's column, their edges 1.2 px past the box; our digits end about half a pixel inside their
 /// text, so the text ends 2 px past the box).
 const NUMBER_PAST_BOX: f32 = 2.0 / 1.5;
+/// A bottom bar box's knob while the pointer is anywhere over its box, its rim and fill (measured at
+/// 150 % in the dark theme, no press: the zoom's knob 509-514 at 102.9 % lit alike with the pointer
+/// at 470, 505 and 540 in its box, the angle's knob unlit; grey again with the pointer off the box).
+const KNOB_LIT: [u32; 2] = [0x888A8F, 0x5E677B];
 /// The angle box's wave (measured, fitted to within a pixel): across the box (`u`, 0 to 1, its rim
 /// included) the dark part stands `0.5 + 0.555 cos(2π (u - peak) / period)` of the inside's height,
 /// held within 0 to 1.
@@ -2457,7 +2461,9 @@ fn value_box(
         out.text(at, text, layout::TEXT, th.text, side);
     }
     let knob = R::new(r.x + r.w * t.clamp(0.0, 1.0) - px(3.0), bar.y, px(6.0), bar.h);
-    out.rimmed(knob, th.button_rim, th.field, one, one, 0.0);
+    let lit = ui.hover == Some(Hit::Slider(slider));
+    let [knob_rim, knob_fill] = if lit { KNOB_LIT } else { [th.button_rim, th.field] };
+    out.rimmed(knob, knob_rim, knob_fill, one, one, 0.0);
     out.hit(r, Hit::Slider(slider));
 }
 
