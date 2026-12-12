@@ -2247,8 +2247,8 @@ fn colour_set(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
 fn colour_history(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.list);
     let (foot, body) = r.split_bottom(if ui.work.app { TABLET_SETTINGS_FOOT } else { COLOUR_FOOT });
-    let tiles = e.colours().history.clone();
-    let chosen = (!tiles.is_empty()).then_some(0);
+    let tiles = e.colours().history_tiles();
+    let chosen = (!e.colours().history.is_empty()).then_some(0);
     swatches(out, ui, body, &tiles, chosen, ScrollId::ColourHistory, Hit::HistorySwatch, th);
     out.rect(foot, th.bar);
     let under = match ui.hover {

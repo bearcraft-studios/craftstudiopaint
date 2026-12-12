@@ -77,7 +77,7 @@ pub const ADDITIONAL_NAME: &str = "Additional color set";
 
 /// How many colours a set may hold, and how many the history keeps.
 pub const MAX_SET: usize = 4096;
-pub const MAX_HISTORY: usize = 64;
+pub const MAX_HISTORY: usize = 1000;
 
 /// One set of colour tiles.
 #[derive(Clone, Debug, PartialEq)]
@@ -597,6 +597,12 @@ impl Colours {
         true
     }
 
+    /// The history's tiles as the palette shows them: one clear tile while nothing has been
+    /// drawn with yet.
+    pub fn history_tiles(&self) -> Vec<u32> {
+        if self.history.is_empty() { vec![CLEAR] } else { self.history.clone() }
+    }
+
     /// Forgets the history.
     pub fn clear_history(&mut self) -> bool {
         let had = !self.history.is_empty();
@@ -784,6 +790,17 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_history_shows_one_clear_tile() {
+        // nothing drawn with: one clear tile; the first colour takes its place
+        let mut c = Colours::default();
+        assert_eq!(c.history_tiles(), vec![CLEAR]);
+        c.record(Rgba::WHITE);
+        assert_eq!(c.history_tiles(), vec![0xFFFFFF]);
+        assert!(c.clear_history());
+        assert_eq!(c.history_tiles(), vec![CLEAR]);
+    }
+
+    #[test]
     fn the_history_keeps_recent_colours_newest_first() {
         let mut c = Colours::default();
         assert!(c.record(Rgba::BLACK));
@@ -791,10 +808,13 @@ mod tests {
         assert!(c.record(Rgba::WHITE));
         assert!(c.record(Rgba::BLACK));
         assert_eq!(c.history, vec![0x000000, 0xFFFFFF]);
-        for i in 0..100 {
-            c.record(Rgba::new(i as f32 / 255.0, 0.0, 0.0, 1.0));
+        for i in 0..1001u32 {
+            c.record(Rgba::from_rgb_hex(0x10_0000 + i));
         }
+        // a thousand kept, the oldest dropped as the newest goes in front
+        assert_eq!(MAX_HISTORY, 1000);
         assert_eq!(c.history.len(), MAX_HISTORY);
+        assert_eq!((c.history[0], c.history[999]), (0x10_0000 + 1000, 0x10_0000 + 1));
         assert!(c.history_to_set("Recent"));
         assert_eq!(c.set().map(|s| s.colours.len()), Some(MAX_HISTORY));
         assert!(c.clear_history() && c.history.is_empty());

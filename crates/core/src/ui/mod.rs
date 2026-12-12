@@ -2475,8 +2475,11 @@ impl Ui {
                 }
             }
             Hit::HistorySwatch(i) => {
-                if let Some(c) = e.colours().history.get(usize::from(i)).copied() {
-                    self.set_colour(e, Rgba::from_rgb_hex(c));
+                // the empty history's clear tile puts the clear colour in use
+                match e.colours().history_tiles().get(usize::from(i)).copied() {
+                    Some(crate::colours::CLEAR) => e.set_clear_colour(true),
+                    Some(c) => self.set_colour(e, Rgba::from_rgb_hex(c)),
+                    None => {}
                 }
             }
             // measured: a tile of the Intermediate Color palette takes its colour (and is framed); a
