@@ -1437,7 +1437,7 @@ pub fn export_picture(doc: &Document, o: &ExportOptions) -> Raster {
     let d = export_document(doc, o);
     let mut r = flattened(&d);
     let (w, h) = (r.width(), r.height());
-    let grey = |r: f32, g: f32, b: f32| 0.299 * r + 0.587 * g + 0.114 * b;
+    let grey = craftstudiopaint_engine::fills::luma;
     for y in 0..h {
         for x in 0..w {
             let [mut cr, mut cg, mut cb, mut a] = r.pixel(x, y).map(f32::from);
@@ -2548,6 +2548,16 @@ mod tests {
             let [r, _, _, a] = duo.pixel(x, 60);
             r == 0 || r == a
         }));
+        // grey by the stored luma weights, rounded: (0, 0, 232) is 26.56 bright, so 27 (the
+        // rounder 0.114 blue gave 26.45 and 26)
+        let mut blue = Document::new(4, 4, 72);
+        blue.paper.present = false;
+        let id = blue.add_layer();
+        if let Some(l) = blue.layer_mut(id) {
+            l.pixels.set_pixel(1, 1, [0, 0, 232, 255]);
+        }
+        let g = export_picture(&blue, &ExportOptions { colour: ExpressionColour::Gray, ..o.clone() });
+        assert_eq!(g.pixel(1, 1), [27, 27, 27, 255]);
         // without transparency nothing is clear
         let mut bare = Document::new(40, 30, 72);
         bare.paper.present = false;

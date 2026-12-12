@@ -276,13 +276,14 @@ fn flood(open: &[bool], w: usize, h: usize, seed: usize) -> Vec<bool> {
     out
 }
 
-/// How dark a premultiplied pixel shows (0 clear or white, 1 opaque black).
+/// How dark a premultiplied pixel shows (0 clear or white, 1 opaque black): its straight colour's
+/// [`crate::fills::LUMA`] brightness.
 fn darkness(p: [u8; 4]) -> f32 {
     let a = f32::from(p[3]) / 255.0;
     if a <= 0.0 {
         return 0.0;
     }
-    let luma = (0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])) / 255.0 / a;
+    let luma = crate::fills::luma(f32::from(p[0]), f32::from(p[1]), f32::from(p[2])) / 255.0 / a;
     a * (1.0 - luma.clamp(0.0, 1.0))
 }
 
@@ -536,6 +537,16 @@ mod tests {
         let apart = region(&dots, 0, 0, &FillSettings { connected: false, ..settings() }).unwrap();
         assert_eq!(filled(&apart), 2);
         assert_eq!(filled(&region(&dots, 0, 0, &settings()).unwrap()), 1);
+    }
+
+    #[test]
+    fn darkness_weighs_the_straight_colour_by_the_stored_luma() {
+        // opaque blue: its brightness is 0.114478 (not 0.114)
+        assert!((darkness([0, 0, 255, 255]) - (1.0 - 0.114478)).abs() < 1e-5, "{}", darkness([0, 0, 255, 255]));
+        // half-clear blue: the straight colour's brightness, at that opacity
+        let half = 128.0 / 255.0 * (1.0 - 0.114478);
+        assert!((darkness([0, 0, 128, 128]) - half).abs() < 1e-5, "{}", darkness([0, 0, 128, 128]));
+        assert_eq!(darkness([0, 0, 0, 0]), 0.0);
     }
 
     #[test]

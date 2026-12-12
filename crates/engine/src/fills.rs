@@ -830,9 +830,9 @@ pub fn to_colour(
 }
 
 /// Convert brightness to opacity: every drawn pixel turns black, its opacity scaled down by how
-/// light it was (Rec. 601 luma: white goes clear, black keeps its opacity; measured: a full
-/// (255, 50, 100) became black at 138 / 255); with `selection`, as far as each pixel is selected
-/// (measured: outside it nothing changes). True when a pixel changed.
+/// light it was ([`LUMA`], the new opacity rounded: white goes clear, black keeps its opacity;
+/// measured: a full (255, 50, 100) became black at 138 / 255); with `selection`, as far as each
+/// pixel is selected (measured: outside it nothing changes). True when a pixel changed.
 pub fn brightness_to_opacity(
     target: &mut crate::raster::Raster,
     selection: Option<&crate::selection::Selection>,
@@ -856,7 +856,7 @@ pub fn brightness_to_opacity(
                     continue;
                 }
                 // premultiplied: the luma at the pixel's opacity, taken off that opacity
-                let luma = 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]);
+                let luma = luma(f32::from(p[0]), f32::from(p[1]), f32::from(p[2]));
                 let alpha = (f32::from(p[3]) - luma).max(0.0);
                 let want = [0.0, 0.0, 0.0, alpha];
                 for (v, want) in p.iter_mut().zip(want) {
@@ -904,6 +904,11 @@ mod tests {
         let mut b = Raster::new(4, 4);
         b.set_pixel(1, 1, [0, 0, 0, 255]);
         assert!(!super::brightness_to_opacity(&mut b, None));
+        // the brightness takes the stored luma weights: (0, 0, 232) is 26.56 bright, so 228.44
+        // is left (the rounder 0.114 blue gave 26.45 and 229)
+        b.set_pixel(2, 2, [0, 0, 232, 255]);
+        assert!(super::brightness_to_opacity(&mut b, None));
+        assert_eq!(b.pixel(2, 2), [0, 0, 0, 228]);
     }
 
     #[test]

@@ -948,9 +948,10 @@ impl Editor {
     }
 }
 
-/// A colour as the grey of its brightness (a toned layer's lines and fills show grey).
+/// A colour as the grey of its brightness (a toned layer's lines and fills show grey), the same
+/// brightness the grey expression shows.
 fn grey(c: Rgba) -> Rgba {
-    let v = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    let v = craftstudiopaint_engine::fills::luma(c.r, c.g, c.b);
     Rgba::new(v, v, v, c.a)
 }
 
@@ -959,6 +960,15 @@ mod tests {
     use super::*;
     use crate::editor::{Editor, Viewport};
     use craftstudiopaint_engine::document::Document;
+
+    #[test]
+    fn toned_lines_turn_grey_by_the_stored_luma_weights() {
+        // blue's share of the brightness is 0.114478 (not 0.114), and the opacity stays
+        let g = grey(Rgba::new(0.0, 0.0, 1.0, 0.5));
+        assert!((g.r - 0.114478).abs() < 1e-6 && g.r == g.g && g.g == g.b && g.a == 0.5, "{g:?}");
+        let g = grey(Rgba::new(1.0, 0.0, 0.0, 1.0));
+        assert!((g.r - 0.298912).abs() < 1e-6, "{g:?}");
+    }
 
     fn editor() -> Editor {
         let mut e = Editor::new(Document::new(400, 300, 72));
