@@ -65,6 +65,12 @@ pub struct FillSettings {
     pub smooth: bool,
 }
 
+/// How far (0..255) a channel may be from the pressed colour's and still count as it at
+/// `tolerance` (0..100): never all the way, so an opaque line always stops a fill.
+pub fn tolerance_margin(tolerance: f32) -> u8 {
+    ((tolerance.clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8).min(254)
+}
+
 /// The area a fill pressed at (`x`, `y`) on `reference` (the picture it looks at) covers, 0..255 a
 /// pixel, row by row; none when the point is off the picture.
 pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Vec<u8>> {
@@ -80,7 +86,7 @@ pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Ve
     };
     let seed_i = y as usize * wu + x as usize;
     let seed = px(seed_i);
-    let limit = (s.tolerance.clamp(0.0, 100.0) / 100.0 * 255.0).round() as i32;
+    let limit = i32::from(tolerance_margin(s.tolerance));
     let similar: Vec<bool> = (0..wu * hu)
         .map(|i| {
             let p = px(i);
@@ -164,7 +170,7 @@ pub fn closed_areas(reference: &Raster, within: &[bool], s: &FillSettings) -> (V
         return (vec![false; n], vec![false; n]);
     }
     let bytes = reference.read_rect(IRect::from_size(w, h));
-    let limit = (s.tolerance.clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8;
+    let limit = tolerance_margin(s.tolerance);
     let line: Vec<bool> = (0..n).map(|i| bytes.get(i * 4 + 3).is_some_and(|a| *a > limit)).collect();
     let reach = s.close_gap.filter(|g| g.is_finite() && *g > 0.0).map(|g| g.clamp(MIN_GAP, MAX_GAP) / 2.0);
     let open: Vec<bool> = match reach {
@@ -535,6 +541,14 @@ mod tests {
         assert_eq!(filled(&c), 3);
         let c = region(&r, 0, 0, &FillSettings { tolerance: 100.0, ..settings() }).unwrap();
         assert_eq!(filled(&c), 10);
+        // at 100 a channel may differ by 254, never 255: white stops at opaque black
+        assert_eq!((tolerance_margin(100.0), tolerance_margin(10.0)), (254, 26));
+        let mut line = Raster::new(5, 1);
+        for x in 0..5 {
+            line.set_pixel(x, 0, if x == 2 { [0, 0, 0, 255] } else { [255; 4] });
+        }
+        let c = region(&line, 0, 0, &FillSettings { tolerance: 100.0, ..settings() }).unwrap();
+        assert_eq!(filled(&c), 2);
         // not joined: two separate dots of a colour both fill
         let mut dots = Raster::new(5, 1);
         dots.set_pixel(0, 0, [0, 0, 0, 255]);
