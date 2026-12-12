@@ -4832,8 +4832,8 @@ impl Ui {
                             g.steps += 1;
                         }
                     }
-                    // the radial blur's centre: the canvas point pressed
-                    Some(Dialog::Adjust(a)) if a.kind == adjust::AdjustKind::Radial && !a.dropper => {
+                    // the radial blur's and distortions' centre: the canvas point pressed
+                    Some(Dialog::Adjust(a)) if a.kind.takes_centre() && !a.dropper => {
                         if let Some(at) = e.screen_to_canvas(Vec2::new(x * d, y * d)) {
                             a.centre = Some((at.x, at.y));
                             preview = true;

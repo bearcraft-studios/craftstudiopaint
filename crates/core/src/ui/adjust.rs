@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::distort::Area;
 use craftstudiopaint_engine::filters::{Direction, Distortion, Filter};
 use craftstudiopaint_engine::gradmap::{self, GradientMap};
 use craftstudiopaint_engine::optools::{GradientNode, GradientTool, NodeColour};
@@ -53,6 +54,11 @@ pub enum AdjustKind {
 }
 
 impl AdjustKind {
+    /// Whether a press on the canvas sets its centre (shown by a mark there).
+    pub fn takes_centre(self) -> bool {
+        matches!(self, AdjustKind::Radial | AdjustKind::Pinch | AdjustKind::Twirl | AdjustKind::Ripple)
+    }
+
     /// Whether it opens a dialog (else it works at once).
     pub fn has_dialog(self) -> bool {
         !matches!(
@@ -121,9 +127,10 @@ impl AdjustKind {
             AdjustKind::Mosaic => px(906.0, 159.0),
             // ours (not measured): five more rows of 80 px under the first
             AdjustKind::PerlinNoise => px(906.0, 559.0),
-            // ours (not measured): a row of 80 px for each number past the first
-            AdjustKind::Pinch | AdjustKind::Polar => px(906.0, 159.0),
-            AdjustKind::Twirl | AdjustKind::Ripple => px(906.0, 239.0),
+            // ours (not measured): a row of 80 px for each number past the first, 44 px a list
+            AdjustKind::Polar => px(906.0, 159.0),
+            AdjustKind::Pinch => px(906.0, 363.0),
+            AdjustKind::Twirl | AdjustKind::Ripple => px(906.0, 443.0),
             AdjustKind::ZigZag => px(906.0, 319.0),
             _ => px(456.0, 159.0),
         }
@@ -148,6 +155,10 @@ pub struct Number {
 const fn num(label: &'static str, min: f32, max: f32, start: f32, decimals: usize) -> Number {
     Number { label, min, max, start, decimals }
 }
+
+/// A distortion's area radius (% of the selection box's shorter side) and its ellipse's lean.
+const RADIUS: Number = num("Radius:", 0.0, 100.0, 50.0, 2);
+const SHAPE: Number = num("Shape:", -0.9, 0.9, 0.0, 2);
 
 /// The number settings of each dialog, in order (measured: names, ranges, values at first).
 pub fn numbers(kind: AdjustKind) -> &'static [Number] {
@@ -185,9 +196,16 @@ pub fn numbers(kind: AdjustKind) -> &'static [Number] {
         num("Offset Y:", -1000.0, 1000.0, 0.0, 0),
     ];
     // the distortions' ranges and values at first as the filters set them up (labels ours)
-    const PINCH: [Number; 1] = [num("Strength:", -100.0, 100.0, 50.0, 2)];
-    const TWIRL: [Number; 2] = [num("Twist:", -900.0, 900.0, 90.0, 2), num("Tension:", 0.1, 4.0, 2.0, 2)];
-    const RIPPLE: [Number; 2] = [num("Rotation:", 0.0, 180.0, 5.0, 2), num("Waves:", 0.1, 30.0, 5.0, 2)];
+    // (each with a centre: its radius in % and shape last, for its area)
+    const PINCH: [Number; 3] = [num("Strength:", -100.0, 100.0, 50.0, 2), RADIUS, SHAPE];
+    const TWIRL: [Number; 4] =
+        [num("Twist:", -900.0, 900.0, 90.0, 2), num("Tension:", 0.1, 4.0, 2.0, 2), RADIUS, SHAPE];
+    const RIPPLE: [Number; 4] = [
+        num("Rotation:", 0.0, 180.0, 5.0, 2),
+        num("Waves:", 0.1, 30.0, 5.0, 2),
+        num("Radius:", 0.1, 100.0, 50.0, 2),
+        SHAPE,
+    ];
     const ZIGZAG: [Number; 3] =
         [num("Angle:", 0.0, 180.0, 0.0, 2), num("Wave height:", 0.0, 200.0, 10.0, 2), num("Waves:", 1.0, 20.0, 5.0, 2)];
     match kind {
@@ -219,10 +237,12 @@ fn options(kind: AdjustKind) -> &'static [(&'static str, &'static [&'static str]
     const WIDTH: [(&str, &[&str]); 1] = [("Process:", &["Thicken", "Narrow"])];
     // three methods (the captions ours)
     const POLAR: [(&str, &[&str]); 1] = [("Method:", &["Rectangular to polar", "Polar to rectangular", "Spherize"])];
+    const AREA: [(&str, &[&str]); 1] = [("Area:", &["Entire selection", "Specify area"])];
     match kind {
         AdjustKind::Motion | AdjustKind::Radial => &BLUR,
         AdjustKind::LineWidth => &WIDTH,
         AdjustKind::Polar => &POLAR,
+        AdjustKind::Pinch | AdjustKind::Twirl | AdjustKind::Ripple => &AREA,
         _ => &[],
     }
 }
@@ -695,6 +715,13 @@ impl AdjustDialog {
     /// What the dialog's settings change.
     pub fn change(&self) -> Change {
         let v = |i| self.value(i);
+        // a distortion's area: its radius and shape from number `r`, which from list `list`
+        let area = |r: usize, list: usize| Area {
+            centre: self.centre,
+            specify: self.options.get(list) == Some(&1),
+            radius: v(r),
+            shape: v(r + 1),
+        };
         match self.kind {
             AdjustKind::BrightnessContrast => {
                 Change::Correction(Correction::BrightnessContrast { brightness: v(0), contrast: v(1) })
@@ -757,9 +784,13 @@ impl AdjustDialog {
                 repeat: v(3),
                 offset: (v(4), v(5)),
             }),
-            AdjustKind::Pinch => Change::Filter(Filter::Distort(Distortion::Pinch { strength: v(0) })),
-            AdjustKind::Twirl => Change::Filter(Filter::Distort(Distortion::Twirl { twist: v(0), tension: v(1) })),
-            AdjustKind::Ripple => Change::Filter(Filter::Distort(Distortion::Ripple { rotation: v(0), waves: v(1) })),
+            AdjustKind::Pinch => Change::Filter(Filter::Distort(Distortion::Pinch { strength: v(0), area: area(1, 0) })),
+            AdjustKind::Twirl => {
+                Change::Filter(Filter::Distort(Distortion::Twirl { twist: v(0), tension: v(1), area: area(2, 0) }))
+            }
+            AdjustKind::Ripple => {
+                Change::Filter(Filter::Distort(Distortion::Ripple { rotation: v(0), waves: v(1), area: area(2, 0) }))
+            }
             AdjustKind::ZigZag => {
                 Change::Filter(Filter::Distort(Distortion::ZigZag { angle: v(0), height: v(1), waves: v(2) }))
             }
@@ -983,7 +1014,7 @@ impl AdjustDialog {
     pub fn draw(&self, out: &mut Out, area: R, lift: f32, th: &Theme, field: Option<FieldId>) {
         // with the gradient map's eyedropper on, a press outside the dialog takes the colour
         // there; the radial blur's sets its centre
-        out.hit(area, if self.dropper || self.kind == AdjustKind::Radial { Hit::PickScreen } else { Hit::Block });
+        out.hit(area, if self.dropper || self.kind.takes_centre() { Hit::PickScreen } else { Hit::Block });
         let r = self.rect(area, lift);
         out.hit(r, Hit::Block);
         out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
@@ -1485,18 +1516,36 @@ mod tests {
         assert_eq!(AdjustKind::PerlinNoise.size(), (906.0 / 1.5, 559.0 / 1.5));
         // the distortions: their ranges and first values as the filters set them up
         let spans = |k: AdjustKind| numbers(k).iter().map(|n| (n.min, n.max, n.start)).collect::<Vec<_>>();
-        assert_eq!(spans(AdjustKind::Pinch), [(-100.0, 100.0, 50.0)]);
-        assert_eq!(spans(AdjustKind::Twirl), [(-900.0, 900.0, 90.0), (0.1, 4.0, 2.0)]);
-        assert_eq!(spans(AdjustKind::Ripple), [(0.0, 180.0, 5.0), (0.1, 30.0, 5.0)]);
+        let (radius, shape) = ((0.0, 100.0, 50.0), (-0.9, 0.9, 0.0));
+        assert_eq!(spans(AdjustKind::Pinch), [(-100.0, 100.0, 50.0), radius, shape]);
+        assert_eq!(spans(AdjustKind::Twirl), [(-900.0, 900.0, 90.0), (0.1, 4.0, 2.0), radius, shape]);
+        assert_eq!(spans(AdjustKind::Ripple), [(0.0, 180.0, 5.0), (0.1, 30.0, 5.0), (0.1, 100.0, 50.0), shape]);
         assert_eq!(spans(AdjustKind::ZigZag), [(0.0, 180.0, 0.0), (0.0, 200.0, 10.0), (1.0, 20.0, 5.0)]);
         assert!(spans(AdjustKind::Polar).is_empty());
         let mut pinch = AdjustDialog::new(AdjustKind::Pinch, (0.0, 0.0), None);
         assert_eq!((pinch.field(0), AdjustKind::Pinch.has_dialog()), ("50.00".to_owned(), true));
         pinch.set(0, -500.0);
-        assert_eq!(pinch.change(), Change::Filter(Filter::Distort(Distortion::Pinch { strength: -100.0 })));
+        let whole = Area::default();
+        assert_eq!(pinch.change(), Change::Filter(Filter::Distort(Distortion::Pinch { strength: -100.0, area: whole })));
+        // the area: specified with its radius and shape, round the centre pressed
+        assert_eq!(pinch.choices(ChoiceId::AdjustList(0)).0.len(), 2);
+        pinch.choose(ChoiceId::AdjustList(0), 1);
+        pinch.set(2, 2.0);
+        pinch.centre = Some((10.0, 20.0));
+        let area = Area { centre: Some((10.0, 20.0)), specify: true, radius: 50.0, shape: 0.9 };
+        assert_eq!(pinch.change(), Change::Filter(Filter::Distort(Distortion::Pinch { strength: -100.0, area })));
+        assert!(
+            [AdjustKind::Pinch, AdjustKind::Twirl, AdjustKind::Ripple, AdjustKind::Radial]
+                .iter()
+                .all(|k| k.takes_centre())
+                && !AdjustKind::ZigZag.takes_centre()
+        );
         let mut twirl = AdjustDialog::new(AdjustKind::Twirl, (0.0, 0.0), None);
         twirl.set(1, 0.0);
-        assert_eq!(twirl.change(), Change::Filter(Filter::Distort(Distortion::Twirl { twist: 90.0, tension: 0.1 })));
+        assert_eq!(
+            twirl.change(),
+            Change::Filter(Filter::Distort(Distortion::Twirl { twist: 90.0, tension: 0.1, area: whole }))
+        );
         let mut polar = AdjustDialog::new(AdjustKind::Polar, (0.0, 0.0), None);
         assert_eq!(polar.choices(ChoiceId::AdjustList(0)).0.len(), 3);
         assert_eq!(polar.change(), Change::Filter(Filter::Distort(Distortion::Polar { method: 0 })));
@@ -1504,7 +1553,7 @@ mod tests {
         assert_eq!(polar.change(), Change::Filter(Filter::Distort(Distortion::Polar { method: 2 })));
         assert_eq!(
             [AdjustKind::Ripple, AdjustKind::ZigZag].map(|k| (k.title(), k.size().1 * 1.5)),
-            [("Ripple", 239.0), ("ZigZag", 319.0)]
+            [("Ripple", 443.0), ("ZigZag", 319.0)]
         );
         let p = AdjustDialog::new(AdjustKind::Posterize, (0.0, 0.0), None);
         assert_eq!(p.field(0), "8");

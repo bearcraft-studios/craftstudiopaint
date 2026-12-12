@@ -256,10 +256,17 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             // the corrections and filters open over the canvas (measured)
             super::Dialog::Adjust(a) => {
                 a.draw(&mut out, ui.area, ui.dialog_lift(), th, field);
-                // the radial blur's centre mark on the canvas (the canvas's middle until set)
-                if a.kind == super::adjust::AdjustKind::Radial {
+                // the centre mark on the canvas (until set the canvas's middle, a distortion's the
+                // selection box's)
+                if a.kind.takes_centre() {
                     let doc = e.document();
-                    let (cx, cy) = a.centre.unwrap_or((doc.width as f32 / 2.0, doc.height as f32 / 2.0));
+                    let middle = (doc.width as f32 / 2.0, doc.height as f32 / 2.0);
+                    let boxed = e
+                        .selection()
+                        .map(|s| s.selection.bounds())
+                        .filter(|b| b.x1 > b.x0 && b.y1 > b.y0 && a.kind != super::adjust::AdjustKind::Radial)
+                        .map(|b| ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0));
+                    let (cx, cy) = a.centre.unwrap_or(boxed.unwrap_or(middle));
                     let p = e.to_screen().apply(Vec2::new(cx, cy));
                     centre_mark(&mut out, p.x / ui.density, p.y / ui.density);
                 }
