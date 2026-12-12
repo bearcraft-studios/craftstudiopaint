@@ -4996,7 +4996,9 @@ impl Ui {
                 e.zoom_to(z, c);
             }
             SliderId::Angle => {
-                let a = (tx * 360.0 - 180.0).round();
+                // to a tenth of a degree over the whole box (measured: presses at 585 and 650 on the
+                // 104 px box from 565 set -110.8 and 114.2)
+                let a = (tx * 3600.0 - 1800.0).round() / 10.0;
                 let now = e.rotation_degrees();
                 e.rotate_by(a - now);
             }

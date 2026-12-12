@@ -3677,12 +3677,18 @@ fn layer_list(
         out.unclip();
         return;
     }
-    // measured at 150 %: the paper's mark 25 px tall, 20 px after the thumbnail and 6 px under the
-    // row's top; its name 52 px after the thumbnail, low in the row
+    // measured at 150 %: the paper's mark the tablet's, a white 27 px square in a 1 px `#222222` rim
+    // with the page `#4D4D4D`, 20 px after the thumbnail and 4 px under the row's top at every size; its
+    // name 52 px after the thumbnail, low in the row; under the mark, where the layers' names start,
+    // when the rows are taller than Small's (Large)
     let px = 1.0 / 1.5;
-    out.icon(R::new(thumb.right() + 20.0 * px, rr.y + 6.0 * px, 25.0 * px, 25.0 * px), Icon::Paper, 16.3, th.icon);
+    let mark = R::new(thumb.right() + 20.0 * px, rr.y + 4.0 * px, TABLET_PAPER_MARK, TABLET_PAPER_MARK);
+    out.rect(mark, LAYER_THUMB_RIM);
+    out.rect(mark.inset(px), 0xFFFFFF);
+    out.icon(mark, Icon::Paper, 14.0, TABLET_PAPER_INK);
     let down = text_lines(rr, cols)[1].0 - text_lines(rr, DESKTOP_COLS)[1].0;
-    out.text(R::new(thumb.right() + 52.0 * px, rr.y + 14.0 + down, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
+    let tx = if cols.taller() > 0.0 { cols.text_from(rr.x + cols.body() + 4.0) } else { thumb.right() + 52.0 * px };
+    out.text(R::new(tx, rr.y + 14.0 + down, 100.0, 18.0), "Paper", TEXT, th.text, Align::Left);
     out.unclip();
 }
 

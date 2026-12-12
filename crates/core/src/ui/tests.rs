@@ -11352,10 +11352,61 @@ fn the_intermediate_colour_palette_lays_out_its_corners_and_grid_as_measured() {
 }
 
 #[test]
+fn the_desktop_papers_mark_is_a_white_square_and_its_name_goes_under_it_in_large_rows_as_measured() {
+    // measured at 150 % (round 107, a 1600 x 1200 canvas): the mark a white 27 px square in a 1 px
+    // #222222 rim, 20 px after the thumbnail and 4 px under the row's top under Small, Medium and Large;
+    // "Paper" 52 px after the thumbnail, low in the row; under Large, under the mark where the layers'
+    // names start (its ink 37 px down)
+    use layout::ThumbSize::{Large, Medium, Small};
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.5, 1497.0, 1.5, [0.0; 4]);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    for (size, across) in [(Small, 34.0), (Medium, 50.0), (Large, 66.0)] {
+        r.ui.act(&mut r.e, &mut r.t, Action::ThumbSize(size));
+        let shapes = r.frame().shapes;
+        let row = r.ui.hits.iter().find(|(_, h)| *h == Hit::PaperRow).map(|h| h.0).expect("the paper's row");
+        let rects: Vec<(f32, f32, f32, f32, u32)> = shapes
+            .iter()
+            .filter_map(|s| match *s {
+                Shape::Rect { x, y, w, h, colour, .. } if y >= row.y => {
+                    Some((x, y, w * 1.5, h * 1.5, colour & 0xFF_FFFF))
+                }
+                _ => None,
+            })
+            .collect();
+        let thumb = *rects.iter().find(|b| b.4 == 0x222222 && near(b.2, across)).expect("the thumbnail");
+        let mark = *rects.iter().find(|b| b.4 == 0x222222 && near(b.2, 27.0) && near(b.3, 27.0)).expect("the mark");
+        assert!(near((mark.0 - thumb.0) * 1.5 - across, 20.0), "{size:?}: {mark:?} after {thumb:?}");
+        assert!(near((mark.1 - row.y) * 1.5, 4.0), "{size:?}: {mark:?} down");
+        let white = (mark.0 + 1.0 / 1.5, mark.1 + 1.0 / 1.5);
+        assert!(
+            rects.iter().any(|b| b.4 == 0xFFFFFF && near(b.0, white.0) && near(b.1, white.1) && near(b.2, 25.0)),
+            "{size:?}: the mark's white"
+        );
+        let text_x = |want: &dyn Fn(&str) -> bool| {
+            shapes.iter().find_map(|s| match s {
+                Shape::Text { text, x, y, .. } if want(text) => Some((*x, *y)),
+                _ => None,
+            })
+        };
+        let (nx, ny) = text_x(&|t| t == "Paper").expect("its name");
+        let (lx, _) = text_x(&|t| t.contains("% Normal")).expect("a layer's line");
+        if size == Large {
+            assert!(near(nx, lx), "{size:?}: the name at {nx}, the layers' at {lx}");
+            // its text 30 px down, the ink 7 px lower: under the mark's 31
+            assert!(near((ny - row.y) * 1.5, 30.0), "{size:?}: the name {} px down", (ny - row.y) * 1.5);
+        } else {
+            assert!(near((nx - thumb.0) * 1.5 - across, 52.0), "{size:?}: the name at {nx}");
+        }
+    }
+}
+
+#[test]
 fn the_layer_palettes_thumbnail_sizes_change_its_rows_and_thumbnails_as_measured() {
-    // measured at 150 % (round 90 and 91): the rows 41, 51, 51, 51, 55 and 109 px apart for None,
-    // Smallest, Small, Medium, Large and Largest; the thumbnail with its rim 27 x 27 (None's white box),
-    // 26 x 26, 34 x 26, 50 x 34, 66 x 44 and 130 x 98 px, 7, 12, 12, 8, 5 and 5 px under the row's top;
+    // measured at 150 % (rounds 90, 91 and 107) on a 1600 x 1200 canvas: the rows 41, 51, 51, 51, 61 and
+    // 109 px apart for None, Smallest, Small, Medium, Large and Largest; the thumbnail with its rim 27 x 27
+    // (None's white box), 26 x 26, 34 x 26, 50 x 38, 66 x 50 and 130 x 98 px, 7, 12, 12, 6, 5 and 5 px
+    // under the row's top (on a 1200 x 800 one Medium's 50 x 34 8 down and Large's 66 x 44, 55 apart);
     // None's row its name alone
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.set_window(&mut r.e, 2560.5, 1497.0, 1.5, [0.0; 4]);
@@ -11369,8 +11420,8 @@ fn the_layer_palettes_thumbnail_sizes_change_its_rows_and_thumbnails_as_measured
         (layout::ThumbSize::None, 41.0, (27.0, 27.0, 7.0)),
         (layout::ThumbSize::Smallest, 51.0, (26.0, 26.0, 12.0)),
         (layout::ThumbSize::Small, 51.0, (34.0, 26.0, 12.0)),
-        (layout::ThumbSize::Medium, 51.0, (50.0, 34.0, 8.0)),
-        (layout::ThumbSize::Large, 55.0, (66.0, 44.0, 5.0)),
+        (layout::ThumbSize::Medium, 51.0, (50.0, 38.0, 6.0)),
+        (layout::ThumbSize::Large, 61.0, (66.0, 50.0, 5.0)),
         (layout::ThumbSize::Largest, 109.0, (130.0, 98.0, 5.0)),
     ];
     for (size, pitch, (w, h, down)) in want {
@@ -11449,6 +11500,15 @@ fn largest_thumbnails_follow_the_canvass_shape_rounded_up_to_whole_pixels() {
     assert_eq!(layout::largest_box_px((1200, 2000)), 130.0);
     assert_eq!(layout::largest_box_px((10000, 100)), 40.0);
     assert_eq!(layout::ThumbSize::Largest.taller_px((1200, 800)), 47.0);
+    // Medium and Large down the canvas's shape too (measured on 1200 x 800 and 1600 x 1200 canvases)
+    use layout::ThumbSize::{Large, Medium, Small};
+    assert_eq!(Medium.box_px((1200, 800)), (50.0, 34.0, 8.0));
+    assert_eq!(Large.box_px((1200, 800)), (66.0, 44.0, 5.0));
+    assert_eq!((Medium.taller_px((1200, 800)), Large.taller_px((1200, 800))), (0.0, 4.0));
+    assert_eq!(Medium.box_px((1600, 1200)), (50.0, 38.0, 6.0));
+    assert_eq!(Large.box_px((1600, 1200)), (66.0, 50.0, 5.0));
+    assert_eq!((Medium.taller_px((1600, 1200)), Large.taller_px((1600, 1200))), (0.0, 10.0));
+    assert_eq!((Small.box_px((1200, 800)), Small.box_px((1600, 1200))), ((34.0, 26.0, 12.0), (34.0, 26.0, 12.0)));
 }
 
 /// The desktop at the reference's client (2560 x 1492 px at 150 %), and the colour its frame paints at
@@ -11612,6 +11672,51 @@ fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_
     for (want, right) in [("3.6", 557.0), ("-110.8", 671.0)] {
         let (align, end) = side(&shapes, want).unwrap_or_else(|| panic!("{want} drawn"));
         assert!(align == Align::Right && near(end, right), "{want}: {align:?} {end}");
+    }
+}
+
+#[test]
+fn the_bottom_bars_boxes_slide_over_their_whole_width_the_angle_to_a_tenth_as_measured() {
+    // measured at 150 % (the touch sizes): presses at 470 and 540 on the zoom's box (451-554) set
+    // 3.6 % and 964.1 %, at 585 and 650 on the angle's (565-668) -110.8 and 114.2: each value along the
+    // box's whole 104 px (not its inner 102: 116.5 at 650), the angle kept to a tenth, each knob's
+    // 6 px then standing round the press (467-472, 537-542, 582-587, 647-652)
+    let mut r = desktop_at_150();
+    let y = 1476.0;
+    // a bare press, never moved, sets the value (the events in the screen's pixels)
+    let press = |r: &mut Rig, x: f32| r.click_at(x, y);
+    let knob = |r: &mut Rig, x: f32| {
+        let shapes = r.frame().shapes;
+        let at = |x: f32| pixel(&shapes, x, y);
+        // the knob's columns x - 3 to x + 2: its rim, the fill, the rim
+        (at(x - 3.0), at(x - 2.0), at(x + 1.0), at(x + 2.0), at(x - 4.0), at(x + 3.0))
+    };
+    let shown = |r: &mut Rig, want: &str| {
+        r.frame()
+            .shapes
+            .iter()
+            .any(|s| matches!(s, Shape::Text { text, y: ty, .. } if text == want && *ty >= 1460.0 / 1.5))
+    };
+    for (x, want) in [(470.0f32, "3.6"), (540.0, "964.1")] {
+        assert!(press(&mut r, x), "the zoom's box takes a press at {x}");
+        assert_eq!(format!("{:.1}", r.e.zoom() * 100.0), want);
+        assert!(shown(&mut r, want), "{want} shown");
+        let k = knob(&mut r, x);
+        assert_eq!((k.0, k.1, k.2, k.3), (0x8A8A8A, 0x676767, 0x676767, 0x8A8A8A), "the zoom's knob round {x}");
+        assert!(k.4 != 0x8A8A8A && k.5 != 0x8A8A8A, "the zoom's knob 6 px round {x}");
+    }
+    // a double press on the number slides as one press and opens nothing (measured on "102.9")
+    assert!(press(&mut r, 470.0) && press(&mut r, 470.0));
+    assert_eq!(format!("{:.1}", r.e.zoom() * 100.0), "3.6");
+    assert!(r.ui.field.is_none() && r.ui.dialog.is_none() && r.ui.menu.is_none());
+    for (x, want) in [(585.0f32, -110.8f32), (650.0, 114.2)] {
+        assert!(press(&mut r, x), "the angle's box takes a press at {x}");
+        let got = r.e.rotation_degrees();
+        assert!((got - want).abs() < 1e-3, "a press at {x}: {got} against {want}");
+        assert!(shown(&mut r, &format!("{want:.1}")), "{want} shown");
+        let k = knob(&mut r, x);
+        assert_eq!((k.0, k.1, k.2, k.3), (0x8A8A8A, 0x676767, 0x676767, 0x8A8A8A), "the angle's knob round {x}");
+        assert!(k.4 != 0x8A8A8A && k.5 != 0x8A8A8A, "the angle's knob 6 px round {x}");
     }
 }
 
