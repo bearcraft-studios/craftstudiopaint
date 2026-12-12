@@ -8,6 +8,7 @@
 //! (with their size and opacity); text keeps its text. Reading is lenient: what can't be read is
 //! left out, never a crash.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
@@ -664,6 +665,58 @@ fn raster_from(blob: Option<&[u8]>, width: u32, height: u32) -> Raster {
     r
 }
 
+/// A project's pictures as stored, those its layers' pixels and masks name unpacked ahead at the
+/// document's size, several at once.
+struct Pictures<'a> {
+    blobs: Vec<&'a [u8]>,
+    ready: RefCell<Vec<Option<Raster>>>,
+    width: u32,
+    height: u32,
+}
+
+impl<'a> Pictures<'a> {
+    fn new(blobs: Vec<&'a [u8]>, layers: Option<&Value>, width: u32, height: u32) -> Self {
+        // which pictures the layers' pixels and masks name; others (an image layer's) are left
+        fn mark(layers: Option<&Value>, wanted: &mut [bool]) {
+            for l in layers.and_then(Value::as_array).into_iter().flatten() {
+                let mut name = |i: Option<&Value>| {
+                    if let Some(w) = i.and_then(Value::as_u64).and_then(|i| wanted.get_mut(i as usize)) {
+                        *w = true;
+                    }
+                };
+                if l.get("kind").and_then(Value::as_str) == Some("raster") {
+                    name(l.get("pixels"));
+                }
+                name(l.get("mask").and_then(|m| m.get("blob")));
+                mark(l.get("children"), wanted);
+            }
+        }
+        let mut wanted = vec![false; blobs.len()];
+        mark(layers, &mut wanted);
+        let jobs: Vec<usize> = wanted.iter().enumerate().filter(|(_, w)| **w).map(|(i, _)| i).collect();
+        let made = crate::par::map(&jobs, |&i| raster_from(blobs.get(i).copied(), width, height));
+        let mut ready: Vec<Option<Raster>> = blobs.iter().map(|_| None).collect();
+        for (i, r) in jobs.into_iter().zip(made) {
+            if let Some(slot) = ready.get_mut(i) {
+                *slot = Some(r);
+            }
+        }
+        Pictures { blobs, ready: RefCell::new(ready), width, height }
+    }
+
+    /// The picture `at` names, `width` × `height`: the one unpacked ahead when it is the
+    /// document's size and not yet taken, else unpacked now.
+    fn raster(&self, at: Option<&Value>, width: u32, height: u32) -> Raster {
+        let i = at.and_then(Value::as_u64).map(|i| i as usize);
+        if (width, height) == (self.width, self.height)
+            && let Some(r) = i.and_then(|i| self.ready.borrow_mut().get_mut(i)?.take())
+        {
+            return r;
+        }
+        raster_from(i.and_then(|i| self.blobs.get(i).copied()), width, height)
+    }
+}
+
 fn kind_from(s: &str) -> Option<LayerKind> {
     Some(match s {
         "raster" => LayerKind::Raster,
@@ -748,7 +801,7 @@ fn layer_from(
     doc: &Document,
     set: &ToolSet,
     v: &Value,
-    blobs: &[&[u8]],
+    pictures: &Pictures,
     depth: usize,
     count: &mut usize,
 ) -> Option<Layer> {
@@ -780,13 +833,12 @@ fn layer_from(
     l.palette_in_folder = b(v, "palette_in_folder", false);
     l.palette_on_canvas = b(v, "palette_on_canvas", false);
     l.open = b(v, "open", true);
-    let blob = |i: Option<&Value>| i.and_then(Value::as_u64).and_then(|i| blobs.get(i as usize).copied());
     if kind == LayerKind::Raster {
-        l.pixels = raster_from(blob(v.get("pixels")), doc.width, doc.height);
+        l.pixels = pictures.raster(v.get("pixels"), doc.width, doc.height);
     }
     if let Some(m) = v.get("mask").filter(|m| m.is_object()) {
         l.mask = Some(Mask {
-            hidden: raster_from(blob(m.get("blob")), doc.width, doc.height),
+            hidden: pictures.raster(m.get("blob"), doc.width, doc.height),
             enabled: b(m, "enabled", true),
             linked: b(m, "linked", true),
         });
@@ -1072,8 +1124,7 @@ fn layer_from(
     }
     if let Some(m) = v.get("material").filter(|m| kind == LayerKind::Image && m.is_object()) {
         let size = |k: &str| m.get(k).and_then(Value::as_u64).map_or(1, |v| v.clamp(1, 1 << 15) as u32);
-        let blob = m.get("blob").and_then(Value::as_u64).and_then(|i| blobs.get(i as usize)).copied();
-        let picture = raster_from(blob, size("width"), size("height"));
+        let picture = pictures.raster(m.get("blob"), size("width"), size("height"));
         let mut material = craftstudiopaint_engine::image_layer::ImageMaterial::new(picture, 0.0, 0.0);
         material.centre = m.get("centre").and_then(point_from).unwrap_or(material.centre);
         material.scale_x = f(m, "scaleX", 100.0).clamp(0.01, 100_000.0);
@@ -1092,7 +1143,7 @@ fn layer_from(
         l.children = v
             .get("children")
             .and_then(Value::as_array)
-            .map(|c| c.iter().filter_map(|c| layer_from(doc, set, c, blobs, depth + 1, count)).collect())
+            .map(|c| c.iter().filter_map(|c| layer_from(doc, set, c, pictures, depth + 1, count)).collect())
             .unwrap_or_default();
     }
     Some(l)
@@ -1136,11 +1187,12 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
     });
     let shell = Document::from_parts(clamp(width), clamp(height), clamp(dpi).min(100_000), paper, Vec::new());
     let set = ToolSet::defaults();
+    let pictures = Pictures::new(blobs, head.get("layers"), shell.width, shell.height);
     let mut count = 0;
     let layers: Vec<Layer> = head
         .get("layers")
         .and_then(Value::as_array)
-        .map(|l| l.iter().filter_map(|l| layer_from(&shell, &set, l, &blobs, 0, &mut count)).collect())
+        .map(|l| l.iter().filter_map(|l| layer_from(&shell, &set, l, &pictures, 0, &mut count)).collect())
         .unwrap_or_default();
     let mut doc = Document::from_parts(shell.width, shell.height, shell.dpi, shell.paper, layers);
     if doc.layers.is_empty() {
@@ -2365,6 +2417,95 @@ mod tests {
             assert_eq!(rd.bytes(n).expect("its bytes"), tiles_blob(r).as_slice());
         }
         assert_eq!(rd.u32(), None);
+    }
+
+    #[test]
+    fn a_projects_pictures_are_unpacked_as_one_at_a_time_did() {
+        use craftstudiopaint_engine::image_layer::ImageMaterial;
+        let (w, h) = (300, 200);
+        let shell = Document::new(w, h, 72);
+        let layer = |id: u64, kind: LayerKind, dots: u32| {
+            let mut l = shell.blank_layer(id, format!("L{id}"), kind);
+            for k in 0..dots {
+                l.pixels.set_pixel((k * 37 + id as u32 * 11) % w, (k * 23 + id as u32 * 5) % h, [9, 30, 0, 200]);
+            }
+            l
+        };
+        let mut first = layer(1, LayerKind::Raster, 40);
+        let mut m = Mask::clear(w, h);
+        m.hidden.set_pixel(250, 150, [0, 0, 0, 90]);
+        first.mask = Some(m);
+        let mut folder = layer(2, LayerKind::Folder, 0);
+        let mut inner = layer(4, LayerKind::Raster, 25);
+        inner.mask = Some(Mask::clear(w, h));
+        folder.children = vec![layer(3, LayerKind::Raster, 30), inner];
+        let mut image = layer(5, LayerKind::Image, 0);
+        let mut picture = Raster::new(90, 500);
+        picture.set_pixel(80, 470, [1, 2, 3, 255]);
+        image.material = Some(ImageMaterial::new(picture, 0.0, 0.0));
+        let layers = vec![first, folder, image, layer(6, LayerKind::Raster, 0)];
+        let bytes = project_bytes(&Document::from_parts(w, h, 72, Paper::WHITE, layers), 1);
+        // the same file with a picture named twice and one it hasn't
+        let mut rd = Reader { b: &bytes, at: 12 };
+        let n = rd.u32().expect("length") as usize;
+        let mut head: Value = serde_json::from_slice(rd.bytes(n).expect("contents")).expect("json");
+        head["layers"][3]["pixels"] = head["layers"][0]["pixels"].clone();
+        head["layers"][0]["mask"]["blob"] = json!(999);
+        let text = head.to_string();
+        let mut crafted = bytes[..8].to_vec();
+        put32(&mut crafted, VERSION);
+        put32(&mut crafted, len32(text.len()));
+        crafted.extend_from_slice(text.as_bytes());
+        crafted.extend_from_slice(&bytes[rd.at..]);
+
+        fn same(a: &Raster, b: &Raster) -> bool {
+            let (cols, rows) = a.grid();
+            (a.width(), a.height()) == (b.width(), b.height())
+                && (0..rows)
+                    .all(|ty| (0..cols).all(|tx| a.tile(tx, ty).map(|t| &t.px) == b.tile(tx, ty).map(|t| &t.px)))
+        }
+        // each picture a layer names, unpacked alone at its size, as before
+        fn check(v: &Value, layers: &[Layer], blobs: &[&[u8]], size: (u32, u32), seen: &mut usize) {
+            let blob = |i: &Value| i.as_u64().and_then(|i| blobs.get(i as usize)).copied();
+            let v = v.as_array().expect("layers");
+            assert_eq!(v.len(), layers.len());
+            for (v, l) in v.iter().zip(layers) {
+                if l.kind == LayerKind::Raster {
+                    assert!(same(&l.pixels, &raster_from(blob(&v["pixels"]), size.0, size.1)), "layer {}", l.id);
+                    *seen += 1;
+                }
+                if let Some(m) = &l.mask {
+                    assert!(same(&m.hidden, &raster_from(blob(&v["mask"]["blob"]), size.0, size.1)), "mask {}", l.id);
+                    *seen += 1;
+                }
+                if let Some(m) = &l.material {
+                    let (mw, mh) = (m.picture.width(), m.picture.height());
+                    assert_eq!((mw, mh), (90, 500));
+                    assert!(same(&m.picture, &raster_from(blob(&v["material"]["blob"]), mw, mh)));
+                    *seen += 1;
+                }
+                check(&v["children"], &l.children, blobs, size, seen);
+            }
+        }
+        for file in [&bytes, &crafted] {
+            let (doc, _) = read_project(file).expect("read");
+            let mut rd = Reader { b: file, at: 12 };
+            let n = rd.u32().expect("length") as usize;
+            let head: Value = serde_json::from_slice(rd.bytes(n).expect("contents")).expect("json");
+            let mut blobs = Vec::new();
+            while let Some(b) = rd.u32().and_then(|n| rd.bytes(n as usize)) {
+                blobs.push(b);
+            }
+            let mut seen = 0;
+            check(&head["layers"], &doc.layers, &blobs, (w, h), &mut seen);
+            assert_eq!(seen, 7);
+        }
+        // the crafted file's twice-named picture is whole both times, its missing one blank
+        let (doc, _) = read_project(&crafted).expect("read");
+        let (one, six) = (doc.layer(1).expect("1"), doc.layer(6).expect("6"));
+        assert!(same(&one.pixels, &six.pixels));
+        assert!(one.pixels.tile(0, 0).is_some());
+        assert!(one.mask.as_ref().is_some_and(|m| same(&m.hidden, &Raster::new(w, h))));
     }
 
     #[test]

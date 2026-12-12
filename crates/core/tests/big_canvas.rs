@@ -24,10 +24,11 @@ const SAMPLES: u32 = 300;
 const PER_FRAME: u32 = 4;
 const SCREEN: (u32, u32) = (2560, 1600);
 /// The most the page's files may take, ms: the document file written and read, the project file
-/// written.
+/// written and read.
 const CLIP_WROTE: f64 = 1700.0;
 const CLIP_READ: f64 = 2500.0;
 const PROJECT_WROTE: f64 = 1400.0;
+const PROJECT_READ: f64 = 900.0;
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
@@ -331,7 +332,8 @@ fn a_big_page_with_ten_layers_timed() {
 
     // what the page is held to (before the picture's short cuts and threads: 3700, 116 and 795 ms;
     // before the files were packed and unpacked on all the threads: 3300 to 4400, 6400 to 8700 and
-    // 3700 to 6700 ms)
+    // 3700 to 6700 ms; before the project's pictures were unpacked on all the threads, it was read
+    // in 1300 to 1600 ms)
     let bounds = [
         ("the whole picture", first.flush, 1200.0),
         ("a frame of the 500 px pen", pen_frame, 50.0),
@@ -339,6 +341,7 @@ fn a_big_page_with_ten_layers_timed() {
         ("the document file written", clip_wrote, CLIP_WROTE),
         ("the document file read", clip_read, CLIP_READ),
         ("the project file written", project_wrote, PROJECT_WROTE),
+        ("the project file read", project_read, PROJECT_READ),
     ];
     let slow: Vec<_> = bounds.iter().filter(|(_, took, most)| took > most).collect();
     assert!(slow.is_empty(), "too slow (what, ms, the most allowed): {slow:?}");
