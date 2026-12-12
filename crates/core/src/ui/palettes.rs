@@ -725,11 +725,9 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             notched(out, b, th.splitter);
             notched(out, b.inset(l), fill);
         } else {
-            // the chosen one in a 1 px rim of the lines' colour (measured: 107 and 144 round the
-            // fill's 108-143, its corners rounded)
-            if i == chosen_group {
-                out.round(b.inset(-2.0 / 3.0), th.splitter, 2.0 + 2.0 / 3.0);
-            }
+            // each in a 1 px rim of the lines' colour, chosen or not (measured: 107 and 144 round the
+            // fill's 108-143, its corners rounded, the unchosen one's alike)
+            out.round(b.inset(-2.0 / 3.0), th.splitter, 2.0 + 2.0 / 3.0);
             out.round(b, fill, 2.0);
         }
         let tile = (i == chosen_group && mode == ToolMode::Draw)

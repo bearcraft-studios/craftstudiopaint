@@ -2975,6 +2975,33 @@ fn the_left_column_stands_as_measured() {
 }
 
 #[test]
+fn the_group_buttons_each_have_a_rim_chosen_or_not_as_measured() {
+    // measured at 150 % with the brush's two groups: both buttons' fills (144-179) in a 1 px rim of the
+    // lines' colour (143 and 180, a column each side), the unchosen one's as the chosen one's
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.set_window(&mut r.e, 2560.0, 1492.0, 1.5, [0.0; 4]);
+    // the first tool in the palette with two or more groups
+    let several = (1..21u8).any(|i| {
+        if let Some((x, y)) = r.find(Hit::Tool(i)) {
+            r.click_at(x, y);
+        }
+        r.e.tools().tool().is_some_and(|t| t.groups.len() >= 2)
+    });
+    assert!(several, "no tool with two groups");
+    let f = r.frame();
+    for g in 0..2 {
+        let b = r.rect(Hit::Group(g));
+        let rim = f.shapes.iter().any(|s| {
+            matches!(s, Shape::Rect { x, y, w, h, colour, .. }
+                if (*x - (b.x - 2.0 / 3.0)).abs() < 1e-3 && (*y - (b.y - 2.0 / 3.0)).abs() < 1e-3
+                    && (*w - (b.w + 4.0 / 3.0)).abs() < 1e-3 && (*h - (b.h + 4.0 / 3.0)).abs() < 1e-3
+                    && *colour & 0xFF_FFFF == theme::DARK.splitter)
+        });
+        assert!(rim, "group {g}'s rim {b:?}");
+    }
+}
+
+#[test]
 fn the_right_strip_stands_as_measured() {
     // the reference's window at 150 %: the right strip's palette tabs and the materials' buttons
     // (px below: the tab fills 76..121, 122..168, 178..223, 224..321 with the two palettes behind
