@@ -227,6 +227,11 @@ fn level(v: f32) -> u8 {
     v.round().clamp(0.0, 255.0) as u8
 }
 
+/// A level rounded down into 0..255 (a whole level that lands a hair under stays whole).
+fn level_down(v: f32) -> u8 {
+    (v + 1e-3).floor().clamp(0.0, 255.0) as u8
+}
+
 /// Straight 0..255 colour of a premultiplied pixel.
 fn straight(p: [u8; 4]) -> [f32; 3] {
     let a = f32::from(p[3]);
@@ -446,7 +451,8 @@ impl Correction {
                 x = turn_hue(x, hue.clamp(-180.0, 180.0));
                 x = lighten(x, luminosity.clamp(-100.0, 100.0) / 100.0);
                 x = saturate(x, saturation.clamp(-100.0, 100.0));
-                x.map(|v| level(v * 255.0))
+                // whole levels, rounded down (integer maths, every step truncated)
+                x.map(|v| level_down(v * 255.0))
             }
             Correction::Binarize { threshold, .. } => {
                 let luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
@@ -671,6 +677,30 @@ mod tests {
         assert!(near(hsl(30.0, 40.0, -20.0, [240, 200, 210]), [255, 161, 130], 2));
         assert!(near(hsl(-45.0, -30.0, 30.0, [255, 0, 0]), [229, 116, 200], 2));
         assert!(near(hsl(-45.0, -30.0, 30.0, [46, 34, 10]), [100, 61, 64], 2));
+    }
+
+    #[test]
+    fn hue_saturation_luminosity_rounds_down() {
+        // luminosity +50 takes grey 128 to 191.5: the level below, as measured
+        assert_eq!(hsl(0.0, 0.0, 50.0, [128; 3]), [191; 3]);
+        assert_eq!(hsl(0.0, 0.0, 50.0, [255, 0, 0]), [255, 127, 127]);
+        assert_eq!(hsl(0.0, 0.0, 50.0, [46, 34, 10]), [150, 130, 91]);
+        assert_eq!(hsl(-90.0, 0.0, 0.0, [255, 0, 0]), [127, 0, 255]);
+        // whole levels stay whole
+        assert_eq!(hsl(60.0, 0.0, 0.0, [200, 150, 100]), [150, 200, 100]);
+        assert_eq!(hsl(180.0, 0.0, 0.0, [30, 60, 90]), [90, 60, 30]);
+        // the measured saturation patches within a level
+        for (s, c, want) in [
+            (-50.0, [255, 0, 0], [192, 96, 96]),
+            (-50.0, [30, 60, 90], [50, 63, 76]),
+            (50.0, [139, 99, 84], [180, 88, 54]),
+            (100.0, [139, 99, 84], [223, 60, 0]),
+            (25.0, [113, 184, 141], [97, 212, 142]),
+            (100.0, [113, 184, 141], [58, 255, 135]),
+            (50.0, [158, 148, 190], [145, 111, 255]),
+        ] {
+            assert!(near(hsl(0.0, s, 0.0, c), want, 1), "{s} {c:?}: {:?} not {want:?}", hsl(0.0, s, 0.0, c));
+        }
     }
 
     #[test]
