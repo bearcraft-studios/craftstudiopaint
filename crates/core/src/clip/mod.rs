@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, Paper};
+use craftstudiopaint_engine::fills::Expression;
 use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
@@ -1085,6 +1086,10 @@ fn database(
 
     let project =
         vec![vec![int(1), Value::Text("1.1.0".into()), Value::Text("1".into()), int(1), int(1), int(2), int(0)]];
+    // the basic expression colour new layers take: 0 colour, 1 gray, 2 mono, the channel order 33
+    // for colour and 17 for gray and mono (the format's table), black and white both drawn
+    let basic = doc.basic.index() as i64;
+    let order = if basic == 0 { 33 } else { 17 };
     let canvas = vec![vec![
         int(1),
         int(1),
@@ -1093,11 +1098,11 @@ fn database(
         Value::Real(f64::from(doc.height)),
         Value::Real(f64::from(doc.dpi)),
         int(1),
-        int(33),
+        int(order),
         int(root),
         int(current),
         int(0),
-        int(0),
+        int(basic),
         int(1),
         int(1),
         Value::Real(60.0),
@@ -1671,6 +1676,8 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         return Err("The file holds no layers this app reads.".to_owned());
     }
     let mut doc = Document::from_parts(width, height, dpi.round() as u32, paper, tree);
+    // the basic expression colour new layers take (0 colour, 1 gray, 2 mono)
+    doc.basic = Expression::from_index(usize::try_from(canvas.int(c, "CanvasDefaultColorTypeIndex")).unwrap_or(0));
     if doc.layers.is_empty() {
         doc.add_layer();
     }
@@ -1803,6 +1810,31 @@ mod tests {
         assert_eq!(m.hidden.pixel(280, 100)[3], 255);
         assert_eq!(m.hidden.pixel(100, 100)[3], 0);
         assert!(m.enabled && m.linked);
+    }
+
+    #[test]
+    fn a_grey_or_mono_canvas_keeps_its_basic_expression_colour_in_a_clip() {
+        let cases = [(Expression::Colour, 0, 33), (Expression::Grey, 1, 17), (Expression::from_index(2), 2, 17)];
+        for (basic, index, order) in cases {
+            let doc = Document::expressed(64, 48, 72, basic);
+            let first = doc.layers.last().map_or(0, |l| l.id);
+            let bytes = write(&doc, first);
+            // the canvas's row says so as the format does
+            let sqli = u64::from_be_bytes(bytes[48..56].try_into().unwrap()) as usize;
+            let db = sqlite::open(&bytes[sqli + 16..]).unwrap();
+            let canvas = Rows::of(&db, "Canvas");
+            let c = &canvas.rows[0];
+            assert_eq!(canvas.int(c, "CanvasDefaultColorTypeIndex"), index, "{basic:?}");
+            assert_eq!(canvas.int(c, "CanvasDefaultChannelOrder"), order, "{basic:?}");
+            assert_eq!(canvas.int(c, "CanvasDefaultColorBlackChecked"), 1);
+            assert_eq!(canvas.int(c, "CanvasDefaultColorWhiteChecked"), 1);
+            // and it comes back, new layers taking it
+            let (mut back, _, _) = read(&bytes).expect("read");
+            assert_eq!(back.basic.index() as i64, index, "{basic:?} read back");
+            let id = back.add_layer();
+            let added = back.layer(id).map(|l| l.expression.index() as i64);
+            assert_eq!(added, Some(index), "{basic:?}: a new layer after");
+        }
     }
 
     #[test]
