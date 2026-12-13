@@ -11627,7 +11627,7 @@ fn command_bar_settings_adds_a_chosen_menu_command_our_pictures_draw() {
     // a line our pictures don't draw yet: Add greyed
     let edit = at(&r, "Edit");
     r.click(Hit::BarRow(u16::try_from(edit).unwrap_or_default()));
-    let to_opacity = at(&r, "Convert brightness to opacity");
+    let to_opacity = at(&r, "Outline Selection");
     choose(&mut r, to_opacity);
     assert!(r.find(Hit::Act(Action::BarAdd)).is_none());
     // closed: the new button runs its command
@@ -11677,7 +11677,7 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 146);
+    assert_eq!(addable.len(), 184);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
@@ -11911,9 +11911,7 @@ fn every_transform_new_correction_file_window_and_help_line_in_the_bar_tree_has_
         for m in menus {
             leaves(std::slice::from_ref(&tree[m]), &mut lines);
         }
-        // the Brush Size palette's tab picture is too flat for a button: it needs its own first
-        lines.retain(|(_, a)| *a != Action::TogglePalette(super::layout::Palette::BrushSize));
-        assert!(lines.len() >= 45, "desktop {}: {} lines", r.ui.desktop, lines.len());
+        assert!(lines.len() >= 46, "desktop {}: {} lines", r.ui.desktop, lines.len());
         for (label, action) in &lines {
             let icon = picture(*action).unwrap_or_else(|| panic!("desktop {}: {label} has no picture", r.ui.desktop));
             let [x0, y0, x1, y1] = ink_box(icon);
@@ -11960,6 +11958,141 @@ fn every_transform_new_correction_file_window_and_help_line_in_the_bar_tree_has_
         let corner = draw::colour_at(&r.frame().shapes, b.x + 0.5, b.y + 1.5, 0) & 0xFF_FFFF;
         assert_eq!(corner == chosen, r.ui.desktop, "Desktop layout's button lit on the desktop layout only");
         assert!(r.find(Hit::Act(Action::Transform(7))).is_some(), "Mesh's button pressable on a paintable layer");
+    }
+}
+
+#[test]
+fn every_edit_layer_select_and_view_line_in_the_bar_tree_has_a_picture() {
+    // our own drawings for the last lines of Edit, Layer, Select and View (and Brush Size's palette
+    // line): on both layouts every working line there has a button whose picture's ink sits inside its
+    // square, no two on offer sharing one, besides the few still waiting for a picture
+    use super::icons::{Icon, ink_box};
+    use super::layout::Palette;
+    use super::menus::Item;
+    fn leaves(items: &[Item], out: &mut Vec<(String, Action)>) {
+        for it in items {
+            if let Some(a) = it.action
+                && a != Action::Nothing
+            {
+                out.push((it.label.clone(), a));
+            }
+            leaves(&it.sub, out);
+        }
+    }
+    // still without a picture of ours (the next round's)
+    let waiting = |a: &Action| {
+        matches!(
+            a,
+            Action::OutlineSelection
+                | Action::TurnCanvas(_)
+                | Action::DivideEqually
+                | Action::Layer(
+                    LayerAction::MaskOnOff
+                        | LayerAction::ShowMaskArea
+                        | LayerAction::MaskLink
+                        | LayerAction::ShowLayer
+                        | LayerAction::PaletteInFolder
+                        | LayerAction::PaletteOnCanvas
+                        | LayerAction::SelectionIntersect
+                        | LayerAction::MergeSelected
+                )
+        )
+    };
+    let picture = |action: Action| build::button_icon(build::button_key(action)?);
+    let mut seen = Vec::new();
+    for r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1024.0, 600.8)] {
+        let tree = bar_settings::tree(&r.ui, &r.e, 0);
+        let first = usize::from(!r.ui.desktop);
+        let mut lines = Vec::new();
+        for m in [first + 1, first + 4, first + 5, first + 6] {
+            leaves(std::slice::from_ref(&tree[m]), &mut lines);
+        }
+        lines.retain(|(_, a)| !waiting(a));
+        assert!(lines.len() >= 80, "desktop {}: {} lines", r.ui.desktop, lines.len());
+        for (label, action) in &lines {
+            let icon = picture(*action).unwrap_or_else(|| panic!("desktop {}: {label} has no picture", r.ui.desktop));
+            let [x0, y0, x1, y1] = ink_box(icon);
+            assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{label}: {icon:?} ink {x0} {y0} {x1} {y1}");
+            assert!(x0 >= 0.5 && y0 >= 0.5 && x1 <= 23.5 && y1 <= 23.5, "{label}: {icon:?} ink past its square");
+            seen.push(*action);
+        }
+    }
+    for a in [
+        Action::Zoom200,
+        Action::GridSettings,
+        Action::BrightnessToOpacity,
+        Action::TransformCancel,
+        Action::PickScreenColour,
+        Action::Layer(LayerAction::NewTone),
+        Action::Layer(LayerAction::SelectionRemove),
+        Action::Layer(LayerAction::OrderBottom),
+        Action::LinesTones,
+    ] {
+        assert!(seen.contains(&a), "{a:?} walked");
+    }
+    // Brush Size's palette line: its own picture, taller than its tab's
+    let size = picture(Action::TogglePalette(Palette::BrushSize));
+    assert_eq!(size, Some(Icon::ShowBrushSize));
+    let [_, y0, _, y1] = ink_box(Icon::ShowBrushSize);
+    assert!(y1 - y0 > 8.0, "{y0} {y1}");
+    let addable = build::addable();
+    let mut pictures: Vec<String> = addable.iter().map(|(_, i)| format!("{i:?}")).collect();
+    pictures.sort_unstable();
+    pictures.dedup();
+    assert_eq!(pictures.len(), addable.len(), "two commands on offer share a picture");
+}
+
+#[test]
+fn window_and_view_switches_on_the_bar_light_while_their_menu_lines_are_ticked() {
+    // ours (not measured for them, as the flip button): Command Bar, Advanced Tool Settings, Always
+    // Show Tab, the palettes' lines, Scroll Bar and the launchers kept on the bar light while their
+    // menu lines are ticked, read from the same state; pressed, both turn together
+    use super::layout::Palette;
+    use super::menus::Item;
+    fn ticked(items: &[Item], a: Action) -> Option<bool> {
+        items.iter().find_map(|it| if it.action == Some(a) { Some(it.checked) } else { ticked(&it.sub, a) })
+    }
+    let switches = [
+        ("commandBar", Action::CommandBar),
+        ("advancedToolSettings", Action::Advanced),
+        ("alwaysTabs", Action::AlwaysTabs),
+        ("showLayer", Action::TogglePalette(Palette::Layer)),
+        ("showBrushSize", Action::TogglePalette(Palette::BrushSize)),
+        ("scrollBar", Action::ScrollBar),
+        ("selectionLauncher", Action::SelectionLauncher),
+        ("textLauncher", Action::TextLauncher),
+    ];
+    let rigs = || [Rig::new(LayoutKind::Desktop), Rig::tablet(1280.0, 800.0)];
+    for (mut r, set) in rigs().into_iter().zip([0, 0]).chain(rigs().into_iter().zip([4, 4])) {
+        let set = &switches[set..set + 4];
+        let mut kept = build::default_bar(r.ui.desktop);
+        kept.push(set.iter().map(|(k, _)| (*k).to_owned()).collect());
+        let mut prefs = r.e.prefs().clone();
+        prefs.command_bar = Some(kept.clone());
+        r.e.set_prefs(prefs);
+        let chosen = r.ui.theme.colours().chosen & 0xFF_FFFF;
+        let lit = |r: &mut Rig, key: &str| {
+            let bar = r.ui.layout_frame().command_bar;
+            let layout = build::command_layout(&r.ui, Some(&kept), bar);
+            let groups = build::command_groups(r.ui.desktop, Some(&kept));
+            let (_, _, b) = *layout.buttons.iter().find(|(g, i, _)| groups[*g][*i].key == key).expect(key);
+            assert!(b.right() <= bar.right() + 0.5, "{key} on the bar");
+            draw::colour_at(&r.frame().shapes, b.x + 0.5, b.y + 1.5, 0) & 0xFF_FFFF == chosen
+        };
+        for &(key, a) in set {
+            let menu =
+                |r: &Rig| ticked(&bar_settings::tree(&r.ui, &r.e, 0), a).unwrap_or_else(|| panic!("{key}'s line"));
+            let was = menu(&r);
+            assert_eq!(lit(&mut r, key), was, "{key} (desktop {})", r.ui.desktop);
+            if a == Action::CommandBar {
+                assert!(was, "the bar shows: its line ticked");
+                continue;
+            }
+            r.ui.act(&mut r.e, &mut r.t, a);
+            assert_eq!(menu(&r), !was, "{key} turned");
+            assert_eq!(lit(&mut r, key), !was, "{key} lit with its line (desktop {})", r.ui.desktop);
+            r.ui.act(&mut r.e, &mut r.t, a);
+        }
     }
 }
 

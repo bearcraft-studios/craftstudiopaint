@@ -2107,6 +2107,47 @@ const ADDABLE: &[CommandButton] = &[
     button("showSubView", Icon::TabSubView, Action::TogglePalette(Palette::SubView)),
     button("showHistory", Icon::TabHistory, Action::TogglePalette(Palette::History)),
     button("showInformation", Icon::TabInformation, Action::TogglePalette(Palette::Information)),
+    button("showBrushSize", Icon::ShowBrushSize, Action::TogglePalette(Palette::BrushSize)),
+    // View's last lines
+    button("zoom200", Icon::Zoom200, Action::Zoom200),
+    button("resetDisplay", Icon::ResetDisplay, Action::Cmd(Command::ResetDisplay)),
+    button("printSize", Icon::PrintSize, Action::PrintSize),
+    button("scrollBar", Icon::ScrollBar, Action::ScrollBar),
+    button("selectionBorder", Icon::SelectionBorder, Action::SelectionBorder),
+    button("selectionLauncher", Icon::SelectionLauncher, Action::SelectionLauncher),
+    button("textLauncher", Icon::TextLauncher, Action::TextLauncher),
+    button("gridSettings", Icon::GridSettings, Action::GridSettings),
+    // Edit's last lines
+    button("toDrawingColour", Icon::ToDrawingColour, Action::ToDrawingColour),
+    button("brightnessToOpacity", Icon::BrightnessToOpacity, Action::BrightnessToOpacity),
+    button("transformOk", Icon::TransformOk, Action::TransformOk),
+    button("transformCancel", Icon::TransformCancel, Action::TransformCancel),
+    button("pickScreenColour", Icon::PickScreenColour, Action::PickScreenColour),
+    // Layer's last lines
+    button("newGradientLayer", Icon::NewGradientLayer, Action::Layer(LayerAction::NewGradient)),
+    button("newFillLayer", Icon::NewFillLayer, Action::Layer(LayerAction::NewFill)),
+    button("newToneLayer", Icon::NewToneLayer, Action::Layer(LayerAction::NewTone)),
+    button("newTextLayer", Icon::NewTextLayer, Action::Layer(LayerAction::NewText)),
+    button("newFrameFolder", Icon::NewFrameFolder, Action::NewFrameFolder),
+    button("perspectiveRuler", Icon::PerspectiveRuler, Action::NewPerspectiveRuler),
+    button("groupLayer", Icon::GroupLayer, Action::Layer(LayerAction::Group)),
+    button("ungroupLayer", Icon::UngroupLayer, Action::Layer(LayerAction::Ungroup)),
+    button("deleteEmptyLayers", Icon::DeleteEmpty, Action::Layer(LayerAction::DeleteEmpty)),
+    button("deleteHiddenLayers", Icon::DeleteHidden, Action::Layer(LayerAction::DeleteHidden)),
+    button("hideDrafts", Icon::HideDrafts, Action::Layer(LayerAction::HideDrafts)),
+    button("maskOutside", Icon::MaskOutside, Action::Layer(LayerAction::MaskOutside)),
+    button("maskSelection", Icon::MaskSelection, Action::Layer(LayerAction::MaskSelection)),
+    button("editMask", Icon::EditMask, Action::Layer(LayerAction::EditMask)),
+    button("layerName", Icon::LayerName, Action::LayerName),
+    button("selectionFromLayer", Icon::SelectionFromLayer, Action::Layer(LayerAction::SelectionNew)),
+    button("selectionAddLayer", Icon::SelectionAddLayer, Action::Layer(LayerAction::SelectionAdd)),
+    button("selectionRemoveLayer", Icon::SelectionRemoveLayer, Action::Layer(LayerAction::SelectionRemove)),
+    button("linesTones", Icon::LinesTones, Action::LinesTones),
+    button("mergeVisibleNew", Icon::MergeVisibleNew, Action::Layer(LayerAction::MergeVisibleNew)),
+    button("layerTop", Icon::LayerTop, Action::Layer(LayerAction::OrderTop)),
+    button("layerUp", Icon::LayerUp, Action::Layer(LayerAction::MoveUp)),
+    button("layerDown", Icon::LayerDown, Action::Layer(LayerAction::MoveDown)),
+    button("layerBottom", Icon::LayerBottom, Action::Layer(LayerAction::OrderBottom)),
 ];
 
 /// Every button the bar can hold: its own, then the ones Add puts on it.
@@ -2244,6 +2285,21 @@ pub(crate) fn command_layout(ui: &Ui, kept: Option<&[Vec<String>]>, bar: R) -> C
     out
 }
 
+/// Whether the menu line of the switch `a` is ticked, from what the menus read (`file_info`).
+fn ticked(files: &menus::FileInfo, e: &Editor, a: Action) -> bool {
+    match a {
+        Action::CommandBar => files.command_bar,
+        Action::Advanced => files.advanced,
+        Action::AlwaysTabs => files.always_tabs,
+        Action::TogglePalette(p) => files.shown.contains(&p),
+        Action::ScrollBar => files.scroll_bar,
+        Action::SelectionBorder => e.selection().is_some() && files.selection_border,
+        Action::SelectionLauncher => files.selection_launcher,
+        Action::TextLauncher => files.text_launcher,
+        _ => false,
+    }
+}
+
 /// A command bar button drawn in `r`: lit, hovered or greyed by the state, with its hit.
 fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandButton, r: R, th: &Theme) {
     let m = ui.work.metrics();
@@ -2268,6 +2324,15 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 Action::SnapSpecial => e.snap_special(),
                 Action::SnapGrid => e.snap_grid(),
                 Action::Layout(kind) => ui.work.kind == kind,
+                // Window's and View's switches lit while their menu lines are ticked (ours)
+                Action::CommandBar
+                | Action::Advanced
+                | Action::AlwaysTabs
+                | Action::TogglePalette(_)
+                | Action::ScrollBar
+                | Action::SelectionBorder
+                | Action::SelectionLauncher
+                | Action::TextLauncher => ticked(&file_info(ui), e, a),
                 _ => false,
             };
             let enabled = match a {
@@ -2276,6 +2341,7 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 Action::Clear | Action::Fill | Action::Transform(0) => paintable,
                 // the added ones as their menu lines
                 Action::Transform(1..=9) => paintable && !e.transforming(),
+                Action::TransformOk | Action::TransformCancel => e.transforming(),
                 Action::PasteShown => e.can_paste(),
                 Action::Layer(LayerAction::Rasterize) => e.can_rasterize(),
                 Action::ConvertLayer => e.document().layer(e.layer()).is_some_and(|l| !l.is_folder()),
