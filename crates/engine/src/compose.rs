@@ -1128,12 +1128,11 @@ mod tests {
     /// The effects timed: which, on which layer, over how many tiles.
     type Times = Vec<(&'static str, LayerId, u32)>;
 
+    /// A way of working out the tiles of a document at some places.
+    type TilesOf = fn(&Document, &[(u32, u32)]) -> Vec<Tile>;
+
     /// What `f` gives of the tiles of `d` at `at`, and the effects it timed.
-    fn tiles_and_times(
-        d: &Document,
-        at: &[(u32, u32)],
-        f: fn(&Document, &[(u32, u32)]) -> Vec<Tile>,
-    ) -> (Vec<Box<[u8]>>, Times) {
+    fn tiles_and_times(d: &Document, at: &[(u32, u32)], f: TilesOf) -> (Vec<Box<[u8]>>, Times) {
         let (tiles, effects) = timing::timed(|| f(d, at));
         let mut seen: Times = effects.iter().map(|e| (e.what, e.layer, e.tiles)).collect();
         seen.sort_unstable();
