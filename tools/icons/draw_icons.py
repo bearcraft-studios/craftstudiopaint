@@ -1935,6 +1935,201 @@ def expression_mono():
     return frame(3.5, 3.5, 20.5, 20.5, T) + [poly([(18.8, 5.2), (18.8, 18.8), (5.2, 18.8)])]
 
 
+# ---- the menus' other lines: Edit > Transform's own, New Correction Layer, File, Window and Help ----
+
+def scale_only():
+    # a small frame in a bigger one's corner marks, an arrow from its corner out to the big one's
+    marks = line([(3.5, 7.0), (3.5, 3.5), (7.0, 3.5)]) + line([(17.0, 20.5), (20.5, 20.5), (20.5, 17.0)])
+    return frame(3.5, 11.0, 13.0, 20.5) + marks + [cap((13.0, 11.0), (18.2, 5.8)), arrowhead((20.5, 3.5), (0.7071, -0.7071), 2.8)]
+
+
+def rotate_only():
+    # a square turned a little and an arrow turning round it
+    return turned(frame(7.5, 7.5, 16.5, 16.5), 20) + arc_arrow((12, 12), 9.6, 200, 320, W, 2.8)
+
+
+def distort():
+    # an uneven four-sided shape, one corner held and pulled out by an arrow
+    pts = [(3.5, 4.5), (17.0, 3.5), (12.0, 12.5), (3.5, 19.0)]
+    return line(pts, W, True) + [dot((12.0, 12.5), 1.6), cap((14.0, 14.5), (18.4, 18.9)),
+                                 arrowhead((20.5, 21.0), (0.7071, 0.7071), 2.8)]
+
+
+def skew():
+    # a slanted frame (a square's top slid along) and an arrow over it along its top
+    return line([(9.0, 9.0), (20.5, 9.0), (15.0, 20.5), (3.5, 20.5)], W, True) + [
+        cap((9.0, 4.0), (18.0, 4.0)), arrowhead((20.8, 4.0), (1, 0), 2.6)]
+
+
+def perspective():
+    # a floor going away: a frame narrow at its top, its middle lines meeting far off
+    out = line([(8.0, 4.0), (16.0, 4.0), (21.0, 20.0), (3.0, 20.0)], W, True)
+    return out + [cap((12.0, 4.0), (12.0, 20.0)), cap((5.6, 11.5), (18.4, 11.5)), dot((8.0, 4.0), 1.5), dot((16.0, 4.0), 1.5)]
+
+
+def mesh():
+    # a frame and a net of bent lines across it, points where they cross
+    rows = [line([(3.5, 9.0), (8.5, 7.5), (14.5, 10.0), (20.5, 8.5)]), line([(3.5, 15.0), (9.5, 16.5), (15.0, 14.0), (20.5, 15.5)])]
+    cols = [line([(9.0, 3.5), (7.8, 8.0), (10.0, 15.8), (8.5, 20.5)]), line([(15.0, 3.5), (14.6, 9.8), (16.2, 14.6), (15.0, 20.5)])]
+    return frame(3.5, 3.5, 20.5, 20.5) + rows + cols
+
+
+def new_correction(fn):
+    """A New Correction Layer line: its correction's picture smaller at the upper left, a new layer
+    (a flat sheet with a plus) at the lower right."""
+    def drawn():
+        s = 0.66
+        own = [dict(p, r=T / s) if p['k'] in ('cap', 'ring', 'arc') and abs(p['r'] - W) < 1e-6 else p for p in flat(fn())]
+        badge = layer_sheet((16.5, 19.0), 5.6, 2.8)
+        clear = cut([poly(layer_sheet((16.5, 19.0), 7.2, 4.0)), box(17.0, 9.0, 23.5, 16.0)])
+        return scaled(own, s, (1.5, 1.5)) + clear + line(badge, W, True) + plus_at((20.4, 12.4), 2.0)
+    return drawn
+
+
+def export_sheet(mark):
+    """A file written out: a page with the format's mark, an arrow leaving it at the lower right."""
+    return sheet(3.5, 3.0, 16.0, 20.5) + cut([box(11.5, 15.5, 23.5, 19.5)]) + flat(mark) + [
+        cap((11.0, 17.5), (18.8, 17.5)), arrowhead((21.5, 17.5), (1, 0), 2.8)]
+
+
+def export_craft():
+    # our project file: a brush stroke swept across the page
+    return export_sheet([line([(6.0, 13.0), (7.8, 8.5), (9.8, 11.0), (12.2, 6.5)])])
+
+
+def export_clip():
+    # a paper clip on the page
+    return export_sheet([line([(7.0, 14.0), (7.0, 6.5), (11.5, 6.5), (11.5, 12.5), (9.25, 12.5), (9.25, 9.0)])])
+
+
+def export_bmp():
+    # four pixels in a square
+    return export_sheet([box(6.0 + 3.2 * i, 6.5 + 3.2 * j, 8.6 + 3.2 * i, 9.1 + 3.2 * j) for i in range(2) for j in range(2)])
+
+
+def export_jpeg():
+    # a photo: hills under a sun
+    return export_sheet([poly([(5.5, 13.5), (8.8, 9.0), (10.6, 11.2), (11.8, 10.0), (13.8, 13.5)]), dot((7.4, 6.8), 1.3)])
+
+
+def export_png():
+    # a see-through checker
+    return export_sheet([box(5.5 + 2.4 * i, 5.5 + 2.4 * j, 7.9 + 2.4 * i, 7.9 + 2.4 * j) for i in range(3) for j in range(3) if (i + j) % 2 == 0])
+
+
+def export_tiff():
+    # two pages, one behind the other
+    return export_sheet(frame(7.5, 8.5, 13.0, 14.0, T) + line([(6.0, 12.5), (6.0, 6.0), (11.5, 6.0)], T))
+
+
+def export_tga():
+    # a solid square with a round hole (its clear part)
+    return export_sheet([box(5.8, 5.8, 13.2, 13.2)] + cut([dot((9.5, 9.5), 2.2)]))
+
+
+def export_webp():
+    # a globe
+    return export_sheet([ring((9.5, 9.5), 3.8, T), cap((5.7, 9.5), (13.3, 9.5), T), cap((9.5, 5.7), (9.5, 13.3), T)])
+
+
+def export_psd():
+    # three layers stacked
+    return export_sheet([line(layer_sheet((9.5, y), 3.9, 1.8), T, True) for y in (7.0, 10.0, 13.0)])
+
+
+def export_psb():
+    # two big layers stacked, solid
+    return export_sheet([poly(layer_sheet((9.5, 8.2), 4.4, 2.2), 0.3)] + cut([poly(layer_sheet((9.5, 11.8), 5.6, 3.0))]) +
+                        [poly(layer_sheet((9.5, 12.2), 4.4, 2.2), 0.3)])
+
+
+def export_pdf():
+    # lines of print
+    return export_sheet([cap((6.0, y), (x, y), T) for y, x in ((7.0, 12.0), (10.0, 13.0), (13.0, 9.5))])
+
+
+def batch_export():
+    # pages one behind another, an arrow leaving them
+    back = line([(5.5, 6.0), (15.5, 6.0), (15.5, 17.0)]) + line([(7.5, 3.5), (18.0, 3.5), (18.0, 14.5)])
+    return frame(3.5, 8.5, 13.5, 20.5) + back + [cap((15.0, 19.5), (19.3, 19.5)), arrowhead((22.0, 19.5), (1, 0), 2.6)]
+
+
+def new_from_clipboard():
+    # a clipboard with a plus on it
+    return frame(4.5, 5.5, 19.5, 21.0) + [box(8.5, 3.0, 15.5, 7.0, 0.6)] + plus_at((12, 14.0), 3.6)
+
+
+def quit_app():
+    # a door frame open on its right, an arrow going out through it
+    door = line([(13.0, 7.0), (13.0, 3.5), (3.5, 3.5), (3.5, 20.5), (13.0, 20.5), (13.0, 17.0)])
+    return door + [cap((8.0, 12.0), (18.6, 12.0)), arrowhead((21.4, 12.0), (1, 0), 2.8)]
+
+
+def about():
+    # a ring round a small i
+    return [ring((12, 12), 8.6), dot((12, 7.9), 1.2), cap((12, 11.0), (12, 16.5))]
+
+
+def share_log():
+    # a list on a page and an arrow leaving it up to the right
+    rows = [cap((6.5, y), (11.0, y)) for y in (10.0, 13.5, 17.0)]
+    return frame(3.5, 6.5, 13.5, 20.5) + rows + [cap((15.0, 9.0), (18.5, 5.5)), arrowhead((20.5, 3.5), (0.7071, -0.7071), 2.8)]
+
+
+def simple_mode():
+    # a screen with one big round button in it (fewer controls)
+    return rounded_frame(3.5, 3.5, 20.5, 20.5, 3.0) + [ring((12, 12), 4.2), dot((12, 12), 1.6)]
+
+
+def reset_layout():
+    # a window and an arrow turning back inside it
+    return frame(3.5, 4.0, 20.5, 20.5) + [cap((3.5, 8.0), (20.5, 8.0))] + arc_arrow((12, 14.2), 3.6, 330, 120, W, 2.4)
+
+
+def layout_desktop():
+    # a monitor on its stand
+    return frame(3.0, 4.0, 21.0, 16.0) + [cap((12, 16.0), (12, 19.5)), cap((7.5, 20.0), (16.5, 20.0))]
+
+
+def layout_tablet():
+    # a tablet held upright
+    return rounded_frame(5.5, 3.0, 18.5, 21.0, 2.2) + [cap((10.0, 18.0), (14.0, 18.0))]
+
+
+def command_bar():
+    # a window with a band of buttons across its top
+    return frame(3.0, 5.0, 21.0, 19.0) + [cap((3.0, 10.0), (21.0, 10.0))] + [dot((x, 7.5), 1.0) for x in (6.5, 9.8, 13.1)]
+
+
+def advanced_settings():
+    # three sliders, each with its knob
+    return [cap((4.0, y), (20.0, y)) for y in (6.5, 12.0, 17.5)] + [dot((x, y), 2.0) for x, y in ((15.0, 6.5), (8.0, 12.0), (12.5, 17.5))]
+
+
+def hide_title_bar():
+    # a window, its top band dashed away above it, an arrow up
+    dashes = [cap((x, 4.5), (x + 3.0, 4.5)) for x in (3.5, 10.5, 17.5)]
+    return frame(3.5, 8.5, 20.5, 20.5) + dashes + [cap((12, 18.0), (12, 14.0)), arrowhead((12, 11.4), (0, -1), 2.6)]
+
+
+def always_tabs():
+    # a window with two tabs on its top, the first solid
+    return frame(3.0, 9.0, 21.0, 20.5) + [box(3.0, 5.0, 10.5, 9.0, 0.4)] + line([(11.5, 9.0), (11.5, 5.0), (19.0, 5.0), (19.0, 9.0)])
+
+
+def show_tools():
+    # the tool palette: four buttons, one chosen
+    return frame(4.0, 4.0, 11.0, 11.0) + [box(13.0, 4.0, 20.0, 11.0, 0.5)] + frame(4.0, 13.0, 11.0, 20.0) + frame(13.0, 13.0, 20.0, 20.0)
+
+
+def show_tool_sliders():
+    # the tool sliders: three bars, each filled part way
+    out = []
+    for y, x in ((4.0, 15.0), (10.25, 9.0), (16.5, 12.5)):
+        out += frame(3.5, y, 20.5, y + 3.5) + [box(3.5, y, x, y + 3.5)]
+    return out
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -2046,6 +2241,25 @@ ICONS = [
     ('PolarCoordinates', thin(polar_coordinates)), ('Ripple', thin(ripple)), ('Twirl', thin(twirl)),
     ('Wave', thin(wave)), ('ZigZag', thin(zig_zag)), ('Mosaic', thin(mosaic)), ('PerlinNoise', thin(perlin_noise)),
     ('Sharpen', thin(sharpen)), ('SharpenMore', thin(sharpen_more)), ('UnsharpMask', thin(unsharp_mask)),
+    # the menus' other lines Command Bar Settings puts on the bar
+    ('Scale', thin(scale_only)), ('Rotate', thin(rotate_only)), ('Distort', thin(distort)), ('Skew', thin(skew)),
+    ('Perspective', thin(perspective)), ('Mesh', thin(mesh)),
+    ('NewBrightnessContrast', thin(new_correction(brightness_contrast))),
+    ('NewHueSaturation', thin(new_correction(hue_saturation))), ('NewPosterize', thin(new_correction(posterize))),
+    ('NewReverseGradient', thin(new_correction(reverse_gradient))),
+    ('NewLevelCorrection', thin(new_correction(level_correction))), ('NewToneCurve', thin(new_correction(tone_curve))),
+    ('NewColourBalance', thin(new_correction(colour_balance))), ('NewBinarize', thin(new_correction(binarize))),
+    ('NewGradientMap', thin(new_correction(gradient_map))),
+    ('NewFromClipboard', thin(new_from_clipboard)), ('ExportCraft', thin(export_craft)),
+    ('ExportClip', thin(export_clip)), ('ExportBmp', thin(export_bmp)), ('ExportJpeg', thin(export_jpeg)),
+    ('ExportPng', thin(export_png)), ('ExportTiff', thin(export_tiff)), ('ExportTga', thin(export_tga)),
+    ('ExportWebp', thin(export_webp)), ('ExportPsb', thin(export_psb)), ('ExportPsd', thin(export_psd)),
+    ('ExportPdf', thin(export_pdf)), ('BatchExport', thin(batch_export)), ('Quit', thin(quit_app)),
+    ('About', thin(about)), ('ShareLog', thin(share_log)), ('SimpleMode', thin(simple_mode)),
+    ('ResetLayout', thin(reset_layout)), ('LayoutDesktop', thin(layout_desktop)),
+    ('LayoutTablet', thin(layout_tablet)), ('CommandBar', thin(command_bar)),
+    ('AdvancedSettings', thin(advanced_settings)), ('HideTitleBar', thin(hide_title_bar)),
+    ('AlwaysTabs', thin(always_tabs)), ('ShowTools', thin(show_tools)), ('ShowToolSliders', thin(show_tool_sliders)),
     # the Intermediate Color palette's tab
     ('TabIntermediate', tab_intermediate),
     # the Approximate Color palette's tab

@@ -105,6 +105,15 @@ The rules for the interface's icons. Every one is our own drawing.
 | Geometric distortion / Pinch / Polar coordinates / Ripple | a square with its sides bowed out and a cross / a square with its sides drawn in to a dot / two rings with four spokes round a dot / a dot in two rings |
 | Twirl / Wave / ZigZag / Mosaic / Perlin noise | a spiral / three wavy lines / two zigzags / a square of tiles, some solid / dots of many sizes scattered |
 | Sharpen / Sharpen more / Unsharp mask | a solid sharp peak / two peaks with a gap between them / a solid peak inside a larger outline of itself |
+| Scale / Rotate / Distort | a small frame in a big one's corner marks, an arrow out to them / a square turned a little under a turning arrow / an uneven four-sided shape, one corner held and pulled out by an arrow |
+| Skew / Perspective / Mesh transformation | a slanted frame under an arrow along its top / a floor narrow at its top, its middle lines meeting far off, its far corners held / a frame with a net of bent lines |
+| New correction layer (each of the nine) | its correction's own picture smaller at the upper left, a flat layer with a plus at the lower right |
+| Create new from clipboard / Batch export / Quit | a clipboard with a plus / pages one behind another, an arrow leaving them / an open door frame, an arrow going out |
+| Export (each format) | a page with the format's mark, an arrow leaving it: a swept stroke (ours), a paper clip, four pixels, hills under a sun, a checker, two pages, a square with a round hole, a globe, two solid layers, three open layers, lines of print |
+| About / Share log / Simple mode | a ring round a small i / a list on a page, an arrow leaving up to the right / a screen with one big round button |
+| Reset to default / Desktop layout / Tablet layout | a window with an arrow turning back inside it / a monitor on its stand / a tablet held upright |
+| Command bar / Advanced tool settings / Hide title bar | a window with a band of buttons on top / three sliders with knobs / a window, its top band dashed away above it, an arrow up |
+| Always show tab / Tool / Tool sliders | a window with two tabs on top, the first solid / four buttons, one solid / three bars filled part way (the other palettes' lines show their tabs' pictures) |
 
 ## Expression colours (the New dialog, in layers)
 
