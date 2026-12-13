@@ -109,15 +109,27 @@ impl FrameBorder {
     /// ends inside stays whole), the parts standing a gutter apart: `across` for a line nearer
     /// across, `down` for one nearer down. How many frames were divided.
     pub fn divide(&mut self, a: Vec2, b: Vec2, across: f32, down: f32) -> usize {
+        self.divide_parts(a, b, across, down, false).0
+    }
+
+    /// As [`FrameBorder::divide`], but each divided frame's part on the line's second side is
+    /// taken out and handed back (the folder division: those parts go into a frame folder of
+    /// their own); none when the line divides nothing.
+    pub fn divide_apart(&mut self, a: Vec2, b: Vec2, across: f32, down: f32) -> Vec<Vec<Vec2>> {
+        self.divide_parts(a, b, across, down, true).1
+    }
+
+    fn divide_parts(&mut self, a: Vec2, b: Vec2, across: f32, down: f32, apart: bool) -> (usize, Vec<Vec<Vec2>>) {
         let d = b - a;
         let len = d.length();
         if !(len.is_finite() && len > 1e-3) {
-            return 0;
+            return (0, Vec::new());
         }
         let gutter = if d.x.abs() >= d.y.abs() { across } else { down }.max(0.0);
         // the line's normal: the parts lie at least half the gutter either side
         let n = Vec2::new(-d.y / len, d.x / len);
         let mut out = Vec::new();
+        let mut off = Vec::new();
         let mut divided = 0;
         for f in self.frames.drain(..) {
             let crosses = !inside(&f, a) && !inside(&f, b) && crossings(&f, a, b) >= 2;
@@ -133,10 +145,14 @@ impl FrameBorder {
             }
             divided += 1;
             out.push(one);
-            out.push(two);
+            if apart {
+                off.push(two);
+            } else {
+                out.push(two);
+            }
         }
         self.frames = out;
-        divided
+        (divided, off)
     }
 
     /// Each frame cut into `cols` columns and `rows` rows of equal shares of its bounding box,

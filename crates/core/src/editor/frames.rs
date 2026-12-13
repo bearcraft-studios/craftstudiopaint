@@ -12,13 +12,17 @@ use craftstudiopaint_engine::geom::Vec2;
 
 use super::Editor;
 
-/// The frame border sub tools built, in the measured order (Rough rectangle and Divide frame
-/// folder not built).
-pub const FRAME_SUBS: [&str; 4] = ["Rectangle frame", "Polyline frame", "Frame border pen", "Divide frame border"];
+/// The frame border sub tools built, in the measured order (Rough rectangle not built).
+pub const FRAME_SUBS: [&str; 5] =
+    ["Rectangle frame", "Polyline frame", "Frame border pen", "Divide frame border", "Divide frame folder"];
 pub const RECTANGLE: u8 = 0;
 pub const POLYLINE: u8 = 1;
 pub const PEN: u8 = 2;
 pub const DIVIDE: u8 = 3;
+/// Divide frame border with its parts kept apart (the stored division folder type 0: each
+/// divided frame's second part goes into a frame folder of its own, holding copies of the
+/// folder's layers, as Divide frame border equally's Duplicate Layer).
+pub const DIVIDE_FOLDER: u8 = 4;
 /// How near (screen pixels) a press must land on a polyline frame's first corner to close it, or
 /// on its last to end it (a double press).
 pub const CLOSE_REACH: f32 = 6.0;
@@ -141,7 +145,7 @@ impl Editor {
             }
             (POLYLINE, _) => self.frame_making = Some(FrameMaking::Corners(vec![middle(p)])),
             (PEN, _) => self.frame_making = Some(FrameMaking::Pen(vec![p])),
-            (RECTANGLE | DIVIDE, _) => {
+            (RECTANGLE | DIVIDE | DIVIDE_FOLDER, _) => {
                 let p = if sub == RECTANGLE { middle(p) } else { p };
                 self.frame_making = Some(FrameMaking::Drag { sub, from: p, to: p });
             }
@@ -177,7 +181,7 @@ impl Editor {
                 let r = vec![from, Vec2::new(to.x, from.y), to, Vec2::new(from.x, to.y)];
                 self.frame_add(r, RECTANGLE)
             }
-            Some(FrameMaking::Drag { from, to, .. }) => self.frame_divide(from, to),
+            Some(FrameMaking::Drag { sub, from, to }) => self.frame_divide(from, to, sub == DIVIDE_FOLDER),
             Some(FrameMaking::Pen(pts)) => {
                 // the path thinned to its turns (post correction), closed straight back
                 let pts = thin(&pts, 2.0);
@@ -251,8 +255,10 @@ impl Editor {
     }
 
     /// Divides the frames the line from `a` to `b` crosses (in the chosen layer's frame folder,
-    /// else the top one it crosses); the folder chosen after (measured). One step.
-    fn frame_divide(&mut self, a: Vec2, b: Vec2) -> bool {
+    /// else the top one it crosses); the folder chosen after (measured). `apart` (Divide frame
+    /// folder): the parts on the line's second side go into a new frame folder under it, holding
+    /// copies of its layers. One step.
+    fn frame_divide(&mut self, a: Vec2, b: Vec2, apart: bool) -> bool {
         let (across, down) = self.division_gutters();
         let mut folders: Vec<LayerId> = Vec::new();
         folders.extend(self.document.frame_folder_of(self.layer));
@@ -263,17 +269,32 @@ impl Editor {
         }
         for id in folders {
             let Some(mut f) = self.document.layer(id).and_then(|l| l.frame.clone()) else { continue };
-            if f.divide(a, b, across, down) == 0 {
+            let off = if apart { f.divide_apart(a, b, across, down) } else { Vec::new() };
+            if off.is_empty() && (apart || f.divide(a, b, across, down) == 0) {
                 continue;
             }
             let before = self.snapshot();
+            let name = if apart { self.next_frame_name() } else { String::new() };
             if let Some(l) = self.document.layer_mut(id) {
-                l.frame = Some(f);
+                l.frame = Some(f.clone());
             }
             self.document.refresh_frame(id);
+            if apart {
+                // renamed below, whatever the copy naming
+                let copy = self.document.duplicate(id, craftstudiopaint_engine::document::CopyNaming::Copy);
+                if let Some(copy) = copy {
+                    self.document.move_to(copy, id, craftstudiopaint_engine::document::Drop::Below);
+                    if let Some(l) = self.document.layer_mut(copy) {
+                        l.name = name;
+                        l.frame = Some(FrameBorder { frames: off, ..f });
+                    }
+                    self.document.refresh_frame(copy);
+                }
+            }
             self.layer = id;
             self.on_mask = false;
-            self.history.record(before, "Comic/Frame border/Divide frame border".to_owned());
+            let sub = if apart { "Divide frame folder" } else { "Divide frame border" };
+            self.history.record(before, format!("Comic/Frame border/{sub}"));
             self.edits += 1;
             self.changed();
             return true;
@@ -711,6 +732,38 @@ mod tests {
         assert_eq!(e.history_names().0.last().map(String::as_str), Some("Comic/Frame border/Divide frame border"));
         // a line crossing nothing divides nothing
         assert!(!drag(&mut e, DIVIDE, Vec2::new(0.0, 650.0), Vec2::new(990.0, 650.0)));
+    }
+
+    #[test]
+    fn dividing_with_the_folder_variant_makes_two_frame_folders() {
+        let mut e = editor();
+        let start = e.document().all().len();
+        assert!(drag(&mut e, RECTANGLE, Vec2::new(200.0, 150.0), Vec2::new(900.0, 600.0)));
+        let first = e.document().frame_folder_of(e.layer()).expect("folder");
+        let made = e.document().all().len() - start;
+        assert!(drag(&mut e, DIVIDE_FOLDER, Vec2::new(100.0, 420.0), Vec2::new(1000.0, 420.0)));
+        let folders: Vec<_> = e.document().all().into_iter().filter(|l| l.frame.is_some()).collect();
+        assert_eq!(folders.len(), 2);
+        // one part each, the gutter between them, the frame's whole box shared
+        assert!(folders.iter().all(|l| l.frame.as_ref().map(|f| f.frames.len()) == Some(1)));
+        let ys = |l: &craftstudiopaint_engine::document::Layer| {
+            let f = l.frame.as_ref().expect("frame");
+            f.frames.iter().flatten().map(|p| p.y).fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)))
+        };
+        let (a, b) = (ys(folders[0]), ys(folders[1]));
+        let (top, bottom) = if a.0 < b.0 { (a, b) } else { (b, a) };
+        assert!(top.0 < 160.0 && bottom.1 > 590.0 && bottom.0 - top.1 > 40.0, "{top:?} {bottom:?}");
+        // the new folder holds copies of the first's layers, named as the next frame
+        assert_eq!(e.document().all().len() - start, 2 * made);
+        let new = folders.iter().find(|l| l.id != first).expect("new folder");
+        assert_eq!(new.name, "Frame 2");
+        assert_eq!(e.layer(), first);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some("Comic/Frame border/Divide frame folder"));
+        // undone in one step
+        assert!(e.undo());
+        assert_eq!(e.document().all().iter().filter(|l| l.frame.is_some()).count(), 1);
+        // a line crossing nothing divides nothing
+        assert!(!drag(&mut e, DIVIDE_FOLDER, Vec2::new(0.0, 650.0), Vec2::new(990.0, 650.0)));
     }
 
     #[test]

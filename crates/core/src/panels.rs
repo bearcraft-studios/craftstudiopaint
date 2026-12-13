@@ -1511,7 +1511,7 @@ pub fn frame_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
     use frame_item::*;
     let s = e.frame_settings();
     let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-    if sub == crate::editor::frames::DIVIDE {
+    if sub == crate::editor::frames::DIVIDE || sub == crate::editor::frames::DIVIDE_FOLDER {
         return vec![
             PropertyRow::new(
                 DIVISION,

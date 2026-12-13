@@ -165,7 +165,7 @@ fn comic_icon(group: u8, k: usize) -> Icon {
         comic::BALLOON if k == usize::from(comic::TAIL) => Icon::BalloonTail,
         comic::BALLOON if k == usize::from(comic::THOUGHT_TAIL) => Icon::ThoughtTail,
         comic::BALLOON => Icon::ToolBalloon,
-        comic::FRAME_BORDER if k == usize::from(crate::editor::frames::DIVIDE) => Icon::FrameDivide,
+        comic::FRAME_BORDER if k >= usize::from(crate::editor::frames::DIVIDE) => Icon::FrameDivide,
         comic::FRAME_BORDER => Icon::FramePanels,
         comic::FLASH => Icon::Flash,
         comic::FOCUS => Icon::FocusLines,
