@@ -2148,6 +2148,22 @@ const ADDABLE: &[CommandButton] = &[
     button("layerUp", Icon::LayerUp, Action::Layer(LayerAction::MoveUp)),
     button("layerDown", Icon::LayerDown, Action::Layer(LayerAction::MoveDown)),
     button("layerBottom", Icon::LayerBottom, Action::Layer(LayerAction::OrderBottom)),
+    // the last Edit and Layer lines
+    button("outlineSelection", Icon::OutlineSelection, Action::OutlineSelection),
+    button("canvasClockwise", Icon::CanvasClockwise, Action::TurnCanvas(0)),
+    button("canvasHalf", Icon::CanvasHalf, Action::TurnCanvas(1)),
+    button("canvasAnticlockwise", Icon::CanvasAnticlockwise, Action::TurnCanvas(2)),
+    button("canvasFlipHorizontal", Icon::CanvasFlipHorizontal, Action::TurnCanvas(3)),
+    button("canvasFlipVertical", Icon::CanvasFlipVertical, Action::TurnCanvas(4)),
+    button("divideEqually", Icon::DivideEqually, Action::DivideEqually),
+    button("maskOnOff", Icon::MaskOnOff, Action::Layer(LayerAction::MaskOnOff)),
+    button("showMaskArea", Icon::ShowMaskArea, Action::Layer(LayerAction::ShowMaskArea)),
+    button("maskLink", Icon::MaskLink, Action::Layer(LayerAction::MaskLink)),
+    button("showLayerSwitch", Icon::ShowLayer, Action::Layer(LayerAction::ShowLayer)),
+    button("paletteInFolder", Icon::PaletteInFolder, Action::Layer(LayerAction::PaletteInFolder)),
+    button("paletteOnCanvas", Icon::PaletteOnCanvas, Action::Layer(LayerAction::PaletteOnCanvas)),
+    button("selectionIntersectLayer", Icon::SelectionIntersectLayer, Action::Layer(LayerAction::SelectionIntersect)),
+    button("mergeSelected", Icon::MergeSelected, Action::Layer(LayerAction::MergeSelected)),
 ];
 
 /// Every button the bar can hold: its own, then the ones Add puts on it.
@@ -2296,6 +2312,19 @@ fn ticked(files: &menus::FileInfo, e: &Editor, a: Action) -> bool {
         Action::SelectionBorder => e.selection().is_some() && files.selection_border,
         Action::SelectionLauncher => files.selection_launcher,
         Action::TextLauncher => files.text_launcher,
+        Action::Layer(la) => {
+            let layer = e.document().layer(e.layer());
+            let mask = layer.and_then(|l| l.mask.as_ref());
+            match la {
+                LayerAction::MaskOnOff => mask.is_some_and(|m| m.enabled),
+                LayerAction::ShowMaskArea => e.show_mask_area(),
+                LayerAction::MaskLink => mask.is_some_and(|m| m.linked),
+                LayerAction::ShowLayer => layer.is_some_and(|l| l.visible),
+                LayerAction::PaletteInFolder => layer.is_some_and(|l| l.palette_in_folder),
+                LayerAction::PaletteOnCanvas => layer.is_some_and(|l| l.palette_on_canvas),
+                _ => false,
+            }
+        }
         _ => false,
     }
 }
@@ -2333,6 +2362,15 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 | Action::SelectionBorder
                 | Action::SelectionLauncher
                 | Action::TextLauncher => ticked(&file_info(ui), e, a),
+                // the layer's switches lit while their menu lines are ticked (ours)
+                Action::Layer(
+                    LayerAction::MaskOnOff
+                    | LayerAction::ShowMaskArea
+                    | LayerAction::MaskLink
+                    | LayerAction::ShowLayer
+                    | LayerAction::PaletteInFolder
+                    | LayerAction::PaletteOnCanvas,
+                ) => ticked(&menus::FileInfo::default(), e, a),
                 _ => false,
             };
             let enabled = match a {
@@ -2351,6 +2389,17 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 Action::Layer(LayerAction::Delete) => e.can_delete_layer(),
                 Action::Layer(LayerAction::MergeDown) => e.can_merge_down(),
                 Action::Layer(LayerAction::Duplicate) => e.document().layer(e.layer()).is_some(),
+                Action::Layer(LayerAction::MergeSelected) => e.can_merge_selected(),
+                Action::OutlineSelection | Action::Layer(LayerAction::SelectionIntersect) => e.selection().is_some(),
+                Action::TurnCanvas(_) => !e.transforming(),
+                Action::DivideEqually => e.document().frame_folder_of(e.layer()).is_some(),
+                Action::Layer(LayerAction::MaskOnOff | LayerAction::ShowMaskArea | LayerAction::MaskLink) => {
+                    e.document().layer(e.layer()).is_some_and(|l| l.mask.is_some())
+                }
+                Action::Layer(LayerAction::ShowLayer) => e.document().layer(e.layer()).is_some(),
+                Action::Layer(LayerAction::PaletteInFolder | LayerAction::PaletteOnCanvas) => {
+                    e.document().layer(e.layer()).is_some_and(|l| l.palette.is_some())
+                }
                 // measured: greyed while the document has nothing to save
                 Action::Save => ui.unsaved(e),
                 Action::Nothing => false,

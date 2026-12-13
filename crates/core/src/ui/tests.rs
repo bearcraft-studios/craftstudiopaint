@@ -11624,11 +11624,11 @@ fn command_bar_settings_adds_a_chosen_menu_command_our_pictures_draw() {
     assert_eq!(kept[2], ["undo", "zoomIn", "redo"]);
     assert_eq!(crate::prefs::Prefs::from_json(&r.e.prefs().to_json()).command_bar, Some(kept.clone()));
     assert!(r.find(Hit::Act(Action::BarAdd)).is_none(), "already on the bar");
-    // a line our pictures don't draw yet: Add greyed
+    // a line the app has nothing for yet (every working line has its picture): Add greyed
     let edit = at(&r, "Edit");
     r.click(Hit::BarRow(u16::try_from(edit).unwrap_or_default()));
-    let to_opacity = at(&r, "Outline Selection");
-    choose(&mut r, to_opacity);
+    let off = at(&r, "Canvas Properties");
+    choose(&mut r, off);
     assert!(r.find(Hit::Act(Action::BarAdd)).is_none());
     // closed: the new button runs its command
     r.click(Hit::Act(Action::DialogCancel));
@@ -11677,7 +11677,7 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 184);
+    assert_eq!(addable.len(), 199);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
@@ -11965,7 +11965,7 @@ fn every_transform_new_correction_file_window_and_help_line_in_the_bar_tree_has_
 fn every_edit_layer_select_and_view_line_in_the_bar_tree_has_a_picture() {
     // our own drawings for the last lines of Edit, Layer, Select and View (and Brush Size's palette
     // line): on both layouts every working line there has a button whose picture's ink sits inside its
-    // square, no two on offer sharing one, besides the few still waiting for a picture
+    // square, no two on offer sharing one
     use super::icons::{Icon, ink_box};
     use super::layout::Palette;
     use super::menus::Item;
@@ -11979,35 +11979,15 @@ fn every_edit_layer_select_and_view_line_in_the_bar_tree_has_a_picture() {
             leaves(&it.sub, out);
         }
     }
-    // still without a picture of ours (the next round's)
-    let waiting = |a: &Action| {
-        matches!(
-            a,
-            Action::OutlineSelection
-                | Action::TurnCanvas(_)
-                | Action::DivideEqually
-                | Action::Layer(
-                    LayerAction::MaskOnOff
-                        | LayerAction::ShowMaskArea
-                        | LayerAction::MaskLink
-                        | LayerAction::ShowLayer
-                        | LayerAction::PaletteInFolder
-                        | LayerAction::PaletteOnCanvas
-                        | LayerAction::SelectionIntersect
-                        | LayerAction::MergeSelected
-                )
-        )
-    };
     let picture = |action: Action| build::button_icon(build::button_key(action)?);
     let mut seen = Vec::new();
     for r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1024.0, 600.8)] {
         let tree = bar_settings::tree(&r.ui, &r.e, 0);
         let first = usize::from(!r.ui.desktop);
-        let mut lines = Vec::new();
+        let mut lines: Vec<(String, Action)> = Vec::new();
         for m in [first + 1, first + 4, first + 5, first + 6] {
             leaves(std::slice::from_ref(&tree[m]), &mut lines);
         }
-        lines.retain(|(_, a)| !waiting(a));
         assert!(lines.len() >= 80, "desktop {}: {} lines", r.ui.desktop, lines.len());
         for (label, action) in &lines {
             let icon = picture(*action).unwrap_or_else(|| panic!("desktop {}: {label} has no picture", r.ui.desktop));
@@ -12027,6 +12007,13 @@ fn every_edit_layer_select_and_view_line_in_the_bar_tree_has_a_picture() {
         Action::Layer(LayerAction::SelectionRemove),
         Action::Layer(LayerAction::OrderBottom),
         Action::LinesTones,
+        Action::OutlineSelection,
+        Action::TurnCanvas(4),
+        Action::DivideEqually,
+        Action::Layer(LayerAction::MaskLink),
+        Action::Layer(LayerAction::PaletteOnCanvas),
+        Action::Layer(LayerAction::SelectionIntersect),
+        Action::Layer(LayerAction::MergeSelected),
     ] {
         assert!(seen.contains(&a), "{a:?} walked");
     }
@@ -12045,8 +12032,8 @@ fn every_edit_layer_select_and_view_line_in_the_bar_tree_has_a_picture() {
 #[test]
 fn window_and_view_switches_on_the_bar_light_while_their_menu_lines_are_ticked() {
     // ours (not measured for them, as the flip button): Command Bar, Advanced Tool Settings, Always
-    // Show Tab, the palettes' lines, Scroll Bar and the launchers kept on the bar light while their
-    // menu lines are ticked, read from the same state; pressed, both turn together
+    // Show Tab, the palettes' lines, Scroll Bar, the launchers and the layer's switches kept on the bar
+    // light while their menu lines are ticked, read from the same state; pressed, both turn together
     use super::layout::Palette;
     use super::menus::Item;
     fn ticked(items: &[Item], a: Action) -> Option<bool> {
@@ -12061,10 +12048,28 @@ fn window_and_view_switches_on_the_bar_light_while_their_menu_lines_are_ticked()
         ("scrollBar", Action::ScrollBar),
         ("selectionLauncher", Action::SelectionLauncher),
         ("textLauncher", Action::TextLauncher),
+        // the layer's switches, as the Layer menu's ticks
+        ("showLayerSwitch", Action::Layer(LayerAction::ShowLayer)),
+        ("maskOnOff", Action::Layer(LayerAction::MaskOnOff)),
+        ("maskLink", Action::Layer(LayerAction::MaskLink)),
+        ("showMaskArea", Action::Layer(LayerAction::ShowMaskArea)),
+        ("paletteInFolder", Action::Layer(LayerAction::PaletteInFolder)),
+        ("paletteOnCanvas", Action::Layer(LayerAction::PaletteOnCanvas)),
     ];
     let rigs = || [Rig::new(LayoutKind::Desktop), Rig::tablet(1280.0, 800.0)];
-    for (mut r, set) in rigs().into_iter().zip([0, 0]).chain(rigs().into_iter().zip([4, 4])) {
-        let set = &switches[set..set + 4];
+    let sets = rigs()
+        .into_iter()
+        .zip([0..4, 0..4])
+        .chain(rigs().into_iter().zip([4..8, 4..8]))
+        .chain(rigs().into_iter().zip([8..11, 8..11]))
+        .chain(rigs().into_iter().zip([11..14, 11..14]));
+    for (mut r, set) in sets {
+        if set.start >= 8 {
+            // a mask and a palette colour on the layer for its switches to turn
+            let _ = r.e.add_mask();
+            let _ = r.e.set_palette_colour(Some(0xFF33_66CC));
+        }
+        let set = &switches[set];
         let mut kept = build::default_bar(r.ui.desktop);
         kept.push(set.iter().map(|(k, _)| (*k).to_owned()).collect());
         let mut prefs = r.e.prefs().clone();
