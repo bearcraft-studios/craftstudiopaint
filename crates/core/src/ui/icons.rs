@@ -245,6 +245,29 @@ mod tests {
     }
 
     #[test]
+    fn the_tool_group_foots_pictures_are_a_box_taking_an_arrow_two_boxes_and_a_bin_with_three_lines() {
+        // measured (the tablet's tool group foot, lit): add from downloads an arrow down into a
+        // round-cornered box through a gap in its top, copy two round-cornered boxes with a plus in
+        // the front one, delete a bin with three lines down it (ours were a tray, a page with a plus
+        // and a bin with two lines); 2 px a unit
+        let inked = |icon: Icon, x: f32, y: f32| mask(icon, 48)[(y * 2.0) as usize * 48 + (x * 2.0) as usize] > 128;
+        let runs = |icon: Icon, y: f32| {
+            let m = mask(icon, 48);
+            let row = &m[(y * 2.0) as usize * 48..][..48];
+            row.windows(2).filter(|w| w[0] <= 128 && w[1] > 128).count() + usize::from(row[0] > 128)
+        };
+        // the bin's two sides and its three lines across its middle
+        assert_eq!(runs(Icon::Delete, 13.0), 5);
+        // the box's top either side of the gap, and the arrow's shaft in it
+        assert_eq!(runs(Icon::DownloadTray, 8.0), 3);
+        // the back box's top stopping short of the front box's right, its corner round
+        assert!(inked(Icon::Duplicate, 9.0, 4.0) && !inked(Icon::Duplicate, 20.0, 4.0));
+        // the front box's top edge, its round corner (the back box cut away round it) and the plus
+        assert!(inked(Icon::Duplicate, 18.0, 9.5) && !inked(Icon::Duplicate, 9.5, 9.5));
+        assert!(inked(Icon::Duplicate, 14.75, 14.75));
+    }
+
+    #[test]
     fn masks_are_antialiased_and_sized() {
         let m = mask(Icon::ZoomIn, 27);
         assert_eq!(m.len(), 27 * 27);

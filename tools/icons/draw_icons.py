@@ -201,8 +201,21 @@ def folder(x0=3, y0=6, x1=21, y1=19):
 
 
 def bin_icon():
+    # a lid with its handle over a tapering body with three lines down it
     return [cap((5, 6.5), (19, 6.5)), cap((10, 4), (14, 4)), cap((10, 4), (10, 6.5)), cap((14, 4), (14, 6.5))] + \
-        line([(6.5, 6.5), (7.5, 20), (16.5, 20), (17.5, 6.5)]) + [cap((10.2, 10), (10.4, 16.5)), cap((13.8, 10), (13.6, 16.5))]
+        line([(6.5, 6.5), (7.5, 20), (16.5, 20), (17.5, 6.5)]) + \
+        [cap((9.6, 10), (9.9, 16.5)), cap((12, 10), (12, 16.5)), cap((14.4, 10), (14.1, 16.5))]
+
+
+def rounded_frame(x0, y0, x1, y1, rad, w=W, gap=None):
+    """A rectangle's outline with round corners, its line centred on the bounds; `gap` leaves the top
+    edge open between two x's."""
+    top = [cap((x0 + rad, y0), (x1 - rad, y0), w)] if gap is None else \
+        [cap((x0 + rad, y0), (gap[0], y0), w), cap((gap[1], y0), (x1 - rad, y0), w)]
+    return top + [cap((x1, y0 + rad), (x1, y1 - rad), w), cap((x1 - rad, y1), (x0 + rad, y1), w),
+                  cap((x0, y1 - rad), (x0, y0 + rad), w),
+                  arc((x0 + rad, y0 + rad), rad, 180, 270, w), arc((x1 - rad, y0 + rad), rad, 270, 360, w),
+                  arc((x1 - rad, y1 - rad), rad, 0, 90, w), arc((x0 + rad, y1 - rad), rad, 90, 180, w)]
 
 
 def sparkle(c, r, inner=0.28):
@@ -805,7 +818,9 @@ def paper():
 
 
 def duplicate():
-    return line([(4, 8), (4, 20), (14, 20)]) + frame(8, 4, 20, 16) + plus_at((14, 10), 2.6, 0.7)
+    # two round-cornered boxes, the front one down to the right over the other with a plus in it
+    return (rounded_frame(4, 4, 14.5, 14.5, 2.5) + cut([box(8.3, 8.3, 21.2, 21.2, 3.2)])
+            + rounded_frame(9.5, 9.5, 20, 20, 2.5) + plus_at((14.75, 14.75), 2.6, 0.7))
 
 
 def transfer_down():
@@ -1412,7 +1427,8 @@ def wrench():
 
 
 def download_tray():
-    return [cap((12, 3), (12, 12.5)), arrowhead((12, 15.5), (0, 1), 3.4)] + line([(4, 14), (4, 20), (20, 20), (20, 14)])
+    # an arrow down into a round-cornered box through a gap in its top
+    return [cap((12, 3), (12, 12.5)), arrowhead((12, 15.5), (0, 1), 3.4)] + rounded_frame(4, 8, 20, 20, 2.5, W, (9.5, 14.5))
 
 
 def select_check():
