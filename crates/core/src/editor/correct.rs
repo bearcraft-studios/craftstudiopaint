@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::rulers::{self, Ruler};
 use craftstudiopaint_engine::vector::{self, VectorStroke};
 
 use super::object::OBJECT_REACH;
@@ -120,11 +121,16 @@ pub struct Pinch {
     pub add_points: bool,
     /// Lines of every vector layer can be grabbed, not only the chosen layer's.
     pub all_layers: bool,
+    /// The pull copied by the chosen layer's symmetry ruler: each copy of the press grabs the
+    /// line nearest it and pulls it the mirrored or turned way.
+    pub symmetry: bool,
 }
 
 impl Pinch {
-    /// As stored: level 10, 30 px, no points added, every layer.
-    pub const DEFAULT: Pinch = Pinch { level: 10, pressure: false, area: 30.0, add_points: false, all_layers: true };
+    /// As stored: level 10 under the pen's pressure, 30 px, no points added, every layer, the
+    /// symmetry ruler followed.
+    pub const DEFAULT: Pinch =
+        Pinch { level: 10, pressure: true, area: 30.0, add_points: false, all_layers: true, symmetry: true };
 }
 
 /// How far apart (screen pixels) the Pinch tool's added points are.
@@ -141,7 +147,20 @@ pub(super) struct PinchDrag {
     from: Vec2,
     reach: f32,
     step: Option<f32>,
+    /// The symmetry ruler the pull follows, and the lines its copies of the press grabbed.
+    ruler: Option<Ruler>,
+    copies: Vec<PinchCopy>,
     before: Snapshot,
+}
+
+/// A line a symmetry ruler's copy of a Pinch press grabbed: the line as it was, where along it,
+/// and the copy.
+pub(super) struct PinchCopy {
+    layer: LayerId,
+    line: usize,
+    original: Arc<VectorStroke>,
+    along: f32,
+    copy: rulers::Copy,
 }
 
 /// A drag with the Simplify or Connect vector line tool: the layer's lines as they were, which of
@@ -264,9 +283,35 @@ impl Editor {
         let s = self.pinch;
         let screen = self.viewport.density.max(0.1) / self.zoom().max(1e-3);
         let radius = s.area * screen / 2.0;
-        let mut best: Option<(f32, LayerId, usize, f32)> = None;
+        let Some((layer, line, along, original)) = self.pinch_grab(p, radius) else { return false };
+        let strength = vector::pinch_strength(u32::from(s.level));
+        let strength = if s.pressure { strength * pressure.clamp(0.0, 1.0) } else { strength };
+        let reach = strength.max(1.0) * screen;
+        let step = s.add_points.then_some(PINCH_POINT_STEP * screen);
+        // each other copy the symmetry ruler makes of the press grabs its own line (one already
+        // grabbed is left to the first pull)
+        let ruler = if s.symmetry { self.symmetry_for() } else { None };
+        let mut copies: Vec<PinchCopy> = Vec::new();
+        if let Some(r) = &ruler {
+            for copy in r.copies().into_iter().skip(1) {
+                let Some((l, i, a, o)) = self.pinch_grab(r.place(copy, p, 0.0).0, radius) else { continue };
+                if (l, i) != (layer, line) && !copies.iter().any(|k| (k.layer, k.line) == (l, i)) {
+                    copies.push(PinchCopy { layer: l, line: i, original: o, along: a, copy });
+                }
+            }
+        }
+        let before = self.snapshot();
+        self.pinch_drag = Some(PinchDrag { layer, line, original, along, from: p, reach, step, ruler, copies, before });
+        true
+    }
+
+    /// The line nearest canvas point `p` within `radius` the Pinch tool can grab (of the chosen
+    /// vector layer or of every one): its layer, its number, how far along it and the line.
+    fn pinch_grab(&self, p: Vec2, radius: f32) -> Option<(LayerId, usize, f32, Arc<VectorStroke>)> {
+        let all = self.pinch.all_layers;
+        let mut best: Option<(f32, LayerId, usize, f32, &Arc<VectorStroke>)> = None;
         for l in &self.document.layers {
-            if l.kind != LayerKind::Vector || !l.visible || l.locked || (!s.all_layers && l.id != self.layer) {
+            if l.kind != LayerKind::Vector || !l.visible || l.locked || (!all && l.id != self.layer) {
                 continue;
             }
             for (i, line) in l.strokes.iter().enumerate() {
@@ -274,34 +319,38 @@ impl Editor {
                     && d <= radius
                     && best.is_none_or(|b| d < b.0)
                 {
-                    best = Some((d, l.id, i, along));
+                    best = Some((d, l.id, i, along, line));
                 }
             }
         }
-        let Some((_, layer, line, along)) = best else { return false };
-        let Some(original) = self.document.layer(layer).and_then(|l| l.strokes.get(line)).cloned() else {
-            return false;
-        };
-        let strength = vector::pinch_strength(u32::from(s.level));
-        let strength = if s.pressure { strength * pressure.clamp(0.0, 1.0) } else { strength };
-        let reach = strength.max(1.0) * screen;
-        let step = s.add_points.then_some(PINCH_POINT_STEP * screen);
-        let before = self.snapshot();
-        self.pinch_drag = Some(PinchDrag { layer, line, original, along, from: p, reach, step, before });
-        true
+        best.map(|(_, layer, line, along, s)| (layer, line, along, s.clone()))
     }
 
-    /// The Pinch tool's drag goes on to screen point `at`: the grabbed place follows the pen.
+    /// The Pinch tool's drag goes on to screen point `at`: the grabbed place follows the pen, and
+    /// each symmetry copy's place the copied pen.
     pub fn pinch_to(&mut self, at: Vec2) {
         let Some(p) = self.screen_to_canvas(at) else { return };
         let Some(d) = self.pinch_drag.as_ref() else { return };
         let delta = p - d.from;
-        let pulled = d.original.pinched(d.along, delta.x, delta.y, d.reach, d.step);
-        let (layer, line) = (d.layer, d.line);
-        if let Some(slot) = self.document.layer_mut(layer).and_then(|l| l.strokes.get_mut(line)) {
-            *slot = Arc::new(pulled);
+        let mut pulls = vec![(d.layer, d.line, d.original.pinched(d.along, delta.x, delta.y, d.reach, d.step))];
+        if let Some(r) = &d.ruler {
+            for c in &d.copies {
+                let v = r.place(c.copy, p, 0.0).0 - r.place(c.copy, d.from, 0.0).0;
+                pulls.push((c.layer, c.line, c.original.pinched(c.along, v.x, v.y, d.reach, d.step)));
+            }
         }
-        self.document.redraw(layer);
+        let mut layers: Vec<LayerId> = Vec::new();
+        for (layer, line, pulled) in pulls {
+            if let Some(slot) = self.document.layer_mut(layer).and_then(|l| l.strokes.get_mut(line)) {
+                *slot = Arc::new(pulled);
+            }
+            if !layers.contains(&layer) {
+                layers.push(layer);
+            }
+        }
+        for layer in layers {
+            self.document.redraw(layer);
+        }
         self.changed();
     }
 
@@ -848,14 +897,51 @@ mod tests {
         // the Connect tool's settings are its own
         assert_eq!(e.line_fix(CONNECT_SUB), LineFix::CONNECT);
         // the Pinch tool's rows and settings
-        assert_eq!(labels(&e, PINCH_SUB), ["Pinch level", "Pressure", "Area", "Add control points", "Edit all layers"]);
+        assert_eq!(
+            labels(&e, PINCH_SUB),
+            ["Pinch level", "Pressure", "Area", "Add control points", "Edit all layers", "Snap to symmetry ruler"]
+        );
+        // as stored: the level under the pen's pressure, the symmetry ruler followed
         assert_eq!(e.pinch(), Pinch::DEFAULT);
+        assert!(Pinch::DEFAULT.pressure && Pinch::DEFAULT.symmetry);
         // its rows are set only with it in hand
         assert!(!set_property(&mut e, correct_item::PINCH_LEVEL, 50.0));
         e.set_correct_tool(Some(PINCH_SUB));
         assert!(set_property(&mut e, correct_item::PINCH_LEVEL, 500.0));
         assert!(set_property(&mut e, correct_item::PINCH_ADD, 1.0));
+        assert!(set_property(&mut e, correct_item::PINCH_SYMMETRY, 0.0));
         assert_eq!((e.pinch().level, e.pinch().add_points, e.pinch().area), (100, true, 30.0));
+        assert!(!e.pinch().symmetry && e.pinch().all_layers);
+    }
+
+    #[test]
+    fn pinch_vector_line_follows_the_symmetry_ruler() {
+        // lines along y = 100 and y = 200, a symmetry ruler along y = 150 mirroring across it
+        let row = |y: f32| line_along(&(20..=180).map(|x| (x as f32, y)).collect::<Vec<_>>());
+        let (mut e, id) = editor_with(vec![row(100.0), row(200.0)], PINCH_SUB);
+        let ruler = Ruler::Symmetry { a: Vec2::new(0.0, 150.0), b: Vec2::new(200.0, 150.0), lines: 2, mirror: true };
+        e.document.layer_mut(id).unwrap().rulers.push(ruler);
+        let m = e.to_screen();
+        let y = |s: &VectorStroke, x: f32| s.path.iter().find(|p| (p.x - x).abs() < 1e-3).map_or(f32::NAN, |p| p.y);
+        let (top, bottom) = (line(&e, id, 0), line(&e, id, 1));
+        // the upper line pulled 20 px down: the lower one is pulled 20 px up, one step
+        let steps = e.history_done();
+        assert!(e.pinch_press(m.apply(Vec2::new(100.0, 110.0)), 1.0));
+        e.pinch_to(m.apply(Vec2::new(100.0, 130.0)));
+        e.pinch_release();
+        let (a, b) = (line(&e, id, 0), line(&e, id, 1));
+        assert!((y(&a, 100.0) - 120.0).abs() < 1e-3, "{}", y(&a, 100.0));
+        assert!((y(&b, 100.0) - 180.0).abs() < 1e-3, "{}", y(&b, 100.0));
+        assert!((y(&b, 20.0) - 200.0).abs() < 1e-3 && (y(&b, 80.0) - 190.0).abs() < 1e-3);
+        assert_eq!(e.history_done(), steps + 1);
+        assert!(e.undo());
+        assert_eq!((line(&e, id, 0), line(&e, id, 1)), (top, bottom.clone()));
+        // with the option off only the grabbed line moves
+        e.set_pinch(Pinch { symmetry: false, ..Pinch::DEFAULT });
+        assert!(e.pinch_press(m.apply(Vec2::new(100.0, 110.0)), 1.0));
+        e.pinch_to(m.apply(Vec2::new(100.0, 130.0)));
+        e.pinch_release();
+        assert!((y(&line(&e, id, 0), 100.0) - 120.0).abs() < 1e-3 && line(&e, id, 1) == bottom);
     }
 
     #[test]

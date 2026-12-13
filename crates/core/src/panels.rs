@@ -1254,14 +1254,15 @@ pub mod correct_item {
     pub const PINCH_AREA: u32 = 9410;
     pub const PINCH_ADD: u32 = 9411;
     pub const PINCH_ALL: u32 = 9412;
-    pub const LAST: u32 = PINCH_ALL;
+    pub const PINCH_SYMMETRY: u32 = 9413;
+    pub const LAST: u32 = PINCH_SYMMETRY;
 }
 
 /// The correct line sub tool `sub`'s rows: the control point tool's processes as radio buttons
 /// (measured); the Simplify and Connect vector line tools' rows in their stored order (Simplify,
 /// Smooth corner, Process whole line, then Delete short lines, or Connect lines and its
 /// different-properties box; then the size); the Pinch vector line tool's in the stored settings'
-/// order (level and its pressure, area, adding points, every layer).
+/// order (level and its pressure, area, adding points, every layer, the symmetry ruler).
 pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
     use crate::editor::correct::{PINCH_SUB, SIMPLIFY_SUB};
     use correct_item::*;
@@ -1279,6 +1280,7 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             PropertyRow::new(PINCH_AREA, "Area", log_slider(min, max, 0.1, s.area, "px")),
             PropertyRow::new(PINCH_ADD, "Add control points", Control::Toggle { on: s.add_points }),
             PropertyRow::new(PINCH_ALL, "Edit all layers", Control::Toggle { on: s.all_layers }),
+            PropertyRow::new(PINCH_SYMMETRY, "Snap to symmetry ruler", Control::Toggle { on: s.symmetry }),
         ];
     }
     if sub == 0 {
@@ -1322,14 +1324,15 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
 fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
     use correct_item::*;
     let level = value.round().clamp(0.0, 255.0) as u8;
-    if (PINCH_LEVEL..=PINCH_ALL).contains(&id) {
+    if (PINCH_LEVEL..=PINCH_SYMMETRY).contains(&id) {
         let mut p = e.pinch();
         match id {
             PINCH_LEVEL => p.level = level,
             PINCH_PRESSURE => p.pressure = value >= 0.5,
             PINCH_AREA => p.area = value,
             PINCH_ADD => p.add_points = value >= 0.5,
-            _ => p.all_layers = value >= 0.5,
+            PINCH_ALL => p.all_layers = value >= 0.5,
+            _ => p.symmetry = value >= 0.5,
         }
         e.set_pinch(p);
         return true;
