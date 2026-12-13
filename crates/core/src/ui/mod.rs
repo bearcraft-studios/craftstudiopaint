@@ -535,6 +535,8 @@ pub struct Ui {
     /// Select Color Gamut's settings as its last OK left them (measured: it opens with them again;
     /// a change cancelled is dropped).
     gamut: dialog::ColourGamut,
+    /// Outline Selection's settings as its last OK left them (the dialog keeps all five).
+    outline: crate::editor::Outline,
     /// Convert to lines and tones' settings as the last OK left them.
     line_tone: craftstudiopaint_engine::linetone::LineTone,
     /// The settings its Preview shows on the canvas (none: no preview shown).
@@ -700,6 +702,7 @@ impl Ui {
             bar_folded: false,
             adjust_at: HashMap::new(),
             gamut: dialog::ColourGamut::default(),
+            outline: crate::editor::Outline::default(),
             line_tone: craftstudiopaint_engine::linetone::LineTone::default(),
             line_tone_shown: None,
             line_tone_presets: linetone::stock_presets(),
@@ -3229,6 +3232,11 @@ impl Ui {
                     self.dialog = Some(Dialog::selection_change(true));
                 }
             }
+            Action::OutlineSelection => {
+                if e.selection().is_some() {
+                    self.dialog = Some(Dialog::Outline(self.outline));
+                }
+            }
             Action::ClearOutside => {
                 e.clear_selected(true);
             }
@@ -3899,6 +3907,11 @@ impl Ui {
             Dialog::LinesTones(d) => {
                 self.line_tone = d.s;
                 e.convert_to_lines_and_tones(&d.s);
+            }
+            // the values are kept for next time
+            Dialog::Outline(o) => {
+                self.outline = o;
+                e.outline_selection(&o);
             }
             Dialog::Selection(c) => {
                 if c.shrink {
@@ -5262,6 +5275,8 @@ impl Ui {
             | ToggleId::TouchSize
             | ToggleId::DialogEdge
             | ToggleId::DialogRound(_)
+            | ToggleId::DialogSmooth
+            | ToggleId::DialogPlace(_)
             | ToggleId::Scaling(_)
             | ToggleId::AdjustPreview
             | ToggleId::AdjustCheck

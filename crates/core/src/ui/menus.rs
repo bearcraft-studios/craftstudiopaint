@@ -376,7 +376,12 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             off_sub("Colorize (Technology preview)"),
             off("Shading Assist(F)...", ""),
             item("Convert to drawing color(H)", "", Action::ToDrawingColour, paintable && (raster_kind || vector_kind)),
-            off("Outline Selection(G)...", ""),
+            item(
+                "Outline Selection(G)...",
+                "",
+                Action::OutlineSelection,
+                e.selection().is_some() && paintable && raster_kind,
+            ),
             item("Convert brightness to opacity", "", Action::BrightnessToOpacity, paintable && raster_kind),
             sep(),
             off_sub("Register Material(J)"),

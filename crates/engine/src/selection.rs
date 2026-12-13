@@ -19,6 +19,35 @@ pub enum SelectMode {
     Intersect,
 }
 
+/// Where a line drawn along the selection's edge goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BorderPlace {
+    /// Wholly outside the selection.
+    #[default]
+    Outside,
+    /// Half on each side, the odd pixel inside.
+    Centre,
+    /// Wholly inside.
+    Inside,
+}
+
+impl BorderPlace {
+    pub const ALL: [BorderPlace; 3] = [BorderPlace::Outside, BorderPlace::Centre, BorderPlace::Inside];
+    pub const NAMES: [&'static str; 3] = ["Draw outside", "Draw on border", "Draw inside"];
+
+    /// How much of a line `width` wide lies inside the edge and how much outside.
+    fn split(self, width: f32) -> (f32, f32) {
+        match self {
+            BorderPlace::Outside => (0.0, width),
+            BorderPlace::Inside => (width, 0.0),
+            BorderPlace::Centre => {
+                let inner = (width / 2.0).ceil();
+                (inner, (width - inner).max(0.0))
+            }
+        }
+    }
+}
+
 impl SelectMode {
     pub const ALL: [SelectMode; 4] = [SelectMode::New, SelectMode::Add, SelectMode::Remove, SelectMode::Intersect];
 
@@ -274,6 +303,50 @@ impl Selection {
         let cover =
             self.cover.iter().zip(d).map(|(v, dist)| if dist <= px + 1e-3 && *v > 0 { 0 } else { *v }).collect();
         Selection { width: self.width, height: self.height, cover: Arc::new(cover) }
+    }
+
+    /// A line `width` pixels wide along the selection's edge, as a cover byte per pixel: placed by
+    /// `place`, its corners square or `round`, its far side soft when `smooth`; the canvas's edge
+    /// counts as an edge of the selection when `at_edge` (else a selection reaching it gets no
+    /// line there).
+    pub fn border_cover(&self, width: f32, place: BorderPlace, round: bool, smooth: bool, at_edge: bool) -> Vec<u8> {
+        let mut out = vec![0u8; self.cover.len()];
+        if !(width.is_finite() && width > 0.0) {
+            return out;
+        }
+        let (inner, outer) = place.split(width);
+        // how much of a pixel `dist` from the edge's other side lies within `reach` of the edge
+        let part = |dist: f32, reach: f32| -> u8 {
+            let p = if reach <= 0.0 || !dist.is_finite() {
+                0.0
+            } else if smooth {
+                (reach + 1.0 - dist).clamp(0.0, 1.0)
+            } else if dist <= reach + 1e-3 {
+                1.0
+            } else {
+                0.0
+            };
+            (p * 255.0).round() as u8
+        };
+        let solid = self.solid();
+        if inner > 0.0 {
+            let outside: Vec<bool> = solid.iter().map(|s| !s).collect();
+            let d = distance_to(&outside, self.width, self.height, round, at_edge);
+            for ((o, s), dist) in out.iter_mut().zip(&solid).zip(d) {
+                if *s {
+                    *o = part(dist, inner);
+                }
+            }
+        }
+        if outer > 0.0 {
+            let d = distance_to(&solid, self.width, self.height, round, false);
+            for ((o, s), dist) in out.iter_mut().zip(&solid).zip(d) {
+                if !*s {
+                    *o = part(dist, outer);
+                }
+            }
+        }
+        out
     }
 
     /// The selection's border: the edges between pixels selected at least half and the rest
@@ -658,6 +731,36 @@ mod tests {
         assert_eq!(count(&all.shrunk(2.0, true, true)), 16 * 16);
         // nothing to grow from stays nothing
         assert!(Selection::none(5, 5).grown(3.0, true).is_empty());
+    }
+
+    #[test]
+    fn a_border_inside_a_square_selection_is_a_frame_of_its_width() {
+        use BorderPlace::*;
+        let full = |c: &[u8]| c.iter().filter(|v| **v == 255).count();
+        // a 30 px square from 5 to 35 on a 40 px canvas
+        let sq = Selection::rectangle(40, 40, Vec2::new(5.0, 5.0), Vec2::new(35.0, 35.0), false);
+        let inside = sq.border_cover(10.0, Inside, false, false, false);
+        assert_eq!(full(&inside), 30 * 30 - 10 * 10);
+        let at = |c: &[u8], x: usize, y: usize| c[y * 40 + x];
+        assert_eq!((at(&inside, 5, 5), at(&inside, 14, 20), at(&inside, 15, 20), at(&inside, 4, 20)), (255, 255, 0, 0));
+        // outside: a ring round it, square corners filled
+        let outside = sq.border_cover(3.0, Outside, false, false, false);
+        assert_eq!(full(&outside), 36 * 36 - 30 * 30);
+        assert_eq!((at(&outside, 2, 2), at(&outside, 5, 5), at(&outside, 1, 20)), (255, 0, 0));
+        // on the border: half each side, the odd pixel inside
+        assert_eq!(full(&sq.border_cover(4.0, Centre, false, false, false)), 34 * 34 - 26 * 26);
+        assert_eq!(full(&sq.border_cover(3.0, Centre, false, false, false)), 32 * 32 - 26 * 26);
+        // round corners leave the outer corner off; anti-aliased, partly
+        let r = sq.border_cover(3.0, Outside, true, false, false);
+        assert_eq!((at(&r, 2, 2), at(&r, 3, 2), at(&r, 3, 3), at(&r, 2, 20)), (0, 0, 255, 255));
+        let soft = sq.border_cover(3.0, Outside, true, true, false);
+        assert!(at(&soft, 3, 2) > 0 && at(&soft, 3, 2) < 255, "{}", at(&soft, 3, 2));
+        assert_eq!((at(&soft, 2, 2), at(&soft, 3, 3)), (0, 255));
+        // the canvas's edge counts only when asked
+        let all = Selection::all(40, 40);
+        assert_eq!(full(&all.border_cover(2.0, Inside, false, false, true)), 40 * 40 - 36 * 36);
+        assert_eq!(full(&all.border_cover(2.0, Inside, false, false, false)), 0);
+        assert_eq!(full(&Selection::none(8, 8).border_cover(2.0, Centre, true, true, true)), 0);
     }
 
     #[test]

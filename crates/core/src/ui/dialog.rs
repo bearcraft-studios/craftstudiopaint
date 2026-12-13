@@ -241,6 +241,8 @@ pub enum Dialog {
         count: usize,
     },
     Selection(SelectionChange),
+    /// Edit › Outline Selection.
+    Outline(crate::editor::Outline),
     /// A colour correction or filter (drawn and run by `adjust`).
     Adjust(Box<AdjustDialog>),
     About,
@@ -1088,6 +1090,7 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogHeight) => n.height.to_string(),
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
+            (Dialog::Outline(o), FieldId::DialogAmount) => format!("{}", o.width),
             (Dialog::ColourGamut(g), FieldId::DialogAmount) => format!("{:.2}", g.margin),
             (Dialog::DisplayResolution(d), FieldId::DialogDpi) => format!("{:.1}", d.dpi),
             (Dialog::LinesTones(d), FieldId::LineTone(i)) => d.field(i),
@@ -1354,6 +1357,12 @@ impl Dialog {
             }
             return;
         }
+        if let (Dialog::Outline(o), FieldId::DialogAmount) = (&mut *self, id) {
+            if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+                o.width = v.clamp(1.0, MAX_SELECTION_CHANGE);
+            }
+            return;
+        }
         let Dialog::NewCanvas(n) = self else { return };
         let number = text.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 1.0).map(|v| v.round() as u32);
         let side =
@@ -1470,6 +1479,15 @@ impl Dialog {
             }
             (Dialog::Selection(c), ToggleId::DialogEdge) => c.at_edge = !c.at_edge,
             (Dialog::Selection(c), ToggleId::DialogRound(round)) => c.round = round,
+            (Dialog::Outline(o), ToggleId::DialogEdge) => o.at_edge = !o.at_edge,
+            (Dialog::Outline(o), ToggleId::DialogRound(round)) => o.round = round,
+            (Dialog::Outline(o), ToggleId::DialogSmooth) => o.smooth = !o.smooth,
+            (Dialog::Outline(o), ToggleId::DialogPlace(i)) => {
+                o.place = craftstudiopaint_engine::selection::BorderPlace::ALL
+                    .get(usize::from(i))
+                    .copied()
+                    .unwrap_or_default();
+            }
             (Dialog::ColourGamut(g), ToggleId::GamutMode(m)) => {
                 use craftstudiopaint_engine::selection::SelectMode;
                 g.mode = match m {
@@ -1660,6 +1678,7 @@ impl Dialog {
             Dialog::Preferences { .. } => "Preferences",
             Dialog::Selection(c) if c.shrink => "Shrink selected area",
             Dialog::Selection(_) => "Expand selected area",
+            Dialog::Outline(_) => "Outline Selection",
             Dialog::Adjust(a) => a.title(),
             Dialog::About => "About",
             Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
@@ -1756,6 +1775,8 @@ impl Dialog {
             // measured: 364 × 136 and 364 × 156
             Dialog::Selection(c) if c.shrink => (364.0, 156.0),
             Dialog::Selection(_) => (364.0, 136.0),
+            // GUESS (not measured): the Expand dialog's width, a row more for each setting
+            Dialog::Outline(_) => (420.0, 256.0),
             Dialog::Adjust(a) => a.kind.size(),
             Dialog::About | Dialog::Message(_) => (380.0, 150.0),
             // measured: 711 × 324, 474 × 174 (delete), 566 × 174 (reset) px at 150 %
@@ -2131,6 +2152,49 @@ impl Dialog {
                 if c.shrink {
                     checkbox(out, form.x, form.y + 86.0, c.at_edge, "Shrink at edge of canvas", ToggleId::DialogEdge);
                 }
+            }
+            Dialog::Outline(o) => {
+                // GUESS (not measured): the Expand dialog's rows, the three places stacked
+                use craftstudiopaint_engine::selection::BorderPlace;
+                let (buttons, form) = body.split_right(96.0);
+                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 8.0, buttons.y + 32.0, 80.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                label(out, R::new(form.x, form.y, 116.0, 24.0), "Line width:");
+                value_box(
+                    out,
+                    R::new(form.x + 124.0, form.y, 64.0, 24.0),
+                    format!("{}", o.width),
+                    FieldId::DialogAmount,
+                );
+                out.text(R::new(form.x + 196.0, form.y, 30.0, 24.0), "px", TEXT, th.text, Align::Left);
+                label(out, R::new(form.x, form.y + 34.0, 116.0, 24.0), "Border type:");
+                for (i, (place, name)) in BorderPlace::ALL.into_iter().zip(BorderPlace::NAMES).enumerate() {
+                    let b = R::new(form.x + 124.0, form.y + 34.0 + i as f32 * 24.0, 160.0, 22.0);
+                    out.round(b, if o.place == place { th.chosen } else { th.field }, 2.0);
+                    out.text(b, name, TEXT, th.text, Align::Centre);
+                    out.hit(b, Hit::Toggle(ToggleId::DialogPlace(i as u8)));
+                }
+                label(out, R::new(form.x, form.y + 116.0, 116.0, 24.0), "Expansion type:");
+                for (i, (icon, round)) in
+                    [(super::icons::Icon::CornerSquare, false), (super::icons::Icon::CornerRound, true)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let b = R::new(form.x + 124.0 + i as f32 * 48.0, form.y + 108.0, 40.0, 40.0);
+                    if o.round == round {
+                        out.rect(b, th.chosen);
+                    }
+                    out.icon(b, icon, 22.0, th.icon);
+                    out.hit(b, Hit::Toggle(ToggleId::DialogRound(round)));
+                }
+                checkbox(out, form.x, form.y + 160.0, o.smooth, "Anti-aliasing", ToggleId::DialogSmooth);
+                checkbox(out, form.x, form.y + 184.0, o.at_edge, "Draw on canvas edge", ToggleId::DialogEdge);
             }
             Dialog::FrameFolder(f) => {
                 // measured: the name's box, Draw border, Line width with "px", Anti-aliasing; OK

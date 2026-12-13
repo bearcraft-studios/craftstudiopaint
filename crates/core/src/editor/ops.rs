@@ -15,11 +15,33 @@ use craftstudiopaint_engine::optools::{
     self, FillKind, FillTool, OpSettings, Refer, ReferExclude, SelectShape, SelectTool, TextColour, TextTool,
 };
 use craftstudiopaint_engine::raster::{Raster, TILE};
-use craftstudiopaint_engine::selection::{SelectMode, Selection, ellipse_points};
+use craftstudiopaint_engine::selection::{BorderPlace, SelectMode, Selection, ellipse_points};
 use craftstudiopaint_engine::subtool::AntiAliasing;
 use craftstudiopaint_engine::text::TextBox;
 
 use super::{Editor, Snapshot};
+
+/// Edit › Outline Selection's values, kept from one use to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    /// The line's width, pixels.
+    pub width: f32,
+    pub place: BorderPlace,
+    /// Round corners (else square).
+    pub round: bool,
+    /// Anti-aliasing.
+    pub smooth: bool,
+    /// The canvas's edge counts as an edge of the selection.
+    pub at_edge: bool,
+}
+
+/// GUESS (not measured): 1 px like Expand selected area, outside, square, anti-aliased, the
+/// canvas's edge not drawn.
+impl Default for Outline {
+    fn default() -> Outline {
+        Outline { width: 1.0, place: BorderPlace::Outside, round: false, smooth: true, at_edge: false }
+    }
+}
 
 /// A selection with its border and bounds worked out once.
 #[derive(Clone, Debug, PartialEq)]
@@ -906,6 +928,28 @@ impl Editor {
         true
     }
 
+    /// Edit › Outline Selection: a line `o.width` pixels wide along the selection's edge, in the
+    /// main colour, on the chosen raster layer (not kept inside the selection).
+    pub fn outline_selection(&mut self, o: &Outline) -> bool {
+        self.name_step("Outline Selection");
+        let Some(sel) = self.selection.clone() else { return false };
+        let Some(id) = self.paintable_raster() else { return false };
+        let cover = sel.selection.border_cover(o.width, o.place, o.round, o.smooth, o.at_edge);
+        if cover.iter().all(|c| *c == 0) {
+            return false;
+        }
+        let before = self.snapshot();
+        let colour = self.colour();
+        let clear = self.clear_colour;
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
+        if lay_cover(clear, &mut l.pixels, &cover, colour, 1.0, keep, None).is_empty() {
+            return false;
+        }
+        self.record(before);
+        true
+    }
+
     /// The selected pixels of the chosen layer onto a new layer above it, chosen (taken off the
     /// layer too when `cut`).
     pub fn paste_selected(&mut self, cut: bool) -> bool {
@@ -1755,6 +1799,33 @@ mod tests {
         let p = at(&e, 5.0, 5.0);
         e.stroke_begin(p, PenState::new(1.0, 20.0));
         assert!(e.cancel_job() && !e.drawing_polyline());
+    }
+
+    #[test]
+    fn outline_selection_draws_a_frame_of_its_width_in_the_main_colour() {
+        let mut e = editor();
+        let o = Outline { width: 10.0, place: BorderPlace::Inside, round: false, smooth: false, at_edge: false };
+        assert!(!e.outline_selection(&o), "nothing selected");
+        e.add_layer();
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (50.0, 20.0), (80.0, 50.0));
+        assert_eq!(selected(&e), 30 * 30);
+        e.set_colour(Rgba::BLACK);
+        assert!(e.outline_selection(&o));
+        let opaque = |e: &Editor| {
+            let l = e.document().layer(e.layer()).unwrap();
+            (0..100)
+                .flat_map(|y| (0..200).map(move |x| (x, y)))
+                .filter(|(x, y)| l.pixels.pixel(*x, *y)[3] == 255)
+                .count()
+        };
+        assert_eq!(opaque(&e), 30 * 30 - 10 * 10);
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!((l.pixels.pixel(50, 20)[3], l.pixels.pixel(65, 35)[3], l.pixels.pixel(49, 35)[3]), (255, 0, 0));
+        // outside the selection too: the line is not kept inside it
+        assert!(e.outline_selection(&Outline { width: 3.0, place: BorderPlace::Outside, ..o }));
+        assert_eq!(opaque(&e), 36 * 36 - 10 * 10);
+        assert_eq!(selected(&e), 30 * 30);
     }
 
     #[test]

@@ -4363,6 +4363,39 @@ fn select_colour_gamut_selects_by_canvas_presses_and_cancel_takes_them_back() {
 }
 
 #[test]
+fn outline_selection_draws_with_the_dialog_values_and_keeps_them() {
+    use craftstudiopaint_engine::selection::BorderPlace;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::OutlineSelection);
+    assert!(r.ui.dialog.is_none(), "nothing selected");
+    r.e.add_layer();
+    r.e.select_all();
+    r.ui.act(&mut r.e, &mut r.t, Action::OutlineSelection);
+    if let Some(d) = r.ui.dialog.as_mut() {
+        d.set_field(FieldId::DialogAmount, "4");
+    }
+    r.click(Hit::Toggle(ToggleId::DialogPlace(2)));
+    r.click(Hit::Toggle(ToggleId::DialogEdge));
+    r.click(Hit::Toggle(ToggleId::DialogRound(true)));
+    r.click(Hit::Act(Action::DialogOk));
+    assert!(r.ui.dialog.is_none());
+    // all selected, inside, the canvas's edge drawn: a 4 px frame round the canvas
+    let (w, h) = r.e.canvas_size();
+    let l = r.e.document().layer(r.e.layer()).unwrap();
+    let alpha = |x: u32, y: u32| l.pixels.pixel(x, y)[3];
+    assert_eq!((alpha(0, h / 2), alpha(3, h / 2), alpha(4, h / 2), alpha(w / 2, h / 2)), (255, 255, 0, 0));
+    // it opens again with them; a change cancelled is dropped
+    r.ui.act(&mut r.e, &mut r.t, Action::OutlineSelection);
+    let want =
+        crate::editor::Outline { width: 4.0, place: BorderPlace::Inside, round: true, smooth: true, at_edge: true };
+    assert_eq!(r.ui.dialog, Some(Dialog::Outline(want)));
+    r.click(Hit::Toggle(ToggleId::DialogSmooth));
+    r.click(Hit::Act(Action::DialogCancel));
+    r.ui.act(&mut r.e, &mut r.t, Action::OutlineSelection);
+    assert_eq!(r.ui.dialog, Some(Dialog::Outline(want)));
+}
+
+#[test]
 fn select_colour_gamut_keeps_what_ok_left_and_its_popup_steps_the_margin() {
     let mut r = Rig::new(LayoutKind::Desktop);
     let margin = |r: &Rig| match &r.ui.dialog {

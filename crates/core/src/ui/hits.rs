@@ -189,6 +189,8 @@ pub enum Action {
     ClearOutside,
     /// Edit › Convert to drawing color.
     ToDrawingColour,
+    /// Edit › Outline Selection's dialog.
+    OutlineSelection,
     /// Edit › Convert brightness to opacity.
     BrightnessToOpacity,
     /// The selected pixels onto a new layer, taken off the chosen one (cut) or not.
@@ -557,6 +559,9 @@ pub enum ToggleId {
     /// The Shrink dialog's "at the canvas's edge", and either dialog's corner shape.
     DialogEdge,
     DialogRound(bool),
+    /// Outline Selection's anti-aliasing and where its line goes (`BorderPlace::ALL`).
+    DialogSmooth,
+    DialogPlace(u8),
     /// The Select Color Gamut dialog's selection type (0 new, 1 add, 2 remove), its Refer
     /// multiple and its Reset.
     GamutMode(u8),
