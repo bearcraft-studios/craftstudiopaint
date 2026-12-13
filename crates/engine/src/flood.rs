@@ -261,6 +261,12 @@ pub fn closed_areas(reference: &Raster, within: &[bool], s: &FillSettings) -> (V
         };
         kept = back(&kept);
         outside = back(&outside);
+        // the dead ends and sharp corners joined to a kept area, as the fill's narrow areas
+        // (GUESS: not cut at the shape's edge)
+        if s.narrow {
+            let clear: Vec<bool> = line.iter().map(|l| !*l).collect();
+            add_slivers(&mut kept, &clear, &open, wu, hu);
+        }
     }
     if let Some((by, mode)) = s.scaling.filter(|(by, _)| by.is_finite() && *by != 0.0) {
         kept = scale(&kept, &bytes, w, h, by, mode);
@@ -765,5 +771,25 @@ mod tests {
         // grown under the lines by the area scaling
         let grow = FillSettings { scaling: Some((2.0, ScaleMode::Round)), ..s };
         assert!(closed_areas(&r, &within, &grow).0[3 * 60 + 10]);
+    }
+
+    #[test]
+    fn closed_areas_take_the_narrow_areas_a_closed_gap_leaves() {
+        // the narrow-areas box: a 6 px gap in its right side, a 2 px dead end through that side
+        let mut r = boxed(100, 80, (10, 10, 60, 60), 4, 6);
+        for y in 18..24 {
+            for x in 56..82 {
+                let wall = !(20..22).contains(&y) || x >= 80;
+                r.set_pixel(x, y, if wall { [0, 0, 0, 255] } else { [0, 0, 0, 0] });
+            }
+        }
+        let within: Vec<bool> = (0..100 * 80).map(|i| (i % 100) < 90).collect();
+        let closed = FillSettings { close_gap: Some(10.0), tolerance: 30.0, ..settings() };
+        let (without, _) = closed_areas(&r, &within, &closed);
+        assert!(without[35 * 100 + 35] && !without[20 * 100 + 75], "the dead end's far part left");
+        let (with, outside) = closed_areas(&r, &within, &FillSettings { narrow: true, ..closed });
+        assert!((56..80).all(|x| with[20 * 100 + x] && with[21 * 100 + x]));
+        // the clear round the box, past the closed gap, stays out
+        assert!(!with[5 * 100 + 5] && outside[5 * 100 + 5] && !with[35 * 100 + 70]);
     }
 }
