@@ -2130,6 +2130,247 @@ def show_tool_sliders():
     return out
 
 
+def show_brush_size():
+    # the brush size palette: three dots growing up the diagonal (taller than its tab's row)
+    return [dot((5.5, 18.5), 1.6), dot((10.5, 13.0), 2.6), dot((16.8, 7.0), 3.9)]
+
+
+# ---- the menus' other lines: View's, Edit's and Layer's last ones ----
+
+def dashed_ring(c, r, n=8):
+    return [arc(c, r, k * 360 / n + 9, (k + 1) * 360 / n - 9) for k in range(n)]
+
+
+def dashed_poly(pts, n=2):
+    out = []
+    for a, b in zip(pts, pts[1:] + pts[:1]):
+        for k in range(n):
+            t0, t1 = (k + 0.2) / n, (k + 0.7) / n
+            out.append(cap((a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0), (a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1)))
+    return out
+
+
+def lay(c, hw=7.0, hh=3.3):
+    """A layer's outline seen from above."""
+    return line(layer_sheet(c, hw, hh), W, True)
+
+
+def closed_eye(c, hw=5.0):
+    """A shut eye: its lid's curve and three lashes."""
+    r = hw / math.sin(math.radians(55))
+    o = (c[0], c[1] - r * math.cos(math.radians(55)))
+    lashes = [cap((o[0] + r * math.cos(math.radians(a)), o[1] + r * math.sin(math.radians(a))),
+                  (o[0] + (r + 2.2) * math.cos(math.radians(a)), o[1] + (r + 2.2) * math.sin(math.radians(a)))) for a in (60, 90, 120)]
+    return [arc(o, r, 35, 145)] + lashes
+
+
+def x_badge(c, s=2.4):
+    return cut(dot(c, s + 1.8)) + [cap((c[0] - s, c[1] - s), (c[0] + s, c[1] + s)), cap((c[0] + s, c[1] - s), (c[0] - s, c[1] + s))]
+
+
+def minus_badge(c, s=3.2):
+    return cut(dot(c, s + 1.4)) + minus_at(c, s, W)
+
+
+def corner_marks(x0=3.5, y0=3.5, x1=20.5, y1=20.5, m=4.0):
+    """A transform's box: its four corners only."""
+    return (line([(x0, y0 + m), (x0, y0), (x0 + m, y0)]) + line([(x1 - m, y0), (x1, y0), (x1, y0 + m)])
+            + line([(x1, y1 - m), (x1, y1), (x1 - m, y1)]) + line([(x0 + m, y1), (x0, y1), (x0, y1 - m)]))
+
+
+def launcher_bar():
+    """A launcher: a short bar of three buttons under what it serves."""
+    return frame(3.5, 16.5, 20.5, 21.0) + [cap((9.2, 16.5), (9.2, 21.0)), cap((14.8, 16.5), (14.8, 21.0))]
+
+
+def zoom_200():
+    # a lens doubling what it shows: two bars in it, a handle
+    return [ring((10.0, 10.0), 6.5), cap((14.8, 14.8), (20.5, 20.5), 1.3), cap((8.2, 7.5), (8.2, 12.5)), cap((11.8, 7.5), (11.8, 12.5))]
+
+
+def reset_display():
+    # the view's frame and an arrow turning back inside it
+    return frame(3.5, 4.5, 20.5, 19.5) + arc_arrow((12.0, 12.0), 4.2, 300, 20, W, 2.6)
+
+
+def print_size():
+    # a page over a ruler with its marks
+    ticks = [cap((x, 18.5), (x, 20.0)) for x in (6.5, 9.5, 12.5, 15.5, 18.5)]
+    return sheet(6.5, 3.0, 17.5, 15.5, 3.0) + frame(3.5, 18.0, 20.5, 21.5) + ticks
+
+
+def scroll_bar():
+    # a window with a bar down its right side, its thumb solid
+    return frame(3.5, 3.5, 20.5, 20.5) + [cap((16.0, 3.5), (16.0, 20.5)), box(17.2, 7.0, 19.3, 12.5, 0.4)]
+
+
+def selection_border():
+    # a selection's dashed edge round an open eye
+    eye_ = [arc((12.0, 15.6), 5.6, 225, 315), arc((12.0, 8.4), 5.6, 45, 135), dot((12.0, 12.0), 1.4)]
+    return dashed_ring((12.0, 12.0), 8.5) + eye_
+
+
+def selection_launcher():
+    # a dashed selection over its launcher
+    return dashed_rect(4.5, 3.5, 19.5, 13.5) + launcher_bar()
+
+
+def text_launcher():
+    # a letter over its launcher
+    return scaled(letter_t(), 0.55, (12.0, 3.5)) + launcher_bar()
+
+
+def grid_settings():
+    # a grid with a slider along its foot and one up its side
+    lines_ = [cap((7.2, 3.5), (7.2, 14.5)), cap((10.8, 3.5), (10.8, 14.5)), cap((3.5, 7.2), (14.5, 7.2)), cap((3.5, 10.8), (14.5, 10.8))]
+    sliders = [cap((3.5, 19.0), (20.5, 19.0)), dot((14.0, 19.0), 1.8), cap((19.0, 3.5), (19.0, 15.0)), dot((19.0, 8.0), 1.8)]
+    return frame(3.5, 3.5, 14.5, 14.5) + lines_ + sliders
+
+
+def to_drawing_colour():
+    # an outlined shape turned solid: a ring, an arrow round to a disc
+    return [ring((7.0, 7.0), 4.0), dot((17.0, 17.0), 4.0), cap((12.5, 5.5), (18.0, 5.5)), cap((18.0, 5.5), (18.0, 8.6)),
+            arrowhead((18.0, 11.2), (0, 1), 2.6)]
+
+
+def brightness_to_opacity():
+    # a square half solid, its other half a few see-through squares
+    return frame(3.5, 3.5, 20.5, 20.5) + [poly([(3.5, 3.5), (3.5, 20.5), (20.5, 20.5)]), box(13.0, 4.5, 16.5, 8.0), box(16.5, 8.0, 19.5, 11.5)]
+
+
+def transform_ok():
+    # a transform's corners and a tick
+    return corner_marks() + line([(7.5, 12.5), (10.8, 15.8), (16.8, 8.2)])
+
+
+def transform_cancel():
+    # a transform's corners and a cross
+    return corner_marks() + [cap((8.5, 8.5), (15.5, 15.5)), cap((15.5, 8.5), (8.5, 15.5))]
+
+
+def pick_screen_colour():
+    # a screen on its stand, a crosshair picking on it
+    aim = [ring((12.0, 10.0), 2.8), cap((12.0, 5.6), (12.0, 7.0)), cap((12.0, 13.0), (12.0, 14.4)), cap((7.6, 10.0), (9.0, 10.0)),
+           cap((15.0, 10.0), (16.4, 10.0))]
+    return frame(3.5, 4.0, 20.5, 16.0) + [cap((12.0, 16.0), (12.0, 19.5)), cap((8.0, 20.0), (16.0, 20.0))] + aim
+
+
+def new_layer_of(mark):
+    """A New Layer line: the kind's mark at the upper left, a new layer with a plus at the lower right."""
+    def drawn():
+        return flat(mark()) + lay((16.5, 19.0), 5.6, 2.8) + plus_at((20.0, 12.4), 2.0)
+    return drawn
+
+
+def new_gradient():
+    return frame(3.5, 3.5, 14.0, 14.0) + [cap((x, 3.5), (x, 14.0)) for x in (6.5, 9.0, 11.0, 12.5)]
+
+
+def new_fill():
+    return [box(3.5, 3.5, 14.0, 14.0, 1.0)]
+
+
+def new_tone():
+    return frame(3.5, 3.5, 14.0, 14.0) + [dot((x, y), 1.0) for x in (6.2, 8.75, 11.3) for y in (6.2, 8.75, 11.3)]
+
+
+def new_text():
+    return scaled(letter_t(), 0.65, (3.0, 3.0))
+
+
+def new_frame_folder():
+    return folder(3.0, 3.5, 15.0, 14.0) + [cap((9.0, 7.5), (9.0, 12.0)), cap((9.0, 9.5), (13.0, 9.5))]
+
+
+def perspective_ruler():
+    # a vanishing point on the horizon, lines running down from it, one across them
+    rays = [cap((12.0, 4.5), (x, 20.5)) for x in (3.5, 12.0, 20.5)]
+    return [cap((3.5, 4.5), (20.5, 4.5)), dot((12.0, 4.5), 1.6), cap((6.7, 15.0), (17.3, 15.0))] + rays
+
+
+def group_layer():
+    # a folder holding a layer
+    return folder(3.0, 4.5, 21.0, 20.0) + lay((12.0, 14.5), 5.0, 2.4)
+
+
+def ungroup_layer():
+    # a layer rising out of a folder
+    return folder(3.0, 10.0, 21.0, 21.0) + lay((12.0, 4.8), 5.5, 2.4) + [cap((12.0, 17.0), (12.0, 12.0)), arrowhead((12.0, 9.6), (0, -1), 2.4)]
+
+
+def delete_empty():
+    # an empty (dashed) layer, crossed out
+    return dashed_poly(layer_sheet((11.0, 10.0), 8.0, 4.2)) + x_badge((18.0, 18.0))
+
+
+def delete_hidden():
+    # a shut eye over a layer, crossed out
+    return closed_eye((10.5, 5.5)) + lay((10.5, 13.5), 7.0, 3.3) + x_badge((18.5, 18.5))
+
+
+def hide_drafts():
+    # a shut eye over a draft (dashed) layer
+    return closed_eye((12.0, 5.5), 6.0) + dashed_poly(layer_sheet((12.0, 16.0), 8.5, 4.2))
+
+
+def mask_outside():
+    # everything round the dashed selection covered
+    return [box(3.5, 3.5, 20.5, 20.5, 1.0)] + cut(dot((12.0, 12.0), 6.2)) + dashed_ring((12.0, 12.0), 4.6, 6)
+
+
+def mask_selection():
+    # the dashed selection itself covered
+    return frame(3.5, 3.5, 20.5, 20.5) + [dot((12.0, 12.0), 4.4)] + dashed_ring((12.0, 12.0), 6.4)
+
+
+def edit_mask():
+    # a mask's thumbnail and a pen on it
+    pen = [cap((14.8, 19.2), (20.6, 13.4), 1.3), poly([(12.6, 21.4), (13.4, 18.2), (15.8, 20.6)], 0.2)]
+    return frame(3.5, 3.5, 15.0, 15.0) + [dot((9.25, 9.25), 3.0)] + cut(cap((14.8, 19.2), (20.6, 13.4), 2.5)) + pen
+
+
+def layer_name():
+    # a layer and a typing cursor
+    return lay((10.0, 14.0), 7.0, 3.3) + [cap((18.5, 4.0), (18.5, 16.0)), cap((16.5, 4.0), (20.5, 4.0)), cap((16.5, 16.0), (20.5, 16.0))]
+
+
+def selection_from(badge):
+    """A selection taken from a layer: a solid layer in a dashed edge, a badge saying how."""
+    def drawn():
+        if badge is None:
+            return dashed_rect(3.5, 3.5, 20.5, 20.5) + [poly(layer_sheet((12.0, 12.0), 5.5, 2.6))]
+        return dashed_rect(3.5, 3.5, 17.0, 17.0) + [poly(layer_sheet((10.25, 10.25), 4.0, 2.0))] + badge
+    return drawn
+
+
+def lines_tones():
+    # a drawn line beside a tone's dots
+    return line([(3.5, 18.5), (6.5, 8.0), (9.5, 14.0), (12.0, 5.0)]) + [dot((x, y), 1.1) for x in (15.5, 19.0) for y in (7.5, 12.0, 16.5)]
+
+
+def merge_visible_new():
+    # two layers merged down into a new solid one, a plus beside it
+    stack = lay((9.5, 5.8), 6.0, 2.8) + line([(3.5, 9.0), (9.5, 11.8), (15.5, 9.0)])
+    return stack + [cap((9.5, 13.2), (9.5, 14.6)), arrowhead((9.5, 17.0), (0, 1), 2.2), poly(layer_sheet((9.5, 19.6), 5.5, 2.3))] + plus_at((19.0, 13.0), 2.4)
+
+
+def layer_moved(up, far):
+    """A layer and an arrow beside it (to the top or bottom: against a bar)."""
+    def drawn():
+        y = 15.0 if up else 9.0
+        out = lay((9.5, y), 6.5, 3.1)
+        a, tip = (19.0, 20.0), (19.0, 4.5) if not far else (19.0, 6.5)
+        if not up:
+            a, tip = (19.0, 4.0), (19.0, 19.5) if not far else (19.0, 17.5)
+        d = (0, -1) if up else (0, 1)
+        out += [cap(a, (tip[0], tip[1] - d[1] * 2.4)), arrowhead(tip, d, 2.8)]
+        if far:
+            yb = 3.5 if up else 20.5
+            out.append(cap((15.5, yb), (22.5, yb)))
+        return out
+    return drawn
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -2260,6 +2501,25 @@ ICONS = [
     ('LayoutTablet', thin(layout_tablet)), ('CommandBar', thin(command_bar)),
     ('AdvancedSettings', thin(advanced_settings)), ('HideTitleBar', thin(hide_title_bar)),
     ('AlwaysTabs', thin(always_tabs)), ('ShowTools', thin(show_tools)), ('ShowToolSliders', thin(show_tool_sliders)),
+    ('ShowBrushSize', show_brush_size),
+    ('Zoom200', thin(zoom_200)), ('ResetDisplay', thin(reset_display)), ('PrintSize', thin(print_size)),
+    ('ScrollBar', thin(scroll_bar)), ('SelectionBorder', thin(selection_border)),
+    ('SelectionLauncher', thin(selection_launcher)), ('TextLauncher', thin(text_launcher)),
+    ('GridSettings', thin(grid_settings)), ('ToDrawingColour', thin(to_drawing_colour)),
+    ('BrightnessToOpacity', thin(brightness_to_opacity)), ('TransformOk', thin(transform_ok)),
+    ('TransformCancel', thin(transform_cancel)), ('PickScreenColour', thin(pick_screen_colour)),
+    ('NewGradientLayer', thin(new_layer_of(new_gradient))), ('NewFillLayer', thin(new_layer_of(new_fill))),
+    ('NewToneLayer', thin(new_layer_of(new_tone))), ('NewTextLayer', thin(new_layer_of(new_text))),
+    ('NewFrameFolder', thin(new_layer_of(new_frame_folder))), ('PerspectiveRuler', thin(perspective_ruler)),
+    ('GroupLayer', thin(group_layer)), ('UngroupLayer', thin(ungroup_layer)), ('DeleteEmpty', thin(delete_empty)),
+    ('DeleteHidden', thin(delete_hidden)), ('HideDrafts', thin(hide_drafts)), ('MaskOutside', thin(mask_outside)),
+    ('MaskSelection', thin(mask_selection)), ('EditMask', thin(edit_mask)), ('LayerName', thin(layer_name)),
+    ('SelectionFromLayer', thin(selection_from(None))),
+    ('SelectionAddLayer', thin(selection_from(plus_badge((18.5, 18.5), 2.8)))),
+    ('SelectionRemoveLayer', thin(selection_from(minus_badge((18.5, 18.5), 2.8)))),
+    ('LinesTones', thin(lines_tones)), ('MergeVisibleNew', thin(merge_visible_new)),
+    ('LayerTop', thin(layer_moved(True, True))), ('LayerUp', thin(layer_moved(True, False))),
+    ('LayerDown', thin(layer_moved(False, False))), ('LayerBottom', thin(layer_moved(False, True))),
     # the Intermediate Color palette's tab
     ('TabIntermediate', tab_intermediate),
     # the Approximate Color palette's tab

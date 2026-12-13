@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor">
+  <line x1="3.500" y1="3.500" x2="20.500" y2="3.500" stroke-width="1.000" stroke-linecap="round"/><line x1="20.500" y1="3.500" x2="20.500" y2="20.500" stroke-width="1.000" stroke-linecap="round"/><line x1="20.500" y1="20.500" x2="3.500" y2="20.500" stroke-width="1.000" stroke-linecap="round"/><line x1="3.500" y1="20.500" x2="3.500" y2="3.500" stroke-width="1.000" stroke-linecap="round"/><line x1="16.000" y1="3.500" x2="16.000" y2="20.500" stroke-width="1.000" stroke-linecap="round"/><polygon points="17.600,7.400 18.900,7.400 18.900,12.100 17.600,12.100" stroke-width="0.800" stroke-linejoin="round"/>
+</svg>

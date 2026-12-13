@@ -114,6 +114,18 @@ The rules for the interface's icons. Every one is our own drawing.
 | Reset to default / Desktop layout / Tablet layout | a window with an arrow turning back inside it / a monitor on its stand / a tablet held upright |
 | Command bar / Advanced tool settings / Hide title bar | a window with a band of buttons on top / three sliders with knobs / a window, its top band dashed away above it, an arrow up |
 | Always show tab / Tool / Tool sliders | a window with two tabs on top, the first solid / four buttons, one solid / three bars filled part way (the other palettes' lines show their tabs' pictures) |
+| Brush size (the palette's line) | three dots growing up the diagonal |
+| 200% / Reset display / Print size / Scroll bar | a lens with two bars in it / a frame with an arrow turning back inside it / a page over a ruler / a window with a bar down its right side, its thumb solid |
+| Selection border / Selection launcher / Text launcher / Grid and ruler bar settings | an open eye in a dashed circle / a dashed frame over a bar of three buttons / a small T over the same bar / a grid with a slider along its foot and one up its side |
+| Convert to drawing color / Convert brightness to opacity / Pick screen color | a ring, an arrow round to a disc / a square half solid, its other half a few small squares / a screen on its stand with a crosshair |
+| Transform OK / Cancel | a box's four corners with a tick / with a cross |
+| New gradient, fill, tone and text layer / Frame border folder | the kind's mark at the upper left (a frame of crowding lines, a solid square, a frame of dots, a T, a folder with a cross of lines), a flat layer with a plus at the lower right |
+| Create perspective ruler / Create folder and insert / Ungroup | a point on a horizon, three lines running down from it, one across them / a folder holding a layer / a layer rising out of a folder |
+| Delete empty / hidden layers / Hide draft layers | a dashed layer, crossed out / a shut eye over a layer, crossed out / a shut eye over a dashed layer |
+| Mask outside selection / Mask selection / Edit mask | a solid square with a dashed round hole / a frame with a solid disc in a dashed ring / a framed disc with a pen on it |
+| Change layer name / Convert to lines and tones / Merge visible to new layer | a layer and a typing cursor / a drawn line beside a tone's dots / two layers, an arrow down to a solid one, a plus |
+| Selection from layer: create / add / delete | a solid layer in a dashed frame / the same smaller with a plus / with a minus |
+| Layer order: top / up / down / bottom | a layer beside an arrow up to a bar / up / down / down to a bar |
 
 ## Expression colours (the New dialog, in layers)
 
