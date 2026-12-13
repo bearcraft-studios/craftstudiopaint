@@ -1,7 +1,8 @@
 //! The correct line tool's control point sub tool (measured): with the pointer near a line of the
 //! chosen vector layer, the line's path and control points show (its ends as squares); a press
 //! works on the line by the process chosen: moves a point, adds one, takes one away, widens or
-//! fades the line at one, or cuts the line there. Each is one step named after the tool.
+//! fades the line at one, or cuts the line there. Each is one step named after the tool. The
+//! Pinch, Simplify and Connect vector line sub tools work by dragging.
 
 use std::sync::Arc;
 
@@ -97,6 +98,52 @@ impl LineFix {
 /// The levels' range (ours: the stored defaults sit at 10).
 pub const LINE_FIX_LEVELS: (u8, u8) = (1, 100);
 
+/// The correct line sub tools built, by their number in the measured order (0 is the control
+/// point tool).
+pub const PINCH_SUB: u8 = 1;
+pub const SIMPLIFY_SUB: u8 = 2;
+pub const CONNECT_SUB: u8 = 3;
+
+/// The Pinch vector line sub tool's settings (the stored defaults): a press near a line grabs it
+/// and a drag pulls that place of the line, the line about it following over a stretch set by
+/// the level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pinch {
+    /// The pinch level (1..100): the pull reaches max(0.4 L², 1) screen pixels along the line
+    /// either way (the strength's formula; ours as a reach).
+    pub level: u8,
+    /// The level scaled by the pen's pressure.
+    pub pressure: bool,
+    /// How near the press must be to a line to grab it: a diameter, screen pixels.
+    pub area: f32,
+    /// Control points added where the pulled stretch needs them (every 8 screen pixels).
+    pub add_points: bool,
+    /// Lines of every vector layer can be grabbed, not only the chosen layer's.
+    pub all_layers: bool,
+}
+
+impl Pinch {
+    /// As stored: level 10, 30 px, no points added, every layer.
+    pub const DEFAULT: Pinch = Pinch { level: 10, pressure: false, area: 30.0, add_points: false, all_layers: true };
+}
+
+/// How far apart (screen pixels) the Pinch tool's added points are.
+pub const PINCH_POINT_STEP: f32 = 8.0;
+pub const PINCH_STEP: &str = "Correct line/Correct line/Pinch vector line";
+
+/// A drag with the Pinch vector line tool: the line grabbed as it was, where along it, where the
+/// press was (canvas pixels), how far the pull reaches and the state before.
+pub(super) struct PinchDrag {
+    layer: LayerId,
+    line: usize,
+    original: Arc<VectorStroke>,
+    along: f32,
+    from: Vec2,
+    reach: f32,
+    step: Option<f32>,
+    before: Snapshot,
+}
+
 /// A drag with the Simplify or Connect vector line tool: the layer's lines as they were, which of
 /// their path samples the tool has touched so far, and the state before.
 pub(super) struct FixDrag {
@@ -171,19 +218,101 @@ impl Editor {
         if s != self.correct_sub {
             self.correct_sub = s;
             self.fix_drag = None;
+            self.pinch_drag = None;
             self.mark_changed();
         }
     }
 
-    /// The correct line sub tool in hand (0 control point, 1 simplify, 2 connect).
+    /// The correct line sub tool in hand (0 control point, then [`PINCH_SUB`], [`SIMPLIFY_SUB`]
+    /// and [`CONNECT_SUB`]).
     pub fn correct_sub(&self) -> u8 {
         self.correct_sub
     }
 
-    /// The Simplify (`sub` 1) or Connect (2) vector line tool's settings.
+    /// The Simplify ([`SIMPLIFY_SUB`]) or Connect ([`CONNECT_SUB`]) vector line tool's settings.
     pub fn line_fix(&self, sub: u8) -> LineFix {
-        let i = usize::from(sub.saturating_sub(1)).min(1);
+        let i = usize::from(sub == CONNECT_SUB);
         self.line_fix.get(i).copied().unwrap_or(LineFix::SIMPLIFY)
+    }
+
+    /// The Pinch vector line tool's settings.
+    pub fn pinch(&self) -> Pinch {
+        self.pinch
+    }
+
+    pub fn set_pinch(&mut self, s: Pinch) {
+        let (lo, hi) = LINE_FIX_LEVELS;
+        let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
+        let s = Pinch {
+            level: s.level.clamp(lo, hi),
+            area: if s.area.is_finite() { s.area.clamp(min, max) } else { Pinch::DEFAULT.area },
+            ..s
+        };
+        if s != self.pinch {
+            self.pinch = s;
+            self.mark_changed();
+        }
+    }
+
+    /// A press with the Pinch vector line tool at screen point `at` with the pen's `pressure`:
+    /// true when it grabbed a line (the nearest within the tool's area, of the chosen vector
+    /// layer or of every one).
+    pub fn pinch_press(&mut self, at: Vec2, pressure: f32) -> bool {
+        self.end_stroke();
+        self.pinch_drag = None;
+        let Some(p) = self.screen_to_canvas(at) else { return false };
+        let s = self.pinch;
+        let screen = self.viewport.density.max(0.1) / self.zoom().max(1e-3);
+        let radius = s.area * screen / 2.0;
+        let mut best: Option<(f32, LayerId, usize, f32)> = None;
+        for l in &self.document.layers {
+            if l.kind != LayerKind::Vector || !l.visible || l.locked || (!s.all_layers && l.id != self.layer) {
+                continue;
+            }
+            for (i, line) in l.strokes.iter().enumerate() {
+                if let Some((along, d)) = line.along_nearest(p.x, p.y)
+                    && d <= radius
+                    && best.is_none_or(|b| d < b.0)
+                {
+                    best = Some((d, l.id, i, along));
+                }
+            }
+        }
+        let Some((_, layer, line, along)) = best else { return false };
+        let Some(original) = self.document.layer(layer).and_then(|l| l.strokes.get(line)).cloned() else {
+            return false;
+        };
+        let strength = vector::pinch_strength(u32::from(s.level));
+        let strength = if s.pressure { strength * pressure.clamp(0.0, 1.0) } else { strength };
+        let reach = strength.max(1.0) * screen;
+        let step = s.add_points.then_some(PINCH_POINT_STEP * screen);
+        let before = self.snapshot();
+        self.pinch_drag = Some(PinchDrag { layer, line, original, along, from: p, reach, step, before });
+        true
+    }
+
+    /// The Pinch tool's drag goes on to screen point `at`: the grabbed place follows the pen.
+    pub fn pinch_to(&mut self, at: Vec2) {
+        let Some(p) = self.screen_to_canvas(at) else { return };
+        let Some(d) = self.pinch_drag.as_ref() else { return };
+        let delta = p - d.from;
+        let pulled = d.original.pinched(d.along, delta.x, delta.y, d.reach, d.step);
+        let (layer, line) = (d.layer, d.line);
+        if let Some(slot) = self.document.layer_mut(layer).and_then(|l| l.strokes.get_mut(line)) {
+            *slot = Arc::new(pulled);
+        }
+        self.document.redraw(layer);
+        self.changed();
+    }
+
+    /// The Pinch tool's drag ends: one step when it moved the line.
+    pub fn pinch_release(&mut self) {
+        let Some(d) = self.pinch_drag.take() else { return };
+        if d.before.document != self.document {
+            self.history.record(d.before, PINCH_STEP.to_owned());
+            self.edits += 1;
+            self.changed();
+        }
     }
 
     pub fn set_line_fix(&mut self, sub: u8, s: LineFix) {
@@ -201,7 +330,7 @@ impl Editor {
             ),
             ..s
         };
-        let i = usize::from(sub.saturating_sub(1)).min(1);
+        let i = usize::from(sub == CONNECT_SUB);
         if let Some(slot) = self.line_fix.get_mut(i)
             && *slot != s
         {
@@ -221,7 +350,7 @@ impl Editor {
         self.end_stroke();
         self.fix_drag = None;
         let sub = self.correct_sub;
-        if sub == 0 {
+        if sub != SIMPLIFY_SUB && sub != CONNECT_SUB {
             return false;
         }
         let Some(p) = self.screen_to_canvas(at) else { return false };
@@ -272,7 +401,7 @@ impl Editor {
     pub fn fix_release(&mut self) {
         let Some(d) = self.fix_drag.take() else { return };
         if d.before.document != self.document {
-            let name = if d.sub == 2 { CONNECT_STEP } else { SIMPLIFY_STEP };
+            let name = if d.sub == CONNECT_SUB { CONNECT_STEP } else { SIMPLIFY_STEP };
             self.history.record(d.before, name.to_owned());
             self.edits += 1;
             self.changed();
@@ -630,8 +759,8 @@ mod tests {
         // a 160 px line with a 2 px wobble every 20 px
         let pts: Vec<(f32, f32)> =
             (20..=180).map(|x| (x as f32, 100.0 + (x as f32 * std::f32::consts::PI / 10.0).sin())).collect();
-        let (mut e, id) = editor_with(vec![line_along(&pts)], 1);
-        assert_eq!(e.line_fix(1), LineFix::SIMPLIFY);
+        let (mut e, id) = editor_with(vec![line_along(&pts)], SIMPLIFY_SUB);
+        assert_eq!(e.line_fix(SIMPLIFY_SUB), LineFix::SIMPLIFY);
         let n = line(&e, id, 0).controls().len();
         let m = e.to_screen();
         // a drag over its left half only (the tool 50 px across)
@@ -646,9 +775,9 @@ mod tests {
         assert_eq!(e.history_done(), steps + 1);
         assert_eq!(e.history_names().0.last().map(String::as_str), Some(SIMPLIFY_STEP));
         // Process whole line: a click anywhere works on all of it
-        let mut whole = e.line_fix(1);
+        let mut whole = e.line_fix(SIMPLIFY_SUB);
         whole.whole_line = true;
-        e.set_line_fix(1, whole);
+        e.set_line_fix(SIMPLIFY_SUB, whole);
         assert!(e.undo());
         assert!(e.fix_press(m.apply(Vec2::new(30.0, 100.0))));
         e.fix_release();
@@ -668,8 +797,8 @@ mod tests {
         let a = line_along(&(20..=90).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
         let b = line_along(&(98..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
         let c = line_along(&(20..=180).map(|x| (x as f32, 150.0)).collect::<Vec<_>>());
-        let (mut e, id) = editor_with(vec![a, b, c], 2);
-        assert_eq!(e.line_fix(2), LineFix::CONNECT);
+        let (mut e, id) = editor_with(vec![a, b, c], CONNECT_SUB);
+        assert_eq!(e.line_fix(CONNECT_SUB), LineFix::CONNECT);
         let m = e.to_screen();
         // a drag over the 8 px gap: one line from 20 to 180; the line below stays
         assert!(e.fix_press(m.apply(Vec2::new(94.0, 95.0))));
@@ -681,9 +810,9 @@ mod tests {
         assert_eq!(e.history_names().0.last().map(String::as_str), Some(CONNECT_STEP));
         // with Connect lines at 5 px, the 8 px gap stays open
         assert!(e.undo());
-        let mut near = e.line_fix(2);
+        let mut near = e.line_fix(CONNECT_SUB);
         near.connect_level = 5;
-        e.set_line_fix(2, near);
+        e.set_line_fix(CONNECT_SUB, near);
         assert!(e.fix_press(m.apply(Vec2::new(94.0, 95.0))));
         e.fix_release();
         assert_eq!(e.document().layer(id).unwrap().strokes.len(), 3);
@@ -692,14 +821,14 @@ mod tests {
     #[test]
     fn the_line_tools_rows_follow_their_settings() {
         use crate::panels::{correct_item, correct_rows, set_check, set_property};
-        let (mut e, _) = editor_with(Vec::new(), 1);
+        let (mut e, _) = editor_with(Vec::new(), SIMPLIFY_SUB);
         let labels = |e: &Editor, sub| correct_rows(e, sub).into_iter().map(|r| r.label).collect::<Vec<_>>();
         assert_eq!(
-            labels(&e, 1),
+            labels(&e, SIMPLIFY_SUB),
             ["Simplify", "Smooth corner", "Process whole line", "Delete short lines", "Brush size"]
         );
         assert_eq!(
-            labels(&e, 2),
+            labels(&e, CONNECT_SUB),
             [
                 "Simplify",
                 "Smooth corner",
@@ -710,13 +839,71 @@ mod tests {
             ]
         );
         assert!(set_property(&mut e, correct_item::SIMPLIFY, 25.0));
-        assert_eq!(e.line_fix(1).level, 25);
+        assert_eq!(e.line_fix(SIMPLIFY_SUB).level, 25);
         // unticked, its slider can't be set
         assert!(set_check(&mut e, correct_item::SIMPLIFY, false));
-        assert!(!e.line_fix(1).simplify && !set_property(&mut e, correct_item::SIMPLIFY, 30.0));
+        assert!(!e.line_fix(SIMPLIFY_SUB).simplify && !set_property(&mut e, correct_item::SIMPLIFY, 30.0));
         assert!(set_property(&mut e, correct_item::SIZE, 80.0));
-        assert_eq!(e.line_fix(1).size, 80.0);
+        assert_eq!(e.line_fix(SIMPLIFY_SUB).size, 80.0);
         // the Connect tool's settings are its own
-        assert_eq!(e.line_fix(2), LineFix::CONNECT);
+        assert_eq!(e.line_fix(CONNECT_SUB), LineFix::CONNECT);
+        // the Pinch tool's rows and settings
+        assert_eq!(labels(&e, PINCH_SUB), ["Pinch level", "Pressure", "Area", "Add control points", "Edit all layers"]);
+        assert_eq!(e.pinch(), Pinch::DEFAULT);
+        assert!(set_property(&mut e, correct_item::PINCH_LEVEL, 500.0));
+        assert!(set_property(&mut e, correct_item::PINCH_ADD, 1.0));
+        assert_eq!((e.pinch().level, e.pinch().add_points, e.pinch().area), (100, true, 30.0));
+    }
+
+    #[test]
+    fn pinch_vector_line_pulls_a_stretch_of_the_line_as_one_step() {
+        // a 160 px line along y = 100, a sample a pixel apart, and one on a second vector layer
+        let row = |y: f32| line_along(&(20..=180).map(|x| (x as f32, y)).collect::<Vec<_>>());
+        let (mut e, id) = editor_with(vec![row(100.0)], PINCH_SUB);
+        let m = e.to_screen();
+        let original = line(&e, id, 0);
+        // a press 10 px off the line grabs it (30 px across); dragged 20 px down
+        let steps = e.history_done();
+        assert!(e.pinch_press(m.apply(Vec2::new(100.0, 110.0)), 1.0));
+        e.pinch_to(m.apply(Vec2::new(100.0, 130.0)));
+        e.pinch_release();
+        let s = line(&e, id, 0);
+        let y = |s: &VectorStroke, x: f32| s.path.iter().find(|p| (p.x - x).abs() < 1e-3).map_or(f32::NAN, |p| p.y);
+        let at = |s: &VectorStroke, x: f32, want: f32| (y(s, x) - want).abs() < 1e-3;
+        // level 10 reaches 40 px either way at 100 %: the middle follows, the ends stay
+        assert!(at(&s, 100.0, 120.0), "{}", y(&s, 100.0));
+        assert!([20.0, 180.0, 60.0, 140.0].iter().all(|x| at(&s, *x, 100.0)));
+        assert!(at(&s, 80.0, 110.0) && at(&s, 120.0, 110.0));
+        assert_eq!(e.history_done(), steps + 1);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(PINCH_STEP));
+        // undone, the line is as it was
+        assert!(e.undo());
+        assert_eq!(line(&e, id, 0), original);
+        // a press away from every line grabs nothing and makes no step
+        assert!(!e.pinch_press(m.apply(Vec2::new(100.0, 150.0)), 1.0));
+        // with the level under the pen's pressure, a light press pulls a shorter stretch
+        e.set_pinch(Pinch { pressure: true, ..Pinch::DEFAULT });
+        assert!(e.pinch_press(m.apply(Vec2::new(100.0, 100.0)), 0.5));
+        e.pinch_to(m.apply(Vec2::new(100.0, 120.0)));
+        e.pinch_release();
+        assert!(at(&line(&e, id, 0), 75.0, 100.0) && at(&line(&e, id, 0), 90.0, 110.0));
+        assert!(e.undo());
+        // every layer: a line of another vector layer is grabbed too; off, only the chosen one's
+        e.set_pinch(Pinch::DEFAULT);
+        e.add_vector_layer();
+        let other = e.layer();
+        e.document.layer_mut(other).unwrap().strokes = vec![row(50.0)];
+        e.select_layer(id);
+        assert!(e.pinch_press(m.apply(Vec2::new(100.0, 50.0)), 1.0));
+        e.pinch_to(m.apply(Vec2::new(100.0, 40.0)));
+        e.pinch_release();
+        assert!(at(&line(&e, other, 0), 100.0, 40.0) && at(&line(&e, id, 0), 100.0, 100.0));
+        e.set_pinch(Pinch { all_layers: false, ..Pinch::DEFAULT });
+        assert!(!e.pinch_press(m.apply(Vec2::new(100.0, 40.0)), 1.0));
+        // another correct line sub tool in hand: the drag is dropped
+        assert!(e.pinch_press(m.apply(Vec2::new(100.0, 100.0)), 1.0));
+        e.set_correct_tool(Some(SIMPLIFY_SUB));
+        e.pinch_to(m.apply(Vec2::new(100.0, 140.0)));
+        assert!(at(&line(&e, id, 0), 100.0, 100.0));
     }
 }

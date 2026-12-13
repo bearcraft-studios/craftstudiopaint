@@ -463,6 +463,105 @@ impl VectorStroke {
         }
         out
     }
+
+    /// How far along its path (pixels from its start) it passes nearest canvas point (`x`, `y`),
+    /// and how far from the point it passes there.
+    pub fn along_nearest(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        if let [only] = self.path.as_slice() {
+            return Some((0.0, (only.x - x).hypot(only.y - y)));
+        }
+        let (i, t, d) = self.nearest_on_path((x, y))?;
+        let before = length(self.path.get(..=i).unwrap_or_default());
+        let seg = self.path.get(i..i + 2).map_or(0.0, length);
+        Some((before + seg * t, d))
+    }
+
+    /// The same line pinched (the Pinch vector line tool): the place `from` pixels along its path
+    /// pulled by (`dx`, `dy`), the line around it following by w = cos²(π·t ÷ 2R) of its distance
+    /// t along the line from there, within `reach` R; on a closed line (its ends together) the
+    /// same share the other way round is added. A path point is put at the pulled place, and with
+    /// `step` every `step` pixels or closer within reach, before the pull.
+    pub fn pinched(&self, from: f32, dx: f32, dy: f32, reach: f32, step: Option<f32>) -> VectorStroke {
+        let total = length(&self.path);
+        let closed = self.path.len() > 2
+            && total > 0.0
+            && self.path.first().zip(self.path.last()).is_some_and(|(a, b)| a.distance(b) < 1e-3);
+        let reach = if reach.is_finite() { reach.max(1e-3) } else { 1.0 };
+        let share = |t: f32| {
+            let t = t.abs();
+            if t < reach { (std::f32::consts::FRAC_PI_2 * t / reach).cos().powi(2) } else { 0.0 }
+        };
+        let weight = |a: f32| {
+            let t = (a - from).abs();
+            let w = share(t) + if closed { share(total - t) } else { 0.0 };
+            w.min(1.0)
+        };
+        // how far the stretch from a0 to a1 along the path is from the pulled place
+        let off = |a0: f32, a1: f32| {
+            let gap = |f: f32| {
+                if f < a0 {
+                    a0 - f
+                } else if f > a1 {
+                    f - a1
+                } else {
+                    0.0
+                }
+            };
+            if closed { gap(from).min(gap(from - total)).min(gap(from + total)) } else { gap(from) }
+        };
+        let step = step.filter(|s| s.is_finite() && *s > 1e-3);
+        let mut path = Vec::with_capacity(self.path.len() + 2);
+        let mut map = Vec::with_capacity(self.path.len());
+        let mut along = 0.0f32;
+        let mut prev: Option<&PathPoint> = None;
+        for p in &self.path {
+            if let Some(a) = prev {
+                let len = a.distance(p);
+                let mut cuts = Vec::new();
+                if from > along + 1e-3 && from < along + len - 1e-3 {
+                    cuts.push(from);
+                }
+                if let Some(step) = step
+                    && off(along, along + len) < reach
+                {
+                    let n = (len / step).ceil().clamp(1.0, 10_000.0) as usize;
+                    cuts.extend((1..n).map(|k| along + len * k as f32 / n as f32).filter(|c| off(*c, *c) < reach));
+                }
+                cuts.sort_by(f32::total_cmp);
+                cuts.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
+                path.extend(cuts.into_iter().map(|c| a.lerp(p, (c - along) / len)));
+                along += len;
+            }
+            map.push(path.len());
+            path.push(*p);
+            prev = Some(p);
+        }
+        let mut along = 0.0f32;
+        let mut last: Option<(f32, f32)> = None;
+        for p in &mut path {
+            if let Some((x, y)) = last {
+                along += (p.x - x).hypot(p.y - y);
+            }
+            last = Some((p.x, p.y));
+            let w = weight(along);
+            p.x += dx * w;
+            p.y += dy * w;
+        }
+        let remap = |v: &[usize]| -> Vec<usize> { v.iter().filter_map(|i| map.get(*i).copied()).collect() };
+        VectorStroke {
+            pins: remap(self.pins.as_slice()),
+            corners: remap(self.corners.as_slice()),
+            path,
+            ..self.clone()
+        }
+    }
+}
+
+/// The Pinch vector line tool's strength from its level L: max(0.4 L², 1) (level 10: 40), and
+/// how far along the line its pull reaches, screen pixels (ours: the strength itself).
+pub fn pinch_strength(level: u32) -> f32 {
+    let l = level.clamp(1, 100) as f32;
+    (0.4 * l * l).max(1.0)
 }
 
 /// The Simplify level's numbers: the tolerance (canvas pixels) a merged piece may stray from the
@@ -1327,5 +1426,47 @@ mod tests {
         let all = connected(&[a, b, c], everywhere, 10.0, false).expect("joined");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].path.last().map(|p| p.x), Some(300.0));
+    }
+
+    #[test]
+    fn pinching_pulls_a_span_of_the_line_symmetric_about_the_grabbed_place() {
+        assert_eq!((pinch_strength(10), pinch_strength(1), pinch_strength(100)), (40.0, 1.0, 4000.0));
+        // a 300 px line, a sample a pixel apart, its middle pulled 20 px down over 40 px either way
+        let s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
+        let (from, off) = s.along_nearest(150.0, 4.0).expect("on the line");
+        assert!((from - 150.0).abs() < 1e-3 && (off - 4.0).abs() < 1e-3);
+        let p = s.pinched(from, 0.0, 20.0, 40.0, None);
+        let y = |x: f32| p.path.iter().find(|q| (q.x - x).abs() < 1e-3).map(|q| q.y);
+        assert_eq!(p.path.len(), s.path.len());
+        assert_eq!(y(150.0), Some(20.0));
+        assert_eq!((y(0.0), y(300.0), y(110.0), y(190.0)), (Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+        // cos² falloff: half way out, half the pull; the same both sides
+        assert!((y(130.0).unwrap() - 10.0).abs() < 1e-3);
+        for d in 1..40 {
+            let (l, r) = (y(150.0 - d as f32).unwrap(), y(150.0 + d as f32).unwrap());
+            assert!((l - r).abs() < 1e-3 && l > 0.0 && l < 20.0, "{d}: {l} {r}");
+        }
+        // only along the line: x stays where it was
+        assert!(p.path.iter().zip(&s.path).all(|(a, b)| a.x == b.x));
+        // grabbed between two samples, a point is put there and follows the pen whole
+        let sparse = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
+        let sparse = VectorStroke { path: vec![sparse.path[0], sparse.path[300]], pins: vec![1], ..sparse };
+        let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, None);
+        assert_eq!(q.path.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(), [(0.0, 0.0), (150.0, 20.0), (300.0, 0.0)]);
+        assert_eq!(q.pins, [2]);
+        // with points added every 8 px within reach, the pull bends the line smoothly
+        let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, Some(8.0));
+        let near = q.path.iter().filter(|p| (p.x - 150.0).abs() < 40.0).count();
+        assert!(near >= 10, "{near}");
+        assert!(q.path.len() < near + 6, "points only within reach: {}", q.path.len());
+        assert!(q.path.iter().all(|p| p.y <= 20.0 + 1e-3 && p.y >= 0.0));
+        // a closed line pulled at its start: both its ends follow, its far side stays
+        let ring = polyline(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0), (0.0, 0.0)], 3.0);
+        let r = ring.pinched(0.0, -10.0, 0.0, 40.0, None);
+        let (a, b) = (r.path[0], r.path[r.path.len() - 1]);
+        assert_eq!((a.x, b.x), (-10.0, -10.0));
+        // 10 px either way round, pulled alike: (10, 0) and (0, 10)
+        assert!((r.path[10].x - 10.0 - r.path[390].x).abs() < 1e-3 && r.path[10].x < 10.0);
+        assert_eq!((r.path[200].x, r.path[200].y), (100.0, 100.0));
     }
 }

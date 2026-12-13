@@ -246,11 +246,15 @@ pub struct Editor {
     point_tool: bool,
     point_hover: Option<usize>,
     point_drag: Option<correct::PointDrag>,
-    /// The correct line sub tool in hand (0 control point, 1 simplify, 2 connect vector line).
+    /// The correct line sub tool in hand (0 control point, 1 pinch, 2 simplify, 3 connect vector
+    /// line).
     correct_sub: u8,
     /// The Simplify and Connect vector line sub tools' settings.
     line_fix: [correct::LineFix; 2],
     fix_drag: Option<correct::FixDrag>,
+    /// The Pinch vector line sub tool's settings and drag.
+    pinch: correct::Pinch,
+    pinch_drag: Option<correct::PinchDrag>,
     /// The document worked out for showing.
     composite: Composite,
     /// A solid picture of the canvas's size (the palette colour's tint over it).
@@ -369,6 +373,8 @@ impl Editor {
             correct_sub: 0,
             line_fix: [correct::LineFix::SIMPLIFY, correct::LineFix::CONNECT],
             fix_drag: None,
+            pinch: correct::Pinch::DEFAULT,
+            pinch_drag: None,
             composite,
             last_edit: None,
             history: History::new(UNDO_STEPS),
@@ -465,6 +471,7 @@ impl Editor {
         std::mem::swap(&mut self.point_tool, &mut other.point_tool);
         std::mem::swap(&mut self.correct_sub, &mut other.correct_sub);
         std::mem::swap(&mut self.line_fix, &mut other.line_fix);
+        std::mem::swap(&mut self.pinch, &mut other.pinch);
         std::mem::swap(&mut self.viewport, &mut other.viewport);
         std::mem::swap(&mut self.fit_margin, &mut other.fit_margin);
         std::mem::swap(&mut self.held, &mut other.held);

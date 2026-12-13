@@ -411,6 +411,24 @@ impl Touches {
             }
             return true;
         }
+        if self.mode == ToolMode::Correct(crate::editor::correct::PINCH_SUB) {
+            // Pinch vector line: a press grabs a line, the drag pulls it
+            match ev.phase {
+                Phase::Down if self.operating.is_none() => {
+                    self.operating = e.pinch_press(at, ev.pressure).then_some(ev.id);
+                }
+                Phase::Move if self.operating == Some(ev.id) => e.pinch_to(at),
+                Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
+                    if ev.phase == Phase::Up {
+                        e.pinch_to(at);
+                    }
+                    e.pinch_release();
+                    self.operating = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
         if let ToolMode::Correct(sub) = self.mode
             && sub > 0
         {

@@ -1248,15 +1248,39 @@ pub mod correct_item {
     pub const DIFFERENT: u32 = 9405;
     pub const DUST: u32 = 9406;
     pub const SIZE: u32 = 9407;
-    pub const LAST: u32 = SIZE;
+    /// The Pinch vector line tool's rows.
+    pub const PINCH_LEVEL: u32 = 9408;
+    pub const PINCH_PRESSURE: u32 = 9409;
+    pub const PINCH_AREA: u32 = 9410;
+    pub const PINCH_ADD: u32 = 9411;
+    pub const PINCH_ALL: u32 = 9412;
+    pub const LAST: u32 = PINCH_ALL;
 }
 
 /// The correct line sub tool `sub`'s rows: the control point tool's processes as radio buttons
 /// (measured); the Simplify and Connect vector line tools' rows in their stored order (Simplify,
 /// Smooth corner, Process whole line, then Delete short lines, or Connect lines and its
-/// different-properties box; then the size).
+/// different-properties box; then the size); the Pinch vector line tool's in the stored settings'
+/// order (level and its pressure, area, adding points, every layer).
 pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
+    use crate::editor::correct::{PINCH_SUB, SIMPLIFY_SUB};
     use correct_item::*;
+    if sub == PINCH_SUB {
+        let s = e.pinch();
+        let (lo, hi) = crate::editor::correct::LINE_FIX_LEVELS;
+        let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
+        return vec![
+            PropertyRow::new(
+                PINCH_LEVEL,
+                "Pinch level",
+                slider(f32::from(lo), f32::from(hi), 1.0, f32::from(s.level), ""),
+            ),
+            PropertyRow::new(PINCH_PRESSURE, "Pressure", Control::Toggle { on: s.pressure }).under(true),
+            PropertyRow::new(PINCH_AREA, "Area", log_slider(min, max, 0.1, s.area, "px")),
+            PropertyRow::new(PINCH_ADD, "Add control points", Control::Toggle { on: s.add_points }),
+            PropertyRow::new(PINCH_ALL, "Edit all layers", Control::Toggle { on: s.all_layers }),
+        ];
+    }
     if sub == 0 {
         return vec![PropertyRow::new(
             PROCESS,
@@ -1276,7 +1300,7 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
         PropertyRow::new(SMOOTH_CORNER, "Smooth corner", Control::Toggle { on: s.smooth_corner }),
         PropertyRow::new(WHOLE_LINE, "Process whole line", Control::Toggle { on: s.whole_line }),
     ];
-    if sub == 1 {
+    if sub == SIMPLIFY_SUB {
         rows.push(
             PropertyRow::new(DUST, "Delete short lines", log_slider(0.1, 1000.0, 0.1, s.dust_size, "px"))
                 .checked(s.dust),
@@ -1297,9 +1321,21 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
 /// Sets the Simplify or Connect vector line tool's row `id`.
 fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
     use correct_item::*;
+    let level = value.round().clamp(0.0, 255.0) as u8;
+    if (PINCH_LEVEL..=PINCH_ALL).contains(&id) {
+        let mut p = e.pinch();
+        match id {
+            PINCH_LEVEL => p.level = level,
+            PINCH_PRESSURE => p.pressure = value >= 0.5,
+            PINCH_AREA => p.area = value,
+            PINCH_ADD => p.add_points = value >= 0.5,
+            _ => p.all_layers = value >= 0.5,
+        }
+        e.set_pinch(p);
+        return true;
+    }
     let sub = e.correct_sub();
     let mut s = e.line_fix(sub);
-    let level = value.round().clamp(0.0, 255.0) as u8;
     match id {
         SIMPLIFY => s.level = level,
         SMOOTH_CORNER => s.smooth_corner = value >= 0.5,
