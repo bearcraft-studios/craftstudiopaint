@@ -411,6 +411,41 @@ impl Touches {
             }
             return true;
         }
+        if let ToolMode::Correct(sub @ (crate::editor::correct::WIDTH_SUB | crate::editor::correct::REDRAW_SUB)) =
+            self.mode
+        {
+            // Adjust line width: the drag changes the lines under the brush; Redraw vector line:
+            // a stroke started on a line redraws it
+            let redraw = sub == crate::editor::correct::REDRAW_SUB;
+            match ev.phase {
+                Phase::Down if self.operating.is_none() => {
+                    let took = if redraw { e.redraw_press(at) } else { e.width_press(at) };
+                    self.operating = took.then_some(ev.id);
+                }
+                Phase::Move if self.operating == Some(ev.id) => {
+                    if redraw {
+                        e.redraw_to(at);
+                    } else {
+                        e.width_to(at);
+                    }
+                }
+                Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
+                    match (redraw, ev.phase == Phase::Up) {
+                        (true, true) => e.redraw_to(at),
+                        (false, true) => e.width_to(at),
+                        _ => {}
+                    }
+                    if redraw {
+                        e.redraw_release();
+                    } else {
+                        e.width_release();
+                    }
+                    self.operating = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
         if self.mode == ToolMode::Correct(crate::editor::correct::PINCH_SUB) {
             // Pinch vector line: a press grabs a line, the drag pulls it
             match ev.phase {

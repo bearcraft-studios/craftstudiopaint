@@ -75,11 +75,13 @@ const MOVE_SUBS: [(&str, ToolMode, Icon); 3] = [
 pub const OPERATION_SUBS: [(&str, Icon); 2] = [("Object", Icon::ToolOperation), ("Select layer", Icon::ToolOperation)];
 /// The correct line tool's sub tools (built: control point, pinch, simplify and connect vector
 /// line, in the measured order).
-pub const CORRECT_SUBS: [(&str, Icon); 4] = [
+pub const CORRECT_SUBS: [(&str, Icon); 6] = [
     ("Control point", Icon::ToolCorrectLine),
     ("Pinch vector line", Icon::ToolCorrectLine),
     ("Simplify vector line", Icon::ToolCorrectLine),
     ("Connect vector lines", Icon::ToolCorrectLine),
+    ("Adjust line width", Icon::ToolCorrectLine),
+    ("Redraw vector line", Icon::ToolCorrectLine),
 ];
 const EYEDROPPER_SUBS: [(&str, ToolMode, Icon); 1] =
     [("Obtain display color", ToolMode::Eyedropper, Icon::ToolEyedropper)];
@@ -4721,10 +4723,17 @@ mod tests {
         // the correct line tool's built sub tools, in the measured order
         assert_eq!(
             CORRECT_SUBS.map(|s| s.0),
-            ["Control point", "Pinch vector line", "Simplify vector line", "Connect vector lines"]
+            [
+                "Control point",
+                "Pinch vector line",
+                "Simplify vector line",
+                "Connect vector lines",
+                "Adjust line width",
+                "Redraw vector line"
+            ]
         );
         let correct = SLOTS.iter().position(|s| s.name == "Correct line").unwrap() as u8;
         assert_eq!(slot_sub_mode(correct, 2), ToolMode::Correct(2));
-        assert_eq!(slot_sub_mode(correct, 9), ToolMode::Correct(3));
+        assert_eq!(slot_sub_mode(correct, 9), ToolMode::Correct(5));
     }
 }

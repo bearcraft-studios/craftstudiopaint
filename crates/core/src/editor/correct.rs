@@ -177,6 +177,112 @@ pub(super) struct FixDrag {
 /// The steps the line tools make (the tool, its group and the sub tool, as the control point's).
 pub const SIMPLIFY_STEP: &str = "Correct line/Correct line/Simplify vector line";
 pub const CONNECT_STEP: &str = "Correct line/Correct line/Connect vector lines";
+pub const WIDTH_STEP: &str = "Correct line/Correct line/Adjust line width";
+pub const REDRAW_STEP: &str = "Correct line/Correct line/Redraw vector line";
+
+/// The Adjust line width and Redraw vector line sub tools' numbers (the measured order).
+pub const WIDTH_SUB: u8 = 4;
+pub const REDRAW_SUB: u8 = 5;
+
+/// The Adjust line width operations, by their stored codes.
+pub const WIDTH_OPERATIONS: [&str; 5] = ["Thicken", "Narrow", "Scale up width", "Scale down width", "Fix width"];
+
+/// The Adjust line width sub tool's settings (the stored defaults): a drag over vector lines
+/// changes the width of the stretch under the brush by the chosen operation, once a drag (ours).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineWidth {
+    /// The operation (see [`WIDTH_OPERATIONS`]) and each one's amount: pixels on the screen to
+    /// add, to take away and to fix the width at, and the factors to scale up and down by.
+    pub operation: u8,
+    pub thicken: f32,
+    pub narrow: f32,
+    pub scale_up: f32,
+    pub scale_down: f32,
+    pub fixed: f32,
+    /// A touched line changed whole.
+    pub whole_line: bool,
+    /// The change tapered off along the line beside the touched stretch, over `smooth_range`
+    /// screen pixels (ours: straight; with it off no taper).
+    pub add_points: bool,
+    pub smooth_range: f32,
+    /// The brush's diameter, screen pixels.
+    pub size: f32,
+}
+
+impl LineWidth {
+    /// As stored: Thicken; +1, −1, × 1.1, × 0.9 and 5 px; not the whole line (ours: its stored
+    /// value not read); points added with a 70 px smoothening range; a 40 px brush.
+    pub const DEFAULT: LineWidth = LineWidth {
+        operation: 0,
+        thicken: 1.0,
+        narrow: 1.0,
+        scale_up: 1.1,
+        scale_down: 0.9,
+        fixed: 5.0,
+        whole_line: false,
+        add_points: true,
+        smooth_range: 70.0,
+        size: 40.0,
+    };
+
+    /// The operation as a width change, lengths in canvas pixels at `screen` canvas pixels a
+    /// screen pixel.
+    pub fn change(&self, screen: f32) -> vector::WidthChange {
+        match self.operation {
+            0 => vector::WidthChange::Thicken(self.thicken * screen),
+            1 => vector::WidthChange::Narrow(self.narrow * screen),
+            2 => vector::WidthChange::Scale(self.scale_up),
+            3 => vector::WidthChange::Scale(self.scale_down),
+            _ => vector::WidthChange::Fix(self.fixed * screen),
+        }
+    }
+}
+
+/// The Redraw vector line sub tool's settings (the stored defaults): a stroke started on a line
+/// redraws the stretch of it the stroke runs along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Redraw {
+    /// Which ends are held (`vector::FIX_BOTH_ENDS`, `FIX_EITHER_END`, `FREE_BOTH_ENDS`).
+    pub fix_end: u8,
+    /// Lines of every vector layer can be redrawn, not only the chosen layer's.
+    pub all_layers: bool,
+    /// The redrawn stretch simplified at this level (the Simplify core's tolerance).
+    pub simplify: bool,
+    pub level: u8,
+}
+
+impl Redraw {
+    /// As stored: the end farther from the stroke's start held, every layer, Simplify off at 5.
+    pub const DEFAULT: Redraw = Redraw { fix_end: vector::FIX_EITHER_END, all_layers: true, simplify: false, level: 5 };
+}
+
+/// The Fix end choices, by their stored codes.
+pub const FIX_ENDS: [&str; 3] = ["Fix both ends", "Fix either end", "Free both ends"];
+
+/// How near a Redraw press must be to a line to pick it, and the longest blend into the old line,
+/// screen pixels.
+pub const REDRAW_PICK: f32 = 20.0;
+pub const REDRAW_BLEND: f32 = 100.0;
+
+/// A drag with the Adjust line width tool: the chosen layer's lines as they were, which of their
+/// path samples the brush has touched, and the state before.
+pub(super) struct WidthDrag {
+    layer: LayerId,
+    lines: Vec<Arc<VectorStroke>>,
+    touched: Vec<Vec<bool>>,
+    last: Vec2,
+    before: Snapshot,
+}
+
+/// A drag with the Redraw vector line tool: the lines picked (the press's and each symmetry
+/// copy's) as they were, the stroke so far (canvas pixels), the blend's cap and the state before.
+pub(super) struct RedrawDrag {
+    targets: Vec<(LayerId, usize, Arc<VectorStroke>, Option<rulers::Copy>)>,
+    ruler: Option<Ruler>,
+    points: Vec<Vec2>,
+    cap: f32,
+    before: Snapshot,
+}
 
 /// The lines as a line tool leaves them, from how they were and which of their path samples it
 /// touched: touched lines simplified where touched (or whole), then their touched ends joined,
@@ -238,6 +344,8 @@ impl Editor {
             self.correct_sub = s;
             self.fix_drag = None;
             self.pinch_drag = None;
+            self.width_drag = None;
+            self.redraw_drag = None;
             self.mark_changed();
         }
     }
@@ -283,7 +391,7 @@ impl Editor {
         let s = self.pinch;
         let screen = self.viewport.density.max(0.1) / self.zoom().max(1e-3);
         let radius = s.area * screen / 2.0;
-        let Some((layer, line, along, original)) = self.pinch_grab(p, radius) else { return false };
+        let Some((layer, line, along, original)) = self.pinch_grab(p, radius, s.all_layers) else { return false };
         let strength = vector::pinch_strength(u32::from(s.level));
         let strength = if s.pressure { strength * pressure.clamp(0.0, 1.0) } else { strength };
         let reach = strength.max(1.0) * screen;
@@ -294,7 +402,9 @@ impl Editor {
         let mut copies: Vec<PinchCopy> = Vec::new();
         if let Some(r) = &ruler {
             for copy in r.copies().into_iter().skip(1) {
-                let Some((l, i, a, o)) = self.pinch_grab(r.place(copy, p, 0.0).0, radius) else { continue };
+                let Some((l, i, a, o)) = self.pinch_grab(r.place(copy, p, 0.0).0, radius, s.all_layers) else {
+                    continue;
+                };
                 if (l, i) != (layer, line) && !copies.iter().any(|k| (k.layer, k.line) == (l, i)) {
                     copies.push(PinchCopy { layer: l, line: i, original: o, along: a, copy });
                 }
@@ -305,10 +415,10 @@ impl Editor {
         true
     }
 
-    /// The line nearest canvas point `p` within `radius` the Pinch tool can grab (of the chosen
-    /// vector layer or of every one): its layer, its number, how far along it and the line.
-    fn pinch_grab(&self, p: Vec2, radius: f32) -> Option<(LayerId, usize, f32, Arc<VectorStroke>)> {
-        let all = self.pinch.all_layers;
+    /// The line nearest canvas point `p` within `radius` the Pinch and Redraw tools can grab (of
+    /// the chosen vector layer, or of every one when `all`): its layer, its number, how far along
+    /// it and the line.
+    fn pinch_grab(&self, p: Vec2, radius: f32, all: bool) -> Option<(LayerId, usize, f32, Arc<VectorStroke>)> {
         let mut best: Option<(f32, LayerId, usize, f32, &Arc<VectorStroke>)> = None;
         for l in &self.document.layers {
             if l.kind != LayerKind::Vector || !l.visible || l.locked || (!all && l.id != self.layer) {
@@ -359,6 +469,218 @@ impl Editor {
         let Some(d) = self.pinch_drag.take() else { return };
         if d.before.document != self.document {
             self.history.record(d.before, PINCH_STEP.to_owned());
+            self.edits += 1;
+            self.changed();
+        }
+    }
+
+    /// Canvas pixels a screen pixel.
+    fn screen_px(&self) -> f32 {
+        self.viewport.density.max(0.1) / self.zoom().max(1e-3)
+    }
+
+    /// The Adjust line width tool's settings.
+    pub fn line_width(&self) -> LineWidth {
+        self.line_width
+    }
+
+    pub fn set_line_width(&mut self, s: LineWidth) {
+        let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
+        let len = |v: f32, d: f32| if v.is_finite() { v.clamp(0.0, max) } else { d };
+        let factor = |v: f32, d: f32| if v.is_finite() { v.clamp(0.01, 100.0) } else { d };
+        let d = LineWidth::DEFAULT;
+        let s = LineWidth {
+            operation: s.operation.min(WIDTH_OPERATIONS.len() as u8 - 1),
+            thicken: len(s.thicken, d.thicken),
+            narrow: len(s.narrow, d.narrow),
+            scale_up: factor(s.scale_up, d.scale_up),
+            scale_down: factor(s.scale_down, d.scale_down),
+            fixed: len(s.fixed, d.fixed),
+            smooth_range: len(s.smooth_range, d.smooth_range),
+            size: if s.size.is_finite() { s.size.clamp(min, max) } else { d.size },
+            ..s
+        };
+        if s != self.line_width {
+            self.line_width = s;
+            self.mark_changed();
+        }
+    }
+
+    /// A press with the Adjust line width tool at screen point `at`: true when the chosen layer is
+    /// a vector layer it can work on.
+    pub fn width_press(&mut self, at: Vec2) -> bool {
+        self.end_stroke();
+        self.width_drag = None;
+        let Some(p) = self.screen_to_canvas(at) else { return false };
+        let Some(l) = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.locked)
+        else {
+            return false;
+        };
+        let lines = l.strokes.clone();
+        let touched = lines.iter().map(|s| vec![false; s.path.len()]).collect();
+        let before = self.snapshot();
+        self.width_drag = Some(WidthDrag { layer: l.id, lines, touched, last: p, before });
+        self.width_to(at);
+        true
+    }
+
+    /// The Adjust line width drag goes on to screen point `at`: each path sample the brush passes
+    /// over is changed once a drag, from the line as it was.
+    pub fn width_to(&mut self, at: Vec2) {
+        let Some(p) = self.screen_to_canvas(at) else { return };
+        let s = self.line_width;
+        let screen = self.screen_px();
+        let reach = s.size * screen / 2.0;
+        let taper = if s.add_points { s.smooth_range * screen } else { 0.0 };
+        let change = s.change(screen);
+        let Some(d) = self.width_drag.as_mut() else { return };
+        let from = d.last;
+        d.last = p;
+        let mut any = false;
+        for (line, marks) in d.lines.iter().zip(d.touched.iter_mut()) {
+            for (q, m) in line.path.iter().zip(marks.iter_mut()) {
+                if !*m && to_segment(Vec2::new(q.x, q.y), from, p) <= reach {
+                    *m = true;
+                    any = true;
+                }
+            }
+            if s.whole_line && marks.contains(&true) {
+                marks.iter_mut().for_each(|m| *m = true);
+            }
+        }
+        if !any {
+            return;
+        }
+        let worked: Vec<Arc<VectorStroke>> =
+            d.lines
+                .iter()
+                .zip(&d.touched)
+                .map(|(line, marks)| {
+                    if marks.contains(&true) {
+                        Arc::new(line.width_adjusted(marks, change, taper))
+                    } else {
+                        line.clone()
+                    }
+                })
+                .collect();
+        let layer = d.layer;
+        if let Some(l) = self.document.layer_mut(layer) {
+            l.strokes = worked;
+        }
+        self.document.redraw(layer);
+        self.changed();
+    }
+
+    /// The Adjust line width drag ends: one step when it changed a line.
+    pub fn width_release(&mut self) {
+        let Some(d) = self.width_drag.take() else { return };
+        if d.before.document != self.document {
+            self.history.record(d.before, WIDTH_STEP.to_owned());
+            self.edits += 1;
+            self.changed();
+        }
+    }
+
+    /// The Redraw vector line tool's settings.
+    pub fn redraw(&self) -> Redraw {
+        self.redraw
+    }
+
+    pub fn set_redraw(&mut self, s: Redraw) {
+        let (lo, hi) = LINE_FIX_LEVELS;
+        let s = Redraw { fix_end: s.fix_end.min(vector::FREE_BOTH_ENDS), level: s.level.clamp(lo, hi), ..s };
+        if s != self.redraw {
+            self.redraw = s;
+            self.mark_changed();
+        }
+    }
+
+    /// A press with the Redraw vector line tool at screen point `at`: true when it picked a line
+    /// (the nearest within [`REDRAW_PICK`] screen pixels; with the chosen layer's symmetry ruler,
+    /// each copy of the press picks its own).
+    pub fn redraw_press(&mut self, at: Vec2) -> bool {
+        self.end_stroke();
+        self.redraw_drag = None;
+        let Some(p) = self.screen_to_canvas(at) else { return false };
+        let s = self.redraw;
+        let screen = self.screen_px();
+        let radius = REDRAW_PICK * screen;
+        let Some((layer, line, _, original)) = self.pinch_grab(p, radius, s.all_layers) else { return false };
+        let mut targets = vec![(layer, line, original, None)];
+        let ruler = self.symmetry_for();
+        if let Some(r) = &ruler {
+            for copy in r.copies().into_iter().skip(1) {
+                if let Some((l, i, _, o)) = self.pinch_grab(r.place(copy, p, 0.0).0, radius, s.all_layers)
+                    && !targets.iter().any(|t| (t.0, t.1) == (l, i))
+                {
+                    targets.push((l, i, o, Some(copy)));
+                }
+            }
+        }
+        let before = self.snapshot();
+        self.redraw_drag = Some(RedrawDrag { targets, ruler, points: vec![p], cap: REDRAW_BLEND * screen, before });
+        true
+    }
+
+    /// The Redraw drag goes on to screen point `at`: the picked lines redrawn along the stroke so
+    /// far (each symmetry copy's along the copied stroke), from how they were.
+    pub fn redraw_to(&mut self, at: Vec2) {
+        let Some(p) = self.screen_to_canvas(at) else { return };
+        if let Some(d) = self.redraw_drag.as_mut()
+            && d.points.last() != Some(&p)
+        {
+            d.points.push(p);
+            self.redraw_lines(false);
+        }
+    }
+
+    /// Lays the picked lines redrawn along the stroke so far (simplified when `simplify` and the
+    /// tool says so); a line whose redraw is refused stays as it was.
+    fn redraw_lines(&mut self, simplify: bool) {
+        let s = self.redraw;
+        let Some(d) = self.redraw_drag.as_ref() else { return };
+        let mut out = Vec::new();
+        for (layer, line, original, copy) in &d.targets {
+            let stroke: Vec<Vec2> = match (copy, &d.ruler) {
+                (Some(c), Some(r)) => d.points.iter().map(|q| r.place(*c, *q, 0.0).0).collect(),
+                _ => d.points.clone(),
+            };
+            let new = original.redrawn_span(&stroke, s.fix_end, d.cap).map(|(n, span)| {
+                if simplify && s.simplify {
+                    // the redrawn stretch simplified with tolerance max(0.1 L², 0.2)
+                    n.simplified(u32::from(s.level), false, Some(span)).unwrap_or(n)
+                } else {
+                    n
+                }
+            });
+            out.push((*layer, *line, new.map_or_else(|| original.clone(), Arc::new)));
+        }
+        let mut layers: Vec<LayerId> = Vec::new();
+        for (layer, line, new) in out {
+            // a line left as it is (a refused redraw) leaves its layer alone
+            if let Some(slot) = self.document.layer_mut(layer).and_then(|l| l.strokes.get_mut(line))
+                && *slot != new
+            {
+                *slot = new;
+                if !layers.contains(&layer) {
+                    layers.push(layer);
+                }
+            }
+        }
+        for layer in layers {
+            self.document.redraw(layer);
+        }
+        self.changed();
+    }
+
+    /// The Redraw drag ends: one step when it redrew a line.
+    pub fn redraw_release(&mut self) {
+        if self.redraw_drag.as_ref().is_some_and(|d| d.points.len() > 1) {
+            self.redraw_lines(true);
+        }
+        let Some(d) = self.redraw_drag.take() else { return };
+        if d.before.document != self.document {
+            self.history.record(d.before, REDRAW_STEP.to_owned());
             self.edits += 1;
             self.changed();
         }
@@ -994,5 +1316,114 @@ mod tests {
         e.set_correct_tool(Some(SIMPLIFY_SUB));
         e.pinch_to(m.apply(Vec2::new(100.0, 140.0)));
         assert!(at(&line(&e, id, 0), 100.0, 100.0));
+    }
+
+    #[test]
+    fn adjust_line_width_changes_the_stretch_under_the_brush_once_a_drag_as_one_step() {
+        use crate::panels::{correct_item, correct_rows, set_property};
+        let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
+        let size = row.settings.size_px();
+        let (mut e, id) = editor_with(vec![row], WIDTH_SUB);
+        let m = e.to_screen();
+        let original = line(&e, id, 0);
+        let w = |e: &Editor, x: f32| {
+            line(e, id, 0).path.iter().find(|p| (p.x - x).abs() < 1e-3).map_or(f32::NAN, |p| p.scale * size)
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        // as stored: Thicken by 1 px with a 40 px brush, tapering off over 70 px; dragged back and
+        // forth over x = 100, the samples from 80 to 122 px are thickened once
+        assert_eq!(e.line_width(), LineWidth::DEFAULT);
+        let steps = e.history_done();
+        assert!(e.width_press(m.apply(Vec2::new(100.0, 100.0))));
+        for x in [102.0, 100.0, 102.0] {
+            e.width_to(m.apply(Vec2::new(x, 100.0)));
+        }
+        e.width_release();
+        assert!(near(w(&e, 100.0), size + 1.0) && near(w(&e, 80.0), size + 1.0), "{}", w(&e, 100.0));
+        // 35 px past the touched stretch, half the change
+        assert!(near(w(&e, 157.0), size + 0.5), "{}", w(&e, 157.0));
+        assert_eq!(e.history_done(), steps + 1);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(WIDTH_STEP));
+        assert!(e.undo());
+        assert_eq!(line(&e, id, 0), original);
+        // Narrow (code 1) without the taper: the untouched samples stay
+        set_property(&mut e, correct_item::WIDTH_OPERATION, 1.0);
+        set_property(&mut e, correct_item::WIDTH_ADD, 0.0);
+        assert!(e.width_press(m.apply(Vec2::new(100.0, 100.0))));
+        e.width_release();
+        assert!(near(w(&e, 100.0), (size - 1.0).max(vector::WIDTH_FLOOR)) && near(w(&e, 60.0), size));
+        assert!(e.undo());
+        // Scale down (code 3) by 0.9, then Fix width (code 4) at 5 px over the whole line
+        set_property(&mut e, correct_item::WIDTH_OPERATION, 3.0);
+        assert!(e.width_press(m.apply(Vec2::new(100.0, 100.0))));
+        e.width_release();
+        assert!(near(w(&e, 110.0), (size * 0.9).max(vector::WIDTH_FLOOR)));
+        assert!(e.undo());
+        set_property(&mut e, correct_item::WIDTH_OPERATION, 4.0);
+        set_property(&mut e, correct_item::WIDTH_WHOLE, 1.0);
+        assert!(e.width_press(m.apply(Vec2::new(100.0, 100.0))));
+        e.width_release();
+        assert!(near(w(&e, 20.0), 5.0) && near(w(&e, 180.0), 5.0));
+        let labels: Vec<String> = correct_rows(&e, WIDTH_SUB).into_iter().map(|r| r.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "",
+                "Thicken",
+                "Narrow",
+                "Scale up width",
+                "Scale down width",
+                "Fix width",
+                "Process whole line",
+                "Add control point and correct",
+                "Smoothening range",
+                "Brush size"
+            ]
+        );
+    }
+
+    #[test]
+    fn redraw_vector_line_redraws_the_stretch_picked_within_20_px_as_one_step() {
+        use crate::panels::{correct_item, correct_rows, set_check, set_property};
+        let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
+        let (mut e, id) = editor_with(vec![row], REDRAW_SUB);
+        let m = e.to_screen();
+        let original = line(&e, id, 0);
+        let y =
+            |e: &Editor, x: f32| line(e, id, 0).path.iter().find(|p| (p.x - x).abs() < 1e-3).map_or(f32::NAN, |p| p.y);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let redraw = |e: &mut Editor, from: f32, to: f32, at: f32| {
+            let took = e.redraw_press(m.apply(Vec2::new(from, at)));
+            for x in from as i32 + 1..=to as i32 {
+                e.redraw_to(m.apply(Vec2::new(x as f32, at)));
+            }
+            e.redraw_release();
+            took
+        };
+        assert_eq!(e.redraw(), Redraw::DEFAULT);
+        // a press 25 px off the line picks nothing; 15 px off picks it
+        let steps = e.history_done();
+        assert!(!redraw(&mut e, 60.0, 140.0, 125.0));
+        assert_eq!(e.history_done(), steps);
+        assert!(redraw(&mut e, 60.0, 140.0, 115.0));
+        // the stretch from 60 to 140 px follows the stroke, blended in over half its length:
+        // its middle on the stroke, its ends on the old line, the rest as it was
+        assert!(near(y(&e, 100.0), 115.0) && near(y(&e, 60.0), 100.0) && near(y(&e, 140.0), 100.0));
+        assert!(near(y(&e, 30.0), 100.0) && near(y(&e, 170.0), 100.0));
+        assert_eq!(e.history_done(), steps + 1);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(REDRAW_STEP));
+        assert!(e.undo());
+        assert_eq!(line(&e, id, 0), original);
+        // both ends held: a stroke started at an end is refused and makes no step
+        set_property(&mut e, correct_item::REDRAW_FIX, 0.0);
+        assert!(redraw(&mut e, 20.0, 80.0, 100.0));
+        assert_eq!((line(&e, id, 0), e.history_done()), (original.clone(), steps));
+        // Simplify on: the redrawn stretch is merged into a fitted line
+        set_property(&mut e, correct_item::REDRAW_FIX, 1.0);
+        set_check(&mut e, correct_item::REDRAW_SIMPLIFY, true);
+        assert!(redraw(&mut e, 60.0, 140.0, 115.0));
+        assert!(line(&e, id, 0).fitted);
+        let labels: Vec<String> = correct_rows(&e, REDRAW_SUB).into_iter().map(|r| r.label).collect();
+        assert_eq!(labels, ["", "All layers", "Simplify"]);
     }
 }

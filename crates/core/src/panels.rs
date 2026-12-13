@@ -938,6 +938,9 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
             e.set_point_process(i);
             true
         }
+        Control::Radio { .. } if id == correct_item::WIDTH_OPERATION || id == correct_item::REDRAW_FIX => {
+            set_property(e, id, f32::from(i))
+        }
         // the text's styles: each turns over (on the text being typed, and the tool's for the next)
         Control::Flags { on, .. } if id == op::STYLE => {
             let now = on.get(usize::from(i)).copied().unwrap_or(false);
@@ -1255,7 +1258,22 @@ pub mod correct_item {
     pub const PINCH_ADD: u32 = 9411;
     pub const PINCH_ALL: u32 = 9412;
     pub const PINCH_SYMMETRY: u32 = 9413;
-    pub const LAST: u32 = PINCH_SYMMETRY;
+    /// The Adjust line width tool's rows.
+    pub const WIDTH_OPERATION: u32 = 9414;
+    pub const WIDTH_THICKEN: u32 = 9415;
+    pub const WIDTH_NARROW: u32 = 9416;
+    pub const WIDTH_SCALE_UP: u32 = 9417;
+    pub const WIDTH_SCALE_DOWN: u32 = 9418;
+    pub const WIDTH_FIX: u32 = 9419;
+    pub const WIDTH_WHOLE: u32 = 9420;
+    pub const WIDTH_ADD: u32 = 9421;
+    pub const WIDTH_RANGE: u32 = 9422;
+    pub const WIDTH_SIZE: u32 = 9423;
+    /// The Redraw vector line tool's rows.
+    pub const REDRAW_FIX: u32 = 9424;
+    pub const REDRAW_ALL: u32 = 9425;
+    pub const REDRAW_SIMPLIFY: u32 = 9426;
+    pub const LAST: u32 = REDRAW_SIMPLIFY;
 }
 
 /// The correct line sub tool `sub`'s rows: the control point tool's processes as radio buttons
@@ -1281,6 +1299,48 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             PropertyRow::new(PINCH_ADD, "Add control points", Control::Toggle { on: s.add_points }),
             PropertyRow::new(PINCH_ALL, "Edit all layers", Control::Toggle { on: s.all_layers }),
             PropertyRow::new(PINCH_SYMMETRY, "Snap to symmetry ruler", Control::Toggle { on: s.symmetry }),
+        ];
+    }
+    let radio = |id: u32, names: &[&str], selected: u8| {
+        let options = names.iter().map(|s| (*s).to_owned()).collect();
+        PropertyRow::new(id, "", Control::Radio { options, selected: u32::from(selected), off: Vec::new() })
+    };
+    let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
+    if sub == crate::editor::correct::WIDTH_SUB {
+        // the operation and each one's amount (greyed unless chosen), the whole line, the taper
+        // and the brush
+        let s = e.line_width();
+        let px = |v: f32| log_slider(0.01, max, 0.01, v, "px");
+        let amount = |id: u32, name: &str, c: Control, op: u8| {
+            PropertyRow::new(id, name, c).under(true).greyed_if(s.operation != op)
+        };
+        return vec![
+            radio(WIDTH_OPERATION, &crate::editor::correct::WIDTH_OPERATIONS, s.operation),
+            amount(WIDTH_THICKEN, "Thicken", px(s.thicken), 0),
+            amount(WIDTH_NARROW, "Narrow", px(s.narrow), 1),
+            amount(WIDTH_SCALE_UP, "Scale up width", slider(1.0, 10.0, 0.01, s.scale_up, ""), 2),
+            amount(WIDTH_SCALE_DOWN, "Scale down width", slider(0.01, 1.0, 0.01, s.scale_down, ""), 3),
+            amount(WIDTH_FIX, "Fix width", px(s.fixed), 4),
+            PropertyRow::new(WIDTH_WHOLE, "Process whole line", Control::Toggle { on: s.whole_line }),
+            PropertyRow::new(WIDTH_ADD, "Add control point and correct", Control::Toggle { on: s.add_points }),
+            PropertyRow::new(WIDTH_RANGE, "Smoothening range", log_slider(0.1, max, 0.1, s.smooth_range, "px"))
+                .under(true)
+                .greyed_if(!s.add_points),
+            PropertyRow::new(WIDTH_SIZE, "Brush size", log_slider(min, max, 0.1, s.size, "px")),
+        ];
+    }
+    if sub == crate::editor::correct::REDRAW_SUB {
+        let s = e.redraw();
+        let (lo, hi) = crate::editor::correct::LINE_FIX_LEVELS;
+        return vec![
+            radio(REDRAW_FIX, &crate::editor::correct::FIX_ENDS, s.fix_end),
+            PropertyRow::new(REDRAW_ALL, "All layers", Control::Toggle { on: s.all_layers }),
+            PropertyRow::new(
+                REDRAW_SIMPLIFY,
+                "Simplify",
+                slider(f32::from(lo), f32::from(hi), 1.0, f32::from(s.level), ""),
+            )
+            .checked(s.simplify),
         ];
     }
     if sub == 0 {
@@ -1337,6 +1397,33 @@ fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
         e.set_pinch(p);
         return true;
     }
+    if (WIDTH_OPERATION..=WIDTH_SIZE).contains(&id) {
+        let mut s = e.line_width();
+        match id {
+            WIDTH_OPERATION => s.operation = level,
+            WIDTH_THICKEN => s.thicken = value,
+            WIDTH_NARROW => s.narrow = value,
+            WIDTH_SCALE_UP => s.scale_up = value,
+            WIDTH_SCALE_DOWN => s.scale_down = value,
+            WIDTH_FIX => s.fixed = value,
+            WIDTH_WHOLE => s.whole_line = value >= 0.5,
+            WIDTH_ADD => s.add_points = value >= 0.5,
+            WIDTH_RANGE => s.smooth_range = value,
+            _ => s.size = value,
+        }
+        e.set_line_width(s);
+        return true;
+    }
+    if (REDRAW_FIX..=REDRAW_SIMPLIFY).contains(&id) {
+        let mut s = e.redraw();
+        match id {
+            REDRAW_FIX => s.fix_end = level,
+            REDRAW_ALL => s.all_layers = value >= 0.5,
+            _ => s.level = level,
+        }
+        e.set_redraw(s);
+        return true;
+    }
     let sub = e.correct_sub();
     let mut s = e.line_fix(sub);
     match id {
@@ -1356,6 +1443,11 @@ fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
 /// Turns the Simplify or Connect vector line tool's box `id` on or off.
 fn set_correct_check(e: &mut Editor, id: u32, on: bool) -> bool {
     use correct_item::*;
+    if id == REDRAW_SIMPLIFY {
+        let s = e.redraw();
+        e.set_redraw(crate::editor::correct::Redraw { simplify: on, ..s });
+        return true;
+    }
     let sub = e.correct_sub();
     let mut s = e.line_fix(sub);
     match id {
