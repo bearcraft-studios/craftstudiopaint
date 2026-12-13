@@ -10425,8 +10425,16 @@ fn tablet_tool_foot(shapes: &[Shape]) -> Vec<(super::icons::Icon, u32, R)> {
         .iter()
         .filter_map(|s| match s {
             Shape::Glyph { icon, x, y, w, h, colour }
-                if matches!(icon, Icon::SelectCheck | Icon::DownloadTray | Icon::Duplicate | Icon::Delete)
-                    && (1350.0..1409.0).contains(&((y + h / 2.0) * 2.5 + 98.0))
+                if matches!(
+                    icon,
+                    Icon::SelectCheck
+                        | Icon::DownloadTray
+                        | Icon::Duplicate
+                        | Icon::Delete
+                        | Icon::FootDownload
+                        | Icon::FootDuplicate
+                        | Icon::FootDelete
+                ) && (1350.0..1409.0).contains(&((y + h / 2.0) * 2.5 + 98.0))
                     && (x + w / 2.0) * 2.5 < 603.0 =>
             {
                 Some((*icon, *colour & 0xFF_FFFF, R::new(*x, *y, *w, *h)))
@@ -10496,7 +10504,7 @@ fn the_tablet_apps_tool_group_foot_greys_until_a_tool_is_chosen() {
     let takes = |r: &Rig, a: Action| r.ui.hits.iter().any(|(_, h)| *h == Hit::Act(a));
     let foot = tablet_tool_foot(&r.frame().shapes);
     let order: Vec<Icon> = foot.iter().map(|f| f.0).collect();
-    assert_eq!(order, [Icon::SelectCheck, Icon::DownloadTray, Icon::Duplicate, Icon::Delete]);
+    assert_eq!(order, [Icon::SelectCheck, Icon::FootDownload, Icon::FootDuplicate, Icon::FootDelete]);
     assert!(foot.iter().all(|f| f.1 == off), "greyed from the start: {foot:?}");
     assert!(!takes(&r, Action::DuplicateSubTool) && !takes(&r, Action::AskDelete));
     // the select button's ink's middle

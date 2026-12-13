@@ -634,13 +634,20 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     if live {
         out.hit(select, Hit::Act(Action::SubToolChecks));
     }
+    // the tablet's foot draws its own heavier pictures (measured: lines about 2.5 px, the command
+    // bar's 2 px), the arrow's head open
+    let [tray_icon, copy_icon, delete_icon] = if tablet {
+        [Icon::FootDownload, Icon::FootDuplicate, Icon::FootDelete]
+    } else {
+        [Icon::DownloadTray, Icon::Duplicate, Icon::Delete]
+    };
     let tray = R::new(foot.right() - 82.0, foot.y, 24.0, foot.h);
-    out.icon(tray, Icon::DownloadTray, SMALL_ICON, lit(tablet && live));
+    out.icon(tray, tray_icon, SMALL_ICON, lit(tablet && live));
     let copy = R::new(foot.right() - 54.0, foot.y, 24.0, foot.h);
     let delete = R::new(foot.right() - 26.0, foot.y, 24.0, foot.h);
     let can_delete = live && ui.can_delete_sub_tools(e);
-    out.icon(copy, Icon::Duplicate, SMALL_ICON, lit(live));
-    out.icon(delete, Icon::Delete, SMALL_ICON, lit(can_delete));
+    out.icon(copy, copy_icon, SMALL_ICON, lit(live));
+    out.icon(delete, delete_icon, SMALL_ICON, lit(can_delete));
     if live {
         out.hit(copy, Hit::Act(Action::DuplicateSubTool));
     }

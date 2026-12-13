@@ -1431,6 +1431,34 @@ def download_tray():
     return [cap((12, 3), (12, 12.5)), arrowhead((12, 15.5), (0, 1), 3.4)] + rounded_frame(4, 8, 20, 20, 2.5, W, (9.5, 14.5))
 
 
+# the tablet's tool group foot: its own copies of the three pictures, in lines about 2.5 px wide at
+# the foot's size (1.27 units; measured: heavier than the command bar's, lighter than our standard),
+# their ink as wide and as tall as measured (about 33 to 35 px of the 47 px the foot draws a picture)
+F = 0.635
+
+
+def foot_download():
+    # an arrow with an open head down into a round-cornered box through a gap in its top
+    return [cap((12, 5.0), (12, 14.8), F), cap((9.0, 11.85), (12, 14.8), F), cap((15.0, 11.85), (12, 14.8), F)] + \
+        rounded_frame(4.33, 6.29, 19.67, 20.13, 1.6, F, (8.83, 15.17))
+
+
+def foot_duplicate():
+    # two round-cornered boxes, the back one hidden behind the front one, a plus in the front one
+    return (rounded_frame(3.75, 3.75, 15.95, 16.2, 1.6, F) + cut([box(7.9 - F, 7.6 - F, 19.9 + F, 20.2 + F, 1.6 + F)])
+            + rounded_frame(7.9, 7.6, 19.9, 20.2, 1.6, F) + plus_at((13.9, 13.9), 3.05, F))
+
+
+def foot_bin():
+    # a handle over a lid over a straight body round at its foot, three thinner lines down it
+    handle = [cap((8.83, 4.42), (8.83, 6.29), F), cap((15.17, 4.42), (15.17, 6.29), F), cap((9.43, 3.82), (14.57, 3.82), F),
+              arc((9.43, 4.42), 0.6, 180, 270, F), arc((14.57, 4.42), 0.6, 270, 360, F)]
+    body = [cap((6.29, 6.29), (6.29, 18.13), F), cap((17.71, 6.29), (17.71, 18.13), F), cap((8.29, 20.13), (15.71, 20.13), F),
+            arc((8.29, 18.13), 2.0, 90, 180, F), arc((15.71, 18.13), 2.0, 0, 90, F)]
+    return handle + [cap((5.02, 6.29), (18.98, 6.29), F)] + body + \
+        [cap((x, 8.52), (x, 17.66), 0.33) for x in (8.95, 12.0, 15.05)]
+
+
 def select_check():
     # a ticked box with a solid one stacked behind it, down to the right, cut away a unit round the
     # front box (the tablet's measures: the front box 28 px of a 35 px picture, the gap 2 px)
@@ -1660,6 +1688,8 @@ ICONS = [
     ('MaterialHead', material_head), ('MaterialPose', material_pose), ('Timeline', timeline),
     # the advanced settings, sub tool management, correction layers, rulers
     ('Wrench', wrench), ('DownloadTray', download_tray), ('SelectCheck', select_check), ('Correction', correction),
+    # the tablet's tool group foot, heavier than the command bar's
+    ('FootDownload', foot_download), ('FootDuplicate', foot_duplicate), ('FootDelete', foot_bin),
     # the colour set's foot
     ('ColourAdd', colour_add), ('ColourReplace', colour_replace),
     # frame borders

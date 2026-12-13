@@ -268,6 +268,44 @@ mod tests {
     }
 
     #[test]
+    fn the_tablet_foots_own_pictures_draw_heavier_lines_than_the_command_bar_and_an_open_arrow_head() {
+        // measured (the tablet's tool group foot, `1016`, 1.97 px a unit there): its pictures' lines
+        // about 2.5 px (1.27 units), the bin's three inner lines about 1.3 px, the arrow's head an
+        // open V; the command bar's copy and bin stay at 1 unit
+        let n = 96usize;
+        let width = |icon: Icon, y: f32, x0: usize, x1: usize| {
+            let m = mask(icon, n as u32);
+            let row = (y * 4.0) as usize * n;
+            (x0 * 4..x1 * 4).map(|x| f32::from(m[row + x])).sum::<f32>() / 255.0 / 4.0
+        };
+        // the bin's, the download box's and the back box's left sides
+        for (icon, y, x0, x1) in
+            [(Icon::FootDelete, 13.0, 4, 8), (Icon::FootDownload, 13.0, 2, 7), (Icon::FootDuplicate, 10.0, 2, 6)]
+        {
+            let w = width(icon, y, x0, x1);
+            assert!((w - 1.27).abs() < 0.08, "{icon:?}: {w} units");
+        }
+        let inner = width(Icon::FootDelete, 13.0, 11, 13);
+        assert!((0.55..0.8).contains(&inner), "the bin's middle line {inner} units");
+        let bar = width(Icon::Delete, 13.0, 4, 8);
+        assert!(bar < 1.1 && width(Icon::FootDelete, 13.0, 4, 8) > bar + 0.2, "the command bar's bin {bar} units");
+        // the head: two lines meeting at the shaft's foot, clear between them (ours was solid)
+        let inked = |icon: Icon, x: f32, y: f32| mask(icon, 48)[(y * 2.0) as usize * 48 + (x * 2.0) as usize] > 128;
+        assert!(inked(Icon::FootDownload, 10.5, 13.0) && inked(Icon::FootDownload, 13.5, 13.0));
+        assert!(!inked(Icon::FootDownload, 10.75, 12.25) && !inked(Icon::FootDownload, 13.25, 12.25));
+        assert!(inked(Icon::DownloadTray, 10.75, 12.25));
+        // as wide and tall as measured: download 33 x 32 px, copy 35 x 35, bin 30 x 35 (its lid's ends
+        // half pixels: 553.5-583.5)
+        for (icon, w, h) in
+            [(Icon::FootDownload, 33.0, 32.0), (Icon::FootDuplicate, 35.0, 35.0), (Icon::FootDelete, 30.0, 35.0)]
+        {
+            let [l, t, r, b] = ink_box(icon);
+            let px = 14.0 * crate::ui::draw::GLYPH_SCALE * 2.5 / 24.0;
+            assert!(((r - l) * px - w).abs() < 1.5 && ((b - t) * px - h).abs() < 1.5, "{icon:?}: {l} {t} {r} {b}");
+        }
+    }
+
+    #[test]
     fn masks_are_antialiased_and_sized() {
         let m = mask(Icon::ZoomIn, 27);
         assert_eq!(m.len(), 27 * 27);
