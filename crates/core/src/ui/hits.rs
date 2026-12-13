@@ -61,7 +61,8 @@ pub enum Action {
     BatchExport,
     /// Batch export's folder button: a folder is picked.
     BatchFolder,
-    /// The export preview's zoom buttons: 0 out, 1 in, 2 at 100 %, 3 fitted.
+    /// The export preview's zoom buttons: 0 out, 1 in, 2 at 100 %, 3 fitted (the second fit),
+    /// 4 the first fit's lit toggle, 5 the third fit.
     PreviewZoom(u8),
     /// A palette shown (the layer palette's menu's Show lines).
     ShowPalette(super::layout::Palette),

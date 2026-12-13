@@ -2855,12 +2855,19 @@ impl Ui {
                     let picture = p.settings.options.out_size(doc.width, doc.height, doc.dpi);
                     let view = batch::preview_view(Dialog::ExportPreview(p.clone()).rect_in(self.area, lift));
                     let now = batch::preview_zoom(p, view, picture, self.density);
+                    // measured: 100 % and the third fit both show a 72 dpi picture at 100 % (other
+                    // resolutions not measured); the second fits it whole; the first turns on lit,
+                    // fitting it, and off keeping the zoom
                     p.zoom = match k {
                         0 => Some((now / 1.25).max(0.01)),
                         1 => Some((now * 1.25).min(32.0)),
-                        2 => Some(1.0),
+                        2 | 5 => Some(1.0),
+                        4 if p.fit_lock => Some(now),
                         _ => None,
                     };
+                    if k == 4 {
+                        p.fit_lock = !p.fit_lock;
+                    }
                 }
             }
             Action::Preferences => {
@@ -3809,6 +3816,7 @@ impl Ui {
                         settings: *x,
                         zoom: None,
                         scroll: (0.0, 0.0),
+                        fit_lock: false,
                     })));
                 } else {
                     self.finish_export(*x);

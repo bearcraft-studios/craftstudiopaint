@@ -72,12 +72,25 @@ pub struct PreviewDialog {
     pub zoom: Option<f32>,
     /// How far the picture is scrolled from the view's middle, units (across, down).
     pub scroll: (f32, f32),
+    /// The first fit button: lit once pressed (measured), the picture fitted as it turns on and
+    /// the zoom kept as it turns off.
+    pub fit_lock: bool,
 }
 
-/// How far past the picture the preview scrolls on each side, a share of the view (fitted to
-/// the measured thumbs: 205 of 493 px across and 185 of 470 down, both centred, for a 1600 × 1200
-/// picture fitted at 39.2 %).
-pub const PREVIEW_MARGIN: f32 = 0.77;
+/// How far past the picture the preview scrolls on each side, a share of the view, with each
+/// thumb `PREVIEW_THUMB_SHORT` shorter than its share of the track (fitted to four measured
+/// thumbs of a 1600 × 1200 picture: 205 of 493 px across and 185 of 470 down at 39.2 %, 130 and
+/// 113 at 100 %, all centred; each within half a pixel).
+pub const PREVIEW_MARGIN: f32 = 0.75;
+pub const PREVIEW_THUMB_SHORT: f32 = 2.0;
+
+/// The zoom slider's knob middle, px at 150 % from the dialog's left: measured at 87.5 for 39.2 %
+/// and 97.5 for 100 %; a log scale through both (the slider's ends not measured), kept on its
+/// wedge.
+pub fn preview_knob_px(zoom: f32) -> f32 {
+    let k = 10.0 / (1.0f32 / 0.392).ln();
+    (97.5 + k * zoom.max(1e-4).ln()).clamp(31.0, 133.0)
+}
 
 /// The preview's inner view (inside its scroll bars) and its two tracks (across, down), measured
 /// at 150 %: the across bar 18 px tall from 252 to 744 px under a view from 24, the down bar 12 px
@@ -327,13 +340,19 @@ pub fn preview(
     let (w, h) = (picture.0 as f32 * zoom / density, picture.1 as f32 * zoom / density);
     let (sx, h0, h1) = preview_axis(w, inner.w, p.scroll.0);
     let (sy, v0, v1) = preview_axis(h, inner.h, p.scroll.1);
-    let inset = 1.0 / 1.5;
+    let (inset, short) = (1.0 / 1.5, PREVIEW_THUMB_SHORT / 2.0);
     out.rect(across, th.scroll_track);
-    let thumb = R::new(across.x + across.w * h0, across.y + inset, across.w * (h1 - h0), across.h - 2.0 * inset);
+    let thumb = R::new(
+        across.x + across.w * h0 + short,
+        across.y + inset,
+        across.w * (h1 - h0) - 2.0 * short,
+        across.h - 2.0 * inset,
+    );
     out.round(thumb, th.scroll_thumb, thumb.h / 2.0);
     out.hit(across, Hit::Slider(SliderId::PreviewScroll(false)));
     out.rect(down, th.scroll_track);
-    let thumb = R::new(down.x + inset, down.y + down.h * v0, down.w - 2.0 * inset, down.h * (v1 - v0));
+    let thumb =
+        R::new(down.x + inset, down.y + down.h * v0 + short, down.w - 2.0 * inset, down.h * (v1 - v0) - 2.0 * short);
     out.round(thumb, th.scroll_thumb, thumb.w / 2.0);
     out.hit(down, Hit::Slider(SliderId::PreviewScroll(true)));
     if let Some((id, version)) = image {
@@ -342,17 +361,33 @@ pub fn preview(
         out.image(pic, id, version);
         out.unclip();
     }
-    // the zoom: a slider, its number, out, in, 100 %, and the three fits
-    let track = at(28.0, 549.0, 108.0, 22.0);
-    out.rect(track, th.field);
+    // the zoom (measured at 150 %): a wedge from 28, 550 px to 136, 571 (rims #848484 top and
+    // left, #7D7D7D right and bottom, a #313131 ramp rising to the right) under a 6 × 30 px knob
+    // (#8A8A8A round #676767), its number, out, in, 100 %, and the three fits
+    let wedge = at(28.0, 550.0, 109.0, 22.0);
+    let px1 = u(1.0);
+    for i in 0..107 {
+        let top = wedge.bottom() - px1 - (wedge.h - 2.0 * px1) * (i as f32 + 0.5) / 107.0;
+        out.rect(R::new(wedge.x + px1 * (1.0 + i as f32), top, px1, wedge.bottom() - px1 - top), 0x313131);
+    }
+    out.rect(R::new(wedge.x, wedge.y, wedge.w, px1), 0x848484);
+    out.rect(R::new(wedge.x, wedge.y, px1, wedge.h), 0x848484);
+    out.rect(R::new(wedge.right() - px1, wedge.y, px1, wedge.h), 0x7D7D7D);
+    out.rect(R::new(wedge.x, wedge.bottom() - px1, wedge.w, px1), 0x7D7D7D);
+    let knob = at(preview_knob_px(zoom) - 3.0, 546.0, 6.0, 30.0);
+    out.rect(knob, 0x8A8A8A);
+    out.rect(knob.inset(px1), 0x676767);
     out.text(at(150.0, 549.0, 60.0, 24.0), format!("{:.1}", zoom * 100.0), TEXT, th.text, Align::Centre);
+    if p.fit_lock {
+        out.rect(at(334.0, 546.0, 42.0, 30.0), 0x677187);
+    }
     for (x, icon, action) in [
         (225.0, Icon::ZoomOut, Action::PreviewZoom(0)),
         (266.0, Icon::ZoomIn, Action::PreviewZoom(1)),
         (308.0, Icon::ActualSize, Action::PreviewZoom(2)),
-        (354.0, Icon::Fit, Action::PreviewZoom(3)),
+        (354.0, Icon::Fit, Action::PreviewZoom(4)),
         (396.0, Icon::Fit, Action::PreviewZoom(3)),
-        (432.0, Icon::Fit, Action::PreviewZoom(3)),
+        (432.0, Icon::Fit, Action::PreviewZoom(5)),
     ] {
         let b = R::new(r.x + u(x) - 11.0, r.y + u(561.0) - 11.0, 22.0, 22.0);
         out.icon(b, icon, 16.0, th.icon);

@@ -2196,11 +2196,22 @@ fn an_export_asks_where_then_its_settings_then_writes_there() {
 #[test]
 fn the_export_preview_scrolls_by_its_bars_with_the_measured_thumbs() {
     // measured at 150 %: a 1600 × 1200 picture fitted at 39.2 %, the across thumb 205 of 493 px
-    // and the down thumb 185 of 470, both centred
-    let (_, a, b) = batch::preview_axis(1600.0 * 0.3917 / 1.5, 721.0 / 1.5, 0.0);
-    assert!(((b - a) * 493.0 - 205.0).abs() < 3.0 && ((a + b) / 2.0 - 0.5).abs() < 1e-3, "{a} {b}");
-    let (_, a, b) = batch::preview_axis(470.0 / 1.5, 470.0 / 1.5, 0.0);
-    assert!(((b - a) * 470.0 - 185.0).abs() < 3.0, "{a} {b}");
+    // and the down thumb 185 of 470, both centred; at 100 % 130 and 113 (a second zoom: the
+    // 0.77 margin fitted to the first alone, thumbs their full share, gave 131 and 115)
+    let thumb = |p: f32, v: f32, track: f32| {
+        let (_, a, b) = batch::preview_axis(p / 1.5, v / 1.5, 0.0);
+        assert!(((a + b) / 2.0 - 0.5).abs() < 1e-3, "{a} {b}");
+        (b - a) * track - batch::PREVIEW_THUMB_SHORT * 1.5
+    };
+    for (p, v, track, measured) in [
+        (1600.0 * 0.392, 721.0, 493.0, 205.0),
+        (470.0, 470.0, 470.0, 185.0),
+        (1600.0, 721.0, 493.0, 130.0),
+        (1200.0, 470.0, 470.0, 113.0),
+    ] {
+        let t = thumb(p, v, track);
+        assert!((t - measured).abs() < 0.75, "picture {p} view {v}: thumb {t} against {measured}");
+    }
     // the bars' places: across 252 to 745 px and 18 px tall, down 12 px wide, the view to 522 px
     let (inner, across, down) = batch::preview_bars(batch::preview_view(R::new(0.0, 0.0, 916.0 / 1.5, 644.0 / 1.5)));
     let near = |v: f32, px: f32| (v * 1.5 - px).abs() < 0.6;
@@ -2227,6 +2238,57 @@ fn the_export_preview_scrolls_by_its_bars_with_the_measured_thumbs() {
     let down = r.rect(Hit::Slider(SliderId::PreviewScroll(true)));
     r.drag((down.x + down.w / 2.0, down.y + 40.0), (down.x + down.w / 2.0, down.y + 10.0));
     assert!(scroll(&r).1 > 1.0, "{:?}", scroll(&r));
+}
+
+#[test]
+fn the_export_previews_knob_and_fit_buttons_act_as_measured() {
+    // the knob's middle measured at 87.5 px for 39.2 % and 97.5 for 100 % (150 %), on its wedge
+    assert!((batch::preview_knob_px(0.392) - 87.5).abs() < 0.3 && (batch::preview_knob_px(1.0) - 97.5).abs() < 0.3);
+    assert!(batch::preview_knob_px(1e-4) >= 31.0 && batch::preview_knob_px(64.0) <= 133.0);
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.act(&mut r.e, &mut r.t, Action::Export(FileKind::Png));
+    r.ui.export_chosen(&r.e, "p.png", "/x/p.png", FileKind::Png);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    let state = |r: &Rig| match &r.ui.dialog {
+        Some(Dialog::ExportPreview(p)) => (p.zoom, p.fit_lock),
+        _ => panic!("no preview"),
+    };
+    // the knob drawn there: 6 × 30 px, its #676767 middle 4 px across, and the dark ramp under it
+    let knob_at = |r: &mut Rig| {
+        let shapes = r.frame().shapes;
+        let k: Vec<R> = rects_of(&shapes, 0x676767)
+            .into_iter()
+            .filter(|b| (b.w * 1.5 - 4.0).abs() < 0.1 && (b.h * 1.5 - 28.0).abs() < 0.1)
+            .collect();
+        assert_eq!(k.len(), 1, "{k:?}");
+        assert!(rects_of(&shapes, 0x313131).len() >= 100);
+        k[0].x + k[0].w / 2.0
+    };
+    r.ui.act(&mut r.e, &mut r.t, Action::PreviewZoom(2));
+    assert_eq!(state(&r), (Some(1.0), false));
+    // the dialog's left: the across bar starts 252 px into it
+    let left = r.rect(Hit::Slider(SliderId::PreviewScroll(false))).x - 252.0 / 1.5;
+    let at_100 = (knob_at(&mut r) - left) * 1.5;
+    assert!((at_100 - 97.5).abs() < 0.3, "{at_100}");
+    // the second fit fits; the third keeps a 72 dpi picture at 100 % (measured 100 to 100)
+    r.ui.act(&mut r.e, &mut r.t, Action::PreviewZoom(3));
+    assert_eq!(state(&r), (None, false));
+    r.ui.act(&mut r.e, &mut r.t, Action::PreviewZoom(5));
+    assert_eq!(state(&r), (Some(1.0), false));
+    // the first turns on lit and fits; 100 % leaves it lit; pressed again it goes out, the zoom kept
+    let lit = |r: &mut Rig| {
+        let shapes = r.frame().shapes;
+        rects_of(&shapes, 0x677187).iter().any(|b| (b.w * 1.5 - 42.0).abs() < 0.1 && (b.h * 1.5 - 30.0).abs() < 0.1)
+    };
+    assert!(!lit(&mut r));
+    r.ui.act(&mut r.e, &mut r.t, Action::PreviewZoom(4));
+    assert_eq!(state(&r), (None, true));
+    assert!(lit(&mut r));
+    r.ui.act(&mut r.e, &mut r.t, Action::PreviewZoom(2));
+    assert_eq!(state(&r), (Some(1.0), true));
+    r.ui.act(&mut r.e, &mut r.t, Action::PreviewZoom(4));
+    assert_eq!(state(&r), (Some(1.0), false));
+    assert!(!lit(&mut r));
 }
 
 #[test]
