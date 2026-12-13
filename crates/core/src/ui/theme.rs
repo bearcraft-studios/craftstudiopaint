@@ -97,11 +97,13 @@ pub struct Theme {
     pub default_button: u32,
     pub default_button_rim: u32,
     pub button_rim: u32,
-    /// The Preferences' Interface Scaling buttons: the chosen one's fill and rim, the other's.
+    /// The Preferences' Interface Scaling buttons: the chosen one's fill and rim.
     pub scaling_chosen: u32,
     pub scaling_chosen_rim: u32,
-    pub scaling_button: u32,
-    pub scaling_rim: u32,
+    /// The Preferences' boxes (check boxes, dropdowns, fields, sliders, buttons, the unchosen
+    /// scaling button): their fill and rim.
+    pub pref_box: u32,
+    pub pref_box_rim: u32,
     /// The tablet app's dialogs' rims (measured on its New dialog): round its fields and buttons, and
     /// round the fields on its darker blocks.
     pub tablet_rim: u32,
@@ -183,8 +185,9 @@ pub const DARK: Theme = Theme {
     // not measured in the dark theme: the chosen colour and the segment buttons' fill and rim
     scaling_chosen: 0x677187,
     scaling_chosen_rim: 0x7B7B7B,
-    scaling_button: 0x585858,
-    scaling_rim: 0x7B7B7B,
+    // measured on the Preferences' Interface page: its check boxes, dropdown, slider and Large
+    pref_box: 0x585858,
+    pref_box_rim: 0x7B7B7B,
     tablet_rim: 0x979797,
     tablet_block_rim: 0x888888,
     tablet_mark: 0x747474,
@@ -254,11 +257,11 @@ pub const LIGHT: Theme = Theme {
     default_button_rim: 0x8494A1,
     button_rim: 0xA7A7A7,
     // measured on the Preferences: Default (chosen) `#B3CBE0` in a `#8C9298` rim, Large `#F5F5F5` in
-    // a `#9D9D9D` rim
+    // a `#9D9D9D` rim, as are the Interface page's check boxes, dropdown and slider
     scaling_chosen: 0xB3CBE0,
     scaling_chosen_rim: 0x8C9298,
-    scaling_button: 0xF5F5F5,
-    scaling_rim: 0x9D9D9D,
+    pref_box: 0xF5F5F5,
+    pref_box_rim: 0x9D9D9D,
     // not measured in the light theme: its buttons' rim
     tablet_rim: 0xB8B8B8,
     tablet_block_rim: 0xB8B8B8,
@@ -287,6 +290,11 @@ pub const fn opaque(rgb: u32) -> u32 {
 /// strength on the two pixels beside the corner one, the two beyond them and the one inside them
 /// (the corner pixel is left out).
 pub const TICK_ROUNDING: [u32; 3] = [0x96, 0xF1, 0x33];
+
+/// The Preferences' check box's rounded corners at 150 % (measured in both themes, 24 px with a 1 px
+/// rim): the fill's then the rim's strength on the corner pixel, on the two beside it and on the
+/// one inside them.
+pub const CHECK_ROUNDING: [[u32; 2]; 3] = [[0x46, 0x2D], [0xAB, 0xC4], [0xE4, 0x69]];
 
 /// The chosen sub tool's name box's rounded corners at 150 % (measured over both themes' chosen
 /// row, within a level): its colour's strength on the corner pixel and on the two beside it.

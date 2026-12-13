@@ -12485,6 +12485,59 @@ fn the_light_themes_foot_tick_boxes_and_dialog_buttons_take_their_measured_colou
 }
 
 #[test]
+fn the_preferences_boxes_take_their_measured_colours_and_the_check_boxes_their_rounded_corners() {
+    // measured at 150 % on the Preferences' Interface page: the check boxes, the dropdown and the
+    // slider #F5F5F5 in a #9D9D9D rim (light; ours were the tool settings' #DCDCDC in #B8B8B8),
+    // #585858 in #7B7B7B (dark); the check box 24 px with a 1 px rim, its corner pixel #DDDDDD /
+    // #505050, the two beside it #B1B1B1 / #727272, the one inside them #D0D0D0 / #666666 (ours
+    // rounded 3 px)
+    for (theme, fill, rim, [corner, beside, inside]) in [
+        (ThemeKind::Light, 0xF5F5F5, 0x9D9D9D, [0xDD, 0xB1, 0xD0]),
+        (ThemeKind::Dark, 0x585858, 0x7B7B7B, [0x50, 0x72, 0x66]),
+    ] {
+        let mut r = desktop_at_150();
+        r.ui.theme = theme;
+        r.ui.dialog = Some(Dialog::Preferences {
+            theme,
+            kind: LayoutKind::Desktop,
+            size: Some(InterfaceSize::Touch),
+            scaling: Some(Scaling::Default),
+            page: super::dialog::INTERFACE_PAGE,
+            live: Box::default(),
+        });
+        let (check, drop) = (r.rect(Hit::Toggle(ToggleId::TabletLayout)), r.rect(Hit::Choice(ChoiceId::Theme)));
+        let shapes = r.frame().shapes;
+        let th = r.ui.theme().colours();
+        assert_eq!([th.pref_box, th.pref_box_rim], [fill, rim], "{theme:?}");
+        let at = |x: f32, y: f32| draw::colour_at(&shapes, (x + 0.5) / 1.5, (y + 0.5) / 1.5, th.list) & 0xFF_FFFF;
+        let (x0, y0) = ((check.x * 1.5).round(), (check.y * 1.5).round());
+        let (x1, y1) = (x0 + 23.0, y0 + 23.0);
+        assert_eq!(((check.h * 1.5).round(), at(x0 - 1.0, y0 + 12.0)), (24.0, th.list), "{theme:?} {check:?}");
+        for (x, y) in [(x0 + 2.0, y0), (x0, y0 + 2.0), (x1, y0 + 12.0), (x0 + 12.0, y1), (x1 - 2.0, y1)] {
+            assert_eq!(at(x, y), rim, "{theme:?} ({x}, {y}) on the rim");
+        }
+        for (x, y) in [(x0 + 1.0, y0 + 2.0), (x0 + 2.0, y0 + 1.0), (x0 + 12.0, y0 + 12.0), (x1 - 1.0, y1 - 2.0)] {
+            assert_eq!(at(x, y), fill, "{theme:?} ({x}, {y}) inside");
+        }
+        let grey = |v: u32| v & 0xFF;
+        for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+            let (sx, sy) = (if x == x0 { 1.0 } else { -1.0 }, if y == y0 { 1.0 } else { -1.0 });
+            for (got, want, what) in [
+                (at(x, y), corner, "the corner"),
+                (at(x + sx, y), beside, "beside it"),
+                (at(x, y + sy), beside, "beside it"),
+                (at(x + sx, y + sy), inside, "inside it"),
+            ] {
+                assert!(grey(got).abs_diff(want) <= 1, "{theme:?} {what} at ({x}, {y}): {got:06X}");
+            }
+        }
+        // the dropdown's fill and rim
+        let (dx, dy) = ((drop.x * 1.5).round(), (drop.y * 1.5).round());
+        assert_eq!([at(dx + 4.0, dy + 12.0), at(dx, dy + 12.0)], [fill, rim], "{theme:?} the dropdown {drop:?}");
+    }
+}
+
+#[test]
 fn the_light_themes_interface_scaling_buttons_take_their_measured_colours() {
     // measured at 150 % on the light theme's Preferences: Default (chosen) `#B3CBE0` in a `#8C9298`
     // rim, Large `#F5F5F5` in a `#9D9D9D` rim; the dark theme's as before

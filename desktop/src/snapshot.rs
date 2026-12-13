@@ -9,7 +9,7 @@
 //! curve-ruler, figure-ruler, mask-link, flatten, frames, frame-object, frame-dialog, perspective,
 //! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer,
 //! tooltip-edge, colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
-//! prefixed `mouse-` (or `mouse` alone) in the mouse sizes.
+//! prefixed `mouse-` (or `mouse` alone) in the mouse sizes, `light-` in the light theme.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
 
 use craftstudiopaint_core::gpu::{Gpu, Renderer, read_texture, wgpu};
@@ -119,6 +119,14 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         None if scene == "mouse" => {
             session.set_touch_screen(false);
             "fresh"
+        }
+        None => scene,
+    };
+    // any scene in the light theme
+    let scene = match scene.strip_prefix("light-") {
+        Some(rest) => {
+            act(Action::Theme(ThemeKind::Light));
+            rest
         }
         None => scene,
     };

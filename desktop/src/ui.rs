@@ -917,6 +917,26 @@ mod tests {
     }
 
     #[test]
+    fn the_preferences_check_boxes_corners_blend_to_the_measured_colours() {
+        // measured at 150 % on the Preferences' Interface page: the check box's corner pixel, the two
+        // beside it and the one inside them #DDDDDD, #B1B1B1, #D0D0D0 over the light page and #505050,
+        // #727272, #666666 over the dark (each the box's fill, then its rim, at their strengths)
+        use craftstudiopaint_core::ui::theme::{CHECK_ROUNDING, DARK, LIGHT};
+        let over = |argb_: u32, under: u32| -> u32 {
+            let c = argb(argb_);
+            let k = 1.0 - c.a() as f32 / 255.0;
+            let d = |s: u32| ((under >> s) & 0xFF) as f32;
+            let mix = |p: u8, s: u32| ((p as f32 + d(s) * k).round() as u32) << s;
+            mix(c.r(), 16) | mix(c.g(), 8) | mix(c.b(), 0)
+        };
+        for (th, want) in [(&LIGHT, [0xDDDDDD, 0xB1B1B1, 0xD0D0D0]), (&DARK, [0x505050, 0x727272, 0x666666])] {
+            let got =
+                CHECK_ROUNDING.map(|[f, r]| over((r << 24) | th.pref_box_rim, over((f << 24) | th.pref_box, th.list)));
+            assert_eq!(got, want, "over {:06X}", th.list);
+        }
+    }
+
+    #[test]
     fn pictures_sit_on_whole_pixels_as_filled_rectangles_do() {
         // a thumbnail's rim from 578.5 px fills from 579 (rounded), so its picture 2 px in from 580.5 px
         // must start at 581 as well, not cover row 580 (seen at 150 %: the picture a pixel high)

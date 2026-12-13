@@ -2053,66 +2053,6 @@ impl Dialog {
                 out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
                 out.outline(shape, th.separator, 1.0, 0.0);
             }
-            Dialog::Preferences { theme, kind, size, scaling, .. } => {
-                let (buttons, form) = body.split_right(96.0);
-                button(out, R::new(buttons.x + 8.0, buttons.y, 88.0, 26.0), "OK", Action::DialogOk, true);
-                button(
-                    out,
-                    R::new(buttons.x + 8.0, buttons.y + 32.0, 88.0, 26.0),
-                    "Cancel",
-                    Action::DialogCancel,
-                    false,
-                );
-                out.text(R::new(form.x, form.y, 200.0, 20.0), "Interface", TEXT, th.text, Align::Left);
-                out.hline(form.x + 64.0, form.right() - 4.0, form.y + 10.0, th.separator);
-                label(out, R::new(form.x, form.y + 30.0, 130.0, 24.0), "Interface color:");
-                let name = if *theme == ThemeKind::Dark { "Dark mode" } else { "Light mode" };
-                dropdown(out, R::new(form.x + 138.0, form.y + 30.0, 120.0, 24.0), name.to_owned(), ChoiceId::Theme);
-                let mut y = form.y + 70.0;
-                if let Some(size) = size {
-                    out.text(R::new(form.x, y, 200.0, 20.0), "Touch Operations", TEXT, th.text, Align::Left);
-                    out.hline(form.x + 112.0, form.right() - 4.0, y + 10.0, th.separator);
-                    checkbox(
-                        out,
-                        form.x + 16.0,
-                        y + 32.0,
-                        *size == InterfaceSize::Touch,
-                        "Adjust interface for touch operations",
-                        ToggleId::TouchSize,
-                    );
-                    // Interface Scaling: two buttons, greyed with the touch option off (measured)
-                    let on = *size == InterfaceSize::Touch;
-                    let now = scaling.unwrap_or_default();
-                    let lx = form.x + 60.0;
-                    let lw = super::build::text_width("Interface Scaling:", TEXT) + 6.0;
-                    let colour = if on { th.text } else { th.text_disabled };
-                    out.text(R::new(lx, y + 60.0, lw, 22.0), "Interface Scaling:", TEXT, colour, Align::Left);
-                    let mut x = lx + lw;
-                    for (name, large) in [("Default", false), ("Large", true)] {
-                        let w = super::build::text_width(name, TEXT) + if large { 26.0 } else { 6.0 };
-                        let h = if large { 26.0 } else { 20.0 };
-                        let b = R::new(x, y + 71.0 - h / 2.0, w, h);
-                        let chosen = (now == Scaling::Large) == large;
-                        out.round(b, if chosen && on { th.chosen } else { th.field }, 2.0);
-                        out.text(b, name, TEXT, colour, Align::Centre);
-                        if on {
-                            out.hit(b, Hit::Toggle(ToggleId::Scaling(large)));
-                        }
-                        x += w + 6.0;
-                    }
-                    y += 106.0;
-                }
-                out.text(R::new(form.x, y, 200.0, 20.0), "Layout", TEXT, th.text, Align::Left);
-                out.hline(form.x + 52.0, form.right() - 4.0, y + 10.0, th.separator);
-                checkbox(
-                    out,
-                    form.x + 16.0,
-                    y + 32.0,
-                    *kind == LayoutKind::Tablet,
-                    "Switch to tablet interface",
-                    ToggleId::TabletLayout,
-                );
-            }
             Dialog::Selection(c) => {
                 let (buttons, form) = body.split_right(96.0);
                 button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
@@ -2695,7 +2635,8 @@ impl Dialog {
             | Dialog::ColourGamut(_)
             | Dialog::LinesTones(_)
             | Dialog::BarSettings(_)
-            | Dialog::ColourSets(_) => {}
+            | Dialog::ColourSets(_)
+            | Dialog::Preferences { .. } => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
                 out.text(
@@ -3963,8 +3904,7 @@ pub(super) fn preferences(
     // a live check box (measured: 24 px, rounded, its words 5 px after it)
     let check = |out: &mut Out, x: f32, cy: f32, on: bool, text: &str, id: Option<ToggleId>| {
         let b = at(x, cy - 12.0, 24.0, 24.0);
-        out.round(b, th.segment, 2.0);
-        out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
+        pref_check(out, b, th);
         let live = id.is_some();
         if on {
             out.icon(b, Icon::Check, 12.0, if live { th.text } else { th.text_disabled });
@@ -3981,8 +3921,8 @@ pub(super) fn preferences(
         out.text(b, text, TEXT, if live { th.text } else { th.text_disabled }, Align::Right);
     };
     let dropdown = |out: &mut Out, b: R, text: &str, id: Option<ChoiceId>| {
-        out.rect(b, th.segment);
-        out.outline(b, th.segment_rim, 1.0 / 1.5, 0.0);
+        out.rect(b, th.pref_box);
+        out.outline(b, th.pref_box_rim, 1.0 / 1.5, 0.0);
         let colour = if id.is_some() { th.text } else { th.text_disabled };
         out.text(R::new(b.x, b.y, b.w - 18.0, b.h), text, TEXT, colour, Align::Centre);
         out.icon(R::new(b.right() - 18.0, b.y, 16.0, b.h), Icon::ChevronDown, 12.0, th.icon);
@@ -4015,11 +3955,8 @@ pub(super) fn preferences(
                 [("Default", false, at(496.0, 391.0, 60.0, 30.0)), ("Large", true, at(563.0, 385.0, 80.0, 40.0))]
             {
                 let chosen = (now == Scaling::Large) == large && on;
-                let (fill, rim) = if chosen {
-                    (th.scaling_chosen, th.scaling_chosen_rim)
-                } else {
-                    (th.scaling_button, th.scaling_rim)
-                };
+                let (fill, rim) =
+                    if chosen { (th.scaling_chosen, th.scaling_chosen_rim) } else { (th.pref_box, th.pref_box_rim) };
                 out.round(b, fill, 2.0);
                 out.outline(b, rim, 1.0 / 1.5, 2.0);
                 // squeezed sideways into the small button, its letters keeping their height
@@ -4075,8 +4012,8 @@ pub(super) fn preferences(
         // the mask's area colour (a tile, the colour 7 px in: measured), its opacity and check
         label(out, 437.0, 409.0 - offset, "Area color:", true);
         let well = at(468.0, 390.0 - offset, 80.0, 38.0);
-        out.rect(well, th.segment);
-        out.outline(well, th.segment_rim, 1.0 / 1.5, 0.0);
+        out.rect(well, th.pref_box);
+        out.outline(well, th.pref_box_rim, 1.0 / 1.5, 0.0);
         out.rect(at(474.0, 396.0 - offset, 68.0, 26.0), th.list);
         out.rect(at(475.0, 397.0 - offset, 66.0, 24.0), live.prefs.mask_colour);
         out.hit(well, Hit::Act(Action::PrefMaskColour));
@@ -4101,11 +4038,33 @@ pub(super) fn preferences(
     out.unclip();
 }
 
+/// A Preferences check box `b` (24 px at 150 %): its fill in a 1 px rim, in whole pixels, its
+/// corners rounded as measured (see [`super::theme::CHECK_ROUNDING`]).
+pub(super) fn pref_check(out: &mut Out, b: R, th: &Theme) {
+    let p = b.w / 24.0;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(b.x + x * p, b.y + y * p, w * p, h * p);
+    let (fill, rim) = (th.pref_box & 0xFF_FFFF, th.pref_box_rim & 0xFF_FFFF);
+    // the fill and the rim, each less the pixels the corners blend
+    for part in [at(2.0, 1.0, 20.0, 1.0), at(1.0, 2.0, 22.0, 20.0), at(2.0, 22.0, 20.0, 1.0)] {
+        out.rect(part, fill);
+    }
+    for side in [at(2.0, 0.0, 20.0, 1.0), at(2.0, 23.0, 20.0, 1.0), at(0.0, 2.0, 1.0, 20.0), at(23.0, 2.0, 1.0, 20.0)] {
+        out.rect(side, rim);
+    }
+    let [corner, beside, inside] = super::theme::CHECK_ROUNDING;
+    for (x, y, [f, r]) in [(0.0, 0.0, corner), (1.0, 0.0, beside), (0.0, 1.0, beside), (1.0, 1.0, inside)] {
+        for (x, y) in [(x, y), (23.0 - x, y), (x, 23.0 - y), (23.0 - x, 23.0 - y)] {
+            out.rect_a(at(x, y, 1.0, 1.0), (f << 24) | fill, 0.0);
+            out.rect_a(at(x, y, 1.0, 1.0), (r << 24) | rim, 0.0);
+        }
+    }
+}
+
 /// A Preferences page's live number field `id` at `b` showing `text` (measured: #585858 inside a
 /// #7B7B7B rim), its words hidden while it is typed into.
 fn pref_box(out: &mut Out, b: R, text: String, id: FieldId, field: Option<FieldId>, th: &Theme) {
-    out.rect(b, th.segment);
-    out.outline(b, th.segment_rim, 1.0 / 1.5, 0.0);
+    out.rect(b, th.pref_box);
+    out.outline(b, th.pref_box_rim, 1.0 / 1.5, 0.0);
     if field != Some(id) {
         out.text(R::new(b.x + 4.0, b.y, b.w - 6.0, b.h), text, TEXT, th.text, Align::Left);
     }
@@ -4165,8 +4124,8 @@ fn canvas_prefs(out: &mut Out, r: R, live: &PrefsEdit, th: &Theme, ui: Option<&m
     .enumerate()
     {
         let b = at(407.0, y, 150.0, 38.0);
-        out.round(b, th.segment, 2.0);
-        out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
+        out.round(b, th.pref_box, 2.0);
+        out.outline(b, th.pref_box_rim, 1.0 / 1.5, 2.0);
         out.text(b, name, TEXT, if on { th.text } else { th.text_disabled }, Align::Centre);
         out.hit(b, if on { Hit::Act(Action::PreferencesScaleButton(n as u8)) } else { Hit::Block });
     }

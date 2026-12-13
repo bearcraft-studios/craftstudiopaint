@@ -118,8 +118,8 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
     };
     // fields, dropdowns, buttons and boxes (measured: #585858 inside a #7B7B7B rim)
     let boxed = |out: &mut Out, b: R| {
-        out.rect(b, th.segment);
-        out.outline(b, th.segment_rim, 1.0 / 1.5, 0.0);
+        out.rect(b, th.pref_box);
+        out.outline(b, th.pref_box_rim, 1.0 / 1.5, 0.0);
     };
     for item in items {
         match *item {
@@ -135,8 +135,7 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
             }
             P::Check(x, cy, on, text) => {
                 let b = at(x, cy - CHECK / 2.0, CHECK, CHECK);
-                out.round(b, th.segment, 2.0);
-                out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
+                super::dialog::pref_check(out, b, th);
                 if on {
                     out.icon(b, Icon::Check, 12.0, ink);
                 }
@@ -144,7 +143,7 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
             }
             P::Radio(cx, cy, on, text) => {
                 let (x, y) = (r.x + px(cx), r.y + px(cy - offset));
-                out.disc(x, y, px(RADIO / 2.0), th.segment);
+                out.disc(x, y, px(RADIO / 2.0), th.pref_box);
                 out.ring(x, y, px(RADIO / 2.0), th.button_rim, 1.0 / 1.5);
                 if on {
                     out.disc(x, y, px(DOT / 2.0), ink);
@@ -176,16 +175,16 @@ pub(super) fn draw(out: &mut Out, r: R, items: &[P], offset: f32, th: &Theme) {
             }
             P::Button(x, y, w, h, text) => {
                 let b = at(x, y, w, h);
-                out.round(b, th.segment, 2.0);
-                out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
+                out.round(b, th.pref_box, 2.0);
+                out.outline(b, th.pref_box_rim, 1.0 / 1.5, 2.0);
                 out.text(b, text, TEXT, ink, Align::Centre);
             }
             // a boxed track 14 px tall, the knob 6 x 30 px over it (measured)
             P::Slider(x, cy, w, t) => {
                 boxed(out, at(x, cy - 6.5, w, 14.0));
                 let knob = at(x + w * t.clamp(0.0, 1.0) - 3.0, cy - 14.5, 6.0, 30.0);
-                out.round(knob, th.segment, px(1.0));
-                out.outline(knob, th.segment_rim, 1.0 / 1.5, px(1.0));
+                out.round(knob, th.pref_box, px(1.0));
+                out.outline(knob, th.pref_box_rim, 1.0 / 1.5, px(1.0));
             }
             // a rounded square with an "i" of the page's colour: its dot 8 px round, its stem 6 x 21 px
             // (measured)
