@@ -12,7 +12,7 @@ fn threads_most() -> usize {
 /// `f` of each of `items`, in their order, worked out on several threads at once when there are
 /// two items or more. Each result comes from its item alone, so the results are the same however
 /// many threads work on them.
-pub(crate) fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = threads_most().min(items.len());
     if threads < 2 {
         return items.iter().map(&f).collect();

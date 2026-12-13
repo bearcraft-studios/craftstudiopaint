@@ -33,7 +33,7 @@ pub mod sut;
 pub mod touch;
 pub mod ui;
 
-mod par;
+pub(crate) use craftstudiopaint_engine::par;
 #[cfg(target_os = "android")]
 mod render;
 #[cfg(target_os = "android")]

@@ -336,7 +336,7 @@ fn a_big_page_with_ten_layers_timed() {
     // in 1300 to 1600 ms)
     let bounds = [
         ("the whole picture", first.flush, 1200.0),
-        ("a frame of the 500 px pen", pen_frame, 50.0),
+        ("a frame of the 500 px pen", pen_frame, 28.0),
         ("the frame after the undo", undone_frame, 250.0),
         ("the document file written", clip_wrote, CLIP_WROTE),
         ("the document file read", clip_read, CLIP_READ),

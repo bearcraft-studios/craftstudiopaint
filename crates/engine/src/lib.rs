@@ -28,6 +28,7 @@ pub mod linetone;
 pub mod materials;
 pub mod optools;
 pub mod paint;
+pub mod par;
 pub mod random;
 pub mod raster;
 pub mod rulers;

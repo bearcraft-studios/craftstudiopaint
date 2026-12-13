@@ -19,7 +19,7 @@ use crate::colour::Rgba;
 use crate::geom::{IRect, Vec2};
 use crate::materials::{paper_image, tip_image};
 use crate::random::pixel_hash;
-use crate::raster::{Raster, TILE};
+use crate::raster::{Raster, TILE, TILE_BYTES};
 use crate::selection::Selection;
 use crate::stroke::{Dab, SprayDisc};
 use crate::subtool::{BrushSettings, ColourMixing, Texture, TextureMode};
@@ -492,6 +492,37 @@ impl StrokePaint {
     /// buffers.
     fn composite(&self, target: &mut Raster, region: IRect, with_edge: bool) {
         let rim = if with_edge && self.s.water_edge.on { Some(self.rim(region)) } else { None };
+        let mut near = Vec::new();
+        for (tx, ty) in self.before.tiles_in(region) {
+            let painted = if rim.is_some() {
+                self.any_paint_near(tx, ty)
+            } else {
+                self.alpha.tile(tx, ty).is_some() || self.dual.as_ref().is_some_and(|d| d.tile(tx, ty).is_some())
+            };
+            if painted {
+                near.push((tx, ty));
+            } else {
+                target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
+            }
+        }
+        // the tiles with paint near worked out several at once, each from its own pixels alone (a
+        // missing tile from clear pixels, its stamp left to `tile_mut` as before)
+        let laid = &*target;
+        let done = crate::par::map(&near, |&(tx, ty)| {
+            let mut px = laid.tile(tx, ty).map_or_else(|| vec![0; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
+            self.composite_tile(&mut px, tx, ty, region, rim.as_deref());
+            px
+        });
+        for (&(tx, ty), px) in near.iter().zip(done) {
+            if let Some(tile) = target.tile_mut(tx, ty) {
+                tile.px = px;
+            }
+        }
+    }
+
+    /// Tile `tx`, `ty`'s `pixels` (the layer's as they are) with the stroke laid over them where
+    /// `region` reaches; `rim` the watercolour edge over `region`, row by row.
+    fn composite_tile(&self, pixels: &mut [u8], tx: u32, ty: u32, region: IRect, rim: Option<&[[f32; 2]]>) {
         let width = region.width() as usize;
         let mode = self.s.ink.blend;
         let opacity = (self.s.ink.opacity / 100.0).clamp(0.0, 1.0);
@@ -499,106 +530,94 @@ impl StrokePaint {
         let stroke_paper = tex.paper.filter(|_| !tex.per_dab).and_then(paper_image).map(|p| PaperMap::new(tex, p));
         let dissolve = mode == crate::subtool::BlendMode::Dissolve;
         let base = [self.colour.r, self.colour.g, self.colour.b];
-        for (tx, ty) in self.before.tiles_in(region) {
-            let near = if rim.is_some() {
-                self.any_paint_near(tx, ty)
-            } else {
-                self.alpha.tile(tx, ty).is_some() || self.dual.as_ref().is_some_and(|d| d.tile(tx, ty).is_some())
-            };
-            if !near {
-                target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
-                continue;
-            }
-            let before = self.before.tile(tx, ty).cloned();
-            let Some(tile) = target.tile_mut(tx, ty) else { continue };
-            let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
-            let part = region.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
-            for y in part.y0..part.y1 {
-                for x in part.x0..part.x1 {
-                    let i = ((y - oy) as u32 * TILE + (x - ox) as u32) as usize;
-                    let was: Px = match before.as_ref().and_then(|t| t.px.get(i * 4..i * 4 + 4)) {
-                        Some(&[r, g, b, a]) => [r, g, b, a].map(|v| f32::from(v) / 255.0),
-                        _ => [0.0; 4],
-                    };
-                    let total = self.alpha.value(x, y);
-                    let second = self.dual.as_ref().map_or(0.0, |d| d.value(x, y));
-                    let mut out = was;
-                    let second_alone = second > 0.0 && self.s.dual.mode == crate::subtool::DualMode::Normal;
-                    if total > 0.0 || second_alone {
-                        // the stroke's opacity (each pixel's strongest dab's, with dynamics) holds it
-                        // (and the result never passes it: measured, a stroke never passes its
-                        // opacity): before the paper's colour burn and height modes, which leave a faint
-                        // stroke out (fitted: the wash ink's and splatter wash's rows, faint where their
-                        // opacity is low), after the others (fitted: the grain blender's row under its
-                        // compare mode); then the second brush works on what shows (measured: its modes
-                        // see the strengthened stroke; the bleeding ink's height mode on the held stroke)
-                        let limit = self.cap.as_ref().map(|c| c.value(x, y)).filter(|v| *v > 0.0).unwrap_or(opacity);
-                        let mut a = total;
-                        let paper = stroke_paper.as_ref().filter(|_| total > 0.0);
-                        let first = paper.is_some() && matches!(tex.mode, TextureMode::ColorBurn | TextureMode::Height);
-                        if first {
-                            a *= limit;
-                        }
-                        if let Some(p) = paper {
-                            let density = match self.texture_density.as_ref().map(|t| t.value(x, y)) {
-                                Some(d) => d,
-                                None => tex.density / 100.0,
-                            };
-                            a = blend::texture(tex.mode, a, p.at(x, y), density);
-                        }
-                        if !first {
-                            a *= limit;
-                        }
-                        // the stroke as laid before its opacity, for the watercolour edge
-                        let mut cover = if limit > 0.0 { (a / limit).min(1.0) } else { a };
-                        if self.dual.is_some() {
-                            match self.s.dual.mode {
-                                // normal: the second brush's own shape beside the main stroke, at the
-                                // stroke's opacity
-                                crate::subtool::DualMode::Normal => {
-                                    a = blend::dual(self.s.dual.mode, a, second * limit);
-                                    cover = blend::dual(self.s.dual.mode, cover, second);
-                                }
-                                // darken: the second brush held by the opacity too (fitted: the splatter
-                                // wash's lines fall with pressure as its opacity does, 0.63 of the full
-                                // pressure's ink at half)
-                                crate::subtool::DualMode::Darken => {
-                                    a = blend::dual(self.s.dual.mode, a, second * limit).min(limit);
-                                    cover = a;
-                                }
-                                mode => {
-                                    a = blend::dual(mode, a, second).min(limit);
-                                    cover = a;
-                                }
-                            }
-                        }
-                        let mut rgb = match self.colours.as_ref().and_then(|c| c.at(x, y)) {
-                            Some(&[r, g, b]) if total > 0.0 => [r, g, b].map(|v| (v / total).clamp(0.0, 1.0)),
-                            _ => base,
+        let before = self.before.tile(tx, ty);
+        let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        let part = region.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+        for y in part.y0..part.y1 {
+            for x in part.x0..part.x1 {
+                let i = ((y - oy) as u32 * TILE + (x - ox) as u32) as usize;
+                let was: Px = match before.as_ref().and_then(|t| t.px.get(i * 4..i * 4 + 4)) {
+                    Some(&[r, g, b, a]) => [r, g, b, a].map(|v| f32::from(v) / 255.0),
+                    _ => [0.0; 4],
+                };
+                let total = self.alpha.value(x, y);
+                let second = self.dual.as_ref().map_or(0.0, |d| d.value(x, y));
+                let mut out = was;
+                let second_alone = second > 0.0 && self.s.dual.mode == crate::subtool::DualMode::Normal;
+                if total > 0.0 || second_alone {
+                    // the stroke's opacity (each pixel's strongest dab's, with dynamics) holds it
+                    // (and the result never passes it: measured, a stroke never passes its
+                    // opacity): before the paper's colour burn and height modes, which leave a faint
+                    // stroke out (fitted: the wash ink's and splatter wash's rows, faint where their
+                    // opacity is low), after the others (fitted: the grain blender's row under its
+                    // compare mode); then the second brush works on what shows (measured: its modes
+                    // see the strengthened stroke; the bleeding ink's height mode on the held stroke)
+                    let limit = self.cap.as_ref().map(|c| c.value(x, y)).filter(|v| *v > 0.0).unwrap_or(opacity);
+                    let mut a = total;
+                    let paper = stroke_paper.as_ref().filter(|_| total > 0.0);
+                    let first = paper.is_some() && matches!(tex.mode, TextureMode::ColorBurn | TextureMode::Height);
+                    if first {
+                        a *= limit;
+                    }
+                    if let Some(p) = paper {
+                        let density = match self.texture_density.as_ref().map(|t| t.value(x, y)) {
+                            Some(d) => d,
+                            None => tex.density / 100.0,
                         };
-                        let mut alpha = a;
-                        if let Some(rim) = &rim {
-                            let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
-                            let [e, t] = rim.get(k).copied().unwrap_or([0.0, 1.0]);
-                            if e > 0.0 {
-                                let grain = edge_grain(x, y);
-                                (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, cover, e, t, grain);
+                        a = blend::texture(tex.mode, a, p.at(x, y), density);
+                    }
+                    if !first {
+                        a *= limit;
+                    }
+                    // the stroke as laid before its opacity, for the watercolour edge
+                    let mut cover = if limit > 0.0 { (a / limit).min(1.0) } else { a };
+                    if self.dual.is_some() {
+                        match self.s.dual.mode {
+                            // normal: the second brush's own shape beside the main stroke, at the
+                            // stroke's opacity
+                            crate::subtool::DualMode::Normal => {
+                                a = blend::dual(self.s.dual.mode, a, second * limit);
+                                cover = blend::dual(self.s.dual.mode, cover, second);
                             }
-                        }
-                        let noise = if dissolve { pixel_hash(x, y, self.seed) } else { 0.0 };
-                        out = blend::composite(mode, was, rgb, alpha, noise);
-                        if self.lock_alpha {
-                            out = keep_alpha(out, was);
-                        }
-                        out = self.keep_outside(x, y, out, was);
-                        if self.whole {
-                            out = whole_pixel(out, was);
+                            // darken: the second brush held by the opacity too (fitted: the splatter
+                            // wash's lines fall with pressure as its opacity does, 0.63 of the full
+                            // pressure's ink at half)
+                            crate::subtool::DualMode::Darken => {
+                                a = blend::dual(self.s.dual.mode, a, second * limit).min(limit);
+                                cover = a;
+                            }
+                            mode => {
+                                a = blend::dual(mode, a, second).min(limit);
+                                cover = a;
+                            }
                         }
                     }
-                    if let Some(px) = tile.px.get_mut(i * 4..i * 4 + 4) {
-                        for (o, v) in px.iter_mut().zip(out) {
-                            *o = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                    let mut rgb = match self.colours.as_ref().and_then(|c| c.at(x, y)) {
+                        Some(&[r, g, b]) if total > 0.0 => [r, g, b].map(|v| (v / total).clamp(0.0, 1.0)),
+                        _ => base,
+                    };
+                    let mut alpha = a;
+                    if let Some(rim) = rim {
+                        let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
+                        let [e, t] = rim.get(k).copied().unwrap_or([0.0, 1.0]);
+                        if e > 0.0 {
+                            let grain = edge_grain(x, y);
+                            (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, cover, e, t, grain);
                         }
+                    }
+                    let noise = if dissolve { pixel_hash(x, y, self.seed) } else { 0.0 };
+                    out = blend::composite(mode, was, rgb, alpha, noise);
+                    if self.lock_alpha {
+                        out = keep_alpha(out, was);
+                    }
+                    out = self.keep_outside(x, y, out, was);
+                    if self.whole {
+                        out = whole_pixel(out, was);
+                    }
+                }
+                if let Some(px) = pixels.get_mut(i * 4..i * 4 + 4) {
+                    for (o, v) in px.iter_mut().zip(out) {
+                        *o = (v * 255.0).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }
@@ -1371,6 +1390,48 @@ mod tests {
         );
         assert_eq!(layer.pixel(15, 15), [255, 0, 0, 255]);
         assert_eq!(layer.pixel(45, 15), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_strokes_tiles_are_laid_as_one_at_a_time_did() {
+        // a wide stroke over many tiles of a layer with paint on it: plain, on paper, with a
+        // live watercolour edge
+        let mut layer = Raster::new(700, 450);
+        for k in 0..400u32 {
+            layer.set_pixel(k * 7 % 700, k * 13 % 450, [40, 90, 10, 200]);
+        }
+        let dabs: Vec<Dab> =
+            (0..60).map(|k| dab(40.0 + k as f32 * 10.0, 220.0 + (k as f32 * 0.3).sin() * 90.0, 70.0)).collect();
+        let mut papered = pen(80.0, AntiAliasing::None);
+        papered.texture =
+            Texture { paper: Some(paper::ROUGH), density: 70.0, mode: TextureMode::Subtract, ..Texture::none() };
+        let mut edged = pen(90.0, AntiAliasing::None);
+        edged.water_edge.on = true;
+        edged.water_edge.width = Length::px(4.0);
+        for (s, live) in [(pen(60.0, AntiAliasing::None), false), (papered, false), (edged, true)] {
+            let mut p = StrokePaint::new(&layer, &s, red(), 3);
+            let mut target = layer.clone();
+            let region = grow(p.add(&dabs, &target), if live { p.edge_margin() } else { 0 }).intersect(layer.bounds());
+            // one tile at a time, in place
+            let mut alone = target.clone();
+            let rim = live.then(|| p.rim(region));
+            let mut laid = 0;
+            for (tx, ty) in layer.tiles_in(region) {
+                let near = if live { p.any_paint_near(tx, ty) } else { p.alpha.tile(tx, ty).is_some() };
+                if !near {
+                    alone.set_tile(tx, ty, layer.tile(tx, ty).cloned());
+                } else if let Some(t) = alone.tile_mut(tx, ty) {
+                    p.composite_tile(&mut t.px, tx, ty, region, rim.as_deref());
+                    laid += 1;
+                }
+            }
+            assert!(laid >= 20, "{laid}");
+            assert_eq!(p.flush(&mut target), region);
+            let (cols, rows) = layer.grid();
+            for (tx, ty) in (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))) {
+                assert_eq!(target.tile(tx, ty).map(|t| &t.px), alone.tile(tx, ty).map(|t| &t.px), "{tx} {ty}");
+            }
+        }
     }
 
     #[test]
