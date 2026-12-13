@@ -568,6 +568,28 @@ fn requests(session: &Session, state: &mut UiState) {
                     Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
                 }
             }
+            UiRequest::ImportColourSet => {
+                let picked = rfd::FileDialog::new().add_filter("Swatch file", &["aco"]).pick_file();
+                let Some(path) = picked else { continue };
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        session.import_colour_set(file_name(&path), bytes);
+                    }
+                    Err(e) => session.tell(format!("{} couldn't be read: {e}", file_name(&path))),
+                }
+            }
+            UiRequest::ExportColourSet { name } => {
+                let picked = rfd::FileDialog::new().add_filter("Swatch file", &["aco"]).set_file_name(&name).save_file();
+                let Some(path) = picked else { continue };
+                match session.colour_set_file() {
+                    Ok(bytes) => {
+                        if let Err(e) = write_whole(&path, &bytes) {
+                            session.tell(format!("{} couldn't be saved: {e}", file_name(&path)));
+                        }
+                    }
+                    Err(e) => session.tell(e.to_string()),
+                }
+            }
             UiRequest::ExportSubTool { name } => {
                 let picked = rfd::FileDialog::new().add_filter("Tool file", &["sut"]).set_file_name(&name).save_file();
                 let Some(path) = picked else { continue };

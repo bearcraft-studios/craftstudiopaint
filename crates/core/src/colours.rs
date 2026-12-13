@@ -621,6 +621,156 @@ impl Colours {
         }
         true
     }
+
+    /// Set `set` (a swatch file brought in) added after the shown one and shown.
+    pub fn add_set(&mut self, set: ColourSet) {
+        let at = (self.current + 1).min(self.sets.len());
+        self.sets.insert(at, set);
+        self.current = at;
+        self.chosen = None;
+    }
+}
+
+/// The common swatch file's colour spaces.
+const ACO_RGB: u16 = 0;
+const ACO_HSB: u16 = 1;
+const ACO_CMYK: u16 = 2;
+const ACO_LAB: u16 = 7;
+const ACO_GREY: u16 = 8;
+
+/// A colour set from swatch file `name` (`.aco`, version 1, or version 2 with each colour's name;
+/// a version 2 part after the first is read in its place). Each colour is a space and four 16-bit
+/// words: RGB (each word's high byte), HSB, CMYK (each word 0 for full ink), Lab (L in hundredths,
+/// a and b signed hundredths) and grey (0..10000, 10000 black); any other space reads as white.
+/// The set is named after the file, its colours kept to the set's limit.
+pub fn read_aco(name: &str, bytes: &[u8]) -> Result<ColourSet, String> {
+    let bad = || format!("{name} is not a color set file that can be read.");
+    let mut r = AcoReader { bytes, at: 0 };
+    let mut part = r.part(false).ok_or_else(bad)?;
+    if part.0 != 1 && part.0 != 2 {
+        return Err(bad());
+    }
+    if part.0 == 1
+        && let Some(two) = r.part(true).filter(|p| p.0 == 2)
+    {
+        part = two;
+    }
+    let (_, mut colours, names) = part;
+    colours.truncate(MAX_SET);
+    let mut names: Vec<String> = names.into_iter().take(colours.len()).collect();
+    while names.last().is_some_and(String::is_empty) {
+        names.pop();
+    }
+    let set_name = name.rsplit_once('.').map_or(name, |(stem, _)| stem).trim();
+    Ok(ColourSet { name: if set_name.is_empty() { "Color set" } else { set_name }.to_owned(), colours, names })
+}
+
+struct AcoReader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl AcoReader<'_> {
+    fn u16(&mut self) -> Option<u16> {
+        let b = self.bytes.get(self.at..self.at + 2)?;
+        self.at += 2;
+        Some(u16::from_be_bytes([*b.first()?, *b.get(1)?]))
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some((u32::from(self.u16()?) << 16) | u32::from(self.u16()?))
+    }
+
+    /// One version's part: its version, colours and (version 2) names; `None` when it runs short.
+    fn part(&mut self, second: bool) -> Option<(u16, Vec<u32>, Vec<String>)> {
+        if second && self.at >= self.bytes.len() {
+            return None;
+        }
+        let version = self.u16()?;
+        let count = usize::from(self.u16()?);
+        let (mut colours, mut names) = (Vec::with_capacity(count.min(MAX_SET)), Vec::new());
+        for _ in 0..count {
+            let space = self.u16()?;
+            let w = [self.u16()?, self.u16()?, self.u16()?, self.u16()?];
+            colours.push(aco_colour(space, w));
+            if version == 2 {
+                let len = usize::try_from(self.u32()?).ok()?;
+                let mut units = Vec::with_capacity(len.min(256));
+                for _ in 0..len {
+                    units.push(self.u16()?);
+                }
+                while units.last() == Some(&0) {
+                    units.pop();
+                }
+                names.push(String::from_utf16_lossy(&units));
+            }
+        }
+        Some((version, colours, names))
+    }
+}
+
+/// One swatch colour as `0xRRGGBB`.
+fn aco_colour(space: u16, w: [u16; 4]) -> u32 {
+    let [w0, w1, w2, w3] = w;
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let pack = |c: [f64; 3]| (byte(c[0]) << 16) | (byte(c[1]) << 8) | byte(c[2]);
+    let unit = |v: u16| f64::from(v) / 65535.0;
+    match space {
+        ACO_RGB => (u32::from(w0 >> 8) << 16) | (u32::from(w1 >> 8) << 8) | u32::from(w2 >> 8),
+        // the hue's word a turn, in sixths here
+        ACO_HSB => pack(hsv_rgb(unit(w0) * 6.0, unit(w1), unit(w2))),
+        // each word the paper's share (0 full ink); ours a plain conversion, no CMYK profile
+        ACO_CMYK => {
+            let k = unit(w3);
+            pack([unit(w0) * k, unit(w1) * k, unit(w2) * k])
+        }
+        ACO_LAB => pack(lab_rgb(f64::from(w0) / 100.0, f64::from(w1 as i16) / 100.0, f64::from(w2 as i16) / 100.0)),
+        ACO_GREY => {
+            let v = u32::from(w0.min(10000));
+            (255 - (v * 255 + 5000) / 10000) * 0x010101
+        }
+        _ => 0xFFFFFF,
+    }
+}
+
+/// CIE Lab (D65 white, GUESS) to sRGB, each 0..1 before clipping.
+fn lab_rgb(l: f64, a: f64, b: f64) -> [f64; 3] {
+    let fy = (l + 16.0) / 116.0;
+    let (fx, fz) = (fy + a / 500.0, fy - b / 200.0);
+    let inv = |t: f64| if t > 6.0 / 29.0 { t * t * t } else { 3.0 * (6.0f64 / 29.0).powi(2) * (t - 4.0 / 29.0) };
+    let (x, y, z) = (0.95047 * inv(fx), inv(fy), 1.08883 * inv(fz));
+    let lin = [
+        3.2404542 * x - 1.5371385 * y - 0.4985314 * z,
+        -0.969266 * x + 1.8760108 * y + 0.041556 * z,
+        0.0556434 * x - 0.2040259 * y + 1.0572252 * z,
+    ];
+    lin.map(|c| if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.max(0.0).powf(1.0 / 2.4) - 0.055 })
+}
+
+/// Set `set` as a swatch file (`.aco`): a version 1 part then a version 2 part with each
+/// colour's name, every colour RGB (each byte in both of its word's bytes).
+pub fn write_aco(set: &ColourSet) -> Vec<u8> {
+    let n = u16::try_from(set.colours.len()).unwrap_or(u16::MAX);
+    let colours = set.colours.iter().take(usize::from(n));
+    let mut out = Vec::new();
+    for version in [1u16, 2] {
+        out.extend(version.to_be_bytes());
+        out.extend(n.to_be_bytes());
+        for (i, c) in colours.clone().enumerate() {
+            out.extend(ACO_RGB.to_be_bytes());
+            for shift in [16, 8, 0] {
+                out.extend((((c >> shift) & 0xFF) as u16 * 257).to_be_bytes());
+            }
+            out.extend(0u16.to_be_bytes());
+            if version == 2 {
+                let mut units: Vec<u16> = set.tile_name(i).unwrap_or("").encode_utf16().collect();
+                units.push(0);
+                out.extend((units.len() as u32).to_be_bytes());
+                units.iter().for_each(|u| out.extend(u.to_be_bytes()));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -865,5 +1015,68 @@ mod tests {
         assert_eq!(BlendGrid::Divided(10).odd_cells(160.0, 140.0, 1.0 / 1.5), (11, 11));
         assert_eq!(BlendGrid::Divided(20).odd_cells(160.0, 140.0, 1.0 / 1.5), (21, 21));
         assert_eq!(BlendGrid::Tiles(10).odd_cells(160.0, 140.0, 1.0 / 1.5), (23, 21));
+    }
+
+    /// A swatch file of one version from (space, words, name) entries.
+    fn aco(version: u16, entries: &[(u16, [u16; 4], &str)]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(version.to_be_bytes());
+        b.extend((entries.len() as u16).to_be_bytes());
+        for (space, w, name) in entries {
+            b.extend(space.to_be_bytes());
+            w.iter().for_each(|v| b.extend(v.to_be_bytes()));
+            if version == 2 {
+                let units: Vec<u16> = name.encode_utf16().chain([0]).collect();
+                b.extend((units.len() as u32).to_be_bytes());
+                units.iter().for_each(|u| b.extend(u.to_be_bytes()));
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn swatch_files_read_each_colour_space_and_write_back_with_names() {
+        let entries = [
+            (ACO_RGB, [0xFF00, 0x80FF, 0x0000, 0], "Red"),
+            (ACO_HSB, [21845, 65535, 65535, 0], ""),
+            (ACO_CMYK, [0, 65535, 65535, 65535], "Cyan"),
+            (ACO_LAB, [10000, 0, 0, 0], ""),
+            (ACO_LAB, [5000, 0, 0, 0], ""),
+            (ACO_GREY, [10000, 0, 0, 0], ""),
+            (ACO_GREY, [2500, 0, 0, 0], ""),
+            (3, [1, 2, 3, 4], ""),
+        ];
+        let want = [0xFF8000, 0x00FF00, 0x00FFFF, 0xFFFFFF, 0x777777, 0x000000, 0xBFBFBF, 0xFFFFFF];
+        // version 1 alone: no names; the name after the file
+        let one = read_aco("Swatches.aco", &aco(1, &entries)).expect("read");
+        assert_eq!(one.name, "Swatches");
+        assert_eq!(one.colours, want);
+        assert!(one.names.is_empty());
+        // a version 2 part after it is read in its place, with the names
+        let mut both = aco(1, &entries);
+        both.extend(aco(2, &entries));
+        let two = read_aco("Mine.aco", &both).expect("read");
+        assert_eq!(two.colours, want);
+        assert_eq!(two.tile_name(0), Some("Red"));
+        assert_eq!(two.tile_name(1), None);
+        assert_eq!(two.tile_name(2), Some("Cyan"));
+        // a broken version 2 part leaves the version 1 one
+        let cut = both.len() - 3;
+        assert_eq!(read_aco("Mine.aco", both.get(..cut).expect("cut")).map(|s| s.colours), Ok(want.to_vec()));
+        // written back: the same colours and names, the version 1 part first
+        let written = write_aco(&two);
+        assert_eq!(written.get(..4), Some(&[0, 1, 0, 8][..]));
+        let back = read_aco("Mine.aco", &written).expect("read back");
+        assert_eq!((&back.colours, &back.names), (&two.colours, &two.names));
+        let v1 = read_aco("Mine.aco", written.get(..4 + 8 * 10).expect("v1")).expect("v1 read");
+        assert_eq!(v1.colours, want);
+        // not a swatch file
+        assert!(read_aco("x.aco", &[0, 9, 0, 0]).is_err());
+        assert!(read_aco("x.aco", &[0, 1, 0, 2, 0, 0]).is_err());
+        // brought in after the shown set, shown
+        let mut c = Colours::default();
+        let n = c.sets.len();
+        c.add_set(back);
+        assert_eq!((c.sets.len(), c.current, c.set().map(|s| s.name.as_str())), (n + 1, 1, Some("Mine")));
     }
 }

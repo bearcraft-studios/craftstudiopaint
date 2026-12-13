@@ -128,6 +128,13 @@ pub enum UiRequest {
     ClaimClipboard,
     /// Pick a sub tool file and hand its name and bytes to `Session::import_sub_tool`.
     ImportSubTool,
+    /// Pick a swatch file (`.aco`) and hand its name and bytes to `Session::import_colour_set`.
+    ImportColourSet,
+    /// Write `Session::colour_set_file` to a file the user picks (a swatch file), named `name` to
+    /// start with.
+    ExportColourSet {
+        name: String,
+    },
     /// Write `Session::sub_tool_file` to a file the user picks, named `name` to start with.
     ExportSubTool {
         name: String,
@@ -3558,6 +3565,12 @@ impl Ui {
             }
             Action::ColourAdd => {
                 e.edit_colours(|c, main| c.add(main));
+            }
+            Action::ColourSetImport => self.requests.push(UiRequest::ImportColourSet),
+            Action::ColourSetExport => {
+                if let Some(s) = e.colours().set() {
+                    self.requests.push(UiRequest::ExportColourSet { name: format!("{}.aco", s.name) });
+                }
             }
             Action::ColourReplace => {
                 e.edit_colours(|c, main| c.replace(main));

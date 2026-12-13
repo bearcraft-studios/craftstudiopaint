@@ -282,6 +282,10 @@ pub enum Action {
     ColourAdd,
     ColourReplace,
     ColourDelete,
+    /// The Color Set palette's menu: Import color set... (a swatch file picked) and Export color
+    /// set... (the shown set written as one).
+    ColourSetImport,
+    ColourSetExport,
     /// The colour set's menu: the chosen tile's name changed (its dialog opened).
     ColourName,
     /// The colour history's menu: its colours as a new colour set.

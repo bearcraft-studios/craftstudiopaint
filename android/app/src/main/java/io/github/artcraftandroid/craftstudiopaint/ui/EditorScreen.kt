@@ -131,6 +131,12 @@ fun EditorScreen(vm: CanvasViewModel) {
     val importSubTool = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.viewModelScope.launch { importSubTool(context, vm, uri) }
     }
+    val importColourSet = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.viewModelScope.launch { importColourSet(context, vm, uri) }
+    }
+    val exportColourSet = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) vm.viewModelScope.launch { exportColourSet(context, vm, uri) }
+    }
     val exportSubTool = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.viewModelScope.launch { exportSubTool(context, vm, uri) }
     }
@@ -197,6 +203,8 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.OpenPicture -> openPicture.launch(arrayOf("image/png", "image/jpeg"))
                 is UiRequest.OpenLocation -> openFile(context, vm, r.location.toUri())
                 is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
+                is UiRequest.ImportColourSet -> importColourSet.launch(arrayOf("*/*"))
+                is UiRequest.ExportColourSet -> exportColourSet.launch(r.name)
                 is UiRequest.ExportSubTool -> exportSubTool.launch(r.name)
                 is UiRequest.ExportToolGroup -> exportToolGroup.launch(r.name)
                 is UiRequest.ExportSubTools -> exportSubTools.launch(null)
@@ -575,6 +583,32 @@ private suspend fun finishKeptSaves(context: Context, vm: CanvasViewModel) {
         withContext(Dispatchers.IO) { saveDone(folder, k.id) }
     }
     if (kept.isNotEmpty()) vm.changed()
+}
+
+/** A swatch file the user picked (the Color Set palette's Import color set). */
+private suspend fun importColourSet(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val name = displayName(context, uri)
+    val bytes = readBytes(context, uri)
+    if (bytes == null) vm.session.tell("$name couldn't be read.") else vm.session.importColourSet(name, bytes)
+    vm.changed()
+}
+
+/** The shown colour set written to the swatch file the user picked (Export color set). */
+private suspend fun exportColourSet(context: Context, vm: CanvasViewModel, uri: Uri) {
+    val error = withContext(Dispatchers.IO) {
+        try {
+            val bytes = vm.session.colourSetFile()
+            writeWhole(context, uri, displayName(context, uri), false, bytes)
+        } catch (e: SessionException) {
+            e.message
+        } catch (e: java.io.IOException) {
+            e.message
+        } catch (e: SecurityException) {
+            e.message
+        }
+    }
+    if (error != null) vm.session.tell("${displayName(context, uri)} couldn't be saved: $error")
+    vm.changed()
 }
 
 /** A sub tool file the user picked (the tool group palette's Import tool). */

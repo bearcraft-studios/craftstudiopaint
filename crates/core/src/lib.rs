@@ -982,6 +982,38 @@ impl Session {
         })
     }
 
+    /// Swatch file `name` brought in (`UiRequest::ImportColourSet`): its colours a new set named
+    /// after the file, after the shown one and shown. False (the user told why) when it can't be
+    /// read.
+    pub fn import_colour_set(&self, name: String, bytes: Vec<u8>) -> bool {
+        let read = colours::read_aco(&name, &bytes);
+        self.with(|st| match read {
+            Ok(set) => {
+                st.editor.edit_colours(|c, _| {
+                    c.add_set(set);
+                    true
+                });
+                st.ui.bump_revision();
+                true
+            }
+            Err(e) => {
+                st.ui.tell(e);
+                false
+            }
+        })
+    }
+
+    /// The shown colour set as a swatch file (`UiRequest::ExportColourSet`).
+    pub fn colour_set_file(&self) -> Result<Vec<u8>, SessionError> {
+        self.with(|st| {
+            st.editor
+                .colours()
+                .set()
+                .map(colours::write_aco)
+                .ok_or_else(|| SessionError::File { reason: "There is no color set to export.".to_owned() })
+        })
+    }
+
     /// The sub tool in hand as a sub tool file (`UiRequest::ExportSubTool`).
     pub fn sub_tool_file(&self) -> Result<Vec<u8>, SessionError> {
         self.with(|st| {

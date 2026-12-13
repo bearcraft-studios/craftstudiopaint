@@ -13720,3 +13720,17 @@ fn the_black_and_white_buttons_switch_what_a_monochrome_layer_shows() {
     let x = r.e.document().layer(id).map(|l| l.expression);
     assert!(matches!(x, Some(X::Mono { black: false, white: true, .. })), "{x:?}");
 }
+
+#[test]
+fn the_colour_sets_menu_imports_and_exports_swatch_files() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ColourSet);
+    let items = build::menu_items(&r.ui, &r.e, super::COLOUR_SET_MENU);
+    let on = |label: &str| items.iter().find(|i| i.label == label).map(|i| i.enabled);
+    assert_eq!((on("Import color set..."), on("Export color set...")), (Some(true), Some(true)));
+    r.click(Hit::Act(Action::ColourSetImport));
+    assert!(r.ui.take_requests().contains(&UiRequest::ImportColourSet));
+    let name = r.e.colours().set().map(|s| format!("{}.aco", s.name)).expect("set");
+    r.click(Hit::Act(Action::ColourSetExport));
+    assert!(r.ui.take_requests().contains(&UiRequest::ExportColourSet { name }));
+}
