@@ -13728,9 +13728,9 @@ fn the_colour_sets_menu_imports_and_exports_swatch_files() {
     let items = build::menu_items(&r.ui, &r.e, super::COLOUR_SET_MENU);
     let on = |label: &str| items.iter().find(|i| i.label == label).map(|i| i.enabled);
     assert_eq!((on("Import color set..."), on("Export color set...")), (Some(true), Some(true)));
-    r.click(Hit::Act(Action::ColourSetImport));
+    r.ui.act(&mut r.e, &mut r.t, Action::ColourSetImport);
     assert!(r.ui.take_requests().contains(&UiRequest::ImportColourSet));
     let name = r.e.colours().set().map(|s| format!("{}.aco", s.name)).expect("set");
-    r.click(Hit::Act(Action::ColourSetExport));
+    r.ui.act(&mut r.e, &mut r.t, Action::ColourSetExport);
     assert!(r.ui.take_requests().contains(&UiRequest::ExportColourSet { name }));
 }

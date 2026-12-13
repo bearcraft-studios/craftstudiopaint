@@ -579,7 +579,8 @@ fn requests(session: &Session, state: &mut UiState) {
                 }
             }
             UiRequest::ExportColourSet { name } => {
-                let picked = rfd::FileDialog::new().add_filter("Swatch file", &["aco"]).set_file_name(&name).save_file();
+                let picked =
+                    rfd::FileDialog::new().add_filter("Swatch file", &["aco"]).set_file_name(&name).save_file();
                 let Some(path) = picked else { continue };
                 match session.colour_set_file() {
                     Ok(bytes) => {
