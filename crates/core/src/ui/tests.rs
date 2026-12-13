@@ -13564,3 +13564,26 @@ fn work_time_reads_whole_hours_and_minutes() {
         ["0 h 00 m", "0 h 00 m", "0 h 02 m", "10 h 59 m", "0 h 00 m", "0 h 00 m"]
     );
 }
+
+#[test]
+fn the_black_and_white_buttons_switch_what_a_monochrome_layer_shows() {
+    use craftstudiopaint_engine::fills::Expression as X;
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let id = r.e.layer();
+    r.ui.show_palette(&mut r.e, Palette::LayerProperty);
+    let shows_hit = |r: &mut Rig, k: u8| {
+        let _ = r.frame();
+        r.ui.hits.iter().any(|(_, h)| *h == Hit::Act(Action::ExpressionShows(k)))
+    };
+    // grey draws them but doesn't take them
+    assert!(r.e.set_expression(X::Grey));
+    assert!(!shows_hit(&mut r, 0) && !shows_hit(&mut r, 1));
+    assert!(r.e.set_expression(X::from_index(2)));
+    r.click(Hit::Act(Action::ExpressionShows(1)));
+    let x = r.e.document().layer(id).map(|l| l.expression);
+    assert!(matches!(x, Some(X::Mono { black: true, white: false, .. })), "{x:?}");
+    r.click(Hit::Act(Action::ExpressionShows(0)));
+    r.click(Hit::Act(Action::ExpressionShows(1)));
+    let x = r.e.document().layer(id).map(|l| l.expression);
+    assert!(matches!(x, Some(X::Mono { black: false, white: true, .. })), "{x:?}");
+}

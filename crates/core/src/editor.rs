@@ -1005,11 +1005,16 @@ impl Editor {
         })
     }
 
-    /// How the chosen layer's colours show.
+    /// How the chosen layer's colours show. Moving a black and white layer's thresholds joins one
+    /// step; switching its Black or White on or off is a step of its own.
     pub fn set_expression(&mut self, expression: fills::Expression) -> bool {
         let id = self.layer;
-        let run = matches!(expression, fills::Expression::Mono { .. })
-            && self.document.layer(id).is_some_and(|l| matches!(l.expression, fills::Expression::Mono { .. }));
+        let shows = |x: fills::Expression| match x {
+            fills::Expression::Mono { black, white, .. } => Some((black, white)),
+            _ => None,
+        };
+        let run =
+            shows(expression).is_some_and(|s| self.document.layer(id).is_some_and(|l| shows(l.expression) == Some(s)));
         self.name_step("Change expression color");
         self.edit_document(run.then_some(Edit::Threshold(id)), |e| match e.document.layer_mut(id) {
             Some(l) if l.expression != expression => {
@@ -1019,6 +1024,18 @@ impl Editor {
             }
             _ => false,
         })
+    }
+
+    /// Switches the chosen black and white layer's Black (`k` 0) or White (`k` 1) on or off;
+    /// false on any other expression.
+    pub fn toggle_expression_shows(&mut self, k: u8) -> bool {
+        let Some(fills::Expression::Mono { threshold, alpha, black, white }) =
+            self.document.layer(self.layer).map(|l| l.expression)
+        else {
+            return false;
+        };
+        let (black, white) = if k == 0 { (!black, white) } else { (black, !white) };
+        self.set_expression(fills::Expression::Mono { threshold, alpha, black, white })
     }
 
     /// Deletes the chosen layer, or the paper when it is chosen (something always stays: see
@@ -2628,6 +2645,35 @@ mod tests {
     }
 
     #[test]
+    fn black_and_white_switches_are_steps_of_their_own() {
+        let mut e = editor();
+        let id = e.layer();
+        let shows = |e: &Editor| match e.document().layer(id).map(|l| l.expression) {
+            Some(fills::Expression::Mono { black, white, .. }) => Some((black, white)),
+            _ => None,
+        };
+        // only a black and white layer has them
+        assert!(!e.toggle_expression_shows(1));
+        assert!(e.set_expression(fills::Expression::from_index(2)));
+        assert_eq!(shows(&e), Some((true, true)));
+        // a threshold move then White off: two steps, undone one by one
+        let steps = e.history_done();
+        assert!(e.set_expression(fills::Expression::Mono { threshold: 90, alpha: 128, black: true, white: true }));
+        assert!(e.toggle_expression_shows(1));
+        assert_eq!((shows(&e), e.history_done()), (Some((true, false)), steps + 2));
+        assert!(e.toggle_expression_shows(0));
+        assert_eq!(shows(&e), Some((false, false)));
+        assert!(e.undo());
+        assert_eq!(shows(&e), Some((true, false)));
+        assert!(e.undo());
+        assert_eq!(shows(&e), Some((true, true)));
+        assert!(matches!(
+            e.document().layer(id).map(|l| l.expression),
+            Some(fills::Expression::Mono { threshold: 90, .. })
+        ));
+    }
+
+    #[test]
     fn a_kept_grey_expression_stores_grey_pixels_and_draws_in_grey() {
         let mut e = editor();
         plain(&mut e);
@@ -2651,7 +2697,7 @@ mod tests {
         line(&mut e, 66.0);
         assert_eq!(pixel(&e, 84, 50), [87, 87, 87, 255]);
         // the drawing colour on a kept black and white layer: black, as dense as it is dark
-        let mono = fills::Expression::Mono { threshold: 128, alpha: 128 };
+        let mono = fills::Expression::from_index(2);
         let c = mono.stored_colour(Rgba::from_rgb_hex(0xDC1E1E));
         assert!(c.r == 0.0 && c.g == 0.0 && c.b == 0.0 && (c.a - (1.0 - 86.79 / 255.0)).abs() < 1e-3, "{c:?}");
         // kept with the document; another expression is a preview again

@@ -245,6 +245,8 @@ pub enum Action {
     BorderMainColour,
     /// The chosen layer's tone's Reflect layer opacity tick turned over.
     ToneReflectOpacity,
+    /// The chosen black and white layer's Black (0) or White (1) button switched over.
+    ExpressionShows(u8),
     /// The gradient tool's bar: its (+) opening the buttons under it (or closing them), Flip, and
     /// Advanced Settings... (the Edit gradient dialog).
     GradientOpen,

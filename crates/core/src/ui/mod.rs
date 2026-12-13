@@ -3393,6 +3393,9 @@ impl Ui {
                     e.set_tone_reflects_opacity(!t.reflect_opacity);
                 }
             }
+            Action::ExpressionShows(k) => {
+                e.toggle_expression_shows(k);
+            }
             Action::Transform(7) => {
                 if !e.transform_begin_mesh() {
                     self.tell("There is nothing to transform on this layer.".to_owned());
@@ -5518,11 +5521,17 @@ fn layer_prop_set(e: &mut Editor, i: u8, v: f32) {
         e.set_border_thickness(v);
         return;
     }
-    let Some(Expression::Mono { threshold, alpha }) = e.document().layer(e.layer()).map(|l| l.expression) else {
+    let Some(x @ Expression::Mono { .. }) = e.document().layer(e.layer()).map(|l| l.expression) else {
         return;
     };
     let n = v.round() as u8;
-    let x = if i == 1 { Expression::Mono { threshold: n, alpha } } else { Expression::Mono { threshold, alpha: n } };
+    let x = match x {
+        Expression::Mono { alpha, black, white, .. } if i == 1 => {
+            Expression::Mono { threshold: n, alpha, black, white }
+        }
+        Expression::Mono { threshold, black, white, .. } => Expression::Mono { threshold, alpha: n, black, white },
+        other => other,
+    };
     e.set_expression(x);
 }
 

@@ -726,10 +726,13 @@ pub enum Expression {
     Colour,
     Grey,
     /// Black where the luma is under `threshold`, white elsewhere; nothing where the opacity is
-    /// under `alpha` (both 0..255, 128 at first, measured).
+    /// under `alpha` (both 0..255, 128 at first, measured). `black` and `white` show each half
+    /// (both on at first); a half switched off shows clear.
     Mono {
         threshold: u8,
         alpha: u8,
+        black: bool,
+        white: bool,
     },
 }
 
@@ -751,7 +754,7 @@ impl Expression {
     pub fn from_index(i: usize) -> Expression {
         match i {
             1 => Expression::Grey,
-            2 => Expression::Mono { threshold: MONO_THRESHOLD, alpha: MONO_THRESHOLD },
+            2 => Expression::Mono { threshold: MONO_THRESHOLD, alpha: MONO_THRESHOLD, black: true, white: true },
             _ => Expression::Colour,
         }
     }
@@ -768,12 +771,16 @@ impl Expression {
         match self {
             Expression::Colour => px,
             Expression::Grey => [l * a, l * a, l * a, a],
-            Expression::Mono { threshold, alpha } => {
+            Expression::Mono { threshold, alpha, black, white } => {
                 if a * 255.0 < f32::from(*alpha) - 1e-3 {
                     return [0.0; 4];
                 }
-                let v = if l * 255.0 < f32::from(*threshold) - 1e-3 { 0.0 } else { 1.0 };
-                [v, v, v, 1.0]
+                let dark = l * 255.0 < f32::from(*threshold) - 1e-3;
+                match (dark, *black, *white) {
+                    (true, true, _) => [0.0, 0.0, 0.0, 1.0],
+                    (false, _, true) => [1.0; 4],
+                    _ => [0.0; 4],
+                }
             }
         }
     }
@@ -797,7 +804,12 @@ impl Expression {
         match self {
             Expression::Colour => 0,
             Expression::Grey => 1,
-            Expression::Mono { threshold, alpha } => 2 | u64::from(*threshold) << 8 | u64::from(*alpha) << 16,
+            Expression::Mono { threshold, alpha, black, white } => {
+                2 | u64::from(*threshold) << 8
+                    | u64::from(*alpha) << 16
+                    | u64::from(*black) << 24
+                    | u64::from(*white) << 25
+            }
         }
     }
 }
@@ -1425,5 +1437,27 @@ mod tests {
         assert_eq!(bytes(mono.apply([0.0, 0.0, 0.0, 0.6])), [0, 0, 0, 255]);
         assert_eq!(Expression::Colour.apply(red), red);
         assert_eq!(Expression::from_index(mono.index()), mono);
+    }
+
+    #[test]
+    fn monochrome_shows_only_the_halves_switched_on() {
+        let red = [220.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
+        let light = [0.9, 0.9, 0.9, 1.0];
+        let mono = Expression::from_index(2);
+        assert_eq!(mono, Expression::Mono { threshold: 128, alpha: 128, black: true, white: true });
+        let (threshold, alpha) = (MONO_THRESHOLD, MONO_THRESHOLD);
+        let no_white = Expression::Mono { threshold, alpha, black: true, white: false };
+        let no_black = Expression::Mono { threshold, alpha, black: false, white: true };
+        // White off: the dark red still shows black, the light grey shows clear
+        assert_eq!(bytes(no_white.apply(red)), [0, 0, 0, 255]);
+        assert_eq!(no_white.apply(light), [0.0; 4]);
+        // Black off: the other way round
+        assert_eq!(no_black.apply(red), [0.0; 4]);
+        assert_eq!(bytes(no_black.apply(light)), [255; 4]);
+        // under the opacity threshold both stay clear
+        assert_eq!(no_black.apply([0.9, 0.9, 0.9, 0.4]), [0.0; 4]);
+        let keys = [mono.key(), no_white.key(), no_black.key()];
+        assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2], "{keys:?}");
+        assert_eq!(no_white.index(), 2);
     }
 }

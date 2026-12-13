@@ -4647,11 +4647,20 @@ fn layer_property(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     out.hit(field, Hit::Choice(ChoiceId::Expression));
     let mut y = y + 46.0;
     if expression != Expression::Colour {
-        // which shows (black, white): not built; making it the layer's pixels live while previewed
+        // which shows (black, white): live on black and white, each switched by its button; on
+        // grey drawn on and still
+        let shows = match expression {
+            Expression::Mono { black, white, .. } => Some([black, white]),
+            _ => None,
+        };
         for (k, colour) in [0x000000u32, 0xFFFFFF].into_iter().enumerate() {
             let b = R::new(field.right() + 2.0 + k as f32 * 24.0, field.y, 22.0, field.h);
-            out.rect(b, th.chosen);
+            let on = shows.is_none_or(|s| s.get(k).copied().unwrap_or(true));
+            out.rect(b, if on { th.chosen } else { th.field });
             out.rect(b.inset(5.0), colour);
+            if shows.is_some() {
+                out.hit(b, Hit::Act(Action::ExpressionShows(k as u8)));
+            }
         }
         if let Expression::Mono { .. } = expression {
             number(out, ui, y + 4.0, "Color threshold", 1);

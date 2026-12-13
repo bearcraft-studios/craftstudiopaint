@@ -701,9 +701,14 @@ impl Writer {
             let thumb = self.thumbnail(id, None);
             set(&mut row, "LayerRenderThumbnail", thumb);
         } else {
-            set(&mut row, "LayerColorTypeIndex", 0);
-            set(&mut row, "LayerColorTypeBlackChecked", 1);
-            set(&mut row, "LayerColorTypeWhiteChecked", 1);
+            // the expression colour by its list index; Black and White on unless switched off
+            let (black, white) = match l.expression {
+                Expression::Mono { black, white, .. } => (black, white),
+                _ => (true, true),
+            };
+            set(&mut row, "LayerColorTypeIndex", l.expression.index() as i64);
+            set(&mut row, "LayerColorTypeBlackChecked", i64::from(black));
+            set(&mut row, "LayerColorTypeWhiteChecked", i64::from(white));
             let picture = own_picture(doc, l);
             let render = self.pyramid(id, Plane::Colour, Init::Clear, Some(colour_blocks(&picture)));
             set(&mut row, "LayerRenderMipmap", render);
@@ -1616,6 +1621,19 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
             LayerBlend::Mode(BlendMode::from_code(composite as i32))
         };
         l.clip = t.int(row, "LayerClip") != 0;
+        if let Some(i) = t.get(row, "LayerColorTypeIndex").and_then(Value::as_int).filter(|_| !folder) {
+            // the expression colour by its list index; a Black or White switch on where unset
+            let on = |c: &str| t.get(row, c).and_then(Value::as_int).is_none_or(|v| v != 0);
+            l.expression = match Expression::from_index(usize::try_from(i).unwrap_or(0)) {
+                Expression::Mono { threshold, alpha, .. } => Expression::Mono {
+                    threshold,
+                    alpha,
+                    black: on("LayerColorTypeBlackChecked"),
+                    white: on("LayerColorTypeWhiteChecked"),
+                },
+                x => x,
+            };
+        }
         if t.int(row, "LayerUsePaletteColor") != 0 {
             // the top 8 bits of each channel's column
             let channel = |c: &str| ((t.int(row, c) >> 24) & 0xFF) as u32;
@@ -1835,6 +1853,34 @@ mod tests {
             let added = back.layer(id).map(|l| l.expression.index() as i64);
             assert_eq!(added, Some(index), "{basic:?}: a new layer after");
         }
+    }
+
+    #[test]
+    fn layer_expression_colours_and_their_switches_come_back_from_a_clip() {
+        let mut doc = Document::new(64, 48, 72);
+        let (grey, mono) = (doc.add_layer(), doc.add_layer());
+        let off = Expression::Mono { threshold: 128, alpha: 128, black: true, white: false };
+        doc.layer_mut(grey).unwrap().expression = Expression::Grey;
+        doc.layer_mut(mono).unwrap().expression = off;
+        let name = |id: LayerId| doc.layer(id).map(|l| l.name.clone()).unwrap();
+        let bytes = write(&doc, mono);
+        // the layer rows: Gray's index 1, Monochrome's 2 with White unchecked
+        let sqli = u64::from_be_bytes(bytes[48..56].try_into().unwrap()) as usize;
+        let db = sqlite::open(&bytes[sqli + 16..]).unwrap();
+        let t = Rows::of(&db, "Layer");
+        let row = |n: &str| t.rows.iter().find(|r| t.get(r, "LayerName").and_then(Value::as_text) == Some(n)).unwrap();
+        let cols = |n: &str| {
+            let r = row(n);
+            ["LayerColorTypeIndex", "LayerColorTypeBlackChecked", "LayerColorTypeWhiteChecked"].map(|c| t.int(r, c))
+        };
+        assert_eq!(cols(&name(grey)), [1, 1, 1]);
+        assert_eq!(cols(&name(mono)), [2, 1, 0]);
+        // and both come back so
+        let (back, _, _) = read(&bytes).expect("read");
+        let shown = |n: String| back.layers.iter().find(|l| l.name == n).map(|l| l.expression);
+        assert_eq!(shown(name(grey)), Some(Expression::Grey));
+        assert_eq!(shown(name(mono)), Some(off));
+        assert_eq!(back.layers.iter().filter(|l| l.expression == Expression::Colour).count(), back.layers.len() - 2);
     }
 
     #[test]

@@ -533,7 +533,9 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
         "expression": match l.expression {
             Expression::Colour => json!({ "kind": "colour" }),
             Expression::Grey => json!({ "kind": "grey" }),
-            Expression::Mono { threshold, alpha } => json!({ "kind": "mono", "threshold": threshold, "alpha": alpha }),
+            Expression::Mono { threshold, alpha, black, white } => json!({
+                "kind": "mono", "threshold": threshold, "alpha": alpha, "black": black, "white": white,
+            }),
         },
         "expressionKept": l.expression_kept,
         "fill": rgba(l.fill),
@@ -1063,7 +1065,15 @@ fn layer_from(
         let level = |k: &str| f(x, k, f32::from(MONO_THRESHOLD)).clamp(0.0, 255.0) as u8;
         l.expression = match x.get("kind").and_then(Value::as_str) {
             Some("grey") => Expression::Grey,
-            Some("mono") => Expression::Mono { threshold: level("threshold"), alpha: level("alpha") },
+            Some("mono") => {
+                let on = |k: &str| x.get(k).and_then(Value::as_bool).unwrap_or(true);
+                Expression::Mono {
+                    threshold: level("threshold"),
+                    alpha: level("alpha"),
+                    black: on("black"),
+                    white: on("white"),
+                }
+            }
             _ => Expression::Colour,
         };
     }
@@ -2406,9 +2416,14 @@ mod tests {
         assert_eq!(back.basic, Expression::Grey);
         let id = back.add_layer();
         assert_eq!(back.layer(id).map(|l| l.expression), Some(Expression::Grey), "a new layer after");
-        let mono = Document::expressed(8, 8, 72, Expression::from_index(2));
+        let mut mono = Document::expressed(8, 8, 72, Expression::from_index(2));
+        // a layer with White switched off keeps its switches and thresholds
+        let off = Expression::Mono { threshold: 90, alpha: 40, black: true, white: false };
+        let lid = mono.layers.first().map(|l| l.id).expect("a layer");
+        mono.layer_mut(lid).expect("the layer").expression = off;
         let (back, _) = read_project(&project_bytes(&mono, 0)).expect("read");
-        assert!(matches!(back.basic, Expression::Mono { .. }));
+        assert!(matches!(back.basic, Expression::Mono { black: true, white: true, .. }));
+        assert_eq!(back.layer(lid).map(|l| l.expression), Some(off));
         let (back, _) = read_project(&project_bytes(&Document::new(8, 8, 72), 0)).expect("read");
         assert_eq!(back.basic, Expression::Colour);
     }
