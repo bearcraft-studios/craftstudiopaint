@@ -281,9 +281,11 @@ impl Selection {
         self.cover.iter().map(|v| *v >= 128).collect()
     }
 
-    /// The selection grown by `px` pixels all round, its corners square or `round`.
+    /// The selection grown by `px` pixels all round (whole pixels, half away from zero; under one,
+    /// nothing), its corners square or `round`.
     pub fn grown(&self, px: f32, round: bool) -> Selection {
-        if !(px.is_finite() && px > 0.0) {
+        let px = px.round();
+        if !(px.is_finite() && px >= 1.0) {
             return self.clone();
         }
         let d = distance_to(&self.solid(), self.width, self.height, round, false);
@@ -292,10 +294,12 @@ impl Selection {
         Selection { width: self.width, height: self.height, cover: Arc::new(cover) }
     }
 
-    /// The selection shrunk by `px` pixels all round, its corners square or `round`; the
-    /// canvas's edge counts as an edge of the selection when `at_edge`.
+    /// The selection shrunk by `px` pixels all round (whole pixels as [`Selection::grown`]), its
+    /// corners square or `round`; the canvas's edge counts as an edge of the selection when
+    /// `at_edge`.
     pub fn shrunk(&self, px: f32, round: bool, at_edge: bool) -> Selection {
-        if !(px.is_finite() && px > 0.0) {
+        let px = px.round();
+        if !(px.is_finite() && px >= 1.0) {
             return self.clone();
         }
         let outside: Vec<bool> = self.solid().into_iter().map(|s| !s).collect();
@@ -731,6 +735,20 @@ mod tests {
         assert_eq!(count(&all.shrunk(2.0, true, true)), 16 * 16);
         // nothing to grow from stays nothing
         assert!(Selection::none(5, 5).grown(3.0, true).is_empty());
+    }
+
+    #[test]
+    fn expand_and_shrink_widths_go_in_whole_pixels() {
+        // a 10 px box grown by 12.5 square: 13 each side, 36 across
+        let b = Selection::rectangle(60, 60, Vec2::new(25.0, 25.0), Vec2::new(35.0, 35.0), false);
+        assert_eq!(count(&b.grown(12.5, false)), 36 * 36);
+        assert_eq!(count(&b.grown(12.4, false)), 34 * 34);
+        // under one pixel nothing happens
+        assert_eq!(count(&b.grown(0.4, false)), 100);
+        assert_eq!(count(&b.shrunk(0.4, false, true)), 100);
+        // shrinking 2.5 takes 3 off each side
+        let sq = Selection::rectangle(60, 60, Vec2::new(10.0, 10.0), Vec2::new(30.0, 30.0), false);
+        assert_eq!(count(&sq.shrunk(2.5, false, true)), 14 * 14);
     }
 
     #[test]
