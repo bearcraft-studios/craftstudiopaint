@@ -3950,9 +3950,14 @@ pub(super) fn preferences(
             for (name, large, b) in
                 [("Default", false, at(496.0, 391.0, 60.0, 30.0)), ("Large", true, at(563.0, 385.0, 80.0, 40.0))]
             {
-                let chosen = (now == Scaling::Large) == large;
-                out.round(b, if chosen && on { th.chosen } else { th.segment }, 2.0);
-                out.outline(b, th.segment_rim, 1.0 / 1.5, 2.0);
+                let chosen = (now == Scaling::Large) == large && on;
+                let (fill, rim) = if chosen {
+                    (th.scaling_chosen, th.scaling_chosen_rim)
+                } else {
+                    (th.scaling_button, th.scaling_rim)
+                };
+                out.round(b, fill, 2.0);
+                out.outline(b, rim, 1.0 / 1.5, 2.0);
                 // squeezed sideways into the small button, its letters keeping their height
                 // (measured: capitals 13 px and x-height 9, as in Large)
                 out.text_fitted(b, name, TEXT, colour, Align::Centre, b.w - 6.0);

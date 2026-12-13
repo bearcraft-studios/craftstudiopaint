@@ -106,12 +106,14 @@ fn on_pixels(r: Rect, ppp: f32) -> Rect {
     Rect::from_min_max(pos2(px(r.min.x), px(r.min.y)), pos2(px(r.max.x), px(r.max.y)))
 }
 
-/// A filled rectangle. One with square corners is laid on whole pixels as its own mesh: egui draws a
-/// rectangle two pixels or less across as a line whose ends it pulls in a quarter pixel each before
-/// rounding them, so a pixel-square one (the value boxes' corners) came out as nothing.
+/// A filled rectangle. One two pixels or less each way with square corners is laid on whole pixels as
+/// its own mesh: egui draws a rectangle two pixels or less across as a line whose ends it pulls in a
+/// quarter pixel each before rounding them, so a pixel-square one (the value boxes' corners) came out as
+/// nothing. Every other one stays egui's, whose rounding the thin lines and boxes were placed by.
 fn fill(painter: &egui::Painter, r: Rect, radius: f32, colour: Color32, ppp: f32) {
     let px = on_pixels(r, ppp);
-    if radius > 0.0 || px.width() <= 0.0 || px.height() <= 0.0 {
+    let small = r.width() * ppp <= 2.001 && r.height() * ppp <= 2.001;
+    if radius > 0.0 || !small || px.width() <= 0.0 || px.height() <= 0.0 {
         painter.rect_filled(r, radius, colour);
     } else {
         let mut mesh = egui::Mesh::default();
@@ -839,7 +841,8 @@ mod tests {
     #[test]
     fn a_pixel_square_rectangle_is_painted_whole() {
         // the value boxes' corner pixels at 150 %: a rectangle a pixel square came out as nothing (egui
-        // drew it as a line it shortened to no length); a pixel-tall rim along it and a wide box as well
+        // drew it as a line it shortened to no length); a pixel-tall rim below it and a wide box stay
+        // egui's own rectangles, whose rounding placed every thin line and box
         let ppp = 1.5;
         let colour = argb(0x718A_8A8A);
         let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x / ppp, y / ppp), vec2(w / ppp, h / ppp));
@@ -847,23 +850,23 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
             fill(&painter, at(451.0, 1467.0, 1.0, 1.0), 0.0, colour, ppp);
-            fill(&painter, at(452.0, 1467.0, 150.0, 1.0), 0.0, Color32::RED, ppp);
+            fill(&painter, at(452.0, 1480.0, 150.0, 1.0), 0.0, Color32::RED, ppp);
             fill(&painter, at(451.0, 1500.0, 20.0, 10.0), 0.0, Color32::BLUE, ppp);
         });
         let shapes = std::mem::take(&mut out.shapes);
         out.drop_without_applying_deltas();
+        let meshes: Vec<bool> = shapes.iter().map(|s| matches!(s.shape, egui::Shape::Mesh(_))).collect();
+        assert_eq!(meshes, [true, false, false], "only the pixel square is laid as a mesh");
         let prims = ctx.tessellate(shapes, ppp);
         let centre = |x: f32, y: f32| sample(&prims, pos2((x + 0.5) / ppp, (y + 0.5) / ppp));
         assert_eq!(centre(451.0, 1467.0), Some(colour), "the corner pixel");
         for (x, y) in [(450.0, 1467.0), (451.0, 1466.0), (451.0, 1468.0)] {
             assert_eq!(centre(x, y), None, "next to it: {x}, {y}");
         }
+        // (egui's own rectangle: its feathered edge leaves see-through colour beside it)
+        let seen = |c: Option<Color32>| c.filter(|c| c.a() > 0);
         assert_eq!(
-            [centre(452.0, 1467.0), centre(601.0, 1467.0), centre(602.0, 1467.0)],
-            [Some(Color32::RED), Some(Color32::RED), None]
-        );
-        assert_eq!(
-            [centre(451.0, 1500.0), centre(470.0, 1509.0), centre(471.0, 1509.0)],
+            [seen(centre(451.0, 1500.0)), seen(centre(470.0, 1509.0)), seen(centre(471.0, 1509.0))],
             [Some(Color32::BLUE), Some(Color32::BLUE), None]
         );
     }

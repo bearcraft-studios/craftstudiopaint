@@ -96,6 +96,11 @@ pub struct Theme {
     pub default_button: u32,
     pub default_button_rim: u32,
     pub button_rim: u32,
+    /// The Preferences' Interface Scaling buttons: the chosen one's fill and rim, the other's.
+    pub scaling_chosen: u32,
+    pub scaling_chosen_rim: u32,
+    pub scaling_button: u32,
+    pub scaling_rim: u32,
     /// The tablet app's dialogs' rims (measured on its New dialog): round its fields and buttons, and
     /// round the fields on its darker blocks.
     pub tablet_rim: u32,
@@ -174,6 +179,11 @@ pub const DARK: Theme = Theme {
     default_button: 0x6879A0,
     default_button_rim: 0x8B8F99,
     button_rim: 0x8A8A8A,
+    // not measured in the dark theme: the chosen colour and the segment buttons' fill and rim
+    scaling_chosen: 0x677187,
+    scaling_chosen_rim: 0x7B7B7B,
+    scaling_button: 0x585858,
+    scaling_rim: 0x7B7B7B,
     tablet_rim: 0x979797,
     tablet_block_rim: 0x888888,
     tablet_mark: 0x747474,
@@ -241,6 +251,12 @@ pub const LIGHT: Theme = Theme {
     default_button: 0x73B2E6,
     default_button_rim: 0x8494A1,
     button_rim: 0xA7A7A7,
+    // measured on the Preferences: Default (chosen) `#B3CBE0` in a `#8C9298` rim, Large `#F5F5F5` in
+    // a `#9D9D9D` rim
+    scaling_chosen: 0xB3CBE0,
+    scaling_chosen_rim: 0x8C9298,
+    scaling_button: 0xF5F5F5,
+    scaling_rim: 0x9D9D9D,
     // not measured in the light theme: its buttons' rim
     tablet_rim: 0xB8B8B8,
     tablet_block_rim: 0xB8B8B8,

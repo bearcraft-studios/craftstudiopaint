@@ -12342,6 +12342,49 @@ fn the_light_themes_foot_tick_boxes_and_dialog_buttons_take_their_measured_colou
 }
 
 #[test]
+fn the_light_themes_interface_scaling_buttons_take_their_measured_colours() {
+    // measured at 150 % on the light theme's Preferences: Default (chosen) `#B3CBE0` in a `#8C9298`
+    // rim, Large `#F5F5F5` in a `#9D9D9D` rim; the dark theme's as before
+    for (theme, want) in [
+        (ThemeKind::Light, [0xB3CBE0, 0x8C9298, 0xF5F5F5, 0x9D9D9D]),
+        (ThemeKind::Dark, [0x677187, 0x7B7B7B, 0x585858, 0x7B7B7B]),
+    ] {
+        let mut r = desktop_at_150();
+        r.ui.theme = theme;
+        r.ui.dialog = Some(Dialog::Preferences {
+            theme,
+            kind: LayoutKind::Desktop,
+            size: Some(InterfaceSize::Touch),
+            scaling: Some(Scaling::Default),
+            page: super::dialog::INTERFACE_PAGE,
+            live: Box::default(),
+        });
+        let (small, large) =
+            (r.rect(Hit::Toggle(ToggleId::Scaling(false))), r.rect(Hit::Toggle(ToggleId::Scaling(true))));
+        let shapes = r.frame().shapes;
+        // a pixel inside each button's rim, clear of its rounded corners and its name (the first pixel
+        // whose centre is in the button), and the rim drawn round it
+        let first = |v: f32| (v * 1.5 - 0.5 - 1e-3).ceil();
+        let inside = |b: R| pixel(&shapes, first(b.x) + 4.0, first(b.y) + 2.0);
+        let rim = |b: R| {
+            let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+            shapes
+                .iter()
+                .find_map(|s| match *s {
+                    Shape::Outline { x, y, w, h, colour, .. }
+                        if R::new(x, y, w, h).contains(cx, cy) && (w - b.w).abs() < 1.0 && (h - b.h).abs() < 1.0 =>
+                    {
+                        Some(colour & 0xFF_FFFF)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        assert_eq!([inside(small), rim(small), inside(large), rim(large)], want, "{theme:?}");
+    }
+}
+
+#[test]
 fn the_group_buttons_light_under_the_pointer_in_the_light_theme_as_measured() {
     // measured at 150 % in the light theme with the brush's two groups: the chosen fill #B8D0E5, #CCE4FF
     // under the pointer; the other the bar's #F0F0F0, #CEDCF2 under the pointer; the rims #B8B8B8 and
