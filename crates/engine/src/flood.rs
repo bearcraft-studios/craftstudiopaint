@@ -57,6 +57,9 @@ pub struct FillSettings {
     pub connected: bool,
     /// Gaps up to this wide (pixels) in the lines round the area count as closed.
     pub close_gap: Option<f32>,
+    /// With the gaps closed, the narrow parts joined to the area (dead ends, sharp corners) filled
+    /// too, which closing the gaps would leave.
+    pub narrow: bool,
     /// How far a colour may be from the one pressed and still count as it, 0..100.
     pub tolerance: f32,
     /// The area grown (shrunk when negative) by this many pixels, and how.
@@ -121,7 +124,11 @@ pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Ve
                 let d = distance_to(&core, w, h, true, false);
                 let grown: Vec<bool> = similar.iter().zip(d).map(|(s, dist)| *s && dist <= *r + 0.5).collect();
                 // only what joins the area
-                flood(&grown, wu, hu, seed_i)
+                let mut area = flood(&grown, wu, hu, seed_i);
+                if s.narrow {
+                    add_slivers(&mut area, &similar, &open, wu, hu);
+                }
+                area
             }
             _ => core,
         }
@@ -253,15 +260,41 @@ pub fn closed_areas(reference: &Raster, within: &[bool], s: &FillSettings) -> (V
     (kept, outside)
 }
 
+/// Adds to `area` the slivers of the colour (`similar`) closing the gaps left out: the pixels
+/// joined to it that no open pixel (`open`: far enough from the walls) can reach, so a dead end
+/// or a sharp corner fills while the far side of a closed gap stays out.
+fn add_slivers(area: &mut [bool], similar: &[bool], open: &[bool], w: usize, h: usize) {
+    let rest: Vec<bool> = similar.iter().zip(area.iter()).map(|(s, a)| *s && !*a).collect();
+    let at = |v: &[bool], i: usize| v.get(i).copied().unwrap_or(false);
+    let wide = spread(&rest, w, h, (0..w * h).filter(|&i| at(&rest, i) && at(open, i)).collect());
+    let narrow: Vec<bool> = rest.iter().zip(&wide).map(|(r, o)| *r && !*o).collect();
+    let touches = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (x > 0 && at(area, i - 1)) || (x + 1 < w && at(area, i + 1)) || (y > 0 && at(area, i - w)) || at(area, i + w)
+    };
+    let starts: Vec<usize> = (0..w * h).filter(|&i| at(&narrow, i) && touches(i)).collect();
+    for (a, s) in area.iter_mut().zip(spread(&narrow, w, h, starts)) {
+        *a |= s;
+    }
+}
+
 /// The pixels joined (across and down) to `seed` among `open`.
 fn flood(open: &[bool], w: usize, h: usize, seed: usize) -> Vec<bool> {
+    spread(open, w, h, vec![seed])
+}
+
+/// The pixels joined (across and down) to any of `seeds` among `open`.
+fn spread(open: &[bool], w: usize, h: usize, seeds: Vec<usize>) -> Vec<bool> {
     let mut out = vec![false; w * h];
-    if !open.get(seed).copied().unwrap_or(false) {
-        return out;
-    }
-    let mut stack = vec![seed];
-    if let Some(o) = out.get_mut(seed) {
-        *o = true;
+    let mut stack = Vec::with_capacity(seeds.len());
+    for seed in seeds {
+        if open.get(seed).copied().unwrap_or(false)
+            && let Some(o) = out.get_mut(seed)
+            && !*o
+        {
+            *o = true;
+            stack.push(seed);
+        }
     }
     while let Some(i) = stack.pop() {
         let (x, y) = (i % w, i / w);
@@ -501,7 +534,7 @@ mod tests {
     }
 
     fn settings() -> FillSettings {
-        FillSettings { connected: true, close_gap: None, tolerance: 10.0, scaling: None, smooth: false }
+        FillSettings { connected: true, close_gap: None, narrow: false, tolerance: 10.0, scaling: None, smooth: false }
     }
 
     fn filled(c: &[u8]) -> usize {
@@ -535,6 +568,30 @@ mod tests {
         assert!(filled(&region(&leaky, 35, 35, &small).unwrap()) > 3000);
         // the cells: one more than the steps below (measured: 2.0 lights two, 50 all five)
         assert_eq!((gap_cells(0.1), gap_cells(2.0), gap_cells(4.0), gap_cells(7.0), gap_cells(50.0)), (1, 2, 3, 4, 5));
+    }
+
+    #[test]
+    fn narrow_areas_fill_the_slivers_a_closed_gap_leaves_but_not_past_the_gap() {
+        // a box with a 6 px gap in its right side and, above it, a 2 px wide dead end 24 px long
+        // through that side (walls 2 px thick round it)
+        let mut r = boxed(100, 80, (10, 10, 60, 60), 4, 6);
+        for y in 18..24 {
+            for x in 56..82 {
+                let wall = !(20..22).contains(&y) || x >= 80;
+                r.set_pixel(x, y, if wall { [0, 0, 0, 255] } else { [0, 0, 0, 0] });
+            }
+        }
+        let closed = FillSettings { close_gap: Some(10.0), ..settings() };
+        let without = region(&r, 35, 35, &closed).unwrap();
+        assert_eq!(without[20 * 100 + 75], 0, "closing the gaps leaves the dead end's far part");
+        let with = region(&r, 35, 35, &FillSettings { narrow: true, ..closed }).unwrap();
+        // the whole dead end (2 x 24 px) fills, the outside past the closed gap doesn't
+        assert!((56..80).all(|x| with[20 * 100 + x] == 255 && with[21 * 100 + x] == 255));
+        assert_eq!(with[5 * 100 + 5], 0);
+        assert_eq!(with[35 * 100 + 70], 0);
+        let n = filled(&with);
+        assert!(n > 42 * 42 - 200 && n < 42 * 42 + 300, "{n}");
+        assert!(n > filled(&without));
     }
 
     #[test]
@@ -666,7 +723,7 @@ mod tests {
             }
         }
         let within: Vec<bool> = (0..60 * 30).map(|i| (i % 60) < 40).collect();
-        let s = FillSettings { connected: true, close_gap: None, tolerance: 30.0, scaling: None, smooth: false };
+        let s = FillSettings { tolerance: 30.0, ..settings() };
         let (kept, outside) = closed_areas(&r, &within, &s);
         // the first box's inside kept, the second's (reaching past x 40) not, nor the clear round
         assert!(kept[10 * 60 + 10]);

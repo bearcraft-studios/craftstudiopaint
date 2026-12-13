@@ -1081,8 +1081,14 @@ impl Editor {
                 None => return false,
             },
         };
-        let s =
-            flood::FillSettings { connected: false, close_gap: None, tolerance: margin, scaling: None, smooth: false };
+        let s = flood::FillSettings {
+            connected: false,
+            close_gap: None,
+            narrow: false,
+            tolerance: margin,
+            scaling: None,
+            smooth: false,
+        };
         let Some(cover) = flood::region(&reference, p.x as u32, p.y as u32, &s) else { return false };
         let Some(new) = Selection::from_cover(w, h, cover) else { return false };
         self.apply_shape(new, mode)

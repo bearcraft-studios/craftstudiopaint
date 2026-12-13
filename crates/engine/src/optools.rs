@@ -133,6 +133,9 @@ pub struct FillTool {
     pub connected: bool,
     pub close_gap_on: bool,
     pub close_gap: f32,
+    /// Fill narrow areas: with the gaps closed, the slivers they would leave filled too (a hidden
+    /// row, on for every sub tool closing gaps but the Leftover pen).
+    pub narrow: bool,
     /// 0..100.
     pub tolerance: f32,
     pub scaling_on: bool,
@@ -155,6 +158,7 @@ impl FillTool {
         FillSettings {
             connected: self.connected,
             close_gap: self.close_gap_on.then_some(self.close_gap),
+            narrow: self.narrow,
             tolerance: self.tolerance,
             scaling: self.scaling_on.then_some((self.scaling, self.scale_mode)),
             smooth: self.anti_aliasing,
@@ -714,6 +718,7 @@ fn fill(refer_multiple: bool) -> OpSettings {
         connected: true,
         close_gap_on: true,
         close_gap: 2.0,
+        narrow: true,
         tolerance: 10.0,
         scaling_on: refer_multiple,
         scaling: 10.0,
@@ -738,6 +743,7 @@ fn closed(kind: FillKind) -> OpSettings {
         connected: true,
         close_gap_on: enclose,
         close_gap: 2.0,
+        narrow: enclose,
         tolerance: if enclose { 30.0 } else { 70.0 },
         scaling_on: enclose,
         scaling: 10.0,
@@ -765,9 +771,9 @@ fn auto_select(refer_multiple: bool, referred: bool) -> OpSettings {
 }
 
 /// Shrink selection's own fixed settings (measured: close gap 2, tolerance 0, all layers, no
-/// area scaling).
+/// area scaling; its stored narrow areas on).
 pub fn shrink_settings() -> FillSettings {
-    FillSettings { connected: true, close_gap: Some(2.0), tolerance: 0.0, scaling: None, smooth: false }
+    FillSettings { connected: true, close_gap: Some(2.0), narrow: true, tolerance: 0.0, scaling: None, smooth: false }
 }
 
 fn gradient(colours: GradientColours) -> OpSettings {
