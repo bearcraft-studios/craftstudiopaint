@@ -14,12 +14,11 @@
 //!   expression colour shows them in grey or black and white, then its layer colour recolours them.
 //!
 //! [`Composite`] keeps the result and works out again only the tiles whose layers changed (several
-//! at once on the machine's threads), and what that took ([`timing`]).
+//! at once on the machine's kept threads), and what that took ([`timing`]).
 
 pub mod timing;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::blend::{self, Px};
@@ -133,15 +132,6 @@ impl Composite {
     }
 }
 
-/// Fewer tiles than this for each thread aren't worth starting one for.
-const TILES_A_THREAD: usize = 2;
-
-/// How many threads may work tiles out at once: the machine's, asked once.
-fn threads_most() -> usize {
-    static MOST: OnceLock<usize> = OnceLock::new();
-    *MOST.get_or_init(|| std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get))
-}
-
 /// One tile of the document worked out, as the picture keeps it.
 fn tile_of(doc: &Document, tx: u32, ty: u32) -> Tile {
     let buf = compose_tile(doc, tx, ty);
@@ -152,13 +142,28 @@ fn tile_of(doc: &Document, tx: u32, ty: u32) -> Tile {
     Tile { px, version: next_version() }
 }
 
-/// The document's tiles at `at` worked out, in that order: several at once on the machine's
-/// threads when there are enough of them. Each tile comes from the document alone, so the picture
-/// is the same however many threads work on it; what their effects took is handed to this thread's
-/// count ([`timing`]).
+/// The document's tiles at `at` worked out, in that order: several at once on the kept threads
+/// ([`crate::par`]). Each tile comes from the document alone, so the picture is the same however
+/// many threads work on it; what each tile's effects took is handed to this thread's count
+/// ([`timing`]).
 fn tiles_of(doc: &Document, at: &[(u32, u32)]) -> Vec<Tile> {
+    let done = crate::par::map(at, |&(tx, ty)| timing::timed(|| tile_of(doc, tx, ty)));
+    done.into_iter()
+        .map(|(tile, effects)| {
+            timing::take_in(effects);
+            tile
+        })
+        .collect()
+}
+
+/// The old way, which starts new threads for each frame: what [`tiles_of`] is checked and timed
+/// against.
+#[cfg(test)]
+fn tiles_of_spawned(doc: &Document, at: &[(u32, u32)]) -> Vec<Tile> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let mut tiles: Vec<Option<Tile>> = at.iter().map(|_| None).collect();
-    let threads = threads_most().min(at.len() / TILES_A_THREAD);
+    let most = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let threads = most.min(at.len() / 2);
     if threads >= 2 {
         let next = AtomicUsize::new(0);
         // each thread takes the next tile nobody has yet, until none are left
@@ -1118,6 +1123,94 @@ mod tests {
         noise(&mut d.layer_mut(one).unwrap().pixels, IRect::new(70, 70, 120, 120), &mut 99);
         assert_eq!(c.update(&d), 1);
         check(&d, &c);
+    }
+
+    /// The effects timed: which, on which layer, over how many tiles.
+    type Times = Vec<(&'static str, LayerId, u32)>;
+
+    /// What `f` gives of the tiles of `d` at `at`, and the effects it timed.
+    fn tiles_and_times(
+        d: &Document,
+        at: &[(u32, u32)],
+        f: fn(&Document, &[(u32, u32)]) -> Vec<Tile>,
+    ) -> (Vec<Box<[u8]>>, Times) {
+        let (tiles, effects) = timing::timed(|| f(d, at));
+        let mut seen: Times = effects.iter().map(|e| (e.what, e.layer, e.tiles)).collect();
+        seen.sort_unstable();
+        (tiles.into_iter().map(|t| t.px).collect(), seen)
+    }
+
+    #[test]
+    fn the_kept_threads_work_the_tiles_out_as_new_ones_did() {
+        // every kind of pile, with a correction over it and a bordered layer: effects on each tile
+        let mut d = busy(320, 256);
+        let one = d.layers[0].id;
+        d.add_correction(Some(one), crate::adjust::Correction::Reverse);
+        let (cols, rows) = Raster::new(320, 256).grid();
+        let all: Vec<(u32, u32)> = (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).collect();
+        let backwards: Vec<(u32, u32)> = all.iter().rev().copied().collect();
+        let twice: Vec<(u32, u32)> = all.iter().chain(&all).copied().collect();
+        // none, one, a few (one thread the old way), all, all backwards, each tile twice
+        for at in [&all[..0], &all[..1], &all[3..6], &all[..], &backwards[..], &twice[..]] {
+            let new = tiles_and_times(&d, at, tiles_of_spawned);
+            let kept = tiles_and_times(&d, at, tiles_of);
+            assert_eq!(kept.0.len(), at.len());
+            assert!(kept.0 == new.0, "the tiles, {} of them", at.len());
+            assert_eq!(kept.1, new.1, "the effects' times, {} tiles", at.len());
+        }
+        let want = tiles_and_times(&d, &all, tiles_of_spawned);
+        assert!(want.1.iter().any(|t| t.0 == timing::BORDER && t.2 > 0), "{:?}", want.1);
+        // from several threads at once and from inside work on the kept threads, each caller
+        // keeping its own count
+        std::thread::scope(|s| {
+            let others: Vec<_> = (0..3).map(|_| s.spawn(|| tiles_and_times(&d, &all, tiles_of))).collect();
+            let inside = crate::par::map(&[0u8; 4], |_| tiles_and_times(&d, &all, tiles_of));
+            for got in inside.into_iter().chain(others.into_iter().map(|t| t.join().unwrap())) {
+                assert!(got == want, "the tiles or the effects' times");
+            }
+        });
+    }
+
+    /// How many times as fast as new threads for each frame the kept threads work a pen frame's
+    /// tiles out, at least (measured 1.40-1.53: 1.02-1.09 ms against 1.50-1.64 ms).
+    const KEPT_TILES_FASTER: f64 = 1.3;
+
+    /// The kept threads against new ones for each frame, turn about in one run, over the 75 tiles
+    /// a 500 px pen's frame works out on a page of four painted layers.
+    #[test]
+    #[ignore = "timed: run in release"]
+    fn kept_threads_compose_tiles_timed() {
+        let mut d = Document::new(1024, 1024, 72);
+        while d.layers.len() < 4 {
+            d.add_layer();
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let ids: Vec<LayerId> = d.layers.iter().map(|l| l.id).collect();
+        for id in ids {
+            noise(&mut d.layer_mut(id).unwrap().pixels, IRect::new(0, 0, 1024, 1024), &mut seed);
+        }
+        let at: Vec<(u32, u32)> = (2..11).flat_map(|ty| (3..12).map(move |tx| (tx, ty))).take(75).collect();
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let (mut kept, mut new) = (Vec::new(), Vec::new());
+        for _ in 0..15 {
+            let t = Instant::now();
+            std::hint::black_box(tiles_of(&d, &at));
+            kept.push(ms(t));
+            let t = Instant::now();
+            std::hint::black_box(tiles_of_spawned(&d, &at));
+            new.push(ms(t));
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let (kept, new) = (median(&mut kept), median(&mut new));
+        eprintln!(
+            "{} tiles of four layers: kept threads {kept:.3} ms, new threads {new:.3} ms, {:.2} times as fast",
+            at.len(),
+            new / kept
+        );
+        assert!(new / kept >= KEPT_TILES_FASTER, "too slow: {kept:.3} ms against {new:.3} ms");
     }
 
     #[test]
