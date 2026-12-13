@@ -640,7 +640,8 @@ fn simple_items(lines: Vec<(&str, Option<Action>, bool)>) -> Vec<Item> {
 /// defaults, the modifier keys, exporting and importing, the materials' switches, View (the rows'
 /// look: "Stroke" ticked, measured upright and in landscape), the group names and the command bar
 /// (ticked, as measured), Change Order ("Drag" ticked), Select with checkbox (ticked while on), and
-/// the palettes. What isn't built is greyed.
+/// the palettes. What isn't built is greyed. The group's lines and Lock work on the tools the palette
+/// lists (not the view tools' fixed lists); Lock is ticked while the ticked sub tools are all locked.
 fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     let item = |label: &str, action: Option<Action>, enabled: bool, checked: bool| Item {
         label: label.to_owned(),
@@ -658,11 +659,13 @@ fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     let sep = || Item { separator: true, ..off("", false) };
     let drawing = e.tools().op().is_none();
     let can_delete = ui.can_delete_sub_tools(e);
+    let listed = palettes::slot_mode(ui.slot) == crate::touch::ToolMode::Draw;
+    let locked = listed && ui.all_ticked_locked(e);
     let views = vec![shown("Stroke"), off("Tile", false), off("Tile small", false), off("Text", false)];
     let orders = vec![shown("Drag"), off("Ctrl + Drag", false)];
     let v = vec![
-        off("Rename tool group...", false),
-        off("Delete tool group...", false),
+        line("Rename tool group...", Action::RenameGroup, listed),
+        line("Delete tool group...", Action::AskDeleteGroup, listed && e.tools().can_delete_group()),
         sep(),
         line("Duplicate tool...", Action::DuplicateSubTool, drawing),
         line("Tool Properties...", Action::ToolProperties, drawing),
@@ -671,7 +674,7 @@ fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         sep(),
         off("Add from default...", false),
         sep(),
-        off("Lock", false),
+        Item { checked: locked, ..line("Lock", Action::LockSubTools, listed) },
         line("Reset to default", Action::AskReset, true),
         line("Save as default(I)", Action::SaveSubToolDefault, true),
         sep(),
@@ -681,8 +684,8 @@ fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         sep(),
         line("Import tool...", Action::ImportSubTool, true),
         line("Export tool(s)...", Action::ExportSubTool, drawing),
-        off("Register tool as material...", false),
-        off("Add tool(U)...", false),
+        line("Register tool as material...", Action::RegisterToolMaterial, listed && drawing),
+        line("Add tool(U)...", Action::AddTool, listed),
         sep(),
         off("Auto-install downloaded materials", true),
         sep(),

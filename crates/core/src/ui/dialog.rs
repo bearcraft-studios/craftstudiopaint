@@ -313,6 +313,14 @@ pub enum Dialog {
     LinesTones(Box<super::linetone::LinesTones>),
     /// Command Bar Settings: the list's source, the tree's open and chosen lines.
     BarSettings(super::bar_settings::BarSettings),
+    /// The tool group palette's Rename tool group: the name typed.
+    GroupName(String),
+    /// Asked before the group in hand (called so) and its sub tools are deleted.
+    DeleteGroupAsk(String),
+    /// Register tool as material: the material's name and where it goes.
+    RegisterMaterial(super::tool_materials::RegisterMaterial),
+    /// Add tool: the tool materials' list.
+    AddTool(super::tool_materials::AddTool),
 }
 
 /// What the colour settings dialog's colour goes to.
@@ -1107,7 +1115,8 @@ impl Dialog {
                     .map_or(String::new(), |s| (*s).clone())
             }
             (Dialog::ConvertLayer(c), FieldId::DialogName) => c.name.clone(),
-            (Dialog::LayerName(n) | Dialog::ColourName(n), FieldId::DialogName) => n.clone(),
+            (Dialog::LayerName(n) | Dialog::ColourName(n) | Dialog::GroupName(n), FieldId::DialogName) => n.clone(),
+            (Dialog::RegisterMaterial(m), FieldId::DialogName) => m.name.clone(),
             (Dialog::ConvertLayer(c), FieldId::Adjust(i)) => c.vector_open.map_or(String::new(), |v| {
                 let n = [v.max_width, v.correction, v.threshold].get(usize::from(i)).copied().unwrap_or(0.0);
                 format!("{n}")
@@ -1184,6 +1193,14 @@ impl Dialog {
         }
         if let (Dialog::LayerName(n) | Dialog::ColourName(n), FieldId::DialogName) = (&mut *self, id) {
             *n = text.chars().filter(|c| !c.is_control()).take(256).collect();
+            return;
+        }
+        if let (
+            Dialog::GroupName(n) | Dialog::RegisterMaterial(super::tool_materials::RegisterMaterial { name: n }),
+            FieldId::DialogName,
+        ) = (&mut *self, id)
+        {
+            *n = text.chars().filter(|c| !c.is_control()).take(64).collect();
             return;
         }
         if let (Dialog::ConvertLayer(c), FieldId::Adjust(i)) = (&mut *self, id) {
@@ -1704,7 +1721,11 @@ impl Dialog {
             Dialog::ColourGamut(_) => "Select Color Gamut",
             Dialog::LinesTones(_) => "Convert to lines and tones",
             Dialog::BarSettings(_) => "Command Bar Settings",
-            Dialog::Message(_)
+            Dialog::GroupName(_) => "Rename tool group",
+            Dialog::RegisterMaterial(_) => "Material property",
+            Dialog::AddTool(_) => "Add tool",
+            Dialog::DeleteGroupAsk(_)
+            | Dialog::Message(_)
             | Dialog::SavePrompt { .. }
             | Dialog::QuitAsk { .. }
             | Dialog::Confirm { .. }
@@ -1734,6 +1755,7 @@ impl Dialog {
                 vec![cancel, ok("OK")],
             ),
             Dialog::TurnAsk(_) => (TURN_TEXT.to_owned(), Some(Never::Greyed), vec![cancel, ok("OK")]),
+            Dialog::DeleteGroupAsk(name) => (delete_group_text(name), None, vec![cancel, ok("OK")]),
             Dialog::RevertAsk => (REVERT_TEXT.to_owned(), None, vec![("No", Action::DialogCancel, false), ok("Yes")]),
             Dialog::PrintSizeAsk => (PRINT_SIZE_LINES.join(" "), None, vec![cancel, ok("OK")]),
             _ => return None,
@@ -1836,6 +1858,16 @@ impl Dialog {
             Dialog::LayerName(_) => (564.0 / 1.5, 153.0 / 1.5),
             // measured: 561 x 137 px at 150 % (its frame and title bar included)
             Dialog::ColourName(_) => (561.0 / 1.5, 137.0 / 1.5),
+            // GUESS (not measured): the layer name's box (the reference's renaming dialogs share one
+            // layout, a name field with OK over Cancel)
+            Dialog::GroupName(_) => (564.0 / 1.5, 153.0 / 1.5),
+            // GUESS: the canvas turn's question box, as wide as its line needs
+            Dialog::DeleteGroupAsk(name) => {
+                let text = super::build::text_width(&delete_group_text(name), TEXT);
+                ((PROMPT_TEXT_X + text + PROMPT_PAD).max(626.0 / 1.5), 164.0 / 1.5)
+            }
+            Dialog::RegisterMaterial(_) => super::tool_materials::REGISTER_SIZE,
+            Dialog::AddTool(_) => super::tool_materials::ADD_SIZE,
         }
     }
 
@@ -1926,6 +1958,10 @@ impl Dialog {
         }
         if let Dialog::TurnAsk(_) = self {
             ask(out, r, th, TURN_TEXT, true, false);
+            return;
+        }
+        if let Dialog::DeleteGroupAsk(name) = self {
+            ask(out, r, th, &delete_group_text(name), false, false);
             return;
         }
         if let Dialog::RevertAsk = self {
@@ -2163,6 +2199,78 @@ impl Dialog {
                     ChoiceId::AdjustList(VECTOR_AA_LIST),
                 );
                 number(out, 5.0 + 4.0 / 30.0, "Density threshold:", 2, None, v.threshold);
+            }
+            // GUESS: laid out as Change Layer Name (measured)
+            Dialog::GroupName(name) => {
+                let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + x / 1.5, r.y + y / 1.5, w / 1.5, h / 1.5);
+                out.text(at(12.0, 51.0, 80.0, 38.0), "Name:", TEXT, th.text, Align::Right);
+                value_box(out, at(101.0, 51.0, 300.0, 38.0), name.clone(), FieldId::DialogName);
+                button(out, at(423.0, 51.0, 120.0, 38.0), "OK", Action::DialogOk, true);
+                button(out, at(423.0, 96.0, 120.0, 38.0), "Cancel", Action::DialogCancel, false);
+            }
+            // GUESS (no facts on its look): the name, where it goes (our one folder), OK over Cancel
+            Dialog::RegisterMaterial(m) => {
+                let (buttons, form) = body.split_right(96.0);
+                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 25.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 8.0, buttons.y + 31.0, 80.0, 25.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                let (lw, x) = (104.0, form.x + 108.0);
+                label(out, R::new(form.x, form.y, lw, 25.0), "Material name:");
+                value_box(out, R::new(x, form.y, form.right() - x - 6.0, 25.0), m.name.clone(), FieldId::DialogName);
+                label(out, R::new(form.x, form.y + 36.0, lw, 25.0), "Save location:");
+                let list = R::new(x, form.y + 36.0, form.right() - x - 6.0, form.bottom() - form.y - 36.0);
+                out.rect(list, th.list);
+                out.outline(list, th.splitter, 1.0, 0.0);
+                let line = R::new(list.x + 1.0, list.y + 1.0, list.w - 2.0, super::tool_materials::ROW - 2.0);
+                out.rect(line, th.chosen_row);
+                let words = R::new(line.x + 6.0, line.y, line.w - 12.0, line.h);
+                out.text(words, super::tool_materials::FOLDER, TEXT, th.text, Align::Left);
+            }
+            // GUESS (no facts on its look): the tool materials' list, Add to palette (lit with one
+            // chosen) and Cancel under it
+            Dialog::AddTool(a) => {
+                let (foot, list) = body.split_bottom(36.0);
+                out.rect(list, th.list);
+                out.outline(list, th.splitter, 1.0, 0.0);
+                out.clip(list);
+                if a.names.is_empty() {
+                    let none = R::new(list.x + 8.0, list.y + 2.0, list.w - 16.0, super::tool_materials::ROW);
+                    out.text(none, "No tool materials", TEXT, th.text_disabled, Align::Left);
+                }
+                for (i, name) in a.names.iter().enumerate() {
+                    let row = R::new(
+                        list.x + 1.0,
+                        list.y + 1.0 + i as f32 * super::tool_materials::ROW,
+                        list.w - 2.0,
+                        super::tool_materials::ROW - 1.0,
+                    );
+                    if row.y > list.bottom() {
+                        break;
+                    }
+                    if a.chosen == Some(i) {
+                        out.rect(row, th.chosen_row);
+                    }
+                    out.text(R::new(row.x + 8.0, row.y, row.w - 16.0, row.h), name.clone(), TEXT, th.text, Align::Left);
+                    if let Ok(i) = u8::try_from(i) {
+                        out.hit(row, Hit::Act(Action::ToolMaterial(i)));
+                    }
+                }
+                out.unclip();
+                let by = foot.y + 10.0;
+                let cancel = R::new(foot.right() - 80.0, by, 80.0, 25.0);
+                let add = R::new(cancel.x - 8.0 - 110.0, by, 110.0, 25.0);
+                if a.chosen.is_some_and(|i| i < a.names.len()) {
+                    button(out, add, "Add to palette", Action::DialogOk, true);
+                } else {
+                    out.round(add, th.field, 2.0);
+                    out.text(add, "Add to palette", TEXT, th.text_disabled, Align::Centre);
+                }
+                button(out, cancel, "Cancel", Action::DialogCancel, false);
             }
             Dialog::LayerName(name) => {
                 // measured (px at 150 % from the window's top left): the field 300 × 38 at (101, 51)
@@ -2580,6 +2688,7 @@ impl Dialog {
             | Dialog::ToolProps(_)
             | Dialog::Confirm { .. }
             | Dialog::TurnAsk(_)
+            | Dialog::DeleteGroupAsk(_)
             | Dialog::RevertAsk
             | Dialog::DeleteLayerAsk { .. }
             | Dialog::PrintSizeAsk
@@ -2644,6 +2753,11 @@ const REVERT_TEXT: &str = "Go back to the file as last saved? The changes since 
 
 /// The question before the canvas is turned with text layers in it (our own words).
 const TURN_TEXT: &str = "Text layers will be made raster layers first. Go on?";
+
+/// The question before tool group `name` is deleted (our own words).
+fn delete_group_text(name: &str) -> String {
+    format!("Delete the tool group '{name}' with all its tools?")
+}
 
 /// The question before the print size view without a display resolution (our own words).
 const PRINT_SIZE_LINES: [&str; 2] = ["The display resolution isn't set yet.", "Set it now for the print size view?"];

@@ -1487,6 +1487,7 @@ pub fn sub_tool_of(file: SubToolFile, key: String) -> craftstudiopaint_engine::t
         settings: file.settings,
         op: None,
         op_initial: None,
+        locked: None,
     }
 }
 

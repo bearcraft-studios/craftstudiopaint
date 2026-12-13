@@ -282,6 +282,9 @@ impl Session {
         let mut st = self.shared.state.lock();
         let tool = tool_in_hand(&st.editor);
         let out = f(&mut st);
+        if !st.ui.material_jobs.is_empty() {
+            ui::tool_materials::run_jobs(&mut st);
+        }
         if tool_in_hand(&st.editor) != tool {
             let tools = st.editor.tools();
             let name = tools.tool().map_or("", |t| t.name.as_str());

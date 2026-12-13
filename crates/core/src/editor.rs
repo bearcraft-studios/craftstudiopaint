@@ -1345,7 +1345,10 @@ impl Editor {
     /// Runs `f` on the tools without counting it as a change (reading every sub tool's rows for
     /// the kept settings, its choices put back after).
     pub(crate) fn with_tools_quiet<T>(&mut self, f: impl FnOnce(&mut ToolSet) -> T) -> T {
-        f(&mut self.tools)
+        self.tools.set_quiet(true);
+        let out = f(&mut self.tools);
+        self.tools.set_quiet(false);
+        out
     }
 
     /// Changes whenever the tools' settings or the colours change.

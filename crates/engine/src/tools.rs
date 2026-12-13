@@ -22,11 +22,43 @@ pub struct SubTool {
     pub initial: BrushSettings,
     pub op: Option<OpSettings>,
     pub op_initial: Option<OpSettings>,
+    /// Its settings as they were when it was locked (none: not locked): changes stay possible, and
+    /// the next time it is chosen they go back to these.
+    pub locked: Option<Box<Locked>>,
+}
+
+/// A locked sub tool's settings, as they were when it was locked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Locked {
+    pub settings: BrushSettings,
+    pub op: Option<OpSettings>,
+}
+
+impl SubTool {
+    pub fn is_locked(&self) -> bool {
+        self.locked.is_some()
+    }
+
+    /// Locks it at its settings now, or unlocks it.
+    pub fn set_locked(&mut self, on: bool) {
+        self.locked = on.then(|| Box::new(Locked { settings: self.settings.clone(), op: self.op.clone() }));
+    }
+
+    /// A locked sub tool's settings back to how they were when it was locked.
+    fn back_to_locked(&mut self) {
+        if let Some(l) = &self.locked {
+            self.settings.clone_from(&l.settings);
+            self.op.clone_from(&l.op);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolGroup {
     pub name: String,
+    /// The name of the default group it started as (empty for one brought in from a file): a
+    /// renamed group is still known by it.
+    pub origin: String,
     pub sub_tools: Vec<SubTool>,
     pub selected: usize,
     /// The key of the tool group file or brush file it was brought in from (none: one of ours).
@@ -61,6 +93,9 @@ pub struct ToolSet {
     current: usize,
     /// Settings handed out when a list is empty (never, with the defaults).
     fallback: SubTool,
+    /// Choosing a sub tool here doesn't count as the user choosing it (a locked one keeps its
+    /// changes): the choices are being walked through to read or write every sub tool.
+    quiet: bool,
 }
 
 impl ToolSet {
@@ -83,6 +118,7 @@ impl ToolSet {
                         settings: carried,
                         op_initial: Some(s.settings.clone()),
                         op: Some(s.settings),
+                        locked: None,
                     }
                 })
                 .collect();
@@ -90,7 +126,13 @@ impl ToolSet {
                 name: t.name.to_owned(),
                 key: t.key,
                 selected: 0,
-                groups: vec![ToolGroup { name: t.group.to_owned(), selected: t.selected, sub_tools, file: None }],
+                groups: vec![ToolGroup {
+                    name: t.group.to_owned(),
+                    origin: t.group.to_owned(),
+                    selected: t.selected,
+                    sub_tools,
+                    file: None,
+                }],
             });
         }
         set
@@ -108,6 +150,7 @@ impl ToolSet {
                     .iter()
                     .map(|g| ToolGroup {
                         name: g.name.to_owned(),
+                        origin: g.name.to_owned(),
                         selected: g.selected,
                         file: None,
                         sub_tools: g
@@ -124,6 +167,7 @@ impl ToolSet {
                                     settings,
                                     op: None,
                                     op_initial: None,
+                                    locked: None,
                                 }
                             })
                             .collect(),
@@ -145,7 +189,9 @@ impl ToolSet {
                 settings: round,
                 op: None,
                 op_initial: None,
+                locked: None,
             },
+            quiet: false,
         }
     }
 
@@ -197,10 +243,25 @@ impl ToolSet {
         self.sub_tool_mut().op.as_mut()
     }
 
+    /// While on, choosing a sub tool doesn't count as the user choosing it: a locked one keeps
+    /// its changes (for walking through every sub tool to read or write their settings).
+    pub fn set_quiet(&mut self, on: bool) {
+        self.quiet = on;
+    }
+
+    /// The sub tool in hand was just chosen: a locked one's settings go back to how they were when
+    /// it was locked (the official guide: changes stay possible, the next choice brings them back).
+    fn chosen(&mut self) {
+        if !self.quiet {
+            self.sub_tool_mut().back_to_locked();
+        }
+    }
+
     /// Takes tool `i` in hand (with the group and sub tool it last had).
     pub fn select_tool(&mut self, i: usize) -> bool {
         if i < self.tools.len() && i != self.current {
             self.current = i;
+            self.chosen();
             true
         } else {
             false
@@ -212,6 +273,7 @@ impl ToolSet {
         match self.tools.get_mut(self.current) {
             Some(t) if i < t.groups.len() && i != t.selected => {
                 t.selected = i;
+                self.chosen();
                 true
             }
             _ => false,
@@ -224,6 +286,7 @@ impl ToolSet {
         match g {
             Some(g) if i < g.sub_tools.len() && i != g.selected => {
                 g.selected = i;
+                self.chosen();
                 true
             }
             _ => false,
@@ -238,6 +301,7 @@ impl ToolSet {
         match next {
             Some(i) if i != self.current => {
                 self.current = i;
+                self.chosen();
                 true
             }
             _ => false,
@@ -291,6 +355,8 @@ impl ToolSet {
         let Some(mut copy) = self.group().and_then(|g| g.sub_tools.get(i)).cloned() else { return false };
         copy.name = self.free_name(name);
         copy.icon_colour = icon_colour;
+        // ours: a copy starts unlocked
+        copy.locked = None;
         let Some(g) = self.group_mut() else { return false };
         g.sub_tools.push(copy);
         g.selected = g.sub_tools.len() - 1;
@@ -358,9 +424,74 @@ impl ToolSet {
             }
         }
         let name = if name.trim().is_empty() { "Tool group" } else { name.trim() };
-        tool.groups.push(ToolGroup { name: name.chars().take(64).collect(), sub_tools: subs, selected: 0, file });
+        tool.groups.push(ToolGroup {
+            name: name.chars().take(64).collect(),
+            origin: String::new(),
+            sub_tools: subs,
+            selected: 0,
+            file,
+        });
         tool.selected = tool.groups.len() - 1;
         true
+    }
+
+    /// The group in hand renamed `name` (its spaces at the ends dropped, at most 64 characters);
+    /// a name another group of the tool has takes the first free number after it (ours, as a sub
+    /// tool's copy). False when the name is empty or the same.
+    pub fn rename_group(&mut self, name: &str) -> bool {
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(64).collect();
+        let Some(t) = self.tools.get_mut(self.current) else { return false };
+        let at = t.selected;
+        if name.is_empty() || t.groups.get(at).is_none_or(|g| g.name == name) {
+            return false;
+        }
+        let taken = |n: &str| t.groups.iter().enumerate().any(|(i, g)| i != at && g.name == n);
+        let free = if taken(&name) {
+            (2..).map(|i| format!("{name} {i}")).find(|n| !taken(n)).unwrap_or_default()
+        } else {
+            name
+        };
+        let Some(g) = t.groups.get_mut(at) else { return false };
+        g.name = free;
+        true
+    }
+
+    /// Whether the group in hand can be deleted: its tool keeps another (ours: a tool always keeps
+    /// a group).
+    pub fn can_delete_group(&self) -> bool {
+        self.tool().is_some_and(|t| t.groups.len() > 1)
+    }
+
+    /// The group in hand and its sub tools taken out of its tool (never the tool's last group); the
+    /// group before it is chosen, the next one when it was the first (ours, as a sub tool's delete
+    /// chooses the one above).
+    pub fn delete_group(&mut self) -> bool {
+        if !self.can_delete_group() {
+            return false;
+        }
+        let Some(t) = self.tools.get_mut(self.current) else { return false };
+        if t.selected >= t.groups.len() {
+            return false;
+        }
+        t.groups.remove(t.selected);
+        t.selected = t.selected.saturating_sub(1).min(t.groups.len() - 1);
+        self.chosen();
+        true
+    }
+
+    /// The group in hand's sub tools `which` (indices) locked at their settings now, or unlocked.
+    pub fn lock_sub_tools(&mut self, which: &[usize], on: bool) -> bool {
+        let Some(g) = self.group_mut() else { return false };
+        let mut changed = false;
+        for i in which {
+            if let Some(s) = g.sub_tools.get_mut(*i)
+                && s.is_locked() != on
+            {
+                s.set_locked(on);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// The sub tool in hand taken out of its group (never its last one); the one above it is
@@ -372,6 +503,7 @@ impl ToolSet {
         }
         g.sub_tools.remove(g.selected);
         g.selected = g.selected.saturating_sub(1).min(g.sub_tools.len() - 1);
+        self.chosen();
         true
     }
 
@@ -393,6 +525,7 @@ impl ToolSet {
             k += 1;
             !gone(k - 1)
         });
+        self.chosen();
         true
     }
 
@@ -401,9 +534,14 @@ impl ToolSet {
     pub fn move_sub_tool(&mut self, from: usize, to: usize) -> bool {
         let Some(g) = self.group_mut() else { return false };
         let n = g.sub_tools.len();
+        // another sub tool than the one in hand is chosen by it
+        let other = from != g.selected;
         if from >= n || to > n || to == from || to == from + 1 {
             if from < n {
                 g.selected = from;
+                if other {
+                    self.chosen();
+                }
             }
             return false;
         }
@@ -411,6 +549,9 @@ impl ToolSet {
         let at = if to > from { to - 1 } else { to };
         g.sub_tools.insert(at, s);
         g.selected = at;
+        if other {
+            self.chosen();
+        }
         true
     }
 
@@ -727,5 +868,86 @@ mod tests {
         assert_eq!(set.sub_tool().name, format!("{one} 3"));
         // nothing to bring in: nothing
         assert!(!set.add_group("Empty", Vec::new(), None));
+    }
+
+    #[test]
+    fn a_group_is_renamed_and_deleted_but_a_tool_keeps_one() {
+        let mut set = ToolSet::defaults();
+        let tool = set.find("Decoration").unwrap();
+        assert!(set.select_tool(tool) || set.current() == tool);
+        let names = |set: &ToolSet| set.tool().unwrap().groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>();
+        let before = names(&set);
+        assert!(before.len() > 2, "the decoration tool has groups to delete");
+        assert!(set.select_group(1));
+        let origin = set.group().unwrap().origin.clone();
+        assert_eq!(origin, before[1]);
+        // renamed: the name trimmed, its origin kept; the same name or an empty one changes nothing
+        assert!(set.rename_group("  Inking  "));
+        assert_eq!(set.group().unwrap().name, "Inking");
+        assert_eq!(set.group().unwrap().origin, origin);
+        assert!(!set.rename_group("Inking") && !set.rename_group("   "));
+        // another group's name takes a number
+        assert!(set.select_group(0));
+        assert!(set.rename_group("Inking"));
+        assert_eq!(set.group().unwrap().name, "Inking 2");
+        // deleting the group in hand chooses the one before it (the next when it was the first)
+        assert!(set.select_group(1));
+        let n = before.len();
+        assert!(set.delete_group());
+        let t = set.tool().unwrap();
+        assert_eq!((t.groups.len(), t.selected), (n - 1, 0));
+        assert!(!t.groups.iter().any(|g| g.origin == origin));
+        assert!(set.delete_group());
+        assert_eq!(set.tool().unwrap().selected, 0);
+        // down to one group: it stays
+        while set.can_delete_group() {
+            assert!(set.delete_group());
+        }
+        assert_eq!(set.tool().unwrap().groups.len(), 1);
+        assert!(!set.delete_group());
+    }
+
+    /// Within a hundredth of each other.
+    fn close(a: f32, b: f32) -> bool {
+        (a / b - 1.0).abs() < 0.01
+    }
+
+    #[test]
+    fn a_locked_sub_tool_takes_its_locked_settings_back_when_chosen_again() {
+        let mut set = ToolSet::defaults();
+        let first = set.group().unwrap().selected;
+        let size = set.settings().size_px();
+        assert!(set.lock_sub_tools(&[first], true));
+        assert!(set.sub_tool().is_locked() && !set.lock_sub_tools(&[first], true));
+        // changes stay possible while it is in hand
+        set.settings_mut().set_size_px(size * 2.0);
+        assert!(close(set.settings().size_px(), size * 2.0));
+        // another sub tool and back: the locked settings again
+        let other = (first + 1) % set.group().unwrap().sub_tools.len();
+        assert!(set.select_sub_tool(other));
+        assert!(close(set.group().unwrap().sub_tools[first].settings.size_px(), size * 2.0));
+        assert!(set.select_sub_tool(first));
+        assert!(close(set.settings().size_px(), size));
+        // another tool and back too
+        set.settings_mut().set_size_px(size * 3.0);
+        let t = set.current();
+        assert!(set.select_tool((t + 1) % set.tools.len()));
+        assert!(set.select_tool(t));
+        assert!(close(set.settings().size_px(), size));
+        // walked through quietly (reading every sub tool's settings), the changes stay
+        set.settings_mut().set_size_px(size * 3.0);
+        set.set_quiet(true);
+        assert!(set.select_sub_tool(other) && set.select_sub_tool(first));
+        set.set_quiet(false);
+        assert!(close(set.settings().size_px(), size * 3.0));
+        // unlocked, the changes stay
+        assert!(set.lock_sub_tools(&[first], false));
+        assert!(set.select_sub_tool(other) && set.select_sub_tool(first));
+        assert!(close(set.settings().size_px(), size * 3.0));
+        // a copy of a locked sub tool starts unlocked (ours)
+        assert!(set.lock_sub_tools(&[first], true));
+        let name = set.sub_tool().name.clone();
+        assert!(set.duplicate_sub_tool(&name, None));
+        assert!(!set.sub_tool().is_locked());
     }
 }

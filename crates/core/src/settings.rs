@@ -298,8 +298,9 @@ fn default_set() -> &'static ToolSet {
 }
 
 /// Each group whose sub tools aren't the default ones in their default order (copies, deleted
-/// ones, a new order, new names, icon colours): its tool and group by name and each sub tool's
-/// name, the default it was made from and its icon colour.
+/// ones, a new order, new names, icon colours, locks) or that was renamed: its tool and the default
+/// group it started as by name, its name now, and each sub tool's name, the default it was made
+/// from, its icon colour and whether it is locked.
 fn groups_json(e: &Editor) -> Value {
     let defaults = default_set();
     let mut out = Vec::new();
@@ -310,10 +311,13 @@ fn groups_json(e: &Editor) -> Value {
                 .tools
                 .iter()
                 .find(|d| d.name == t.name)
-                .and_then(|d| d.groups.iter().find(|dg| dg.name == g.name))
+                .and_then(|d| d.groups.iter().find(|dg| dg.name == g.origin))
                 .map(|dg| dg.sub_tools.iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
             let now: Vec<&str> = g.sub_tools.iter().map(|s| s.name.as_str()).collect();
-            let plain = g.sub_tools.iter().all(|s| s.origin == s.name && s.icon_colour.is_none() && s.kept.is_none());
+            let plain = g.name == g.origin
+                && g.sub_tools
+                    .iter()
+                    .all(|s| s.origin == s.name && s.icon_colour.is_none() && s.kept.is_none() && !s.is_locked());
             if plain && first.as_deref() == Some(&now[..]) {
                 continue;
             }
@@ -327,13 +331,62 @@ fn groups_json(e: &Editor) -> Value {
                         "icon": s.icon_colour.map(|c| format!("#{c:06X}")),
                         // brought in from a sub tool file: the key it is kept under
                         "file": s.kept,
+                        "locked": s.is_locked(),
                     })
                 })
                 .collect();
-            out.push(json!({ "tool": t.name, "group": g.name, "subs": subs }));
+            out.push(json!({ "tool": t.name, "group": g.origin, "name": g.name, "subs": subs }));
         }
     }
     Value::Array(out)
+}
+
+/// The default groups deleted: their tools and names (as they started).
+fn gone_groups_json(e: &Editor) -> Value {
+    let mut out = Vec::new();
+    for d in &default_set().tools {
+        let Some(t) = e.tools().tools.iter().find(|t| t.name == d.name) else { continue };
+        for dg in &d.groups {
+            if !t.groups.iter().any(|g| g.file.is_none() && g.origin == dg.name) {
+                out.push(json!({ "tool": t.name, "group": dg.name }));
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+/// Takes the default groups kept as deleted out of their tools (never a tool's last group).
+fn apply_gone_groups(e: &mut Editor, v: &Value) {
+    for entry in v.as_array().into_iter().flatten() {
+        let (Some(tool), Some(group)) = (
+            entry.get("tool").and_then(Value::as_str).map(renamed),
+            entry.get("group").and_then(Value::as_str).map(renamed),
+        ) else {
+            continue;
+        };
+        e.with_tools_quiet(|set| {
+            let Some(t) = set.tools.iter_mut().find(|t| t.name == tool) else { return };
+            if t.groups.len() > 1
+                && let Some(i) = t.groups.iter().position(|g| g.file.is_none() && g.origin == group)
+            {
+                t.groups.remove(i);
+                t.selected = t.selected.min(t.groups.len() - 1);
+            }
+        });
+    }
+}
+
+/// Every locked sub tool's settings and its locked ones swapped (twice: back as they were): the
+/// settings are kept as the lock has them, since chosen again they go back to those.
+fn swap_locked(e: &mut Editor) {
+    e.with_tools_quiet(|set| {
+        for s in set.tools.iter_mut().flat_map(|t| t.groups.iter_mut()).flat_map(|g| g.sub_tools.iter_mut()) {
+            if let Some(l) = s.locked.as_mut() {
+                std::mem::swap(&mut s.settings, &mut l.settings);
+                std::mem::swap(&mut s.op, &mut l.op);
+            }
+        }
+    });
 }
 
 /// The groups brought in from tool group or brush files: their tool, name, file and their sub
@@ -346,7 +399,9 @@ fn added_json(e: &Editor) -> Value {
             let subs: Vec<Value> = g
                 .sub_tools
                 .iter()
-                .map(|s| json!({ "name": s.name, "icon": s.icon_colour.map(|c| format!("#{c:06X}")) }))
+                .map(|s| {
+                    json!({ "name": s.name, "icon": s.icon_colour.map(|c| format!("#{c:06X}")), "locked": s.is_locked() })
+                })
                 .collect();
             out.push(json!({ "tool": t.name, "group": g.name, "file": key, "subs": subs }));
         }
@@ -397,6 +452,7 @@ fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
                     .and_then(Value::as_str)
                     .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
                     .map(|c| c & 0xFF_FFFF);
+                sub.set_locked(names.get(k).and_then(|v| v.get("locked")).and_then(Value::as_bool) == Some(true));
                 sub
             })
             .collect();
@@ -407,6 +463,7 @@ fn apply_added(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
             if let Some(t) = set.tools.get_mut(ti) {
                 t.groups.push(craftstudiopaint_engine::tools::ToolGroup {
                     name: group.chars().take(64).collect(),
+                    origin: String::new(),
                     sub_tools: subs,
                     selected: 0,
                     file: Some(key.to_owned()),
@@ -462,20 +519,30 @@ fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>
                 .and_then(Value::as_str)
                 .and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())
                 .map(|c| c & 0xFF_FFFF);
+            // locked at its settings once they are all back (`apply_tools`)
+            sub.set_locked(sv.get("locked").and_then(Value::as_bool) == Some(true));
             subs.push(sub);
         }
-        if subs.is_empty() {
-            continue;
-        }
+        // its name now (a renamed group; none kept: as it started)
+        let name: Option<String> = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|n| n.trim().chars().filter(|c| !c.is_control()).take(64).collect::<String>())
+            .filter(|n| !n.is_empty());
         e.with_tools_quiet(|set| {
             if let Some(g) = set
                 .tools
                 .iter_mut()
                 .find(|t| t.name == tool)
-                .and_then(|t| t.groups.iter_mut().find(|g| g.name == group))
+                .and_then(|t| t.groups.iter_mut().find(|g| g.origin == group))
             {
-                g.selected = g.selected.min(subs.len() - 1);
-                g.sub_tools = subs;
+                if !subs.is_empty() {
+                    g.selected = g.selected.min(subs.len() - 1);
+                    g.sub_tools = subs;
+                }
+                if let Some(n) = name {
+                    g.name = n;
+                }
             }
         });
     }
@@ -485,6 +552,7 @@ fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>
 /// values (the panel's own, so they go back through it), its checkboxes, its size and opacity.
 /// The tools' choices are put back as they were.
 fn tools_json(e: &mut Editor) -> Value {
+    swap_locked(e);
     let set = e.tools();
     let current = set.current();
     let chosen: Vec<(usize, Vec<usize>)> =
@@ -559,13 +627,23 @@ fn tools_json(e: &mut Editor) -> Value {
         }
         set.select_tool(current);
     });
-    json!({ "selected": selected, "changed": changed, "groups": groups_json(e), "added": added_json(e) })
+    swap_locked(e);
+    json!({
+        "selected": selected,
+        "changed": changed,
+        "groups": groups_json(e),
+        "added": added_json(e),
+        "goneGroups": gone_groups_json(e),
+    })
 }
 
 /// Puts the kept sub tools' settings and the tools' choices back.
 fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>) {
     if let Some(g) = v.get("groups") {
         apply_groups(e, g, files);
+    }
+    if let Some(g) = v.get("goneGroups") {
+        apply_gone_groups(e, g);
     }
     if let Some(a) = v.get("added") {
         apply_added(e, a, files);
@@ -685,6 +763,14 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
             set.select_tool(ti);
         });
     }
+    // the locked sub tools locked at their settings as kept
+    e.with_tools_quiet(|set| {
+        for s in set.tools.iter_mut().flat_map(|t| t.groups.iter_mut()).flat_map(|g| g.sub_tools.iter_mut()) {
+            if s.is_locked() {
+                s.set_locked(true);
+            }
+        }
+    });
     e.mark_changed();
 }
 
@@ -742,6 +828,10 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         json!(ui.line_tone_presets.iter().map(crate::ui::linetone::preset_json).collect::<Vec<_>>()),
     );
     m.insert("workspace".into(), workspace_json(&ui.work));
+    if !ui.tool_materials.is_empty() {
+        let list: Vec<Value> = ui.tool_materials.iter().map(|t| json!({ "name": t.name, "key": t.key })).collect();
+        m.insert("toolMaterials".into(), Value::Array(list));
+    }
     m.insert("tools".into(), tools_json(&mut st.editor));
     m.insert("colourSets".into(), colours_json(st.editor.colours()));
     Value::Object(m)
@@ -997,6 +1087,21 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     if let Some(t) = v.get("tools") {
         apply_tools(e, t, &st.sub_tool_files);
     }
+    // the tool materials whose files are still there
+    ui.tool_materials = v
+        .get("toolMaterials")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let name: String = t.get("name")?.as_str()?.chars().filter(|c| !c.is_control()).take(64).collect();
+            let key = t.get("key")?.as_str()?;
+            st.sub_tool_files
+                .contains_key(key)
+                .then(|| crate::ui::tool_materials::ToolMaterial { name, key: key.to_owned() })
+        })
+        .take(crate::ui::tool_materials::MOST)
+        .collect();
     ui.follow_tool(e, &mut st.touches);
     // the tool put back is the one the app starts with (the next frame notes it)
     if !ui.tool_chosen {
@@ -1325,6 +1430,84 @@ mod tests {
             assert_eq!(inky2.settings.size_px(), 40.0);
             assert_eq!(inky2.initial.size_px(), 33.0);
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn renamed_and_deleted_groups_locks_and_tool_materials_are_kept_between_launches() {
+        use crate::ui::Action;
+        let dir = temp("groups");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        // the decoration tool: its second group renamed, its third deleted
+        let (second, third) = s.with_editor(|e| {
+            assert!(e.select_tool_named("Decoration"));
+            let names: Vec<String> = e.tools().tool().unwrap().groups.iter().map(|g| g.name.clone()).collect();
+            assert!(e.tools_mut().select_group(1) && e.tools_mut().rename_group("Leafy"));
+            assert!(e.tools_mut().select_group(2) && e.tools_mut().delete_group());
+            (names[1].clone(), names[2].clone())
+        });
+        // the pencil's first sub tool locked, then changed while in hand
+        let size = s.with_editor(|e| {
+            assert!(e.select_tool_named("Sketch"));
+            assert!(e.tools_mut().select_sub_tool(1) || e.tools().group().unwrap().selected == 1);
+            assert!(e.tools_mut().select_sub_tool(0));
+            let size = e.settings().size_px();
+            assert!(e.tools_mut().lock_sub_tools(&[0], true));
+            e.set_brush_size(size * 2.0);
+            size
+        });
+        // registered as a material, then added back
+        s.with_ui(|ui, e, t| ui.act(e, t, Action::RegisterToolMaterial));
+        s.with_ui(|ui, e, _| {
+            assert_eq!(ui.dialog.as_ref().map(|d| d.title()), Some("Material property"));
+            ui.set_field_text(e, "My pencil".to_owned());
+            ui.field_done(e, true);
+        });
+        s.with_ui(|ui, e, t| ui.act(e, t, Action::DialogOk));
+        s.with_ui(|ui, _, _| {
+            assert!(ui.dialog.is_none());
+            assert_eq!(ui.tool_materials.len(), 1);
+            assert_eq!(ui.tool_materials[0].name, "My pencil");
+        });
+        // Add tool: the list, nothing chosen (Add greyed: OK keeps it open), the material chosen
+        s.with_ui(|ui, e, t| {
+            ui.act(e, t, Action::AddTool);
+            ui.act(e, t, Action::DialogOk);
+            assert!(matches!(&ui.dialog, Some(crate::ui::dialog::Dialog::AddTool(a)) if a.names == ["My pencil"]));
+            ui.act(e, t, Action::ToolMaterial(0));
+            ui.act(e, t, Action::DialogOk);
+        });
+        let n = s.with_editor(|e| {
+            let g = e.tools().group().unwrap();
+            // at the end of the group in hand, chosen, as it was registered (locked settings: the
+            // changes made after the lock went in with it)
+            assert_eq!(e.tools().sub_tool().name, "My pencil");
+            assert_eq!(g.selected, g.sub_tools.len() - 1);
+            assert!((e.settings().size_px() / (size * 2.0) - 1.0).abs() < 0.01);
+            g.sub_tools.len()
+        });
+        s.keep_settings();
+        let again = Session::new();
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        again.with_editor(|e| {
+            assert!(e.select_tool_named("Decoration") || e.tools().tool().unwrap().name == "Decoration");
+            let t = e.tools().tool().unwrap();
+            let names: Vec<&str> = t.groups.iter().map(|g| g.name.as_str()).collect();
+            assert!(names.contains(&"Leafy") && !names.contains(&second.as_str()), "{names:?}");
+            assert!(!t.groups.iter().any(|g| g.origin == third), "{names:?}");
+            assert_eq!(t.groups.iter().find(|g| g.name == "Leafy").unwrap().origin, second);
+            assert!(e.select_tool_named("Sketch"));
+            let g = e.tools().group().unwrap();
+            assert_eq!(g.sub_tools.len(), n);
+            // locked, at its locked settings (chosen again, the changes went)
+            let first = &g.sub_tools[0];
+            assert!(first.is_locked());
+            assert!((first.settings.size_px() / size - 1.0).abs() < 0.01);
+            assert_eq!(g.sub_tools.last().unwrap().name, "My pencil");
+        });
+        again.with_ui(|ui, _, _| assert_eq!(ui.tool_materials.len(), 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

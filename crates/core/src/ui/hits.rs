@@ -363,6 +363,16 @@ pub enum Action {
     ExportSubTool,
     /// Export tool group: asks whether as one group file or as files of their own (measured).
     ExportToolGroup,
+    /// The tool group palette's menu: the group in hand renamed (its dialog) or deleted (asked
+    /// first); the ticked sub tools locked, or unlocked when they all are.
+    RenameGroup,
+    AskDeleteGroup,
+    LockSubTools,
+    /// Register tool as material (the material's dialog) and Add tool (the tool materials' list);
+    /// a tool material of that list chosen.
+    RegisterToolMaterial,
+    AddTool,
+    ToolMaterial(u8),
     /// Layer › Convert Layer...: its dialog.
     ConvertLayer,
     /// Layer › Layer Settings › Change Layer Name...: its dialog.

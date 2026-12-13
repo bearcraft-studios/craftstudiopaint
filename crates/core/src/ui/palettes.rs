@@ -801,6 +801,8 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         R::new(view.x, view.y + 2.0 / 3.0, view.w, (view.h - 2.0 / 3.0).max(0.0))
     };
     let mut gradients: Vec<Option<Vec<u32>>> = Vec::new();
+    // the locked sub tools' rows (a padlock by the name, the official guide)
+    let mut locks: Vec<bool> = Vec::new();
     let names: Vec<(String, Option<u64>, Icon)> = match mode {
         ToolMode::Draw => {
             let set = e.tools();
@@ -814,6 +816,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                             Some(OpSettings::Gradient(gt)) => Some(gradient_colours(gt, e, true)),
                             _ => None,
                         });
+                        locks.push(sub.is_locked());
                         // a tool that lays no strokes shows its icon, not a stroke (the selection
                         // pens their stroke, as measured)
                         let pen = matches!(&sub.op, Some(OpSettings::Select(st)) if st.shape == SelectShape::Pen);
@@ -956,6 +959,9 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 out.rect_a(chip, with_alpha(TABLET_SUB_CHIP, 0.5), 0.0);
             }
             out.text(R::new(tx, chip.y, tw, chip.h), name.clone(), name_size, th.text, Align::Left);
+            if locks.get(i) == Some(&true) {
+                lock_mark(out, chip.x, chip.y + chip.h / 2.0, th);
+            }
         } else {
             // measured (`d115_dark_full`, both themes): on the chosen row the name's box in the
             // selected rows' colour, rounded, 24 px tall from 27 px under the row's top, ending 3 px
@@ -971,6 +977,9 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
                 th.text,
                 Align::Left,
             );
+            if locks.get(i) == Some(&true) {
+                lock_mark(out, label.x, label.y + 8.0, th);
+            }
         }
         out.hit(row, hit);
         if checks {
@@ -994,6 +1003,17 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         out.text(R::new(ghost.x, ghost.y + 16.0, ghost.w - 8.0, 17.0), name, TEXT, th.text, Align::Right);
     }
     out.unclip();
+}
+
+/// GUESS (not measured): a locked sub tool's padlock, its box's size and the room after it before
+/// the name's box.
+pub(crate) const SUB_LOCK_MARK: (f32, f32) = (12.0, 3.0);
+
+/// A locked sub tool row's padlock, ending before `x` (the name's box), its middle at `y`.
+fn lock_mark(out: &mut Out, x: f32, y: f32, th: &Theme) {
+    let (size, gap) = SUB_LOCK_MARK;
+    let b = R::new(x - gap - size, y - size / 2.0, size, size);
+    out.icon(b, Icon::LockMark, size / (super::draw::GLYPH_SCALE * LOCK_MARK_INK), th.icon);
 }
 
 /// The icon a sub tool's row shows (a tool that lays no strokes), else `tool`'s.

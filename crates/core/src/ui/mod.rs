@@ -24,6 +24,7 @@ mod prefs;
 pub mod simple;
 pub mod theme;
 mod tips;
+pub(crate) mod tool_materials;
 
 use std::collections::HashMap;
 
@@ -443,6 +444,10 @@ pub struct Ui {
     /// with, and the rows. Another sub tool in hand, or a press on a row, leaves only its own ticked
     /// (measured: a press on the chosen row took the second row's tick off).
     pub(crate) sub_ticks: ([usize; 3], Vec<usize>),
+    /// The sub tools registered as tool materials (kept between launches), and the work on them
+    /// the session does after the interface's turn (it holds their files).
+    pub(crate) tool_materials: Vec<tool_materials::ToolMaterial>,
+    pub(crate) material_jobs: Vec<tool_materials::MaterialJob>,
     /// The comic tool's group in hand (`editor::comic::COMIC_GROUPS`).
     pub(crate) comic_group: u8,
     /// The sub colour is the one drawn with (its icon chosen).
@@ -659,6 +664,8 @@ impl Ui {
             start_tool: None,
             tool_chosen: false,
             sub_ticks: ([0; 3], Vec::new()),
+            tool_materials: Vec::new(),
+            material_jobs: Vec::new(),
             comic_group: 0,
             sub_active: false,
             hue: 0.0,
@@ -3552,6 +3559,46 @@ impl Ui {
                     self.dialog = Some(Dialog::ExportTools { as_group: false });
                 }
             }
+            Action::RenameGroup => {
+                // opens holding the group's name, all of it selected (ours, as Change Layer Name)
+                if let Some(g) = e.tools().group() {
+                    self.dialog = Some(Dialog::GroupName(g.name.clone()));
+                    self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                    self.field_selected.clone_from(&self.field);
+                }
+            }
+            Action::AskDeleteGroup => {
+                if e.tools().can_delete_group()
+                    && let Some(g) = e.tools().group()
+                {
+                    self.dialog = Some(Dialog::DeleteGroupAsk(g.name.clone()));
+                }
+            }
+            Action::LockSubTools => {
+                // the ticked rows locked together, or unlocked when they all are (as the line's tick)
+                let ticked = self.ticked_sub_tools(e);
+                let on = !self.all_ticked_locked(e);
+                e.tools_mut().lock_sub_tools(&ticked, on);
+            }
+            Action::RegisterToolMaterial => {
+                if e.tools().op().is_none() {
+                    let name = e.tools().sub_tool().name.clone();
+                    self.dialog = Some(Dialog::RegisterMaterial(tool_materials::RegisterMaterial { name }));
+                    self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                    self.field_selected.clone_from(&self.field);
+                }
+            }
+            Action::AddTool => {
+                let names = self.tool_materials.iter().map(|m| m.name.clone()).collect();
+                self.dialog = Some(Dialog::AddTool(tool_materials::AddTool { names, chosen: None }));
+            }
+            Action::ToolMaterial(i) => {
+                if let Some(Dialog::AddTool(a)) = self.dialog.as_mut()
+                    && usize::from(i) < a.names.len()
+                {
+                    a.chosen = Some(usize::from(i));
+                }
+            }
             Action::ExportSubTool => {
                 if e.tools().op().is_none() {
                     let name = format!("{}.{}", e.tools().sub_tool().name, crate::sut::EXTENSION);
@@ -3963,6 +4010,21 @@ impl Ui {
                     e.tools_mut().set_properties(&t.name, t.colour);
                 }
             }
+            Dialog::GroupName(name) => {
+                e.tools_mut().rename_group(&name);
+            }
+            Dialog::DeleteGroupAsk(_) => {
+                e.tools_mut().delete_group();
+                self.sub_ticks.1.clear();
+            }
+            Dialog::RegisterMaterial(m) => {
+                self.material_jobs.push(tool_materials::MaterialJob::Register { name: m.name });
+            }
+            Dialog::AddTool(a) => match a.chosen.filter(|i| *i < a.names.len()) {
+                Some(index) => self.material_jobs.push(tool_materials::MaterialJob::Add { index }),
+                // nothing chosen: the dialog stays
+                None => self.dialog = Some(Dialog::AddTool(a)),
+            },
             Dialog::Confirm { delete: true, several, .. } => {
                 if several.len() > 1 {
                     e.tools_mut().delete_sub_tools(&several);
@@ -4500,6 +4562,12 @@ impl Ui {
         ticked.sort_unstable();
         ticked.dedup();
         ticked
+    }
+
+    /// Whether the ticked sub tools (the one in hand at least) are all locked: Lock's tick.
+    pub(crate) fn all_ticked_locked(&self, e: &Editor) -> bool {
+        let Some(g) = e.tools().group() else { return false };
+        self.ticked_sub_tools(e).iter().all(|i| g.sub_tools.get(*i).is_some_and(|s| s.is_locked()))
     }
 
     /// The ticked sub tools can be deleted: some of the group's are left (one delete keeps a

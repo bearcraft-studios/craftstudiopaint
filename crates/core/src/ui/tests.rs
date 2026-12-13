@@ -10393,13 +10393,19 @@ fn the_tool_group_palettes_menu_has_the_measured_lines_and_view_submenu() {
         ("Show Tool Settings palette", Action::ShowPalette(Palette::ToolSettings)),
         ("Show Brush Size palette", Action::ShowPalette(Palette::BrushSize)),
         ("Hide Tool Group palette", Action::HidePalette(Palette::ToolGroup)),
+        ("Rename tool group...", Action::RenameGroup),
+        ("Lock", Action::LockSubTools),
+        ("Register tool as material...", Action::RegisterToolMaterial),
+        ("Add tool...", Action::AddTool),
     ] {
         let it = line(label);
         assert!(it.enabled && it.action == Some(action), "{label}");
     }
-    for greyed in ["Rename tool group...", "Lock", "Modifier Key Settings...", "Add tool..."] {
-        assert!(!line(greyed).enabled, "{greyed}");
-    }
+    let delete = line("Delete tool group...");
+    assert_eq!(delete.action, Some(Action::AskDeleteGroup));
+    assert_eq!(delete.enabled, r.e.tools().can_delete_group());
+    assert!(!line("Lock").checked, "nothing locked yet");
+    assert!(!line("Modifier Key Settings...").enabled, "not built: greyed");
     // the desktop's carry their key letters
     let mut d = Rig::new(LayoutKind::Desktop);
     d.ui.show_palette(&mut d.e, Palette::ToolGroup);
@@ -10415,6 +10421,100 @@ fn the_tool_group_palettes_menu_has_the_measured_lines_and_view_submenu() {
         assert!(desk.iter().any(|l| l == keyed), "{keyed}: {desk:?}");
     }
     assert_eq!(desk.len(), tablet.len());
+}
+
+#[test]
+fn the_tool_group_is_renamed_and_deleted_from_its_menu() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+    assert!(r.e.select_tool_named("Brush"));
+    r.ui.follow_tool(&r.e, &mut r.t);
+    assert!(r.e.tools_mut().select_group(1));
+    let names = |r: &Rig| r.e.tools().tool().unwrap().groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>();
+    let before = names(&r);
+    // Rename tool group...: a dialog holding the group's name (all of it selected), Cancel keeps it
+    let line = |r: &Rig, label: &str| {
+        super::build::menu_items(&r.ui, &r.e, GROUP_MENU).into_iter().find(|i| i.label == label).expect(label)
+    };
+    assert!(line(&r, "Rename tool group...").enabled);
+    r.ui.act(&mut r.e, &mut r.t, Action::RenameGroup);
+    let d = r.ui.dialog.as_ref().expect("its dialog");
+    assert_eq!(d.title(), "Rename tool group");
+    let was = before[1].clone();
+    assert_eq!(r.ui.field.as_ref().map(|(id, t)| (*id, t.clone())), Some((FieldId::DialogName, was.clone())));
+    let f = r.frame().field.expect("its field");
+    assert_eq!((f.select_from, f.select_to), (0, was.chars().count() as u32));
+    assert!(r.find(Hit::Act(Action::DialogOk)).is_some() && r.find(Hit::Act(Action::DialogCancel)).is_some());
+    r.ui.set_field_text(&mut r.e, "Inking".to_owned());
+    r.ui.field_done(&mut r.e, true);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    assert_eq!(names(&r), before);
+    // OK renames it: its button shows the new name
+    r.ui.act(&mut r.e, &mut r.t, Action::RenameGroup);
+    r.ui.set_field_text(&mut r.e, "Inking".to_owned());
+    r.ui.field_done(&mut r.e, true);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(r.ui.dialog.is_none());
+    assert_eq!(r.e.tools().group().unwrap().name, "Inking");
+    assert!(r.frame().shapes.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "Inking")));
+    // Delete tool group...: asked first; Cancel keeps it, OK deletes it and chooses the one before
+    assert!(line(&r, "Delete tool group...").enabled);
+    r.ui.act(&mut r.e, &mut r.t, Action::AskDeleteGroup);
+    assert!(matches!(&r.ui.dialog, Some(Dialog::DeleteGroupAsk(n)) if n == "Inking"));
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogCancel);
+    assert_eq!(names(&r).len(), before.len());
+    r.ui.act(&mut r.e, &mut r.t, Action::AskDeleteGroup);
+    r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
+    assert!(r.ui.dialog.is_none());
+    let after = names(&r);
+    assert_eq!(after.len(), before.len() - 1);
+    assert!(!after.iter().any(|n| n == "Inking"));
+    assert_eq!(r.e.tools().tool().unwrap().selected, 0);
+    // a tool's last group: greyed, and asking does nothing
+    while r.e.tools().can_delete_group() {
+        assert!(r.e.tools_mut().delete_group());
+    }
+    assert!(!line(&r, "Delete tool group...").enabled);
+    r.ui.act(&mut r.e, &mut r.t, Action::AskDeleteGroup);
+    assert!(r.ui.dialog.is_none());
+}
+
+#[test]
+fn lock_locks_the_ticked_sub_tools_and_their_rows_show_a_padlock() {
+    let mut r = Rig::new(LayoutKind::Desktop);
+    r.ui.show_palette(&mut r.e, Palette::ToolGroup);
+    let lock = |r: &Rig| {
+        super::build::menu_items(&r.ui, &r.e, GROUP_MENU).into_iter().find(|i| i.label == "Lock").expect("Lock")
+    };
+    let padlocks = |r: &mut Rig| {
+        r.frame().shapes.iter().filter(|s| matches!(s, Shape::Glyph { icon: Icon::LockMark, .. })).count()
+    };
+    let none = padlocks(&mut r);
+    let hand = r.e.tools().group().unwrap().selected;
+    let size = r.e.settings().size_px();
+    r.ui.act(&mut r.e, &mut r.t, Action::LockSubTools);
+    assert!(r.e.tools().sub_tool().is_locked());
+    assert!(lock(&r).checked, "ticked while the sub tool in hand is locked");
+    assert_eq!(padlocks(&mut r), none + 1);
+    // changed, another sub tool chosen and this one again: back as it was locked
+    r.e.set_brush_size(size * 2.0);
+    let other = (hand + 1) % r.e.tools().group().unwrap().sub_tools.len();
+    r.click(Hit::SubTool(other as u8));
+    r.click(Hit::SubTool(hand as u8));
+    assert!((r.e.settings().size_px() / size - 1.0).abs() < 0.01);
+    // with several rows ticked, all of them; again: all unlocked
+    r.ui.act(&mut r.e, &mut r.t, Action::SubToolChecks);
+    r.click(Hit::SubToolCheck(other as u8));
+    assert!(!lock(&r).checked, "not all the ticked ones are locked");
+    r.ui.act(&mut r.e, &mut r.t, Action::LockSubTools);
+    let g = r.e.tools().group().unwrap();
+    assert!(g.sub_tools[hand].is_locked() && g.sub_tools[other].is_locked());
+    assert!(lock(&r).checked);
+    assert_eq!(padlocks(&mut r), none + 2);
+    r.ui.act(&mut r.e, &mut r.t, Action::LockSubTools);
+    let g = r.e.tools().group().unwrap();
+    assert!(!g.sub_tools[hand].is_locked() && !g.sub_tools[other].is_locked());
+    assert_eq!(padlocks(&mut r), none);
 }
 
 #[test]
