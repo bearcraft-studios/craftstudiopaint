@@ -2474,14 +2474,30 @@ const VALUE_SCROLL_FROM: f32 = 228.0 / 1.5;
 /// on the rim's column, their edges 1.2 px past the box; our digits end about half a pixel inside their
 /// text, so the text ends 2 px past the box).
 const NUMBER_PAST_BOX: f32 = 2.0 / 1.5;
-/// The angle box's wave (measured, fitted to within a pixel): across the box (`u`, 0 to 1, its rim
-/// included) the dark part stands `0.5 + 0.555 cos(2π (u - peak) / period)` of the inside's height,
-/// held within 0 to 1.
+/// The angle box's wave (measured at 150 %, fitted to a fifth of a pixel): across the box (`u`, 0 to
+/// 1, its rim included) the dark part stands `0.5 + 0.555 cos(2π (u - peak) / period)` of the
+/// inside's height, held within 0 to 1, between its outer crossings of half height (10.5 and 94.5 px
+/// in); past them it runs straight to the corners, full 1.5 px in and empty 103.5 px in (the wave
+/// spans the inside's 102 px, half a pixel right of the box's middle: measured columns 17.0 and 16.1
+/// px tall at the left end, 0.9 at the right).
 const WAVE_PEAK: f32 = 0.7067;
 const WAVE_PERIOD: f32 = 0.8077;
+const WAVE_SPAN: f32 = 102.0 / 104.0;
 
 fn angle_wave(u: f32) -> f32 {
-    (0.5 + 0.555 * (std::f32::consts::TAU * (u - WAVE_PEAK) / WAVE_PERIOD).cos()).clamp(0.0, 1.0)
+    let wave = |u: f32| 0.5 + 0.555 * (std::f32::consts::TAU * (u - WAVE_PEAK) / WAVE_PERIOD).cos();
+    // the middle crossing (rising), the outer two half a period either side, the ends at the corners
+    let mid = WAVE_PEAK - WAVE_PERIOD / 4.0;
+    let (first, last) = (mid - WAVE_PERIOD / 2.0, mid + WAVE_PERIOD / 2.0);
+    let (start, end) = (mid - WAVE_SPAN / 2.0, mid + WAVE_SPAN / 2.0);
+    let v = if u >= last {
+        0.5 * (end - u) / (end - last)
+    } else if u <= first {
+        1.0 - 0.5 * (u - start) / (first - start)
+    } else {
+        wave(u)
+    };
+    v.clamp(0.0, 1.0)
 }
 
 /// A value's box in the canvas window's bottom bar (`bar`), the touch sizes' (measured at 150 %): a

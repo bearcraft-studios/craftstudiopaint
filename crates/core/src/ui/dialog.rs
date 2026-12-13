@@ -2009,50 +2009,6 @@ impl Dialog {
         };
         let label = |out: &mut Out, r: R, text: &str| out.text(r, text, TEXT, th.text, Align::Right);
         match self {
-            Dialog::NewCanvas(n) => {
-                let (buttons, form) = body.split_right(96.0);
-                button(out, R::new(buttons.x + 8.0, buttons.y, 88.0, 26.0), "OK", Action::DialogOk, true);
-                button(
-                    out,
-                    R::new(buttons.x + 8.0, buttons.y + 32.0, 88.0, 26.0),
-                    "Cancel",
-                    Action::DialogCancel,
-                    false,
-                );
-                let lx = form.x;
-                let row = |i: f32| form.y + i * 30.0;
-                label(out, R::new(lx, row(0.0), 96.0, 24.0), "File name:");
-                value_box(out, R::new(lx + 104.0, row(0.0), form.w - 110.0, 24.0), n.name.clone(), FieldId::DialogName);
-                label(out, R::new(lx, row(1.0), 96.0, 24.0), "Unit:");
-                out.text(R::new(lx + 104.0, row(1.0), 60.0, 24.0), "px", TEXT, th.text, Align::Left);
-                // the canvas group
-                out.text(R::new(lx, row(2.0) + 4.0, 60.0, 20.0), "Canvas", TEXT, th.text, Align::Left);
-                out.hline(lx + 54.0, form.right() - 4.0, row(2.0) + 14.0, th.separator);
-                label(out, R::new(lx, row(3.0), 96.0, 24.0), "Width:");
-                value_box(out, R::new(lx + 104.0, row(3.0), 84.0, 24.0), n.width.to_string(), FieldId::DialogWidth);
-                let size_name = SIZES.get(n.size).map_or("Custom", |s| s.0).to_owned();
-                dropdown(out, R::new(lx + 196.0, row(3.0), 100.0, 24.0), size_name, ChoiceId::DialogSize);
-                label(out, R::new(lx, row(4.0), 96.0, 24.0), "Height:");
-                value_box(out, R::new(lx + 104.0, row(4.0), 84.0, 24.0), n.height.to_string(), FieldId::DialogHeight);
-                let swap = R::new(lx + 196.0, row(4.0), 24.0, 24.0);
-                out.round(swap, th.field, 2.0);
-                out.icon(swap, super::icons::Icon::Swap, 16.0, th.icon);
-                out.hit(swap, Hit::Act(Action::DialogSwap));
-                label(out, R::new(lx, row(5.0), 96.0, 24.0), "Resolution:");
-                value_box(out, R::new(lx + 104.0, row(5.0), 84.0, 24.0), n.dpi.to_string(), FieldId::DialogDpi);
-                dropdown(out, R::new(lx + 196.0, row(5.0), 32.0, 24.0), String::new(), ChoiceId::DialogDpi);
-                checkbox(out, lx + 16.0, row(6.0) + 6.0, n.paper, "Paper color", ToggleId::DialogPaper);
-                let swatch = R::new(lx + 196.0, row(6.0) + 2.0, 100.0, 22.0);
-                out.rect(swatch, th.list);
-                out.rect(swatch.inset(3.0), 0xFFFFFF);
-                // the canvas's shape
-                let p = R::new(lx + 310.0, row(3.0), form.right() - lx - 316.0, row(7.0) - row(3.0));
-                out.rect(p, th.list);
-                let s = (p.w / n.width.max(1) as f32).min(p.h / n.height.max(1) as f32) * 0.92;
-                let shape = p.centred(n.width as f32 * s, n.height as f32 * s);
-                out.rect(shape, if n.paper { 0xFFFFFF } else { th.surround });
-                out.outline(shape, th.separator, 1.0, 0.0);
-            }
             Dialog::Selection(c) => {
                 let (buttons, form) = body.split_right(96.0);
                 button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
@@ -2636,6 +2592,7 @@ impl Dialog {
             | Dialog::LinesTones(_)
             | Dialog::BarSettings(_)
             | Dialog::ColourSets(_)
+            | Dialog::NewCanvas(_)
             | Dialog::Preferences { .. } => {}
             Dialog::About => {
                 let (foot, text) = body.split_bottom(28.0);
@@ -4925,6 +4882,32 @@ mod tests {
         let Dialog::NewCanvas(again) = Dialog::new_canvas("y", Some(&last)) else { panic!("not new") };
         assert_eq!((again.width, again.height, again.dpi, again.paper), (4093, 800, 350, false));
         assert!(again.name.starts_with("Illustration "));
+    }
+
+    #[test]
+    fn the_new_canvas_dialog_draws_its_own_form_on_the_desktop_and_the_tablet() {
+        // the New dialog draws through its own form: the name, size and resolution fields, the size
+        // and resolution lists, the swap, the paper toggle and Cancel
+        let d = Dialog::new_canvas("x", None);
+        for tablet in [false, true] {
+            let mut out = Out::default();
+            let area = R::new(0.0, 0.0, 1400.0, 1000.0);
+            d.draw(&mut out, area, DIALOG_LIFT, ThemeKind::Dark.colours(), None, tablet);
+            let drawn = |want: Hit| out.hits.iter().any(|(_, h)| *h == want);
+            for want in [
+                Hit::Field(FieldId::DialogName),
+                Hit::Field(FieldId::DialogWidth),
+                Hit::Field(FieldId::DialogHeight),
+                Hit::Field(FieldId::DialogDpi),
+                Hit::Choice(ChoiceId::DialogSize),
+                Hit::Choice(ChoiceId::DialogDpi),
+                Hit::Act(Action::DialogSwap),
+                Hit::Toggle(ToggleId::DialogPaper),
+                Hit::Act(Action::DialogCancel),
+            ] {
+                assert!(drawn(want), "{want:?} on the {}", if tablet { "tablet" } else { "desktop" });
+            }
+        }
     }
 
     #[test]

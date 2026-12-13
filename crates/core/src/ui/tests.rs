@@ -12495,6 +12495,33 @@ fn the_bottom_bars_zoom_and_angle_are_boxes_with_a_shape_a_number_and_a_knob_as_
 }
 
 #[test]
+fn the_angle_boxs_wave_runs_straight_to_its_corners_past_its_outer_crossings_as_measured() {
+    // measured at 150 % (the median of three captures, columns clear of numbers and knobs): how tall
+    // the wave's dark part stands in the end columns, of the inside's 17 px; past its outer crossings
+    // of half height the wave falls straight to the box's corners (a cosine gave 14.4, 13.8 and 3.2)
+    let mut r = desktop_at_150();
+    let c = r.e.view_centre();
+    r.e.zoom_to(1.029, c);
+    let shapes = r.frame().shapes;
+    let dark = |x: f32| (1468..=1484).filter(|&y| pixel(&shapes, x, y as f32) == 0x313131).count() as f32;
+    let measured = [
+        (566.0, 17.0),
+        (567.0, 16.1),
+        (660.0, 7.3),
+        (661.0, 6.4),
+        (662.0, 5.6),
+        (663.0, 4.7),
+        (664.0, 3.8),
+        (665.0, 2.8),
+        (666.0, 1.9),
+        (667.0, 0.9),
+    ];
+    for (x, want) in measured {
+        assert!((dark(x) - want).abs() <= 0.75, "the wave's column {x}: {} against {want}", dark(x));
+    }
+}
+
+#[test]
 fn the_bottom_bars_knob_lights_while_the_pointer_is_over_its_box_as_measured() {
     // measured at 150 % at 102.9 % (no press): with the pointer at 470, 505 and 540 on the zoom's box
     // its knob (509-514) a 1 px #888A8F rim round #5E677B, the angle's knob (614-619) as it was; both
