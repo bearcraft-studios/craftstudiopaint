@@ -1277,7 +1277,11 @@ pub mod correct_item {
     pub const WIDTH_AT_LEAST_ONE: u32 = 9427;
     /// Redraw vector line's "Connect line".
     pub const REDRAW_CONNECT: u32 = 9428;
-    pub const LAST: u32 = REDRAW_CONNECT;
+    /// Redraw vector line width's brush size.
+    pub const REDRAW_WIDTH_SIZE: u32 = 9429;
+    /// Pinch vector line's Fix end.
+    pub const PINCH_FIX: u32 = 9430;
+    pub const LAST: u32 = PINCH_FIX;
 }
 
 /// The correct line sub tool `sub`'s rows: the control point tool's processes as radio buttons
@@ -1288,11 +1292,16 @@ pub mod correct_item {
 pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
     use crate::editor::correct::{PINCH_SUB, SIMPLIFY_SUB};
     use correct_item::*;
+    let radio = |id: u32, names: &[&str], selected: u8| {
+        let options = names.iter().map(|s| (*s).to_owned()).collect();
+        PropertyRow::new(id, "", Control::Radio { options, selected: u32::from(selected), off: Vec::new() })
+    };
     if sub == PINCH_SUB {
         let s = e.pinch();
         let (lo, hi) = crate::editor::correct::LINE_FIX_LEVELS;
         let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
         return vec![
+            radio(PINCH_FIX, &crate::editor::correct::FIX_ENDS, s.fix_end),
             PropertyRow::new(
                 PINCH_LEVEL,
                 "Pinch level",
@@ -1305,10 +1314,6 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             PropertyRow::new(PINCH_SYMMETRY, "Snap to symmetry ruler", Control::Toggle { on: s.symmetry }),
         ];
     }
-    let radio = |id: u32, names: &[&str], selected: u8| {
-        let options = names.iter().map(|s| (*s).to_owned()).collect();
-        PropertyRow::new(id, "", Control::Radio { options, selected: u32::from(selected), off: Vec::new() })
-    };
     let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
     if sub == crate::editor::correct::WIDTH_SUB {
         // the operation and each one's amount (greyed unless chosen; Narrow's "At least 1
@@ -1333,6 +1338,11 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
                 .greyed_if(!s.add_points),
             PropertyRow::new(WIDTH_SIZE, "Brush size", log_slider(min, max, 0.1, s.size, "px")),
         ];
+    }
+    if sub == crate::editor::correct::REDRAW_WIDTH_SUB {
+        let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
+        let s = e.redraw_width();
+        return vec![PropertyRow::new(REDRAW_WIDTH_SIZE, "Brush size", log_slider(min, max, 0.1, s.size, "px"))];
     }
     if sub == crate::editor::correct::REDRAW_SUB {
         let s = e.redraw();
@@ -1391,9 +1401,10 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
 fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
     use correct_item::*;
     let level = value.round().clamp(0.0, 255.0) as u8;
-    if (PINCH_LEVEL..=PINCH_SYMMETRY).contains(&id) {
+    if (PINCH_LEVEL..=PINCH_SYMMETRY).contains(&id) || id == PINCH_FIX {
         let mut p = e.pinch();
         match id {
+            PINCH_FIX => p.fix_end = level,
             PINCH_LEVEL => p.level = level,
             PINCH_PRESSURE => p.pressure = value >= 0.5,
             PINCH_AREA => p.area = value,
@@ -1420,6 +1431,10 @@ fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
             _ => s.size = value,
         }
         e.set_line_width(s);
+        return true;
+    }
+    if id == REDRAW_WIDTH_SIZE {
+        e.set_redraw_width(crate::editor::correct::RedrawWidth { size: value });
         return true;
     }
     if (REDRAW_FIX..=REDRAW_SIMPLIFY).contains(&id) || id == REDRAW_CONNECT {

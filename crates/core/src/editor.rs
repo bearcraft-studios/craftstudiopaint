@@ -260,6 +260,8 @@ pub struct Editor {
     width_drag: Option<correct::WidthDrag>,
     redraw: correct::Redraw,
     redraw_drag: Option<correct::RedrawDrag>,
+    redraw_width: correct::RedrawWidth,
+    width_redraw_drag: Option<correct::WidthRedrawDrag>,
     /// The document worked out for showing.
     composite: Composite,
     /// A solid picture of the canvas's size (the palette colour's tint over it).
@@ -384,6 +386,8 @@ impl Editor {
             width_drag: None,
             redraw: correct::Redraw::DEFAULT,
             redraw_drag: None,
+            redraw_width: correct::RedrawWidth::DEFAULT,
+            width_redraw_drag: None,
             composite,
             last_edit: None,
             history: History::new(UNDO_STEPS),
@@ -483,6 +487,7 @@ impl Editor {
         std::mem::swap(&mut self.pinch, &mut other.pinch);
         std::mem::swap(&mut self.line_width, &mut other.line_width);
         std::mem::swap(&mut self.redraw, &mut other.redraw);
+        std::mem::swap(&mut self.redraw_width, &mut other.redraw_width);
         std::mem::swap(&mut self.viewport, &mut other.viewport);
         std::mem::swap(&mut self.fit_margin, &mut other.fit_margin);
         std::mem::swap(&mut self.held, &mut other.held);

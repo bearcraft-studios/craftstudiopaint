@@ -464,6 +464,11 @@ impl VectorStroke {
         out
     }
 
+    /// How long its path is, pixels.
+    pub fn length(&self) -> f32 {
+        length(&self.path)
+    }
+
     /// How far along its path (pixels from its start) it passes nearest canvas point (`x`, `y`),
     /// and how far from the point it passes there.
     pub fn along_nearest(&self, x: f32, y: f32) -> Option<(f32, f32)> {
@@ -479,9 +484,20 @@ impl VectorStroke {
     /// The same line pinched (the Pinch vector line tool): the place `from` pixels along its path
     /// pulled by (`dx`, `dy`), the line around it following by w = cos²(π·t ÷ 2R) of its distance
     /// t along the line from there, within `reach` R; on a closed line (its ends together) the
-    /// same share the other way round is added. A path point is put at the pulled place, and with
-    /// `step` every `step` pixels or closer within reach, before the pull.
-    pub fn pinched(&self, from: f32, dx: f32, dy: f32, reach: f32, step: Option<f32>) -> VectorStroke {
+    /// same share the other way round is added. An end that `hold` holds (start, end) stays, and
+    /// when it is within R of the pulled place the pull on its side reaches nought at it: t over that
+    /// distance, plain cos when it is under R ÷ 2 (closed lines hold nothing). A path point is put
+    /// at the pulled place, and with `step` every `step` pixels or closer within reach, before the
+    /// pull.
+    pub fn pinched(
+        &self,
+        from: f32,
+        dx: f32,
+        dy: f32,
+        reach: f32,
+        step: Option<f32>,
+        hold: (bool, bool),
+    ) -> VectorStroke {
         let total = length(&self.path);
         let closed = self.path.len() > 2
             && total > 0.0
@@ -491,9 +507,21 @@ impl VectorStroke {
             let t = t.abs();
             if t < reach { (std::f32::consts::FRAC_PI_2 * t / reach).cos().powi(2) } else { 0.0 }
         };
+        // one side of the pulled place: `t` along it, its end `to_end` away
+        let side = |t: f32, to_end: f32, held: bool| {
+            if !held || closed || to_end >= reach {
+                return share(t);
+            }
+            if t >= to_end {
+                return 0.0;
+            }
+            let c = (std::f32::consts::FRAC_PI_2 * t / to_end).cos();
+            if to_end < 0.5 * reach { c } else { c * c }
+        };
         let weight = |a: f32| {
             let t = (a - from).abs();
-            let w = share(t) + if closed { share(total - t) } else { 0.0 };
+            let near = if a < from { side(t, from, hold.0) } else { side(t, total - from, hold.1) };
+            let w = near + if closed { share(total - t) } else { 0.0 };
             w.min(1.0)
         };
         // how far the stretch from a0 to a1 along the path is from the pulled place
@@ -575,26 +603,33 @@ pub enum WidthChange {
     Fix(f32),
 }
 
-/// The thinnest (canvas pixels) Narrow leaves a line (ours: one pixel, not known). Scale has no
-/// floor of its own (its loops stop at nought).
-pub const WIDTH_FLOOR: f32 = 1.0;
+/// How near (canvas pixels) a place the Adjust line width tool marks on a line must be to an end
+/// of its piece of path for that sample to be used rather than one put in.
+pub const WIDTH_SNAP: f32 = 8.0;
 
 impl WidthChange {
-    /// Width `w` (pixels) changed: w + a, max(w − a, floor), w × f or the width set.
+    /// Width `w` (pixels) changed whole: w + a, max(w − a, 0), w × f or the width set.
     pub fn apply(self, w: f32) -> f32 {
+        self.weighted(w, 1.0, w)
+    }
+
+    /// Width `w` (pixels) changed by share `k` (0 to 1) of the change: w + k a, max(w − k a, 0),
+    /// w (1 + k (f − 1)), or for Fix width k c + (1 − k) `far` (`far`: the width where its
+    /// taper starts). Nothing narrows a line below nought.
+    pub fn weighted(self, w: f32, k: f32, far: f32) -> f32 {
         let v = match self {
-            WidthChange::Thicken(a) => w + a,
-            WidthChange::Narrow(a) => (w - a).max(WIDTH_FLOOR),
-            WidthChange::Scale(f) => w * f,
-            WidthChange::Fix(c) => c,
+            WidthChange::Thicken(a) => w + a * k,
+            WidthChange::Narrow(a) => w - a * k,
+            WidthChange::Scale(f) => w * (1.0 + (f - 1.0) * k),
+            WidthChange::Fix(c) => c * k + far * (1.0 - k),
         };
         if v.is_finite() { v.max(0.0) } else { w }
     }
 }
 
-/// How the Redraw vector line tool holds a line's ends, by the stored codes: both ends (a redraw
-/// starting within 0.01 px of an end refused), the end farther from where the redraw starts, or
-/// neither.
+/// How the Redraw vector line tool holds a line's ends, by the stored codes: both ends (a step
+/// meeting the line within 0.01 px of an end does nothing), the end farther from where the stroke
+/// meets the line, or neither.
 pub const FIX_BOTH_ENDS: u8 = 0;
 pub const FIX_EITHER_END: u8 = 1;
 pub const FREE_BOTH_ENDS: u8 = 2;
@@ -614,164 +649,662 @@ fn lengths(path: &[PathPoint]) -> Vec<f32> {
         .collect()
 }
 
-/// The point of `path` at distance `s` along it.
-fn point_at(path: &[PathPoint], s: f32) -> Option<PathPoint> {
-    let mut along = 0.0f32;
-    for w in path.windows(2) {
-        let [a, b] = w else { continue };
-        let len = a.distance(b);
-        if s <= along + len && len > 0.0 {
-            return Some(a.lerp(b, ((s - along) / len).clamp(0.0, 1.0)));
+impl VectorStroke {
+    /// The same line with its width changed by `change` (the Adjust line width tool) where its
+    /// path lies in the brush's area (`inside` tells canvas points in it); none when it doesn't
+    /// reach the area. A sample's width is the line's size times its width share.
+    /// - `whole` (Process whole line): a line with a sample in the area is changed whole.
+    /// - `taper` none (no points added): a sample in the area, or right after one, is changed.
+    /// - `taper` some range (Add control point and correct): where the path crosses the area's
+    ///   edge (sought every half pixel, then halved ten times) and `range` pixels along the line
+    ///   outward from there, a sample is put, unless one of that piece's ends is within
+    ///   [`WIDTH_SNAP`] pixels (it is used); the samples between the edges are changed whole and
+    ///   those out to the range by a share falling straight along the line from 1 to 0 (a later
+    ///   stretch's share leaves an earlier one's alone).
+    pub fn width_adjusted(
+        &self,
+        inside: &dyn Fn(f32, f32) -> bool,
+        change: WidthChange,
+        taper: Option<f32>,
+        whole: bool,
+    ) -> Option<VectorStroke> {
+        let size = self.settings.size_px();
+        let n = self.path.len();
+        if !(size.is_finite() && size > 0.0) || n == 0 {
+            return None;
         }
-        along += len;
+        let ins: Vec<bool> = self.path.iter().map(|p| inside(p.x, p.y)).collect();
+        let range = taper.filter(|r| r.is_finite()).map(|r| r.max(0.0));
+        let WidthPlan { path, map, shares } = match range {
+            Some(range) if !whole => self.width_plan(inside, &ins, range)?,
+            _ => {
+                if !ins.contains(&true) {
+                    return None;
+                }
+                let shares = (0..n)
+                    .map(|i| {
+                        let hit = whole || ins.get(i) == Some(&true) || (i > 0 && ins.get(i - 1) == Some(&true));
+                        hit.then_some((1.0, 0.0))
+                    })
+                    .collect();
+                WidthPlan { path: self.path.clone(), map: (0..n).collect(), shares }
+            }
+        };
+        let mut out = VectorStroke {
+            pins: self.pins.iter().filter_map(|i| map.get(*i).copied()).collect(),
+            corners: self.corners.iter().filter_map(|i| map.get(*i).copied()).collect(),
+            path,
+            ..self.clone()
+        };
+        for (p, k) in out.path.iter_mut().zip(&shares) {
+            if let Some((k, far)) = k {
+                let w = size * p.scale;
+                p.scale = (change.weighted(w, *k, *far) / size).clamp(0.0, 100.0);
+            }
+        }
+        Some(out)
     }
-    path.last().copied()
+
+    /// The Adjust line width tool's samples put in and each sample's share of the change (see
+    /// [`WidthPlan`]); none when the path never reaches the area. `ins` tells which samples are in
+    /// it.
+    fn width_plan(&self, inside: &dyn Fn(f32, f32) -> bool, ins: &[bool], range: f32) -> Option<WidthPlan> {
+        let path = &self.path;
+        let n = path.len();
+        // where the path crosses the edge: its piece, how far along it, and whether it goes in
+        let mut cross: Vec<(usize, f32, bool)> = Vec::new();
+        for (i, w) in path.windows(2).enumerate() {
+            let [a, b] = w else { continue };
+            let at = |t: f32| {
+                let p = a.lerp(b, t);
+                inside(p.x, p.y)
+            };
+            let steps = ((2.0 * a.distance(b)).round() as usize).clamp(1, 100_000);
+            let mut was = ins.get(i).copied().unwrap_or(false);
+            let mut t0 = 0.0f32;
+            for s in 1..=steps {
+                let t1 = s as f32 / steps as f32;
+                let now = if s == steps { ins.get(i + 1).copied().unwrap_or(false) } else { at(t1) };
+                if now != was {
+                    let (mut lo, mut hi) = (t0, t1);
+                    for _ in 0..10 {
+                        let m = 0.5 * (lo + hi);
+                        if at(m) == was {
+                            lo = m;
+                        } else {
+                            hi = m;
+                        }
+                    }
+                    cross.push((i, 0.5 * (lo + hi), now));
+                    was = now;
+                }
+                t0 = t1;
+            }
+        }
+        let along = lengths(path);
+        let total = along.last().copied().unwrap_or(0.0);
+        let first_in = ins.first().copied().unwrap_or(false);
+        if cross.is_empty() {
+            // the whole line in the area, or none of it
+            return first_in.then(|| WidthPlan {
+                path: path.clone(),
+                map: (0..n).collect(),
+                shares: vec![Some((1.0, 0.0)); n],
+            });
+        }
+        let pos = |i: usize, t: f32| {
+            let (a, b) = (along.get(i).copied().unwrap_or(0.0), along.get(i + 1).copied().unwrap_or(total));
+            a + (b - a) * t
+        };
+        // the stretches in the area (from, to; none: from the line's start, or to its end)
+        let mut stretches: Vec<(Option<f32>, Option<f32>)> = Vec::new();
+        let mut open: Option<Option<f32>> = first_in.then_some(None);
+        for (i, t, going_in) in &cross {
+            let c = pos(*i, *t);
+            match (going_in, open) {
+                (true, _) => open = Some(Some(c)),
+                (false, Some(from)) => {
+                    stretches.push((from, Some(c)));
+                    open = None;
+                }
+                (false, None) => {}
+            }
+        }
+        if let Some(from) = open {
+            stretches.push((from, None));
+        }
+        // each mark (the edges and the tapers' far ends) on its piece: a sample used, or put in
+        let place = |s: f32| -> (usize, f32) {
+            let s = s.clamp(0.0, total);
+            let i = along.iter().rposition(|a| *a <= s).unwrap_or(0).min(n.saturating_sub(2));
+            let (a, b) = (along.get(i).copied().unwrap_or(0.0), along.get(i + 1).copied().unwrap_or(0.0));
+            let len = b - a;
+            let t = if len > 1e-6 { ((s - a) / len).clamp(0.0, 1.0) } else { 0.0 };
+            let (before, after) = (t * len, (1.0 - t) * len);
+            if before.min(after) < WIDTH_SNAP { if after < before { (i + 1, 0.0) } else { (i, 0.0) } } else { (i, t) }
+        };
+        let mut marks: Vec<[Option<(usize, f32)>; 4]> = Vec::new();
+        for (from, to) in &stretches {
+            marks.push([from.map(|c| place(c - range)), from.map(place), to.map(place), to.map(|c| place(c + range))]);
+        }
+        let mut cuts: Vec<(usize, f32)> = marks.iter().flatten().flatten().copied().filter(|m| m.1 > 0.0).collect();
+        cuts.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        cuts.dedup();
+        let mut new_path: Vec<PathPoint> = Vec::with_capacity(n + cuts.len());
+        let mut map: Vec<usize> = Vec::with_capacity(n);
+        let mut cut_at: Vec<((usize, f32), usize)> = Vec::new();
+        let mut next = cuts.iter().peekable();
+        for (i, p) in path.iter().enumerate() {
+            map.push(new_path.len());
+            new_path.push(*p);
+            while let Some(&&(ci, t)) = next.peek() {
+                if ci != i {
+                    break;
+                }
+                if let Some(b) = path.get(i + 1) {
+                    cut_at.push(((ci, t), new_path.len()));
+                    new_path.push(p.lerp(b, t));
+                }
+                next.next();
+            }
+        }
+        let index = |m: (usize, f32)| -> Option<usize> {
+            if m.1 > 0.0 { cut_at.iter().find(|c| c.0 == m).map(|c| c.1) } else { map.get(m.0).copied() }
+        };
+        let new_along = lengths(&new_path);
+        let mut shares: Vec<Option<(f32, f32)>> = vec![None; new_path.len()];
+        let width = |i: usize| new_path.get(i).map_or(0.0, |p| self.settings.size_px() * p.scale);
+        // a taper from `far` (share 0) to `edge` (share 1, not set here)
+        let taper = |far: usize, edge: usize, shares: &mut Vec<Option<(f32, f32)>>| {
+            let (a, b) = (new_along.get(far).copied().unwrap_or(0.0), new_along.get(edge).copied().unwrap_or(0.0));
+            let span = (b - a).abs();
+            let w = width(far);
+            let (lo, hi) = if far <= edge { (far, edge) } else { (edge, far) };
+            for v in lo..=hi {
+                if v == edge {
+                    continue;
+                }
+                let k = if v == far || span <= 1e-6 {
+                    0.0
+                } else {
+                    (new_along.get(v).copied().unwrap_or(0.0) - a).abs() / span
+                };
+                if let Some(s) = shares.get_mut(v)
+                    && s.is_none()
+                {
+                    *s = Some((k, w));
+                }
+            }
+        };
+        for [far_in, edge_in, edge_out, far_out] in &marks {
+            let (e_in, e_out) = (edge_in.and_then(index).unwrap_or(0), edge_out.and_then(index));
+            if let Some(f) = far_in.and_then(index) {
+                taper(f, e_in, &mut shares);
+            }
+            let last = e_out.unwrap_or(new_path.len().saturating_sub(1));
+            for s in shares.iter_mut().take(last + 1).skip(e_in) {
+                if s.is_none() {
+                    *s = Some((1.0, 0.0));
+                }
+            }
+            if let (Some(e), Some(f)) = (e_out, far_out.and_then(index)) {
+                taper(f, e, &mut shares);
+            }
+        }
+        Some(WidthPlan { path: new_path, map, shares })
+    }
 }
 
-impl VectorStroke {
-    /// The same line with its width changed by `change` (the Adjust line width tool) at the path
-    /// samples `touched` marks, blended w = t × changed + (1 − t) × w over `taper` pixels along
-    /// the line either side of the touched samples, t falling straight from 1 to 0 (ours: the
-    /// taper's shape is not known). A sample's width is the line's size times its width share.
-    pub fn width_adjusted(&self, touched: &[bool], change: WidthChange, taper: f32) -> VectorStroke {
-        let size = self.settings.size_px();
-        let mut out = self.clone();
-        let marks: Vec<bool> = (0..self.path.len()).map(|i| touched.get(i).copied().unwrap_or(false)).collect();
-        if !(size.is_finite() && size > 0.0) || !marks.contains(&true) {
-            return out;
-        }
-        let along = lengths(&self.path);
-        // how far along the line each sample is from the nearest touched one, both ways
-        let mut near = vec![f32::INFINITY; along.len()];
-        let mut last: Option<f32> = None;
-        for ((a, m), n) in along.iter().zip(&marks).zip(near.iter_mut()) {
-            if *m {
-                last = Some(*a);
+/// An Adjust line width change worked out: the path with any samples put in, where each old
+/// sample went, and each sample's share of the change with the width its taper starts from (none:
+/// unchanged).
+struct WidthPlan {
+    path: Vec<PathPoint>,
+    map: Vec<usize>,
+    shares: Vec<Option<(f32, f32)>>,
+}
+
+/// How near (canvas pixels, along the line) the Redraw vector line tool counts a place as at an
+/// end, or as where the stroke already was.
+const REDRAW_NEAR: f32 = 0.01;
+
+/// A Redraw vector line drag on one line: the line as it was (`original`), the line being
+/// redrawn, how far along the old line each of its path samples is, and where along the old line
+/// the stroke was at the last step. The stroke works a step at a time: each step takes the pen's
+/// last three points and moves the line's samples; none is added or taken away, and each keeps its
+/// own width, pressure and opacity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Redrawing {
+    original: Arc<VectorStroke>,
+    line: VectorStroke,
+    along: Vec<f32>,
+    total: f32,
+    at: f32,
+    seg: usize,
+}
+
+/// Where a Redraw step's pen is (the three points it lays the line along), where it meets the
+/// old line, and how far the blends reach.
+struct RedrawStep {
+    p0: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    q: Vec2,
+    s: f32,
+    a: f32,
+    total: f32,
+    cap: f32,
+    first: bool,
+    hold_start: bool,
+    hold_end: bool,
+}
+
+impl RedrawStep {
+    /// Where the sample `u` pixels along the old line, now at `v`, goes this step (none: it stays).
+    fn moved(&self, u: f32, v: Vec2) -> Option<Vec2> {
+        let RedrawStep { p0, p1, p2, q, s, a, total, cap, first, hold_start, hold_end } = *self;
+        let shift = |w: f32| v + (p2 - q) * w;
+        let cos = |x: f32| (std::f32::consts::FRAC_PI_2 * x).cos();
+        // between where the stroke was and where it is: on the curve through the pen's points
+        let laid = || {
+            if (hold_start && u <= REDRAW_NEAR) || (hold_end && u >= total - REDRAW_NEAR) {
+                return None;
             }
-            if let Some(l) = last {
-                *n = a - l;
+            let t = (u - a) / (s - a);
+            let r = 1.0 - t;
+            Some(p0 * (r * r) + p1 * (2.0 * t * r) + p2 * (t * t))
+        };
+        // up to two caps on past the stroke: pulled after it, cos² falling off (cos when a held
+        // end is within one cap)
+        let ahead = || {
+            let mut end = s + 2.0 * cap;
+            if end <= u || (hold_end && u >= total - REDRAW_NEAR) {
+                return None;
             }
-        }
-        last = None;
-        for ((a, m), n) in along.iter().zip(&marks).zip(near.iter_mut()).rev() {
-            if *m {
-                last = Some(*a);
+            if hold_end && end > total {
+                end = total;
             }
-            if let Some(l) = last {
-                *n = n.min(l - a);
+            let b = end - s;
+            if b <= 0.0 {
+                return None;
             }
-        }
-        for ((p, m), d) in out.path.iter_mut().zip(&marks).zip(&near) {
-            let t = if *m {
-                1.0
-            } else if taper > 0.0 && *d < taper {
-                1.0 - d / taper
+            let c = cos((u - s) / b);
+            Some(shift(if b <= cap && hold_end { c } else { c * c }))
+        };
+        let behind = || {
+            let from = s - 2.0 * cap;
+            if from >= u || (hold_start && u <= REDRAW_NEAR) {
+                return None;
+            }
+            let start = if from < 0.0 && hold_start { 0.0 } else { from };
+            let b = s - start;
+            if b <= 0.0 {
+                return None;
+            }
+            let c = cos((s - u) / b);
+            Some(shift(if b > cap || !hold_start { c * c } else { c }))
+        };
+        if s > a + REDRAW_NEAR {
+            // on along the line
+            if u >= s {
+                ahead()
+            } else if first {
+                behind()
+            } else if a < u {
+                laid()
             } else {
-                0.0
-            };
-            if t > 0.0 {
-                let w = size * p.scale;
-                p.scale = ((t * change.apply(w) + (1.0 - t) * w) / size).clamp(0.0, 100.0);
+                None
             }
+        } else if a - REDRAW_NEAR <= s {
+            // still: near a free end within a cap, that end's side halfway to the pen
+            if !hold_start && s > REDRAW_NEAR && s < cap && s < total * 0.5 {
+                return if u > s { None } else { Some((p2 + v) * 0.5) };
+            }
+            if !hold_end && s < total - REDRAW_NEAR && s > total * 0.5 && total - s < cap {
+                return if u < s { None } else { Some((p2 + v) * 0.5) };
+            }
+            if u < s - REDRAW_NEAR {
+                behind()
+            } else if u <= s + REDRAW_NEAR {
+                Some(p2)
+            } else {
+                ahead()
+            }
+        } else if u <= s {
+            // back along the line
+            behind()
+        } else if first {
+            ahead()
+        } else if a <= u {
+            None
+        } else {
+            laid()
         }
-        out
     }
+}
 
-    /// The same line redrawn along `stroke` (canvas points; the Redraw vector line tool): the
-    /// stretch between where the stroke's start and end pass nearest the line (ours: not known)
-    /// replaced by the stroke, which takes the old stretch's width and pressure at the same share
-    /// of its length (ours). At each end that joins the old line the stroke is blended into it
-    /// over min(half its length, `cap`) pixels: new = A + (B − A) × w, A the stroke, B the old
-    /// stretch, w = cos(π/2 · u) across the blend, squared when it has its full `cap` length.
-    /// `fix` holds the ends ([`FIX_BOTH_ENDS`], [`FIX_EITHER_END`] or [`FREE_BOTH_ENDS`]); a
-    /// stroke running past a free end replaces the line to there and ends it where it ends. None
-    /// when refused (both ends held and the stroke starts within 0.01 px of one) or nothing to do.
-    pub fn redrawn(&self, stroke: &[Vec2], fix: u8, cap: f32) -> Option<VectorStroke> {
-        self.redrawn_span(stroke, fix, cap).map(|r| r.0)
+/// The segment (path samples `i` and `i + 1`) of `path` among `from..to` nearest point `p`, how
+/// far along it (0..1) and how far from `p`; the first found on a tie.
+fn nearest_segment(path: &[PathPoint], p: Vec2, from: usize, to: usize) -> Option<(usize, f32, f32)> {
+    let mut best: Option<(usize, f32, f32)> = None;
+    for i in from..to {
+        let (Some(a), Some(b)) = (path.get(i), path.get(i + 1)) else { break };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 > 1e-9 { (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        let d = (a.x + dx * t - p.x).hypot(a.y + dy * t - p.y);
+        if best.is_none_or(|b| d < b.2) {
+            best = Some((i, t, d));
+        }
     }
+    best
+}
 
-    /// As [`VectorStroke::redrawn`], with the first and last path samples of the redrawn stretch.
-    pub fn redrawn_span(&self, stroke: &[Vec2], fix: u8, cap: f32) -> Option<(VectorStroke, (usize, usize))> {
-        let (first, last) = (stroke.first()?, stroke.last()?);
-        if stroke.len() < 2 || self.path.len() < 2 {
+impl Redrawing {
+    /// Starts redrawing `line` from canvas point `press` (where it meets the line is where the
+    /// stroke starts). None for a line of fewer than two samples.
+    pub fn new(line: Arc<VectorStroke>, press: Vec2) -> Option<Redrawing> {
+        let n = line.path.len();
+        if n < 2 {
             return None;
         }
-        let total = length(&self.path);
-        let (s0, _) = self.along_nearest(first.x, first.y)?;
-        let (s1, _) = self.along_nearest(last.x, last.y)?;
-        let near_end = |s: f32| s <= 0.01 || s >= total - 0.01;
-        let (held_start, held_end) = match fix {
-            FIX_BOTH_ENDS if near_end(s0) => return None,
-            FIX_BOTH_ENDS => (true, true),
-            FIX_EITHER_END if s0 > total - s0 => (true, false),
-            FIX_EITHER_END => (false, true),
-            _ => (false, false),
+        let (seg, t, _) = nearest_segment(&line.path, press, 0, n - 1)?;
+        let along = lengths(&line.path);
+        let total = along.last().copied().unwrap_or(0.0);
+        let at = Self::position(&along, seg, t);
+        Some(Redrawing { line: (*line).clone(), original: line, along, total, at, seg })
+    }
+
+    /// How far along the old line segment `seg` is at `t` of its way.
+    fn position(along: &[f32], seg: usize, t: f32) -> f32 {
+        let (a, b) = (along.get(seg).copied().unwrap_or(0.0), along.get(seg + 1).copied().unwrap_or(0.0));
+        a + (b - a) * t
+    }
+
+    /// The line as redrawn so far.
+    pub fn line(&self) -> &VectorStroke {
+        &self.line
+    }
+
+    /// The line as it was.
+    pub fn original(&self) -> &Arc<VectorStroke> {
+        &self.original
+    }
+
+    /// One step of the stroke (canvas points `pen`: the one before last, the last and the new
+    /// one; `steps` the step's number, 1 for the first once the pen has moved twice). The
+    /// pen's path is the curve from the middle of its first two points to the middle of its last
+    /// two, bent toward the middle one: where that ends meets the old line at `s` (sought over the
+    /// whole line at first, then within a quarter of its samples either side of the last place).
+    /// The samples the stroke passed over since the last step are laid on that curve (on the
+    /// first step, and while the pen stays put, pulled after it instead); those up to two `cap`s
+    /// on are pulled by how far the curve's end is from the line there, by cos² of their distance
+    /// along the line (and those behind too on the first step). `fix` holds the ends
+    /// ([`FIX_BOTH_ENDS`]: a step meeting the line within 0.01 px of an end does nothing; with
+    /// [`FIX_EITHER_END`] the end farther from `s` is held). Where the stroke reaches a free end,
+    /// `snap` may move the curve's end (Connect line). True when a sample moved.
+    pub fn step(&mut self, pen: [Vec2; 3], steps: u32, fix: u8, cap: f32, snap: &dyn Fn(Vec2) -> Option<Vec2>) -> bool {
+        let [before, last, new] = pen;
+        let n = self.original.path.len();
+        let (from, to) = if steps >= 2 && n >= 9 {
+            let q = n / 4;
+            (self.seg.checked_sub(q).filter(|f| *f >= 1).unwrap_or(0), (self.seg + q).min(n - 1))
+        } else {
+            (0, n - 1)
         };
-        let mut pts = stroke.to_vec();
-        let (a, b) = if s0 <= s1 { (s0, s1) } else { (s1, s0) };
-        if s0 > s1 {
-            pts.reverse();
-        }
-        let join_start = held_start || a > 0.01;
-        let join_end = held_end || b < total - 0.01;
-        let walk: Vec<f32> = {
-            let mut d = 0.0f32;
-            let mut prev: Option<Vec2> = None;
-            pts.iter()
-                .map(|p| {
-                    if let Some(q) = prev {
-                        d += (*p - q).length();
-                    }
-                    prev = Some(*p);
-                    d
-                })
-                .collect()
+        let mut p2 = (last + new) * 0.5;
+        let Some((seg, t, _)) = nearest_segment(&self.original.path, p2, from, to) else { return false };
+        self.seg = seg;
+        let s = Self::position(&self.along, seg, t);
+        let on = |path: &[PathPoint]| match (path.get(seg), path.get(seg + 1)) {
+            (Some(a), Some(b)) => Some(Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)),
+            (Some(a), None) => Some(Vec2::new(a.x, a.y)),
+            _ => None,
         };
-        let ls = walk.last().copied().unwrap_or(0.0);
-        if ls <= 1e-3 {
-            return None;
-        }
-        let cap = if cap.is_finite() { cap.max(1e-3) } else { 100.0 };
-        let blend = |on: bool| if on { (0.5 * ls).min(cap) } else { 0.0 };
-        let (bs, be) = (blend(join_start), blend(join_end));
-        let weight = |u: f32, len: f32| {
-            if len <= 0.0 || u >= len {
-                return 0.0;
+        // the old line's point there at first, then the redrawn line's
+        let Some(q) = (if steps >= 2 { on(&self.line.path) } else { on(&self.original.path) }) else { return false };
+        let total = self.total;
+        let (near_start, near_end) = (s < REDRAW_NEAR, s > total - REDRAW_NEAR);
+        let (hold_start, hold_end, end) = match fix {
+            FIX_BOTH_ENDS if near_start || near_end => return false,
+            FIX_BOTH_ENDS => (true, true, None),
+            FIX_EITHER_END => {
+                let hold_start = s > total - s;
+                if (hold_start && near_start) || (!hold_start && near_end) {
+                    return false;
+                }
+                let end = if !hold_start && near_start {
+                    Some(0)
+                } else if hold_start && near_end {
+                    Some(n - 1)
+                } else {
+                    None
+                };
+                (hold_start, !hold_start, end)
             }
-            let c = (std::f32::consts::FRAC_PI_2 * u / len).cos();
-            if (len - cap).abs() <= 0.01 { c * c } else { c }
+            _ => (
+                false,
+                false,
+                if near_start {
+                    Some(0)
+                } else if near_end {
+                    Some(n - 1)
+                } else {
+                    None
+                },
+            ),
         };
-        let old = self.path.as_slice();
-        let new: Vec<PathPoint> = pts
-            .iter()
-            .zip(&walk)
-            .filter_map(|(p, d)| {
-                let o = point_at(old, a + (b - a) * d / ls)?;
-                let w = weight(*d, bs).max(weight(ls - d, be));
-                Some(PathPoint { x: p.x + (o.x - p.x) * w, y: p.y + (o.y - p.y) * w, ..o })
-            })
-            .collect();
-        let along = lengths(old);
-        let head = if join_start { along.iter().take_while(|s| **s < a - 1e-4).count() } else { 0 };
-        let tail = if join_end { along.iter().position(|s| *s > b + 1e-4).unwrap_or(along.len()) } else { along.len() };
-        let mut path = old.get(..head).unwrap_or_default().to_vec();
-        path.extend(new.iter().copied());
-        path.extend(old.get(tail..).unwrap_or_default().iter().copied());
-        let shift = |v: &[usize]| -> Vec<usize> {
-            v.iter()
-                .filter_map(|i| {
-                    if *i < head {
-                        Some(*i)
-                    } else if *i >= tail {
-                        Some(*i - tail + head + new.len())
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+        if let Some(i) = end
+            && let Some(e) = self.line.path.get(i)
+            && let Some(to) = snap(Vec2::new(e.x, e.y))
+        {
+            p2 = to;
+        }
+        let k = RedrawStep {
+            p0: (before + last) * 0.5,
+            p1: last,
+            p2,
+            q,
+            s,
+            a: self.at,
+            total,
+            cap: if cap.is_finite() { cap.max(0.0) } else { 0.0 },
+            first: steps == 1,
+            hold_start,
+            hold_end,
         };
-        let span = (head, (head + new.len()).saturating_sub(1));
-        Some((VectorStroke { pins: shift(&self.pins), corners: shift(&self.corners), path, ..self.clone() }, span))
+        let mut moved = false;
+        for (p, u) in self.line.path.iter_mut().zip(&self.along) {
+            if let Some(v) = k.moved(*u, Vec2::new(p.x, p.y))
+                && v.is_finite()
+                && (v.x != p.x || v.y != p.y)
+            {
+                (p.x, p.y) = (v.x, v.y);
+                moved = true;
+            }
+        }
+        self.at = s;
+        moved
+    }
+}
+
+/// Where Connect line takes the end of a line being redrawn that is at `end`: the nearest end or
+/// corner of `others` closer than `reach` canvas pixels, else the nearest place on one of their
+/// paths closer than that.
+pub fn redraw_snap(others: &[Arc<VectorStroke>], end: Vec2, reach: f32) -> Option<Vec2> {
+    if !(reach.is_finite() && reach > 0.0) {
+        return None;
+    }
+    let mut best: Option<(f32, Vec2)> = None;
+    for s in others {
+        let last = s.path.len().saturating_sub(1);
+        let points = [0, last].into_iter().chain(s.corners.iter().copied());
+        for p in points.filter_map(|i| s.path.get(i)) {
+            let d = (p.x - end.x).hypot(p.y - end.y);
+            if d < best.map_or(reach, |b| b.0) {
+                best = Some((d, Vec2::new(p.x, p.y)));
+            }
+        }
+    }
+    if best.is_none() {
+        for s in others {
+            if let Some((i, t, d)) = nearest_segment(&s.path, end, 0, s.path.len().saturating_sub(1))
+                && d < best.map_or(reach, |b| b.0)
+                && let (Some(a), Some(b)) = (s.path.get(i), s.path.get(i + 1))
+            {
+                best = Some((d, Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// How far (canvas pixels) the pen's place on the line must move from the press before Redraw
+/// vector line width sets its first width, and how near (a share of the piece) the pen must come
+/// to a sample for that sample to count as reached.
+const WIDTH_REDRAW_START: f32 = 2.0;
+const WIDTH_REDRAW_REACH: f32 = 0.05;
+/// At the release the widths are laid straight over a quarter of the redrawn stretch at each end,
+/// 200 canvas pixels at most.
+const WIDTH_REDRAW_EASE: f32 = 0.25;
+const WIDTH_REDRAW_EASE_MAX: f32 = 200.0;
+
+/// The sample of `path` nearer where point `p` meets it, how far from it (a share of the piece, at
+/// most a half) and the place met.
+fn nearer_sample(path: &[PathPoint], p: Vec2) -> Option<(usize, f32, Vec2)> {
+    if let [only] = path {
+        return Some((0, 0.0, Vec2::new(only.x, only.y)));
+    }
+    let (i, t, _) = nearest_segment(path, p, 0, path.len().saturating_sub(1))?;
+    let (a, b) = (path.get(i)?, path.get(i + 1)?);
+    let at = Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    Some(if t > 0.5 { (i + 1, 1.0 - t, at) } else { (i, t, at) })
+}
+
+/// A Redraw vector line width drag on one line: the pen sets the line's width at the samples it
+/// passes (the brush's size times the pen's pressure share), going straight from sample to sample.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WidthRedrawing {
+    line: VectorStroke,
+    press: Vec2,
+    current: usize,
+    started: bool,
+    last: f32,
+    visited: Vec<bool>,
+}
+
+impl WidthRedrawing {
+    /// Starts on `line` from canvas point `press` (where it meets the line is where the pen
+    /// starts; the sample nearer there is the first). None for a line with no samples.
+    pub fn new(line: &VectorStroke, press: Vec2) -> Option<WidthRedrawing> {
+        let (current, _, press) = nearer_sample(&line.path, press)?;
+        let visited = vec![false; line.path.len()];
+        Some(WidthRedrawing { line: line.clone(), press, current, started: false, last: 0.0, visited })
+    }
+
+    /// The line as redrawn so far.
+    pub fn line(&self) -> &VectorStroke {
+        &self.line
+    }
+
+    /// Sets sample `i`'s width (pixels).
+    fn set_width(&mut self, i: usize, width: f32) {
+        let size = self.line.settings.size_px();
+        if let Some(p) = self.line.path.get_mut(i)
+            && size.is_finite()
+            && size > 0.0
+            && width.is_finite()
+        {
+            p.scale = (width.max(0.0) / size).min(100.0);
+        }
+        if let Some(v) = self.visited.get_mut(i) {
+            *v = true;
+        }
+    }
+
+    /// The pen at canvas point `pen` laying width `width` (pixels). At first nothing, until the
+    /// pen's place on the line is more than 2 px from the press's: then the first sample takes the
+    /// width. Afterwards, once the sample nearer the pen's place is another one, the samples from
+    /// the last one to it (to its neighbour on the way when the pen is not within 0.05 of a piece
+    /// of it) take widths going straight, sample by sample, from the last width to this one. True
+    /// when a width was set.
+    pub fn step(&mut self, pen: Vec2, width: f32) -> bool {
+        let Some((near, off, at)) = nearer_sample(&self.line.path, pen) else { return false };
+        if !self.started {
+            if at.distance(self.press) <= WIDTH_REDRAW_START {
+                return false;
+            }
+            self.set_width(self.current, width);
+            (self.started, self.last) = (true, width);
+            return true;
+        }
+        if near == self.current {
+            return false;
+        }
+        let from = self.current;
+        let end = if off < WIDTH_REDRAW_REACH {
+            near
+        } else if near > from {
+            near - 1
+        } else {
+            near + 1
+        };
+        let count = from.abs_diff(end);
+        if count == 0 {
+            return false;
+        }
+        for j in 0..=count {
+            let i = if end > from { from + j } else { from - j };
+            let w = self.last + (width - self.last) * j as f32 / count as f32;
+            self.set_width(i, w);
+        }
+        (self.current, self.last) = (end, width);
+        true
+    }
+
+    /// The drag ends: over a quarter of the redrawn stretch (200 px at most) from each of its ends,
+    /// the widths are laid straight, sample by sample, from that end's to the width there. True
+    /// when a width changed.
+    pub fn finish(&mut self) -> bool {
+        let (Some(a), Some(b)) = (self.visited.iter().position(|v| *v), self.visited.iter().rposition(|v| *v)) else {
+            return false;
+        };
+        let along = lengths(&self.line.path);
+        let at = |i: usize| along.get(i).copied().unwrap_or(0.0);
+        let reach = (WIDTH_REDRAW_EASE * (at(b) - at(a))).min(WIDTH_REDRAW_EASE_MAX);
+        let n = self.line.path.len();
+        let before = self.line.clone();
+        // from the first sample on: the first whose next piece ends past the reach
+        let mut to = a;
+        for j in a + 1..n {
+            to = j;
+            if at((j + 1).min(n - 1)) - at(a) > reach || j >= b {
+                break;
+            }
+        }
+        // from the last sample back
+        let mut from = b;
+        for j in (0..b).rev() {
+            from = j;
+            if at(b) - at(j.saturating_sub(1)) > reach || j <= a {
+                break;
+            }
+        }
+        let share = |l: &VectorStroke, i: usize| l.path.get(i).map_or(0.0, |p| p.scale);
+        for (s, e) in [(a, to), (b, from)] {
+            let count = s.abs_diff(e);
+            if count < 2 {
+                continue;
+            }
+            let (ws, we) = (share(&self.line, s), share(&self.line, e));
+            for k in 1..count {
+                let i = if e > s { s + k } else { s - k };
+                if let Some(p) = self.line.path.get_mut(i) {
+                    p.scale = ws + (we - ws) * k as f32 / count as f32;
+                }
+            }
+        }
+        self.line != before
     }
 }
 
@@ -1646,7 +2179,7 @@ mod tests {
         let s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
         let (from, off) = s.along_nearest(150.0, 4.0).expect("on the line");
         assert!((from - 150.0).abs() < 1e-3 && (off - 4.0).abs() < 1e-3);
-        let p = s.pinched(from, 0.0, 20.0, 40.0, None);
+        let p = s.pinched(from, 0.0, 20.0, 40.0, None, (true, true));
         let y = |x: f32| p.path.iter().find(|q| (q.x - x).abs() < 1e-3).map(|q| q.y);
         assert_eq!(p.path.len(), s.path.len());
         assert_eq!(y(150.0), Some(20.0));
@@ -1662,18 +2195,18 @@ mod tests {
         // grabbed between two samples, a point is put there and follows the pen whole
         let sparse = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
         let sparse = VectorStroke { path: vec![sparse.path[0], sparse.path[300]], pins: vec![1], ..sparse };
-        let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, None);
+        let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, None, (true, true));
         assert_eq!(q.path.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(), [(0.0, 0.0), (150.0, 20.0), (300.0, 0.0)]);
         assert_eq!(q.pins, [2]);
         // with points added every 8 px within reach, the pull bends the line smoothly
-        let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, Some(8.0));
+        let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, Some(8.0), (true, true));
         let near = q.path.iter().filter(|p| (p.x - 150.0).abs() < 40.0).count();
         assert!(near >= 10, "{near}");
         assert!(q.path.len() < near + 6, "points only within reach: {}", q.path.len());
         assert!(q.path.iter().all(|p| p.y <= 20.0 + 1e-3 && p.y >= 0.0));
         // a closed line pulled at its start: both its ends follow, its far side stays
         let ring = polyline(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0), (0.0, 0.0)], 3.0);
-        let r = ring.pinched(0.0, -10.0, 0.0, 40.0, None);
+        let r = ring.pinched(0.0, -10.0, 0.0, 40.0, None, (true, true));
         let (a, b) = (r.path[0], r.path[r.path.len() - 1]);
         assert_eq!((a.x, b.x), (-10.0, -10.0));
         // 10 px either way round, pulled alike: (10, 0) and (0, 10)
@@ -1682,58 +2215,228 @@ mod tests {
     }
 
     #[test]
-    fn adjusting_line_width_changes_the_touched_samples_and_tapers_beside_them() {
-        let s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 4.0);
-        let touched: Vec<bool> = (0..=300).map(|i| (100..=200).contains(&i)).collect();
-        let scale = |c: WidthChange, taper: f32, i: usize| s.width_adjusted(&touched, c, taper).path[i].scale;
-        assert_eq!((scale(WidthChange::Thicken(2.0), 0.0, 150), scale(WidthChange::Thicken(2.0), 0.0, 50)), (1.5, 1.0));
-        // Narrow stops at the floor; Scale has none
-        assert_eq!(scale(WidthChange::Narrow(1.0), 0.0, 100), 0.75);
-        assert_eq!(scale(WidthChange::Narrow(10.0), 0.0, 100), WIDTH_FLOOR / 4.0);
-        assert!((scale(WidthChange::Scale(1.1), 0.0, 200) - 1.1).abs() < 1e-6);
-        assert!((scale(WidthChange::Scale(0.1), 0.0, 200) - 0.1).abs() < 1e-6);
-        assert_eq!(scale(WidthChange::Fix(5.0), 0.0, 120), 1.25);
-        // blended t × changed + (1 − t) × as it was over the taper: half way, half the change
-        assert_eq!(scale(WidthChange::Thicken(2.0), 50.0, 225), 1.25);
-        assert_eq!(scale(WidthChange::Thicken(2.0), 50.0, 75), 1.25);
-        assert_eq!(scale(WidthChange::Thicken(2.0), 50.0, 250), 1.0);
-        assert_eq!(s.width_adjusted(&[], WidthChange::Fix(9.0), 50.0), s);
+    fn pinching_holds_the_ends_as_fix_end_says() {
+        // a 300 px line pulled 20 px down 20 px from its start, reaching 40 px
+        let s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
+        let y = |from: f32, hold: (bool, bool), i: usize| {
+            let p = s.pinched(from, 0.0, 20.0, 40.0, None, hold);
+            (p.path[i].y * 1e3).round() / 1e3
+        };
+        // free: the start follows by cos² of its 20 px
+        assert_eq!(y(20.0, (false, false), 0), 10.0);
+        // held: the start stays, the pull on its side reaching nought there (cos², 20 px is half
+        // the reach)
+        assert_eq!((y(20.0, (true, true), 0), y(20.0, (true, true), 10)), (0.0, 10.0));
+        // a held start under half the reach away: plain cos
+        assert_eq!((y(15.0, (true, true), 0), y(15.0, (true, true), 5)), (0.0, 10.0));
+        // the far side as ever
+        assert_eq!((y(15.0, (true, true), 35), y(15.0, (true, true), 55)), (10.0, 0.0));
     }
 
     #[test]
-    fn redrawing_replaces_the_stretch_and_blends_into_the_line() {
-        let s = polyline(&[(0.0, 0.0), (400.0, 0.0)], 3.0);
-        let along = |from: f32, to: f32, y: f32| -> Vec<Vec2> {
-            let n = (to - from).abs().round() as usize;
-            (0..=n).map(|k| Vec2::new(from + (to - from) * k as f32 / n as f32, y)).collect()
+    fn adjusting_line_width_changes_the_line_in_the_area_and_tapers_beside_it() {
+        let s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 4.0);
+        // samples 100 to 200 in the area, its edges nearer those than their outer neighbours
+        let area = |x: f32, _: f32| (99.7..=200.3).contains(&x);
+        let scale = |c: WidthChange, taper: Option<f32>, i: usize| {
+            let k = s.width_adjusted(&area, c, taper, false).expect("in the area").path[i].scale;
+            (k * 1e4).round() / 1e4
         };
-        let y_at = |r: &VectorStroke, x: f32| {
-            r.path.iter().find(|p| (p.x - x).abs() < 1e-3).map(|p| (p.y * 1e3).round() / 1e3)
-        };
-        // the stretch from 100 to 300 px redrawn 40 px lower: blended over 100 px with cos
-        let r = s.redrawn(&along(100.0, 300.0, 40.0), FIX_EITHER_END, 1000.0).unwrap();
-        assert_eq!((y_at(&r, 100.0), y_at(&r, 200.0), y_at(&r, 300.0)), (Some(0.0), Some(40.0), Some(0.0)));
-        let half = 40.0 - 40.0 * std::f32::consts::FRAC_1_SQRT_2;
-        assert!((y_at(&r, 150.0).unwrap() - half).abs() < 1e-2);
-        assert_eq!((y_at(&r, 50.0), y_at(&r, 350.0), r.path.last().map(|p| p.x)), (Some(0.0), Some(0.0), Some(400.0)));
-        // a blend of its full (capped) length is cos²: a quarter of the way, half
-        let r = s.redrawn(&along(100.0, 300.0, 40.0), FIX_EITHER_END, 50.0).unwrap();
-        assert_eq!((y_at(&r, 125.0), y_at(&r, 150.0), y_at(&r, 275.0)), (Some(20.0), Some(40.0), Some(20.0)));
-        // both ends held: a redraw starting at an end is refused
-        assert!(s.redrawn(&along(0.0, 100.0, 30.0), FIX_BOTH_ENDS, 100.0).is_none());
-        let r = s.redrawn(&along(300.0, 500.0, 40.0), FIX_BOTH_ENDS, 1000.0).unwrap();
-        assert_eq!(r.path.last().map(|p| (p.x, p.y)), Some((400.0, 0.0)));
-        // either end: the one farther from the start held, the near one follows past the line
-        let r = s.redrawn(&along(350.0, 500.0, 40.0), FIX_EITHER_END, 1000.0).unwrap();
-        assert_eq!((r.path.first().map(|p| p.x), r.path.last().map(|p| (p.x, p.y))), (Some(0.0), Some((500.0, 40.0))));
-        let r = s.redrawn(&along(50.0, -100.0, 40.0), FIX_EITHER_END, 1000.0).unwrap();
+        // in the area whole; 50 px out along the line, nothing
         assert_eq!(
-            (r.path.first().map(|p| (p.x, p.y)), r.path.last().map(|p| p.x)),
-            (Some((-100.0, 40.0)), Some(400.0))
+            (scale(WidthChange::Thicken(2.0), Some(50.0), 150), scale(WidthChange::Thicken(2.0), None, 50)),
+            (1.5, 1.0)
         );
-        // neither held: both ends follow
-        let r = s.redrawn(&along(-50.0, 450.0, 10.0), FREE_BOTH_ENDS, 100.0).unwrap();
-        assert_eq!(r.path.iter().map(|p| p.y).fold(0.0f32, f32::max), 10.0);
-        assert!(r.path.iter().all(|p| p.y == 10.0));
+        // Narrow stops at nought; Scale has no floor either
+        assert_eq!(scale(WidthChange::Narrow(1.0), None, 100), 0.75);
+        assert_eq!(scale(WidthChange::Narrow(10.0), None, 100), 0.0);
+        assert!((scale(WidthChange::Scale(1.1), None, 200) - 1.1).abs() < 1e-6);
+        assert!((scale(WidthChange::Scale(0.1), None, 200) - 0.1).abs() < 1e-6);
+        assert_eq!(scale(WidthChange::Fix(5.0), None, 120), 1.25);
+        // without the taper a sample right after the area changes too, the one before doesn't
+        assert_eq!(
+            (scale(WidthChange::Thicken(2.0), None, 201), scale(WidthChange::Thicken(2.0), None, 99)),
+            (1.5, 1.0)
+        );
+        // the taper falls straight from the area's edge to the range: half way, half the change
+        assert_eq!(scale(WidthChange::Thicken(2.0), Some(50.0), 225), 1.25);
+        assert_eq!(scale(WidthChange::Thicken(2.0), Some(50.0), 75), 1.25);
+        assert_eq!(scale(WidthChange::Thicken(2.0), Some(50.0), 250), 1.0);
+        assert_eq!(scale(WidthChange::Thicken(2.0), Some(50.0), 202), 1.48);
+        // Fix width tapers from the width where its taper starts: 4 px half way to 5 px; on a line
+        // widening along it, from sample 50's width (4.67 px), not each sample's own
+        assert_eq!(scale(WidthChange::Fix(5.0), Some(50.0), 75), 1.125);
+        let mut graded = s.clone();
+        for (i, p) in graded.path.iter_mut().enumerate() {
+            p.scale = 1.0 + i as f32 / 300.0;
+        }
+        let g = graded.width_adjusted(&area, WidthChange::Fix(5.0), Some(50.0), false).expect("in the area");
+        let want = (5.0 * 0.5 + 4.0 * (1.0 + 50.0 / 300.0) * 0.5) / 4.0;
+        assert!((g.path[75].scale - want).abs() < 1e-3, "{} against {want}", g.path[75].scale);
+        // the whole line, and a line out of the area
+        let whole = s.width_adjusted(&area, WidthChange::Thicken(2.0), Some(50.0), true).expect("touched");
+        assert!(whole.path.iter().all(|p| p.scale == 1.5));
+        assert!(s.width_adjusted(&|x, _| x > 400.0, WidthChange::Fix(9.0), Some(50.0), false).is_none());
+        // a line of two samples: samples put in at the edges and the tapers' ends
+        let mut sparse = s.clone();
+        sparse.path = vec![s.path[0], s.path[300]];
+        let edges = |x: f32, _: f32| (100.0..=200.0).contains(&x);
+        let r = sparse.width_adjusted(&edges, WidthChange::Thicken(2.0), Some(50.0), false).expect("crossed");
+        let xs: Vec<f32> = r.path.iter().map(|p| (p.x * 100.0).round() / 100.0).collect();
+        let ws: Vec<f32> = r.path.iter().map(|p| p.scale).collect();
+        assert_eq!(xs, [0.0, 50.0, 100.0, 200.0, 250.0, 300.0]);
+        assert_eq!(ws, [1.0, 1.0, 1.5, 1.5, 1.0, 1.0]);
+        // within 8 px of a sample, that sample is used
+        let r = sparse.width_adjusted(&|x, _| (5.0..=200.0).contains(&x), WidthChange::Thicken(2.0), Some(50.0), false);
+        let r = r.expect("crossed");
+        assert_eq!(r.path.len(), 4);
+        assert_eq!((r.path[0].scale, r.path[1].x.round()), (1.5, 200.0));
+    }
+
+    /// Redraws `s` from `press` along `pen` (canvas points, after the press) as the tool's drag
+    /// does: the first move only noted, then a step a move.
+    fn redraw_along(s: &VectorStroke, press: (f32, f32), pen: &[(f32, f32)], fix: u8, cap: f32) -> VectorStroke {
+        let v = |p: (f32, f32)| Vec2::new(p.0, p.1);
+        let mut r = Redrawing::new(Arc::new(s.clone()), v(press)).expect("a line");
+        let (mut before, mut last, mut steps) = (v(press), v(press), 0u32);
+        for p in pen {
+            if steps > 0 {
+                r.step([before, last, v(*p)], steps, fix, cap, &|_| None);
+            }
+            (before, last, steps) = (last, v(*p), steps + 1);
+        }
+        r.line().clone()
+    }
+
+    fn y_at(r: &VectorStroke, i: usize) -> f32 {
+        (r.path[i].y * 1e3).round() / 1e3
+    }
+
+    #[test]
+    fn redrawing_lays_the_passed_stretch_on_the_pens_curve_and_pulls_the_line_after_it() {
+        let mut s = polyline(&[(0.0, 0.0), (400.0, 0.0)], 3.0);
+        for (i, p) in s.path.iter_mut().enumerate() {
+            (p.scale, p.pressure) = (i as f32 / 400.0, 1.0 - i as f32 / 800.0);
+        }
+        // the pen 20 px under the line from 100 to 300 px, a point every 10 px; blends cap 50 px
+        let pen: Vec<(f32, f32)> = (1..=20).map(|k| (100.0 + 10.0 * k as f32, 20.0)).collect();
+        let r = redraw_along(&s, (100.0, 20.0), &pen, FIX_EITHER_END, 50.0);
+        // no sample added or taken away, each keeps its width and pressure
+        assert_eq!(r.path.len(), s.path.len());
+        assert!(r.path.iter().zip(&s.path).all(|(a, b)| a.scale == b.scale && a.pressure == b.pressure));
+        // passed over after the first step: on the pen's curve (a straight one here), in place
+        for i in 116..=295 {
+            assert_eq!(((r.path[i].x * 1e3).round() / 1e3, y_at(&r, i)), (i as f32, 20.0), "{i}");
+        }
+        // behind the first step's end (115 px) pulled by cos² over two caps: 100 px
+        assert_eq!((y_at(&r, 115), y_at(&r, 65), y_at(&r, 15), y_at(&r, 0)), (20.0, 10.0, 0.0, 0.0));
+        // after the last step's end (295 px) up to two caps on: pulled, falling to nought
+        assert!((0..100).all(|d| y_at(&r, 295 + d) >= y_at(&r, 296 + d)));
+        let (near, mid) = (y_at(&r, 310), y_at(&r, 345));
+        assert!(near > 14.0 && near < 15.0 && mid > 4.0 && mid < 4.5, "{near} {mid}");
+        assert_eq!((y_at(&r, 395), y_at(&r, 400)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn redrawing_holds_the_ends_as_fix_end_says() {
+        let s = polyline(&[(0.0, 0.0), (400.0, 0.0)], 3.0);
+        let past: Vec<(f32, f32)> = (1..=20).map(|k| (350.0 + 10.0 * k as f32, 0.0)).collect();
+        let end = |r: &VectorStroke| r.path.last().map(|p| (p.x, p.y));
+        // either end: the far one held, the near one follows the pen past the line
+        let r = redraw_along(&s, (350.0, 0.0), &past, FIX_EITHER_END, 50.0);
+        assert_eq!((r.path[0].x, r.path[0].y, end(&r)), (0.0, 0.0, Some((545.0, 0.0))));
+        assert_eq!(r.path.len(), s.path.len());
+        // both ends held: the steps meeting the line at its end do nothing
+        let r = redraw_along(&s, (350.0, 0.0), &past, FIX_BOTH_ENDS, 50.0);
+        assert_eq!(end(&r), Some((400.0, 0.0)));
+        // ... and steps further in go on (a stroke started at an end, then along the line lower)
+        let pen: Vec<(f32, f32)> = (1..=10).map(|k| (10.0 * k as f32, if k < 2 { 0.0 } else { 10.0 })).collect();
+        let r = redraw_along(&s, (0.0, 0.0), &pen, FIX_BOTH_ENDS, 50.0);
+        assert_eq!((r.path[0].y, y_at(&r, 60)), (0.0, 10.0));
+        // both free: a stroke back past the start takes the start with it
+        let back: Vec<(f32, f32)> = (1..=10).map(|k| (50.0 - 10.0 * k as f32, 0.0)).collect();
+        let r = redraw_along(&s, (50.0, 0.0), &back, FREE_BOTH_ENDS, 50.0);
+        assert_eq!((r.path[0].x, end(&r)), (-45.0, Some((400.0, 0.0))));
+    }
+
+    #[test]
+    fn redrawing_starts_with_plain_cos_up_to_a_held_end_within_a_cap() {
+        let s = polyline(&[(0.0, 0.0), (400.0, 0.0)], 3.0);
+        // first step ends at 45 px, 10 px under the line; the start held 45 px back (under the cap)
+        let r = redraw_along(&s, (30.0, 10.0), &[(40.0, 10.0), (50.0, 10.0)], FIX_BOTH_ENDS, 50.0);
+        // two thirds of the way back: cos 60° = 0.5 (cos² would be 0.25)
+        assert_eq!((y_at(&r, 45), y_at(&r, 15), y_at(&r, 0)), (10.0, 5.0, 0.0));
+        // free, the same start pulled by cos² over two caps: 100 px
+        let r = redraw_along(&s, (30.0, 10.0), &[(40.0, 10.0), (50.0, 10.0)], FREE_BOTH_ENDS, 50.0);
+        let c = (std::f32::consts::FRAC_PI_2 * 0.3).cos();
+        assert!((r.path[15].y - 10.0 * c * c).abs() < 1e-3, "{}", r.path[15].y);
+    }
+
+    #[test]
+    fn a_pen_kept_still_near_a_free_end_takes_that_side_half_way_to_it() {
+        let s = polyline(&[(0.0, 0.0), (400.0, 0.0)], 3.0);
+        let mut r = Redrawing::new(Arc::new(s.clone()), Vec2::new(20.0, 10.0)).expect("a line");
+        let p = Vec2::new(20.0, 10.0);
+        assert!(r.step([p, p, p], 2, FREE_BOTH_ENDS, 100.0, &|_| None));
+        let at = |i: usize| (r.line().path[i].x, r.line().path[i].y);
+        assert_eq!((at(0), at(20), at(21), at(400)), ((10.0, 5.0), (20.0, 5.0), (21.0, 0.0), (400.0, 0.0)));
+    }
+
+    #[test]
+    fn connect_line_takes_a_redrawn_free_end_to_a_line_near_it() {
+        let other = Arc::new(polyline(&[(560.0, -30.0), (560.0, 30.0)], 3.0));
+        let only = [other.clone()];
+        // an end within reach wins over a nearer place on a path
+        let ended = Arc::new(polyline(&[(549.0, 5.0), (549.0, 40.0)], 3.0));
+        assert_eq!(redraw_snap(&only, Vec2::new(555.0, 0.0), 8.0), Some(Vec2::new(560.0, 0.0)));
+        assert_eq!(redraw_snap(&[other, ended], Vec2::new(555.0, 0.0), 8.0), Some(Vec2::new(549.0, 5.0)));
+        assert_eq!(redraw_snap(&only, Vec2::new(550.0, 0.0), 8.0), None);
+        assert_eq!(redraw_snap(&only, Vec2::new(555.0, 0.0), 0.0), None);
+        // a stroke run past the free end: the end lands on the other line
+        let s = polyline(&[(0.0, 0.0), (400.0, 0.0)], 3.0);
+        let v = |x: f32| Vec2::new(x, 0.0);
+        let mut r = Redrawing::new(Arc::new(s), v(390.0)).expect("a line");
+        let snap = |e: Vec2| redraw_snap(&only, e, 8.0);
+        for k in 1..=17u32 {
+            let x = |j: u32| 390.0 + 10.0 * j as f32;
+            r.step([v(x(k - 1)), v(x(k)), v(x(k + 1))], k, FIX_EITHER_END, 50.0, &snap);
+        }
+        assert_eq!(r.line().path.last().map(|p| (p.x, p.y)), Some((560.0, 0.0)));
+    }
+
+    #[test]
+    fn redrawing_line_width_lays_the_pens_width_sample_by_sample() {
+        let s = polyline(&[(0.0, 0.0), (100.0, 0.0)], 4.0);
+        let v = |x: f32| Vec2::new(x, 3.0);
+        let share = |r: &WidthRedrawing, i: usize| (r.line().path[i].scale * 1e4).round() / 1e4;
+        let mut r = WidthRedrawing::new(&s, v(10.0)).expect("a line");
+        // within 2 px of where the press met the line: nothing yet; past it, the first sample
+        assert!(!r.step(v(11.5), 8.0));
+        assert!(r.step(v(12.5), 8.0));
+        assert_eq!((share(&r, 10), share(&r, 11)), (2.0, 1.0));
+        // to sample 14: straight from 8 px to 12 px, sample by sample
+        assert!(r.step(v(14.0), 12.0));
+        assert_eq!([10, 11, 12, 13, 14].map(|i| share(&r, i)), [2.0, 2.25, 2.5, 2.75, 3.0]);
+        // nearer sample 16 but not within 0.05 of a piece of it: up to its neighbour on the way
+        assert!(r.step(v(16.4), 4.0));
+        assert_eq!((share(&r, 15), share(&r, 16)), (1.0, 1.0));
+        assert!(!r.step(v(16.4), 20.0));
+        // back to sample 12
+        assert!(r.step(v(12.0), 6.0));
+        assert_eq!([12, 13, 14, 15].map(|i| share(&r, i)), [1.5, 1.3333, 1.1667, 1.0]);
+        assert_eq!(r.line().path.len(), s.path.len());
+        // the release lays a quarter of the stretch straight at each end (here a piece or less)
+        assert!(!r.finish());
+        // a 310 px stretch: its last 77.5 px straightened from its end's width
+        let long = polyline(&[(0.0, 0.0), (400.0, 0.0)], 4.0);
+        let mut r = WidthRedrawing::new(&long, v(0.0)).expect("a line");
+        for (x, w) in [(3.0, 8.0), (200.0, 8.0), (300.0, 16.0), (310.0, 4.0)] {
+            assert!(r.step(v(x), w));
+        }
+        assert_eq!((share(&r, 233), share(&r, 300), share(&r, 310)), (2.66, 4.0, 1.0));
+        assert!(r.finish());
+        let want = 1.0 + (2.66 - 1.0) * 10.0 / 77.0;
+        assert!((r.line().path[300].scale - want).abs() < 1e-3, "{}", r.line().path[300].scale);
+        assert_eq!((share(&r, 233), share(&r, 310), share(&r, 50)), (2.66, 1.0, 2.0));
     }
 }

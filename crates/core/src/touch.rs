@@ -430,16 +430,34 @@ impl Touches {
                     }
                 }
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
-                    match (redraw, ev.phase == Phase::Up) {
-                        (true, true) => e.redraw_to(at),
-                        (false, true) => e.width_to(at),
-                        _ => {}
-                    }
+                    let up = ev.phase == Phase::Up;
                     if redraw {
-                        e.redraw_release();
+                        // the release takes a last step where the pen lifts
+                        e.redraw_release(up.then_some(at));
                     } else {
+                        if up {
+                            e.width_to(at);
+                        }
                         e.width_release();
                     }
+                    self.operating = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if self.mode == ToolMode::Correct(crate::editor::correct::REDRAW_WIDTH_SUB) {
+            // Redraw vector line width: a stroke along a line lays its width by the pen's pressure
+            match ev.phase {
+                Phase::Down if self.operating.is_none() => {
+                    self.operating = e.width_redraw_press(at).then_some(ev.id);
+                }
+                Phase::Move if self.operating == Some(ev.id) => e.width_redraw_to(at, ev.pressure),
+                Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
+                    if ev.phase == Phase::Up {
+                        e.width_redraw_to(at, ev.pressure);
+                    }
+                    e.width_redraw_release();
                     self.operating = None;
                 }
                 _ => {}
