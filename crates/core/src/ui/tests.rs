@@ -9499,8 +9499,8 @@ fn the_tablet_apps_tabs_stand_52_px_in_on_whole_pixels_their_lines_stopping_over
     for t in &tabs {
         assert!((px(t.x) - px(t.x).round()).abs() < 1e-3 && (px(t.w) - px(t.w).round()).abs() < 1e-3, "{t:?}");
     }
-    // (the front tab as wide as its words: ours in our face, within a pixel of the measured 212)
-    assert!((px(tabs[0].w) - 212.0).abs() <= 1.001, "{}", px(tabs[0].w));
+    // (the front tab as wide as its words: ours in our face, fitted to the measured 212)
+    assert!((px(tabs[0].w) - 212.0).abs() < 1e-3, "{}", px(tabs[0].w));
     assert_eq!((px(tabs[1].w).round(), px(tabs[2].w).round()), (72.0, 72.0), "icon tabs");
     assert!((px(tabs[2].x - tabs[1].right()) - 1.0).abs() < 1e-3);
     // the side lines: a device pixel wide, 38 px tall from the tab's top (222-259 px)
@@ -9589,6 +9589,8 @@ fn the_tablet_apps_palette_tabs_are_as_wide_and_bold_as_measured() {
     for (t, want) in tabs.iter().zip([145.0, 274.0, 169.0]) {
         assert!((px(t.w) - want).abs() <= 5.0, "{t:?} {} {want}", px(t.w));
     }
+    // "Layer Properties" to the pixel (our face's "Layer" and "History" a little wider and narrower)
+    assert!((px(tabs[1].w) - 274.0).abs() < 1e-3, "{}", px(tabs[1].w));
     // the faces' right edges (969, 1244, 1414 px) within 4 px
     for (t, want) in tabs.iter().zip([969.0, 1244.0, 1414.0]) {
         assert!((px(t.right()) - want).abs() <= 4.0, "{t:?} {} {want}", px(t.right()));

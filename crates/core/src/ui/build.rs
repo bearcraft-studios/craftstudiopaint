@@ -3698,9 +3698,12 @@ pub(super) fn tab_band(ui: &Ui) -> f32 {
 
 /// The words' size: the tablet's capitals are 19 px, but its face is narrower than ours (measured
 /// ink: "Layer" 64 px, "Layer Properties" 190, "History" 86), so ours are set a little smaller to
-/// take the same room (capitals 18.2 px) and the tabs come out as wide as the tablet's.
+/// take the same room (capitals 18.2 px) and the tabs come out as wide as the tablet's. Fitted to the
+/// measured tabs' faces ("Tool Group" 212 px, "Layer" 145, "Layer Properties" 274, "History" 169): this
+/// size gives 212, 147, 274 and 165 on whole pixels, the least error the four allow (at 0.957 "Tool
+/// Group" and "Layer Properties" came out a pixel wide).
 pub(crate) const TABLET_TAB_TEXT: f32 = 19.0 / 2.5 / 0.733 * TABLET_TAB_FIT;
-const TABLET_TAB_FIT: f32 = 0.957;
+const TABLET_TAB_FIT: f32 = 0.954;
 const TABLET_TAB_WORDS: f32 = 72.0 / 2.5;
 const TABLET_TAB_END: f32 = 9.5 / 2.5;
 const TABLET_TAB_WORDS_H: f32 = 50.0 / 2.5;
