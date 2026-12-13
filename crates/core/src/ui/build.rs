@@ -8,12 +8,12 @@ use super::adjust::AdjustKind;
 use super::draw::{Align, Out, R};
 use super::hits::{Action, FieldId, Hit, SliderId};
 use super::icons::Icon;
-use super::layout::{self, Column, Side};
+use super::layout::{self, Column, LayoutKind, Palette, Side};
 use super::menus::{self, Item};
 use super::theme::Theme;
 use super::{
-    APP_MENU, APPROX_MENU, BLEND_MENU, COLOUR_SET_MENU, DOC_MENU, GROUP_MENU, HISTORY_MENU, INFO_MENU, LAYER_MENU,
-    LOGO_MENU, OVERFLOW_MENU, OpenMenu, SAVE_MENU, SUB_MENU, Ui, bar_menu, palettes,
+    APP_MENU, APPROX_MENU, BLEND_MENU, COLOUR_SET_MENU, DOC_MENU, FileKind, GROUP_MENU, HISTORY_MENU, INFO_MENU,
+    LAYER_MENU, LOGO_MENU, OVERFLOW_MENU, OpenMenu, SAVE_MENU, SUB_MENU, Ui, bar_menu, palettes,
 };
 use crate::commands::Command;
 use crate::editor::Editor;
@@ -660,7 +660,6 @@ fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     let can_delete = ui.can_delete_sub_tools(e);
     let views = vec![shown("Stroke"), off("Tile", false), off("Tile small", false), off("Text", false)];
     let orders = vec![shown("Drag"), off("Ctrl + Drag", false)];
-    use super::layout::Palette;
     let v = vec![
         off("Rename tool group...", false),
         off("Delete tool group...", false),
@@ -739,7 +738,6 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
     v.push(line("Show command bar", None, false, true));
     v.push(line("Set command bar below list", None, false, false));
     v.push(sep());
-    use super::layout::Palette;
     v.push(line("Hide Layer palette", Some(Action::HidePalette(Palette::Layer)), true, false));
     v.push(line("Show Layer Properties palette", Some(Action::ShowPalette(Palette::LayerProperty)), true, false));
     v.push(line("Show History palette", Some(Action::ShowPalette(Palette::History)), true, false));
@@ -2053,11 +2051,73 @@ const ADDABLE: &[CommandButton] = &[
     button("sharpen", Icon::Sharpen, Action::Adjust(AdjustKind::Sharpen)),
     button("sharpenMore", Icon::SharpenMore, Action::Adjust(AdjustKind::SharpenMore)),
     button("unsharpMask", Icon::UnsharpMask, Action::Adjust(AdjustKind::UnsharpMask)),
+    button("scale", Icon::Scale, Action::Transform(8)),
+    button("rotate", Icon::Rotate, Action::Transform(9)),
+    button("distort", Icon::Distort, Action::Transform(4)),
+    button("skew", Icon::Skew, Action::Transform(5)),
+    button("perspective", Icon::Perspective, Action::Transform(6)),
+    button("meshTransformation", Icon::Mesh, Action::Transform(7)),
+    button("newBrightnessContrast", Icon::NewBrightnessContrast, Action::NewCorrection(AdjustKind::BrightnessContrast)),
+    button("newHueSaturation", Icon::NewHueSaturation, Action::NewCorrection(AdjustKind::HueSaturation)),
+    button("newPosterize", Icon::NewPosterize, Action::NewCorrection(AdjustKind::Posterize)),
+    button("newReverseGradient", Icon::NewReverseGradient, Action::NewCorrection(AdjustKind::Reverse)),
+    button("newLevelCorrection", Icon::NewLevelCorrection, Action::NewCorrection(AdjustKind::Levels)),
+    button("newToneCurve", Icon::NewToneCurve, Action::NewCorrection(AdjustKind::ToneCurve)),
+    button("newColourBalance", Icon::NewColourBalance, Action::NewCorrection(AdjustKind::ColourBalance)),
+    button("newBinarize", Icon::NewBinarize, Action::NewCorrection(AdjustKind::Binarize)),
+    button("newGradientMap", Icon::NewGradientMap, Action::NewCorrection(AdjustKind::GradientMap)),
+    button("newFromClipboard", Icon::NewFromClipboard, Action::NewFromClipboard),
+    button("exportCraft", Icon::ExportCraft, Action::Export(FileKind::Project)),
+    button("exportClip", Icon::ExportClip, Action::Export(FileKind::Clip)),
+    button("exportBmp", Icon::ExportBmp, Action::Export(FileKind::Bmp)),
+    button("exportJpeg", Icon::ExportJpeg, Action::Export(FileKind::Jpeg)),
+    button("exportPng", Icon::ExportPng, Action::ExportPng),
+    button("exportTiff", Icon::ExportTiff, Action::Export(FileKind::Tiff)),
+    button("exportTga", Icon::ExportTga, Action::Export(FileKind::Tga)),
+    button("exportWebp", Icon::ExportWebp, Action::Export(FileKind::Webp)),
+    button("exportPsb", Icon::ExportPsb, Action::Export(FileKind::Psb)),
+    button("exportPsd", Icon::ExportPsd, Action::ExportPsd),
+    button("exportPdf", Icon::ExportPdf, Action::ExportPdf),
+    button("batchExport", Icon::BatchExport, Action::BatchExport),
+    button("quit", Icon::Quit, Action::Quit),
+    button("about", Icon::About, Action::About),
+    button("shareLog", Icon::ShareLog, Action::ShareLog),
+    button("simpleMode", Icon::SimpleMode, Action::SimpleMode(true)),
+    button("resetLayout", Icon::ResetLayout, Action::ResetLayout),
+    button("desktopLayout", Icon::LayoutDesktop, Action::Layout(LayoutKind::Desktop)),
+    button("tabletLayout", Icon::LayoutTablet, Action::Layout(LayoutKind::Tablet)),
+    button("commandBar", Icon::CommandBar, Action::CommandBar),
+    button("advancedToolSettings", Icon::AdvancedSettings, Action::Advanced),
+    button("hideTitleBar", Icon::HideTitleBar, Action::HideTitleBar),
+    button("alwaysTabs", Icon::AlwaysTabs, Action::AlwaysTabs),
+    // the palettes' lines: their tabs' pictures (the two without a tab, ours)
+    button("showTool", Icon::ShowTools, Action::TogglePalette(Palette::Tool)),
+    button("showToolGroup", Icon::TabToolGroup, Action::TogglePalette(Palette::ToolGroup)),
+    button("showToolSettings", Icon::TabToolSettings, Action::TogglePalette(Palette::ToolSettings)),
+    button("showToolSliders", Icon::ShowToolSliders, Action::TogglePalette(Palette::ToolSlider)),
+    button("showColourWheel", Icon::TabColourWheel, Action::TogglePalette(Palette::ColourWheel)),
+    button("showColourSlider", Icon::TabColourSlider, Action::TogglePalette(Palette::ColourSlider)),
+    button("showColourSet", Icon::TabColourSet, Action::TogglePalette(Palette::ColourSet)),
+    button("showIntermediate", Icon::TabIntermediate, Action::TogglePalette(Palette::IntermediateColour)),
+    button("showApproximate", Icon::TabApproximate, Action::TogglePalette(Palette::ApproximateColour)),
+    button("showColourHistory", Icon::TabColourHistory, Action::TogglePalette(Palette::ColourHistory)),
+    button("showLayer", Icon::TabLayer, Action::TogglePalette(Palette::Layer)),
+    button("showLayerProperty", Icon::TabLayerProperty, Action::TogglePalette(Palette::LayerProperty)),
+    button("showNavigator", Icon::TabNavigator, Action::TogglePalette(Palette::Navigator)),
+    button("showSubView", Icon::TabSubView, Action::TogglePalette(Palette::SubView)),
+    button("showHistory", Icon::TabHistory, Action::TogglePalette(Palette::History)),
+    button("showInformation", Icon::TabInformation, Action::TogglePalette(Palette::Information)),
 ];
 
 /// Every button the bar can hold: its own, then the ones Add puts on it.
 fn every_button() -> impl Iterator<Item = &'static CommandButton> {
     TABLET_FIRST.iter().chain(COMMANDS.iter().flat_map(|g| g.iter())).chain(ADDABLE.iter())
+}
+
+/// The picture of the button `key` (the bar's own or one Add puts on it).
+#[cfg(test)]
+pub(crate) fn button_icon(key: &str) -> Option<Icon> {
+    every_button().find(|b| b.key == key).map(|b| b.icon)
 }
 
 /// Every button's key, the bar's own and the ones Add puts on it.
@@ -2207,6 +2267,7 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 Action::SnapRulers => e.snap_rulers(),
                 Action::SnapSpecial => e.snap_special(),
                 Action::SnapGrid => e.snap_grid(),
+                Action::Layout(kind) => ui.work.kind == kind,
                 _ => false,
             };
             let enabled = match a {
@@ -2214,7 +2275,7 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 Action::Cmd(Command::Redo) => e.can_redo(),
                 Action::Clear | Action::Fill | Action::Transform(0) => paintable,
                 // the added ones as their menu lines
-                Action::Transform(1..=3) => paintable && !e.transforming(),
+                Action::Transform(1..=9) => paintable && !e.transforming(),
                 Action::PasteShown => e.can_paste(),
                 Action::Layer(LayerAction::Rasterize) => e.can_rasterize(),
                 Action::ConvertLayer => e.document().layer(e.layer()).is_some_and(|l| !l.is_folder()),

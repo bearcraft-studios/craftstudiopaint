@@ -11677,7 +11677,7 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 91);
+    assert_eq!(addable.len(), 146);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
@@ -11872,6 +11872,94 @@ fn every_filter_correction_transform_turn_snap_and_layer_command_in_the_bar_tree
         r.click(Hit::Act(Action::SnapGrid));
         assert_eq!(r.e.snap_grid(), !was, "desktop {}", r.ui.desktop);
         assert_eq!(corner(&mut r) == chosen, !was);
+    }
+}
+
+#[test]
+fn every_transform_new_correction_file_window_and_help_line_in_the_bar_tree_has_a_picture() {
+    // the menu lines that had no picture (our own drawings, tools/icons/draw_icons.py): on both
+    // layouts each Edit > Transform line, each New Correction Layer line and every working line of
+    // File, Window, Help and the tablet's app menu has a button on offer whose picture's ink sits
+    // inside its 24-unit square, no two on offer sharing one; kept on the bar they show and work
+    use super::adjust::AdjustKind;
+    use super::icons::{Icon, ink_box};
+    use super::menus::Item;
+    fn leaves(items: &[Item], out: &mut Vec<(String, Action)>) {
+        for it in items {
+            if let Some(a) = it.action
+                && a != Action::Nothing
+            {
+                out.push((it.label.clone(), a));
+            }
+            leaves(&it.sub, out);
+        }
+    }
+    let addable = build::addable();
+    let picture = |action: Action| build::button_icon(build::button_key(action)?);
+    let mut seen = Vec::new();
+    for r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1024.0, 600.8)] {
+        let tree = bar_settings::tree(&r.ui, &r.e, 0);
+        let first = usize::from(!r.ui.desktop);
+        let mut lines = Vec::new();
+        let mut all = Vec::new();
+        leaves(&tree, &mut all);
+        lines.extend(all.into_iter().filter(|(_, a)| matches!(a, Action::Transform(_) | Action::NewCorrection(_))));
+        let mut menus: Vec<usize> = vec![first, first + 8, first + 9];
+        if !r.ui.desktop {
+            menus.push(0);
+        }
+        for m in menus {
+            leaves(std::slice::from_ref(&tree[m]), &mut lines);
+        }
+        // the Brush Size palette's tab picture is too flat for a button: it needs its own first
+        lines.retain(|(_, a)| *a != Action::TogglePalette(super::layout::Palette::BrushSize));
+        assert!(lines.len() >= 45, "desktop {}: {} lines", r.ui.desktop, lines.len());
+        for (label, action) in &lines {
+            let icon = picture(*action).unwrap_or_else(|| panic!("desktop {}: {label} has no picture", r.ui.desktop));
+            let [x0, y0, x1, y1] = ink_box(icon);
+            assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{label}: {icon:?} ink {x0} {y0} {x1} {y1}");
+            assert!(x0 >= 0.5 && y0 >= 0.5 && x1 <= 23.5 && y1 <= 23.5, "{label}: {icon:?} ink past its square");
+            seen.push(*action);
+        }
+    }
+    for a in [
+        Action::Transform(4),
+        Action::Transform(7),
+        Action::Transform(9),
+        Action::NewCorrection(AdjustKind::GradientMap),
+        Action::Export(super::FileKind::Psb),
+        Action::Quit,
+        Action::SimpleMode(true),
+        Action::TogglePalette(super::layout::Palette::ToolSlider),
+        Action::ShareLog,
+    ] {
+        assert!(seen.contains(&a), "{a:?} walked");
+    }
+    // each correction layer's picture its own, not its correction's
+    for kind in [AdjustKind::ToneCurve, AdjustKind::Binarize, AdjustKind::Reverse] {
+        assert_ne!(picture(Action::NewCorrection(kind)), picture(Action::Adjust(kind)), "{kind:?}");
+    }
+    let mut pictures: Vec<String> = addable.iter().map(|(_, i)| format!("{i:?}")).collect();
+    pictures.sort_unstable();
+    pictures.dedup();
+    assert_eq!(pictures.len(), addable.len(), "two commands on offer share a picture");
+    // kept on the bar on both layouts: the pictures show, the layout's own button lit, Mesh's
+    // button pressable
+    for mut r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1280.0, 800.0)] {
+        let mut kept = build::default_bar(r.ui.desktop);
+        kept.push(vec!["meshTransformation".to_owned(), "exportPsd".to_owned(), "desktopLayout".to_owned()]);
+        let mut prefs = r.e.prefs().clone();
+        prefs.command_bar = Some(kept);
+        r.e.set_prefs(prefs);
+        let shapes = r.frame().shapes;
+        for icon in [Icon::Mesh, Icon::ExportPsd, Icon::LayoutDesktop] {
+            assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: i, .. } if *i == icon)), "{icon:?} shown");
+        }
+        let b = r.rect(Hit::Act(Action::Layout(LayoutKind::Desktop)));
+        let chosen = r.ui.theme.colours().chosen & 0xFF_FFFF;
+        let corner = draw::colour_at(&r.frame().shapes, b.x + 0.5, b.y + 1.5, 0) & 0xFF_FFFF;
+        assert_eq!(corner == chosen, r.ui.desktop, "Desktop layout's button lit on the desktop layout only");
+        assert!(r.find(Hit::Act(Action::Transform(7))).is_some(), "Mesh's button pressable on a paintable layer");
     }
 }
 
