@@ -9544,7 +9544,9 @@ fn the_tablet_apps_tabs_stand_52_px_in_on_whole_pixels_their_lines_stopping_over
             _ => None,
         };
         let (at, cx, cy) = f.shapes.iter().enumerate().find_map(icon).unwrap_or_else(|| panic!("tab {k}'s icon"));
-        assert!((px(cx - t.x) - 35.5).abs() < 1e-3 && (px(cy - t.y) - 26.5).abs() < 1e-3, "tab {k}: {cx} {cy}");
+        // (the icon tabs behind keep their icons centred in their 72 px, as measured on the tool group's)
+        let want_x = if k == 0 { 35.5 } else { px(t.w) / 2.0 };
+        assert!((px(cx - t.x) - want_x).abs() < 1e-3 && (px(cy - t.y) - 26.5).abs() < 1e-3, "tab {k}: {cx} {cy}");
         let clip = f.shapes[..at].iter().rev().find_map(|s| match *s {
             Shape::Clip { y, h, .. } => Some((px(y - t.y), px(h))),
             _ => None,
