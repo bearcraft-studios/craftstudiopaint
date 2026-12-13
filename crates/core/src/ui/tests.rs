@@ -11627,8 +11627,8 @@ fn command_bar_settings_adds_a_chosen_menu_command_our_pictures_draw() {
     // a line our pictures don't draw yet: Add greyed
     let edit = at(&r, "Edit");
     r.click(Hit::BarRow(u16::try_from(edit).unwrap_or_default()));
-    let shown_paste = at(&r, "Paste to shown position");
-    choose(&mut r, shown_paste);
+    let to_opacity = at(&r, "Convert brightness to opacity");
+    choose(&mut r, to_opacity);
     assert!(r.find(Hit::Act(Action::BarAdd)).is_none());
     // closed: the new button runs its command
     r.click(Hit::Act(Action::DialogCancel));
@@ -11677,7 +11677,7 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 51);
+    assert_eq!(addable.len(), 91);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");
@@ -11783,6 +11783,96 @@ fn command_bar_settings_adds_save_as_grid_corrections_and_more_with_our_new_pict
     r.click(Hit::Act(Action::Grid));
     assert!(r.e.grid().shown);
     assert_eq!(corner(&mut r), chosen);
+}
+
+#[test]
+fn every_filter_correction_transform_turn_snap_and_layer_command_in_the_bar_tree_has_a_picture() {
+    // the bar's commands that had no picture (our own drawings, tools/icons/draw_icons.py): on both
+    // layouts every filter and correction line in Command Bar Settings' tree, and the transforms, the
+    // view's turns, the snaps, the layer above / below, rasterize, convert and paste to the shown
+    // position, each has a button on offer whose picture's ink sits inside its 24-unit square
+    use super::adjust::AdjustKind;
+    use super::icons::{Icon, ink_box};
+    use super::menus::Item;
+    use crate::layers::LayerAction;
+    fn leaves(items: &[Item], out: &mut Vec<(String, Action)>) {
+        for it in items {
+            if let Some(a) = it.action {
+                out.push((it.label.clone(), a));
+            }
+            leaves(&it.sub, out);
+        }
+    }
+    let named = [
+        Action::Transform(3),
+        Action::Transform(1),
+        Action::Transform(2),
+        Action::RotateTo(90),
+        Action::RotateTo(180),
+        Action::RotateTo(270),
+        Action::SnapRulers,
+        Action::SnapSpecial,
+        Action::SnapGrid,
+        Action::Layer(LayerAction::ChooseAbove),
+        Action::Layer(LayerAction::ChooseBelow),
+        Action::Layer(LayerAction::Rasterize),
+        Action::ConvertLayer,
+        Action::PasteShown,
+    ];
+    let addable = build::addable();
+    let picture = |action: Action| {
+        let key = build::button_key(action)?;
+        addable.iter().find(|(k, _)| *k == key).map(|(_, i)| *i)
+    };
+    for r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1024.0, 600.8)] {
+        let mut lines = Vec::new();
+        leaves(&bar_settings::tree(&r.ui, &r.e, 0), &mut lines);
+        let mut checked = 0;
+        for (label, action) in &lines {
+            if !(matches!(action, Action::Adjust(_)) || named.contains(action)) {
+                continue;
+            }
+            checked += 1;
+            let icon = picture(*action).unwrap_or_else(|| panic!("desktop {}: {label} has no picture", r.ui.desktop));
+            let [x0, y0, x1, y1] = ink_box(icon);
+            assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{label}: {icon:?} ink {x0} {y0} {x1} {y1}");
+            assert!(x0 >= 0.5 && y0 >= 0.5 && x1 <= 23.5 && y1 <= 23.5, "{label}: {icon:?} ink past its square");
+        }
+        // every named command found in the tree, and the filters' and corrections' lines with them
+        for a in named {
+            assert!(lines.iter().any(|(_, l)| *l == a), "{a:?} in the tree (desktop {})", r.ui.desktop);
+        }
+        assert!(checked >= named.len() + 30, "{checked} lines checked");
+    }
+    for (kind, icon) in [
+        (AdjustKind::Mosaic, Icon::Mosaic),
+        (AdjustKind::Twirl, Icon::Twirl),
+        (AdjustKind::UnsharpMask, Icon::UnsharpMask),
+        (AdjustKind::Posterize, Icon::Posterize),
+    ] {
+        assert_eq!(picture(Action::Adjust(kind)), Some(icon), "{kind:?}");
+    }
+    // kept on the bar (as Add keeps them) on both layouts: the pictures show, and Snap to grid's
+    // button toggles the snap as its menu line does, lit while on
+    for mut r in [Rig::new(LayoutKind::Desktop), Rig::tablet(1280.0, 800.0)] {
+        let mut kept = build::default_bar(r.ui.desktop);
+        kept.push(vec!["freeTransform".to_owned(), "snapGrid".to_owned()]);
+        let mut prefs = r.e.prefs().clone();
+        prefs.command_bar = Some(kept);
+        r.e.set_prefs(prefs);
+        let shapes = r.frame().shapes;
+        for icon in [Icon::FreeTransform, Icon::SnapGrid] {
+            assert!(shapes.iter().any(|s| matches!(s, Shape::Glyph { icon: i, .. } if *i == icon)), "{icon:?} shown");
+        }
+        let b = r.rect(Hit::Act(Action::SnapGrid));
+        let chosen = r.ui.theme.colours().chosen & 0xFF_FFFF;
+        let corner = |r: &mut Rig| draw::colour_at(&r.frame().shapes, b.x + 0.5, b.y + 1.5, 0) & 0xFF_FFFF;
+        let was = r.e.snap_grid();
+        assert_eq!(corner(&mut r) == chosen, was);
+        r.click(Hit::Act(Action::SnapGrid));
+        assert_eq!(r.e.snap_grid(), !was, "desktop {}", r.ui.desktop);
+        assert_eq!(corner(&mut r) == chosen, !was);
+    }
 }
 
 #[test]
