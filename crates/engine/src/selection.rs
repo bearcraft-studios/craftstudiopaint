@@ -478,12 +478,13 @@ impl Selection {
         // the points of a run of corners where the way turns (its ends kept when open)
         let turns = |run: &[P], closed: bool| -> Vec<Vec2> {
             let n = run.len();
-            let dir = |i: usize| (run[(i + 1) % n].0 - run[i].0, run[(i + 1) % n].1 - run[i].1);
-            (0..n)
-                .filter(|&i| {
-                    if closed { dir((i + n - 1) % n) != dir(i) } else { i == 0 || i == n - 1 || dir(i - 1) != dir(i) }
-                })
-                .map(|i| Vec2::new(run[i].0 as f32, run[i].1 as f32))
+            // the step out of each corner to the next (the last one's back to the first)
+            let dirs: Vec<P> =
+                run.iter().zip(run.iter().cycle().skip(1)).map(|(a, b)| (b.0 - a.0, b.1 - a.1)).collect();
+            run.iter()
+                .enumerate()
+                .filter(|&(i, _)| (!closed && (i == 0 || i + 1 == n)) || dirs.get((i + n - 1) % n) != dirs.get(i))
+                .map(|(_, p)| Vec2::new(p.0 as f32, p.1 as f32))
                 .collect()
         };
         let mut lines = Vec::new();
@@ -503,24 +504,23 @@ impl Selection {
                     dir = (next.0 - at.0, next.1 - at.1);
                     at = next;
                 }
-                let n = run.len();
-                let edge = |i: usize| on_canvas_edge(run[i], run[(i + 1) % n]);
-                match (0..n).find(|&i| edge(i)) {
+                // each step from a corner to the next (the last one's back to the first)
+                let steps: Vec<(P, P)> = run.iter().copied().zip(run.iter().copied().cycle().skip(1)).collect();
+                match steps.iter().position(|&(a, b)| on_canvas_edge(a, b)) {
                     Some(k) if !at_edge => {
                         // the stretches off the canvas's edge, from just after one on it
                         let mut part: Vec<P> = Vec::new();
-                        for j in 1..=n {
-                            let i = (k + j) % n;
-                            if edge(i) {
+                        for &(a, b) in steps.iter().cycle().skip(k + 1).take(steps.len()) {
+                            if on_canvas_edge(a, b) {
                                 if part.len() > 1 {
                                     lines.push((turns(&part, false), false));
                                 }
                                 part.clear();
                             } else {
                                 if part.is_empty() {
-                                    part.push(run[i]);
+                                    part.push(a);
                                 }
-                                part.push(run[(i + 1) % n]);
+                                part.push(b);
                             }
                         }
                     }
@@ -542,12 +542,14 @@ pub fn offset_line(points: &[Vec2], closed: bool, d: f32) -> Vec<Vec2> {
         let len = dx.hypot(dy);
         if len > 0.0 { Vec2::new(dy / len, -dx / len) } else { Vec2::default() }
     };
-    (0..n)
-        .map(|i| {
-            let before = i.checked_sub(1).or(closed.then_some(n - 1));
-            let after = (i + 1 < n).then_some(i + 1).or(closed.then_some(0));
-            let nb = before.map(|j| normal(points[j], points[i]));
-            let na = after.map(|j| normal(points[i], points[j]));
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let before = i.checked_sub(1).or(closed.then_some(n - 1)).and_then(|j| points.get(j));
+            let after = (i + 1 < n).then_some(i + 1).or(closed.then_some(0)).and_then(|j| points.get(j));
+            let nb = before.map(|&q| normal(q, p));
+            let na = after.map(|&q| normal(p, q));
             let m = match (nb, na) {
                 (Some(a), Some(b)) => {
                     let cos = a.x * b.x + a.y * b.y;
@@ -556,7 +558,7 @@ pub fn offset_line(points: &[Vec2], closed: bool, d: f32) -> Vec<Vec2> {
                 (Some(a), None) | (None, Some(a)) => a,
                 (None, None) => Vec2::default(),
             };
-            points[i] + m * d
+            p + m * d
         })
         .collect()
 }
