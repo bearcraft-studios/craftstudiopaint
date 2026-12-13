@@ -850,6 +850,9 @@ mod tests {
         // the Pinch tool's rows and settings
         assert_eq!(labels(&e, PINCH_SUB), ["Pinch level", "Pressure", "Area", "Add control points", "Edit all layers"]);
         assert_eq!(e.pinch(), Pinch::DEFAULT);
+        // its rows are set only with it in hand
+        assert!(!set_property(&mut e, correct_item::PINCH_LEVEL, 50.0));
+        e.set_correct_tool(Some(PINCH_SUB));
         assert!(set_property(&mut e, correct_item::PINCH_LEVEL, 500.0));
         assert!(set_property(&mut e, correct_item::PINCH_ADD, 1.0));
         assert_eq!((e.pinch().level, e.pinch().add_points, e.pinch().area), (100, true, 30.0));
