@@ -1085,6 +1085,7 @@ impl Editor {
             connected: false,
             close_gap: None,
             narrow: false,
+            skip: None,
             tolerance: margin,
             scaling: None,
             smooth: false,

@@ -60,6 +60,8 @@ pub struct FillSettings {
     /// With the gaps closed, the narrow parts joined to the area (dead ends, sharp corners) filled
     /// too, which closing the gaps would leave.
     pub narrow: bool,
+    /// A press on this straight colour (a pixel of it at any opacity) fills nothing.
+    pub skip: Option<[u8; 3]>,
     /// How far a colour may be from the one pressed and still count as it, 0..100.
     pub tolerance: f32,
     /// The area grown (shrunk when negative) by this many pixels, and how.
@@ -75,7 +77,7 @@ pub fn tolerance_margin(tolerance: f32) -> u8 {
 }
 
 /// The area a fill pressed at (`x`, `y`) on `reference` (the picture it looks at) covers, 0..255 a
-/// pixel, row by row; none when the point is off the picture.
+/// pixel, row by row; none when the point is off the picture or on the colour not to start on.
 pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Vec<u8>> {
     let (w, h) = (reference.width(), reference.height());
     if x >= w || y >= h || w == 0 || h == 0 {
@@ -98,6 +100,12 @@ pub fn region(reference: &Raster, x: u32, y: u32, s: &FillSettings) -> Option<Ve
         [c(p[0]), c(p[1]), c(p[2]), a]
     };
     let seed_s = straight(seed);
+    if let Some(c) = s.skip
+        && seed_s[3] > 0
+        && seed_s.iter().zip(c).all(|(a, b)| *a == i32::from(b))
+    {
+        return None;
+    }
     let similar: Vec<bool> = (0..wu * hu)
         .map(|i| {
             let p = straight(px(i));
@@ -534,7 +542,15 @@ mod tests {
     }
 
     fn settings() -> FillSettings {
-        FillSettings { connected: true, close_gap: None, narrow: false, tolerance: 10.0, scaling: None, smooth: false }
+        FillSettings {
+            connected: true,
+            close_gap: None,
+            narrow: false,
+            skip: None,
+            tolerance: 10.0,
+            scaling: None,
+            smooth: false,
+        }
     }
 
     fn filled(c: &[u8]) -> usize {
@@ -592,6 +608,21 @@ mod tests {
         let n = filled(&with);
         assert!(n > 42 * 42 - 200 && n < 42 * 42 + 300, "{n}");
         assert!(n > filled(&without));
+    }
+
+    #[test]
+    fn a_press_on_the_colour_not_to_start_on_fills_nothing() {
+        let mut r = boxed(60, 60, (10, 10, 50, 50), 4, 0);
+        // a half-opaque black pixel on the line's edge is black too
+        r.set_pixel(14, 30, [0, 0, 0, 128]);
+        r.set_pixel(30, 30, [0, 0, 200, 255]);
+        let skip = FillSettings { skip: Some([0, 0, 0]), ..settings() };
+        assert!(region(&r, 12, 30, &skip).is_none());
+        assert!(region(&r, 14, 30, &skip).is_none());
+        // the clear inside, a blue pixel and, without the colour, the line itself still fill
+        assert_eq!(filled(&region(&r, 25, 25, &skip).unwrap()), 32 * 32 - 2);
+        assert_eq!(filled(&region(&r, 30, 30, &skip).unwrap()), 1);
+        assert!(filled(&region(&r, 12, 30, &settings()).unwrap()) > 500);
     }
 
     #[test]
