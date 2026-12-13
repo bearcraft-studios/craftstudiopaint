@@ -575,16 +575,17 @@ pub enum WidthChange {
     Fix(f32),
 }
 
-/// The thinnest (canvas pixels) Narrow and Scale leave a line (ours: one pixel, not known).
+/// The thinnest (canvas pixels) Narrow leaves a line (ours: one pixel, not known). Scale has no
+/// floor of its own (its loops stop at nought).
 pub const WIDTH_FLOOR: f32 = 1.0;
 
 impl WidthChange {
-    /// Width `w` (pixels) changed: w + a, max(w − a, floor), max(w × f, floor) or the width set.
+    /// Width `w` (pixels) changed: w + a, max(w − a, floor), w × f or the width set.
     pub fn apply(self, w: f32) -> f32 {
         let v = match self {
             WidthChange::Thicken(a) => w + a,
             WidthChange::Narrow(a) => (w - a).max(WIDTH_FLOOR),
-            WidthChange::Scale(f) => (w * f).max(WIDTH_FLOOR),
+            WidthChange::Scale(f) => w * f,
             WidthChange::Fix(c) => c,
         };
         if v.is_finite() { v.max(0.0) } else { w }
@@ -1686,11 +1687,11 @@ mod tests {
         let touched: Vec<bool> = (0..=300).map(|i| (100..=200).contains(&i)).collect();
         let scale = |c: WidthChange, taper: f32, i: usize| s.width_adjusted(&touched, c, taper).path[i].scale;
         assert_eq!((scale(WidthChange::Thicken(2.0), 0.0, 150), scale(WidthChange::Thicken(2.0), 0.0, 50)), (1.5, 1.0));
-        // Narrow and Scale stop at the floor
+        // Narrow stops at the floor; Scale has none
         assert_eq!(scale(WidthChange::Narrow(1.0), 0.0, 100), 0.75);
         assert_eq!(scale(WidthChange::Narrow(10.0), 0.0, 100), WIDTH_FLOOR / 4.0);
         assert!((scale(WidthChange::Scale(1.1), 0.0, 200) - 1.1).abs() < 1e-6);
-        assert_eq!(scale(WidthChange::Scale(0.1), 0.0, 200), WIDTH_FLOOR / 4.0);
+        assert!((scale(WidthChange::Scale(0.1), 0.0, 200) - 0.1).abs() < 1e-6);
         assert_eq!(scale(WidthChange::Fix(5.0), 0.0, 120), 1.25);
         // blended t × changed + (1 − t) × as it was over the taper: half way, half the change
         assert_eq!(scale(WidthChange::Thicken(2.0), 50.0, 225), 1.25);

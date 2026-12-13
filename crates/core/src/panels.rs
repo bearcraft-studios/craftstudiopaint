@@ -1273,7 +1273,11 @@ pub mod correct_item {
     pub const REDRAW_FIX: u32 = 9424;
     pub const REDRAW_ALL: u32 = 9425;
     pub const REDRAW_SIMPLIFY: u32 = 9426;
-    pub const LAST: u32 = REDRAW_SIMPLIFY;
+    /// Adjust line width's "At least 1 pixel" (raster layers' Narrow).
+    pub const WIDTH_AT_LEAST_ONE: u32 = 9427;
+    /// Redraw vector line's "Connect line".
+    pub const REDRAW_CONNECT: u32 = 9428;
+    pub const LAST: u32 = REDRAW_CONNECT;
 }
 
 /// The correct line sub tool `sub`'s rows: the control point tool's processes as radio buttons
@@ -1307,8 +1311,8 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
     };
     let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
     if sub == crate::editor::correct::WIDTH_SUB {
-        // the operation and each one's amount (greyed unless chosen), the whole line, the taper
-        // and the brush
+        // the operation and each one's amount (greyed unless chosen; Narrow's "At least 1
+        // pixel" under it, for raster layers), the whole line, the taper and the brush
         let s = e.line_width();
         let px = |v: f32| log_slider(0.01, max, 0.01, v, "px");
         let amount = |id: u32, name: &str, c: Control, op: u8| {
@@ -1318,6 +1322,7 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             radio(WIDTH_OPERATION, &crate::editor::correct::WIDTH_OPERATIONS, s.operation),
             amount(WIDTH_THICKEN, "Thicken", px(s.thicken), 0),
             amount(WIDTH_NARROW, "Narrow", px(s.narrow), 1),
+            amount(WIDTH_AT_LEAST_ONE, "At least 1 pixel", Control::Toggle { on: s.at_least_one }, 1),
             amount(WIDTH_SCALE_UP, "Scale up width", slider(1.0, 10.0, 0.01, s.scale_up, ""), 2),
             amount(WIDTH_SCALE_DOWN, "Scale down width", slider(0.01, 1.0, 0.01, s.scale_down, ""), 3),
             amount(WIDTH_FIX, "Fix width", px(s.fixed), 4),
@@ -1335,6 +1340,8 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
         return vec![
             radio(REDRAW_FIX, &crate::editor::correct::FIX_ENDS, s.fix_end),
             PropertyRow::new(REDRAW_ALL, "All layers", Control::Toggle { on: s.all_layers }),
+            PropertyRow::new(REDRAW_CONNECT, "Connect line", Control::Toggle { on: s.connect })
+                .greyed_if(s.fix_end == craftstudiopaint_engine::vector::FIX_BOTH_ENDS),
             PropertyRow::new(
                 REDRAW_SIMPLIFY,
                 "Simplify",
@@ -1397,7 +1404,7 @@ fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
         e.set_pinch(p);
         return true;
     }
-    if (WIDTH_OPERATION..=WIDTH_SIZE).contains(&id) {
+    if (WIDTH_OPERATION..=WIDTH_SIZE).contains(&id) || id == WIDTH_AT_LEAST_ONE {
         let mut s = e.line_width();
         match id {
             WIDTH_OPERATION => s.operation = level,
@@ -1409,16 +1416,18 @@ fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
             WIDTH_WHOLE => s.whole_line = value >= 0.5,
             WIDTH_ADD => s.add_points = value >= 0.5,
             WIDTH_RANGE => s.smooth_range = value,
+            WIDTH_AT_LEAST_ONE => s.at_least_one = value >= 0.5,
             _ => s.size = value,
         }
         e.set_line_width(s);
         return true;
     }
-    if (REDRAW_FIX..=REDRAW_SIMPLIFY).contains(&id) {
+    if (REDRAW_FIX..=REDRAW_SIMPLIFY).contains(&id) || id == REDRAW_CONNECT {
         let mut s = e.redraw();
         match id {
             REDRAW_FIX => s.fix_end = level,
             REDRAW_ALL => s.all_layers = value >= 0.5,
+            REDRAW_CONNECT => s.connect = value >= 0.5,
             _ => s.level = level,
         }
         e.set_redraw(s);
