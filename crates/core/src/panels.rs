@@ -1281,7 +1281,11 @@ pub mod correct_item {
     pub const REDRAW_WIDTH_SIZE: u32 = 9429;
     /// Pinch vector line's Fix end.
     pub const PINCH_FIX: u32 = 9430;
-    pub const LAST: u32 = PINCH_FIX;
+    /// Pinch vector line's Connect line.
+    pub const PINCH_CONNECT: u32 = 9431;
+    /// Redraw vector line width's brush size by the pen's pressure.
+    pub const REDRAW_WIDTH_PRESSURE: u32 = 9432;
+    pub const LAST: u32 = REDRAW_WIDTH_PRESSURE;
 }
 
 /// The correct line sub tool `sub`'s rows: the control point tool's processes as radio buttons
@@ -1311,6 +1315,8 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
             PropertyRow::new(PINCH_AREA, "Area", log_slider(min, max, 0.1, s.area, "px")),
             PropertyRow::new(PINCH_ADD, "Add control points", Control::Toggle { on: s.add_points }),
             PropertyRow::new(PINCH_ALL, "Edit all layers", Control::Toggle { on: s.all_layers }),
+            PropertyRow::new(PINCH_CONNECT, "Connect line", Control::Toggle { on: s.connect })
+                .greyed_if(s.fix_end == craftstudiopaint_engine::vector::FIX_BOTH_ENDS),
             PropertyRow::new(PINCH_SYMMETRY, "Snap to symmetry ruler", Control::Toggle { on: s.symmetry }),
         ];
     }
@@ -1342,7 +1348,10 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
     if sub == crate::editor::correct::REDRAW_WIDTH_SUB {
         let (min, max) = (craftstudiopaint_engine::subtool::MIN_SIZE, craftstudiopaint_engine::subtool::MAX_SIZE);
         let s = e.redraw_width();
-        return vec![PropertyRow::new(REDRAW_WIDTH_SIZE, "Brush size", log_slider(min, max, 0.1, s.size, "px"))];
+        return vec![
+            PropertyRow::new(REDRAW_WIDTH_SIZE, "Brush size", log_slider(min, max, 0.1, s.size, "px")),
+            PropertyRow::new(REDRAW_WIDTH_PRESSURE, "Pressure", Control::Toggle { on: s.pressure }).under(true),
+        ];
     }
     if sub == crate::editor::correct::REDRAW_SUB {
         let s = e.redraw();
@@ -1401,7 +1410,7 @@ pub fn correct_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
 fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
     use correct_item::*;
     let level = value.round().clamp(0.0, 255.0) as u8;
-    if (PINCH_LEVEL..=PINCH_SYMMETRY).contains(&id) || id == PINCH_FIX {
+    if (PINCH_LEVEL..=PINCH_SYMMETRY).contains(&id) || id == PINCH_FIX || id == PINCH_CONNECT {
         let mut p = e.pinch();
         match id {
             PINCH_FIX => p.fix_end = level,
@@ -1410,6 +1419,7 @@ fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
             PINCH_AREA => p.area = value,
             PINCH_ADD => p.add_points = value >= 0.5,
             PINCH_ALL => p.all_layers = value >= 0.5,
+            PINCH_CONNECT => p.connect = value >= 0.5,
             _ => p.symmetry = value >= 0.5,
         }
         e.set_pinch(p);
@@ -1433,8 +1443,14 @@ fn set_correct(e: &mut Editor, id: u32, value: f32) -> bool {
         e.set_line_width(s);
         return true;
     }
-    if id == REDRAW_WIDTH_SIZE {
-        e.set_redraw_width(crate::editor::correct::RedrawWidth { size: value });
+    if id == REDRAW_WIDTH_SIZE || id == REDRAW_WIDTH_PRESSURE {
+        let s = e.redraw_width();
+        let s = if id == REDRAW_WIDTH_SIZE {
+            crate::editor::correct::RedrawWidth { size: value, ..s }
+        } else {
+            crate::editor::correct::RedrawWidth { pressure: value >= 0.5, ..s }
+        };
+        e.set_redraw_width(s);
         return true;
     }
     if (REDRAW_FIX..=REDRAW_SIMPLIFY).contains(&id) || id == REDRAW_CONNECT {

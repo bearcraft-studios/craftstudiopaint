@@ -454,9 +454,7 @@ impl Touches {
                 }
                 Phase::Move if self.operating == Some(ev.id) => e.width_redraw_to(at, ev.pressure),
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
-                    if ev.phase == Phase::Up {
-                        e.width_redraw_to(at, ev.pressure);
-                    }
+                    // the lift takes no step of its own
                     e.width_redraw_release();
                     self.operating = None;
                 }
@@ -470,10 +468,10 @@ impl Touches {
                 Phase::Down if self.operating.is_none() => {
                     self.operating = e.pinch_press(at, ev.pressure).then_some(ev.id);
                 }
-                Phase::Move if self.operating == Some(ev.id) => e.pinch_to(at),
+                Phase::Move if self.operating == Some(ev.id) => e.pinch_to(at, ev.pressure),
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
                     if ev.phase == Phase::Up {
-                        e.pinch_to(at);
+                        e.pinch_to(at, ev.pressure);
                     }
                     e.pinch_release();
                     self.operating = None;

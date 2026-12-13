@@ -483,19 +483,21 @@ impl VectorStroke {
 
     /// The same line pinched (the Pinch vector line tool): the place `from` pixels along its path
     /// pulled by (`dx`, `dy`), the line around it following by w = cos²(π·t ÷ 2R) of its distance
-    /// t along the line from there, within `reach` R; on a closed line (its ends together) the
-    /// same share the other way round is added. An end that `hold` holds (start, end) stays, and
-    /// when it is within R of the pulled place the pull on its side reaches nought at it: t over that
-    /// distance, plain cos when it is under R ÷ 2 (closed lines hold nothing). A path point is put
-    /// at the pulled place, and with `step` every `step` pixels or closer within reach, before the
-    /// pull.
+    /// t along the line from there, within `reach` R; on a closed line (its ends together) R is at
+    /// most the line's length and the same share the other way round is added. An end that `hold`
+    /// holds (start, end) stays, and when it is within R of the pulled place the pull on its side
+    /// reaches nought at it: t over that distance, plain cos when it is under R ÷ 2 (closed lines
+    /// hold nothing). With `points` (spacing, range), each piece of the path that lies within the
+    /// range of the pulled place either way and is longer than the spacing is halved, and its
+    /// halves again, until none is (Add control points); a path point is put at the pulled place.
+    /// Both before the pull.
     pub fn pinched(
         &self,
         from: f32,
         dx: f32,
         dy: f32,
         reach: f32,
-        step: Option<f32>,
+        points: Option<(f32, f32)>,
         hold: (bool, bool),
     ) -> VectorStroke {
         let total = length(&self.path);
@@ -503,6 +505,7 @@ impl VectorStroke {
             && total > 0.0
             && self.path.first().zip(self.path.last()).is_some_and(|(a, b)| a.distance(b) < 1e-3);
         let reach = if reach.is_finite() { reach.max(1e-3) } else { 1.0 };
+        let reach = if closed { reach.min(total).max(1e-3) } else { reach };
         let share = |t: f32| {
             let t = t.abs();
             if t < reach { (std::f32::consts::FRAC_PI_2 * t / reach).cos().powi(2) } else { 0.0 }
@@ -521,23 +524,23 @@ impl VectorStroke {
         let weight = |a: f32| {
             let t = (a - from).abs();
             let near = if a < from { side(t, from, hold.0) } else { side(t, total - from, hold.1) };
-            let w = near + if closed { share(total - t) } else { 0.0 };
-            w.min(1.0)
+            // round a closed line both ways add up (to 1 all round when R is its length)
+            near + if closed { share(total - t) } else { 0.0 }
         };
-        // how far the stretch from a0 to a1 along the path is from the pulled place
-        let off = |a0: f32, a1: f32| {
-            let gap = |f: f32| {
-                if f < a0 {
-                    a0 - f
-                } else if f > a1 {
-                    f - a1
-                } else {
-                    0.0
-                }
-            };
-            if closed { gap(from).min(gap(from - total)).min(gap(from + total)) } else { gap(from) }
-        };
-        let step = step.filter(|s| s.is_finite() && *s > 1e-3);
+        // the pieces along a0..a1 a halving puts points between: while a piece is longer than
+        // `spacing` and lies within lo..hi, its middle, then its halves' (at most `left` points)
+        fn halve(a0: f32, a1: f32, (lo, hi): (f32, f32), spacing: f32, left: &mut usize, cuts: &mut Vec<f32>) {
+            if a1 - a0 <= spacing || a0 >= hi || a1 <= lo || *left == 0 {
+                return;
+            }
+            *left -= 1;
+            let m = 0.5 * (a0 + a1);
+            halve(a0, m, (lo, hi), spacing, left, cuts);
+            cuts.push(m);
+            halve(m, a1, (lo, hi), spacing, left, cuts);
+        }
+        let points = points.filter(|(s, r)| s.is_finite() && *s >= 1e-3 && r.is_finite() && *r > 0.0);
+        let mut left = 100_000usize;
         let mut path = Vec::with_capacity(self.path.len() + 2);
         let mut map = Vec::with_capacity(self.path.len());
         let mut along = 0.0f32;
@@ -549,11 +552,8 @@ impl VectorStroke {
                 if from > along + 1e-3 && from < along + len - 1e-3 {
                     cuts.push(from);
                 }
-                if let Some(step) = step
-                    && off(along, along + len) < reach
-                {
-                    let n = (len / step).ceil().clamp(1.0, 10_000.0) as usize;
-                    cuts.extend((1..n).map(|k| along + len * k as f32 / n as f32).filter(|c| off(*c, *c) < reach));
+                if let Some((spacing, range)) = points {
+                    halve(along, along + len, (from - range, from + range), spacing, &mut left, &mut cuts);
                 }
                 cuts.sort_by(f32::total_cmp);
                 cuts.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
@@ -585,11 +585,27 @@ impl VectorStroke {
     }
 }
 
-/// The Pinch vector line tool's strength from its level L: max(0.4 L², 1) (level 10: 40), and
-/// how far along the line its pull reaches, screen pixels (ours: the strength itself).
+/// The Pinch vector line tool's strength S from its level L: max(0.4 L², 1) (level 10: 40), how
+/// far along the line its pull reaches, canvas pixels at any zoom (times the pen's pressure as it
+/// goes when the level follows the pressure).
 pub fn pinch_strength(level: u32) -> f32 {
     let l = level.clamp(1, 100) as f32;
     (0.4 * l * l).max(1.0)
+}
+
+/// How long (canvas pixels) Add control points lets a piece of the line within the strength `s`
+/// of the grabbed place be: 2√S kept between 0.1 S and 0.4 S, a pixel at least (level 10: 12.6).
+pub fn pinch_point_spacing(s: f32) -> f32 {
+    let s = if s.is_finite() { s.max(0.0) } else { 1.0 };
+    let r = 2.0 * s.sqrt();
+    let v = if r > 0.4 * s {
+        0.4 * s
+    } else if r >= 0.1 * s {
+        r
+    } else {
+        0.1 * s
+    };
+    v.max(1.0)
 }
 
 /// The Adjust line width tool's changes, by their stored codes (0 Thicken, 1 Narrow, 2 Scale up,
@@ -653,8 +669,9 @@ impl VectorStroke {
     /// The same line with its width changed by `change` (the Adjust line width tool) where its
     /// path lies in the brush's area (`inside` tells canvas points in it); none when it doesn't
     /// reach the area. A sample's width is the line's size times its width share.
-    /// - `whole` (Process whole line): a line with a sample in the area is changed whole.
-    /// - `taper` none (no points added): a sample in the area, or right after one, is changed.
+    /// - `whole` (Process whole line): a line reaching the area is changed whole.
+    /// - `taper` none (no points added): a sample is changed when a piece of the path either side of
+    ///   it touches the area (one of the piece's ends, or of its points about a pixel apart, in it).
     /// - `taper` some range (Add control point and correct): where the path crosses the area's
     ///   edge (sought every half pixel, then halved ten times) and `range` pixels along the line
     ///   outward from there, a sample is put, unless one of that piece's ends is within
@@ -678,12 +695,30 @@ impl VectorStroke {
         let WidthPlan { path, map, shares } = match range {
             Some(range) if !whole => self.width_plan(inside, &ins, range)?,
             _ => {
-                if !ins.contains(&true) {
+                // a piece (sample i to i + 1) touches the area when one of its ends, or one of the
+                // points about a pixel apart along it, is in it; the last sample's is itself
+                let touch: Vec<bool> = (0..n)
+                    .map(|i| {
+                        let (Some(a), Some(b)) = (self.path.get(i), self.path.get(i + 1)) else {
+                            return ins.get(i) == Some(&true);
+                        };
+                        if ins.get(i) == Some(&true) || ins.get(i + 1) == Some(&true) {
+                            return true;
+                        }
+                        let k = (a.distance(b) + 0.5).trunc().clamp(0.0, 100_000.0) as usize;
+                        (1..k).any(|j| {
+                            let p = a.lerp(b, j as f32 / k as f32);
+                            inside(p.x, p.y)
+                        })
+                    })
+                    .collect();
+                if !touch.contains(&true) {
                     return None;
                 }
+                // a sample changes when a piece either side of it touches the area
                 let shares = (0..n)
                     .map(|i| {
-                        let hit = whole || ins.get(i) == Some(&true) || (i > 0 && ins.get(i - 1) == Some(&true));
+                        let hit = whole || touch.get(i) == Some(&true) || (i > 0 && touch.get(i - 1) == Some(&true));
                         hit.then_some((1.0, 0.0))
                     })
                     .collect();
@@ -2198,11 +2233,17 @@ mod tests {
         let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, None, (true, true));
         assert_eq!(q.path.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(), [(0.0, 0.0), (150.0, 20.0), (300.0, 0.0)]);
         assert_eq!(q.pins, [2]);
-        // with points added every 8 px within reach, the pull bends the line smoothly
-        let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, Some(8.0), (true, true));
-        let near = q.path.iter().filter(|p| (p.x - 150.0).abs() < 40.0).count();
-        assert!(near >= 10, "{near}");
-        assert!(q.path.len() < near + 6, "points only within reach: {}", q.path.len());
+        // adding points (level 10: pieces of 12.6 px at most within 40 px of the grab): the one
+        // piece halved, and its halves within reach again, until short enough
+        assert_eq!((pinch_point_spacing(40.0) * 100.0).round(), 1265.0);
+        assert_eq!((pinch_point_spacing(1.0), pinch_point_spacing(4000.0)), (1.0, 400.0));
+        let q = sparse.pinched(150.0, 0.0, 20.0, 40.0, Some((pinch_point_spacing(40.0), 40.0)), (true, true));
+        let xs: Vec<f32> = q.path.iter().map(|p| (p.x * 1e3).round() / 1e3).collect();
+        let want = [
+            0.0, 75.0, 93.75, 103.125, 112.5, 121.875, 131.25, 140.625, 150.0, 159.375, 168.75, 178.125, 187.5,
+            196.875, 206.25, 225.0, 300.0,
+        ];
+        assert_eq!(xs, want);
         assert!(q.path.iter().all(|p| p.y <= 20.0 + 1e-3 && p.y >= 0.0));
         // a closed line pulled at its start: both its ends follow, its far side stays
         let ring = polyline(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0), (0.0, 0.0)], 3.0);
@@ -2212,6 +2253,10 @@ mod tests {
         // 10 px either way round, pulled alike: (10, 0) and (0, 10)
         assert!((r.path[10].x - 10.0 - r.path[390].x).abs() < 1e-3 && r.path[10].x < 10.0);
         assert_eq!((r.path[200].x, r.path[200].y), (100.0, 100.0));
+        // reaching past its length (400 px), the reach is its length: the shares both ways round
+        // add up to 1 and the whole ring moves alike (its far side by the pull, not 1.5 times)
+        let r = ring.pinched(0.0, -10.0, 0.0, 600.0, None, (true, true));
+        assert!(r.path.iter().zip(&ring.path).all(|(a, b)| (a.x - b.x + 10.0).abs() < 1e-3 && a.y == b.y));
     }
 
     #[test]
@@ -2253,11 +2298,17 @@ mod tests {
         assert!((scale(WidthChange::Scale(1.1), None, 200) - 1.1).abs() < 1e-6);
         assert!((scale(WidthChange::Scale(0.1), None, 200) - 0.1).abs() < 1e-6);
         assert_eq!(scale(WidthChange::Fix(5.0), None, 120), 1.25);
-        // without the taper a sample right after the area changes too, the one before doesn't
-        assert_eq!(
-            (scale(WidthChange::Thicken(2.0), None, 201), scale(WidthChange::Thicken(2.0), None, 99)),
-            (1.5, 1.0)
-        );
+        // without the taper a sample changes when a piece either side of it touches the area: the
+        // samples just outside it too, not the next ones
+        let thick = |i: usize| scale(WidthChange::Thicken(2.0), None, i);
+        assert_eq!((thick(201), thick(99), thick(202), thick(98)), (1.5, 1.5, 1.0, 1.0));
+        // a piece crossing the area with no sample in it (points about a pixel apart are looked at)
+        let mut two = s.clone();
+        two.path = vec![s.path[0], s.path[300]];
+        let t = two.width_adjusted(&area, WidthChange::Thicken(2.0), None, false).expect("crossed");
+        assert_eq!(t.path.iter().map(|p| p.scale).collect::<Vec<_>>(), [1.5, 1.5]);
+        let narrow = |x: f32, _: f32| (150.2..=150.8).contains(&x);
+        assert!(two.width_adjusted(&narrow, WidthChange::Thicken(2.0), None, false).is_none());
         // the taper falls straight from the area's edge to the range: half way, half the change
         assert_eq!(scale(WidthChange::Thicken(2.0), Some(50.0), 225), 1.25);
         assert_eq!(scale(WidthChange::Thicken(2.0), Some(50.0), 75), 1.25);
