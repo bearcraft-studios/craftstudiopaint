@@ -1727,6 +1727,50 @@ mod tests {
         }
     }
 
+    /// How many times faster a 500 px pen's dabs are stamped tile by tile (on all threads) than
+    /// pixel by pixel, at the least. Both are timed in one run, turn about, so a busy PC slows
+    /// both alike (measured: 4.9 to 5.3 times on a quiet PC, 4.3 to 4.5 on one five times slower;
+    /// the pixel by pixel way against itself gives 1).
+    const STAMPED_FASTER: f64 = 2.5;
+
+    /// The 500 px pen's dabs stamped both ways, timed (`--release --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn wide_dabs_stamped_timed() {
+        let layer = Raster::new(2894, 4093);
+        let s = pen(100.0, AntiAliasing::Middle);
+        let dabs: Vec<Dab> = (0..24).map(|k| dab(600.0 + k as f32 * 70.0, 900.0 + k as f32 * 95.0, 250.0)).collect();
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let (mut tiles, mut pixels) = (Vec::new(), Vec::new());
+        for round in 0..9 {
+            let mut a = StrokePaint::new(&layer, &s, red(), 1);
+            let mut b = a.clone();
+            let t = std::time::Instant::now();
+            for d in &dabs {
+                a.add_dab(d, &layer);
+            }
+            tiles.push(ms(t));
+            let t = std::time::Instant::now();
+            for d in &dabs {
+                b.add_dab_pixel_by_pixel(d, &layer);
+            }
+            pixels.push(ms(t));
+            if round == 0 {
+                assert_eq!(buffers_bits(&a), buffers_bits(&b));
+            }
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
+        };
+        let (tiles, pixels) = (median(&mut tiles), median(&mut pixels));
+        let faster = pixels / tiles.max(1e-6);
+        println!(
+            "24 dabs of 500 px stamped in {tiles:.2} ms tile by tile, {pixels:.2} ms pixel by pixel: {faster:.2} times faster"
+        );
+        assert!(faster >= STAMPED_FASTER, "stamped only {faster:.2} times faster (at least {STAMPED_FASTER})");
+    }
+
     #[test]
     fn a_paper_texture_breaks_up_the_paint() {
         let mut s = pen(100.0, AntiAliasing::None);
