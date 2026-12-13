@@ -16,9 +16,9 @@ use craftstudiopaint_engine::stroke::Dab;
 
 use super::Editor;
 
-/// How near (screen pixels at 150 %) a stroke must start to a ruler to follow it (measured: 48
-/// snapped, 55 didn't).
-pub const SNAP_REACH: f32 = 50.0 / 1.5;
+/// How near (screen pixels at 100 %, times the display's scale) a stroke must start to a ruler
+/// to follow it, strictly inside (measured at 150 %: 48 snapped, 55 didn't).
+pub const SNAP_REACH: f32 = 32.0;
 /// A stroke on a perspective ruler's layer is held at its start until the pen is this far from
 /// it (interface units) or this long (seconds) has passed since pen-down, whichever comes first;
 /// then its way is chosen from its heading.
@@ -889,7 +889,7 @@ impl Editor {
                 let on_screen = r.mapped(|p| m.apply(p));
                 (on_screen.nearest(at).1, on_screen)
             })
-            .filter(|(d, _)| *d <= reach)
+            .filter(|(d, _)| *d < reach)
             .min_by(|x, y| x.0.total_cmp(&y.0))
             .map(|(_, r)| r)
     }
@@ -922,7 +922,7 @@ impl Editor {
                 let on_screen = r.mapped(|p| m.apply(p));
                 (on_screen.nearest(at).1, on_screen)
             })
-            .filter(|(d, _)| *d <= reach)
+            .filter(|(d, _)| *d < reach)
             .min_by(|x, y| x.0.total_cmp(&y.0))
             .map(|(_, r)| r)
     }
@@ -1051,6 +1051,21 @@ mod tests {
     /// The canvas point under screen point (x, y).
     fn canvas(e: &Editor, x: f32, y: f32) -> Vec2 {
         e.screen_to_canvas(Vec2::new(x, y)).unwrap()
+    }
+
+    #[test]
+    fn a_stroke_takes_a_ruler_only_strictly_inside_32_dp() {
+        let mut e = editor();
+        assert!(e.ruler_begin(Vec2::new(50.0, 100.0), LINEAR));
+        e.ruler_to(Vec2::new(350.0, 100.0));
+        assert!(e.ruler_end());
+        let mid = canvas(&e, 200.0, 100.0);
+        // at 150 %: 48 screen pixels
+        e.set_viewport(Viewport { width: 400.0, height: 300.0, density: 1.5, insets: [0.0; 4] });
+        let on = e.to_screen().apply(mid);
+        let snaps = |off: f32| e.ruler_for(Vec2::new(on.x, on.y + off)).is_some();
+        assert!(snaps(0.0) && snaps(47.0) && snaps(-47.0));
+        assert!(!snaps(48.5) && !snaps(49.0) && !snaps(-49.0));
     }
 
     #[test]
