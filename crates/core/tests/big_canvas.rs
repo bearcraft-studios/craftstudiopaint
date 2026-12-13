@@ -28,7 +28,7 @@ const SCREEN: (u32, u32) = (2560, 1600);
 const CLIP_WROTE: f64 = 1700.0;
 const CLIP_READ: f64 = 2500.0;
 const PROJECT_WROTE: f64 = 1400.0;
-const PROJECT_READ: f64 = 900.0;
+const PROJECT_READ: f64 = 700.0;
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
