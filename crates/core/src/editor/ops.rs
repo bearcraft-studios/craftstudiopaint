@@ -12,7 +12,7 @@ use craftstudiopaint_engine::document::{Layer, LayerBlend, LayerId, LayerKind};
 use craftstudiopaint_engine::flood;
 use craftstudiopaint_engine::geom::{IRect, Vec2};
 use craftstudiopaint_engine::optools::{
-    self, FillKind, FillTool, OpSettings, Refer, SelectShape, SelectTool, TextColour, TextTool,
+    self, FillKind, FillTool, OpSettings, Refer, ReferExclude, SelectShape, SelectTool, TextColour, TextTool,
 };
 use craftstudiopaint_engine::raster::{Raster, TILE};
 use craftstudiopaint_engine::selection::{SelectMode, Selection, ellipse_points};
@@ -697,7 +697,7 @@ impl Editor {
         };
         let within: Vec<bool> = shape.cover().iter().map(|v| *v >= 128).collect();
         let reference = if f.refer_multiple {
-            self.reference_picture(f.refer)
+            self.reference_picture(f.refer, f.exclude)
         } else {
             match self.document.layer(id) {
                 Some(l) => l.pixels.clone(),
@@ -726,7 +726,7 @@ impl Editor {
         let (w, h) = self.canvas_size();
         let shape = Selection::polygon(w, h, points, false);
         let within: Vec<bool> = shape.cover().iter().map(|v| *v >= 128).collect();
-        let reference = self.reference_picture(Refer::All);
+        let reference = self.reference_picture(Refer::All, ReferExclude::STORED);
         let (_, outside) = flood::closed_areas(&reference, &within, &optools::shrink_settings());
         let cover: Vec<u8> = within.iter().zip(&outside).map(|(i, o)| if *i && !*o { 255 } else { 0 }).collect();
         Selection::from_cover(w, h, cover)
@@ -964,18 +964,20 @@ impl Editor {
     // ---- fill ----
 
     /// What a fill referring to other layers looks at: the layers worked out together without
-    /// the paper and the draft layers (only the reference layers, when that is asked and there
+    /// the kinds `exclude` leaves out (only the reference layers, when that is asked and there
     /// are some).
-    fn reference_picture(&self, refer: Refer) -> Raster {
+    fn reference_picture(&self, refer: Refer, exclude: ReferExclude) -> Raster {
         let mut doc = self.document.clone();
-        doc.paper.visible = false;
-        fn drop_drafts(list: &mut Vec<Layer>) {
-            list.retain(|l| !l.draft);
+        if exclude.paper {
+            doc.paper.visible = false;
+        }
+        fn drop_left_out(list: &mut Vec<Layer>, exclude: &ReferExclude, editing: LayerId) {
+            list.retain(|l| !exclude.drops(l, editing));
             for l in list.iter_mut() {
-                drop_drafts(&mut l.children);
+                drop_left_out(&mut l.children, exclude, editing);
             }
         }
-        drop_drafts(&mut doc.layers);
+        drop_left_out(&mut doc.layers, &exclude, self.layer);
         if refer == Refer::Reference && doc.all().iter().any(|l| l.reference) {
             fn keep_reference(list: &mut Vec<Layer>) {
                 list.retain(|l| l.reference || (l.is_folder() && has_reference(&l.children)));
@@ -1021,7 +1023,7 @@ impl Editor {
         }
         let Some(id) = self.paintable_raster() else { return false };
         let reference = if f.refer_multiple {
-            self.reference_picture(f.refer)
+            self.reference_picture(f.refer, f.exclude)
         } else {
             match self.document.layer(id) {
                 Some(l) => l.pixels.clone(),
@@ -1052,7 +1054,7 @@ impl Editor {
             return false;
         }
         let reference = if f.refer_multiple {
-            self.reference_picture(f.refer)
+            self.reference_picture(f.refer, f.exclude)
         } else {
             match self.document.layer(self.layer) {
                 Some(l) => l.pixels.clone(),
@@ -1075,7 +1077,7 @@ impl Editor {
             return false;
         }
         let reference = match refer {
-            Some(r) => self.reference_picture(r),
+            Some(r) => self.reference_picture(r, ReferExclude::STORED),
             None => match self.document.layer(self.layer) {
                 Some(l) => l.pixels.clone(),
                 None => return false,
@@ -1892,6 +1894,51 @@ mod tests {
         e.stroke_begin(at, PenState::new(1.0, 0.0));
         let l = e.document().layer(paint).unwrap();
         assert_eq!((l.pixels.pixel(10, 10)[3], l.pixels.pixel(199, 99)[3]), (255, 255));
+    }
+
+    #[test]
+    fn the_fill_leaves_out_the_kinds_of_layer_it_is_told_to() {
+        let mut e = editor();
+        let lines = e.add_layer();
+        if let Some(l) = e.document.layer_mut(lines) {
+            for i in 20..80 {
+                for (x, y) in [(i, 20), (i, 79), (20, i), (79, i)] {
+                    l.pixels.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        let paint = e.add_layer();
+        take(&mut e, "Fill", 0);
+        let Some(OpSettings::Fill(tool)) = e.tools_mut().op_mut().cloned() else { panic!("no fill") };
+        // whether a press inside the box fills out past it, the box's layer `lines` set by
+        // `layer` and the tool's exclusions by `exclude`
+        let leaks = |e: &mut Editor, layer: &dyn Fn(&mut Layer), exclude: &dyn Fn(&mut ReferExclude)| {
+            if let Some(l) = e.document.layer_mut(lines) {
+                layer(l);
+            }
+            let mut f = tool.clone();
+            exclude(&mut f.exclude);
+            assert!(e.fill_at(Vec2::new(50.0, 50.0), &f));
+            let out = e.document().layer(paint).map_or(0, |l| l.pixels.pixel(10, 10)[3]);
+            assert!(e.undo());
+            out == 255
+        };
+        assert!(!leaks(&mut e, &|_| {}, &|_| {}));
+        // a locked layer stops the fill until locked layers are left out
+        assert!(!leaks(&mut e, &|l| l.locked = true, &|_| {}));
+        assert!(leaks(&mut e, &|_| {}, &|x| x.locked = true));
+        // a draft layer is left out as stored, and stops the fill once drafts count
+        assert!(leaks(&mut e, &|l| (l.locked, l.draft) = (false, true), &|_| {}));
+        assert!(!leaks(&mut e, &|_| {}, &|x| x.draft = false));
+        // the text toggle drops text and balloon layers, the editing toggle the layer filled
+        let mut l = e.document().layer(lines).cloned().unwrap();
+        let all = ReferExclude { text: true, editing: true, paper: true, locked: true, draft: true };
+        l.draft = false;
+        assert!(!all.drops(&l, paint) && all.drops(&l, lines));
+        for kind in [LayerKind::Text, LayerKind::Balloon] {
+            l.kind = kind;
+            assert!(all.drops(&l, paint) && !ReferExclude::STORED.drops(&l, paint));
+        }
     }
 
     #[test]

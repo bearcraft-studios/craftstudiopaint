@@ -95,6 +95,34 @@ pub struct SelectTool {
 /// 140 px snapped, 350 didn't; stored 200).
 pub const MAGNET_REACH: f32 = 200.0;
 
+/// The kinds of layer "refer multiple" leaves out (Exclude from reference: one toggle each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReferExclude {
+    /// Text and balloon layers.
+    pub text: bool,
+    /// The layer being filled.
+    pub editing: bool,
+    pub paper: bool,
+    pub locked: bool,
+    pub draft: bool,
+}
+
+impl ReferExclude {
+    /// Every stored sub tool's: the draft layers and the paper left out.
+    pub const STORED: ReferExclude =
+        ReferExclude { text: false, editing: false, paper: true, locked: false, draft: true };
+
+    /// Whether layer `l` is left out while `editing` is the layer being filled (a folder left out
+    /// takes its layers with it).
+    pub fn drops(&self, l: &crate::document::Layer, editing: crate::document::LayerId) -> bool {
+        use crate::document::LayerKind;
+        (self.text && matches!(l.kind, LayerKind::Text | LayerKind::Balloon))
+            || (self.editing && l.id == editing)
+            || (self.locked && l.locked)
+            || (self.draft && l.draft)
+    }
+}
+
 /// Which layers "refer multiple" looks at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Refer {
@@ -148,6 +176,8 @@ pub struct FillTool {
     /// Looks at the other layers (by `refer`), else the editing layer only.
     pub refer_multiple: bool,
     pub refer: Refer,
+    /// The kinds of layer the other layers looked at leave out.
+    pub exclude: ReferExclude,
     pub vector_path: bool,
     /// 0..100.
     pub opacity: f32,
@@ -732,6 +762,7 @@ fn fill(refer_multiple: bool) -> OpSettings {
         scale_mode: ScaleMode::Darkest,
         refer_multiple,
         refer: Refer::All,
+        exclude: ReferExclude::STORED,
         vector_path: false,
         opacity: 100.0,
         anti_aliasing: true,
@@ -759,6 +790,7 @@ fn closed(kind: FillKind) -> OpSettings {
         scale_mode: ScaleMode::Darkest,
         refer_multiple: true,
         refer: Refer::All,
+        exclude: ReferExclude::STORED,
         vector_path: false,
         opacity: 100.0,
         anti_aliasing: true,
@@ -775,6 +807,8 @@ fn auto_select(refer_multiple: bool, referred: bool) -> OpSettings {
     if referred {
         f.refer = Refer::Reference;
         f.vector_path = true;
+        // its stored exclusions keep the draft layers
+        f.exclude.draft = false;
     }
     OpSettings::Fill(f)
 }
