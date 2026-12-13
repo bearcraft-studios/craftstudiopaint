@@ -46,6 +46,12 @@ impl BorderPlace {
             }
         }
     }
+
+    /// How far out of the selection the middle of a line `width` wide lies (negative: inside).
+    pub fn line_offset(self, width: f32) -> f32 {
+        let (inner, outer) = self.split(width);
+        (outer - inner) / 2.0
+    }
 }
 
 impl SelectMode {
@@ -434,6 +440,125 @@ impl Selection {
         }
         out
     }
+
+    /// The selection's border as lines along its pixels' edges (selected at least half against
+    /// the rest), the selected pixels on each line's right as it goes (clockwise round a selected
+    /// area), with points only where it turns. Each line is closed (its first point not repeated)
+    /// unless `at_edge` is off and it ran along the canvas's edge: those stretches are left out
+    /// and what is left of it comes as open lines. The bool: closed.
+    pub fn border_lines(&self, at_edge: bool) -> Vec<(Vec<Vec2>, bool)> {
+        use std::collections::HashMap;
+        type P = (i32, i32);
+        let (w, h) = (self.width as i32, self.height as i32);
+        let on = |x: i32, y: i32| self.at(x, y) >= 128;
+        // every pixel edge on the border, from one corner to the next, the selected pixel right
+        let mut from: HashMap<P, Vec<P>> = HashMap::new();
+        for y in 0..=h {
+            for x in 0..w {
+                match (on(x, y - 1), on(x, y)) {
+                    (false, true) => from.entry((x, y)).or_default().push((x + 1, y)),
+                    (true, false) => from.entry((x + 1, y)).or_default().push((x, y)),
+                    _ => {}
+                }
+            }
+        }
+        for x in 0..=w {
+            for y in 0..h {
+                match (on(x - 1, y), on(x, y)) {
+                    (true, false) => from.entry((x, y)).or_default().push((x, y + 1)),
+                    (false, true) => from.entry((x, y + 1)).or_default().push((x, y)),
+                    _ => {}
+                }
+            }
+        }
+        let mut starts: Vec<P> = from.keys().copied().collect();
+        starts.sort_unstable_by_key(|p| (p.1, p.0));
+        let on_canvas_edge =
+            |a: P, b: P| (a.1 == b.1 && (a.1 == 0 || a.1 == h)) || (a.0 == b.0 && (a.0 == 0 || a.0 == w));
+        // the points of a run of corners where the way turns (its ends kept when open)
+        let turns = |run: &[P], closed: bool| -> Vec<Vec2> {
+            let n = run.len();
+            let dir = |i: usize| (run[(i + 1) % n].0 - run[i].0, run[(i + 1) % n].1 - run[i].1);
+            (0..n)
+                .filter(|&i| {
+                    if closed { dir((i + n - 1) % n) != dir(i) } else { i == 0 || i == n - 1 || dir(i - 1) != dir(i) }
+                })
+                .map(|i| Vec2::new(run[i].0 as f32, run[i].1 as f32))
+                .collect()
+        };
+        let mut lines = Vec::new();
+        for s in starts {
+            while let Some(first) = from.get_mut(&s).and_then(|v| v.pop()) {
+                let mut run = vec![s];
+                let (mut at, mut dir) = (first, (first.0 - s.0, first.1 - s.1));
+                while at != s {
+                    run.push(at);
+                    let Some(outs) = from.get_mut(&at).filter(|o| !o.is_empty()) else { break };
+                    // where two selected areas touch at a corner, turn right: each keeps its line
+                    let pick = [(-dir.1, dir.0), dir, (dir.1, -dir.0)]
+                        .iter()
+                        .find_map(|d| outs.iter().position(|o| (o.0 - at.0, o.1 - at.1) == *d))
+                        .unwrap_or(0);
+                    let next = outs.swap_remove(pick);
+                    dir = (next.0 - at.0, next.1 - at.1);
+                    at = next;
+                }
+                let n = run.len();
+                let edge = |i: usize| on_canvas_edge(run[i], run[(i + 1) % n]);
+                match (0..n).find(|&i| edge(i)) {
+                    Some(k) if !at_edge => {
+                        // the stretches off the canvas's edge, from just after one on it
+                        let mut part: Vec<P> = Vec::new();
+                        for j in 1..=n {
+                            let i = (k + j) % n;
+                            if edge(i) {
+                                if part.len() > 1 {
+                                    lines.push((turns(&part, false), false));
+                                }
+                                part.clear();
+                            } else {
+                                if part.is_empty() {
+                                    part.push(run[i]);
+                                }
+                                part.push(run[(i + 1) % n]);
+                            }
+                        }
+                    }
+                    _ => lines.push((turns(&run, true), true)),
+                }
+            }
+        }
+        lines
+    }
+}
+
+/// A line pushed `d` to its left as it goes (out of the selection for
+/// [`Selection::border_lines`]; a negative `d` the other way): each side moved `d` along its
+/// normal, its corners where the moved sides meet (square corners stay square).
+pub fn offset_line(points: &[Vec2], closed: bool, d: f32) -> Vec<Vec2> {
+    let n = points.len();
+    let normal = |a: Vec2, b: Vec2| {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len = dx.hypot(dy);
+        if len > 0.0 { Vec2::new(dy / len, -dx / len) } else { Vec2::default() }
+    };
+    (0..n)
+        .map(|i| {
+            let before = i.checked_sub(1).or(closed.then_some(n - 1));
+            let after = (i + 1 < n).then_some(i + 1).or(closed.then_some(0));
+            let nb = before.map(|j| normal(points[j], points[i]));
+            let na = after.map(|j| normal(points[i], points[j]));
+            let m = match (nb, na) {
+                (Some(a), Some(b)) => {
+                    let cos = a.x * b.x + a.y * b.y;
+                    if cos > -0.9 { (a + b) * (1.0 / (1.0 + cos)) } else { a }
+                }
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => Vec2::default(),
+            };
+            points[i] + m * d
+        })
+        .collect()
 }
 
 /// An ellipse's outline inside the box with corners `a` and `b`, as many corners as keep it round.
@@ -790,6 +915,40 @@ mod tests {
         // the canvas's edge closes a selection reaching it
         assert_eq!(Selection::all(3, 2).outline().len(), 4);
         assert!(Selection::none(3, 2).outline().is_empty());
+    }
+
+    #[test]
+    fn border_lines_go_clockwise_round_each_area_and_move_out_square_cornered() {
+        let v = |p: &[(f32, f32)]| p.iter().map(|&(x, y)| Vec2::new(x, y)).collect::<Vec<_>>();
+        let s = Selection::rectangle(10, 10, Vec2::new(2.0, 3.0), Vec2::new(6.0, 5.0), false);
+        let lines = s.border_lines(false);
+        assert_eq!(lines, vec![(v(&[(2.0, 3.0), (6.0, 3.0), (6.0, 5.0), (2.0, 5.0)]), true)]);
+        // out by 1.5 (a 3 px line outside), the corners still square; in by 1.5 the other way
+        let out = offset_line(&lines[0].0, true, BorderPlace::Outside.line_offset(3.0));
+        assert_eq!(out, v(&[(0.5, 1.5), (7.5, 1.5), (7.5, 6.5), (0.5, 6.5)]));
+        assert_eq!(offset_line(&lines[0].0, true, -0.5), v(&[(2.5, 3.5), (5.5, 3.5), (5.5, 4.5), (2.5, 4.5)]));
+        let place = |p: BorderPlace, w: f32| p.line_offset(w);
+        assert_eq!(
+            (place(BorderPlace::Inside, 3.0), place(BorderPlace::Centre, 3.0), place(BorderPlace::Centre, 4.0)),
+            (-1.5, -0.5, 0.0)
+        );
+        // the canvas's edge: a line there only when asked, else the rest as an open line
+        let all = Selection::all(4, 3);
+        assert!(all.border_lines(false).is_empty());
+        assert_eq!(all.border_lines(true), vec![(v(&[(0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)]), true)]);
+        let left = Selection::rectangle(10, 10, Vec2::new(0.0, 2.0), Vec2::new(4.0, 5.0), false);
+        let open = left.border_lines(false);
+        assert_eq!(open, vec![(v(&[(0.0, 2.0), (4.0, 2.0), (4.0, 5.0), (0.0, 5.0)]), false)]);
+        // an open line's ends move straight out
+        assert_eq!(offset_line(&open[0].0, false, 1.0), v(&[(0.0, 1.0), (5.0, 1.0), (5.0, 6.0), (0.0, 6.0)]));
+        // two pixels touching at a corner keep a line each
+        let mut c = vec![0u8; 16];
+        c[4 + 1] = 255;
+        c[2 * 4 + 2] = 255;
+        let two = Selection::from_cover(4, 4, c).unwrap().border_lines(true);
+        assert_eq!(two.len(), 2);
+        assert!(two.iter().all(|(p, closed)| *closed && p.len() == 4), "{two:?}");
+        assert!(Selection::none(3, 2).border_lines(true).is_empty());
     }
 
     #[test]

@@ -1017,10 +1017,14 @@ impl Editor {
     }
 
     /// Edit › Outline Selection: a line `o.width` pixels wide along the selection's edge, in the
-    /// main colour, on the chosen raster layer (not kept inside the selection).
+    /// main colour, on the chosen raster layer (not kept inside the selection); on a vector layer
+    /// vector lines of that width, square cornered, round each selected area.
     pub fn outline_selection(&mut self, o: &Outline) -> bool {
         self.name_step("Outline Selection");
         let Some(sel) = self.selection.clone() else { return false };
+        if let Some(id) = self.paintable_vector() {
+            return self.outline_selection_in_lines(id, &sel.selection, o);
+        }
         let Some(id) = self.paintable_raster() else { return false };
         let cover = sel.selection.border_cover(o.width, o.place, o.round, o.smooth, o.at_edge);
         if cover.iter().all(|c| *c == 0) {
@@ -1034,6 +1038,68 @@ impl Editor {
         if lay_cover(clear, &mut l.pixels, &cover, colour, 1.0, keep, None).is_empty() {
             return false;
         }
+        self.record(before);
+        true
+    }
+
+    /// Outline Selection on vector layer `id`: a plain round line `o.width` wide along each
+    /// stretch of the selection's border, moved out or in by its border type, every turn a corner
+    /// control point.
+    fn outline_selection_in_lines(&mut self, id: LayerId, sel: &Selection, o: &Outline) -> bool {
+        use craftstudiopaint_engine::selection::offset_line;
+        use craftstudiopaint_engine::stroke::PathPoint;
+        use craftstudiopaint_engine::subtool::BrushSettings;
+        use craftstudiopaint_engine::vector::VectorStroke;
+        if !(o.width.is_finite() && o.width > 0.0) {
+            return false;
+        }
+        let lines = sel.border_lines(o.at_edge);
+        if lines.is_empty() {
+            return false;
+        }
+        let before = self.snapshot();
+        let mut settings = BrushSettings::round(o.width);
+        settings.anti_aliasing = if o.smooth { AntiAliasing::Middle } else { AntiAliasing::None };
+        let settings = Arc::new(settings);
+        let (main, sub) = (self.colour(), self.sub_colour());
+        let d = o.place.line_offset(o.width);
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let colour = l.drawing_colour(main);
+        for (points, closed) in lines {
+            let mut points = offset_line(&points, closed, d);
+            if closed && let Some(p) = points.first().copied() {
+                points.push(p);
+            }
+            let path: Vec<PathPoint> = points
+                .iter()
+                .enumerate()
+                .map(|(i, p)| PathPoint {
+                    x: p.x,
+                    y: p.y,
+                    pressure: 1.0,
+                    tilt: 1.0,
+                    azimuth: 0.0,
+                    twist: 0.0,
+                    time: i as f64 * 0.01,
+                    speed: 0.0,
+                    scale: 1.0,
+                    opacity: 1.0,
+                })
+                .collect();
+            let every: Vec<usize> = (0..path.len()).collect();
+            l.strokes.push(Arc::new(VectorStroke {
+                path,
+                pins: every.clone(),
+                corners: every,
+                fitted: true,
+                settings: settings.clone(),
+                colour,
+                sub,
+                zoom: 1.0,
+                seed: 0,
+            }));
+        }
+        self.document.redraw(id);
         self.record(before);
         true
     }
@@ -1927,6 +1993,32 @@ mod tests {
         assert!(e.outline_selection(&Outline { width: 3.0, place: BorderPlace::Outside, ..o }));
         assert_eq!(opaque(&e), 36 * 36 - 10 * 10);
         assert_eq!(selected(&e), 30 * 30);
+    }
+
+    #[test]
+    fn outline_selection_on_a_vector_layer_adds_a_closed_line_round_the_selection() {
+        let mut e = editor();
+        let id = e.add_vector_layer();
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (50.0, 20.0), (80.0, 50.0));
+        e.set_colour(Rgba::from_rgb_hex(0xFF0000));
+        let o = Outline { width: 4.0, place: BorderPlace::Outside, round: false, smooth: false, at_edge: false };
+        assert!(e.outline_selection(&o));
+        let l = e.document().layer(id).unwrap();
+        assert_eq!(l.strokes.len(), 1);
+        let s = &l.strokes[0];
+        let at: Vec<(f32, f32)> = s.path.iter().map(|p| (p.x, p.y)).collect();
+        // 2 px out from the edge (the line's middle), closed, a corner at every turn
+        assert_eq!(at, vec![(48.0, 18.0), (82.0, 18.0), (82.0, 52.0), (48.0, 52.0), (48.0, 18.0)]);
+        assert_eq!((s.settings.size_px(), s.colour.rgb_hex(), s.corners.len()), (4.0, 0xFF0000, 5));
+        // drawn: the line covers 46..50 above the top, nothing inside the selection
+        assert_eq!((l.pixels.pixel(65, 17)[3], l.pixels.pixel(65, 35)[3], l.pixels.pixel(65, 21)[3]), (255, 0, 0));
+        // inside: in by half the width; one undo takes it off
+        assert!(e.outline_selection(&Outline { place: BorderPlace::Inside, ..o }));
+        let l = e.document().layer(id).unwrap();
+        assert_eq!((l.strokes[1].path[0].x, l.strokes[1].path[0].y), (52.0, 22.0));
+        assert!(e.undo());
+        assert_eq!(e.document().layer(id).unwrap().strokes.len(), 1);
     }
 
     #[test]
