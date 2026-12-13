@@ -1270,6 +1270,323 @@ def level_correction():
     return out
 
 
+# ---- more bar commands: transforms, the view's turns, snaps, layers, corrections and filters ----
+
+def layer_sheet(c, hw=7.0, hh=3.3):
+    """A layer seen from above: a flat diamond's corners round c (as Flatten's pages)."""
+    return [(c[0], c[1] - hh), (c[0] + hw, c[1]), (c[0], c[1] + hh), (c[0] - hw, c[1])]
+
+
+def two_way(a, b, head=2.6):
+    """A line from a to b with a head at each end."""
+    d = (b[0] - a[0], b[1] - a[1])
+    n = math.hypot(*d)
+    u = (d[0] / n, d[1] / n)
+    inset = head * 0.8
+    body = cap((a[0] + u[0] * inset, a[1] + u[1] * inset), (b[0] - u[0] * inset, b[1] - u[1] * inset))
+    return [body, arrowhead(a, (-u[0], -u[1]), head), arrowhead(b, u, head)]
+
+
+def free_transform():
+    # a frame pulled out of square, a handle on each corner (each corner moved on its own)
+    pts = [(4.5, 6.0), (19.0, 3.8), (20.0, 19.5), (6.0, 17.2)]
+    return line(pts, W, True) + [dot(p, 1.6) for p in pts]
+
+
+def flip_layer_h():
+    # a layer and a two-headed arrow across under it (the layer turned over left to right)
+    return line(layer_sheet((12, 7.5)), W, True) + two_way((3.5, 17.5), (20.5, 17.5))
+
+
+def flip_layer_v():
+    # a layer and a two-headed arrow up and down beside it
+    return line(layer_sheet((9, 12), 6.0, 2.9), W, True) + two_way((19.5, 3.5), (19.5, 20.5))
+
+
+def turn_mark(c, a_end, length=13.5):
+    # the turns' angle: a line out to the right of c, a line at a_end degrees, a corner mark at c
+    t = math.radians(a_end)
+    return [cap(c, (c[0] + length, c[1])), cap(c, (c[0] + length * math.cos(t), c[1] + length * math.sin(t)))]
+
+
+def rotate_90():
+    # a right angle, its corner marked, and an arrow turning a quarter round it
+    c = (6.0, 18.0)
+    mark = line([(6.0, 14.6), (9.4, 14.6), (9.4, 18.0)], T)
+    return turn_mark(c, -90, 14.0) + mark + arc_arrow(c, 9.5, -90, -20, W, 2.8)
+
+
+def rotate_180():
+    # a straight line across and an arrow turning half round over it
+    return [cap((2.5, 16.5), (21.5, 16.5))] + arc_arrow((12, 16.5), 8.0, 180, 340, W, 2.8)
+
+
+def rotate_270():
+    # a right angle and an arrow turning three quarters round its corner, the long way
+    c = (11.0, 12.0)
+    return turn_mark(c, -90, 9.0) + arc_arrow(c, 6.0, 18, 246, W, 2.6)
+
+
+def magnet():
+    # a magnet over the thing it snaps to: a bow opening down, its two poles solid
+    out = [arc((12, 8.5), 4.6, 180, 360), cap((7.4, 8.5), (7.4, 10.0)), cap((16.6, 8.5), (16.6, 10.0))]
+    return out + [box(6.0, 10.0, 8.8, 12.6, 0.4), box(15.2, 10.0, 18.0, 12.6, 0.4)]
+
+
+def snap_rulers():
+    # a magnet over a ruler, its marks reaching down from its top
+    return magnet() + frame(3.5, 15.5, 20.5, 20.5) + [cap((x, 15.5), (x, 17.8)) for x in (7.75, 12, 16.25)]
+
+
+def snap_special():
+    # a magnet over two curved guides (rulers that aren't straight)
+    return magnet() + [arc((12, 29), 14.5, 238, 302), arc((12, 29), 10.0, 236, 304)]
+
+
+def snap_grid():
+    # a magnet over a strip of grid
+    out = magnet() + [cap((3, 15.5), (21, 15.5)), cap((3, 20.5), (21, 20.5))]
+    return out + [cap((x, 14.5), (x, 21.5)) for x in (6, 12, 18)]
+
+
+def layer_above():
+    # two layers, the upper solid, and an arrow up beside them (the layer above chosen)
+    return [poly(layer_sheet((10, 7.5)), 0.4)] + line(layer_sheet((10, 15.5)), W, True) + [
+        cap((20.0, 20.5), (20.0, 6.5)), arrowhead((20.0, 3.5), (0, -1), 2.8)]
+
+
+def layer_below():
+    # two layers, the lower solid, and an arrow down beside them
+    return line(layer_sheet((10, 8.5)), W, True) + [poly(layer_sheet((10, 16.5)), 0.4)] + [
+        cap((20.0, 3.5), (20.0, 17.5)), arrowhead((20.0, 20.5), (0, 1), 2.8)]
+
+
+def rasterize():
+    # a smooth curve between two points on the left, a stair of pixels on the right (lines made pixels)
+    curve = line([(3.5, 19.0), (4.6, 14.6), (6.8, 11.0), (9.4, 8.2)])
+    nodes = [box(2.2, 17.7, 4.8, 20.3), box(8.1, 6.9, 10.7, 9.5)]
+    stair = [box(12.5 + 2.6 * i, 17.6 - 3.2 * i, 15.1 + 2.6 * i, 20.8 - 3.2 * i) for i in range(4)]
+    return curve + nodes + stair
+
+
+def convert_layer():
+    # a layer outlined, an arrow turning down from it to a solid one (a layer made another kind)
+    a = line(layer_sheet((8.5, 7.0), 5.5, 2.8), W, True)
+    b = [poly(layer_sheet((14.5, 18.0), 5.5, 2.8), 0.4)]
+    return a + b + arc_arrow((13.5, 9.5), 5.5, -60, 50, W, 2.6)
+
+
+def paste_shown():
+    # the part of the canvas on screen, dashed, an arrow down into a solid piece in its middle
+    return dashed_rect(3, 3, 21, 21, 3) + [cap((12, 6.5), (12, 10.5)), arrowhead((12, 13.4), (0, 1), 2.8),
+                                           box(8.5, 14.3, 15.5, 17.8, 0.5)]
+
+
+def half_disc(c, r, a0, a1, n=12):
+    """A solid part of a disc from angle a0 to a1 (degrees), closed through c's line."""
+    return poly([(c[0] + r * math.cos(math.radians(a0 + (a1 - a0) * k / n)),
+                  c[1] + r * math.sin(math.radians(a0 + (a1 - a0) * k / n))) for k in range(n + 1)], 0.0)
+
+
+def posterize():
+    # a frame and a solid stair rising across it (smooth tones cut into a few steps)
+    steps = [(3.5, 20.5), (3.5, 15.0), (9.2, 15.0), (9.2, 9.5), (14.8, 9.5), (14.8, 4.0), (20.5, 4.0), (20.5, 20.5)]
+    return frame(3.5, 4.0, 20.5, 20.5) + [poly(steps)]
+
+
+def reverse_gradient():
+    # a card, its left half solid with a round hole, its right half open with a solid half disc
+    card = frame(3.5, 5, 20.5, 19)
+    return card + [box(3.5, 5, 12, 19)] + cut(half_disc((12, 12), 4.2, 90, 270)) + [half_disc((12, 12), 4.2, -90, 90)]
+
+
+def colour_balance():
+    # a beam on a point, an open weight at one end and a solid one at the other (colours weighed)
+    return [poly([(12, 12.6), (8.8, 20), (15.2, 20)], 0.3), cap((3, 13.5), (21, 10.5)),
+            ring((5.5, 9.6), 2.5), dot((18.5, 7.4), 3.3)]
+
+
+def binarize():
+    # a square cut corner to corner, its lower half solid (every pixel black or white)
+    return frame(3.5, 3.5, 20.5, 20.5) + [poly([(3.5, 3.5), (20.5, 20.5), (3.5, 20.5)])]
+
+
+def gradient_map():
+    # a strip fading from solid to empty, three stops under it (its tones given colours)
+    out = frame(3.5, 4, 20.5, 10)
+    for i in range(5):
+        x = 3.5 + i * 3.4
+        out.append(box(x, 4, x + 3.4 * (1 - i / 5), 10))
+    for x in (5.5, 12, 18.5):
+        out += [poly([(x, 12.2), (x - 1.8, 14.8), (x + 1.8, 14.8)], 0.2)] + frame(x - 1.8, 16.5, x + 1.8, 20.1)
+    return out + [box(10.2, 16.5, 13.8, 20.1)]
+
+
+def colour_match():
+    # a solid square and an open one, an arrow turning from the first to the second (colours taken over)
+    return [box(3.5, 3.5, 11.5, 11.5, 1.0)] + frame(12.5, 12.5, 20.5, 20.5) + arc_arrow((12.5, 11.5), 7.0, -84, -12, W, 2.6)
+
+
+def soft_edge(cols, rows):
+    # dots fading to the right of a solid edge: each column's dots smaller
+    out = []
+    for i, (x, r) in enumerate(cols):
+        for y in rows:
+            out.append(dot((x, y + (1.8 if i % 2 else 0.0)), r))
+    return out
+
+
+def blur():
+    # a solid edge breaking up into smaller and smaller dots to its right (softened)
+    return [box(3.5, 4, 9, 20)] + soft_edge([(11.8, 1.2), (15.6, 0.95), (19.4, 0.7)], (5.5, 9.5, 13.5, 17.5))
+
+
+def blur_strong():
+    # the same edge breaking up sooner, into more columns of dots
+    cols = [(9.4, 1.2), (12.4, 1.0), (15.4, 0.85), (18.4, 0.7), (21.0, 0.55)]
+    return [box(3.5, 4, 7, 20)] + soft_edge(cols, (4.8, 8.4, 12.0, 15.6, 19.2))
+
+
+def motion_blur():
+    # a solid disc moving right, three lines trailing behind it
+    return [dot((16, 12), 4.6), cap((3.5, 7.5), (10.5, 7.5)), cap((2.5, 12), (9.5, 12)), cap((3.5, 16.5), (10.5, 16.5))]
+
+
+def radial_blur():
+    # a dot with lines bursting out from it, long and short in turn
+    out = [dot((12, 12), 2.0)]
+    for k in range(12):
+        t = math.radians(k * 30)
+        r1 = 9.5 if k % 2 == 0 else 7.5
+        out.append(cap((12 + 4.6 * math.cos(t), 12 + 4.6 * math.sin(t)), (12 + r1 * math.cos(t), 12 + r1 * math.sin(t))))
+    return out
+
+
+def line_width():
+    # three lines across, each heavier than the one above
+    return [cap((4, 5.5), (20, 5.5), 0.5), cap((4, 11.5), (20, 11.5), 1.1), cap((4, 18.2), (20, 18.2), 1.9)]
+
+
+def panorama():
+    # a wide strip bent round (a picture wrapped into a view all round)
+    top = arc((12, 30), 22, 245, 295)
+    bottom = arc((12, 37), 22, 245, 295)
+    ends = []
+    for a in (245, 295):
+        t = math.radians(a)
+        ends.append(cap((12 + 22 * math.cos(t), 30 + 22 * math.sin(t)), (12 + 22 * math.cos(t), 37 + 22 * math.sin(t))))
+    return [top, bottom] + ends
+
+
+def curved_surface():
+    # a frame with upright lines crowding to its sides (a sheet round a drum)
+    out = frame(3.5, 4, 20.5, 20)
+    for a in (-52, -25, 0, 25, 52):
+        x = 12 + 8.5 * math.sin(math.radians(a))
+        out.append(cap((x, 4), (x, 20)))
+    return out
+
+
+def fish_eye():
+    # a circle and the lines across it bowed out (seen through a round lens)
+    out = [ring((12, 12), 8.5), cap((12, 3.5), (12, 20.5)), cap((3.5, 12), (20.5, 12))]
+    out += [arc((16.875, 12), 10.875, 136.4, 223.6), arc((7.125, 12), 10.875, -43.6, 43.6)]
+    return out + [arc((12, 16.875), 10.875, 226.4, 313.6), arc((12, 7.125), 10.875, 46.4, 133.6)]
+
+
+def geometric_distortion():
+    # a square, its sides bowed out, and a cross through it (the picture bent like a lens)
+    side = [arc((12, 19), 17, 241.9, 298.1)]
+    out = side + turned(side, 90) + turned(side, 180) + turned(side, 270)
+    return out + [cap((12, 6.5), (12, 17.5)), cap((6.5, 12), (17.5, 12))]
+
+
+def pinch():
+    # a square, its sides drawn in toward a dot in its middle
+    side = [arc((12, -7.55), 14.05, 55.3, 124.7)]
+    return side + turned(side, 90) + turned(side, 180) + turned(side, 270) + [dot((12, 12), 1.8)]
+
+
+def polar_coordinates():
+    # two rings and four spokes between them round a dot (a picture wrapped round a middle)
+    out = [ring((12, 12), 8.5), ring((12, 12), 4.2), dot((12, 12), 1.2)]
+    for a in (45, 135, 225, 315):
+        t = math.radians(a)
+        out.append(cap((12 + 4.2 * math.cos(t), 12 + 4.2 * math.sin(t)), (12 + 8.5 * math.cos(t), 12 + 8.5 * math.sin(t))))
+    return out
+
+
+def ripple():
+    # a drop's rings spreading on water round a dot
+    return [dot((12, 12), 1.8), ring((12, 12), 5.0), ring((12, 12), 8.6)]
+
+
+def twirl():
+    # a spiral winding out from the middle
+    pts = []
+    for k in range(37):
+        t = k / 36
+        a = math.radians(-90 + t * 600)
+        r = 1.0 + 8.0 * t
+        pts.append((12 + r * math.cos(a), 12 + r * math.sin(a)))
+    return line(pts)
+
+
+def wave():
+    # three wavy lines across
+    out = []
+    for y in (6.5, 12, 17.5):
+        out += line([(3.5 + 17 * k / 24, y + 2.0 * math.sin(k / 24 * 2 * math.pi * 1.5)) for k in range(25)])
+    return out
+
+
+def zig_zag():
+    # two zigzag lines across
+    out = []
+    for y in (8, 16):
+        out += line([(3.5 + 17 * k / 6, y + (-2.2 if k % 2 else 2.2)) for k in range(7)])
+    return out
+
+
+def mosaic():
+    # a square of tiles with gaps, some solid, some open
+    out = []
+    solid = {(0, 0), (2, 0), (1, 1), (0, 2), (2, 2)}
+    for i in range(3):
+        for j in range(3):
+            x, y = 3.5 + i * 6, 3.5 + j * 6
+            out += [box(x, y, x + 5, y + 5, 0.6)] if (i, j) in solid else frame(x + 0.5, y + 0.5, x + 4.5, y + 4.5)
+    return out
+
+
+def perlin_noise():
+    # dots of many sizes scattered like cloud
+    spots = [(5.0, 5.5, 1.8), (11.0, 4.5, 1.0), (17.5, 6.0, 2.4), (7.5, 11.0, 2.6), (14.0, 11.5, 1.2),
+             (19.5, 13.0, 1.0), (4.5, 17.0, 1.0), (10.5, 18.0, 1.6), (16.5, 18.5, 2.3)]
+    return [dot((x, y), r) for x, y, r in spots]
+
+
+def peak(c, hw, h):
+    return [(c[0], c[1] - h), (c[0] + hw, c[1]), (c[0] - hw, c[1])]
+
+
+def sharpen():
+    # a solid peak with a sharp point
+    return [poly(peak((12, 20), 7.5, 16.5))]
+
+
+def sharpen_more():
+    # two sharp peaks, a gap between them
+    back = peak((8, 20), 5.5, 13.0)
+    front = peak((15.5, 20), 6.0, 16.5)
+    return [poly(back)] + cut(poly(front, GAP)) + [poly(front)]
+
+
+def unsharp_mask():
+    # a solid peak inside a larger outline of itself (its edges made stronger)
+    return line(peak((12, 20.8), 9.0, 18.5), W, True) + [poly(peak((12, 17.6), 4.5, 9.4))]
+
+
 def scale_rotate():
     out = frame(5, 5, 19, 19)
     for x, y in ((5, 5), (19, 5), (5, 19), (19, 19), (12, 5), (12, 19), (5, 12), (19, 12)):
@@ -1715,6 +2032,20 @@ ICONS = [
     ('Preferences', thin(preferences)), ('ToneCurve', thin(tone_curve)),
     ('BrightnessContrast', thin(brightness_contrast)), ('HueSaturation', thin(hue_saturation)),
     ('GaussianBlur', thin(gaussian_blur)), ('LevelCorrection', thin(level_correction)),
+    ('FreeTransform', thin(free_transform)), ('FlipLayerHorizontal', thin(flip_layer_h)),
+    ('FlipLayerVertical', thin(flip_layer_v)), ('Rotate90', thin(rotate_90)), ('Rotate180', thin(rotate_180)),
+    ('Rotate270', thin(rotate_270)), ('SnapRulers', thin(snap_rulers)), ('SnapSpecial', thin(snap_special)),
+    ('SnapGrid', thin(snap_grid)), ('LayerAbove', thin(layer_above)), ('LayerBelow', thin(layer_below)),
+    ('Rasterize', thin(rasterize)), ('ConvertLayer', thin(convert_layer)), ('PasteShown', thin(paste_shown)),
+    ('Posterize', thin(posterize)), ('ReverseGradient', thin(reverse_gradient)),
+    ('ColourBalance', thin(colour_balance)), ('Binarize', thin(binarize)), ('GradientMap', thin(gradient_map)),
+    ('ColourMatch', thin(colour_match)), ('Blur', thin(blur)), ('BlurStrong', thin(blur_strong)),
+    ('MotionBlur', thin(motion_blur)), ('RadialBlur', thin(radial_blur)), ('LineWidth', thin(line_width)),
+    ('Panorama', thin(panorama)), ('CurvedSurface', thin(curved_surface)), ('FishEye', thin(fish_eye)),
+    ('GeometricDistortion', thin(geometric_distortion)), ('Pinch', thin(pinch)),
+    ('PolarCoordinates', thin(polar_coordinates)), ('Ripple', thin(ripple)), ('Twirl', thin(twirl)),
+    ('Wave', thin(wave)), ('ZigZag', thin(zig_zag)), ('Mosaic', thin(mosaic)), ('PerlinNoise', thin(perlin_noise)),
+    ('Sharpen', thin(sharpen)), ('SharpenMore', thin(sharpen_more)), ('UnsharpMask', thin(unsharp_mask)),
     # the Intermediate Color palette's tab
     ('TabIntermediate', tab_intermediate),
     # the Approximate Color palette's tab
@@ -1785,8 +2116,8 @@ def main():
            '',
            'use super::icons::{Kind, Prim};',
            '',
-           '/// Every icon the interface shows.',
-           '#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]',
+           '/// Every icon the interface shows (to the apps, its number in `Icon::ALL`: see `icons.rs`).',
+           '#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]',
            'pub enum Icon {']
     for name, _ in ICONS:
         out.append(f'    {name},')

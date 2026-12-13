@@ -4,6 +4,13 @@
 
 pub use super::icon_data::Icon;
 
+// An icon crosses to the apps as its number in `Icon::ALL` (the table's order, the enum's own): there
+// are more icons than the 256 cases a foreign enum may hold.
+uniffi::custom_type!(Icon, u16, {
+    lower: |icon| icon as u16,
+    try_lift: |n| Icon::ALL.get(usize::from(n)).copied().ok_or_else(|| uniffi::deps::anyhow::anyhow!("no icon {n}")),
+});
+
 /// A shape's kind; its numbers (`v`) are, on the 24-unit grid:
 /// - `Cap`: a line from (v0, v1) to (v2, v3), `r` each side, round ends;
 /// - `Disc`: centre (v0, v1), radius `r`;
@@ -175,6 +182,21 @@ pub fn ink_box(icon: Icon) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_icon_crosses_to_the_apps_as_its_place_in_the_table_and_back() {
+        // more than 256 icons, so the apps get each as a number: its place in `Icon::ALL`
+        use uniffi::{Lift, Lower};
+        assert!(Icon::ALL.len() > 256 && Icon::ALL.len() <= usize::from(u16::MAX));
+        for (i, icon) in Icon::ALL.iter().enumerate() {
+            assert_eq!(*icon as usize, i, "{icon:?}");
+            let n = <Icon as Lower<crate::UniFfiTag>>::lower(*icon);
+            assert_eq!(usize::from(n), i);
+            assert_eq!(<Icon as Lift<crate::UniFfiTag>>::try_lift(n).ok(), Some(*icon));
+        }
+        let past = u16::try_from(Icon::ALL.len()).unwrap_or(u16::MAX);
+        assert!(<Icon as Lift<crate::UniFfiTag>>::try_lift(past).is_err(), "a number past the table");
+    }
 
     #[test]
     fn every_icon_draws_something_inside_its_live_area() {

@@ -93,6 +93,18 @@ The rules for the interface's icons. Every one is our own drawing.
 | Select color gamut / Preferences | a dashed ring round a solid drop / a gear: a thin ring, eight solid teeth, a small ring in its middle |
 | Tone curve / Brightness and contrast / Hue and saturation | a frame with an S-shaped curve rising across it / a disc, its left half solid / three rings overlapping |
 | Gaussian blur / Level correction | a solid dot in rings of smaller dots / a histogram's bars over a line with three small triangles under it |
+| Free transform / Flip layer horizontal / Flip layer vertical | a frame pulled out of square, a dot on each corner / a layer (a flat diamond) over a two-headed arrow across / a layer beside a two-headed arrow up and down |
+| Rotate 90 / 180 / 270 | a right angle with its corner marked and an arrow a quarter round / a line with an arrow half round over it / a right angle with an arrow three quarters round its corner |
+| Snap to rulers / special rulers / grid | a magnet (a bow, its poles solid) over a ruler / over two curved guides / over a strip of grid |
+| Layer above / Layer below | two layers, the upper solid, an arrow up beside them / the lower solid, an arrow down |
+| Rasterize / Convert layer / Paste to shown position | a curve between two square points beside a stair of pixels / an open layer, an arrow turning down to a solid one / a dashed frame with an arrow down onto a solid piece |
+| Posterization / Reverse gradient / Color balance | a frame with a solid stair in it / a card, its left half solid with a half hole, its right half open with a solid half disc / a beam on a point with an open and a solid weight |
+| Binarization / Gradient map / Color match | a square cut corner to corner, its lower half solid / a strip fading from solid to empty over three stops / a solid square, an arrow turning to an open one |
+| Blur / Blur (strong) / Motion blur / Radial blur | a solid edge breaking into smaller dots / the same with more, denser columns / a disc with three lines trailing / a dot with long and short lines bursting out |
+| Adjust line width / Panorama / Curved surface / Fish-eye | three lines, each heavier / a strip bent round / a frame with upright lines crowding to its sides / a circle with its cross and bowed lines |
+| Geometric distortion / Pinch / Polar coordinates / Ripple | a square with its sides bowed out and a cross / a square with its sides drawn in to a dot / two rings with four spokes round a dot / a dot in two rings |
+| Twirl / Wave / ZigZag / Mosaic / Perlin noise | a spiral / three wavy lines / two zigzags / a square of tiles, some solid / dots of many sizes scattered |
+| Sharpen / Sharpen more / Unsharp mask | a solid sharp peak / two peaks with a gap between them / a solid peak inside a larger outline of itself |
 
 ## Expression colours (the New dialog, in layers)
 
