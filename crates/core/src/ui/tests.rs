@@ -9606,13 +9606,25 @@ fn the_tablet_apps_tabs_stand_52_px_in_on_whole_pixels_their_lines_stopping_over
     // its face's foot (the reference's third icon cut at 259), the front tab's running on into the band
     for (k, t) in tabs.iter().enumerate() {
         let icon = |(i, s): (usize, &Shape)| match s {
-            Shape::Glyph { x, y, w, h, .. } => {
+            Shape::Glyph { x, y, w, h, icon, .. } => {
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-                (cx > t.x && cx < t.right() && cy > t.y && cy < t.bottom()).then_some((i, cx, cy))
+                (cx > t.x && cx < t.right() && cy > t.y && cy < t.bottom()).then_some((i, cx, cy, *icon, *w))
             }
             _ => None,
         };
-        let (at, cx, cy) = f.shapes.iter().enumerate().find_map(icon).unwrap_or_else(|| panic!("tab {k}'s icon"));
+        let (at, cx, cy, glyph, gw) =
+            f.shapes.iter().enumerate().find_map(icon).unwrap_or_else(|| panic!("tab {k}'s icon"));
+        // drawn as large as measured: the largest side of the Tool Group's pen 37 px of ink, the sliders' 41
+        // (`r02`), Layer's 39 (`77-layers`); ours were 30, 32 and 35
+        let [l, top, rt, b] = super::icons::ink_box(glyph);
+        let side = px((rt - l).max(b - top) * gw / 24.0);
+        let measured = match glyph {
+            super::icons::Icon::TabToolGroup => 37.0,
+            super::icons::Icon::TabToolSettings => 41.0,
+            super::icons::Icon::TabLayer => 39.0,
+            _ => side,
+        };
+        assert!((side - measured).abs() < 3.0, "tab {k} {glyph:?}: {side} px of ink against {measured}");
         // (the icon tabs behind keep their icons centred in their 72 px, as measured on the tool group's)
         let want_x = if k == 0 { 35.5 } else { px(t.w) / 2.0 };
         assert!((px(cx - t.x) - want_x).abs() < 1e-3 && (px(cy - t.y) - 26.5).abs() < 1e-3, "tab {k}: {cx} {cy}");
@@ -9728,12 +9740,9 @@ fn the_tablet_apps_icon_tabs_are_72_device_pixels_with_their_icons_centred_as_me
     assert!(px(tabs[0].1.w) > 100.0, "the front tab named: {tabs:?}");
     for (_, t) in &tabs[1..] {
         assert!((px(t.w) - 72.0).abs() < 1e-3, "{t:?} {}", px(t.w));
+        // (the icon's middle in the tab: its drawing's square, larger than its ink, runs past the tab)
         let glyph = f.shapes.iter().find_map(|s| match s {
-            Shape::Glyph { x, y, w, h, .. }
-                if *x >= t.x && *x + *w <= t.right() && *y >= t.y && *y + *h <= t.bottom() =>
-            {
-                Some(*x + *w / 2.0)
-            }
+            Shape::Glyph { x, y, w, h, .. } if t.contains(*x + *w / 2.0, *y + *h / 2.0) => Some(*x + *w / 2.0),
             _ => None,
         });
         assert!(glyph.is_some_and(|m| (px(m - t.x) - 36.0).abs() < 0.25), "{t:?} {glyph:?}");

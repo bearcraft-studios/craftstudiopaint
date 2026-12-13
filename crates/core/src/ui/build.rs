@@ -3714,7 +3714,10 @@ const TABLET_TAB_FIT: f32 = 0.954;
 const TABLET_TAB_WORDS: f32 = 72.0 / 2.5;
 const TABLET_TAB_END: f32 = 9.5 / 2.5;
 const TABLET_TAB_WORDS_H: f32 = 50.0 / 2.5;
-const TABLET_TAB_ICON: f32 = 13.0;
+/// The tab icons' size: the reference's are drawn larger than ours were at 13 (the largest side of
+/// their ink: the Tool Group's 37 px, the sliders' 41, Layer's 39; ours 30, 32 and 35), so ours are
+/// a fifth larger, each within 3 px of its measured side.
+const TABLET_TAB_ICON: f32 = 15.6;
 const TABLET_TAB_ICON_X: f32 = 35.5 / 2.5;
 /// The tab icons' middle under the tab's top (measured upright: the sliders' ink 237-259 px under a tab
 /// from 222, ours 232-255 at 22 px; the Tool Group's ink 231-267 and Layer's 230-268, their middles 249).
