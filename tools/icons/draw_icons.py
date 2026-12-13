@@ -2184,13 +2184,13 @@ def launcher_bar():
 
 
 def zoom_200():
-    # a lens doubling what it shows: two bars in it, a handle
-    return [ring((10.0, 10.0), 6.5), cap((14.8, 14.8), (20.5, 20.5), 1.3), cap((8.2, 7.5), (8.2, 12.5)), cap((11.8, 7.5), (11.8, 12.5))]
+    # a lens over a square grown to twice its size: the small one solid in the big one's corner
+    return [ring((10.0, 10.0), 6.5), cap((14.8, 14.8), (20.5, 20.5), 1.3)] + frame(6.6, 6.6, 13.2, 13.2) + [box(6.6, 9.9, 9.9, 13.2)]
 
 
 def reset_display():
-    # the view's frame and an arrow turning back inside it
-    return frame(3.5, 4.5, 20.5, 19.5) + arc_arrow((12.0, 12.0), 4.2, 300, 20, W, 2.6)
+    # a lens with an arrow turning back round inside it (the view's zoom and turn put back)
+    return [ring((10.0, 10.0), 6.5), cap((14.8, 14.8), (20.5, 20.5), 1.3)] + arc_arrow((10.0, 10.0), 3.3, 330, 80, W, 2.3)
 
 
 def print_size():
@@ -2371,6 +2371,102 @@ def layer_moved(up, far):
     return drawn
 
 
+def pen_at(tip, n=7.0):
+    """A pen up the diagonal, its nib on tip, a knockout round its barrel."""
+    a, b = (tip[0] + 2.2, tip[1] - 2.2), (tip[0] + n, tip[1] - n)
+    nib = poly([tip, (tip[0] + 0.8, tip[1] - 3.2), (tip[0] + 3.2, tip[1] - 0.8)], 0.2)
+    return cut(cap(a, b, 2.5)) + [cap(a, b, 1.3), nib]
+
+
+def outline_selection():
+    # a pen tracing a dashed selection's edge with a solid line
+    return dashed_rect(3.5, 3.5, 18.5, 18.5) + line([(10.5, 18.5), (3.5, 18.5), (3.5, 3.5), (18.5, 3.5)]) + pen_at((11.0, 18.5))
+
+
+def canvas_turned(a0, a1):
+    """A page turned on the canvas: a page with its corner folded, an arrow round over it."""
+    def drawn():
+        return sheet(8.5, 10.0, 15.5, 20.5, 2.6) + arc_arrow((12.0, 14.5), 8.0, a0, a1, W, 2.8)
+    return drawn
+
+
+def canvas_flipped(across):
+    """A page flipped on the canvas: a page cut by a dashed fold, a two-headed arrow beside it."""
+    def drawn():
+        if across:
+            fold = [cap((12.0, y), (12.0, y + 1.8)) for y in (8.0, 11.6, 15.2, 18.8)]
+            return sheet(5.0, 9.0, 19.0, 20.5, 3.0) + fold + two_way((3.5, 4.0), (20.5, 4.0))
+        fold = [cap((x, 12.0), (x + 1.8, 12.0)) for x in (1.8, 5.4, 9.0, 12.6)]
+        return sheet(3.5, 5.0, 14.5, 19.0, 3.0) + fold + two_way((19.5, 3.5), (19.5, 20.5))
+    return drawn
+
+
+def divide_equally():
+    # three panels of one width, a line of evenly spaced marks under them
+    panels = []
+    for x in (3.5, 9.5, 15.5):
+        panels += frame(x, 3.5, x + 5.0, 15.0)
+    return panels + [cap((3.5, 19.0), (20.5, 19.0))] + [cap((x, 17.2), (x, 20.8)) for x in (3.5, 9.17, 14.83, 20.5)]
+
+
+def mask_on_off():
+    # a mask over a switch, its knob on
+    return frame(6.5, 3.0, 17.5, 12.5) + [dot((12.0, 7.75), 2.8)] + rounded_frame(5.0, 15.0, 19.0, 21.0, 3.0) + [dot((16.0, 18.0), 1.9)]
+
+
+def show_mask_area():
+    # the masked part shown: a frame hatched round a clear disc
+    hatch = []
+    for k in range(11, 41, 4):
+        x0, y0 = max(3.5, k - 20.5), min(20.5, k - 3.5)
+        x1, y1 = min(20.5, k - 3.5), max(3.5, k - 20.5)
+        hatch.append(cap((x0, y0), (x1, y1)))
+    return hatch + cut(dot((12.0, 12.0), 5.6)) + frame(3.5, 3.5, 20.5, 20.5) + [ring((12.0, 12.0), 4.4)]
+
+
+def link(c, deg, half=2.6, r=2.2):
+    """A chain's link: a stadium along deg."""
+    t = math.radians(deg)
+    u, n = (math.cos(t), math.sin(t)), (-math.sin(t), math.cos(t))
+    a, b = (c[0] - u[0] * half, c[1] - u[1] * half), (c[0] + u[0] * half, c[1] + u[1] * half)
+    sides = [cap((p[0] + n[0] * s * r, p[1] + n[1] * s * r), (q[0] + n[0] * s * r, q[1] + n[1] * s * r)) for s in (1, -1) for p, q in ((a, b),)]
+    return sides + [arc(b, r, deg - 90, deg + 90), arc(a, r, deg + 90, deg + 270)]
+
+
+def mask_link():
+    # a mask and a chain of two links hooked to it
+    return frame(3.5, 3.5, 13.5, 13.5) + [dot((8.5, 8.5), 2.6)] + link((14.0, 16.8), -45) + link((18.2, 12.6), -45)
+
+
+def show_layer():
+    # an open eye over a layer
+    eye_ = [arc((12.0, 13.6), 7.0, 230, 310), arc((12.0, 3.4), 7.0, 50, 130), dot((12.0, 8.5), 1.7)]
+    return eye_ + lay((12.0, 16.5), 8.0, 3.8)
+
+
+def palette_in_folder():
+    # a folder showing its layer's colour: a solid swatch in it
+    return folder(3.0, 4.5, 21.0, 20.0) + [box(8.5, 10.5, 15.5, 16.5, 0.6)]
+
+
+def palette_on_canvas():
+    # a canvas on an easel, a solid swatch on it
+    legs = [cap((12.0, 15.0), (12.0, 21.0)), cap((8.0, 15.0), (5.5, 21.0)), cap((16.0, 15.0), (18.5, 21.0))]
+    return frame(4.0, 3.5, 20.0, 15.0) + legs + [box(8.5, 6.5, 15.5, 12.0, 0.6)]
+
+
+def intersect_badge(c, s=2.2):
+    """The overlap's sign (an arch on two legs), a knockout round it."""
+    return cut(dot(c, s + 2.0)) + [cap((c[0] - s, c[1] + s), (c[0] - s, c[1])), arc(c, s, 180, 360), cap((c[0] + s, c[1]), (c[0] + s, c[1] + s))]
+
+
+def merge_selected():
+    # two chosen layers (a tick beside them) merged down into one solid layer
+    stack = lay((9.5, 5.8), 6.0, 2.8) + line([(3.5, 9.0), (9.5, 11.8), (15.5, 9.0)])
+    tick = line([(15.5, 15.5), (17.6, 17.8), (21.0, 13.0)])
+    return stack + [cap((9.5, 13.2), (9.5, 14.6)), arrowhead((9.5, 17.0), (0, 1), 2.2), poly(layer_sheet((9.5, 19.6), 5.5, 2.3))] + tick
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -2531,6 +2627,16 @@ ICONS = [
     ('ExpressionRed', lambda: expression_disc(0)), ('ExpressionGreen', lambda: expression_disc(1)),
     ('ExpressionBlue', lambda: expression_disc(2)), ('ExpressionGreyLight', expression_grey_light),
     ('ExpressionGreyDark', expression_grey_dark), ('ExpressionMono', expression_mono),
+    # the last Edit and Layer lines Command Bar Settings puts on the bar
+    ('OutlineSelection', thin(outline_selection)),
+    ('CanvasClockwise', thin(canvas_turned(200, 300))), ('CanvasHalf', thin(canvas_turned(180, 360))),
+    ('CanvasAnticlockwise', thin(canvas_turned(340, 240))), ('CanvasFlipHorizontal', thin(canvas_flipped(True))),
+    ('CanvasFlipVertical', thin(canvas_flipped(False))), ('DivideEqually', thin(divide_equally)),
+    ('MaskOnOff', thin(mask_on_off)), ('ShowMaskArea', thin(show_mask_area)), ('MaskLink', thin(mask_link)),
+    ('ShowLayer', thin(show_layer)), ('PaletteInFolder', thin(palette_in_folder)),
+    ('PaletteOnCanvas', thin(palette_on_canvas)),
+    ('SelectionIntersectLayer', thin(selection_from(intersect_badge((18.5, 18.5))))),
+    ('MergeSelected', thin(merge_selected)),
 ]
 
 

@@ -115,7 +115,7 @@ The rules for the interface's icons. Every one is our own drawing.
 | Command bar / Advanced tool settings / Hide title bar | a window with a band of buttons on top / three sliders with knobs / a window, its top band dashed away above it, an arrow up |
 | Always show tab / Tool / Tool sliders | a window with two tabs on top, the first solid / four buttons, one solid / three bars filled part way (the other palettes' lines show their tabs' pictures) |
 | Brush size (the palette's line) | three dots growing up the diagonal |
-| 200% / Reset display / Print size / Scroll bar | a lens with two bars in it / a frame with an arrow turning back inside it / a page over a ruler / a window with a bar down its right side, its thumb solid |
+| 200% / Reset display / Print size / Scroll bar | a lens over a square, a solid one half its size in its corner / a lens with an arrow turning back inside it / a page over a ruler / a window with a bar down its right side, its thumb solid |
 | Selection border / Selection launcher / Text launcher / Grid and ruler bar settings | an open eye in a dashed circle / a dashed frame over a bar of three buttons / a small T over the same bar / a grid with a slider along its foot and one up its side |
 | Convert to drawing color / Convert brightness to opacity / Pick screen color | a ring, an arrow round to a disc / a square half solid, its other half a few small squares / a screen on its stand with a crosshair |
 | Transform OK / Cancel | a box's four corners with a tick / with a cross |
@@ -126,6 +126,13 @@ The rules for the interface's icons. Every one is our own drawing.
 | Change layer name / Convert to lines and tones / Merge visible to new layer | a layer and a typing cursor / a drawn line beside a tone's dots / two layers, an arrow down to a solid one, a plus |
 | Selection from layer: create / add / delete | a solid layer in a dashed frame / the same smaller with a plus / with a minus |
 | Layer order: top / up / down / bottom | a layer beside an arrow up to a bar / up / down / down to a bar |
+| Outline selection | a pen tracing a dashed square's edge with a solid line |
+| Canvas: rotate 90 clockwise / 180 / 90 counterclockwise | a page, its corner folded, under an arrow a quarter round to the right / half round / a quarter round to the left |
+| Canvas: flip horizontal / vertical | the page cut by a dashed fold under a two-headed arrow across / beside one up and down |
+| Divide frame border equally | three panels of one width over a line of evenly spaced marks |
+| Enable mask / Show mask area / Link mask to layer | a framed disc over a switch, its knob on / a hatched frame round a clear disc / a framed disc and two chain links |
+| Show layer / Palette color in folder / on canvas | an open eye over a layer / a folder with a solid swatch / a canvas on an easel with a solid swatch |
+| Selection from layer: overlap / Merge selected layers | the solid layer in a dashed frame with an arch on two legs / two layers, an arrow down to a solid one, a tick |
 
 ## Expression colours (the New dialog, in layers)
 
