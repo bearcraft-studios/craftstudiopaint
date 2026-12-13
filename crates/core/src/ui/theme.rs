@@ -21,7 +21,8 @@ pub struct Theme {
     pub surround: u32,
     /// The chosen row (sub tool, layer, tool).
     pub chosen_row: u32,
-    /// A layer row selected with the chosen one (measured dark; light by eye).
+    /// A layer row selected with the chosen one, and the chosen sub tool's name box (measured in both
+    /// themes: the name box).
     pub selected_row: u32,
     /// The empty tick box of a layer row that isn't selected (measured dark; light by eye).
     pub tick_box: u32,
@@ -198,7 +199,8 @@ pub const LIGHT: Theme = Theme {
     list: 0xE6E6E6,
     surround: 0xC7C7C7,
     chosen_row: 0xB3CBE0,
-    selected_row: 0xCDD8E3,
+    // measured: the chosen sub tool's name box `#CCD8E3`
+    selected_row: 0xCCD8E3,
     // measured: the Paper row's empty box rimmed `#9D9D9D`
     tick_box: 0x9D9D9D,
     chosen: 0xB8D0E5,
@@ -280,6 +282,15 @@ impl ThemeKind {
 pub const fn opaque(rgb: u32) -> u32 {
     0xFF00_0000 | (rgb & 0x00FF_FFFF)
 }
+
+/// The empty tick box's rounded corners at 150 % (measured over both themes' rows): its rim colour's
+/// strength on the two pixels beside the corner one, the two beyond them and the one inside them
+/// (the corner pixel is left out).
+pub const TICK_ROUNDING: [u32; 3] = [0x96, 0xF1, 0x33];
+
+/// The chosen sub tool's name box's rounded corners at 150 % (measured over both themes' chosen
+/// row, within a level): its colour's strength on the corner pixel and on the two beside it.
+pub const NAME_ROUNDING: [u32; 2] = [0x64, 0xEC];
 
 /// `0xRRGGBB` at `alpha` (0..1) as `0xAARRGGBB`.
 pub fn with_alpha(rgb: u32, alpha: f32) -> u32 {

@@ -9238,6 +9238,61 @@ fn the_desktops_command_bar_lines_and_colour_set_lines_stand_on_whole_pixels_as_
 }
 
 #[test]
+fn the_layer_rows_tick_box_and_the_chosen_sub_tools_name_box_are_rounded_as_measured() {
+    // measured at 150 % (`d115_dark_full`, `d115_light_full`): the empty tick box 17 px with a 2 px
+    // rim, its corner pixel left out, the rim's pixels beside it #BBBBBB / #333333 (light / dark), the
+    // two beyond #A1A1A1 / #2B2B2B, the one inside #D7D7D7 / #3A3A3A (ours square-cornered)
+    for (th, beside, beyond, inside) in
+        [(super::theme::LIGHT, 0xBB, 0xA1, 0xD7), (super::theme::DARK, 0x33, 0x2B, 0x3A)]
+    {
+        let mut out = draw::Out::default();
+        let b = draw::R::new(100.0, 200.0, 17.0 / 1.5, 17.0 / 1.5);
+        super::palettes::tick_box(&mut out, b, th.tick_box);
+        let at =
+            |x: f32, y: f32| draw::colour_at(&out.shapes, b.x + (x + 0.5) / 1.5, b.y + (y + 0.5) / 1.5, th.list) & 0xFF;
+        let (rim, row) = (th.tick_box & 0xFF, th.list & 0xFF);
+        for (x, y) in [(0.0, 0.0), (16.0, 0.0), (0.0, 16.0), (16.0, 16.0), (8.0, 8.0), (2.0, 3.0), (3.0, 2.0)] {
+            assert_eq!(at(x, y), row, "({x}, {y}) shows the row");
+        }
+        for (x, y) in [(1.0, 0.0), (0.0, 1.0), (15.0, 16.0), (16.0, 15.0)] {
+            assert_eq!(at(x, y), beside, "({x}, {y}) beside a corner");
+        }
+        for (x, y) in [(2.0, 0.0), (0.0, 2.0), (14.0, 16.0), (16.0, 14.0)] {
+            assert_eq!(at(x, y), beyond, "({x}, {y}) beyond a corner");
+        }
+        for (x, y) in [(3.0, 0.0), (1.0, 1.0), (0.0, 8.0), (1.0, 8.0), (16.0, 8.0), (8.0, 15.0), (8.0, 16.0)] {
+            assert_eq!(at(x, y), rim, "({x}, {y}) on the rim");
+        }
+        for (x, y) in [(2.0, 2.0), (14.0, 14.0)] {
+            assert!(at(x, y).abs_diff(inside) <= 1, "({x}, {y}) inside a corner: {:02X}", at(x, y));
+        }
+    }
+    // the chosen sub tool's name: a box in the selected rows' colour (#4F545F / #CCD8E3), rounded,
+    // 24 px tall from 27 px under the row's top, ending 3 px short of the row's right (ours was 18 %
+    // black from 24 px to the right edge)
+    for (kind, fill) in [(ThemeKind::Dark, 0x4F545F), (ThemeKind::Light, 0xCCD8E3)] {
+        let mut r = Rig::new(LayoutKind::Desktop);
+        r.ui.theme = kind;
+        let shapes = r.frame().shapes;
+        let th = r.ui.theme().colours();
+        assert_eq!(th.selected_row, fill);
+        let at = |x: f32, y: f32| draw::colour_at(&shapes, (x + 0.5) / 1.5, (y + 0.5) / 1.5, 0xFFFFFF) & 0xFF_FFFF;
+        let row = (0..40u8)
+            .filter_map(|i| r.ui.hits.iter().find(|(_, h)| *h == Hit::SubTool(i)).map(|(b, _)| *b))
+            .find(|b| at((b.right() * 1.5).round() - 3.0, (b.y * 1.5).round() + 2.0) == th.chosen_row)
+            .expect("the chosen sub tool's row");
+        let (top, right) = ((row.y * 1.5).round(), (row.right() * 1.5).round());
+        let x = right - 10.0;
+        assert_eq!((at(x, top + 26.0), at(x, top + 27.0)), (th.chosen_row, fill), "the box's top at {row:?}");
+        assert_eq!((at(x, top + 50.0), at(x, top + 51.0)), (fill, th.chosen_row), "the box's foot");
+        assert_eq!((at(right - 4.0, top + 30.0), at(right - 3.0, top + 30.0)), (fill, th.chosen_row), "its end");
+        // the corner pixel and the two beside it blended
+        assert_ne!(at(right - 4.0, top + 27.0), fill, "a rounded corner");
+        assert_ne!(at(right - 4.0, top + 27.0), th.chosen_row, "a rounded corner");
+    }
+}
+
+#[test]
 fn the_tablet_apps_new_dialog_resolution_list_is_wider_for_its_words_as_measured() {
     // measured on the tablet (`csp-android-34\s02`..`s05`; 2.5 px a unit): the resolution list's box
     // 627-689 px (ours 628), the expression colour's 402-695 (ours 694); the resolution list's panel

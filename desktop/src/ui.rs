@@ -892,6 +892,31 @@ mod tests {
     }
 
     #[test]
+    fn the_tick_boxes_and_name_boxes_corners_blend_to_the_measured_colours() {
+        // measured at 150 %: the tick box's corner pixels #BBBBBB, #A1A1A1, #D7D7D7 over the light
+        // rows and #333333, #2B2B2B, #3A3A3A over the dark; the chosen sub tool's name box's corner
+        // and the two beside it #596173 and #505661 over the dark chosen row, #BCD0E1 and #CAD7E2
+        // over the light (within a level each)
+        use craftstudiopaint_core::ui::theme::{DARK, LIGHT, NAME_ROUNDING, TICK_ROUNDING};
+        let over = |argb_: u32, under: u32| -> u32 {
+            let c = argb(argb_);
+            let k = 1.0 - c.a() as f32 / 255.0;
+            let d = |s: u32| ((under >> s) & 0xFF) as f32;
+            let mix = |p: u8, s: u32| ((p as f32 + d(s) * k).round() as u32) << s;
+            mix(c.r(), 16) | mix(c.g(), 8) | mix(c.b(), 0)
+        };
+        for (th, want) in [(&LIGHT, [0xBBBBBB, 0xA1A1A1, 0xD7D7D7]), (&DARK, [0x333333, 0x2B2B2B, 0x3A3A3A])] {
+            let got = TICK_ROUNDING.map(|a| over((a << 24) | th.tick_box, th.list));
+            assert_eq!(got, want, "over {:06X}", th.list);
+        }
+        let near = |a: u32, b: u32| [0, 8, 16].iter().all(|s| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF) <= 1);
+        for (th, want) in [(&DARK, [0x596173, 0x505661]), (&LIGHT, [0xBCD0E1, 0xCAD7E2])] {
+            let got = NAME_ROUNDING.map(|a| over((a << 24) | th.selected_row, th.chosen_row));
+            assert!(near(got[0], want[0]) && near(got[1], want[1]), "{got:06X?} for {want:06X?}");
+        }
+    }
+
+    #[test]
     fn pictures_sit_on_whole_pixels_as_filled_rectangles_do() {
         // a thumbnail's rim from 578.5 px fills from 579 (rounded), so its picture 2 px in from 580.5 px
         // must start at 581 as well, not cover row 580 (seen at 150 %: the picture a pixel high)

@@ -954,14 +954,15 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             }
             out.text(R::new(tx, chip.y, tw, chip.h), name.clone(), name_size, th.text, Align::Left);
         } else {
-            // measured: the name ends 3 px short of the row's right, its box (on the chosen row) at
-            // the edge
-            let label = R::new(row.right() - tw - 4.0, row.y + 16.0, tw + 4.0, 17.0);
+            // measured (`d115_dark_full`, both themes): on the chosen row the name's box in the
+            // selected rows' colour, rounded, 24 px tall from 27 px under the row's top, ending 3 px
+            // short of the row's right; the name's ink 2 px short of the box's end
+            let label = R::new(row.right() - tw - 4.0 - 2.0 / 1.5, row.y + 18.0, tw + 4.0 - 1.0 / 1.5, 17.0);
             if i == chosen || tick {
-                out.rect_a(label, with_alpha(0x000000, 0.18), 0.0);
+                name_box(out, R::new(label.x, label.y, label.w, 16.0), th.selected_row);
             }
             out.text(
-                R::new(label.x + 3.0, label.y, label.w - 3.0, label.h),
+                R::new(label.x + 3.0, label.y, tw + 1.0, label.h),
                 name.clone(),
                 super::layout::SUB_TOOL_TEXT,
                 th.text,
@@ -3456,7 +3457,7 @@ fn layer_list(
                     TICK_BOX,
                     TICK_BOX,
                 );
-                out.outline(b, mk.tick_box, 4.0 / 3.0, 0.0);
+                tick_box(out, b, mk.tick_box);
             }
             out.hit(target, Hit::LayerTick(row.id));
         }
@@ -3701,7 +3702,7 @@ fn layer_list(
         // its tick column's empty box (measured)
         let tick =
             R::new(target.x + (cols.target - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
-        out.outline(tick, th.tick_box, 4.0 / 3.0, 0.0);
+        tick_box(out, tick, th.tick_box);
     }
     let thumb = layer_thumb(rr.x + cols.body() + 4.0, rr, shape, cols);
     out.rect(thumb, LAYER_THUMB_RIM);
@@ -4324,7 +4325,7 @@ fn pending_row(out: &mut Out, rr: R, indent: f32, cols: RowCols, shape: Option<(
     out.rect(body, th.chosen_row);
     layer_row_lines(out, rr, cols, th);
     let boxed = |x: f32| R::new(x + (cols.target - TICK_BOX) / 2.0, rr.y + (rr.h - TICK_BOX) / 2.0, TICK_BOX, TICK_BOX);
-    out.outline(boxed(rr.x + (cols.eye - cols.target) / 2.0), th.tick_box, 4.0 / 3.0, 0.0);
+    tick_box(out, boxed(rr.x + (cols.eye - cols.target) / 2.0), th.tick_box);
     out.icon(R::new(rr.x + cols.eye + cols.line, rr.y, cols.target, rr.h), Icon::PenEdit, 15.0, th.icon);
     let x = body.x + 4.0 + indent;
     let thumb = layer_thumb(x, rr, shape, cols);
@@ -4424,6 +4425,58 @@ const LAYER_DRAFT_BAR: u32 = 0x96DCF0;
 const LAYER_TICK: u32 = 0xB2B2B2;
 const TICK_BOX: f32 = 17.0 / 1.5;
 const LAYER_DROP: u32 = 0xFF0000;
+
+/// The empty tick box `b` (17 px at 150 %) in `rgb`: a 2 px rim in whole pixels, its corners rounded
+/// as measured (see [`super::theme::TICK_ROUNDING`]).
+pub(super) fn tick_box(out: &mut Out, b: R, rgb: u32) {
+    let p = b.w / 17.0;
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(b.x + x * p, b.y + y * p, w * p, h * p);
+    for side in [
+        at(3.0, 0.0, 11.0, 1.0),
+        at(1.0, 1.0, 15.0, 1.0),
+        at(1.0, 15.0, 15.0, 1.0),
+        at(3.0, 16.0, 11.0, 1.0),
+        at(0.0, 3.0, 1.0, 11.0),
+        at(1.0, 2.0, 1.0, 13.0),
+        at(15.0, 2.0, 1.0, 13.0),
+        at(16.0, 3.0, 1.0, 11.0),
+    ] {
+        out.rect(side, rgb);
+    }
+    let [beside, beyond, inside] = super::theme::TICK_ROUNDING;
+    let rgb = rgb & 0xFF_FFFF;
+    for (x, y, a) in
+        [(1.0, 0.0, beside), (0.0, 1.0, beside), (2.0, 0.0, beyond), (0.0, 2.0, beyond), (2.0, 2.0, inside)]
+    {
+        for (x, y) in [(x, y), (16.0 - x, y), (x, 16.0 - y), (16.0 - x, 16.0 - y)] {
+            out.rect_a(at(x, y, 1.0, 1.0), (a << 24) | rgb, 0.0);
+        }
+    }
+}
+
+/// A filled box `b` in `rgb` whose corners are rounded in whole pixels at 150 % (see
+/// [`super::theme::NAME_ROUNDING`]): the corner pixel and the two beside it blended.
+fn name_box(out: &mut Out, b: R, rgb: u32) {
+    let p = 1.0 / 1.5;
+    let rgb = rgb & 0xFF_FFFF;
+    out.rect(R::new(b.x + p, b.y + p, b.w - 2.0 * p, b.h - 2.0 * p), rgb);
+    for side in [
+        R::new(b.x + 2.0 * p, b.y, b.w - 4.0 * p, p),
+        R::new(b.x + 2.0 * p, b.bottom() - p, b.w - 4.0 * p, p),
+        R::new(b.x, b.y + 2.0 * p, p, b.h - 4.0 * p),
+        R::new(b.right() - p, b.y + 2.0 * p, p, b.h - 4.0 * p),
+    ] {
+        out.rect(side, rgb);
+    }
+    let [corner, beside] = super::theme::NAME_ROUNDING;
+    for (x, y, a) in [(0.0, 0.0, corner), (1.0, 0.0, beside), (0.0, 1.0, beside)] {
+        let (l, t) = (b.x + x * p, b.y + y * p);
+        let (r, d) = (b.right() - (x + 1.0) * p, b.bottom() - (y + 1.0) * p);
+        for (x, y) in [(l, t), (r, t), (l, d), (r, d)] {
+            out.rect_a(R::new(x, y, p, p), (a << 24) | rgb, 0.0);
+        }
+    }
+}
 
 /// The History palette's rows (measured 32 screen px at 150 % with their 1 px divider) and its
 /// text's inset.
