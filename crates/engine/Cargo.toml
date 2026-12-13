@@ -11,6 +11,8 @@ description = "Craft Studio Paint's painting engine: the document model, sub too
 workspace = true
 
 [dependencies]
+# Work spread over kept threads (tiles, dabs, file blocks).
+rayon = "1.12"
 # Text layers' glyphs: their outlines and coverage.
 ab_glyph = "0.2"
 # Font files' names (the font list), read from their tables alone.
