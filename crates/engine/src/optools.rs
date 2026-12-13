@@ -479,11 +479,20 @@ impl GradientTool {
         };
         let shape = match self.form {
             GradientForm::Line => GradientShape::Line,
-            GradientForm::Circle | GradientForm::Ellipse => GradientShape::Circle,
+            GradientForm::Circle => GradientShape::Circle,
+            GradientForm::Ellipse => GradientShape::Ellipse,
         };
         let edge =
             if self.edge == EdgeProcess::NoRepeat { forced.unwrap_or(self.edge.edge()) } else { self.edge.edge() };
-        Gradient { stops, start, end, shape, edge }
+        Gradient { stops, start, end, shape, edge, thickness: 1.0 }
+    }
+
+    /// The ellipse gradient round `centre` (canvas pixels) with radii `radii` (along the canvas's
+    /// width and height before the turn), turned by `angle` (radians, clockwise on the canvas).
+    pub fn ellipse(&self, main: Rgba, sub: Rgba, centre: (f32, f32), radii: (f32, f32), angle: f32) -> Gradient {
+        let (rx, ry) = (radii.0.abs().max(1.0), radii.1.abs().max(1.0));
+        let end = (centre.0 + rx * angle.cos(), centre.1 + rx * angle.sin());
+        Gradient { shape: GradientShape::Ellipse, thickness: ry / rx, ..self.gradient(main, sub, centre, end) }
     }
 }
 

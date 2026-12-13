@@ -9,10 +9,12 @@ use std::sync::Arc;
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::compose::Composite;
 use craftstudiopaint_engine::document::{Layer, LayerBlend, LayerId, LayerKind};
+use craftstudiopaint_engine::fills::Gradient;
 use craftstudiopaint_engine::flood;
 use craftstudiopaint_engine::geom::{IRect, Vec2};
 use craftstudiopaint_engine::optools::{
-    self, FillKind, FillTool, OpSettings, Refer, ReferExclude, SelectShape, SelectTool, TextColour, TextTool,
+    self, FillKind, FillTool, GradientForm, GradientTool, OpSettings, Refer, ReferExclude, SelectShape, SelectTool,
+    TextColour, TextTool,
 };
 use craftstudiopaint_engine::raster::{Raster, TILE};
 use craftstudiopaint_engine::selection::{BorderPlace, SelectMode, Selection, ellipse_points};
@@ -93,6 +95,16 @@ pub(super) enum Job {
     Gradient {
         from: Vec2,
         to: Vec2,
+    },
+    /// An ellipse gradient whose size the drag set, turned round `centre` by the pointer until a
+    /// press without a drag lays it: its radii along the canvas's width and height before the
+    /// turn, the pointer's direction at the drag's end (radians), the turn, and a press's point.
+    GradientTurn {
+        centre: Vec2,
+        radii: (f32, f32),
+        base: f32,
+        angle: f32,
+        press: Option<Vec2>,
     },
     /// The lasso fill's shape being drawn, or Enclose and fill's lasso, or the Leftover pen's
     /// stroke (`closed`: which of those two).
@@ -196,7 +208,33 @@ impl Editor {
             self.mark_changed();
             return true;
         }
+        // an ellipse gradient turns with the pointer
+        if let Some(p) = p
+            && matches!(self.job, Some(Job::GradientTurn { .. }))
+        {
+            self.gradient_turn_to(p);
+            self.mark_changed();
+            return true;
+        }
         false
+    }
+
+    /// An ellipse gradient waiting for its press turned by the pointer at canvas point `p`: by how
+    /// far `p` has gone round its centre from where the drag ended, by the tool's angle step when
+    /// it snaps.
+    fn gradient_turn_to(&mut self, p: Vec2) {
+        let snap = match self.tools.op() {
+            Some(OpSettings::Gradient(g)) if g.snap && g.snap_step > 0.0 => Some(g.snap_step.to_radians()),
+            _ => None,
+        };
+        if let Some(Job::GradientTurn { centre, base, angle, .. }) = self.job.as_mut() {
+            let d = p - *centre;
+            if d.length() < 1e-3 {
+                return;
+            }
+            let a = d.y.atan2(d.x) - *base;
+            *angle = snap.map_or(a, |step| (a / step).round() * step);
+        }
     }
 
     /// The job in hand's outline, to show over the canvas.
@@ -219,6 +257,17 @@ impl Editor {
                 Some(Overlay { points: p, closed: false, solid: freehand.then_some(LASSO_LINE) })
             }
             Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false, solid: None }),
+            Job::GradientTurn { centre, radii, angle, .. } => {
+                let (c, s) = (angle.cos(), angle.sin());
+                let points = (0..64)
+                    .map(|i| {
+                        let a = i as f32 / 64.0 * std::f32::consts::TAU;
+                        let (x, y) = (radii.0 * a.cos(), radii.1 * a.sin());
+                        Vec2::new(centre.x + x * c - y * s, centre.y + x * s + y * c)
+                    })
+                    .collect();
+                Some(Overlay { points, closed: true, solid: None })
+            }
             Job::LassoFill { points, .. } => Some(Overlay { points: points.clone(), closed: false, solid: None }),
             Job::TextBox { from, to } => Some(Overlay { points: corners(*from, *to), closed: true, solid: None }),
             Job::TextSelect { .. } => None,
@@ -446,6 +495,14 @@ impl Editor {
         self.step_name = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
         let Some(op) = self.tools.op().cloned() else { return false };
+        // a waiting ellipse gradient: a drag turns it on, a press lays it
+        if let Some(Job::GradientTurn { press, .. }) = self.job.as_mut() {
+            *press = Some(p);
+            self.hover = Some(p);
+            self.gradient_turn_to(p);
+            self.mark_changed();
+            return true;
+        }
         match op {
             OpSettings::Select(s) => self.select_press(&s, at, p, time),
             OpSettings::Fill(f) if f.kind == FillKind::Press => {
@@ -573,6 +630,10 @@ impl Editor {
                 }
             }
             Some(Job::Gradient { to, .. }) | Some(Job::TextBox { to, .. }) => *to = p,
+            Some(Job::GradientTurn { .. }) => {
+                self.gradient_turn_to(p);
+                self.hover = Some(p);
+            }
             Some(Job::LassoFill { points, .. }) => {
                 if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
                     points.push(p);
@@ -641,10 +702,37 @@ impl Editor {
                 self.mark_changed();
             }
             Job::Polyline { .. } => self.job = Some(job),
+            // an ellipse's drag sets its two radii; the pointer then turns it until a press
+            Job::Gradient { from, to } if matches!(self.tools.op(), Some(OpSettings::Gradient(g)) if g.form == GradientForm::Ellipse) =>
+            {
+                if from.distance(to) >= 1.0 {
+                    let d = to - from;
+                    self.job = Some(Job::GradientTurn {
+                        centre: from,
+                        radii: (d.x.abs(), d.y.abs()),
+                        base: d.y.atan2(d.x),
+                        angle: 0.0,
+                        press: None,
+                    });
+                }
+                self.mark_changed();
+            }
             Job::Gradient { from, to } => {
                 self.gradient_between(from, to);
                 self.mark_changed();
             }
+            // a drag turned it on; a press lays it
+            Job::GradientTurn { press: Some(q), centre, radii, base, angle } => {
+                let m = self.to_screen();
+                let last = self.hover.unwrap_or(q);
+                if m.apply(q).distance(m.apply(last)) >= TEXT_BOX_DRAG * self.viewport().density {
+                    self.job = Some(Job::GradientTurn { centre, radii, base, angle, press: None });
+                } else {
+                    self.gradient_ellipse(centre, radii, angle);
+                }
+                self.mark_changed();
+            }
+            Job::GradientTurn { .. } => self.job = Some(job),
             Job::LassoFill { points, closed: None } => {
                 self.lasso_fill(&points);
                 self.mark_changed();
@@ -1152,6 +1240,19 @@ impl Editor {
         }
         let end = if g.snap { optools::snap_angle((from.x, from.y), (to.x, to.y), g.snap_step) } else { (to.x, to.y) };
         let grad = g.gradient(self.colour, self.sub_colour, (from.x, from.y), end);
+        self.lay_gradient(&g, grad)
+    }
+
+    /// Lays the gradient tool's ellipse round `centre` with `radii` turned by `angle` (radians).
+    fn gradient_ellipse(&mut self, centre: Vec2, radii: (f32, f32), angle: f32) -> bool {
+        let Some(OpSettings::Gradient(g)) = self.tools.op().cloned() else { return false };
+        let grad = g.ellipse(self.colour, self.sub_colour, (centre.x, centre.y), radii, angle);
+        self.lay_gradient(&g, grad)
+    }
+
+    /// Lays `grad` by the gradient tool `g`'s settings: on the chosen layer, or as a new gradient
+    /// layer.
+    fn lay_gradient(&mut self, g: &GradientTool, grad: Gradient) -> bool {
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         if g.new_layer {
             let (opacity, blend) = (g.opacity / 100.0, g.blend);
@@ -2177,6 +2278,42 @@ mod tests {
         let before = e.document().clone();
         drag(&mut e, (5.0, 5.0), (5.0, 5.0));
         assert_eq!(e.document(), &before);
+    }
+
+    #[test]
+    fn an_ellipse_gradient_takes_its_radii_from_the_drag_then_turns_until_a_press() {
+        let mut e = editor();
+        let id = e.add_layer();
+        take(&mut e, "Gradient", 0);
+        if let Some(OpSettings::Gradient(g)) = e.tools_mut().op_mut() {
+            g.form = GradientForm::Ellipse;
+        }
+        let before = e.document().clone();
+        // the drag sets radii 40 across and 20 down; nothing is laid yet, its outline shows
+        drag(&mut e, (100.0, 50.0), (140.0, 70.0));
+        assert_eq!(e.document(), &before);
+        let o = e.job_overlay().expect("the ellipse's outline");
+        assert!(o.closed && o.points.iter().any(|p| p.distance(Vec2::new(140.0, 50.0)) < 0.5));
+        // the pointer goes a quarter turn round the centre from where the drag ended
+        let base = 20f32.atan2(40.0);
+        let round = |turn: f32, r: f32| (100.0 + r * (base + turn).cos(), 50.0 + r * (base + turn).sin());
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let screen = |e: &Editor, p: (f32, f32)| e.to_screen().apply(Vec2::new(p.0, p.1));
+        let h = screen(&e, round(quarter, 40.0));
+        assert!(e.hover_at(Some(h)));
+        // a drag (a finger's way) turns it on without laying it
+        drag(&mut e, round(1.0, 40.0), round(quarter, 45.0));
+        assert_eq!(e.document(), &before);
+        // a press lays it: the 40 px radius now runs down, the 20 px one across
+        let q = screen(&e, round(quarter, 45.0));
+        assert!(e.stroke_begin(q, PenState::new(1.0, 1.0)));
+        e.stroke_end();
+        assert!(e.job_overlay().is_none());
+        let l = e.document().layer(id).unwrap();
+        let (down, across) = (l.pixels.pixel(100, 80)[3], l.pixels.pixel(130, 50)[3]);
+        assert!(down > 40 && across == 0, "down {down}, across {across}");
+        assert!(l.pixels.pixel(100, 50)[3] > 240 && l.pixels.pixel(100, 95)[3] == 0);
+        assert!(e.can_undo());
     }
 
     #[test]

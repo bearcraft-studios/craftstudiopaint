@@ -541,7 +541,12 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
             "stops": g.stops.iter().map(|s| json!([s.at, s.colour.r, s.colour.g, s.colour.b, s.colour.a])).collect::<Vec<_>>(),
             "start": [g.start.0, g.start.1],
             "end": [g.end.0, g.end.1],
-            "shape": if g.shape == GradientShape::Circle { "circle" } else { "line" },
+            "shape": match g.shape {
+                GradientShape::Line => "line",
+                GradientShape::Circle => "circle",
+                GradientShape::Ellipse => "ellipse",
+            },
+            "thickness": g.thickness,
             "edge": match g.edge {
                 GradientEdge::Repeat => "repeat",
                 GradientEdge::Reflect => "reflect",
@@ -1092,11 +1097,17 @@ fn layer_from(
                 stops,
                 start: pair("start"),
                 end: pair("end"),
-                shape: if g.get("shape").and_then(Value::as_str) == Some("circle") {
-                    GradientShape::Circle
-                } else {
-                    GradientShape::Line
+                shape: match g.get("shape").and_then(Value::as_str) {
+                    Some("circle") => GradientShape::Circle,
+                    Some("ellipse") => GradientShape::Ellipse,
+                    _ => GradientShape::Line,
                 },
+                thickness: g
+                    .get("thickness")
+                    .and_then(Value::as_f64)
+                    .map(|t| t as f32)
+                    .filter(|t| t.is_finite() && *t >= 0.0)
+                    .unwrap_or(1.0),
                 edge: match g.get("edge").and_then(Value::as_str) {
                     Some("repeat") => GradientEdge::Repeat,
                     Some("reflect") => GradientEdge::Reflect,

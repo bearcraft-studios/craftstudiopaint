@@ -76,6 +76,9 @@ pub enum GradientShape {
     Line,
     /// Round its start, reaching its end at the line's length.
     Circle,
+    /// Round its start in an ellipse: one radius the line's length along the line, the other
+    /// that times the gradient's `thickness`, across it.
+    Ellipse,
 }
 
 /// What a gradient shows past its ends.
@@ -109,6 +112,8 @@ pub struct Gradient {
     pub end: (f32, f32),
     pub shape: GradientShape,
     pub edge: GradientEdge,
+    /// An ellipse's radius across its line over the one along it (1 for the other shapes).
+    pub thickness: f32,
 }
 
 impl Gradient {
@@ -126,6 +131,7 @@ impl Gradient {
             end: (x, height as f32),
             shape: GradientShape::Line,
             edge: GradientEdge::Extend,
+            thickness: 1.0,
         }
     }
 
@@ -140,6 +146,14 @@ impl Gradient {
             match self.shape {
                 GradientShape::Line => ((px - self.start.0) * dx + (py - self.start.1) * dy) / len2,
                 GradientShape::Circle => (px - self.start.0).hypot(py - self.start.1) / len2.sqrt(),
+                // the offset turned onto the line and across it, over each radius (at least 1)
+                GradientShape::Ellipse => {
+                    let len = len2.sqrt();
+                    let (ox, oy) = (px - self.start.0, py - self.start.1);
+                    let (u, v) = ((ox * dx + oy * dy) / len, (oy * dx - ox * dy) / len);
+                    let thick = if self.thickness.is_finite() { self.thickness.max(0.0) } else { 1.0 };
+                    (u / len.max(1.0)).hypot(v / (len * thick).max(1.0))
+                }
             }
         };
         let t = match self.edge {
@@ -186,7 +200,7 @@ impl Gradient {
             add(s.at.to_bits());
             add(u32::from_le_bytes(s.colour.premultiplied_bytes()));
         }
-        for v in [self.start.0, self.start.1, self.end.0, self.end.1] {
+        for v in [self.start.0, self.start.1, self.end.0, self.end.1, self.thickness] {
             add(v.to_bits());
         }
         add(self.shape as u32);
@@ -968,6 +982,7 @@ mod tests {
             end: (1.0, 0.0),
             shape: GradientShape::Line,
             edge: GradientEdge::Extend,
+            thickness: 1.0,
         };
         let c = g.colour_at(0.5);
         assert!(c.r < 1e-4 && (c.a - 0.5).abs() < 1e-4, "{c:?}");
@@ -1031,6 +1046,37 @@ mod tests {
         e.shape = GradientShape::Circle;
         assert_eq!(bytes(e.at(0, 49)), bytes(e.at(49, 0)));
         assert_ne!(g.key(), e.key());
+    }
+
+    #[test]
+    fn an_ellipse_gradient_reaches_its_end_on_two_radii_turned_by_its_line() {
+        // black to white, round (50, 50): 40 px along a line at 30°, half that across it
+        let stops = vec![GradientStop { at: 0.0, colour: Rgba::BLACK }, GradientStop { at: 1.0, colour: Rgba::WHITE }];
+        let (c, s) = (30f32.to_radians().cos(), 30f32.to_radians().sin());
+        let g = Gradient {
+            stops,
+            start: (50.0, 50.0),
+            end: (50.0 + 40.0 * c, 50.0 + 40.0 * s),
+            shape: GradientShape::Ellipse,
+            edge: GradientEdge::Nothing,
+            thickness: 0.5,
+        };
+        // the pixel whose centre is at offset (u, v) along and across the line
+        let at = |u: f32, v: f32| {
+            let (x, y) = (50.0 + u * c - v * s - 0.5, 50.0 + u * s + v * c - 0.5);
+            g.at(x.round() as u32, y.round() as u32)
+        };
+        let grey = |p: Px| p[0] / p[3].max(1e-6);
+        // half way out on either radius is the same grey; the same distance across is past the end
+        assert!((grey(at(20.0, 0.0)) - 0.5).abs() < 0.05, "{:?}", at(20.0, 0.0));
+        assert!((grey(at(0.0, 10.0)) - 0.5).abs() < 0.05, "{:?}", at(0.0, 10.0));
+        assert!((grey(at(-20.0, 0.0)) - grey(at(0.0, -10.0))).abs() < 0.05);
+        assert_eq!(at(0.0, 30.0), [0.0; 4]);
+        assert!(at(30.0, 0.0)[3] > 0.99);
+        // the radius across is at least a pixel
+        let flat = Gradient { thickness: 0.0, start: (50.0, 50.0), end: (90.0, 50.0), ..g.clone() };
+        assert!(flat.at(70, 50)[3] > 0.99 && flat.at(70, 52)[3] == 0.0);
+        assert_ne!(Gradient { thickness: 0.25, ..g.clone() }.key(), g.key());
     }
 
     #[test]
