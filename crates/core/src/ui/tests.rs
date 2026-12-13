@@ -9169,6 +9169,42 @@ fn the_tablet_apps_command_bar_lines_stand_on_whole_pixels_as_measured() {
 }
 
 #[test]
+fn the_desktops_command_bar_lines_and_colour_set_lines_stand_on_whole_pixels_as_measured() {
+    // measured at 150 % (`d115_dark_full`, rows 6 px lower there): the bar's buttons 63 px from 446,
+    // each line between groups one crisp #727272 pixel right of its 12 px gap's middle (641 after
+    // three buttons), from the second pixel under the bar's top line to its foot (ours drew 1.5 px
+    // feathered over 640-641 from the first); the colour set's #7F7F7F column lines at 67 + 0, 37,
+    // 74, 112, 149, 186, 224, 261 and 298 px (ours covered the third with the tile before it)
+    let mut r = Rig::new(LayoutKind::Desktop);
+    let f = r.ui.layout_frame();
+    let shapes = r.frame().shapes;
+    let at = |x: f32, y: f32| draw::colour_at(&shapes, (x + 0.5) / 1.5, (y + 0.5) / 1.5, 0xFFFFFF) & 0xFF_FFFF;
+    let (top, foot) = ((f.command_bar.y * 1.5).round(), (f.command_bar.bottom() * 1.5).round());
+    assert_eq!(((f.command_bar.x * 1.5).round(), foot - top), (446.0, 47.0), "{f:?}");
+    let (line, bar) = (r.ui.theme().colours().separator, r.ui.theme().colours().bar);
+    assert_eq!(line, 0x727272);
+    for x in [640.0, 642.0] {
+        assert_eq!(at(x, top + 20.0), bar, "no line at {x} px");
+    }
+    assert_eq!((at(641.0, top + 1.0), at(641.0, top + 2.0), at(641.0, foot - 1.0)), (bar, line, line));
+    // the colour set: its first row's lines, and the tiles between them
+    let tile = |i: u16| r.ui.hits.iter().find(|(_, h)| *h == Hit::Swatch(i)).map(|(b, _)| *b).expect("a tile");
+    let first = tile(0);
+    let (left, y) = ((first.x * 1.5).round() - 1.0, (first.y * 1.5).round() + 10.0);
+    for (k, dx) in [0.0, 37.0, 74.0, 112.0, 149.0, 186.0, 224.0, 261.0, 298.0].into_iter().enumerate() {
+        assert_eq!(at(left + dx, y), 0x7F7F7F, "the line {k} at {} px", left + dx);
+        if k < 8 {
+            let b = tile(k as u16);
+            assert!((b.x * 1.5 - (left + dx + 1.0)).abs() < 1e-3, "tile {k} from the pixel after its line: {b:?}");
+            assert_ne!(at(left + dx + 1.0, y), 0x7F7F7F, "tile {k}'s first pixel");
+        }
+        if k > 0 {
+            assert_ne!(at(left + dx - 1.0, y), 0x7F7F7F, "tile {}'s last pixel", k - 1);
+        }
+    }
+}
+
+#[test]
 fn the_tablet_apps_new_dialog_resolution_list_is_wider_for_its_words_as_measured() {
     // measured on the tablet (`csp-android-34\s02`..`s05`; 2.5 px a unit): the resolution list's box
     // 627-689 px (ours 628), the expression colour's 402-695 (ours 694); the resolution list's panel

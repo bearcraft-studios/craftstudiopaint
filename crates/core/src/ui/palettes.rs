@@ -2622,8 +2622,8 @@ const TABLET_SWATCH_PITCH: f32 = 60.0 / 2.5;
 
 /// A grid of colour tiles, eight to a row, the chosen one framed (measured at 150 %: on the list's
 /// grey, a 1 px grey line round every tile, the grid from 1 px in to 14 px short of the right
-/// where the 12 px scroll track stands, shown though nothing scrolls; the tiles share the width,
-/// rows 37 px apart; the chosen tile 1 px red, 1 px white, 1 px grey inside). The tablet app's on
+/// where the 12 px scroll track stands, shown though nothing scrolls; the column lines on whole
+/// pixels as the tablet's, 67 + 0, 37, 74, 112 .. 298 px; rows 37 px apart; the chosen tile 1 px red, 1 px white, 1 px grey inside). The tablet app's on
 /// whole pixels (measured, 2.5 px a unit): the list from 2111 px, its track 590-602 a pixel inside
 /// its top and foot, the grid's lines a device pixel from 104 x 2112, a line at 104 + the floor of
 /// k * 486 / 8 px for the k-th column and the last at 589 (the track's left less a pixel), rows
@@ -2657,11 +2657,10 @@ fn swatches(
     out.clip(R::new(view.x, view.y, (track.x - view.x).max(0.0), view.h));
     let (left, right) = (body.x + px, track.x - px);
     let across = ((right - left) / 8.0).max(px);
-    // where each column's line stands (the last closes the grid)
-    let lines: [f32; 9] = std::array::from_fn(|k| match (tablet, k) {
-        (true, 8) => right,
-        (true, _) => left + ((k as f32 * (track.x - left) / 8.0) / px + 1e-3).floor() * px,
-        (false, _) => left + k as f32 * across,
+    // where each column's line stands, on whole pixels (the last closes the grid)
+    let lines: [f32; 9] = std::array::from_fn(|k| match k {
+        8 => right,
+        _ => left + ((k as f32 * (track.x - left) / 8.0) / px + 1e-3).floor() * px,
     });
     let top = view.y + if tablet { 0.0 } else { px };
     // the grid's lines: a grey box round each row's tiles, a line between each two

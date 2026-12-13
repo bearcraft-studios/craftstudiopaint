@@ -2210,7 +2210,14 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
     let groups = command_groups(ui.desktop, kept);
     let l = command_layout(ui, kept, bar);
     for x in &l.separators {
-        out.vline(*x, bar.y + 1.0, bar.bottom(), th.separator);
+        if ui.work.app {
+            out.vline(*x, bar.y + 1.0, bar.bottom(), th.separator);
+        } else {
+            // measured at 150 %: one pixel right of the gap's middle, from the second pixel under
+            // the top line to the bar's foot
+            let from = bar.y + 2.0 * top;
+            out.rect(R::new(x + 0.5, from, top, bar.bottom() - from), th.separator);
+        }
     }
     for &(g, i, r) in &l.buttons {
         if let Some(b) = groups.get(g).and_then(|g| g.get(i)) {
