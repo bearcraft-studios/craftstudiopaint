@@ -12,7 +12,7 @@
 //! of the layer, mixing the brush's colour with what they pick up there; the blending mode doesn't
 //! apply to them, and their opacity only holds how far the paint goes.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::blend::{self, Px};
 use crate::colour::Rgba;
@@ -106,6 +106,138 @@ const SPRAY_PICK_REACH: f32 = 0.85;
 fn slot(x: i32, y: i32) -> (u32, u32, usize) {
     let (x, y) = (x.max(0) as u32, y.max(0) as u32);
     (x / TILE, y / TILE, ((y % TILE) * TILE + x % TILE) as usize)
+}
+
+/// A buffer's tile, none where nothing was painted.
+type Slot = Option<Arc<Vec<f32>>>;
+
+/// A dab's picture of its own two tones: its shape, its angle's sine and cosine, the sub colour.
+type Toned = (Shape<'static>, f32, f32, [f32; 3]);
+
+/// A dab of at least this many pixels has its tiles stamped on all threads (a 256 px dab; below
+/// that, starting the threads costs about what they save).
+const DAB_SPREAD_PX: i64 = 256 * 256;
+
+/// What a dab lays on each pixel of its reach.
+struct Coverage<'a> {
+    shape: Shape<'static>,
+    sin: f32,
+    cos: f32,
+    x: f32,
+    y: f32,
+    flow: f32,
+    texture_density: f32,
+    tex: &'a Texture,
+    /// A texture on each dab.
+    per_dab: Option<PaperMap<'a>>,
+}
+
+impl<'a> Coverage<'a> {
+    /// The pixels `dab` (of `shape`) reaches within `bounds` and what it lays there; none for a dab
+    /// that reaches none.
+    fn of(s: &'a BrushSettings, bounds: IRect, shape: Shape<'static>, dab: &Dab) -> Option<(IRect, Coverage<'a>)> {
+        if !(dab.x.is_finite() && dab.y.is_finite() && dab.radius.is_finite() && dab.radius > 0.0 && dab.flow > 0.0) {
+            return None;
+        }
+        let area = IRect::around(Vec2::new(dab.x, dab.y), shape.reach()).intersect(bounds);
+        if area.is_empty() {
+            return None;
+        }
+        let (sin, cos) = shape.angle.sin_cos();
+        let tex = if dab.dual { &s.dual.texture } else { &s.texture };
+        // the second brush's texture always works on each of its dabs
+        let per_dab =
+            tex.paper.filter(|_| tex.per_dab || dab.dual).and_then(paper_image).map(|p| PaperMap::new(tex, p));
+        let (x, y, flow, texture_density) = (dab.x, dab.y, dab.flow, dab.texture_density);
+        Some((area, Coverage { shape, sin, cos, x, y, flow, texture_density, tex, per_dab }))
+    }
+
+    /// The dab's coverage times its density at pixel (`x`, `y`); none where it doesn't reach.
+    #[inline]
+    fn at(&self, x: i32, y: i32) -> Option<f32> {
+        let v = self.shape.coverage_turned(x as f32 + 0.5 - self.x, y as f32 + 0.5 - self.y, self.sin, self.cos);
+        if v <= 0.0 {
+            return None;
+        }
+        // a texture on each dab works on the dab's own density, its coverage times its flow
+        Some(match &self.per_dab {
+            Some(p) => blend::texture(self.tex.mode, v * self.flow, p.at(x, y), self.texture_density),
+            None => v * self.flow,
+        })
+    }
+}
+
+/// A dab being stamped into the stroke's buffers, one tile at a time.
+struct Stamp<'a> {
+    cover: Coverage<'a>,
+    /// Into the second brush's mask (else the main buffers).
+    dual: bool,
+    darken: bool,
+    colour: [f32; 3],
+    toned: Option<Toned>,
+    opacity: f32,
+    density: f32,
+    /// Each buffer's numbers a pixel (0: no buffer): coverage (or the mask), colours, cap, texture
+    /// density.
+    channels: [usize; 4],
+}
+
+impl Stamp<'_> {
+    /// Stamps the dab's pixels in `rect` (within one tile) into the buffers' tiles there; a tile is
+    /// made, or copied when shared, only when the dab reaches a pixel of it.
+    fn tile(&self, rect: IRect, slots: &mut [Slot; 4]) {
+        let first = (rect.y0..rect.y1)
+            .flat_map(|y| (rect.x0..rect.x1).map(move |x| (x, y)))
+            .find(|&(x, y)| self.cover.at(x, y).is_some());
+        let Some((fx, fy)) = first else { return };
+        let mut open = slots.each_mut().into_iter().zip(self.channels).map(|(slot, n)| {
+            (n > 0).then(|| Arc::make_mut(slot.get_or_insert_with(|| Arc::new(vec![0.0; TILE_PX * n]))).as_mut_slice())
+        });
+        let (Some(Some(alpha)), Some(mut colours), Some(mut cap), Some(mut td)) =
+            (open.next(), open.next(), open.next(), open.next())
+        else {
+            return;
+        };
+        for y in fy..rect.y1 {
+            let row = (y as u32 % TILE) * TILE;
+            for x in if y == fy { fx } else { rect.x0 }..rect.x1 {
+                let Some(v) = self.cover.at(x, y) else { continue };
+                let i = (row + x as u32 % TILE) as usize;
+                let Some(a) = alpha.get_mut(i) else { continue };
+                if self.dual {
+                    *a = if self.darken { a.max(v) } else { *a + v * (1.0 - *a) };
+                    continue;
+                }
+                let was = *a;
+                let now = if self.darken { was.max(v) } else { was + v * (1.0 - was) };
+                *a = now;
+                let colour = match &self.toned {
+                    Some((shape, s, c, sub)) => {
+                        let t = shape
+                            .tone_turned(x as f32 + 0.5 - self.cover.x, y as f32 + 0.5 - self.cover.y, *s, *c)
+                            .unwrap_or(0.0);
+                        [0, 1, 2].map(|k| {
+                            let (a, b) =
+                                (self.colour.get(k).copied().unwrap_or(0.0), sub.get(k).copied().unwrap_or(0.0));
+                            a + (b - a) * t
+                        })
+                    }
+                    None => self.colour,
+                };
+                if let Some(px) = colours.as_deref_mut().and_then(|t| t.get_mut(i * 3..i * 3 + 3)) {
+                    for (p, col) in px.iter_mut().zip(colour) {
+                        *p = if self.darken { if v > was { col * now } else { *p } } else { *p * (1.0 - v) + col * v };
+                    }
+                }
+                if let Some(cap) = cap.as_deref_mut().and_then(|t| t.get_mut(i)) {
+                    *cap = cap.max(self.opacity);
+                }
+                if let Some(td) = td.as_deref_mut().and_then(|t| t.get_mut(i)) {
+                    *td = td.max(self.density);
+                }
+            }
+        }
+    }
 }
 
 /// A stroke being painted on one raster layer.
@@ -356,39 +488,121 @@ impl StrokePaint {
     fn rasterise(&mut self, dab: &Dab) -> (IRect, Vec<(i32, i32, f32)>) {
         let mut hits = std::mem::take(&mut self.scratch);
         hits.clear();
-        if !(dab.x.is_finite() && dab.y.is_finite() && dab.radius.is_finite() && dab.radius > 0.0 && dab.flow > 0.0) {
+        let Some((area, cover)) = Coverage::of(&self.s, self.before.bounds(), self.shape(dab), dab) else {
             return (IRect::EMPTY, hits);
-        }
-        let shape = self.shape(dab);
-        let area = IRect::around(Vec2::new(dab.x, dab.y), shape.reach()).intersect(self.before.bounds());
-        if area.is_empty() {
-            return (IRect::EMPTY, hits);
-        }
-        let (s, c) = shape.angle.sin_cos();
-        let tex = if dab.dual { &self.s.dual.texture } else { &self.s.texture };
-        // the second brush's texture always works on each of its dabs
-        let per_dab =
-            tex.paper.filter(|_| tex.per_dab || dab.dual).and_then(paper_image).map(|p| PaperMap::new(tex, p));
+        };
         for y in area.y0..area.y1 {
-            let dy = y as f32 + 0.5 - dab.y;
             for x in area.x0..area.x1 {
-                let v = shape.coverage_turned(x as f32 + 0.5 - dab.x, dy, s, c);
-                if v <= 0.0 {
-                    continue;
+                if let Some(v) = cover.at(x, y) {
+                    hits.push((x, y, v));
                 }
-                // a texture on each dab works on the dab's own density, its coverage times its flow
-                let v = match &per_dab {
-                    Some(p) => blend::texture(tex.mode, v * dab.flow, p.at(x, y), dab.texture_density),
-                    None => v * dab.flow,
-                };
-                hits.push((x, y, v));
             }
         }
         (area, hits)
     }
 
-    /// Adds a dab to the stroke's buffers; returns its pixels.
+    /// Adds a dab to the stroke's buffers tile by tile, a big dab's tiles on all threads; returns
+    /// its pixels. Each pixel takes what [`StrokePaint::add_dab_pixel_by_pixel`] gives it.
     fn add_dab(&mut self, dab: &Dab, target: &Raster) -> IRect {
+        let colour = self.dab_colour(dab, target);
+        let toned = self.toned(dab);
+        let Some((area, cover)) = Coverage::of(&self.s, self.before.bounds(), self.shape(dab), dab) else {
+            return IRect::EMPTY;
+        };
+        let darken =
+            if dab.dual { self.s.dual.stroke.darken_tips } else { self.s.stroke.darken_tips || dab.ribbon.is_some() };
+        let mut planes: [Option<&mut Plane>; 4] = if dab.dual {
+            [self.dual.as_mut(), None, None, None]
+        } else {
+            [Some(&mut self.alpha), self.colours.as_mut(), self.cap.as_mut(), self.texture_density.as_mut()]
+        };
+        let Some(cols) = planes.first().and_then(|p| p.as_ref()).map(|p| p.cols) else {
+            // the mask changes what the main dabs show
+            return area;
+        };
+        let channels = planes.each_ref().map(|p| p.as_ref().map_or(0, |p| p.channels));
+        let stamp = Stamp {
+            cover,
+            dual: dab.dual,
+            darken,
+            colour,
+            toned,
+            opacity: dab.opacity,
+            density: dab.texture_density,
+            channels,
+        };
+        // each tile of the dab with the buffers' tiles there, taken out while it's stamped
+        let (t0x, t0y) = (area.x0 as u32 / TILE, area.y0 as u32 / TILE);
+        let (t1x, t1y) = ((area.x1 as u32).div_ceil(TILE), (area.y1 as u32).div_ceil(TILE));
+        let mut tiles: Vec<(usize, IRect, [Slot; 4])> = Vec::new();
+        for ty in t0y..t1y {
+            for tx in t0x..t1x {
+                let index = (ty * cols + tx) as usize;
+                let (x0, y0) = ((tx * TILE) as i32, (ty * TILE) as i32);
+                let rect = IRect::new(x0, y0, x0 + TILE as i32, y0 + TILE as i32).intersect(area);
+                let slots =
+                    planes.each_mut().map(|p| p.as_mut().and_then(|p| p.tiles.get_mut(index)).and_then(std::mem::take));
+                tiles.push((index, rect, slots));
+            }
+        }
+        let spread = i64::from(area.width()) * i64::from(area.height()) >= DAB_SPREAD_PX && tiles.len() > 1;
+        if spread {
+            let jobs: Vec<Mutex<(usize, IRect, [Slot; 4])>> = tiles.into_iter().map(Mutex::new).collect();
+            crate::par::map(&jobs, |job| {
+                let mut job = job.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (_, rect, slots) = &mut *job;
+                stamp.tile(*rect, slots);
+            });
+            tiles =
+                jobs.into_iter().map(|j| j.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect();
+        } else {
+            for (_, rect, slots) in &mut tiles {
+                stamp.tile(*rect, slots);
+            }
+        }
+        for (index, _, slots) in tiles {
+            for (plane, slot) in planes.iter_mut().zip(slots) {
+                if let Some(t) = plane.as_mut().and_then(|p| p.tiles.get_mut(index)) {
+                    *t = slot;
+                }
+            }
+        }
+        area
+    }
+
+    /// The colour a dab lays: the brush's, or with the smear mixed with the colour under the dab.
+    fn dab_colour(&self, dab: &Dab, target: &Raster) -> [f32; 3] {
+        let brush = [dab.colour.r, dab.colour.g, dab.colour.b];
+        if self.s.ink.mixing == ColourMixing::Smear && !dab.dual {
+            let under = self.sample_under(dab, |x, y| px_of(target, x, y));
+            if under[3] > 0.0 {
+                let ink = &self.s.ink;
+                return blend::mix(
+                    blend::straight(under),
+                    brush,
+                    dab.paint_amount,
+                    ink.perceptual,
+                    ink.brightness_correction,
+                );
+            }
+        }
+        brush
+    }
+
+    /// A dab's picture of its own two tones, its angle's sine and cosine and the sub colour.
+    fn toned(&self, dab: &Dab) -> Option<Toned> {
+        let toned = if dab.dual { None } else { dab.picture.and_then(tip_image).filter(|p| p.has_tone()) };
+        toned.map(|_| {
+            let shape = self.shape(dab);
+            let (s, c) = shape.angle.sin_cos();
+            (shape, s, c, [dab.sub.r, dab.sub.g, dab.sub.b])
+        })
+    }
+
+    /// Adds a dab to the stroke's buffers pixel by pixel (the way [`StrokePaint::add_dab`] is
+    /// held to); returns its pixels.
+    #[cfg(test)]
+    fn add_dab_pixel_by_pixel(&mut self, dab: &Dab, target: &Raster) -> IRect {
         let brush = [dab.colour.r, dab.colour.g, dab.colour.b];
         // the smear mixes the brush's colour with the colour under the dab
         let colour = if self.s.ink.mixing == ColourMixing::Smear && !dab.dual {
@@ -1431,6 +1645,85 @@ mod tests {
             for (tx, ty) in (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))) {
                 assert_eq!(target.tile(tx, ty).map(|t| &t.px), alone.tile(tx, ty).map(|t| &t.px), "{tx} {ty}");
             }
+        }
+    }
+
+    /// A buffer's numbers as bits, tile by tile (none where nothing was painted).
+    fn plane_bits(p: Option<&Plane>) -> Option<Vec<Option<Vec<u32>>>> {
+        p.map(|p| p.tiles.iter().map(|t| t.as_ref().map(|t| t.iter().map(|v| v.to_bits()).collect())).collect())
+    }
+
+    fn buffers_bits(p: &StrokePaint) -> [Option<Vec<Option<Vec<u32>>>>; 5] {
+        [Some(&p.alpha), p.colours.as_ref(), p.cap.as_ref(), p.texture_density.as_ref(), p.dual.as_ref()]
+            .map(plane_bits)
+    }
+
+    #[test]
+    fn a_dab_is_stamped_tile_by_tile_as_pixel_by_pixel_did() {
+        // a layer with paint on it (the smear picks it up), dabs from a few pixels to wider than
+        // the threads' share (on all threads), some over the edge, in changing colours,
+        // opacities and densities
+        let mut layer = Raster::new(900, 700);
+        for k in 0..3000u32 {
+            layer.set_pixel(k * 7 % 900, k * 13 % 700, [40, 90, 10, 200]);
+        }
+        let toned = (0..64u16).find(|&id| tip_image(id).is_some_and(|p| p.has_tone()));
+        let dabs: Vec<Dab> = (0..40)
+            .map(|k| {
+                let f = k as f32;
+                let radius = [3.0, 20.0, 70.0, 230.0, 160.5][k % 5];
+                Dab {
+                    colour: Rgba::from_rgb_hex(0x203040 + k as u32 * 0x050311),
+                    opacity: 0.3 + (f * 0.37).sin().abs() * 0.7,
+                    flow: 0.2 + (f * 0.71).cos().abs() * 0.8,
+                    texture_density: (f * 0.53).sin().abs(),
+                    angle: f * 0.4,
+                    thickness: if k % 3 == 0 { 0.6 } else { 1.0 },
+                    dual: k % 4 == 1,
+                    picture: if k % 7 == 3 { toned } else { None },
+                    ribbon: (k % 9 == 5).then_some(Ribbon { u: 0.4, reach: 3.0 }),
+                    ..dab(-60.0 + f * 27.0, 350.0 + (f * 0.6).sin() * 300.0, radius)
+                }
+            })
+            .collect();
+        assert!(dabs.iter().any(|d| {
+            let r = (d.radius * 2.0) as i64;
+            r * r >= DAB_SPREAD_PX
+        }));
+        let paper =
+            Texture { paper: Some(paper::ROUGH), density: 70.0, mode: TextureMode::Subtract, ..Texture::none() };
+        let plain = pen(60.0, AntiAliasing::Weak);
+        let mut every = pen(80.0, AntiAliasing::Strong);
+        every.stroke.darken_tips = true;
+        every.jitter.per_dab = true;
+        every.ink.opacity_effector = Effector { available: 0xF0, on: crate::dynamics::PRESSURE, ..Effector::off() };
+        every.texture = paper.clone();
+        every.dual.on = true;
+        let mut per_dab = pen(90.0, AntiAliasing::None);
+        per_dab.texture = Texture { per_dab: true, mode: TextureMode::Normal, ..paper.clone() };
+        per_dab.dual.on = true;
+        per_dab.dual.texture = paper;
+        let mut smear = pen(70.0, AntiAliasing::Weak);
+        smear.ink.mixing = ColourMixing::Smear;
+        smear.tip.hardness = 40.0;
+        if let Some(id) = toned {
+            smear.tip.pictures = vec![id];
+        }
+        for (n, s) in [plain, every, per_dab, smear].iter().enumerate() {
+            let mut tiles = StrokePaint::new(&layer, s, red(), 3);
+            let mut pixels = tiles.clone();
+            let mut copies = None;
+            for (k, d) in dabs.iter().enumerate() {
+                assert_eq!(tiles.add_dab(d, &layer), pixels.add_dab_pixel_by_pixel(d, &layer), "{n} {k}");
+                // a copy (the shown tail's) shares the tiles until they change
+                if k == 17 {
+                    copies = Some((tiles.clone(), pixels.clone()));
+                }
+            }
+            assert_eq!(buffers_bits(&tiles), buffers_bits(&pixels), "{n}");
+            let (tiles_copy, pixels_copy) = copies.unwrap_or_else(|| panic!("{n}"));
+            assert_eq!(buffers_bits(&tiles_copy), buffers_bits(&pixels_copy), "{n}");
+            assert_ne!(buffers_bits(&tiles_copy), buffers_bits(&tiles), "{n}");
         }
     }
 
