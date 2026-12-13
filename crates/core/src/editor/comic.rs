@@ -270,7 +270,7 @@ impl Default for ComicSettings {
                 1,
                 8.0,
                 None,
-                (15.0, false, Some(0.25)),
+                (15.0, false, None),
                 None,
                 (400.0, Some(0.25), false),
                 0,
@@ -292,7 +292,7 @@ impl Default for ComicSettings {
                 (300.0, None, false),
                 1,
                 Some(20.0),
-                None,
+                Some((24, 100.0)),
                 (Some(0.4), Some(0.4)),
                 Some(1.0),
                 0.0,
@@ -968,6 +968,18 @@ mod tests {
         assert!((g.r - 0.114478).abs() < 1e-6 && g.r == g.g && g.g == g.b && g.a == 0.5, "{g:?}");
         let g = grey(Rgba::new(1.0, 0.0, 0.0, 1.0));
         assert!((g.r - 0.298912).abs() < 1e-6, "{g:?}");
+    }
+
+    #[test]
+    fn flash_defaults_have_the_stored_gap_and_jag_switches() {
+        let s = ComicSettings::default();
+        // Dense flash: the gap's disarray is stored off; Sea urchin flash: jag on, 24 at 100
+        let (dense, urchin) = (&s.streams[2].settings, &s.streams[3].settings);
+        assert_eq!((dense.gap, dense.gap_disarray), (15.0, None));
+        assert_eq!(urchin.jag, Some((24, 100.0)));
+        // the others stay as stored: Flash pattern's jag on, Flash's and Firework's off
+        assert_eq!(s.streams[0].settings.jag, Some((32, 200.0)));
+        assert_eq!((s.streams[1].settings.jag, s.streams[4].settings.jag), (None, None));
     }
 
     fn editor() -> Editor {
