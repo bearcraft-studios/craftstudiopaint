@@ -903,7 +903,7 @@ mod tests {
         );
         // as stored: the level under the pen's pressure, the symmetry ruler followed
         assert_eq!(e.pinch(), Pinch::DEFAULT);
-        assert!(Pinch::DEFAULT.pressure && Pinch::DEFAULT.symmetry);
+        assert!(e.pinch().pressure && e.pinch().symmetry);
         // its rows are set only with it in hand
         assert!(!set_property(&mut e, correct_item::PINCH_LEVEL, 50.0));
         e.set_correct_tool(Some(PINCH_SUB));
