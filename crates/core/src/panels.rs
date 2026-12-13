@@ -260,6 +260,11 @@ pub fn tool_panel(e: &Editor) -> ToolPanel {
     ToolPanel { tools, groups, sub_tools }
 }
 
+/// The colour jitter's dab-by-dab hue amount reaches this far either way, degrees.
+pub const JITTER_HUE: f32 = 360.0;
+/// Its saturation and luminosity amounts reach this far either way, percent.
+pub const JITTER_SHADE: f32 = 100.0;
+
 fn slider(min: f32, max: f32, step: f32, value: f32, unit: &str) -> Control {
     Control::Slider { min, max, step, value: value.clamp(min, max), unit: unit.to_owned(), log: false }
 }
@@ -401,9 +406,10 @@ pub(crate) fn palette_row(id: u32, s: &BrushSettings) -> Option<PropertyRow> {
         ),
         item::BLUR => ("Intensity of blur", slider(0.0, 200.0, 0.1, s.ink.blur.pixels(), "px")),
         item::JITTER => ("Change tip color", Control::Toggle { on: s.jitter.per_dab }),
-        item::HUE => ("Hue", slider(0.0, 360.0, 1.0, s.jitter.hue, "°")),
-        item::SATURATION => ("Saturation", slider(0.0, 100.0, 1.0, s.jitter.saturation, "%")),
-        item::LUMINOSITY => ("Luminosity", slider(0.0, 100.0, 1.0, s.jitter.luminosity, "%")),
+        // the dab-by-dab amounts go below zero too (a sub tool may carry a negative one)
+        item::HUE => ("Hue", slider(-JITTER_HUE, JITTER_HUE, 1.0, s.jitter.hue, "°")),
+        item::SATURATION => ("Saturation", slider(-JITTER_SHADE, JITTER_SHADE, 1.0, s.jitter.saturation, "%")),
+        item::LUMINOSITY => ("Luminosity", slider(-JITTER_SHADE, JITTER_SHADE, 1.0, s.jitter.luminosity, "%")),
         item::SPRAY => ("Spraying effect", Control::Toggle { on: s.spray.on }),
         item::PARTICLE_SIZE => (
             "Particle size",
@@ -2554,9 +2560,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
             s.ink.blur = craftstudiopaint_engine::subtool::Length::px(unit(value, 0.0, 200.0));
         }
         item::JITTER => s.jitter.per_dab = on,
-        item::HUE => s.jitter.hue = unit(value, 0.0, 360.0),
-        item::SATURATION => s.jitter.saturation = unit(value, 0.0, 100.0),
-        item::LUMINOSITY => s.jitter.luminosity = unit(value, 0.0, 100.0),
+        item::HUE => s.jitter.hue = unit(value, -JITTER_HUE, JITTER_HUE),
+        item::SATURATION => s.jitter.saturation = unit(value, -JITTER_SHADE, JITTER_SHADE),
+        item::LUMINOSITY => s.jitter.luminosity = unit(value, -JITTER_SHADE, JITTER_SHADE),
         item::SPRAY => s.spray.on = on,
         item::PARTICLE_SIZE => {
             s.spray.size.value = unit(value, 0.1, 2000.0) / if s.spray.size.tens { 10.0 } else { 1.0 }
@@ -3078,6 +3084,26 @@ mod tests {
         assert_eq!(slider_value(1.0, 16.0, 1.0, false, 2.0), 16.0);
         assert_eq!(slider_position(5.0, 5.0, false, 5.0), 0.0);
         assert_eq!(slider_value(0.0, 10.0, 1.0, false, f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn colour_jitter_amounts_reach_below_zero() {
+        let mut e = editor();
+        e.select_tool_named("Pen");
+        let range = |e: &Editor, id: u32| match palette_row(id, e.settings()).map(|r| r.control) {
+            Some(Control::Slider { min, max, value, .. }) => (min, max, value),
+            other => panic!("{other:?}"),
+        };
+        assert!(set_property(&mut e, item::JITTER, 1.0));
+        assert!(set_property(&mut e, item::HUE, -5.0));
+        assert!(set_property(&mut e, item::SATURATION, -100.0));
+        assert!(set_property(&mut e, item::LUMINOSITY, -250.0));
+        let j = &e.settings().jitter;
+        assert_eq!((j.hue, j.saturation, j.luminosity), (-5.0, -100.0, -100.0));
+        assert_eq!(range(&e, item::HUE), (-360.0, 360.0, -5.0));
+        assert_eq!(range(&e, item::SATURATION), (-100.0, 100.0, -100.0));
+        assert_eq!(range(&e, item::LUMINOSITY), (-100.0, 100.0, -100.0));
+        assert!(set_property(&mut e, item::HUE, 400.0) && e.settings().jitter.hue == 360.0);
     }
 
     #[test]
