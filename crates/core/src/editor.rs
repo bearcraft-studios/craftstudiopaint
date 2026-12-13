@@ -1871,15 +1871,10 @@ impl Editor {
     pub fn flush(&mut self) {
         if let Some(mut stroke) = self.stroke.take() {
             if let Some(pixels) = self.target_mut(stroke.layer, stroke.on_mask) {
-                stroke.paint.refresh(stroke.tail);
-                stroke.paint.flush(pixels);
+                // last frame's tail goes, this frame's is laid from a copy of the stroke
                 let tail = stroke.engine.tail();
-                stroke.tail = if tail.is_empty() {
-                    IRect::EMPTY
-                } else {
-                    let mut shown = stroke.paint.clone();
-                    shown.paint(&rulers::with_copies(stroke.copies.as_ref(), &tail), pixels)
-                };
+                let tail = if tail.is_empty() { tail } else { rulers::with_copies(stroke.copies.as_ref(), &tail) };
+                stroke.tail = stroke.paint.flush_with_tail(stroke.tail, &tail, pixels);
             }
             self.stroke = Some(stroke);
         }

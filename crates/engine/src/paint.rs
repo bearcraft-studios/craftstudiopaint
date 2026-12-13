@@ -404,12 +404,46 @@ impl StrokePaint {
     /// pixels.
     pub fn flush(&mut self, target: &mut Raster) -> IRect {
         let t = std::time::Instant::now();
-        let changed = self.flush_untimed(target);
+        let changed = self.flush_untimed(target, IRect::EMPTY);
         stamped(t.elapsed());
         changed
     }
 
-    fn flush_untimed(&mut self, target: &mut Raster) -> IRect {
+    /// Works `target` out again as [`StrokePaint::flush`] does after a [`StrokePaint::refresh`] of
+    /// `shown` (the last frame's tail), then lays `tail` (the stroke's end so far, not kept) over
+    /// it from a copy of the stroke; returns the pixels the tail reached. The same pixels as doing
+    /// those one after the other, without working out first what the tail covers anyway (when
+    /// the stroke doesn't pick colours up from the layer, the tail is stamped first to know).
+    pub fn flush_with_tail(&mut self, shown: IRect, tail: &[Dab], target: &mut Raster) -> IRect {
+        self.refresh(shown);
+        if tail.is_empty() {
+            self.flush(target);
+            return IRect::EMPTY;
+        }
+        if self.work.is_some() || self.s.ink.mixing == ColourMixing::Smear {
+            self.flush(target);
+            return self.clone().paint(tail, target);
+        }
+        // (`flush` changes no buffer, so the copy may be taken before it)
+        let mut copy = self.clone();
+        copy.pending = IRect::EMPTY;
+        copy.add(tail, target);
+        let t = std::time::Instant::now();
+        let covered = copy.flush_region(copy.pending);
+        self.flush_untimed(target, covered);
+        stamped(t.elapsed());
+        copy.flush(target)
+    }
+
+    /// The pixels a flush of `changed` works out again (not those of the mixing paints).
+    fn flush_region(&self, changed: IRect) -> IRect {
+        let live_edge = self.s.water_edge.on && !self.s.water_edge.after_stroke;
+        let m = if live_edge { self.edge_margin() } else { 0 };
+        grow(changed, m).intersect(self.before.bounds())
+    }
+
+    /// `flush`, leaving the pixels in `skip` as they are (another flush lays them next).
+    fn flush_untimed(&mut self, target: &mut Raster, skip: IRect) -> IRect {
         let changed = std::mem::replace(&mut self.pending, IRect::EMPTY);
         if changed.is_empty() {
             return changed;
@@ -419,9 +453,8 @@ impl StrokePaint {
             changed
         } else {
             let live_edge = self.s.water_edge.on && !self.s.water_edge.after_stroke;
-            let m = if live_edge { self.edge_margin() } else { 0 };
-            let region = grow(changed, m).intersect(self.before.bounds());
-            self.composite(target, region, live_edge);
+            let region = self.flush_region(changed);
+            self.composite(target, region, live_edge, skip);
             region
         };
         self.touched = self.touched.union(region);
@@ -458,7 +491,7 @@ impl StrokePaint {
             return flushed;
         }
         let region = grow(self.touched, self.edge_margin()).intersect(self.before.bounds());
-        self.composite(target, region, true);
+        self.composite(target, region, true, IRect::EMPTY);
         self.touched = self.touched.union(region);
         region
     }
@@ -703,8 +736,8 @@ impl StrokePaint {
     }
 
     /// The layer worked out again inside `region` from the picture before the stroke and the
-    /// buffers.
-    fn composite(&self, target: &mut Raster, region: IRect, with_edge: bool) {
+    /// buffers, but for the pixels in `skip`.
+    fn composite(&self, target: &mut Raster, region: IRect, with_edge: bool, skip: IRect) {
         let rim = if with_edge && self.s.water_edge.on { Some(self.rim(region)) } else { None };
         let mut near = Vec::new();
         for (tx, ty) in self.before.tiles_in(region) {
@@ -713,7 +746,11 @@ impl StrokePaint {
             } else {
                 self.alpha.tile(tx, ty).is_some() || self.dual.as_ref().is_some_and(|d| d.tile(tx, ty).is_some())
             };
-            if painted {
+            let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+            let part = region.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+            if painted && part.intersect(skip) == part {
+                // (laid next, all of it)
+            } else if painted {
                 near.push((tx, ty));
             } else {
                 target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
@@ -724,7 +761,7 @@ impl StrokePaint {
         let laid = &*target;
         let done = crate::par::map(&near, |&(tx, ty)| {
             let mut px = laid.tile(tx, ty).map_or_else(|| vec![0; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
-            self.composite_tile(&mut px, tx, ty, region, rim.as_deref());
+            self.composite_tile_skipping(&mut px, tx, ty, region, rim.as_deref(), skip);
             px
         });
         for (&(tx, ty), px) in near.iter().zip(done) {
@@ -736,7 +773,150 @@ impl StrokePaint {
 
     /// Tile `tx`, `ty`'s `pixels` (the layer's as they are) with the stroke laid over them where
     /// `region` reaches; `rim` the watercolour edge over `region`, row by row.
+    #[cfg(test)]
     fn composite_tile(&self, pixels: &mut [u8], tx: u32, ty: u32, region: IRect, rim: Option<&[[f32; 2]]>) {
+        self.composite_tile_skipping(pixels, tx, ty, region, rim, IRect::EMPTY);
+    }
+
+    /// `composite_tile`, leaving the pixels in `skip` as they are.
+    fn composite_tile_skipping(
+        &self,
+        pixels: &mut [u8],
+        tx: u32,
+        ty: u32,
+        region: IRect,
+        rim: Option<&[[f32; 2]]>,
+        skip: IRect,
+    ) {
+        let width = region.width() as usize;
+        let mode = self.s.ink.blend;
+        let opacity = (self.s.ink.opacity / 100.0).clamp(0.0, 1.0);
+        let tex = &self.s.texture;
+        let stroke_paper = tex.paper.filter(|_| !tex.per_dab).and_then(paper_image).map(|p| PaperMap::new(tex, p));
+        let dissolve = mode == crate::subtool::BlendMode::Dissolve;
+        let base = [self.colour.r, self.colour.g, self.colour.b];
+        let before = self.before.tile(tx, ty);
+        let normal_second = self.s.dual.mode == crate::subtool::DualMode::Normal;
+        // each buffer's tile looked up once: every pixel here is in it
+        let alpha = self.alpha.tile(tx, ty);
+        let dual = self.dual.as_ref().map(|d| d.tile(tx, ty));
+        let cap = self.cap.as_ref().and_then(|c| c.tile(tx, ty));
+        let density = self.texture_density.as_ref().map(|t| t.tile(tx, ty));
+        let colours = self.colours.as_ref().and_then(|c| c.tile(tx, ty));
+        let value = |t: Option<&[f32]>, i: usize| t.and_then(|t| t.get(i)).copied().unwrap_or(0.0);
+        let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        let part = region.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+        for y in part.y0..part.y1 {
+            for x in part.x0..part.x1 {
+                if x >= skip.x0 && x < skip.x1 && y >= skip.y0 && y < skip.y1 {
+                    continue;
+                }
+                let i = ((y - oy) as u32 * TILE + (x - ox) as u32) as usize;
+                let held = before.as_ref().and_then(|t| t.px.get(i * 4..i * 4 + 4));
+                let total = value(alpha, i);
+                let second = dual.map_or(0.0, |d| value(d, i));
+                let second_alone = second > 0.0 && normal_second;
+                let Some(px) = pixels.get_mut(i * 4..i * 4 + 4) else { continue };
+                let painted = total > 0.0 || second_alone;
+                if !painted {
+                    // no paint: the picture before the stroke as it was (each byte comes back from
+                    // its 0 to 1 number unchanged)
+                    match held {
+                        Some(held) => px.copy_from_slice(held),
+                        None => px.fill(0),
+                    }
+                    continue;
+                }
+                let was: Px = match held {
+                    Some(&[r, g, b, a]) => [r, g, b, a].map(|v| f32::from(v) / 255.0),
+                    _ => [0.0; 4],
+                };
+                // the stroke's opacity (each pixel's strongest dab's, with dynamics) holds it
+                // (and the result never passes it: measured, a stroke never passes its
+                // opacity): before the paper's colour burn and height modes, which leave a faint
+                // stroke out (fitted: the wash ink's and splatter wash's rows, faint where their
+                // opacity is low), after the others (fitted: the grain blender's row under its
+                // compare mode); then the second brush works on what shows (measured: its modes
+                // see the strengthened stroke; the bleeding ink's height mode on the held stroke)
+                let limit = cap.map(|c| value(Some(c), i)).filter(|v| *v > 0.0).unwrap_or(opacity);
+                let mut a = total;
+                let paper = stroke_paper.as_ref().filter(|_| total > 0.0);
+                let first = paper.is_some() && matches!(tex.mode, TextureMode::ColorBurn | TextureMode::Height);
+                if first {
+                    a *= limit;
+                }
+                if let Some(p) = paper {
+                    let density = match density.map(|t| value(t, i)) {
+                        Some(d) => d,
+                        None => tex.density / 100.0,
+                    };
+                    a = blend::texture(tex.mode, a, p.at(x, y), density);
+                }
+                if !first {
+                    a *= limit;
+                }
+                // the stroke as laid before its opacity, for the watercolour edge
+                let mut cover = if limit > 0.0 { (a / limit).min(1.0) } else { a };
+                if self.dual.is_some() {
+                    match self.s.dual.mode {
+                        // normal: the second brush's own shape beside the main stroke, at the
+                        // stroke's opacity
+                        crate::subtool::DualMode::Normal => {
+                            a = blend::dual(self.s.dual.mode, a, second * limit);
+                            cover = blend::dual(self.s.dual.mode, cover, second);
+                        }
+                        // darken: the second brush held by the opacity too (fitted: the splatter
+                        // wash's lines fall with pressure as its opacity does, 0.63 of the full
+                        // pressure's ink at half)
+                        crate::subtool::DualMode::Darken => {
+                            a = blend::dual(self.s.dual.mode, a, second * limit).min(limit);
+                            cover = a;
+                        }
+                        mode => {
+                            a = blend::dual(mode, a, second).min(limit);
+                            cover = a;
+                        }
+                    }
+                }
+                let mut rgb = match colours.and_then(|c| c.get(i * 3..i * 3 + 3)) {
+                    Some(&[r, g, b]) if total > 0.0 => [r, g, b].map(|v| (v / total).clamp(0.0, 1.0)),
+                    _ => base,
+                };
+                let mut alpha = a;
+                if let Some(rim) = rim {
+                    let k = ((y - region.y0) as usize) * width + (x - region.x0) as usize;
+                    let [e, t] = rim.get(k).copied().unwrap_or([0.0, 1.0]);
+                    if e > 0.0 {
+                        let grain = edge_grain(x, y);
+                        (rgb, alpha) = water_edge(&self.s.water_edge, rgb, alpha, cover, e, t, grain);
+                    }
+                }
+                let noise = if dissolve { pixel_hash(x, y, self.seed) } else { 0.0 };
+                let mut out = blend::composite(mode, was, rgb, alpha, noise);
+                if self.lock_alpha {
+                    out = keep_alpha(out, was);
+                }
+                out = self.keep_outside(x, y, out, was);
+                if self.whole {
+                    out = whole_pixel(out, was);
+                }
+                for (o, v) in px.iter_mut().zip(out) {
+                    *o = to_byte(v);
+                }
+            }
+        }
+    }
+
+    /// `composite_tile` as it was, each buffer looked up for each pixel: for the tests.
+    #[cfg(test)]
+    fn composite_tile_pixel_by_pixel(
+        &self,
+        pixels: &mut [u8],
+        tx: u32,
+        ty: u32,
+        region: IRect,
+        rim: Option<&[[f32; 2]]>,
+    ) {
         let width = region.width() as usize;
         let mode = self.s.ink.blend;
         let opacity = (self.s.ink.opacity / 100.0).clamp(0.0, 1.0);
@@ -1270,6 +1450,24 @@ fn water_edge(
     }
 }
 
+/// A 0 to 1 number as a byte, rounded half away from 0 and held to 0..=255: the same to the bit
+/// as `(v * 255.0).round().clamp(0.0, 255.0) as u8`, without the library call `round` is on
+/// processors without its own instruction.
+#[inline]
+fn to_byte(v: f32) -> u8 {
+    let x = v * 255.0;
+    if x >= 255.0 {
+        255
+    } else if x > 0.0 {
+        // below 255, `x - whole` is exact
+        let whole = x as u32;
+        (whole + u32::from(x - whole as f32 >= 0.5)) as u8
+    } else {
+        // (also NaN, as `as u8` takes it)
+        0
+    }
+}
+
 /// The watercolour edge's grain at canvas pixel (`x`, `y`): how much more or less it darkens
 /// there, 0.95 to 1.052 from a fixed 16 x 16 tile of our own, so the rim varies by about 5 % with
 /// a 16 px period.
@@ -1656,6 +1854,285 @@ mod tests {
     fn buffers_bits(p: &StrokePaint) -> [Option<Vec<Option<Vec<u32>>>>; 5] {
         [Some(&p.alpha), p.colours.as_ref(), p.cap.as_ref(), p.texture_density.as_ref(), p.dual.as_ref()]
             .map(plane_bits)
+    }
+
+    #[test]
+    fn bytes_are_rounded_as_round_did() {
+        let old = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+        // every byte comes back from its 0 to 1 number unchanged (what lets a pixel with no
+        // paint keep its bytes)
+        for b in 0..=255u8 {
+            assert_eq!(old(f32::from(b) / 255.0), b, "{b}");
+            assert_eq!(to_byte(f32::from(b) / 255.0), b, "{b}");
+        }
+        // numbers across the whole range of bits, and every number near each halfway point
+        let mut checked = 0u64;
+        let mut check = |v: f32| {
+            assert_eq!(to_byte(v), old(v), "{v} ({:#x})", v.to_bits());
+            checked += 1;
+        };
+        for bits in (0..=u32::MAX).step_by(251) {
+            check(f32::from_bits(bits));
+        }
+        for k in 0..=256u32 {
+            let mid = (k as f32 + 0.5) / 255.0;
+            for d in 0..=4096u32 {
+                check(f32::from_bits(mid.to_bits() + d));
+                check(f32::from_bits(mid.to_bits().saturating_sub(d)));
+            }
+        }
+        for v in [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0, 1.0, 254.5 / 255.0, -0.001, 1.2] {
+            check(v);
+        }
+        assert!(checked > 17_000_000, "{checked}");
+    }
+
+    /// A stroke's paint over `layer` in settings `s`, its tiles laid tile at a time and pixel by
+    /// pixel from the same (scrambled) pixels: the bytes of every tile, both ways.
+    fn composited_both_ways(layer: &Raster, p: &StrokePaint, region: IRect, live: bool) -> usize {
+        let rim = live.then(|| p.rim(region));
+        let mut laid = 0;
+        for (tx, ty) in layer.tiles_in(region) {
+            let start: Vec<u8> = (0..TILE_BYTES).map(|i| (i * 31 % 251) as u8).collect();
+            let (mut fast, mut slow) = (start.clone(), start);
+            p.composite_tile(&mut fast, tx, ty, region, rim.as_deref());
+            p.composite_tile_pixel_by_pixel(&mut slow, tx, ty, region, rim.as_deref());
+            assert!(fast == slow, "tile {tx} {ty}");
+            laid += 1;
+        }
+        laid
+    }
+
+    #[test]
+    fn a_tile_is_composited_as_pixel_by_pixel_did() {
+        // paint on the left part only (so some tiles have no picture before the stroke)
+        let mut layer = Raster::new(700, 450);
+        for k in 0..3000u32 {
+            layer.set_pixel(k * 7 % 330, k * 13 % 450, [40, 90, 10, 200]);
+        }
+        let dabs: Vec<Dab> = (0..50)
+            .map(|k| {
+                let f = k as f32;
+                Dab {
+                    colour: Rgba::from_rgb_hex(0x203040 + k * 0x050311),
+                    opacity: 0.3 + (f * 0.37).sin().abs() * 0.7,
+                    texture_density: (f * 0.53).sin().abs(),
+                    dual: k % 2 == 0,
+                    ..dab(40.0 + f * 12.0, 220.0 + (f * 0.3).sin() * 90.0, [8.0, 30.0, 70.0][k as usize % 3])
+                }
+            })
+            .collect();
+        let paper = |mode| Texture { paper: Some(paper::ROUGH), density: 70.0, mode, ..Texture::none() };
+        let with = |f: &dyn Fn(&mut BrushSettings)| {
+            let mut s = pen(80.0, AntiAliasing::Weak);
+            f(&mut s);
+            s
+        };
+        let settings = [
+            ("plain", with(&|_| {})),
+            ("paper", with(&|s| s.texture = paper(TextureMode::Subtract))),
+            ("paper burn", with(&|s| s.texture = paper(TextureMode::ColorBurn))),
+            ("paper height", with(&|s| s.texture = paper(TextureMode::Height))),
+            ("edge", {
+                with(&|s| {
+                    s.water_edge.on = true;
+                    s.water_edge.width = Length::px(4.0);
+                })
+            }),
+            ("dual", with(&|s| s.dual.on = true)),
+            ("dual darken", {
+                with(&|s| {
+                    s.dual.on = true;
+                    s.dual.mode = DualMode::Darken;
+                })
+            }),
+            ("dual multiply", {
+                with(&|s| {
+                    s.dual.on = true;
+                    s.dual.mode = DualMode::Multiply;
+                    s.texture = paper(TextureMode::Normal);
+                })
+            }),
+            ("colours", with(&|s| s.jitter.per_dab = true)),
+            ("cap", {
+                with(&|s| {
+                    s.ink.opacity_effector =
+                        Effector { available: 0xF0, on: crate::dynamics::PRESSURE, ..Effector::off() }
+                })
+            }),
+            ("dissolve", with(&|s| s.ink.blend = BlendMode::Dissolve)),
+            ("erase", with(&|s| s.ink.blend = BlendMode::Erase)),
+            ("lock alpha", with(&|_| {})),
+            ("selection", with(&|_| {})),
+            ("whole", with(&|_| {})),
+            ("cap each pixel", with(&|s| s.ink.blend = BlendMode::Multiply)),
+        ];
+        let cover: Vec<u8> = (0..700 * 450u32).map(|i| ((i % 700) * 255 / 700) as u8).collect();
+        let selection = Selection::from_cover(700, 450, cover).unwrap_or_else(|| panic!("a selection"));
+        for (name, s) in &settings {
+            let mut p = StrokePaint::new(&layer, s, red(), 3);
+            match *name {
+                "lock alpha" => p.lock_alpha(true),
+                "selection" => p.select(Some(selection.clone())),
+                "whole" => p.whole_pixels(true),
+                "cap each pixel" => p.cap_each_pixel(),
+                _ => {}
+            }
+            let live = s.water_edge.on;
+            let touched = p.add(&dabs, &layer);
+            let region = grow(touched, if live { p.edge_margin() } else { 0 }).intersect(layer.bounds());
+            assert!(composited_both_ways(&layer, &p, region, live) >= 20, "{name}");
+        }
+    }
+
+    /// How many times faster a 500 px pen's tiles are laid tile at a time than pixel by pixel, at
+    /// the least, both timed in one run, turn about (measured: 1.70 to 1.74 times, 121 tiles in 3.6
+    /// to 3.7 ms against 6.2 to 6.4).
+    const COMPOSITED_FASTER: f64 = 1.3;
+
+    /// The 500 px pen's tiles laid both ways on one thread, timed (`--release --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn wide_tiles_composited_timed() {
+        let mut layer = Raster::new(2894, 4093);
+        for k in 0..20000u32 {
+            layer.set_pixel(k * 7 % 2894, k * 13 % 4093, [40, 90, 10, 200]);
+        }
+        let s = pen(100.0, AntiAliasing::Middle);
+        let dabs: Vec<Dab> = (0..3).map(|k| dab(600.0 + k as f32 * 70.0, 900.0 + k as f32 * 95.0, 250.0)).collect();
+        let mut p = StrokePaint::new(&layer, &s, red(), 1);
+        let region = p.add(&dabs, &layer);
+        let tiles: Vec<(u32, u32)> = layer.tiles_in(region).collect();
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let mut px: Vec<u8> = vec![0; TILE_BYTES];
+        let (mut fast, mut slow) = (Vec::new(), Vec::new());
+        for _ in 0..9 {
+            let t = std::time::Instant::now();
+            for &(tx, ty) in &tiles {
+                p.composite_tile(&mut px, tx, ty, region, None);
+            }
+            fast.push(ms(t));
+            let t = std::time::Instant::now();
+            for &(tx, ty) in &tiles {
+                p.composite_tile_pixel_by_pixel(&mut px, tx, ty, region, None);
+            }
+            slow.push(ms(t));
+        }
+        std::hint::black_box(&px);
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        let (fast, slow) = (median(&mut fast), median(&mut slow));
+        eprintln!(
+            "composited {} tiles of {}x{}: tile at a time {fast:.2} ms, pixel by pixel {slow:.2} ms, {:.2} times as fast",
+            tiles.len(),
+            region.width(),
+            region.height(),
+            slow / fast
+        );
+        assert!(slow / fast >= COMPOSITED_FASTER, "too slow: {fast:.2} ms against {slow:.2} ms");
+    }
+
+    /// A frame as it was laid before `flush_with_tail`: last frame's tail worked out again, then
+    /// this frame's tail laid from a copy.
+    fn frame_one_after_the_other(p: &mut StrokePaint, shown: IRect, tail: &[Dab], target: &mut Raster) -> IRect {
+        p.refresh(shown);
+        p.flush(target);
+        if tail.is_empty() { IRect::EMPTY } else { p.clone().paint(tail, target) }
+    }
+
+    /// A pen's frames: each a few dabs kept and a tail of the next few shown.
+    fn frames(n: usize, radius: f32, step: f32) -> Vec<(Vec<Dab>, Vec<Dab>)> {
+        let at = |k: usize| {
+            let f = k as f32;
+            Dab {
+                opacity: 0.4 + (f * 0.3).sin().abs() * 0.6,
+                ..dab(60.0 + f * step, 200.0 + (f * 0.2).sin() * 80.0, radius)
+            }
+        };
+        (0..n)
+            .map(|k| ((k * 3..k * 3 + 3).map(at).collect(), (k * 3 + 3..k * 3 + 3 + k % 3).map(at).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn a_frames_tail_is_laid_as_one_after_the_other_did() {
+        let mut layer = Raster::new(800, 450);
+        for k in 0..3000u32 {
+            layer.set_pixel(k * 7 % 800, k * 13 % 450, [40, 90, 10, 200]);
+        }
+        let mut edged = pen(90.0, AntiAliasing::None);
+        edged.water_edge.on = true;
+        edged.water_edge.width = Length::px(4.0);
+        let mut papered = pen(80.0, AntiAliasing::Weak);
+        papered.texture =
+            Texture { paper: Some(paper::ROUGH), density: 70.0, mode: TextureMode::Subtract, ..Texture::none() };
+        papered.dual.on = true;
+        let mut smear = pen(70.0, AntiAliasing::Weak);
+        smear.ink.mixing = ColourMixing::Smear;
+        let mut varied = pen(100.0, AntiAliasing::Strong);
+        varied.jitter.per_dab = true;
+        for (n, s) in [pen(60.0, AntiAliasing::None), edged, papered, smear, varied].iter().enumerate() {
+            for radius in [6.0, 40.0] {
+                let mut new = StrokePaint::new(&layer, s, red(), 3);
+                let mut old = new.clone();
+                let (mut new_px, mut old_px) = (layer.clone(), layer.clone());
+                let (mut new_tail, mut old_tail) = (IRect::EMPTY, IRect::EMPTY);
+                for (k, (kept, tail)) in frames(40, radius, radius * 0.3).iter().enumerate() {
+                    new.add(kept, &new_px);
+                    old.add(kept, &old_px);
+                    new_tail = new.flush_with_tail(new_tail, tail, &mut new_px);
+                    old_tail = frame_one_after_the_other(&mut old, old_tail, tail, &mut old_px);
+                    assert_eq!(new_tail, old_tail, "{n} {radius} {k}");
+                    let (cols, rows) = layer.grid();
+                    for (tx, ty) in (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))) {
+                        let (a, b) = (new_px.tile(tx, ty).map(|t| &t.px), old_px.tile(tx, ty).map(|t| &t.px));
+                        assert!(a == b, "{n} {radius} {k}: tile {tx} {ty}");
+                    }
+                }
+                assert_eq!(new.touched(), old.touched(), "{n} {radius}");
+            }
+        }
+    }
+
+    /// How many times faster a 500 px pen's frames are laid with the tail's pixels worked out once
+    /// than one after the other, at the least, both timed in one run, turn about (measured: 1.24 to
+    /// 1.27 times, 0.71 to 0.73 ms a frame against 0.88 to 0.92).
+    const TAIL_FASTER: f64 = 1.1;
+
+    /// The 500 px pen's frames laid both ways, timed (`--release --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn wide_frames_with_tail_timed() {
+        let layer = Raster::new(2894, 4093);
+        let s = pen(100.0, AntiAliasing::Middle);
+        let frames = frames(30, 250.0, 12.0);
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let (mut once, mut twice) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            let mut a = StrokePaint::new(&layer, &s, red(), 1);
+            let mut b = a.clone();
+            let (mut pa, mut pb) = (layer.clone(), layer.clone());
+            let (mut ta, mut tb) = (IRect::EMPTY, IRect::EMPTY);
+            for (kept, tail) in &frames {
+                a.add(kept, &pa);
+                let t = std::time::Instant::now();
+                ta = a.flush_with_tail(ta, tail, &mut pa);
+                once.push(ms(t));
+                b.add(kept, &pb);
+                let t = std::time::Instant::now();
+                tb = frame_one_after_the_other(&mut b, tb, tail, &mut pb);
+                twice.push(ms(t));
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let (once, twice) = (mean(&once), mean(&twice));
+        eprintln!(
+            "frame with tail: worked out once {once:.2} ms, one after the other {twice:.2} ms, {:.2} times as fast",
+            twice / once
+        );
+        assert!(twice / once >= TAIL_FASTER, "too slow: {once:.2} ms against {twice:.2} ms");
     }
 
     #[test]
