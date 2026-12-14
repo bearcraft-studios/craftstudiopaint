@@ -19,6 +19,7 @@ pub mod images;
 pub mod layout;
 pub mod linetone;
 pub mod menus;
+pub(crate) mod modifier_keys;
 mod palettes;
 mod prefs;
 pub mod simple;
@@ -345,6 +346,8 @@ pub(crate) const BLEND_MENU: u8 = 112;
 pub(crate) const APPROX_MENU: u8 = 113;
 /// The Information palette's menu.
 pub(crate) const INFO_MENU: u8 = 114;
+/// The tool settings palette's menu.
+pub(crate) const SETTINGS_MENU: u8 = 115;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 /// The tablet app's logo menu, at the menu bar's left.
@@ -3592,6 +3595,63 @@ impl Ui {
                 let names = self.tool_materials.iter().map(|m| m.name.clone()).collect();
                 self.dialog = Some(Dialog::AddTool(tool_materials::AddTool { names, chosen: None }));
             }
+            Action::ModifierKeys(tool_page) => {
+                let d = modifier_keys::ModifierKeysDialog::open(e, t.mode, tool_page);
+                self.menu = None;
+                self.dialog = Some(Dialog::ModifierKeys(Box::new(d)));
+            }
+            Action::LockSubTool => {
+                if let Some(i) = e.tools().group().map(|g| g.selected) {
+                    let on = !e.tools().sub_tool().is_locked();
+                    e.tools_mut().lock_sub_tools(&[i], on);
+                }
+            }
+            Action::AddFromDefault => {
+                // the group in hand's default group shown first (ours)
+                let groups = e.tools().default_sub_tools();
+                let origin = e.tools().group().map(|g| g.origin.clone()).unwrap_or_default();
+                let group = groups.iter().position(|g| g.0 == origin).unwrap_or(0);
+                if !groups.is_empty() {
+                    self.dialog = Some(Dialog::AddDefault(tool_materials::AddDefault { groups, group, chosen: None }));
+                }
+            }
+            Action::DefaultSubTool(i) => {
+                if let Some(Dialog::AddDefault(a)) = self.dialog.as_mut()
+                    && usize::from(i) < a.names().len()
+                {
+                    a.chosen = Some(usize::from(i));
+                }
+            }
+            Action::CreateCustomTool => {
+                if e.tools().op().is_none() {
+                    let mut t = self.tool_props(e, false);
+                    t.create = true;
+                    t.name = e.tools().free_name(tool_materials::CUSTOM_NAME);
+                    t.colour = None;
+                    t.output = tool_materials::CUSTOM_OUTPUTS.first().copied().unwrap_or(t.output);
+                    self.dialog = Some(Dialog::ToolProps(t));
+                    self.field = Some((FieldId::DialogName, self.field_text(e, FieldId::DialogName)));
+                    self.field_selected.clone_from(&self.field);
+                }
+            }
+            Action::ModifierKeysPage(tool_page) => {
+                if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
+                    m.tool_page = tool_page;
+                }
+            }
+            Action::ModifierKeysReset => {
+                if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
+                    m.asking = true;
+                }
+            }
+            Action::ModifierKeysResetAnswer(reset) => {
+                if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
+                    if reset {
+                        m.keys = crate::modkeys::ModifierKeys::default();
+                    }
+                    m.asking = false;
+                }
+            }
             Action::ToolMaterial(i) => {
                 if let Some(Dialog::AddTool(a)) = self.dialog.as_mut()
                     && usize::from(i) < a.names.len()
@@ -4000,6 +4060,23 @@ impl Ui {
                 self.adjust_at.insert(a.kind, a.at);
             }
             Dialog::About | Dialog::Message(_) | Dialog::BarSettings(_) => {}
+            Dialog::ToolProps(t) if t.create => {
+                let kind = match tool_materials::CUSTOM_OUTPUTS.iter().position(|o| *o == t.output) {
+                    Some(1) => craftstudiopaint_engine::subtool::ToolKind::Brush,
+                    Some(2) => craftstudiopaint_engine::subtool::ToolKind::Eraser,
+                    _ => craftstudiopaint_engine::subtool::ToolKind::Pen,
+                };
+                e.tools_mut().create_sub_tool(&t.name, kind, t.colour);
+                self.sub_ticks.1.clear();
+            }
+            Dialog::AddDefault(a) => match a.chosen.filter(|i| *i < a.names().len()) {
+                Some(sub) => {
+                    e.tools_mut().add_default_sub_tool(a.group, sub);
+                    self.sub_ticks.1.clear();
+                }
+                // nothing chosen: the dialog stays
+                None => self.dialog = Some(Dialog::AddDefault(a)),
+            },
             Dialog::ToolProps(t) => {
                 if t.duplicate {
                     match t.source {
@@ -4012,6 +4089,16 @@ impl Ui {
             }
             Dialog::GroupName(name) => {
                 e.tools_mut().rename_group(&name);
+            }
+            Dialog::ModifierKeys(m) => {
+                // the question still up: OK waits for its answer
+                if m.asking {
+                    self.dialog = Some(Dialog::ModifierKeys(m));
+                    return;
+                }
+                let mut p = e.prefs().clone();
+                p.modifier_keys = m.keys;
+                e.set_prefs(p);
             }
             Dialog::DeleteGroupAsk(_) => {
                 e.tools_mut().delete_group();
@@ -4069,6 +4156,7 @@ impl Ui {
         let slot = palettes::SLOTS.get(usize::from(self.slot));
         dialog::ToolProps {
             duplicate,
+            create: false,
             source,
             name,
             colour: sub.icon_colour,

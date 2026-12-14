@@ -321,6 +321,10 @@ pub enum Dialog {
     RegisterMaterial(super::tool_materials::RegisterMaterial),
     /// Add tool: the tool materials' list.
     AddTool(super::tool_materials::AddTool),
+    /// Modifier Key Settings: the settings as changed in it.
+    ModifierKeys(Box<super::modifier_keys::ModifierKeysDialog>),
+    /// Add from default: the tool in hand's default sub tools, one chosen.
+    AddDefault(super::tool_materials::AddDefault),
 }
 
 /// What the colour settings dialog's colour goes to.
@@ -1000,6 +1004,9 @@ pub struct ColourSets {
 pub struct ToolProps {
     /// Making a copy (the duplicate tool dialog) rather than changing the sub tool.
     pub duplicate: bool,
+    /// Making a new one of one's own (Create custom tool: the same dialog, its output process a
+    /// list).
+    pub create: bool,
     /// The group's sub tool copied (the first ticked one with several ticked), else the one in hand.
     pub source: Option<usize>,
     pub name: String,
@@ -1606,6 +1613,14 @@ impl Dialog {
             (Dialog::BarSettings(b), ChoiceId::BarSource) => {
                 (super::bar_settings::SOURCES.iter().map(|s| (*s).to_owned()).collect(), Some(b.source))
             }
+            (Dialog::ModifierKeys(m), ChoiceId::AdjustList(list)) => m.choices(list),
+            (Dialog::AddDefault(a), ChoiceId::AdjustList(super::tool_materials::DEFAULT_GROUP_LIST)) => {
+                (a.groups.iter().map(|g| g.0.clone()).collect(), Some(a.group))
+            }
+            (Dialog::ToolProps(t), ChoiceId::AdjustList(super::tool_materials::CUSTOM_OUTPUT_LIST)) if t.create => (
+                super::tool_materials::CUSTOM_OUTPUTS.iter().map(|s| (*s).to_owned()).collect(),
+                super::tool_materials::CUSTOM_OUTPUTS.iter().position(|o| *o == t.output),
+            ),
             _ => (Vec::new(), None),
         }
     }
@@ -1684,6 +1699,18 @@ impl Dialog {
             }
             (Dialog::BarSettings(b), ChoiceId::BarSource) => b.choose_source(i),
             (Dialog::NewCanvas(n), ChoiceId::NewExpression) => n.expression = i.min(2),
+            (Dialog::ModifierKeys(m), ChoiceId::AdjustList(list)) => m.choose(list, i),
+            (Dialog::AddDefault(a), ChoiceId::AdjustList(super::tool_materials::DEFAULT_GROUP_LIST)) => {
+                if i < a.groups.len() && i != a.group {
+                    a.group = i;
+                    a.chosen = None;
+                }
+            }
+            (Dialog::ToolProps(t), ChoiceId::AdjustList(super::tool_materials::CUSTOM_OUTPUT_LIST)) if t.create => {
+                if let Some(o) = super::tool_materials::CUSTOM_OUTPUTS.get(i) {
+                    t.output = *o;
+                }
+            }
             _ => {}
         }
     }
@@ -1699,6 +1726,7 @@ impl Dialog {
             Dialog::Adjust(a) => a.title(),
             Dialog::About => "About",
             Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
+            Dialog::ToolProps(t) if t.create => "Create custom tool",
             Dialog::ToolProps(_) => "Tool Properties",
             Dialog::ColourSets(_) => "Edit color sets",
             Dialog::FrameFolder(_) => "New frame folder",
@@ -1724,6 +1752,8 @@ impl Dialog {
             Dialog::GroupName(_) => "Rename tool group",
             Dialog::RegisterMaterial(_) => "Material property",
             Dialog::AddTool(_) => "Add tool",
+            Dialog::ModifierKeys(_) => "Modifier Key Settings",
+            Dialog::AddDefault(_) => "Add from default",
             Dialog::DeleteGroupAsk(_)
             | Dialog::Message(_)
             | Dialog::SavePrompt { .. }
@@ -1868,6 +1898,8 @@ impl Dialog {
             }
             Dialog::RegisterMaterial(_) => super::tool_materials::REGISTER_SIZE,
             Dialog::AddTool(_) => super::tool_materials::ADD_SIZE,
+            Dialog::ModifierKeys(_) => super::modifier_keys::SIZE,
+            Dialog::AddDefault(_) => super::tool_materials::DEFAULT_SIZE,
         }
     }
 
@@ -1993,6 +2025,10 @@ impl Dialog {
         }
         if let Dialog::LinesTones(d) = self {
             super::linetone::draw(out, r, d, th, field);
+            return;
+        }
+        if let Dialog::ModifierKeys(m) = self {
+            super::modifier_keys::draw(out, r, m, th);
             return;
         }
         if let Dialog::ColourGamut(g) = self {
@@ -2269,6 +2305,47 @@ impl Dialog {
                 } else {
                     out.round(add, th.field, 2.0);
                     out.text(add, "Add to palette", TEXT, th.text_disabled, Align::Centre);
+                }
+                button(out, cancel, "Cancel", Action::DialogCancel, false);
+            }
+            // GUESS (no facts on its look): the tool in hand's default groups in a list, the group's
+            // sub tools under it, OK (lit with one chosen) and Cancel
+            Dialog::AddDefault(a) => {
+                let (foot, rest) = body.split_bottom(36.0);
+                label(out, R::new(rest.x, rest.y, 80.0, 24.0), "Tool group:");
+                let shown = a.groups.get(a.group).map_or(String::new(), |g| g.0.clone());
+                dropdown(
+                    out,
+                    R::new(rest.x + 88.0, rest.y, rest.w - 88.0, 24.0),
+                    shown,
+                    ChoiceId::AdjustList(super::tool_materials::DEFAULT_GROUP_LIST),
+                );
+                let list = R::new(rest.x, rest.y + 34.0, rest.w, rest.h - 34.0);
+                out.rect(list, th.list);
+                out.outline(list, th.splitter, 1.0, 0.0);
+                out.clip(list);
+                for (i, name) in a.names().iter().enumerate() {
+                    let row = R::new(list.x + 1.0, list.y + 1.0 + i as f32 * 24.0, list.w - 2.0, 23.0);
+                    if row.y > list.bottom() {
+                        break;
+                    }
+                    if a.chosen == Some(i) {
+                        out.rect(row, th.chosen_row);
+                    }
+                    out.text(R::new(row.x + 8.0, row.y, row.w - 16.0, row.h), name.clone(), TEXT, th.text, Align::Left);
+                    if let Ok(i) = u8::try_from(i) {
+                        out.hit(row, Hit::Act(Action::DefaultSubTool(i)));
+                    }
+                }
+                out.unclip();
+                let by = foot.y + 10.0;
+                let cancel = R::new(foot.right() - 80.0, by, 80.0, 25.0);
+                let ok = R::new(cancel.x - 8.0 - 80.0, by, 80.0, 25.0);
+                if a.chosen.is_some_and(|i| i < a.names().len()) {
+                    button(out, ok, "OK", Action::DialogOk, true);
+                } else {
+                    out.round(ok, th.field, 2.0);
+                    out.text(ok, "OK", TEXT, th.text_disabled, Align::Centre);
                 }
                 button(out, cancel, "Cancel", Action::DialogCancel, false);
             }
@@ -2699,6 +2776,7 @@ impl Dialog {
             | Dialog::ColourPick(_)
             | Dialog::ColourGamut(_)
             | Dialog::LinesTones(_)
+            | Dialog::ModifierKeys(_)
             | Dialog::BarSettings(_)
             | Dialog::ColourSets(_)
             | Dialog::NewCanvas(_)
@@ -3101,7 +3179,17 @@ fn tool_props(out: &mut Out, r: R, t: &ToolProps, title_text: &str, th: &Theme, 
     }
     out.hit(name, Hit::Field(FieldId::DialogName));
     label(out, 77.3, "Output process:");
-    value(out, 77.3, t.output);
+    if t.create {
+        // Create custom tool: the kinds ours come in, in a list (GUESS: the reference's whole list
+        // of processes not known)
+        let list = R::new(r.x + 117.3, r.y + 66.0, 199.3, 22.7);
+        out.round(list, th.field, 2.0);
+        out.text(R::new(list.x + 6.0, list.y, list.w - 24.0, list.h), t.output, TEXT, th.text, Align::Left);
+        out.icon(R::new(list.right() - 18.0, list.y, 16.0, list.h), super::icons::Icon::ChevronDown, 12.0, th.icon);
+        out.hit(list, Hit::Choice(ChoiceId::AdjustList(super::tool_materials::CUSTOM_OUTPUT_LIST)));
+    } else {
+        value(out, 77.3, t.output);
+    }
     label(out, 106.7, "Input process:");
     value(out, 106.7, t.input);
     label(out, 136.7, "Tool icon:");

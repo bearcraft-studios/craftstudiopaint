@@ -4,7 +4,10 @@
 
 use crate::defaults::{self, ToolDef};
 use crate::optools::{self, OpSettings};
-use crate::subtool::BrushSettings;
+use crate::subtool::{BrushSettings, Correction, ToolKind};
+
+/// A sub tool of one's own's brush size, pixels (GUESS: the reference's new tool's size not known).
+pub const CUSTOM_SIZE: f32 = 10.0;
 
 /// A sub tool: its name, its settings now, and its default settings; a tool that lays no strokes
 /// (selection, fill, gradient, text) keeps its own settings beside them.
@@ -42,6 +45,31 @@ impl SubTool {
     /// Locks it at its settings now, or unlocks it.
     pub fn set_locked(&mut self, on: bool) {
         self.locked = on.then(|| Box::new(Locked { settings: self.settings.clone(), op: self.op.clone() }));
+    }
+
+    /// A sub tool of one's own (Create custom tool): a plain hard round brush of `kind` (the
+    /// official guide: a new tool starts as a plain round brush), made from no default (its origin
+    /// is empty).
+    pub fn custom(name: &str, kind: ToolKind) -> SubTool {
+        let mut settings = BrushSettings::round(CUSTOM_SIZE);
+        settings.kind = kind;
+        settings.correction = Correction::default_pen();
+        SubTool {
+            name: name.to_owned(),
+            origin: String::new(),
+            icon_colour: None,
+            kept: None,
+            initial: settings.clone(),
+            settings,
+            op: None,
+            op_initial: None,
+            locked: None,
+        }
+    }
+
+    /// One of one's own (made by Create custom tool, not from a default or a file).
+    pub fn is_custom(&self) -> bool {
+        self.origin.is_empty() && self.kept.is_none() && self.op.is_none()
     }
 
     /// A locked sub tool's settings back to how they were when it was locked.
@@ -555,6 +583,53 @@ impl ToolSet {
         true
     }
 
+    /// The tool in hand's default groups (by its name) and each one's default sub tools' names:
+    /// what Add from default offers (none for a tool that isn't one of ours).
+    pub fn default_sub_tools(&self) -> Vec<(String, Vec<String>)> {
+        let Some(name) = self.tool().map(|t| t.name.clone()) else { return Vec::new() };
+        ToolSet::defaults().tools.into_iter().find(|t| t.name == name).map_or(Vec::new(), |t| {
+            t.groups.into_iter().map(|g| (g.name, g.sub_tools.into_iter().map(|s| s.name).collect())).collect()
+        })
+    }
+
+    /// Add from default: a fresh copy of the tool in hand's default sub tool `sub` of its default
+    /// group `group` (as [`Self::default_sub_tools`] lists them) at the end of the group in hand,
+    /// chosen, its name made free there.
+    pub fn add_default_sub_tool(&mut self, group: usize, sub: usize) -> bool {
+        let Some(name) = self.tool().map(|t| t.name.clone()) else { return false };
+        let defaults = ToolSet::defaults();
+        let Some(mut copy) = defaults
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.groups.get(group))
+            .and_then(|g| g.sub_tools.get(sub))
+            .cloned()
+        else {
+            return false;
+        };
+        copy.name = self.free_name(&copy.name);
+        let Some(g) = self.group_mut() else { return false };
+        g.sub_tools.push(copy);
+        g.selected = g.sub_tools.len() - 1;
+        true
+    }
+
+    /// Create custom tool: a sub tool of one's own of `kind` called `name` (made free) with icon
+    /// colour `icon_colour` at the end of the group in hand, chosen; false when the group in hand
+    /// lays no strokes (ours: only drawing sub tools are made).
+    pub fn create_sub_tool(&mut self, name: &str, kind: ToolKind, icon_colour: Option<u32>) -> bool {
+        if !self.group().is_some_and(|g| g.sub_tools.iter().all(|s| s.op.is_none())) {
+            return false;
+        }
+        let mut sub = SubTool::custom(&self.free_name(name), kind);
+        sub.icon_colour = icon_colour;
+        let Some(g) = self.group_mut() else { return false };
+        g.sub_tools.push(sub);
+        g.selected = g.sub_tools.len() - 1;
+        true
+    }
+
     /// The sub tool in hand's name (made free in its group) and icon colour.
     pub fn set_properties(&mut self, name: &str, icon_colour: Option<u32>) -> bool {
         let now = self.sub_tool().name.clone();
@@ -949,5 +1024,37 @@ mod tests {
         let name = set.sub_tool().name.clone();
         assert!(set.duplicate_sub_tool(&name, None));
         assert!(!set.sub_tool().is_locked());
+    }
+
+    #[test]
+    fn add_from_default_and_create_custom_tool_add_to_the_end_of_the_group_in_hand() {
+        let mut set = ToolSet::defaults();
+        assert!(set.select_tool(set.find("Pen").unwrap()) || set.tool().unwrap().name == "Pen");
+        let groups = set.default_sub_tools();
+        let first = groups[0].1[0].clone();
+        let fresh = ToolSet::defaults();
+        let pen = fresh.tools.iter().find(|t| t.name == "Pen").unwrap();
+        let default_size = pen.groups[0].sub_tools[0].settings.size_px();
+        // the one in hand changed; added from the defaults: a fresh copy, at the end, chosen, named free
+        set.settings_mut().set_size_px(default_size * 3.0);
+        let n = set.group().unwrap().sub_tools.len();
+        assert!(set.add_default_sub_tool(0, 0));
+        let g = set.group().unwrap();
+        assert_eq!((g.sub_tools.len(), g.selected), (n + 1, n));
+        assert_eq!(set.sub_tool().name, format!("{first} 2"));
+        assert_eq!(set.sub_tool().origin, first);
+        assert!(close(set.settings().size_px(), default_size));
+        assert!(!set.add_default_sub_tool(99, 0) && !set.add_default_sub_tool(0, 99));
+        // a tool of one's own: a plain round brush of the kind asked for
+        assert!(set.create_sub_tool("Mine", ToolKind::Brush, Some(0x112233)));
+        let s = set.sub_tool();
+        assert_eq!((s.name.as_str(), s.settings.kind, s.icon_colour), ("Mine", ToolKind::Brush, Some(0x112233)));
+        assert!(s.is_custom() && close(s.settings.size_px(), CUSTOM_SIZE) && s.settings.tip.is_circle());
+        assert!(set.create_sub_tool("Mine", ToolKind::Eraser, None));
+        assert_eq!(set.sub_tool().name, "Mine 2");
+        // none in a tool laying no strokes
+        assert!(set.select_tool(set.find("Fill").unwrap()));
+        assert!(!set.create_sub_tool("Mine", ToolKind::Pen, None));
+        assert!(!set.sub_tool().is_custom());
     }
 }

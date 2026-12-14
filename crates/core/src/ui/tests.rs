@@ -5,6 +5,8 @@ use craftstudiopaint_engine::document::Document;
 
 use crate::touch::PointerKind;
 
+mod tools2;
+
 struct Rig {
     e: Editor,
     t: Touches,
@@ -572,6 +574,7 @@ fn the_icon_colour_swatch_opens_the_colour_settings_and_comes_back() {
     let mut r = Rig::new(LayoutKind::Desktop);
     r.ui.dialog = Some(Dialog::ToolProps(crate::ui::dialog::ToolProps {
         duplicate: false,
+        create: false,
         source: None,
         name: "Pen".into(),
         colour: Some(0x000000),
@@ -10405,7 +10408,7 @@ fn the_tool_group_palettes_menu_has_the_measured_lines_and_view_submenu() {
     assert_eq!(delete.action, Some(Action::AskDeleteGroup));
     assert_eq!(delete.enabled, r.e.tools().can_delete_group());
     assert!(!line("Lock").checked, "nothing locked yet");
-    assert!(!line("Modifier Key Settings...").enabled, "not built: greyed");
+    assert_eq!(line("Modifier Key Settings...").action, Some(Action::ModifierKeys(true)));
     // the desktop's carry their key letters
     let mut d = Rig::new(LayoutKind::Desktop);
     d.ui.show_palette(&mut d.e, Palette::ToolGroup);
@@ -11777,7 +11780,7 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 199);
+    assert_eq!(addable.len(), 200);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

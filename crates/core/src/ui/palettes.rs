@@ -1187,7 +1187,13 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
     } else {
         out.hline(list_r.x, list_r.right(), head.bottom() - 0.5, th.splitter);
     }
-    out.icon(R::new(head.right() - 22.0, head.bottom() - 20.0, 18.0, 18.0), Icon::Unlocked, 13.0, th.icon);
+    // the padlock: the sub tool in hand locked or not; a press locks or unlocks it (the guide)
+    let padlock = R::new(head.right() - 22.0, head.bottom() - 20.0, 18.0, 18.0);
+    let locked = drawing && e.tools().sub_tool().is_locked();
+    out.icon(padlock, if locked { Icon::Lock } else { Icon::Unlocked }, 13.0, th.icon);
+    if drawing {
+        out.hit(padlock, Hit::Act(Action::LockSubTool));
+    }
     // the sub tool in hand (measured: "Curve ruler", "Figure ruler")
     let name = match ui.sub_mode(ui.mode_sub) {
         _ if drawing => e.tools().sub_tool().name.clone(),

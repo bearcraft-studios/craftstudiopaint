@@ -365,11 +365,12 @@ pub enum Icon {
     PaletteOnCanvas,
     SelectionIntersectLayer,
     MergeSelected,
+    ModifierKeys,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 356] = [
+    pub const ALL: [Icon; 357] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -726,6 +727,7 @@ impl Icon {
         Icon::PaletteOnCanvas,
         Icon::SelectionIntersectLayer,
         Icon::MergeSelected,
+        Icon::ModifierKeys,
     ];
 }
 
@@ -5924,6 +5926,41 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[15.500, 15.500, 17.600, 17.800] },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[17.600, 17.800, 21.000, 13.000] },
+        ],
+        Icon::ModifierKeys => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[5.500, 3.000, 14.000, 3.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.500, 5.500, 16.500, 14.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[14.000, 16.500, 5.500, 16.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.000, 14.000, 3.000, 5.500] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[5.500, 5.500, 2.500, 180.000, 270.000] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[14.000, 5.500, 2.500, 270.000, 360.000] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[14.000, 14.000, 2.500, 0.000, 90.000] },
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[5.500, 14.000, 2.500, 90.000, 180.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[9.750, 5.600, 13.600, 9.600] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[13.600, 9.600, 11.500, 9.600] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[11.500, 9.600, 11.500, 13.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[11.500, 13.200, 8.000, 13.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.000, 13.200, 8.000, 9.600] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[8.000, 9.600, 5.900, 9.600] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[5.900, 9.600, 9.750, 5.600] },
+            Prim {
+                kind: Kind::Poly,
+                cut: true,
+                r: 1.200,
+                v: &[
+                    14.000, 12.500, 14.000, 20.800, 16.100, 18.800, 17.600, 21.900, 19.200, 21.100, 17.700, 18.100,
+                    20.600, 17.900,
+                ],
+            },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.300,
+                v: &[
+                    14.000, 12.500, 14.000, 20.800, 16.100, 18.800, 17.600, 21.900, 19.200, 21.100, 17.700, 18.100,
+                    20.600, 17.900,
+                ],
+            },
         ],
     }
 }

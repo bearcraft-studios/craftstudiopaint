@@ -2467,6 +2467,15 @@ def merge_selected():
     return stack + [cap((9.5, 13.2), (9.5, 14.6)), arrowhead((9.5, 17.0), (0, 1), 2.2), poly(layer_sheet((9.5, 19.6), 5.5, 2.3))] + tick
 
 
+def modifier_keys():
+    # a key with a shift arrow on it, a pointer pressing in front of its corner (what keys held make
+    # of a press)
+    key = rounded_frame(3, 3, 16.5, 16.5, 2.5)
+    shift = line([(9.75, 5.6), (13.6, 9.6), (11.5, 9.6), (11.5, 13.2), (8.0, 13.2), (8.0, 9.6), (5.9, 9.6)], W, True)
+    pointer = [(14.0, 12.5), (14.0, 20.8), (16.1, 18.8), (17.6, 21.9), (19.2, 21.1), (17.7, 18.1), (20.6, 17.9)]
+    return key + shift + cut([poly(pointer, GAP)]) + [poly(pointer, 0.3)]
+
+
 ICONS = [
     # the tool palette
     ('ToolPen', tool_pen), ('ToolPencil', tool_pencil), ('ToolBrush', tool_brush), ('ToolEraser', tool_eraser),
@@ -2637,6 +2646,8 @@ ICONS = [
     ('PaletteOnCanvas', thin(palette_on_canvas)),
     ('SelectionIntersectLayer', thin(selection_from(intersect_badge((18.5, 18.5))))),
     ('MergeSelected', thin(merge_selected)),
+    # File > Modifier Key Settings
+    ('ModifierKeys', thin(modifier_keys)),
 ]
 
 

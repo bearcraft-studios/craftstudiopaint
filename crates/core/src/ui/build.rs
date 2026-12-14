@@ -558,6 +558,7 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
             },
         ],
         GROUP_MENU => group_menu(ui, e),
+        super::SETTINGS_MENU => settings_menu(ui, e),
         LAYER_MENU => layer_menu(ui, e),
         LOGO_MENU => menus::logo_items(),
         SUB_MENU => sub_view_menu(ui),
@@ -670,15 +671,15 @@ fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         line("Duplicate tool...", Action::DuplicateSubTool, drawing),
         line("Tool Properties...", Action::ToolProperties, drawing),
         line("Delete tool", Action::AskDelete, can_delete),
-        off("Create custom tool(N)...", false),
+        line("Create custom tool(N)...", Action::CreateCustomTool, listed && drawing),
         sep(),
-        off("Add from default...", false),
+        line("Add from default...", Action::AddFromDefault, listed),
         sep(),
         Item { checked: locked, ..line("Lock", Action::LockSubTools, listed) },
         line("Reset to default", Action::AskReset, true),
         line("Save as default(I)", Action::SaveSubToolDefault, true),
         sep(),
-        off("Modifier Key Settings...", false),
+        line("Modifier Key Settings...", Action::ModifierKeys(true), true),
         sep(),
         line("Export tool group(W)...", Action::ExportToolGroup, drawing),
         sep(),
@@ -699,6 +700,38 @@ fn group_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         line("Hide Tool Group palette(S)", Action::HidePalette(Palette::ToolGroup), true),
         line("Show Tool Settings palette", Action::ShowPalette(Palette::ToolSettings), true),
         line("Show Brush Size palette", Action::ShowPalette(Palette::BrushSize), true),
+    ];
+    if ui.desktop { v } else { menus::tablet_lines(v) }
+}
+
+/// The tool settings palette's menu: Lock (ticked while the sub tool in hand is locked), Reset to
+/// default and Save as default for the sub tool in hand, the palette's switches (not built:
+/// greyed, as it shows), then the palettes. Its lines are the reference's, in its
+/// order; GUESS: the groups and the palettes' lines, as the tool group palette's.
+fn settings_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
+    let item = |label: &str, action: Option<Action>, enabled: bool, checked: bool| Item {
+        label: label.to_owned(),
+        keys: "",
+        enabled: enabled && action.is_some(),
+        action,
+        checked,
+        sub: Vec::new(),
+        separator: false,
+    };
+    let sep = || Item { separator: true, ..item("", None, false, false) };
+    let listed = palettes::slot_mode(ui.slot) == crate::touch::ToolMode::Draw;
+    let v = vec![
+        item("Lock", Some(Action::LockSubTool), listed, listed && e.tools().sub_tool().is_locked()),
+        item("Reset to default", Some(Action::AskReset), listed, false),
+        item("Save as default", Some(Action::SaveSubToolDefault), listed, false),
+        sep(),
+        item("Show category", None, false, false),
+        item("Show stroke preview", None, false, true),
+        item("Show command bar", None, false, true),
+        sep(),
+        item("Hide Tool Settings palette", Some(Action::HidePalette(Palette::ToolSettings)), true, false),
+        item("Show Tool Group palette", Some(Action::ShowPalette(Palette::ToolGroup)), true, false),
+        item("Show Brush Size palette", Some(Action::ShowPalette(Palette::BrushSize)), true, false),
     ];
     if ui.desktop { v } else { menus::tablet_lines(v) }
 }
@@ -2167,6 +2200,7 @@ const ADDABLE: &[CommandButton] = &[
     button("paletteOnCanvas", Icon::PaletteOnCanvas, Action::Layer(LayerAction::PaletteOnCanvas)),
     button("selectionIntersectLayer", Icon::SelectionIntersectLayer, Action::Layer(LayerAction::SelectionIntersect)),
     button("mergeSelected", Icon::MergeSelected, Action::Layer(LayerAction::MergeSelected)),
+    button("modifierKeys", Icon::ModifierKeys, Action::ModifierKeys(false)),
 ];
 
 /// Every button the bar can hold: its own, then the ones Add puts on it.
@@ -4019,6 +4053,7 @@ fn tab_row(out: &mut Out, ui: &Ui, side: Side, c: u8, b: u8, booth: &layout::Boo
     // set's menus (the other palettes' menus aren't built)
     match booth.tabs.get(booth.front) {
         Some(&layout::Palette::ToolGroup) => out.hit(menu, Hit::MenuTitle(GROUP_MENU)),
+        Some(&layout::Palette::ToolSettings) => out.hit(menu, Hit::MenuTitle(super::SETTINGS_MENU)),
         Some(&layout::Palette::Layer) => out.hit(menu, Hit::MenuTitle(LAYER_MENU)),
         Some(&layout::Palette::SubView) => out.hit(menu, Hit::MenuTitle(SUB_MENU)),
         Some(&layout::Palette::ColourHistory) => out.hit(menu, Hit::MenuTitle(HISTORY_MENU)),

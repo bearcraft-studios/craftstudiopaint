@@ -36,6 +36,32 @@ pub struct AddTool {
     pub chosen: Option<usize>,
 }
 
+/// Add from default's dialog: the tool in hand's default groups and their sub tools' names, the
+/// group shown (its list), the sub tool chosen in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddDefault {
+    pub groups: Vec<(String, Vec<String>)>,
+    pub group: usize,
+    pub chosen: Option<usize>,
+}
+
+impl AddDefault {
+    /// The shown group's sub tools' names.
+    pub fn names(&self) -> &[String] {
+        self.groups.get(self.group).map_or(&[], |g| g.1.as_slice())
+    }
+}
+
+/// GUESS (no facts on its look): Add from default's dialog, units; its group list's number.
+pub const DEFAULT_SIZE: (f32, f32) = (420.0, 440.0);
+pub const DEFAULT_GROUP_LIST: u8 = 0;
+/// Create custom tool's Output process list (ours: the kinds our sub tools come in, by the words
+/// Tool Properties shows for them) and the list's number.
+pub const CUSTOM_OUTPUTS: [&str; 3] = ["Direct draw", "Brush", "Eraser"];
+pub const CUSTOM_OUTPUT_LIST: u8 = 0;
+/// A new tool of one's own's first name (our words, GUESS).
+pub const CUSTOM_NAME: &str = "Custom tool";
+
 /// GUESS (no facts on the dialogs' looks): Register tool as material's dialog, units.
 pub const REGISTER_SIZE: (f32, f32) = (420.0, 230.0);
 /// GUESS: Add tool's dialog, units.

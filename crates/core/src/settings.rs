@@ -332,6 +332,8 @@ fn groups_json(e: &Editor) -> Value {
                         // brought in from a sub tool file: the key it is kept under
                         "file": s.kept,
                         "locked": s.is_locked(),
+                        // one of one's own (Create custom tool): its kind
+                        "custom": s.is_custom().then(|| s.settings.kind.code()),
                     })
                 })
                 .collect();
@@ -506,12 +508,26 @@ fn apply_groups(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>
                 let read = crate::sut::read(name, bytes).ok()?;
                 Some(crate::sut::sub_tool_of(read, key.to_owned()))
             });
-            let mut sub = match (from_file, origin_group.sub_tools.iter().find(|s| s.name == from)) {
+            let custom = sv.get("custom").and_then(Value::as_i64).and_then(|c| {
+                [ToolKind::Pen, ToolKind::Brush, ToolKind::Eraser].into_iter().find(|k| i64::from(k.code()) == c)
+            });
+            // made from a default of its group, else of another of its tool's (Add from default)
+            let base = origin_group.sub_tools.iter().find(|s| s.name == from).or_else(|| {
+                defaults
+                    .tools
+                    .iter()
+                    .find(|d| d.name == tool)
+                    .and_then(|d| d.groups.iter().flat_map(|g| g.sub_tools.iter()).find(|s| s.name == from))
+            });
+            let mut sub = match (from_file, base) {
                 (Some(sub), _) => sub,
                 // a file that has gone: the sub tool goes too
                 (None, _) if file.is_some() => continue,
                 (None, Some(base)) => base.clone(),
-                (None, None) => continue,
+                (None, None) => match custom {
+                    Some(kind) => SubTool::custom(name, kind),
+                    None => continue,
+                },
             };
             sub.name = name.chars().filter(|c| !c.is_control()).take(64).collect();
             sub.icon_colour = sv
@@ -1508,6 +1524,51 @@ mod tests {
             assert_eq!(g.sub_tools.last().unwrap().name, "My pencil");
         });
         again.with_ui(|ui, _, _| assert_eq!(ui.tool_materials.len(), 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sub_tools_added_from_the_defaults_or_made_and_the_modifier_keys_are_kept_between_launches() {
+        use craftstudiopaint_engine::subtool::ToolKind;
+        let dir = temp("added");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        // the brush's first group: a default of its second group added, and one of one's own
+        let (from, n) = s.with_editor(|e| {
+            assert!(e.select_tool_named("Brush"));
+            let _ = e.tools_mut().select_group(0);
+            assert_eq!(e.tools().tool().unwrap().selected, 0);
+            let groups = e.tools().default_sub_tools();
+            assert!(groups.len() > 1);
+            let from = groups[1].1[0].clone();
+            assert!(e.tools_mut().add_default_sub_tool(1, 0));
+            assert!(e.tools_mut().create_sub_tool("Mine", ToolKind::Eraser, Some(0x123456)));
+            e.set_brush_size(77.0);
+            let mut p = e.prefs().clone();
+            p.modifier_keys.set(None, crate::modkeys::SPACE, crate::modkeys::Process::None);
+            e.set_prefs(p);
+            (from, e.tools().group().unwrap().sub_tools.len())
+        });
+        s.keep_settings();
+        let again = Session::new();
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        again.with_editor(|e| {
+            assert!(e.select_tool_named("Brush") || e.tools().tool().unwrap().name == "Brush");
+            assert!(e.tools_mut().select_group(0) || e.tools().tool().unwrap().selected == 0);
+            let g = e.tools().group().unwrap();
+            assert_eq!(g.sub_tools.len(), n);
+            let added = &g.sub_tools[n - 2];
+            assert_eq!((added.name.as_str(), added.origin.as_str()), (from.as_str(), from.as_str()));
+            let mine = &g.sub_tools[n - 1];
+            assert!(mine.is_custom());
+            assert_eq!(
+                (mine.name.as_str(), mine.settings.kind, mine.icon_colour),
+                ("Mine", ToolKind::Eraser, Some(0x123456))
+            );
+            assert!((mine.settings.size_px() - 77.0).abs() < 0.01, "its changed size kept");
+            assert_eq!(e.prefs().modifier_keys.general(crate::modkeys::SPACE), Some(crate::modkeys::Process::None));
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -373,6 +373,20 @@ pub enum Action {
     RegisterToolMaterial,
     AddTool,
     ToolMaterial(u8),
+    /// Modifier Key Settings: opened on the general page or on the sub tool in hand's own; its
+    /// pages chosen; Reset asked, and its question answered.
+    ModifierKeys(bool),
+    ModifierKeysPage(bool),
+    /// The tool settings palette's padlock and its menu's Lock: the sub tool in hand alone locked,
+    /// or unlocked.
+    LockSubTool,
+    /// The tool group palette's Add from default... (its dialog) and a default sub tool chosen in
+    /// it; Create custom tool... (its dialog).
+    AddFromDefault,
+    DefaultSubTool(u8),
+    CreateCustomTool,
+    ModifierKeysReset,
+    ModifierKeysResetAnswer(bool),
     /// Layer › Convert Layer...: its dialog.
     ConvertLayer,
     /// Layer › Layer Settings › Change Layer Name...: its dialog.

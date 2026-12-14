@@ -13,6 +13,7 @@
 use craftstudiopaint_engine::geom::Vec2;
 
 use crate::editor::{Editor, PenState};
+use crate::modkeys::{self, Process, TempTool};
 
 /// What kind of pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -181,6 +182,8 @@ enum ViewDrag {
     Rotate { id: u64, last_angle: f32 },
     /// A zoom click, waiting for the pointer to lift.
     Zoom { id: u64 },
+    /// Changing the brush size: from the pointer's first place across and the size then.
+    Size { id: u64, from: f32, size: f32 },
 }
 
 /// The pointers down on the canvas.
@@ -200,6 +203,8 @@ pub struct Touches {
     ruling: Option<u64>,
     /// The pointer working the object tool.
     operating: Option<u64>,
+    /// The keys that took the object tool for the moment (any of them let go ends it).
+    object_keys: u32,
     /// The pointer whose stroke was refused, and where it is (screen points).
     refused: Option<(u64, Vec2)>,
     /// Wheel notches turned but not yet acted on (a trackpad turns it a little at a time).
@@ -263,7 +268,10 @@ impl Touches {
             ctrl: p.ctrl || q.ctrl,
             alt: p.alt || q.alt,
         };
-        if self.keys.ctrl && !keys.ctrl {
+        // a key that took the object tool for the moment let go ends it (measured with Ctrl: what
+        // it picked goes)
+        if self.object_keys & !modkeys::mask(keys) != 0 {
+            self.object_keys = 0;
             if self.mode == ToolMode::Draw {
                 self.operating = None;
             }
@@ -276,18 +284,18 @@ impl Touches {
         if self.tool_job(e, ev, at) {
             return;
         }
-        // Shift and Alt add to or take from a selection, and square a shape
-        e.set_held(self.keys.shift, self.keys.alt);
+        // Shift and Alt (as the modifier keys give them) add to or take from a selection, and
+        // square a shape
+        let (shift, alt) = modkeys::shift_alt(e, self.mode, self.keys);
+        e.set_held(shift, alt);
         match ev.phase {
-            Phase::Down if self.keys.ctrl && self.keys.shift && self.mode == ToolMode::Draw => {
-                // Ctrl + Shift and a press chooses the layer drawn there (measured)
-                if let Some(p) = e.screen_to_canvas(at) {
-                    e.pick_layer_at(p);
-                }
-            }
-            Phase::Down if self.keys.ctrl && !self.keys.space && self.mode == ToolMode::Draw => {
-                // Ctrl alone: the object tool for the moment, on vector lines (measured)
+            Phase::Down
+                if self.mode == ToolMode::Draw
+                    && modkeys::held(e, self.mode, self.keys) == Process::Tool(TempTool::Object) =>
+            {
+                // the object tool for the moment, on vector lines (measured with Ctrl)
                 self.operating = e.object_press_for_now(at).then_some(ev.id);
+                self.object_keys = if self.operating.is_some() { modkeys::mask(self.keys) } else { 0 };
             }
             Phase::Down => {
                 // the pen takes over from a finger drawing
@@ -313,16 +321,45 @@ impl Touches {
         }
     }
 
-    /// A view tool's or the eyedropper's part of the pointer (or Space held); true when it took
-    /// the event.
+    /// A view tool's or the eyedropper's part of the pointer (or the tool the keys held give for
+    /// the moment); true when it took the event.
     fn tool_job(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) -> bool {
+        // what the keys held make of a press (Modifier Key Settings)
+        let held = if ev.phase == Phase::Down { modkeys::held(e, self.mode, self.keys) } else { Process::None };
         let viewing = matches!(self.mode, ToolMode::Hand | ToolMode::Rotate | ToolMode::Zoom);
-        if self.view_drag.is_some() || (ev.phase == Phase::Down && (self.keys.space || viewing)) {
-            self.drag_view(e, ev, at);
+        let view = matches!(
+            held,
+            Process::Tool(TempTool::Hand | TempTool::Rotate | TempTool::ZoomIn | TempTool::ZoomOut)
+                | Process::BrushSize
+        );
+        if self.view_drag.is_some() || (ev.phase == Phase::Down && (view || viewing)) {
+            self.drag_view(e, ev, at, held);
             return true;
         }
-        if ev.phase == Phase::Down && self.mode == ToolMode::Eyedropper {
-            self.picking = Some(ev.id);
+        match held {
+            // the layer picker for the moment: the press chooses the layer drawn there (measured
+            // with Ctrl + Shift)
+            Process::Tool(TempTool::SelectLayer) => {
+                if let Some(p) = e.screen_to_canvas(at) {
+                    e.pick_layer_at(p);
+                }
+                return true;
+            }
+            Process::Tool(TempTool::Eyedropper) => self.picking = Some(ev.id),
+            _ if ev.phase == Phase::Down && self.mode == ToolMode::Eyedropper => self.picking = Some(ev.id),
+            _ => {}
+        }
+        // the pointer taking colours (the eyedropper's, or one for the moment)
+        if let Some(id) = self.picking
+            && id == ev.id
+        {
+            if matches!(ev.phase, Phase::Down | Phase::Move | Phase::Up) {
+                e.pick_colour(at);
+            }
+            if matches!(ev.phase, Phase::Up | Phase::Cancel) {
+                self.picking = None;
+            }
+            return true;
         }
         // the ruler tool drags out a ruler; the figure tool a figure, laid as a stroke
         if let ToolMode::Ruler(kind) = self.mode
@@ -539,18 +576,7 @@ impl Touches {
             }
             return true;
         }
-        match self.picking {
-            Some(id) if id == ev.id => {
-                if matches!(ev.phase, Phase::Down | Phase::Move | Phase::Up) {
-                    e.pick_colour(at);
-                }
-                if matches!(ev.phase, Phase::Up | Phase::Cancel) {
-                    self.picking = None;
-                }
-                true
-            }
-            _ => false,
-        }
+        false
     }
 
     /// The angle of `at` round the screen's middle.
@@ -591,31 +617,42 @@ impl Touches {
         self.wheel = self.wheel.clamp(-1.0, 1.0);
     }
 
-    fn drag_view(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) {
+    fn drag_view(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2, held: Process) {
         match (ev.phase, self.view_drag) {
             (Phase::Down, _) => {
-                let k = self.keys;
-                // without Space held, the view tool in hand says what the drag does
-                let (ctrl, alt, shift) = match (k.space, self.mode) {
-                    (true, _) => (k.ctrl, k.alt, k.shift),
-                    (false, ToolMode::Zoom) => (!k.alt, k.alt, false),
-                    (false, ToolMode::Rotate) => (false, false, true),
-                    _ => (false, false, false),
+                // the keys' tool for the moment, else the view tool in hand's (the zoom tool's
+                // extra, Alt, zooms out)
+                let tool = match (held, self.mode) {
+                    (Process::Tool(t), _) => t,
+                    (Process::BrushSize, _) => {
+                        let size = e.settings().size_px();
+                        self.view_drag = Some(ViewDrag::Size { id: ev.id, from: at.x, size });
+                        return;
+                    }
+                    (Process::Aux(1), ToolMode::Zoom) => TempTool::ZoomOut,
+                    (_, ToolMode::Zoom) => TempTool::ZoomIn,
+                    (_, ToolMode::Rotate) => TempTool::Rotate,
+                    _ => TempTool::Hand,
                 };
-                self.view_drag = Some(match (ctrl, alt, shift) {
-                    (true, false, false) => {
+                self.view_drag = Some(match tool {
+                    TempTool::ZoomIn => {
                         e.zoom_in(Some(at));
                         ViewDrag::Zoom { id: ev.id }
                     }
-                    (false, true, false) => {
+                    TempTool::ZoomOut => {
                         e.zoom_out(Some(at));
                         ViewDrag::Zoom { id: ev.id }
                     }
-                    (false, false, true) => {
-                        ViewDrag::Rotate { id: ev.id, last_angle: Touches::angle_round_centre(e, at) }
-                    }
+                    TempTool::Rotate => ViewDrag::Rotate { id: ev.id, last_angle: Touches::angle_round_centre(e, at) },
                     _ => ViewDrag::Pan { id: ev.id, last: at },
                 });
+            }
+            (Phase::Move | Phase::Up, Some(ViewDrag::Size { id, from, size })) if id == ev.id => {
+                // GUESS: the size follows the pointer across, a canvas pixel a screen pixel
+                e.set_brush_size(size + (at.x - from) / e.zoom().max(1e-3));
+                if ev.phase == Phase::Up {
+                    self.view_drag = None;
+                }
             }
             (Phase::Move | Phase::Up, Some(ViewDrag::Pan { id, last })) if id == ev.id => {
                 e.gesture(Vec2::ZERO, at - last, 1.0, 0.0);

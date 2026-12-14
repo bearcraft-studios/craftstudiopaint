@@ -141,6 +141,8 @@ pub struct Prefs {
     pub command_bar: Option<Vec<Vec<String>>>,
     /// The tool group palette's "Select with checkbox": each sub tool's row shows a checkbox.
     pub sub_tool_checks: bool,
+    /// Modifier Key Settings: what keys held make of a press.
+    pub modifier_keys: crate::modkeys::ModifierKeys,
 }
 
 impl Default for Prefs {
@@ -165,6 +167,7 @@ impl Default for Prefs {
             ask_delete_layer: true,
             command_bar: None,
             sub_tool_checks: false,
+            modifier_keys: crate::modkeys::ModifierKeys::default(),
         }
     }
 }
@@ -238,7 +241,7 @@ pub fn parse_percent(text: &str) -> Option<f32> {
 impl Prefs {
     /// The preferences as kept.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "rotationStep": self.rotation_step,
             "zoomSteps": self.zoom_steps,
             "undoLevels": self.undo_levels,
@@ -258,7 +261,12 @@ impl Prefs {
             "askDeleteLayer": self.ask_delete_layer,
             "commandBar": self.command_bar,
             "subToolChecks": self.sub_tool_checks,
-        })
+        });
+        // the modifier keys only once changed
+        if let (Some(m), Some(keys)) = (v.as_object_mut(), self.modifier_keys.to_json()) {
+            m.insert("modifierKeys".into(), keys);
+        }
+        v
     }
 
     /// Kept preferences `v` read back: each one there and readable, kept in its range; the rest
@@ -326,6 +334,9 @@ impl Prefs {
         }
         if let Some(on) = m.get("subToolChecks").and_then(Value::as_bool) {
             p.sub_tool_checks = on;
+        }
+        if let Some(keys) = m.get("modifierKeys") {
+            p.modifier_keys = crate::modkeys::ModifierKeys::from_json(keys);
         }
         p
     }
@@ -401,6 +412,7 @@ mod tests {
             ask_delete_layer: false,
             command_bar: Some(vec![vec!["undo".into(), "redo".into()]]),
             sub_tool_checks: true,
+            modifier_keys: crate::modkeys::ModifierKeys::default(),
         };
         assert_eq!(Prefs::from_json(&p.to_json()), p);
         let keep = Prefs { copy_naming: CopyNaming::Keep, ..Prefs::default() };
