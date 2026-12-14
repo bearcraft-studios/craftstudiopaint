@@ -613,6 +613,13 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 (OpSettings::Fill(f), op::FILL_ANTI_ALIASING) => {
                     PropertyRow::new(id, "Anti-aliasing", Control::Toggle { on: f.anti_aliasing })
                 }
+                // the freeform gradient's: what becomes of black and clear edge pixels, and its
+                // output curve (its graph not built: the row only names it)
+                (OpSettings::Fill(f), op::BLACK) => PropertyRow::new(id, "Black", freeform_choice(f.black)),
+                (OpSettings::Fill(f), op::TRANSPARENT) => {
+                    PropertyRow::new(id, "Transparent color", freeform_choice(f.transparent))
+                }
+                (OpSettings::Fill(_), op::BLEND_GRAPH) => PropertyRow::new(id, "Output Settings", Control::Label),
                 (OpSettings::Gradient(g), op::GRADIENT) => {
                     let (main, sub) = (e.colour(), e.sub_colour());
                     let grad = g.gradient(main, sub, (0.0, 0.0), (1.0, 0.0));
@@ -842,6 +849,16 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
 /// How far (px) a fill's area may grow or shrink.
 const MAX_SCALING: f32 = 20.0;
 
+/// The freeform gradient's choices for black and clear edge pixels, in their stored order.
+pub const FREEFORM_CHOICES: [&str; 3] = ["Do not include", "Include", "Replace with drawing color"];
+
+fn freeform_choice(v: u8) -> Control {
+    Control::Choice {
+        options: FREEFORM_CHOICES.iter().map(|s| (*s).to_owned()).collect(),
+        selected: u32::from(v.min(2)),
+    }
+}
+
 /// Sets item `id` of a tool that lays no strokes to `value` (a slider's number, a toggle's 0 or
 /// 1, a choice's or button's index).
 fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
@@ -865,6 +882,8 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         (OpSettings::Fill(f), op::REFER_MULTIPLE) => f.refer = Refer::ALL.get(index).copied().unwrap_or(Refer::All),
         (OpSettings::Fill(f), item::OPACITY) => f.opacity = value.clamp(0.0, 100.0).round(),
         (OpSettings::Fill(f), op::FILL_ANTI_ALIASING) => f.anti_aliasing = on,
+        (OpSettings::Fill(f), op::BLACK) => f.black = index.min(2) as u8,
+        (OpSettings::Fill(f), op::TRANSPARENT) => f.transparent = index.min(2) as u8,
         (OpSettings::Gradient(g), op::SHAPE) => {
             // the ellipse isn't built: it stays as it was
             g.form = match index {

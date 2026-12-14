@@ -7,9 +7,12 @@
 //! compatible)" in linear light, the two perceptual modes by Oklab (the colours' lightness moving
 //! by the weight); "Perceptual" weighs darker, as much as its brightness correction says (Off
 //! darkest, Highest lightest), the others ignore the correction. The weights are the measured
-//! ones (every 8 levels, within a level of the measured ramps).
+//! ones (every 8 levels, within a level of the measured ramps). A stop with its own mixing rate curve
+//! moves to the next by that curve instead, mixed as the gradients' stops are (the same table
+//! builder serves the gradient tool, fill layers and the map).
 
 use crate::blend::{from_oklab, oklab};
+use crate::curve::Curve;
 
 /// The mixing modes, in the measured order.
 pub const MIX_MODES: [&str; 4] =
@@ -113,11 +116,14 @@ fn to_srgb(v: f32) -> f32 {
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
 
-/// A gradient map: its colours along it (place 0..1 and a straight sRGB colour, in order), how it
-/// mixes between them and its brightness correction.
+/// A gradient map: its colours along it (place 0..1 and a straight sRGB colour, in order), each
+/// one's own mixing rate curve to the next when ticked, how it mixes between them and its brightness
+/// correction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GradientMap {
     pub stops: Vec<(f32, [u8; 3])>,
+    /// Alongside `stops`: a stop's own mixing rate curve (none: the standard S).
+    pub curves: Vec<Option<Curve>>,
     pub mix: u8,
     pub correction: u8,
 }
@@ -132,19 +138,23 @@ impl Default for GradientMap {
 impl GradientMap {
     /// A map through `stops` with the default mixing and correction.
     pub fn new(stops: Vec<(f32, [u8; 3])>) -> GradientMap {
-        let mut m = GradientMap { stops, mix: MIX_DEFAULT, correction: CORRECTION_DEFAULT };
+        let mut m = GradientMap { stops, curves: Vec::new(), mix: MIX_DEFAULT, correction: CORRECTION_DEFAULT };
         m.tidy();
         m
     }
 
-    /// The stops kept in order and within 0..1, at least one.
+    /// The stops kept in order and within 0..1, at least one, each with its curve (or none).
     pub fn tidy(&mut self) {
         for s in &mut self.stops {
             s.0 = if s.0.is_finite() { s.0.clamp(0.0, 1.0) } else { 0.0 };
         }
-        self.stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.curves.resize(self.stops.len(), None);
+        let mut both: Vec<_> = self.stops.drain(..).zip(self.curves.drain(..)).collect();
+        both.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
+        (self.stops, self.curves) = both.into_iter().unzip();
         if self.stops.is_empty() {
             self.stops.push((0.0, [0, 0, 0]));
+            self.curves.push(None);
         }
         self.mix = self.mix.min(3);
         self.correction = self.correction.min(4);
@@ -156,6 +166,34 @@ impl GradientMap {
             1 => weigh(PERCEPTUAL.get(usize::from(self.correction)).unwrap_or(&STANDARD), u),
             _ => weigh(&STANDARD, u),
         }
+    }
+
+    /// Stop `i`'s own mixing rate curve, if ticked.
+    pub fn curve(&self, i: usize) -> Option<&Curve> {
+        self.curves.get(i).and_then(Option::as_ref)
+    }
+
+    /// The map turned end for end: each stretch's curve turned with it, onto the stop now starting
+    /// it (as the gradient tool's Flip).
+    pub fn flip(&mut self) {
+        self.curves.resize(self.stops.len(), None);
+        let turned: Vec<Option<Curve>> = self
+            .curves
+            .iter()
+            .map(|c| {
+                c.as_ref().map(|c| {
+                    let pts: Vec<(f32, f32)> = c.points().iter().rev().map(|&(x, y)| (1.0 - x, 1.0 - y)).collect();
+                    Curve::new(&pts)
+                })
+            })
+            .collect();
+        for s in &mut self.stops {
+            s.0 = 1.0 - s.0;
+        }
+        self.stops.reverse();
+        let n = self.stops.len();
+        self.curves =
+            (0..n).map(|i| (n - 1 - i).checked_sub(1).and_then(|j| turned.get(j).cloned()).flatten()).collect();
     }
 
     /// The colour at place `t` (0..1) along the map, straight 0..1.
@@ -173,8 +211,12 @@ impl GradientMap {
         let (Some(a), Some(b)) = (self.stops.get(i), self.stops.get(i + 1)) else { return unit(last.1) };
         let span = b.0 - a.0;
         let u = if span > 1e-6 { (t - a.0) / span } else { 1.0 };
-        let w = self.weight(u);
         let (ca, cb) = (unit(a.1), unit(b.1));
+        // a stop's own curve: mixed as the gradients' stops are
+        if let Some(c) = self.curve(i) {
+            return mix_by(self.mix, self.correction, ca, cb, c.eval(u));
+        }
+        let w = self.weight(u);
         let lerp = |x: [f32; 3], y: [f32; 3]| {
             let [x0, x1, x2] = x;
             let [y0, y1, y2] = y;
@@ -232,6 +274,40 @@ mod tests {
                 assert!(got.abs_diff(*want) <= tol, "mode {mix} correction {correction}: {v} → {got}, measured {want}");
             }
         }
+    }
+
+    #[test]
+    fn a_stops_own_curve_moves_its_stretch_and_turns_with_a_flip() {
+        // black to white, Standard: a flat curve at 0 holds black all the way, a straight one mixes
+        // straight, the second stop's curve (the last) is never used
+        let mut m = GradientMap { mix: 0, ..GradientMap::default() };
+        assert_eq!(m.curves, [None, None]);
+        let standard = grey(&m, 64);
+        m.curves[0] = Some(Curve::new(&[(0.0, 0.0), (1.0, 0.0)]));
+        assert_eq!(grey(&m, 128), 0);
+        m.curves[0] = Some(Curve::linear());
+        assert_eq!(grey(&m, 64), 64);
+        assert!(standard < 60, "the S is slower at first: {standard}");
+        m.curves[0] = None;
+        m.curves[1] = Some(Curve::new(&[(0.0, 0.0), (1.0, 0.0)]));
+        assert_eq!(grey(&m, 64), standard);
+        // a curve kept with its stop when the stops are sorted
+        let mut three = GradientMap::new(vec![(1.0, [0, 0, 255]), (0.0, [255, 0, 0]), (0.5, [0, 255, 0])]);
+        assert_eq!(three.curves.len(), 3);
+        three.stops = vec![(0.5, [0, 255, 0]), (0.0, [255, 0, 0]), (1.0, [0, 0, 255])];
+        three.curves = vec![Some(Curve::linear()), None, None];
+        three.tidy();
+        assert_eq!(three.curves, [None, Some(Curve::linear()), None]);
+        // flipped: a curve rising fast at the start turned onto the stop now starting its stretch
+        let fast = Curve::new(&[(0.0, 0.0), (0.2, 0.8), (1.0, 1.0)]);
+        let mut f = GradientMap { mix: 0, ..GradientMap::default() };
+        f.curves[0] = Some(fast.clone());
+        let before = f.colour_at(0.2)[0];
+        f.flip();
+        assert_eq!(f.stops, [(0.0, [255, 255, 255]), (1.0, [0, 0, 0])]);
+        assert!(f.curves[0].is_some() && f.curves[1].is_none());
+        let after = f.colour_at(0.8)[0];
+        assert!((before - after).abs() < 0.01, "{before} {after}");
     }
 
     #[test]

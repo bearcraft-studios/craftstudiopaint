@@ -132,36 +132,34 @@ impl ToolSet {
     pub fn defaults() -> ToolSet {
         let mut set = ToolSet::from_defs(defaults::TOOLS, defaults::START_TOOL);
         for t in optools::tools() {
-            let sub_tools = t
-                .sub_tools
-                .into_iter()
-                .map(|s| {
-                    let carried = s.carrier.unwrap_or_else(optools::carrier);
-                    SubTool {
-                        name: s.name.to_owned(),
-                        origin: s.name.to_owned(),
-                        icon_colour: None,
-                        kept: None,
-                        initial: carried.clone(),
-                        settings: carried,
-                        op_initial: Some(s.settings.clone()),
-                        op: Some(s.settings),
-                        locked: None,
-                    }
-                })
-                .collect();
-            set.tools.push(Tool {
-                name: t.name.to_owned(),
-                key: t.key,
-                selected: 0,
-                groups: vec![ToolGroup {
-                    name: t.group.to_owned(),
-                    origin: t.group.to_owned(),
-                    selected: t.selected,
-                    sub_tools,
-                    file: None,
-                }],
-            });
+            let subs = |defs: Vec<optools::OpSubToolDef>| -> Vec<SubTool> {
+                defs.into_iter()
+                    .map(|s| {
+                        let carried = s.carrier.unwrap_or_else(optools::carrier);
+                        SubTool {
+                            name: s.name.to_owned(),
+                            origin: s.name.to_owned(),
+                            icon_colour: None,
+                            kept: None,
+                            initial: carried.clone(),
+                            settings: carried,
+                            op_initial: Some(s.settings.clone()),
+                            op: Some(s.settings),
+                            locked: None,
+                        }
+                    })
+                    .collect()
+            };
+            let group = |name: &str, selected: usize, sub_tools: Vec<SubTool>| ToolGroup {
+                name: name.to_owned(),
+                origin: name.to_owned(),
+                selected,
+                sub_tools,
+                file: None,
+            };
+            let mut groups = vec![group(t.group, t.selected, subs(t.sub_tools))];
+            groups.extend(t.more.into_iter().map(|(name, defs)| group(name, 0, subs(defs))));
+            set.tools.push(Tool { name: t.name.to_owned(), key: t.key, selected: 0, groups });
         }
         set
     }

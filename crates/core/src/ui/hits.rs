@@ -183,6 +183,8 @@ pub enum Action {
     /// The Expand / Shrink selected area dialogs.
     ExpandSelection,
     ShrinkSelection,
+    /// Select › Blur border (its dialog).
+    BlurBorder,
     /// Select › Color Gamut (its dialog).
     ColourGamut,
     /// Layer › Convert to lines and tones...
@@ -337,6 +339,11 @@ pub enum Action {
     NotYet,
     /// Command Bar Settings opened (the command bar's last button, the menus' line).
     BarSettings,
+    /// Selection Launcher Settings opened (the launcher's last button, View's line): the same
+    /// dialog aimed at the launcher.
+    LauncherSettings,
+    /// The freeform gradient's Output Settings opened (its row's button).
+    OutputCurve,
     /// Command Bar Settings' Add: the chosen line's command put on the bar.
     BarAdd,
     /// Command Bar Settings' Delete: the bar's chosen button taken off.
@@ -472,6 +479,8 @@ pub enum SliderId {
     GamutMargin,
     /// Display resolution settings' track.
     DisplayDpi,
+    /// The freeform gradient's Output Settings graph (`ui::output_curve`).
+    OutputCurve,
     /// Convert to lines and tones' numbers (`ui::linetone`).
     LineTone(u8),
     /// The layer properties' sliders: the border's thickness, the black and white expression's

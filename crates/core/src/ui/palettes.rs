@@ -1034,6 +1034,7 @@ fn sub_tool_icon(op: Option<&OpSettings>, tool: Icon) -> Icon {
             craftstudiopaint_engine::optools::FillKind::Leftover => Icon::PenEdit,
             craftstudiopaint_engine::optools::FillKind::Press => Icon::ToolFill,
             craftstudiopaint_engine::optools::FillKind::Select => Icon::ToolAutoSelect,
+            craftstudiopaint_engine::optools::FillKind::Freeform => Icon::ToolGradient,
         },
         Some(OpSettings::LassoFill(_)) => Icon::LassoSingle,
         Some(OpSettings::Gradient(_)) => Icon::ToolGradient,
@@ -1809,6 +1810,14 @@ pub(super) fn setting_row(
                 text_c,
                 Align::Left,
             );
+            // the freeform gradient's Output Settings: a button opening its graph (ours)
+            if row.item == craftstudiopaint_engine::optools::item::BLEND_GRAPH && row.enabled {
+                let b = R::new(x + w - 28.0, top + (row_h - 20.0) / 2.0, 24.0, 20.0);
+                out.rect(b, th.segment);
+                out.outline(b, th.segment_rim, 1.0, 0.0);
+                out.icon(b, Icon::ChevronRight, 11.0, th.icon);
+                out.hit(b, Hit::Act(Action::OutputCurve));
+            }
         }
         Control::Radio { options, selected, off } => {
             // measured: a radio button and its name a line each, 31 px apart at 150 %

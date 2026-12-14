@@ -488,6 +488,7 @@ impl AdjustDialog {
             [(h >> 16) as u8, (h >> 8) as u8, h as u8]
         };
         self.map.stops = t.g.nodes.iter().map(|n| (n.at, bytes(n.resolve(t.main, t.sub)))).collect();
+        self.map.curves = t.g.nodes.iter().map(|n| n.curve.clone()).collect();
         self.node_kinds =
             t.g.nodes
                 .iter()
@@ -508,15 +509,32 @@ impl AdjustDialog {
         t.g.nodes.get(t.g.node)
     }
 
-    /// Whether the node worked on can take a mixing rate curve: the gradient tool's, all but the
-    /// last node (it starts no stretch).
+    /// Whether the node worked on can take a mixing rate curve: all but the last node (it starts no
+    /// stretch), the gradient tool's and the gradient map's own.
     pub fn mix_curve_live(&self) -> bool {
-        self.tool.as_deref().is_some_and(|t| t.g.node + 1 < t.g.nodes.len())
+        match self.tool.as_deref() {
+            Some(t) => t.g.node + 1 < t.g.nodes.len(),
+            None => self.kind == AdjustKind::GradientMap && self.node + 1 < self.map.stops.len(),
+        }
     }
 
     /// The node worked on's mixing rate curve's points when ticked.
     pub fn mix_curve(&self) -> Option<&[(f32, f32)]> {
-        self.tool_node().and_then(|n| n.curve.as_ref()).map(|c| c.points())
+        match self.tool.as_deref() {
+            Some(_) => self.tool_node().and_then(|n| n.curve.as_ref()).map(|c| c.points()),
+            None => self.map.curve(self.node).map(|c| c.points()),
+        }
+    }
+
+    /// The node worked on's curve slot: the gradient tool's node's or the map's stop's.
+    fn curve_slot(&mut self) -> Option<&mut Option<EngineCurve>> {
+        match self.tool.as_deref_mut() {
+            Some(t) => t.g.nodes.get_mut(t.g.node).map(|n| &mut n.curve),
+            None => {
+                self.map.curves.resize(self.map.stops.len(), None);
+                self.map.curves.get_mut(self.node)
+            }
+        }
     }
 
     /// Mixing rate curve ticked or unticked on the node worked on: ticked it starts as the
@@ -525,10 +543,8 @@ impl AdjustDialog {
         if !self.mix_curve_live() {
             return;
         }
-        if let Some(t) = self.tool.as_deref_mut()
-            && let Some(n) = t.g.nodes.get_mut(t.g.node)
-        {
-            n.curve = match n.curve {
+        if let Some(c) = self.curve_slot() {
+            *c = match c {
                 Some(_) => None,
                 None => Some(EngineCurve::new(&craftstudiopaint_engine::fills::MIX_CURVE)),
             };
@@ -540,41 +556,11 @@ impl AdjustDialog {
     /// follows, kept between its neighbours, the two ends at their sides.
     fn mix_curve_drag(&mut self, x: f32, y: f32) {
         let grab = self.grab;
-        let Some(t) = self.tool.as_deref_mut() else { return };
-        let Some(n) = t.g.nodes.get_mut(t.g.node) else { return };
-        let Some(c) = n.curve.as_ref() else { return };
+        let Some(slot) = self.curve_slot() else { return };
+        let Some(c) = slot.as_ref() else { return };
         let mut pts = c.points().to_vec();
-        let i = match grab {
-            Some(i) if i < pts.len() => i,
-            Some(_) => return,
-            None => {
-                let near = pts.iter().position(|p| (p.0 - x).abs() < 8.0 / 255.0 && (p.1 - y).abs() < 12.0 / 255.0);
-                match near {
-                    Some(i) => i,
-                    None if pts.len() < MIX_POINTS => {
-                        let at = pts.iter().position(|p| p.0 > x).unwrap_or(pts.len());
-                        pts.insert(at, (x, y));
-                        at
-                    }
-                    None => return,
-                }
-            }
-        };
-        let last = pts.len().saturating_sub(1);
-        let gap = 1.0 / 255.0;
-        let lo = if i == 0 { 0.0 } else { i.checked_sub(1).and_then(|j| pts.get(j)).map_or(0.0, |p| p.0 + gap) };
-        let hi = if i == last { 1.0 } else { pts.get(i + 1).map_or(1.0, |p| p.0 - gap) };
-        if let Some(p) = pts.get_mut(i) {
-            let x = if i == 0 {
-                0.0
-            } else if i == last {
-                1.0
-            } else {
-                x.clamp(lo, hi.max(lo))
-            };
-            *p = (x, y.clamp(0.0, 1.0));
-        }
-        n.curve = Some(EngineCurve::new(&pts));
+        let Some(i) = drag_point(&mut pts, grab, x, y) else { return };
+        *slot = Some(EngineCurve::new(&pts));
         self.grab = Some(i);
     }
 
@@ -721,10 +707,7 @@ impl AdjustDialog {
             t.g.flip();
             return self.sync_tool();
         }
-        for s in &mut self.map.stops {
-            s.0 = 1.0 - s.0;
-        }
-        self.map.stops.reverse();
+        self.map.flip();
         self.node_kinds.reverse();
         self.node = self.map.stops.len().saturating_sub(1).saturating_sub(self.node);
     }
@@ -737,6 +720,9 @@ impl AdjustDialog {
         }
         if self.map.stops.len() > 2 && self.node < self.map.stops.len() {
             self.map.stops.remove(self.node);
+            if self.node < self.map.curves.len() {
+                self.map.curves.remove(self.node);
+            }
             if self.node < self.node_kinds.len() {
                 self.node_kinds.remove(self.node);
             }
@@ -848,6 +834,8 @@ impl AdjustDialog {
         let c = self.map.colour_at(t).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
         let at = self.map.stops.iter().position(|s| s.0 > t).unwrap_or(self.map.stops.len());
         self.map.stops.insert(at, (t, c));
+        self.map.curves.resize(self.map.stops.len() - 1, None);
+        self.map.curves.insert(at, None);
         self.node_kinds.insert(at.min(self.node_kinds.len()), 2);
         at
     }
@@ -1118,8 +1106,10 @@ impl AdjustDialog {
     pub fn toggle(&mut self, id: ToggleId) {
         match id {
             ToggleId::AdjustPreview => self.preview = !self.preview,
-            // Edit gradient's one check: the node's mixing rate curve
-            ToggleId::AdjustCheck if self.tool.is_some() => self.toggle_mix_curve(),
+            // Edit gradient's and the gradient map's one check: the node's mixing rate curve
+            ToggleId::AdjustCheck if self.tool.is_some() || self.kind == AdjustKind::GradientMap => {
+                self.toggle_mix_curve()
+            }
             ToggleId::AdjustCheck => self.check = !self.check,
             ToggleId::AdjustRange(r) => self.range = usize::from(r).min(2),
             _ => {}
@@ -1409,9 +1399,8 @@ impl AdjustDialog {
         }
         out.icon(dropper, Icon::ToolEyedropper, 14.0, if own { th.icon } else { th.icon_disabled });
         out.hit(dropper, Hit::Act(Action::MapDropper));
-        // the mixing rate curve: the gradient tool's node's (greyed on the last node and for the
-        // map); ticked, its graph shows it on a quarter grid, its points' line blue, the curve
-        // white (measured)
+        // the mixing rate curve: the node's (greyed on the last node); ticked, its graph shows it
+        // on a quarter grid, its points' line blue, the curve white (measured)
         let live = self.mix_curve_live();
         let points = self.mix_curve();
         let words = if live { th.text } else { th.text_disabled };
@@ -1681,6 +1670,44 @@ pub(super) fn group(out: &mut Out, r: R, title: &str, th: &Theme) {
     out.text(R::new(r.x + 10.0, r.y - 8.0, w, 16.0), title, TEXT, th.text, Align::Left);
 }
 
+/// A curve's points `pts` (0..1, in order) pressed or dragged at (`x`, `y`): the point `grab` held,
+/// else one near the press (8 / 255 across, 12 / 255 up) taken, else one added there (at most
+/// [`MIX_POINTS`]); it then follows, kept between its neighbours, the two ends at their sides.
+/// The point's index, none when the press does nothing.
+pub(crate) fn drag_point(pts: &mut Vec<(f32, f32)>, grab: Option<usize>, x: f32, y: f32) -> Option<usize> {
+    let i = match grab {
+        Some(i) if i < pts.len() => i,
+        Some(_) => return None,
+        None => {
+            let near = pts.iter().position(|p| (p.0 - x).abs() < 8.0 / 255.0 && (p.1 - y).abs() < 12.0 / 255.0);
+            match near {
+                Some(i) => i,
+                None if pts.len() < MIX_POINTS => {
+                    let at = pts.iter().position(|p| p.0 > x).unwrap_or(pts.len());
+                    pts.insert(at, (x, y));
+                    at
+                }
+                None => return None,
+            }
+        }
+    };
+    let last = pts.len().saturating_sub(1);
+    let gap = 1.0 / 255.0;
+    let lo = if i == 0 { 0.0 } else { i.checked_sub(1).and_then(|j| pts.get(j)).map_or(0.0, |p| p.0 + gap) };
+    let hi = if i == last { 1.0 } else { pts.get(i + 1).map_or(1.0, |p| p.0 - gap) };
+    if let Some(p) = pts.get_mut(i) {
+        let x = if i == 0 {
+            0.0
+        } else if i == last {
+            1.0
+        } else {
+            x.clamp(lo, hi.max(lo))
+        };
+        *p = (x, y.clamp(0.0, 1.0));
+    }
+    Some(i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1732,6 +1759,52 @@ mod tests {
         }
         d.toggle(ToggleId::AdjustCheck);
         assert!(!d.mix_curve_live() && d.mix_curve().is_none());
+    }
+
+    #[test]
+    fn the_gradient_maps_own_nodes_take_a_mixing_rate_curve() {
+        // the map's dialog (not the tool's): the check live on every node but the last; ticked the
+        // standard curve, dragged as Edit gradient's; the map moves by it and keeps it in its
+        // correction; a flip turns it, a node taken away takes its curve along
+        let mut d = AdjustDialog::new(AdjustKind::GradientMap, (0.0, 0.0), None);
+        d.map.mix = 0;
+        assert!(d.mix_curve_live() && d.mix_curve().is_none());
+        d.toggle(ToggleId::AdjustCheck);
+        assert_eq!(d.mix_curve(), Some(&craftstudiopaint_engine::fills::MIX_CURVE[..]));
+        // the middle points pulled flat to the bottom: black holds most of the way
+        let before = d.map.colour_at(0.5)[0];
+        d.slide(MIX_GRAPH, 0.25, 0.1);
+        d.slide(MIX_GRAPH, 0.25, 0.0);
+        d.grab = None;
+        d.slide(MIX_GRAPH, 0.75, 0.9);
+        d.slide(MIX_GRAPH, 0.75, 0.0);
+        d.grab = None;
+        let after = d.map.colour_at(0.5)[0];
+        assert!(after < before - 0.2, "{before} -> {after}");
+        let Change::Correction(Correction::GradientMap(m)) = d.change() else { panic!("a gradient map") };
+        assert_eq!(m.curve(0).map(|c| c.points().len()), Some(4));
+        // a node added in the middle: no curve of its own, the first keeps its own
+        d.slide(MAP_BAR, 0.5, 0.0);
+        d.grab = None;
+        assert_eq!((d.map.stops.len(), d.map.curves.len()), (3, 3));
+        assert!(d.map.curves[0].is_some() && d.map.curves[1].is_none());
+        // the last node: greyed
+        d.node = 2;
+        assert!(!d.mix_curve_live());
+        d.toggle(ToggleId::AdjustCheck);
+        assert!(d.map.curves[2].is_none());
+        // flipped: the first stretch's curve now on the node starting the last stretch
+        d.map_flip();
+        assert!(d.map.curves[1].is_some() && d.map.curves[0].is_none());
+        // that node taken away: its curve with it
+        d.node = 1;
+        d.map_delete();
+        assert_eq!(d.map.curves, [None, None]);
+        // unticked again: no curve
+        d.node = 0;
+        d.toggle(ToggleId::AdjustCheck);
+        d.toggle(ToggleId::AdjustCheck);
+        assert!(d.mix_curve().is_none());
     }
 
     #[test]

@@ -529,8 +529,9 @@ impl Editor {
 
     /// Select › Select Overlapping Vectors (a line with any point of its path on a selected
     /// pixel) or Select Vectors Within Area (`whole`: every point of it on one): the chosen vector
-    /// layer's lines picked as the object tool picks them, and the selection let go (one step).
-    /// True when a line was picked.
+    /// layer's lines picked as the object tool picks them (read: by the path, its points and about
+    /// one more a pixel along each piece, never the drawn width; a pixel at least half selected
+    /// counts). The selection stays (no call letting it go was read). True when a line was picked.
     pub fn select_vectors(&mut self, whole: bool) -> bool {
         if !self.can_select_vectors() {
             return false;
@@ -538,22 +539,20 @@ impl Editor {
         let Some(sel) = self.selection.clone() else { return false };
         let layer = self.layer;
         let Some(l) = self.document.layer(layer) else { return false };
-        let on = |x: f32, y: f32| sel.selection.at(x.floor() as i32, y.floor() as i32) > 0;
+        let on = |p: Vec2| sel.selection.at(p.x.floor() as i32, p.y.floor() as i32) >= 128;
         let lines: Vec<usize> = l
             .strokes
             .iter()
             .enumerate()
             .filter(|(_, s)| {
-                !s.path.is_empty()
-                    && if whole { s.path.iter().all(|p| on(p.x, p.y)) } else { s.path.iter().any(|p| on(p.x, p.y)) }
+                let pts = path_samples(&s.path);
+                !pts.is_empty() && if whole { pts.iter().all(|p| on(*p)) } else { pts.iter().any(|p| on(*p)) }
             })
             .map(|(i, _)| i)
             .collect();
         if lines.is_empty() {
             return false;
         }
-        self.name_step(if whole { "Select Vectors Within Area" } else { "Select Overlapping Vectors" });
-        self.change_selection(None);
         self.picked = Some(super::layering::Picked { layer, lines, point: None });
         self.mark_changed();
         true
@@ -564,6 +563,15 @@ impl Editor {
         self.name_step("Expand selected area");
         let Some(s) = &self.selection else { return false };
         let new = s.selection.grown(px, round);
+        self.change_selection(Some(new))
+    }
+
+    /// Select › Blur border: the selection's edge softened `px` pixels across (fractional; under
+    /// one nothing changes). One step.
+    pub fn blur_selection(&mut self, px: f32) -> bool {
+        self.name_step("Blur border");
+        let Some(s) = &self.selection else { return false };
+        let new = s.selection.blurred(px);
         self.change_selection(Some(new))
     }
 
@@ -623,6 +631,10 @@ impl Editor {
             }
             OpSettings::Fill(f) if f.kind == FillKind::Select => {
                 self.auto_select_at(p, &f);
+                false
+            }
+            OpSettings::Fill(f) if f.kind == FillKind::Freeform => {
+                self.freeform_at(p, &f);
                 false
             }
             OpSettings::Fill(f) => {
@@ -1143,6 +1155,8 @@ impl Editor {
     /// vector lines of that width, square cornered, round each selected area.
     pub fn outline_selection(&mut self, o: &Outline) -> bool {
         self.name_step("Outline Selection");
+        // read: the width in whole pixels, half away from zero, at least one
+        let o = &Outline { width: if o.width.is_finite() { o.width.round().max(1.0) } else { 1.0 }, ..*o };
         let Some(sel) = self.selection.clone() else { return false };
         if let Some(id) = self.paintable_vector() {
             return self.outline_selection_in_lines(id, &sel.selection, o);
@@ -1360,6 +1374,55 @@ impl Editor {
         let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
         let changed =
             lay_cover(self.clear_colour, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
+        if changed.is_empty() {
+            return false;
+        }
+        self.record(before);
+        true
+    }
+
+    /// The freeform gradient pressed at canvas point `p`: the area the fill's settings find there
+    /// (inside the selection, when there is one) filled with a gradient of the chosen layer's two
+    /// main colours round it (see `freeform`), one undo step; nothing when the edge holds no colour
+    /// to use.
+    pub(super) fn freeform_at(&mut self, p: Vec2, f: &FillTool) -> bool {
+        let (w, h) = self.canvas_size();
+        if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
+            return false;
+        }
+        let Some(id) = self.paintable_raster() else { return false };
+        let reference = if self.refers_multiple(f.refer_multiple) {
+            self.reference_picture(f.refer, f.exclude)
+        } else {
+            match self.document.layer(id) {
+                Some(l) => l.pixels.clone(),
+                None => return false,
+            }
+        };
+        let Some(mut mask) = flood::region(&reference, p.x as u32, p.y as u32, &f.fill_settings()) else {
+            return false;
+        };
+        // any covered pixel counts whole; a selection keeps the area within it (ours)
+        if let Some(sel) = self.selection.as_ref() {
+            for (i, v) in mask.iter_mut().enumerate() {
+                let (x, y) = ((i % w as usize) as i32, (i / w as usize) as i32);
+                if sel.selection.amount(x, y) <= 0.0 {
+                    *v = 0;
+                }
+            }
+        }
+        let before = self.snapshot();
+        let main = self.colour.clamped().rgb_hex();
+        let Some(l) = self.document.layer_mut(id) else { return false };
+        let settings = craftstudiopaint_engine::freeform::Freeform {
+            black: f.black,
+            transparent: f.transparent,
+            graph: &f.graph,
+            drawing: [(main >> 16) as u8, (main >> 8) as u8, main as u8],
+        };
+        let keep = l.lock_alpha;
+        let changed =
+            craftstudiopaint_engine::freeform::fill(&mut l.pixels, &mask, (p.x as u32, p.y as u32), &settings, keep);
         if changed.is_empty() {
             return false;
         }
@@ -2135,6 +2198,24 @@ fn hidden_outside(sel: &Selection) -> Raster {
 }
 
 /// Lays `cover` in the colour in use: `colour`, or the clear colour (`clear`) taking pixels away.
+/// The points a line is tested by against a selection: each point of its path, and between two
+/// of them `n - 1` more evenly along the piece, `n` its length rounded (none under 2).
+fn path_samples(path: &[craftstudiopaint_engine::stroke::PathPoint]) -> Vec<Vec2> {
+    let mut out: Vec<Vec2> = path.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+    for w in path.windows(2) {
+        if let [a, b] = w {
+            let n = (b.x - a.x).hypot(b.y - a.y).round() as u32;
+            if n >= 2 {
+                out.extend((1..n).map(|k| {
+                    let t = k as f32 / n as f32;
+                    Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+                }));
+            }
+        }
+    }
+    out
+}
+
 fn lay_cover(
     clear: bool,
     pixels: &mut Raster,
@@ -2239,15 +2320,49 @@ mod tests {
         drag(&mut e, (0.0, 0.0), (100.0, 60.0));
         assert!(e.can_select_vectors());
         let steps = e.history_done();
-        // wholly inside: only the short line; the selection let go, one step
+        // wholly inside: only the short line; the selection stays, no step
         assert!(e.select_vectors(true));
         assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![0]));
-        assert!(e.selection().is_none() && e.history_done() == steps + 1);
+        assert!(e.selection().is_some() && e.history_done() == steps);
         // overlapping: the long line too, not the third
-        e.undo();
-        assert!(e.selection().is_some());
         assert!(e.select_vectors(false));
         assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![0, 1]));
+    }
+
+    #[test]
+    fn a_vector_line_is_tested_along_its_pieces_on_pixels_at_least_half_selected() {
+        // a two-point line from (10, 50) to (190, 50): its middle crosses the selection though
+        // neither end does; a selection only a quarter on counts for nothing
+        let mut e = editor();
+        e.add_vector_layer();
+        e.select_tool_named("Pen");
+        let at = |e: &Editor, p: (f32, f32)| e.to_screen().apply(Vec2::new(p.0, p.1));
+        e.stroke_begin_as(at(&e, (10.0, 50.0)), PenState::new(1.0, 0.0), false);
+        e.stroke_to(at(&e, (190.0, 50.0)), PenState::new(1.0, 0.01));
+        e.stroke_end();
+        let id = e.layer();
+        if let Some(l) = e.document.layer_mut(id)
+            && let Some(s) = l.strokes.first_mut()
+        {
+            let mut line = (**s).clone();
+            line.path.truncate(1);
+            let mut end = line.path[0];
+            end.x = 190.0;
+            line.path.push(end);
+            *s = std::sync::Arc::new(line);
+        }
+        let (w, h) = e.canvas_size();
+        let band = |v: u8| {
+            let cover: Vec<u8> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| if (90..110).contains(&x) && (40..60).contains(&y) { v } else { 0 }))
+                .collect();
+            Selection::from_cover(w, h, cover)
+        };
+        e.change_selection(band(128));
+        assert!(e.select_vectors(false), "the piece's middle on the selection");
+        e.unpick();
+        e.change_selection(band(127));
+        assert!(!e.select_vectors(false), "under half selected: nothing");
     }
 
     #[test]
@@ -2382,6 +2497,25 @@ mod tests {
         assert!(e.outline_selection(&Outline { width: 3.0, place: BorderPlace::Outside, ..o }));
         assert_eq!(opaque(&e), 36 * 36 - 10 * 10);
         assert_eq!(selected(&e), 30 * 30);
+    }
+
+    #[test]
+    fn outline_selections_width_is_whole_pixels_the_odd_one_inside() {
+        // read: 2.5 px goes as 3, on the border one outside and two inside
+        let mut e = editor();
+        e.add_layer();
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (50.0, 20.0), (80.0, 50.0));
+        e.set_colour(Rgba::BLACK);
+        let o = Outline { width: 2.5, place: BorderPlace::Centre, round: false, smooth: false, at_edge: false };
+        assert!(e.outline_selection(&o));
+        let l = e.document().layer(e.layer()).unwrap();
+        let opaque = (0..100)
+            .flat_map(|y| (0..200).map(move |x| (x, y)))
+            .filter(|(x, y)| l.pixels.pixel(*x, *y)[3] == 255)
+            .count();
+        assert_eq!(opaque, 32 * 32 - 26 * 26);
+        assert_eq!((l.pixels.pixel(49, 35)[3], l.pixels.pixel(48, 35)[3], l.pixels.pixel(51, 35)[3]), (255, 0, 255));
     }
 
     #[test]

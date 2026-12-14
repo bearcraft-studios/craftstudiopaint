@@ -139,6 +139,9 @@ pub struct Prefs {
     /// The command bar as changed in Command Bar Settings: its groups of buttons, each button by its
     /// key, left to right (none: the bar as made).
     pub command_bar: Option<Vec<Vec<String>>>,
+    /// The selection launcher as changed in Selection Launcher Settings, kept as the command bar's
+    /// (none: the launcher as made).
+    pub selection_launcher: Option<Vec<Vec<String>>>,
     /// The tool group palette's "Select with checkbox": each sub tool's row shows a checkbox.
     pub sub_tool_checks: bool,
     /// Modifier Key Settings: what keys held make of a press.
@@ -166,6 +169,7 @@ impl Default for Prefs {
             copy_naming: CopyNaming::Copy,
             ask_delete_layer: true,
             command_bar: None,
+            selection_launcher: None,
             sub_tool_checks: false,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
         }
@@ -260,6 +264,7 @@ impl Prefs {
             "copyNaming": copy_naming_index(self.copy_naming),
             "askDeleteLayer": self.ask_delete_layer,
             "commandBar": self.command_bar,
+            "selectionLauncher": self.selection_launcher,
             "subToolChecks": self.sub_tool_checks,
         });
         // the modifier keys only once changed
@@ -325,13 +330,16 @@ impl Prefs {
         if let Some(i) = m.get("copyNaming").and_then(Value::as_u64).filter(|i| *i < COPY_NAMINGS.len() as u64) {
             p.copy_naming = copy_naming(i as usize);
         }
-        // the command bar's groups: lists of keys (anything else read as the bar as made)
-        if let Some(groups) = m.get("commandBar").and_then(Value::as_array) {
+        // the command bar's and the selection launcher's groups: lists of keys (anything else read
+        // as the bar as made)
+        let bar = |name: &str| -> Option<Vec<Vec<String>>> {
             let keys = |g: &Value| -> Option<Vec<String>> {
                 g.as_array()?.iter().map(|k| k.as_str().map(str::to_owned)).collect()
             };
-            p.command_bar = groups.iter().map(keys).collect();
-        }
+            m.get(name).and_then(Value::as_array)?.iter().map(keys).collect()
+        };
+        p.command_bar = bar("commandBar");
+        p.selection_launcher = bar("selectionLauncher");
         if let Some(on) = m.get("subToolChecks").and_then(Value::as_bool) {
             p.sub_tool_checks = on;
         }
@@ -368,6 +376,22 @@ mod tests {
         assert_eq!(Prefs::from_json(&json!({ "commandBar": [["menu", 3]] })).command_bar, None);
         assert_eq!(Prefs::from_json(&json!({ "commandBar": "menu" })).command_bar, None);
         assert_eq!(Prefs::from_json(&json!({ "commandBar": [] })).command_bar, Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_selection_launchers_layout_is_kept_apart_from_the_command_bars() {
+        assert_eq!(Prefs::default().selection_launcher, None);
+        let p = Prefs {
+            selection_launcher: Some(vec![vec!["deselect".into(), "crop".into()], vec!["launcherSettings".into()]]),
+            ..Prefs::default()
+        };
+        let back = Prefs::from_json(&p.to_json());
+        assert_eq!(back, p);
+        assert_eq!(back.command_bar, None, "the command bar as made");
+        let json = json!({ "selectionLauncher": [["deselect", false]], "commandBar": [["undo"]] });
+        let read = Prefs::from_json(&json);
+        assert_eq!(read.selection_launcher, None, "something else there: the launcher as made");
+        assert_eq!(read.command_bar, Some(vec![vec!["undo".to_owned()]]));
     }
 
     #[test]
@@ -411,6 +435,7 @@ mod tests {
             display_dpi: Some(198.2),
             ask_delete_layer: false,
             command_bar: Some(vec![vec!["undo".into(), "redo".into()]]),
+            selection_launcher: Some(vec![vec!["crop".into()]]),
             sub_tool_checks: true,
             modifier_keys: crate::modkeys::ModifierKeys::default(),
         };

@@ -4,7 +4,9 @@
 //! chooses it: Delete takes it off and Add Separator puts a line after it; Restore default layout
 //! puts the bar back as made; the bar as changed is kept in the preferences. Add, or a command line
 //! dragged from the tree onto the bar, puts a command our pictures draw on it. Its buttons' settings
-//! and groups are not built yet (those buttons stay greyed).
+//! and groups are not built yet (those buttons stay greyed). The same dialog, titled Selection
+//! Launcher Settings (the launcher's last button, View's line), does all of it for the selection
+//! launcher, kept apart in the preferences.
 //!
 //! Measured on the tablet app in landscape (2.5 px a unit, from the dialog's top left): 1226 x 1323
 //! px, centred under the status bar on whole pixels; the frame and title bar as the tablet's other
@@ -112,10 +114,67 @@ pub const NOTE: [&str; 3] = [
     "on the Command Bar and press [Delete].",
 ];
 
+/// The note for the selection launcher (ours, as the command bar's).
+pub const LAUNCHER_NOTE: [&str; 3] = [
+    "Pick a command in the list and press [Add] to put it on the",
+    "Selection Launcher, or drag it there. To take a button off,",
+    "pick it on the Selection Launcher and press [Delete].",
+];
+
+/// The bar the dialog changes: the command bar, or the selection launcher (the tablet app names
+/// one dialog's titles for both, with Quick Access).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Bar {
+    #[default]
+    Command,
+    Launcher,
+}
+
+impl Bar {
+    /// The dialog's title for this bar.
+    pub fn title(self) -> &'static str {
+        match self {
+            Bar::Command => "Command Bar Settings",
+            Bar::Launcher => "Selection Launcher Settings",
+        }
+    }
+
+    /// The bar as kept in the preferences (none: as made).
+    pub fn kept(self, p: &crate::prefs::Prefs) -> Option<&[Vec<String>]> {
+        match self {
+            Bar::Command => p.command_bar.as_deref(),
+            Bar::Launcher => p.selection_launcher.as_deref(),
+        }
+    }
+
+    /// Preferences `p` with this bar kept as `layout` (none: as made).
+    pub fn keep(self, p: &crate::prefs::Prefs, layout: Option<Vec<Vec<String>>>) -> crate::prefs::Prefs {
+        match self {
+            Bar::Command => crate::prefs::Prefs { command_bar: layout, ..p.clone() },
+            Bar::Launcher => crate::prefs::Prefs { selection_launcher: layout, ..p.clone() },
+        }
+    }
+
+    /// This bar's groups of buttons as shown.
+    pub(crate) fn groups(self, desktop: bool, p: &crate::prefs::Prefs) -> Vec<Vec<super::build::CommandButton>> {
+        match self {
+            Bar::Command => super::build::command_groups(desktop, self.kept(p)),
+            Bar::Launcher => super::build::launcher_groups(self.kept(p)),
+        }
+    }
+
+    /// This bar's layout as shown, each button by its key.
+    pub fn layout(self, desktop: bool, p: &crate::prefs::Prefs) -> Vec<Vec<String>> {
+        self.groups(desktop, p).iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect()
+    }
+}
+
 /// The dialog's state: the list shown, the tree's open lines and the line chosen (each line by its
 /// place at each level down).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BarSettings {
+    /// The bar it changes.
+    pub bar: Bar,
     pub source: usize,
     pub open: Vec<Vec<u16>>,
     pub chosen: Option<Vec<u16>>,
@@ -151,7 +210,7 @@ pub(crate) fn line_key(ui: &Ui, e: &Editor, d: &BarSettings, path: &[u16]) -> Op
         found = Some(it);
     }
     let key = super::build::button_key(found?.action?)?;
-    let groups = super::build::command_groups(ui.desktop, e.prefs().command_bar.as_deref());
+    let groups = d.bar.groups(ui.desktop, e.prefs());
     (!groups.iter().flatten().any(|b| b.key == key)).then_some(key)
 }
 
@@ -323,7 +382,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     let frame = if tablet { TABLET_FRAME } else { 1.0 };
     out.rect(R::new(r.x + frame, r.y + u(60.0), r.w - 2.0 * frame, r.h - u(60.0) - frame), ASK_BODY);
     // the title once, lighter than the other dialogs' bold ones (measured)
-    out.text(at(0.0, 0.0, SIZE.0, 60.0), "Command Bar Settings", TITLE_TEXT, ASK_TITLE, Align::Centre);
+    out.text(at(0.0, 0.0, SIZE.0, 60.0), d.bar.title(), TITLE_TEXT, ASK_TITLE, Align::Centre);
     // the close mark (measured: 23 px of ink)
     let close = at(SIZE.0 - CLOSE_MID.0 - 30.0, CLOSE_MID.1 - 25.0, 60.0, 50.0);
     out.icon(close, Icon::Close, u(23.0) / (GLYPH_SCALE * CLOSE_INK), th.icon);
@@ -389,7 +448,7 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     // the bar lacks; Delete and Add Separator lit with a bar button chosen (Add Separator not after a
     // group's last); the rest greyed (not built); Restore default layout lit (measured lit with the bar
     // as made)
-    let groups = super::build::command_groups(ui.desktop, e.prefs().command_bar.as_deref());
+    let groups = d.bar.groups(ui.desktop, e.prefs());
     let adds = adding(ui, e, d).is_some();
     let chosen = d.button.filter(|(g, i)| groups.get(usize::from(*g)).is_some_and(|g| usize::from(*i) < g.len()));
     let splits = chosen.is_some_and(|(g, i)| groups.get(usize::from(g)).is_some_and(|g| usize::from(i) + 1 < g.len()));
@@ -418,7 +477,8 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     );
     // the note: an "i" cut out of a rounded square, three lines after it
     info_mark(out, at(43.0, 1178.0, 70.0, 70.0), ASK_BODY);
-    for (k, line) in NOTE.iter().enumerate() {
+    let note = if d.bar == Bar::Launcher { &LAUNCHER_NOTE } else { &NOTE };
+    for (k, line) in note.iter().enumerate() {
         out.text(at(137.0, NOTE_TOP + 34.0 * k as f32, 1050.0, 34.0), *line, ts, th.text, Align::Left);
     }
 }

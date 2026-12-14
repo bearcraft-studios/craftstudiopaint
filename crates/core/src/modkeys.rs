@@ -1066,6 +1066,8 @@ pub fn sub_tool_kind(s: &SubTool) -> Kind {
             FillKind::Enclose => kind(31, 51, 51),
             FillKind::Leftover => kind(10, 51, 51),
             FillKind::Select => kind(50, 20, 0),
+            // stored: the freeform gradient's input 50, output 54
+            FillKind::Freeform => kind(50, 54, 0),
         },
         Some(OpSettings::LassoFill(_)) => kind(31, 31, 0),
         Some(OpSettings::Gradient(_)) => kind(52, 52, 0),

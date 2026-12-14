@@ -24,6 +24,7 @@ pub mod layout;
 pub mod linetone;
 pub mod menus;
 pub(crate) mod modifier_keys;
+pub mod output_curve;
 mod palettes;
 mod prefs;
 pub mod simple;
@@ -379,6 +380,8 @@ const NO_WINDOW: (f32, f32) = (1.0, 1.0);
 
 /// A drag of this many units turns a press on a list into scrolling it.
 const SCROLL_SLOP: f32 = 8.0;
+/// Blur border's first width, pixels (GUESS: as the Expand dialog's first, 1; not read).
+const BLUR_FIRST: f32 = 1.0;
 
 /// The tool palette's slot holding the operation tool.
 pub fn operation_slot() -> usize {
@@ -564,6 +567,8 @@ pub struct Ui {
     gamut: dialog::ColourGamut,
     /// Outline Selection's settings as its last OK left them (the dialog keeps all five).
     outline: crate::editor::Outline,
+    /// Blur border's width as its last OK left it (the dialog keeps it: read).
+    blur: f32,
     /// Convert to lines and tones' settings as the last OK left them.
     line_tone: craftstudiopaint_engine::linetone::LineTone,
     /// The settings its Preview shows on the canvas (none: no preview shown).
@@ -738,6 +743,7 @@ impl Ui {
             adjust_at: HashMap::new(),
             gamut: dialog::ColourGamut::default(),
             outline: crate::editor::Outline::default(),
+            blur: BLUR_FIRST,
             line_tone: craftstudiopaint_engine::linetone::LineTone::default(),
             line_tone_shown: None,
             line_tone_presets: linetone::stock_presets(),
@@ -3352,6 +3358,16 @@ impl Ui {
                     self.dialog = Some(Dialog::Outline(self.outline));
                 }
             }
+            Action::BlurBorder => {
+                if e.selection().is_some() {
+                    self.dialog = Some(Dialog::BlurBorder(self.blur));
+                }
+            }
+            Action::OutputCurve => {
+                if let Some(craftstudiopaint_engine::optools::OpSettings::Fill(f)) = e.tools().op() {
+                    self.dialog = Some(Dialog::OutputCurve(output_curve::OutputCurve::new(&f.graph)));
+                }
+            }
             Action::ClearOutside => {
                 e.clear_selected(true);
             }
@@ -3373,8 +3389,17 @@ impl Ui {
             Action::SelectionFromLayer => {
                 e.selection_layer_to_selection();
             }
+            // read: the object tool taken first, then the lines picked
             Action::SelectVectors(whole) => {
-                e.select_vectors(whole);
+                if e.can_select_vectors() {
+                    let object = palettes::SLOTS.iter().position(|s| s.mode == ToolMode::Operation(0));
+                    if let Some(i) = object.and_then(|i| u8::try_from(i).ok())
+                        && !(self.slot == i && self.mode_sub == 0)
+                    {
+                        self.select_slot(e, t, i);
+                    }
+                    e.select_vectors(whole);
+                }
             }
             Action::FoldBar => self.bar_folded = !self.bar_folded,
             // the canvas keeps its zoom, its middle staying in the canvas window's (measured: the canvas
@@ -3933,17 +3958,21 @@ impl Ui {
             // (over a dialog, its unbuilt parts: the dialog stays under the notice)
             Action::NotYet if self.dialog.is_some() => self.tell_over(NOT_YET.to_owned()),
             Action::NotYet => self.tell(NOT_YET.to_owned()),
-            Action::BarSettings => {
-                self.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings::default()));
+            Action::BarSettings | Action::LauncherSettings => {
+                let bar = if a == Action::LauncherSettings {
+                    bar_settings::Bar::Launcher
+                } else {
+                    bar_settings::Bar::Command
+                };
+                self.dialog = Some(Dialog::BarSettings(bar_settings::BarSettings { bar, ..Default::default() }));
                 self.scroll.insert(ScrollId::BarSettings, 0.0);
             }
             Action::BarDelete | Action::BarSeparator => {
                 let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() else { return };
                 let Some((g, i)) = b.button.take() else { return };
                 // the bar as shown, by its buttons' keys
-                let groups = build::command_groups(self.desktop, e.prefs().command_bar.as_deref());
-                let mut layout: Vec<Vec<String>> =
-                    groups.iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect();
+                let bar = b.bar;
+                let mut layout = bar.layout(self.desktop, e.prefs());
                 let (g, i) = (usize::from(g), usize::from(i));
                 let changed = if a == Action::BarDelete {
                     bar_settings::delete_button(&mut layout, g, i)
@@ -3951,7 +3980,7 @@ impl Ui {
                     bar_settings::separate_after(&mut layout, g, i)
                 };
                 if changed {
-                    e.set_prefs(crate::prefs::Prefs { command_bar: Some(layout), ..e.prefs().clone() });
+                    e.set_prefs(bar.keep(e.prefs(), Some(layout)));
                     e.mark_settings_changed();
                 }
             }
@@ -3959,19 +3988,18 @@ impl Ui {
                 let Some(Dialog::BarSettings(b)) = self.dialog.as_ref() else { return };
                 let Some(key) = bar_settings::adding(self, e, b) else { return };
                 let at = b.button.map(|(g, i)| (usize::from(g), usize::from(i)));
-                let groups = build::command_groups(self.desktop, e.prefs().command_bar.as_deref());
-                let mut layout: Vec<Vec<String>> =
-                    groups.iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect();
+                let bar = b.bar;
+                let mut layout = bar.layout(self.desktop, e.prefs());
                 bar_settings::add_button(&mut layout, key, at);
-                e.set_prefs(crate::prefs::Prefs { command_bar: Some(layout), ..e.prefs().clone() });
+                e.set_prefs(bar.keep(e.prefs(), Some(layout)));
                 e.mark_settings_changed();
             }
             Action::BarRestore => {
-                if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() {
-                    b.button = None;
-                }
-                if e.prefs().command_bar.is_some() {
-                    e.set_prefs(crate::prefs::Prefs { command_bar: None, ..e.prefs().clone() });
+                let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() else { return };
+                b.button = None;
+                let bar = b.bar;
+                if bar.kept(e.prefs()).is_some() {
+                    e.set_prefs(bar.keep(e.prefs(), None));
                     e.mark_settings_changed();
                 }
             }
@@ -4218,6 +4246,18 @@ impl Ui {
             Dialog::Outline(o) => {
                 self.outline = o;
                 e.outline_selection(&o);
+            }
+            // the width is kept for next time
+            Dialog::BlurBorder(w) => {
+                self.blur = w;
+                e.blur_selection(w);
+            }
+            // the sub tool in hand takes the curve (a change to its settings)
+            Dialog::OutputCurve(c) => {
+                if let Some(craftstudiopaint_engine::optools::OpSettings::Fill(f)) = e.tools_mut().op_mut() {
+                    f.graph = c.curve();
+                    e.mark_settings_changed();
+                }
             }
             Dialog::Selection(c) => {
                 if c.shrink {
@@ -4895,13 +4935,13 @@ impl Ui {
     /// lands (see `build::bar_drop_at`), kept in the preferences; nothing elsewhere.
     fn bar_drop(&mut self, e: &mut Editor, key: &'static str, x: f32, y: f32) {
         let Some(d) = self.dialog.as_ref() else { return };
+        let Dialog::BarSettings(b) = d else { return };
+        let bar = b.bar;
         let dialog = d.rect_on(self.area, self.dialog_lift(), self.work.app);
-        let Some((g, i, _)) = build::bar_drop_at(self, e, dialog, x, y) else { return };
-        let groups = build::command_groups(self.desktop, e.prefs().command_bar.as_deref());
-        let mut layout: Vec<Vec<String>> =
-            groups.iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect();
+        let Some((g, i, _)) = build::bar_drop_at(self, e, bar, dialog, x, y) else { return };
+        let mut layout = bar.layout(self.desktop, e.prefs());
         bar_settings::insert_button(&mut layout, key, g, i);
-        e.set_prefs(crate::prefs::Prefs { command_bar: Some(layout), ..e.prefs().clone() });
+        e.set_prefs(bar.keep(e.prefs(), Some(layout)));
         e.mark_settings_changed();
     }
 
@@ -5565,6 +5605,11 @@ impl Ui {
                     g.slide(ty);
                 }
             }
+            SliderId::OutputCurve => {
+                if let Some(Dialog::OutputCurve(c)) = self.dialog.as_mut() {
+                    c.slide(tx.clamp(0.0, 1.0), (1.0 - ty).clamp(0.0, 1.0));
+                }
+            }
             SliderId::DisplayDpi => {
                 if let Some(Dialog::DisplayResolution(d)) = self.dialog.as_mut() {
                     let (lo, hi) = crate::prefs::DISPLAY_DPI;
@@ -5644,6 +5689,7 @@ impl Ui {
                 x.strength_popup = false;
             }
             Some(Dialog::Adjust(a)) => a.grab = None,
+            Some(Dialog::OutputCurve(c)) => c.grab = None,
             Some(Dialog::LinesTones(d)) => d.let_go(),
             _ => {}
         }

@@ -373,11 +373,12 @@ pub enum Icon {
     SelectionLayerToSelection,
     ChevronsUp,
     ChevronsDown,
+    BlurBorder,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 364] = [
+    pub const ALL: [Icon; 365] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -742,6 +743,7 @@ impl Icon {
         Icon::SelectionLayerToSelection,
         Icon::ChevronsUp,
         Icon::ChevronsDown,
+        Icon::BlurBorder,
     ];
 }
 
@@ -6080,6 +6082,48 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 11.200, 15.600, 7.600] },
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[8.400, 12.800, 12.000, 16.400] },
             Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 16.400, 15.600, 12.800] },
+        ],
+        Icon::BlurBorder => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.750, 7.000, 10.250, 7.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[12.750, 7.000, 15.250, 7.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[17.000, 7.750, 17.000, 10.250] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[17.000, 12.750, 17.000, 15.250] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.250, 17.000, 13.750, 17.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[11.250, 17.000, 8.750, 17.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.000, 16.250, 7.000, 13.750] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.000, 11.250, 7.000, 8.750] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[6.000, 4.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[6.000, 20.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[4.000, 6.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[20.000, 6.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[10.000, 4.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[10.000, 20.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[4.000, 10.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[20.000, 10.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[14.000, 4.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[14.000, 20.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[4.000, 14.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[20.000, 14.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[18.000, 4.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[18.000, 20.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[4.000, 18.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.800, v: &[20.000, 18.000] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[4.125, 1.500] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[4.125, 22.500] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[1.500, 4.125] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[22.500, 4.125] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[9.375, 1.500] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[9.375, 22.500] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[1.500, 9.375] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[22.500, 9.375] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[14.625, 1.500] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[14.625, 22.500] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[1.500, 14.625] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[22.500, 14.625] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[19.875, 1.500] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[19.875, 22.500] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[1.500, 19.875] },
+            Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[22.500, 19.875] },
         ],
     }
 }

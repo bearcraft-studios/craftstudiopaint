@@ -699,6 +699,10 @@ fn tools_json(e: &mut Editor) -> Value {
         if let (Some(OpSettings::Text(t)), Some(m)) = (e.tools().op(), entry.as_object_mut()) {
             m.insert("font".into(), json!(t.font));
         }
+        // the freeform gradient's output curve (no row holds it)
+        if let (Some(OpSettings::Fill(f)), Some(m)) = (e.tools().op(), entry.as_object_mut()) {
+            m.insert("graph".into(), json!(f.graph.points().iter().map(|p| [p.0, p.1]).collect::<Vec<_>>()));
+        }
         changed.push(entry);
     }
     // the tools' choices back as they were
@@ -816,6 +820,16 @@ fn apply_tools(e: &mut Editor, v: &Value, files: &HashMap<String, Arc<Vec<u8>>>)
         }
         if let Some(font) = entry.get("font").and_then(Value::as_str) {
             panels::set_text_font(e, font);
+        }
+        if let (Some(pts), Some(OpSettings::Fill(f))) =
+            (entry.get("graph").and_then(Value::as_array), e.tools_mut().op_mut())
+        {
+            let pts: Vec<(f32, f32)> = pts
+                .iter()
+                .take(32)
+                .filter_map(|p| Some((p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32)))
+                .collect();
+            f.graph = craftstudiopaint_engine::curve::Curve::new(&pts);
         }
     }
     // the tools' choices
@@ -1394,6 +1408,38 @@ mod tests {
                 assert!((st.ink.opacity_effector.pressure_min - 0.35).abs() < 1e-4);
                 assert_eq!(st.start_end.target(craftstudiopaint_engine::subtool::target::SIZE), Some(0.2));
             }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_freeform_gradients_choices_and_output_curve_are_kept_between_launches() {
+        use craftstudiopaint_engine::optools::{OpSettings, item};
+        let dir = temp("freeform");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        let take = |e: &mut crate::editor::Editor| {
+            e.select_tool_named("Gradient");
+            e.tools_mut().select_group(1);
+            e.tools_mut().select_sub_tool(0);
+        };
+        let curve = [(0.0, 0.0), (0.25, 0.75), (1.0, 1.0)];
+        s.with_ui(|_, e, _| {
+            take(e);
+            crate::panels::set_property(e, item::BLACK, 1.0);
+            if let Some(OpSettings::Fill(f)) = e.tools_mut().op_mut() {
+                f.graph = craftstudiopaint_engine::curve::Curve::new(&curve);
+            }
+        });
+        s.keep_settings();
+        let back = Session::new();
+        back.set_settings_folder(dir.to_string_lossy().into_owned());
+        back.with_ui(|_, e, _| {
+            take(e);
+            let Some(OpSettings::Fill(f)) = e.tools().op() else { panic!("the freeform gradient") };
+            assert_eq!((f.black, f.transparent), (1, 0));
+            assert_eq!(f.graph.points(), &curve[..]);
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -180,12 +180,31 @@ impl Gradient {
     /// The colours at [`RAMP`] places from its start to its end, premultiplied, for
     /// [`Gradient::at_on`].
     pub fn ramp(&self) -> Vec<Px> {
-        (0..RAMP)
+        self.ramp_of(RAMP)
+    }
+
+    /// The colours at `n` places (two at least) from its start to its end, premultiplied.
+    pub fn ramp_of(&self, n: usize) -> Vec<Px> {
+        let n = n.max(2);
+        (0..n)
             .map(|i| {
-                let c = self.colour_at(i as f32 / (RAMP - 1) as f32);
+                let c = self.colour_at(i as f32 / (n - 1) as f32);
                 [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
             })
             .collect()
+    }
+
+    /// How long it runs, pixels: from its start to its end (an ellipse: its longer radius).
+    fn reach(&self) -> f32 {
+        let len = (self.end.0 - self.start.0).hypot(self.end.1 - self.start.1);
+        let len = if self.shape == GradientShape::Ellipse { len * self.thickness.max(1.0) } else { len };
+        if len.is_finite() { len } else { 0.0 }
+    }
+
+    /// How many places the gradient tool works its colours out at (read: its length rounded, five
+    /// at least).
+    pub fn tool_places(&self) -> usize {
+        (self.reach().round() as usize).clamp(5, 1 << 16)
     }
 
     /// [`Gradient::at`] read off `ramp` (from [`Gradient::ramp`]), between its two places.
@@ -1064,6 +1083,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_gradient_tool_works_its_colours_out_at_its_length_in_places() {
+        // read: as many places as the drag is long in pixels, five at least (an ellipse: its longer
+        // radius)
+        let g = |end: (f32, f32), shape: GradientShape, thickness: f32| Gradient {
+            stops: vec![GradientStop::new(0.0, Rgba::BLACK), GradientStop::new(1.0, Rgba::WHITE)],
+            start: (0.0, 0.0),
+            end,
+            shape,
+            edge: GradientEdge::Extend,
+            thickness,
+            mix: 0,
+            correction: GRADIENT_CORRECTION,
+        };
+        assert_eq!(g((300.0, 400.0), GradientShape::Line, 1.0).tool_places(), 500);
+        assert_eq!(g((3.0, 4.0), GradientShape::Circle, 1.0).tool_places(), 5);
+        assert_eq!(g((2.0, 0.0), GradientShape::Line, 1.0).tool_places(), 5);
+        assert_eq!(g((100.4, 0.0), GradientShape::Ellipse, 2.0).tool_places(), 201);
+        let short = g((10.0, 0.0), GradientShape::Line, 1.0);
+        let ramp = short.ramp_of(short.tool_places());
+        assert_eq!(ramp.len(), 10);
+        assert!((ramp[9][0] - 1.0).abs() < 1e-6 && ramp[0][0].abs() < 1e-6);
+    }
 
     #[test]
     fn gradients_mix_by_their_stops_curves_and_mixing_mode() {

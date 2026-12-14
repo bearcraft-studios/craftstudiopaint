@@ -58,6 +58,10 @@ pub mod item {
     pub const CIRCLE_DIRECTION: u32 = 7065;
     pub const CIRCLE_EVEN: u32 = 7066;
     pub const TARGET_COLOUR: u32 = 5300;
+    /// The freeform gradient's Black, Transparent color and output curve.
+    pub const BLACK: u32 = 5600;
+    pub const TRANSPARENT: u32 = 5601;
+    pub const BLEND_GRAPH: u32 = 5602;
 }
 
 /// The shape a selection sub tool draws.
@@ -153,6 +157,9 @@ pub enum FillKind {
     Leftover,
     /// The area joined to the press made the selection (the auto select tool).
     Select,
+    /// The area joined to the press filled with a gradient of its edge's two main colours (the
+    /// freeform gradient, see `freeform`).
+    Freeform,
 }
 
 /// A fill sub tool's settings.
@@ -189,6 +196,11 @@ pub struct FillTool {
     pub anti_aliasing: bool,
     /// How the area joins what is selected (the auto select tool).
     pub mode: SelectMode,
+    /// The freeform gradient's Black and Transparent color (`freeform::LEAVE_OUT`, `INCLUDE`,
+    /// `REPLACE`) and its output curve.
+    pub black: u8,
+    pub transparent: u8,
+    pub graph: Curve,
 }
 
 impl FillTool {
@@ -734,6 +746,8 @@ impl OpSettings {
                 FillKind::Leftover => {
                     vec![TARGET_COLOUR, TOLERANCE, AREA_SCALING, REFER_MULTIPLE, crate::subtool::item::SIZE]
                 }
+                // stored: 5600, 5601, 5602, 5101, 5120, 5001
+                FillKind::Freeform => vec![BLACK, TRANSPARENT, BLEND_GRAPH, CLOSE_GAP, TOLERANCE, REFER_MULTIPLE],
             },
             OpSettings::Gradient(_) => vec![
                 GRADIENT,
@@ -829,6 +843,25 @@ pub struct OpToolDef {
     pub group: &'static str,
     pub selected: usize,
     pub sub_tools: Vec<OpSubToolDef>,
+    /// The tool's groups after its first: each one's name and sub tools (its first chosen).
+    pub more: Vec<(&'static str, Vec<OpSubToolDef>)>,
+}
+
+/// The freeform gradient's sub tools (stored: Black and Transparent color left out, or replaced
+/// with the drawing colour for the third; the output curve straight, or rising fast to the
+/// lighter colour; the area as the fill's: other layers referred to without drafts or paper,
+/// gaps of 1 px closed, tolerance 10, no area scaling, no anti-aliasing).
+pub fn freeform(black: u8, transparent: u8, graph: &[(f32, f32)]) -> OpSettings {
+    let OpSettings::Fill(mut f) = fill(true) else { return fill(true) };
+    f.kind = FillKind::Freeform;
+    f.close_gap = 1.0;
+    f.narrow = false;
+    f.scaling_on = false;
+    f.anti_aliasing = false;
+    f.black = black;
+    f.transparent = transparent;
+    f.graph = Curve::new(graph);
+    OpSettings::Fill(f)
 }
 
 fn select(shape: SelectShape, anti_aliasing: AntiAliasing) -> OpSettings {
@@ -882,6 +915,9 @@ fn fill(refer_multiple: bool) -> OpSettings {
         opacity: 100.0,
         anti_aliasing: true,
         mode: SelectMode::New,
+        black: crate::freeform::LEAVE_OUT,
+        transparent: crate::freeform::LEAVE_OUT,
+        graph: Curve::linear(),
     })
 }
 
@@ -910,6 +946,9 @@ fn closed(kind: FillKind) -> OpSettings {
         opacity: 100.0,
         anti_aliasing: true,
         mode: SelectMode::New,
+        black: crate::freeform::LEAVE_OUT,
+        transparent: crate::freeform::LEAVE_OUT,
+        graph: Curve::linear(),
     })
 }
 
@@ -1010,6 +1049,7 @@ pub fn tools() -> Vec<OpToolDef> {
                 sub("Shrink selection", select(SelectShape::Shrink, AntiAliasing::None)),
                 sub("Magnetic lasso", magnetic_lasso()),
             ],
+            more: Vec::new(),
         },
         OpToolDef {
             name: "Fill",
@@ -1036,6 +1076,7 @@ pub fn tools() -> Vec<OpToolDef> {
                 // measured: tolerance 70, no area scaling, all layers, 50 px
                 sub("Leftover pen", closed(FillKind::Leftover)),
             ],
+            more: Vec::new(),
         },
         OpToolDef {
             name: "Gradient",
@@ -1051,6 +1092,18 @@ pub fn tools() -> Vec<OpToolDef> {
             .into_iter()
             .chain(stock_gradients().into_iter().map(|(name, g)| sub(name, OpSettings::Gradient(g))))
             .collect(),
+            // stored: the freeform gradient's three sub tools, the first chosen
+            more: vec![(
+                "Freeform gradient",
+                vec![
+                    sub("Normal paint", freeform(0, 0, &[(0.0, 0.0), (1.0, 1.0)])),
+                    sub(
+                        "The lightest shadow",
+                        freeform(0, 0, &[(0.0, 0.0), (126.0 / 255.0, 252.0 / 255.0), (1.0, 1.0)]),
+                    ),
+                    sub("The deepest shadow", freeform(2, 2, &[(0.0, 0.0), (37.0 / 255.0, 249.0 / 255.0), (1.0, 1.0)])),
+                ],
+            )],
         },
         OpToolDef {
             name: "Text",
@@ -1062,6 +1115,7 @@ pub fn tools() -> Vec<OpToolDef> {
                 sub("Text", OpSettings::Text(text_defaults())),
                 sub("Circular text", OpSettings::Text(circular_text_defaults())),
             ],
+            more: Vec::new(),
         },
         // measured: three sub tools, the first chosen
         OpToolDef {
@@ -1074,6 +1128,7 @@ pub fn tools() -> Vec<OpToolDef> {
                 sub("Refer to editing layer only", auto_select(false, false)),
                 sub("Selection for referred layers", auto_select(true, true)),
             ],
+            more: Vec::new(),
         },
     ]
 }
@@ -1097,7 +1152,7 @@ pub fn paint_gradient(
 ) -> IRect {
     let (w, h) = (target.width(), target.height());
     let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
-    let ramp = g.ramp();
+    let ramp = g.ramp_of(g.tool_places());
     let area = selection.map_or(IRect::from_size(w, h), Selection::bounds);
     let mut changed = IRect::EMPTY;
     for y in area.y0.max(0)..area.y1.min(h as i32) {

@@ -2457,11 +2457,55 @@ const ADDABLE: &[CommandButton] = &[
     button("selectVectorsWithin", Icon::SelectVectorsWithin, Action::SelectVectors(true)),
     button("toSelectionLayer", Icon::ToSelectionLayer, Action::ToSelectionLayer),
     button("selectionLayerToSelection", Icon::SelectionLayerToSelection, Action::SelectionFromLayer),
+    button("blurBorder", Icon::BlurBorder, Action::BlurBorder),
 ];
 
-/// Every button the bar can hold: its own, then the ones Add puts on it.
+/// The selection launcher's buttons no menu line runs (the launcher's own pictures), and its
+/// settings button (View's line).
+const LAUNCHER_ONLY: &[CommandButton] = &[
+    button("cutPaste", Icon::CutPaste, Action::CutPaste),
+    button("copyPaste", Icon::CopyPaste, Action::CopyPaste),
+    button("toneFromSelection", Icon::Tone, Action::ToneFromSelection),
+    button("launcherSettings", Icon::LauncherSettings, Action::LauncherSettings),
+];
+
+/// The selection launcher as made, left to right by its buttons' keys (measured: the last after a
+/// separator).
+const LAUNCHER_KEYS: [&[&str]; 2] = [
+    &[
+        "deselect",
+        "crop",
+        "invertSelection",
+        "expandSelection",
+        "shrinkSelection",
+        "clear",
+        "clearOutside",
+        "cutPaste",
+        "copyPaste",
+        "scaleRotate",
+        "fill",
+        "toneFromSelection",
+    ],
+    &["launcherSettings"],
+];
+
+/// Every button a bar can hold: the command bar's own, the ones Add puts on it, the launcher's own.
 fn every_button() -> impl Iterator<Item = &'static CommandButton> {
-    TABLET_FIRST.iter().chain(COMMANDS.iter().flat_map(|g| g.iter())).chain(ADDABLE.iter())
+    TABLET_FIRST.iter().chain(COMMANDS.iter().flat_map(|g| g.iter())).chain(ADDABLE.iter()).chain(LAUNCHER_ONLY.iter())
+}
+
+/// The selection launcher's groups: the kept `layout` (each button by its key; unknown keys and
+/// emptied groups left out), or the launcher as made.
+pub(crate) fn launcher_groups(layout: Option<&[Vec<String>]>) -> Vec<Vec<CommandButton>> {
+    let known = |key: &str| every_button().find(|b| b.key == key && b.list.is_none()).copied();
+    match layout {
+        Some(layout) => layout
+            .iter()
+            .map(|g| g.iter().filter_map(|k| known(k)).collect::<Vec<_>>())
+            .filter(|g| !g.is_empty())
+            .collect(),
+        None => LAUNCHER_KEYS.iter().map(|g| g.iter().filter_map(|k| known(k)).collect()).collect(),
+    }
 }
 
 /// The picture of the button `key` (the bar's own or one Add puts on it).
@@ -2625,7 +2669,6 @@ fn ticked(files: &menus::FileInfo, e: &Editor, a: Action) -> bool {
 /// A command bar button drawn in `r`: lit, hovered or greyed by the state, with its hit.
 fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandButton, r: R, th: &Theme) {
     let m = ui.work.metrics();
-    let paintable = e.document().layer(e.layer()).is_some_and(|l| l.paintable());
     let (hit, lit, enabled) = match (b.list, b.action) {
         (Some(m), _) => (Hit::MenuTitle(m), ui.menu.is_some_and(|o| o.menu == m), true),
         (None, a) => {
@@ -2635,8 +2678,8 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 // while they do (measured lit)
                 Action::TouchGestures => t.settings.finger_drawing != ui.work.app,
                 Action::Cmd(Command::FlipHorizontal) => e.flipped(),
-                // measured: lit while its dialog shows
-                Action::BarSettings => matches!(ui.dialog, Some(super::Dialog::BarSettings(_))),
+                // measured: lit while its dialog shows (the launcher's: ours, the same)
+                Action::BarSettings | Action::LauncherSettings => settings_shown(ui, a),
                 // the switches Add puts on the bar lit while on, as the flip button (ours: not
                 // measured for them)
                 Action::Grid => e.grid().shown,
@@ -2666,38 +2709,7 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 ) => ticked(&menus::FileInfo::default(), e, a),
                 _ => false,
             };
-            let enabled = match a {
-                Action::Cmd(Command::Undo) => e.can_undo(),
-                Action::Cmd(Command::Redo) => e.can_redo(),
-                Action::Clear | Action::Fill | Action::Transform(0) => paintable,
-                // the added ones as their menu lines
-                Action::Transform(1..=9) => paintable && !e.transforming(),
-                Action::TransformOk | Action::TransformCancel => e.transforming(),
-                Action::PasteShown => e.can_paste(),
-                Action::Layer(LayerAction::Rasterize) => e.can_rasterize(),
-                Action::ConvertLayer => e.document().layer(e.layer()).is_some_and(|l| !l.is_folder()),
-                Action::Deselect | Action::ExpandSelection | Action::ShrinkSelection | Action::CropToSelection => {
-                    e.selection().is_some()
-                }
-                Action::Layer(LayerAction::Delete) => e.can_delete_layer(),
-                Action::Layer(LayerAction::MergeDown) => e.can_merge_down(),
-                Action::Layer(LayerAction::Duplicate) => e.document().layer(e.layer()).is_some(),
-                Action::Layer(LayerAction::MergeSelected) => e.can_merge_selected(),
-                Action::OutlineSelection | Action::Layer(LayerAction::SelectionIntersect) => e.selection().is_some(),
-                Action::TurnCanvas(_) => !e.transforming(),
-                Action::DivideEqually => e.document().frame_folder_of(e.layer()).is_some(),
-                Action::Layer(LayerAction::MaskOnOff | LayerAction::ShowMaskArea | LayerAction::MaskLink) => {
-                    e.document().layer(e.layer()).is_some_and(|l| l.mask.is_some())
-                }
-                Action::Layer(LayerAction::ShowLayer) => e.document().layer(e.layer()).is_some(),
-                Action::Layer(LayerAction::PaletteInFolder | LayerAction::PaletteOnCanvas) => {
-                    e.document().layer(e.layer()).is_some_and(|l| l.palette.is_some())
-                }
-                // measured: greyed while the document has nothing to save
-                Action::Save => ui.unsaved(e),
-                Action::Nothing => false,
-                _ => true,
-            };
+            let enabled = command_enabled(ui, e, a);
             (Hit::Act(a), lit, enabled)
         }
     };
@@ -2711,6 +2723,53 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
     out.icon(r, b.icon, size, if enabled { th.icon } else { th.icon_disabled });
     if enabled {
         out.hit(r, hit);
+    }
+}
+
+/// Whether Command Bar Settings (`BarSettings`) or Selection Launcher Settings (`LauncherSettings`)
+/// shows.
+fn settings_shown(ui: &Ui, a: Action) -> bool {
+    use super::bar_settings::Bar;
+    let bar = if a == Action::LauncherSettings { Bar::Launcher } else { Bar::Command };
+    matches!(&ui.dialog, Some(super::Dialog::BarSettings(b)) if b.bar == bar)
+}
+
+/// Whether a bar's button running `a` can be pressed (as its menu line).
+fn command_enabled(ui: &Ui, e: &Editor, a: Action) -> bool {
+    let paintable = e.document().layer(e.layer()).is_some_and(|l| l.paintable());
+    match a {
+        Action::Cmd(Command::Undo) => e.can_undo(),
+        Action::Cmd(Command::Redo) => e.can_redo(),
+        Action::Clear | Action::Fill | Action::Transform(0) | Action::ClearOutside | Action::CutPaste => paintable,
+        // the added ones as their menu lines
+        Action::Transform(1..=9) => paintable && !e.transforming(),
+        Action::TransformOk | Action::TransformCancel => e.transforming(),
+        Action::PasteShown => e.can_paste(),
+        Action::Layer(LayerAction::Rasterize) => e.can_rasterize(),
+        Action::ConvertLayer => e.document().layer(e.layer()).is_some_and(|l| !l.is_folder()),
+        Action::Deselect
+        | Action::ExpandSelection
+        | Action::ShrinkSelection
+        | Action::CropToSelection
+        | Action::BlurBorder => e.selection().is_some(),
+        Action::Layer(LayerAction::Delete) => e.can_delete_layer(),
+        Action::Layer(LayerAction::MergeDown) => e.can_merge_down(),
+        Action::Layer(LayerAction::Duplicate) => e.document().layer(e.layer()).is_some(),
+        Action::Layer(LayerAction::MergeSelected) => e.can_merge_selected(),
+        Action::OutlineSelection | Action::Layer(LayerAction::SelectionIntersect) => e.selection().is_some(),
+        Action::TurnCanvas(_) => !e.transforming(),
+        Action::DivideEqually => e.document().frame_folder_of(e.layer()).is_some(),
+        Action::Layer(LayerAction::MaskOnOff | LayerAction::ShowMaskArea | LayerAction::MaskLink) => {
+            e.document().layer(e.layer()).is_some_and(|l| l.mask.is_some())
+        }
+        Action::Layer(LayerAction::ShowLayer) => e.document().layer(e.layer()).is_some(),
+        Action::Layer(LayerAction::PaletteInFolder | LayerAction::PaletteOnCanvas) => {
+            e.document().layer(e.layer()).is_some_and(|l| l.palette.is_some())
+        }
+        // measured: greyed while the document has nothing to save
+        Action::Save => ui.unsaved(e),
+        Action::Nothing => false,
+        _ => true,
     }
 }
 
@@ -2755,19 +2814,39 @@ fn command_bar(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, bar: R, th: &The
 
 /// Where a command dragged from Command Bar Settings' tree lands when let go at (`x`, `y`): over the
 /// bar, outside the dialog (`dialog`), before the button whose middle the pointer is left of (else
-/// after the last one shown); its group, its place in it and the x of the line marking it.
-pub(crate) fn bar_drop_at(ui: &Ui, e: &Editor, dialog: R, x: f32, y: f32) -> Option<(usize, usize, f32)> {
-    let bar = ui.layout_frame().command_bar;
-    if bar.h <= 0.0 || !bar.contains(x, y) || dialog.contains(x, y) {
+/// after the last one shown); its group, its place in it and the x of the line marking it. Aimed at
+/// the selection launcher: over the launcher (drawn over the dialog), the same way.
+pub(crate) fn bar_drop_at(
+    ui: &Ui,
+    e: &Editor,
+    to: super::bar_settings::Bar,
+    dialog: R,
+    x: f32,
+    y: f32,
+) -> Option<(usize, usize, f32)> {
+    let (bar, buttons) = match to {
+        super::bar_settings::Bar::Command => {
+            let bar = ui.layout_frame().command_bar;
+            if bar.h <= 0.0 || dialog.contains(x, y) {
+                return None;
+            }
+            (bar, command_layout(ui, e.prefs().command_bar.as_deref(), bar).buttons)
+        }
+        super::bar_settings::Bar::Launcher => {
+            let bar = launcher_rect(ui, e, ui.canvas_rect())?;
+            let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
+            (bar, launcher_layout(&groups, bar).0)
+        }
+    };
+    if !bar.contains(x, y) {
         return None;
     }
-    let l = command_layout(ui, e.prefs().command_bar.as_deref(), bar);
-    if let Some(&(g, i, r)) = l.buttons.iter().find(|(_, _, r)| x < r.x + r.w / 2.0) {
+    if let Some(&(g, i, r)) = buttons.iter().find(|(_, _, r)| x < r.x + r.w / 2.0) {
         return Some((g, i, r.x));
     }
-    match l.buttons.last() {
+    match buttons.last() {
         Some(&(g, i, r)) => Some((g, i + 1, r.right())),
-        None => Some((0, 0, bar.x)),
+        None => Some((0, 0, bar.x + LAUNCHER_IN)),
     }
 }
 
@@ -2781,10 +2860,14 @@ const BAR_DROP_LINE: u32 = 0xDC5A5F;
 /// it will land (ours).
 fn bar_picks(out: &mut Out, ui: &Ui, e: &Editor, d: &super::bar_settings::BarSettings, dialog: R, th: &Theme) {
     let chosen = d.button;
+    if d.bar == super::bar_settings::Bar::Launcher {
+        launcher_picks(out, ui, e, d, dialog, th);
+        return;
+    }
     let bar = ui.layout_frame().command_bar;
     if let Some(drag) = &d.drag {
         let (x, y) = drag.at;
-        if let Some((_, _, lx)) = bar_drop_at(ui, e, dialog, x, y) {
+        if let Some((_, _, lx)) = bar_drop_at(ui, e, d.bar, dialog, x, y) {
             out.rect(R::new(lx - 1.0, bar.y + 2.0, 2.0, bar.h - 4.0), BAR_DROP_LINE);
         }
         let w = text_width(&drag.label, layout::TEXT) + 12.0;
@@ -2807,6 +2890,44 @@ fn bar_picks(out: &mut Out, ui: &Ui, e: &Editor, d: &super::bar_settings::BarSet
         if bottom > r.y {
             out.hit(R::new(r.x, r.y, r.w, bottom - r.y), Hit::BarButton(g, i));
         }
+    }
+}
+
+/// While Selection Launcher Settings shows, the launcher stands over the dialog (ours: with no
+/// selection, at the canvas window's top middle) and its buttons choose themselves for Delete and
+/// Add Separator, the one chosen framed; a line dragged from the tree marks where it will land.
+fn launcher_picks(out: &mut Out, ui: &Ui, e: &Editor, d: &super::bar_settings::BarSettings, dialog: R, th: &Theme) {
+    let Some(r) = launcher_rect(ui, e, ui.canvas_rect()) else { return };
+    out.rect(r, th.launcher_rim);
+    out.rect(r.inset(1.0 / 1.5), th.launcher);
+    out.hit(r, Hit::Block);
+    let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
+    let (buttons, lines) = launcher_layout(&groups, r);
+    for x in lines {
+        out.vline(x, r.y + 4.0, r.bottom() - 4.0, th.hover);
+    }
+    let line = if ui.work.app { 2.0 * layout::DEVICE_LINE } else { 2.0 / 1.5 };
+    for (g, i, b) in buttons {
+        let Some(button) = groups.get(g).and_then(|g| g.get(i)) else { continue };
+        if b.right() > r.right() + 0.5 {
+            break;
+        }
+        out.icon(b, button.icon, 18.0, th.icon);
+        let (Ok(g), Ok(i)) = (u8::try_from(g), u8::try_from(i)) else { continue };
+        if d.button == Some((g, i)) {
+            out.outline(b.inset(line / 2.0), th.chosen, line, 0.0);
+        }
+        out.hit(b, Hit::BarButton(g, i));
+    }
+    if let Some(drag) = &d.drag {
+        let (x, y) = drag.at;
+        if let Some((_, _, lx)) = bar_drop_at(ui, e, d.bar, dialog, x, y) {
+            out.rect(R::new(lx - 1.0, r.y + 2.0, 2.0, r.h - 4.0), BAR_DROP_LINE);
+        }
+        let w = text_width(&drag.label, layout::TEXT) + 12.0;
+        let ghost = R::new(x - w / 2.0, y - 12.0, w, 24.0);
+        out.rect_a(ghost, 0xC000_0000 | th.chosen, 2.0);
+        out.text(ghost, drag.label.clone(), layout::TEXT, th.text, Align::Centre);
     }
 }
 
@@ -3049,28 +3170,70 @@ pub const ANTS_STEP: f64 = 0.2;
 /// The most border segments drawn dashed (more: drawn plain).
 const MAX_DASHED: usize = 20_000;
 
-/// The selection launcher's buttons, left to right (measured), and what each does (none: not
-/// built yet, shown greyed); the last stands after a separator.
-const LAUNCHER: [(Icon, Option<Action>); 13] = [
-    (Icon::Deselect, Some(Action::Deselect)),
-    (Icon::Crop, Some(Action::CropToSelection)),
-    (Icon::Invert, Some(Action::InvertSelection)),
-    (Icon::Expand, Some(Action::ExpandSelection)),
-    (Icon::Shrink, Some(Action::ShrinkSelection)),
-    (Icon::Clear, Some(Action::Clear)),
-    (Icon::DeleteOutside, Some(Action::ClearOutside)),
-    (Icon::CutPaste, Some(Action::CutPaste)),
-    (Icon::CopyPaste, Some(Action::CopyPaste)),
-    (Icon::ScaleRotate, Some(Action::Transform(0))),
-    (Icon::ToolFill, Some(Action::Fill)),
-    (Icon::Tone, Some(Action::ToneFromSelection)),
-    (Icon::LauncherSettings, None),
-];
-
-/// The launcher's size and button pitch (measured: 560 × 41 px, 42 px a button, at 150 %).
+/// The launcher's size and button pitch (measured: 560 × 41 px, 42 px a button, at 150 %, as made:
+/// thirteen buttons, the last after a separator).
 pub const LAUNCHER_W: f32 = 560.0 / 1.5;
 pub const LAUNCHER_H: f32 = 41.0 / 1.5;
-const LAUNCHER_PITCH: f32 = 28.0;
+pub const LAUNCHER_PITCH: f32 = 28.0;
+/// The room before its first button and a separator's room, units (ours, within the measured
+/// width).
+const LAUNCHER_IN: f32 = 2.0;
+const LAUNCHER_SEP: f32 = 6.0;
+
+/// The launcher's width holding `n` buttons in `groups` groups: the measured width as made (13
+/// in 2), a button's pitch and a separator's room more or less for each one more or less (ours);
+/// an empty launcher one pitch wide.
+pub fn launcher_width(n: usize, groups: usize) -> f32 {
+    let (n, groups) = (n.max(1) as f32, groups.max(1) as f32);
+    LAUNCHER_W + LAUNCHER_PITCH * (n - 13.0) + LAUNCHER_SEP * (groups - 2.0)
+}
+
+/// The launcher in `r` laid out: each button's group, place in it and rectangle, and the x of
+/// each separator's line (between groups).
+pub(crate) fn launcher_layout(groups: &[Vec<CommandButton>], r: R) -> (Vec<(usize, usize, R)>, Vec<f32>) {
+    let (mut buttons, mut lines) = (Vec::new(), Vec::new());
+    let mut x = r.x + LAUNCHER_IN;
+    for (g, group) in groups.iter().enumerate() {
+        if g > 0 {
+            lines.push(x + LAUNCHER_SEP / 2.0);
+            x += LAUNCHER_SEP;
+        }
+        for i in 0..group.len() {
+            buttons.push((g, i, R::new(x, r.y, LAUNCHER_PITCH, r.h)));
+            x += LAUNCHER_PITCH;
+        }
+    }
+    (buttons, lines)
+}
+
+/// Where the selection launcher stands, units: centred under the selection, kept in the canvas
+/// window (see `LAUNCHER_GAP`); with no selection, while Selection Launcher Settings shows, at
+/// the canvas window's top middle (ours).
+pub(crate) fn launcher_rect(ui: &Ui, e: &Editor, canvas: R) -> Option<R> {
+    let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
+    let w = launcher_width(groups.iter().map(Vec::len).sum(), groups.len()).min(canvas.w);
+    let full = launcher_width(groups.iter().map(Vec::len).sum(), groups.len());
+    let (mid, bottom) = match e.selection() {
+        Some(sel) => {
+            let d = ui.density.max(1e-3);
+            let m = e.to_screen();
+            let b = sel.bounds;
+            let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)].map(|(x, y)| {
+                let s = m.apply(Vec2::new(x as f32, y as f32));
+                (s.x / d, s.y / d)
+            });
+            let (x0, x1) =
+                corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, c), p| (a.min(p.0), c.max(p.0)));
+            ((x0 + x1) / 2.0, corners.iter().fold(f32::NEG_INFINITY, |a, p| a.max(p.1)))
+        }
+        None => (canvas.x + canvas.w / 2.0 + LAUNCHER_LEFT - LAUNCHER_W / 2.0, canvas.y),
+    };
+    // measured as made: 2 px left of centred, whatever its width (ours)
+    let left = mid - LAUNCHER_LEFT + (LAUNCHER_W - full) / 2.0 + (full - w) / 2.0;
+    let x = left.clamp(canvas.x, (canvas.right() - w).max(canvas.x));
+    let y = (bottom + LAUNCHER_GAP).clamp(canvas.y, (canvas.bottom() - LAUNCHER_H - 12.0).max(canvas.y));
+    (x.is_finite() && y.is_finite()).then(|| R::new(x, y, w, LAUNCHER_H))
+}
 /// The text being typed: its box's colour and its room round the text (canvas pixels), and the
 /// gap from the box to the bar under it (measured: 59 px at 150 %).
 const TEXT_BOX: u32 = 0x0097FF;
@@ -3843,24 +4006,16 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         }
         return;
     }
-    // the launcher, centred under the selection, kept in the canvas window
-    if let Some(sel) = e.selection()
+    // the launcher, centred under the selection, kept in the canvas window (over the dialog while
+    // its settings show: `bar_picks`)
+    if e.selection().is_some()
         && ui.selection_launcher
         && job.is_none()
         && e.editing_text().is_none()
+        && !settings_shown(ui, Action::LauncherSettings)
+        && let Some(r) = launcher_rect(ui, e, canvas)
     {
-        let b = sel.bounds;
-        let corners =
-            [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)].map(|(x, y)| at(Vec2::new(x as f32, y as f32)));
-        let (x0, x1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, c), p| (a.min(p.0), c.max(p.0)));
-        let bottom = corners.iter().fold(f32::NEG_INFINITY, |a, p| a.max(p.1));
-        let w = LAUNCHER_W.min(canvas.w);
-        let left = (x0 + x1) / 2.0 - LAUNCHER_LEFT + (LAUNCHER_W - w) / 2.0;
-        let x = left.clamp(canvas.x, (canvas.right() - w).max(canvas.x));
-        let y = (bottom + LAUNCHER_GAP).clamp(canvas.y, (canvas.bottom() - LAUNCHER_H - 12.0).max(canvas.y));
-        if x.is_finite() && y.is_finite() {
-            launcher(out, ui, e, R::new(x, y, w, LAUNCHER_H), th);
-        }
+        launcher(out, ui, e, r, th);
     }
     // the text being typed: its box (5 canvas pixels round the text, measured) takes the typing,
     // a small bar centred under it keeps or drops it
@@ -4058,33 +4213,34 @@ fn dashes(out: &mut Out, a: (f32, f32), b: (f32, f32), density: f32, phase: f32,
     }
 }
 
-/// The selection launcher in `r`.
+/// The selection launcher in `r`: its buttons as kept (Selection Launcher Settings), a line between
+/// groups.
 fn launcher(out: &mut Out, ui: &Ui, e: &Editor, r: R, th: &Theme) {
     out.rect(r, th.launcher_rim);
     out.rect(r.inset(1.0 / 1.5), th.launcher);
     out.hit(r, Hit::Block);
-    let paintable = e.document().layer(e.layer()).is_some_and(|l| l.paintable());
-    let mut x = r.x + 2.0;
-    for (i, (icon, action)) in LAUNCHER.iter().enumerate() {
-        if i + 1 == LAUNCHER.len() {
-            out.vline(x + 3.0, r.y + 4.0, r.bottom() - 4.0, th.hover);
-            x += 6.0;
+    let groups = launcher_groups(e.prefs().selection_launcher.as_deref());
+    let (buttons, lines) = launcher_layout(&groups, r);
+    for x in lines {
+        out.vline(x, r.y + 4.0, r.bottom() - 4.0, th.hover);
+    }
+    for (g, i, b) in buttons {
+        let Some(button) = groups.get(g).and_then(|g| g.get(i)) else { continue };
+        if b.right() > r.right() + 0.5 {
+            break;
         }
-        let b = R::new(x, r.y, LAUNCHER_PITCH, r.h);
-        x += LAUNCHER_PITCH;
-        let enabled = match action {
-            Some(Action::Clear | Action::ClearOutside | Action::CutPaste | Action::Fill) => paintable,
-            Some(_) => true,
-            None => false,
-        };
-        let hit = action.map(Hit::Act);
-        if enabled && hit.is_some() && ui.hover == hit {
+        // greyed (nothing to work on): dimmer than the rest, still seen on the bar; the settings
+        // button lit while its dialog shows (ours, as the command bar's)
+        let enabled = command_enabled(ui, e, button.action);
+        let hit = Hit::Act(button.action);
+        if settings_shown(ui, button.action) && button.action == Action::LauncherSettings {
+            out.rect(b.inset(1.0), th.chosen);
+        } else if enabled && ui.hover == Some(hit) {
             out.rect(b.inset(1.0), th.hover);
         }
-        // greyed (not built, or nothing to work on): dimmer than the rest, still seen on the bar
-        out.icon(b, *icon, 18.0, if enabled { th.icon } else { th.text_disabled });
-        if enabled && let Some(h) = hit {
-            out.hit(b, h);
+        out.icon(b, button.icon, 18.0, if enabled { th.icon } else { th.text_disabled });
+        if enabled {
+            out.hit(b, hit);
         }
     }
     // the grip under it

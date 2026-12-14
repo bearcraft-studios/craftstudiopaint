@@ -153,6 +153,8 @@ pub enum Pending {
 
 /// The widths a selection may grow or shrink by, pixels.
 pub const MAX_SELECTION_CHANGE: f32 = 1000.0;
+/// Blur border's widest width, pixels (read: wider works as 500).
+pub const MAX_BLUR: f32 = 500.0;
 
 /// The Preferences' settings other than the interface's, as the dialog changes them: the
 /// preferences, the scale list's chosen row (counted from its top, the largest scale) and the scale
@@ -243,6 +245,10 @@ pub enum Dialog {
     Selection(SelectionChange),
     /// Edit › Outline Selection.
     Outline(crate::editor::Outline),
+    /// The freeform gradient's Output Settings (`ui::output_curve`).
+    OutputCurve(super::output_curve::OutputCurve),
+    /// Select › Blur border: its width, pixels (fractional).
+    BlurBorder(f32),
     /// A colour correction or filter (drawn and run by `adjust`).
     Adjust(Box<AdjustDialog>),
     About,
@@ -1163,6 +1169,7 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
             (Dialog::Outline(o), FieldId::DialogAmount) => format!("{}", o.width),
+            (Dialog::BlurBorder(w), FieldId::DialogAmount) => format!("{w}"),
             (Dialog::ColourGamut(g), FieldId::DialogAmount) => format!("{:.2}", g.margin),
             (Dialog::DisplayResolution(d), FieldId::DialogDpi) => format!("{:.1}", d.dpi),
             (Dialog::LinesTones(d), FieldId::LineTone(i)) => d.field(i),
@@ -1465,6 +1472,13 @@ impl Dialog {
         if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
             if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
                 c.width = v.clamp(1.0, MAX_SELECTION_CHANGE);
+            }
+            return;
+        }
+        if let (Dialog::BlurBorder(w), FieldId::DialogAmount) = (&mut *self, id) {
+            // read: kept fractional, any width over 0, at most 500 working
+            if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
+                *w = v.clamp(0.0, MAX_BLUR);
             }
             return;
         }
@@ -1854,6 +1868,8 @@ impl Dialog {
             Dialog::Selection(c) if c.shrink => "Shrink selected area",
             Dialog::Selection(_) => "Expand selected area",
             Dialog::Outline(_) => "Outline Selection",
+            Dialog::OutputCurve(_) => "Output Settings",
+            Dialog::BlurBorder(_) => "Blur border",
             Dialog::Adjust(a) => a.title(),
             Dialog::About => "About",
             Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
@@ -1879,7 +1895,7 @@ impl Dialog {
             Dialog::ColourPick(_) => "Color settings",
             Dialog::ColourGamut(_) => "Select Color Gamut",
             Dialog::LinesTones(_) => "Convert to lines and tones",
-            Dialog::BarSettings(_) => "Command Bar Settings",
+            Dialog::BarSettings(b) => b.bar.title(),
             Dialog::GroupName(_) => "Rename tool group",
             Dialog::RegisterMaterial(_) => "Material property",
             Dialog::AddTool(_) => "Add tool",
@@ -1960,6 +1976,9 @@ impl Dialog {
             Dialog::Selection(_) => (364.0, 136.0),
             // GUESS (not measured): the Expand dialog's width, a row more for each setting
             Dialog::Outline(_) => (420.0, 256.0),
+            Dialog::OutputCurve(_) => super::output_curve::SIZE,
+            // GUESS (not measured): the Expand dialog's width, its width row alone
+            Dialog::BlurBorder(_) => (364.0, 96.0),
             Dialog::Adjust(a) => a.kind.size(),
             Dialog::About | Dialog::Message(_) => (380.0, 150.0),
             // measured: 711 × 324, 474 × 174 (delete), 566 × 174 (reset) px at 150 %
@@ -2212,6 +2231,32 @@ impl Dialog {
         };
         let label = |out: &mut Out, r: R, text: &str| out.text(r, text, TEXT, th.text, Align::Right);
         match self {
+            Dialog::BlurBorder(w) => {
+                let (buttons, form) = body.split_right(96.0);
+                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 8.0, buttons.y + 32.0, 80.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                label(out, R::new(form.x, form.y, 116.0, 24.0), "Blur width:");
+                value_box(out, R::new(form.x + 124.0, form.y, 64.0, 24.0), format!("{w}"), FieldId::DialogAmount);
+                out.text(R::new(form.x + 210.0, form.y, 30.0, 24.0), "px", TEXT, th.text, Align::Left);
+            }
+            Dialog::OutputCurve(c) => {
+                let (buttons, form) = body.split_right(96.0);
+                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
+                button(
+                    out,
+                    R::new(buttons.x + 8.0, buttons.y + 32.0, 80.0, 26.0),
+                    "Cancel",
+                    Action::DialogCancel,
+                    false,
+                );
+                super::output_curve::draw(out, form, c, th);
+            }
             Dialog::Selection(c) => {
                 let (buttons, form) = body.split_right(96.0);
                 button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);

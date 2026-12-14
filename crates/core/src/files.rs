@@ -157,9 +157,14 @@ fn correction_json(c: &Correction) -> Value {
         }
         // made only by Edit › Tonal Correction, never a layer's
         Correction::ColorMatch(_) => json!({ "kind": "color_match" }),
+        // a stop's ticked mixing rate curve's points after its colour, as gradient layers' stops
         Correction::GradientMap(m) => json!({
             "kind": "gradient_map",
-            "stops": m.stops.iter().map(|(at, c)| json!([at, c[0], c[1], c[2]])).collect::<Vec<_>>(),
+            "stops": m.stops.iter().enumerate().map(|(i, (at, c))| match m.curve(i) {
+                Some(curve) => json!([at, c[0], c[1], c[2],
+                    curve.points().iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>()]),
+                None => json!([at, c[0], c[1], c[2]]),
+            }).collect::<Vec<_>>(),
             "mix": m.mix,
             "correction": m.correction,
         }),
@@ -232,17 +237,32 @@ fn correction_from(v: &Value) -> Option<Correction> {
             keep_alpha: v.get("keep").and_then(Value::as_bool).unwrap_or(false),
         },
         "gradient_map" => {
-            let stops: Vec<(f32, [u8; 3])> = v
+            let read: Vec<_> = v
                 .get("stops")?
                 .as_array()?
                 .iter()
                 .take(64)
-                .filter_map(|s| match nums(s)[..] {
-                    [at, r, g, b] => Some((at, [r, g, b].map(|c| c.round().clamp(0.0, 255.0) as u8))),
+                .filter_map(|s| match nums(s).get(..4) {
+                    Some(&[at, r, g, b]) => Some((
+                        (at, [r, g, b].map(|c| c.round().clamp(0.0, 255.0) as u8)),
+                        s.get(4).and_then(Value::as_array).map(|pts| {
+                            let pts: Vec<(f32, f32)> = pts
+                                .iter()
+                                .take(32)
+                                .filter_map(|p| {
+                                    let p = p.as_array()?;
+                                    Some((p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32))
+                                })
+                                .collect();
+                            craftstudiopaint_engine::curve::Curve::new(&pts)
+                        }),
+                    )),
                     _ => None,
                 })
                 .collect();
-            let mut m = craftstudiopaint_engine::gradmap::GradientMap::new(stops);
+            let (stops, curves): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+            let mut m = craftstudiopaint_engine::gradmap::GradientMap::new(Vec::new());
+            (m.stops, m.curves) = (stops, curves);
             m.mix = n("mix", 0.0, 3.0) as u8;
             m.correction = v.get("correction").and_then(Value::as_u64).map_or(m.correction, |c| c.min(4) as u8);
             m.tidy();
@@ -2777,6 +2797,20 @@ mod tests {
         let (doc, _) = read_project(&bytes).expect("read");
         let l = doc.layer(id).expect("the layer");
         assert_eq!((l.palette, l.palette_in_folder, l.palette_on_canvas), (Some(0x96FF96), false, true));
+    }
+
+    #[test]
+    fn a_gradient_maps_own_mixing_rate_curves_are_kept() {
+        use craftstudiopaint_engine::curve::Curve;
+        use craftstudiopaint_engine::gradmap::GradientMap;
+        let mut m = GradientMap::new(vec![(0.0, [0, 0, 0]), (0.5, [255, 0, 0]), (1.0, [255; 3])]);
+        m.curves[1] = Some(Curve::new(&[(0.0, 0.0), (0.3, 0.9), (1.0, 1.0)]));
+        let back = correction_from(&correction_json(&Correction::GradientMap(m.clone())));
+        assert_eq!(back, Some(Correction::GradientMap(m)));
+        // an older file's stops (no curves): every stop on the standard S
+        let old = json!({ "kind": "gradient_map", "stops": [[0.0, 0, 0, 0], [1.0, 255, 255, 255]], "mix": 0 });
+        let Some(Correction::GradientMap(m)) = correction_from(&old) else { panic!("not a gradient map") };
+        assert_eq!(m.curves, [None, None]);
     }
 
     #[test]

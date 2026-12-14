@@ -1095,6 +1095,17 @@ def invert():
     return dashed_rect(4, 4, 20, 20) + [poly([(20, 4), (20, 20), (4, 20)])]
 
 
+def blur_border():
+    """A dashed square fading out: a row of dots round it, smaller further out."""
+    out = dashed_rect(7, 7, 17, 17, 2)
+    for d, r in ((3.0, 0.8), (5.5, 0.5)):
+        lo, hi = 7 - d, 17 + d
+        for k in range(4):
+            t = lo + (hi - lo) * (k + 0.5) / 4
+            out += [dot((t, lo), r), dot((t, hi), r), dot((lo, t), r), dot((hi, t), r)]
+    return out
+
+
 def expand():
     return dashed_rect(8, 8, 16, 16, 2) + [cap((6.5, 6.5), (4.5, 4.5)), arrowhead((3, 3), (-1, -1), 2.8), cap((17.5, 17.5), (19.5, 19.5)), arrowhead((21, 21), (1, 1), 2.8)]
 
@@ -2692,6 +2703,8 @@ ICONS = [
     ('SelectionLayerToSelection', thin(selection_layer(False))),
     # Puppet warp's Order: a pin's area to the front / to the back
     ('ChevronsUp', lambda: chevrons_v(-1)), ('ChevronsDown', lambda: chevrons_v(1)),
+    # Select > Blur border
+    ('BlurBorder', thin(blur_border)),
 ]
 
 

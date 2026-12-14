@@ -315,6 +315,79 @@ impl Selection {
         Selection { width: self.width, height: self.height, cover: Arc::new(cover) }
     }
 
+    /// Blur border: the selection's edge softened by a Gaussian `width` pixels across (read: the
+    /// weight at `width` 1/255 of the middle's, `width` at most 500; under 1 nothing changes),
+    /// across the rows then down the columns, whole levels between, each pixel the floored mean of
+    /// its window weighted in 65535ths; the window stops at the selection's bounds grown by the
+    /// reach and at the canvas's edge, its weights shared out over what is left.
+    pub fn blurred(&self, width: f32) -> Selection {
+        let w = if width.is_finite() { f64::from(width).min(500.0) } else { 0.0 };
+        if w < 1.0 {
+            return self.clone();
+        }
+        let ln = 255f64.ln();
+        let sigma = w / (2.0 * ln).sqrt();
+        let reach = (2.0 * sigma * sigma * ln).sqrt().floor() as usize;
+        if reach == 0 {
+            return self.clone();
+        }
+        let weights: Vec<u64> = (0..=reach)
+            .map(|k| {
+                if k == 0 {
+                    65535
+                } else {
+                    (65535.0 * (-((k * k) as f64) / (2.0 * sigma * sigma)).exp()).floor() as u64
+                }
+            })
+            .collect();
+        let b = self.bounds();
+        if b.is_empty() {
+            return self.clone();
+        }
+        let (cw, ch) = (self.width as usize, self.height as usize);
+        let r = reach as i64;
+        let x0 = (i64::from(b.x0) - r).max(0) as usize;
+        let y0 = (i64::from(b.y0) - r).max(0) as usize;
+        let x1 = (i64::from(b.x1) + r).min(cw as i64) as usize;
+        let y1 = (i64::from(b.y1) + r).min(ch as i64) as usize;
+        // one line of the work area: each place the floored weighted mean of its cut window
+        let pass = |line: &[u8]| -> Vec<u8> {
+            let n = line.len();
+            (0..n)
+                .map(|i| {
+                    let lo = i.saturating_sub(reach);
+                    let hi = (i + reach).min(n.saturating_sub(1));
+                    let (mut sum, mut total) = (0u64, 0u64);
+                    for (j, v) in line.iter().enumerate().take(hi + 1).skip(lo) {
+                        let wgt = weights.get(i.abs_diff(j)).copied().unwrap_or(0);
+                        sum += wgt * u64::from(*v);
+                        total += wgt;
+                    }
+                    sum.checked_div(total).map_or(0, |v| v.min(255) as u8)
+                })
+                .collect()
+        };
+        let mut cover = self.cover.as_ref().clone();
+        let at = |x: usize, y: usize| y * cw + x;
+        for y in y0..y1 {
+            let line: Vec<u8> = (x0..x1).map(|x| cover.get(at(x, y)).copied().unwrap_or(0)).collect();
+            for (x, v) in (x0..x1).zip(pass(&line)) {
+                if let Some(c) = cover.get_mut(at(x, y)) {
+                    *c = v;
+                }
+            }
+        }
+        for x in x0..x1 {
+            let line: Vec<u8> = (y0..y1).map(|y| cover.get(at(x, y)).copied().unwrap_or(0)).collect();
+            for (y, v) in (y0..y1).zip(pass(&line)) {
+                if let Some(c) = cover.get_mut(at(x, y)) {
+                    *c = v;
+                }
+            }
+        }
+        Selection { width: self.width, height: self.height, cover: Arc::new(cover) }
+    }
+
     /// A line `width` pixels wide along the selection's edge, as a cover byte per pixel: placed by
     /// `place`, its corners square or `round`, its far side soft when `smooth`; the canvas's edge
     /// counts as an edge of the selection when `at_edge` (else a selection reaching it gets no
@@ -769,6 +842,30 @@ fn transform_1d(f: &[f32], out: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blur_border_is_the_read_gaussian_cut_at_the_canvas() {
+        // a square 100 px across in a 200 px canvas, blurred 10 px: a ramp across its edge
+        let cover: Vec<u8> = (0..200)
+            .flat_map(|y| (0..200).map(move |x| if (50..150).contains(&x) && (50..150).contains(&y) { 255 } else { 0 }))
+            .collect();
+        let sel = Selection::from_cover(200, 200, cover).unwrap();
+        let b = sel.blurred(10.0);
+        let row: Vec<u8> = (30..70).map(|x| b.at(x, 100)).collect();
+        assert!(row.windows(2).all(|w| w[0] <= w[1]), "{row:?}");
+        assert_eq!((b.at(39, 100), b.at(100, 100), b.at(61, 100)), (0, 255, 255));
+        // the two pixels either side of the edge share the whole (floored)
+        let pair = u32::from(b.at(49, 100)) + u32::from(b.at(50, 100));
+        assert!((254..=255).contains(&pair), "{pair}");
+        assert!(b.at(50, 100) > 128 && b.at(49, 100) < 128);
+        // soft: neither side whole
+        assert!(b.at(50, 100) < 255 && b.at(49, 100) > 0, "{} {}", b.at(49, 100), b.at(50, 100));
+        assert!(b.at(44, 100) > 0 && b.at(55, 100) < 255);
+        // under a pixel nothing changes; the canvas's edge counts as selected beyond
+        assert_eq!(sel.blurred(0.9), sel);
+        let all = Selection::all(64, 64);
+        assert_eq!(all.blurred(10.0), all);
+    }
 
     #[test]
     fn the_pen_paints_round_dabs_along_its_path() {
