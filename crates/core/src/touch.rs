@@ -487,7 +487,7 @@ impl Touches {
             // Redraw vector line width: a stroke along a line lays its width by the pen's pressure
             match ev.phase {
                 Phase::Down if self.operating.is_none() => {
-                    self.operating = e.width_redraw_press(at).then_some(ev.id);
+                    self.operating = e.width_redraw_press(at, ev.pressure).then_some(ev.id);
                 }
                 Phase::Move if self.operating == Some(ev.id) => e.width_redraw_to(at, ev.pressure),
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
@@ -507,10 +507,7 @@ impl Touches {
                 }
                 Phase::Move if self.operating == Some(ev.id) => e.pinch_to(at, ev.pressure),
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
-                    if ev.phase == Phase::Up {
-                        e.pinch_to(at, ev.pressure);
-                    }
-                    e.pinch_release();
+                    e.pinch_release((ev.phase == Phase::Up).then_some((at, ev.pressure)));
                     self.operating = None;
                 }
                 _ => {}

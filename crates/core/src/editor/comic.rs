@@ -110,10 +110,23 @@ pub struct BalloonTool {
     pub corners: u32,
     /// Roundness of corner, percent (none: square corners).
     pub round: Option<f32>,
-    /// The line's width, pixels.
+    /// The line's width, pixels (millimetres when `mm`).
     pub size: f32,
+    /// The size is in millimetres, made pixels by the canvas's resolution when a balloon is drawn
+    /// (the rough rounded balloon's, stored so).
+    pub mm: bool,
     pub anti_aliasing: u8,
     pub rough: bool,
+}
+
+/// Millimetres an inch.
+const MM_PER_INCH: f32 = 25.4;
+
+impl BalloonTool {
+    /// The line's width in pixels on a canvas of `dpi` dots an inch.
+    pub fn line_px(&self, dpi: u32) -> f32 {
+        if self.mm { self.size * dpi.max(1) as f32 / MM_PER_INCH } else { self.size }
+    }
 }
 
 /// A tail sub tool's settings.
@@ -167,7 +180,9 @@ fn balloon_tool(figure: u8, round: Option<f32>, rough: bool) -> BalloonTool {
         figure,
         corners: 6,
         round,
-        size: 5.0,
+        // the rough rounded balloon's line is stored as 0.5 mm, the others' as 5 px
+        size: if rough { 0.5 } else { 5.0 },
+        mm: rough,
         anti_aliasing: 2,
         rough,
     }
@@ -790,7 +805,7 @@ impl Editor {
         let Some(t) = self.comic.balloons.get(usize::from(s)).cloned() else { return false };
         let mut b = Balloon::new(
             shape,
-            t.size,
+            t.line_px(self.document.dpi),
             self.colour_from(t.line_colour, t.own_line),
             self.colour_from(t.fill_colour, t.own_fill),
         );
@@ -1011,6 +1026,30 @@ mod tests {
         assert_eq!(e.layer(), id);
         assert_eq!(e.document().layer(id).unwrap().balloons.len(), 2);
         assert_eq!(e.history_names().0.last().map(String::as_str), Some("Comic/Balloon/Ellipse balloon"));
+    }
+
+    #[test]
+    fn the_rough_rounded_balloons_line_is_half_a_millimetre_at_the_canvass_resolution() {
+        let s = ComicSettings::default();
+        let rough = &s.balloons[1];
+        assert!(rough.rough && rough.mm && rough.size == 0.5);
+        assert!((rough.line_px(350) - 6.8898).abs() < 1e-3, "{}", rough.line_px(350));
+        assert!((rough.line_px(72) - 1.4173).abs() < 1e-3 && s.balloons[0].line_px(350) == 5.0);
+        // its size row in millimetres, the others' as they were
+        let mut e = Editor::new(Document::new(400, 300, 350));
+        e.set_viewport(Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        e.actual_size();
+        let unit = |e: &Editor, sub: u8| {
+            crate::panels::balloon_rows(e, sub).into_iter().find(|r| r.label == "Brush Size").map(|r| r.control)
+        };
+        assert!(
+            matches!(unit(&e, 1), Some(crate::panels::Control::Slider { unit, value, .. }) if unit == "mm" && value == 0.5)
+        );
+        assert!(matches!(unit(&e, 0), Some(crate::panels::Control::Slider { unit, .. }) if unit.is_empty()));
+        // drawn on a 350 dpi canvas: a 6.89 px line
+        drag(&mut e, ComicTool::Balloon(1), Vec2::new(40.0, 40.0), Vec2::new(200.0, 120.0));
+        let l = e.document().layer(e.layer()).unwrap();
+        assert!((l.balloons[0].line - 6.8898).abs() < 1e-3, "{}", l.balloons[0].line);
     }
 
     #[test]

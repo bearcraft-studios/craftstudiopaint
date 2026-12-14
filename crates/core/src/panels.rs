@@ -1977,7 +1977,8 @@ pub fn balloon_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
         ),
         _ => {}
     }
-    rows.push(PropertyRow::new(id(SIZE), "Brush Size", log_slider(0.1, 1000.0, 0.1, b.size, "")));
+    let unit = if b.mm { "mm" } else { "" };
+    rows.push(PropertyRow::new(id(SIZE), "Brush Size", log_slider(0.1, 1000.0, 0.1, b.size, unit)));
     rows.push(PropertyRow::new(
         id(ANTI_ALIASING),
         "Anti-aliasing",
