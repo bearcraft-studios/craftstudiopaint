@@ -70,8 +70,8 @@ fn the_tool_tree_shows_tools_groups_and_sub_tools_and_select_tool_takes_a_sub_to
     assert_eq!((tree[2].depth, tree[2].opens), (2, false));
     assert!(tree.iter().all(|t| t.depth > 0 || t.opens), "every tool opens");
     let tools: Vec<&str> = tree.iter().filter(|t| t.depth == 0).map(|t| t.name.as_str()).collect();
-    assert_eq!(tools.len(), 19, "{tools:?}");
-    assert!(tools.contains(&"Selection area") && tools.contains(&"Eyedropper") && !tools.contains(&"Liquify"));
+    assert_eq!(tools.len(), 20, "{tools:?}");
+    assert!(tools.contains(&"Selection area") && tools.contains(&"Eyedropper") && tools.contains(&"Liquify"));
     // the tools open at first, the groups closed: no sub tool of a group shows, save the page's
     // tool's own (the pencil's, chosen, its group opened to show it)
     let pencil = r.e.tools().sub_tool().name.clone();

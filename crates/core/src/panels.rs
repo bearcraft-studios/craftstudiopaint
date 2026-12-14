@@ -1134,6 +1134,9 @@ pub fn find_row(e: &Editor, id: u32) -> Option<PropertyRow> {
     if (figure_item::BASE..figure_item::END).contains(&id) {
         return figure_rows(e, figure_item::sub_of(id)).into_iter().find(|r| r.item == id);
     }
+    if (liquify_item::SIZE..=liquify_item::LAST).contains(&id) {
+        return liquify_rows(e).into_iter().find(|r| r.item == id);
+    }
     property_rows(e).into_iter().find(|r| r.item == id).or_else(|| crate::detail::find(e, id))
 }
 
@@ -1345,6 +1348,51 @@ pub mod correct_item {
     /// Redraw vector line width's brush size by the pen's pressure.
     pub const REDRAW_WIDTH_PRESSURE: u32 = 9432;
     pub const LAST: u32 = REDRAW_WIDTH_PRESSURE;
+}
+
+/// The liquify tool's rows.
+pub mod liquify_item {
+    pub const SIZE: u32 = 9750;
+    pub const MODE: u32 = 9751;
+    pub const STRENGTH: u32 = 9752;
+    pub const HARDNESS: u32 = 9753;
+    pub const ANTI_ALIAS: u32 = 9754;
+    pub const LAST: u32 = ANTI_ALIAS;
+}
+
+/// The liquify tool's rows, as its shown list stores them (brush size, mode, strength, hardness,
+/// then the fifth: anti-aliasing by the names' order, ours).
+pub fn liquify_rows(e: &Editor) -> Vec<PropertyRow> {
+    use craftstudiopaint_engine::liquify::LiquifyMode;
+    use liquify_item::*;
+    let l = e.liquify();
+    let (lo, hi) = crate::editor::liquifying::SIZE_RANGE;
+    let names = LiquifyMode::NAMES.iter().map(|s| (*s).to_owned()).collect();
+    let mode = LiquifyMode::ALL.iter().position(|m| *m == l.mode).unwrap_or(0) as u32;
+    vec![
+        PropertyRow::new(SIZE, "Brush size", log_slider(lo, hi, 0.1, l.size, "")),
+        PropertyRow::new(MODE, "Mode", Control::Choice { options: names, selected: mode }),
+        PropertyRow::new(STRENGTH, "Strength", slider(1.0, 100.0, 1.0, l.strength, "")),
+        PropertyRow::new(HARDNESS, "Hardness", slider(1.0, 100.0, 1.0, l.hardness, "")),
+        PropertyRow::new(ANTI_ALIAS, "Anti-aliasing", Control::Toggle { on: l.anti_alias }),
+    ]
+}
+
+/// A liquify row set.
+fn set_liquify_row(e: &mut Editor, id: u32, value: f32) -> bool {
+    use craftstudiopaint_engine::liquify::LiquifyMode;
+    use liquify_item::*;
+    let mut l = e.liquify();
+    match id {
+        SIZE => l.size = value,
+        MODE => l.mode = LiquifyMode::ALL.get(value.round().max(0.0) as usize).copied().unwrap_or_default(),
+        STRENGTH => l.strength = value,
+        HARDNESS => l.hardness = value,
+        ANTI_ALIAS => l.anti_alias = value >= 0.5,
+        _ => return false,
+    }
+    e.set_liquify(l);
+    true
 }
 
 /// The correct line sub tool `sub`'s rows: the control point tool's processes as radio buttons
@@ -2717,6 +2765,9 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     }
     if (comic_item::BALLOON..comic_item::STREAM_END).contains(&id) {
         return set_comic(e, id, value);
+    }
+    if (liquify_item::SIZE..=liquify_item::LAST).contains(&id) {
+        return set_liquify_row(e, id, value);
     }
     if e.transforming() {
         return set_transform(e, id, value);

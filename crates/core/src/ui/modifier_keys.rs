@@ -628,6 +628,9 @@ pub fn tree(e: &Editor) -> Vec<TreeRow> {
                 let subs = vec![("Obtain display color".to_owned(), ToolMode::Eyedropper)];
                 modes(&mut out, slot.name, Some(TempTool::Eyedropper), subs);
             }
+            (None, ToolMode::Liquify) => {
+                modes(&mut out, slot.name, None, vec![("Liquify".to_owned(), ToolMode::Liquify)]);
+            }
             _ => {}
         }
     }
@@ -645,6 +648,7 @@ fn name_in_hand(e: &Editor, mode: ToolMode) -> String {
         ToolMode::Rotate => "Rotate".to_owned(),
         ToolMode::Zoom => "Zoom".to_owned(),
         ToolMode::Eyedropper => "Obtain display color".to_owned(),
+        ToolMode::Liquify => "Liquify".to_owned(),
         ToolMode::Ruler(i) => at(&rulers::RULER_KINDS, i),
         ToolMode::Figure(i) => at(&figures::FIGURE_SUBS, i),
         ToolMode::Frame(i) => at(&frames::FRAME_SUBS, i),

@@ -47,7 +47,7 @@ pub const SLOTS: [Slot; 21] = [
     slot(Icon::ToolAirbrush, "Airbrush", Some("Airbrush"), ToolMode::Draw, false),
     slot(Icon::ToolDecoration, "Decoration", Some("Decoration"), ToolMode::Draw, false),
     slot(Icon::ToolBlend, "Blend", Some("Blend"), ToolMode::Draw, false),
-    slot(Icon::ToolLiquify, "Liquify", None, ToolMode::Draw, true),
+    slot(Icon::ToolLiquify, "Liquify", None, ToolMode::Liquify, true),
     slot(Icon::ToolSelection, "Selection area", Some("Selection area"), ToolMode::Draw, false),
     slot(Icon::ToolAutoSelect, "Auto select", Some("Auto select"), ToolMode::Draw, false),
     slot(Icon::ToolFill, "Fill", Some("Fill"), ToolMode::Draw, false),
@@ -105,6 +105,7 @@ pub fn slot_sub_mode(i: u8, sub: u8) -> ToolMode {
     match slot_mode(i) {
         ToolMode::Draw => ToolMode::Draw,
         ToolMode::Eyedropper => ToolMode::Eyedropper,
+        ToolMode::Liquify => ToolMode::Liquify,
         ToolMode::Ruler(_) => ToolMode::Ruler(sub.min(7)),
         ToolMode::Figure(_) => ToolMode::Figure(sub.min(crate::editor::figures::FIGURE_SUBS.len() as u8 - 1)),
         ToolMode::Operation(_) => ToolMode::Operation(sub.min(OPERATION_SUBS.len() as u8 - 1)),
@@ -836,6 +837,7 @@ fn tool_group(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         }
         ToolMode::Operation(_) => OPERATION_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
         ToolMode::Correct(_) => CORRECT_SUBS.iter().map(|(n, i)| ((*n).to_owned(), None, *i)).collect(),
+        ToolMode::Liquify => vec![("Liquify".to_owned(), None, Icon::ToolLiquify)],
         _ if comic => crate::editor::comic::group_subs(ui.comic_group)
             .iter()
             .enumerate()
@@ -1207,6 +1209,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
             _ => OPERATION_SUBS.get(usize::from(sub)).map_or("", |s| s.0).to_owned(),
         },
         ToolMode::Correct(sub) => CORRECT_SUBS.get(usize::from(sub)).map_or("", |s| s.0).to_owned(),
+        ToolMode::Liquify => "Liquify".to_owned(),
         ToolMode::Frame(sub) => {
             crate::editor::frames::FRAME_SUBS.get(usize::from(sub)).copied().unwrap_or("").to_owned()
         }
@@ -1275,6 +1278,7 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         ToolMode::Ruler(_) => panels::ruler_rows(e, ui.mode_sub),
         ToolMode::Operation(_) => panels::operation_rows(e, ui.mode_sub),
         ToolMode::Correct(sub) => panels::correct_rows(e, sub),
+        ToolMode::Liquify => panels::liquify_rows(e),
         ToolMode::Frame(sub) => panels::frame_rows(e, sub),
         ToolMode::Balloon(sub) => panels::balloon_rows(e, sub),
         ToolMode::Stream(sub) => panels::stream_rows(e, sub),

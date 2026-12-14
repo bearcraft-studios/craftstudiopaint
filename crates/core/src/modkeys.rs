@@ -1028,6 +1028,7 @@ pub fn kind_in_hand(e: &Editor, mode: ToolMode) -> Option<Kind> {
             by(&RULER_KINDS, crate::editor::rulers::RULER_KINDS.get(usize::from(k)).copied().unwrap_or(""))
         }
         ToolMode::Figure(s) => by(&FIGURE_KINDS, figures::FIGURE_SUBS.get(usize::from(s)).copied().unwrap_or("")),
+        ToolMode::Liquify => Some(kind(120, 120, 0)),
         ToolMode::Correct(s) => match s {
             0 => Some(kind(80, 80, 0)),
             correct::PINCH_SUB => Some(kind(82, 82, 0)),

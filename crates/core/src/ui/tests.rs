@@ -126,8 +126,11 @@ fn the_tool_palette_picks_tools_and_view_tools() {
     assert_eq!(palettes::SLOTS[r.ui.slot as usize].name, "Sketch");
     r.click(Hit::Tool(4));
     assert_eq!(r.e.tools().tool().map(|t| t.name.as_str()), Some("Eraser"));
-    // a tool not built yet can't be picked
-    assert!(r.find(Hit::Tool(8)).is_none() && r.find(Hit::Tool(0)).is_none());
+    // a tool not built yet can't be picked; the liquify tool can
+    assert!(r.find(Hit::Tool(0)).is_none());
+    r.click(Hit::Tool(8));
+    assert_eq!(r.t.mode, ToolMode::Liquify);
+    r.click(Hit::Tool(4));
     // the hand drags the view, without drawing
     r.click(Hit::Tool(19));
     assert_eq!(r.t.mode, ToolMode::Hand);

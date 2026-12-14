@@ -177,6 +177,8 @@ pub enum ToolMode {
     Stream(u8),
     /// The figure tool's direct draw sub tools (see `editor::figures::FIGURE_SUBS`).
     Figure(u8),
+    /// The liquify tool: a drag warps the layer under its disc.
+    Liquify,
 }
 
 /// A pen or mouse drag moving the view while keys are held.
@@ -492,6 +494,26 @@ impl Touches {
                     self.operating = None;
                 }
                 Phase::Down => {}
+            }
+            return true;
+        }
+        // the liquify tool: a drag warps the layer (the keys' "Flip liquify mode", Alt as
+        // shipped, the opposite mode)
+        if self.mode == ToolMode::Liquify {
+            match ev.phase {
+                Phase::Down if self.operating.is_none() => {
+                    let flip = modkeys::extra(held) == Some(900);
+                    self.operating = e.liquify_press(at, flip).then_some(ev.id);
+                }
+                Phase::Move if self.operating == Some(ev.id) => e.liquify_to(at, ev.pressure),
+                Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
+                    if ev.phase == Phase::Up {
+                        e.liquify_to(at, ev.pressure);
+                    }
+                    e.liquify_release();
+                    self.operating = None;
+                }
+                _ => {}
             }
             return true;
         }

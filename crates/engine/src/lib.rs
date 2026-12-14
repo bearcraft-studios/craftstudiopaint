@@ -25,6 +25,7 @@ pub mod gradmap;
 pub mod history;
 pub mod image_layer;
 pub mod linetone;
+pub mod liquify;
 pub mod materials;
 pub mod optools;
 pub mod paint;
