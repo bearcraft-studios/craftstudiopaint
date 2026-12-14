@@ -7076,24 +7076,72 @@ fn the_tablet_apps_column_headers_have_a_one_pixel_line_and_a_light_menu_mark() 
     assert!((d.ui.work.metrics().header_line - layout::HEADER_LINE).abs() < 1e-3);
 }
 
+/// Where a glyph's ink starts and how far it reaches across, in pixels at `px` a unit.
+fn glyph_ink(icon: Icon, x: f32, w: f32, px: f32) -> (f32, f32) {
+    let n = (w * px).round() as u32;
+    let m = icons::mask(icon, n);
+    let cols: Vec<u32> = (0..n).filter(|&c| (0..n).any(|row| m[(row * n + c) as usize] > 102)).collect();
+    let (first, last) = (cols[0] as f32, cols[cols.len() - 1] as f32);
+    (x * px + first, last - first + 1.0)
+}
+
+/// Every glyph of `icon` in the frame: its left, top and width, in units.
+fn glyphs_of(shapes: &[Shape], icon: Icon) -> Vec<(f32, f32, f32)> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Glyph { x, y, w, icon: i, .. } if *i == icon => Some((*x, *y, *w)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn the_tablet_apps_logo_is_as_big_as_measured() {
     // measured on the tablet (2.5 px a unit): the menu bar's logo ink 43 px across, x 38 to 80
     let mut r = Rig::tablet(640.0, 984.8);
     let shapes = r.frame().shapes;
-    let glyph = shapes.iter().find_map(|s| match s {
-        Shape::Glyph { x, y, w, icon: Icon::AppLaunch, .. } if *y < 24.0 => Some((*x, *w)),
-        _ => None,
-    });
-    let (gx, gw) = glyph.expect("the logo");
-    let n = (gw * 2.5).round() as u32;
-    let m = icons::mask(Icon::AppLaunch, n);
-    let cols: Vec<u32> = (0..n).filter(|&c| (0..n).any(|row| m[(row * n + c) as usize] > 102)).collect();
-    let (first, last) = (cols[0] as f32, cols[cols.len() - 1] as f32);
-    let ink = last - first + 1.0;
+    let &(gx, _, gw) = glyphs_of(&shapes, Icon::AppLogo).iter().find(|g| g.1 < 24.0).expect("the logo");
+    let (left, ink) = glyph_ink(Icon::AppLogo, gx, gw, 2.5);
     assert!((ink - 43.0).abs() <= 2.0, "{ink} px of ink");
-    let left = gx * 2.5 + first;
     assert!((left - 38.0).abs() <= 2.0, "from {left}");
+}
+
+#[test]
+fn the_apps_mark_is_at_every_logo_spot_as_measured() {
+    // measured: the maker's logo at the tablet's menu bar's left (43 px of ink across at 2.5 px a
+    // unit), on the companion app's button at the command bar's left (27 px at 150 % on the
+    // desktop; the tablet's the same button) and on Simple Mode's top left button (53 px at 2.5 px
+    // a unit, the button's middle at 38, 69.2); ours the app's mark at each, as wide
+    let companion = |r: &mut Rig, shapes: &[Shape]| {
+        let bar = r.ui.work.metrics().command_bar;
+        let marks = glyphs_of(shapes, Icon::AppLogo);
+        let on_bar: Vec<_> = marks.iter().filter(|g| g.1 > 20.0 && g.1 < 20.0 + 2.0 * bar).copied().collect();
+        assert_eq!(on_bar.len(), 1, "one mark on the command bar: {marks:?}");
+        on_bar[0]
+    };
+
+    let mut d = Rig::new(LayoutKind::Desktop);
+    let shapes = d.frame().shapes;
+    assert_eq!(glyphs_of(&shapes, Icon::AppLogo).len(), 1, "the desktop's command bar only");
+    let (x, _, w) = companion(&mut d, &shapes);
+    let (_, ink) = glyph_ink(Icon::AppLogo, x, w, 1.5);
+    assert!((ink - 27.0).abs() <= 1.5, "the desktop's companion button: {ink} px of ink");
+
+    let mut t = Rig::tablet(640.0, 984.8);
+    let shapes = t.frame().shapes;
+    assert_eq!(glyphs_of(&shapes, Icon::AppLogo).len(), 2, "the tablet's menu bar and command bar");
+    companion(&mut t, &shapes);
+
+    let mut s = simple_rig();
+    let shapes = s.frame().shapes;
+    let marks = glyphs_of(&shapes, Icon::AppLogo);
+    assert_eq!(marks.len(), 1, "Simple Mode's logo button only: {marks:?}");
+    let (x, y, w) = marks[0];
+    assert!(close((x + w / 2.0, y + w / 2.0), middle(s.rect(Hit::Act(Action::SimpleStart)))));
+    let (_, ink) = glyph_ink(Icon::AppLogo, x, w, 2.5);
+    assert!((ink - 53.0).abs() <= 2.0, "Simple Mode's logo: {ink} px of ink");
+    assert!((simple::LOGO - 53.0 / 2.5).abs() < 1e-3);
 }
 
 #[test]

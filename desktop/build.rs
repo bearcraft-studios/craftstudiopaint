@@ -3,7 +3,8 @@
 //! .exe carries it with the app's name and icon, for Explorer, the task bar and shortcuts.
 
 const PROPERTIES: &str = "../android/gradle.properties";
-/// The app's icon at 16 to 256 pixels, drawn from `assets/icons/app/craftstudiopaint.svg`.
+/// The app's icon at 16 to 256 pixels, the small drawing to 32 (`tools/icons/app_icon.py` draws it
+/// from `assets/icons/app/craftstudiopaint.svg`).
 const ICON: &str = "../assets/icons/app/craftstudiopaint.ico";
 
 fn main() {

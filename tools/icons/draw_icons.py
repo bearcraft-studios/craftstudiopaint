@@ -1,17 +1,21 @@
 """Draws Craft Studio Paint's own interface icons from plain geometry (docs/icons/STYLE_GUIDE.md) and
 puts them in place: an SVG master per icon (assets/icons/craftstudiopaint/<name>.svg, a 24-unit
 grid) and the core's table of the same shapes (crates/core/src/ui/icon_data.rs), which both apps
-draw through the core. Needs nothing beyond Python 3. Run from anywhere:
+draw through the core. The app's logo (AppLogo) is the app's flat mark,
+assets/icons/app/craftstudiopaint-mark.svg, which tools/icons/app_icon.py makes: run that first
+when the app's icon changes. Needs nothing beyond Python 3. Run from anywhere:
 
     python tools/icons/draw_icons.py
 """
 
 import math
 import os
+import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MASTERS = os.path.join(ROOT, 'assets', 'icons', 'craftstudiopaint')
 TABLE = os.path.join(ROOT, 'crates', 'core', 'src', 'ui', 'icon_data.rs')
+MARK = os.path.join(ROOT, 'assets', 'icons', 'app', 'craftstudiopaint-mark.svg')
 
 W = 0.8  # half a line's width (lines are 1.6 units)
 GAP = 1.2  # a knockout's width
@@ -1629,10 +1633,38 @@ def launcher_settings():
     return out
 
 
-def app_launch():
-    # a rounded window with an arrow leaving its top right corner (another app opened)
-    out = line([(13, 4.5), (5.5, 4.5), (4.5, 5.5), (4.5, 18.5), (5.5, 19.5), (18.5, 19.5), (19.5, 18.5), (19.5, 11)])
-    out += [cap((11, 13), (19.5, 4.5)), cap((14, 4.5), (19.5, 4.5)), cap((19.5, 4.5), (19.5, 10))]
+LOGO_INK = 17.8  # the mark's width: as far as the command bar's icons reach (17.8 units)
+
+
+def app_logo():
+    # the app's mark (assets/icons/app/craftstudiopaint-mark.svg, the bear's head outline with a
+    # nose and a mouth) in the middle of the grid, LOGO_INK across: the head's outer outline, its
+    # hole cut out, the nose, the mouth's lines
+    with open(MARK, encoding='utf-8') as fh:
+        text = fh.read()
+
+    def outlines(d):
+        return [[(float(x), float(y)) for x, y in re.findall(r'([-\d.]+) ([-\d.]+)', part)]
+                for part in re.findall(r'M([^MZ]*)', d)]
+
+    head = outlines(re.search(r'<path id="head"[^>]* d="([^"]*)"', text).group(1))
+    nose = outlines(re.search(r'<path id="nose"[^>]* d="([^"]*)"', text).group(1))
+    mouth = re.search(r'<g id="mouth"[^>]*stroke-width="([\d.]+)"[^>]*>(.*?)</g>', text, re.S)
+    lines = [o for d in re.findall(r'd="([^"]*)"', mouth.group(2)) for o in outlines(d)]
+    xs = [x for x, _ in head[0]]
+    ys = [y for _, y in head[0]]
+    k = LOGO_INK / (max(xs) - min(xs))
+    cx, cy = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+
+    def placed(pts):
+        return [(12 + (x - cx) * k, 12 + (y - cy) * k) for x, y in pts]
+
+    outer, hole = head
+    out = [poly(placed(outer))] + cut(poly(placed(hole))) + [poly(placed(n)) for n in nose]
+    half = float(mouth.group(1)) / 2 * k
+    for pts in lines:
+        p = placed(pts)
+        out += [cap(a, b, half) for a, b in zip(p, p[1:])]
     return out
 
 
@@ -2593,7 +2625,7 @@ ICONS = [
     ('DeleteOutside', delete_outside), ('CutPaste', cut_paste), ('CopyPaste', copy_paste),
     ('ScaleRotate', thin(scale_rotate)), ('LauncherSettings', launcher_settings),
     # the command bar's other buttons
-    ('AppLaunch', thin(app_launch)), ('HidePalettes', thin(hide_palettes)), ('MoreChevron', more_chevron),
+    ('AppLogo', app_logo), ('HidePalettes', thin(hide_palettes)), ('MoreChevron', more_chevron),
     ('Phone', thin(phone)), ('BarSettings', thin(bar_settings)), ('Support', support),
     # the round button that changes the mode
     ('ModeSwitch', mode_switch),

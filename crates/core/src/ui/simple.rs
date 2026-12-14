@@ -131,6 +131,9 @@ pub const SURROUND: u32 = 0x2D2D2D;
 pub const BUTTON_FILL: u32 = 0xCC202020;
 const BAR_FILL: u32 = 0xF2202020;
 const ICON: u32 = 0xE0E0E0;
+/// The logo button's picture: the maker's logo 53 x 42 px of ink at 2.5 px a unit (measured); ours
+/// the app's mark, as wide.
+pub const LOGO: f32 = 21.2;
 pub const BLUE: u32 = 0x2196F3;
 const RIM: u32 = 0x525252;
 const PLUS_RIM: u32 = 0x474747;
@@ -388,8 +391,12 @@ fn size_position(px: f32) -> f32 {
 }
 
 fn round_button(out: &mut Out, r: R, icon: Icon, rgb: u32) {
+    round_button_sized(out, r, icon, 22.0, rgb);
+}
+
+fn round_button_sized(out: &mut Out, r: R, icon: Icon, size: f32, rgb: u32) {
     out.rect_a(r, BUTTON_FILL, r.h / 2.0);
-    out.icon(r, icon, 22.0, rgb);
+    out.icon(r, icon, size, rgb);
 }
 
 /// The tips button's light bulb (our own drawing): a globe, its neck and two bands under it.
@@ -408,7 +415,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor) {
     // the top row: logo, save (greyed while there is nothing to save), tips; undo and redo;
     // materials (not built: greyed), menu
     let logo = top_left(a, 0);
-    round_button(out, logo, Icon::AppLaunch, ICON);
+    round_button_sized(out, logo, Icon::AppLogo, LOGO, ICON);
     out.hit(logo, Hit::Act(Action::SimpleStart));
     let save = top_left(a, 1);
     round_button(out, save, Icon::DownloadTray, if ui.unsaved(e) { ICON } else { SAVE_GREYED });

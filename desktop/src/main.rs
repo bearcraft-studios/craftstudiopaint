@@ -310,12 +310,13 @@ fn settings_folder() -> std::path::PathBuf {
     base.unwrap_or_else(|| PathBuf::from(".")).join(name).join("settings")
 }
 
-/// The app's icon, a rainbow bear on black, drawn from `assets/icons/app/craftstudiopaint.svg`.
+/// The app's icon, the rainbow bear on a black tile, drawn from `assets/icons/app/craftstudiopaint.svg` by
+/// `tools/icons/app_icon.py`.
 const ICON_PNG: &[u8] = include_bytes!("../../assets/icons/app/craftstudiopaint-128.png");
 
-/// The icon's pixels: its width, height and RGBA bytes.
-fn icon_rgba() -> Option<(u32, u32, Vec<u8>)> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
+/// A PNG's pixels: its width, height and RGBA bytes.
+fn png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
     let mut reader = decoder.read_info().ok()?;
     let mut pixels = vec![0; reader.output_buffer_size()?];
@@ -329,7 +330,7 @@ fn icon_rgba() -> Option<(u32, u32, Vec<u8>)> {
 
 /// The window's and the task bar's icon.
 fn app_icon() -> Option<winit::window::Icon> {
-    let (width, height, pixels) = icon_rgba()?;
+    let (width, height, pixels) = png_rgba(ICON_PNG)?;
     winit::window::Icon::from_rgba(pixels, width, height).ok()
 }
 
@@ -337,24 +338,89 @@ fn app_icon() -> Option<winit::window::Icon> {
 mod tests {
     use super::*;
 
+    /// How many of the pixels are bright colour (the bear's line), a share of them all.
+    fn coloured(pixels: &[u8]) -> f32 {
+        let all = pixels.as_chunks::<4>().0;
+        let coloured = all.iter().filter(|p| p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap() > 60).count();
+        coloured as f32 / all.len() as f32
+    }
+
     #[test]
-    fn the_icon_is_the_bear_on_black() {
-        let (width, height, pixels) = icon_rgba().expect("the icon decodes");
+    fn the_icon_is_the_bear_on_a_black_tile() {
+        let (width, height, pixels) = png_rgba(ICON_PNG).expect("the icon decodes");
         assert_eq!((width, height), (128, 128));
         assert_eq!(pixels.len(), 128 * 128 * 4);
         let at = |x: usize, y: usize| &pixels[(y * 128 + x) * 4..][..4];
-        // black and opaque in the corners and the middle of the face
-        for (x, y) in [(0, 0), (127, 0), (0, 127), (127, 127), (64, 40)] {
+        // the tile's corners rounded off, clear
+        for (x, y) in [(0, 0), (127, 0), (0, 127), (127, 127)] {
+            assert_eq!(at(x, y)[3], 0, "at {x},{y}");
+        }
+        // black and opaque round the bear and inside its head
+        for (x, y) in [(8, 64), (119, 64), (64, 8), (64, 40)] {
             assert_eq!(at(x, y), [0, 0, 0, 255], "at {x},{y}");
         }
         // the line is bright and coloured: a quarter of the pixels or so
-        let coloured = pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|p| p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap() > 60)
-            .count();
-        assert!((2_000..8_000).contains(&coloured), "{coloured} coloured pixels");
+        let share = coloured(&pixels);
+        assert!((0.2..0.3).contains(&share), "{share} coloured");
         assert!(app_icon().is_some());
+    }
+
+    #[test]
+    fn the_exes_icon_holds_every_size_with_the_small_drawing_to_32_px() {
+        // an .ico: its directory, then a PNG for each size (Windows reads them from Vista on)
+        let ico: &[u8] = include_bytes!("../../assets/icons/app/craftstudiopaint.ico");
+        let word = |at: usize| u16::from_le_bytes([ico[at], ico[at + 1]]);
+        let long = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((word(0), word(2)), (0, 1), "an icon file");
+        let mut sizes = Vec::new();
+        for k in 0..usize::from(word(4)) {
+            let entry = 6 + 16 * k;
+            let side = if ico[entry] == 0 { 256 } else { u32::from(ico[entry]) };
+            let (len, offset) = (long(entry + 8), long(entry + 12));
+            let (w, h, pixels) = png_rgba(&ico[offset..offset + len]).expect("each size decodes");
+            assert_eq!((w, h), (side, side));
+            // the small drawing (a thicker line, a plain snout) up to 32 px, the full one above
+            let share = coloured(&pixels);
+            if side <= 32 {
+                assert!(share > 0.3, "{side} px: {share} coloured");
+            } else {
+                assert!(share < 0.28, "{side} px: {share} coloured");
+            }
+            sizes.push(side);
+        }
+        assert_eq!(sizes, [16, 24, 32, 48, 64, 128, 256]);
+    }
+
+    #[test]
+    fn the_mac_icon_holds_every_size() {
+        // an .icns: its chunks, a table of contents then a PNG for each size
+        let icns: &[u8] = include_bytes!("../../assets/icons/app/craftstudiopaint.icns");
+        let long = |at: usize| u32::from_be_bytes(icns[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((&icns[..4], long(4)), (&b"icns"[..], icns.len()));
+        let mut found = Vec::new();
+        let mut at = 8;
+        while at < icns.len() {
+            let (kind, len) = (&icns[at..at + 4], long(at + 4));
+            if kind != b"TOC " {
+                let (w, h, _) = png_rgba(&icns[at + 8..at + len]).expect("each picture decodes");
+                assert_eq!(w, h);
+                found.push((String::from_utf8_lossy(kind).into_owned(), w));
+            }
+            at += len;
+        }
+        assert_eq!(at, icns.len());
+        let want = [
+            ("icp4", 16),
+            ("icp5", 32),
+            ("ic11", 32),
+            ("ic12", 64),
+            ("ic07", 128),
+            ("ic13", 256),
+            ("ic08", 256),
+            ("ic14", 512),
+            ("ic09", 512),
+            ("ic10", 1024),
+        ];
+        assert_eq!(found, want.map(|(k, w)| (k.to_owned(), w)));
     }
 }

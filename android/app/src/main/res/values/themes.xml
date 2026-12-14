@@ -2,7 +2,7 @@
 <resources>
     <!-- dark, so nothing flashes before the first frame -->
     <color name="window_background">#FF000000</color>
-    <!-- the app icon's background, behind the rainbow bear -->
+    <!-- the app icon's background, black behind the rainbow bear -->
     <color name="ic_launcher_background">#FF000000</color>
 
     <style name="Base.Theme.CraftStudioPaint" parent="android:Theme.Material.NoActionBar">

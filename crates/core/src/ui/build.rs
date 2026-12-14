@@ -34,10 +34,10 @@ const TITLE_WORDS: f32 = 17.3 / 1.5;
 /// edge to edge after it to 544.8 (lit: the logo 5 to 114 px, File 115 to 204, Edit 205 to 301,
 /// Layer 615 to 734; the others' edges 22 px before their words), each title's words 8.8 in from its
 /// box's left, as big as the menus' lines (capitals 24 px), the logo's picture's ink 43 x 41 px (ours
-/// at 18.8: our picture's ink 11/12 of its size, 55 px at 24 on the tablet).
+/// the app's mark, as wide: 17.2 units).
 const TABLET_TITLE_EDGES: [f32; 12] = [2.0, 46.0, 82.0, 120.8, 168.0, 246.0, 294.0, 345.6, 391.6, 436.8, 502.4, 544.8];
 const TABLET_TITLE_WORDS: f32 = 8.8;
-const TABLET_LOGO: f32 = 18.8;
+const TABLET_LOGO: f32 = 17.2;
 /// The tablet app's palette menu mark on a tab row: its middle bar's centre (in from the row's left,
 /// down from its top), each bar's width and height and the bars' pitch (measured: x 18-35 px, bars
 /// from 228, 235.5 and 243 px with the row from 209, in a column from 1 px).
@@ -1267,7 +1267,7 @@ fn menu_bar(out: &mut Out, ui: &Ui, bar: R, th: &Theme) {
     if !ui.desktop {
         let logo = logo_box(bar);
         lit(out, logo, LOGO_MENU);
-        out.icon(logo, Icon::AppLaunch, TABLET_LOGO, th.icon);
+        out.icon(logo, Icon::AppLogo, TABLET_LOGO, th.icon);
         out.hit(logo, Hit::MenuTitle(LOGO_MENU));
     }
     let (words, size) = if ui.desktop { (TITLE_WORDS, title_text()) } else { (TABLET_TITLE_WORDS, TABLET_MENU.text) };
@@ -2207,14 +2207,14 @@ const fn button(key: &'static str, icon: Icon, action: Action) -> CommandButton 
 }
 
 /// The command bar's groups, left to right (measured: the menu, touch gestures and the companion
-/// app | new, open, save and its list | undo, redo | clear, fill, scale/rotate | flip | connect to a
-/// phone | support | the bar's settings, opening Command Bar Settings; the ones needing an online
-/// service lit, telling it isn't there yet).
+/// app, its button the maker's logo: ours the app's mark | new, open, save and its list | undo, redo
+/// | clear, fill, scale/rotate | flip | connect to a phone | support | the bar's settings, opening
+/// Command Bar Settings; the ones needing an online service lit, telling it isn't there yet).
 const COMMANDS: [&[CommandButton]; 8] = [
     &[
         CommandButton { key: "menu", icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
         button("touch", Icon::Touch, Action::TouchGestures),
-        button("companion", Icon::AppLaunch, Action::NotYet),
+        button("companion", Icon::AppLogo, Action::NotYet),
     ],
     &[
         button("new", Icon::New, Action::New),
@@ -2240,7 +2240,7 @@ const TABLET_FIRST: &[CommandButton] = &[
     CommandButton { key: "menu", icon: Icon::Menu, action: Action::Nothing, list: Some(APP_MENU) },
     button("hidePalettes", Icon::HidePalettes, Action::HidePalettes),
     button("touch", Icon::Touch, Action::TouchGestures),
-    button("companion", Icon::AppLaunch, Action::NotYet),
+    button("companion", Icon::AppLogo, Action::NotYet),
 ];
 
 /// The commands Command Bar Settings' Add puts on the bar besides the bar's own (those our icons draw
