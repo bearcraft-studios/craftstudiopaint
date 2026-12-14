@@ -423,10 +423,10 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
             menu_panel(&mut out, ui, &item.sub, x, y, Some(s), width, None, th);
         }
     }
-    if let Some((anchor, block)) = ui.text_list
+    if let Some((anchor, _)) = ui.text_list
         && e.editing_text_box().is_some()
     {
-        text_list(&mut out, ui, e, anchor, block, th);
+        text_list(&mut out, ui, e, anchor, th);
     }
     if let Some(p) = ui.popup.clone() {
         if p.fonts {
@@ -1577,23 +1577,196 @@ fn tablet_menu_shadow(out: &mut Out, panel: R) {
     }
 }
 
-/// The text list's blocks (the standard's names and first code points), from Basic Latin.
-pub const TEXT_BLOCKS: [(&str, u32); 10] = [
-    ("Basic Latin", 0x20),
-    ("Latin-1 Supplement", 0xA0),
-    ("Latin Extended-A", 0x100),
-    ("Greek and Coptic", 0x370),
-    ("Cyrillic", 0x400),
+/// The text list's blocks: the standard's names and first code points, the basic plane's 153 in
+/// the order the reference's list has them (Basic Latin to Specials).
+pub const TEXT_BLOCKS: [(&str, u32); 153] = [
+    ("Basic Latin", 0x0000),
+    ("Latin-1 Supplement", 0x0080),
+    ("Latin Extended-A", 0x0100),
+    ("Latin Extended-B", 0x0180),
+    ("IPA Extensions", 0x0250),
+    ("Spacing Modifier Letters", 0x02B0),
+    ("Combining Diacritical Marks", 0x0300),
+    ("Greek and Coptic", 0x0370),
+    ("Cyrillic", 0x0400),
+    ("Cyrillic Supplement", 0x0500),
+    ("Armenian", 0x0530),
+    ("Hebrew", 0x0590),
+    ("Arabic", 0x0600),
+    ("Syriac", 0x0700),
+    ("Arabic Supplement", 0x0750),
+    ("Thaana", 0x0780),
+    ("NKo", 0x07C0),
+    ("Samaritan", 0x0800),
+    ("Mandaic", 0x0840),
+    ("Devanagari", 0x0900),
+    ("Bengali", 0x0980),
+    ("Gurmukhi", 0x0A00),
+    ("Gujarati", 0x0A80),
+    ("Oriya", 0x0B00),
+    ("Tamil", 0x0B80),
+    ("Telugu", 0x0C00),
+    ("Kannada", 0x0C80),
+    ("Malayalam", 0x0D00),
+    ("Sinhala", 0x0D80),
+    ("Thai", 0x0E00),
+    ("Lao", 0x0E80),
+    ("Tibetan", 0x0F00),
+    ("Myanmar", 0x1000),
+    ("Georgian", 0x10A0),
+    ("Hangul Jamo", 0x1100),
+    ("Ethiopic", 0x1200),
+    ("Ethiopic Supplement", 0x1380),
+    ("Cherokee", 0x13A0),
+    ("Unified Canadian Aboriginal Syllabics", 0x1400),
+    ("Ogham", 0x1680),
+    ("Runic", 0x16A0),
+    ("Tagalog", 0x1700),
+    ("Hanunoo", 0x1720),
+    ("Buhid", 0x1740),
+    ("Tagbanwa", 0x1760),
+    ("Khmer", 0x1780),
+    ("Mongolian", 0x1800),
+    ("Unified Canadian Aboriginal Syllabics Extended", 0x18B0),
+    ("Limbu", 0x1900),
+    ("Tai Le", 0x1950),
+    ("New Tai Lue", 0x1980),
+    ("Khmer Symbols", 0x19E0),
+    ("Buginese", 0x1A00),
+    ("Tai Tham", 0x1A20),
+    ("Balinese", 0x1B00),
+    ("Sundanese", 0x1B80),
+    ("Batak", 0x1BC0),
+    ("Lepcha", 0x1C00),
+    ("Ol Chiki", 0x1C50),
+    ("Vedic Extensions", 0x1CD0),
+    ("Phonetic Extensions", 0x1D00),
+    ("Phonetic Extensions Supplement", 0x1D80),
+    ("Combining Diacritical Marks Supplement", 0x1DC0),
+    ("Latin Extended Additional", 0x1E00),
+    ("Greek Extended", 0x1F00),
     ("General Punctuation", 0x2000),
+    ("Superscripts and Subscripts", 0x2070),
+    ("Currency Symbols", 0x20A0),
+    ("Combining Diacritical Marks for Symbols", 0x20D0),
+    ("Letterlike Symbols", 0x2100),
+    ("Number Forms", 0x2150),
     ("Arrows", 0x2190),
+    ("Mathematical Operators", 0x2200),
+    ("Miscellaneous Technical", 0x2300),
+    ("Control Pictures", 0x2400),
+    ("Optical Character Recognition", 0x2440),
+    ("Enclosed Alphanumerics", 0x2460),
+    ("Box Drawing", 0x2500),
+    ("Block Elements", 0x2580),
     ("Geometric Shapes", 0x25A0),
+    ("Miscellaneous Symbols", 0x2600),
+    ("Dingbats", 0x2700),
+    ("Miscellaneous Mathematical Symbols-A", 0x27C0),
+    ("Supplemental Arrows-A", 0x27F0),
+    ("Braille Patterns", 0x2800),
+    ("Supplemental Arrows-B", 0x2900),
+    ("Miscellaneous Mathematical Symbols-B", 0x2980),
+    ("Supplemental Mathematical Operators", 0x2A00),
+    ("Miscellaneous Symbols and Arrows", 0x2B00),
+    ("Glagolitic", 0x2C00),
+    ("Latin Extended-C", 0x2C60),
+    ("Coptic", 0x2C80),
+    ("Georgian Supplement", 0x2D00),
+    ("Tifinagh", 0x2D30),
+    ("Ethiopic Extended", 0x2D80),
+    ("Cyrillic Extended-A", 0x2DE0),
+    ("Supplemental Punctuation", 0x2E00),
+    ("CJK Radicals Supplement", 0x2E80),
+    ("Kangxi Radicals", 0x2F00),
+    ("Ideographic Description Characters", 0x2FF0),
+    ("CJK Symbols and Punctuation", 0x3000),
     ("Hiragana", 0x3040),
     ("Katakana", 0x30A0),
+    ("Bopomofo", 0x3100),
+    ("Hangul Compatibility Jamo", 0x3130),
+    ("Kanbun", 0x3190),
+    ("Bopomofo Extended", 0x31A0),
+    ("CJK Strokes", 0x31C0),
+    ("Katakana Phonetic Extensions", 0x31F0),
+    ("Enclosed CJK Letters and Months", 0x3200),
+    ("CJK Compatibility", 0x3300),
+    ("CJK Unified Ideographs Extension A", 0x3400),
+    ("Yijing Hexagram Symbols", 0x4DC0),
+    ("CJK Unified Ideographs", 0x4E00),
+    ("Yi Syllables", 0xA000),
+    ("Yi Radicals", 0xA490),
+    ("Lisu", 0xA4D0),
+    ("Vai", 0xA500),
+    ("Cyrillic Extended-B", 0xA640),
+    ("Bamum", 0xA6A0),
+    ("Modifier Tone Letters", 0xA700),
+    ("Latin Extended-D", 0xA720),
+    ("Syloti Nagri", 0xA800),
+    ("Common Indic Number Forms", 0xA830),
+    ("Phags-pa", 0xA840),
+    ("Saurashtra", 0xA880),
+    ("Devanagari Extended", 0xA8E0),
+    ("Kayah Li", 0xA900),
+    ("Rejang", 0xA930),
+    ("Hangul Jamo Extended-A", 0xA960),
+    ("Javanese", 0xA980),
+    ("Cham", 0xAA00),
+    ("Myanmar Extended-A", 0xAA60),
+    ("Tai Viet", 0xAA80),
+    ("Ethiopic Extended-A", 0xAB00),
+    ("Meetei Mayek", 0xABC0),
+    ("Hangul Syllables", 0xAC00),
+    ("Hangul Jamo Extended-B", 0xD7B0),
+    ("High Surrogates", 0xD800),
+    ("High Private Use Surrogates", 0xDB80),
+    ("Low Surrogates", 0xDC00),
+    ("Private Use Area", 0xE000),
+    ("CJK Compatibility Ideographs", 0xF900),
+    ("Alphabetic Presentation Forms", 0xFB00),
+    ("Arabic Presentation Forms-A", 0xFB50),
+    ("Variation Selectors", 0xFE00),
+    ("Vertical Forms", 0xFE10),
+    ("Combining Half Marks", 0xFE20),
+    ("CJK Compatibility Forms", 0xFE30),
+    ("Small Form Variants", 0xFE50),
+    ("Arabic Presentation Forms-B", 0xFE70),
+    ("Halfwidth and Fullwidth Forms", 0xFF00),
+    ("Specials", 0xFFF0),
 ];
 
+/// The text list's grid: 16 characters a row from U+0020 to U+FFFF, 9 rows in sight (measured:
+/// Basic Latin shows "Unicode: 0x0020 - 0x00AF").
+pub const TEXT_LIST_FIRST: u32 = 0x20;
+pub const TEXT_LIST_SHOWN: u32 = 9;
+/// The grid's rows in all.
+pub const TEXT_LIST_ROWS: u32 = (0x1_0000 - TEXT_LIST_FIRST) / 16;
+/// A grid row's height and a block list row's, units.
+pub const TEXT_LIST_CELL: f32 = 28.0;
+pub const TEXT_BLOCK_ROW: f32 = 18.0;
+
+/// The grid row block `b` starts on.
+pub fn text_block_row(b: usize) -> u32 {
+    TEXT_BLOCKS.get(b).map_or(0, |&(_, c)| (c.max(TEXT_LIST_FIRST) - TEXT_LIST_FIRST) / 16)
+}
+
+/// The block code point `code` is in.
+pub fn text_block_of(code: u32) -> usize {
+    TEXT_BLOCKS.iter().rposition(|(_, c)| *c <= code).unwrap_or(0)
+}
+
+/// The text list's first row in sight (the grid scrolled a whole row at a time).
+pub fn text_list_top(ui: &Ui) -> u32 {
+    let off = ui.scroll.get(&super::hits::ScrollId::TextList).copied().unwrap_or(0.0);
+    ((off / TEXT_LIST_CELL).round().max(0.0) as u32).min(TEXT_LIST_ROWS - TEXT_LIST_SHOWN)
+}
+
 /// The text list (measured: 448 x 307 units under its row; the block and the font at the top, 16
-/// characters a row in a white grid, the shown range and Backspace at the foot).
-fn text_list(out: &mut Out, ui: &Ui, e: &Editor, anchor: R, block: u8, th: &Theme) {
+/// characters a row in a white grid, the shown range and Backspace at the foot). The grid scrolls
+/// through the whole basic plane (the wheel, its bar); the block's field opens the blocks' list,
+/// a block chosen there scrolls the grid to it, and the field names the block in sight.
+fn text_list(out: &mut Out, ui: &mut Ui, e: &Editor, anchor: R, th: &Theme) {
+    use super::hits::ScrollId;
     let (w, h) = (448.0, 307.0);
     let a = ui.area;
     let x = anchor.x.min(a.right() - w).max(a.x);
@@ -1603,13 +1776,21 @@ fn text_list(out: &mut Out, ui: &Ui, e: &Editor, anchor: R, block: u8, th: &Them
     out.rect(panel, th.bar);
     out.outline(panel, th.menu_rim, 1.0, 0.0);
     out.hit(panel, Hit::Block);
-    let (name, first) = TEXT_BLOCKS.get(usize::from(block)).copied().unwrap_or(("Basic Latin", 0x20));
-    // the block (a press takes the next) and the face (the text's own: greyed)
+    // the grid: 9 rows of 16 from the row in sight
+    let grid = R::new(x + 4.0, y + 26.0, 433.0, 252.0);
+    let cw = grid.w / 16.0;
+    ui.extents.insert(ScrollId::TextList, (TEXT_LIST_ROWS as f32 * TEXT_LIST_CELL, grid.h));
+    let top = text_list_top(ui);
+    ui.scroll.insert(ScrollId::TextList, top as f32 * TEXT_LIST_CELL);
+    let first = TEXT_LIST_FIRST + top * 16;
+    let block = text_block_of(first);
+    let (name, _) = TEXT_BLOCKS.get(block).copied().unwrap_or(("Basic Latin", 0));
+    // the block (a press opens the blocks' list) and the face (the text's own: greyed)
     let block_r = R::new(x + 4.0, y + 4.0, 216.0, 18.0);
     out.round(block_r, th.field, 2.0);
     out.text(R::new(block_r.x, block_r.y, block_r.w - 16.0, block_r.h), name, layout::TEXT, th.text, Align::Centre);
     out.icon(R::new(block_r.right() - 16.0, block_r.y, 14.0, block_r.h), Icon::ChevronDown, 12.0, th.icon);
-    out.hit(block_r, Hit::TextListBlock(((usize::from(block) + 1) % TEXT_BLOCKS.len()) as u8));
+    out.hit(block_r, Hit::TextListBlocks);
     let face_r = R::new(x + 225.0, y + 4.0, 216.0, 18.0);
     out.round(face_r, th.field, 2.0);
     let face = e
@@ -1617,14 +1798,11 @@ fn text_list(out: &mut Out, ui: &Ui, e: &Editor, anchor: R, block: u8, th: &Them
         .map_or_else(String::new, |t| craftstudiopaint_engine::fonts::chosen(&t.font).info.display());
     out.text(R::new(face_r.x, face_r.y, face_r.w - 16.0, face_r.h), face, layout::TEXT, th.text, Align::Centre);
     out.icon(R::new(face_r.right() - 16.0, face_r.y, 14.0, face_r.h), Icon::ChevronDown, 12.0, th.icon_disabled);
-    // the grid: 9 rows of 16 from the block's first character
-    let grid = R::new(x + 4.0, y + 26.0, 433.0, 252.0);
     out.rect(grid, 0xFFFFFF);
-    out.rect(R::new(grid.right() + 1.0, grid.y, 6.0, grid.h), th.scroll_track);
-    let (cw, ch) = (grid.w / 16.0, grid.h / 9.0);
-    for k in 0..144u32 {
+    out.hit(grid, Hit::Scroll(ScrollId::TextList));
+    for k in 0..TEXT_LIST_SHOWN * 16 {
         let code = first + k;
-        let cell = R::new(grid.x + (k % 16) as f32 * cw, grid.y + (k / 16) as f32 * ch, cw, ch);
+        let cell = R::new(grid.x + (k % 16) as f32 * cw, grid.y + (k / 16) as f32 * TEXT_LIST_CELL, cw, TEXT_LIST_CELL);
         let shown = char::from_u32(code).filter(|c| !c.is_control());
         match shown {
             Some(c) => {
@@ -1640,9 +1818,18 @@ fn text_list(out: &mut Out, ui: &Ui, e: &Editor, anchor: R, block: u8, th: &Them
             }
         }
     }
+    // the grid's bar: where the rows in sight are among all
+    let bar = R::new(grid.right() + 1.0, grid.y, 6.0, grid.h);
+    out.rect(bar, th.scroll_track);
+    let rows = TEXT_LIST_ROWS as f32;
+    let thumb_h = (bar.h * TEXT_LIST_SHOWN as f32 / rows).max(12.0);
+    let most = (TEXT_LIST_ROWS - TEXT_LIST_SHOWN) as f32;
+    let thumb_y = bar.y + (bar.h - thumb_h) * top as f32 / most;
+    out.round(R::new(bar.x + 0.5, thumb_y, 5.0, thumb_h), th.scroll_thumb, 2.0);
+    out.hit(bar, Hit::Slider(SliderId::List(ScrollId::TextList)));
     out.text(
         R::new(x + 6.0, y + 282.0, 260.0, 20.0),
-        format!("Unicode: 0x{first:04X} - 0x{:04X}", first + 143),
+        format!("Unicode: 0x{first:04X} - 0x{:04X}", first + TEXT_LIST_SHOWN * 16 - 1),
         layout::TEXT,
         th.text,
         Align::Left,
@@ -1651,6 +1838,38 @@ fn text_list(out: &mut Out, ui: &Ui, e: &Editor, anchor: R, block: u8, th: &Them
     out.round(back, th.field, 2.0);
     out.text(back, "Backspace", layout::TEXT, th.text, Align::Centre);
     out.hit(back, Hit::Act(Action::TextListBackspace));
+    // the blocks' list open: over the grid under the field, scrolled, the block in sight lit
+    if ui.text_blocks {
+        let list = R::new(block_r.x, block_r.bottom(), block_r.w, grid.bottom() - block_r.bottom());
+        out.rect_a(R::new(list.x + 3.0, list.y + 3.0, list.w, list.h), 0x4000_0000, 0.0);
+        out.rect(list, th.bar);
+        out.outline(list, th.menu_rim, 1.0, 0.0);
+        let content = TEXT_BLOCKS.len() as f32 * TEXT_BLOCK_ROW;
+        ui.extents.insert(ScrollId::TextBlocks, (content, list.h));
+        let max = (content - list.h).max(0.0);
+        let off = ui.scroll.get(&ScrollId::TextBlocks).copied().unwrap_or(0.0).clamp(0.0, max);
+        ui.scroll.insert(ScrollId::TextBlocks, off);
+        out.hit(list, Hit::Scroll(ScrollId::TextBlocks));
+        out.clip(list);
+        let skip = (off / TEXT_BLOCK_ROW) as usize;
+        let fits = (list.h / TEXT_BLOCK_ROW) as usize + 2;
+        for (i, (label, _)) in TEXT_BLOCKS.iter().enumerate().skip(skip).take(fits) {
+            let r = R::new(list.x + 1.0, list.y + i as f32 * TEXT_BLOCK_ROW - off, list.w - 9.0, TEXT_BLOCK_ROW);
+            let hit = Hit::TextListBlock(i as u8);
+            if i == block || ui.hover == Some(hit) {
+                out.rect(r, th.chosen_row);
+            }
+            out.text(R::new(r.x + 6.0, r.y, r.w - 8.0, r.h), *label, layout::TEXT, th.text, Align::Left);
+            out.hit(r, hit);
+        }
+        out.unclip();
+        let bar = R::new(list.right() - 8.0, list.y, 8.0, list.h);
+        out.rect(bar, th.scroll_track);
+        let th_h = (list.h * list.h / content).max(16.0);
+        let ty = bar.y + (bar.h - th_h) * if max > 0.0 { off / max } else { 0.0 };
+        out.round(R::new(bar.x + 1.5, ty, 5.0, th_h), th.scroll_thumb, 2.0);
+        out.hit(bar, Hit::Slider(SliderId::List(ScrollId::TextBlocks)));
+    }
 }
 
 /// An open dropdown's list under its field (above it when there's no room below).
@@ -2831,6 +3050,14 @@ pub(crate) const TEXT_BOX_PAD: f32 = 5.0;
 /// A text box's handles: their size and how far round them a press takes them (units; the
 /// measured discs about 5 px across at 150 %).
 const TEXT_HANDLE: f32 = 4.0;
+/// The caret drawn on a turned text or one round a circle, screen pixels wide (ours).
+const TEXT_CARET: f32 = 2.0;
+
+/// Whether the caret of text `t` is drawn on the canvas rather than by the typing field: when it
+/// is turned or round a circle (the field stays upright).
+pub(crate) fn caret_drawn(t: &craftstudiopaint_engine::text::TextBox) -> bool {
+    t.turn() != 0.0 || t.circle.is_some()
+}
 const TEXT_HANDLE_REACH: f32 = 6.0;
 /// The handles' fill (measured `#52A3D9`), and the turning handle's: how far out its ring's middle
 /// sits from the frame's top, the ring's radius and rim (measured 45 px out, 12 px across,
@@ -3581,16 +3808,39 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             [(field.x, field.y), (field.right(), field.y), (field.right(), field.bottom()), (field.x, field.bottom())]
         };
         // the selected characters: a pale blue band framed blue round each line's run (measured
-        // `#F3F8FF` over white, a 1 px `#A0C8FF` frame), the text showing through (upright texts)
+        // `#F3F8FF` over white, a 1 px `#A0C8FF` frame), the text showing through; turned with a
+        // turned text (each character's own on a circle)
+        let text = e.editing_text_box();
+        let round = text.is_some_and(|t| t.circle.is_some());
         let mut runs: Vec<[f32; 4]> = Vec::new();
-        for c in e.text_selection_boxes().into_iter().filter(|_| !turned) {
-            match runs.iter_mut().find(|r| (r[1] - c[1]).abs() < 0.5 && (r[3] - c[3]).abs() < 0.5 && c[0] <= r[2] + 0.5)
+        for c in e.text_selection_boxes() {
+            match runs
+                .iter_mut()
+                .find(|r| !round && (r[1] - c[1]).abs() < 0.5 && (r[3] - c[3]).abs() < 0.5 && c[0] <= r[2] + 0.5)
             {
                 Some(r) => r[2] = r[2].max(c[2]),
                 None => runs.push(c),
             }
         }
+        let dpi = e.document().dpi;
         for r in runs {
+            if let Some(t) = text.filter(|_| turned) {
+                // the band's corners as the text shows them: filled by a line its height thick
+                let q = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+                    .map(|(x, y)| t.turned_point(x, y, dpi))
+                    .map(|(x, y)| at(Vec2::new(x, y)));
+                let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+                let (l, rt) = (mid(q[0], q[3]), mid(q[1], q[2]));
+                let thick = (q[3].0 - q[0].0).hypot(q[3].1 - q[0].1);
+                if thick.is_finite() && l.0.is_finite() && rt.0.is_finite() {
+                    out.line_a(l.0, l.1, rt.0, rt.1, TEXT_SELECTION_FILL, thick);
+                    for (k, a) in q.iter().enumerate() {
+                        let b = q.get((k + 1) % 4).copied().unwrap_or(*a);
+                        out.line(a.0, a.1, b.0, b.1, TEXT_SELECTION_FRAME, 1.0 / d);
+                    }
+                }
+                continue;
+            }
             let pts = [(r[0], r[1]), (r[2], r[3])].map(|(x, y)| at(Vec2::new(x, y)));
             let band = R::new(
                 pts[0].0.min(pts[1].0),
@@ -3603,6 +3853,12 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
                 out.outline(band, TEXT_SELECTION_FRAME, 1.0 / d, 0.0);
             }
         }
+        // a turned text's or a circle's caret is drawn here, turned with the text (the typing
+        // field over it stays upright and shows none)
+        if let (Some(t), Some((a, b))) = (text.filter(|t| caret_drawn(t)), e.editing_text_caret()) {
+            let (a, b) = (at(a), at(b));
+            out.line(a.0, a.1, b.0, b.1, t.colour.rgb_hex(), TEXT_CARET / d);
+        }
         if turned {
             for (k, a) in frame.iter().enumerate() {
                 let b = frame.get((k + 1) % 4).copied().unwrap_or(*a);
@@ -3612,6 +3868,26 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
             out.outline(field, TEXT_BOX, 1.0 / d, 0.0);
         }
         out.hit(field, Hit::Field(super::hits::FieldId::CanvasText));
+        // round a circle: the circle (a guide) and the handles at its stretch's start and end
+        if let Some((c, r, start, end)) = e.editing_text_circle() {
+            let (cx, cy) = at(c);
+            let rr = r * e.zoom() / d;
+            if rr.is_finite() && rr > 0.5 {
+                out.ring(cx, cy, rr, TEXT_BOX, 1.0 / d);
+            }
+            for (k, p) in [start, end].into_iter().enumerate() {
+                let (hx, hy) = at(p);
+                let dot = R::new(hx - TEXT_HANDLE / 2.0, hy - TEXT_HANDLE / 2.0, TEXT_HANDLE, TEXT_HANDLE);
+                out.round(dot, TEXT_HANDLE_FILL, TEXT_HANDLE / 2.0);
+                let grab = R::new(
+                    hx - TEXT_HANDLE_REACH,
+                    hy - TEXT_HANDLE_REACH,
+                    2.0 * TEXT_HANDLE_REACH,
+                    2.0 * TEXT_HANDLE_REACH,
+                );
+                out.hit(grab, Hit::TextArc(k as u8));
+            }
+        }
         // a box's handles on its frame: its corners and sides' middles (measured: small discs on
         // the frame; a side's dragged the box narrows and its lines wrap again)
         let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);

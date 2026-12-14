@@ -52,6 +52,10 @@ pub mod item {
     pub const TEXT_LIST: u32 = 7061;
     pub const CIRCULAR: u32 = 7062;
     pub const JUSTIFY: u32 = 7063;
+    /// Circular text's rows under its "+" (our own numbers: never stored).
+    pub const CIRCLE_RADIUS: u32 = 7064;
+    pub const CIRCLE_DIRECTION: u32 = 7065;
+    pub const CIRCLE_EVEN: u32 = 7066;
     pub const TARGET_COLOUR: u32 = 5300;
 }
 
@@ -525,6 +529,13 @@ pub struct TextTool {
     /// What a drag does (measured list): 0 makes a text box, 1 selects text, 2 nothing more than a
     /// press.
     pub drag: u8,
+    /// New texts set round a circle (stored `TextLayoutCircularEnabled`), its radius in canvas
+    /// pixels (`TextLayoutCircularRadius`), clockwise or not (`TextLayoutCircularDirection` 0 or
+    /// 1) and spaced evenly (`TextLayoutCircularJustify`).
+    pub circular: bool,
+    pub radius: f32,
+    pub clockwise: bool,
+    pub even: bool,
 }
 
 impl TextTool {
@@ -546,9 +557,17 @@ impl TextTool {
             TEXT_ANTI_ALIASING,
             TEXT_LIST,
             CIRCULAR,
+            CIRCLE_RADIUS,
+            CIRCLE_DIRECTION,
+            CIRCLE_EVEN,
             TEXT_MODE,
             KEEP_ASPECT,
         ]
+    }
+
+    /// The circle a new text is set round, when the tool sets new texts round one.
+    pub fn circle(&self) -> Option<crate::text::TextCircle> {
+        self.circular.then(|| crate::text::TextCircle::new(self.radius, self.clockwise, self.even))
     }
 }
 
@@ -664,6 +683,25 @@ impl OpSettings {
                 crate::subtool::item::BLEND_MODE,
                 crate::subtool::item::ANTI_ALIASING,
                 crate::subtool::item::STABILIZATION,
+            ],
+            // a circular text's sub tool shows its circle's rows after the direction (ours)
+            OpSettings::Text(t) if t.circular => vec![
+                APPLY_TO,
+                DRAG,
+                TEXT_SELECT_MODE,
+                FONT,
+                FONT_SIZE,
+                STYLE,
+                ALIGNMENT,
+                WRAP,
+                DIRECTION,
+                CIRCULAR,
+                CIRCLE_RADIUS,
+                CIRCLE_DIRECTION,
+                CIRCLE_EVEN,
+                TEXT_COLOUR,
+                TEXT_MODE,
+                KEEP_ASPECT,
             ],
             OpSettings::Text(_) => vec![
                 APPLY_TO,
@@ -867,7 +905,18 @@ pub fn text_defaults() -> TextTool {
         keep_aspect: false,
         font: String::new(),
         drag: 0,
+        circular: false,
+        radius: crate::text::CIRCLE_RADIUS,
+        clockwise: true,
+        even: false,
     }
+}
+
+/// The circular text sub tool's settings (stored: the text's with circular text on, radius 100,
+/// clockwise, not spaced evenly, a drag selecting text, the alignment's third code: read as
+/// centred).
+pub fn circular_text_defaults() -> TextTool {
+    TextTool { circular: true, alignment: 1, drag: 1, ..text_defaults() }
 }
 
 /// Our default selection, fill, gradient and text tools (in the measured order of their sub
@@ -938,7 +987,11 @@ pub fn tools() -> Vec<OpToolDef> {
             key: 'T',
             group: "Text",
             selected: 0,
-            sub_tools: vec![sub("Text", OpSettings::Text(text_defaults()))],
+            // stored: Text, then Circular text
+            sub_tools: vec![
+                sub("Text", OpSettings::Text(text_defaults())),
+                sub("Circular text", OpSettings::Text(circular_text_defaults())),
+            ],
         },
         // measured: three sub tools, the first chosen
         OpToolDef {

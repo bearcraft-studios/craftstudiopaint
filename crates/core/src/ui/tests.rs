@@ -5,6 +5,7 @@ use craftstudiopaint_engine::document::Document;
 
 use crate::touch::PointerKind;
 
+mod text1;
 mod tools2;
 mod tools3;
 mod tools4;
@@ -2370,7 +2371,8 @@ fn the_text_list_types_a_character_at_the_caret_and_backspace_takes_one() {
     assert!(f.select_version > version);
     r.click(Hit::Act(Action::TextListBackspace));
     assert_eq!(r.e.editing_text_box().map(|t| t.text.as_str()), Some("Hello there"));
-    // the next block, then closed again by its row
+    // a block from the blocks' list, then closed again by its row
+    r.click(Hit::TextListBlocks);
     r.click(Hit::TextListBlock(1));
     assert_eq!(r.ui.text_list.map(|t| t.1), Some(1));
     r.click(Hit::Choice(ChoiceId::Prop(item::TEXT_LIST)));

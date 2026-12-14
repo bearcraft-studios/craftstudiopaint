@@ -574,6 +574,9 @@ fn text_json(t: &TextBox) -> Value {
         "font": t.font, "align": t.align.code(), "vertical": t.vertical, "lineSpace": t.line_space,
         "bold": t.bold, "italic": t.italic, "underline": t.underline, "strike": t.strike,
         "frame": t.frame.map(|(w, h)| [w, h]), "angle": t.turn(), "justify": t.justify,
+        "circle": t.circle.map(|c| json!({
+            "radius": c.radius, "clockwise": c.clockwise, "start": c.start, "end": c.end, "even": c.even,
+        })),
     });
     if let Some(o) = v.as_object_mut() {
         o.insert("styles".into(), json!(t.styles.iter().map(|c| c.bits()).collect::<Vec<_>>()));
@@ -2324,6 +2327,13 @@ fn text_from(t: &Value) -> TextBox {
         }),
         angle: f(t, "angle", 0.0),
         justify: t.get("justify").and_then(Value::as_u64).map(|j| j.min(3) as u8),
+        circle: t.get("circle").filter(|c| c.is_object()).map(|c| craftstudiopaint_engine::text::TextCircle {
+            radius: f(c, "radius", craftstudiopaint_engine::text::CIRCLE_RADIUS),
+            clockwise: b(c, "clockwise", true),
+            start: f(c, "start", 0.0),
+            end: f(c, "end", 0.0),
+            even: b(c, "even", false),
+        }),
     };
     // each character's look: its styles' bits, its size, colour and face (the text's own
     // where a file has none)
@@ -2622,6 +2632,24 @@ mod tests {
         let mut d = doc;
         let id = d.add_layer();
         assert!(la.iter().all(|l| l.id != id));
+    }
+
+    #[test]
+    fn a_text_round_a_circle_or_in_a_box_down_the_page_reads_back_as_saved() {
+        use craftstudiopaint_engine::text::TextCircle;
+        let mut t = TextBox::new("round", 50.0, 60.0, 30.0, Rgba::BLACK);
+        t.circle = Some(TextCircle { radius: 80.0, clockwise: false, start: 10.0, end: 200.0, even: true });
+        assert_eq!(text_from(&text_json(&t)), t);
+        let mut d = TextBox::new("down", 5.0, 6.0, 30.0, Rgba::BLACK);
+        d.vertical = true;
+        d.frame = Some((100.0, 200.0));
+        assert_eq!(text_from(&text_json(&d)), d);
+        // an older file's text has no circle
+        let mut old = text_json(&t);
+        if let Some(o) = old.as_object_mut() {
+            o.remove("circle");
+        }
+        assert_eq!(text_from(&old).circle, None);
     }
 
     #[test]

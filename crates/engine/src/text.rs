@@ -7,6 +7,8 @@
 //! those set on a selection while the text was typed (measured: only the selected characters
 //! change, a line's characters share one baseline at its biggest characters' ascent, and what is
 //! typed after a character takes its look).
+//! A box dragged out holds the lines across (wrapping at its width) or the columns down (wrapping
+//! at its height, from its right side); a text on a circle sets its first line round it.
 
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
 
@@ -41,6 +43,73 @@ impl TextAlign {
             _ => TextAlign::Left,
         }
     }
+}
+
+/// A text set round a circle (its first line alone; underline, strike and a box's wrapping left
+/// out): the circle's middle is the text's point, each character stands on it at its place along
+/// the line, turned to follow it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextCircle {
+    /// The circle's radius, canvas pixels.
+    pub radius: f32,
+    /// Clockwise: the characters run clockwise, standing outside the circle; else they run the
+    /// other way round, standing inside it.
+    pub clockwise: bool,
+    /// Where the text's stretch of the circle starts and ends, degrees clockwise from the
+    /// circle's top (the same: all the way round).
+    pub start: f32,
+    pub end: f32,
+    /// The characters spaced evenly from the start to the end.
+    pub even: bool,
+}
+
+/// The circle a circular text starts on: the sub tool's radius (stored 100).
+pub const CIRCLE_RADIUS: f32 = 100.0;
+/// A circle's radius limits, canvas pixels.
+pub const CIRCLE_MIN: f32 = 1.0;
+pub const CIRCLE_MAX: f32 = 5000.0;
+
+impl TextCircle {
+    /// A circle all the way round, its stretch's middle at the top (clockwise) or the bottom.
+    pub fn new(radius: f32, clockwise: bool, even: bool) -> TextCircle {
+        let at = if clockwise { 180.0 } else { 0.0 };
+        TextCircle { radius, clockwise, start: at, end: at, even }
+    }
+
+    /// The radius as used: within the limits (the default for an unusable one).
+    pub fn r(&self) -> f32 {
+        if self.radius.is_finite() { self.radius.clamp(CIRCLE_MIN, CIRCLE_MAX) } else { CIRCLE_RADIUS }
+    }
+
+    /// How far round the text's stretch goes, degrees: from the start to the end the way the
+    /// characters run, more than 0 and up to 360 (the same start and end: 360).
+    pub fn span(&self) -> f32 {
+        let (s, e) = (finite(self.start), finite(self.end));
+        let mut d = if self.clockwise { e - s } else { s - e };
+        d = d.rem_euclid(360.0);
+        if d.abs() < 1e-6 { 360.0 } else { d }
+    }
+
+    /// The stretch's length, canvas pixels (rounded up to a whole pixel).
+    pub fn room(&self) -> f32 {
+        (self.r() * self.span().to_radians() - 1e-6).ceil().max(1.0)
+    }
+
+    /// The angle (radians, clockwise from the top) of the place `s` pixels along the stretch.
+    pub fn angle_at(&self, s: f32) -> f32 {
+        let a = finite(self.start).to_radians();
+        if self.clockwise { a + s / self.r() } else { a - s / self.r() }
+    }
+
+    /// The point on a circle round (`cx`, `cy`) `out` pixels beyond the radius at angle `theta`.
+    pub fn point(&self, cx: f32, cy: f32, theta: f32, out: f32) -> (f32, f32) {
+        let r = self.r() + out;
+        (cx + r * theta.sin(), cy - r * theta.cos())
+    }
+}
+
+fn finite(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
 }
 
 /// A character's look: bold, italic, underlined, struck through, its size (points), its colour
@@ -109,8 +178,9 @@ pub struct TextBox {
     /// `faces[n - 1]`).
     pub faces: Vec<String>,
     /// A text box dragged out: its width and height, canvas pixels, from the text's corner; the
-    /// lines wrap at its width and what runs past its foot is hidden (measured). None: each line
-    /// runs as long as it is typed.
+    /// lines wrap at its width and what runs past its foot is hidden (measured); down the page
+    /// the columns wrap at its height from its right side and what runs past its left is hidden.
+    /// None: each line runs as long as it is typed.
     pub frame: Option<(f32, f32)>,
     /// How far the text is turned about its box's middle, radians, clockwise as it shows (the
     /// turning handle over the box's top, measured).
@@ -118,6 +188,17 @@ pub struct TextBox {
     /// A box's lines filled out to its width (measured: four choices under Wrap text at frame):
     /// 0, 1, 2 the last line of each paragraph left, centred or right; 3 every line filled.
     pub justify: Option<u8>,
+    /// Set round a circle (its middle at `x`, `y`).
+    pub circle: Option<TextCircle>,
+}
+
+/// Where a line (or column) starts: its first character's place in the text and the caret's
+/// line there (canvas pixels, the text upright).
+#[derive(Clone, Copy, Debug)]
+struct LineMark {
+    first: usize,
+    from: (f32, f32),
+    to: (f32, f32),
 }
 
 /// The underline's and the strike's thickness, and the underline's gap under the baseline, ems
@@ -233,6 +314,17 @@ struct Placed {
     face: usize,
     index: usize,
     px: f32,
+    /// Turned about its baseline origin by this much, radians clockwise (a text on a circle).
+    spin: f32,
+}
+
+impl Placed {
+    /// A point `along` the glyph's baseline and `down` from it (in its own upright frame) where it
+    /// shows.
+    fn at(&self, along: f32, down: f32) -> (f32, f32) {
+        let (s, c) = self.spin.sin_cos();
+        (self.x + along * c - down * s, self.y + along * s + down * c)
+    }
 }
 
 /// A face's slot by its family (0 the text's own) and styles: regular, bold, italic, bold italic.
@@ -284,6 +376,7 @@ impl TextBox {
             frame: None,
             angle: 0.0,
             justify: None,
+            circle: None,
         }
     }
 
@@ -322,9 +415,10 @@ impl TextBox {
         [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| self.turned_point(x, y, dpi))
     }
 
-    /// The box's width and height when it is one (across only), canvas pixels.
+    /// The box's width and height when it is one (across or down; a text on a circle has none),
+    /// canvas pixels.
     pub fn frame_size(&self) -> Option<(f32, f32)> {
-        self.frame.filter(|(w, h)| !self.vertical && w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+        self.frame.filter(|(w, h)| self.circle.is_none() && w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
     }
 
     /// Whether canvas point (`x`, `y`) is on the text (its box), at `dpi`.
@@ -594,12 +688,15 @@ impl TextBox {
             .collect()
     }
 
-    /// Sets the text out: the glyphs placed, and the box they fill (x0, y0, x1, y1), canvas
-    /// pixels. A line's characters share one baseline, as far under its top as its biggest
-    /// characters' ascent (measured); lines stand the spacing of their biggest size apart.
-    fn set_out(&self, faces: &Faces, dpi: u32) -> (Vec<Placed>, [f32; 4]) {
+    /// Sets the text out: the glyphs placed, the box they fill (x0, y0, x1, y1) and where each
+    /// line starts, canvas pixels. A line's characters share one baseline, as far under its top as
+    /// its biggest characters' ascent (measured); lines stand the spacing of their biggest size
+    /// apart.
+    fn set_out(&self, faces: &Faces, dpi: u32) -> (Vec<Placed>, [f32; 4], Vec<LineMark>) {
         let px = self.size_px(dpi);
-        let Some(main) = faces.font(faces.main) else { return (Vec::new(), [self.x, self.y, self.x, self.y]) };
+        let Some(main) = faces.font(faces.main) else {
+            return (Vec::new(), [self.x, self.y, self.x, self.y], Vec::new());
+        };
         let scaled_main = main.as_scaled(em_scale(main, px));
         let (ascent, descent) = (scaled_main.ascent(), -scaled_main.descent());
         let pitch = self.pitch(dpi);
@@ -650,10 +747,10 @@ impl TextBox {
                 }
                 prev = Some((face, id));
                 if turned {
-                    out.push(Placed { id, x, y: along, turned, face, index, px: cpx });
+                    out.push(Placed { id, x, y: along, turned, face, index, px: cpx, spin: 0.0 });
                 } else {
                     x = along;
-                    out.push(Placed { id, x, y, turned, face, index, px: cpx });
+                    out.push(Placed { id, x, y, turned, face, index, px: cpx, spin: 0.0 });
                 }
                 along += scaled.h_advance(id);
             }
@@ -664,6 +761,42 @@ impl TextBox {
             place_run(&mut scratch, run, first, 0.0, 0.0, false)
         };
         let mut out = Vec::new();
+        let mut marks = Vec::new();
+        // round a circle: the first line alone, set across from the stretch's start (lined up in
+        // it, or spread evenly over it), each character's middle on the circle at its place
+        // along, turned to follow it (clockwise standing outside, else inside)
+        if let Some(c) = self.circle {
+            let (first, line) = lines.first().cloned().unwrap_or((0, Vec::new()));
+            let mut across = Vec::new();
+            let w = place_run(&mut across, &line, first, 0.0, 0.0, false);
+            let room = c.room();
+            let n = across.len();
+            let (offset, extra) = if c.even && n > 1 {
+                let gaps = if c.span() >= 360.0 { n } else { n - 1 };
+                (0.0, (room - w) / gaps as f32)
+            } else {
+                let off = match self.align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Centre => (room - w) / 2.0,
+                    TextAlign::Right => room - w,
+                };
+                (off, 0.0)
+            };
+            let (cx, cy) = (self.x, self.y);
+            for (k, g) in across.into_iter().enumerate() {
+                let adv = faces.font(g.face).map_or(0.0, |f| f.as_scaled(em_scale(f, g.px)).h_advance(g.id));
+                let theta = c.angle_at(offset + g.x + k as f32 * extra + adv / 2.0);
+                let spin = if c.clockwise { theta } else { theta - std::f32::consts::PI };
+                let (mx, my) = c.point(cx, cy, theta, 0.0);
+                let (sn, cs) = spin.sin_cos();
+                out.push(Placed { x: mx - cs * adv / 2.0, y: my - sn * adv / 2.0, spin, ..g });
+            }
+            let theta = c.angle_at(offset);
+            let (inner, outer) = if c.clockwise { (-descent, ascent) } else { (-ascent, descent) };
+            marks.push(LineMark { first, from: c.point(cx, cy, theta, inner), to: c.point(cx, cy, theta, outer) });
+            let r = c.r() + px;
+            return (out, [cx - r, cy - r, cx + r, cy + r], marks);
+        }
         if !self.vertical {
             // a box's lines wrap at its width: after the last space that fits, else before the
             // character that doesn't (the spaces at a wrap stay at the line's end)
@@ -741,6 +874,7 @@ impl TextBox {
                 if fill && gaps > 0 && wide > *w {
                     let extra = (wide - w) / gaps as f32;
                     let mut x = self.x;
+                    marks.push(LineMark { first: *first, from: (x, baseline - a), to: (x, baseline + d) });
                     let mut start = 0;
                     while start < line.len() {
                         let end = line.iter().skip(start).position(|c| *c == ' ').map_or(line.len(), |p| start + p + 1);
@@ -765,19 +899,36 @@ impl TextBox {
                         TextAlign::Centre => (wide - w) / 2.0,
                         TextAlign::Right => wide - w,
                     };
+                marks.push(LineMark { first: *first, from: (x, baseline - a), to: (x, baseline + d) });
                 place_run(&mut out, line, *first, x, baseline, false);
             }
             let bottom = if lines.is_empty() { self.y + ascent + descent } else { baseline + last_descent };
             // a box keeps its own size whatever it holds (measured)
             let bottom = self.frame_size().map_or(bottom, |f| self.y + f.1);
-            return (out, [self.x, self.y, self.x + wide, bottom]);
+            return (out, [self.x, self.y, self.x + wide, bottom], marks);
         }
-        // down: columns right to left, each as long as it runs from the top
-        let first_axis = self.x - DOWN_PRESS_RIGHT * px;
-        let mut longest = 0.0f32;
-        for (i, (first, chars)) in lines.iter().enumerate() {
-            let axis = first_axis - i as f32 * pitch;
-            let mut y = self.y;
+        // down: columns right to left, each from the top (a box's from its right side, wrapping at
+        // its foot: after the last space a run on its side fits, else before the character that
+        // doesn't), lined up top, middle or bottom in the box (as tall as the longest)
+        let frame = self.frame_size();
+        let first_axis = match frame {
+            Some((w, _)) => self.x + w - pitch / 2.0,
+            None => self.x - DOWN_PRESS_RIGHT * px,
+        };
+        let limit = frame.map(|f| f.1);
+        // a column's pieces: its line, the characters from and to, standing upright (an em-tall
+        // cell) or on their side, and their length down the column
+        struct Piece {
+            line: usize,
+            from: usize,
+            to: usize,
+            upright: bool,
+            len: f32,
+        }
+        let mut columns: Vec<(usize, Vec<Piece>, f32)> = Vec::new();
+        for (li, (first, chars)) in lines.iter().enumerate() {
+            let mut col: Vec<Piece> = Vec::new();
+            let (mut len, mut col_first) = (0.0f32, *first);
             let mut k = 0;
             while let Some(&c) = chars.get(k) {
                 let half = half_width(c);
@@ -786,24 +937,87 @@ impl TextBox {
                 } else {
                     k + 1
                 };
-                let run = chars.get(k..end).unwrap_or_default();
-                if half && end - k > UPRIGHT_RUN {
-                    // on its side, its height (ascent and descent) centred on the column
-                    y += place_run(&mut out, run, first + k, axis - (ascent - descent) / 2.0, y, true);
-                } else {
-                    // upright, side by side in an em-tall cell centred on the column
-                    let w = width_of(run, first + k);
-                    place_run(&mut out, run, first + k, axis - w / 2.0, y + ascent, false);
-                    y += px;
+                if !(half && end - k > UPRIGHT_RUN) {
+                    if limit.is_some_and(|h| len + px > h) && !col.is_empty() {
+                        columns.push((col_first, std::mem::take(&mut col), len));
+                        (len, col_first) = (0.0, first + k);
+                    }
+                    col.push(Piece { line: li, from: k, to: end, upright: true, len: px });
+                    len += px;
+                    k = end;
+                    continue;
+                }
+                let mut from = k;
+                while from < end {
+                    let room = limit.map_or(f32::INFINITY, |h| h - len);
+                    let mut to = end;
+                    let mut piece = width_of(chars.get(from..end).unwrap_or_default(), first + from);
+                    if piece > room {
+                        let mut fit = from;
+                        while fit < end && width_of(chars.get(from..fit + 1).unwrap_or_default(), first + from) <= room
+                        {
+                            fit += 1;
+                        }
+                        if fit == from && !col.is_empty() {
+                            // nothing fits: the next column
+                            columns.push((col_first, std::mem::take(&mut col), len));
+                            (len, col_first) = (0.0, first + from);
+                            continue;
+                        }
+                        let fit = fit.max(from + 1);
+                        to = match chars.get(from..fit).and_then(|seg| seg.iter().rposition(|c| *c == ' ')) {
+                            Some(sp) if sp > 0 => from + sp + 1,
+                            _ => fit,
+                        };
+                        piece = width_of(chars.get(from..to).unwrap_or_default(), first + from);
+                    }
+                    col.push(Piece { line: li, from, to, upright: false, len: piece });
+                    len += piece;
+                    from = to;
+                    if from < end {
+                        columns.push((col_first, std::mem::take(&mut col), len));
+                        (len, col_first) = (0.0, first + from);
+                    }
                 }
                 k = end;
             }
-            longest = longest.max(y - self.y);
+            columns.push((col_first, col, len));
         }
-        let n = lines.len().max(1) as f32;
-        let right = first_axis + pitch / 2.0;
-        let left = first_axis - (n - 1.0) * pitch - pitch / 2.0;
-        (out, [left, self.y, right, self.y + longest.max(px)])
+        let longest = columns.iter().map(|c| c.2).fold(0.0f32, f32::max);
+        let tall = limit.unwrap_or(longest.max(px));
+        for (i, (col_first, pieces, len)) in columns.iter().enumerate() {
+            let axis = first_axis - i as f32 * pitch;
+            let mut y = self.y
+                + match self.align {
+                    TextAlign::Left => 0.0,
+                    TextAlign::Centre => (tall - len) / 2.0,
+                    TextAlign::Right => tall - len,
+                };
+            marks.push(LineMark { first: *col_first, from: (axis - px / 2.0, y), to: (axis + px / 2.0, y) });
+            for p in pieces {
+                let Some((first, chars)) = lines.get(p.line) else { continue };
+                let run = chars.get(p.from..p.to).unwrap_or_default();
+                if p.upright {
+                    // upright, side by side in an em-tall cell centred on the column
+                    let w = width_of(run, first + p.from);
+                    place_run(&mut out, run, first + p.from, axis - w / 2.0, y + ascent, false);
+                } else {
+                    // on its side, its height (ascent and descent) centred on the column
+                    place_run(&mut out, run, first + p.from, axis - (ascent - descent) / 2.0, y, true);
+                }
+                y += p.len;
+            }
+        }
+        let n = columns.len().max(1) as f32;
+        let bounds = match frame {
+            // a box keeps its own size whatever it holds
+            Some((w, h)) => [self.x, self.y, self.x + w, self.y + h],
+            None => {
+                let right = first_axis + pitch / 2.0;
+                [first_axis - (n - 1.0) * pitch - pitch / 2.0, self.y, right, self.y + longest.max(px)]
+            }
+        };
+        (out, bounds, marks)
     }
 
     /// The box the text fills, canvas pixels at `dpi`: (x0, y0, x1, y1).
@@ -816,7 +1030,7 @@ impl TextBox {
     pub fn char_boxes(&self, start: usize, end: usize, dpi: u32) -> Vec<[f32; 4]> {
         let (a, b) = (start.min(end), start.max(end));
         let faces = self.faces();
-        let (placed, _) = self.set_out(&faces, dpi);
+        let (placed, ..) = self.set_out(&faces, dpi);
         placed
             .iter()
             .filter(|p| p.index >= a && p.index < b)
@@ -826,11 +1040,55 @@ impl TextBox {
                 let (ascent, descent, adv) = (m.ascent(), -m.descent(), m.h_advance(p.id));
                 Some(if p.turned {
                     [p.x - descent, p.y, p.x + ascent, p.y + adv]
+                } else if p.spin != 0.0 {
+                    // turned on a circle: the box round its turned corners
+                    let pts = [p.at(0.0, -ascent), p.at(adv, -ascent), p.at(adv, descent), p.at(0.0, descent)];
+                    pts.iter().fold(
+                        [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+                        |[x0, y0, x1, y1], (x, y)| [x0.min(*x), y0.min(*y), x1.max(*x), y1.max(*y)],
+                    )
                 } else {
                     [p.x, p.y - ascent, p.x + adv, p.y + descent]
                 })
             })
             .collect()
+    }
+
+    /// The caret's line before character `index` (the character count: after the last), canvas
+    /// pixels as the text shows (turned as it is): across a line's band at the character's
+    /// leading side (or the one before's trailing side), across a column at a character's top,
+    /// at a line's start when it holds nothing.
+    pub fn caret(&self, index: usize, dpi: u32) -> ((f32, f32), (f32, f32)) {
+        let faces = self.faces();
+        let (placed, _, marks) = self.set_out(&faces, dpi);
+        let px = self.size_px(dpi);
+        let edge = |p: &Placed, after: bool| -> Option<((f32, f32), (f32, f32))> {
+            let font = faces.font(p.face)?;
+            let m = font.as_scaled(em_scale(font, p.px));
+            let (ascent, descent, adv) = (m.ascent(), -m.descent(), m.h_advance(p.id));
+            let along = if after { adv } else { 0.0 };
+            Some(if p.turned {
+                ((p.x - descent, p.y + along), (p.x + ascent, p.y + along))
+            } else if self.vertical && self.circle.is_none() {
+                // upright in a column: across it at its em-tall cell's top or foot
+                let top = p.y - ascent + if after { p.px } else { 0.0 };
+                let mid = p.x + adv / 2.0;
+                ((mid - p.px / 2.0, top), (mid + p.px / 2.0, top))
+            } else {
+                (p.at(along, -ascent), p.at(along, descent))
+            })
+        };
+        let seg = placed
+            .iter()
+            .find(|p| p.index == index)
+            .and_then(|p| edge(p, false))
+            .or_else(|| {
+                index.checked_sub(1).and_then(|i| placed.iter().find(|p| p.index == i)).and_then(|p| edge(p, true))
+            })
+            .or_else(|| marks.iter().rev().find(|m| m.first <= index).map(|m| (m.from, m.to)))
+            .unwrap_or(((self.x, self.y), (self.x, self.y + px)));
+        let show = |(x, y): (f32, f32)| if self.turn() != 0.0 { self.turned_point(x, y, dpi) } else { (x, y) };
+        (show(seg.0), show(seg.1))
     }
 
     /// The place between characters nearest canvas point (`x`, `y`) at `dpi` (0 before the
@@ -840,7 +1098,7 @@ impl TextBox {
         let (x, y) = if self.turn() != 0.0 { self.upright_point(x, y, dpi) } else { (x, y) };
         let n = self.text.chars().count();
         let faces = self.faces();
-        let (placed, _) = self.set_out(&faces, dpi);
+        let (placed, ..) = self.set_out(&faces, dpi);
         let mut best: Option<(f32, usize)> = None;
         for p in &placed {
             let Some(font) = faces.font(p.face) else { continue };
@@ -849,6 +1107,12 @@ impl TextBox {
             // across the line (its band) and along it (which half of the character)
             let (across, along, start, len) = if p.turned {
                 (((p.x - descent) - x).max(x - (p.x + ascent)).max(0.0), y, p.y, adv)
+            } else if p.spin != 0.0 {
+                // on a circle: the point read in the character's own upright frame
+                let (dx, dy) = (x - p.x, y - p.y);
+                let (s, c) = p.spin.sin_cos();
+                let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
+                ((-ascent - v).max(v - descent).max(0.0), u, 0.0, adv)
             } else {
                 (((p.y - ascent) - y).max(y - (p.y + descent)).max(0.0), x, p.x, adv)
             };
@@ -936,17 +1200,24 @@ impl TextBox {
     fn render_upright(&self, width: u32, height: u32, dpi: u32, shift: (i64, i64)) -> Raster {
         let mut r = Raster::new(width, height);
         let faces = self.faces();
-        let (placed, _) = self.set_out(&faces, dpi);
-        // a box hides what runs past it (measured: a line past its foot cut at the box's edge)
+        let (placed, ..) = self.set_out(&faces, dpi);
+        // a box hides what runs past it (measured: a line past its foot cut at the box's edge;
+        // down the page, a column past its left side)
         let clip = self.frame_size().map(|(w, h)| {
             let (x0, y0) = (self.x.floor() as i64, self.y.floor() as i64);
             (x0, y0, (self.x + w).ceil() as i64, (self.y + h).ceil() as i64)
         });
+        let down = self.vertical;
         let mut plot = |c: Rgba, cx: i64, cy: i64, cover: f32| {
-            if let Some((x0, y0, x1, y1)) = clip
-                && (cx < x0 - 2 || cy < y0 || cx >= x1 + 2 || cy >= y1)
-            {
-                return;
+            if let Some((x0, y0, x1, y1)) = clip {
+                let out = if down {
+                    cx < x0 || cy < y0 - 2 || cx >= x1 + 2 || cy >= y1 + 2
+                } else {
+                    cx < x0 - 2 || cy < y0 || cx >= x1 + 2 || cy >= y1
+                };
+                if out {
+                    return;
+                }
             }
             let (cx, cy) = (cx - shift.0, cy - shift.1);
             if cx < 0 || cy < 0 || cx >= i64::from(width) || cy >= i64::from(height) {
@@ -983,6 +1254,55 @@ impl TextBox {
                     let (u, v) = (b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy));
                     plot(c, ox - v - 1, oy + u, cover);
                 });
+            } else if p.spin != 0.0 {
+                // turned on a circle: drawn upright from the origin, then each pixel it turns onto
+                // looks back into that (bilinear)
+                let Some(o) = font.outline_glyph(p.id.with_scale_and_position(scale, point(0.0, 0.0))) else {
+                    continue;
+                };
+                let b = o.px_bounds();
+                let (gw, gh) = (b.width().ceil().max(0.0) as usize + 1, b.height().ceil().max(0.0) as usize + 1);
+                if gw * gh > 4_000_000 {
+                    continue;
+                }
+                let mut cov = vec![0.0f32; gw * gh];
+                o.draw(|gx, gy, cover| {
+                    if let Some(v) = cov.get_mut(gy as usize * gw + gx as usize) {
+                        *v = cover;
+                    }
+                });
+                let at = |i: i64, j: i64| -> f32 {
+                    if i < 0 || j < 0 || i >= gw as i64 || j >= gh as i64 {
+                        return 0.0;
+                    }
+                    cov.get(j as usize * gw + i as usize).copied().unwrap_or(0.0)
+                };
+                let corners = [(b.min.x, b.min.y), (b.max.x, b.min.y), (b.max.x, b.max.y), (b.min.x, b.max.y)]
+                    .map(|(u, v)| p.at(u, v));
+                let (lx, ly, hx, hy) = corners.iter().fold(
+                    (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY),
+                    |(a, b, c, d), (x, y)| (a.min(*x), b.min(*y), c.max(*x), d.max(*y)),
+                );
+                if ![lx, ly, hx, hy].iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let (sn, cs) = p.spin.sin_cos();
+                for py in (ly.floor() as i64 - 1)..=(hy.ceil() as i64) {
+                    for qx in (lx.floor() as i64 - 1)..=(hx.ceil() as i64) {
+                        let (dx, dy) = (qx as f32 + 0.5 - p.x, py as f32 + 0.5 - p.y);
+                        let (u, v) = (dx * cs + dy * sn, -dx * sn + dy * cs);
+                        let (fx, fy) = (u - b.min.x - 0.5, v - b.min.y - 0.5);
+                        let (ix, iy) = (fx.floor() as i64, fy.floor() as i64);
+                        let (tx, ty) = (fx - fx.floor(), fy - fy.floor());
+                        let cover = at(ix, iy) * (1.0 - tx) * (1.0 - ty)
+                            + at(ix + 1, iy) * tx * (1.0 - ty)
+                            + at(ix, iy + 1) * (1.0 - tx) * ty
+                            + at(ix + 1, iy + 1) * tx * ty;
+                        if cover > 0.0 {
+                            plot(c, qx, py, cover);
+                        }
+                    }
+                }
             } else {
                 // a bold the face lacks: each glyph drawn again a little to the right
                 let bold_shift = if fake_bold { (px / 30.0).max(0.5) } else { 0.0 };
@@ -1009,7 +1329,7 @@ impl TextBox {
         }
         // underline and strike: a line under (or through) each character that has it (across
         // only), the characters' pieces joining up
-        if !self.vertical {
+        if !self.vertical && self.circle.is_none() {
             for p in placed.iter().filter(|p| !p.turned) {
                 let st = self.style_at(p.index);
                 if !(st.underline || st.strike) {
@@ -1391,7 +1711,7 @@ cd",
         let mut t = TextBox::new("one two three four five six seven", 10.0, 10.0, 24.0, Rgba::BLACK);
         t.frame = Some((200.0, 200.0));
         let right_end = |t: &TextBox, line: usize| {
-            let (placed, _) = t.set_out(&t.faces(), 72);
+            let (placed, ..) = t.set_out(&t.faces(), 72);
             let ys: Vec<f32> = {
                 let mut v: Vec<f32> = placed.iter().map(|p| p.y).collect();
                 v.dedup();
@@ -1409,7 +1729,7 @@ cd",
         let filled = right_end(&t, 0);
         // the first line now reaches nearer the box's right side; the last stays where it was
         assert!(filled > plain + 5.0, "{plain} {filled}");
-        let (placed, _) = t.set_out(&t.faces(), 72);
+        let (placed, ..) = t.set_out(&t.faces(), 72);
         let lines = {
             let mut v: Vec<f32> = placed.iter().map(|p| p.y).collect();
             v.dedup();
@@ -1426,5 +1746,145 @@ cd",
         let short = right_end(&one, 0);
         one.justify = Some(3);
         assert!(right_end(&one, 0) > short + 50.0);
+    }
+
+    /// The middle of a character's box.
+    fn mid(b: [f32; 4]) -> (f32, f32) {
+        ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+    }
+
+    #[test]
+    fn a_box_down_the_page_wraps_its_columns_at_its_foot_from_its_right_side() {
+        // ten full-width characters down a box 200 wide and 100 tall at 30 px: three em-tall
+        // cells a column, four columns from the box's right side, 36 px apart
+        let words: String = "あいうえおかきくけこ".into();
+        let mut t = TextBox::new(&words, 20.0, 10.0, 30.0, Rgba::BLACK);
+        t.vertical = true;
+        t.frame = Some((200.0, 100.0));
+        assert_eq!(t.frame_size(), Some((200.0, 100.0)));
+        let boxes = t.char_boxes(0, 10, 72);
+        assert_eq!(boxes.len(), 10);
+        let xs: Vec<f32> = boxes.iter().map(|b| mid(*b).0).collect();
+        let ys: Vec<f32> = boxes.iter().map(|b| b[1]).collect();
+        // the first column's middle half a pitch in from the box's right side
+        assert!((xs[0] - (20.0 + 200.0 - 18.0)).abs() < 1.0, "{xs:?}");
+        for (k, (x, y)) in xs.iter().zip(&ys).enumerate() {
+            let (col, row) = (k / 3, k % 3);
+            assert!((x - (xs[0] - 36.0 * col as f32)).abs() < 1.0, "{k}: {xs:?}");
+            assert!((y - (ys[0] + 30.0 * row as f32)).abs() < 1.0, "{k}: {ys:?}");
+        }
+        // every cell inside the box's height; the box keeps its own size
+        assert!(boxes.iter().all(|b| b[3] <= 110.0 + 0.5), "{boxes:?}");
+        assert_eq!(t.bounds(72), [20.0, 10.0, 220.0, 110.0]);
+        // a box too narrow for all: what runs past its left side is hidden
+        let mut narrow = t.clone();
+        narrow.frame = Some((80.0, 100.0));
+        let ink = narrow.render(300, 200, 72).painted_bounds();
+        assert!(!ink.is_empty() && ink.x0 >= 20 && ink.x1 <= 102, "{ink:?}");
+        // a run of Latin letters lies on its side and breaks after a space at the foot
+        let mut latin = TextBox::new("abcdef ghijkl", 20.0, 10.0, 30.0, Rgba::BLACK);
+        latin.vertical = true;
+        latin.frame = Some((200.0, 140.0));
+        let b = latin.char_boxes(0, 13, 72);
+        let col = |k: usize| mid(b[k]).0;
+        assert!((col(0) - col(5)).abs() < 1.0 && col(7) < col(0) - 30.0, "{b:?}");
+        // lined up at the foot: the columns end at the box's foot
+        let mut foot = t.clone();
+        foot.text = "あい".into();
+        foot.align = TextAlign::Right;
+        let fb = foot.char_boxes(0, 2, 72);
+        assert!((fb[1][1] + 30.0 - 110.0).abs() < 1.0, "{fb:?}");
+    }
+
+    #[test]
+    fn a_text_round_a_circle_stands_on_it_turned_to_follow_it() {
+        // its stretch's middle at the top (clockwise, a circle all the way round), centred
+        let mut t = TextBox::new("ABC", 200.0, 200.0, 30.0, Rgba::BLACK);
+        t.align = TextAlign::Centre;
+        t.circle = Some(TextCircle::new(100.0, true, false));
+        let b = t.char_boxes(0, 3, 72);
+        assert_eq!(b.len(), 3);
+        let (bx, by) = mid(b[1]);
+        // the middle letter over the circle's top, standing outside it
+        assert!((bx - 200.0).abs() < 2.0 && by < 100.0 && by > 70.0, "{b:?}");
+        // the others either side of it, lower down as the circle falls away, turned
+        let ((ax, ay), (cx, cy)) = (mid(b[0]), mid(b[2]));
+        assert!(ax < bx - 10.0 && cx > bx + 10.0 && ay > by && cy > by, "{b:?}");
+        assert!((ay - cy).abs() < 1.5 && ((200.0 - ax) - (cx - 200.0)).abs() < 1.5, "{b:?}");
+        // counter-clockwise: the stretch's middle at the bottom, the letters inside the circle
+        t.circle = Some(TextCircle::new(100.0, false, false));
+        let b = t.char_boxes(0, 3, 72);
+        let (bx, by) = mid(b[1]);
+        assert!((bx - 200.0).abs() < 2.0 && by < 300.0 && by > 270.0, "{b:?}");
+        // reading left to right along the bottom
+        assert!(mid(b[0]).0 < bx && mid(b[2]).0 > bx, "{b:?}");
+        // only the first line shows
+        t.text = "AB\nCD".into();
+        assert_eq!(t.char_boxes(0, 5, 72).len(), 2);
+        // the box round the circle, its middle the text's point (what it turns about)
+        assert_eq!(t.pivot(72), (200.0, 200.0));
+        // drawn: ink at the bottom, none at the top
+        let r = t.render(400, 400, 72);
+        let ink = r.painted_bounds();
+        assert!(ink.y0 > 250 && ink.y1 <= 302, "{ink:?}");
+    }
+
+    #[test]
+    fn a_circles_stretch_runs_from_its_start_to_its_end_the_way_the_text_runs() {
+        let c =
+            |start: f32, end: f32, clockwise: bool| TextCircle { radius: 100.0, clockwise, start, end, even: false };
+        // the same start and end: all the way round
+        assert_eq!((c(0.0, 0.0, true).span(), c(30.0, 30.0, false).span()), (360.0, 360.0));
+        assert_eq!((c(0.0, 90.0, true).span(), c(0.0, 90.0, false).span()), (90.0, 270.0));
+        assert_eq!((c(350.0, 10.0, true).span(), c(-90.0, 450.0, true).span()), (20.0, 180.0));
+        // its length rounded up to a whole pixel
+        assert_eq!(c(0.0, 90.0, true).room(), (100.0 * std::f32::consts::FRAC_PI_2).ceil());
+        // a place along it: clockwise from the start, or back the other way
+        assert!((c(90.0, 0.0, true).angle_at(100.0) - (90f32.to_radians() + 1.0)).abs() < 1e-5);
+        assert!((c(90.0, 0.0, false).angle_at(100.0) - (90f32.to_radians() - 1.0)).abs() < 1e-5);
+        // spaced evenly over a half circle from its left to its right: the first letter near the
+        // start, the last near the end
+        let mut t = TextBox::new("AB", 200.0, 200.0, 30.0, Rgba::BLACK);
+        t.circle = Some(TextCircle { even: true, ..c(-90.0, 90.0, true) });
+        let b = t.char_boxes(0, 2, 72);
+        let ((ax, ay), (bx, by)) = (mid(b[0]), mid(b[1]));
+        assert!(ax < 115.0 && ay > 170.0 && bx > 285.0 && by > 170.0, "{b:?}");
+        // lined up left instead: both near the start
+        t.circle = Some(c(-90.0, 90.0, true));
+        let b = t.char_boxes(0, 2, 72);
+        assert!(mid(b[1]).0 < 150.0, "{b:?}");
+    }
+
+    #[test]
+    fn the_caret_stands_at_a_place_between_characters_as_the_text_shows() {
+        let t = TextBox::new("AB\n\nC", 10.0, 10.0, 30.0, Rgba::BLACK);
+        let b = t.char_boxes(0, 6, 72);
+        // before "A": its left side, across its line's band
+        let (a0, a1) = t.caret(0, 72);
+        assert!((a0.0 - b[0][0]).abs() < 1e-3 && (a1.0 - a0.0).abs() < 1e-3 && a1.1 > a0.1 + 20.0, "{a0:?} {a1:?}");
+        // after "B": its right side
+        let (e0, _) = t.caret(2, 72);
+        assert!((e0.0 - b[1][2]).abs() < 1e-3, "{e0:?} {b:?}");
+        // the empty line: its start, a line under the first
+        let (l0, _) = t.caret(3, 72);
+        assert!((l0.0 - 10.0).abs() < 1e-3 && l0.1 > a0.1 + 30.0, "{l0:?}");
+        // a turned text's caret turned with it
+        let mut turned = t.clone();
+        turned.angle = std::f32::consts::FRAC_PI_2;
+        let (u0, u1) = turned.caret(0, 72);
+        assert!((u0.1 - u1.1).abs() < 1e-3 && (u0.0 - u1.0).abs() > 20.0, "{u0:?} {u1:?}");
+        let want = turned.turned_point(a0.0, a0.1, 72);
+        assert!((u0.0 - want.0).abs() < 1e-3 && (u0.1 - want.1).abs() < 1e-3);
+        // down the page: across the column at a character's top
+        let mut down = TextBox::new("あい", 100.0, 10.0, 30.0, Rgba::BLACK);
+        down.vertical = true;
+        let (d0, d1) = down.caret(1, 72);
+        assert!((d0.1 - d1.1).abs() < 1e-3 && (d1.0 - d0.0 - 30.0).abs() < 1e-3, "{d0:?} {d1:?}");
+        // round a circle: from the circle outwards
+        let mut round = TextBox::new("A", 200.0, 200.0, 30.0, Rgba::BLACK);
+        round.circle = Some(TextCircle::new(100.0, true, false));
+        let (r0, r1) = round.caret(0, 72);
+        let dist = |p: (f32, f32)| (p.0 - 200.0).hypot(p.1 - 200.0);
+        assert!(dist(r0).min(dist(r1)) < 100.0 && dist(r0).max(dist(r1)) > 120.0, "{r0:?} {r1:?}");
     }
 }

@@ -742,11 +742,15 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 ),
                 // while a text is typed: whether it is a box its lines wrap in (measured: a dragged
                 // box ticks it; off, the lines run as typed)
-                (OpSettings::Text(t), op::WRAP) => PropertyRow::new(
-                    id,
-                    "Wrap text at frame",
-                    Control::Toggle { on: e.editing_text_box().map_or(t.wrap, |b| b.frame_size().is_some()) },
-                ),
+                (OpSettings::Text(t), op::WRAP) => {
+                    let row = PropertyRow::new(
+                        id,
+                        "Wrap text at frame",
+                        Control::Toggle { on: e.editing_text_box().map_or(t.wrap, |b| b.frame_size().is_some()) },
+                    );
+                    // a text round a circle wraps nowhere
+                    if text_circular(e, t) { row.greyed() } else { row }
+                }
                 // under Wrap text at frame (measured: four buttons, live once it is ticked)
                 (OpSettings::Text(_), op::JUSTIFY) => {
                     let b = e.editing_text_box();
@@ -758,7 +762,8 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                             selected: b.and_then(|b| b.justify).map_or(u32::MAX, u32::from),
                         },
                     );
-                    if b.is_some_and(|b| b.frame_size().is_some()) { row } else { row.greyed() }
+                    // live in a box across (not built down the page)
+                    if b.is_some_and(|b| b.frame_size().is_some() && !b.vertical) { row } else { row.greyed() }
                 }
                 (OpSettings::Text(_), op::TEXT_ANTI_ALIASING) => {
                     PropertyRow::new(id, "Anti-aliasing", Control::Choice { options: vec!["On".into()], selected: 0 })
@@ -767,8 +772,38 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
                 (OpSettings::Text(_), op::TEXT_LIST) => {
                     PropertyRow::new(id, "", Control::Choice { options: vec!["Text list".into()], selected: 0 })
                 }
-                (OpSettings::Text(_), op::CIRCULAR) => {
-                    PropertyRow::new(id, "Circular text", Control::Toggle { on: false }).greyed()
+                (OpSettings::Text(t), op::CIRCULAR) => {
+                    PropertyRow::new(id, "Circular text", Control::Toggle { on: text_circular(e, t) })
+                }
+                // under Circular text (live while it is on): the radius, the direction, spaced evenly
+                (OpSettings::Text(t), op::CIRCLE_RADIUS | op::CIRCLE_DIRECTION | op::CIRCLE_EVEN) => {
+                    let c = e.editing_text_box().and_then(|b| b.circle);
+                    let (radius, clockwise, even) =
+                        c.map_or((t.radius, t.clockwise, t.even), |c| (c.r(), c.clockwise, c.even));
+                    let row = match id {
+                        op::CIRCLE_RADIUS => PropertyRow::new(
+                            id,
+                            "Radius",
+                            Control::Slider {
+                                min: craftstudiopaint_engine::text::CIRCLE_MIN,
+                                max: craftstudiopaint_engine::text::CIRCLE_MAX,
+                                step: 0.1,
+                                value: radius,
+                                unit: String::new(),
+                                log: true,
+                            },
+                        ),
+                        op::CIRCLE_DIRECTION => PropertyRow::new(
+                            id,
+                            "Direction",
+                            Control::Choice {
+                                options: CIRCLE_DIRECTION_NAMES.iter().map(|n| (*n).to_owned()).collect(),
+                                selected: u32::from(!clockwise),
+                            },
+                        ),
+                        _ => PropertyRow::new(id, "Space evenly", Control::Toggle { on: even }),
+                    };
+                    if text_circular(e, t) { row } else { row.greyed() }
                 }
                 (OpSettings::Text(t), op::DIRECTION) => PropertyRow::new(
                     id,
@@ -854,6 +889,12 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         (OpSettings::Text(t), op::DRAG) => t.drag = index.min(2) as u8,
         (OpSettings::Text(t), op::WRAP) => t.wrap = on,
         (OpSettings::Text(t), op::DIRECTION) => t.vertical = index == 1,
+        (OpSettings::Text(t), op::CIRCULAR) => t.circular = on,
+        (OpSettings::Text(t), op::CIRCLE_RADIUS) => {
+            t.radius = value.clamp(craftstudiopaint_engine::text::CIRCLE_MIN, craftstudiopaint_engine::text::CIRCLE_MAX)
+        }
+        (OpSettings::Text(t), op::CIRCLE_DIRECTION) => t.clockwise = index == 0,
+        (OpSettings::Text(t), op::CIRCLE_EVEN) => t.even = on,
         (OpSettings::Text(t), op::TEXT_COLOUR) => {
             t.colour = match index {
                 0 => TextColour::Main,
@@ -968,6 +1009,15 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
 
 /// What a drag with the text tool does (measured list).
 const TEXT_DRAG_NAMES: [&str; 3] = ["Create text box", "Select text", "None"];
+
+/// Circular text's directions (the stored codes' order: 0 clockwise).
+const CIRCLE_DIRECTION_NAMES: [&str; 2] = ["Clockwise", "Counter-clockwise"];
+
+/// Whether the text being typed is set round a circle (none typed: whether the tool sets new
+/// texts round one).
+fn text_circular(e: &Editor, t: &craftstudiopaint_engine::optools::TextTool) -> bool {
+    e.editing_text_box().map_or(t.circular, |b| b.circle.is_some())
+}
 
 pub(crate) fn texture_mode(m: TextureMode) -> Control {
     choice(&TextureMode::ALL, m, |m| TEXTURE_MODE_NAMES.get(m.code() as usize).copied().unwrap_or(""))
@@ -2670,6 +2720,18 @@ pub fn set_property(e: &mut Editor, id: u32, value: f32) -> bool {
     }
     if e.editing_text_box().is_some() && id == op::WRAP {
         return e.set_editing_text_wrap(value >= 0.5);
+    }
+    // while a text is typed, its circle is its own (as its direction is)
+    if e.editing_text_box().is_some() && id == op::CIRCULAR {
+        return e.set_editing_text_circular(value >= 0.5);
+    }
+    if e.editing_text_box().is_some() && matches!(id, op::CIRCLE_RADIUS | op::CIRCLE_DIRECTION | op::CIRCLE_EVEN) {
+        let (min, max) = (craftstudiopaint_engine::text::CIRCLE_MIN, craftstudiopaint_engine::text::CIRCLE_MAX);
+        return e.edit_editing_text_circle(|c| match id {
+            op::CIRCLE_RADIUS => c.radius = value.clamp(min, max),
+            op::CIRCLE_DIRECTION => c.clockwise = value.round() == 0.0,
+            _ => c.even = value >= 0.5,
+        });
     }
     // while a text is typed, its size, alignment and direction change on it alone (measured)
     if e.editing_text_box().is_some() && matches!(id, op::FONT_SIZE | op::ALIGNMENT | op::DIRECTION) {

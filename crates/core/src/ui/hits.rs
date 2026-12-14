@@ -495,6 +495,9 @@ pub enum ScrollId {
     ModifierKeys,
     /// Modifier Key Settings' tool list.
     ModifierKeysTools,
+    /// The text list's grid (a whole row at a time) and its blocks' list.
+    TextList,
+    TextBlocks,
 }
 
 /// A dropdown that opens a list.
@@ -693,6 +696,9 @@ pub enum Hit {
     TextHandle(u8),
     /// The turning handle over the text box being typed in: dragged, it turns the text.
     TextTurn,
+    /// The start (0) or end (1) of the stretch of the circle the text being typed is set round:
+    /// dragged, it moves round the circle.
+    TextArc(u8),
     MenuTitle(u8),
     /// An item of the open menu: its index, and the index in its submenu (or none).
     MenuItem(u8, Option<u8>),
@@ -756,8 +762,10 @@ pub enum Hit {
     PopupItem(u16),
     /// The text list's character (its code point): typed at the caret.
     TextListChar(u32),
-    /// The text list's block list.
+    /// A block of the text list's blocks: the grid scrolled to it.
     TextListBlock(u8),
+    /// The text list's block field: opens or closes the blocks' list.
+    TextListBlocks,
     BrushPreset(u8),
     Swatch(u16),
     /// A tile of the colour history.
@@ -844,6 +852,7 @@ impl Hit {
             Hit::Slider(_)
                 | Hit::TextHandle(_)
                 | Hit::TextTurn
+                | Hit::TextArc(_)
                 | Hit::ColumnSplit { .. }
                 | Hit::BoothSplit { .. }
                 | Hit::LayerSplitBar

@@ -508,6 +508,8 @@ pub struct Ui {
     pub(crate) vector_conversion: dialog::VectorConversion,
     /// The text list open (while a text is typed): under its row, showing this block.
     pub(crate) text_list: Option<(R, u8)>,
+    /// The text list's blocks' list is open.
+    pub(crate) text_blocks: bool,
     /// Every open document in the tab bar's order (empty while one alone is open; the shown one's
     /// entry holds no editor) and which is shown.
     pub(crate) tabs: Vec<DocTab>,
@@ -698,6 +700,7 @@ impl Ui {
             batch_folder: None,
             vector_conversion: dialog::VectorConversion::default(),
             text_list: None,
+            text_blocks: false,
             tabs: Vec::new(),
             active_tab: 0,
             recent: Vec::new(),
@@ -1733,9 +1736,11 @@ impl Ui {
                             | Hit::ColourSquare
                             | Hit::TextHandle(_)
                             | Hit::TextTurn
+                            | Hit::TextArc(_)
                             | Hit::Act(Action::TextDone | Action::TextCancel | Action::TextListBackspace)
                             | Hit::TextListChar(_)
                             | Hit::TextListBlock(_)
+                            | Hit::TextListBlocks
                     );
                 if self.field.is_some() && !matches!(hit, Hit::Field(_)) && !keeps {
                     self.field_done(e, true);
@@ -2253,7 +2258,8 @@ impl Ui {
                 numeric: false,
                 colour: 0,
                 background: 0,
-                caret: theme::opaque(colour),
+                // a turned text's (or a circle's) caret is drawn on the canvas instead
+                caret: if e.editing_text_box().is_some_and(build::caret_drawn) { 0 } else { theme::opaque(colour) },
                 multiline: true,
                 select_from: e.text_selection().map_or(0, |s| s.0) as u32,
                 select_to: e.text_selection().map_or(0, |s| s.1) as u32,
@@ -2459,10 +2465,26 @@ impl Ui {
                     None if e.editing_text_box().is_some() => Some((anchor, 0)),
                     None => None,
                 };
+                // it opens on Basic Latin, its blocks' list shut
+                self.text_blocks = false;
+                self.scroll.insert(ScrollId::TextList, 0.0);
             }
             Hit::TextListBlock(b) => {
                 if let Some((anchor, _)) = self.text_list {
                     self.text_list = Some((anchor, b));
+                    self.scroll.insert(
+                        ScrollId::TextList,
+                        build::text_block_row(usize::from(b)) as f32 * build::TEXT_LIST_CELL,
+                    );
+                }
+                self.text_blocks = false;
+            }
+            Hit::TextListBlocks => {
+                self.text_blocks = !self.text_blocks && self.text_list.is_some();
+                if self.text_blocks {
+                    // the block in sight a few rows down
+                    let shown = build::text_block_of(build::TEXT_LIST_FIRST + build::text_list_top(self) * 16);
+                    self.scroll.insert(ScrollId::TextBlocks, shown.saturating_sub(3) as f32 * build::TEXT_BLOCK_ROW);
                 }
             }
             Hit::TextListChar(c) => {
@@ -4981,6 +5003,13 @@ impl Ui {
                 let d = self.density;
                 if let Some(c) = e.screen_to_canvas(Vec2::new(x * d, y * d)) {
                     e.resize_editing_text(k, c);
+                }
+            }
+            Hit::TextArc(k) => {
+                // the stretch's start or end follows the pointer round the circle
+                let d = self.density;
+                if let Some(c) = e.screen_to_canvas(Vec2::new(x * d, y * d)) {
+                    e.drag_editing_text_arc(k, c);
                 }
             }
             Hit::TextTurn => {

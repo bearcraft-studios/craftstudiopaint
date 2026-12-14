@@ -1428,6 +1428,8 @@ impl Editor {
         text.align = craftstudiopaint_engine::text::TextAlign::from_code(t.alignment);
         text.vertical = t.vertical;
         (text.bold, text.italic, text.underline, text.strike) = (t.bold, t.italic, t.underline, t.strike);
+        // round a circle about the press when the tool sets texts round one (a box has none)
+        text.circle = t.circle();
         let id = self.document.add_text(Some(self.layer), text);
         self.layer = id;
         self.on_mask = false;
@@ -1575,11 +1577,12 @@ impl Editor {
     }
 
     /// "Wrap text at frame" for the text being typed: off, its lines run as typed and its box
-    /// fits them; on again, the box holds them as they lie (measured).
+    /// fits them; on again, the box holds them as they lie (measured; down the page alike). A
+    /// text round a circle has none.
     pub fn set_editing_text_wrap(&mut self, on: bool) -> bool {
         let dpi = self.document.dpi;
         self.style_editing_text(|t| {
-            if t.vertical {
+            if t.circle.is_some() {
                 return;
             }
             if on && t.frame.is_none() {
@@ -1592,6 +1595,68 @@ impl Editor {
                 t.frame = None;
             }
         })
+    }
+
+    /// Circular text for the text being typed: on, it is set round a circle about its own point
+    /// with the tool's radius, direction and spacing (its box's wrapping left aside); off, across
+    /// again.
+    pub fn set_editing_text_circular(&mut self, on: bool) -> bool {
+        let tool = match self.tools.op() {
+            Some(OpSettings::Text(t)) => t.clone(),
+            _ => craftstudiopaint_engine::optools::text_defaults(),
+        };
+        self.style_editing_text(|t| match (on, t.circle) {
+            (true, None) => {
+                t.circle = Some(craftstudiopaint_engine::text::TextCircle::new(tool.radius, tool.clockwise, tool.even));
+            }
+            (false, Some(_)) => t.circle = None,
+            _ => {}
+        })
+    }
+
+    /// The circle of the text being typed changed by `f` (none when it isn't round one).
+    pub fn edit_editing_text_circle(&mut self, f: impl FnOnce(&mut craftstudiopaint_engine::text::TextCircle)) -> bool {
+        self.style_editing_text(|t| {
+            if let Some(c) = t.circle.as_mut() {
+                f(c);
+            }
+        })
+    }
+
+    /// The text being typed round a circle: its circle's middle and radius, and the start and end
+    /// of its stretch, canvas pixels as they show.
+    pub fn editing_text_circle(&self) -> Option<(Vec2, f32, Vec2, Vec2)> {
+        let t = self.editing_text_box()?;
+        let c = t.circle?;
+        let dpi = self.document.dpi;
+        let show = |(x, y): (f32, f32)| {
+            let (x, y) = if t.turn() != 0.0 { t.turned_point(x, y, dpi) } else { (x, y) };
+            Vec2::new(x, y)
+        };
+        let ends = [c.start, c.end].map(|a| show(c.point(t.x, t.y, a.to_radians(), 0.0)));
+        Some((show((t.x, t.y)), c.r(), ends[0], ends[1]))
+    }
+
+    /// The start (`k` 0) or the end (1) of the stretch of the circle the text being typed is set
+    /// on dragged to canvas point `p`: to the pointer's angle round the circle's middle, whole
+    /// degrees.
+    pub fn drag_editing_text_arc(&mut self, k: u8, p: Vec2) -> bool {
+        let dpi = self.document.dpi;
+        let Some(t) = self.editing_text_box() else { return false };
+        let (x, y) = if t.turn() != 0.0 { t.upright_point(p.x, p.y, dpi) } else { (p.x, p.y) };
+        let (dx, dy) = (x - t.x, y - t.y);
+        if dx.hypot(dy) < 0.5 {
+            return false;
+        }
+        let a = dx.atan2(-dy).to_degrees().round();
+        self.edit_editing_text_circle(|c| if k == 0 { c.start = a } else { c.end = a })
+    }
+
+    /// The caret's line in the text being typed (nothing selected), canvas pixels as it shows.
+    pub fn editing_text_caret(&self) -> Option<(Vec2, Vec2)> {
+        let (a, _) = self.text_selection().filter(|(a, b)| a == b)?;
+        let ((x0, y0), (x1, y1)) = self.editing_text_box()?.caret(a, self.document.dpi);
+        Some((Vec2::new(x0, y0), Vec2::new(x1, y1)))
     }
 
     /// The text being typed, as it is set.
@@ -1609,11 +1674,17 @@ impl Editor {
     /// text alone, the tool's settings staying as they are (measured).
     pub fn style_editing_text(&mut self, f: impl FnOnce(&mut TextBox)) -> bool {
         let Some(id) = self.text_edit.as_ref().map(|t| t.layer) else { return false };
+        let dpi = self.document.dpi;
         let Some(t) = self.document.layer_mut(id).and_then(|l| l.text.as_mut()) else { return false };
         let before = t.clone();
         f(t);
         if *t == before {
             return false;
+        }
+        // its look changed in place (not its box, turn or place): a turned text keeps its own
+        // point where it shows
+        if (t.x, t.y, t.frame, t.angle) == (before.x, before.y, before.frame, before.angle) {
+            keep_turned_corner(&before, t, dpi);
         }
         self.document.redraw(id);
         self.recentre_text();
@@ -1624,10 +1695,15 @@ impl Editor {
     /// The text being typed now reads `text`.
     pub fn set_editing_text(&mut self, text: &str) -> bool {
         let Some(id) = self.text_edit.as_ref().map(|t| t.layer) else { return false };
+        let dpi = self.document.dpi;
         let Some(l) = self.document.layer_mut(id) else { return false };
         let Some(t) = l.text.as_mut().filter(|t| t.text != text) else { return false };
+        let before = t.clone();
         // the characters kept keep their own styles; those typed take the one before's
         t.replace_text(text);
+        // a turned text grows from its own point, which stays where it shows (a balloon's is
+        // centred again below)
+        keep_turned_corner(&before, t, dpi);
         // a balloon layer takes its text's name once the text is done (measured)
         if l.kind != LayerKind::Balloon {
             l.name = t.name();
@@ -1746,6 +1822,25 @@ impl Editor {
         self.restore(te.before);
         true
     }
+}
+
+/// A turned text whose box changed from `before`'s: moved so that its own point (where it was
+/// pressed: the layout turns about it) stays where it shows, though the box's middle it is drawn
+/// turned about moves.
+fn keep_turned_corner(before: &TextBox, t: &mut TextBox, dpi: u32) {
+    let turn = t.turn();
+    if turn == 0.0 || before.turn() != turn {
+        return;
+    }
+    let (p0, p1) = (before.pivot(dpi), t.pivot(dpi));
+    let (dx, dy) = (p0.0 - p1.0, p0.1 - p1.1);
+    if !(dx.is_finite() && dy.is_finite()) {
+        return;
+    }
+    // (I - R)(old middle - new middle)
+    let (sn, cs) = turn.sin_cos();
+    t.x += dx - (dx * cs - dy * sn);
+    t.y += dy - (dx * sn + dy * cs);
 }
 
 /// `points` steadied as the brushes' stabilization steadies a pen: each the mean of the `level`
@@ -2547,5 +2642,116 @@ mod tests {
         e.stroke_end();
         let t = e.editing_text_box().unwrap();
         assert!(t.frame.is_none() && (t.x, t.y) == (30.0, 20.0));
+    }
+
+    #[test]
+    fn a_turned_text_grows_from_its_own_point_as_it_is_typed_into() {
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        let m = e.to_screen();
+        assert!(e.stroke_begin(m.apply(Vec2::new(40.0, 30.0)), PenState::new(1.0, 0.0)));
+        e.stroke_end();
+        assert!(e.set_editing_text("Hi"));
+        // turned a quarter (about its box's middle, as its handle turns it)
+        assert!(e.style_editing_text(|t| t.angle = std::f32::consts::FRAC_PI_2));
+        let shown = |e: &Editor| {
+            let t = e.editing_text_box().unwrap();
+            (t.turned_point(t.x, t.y, 72), t.caret(1, 72).0, t.pivot(72))
+        };
+        let (p0, c0, mid0) = shown(&e);
+        // typed into, longer and on two lines: its point and its first characters stay where they
+        // show while its middle moves
+        assert!(e.set_editing_text("Hi there\nand a second line"));
+        let (p1, c1, mid1) = shown(&e);
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-2;
+        assert!(near(p0, p1) && near(c0, c1), "{p0:?} {p1:?} {c0:?} {c1:?}");
+        assert!(!near(mid0, mid1), "{mid0:?} {mid1:?}");
+        // its size changed: the point stays too
+        assert!(e.style_editing_text(|t| t.set_size(0, 0, 48.0)));
+        assert!(near(p0, shown(&e).0));
+        // its turn kept
+        assert!((e.editing_text_box().unwrap().turn() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        // a text not turned grows from its point as before
+        assert!(e.style_editing_text(|t| t.angle = 0.0));
+        let at = e.editing_text_box().map(|t| (t.x, t.y)).unwrap();
+        assert!(e.set_editing_text("short"));
+        assert_eq!(e.editing_text_box().map(|t| (t.x, t.y)), Some(at));
+    }
+
+    #[test]
+    fn the_circular_text_sub_tool_sets_a_presss_text_round_a_circle_about_it() {
+        use craftstudiopaint_engine::optools::item as op;
+        let mut e = editor();
+        take(&mut e, "Text", 1);
+        assert_eq!(e.tools().sub_tool().name, "Circular text");
+        // a press: a text round a circle about it, the sub tool's radius and direction, centred
+        let m = e.to_screen();
+        assert!(e.stroke_begin(m.apply(Vec2::new(100.0, 50.0)), PenState::new(1.0, 0.0)));
+        e.stroke_end();
+        assert!(e.set_editing_text("round"));
+        let t = e.editing_text_box().unwrap().clone();
+        let c = t.circle.expect("round a circle");
+        assert_eq!((t.x, t.y, c.radius, c.clockwise, c.even), (100.0, 50.0, 100.0, true, false));
+        assert_eq!(t.align, craftstudiopaint_engine::text::TextAlign::Centre);
+        assert!(t.frame_size().is_none());
+        // its rows: on, live under it; wrapping greyed
+        let row = |e: &Editor, id| crate::panels::find_row(e, id).unwrap();
+        assert!(matches!(row(&e, op::CIRCULAR).control, crate::panels::Control::Toggle { on: true }));
+        assert!(row(&e, op::CIRCLE_RADIUS).enabled && !row(&e, op::WRAP).enabled);
+        assert!(crate::panels::set_property(&mut e, op::CIRCLE_RADIUS, 40.0));
+        assert!(crate::panels::set_property(&mut e, op::CIRCLE_DIRECTION, 1.0));
+        assert!(crate::panels::set_property(&mut e, op::CIRCLE_EVEN, 1.0));
+        let c = e.editing_text_box().unwrap().circle.unwrap();
+        assert_eq!((c.radius, c.clockwise, c.even), (40.0, false, true));
+        // the sub tool's own settings stay (the text's alone change, as its direction does)
+        let Some(OpSettings::Text(tool)) = e.tools().op() else { panic!() };
+        assert_eq!((tool.radius, tool.clockwise, tool.even, tool.circular), (100.0, true, false, true));
+        // the stretch's start dragged to the circle's right: 90 degrees round from the top
+        assert!(e.drag_editing_text_arc(0, Vec2::new(150.0, 50.0)));
+        assert_eq!(e.editing_text_box().unwrap().circle.unwrap().start, 90.0);
+        let (mid, r, start, _) = e.editing_text_circle().unwrap();
+        assert_eq!((mid, r), (Vec2::new(100.0, 50.0), 40.0));
+        assert!(start.distance(Vec2::new(140.0, 50.0)) < 1e-3, "{start:?}");
+        // off: across again, the radius greyed
+        assert!(crate::panels::set_property(&mut e, op::CIRCULAR, 0.0));
+        assert!(e.editing_text_box().unwrap().circle.is_none());
+        assert!(!row(&e, op::CIRCLE_RADIUS).enabled);
+        assert!(e.text_commit());
+        // the plain text sub tool sets texts across
+        take(&mut e, "Text", 0);
+        e.stroke_begin(m.apply(Vec2::new(30.0, 20.0)), PenState::new(1.0, 1.0));
+        e.stroke_end();
+        assert!(e.editing_text_box().unwrap().circle.is_none());
+    }
+
+    #[test]
+    fn a_drag_down_the_page_makes_a_box_its_columns_wrap_in() {
+        let mut e = editor();
+        take(&mut e, "Text", 0);
+        if let Some(OpSettings::Text(t)) = e.tools_mut().op_mut() {
+            t.vertical = true;
+        }
+        let m = e.to_screen();
+        e.stroke_begin(m.apply(Vec2::new(20.0, 10.0)), PenState::new(1.0, 0.0));
+        e.stroke_to(m.apply(Vec2::new(180.0, 90.0)), PenState::new(1.0, 0.1));
+        e.stroke_end();
+        let t = e.editing_text_box().unwrap().clone();
+        assert!(t.vertical && t.frame_size() == Some((160.0, 80.0)));
+        assert!(e.set_editing_text("あいうえおかきくけこ"));
+        // two cells a column (80 tall at 30 px): five columns, the box its own size
+        assert_eq!(e.editing_text_bounds(), Some([20.0, 10.0, 180.0, 90.0]));
+        let b = e.editing_text_box().unwrap().char_boxes(0, 10, 72);
+        let col = |k: usize| (b[k][0] + b[k][2]) / 2.0;
+        assert!((col(0) - col(1)).abs() < 1.0 && (col(0) - col(2) - 36.0).abs() < 1.0, "{b:?}");
+        // wrapping off: one column as typed; on again: a box of what shows, the column kept
+        assert!(e.set_editing_text_wrap(false));
+        let one = e.editing_text_box().unwrap().char_boxes(0, 10, 72);
+        assert!(one.iter().all(|c| (c[0] - one[0][0]).abs() < 1.0));
+        assert!(e.set_editing_text_wrap(true));
+        let again = e.editing_text_box().unwrap().char_boxes(0, 10, 72);
+        assert!(again.iter().zip(&one).all(|(a, b)| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3));
+        assert!(e.editing_text_box().unwrap().frame_size().is_some());
+        // its side dragged in: narrower, the box's right side kept
+        assert!(e.text_commit());
     }
 }

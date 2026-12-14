@@ -1224,6 +1224,33 @@ a longer line",
             session.with_editor(|e| e.set_text_selection(0, 5));
         }
     }
+    // a text round a circle (the Circular text sub tool), a box down the page, a turned text's caret
+    if scene == "text-circle" || scene == "text-down-box" || scene == "text-turned-caret" {
+        tool("T", 1, u32::from(scene == "text-circle"));
+        show(Palette::ToolSettings);
+        if scene == "text-down-box" {
+            session.with_editor(|e| {
+                if let Some(craftstudiopaint_core::engine::optools::OpSettings::Text(t)) = e.tools_mut().op_mut() {
+                    t.vertical = true;
+                }
+            });
+            mouse(900.0, 400.0, 1100.0, 700.0);
+        } else {
+            mouse(1000.0, 564.0, 1000.0, 564.0);
+        }
+        session.with_ui(|ui, e, t| {
+            ui.act(e, t, Action::Nothing);
+            e.set_editing_text(if scene == "text-down-box" {
+                "あいうえおかきくけこさしすせそ"
+            } else {
+                "Round the circle"
+            });
+            if scene == "text-turned-caret" {
+                e.style_editing_text(|b| b.angle = 0.5);
+                e.set_text_selection(5, 5);
+            }
+        });
+    }
     if scene == "export-tools" {
         act(Action::ExportToolGroup);
     }
