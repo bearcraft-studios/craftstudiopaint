@@ -1,10 +1,10 @@
 //! The canvas's own menu: what a press set to "Show Menu" (Modifier Key Settings) opens where it
 //! was made. The lines depend on what the canvas is busy with: as a rule the edit lines, while a
-//! transform is under way its modes and OK / Cancel, while a mesh is bent only Undo, Redo, OK and
-//! Cancel, and with the object tool the lines of what it works on (a vector layer's control
-//! points, a perspective ruler's points and guides, a balloon, a frame border, focus or speed
-//! lines). Each line does what the menu bar's line of the same name does; the control point and
-//! ruler lines work where the menu's press was.
+//! transform is under way its modes and OK / Cancel (the modes greyed while a mesh is bent), while
+//! a puppet is warped only Undo, Redo, OK and Cancel, and with the object tool the lines of what it
+//! works on (a vector layer's control points, a perspective ruler's points and guides, a balloon, a
+//! frame border, focus or speed lines). Each line does what the menu bar's line of the same name
+//! does; the control point and ruler lines work where the menu's press was.
 
 use super::hits::Action;
 use super::menus::Item;
@@ -20,9 +20,9 @@ use craftstudiopaint_engine::geom::Vec2;
 pub enum CanvasMenu {
     /// Nothing special under way (any tool's own work).
     Plain,
-    /// A transform under way (not a mesh).
+    /// A transform under way (Mesh Transformation too: its modes greyed).
     Transform,
-    /// Mesh Transformation or Puppet warp under way (no modes to change to).
+    /// Puppet warp under way (no modes to change to).
     Mesh,
     /// The object tool on a vector layer: its lines' control points.
     Lines,
@@ -41,11 +41,7 @@ impl CanvasMenu {
     /// screen point `at` (screen pixels).
     pub fn of(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> CanvasMenu {
         if e.transforming() {
-            return if e.transform_mesh().is_some() || e.transform_puppet().is_some() {
-                CanvasMenu::Mesh
-            } else {
-                CanvasMenu::Transform
-            };
+            return if e.transform_puppet().is_some() { CanvasMenu::Mesh } else { CanvasMenu::Transform };
         }
         if mode != ToolMode::Operation(0) {
             return CanvasMenu::Plain;
@@ -160,26 +156,29 @@ pub fn items(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> Vec<Item> {
             v
         }
         // the transform's modes (Action::Transform's numbers: while one is under way they change
-        // its mode) and its flips
-        CanvasMenu::Transform => vec![
-            undo,
-            redo,
-            sep(),
-            line("Scale/Rotate", 's', true, Action::Transform(0), true),
-            line("Scale", 'e', true, Action::Transform(8), true),
-            line("Rotate", 'o', true, Action::Transform(9), true),
-            sep(),
-            line("Free Transform", 'd', true, Action::Transform(3), true),
-            line("Distort", 'i', true, Action::Transform(4), true),
-            line("Skew", 'p', true, Action::Transform(5), true),
-            line("Perspective", 't', true, Action::Transform(6), true),
-            sep(),
-            line("Flip Horizontal", 'h', true, Action::TransformFlip(false), true),
-            line("Flip Vertical", 'v', true, Action::TransformFlip(true), true),
-            sep(),
-            ok,
-            cancel,
-        ],
+        // its mode) and its flips; greyed while a mesh is bent (leaving the mesh not built)
+        CanvasMenu::Transform => {
+            let m = e.transform_mesh().is_none();
+            vec![
+                undo,
+                redo,
+                sep(),
+                line("Scale/Rotate", 's', true, Action::Transform(0), m),
+                line("Scale", 'e', true, Action::Transform(8), m),
+                line("Rotate", 'o', true, Action::Transform(9), m),
+                sep(),
+                line("Free Transform", 'd', true, Action::Transform(3), m),
+                line("Distort", 'i', true, Action::Transform(4), m),
+                line("Skew", 'p', true, Action::Transform(5), m),
+                line("Perspective", 't', true, Action::Transform(6), m),
+                sep(),
+                line("Flip Horizontal", 'h', true, Action::TransformFlip(false), m),
+                line("Flip Vertical", 'v', true, Action::TransformFlip(true), m),
+                sep(),
+                ok,
+                cancel,
+            ]
+        }
         CanvasMenu::Mesh => vec![undo, redo, sep(), ok, cancel],
         CanvasMenu::Lines => head(point_lines(e, at, true), undo, redo),
         // a balloon's and a frame border's points: not editable this way here (greyed)

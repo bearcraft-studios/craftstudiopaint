@@ -126,20 +126,6 @@ fn tools6_the_canvas_menu_while_transforming_changes_the_mode_and_flips() {
     assert!(!r.e.transforming());
 }
 
-#[test]
-fn tools6_the_canvas_menu_while_bending_a_mesh_is_short() {
-    let mut r = Rig::new(LayoutKind::Desktop);
-    right_shows_menu(&mut r);
-    let m = middle(&r);
-    r.drag((m.0 - 80.0, m.1 - 40.0), (m.0 + 80.0, m.1 + 40.0));
-    r.ui.act(&mut r.e, &mut r.t, Action::Transform(7));
-    assert!(r.e.transform_mesh().is_some());
-    right_click(&mut r, m);
-    assert_eq!(lines(&r), ["Undo", "Redo", "-", "OK(F)", "Cancel"]);
-    choose(&mut r, "Cancel");
-    assert!(!r.e.transforming());
-}
-
 /// The chosen layer's pixel's opacity at canvas pixel (x, y).
 fn opacity(r: &Rig, x: u32, y: u32) -> u8 {
     r.e.document().layer(r.e.layer()).map_or(0, |l| l.pixels.pixel(x, y)[3])

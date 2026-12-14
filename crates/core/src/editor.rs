@@ -809,10 +809,15 @@ impl Editor {
         })
     }
 
-    /// Clears the chosen layer's pixels (a vector layer's lines; on its mask, shows all again).
+    /// Clears the chosen layer's pixels (a vector layer's lines; on its mask, shows all again):
+    /// inside the selection when there is one, else the object tool's picked lines when it has
+    /// some, else the whole layer.
     pub fn clear_layer(&mut self) -> bool {
         if self.selection.is_some() {
             return self.clear_selected(false);
+        }
+        if self.picked.as_ref().is_some_and(|p| p.layer == self.layer && !p.lines.is_empty() && !self.on_mask) {
+            return self.delete_picked_lines();
         }
         let (id, on_mask) = (self.layer, self.on_mask);
         self.name_step("Delete");

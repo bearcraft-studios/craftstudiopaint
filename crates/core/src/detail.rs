@@ -5,6 +5,7 @@
 //! tools' shown lists hold); the rest have numbers of our own from 8000 up.
 
 use craftstudiopaint_engine::dynamics::{self, Effector};
+use craftstudiopaint_engine::optools::{OpSettings, SelectShape, item as op};
 use craftstudiopaint_engine::subtool::{
     BrushSettings, ColourMixing, DualMode, Flip, InOutKind, Length, Quality, Spray, StrokeSettings, Texture,
     TextureMode, ToolKind, item as shown, target,
@@ -296,8 +297,103 @@ fn drawing(e: &Editor) -> bool {
     e.tools().op().is_none() && !e.transforming()
 }
 
-/// Category `c`'s rows for the sub tool in hand (none for a tool laying no strokes).
+/// A selection sub tool's category: its name and its rows.
+type Section = (&'static str, &'static [Place]);
+
+const SELECTION: Section = ("Selection", &[p(op::SELECT_MODE), p(op::INTERLOCK)]);
+const SELECT_AA: Section = ("Anti-aliasing", &[p(shown::ANTI_ALIASING)]);
+
+/// The rectangle's and ellipse's categories (the order the manual lists them in).
+const SELECT_SHAPE: [Section; 5] = [
+    SELECTION,
+    ("Figure", &[p(op::ASPECT)]),
+    ("Shape operation", &[p(op::START_CENTRE), p(op::ADJUST_ANGLE), b(op::ROTATE_SNAP)]),
+    SELECT_AA,
+    ("Correction", &[p(op::ENABLE_SNAP)]),
+];
+
+/// The lasso's and magnetic lasso's.
+const SELECT_LASSO: [Section; 4] = [
+    SELECTION,
+    ("Lasso", &[p(op::MAGNETIC), b(op::MAGNET_LEVEL), b(op::MAGNET_VECTOR), s(op::LASSO_MODE)]),
+    SELECT_AA,
+    ("Correction", &[p(shown::STABILIZATION), b(shown::STABILIZATION_BY_SPEED), s(op::ENABLE_SNAP)]),
+];
+
+/// The polyline's.
+const SELECT_POLYLINE: [Section; 3] = [SELECTION, SELECT_AA, ("Correction", &[p(op::ENABLE_SNAP)])];
+
+/// The selection sub tool in hand's categories (none for the selection pens, Shrink selection or
+/// another tool).
+fn select_sections(e: &Editor) -> Option<&'static [Section]> {
+    if e.transforming() {
+        return None;
+    }
+    match e.tools().op()? {
+        OpSettings::Select(s) => match s.shape {
+            SelectShape::Rectangle | SelectShape::Ellipse => Some(&SELECT_SHAPE),
+            SelectShape::Lasso => Some(&SELECT_LASSO),
+            SelectShape::Polyline => Some(&SELECT_POLYLINE),
+            SelectShape::Pen | SelectShape::Shrink => None,
+        },
+        _ => None,
+    }
+}
+
+/// The snap angle's steps (degrees) and the one stored (45).
+const SNAP_STEPS: [&str; 8] =
+    ["1 degree", "5 degree", "10 degree", "15 degree", "30 degree", "45 degree", "60 degree", "90 degree"];
+
+/// Row `id` of the selection sub tool in hand: its own, or as the tool settings show it.
+fn select_row(e: &Editor, id: u32) -> Option<PropertyRow> {
+    let Some(OpSettings::Select(t)) = e.tools().op() else { return None };
+    Some(match id {
+        op::INTERLOCK => new_row(id, "Interlock selection and image", toggle(t.interlock)),
+        op::START_CENTRE => new_row(id, "Start from center", toggle(t.start_centre)),
+        // as stored, greyed as the setting they serve is (not built)
+        op::ROTATE_SNAP => grey(new_row(id, "Snap angle", list(&SNAP_STEPS, 5)), false),
+        op::ENABLE_SNAP => grey(new_row(id, "Enable snapping", toggle(true)), false),
+        shown::STABILIZATION => grey(new_row(id, "Stabilization", log_slider(0.0, 100.0, 1.0, 6.0)), false),
+        shown::STABILIZATION_BY_SPEED => grey(new_row(id, "Adjust by speed", toggle(false)), false),
+        _ => return crate::panels::op_rows_of(e.tools().op()?, e, vec![id]).pop(),
+    })
+}
+
+/// The sub tool in hand's categories: each one's name and whether it is indented under the one
+/// before.
+pub fn categories(e: &Editor) -> Vec<(&'static str, bool)> {
+    match select_sections(e) {
+        Some(sections) => sections.iter().map(|s| (s.0, false)).collect(),
+        None => CATEGORIES.to_vec(),
+    }
+}
+
+/// The selection tools' rows the tool settings palette doesn't show at first (kept with the
+/// rest of a sub tool's settings).
+pub fn select_items() -> impl Iterator<Item = u32> {
+    [op::INTERLOCK, op::START_CENTRE].into_iter()
+}
+
+/// Category `c`'s rows for the sub tool in hand (none for a tool laying no strokes and having no
+/// categories of its own).
 pub fn rows(e: &Editor, c: usize) -> Vec<DetailRow> {
+    if let Some(sections) = select_sections(e) {
+        let Some(section) = sections.get(c) else { return Vec::new() };
+        // each shape's own list (the stored lists: the magnet's level shown with the magnetic
+        // lasso's row even while the palette folds it away)
+        let mut shown = e.tools().op().map(OpSettings::shown).unwrap_or_default();
+        if shown.contains(&op::MAGNETIC) {
+            shown.push(op::MAGNET_LEVEL);
+        }
+        return section
+            .1
+            .iter()
+            .filter_map(|&(id, separated, branch)| {
+                let row = select_row(e, id)?;
+                Some(DetailRow { shown: shown.contains(&id), row, separated, branch })
+            })
+            .collect();
+    }
     let Some(layout) = LAYOUT.get(c) else { return Vec::new() };
     if !drawing(e) {
         return Vec::new();
@@ -318,8 +414,12 @@ pub fn all_items() -> impl Iterator<Item = u32> {
     LAYOUT.iter().flat_map(|l| l.iter().map(|p| p.0))
 }
 
-/// Row `id` of any category, if the sub tool in hand is a drawing one.
+/// Row `id` of any category, if the sub tool in hand is a drawing one or a selection one with
+/// categories.
 pub fn find(e: &Editor, id: u32) -> Option<PropertyRow> {
+    if let Some(sections) = select_sections(e) {
+        return sections.iter().any(|s| s.1.iter().any(|p| p.0 == id)).then(|| select_row(e, id)).flatten();
+    }
     if !drawing(e) || !all_items().any(|i| i == id) {
         return None;
     }
@@ -329,6 +429,16 @@ pub fn find(e: &Editor, id: u32) -> Option<PropertyRow> {
 /// The category holding item `id`.
 pub fn category_of(id: u32) -> Option<usize> {
     LAYOUT.iter().position(|l| l.iter().any(|p| p.0 == id))
+}
+
+/// The category holding item `id` for the sub tool in hand, and its name ("Show category").
+pub fn heading_of(e: &Editor, id: u32) -> Option<(usize, &'static str)> {
+    match select_sections(e) {
+        Some(sections) => {
+            sections.iter().enumerate().find(|(_, s)| s.1.iter().any(|p| p.0 == id)).map(|(c, s)| (c, s.0))
+        }
+        None => category_of(id).and_then(|c| CATEGORIES.get(c).map(|x| (c, x.0))),
+    }
 }
 
 fn slider(min: f32, max: f32, step: f32, value: f32) -> Control {
@@ -1027,6 +1137,10 @@ pub fn row_value(r: &PropertyRow) -> (Option<f32>, Option<bool>) {
 /// drawing sub tool of its group (`scope` 0), its tool (1) or all tools (2); the one in hand stays
 /// chosen. How many took it.
 pub fn copy_value(e: &mut Editor, id: u32, scope: usize) -> usize {
+    // only between drawing sub tools (a selection sub tool's rows not copied: not built)
+    if !drawing(e) {
+        return 0;
+    }
     let Some(row) = find(e, id) else { return 0 };
     let (value, check) = row_value(&row);
     let dynamics = effector(e.settings(), id).cloned();
@@ -1110,7 +1224,8 @@ pub fn set_target(e: &mut Editor, t: u32, on: Option<bool>, min: Option<f32>) ->
 /// Turns row `id`'s eye over: the tool settings palette shows it or stops showing it, in the
 /// advanced settings' order among the rows it shows.
 pub fn toggle_shown(e: &mut Editor, id: u32) -> bool {
-    if find(e, id).is_none() {
+    // a selection sub tool's eyes are its shape's own list (not changed here)
+    if !drawing(e) || find(e, id).is_none() {
         return false;
     }
     let key = shown_item(id);
@@ -1236,5 +1351,69 @@ mod tests {
         assert_eq!(g.selected, first);
         e.select_tool_named("Brush");
         assert!(!e.settings().at_least_one_pixel);
+    }
+
+    /// The Selection area tool's sub tool `sub` in hand (0 the lasso, 1 the rectangle, 3 the
+    /// polyline, 7 the magnetic lasso).
+    fn selecting(sub: usize) -> Editor {
+        let mut e = editor();
+        assert!(e.select_tool_named("Selection area"));
+        e.tools_mut().select_sub_tool(sub);
+        e
+    }
+
+    fn names(e: &Editor) -> Vec<&'static str> {
+        categories(e).iter().map(|c| c.0).collect()
+    }
+
+    fn items(e: &Editor, c: usize) -> Vec<u32> {
+        rows(e, c).iter().map(|r| r.row.item).collect()
+    }
+
+    #[test]
+    fn tools8_the_selection_tools_have_their_own_categories_and_rows() {
+        let e = selecting(1);
+        assert_eq!(names(&e), ["Selection", "Figure", "Shape operation", "Anti-aliasing", "Correction"]);
+        assert_eq!(items(&e, 0), [op::SELECT_MODE, op::INTERLOCK]);
+        assert_eq!(items(&e, 2), [op::START_CENTRE, op::ADJUST_ANGLE, op::ROTATE_SNAP]);
+        assert_eq!(items(&e, 3), [shown::ANTI_ALIASING]);
+        // the eyes: the shape's own list (Selection mode on, Interlock off)
+        let sel = rows(&e, 0);
+        assert!(sel[0].shown && !sel[1].shown);
+        assert_eq!(sel[1].row.label, "Interlock selection and image");
+        assert_eq!(sel[1].row.control, Control::Toggle { on: false });
+        // a heading for Show category
+        assert_eq!(heading_of(&e, op::INTERLOCK), Some((0, "Selection")));
+        let lasso = selecting(0);
+        assert_eq!(names(&lasso), ["Selection", "Lasso", "Anti-aliasing", "Correction"]);
+        assert_eq!(items(&lasso, 1), [op::MAGNETIC, op::MAGNET_LEVEL, op::MAGNET_VECTOR, op::LASSO_MODE]);
+        // the stored list's eyes: 3700, 3701 and 3600 on, Snap to vector paths off
+        let eyes: Vec<bool> = rows(&lasso, 1).iter().map(|r| r.shown).collect();
+        assert_eq!(eyes, [true, true, false, true]);
+        assert_eq!(names(&selecting(7)), names(&lasso));
+        assert_eq!(names(&selecting(3)), ["Selection", "Anti-aliasing", "Correction"]);
+        // a drawing sub tool keeps the brush's categories; the pens have none of their own
+        assert_eq!(categories(&editor()), CATEGORIES.to_vec());
+        assert_eq!(categories(&selecting(4)), CATEGORIES.to_vec());
+        assert!(rows(&selecting(4), 0).is_empty());
+    }
+
+    #[test]
+    fn tools8_interlock_set_in_the_advanced_settings_interlocks_every_press() {
+        use crate::touch::{HeldKeys, ToolMode};
+        let mut e = selecting(1);
+        let none = HeldKeys::default();
+        assert!(!crate::modkeys::interlocks(&e, ToolMode::Draw, none));
+        // the row is the advanced settings' own: set through the panel as a press sets it
+        assert!(crate::panels::set_property(&mut e, op::INTERLOCK, 1.0));
+        assert_eq!(find(&e, op::INTERLOCK).map(|r| r.control), Some(Control::Toggle { on: true }));
+        assert!(crate::modkeys::interlocks(&e, ToolMode::Draw, none));
+        // its eye is the shape's list's (not turned here), and the palette doesn't show it
+        assert!(!toggle_shown(&mut e, op::INTERLOCK));
+        assert!(!crate::panels::property_rows(&e).iter().any(|r| r.item == op::INTERLOCK));
+        // greyed rows take nothing; off again
+        assert!(!crate::panels::set_property(&mut e, op::ENABLE_SNAP, 0.0));
+        assert!(crate::panels::set_property(&mut e, op::INTERLOCK, 0.0));
+        assert!(!crate::modkeys::interlocks(&e, ToolMode::Draw, none));
     }
 }

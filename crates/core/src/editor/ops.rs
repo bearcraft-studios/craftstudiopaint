@@ -258,12 +258,12 @@ impl Editor {
         match self.job.as_ref()? {
             Job::Shape { shape, from, to, points, .. } => match shape {
                 SelectShape::Rectangle => {
-                    let to = self.constrained(*from, *to);
-                    Some(Overlay { points: corners(*from, to), closed: true, solid: Some(DRAG_LINE) })
+                    let (from, to) = self.shape_span(*from, *to);
+                    Some(Overlay { points: corners(from, to), closed: true, solid: Some(DRAG_LINE) })
                 }
                 SelectShape::Ellipse => {
-                    let to = self.constrained(*from, *to);
-                    Some(Overlay { points: ellipse_points(*from, to), closed: true, solid: None })
+                    let (from, to) = self.shape_span(*from, *to);
+                    Some(Overlay { points: ellipse_points(from, to), closed: true, solid: None })
                 }
                 _ => Some(Overlay { points: points.clone(), closed: false, solid: None }),
             },
@@ -608,6 +608,16 @@ impl Editor {
         Vec2::new(from.x + k * rw * dx.signum(), from.y + k * rh * dy.signum())
     }
 
+    /// The two corners of a rectangle or ellipse dragged from `from` to `to`: from the press, or
+    /// round it as the middle when the sub tool starts from the center.
+    fn shape_span(&self, from: Vec2, to: Vec2) -> (Vec2, Vec2) {
+        let to = self.constrained(from, to);
+        match self.tools.op() {
+            Some(OpSettings::Select(s)) if s.start_centre => (from * 2.0 - to, to),
+            _ => (from, to),
+        }
+    }
+
     /// A tool that lays no strokes is pressed at screen point `at`: true when it goes on with the
     /// pointer (a selection, polyline or gradient being drawn).
     pub(super) fn op_begin(&mut self, at: Vec2, time: f64) -> bool {
@@ -800,7 +810,10 @@ impl Editor {
                     Some(OpSettings::Select(s)) => s.anti_aliasing != AntiAliasing::None,
                     _ => true,
                 };
-                let to = self.constrained(from, to);
+                let (from, to) = match shape {
+                    SelectShape::Rectangle | SelectShape::Ellipse => self.shape_span(from, to),
+                    _ => (from, to),
+                };
                 let (w, h) = self.canvas_size();
                 let shape_sel = match shape {
                     SelectShape::Rectangle if (to.x - from.x).abs() >= 1.0 && (to.y - from.y).abs() >= 1.0 => {
@@ -3222,5 +3235,37 @@ mod tests {
         assert!(e.editing_text_box().unwrap().frame_size().is_some());
         // its side dragged in: narrower, the box's right side kept
         assert!(e.text_commit());
+    }
+
+    #[test]
+    fn tools8_start_from_center_drags_the_rectangle_and_ellipse_out_from_their_middle() {
+        let set_centre = |e: &mut Editor, on: bool| {
+            if let Some(OpSettings::Select(s)) = e.tools_mut().op_mut() {
+                s.start_centre = on;
+            }
+        };
+        let mut e = editor();
+        take(&mut e, "Selection area", 1);
+        // as stored: from the press's corner
+        drag(&mut e, (50.0, 50.0), (70.0, 60.0));
+        let b = e.selection().unwrap().selection.bounds();
+        assert_eq!((b.x0, b.y0, b.x1, b.y1), (50, 50, 70, 60));
+        // from the middle: as far again the other way, shown so while dragged
+        set_centre(&mut e, true);
+        let at = |e: &Editor, p: (f32, f32)| e.to_screen().apply(Vec2::new(p.0, p.1));
+        let (a, z) = (at(&e, (50.0, 50.0)), at(&e, (70.0, 60.0)));
+        e.stroke_begin(a, PenState::new(1.0, 0.0));
+        e.stroke_to(z, PenState::new(1.0, 0.01));
+        let shown = e.job_overlay().unwrap().points;
+        assert!(shown.iter().any(|p| p.distance(Vec2::new(30.0, 40.0)) < 0.01), "{shown:?}");
+        e.stroke_end();
+        let b = e.selection().unwrap().selection.bounds();
+        assert_eq!((b.x0, b.y0, b.x1, b.y1), (30, 40, 70, 60));
+        // the ellipse alike
+        take(&mut e, "Selection area", 2);
+        set_centre(&mut e, true);
+        drag(&mut e, (100.0, 50.0), (120.0, 70.0));
+        let b = e.selection().unwrap().selection.bounds();
+        assert!((b.x0 - 80).abs() <= 1 && (b.x1 - 120).abs() <= 1 && (b.y0 - 30).abs() <= 1, "{b:?}");
     }
 }

@@ -82,6 +82,17 @@ const ABOUT: [&str; 19] = [
     "Keeping the paint inside lines.",
 ];
 
+/// Our own few words on a category by its name (a selection sub tool's, or a drawing one's).
+fn about_of(name: &str) -> &'static str {
+    match name {
+        "Selection" => "How the shape joins what is selected, and whether the picture moves with it.",
+        "Figure" => "The shape's proportions.",
+        "Shape operation" => "How the shape is dragged out and turned.",
+        "Lasso" => "How the lasso is drawn and what it holds to.",
+        _ => CATEGORIES.iter().position(|c| c.0 == name).and_then(|i| ABOUT.get(i)).copied().unwrap_or(""),
+    }
+}
+
 /// Draws the window when it is open.
 pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     let Some(a) = ui.advanced else { return };
@@ -111,7 +122,8 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     // the categories
     let list = R::new(inner.x + 1.0, body_top, LIST_W, foot_top - body_top);
     out.rect(list, th.list);
-    for (i, (label, indented)) in CATEGORIES.iter().enumerate() {
+    let categories = detail::categories(e);
+    for (i, (label, indented)) in categories.iter().enumerate() {
         let row = R::new(list.x + 1.3, list.y + 1.0 + i as f32 * CATEGORY_ROW, list.w - 2.6, CATEGORY_ROW - 1.3);
         if row.bottom() > list.bottom() {
             break;
@@ -130,14 +142,9 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     let page = R::new(list.right() + 1.0, body_top, inner.right() - list.right() - 2.0, foot_top - body_top);
     let about = R::new(page.x, page.y, page.w, BAND);
     out.rect(about, th.bar);
-    let c = usize::from(a.category).min(CATEGORIES.len() - 1);
-    out.text(
-        R::new(about.x + 4.0, about.y + 4.0, about.w - 8.0, 18.0),
-        ABOUT.get(c).copied().unwrap_or(""),
-        TEXT,
-        th.text,
-        Align::Left,
-    );
+    let c = usize::from(a.category).min(categories.len().saturating_sub(1));
+    let name = categories.get(c).map_or("", |x| x.0);
+    out.text(R::new(about.x + 4.0, about.y + 4.0, about.w - 8.0, 18.0), about_of(name), TEXT, th.text, Align::Left);
     let rows_r = R::new(page.x, about.bottom(), page.w, page.h - BAND - HELP);
     out.rect(rows_r, th.list);
     let rows = detail::rows(e, c);
@@ -182,7 +189,8 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
         }
         last_mid = Some(mid);
         // a setting with dynamics: its button at the row's right (measured)
-        let dyn_w = if detail::effector(e.settings(), item).is_some() { DYN_BUTTON + 2.0 } else { 0.0 };
+        let dynamic = e.tools().op().is_none() && detail::effector(e.settings(), item).is_some();
+        let dyn_w = if dynamic { DYN_BUTTON + 2.0 } else { 0.0 };
         let cell = R::new(rows_r.x + 27.0, top - 3.0, w - 27.0 - dyn_w, ROW);
         setting_row(out, ui, &row.row, cell.x, cell.y, cell.w, ROW, th);
         if dyn_w > 0.0 {
@@ -201,7 +209,7 @@ pub fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, th: &Theme) {
     out.text(i, "i", TEXT + 2.0, th.bar, Align::Centre);
     out.text(
         R::new(i.right() + 4.0, i.y, help.w - 30.0, 18.0),
-        hovered.unwrap_or_else(|| CATEGORIES.get(c).map_or(String::new(), |x| x.0.to_owned())),
+        hovered.unwrap_or_else(|| name.to_owned()),
         TEXT,
         th.text,
         Align::Left,

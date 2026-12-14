@@ -765,6 +765,28 @@ impl Editor {
         })
     }
 
+    /// Deletes the picked lines from their layer, its other lines kept, as one "Delete" step;
+    /// the picks let go (Edit › Delete with lines picked and nothing selected).
+    pub fn delete_picked_lines(&mut self) -> bool {
+        let Some(p) = self.picked.clone().filter(|p| !p.lines.is_empty()) else { return false };
+        self.name_step("Delete");
+        self.edit_document(None, |e| {
+            let Some(l) = e.document.layer_mut(p.layer).filter(|l| !l.locked) else { return false };
+            let before = l.strokes.len();
+            let mut i = 0;
+            l.strokes.retain(|_| {
+                i += 1;
+                !p.lines.contains(&(i - 1))
+            });
+            if l.strokes.len() == before {
+                return false;
+            }
+            e.document.redraw(p.layer);
+            e.picked = None;
+            true
+        })
+    }
+
     /// Whether a drag with the object tool is under way.
     pub fn object_dragging(&self) -> bool {
         self.object_drag.is_some() || self.comic_dragging()

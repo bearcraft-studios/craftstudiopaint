@@ -670,9 +670,9 @@ fn tools_json(e: &mut Editor) -> Value {
                 }
             }
         });
-        // the palette's rows, then every advanced setting (a drawing sub tool's)
+        // the palette's rows, then every advanced setting (a drawing or selection sub tool's)
         let mut rows = panels::property_rows(e);
-        for id in crate::detail::all_items() {
+        for id in crate::detail::all_items().chain(crate::detail::select_items()) {
             if !rows.iter().any(|r| r.item == id)
                 && let Some(r) = crate::detail::find(e, id)
             {
@@ -1823,5 +1823,26 @@ mod tests {
             assert_eq!(*ui.workspace(), Workspace::new(LayoutKind::Desktop));
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tools8_a_selection_sub_tools_interlock_and_start_from_center_are_kept() {
+        use craftstudiopaint_engine::optools::{OpSettings, item as op};
+        // (the kept choices may have it in hand already)
+        let rect = |e: &mut Editor| {
+            let here = e.tools().tool().is_some_and(|t| t.name == "Selection area");
+            assert!(here || e.select_tool_named("Selection area"));
+            e.tools_mut().select_sub_tool(1);
+        };
+        let mut e = Editor::new(craftstudiopaint_engine::document::Document::new(64, 64, 72));
+        rect(&mut e);
+        // the advanced settings' own rows, set as a press sets them
+        assert!(panels::set_property(&mut e, op::INTERLOCK, 1.0));
+        assert!(panels::set_property(&mut e, op::START_CENTRE, 1.0));
+        let kept = tools_json(&mut e);
+        let mut f = Editor::new(craftstudiopaint_engine::document::Document::new(64, 64, 72));
+        apply_tools(&mut f, &kept, &HashMap::new());
+        rect(&mut f);
+        assert!(matches!(f.tools().op(), Some(OpSettings::Select(s)) if s.interlock && s.start_centre));
     }
 }

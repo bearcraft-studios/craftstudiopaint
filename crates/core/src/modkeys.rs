@@ -1185,10 +1185,16 @@ pub fn switches_refer(e: &Editor, mode: ToolMode, keys: HeldKeys) -> bool {
 
 /// Whether `keys` held make a selection tool's press interlock the selection and the picture
 /// (the extra "Interlock selection and image" among the combination's extras), the pointer
-/// working as `mode`.
+/// working as `mode`; or every press of a selection sub tool whose own Interlock setting is on.
 pub fn interlocks(e: &Editor, mode: ToolMode, keys: HeldKeys) -> bool {
+    if e.transforming() {
+        return false;
+    }
+    if mode == ToolMode::Draw && matches!(e.tools().op(), Some(OpSettings::Select(s)) if s.interlock) {
+        return true;
+    }
     let m = mask(keys);
-    if m == 0 || e.transforming() {
+    if m == 0 {
         return false;
     }
     e.prefs().modifier_keys.processes(kind_in_hand(e, mode), m).contains(&Process::Aux(INTERLOCK))

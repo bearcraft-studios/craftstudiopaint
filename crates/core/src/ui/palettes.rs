@@ -1299,9 +1299,9 @@ fn tool_settings(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, th: &Theme) {
         let mut last = None;
         rows.iter()
             .map(|r| {
-                let c = crate::detail::category_of(r.item);
-                let head = (ui.show_category && c.is_some() && c != last)
-                    .then(|| c.and_then(|c| crate::detail::CATEGORIES.get(c)).map_or("", |c| c.0));
+                let h = crate::detail::heading_of(e, r.item);
+                let c = h.map(|h| h.0);
+                let head = (ui.show_category && c.is_some() && c != last).then(|| h.map_or("", |h| h.1));
                 last = c.or(last);
                 head
             })

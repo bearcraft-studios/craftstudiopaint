@@ -484,6 +484,11 @@ fn op_rows(op: &OpSettings, e: &Editor) -> Vec<PropertyRow> {
         }
         _ => op.shown(),
     };
+    op_rows_of(op, e, shown)
+}
+
+/// Rows `shown` of a tool that lays no strokes, in that order (the ones it has).
+pub(crate) fn op_rows_of(op: &OpSettings, e: &Editor, shown: Vec<u32>) -> Vec<PropertyRow> {
     shown
         .into_iter()
         .filter_map(|id| {
@@ -869,6 +874,8 @@ fn set_op(op: &mut OpSettings, id: u32, value: f32) -> bool {
         (OpSettings::Select(s), op::LASSO_MODE) => s.lasso_multi = index == 1,
         (OpSettings::Select(s), op::MAGNETIC) => s.magnetic = value >= 0.5,
         (OpSettings::Select(s), op::MAGNET_VECTOR) => s.magnet_vectors = value >= 0.5,
+        (OpSettings::Select(s), op::INTERLOCK) => s.interlock = on,
+        (OpSettings::Select(s), op::START_CENTRE) => s.start_centre = on,
         (OpSettings::Select(s), item::ANTI_ALIASING) => s.anti_aliasing = AntiAliasing::from_code(index as i32),
         (OpSettings::Select(_), op::ASPECT) => {}
         (OpSettings::Fill(f), op::CONNECTED) => f.connected = on,

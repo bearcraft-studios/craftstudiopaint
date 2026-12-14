@@ -17,6 +17,13 @@ use crate::subtool::{AntiAliasing, BlendMode, BrushSettings};
 /// The items (rows) these tools show, by the numbers their files keep.
 pub mod item {
     pub const SELECT_MODE: u32 = 3000;
+    /// Interlock selection and image (a toggle the advanced settings show).
+    pub const INTERLOCK: u32 = 3010;
+    /// The rectangle's and ellipse's Snap angle (under Adjust angle after fixed), Start from
+    /// center and Enable snapping.
+    pub const ROTATE_SNAP: u32 = 3211;
+    pub const START_CENTRE: u32 = 3220;
+    pub const ENABLE_SNAP: u32 = 3240;
     pub const ASPECT: u32 = 3310;
     pub const ADJUST_ANGLE: u32 = 3212;
     pub const MAGNETIC: u32 = 3700;
@@ -98,6 +105,11 @@ pub struct SelectTool {
     pub lasso_multi: bool,
     /// The magnetic lasso snaps onto vector paths (measured: on at first).
     pub magnet_vectors: bool,
+    /// Interlock selection and image: a drag moves the selection with the pixels under it (off
+    /// in every stored sub tool).
+    pub interlock: bool,
+    /// The rectangle or ellipse is dragged out from its middle (off in every stored sub tool).
+    pub start_centre: bool,
 }
 
 /// How far (canvas pixels) the magnetic lasso's presses snap onto a vector line's path (measured:
@@ -832,6 +844,8 @@ fn pen(mode: SelectMode) -> OpSettings {
         magnetic: false,
         lasso_multi: false,
         magnet_vectors: true,
+        interlock: false,
+        start_centre: false,
     })
 }
 
@@ -875,6 +889,8 @@ fn select(shape: SelectShape, anti_aliasing: AntiAliasing) -> OpSettings {
         magnetic: false,
         lasso_multi: false,
         magnet_vectors: true,
+        interlock: false,
+        start_centre: false,
     })
 }
 
@@ -890,6 +906,8 @@ fn magnetic_lasso() -> OpSettings {
         magnetic: true,
         lasso_multi: true,
         magnet_vectors: true,
+        interlock: false,
+        start_centre: false,
     })
 }
 
