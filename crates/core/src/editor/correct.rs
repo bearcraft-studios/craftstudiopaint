@@ -368,6 +368,10 @@ pub const REDRAW_BLEND: f32 = 100.0;
 /// pixels.
 pub const REDRAW_JOIN: f32 = 8.0;
 
+/// How far apart (canvas pixels) the points are put in between the only two points the Redraw
+/// tool's pen was held at on a perspective ruler's layer once the way is chosen.
+pub const REDRAW_AIM_FILL: f32 = 10.0;
+
 /// The thinnest a balloon's line is narrowed to, pixels (a balloon's least line).
 const BALLOON_LINE_LEAST: f32 = 0.1;
 
@@ -386,8 +390,9 @@ pub(super) struct WidthDrag {
 
 /// A drag with the Redraw vector line tool: each picked line's redraw (the press's and each
 /// symmetry copy's) with its layer, number and copy; the pen's last two points (canvas pixels);
-/// the steps taken (counting from 1 once the pen has moved twice); the blends' cap; how near
-/// Connect line takes a free end (canvas pixels; none: not connecting) and the state before.
+/// the pen's moves (1 at the first, noted only; each later one numbers the steps it gives, even
+/// none); the blends' cap; how near Connect line takes a free end (canvas pixels; none: not
+/// connecting) and the state before.
 pub(super) struct RedrawDrag {
     targets: Vec<(LayerId, usize, vector::Redrawing, Option<rulers::Copy>)>,
     ruler: Option<Ruler>,
@@ -397,6 +402,9 @@ pub(super) struct RedrawDrag {
     /// On a perspective ruler's layer until its way is chosen: the ruler on the screen, the
     /// press's screen point and time (seconds).
     aim: Option<(Ruler, Vec2, f64)>,
+    /// The pen's screen points while the perspective way is still to be chosen, each laid on it
+    /// once it is.
+    held: Vec<Vec2>,
     /// Snapping to the grid (none of those took the press, no perspective ruler, the grid shown
     /// and snapped to): the grid line the pen is on.
     grid: Option<Option<super::grid::GridOn>>,
@@ -942,30 +950,46 @@ impl Editor {
         // Connect line counts only when an end may move
         let join = (s.connect && s.fix_end != vector::FIX_BOTH_ENDS).then_some(REDRAW_JOIN * screen);
         let cap = REDRAW_BLEND * screen;
-        self.redraw_drag =
-            Some(RedrawDrag { targets, ruler, snap, aim, grid, before_last: p, last: p, steps: 0, cap, join, before });
+        self.redraw_drag = Some(RedrawDrag {
+            targets,
+            ruler,
+            snap,
+            aim,
+            held: Vec::new(),
+            grid,
+            before_last: p,
+            last: p,
+            steps: 0,
+            cap,
+            join,
+            before,
+        });
         true
     }
 
-    /// The Redraw drag goes on to screen point `at`, `time` seconds: a move of under a canvas
-    /// pixel both ways is let pass; the first move is only noted, each later one a step of every
-    /// picked line (each symmetry copy's along the copied pen). On a perspective ruler's layer the
-    /// pen is held until its way is chosen ([`AIM_REACH`](super::rulers::AIM_REACH) on the screen
-    /// or [`AIM_TIME`](super::rulers::AIM_TIME) from the press): no step meanwhile, the first
-    /// move noted where the pen is.
+    /// The Redraw drag goes on to screen point `at`, `time` seconds: a move of the pen under a
+    /// canvas pixel both ways from the last point is let pass; the first move is only noted (where
+    /// its snap last put it, else where the pen is), each later one gives a step of every picked
+    /// line (each symmetry copy's along the copied pen) for each point its snap gives (see
+    /// [`Editor::redraw_points`]: on a perspective ruler's layer none until the way is chosen),
+    /// or for the pen's own point when nothing snaps. Every move counts toward the steps' number,
+    /// even one giving none.
     pub fn redraw_to(&mut self, at: Vec2, time: f64) {
-        let held = self.redraw_aiming(at, Some(time));
-        let Some(p) = (if held { self.screen_to_canvas(at) } else { self.redraw_snapped(at) }) else { return };
-        let Some(d) = self.redraw_drag.as_mut() else { return };
-        if (p.x - d.last.x).abs() < 1.0 && (p.y - d.last.y).abs() < 1.0 {
+        let Some(last) = self.redraw_drag.as_ref().map(|d| d.last) else { return };
+        let Some(raw) = self.screen_to_canvas(at) else { return };
+        if (raw.x - last.x).abs() < 1.0 && (raw.y - last.y).abs() < 1.0 {
             return;
         }
+        let points = self.redraw_points(at, Some(time));
+        let Some(d) = self.redraw_drag.as_mut() else { return };
         if d.steps == 0 {
+            let p = points.as_ref().and_then(|ps| ps.last()).map_or(raw, |q| q.0);
             (d.before_last, d.last, d.steps) = (d.last, p, 1);
             return;
         }
-        if !held {
-            self.redraw_step(p);
+        self.redraw_steps(raw, points);
+        if let Some(d) = self.redraw_drag.as_mut() {
+            d.steps += 1;
         }
     }
 
@@ -986,27 +1010,76 @@ impl Editor {
         }
     }
 
-    /// Screen point `at` of the Redraw drag in canvas pixels, taken onto the ruler, guide or
-    /// special ruler the press snapped to (or the perspective way chosen), or onto the grid (along
-    /// its lines, the point after a turn at a crossing taken).
-    fn redraw_snapped(&mut self, at: Vec2) -> Option<Vec2> {
-        if let Some(on) = self.redraw_drag.as_ref().and_then(|d| d.grid)
-            && let Some((line, _, q)) = self.grid_snap(on, at)
-        {
+    /// The canvas points the Redraw drag's snap gives for the pen at screen point `at` (`time`
+    /// seconds; none: the pen lifts), each with whether it is a corner; none when nothing snaps
+    /// (the pen's own point is taken). On a perspective ruler's layer: nothing while the way is
+    /// still to be chosen, then every point the pen was held at laid on the way (with only two,
+    /// points every [`REDRAW_AIM_FILL`] canvas pixels put in between them); on the grid: the
+    /// crossing the pen turns at when it changes lines (a corner), then its point on the line;
+    /// else its point on the ruler, guide or special ruler the press snapped to (or the
+    /// perspective way chosen).
+    fn redraw_points(&mut self, at: Vec2, time: Option<f64>) -> Option<Vec<(Vec2, bool)>> {
+        let d = self.redraw_drag.as_mut()?;
+        if d.aim.is_some() {
+            d.held.push(at);
+            if self.redraw_aiming(at, time) {
+                return Some(Vec::new());
+            }
+            let d = self.redraw_drag.as_mut()?;
+            let (held, way) = (std::mem::take(&mut d.held), d.snap.clone()?);
+            let held = self.redraw_filled(held);
+            return Some(
+                held.into_iter()
+                    .filter_map(|q| Some((self.screen_to_canvas(self.onto_ruler(&way, q))?, false)))
+                    .collect(),
+            );
+        }
+        if let Some(on) = d.grid {
+            let Some((line, turn, q)) = self.grid_snap(on, at) else {
+                return Some(self.screen_to_canvas(at).map(|p| (p, false)).into_iter().collect());
+            };
             if let Some(d) = self.redraw_drag.as_mut() {
                 d.grid = Some(Some(line));
             }
-            return self.screen_to_canvas(q);
+            let turn = turn.and_then(|c| self.screen_to_canvas(c)).map(|c| (c, true));
+            return Some(turn.into_iter().chain(self.screen_to_canvas(q).map(|p| (p, false))).collect());
         }
-        let at = match self.redraw_drag.as_ref().and_then(|d| d.snap.as_ref()) {
-            Some(r) => self.onto_ruler(r, at),
-            None => at,
-        };
-        self.screen_to_canvas(at)
+        let way = self.redraw_drag.as_ref()?.snap.clone()?;
+        Some(self.screen_to_canvas(self.onto_ruler(&way, at)).map(|p| (p, false)).into_iter().collect())
     }
 
-    /// One step of the Redraw drag to canvas point `p`, the picked lines laid in their layers.
-    fn redraw_step(&mut self, p: Vec2) {
+    /// The screen points the pen was held at on a perspective ruler's layer, with points every
+    /// [`REDRAW_AIM_FILL`] canvas pixels put in evenly between them when there are only two.
+    fn redraw_filled(&self, held: Vec<Vec2>) -> Vec<Vec2> {
+        let [a, b] = held[..] else { return held };
+        let gap = match (self.screen_to_canvas(a), self.screen_to_canvas(b)) {
+            (Some(p), Some(q)) => (q - p).length() / REDRAW_AIM_FILL,
+            _ => 0.0,
+        };
+        let n = if gap.is_finite() { gap.clamp(0.0, 10_000.0) as usize } else { 0 };
+        let mut out = vec![a];
+        out.extend((1..=n).map(|k| a.lerp(b, k as f32 / (n + 1) as f32)));
+        out.push(b);
+        out
+    }
+
+    /// The steps a Redraw move gives: one to each point its snap gave, a corner where that says
+    /// (see `vector::Redrawing::step`), or one to the pen's own canvas point `raw` when nothing
+    /// snaps.
+    fn redraw_steps(&mut self, raw: Vec2, points: Option<Vec<(Vec2, bool)>>) {
+        match points {
+            Some(points) => {
+                for (p, corner) in points {
+                    self.redraw_step(p, Some(corner));
+                }
+            }
+            None => self.redraw_step(raw, None),
+        }
+    }
+
+    /// One step of the Redraw drag to canvas point `p` (from a snap: whether it is a corner),
+    /// the picked lines laid in their layers.
+    fn redraw_step(&mut self, p: Vec2, corner: Option<bool>) {
         let fix = self.redraw.fix_end;
         let Some(mut d) = self.redraw_drag.take() else { return };
         let mut layers: Vec<LayerId> = Vec::new();
@@ -1025,7 +1098,7 @@ impl Editor {
             };
             let reach = d.join.unwrap_or(0.0);
             let snap = |e: Vec2| vector::redraw_snap(&others, e, reach);
-            if r.step(pen, d.steps, fix, d.cap, &snap)
+            if r.step(pen, d.steps, fix, d.cap, &snap, corner)
                 && let Some(slot) = self.document.layer_mut(*layer).and_then(|l| l.strokes.get_mut(*line))
             {
                 *slot = Arc::new(r.line().clone());
@@ -1034,7 +1107,7 @@ impl Editor {
                 }
             }
         }
-        (d.before_last, d.last, d.steps) = (d.last, p, d.steps + 1);
+        (d.before_last, d.last) = (d.last, p);
         self.redraw_drag = Some(d);
         for layer in layers {
             self.document.redraw(layer);
@@ -1106,18 +1179,19 @@ impl Editor {
         }
     }
 
-    /// The Redraw drag ends at screen point `at` (none: called off): a last step there (a
-    /// perspective way still to be chosen is chosen now), then each picked line simplified and
-    /// connected as the tool says; one step when a line changed.
+    /// The Redraw drag ends at screen point `at` (none: called off): a last step there however
+    /// short the move, one for each point its snap gives (a perspective way still to be chosen is
+    /// chosen now), then each picked line simplified and connected as the tool says; one step
+    /// when a line changed.
     pub fn redraw_release(&mut self, at: Option<Vec2>) {
         if self.redraw_drag.is_none() {
             return;
         }
         if let Some(a) = at
-            && !self.redraw_aiming(a, None)
-            && let Some(p) = self.redraw_snapped(a)
+            && let Some(raw) = self.screen_to_canvas(a)
         {
-            self.redraw_step(p);
+            let points = self.redraw_points(a, None);
+            self.redraw_steps(raw, points);
         }
         if self.redraw.simplify {
             self.redraw_simplify();
@@ -2777,6 +2851,59 @@ mod tests {
         e.set_snap_rulers(false);
         redraw(&mut e, 0.0);
         assert!((line(&e, id, 0).path[95].y - 104.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn redraw_vector_line_steps_through_every_point_its_snap_gives() {
+        let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
+        // a perspective ruler's way chosen 32 px on: each point the pen was held at is laid on
+        // the way (the wobble gone from where the pen first moved)
+        let persp = Ruler::Perspective {
+            points: vec![Vec2::new(100.0, -900.0)],
+            guides: Vec::new(),
+            flags: craftstudiopaint_engine::rulers::PerspectiveFlags::default(),
+        };
+        let (mut e, id) = editor_with(vec![row.clone()], REDRAW_SUB);
+        e.document.layer_mut(id).unwrap().rulers.push(persp);
+        let m = e.to_screen();
+        let wobble = |x: i32| 104.0 + if x % 4 == 0 { 3.0 } else { -3.0 };
+        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 104.0)), 0.0));
+        for x in (62..=92).step_by(2) {
+            e.redraw_to(m.apply(Vec2::new(x as f32, wobble(x))), 0.0);
+        }
+        let s = line(&e, id, 0);
+        assert!((50..=70).all(|i| (s.path[i].y - 104.0).abs() < 0.01), "{:?}", s.path[50]);
+        e.redraw_release(None);
+        // with only two points held, points every 10 canvas px put in between them
+        let (a, b) = (m.apply(Vec2::new(66.0, 104.0)), m.apply(Vec2::new(100.0, 104.0)));
+        let filled: Vec<f32> = e
+            .redraw_filled(vec![a, b])
+            .iter()
+            .filter_map(|q| e.screen_to_canvas(*q))
+            .map(|p| (p.x * 100.0).round() / 100.0)
+            .collect();
+        assert_eq!(filled, [66.0, 74.5, 83.0, 91.5, 100.0]);
+        assert_eq!(e.redraw_filled(vec![a, a.lerp(b, 0.5), b]).len(), 3);
+        // the grid: the pen turning from the line it was on to a line down the canvas steps to
+        // their crossing first, a corner there (the line's control point nearest it)
+        let turn = |snap: bool| {
+            let (mut e, id) = editor_with(vec![row.clone()], REDRAW_SUB);
+            e.set_grid_shown(true);
+            e.set_snap_grid(snap);
+            assert!(e.redraw_press(m.apply(Vec2::new(60.0, 108.0)), 0.0));
+            for x in (64..=100).step_by(4) {
+                e.redraw_to(m.apply(Vec2::new(x as f32, 108.0)), 0.0);
+            }
+            e.redraw_to(m.apply(Vec2::new(100.0, 125.0)), 0.0);
+            e.redraw_release(None);
+            let l = line(&e, id, 0);
+            (l.corners.clone(), l.path[80])
+        };
+        let (corners, at) = turn(true);
+        assert_eq!(corners, [78]);
+        assert!((at.x - 100.0).abs() < 0.01 && at.y > 100.0, "{at:?}");
+        // not snapped: no corner (the pen never stayed on one piece)
+        assert!(turn(false).0.is_empty());
     }
 
     #[test]

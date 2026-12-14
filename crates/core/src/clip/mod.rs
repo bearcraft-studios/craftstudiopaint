@@ -3,10 +3,10 @@
 //! (the canvas, the layer tree, each picture's levels) and an end chunk.
 //!
 //! Written from the format's public descriptions and checked against files the app we match
-//! saved. The writer keeps raster layers, folders, masks and the paper (vector and text layers go
-//! in as their pictures); it writes no registry of columns (measured: files without it open with
-//! every layer editable). The reader takes the same back, vector layers' lines as lines, and the
-//! pictures of other kinds where they were stored.
+//! saved. The writer keeps raster layers, folders, masks, the paper and vector layers' lines (each
+//! with a plain round brush style; text layers go in as their pictures); it writes no registry of
+//! columns (measured: files without it open with every layer editable). The reader takes the same
+//! back, vector layers' lines as lines, and the pictures of other kinds where they were stored.
 
 pub(crate) mod sqlite;
 pub(crate) mod sqlitewrite;
@@ -119,6 +119,10 @@ struct Writer {
     infos: Vec<Vec<Value>>,
     offscreens: Vec<Vec<Value>>,
     thumbs: Vec<Vec<Value>>,
+    /// The vector lists written (each a `VectorObjectList` row) and the brush styles their lines
+    /// use (anti-aliasing code and hardness 0..1; a style's number is its place plus one).
+    vector_lists: Vec<Vec<Value>>,
+    styles: Vec<(i32, f64)>,
     width: u32,
     height: u32,
 }
@@ -173,6 +177,7 @@ const LAYER_COLUMNS: &[(&str, &str)] = &[
     ("LayerColorTypeBlackChecked", "INTEGER"),
     ("LayerColorTypeWhiteChecked", "INTEGER"),
     ("OutputAttribute", "INTEGER"),
+    ("VectorNormalStrokeIndex", "INTEGER"),
 ];
 
 /// A layer row's column `name`'s place.
@@ -661,8 +666,10 @@ impl Writer {
     fn layer(&mut self, doc: &Document, l: &Layer) -> i64 {
         let id = self.ids.take("Layer");
         let folder = l.kind == LayerKind::Folder;
+        let lines = l.kind == LayerKind::Vector;
         let masked = l.mask.is_some();
-        let kind = if folder { 0 } else { 1 } + if masked { 2 } else { 0 };
+        // a vector layer's type has no raster bit (as the app's files)
+        let kind = if folder || lines { 0 } else { 1 } + if masked { 2 } else { 0 };
         let mut row = self.layer_row(id, &l.name, kind);
         let set = |row: &mut Vec<Value>, c: &str, v: i64| {
             if let Some(slot) = row.get_mut(col(c)) {
@@ -716,6 +723,12 @@ impl Writer {
             set(&mut row, "LayerRenderMipmap", render);
             let thumb = self.thumbnail(id, None);
             set(&mut row, "LayerRenderThumbnail", thumb);
+            if lines {
+                // its lines in a vector list beside the picture they draw
+                set(&mut row, "DrawToRenderOffscreenType", 10);
+                let list = self.vector_list(id, l);
+                set(&mut row, "VectorNormalStrokeIndex", list);
+            }
         }
         if let Some(m) = &l.mask {
             let mask = self.pyramid(id, Plane::Alpha, Init::Shown, Some(mask_blocks(&m.hidden)));
@@ -735,6 +748,202 @@ impl Writer {
         id
     }
 }
+
+impl Writer {
+    /// The vector list of layer `l` (row `layer`): each line's record, with a brush style of its
+    /// anti-aliasing and hardness; the list's MainId.
+    fn vector_list(&mut self, layer: i64, l: &Layer) -> i64 {
+        let mut data = Vec::new();
+        for line in &l.strokes {
+            let style =
+                (line.settings.anti_aliasing.code(), f64::from(line.settings.tip.hardness / 100.0).clamp(0.0, 1.0));
+            let n = match self.styles.iter().position(|s| *s == style) {
+                Some(i) => i + 1,
+                None => {
+                    self.styles.push(style);
+                    self.styles.len()
+                }
+            };
+            if let Some(r) = vector::record(line, n as u32) {
+                data.extend(r);
+            }
+        }
+        let name = self.ids.chunk_name();
+        self.chunks.push((name.clone(), data));
+        let id = self.ids.take("VectorObjectList");
+        self.vector_lists.push(vec![
+            Value::Int(id),
+            Value::Int(id),
+            Value::Int(1),
+            Value::Int(layer),
+            Value::Blob(name.into_bytes()),
+        ]);
+        id
+    }
+}
+
+/// A plain round brush style row of the file (number `n`, the next `next`, none: 0) with
+/// anti-aliasing `aa` and hardness `hardness` (0..1): every other column as the app's own plain
+/// styles hold it (the effectors with nothing on, no pattern, texture, spray or colour change).
+fn style_row(n: i64, next: i64, aa: i32, hardness: f64) -> Vec<Value> {
+    let (int, real) = (Value::Int, Value::Real);
+    let on = || Value::Blob(1u32.to_be_bytes().to_vec());
+    let off = || Value::Blob(0u32.to_be_bytes().to_vec());
+    vec![
+        int(n),
+        int(n),
+        int(1),
+        int(next),
+        int(116_224),
+        real(0.0),
+        on(),
+        on(),
+        real(1.0),
+        on(),
+        int(i64::from(aa)),
+        int(0),
+        real(hardness),
+        real(1.0),
+        off(),
+        int(2),
+        real(1.0),
+        on(),
+        real(0.0),
+        real(0.0),
+        int(1),
+        real(1.0),
+        int(1),
+        real(1.0),
+        int(0),
+        int(0),
+        int(1),
+        int(0),
+        int(0),
+        int(0),
+        real(1.0),
+        real(0.0),
+        real(0.0),
+        real(0.0),
+        real(0.0),
+        real(0.0),
+        real(1.0),
+        off(),
+        int(0),
+        int(0),
+        real(1.0),
+        off(),
+        real(1.0),
+        off(),
+        real(0.0),
+        int(0),
+        int(0),
+        int(0),
+        real(0.0),
+        off(),
+        real(0.0),
+        off(),
+        real(0.0),
+        off(),
+        real(0.0),
+        off(),
+        real(0.0),
+        off(),
+        int(1),
+        int(0),
+        real(1.0),
+        off(),
+        real(1.0),
+        off(),
+        real(1.0),
+        int(0),
+        int(0),
+        int(0),
+        real(1.0),
+        real(0.0),
+        real(0.0),
+        real(0.0),
+        real(1.0),
+        real(0.0),
+    ]
+}
+
+/// The brush style table's columns, as the app's files lay them out.
+const STYLE_COLUMNS: &[(&str, &str)] = &[
+    ("_PW_ID", "INTEGER"),
+    ("MainId", "INTEGER"),
+    ("CanvasId", "INTEGER"),
+    ("NextIndex", "INTEGER"),
+    ("StyleFlag", "INTEGER"),
+    ("PenRadius", "REAL"),
+    ("SizeEffector", "BLOB"),
+    ("OpacityEffector", "BLOB"),
+    ("FlowBase", "REAL"),
+    ("FlowEffector", "BLOB"),
+    ("AntiAlias", "INTEGER"),
+    ("MipmapIndexToPlot", "INTEGER"),
+    ("Hardness", "REAL"),
+    ("IntervalBase", "REAL"),
+    ("IntervalEffector", "BLOB"),
+    ("AutoIntervalType", "INTEGER"),
+    ("ThicknessBase", "REAL"),
+    ("ThicknessEffector", "BLOB"),
+    ("RotationBase", "REAL"),
+    ("RotationInSprayBase", "REAL"),
+    ("RotationEffector", "INTEGER"),
+    ("RotationRandom", "REAL"),
+    ("RotationEffectorInSpray", "INTEGER"),
+    ("RotationRandomInSpray", "REAL"),
+    ("PatternStyle", "INTEGER"),
+    ("CompositeMode", "INTEGER"),
+    ("DualCompositeMode", "INTEGER"),
+    ("TexturePattern", "INTEGER"),
+    ("TextureFlag", "INTEGER"),
+    ("TextureComposite", "INTEGER"),
+    ("TextureScale", "REAL"),
+    ("TextureRotate", "REAL"),
+    ("TextureOffsetX", "REAL"),
+    ("TextureOffsetY", "REAL"),
+    ("TextureBrightness", "REAL"),
+    ("TextureContrast", "REAL"),
+    ("TextureDensityBase", "REAL"),
+    ("TextureDensityEffector", "BLOB"),
+    ("UseWaterColor", "INTEGER"),
+    ("WaterColorType", "INTEGER"),
+    ("MixColorBase", "REAL"),
+    ("MixColorEffector", "BLOB"),
+    ("MixAlphaBase", "REAL"),
+    ("MixAlphaEffector", "BLOB"),
+    ("ColorExtension", "REAL"),
+    ("BrushColorMixingMode", "INTEGER"),
+    ("BrushLMSLinearity", "INTEGER"),
+    ("BlurKind", "INTEGER"),
+    ("BlurBase", "REAL"),
+    ("BlurEffector", "BLOB"),
+    ("SubColorBase", "REAL"),
+    ("SubColorEffector", "BLOB"),
+    ("HueChangeBase", "REAL"),
+    ("HueChangeEffector", "BLOB"),
+    ("SaturationChangeBase", "REAL"),
+    ("SaturationChangeEffector", "BLOB"),
+    ("ValueChangeBase", "REAL"),
+    ("ValueChangeEffector", "BLOB"),
+    ("ChangeDrawColorTarget", "INTEGER"),
+    ("SprayFlag", "INTEGER"),
+    ("SpraySizeBase", "REAL"),
+    ("SpraySizeEffector", "BLOB"),
+    ("SprayDensityBase", "REAL"),
+    ("SprayDensityEffector", "BLOB"),
+    ("SprayBias", "REAL"),
+    ("FixedSpray", "INTEGER"),
+    ("WaterEdgeFlag", "INTEGER"),
+    ("WaterEdgeStyle", "INTEGER"),
+    ("WaterEdgeRadius", "REAL"),
+    ("WaterEdgeAlphaPower", "REAL"),
+    ("WaterEdgeValuePower", "REAL"),
+    ("WaterEdgeBlur", "REAL"),
+    ("WaterEdgeStrength", "REAL"),
+    ("WaterEdgeVividness", "REAL"),
+];
 
 /// A layer's own picture (premultiplied, the document's size): its pixels, a fill's or a
 /// gradient's colours; its mask kept apart.
@@ -831,6 +1040,8 @@ pub fn write(doc: &Document, chosen: LayerId) -> Vec<u8> {
         infos: Vec::new(),
         offscreens: Vec::new(),
         thumbs: Vec::new(),
+        vector_lists: Vec::new(),
+        styles: Vec::new(),
         width: doc.width,
         height: doc.height,
     };
@@ -1000,6 +1211,30 @@ fn database(
         ("CanvasDoublePage", "INTEGER"),
         ("CanvasRenderMipmapForceSaved", "INTEGER"),
     ];
+    // with vector lines: their lists, the brush styles and the manager the canvas names (number 1)
+    let lines = !w.vector_lists.is_empty();
+    let mut canvas_cols = canvas_cols.to_vec();
+    if lines {
+        canvas_cols.push(("BrushStyleManager", "INTEGER"));
+    }
+    let list_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("CanvasId", "INTEGER"),
+        ("LayerId", "INTEGER"),
+        ("VectorData", "BLOB"),
+    ];
+    let manager_cols = [
+        ("_PW_ID", "INTEGER"),
+        ("MainId", "INTEGER"),
+        ("CanvasId", "INTEGER"),
+        ("FirstGraphData", "INTEGER"),
+        ("FirstPatternImage", "INTEGER"),
+        ("FirstPattern", "INTEGER"),
+        ("FirstFixedSpray", "INTEGER"),
+        ("FirstBrushStyle", "INTEGER"),
+        ("FirstFillStyle", "INTEGER"),
+    ];
     let preview_cols = [
         ("_PW_ID", "INTEGER"),
         ("MainId", "INTEGER"),
@@ -1097,7 +1332,7 @@ fn database(
     // for colour and 17 for gray and mono (the format's table), black and white both drawn
     let basic = doc.basic.index() as i64;
     let order = if basic == 0 { 33 } else { 17 };
-    let canvas = vec![vec![
+    let mut canvas_row = vec![
         int(1),
         int(1),
         int(0),
@@ -1115,12 +1350,28 @@ fn database(
         Value::Real(60.0),
         int(0),
         int(0),
-    ]];
+    ];
+    if lines {
+        canvas_row.push(int(1));
+    }
+    let canvas = vec![canvas_row];
+    let n_styles = w.styles.len() as i64;
+    let styles: Vec<Vec<Value>> = w
+        .styles
+        .iter()
+        .enumerate()
+        .map(|(i, (aa, hardness))| {
+            let n = i as i64 + 1;
+            style_row(n, if n < n_styles { n + 1 } else { 0 }, *aa, *hardness)
+        })
+        .collect();
+    let manager =
+        vec![vec![int(1), int(1), int(1), int(0), int(0), int(0), int(0), int(i64::from(n_styles > 0)), int(0)]];
     let preview = vec![vec![int(1), int(1), int(1), int(1), int(i64::from(pw)), int(i64::from(ph)), Value::Blob(png)]];
     let ext: Vec<Vec<Value>> =
         EXTERNAL_COLUMNS.iter().map(|(t, c)| vec![Value::Text((*t).into()), Value::Text((*c).into())]).collect();
 
-    let names_and_rows: Vec<(&str, Vec<Vec<Value>>)> = vec![
+    let mut names_and_rows: Vec<(&str, Vec<Vec<Value>>)> = vec![
         ("Project", project),
         ("CanvasItemBank", vec![vec![int(1), int(1), int(0), int(0)]]),
         ("CanvasItem", Vec::new()),
@@ -1133,6 +1384,13 @@ fn database(
         ("LayerThumbnail", w.thumbs.clone()),
         ("AnimationCutBank", vec![vec![int(1), int(2), int(0), int(0), int(0), int(0)]]),
     ];
+    if lines {
+        names_and_rows.extend([
+            ("VectorObjectList", w.vector_lists.clone()),
+            ("BrushStyleManager", manager),
+            ("BrushStyle", styles),
+        ]);
+    }
     // the row-id counters of the tables numbering their own rows
     let seq: Vec<Vec<Value>> = names_and_rows
         .iter()
@@ -1147,6 +1405,9 @@ fn database(
                 "CanvasItemBank" => &bank_cols,
                 "CanvasItem" => &item_cols,
                 "Canvas" => &canvas_cols,
+                "VectorObjectList" => &list_cols,
+                "BrushStyleManager" => &manager_cols,
+                "BrushStyle" => STYLE_COLUMNS,
                 "CanvasPreview" => &preview_cols,
                 "Layer" => LAYER_COLUMNS,
                 "Mipmap" => &mipmap_cols,
@@ -1496,8 +1757,8 @@ fn set(t: &Rows, row: &[Value], c: &str) -> bool {
 }
 
 /// Whether layer row `row` is one this reader takes whole and the writer writes back as it was:
-/// a folder or a raster layer, nothing kept as text, vector lines (read as lines, written as
-/// their pictures), a fill, a correction or a 3D model.
+/// a folder or a raster layer, nothing kept as text, vector lines (see [`vector_whole`]), a fill,
+/// a correction or a 3D model.
 fn plain(t: &Rows, row: &[Value]) -> bool {
     let kind = t.int(row, "LayerType") & !2;
     let folder = t.int(row, "LayerFolder") & 1 == 1;
@@ -1510,6 +1771,81 @@ fn plain(t: &Rows, row: &[Value]) -> bool {
         "ResizableImageInfo",
     ];
     (folder || kind == 1 || kind == PAPER_TYPE || kind == ROOT_TYPE) && !kept_else.iter().any(|c| set(t, row, c))
+}
+
+/// Whether vector layer row `row` is read whole and written back as it was: a vector layer of
+/// lines alone (no fills, no balloons, nothing else kept), each line's brush style plain (see
+/// `vector::Style`).
+fn vector_whole(
+    t: &Rows,
+    row: &[Value],
+    lists: &Rows,
+    chunks: &HashMap<Vec<u8>, &[u8]>,
+    styles: &HashMap<u32, vector::Style>,
+) -> bool {
+    let kept_else = ["GradationFillInfo", "FilterLayerInfo", "FirstLayerObject", "ResizableImageInfo"];
+    vector_layer(t, row)
+        && t.int(row, "LayerType") & !2 == 0
+        && !kept_else.iter().any(|c| set(t, row, c))
+        && ["VectorNormalFillIndex", "VectorNormalBalloonIndex"]
+            .iter()
+            .all(|c| vector_objects(lists, chunks, t.int(row, c)).is_empty())
+        && vector::all_plain(&vector_objects(lists, chunks, t.int(row, "VectorNormalStrokeIndex")), styles)
+}
+
+/// The brush styles of a file's `BrushStyle` table by their numbers: each one's anti-aliasing and
+/// hardness, and whether it is plain (its effectors' words name no input, a word alone, and it
+/// lays no pattern, texture, spray, watercolour, edge, second brush, blur or colour change).
+fn brush_styles(t: &Rows) -> HashMap<u32, vector::Style> {
+    let mut out = HashMap::new();
+    for row in &t.rows {
+        let Ok(n) = u32::try_from(t.int(row, "MainId")) else { continue };
+        // an effector's word: bit 0 kept, any other an input it takes; more than the word: inputs
+        let no_inputs = |c: &str| match t.get(row, c).and_then(Value::as_bytes) {
+            None => true,
+            Some(b) => b.is_empty() || (b.len() == 4 && u32_at(b, 0).is_some_and(|w| w & !1 == 0)),
+        };
+        let effectors = [
+            "SizeEffector",
+            "OpacityEffector",
+            "FlowEffector",
+            "IntervalEffector",
+            "ThicknessEffector",
+            "TextureDensityEffector",
+            "MixColorEffector",
+            "MixAlphaEffector",
+            "BlurEffector",
+            "SubColorEffector",
+            "HueChangeEffector",
+            "SaturationChangeEffector",
+            "ValueChangeEffector",
+            "SpraySizeEffector",
+            "SprayDensityEffector",
+        ];
+        let off = [
+            "PatternStyle",
+            "TexturePattern",
+            "SprayFlag",
+            "UseWaterColor",
+            "WaterEdgeFlag",
+            "DualStyleIndex",
+            "FixedSpray",
+        ];
+        let zero = ["BlurBase", "SubColorBase", "HueChangeBase", "SaturationChangeBase", "ValueChangeBase"];
+        let plain = effectors.iter().all(|c| no_inputs(c))
+            && off.iter().all(|c| t.int(row, c) == 0)
+            && zero.iter().all(|c| t.real(row, c) == 0.0);
+        let hardness = match t.get(row, "Hardness") {
+            Some(Value::Null) | None => 100.0,
+            Some(_) => (t.real(row, "Hardness") * 100.0).clamp(0.0, 100.0) as f32,
+        };
+        let anti_aliasing = t.get(row, "AntiAlias").and_then(Value::as_int).and_then(|c| i32::try_from(c).ok()).map_or(
+            craftstudiopaint_engine::subtool::AntiAliasing::Middle,
+            craftstudiopaint_engine::subtool::AntiAliasing::from_code,
+        );
+        out.insert(n, vector::Style { anti_aliasing, hardness, plain });
+    }
+    out
 }
 
 /// Whether layer row `row` is a vector layer: not a folder, its lines' list named, no text.
@@ -1528,8 +1864,8 @@ fn vector_objects(lists: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, list: i64) -> 
 /// Reads a `.clip` file: its canvas, paper and layers (folders, raster layers, vector layers'
 /// lines and the pictures of others where stored, masks), the layer chosen, and whether every
 /// layer was read whole and is written back as it was (text and other kinds come back as
-/// pictures, or empty, vector layers holding fills or balloons too; the writer writes vector
-/// layers as their pictures).
+/// pictures, or empty, vector layers holding fills or balloons too, or lines of brushes more than
+/// a plain round one).
 pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     if !is_clip(bytes) {
         return Err("This isn't a .clip file.".to_owned());
@@ -1574,6 +1910,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     let info = Rows::of(&db, "MipmapInfo");
     let off = Rows::of(&db, "Offscreen");
     let vectors = Rows::of(&db, "VectorObjectList");
+    let styles = brush_styles(&Rows::of(&db, "BrushStyle"));
     let base = Document::new(width, height, dpi.round() as u32);
     let mut paper = Paper::NONE;
     let mut next_id: LayerId = 1;
@@ -1607,6 +1944,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         chosen: &'a mut LayerId,
         current: i64,
         vectors: &'a Rows,
+        styles: &'a HashMap<u32, vector::Style>,
     }
     fn layer_of(row: &[Value], main: i64, depth: usize, ctx: &mut Ctx) -> Option<Layer> {
         let t = ctx.layers;
@@ -1691,8 +2029,11 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         } else if vector {
             // its lines, on the canvas where the layer lies
             let offset = Vec2::new(t.int(row, "LayerOffsetX") as f32, t.int(row, "LayerOffsetY") as f32);
-            l.strokes =
-                vector::lines(&vector_objects(ctx.vectors, ctx.chunks, t.int(row, "VectorNormalStrokeIndex")), offset);
+            l.strokes = vector::lines(
+                &vector_objects(ctx.vectors, ctx.chunks, t.int(row, "VectorNormalStrokeIndex")),
+                offset,
+                ctx.styles,
+            );
         } else if let Some(p) = full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "LayerRenderMipmap"))
             && !p.alpha_only
         {
@@ -1726,9 +2067,10 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         chosen: &mut chosen,
         current,
         vectors: &vectors,
+        styles: &styles,
     };
     let tree = list(root, 0, &mut ctx);
-    let whole = layers.rows.iter().all(|r| plain(&layers, r));
+    let whole = layers.rows.iter().all(|r| plain(&layers, r) || vector_whole(&layers, r, &vectors, &chunks, &styles));
     if tree.is_empty() && !paper.present {
         return Err("The file holds no layers this app reads.".to_owned());
     }
@@ -2310,7 +2652,7 @@ mod tests {
                 (110.0, 60.0, false, 1.0, 1.0, vec![]),
             ],
         ));
-        // not whole: saving writes vector layers as their pictures
+        // not whole: the lines' brush style (number 7) isn't in the file
         let (doc, chosen, whole) = read(&vector_file(&lines, None, (10, 0))).unwrap();
         assert!(!whole);
         let l = doc.layer(chosen).unwrap();
@@ -2327,5 +2669,147 @@ mod tests {
         let (doc, chosen, _) = read(&vector_file(&lines, Some(&balloon), (10, 0))).unwrap();
         let l = doc.layer(chosen).unwrap();
         assert_eq!((l.kind, l.strokes.len()), (LayerKind::Raster, 0));
+    }
+
+    #[test]
+    fn vector_layers_are_written_as_lines_and_read_back_whole() {
+        use craftstudiopaint_engine::stroke::PathPoint;
+        use craftstudiopaint_engine::subtool::{AntiAliasing, BrushSettings};
+        use craftstudiopaint_engine::vector::{CurveKind, VectorStroke};
+        use std::sync::Arc;
+        let p0 = PathPoint {
+            x: 0.0,
+            y: 0.0,
+            pressure: 1.0,
+            tilt: 1.0,
+            azimuth: 0.0,
+            twist: 0.0,
+            time: 0.0,
+            speed: 0.0,
+            scale: 1.0,
+            opacity: 1.0,
+        };
+        let along =
+            |pts: &[(f32, f32)]| -> Vec<PathPoint> { pts.iter().map(|&(x, y)| PathPoint { x, y, ..p0 }).collect() };
+        // a pen's wave, widening, fading in its middle, a strong edge at half hardness
+        let mut wave =
+            along(&(0..=240).map(|i| (30.0 + i as f32, 100.0 + 30.0 * (i as f32 / 40.0).sin())).collect::<Vec<_>>());
+        for (i, p) in wave.iter_mut().enumerate() {
+            p.scale = 0.5 + i as f32 / 240.0;
+            p.opacity = if (100..=140).contains(&i) { 0.4 } else { 1.0 };
+        }
+        let mut pen = BrushSettings::round(6.0);
+        pen.anti_aliasing = AntiAliasing::Strong;
+        pen.tip.hardness = 50.0;
+        let line = |path: Vec<PathPoint>, settings: BrushSettings, curve, pins: Vec<usize>, corners: Vec<usize>| {
+            Arc::new(VectorStroke {
+                fitted: !pins.is_empty(),
+                path,
+                pins,
+                corners,
+                settings: Arc::new(settings),
+                colour: Rgba::new(1.0, 0.0, 0.0, 1.0),
+                sub: Rgba::new(1.0, 1.0, 1.0, 1.0),
+                zoom: 1.0,
+                seed: 77,
+                curve,
+            })
+        };
+        // a closed rectangle of straight pieces at half opacity, its corners kept
+        let mut rect: Vec<(f32, f32)> = Vec::new();
+        let sides: [((f32, f32), (f32, f32)); 3] =
+            [((40.0, 20.0), (120.0, 20.0)), ((120.0, 20.0), (120.0, 60.0)), ((120.0, 60.0), (40.0, 20.0))];
+        for ((ax, ay), (bx, by)) in sides {
+            let n = (bx - ax).hypot(by - ay).round() as usize;
+            rect.extend((0..n).map(|k| (ax + (bx - ax) * k as f32 / n as f32, ay + (by - ay) * k as f32 / n as f32)));
+        }
+        rect.push((40.0, 20.0));
+        let mut thin = BrushSettings::round(3.0);
+        thin.ink.opacity = 50.0;
+        let corners = vec![80, 120];
+        let last = rect.len() - 1;
+        let lines = vec![
+            line(wave.clone(), pen, CurveKind::Quadratic, Vec::new(), Vec::new()),
+            line(along(&rect), thin, CurveKind::Polyline, vec![80, 120, last], corners),
+        ];
+        let mut doc = Document::new(300, 200, 72);
+        let first = doc.layers.last().map(|l| l.id);
+        let id = doc.add_above(first, LayerKind::Vector);
+        if let Some(l) = doc.layer_mut(id) {
+            l.strokes = lines.clone();
+            l.name = "Inks".into();
+        }
+        doc.redraw(id);
+        let (back, chosen, whole) = read(&write(&doc, id)).unwrap();
+        assert!(whole);
+        let l = back.layer(chosen).unwrap();
+        assert_eq!((l.kind, l.name.as_str(), l.strokes.len()), (LayerKind::Vector, "Inks", 2));
+        let (a, r): (&VectorStroke, &VectorStroke) = (&l.strokes[0], &l.strokes[1]);
+        assert_eq!((a.curve, r.curve), (CurveKind::Quadratic, CurveKind::Polyline));
+        // the wave runs where it ran, its widths and fades with it
+        let near =
+            |s: &VectorStroke, x: f32, y: f32| s.path.iter().map(|p| (p.x - x).hypot(p.y - y)).fold(f32::MAX, f32::min);
+        assert!(
+            wave.iter().all(|p| near(a, p.x, p.y) < 0.6),
+            "{:?}",
+            wave.iter().map(|p| near(a, p.x, p.y)).fold(0.0, f32::max)
+        );
+        let at = |s: &VectorStroke, x: f32| {
+            *s.path.iter().min_by(|p, q| (p.x - x).abs().total_cmp(&(q.x - x).abs())).unwrap()
+        };
+        assert!((at(a, 30.0).scale - 0.5).abs() < 0.02 && (at(a, 270.0).scale - 1.5).abs() < 0.02);
+        assert!((at(a, 150.0).opacity - 0.4).abs() < 0.02 && (at(a, 60.0).opacity - 1.0).abs() < 0.02);
+        assert_eq!(
+            (a.settings.anti_aliasing, a.settings.tip.hardness, a.settings.size_px()),
+            (AntiAliasing::Strong, 50.0, 6.0)
+        );
+        assert_eq!(a.colour, Rgba::new(1.0, 0.0, 0.0, 1.0));
+        // the rectangle closed, its corners kept, at half opacity
+        assert_eq!(r.controls().len(), 4);
+        let (f, e) = (r.path[0], r.path[r.path.len() - 1]);
+        assert!((f.x - e.x).abs() < 1e-3 && (f.y - e.y).abs() < 1e-3);
+        assert_eq!(r.corners.len(), 2);
+        assert!((r.settings.ink.opacity - 50.0).abs() < 1e-3);
+        // drawn again from its lines
+        assert!(l.pixels.pixel(80, 20)[3] > 0);
+    }
+
+    #[test]
+    fn a_brush_style_with_inputs_or_more_keeps_its_lines_from_being_written_back() {
+        let cols = ["MainId", "SizeEffector", "Hardness", "AntiAlias", "PatternStyle"];
+        let rows = Rows {
+            columns: cols.iter().enumerate().map(|(i, c)| ((*c).to_owned(), i)).collect(),
+            rows: vec![
+                // a plain round brush, half hard, no anti-aliasing
+                vec![Value::Int(1), Value::Blob(vec![0, 0, 0, 1]), Value::Real(0.5), Value::Int(0), Value::Int(0)],
+                // its size following the pen's pressure
+                vec![Value::Int(2), Value::Blob(vec![0, 0, 0, 0x11]), Value::Real(1.0), Value::Int(3), Value::Int(0)],
+                // a pattern
+                vec![Value::Int(3), Value::Null, Value::Null, Value::Null, Value::Int(1)],
+            ],
+        };
+        let styles = brush_styles(&rows);
+        let s1 = styles[&1];
+        assert_eq!(
+            (s1.plain, s1.hardness, s1.anti_aliasing),
+            (true, 50.0, craftstudiopaint_engine::subtool::AntiAliasing::None)
+        );
+        assert!(!styles[&2].plain && !styles[&3].plain);
+        assert_eq!(styles[&3].hardness, 100.0);
+        // a list is whole when every line's style is plain
+        let obj = |style: u32| vector::KeptObject {
+            flags: 0x11,
+            points: Vec::new(),
+            colour: Rgba::new(0.0, 0.0, 0.0, 1.0),
+            sub: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            opacity: 1.0,
+            radius: Some(1.0),
+            style: Some(style),
+        };
+        assert!(vector::all_plain(&[obj(1), obj(1)], &styles));
+        assert!(!vector::all_plain(&[obj(1), obj(2)], &styles));
+        assert!(!vector::all_plain(&[obj(9)], &styles));
+        // the style rows written fill every column
+        assert_eq!(style_row(1, 0, 2, 1.0).len(), STYLE_COLUMNS.len());
     }
 }

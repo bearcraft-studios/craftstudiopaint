@@ -1246,7 +1246,17 @@ pub struct Redrawing {
     /// A closed line: no end is held, the stroke may go on round past where the line starts, and
     /// its last sample stays on its first.
     closed: bool,
+    /// The old line's control points (path indices), the piece between two of them the stroke
+    /// met at the last step, and how many steps running since it came to that piece have met it
+    /// again (see [`Redrawing::step`]'s corners).
+    controls: Vec<usize>,
+    piece: usize,
+    runs: u32,
 }
+
+/// How many steps running a Redraw stroke with no snap may meet the same piece of the old line,
+/// after the step that came to it, before the next marks a corner.
+pub const REDRAW_CORNER_RUNS: u32 = 2;
 
 /// Where a Redraw step's pen is (the three points it lays the line along), where it meets the
 /// old line, and how far the blends reach.
@@ -1485,7 +1495,46 @@ impl Redrawing {
         let total = along.last().copied().unwrap_or(0.0);
         let at = Self::position(&along, seg, t);
         let closed = closed_path(&line.path, total);
-        Some(Redrawing { line: (*line).clone(), original: line, along, total, at, seg, closed })
+        let controls = line.controls();
+        let piece = piece_of(&controls, seg);
+        Some(Redrawing {
+            line: (*line).clone(),
+            original: line,
+            along,
+            total,
+            at,
+            seg,
+            closed,
+            controls,
+            piece,
+            runs: 0,
+        })
+    }
+
+    /// The control point of the old line's piece `piece` nearer where the stroke meets it at `s`
+    /// pixels along (its start up to half way along the piece, else its end) made a corner of
+    /// the line being redrawn (and a control point, should it not stay one as the line moves);
+    /// the line's ends are corners already. True when it was not one before.
+    fn mark_corner(&mut self, piece: usize, s: f32) -> bool {
+        let (Some(&c0), c1) = (self.controls.get(piece), self.controls.get(piece + 1).copied()) else { return false };
+        let at = |i: usize| self.along.get(i).copied().unwrap_or(0.0);
+        let at_end = c1.is_some_and(|c1| {
+            let len = at(c1) - at(c0);
+            len > 0.0 && (s - at(c0)) / len > 0.5
+        });
+        let i = match (at_end, c1) {
+            (true, Some(c1)) => c1,
+            _ => c0,
+        };
+        let last = self.line.path.len().saturating_sub(1);
+        if i == 0 || i >= last || self.line.corners.contains(&i) {
+            return false;
+        }
+        if !self.line.pins.contains(&i) {
+            self.line.pins.push(i);
+        }
+        self.line.corners.push(i);
+        true
     }
 
     /// How far along the old line segment `seg` is at `t` of its way.
@@ -1516,9 +1565,23 @@ impl Redrawing {
     /// ([`FIX_BOTH_ENDS`]: a step meeting the line within 0.01 px of an end does nothing; with
     /// [`FIX_EITHER_END`] the end farther from `s` is held). Where the stroke reaches a free end,
     /// `snap` may move the curve's end (Connect line). A closed line is sought whole at every
-    /// step, holds nothing and has no end to snap (see `RedrawStep::moved_round`). True when a
-    /// sample moved.
-    pub fn step(&mut self, pen: [Vec2; 3], steps: u32, fix: u8, cap: f32, snap: &dyn Fn(Vec2) -> Option<Vec2>) -> bool {
+    /// step, holds nothing and has no end to snap (see `RedrawStep::moved_round`).
+    ///
+    /// From the second step on, the control point nearer where the stroke meets the old line
+    /// (of the piece between two control points it meets) is made a corner: when the pen's
+    /// point came from a snap, as `corner` says (`Some`: the snap's own corners, as the grid's
+    /// turns); with no snap (`None`), when the stroke has met the same piece more than
+    /// [`REDRAW_CORNER_RUNS`] steps running after the step that came to it. True when a sample
+    /// moved or a corner was made.
+    pub fn step(
+        &mut self,
+        pen: [Vec2; 3],
+        steps: u32,
+        fix: u8,
+        cap: f32,
+        snap: &dyn Fn(Vec2) -> Option<Vec2>,
+        corner: Option<bool>,
+    ) -> bool {
         let [before, last, new] = pen;
         let n = self.original.path.len();
         let (from, to) = if steps >= 2 && n >= 9 && !self.closed {
@@ -1531,6 +1594,23 @@ impl Redrawing {
         let Some((seg, t, _)) = nearest_segment(&self.original.path, p2, from, to) else { return false };
         self.seg = seg;
         let s = Self::position(&self.along, seg, t);
+        // a corner where the snap says, or where the pen stays on one piece (before the ends'
+        // holds are looked at: a corner is made even on a step they refuse)
+        let piece = piece_of(&self.controls, seg);
+        let corner = steps >= 2
+            && match corner {
+                Some(c) => c,
+                None if piece == self.piece => {
+                    self.runs += 1;
+                    self.runs > REDRAW_CORNER_RUNS
+                }
+                None => {
+                    self.runs = 0;
+                    false
+                }
+            };
+        self.piece = piece;
+        let marked = corner && self.mark_corner(piece, s);
         let on = |path: &[PathPoint]| match (path.get(seg), path.get(seg + 1)) {
             (Some(a), Some(b)) => Some(Vec2::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)),
             (Some(a), None) => Some(Vec2::new(a.x, a.y)),
@@ -1542,12 +1622,12 @@ impl Redrawing {
         let (near_start, near_end) = (s < REDRAW_NEAR, s > total - REDRAW_NEAR);
         let (hold_start, hold_end, end) = match fix {
             _ if self.closed => (false, false, None),
-            FIX_BOTH_ENDS if near_start || near_end => return false,
+            FIX_BOTH_ENDS if near_start || near_end => return marked,
             FIX_BOTH_ENDS => (true, true, None),
             FIX_EITHER_END => {
                 let hold_start = s > total - s;
                 if (hold_start && near_start) || (!hold_start && near_end) {
-                    return false;
+                    return marked;
                 }
                 let end = if !hold_start && near_start {
                     Some(0)
@@ -1608,8 +1688,14 @@ impl Redrawing {
             (e.x, e.y) = (x, y);
         }
         self.at = s;
-        moved
+        moved || marked
     }
+}
+
+/// The piece (between control points `k` and `k + 1` of `controls`) that holds path segment
+/// `seg`.
+fn piece_of(controls: &[usize], seg: usize) -> usize {
+    controls.iter().rposition(|c| *c <= seg).unwrap_or(0)
 }
 
 /// Where Connect line takes the end of a line being redrawn that is at `end`: the nearest end or
@@ -3069,7 +3155,7 @@ mod tests {
         let (mut before, mut last, mut steps) = (v(press), v(press), 0u32);
         for p in pen {
             if steps > 0 {
-                r.step([before, last, v(*p)], steps, fix, cap, &|_| None);
+                r.step([before, last, v(*p)], steps, fix, cap, &|_| None, None);
             }
             (before, last, steps) = (last, v(*p), steps + 1);
         }
@@ -3141,11 +3227,46 @@ mod tests {
     }
 
     #[test]
+    fn redraw_makes_a_corner_where_the_pen_stays_on_a_piece_or_its_snap_says() {
+        // a straight line with a control point every 6 px; the pen 5 px under it from 100 px,
+        // `gap` px on at a time (its curve's end half way between two points)
+        let mut s = polyline(&[(0.0, 0.0), (400.0, 0.0)], 3.0);
+        (s.pins, s.fitted) = ((6..400).step_by(6).collect(), true);
+        assert_eq!(&s.controls()[16..19], [96, 102, 108]);
+        let marks = |gap: f32, corner: &dyn Fn(u32) -> Option<bool>| {
+            let v = |x: f32| Vec2::new(x, 5.0);
+            let mut r = Redrawing::new(Arc::new(s.clone()), v(100.0)).expect("a line");
+            let x = |k: u32| 100.0 + gap * k as f32;
+            for k in 1..=(30.0 / gap) as u32 {
+                r.step([v(x(k - 1)), v(x(k)), v(x(k + 1))], k, FREE_BOTH_ENDS, 50.0, &|_| None, corner(k));
+            }
+            let mut c = r.line().corners.clone();
+            c.sort_unstable();
+            // a corner is a control point however the line moves
+            assert!(c.iter().all(|i| r.line().pins.contains(i)));
+            c
+        };
+        // no snap: the step meeting a piece the third time running after the step that came to
+        // it makes the nearer of its control points a corner (the far one: the pen 4.75 px on)
+        assert_eq!(marks(1.5, &|_| None), [108, 114, 120, 126, 132]);
+        // a pixel a move: the same, the later steps on a piece marking it no more than once
+        assert_eq!(marks(1.0, &|_| None), [108, 114, 120, 126, 132]);
+        // two pixels a move: never three times running
+        assert!(marks(2.0, &|_| None).is_empty());
+        // from a snap: only where it says, the nearer control point (102 at a twelfth of the way)
+        assert!(marks(1.0, &|_| Some(false)).is_empty());
+        assert_eq!(marks(1.0, &|k| Some(k == 2)), [102]);
+        assert_eq!(marks(1.0, &|k| Some(k == 5)), [108]);
+        // never on the first step
+        assert!(marks(1.0, &|k| Some(k == 1)).is_empty());
+    }
+
+    #[test]
     fn a_pen_kept_still_near_a_free_end_takes_that_side_half_way_to_it() {
         let s = polyline(&[(0.0, 0.0), (400.0, 0.0)], 3.0);
         let mut r = Redrawing::new(Arc::new(s.clone()), Vec2::new(20.0, 10.0)).expect("a line");
         let p = Vec2::new(20.0, 10.0);
-        assert!(r.step([p, p, p], 2, FREE_BOTH_ENDS, 100.0, &|_| None));
+        assert!(r.step([p, p, p], 2, FREE_BOTH_ENDS, 100.0, &|_| None, None));
         let at = |i: usize| (r.line().path[i].x, r.line().path[i].y);
         assert_eq!((at(0), at(20), at(21), at(400)), ((10.0, 5.0), (20.0, 5.0), (21.0, 0.0), (400.0, 0.0)));
     }
@@ -3167,7 +3288,7 @@ mod tests {
         let snap = |e: Vec2| redraw_snap(&only, e, 8.0);
         for k in 1..=17u32 {
             let x = |j: u32| 390.0 + 10.0 * j as f32;
-            r.step([v(x(k - 1)), v(x(k)), v(x(k + 1))], k, FIX_EITHER_END, 50.0, &snap);
+            r.step([v(x(k - 1)), v(x(k)), v(x(k + 1))], k, FIX_EITHER_END, 50.0, &snap, None);
         }
         assert_eq!(r.line().path.last().map(|p| (p.x, p.y)), Some((560.0, 0.0)));
     }
@@ -3271,9 +3392,9 @@ mod tests {
         let p = Vec2::new(50.0, -10.0);
         let far = |_: Vec2| Some(Vec2::new(999.0, 999.0));
         let mut r = Redrawing::new(Arc::new(ring.clone()), p).expect("a line");
-        assert!(r.step([p, p, p], 2, FREE_BOTH_ENDS, 50.0, &far));
+        assert!(r.step([p, p, p], 2, FREE_BOTH_ENDS, 50.0, &far, None));
         let mut held = Redrawing::new(Arc::new(ring.clone()), p).expect("a line");
-        assert!(held.step([p, p, p], 2, FIX_BOTH_ENDS, 50.0, &far));
+        assert!(held.step([p, p, p], 2, FIX_BOTH_ENDS, 50.0, &far, None));
         assert_eq!(held.line(), r.line());
         let l = r.line();
         assert_eq!((at(l, 0), at(l, 400)), ((50.0, -10.0), (50.0, -10.0)));
@@ -3284,7 +3405,7 @@ mod tests {
         // an open line there holds its start
         let open = VectorStroke { path: ring.path[..400].to_vec(), ..ring.clone() };
         let mut r = Redrawing::new(Arc::new(open), p).expect("a line");
-        assert!(!r.step([p, p, p], 2, FIX_BOTH_ENDS, 50.0, &far));
+        assert!(!r.step([p, p, p], 2, FIX_BOTH_ENDS, 50.0, &far, None));
         // a stroke 10 px above the top from 70 px left to 20 px, over the start: what it passed
         // laid on its path (55 px round to 25 px), the far side untouched
         let pen: Vec<(f32, f32)> = (1..=5).map(|k| (70.0 - 10.0 * k as f32, -10.0)).collect();
