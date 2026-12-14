@@ -25,6 +25,7 @@ pub(crate) mod clipboard;
 pub mod comic;
 pub mod comic_edit;
 pub mod correct;
+mod extras;
 pub mod figures;
 pub mod frames;
 pub mod grid;
@@ -327,6 +328,8 @@ pub struct Editor {
     ruler_mirror: bool,
     /// Shift and Alt held (they add to or take from a selection, square a shape).
     held: (bool, bool),
+    /// The keys held switch a fill's "refer multiple" for this press (a modifier key's extra).
+    refer_switch: bool,
     /// Where the pointer hovers over the canvas (canvas pixels), for a polyline's next side.
     hover: Option<Vec2>,
     revision: u64,
@@ -427,6 +430,7 @@ impl Editor {
             ruler_lines: 2,
             ruler_mirror: true,
             held: (false, false),
+            refer_switch: false,
             hover: None,
             revision: 1,
             edits: 0,

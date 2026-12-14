@@ -62,6 +62,8 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         when (phase) {
             Phase.DOWN -> {
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
+                // the buttons held, for the core to say what the press does
+                vm.session.setPointerButtons(Input.buttons(e, e.actionIndex))
                 send(e, e.actionIndex, phase)
             }
             Phase.MOVE -> for (i in 0 until e.pointerCount) {

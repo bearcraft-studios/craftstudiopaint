@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import kotlin.math.PI
 import io.github.artcraftandroid.craftstudiopaint.core.Phase
+import io.github.artcraftandroid.craftstudiopaint.core.PointerButtons
 import io.github.artcraftandroid.craftstudiopaint.core.PointerKind
 
 /**
@@ -31,6 +32,23 @@ object Input {
      * the core takes it: a screen angle (0 to the right, clockwise positive).
      */
     fun azimuth(orientation: Float): Float = if (orientation.isNaN()) Float.NaN else orientation - (PI / 2).toFloat()
+
+    /**
+     * The buttons held with pointer [i] as the core names them: a mouse's right and middle
+     * buttons, a pen's eraser end (its tail switch) and its side buttons. What they do is the
+     * core's (its modifier key settings).
+     */
+    fun buttons(e: MotionEvent, i: Int): PointerButtons {
+        val b = e.buttonState
+        return PointerButtons(
+            right = (b and MotionEvent.BUTTON_SECONDARY) != 0,
+            middle = (b and MotionEvent.BUTTON_TERTIARY) != 0,
+            tailSwitch = e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER,
+            side1 = (b and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0,
+            side2 = (b and MotionEvent.BUTTON_STYLUS_SECONDARY) != 0,
+            side3 = false,
+        )
+    }
 
     /** A key's name as the core's shortcuts know it, or null. */
     fun keyName(keyCode: Int): String? = when (keyCode) {

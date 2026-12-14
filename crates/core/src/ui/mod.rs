@@ -1681,6 +1681,23 @@ impl Ui {
                     }
                     return false;
                 };
+                // the mouse's right and middle buttons work the canvas alone (GUESS: nothing on
+                // the interface); the lift goes nowhere
+                if t.buttons & (crate::modkeys::RIGHT_CLICK | crate::modkeys::MIDDLE_CLICK) != 0 {
+                    let start = (x, y);
+                    let at = self.now;
+                    self.press = Some(Press {
+                        id: ev.id,
+                        hit: Hit::Block,
+                        rect,
+                        start,
+                        last: start,
+                        scrolling: None,
+                        under: None,
+                        at,
+                    });
+                    return true;
+                }
                 let under = self.hits.iter().rev().find_map(|(r, h)| match h {
                     Hit::Scroll(s) if r.contains(x, y) => Some(*s),
                     _ => None,
@@ -3599,6 +3616,7 @@ impl Ui {
                 let d = modifier_keys::ModifierKeysDialog::open(e, t.mode, tool_page);
                 self.menu = None;
                 self.dialog = Some(Dialog::ModifierKeys(Box::new(d)));
+                self.scroll.insert(ScrollId::ModifierKeys, 0.0);
             }
             Action::LockSubTool => {
                 if let Some(i) = e.tools().group().map(|g| g.selected) {
@@ -3642,6 +3660,13 @@ impl Ui {
             Action::ModifierKeysReset => {
                 if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
                     m.asking = true;
+                }
+            }
+            Action::ModifierKeysRefine(bits) => {
+                if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
+                    m.refine_toggle(bits);
+                    // the narrowed list from its top
+                    self.scroll.insert(ScrollId::ModifierKeys, 0.0);
                 }
             }
             Action::ModifierKeysResetAnswer(reset) => {

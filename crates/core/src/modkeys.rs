@@ -1,18 +1,22 @@
-//! Modifier Key Settings: what keys held down make of a press on the canvas.
+//! Modifier Key Settings: what keys held down, the mouse's other buttons, its wheel, a pen's buttons
+//! and a finger's swipe and long press make of a press on the canvas.
 //!
 //! - **Two kinds of setting.** The general settings hold for every tool (Space moves the view and
 //!   its combinations zoom and turn it, Ctrl + Shift picks a layer). A tool's own settings come
-//!   first; a combination it has none for takes the general one.
+//!   first; a combination it has none for takes the general one, and a tool's own "None" keeps the
+//!   general one off.
 //! - **A tool's settings are by its kind,** not by its name: how it takes the pointer (its input
 //!   process), what it makes (its output process) and, for a few, what it works over (a third
 //!   code). Every sub tool of a kind shares them.
-//! - **What a combination can do:** nothing, another tool for as long as the keys are held (the
-//!   view tools, the eyedropper, the layer picker, the object tool), one of the tool's own extras
-//!   (a straight line, adding to or taking from a selection, ...) or a drag that changes the brush
-//!   size.
+//! - **What a combination can do:** nothing, another tool for as long as it is held (the view
+//!   tools, the eyedropper, the layer picker, the object tool, the eraser), one or more of the tool's
+//!   own extras (a straight line, adding to or taking from a selection, ...), a view action (the
+//!   wheel's), showing a menu or a drag that changes the brush size.
 //! - **The defaults** are the reference's shipped defaults, taken from its plain defaults file: 84
 //!   settings, the general one first, every combination and its process as stored (the processes'
-//!   numbers are the file's). The pointer buttons' and the wheel's entries are kept as read.
+//!   numbers are the file's).
+//! - **The dialog's rows, their labels, what each row's list offers and Refine's boxes** are the
+//!   reference's, read: see [`ROWS`], [`label`], [`lines`] and [`refined`].
 
 use craftstudiopaint_engine::optools::{FillKind, OpSettings, SelectShape};
 use craftstudiopaint_engine::subtool::ToolKind;
@@ -27,34 +31,171 @@ pub const SHIFT: u32 = 1;
 pub const CTRL: u32 = 2;
 pub const ALT: u32 = 4;
 pub const SPACE: u32 = 8;
-/// The pointer's own inputs the general settings name (kept as read; no input of ours reaches
-/// them yet). GUESS from the general setting's tools (what each bit is isn't
-/// known): a mouse's right button takes the eyedropper, its middle button the hand, its wheel
-/// zooms (with Shift: turns), a pen's eraser end the eraser.
-pub const RIGHT_BUTTON: u32 = 0x100;
-pub const MIDDLE_BUTTON: u32 = 0x4000;
+/// The four keys.
+pub const KEYS: u32 = SHIFT | CTRL | ALT | SPACE;
+/// The other inputs' bits, as the reference names them: the mouse's right and middle buttons and
+/// its wheel, a pen's tail switch (its eraser end) and side buttons, a finger's single swipe and
+/// long press.
+pub const RIGHT_CLICK: u32 = 0x100;
+pub const MIDDLE_CLICK: u32 = 0x200;
 pub const WHEEL: u32 = 0x1000;
-pub const PEN_ERASER: u32 = 0x2000;
+pub const TAIL_SWITCH: u32 = 0x2000;
+pub const SINGLE_SWIPE: u32 = 0x4000;
+pub const LONG_PRESS: u32 = 0x8000;
+pub const SIDE_BUTTON_1: u32 = 0x10000;
+pub const SIDE_BUTTON_2: u32 = 0x20000;
+pub const SIDE_BUTTON_3: u32 = 0x40000;
+/// Refine's Mouse box (the wheel and the right and middle buttons) and Pen/Gesture box (the
+/// pen's and a finger's inputs).
+pub const MOUSE: u32 = RIGHT_CLICK | MIDDLE_CLICK | WHEEL;
+pub const PEN_GESTURE: u32 = TAIL_SWITCH | SINGLE_SWIPE | LONG_PRESS | SIDE_BUTTON_1 | SIDE_BUTTON_2 | SIDE_BUTTON_3;
+/// The inputs a row holds alone (all but the wheel, which takes keys).
+const POINTER: u32 = RIGHT_CLICK | MIDDLE_CLICK | PEN_GESTURE;
+const SIDE_BUTTONS: u32 = SIDE_BUTTON_1 | SIDE_BUTTON_2 | SIDE_BUTTON_3;
 
-/// The four keys' fifteen combinations, as the dialog lists them (ours: one key, then two, three
-/// and four, each in the columns' order Ctrl, Shift, Alt, Space; the reference's order not measured).
-pub const COMBINATIONS: [u32; 15] = [
+/// A Mac names Ctrl "Cmd" and Alt "Opt" (the reference's dialog: Shift stays Shift).
+pub const MAC: bool = cfg!(target_os = "macos");
+
+/// The dialog's rows, in the reference's order: each of no input, Space and the wheel, first
+/// without Shift then with it, alone (none for no input), with Ctrl, with Alt, with Ctrl + Alt;
+/// then the inputs taken alone.
+pub const ROWS: [u32; 31] = [
     CTRL,
-    SHIFT,
     ALT,
-    SPACE,
-    CTRL | SHIFT,
     CTRL | ALT,
-    CTRL | SPACE,
+    SHIFT,
+    SHIFT | CTRL,
     SHIFT | ALT,
-    SHIFT | SPACE,
-    ALT | SPACE,
-    CTRL | SHIFT | ALT,
-    CTRL | SHIFT | SPACE,
-    CTRL | ALT | SPACE,
-    SHIFT | ALT | SPACE,
-    CTRL | SHIFT | ALT | SPACE,
+    SHIFT | CTRL | ALT,
+    SPACE,
+    SPACE | CTRL,
+    SPACE | ALT,
+    SPACE | CTRL | ALT,
+    SPACE | SHIFT,
+    SPACE | SHIFT | CTRL,
+    SPACE | SHIFT | ALT,
+    SPACE | SHIFT | CTRL | ALT,
+    WHEEL,
+    WHEEL | CTRL,
+    WHEEL | ALT,
+    WHEEL | CTRL | ALT,
+    WHEEL | SHIFT,
+    WHEEL | SHIFT | CTRL,
+    WHEEL | SHIFT | ALT,
+    WHEEL | SHIFT | CTRL | ALT,
+    RIGHT_CLICK,
+    MIDDLE_CLICK,
+    TAIL_SWITCH,
+    SINGLE_SWIPE,
+    LONG_PRESS,
+    SIDE_BUTTON_1,
+    SIDE_BUTTON_2,
+    SIDE_BUTTON_3,
 ];
+
+/// A key's name (`mac`: the Mac's names).
+pub fn key_name(key: u32, mac: bool) -> &'static str {
+    match key {
+        CTRL if mac => "Cmd",
+        CTRL => "Ctrl",
+        SHIFT => "Shift",
+        ALT if mac => "Opt",
+        ALT => "Alt",
+        _ => "Space",
+    }
+}
+
+/// An input's name, as the reference names it (none for a combination of Ctrl, Shift and Alt
+/// alone).
+pub fn input_label(keys: u32) -> Option<&'static str> {
+    let names = [
+        (SPACE, "Space"),
+        (RIGHT_CLICK, "Right click"),
+        (MIDDLE_CLICK, "Middle click"),
+        (WHEEL, "Mouse wheel"),
+        (TAIL_SWITCH, "Tail switch"),
+        (SINGLE_SWIPE, "Single Swipe"),
+        (LONG_PRESS, "Long press"),
+        (SIDE_BUTTON_1, "Side button 1"),
+        (SIDE_BUTTON_2, "Side button 2"),
+        (SIDE_BUTTON_3, "Side button 3"),
+    ];
+    names.iter().find(|(b, _)| keys & b != 0).map(|(_, n)| *n)
+}
+
+/// A row's label, as the reference makes it: Ctrl, Shift and Alt held before the input, joined
+/// by "+", and a colon ("Ctrl+Shift+Alt+Space:", "Right click:").
+pub fn label(keys: u32, mac: bool) -> String {
+    let mut parts: Vec<&str> =
+        [CTRL, SHIFT, ALT].into_iter().filter(|k| keys & k != 0).map(|k| key_name(k, mac)).collect();
+    parts.extend(input_label(keys));
+    format!("{}:", parts.join("+"))
+}
+
+/// Whether Refine's ticked boxes (`refine`: the bits of the keys ticked, [`MOUSE`] and
+/// [`PEN_GESTURE`]) show row `keys`, as the reference narrows its list: nothing ticked shows every
+/// row; a row of keys (or the wheel and keys) shows when it holds every key ticked, with Mouse
+/// ticked only the wheel's; the mouse's buttons and the pen's and fingers' inputs show only with no
+/// key ticked and their own box ticked.
+pub fn refined(refine: u32, keys: u32) -> bool {
+    if refine == 0 {
+        return true;
+    }
+    let (mouse, pen, ticked) = (refine & WHEEL != 0, refine & PEN_GESTURE != 0, refine & KEYS);
+    if keys & POINTER != 0 {
+        let own = if pen { keys & PEN_GESTURE != 0 } else { mouse && keys & (RIGHT_CLICK | MIDDLE_CLICK) != 0 };
+        return ticked == 0 && own;
+    }
+    !pen && !(mouse && keys & WHEEL == 0) && keys & ticked == ticked
+}
+
+/// Refine's six boxes, in the dialog's order.
+pub const REFINE_BOXES: [u32; 6] = [CTRL, SHIFT, ALT, SPACE, MOUSE, PEN_GESTURE];
+
+/// Whether Refine's box `bit` can be ticked with `refine` ticked (the reference's: Pen/Gesture
+/// ticked greys the other five; else Space ticked greys Mouse and Pen/Gesture, Mouse ticked greys
+/// Space and Pen/Gesture).
+pub fn refine_enabled(refine: u32, bit: u32) -> bool {
+    if refine & PEN_GESTURE != 0 {
+        return bit == PEN_GESTURE;
+    }
+    if refine & SPACE != 0 {
+        return !matches!(bit, MOUSE | PEN_GESTURE);
+    }
+    if refine & WHEEL != 0 {
+        return !matches!(bit, SPACE | PEN_GESTURE);
+    }
+    true
+}
+
+/// The pointer's inputs held at a press, as a shell can tell them: the mouse's right and middle
+/// buttons, a pen's eraser end (its tail switch) and its side buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PointerButtons {
+    pub right: bool,
+    pub middle: bool,
+    pub tail_switch: bool,
+    pub side_1: bool,
+    pub side_2: bool,
+    pub side_3: bool,
+}
+
+impl PointerButtons {
+    /// Their bits.
+    pub fn mask(self) -> u32 {
+        [
+            (self.right, RIGHT_CLICK),
+            (self.middle, MIDDLE_CLICK),
+            (self.tail_switch, TAIL_SWITCH),
+            (self.side_1, SIDE_BUTTON_1),
+            (self.side_2, SIDE_BUTTON_2),
+            (self.side_3, SIDE_BUTTON_3),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .fold(0, |m, (_, b)| m | b)
+    }
+}
 
 /// A tool taken for as long as the keys are held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -111,19 +252,34 @@ pub enum Process {
     Aux(u16),
     /// Another tool while the keys are held.
     Tool(TempTool),
-    /// The view moved (the wheel's): 1 zooms in turned up and out turned down, 2 turns the canvas.
+    /// The view moved (the wheel's): see [`view_name`].
     View(u8),
+    /// Shows a menu (not built: the press does nothing, GUESS).
+    ShowMenu,
+    /// Shows a palette (named, never offered by the reference's lists).
+    ShowPalette,
     /// A drag changes the brush size.
     BrushSize,
-    /// Kept as read: the pointer buttons' own processes (the file's type and value).
+    /// Kept for the tool's own use (the object tool's right button, the light table's): the general
+    /// setting doesn't apply.
+    Reserved,
+    /// A tool's own "None": nothing, the general setting not applied (the text tool's single
+    /// swipe, the liquify tool's long press).
+    Off,
+    /// Kept as read: any other type and value.
     Other(u32, u32),
 }
 
-/// The file's process types: an extra, a tool, the view, the brush size.
+/// The file's process types (the reference's numbers, read): an extra, a tool, the view, a menu,
+/// a palette, the brush size, the tool's own, a tool's own "None".
 const TYPE_AUX: u32 = 1;
 const TYPE_TOOL: u32 = 2;
 const TYPE_VIEW: u32 = 4;
+const TYPE_MENU: u32 = 8;
+const TYPE_PALETTE: u32 = 16;
 const TYPE_SIZE: u32 = 64;
+const TYPE_RESERVED: u32 = 0x10000;
+const TYPE_OFF: u32 = 0x20000;
 
 impl Process {
     /// As kept: the file's type and value (a tool by its place in [`TempTool::ALL`]).
@@ -133,7 +289,11 @@ impl Process {
             Process::Aux(v) => (TYPE_AUX, u32::from(v)),
             Process::Tool(t) => (TYPE_TOOL, t.index()),
             Process::View(v) => (TYPE_VIEW, u32::from(v)),
+            Process::ShowMenu => (TYPE_MENU, 0),
+            Process::ShowPalette => (TYPE_PALETTE, 0),
             Process::BrushSize => (TYPE_SIZE, 0),
+            Process::Reserved => (TYPE_RESERVED, 0),
+            Process::Off => (TYPE_OFF, 0),
             Process::Other(t, v) => (t, v),
         }
     }
@@ -144,7 +304,11 @@ impl Process {
             TYPE_AUX => Process::Aux(u16::try_from(v).ok()?),
             TYPE_TOOL => Process::Tool(*TempTool::ALL.get(v as usize)?),
             TYPE_VIEW => Process::View(u8::try_from(v).ok()?),
+            TYPE_MENU => Process::ShowMenu,
+            TYPE_PALETTE => Process::ShowPalette,
             TYPE_SIZE => Process::BrushSize,
+            TYPE_RESERVED => Process::Reserved,
+            TYPE_OFF => Process::Off,
             _ => Process::Other(t, v),
         })
     }
@@ -152,13 +316,182 @@ impl Process {
     /// Its name in the dialog.
     pub fn name(self) -> &'static str {
         match self {
-            Process::None => "None",
+            Process::None | Process::Off => "None",
             Process::Aux(v) => aux_name(v),
             Process::Tool(t) => t.name(),
             Process::View(v) => view_name(v),
-            Process::Other(..) => "Other process",
+            Process::ShowMenu => "Show Menu",
+            Process::ShowPalette => "Show palette",
             Process::BrushSize => "Change brush size",
+            Process::Reserved => "Reserved process",
+            Process::Other(..) => "Other process",
         }
+    }
+
+    /// The line of a row's list it is (none: one the lists don't offer).
+    pub fn line(self) -> Option<Line> {
+        Some(match self {
+            Process::None => Line::Zero,
+            Process::Off => Line::Off,
+            Process::Aux(_) => Line::Aux,
+            Process::Tool(_) => Line::Tool,
+            Process::View(_) => Line::View,
+            Process::ShowMenu => Line::ShowMenu,
+            Process::BrushSize => Line::BrushSize,
+            Process::ShowPalette | Process::Reserved | Process::Other(..) => return None,
+        })
+    }
+
+    /// The name of its kind, as a row's list shows it (`tool_page`: a tool's own page).
+    pub fn kind_name(self, tool_page: bool) -> &'static str {
+        match self {
+            Process::ShowPalette => "Show palette",
+            Process::Reserved => "Reserved process",
+            Process::Other(..) => "Other",
+            p => p.line().map_or("Other", |l| l.name(tool_page)),
+        }
+    }
+}
+
+/// A line of a row's list: a kind of process, as the reference's lists offer them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// "None" on the general page; "General" on a tool's (the general setting applies).
+    Zero,
+    /// A tool's page only: "None" (nothing, the general setting not applied).
+    Off,
+    /// "Tool aux. operation": the tool's extras.
+    Aux,
+    /// "Change tool temporarily".
+    Tool,
+    /// "View operation" (the wheel's).
+    View,
+    /// "Show Menu".
+    ShowMenu,
+    /// "Change brush size".
+    BrushSize,
+}
+
+impl Line {
+    /// Its name (`tool_page`: on a tool's own page).
+    pub fn name(self, tool_page: bool) -> &'static str {
+        match self {
+            Line::Zero if tool_page => "General",
+            Line::Zero | Line::Off => "None",
+            Line::Aux => "Tool aux. operation",
+            Line::Tool => "Change tool temporarily",
+            Line::View => "View operation",
+            Line::ShowMenu => "Show Menu",
+            Line::BrushSize => "Change brush size",
+        }
+    }
+
+    /// Whether choosing it asks which one (the reference's detail dialog: an extra, a tool, a
+    /// view action).
+    pub fn detailed(self) -> bool {
+        matches!(self, Line::Aux | Line::Tool | Line::View)
+    }
+}
+
+/// The wheel's view actions, in the reference's detail list's order: zoom in by up, zoom out by
+/// up, the two one-step pairs, rotate, scroll up and down, scroll across.
+pub const VIEW_ORDER: [u8; 7] = [1, 5, 6, 7, 2, 3, 4];
+
+/// What row `keys`'s list offers on the general page (`page` none) or tool kind `page`'s, as the
+/// reference's lists do: "None" (on a tool's page "General", then "None"), then by the row's input:
+/// the wheel a view operation; the right and middle buttons and the tail switch a menu, the brush
+/// size and another tool; a swipe or long press another tool; a side button a menu and another
+/// tool; keys alone the tool's extras (on a tool's page with any), the brush size and another tool.
+/// The brush size is offered on the general page and for the kinds whose input takes it; a
+/// kind's extras are its processes' (see [`extras`]).
+pub fn lines(keys: u32, page: Option<Kind>) -> Vec<Line> {
+    let mut v = vec![Line::Zero];
+    if page.is_some() {
+        v.push(Line::Off);
+    }
+    let size = page.is_none_or(takes_brush_size);
+    if keys & WHEEL != 0 {
+        v.push(Line::View);
+    } else if keys & (RIGHT_CLICK | MIDDLE_CLICK | TAIL_SWITCH) != 0 {
+        v.push(Line::ShowMenu);
+        if size {
+            v.push(Line::BrushSize);
+        }
+        v.push(Line::Tool);
+    } else if keys & (SINGLE_SWIPE | LONG_PRESS) != 0 {
+        v.push(Line::Tool);
+    } else if keys & SIDE_BUTTONS != 0 {
+        v.push(Line::ShowMenu);
+        v.push(Line::Tool);
+    } else {
+        if page.is_some_and(|k| !extras(k).is_empty()) {
+            v.push(Line::Aux);
+        }
+        if size {
+            v.push(Line::BrushSize);
+        }
+        v.push(Line::Tool);
+    }
+    v
+}
+
+/// What line `line` asks to choose from: kind `page`'s extras, the tools taken for the moment
+/// (ours, GUESS) or the view actions (the reference's order); none for the others.
+pub fn details(line: Line, page: Option<Kind>) -> Vec<Process> {
+    match line {
+        Line::Aux => page.map_or(Vec::new(), |k| extras(k).into_iter().map(Process::Aux).collect()),
+        Line::Tool => TempTool::ALL.iter().map(|t| Process::Tool(*t)).collect(),
+        Line::View => VIEW_ORDER.iter().map(|v| Process::View(*v)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The extras kind `k` offers, as the reference gathers them: those of its input process, its
+/// output process and its third code's process together, in ascending order.
+pub fn extras(k: Kind) -> Vec<u16> {
+    let mut out: Vec<u16> =
+        [k.input, k.output, k.range].iter().flat_map(|c| process_extras(*c).iter().copied()).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The extras a process offers (read: each process's own list), by its code (which code is which
+/// process is by the processes' names and the shipped settings).
+fn process_extras(code: u16) -> &'static [u16] {
+    match code {
+        // the zoom tool, the brushes, the copy stamp, the dot pen
+        1 => &[1],
+        10..=12 => &[100],
+        13 => &[100, 110],
+        14 => &[100],
+        // a selection
+        20 => &[200, 201, 202, 310],
+        // a shape dragged out, a gradient
+        30 | 52 => &[210],
+        40 => &[330],
+        // the layer picker and the object tool
+        42 | 45 => &[318, 319, 320, 321],
+        // the fills and remove dust
+        50 | 51 | 53 => &[400],
+        70 => &[1000, 1001],
+        80 => &[500, 501, 502, 503, 504, 505, 506],
+        92 => &[700, 701, 702, 703, 704, 705],
+        100 => &[800, 801],
+        110 => &[810, 811],
+        120 => &[100, 900],
+        _ => &[],
+    }
+}
+
+/// Whether kind `k`'s input takes a drag changing the brush size (read: the brushes, the copy
+/// stamp, a line, the pinch and line width redraw, liquify always; a shape dragged out and a
+/// polyline only when they draw, make a frame or a balloon; the others never).
+pub fn takes_brush_size(k: Kind) -> bool {
+    match k.input {
+        10..=13 | 32 | 82 | 84 | 120 => true,
+        30 | 33 => k.output == k.input || matches!(k.output, 60 | 61),
+        _ => false,
     }
 }
 
@@ -257,12 +590,12 @@ const COMMON: [(u32, Process); 12] = [
     (CTRL | SPACE, Process::Tool(TempTool::ZoomIn)),
     (ALT | SPACE, Process::Tool(TempTool::ZoomOut)),
     (SHIFT | SPACE, Process::Tool(TempTool::Rotate)),
-    (PEN_ERASER, Process::Tool(TempTool::Eraser)),
-    (0x10000, Process::Tool(TempTool::Eraser)),
-    (MIDDLE_BUTTON, Process::Tool(TempTool::Hand)),
+    (TAIL_SWITCH, Process::Tool(TempTool::Eraser)),
+    (SIDE_BUTTON_1, Process::Tool(TempTool::Eraser)),
+    (SINGLE_SWIPE, Process::Tool(TempTool::Hand)),
     (CTRL | SHIFT, Process::Tool(TempTool::SelectLayer)),
-    (RIGHT_BUTTON, Process::Tool(TempTool::Eyedropper)),
-    (0x8000, Process::Tool(TempTool::Eyedropper)),
+    (RIGHT_CLICK, Process::Tool(TempTool::Eyedropper)),
+    (LONG_PRESS, Process::Tool(TempTool::Eyedropper)),
     (WHEEL, Process::View(1)),
     (SHIFT | WHEEL, Process::View(2)),
 ];
@@ -342,11 +675,11 @@ const TOOLS: [(Kind, &[(u32, Process)]); 83] = [
     (kind(10, 53, 53), EYE_OBJECT_SIZE_REFER),
     (kind(52, 52, 0), EYE_OBJECT),
     (kind(40, 40, 0), &[(ALT, Process::Aux(330))]),
-    (kind(45, 45, 0), &[EYE, (SHIFT, Process::Aux(320)), (RIGHT_BUTTON, Process::Other(0x10000, 0))]),
+    (kind(45, 45, 0), &[EYE, (SHIFT, Process::Aux(320)), (RIGHT_CLICK, Process::Reserved)]),
     (kind(34, 42, 0), PICK_LAYERS),
     (kind(31, 42, 0), PICK_LAYERS),
     (kind(33, 42, 0), PICK_LAYERS),
-    (kind(70, 70, 0), &[EYE, OBJECT, (MIDDLE_BUTTON, Process::Other(0x20000, 0)), (SHIFT, Process::Aux(1001))]),
+    (kind(70, 70, 0), &[EYE, OBJECT, (SINGLE_SWIPE, Process::Off), (SHIFT, Process::Aux(1001))]),
     (kind(30, 60, 0), EYE_OBJECT_SIZE),
     (kind(31, 60, 0), EYE_OBJECT_SIZE),
     (kind(33, 60, 0), EYE_OBJECT_SIZE),
@@ -391,8 +724,8 @@ const TOOLS: [(Kind, &[(u32, Process)]); 83] = [
         &[
             (ALT, Process::Aux(800)),
             (CTRL, Process::Aux(801)),
-            (RIGHT_BUTTON, Process::Other(0x10000, 0)),
-            (0x200, Process::Other(0x10000, 0)),
+            (RIGHT_CLICK, Process::Reserved),
+            (MIDDLE_CLICK, Process::Reserved),
         ],
     ),
     (
@@ -400,21 +733,33 @@ const TOOLS: [(Kind, &[(u32, Process)]); 83] = [
         &[
             (SHIFT, Process::Aux(810)),
             (ALT, Process::Aux(811)),
-            (RIGHT_BUTTON, Process::Other(0x10000, 0)),
-            (0x200, Process::Other(0x10000, 0)),
+            (RIGHT_CLICK, Process::Reserved),
+            (MIDDLE_CLICK, Process::Reserved),
         ],
     ),
-    (kind(120, 120, 0), &[OBJECT, STRAIGHT, (ALT, Process::Aux(900)), SIZE, (0x8000, Process::Other(0x20000, 0))]),
+    (kind(120, 120, 0), &[OBJECT, STRAIGHT, (ALT, Process::Aux(900)), SIZE, (LONG_PRESS, Process::Off)]),
 ];
 
 impl ModifierKeys {
     /// What `keys` held do with a tool of `kind` (none: a tool with no kind of its own): the
-    /// tool's own setting for exactly those keys, else the general one, else nothing.
+    /// tool's own setting for exactly those keys (its own "None" doing nothing), else the general
+    /// one, else nothing.
     pub fn process(&self, kind: Option<Kind>, keys: u32) -> Process {
         if keys == 0 {
             return Process::None;
         }
-        self.own(kind, keys).or_else(|| self.general(keys)).unwrap_or(Process::None)
+        match self.own(kind, keys) {
+            Some(Process::Off) => Process::None,
+            Some(p) => p,
+            None => self.general(keys).unwrap_or(Process::None),
+        }
+    }
+
+    /// Everything `keys` do with a tool of `kind`: its own settings for them, else the general
+    /// ones (a combination may hold several extras at once).
+    pub fn processes(&self, kind: Option<Kind>, keys: u32) -> Vec<Process> {
+        let own = kind.map_or(Vec::new(), |k| self.all(Some(k), keys));
+        if own.is_empty() { self.all(None, keys) } else { own }
     }
 
     /// The tool's own setting for `keys`, if it has one.
@@ -429,29 +774,45 @@ impl ModifierKeys {
         self.common.iter().find(|(m, _)| *m == keys).map(|(_, p)| *p)
     }
 
+    /// Every setting page `page` (none: the general page, else a kind's own) holds for `keys`,
+    /// in order.
+    pub fn all(&self, page: Option<Kind>, keys: u32) -> Vec<Process> {
+        let entries = match page {
+            None => Some(&self.common),
+            Some(k) => self.tools.iter().find(|(t, _)| *t == k).map(|(_, e)| e),
+        };
+        entries.map_or(Vec::new(), |e| e.iter().filter(|(m, _)| *m == keys).map(|(_, p)| *p).collect())
+    }
+
+    /// The settings page `page` holds for `keys` made `with` (empty: none of its own; on a tool's
+    /// page the general setting then applies).
+    pub fn replace(&mut self, page: Option<Kind>, keys: u32, with: &[Process]) {
+        let Some(entries) = self.entries_mut(page) else { return };
+        entries.retain(|(m, _)| *m != keys);
+        entries.extend(with.iter().map(|p| (keys, *p)));
+    }
+
     /// Sets what `keys` do: for every tool (`kind` none) or for tools of `kind` (their own,
     /// before the general one; a kind with no settings yet gets them).
     pub fn set(&mut self, kind: Option<Kind>, keys: u32, process: Process) {
-        let entries = match kind {
-            None => &mut self.common,
-            Some(k) => match self.tools.iter().position(|(t, _)| *t == k) {
-                Some(i) => match self.tools.get_mut(i) {
-                    Some((_, e)) => e,
-                    None => return,
-                },
-                None => {
-                    self.tools.push((k, Vec::new()));
-                    match self.tools.last_mut() {
-                        Some((_, e)) => e,
-                        None => return,
-                    }
-                }
-            },
-        };
+        let Some(entries) = self.entries_mut(kind) else { return };
         match entries.iter_mut().find(|(m, _)| *m == keys) {
             Some(entry) => entry.1 = process,
             None => entries.push((keys, process)),
         }
+    }
+
+    /// The general settings (`page` none) or kind `page`'s own (made when it has none yet).
+    fn entries_mut(&mut self, page: Option<Kind>) -> Option<&mut Entries> {
+        let Some(k) = page else { return Some(&mut self.common) };
+        let i = match self.tools.iter().position(|(t, _)| *t == k) {
+            Some(i) => i,
+            None => {
+                self.tools.push((k, Vec::new()));
+                self.tools.len() - 1
+            }
+        };
+        self.tools.get_mut(i).map(|(_, e)| e)
     }
 
     /// As kept: only when changed from the defaults (none: the defaults). Each setting a list of
@@ -622,15 +983,53 @@ const BALLOON_KINDS: [(&str, Kind); 8] = [
 /// What a press does with `keys` held, the pointer working as `mode`. While a transform is under
 /// way only the general settings' view tools count (the transform takes the other keys).
 pub fn held(e: &Editor, mode: ToolMode, keys: HeldKeys) -> Process {
+    held_by(e, mode, mask(keys))
+}
+
+/// [`held`] for the inputs `m` (the keys' bits and the pointer's buttons'), the pointer working as
+/// `mode`.
+pub fn held_by(e: &Editor, mode: ToolMode, m: u32) -> Process {
     let table = &e.prefs().modifier_keys;
-    let m = mask(keys);
     if e.transforming() {
         return match table.general(m) {
-            Some(p @ Process::Tool(TempTool::Hand | TempTool::Rotate | TempTool::ZoomIn | TempTool::ZoomOut)) => p,
+            Some(
+                p @ (Process::Tool(TempTool::Hand | TempTool::Rotate | TempTool::ZoomIn | TempTool::ZoomOut)
+                | Process::View(_)),
+            ) => p,
             _ => Process::None,
         };
     }
     table.process(kind_in_hand(e, mode), m)
+}
+
+/// What the wheel turned with `keys` held does (with `shift` from the wheel's own event), the
+/// pointer working as `mode`.
+pub fn wheel(e: &Editor, mode: ToolMode, keys: HeldKeys, shift: bool) -> Process {
+    held_by(e, mode, mask(keys) | if shift { SHIFT } else { 0 } | WHEEL)
+}
+
+/// The extra "Straight line" (a drawing tool's Shift).
+pub const STRAIGHT_LINE: u16 = 100;
+/// The extra "Switch referring multiple layers" (a fill's Shift).
+pub const REFER_SWITCH: u16 = 400;
+
+/// The control point tool's process an extra stands for (500 Move control points to 506 Split
+/// line: the tool's own processes 0 to 6), if it is one.
+pub fn point_process(p: Process) -> Option<u8> {
+    match p {
+        Process::Aux(v @ 500..=506) => u8::try_from(v - 500).ok(),
+        _ => None,
+    }
+}
+
+/// Whether `keys` held switch a fill's "refer multiple" for its press (the extra "Switch
+/// referring multiple layers", among the combination's extras), the pointer working as `mode`.
+pub fn switches_refer(e: &Editor, mode: ToolMode, keys: HeldKeys) -> bool {
+    let m = mask(keys);
+    if m == 0 || e.transforming() {
+        return false;
+    }
+    e.prefs().modifier_keys.processes(kind_in_hand(e, mode), m).contains(&Process::Aux(REFER_SWITCH))
 }
 
 /// Shift and Alt as the editor takes them with `keys` held (adding to, taking from and keeping
@@ -729,25 +1128,6 @@ pub fn output_name(k: Kind) -> &'static str {
         120 => "Liquify",
         _ => "Other",
     }
-}
-
-/// The processes a combination can be given in the dialog: nothing, the tools, the brush size
-/// and, on a tool's page, the extras its kind has in the defaults (GUESS: the reference's list
-/// not known).
-pub fn choices(kind: Option<Kind>) -> Vec<Process> {
-    let mut v = vec![Process::None];
-    v.extend(TempTool::ALL.iter().filter(|t| **t != TempTool::Eraser).map(|t| Process::Tool(*t)));
-    v.push(Process::BrushSize);
-    if let Some(k) = kind
-        && let Some((_, entries)) = TOOLS.iter().find(|(t, _)| *t == k)
-    {
-        for (_, p) in entries.iter() {
-            if matches!(p, Process::Aux(_)) && !v.contains(p) {
-                v.push(*p);
-            }
-        }
-    }
-    v
 }
 
 #[cfg(test)]
@@ -856,5 +1236,145 @@ mod tests {
         assert_eq!(shift_alt(&e, ToolMode::Draw, keys(SHIFT | ALT)), (true, true));
         // a figure's Shift has no setting: the key as it is (squares the shape)
         assert_eq!(shift_alt(&e, ToolMode::Figure(5), keys(SHIFT)), (true, false));
+    }
+
+    #[test]
+    fn the_dialogs_rows_and_labels_are_the_references() {
+        // 31 rows: the keys, Space, the wheel (each without Shift then with it), then the inputs
+        // taken alone
+        assert_eq!(ROWS.len(), 31);
+        assert_eq!(&ROWS[..4], &[CTRL, ALT, CTRL | ALT, SHIFT]);
+        assert_eq!(ROWS[7], SPACE);
+        assert_eq!(ROWS[15], WHEEL);
+        assert_eq!(ROWS[19], WHEEL | SHIFT);
+        assert_eq!(
+            &ROWS[23..],
+            &[
+                RIGHT_CLICK,
+                MIDDLE_CLICK,
+                TAIL_SWITCH,
+                SINGLE_SWIPE,
+                LONG_PRESS,
+                SIDE_BUTTON_1,
+                SIDE_BUTTON_2,
+                SIDE_BUTTON_3
+            ]
+        );
+        let mut each = ROWS.to_vec();
+        each.sort_unstable();
+        each.dedup();
+        assert_eq!(each.len(), 31, "no row twice");
+        // labels: Ctrl, Shift, Alt before the input, joined by "+", a colon after; a Mac's Cmd and Opt
+        assert_eq!(label(SPACE | SHIFT | CTRL | ALT, false), "Ctrl+Shift+Alt+Space:");
+        assert_eq!(label(SHIFT | WHEEL, false), "Shift+Mouse wheel:");
+        assert_eq!(label(CTRL | ALT, false), "Ctrl+Alt:");
+        assert_eq!(label(RIGHT_CLICK, false), "Right click:");
+        assert_eq!(label(SIDE_BUTTON_3, false), "Side button 3:");
+        assert_eq!(label(CTRL | ALT | SHIFT, true), "Cmd+Shift+Opt:");
+        assert_eq!((key_name(CTRL, true), key_name(ALT, true), key_name(SHIFT, true)), ("Cmd", "Opt", "Shift"));
+    }
+
+    #[test]
+    fn each_rows_list_offers_what_the_reference_offers() {
+        use Line::*;
+        let pen = Some(kind(11, 11, 0));
+        let hand = Some(kind(2, 2, 0));
+        // the general page: keys alone the brush size and a tool; the wheel a view action
+        assert_eq!(lines(ALT, None), vec![Zero, BrushSize, Tool]);
+        assert_eq!(lines(SHIFT | WHEEL, None), vec![Zero, View]);
+        assert_eq!(lines(RIGHT_CLICK, None), vec![Zero, ShowMenu, BrushSize, Tool]);
+        assert_eq!(lines(TAIL_SWITCH, None), vec![Zero, ShowMenu, BrushSize, Tool]);
+        assert_eq!(lines(SINGLE_SWIPE, None), vec![Zero, Tool]);
+        assert_eq!(lines(LONG_PRESS, None), vec![Zero, Tool]);
+        assert_eq!(lines(SIDE_BUTTON_2, None), vec![Zero, ShowMenu, Tool]);
+        // a tool's page: "General" then "None"; the pen's extras and its brush size
+        assert_eq!(lines(SHIFT, pen), vec![Zero, Off, Aux, BrushSize, Tool]);
+        assert_eq!(lines(SHIFT, hand), vec![Zero, Off, Tool]);
+        assert_eq!(Zero.name(true), "General");
+        assert_eq!(Zero.name(false), "None");
+        assert_eq!(Off.name(true), "None");
+        // the view actions in the reference's order
+        let views: Vec<_> = details(View, None).iter().map(|p| p.name()).collect();
+        assert_eq!(views.first().copied(), Some("Zoom in by up and zoom out by down"));
+        assert_eq!(views.get(1).copied(), Some("Zoom Out by up and zoom in by down"));
+        assert_eq!(views.get(4).copied(), Some("Rotate"));
+        assert_eq!(views.len(), 7);
+        assert_eq!(details(Aux, pen), vec![Process::Aux(STRAIGHT_LINE)]);
+        // a kind's extras: its input's, output's and third code's together, ascending
+        assert_eq!(extras(kind(30, 20, 0)), vec![200, 201, 202, 210, 310]);
+        assert_eq!(extras(kind(50, 20, 0)), vec![200, 201, 202, 310, 400]);
+        assert_eq!(extras(kind(120, 120, 0)), vec![100, 900]);
+        assert!(extras(kind(2, 2, 0)).is_empty());
+        // the brush size: a shape dragged out only when it draws, frames or makes a balloon
+        assert!(takes_brush_size(kind(30, 30, 0)) && takes_brush_size(kind(30, 60, 0)));
+        assert!(!takes_brush_size(kind(30, 20, 0)) && !takes_brush_size(kind(14, 14, 0)));
+        assert!(takes_brush_size(kind(32, 51, 51)) && takes_brush_size(kind(33, 61, 0)));
+        assert!(details(Tool, None).contains(&Process::Tool(TempTool::Eraser)));
+        // a process's kind as the lists name it
+        assert_eq!(Process::Reserved.kind_name(true), "Reserved process");
+        assert_eq!(Process::Off.kind_name(true), "None");
+        assert_eq!(Process::None.kind_name(true), "General");
+        assert_eq!(Process::Other(32, 0).kind_name(false), "Other");
+    }
+
+    #[test]
+    fn the_pointers_inputs_are_named_and_kept_as_read() {
+        let d = ModifierKeys::default();
+        // the general setting: right click and long press the eyedropper, a finger's swipe the
+        // hand, the tail switch and the first side button the eraser, the middle button nothing
+        assert_eq!(d.process(None, RIGHT_CLICK), Process::Tool(TempTool::Eyedropper));
+        assert_eq!(d.process(None, LONG_PRESS), Process::Tool(TempTool::Eyedropper));
+        assert_eq!(d.process(None, SINGLE_SWIPE), Process::Tool(TempTool::Hand));
+        assert_eq!(d.process(None, TAIL_SWITCH), Process::Tool(TempTool::Eraser));
+        assert_eq!(d.process(None, SIDE_BUTTON_1), Process::Tool(TempTool::Eraser));
+        assert_eq!(d.process(None, MIDDLE_CLICK), Process::None);
+        // the text tool's own "None" keeps the swipe from the hand; the object tool keeps its right
+        // button
+        let text = Some(kind(70, 70, 0));
+        assert_eq!(d.own(text, SINGLE_SWIPE), Some(Process::Off));
+        assert_eq!(d.process(text, SINGLE_SWIPE), Process::None);
+        assert_eq!(d.process(Some(kind(45, 45, 0)), RIGHT_CLICK), Process::Reserved);
+        // the shells' buttons as bits
+        let b = PointerButtons { right: true, side_2: true, ..PointerButtons::default() };
+        assert_eq!(b.mask(), RIGHT_CLICK | SIDE_BUTTON_2);
+        assert_eq!(PointerButtons { tail_switch: true, ..PointerButtons::default() }.mask(), TAIL_SWITCH);
+        // a combination holding two extras: both, in order; replaced, the general one again
+        let mut k = ModifierKeys::default();
+        let auto = Some(kind(50, 20, 0));
+        assert_eq!(k.processes(auto, CTRL), vec![Process::Aux(310), Process::Aux(REFER_SWITCH)]);
+        k.replace(auto, CTRL, &[]);
+        assert_eq!(k.processes(auto, CTRL), Vec::<Process>::new());
+        assert_eq!(k.processes(text, SPACE), vec![Process::Tool(TempTool::Hand)]);
+        k.replace(None, SPACE, &[Process::ShowMenu]);
+        assert_eq!(k.all(None, SPACE), vec![Process::ShowMenu]);
+        // the new types kept and read back
+        k.replace(Some(kind(11, 11, 0)), RIGHT_CLICK, &[Process::Off]);
+        let again = ModifierKeys::from_json(&k.to_json().expect("changed"));
+        assert_eq!(again, k);
+        assert_eq!(point_process(Process::Aux(503)), Some(3));
+        assert_eq!(point_process(Process::Aux(100)), None);
+    }
+
+    #[test]
+    fn refine_narrows_the_rows_as_the_reference_does() {
+        let shown = |refine: u32| ROWS.iter().filter(|k| refined(refine, **k)).count();
+        assert_eq!(shown(0), 31);
+        // Shift: every row holding Shift (four of keys, four with Space, four with the wheel)
+        assert_eq!(shown(SHIFT), 12);
+        assert!(refined(SHIFT, SHIFT | CTRL) && !refined(SHIFT, CTRL) && !refined(SHIFT, RIGHT_CLICK));
+        // Mouse: the wheel's eight and the two buttons; with Ctrl the wheel's four with Ctrl
+        assert_eq!(shown(MOUSE), 10);
+        assert_eq!(shown(MOUSE | CTRL), 4);
+        assert!(!refined(MOUSE, TAIL_SWITCH) && refined(MOUSE, MIDDLE_CLICK));
+        // Pen/Gesture: the six
+        assert_eq!(shown(PEN_GESTURE), 6);
+        assert!(refined(PEN_GESTURE, LONG_PRESS) && !refined(PEN_GESTURE, WHEEL));
+        // Space: the eight Space rows
+        assert_eq!(shown(SPACE), 8);
+        // the boxes greyed
+        assert!(!refine_enabled(PEN_GESTURE, CTRL) && refine_enabled(PEN_GESTURE, PEN_GESTURE));
+        assert!(!refine_enabled(SPACE, MOUSE) && !refine_enabled(SPACE, PEN_GESTURE) && refine_enabled(SPACE, ALT));
+        assert!(!refine_enabled(MOUSE, SPACE) && refine_enabled(MOUSE | SHIFT, CTRL));
+        assert!(REFINE_BOXES.iter().all(|b| refine_enabled(0, *b)));
     }
 }

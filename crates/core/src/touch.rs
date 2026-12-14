@@ -4,7 +4,10 @@
 //!   keys are held it moves the view instead: Space drags the canvas along, Shift + Space turns it
 //!   round the screen's middle, Ctrl + Space clicks zoom in a step at the pointer and Alt + Space
 //!   out.
-//! - The mouse's wheel zooms a step a notch round the pointer; with Shift it turns the canvas.
+//! - The mouse's wheel zooms a step a notch round the pointer; with Shift it turns the canvas (as
+//!   the modifier key settings have it as shipped). The mouse's other buttons and a pen's eraser
+//!   end and side buttons do what those settings say (the right button the eyedropper, the eraser
+//!   end the eraser).
 //! - One finger draws (when finger drawing is on).
 //! - Two fingers move, zoom and turn the canvas; a second finger soon after the first calls the
 //!   first one's stroke off.
@@ -112,6 +115,9 @@ pub const STROKE_GRACE: f64 = 0.25;
 /// A tap lasts at most this long (seconds) and moves at most this far (interface units).
 pub const TAP_TIME: f64 = 0.35;
 pub const TAP_SLOP: f32 = 10.0;
+/// How far a notch of the wheel scrolls the canvas when set to scroll (interface units, GUESS: as
+/// far as a notch scrolls a palette's list).
+pub const WHEEL_SCROLL: f32 = 40.0;
 
 /// What a touch did beyond the editor's own changes, for the interface to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -217,6 +223,10 @@ pub struct Touches {
     pub mode: ToolMode,
     /// A tool's key held down (the temporary tool switch).
     pub tool_hold: Option<crate::commands::ToolHold>,
+    /// The pointer's buttons held, as the shell tells them (the modifier key settings' bits).
+    pub buttons: u32,
+    /// The pointer drawing with the eraser for the moment, and the tool to go back to.
+    erasing: Option<(u64, usize)>,
 }
 
 impl Touches {
@@ -288,10 +298,12 @@ impl Touches {
         // square a shape
         let (shift, alt) = modkeys::shift_alt(e, self.mode, self.keys);
         e.set_held(shift, alt);
+        e.set_refer_switch(modkeys::switches_refer(e, self.mode, self.keys));
         match ev.phase {
             Phase::Down
                 if self.mode == ToolMode::Draw
-                    && modkeys::held(e, self.mode, self.keys) == Process::Tool(TempTool::Object) =>
+                    && modkeys::held_by(e, self.mode, modkeys::mask(self.keys) | self.buttons)
+                        == Process::Tool(TempTool::Object) =>
             {
                 // the object tool for the moment, on vector lines (measured with Ctrl)
                 self.operating = e.object_press_for_now(at).then_some(ev.id);
@@ -319,13 +331,25 @@ impl Touches {
             }
             _ => {}
         }
+        // the eraser taken for the moment goes back to the tool in hand
+        if let Some((id, was)) = self.erasing
+            && id == ev.id
+            && matches!(ev.phase, Phase::Up | Phase::Cancel)
+        {
+            self.erasing = None;
+            e.tool_back(was);
+        }
     }
 
     /// A view tool's or the eyedropper's part of the pointer (or the tool the keys held give for
     /// the moment); true when it took the event.
     fn tool_job(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) -> bool {
-        // what the keys held make of a press (Modifier Key Settings)
-        let held = if ev.phase == Phase::Down { modkeys::held(e, self.mode, self.keys) } else { Process::None };
+        // what the keys held and the pointer's buttons make of a press (Modifier Key Settings)
+        let inputs = modkeys::mask(self.keys) | self.buttons;
+        let held = if ev.phase == Phase::Down { modkeys::held_by(e, self.mode, inputs) } else { Process::None };
+        if ev.phase == Phase::Down && self.for_the_moment(e, ev, held) {
+            return true;
+        }
         let viewing = matches!(self.mode, ToolMode::Hand | ToolMode::Rotate | ToolMode::Zoom);
         let view = matches!(
             held,
@@ -375,6 +399,14 @@ impl Touches {
         {
             self.ruling = e.figure_begin(at, sub).then_some(ev.id);
             return true;
+        }
+        // a drawing sub tool's extra "Straight line" (Shift as shipped): a line dragged out from the
+        // press, laid at the release
+        if self.mode == ToolMode::Draw && held == Process::Aux(modkeys::STRAIGHT_LINE) && self.ruling.is_none() {
+            self.ruling = e.straight_line_begin(at).then_some(ev.id);
+            if self.ruling.is_some() {
+                return true;
+            }
         }
         if self.ruling == Some(ev.id) {
             match ev.phase {
@@ -537,7 +569,8 @@ impl Touches {
         if let ToolMode::Correct(_) = self.mode {
             match ev.phase {
                 Phase::Down if self.operating.is_none() => {
-                    self.operating = e.point_press(at).then_some(ev.id);
+                    // the keys' extra (add, delete, switch corner...) for this press
+                    self.operating = e.point_press_as(at, modkeys::point_process(held)).then_some(ev.id);
                 }
                 Phase::Move if self.operating == Some(ev.id) => e.point_to(at),
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {
@@ -576,6 +609,18 @@ impl Touches {
         false
     }
 
+    /// A press's tool for the moment that the other paths don't take: the eraser (a pen's tail
+    /// switch as shipped) draws in place of the tool in hand until the pointer lifts; a pointer's
+    /// button set to nothing, a menu (not built) or a tool's own use does nothing (GUESS). True
+    /// when the press is taken.
+    fn for_the_moment(&mut self, e: &mut Editor, ev: PointerEvent, held: Process) -> bool {
+        if held == Process::Tool(TempTool::Eraser) && self.mode == ToolMode::Draw {
+            self.erasing = e.eraser_for_now().map(|was| (ev.id, was));
+            return false;
+        }
+        self.buttons != 0 && !matches!(held, Process::Tool(_) | Process::BrushSize | Process::View(_))
+    }
+
     /// The angle of `at` round the screen's middle.
     fn angle_round_centre(e: &Editor, at: Vec2) -> f32 {
         let d = at - e.view_centre();
@@ -583,17 +628,26 @@ impl Touches {
     }
 
     /// The mouse's wheel turned by `notches` (positive away from the user) over screen point
-    /// `at`: each whole notch zooms a step in (away) or out round the pointer, or with Shift turns
-    /// the canvas a rotation step (away: anticlockwise) round the screen's middle.
+    /// `at`, as the modifier key settings say for the keys held (`shift`: the wheel's own event's
+    /// Shift): as shipped each whole notch zooms a step in (away) or out round the pointer, and with
+    /// Shift turns the canvas a rotation step (away: anticlockwise) round the screen's middle; the
+    /// other view actions zoom the other way, or scroll the canvas up and down or across
+    /// ([`WHEEL_SCROLL`] a notch, GUESS). The one-step pairs zoom a step a notch as the first pair
+    /// does (GUESS).
     pub fn wheel(&mut self, e: &mut Editor, at: Vec2, notches: f32, shift: bool) {
         if !(notches.is_finite() && at.is_finite()) {
             return;
         }
+        let view = match modkeys::wheel(e, self.mode, self.keys, shift) {
+            Process::View(v) => v,
+            _ => 0,
+        };
         // a turn the other way starts afresh
         if self.wheel * notches < 0.0 {
             self.wheel = 0.0;
         }
         self.wheel += notches;
+        let scroll = WHEEL_SCROLL * e.viewport().density;
         for _ in 0..64 {
             let step = if self.wheel >= 1.0 {
                 1.0
@@ -603,11 +657,17 @@ impl Touches {
                 break;
             };
             self.wheel -= step;
-            match (shift, step > 0.0) {
-                (true, true) => e.rotate_by(-e.prefs().rotation_step),
-                (true, false) => e.rotate_by(e.prefs().rotation_step),
-                (false, true) => e.zoom_in(Some(at)),
-                (false, false) => e.zoom_out(Some(at)),
+            let away = step > 0.0;
+            match view {
+                1 | 6 if away => e.zoom_in(Some(at)),
+                1 | 6 => e.zoom_out(Some(at)),
+                5 | 7 if away => e.zoom_out(Some(at)),
+                5 | 7 => e.zoom_in(Some(at)),
+                2 if away => e.rotate_by(-e.prefs().rotation_step),
+                2 => e.rotate_by(e.prefs().rotation_step),
+                3 => e.gesture(Vec2::ZERO, Vec2::new(0.0, scroll * step), 1.0, 0.0),
+                4 => e.gesture(Vec2::ZERO, Vec2::new(scroll * step, 0.0), 1.0, 0.0),
+                _ => {}
             }
         }
         // more than that at once is dropped

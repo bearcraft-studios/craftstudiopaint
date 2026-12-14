@@ -6,6 +6,7 @@ use craftstudiopaint_engine::document::Document;
 use crate::touch::PointerKind;
 
 mod tools2;
+mod tools3;
 
 struct Rig {
     e: Editor,

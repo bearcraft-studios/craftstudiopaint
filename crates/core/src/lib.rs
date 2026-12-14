@@ -53,6 +53,7 @@ pub use craftstudiopaint_engine as engine;
 pub use craftstudiopaint_gpu as gpu;
 pub use editor::{Editor, LayerFlag, PenState, Viewport};
 pub use layers::{LayerAction, LayerButton, LayerPanel, LayerRow};
+pub use modkeys::PointerButtons;
 pub use panels::{Control, PanelItem, PropertyRow, ToolPanel};
 pub use touch::{GestureSettings, HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, TouchOutcome};
 pub use ui::{
@@ -564,6 +565,14 @@ impl Session {
     /// The keys held down that change what the pen and mouse do (Space, Shift, Ctrl, Alt).
     pub fn set_held_keys(&self, keys: HeldKeys) {
         self.with(|st| st.touches.set_keys(&mut st.editor, keys));
+    }
+
+    /// The pointer's buttons held, for the presses to come (the mouse's right and middle buttons,
+    /// a pen's eraser end and side buttons): the modifier key settings say what a press with them
+    /// does (as shipped the right button takes the eyedropper, the eraser end the eraser). Set
+    /// before the press, cleared after its lift.
+    pub fn set_pointer_buttons(&self, buttons: PointerButtons) {
+        self.with(|st| st.touches.buttons = buttons.mask());
     }
 
     // ---- commands ----
@@ -1544,6 +1553,27 @@ mod tests {
         g.finger_drawing = false;
         s.set_gesture_settings(g);
         assert!(!s.gesture_settings().finger_drawing);
+    }
+
+    #[test]
+    fn the_pointers_buttons_reach_the_modifier_key_settings() {
+        let s = Session::new();
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        let mouse = |phase: Phase| {
+            s.pointer(PointerEvent::new(1, phase, PointerKind::Mouse, 600.0, 400.0, 1.0, 0.0, 0.0));
+        };
+        // the right button held: the eyedropper (as shipped), nothing drawn
+        s.set_colour(0x123456);
+        s.set_pointer_buttons(PointerButtons { right: true, ..PointerButtons::default() });
+        mouse(Phase::Down);
+        mouse(Phase::Up);
+        assert_ne!(s.tool_state().colour, 0x123456);
+        assert!(!s.tool_state().can_undo);
+        // let go: the press draws again
+        s.set_pointer_buttons(PointerButtons::default());
+        mouse(Phase::Down);
+        mouse(Phase::Up);
+        assert!(s.tool_state().can_undo);
     }
 
     #[test]

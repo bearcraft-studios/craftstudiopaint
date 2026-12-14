@@ -2028,7 +2028,7 @@ impl Dialog {
             return;
         }
         if let Dialog::ModifierKeys(m) = self {
-            super::modifier_keys::draw(out, r, m, th);
+            super::modifier_keys::draw(out, r, m, th, None);
             return;
         }
         if let Dialog::ColourGamut(g) = self {

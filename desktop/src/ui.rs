@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use craftstudiopaint_core::{
-    FileKind, HeldKeys, Icon, Phase, PointerEvent, PointerKind, Session, Shape, UiFrame, UiRequest, ui::Align,
+    FileKind, HeldKeys, Icon, Phase, PointerButtons, PointerEvent, PointerKind, Session, Shape, UiFrame, UiRequest,
+    ui::Align,
 };
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2};
 
@@ -21,6 +22,8 @@ pub fn argb(c: u32) -> Color32 {
 pub struct UiState {
     /// The mouse's button is held.
     mouse_down: bool,
+    /// The button held is the right or middle one (the modifier key settings say what it does).
+    other_button: bool,
     /// Touches (and pens) held.
     touches: Vec<u64>,
     held: HeldKeys,
@@ -451,12 +454,32 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. }
                 if state.touches.is_empty() =>
             {
-                if pressed {
+                if pressed && !state.mouse_down {
                     state.mouse_down = true;
                     send(0, Phase::Down, PointerKind::Mouse, pos, 1.0);
-                } else if state.mouse_down {
+                } else if !pressed && state.mouse_down && !state.other_button {
                     state.mouse_down = false;
                     send(0, Phase::Up, PointerKind::Mouse, pos, 1.0);
+                }
+            }
+            // the right and middle buttons: a press the modifier key settings say what to do with
+            egui::Event::PointerButton {
+                pos,
+                button: button @ (egui::PointerButton::Secondary | egui::PointerButton::Middle),
+                pressed,
+                ..
+            } if state.touches.is_empty() => {
+                if pressed && !state.mouse_down {
+                    let right = button == egui::PointerButton::Secondary;
+                    session.set_pointer_buttons(PointerButtons { right, middle: !right, ..PointerButtons::default() });
+                    state.mouse_down = true;
+                    state.other_button = true;
+                    send(0, Phase::Down, PointerKind::Mouse, pos, 1.0);
+                } else if !pressed && state.mouse_down && state.other_button {
+                    state.mouse_down = false;
+                    state.other_button = false;
+                    send(0, Phase::Up, PointerKind::Mouse, pos, 1.0);
+                    session.set_pointer_buttons(PointerButtons::default());
                 }
             }
             egui::Event::PointerMoved(pos) if state.touches.is_empty() => {
@@ -470,6 +493,9 @@ fn pointers(ui: &mut Ui, session: &Session, state: &mut UiState, ppp: f32) {
             egui::Event::PointerGone if state.mouse_down => {
                 state.mouse_down = false;
                 send(0, Phase::Cancel, PointerKind::Mouse, origin, 1.0);
+                if std::mem::take(&mut state.other_button) {
+                    session.set_pointer_buttons(PointerButtons::default());
+                }
             }
             // the pointer left the window: nothing lit, no tooltip
             egui::Event::PointerGone => session.hover_gone(),

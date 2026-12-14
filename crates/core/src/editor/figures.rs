@@ -35,6 +35,9 @@ pub const BEZIER: u8 = 4;
 pub const RECTANGLE: u8 = 5;
 pub const ELLIPSE: u8 = 6;
 pub const POLYGON: u8 = 7;
+/// Not a figure sub tool: a straight line laid with the drawing sub tool in hand (a modifier
+/// key's extra, see `Editor::straight_line_begin`).
+pub const IN_HAND: u8 = u8::MAX;
 
 /// The tool's and group's names, as its steps are named.
 pub const TOOL: &str = "Figure";
@@ -156,6 +159,12 @@ impl Editor {
     /// step named after the sub tool.
     pub(super) fn figure_lay(&mut self, ruler: Ruler, sub: u8) -> bool {
         self.figure = None;
+        if sub == IN_HAND {
+            // a straight line with the sub tool in hand's brush, named as its strokes are
+            let Ruler::Line { a, b } = ruler else { return false };
+            let (settings, name) = (self.settings().clone(), self.tool_step_name());
+            return self.lay_line(&[a, b], settings, name);
+        }
         let Some(s) = self.figure_settings.subs.get(usize::from(sub)).copied() else { return false };
         let mut path = match &ruler {
             Ruler::Line { a, b } => vec![*a, *b],

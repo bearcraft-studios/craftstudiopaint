@@ -349,6 +349,12 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 super::bar_settings::draw(&mut out, ui, e, r, b, th);
                 bar_picks(&mut out, ui, e, b, r, th);
             }
+            // Modifier Key Settings' rows scroll
+            super::Dialog::ModifierKeys(m) => {
+                out.hit(ui.area, Hit::Block);
+                let r = d.rect_in(ui.area, ui.dialog_lift());
+                super::modifier_keys::draw(&mut out, r, m, th, Some(ui));
+            }
             _ => d.draw(&mut out, ui.area, ui.dialog_lift(), th, field, !ui.desktop),
         }
         // the tablet's list box lit while its list shows, white-rimmed after (measured)

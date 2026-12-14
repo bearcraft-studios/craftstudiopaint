@@ -387,6 +387,8 @@ pub enum Action {
     CreateCustomTool,
     ModifierKeysReset,
     ModifierKeysResetAnswer(bool),
+    /// Modifier Key Settings' Refine box of these bits ticked or unticked.
+    ModifierKeysRefine(u32),
     /// Layer › Convert Layer...: its dialog.
     ConvertLayer,
     /// Layer › Layer Settings › Change Layer Name...: its dialog.
@@ -484,6 +486,8 @@ pub enum ScrollId {
     PreferencesScales,
     /// Command Bar Settings' tree.
     BarSettings,
+    /// Modifier Key Settings' rows.
+    ModifierKeys,
 }
 
 /// A dropdown that opens a list.

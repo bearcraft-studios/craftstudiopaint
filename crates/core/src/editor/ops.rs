@@ -806,7 +806,7 @@ impl Editor {
             _ => return false,
         };
         let within: Vec<bool> = shape.cover().iter().map(|v| *v >= 128).collect();
-        let reference = if f.refer_multiple {
+        let reference = if self.refers_multiple(f.refer_multiple) {
             self.reference_picture(f.refer, f.exclude)
         } else {
             match self.document.layer(id) {
@@ -1220,7 +1220,7 @@ impl Editor {
             return false;
         }
         let Some(id) = self.paintable_raster() else { return false };
-        let reference = if f.refer_multiple {
+        let reference = if self.refers_multiple(f.refer_multiple) {
             self.reference_picture(f.refer, f.exclude)
         } else {
             match self.document.layer(id) {
@@ -1251,7 +1251,7 @@ impl Editor {
         if !(p.x >= 0.0 && p.y >= 0.0 && p.x < w as f32 && p.y < h as f32) {
             return false;
         }
-        let reference = if f.refer_multiple {
+        let reference = if self.refers_multiple(f.refer_multiple) {
             self.reference_picture(f.refer, f.exclude)
         } else {
             match self.document.layer(self.layer) {

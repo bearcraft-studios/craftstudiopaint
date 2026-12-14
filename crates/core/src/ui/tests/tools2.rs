@@ -48,8 +48,8 @@ fn modifier_key_settings_opens_from_both_menus_and_ok_keeps_a_change() {
         }
         other => panic!("{other:?}"),
     }
-    // the fifteen combinations, Select tool, the pages, Reset, OK, Cancel
-    for i in 0..15 {
+    // the first rows, Select tool, the pages, Reset, OK, Cancel
+    for i in 0..5 {
         assert!(r.find(Hit::Choice(ChoiceId::AdjustList(i))).is_some(), "row {i}");
     }
     for hit in [
@@ -61,27 +61,34 @@ fn modifier_key_settings_opens_from_both_menus_and_ok_keeps_a_change() {
     ] {
         assert!(r.find(hit).is_some(), "{hit:?}");
     }
-    let alt_row = modkeys::COMBINATIONS.iter().position(|k| *k == modkeys::ALT).unwrap() as u8;
-    // Alt's list lights the eyedropper; None chosen, then Cancel: nothing kept
+    let row = |keys: u32| modkeys::ROWS.iter().position(|k| *k == keys).unwrap() as u8;
+    let alt_row = row(modkeys::ALT);
+    // Alt's list on the pen's page: General, None, its extras, the brush size, another tool; the
+    // tool lit. None chosen, then Cancel: nothing kept
     r.click(Hit::Choice(ChoiceId::AdjustList(alt_row)));
     let p = r.ui.popup.as_ref().expect("its list");
-    assert_eq!(p.selected.and_then(|i| p.items.get(i)).map(String::as_str), Some("Eyedropper"));
-    assert!(p.items.iter().any(|i| i == "Straight line"), "the pen's own extra");
-    r.click(Hit::PopupItem(0));
+    assert_eq!(
+        p.items,
+        ["General", "None", "Tool aux. operation", "Change brush size", "Change tool temporarily"].map(String::from)
+    );
+    assert_eq!(p.selected.and_then(|i| p.items.get(i)).map(String::as_str), Some("Change tool temporarily"));
+    r.click(Hit::PopupItem(1));
     r.click(Hit::Act(Action::DialogCancel));
     let pen = modkeys::kind_in_hand(&r.e, r.t.mode);
     assert_eq!(r.e.prefs().modifier_keys.process(pen, modkeys::ALT), Process::Tool(TempTool::Eyedropper));
-    // again with OK: kept
+    // again with OK: kept (the tool's own "None")
     r.ui.act(&mut r.e, &mut r.t, Action::ModifierKeys(true));
     choose(&mut r, Hit::Choice(ChoiceId::AdjustList(alt_row)), "None");
     r.click(Hit::Act(Action::DialogOk));
     assert!(r.ui.dialog.is_none());
     assert_eq!(r.e.prefs().modifier_keys.process(pen, modkeys::ALT), Process::None);
-    // the general page from the File menu: Space made Rotate
+    assert_eq!(r.e.prefs().modifier_keys.own(pen, modkeys::ALT), Some(Process::Off));
+    // the general page from the File menu: Space made Rotate by its Settings list (the Space rows
+    // shown by Refine's Space)
     r.ui.act(&mut r.e, &mut r.t, Action::ModifierKeys(false));
     assert!(matches!(&r.ui.dialog, Some(Dialog::ModifierKeys(m)) if !m.tool_page));
-    let space_row = modkeys::COMBINATIONS.iter().position(|k| *k == modkeys::SPACE).unwrap() as u8;
-    choose(&mut r, Hit::Choice(ChoiceId::AdjustList(space_row)), "Rotate");
+    r.click(Hit::Act(Action::ModifierKeysRefine(modkeys::SPACE)));
+    choose(&mut r, Hit::Choice(ChoiceId::AdjustList(modifier_keys::DETAIL + row(modkeys::SPACE))), "Rotate");
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.prefs().modifier_keys.process(pen, modkeys::SPACE), Process::Tool(TempTool::Rotate));
 }
@@ -168,11 +175,14 @@ fn select_tool_lists_our_tools_by_kind() {
     let lasso = tools.iter().position(|t| t.0 == "Selection area: Lasso").unwrap();
     d.choose(modifier_keys::TOOL_LIST, lasso);
     assert_eq!(d.tool, "Selection area: Lasso");
-    let shift = modkeys::COMBINATIONS.iter().position(|k| *k == modkeys::SHIFT).unwrap() as u8;
+    let shift = modkeys::ROWS.iter().position(|k| *k == modkeys::SHIFT).unwrap() as u8;
     let (items, lit) = d.choices(shift);
+    assert_eq!(lit.and_then(|i| items.get(i)).map(String::as_str), Some("Tool aux. operation"));
+    let (items, lit) = d.choices(modifier_keys::DETAIL + shift);
     assert_eq!(lit.and_then(|i| items.get(i)).map(String::as_str), Some("Add to selection"));
     // a combination it has none for shows the general one, dimmed
-    assert_eq!(d.shown(modkeys::SPACE), (Process::Tool(TempTool::Hand), false));
+    assert_eq!(d.shown(modkeys::SPACE), (vec![Process::Tool(TempTool::Hand)], false));
+    assert_eq!(d.kind_text(modkeys::SPACE), "General");
 }
 
 #[test]
