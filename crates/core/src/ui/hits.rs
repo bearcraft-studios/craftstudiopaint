@@ -389,6 +389,11 @@ pub enum Action {
     ModifierKeysResetAnswer(bool),
     /// Modifier Key Settings' Refine box of these bits ticked or unticked.
     ModifierKeysRefine(u32),
+    /// Modifier Key Settings' detail dialog: opened for a row (its place among the rows' list,
+    /// or Select tool's number), a line of it pressed, and it answered.
+    ModifierKeysDetail(u8),
+    ModifierKeysDetailItem(u8),
+    ModifierKeysDetailAnswer(bool),
     /// Layer › Convert Layer...: its dialog.
     ConvertLayer,
     /// Layer › Layer Settings › Change Layer Name...: its dialog.
@@ -488,6 +493,8 @@ pub enum ScrollId {
     BarSettings,
     /// Modifier Key Settings' rows.
     ModifierKeys,
+    /// Modifier Key Settings' tool list.
+    ModifierKeysTools,
 }
 
 /// A dropdown that opens a list.

@@ -17,6 +17,8 @@
 //!   numbers are the file's).
 //! - **The dialog's rows, their labels, what each row's list offers and Refine's boxes** are the
 //!   reference's, read: see [`ROWS`], [`label`], [`lines`] and [`refined`].
+//! - **The processes' names and pairs** are the reference's, read: every output process with the
+//!   input processes it takes ([`PROCESSES`]), and the codes a pair makes ([`kind_of`]).
 
 use craftstudiopaint_engine::optools::{FillKind, OpSettings, SelectShape};
 use craftstudiopaint_engine::subtool::ToolKind;
@@ -390,6 +392,12 @@ impl Line {
     /// view action).
     pub fn detailed(self) -> bool {
         matches!(self, Line::Aux | Line::Tool | Line::View)
+    }
+
+    /// Whether its dialog takes several at once (read: the extras are check boxes; a view action
+    /// is one of round buttons, a tool one of a list).
+    pub fn several(self) -> bool {
+        self == Line::Aux
     }
 }
 
@@ -1013,6 +1021,14 @@ pub const STRAIGHT_LINE: u16 = 100;
 /// The extra "Switch referring multiple layers" (a fill's Shift).
 pub const REFER_SWITCH: u16 = 400;
 
+/// The extra process `p` is, if it is one.
+pub fn extra(p: Process) -> Option<u16> {
+    match p {
+        Process::Aux(v) => Some(v),
+        _ => None,
+    }
+}
+
 /// The control point tool's process an extra stands for (500 Move control points to 506 Split
 /// line: the tool's own processes 0 to 6), if it is one.
 pub fn point_process(p: Process) -> Option<u8> {
@@ -1052,82 +1068,182 @@ pub fn shift_alt(e: &Editor, mode: ToolMode, keys: HeldKeys) -> (bool, bool) {
     }
 }
 
-/// Words for a kind's processes (ours; the reference's names for them aren't known): what it
-/// takes and what it makes.
-pub fn input_name(k: Kind) -> &'static str {
-    match k.input {
-        1 => "Click",
-        2 | 40 => "Drag",
-        3 => "Turn",
-        10..=14 => "Freehand",
-        30 => "Shape",
-        31 => "Lasso",
-        32 => "Line",
-        33 => "Polyline",
-        34 | 41 | 50 => "Click",
-        45 => "Object",
-        52 => "Drag",
-        62 => "Balloon tail",
-        63 => "Cut border",
-        70 => "Text",
-        80 => "Control point",
-        82 => "Pinch line",
-        84 => "Redraw line width",
-        85 => "Redraw",
-        91 => "Special ruler",
-        92 => "Perspective ruler",
-        93 => "Symmetrical ruler",
-        100 => "Light table",
-        110 => "Edit timeline",
-        120 => "Liquify",
-        _ => "Other",
+/// The tools' processes as the reference names them, by its own numbers for them, 1 to 46 (read:
+/// a tool's input and output process are each one of these).
+pub const PROCESS_NAMES: [&str; 46] = [
+    "Direct draw",
+    "Zoom",
+    "Hand",
+    "Rotate",
+    "Brush",
+    "Pen",
+    "Eraser",
+    "Selection area",
+    "Closed selection",
+    "Figure",
+    "Lasso",
+    "Unit curve",
+    "Continuous curve",
+    "Simple rectangle",
+    "Move layer",
+    "Eyedropper",
+    "Select layer",
+    "Object",
+    "Fill",
+    "Closed area fill",
+    "Gradient",
+    "Create frame",
+    "Create balloon",
+    "Balloon tail",
+    "Create text",
+    "Control point",
+    "Edit line",
+    "Pinch line",
+    "Redraw",
+    "Redraw line width",
+    "Adjust line width",
+    "Create ruler",
+    "Create special ruler",
+    "Perspective ruler",
+    "Create a symmetrical ruler",
+    "Cut border",
+    "Copy stamp",
+    "Remove dust",
+    "Dust selection",
+    "Dot pen",
+    "Focus lines",
+    "Speed lines",
+    "Light table",
+    "Freeform gradient",
+    "Edit timeline",
+    "Liquify",
+];
+
+/// Process number `n`'s name (none outside 1 to 46).
+pub fn process_name(n: u8) -> Option<&'static str> {
+    PROCESS_NAMES.get(usize::from(n).checked_sub(1)?).copied()
+}
+
+/// Every output process with the input processes it takes, in the reference's order (read: the
+/// table its Output process and Input process lists are filled from).
+pub const PROCESSES: [(u8, &[u8]); 36] = [
+    (1, &[5, 6, 7, 10, 13, 12, 11, 19, 40]),
+    (20, &[10, 13, 11, 5, 12]),
+    (38, &[10, 13, 11, 5, 12]),
+    (44, &[19]),
+    (8, &[10, 13, 19, 11, 5, 12]),
+    (9, &[10, 13, 11, 5, 12]),
+    (39, &[10, 13, 11, 5, 12]),
+    (2, &[2]),
+    (3, &[3]),
+    (4, &[4]),
+    (16, &[16]),
+    (15, &[15]),
+    (17, &[14, 13, 11]),
+    (18, &[18]),
+    (21, &[21]),
+    (22, &[10, 13, 11, 5]),
+    (25, &[25]),
+    (23, &[10, 13, 5]),
+    (24, &[24]),
+    (26, &[26]),
+    (27, &[14, 13, 11, 5]),
+    (28, &[28]),
+    (29, &[29]),
+    (31, &[14, 13, 11, 5]),
+    (30, &[30]),
+    (32, &[10, 13, 12, 11, 5]),
+    (33, &[33]),
+    (34, &[34]),
+    (35, &[35]),
+    (36, &[36]),
+    (37, &[37]),
+    (41, &[10, 13, 5]),
+    (42, &[12, 13, 5]),
+    (46, &[46]),
+    (43, &[43]),
+    (45, &[45]),
+];
+
+/// The input processes output process `output` takes (none: not one of [`PROCESSES`]).
+pub fn inputs_of(output: u8) -> &'static [u8] {
+    PROCESSES.iter().find(|(o, _)| *o == output).map_or(&[], |(_, i)| *i)
+}
+
+/// The kind an input and an output process make: the settings' codes, as the reference maps them
+/// (read).
+pub fn kind_of(input: u8, output: u8) -> Kind {
+    let from = match input {
+        5 => 10,
+        6 => 11,
+        7 => 12,
+        10 => 30,
+        11 => 31,
+        12 => 32,
+        13 => 33,
+        14 => 34,
+        19 => 50,
+        40 => 14,
+        _ => 0,
+    };
+    // a process that is both the input and the output; one that is the output alone; one that
+    // also has a third code
+    let both = |c: u16| kind(c, c, 0);
+    let out = |c: u16| kind(from, c, 0);
+    match output {
+        1 => kind(from, from, 0),
+        2 => both(1),
+        3 => both(2),
+        4 => both(3),
+        8 => out(20),
+        9 => kind(from, 20, 51),
+        15 => both(40),
+        16 => both(41),
+        17 => out(42),
+        18 => both(45),
+        20 => kind(from, 51, 51),
+        21 => both(52),
+        22 => out(60),
+        23 => out(61),
+        24 => both(62),
+        25 => both(70),
+        26 => both(80),
+        27 => out(81),
+        28 => both(82),
+        29 => both(85),
+        30 => both(84),
+        31 => out(83),
+        32 => out(90),
+        33 => both(91),
+        34 => both(92),
+        35 => both(93),
+        36 => both(63),
+        37 => both(13),
+        38 => kind(from, 53, 53),
+        39 => kind(from, 20, 53),
+        41 => out(64),
+        42 => out(65),
+        43 => both(100),
+        44 => out(54),
+        45 => both(110),
+        46 => both(120),
+        _ => kind(from, 0, 0),
     }
 }
 
+/// Kind `k`'s input and output process (none: no pair of [`PROCESSES`] makes it).
+pub fn processes_of(k: Kind) -> Option<(u8, u8)> {
+    PROCESSES.iter().find_map(|(o, ins)| ins.iter().find(|i| kind_of(**i, *o) == k).map(|i| (*i, *o)))
+}
+
+/// Kind `k`'s input process's name, as the reference names it.
+pub fn input_name(k: Kind) -> &'static str {
+    processes_of(k).and_then(|(i, _)| process_name(i)).unwrap_or("---")
+}
+
+/// Kind `k`'s output process's name, as the reference names it.
 pub fn output_name(k: Kind) -> &'static str {
-    match k.output {
-        1 => "Zoom",
-        2 => "Hand",
-        3 => "Rotate",
-        10 => "Brush",
-        11 => "Pen",
-        12 => "Eraser",
-        13 => "Copy stamp",
-        14 => "Dot pen",
-        20 => "Selection",
-        30 | 32 | 33 => "Direct draw",
-        31 => "Lasso fill",
-        40 => "Move layer",
-        41 => "Eyedropper",
-        42 => "Select layer",
-        45 => "Object",
-        50 => "Fill",
-        51 => "Closed area fill",
-        52 => "Gradient",
-        53 => "Remove dust",
-        54 => "Freeform gradient",
-        60 => "Frame border",
-        61 => "Balloon",
-        62 => "Balloon tail",
-        63 => "Cut border",
-        64 => "Focus lines",
-        65 => "Speed lines",
-        70 => "Text",
-        80 => "Control point",
-        81 => "Edit line",
-        82 => "Pinch line",
-        83 => "Adjust line width",
-        84 => "Redraw line width",
-        85 => "Redraw",
-        90 => "Ruler",
-        91 => "Special ruler",
-        92 => "Perspective ruler",
-        93 => "Symmetrical ruler",
-        100 => "Light table",
-        110 => "Edit timeline",
-        120 => "Liquify",
-        _ => "Other",
-    }
+    processes_of(k).and_then(|(_, o)| process_name(o)).unwrap_or("---")
 }
 
 #[cfg(test)]
@@ -1353,6 +1469,48 @@ mod tests {
         assert_eq!(again, k);
         assert_eq!(point_process(Process::Aux(503)), Some(3));
         assert_eq!(point_process(Process::Aux(100)), None);
+    }
+
+    #[test]
+    fn the_processes_are_named_and_paired_as_read() {
+        // the names by the reference's numbers
+        assert_eq!(process_name(1), Some("Direct draw"));
+        assert_eq!(process_name(19), Some("Fill"));
+        assert_eq!(process_name(46), Some("Liquify"));
+        assert_eq!((process_name(0), process_name(47)), (None, None));
+        // the table: 36 output processes, none twice, Direct draw first with the nine drawing inputs
+        let mut outputs: Vec<u8> = PROCESSES.iter().map(|(o, _)| *o).collect();
+        outputs.sort_unstable();
+        outputs.dedup();
+        assert_eq!(outputs.len(), 36);
+        assert_eq!(inputs_of(1), &[5, 6, 7, 10, 13, 12, 11, 19, 40]);
+        assert_eq!(inputs_of(17), &[14, 13, 11]);
+        assert!(inputs_of(5).is_empty(), "Brush is an input alone");
+        // a pair makes the settings' codes
+        assert_eq!(kind_of(5, 1), kind(10, 10, 0));
+        assert_eq!(kind_of(40, 1), kind(14, 14, 0));
+        assert_eq!(kind_of(19, 8), kind(50, 20, 0));
+        assert_eq!(kind_of(11, 9), kind(31, 20, 51));
+        assert_eq!(kind_of(10, 39), kind(30, 20, 53));
+        assert_eq!(kind_of(14, 17), kind(34, 42, 0));
+        assert_eq!(kind_of(19, 44), kind(50, 54, 0));
+        assert_eq!(kind_of(12, 42), kind(32, 65, 0));
+        assert_eq!(kind_of(16, 16), kind(41, 41, 0));
+        assert_eq!(kind_of(37, 37), kind(13, 13, 0));
+        // every shipped kind is a pair of the table's (and of ours in hand), named back
+        let ours = [kind(2, 2, 0), kind(3, 3, 0), kind(41, 41, 0)];
+        for k in TOOLS.iter().map(|(k, _)| *k).chain(ours) {
+            let (i, o) = processes_of(k).unwrap_or_else(|| panic!("{k:?}"));
+            assert_eq!(kind_of(i, o), k);
+            assert!(inputs_of(o).contains(&i));
+        }
+        let names = |k: Kind| (input_name(k), output_name(k));
+        assert_eq!(names(kind(11, 11, 0)), ("Pen", "Direct draw"));
+        assert_eq!(names(kind(30, 20, 0)), ("Figure", "Selection area"));
+        assert_eq!(names(kind(34, 42, 0)), ("Simple rectangle", "Select layer"));
+        assert_eq!(names(kind(10, 61, 0)), ("Brush", "Create balloon"));
+        assert_eq!(names(kind(40, 40, 0)), ("Move layer", "Move layer"));
+        assert_eq!(names(kind(99, 99, 0)), ("---", "---"));
     }
 
     #[test]

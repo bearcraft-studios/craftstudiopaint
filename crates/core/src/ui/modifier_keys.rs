@@ -9,15 +9,21 @@
 //!   boxes (Ctrl, Shift, Alt, Space, Mouse, Pen/Gesture); the rows' list; a box at the foot with an
 //!   icon and the help. The rows, their labels, their lists' lines and Refine's rules are the
 //!   reference's (see `modkeys`); a Mac names Ctrl "Cmd" and Alt "Opt".
-//! - A tool's page shows the kind of the tool chosen under Tool (the sub tool in hand's when opened
-//!   from the tool group palette's menu, GUESS); a row it has no setting of its own for shows
-//!   "General" with the general setting's names dimmed.
+//! - A tool's page shows one kind of tool: the one chosen under Tool (the sub tool in hand's when
+//!   opened from the tool group palette's menu, GUESS), or the one its Output process and Input
+//!   process lists make (as read: every output process, then the inputs that one takes). A row it
+//!   has no setting of its own for shows "General" with the general setting's names dimmed.
+//! - **The detail dialogs, as read:** choosing Tool aux. operation, View operation or Change tool
+//!   temporarily in a row's list, or pressing its "Settings", opens a dialog over this one: the
+//!   extras as check boxes (several at once), the view actions as round buttons (one), the tools
+//!   in a list (one; Select tool opens the same list). OK is greyed until one is ticked; OK sets
+//!   the row, Cancel leaves it as it was.
 //! - Reset asks first (the reference asks), then puts every setting back as shipped; nothing is
 //!   kept until OK.
-//! - **GUESS (not read):** the rows' height and columns, a row's "Settings" opening a list (the
-//!   reference opens a dialog) that takes one at a time, the first of that list taken when a kind is
-//!   chosen, Output process and Input process shown as text (the reference has lists there too),
-//!   the help's words (our own), the question's words and look.
+//! - **GUESS (not read):** the rows' height and columns, the help's words (our own), the
+//!   question's words and look, the tool list's look (the reference's is a tree of every tool and
+//!   sub tool; ours lists our tools for the moment, or our kinds), the detail dialogs centred over
+//!   this one.
 
 use super::Ui;
 use super::draw::{Align, Out, R};
@@ -40,10 +46,24 @@ pub const ROW: f32 = 24.0;
 pub const LABEL_W: f32 = 168.0;
 pub const KIND_W: f32 = 190.0;
 pub const SETTINGS_W: f32 = 70.0;
-/// The lists' numbers: a row's kind list is its row's place in [`ROWS`], its details' list
-/// [`DETAIL`] more; Select tool's is [`TOOL_LIST`].
-pub const DETAIL: u8 = 40;
-pub const TOOL_LIST: u8 = 100;
+/// The lists' numbers: a row's kind list is its row's place in [`ROWS`]; the Output process and
+/// Input process lists are [`OUTPUT_LIST`] and [`INPUT_LIST`]. [`SELECT_TOOL`] stands for Select
+/// tool where a row's number would (its tool list).
+pub const OUTPUT_LIST: u8 = 101;
+pub const INPUT_LIST: u8 = 102;
+pub const SELECT_TOOL: u8 = 100;
+/// The detail dialog for extras and view actions (read, units): 420 across; OK and Cancel 80 x 24
+/// at the top right, 10 in and 5 apart; its lines from (10, 10), 16 tall, 30 apart, 300 across
+/// beside the buttons and 380 below them; 10 below the last line or below Cancel.
+pub const DETAIL_W: f32 = 420.0;
+pub const DETAIL_BUTTON: (f32, f32) = (80.0, 24.0);
+pub const DETAIL_LINE: f32 = 16.0;
+pub const DETAIL_STEP: f32 = 30.0;
+/// The tool list's dialog (read: the client 350 x 390, the list 10, 10 to 250, 380, OK and Cancel
+/// 80 x 25 at 260, 10 and 260, 40).
+pub const PICKER: (f32, f32) = (350.0, 390.0);
+/// The tool list's rows' height (GUESS).
+pub const PICKER_ROW: f32 = 24.0;
 /// The question before Reset (our own words).
 pub const RESET_TEXT: &str = "Put every modifier key back as it first was? Changes made here are lost.";
 /// The help at the foot (our own words).
@@ -71,6 +91,56 @@ pub struct ModifierKeysDialog {
     pub refine: u32,
     /// Reset asked: the question shows over the dialog until it is answered.
     pub asking: bool,
+    /// A detail dialog over this one, until it is answered.
+    pub detail: Option<Detail>,
+}
+
+/// A detail dialog: which extras, view action or tool a row takes, or the page's tool.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail {
+    /// The row it sets, by its place in [`ROWS`] (none: Select tool, the page's tool).
+    pub row: Option<u8>,
+    /// What it chooses: extras (several at once), a view action or a tool.
+    pub line: Line,
+    /// Which of its lines are ticked.
+    pub ticked: Vec<bool>,
+}
+
+impl Detail {
+    /// Its title (the reference's).
+    pub fn title(&self) -> &'static str {
+        match (self.row, self.line) {
+            (None, _) => "Select tool",
+            (_, Line::Aux) => "Setting for tool aux. operation",
+            (_, Line::View) => "Setting for view operation",
+            _ => "Settings for \"Change tool temporarily\"",
+        }
+    }
+
+    /// Whether it is the tool list (else the lines of check boxes or round buttons).
+    pub fn picker(&self) -> bool {
+        self.row.is_none() || self.line == Line::Tool
+    }
+
+    /// Its size, units: its client area with the frame and title bar (6 across, 27 down).
+    pub fn size(&self) -> (f32, f32) {
+        let (w, h) = if self.picker() {
+            PICKER
+        } else {
+            // read: each line takes its step, the last one's gap included, then 10; never shorter
+            // than the buttons and 10 under them
+            let lines = 10.0 + self.ticked.len() as f32 * DETAIL_STEP + 10.0;
+            (DETAIL_W, lines.max(10.0 + 2.0 * DETAIL_BUTTON.1 + 5.0 + 10.0))
+        };
+        (w + 2.0 * CLIENT.0, h + CLIENT.1 + CLIENT.0)
+    }
+
+    /// Line `i`'s rectangle in its client area (read: 300 across beside the buttons, 380 below).
+    pub fn line_rect(i: usize) -> (f32, f32, f32, f32) {
+        let y = 10.0 + i as f32 * DETAIL_STEP;
+        let beside = y <= 10.0 + 2.0 * DETAIL_BUTTON.1 + 5.0;
+        (10.0, y, if beside { 300.0 } else { 380.0 }, DETAIL_LINE)
+    }
 }
 
 impl ModifierKeysDialog {
@@ -93,6 +163,7 @@ impl ModifierKeysDialog {
             tool,
             refine: 0,
             asking: false,
+            detail: None,
         }
     }
 
@@ -144,58 +215,155 @@ impl ModifierKeysDialog {
         }
     }
 
-    /// List `list`'s lines and the one lit: a row's kinds, a row's choices, or Select tool's tools.
+    /// List `list`'s lines and the one lit: a row's kinds, or the Output process or Input process
+    /// list.
     pub fn choices(&self, list: u8) -> (Vec<String>, Option<usize>) {
-        if list == TOOL_LIST {
-            let names = self.tools.iter().map(|(n, _)| n.clone()).collect();
-            return (names, self.tools.iter().position(|(_, k)| *k == self.kind));
+        let now = modkeys::processes_of(self.kind);
+        let name = |n: &u8| modkeys::process_name(*n).unwrap_or("---").to_owned();
+        if list == OUTPUT_LIST {
+            let outputs: Vec<u8> = modkeys::PROCESSES.iter().map(|(o, _)| *o).collect();
+            let lit = now.and_then(|(_, o)| outputs.iter().position(|x| *x == o));
+            return (outputs.iter().map(name).collect(), lit);
         }
-        let (detail, row) = if list >= DETAIL { (true, list - DETAIL) } else { (false, list) };
-        let Some(keys) = ROWS.get(usize::from(row)).copied() else { return (Vec::new(), None) };
+        if list == INPUT_LIST {
+            let Some((input, output)) = now else { return (Vec::new(), None) };
+            let inputs = modkeys::inputs_of(output);
+            return (inputs.iter().map(name).collect(), inputs.iter().position(|x| *x == input));
+        }
+        let Some(keys) = ROWS.get(usize::from(list)).copied() else { return (Vec::new(), None) };
         let now = self.line(keys);
-        if detail {
-            let options = modkeys::details(now, self.page_kind());
-            let first = self.shown(keys).0.first().copied();
-            return (
-                options.iter().map(|p| p.name().to_owned()).collect(),
-                options.iter().position(|p| Some(*p) == first),
-            );
-        }
         let lines = modkeys::lines(keys, self.page_kind());
         (lines.iter().map(|l| l.name(self.tool_page).to_owned()).collect(), lines.iter().position(|l| *l == now))
     }
 
-    /// Line `i` of list `list` chosen.
+    /// Line `i` of list `list` chosen: a row's kind (one that asks which opens its dialog, the row
+    /// unchanged until it is answered), or an output or input process (the page's kind made by
+    /// them; the tool no longer shown, GUESS).
     pub fn choose(&mut self, list: u8, i: usize) {
-        if list == TOOL_LIST {
-            if let Some((name, k)) = self.tools.get(i) {
-                self.kind = *k;
-                self.tool = name.clone();
+        let now = modkeys::processes_of(self.kind);
+        if list == OUTPUT_LIST {
+            let Some((output, inputs)) = modkeys::PROCESSES.get(i).copied() else { return };
+            // the input kept when the output takes it, else the output's first (GUESS)
+            let input = now.map(|(i, _)| i).filter(|i| inputs.contains(i)).or(inputs.first().copied());
+            if let Some(input) = input {
+                self.set_kind(modkeys::kind_of(input, output));
             }
             return;
         }
-        let (detail, row) = if list >= DETAIL { (true, list - DETAIL) } else { (false, list) };
-        let Some(keys) = ROWS.get(usize::from(row)).copied() else { return };
+        if list == INPUT_LIST {
+            let Some((_, output)) = now else { return };
+            if let Some(input) = modkeys::inputs_of(output).get(i).copied() {
+                self.set_kind(modkeys::kind_of(input, output));
+            }
+            return;
+        }
+        let Some(keys) = ROWS.get(usize::from(list)).copied() else { return };
         let page = self.page_kind();
-        if detail {
-            if let Some(p) = modkeys::details(self.line(keys), page).get(i).copied() {
-                self.keys.replace(page, keys, &[p]);
-            }
+        let Some(line) = modkeys::lines(keys, page).get(i).copied() else { return };
+        if line.detailed() {
+            self.open_detail(Some(list), line);
             return;
         }
-        let Some(line) = modkeys::lines(keys, page).get(i).copied() else { return };
         if line == self.line(keys) && self.shown(keys).1 {
             return;
         }
         let with = match line {
-            Line::Zero => Vec::new(),
             Line::Off => vec![Process::Off],
             Line::ShowMenu => vec![Process::ShowMenu],
             Line::BrushSize => vec![Process::BrushSize],
-            // GUESS: the first of its choices until one is chosen
-            _ => modkeys::details(line, page).into_iter().take(1).collect(),
+            _ => Vec::new(),
         };
         self.keys.replace(page, keys, &with);
+    }
+
+    /// The page's kind made `k` by its processes' lists (the tool chosen no longer shown, GUESS).
+    fn set_kind(&mut self, k: Kind) {
+        if k != self.kind {
+            self.kind = k;
+            self.tool.clear();
+        }
+    }
+
+    /// The detail dialog opened for row `row` (none: Select tool's tool list) choosing `line`'s:
+    /// what the row holds of it ticked (a row of another kind: nothing ticked).
+    pub fn open_detail(&mut self, row: Option<u8>, line: Line) {
+        let ticked = match row {
+            None => self.tools.iter().map(|(_, k)| *k == self.kind).collect(),
+            Some(row) => {
+                let Some(keys) = ROWS.get(usize::from(row)).copied() else { return };
+                if !line.detailed() {
+                    return;
+                }
+                let (set, own) = self.shown(keys);
+                let now = own && self.line(keys) == line;
+                modkeys::details(line, self.page_kind()).iter().map(|p| now && set.contains(p)).collect()
+            }
+        };
+        self.detail = Some(Detail { row, line: if row.is_none() { Line::Tool } else { line }, ticked });
+    }
+
+    /// The detail dialog's lines' names.
+    pub fn detail_lines(&self) -> Vec<String> {
+        let Some(d) = self.detail.as_ref() else { return Vec::new() };
+        match d.row {
+            None => self.tools.iter().map(|(n, _)| n.clone()).collect(),
+            Some(_) => modkeys::details(d.line, self.page_kind()).iter().map(|p| p.name().to_owned()).collect(),
+        }
+    }
+
+    /// The detail dialog's line `i` pressed: ticked or unticked (extras), else the one chosen.
+    pub fn detail_tick(&mut self, i: usize) {
+        let Some(d) = self.detail.as_mut() else { return };
+        if i >= d.ticked.len() {
+            return;
+        }
+        if d.row.is_some() && d.line.several() {
+            if let Some(t) = d.ticked.get_mut(i) {
+                *t = !*t;
+            }
+        } else {
+            for (n, t) in d.ticked.iter_mut().enumerate() {
+                *t = n == i;
+            }
+        }
+    }
+
+    /// Whether the detail dialog's OK is lit (read: once one is ticked).
+    pub fn detail_ok(&self) -> bool {
+        self.detail.as_ref().is_some_and(|d| d.ticked.iter().any(|t| *t))
+    }
+
+    /// The detail dialog answered: OK (when lit) sets its row to what is ticked, in the list's
+    /// order, or the page's tool; Cancel leaves them as they were.
+    pub fn detail_answer(&mut self, ok: bool) {
+        if ok && !self.detail_ok() {
+            return;
+        }
+        let Some(d) = self.detail.take() else { return };
+        if !ok {
+            return;
+        }
+        let chosen = |n: usize| d.ticked.get(n).copied().unwrap_or(false);
+        match d.row {
+            None => {
+                if let Some((name, k)) = self.tools.iter().enumerate().find(|(n, _)| chosen(*n)).map(|(_, t)| t.clone())
+                {
+                    self.kind = k;
+                    self.tool = name;
+                }
+            }
+            Some(row) => {
+                let Some(keys) = ROWS.get(usize::from(row)).copied() else { return };
+                let page = self.page_kind();
+                let with: Vec<Process> = modkeys::details(d.line, page)
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(n, _)| chosen(*n))
+                    .map(|(_, p)| p)
+                    .collect();
+                self.keys.replace(page, keys, &with);
+            }
+        }
     }
 }
 
@@ -328,17 +496,26 @@ pub fn draw(out: &mut Out, r: R, d: &ModifierKeysDialog, th: &Theme, ui: Option<
     out.text(at(195.0, 20.0, 100.0, 25.0), "Tool", TEXT, ink, Align::Left);
     let pick = at(300.0, 20.0, 200.0, 25.0);
     out.round(pick, th.field, 2.0);
-    let shown = if d.tool_page { d.tool.as_str() } else { "---" };
+    let shown = if d.tool_page && !d.tool.is_empty() { d.tool.as_str() } else { "---" };
     out.text(R::new(pick.x + 6.0, pick.y, pick.w - 12.0, pick.h), shown, TEXT, ink, Align::Centre);
     if d.tool_page {
-        out.hit(pick, Hit::Choice(ChoiceId::AdjustList(TOOL_LIST)));
+        out.hit(pick, Hit::Act(Action::ModifierKeysDetail(SELECT_TOOL)));
     }
+    // the kind's processes: lists of every output process and the inputs it takes
     let (output, input) =
         if d.tool_page { (modkeys::output_name(d.kind), modkeys::input_name(d.kind)) } else { ("---", "---") };
-    out.text(at(195.0, 50.0, 100.0, 25.0), "Output process", TEXT, ink, Align::Left);
-    out.text(at(306.0, 50.0, 194.0, 25.0), output, TEXT, ink, Align::Left);
-    out.text(at(195.0, 80.0, 100.0, 25.0), "Input process", TEXT, ink, Align::Left);
-    out.text(at(306.0, 80.0, 194.0, 25.0), input, TEXT, ink, Align::Left);
+    for (y, label, name, list) in
+        [(50.0, "Output process", output, OUTPUT_LIST), (80.0, "Input process", input, INPUT_LIST)]
+    {
+        out.text(at(195.0, y, 100.0, 25.0), label, TEXT, ink, Align::Left);
+        let b = at(300.0, y, 200.0, 25.0);
+        out.round(b, th.field, 2.0);
+        out.text(R::new(b.x + 6.0, b.y, b.w - 26.0, b.h), name, TEXT, ink, Align::Left);
+        out.icon(R::new(b.right() - 20.0, b.y, 18.0, b.h), Icon::ChevronDown, 12.0, th.icon);
+        if d.tool_page {
+            out.hit(b, Hit::Choice(ChoiceId::AdjustList(list)));
+        }
+    }
     // Refine and its six boxes
     out.text(at(10.0, 105.0, 50.0, 16.0), "Refine", TEXT, th.text, Align::Left);
     let boxes = [(10.0, 65.0), (80.0, 65.0), (150.0, 65.0), (220.0, 65.0), (290.0, 65.0), (360.0, 120.0)];
@@ -370,7 +547,8 @@ pub fn draw(out: &mut Out, r: R, d: &ModifierKeysDialog, th: &Theme, ui: Option<
     let rows = d.rows();
     let content = rows.len() as f32 * ROW;
     let view = list.inset(1.0);
-    let offset = match ui {
+    let mut ui = ui;
+    let offset = match ui.as_deref_mut() {
         Some(ui) => super::palettes::scroll_list(out, ui, ScrollId::ModifierKeys, view, content, th),
         None => 0.0,
     };
@@ -406,7 +584,7 @@ pub fn draw(out: &mut Out, r: R, d: &ModifierKeysDialog, th: &Theme, ui: Option<
         let ink = if detailed { th.text } else { th.text_disabled };
         out.text(settings, "Settings", TEXT, ink, Align::Centre);
         if detailed {
-            out.hit(settings, Hit::Choice(ChoiceId::AdjustList(DETAIL + *row as u8)));
+            out.hit(settings, Hit::Act(Action::ModifierKeysDetail(*row as u8)));
         }
     }
     out.unclip();
@@ -429,5 +607,89 @@ pub fn draw(out: &mut Out, r: R, d: &ModifierKeysDialog, th: &Theme, ui: Option<
         let yes = R::new(no.x - 88.0, no.y, 80.0, 25.0);
         super::adjust::button(out, yes, "OK", Some(Action::ModifierKeysResetAnswer(true)), true, th);
         super::adjust::button(out, no, "Cancel", Some(Action::ModifierKeysResetAnswer(false)), false, th);
+    }
+    if let Some(detail) = d.detail.as_ref() {
+        // the dialog under it waits
+        out.hit(r, Hit::Block);
+        draw_detail(out, detail_rect(r, detail), d, detail, th, ui);
+    }
+}
+
+/// Where a detail dialog stands over dialog `r` (centred, GUESS).
+pub fn detail_rect(r: R, detail: &Detail) -> R {
+    let (w, h) = detail.size();
+    r.centred(w, h)
+}
+
+/// Draws detail dialog `detail` of dialog `d` in `r`.
+fn draw_detail(out: &mut Out, r: R, d: &ModifierKeysDialog, detail: &Detail, th: &Theme, ui: Option<&mut Ui>) {
+    let at = |x: f32, y: f32, w: f32, h: f32| client(r, x, y, w, h);
+    out.hit(r, Hit::Block);
+    out.rect_a(R::new(r.x + 3.0, r.y + 3.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.bar);
+    out.outline(r, th.menu_rim, 1.0, 0.0);
+    let (title, _) = r.split_top(CLIENT.1);
+    out.rect(title, th.header);
+    out.text(title, detail.title(), TEXT, th.text_dim, Align::Centre);
+    let close = R::new(title.right() - 24.0, title.y, 24.0, 24.0);
+    out.icon(close, Icon::Close, 12.0, th.icon);
+    out.hit(close, Hit::Act(Action::ModifierKeysDetailAnswer(false)));
+    let ok = d.detail_ok().then_some(Action::ModifierKeysDetailAnswer(true));
+    let cancel = Some(Action::ModifierKeysDetailAnswer(false));
+    let names = d.detail_lines();
+    if detail.picker() {
+        // OK and Cancel at the right, the list at the left (read)
+        super::adjust::button(out, at(260.0, 10.0, 80.0, 25.0), "OK", ok, true, th);
+        super::adjust::button(out, at(260.0, 40.0, 80.0, 25.0), "Cancel", cancel, false, th);
+        let list = at(10.0, 10.0, 240.0, 370.0);
+        out.rect(list, th.list);
+        out.outline(list, th.splitter, 1.0, 0.0);
+        let view = list.inset(1.0);
+        let content = names.len() as f32 * PICKER_ROW;
+        let offset = match ui {
+            Some(ui) => super::palettes::scroll_list(out, ui, ScrollId::ModifierKeysTools, view, content, th),
+            None => 0.0,
+        };
+        out.clip(view);
+        for (i, name) in names.iter().enumerate() {
+            let row = R::new(view.x, view.y + i as f32 * PICKER_ROW - offset, view.w, PICKER_ROW);
+            if row.bottom() < view.y || row.y > view.bottom() {
+                continue;
+            }
+            if detail.ticked.get(i).copied().unwrap_or(false) {
+                out.rect(row, th.chosen_row);
+            }
+            out.text(R::new(row.x + 8.0, row.y, row.w - 16.0, row.h), name.clone(), TEXT, th.text, Align::Left);
+            out.hit(row, Hit::Act(Action::ModifierKeysDetailItem(i as u8)));
+        }
+        out.unclip();
+        return;
+    }
+    // OK over Cancel at the top right, 10 in, 5 apart (read)
+    let (bw, bh) = DETAIL_BUTTON;
+    super::adjust::button(out, at(DETAIL_W - 10.0 - bw, 10.0, bw, bh), "OK", ok, true, th);
+    super::adjust::button(out, at(DETAIL_W - 10.0 - bw, 10.0 + bh + 5.0, bw, bh), "Cancel", cancel, false, th);
+    // the lines: check boxes for extras, round buttons for a view action
+    for (i, name) in names.iter().enumerate() {
+        let (x, y, w, h) = Detail::line_rect(i);
+        let b = at(x, y, w, h);
+        let on = detail.ticked.get(i).copied().unwrap_or(false);
+        if detail.line.several() {
+            let tick = R::new(b.x + 1.0, b.y + 1.0, 14.0, 14.0);
+            out.rect(tick, th.list);
+            out.outline(tick, th.separator, 1.0, 0.0);
+            if on {
+                out.icon(tick, Icon::Check, 12.0, th.text);
+            }
+        } else {
+            let c = (b.x + 7.0, b.y + 8.0);
+            out.disc(c.0, c.1, 6.5, th.list);
+            out.ring(c.0, c.1, 6.5, th.separator, 1.0);
+            if on {
+                out.disc(c.0, c.1, 3.5, th.text);
+            }
+        }
+        out.text(R::new(b.x + 20.0, b.y, b.w - 20.0, b.h), name.clone(), TEXT, th.text, Align::Left);
+        out.hit(b, Hit::Act(Action::ModifierKeysDetailItem(i as u8)));
     }
 }

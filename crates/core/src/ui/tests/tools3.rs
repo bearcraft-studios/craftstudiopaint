@@ -60,7 +60,7 @@ fn modifier_key_settings_is_laid_out_as_read() {
     // the pages at the left, the tool's button beside them
     assert!(near(at(Hit::Act(Action::ModifierKeysPage(false))), (10.0, 25.0, 180.0, 16.0)));
     assert!(near(at(Hit::Act(Action::ModifierKeysPage(true))), (10.0, 55.0, 180.0, 16.0)));
-    assert!(near(at(Hit::Choice(ChoiceId::AdjustList(modifier_keys::TOOL_LIST))), (300.0, 20.0, 200.0, 25.0)));
+    assert!(near(at(Hit::Act(Action::ModifierKeysDetail(modifier_keys::SELECT_TOOL))), (300.0, 20.0, 200.0, 25.0)));
     // Refine's six boxes in a row at 125
     let boxes: Vec<_> = modkeys::REFINE_BOXES.iter().map(|b| at(Hit::Act(Action::ModifierKeysRefine(*b)))).collect();
     let want = [(10.0, 65.0), (80.0, 65.0), (150.0, 65.0), (220.0, 65.0), (290.0, 65.0), (360.0, 120.0)];
@@ -131,27 +131,44 @@ fn a_rows_kind_and_settings_set_what_it_does() {
     let mut r = Rig::new(LayoutKind::Desktop);
     open(&mut r, false);
     let kinds = |i: usize| Hit::Choice(ChoiceId::AdjustList(i as u8));
-    let details = |i: usize| Hit::Choice(ChoiceId::AdjustList(modifier_keys::DETAIL + i as u8));
+    let details = |i: usize| Hit::Act(Action::ModifierKeysDetail(i as u8));
     let wheel = 15;
     let right = 23;
+    // the detail dialog's lines and the ones ticked
+    let detail = |r: &mut Rig| -> (Vec<String>, Vec<String>) {
+        r.frame();
+        match r.ui.dialog.as_ref() {
+            Some(Dialog::ModifierKeys(m)) => {
+                let lines = m.detail_lines();
+                let ticked = m.detail.as_ref().map_or(Vec::new(), |d| d.ticked.clone());
+                let on = lines.iter().zip(&ticked).filter(|(_, t)| **t).map(|(n, _)| n.clone()).collect();
+                (lines, on)
+            }
+            _ => (Vec::new(), Vec::new()),
+        }
+    };
     // the wheel (Mouse ticked): None or a view action, the view actions in the reference's order
     r.click(Hit::Act(Action::ModifierKeysRefine(modkeys::MOUSE)));
     let (lines, lit) = list(&mut r, kinds(wheel));
     assert_eq!(lines, ["None", "View operation"].map(String::from));
     assert_eq!(lit.as_deref(), Some("View operation"));
-    let (lines, lit) = list(&mut r, details(wheel));
+    r.click(details(wheel));
+    let (lines, on) = detail(&mut r);
     assert_eq!(lines.first().map(String::as_str), Some("Zoom in by up and zoom out by down"));
     assert_eq!(lines.get(1).map(String::as_str), Some("Zoom Out by up and zoom in by down"));
-    assert_eq!(lit.as_deref(), Some("Zoom in by up and zoom out by down"));
-    choose(&mut r, details(wheel), "Scroll vertically");
+    assert_eq!(on, ["Zoom in by up and zoom out by down"]);
+    let scroll = lines.iter().position(|l| l == "Scroll vertically").unwrap() as u8;
+    r.click(Hit::Act(Action::ModifierKeysDetailItem(scroll)));
+    r.click(Hit::Act(Action::ModifierKeysDetailAnswer(true)));
     // the right button (scrolled to): a menu, the brush size or another tool; made Show Menu, its
     // Settings greyed
     r.ui.scroll.insert(ScrollId::ModifierKeys, 10_000.0);
     let (lines, lit) = list(&mut r, kinds(right));
     assert_eq!(lines, ["None", "Show Menu", "Change brush size", "Change tool temporarily"].map(String::from));
     assert_eq!(lit.as_deref(), Some("Change tool temporarily"));
-    let (_, lit) = list(&mut r, details(right));
-    assert_eq!(lit.as_deref(), Some("Eyedropper"));
+    r.click(details(right));
+    assert_eq!(detail(&mut r).1, ["Eyedropper"]);
+    r.click(Hit::Act(Action::ModifierKeysDetailAnswer(false)));
     choose(&mut r, kinds(right), "Show Menu");
     assert!(r.find(details(right)).is_none());
     r.click(Hit::Act(Action::DialogOk));

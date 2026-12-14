@@ -53,7 +53,7 @@ fn modifier_key_settings_opens_from_both_menus_and_ok_keeps_a_change() {
         assert!(r.find(Hit::Choice(ChoiceId::AdjustList(i))).is_some(), "row {i}");
     }
     for hit in [
-        Hit::Choice(ChoiceId::AdjustList(modifier_keys::TOOL_LIST)),
+        Hit::Act(Action::ModifierKeysDetail(modifier_keys::SELECT_TOOL)),
         Hit::Act(Action::ModifierKeysPage(false)),
         Hit::Act(Action::ModifierKeysReset),
         Hit::Act(Action::DialogOk),
@@ -83,12 +83,15 @@ fn modifier_key_settings_opens_from_both_menus_and_ok_keeps_a_change() {
     assert!(r.ui.dialog.is_none());
     assert_eq!(r.e.prefs().modifier_keys.process(pen, modkeys::ALT), Process::None);
     assert_eq!(r.e.prefs().modifier_keys.own(pen, modkeys::ALT), Some(Process::Off));
-    // the general page from the File menu: Space made Rotate by its Settings list (the Space rows
-    // shown by Refine's Space)
+    // the general page from the File menu: Space made Rotate by its Settings' tool list (the Space
+    // rows shown by Refine's Space)
     r.ui.act(&mut r.e, &mut r.t, Action::ModifierKeys(false));
     assert!(matches!(&r.ui.dialog, Some(Dialog::ModifierKeys(m)) if !m.tool_page));
     r.click(Hit::Act(Action::ModifierKeysRefine(modkeys::SPACE)));
-    choose(&mut r, Hit::Choice(ChoiceId::AdjustList(modifier_keys::DETAIL + row(modkeys::SPACE))), "Rotate");
+    r.click(Hit::Act(Action::ModifierKeysDetail(row(modkeys::SPACE))));
+    let rotate = TempTool::ALL.iter().position(|t| *t == TempTool::Rotate).unwrap() as u8;
+    r.click(Hit::Act(Action::ModifierKeysDetailItem(rotate)));
+    r.click(Hit::Act(Action::ModifierKeysDetailAnswer(true)));
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.prefs().modifier_keys.process(pen, modkeys::SPACE), Process::Tool(TempTool::Rotate));
 }
@@ -173,13 +176,23 @@ fn select_tool_lists_our_tools_by_kind() {
     // a tool chosen there shows its kind's settings
     let mut d = modifier_keys::ModifierKeysDialog::open(&r.e, r.t.mode, true);
     let lasso = tools.iter().position(|t| t.0 == "Selection area: Lasso").unwrap();
-    d.choose(modifier_keys::TOOL_LIST, lasso);
+    d.open_detail(None, modkeys::Line::Tool);
+    d.detail_tick(lasso);
+    d.detail_answer(true);
     assert_eq!(d.tool, "Selection area: Lasso");
     let shift = modkeys::ROWS.iter().position(|k| *k == modkeys::SHIFT).unwrap() as u8;
     let (items, lit) = d.choices(shift);
     assert_eq!(lit.and_then(|i| items.get(i)).map(String::as_str), Some("Tool aux. operation"));
-    let (items, lit) = d.choices(modifier_keys::DETAIL + shift);
-    assert_eq!(lit.and_then(|i| items.get(i)).map(String::as_str), Some("Add to selection"));
+    d.open_detail(Some(shift), modkeys::Line::Aux);
+    let ticked: Vec<String> = d
+        .detail_lines()
+        .into_iter()
+        .zip(d.detail.as_ref().map_or(Vec::new(), |x| x.ticked.clone()))
+        .filter(|(_, t)| *t)
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(ticked, ["Add to selection"]);
+    d.detail_answer(false);
     // a combination it has none for shows the general one, dimmed
     assert_eq!(d.shown(modkeys::SPACE), (vec![Process::Tool(TempTool::Hand)], false));
     assert_eq!(d.kind_text(modkeys::SPACE), "General");

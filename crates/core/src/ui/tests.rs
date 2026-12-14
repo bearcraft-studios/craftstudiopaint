@@ -7,6 +7,7 @@ use crate::touch::PointerKind;
 
 mod tools2;
 mod tools3;
+mod tools4;
 
 struct Rig {
     e: Editor,

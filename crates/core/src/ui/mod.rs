@@ -3677,6 +3677,27 @@ impl Ui {
                     m.asking = false;
                 }
             }
+            Action::ModifierKeysDetail(row) => {
+                if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
+                    if row == modifier_keys::SELECT_TOOL {
+                        m.open_detail(None, crate::modkeys::Line::Tool);
+                    } else if let Some(keys) = crate::modkeys::ROWS.get(usize::from(row)).copied() {
+                        let line = m.line(keys);
+                        m.open_detail(Some(row), line);
+                    }
+                    self.scroll.insert(ScrollId::ModifierKeysTools, 0.0);
+                }
+            }
+            Action::ModifierKeysDetailItem(i) => {
+                if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
+                    m.detail_tick(usize::from(i));
+                }
+            }
+            Action::ModifierKeysDetailAnswer(ok) => {
+                if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
+                    m.detail_answer(ok);
+                }
+            }
             Action::ToolMaterial(i) => {
                 if let Some(Dialog::AddTool(a)) = self.dialog.as_mut()
                     && usize::from(i) < a.names.len()
@@ -4115,9 +4136,12 @@ impl Ui {
             Dialog::GroupName(name) => {
                 e.tools_mut().rename_group(&name);
             }
-            Dialog::ModifierKeys(m) => {
-                // the question still up: OK waits for its answer
-                if m.asking {
+            Dialog::ModifierKeys(mut m) => {
+                // the question still up: OK waits for its answer; a detail dialog up: OK is its
+                if m.asking || m.detail.is_some() {
+                    if m.detail.is_some() {
+                        m.detail_answer(true);
+                    }
                     self.dialog = Some(Dialog::ModifierKeys(m));
                     return;
                 }
@@ -4264,6 +4288,11 @@ impl Ui {
             }
             // the colour settings dialog gives the dialog it came from back
             Some(Dialog::ColourPick(c)) => self.dialog = c.back.map(|b| *b),
+            // a detail dialog over Modifier Key Settings closes alone
+            Some(Dialog::ModifierKeys(mut m)) if m.detail.is_some() => {
+                m.detail_answer(false);
+                self.dialog = Some(Dialog::ModifierKeys(m));
+            }
             // the presses' selections taken back
             Some(Dialog::ColourGamut(g)) => {
                 for _ in 0..g.steps {
