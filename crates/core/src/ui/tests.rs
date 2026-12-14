@@ -4385,12 +4385,15 @@ fn outline_selection_draws_with_the_dialog_values_and_keeps_them() {
     r.e.add_layer();
     r.e.select_all();
     r.ui.act(&mut r.e, &mut r.t, Action::OutlineSelection);
+    // at first: 10 px, on the border, round corners, no anti-aliasing, the canvas's edge drawn
+    let first =
+        crate::editor::Outline { width: 10.0, place: BorderPlace::Centre, round: true, smooth: false, at_edge: true };
+    assert_eq!(r.ui.dialog, Some(Dialog::Outline(first)));
     if let Some(d) = r.ui.dialog.as_mut() {
         d.set_field(FieldId::DialogAmount, "4");
     }
     r.click(Hit::Toggle(ToggleId::DialogPlace(2)));
-    r.click(Hit::Toggle(ToggleId::DialogEdge));
-    r.click(Hit::Toggle(ToggleId::DialogRound(true)));
+    r.click(Hit::Toggle(ToggleId::DialogSmooth));
     r.click(Hit::Act(Action::DialogOk));
     assert!(r.ui.dialog.is_none());
     // all selected, inside, the canvas's edge drawn: a 4 px frame round the canvas
@@ -4402,6 +4405,7 @@ fn outline_selection_draws_with_the_dialog_values_and_keeps_them() {
     r.ui.act(&mut r.e, &mut r.t, Action::OutlineSelection);
     let want =
         crate::editor::Outline { width: 4.0, place: BorderPlace::Inside, round: true, smooth: true, at_edge: true };
+
     assert_eq!(r.ui.dialog, Some(Dialog::Outline(want)));
     r.click(Hit::Toggle(ToggleId::DialogSmooth));
     r.click(Hit::Act(Action::DialogCancel));
@@ -11791,7 +11795,7 @@ fn command_bar_settings_adds_cut_copy_paste_and_the_other_commands_our_pictures_
     // the menu, touch and companion buttons stand in both first groups (the desktop's and the tablet's)
     assert_eq!(all - keys.len(), 3, "a key twice beyond those: {keys:?}");
     let addable = build::addable();
-    assert_eq!(addable.len(), 201);
+    assert_eq!(addable.len(), 205);
     for (key, icon) in &addable {
         let [x0, y0, x1, y1] = ink_box(*icon);
         assert!(x1 - x0 > 8.0 && y1 - y0 > 8.0, "{key}: {icon:?} ink {x0} {y0} {x1} {y1}");

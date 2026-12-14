@@ -458,6 +458,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
         "lock_alpha": l.lock_alpha,
         "reference": l.reference,
         "draft": l.draft,
+        "selectionLayer": l.selection,
         "palette": l.palette,
         "palette_in_folder": l.palette_in_folder,
         "palette_on_canvas": l.palette_on_canvas,
@@ -860,6 +861,7 @@ fn layer_from(
     l.lock_alpha = b(v, "lock_alpha", false);
     l.reference = b(v, "reference", false);
     l.draft = b(v, "draft", false);
+    l.selection = b(v, "selectionLayer", false);
     l.palette = v.get("palette").and_then(Value::as_u64).and_then(|c| u32::try_from(c & 0xFF_FFFF).ok());
     l.palette_in_folder = b(v, "palette_in_folder", false);
     l.palette_on_canvas = b(v, "palette_on_canvas", false);

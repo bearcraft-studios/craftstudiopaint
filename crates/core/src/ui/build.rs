@@ -2430,6 +2430,10 @@ const ADDABLE: &[CommandButton] = &[
     button("selectionIntersectLayer", Icon::SelectionIntersectLayer, Action::Layer(LayerAction::SelectionIntersect)),
     button("mergeSelected", Icon::MergeSelected, Action::Layer(LayerAction::MergeSelected)),
     button("modifierKeys", Icon::ModifierKeys, Action::ModifierKeys(false)),
+    button("selectVectorsOverlapping", Icon::SelectVectorsOverlapping, Action::SelectVectors(false)),
+    button("selectVectorsWithin", Icon::SelectVectorsWithin, Action::SelectVectors(true)),
+    button("toSelectionLayer", Icon::ToSelectionLayer, Action::ToSelectionLayer),
+    button("selectionLayerToSelection", Icon::SelectionLayerToSelection, Action::SelectionFromLayer),
 ];
 
 /// Every button the bar can hold: its own, then the ones Add puts on it.

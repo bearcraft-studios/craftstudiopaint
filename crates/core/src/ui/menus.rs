@@ -728,12 +728,12 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                 sep(),
                 item("Select Color Gamut...", "", Action::ColourGamut, true),
                 sep(),
-                off("Select Overlapping Vectors", ""),
-                off("Select Vectors Within Area", ""),
+                item("Select Overlapping Vectors", "", Action::SelectVectors(false), e.can_select_vectors()),
+                item("Select Vectors Within Area", "", Action::SelectVectors(true), e.can_select_vectors()),
                 sep(),
                 checked("Quick Mask", "", Action::QuickMask, true, e.quick_mask_on()),
-                off("Convert to Selection Layer", ""),
-                off("Convert Selection Layer to Selection(F)", ""),
+                item("Convert to Selection Layer", "", Action::ToSelectionLayer, selected),
+                item("Convert Selection Layer to Selection(F)", "", Action::SelectionFromLayer, e.on_selection_layer()),
             ]
         }
         6 => vec![

@@ -202,6 +202,12 @@ pub enum Action {
     ToneFromSelection,
     /// Quick Mask on or off.
     QuickMask,
+    /// Select › Convert to Selection Layer.
+    ToSelectionLayer,
+    /// Select › Convert Selection Layer to Selection.
+    SelectionFromLayer,
+    /// Select › Select Overlapping Vectors (`false`) or Select Vectors Within Area (`true`).
+    SelectVectors(bool),
     /// The canvas cut to the selection's bounds.
     CropToSelection,
     /// The canvas window's bottom bar's tools folded away or back (the mouse sizes).

@@ -37,13 +37,18 @@ pub struct Outline {
     pub at_edge: bool,
 }
 
-/// GUESS (not measured): 1 px like Expand selected area, outside, square, anti-aliased, the
-/// canvas's edge not drawn.
+/// What the dialog first shows: a line 10 px wide, the second border type (on the border), round
+/// corners, no anti-aliasing, the canvas's edge drawn.
 impl Default for Outline {
     fn default() -> Outline {
-        Outline { width: 1.0, place: BorderPlace::Outside, round: false, smooth: true, at_edge: false }
+        Outline { width: 10.0, place: BorderPlace::Centre, round: true, smooth: false, at_edge: true }
     }
 }
+
+/// What a selection layer's selected area shows as (ours: green, the colour its name is known by)
+/// and its opacity (the preferences' selection layer opacity, measured 50).
+pub const SELECTION_LAYER_COLOUR: Rgba = Rgba::new(0.0, 1.0, 0.0, 1.0);
+pub const SELECTION_LAYER_OPACITY: f32 = 0.5;
 
 /// A selection with its border and bounds worked out once.
 #[derive(Clone, Debug, PartialEq)]
@@ -455,6 +460,102 @@ impl Editor {
             }
         }
         self.record(before);
+        true
+    }
+
+    /// Whether the chosen layer is a selection layer.
+    pub fn on_selection_layer(&self) -> bool {
+        self.document.layer(self.layer).is_some_and(|l| l.selection)
+    }
+
+    /// Select › Convert to Selection Layer: the selection kept as a layer of its own above the
+    /// chosen one, named "Selection n" (the first number free), its selected area shown in
+    /// [`SELECTION_LAYER_COLOUR`] at [`SELECTION_LAYER_OPACITY`], chosen; the selection stays.
+    /// One step.
+    pub fn to_selection_layer(&mut self) -> bool {
+        self.end_stroke();
+        let Some(sel) = self.selection.clone() else { return false };
+        self.name_step("Convert to Selection Layer");
+        let (w, h) = self.canvas_size();
+        let mut names = Vec::new();
+        let mut walk = self.document.layers.iter().collect::<Vec<_>>();
+        while let Some(l) = walk.pop() {
+            names.push(l.name.clone());
+            walk.extend(l.children.iter());
+        }
+        let n = (1..).find(|n| !names.contains(&format!("Selection {n}"))).unwrap_or(1);
+        self.add_with(
+            |e| {
+                let id = e.document.add_above(Some(e.layer), LayerKind::Raster);
+                if let Some(l) = e.document.layer_mut(id) {
+                    l.name = format!("Selection {n}");
+                    l.selection = true;
+                    l.opacity = SELECTION_LAYER_OPACITY;
+                    l.colour.on = true;
+                    l.colour.main = SELECTION_LAYER_COLOUR;
+                    for y in 0..h {
+                        for x in 0..w {
+                            let a = sel.selection.at(x as i32, y as i32);
+                            if a > 0 {
+                                l.pixels.set_pixel(x, y, [0, 0, 0, a]);
+                            }
+                        }
+                    }
+                    l.pixels.drop_clear_tiles();
+                }
+                id
+            },
+            false,
+        );
+        true
+    }
+
+    /// Select › Convert Selection Layer to Selection: the chosen selection layer's pixels' opacity
+    /// becomes the selection (nothing drawn on it: nothing selected); the layer stays. One step.
+    pub fn selection_layer_to_selection(&mut self) -> bool {
+        let (w, h) = self.canvas_size();
+        let Some(l) = self.document.layer(self.layer).filter(|l| l.selection) else { return false };
+        let cover: Vec<u8> =
+            (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| l.pixels.pixel(x, y)[3]).collect();
+        self.name_step("Convert Selection Layer to Selection");
+        self.change_selection(Selection::from_cover(w, h, cover))
+    }
+
+    /// Whether Select Overlapping Vectors and Select Vectors Within Area can be used: something is
+    /// selected and the chosen layer is a vector layer.
+    pub fn can_select_vectors(&self) -> bool {
+        self.selection.is_some() && self.document.layer(self.layer).is_some_and(|l| l.kind == LayerKind::Vector)
+    }
+
+    /// Select › Select Overlapping Vectors (a line with any point of its path on a selected
+    /// pixel) or Select Vectors Within Area (`whole`: every point of it on one): the chosen vector
+    /// layer's lines picked as the object tool picks them, and the selection let go (one step).
+    /// True when a line was picked.
+    pub fn select_vectors(&mut self, whole: bool) -> bool {
+        if !self.can_select_vectors() {
+            return false;
+        }
+        let Some(sel) = self.selection.clone() else { return false };
+        let layer = self.layer;
+        let Some(l) = self.document.layer(layer) else { return false };
+        let on = |x: f32, y: f32| sel.selection.at(x.floor() as i32, y.floor() as i32) > 0;
+        let lines: Vec<usize> = l
+            .strokes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                !s.path.is_empty()
+                    && if whole { s.path.iter().all(|p| on(p.x, p.y)) } else { s.path.iter().any(|p| on(p.x, p.y)) }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if lines.is_empty() {
+            return false;
+        }
+        self.name_step(if whole { "Select Vectors Within Area" } else { "Select Overlapping Vectors" });
+        self.change_selection(None);
+        self.picked = Some(super::layering::Picked { layer, lines, point: None });
+        self.mark_changed();
         true
     }
 
@@ -2082,6 +2183,71 @@ mod tests {
 
     fn selected(e: &Editor) -> usize {
         e.selection().map_or(0, |s| s.selection.cover().iter().filter(|v| **v >= 128).count())
+    }
+
+    #[test]
+    fn a_selection_kept_as_a_layer_comes_back_as_the_selection() {
+        let mut e = editor();
+        let below = e.layer();
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (20.0, 20.0), (60.0, 50.0));
+        let area = selected(&e);
+        assert!(area > 1000);
+        let steps = e.history_done();
+        // kept as "Selection 1" above, chosen, its area green at 50 %; the selection stays
+        assert!(e.to_selection_layer());
+        let id = e.layer();
+        let l = e.document().layer(id).unwrap();
+        assert!(l.selection && l.name == "Selection 1" && id != below);
+        assert!(l.colour.on && l.colour.main == SELECTION_LAYER_COLOUR && l.opacity == 0.5);
+        assert!(l.pixels.pixel(30, 30)[3] == 255 && l.pixels.pixel(100, 80)[3] == 0);
+        assert_eq!((selected(&e), e.history_done()), (area, steps + 1));
+        assert!(e.on_selection_layer());
+        // a second one numbered on
+        e.to_selection_layer();
+        assert_eq!(e.document().layer(e.layer()).unwrap().name, "Selection 2");
+        // let go, then back from the first layer, which stays
+        e.deselect();
+        e.select_layer(id);
+        assert!(e.selection_layer_to_selection());
+        assert_eq!(selected(&e), area);
+        assert!(e.document().layer(id).is_some());
+        // a plain layer has no selection to give
+        e.select_layer(below);
+        assert!(!e.on_selection_layer() && !e.selection_layer_to_selection());
+    }
+
+    #[test]
+    fn vector_lines_are_picked_by_the_selection_they_overlap_or_lie_in() {
+        let mut e = editor();
+        e.add_vector_layer();
+        e.select_tool_named("Pen");
+        let at = |e: &Editor, p: (f32, f32)| e.to_screen().apply(Vec2::new(p.0, p.1));
+        // three lines across: at y 20 from x 10 to 40, at y 50 from 10 to 190, at y 80 from 150 to 190
+        for (y, x0, x1) in [(20.0, 10.0, 40.0), (50.0, 10.0, 190.0), (80.0, 150.0, 190.0)] {
+            let (a, b) = (at(&e, (x0, y)), at(&e, (x1, y)));
+            e.stroke_begin_as(a, PenState::new(1.0, 0.0), false);
+            for k in 1..=20 {
+                e.stroke_to(a.lerp(b, k as f32 / 20.0), PenState::new(1.0, f64::from(k) * 0.01));
+            }
+            e.stroke_end();
+        }
+        assert_eq!(e.document().layer(e.layer()).unwrap().strokes.len(), 3);
+        // nothing selected: not offered
+        assert!(!e.can_select_vectors());
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (0.0, 0.0), (100.0, 60.0));
+        assert!(e.can_select_vectors());
+        let steps = e.history_done();
+        // wholly inside: only the short line; the selection let go, one step
+        assert!(e.select_vectors(true));
+        assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![0]));
+        assert!(e.selection().is_none() && e.history_done() == steps + 1);
+        // overlapping: the long line too, not the third
+        e.undo();
+        assert!(e.selection().is_some());
+        assert!(e.select_vectors(false));
+        assert_eq!(e.picked().map(|p| p.lines.clone()), Some(vec![0, 1]));
     }
 
     #[test]

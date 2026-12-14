@@ -2392,6 +2392,27 @@ def outline_selection():
     return dashed_rect(3.5, 3.5, 18.5, 18.5) + line([(10.5, 18.5), (3.5, 18.5), (3.5, 3.5), (18.5, 3.5)]) + pen_at((11.0, 18.5))
 
 
+def vectors_selected(within):
+    """Vector lines picked by a dashed selection: one lying in it, or one running out of it."""
+    def drawn():
+        if within:
+            path = [(7.0, 16.5), (11.0, 8.5), (16.5, 13.0)]
+            return dashed_rect(3.5, 3.5, 20.5, 20.5) + line(path) + [dot(p, 1.7) for p in path]
+        path = [(6.5, 11.0), (12.5, 8.0), (20.5, 20.5)]
+        return dashed_rect(3.5, 3.5, 15.0, 15.0) + line(path) + [dot(p, 1.7) for p in path]
+    return drawn
+
+
+def selection_layer(to_layer):
+    """A selection kept as a layer (a dashed edge, an arrow down to a layer) or the other way."""
+    def drawn():
+        arrow = [cap((12.0, 9.5), (12.0, 12.0)), arrowhead((12.0, 14.6), (0, 1), 2.2)]
+        if to_layer:
+            return dashed_rect(5.0, 3.0, 19.0, 8.0, 2) + arrow + [poly(layer_sheet((12.0, 18.6), 6.5, 2.6))]
+        return [poly(layer_sheet((12.0, 5.4), 6.5, 2.6))] + arrow + dashed_rect(5.0, 16.0, 19.0, 21.0, 2)
+    return drawn
+
+
 def canvas_turned(a0, a1):
     """A page turned on the canvas: a page with its corner folded, an arrow round over it."""
     def drawn():
@@ -2659,6 +2680,11 @@ ICONS = [
     ('ModifierKeys', thin(modifier_keys)),
     # Edit > Transform > Puppet warp
     ('PuppetWarp', thin(puppet_warp)),
+    # Select > Select Overlapping Vectors, Select Vectors Within Area, the selection layers
+    ('SelectVectorsOverlapping', thin(vectors_selected(False))),
+    ('SelectVectorsWithin', thin(vectors_selected(True))),
+    ('ToSelectionLayer', thin(selection_layer(True))),
+    ('SelectionLayerToSelection', thin(selection_layer(False))),
 ]
 
 

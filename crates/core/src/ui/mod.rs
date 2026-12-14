@@ -3355,6 +3355,15 @@ impl Ui {
             Action::QuickMask => {
                 e.toggle_quick_mask();
             }
+            Action::ToSelectionLayer => {
+                e.to_selection_layer();
+            }
+            Action::SelectionFromLayer => {
+                e.selection_layer_to_selection();
+            }
+            Action::SelectVectors(whole) => {
+                e.select_vectors(whole);
+            }
             Action::FoldBar => self.bar_folded = !self.bar_folded,
             // the canvas keeps its zoom, its middle staying in the canvas window's (measured: the canvas
             // at 100 %, centred in the wider window; 23.5 px higher without the command bar)

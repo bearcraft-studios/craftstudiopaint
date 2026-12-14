@@ -179,6 +179,9 @@ pub struct Layer {
     pub reference: bool,
     /// Left out of exports and of what the tools look at.
     pub draft: bool,
+    /// A selection layer: a selection kept as a layer (its pixels' opacity), shown in its layer
+    /// colour.
+    pub selection: bool,
     /// A folder shows its layers in the layer palette.
     pub open: bool,
     /// A raster layer's picture; a vector or text layer's drawn from its strokes or text (a
@@ -258,6 +261,7 @@ impl Layer {
             lock_alpha: false,
             reference: false,
             draft: false,
+            selection: false,
             open: true,
             pixels: Raster::new(width, height),
             mask: None,
