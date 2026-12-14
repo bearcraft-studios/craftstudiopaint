@@ -1497,6 +1497,13 @@ pub struct ExportOptions {
     pub png_level: crate::prefs::PngLevel,
     /// A picture laid over what goes out (the Watermark group).
     pub watermark: crate::watermark::Watermark,
+    /// The noise pattern laid over it (the Watermark group's Noise pattern).
+    pub noise: crate::watermark::Noise,
+    /// Advanced color settings: the layers' tone effect kept in the export (ours: on at first).
+    pub layer_tone: bool,
+    /// Advanced color settings' Frequency: the layers' tones scaled with the export (Depend on
+    /// export scale), else kept at their lines per inch (Follow layer settings, first in its list).
+    pub tone_by_scale: bool,
 }
 
 impl Default for ExportOptions {
@@ -1517,6 +1524,9 @@ impl Default for ExportOptions {
             pdf: crate::pdf::PdfInfo::default(),
             png_level: crate::prefs::PngLevel::Mid,
             watermark: crate::watermark::Watermark::default(),
+            noise: crate::watermark::Noise::default(),
+            layer_tone: true,
+            tone_by_scale: false,
         }
     }
 }
@@ -1540,24 +1550,36 @@ impl ExportOptions {
 /// when asked, at its output size (and resolution).
 pub fn export_document(doc: &Document, o: &ExportOptions) -> Document {
     let mut d = doc.clone();
-    fn hide(list: &mut [Layer], o: &ExportOptions) {
-        for l in list {
-            if (l.draft && !o.draft) || (l.text.is_some() && !o.text) {
-                l.visible = false;
-            }
-            // a draft layer shown on purpose isn't left out again
-            if l.draft && o.draft {
-                l.draft = false;
-            }
-            hide(&mut l.children, o);
-        }
-    }
-    hide(&mut d.layers, o);
     let (w, h) = o.out_size(d.width, d.height, d.dpi);
     let dpi = match o.size {
         OutputSize::Dpi(v) => v.clamp(1, 10_000),
         _ => d.dpi,
     };
+    // the layers' tones as the advanced colour settings say: left out, or scaled with the picture
+    // (a cell as many pixels as the canvas's took, times the scale; ours)
+    let tone_k = (dpi as f32 / d.dpi.max(1) as f32) / (w as f32 / d.width.max(1) as f32);
+    fn hide(list: &mut [Layer], o: &ExportOptions, tone_k: f32) {
+        for l in list {
+            if (l.draft && !o.draft) || (l.text.is_some() && !o.text) {
+                l.visible = false;
+            }
+            if !o.layer_tone {
+                l.tone = None;
+            } else if o.tone_by_scale
+                && tone_k.is_finite()
+                && tone_k > 0.0
+                && let Some(t) = l.tone.as_mut()
+            {
+                t.frequency *= tone_k;
+            }
+            // a draft layer shown on purpose isn't left out again
+            if l.draft && o.draft {
+                l.draft = false;
+            }
+            hide(&mut l.children, o, tone_k);
+        }
+    }
+    hide(&mut d.layers, o, tone_k);
     if (w, h) != (d.width, d.height) || dpi != d.dpi {
         let interp = if o.comic { craftstudiopaint_engine::transform::Interp::Bilinear } else { Default::default() };
         d = craftstudiopaint_engine::canvas::resampled(&d, w, h, dpi, interp);
@@ -1570,8 +1592,10 @@ pub fn export_document(doc: &Document, o: &ExportOptions) -> Document {
 pub fn export_picture(doc: &Document, o: &ExportOptions) -> Raster {
     let d = export_document(doc, o);
     let mut r = flattened(&d);
-    // the watermark over the picture at its output size, before its colours are expressed (ours)
+    // the watermark over the picture at its output size, then the noise pattern, before its
+    // colours are expressed (ours)
     o.watermark.lay(&mut r);
+    o.noise.apply(&mut r);
     let (w, h) = (r.width(), r.height());
     let grey = craftstudiopaint_engine::fills::luma;
     // toning screens the greys with a new tone's screen (60 lines an inch, circles at 45

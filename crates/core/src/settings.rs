@@ -133,6 +133,74 @@ pub(crate) fn apply_sub_view(ui: &mut Ui, v: &Value, dir: &Path) {
     ui.sub_view.restore(pictures, current, fit, eyedropper);
 }
 
+/// The folder the watermarks' picture files are kept in.
+const WATERMARK_FOLDER: &str = "watermark";
+
+/// The export's watermark, noise pattern and the advanced colour settings' tone rows as kept.
+pub(crate) fn export_json(o: &crate::files::ExportOptions) -> Value {
+    json!({
+        "watermark": o.watermark.json(),
+        "aidisturbance": { "useaidisturbance": o.noise.on, "intensity": o.noise.strength },
+        "uselayereffecttone": o.layer_tone,
+        "linetonebyscale": o.tone_by_scale,
+    })
+}
+
+/// `o` with the watermark, noise pattern and tone rows kept in `v` (`picture`: a kept picture by
+/// its key and name).
+pub(crate) fn export_of(
+    v: &Value,
+    o: &mut crate::files::ExportOptions,
+    picture: &dyn Fn(&str, &str) -> Option<crate::watermark::WatermarkPicture>,
+) {
+    if let Some(w) = v.get("watermark").filter(|w| w.is_object()) {
+        o.watermark = crate::watermark::Watermark::from_json(w, picture);
+    }
+    if let Some(n) = v.get("aidisturbance") {
+        o.noise.on = n.get("useaidisturbance").and_then(Value::as_bool).unwrap_or(false);
+        o.noise.strength = n.get("intensity").and_then(Value::as_u64).map_or(0, |s| s.min(100) as u8);
+    }
+    o.layer_tone = v.get("uselayereffecttone").and_then(Value::as_bool).unwrap_or(o.layer_tone);
+    o.tone_by_scale = v.get("linetonebyscale").and_then(Value::as_bool).unwrap_or(o.tone_by_scale);
+}
+
+/// Keeps the watermarks' pictures (the export's and the presets') in folder `dir`, each once by
+/// its key.
+pub(crate) fn keep_watermark_files(dir: &Path, ui: &Ui) -> std::io::Result<()> {
+    let pictures: Vec<&crate::watermark::WatermarkPicture> = std::iter::once(&ui.export_options)
+        .chain(ui.export_presets.iter().map(|p| &p.options))
+        .filter_map(|o| o.watermark.picture.as_ref())
+        .collect();
+    if pictures.is_empty() {
+        return Ok(());
+    }
+    let folder = dir.join(WATERMARK_FOLDER);
+    std::fs::create_dir_all(&folder)?;
+    for p in pictures {
+        let path = folder.join(format!("{}.picture", p.key));
+        if !path.exists() && !p.bytes.is_empty() {
+            write_whole(&path, &p.bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// The export's watermark (with its picture read again from its kept file; gone, none) and the
+/// presets' watermarks put back.
+pub(crate) fn apply_watermark(ui: &mut Ui, v: &Value, dir: &Path) {
+    let folder = dir.join(WATERMARK_FOLDER);
+    let load = |key: &str, name: &str| {
+        let bytes = std::fs::read(folder.join(format!("{key}.picture"))).ok()?;
+        crate::watermark::WatermarkPicture::read(name, bytes).ok()
+    };
+    if let Some(x) = v.get("export") {
+        export_of(x, &mut ui.export_options, &load);
+    }
+    if let Some(a) = v.get("exportPresets").and_then(Value::as_array) {
+        ui.export_presets = a.iter().filter_map(|p| crate::ui::export_presets::preset_of_with(p, &load)).collect();
+    }
+}
+
 /// Keeps `v` in folder `dir` (made if missing), written whole.
 pub fn save(dir: &Path, v: &Value) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -847,6 +915,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         let list: Vec<Value> = ui.export_presets.iter().map(crate::ui::export_presets::preset_json).collect();
         m.insert("exportPresets".into(), Value::Array(list));
     }
+    m.insert("export".into(), export_json(&ui.export_options));
     m.insert("workspace".into(), workspace_json(&ui.work));
     if !ui.tool_materials.is_empty() {
         let list: Vec<Value> = ui.tool_materials.iter().map(|t| json!({ "name": t.name, "key": t.key })).collect();
@@ -1478,6 +1547,58 @@ mod tests {
         let back = Session::new();
         back.set_settings_folder(dir.to_string_lossy().into_owned());
         back.with_ui(|ui, _, _| assert_eq!(ui.export_presets, vec![preset.clone()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_export_watermark_its_picture_and_noise_are_kept_between_launches_and_in_presets() {
+        use crate::ui::export_presets::{ExportPreset, G_WATERMARK};
+        let dir = temp("export-watermark");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        let mut d = craftstudiopaint_engine::document::Document::new(2, 2, 72);
+        let id = d.add_layer();
+        if let Some(l) = d.layer_mut(id) {
+            l.pixels.set_pixel(0, 0, [255, 0, 0, 255]);
+        }
+        let picture =
+            crate::watermark::WatermarkPicture::read("mark.png", crate::files::png_bytes(&d).unwrap()).unwrap();
+        let o = crate::files::ExportOptions {
+            watermark: crate::watermark::Watermark {
+                on: true,
+                picture: Some(picture),
+                opacity: 40,
+                rotation: 12.5,
+                scale: (80.0, 90.0),
+                position: (0.25, 0.5),
+                tiling: true,
+                ..Default::default()
+            },
+            noise: crate::watermark::Noise { on: true, strength: 30 },
+            tone_by_scale: true,
+            ..crate::files::ExportOptions::default()
+        };
+        let mut groups = [false; 6];
+        groups[G_WATERMARK] = true;
+        let preset = ExportPreset { name: "Marked".into(), kind: crate::ui::FileKind::Png, groups, options: o.clone() };
+        s.with_ui(|ui, _, _| {
+            ui.export_options = o.clone();
+            ui.export_presets = vec![preset.clone()];
+        });
+        s.keep_settings();
+        let back = Session::new();
+        back.set_settings_folder(dir.to_string_lossy().into_owned());
+        back.with_ui(|ui, _, _| {
+            assert_eq!(ui.export_options.watermark, o.watermark);
+            assert_eq!((ui.export_options.noise, ui.export_options.tone_by_scale), (o.noise, true));
+            assert_eq!(ui.export_presets.len(), 1);
+            let p = &ui.export_presets[0];
+            assert_eq!((&p.options.watermark, p.options.noise), (&o.watermark, o.noise));
+            // a preset holding the watermark puts it in
+            let applied = p.apply(&crate::files::ExportOptions::default(), (2, 2));
+            assert_eq!(applied.watermark, o.watermark);
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

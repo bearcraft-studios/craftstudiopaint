@@ -436,6 +436,10 @@ pub enum SliderId {
     PreviewScroll(bool),
     /// The export preview's zoom slider.
     PreviewZoom,
+    /// The export preview's quality popup slider.
+    PreviewQuality,
+    /// The watermark page's preview: the watermark's frame and handles (`export_watermark::MOVE`..).
+    Watermark(u8),
     /// The canvas window's scroll bars.
     HScroll,
     VScroll,

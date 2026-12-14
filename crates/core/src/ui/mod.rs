@@ -13,6 +13,7 @@ pub mod canvas_menu;
 pub mod dialog;
 pub mod draw;
 pub mod edge;
+pub(crate) mod export_colour;
 pub(crate) mod export_presets;
 pub(crate) mod export_watermark;
 pub mod hits;
@@ -105,8 +106,9 @@ impl FileKind {
 pub enum UiRequest {
     /// Pick a file to open and hand its bytes to `Session::open_file`.
     Open,
-    /// Pick a picture (PNG or JPEG) and hand its bytes to `Session::add_picture` (a Color Match
-    /// source, or the Sub View's).
+    /// Pick a picture (PNG or JPEG; BMP, Targa, TIFF and WebP too for the export watermark) and
+    /// hand its bytes to `Session::add_picture` (a Color Match source, the Sub View's or the
+    /// watermark's).
     OpenPicture,
     /// Write `Session::file_bytes(kind)` to a file: `location` when there is one (the file this
     /// document was last saved to, a Save not asking where), else one the user picks (named
@@ -2948,6 +2950,11 @@ impl Ui {
                 e.type_into_editing_text(None);
                 self.sync_canvas_field(e);
             }
+            Action::PreviewZoom(batch::QUALITY_POPUP) => {
+                if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
+                    p.quality_popup = !p.quality_popup && p.quality().is_some();
+                }
+            }
             Action::PreviewZoom(k) => {
                 let doc = e.document();
                 let lift = self.dialog_lift();
@@ -3968,10 +3975,26 @@ impl Ui {
             return;
         }
         if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
+            && x.colour_before.is_some()
+        {
+            export_colour::press(x, export_colour::OK);
+            return;
+        }
+        if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
             && x.watermark_before.is_some()
         {
             export_watermark::press(x, export_watermark::OK);
             return;
+        }
+        // the watermark on with no picture chosen: asked first whether to export without one
+        // (Yes goes on)
+        if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() {
+            if x.no_picture_ask {
+                x.no_picture_ask = false;
+            } else if x.options.watermark.on && x.options.watermark.picture.is_none() {
+                x.no_picture_ask = true;
+                return;
+            }
         }
         let Some(d) = self.dialog.take() else { return };
         match d {
@@ -4352,9 +4375,10 @@ impl Ui {
     }
 
     /// The watermark's picture read from `bytes` (a file named `name`) into the export settings
-    /// open; one that can't be read is told about over them.
+    /// open, placed as a new picture first lies (in the middle, shrunk to cover the output when
+    /// larger both ways); one that can't be read is told about over them.
     pub fn watermark_picture(&mut self, name: &str, bytes: &[u8]) -> bool {
-        let (width, height, rgba) = match crate::imports::picture_rgba(name, bytes) {
+        let picture = match crate::watermark::WatermarkPicture::read(name, bytes.to_vec()) {
             Ok(p) => p,
             Err(err) => {
                 self.tell_over(err);
@@ -4362,12 +4386,9 @@ impl Ui {
             }
         };
         let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() else { return false };
-        x.options.watermark.picture = Some(crate::watermark::WatermarkPicture {
-            name: name.to_owned(),
-            width,
-            height,
-            rgba: std::sync::Arc::new(rgba),
-        });
+        let out = x.out_size();
+        x.options.watermark.picture = Some(picture);
+        x.options.watermark.place(out);
         self.bump();
         true
     }
@@ -4414,9 +4435,22 @@ impl Ui {
             return;
         }
         if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
+            && x.colour_before.is_some()
+        {
+            export_colour::press(x, export_colour::CANCEL);
+            return;
+        }
+        if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
             && x.watermark_before.is_some()
         {
             export_watermark::press(x, export_watermark::CANCEL);
+            return;
+        }
+        // the no-picture question's No: back to the settings
+        if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
+            && x.no_picture_ask
+        {
+            x.no_picture_ask = false;
             return;
         }
         match self.dialog.take() {
@@ -4545,6 +4579,10 @@ impl Ui {
             presets: self.export_presets.clone(),
             preset_page: None,
             watermark_before: None,
+            watermark_grab: None,
+            watermark_image: None,
+            no_picture_ask: false,
+            colour_before: None,
         })));
     }
 
@@ -4607,6 +4645,10 @@ impl Ui {
             presets: self.export_presets.clone(),
             preset_page: None,
             watermark_before: None,
+            watermark_grab: None,
+            watermark_image: None,
+            no_picture_ask: false,
+            colour_before: None,
         })));
         self.bump();
     }
@@ -5131,6 +5173,7 @@ impl Ui {
         let (dx, dy) = (x - p.last.0, y - p.last.1);
         let _ = t;
         match p.hit {
+            Hit::Slider(SliderId::Watermark(k)) => self.watermark_drag(k, p.start, (x, y)),
             Hit::Slider(s) => self.slide(e, s, tx, ty, dx, dy, r),
             Hit::TextHandle(k) => {
                 // the handle follows the pointer on the canvas (screen pixels to canvas pixels)
@@ -5427,6 +5470,13 @@ impl Ui {
                     p.zoom = Some(batch::preview_slider_zoom(tx));
                 }
             }
+            // the watermark page's handles drag by their own way (`watermark_drag`)
+            SliderId::Watermark(_) => {}
+            SliderId::PreviewQuality => {
+                if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
+                    p.set_quality(&batch::quality_at(tx).to_string());
+                }
+            }
             SliderId::PreviewScroll(down) => {
                 let doc = e.document();
                 let lift = self.dialog_lift();
@@ -5536,9 +5586,33 @@ impl Ui {
     }
 
     /// A slider let go.
-    fn drag_done(&mut self, _e: &mut Editor) {
+    /// A handle `k` of the watermark page's preview dragged from `from` (where it went down) to
+    /// `to`, units.
+    fn watermark_drag(&mut self, k: u8, from: (f32, f32), to: (f32, f32)) {
+        let lift = self.dialog_lift();
+        let area = self.area;
+        let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() else { return };
+        if x.watermark_before.is_none() {
+            return;
+        }
+        let r = Dialog::ExportSettings(x.clone()).rect_in(area, lift);
+        let out = x.out_size();
+        let pic = export_watermark::picture_rect(export_watermark::preview_rect(export_watermark::page_rect(r)), out);
+        let start = x.watermark_grab.get_or_insert_with(|| x.options.watermark.clone()).clone();
+        export_watermark::drag(&mut x.options.watermark, &start, k, from, to, pic, out);
+    }
+
+    fn drag_done(&mut self, e: &mut Editor) {
         self.bar_grab = None;
+        // the quality's popup slider closes when let go, the file then sized again
+        if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut()
+            && p.quality_popup
+        {
+            p.quality_popup = false;
+            self.preview_file_size(e);
+        }
         match self.dialog.as_mut() {
+            Some(Dialog::ExportSettings(x)) => x.watermark_grab = None,
             Some(Dialog::Adjust(a)) => a.grab = None,
             Some(Dialog::LinesTones(d)) => d.let_go(),
             _ => {}
@@ -5634,6 +5708,9 @@ impl Ui {
 
     fn toggle(&mut self, e: &mut Editor, id: ToggleId) {
         match id {
+            // the no-picture question's Yes exports without the watermark, its No goes back
+            ToggleId::Export(export_watermark::ASK_YES) => self.dialog_ok(e),
+            ToggleId::Export(export_watermark::ASK_NO) => self.close_dialog(e),
             ToggleId::ShowCategory => self.show_category = !self.show_category,
             ToggleId::Target(t) => {
                 let on = crate::detail::target_state(e.settings(), t).0;

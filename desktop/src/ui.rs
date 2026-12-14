@@ -722,8 +722,10 @@ fn requests(session: &Session, state: &mut UiState) {
                 }
             }
             UiRequest::OpenPicture => {
-                // a Color Match source
-                let picked = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file();
+                // a Color Match source, the Sub View's or the export watermark's (that one also reads
+                // BMP, Targa, TIFF and WebP)
+                let kinds = ["png", "jpg", "jpeg", "bmp", "tga", "tif", "tiff", "webp"];
+                let picked = rfd::FileDialog::new().add_filter("Pictures", &kinds).pick_file();
                 let Some(path) = picked else { continue };
                 match std::fs::read(&path) {
                     Ok(bytes) => {

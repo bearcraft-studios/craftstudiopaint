@@ -70,6 +70,8 @@ pub const FONT_NAME: u64 = 1 << 36;
 pub const PREVIEW: u64 = 1 << 40;
 /// The export preview's picture (the export as it will be written).
 pub const EXPORT_PREVIEW: u64 = 13;
+/// The watermark settings page's preview: the output with the watermark laid on it.
+pub const WATERMARK_PREVIEW: u64 = 32;
 /// The Sub View's picture as looked at, and its image list's thumbnails (plus the picture's place).
 pub const SUB_VIEW: u64 = 14;
 pub const SUB_VIEW_THUMB: u64 = 1 << 32;
@@ -98,6 +100,11 @@ pub struct Images {
     made: HashMap<u64, UiImage>,
     /// The settings the export preview's picture is made with.
     export: Option<(super::FileKind, crate::files::ExportOptions)>,
+    /// The settings the watermark page's preview is made with.
+    watermark: Option<crate::files::ExportOptions>,
+    /// The output under the watermark page's preview as last made (what it was made from, its
+    /// size, the picture premultiplied): made again only when they change.
+    watermark_base: Option<(String, u32, u32, Raster)>,
     /// The colour settings dialog its other round buttons' pictures are made from.
     pick: Option<super::dialog::ColourPick>,
     /// The inks the CMYK page shows (its tracks are made from them).
@@ -135,6 +142,14 @@ impl Images {
             self.made.remove(&EXPORT_PREVIEW);
         }
         self.export = options;
+    }
+
+    /// The settings the watermark page's preview is made with (none: the page isn't open).
+    pub fn set_watermark(&mut self, options: Option<crate::files::ExportOptions>) {
+        if options.is_none() {
+            self.watermark_base = None;
+        }
+        self.watermark = options;
     }
 
     /// The inks the CMYK page's tracks are made from.
@@ -176,6 +191,9 @@ impl Images {
         let rgba = if id == EXPORT_PREVIEW {
             let (kind, o) = self.export.as_ref()?;
             export_preview(e, *kind, o, want.width, want.height)
+        } else if id == WATERMARK_PREVIEW {
+            let o = self.watermark.clone()?;
+            watermark_preview(e, &o, &mut self.watermark_base, want.width, want.height)
         } else if (CYAN_TRACK..=BLACK_TRACK).contains(&id) {
             ink_track((id - CYAN_TRACK) as usize, self.inks, want.width.max(1), want.height.max(1))
         } else if id == PICK_AXIS_SQUARE || id == PICK_AXIS_BAR {
@@ -237,6 +255,54 @@ fn export_preview(
             let over = |v: u8| ((u16::from(v) * a + back * k + 127) / 255).min(255) as u8;
             out.extend_from_slice(&[over(r), over(g), over(b), 255]);
         }
+    }
+    out
+}
+
+/// The watermark page's preview: the export's picture without its watermark and noise (kept in
+/// `base` while what it is made from stays), scaled to `width` x `height`, the watermark laid on it
+/// at that size; over a checker where clear (straight RGBA).
+fn watermark_preview(
+    e: &Editor,
+    o: &crate::files::ExportOptions,
+    base: &mut Option<(String, u32, u32, Raster)>,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let (width, height) = (width.max(1), height.max(1));
+    let bare = crate::files::ExportOptions {
+        watermark: Default::default(),
+        noise: Default::default(),
+        preview: false,
+        ..o.clone()
+    };
+    let key = format!("{}:{bare:?}", e.revision());
+    let fresh = base.as_ref().is_none_or(|(k, w, h, _)| *k != key || (*w, *h) != (width, height));
+    if fresh {
+        let picture = crate::files::export_picture(e.document(), &bare);
+        let (pw, ph) = (picture.width().max(1), picture.height().max(1));
+        let mut small = Raster::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let sx = (u64::from(x) * u64::from(pw) / u64::from(width)).min(u64::from(pw - 1)) as u32;
+                let sy = (u64::from(y) * u64::from(ph) / u64::from(height)).min(u64::from(ph - 1)) as u32;
+                small.set_pixel(x, y, picture.pixel(sx, sy));
+            }
+        }
+        *base = Some((key, width, height, small));
+    }
+    let Some((_, _, _, small)) = base.as_ref() else { return Vec::new() };
+    let mut r = small.clone();
+    let doc = e.document();
+    o.watermark.lay_at(&mut r, o.out_size(doc.width, doc.height, doc.dpi));
+    let rgba = crate::files::straight(&r);
+    let mut out = Vec::with_capacity(rgba.len());
+    for (i, [cr, cg, cb, a]) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        let back: u16 = if (x / 8 + y / 8) % 2 == 0 { 255 } else { 204 };
+        let (a, k) = (u16::from(*a), 255 - u16::from(*a));
+        let over = |v: u8| ((u16::from(v) * a + back * k + 127) / 255).min(255) as u8;
+        out.extend_from_slice(&[over(*cr), over(*cg), over(*cb), 255]);
     }
     out
 }

@@ -13,7 +13,7 @@ use super::theme::Theme;
 use crate::files::{ExportOptions, ExpressionColour, OutputSize};
 
 /// The groups a preset can hold, in the order Add to presets lists them: what goes out, the
-/// colours, the size, scaling, the watermark (not built: never held), the format's own block.
+/// colours, the size, scaling, the watermark (with its noise pattern), the format's own block.
 pub const GROUPS: usize = 6;
 pub const G_OUTPUT: usize = 0;
 pub const G_COLOUR: usize = 1;
@@ -68,7 +68,7 @@ pub fn items(kind: FileKind) -> Vec<(usize, &'static str, bool)> {
         (G_COLOUR, "Color", true),
         (G_SIZE, "Output size", true),
         (G_SCALING, "Process when scaling", true),
-        (G_WATERMARK, "Watermark", false),
+        (G_WATERMARK, "Watermark", true),
     ];
     if let Some(name) = format_block(kind) {
         v.push((G_FORMAT, name, true));
@@ -88,6 +88,7 @@ impl ExportPreset {
         }
         if held(G_COLOUR) {
             (out.colour, out.icc, out.transparency) = (p.colour, p.icc, p.transparency);
+            (out.layer_tone, out.tone_by_scale) = (p.layer_tone, p.tone_by_scale);
         }
         if held(G_SIZE) {
             out.size = match p.size {
@@ -102,6 +103,9 @@ impl ExportPreset {
         }
         if held(G_SCALING) {
             out.comic = p.comic;
+        }
+        if held(G_WATERMARK) {
+            (out.watermark, out.noise) = (p.watermark.clone(), p.noise);
         }
         if held(G_FORMAT) {
             match self.kind {
@@ -361,15 +365,26 @@ pub fn preset_json(p: &ExportPreset) -> Value {
         "draft": o.draft, "text": o.text,
         "colour": ExpressionColour::ALL.iter().position(|c| *c == o.colour).unwrap_or(0),
         "icc": o.icc, "transparency": o.transparency,
+        "layerTone": o.layer_tone, "toneByScale": o.tone_by_scale,
         "size": size,
         "comic": o.comic,
         "quality": o.quality, "background": o.background,
         "smallWebp": o.small_webp, "webpQuality": o.webp_quality,
+        "export": p.groups[G_WATERMARK].then(|| crate::settings::export_json(o)),
     })
 }
 
-/// A kept preset read back (none when it's not one).
+/// A kept preset read back (none when it's not one), its watermark without its picture.
 pub fn preset_of(v: &Value) -> Option<ExportPreset> {
+    preset_of_with(v, &|_, _| None)
+}
+
+/// A kept preset read back (none when it's not one), its watermark's picture from `picture` (by
+/// its kept file's key and name).
+pub fn preset_of_with(
+    v: &Value,
+    picture: &dyn Fn(&str, &str) -> Option<crate::watermark::WatermarkPicture>,
+) -> Option<ExportPreset> {
     let name = v.get("name")?.as_str()?.to_owned();
     let ext = v.get("extension")?.as_str()?;
     let kind = super::batch::BATCH_FORMATS.iter().map(|(k, _)| *k).find(|k| k.extension() == ext)?;
@@ -377,7 +392,6 @@ pub fn preset_of(v: &Value) -> Option<ExportPreset> {
     for (g, b) in groups.iter_mut().zip(v.get("groups")?.as_array()?) {
         *g = b.as_bool().unwrap_or(false);
     }
-    groups[G_WATERMARK] = false;
     let d = ExportOptions::default();
     let flag = |k: &str, or: bool| v.get(k).and_then(Value::as_bool).unwrap_or(or);
     let byte = |k: &str, or: u8| v.get(k).and_then(Value::as_u64).map_or(or, |q| q.clamp(1, 100) as u8);
@@ -392,12 +406,14 @@ pub fn preset_of(v: &Value) -> Option<ExportPreset> {
         }
     });
     let colour = v.get("colour").and_then(Value::as_u64).and_then(|i| ExpressionColour::ALL.get(i as usize).copied());
-    let options = ExportOptions {
+    let mut options = ExportOptions {
         draft: flag("draft", d.draft),
         text: flag("text", d.text),
         colour: colour.unwrap_or(d.colour),
         icc: flag("icc", d.icc),
         transparency: flag("transparency", d.transparency),
+        layer_tone: flag("layerTone", d.layer_tone),
+        tone_by_scale: flag("toneByScale", d.tone_by_scale),
         size: size.unwrap_or(d.size),
         comic: flag("comic", d.comic),
         quality: byte("quality", d.quality),
@@ -406,5 +422,8 @@ pub fn preset_of(v: &Value) -> Option<ExportPreset> {
         webp_quality: byte("webpQuality", d.webp_quality),
         ..d
     };
+    if let Some(x) = v.get("export").filter(|_| groups[G_WATERMARK]) {
+        crate::settings::export_of(x, &mut options, picture);
+    }
     Some(ExportPreset { name, kind, groups, options })
 }

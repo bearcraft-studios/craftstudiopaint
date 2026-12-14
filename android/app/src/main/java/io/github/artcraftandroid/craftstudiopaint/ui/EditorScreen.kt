@@ -200,7 +200,9 @@ fun EditorScreen(vm: CanvasViewModel) {
         for (r in vm.session.takeRequests()) {
             when (r) {
                 is UiRequest.Open -> open.launch(arrayOf("*/*"))
-                is UiRequest.OpenPicture -> openPicture.launch(arrayOf("image/png", "image/jpeg"))
+                is UiRequest.OpenPicture -> openPicture.launch(
+                    arrayOf("image/png", "image/jpeg", "image/bmp", "image/x-tga", "image/tiff", "image/webp"),
+                )
                 is UiRequest.OpenLocation -> openFile(context, vm, r.location.toUri())
                 is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
                 is UiRequest.ImportColourSet -> importColourSet.launch(arrayOf("*/*"))

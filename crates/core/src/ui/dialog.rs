@@ -801,8 +801,18 @@ pub struct ExportSettings {
     pub presets: Vec<super::export_presets::ExportPreset>,
     /// Add to presets or Edit preset, open over the settings.
     pub preset_page: Option<super::export_presets::PresetPage>,
-    /// Watermark settings open over the settings: the watermark as it was (Cancel puts it back).
-    pub watermark_before: Option<crate::watermark::Watermark>,
+    /// Watermark settings open over the settings: the watermark and noise pattern as they were
+    /// (Cancel puts them back).
+    pub watermark_before: Option<(crate::watermark::Watermark, crate::watermark::Noise)>,
+    /// The watermark as it was when a handle of its preview went down.
+    pub watermark_grab: Option<crate::watermark::Watermark>,
+    /// The page preview's picture as the frame names it (id, version).
+    pub watermark_image: Option<(u64, u64)>,
+    /// Asking whether to export without a watermark (it is on with no picture chosen).
+    pub no_picture_ask: bool,
+    /// Advanced color settings open over the settings: its rows as they were (Cancel puts them
+    /// back).
+    pub colour_before: Option<(bool, bool)>,
 }
 
 /// The export settings' checkboxes and radio buttons.
@@ -822,6 +832,11 @@ const EXPORT_COLOUR_LIST: u8 = 100;
 const EXPORT_PROCESS_LIST: u8 = 101;
 
 impl ExportSettings {
+    /// The output's size in pixels as the settings make it.
+    pub fn out_size(&self) -> (u32, u32) {
+        self.options.out_size(self.doc.0, self.doc.1, self.doc.2)
+    }
+
     /// The block the format adds after the preview's, units high (JPEG's quality, WebP's two
     /// choices, Photoshop's background).
     fn block(&self) -> f32 {
@@ -1161,7 +1176,7 @@ impl Dialog {
                 None => String::new(),
             },
             (Dialog::ExportSettings(x), FieldId::Adjust(i)) if x.watermark_before.is_some() => {
-                super::export_watermark::field(&x.options.watermark, i).unwrap_or_default()
+                super::export_watermark::field(x, i).unwrap_or_default()
             }
             (Dialog::ExportSettings(x), id) => export_field(x, id),
             (Dialog::ExportPreview(p), FieldId::Adjust(0)) => p.quality().map_or(String::new(), |q| q.to_string()),
@@ -1236,7 +1251,7 @@ impl Dialog {
         }
         if let (Dialog::ExportSettings(x), FieldId::Adjust(i)) = (&mut *self, id)
             && x.watermark_before.is_some()
-            && super::export_watermark::set_field(&mut x.options.watermark, i, text)
+            && super::export_watermark::set_field(x, i, text)
         {
             return;
         }
@@ -1560,6 +1575,12 @@ impl Dialog {
                 x.preset_press(k);
             }
             (Dialog::ExportSettings(x), ToggleId::Export(k))
+                if (super::export_colour::FIRST..=super::export_colour::LAST).contains(&k)
+                    || x.colour_before.is_some() =>
+            {
+                super::export_colour::press(x, k);
+            }
+            (Dialog::ExportSettings(x), ToggleId::Export(k))
                 if k >= super::export_watermark::FIRST || x.watermark_before.is_some() =>
             {
                 super::export_watermark::press(x, k);
@@ -1661,6 +1682,9 @@ impl Dialog {
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(l)) if super::export_watermark::is_list(l) => {
                 super::export_watermark::choices(&x.options.watermark, l).unwrap_or_default()
             }
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_colour::FREQUENCY_LIST)) => {
+                super::export_colour::choices(x)
+            }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_presets::PRESET_LIST)) => {
                 let list = super::export_presets::of_kind(&x.presets, x.kind);
                 let shown = x.preset_shown().and_then(|i| list.iter().position(|(j, _)| *j == i));
@@ -1733,6 +1757,9 @@ impl Dialog {
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => x.options.comic = i == 1,
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(l)) if super::export_watermark::is_list(l) => {
                 super::export_watermark::choose(&mut x.options.watermark, l, i);
+            }
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_colour::FREQUENCY_LIST)) => {
+                super::export_colour::choose(x, i);
             }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_presets::PRESET_LIST)) => {
                 // a preset chosen: its groups put in (Custom keeps the settings)
@@ -4537,7 +4564,10 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
         o.colour.name(),
         Some(ChoiceId::AdjustList(EXPORT_COLOUR_LIST)),
     );
-    button(out, R::new(r.x + 257.0, top + y + 188.0, 170.0, 20.0), "Advanced color settings", None, false);
+    let advanced = R::new(r.x + 257.0, top + y + 188.0, 170.0, 20.0);
+    button(out, advanced, "", None, false);
+    out.text(advanced, "Advanced color settings", TEXT, th.text, Align::Centre);
+    out.hit(advanced, Hit::Toggle(ToggleId::Export(super::export_colour::OPEN)));
     check(out, x0 + 12.0, y + 233.0, o.icc, "Embed ICC profile", Some(EXPORT_ICC));
     out.text(R::new(r.x + 245.0, top + y + 224.0, 180.0, 18.0), "sRGB IEC61966-2.1", TEXT, th.text, Align::Left);
     if x.has_transparency() {
@@ -4585,10 +4615,10 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     );
     out.text(R::new(x0, top + y + 531.0, 128.0, 18.0), "Rasterize:", TEXT, th.text, Align::Right);
     dropdown(out, R::new(r.x + 154.0, top + y + 530.0, 288.0, 20.0), "Prefer quality", None);
-    // the watermark: its check and its settings (the noise pattern not built: greyed)
+    // the watermark: its check, the noise pattern's and the watermark's settings
     header(out, y + 569.0, "Watermark");
     check(out, x0, y + 596.0, o.watermark.on, "Watermark", Some(super::export_watermark::ON));
-    check(out, x0, y + 625.0, false, "Noise pattern", None);
+    check(out, x0, y + 625.0, o.noise.on, "Noise pattern", Some(super::export_watermark::NOISE));
     let settings = R::new(x0, top + y + 648.0, 400.0, 20.0);
     out.round(settings, th.field, 2.0);
     out.text(settings, "Watermark settings", TEXT, th.text, Align::Centre);
@@ -4599,6 +4629,12 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     }
     if x.watermark_before.is_some() {
         super::export_watermark::draw_page(out, r, x, th, field);
+    }
+    if x.colour_before.is_some() {
+        super::export_colour::draw_page(out, r, x, th);
+    }
+    if x.no_picture_ask {
+        super::export_watermark::draw_ask(out, r, th);
     }
 }
 

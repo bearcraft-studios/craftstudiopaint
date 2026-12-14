@@ -162,6 +162,9 @@ impl State {
             if let Err(e) = settings::keep_sub_view_files(dir, &self.ui.sub_view.pictures) {
                 log::warn!("keeping the sub view's pictures in {}: {e}", dir.display());
             }
+            if let Err(e) = settings::keep_watermark_files(dir, &self.ui) {
+                log::warn!("keeping the watermarks' pictures in {}: {e}", dir.display());
+            }
             if let Err(e) = settings::save(dir, &now) {
                 log::warn!("keeping the settings in {}: {e}", dir.display());
             }
@@ -703,6 +706,7 @@ impl Session {
             if let Some(v) = &kept {
                 settings::apply(st, v);
                 settings::apply_sub_view(&mut st.ui, v, &dir);
+                settings::apply_watermark(&mut st.ui, v, &dir);
             }
             st.settings_dir = Some(dir);
             st.kept = kept;

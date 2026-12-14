@@ -252,8 +252,31 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
         refused_sign(&mut out, at.x / ui.density, at.y / ui.density);
     }
     // over everything: the dialog, then the open menu or list over it (a press elsewhere closes it)
-    if let Some(d) = ui.dialog.clone() {
+    if let Some(mut d) = ui.dialog.clone() {
         let field = ui.field.as_ref().map(|f| f.0);
+        // the watermark page's preview shows the output with the watermark, made by the core
+        let dr = d.rect_in(ui.area, ui.dialog_lift());
+        let page = match &mut d {
+            super::Dialog::ExportSettings(x) if x.watermark_before.is_some() => Some(x),
+            _ => None,
+        };
+        if let Some(x) = page {
+            let b = super::export_watermark::page_rect(dr);
+            let pic = super::export_watermark::picture_rect(super::export_watermark::preview_rect(b), x.out_size());
+            let id = super::images::WATERMARK_PREVIEW;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&serde_json::to_string(&x.options.watermark.json()).unwrap_or_default(), &mut h);
+            std::hash::Hash::hash(
+                &format!("{:?}", crate::files::ExportOptions { watermark: Default::default(), ..x.options.clone() }),
+                &mut h,
+            );
+            let version = std::hash::Hasher::finish(&h) ^ e.revision();
+            let v = ui.images.want(id, pic.w, pic.h, ui.density, version, 0.0);
+            ui.images.set_watermark(Some(x.options.clone()));
+            x.watermark_image = Some((id, v));
+        } else {
+            ui.images.set_watermark(None);
+        }
         match &d {
             // the corrections and filters open over the canvas (measured)
             super::Dialog::Adjust(a) => {

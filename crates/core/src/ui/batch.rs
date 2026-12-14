@@ -78,12 +78,14 @@ pub struct PreviewDialog {
     /// The written file's size in bytes, for the formats whose quality the preview sets (none:
     /// shown as dashes, as measured for a PNG).
     pub size: Option<usize>,
+    /// The quality's popup slider open (its button beside the field).
+    pub quality_popup: bool,
 }
 
 impl PreviewDialog {
     /// The preview of the export `settings` describe, fitted, its file not yet sized.
     pub fn new(settings: ExportSettings) -> PreviewDialog {
-        PreviewDialog { settings, zoom: None, scroll: (0.0, 0.0), fit_lock: false, size: None }
+        PreviewDialog { settings, zoom: None, scroll: (0.0, 0.0), fit_lock: false, size: None, quality_popup: false }
     }
 
     /// The quality the preview's field sets: a JPEG's, a WebP's when its file's size comes first
@@ -116,6 +118,41 @@ impl PreviewDialog {
             (Some(_), Some(n)) => format!("{:4.2} [KByte]", n as f64 / 1024.0),
             _ => "----- [KByte]".to_owned(),
         }
+    }
+}
+
+/// The preview's `Action::PreviewZoom` that opens or closes the quality's popup slider.
+pub const QUALITY_POPUP: u8 = 6;
+
+/// The quality's popup slider's panel in the preview `r` (over the field, ours).
+pub fn quality_popup_rect(r: R) -> R {
+    R::new(r.x + 560.0 / 1.5, r.y + 488.0 / 1.5, 200.0 / 1.5 + 60.0, 50.0 / 1.5)
+}
+
+/// The popup slider's track (1 at its left end, 100 at its right).
+pub fn quality_track(r: R) -> R {
+    let p = quality_popup_rect(r);
+    R::new(p.x + 10.0, p.y + 6.0, p.w - 20.0, p.h - 12.0)
+}
+
+/// The quality at `tx` along the popup slider's track (a whole number, 1 to 100).
+pub fn quality_at(tx: f32) -> u8 {
+    (1.0 + tx.clamp(0.0, 1.0) * 99.0).round() as u8
+}
+
+/// The preview's title: its zoom, with the picture's size and resolution when the output's size is
+/// given in pixels or by its resolution (ours: when; the forms read).
+pub fn preview_title(p: &PreviewDialog, picture: (u32, u32), zoom: f32) -> String {
+    let o = &p.settings.options;
+    match o.size {
+        crate::files::OutputSize::Pixels(..) | crate::files::OutputSize::Dpi(_) => {
+            let dpi = match o.size {
+                crate::files::OutputSize::Dpi(d) => d,
+                _ => p.settings.doc.2,
+            };
+            format!("Export preview({} x {}px {}dpi {:.1}%)", picture.0, picture.1, dpi, zoom * 100.0)
+        }
+        crate::files::OutputSize::Scale(_) => format!("Export preview({:.1}%)", zoom * 100.0),
     }
 }
 
@@ -401,7 +438,7 @@ pub fn preview(
 ) {
     let u = |px: f32| px / 1.5;
     let zoom = preview_zoom(p, preview_view(r), picture, density);
-    title_bar(out, r, &format!("Export preview({:.1}%)", zoom * 100.0), th);
+    title_bar(out, r, &preview_title(p, picture, zoom), th);
     let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
     button(out, at(773.0, 52.0, 119.0, 28.0), "OK", Some(Action::DialogOk), true, th);
     button(out, at(773.0, 97.0, 119.0, 28.0), "Cancel", Some(Action::DialogCancel), false, th);
@@ -474,6 +511,22 @@ pub fn preview(
     out.text(at(472.0, 552.0, 120.0, 26.0), "Quality:".to_owned(), TEXT, colour, Align::Left);
     let shown = quality.map_or_else(|| "100".to_owned(), |q| q.to_string());
     field_box(out, at(622.0, 545.0, 98.0, 37.0), shown, quality.map(|_| FieldId::Adjust(0)), typing, th);
+    // the quality's popup slider: its button beside the field, the slider over it while open
+    let pop = at(722.0, 545.0, 30.0, 37.0);
+    out.round(pop, th.field, 2.0);
+    out.icon(pop, Icon::ChevronDown, 14.0, if quality.is_some() { th.icon } else { th.text_disabled });
+    out.hit(pop, if quality.is_some() { Hit::Act(Action::PreviewZoom(QUALITY_POPUP)) } else { Hit::Block });
+    if let (Some(q), true) = (quality, p.quality_popup) {
+        let panel = quality_popup_rect(r);
+        out.rect_a(R::new(panel.x + 2.0, panel.y + 2.0, panel.w, panel.h), 0x5000_0000, 2.0);
+        out.rect(panel, th.bar);
+        out.outline(panel, th.menu_rim, 1.0, 0.0);
+        let track = quality_track(r);
+        out.rect(R::new(track.x, track.y + track.h / 2.0 - 2.0, track.w, 4.0), th.scroll_track);
+        let kx = track.x + track.w * f32::from(q.saturating_sub(1)) / 99.0;
+        out.round(R::new(kx - 4.0, track.y, 8.0, track.h), th.scroll_thumb, 2.0);
+        out.hit(track, Hit::Slider(SliderId::PreviewQuality));
+    }
     out.text(at(472.0, 597.0, 120.0, 26.0), "File size".to_owned(), TEXT, colour, Align::Left);
     out.text(at(607.0, 597.0, 160.0, 26.0), p.size_text(), TEXT, colour, Align::Left);
 }

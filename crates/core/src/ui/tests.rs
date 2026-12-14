@@ -6,6 +6,7 @@ use craftstudiopaint_engine::document::Document;
 use crate::touch::PointerKind;
 
 mod export1;
+mod export2;
 mod text1;
 mod tools2;
 mod tools3;

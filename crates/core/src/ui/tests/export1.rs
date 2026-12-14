@@ -165,7 +165,7 @@ fn presets_are_added_chosen_renamed_and_deleted_for_their_format() {
     press(&mut r, ep::ADD);
     let Some(PresetPage::Add { name, groups, .. }) = export_settings(&r).preset_page else { panic!("no page") };
     assert_eq!(name, "Preset 1");
-    assert_eq!(groups, [true, true, true, true, false, true]);
+    assert_eq!(groups, [true; 6]);
     // the size left out, a name typed, OK: kept at once
     press(&mut r, ep::TICK + ep::G_SIZE as u8);
     typed(&mut r, FieldId::DialogName, "Web small");
@@ -235,12 +235,12 @@ fn a_presets_output_size_follows_the_canvas_shape_and_presets_read_back() {
     let o = p.apply(&ExportOptions::default(), (1600, 1200));
     assert_eq!((o.size, o.small_webp, o.webp_quality, o.icc), (OutputSize::Pixels(500, 375), true, 40, false));
     assert_eq!(p.apply(&ExportOptions::default(), (800, 800)).size, OutputSize::Pixels(500, 500));
-    // written and read back as kept with the settings (the watermark never held)
+    // written and read back as kept with the settings (the watermark held too)
     let back = ep::preset_of(&ep::preset_json(&p)).unwrap();
     assert_eq!(back, p);
     let mut held = p.clone();
     held.groups[ep::G_WATERMARK] = true;
-    assert_eq!(ep::preset_of(&ep::preset_json(&held)).unwrap().groups, p.groups);
+    assert_eq!(ep::preset_of(&ep::preset_json(&held)).unwrap().groups, held.groups);
     assert!(ep::preset_of(&serde_json::json!({ "name": "x", "extension": "clip", "groups": [] })).is_none());
 }
 
@@ -275,9 +275,6 @@ fn the_watermark_is_picked_set_and_laid_on_the_export() {
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     // its rows typed and chosen
     typed(&mut r, FieldId::Adjust(wm::OPACITY), "40");
-    typed(&mut r, FieldId::Adjust(wm::SCALE), "300");
-    typed(&mut r, FieldId::Adjust(wm::ROTATION), "-15");
-    typed(&mut r, FieldId::Adjust(wm::POS_X), "25");
     let multiply = craftstudiopaint_engine::document::LAYER_MODES
         .iter()
         .position(|m| *m == craftstudiopaint_engine::subtool::BlendMode::Multiply)
@@ -286,22 +283,24 @@ fn the_watermark_is_picked_set_and_laid_on_the_export() {
     press(&mut r, wm::TILING);
     r.ui.choose(&mut r.e, ChoiceId::AdjustList(wm::MODE_LIST), 1);
     let w = export_settings(&r).options.watermark;
-    assert_eq!((w.opacity, w.scale, w.rotation, w.position.0, w.tiling), (40, 300.0, -15.0, 0.25, true));
+    assert_eq!((w.opacity, w.scale, w.rotation, w.position.0, w.tiling), (40, (100.0, 100.0), 0.0, 0.5, true));
     assert_eq!(
         (w.blend, w.mode, w.picture.as_ref().map(|p| (p.width, p.height))),
-        (craftstudiopaint_engine::subtool::BlendMode::Multiply, crate::watermark::TileMode::Reverse, Some((4, 4)))
+        (craftstudiopaint_engine::subtool::BlendMode::Multiply, crate::watermark::TileMethod::Reverse, Some((4, 4)))
     );
     // Cancel puts it back as it was; Reset transformation the turn, scale and place
     press(&mut r, wm::CANCEL);
     let x = export_settings(&r);
     assert!(x.watermark_before.is_none());
-    assert_eq!(x.options.watermark, before);
+    assert_eq!((x.options.watermark.clone(), x.options.noise), before);
     press(&mut r, wm::OPEN);
     r.click(Hit::Act(Action::WatermarkPicture));
     assert!(r.ui.take_picture_for_watermark() && r.ui.watermark_picture("mark.png", &png));
-    typed(&mut r, FieldId::Adjust(wm::SCALE), "50");
+    if let Some(Dialog::ExportSettings(x)) = r.ui.dialog.as_mut() {
+        x.options.watermark.scale = (50.0, 50.0);
+    }
     press(&mut r, wm::RESET);
-    assert_eq!(export_settings(&r).options.watermark.scale, 100.0);
+    assert_eq!(export_settings(&r).options.watermark.scale, (100.0, 100.0));
     // OK keeps it, and the export lays it: red over the paper in the middle
     r.ui.act(&mut r.e, &mut r.t, Action::DialogOk);
     let x = export_settings(&r);

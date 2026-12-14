@@ -165,6 +165,241 @@ fn jfif_dpi(bytes: &[u8]) -> Option<u32> {
     }
 }
 
+/// A picture's straight RGBA pixels and size from any of the kinds a watermark takes: PNG, JPEG,
+/// BMP, Targa, TIFF or WebP.
+pub fn any_picture_rgba(name: &str, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let bad = || format!("{name} couldn't be read.");
+    let checked = |p: Option<(u32, u32, Vec<u8>)>| {
+        let (w, h, px) = p.ok_or_else(bad)?;
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS || px.len() != w as usize * h as usize * 4 {
+            return Err(bad());
+        }
+        Ok((w, h, px))
+    };
+    match bytes {
+        [b'B', b'M', ..] => checked(bmp_rgba(bytes)),
+        [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => checked(tiff_rgba(bytes)),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => checked(webp_rgba(bytes)),
+        _ if format_of(bytes).is_none() && name.to_ascii_lowercase().ends_with(".tga") => checked(tga_rgba(bytes)),
+        _ => picture_rgba(name, bytes)
+            .map_err(|_| "Only PNG, JPEG, BMP, Targa, TIFF and WebP pictures can be used.".to_owned()),
+    }
+}
+
+/// A BMP's pixels: uncompressed 24 or 32 bits (rows bottom up, or top down when its height is
+/// negative), or 8 bits through its colour table.
+fn bmp_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]));
+    let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    let data = u32_at(10)? as usize;
+    let head = u32_at(14)? as usize;
+    let w = u32_at(18)? as i32;
+    let h = u32_at(22)? as i32;
+    let bits = u16_at(28)?;
+    let compression = u32_at(30)?;
+    if w <= 0 || h == 0 || !(compression == 0 || (compression == 3 && bits == 32)) {
+        return None;
+    }
+    let (w, top_down) = (w as u32, h < 0);
+    let h = h.unsigned_abs();
+    let row = (w as usize * usize::from(bits)).div_ceil(32) * 4;
+    let colours = u32_at(46).unwrap_or(0) as usize;
+    let table = 14 + head;
+    let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+    for y in 0..h as usize {
+        let src = if top_down { y } else { h as usize - 1 - y };
+        let line = b.get(data + src * row..data + src * row + row)?;
+        match bits {
+            24 => {
+                for [b0, g, r] in line.as_chunks::<3>().0.iter().take(w as usize) {
+                    out.extend_from_slice(&[*r, *g, *b0, 255]);
+                }
+            }
+            // the fourth byte is alpha when any pixel has one (ours: always read as alpha)
+            32 => {
+                for [b0, g, r, a] in line.as_chunks::<4>().0.iter().take(w as usize) {
+                    out.extend_from_slice(&[*r, *g, *b0, *a]);
+                }
+            }
+            8 => {
+                for i in line.iter().take(w as usize).map(|v| usize::from(*v)) {
+                    if colours != 0 && i >= colours {
+                        return None;
+                    }
+                    let &[b0, g, r] = b.get(table + i * 4..table + i * 4 + 3)? else { return None };
+                    out.extend_from_slice(&[r, g, b0, 255]);
+                }
+            }
+            _ => return None,
+        }
+    }
+    // a 32-bit file with no alpha at all is opaque
+    if bits == 32 && out.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        out.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+    }
+    Some((w, h, out))
+}
+
+/// A Targa's pixels: true colour (24 or 32 bits), uncompressed or run-length, either way up.
+fn tga_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let id = usize::from(*b.first()?);
+    let (map, kind) = (*b.get(1)?, *b.get(2)?);
+    let w = u32::from(u16::from_le_bytes([*b.get(12)?, *b.get(13)?]));
+    let h = u32::from(u16::from_le_bytes([*b.get(14)?, *b.get(15)?]));
+    let (bits, desc) = (*b.get(16)?, *b.get(17)?);
+    if map != 0 || !(kind == 2 || kind == 10) || !(bits == 24 || bits == 32) {
+        return None;
+    }
+    let n = usize::from(bits / 8);
+    let mut at = 18 + id;
+    let count = w as usize * h as usize;
+    let mut px: Vec<[u8; 4]> = Vec::with_capacity(count);
+    let read = |at: usize| -> Option<[u8; 4]> {
+        match *b.get(at..at + n)? {
+            [b0, g, r] => Some([r, g, b0, 255]),
+            [b0, g, r, a] => Some([r, g, b0, a]),
+            _ => None,
+        }
+    };
+    while px.len() < count {
+        if kind == 2 {
+            px.push(read(at)?);
+            at += n;
+        } else {
+            let head = *b.get(at)?;
+            at += 1;
+            let run = usize::from(head & 0x7F) + 1;
+            if head & 0x80 != 0 {
+                let p = read(at)?;
+                at += n;
+                px.extend(std::iter::repeat_n(p, run.min(count - px.len())));
+            } else {
+                for _ in 0..run.min(count - px.len()) {
+                    px.push(read(at)?);
+                    at += n;
+                }
+            }
+        }
+    }
+    let top_down = desc & 0x20 != 0;
+    let mut out = Vec::with_capacity(count * 4);
+    for y in 0..h as usize {
+        let src = if top_down { y } else { h as usize - 1 - y };
+        for p in px.get(src * w as usize..(src + 1) * w as usize)? {
+            out.extend_from_slice(p);
+        }
+    }
+    Some((w, h, out))
+}
+
+/// A TIFF's pixels: 8-bit grey, RGB or RGBA (alpha straight or premultiplied), in strips,
+/// uncompressed or PackBits, the first picture in the file.
+fn tiff_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let le = b.first()? == &b'I';
+    let u16_at = |i: usize| {
+        let s = [*b.get(i)?, *b.get(i + 1)?];
+        Some(if le { u16::from_le_bytes(s) } else { u16::from_be_bytes(s) })
+    };
+    let u32_at = |i: usize| {
+        let s: [u8; 4] = b.get(i..i + 4)?.try_into().ok()?;
+        Some(if le { u32::from_le_bytes(s) } else { u32::from_be_bytes(s) })
+    };
+    let dir = u32_at(4)? as usize;
+    let entries = usize::from(u16_at(dir)?);
+    // a tag's values (shorts or longs), read where they are kept
+    let values = |kind: u16, count: usize, at: usize| -> Option<Vec<u32>> {
+        let size = match kind {
+            3 => 2,
+            4 => 4,
+            _ => return None,
+        };
+        let from = if size * count <= 4 { at } else { u32_at(at)? as usize };
+        (0..count).map(|i| if size == 2 { u16_at(from + i * 2).map(u32::from) } else { u32_at(from + i * 4) }).collect()
+    };
+    let (mut w, mut h, mut compression, mut photometric, mut samples) = (0, 0, 1, 2, 1);
+    let (mut offsets, mut counts, mut extra, mut bits) = (Vec::new(), Vec::new(), 0, vec![8]);
+    for e in 0..entries {
+        let at = dir + 2 + e * 12;
+        let (tag, kind, count) = (u16_at(at)?, u16_at(at + 2)?, u32_at(at + 4)? as usize);
+        let first = || values(kind, 1, at + 8).and_then(|v| v.first().copied());
+        match tag {
+            256 => w = first()?,
+            257 => h = first()?,
+            258 => bits = values(kind, count, at + 8)?,
+            259 => compression = first()?,
+            262 => photometric = first()?,
+            273 => offsets = values(kind, count, at + 8)?,
+            277 => samples = first()?,
+            279 => counts = values(kind, count, at + 8)?,
+            338 => extra = first()?,
+            _ => {}
+        }
+    }
+    let n = samples as usize;
+    if w == 0 || h == 0 || bits.iter().any(|b| *b != 8) || !(compression == 1 || compression == 32773) {
+        return None;
+    }
+    if !matches!((photometric, n), (0 | 1, 1 | 2) | (2, 3 | 4)) || offsets.len() != counts.len() {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(w as usize * h as usize * n);
+    for (o, c) in offsets.iter().zip(&counts) {
+        let strip = b.get(*o as usize..(*o as usize).checked_add(*c as usize)?)?;
+        if compression == 1 {
+            raw.extend_from_slice(strip);
+        } else {
+            let mut i = 0;
+            while i < strip.len() {
+                let k = *strip.get(i)? as i8;
+                i += 1;
+                if k >= 0 {
+                    let len = k as usize + 1;
+                    raw.extend_from_slice(strip.get(i..i + len)?);
+                    i += len;
+                } else if k != -128 {
+                    raw.extend(std::iter::repeat_n(*strip.get(i)?, (1 - k as isize) as usize));
+                    i += 1;
+                }
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+    for p in raw.chunks_exact(n).take(w as usize * h as usize) {
+        let grey = |v: u8| if photometric == 0 { 255 - v } else { v };
+        let (rgb, a) = match *p {
+            [v] => ([grey(v); 3], 255),
+            [v, a] => ([grey(v); 3], a),
+            [r, g, bl] => ([r, g, bl], 255),
+            [r, g, bl, a] => ([r, g, bl], a),
+            _ => return None,
+        };
+        // premultiplied alpha (extra sample 1) made straight
+        let un = |v: u8| {
+            if extra == 1 && a > 0 {
+                ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
+            } else {
+                v
+            }
+        };
+        out.extend_from_slice(&[un(rgb[0]), un(rgb[1]), un(rgb[2]), a]);
+    }
+    (out.len() == w as usize * h as usize * 4).then_some((w, h, out))
+}
+
+/// A WebP's pixels (lossy or lossless).
+fn webp_rgba(b: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(b)).ok()?;
+    let mut buf = vec![0; d.output_buffer_size()?];
+    d.read_image(&mut buf).ok()?;
+    let (w, h) = d.dimensions();
+    let rgba = if d.has_alpha() {
+        buf
+    } else {
+        buf.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, 255]).collect()
+    };
+    Some((w, h, rgba))
+}
+
 /// A picture's straight RGBA pixels and size (a PNG or a JPEG), to use as it is (a Color Match
 /// source).
 pub fn picture_rgba(name: &str, bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
