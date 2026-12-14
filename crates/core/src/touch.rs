@@ -227,9 +227,21 @@ pub struct Touches {
     pub buttons: u32,
     /// The pointer drawing with a tool for the moment (the eraser, ...), and what to go back to.
     erasing: Option<(u64, crate::editor::ToolBack)>,
+    /// The pointer dragging the selection with its pixels (Interlock selection and image), and
+    /// where it pressed on the canvas.
+    interlocking: Option<(u64, Vec2)>,
+    /// A press set to Show Menu, and where it was made; where its menu opens once it lifts.
+    menu: Option<(u64, Vec2)>,
+    menu_at: Option<Vec2>,
 }
 
 impl Touches {
+    /// Where the canvas's menu opens (screen points): a press set to Show Menu made there has
+    /// lifted. Taken once.
+    pub fn take_menu(&mut self) -> Option<Vec2> {
+        self.menu_at.take()
+    }
+
     /// Where the pointer whose stroke was refused is (screen points), while it is down.
     pub fn refused_at(&self) -> Option<Vec2> {
         self.refused.map(|(_, at)| at)
@@ -344,6 +356,17 @@ impl Touches {
     /// A view tool's or the eyedropper's part of the pointer (or the tool the keys held give for
     /// the moment); true when it took the event.
     fn tool_job(&mut self, e: &mut Editor, ev: PointerEvent, at: Vec2) -> bool {
+        // a press set to Show Menu: its menu opens where it was made when it lifts (GUESS: at the
+        // lift)
+        if let Some((id, from)) = self.menu
+            && id == ev.id
+        {
+            if matches!(ev.phase, Phase::Up | Phase::Cancel) {
+                self.menu = None;
+                self.menu_at = (ev.phase == Phase::Up).then_some(from);
+            }
+            return true;
+        }
         // what the keys held and the pointer's buttons make of a press (Modifier Key Settings)
         let inputs = modkeys::mask(self.keys) | self.buttons;
         let held = if ev.phase == Phase::Down { modkeys::held_by(e, self.mode, inputs) } else { Process::None };
@@ -398,6 +421,35 @@ impl Touches {
             && self.ruling.is_none()
         {
             self.ruling = e.figure_begin(at, sub).then_some(ev.id);
+            return true;
+        }
+        // a selection tool's extra "Interlock selection and image" (Ctrl as shipped): with something
+        // selected the drag moves the selection with the pixels under it, one undo step at the lift
+        if ev.phase == Phase::Down
+            && self.mode == ToolMode::Draw
+            && self.interlocking.is_none()
+            && modkeys::interlocks(e, self.mode, self.keys)
+            && let Some(from) = e.interlock_begin(at)
+        {
+            self.interlocking = Some((ev.id, from));
+            return true;
+        }
+        if let Some((id, from)) = self.interlocking
+            && id == ev.id
+        {
+            match ev.phase {
+                Phase::Move => e.interlock_to(from, at),
+                Phase::Up => {
+                    e.interlock_to(from, at);
+                    e.interlock_end();
+                    self.interlocking = None;
+                }
+                Phase::Cancel => {
+                    e.interlock_cancel();
+                    self.interlocking = None;
+                }
+                Phase::Down => {}
+            }
             return true;
         }
         // a drawing sub tool's extra "Straight line" (Shift as shipped): a line dragged out from the
@@ -614,8 +666,9 @@ impl Touches {
     /// A press's tool for the moment that the other paths don't take: the eraser (a pen's tail
     /// switch as shipped) or another of the tool set's tools, groups or sub tools draws in place of
     /// the tool in hand until the pointer lifts (GUESS for keys: taken at the press, not when they
-    /// go down); a pointer's button set to nothing, a menu (read: the press isn't the tool's; the
-    /// menu not built) or a tool's own use does nothing (GUESS). True when the press is taken.
+    /// go down); a press set to Show Menu is kept from the tool and opens the canvas's menu; a
+    /// pointer's button set to nothing or a tool's own use does nothing (GUESS). True when the
+    /// press is taken.
     fn for_the_moment(&mut self, e: &mut Editor, ev: PointerEvent, held: Process) -> bool {
         if let Process::Tool(t @ (TempTool::Eraser | TempTool::Named(_))) = held
             && self.mode == ToolMode::Draw
@@ -627,6 +680,10 @@ impl Touches {
             };
             self.erasing = back.map(|b| (ev.id, b));
             return false;
+        }
+        if held == Process::ShowMenu {
+            self.menu = Some((ev.id, Vec2::new(ev.x, ev.y)));
+            return true;
         }
         self.buttons != 0 && !matches!(held, Process::Tool(_) | Process::BrushSize | Process::View(_))
     }

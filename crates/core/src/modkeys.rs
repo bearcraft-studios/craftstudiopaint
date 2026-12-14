@@ -1117,7 +1117,8 @@ const BALLOON_KINDS: [(&str, Kind); 8] = [
 ];
 
 /// What a press does with `keys` held, the pointer working as `mode`. While a transform is under
-/// way only the general settings' view tools count (the transform takes the other keys).
+/// way only the general settings' view tools and Show Menu count (the transform takes the other
+/// keys; its menu is the canvas's while transforming).
 pub fn held(e: &Editor, mode: ToolMode, keys: HeldKeys) -> Process {
     held_by(e, mode, mask(keys))
 }
@@ -1130,7 +1131,8 @@ pub fn held_by(e: &Editor, mode: ToolMode, m: u32) -> Process {
         return match table.general(m) {
             Some(
                 p @ (Process::Tool(TempTool::Hand | TempTool::Rotate | TempTool::ZoomIn | TempTool::ZoomOut)
-                | Process::View(_)),
+                | Process::View(_)
+                | Process::ShowMenu),
             ) => p,
             _ => Process::None,
         };
@@ -1148,6 +1150,8 @@ pub fn wheel(e: &Editor, mode: ToolMode, keys: HeldKeys, shift: bool) -> Process
 pub const STRAIGHT_LINE: u16 = 100;
 /// The extra "Switch referring multiple layers" (a fill's Shift).
 pub const REFER_SWITCH: u16 = 400;
+/// The extra "Interlock selection and image" (the selection tools' Ctrl as shipped).
+pub const INTERLOCK: u16 = 310;
 
 /// The extra process `p` is, if it is one.
 pub fn extra(p: Process) -> Option<u16> {
@@ -1174,6 +1178,17 @@ pub fn switches_refer(e: &Editor, mode: ToolMode, keys: HeldKeys) -> bool {
         return false;
     }
     e.prefs().modifier_keys.processes(kind_in_hand(e, mode), m).contains(&Process::Aux(REFER_SWITCH))
+}
+
+/// Whether `keys` held make a selection tool's press interlock the selection and the picture
+/// (the extra "Interlock selection and image" among the combination's extras), the pointer
+/// working as `mode`.
+pub fn interlocks(e: &Editor, mode: ToolMode, keys: HeldKeys) -> bool {
+    let m = mask(keys);
+    if m == 0 || e.transforming() {
+        return false;
+    }
+    e.prefs().modifier_keys.processes(kind_in_hand(e, mode), m).contains(&Process::Aux(INTERLOCK))
 }
 
 /// Shift and Alt as the editor takes them with `keys` held (adding to, taking from and keeping

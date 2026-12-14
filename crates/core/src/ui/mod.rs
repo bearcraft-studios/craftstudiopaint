@@ -9,6 +9,7 @@ mod advanced;
 pub mod bar_settings;
 pub mod batch;
 mod build;
+pub mod canvas_menu;
 pub mod dialog;
 pub mod draw;
 pub mod edge;
@@ -350,6 +351,8 @@ pub(crate) const APPROX_MENU: u8 = 113;
 pub(crate) const INFO_MENU: u8 = 114;
 /// The tool settings palette's menu.
 pub(crate) const SETTINGS_MENU: u8 = 115;
+/// The canvas's own menu, opened where a press set to Show Menu was made.
+pub(crate) const CANVAS_MENU: u8 = 116;
 /// The tablet's command bar's buttons that didn't fit, in a column under its chevron.
 pub(crate) const OVERFLOW_MENU: u8 = 108;
 /// The tablet app's logo menu, at the menu bar's left.
@@ -1198,6 +1201,19 @@ impl Ui {
         e.set_fit_margin(self.fit_margin());
         e.set_viewport_keeping_view(vp);
         self.bump();
+    }
+
+    /// A press set to Show Menu that the canvas took and let go (`t`'s): the canvas's menu opens
+    /// with its top left corner where the press was made.
+    pub fn canvas_menu_from(&mut self, t: &mut Touches) {
+        if let Some(at) = t.take_menu() {
+            let (x, y) = (at.x / self.density, at.y / self.density);
+            if x.is_finite() && y.is_finite() {
+                self.popup = None;
+                self.menu = Some(OpenMenu::new(CANVAS_MENU, R::new(x, y, 0.0, 0.0)));
+                self.bump();
+            }
+        }
     }
 
     /// Opens menu `menu` of the menu bar (as a press on its title does).
@@ -3487,6 +3503,10 @@ impl Ui {
                 if !e.transform_begin_mesh() {
                     self.tell("There is nothing to transform on this layer.".to_owned());
                 }
+            }
+            // the canvas's menu while a transform is under way: its mode lines change the mode
+            Action::Transform(k @ (0 | 3..=6 | 8 | 9)) if e.transforming() => {
+                e.set_transform_mode(crate::editor::transforming::TransformMode::of_menu(k).unwrap_or_default());
             }
             Action::Transform(k) => {
                 if !e.transform_begin((k == 1, k == 2)) {

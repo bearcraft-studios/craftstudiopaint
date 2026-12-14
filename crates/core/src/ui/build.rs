@@ -566,6 +566,8 @@ pub fn menu_items(ui: &Ui, e: &Editor, m: u8) -> Vec<Item> {
         ],
         GROUP_MENU => group_menu(ui, e),
         super::SETTINGS_MENU => settings_menu(ui, e),
+        super::CANVAS_MENU if ui.desktop => super::canvas_menu::items(e),
+        super::CANVAS_MENU => menus::tablet_lines(super::canvas_menu::items(e)),
         LAYER_MENU => layer_menu(ui, e),
         LOGO_MENU => menus::logo_items(),
         SUB_MENU => sub_view_menu(ui),

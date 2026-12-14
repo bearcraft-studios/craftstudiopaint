@@ -498,7 +498,9 @@ impl Session {
             let out = if st.ui.pointer(&mut st.editor, &mut st.touches, &event) {
                 None
             } else {
-                st.touches.handle(&mut st.editor, event)
+                let out = st.touches.handle(&mut st.editor, event);
+                st.ui.canvas_menu_from(&mut st.touches);
+                out
             };
             self.shared.watch_stroke(st, &event, was, arrived);
             out

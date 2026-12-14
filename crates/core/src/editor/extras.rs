@@ -145,6 +145,49 @@ pub struct ToolBack {
     sub: Option<(usize, usize)>,
 }
 
+impl Editor {
+    /// A selection tool's extra "Interlock selection and image" (the selection tools' Ctrl as
+    /// shipped) pressed at screen point `at`: with something selected the drag moves the selection
+    /// with the chosen layer's pixels under it (the pixels lifted as a transform lifts them),
+    /// wherever it starts (read: the move is started without the press's place). Returns the
+    /// press's canvas point; none when the tool in hand isn't a selection tool, nothing is selected
+    /// or the layer can't be moved (a new selection is then made as usual).
+    pub fn interlock_begin(&mut self, at: Vec2) -> Option<Vec2> {
+        use craftstudiopaint_engine::optools::{FillKind, OpSettings};
+        let selecting = match self.tools.op() {
+            Some(OpSettings::Select(_)) => true,
+            Some(OpSettings::Fill(f)) => f.kind == FillKind::Select,
+            _ => false,
+        };
+        if !selecting || self.transform.is_some() {
+            return None;
+        }
+        let p = self.screen_to_canvas(at)?;
+        (self.selection.is_some() && self.transform_begin((false, false))).then_some(p)
+    }
+
+    /// The interlocked drag at screen point `at`, from canvas point `from` (its press): the
+    /// selection and its pixels follow the pointer by whole pixels (GUESS: kept crisp, as a layer
+    /// moved).
+    pub fn interlock_to(&mut self, from: Vec2, at: Vec2) {
+        if let Some(p) = self.screen_to_canvas(at) {
+            let d = p - from;
+            self.transform_set(|placement, _, _| placement.offset = Vec2::new(d.x.round(), d.y.round()));
+        }
+    }
+
+    /// The interlocked drag let go: the pixels laid where they were dragged and the selection with
+    /// them, as one undo step (nothing when they weren't moved).
+    pub fn interlock_end(&mut self) {
+        self.transform_commit();
+    }
+
+    /// The interlocked drag called off: the layer as it was.
+    pub fn interlock_cancel(&mut self) {
+        self.transform_cancel();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use craftstudiopaint_engine::document::Document;

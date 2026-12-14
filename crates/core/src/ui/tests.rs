@@ -11,6 +11,7 @@ mod tools2;
 mod tools3;
 mod tools4;
 mod tools5;
+mod tools6;
 
 struct Rig {
     e: Editor,
@@ -63,6 +64,7 @@ impl Rig {
         let took = self.ui.pointer(&mut self.e, &mut self.t, &ev);
         if !took {
             self.t.handle(&mut self.e, ev);
+            self.ui.canvas_menu_from(&mut self.t);
         }
         took
     }
