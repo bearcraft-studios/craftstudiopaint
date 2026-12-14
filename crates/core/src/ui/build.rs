@@ -284,8 +284,9 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 let (w, h) = (picture.0 as f32 * zoom / ui.density, picture.1 as f32 * zoom / ui.density);
                 let id = super::images::EXPORT_PREVIEW;
                 let v = ui.images.want(id, w.min(view.w * 4.0), h.min(view.h * 4.0), ui.density, e.revision(), 0.0);
-                ui.images.set_export(Some(p.settings.options.clone()));
-                super::batch::preview(&mut out, r, p, picture, ui.density, Some((id, v)), th);
+                ui.images.set_export(Some((p.settings.kind, p.settings.options.clone())));
+                let typing = ui.field.as_ref().map(|f| f.0);
+                super::batch::preview(&mut out, r, p, picture, ui.density, Some((id, v)), th, typing);
             }
             // the colour settings dialog shows its pictures (the way of picking's), made by the core
             super::Dialog::ColourPick(c) => {

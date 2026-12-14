@@ -12,6 +12,8 @@ mod build;
 pub mod dialog;
 pub mod draw;
 pub mod edge;
+pub(crate) mod export_presets;
+pub(crate) mod export_watermark;
 pub mod hits;
 mod icon_data;
 pub mod icons;
@@ -560,6 +562,8 @@ pub struct Ui {
     line_tone_shown: Option<craftstudiopaint_engine::linetone::LineTone>,
     /// Lines and tones' presets (kept in the settings).
     pub(crate) line_tone_presets: Vec<linetone::Preset>,
+    /// The export settings' presets (Add to presets), kept between launches.
+    pub(crate) export_presets: Vec<export_presets::ExportPreset>,
     /// Color Match's source pictures (ours, then those added from files).
     match_pictures: Vec<craftstudiopaint_engine::colormatch::Picture>,
     /// What the font list's search holds.
@@ -599,6 +603,8 @@ pub struct Ui {
     pub(crate) sub_view: crate::subview::SubView,
     /// The next picture picked goes to the Sub View (not Color Match).
     picture_for_sub_view: bool,
+    /// The picture asked for is the export watermark's.
+    picture_for_watermark: bool,
     /// Open image on canvas was pressed: the session opens the picture as a document.
     pub(crate) open_sub_view_picture: bool,
     /// Where the Sub View's image list hangs from (its last row of controls), as last drawn.
@@ -726,6 +732,7 @@ impl Ui {
             line_tone: craftstudiopaint_engine::linetone::LineTone::default(),
             line_tone_shown: None,
             line_tone_presets: linetone::stock_presets(),
+            export_presets: Vec::new(),
             match_pictures: craftstudiopaint_engine::colormatch::our_pictures(),
             font_search: String::new(),
             advanced: None,
@@ -743,6 +750,7 @@ impl Ui {
             targets: false,
             sub_view: crate::subview::SubView::default(),
             picture_for_sub_view: false,
+            picture_for_watermark: false,
             open_sub_view_picture: false,
             sub_list_at: None,
         }
@@ -1617,6 +1625,7 @@ impl Ui {
     pub fn pointer(&mut self, e: &mut Editor, t: &mut Touches, ev: &PointerEvent) -> bool {
         let taken = self.pointer_event(e, t, ev);
         self.line_tone_sync(e);
+        self.export_preset_sync();
         taken
     }
 
@@ -2036,6 +2045,7 @@ impl Ui {
     pub fn key(&mut self, e: &mut Editor, t: &mut Touches, key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
         let taken = self.key_event(e, t, key, ctrl, shift, alt);
         self.line_tone_sync(e);
+        self.export_preset_sync();
         taken
     }
 
@@ -2213,6 +2223,7 @@ impl Ui {
                     d.set_field(id, &text);
                 }
                 self.adjust_preview(e);
+                self.preview_file_size(e);
             }
             FieldId::LayerProp(i) => {
                 if let Some(v) = number {
@@ -2737,6 +2748,16 @@ impl Ui {
     pub fn act(&mut self, e: &mut Editor, t: &mut Touches, a: Action) {
         self.act_now(e, t, a);
         self.line_tone_sync(e);
+        self.export_preset_sync();
+    }
+
+    /// Presets added, renamed, saved or deleted in the export settings are kept at once.
+    fn export_preset_sync(&mut self) {
+        if let Some(Dialog::ExportSettings(x)) = &self.dialog
+            && x.presets != self.export_presets
+        {
+            self.export_presets = x.presets.clone();
+        }
     }
 
     /// Convert to lines and tones' Preview: the conversion shown while the dialog is open with
@@ -2921,10 +2942,16 @@ impl Ui {
                     // measured: 100 % and the third fit both show a 72 dpi picture at 100 % (other
                     // resolutions not measured); the second fits it whole; the first turns on lit,
                     // fitting it, and off keeping the zoom
+                    let dpi = match p.settings.options.size {
+                        crate::files::OutputSize::Dpi(d) => d,
+                        _ => doc.dpi,
+                    };
+                    let steps = &e.prefs().zoom_steps;
                     p.zoom = match k {
-                        0 => Some((now / 1.25).max(0.01)),
-                        1 => Some((now * 1.25).min(32.0)),
-                        2 | 5 => Some(1.0),
+                        0 => Some(batch::preview_step(steps, now, false)),
+                        1 => Some(batch::preview_step(steps, now, true)),
+                        2 => Some(1.0),
+                        5 => Some(batch::preview_print_zoom(e.prefs().display_dpi, dpi)),
                         4 if p.fit_lock => Some(now),
                         _ => None,
                     };
@@ -3015,6 +3042,10 @@ impl Ui {
                 self.adjust_preview(e);
             }
             Action::MatchAdd => self.requests.push(UiRequest::OpenPicture),
+            Action::WatermarkPicture => {
+                self.picture_for_watermark = true;
+                self.requests.push(UiRequest::OpenPicture);
+            }
             Action::MatchDelete => {
                 let chosen = match self.dialog.as_ref() {
                     Some(Dialog::Adjust(a)) if a.kind == adjust::AdjustKind::ColorMatch => a.options[0],
@@ -3900,6 +3931,20 @@ impl Ui {
         if self.give_back_told_over() {
             return;
         }
+        // a preset page open over the export settings: its OK; the watermark's: its OK
+        if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
+            && x.preset_page.is_some()
+        {
+            x.preset_press(export_presets::PAGE_OK);
+            self.export_preset_sync();
+            return;
+        }
+        if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
+            && x.watermark_before.is_some()
+        {
+            export_watermark::press(x, export_watermark::OK);
+            return;
+        }
         let Some(d) = self.dialog.take() else { return };
         match d {
             Dialog::DeleteLayerAsk { never } => {
@@ -4022,18 +4067,16 @@ impl Ui {
                 // written where it was chosen to go
                 self.export_options = x.options.clone();
                 if x.options.preview && x.kind != FileKind::Pdf {
-                    self.dialog = Some(Dialog::ExportPreview(Box::new(batch::PreviewDialog {
-                        settings: *x,
-                        zoom: None,
-                        scroll: (0.0, 0.0),
-                        fit_lock: false,
-                    })));
+                    self.dialog = Some(Dialog::ExportPreview(Box::new(batch::PreviewDialog::new(*x))));
+                    self.preview_file_size(e);
                 } else {
                     self.finish_export(*x);
                 }
             }
             Dialog::ExportPreview(p) => {
+                // the quality set here is what's written, and kept for next time
                 self.images.set_export(None);
+                self.export_options = p.settings.options.clone();
                 self.finish_export(p.settings);
             }
             Dialog::PdfInfo(p) => {
@@ -4274,6 +4317,32 @@ impl Ui {
     }
 
     /// Takes the Sub View's claim on the next picture picked (true: it goes there).
+    /// Whether the picture asked for is the export watermark's (and no longer asked for).
+    pub fn take_picture_for_watermark(&mut self) -> bool {
+        std::mem::take(&mut self.picture_for_watermark)
+    }
+
+    /// The watermark's picture read from `bytes` (a file named `name`) into the export settings
+    /// open; one that can't be read is told about over them.
+    pub fn watermark_picture(&mut self, name: &str, bytes: &[u8]) -> bool {
+        let (width, height, rgba) = match crate::imports::picture_rgba(name, bytes) {
+            Ok(p) => p,
+            Err(err) => {
+                self.tell_over(err);
+                return false;
+            }
+        };
+        let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() else { return false };
+        x.options.watermark.picture = Some(crate::watermark::WatermarkPicture {
+            name: name.to_owned(),
+            width,
+            height,
+            rgba: std::sync::Arc::new(rgba),
+        });
+        self.bump();
+        true
+    }
+
     pub fn take_picture_for_sub_view(&mut self) -> bool {
         std::mem::take(&mut self.picture_for_sub_view)
     }
@@ -4305,6 +4374,20 @@ impl Ui {
 
     fn close_dialog(&mut self, e: &mut Editor) {
         if self.give_back_told_over() {
+            return;
+        }
+        // a preset page open over the export settings closes alone; the watermark's puts the
+        // watermark back as it was
+        if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
+            && x.preset_page.is_some()
+        {
+            x.preset_page = None;
+            return;
+        }
+        if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut()
+            && x.watermark_before.is_some()
+        {
+            export_watermark::press(x, export_watermark::CANCEL);
             return;
         }
         match self.dialog.take() {
@@ -4359,6 +4442,17 @@ impl Ui {
         {
             let change = a.change();
             e.adjust_show(a.preview.then_some(&change));
+        }
+    }
+
+    /// The export preview's written file sized again (its quality changed, or it opened): only
+    /// for the formats whose quality it sets.
+    fn preview_file_size(&mut self, e: &Editor) {
+        if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
+            p.size = p.quality().and_then(|_| {
+                let o = crate::files::ExportOptions { png_level: e.prefs().png_level, ..p.settings.options.clone() };
+                crate::files::export_bytes(e.document(), p.settings.kind, &o).ok().map(|b| b.len())
+            });
         }
     }
 
@@ -4419,6 +4513,9 @@ impl Ui {
             options: self.export_options.clone(),
             doc: (d.width, d.height, d.dpi),
             batch: Some(folder),
+            presets: self.export_presets.clone(),
+            preset_page: None,
+            watermark_before: None,
         })));
     }
 
@@ -4478,6 +4575,9 @@ impl Ui {
             options: self.export_options.clone(),
             doc: (d.width, d.height, d.dpi),
             batch: None,
+            presets: self.export_presets.clone(),
+            preset_page: None,
+            watermark_before: None,
         })));
         self.bump();
     }
@@ -5293,6 +5393,11 @@ impl Ui {
                 e.rotate_by(a - now);
             }
             SliderId::SubZoom => self.sub_view.zoom_slide(tx),
+            SliderId::PreviewZoom => {
+                if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
+                    p.zoom = Some(batch::preview_slider_zoom(tx));
+                }
+            }
             SliderId::PreviewScroll(down) => {
                 let doc = e.document();
                 let lift = self.dialog_lift();

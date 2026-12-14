@@ -797,6 +797,12 @@ pub struct ExportSettings {
     pub doc: (u32, u32, u32),
     /// Part of a batch export: the folder it goes into (the system's address for it).
     pub batch: Option<String>,
+    /// The presets kept (every format's; the list shows this one's).
+    pub presets: Vec<super::export_presets::ExportPreset>,
+    /// Add to presets or Edit preset, open over the settings.
+    pub preset_page: Option<super::export_presets::PresetPage>,
+    /// Watermark settings open over the settings: the watermark as it was (Cancel puts it back).
+    pub watermark_before: Option<crate::watermark::Watermark>,
 }
 
 /// The export settings' checkboxes and radio buttons.
@@ -824,6 +830,40 @@ impl ExportSettings {
             FileKind::Webp => 58.0,
             _ => 0.0,
         }
+    }
+
+    /// The preset the settings agree with (its place in the whole list), if any: the Preset list
+    /// shows it, else Custom (ours, as the line and tone conversion's list).
+    pub fn preset_shown(&self) -> Option<usize> {
+        let doc = (self.doc.0, self.doc.1);
+        super::export_presets::of_kind(&self.presets, self.kind)
+            .into_iter()
+            .find(|(_, p)| p.matches(&self.options, doc))
+            .map(|(i, _)| i)
+    }
+
+    /// A preset button pressed (`k`): the pages opened, or the open page's button.
+    pub(super) fn preset_press(&mut self, k: u8) {
+        use super::export_presets::{self as ep, PageDone, PresetPage};
+        if let Some(page) = self.preset_page.as_mut() {
+            if let PageDone::Closed = ep::press(page, k, &mut self.presets, self.kind, &self.options) {
+                self.preset_page = None;
+            }
+            return;
+        }
+        self.preset_page = match k {
+            // every group it can hold ticked at first (ours)
+            ep::ADD => Some(PresetPage::Add {
+                name: ep::new_name(&self.presets, self.kind),
+                groups: std::array::from_fn(|g| ep::items(self.kind).iter().any(|(i, _, live)| *i == g && *live)),
+                asked: false,
+            }),
+            ep::EDIT => {
+                let first = ep::of_kind(&self.presets, self.kind).first().map(|(_, p)| p.name.clone());
+                Some(PresetPage::Edit { chosen: first.as_ref().map(|_| 0), name: first.unwrap_or_default() })
+            }
+            _ => None,
+        };
     }
 
     fn title(&self) -> &'static str {
@@ -1113,7 +1153,18 @@ impl Dialog {
             (Dialog::Resolution(r), FieldId::DialogHeight) => r.height.to_string(),
             (Dialog::Resolution(r), FieldId::DialogAmount) => format!("{:.2}", r.scale()),
             (Dialog::Resolution(r), FieldId::DialogDpi) => r.dpi.to_string(),
+            (Dialog::ExportSettings(x), FieldId::DialogName) => match &x.preset_page {
+                Some(
+                    super::export_presets::PresetPage::Add { name, .. }
+                    | super::export_presets::PresetPage::Edit { name, .. },
+                ) => name.clone(),
+                None => String::new(),
+            },
+            (Dialog::ExportSettings(x), FieldId::Adjust(i)) if x.watermark_before.is_some() => {
+                super::export_watermark::field(&x.options.watermark, i).unwrap_or_default()
+            }
             (Dialog::ExportSettings(x), id) => export_field(x, id),
+            (Dialog::ExportPreview(p), FieldId::Adjust(0)) => p.quality().map_or(String::new(), |q| q.to_string()),
             (Dialog::BatchExport(b), FieldId::DialogName) => b.prefix.clone(),
             (Dialog::PdfInfo(p), FieldId::Adjust(i)) => {
                 let info = &p.settings.options.pdf;
@@ -1174,8 +1225,27 @@ impl Dialog {
             c.set_field(usize::from(i), text);
             return;
         }
+        if let (Dialog::ExportSettings(x), FieldId::DialogName) = (&mut *self, id) {
+            if let Some(super::export_presets::PresetPage::Add { name, asked, .. }) = x.preset_page.as_mut() {
+                *name = text.chars().filter(|c| !c.is_control()).take(64).collect();
+                *asked = false;
+            } else if let Some(super::export_presets::PresetPage::Edit { name, .. }) = x.preset_page.as_mut() {
+                *name = text.chars().filter(|c| !c.is_control()).take(64).collect();
+            }
+            return;
+        }
+        if let (Dialog::ExportSettings(x), FieldId::Adjust(i)) = (&mut *self, id)
+            && x.watermark_before.is_some()
+            && super::export_watermark::set_field(&mut x.options.watermark, i, text)
+        {
+            return;
+        }
         if let Dialog::ExportSettings(x) = &mut *self {
             set_export_field(x, id, text);
+            return;
+        }
+        if let (Dialog::ExportPreview(p), FieldId::Adjust(0)) = (&mut *self, id) {
+            p.set_quality(text);
             return;
         }
         let clean = |t: &str| t.chars().filter(|c| !c.is_control()).take(256).collect::<String>();
@@ -1483,6 +1553,17 @@ impl Dialog {
                     v.include_white = !v.include_white;
                 }
             }
+            (Dialog::ExportSettings(x), ToggleId::Export(k))
+                if (super::export_presets::ADD..super::export_watermark::FIRST).contains(&k)
+                    || x.preset_page.is_some() =>
+            {
+                x.preset_press(k);
+            }
+            (Dialog::ExportSettings(x), ToggleId::Export(k))
+                if k >= super::export_watermark::FIRST || x.watermark_before.is_some() =>
+            {
+                super::export_watermark::press(x, k);
+            }
             (Dialog::ExportSettings(x), ToggleId::Export(k)) => {
                 let o = &mut x.options;
                 let (w, h, dpi) = x.doc;
@@ -1577,6 +1658,17 @@ impl Dialog {
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => {
                 (vec!["For illustration".to_owned(), "For comic".to_owned()], Some(usize::from(x.options.comic)))
             }
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(l)) if super::export_watermark::is_list(l) => {
+                super::export_watermark::choices(&x.options.watermark, l).unwrap_or_default()
+            }
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_presets::PRESET_LIST)) => {
+                let list = super::export_presets::of_kind(&x.presets, x.kind);
+                let shown = x.preset_shown().and_then(|i| list.iter().position(|(j, _)| *j == i));
+                let mut names: Vec<String> = list.iter().map(|(_, p)| p.name.clone()).collect();
+                names.push("Custom".to_owned());
+                let custom = names.len() - 1;
+                (names, Some(shown.unwrap_or(custom)))
+            }
             (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::BATCH_FORMAT_LIST)) => (
                 super::batch::BATCH_FORMATS.iter().map(|(_, n)| (*n).to_owned()).collect(),
                 super::batch::BATCH_FORMATS.iter().position(|(k, _)| *k == b.kind),
@@ -1639,6 +1731,16 @@ impl Dialog {
                 x.options.colour = ExpressionColour::ALL.get(i).copied().unwrap_or_default();
             }
             (Dialog::ExportSettings(x), ChoiceId::AdjustList(EXPORT_PROCESS_LIST)) => x.options.comic = i == 1,
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(l)) if super::export_watermark::is_list(l) => {
+                super::export_watermark::choose(&mut x.options.watermark, l, i);
+            }
+            (Dialog::ExportSettings(x), ChoiceId::AdjustList(super::export_presets::PRESET_LIST)) => {
+                // a preset chosen: its groups put in (Custom keeps the settings)
+                let p = super::export_presets::of_kind(&x.presets, x.kind).get(i).map(|(_, p)| (*p).clone());
+                if let Some(p) = p {
+                    x.options = p.apply(&x.options, (x.doc.0, x.doc.1));
+                }
+            }
             (Dialog::BatchExport(b), ChoiceId::AdjustList(super::batch::BATCH_FORMAT_LIST)) => {
                 if let Some((k, _)) = super::batch::BATCH_FORMATS.get(i) {
                     b.kind = *k;
@@ -3316,6 +3418,7 @@ fn export_field(x: &ExportSettings, id: FieldId) -> String {
         (FieldId::DialogHeight, _) => h.to_string(),
         (FieldId::DialogDpi, OutputSize::Dpi(d)) => d.to_string(),
         (FieldId::DialogDpi, _) => x.doc.2.to_string(),
+        (FieldId::Adjust(0), _) if x.kind == FileKind::Webp => x.options.webp_quality.to_string(),
         (FieldId::Adjust(0), _) => x.options.quality.to_string(),
         _ => String::new(),
     }
@@ -3345,6 +3448,7 @@ fn set_export_field(x: &mut ExportSettings, id: FieldId, text: &str) {
             o.size = OutputSize::Pixels(w, whole(v));
         }
         FieldId::DialogDpi => o.size = OutputSize::Dpi((v.round() as u32).clamp(1, 9_999)),
+        FieldId::Adjust(0) if x.kind == FileKind::Webp => o.webp_quality = (v.round() as u32).clamp(1, 100) as u8,
         FieldId::Adjust(0) => o.quality = (v.round() as u32).clamp(1, 100) as u8,
         _ => {}
     }
@@ -4367,7 +4471,19 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     // the preset row and OK / Cancel
     // (measured: the label 25 units in, the list from 89 to 324)
     out.text(R::new(r.x + 25.0, top + 41.0, 60.0, 18.0), "Preset:", TEXT, th.text, Align::Left);
-    dropdown(out, R::new(r.x + 89.0, top + 40.0, 235.0, 20.0), "Custom", None);
+    let shown = x.preset_shown().and_then(|i| x.presets.get(i)).map_or("Custom", |p| p.name.as_str());
+    let list = ChoiceId::AdjustList(super::export_presets::PRESET_LIST);
+    dropdown(out, R::new(r.x + 89.0, top + 40.0, 235.0, 20.0), shown, Some(list));
+    // Add to presets and Edit preset (their names read; the icons and places ours)
+    for (bx, icon, k) in [
+        (330.0, super::icons::Icon::DownloadTray, super::export_presets::ADD),
+        (354.0, super::icons::Icon::Wrench, super::export_presets::EDIT),
+    ] {
+        let b = R::new(r.x + bx, top + 40.0, 22.0, 20.0);
+        out.round(b, th.field, 2.0);
+        out.icon(b, icon, 15.0, th.icon);
+        out.hit(b, Hit::Toggle(ToggleId::Export(k)));
+    }
     button(out, R::new(r.x + 469.0, top + 39.0, 78.0, 21.0), "OK", Some(Action::DialogOk), true);
     button(out, R::new(r.x + 469.0, top + 63.0, 78.0, 21.0), "Cancel", Some(Action::DialogCancel), false);
     let pdf = x.kind == FileKind::Pdf;
@@ -4391,8 +4507,10 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
             header(out, y + 26.0, "WebP Settings");
             radio(out, x0, y + 54.0, !o.small_webp, "Prioritize quality", EXPORT_WEBP_QUALITY);
             radio(out, x0, y + 78.0, o.small_webp, "Prioritize file size", EXPORT_WEBP_SIZE);
-            out.text(R::new(r.x + 200.0, top + y + 69.0, 60.0, 18.0), "Quality:", TEXT, th.text_disabled, Align::Right);
-            number(out, R::new(r.x + 266.0, top + y + 68.0, 50.0, 20.0), FieldId::Adjust(0), false);
+            // the quality: live once the file's size comes first (the lossy file's)
+            let colour = if o.small_webp { th.text } else { th.text_disabled };
+            out.text(R::new(r.x + 200.0, top + y + 69.0, 60.0, 18.0), "Quality:", TEXT, colour, Align::Right);
+            number(out, R::new(r.x + 266.0, top + y + 68.0, 50.0, 20.0), FieldId::Adjust(0), o.small_webp);
         }
         _ => {}
     }
@@ -4467,12 +4585,21 @@ fn export_settings(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, field: O
     );
     out.text(R::new(x0, top + y + 531.0, 128.0, 18.0), "Rasterize:", TEXT, th.text, Align::Right);
     dropdown(out, R::new(r.x + 154.0, top + y + 530.0, 288.0, 20.0), "Prefer quality", None);
-    // watermark (not built: greyed)
+    // the watermark: its check and its settings (the noise pattern not built: greyed)
     header(out, y + 569.0, "Watermark");
-    check(out, x0, y + 596.0, false, "Watermark", None);
+    check(out, x0, y + 596.0, o.watermark.on, "Watermark", Some(super::export_watermark::ON));
     check(out, x0, y + 625.0, false, "Noise pattern", None);
-    button(out, R::new(x0, top + y + 648.0, 400.0, 20.0), "Watermark settings", None, false);
+    let settings = R::new(x0, top + y + 648.0, 400.0, 20.0);
+    out.round(settings, th.field, 2.0);
+    out.text(settings, "Watermark settings", TEXT, th.text, Align::Centre);
+    out.hit(settings, Hit::Toggle(ToggleId::Export(super::export_watermark::OPEN)));
     out.unclip();
+    if let Some(page) = &x.preset_page {
+        super::export_presets::draw_page(out, r, page, &x.presets, x.kind, th, field);
+    }
+    if x.watermark_before.is_some() {
+        super::export_watermark::draw_page(out, r, x, th, field);
+    }
 }
 
 /// The colour settings dialog's other ways' places in dialog `r` (measured at 150 %): the hue ring

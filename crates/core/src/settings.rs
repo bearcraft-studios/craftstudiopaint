@@ -843,6 +843,10 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
         "lineTonePresets".into(),
         json!(ui.line_tone_presets.iter().map(crate::ui::linetone::preset_json).collect::<Vec<_>>()),
     );
+    if !ui.export_presets.is_empty() {
+        let list: Vec<Value> = ui.export_presets.iter().map(crate::ui::export_presets::preset_json).collect();
+        m.insert("exportPresets".into(), Value::Array(list));
+    }
     m.insert("workspace".into(), workspace_json(&ui.work));
     if !ui.tool_materials.is_empty() {
         let list: Vec<Value> = ui.tool_materials.iter().map(|t| json!({ "name": t.name, "key": t.key })).collect();
@@ -1009,6 +1013,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(a) = v.get("lineTonePresets").and_then(Value::as_array) {
         ui.line_tone_presets = a.iter().filter_map(crate::ui::linetone::preset_of).collect();
+    }
+    if let Some(a) = v.get("exportPresets").and_then(Value::as_array) {
+        ui.export_presets = a.iter().filter_map(crate::ui::export_presets::preset_of).collect();
     }
     if let Some(b) = v.get("selectionLauncher").and_then(Value::as_bool) {
         ui.selection_launcher = b;
@@ -1446,6 +1453,31 @@ mod tests {
             assert_eq!(inky2.settings.size_px(), 40.0);
             assert_eq!(inky2.initial.size_px(), 33.0);
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_presets_are_kept_between_launches() {
+        use crate::ui::export_presets::ExportPreset;
+        let dir = temp("export-presets");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        let preset = ExportPreset {
+            name: "Print".into(),
+            kind: crate::ui::FileKind::Psd,
+            groups: [true, false, true, false, false, true],
+            options: crate::files::ExportOptions {
+                background: true,
+                size: crate::files::OutputSize::Dpi(350),
+                ..crate::files::ExportOptions::default()
+            },
+        };
+        s.with_ui(|ui, _, _| ui.export_presets = vec![preset.clone()]);
+        s.keep_settings();
+        let back = Session::new();
+        back.set_settings_folder(dir.to_string_lossy().into_owned());
+        back.with_ui(|ui, _, _| assert_eq!(ui.export_presets, vec![preset.clone()]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -33,6 +33,8 @@ pub mod subview;
 pub mod sut;
 pub mod touch;
 pub mod ui;
+pub mod vp8;
+pub mod watermark;
 
 pub(crate) use craftstudiopaint_engine::par;
 #[cfg(target_os = "android")]
@@ -1057,7 +1059,9 @@ impl Session {
     /// A picture (PNG or JPEG) added to Color Match's sources, as `UiRequest::OpenPicture` asked.
     pub fn add_picture(&self, name: String, bytes: Vec<u8>) -> bool {
         self.with(|st| {
-            if st.ui.take_picture_for_sub_view() {
+            if st.ui.take_picture_for_watermark() {
+                st.ui.watermark_picture(&name, &bytes)
+            } else if st.ui.take_picture_for_sub_view() {
                 st.ui.add_sub_view_picture(&mut st.editor, &name, bytes)
             } else {
                 st.ui.add_match_picture(&mut st.editor, &name, &bytes)

@@ -75,6 +75,48 @@ pub struct PreviewDialog {
     /// The first fit button: lit once pressed (measured), the picture fitted as it turns on and
     /// the zoom kept as it turns off.
     pub fit_lock: bool,
+    /// The written file's size in bytes, for the formats whose quality the preview sets (none:
+    /// shown as dashes, as measured for a PNG).
+    pub size: Option<usize>,
+}
+
+impl PreviewDialog {
+    /// The preview of the export `settings` describe, fitted, its file not yet sized.
+    pub fn new(settings: ExportSettings) -> PreviewDialog {
+        PreviewDialog { settings, zoom: None, scroll: (0.0, 0.0), fit_lock: false, size: None }
+    }
+
+    /// The quality the preview's field sets: a JPEG's, a WebP's when its file's size comes first
+    /// (the field is live for those; greyed for the rest, as measured for a PNG).
+    pub fn quality(&self) -> Option<u8> {
+        let o = &self.settings.options;
+        match self.settings.kind {
+            FileKind::Jpeg => Some(o.quality),
+            FileKind::Webp if o.small_webp => Some(o.webp_quality),
+            _ => None,
+        }
+    }
+
+    /// The field typed: the quality set (1 to 100, as the settings' own field).
+    pub fn set_quality(&mut self, text: &str) {
+        let Some(v) = text.trim().parse::<f32>().ok().filter(|v| v.is_finite()) else { return };
+        let q = v.round().clamp(1.0, 100.0) as u8;
+        let o = &mut self.settings.options;
+        match self.settings.kind {
+            FileKind::Jpeg => o.quality = q,
+            FileKind::Webp if o.small_webp => o.webp_quality = q,
+            _ => {}
+        }
+    }
+
+    /// The file size's line: kilobytes (1024 bytes) to two places, or dashes (the measured
+    /// forms).
+    pub fn size_text(&self) -> String {
+        match (self.quality(), self.size) {
+            (Some(_), Some(n)) => format!("{:4.2} [KByte]", n as f64 / 1024.0),
+            _ => "----- [KByte]".to_owned(),
+        }
+    }
 }
 
 /// How far past the picture the preview scrolls on each side, a share of the view, with each
@@ -88,8 +130,38 @@ pub const PREVIEW_THUMB_SHORT: f32 = 2.0;
 /// and 97.5 for 100 %; a log scale through both (the slider's ends not measured), kept on its
 /// wedge.
 pub fn preview_knob_px(zoom: f32) -> f32 {
-    let k = 10.0 / (1.0f32 / 0.392).ln();
-    (97.5 + k * zoom.max(1e-4).ln()).clamp(31.0, 133.0)
+    (97.5 + PREVIEW_KNOB_K * zoom.max(1e-4).ln()).clamp(PREVIEW_KNOB_ENDS.0, PREVIEW_KNOB_ENDS.1)
+}
+
+/// The knob's px (at 150 %) for each step of the zoom by e, and the ends its middle keeps to.
+const PREVIEW_KNOB_K: f32 = 10.0 / 0.936_493;
+const PREVIEW_KNOB_ENDS: (f32, f32) = (31.0, 133.0);
+
+/// The zoom a press or drag at share `tx` along the slider's wedge (28 to 137 px at 150 %) sets:
+/// the knob's scale undone, within the canvas's zoom limits (ours: the slider's ends not
+/// measured).
+pub fn preview_slider_zoom(tx: f32) -> f32 {
+    let px = (28.0 + tx.clamp(0.0, 1.0) * 109.0).clamp(PREVIEW_KNOB_ENDS.0, PREVIEW_KNOB_ENDS.1);
+    ((px - 97.5) / PREVIEW_KNOB_K).exp().clamp(crate::editor::MIN_ZOOM_STEP, crate::editor::MAX_ZOOM_STEP)
+}
+
+/// The zoom the third fit button sets: the picture at its print size, an inch of it an inch of
+/// the screen at the display resolution set, else at 72 dpi (ours: the measured 100 % for a
+/// 72 dpi picture with none set).
+pub fn preview_print_zoom(display_dpi: Option<f32>, picture_dpi: u32) -> f32 {
+    let screen = display_dpi.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(72.0);
+    (screen / picture_dpi.max(1) as f32).clamp(crate::editor::MIN_ZOOM_STEP, crate::editor::MAX_ZOOM_STEP)
+}
+
+/// The next zoom step in (`up`) or out from `now` on the scale list `steps` (ours: the canvas's
+/// list, the preview's view being the canvas's kind), the list's end staying.
+pub fn preview_step(steps: &[f32], now: f32, up: bool) -> f32 {
+    let next = if up {
+        steps.iter().copied().find(|z| *z > now * 1.001).or(steps.last().copied())
+    } else {
+        steps.iter().rev().copied().find(|z| *z < now / 1.001).or(steps.first().copied())
+    };
+    next.unwrap_or(now)
 }
 
 /// The preview's inner view (inside its scroll bars) and its two tracks (across, down), measured
@@ -325,6 +397,7 @@ pub fn preview(
     density: f32,
     image: Option<(u64, u64)>,
     th: &Theme,
+    typing: Option<FieldId>,
 ) {
     let u = |px: f32| px / 1.5;
     let zoom = preview_zoom(p, preview_view(r), picture, density);
@@ -377,6 +450,7 @@ pub fn preview(
     let knob = at(preview_knob_px(zoom) - 3.0, 546.0, 6.0, 30.0);
     out.rect(knob, 0x8A8A8A);
     out.rect(knob.inset(px1), 0x676767);
+    out.hit(R::new(wedge.x, knob.y, wedge.w, knob.h), Hit::Slider(SliderId::PreviewZoom));
     out.text(at(150.0, 549.0, 60.0, 24.0), format!("{:.1}", zoom * 100.0), TEXT, th.text, Align::Centre);
     if p.fit_lock {
         out.rect(at(334.0, 546.0, 42.0, 30.0), 0x677187);
@@ -394,8 +468,12 @@ pub fn preview(
         out.hit(b, Hit::Act(action));
     }
     out.vline(r.x + u(457.0), r.y + u(545.0), r.y + u(625.0), th.separator);
-    out.text(at(472.0, 552.0, 120.0, 26.0), "Quality:".to_owned(), TEXT, th.text_disabled, Align::Left);
-    field_box(out, at(622.0, 545.0, 98.0, 37.0), "100".into(), None, None, th);
-    out.text(at(472.0, 597.0, 120.0, 26.0), "File size".to_owned(), TEXT, th.text_disabled, Align::Left);
-    out.text(at(607.0, 597.0, 120.0, 26.0), "----- [KByte]".to_owned(), TEXT, th.text_disabled, Align::Left);
+    // the quality, live for the formats it changes, and the written file's size
+    let quality = p.quality();
+    let colour = if quality.is_some() { th.text } else { th.text_disabled };
+    out.text(at(472.0, 552.0, 120.0, 26.0), "Quality:".to_owned(), TEXT, colour, Align::Left);
+    let shown = quality.map_or_else(|| "100".to_owned(), |q| q.to_string());
+    field_box(out, at(622.0, 545.0, 98.0, 37.0), shown, quality.map(|_| FieldId::Adjust(0)), typing, th);
+    out.text(at(472.0, 597.0, 120.0, 26.0), "File size".to_owned(), TEXT, colour, Align::Left);
+    out.text(at(607.0, 597.0, 160.0, 26.0), p.size_text(), TEXT, colour, Align::Left);
 }

@@ -97,7 +97,7 @@ pub struct Images {
     wanted: HashMap<u64, Want>,
     made: HashMap<u64, UiImage>,
     /// The settings the export preview's picture is made with.
-    export: Option<crate::files::ExportOptions>,
+    export: Option<(super::FileKind, crate::files::ExportOptions)>,
     /// The colour settings dialog its other round buttons' pictures are made from.
     pick: Option<super::dialog::ColourPick>,
     /// The inks the CMYK page shows (its tracks are made from them).
@@ -129,8 +129,8 @@ impl Images {
         version
     }
 
-    /// The settings the export preview's picture is made with (none: no preview open).
-    pub fn set_export(&mut self, options: Option<crate::files::ExportOptions>) {
+    /// The format and settings the export preview's picture is made with (none: no preview open).
+    pub fn set_export(&mut self, options: Option<(super::FileKind, crate::files::ExportOptions)>) {
         if self.export != options {
             self.made.remove(&EXPORT_PREVIEW);
         }
@@ -174,7 +174,8 @@ impl Images {
             return Some(img.clone());
         }
         let rgba = if id == EXPORT_PREVIEW {
-            export_preview(e, self.export.as_ref()?, want.width, want.height)
+            let (kind, o) = self.export.as_ref()?;
+            export_preview(e, *kind, o, want.width, want.height)
         } else if (CYAN_TRACK..=BLACK_TRACK).contains(&id) {
             ink_track((id - CYAN_TRACK) as usize, self.inks, want.width.max(1), want.height.max(1))
         } else if id == PICK_AXIS_SQUARE || id == PICK_AXIS_BAR {
@@ -210,18 +211,30 @@ impl Images {
 
 /// The export as it will be written, scaled to `width` × `height` (straight RGBA, clear parts as
 /// a checker).
-fn export_preview(e: &Editor, o: &crate::files::ExportOptions, width: u32, height: u32) -> Vec<u8> {
-    let picture = crate::files::export_picture(e.document(), o);
-    let (pw, ph) = (picture.width().max(1), picture.height().max(1));
+/// The export preview's picture: the file as written for the formats that lose detail (ours:
+/// read back, so their loss shows), else the export's picture; over a checker where clear.
+fn export_preview(
+    e: &Editor,
+    kind: super::FileKind,
+    o: &crate::files::ExportOptions,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let (pw, ph, rgba) = crate::files::written_picture(e.document(), kind, o).unwrap_or_else(|| {
+        let picture = crate::files::export_picture(e.document(), o);
+        (picture.width(), picture.height(), crate::files::straight(&picture))
+    });
+    let (pw, ph) = (pw.max(1), ph.max(1));
     let mut out = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height {
         for x in 0..width {
-            let sx = (u64::from(x) * u64::from(pw) / u64::from(width.max(1))).min(u64::from(pw - 1)) as u32;
-            let sy = (u64::from(y) * u64::from(ph) / u64::from(height.max(1))).min(u64::from(ph - 1)) as u32;
-            let [r, g, b, a] = picture.pixel(sx, sy);
+            let sx = (u64::from(x) * u64::from(pw) / u64::from(width.max(1))).min(u64::from(pw - 1)) as usize;
+            let sy = (u64::from(y) * u64::from(ph) / u64::from(height.max(1))).min(u64::from(ph - 1)) as usize;
+            let at = (sy * pw as usize + sx) * 4;
+            let [r, g, b, a] = rgba.get(at..at + 4).and_then(|p| p.try_into().ok()).unwrap_or([0u8; 4]);
             let back: u16 = if (x / 8 + y / 8) % 2 == 0 { 255 } else { 204 };
-            let k = 255 - u16::from(a);
-            let over = |v: u8| ((u16::from(v) * 255 + back * k + 127) / 255).min(255) as u8;
+            let (a, k) = (u16::from(a), 255 - u16::from(a));
+            let over = |v: u8| ((u16::from(v) * a + back * k + 127) / 255).min(255) as u8;
             out.extend_from_slice(&[over(r), over(g), over(b), 255]);
         }
     }

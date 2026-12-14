@@ -1405,7 +1405,7 @@ pub enum ExpressionColour {
     Auto,
     /// Black or white by brightness.
     Threshold,
-    /// Black and white by tone (ours: as Threshold, not measured).
+    /// Black and white by tone: greys screened into dots (ours: a new tone's screen).
     Toning,
     Gray,
     Rgb,
@@ -1455,14 +1455,19 @@ pub struct ExportOptions {
     pub comic: bool,
     /// JPEG's quality, 1..100.
     pub quality: u8,
-    /// WebP: prioritise the file's size (else its quality; ours lossless either way).
+    /// WebP: prioritise the file's size (a lossy picture at `webp_quality`), else its quality
+    /// (lossless).
     pub small_webp: bool,
+    /// WebP's quality for the smaller file, 1..100 (100 as the settings start).
+    pub webp_quality: u8,
     /// PSD and PSB: the picture as one background layer.
     pub background: bool,
     /// PDF: its document information, page layout and compression.
     pub pdf: crate::pdf::PdfInfo,
     /// PNG: how hard the picture is packed (the File preference's).
     pub png_level: crate::prefs::PngLevel,
+    /// A picture laid over what goes out (the Watermark group).
+    pub watermark: crate::watermark::Watermark,
 }
 
 impl Default for ExportOptions {
@@ -1478,9 +1483,11 @@ impl Default for ExportOptions {
             comic: false,
             quality: 100,
             small_webp: false,
+            webp_quality: 100,
             background: false,
             pdf: crate::pdf::PdfInfo::default(),
             png_level: crate::prefs::PngLevel::Mid,
+            watermark: crate::watermark::Watermark::default(),
         }
     }
 }
@@ -1534,8 +1541,14 @@ pub fn export_document(doc: &Document, o: &ExportOptions) -> Document {
 pub fn export_picture(doc: &Document, o: &ExportOptions) -> Raster {
     let d = export_document(doc, o);
     let mut r = flattened(&d);
+    // the watermark over the picture at its output size, before its colours are expressed (ours)
+    o.watermark.lay(&mut r);
     let (w, h) = (r.width(), r.height());
     let grey = craftstudiopaint_engine::fills::luma;
+    // toning screens the greys with a new tone's screen (60 lines an inch, circles at 45
+    // degrees) at the export's resolution, black where its dots cover, else white (ours: the
+    // advanced colour settings' tone rows not built)
+    let screen = craftstudiopaint_engine::fills::Tone::default();
     for y in 0..h {
         for x in 0..w {
             let [mut cr, mut cg, mut cb, mut a] = r.pixel(x, y).map(f32::from);
@@ -1548,9 +1561,14 @@ pub fn export_picture(doc: &Document, o: &ExportOptions) -> Raster {
                     let v = grey(cr, cg, cb);
                     (cr, cg, cb) = (v, v, v);
                 }
-                ExpressionColour::Threshold | ExpressionColour::Toning => {
+                ExpressionColour::Threshold => {
                     // half the pixel's own opacity is the threshold (the colours premultiplied)
                     let v = if a > 0.0 && grey(cr, cg, cb) / a >= 0.5 { a } else { 0.0 };
+                    (cr, cg, cb) = (v, v, v);
+                }
+                ExpressionColour::Toning => {
+                    let ink = screen.apply([cr, cg, cb, a].map(|v| v / 255.0), x, y, d.dpi);
+                    let v = if a > 0.0 && ink[3] <= 0.0 { a } else { 0.0 };
                     (cr, cg, cb) = (v, v, v);
                 }
                 ExpressionColour::Auto | ExpressionColour::Rgb => {}
@@ -1598,20 +1616,64 @@ pub fn export_bytes(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions
                 FileKind::Bmp => Ok(bmp_bytes(&d)),
                 FileKind::Tiff => Ok(tiff_bytes(&d)),
                 FileKind::Tga => Ok(tga_bytes(&d)),
-                _ => webp_bytes(&d),
+                _ => webp_export_bytes(&d, o),
             }
         }
     }
 }
 
-/// The picture as a lossless WebP (measured: the quality setting's file is lossless).
-pub fn webp_bytes(doc: &Document) -> Result<Vec<u8>, String> {
+/// The picture a lossy export's file holds, read back (straight RGBA, its size): a JPEG's, a
+/// WebP's whose file's size comes first; none for the formats that keep every pixel.
+pub fn written_picture(doc: &Document, kind: crate::ui::FileKind, o: &ExportOptions) -> Option<(u32, u32, Vec<u8>)> {
+    use crate::ui::FileKind;
+    match kind {
+        FileKind::Jpeg => {
+            let bytes = export_bytes(doc, kind, o).ok()?;
+            let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+            let px = d.decode().ok()?;
+            let info = d.info()?;
+            let rgba = match info.pixel_format {
+                jpeg_decoder::PixelFormat::RGB24 => {
+                    px.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, 255]).collect()
+                }
+                jpeg_decoder::PixelFormat::L8 => px.iter().flat_map(|v| [*v, *v, *v, 255]).collect(),
+                _ => return None,
+            };
+            Some((u32::from(info.width), u32::from(info.height), rgba))
+        }
+        FileKind::Webp if o.small_webp => {
+            let bytes = export_bytes(doc, kind, o).ok()?;
+            let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+            let mut buf = vec![0; d.output_buffer_size()?];
+            d.read_image(&mut buf).ok()?;
+            let (w, h) = d.dimensions();
+            let rgba = if d.has_alpha() {
+                buf
+            } else {
+                buf.as_chunks::<3>().0.iter().flat_map(|[r, g, b]| [*r, *g, *b, 255]).collect()
+            };
+            Some((w, h, rgba))
+        }
+        _ => None,
+    }
+}
+
+/// The picture as an exported WebP: lossless when its quality comes first (measured), else lossy
+/// at the quality set; the sRGB profile in it when asked (measured: VP8X, ICCP, VP8L).
+pub fn webp_export_bytes(doc: &Document, o: &ExportOptions) -> Result<Vec<u8>, String> {
     let picture = flattened(doc);
     let rgba = straight(&picture);
+    let profile = if o.icc { crate::icc::srgb_profile() } else { Vec::new() };
+    if o.small_webp {
+        let icc = (!profile.is_empty()).then_some(profile.as_slice());
+        return crate::vp8::webp_lossy(&rgba, picture.width(), picture.height(), o.webp_quality, icc);
+    }
     let mut out = Vec::new();
-    image_webp::WebPEncoder::new(&mut out)
-        .encode(&rgba, picture.width(), picture.height(), image_webp::ColorType::Rgba8)
-        .map_err(|e| e.to_string())?;
+    let mut enc = image_webp::WebPEncoder::new(&mut out);
+    if !profile.is_empty() {
+        enc.set_icc_profile(profile);
+    }
+    enc.encode(&rgba, picture.width(), picture.height(), image_webp::ColorType::Rgba8).map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -2751,6 +2813,76 @@ mod tests {
         let has = |s: &[u8]| psd.windows(s.len()).any(|w| w == s);
         assert!(has(b"Layer 1") && has(b"</Layer group>") && has(b"Folder 1") && has(b"Paper"));
         assert_eq!(packbits(&[7, 7, 7, 7, 1, 2]), vec![253, 7, 1, 1, 2]);
+    }
+
+    #[test]
+    fn duotone_toning_screens_greys_into_dots_black_and_white_staying() {
+        // a 72 dpi strip: white, a mid grey, black, a light grey, each 48 px across
+        let mut picture = Raster::new(192, 48);
+        for (band, v) in [255u8, 128, 0, 200].into_iter().enumerate() {
+            for y in 0..48 {
+                for x in 0..48 {
+                    picture.set_pixel(band as u32 * 48 + x, y, [v, v, v, 255]);
+                }
+            }
+        }
+        let doc = picture_document(picture, 72);
+        let toned =
+            export_picture(&doc, &ExportOptions { colour: ExpressionColour::Toning, ..ExportOptions::default() });
+        let black_share = |band: u32| {
+            let mut n = 0;
+            for y in 0..48 {
+                for x in 0..48 {
+                    let p = toned.pixel(band * 48 + x, y);
+                    assert!(p == [0, 0, 0, 255] || p == [255, 255, 255, 255], "{p:?}");
+                    n += usize::from(p[0] == 0);
+                }
+            }
+            n as f32 / (48.0 * 48.0)
+        };
+        let shares = [0, 1, 2, 3].map(black_share);
+        // white and black kept; the greys in dots about as dark as they are
+        assert_eq!((shares[0], shares[2]), (0.0, 1.0));
+        assert!((shares[1] - 0.5).abs() < 0.12 && (shares[3] - 0.22).abs() < 0.1, "{shares:?}");
+        // where the threshold makes the mid grey all one colour
+        let cut =
+            export_picture(&doc, &ExportOptions { colour: ExpressionColour::Threshold, ..ExportOptions::default() });
+        assert!((0..48).all(|x| cut.pixel(48 + x, 10) == cut.pixel(48, 10)));
+    }
+
+    #[test]
+    fn a_webp_is_lossless_with_its_profile_or_smaller_and_lossy_when_its_size_comes_first() {
+        use crate::ui::FileKind;
+        let mut e = painted();
+        e.flush();
+        let doc = e.document().clone();
+        let chunks = |b: &[u8]| {
+            let mut out = Vec::new();
+            let mut at = 12;
+            while at + 8 <= b.len() {
+                let len = u32::from_le_bytes(b[at + 4..at + 8].try_into().unwrap()) as usize;
+                out.push(String::from_utf8_lossy(&b[at..at + 4]).into_owned());
+                at += 8 + len + len % 2;
+            }
+            out
+        };
+        // as measured: the quality first, the sRGB profile in an extended container, lossless
+        let o = ExportOptions::default();
+        assert_eq!((o.small_webp, o.webp_quality), (false, 100));
+        let best = export_bytes(&doc, FileKind::Webp, &o).unwrap();
+        assert_eq!(chunks(&best), ["VP8X", "ICCP", "VP8L"]);
+        let plain = export_bytes(&doc, FileKind::Webp, &ExportOptions { icc: false, ..o.clone() }).unwrap();
+        assert_eq!(chunks(&plain), ["VP8L"]);
+        // the size first: a lossy frame at the quality set, smaller as the quality falls
+        let small = |q: u8| {
+            export_bytes(&doc, FileKind::Webp, &ExportOptions { small_webp: true, webp_quality: q, ..o.clone() })
+        };
+        let (at100, at75, at20) = (small(100).unwrap(), small(75).unwrap(), small(20).unwrap());
+        assert_eq!(chunks(&at75), ["VP8X", "ICCP", "VP8 "]);
+        assert!(at100.len() > at75.len() && at75.len() > at20.len(), "{} {} {}", at100.len(), at75.len(), at20.len());
+        let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(&at75)).unwrap();
+        assert_eq!(d.dimensions(), (doc.width, doc.height));
+        assert!(d.is_lossy());
     }
 
     #[test]
