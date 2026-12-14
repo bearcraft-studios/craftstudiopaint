@@ -1,6 +1,8 @@
 //! The liquify tool on the canvas: a drag warps the chosen raster layer under its disc, dab by
 //! dab (the press only marks where the stroke starts), kept as one undo step when it lifts. With
-//! the keys' "Flip liquify mode" (Alt as shipped) the drag works the opposite mode.
+//! the keys' "Flip liquify mode" (Alt as shipped) the drag works the opposite mode; with their
+//! "Straight line" (Shift as shipped) the drag lays a line from the press, worked along it when it
+//! lifts (as a drawing tool's straight line).
 
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
@@ -23,6 +25,8 @@ pub(crate) struct LiquifyDrag {
     /// The settings for this drag (the mode flipped when the keys ask).
     settings: Liquify,
     changed: bool,
+    /// A straight line's press and where the pointer is now (canvas pixels), and its pressure.
+    line: Option<(Vec2, Vec2, f32)>,
 }
 
 impl Editor {
@@ -43,10 +47,40 @@ impl Editor {
         };
     }
 
+    /// The settings as kept between launches.
+    pub(crate) fn liquify_json(&self) -> serde_json::Value {
+        let l = self.liquify;
+        let mode = LiquifyMode::ALL.iter().position(|m| *m == l.mode).unwrap_or(0);
+        serde_json::json!({
+            "size": l.size,
+            "mode": mode,
+            "strength": l.strength,
+            "hardness": l.hardness,
+            "antiAlias": l.anti_alias,
+            "referDragged": l.refer_dragged,
+        })
+    }
+
+    /// The settings kept between launches taken back (each missing or odd one left as it is).
+    pub(crate) fn set_liquify_json(&mut self, v: &serde_json::Value) {
+        let mut l = self.liquify;
+        let num = |k: &str| v.get(k).and_then(serde_json::Value::as_f64).map(|x| x as f32);
+        let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool);
+        l.size = num("size").unwrap_or(l.size);
+        l.strength = num("strength").unwrap_or(l.strength);
+        l.hardness = num("hardness").unwrap_or(l.hardness);
+        l.anti_alias = flag("antiAlias").unwrap_or(l.anti_alias);
+        l.refer_dragged = flag("referDragged").unwrap_or(l.refer_dragged);
+        if let Some(m) = v.get("mode").and_then(serde_json::Value::as_u64).and_then(|i| usize::try_from(i).ok()) {
+            l.mode = LiquifyMode::ALL.get(m).copied().unwrap_or(l.mode);
+        }
+        self.set_liquify(l);
+    }
+
     /// A press of the liquify tool at screen point `at`: on a raster layer that can be drawn on,
-    /// the drag starts there (`flip`: the opposite mode for this drag). False when nothing can be
-    /// warped.
-    pub fn liquify_press(&mut self, at: Vec2, flip: bool) -> bool {
+    /// the drag starts there (`flip`: the opposite mode for this drag; `straight`: a straight
+    /// line from here, worked when it lifts). False when nothing can be warped.
+    pub fn liquify_press(&mut self, at: Vec2, flip: bool, straight: bool) -> bool {
         self.end_stroke();
         self.liquify_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
@@ -59,7 +93,8 @@ impl Editor {
             settings.mode = settings.mode.flipped();
         }
         let before = self.snapshot();
-        self.liquify_drag = Some(LiquifyDrag { layer: self.layer, before, last: p, settings, changed: false });
+        let line = straight.then_some((p, p, 1.0));
+        self.liquify_drag = Some(LiquifyDrag { layer: self.layer, before, last: p, settings, changed: false, line });
         true
     }
 
@@ -68,6 +103,17 @@ impl Editor {
     /// stands (ours: a dab each move short of the spacing).
     pub fn liquify_to(&mut self, at: Vec2, pressure: f32) {
         let Some(p) = self.screen_to_canvas(at) else { return };
+        // a straight line only follows the pointer until it lifts
+        if let Some(LiquifyDrag { line: Some((_, to, force)), .. }) = self.liquify_drag.as_mut() {
+            (*to, *force) = (p, pressure);
+            self.mark_changed();
+            return;
+        }
+        self.liquify_along(p, pressure);
+    }
+
+    /// The drag's dabs from its last to canvas point `p` at pressure `pressure`.
+    fn liquify_along(&mut self, p: Vec2, pressure: f32) {
         let Some(d) = self.liquify_drag.as_mut() else { return };
         let Some(layer) = self.document.layer_mut(d.layer) else { return };
         let selection = self.selection.as_ref().map(|s| &s.selection);
@@ -89,8 +135,12 @@ impl Editor {
         self.changed();
     }
 
-    /// The liquify drag lifts: one undo step when it changed a pixel.
+    /// The liquify drag lifts: a straight line worked from its press to where it lifts; one undo
+    /// step when it changed a pixel.
     pub fn liquify_release(&mut self) {
+        if let Some((_, to, force)) = self.liquify_drag.as_ref().and_then(|d| d.line) {
+            self.liquify_along(to, force);
+        }
         let Some(d) = self.liquify_drag.take() else { return };
         if d.changed {
             self.history.record(d.before, STEP.to_owned());
@@ -102,6 +152,14 @@ impl Editor {
     /// Whether a liquify drag is under way.
     pub fn liquifying(&self) -> bool {
         self.liquify_drag.is_some()
+    }
+
+    /// A straight line being dragged out with the liquify tool, on the screen (screen pixels:
+    /// from its press to the pointer).
+    pub fn liquify_line(&self) -> Option<(Vec2, Vec2)> {
+        let (from, to, _) = self.liquify_drag.as_ref()?.line?;
+        let s = self.to_screen();
+        Some((s.apply(from), s.apply(to)))
     }
 }
 
@@ -143,7 +201,7 @@ mod tests {
         e.set_liquify(Liquify { size: 80.0, hardness: 100.0, ..Liquify::default() });
         let s = e.to_screen();
         let steps = e.history_done();
-        assert!(e.liquify_press(s.apply(Vec2::new(120.0, 100.0)), false));
+        assert!(e.liquify_press(s.apply(Vec2::new(120.0, 100.0)), false, false));
         e.liquify_to(s.apply(Vec2::new(170.0, 100.0)), 1.0);
         e.liquify_release();
         // the column's middle row went right with the drag, its far rows stayed
@@ -153,7 +211,7 @@ mod tests {
         assert_eq!(e.history_names().0.last().map(String::as_str), Some(STEP));
         assert!(e.undo() && (ink_x(&e, 100) - 150.0).abs() < 1e-3);
         // a drag that moved nothing is no step
-        assert!(e.liquify_press(s.apply(Vec2::new(20.0, 20.0)), false));
+        assert!(e.liquify_press(s.apply(Vec2::new(20.0, 20.0)), false, false));
         e.liquify_release();
         assert_eq!(e.history_done(), steps);
     }
@@ -203,18 +261,61 @@ mod tests {
     }
 
     #[test]
+    fn with_shift_a_liquify_drag_works_along_a_straight_line_when_it_lifts() {
+        use crate::touch::{HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, Touches};
+        let mut e = column();
+        e.set_liquify(Liquify { size: 60.0, hardness: 100.0, ..Liquify::default() });
+        let mut t = Touches::default();
+        t.mode = ToolMode::Liquify;
+        let m = e.to_screen();
+        let ev = |phase: Phase, x: f32, y: f32, time: f64| {
+            let p = m.apply(Vec2::new(x, y));
+            PointerEvent::new(1, phase, PointerKind::Pen, p.x, p.y, 1.0, 0.0, time)
+        };
+        // a drag from (120, 100) round by (150, 160) to (180, 100)
+        let drag = |t: &mut Touches, e: &mut Editor| {
+            t.handle(e, ev(Phase::Down, 120.0, 100.0, 0.0));
+            t.handle(e, ev(Phase::Move, 150.0, 160.0, 0.1));
+            t.handle(e, ev(Phase::Move, 180.0, 100.0, 0.2));
+        };
+        let steps = e.history_done();
+        // Shift ("Straight line" as shipped): nothing moves until it lifts, the line shows from the
+        // press to the pointer
+        t.keys = HeldKeys { shift: true, ..HeldKeys::default() };
+        drag(&mut t, &mut e);
+        assert!((ink_x(&e, 100) - 150.0).abs() < 1e-3 && (ink_x(&e, 135) - 150.0).abs() < 1e-3);
+        let (a, b) = e.liquify_line().unwrap();
+        assert!(a.distance(m.apply(Vec2::new(120.0, 100.0))) < 0.01);
+        assert!(b.distance(m.apply(Vec2::new(180.0, 100.0))) < 0.01);
+        t.handle(&mut e, ev(Phase::Up, 180.0, 100.0, 0.3));
+        // worked along the line: the row it ran along pushed right, the rows the pointer went round
+        // by untouched; one step
+        assert!(ink_x(&e, 100) > 155.0, "{}", ink_x(&e, 100));
+        assert!((ink_x(&e, 135) - 150.0).abs() < 1e-3, "{}", ink_x(&e, 135));
+        assert!(e.liquify_line().is_none());
+        assert_eq!(e.history_done(), steps + 1);
+        // without it the drag works where the pointer went
+        assert!(e.undo());
+        t.keys = HeldKeys::default();
+        drag(&mut t, &mut e);
+        assert!(e.liquify_line().is_none());
+        t.handle(&mut e, ev(Phase::Up, 180.0, 100.0, 0.3));
+        assert!((ink_x(&e, 135) - 150.0).abs() > 0.5, "{}", ink_x(&e, 135));
+    }
+
+    #[test]
     fn the_flip_key_works_the_opposite_mode_and_locked_layers_stay() {
         let mut e = column();
         let at = Vec2::new(130.0, 100.0);
         e.set_liquify(Liquify { size: 80.0, strength: 100.0, mode: LiquifyMode::Expand, ..Liquify::default() });
         let s = e.to_screen();
         // expanding beside the column pushes it away; flipped, it pinches it in
-        assert!(e.liquify_press(s.apply(at), false));
+        assert!(e.liquify_press(s.apply(at), false, false));
         e.liquify_to(s.apply(at + Vec2::new(0.5, 0.0)), 1.0);
         e.liquify_release();
         assert!(ink_x(&e, 100) > 150.0, "{}", ink_x(&e, 100));
         assert!(e.undo());
-        assert!(e.liquify_press(s.apply(at), true));
+        assert!(e.liquify_press(s.apply(at), true, false));
         e.liquify_to(s.apply(at + Vec2::new(0.5, 0.0)), 1.0);
         e.liquify_release();
         assert!(ink_x(&e, 100) < 150.0, "{}", ink_x(&e, 100));
@@ -226,6 +327,6 @@ mod tests {
         if let Some(l) = e.document.layer_mut(id) {
             l.locked = true;
         }
-        assert!(!e.liquify_press(s.apply(at), false));
+        assert!(!e.liquify_press(s.apply(at), false, false));
     }
 }

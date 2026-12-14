@@ -874,6 +874,7 @@ pub(crate) fn snapshot(st: &mut State) -> Value {
     }
     m.insert("fingerDrawing".into(), json!(st.touches.settings.finger_drawing));
     m.insert("prefs".into(), st.editor.prefs().to_json());
+    m.insert("liquify".into(), st.editor.liquify_json());
     let sv = &ui.sub_view;
     m.insert(
         "subView".into(),
@@ -1103,6 +1104,9 @@ pub(crate) fn apply(st: &mut State, v: &Value) {
     }
     if let Some(p) = v.get("prefs") {
         e.set_prefs(crate::prefs::Prefs::from_json(p));
+    }
+    if let Some(l) = v.get("liquify") {
+        e.set_liquify_json(l);
     }
     // the colour slider's page and its pages' order (an older settings file kept HSV as a switch)
     if v.get("sliderHsv").and_then(Value::as_bool) == Some(true) {
@@ -1522,6 +1526,33 @@ mod tests {
             assert_eq!(inky2.settings.size_px(), 40.0);
             assert_eq!(inky2.initial.size_px(), 33.0);
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_liquify_tools_settings_are_kept_between_launches() {
+        use craftstudiopaint_engine::liquify::{Liquify, LiquifyMode};
+        let dir = temp("liquify");
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        let l = Liquify {
+            size: 240.0,
+            mode: LiquifyMode::TwirlClockwise,
+            strength: 35.0,
+            hardness: 80.0,
+            anti_alias: false,
+            refer_dragged: true,
+        };
+        s.with_ui(|_, e, _| e.set_liquify(l));
+        s.keep_settings();
+        let back = Session::new();
+        back.set_settings_folder(dir.to_string_lossy().into_owned());
+        back.with_ui(|_, e, _| assert_eq!(e.liquify(), l));
+        // a kept size past the range comes back within it
+        let mut e = Editor::new(craftstudiopaint_engine::document::Document::new(10, 10, 72));
+        e.set_liquify_json(&json!({ "size": 9000.0, "mode": 99 }));
+        assert_eq!((e.liquify().size, e.liquify().mode), (1000.0, LiquifyMode::Push));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

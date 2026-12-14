@@ -3297,12 +3297,24 @@ fn mesh_grid(out: &mut Out, d: f32, cols: usize, rows: usize, pts: &[Vec2], canv
     out.unclip();
 }
 
-/// Puppet warp's mesh (thin blue sides) and pins (rings, a chosen one filled; ours: not
-/// measured).
-fn puppet_marks(out: &mut Out, d: f32, sides: &[(Vec2, Vec2)], pins: &[(Vec2, bool)], canvas: R) {
+/// Puppet warp's mesh (thin blue sides), pins (rings, a chosen one filled) and the one chosen
+/// pin's turning knob on a stem (ours: not measured).
+fn puppet_marks(
+    out: &mut Out,
+    d: f32,
+    sides: &[(Vec2, Vec2)],
+    pins: &[(Vec2, bool)],
+    knob: Option<(Vec2, Vec2)>,
+    canvas: R,
+) {
     out.clip(canvas);
     for (a, b) in sides {
         out.line(a.x / d, a.y / d, b.x / d, b.y / d, 0x0097FF, 0.6);
+    }
+    if let Some((pin, k)) = knob {
+        out.line(pin.x / d, pin.y / d, k.x / d, k.y / d, 0x0097FF, 1.0);
+        out.disc(k.x / d, k.y / d, 5.0, 0x87BFE4);
+        out.disc(k.x / d, k.y / d, 4.0, 0xFFFFFF);
     }
     for (p, on) in pins {
         let r = R::new(p.x / d - 5.0, p.y / d - 5.0, 10.0, 10.0);
@@ -3811,11 +3823,18 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     {
         point_line(out, d, &f, canvas);
     }
+    // the liquify tool's straight line while it is dragged out (thin black, as a ruler being made:
+    // ours)
+    if let Some((a, b)) = e.liquify_line() {
+        out.clip(canvas);
+        out.line(a.x / d, a.y / d, b.x / d, b.y / d, RULER_SKETCH, 1.0);
+        out.unclip();
+    }
     if let Some((corners, turn)) = e.transform_frame() {
         let turn = e.transform_mode().is_none_or(|m| m.turns()).then_some(turn);
         let marks = BoxMarks { turn, ring: e.transform_ring(), pivot: e.transform_pivot() };
         match e.transform_puppet_screen() {
-            Some((sides, pins)) => puppet_marks(out, d, &sides, &pins, canvas),
+            Some((sides, pins)) => puppet_marks(out, d, &sides, &pins, e.transform_pin_knob(), canvas),
             None => transform_box(out, d, &corners, marks, canvas, th),
         }
         if let Some((cols, rows, pts)) = e.transform_mesh_screen() {

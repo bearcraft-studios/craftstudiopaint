@@ -498,12 +498,14 @@ impl Touches {
             return true;
         }
         // the liquify tool: a drag warps the layer (the keys' "Flip liquify mode", Alt as
-        // shipped, the opposite mode)
+        // shipped, the opposite mode; their "Straight line", Shift as shipped, a line from the
+        // press)
         if self.mode == ToolMode::Liquify {
             match ev.phase {
                 Phase::Down if self.operating.is_none() => {
                     let flip = modkeys::extra(held) == Some(900);
-                    self.operating = e.liquify_press(at, flip).then_some(ev.id);
+                    let straight = held == Process::Aux(modkeys::STRAIGHT_LINE);
+                    self.operating = e.liquify_press(at, flip, straight).then_some(ev.id);
                 }
                 Phase::Move if self.operating == Some(ev.id) => e.liquify_to(at, ev.pressure),
                 Phase::Up | Phase::Cancel if self.operating == Some(ev.id) => {

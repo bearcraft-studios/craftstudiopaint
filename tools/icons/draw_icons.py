@@ -508,6 +508,11 @@ def chevrons(direction):
     return chevron(direction, 3.6, (12 - dx * 2.6, 12)) + chevron(direction, 3.6, (12 + dx * 2.6, 12))
 
 
+def chevrons_v(dy):
+    """Two chevrons one over the other, pointing up (dy -1) or down (1)."""
+    return chevron((0, dy), 3.6, (12, 12 - dy * 2.6)) + chevron((0, dy), 3.6, (12, 12 + dy * 2.6))
+
+
 def dock_chevron(direction):
     """The dock header's chevron: thin, 7.9 units tall, half as wide (measured: the right strip's
     single chevron 7 x 12 px of ink at 150 % in a 1.3 px line)."""
@@ -2685,6 +2690,8 @@ ICONS = [
     ('SelectVectorsWithin', thin(vectors_selected(True))),
     ('ToSelectionLayer', thin(selection_layer(True))),
     ('SelectionLayerToSelection', thin(selection_layer(False))),
+    # Puppet warp's Order: a pin's area to the front / to the back
+    ('ChevronsUp', lambda: chevrons_v(-1)), ('ChevronsDown', lambda: chevrons_v(1)),
 ]
 
 

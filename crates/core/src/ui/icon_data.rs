@@ -371,11 +371,13 @@ pub enum Icon {
     SelectVectorsWithin,
     ToSelectionLayer,
     SelectionLayerToSelection,
+    ChevronsUp,
+    ChevronsDown,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 362] = [
+    pub const ALL: [Icon; 364] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -738,6 +740,8 @@ impl Icon {
         Icon::SelectVectorsWithin,
         Icon::ToSelectionLayer,
         Icon::SelectionLayerToSelection,
+        Icon::ChevronsUp,
+        Icon::ChevronsDown,
     ];
 }
 
@@ -6064,6 +6068,18 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[10.950, 21.000, 7.450, 21.000] },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[5.000, 20.625, 5.000, 19.375] },
             Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[5.000, 18.125, 5.000, 16.875] },
+        ],
+        Icon::ChevronsUp => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[15.600, 16.400, 12.000, 12.800] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 12.800, 8.400, 16.400] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[15.600, 11.200, 12.000, 7.600] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 7.600, 8.400, 11.200] },
+        ],
+        Icon::ChevronsDown => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[8.400, 7.600, 12.000, 11.200] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 11.200, 15.600, 7.600] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[8.400, 12.800, 12.000, 16.400] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.800, v: &[12.000, 16.400, 15.600, 12.800] },
         ],
     }
 }

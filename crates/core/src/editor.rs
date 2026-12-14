@@ -309,8 +309,9 @@ pub struct Editor {
     line_tone_before: Option<Snapshot>,
     /// A transform under way.
     transform: Option<transforming::Transforming>,
-    /// Mesh Transformation's selection modes for a tap and a drag, and its drag mode.
-    mesh_modes: [u8; 3],
+    /// Mesh Transformation's selection modes for a tap and a drag, and its drag mode; Puppet
+    /// warp's for a tap and a drag on its pins.
+    mesh_modes: [u8; 5],
     /// The liquify tool's settings and its drag under way.
     liquify: craftstudiopaint_engine::liquify::Liquify,
     liquify_drag: Option<liquifying::LiquifyDrag>,
@@ -424,7 +425,7 @@ impl Editor {
             preview: None,
             line_tone_before: None,
             transform: None,
-            mesh_modes: [0; 3],
+            mesh_modes: [0; 5],
             liquify: Default::default(),
             liquify_drag: None,
             ruler_drag: None,

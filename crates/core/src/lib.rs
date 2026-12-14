@@ -503,6 +503,10 @@ impl Session {
             } else {
                 let out = st.touches.handle(&mut st.editor, event);
                 st.ui.canvas_menu_from(&mut st.touches);
+                // what the press has to tell (a pin that can't be added)
+                if let Some(m) = st.editor.take_notice() {
+                    st.ui.tell(m);
+                }
                 out
             };
             self.shared.watch_stroke(st, &event, was, arrived);

@@ -3,9 +3,11 @@
 //! triangle carrying its pixels by its own straight-line map.
 //!
 //! Known: the mesh is triangles, its density Low / Standard / High, the area widened by a number
-//! of pixels, pins on it (one to a place), a rigid fit kept from precomputed terms. Ours: the
-//! triangles' size per density, the square cells they come from, the as-rigid-as-possible fit by
-//! alternating rotations and positions, the bilinear read.
+//! of pixels, pins on it (one to a place), a pin's turn (held, or found by the fit), the areas
+//! round the pins drawn in an order of their own, a rigid fit kept from precomputed terms. Ours:
+//! the triangles' size per density, the square cells they come from, the as-rigid-as-possible fit
+//! by alternating rotations and positions, a held turn holding the pin's point and its neighbours,
+//! a triangle's area being its nearest pin's, the bilinear read.
 
 use std::collections::HashMap;
 
@@ -16,6 +18,28 @@ use crate::raster::Raster;
 pub const DENSITY_STEPS: [f32; 3] = [48.0, 28.0, 16.0];
 /// The densities' names, in the list's order.
 pub const DENSITY_NAMES: [&str; 3] = ["Low", "Standard", "High"];
+
+/// A pin: the mesh point it holds, where it takes that point, and the turn (degrees, clockwise on
+/// the screen) it holds the mesh at there; none leaves the turn to the fit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pin {
+    pub point: usize,
+    pub to: Vec2,
+    pub turn: Option<f32>,
+}
+
+impl Pin {
+    /// A pin taking `point` to `to`, its turn left to the fit.
+    pub fn at(point: usize, to: Vec2) -> Pin {
+        Pin { point, to, turn: None }
+    }
+}
+
+/// (cos, sin) of `deg` degrees.
+fn unit_turn(deg: f32) -> (f32, f32) {
+    let (s, c) = deg.to_radians().sin_cos();
+    (c, s)
+}
 
 /// The mesh: its points where they rest and its triangles (three points each, turning the same
 /// way round).
@@ -109,42 +133,56 @@ impl PuppetMesh {
         })
     }
 
-    /// The points' places with the pins (point, where it goes) held, from `start` (the places a
-    /// moment ago, or the rest): none pinned keeps the rest, one moves the whole mesh with it,
-    /// more bend it as rigidly as it can in `iterations` rounds of best rotations and positions.
-    pub fn solve(&self, pins: &[(usize, Vec2)], start: &[Vec2], iterations: usize) -> Vec<Vec2> {
+    /// The points' places with the pins held, from `start` (the places a moment ago, or the
+    /// rest): none pinned keeps the rest, one moves the whole mesh with it (turned about it by
+    /// its held turn), more bend it as rigidly as they can in `iterations` rounds of best
+    /// rotations and positions, a held turn holding the rotation at its point and its neighbours.
+    pub fn solve(&self, pins: &[Pin], start: &[Vec2], iterations: usize) -> Vec<Vec2> {
         let n = self.rest.len();
         let rest = |i: usize| self.rest.get(i).copied().unwrap_or(Vec2::ZERO);
         match pins {
             [] => return self.rest.clone(),
-            [(i, to)] => {
-                let d = *to - rest(*i);
-                return self.rest.iter().map(|p| *p + d).collect();
+            [pin] => {
+                let o = rest(pin.point);
+                let (c, s) = unit_turn(pin.turn.unwrap_or(0.0));
+                return self
+                    .rest
+                    .iter()
+                    .map(|p| {
+                        let d = *p - o;
+                        pin.to + Vec2::new(c * d.x - s * d.y, s * d.x + c * d.y)
+                    })
+                    .collect();
             }
             _ => {}
         }
         let mut q: Vec<Vec2> = if start.len() == n { start.to_vec() } else { self.rest.clone() };
         let mut fixed = vec![false; n];
-        for (i, to) in pins {
-            if let (Some(f), Some(p)) = (fixed.get_mut(*i), q.get_mut(*i)) {
+        let mut held: Vec<Option<(f32, f32)>> = vec![None; n];
+        for pin in pins {
+            if let (Some(f), Some(p)) = (fixed.get_mut(pin.point), q.get_mut(pin.point)) {
                 *f = true;
-                *p = *to;
+                *p = pin.to;
+            }
+            if let Some(deg) = pin.turn {
+                let r = unit_turn(deg);
+                let ring = self.near.get(pin.point).map_or(&[][..], |v| v.as_slice());
+                for &k in std::iter::once(&pin.point).chain(ring) {
+                    if let Some(h) = held.get_mut(k) {
+                        *h = Some(r);
+                    }
+                }
             }
         }
         let mut turn = vec![(1.0f32, 0.0f32); n];
         for _ in 0..iterations {
-            // each point's best rotation from its sides as they rest to as they are now
+            // each point's best rotation from its sides as they rest to as they are now (a held
+            // turn kept)
             for (i, r) in turn.iter_mut().enumerate() {
-                let (mut a, mut b) = (0.0f32, 0.0f32);
-                let qi = q.get(i).copied().unwrap_or(Vec2::ZERO);
-                for &j in self.near.get(i).map_or(&[][..], |v| v.as_slice()) {
-                    let e = rest(i) - rest(j);
-                    let f = qi - q.get(j).copied().unwrap_or(Vec2::ZERO);
-                    a += e.x * f.x + e.y * f.y;
-                    b += e.x * f.y - e.y * f.x;
-                }
-                let l = (a * a + b * b).sqrt();
-                *r = if l > 1e-9 { (a / l, b / l) } else { (1.0, 0.0) };
+                *r = match held.get(i).copied().flatten() {
+                    Some(h) => h,
+                    None => self.fitted(&q, i),
+                };
             }
             // the positions that best keep each side turned by its ends' rotations
             for _ in 0..4 {
@@ -174,6 +212,50 @@ impl PuppetMesh {
         }
         q
     }
+
+    /// The best rotation (cos, sin) at point `i` from its sides as they rest to as they are at
+    /// `now`.
+    fn fitted(&self, now: &[Vec2], i: usize) -> (f32, f32) {
+        let rest = |k: usize| self.rest.get(k).copied().unwrap_or(Vec2::ZERO);
+        let at = |k: usize| now.get(k).copied().unwrap_or(Vec2::ZERO);
+        let (mut a, mut b) = (0.0f32, 0.0f32);
+        for &j in self.near.get(i).map_or(&[][..], |v| v.as_slice()) {
+            let e = rest(i) - rest(j);
+            let f = at(i) - at(j);
+            a += e.x * f.x + e.y * f.y;
+            b += e.x * f.y - e.y * f.x;
+        }
+        let l = (a * a + b * b).sqrt();
+        if l > 1e-9 { (a / l, b / l) } else { (1.0, 0.0) }
+    }
+
+    /// The turn (degrees, clockwise on the screen, −180 to 180) the mesh has at point `i` as it is
+    /// at `now`: what a pin there whose turn is left to the fit shows.
+    pub fn turn_at(&self, now: &[Vec2], i: usize) -> f32 {
+        let (c, s) = self.fitted(now, i);
+        s.atan2(c).to_degrees()
+    }
+
+    /// The order the triangles are drawn in, the first over the rest: each triangle belongs to the
+    /// pin nearest its middle (as the mesh rests), and the pins' areas go in the order `depth`
+    /// gives them (lower first; pins given by their points' places at rest); among one pin's area,
+    /// and with no pins, the triangles' own order.
+    pub fn draw_order(&self, pins: &[(Vec2, i32)]) -> Vec<usize> {
+        let rest = |k: usize| self.rest.get(k).copied().unwrap_or(Vec2::ZERO);
+        let mut order: Vec<(i32, usize)> = self
+            .tris
+            .iter()
+            .enumerate()
+            .map(|(k, t)| {
+                let mid = (rest(t[0]) + rest(t[1]) + rest(t[2])) * (1.0 / 3.0);
+                let depth =
+                    pins.iter().min_by(|a, b| a.0.distance(mid).total_cmp(&b.0.distance(mid))).map_or(0, |(_, d)| *d);
+                (depth, k)
+            })
+            .collect();
+        order.sort();
+        order.into_iter().map(|(_, k)| k).collect()
+    }
 }
 
 /// The weights of `p` between triangle `a`, `b`, `c` (none outside it, or for a flat one).
@@ -190,13 +272,16 @@ fn barycentric(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> Option<(f32, f32, f32)> {
 }
 
 /// `taken` carried by the mesh from its rest to `now`, laid over `rest` (each canvas pixel once,
-/// the first triangle over it giving it).
-pub fn place_puppet(taken: &Raster, rest: &Raster, mesh: &PuppetMesh, now: &[Vec2]) -> Raster {
+/// the first triangle over it giving it, in `order`: the triangles' indices, see
+/// `PuppetMesh::draw_order`; their own order when it doesn't name each once).
+pub fn place_puppet(taken: &Raster, rest: &Raster, mesh: &PuppetMesh, now: &[Vec2], order: &[usize]) -> Raster {
     let mut out = rest.clone();
     let (w, h) = (rest.width() as i32, rest.height() as i32);
     let g = |v: &[Vec2], i: usize| v.get(i).copied().unwrap_or(Vec2::ZERO);
     let mut done = std::collections::HashSet::new();
-    for t in &mesh.tris {
+    let own: Vec<usize> = (0..mesh.tris.len()).collect();
+    let order = if order.len() == mesh.tris.len() { order } else { &own };
+    for t in order.iter().filter_map(|k| mesh.tris.get(*k)) {
         let (a, b, c) = (g(now, t[0]), g(now, t[1]), g(now, t[2]));
         let (sa, sb, sc) = (g(&mesh.rest, t[0]), g(&mesh.rest, t[1]), g(&mesh.rest, t[2]));
         let lo = Vec2::new(a.x.min(b.x).min(c.x), a.y.min(b.y).min(c.y));
@@ -290,13 +375,13 @@ mod tests {
         let (right, _) = m.nearest(&m.rest, Vec2::new(250.0, 90.0)).unwrap();
         // none: as it rests; one: the whole mesh goes with it
         assert_eq!(m.solve(&[], &m.rest, 10), m.rest);
-        let one = m.solve(&[(right, m.rest[right] + Vec2::new(0.0, 30.0))], &m.rest, 10);
+        let one = m.solve(&[Pin::at(right, m.rest[right] + Vec2::new(0.0, 30.0))], &m.rest, 10);
         assert!(one.iter().zip(&m.rest).all(|(a, b)| (*a - *b).distance(Vec2::new(0.0, 30.0)) < 1e-4));
         // the left end held, the right end turned up round it: the bar swings stiffly, its
         // middle half way up, its length kept within a few per cent
         let d = m.rest[right].x - m.rest[left].x;
         let to = m.rest[left] + Vec2::new(d * 0.866, -d * 0.5);
-        let bent = m.solve(&[(left, m.rest[left]), (right, to)], &m.rest, 300);
+        let bent = m.solve(&[Pin::at(left, m.rest[left]), Pin::at(right, to)], &m.rest, 300);
         let (mid, _) = m.nearest(&m.rest, Vec2::new(50.0 + d / 2.0, 90.0)).unwrap();
         assert!(bent[mid].y < 70.0, "{:?}", bent[mid]);
         let len = bent[left].distance(bent[mid]) + bent[mid].distance(bent[right]);
@@ -313,13 +398,66 @@ mod tests {
         let blank = Raster::new(300, 200);
         let m = PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 1, 0.0);
         // at rest: the same picture
-        let same = place_puppet(&r, &blank, &m, &m.rest);
+        let same = place_puppet(&r, &blank, &m, &m.rest, &[]);
         assert_eq!(same.painted_bounds(), r.painted_bounds());
         assert_eq!(same.pixel(100, 100), [0, 0, 0, 255]);
         // moved 20 px down whole: the bar 20 px lower
         let down: Vec<Vec2> = m.rest.iter().map(|p| *p + Vec2::new(0.0, 20.0)).collect();
-        let moved = place_puppet(&r, &blank, &m, &down);
+        let moved = place_puppet(&r, &blank, &m, &down, &[]);
         assert_eq!(moved.pixel(100, 100)[3], 0);
         assert_eq!(moved.pixel(100, 120), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_pins_held_turn_turns_the_mesh_round_it() {
+        let r = bar();
+        let m = PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 2, 0.0);
+        let (left, _) = m.nearest(&m.rest, Vec2::new(50.0, 90.0)).unwrap();
+        let (right, _) = m.nearest(&m.rest, Vec2::new(250.0, 90.0)).unwrap();
+        // at rest, no turn anywhere
+        assert!(m.turn_at(&m.rest, left).abs() < 1e-3);
+        // one pin holding a quarter turn: the whole mesh turned about it, clockwise on the screen
+        let one = m.solve(&[Pin { point: left, to: m.rest[left], turn: Some(90.0) }], &m.rest, 10);
+        let (was, d) = (m.rest[right] - m.rest[left], one[right] - one[left]);
+        assert!(d.x.abs() < 1e-3 && (d.y - was.x).abs() < 1e-3, "{d:?}");
+        assert!((m.turn_at(&one, left) - 90.0).abs() < 0.01 && (m.turn_at(&one, right) - 90.0).abs() < 0.01);
+        // both ends held where they are: left to the fit the bar stays straight; the left pin
+        // holding an eighth of a turn, the bar leaves it going down
+        let pins = |turn| [Pin { point: left, to: m.rest[left], turn }, Pin::at(right, m.rest[right])];
+        let free = m.solve(&pins(None), &m.rest, 200);
+        let held = m.solve(&pins(Some(45.0)), &m.rest, 200);
+        let (near, _) = m.nearest(&m.rest, Vec2::new(82.0, 90.0)).unwrap();
+        assert!(free[near].distance(m.rest[near]) < 0.5, "{:?}", free[near]);
+        assert!(held[near].y > m.rest[near].y + 8.0, "{:?} {:?}", held[near], m.rest[near]);
+        assert!(m.turn_at(&held, left) > 20.0, "{}", m.turn_at(&held, left));
+    }
+
+    #[test]
+    fn the_pins_areas_are_drawn_in_their_order() {
+        // two squares, red at x 0..20 and blue at 40..60, each a pin's area
+        let sq = |x: f32| [Vec2::new(x, 0.0), Vec2::new(x + 20.0, 0.0), Vec2::new(x + 20.0, 20.0), Vec2::new(x, 20.0)];
+        let rest: Vec<Vec2> = sq(0.0).into_iter().chain(sq(40.0)).collect();
+        let m = PuppetMesh {
+            rest: rest.clone(),
+            tris: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+            near: vec![Vec::new(); 8],
+        };
+        let mut r = Raster::new(80, 30);
+        for y in 0..20 {
+            for x in 0..20 {
+                r.set_pixel(x, y, [255, 0, 0, 255]);
+                r.set_pixel(x + 40, y, [0, 0, 255, 255]);
+            }
+        }
+        let blank = Raster::new(80, 30);
+        // the blue square laid over the red one
+        let now: Vec<Vec2> = rest.iter().map(|p| if p.x >= 40.0 { *p - Vec2::new(40.0, 0.0) } else { *p }).collect();
+        let red_first = m.draw_order(&[(rest[0], 0), (rest[4], 1)]);
+        let blue_first = m.draw_order(&[(rest[0], 1), (rest[4], 0)]);
+        assert_eq!((red_first.as_slice(), blue_first.as_slice()), (&[0, 1, 2, 3][..], &[2, 3, 0, 1][..]));
+        assert_eq!(place_puppet(&r, &blank, &m, &now, &red_first).pixel(10, 10), [255, 0, 0, 255]);
+        assert_eq!(place_puppet(&r, &blank, &m, &now, &blue_first).pixel(10, 10), [0, 0, 255, 255]);
+        // no pins: the triangles' own order
+        assert_eq!(m.draw_order(&[]), vec![0, 1, 2, 3]);
     }
 }

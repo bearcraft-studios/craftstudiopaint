@@ -143,17 +143,35 @@ enum Grab {
     /// Puppet warp's chosen pins, moved together from where they were at the press (`mesh_was`),
     /// pressed at this canvas point.
     PuppetPins(Vec2),
+    /// The one chosen pin's turning knob: pin `k` turned by the pointer's angle round it (screen
+    /// degrees) from `start`, its turn then `was`.
+    PinTurn { k: usize, start: f32, was: f32 },
+    /// A mesh's turning handle: its points (where they were at the press, `mesh_was`) turned about
+    /// the reference point `about` (canvas) by the pointer's angle round it from `start`, the mesh
+    /// then turned `was` degrees.
+    MeshTurn { start: f32, was: f32, about: Vec2 },
 }
 
-/// Puppet warp under way: its mesh, its points' places now, the pins (a mesh point each, where
-/// it goes) and which are chosen; the density (0 Low, 1 Standard, 2 High), the expansion (px),
-/// the mesh shown, a press on a pin deleting it.
+/// A Puppet warp pin: the mesh point it holds, where it takes it, whether it is chosen, its turn
+/// (degrees, clockwise on the screen) and whether that turn is corrected as the mesh moves (found
+/// by the fit) or held, and its place in the drawing order (lower over higher).
+#[derive(Clone, Debug, PartialEq)]
+struct PinAt {
+    point: usize,
+    to: Vec2,
+    chosen: bool,
+    angle: f32,
+    auto: bool,
+    depth: i32,
+}
+
+/// Puppet warp under way: its mesh, its points' places now, the pins; the density (0 Low, 1
+/// Standard, 2 High), the expansion (px), the mesh shown, a press on a pin deleting it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Puppet {
     mesh: PuppetMesh,
     now: Vec<Vec2>,
-    pins: Vec<(usize, Vec2)>,
-    chosen: Vec<bool>,
+    pins: Vec<PinAt>,
     density: usize,
     expand: f32,
     show: bool,
@@ -161,17 +179,60 @@ pub(crate) struct Puppet {
 }
 
 impl Puppet {
-    /// The pins held, the mesh bent to them in `rounds` rounds.
+    /// The pins held, the mesh bent to them in `rounds` rounds; the pins whose turn is corrected
+    /// take the turn the mesh has at them.
     fn solve(&mut self, rounds: usize) {
-        self.now = self.mesh.solve(&self.pins, &self.now, rounds);
+        let pins: Vec<puppet::Pin> = self
+            .pins
+            .iter()
+            .map(|p| puppet::Pin { point: p.point, to: p.to, turn: (!p.auto).then_some(p.angle) })
+            .collect();
+        self.now = self.mesh.solve(&pins, &self.now, rounds);
+        for p in &mut self.pins {
+            if p.auto {
+                p.angle = self.mesh.turn_at(&self.now, p.point);
+            }
+        }
+    }
+
+    /// The triangles' drawing order: each pin's area in the pins' order.
+    fn order(&self) -> Vec<usize> {
+        let pins: Vec<(Vec2, i32)> =
+            self.pins.iter().map(|p| (self.mesh.rest.get(p.point).copied().unwrap_or(Vec2::ZERO), p.depth)).collect();
+        self.mesh.draw_order(&pins)
+    }
+
+    /// Pins `hit` chosen by selection mode `mode` (as `pick_points`).
+    fn pick(&mut self, hit: &[usize], mode: u8) {
+        let mut chosen: Vec<bool> = self.pins.iter().map(|p| p.chosen).collect();
+        pick_points(&mut chosen, hit, mode);
+        for (p, c) in self.pins.iter_mut().zip(chosen) {
+            p.chosen = c;
+        }
+    }
+
+    /// The one chosen pin, when exactly one is.
+    fn only_chosen(&self) -> Option<usize> {
+        let mut chosen = self.pins.iter().enumerate().filter(|(_, p)| p.chosen).map(|(k, _)| k);
+        match (chosen.next(), chosen.next()) {
+            (Some(k), None) => Some(k),
+            _ => None,
+        }
     }
 }
+
+/// How far (interface units) the turning knob of the one chosen pin sits from it (ours).
+pub const PIN_KNOB: f32 = 26.0;
 
 /// How a tap or a dragged rectangle chooses grid points (in the rows' order): a new choice, added
 /// to it, taken from it, turned over.
 pub const MESH_PICKS: [&str; 4] = ["New selection", "Add to selection", "Remove from selection", "Toggle selection"];
 /// What a drag inside a mesh off its points does (in the row's order).
 pub const MESH_DRAGS: [&str; 3] = ["Drag entire area", "Drag segment", "Select grid points"];
+/// What a press where a pin can't be added says (ours, in our words): a finer mesh may help,
+/// except at the finest.
+pub const PIN_THERE: &str = "There is already a pin here. Delete it, or change the mesh density to add one.";
+pub const PIN_THERE_FINEST: &str = "There is already a pin here. Delete it to add one in its place.";
 
 /// A transform under way.
 pub(crate) struct Transforming {
@@ -209,6 +270,12 @@ pub(crate) struct Transforming {
     mesh_rect: Option<(Vec2, Vec2)>,
     /// Puppet warp (none for the other transforms).
     puppet: Option<Puppet>,
+    /// Keep original image: the drawing also stays where it was, under the transformed one.
+    keep_original: bool,
+    /// How far (degrees, 0 to 360) a mesh has been turned by its handle since its points were set.
+    mesh_angle: f32,
+    /// Something to tell the user about the last press (shown once, then gone).
+    notice: Option<String>,
 }
 
 /// Where a transform stood: its placement, its mesh and its reference point.
@@ -220,6 +287,8 @@ struct Stage {
     frame: Option<[Vec2; 4]>,
     mesh_sel: Vec<bool>,
     puppet: Option<Puppet>,
+    keep_original: bool,
+    mesh_angle: f32,
 }
 
 impl Transforming {
@@ -231,6 +300,8 @@ impl Transforming {
             frame: self.frame,
             mesh_sel: self.mesh_sel.clone(),
             puppet: self.puppet.clone(),
+            keep_original: self.keep_original,
+            mesh_angle: self.mesh_angle,
         }
     }
 
@@ -262,9 +333,25 @@ impl Transforming {
         (a0 <= a1 && b0 <= b1).then(|| [at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1)])
     }
 
+    /// The box the reference point is placed on: the transform's box, or for a mesh the
+    /// upright box round its points (ours).
+    fn pivot_box(&self) -> [Vec2; 4] {
+        match &self.mesh {
+            Some(m) => {
+                let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+                for q in &m.points {
+                    lo = Vec2::new(lo.x.min(q.x), lo.y.min(q.y));
+                    hi = Vec2::new(hi.x.max(q.x), hi.y.max(q.y));
+                }
+                [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]
+            }
+            None => self.corners(),
+        }
+    }
+
     /// The reference point on the canvas.
     fn pivot_point(&self) -> Vec2 {
-        box_point(&self.corners(), self.pivot)
+        box_point(&self.pivot_box(), self.pivot)
     }
 
     /// A change made from `was`: it can be taken back, and what could be put back is gone.
@@ -283,6 +370,8 @@ impl Transforming {
         self.frame = s.frame;
         self.mesh_sel = s.mesh_sel;
         self.puppet = s.puppet;
+        self.keep_original = s.keep_original;
+        self.mesh_angle = s.mesh_angle;
         if self.mode.free() && self.placement.quad.is_none() {
             self.placement.quad = Some(self.placement.corners());
         }
@@ -343,6 +432,9 @@ impl Editor {
             mesh_was: Vec::new(),
             mesh_rect: None,
             puppet: None,
+            keep_original: false,
+            mesh_angle: 0.0,
+            notice: None,
         });
         self.show_transform();
         true
@@ -384,7 +476,6 @@ impl Editor {
                 mesh,
                 now,
                 pins: Vec::new(),
-                chosen: Vec::new(),
                 density: 1,
                 expand: PUPPET_EXPAND,
                 show: true,
@@ -422,20 +513,17 @@ impl Editor {
         if (density, expand) != (pp.density, pp.expand) {
             let mesh = PuppetMesh::over(taken, from, density, expand);
             let rest = |i: usize| pp.mesh.rest.get(i).copied().unwrap_or(Vec2::ZERO);
-            let mut pins: Vec<(usize, Vec2)> = Vec::new();
-            let mut chosen = Vec::new();
-            for (k, (i, to)) in pp.pins.iter().enumerate() {
-                if let Some((j, _)) = mesh.nearest(&mesh.rest, rest(*i))
-                    && !pins.iter().any(|(q, _)| *q == j)
+            let mut pins: Vec<PinAt> = Vec::new();
+            for pin in &pp.pins {
+                if let Some((j, _)) = mesh.nearest(&mesh.rest, rest(pin.point))
+                    && !pins.iter().any(|q| q.point == j)
                 {
-                    pins.push((j, *to));
-                    chosen.push(pp.chosen.get(k).copied().unwrap_or(false));
+                    pins.push(PinAt { point: j, ..pin.clone() });
                 }
             }
             pp.now = mesh.rest.clone();
             pp.mesh = mesh;
             pp.pins = pins;
-            pp.chosen = chosen;
             pp.density = density;
             pp.expand = expand;
             pp.solve(PUPPET_ROUNDS.1);
@@ -452,7 +540,6 @@ impl Editor {
         let was = t.stage();
         let Some(pp) = t.puppet.as_mut() else { return };
         pp.pins.clear();
-        pp.chosen.clear();
         pp.now = pp.mesh.rest.clone();
         t.record(was);
         self.show_transform();
@@ -471,8 +558,116 @@ impl Editor {
                 sides.extend(list.iter().filter(|j| **j > i).map(|j| (at(i), at(*j))));
             }
         }
-        let pins = pp.pins.iter().enumerate().map(|(k, (i, _))| (at(*i), pp.chosen.get(k).copied().unwrap_or(false)));
+        let pins = pp.pins.iter().map(|p| (at(p.point), p.chosen));
         Some((sides, pins.collect()))
+    }
+
+    /// The one chosen pin's turning knob on the screen (screen pixels: the pin, the knob), the
+    /// knob `PIN_KNOB` units from the pin, straight above it at no turn and going round with it
+    /// (ours); none unless exactly one pin is chosen.
+    pub fn transform_pin_knob(&self) -> Option<(Vec2, Vec2)> {
+        let pp = self.transform.as_ref()?.puppet.as_ref()?;
+        let pin = pp.pins.get(pp.only_chosen()?)?;
+        let at = self.to_screen().apply(pp.now.get(pin.point).copied().unwrap_or(pin.to));
+        let (sin, cos) = pin.angle.to_radians().sin_cos();
+        let r = PIN_KNOB * self.viewport.density.max(0.1);
+        Some((at, at + Vec2::new(sin, -cos) * r))
+    }
+
+    /// The one chosen pin's turn (degrees) and whether it is corrected as the mesh moves; none
+    /// unless exactly one pin is chosen (the rows are greyed then).
+    pub fn transform_pin_turn(&self) -> Option<(f32, bool)> {
+        let pp = self.transform.as_ref()?.puppet.as_ref()?;
+        let pin = pp.pins.get(pp.only_chosen()?)?;
+        Some((pin.angle, pin.auto))
+    }
+
+    /// Whether any pin is chosen (the Order buttons work on them).
+    pub fn transform_pins_chosen(&self) -> bool {
+        self.transform.as_ref().and_then(|t| t.puppet.as_ref()).is_some_and(|pp| pp.pins.iter().any(|p| p.chosen))
+    }
+
+    /// The one chosen pin's turn typed (`angle`, degrees: held from then on) or its correction
+    /// turned on or off (`auto`): the mesh bent again, a change Ctrl+Z takes back.
+    pub fn set_transform_pin_turn(&mut self, angle: Option<f32>, auto: Option<bool>) {
+        let Some(t) = self.transform.as_mut() else { return };
+        let was = t.stage();
+        let Some(pp) = t.puppet.as_mut() else { return };
+        let Some(k) = pp.only_chosen() else { return };
+        if let Some(pin) = pp.pins.get_mut(k) {
+            if let Some(a) = angle.filter(|a| a.is_finite()) {
+                // a turn typed is held (ours)
+                pin.angle = (a.clamp(-360.0, 360.0) + 180.0).rem_euclid(360.0) - 180.0;
+                pin.auto = false;
+            }
+            if let Some(on) = auto {
+                pin.auto = on;
+            }
+        }
+        pp.solve(PUPPET_ROUNDS.1);
+        t.record(was);
+        self.show_transform();
+    }
+
+    /// Puppet warp's Order button `k` (0 to 3, in the row's order): the chosen pins' areas drawn
+    /// to the front, one forward, one backward or to the back, the rest keeping their order.
+    pub fn transform_pin_order(&mut self, k: usize) {
+        let Some(t) = self.transform.as_mut() else { return };
+        let was = t.stage();
+        let Some(pp) = t.puppet.as_mut() else { return };
+        let mut list: Vec<usize> = (0..pp.pins.len()).collect();
+        list.sort_by_key(|i| pp.pins.get(*i).map_or(0, |p| p.depth));
+        let chosen = |i: usize| pp.pins.get(i).is_some_and(|p| p.chosen);
+        match k {
+            0 => list.sort_by_key(|i| !chosen(*i)),
+            3 => list.sort_by_key(|i| chosen(*i)),
+            1 => {
+                for n in 1..list.len() {
+                    if let (Some(&a), Some(&b)) = (list.get(n - 1), list.get(n))
+                        && chosen(b)
+                        && !chosen(a)
+                    {
+                        list.swap(n - 1, n);
+                    }
+                }
+            }
+            _ => {
+                for n in (1..list.len()).rev() {
+                    if let (Some(&a), Some(&b)) = (list.get(n - 1), list.get(n))
+                        && chosen(a)
+                        && !chosen(b)
+                    {
+                        list.swap(n - 1, n);
+                    }
+                }
+            }
+        }
+        for (d, i) in list.into_iter().enumerate() {
+            if let Some(p) = pp.pins.get_mut(i) {
+                p.depth = d as i32;
+            }
+        }
+        t.record(was);
+        self.show_transform();
+    }
+
+    /// Keep original image: whether the drawing also stays where it was.
+    pub fn transform_keep_original(&self) -> Option<bool> {
+        self.transform.as_ref().map(|t| t.keep_original)
+    }
+
+    /// Keep original image turned on or off: a change Ctrl+Z takes back.
+    pub fn set_transform_keep_original(&mut self, on: bool) {
+        let Some(t) = self.transform.as_mut() else { return };
+        let was = t.stage();
+        t.keep_original = on;
+        t.record(was);
+        self.show_transform();
+    }
+
+    /// What the last press while transforming has to tell the user (once).
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.transform.as_mut().and_then(|t| t.notice.take())
     }
 
     /// The mesh being bent, if Mesh Transformation is under way.
@@ -489,18 +684,21 @@ impl Editor {
             let mesh = Mesh::new(t.placement.from, cols, rows);
             t.mesh_sel = vec![false; mesh.points.len()];
             t.mesh = Some(mesh);
+            t.mesh_angle = 0.0;
             t.record(was);
             self.show_transform();
         }
     }
 
-    /// Mesh Transformation's Select grid points (tap) and (drag) modes (`MESH_PICKS`) and its
-    /// drag mode (`MESH_DRAGS`), kept while the app runs (ours).
-    pub fn mesh_modes(&self) -> [u8; 3] {
+    /// Mesh Transformation's Select grid points (tap) and (drag) modes (`MESH_PICKS`), its drag
+    /// mode (`MESH_DRAGS`), and Puppet warp's Select pins (tap) and (drag) modes (`MESH_PICKS`),
+    /// kept while the app runs (ours).
+    pub fn mesh_modes(&self) -> [u8; 5] {
         self.mesh_modes
     }
 
-    /// One of the mesh's modes chosen: `k` 0 the tap's, 1 the drag's, 2 the drag mode.
+    /// One of the mesh's modes chosen: `k` 0 the tap's, 1 the drag's, 2 the drag mode, 3 the
+    /// pins' tap's, 4 the pins' drag's.
     pub fn set_mesh_mode(&mut self, k: usize, v: u8) {
         let most = u8::try_from(if k == 2 { MESH_DRAGS.len() } else { MESH_PICKS.len() }).unwrap_or(1) - 1;
         if let Some(m) = self.mesh_modes.get_mut(k) {
@@ -548,10 +746,15 @@ impl Editor {
     /// The layer shown as the transform stands.
     fn show_transform(&mut self) {
         let Some(t) = &self.transform else { return };
+        // Keep original image: laid over the layer as it was, not over what the drawing left
+        let under = match t.before.document.layer(t.layer) {
+            Some(l) if t.keep_original => &l.pixels,
+            _ => &t.rest,
+        };
         let pixels = match (&t.puppet, &t.mesh) {
-            (Some(pp), _) => puppet::place_puppet(&t.taken, &t.rest, &pp.mesh, &pp.now),
-            (None, Some(m)) => transform::place_mesh(&t.taken, &t.rest, t.placement.from, m, t.interp),
-            (None, None) => transform::place(&t.taken, &t.rest, &t.placement, t.interp),
+            (Some(pp), _) => puppet::place_puppet(&t.taken, under, &pp.mesh, &pp.now, &pp.order()),
+            (None, Some(m)) => transform::place_mesh(&t.taken, under, t.placement.from, m, t.interp),
+            (None, None) => transform::place(&t.taken, under, &t.placement, t.interp),
         };
         let id = t.layer;
         if let Some(l) = self.document.layer_mut(id) {
@@ -603,24 +806,14 @@ impl Editor {
 
     /// The tool settings' Flip Horizontal (or, `down`, Flip Vertical): mirrored at the centre of
     /// rotation, along the picture's own sides (corners placed one by one across the canvas's, and
-    /// a mesh's points about the middle of the box round them: ours).
+    /// a mesh's points across the canvas's about its reference point: ours).
     pub fn transform_flip(&mut self, down: bool) {
         self.transform_change(|t| {
             // Puppet warp: nothing (ours)
             if t.puppet.is_some() {
                 return;
             }
-            let about = match &t.mesh {
-                Some(m) => {
-                    let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
-                    for q in &m.points {
-                        lo = Vec2::new(lo.x.min(q.x), lo.y.min(q.y));
-                        hi = Vec2::new(hi.x.max(q.x), hi.y.max(q.y));
-                    }
-                    (lo + hi) * 0.5
-                }
-                None => t.pivot_point(),
-            };
+            let about = t.pivot_point();
             let mirror =
                 |q: Vec2| if down { Vec2::new(q.x, 2.0 * about.y - q.y) } else { Vec2::new(2.0 * about.x - q.x, q.y) };
             if let Some(m) = t.mesh.as_mut() {
@@ -708,7 +901,7 @@ impl Editor {
             let blank = Raster::new(self.document.width, self.document.height);
             let held = selection_raster(&sel.selection);
             let moved = match (&t.puppet, &t.mesh) {
-                (Some(pp), _) => puppet::place_puppet(&held, &blank, &pp.mesh, &pp.now),
+                (Some(pp), _) => puppet::place_puppet(&held, &blank, &pp.mesh, &pp.now, &pp.order()),
                 (None, Some(m)) => transform::place_mesh(&held, &blank, t.placement.from, m, t.interp),
                 (None, None) => transform::place(&held, &blank, &t.placement, t.interp),
             };
@@ -789,9 +982,21 @@ impl Editor {
         Some(bottom + side * (TURN_HANDLE * self.viewport().density / len))
     }
 
-    /// A press at screen point `at` while transforming: the reference point, a handle, the turning
-    /// handle, inside the box (moves) or outside it (turns).
+    /// A press at screen point `at` while transforming: what it takes to drag (`transform_grab`);
+    /// one that takes nothing (a choice changed, a pin deleted) is a change at once.
     pub(super) fn transform_press(&mut self, at: Vec2) {
+        self.transform_grab(at);
+        if let Some(t) = self.transform.as_mut()
+            && t.grab.is_none()
+            && let Some(was) = t.pressed.take()
+        {
+            t.record(was);
+        }
+    }
+
+    /// What a press at screen point `at` takes: the reference point, a handle, the turning handle,
+    /// inside the box (moves) or outside it (turns); a mesh's points, Puppet warp's pins.
+    fn transform_grab(&mut self, at: Vec2) {
         let Some((corners, turn)) = self.transform_frame() else { return };
         let Some(p) = self.screen_to_canvas(at) else { return };
         let ring = self.transform_ring();
@@ -799,6 +1004,8 @@ impl Editor {
             let s = self.to_screen();
             m.points.iter().map(|q| (s.apply(*q), *q)).collect()
         });
+        let knob = self.transform_pin_knob();
+        let [_, _, _, pin_tap, _] = self.mesh_modes;
         let Some(t) = self.transform.as_mut() else { return };
         t.pressed = Some(t.stage());
         let reach = REACH * self.viewport.density.max(0.1) * 1.5;
@@ -816,58 +1023,73 @@ impl Editor {
         let pivot_screen = view.apply(about);
         let Some(t) = self.transform.as_mut() else { return };
         if let Some(pp) = t.puppet.as_mut() {
-            // Puppet warp: a press on a pin chooses it (or deletes it when the row says so) and
-            // drags the chosen pins; on the mesh elsewhere a pin is added there and dragged (none
-            // where one already is); off the mesh a rectangle chooses pins
+            // Puppet warp: the one chosen pin's knob turns it; a press on a pin chooses it as the
+            // tap's selection mode says (or deletes it when the row says so) and drags the chosen
+            // pins; on the mesh elsewhere a pin is added there and dragged (none where one already
+            // is: the user is told); off the mesh a rectangle chooses pins
             let near = pp
                 .pins
                 .iter()
                 .enumerate()
-                .map(|(k, (i, _))| (k, view.apply(pp.now.get(*i).copied().unwrap_or(Vec2::ZERO)).distance(at)))
+                .map(|(k, pin)| (k, view.apply(pp.now.get(pin.point).copied().unwrap_or(Vec2::ZERO)).distance(at)))
                 .filter(|(_, d)| *d <= reach)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            t.grab = match near {
-                Some((k, _)) if pp.delete => {
+            let turning = knob.filter(|(_, k)| k.distance(at) <= reach).zip(pp.only_chosen());
+            t.grab = match (turning, near) {
+                (Some(((pin, _), k)), _) => {
+                    let was = pp.pins.get(k).map_or(0.0, |p| p.angle);
+                    Some(Grab::PinTurn { k, start: angle_round(pin, at), was })
+                }
+                (None, Some((k, _))) if pp.delete => {
                     if k < pp.pins.len() {
                         pp.pins.remove(k);
-                    }
-                    if k < pp.chosen.len() {
-                        pp.chosen.remove(k);
                     }
                     pp.solve(PUPPET_ROUNDS.1);
                     None
                 }
-                Some((k, _)) => {
-                    // a chosen pin keeps the choice (ours: so a group drags together)
-                    if !pp.chosen.get(k).copied().unwrap_or(false) {
-                        pick_points(&mut pp.chosen, &[k], 0);
+                (None, Some((k, _))) => {
+                    // New selection: a chosen pin keeps the choice (ours: so a group drags
+                    // together)
+                    let on = pp.pins.get(k).is_some_and(|p| p.chosen);
+                    if pin_tap != 0 || !on {
+                        pp.pick(&[k], pin_tap);
                     }
-                    Some(Grab::PuppetPins(p))
+                    pp.pins.get(k).is_some_and(|p| p.chosen).then_some(Grab::PuppetPins(p))
                 }
-                None if pp.mesh.covers(&pp.now, p) => match pp.mesh.nearest(&pp.now, p) {
-                    Some((i, _)) if !pp.pins.iter().any(|(q, _)| *q == i) => {
-                        pp.pins.push((i, pp.now.get(i).copied().unwrap_or(p)));
-                        pp.chosen = vec![false; pp.pins.len()];
-                        if let Some(c) = pp.chosen.last_mut() {
-                            *c = true;
-                        }
+                (None, None) if pp.mesh.covers(&pp.now, p) => match pp.mesh.nearest(&pp.now, p) {
+                    Some((i, _)) if !pp.pins.iter().any(|q| q.point == i) => {
+                        // a new pin, chosen alone, its turn the mesh's there, its area behind the
+                        // others' (ours)
+                        let depth = pp.pins.iter().map(|q| q.depth + 1).max().unwrap_or(0);
+                        let angle = pp.mesh.turn_at(&pp.now, i);
+                        let to = pp.now.get(i).copied().unwrap_or(p);
+                        pp.pins.iter_mut().for_each(|q| q.chosen = false);
+                        pp.pins.push(PinAt { point: i, to, chosen: true, angle, auto: true, depth });
                         Some(Grab::PuppetPins(p))
                     }
-                    // a pin is there already
-                    _ => None,
+                    _ => {
+                        // a pin is there already: a finer mesh might give this place a point
+                        // of its own, except at the finest
+                        t.notice = Some(if pp.density + 1 < puppet::DENSITY_STEPS.len() {
+                            PIN_THERE.to_owned()
+                        } else {
+                            PIN_THERE_FINEST.to_owned()
+                        });
+                        None
+                    }
                 },
-                None => {
+                (None, None) => {
                     t.mesh_rect = Some((at, at));
                     Some(Grab::MeshRect(at))
                 }
             };
-            t.mesh_was = pp.pins.iter().map(|(_, to)| *to).collect();
+            t.mesh_was = pp.pins.iter().map(|pin| pin.to).collect();
             return;
         }
         if let Some(pts) = mesh_pts {
             // a mesh: its nearest point within reach is chosen as the tap's selection mode says and
             // the chosen points move together; off the points the drag mode says what happens
-            let [tap, _, drag] = self.mesh_modes;
+            let [tap, _, drag, _, _] = self.mesh_modes;
             let near = pts
                 .iter()
                 .enumerate()
@@ -880,6 +1102,12 @@ impl Editor {
                 Some((i, _)) => {
                     pick_points(&mut t.mesh_sel, &[i], tap);
                     t.mesh_sel.get(i).copied().unwrap_or(false).then_some(Grab::MeshPoints(p))
+                }
+                // off the points: the "+" dragged alone, the turning handle turning the mesh about
+                // it (the same 45-degree Shift steps as the box)
+                None if pivot_screen.distance(at) <= reach => Some(Grab::Pivot { was: about, from: p }),
+                None if turn.distance(at) <= reach => {
+                    Some(Grab::MeshTurn { start: angle_round(about, p), was: t.mesh_angle, about })
                 }
                 None if drag == 2 => {
                     t.mesh_rect = Some((at, at));
@@ -947,13 +1175,14 @@ impl Editor {
             }
             _ => p,
         };
+        let view = self.to_screen();
         let Some(t) = self.transform.as_mut() else { return };
         let Some(grab) = t.grab else { return };
         let keep = t.keep_aspect;
         let mode = t.mode;
         let alt = self.held.1;
         if let Grab::Pivot { was, from } = grab {
-            if let Some(uv) = box_coords(&t.corners(), was + (p - from), t.pivot) {
+            if let Some(uv) = box_coords(&t.pivot_box(), was + (p - from), t.pivot) {
                 t.pivot = uv;
             }
             return;
@@ -1000,10 +1229,28 @@ impl Editor {
             }
             Grab::PuppetPins(from) => {
                 if let Some(pp) = t.puppet.as_mut() {
-                    for ((pin, was), on) in pp.pins.iter_mut().zip(&t.mesh_was).zip(&pp.chosen) {
-                        if *on {
-                            pin.1 = *was + (p - from);
+                    for (pin, was) in pp.pins.iter_mut().zip(&t.mesh_was) {
+                        if pin.chosen {
+                            pin.to = *was + (p - from);
                         }
+                    }
+                    pp.solve(PUPPET_ROUNDS.0);
+                }
+                self.show_transform();
+                return;
+            }
+            Grab::PinTurn { k, start, was } => {
+                // turned by the pointer's angle round the pin, with Shift in 45-degree steps (as
+                // the box turns); a turned pin holds its turn (ours)
+                if let Some(pp) = t.puppet.as_mut()
+                    && let Some(centre) =
+                        pp.pins.get(k).map(|q| view.apply(pp.now.get(q.point).copied().unwrap_or(q.to)))
+                {
+                    let a = was + angle_round(centre, at) - start;
+                    let a = if shift { snap_45(a) } else { a };
+                    if let Some(pin) = pp.pins.get_mut(k) {
+                        pin.angle = (a + 180.0).rem_euclid(360.0) - 180.0;
+                        pin.auto = false;
                     }
                     pp.solve(PUPPET_ROUNDS.0);
                 }
@@ -1017,6 +1264,21 @@ impl Editor {
                     }
                 }
                 t.grab = Some(Grab::MeshAll(p));
+                self.show_transform();
+                return;
+            }
+            Grab::MeshTurn { start, was, about } => {
+                // the mesh's whole turn goes round 0 to 360; with Shift in 45-degree steps
+                let a = (was + angle_round(about, p) - start).rem_euclid(360.0);
+                let a = if shift { snap_45(a) } else { a };
+                let (sin, cos) = (a - was).to_radians().sin_cos();
+                if let Some(m) = t.mesh.as_mut() {
+                    for (q, w) in m.points.iter_mut().zip(&t.mesh_was) {
+                        let d = *w - about;
+                        *q = about + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
+                    }
+                }
+                t.mesh_angle = a;
                 self.show_transform();
                 return;
             }
@@ -1085,6 +1347,8 @@ impl Editor {
             | Grab::MeshCell(..)
             | Grab::MeshRect(_)
             | Grab::PuppetPins(_)
+            | Grab::PinTurn { .. }
+            | Grab::MeshTurn { .. }
             | Grab::Pivot { .. }
             | Grab::Ring { .. } => return,
         };
@@ -1099,18 +1363,14 @@ impl Editor {
         let pins: Option<Vec<Vec2>> =
             self.transform_puppet_screen().map(|(_, pins)| pins.into_iter().map(|(q, _)| q).collect());
         let screen = pins.or_else(|| self.transform_mesh_screen().map(|(_, _, pts)| pts));
-        let [_, pick, _] = self.mesh_modes;
+        let [_, pick, _, _, pin_pick] = self.mesh_modes;
         let mut bent = false;
         if let Some(t) = self.transform.as_mut() {
-            // a pin let go: the mesh fitted more closely
-            if let (Some(Grab::PuppetPins(_)), Some(pp)) = (t.grab, t.puppet.as_mut()) {
+            // a pin let go, or turned: the mesh fitted more closely
+            if let (Some(Grab::PuppetPins(_) | Grab::PinTurn { .. }), Some(pp)) = (t.grab, t.puppet.as_mut()) {
                 pp.solve(PUPPET_ROUNDS.1);
                 bent = true;
             }
-            let chosen = match t.puppet.as_mut() {
-                Some(pp) => (&mut pp.chosen, 0),
-                None => (&mut t.mesh_sel, pick),
-            };
             if let (Some((a, b)), Some(pts)) = (t.mesh_rect.take(), screen) {
                 let (lo, hi) = (Vec2::new(a.x.min(b.x), a.y.min(b.y)), Vec2::new(a.x.max(b.x), a.y.max(b.y)));
                 let hit: Vec<usize> = (0..pts.len())
@@ -1118,7 +1378,11 @@ impl Editor {
                         pts.get(*i).is_some_and(|q| (lo.x..=hi.x).contains(&q.x) && (lo.y..=hi.y).contains(&q.y))
                     })
                     .collect();
-                pick_points(chosen.0, &hit, chosen.1);
+                // the pins inside chosen as the pins' drag mode says, the grid points as theirs
+                match t.puppet.as_mut() {
+                    Some(pp) => pp.pick(&hit, pin_pick),
+                    None => pick_points(&mut t.mesh_sel, &hit, pick),
+                }
             }
             t.grab = None;
             // a drag that moved something is a change Ctrl+Z takes back
@@ -1912,15 +2176,15 @@ mod tests {
         drag(&mut e, Vec2::new(150.0, 90.0), Vec2::new(250.0, 120.0), 4.0);
         assert_eq!(chosen(&e), vec![1, 2]);
         assert!(e.transform_mesh_rect().is_none());
-        // Drag segment: the cell pressed moves its four points
+        // Drag segment: the cell pressed (off its points and the "+") moves its four points
         assert!(set_property(&mut e, DRAG_MODE, 1.0));
         let before = e.transform_mesh().unwrap().points.clone();
-        drag(&mut e, Vec2::new(200.0, 150.0), Vec2::new(210.0, 150.0), 5.0);
+        drag(&mut e, Vec2::new(185.0, 160.0), Vec2::new(195.0, 160.0), 5.0);
         let after = &e.transform_mesh().unwrap().points;
         let moved: Vec<usize> = (0..16).filter(|i| after[*i] != before[*i]).collect();
         assert_eq!(moved, vec![5, 6, 9, 10]);
         // the modes stay as chosen
-        assert_eq!(e.mesh_modes(), [3, 0, 1]);
+        assert_eq!(e.mesh_modes(), [3, 0, 1, 0, 0]);
     }
 
     #[test]
@@ -1972,6 +2236,253 @@ mod tests {
         assert_eq!(e.history_done(), steps + 1);
         assert_eq!(e.history_names().0.last().map(String::as_str), Some(PUPPET_STEP));
         assert!(e.undo() && ink(&e, 290, 110) > 128);
+    }
+
+    /// Presses and drags at canvas points (pressed where they show), for the Puppet warp tests.
+    fn puppet_drag(e: &mut Editor, from: (f32, f32), to: (f32, f32), time: f64) {
+        use crate::editor::PenState;
+        let s = e.to_screen();
+        assert!(e.stroke_begin(s.apply(Vec2::new(from.0, from.1)), PenState::new(1.0, time)));
+        e.stroke_to(s.apply(Vec2::new(to.0, to.1)), PenState::new(1.0, time + 0.1));
+        e.stroke_end();
+    }
+
+    fn puppet_boxed() -> Editor {
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        assert!(e.transform_begin_puppet());
+        e
+    }
+
+    #[test]
+    fn puppet_warps_pins_are_chosen_as_the_tap_and_drag_modes_say() {
+        use crate::panels::{set_property, transform_item::*};
+        let mut e = puppet_boxed();
+        let chosen = |e: &Editor| e.transform_puppet_screen().unwrap().1.iter().map(|(_, on)| *on).collect::<Vec<_>>();
+        let first = |e: &Editor| e.transform_puppet_screen().unwrap().1[0].0;
+        puppet_drag(&mut e, (110.0, 150.0), (110.0, 150.0), 1.0);
+        puppet_drag(&mut e, (290.0, 150.0), (290.0, 150.0), 2.0);
+        // a new pin is chosen alone
+        assert_eq!(chosen(&e), [false, true]);
+        // Add to selection: a tap adds the first
+        assert!(set_property(&mut e, PUPPET_TAP, 1.0));
+        puppet_drag(&mut e, (110.0, 150.0), (110.0, 150.0), 3.0);
+        assert_eq!(chosen(&e), [true, true]);
+        // Remove from selection: a press lets the first go and drags nothing
+        assert!(set_property(&mut e, PUPPET_TAP, 2.0));
+        let was = first(&e);
+        puppet_drag(&mut e, (110.0, 150.0), (110.0, 170.0), 4.0);
+        assert_eq!(chosen(&e), [false, true]);
+        assert!(first(&e).distance(was) < 0.01);
+        // the choice is a change Ctrl+Z takes back
+        assert!(e.undo() && chosen(&e) == [true, true]);
+        // Toggle selection: a tap turns the second over
+        assert!(set_property(&mut e, PUPPET_TAP, 3.0));
+        puppet_drag(&mut e, (290.0, 150.0), (290.0, 150.0), 5.0);
+        assert_eq!(chosen(&e), [true, false]);
+        // a rectangle from off the mesh: Toggle round both turns each over, Remove round the right
+        // one lets it go
+        assert!(set_property(&mut e, PUPPET_DRAG, 3.0));
+        puppet_drag(&mut e, (5.0, 5.0), (395.0, 295.0), 6.0);
+        assert_eq!(chosen(&e), [false, true]);
+        assert!(set_property(&mut e, PUPPET_DRAG, 2.0));
+        puppet_drag(&mut e, (250.0, 5.0), (395.0, 295.0), 7.0);
+        assert_eq!(chosen(&e), [false, false]);
+        assert_eq!(e.mesh_modes(), [0, 0, 0, 3, 2]);
+    }
+
+    #[test]
+    fn a_puppet_pins_turn_is_corrected_or_held_and_its_knob_turns_it() {
+        use crate::editor::PenState;
+        use crate::panels::{property_rows, set_property, transform_item::*};
+        let mut e = puppet_boxed();
+        let id = e.layer();
+        let rows = |e: &Editor| {
+            property_rows(e)
+                .into_iter()
+                .filter(|r| [PIN_AUTO, PIN_ANGLE, PIN_ORDER].contains(&r.item))
+                .map(|r| r.enabled)
+                .collect::<Vec<_>>()
+        };
+        // the drawing pushed out past the box's right side
+        let beyond = |e: &Editor| {
+            let px = &e.document().layer(id).unwrap().pixels;
+            (302..380).flat_map(|x| (40..260).map(move |y| (x, y))).filter(|(x, y)| px.pixel(*x, *y)[3] > 128).count()
+        };
+        // no pin chosen: the turn rows and Order greyed
+        assert_eq!(rows(&e), [false, false, false]);
+        puppet_drag(&mut e, (110.0, 150.0), (110.0, 150.0), 1.0);
+        puppet_drag(&mut e, (290.0, 150.0), (290.0, 150.0), 2.0);
+        // one chosen: its turn the mesh's there (none), corrected as the mesh moves
+        assert_eq!(rows(&e), [true, true, true]);
+        let (a, auto) = e.transform_pin_turn().unwrap();
+        assert!(auto && a.abs() < 1e-3, "{a}");
+        assert_eq!(beyond(&e), 0);
+        // typed 60: held, the area round the pin turns and the box's corner swings out
+        assert!(set_property(&mut e, PIN_ANGLE, 60.0));
+        assert_eq!(e.transform_pin_turn(), Some((60.0, false)));
+        assert!(beyond(&e) > 20, "{}", beyond(&e));
+        assert!(e.undo() && beyond(&e) == 0 && e.transform_pin_turn().is_some_and(|(a, on)| on && a.abs() < 1e-3));
+        assert!(e.redo() && beyond(&e) > 20);
+        // corrected again: the turn the fit finds, the drawing back as it was
+        assert!(set_property(&mut e, PIN_AUTO, 1.0));
+        let (a, auto) = e.transform_pin_turn().unwrap();
+        assert!(auto && a.abs() < 0.5, "{a}");
+        assert!(beyond(&e) <= 2, "{}", beyond(&e));
+        // the knob above the pin dragged a quarter turn round it, clockwise: the pin turned 90
+        // and held
+        let (pin, knob) = e.transform_pin_knob().unwrap();
+        let r = knob.distance(pin);
+        assert!((knob.x - pin.x).abs() < 1.0 && knob.y < pin.y && (r - PIN_KNOB).abs() < 1.0);
+        let turn = |e: &mut Editor, to: Vec2, time: f64| {
+            assert!(e.stroke_begin(knob, PenState::new(1.0, time)));
+            e.stroke_to(to, PenState::new(1.0, time + 0.1));
+            e.stroke_end();
+        };
+        turn(&mut e, pin + Vec2::new(r, 0.0), 3.0);
+        let (a, auto) = e.transform_pin_turn().unwrap();
+        assert!(!auto && (a - 90.0).abs() < 1.0, "{a}");
+        // with Shift in 45-degree steps: 50 stands at 45
+        assert!(e.undo());
+        e.set_held(true, false);
+        let (s, c) = 50f32.to_radians().sin_cos();
+        turn(&mut e, pin + Vec2::new(s, -c) * r, 4.0);
+        e.set_held(false, false);
+        let (a, _) = e.transform_pin_turn().unwrap();
+        assert!((a - 45.0).abs() < 0.01, "{a}");
+        // two chosen: the turn rows greyed, Order not
+        assert!(set_property(&mut e, PUPPET_TAP, 1.0));
+        puppet_drag(&mut e, (110.0, 150.0), (110.0, 150.0), 5.0);
+        assert_eq!(rows(&e), [false, false, true]);
+        assert_eq!(e.transform_pin_knob(), None);
+    }
+
+    #[test]
+    fn puppet_warps_order_moves_the_chosen_pins_areas_and_a_taken_place_is_told() {
+        use crate::panels::{press_button, set_property, transform_item::*};
+        let mut e = puppet_boxed();
+        let order = |e: &Editor| {
+            let pp = e.transform.as_ref().unwrap().puppet.as_ref().unwrap();
+            let mut k: Vec<usize> = (0..pp.pins.len()).collect();
+            k.sort_by_key(|i| pp.pins[*i].depth);
+            k
+        };
+        // three pins, each new one's area behind the others
+        for (i, x) in [110.0, 200.0, 290.0].into_iter().enumerate() {
+            puppet_drag(&mut e, (x, 150.0), (x, 150.0), i as f64);
+        }
+        assert_eq!(order(&e), [0, 1, 2]);
+        // the last (chosen) to the front
+        assert!(press_button(&mut e, PIN_ORDER, 0));
+        assert_eq!(order(&e), [2, 0, 1]);
+        // the first chosen alone: one backward, then one forward
+        puppet_drag(&mut e, (110.0, 150.0), (110.0, 150.0), 4.0);
+        assert!(press_button(&mut e, PIN_ORDER, 2));
+        assert_eq!(order(&e), [2, 1, 0]);
+        assert!(press_button(&mut e, PIN_ORDER, 1));
+        assert_eq!(order(&e), [2, 0, 1]);
+        // the last to the back, a change Ctrl+Z takes back
+        puppet_drag(&mut e, (290.0, 150.0), (290.0, 150.0), 5.0);
+        assert!(press_button(&mut e, PIN_ORDER, 3));
+        assert_eq!(order(&e), [0, 1, 2]);
+        assert!(e.undo() && order(&e) == [2, 0, 1]);
+        // at Low density a press off a pin whose nearest mesh point holds it adds none: the user
+        // is told once, the finer densities named
+        let mut e = puppet_boxed();
+        assert!(set_property(&mut e, PUPPET_DENSITY, 0.0));
+        puppet_drag(&mut e, (110.0, 150.0), (110.0, 150.0), 1.0);
+        assert_eq!(e.take_notice(), None);
+        // the pin at the mesh point (100, 148) (48 px apart): pressed just past its reach
+        let s = e.to_screen();
+        let k = s.apply(Vec2::new(1.0, 0.0)).distance(s.apply(Vec2::ZERO));
+        let off = REACH * 1.5 / k + 2.0;
+        assert!(off < 22.0, "{k}");
+        puppet_drag(&mut e, (100.0 + off, 148.0), (100.0 + off, 148.0), 2.0);
+        assert_eq!(e.transform_puppet_screen().unwrap().1.len(), 1);
+        assert_eq!(e.take_notice().as_deref(), Some(PIN_THERE));
+        assert_eq!(e.take_notice(), None);
+    }
+
+    #[test]
+    fn keep_original_image_leaves_the_drawing_where_it_was_too() {
+        use crate::panels::{set_property, transform_item::*};
+        let mut e = boxed();
+        let id = e.layer();
+        let bounds = |e: &Editor| {
+            let b = e.document().layer(id).unwrap().pixels.painted_bounds();
+            [b.x0, b.y0, b.x1, b.y1]
+        };
+        assert!(e.transform_begin((false, false)));
+        assert_eq!(e.transform_keep_original(), Some(false));
+        assert!(set_property(&mut e, KEEP_ORIGINAL, 1.0));
+        e.transform_set(|p, _, _| p.offset = Vec2::new(0.0, 80.0));
+        assert_eq!(bounds(&e), [100, 100, 300, 280]);
+        // a change Ctrl+Z takes back: then the drawing goes from where it was
+        assert!(e.undo() && e.undo() && e.transform_keep_original() == Some(false));
+        e.transform_set(|p, _, _| p.offset = Vec2::new(0.0, 80.0));
+        assert_eq!(bounds(&e), [100, 180, 300, 280]);
+        // kept: one step with both
+        assert!(set_property(&mut e, KEEP_ORIGINAL, 1.0));
+        assert!(e.transform_commit());
+        assert_eq!(bounds(&e), [100, 100, 300, 280]);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(STEP));
+        // Puppet warp's and the mesh's rows are live too
+        assert!(e.transform_begin_puppet());
+        assert!(set_property(&mut e, KEEP_ORIGINAL, 1.0));
+        e.transform_cancel();
+        assert!(e.transform_begin_mesh());
+        assert!(set_property(&mut e, KEEP_ORIGINAL, 1.0));
+    }
+
+    #[test]
+    fn a_meshs_handle_turns_it_about_its_reference_point() {
+        use crate::panels::{property_rows, set_property, transform_item::*};
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        assert!(e.transform_begin_mesh());
+        let pt = |e: &Editor, i: usize| e.transform_mesh().unwrap().points[i];
+        let near = |a: Vec2, b: Vec2| a.distance(b) < 0.05;
+        let round = |c: Vec2, d: Vec2, deg: f32| {
+            let (s, k) = deg.to_radians().sin_cos();
+            c + Vec2::new(d.x * k - d.y * s, d.x * s + d.y * k)
+        };
+        // its Reference point list is live, at Center: the middle of the box round its points
+        let row = property_rows(&e).into_iter().find(|r| r.item == REFERENCE).unwrap();
+        assert!(row.enabled);
+        let pivot = |e: &Editor| e.screen_to_canvas(e.transform_pivot().unwrap()).unwrap();
+        assert!(near(pivot(&e), Vec2::new(200.0, 150.0)));
+        // the turning handle above the top's middle dragged a quarter turn round the "+": every
+        // point goes round it (clockwise on the screen)
+        let handle = e.screen_to_canvas(e.transform_frame().unwrap().1).unwrap();
+        let mid = Vec2::new(200.0, 150.0);
+        puppet_drag(
+            &mut e,
+            (handle.x, handle.y),
+            (round(mid, handle - mid, 90.0).x, round(mid, handle - mid, 90.0).y),
+            1.0,
+        );
+        assert!(near(pt(&e, 0), Vec2::new(250.0, 50.0)), "{:?}", pt(&e, 0));
+        assert!(near(pt(&e, 15), Vec2::new(150.0, 250.0)), "{:?}", pt(&e, 15));
+        // a change Ctrl+Z takes back
+        assert!(e.undo() && near(pt(&e, 0), Vec2::new(100.0, 100.0)));
+        // with Shift the mesh's whole turn in 45-degree steps: 50 stands at 45
+        e.set_held(true, false);
+        let to = round(mid, handle - mid, 50.0);
+        puppet_drag(&mut e, (handle.x, handle.y), (to.x, to.y), 2.0);
+        e.set_held(false, false);
+        let want = round(mid, Vec2::new(-100.0, -50.0), 45.0);
+        assert!(near(pt(&e, 0), want), "{:?} {want:?}", pt(&e, 0));
+        assert!(e.undo());
+        // on Top left: turned about the box's top left, and flipped about it
+        assert!(set_property(&mut e, REFERENCE, 1.0));
+        assert!(near(pivot(&e), Vec2::new(100.0, 100.0)));
+        let corner = Vec2::new(100.0, 100.0);
+        let to = round(corner, handle - corner, 90.0);
+        puppet_drag(&mut e, (handle.x, handle.y), (to.x, to.y), 3.0);
+        assert!(near(pt(&e, 15), Vec2::new(0.0, 300.0)), "{:?}", pt(&e, 15));
+        assert!(e.undo());
+        e.transform_flip(false);
+        assert!(near(pt(&e, 15), Vec2::new(-100.0, 200.0)), "{:?}", pt(&e, 15));
     }
 
     #[test]

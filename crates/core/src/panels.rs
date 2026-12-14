@@ -2935,25 +2935,35 @@ pub mod transform_item {
     pub const PUPPET_EXPAND: u32 = 9117;
     pub const PUPPET_SHOW: u32 = 9118;
     pub const PUPPET_CLICK: u32 = 9119;
+    pub const PUPPET_TAP: u32 = 9120;
+    pub const PUPPET_DRAG: u32 = 9121;
+    pub const PIN_AUTO: u32 = 9122;
+    pub const PIN_ANGLE: u32 = 9123;
+    pub const PIN_ORDER: u32 = 9124;
 }
 
-/// The transform's rows: its buttons, mode, reference point, the vector and original image
-/// options (not built: greyed), the scale across and down with the aspect kept, the angle, where
-/// it may go (greyed) and how it resamples (measured).
+/// The transform's rows: its buttons, mode, reference point, the vector option (not built:
+/// greyed), Keep original image, the scale across and down with the aspect kept, the angle, where
+/// it may go (greyed) and how it resamples (measured); a mesh's and Puppet warp's own.
 fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
     use transform_item::*;
     let Some((p, interp, keep)) = e.transform_state() else { return Vec::new() };
     let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let keep_original = e.transform_keep_original().unwrap_or(false);
     if let Some((density, expand, show, delete)) = e.transform_puppet() {
-        // Puppet warp's rows, in the names' order (their places not measured: ours)
+        // Puppet warp's rows, in the names' order (their places not measured: ours); the pin's
+        // turn rows only with one pin chosen, Order with any
         use crate::editor::transforming::{PUPPET_CLICKS, PUPPET_EXPAND_MOST};
+        let [_, _, _, pin_tap, pin_drag] = e.mesh_modes();
+        let turn = e.transform_pin_turn();
+        let (angle, auto) = turn.unwrap_or((0.0, true));
         return vec![
             PropertyRow::new(
                 BUTTONS,
                 "",
                 Control::Buttons { icons: vec![Icon::ResetRotation, Icon::Check, Icon::Close], selected: u32::MAX },
             ),
-            PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
+            PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: keep_original }),
             PropertyRow::new(
                 PUPPET_DENSITY,
                 "Mesh density",
@@ -2969,10 +2979,37 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
                 "Click pin",
                 Control::Choice { options: names(&PUPPET_CLICKS), selected: u32::from(delete) },
             ),
+            // the four selection modes each (buttons measured on the mesh's rows: ours a list)
+            PropertyRow::new(
+                PUPPET_TAP,
+                "Select pins (tap)",
+                Control::Choice { options: names(&MESH_PICKS), selected: u32::from(pin_tap) },
+            ),
+            PropertyRow::new(
+                PUPPET_DRAG,
+                "Select pins (drag)",
+                Control::Choice { options: names(&MESH_PICKS), selected: u32::from(pin_drag) },
+            ),
+            grey_if(PropertyRow::new(PIN_AUTO, "Correct pin rotation", Control::Toggle { on: auto }), turn.is_none()),
+            grey_if(
+                PropertyRow::new(PIN_ANGLE, "Rotation angle", slider(-180.0, 180.0, 0.1, angle, "")),
+                turn.is_none(),
+            ),
+            grey_if(
+                PropertyRow::new(
+                    PIN_ORDER,
+                    "Order",
+                    Control::Buttons {
+                        icons: vec![Icon::ChevronsUp, Icon::ChevronUp, Icon::ChevronDown, Icon::ChevronsDown],
+                        selected: u32::MAX,
+                    },
+                ),
+                !e.transform_pins_chosen(),
+            ),
         ];
     }
     if let Some(m) = e.transform_mesh() {
-        let [tap, drag, drag_mode] = e.mesh_modes();
+        let [tap, drag, drag_mode, _, _] = e.mesh_modes();
         // Mesh Transformation's rows (measured)
         let smooth = interp != Interp::Nearest;
         return vec![
@@ -2990,14 +3027,17 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
                     selected: u32::MAX,
                 },
             ),
+            // measured live: what the mesh turns and flips about (on the box round its points: ours)
             PropertyRow::new(
                 REFERENCE,
                 "Reference point",
-                Control::Choice { options: names(&["Center"]), selected: 0 },
-            )
-            .greyed(),
+                Control::Choice {
+                    options: names(&REFERENCE_NAMES),
+                    selected: e.transform_reference().unwrap_or(0) as u32,
+                },
+            ),
             PropertyRow::new(VECTOR_WIDTH, "Change vector width", Control::Toggle { on: true }).greyed(),
-            PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
+            PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: keep_original }),
             PropertyRow::new(MESH_COLS, "Horizontal grid points", slider(2.0, 30.0, 1.0, m.cols as f32, "")),
             PropertyRow::new(MESH_ROWS, "Vertical grid points", slider(2.0, 30.0, 1.0, m.rows as f32, "")),
             // the tap's and the drag's selection modes, the drag mode (four buttons each measured:
@@ -3061,7 +3101,7 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
             Control::Choice { options: names(&REFERENCE_NAMES), selected: e.transform_reference().unwrap_or(0) as u32 },
         ),
         PropertyRow::new(VECTOR_WIDTH, "Change vector width", Control::Toggle { on: true }).greyed(),
-        PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
+        PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: keep_original }),
         grey_if(
             PropertyRow::new(SCALE_W, "Scale ratio W", slider(-1000.0, 1000.0, 1.0, (p.scale.0 * 100.0).round(), "")),
             free,
@@ -3117,11 +3157,17 @@ fn set_transform(e: &mut Editor, id: u32, value: f32) -> bool {
         PUPPET_EXPAND => e.set_transform_puppet(None, Some(value), None, None),
         PUPPET_SHOW => e.set_transform_puppet(None, None, Some(value >= 0.5), None),
         PUPPET_CLICK => e.set_transform_puppet(None, None, None, Some(value >= 0.5)),
-        MESH_TAP | MESH_DRAG | DRAG_MODE => {
+        KEEP_ORIGINAL => e.set_transform_keep_original(value >= 0.5),
+        PIN_AUTO => e.set_transform_pin_turn(None, Some(value >= 0.5)),
+        PIN_ANGLE => e.set_transform_pin_turn(Some(value), None),
+        PIN_ORDER => e.transform_pin_order(value.round().max(0.0) as usize),
+        MESH_TAP | MESH_DRAG | DRAG_MODE | PUPPET_TAP | PUPPET_DRAG => {
             let k = match id {
                 MESH_TAP => 0,
                 MESH_DRAG => 1,
-                _ => 2,
+                DRAG_MODE => 2,
+                PUPPET_TAP => 3,
+                _ => 4,
             };
             e.set_mesh_mode(k, value.round().clamp(0.0, 3.0) as u8);
         }
