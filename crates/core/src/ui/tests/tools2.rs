@@ -89,8 +89,12 @@ fn modifier_key_settings_opens_from_both_menus_and_ok_keeps_a_change() {
     assert!(matches!(&r.ui.dialog, Some(Dialog::ModifierKeys(m)) if !m.tool_page));
     r.click(Hit::Act(Action::ModifierKeysRefine(modkeys::SPACE)));
     r.click(Hit::Act(Action::ModifierKeysDetail(row(modkeys::SPACE))));
-    let rotate = TempTool::ALL.iter().position(|t| *t == TempTool::Rotate).unwrap() as u8;
-    r.click(Hit::Act(Action::ModifierKeysDetailItem(rotate)));
+    let rotate = match &r.ui.dialog {
+        Some(Dialog::ModifierKeys(m)) => m.tree.iter().position(|t| t.name == "Rotate" && t.depth == 1).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    r.ui.scroll.insert(ScrollId::ModifierKeysTools, 10_000.0);
+    r.click(Hit::Act(Action::ModifierKeysDetailItem(rotate as u16)));
     r.click(Hit::Act(Action::ModifierKeysDetailAnswer(true)));
     r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.prefs().modifier_keys.process(pen, modkeys::SPACE), Process::Tool(TempTool::Rotate));
@@ -161,25 +165,22 @@ fn reset_asks_first_and_puts_the_shipped_settings_back() {
 }
 
 #[test]
-fn select_tool_lists_our_tools_by_kind() {
+fn select_tool_lists_our_tools_and_their_sub_tools() {
     let r = Rig::new(LayoutKind::Desktop);
-    let tools = modifier_keys::listed(&r.e);
-    // each kind once, in the palette's order: the pen first, then the pencil's other kinds...
-    let mut kinds: Vec<_> = tools.iter().map(|t| t.1).collect();
-    kinds.sort_by_key(|k| (k.input, k.output, k.range));
-    kinds.dedup();
-    assert_eq!(kinds.len(), tools.len());
-    assert!(tools.first().is_some_and(|t| t.0.starts_with("Pen: ")), "{:?}", tools.first());
-    for name in ["Selection area: Lasso", "Selection area: Rectangle", "Figure: Straight line", "Move: Hand"] {
-        assert!(tools.iter().any(|t| t.0 == name), "{name}");
+    let tree = modifier_keys::tree(&r.e);
+    // the palette's tools in its order, each sub tool with its kind
+    assert_eq!(tree.first().map(|t| (t.name.as_str(), t.depth)), Some(("Pen", 0)));
+    for name in ["Lasso", "Rectangle", "Straight line", "Hand"] {
+        assert!(tree.iter().any(|t| t.name == name && t.kind.is_some()), "{name}");
     }
-    // a tool chosen there shows its kind's settings
+    assert!(tree.iter().filter(|t| t.depth == 0).all(|t| t.kind.is_none()), "a tool has no kind of its own");
+    // a sub tool chosen there shows its kind's settings
     let mut d = modifier_keys::ModifierKeysDialog::open(&r.e, r.t.mode, true);
-    let lasso = tools.iter().position(|t| t.0 == "Selection area: Lasso").unwrap();
+    let lasso = tree.iter().position(|t| t.name == "Lasso").unwrap();
     d.open_detail(None, modkeys::Line::Tool);
     d.detail_tick(lasso);
     d.detail_answer(true);
-    assert_eq!(d.tool, "Selection area: Lasso");
+    assert_eq!(d.tool, "Lasso");
     let shift = modkeys::ROWS.iter().position(|k| *k == modkeys::SHIFT).unwrap() as u8;
     let (items, lit) = d.choices(shift);
     assert_eq!(lit.and_then(|i| items.get(i)).map(String::as_str), Some("Tool aux. operation"));

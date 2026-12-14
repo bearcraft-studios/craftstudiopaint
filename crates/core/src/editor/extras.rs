@@ -8,6 +8,7 @@ use craftstudiopaint_engine::geom::Vec2;
 use super::Editor;
 use super::figures::IN_HAND;
 use super::rulers::LINEAR;
+use crate::modkeys::ToolRef;
 
 impl Editor {
     /// The extra "Straight line" pressed at screen point `at` with a drawing sub tool in hand: a
@@ -67,19 +68,81 @@ impl Editor {
         }
     }
 
-    /// The eraser taken in hand for the moment (a pen's tail switch, as shipped): the tool in hand
-    /// before, to go back to (none: the eraser already was, or there is none).
-    pub fn eraser_for_now(&mut self) -> Option<usize> {
-        let was = self.tools.current();
-        self.select_tool_named("Eraser").then_some(was)
+    /// The eraser taken in hand for the moment (a pen's tail switch, as shipped): what to go back
+    /// to (none: the eraser already was, or there is none).
+    pub fn eraser_for_now(&mut self) -> Option<ToolBack> {
+        self.tool_for_now(&ToolRef { tool: "Eraser".to_owned(), group: None, sub: None })
     }
 
-    /// Back to tool `was` after a tool taken for the moment.
-    pub fn tool_back(&mut self, was: usize) {
-        if was != self.tools.current() {
-            self.tools_mut().select_tool(was);
+    /// The tool set's tool, group or sub tool `r` taken in hand for the moment (Modifier Key
+    /// Settings' "Change tool temporarily"): a tool with the group and sub tool it last had, a
+    /// group with its sub tool. What to go back to; none when there is no such tool, group or sub
+    /// tool, or it already is in hand.
+    pub fn tool_for_now(&mut self, r: &ToolRef) -> Option<ToolBack> {
+        let target = self.tools.find(&r.tool)?;
+        let t = self.tools.tools.get(target)?;
+        let group = match r.group.as_deref() {
+            Some(name) => Some(t.groups.iter().position(|g| g.name == name)?),
+            None => None,
+        };
+        let sub = match (group, r.sub.as_deref()) {
+            (Some(g), Some(name)) => Some(t.groups.get(g)?.sub_tools.iter().position(|s| s.name == name)?),
+            _ => None,
+        };
+        let now_group = group.unwrap_or(t.selected);
+        let back = ToolBack {
+            tool: self.tools.current(),
+            target,
+            group: t.selected,
+            sub: t.groups.get(now_group).map(|g| (now_group, g.selected)),
+        };
+        let unchanged = back.tool == target
+            && now_group == back.group
+            && sub.is_none_or(|s| back.sub.is_some_and(|(_, was)| was == s));
+        if unchanged {
+            return None;
+        }
+        let tools = self.tools_mut();
+        tools.select_tool(target);
+        if let Some(g) = group {
+            tools.select_group(g);
+        }
+        if let Some(s) = sub {
+            tools.select_sub_tool(s);
+        }
+        Some(back)
+    }
+
+    /// Back to the tool in hand before a tool taken for the moment, the tool taken left with the
+    /// group and sub tool it had (GUESS: the reference's palettes after it not read).
+    pub fn tool_back(&mut self, back: ToolBack) {
+        if let Some(t) = self.tools.tools.get_mut(back.target) {
+            if back.group < t.groups.len() {
+                t.selected = back.group;
+            }
+            if let Some((g, s)) = back.sub
+                && let Some(g) = t.groups.get_mut(g)
+                && s < g.sub_tools.len()
+            {
+                g.selected = s;
+            }
+        }
+        if back.tool != self.tools.current() {
+            self.tools_mut().select_tool(back.tool);
+        } else {
+            self.changed();
         }
     }
+}
+
+/// What a tool taken for the moment changed, to go back to: the tool in hand, and the tool taken's
+/// group and that group's sub tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolBack {
+    tool: usize,
+    target: usize,
+    group: usize,
+    sub: Option<(usize, usize)>,
 }
 
 #[cfg(test)]
@@ -265,6 +328,71 @@ mod tests {
         let before = e.to_screen().apply(Vec2::ZERO);
         stroke(&mut e, &mut t, PointerKind::Mouse, Vec2::new(50.0, 250.0), &[], Vec2::new(90.0, 250.0));
         assert!((e.to_screen().apply(Vec2::ZERO).x - before.x - 40.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_tool_sets_sub_tool_taken_for_the_moment_draws_and_everything_goes_back() {
+        let mut e = editor();
+        let mut t = Touches::default();
+        // a line with the pencil in hand
+        let pencil = e.tools().current();
+        let group = e.tools().tool().map_or(0, |t| t.selected);
+        let sub = e.tools().group().map_or(0, |g| g.selected);
+        stroke(&mut e, &mut t, PointerKind::Pen, Vec2::new(50.0, 150.0), &[], Vec2::new(350.0, 150.0));
+        assert!(alpha(&e, 200, 150) > 0);
+        // the eraser tool's second sub tool chosen in it; Alt given its first, the hard one (read:
+        // any sub tool), for the pencil's kind
+        let eraser = e.tools().find("Eraser").expect("the eraser tool");
+        e.tools_mut().tools[eraser].groups[0].selected = 1;
+        let (g, s) = {
+            let g = &e.tools().tools[eraser].groups[0];
+            (g.name.clone(), g.sub_tools[0].name.clone())
+        };
+        let was = (e.tools().tools[eraser].selected, 1);
+        let mut p = e.prefs().clone();
+        let r = crate::modkeys::ToolRef { tool: "Eraser".into(), group: Some(g), sub: Some(s.clone()) };
+        let named = p.modifier_keys.intern(r).expect("kept");
+        let kind = modkeys::kind_in_hand(&e, ToolMode::Draw);
+        p.modifier_keys.replace(kind, modkeys::ALT, &[Process::Tool(named)]);
+        e.set_prefs(p);
+        // Alt and a stroke across the line: rubbed out with it, then the pencil in hand again, the
+        // eraser's own choice as it was
+        t.set_keys(&mut e, keys(false, true));
+        let s0 = Vec2::new(200.0, 120.0);
+        let m = e.to_screen();
+        let down = m.apply(s0);
+        t.handle(&mut e, PointerEvent::new(1, Phase::Down, PointerKind::Pen, down.x, down.y, 1.0, 0.0, 0.0));
+        assert_eq!(e.tools().current(), eraser);
+        assert_eq!(e.tools().sub_tool().name, s, "the sub tool taken");
+        for k in 1..=20 {
+            let p = m.apply(s0.lerp(Vec2::new(200.0, 180.0), k as f32 / 20.0));
+            t.handle(&mut e, PointerEvent::new(1, Phase::Move, PointerKind::Pen, p.x, p.y, 1.0, 0.0, 0.01 * k as f64));
+        }
+        let up = m.apply(Vec2::new(200.0, 180.0));
+        t.handle(&mut e, PointerEvent::new(1, Phase::Up, PointerKind::Pen, up.x, up.y, 1.0, 0.0, 0.3));
+        assert_eq!(alpha(&e, 200, 150), 0, "erased");
+        assert!(alpha(&e, 300, 150) > 0);
+        assert_eq!(e.tools().current(), pencil);
+        assert_eq!(
+            (e.tools().tool().map(|t| t.selected), e.tools().group().map(|g| g.selected)),
+            (Some(group), Some(sub))
+        );
+        assert_eq!((e.tools().tools[eraser].selected, e.tools().tools[eraser].groups[0].selected), was);
+        // a sub tool of the tool in hand: taken and given back the same way
+        let other = (sub + 1) % e.tools().group().map_or(1, |g| g.sub_tools.len());
+        let mine = crate::modkeys::ToolRef {
+            tool: e.tools().tool().map(|t| t.name.clone()).unwrap_or_default(),
+            group: e.tools().group().map(|g| g.name.clone()),
+            sub: e.tools().group().map(|g| g.sub_tools[other].name.clone()),
+        };
+        let back = e.tool_for_now(&mine).expect("changed");
+        assert_eq!(e.tools().group().map(|g| g.selected), Some(other));
+        e.tool_back(back);
+        assert_eq!(e.tools().group().map(|g| g.selected), Some(sub));
+        // one that isn't there: nothing taken, the press the tool in hand's
+        let gone = crate::modkeys::ToolRef { tool: "Eraser".into(), group: Some("No such group".into()), sub: None };
+        assert_eq!(e.tool_for_now(&gone), None);
+        assert_eq!(e.tool_for_now(&crate::modkeys::ToolRef { tool: "Nothing".into(), group: None, sub: None }), None);
     }
 
     #[test]

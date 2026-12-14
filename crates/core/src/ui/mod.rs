@@ -3694,7 +3694,7 @@ impl Ui {
             Action::ModifierKeysResetAnswer(reset) => {
                 if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
                     if reset {
-                        m.keys = crate::modkeys::ModifierKeys::default();
+                        m.reset();
                     }
                     m.asking = false;
                 }
@@ -3713,6 +3713,11 @@ impl Ui {
             Action::ModifierKeysDetailItem(i) => {
                 if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
                     m.detail_tick(usize::from(i));
+                }
+            }
+            Action::ModifierKeysDetailOpen(i) => {
+                if let Some(Dialog::ModifierKeys(m)) = self.dialog.as_mut() {
+                    m.detail_open(usize::from(i));
                 }
             }
             Action::ModifierKeysDetailAnswer(ok) => {

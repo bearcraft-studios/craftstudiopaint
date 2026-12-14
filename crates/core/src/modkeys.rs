@@ -199,7 +199,8 @@ impl PointerButtons {
     }
 }
 
-/// A tool taken for as long as the keys are held.
+/// A tool taken for as long as the keys are held (read: any tool, group or sub tool of the tool
+/// tree; the shipped settings hold both tools, the eraser and the eyedropper, and sub tools).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TempTool {
     Hand,
@@ -210,10 +211,32 @@ pub enum TempTool {
     SelectLayer,
     Object,
     Eraser,
+    /// A tool, group or sub tool of the tool set, by its place in [`ModifierKeys::named`].
+    Named(u16),
 }
 
+/// A tool of the tool set, one of its groups or one of that group's sub tools, by their names (the
+/// reference keeps a node's id; ours have none, GUESS).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ToolRef {
+    pub tool: String,
+    pub group: Option<String>,
+    pub sub: Option<String>,
+}
+
+impl ToolRef {
+    /// Its name as a row shows it: the sub tool's, else the group's, else the tool's.
+    pub fn name(&self) -> &str {
+        self.sub.as_deref().or(self.group.as_deref()).unwrap_or(&self.tool)
+    }
+}
+
+/// The most tools, groups and sub tools kept for the moment (ours).
+const NAMED_MAX: usize = 512;
+
 impl TempTool {
-    /// The tools a combination can take, in the dialog's list's order (ours).
+    /// The tools a combination can take that aren't the tool set's, in the dialog's list's order
+    /// (ours).
     pub const ALL: [TempTool; 8] = [
         TempTool::Hand,
         TempTool::Rotate,
@@ -225,7 +248,7 @@ impl TempTool {
         TempTool::Eraser,
     ];
 
-    /// Its name (the default sub tool's).
+    /// Its name (the default sub tool's; a tool set's one is named by [`ModifierKeys::name_of`]).
     pub fn name(self) -> &'static str {
         match self {
             TempTool::Hand => "Hand",
@@ -236,11 +259,23 @@ impl TempTool {
             TempTool::SelectLayer => "Select layer",
             TempTool::Object => "Object",
             TempTool::Eraser => "Eraser",
+            TempTool::Named(_) => "---",
         }
     }
 
+    /// As kept: its place in [`TempTool::ALL`], or a tool set's after them.
     fn index(self) -> u32 {
-        TempTool::ALL.iter().position(|t| *t == self).unwrap_or(0) as u32
+        match self {
+            TempTool::Named(i) => TempTool::ALL.len() as u32 + u32::from(i),
+            t => TempTool::ALL.iter().position(|a| *a == t).unwrap_or(0) as u32,
+        }
+    }
+
+    fn from_index(v: u32) -> Option<TempTool> {
+        match v.checked_sub(TempTool::ALL.len() as u32) {
+            Some(i) => Some(TempTool::Named(u16::try_from(i).ok()?)),
+            None => TempTool::ALL.get(v as usize).copied(),
+        }
     }
 }
 
@@ -304,7 +339,7 @@ impl Process {
         Some(match t {
             0 => Process::None,
             TYPE_AUX => Process::Aux(u16::try_from(v).ok()?),
-            TYPE_TOOL => Process::Tool(*TempTool::ALL.get(v as usize)?),
+            TYPE_TOOL => Process::Tool(TempTool::from_index(v)?),
             TYPE_VIEW => Process::View(u8::try_from(v).ok()?),
             TYPE_MENU => Process::ShowMenu,
             TYPE_PALETTE => Process::ShowPalette,
@@ -578,11 +613,18 @@ pub struct ModifierKeys {
     pub common: Entries,
     /// The tools' own, by kind.
     pub tools: Vec<(Kind, Entries)>,
+    /// The tool set's tools, groups and sub tools the settings take for the moment
+    /// ([`TempTool::Named`]).
+    pub named: Vec<ToolRef>,
 }
 
 impl Default for ModifierKeys {
     fn default() -> ModifierKeys {
-        ModifierKeys { common: COMMON.to_vec(), tools: TOOLS.iter().map(|(k, e)| (*k, e.to_vec())).collect() }
+        ModifierKeys {
+            common: COMMON.to_vec(),
+            tools: TOOLS.iter().map(|(k, e)| (*k, e.to_vec())).collect(),
+            named: Vec::new(),
+        }
     }
 }
 
@@ -823,10 +865,69 @@ impl ModifierKeys {
         self.tools.get_mut(i).map(|(_, e)| e)
     }
 
+    /// The tool set's tool, group or sub tool `r` as a tool for the moment (the one kept already
+    /// when there is; none when too many are kept).
+    pub fn intern(&mut self, r: ToolRef) -> Option<TempTool> {
+        let i = match self.named.iter().position(|n| *n == r) {
+            Some(i) => i,
+            None if self.named.len() < NAMED_MAX => {
+                self.named.push(r);
+                self.named.len() - 1
+            }
+            None => return None,
+        };
+        u16::try_from(i).ok().map(TempTool::Named)
+    }
+
+    /// The tool set's tool, group or sub tool `t` stands for, if it is one.
+    pub fn named_of(&self, t: TempTool) -> Option<&ToolRef> {
+        match t {
+            TempTool::Named(i) => self.named.get(usize::from(i)),
+            _ => None,
+        }
+    }
+
+    /// Process `p`'s name in the dialog (a tool set's tool, group or sub tool by its own name).
+    pub fn name_of(&self, p: Process) -> String {
+        match p {
+            Process::Tool(t @ TempTool::Named(_)) => self.named_of(t).map_or("---", ToolRef::name).to_owned(),
+            p => p.name().to_owned(),
+        }
+    }
+
+    /// The same settings with only the tool set's tools for the moment that a setting holds, in
+    /// the order the settings first hold them.
+    pub fn tidied(&self) -> ModifierKeys {
+        let mut out = ModifierKeys { common: Vec::new(), tools: Vec::new(), named: Vec::new() };
+        let keep = |e: &Entries, out_named: &mut Vec<ToolRef>| -> Entries {
+            e.iter()
+                .filter_map(|(m, p)| {
+                    let Process::Tool(t @ TempTool::Named(_)) = *p else { return Some((*m, *p)) };
+                    let r = self.named_of(t)?;
+                    let i = match out_named.iter().position(|n| n == r) {
+                        Some(i) => i,
+                        None => {
+                            out_named.push(r.clone());
+                            out_named.len() - 1
+                        }
+                    };
+                    Some((*m, Process::Tool(TempTool::Named(u16::try_from(i).ok()?))))
+                })
+                .collect()
+        };
+        out.common = keep(&self.common, &mut out.named);
+        for (k, e) in &self.tools {
+            let e = keep(e, &mut out.named);
+            out.tools.push((*k, e));
+        }
+        out
+    }
+
     /// As kept: only when changed from the defaults (none: the defaults). Each setting a list of
-    /// `[keys, type, value]`.
+    /// `[keys, type, value]`; the tool set's tools for the moment as `[tool, group, sub tool]`.
     pub fn to_json(&self) -> Option<Value> {
-        if *self == ModifierKeys::default() {
+        let tidy = self.tidied();
+        if tidy == ModifierKeys::default() {
             return None;
         }
         let list = |e: &Entries| -> Vec<Value> {
@@ -838,14 +939,33 @@ impl ModifierKeys {
                 .collect()
         };
         let tools: Vec<Value> =
-            self.tools.iter().map(|(k, e)| json!({ "kind": [k.input, k.output, k.range], "keys": list(e) })).collect();
-        Some(json!({ "common": list(&self.common), "tools": tools }))
+            tidy.tools.iter().map(|(k, e)| json!({ "kind": [k.input, k.output, k.range], "keys": list(e) })).collect();
+        let mut v = json!({ "common": list(&tidy.common), "tools": tools });
+        if !tidy.named.is_empty()
+            && let Some(m) = v.as_object_mut()
+        {
+            let named: Vec<Value> = tidy.named.iter().map(|r| json!([r.tool, r.group, r.sub])).collect();
+            m.insert("named".into(), Value::Array(named));
+        }
+        Some(v)
     }
 
     /// Kept settings read back leniently: what can't be read is left out; nothing readable gives
     /// the defaults.
     pub fn from_json(v: &Value) -> ModifierKeys {
-        fn entries(v: Option<&Value>) -> Option<Entries> {
+        // the tool set's tools for the moment: a name, then a group's and a sub tool's or nothing
+        let named: Vec<ToolRef> = v
+            .get("named")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .take(NAMED_MAX)
+            .map(|r| {
+                let s = |i: usize| r.get(i).and_then(Value::as_str).map(|s| s.chars().take(256).collect::<String>());
+                ToolRef { tool: s(0).unwrap_or_default(), group: s(1), sub: s(2) }
+            })
+            .collect();
+        let entries = |v: Option<&Value>| -> Option<Entries> {
             let list = v?.as_array()?;
             Some(
                 list.iter()
@@ -854,11 +974,19 @@ impl ModifierKeys {
                         let a = e.as_array()?;
                         let n = |i: usize| a.get(i).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
                         let (m, t, v) = (n(0)?, n(1)?, n(2)?);
-                        Some((m, Process::from_code(t, v)?))
+                        match Process::from_code(t, v)? {
+                            // one of the tool set's that isn't kept (or has no name): left out
+                            Process::Tool(TempTool::Named(i))
+                                if named.get(usize::from(i)).is_none_or(|r| r.tool.is_empty()) =>
+                            {
+                                None
+                            }
+                            p => Some((m, p)),
+                        }
                     })
                     .collect(),
             )
-        }
+        };
         let Some(common) = entries(v.get("common")) else { return ModifierKeys::default() };
         let tools = v
             .get("tools")
@@ -872,7 +1000,7 @@ impl ModifierKeys {
                 Some((kind(n(0)?, n(1)?, n(2)?), entries(t.get("keys"))?))
             })
             .collect();
-        ModifierKeys { common, tools }
+        ModifierKeys { common, tools, named }.tidied()
     }
 }
 
@@ -1511,6 +1639,39 @@ mod tests {
         assert_eq!(names(kind(10, 61, 0)), ("Brush", "Create balloon"));
         assert_eq!(names(kind(40, 40, 0)), ("Move layer", "Move layer"));
         assert_eq!(names(kind(99, 99, 0)), ("---", "---"));
+    }
+
+    #[test]
+    fn a_tool_set_tool_for_the_moment_is_kept_named_and_read_back() {
+        let mut k = ModifierKeys::default();
+        let marker = ToolRef { tool: "Pen".into(), group: Some("Marker".into()), sub: Some("Fine".into()) };
+        let brush = ToolRef { tool: "Brush".into(), group: None, sub: None };
+        let a = k.intern(marker.clone()).expect("kept");
+        let b = k.intern(brush.clone()).expect("kept");
+        // one entry each, the same one again for the same sub tool
+        assert_eq!(k.intern(marker.clone()), Some(a));
+        assert_ne!(a, b);
+        assert_eq!(k.named_of(a), Some(&marker));
+        assert_eq!(k.name_of(Process::Tool(a)), "Fine");
+        assert_eq!(k.name_of(Process::Tool(b)), "Brush");
+        assert_eq!(k.name_of(Process::Tool(TempTool::Hand)), "Hand");
+        // only the ones a setting holds are written; read back the same
+        k.replace(None, ALT, &[Process::Tool(b)]);
+        let v = k.to_json().expect("changed");
+        let named = v.get("named").and_then(Value::as_array).map(Vec::len);
+        assert_eq!(named, Some(1), "the marker isn't held: left out");
+        let back = ModifierKeys::from_json(&v);
+        assert_eq!(back.process(None, ALT), Process::Tool(TempTool::Named(0)));
+        assert_eq!(back.named_of(TempTool::Named(0)), Some(&brush));
+        assert_eq!(back, k.tidied());
+        // nothing held of them: as the defaults, nothing kept
+        k.replace(None, ALT, &[]);
+        assert_eq!(k.to_json(), None);
+        // one that names no kept entry is left out when read
+        let odd = json!({ "common": [[4, 2, 8], [8, 2, 0], [1, 2, 9]], "named": [["Pen", null, null]], "tools": [] });
+        let read = ModifierKeys::from_json(&odd);
+        assert_eq!(read.common, vec![(ALT, Process::Tool(TempTool::Named(0))), (SPACE, Process::Tool(TempTool::Hand))]);
+        assert_eq!(read.named.len(), 1);
     }
 
     #[test]

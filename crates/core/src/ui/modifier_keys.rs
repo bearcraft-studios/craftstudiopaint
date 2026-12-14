@@ -16,14 +16,20 @@
 //! - **The detail dialogs, as read:** choosing Tool aux. operation, View operation or Change tool
 //!   temporarily in a row's list, or pressing its "Settings", opens a dialog over this one: the
 //!   extras as check boxes (several at once), the view actions as round buttons (one), the tools
-//!   in a list (one; Select tool opens the same list). OK is greyed until one is ticked; OK sets
+//!   in a tree (one; Select tool opens the same tree). OK is greyed until one is ticked; OK sets
 //!   the row, Cancel leaves it as it was.
+//! - **The tool tree, as read:** every tool, its groups and their sub tools; the tools and groups
+//!   open and close, the tools open at first. Select tool takes a sub tool alone; Change tool
+//!   temporarily any row (a tool, a group or a sub tool).
+//! - **A row keeps each kind's values apart** while the dialog is open (read): a kind chosen again
+//!   opens its dialog with what it held.
 //! - Reset asks first (the reference asks), then puts every setting back as shipped; nothing is
 //!   kept until OK.
 //! - **GUESS (not read):** the rows' height and columns, the help's words (our own), the
-//!   question's words and look, the tool list's look (the reference's is a tree of every tool and
-//!   sub tool; ours lists our tools for the moment, or our kinds), the detail dialogs centred over
-//!   this one.
+//!   question's words and look, the tree's look (indents, openers), our tools without groups
+//!   listing their sub tools under them, the rows ours can't take for the moment (the figure,
+//!   comic, ruler and correct line tools' and the move and operation tools themselves) greyed,
+//!   the detail dialogs centred over this one.
 
 use super::Ui;
 use super::draw::{Align, Out, R};
@@ -32,7 +38,7 @@ use super::icons::Icon;
 use super::layout::TEXT;
 use super::theme::Theme;
 use crate::editor::Editor;
-use crate::modkeys::{self, Kind, Line, ModifierKeys, Process, ROWS};
+use crate::modkeys::{self, Kind, Line, ModifierKeys, Process, ROWS, TempTool, ToolRef};
 use crate::touch::ToolMode;
 
 /// Its size, units: the reference's client area, 690 x 530, with its frame and title bar (6
@@ -62,8 +68,9 @@ pub const DETAIL_STEP: f32 = 30.0;
 /// The tool list's dialog (read: the client 350 x 390, the list 10, 10 to 250, 380, OK and Cancel
 /// 80 x 25 at 260, 10 and 260, 40).
 pub const PICKER: (f32, f32) = (350.0, 390.0);
-/// The tool list's rows' height (GUESS).
+/// The tool tree's rows' height and a level's indent (GUESS).
 pub const PICKER_ROW: f32 = 24.0;
+pub const PICKER_INDENT: f32 = 16.0;
 /// The question before Reset (our own words).
 pub const RESET_TEXT: &str = "Put every modifier key back as it first was? Changes made here are lost.";
 /// The help at the foot (our own words).
@@ -81,9 +88,8 @@ pub struct ModifierKeysDialog {
     pub keys: ModifierKeys,
     /// Showing a tool's own settings (else the general ones).
     pub tool_page: bool,
-    /// The tools Select tool lists, one line a kind (ours: the first sub tool of that kind, after
-    /// its tool's name).
-    pub tools: Vec<(String, Kind)>,
+    /// The tool tree Select tool and Change tool temporarily choose from.
+    pub tree: Vec<TreeRow>,
     /// The tool page's kind and the tool it shows by.
     pub kind: Kind,
     pub tool: String,
@@ -93,6 +99,35 @@ pub struct ModifierKeysDialog {
     pub asking: bool,
     /// A detail dialog over this one, until it is answered.
     pub detail: Option<Detail>,
+    /// What a row held of a kind it no longer shows, while the dialog is open (read: a row keeps
+    /// each kind's values apart): the page, the row's keys, the kind and its values.
+    pub kept: Vec<(Option<Kind>, u32, Line, Vec<Process>)>,
+}
+
+/// What a tool tree's row takes for the moment (Change tool temporarily).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// One of ours that isn't the tool set's: the view tools, the eyedropper, the layer picker,
+    /// the object tool, the eraser (the tool).
+    Fixed(TempTool),
+    /// The tool set's tool, group or sub tool.
+    Set(ToolRef),
+}
+
+/// A row of the tool tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeRow {
+    pub name: String,
+    /// 0 a tool, 1 its group (or a sub tool of one of our tools without groups), 2 a group's sub
+    /// tool.
+    pub depth: u8,
+    /// A tool or a group: it opens and closes (read).
+    pub opens: bool,
+    /// A sub tool's kind: what Select tool takes (read: a sub tool alone).
+    pub kind: Option<Kind>,
+    /// What Change tool temporarily takes from it (read: any row; none: ours can't take it for the
+    /// moment, GUESS).
+    pub target: Option<Target>,
 }
 
 /// A detail dialog: which extras, view action or tool a row takes, or the page's tool.
@@ -102,8 +137,10 @@ pub struct Detail {
     pub row: Option<u8>,
     /// What it chooses: extras (several at once), a view action or a tool.
     pub line: Line,
-    /// Which of its lines are ticked.
+    /// Which of its lines are ticked (the tool tree: its rows).
     pub ticked: Vec<bool>,
+    /// The tool tree's rows open.
+    pub open: Vec<bool>,
 }
 
 impl Detail {
@@ -147,24 +184,32 @@ impl ModifierKeysDialog {
     /// The dialog over `e`'s settings, on the tool page (for the sub tool in hand, the pointer
     /// working as `mode`) or the general one.
     pub fn open(e: &Editor, mode: ToolMode, tool_page: bool) -> ModifierKeysDialog {
-        let tools = listed(e);
+        let tree = tree(e);
         let hand = modkeys::kind_in_hand(e, mode);
         let (kind, tool) = match hand {
             Some(k) => (k, name_in_hand(e, mode)),
-            None => {
-                tools.first().map_or((Kind { input: 11, output: 11, range: 0 }, String::new()), |t| (t.1, t.0.clone()))
-            }
+            None => tree
+                .iter()
+                .find_map(|r| r.kind.map(|k| (k, r.name.clone())))
+                .unwrap_or((Kind { input: 11, output: 11, range: 0 }, String::new())),
         };
         ModifierKeysDialog {
             keys: e.prefs().modifier_keys.clone(),
             tool_page,
-            tools,
+            tree,
             kind,
             tool,
             refine: 0,
             asking: false,
             detail: None,
+            kept: Vec::new(),
         }
+    }
+
+    /// Reset's question answered yes: every setting as shipped, nothing kept of other kinds.
+    pub fn reset(&mut self) {
+        self.keys = ModifierKeys::default();
+        self.kept.clear();
     }
 
     /// The kind the page shows (none: the general page).
@@ -273,7 +318,33 @@ impl ModifierKeysDialog {
             Line::BrushSize => vec![Process::BrushSize],
             _ => Vec::new(),
         };
-        self.keys.replace(page, keys, &with);
+        self.set_row(keys, &with);
+    }
+
+    /// Row `keys` of the page made `with`, what it held of its kind before kept apart (read).
+    fn set_row(&mut self, keys: u32, with: &[Process]) {
+        let page = self.page_kind();
+        let (set, own) = self.shown(keys);
+        let line = self.line(keys);
+        if own && line.detailed() {
+            self.kept.retain(|(p, k, l, _)| !(*p == page && *k == keys && *l == line));
+            self.kept.push((page, keys, line, set));
+        }
+        self.keys.replace(page, keys, with);
+    }
+
+    /// What row `keys` holds of kind `line`: its values when it shows that kind, else what it held
+    /// of it while the dialog has been open (read: a row keeps each kind's values apart).
+    pub fn held_of(&self, keys: u32, line: Line) -> Vec<Process> {
+        let (set, own) = self.shown(keys);
+        if own && self.line(keys) == line {
+            return set;
+        }
+        let page = self.page_kind();
+        self.kept
+            .iter()
+            .find(|(p, k, l, _)| *p == page && *k == keys && *l == line)
+            .map_or(Vec::new(), |(.., v)| v.clone())
     }
 
     /// The page's kind made `k` by its processes' lists (the tool chosen no longer shown, GUESS).
@@ -284,35 +355,130 @@ impl ModifierKeysDialog {
         }
     }
 
-    /// The detail dialog opened for row `row` (none: Select tool's tool list) choosing `line`'s:
-    /// what the row holds of it ticked (a row of another kind: nothing ticked).
+    /// The tool tree's row a tool for the moment stands on (the first, when several do).
+    fn tree_row_of(&self, t: TempTool) -> Option<usize> {
+        let want = match self.keys.named_of(t) {
+            Some(r) => Target::Set(r.clone()),
+            None => Target::Fixed(t),
+        };
+        self.tree.iter().position(|r| r.target.as_ref() == Some(&want))
+    }
+
+    /// The tool tree's rows open at first (read: the tools), and the rows over `shown` too so it
+    /// can be seen (GUESS).
+    fn tree_open(&self, shown: Option<usize>) -> Vec<bool> {
+        let mut open: Vec<bool> = self.tree.iter().map(|r| r.opens && r.depth == 0).collect();
+        if let Some(i) = shown {
+            let mut depth = self.tree.get(i).map_or(0, |r| r.depth);
+            for j in (0..i).rev() {
+                let Some(r) = self.tree.get(j) else { break };
+                if r.depth < depth {
+                    if let Some(o) = open.get_mut(j) {
+                        *o = true;
+                    }
+                    depth = r.depth;
+                }
+            }
+        }
+        open
+    }
+
+    /// The detail dialog opened for row `row` (none: Select tool's tool tree) choosing `line`'s:
+    /// what the row holds of that kind ticked (kept apart from its other kinds', read).
     pub fn open_detail(&mut self, row: Option<u8>, line: Line) {
-        let ticked = match row {
-            None => self.tools.iter().map(|(_, k)| *k == self.kind).collect(),
+        let one = |n: usize, i: Option<usize>| (0..n).map(|j| Some(j) == i).collect::<Vec<bool>>();
+        let n = self.tree.len();
+        let (line, ticked, open) = match row {
+            None => {
+                // the page's tool's row: the sub tool of its name and kind, else the first of its kind
+                let of_kind = |r: &TreeRow| r.kind == Some(self.kind);
+                let i = self
+                    .tree
+                    .iter()
+                    .position(|r| of_kind(r) && r.name == self.tool)
+                    .or_else(|| self.tree.iter().position(of_kind));
+                (Line::Tool, one(n, i), self.tree_open(i))
+            }
             Some(row) => {
                 let Some(keys) = ROWS.get(usize::from(row)).copied() else { return };
                 if !line.detailed() {
                     return;
                 }
-                let (set, own) = self.shown(keys);
-                let now = own && self.line(keys) == line;
-                modkeys::details(line, self.page_kind()).iter().map(|p| now && set.contains(p)).collect()
+                let held = self.held_of(keys, line);
+                if line == Line::Tool {
+                    let i = held.iter().find_map(|p| match p {
+                        Process::Tool(t) => self.tree_row_of(*t),
+                        _ => None,
+                    });
+                    (line, one(n, i), self.tree_open(i))
+                } else {
+                    let ticked: Vec<bool> =
+                        modkeys::details(line, self.page_kind()).iter().map(|p| held.contains(p)).collect();
+                    (line, ticked, Vec::new())
+                }
             }
         };
-        self.detail = Some(Detail { row, line: if row.is_none() { Line::Tool } else { line }, ticked });
+        self.detail = Some(Detail { row, line, ticked, open });
     }
 
-    /// The detail dialog's lines' names.
+    /// The detail dialog's lines' names (the tool tree: its rows', every one).
     pub fn detail_lines(&self) -> Vec<String> {
         let Some(d) = self.detail.as_ref() else { return Vec::new() };
-        match d.row {
-            None => self.tools.iter().map(|(n, _)| n.clone()).collect(),
-            Some(_) => modkeys::details(d.line, self.page_kind()).iter().map(|p| p.name().to_owned()).collect(),
+        if d.picker() {
+            return self.tree.iter().map(|r| r.name.clone()).collect();
+        }
+        modkeys::details(d.line, self.page_kind()).iter().map(|p| self.keys.name_of(*p)).collect()
+    }
+
+    /// Whether the tool tree's row `i` can be chosen (read: Select tool a sub tool alone; Change
+    /// tool temporarily any row, ours those it can take for the moment).
+    pub fn choosable(&self, i: usize) -> bool {
+        let Some(r) = self.tree.get(i) else { return false };
+        match self.detail.as_ref().map(|d| d.row) {
+            Some(None) => r.kind.is_some(),
+            Some(Some(_)) => r.target.is_some(),
+            None => false,
         }
     }
 
-    /// The detail dialog's line `i` pressed: ticked or unticked (extras), else the one chosen.
+    /// The tool tree's rows shown: those whose every row over them is open.
+    pub fn tree_shown(&self) -> Vec<usize> {
+        let Some(d) = self.detail.as_ref() else { return Vec::new() };
+        let mut out = Vec::new();
+        // the depth under which rows are hidden (a closed row's)
+        let mut hidden: Option<u8> = None;
+        for (i, r) in self.tree.iter().enumerate() {
+            if let Some(h) = hidden {
+                if r.depth > h {
+                    continue;
+                }
+                hidden = None;
+            }
+            out.push(i);
+            if r.opens && !d.open.get(i).copied().unwrap_or(false) {
+                hidden = Some(r.depth);
+            }
+        }
+        out
+    }
+
+    /// The tool tree's row `i` opened or closed (one that opens).
+    pub fn detail_open(&mut self, i: usize) {
+        let opens = self.tree.get(i).is_some_and(|r| r.opens);
+        if let Some(o) = self.detail.as_mut().and_then(|d| d.open.get_mut(i))
+            && opens
+        {
+            *o = !*o;
+        }
+    }
+
+    /// The detail dialog's line `i` pressed: ticked or unticked (extras), else the one chosen (a
+    /// tree's row only when it can be).
     pub fn detail_tick(&mut self, i: usize) {
+        let picker = self.detail.as_ref().is_some_and(Detail::picker);
+        if picker && !self.choosable(i) {
+            return;
+        }
         let Some(d) = self.detail.as_mut() else { return };
         if i >= d.ticked.len() {
             return;
@@ -344,86 +510,124 @@ impl ModifierKeysDialog {
             return;
         }
         let chosen = |n: usize| d.ticked.get(n).copied().unwrap_or(false);
-        match d.row {
-            None => {
-                if let Some((name, k)) = self.tools.iter().enumerate().find(|(n, _)| chosen(*n)).map(|(_, t)| t.clone())
-                {
-                    self.kind = k;
-                    self.tool = name;
-                }
+        let row = (0..d.ticked.len()).find(|n| chosen(*n)).and_then(|n| self.tree.get(n)).cloned();
+        let Some(r) = d.row else {
+            // Select tool: the sub tool's kind and name
+            if let Some((k, name)) = row.and_then(|r| r.kind.map(|k| (k, r.name))) {
+                self.kind = k;
+                self.tool = name;
             }
-            Some(row) => {
-                let Some(keys) = ROWS.get(usize::from(row)).copied() else { return };
-                let page = self.page_kind();
-                let with: Vec<Process> = modkeys::details(d.line, page)
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(n, _)| chosen(*n))
-                    .map(|(_, p)| p)
-                    .collect();
-                self.keys.replace(page, keys, &with);
-            }
+            return;
+        };
+        let Some(keys) = ROWS.get(usize::from(r)).copied() else { return };
+        let with: Vec<Process> = if d.line == Line::Tool {
+            let tool = match row.and_then(|r| r.target) {
+                Some(Target::Fixed(t)) => Some(t),
+                Some(Target::Set(r)) => self.keys.intern(r),
+                None => None,
+            };
+            tool.map(Process::Tool).into_iter().collect()
+        } else {
+            modkeys::details(d.line, self.page_kind())
+                .into_iter()
+                .enumerate()
+                .filter(|(n, _)| chosen(*n))
+                .map(|(_, p)| p)
+                .collect()
+        };
+        if !with.is_empty() {
+            self.set_row(keys, &with);
         }
     }
 }
 
-/// Every tool our palette has, by kind (the first sub tool of each kind, in the palette's order).
-pub fn listed(e: &Editor) -> Vec<(String, Kind)> {
+/// The tool tree, as the reference makes it (read): each tool of our palette, then its groups,
+/// then their sub tools; our tools without groups list their sub tools under them (GUESS); the
+/// downloads and liquify, not built, are left out.
+pub fn tree(e: &Editor) -> Vec<TreeRow> {
     use super::palettes::{CORRECT_SUBS, OPERATION_SUBS, SLOTS};
     use crate::editor::{comic, figures, frames, rulers};
-    let mut out: Vec<(String, Kind)> = Vec::new();
-    let mut add = |tool: &str, sub: &str, k: Option<Kind>| {
-        if let Some(k) = k
-            && !out.iter().any(|(_, o)| *o == k)
-        {
-            out.push((format!("{tool}: {sub}"), k));
+    let mut out: Vec<TreeRow> = Vec::new();
+    let row = |name: &str, depth: u8, opens: bool, kind: Option<Kind>, target: Option<Target>| TreeRow {
+        name: name.to_owned(),
+        depth,
+        opens,
+        kind,
+        target,
+    };
+    // one of our tools without groups: its row, then its sub tools' (each with its kind and what
+    // it takes for the moment)
+    let modes = |out: &mut Vec<TreeRow>, tool: &str, own: Option<TempTool>, subs: Vec<(String, ToolMode)>| {
+        out.push(row(tool, 0, true, None, own.map(Target::Fixed)));
+        for (name, mode) in subs {
+            let target = match mode {
+                ToolMode::Hand => Some(TempTool::Hand),
+                ToolMode::Rotate => Some(TempTool::Rotate),
+                ToolMode::Zoom => Some(TempTool::ZoomIn),
+                ToolMode::Eyedropper => Some(TempTool::Eyedropper),
+                ToolMode::Operation(0) => Some(TempTool::Object),
+                ToolMode::Operation(_) => Some(TempTool::SelectLayer),
+                _ => None,
+            };
+            out.push(row(&name, 1, false, modkeys::kind_in_hand(e, mode), target.map(Target::Fixed)));
         }
     };
+    fn named(list: &[&str], mode: fn(u8) -> ToolMode) -> Vec<(String, ToolMode)> {
+        list.iter().enumerate().map(|(i, n)| ((*n).to_owned(), mode(i as u8))).collect()
+    }
     for slot in SLOTS.iter() {
         match (slot.tool, slot.mode) {
             (Some(name), _) => {
                 let Some(t) = e.tools().tools.iter().find(|t| t.name == name) else { continue };
-                for s in t.groups.iter().flat_map(|g| g.sub_tools.iter()) {
-                    add(slot.name, &s.name, Some(modkeys::sub_tool_kind(s)));
+                let tool = |group: Option<&str>, sub: Option<&str>| {
+                    // the eraser tool itself is the shipped settings' (ours by its own name)
+                    if name == "Eraser" && group.is_none() {
+                        return Target::Fixed(TempTool::Eraser);
+                    }
+                    Target::Set(ToolRef {
+                        tool: t.name.clone(),
+                        group: group.map(str::to_owned),
+                        sub: sub.map(str::to_owned),
+                    })
+                };
+                out.push(row(slot.name, 0, true, None, Some(tool(None, None))));
+                for g in &t.groups {
+                    out.push(row(&g.name, 1, true, None, Some(tool(Some(&g.name), None))));
+                    for s in &g.sub_tools {
+                        let target = tool(Some(&g.name), Some(&s.name));
+                        out.push(row(&s.name, 2, false, Some(modkeys::sub_tool_kind(s)), Some(target)));
+                    }
                 }
             }
             (None, ToolMode::Operation(_)) => {
-                for (i, (sub, _)) in OPERATION_SUBS.iter().enumerate() {
-                    add(slot.name, sub, modkeys::kind_in_hand(e, ToolMode::Operation(i as u8)));
-                }
+                let subs = OPERATION_SUBS.iter().map(|s| s.0).collect::<Vec<_>>();
+                modes(&mut out, slot.name, None, named(&subs, ToolMode::Operation));
             }
             (None, ToolMode::Figure(_)) => {
-                for (i, sub) in figures::FIGURE_SUBS.iter().enumerate() {
-                    add(slot.name, sub, modkeys::kind_in_hand(e, ToolMode::Figure(i as u8)));
-                }
+                modes(&mut out, slot.name, None, named(&figures::FIGURE_SUBS, ToolMode::Figure))
             }
             (None, ToolMode::Balloon(_)) => {
-                for (i, sub) in comic::BALLOON_SUBS.iter().enumerate() {
-                    add(slot.name, sub, modkeys::kind_in_hand(e, ToolMode::Balloon(i as u8)));
-                }
-                for (i, sub) in frames::FRAME_SUBS.iter().enumerate() {
-                    add(slot.name, sub, modkeys::kind_in_hand(e, ToolMode::Frame(i as u8)));
-                }
-                for (i, (_, sub)) in comic::STREAM_SUBS.iter().enumerate() {
-                    add(slot.name, sub, modkeys::kind_in_hand(e, ToolMode::Stream(i as u8)));
-                }
+                let mut subs = named(&comic::BALLOON_SUBS, ToolMode::Balloon);
+                subs.extend(named(&frames::FRAME_SUBS, ToolMode::Frame));
+                let streams = comic::STREAM_SUBS.iter().map(|s| s.1).collect::<Vec<_>>();
+                subs.extend(named(&streams, ToolMode::Stream));
+                modes(&mut out, slot.name, None, subs);
             }
             (None, ToolMode::Ruler(_)) => {
-                for (i, sub) in rulers::RULER_KINDS.iter().enumerate() {
-                    add(slot.name, sub, modkeys::kind_in_hand(e, ToolMode::Ruler(i as u8)));
-                }
+                modes(&mut out, slot.name, None, named(&rulers::RULER_KINDS, ToolMode::Ruler))
             }
             (None, ToolMode::Correct(_)) => {
-                for (i, (sub, _)) in CORRECT_SUBS.iter().enumerate() {
-                    add(slot.name, sub, modkeys::kind_in_hand(e, ToolMode::Correct(i as u8)));
-                }
+                let subs = CORRECT_SUBS.iter().map(|s| s.0).collect::<Vec<_>>();
+                modes(&mut out, slot.name, None, named(&subs, ToolMode::Correct));
             }
             (None, ToolMode::Hand) => {
-                for (sub, mode) in [("Hand", ToolMode::Hand), ("Rotate", ToolMode::Rotate), ("Zoom", ToolMode::Zoom)] {
-                    add(slot.name, sub, modkeys::kind_in_hand(e, mode));
-                }
+                let subs = [("Hand", ToolMode::Hand), ("Rotate", ToolMode::Rotate), ("Zoom", ToolMode::Zoom)];
+                modes(&mut out, slot.name, None, subs.iter().map(|(n, m)| ((*n).to_owned(), *m)).collect());
             }
-            (None, ToolMode::Eyedropper) => add(slot.name, "Obtain display color", modkeys::kind_in_hand(e, slot.mode)),
+            (None, ToolMode::Eyedropper) => {
+                let subs = vec![("Obtain display color".to_owned(), ToolMode::Eyedropper)];
+                modes(&mut out, slot.name, Some(TempTool::Eyedropper), subs);
+            }
             _ => {}
         }
     }
@@ -567,7 +771,8 @@ pub fn draw(out: &mut Out, r: R, d: &ModifierKeysDialog, th: &Theme, ui: Option<
         out.icon(R::new(kind.right() - 20.0, kind.y, 18.0, kind.h), Icon::ChevronDown, 12.0, th.icon);
         out.hit(kind, Hit::Choice(ChoiceId::AdjustList(*row as u8)));
         // what it does: its names joined by commas (the reference's), and "Settings" to choose
-        let names: Vec<&str> = set.iter().filter(|p| p.line().is_some_and(Line::detailed)).map(|p| p.name()).collect();
+        let names: Vec<String> =
+            set.iter().filter(|p| p.line().is_some_and(Line::detailed)).map(|p| d.keys.name_of(*p)).collect();
         let settings = R::new(view.right() - SETTINGS_W - 18.0, y + 2.0, SETTINGS_W, ROW - 4.0);
         let field_x = kind.right() + 8.0;
         let ink = if own { th.text } else { th.text_disabled };
@@ -621,6 +826,11 @@ pub fn detail_rect(r: R, detail: &Detail) -> R {
     r.centred(w, h)
 }
 
+/// A detail dialog's line `i` (the tool tree: its row).
+fn item(i: usize) -> Hit {
+    Hit::Act(Action::ModifierKeysDetailItem(u16::try_from(i).unwrap_or(u16::MAX)))
+}
+
 /// Draws detail dialog `detail` of dialog `d` in `r`.
 fn draw_detail(out: &mut Out, r: R, d: &ModifierKeysDialog, detail: &Detail, th: &Theme, ui: Option<&mut Ui>) {
     let at = |x: f32, y: f32, w: f32, h: f32| client(r, x, y, w, h);
@@ -645,22 +855,41 @@ fn draw_detail(out: &mut Out, r: R, d: &ModifierKeysDialog, detail: &Detail, th:
         out.rect(list, th.list);
         out.outline(list, th.splitter, 1.0, 0.0);
         let view = list.inset(1.0);
-        let content = names.len() as f32 * PICKER_ROW;
+        let shown = d.tree_shown();
+        let content = shown.len() as f32 * PICKER_ROW;
         let offset = match ui {
             Some(ui) => super::palettes::scroll_list(out, ui, ScrollId::ModifierKeysTools, view, content, th),
             None => 0.0,
         };
         out.clip(view);
-        for (i, name) in names.iter().enumerate() {
-            let row = R::new(view.x, view.y + i as f32 * PICKER_ROW - offset, view.w, PICKER_ROW);
+        for (n, i) in shown.iter().copied().enumerate() {
+            let row = R::new(view.x, view.y + n as f32 * PICKER_ROW - offset, view.w, PICKER_ROW);
+            let (Some(t), Some(name)) = (d.tree.get(i), names.get(i)) else { continue };
             if row.bottom() < view.y || row.y > view.bottom() {
                 continue;
             }
             if detail.ticked.get(i).copied().unwrap_or(false) {
                 out.rect(row, th.chosen_row);
             }
-            out.text(R::new(row.x + 8.0, row.y, row.w - 16.0, row.h), name.clone(), TEXT, th.text, Align::Left);
-            out.hit(row, Hit::Act(Action::ModifierKeysDetailItem(i as u8)));
+            // indented by its depth; a tool or group with its opener (GUESS: the look)
+            let x = row.x + 4.0 + f32::from(t.depth) * PICKER_INDENT;
+            let opener = R::new(x, row.y, PICKER_INDENT, row.h);
+            if t.opens {
+                let open = detail.open.get(i).copied().unwrap_or(false);
+                let icon = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+                out.icon(opener, icon, 10.0, th.icon);
+            }
+            // read: a row that can neither be chosen nor opened drawn otherwise (greyed, GUESS)
+            let choosable = d.choosable(i);
+            let ink = if choosable || t.opens { th.text } else { th.text_disabled };
+            let text = R::new(opener.right() + 2.0, row.y, (row.right() - opener.right() - 10.0).max(0.0), row.h);
+            out.text(text, name.clone(), TEXT, ink, Align::Left);
+            if choosable {
+                out.hit(R::new(opener.right(), row.y, (row.right() - opener.right()).max(0.0), row.h), item(i));
+            }
+            if t.opens {
+                out.hit(opener, Hit::Act(Action::ModifierKeysDetailOpen(i as u16)));
+            }
         }
         out.unclip();
         return;
@@ -690,6 +919,6 @@ fn draw_detail(out: &mut Out, r: R, d: &ModifierKeysDialog, detail: &Detail, th:
             }
         }
         out.text(R::new(b.x + 20.0, b.y, b.w - 20.0, b.h), name.clone(), TEXT, th.text, Align::Left);
-        out.hit(b, Hit::Act(Action::ModifierKeysDetailItem(i as u8)));
+        out.hit(b, item(i));
     }
 }

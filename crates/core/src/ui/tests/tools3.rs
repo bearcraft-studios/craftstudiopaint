@@ -157,7 +157,7 @@ fn a_rows_kind_and_settings_set_what_it_does() {
     assert_eq!(lines.first().map(String::as_str), Some("Zoom in by up and zoom out by down"));
     assert_eq!(lines.get(1).map(String::as_str), Some("Zoom Out by up and zoom in by down"));
     assert_eq!(on, ["Zoom in by up and zoom out by down"]);
-    let scroll = lines.iter().position(|l| l == "Scroll vertically").unwrap() as u8;
+    let scroll = lines.iter().position(|l| l == "Scroll vertically").unwrap() as u16;
     r.click(Hit::Act(Action::ModifierKeysDetailItem(scroll)));
     r.click(Hit::Act(Action::ModifierKeysDetailAnswer(true)));
     // the right button (scrolled to): a menu, the brush size or another tool; made Show Menu, its

@@ -9,6 +9,7 @@ mod text1;
 mod tools2;
 mod tools3;
 mod tools4;
+mod tools5;
 
 struct Rig {
     e: Editor,

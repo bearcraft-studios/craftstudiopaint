@@ -225,8 +225,8 @@ pub struct Touches {
     pub tool_hold: Option<crate::commands::ToolHold>,
     /// The pointer's buttons held, as the shell tells them (the modifier key settings' bits).
     pub buttons: u32,
-    /// The pointer drawing with the eraser for the moment, and the tool to go back to.
-    erasing: Option<(u64, usize)>,
+    /// The pointer drawing with a tool for the moment (the eraser, ...), and what to go back to.
+    erasing: Option<(u64, crate::editor::ToolBack)>,
 }
 
 impl Touches {
@@ -612,12 +612,20 @@ impl Touches {
     }
 
     /// A press's tool for the moment that the other paths don't take: the eraser (a pen's tail
-    /// switch as shipped) draws in place of the tool in hand until the pointer lifts; a pointer's
-    /// button set to nothing, a menu (not built) or a tool's own use does nothing (GUESS). True
-    /// when the press is taken.
+    /// switch as shipped) or another of the tool set's tools, groups or sub tools draws in place of
+    /// the tool in hand until the pointer lifts (GUESS for keys: taken at the press, not when they
+    /// go down); a pointer's button set to nothing, a menu (read: the press isn't the tool's; the
+    /// menu not built) or a tool's own use does nothing (GUESS). True when the press is taken.
     fn for_the_moment(&mut self, e: &mut Editor, ev: PointerEvent, held: Process) -> bool {
-        if held == Process::Tool(TempTool::Eraser) && self.mode == ToolMode::Draw {
-            self.erasing = e.eraser_for_now().map(|was| (ev.id, was));
+        if let Process::Tool(t @ (TempTool::Eraser | TempTool::Named(_))) = held
+            && self.mode == ToolMode::Draw
+        {
+            let back = match e.prefs().modifier_keys.named_of(t).cloned() {
+                Some(r) => e.tool_for_now(&r),
+                None if t == TempTool::Eraser => e.eraser_for_now(),
+                None => None,
+            };
+            self.erasing = back.map(|b| (ev.id, b));
             return false;
         }
         self.buttons != 0 && !matches!(held, Process::Tool(_) | Process::BrushSize | Process::View(_))

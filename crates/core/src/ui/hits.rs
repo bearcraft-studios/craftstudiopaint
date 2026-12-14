@@ -390,9 +390,11 @@ pub enum Action {
     /// Modifier Key Settings' Refine box of these bits ticked or unticked.
     ModifierKeysRefine(u32),
     /// Modifier Key Settings' detail dialog: opened for a row (its place among the rows' list,
-    /// or Select tool's number), a line of it pressed, and it answered.
+    /// or Select tool's number), a line of it pressed (the tool tree: a row chosen, or opened or
+    /// closed), and it answered.
     ModifierKeysDetail(u8),
-    ModifierKeysDetailItem(u8),
+    ModifierKeysDetailItem(u16),
+    ModifierKeysDetailOpen(u16),
     ModifierKeysDetailAnswer(bool),
     /// Layer › Convert Layer...: its dialog.
     ConvertLayer,

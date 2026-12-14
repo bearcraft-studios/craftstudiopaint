@@ -66,7 +66,7 @@ const OK: Hit = Hit::Act(Action::ModifierKeysDetailAnswer(true));
 const CANCEL: Hit = Hit::Act(Action::ModifierKeysDetailAnswer(false));
 
 fn item(i: usize) -> Hit {
-    Hit::Act(Action::ModifierKeysDetailItem(i as u8))
+    Hit::Act(Action::ModifierKeysDetailItem(i as u16))
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn a_view_action_is_one_of_round_buttons_and_a_tool_one_of_a_list() {
     assert!(r.find(OK).is_none());
     assert!(near(at(&mut r, c, CANCEL), (260.0, 40.0, 80.0, 25.0)));
     let (lines, on) = detail(&mut r);
-    assert_eq!(lines.len(), TempTool::ALL.len());
+    assert_eq!(lines.len(), dialog(&mut r).tree.len());
     assert!(on.is_empty());
     // Cancel: the row is as it was (nothing), not "Change tool temporarily"
     r.click(CANCEL);
@@ -187,8 +187,10 @@ fn a_view_action_is_one_of_round_buttons_and_a_tool_one_of_a_list() {
     assert_eq!(dialog(&mut r).kind_text(modkeys::MIDDLE_CLICK), "None");
     // again, the hand chosen (one at a time): the row takes it
     choose(&mut r, Hit::Choice(ChoiceId::AdjustList(middle)), "Change tool temporarily");
-    let hand = TempTool::ALL.iter().position(|t| *t == TempTool::Hand).unwrap();
-    let zoom = TempTool::ALL.iter().position(|t| *t == TempTool::ZoomIn).unwrap();
+    let tree = dialog(&mut r).tree.clone();
+    let hand = tree.iter().position(|t| t.name == "Hand" && t.depth == 1).unwrap();
+    let zoom = tree.iter().position(|t| t.name == "Zoom" && t.depth == 1).unwrap();
+    r.ui.scroll.insert(ScrollId::ModifierKeysTools, 10_000.0);
     r.click(item(zoom));
     r.click(item(hand));
     assert_eq!(detail(&mut r).1, ["Hand"]);
@@ -209,13 +211,17 @@ fn select_tool_and_the_process_lists_set_the_pages_kind() {
     assert!(near((0.0, 0.0, c.w, c.h), (0.0, 0.0, 356.0, 417.0)), "{c:?}");
     let (lines, on) = detail(&mut r);
     assert_eq!(on.len(), 1);
-    let lasso = lines.iter().position(|l| l == "Selection area: Lasso").expect("the lasso listed");
-    // the list scrolls to it
-    r.ui.scroll.insert(ScrollId::ModifierKeysTools, lasso as f32 * modifier_keys::PICKER_ROW);
+    let lasso = lines.iter().position(|l| l == "Lasso").expect("the lasso listed");
+    // its group opened and the tree scrolled to it
+    if let Some(d) = dialog(&mut r).detail.as_mut() {
+        d.open[lasso - 1] = true;
+    }
+    let shown = dialog(&mut r).tree_shown().iter().position(|i| *i == lasso).expect("shown");
+    r.ui.scroll.insert(ScrollId::ModifierKeysTools, shown as f32 * modifier_keys::PICKER_ROW);
     r.click(item(lasso));
     r.click(OK);
     assert_eq!(dialog(&mut r).kind, Kind { input: 31, output: 20, range: 0 });
-    assert_eq!(dialog(&mut r).tool, "Selection area: Lasso");
+    assert_eq!(dialog(&mut r).tool, "Lasso");
     // its processes as the reference names them: every output process, then the inputs it takes
     let output = Hit::Choice(ChoiceId::AdjustList(modifier_keys::OUTPUT_LIST));
     let input = Hit::Choice(ChoiceId::AdjustList(modifier_keys::INPUT_LIST));

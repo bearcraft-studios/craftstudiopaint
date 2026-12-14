@@ -36,6 +36,7 @@ pub mod rulers;
 pub mod transforming;
 
 pub use adjusting::Change;
+pub use extras::ToolBack;
 pub use ops::{Outline, Overlay, Selected};
 
 /// The pen's state at a point of a stroke.
