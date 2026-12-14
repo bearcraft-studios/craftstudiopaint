@@ -13,6 +13,7 @@ mod tools3;
 mod tools4;
 mod tools5;
 mod tools6;
+mod tools7;
 
 struct Rig {
     e: Editor,
