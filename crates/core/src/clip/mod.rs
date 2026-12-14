@@ -5,17 +5,19 @@
 //! Written from the format's public descriptions and checked against files the app we match
 //! saved. The writer keeps raster layers, folders, masks and the paper (vector and text layers go
 //! in as their pictures); it writes no registry of columns (measured: files without it open with
-//! every layer editable). The reader takes the same back, and the pictures of other kinds where
-//! they were stored.
+//! every layer editable). The reader takes the same back, vector layers' lines as lines, and the
+//! pictures of other kinds where they were stored.
 
 pub(crate) mod sqlite;
 pub(crate) mod sqlitewrite;
+mod vector;
 
 use std::collections::HashMap;
 
 use craftstudiopaint_engine::colour::Rgba;
 use craftstudiopaint_engine::document::{Document, Layer, LayerBlend, LayerId, LayerKind, Mask, Paper};
 use craftstudiopaint_engine::fills::Expression;
+use craftstudiopaint_engine::geom::Vec2;
 use craftstudiopaint_engine::raster::{Raster, TILE, Tile};
 use craftstudiopaint_engine::subtool::BlendMode;
 
@@ -1488,28 +1490,46 @@ fn read_channel(v: i64) -> f32 {
     f32::from(((v as u64 >> 24) & 0xFF) as u8) / 255.0
 }
 
-/// Whether layer row `row` is one this reader takes whole: a folder or a raster layer, nothing
-/// kept as text, vector paths, a fill, a correction or a 3D model.
-fn plain(t: &Rows, row: &[Value]) -> bool {
-    let kind = t.int(row, "LayerType") & !2;
-    let set = |c: &str| t.get(row, c).is_some_and(|v| *v != Value::Null && v.as_int() != Some(0));
-    let folder = t.int(row, "LayerFolder") & 1 == 1;
-    (folder || kind == 1 || kind == PAPER_TYPE || kind == ROOT_TYPE)
-        && ![
-            "TextLayerString",
-            "VectorNormalStrokeIndex",
-            "GradationFillInfo",
-            "FilterLayerInfo",
-            "FirstLayerObject",
-            "ResizableImageInfo",
-        ]
-        .iter()
-        .any(|c| set(c))
+/// Whether column `c` of layer row `row` holds something (not empty, not 0).
+fn set(t: &Rows, row: &[Value], c: &str) -> bool {
+    t.get(row, c).is_some_and(|v| *v != Value::Null && v.as_int() != Some(0))
 }
 
-/// Reads a `.clip` file: its canvas, paper and layers (folders, raster layers and the pictures
-/// of others where stored, masks), the layer chosen, and whether every layer was read whole
-/// (vector, text and other kinds come back as pictures, or empty).
+/// Whether layer row `row` is one this reader takes whole and the writer writes back as it was:
+/// a folder or a raster layer, nothing kept as text, vector lines (read as lines, written as
+/// their pictures), a fill, a correction or a 3D model.
+fn plain(t: &Rows, row: &[Value]) -> bool {
+    let kind = t.int(row, "LayerType") & !2;
+    let folder = t.int(row, "LayerFolder") & 1 == 1;
+    let kept_else = [
+        "TextLayerString",
+        "VectorNormalStrokeIndex",
+        "GradationFillInfo",
+        "FilterLayerInfo",
+        "FirstLayerObject",
+        "ResizableImageInfo",
+    ];
+    (folder || kind == 1 || kind == PAPER_TYPE || kind == ROOT_TYPE) && !kept_else.iter().any(|c| set(t, row, c))
+}
+
+/// Whether layer row `row` is a vector layer: not a folder, its lines' list named, no text.
+fn vector_layer(t: &Rows, row: &[Value]) -> bool {
+    t.int(row, "LayerFolder") & 1 == 0 && set(t, row, "VectorNormalStrokeIndex") && !set(t, row, "TextLayerString")
+}
+
+/// The objects of vector list `list` (a `VectorObjectList` row's MainId), none when it isn't
+/// there.
+fn vector_objects(lists: &Rows, chunks: &HashMap<Vec<u8>, &[u8]>, list: i64) -> Vec<vector::KeptObject> {
+    let Some(row) = lists.main(list) else { return Vec::new() };
+    let name = lists.get(row, "VectorData").and_then(Value::as_bytes);
+    name.and_then(|n| chunks.get(n)).map_or_else(Vec::new, |data| vector::objects(data))
+}
+
+/// Reads a `.clip` file: its canvas, paper and layers (folders, raster layers, vector layers'
+/// lines and the pictures of others where stored, masks), the layer chosen, and whether every
+/// layer was read whole and is written back as it was (text and other kinds come back as
+/// pictures, or empty, vector layers holding fills or balloons too; the writer writes vector
+/// layers as their pictures).
 pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     if !is_clip(bytes) {
         return Err("This isn't a .clip file.".to_owned());
@@ -1553,6 +1573,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
     let mip = Rows::of(&db, "Mipmap");
     let info = Rows::of(&db, "MipmapInfo");
     let off = Rows::of(&db, "Offscreen");
+    let vectors = Rows::of(&db, "VectorObjectList");
     let base = Document::new(width, height, dpi.round() as u32);
     let mut paper = Paper::NONE;
     let mut next_id: LayerId = 1;
@@ -1585,6 +1606,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         next_id: &'a mut LayerId,
         chosen: &'a mut LayerId,
         current: i64,
+        vectors: &'a Rows,
     }
     fn layer_of(row: &[Value], main: i64, depth: usize, ctx: &mut Ctx) -> Option<Layer> {
         let t = ctx.layers;
@@ -1609,9 +1631,20 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
             return None;
         }
         let folder = t.int(row, "LayerFolder") & 1 == 1;
+        // a vector layer of lines alone comes back as lines; one also holding fills or balloons
+        // (which this app's vector layers don't keep) as its picture
+        let vector = vector_layer(t, row)
+            && ["VectorNormalFillIndex", "VectorNormalBalloonIndex"]
+                .iter()
+                .all(|c| vector_objects(ctx.vectors, ctx.chunks, t.int(row, c)).is_empty());
         let id = *ctx.next_id;
         *ctx.next_id += 1;
-        let mut l = ctx.base.blank_layer(id, name, if folder { LayerKind::Folder } else { LayerKind::Raster });
+        let kind = match (folder, vector) {
+            (true, _) => LayerKind::Folder,
+            (false, true) => LayerKind::Vector,
+            (false, false) => LayerKind::Raster,
+        };
+        let mut l = ctx.base.blank_layer(id, name, kind);
         l.visible = visible;
         l.opacity = (t.int(row, "LayerOpacity") as f32 / 256.0).clamp(0.0, 1.0);
         let composite = t.int(row, "LayerComposite");
@@ -1655,6 +1688,11 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         if folder {
             l.open = t.int(row, "LayerFolder") & 16 == 0;
             l.children = list(main, depth + 1, ctx);
+        } else if vector {
+            // its lines, on the canvas where the layer lies
+            let offset = Vec2::new(t.int(row, "LayerOffsetX") as f32, t.int(row, "LayerOffsetY") as f32);
+            l.strokes =
+                vector::lines(&vector_objects(ctx.vectors, ctx.chunks, t.int(row, "VectorNormalStrokeIndex")), offset);
         } else if let Some(p) = full_level(ctx.mip, ctx.info, ctx.off, ctx.chunks, t.int(row, "LayerRenderMipmap"))
             && !p.alpha_only
         {
@@ -1687,6 +1725,7 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         next_id: &mut next_id,
         chosen: &mut chosen,
         current,
+        vectors: &vectors,
     };
     let tree = list(root, 0, &mut ctx);
     let whole = layers.rows.iter().all(|r| plain(&layers, r));
@@ -1694,6 +1733,11 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         return Err("The file holds no layers this app reads.".to_owned());
     }
     let mut doc = Document::from_parts(width, height, dpi.round() as u32, paper, tree);
+    // vector layers drawn from their lines
+    let drawn: Vec<LayerId> = doc.all().iter().filter(|l| l.kind == LayerKind::Vector).map(|l| l.id).collect();
+    for id in drawn {
+        doc.redraw(id);
+    }
     // the basic expression colour new layers take (0 colour, 1 gray, 2 mono)
     doc.basic = Expression::from_index(usize::try_from(canvas.int(c, "CanvasDefaultColorTypeIndex")).unwrap_or(0));
     if doc.layers.is_empty() {
@@ -2141,5 +2185,147 @@ mod tests {
                 Err(e) => eprintln!("{}: {e}", path.display()),
             }
         }
+    }
+
+    /// A `.clip` file of a root folder holding one vector layer at `offset` whose lines' list
+    /// holds `lines` (and its balloons' list `balloons`, when given).
+    fn vector_file(lines: &[u8], balloons: Option<&[u8]>, offset: (i64, i64)) -> Vec<u8> {
+        let canvas_cols = [
+            ("MainId", "INTEGER"),
+            ("CanvasUnit", "INTEGER"),
+            ("CanvasWidth", "REAL"),
+            ("CanvasHeight", "REAL"),
+            ("CanvasResolution", "REAL"),
+            ("CanvasRootFolder", "INTEGER"),
+            ("CanvasCurrentLayer", "INTEGER"),
+        ];
+        let canvas = vec![vec![
+            Value::Int(1),
+            Value::Int(0),
+            Value::Real(200.0),
+            Value::Real(100.0),
+            Value::Real(72.0),
+            Value::Int(1),
+            Value::Int(2),
+        ]];
+        let layer_cols = [
+            ("MainId", "INTEGER"),
+            ("LayerType", "INTEGER"),
+            ("LayerName", "TEXT"),
+            ("LayerVisibility", "INTEGER"),
+            ("LayerOpacity", "INTEGER"),
+            ("LayerFolder", "INTEGER"),
+            ("LayerFirstChildIndex", "INTEGER"),
+            ("LayerNextIndex", "INTEGER"),
+            ("LayerOffsetX", "INTEGER"),
+            ("LayerOffsetY", "INTEGER"),
+            ("VectorNormalStrokeIndex", "INTEGER"),
+            ("VectorNormalBalloonIndex", "INTEGER"),
+        ];
+        let layers = vec![
+            vec![
+                Value::Int(1),
+                Value::Int(ROOT_TYPE),
+                Value::Text(String::new()),
+                Value::Int(1),
+                Value::Int(256),
+                Value::Int(1),
+                Value::Int(2),
+                Value::Int(0),
+                Value::Int(0),
+                Value::Int(0),
+                Value::Int(0),
+                Value::Int(0),
+            ],
+            vec![
+                Value::Int(2),
+                Value::Int(0),
+                Value::Text("Lines".into()),
+                Value::Int(1),
+                Value::Int(256),
+                Value::Int(0),
+                Value::Int(0),
+                Value::Int(0),
+                Value::Int(offset.0),
+                Value::Int(offset.1),
+                Value::Int(1),
+                Value::Int(if balloons.is_some() { 2 } else { 0 }),
+            ],
+        ];
+        let name = |k: u8| -> Vec<u8> { format!("extrnlid{:032X}", k).into_bytes() };
+        let list_cols =
+            [("MainId", "INTEGER"), ("CanvasId", "INTEGER"), ("LayerId", "INTEGER"), ("VectorData", "BLOB")];
+        let mut lists = vec![vec![Value::Int(1), Value::Int(1), Value::Int(2), Value::Blob(name(1))]];
+        let mut payloads = vec![(name(1), lines.to_vec())];
+        if let Some(b) = balloons {
+            lists.push(vec![Value::Int(2), Value::Int(1), Value::Int(2), Value::Blob(name(2))]);
+            payloads.push((name(2), b.to_vec()));
+        }
+        let db = sqlitewrite::write(&[
+            NewTable::new("Canvas", &canvas_cols, &[], canvas),
+            NewTable::new("Layer", &layer_cols, &[], layers),
+            NewTable::new("VectorObjectList", &list_cols, &[], lists),
+        ]);
+        let mut out = MAGIC.to_vec();
+        out.extend_from_slice(&0u64.to_be_bytes());
+        out.extend_from_slice(&24u64.to_be_bytes());
+        for (n, p) in payloads {
+            out.extend_from_slice(b"CHNKExta");
+            out.extend_from_slice(&((56 + p.len()) as u64).to_be_bytes());
+            out.extend_from_slice(&40u64.to_be_bytes());
+            out.extend_from_slice(&n);
+            out.extend_from_slice(&(p.len() as u64).to_be_bytes());
+            out.extend(p);
+        }
+        out.extend_from_slice(b"CHNKSQLi");
+        out.extend_from_slice(&(db.len() as u64).to_be_bytes());
+        out.extend(db);
+        out.extend_from_slice(b"CHNKFoot");
+        out.extend_from_slice(&0u64.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn a_vector_layers_lines_read_as_lines_with_their_kinds() {
+        use super::vector::tests::object;
+        use craftstudiopaint_engine::vector::CurveKind;
+        // a straight line across and a spline under it, in layer pixels, the layer 10 px right
+        let mut lines = object(
+            92,
+            76,
+            0x2011,
+            [0, 0, 0],
+            2.0,
+            &[(10.0, 20.0, true, 1.0, 1.0, vec![]), (150.0, 20.0, false, 1.0, 1.0, vec![])],
+        );
+        lines.extend(object(
+            88,
+            72,
+            0x2081,
+            [0, 0, 255],
+            1.5,
+            &[
+                (10.0, 60.0, false, 1.0, 1.0, vec![]),
+                (60.0, 80.0, false, 1.0, 1.0, vec![]),
+                (110.0, 60.0, false, 1.0, 1.0, vec![]),
+            ],
+        ));
+        // not whole: saving writes vector layers as their pictures
+        let (doc, chosen, whole) = read(&vector_file(&lines, None, (10, 0))).unwrap();
+        assert!(!whole);
+        let l = doc.layer(chosen).unwrap();
+        assert_eq!((l.kind, l.name.as_str(), l.strokes.len()), (LayerKind::Vector, "Lines", 2));
+        assert_eq!((l.strokes[0].curve, l.strokes[1].curve), (CurveKind::Polyline, CurveKind::Spline));
+        assert_eq!((l.strokes[0].path[0].x, l.strokes[0].path[0].y), (20.0, 20.0));
+        assert_eq!(l.strokes[1].controls().len(), 3);
+        assert_eq!(l.strokes[1].colour, Rgba::new(0.0, 0.0, 1.0, 1.0));
+        // drawn from its lines: ink on each, none between
+        assert!(l.pixels.pixel(80, 20)[3] > 200 && l.pixels.pixel(80, 40)[3] == 0);
+        assert!(l.pixels.pixel(70, 80)[3] > 0 && l.pixels.pixel(70, 80)[2] > 200);
+        // a balloon kept in the layer's balloons' list too: the layer comes back as its picture
+        let balloon = object(96, 80, 0x3188, [0, 0, 0], 1.0, &[(0.0, 0.0, false, 1.0, 1.0, vec![])]);
+        let (doc, chosen, _) = read(&vector_file(&lines, Some(&balloon), (10, 0))).unwrap();
+        let l = doc.layer(chosen).unwrap();
+        assert_eq!((l.kind, l.strokes.len()), (LayerKind::Raster, 0));
     }
 }

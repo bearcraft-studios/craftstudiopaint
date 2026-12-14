@@ -17,6 +17,9 @@ use crate::raster::Raster;
 use crate::stroke::{PathPoint, lay_path};
 use crate::subtool::BrushSettings;
 
+mod kept;
+pub use kept::{KEPT_SAMPLE, KeptPoint, kept_path};
+
 /// One stroke of a vector layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VectorStroke {

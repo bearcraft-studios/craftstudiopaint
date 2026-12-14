@@ -894,8 +894,8 @@ impl Editor {
             .map(|(_, r)| r)
     }
 
-    /// Whether strokes snap to guides and special rulers (View › Snap › Snap to special rulers,
-    /// on at first).
+    /// Whether strokes snap to guides, special rulers and perspective rulers (View › Snap › Snap
+    /// to special rulers, on at first).
     pub fn snap_special(&self) -> bool {
         self.snap_special
     }
@@ -943,9 +943,11 @@ impl Editor {
     }
 
     /// The chosen layer's perspective ruler as it shows on the screen (every stroke on its layer
-    /// takes one of its ways), when snapping is on.
+    /// takes one of its ways), when snapping to special rulers is on (Snap to ruler doesn't
+    /// count: only special rulers' or the grid's switch makes the perspective snap, and its ways
+    /// want the special rulers').
     pub(super) fn perspective_for(&self) -> Option<Ruler> {
-        if !self.snap_rulers {
+        if !self.snap_special {
             return None;
         }
         let m = self.to_screen();
@@ -1613,5 +1615,17 @@ mod tests {
         assert!(e.perspective_line(&r, start, near, 0.2).is_some());
         assert!(e.perspective_line(&r, start, start + unit(a - start) * 32.5, 0.0).is_some());
         assert!(e.perspective_line(&r, start, start, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_perspective_ruler_snaps_with_snapping_to_special_rulers() {
+        let mut e = editor();
+        assert!(e.create_perspective(2, false));
+        // Snap to ruler doesn't count
+        e.set_snap_rulers(false);
+        assert!(e.perspective_for().is_some());
+        e.set_snap_rulers(true);
+        e.set_snap_special(false);
+        assert!(e.perspective_for().is_none());
     }
 }

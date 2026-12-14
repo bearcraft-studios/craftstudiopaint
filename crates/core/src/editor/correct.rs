@@ -368,6 +368,9 @@ pub const REDRAW_BLEND: f32 = 100.0;
 /// pixels.
 pub const REDRAW_JOIN: f32 = 8.0;
 
+/// The thinnest a balloon's line is narrowed to, pixels (a balloon's least line).
+const BALLOON_LINE_LEAST: f32 = 0.1;
+
 /// How far (canvas pixels) past its radius the Adjust line width brush still reaches a pixel's
 /// middle on a raster layer: its soft edge (ours, half a pixel).
 const RASTER_SOFT_EDGE: f32 = 0.5;
@@ -389,8 +392,11 @@ pub(super) struct RedrawDrag {
     targets: Vec<(LayerId, usize, vector::Redrawing, Option<rulers::Copy>)>,
     ruler: Option<Ruler>,
     /// The ruler, guide or special ruler (as it shows on the screen) the pen's points are taken
-    /// onto.
+    /// onto; on a perspective ruler's layer, the way it chose.
     snap: Option<Ruler>,
+    /// On a perspective ruler's layer until its way is chosen: the ruler on the screen, the
+    /// press's screen point and time (seconds).
+    aim: Option<(Ruler, Vec2, f64)>,
     /// Snapping to the grid (none of those took the press, no perspective ruler, the grid shown
     /// and snapped to): the grid line the pen is on.
     grid: Option<Option<super::grid::GridOn>>,
@@ -708,8 +714,8 @@ impl Editor {
     }
 
     /// A press with the Adjust line width tool at screen point `at`: true when the chosen layer is
-    /// a vector layer it can work on, or a raster layer its operation works on (Thicken and
-    /// Narrow; not on a layer mask or a layer whose transparent pixels are locked: ours).
+    /// a vector or balloon layer it can work on, or a raster layer its operation works on (Thicken
+    /// and Narrow; not on a layer mask or a layer whose transparent pixels are locked: ours).
     pub fn width_press(&mut self, at: Vec2) -> bool {
         self.end_stroke();
         self.width_drag = None;
@@ -719,7 +725,7 @@ impl Editor {
         if raster && (self.on_mask || l.lock_alpha || self.line_width.on_pixels().is_none()) {
             return false;
         }
-        if !raster && l.kind != LayerKind::Vector {
+        if !raster && !matches!(l.kind, LayerKind::Vector | LayerKind::Balloon) {
             return false;
         }
         let (layer, before) = (l.id, self.snapshot());
@@ -749,14 +755,18 @@ impl Editor {
         }
     }
 
-    /// Vector layer `layer`'s lines under the Adjust line width brush along `path` (canvas pixels)
-    /// changed by the tool's operation: true when one changed. A place is under the brush when the
-    /// pixel it lies in is at least half covered: the pixel's middle within the brush's radius of
-    /// the path.
+    /// Vector or balloon layer `layer`'s lines (and balloons' outlines) under the Adjust line width
+    /// brush along `path` (canvas pixels) changed by the tool's operation: true when one changed.
+    /// A place is under the brush when the pixel it lies in is at least half covered: the pixel's
+    /// middle within the brush's radius of the path. A balloon the brush reaches has its whole
+    /// line changed (ours keeps one width a balloon).
     fn width_lines(&mut self, layer: LayerId, path: &[Vec2]) -> bool {
         let s = self.line_width;
         let reach = s.size * self.screen_px() / 2.0;
-        let Some(l) = self.document.layer(layer).filter(|l| l.kind == LayerKind::Vector) else { return false };
+        let Some(l) = self.document.layer(layer).filter(|l| matches!(l.kind, LayerKind::Vector | LayerKind::Balloon))
+        else {
+            return false;
+        };
         let segments: Vec<(Vec2, Vec2)> = match path {
             [only] => vec![(*only, *only)],
             _ => path.windows(2).filter_map(|s| if let [a, b] = s { Some((*a, *b)) } else { None }).collect(),
@@ -780,11 +790,26 @@ impl Editor {
                 _ => line.clone(),
             })
             .collect();
+        // the balloons' outlines are worked on with the lines
+        let balloons: Vec<craftstudiopaint_engine::comic::Balloon> = l
+            .balloons
+            .iter()
+            .map(|b| {
+                let touched = b.draw_line && b.outline().iter().any(|p| inside(p.x, p.y));
+                let line = change.apply(b.line).clamp(BALLOON_LINE_LEAST, 1000.0);
+                if touched && line != b.line {
+                    any = true;
+                    craftstudiopaint_engine::comic::Balloon { line, ..b.clone() }
+                } else {
+                    b.clone()
+                }
+            })
+            .collect();
         if !any {
             return false;
         }
         if let Some(l) = self.document.layer_mut(layer) {
-            l.strokes = lines;
+            (l.strokes, l.balloons) = (lines, balloons);
         }
         self.document.redraw(layer);
         true
@@ -873,10 +898,11 @@ impl Editor {
         }
     }
 
-    /// A press with the Redraw vector line tool at screen point `at`: true when it picked a line
-    /// (the nearest within [`REDRAW_PICK`] screen pixels; with the chosen layer's symmetry ruler,
-    /// each copy of the press picks its own). The stroke starts where the press meets the line.
-    pub fn redraw_press(&mut self, at: Vec2) -> bool {
+    /// A press with the Redraw vector line tool at screen point `at`, `time` seconds: true when it
+    /// picked a line (the nearest within [`REDRAW_PICK`] screen pixels; with the chosen layer's
+    /// symmetry ruler, each copy of the press picks its own). The stroke starts where the press
+    /// meets the line.
+    pub fn redraw_press(&mut self, at: Vec2, time: f64) -> bool {
         self.end_stroke();
         self.redraw_drag = None;
         let Some(p) = self.screen_to_canvas(at) else { return false };
@@ -885,10 +911,11 @@ impl Editor {
         let radius = REDRAW_PICK * screen;
         let Some((layer, line, _, original)) = self.pinch_grab(p, radius, s.all_layers) else { return false };
         // the stroke snaps as a brush stroke does (to a ruler near the press, else a guide, else a
-        // special ruler; else, with no perspective ruler, to the grid when it is shown and
-        // snapped to), from where the press snapped
+        // special ruler, else the layer's perspective ruler, else the grid when it is shown and
+        // snapped to), from where the press snapped; a perspective way is chosen as the drag goes
         let snap = self.ruler_for(at).or_else(|| self.guide_for(at)).or_else(|| self.special_for(at));
-        let on_grid = snap.is_none() && self.perspective_for().is_none() && self.snap_grid && self.grid.shown;
+        let aim = if snap.is_none() { self.perspective_for().map(|r| (r, at, time)) } else { None };
+        let on_grid = snap.is_none() && aim.is_none() && self.snap_grid && self.grid.shown;
         let (p, grid) = match (&snap, on_grid) {
             (Some(r), _) => (self.screen_to_canvas(self.onto_ruler(r, at)).unwrap_or(p), None),
             (None, true) => match self.grid_snap(None, at) {
@@ -916,15 +943,19 @@ impl Editor {
         let join = (s.connect && s.fix_end != vector::FIX_BOTH_ENDS).then_some(REDRAW_JOIN * screen);
         let cap = REDRAW_BLEND * screen;
         self.redraw_drag =
-            Some(RedrawDrag { targets, ruler, snap, grid, before_last: p, last: p, steps: 0, cap, join, before });
+            Some(RedrawDrag { targets, ruler, snap, aim, grid, before_last: p, last: p, steps: 0, cap, join, before });
         true
     }
 
-    /// The Redraw drag goes on to screen point `at`: a move of under a canvas pixel both ways is
-    /// let pass; the first move is only noted, each later one a step of every picked line (each
-    /// symmetry copy's along the copied pen).
-    pub fn redraw_to(&mut self, at: Vec2) {
-        let Some(p) = self.redraw_snapped(at) else { return };
+    /// The Redraw drag goes on to screen point `at`, `time` seconds: a move of under a canvas
+    /// pixel both ways is let pass; the first move is only noted, each later one a step of every
+    /// picked line (each symmetry copy's along the copied pen). On a perspective ruler's layer the
+    /// pen is held until its way is chosen ([`AIM_REACH`](super::rulers::AIM_REACH) on the screen
+    /// or [`AIM_TIME`](super::rulers::AIM_TIME) from the press): no step meanwhile, the first
+    /// move noted where the pen is.
+    pub fn redraw_to(&mut self, at: Vec2, time: f64) {
+        let held = self.redraw_aiming(at, Some(time));
+        let Some(p) = (if held { self.screen_to_canvas(at) } else { self.redraw_snapped(at) }) else { return };
         let Some(d) = self.redraw_drag.as_mut() else { return };
         if (p.x - d.last.x).abs() < 1.0 && (p.y - d.last.y).abs() < 1.0 {
             return;
@@ -933,12 +964,31 @@ impl Editor {
             (d.before_last, d.last, d.steps) = (d.last, p, 1);
             return;
         }
-        self.redraw_step(p);
+        if !held {
+            self.redraw_step(p);
+        }
+    }
+
+    /// Whether the Redraw drag's perspective way is still to be chosen with the pen at screen
+    /// point `at` (`time` seconds; none: the pen lifts, which chooses it at once when it has moved
+    /// at all); once chosen, it is the line the pen is taken onto.
+    fn redraw_aiming(&mut self, at: Vec2, time: Option<f64>) -> bool {
+        let Some((r, start, t0)) = self.redraw_drag.as_ref().and_then(|d| d.aim.clone()) else { return false };
+        let held = time.map_or(f64::INFINITY, |t| t - t0);
+        match self.perspective_line(&r, start, at, held) {
+            Some(line) => {
+                if let Some(d) = self.redraw_drag.as_mut() {
+                    (d.snap, d.aim) = (Some(line), None);
+                }
+                false
+            }
+            None => true,
+        }
     }
 
     /// Screen point `at` of the Redraw drag in canvas pixels, taken onto the ruler, guide or
-    /// special ruler the press snapped to, or onto the grid (along its lines, the point after a
-    /// turn at a crossing taken).
+    /// special ruler the press snapped to (or the perspective way chosen), or onto the grid (along
+    /// its lines, the point after a turn at a crossing taken).
     fn redraw_snapped(&mut self, at: Vec2) -> Option<Vec2> {
         if let Some(on) = self.redraw_drag.as_ref().and_then(|d| d.grid)
             && let Some((line, _, q)) = self.grid_snap(on, at)
@@ -1056,13 +1106,17 @@ impl Editor {
         }
     }
 
-    /// The Redraw drag ends at screen point `at` (none: called off): a last step there, then each
-    /// picked line simplified and connected as the tool says; one step when a line changed.
+    /// The Redraw drag ends at screen point `at` (none: called off): a last step there (a
+    /// perspective way still to be chosen is chosen now), then each picked line simplified and
+    /// connected as the tool says; one step when a line changed.
     pub fn redraw_release(&mut self, at: Option<Vec2>) {
         if self.redraw_drag.is_none() {
             return;
         }
-        if let Some(p) = at.and_then(|a| self.redraw_snapped(a)) {
+        if let Some(a) = at
+            && !self.redraw_aiming(a, None)
+            && let Some(p) = self.redraw_snapped(a)
+        {
             self.redraw_step(p);
         }
         if self.redraw.simplify {
@@ -2000,6 +2054,46 @@ mod tests {
     }
 
     #[test]
+    fn adjust_line_width_widens_a_balloons_outline_the_brush_reaches() {
+        use crate::panels::{correct_item, set_property};
+        use craftstudiopaint_engine::comic::{Balloon, BalloonShape};
+        let (mut e, id) = editor_with(Vec::new(), WIDTH_SUB);
+        let shape =
+            BalloonShape::Box { from: Vec2::new(40.0, 40.0), to: Vec2::new(160.0, 120.0), round: 0.0, ellipse: true };
+        if let Some(l) = e.document.layer_mut(id) {
+            l.kind = LayerKind::Balloon;
+            l.balloons = vec![Balloon::new(
+                shape,
+                3.0,
+                craftstudiopaint_engine::colour::Rgba::BLACK,
+                craftstudiopaint_engine::colour::Rgba::WHITE,
+            )];
+        }
+        e.document.redraw(id);
+        let m = e.to_screen();
+        let width = |e: &Editor| e.document().layer(id).unwrap().balloons[0].line;
+        // as stored, Thicken by 1 px: a press on its outline (the ellipse's left end) widens it
+        let steps = e.history_done();
+        assert!(e.width_press(m.apply(Vec2::new(40.0, 80.0))));
+        e.width_release();
+        assert_eq!((width(&e), e.history_done()), (4.0, steps + 1));
+        // a press inside, 30 px off the outline, reaches nothing
+        assert!(e.width_press(m.apply(Vec2::new(100.0, 80.0))));
+        e.width_release();
+        assert_eq!((width(&e), e.history_done()), (4.0, steps + 1));
+        // Fix width at 5 px; Narrow never below a tenth of a pixel
+        set_property(&mut e, correct_item::WIDTH_OPERATION, 4.0);
+        assert!(e.width_press(m.apply(Vec2::new(160.0, 80.0))));
+        e.width_release();
+        assert_eq!(width(&e), 5.0);
+        set_property(&mut e, correct_item::WIDTH_OPERATION, 1.0);
+        set_property(&mut e, correct_item::WIDTH_NARROW, 9.0);
+        assert!(e.width_press(m.apply(Vec2::new(160.0, 80.0))));
+        e.width_release();
+        assert_eq!(width(&e), BALLOON_LINE_LEAST);
+    }
+
+    #[test]
     fn adjust_line_width_amounts_are_canvas_pixels_at_any_zoom() {
         let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
         let size = row.settings.size_px();
@@ -2107,9 +2201,9 @@ mod tests {
         };
         // the pen every 2 px (moves of a pixel come back from the screen a hair short of one)
         let redraw = |e: &mut Editor, at: f32| {
-            let took = e.redraw_press(m.apply(Vec2::new(60.0, at)));
+            let took = e.redraw_press(m.apply(Vec2::new(60.0, at)), 0.0);
             for x in (62..=140).step_by(2) {
-                e.redraw_to(m.apply(Vec2::new(x as f32, at)));
+                e.redraw_to(m.apply(Vec2::new(x as f32, at)), 0.0);
             }
             e.redraw_release(Some(m.apply(Vec2::new(140.0, at))));
             took
@@ -2136,23 +2230,23 @@ mod tests {
         assert_eq!(line(&e, id, 0), original);
         // moves of under a canvas pixel both ways are let pass, and the first move only noted:
         // no step until the pen has moved twice
-        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 115.0))));
-        e.redraw_to(m.apply(Vec2::new(61.0, 115.0)));
-        e.redraw_to(m.apply(Vec2::new(61.5, 115.9)));
-        e.redraw_to(m.apply(Vec2::new(61.9, 115.5)));
+        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 115.0)), 0.0));
+        e.redraw_to(m.apply(Vec2::new(61.0, 115.0)), 0.0);
+        e.redraw_to(m.apply(Vec2::new(61.5, 115.9)), 0.0);
+        e.redraw_to(m.apply(Vec2::new(61.9, 115.5)), 0.0);
         e.redraw_release(None);
         assert_eq!((line(&e, id, 0), e.history_done()), (original.clone(), steps));
         // ... the release takes a step where the pen lifts
-        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 115.0))));
-        e.redraw_to(m.apply(Vec2::new(61.0, 115.0)));
+        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 115.0)), 0.0));
+        e.redraw_to(m.apply(Vec2::new(61.0, 115.0)), 0.0);
         e.redraw_release(Some(m.apply(Vec2::new(62.0, 115.0))));
         assert_ne!(line(&e, id, 0), original);
         assert!(e.undo());
         // both ends held: a stroke along the line's start does nothing there
         set_property(&mut e, correct_item::REDRAW_FIX, 0.0);
-        assert!(e.redraw_press(m.apply(Vec2::new(20.0, 100.0))));
+        assert!(e.redraw_press(m.apply(Vec2::new(20.0, 100.0)), 0.0));
         for x in [10.0, 0.0, -10.0] {
-            e.redraw_to(m.apply(Vec2::new(x, 110.0)));
+            e.redraw_to(m.apply(Vec2::new(x, 110.0)), 0.0);
         }
         e.redraw_release(Some(m.apply(Vec2::new(-10.0, 110.0))));
         assert_eq!((line(&e, id, 0), e.history_done()), (original.clone(), steps));
@@ -2171,9 +2265,9 @@ mod tests {
         let m = e.to_screen();
         let original = line(&e, id, 0);
         set_check(&mut e, correct_item::REDRAW_SIMPLIFY, true);
-        assert!(e.redraw_press(m.apply(Vec2::new(40.0, 103.0))));
+        assert!(e.redraw_press(m.apply(Vec2::new(40.0, 103.0)), 0.0));
         for x in 41..=80 {
-            e.redraw_to(m.apply(Vec2::new(x as f32, 103.0)));
+            e.redraw_to(m.apply(Vec2::new(x as f32, 103.0)), 0.0);
         }
         e.redraw_release(Some(m.apply(Vec2::new(80.0, 103.0))));
         let now = line(&e, id, 0);
@@ -2193,9 +2287,9 @@ mod tests {
         let (mut e, id) = editor_with(vec![a, b.clone()], REDRAW_SUB);
         let m = e.to_screen();
         let redraw = |e: &mut Editor| {
-            assert!(e.redraw_press(m.apply(Vec2::new(100.0, 100.0))));
+            assert!(e.redraw_press(m.apply(Vec2::new(100.0, 100.0)), 0.0));
             for x in 101..=156 {
-                e.redraw_to(m.apply(Vec2::new(x as f32, 100.0)));
+                e.redraw_to(m.apply(Vec2::new(x as f32, 100.0)), 0.0);
             }
             e.redraw_release(Some(m.apply(Vec2::new(156.0, 100.0))));
         };
@@ -2234,9 +2328,9 @@ mod tests {
         e.document.layer_mut(id).unwrap().strokes[1] =
             line_along(&(155..=190).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
         let short = |e: &mut Editor| {
-            assert!(e.redraw_press(m.apply(Vec2::new(100.0, 103.0))));
+            assert!(e.redraw_press(m.apply(Vec2::new(100.0, 103.0)), 0.0));
             for x in 101..=140 {
-                e.redraw_to(m.apply(Vec2::new(x as f32, 103.0)));
+                e.redraw_to(m.apply(Vec2::new(x as f32, 103.0)), 0.0);
             }
             e.redraw_release(Some(m.apply(Vec2::new(140.0, 103.0))));
         };
@@ -2346,11 +2440,11 @@ mod tests {
         e.selection = super::super::ops::Selected::new(Selection::from_cover(200, 200, cover).unwrap());
         assert!(!e.pinch_press(m.apply(Vec2::new(100.0, 105.0)), 1.0));
         assert!(!e.pinch_press(m.apply(Vec2::new(115.0, 105.0)), 1.0));
-        assert!(!e.redraw_press(m.apply(Vec2::new(115.0, 105.0))));
+        assert!(!e.redraw_press(m.apply(Vec2::new(115.0, 105.0)), 0.0));
         assert!(e.pinch_press(m.apply(Vec2::new(125.0, 105.0)), 1.0));
         e.pinch_release(None);
         e.set_correct_tool(Some(REDRAW_SUB));
-        assert!(e.redraw_press(m.apply(Vec2::new(125.0, 105.0))));
+        assert!(e.redraw_press(m.apply(Vec2::new(125.0, 105.0)), 0.0));
         e.redraw_release(None);
         // of the picked layer's lines the press grabs, one whose grabbed place is not selected
         // stays: a short upright line ending left of the selection, 3 px from the press
@@ -2564,9 +2658,9 @@ mod tests {
             .push(Ruler::Line { a: Vec2::new(0.0, 120.0), b: Vec2::new(200.0, 120.0) });
         let m = e.to_screen();
         // the pen 2 px over the ruler: the stroke it lays runs along the ruler
-        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 118.0))));
+        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 118.0)), 0.0));
         for x in (62..=140).step_by(2) {
-            e.redraw_to(m.apply(Vec2::new(x as f32, 118.0)));
+            e.redraw_to(m.apply(Vec2::new(x as f32, 118.0)), 0.0);
         }
         e.redraw_release(Some(m.apply(Vec2::new(140.0, 118.0))));
         let s = line(&e, id, 0);
@@ -2580,9 +2674,9 @@ mod tests {
         // snapping off: along the pen
         assert!(e.undo());
         e.set_snap_rulers(false);
-        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 118.0))));
+        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 118.0)), 0.0));
         for x in (62..=140).step_by(2) {
-            e.redraw_to(m.apply(Vec2::new(x as f32, 118.0)));
+            e.redraw_to(m.apply(Vec2::new(x as f32, 118.0)), 0.0);
         }
         e.redraw_release(Some(m.apply(Vec2::new(140.0, 118.0))));
         assert!((line(&e, id, 0).path[60].y - 118.0).abs() < 0.01);
@@ -2597,9 +2691,9 @@ mod tests {
         e.set_snap_grid(true);
         let m = e.to_screen();
         let redraw = |e: &mut Editor| {
-            assert!(e.redraw_press(m.apply(Vec2::new(60.0, 108.0))));
+            assert!(e.redraw_press(m.apply(Vec2::new(60.0, 108.0)), 0.0));
             for x in (62..=140).step_by(2) {
-                e.redraw_to(m.apply(Vec2::new(x as f32, 108.0)));
+                e.redraw_to(m.apply(Vec2::new(x as f32, 108.0)), 0.0);
             }
             e.redraw_release(Some(m.apply(Vec2::new(140.0, 108.0))));
         };
@@ -2611,6 +2705,78 @@ mod tests {
         e.set_grid_shown(true);
         redraw(&mut e);
         assert!((line(&e, id, 0).path[60].y - 108.0).abs() < 0.01, "{:?}", line(&e, id, 0).path[60]);
+    }
+
+    #[test]
+    fn redraw_vector_line_takes_the_perspective_way_the_pen_heads_along() {
+        // a line along y = 100 on a layer with a one-point perspective ruler far above: its ways
+        // toward the point, across and down
+        let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
+        let persp = Ruler::Perspective {
+            points: vec![Vec2::new(100.0, -900.0)],
+            guides: Vec::new(),
+            flags: craftstudiopaint_engine::rulers::PerspectiveFlags::default(),
+        };
+        let setup = || {
+            let (mut e, id) = editor_with(vec![row.clone()], REDRAW_SUB);
+            e.document.layer_mut(id).unwrap().rulers.push(persp.clone());
+            (e, id)
+        };
+        // a pen wobbling 3 px either side of y = 104 as it goes right
+        let wobble = |x: i32| 104.0 + if x % 4 == 0 { 3.0 } else { -3.0 };
+        let redraw = |e: &mut Editor, time: f64| {
+            let m = e.to_screen();
+            assert!(e.redraw_press(m.apply(Vec2::new(60.0, 104.0)), 0.0));
+            for x in (62..=140).step_by(2) {
+                e.redraw_to(m.apply(Vec2::new(x as f32, wobble(x))), time);
+            }
+            e.redraw_release(Some(m.apply(Vec2::new(140.0, wobble(140)))));
+        };
+        // the way across, chosen once the pen is 32 px on: the redrawn stretch runs along the
+        // press's row, the wobble gone
+        let (mut e, id) = setup();
+        redraw(&mut e, 0.0);
+        let s = line(&e, id, 0);
+        for i in [80, 95, 110] {
+            assert!((s.path[i].y - 104.0).abs() < 0.01, "{i}: {:?}", s.path[i]);
+        }
+        // held: nothing redrawn before the pen has gone 32 px or 0.2 s have passed
+        let (mut e, id) = setup();
+        let m = e.to_screen();
+        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 104.0)), 0.0));
+        for x in (62..=90).step_by(2) {
+            e.redraw_to(m.apply(Vec2::new(x as f32, wobble(x))), 0.1);
+        }
+        assert!(line(&e, id, 0).path.iter().all(|p| p.y == 100.0));
+        e.redraw_release(None);
+        let (mut e, id) = setup();
+        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 104.0)), 0.0));
+        e.redraw_to(m.apply(Vec2::new(66.0, 104.0)), 0.1);
+        e.redraw_to(m.apply(Vec2::new(70.0, 104.0)), 0.19);
+        assert!(line(&e, id, 0).path.iter().all(|p| p.y == 100.0));
+        // 0.2 s after the press the way is chosen however short the move
+        e.redraw_to(m.apply(Vec2::new(74.0, 104.0)), 0.2);
+        assert!(line(&e, id, 0).path.iter().any(|p| p.y > 101.0));
+        e.redraw_release(None);
+        // the pen lifting chooses it at once
+        let (mut e, id) = setup();
+        assert!(e.redraw_press(m.apply(Vec2::new(60.0, 104.0)), 0.0));
+        e.redraw_to(m.apply(Vec2::new(66.0, 104.0)), 0.0);
+        e.redraw_to(m.apply(Vec2::new(70.0, 104.0)), 0.0);
+        assert!(line(&e, id, 0).path.iter().all(|p| p.y == 100.0));
+        e.redraw_release(Some(m.apply(Vec2::new(74.0, 104.0))));
+        assert!(line(&e, id, 0).path.iter().any(|p| p.y > 101.0));
+        // snapping to special rulers off: no perspective snap, along the pen
+        let (mut e, id) = setup();
+        e.set_snap_special(false);
+        redraw(&mut e, 0.0);
+        let s = line(&e, id, 0);
+        assert!([80, 95, 110].iter().any(|i| (s.path[*i].y - 104.0).abs() > 1.0), "{:?}", s.path[95]);
+        // snapping to rulers off: the perspective ruler still takes it
+        let (mut e, id) = setup();
+        e.set_snap_rulers(false);
+        redraw(&mut e, 0.0);
+        assert!((line(&e, id, 0).path[95].y - 104.0).abs() < 0.01);
     }
 
     #[test]
