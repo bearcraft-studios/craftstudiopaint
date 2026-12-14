@@ -366,11 +366,12 @@ pub enum Icon {
     SelectionIntersectLayer,
     MergeSelected,
     ModifierKeys,
+    PuppetWarp,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 357] = [
+    pub const ALL: [Icon; 358] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -728,6 +729,7 @@ impl Icon {
         Icon::SelectionIntersectLayer,
         Icon::MergeSelected,
         Icon::ModifierKeys,
+        Icon::PuppetWarp,
     ];
 }
 
@@ -5961,6 +5963,25 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
                     20.600, 17.900,
                 ],
             },
+        ],
+        Icon::PuppetWarp => &[
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.000, 12.500, 9.500, 7.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[9.500, 7.500, 15.000, 6.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[15.000, 6.000, 20.000, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.000, 18.500, 10.500, 13.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[10.500, 13.500, 16.000, 12.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.000, 12.000, 20.000, 9.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.000, 12.500, 4.000, 18.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[20.000, 3.500, 20.000, 9.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.000, 18.500, 9.500, 7.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[10.500, 13.500, 15.000, 6.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.000, 12.000, 20.000, 3.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[9.500, 7.500, 10.500, 13.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[15.000, 6.000, 16.000, 12.000] },
+            Prim { kind: Kind::Disc, cut: true, r: 3.400, v: &[5.000, 19.000] },
+            Prim { kind: Kind::Ring, cut: false, r: 0.500, v: &[5.000, 19.000, 2.200] },
+            Prim { kind: Kind::Disc, cut: true, r: 3.400, v: &[19.000, 9.000] },
+            Prim { kind: Kind::Ring, cut: false, r: 0.500, v: &[19.000, 9.000, 2.200] },
         ],
     }
 }

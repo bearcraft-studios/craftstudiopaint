@@ -423,6 +423,8 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
                     sep(),
                     item("Mesh Transformation...", "", Action::Transform(7), adjustable && !e.transforming()),
                     sep(),
+                    item("Puppet warp...", "", Action::Transform(10), adjustable && !e.transforming()),
+                    sep(),
                     item("OK", "", Action::TransformOk, e.transforming()),
                     item("Cancel", "", Action::TransformCancel, e.transforming()),
                 ],

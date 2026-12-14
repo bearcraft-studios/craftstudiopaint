@@ -7,6 +7,7 @@
 
 use craftstudiopaint_engine::document::{LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::puppet::{self, PuppetMesh};
 use craftstudiopaint_engine::raster::Raster;
 use craftstudiopaint_engine::transform::{self, Interp, Mesh, Placement};
 
@@ -15,6 +16,14 @@ use super::{Editor, Snapshot};
 /// The undo step's name (measured).
 pub const STEP: &str = "Scale/Rotate";
 pub const MESH_STEP: &str = "Mesh Transformation";
+pub const PUPPET_STEP: &str = "Puppet warp";
+/// What a press on a pin does (Click pin, in the row's order).
+pub const PUPPET_CLICKS: [&str; 2] = ["Select pin", "Delete pin"];
+/// Puppet warp's expansion at first and its most (px; ours).
+pub const PUPPET_EXPAND: f32 = 10.0;
+pub const PUPPET_EXPAND_MOST: f32 = 200.0;
+/// The rigid fit's rounds while a pin is dragged and when it lets go (ours).
+const PUPPET_ROUNDS: (usize, usize) = (30, 200);
 
 /// The Reference point list's points, across and down the box (0 to 1 from its top left), in the
 /// list's measured order: Center, Top left, Top right, Bottom right, Bottom left, Top, Left,
@@ -121,11 +130,48 @@ enum Grab {
     /// The ring under the box: turns the box alone round its middle `mid` (canvas), pressed
     /// `start` degrees round it, the box then at `was` degrees.
     Ring { start: f32, was: f32, mid: Vec2 },
-    /// A mesh's point (its index, where it was, where it was pressed).
-    MeshPoint(usize, Vec2, Vec2),
+    /// A mesh's chosen points, moved together from where they were at the press (`mesh_was`),
+    /// pressed at this canvas point.
+    MeshPoints(Vec2),
     /// Inside a mesh, off its points: the whole mesh moves (from where the pointer last was).
     MeshAll(Vec2),
+    /// Drag segment: the cell between four grid points (its top left point's column and row)
+    /// moves, pressed at this canvas point.
+    MeshCell(usize, usize, Vec2),
+    /// Select grid points: a rectangle dragged from this screen point.
+    MeshRect(Vec2),
+    /// Puppet warp's chosen pins, moved together from where they were at the press (`mesh_was`),
+    /// pressed at this canvas point.
+    PuppetPins(Vec2),
 }
+
+/// Puppet warp under way: its mesh, its points' places now, the pins (a mesh point each, where
+/// it goes) and which are chosen; the density (0 Low, 1 Standard, 2 High), the expansion (px),
+/// the mesh shown, a press on a pin deleting it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Puppet {
+    mesh: PuppetMesh,
+    now: Vec<Vec2>,
+    pins: Vec<(usize, Vec2)>,
+    chosen: Vec<bool>,
+    density: usize,
+    expand: f32,
+    show: bool,
+    delete: bool,
+}
+
+impl Puppet {
+    /// The pins held, the mesh bent to them in `rounds` rounds.
+    fn solve(&mut self, rounds: usize) {
+        self.now = self.mesh.solve(&self.pins, &self.now, rounds);
+    }
+}
+
+/// How a tap or a dragged rectangle chooses grid points (in the rows' order): a new choice, added
+/// to it, taken from it, turned over.
+pub const MESH_PICKS: [&str; 4] = ["New selection", "Add to selection", "Remove from selection", "Toggle selection"];
+/// What a drag inside a mesh off its points does (in the row's order).
+pub const MESH_DRAGS: [&str; 3] = ["Drag entire area", "Drag segment", "Select grid points"];
 
 /// A transform under way.
 pub(crate) struct Transforming {
@@ -156,6 +202,13 @@ pub(crate) struct Transforming {
     frame: Option<[Vec2; 4]>,
     /// The drawn pixels' outline (each row's outer pixel corners, where they were).
     outline: Vec<Vec2>,
+    /// The mesh's chosen grid points (one each), and where its points were at the press.
+    mesh_sel: Vec<bool>,
+    mesh_was: Vec<Vec2>,
+    /// Select grid points' rectangle being dragged (screen points: where it started, where it is).
+    mesh_rect: Option<(Vec2, Vec2)>,
+    /// Puppet warp (none for the other transforms).
+    puppet: Option<Puppet>,
 }
 
 /// Where a transform stood: its placement, its mesh and its reference point.
@@ -165,11 +218,20 @@ struct Stage {
     mesh: Option<Mesh>,
     pivot: (f32, f32),
     frame: Option<[Vec2; 4]>,
+    mesh_sel: Vec<bool>,
+    puppet: Option<Puppet>,
 }
 
 impl Transforming {
     fn stage(&self) -> Stage {
-        Stage { placement: self.placement, mesh: self.mesh.clone(), pivot: self.pivot, frame: self.frame }
+        Stage {
+            placement: self.placement,
+            mesh: self.mesh.clone(),
+            pivot: self.pivot,
+            frame: self.frame,
+            mesh_sel: self.mesh_sel.clone(),
+            puppet: self.puppet.clone(),
+        }
     }
 
     /// The box's corners on the canvas: top left, top right, bottom right, bottom left.
@@ -219,6 +281,8 @@ impl Transforming {
         self.mesh = s.mesh;
         self.pivot = s.pivot;
         self.frame = s.frame;
+        self.mesh_sel = s.mesh_sel;
+        self.puppet = s.puppet;
         if self.mode.free() && self.placement.quad.is_none() {
             self.placement.quad = Some(self.placement.corners());
         }
@@ -275,6 +339,10 @@ impl Editor {
             pivot: (0.5, 0.5),
             frame: None,
             outline: drawn,
+            mesh_sel: Vec::new(),
+            mesh_was: Vec::new(),
+            mesh_rect: None,
+            puppet: None,
         });
         self.show_transform();
         true
@@ -297,9 +365,114 @@ impl Editor {
         }
         if let Some(t) = self.transform.as_mut() {
             t.mesh = Some(Mesh::new(t.placement.from, 4, 4));
+            t.mesh_sel = vec![false; 16];
         }
         self.show_transform();
         true
+    }
+
+    /// Starts Puppet warp on the chosen layer: a mesh over its drawing at Standard density, widened
+    /// by the expansion, no pins yet.
+    pub fn transform_begin_puppet(&mut self) -> bool {
+        if self.transform.is_some() || !self.transform_begin((false, false)) {
+            return false;
+        }
+        if let Some(t) = self.transform.as_mut() {
+            let mesh = PuppetMesh::over(&t.taken, t.placement.from, 1, PUPPET_EXPAND);
+            let now = mesh.rest.clone();
+            t.puppet = Some(Puppet {
+                mesh,
+                now,
+                pins: Vec::new(),
+                chosen: Vec::new(),
+                density: 1,
+                expand: PUPPET_EXPAND,
+                show: true,
+                delete: false,
+            });
+        }
+        self.show_transform();
+        true
+    }
+
+    /// Puppet warp's density (0 Low, 1 Standard, 2 High), expansion (px), whether its mesh shows
+    /// and whether a press on a pin deletes it; none for the other transforms.
+    pub fn transform_puppet(&self) -> Option<(usize, f32, bool, bool)> {
+        let pp = self.transform.as_ref()?.puppet.as_ref()?;
+        Some((pp.density, pp.expand, pp.show, pp.delete))
+    }
+
+    /// Puppet warp's settings changed (`None` keeps one): a new density or expansion makes the
+    /// mesh again, each pin on the new point nearest where its point rested; a change Ctrl+Z takes
+    /// back.
+    pub fn set_transform_puppet(
+        &mut self,
+        density: Option<usize>,
+        expand: Option<f32>,
+        show: Option<bool>,
+        delete: Option<bool>,
+    ) {
+        let Some(t) = self.transform.as_mut() else { return };
+        let was = t.stage();
+        let (taken, from) = (&t.taken, t.placement.from);
+        let Some(pp) = t.puppet.as_mut() else { return };
+        let density = density.map_or(pp.density, |d| d.min(puppet::DENSITY_STEPS.len() - 1));
+        let expand = expand
+            .map_or(pp.expand, |e| if e.is_finite() { e.round().clamp(0.0, PUPPET_EXPAND_MOST) } else { pp.expand });
+        if (density, expand) != (pp.density, pp.expand) {
+            let mesh = PuppetMesh::over(taken, from, density, expand);
+            let rest = |i: usize| pp.mesh.rest.get(i).copied().unwrap_or(Vec2::ZERO);
+            let mut pins: Vec<(usize, Vec2)> = Vec::new();
+            let mut chosen = Vec::new();
+            for (k, (i, to)) in pp.pins.iter().enumerate() {
+                if let Some((j, _)) = mesh.nearest(&mesh.rest, rest(*i))
+                    && !pins.iter().any(|(q, _)| *q == j)
+                {
+                    pins.push((j, *to));
+                    chosen.push(pp.chosen.get(k).copied().unwrap_or(false));
+                }
+            }
+            pp.now = mesh.rest.clone();
+            pp.mesh = mesh;
+            pp.pins = pins;
+            pp.chosen = chosen;
+            pp.density = density;
+            pp.expand = expand;
+            pp.solve(PUPPET_ROUNDS.1);
+        }
+        pp.show = show.unwrap_or(pp.show);
+        pp.delete = delete.unwrap_or(pp.delete);
+        t.record(was);
+        self.show_transform();
+    }
+
+    /// Puppet warp's pins all taken away (the tool settings' reset): the mesh at rest.
+    pub fn transform_puppet_reset(&mut self) {
+        let Some(t) = self.transform.as_mut() else { return };
+        let was = t.stage();
+        let Some(pp) = t.puppet.as_mut() else { return };
+        pp.pins.clear();
+        pp.chosen.clear();
+        pp.now = pp.mesh.rest.clone();
+        t.record(was);
+        self.show_transform();
+    }
+
+    /// Puppet warp on the screen (screen pixels): the mesh's sides (none while it is hidden) and
+    /// the pins, chosen or not.
+    #[allow(clippy::type_complexity)]
+    pub fn transform_puppet_screen(&self) -> Option<(Vec<(Vec2, Vec2)>, Vec<(Vec2, bool)>)> {
+        let pp = self.transform.as_ref()?.puppet.as_ref()?;
+        let s = self.to_screen();
+        let at = |i: usize| s.apply(pp.now.get(i).copied().unwrap_or(Vec2::ZERO));
+        let mut sides = Vec::new();
+        if pp.show {
+            for (i, list) in pp.mesh.near.iter().enumerate() {
+                sides.extend(list.iter().filter(|j| **j > i).map(|j| (at(i), at(*j))));
+            }
+        }
+        let pins = pp.pins.iter().enumerate().map(|(k, (i, _))| (at(*i), pp.chosen.get(k).copied().unwrap_or(false)));
+        Some((sides, pins.collect()))
     }
 
     /// The mesh being bent, if Mesh Transformation is under way.
@@ -313,10 +486,37 @@ impl Editor {
             && t.mesh.is_some()
         {
             let was = t.stage();
-            t.mesh = Some(Mesh::new(t.placement.from, cols, rows));
+            let mesh = Mesh::new(t.placement.from, cols, rows);
+            t.mesh_sel = vec![false; mesh.points.len()];
+            t.mesh = Some(mesh);
             t.record(was);
             self.show_transform();
         }
+    }
+
+    /// Mesh Transformation's Select grid points (tap) and (drag) modes (`MESH_PICKS`) and its
+    /// drag mode (`MESH_DRAGS`), kept while the app runs (ours).
+    pub fn mesh_modes(&self) -> [u8; 3] {
+        self.mesh_modes
+    }
+
+    /// One of the mesh's modes chosen: `k` 0 the tap's, 1 the drag's, 2 the drag mode.
+    pub fn set_mesh_mode(&mut self, k: usize, v: u8) {
+        let most = u8::try_from(if k == 2 { MESH_DRAGS.len() } else { MESH_PICKS.len() }).unwrap_or(1) - 1;
+        if let Some(m) = self.mesh_modes.get_mut(k) {
+            *m = v.min(most);
+        }
+    }
+
+    /// The mesh's chosen grid points (one each, in the points' order).
+    pub fn transform_mesh_chosen(&self) -> Option<&[bool]> {
+        self.transform.as_ref().filter(|t| t.mesh.is_some()).map(|t| t.mesh_sel.as_slice())
+    }
+
+    /// Select grid points' rectangle while it is dragged (screen points: where it started, where
+    /// the pointer is).
+    pub fn transform_mesh_rect(&self) -> Option<(Vec2, Vec2)> {
+        self.transform.as_ref().and_then(|t| t.mesh_rect)
     }
 
     /// The mesh's points on the screen (screen pixels), with its size.
@@ -348,9 +548,10 @@ impl Editor {
     /// The layer shown as the transform stands.
     fn show_transform(&mut self) {
         let Some(t) = &self.transform else { return };
-        let pixels = match &t.mesh {
-            Some(m) => transform::place_mesh(&t.taken, &t.rest, t.placement.from, m, t.interp),
-            None => transform::place(&t.taken, &t.rest, &t.placement, t.interp),
+        let pixels = match (&t.puppet, &t.mesh) {
+            (Some(pp), _) => puppet::place_puppet(&t.taken, &t.rest, &pp.mesh, &pp.now),
+            (None, Some(m)) => transform::place_mesh(&t.taken, &t.rest, t.placement.from, m, t.interp),
+            (None, None) => transform::place(&t.taken, &t.rest, &t.placement, t.interp),
         };
         let id = t.layer;
         if let Some(l) = self.document.layer_mut(id) {
@@ -370,6 +571,81 @@ impl Editor {
             if v.abs() < 0.01 {
                 *v = 0.01f32.copysign(*v);
             }
+        }
+        t.record(was);
+        self.show_transform();
+    }
+
+    /// The tool settings' scale typed (across and down, 1 the picture's own size): about the
+    /// reference point, the centre for rotating and resizing (the point stays where it is). A box
+    /// the ring has turned follows the picture.
+    pub fn transform_scale_to(&mut self, scale: (f32, f32)) {
+        let floor = |s: f32| if s.abs() < 0.01 { 0.01f32.copysign(s) } else { s };
+        let scale = (floor(scale.0), floor(scale.1));
+        self.transform_change(|t| {
+            if t.placement.quad.is_none() {
+                let about = t.pivot_point();
+                t.placement = rescaled_about(t.placement, scale, about);
+            }
+        });
+    }
+
+    /// The tool settings' rotation angle typed (degrees): turned about the reference point, the
+    /// centre for rotating and resizing.
+    pub fn transform_angle_to(&mut self, angle: f32) {
+        self.transform_change(|t| {
+            if t.placement.quad.is_none() {
+                let about = t.pivot_point();
+                t.placement = turned_about(t.placement, angle, about);
+            }
+        });
+    }
+
+    /// The tool settings' Flip Horizontal (or, `down`, Flip Vertical): mirrored at the centre of
+    /// rotation, along the picture's own sides (corners placed one by one across the canvas's, and
+    /// a mesh's points about the middle of the box round them: ours).
+    pub fn transform_flip(&mut self, down: bool) {
+        self.transform_change(|t| {
+            // Puppet warp: nothing (ours)
+            if t.puppet.is_some() {
+                return;
+            }
+            let about = match &t.mesh {
+                Some(m) => {
+                    let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+                    for q in &m.points {
+                        lo = Vec2::new(lo.x.min(q.x), lo.y.min(q.y));
+                        hi = Vec2::new(hi.x.max(q.x), hi.y.max(q.y));
+                    }
+                    (lo + hi) * 0.5
+                }
+                None => t.pivot_point(),
+            };
+            let mirror =
+                |q: Vec2| if down { Vec2::new(q.x, 2.0 * about.y - q.y) } else { Vec2::new(2.0 * about.x - q.x, q.y) };
+            if let Some(m) = t.mesh.as_mut() {
+                for q in &mut m.points {
+                    *q = mirror(*q);
+                }
+            } else if let Some(q) = t.placement.quad.as_mut() {
+                *q = q.map(mirror);
+            } else {
+                let s = t.placement.scale;
+                let scale = if down { (s.0, -s.1) } else { (-s.0, s.1) };
+                t.placement = rescaled_about(t.placement, scale, about);
+            }
+        });
+    }
+
+    /// A change of the placement or mesh made by `f`: a turned box follows the picture, the change
+    /// is one Ctrl+Z inside the transform takes back, shown at once.
+    fn transform_change(&mut self, f: impl FnOnce(&mut Transforming)) {
+        let Some(t) = self.transform.as_mut() else { return };
+        let was = t.stage();
+        let before = t.placement;
+        f(t);
+        if let (Some(frame), None) = (t.frame, &t.mesh) {
+            t.frame = followed(frame, &before, &t.placement);
         }
         t.record(was);
         self.show_transform();
@@ -407,9 +683,10 @@ impl Editor {
     /// Keeps the transform as one undo step.
     pub fn transform_commit(&mut self) -> bool {
         let Some(t) = self.transform.take() else { return false };
-        let unchanged = match &t.mesh {
-            Some(m) => m.is_identity(t.placement.from),
-            None => t.placement.is_identity(),
+        let unchanged = match (&t.puppet, &t.mesh) {
+            (Some(pp), _) => pp.now == pp.mesh.rest,
+            (None, Some(m)) => m.is_identity(t.placement.from),
+            (None, None) => t.placement.is_identity(),
         };
         if unchanged {
             // nothing changed: the layer as it was
@@ -421,14 +698,19 @@ impl Editor {
             return false;
         }
         // a selection moves with the pixels it held (its border shows where they went)
-        let step = if t.mesh.is_some() { MESH_STEP } else { t.mode.step() };
+        let step = match (&t.puppet, &t.mesh) {
+            (Some(_), _) => PUPPET_STEP,
+            (None, Some(_)) => MESH_STEP,
+            (None, None) => t.mode.step(),
+        };
         self.history.record(t.before, step.to_owned());
         if let Some(sel) = self.selection.take() {
             let blank = Raster::new(self.document.width, self.document.height);
             let held = selection_raster(&sel.selection);
-            let moved = match &t.mesh {
-                Some(m) => transform::place_mesh(&held, &blank, t.placement.from, m, t.interp),
-                None => transform::place(&held, &blank, &t.placement, t.interp),
+            let moved = match (&t.puppet, &t.mesh) {
+                (Some(pp), _) => puppet::place_puppet(&held, &blank, &pp.mesh, &pp.now),
+                (None, Some(m)) => transform::place_mesh(&held, &blank, t.placement.from, m, t.interp),
+                (None, None) => transform::place(&held, &blank, &t.placement, t.interp),
             };
             let (w, h) = self.canvas_size();
             let cover: Vec<u8> =
@@ -497,7 +779,7 @@ impl Editor {
     /// turning handle is over the top's (measured 45 px both); none for the free modes and a mesh.
     pub fn transform_ring(&self) -> Option<Vec2> {
         let t = self.transform.as_ref()?;
-        if t.mode.free() || t.mesh.is_some() {
+        if t.mode.free() || t.mesh.is_some() || t.puppet.is_some() {
             return None;
         }
         let (c, _) = self.transform_frame()?;
@@ -530,18 +812,80 @@ impl Editor {
         let was = t.placement;
         let mode = t.mode;
         let about = t.pivot_point();
-        let pivot_screen = self.to_screen().apply(about);
+        let view = self.to_screen();
+        let pivot_screen = view.apply(about);
         let Some(t) = self.transform.as_mut() else { return };
+        if let Some(pp) = t.puppet.as_mut() {
+            // Puppet warp: a press on a pin chooses it (or deletes it when the row says so) and
+            // drags the chosen pins; on the mesh elsewhere a pin is added there and dragged (none
+            // where one already is); off the mesh a rectangle chooses pins
+            let near = pp
+                .pins
+                .iter()
+                .enumerate()
+                .map(|(k, (i, _))| (k, view.apply(pp.now.get(*i).copied().unwrap_or(Vec2::ZERO)).distance(at)))
+                .filter(|(_, d)| *d <= reach)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            t.grab = match near {
+                Some((k, _)) if pp.delete => {
+                    if k < pp.pins.len() {
+                        pp.pins.remove(k);
+                    }
+                    if k < pp.chosen.len() {
+                        pp.chosen.remove(k);
+                    }
+                    pp.solve(PUPPET_ROUNDS.1);
+                    None
+                }
+                Some((k, _)) => {
+                    // a chosen pin keeps the choice (ours: so a group drags together)
+                    if !pp.chosen.get(k).copied().unwrap_or(false) {
+                        pick_points(&mut pp.chosen, &[k], 0);
+                    }
+                    Some(Grab::PuppetPins(p))
+                }
+                None if pp.mesh.covers(&pp.now, p) => match pp.mesh.nearest(&pp.now, p) {
+                    Some((i, _)) if !pp.pins.iter().any(|(q, _)| *q == i) => {
+                        pp.pins.push((i, pp.now.get(i).copied().unwrap_or(p)));
+                        pp.chosen = vec![false; pp.pins.len()];
+                        if let Some(c) = pp.chosen.last_mut() {
+                            *c = true;
+                        }
+                        Some(Grab::PuppetPins(p))
+                    }
+                    // a pin is there already
+                    _ => None,
+                },
+                None => {
+                    t.mesh_rect = Some((at, at));
+                    Some(Grab::MeshRect(at))
+                }
+            };
+            t.mesh_was = pp.pins.iter().map(|(_, to)| *to).collect();
+            return;
+        }
         if let Some(pts) = mesh_pts {
-            // a mesh: its nearest point within reach, else inside it the whole mesh moves
+            // a mesh: its nearest point within reach is chosen as the tap's selection mode says and
+            // the chosen points move together; off the points the drag mode says what happens
+            let [tap, _, drag] = self.mesh_modes;
             let near = pts
                 .iter()
                 .enumerate()
-                .map(|(i, (screen, q))| (i, screen.distance(at), *q))
-                .filter(|(_, d, _)| *d <= reach)
+                .map(|(i, (screen, _))| (i, screen.distance(at)))
+                .filter(|(_, d)| *d <= reach)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
+            t.mesh_was = pts.iter().map(|(_, q)| *q).collect();
+            let cols = t.mesh.as_ref().map_or(0, |m| m.cols);
             t.grab = match near {
-                Some((i, _, q)) => Some(Grab::MeshPoint(i, q, p)),
+                Some((i, _)) => {
+                    pick_points(&mut t.mesh_sel, &[i], tap);
+                    t.mesh_sel.get(i).copied().unwrap_or(false).then_some(Grab::MeshPoints(p))
+                }
+                None if drag == 2 => {
+                    t.mesh_rect = Some((at, at));
+                    Some(Grab::MeshRect(at))
+                }
+                None if drag == 1 => mesh_cell(&pts, cols, at).map(|(c, r)| Grab::MeshCell(c, r, p)),
                 None if inside(&corners, at) => Some(Grab::MeshAll(p)),
                 None => None,
             };
@@ -594,6 +938,15 @@ impl Editor {
             t.last_press = None;
         }
         let Some(p) = self.screen_to_canvas(at) else { return };
+        let shift = self.held.0;
+        // with Shift a move keeps to eight ways on the screen
+        let p = match self.transform.as_ref().and_then(|t| t.grab) {
+            Some(Grab::Move { from, .. }) if shift => {
+                let a = self.to_screen().apply(from);
+                self.screen_to_canvas(a + eight_ways(at - a)).unwrap_or(p)
+            }
+            _ => p,
+        };
         let Some(t) = self.transform.as_mut() else { return };
         let Some(grab) = t.grab else { return };
         let keep = t.keep_aspect;
@@ -606,7 +959,10 @@ impl Editor {
             return;
         }
         if let Grab::Ring { start, was, mid } = grab {
-            if let Some(f) = t.fitted(was + angle_round(mid, p) - start) {
+            // with Shift the box's angle in 45-degree steps (ours, as the picture's turn)
+            let angle = was + angle_round(mid, p) - start;
+            let angle = if shift { snap_45(angle) } else { angle };
+            if let Some(f) = t.fitted(angle) {
                 t.frame = Some(f);
             }
             return;
@@ -615,9 +971,41 @@ impl Editor {
         // the turned box as the press found it moves, turns and scales with the picture
         let frame = t.pressed.as_ref().and_then(|s| s.frame);
         match grab {
-            Grab::MeshPoint(i, was, from) => {
-                if let Some(q) = t.mesh.as_mut().and_then(|m| m.points.get_mut(i)) {
-                    *q = was + (p - from);
+            Grab::MeshPoints(from) => {
+                if let Some(m) = t.mesh.as_mut() {
+                    for ((q, was), on) in m.points.iter_mut().zip(&t.mesh_was).zip(&t.mesh_sel) {
+                        if *on {
+                            *q = *was + (p - from);
+                        }
+                    }
+                }
+                self.show_transform();
+                return;
+            }
+            Grab::MeshCell(c, r, from) => {
+                if let Some(m) = t.mesh.as_mut() {
+                    let cols = m.cols;
+                    for k in [r * cols + c, r * cols + c + 1, (r + 1) * cols + c, (r + 1) * cols + c + 1] {
+                        if let (Some(q), Some(was)) = (m.points.get_mut(k), t.mesh_was.get(k)) {
+                            *q = *was + (p - from);
+                        }
+                    }
+                }
+                self.show_transform();
+                return;
+            }
+            Grab::MeshRect(start) => {
+                t.mesh_rect = Some((start, at));
+                return;
+            }
+            Grab::PuppetPins(from) => {
+                if let Some(pp) = t.puppet.as_mut() {
+                    for ((pin, was), on) in pp.pins.iter_mut().zip(&t.mesh_was).zip(&pp.chosen) {
+                        if *on {
+                            pin.1 = *was + (p - from);
+                        }
+                    }
+                    pp.solve(PUPPET_ROUNDS.0);
                 }
                 self.show_transform();
                 return;
@@ -647,8 +1035,15 @@ impl Editor {
                 None => Placement { offset: was.offset + (p - from), ..was },
             },
             Grab::Turn { start, was, about } => {
-                // turned about the reference point, by the pointer's angle round it (measured)
+                // turned about the reference point, by the pointer's angle round it (measured);
+                // with Shift the picture's whole angle goes in 45-degree steps (corners placed one
+                // by one: the turn itself, ours)
                 let turn = angle_round(about, p) - start;
+                let turn = match (shift, was.quad) {
+                    (false, _) => turn,
+                    (true, Some(_)) => snap_45(turn),
+                    (true, None) => snap_45(was.angle + turn) - was.angle,
+                };
                 let (sin, cos) = turn.to_radians().sin_cos();
                 let round = |v: Vec2| {
                     let d = v - about;
@@ -685,7 +1080,13 @@ impl Editor {
                 None => scaled_by_handle(was, i, p, keep),
             },
             // taken above
-            Grab::MeshPoint(..) | Grab::MeshAll(_) | Grab::Pivot { .. } | Grab::Ring { .. } => return,
+            Grab::MeshPoints(_)
+            | Grab::MeshAll(_)
+            | Grab::MeshCell(..)
+            | Grab::MeshRect(_)
+            | Grab::PuppetPins(_)
+            | Grab::Pivot { .. }
+            | Grab::Ring { .. } => return,
         };
         t.placement = next;
         self.show_transform();
@@ -693,12 +1094,40 @@ impl Editor {
 
     /// The press lets go.
     pub(super) fn transform_release(&mut self) {
+        // Select grid points: the points inside the rectangle chosen as the drag's selection mode
+        // says; Puppet warp's pins inside it chosen anew
+        let pins: Option<Vec<Vec2>> =
+            self.transform_puppet_screen().map(|(_, pins)| pins.into_iter().map(|(q, _)| q).collect());
+        let screen = pins.or_else(|| self.transform_mesh_screen().map(|(_, _, pts)| pts));
+        let [_, pick, _] = self.mesh_modes;
+        let mut bent = false;
         if let Some(t) = self.transform.as_mut() {
+            // a pin let go: the mesh fitted more closely
+            if let (Some(Grab::PuppetPins(_)), Some(pp)) = (t.grab, t.puppet.as_mut()) {
+                pp.solve(PUPPET_ROUNDS.1);
+                bent = true;
+            }
+            let chosen = match t.puppet.as_mut() {
+                Some(pp) => (&mut pp.chosen, 0),
+                None => (&mut t.mesh_sel, pick),
+            };
+            if let (Some((a, b)), Some(pts)) = (t.mesh_rect.take(), screen) {
+                let (lo, hi) = (Vec2::new(a.x.min(b.x), a.y.min(b.y)), Vec2::new(a.x.max(b.x), a.y.max(b.y)));
+                let hit: Vec<usize> = (0..pts.len())
+                    .filter(|i| {
+                        pts.get(*i).is_some_and(|q| (lo.x..=hi.x).contains(&q.x) && (lo.y..=hi.y).contains(&q.y))
+                    })
+                    .collect();
+                pick_points(chosen.0, &hit, chosen.1);
+            }
             t.grab = None;
             // a drag that moved something is a change Ctrl+Z takes back
             if let Some(was) = t.pressed.take() {
                 t.record(was);
             }
+        }
+        if bent {
+            self.show_transform();
         }
     }
 
@@ -784,7 +1213,58 @@ fn selection_raster(s: &craftstudiopaint_engine::selection::Selection) -> Raster
     r
 }
 
-/// The angle (degrees) of canvas point `p` round the box's middle as placed.
+/// An angle (degrees) taken round to 0..360 and then to the nearest multiple of 45 (Shift while
+/// turning).
+fn snap_45(a: f32) -> f32 {
+    ((a.rem_euclid(360.0) / 45.0 + 0.5).floor() * 45.0).rem_euclid(360.0)
+}
+
+/// A drag `d` (screen pixels) kept to the nearest of eight ways (Shift while moving): within 22.5
+/// degrees of across or down it keeps that part alone, between them both parts are the mean of
+/// their sizes, each keeping its sign.
+fn eight_ways(d: Vec2) -> Vec2 {
+    let (ax, ay) = (d.x.abs(), d.y.abs());
+    let t = 22.5f32.to_radians().tan();
+    if ay < ax * t {
+        Vec2::new(d.x, 0.0)
+    } else if ax <= ay * t {
+        Vec2::new(0.0, d.y)
+    } else {
+        let m = (ax + ay) / 2.0;
+        Vec2::new(m.copysign(d.x), m.copysign(d.y))
+    }
+}
+
+/// Grid points `hit` chosen in `sel` by selection mode `mode` (0 a new choice, 1 added, 2 taken
+/// away, 3 turned over).
+fn pick_points(sel: &mut [bool], hit: &[usize], mode: u8) {
+    if mode == 0 {
+        sel.iter_mut().for_each(|s| *s = false);
+    }
+    for &i in hit {
+        if let Some(s) = sel.get_mut(i) {
+            *s = match mode {
+                2 => false,
+                3 => !*s,
+                _ => true,
+            };
+        }
+    }
+}
+
+/// The cell (its top left point's column and row) of a mesh `cols` points across, its points on
+/// the screen `pts` (with their canvas places), that screen point `at` lies in.
+fn mesh_cell(pts: &[(Vec2, Vec2)], cols: usize, at: Vec2) -> Option<(usize, usize)> {
+    let rows = pts.len().checked_div(cols)?;
+    let pt = |c: usize, r: usize| pts.get(r * cols + c).map(|(s, _)| *s);
+    (0..rows.saturating_sub(1)).flat_map(|r| (0..cols.saturating_sub(1)).map(move |c| (c, r))).find(|&(c, r)| {
+        match (pt(c, r), pt(c + 1, r), pt(c + 1, r + 1), pt(c, r + 1)) {
+            (Some(a), Some(b), Some(d), Some(e)) => inside(&[a, b, d, e], at),
+            _ => false,
+        }
+    })
+}
+
 /// The angle (degrees) of `p` round `c`.
 fn angle_round(c: Vec2, p: Vec2) -> f32 {
     (p.y - c.y).atan2(p.x - c.x).to_degrees()
@@ -935,6 +1415,40 @@ fn scaled_in_frame(
         mid + u * (ax + (x - ax) * rx) + v * (ay + (y - ay) * ry)
     };
     Some((f.map(apply), q.map(apply)))
+}
+
+/// `was` with its scale set to `scale` about canvas point `about`, along the picture's own turned
+/// sides: the point stays where it is.
+fn rescaled_about(was: Placement, scale: (f32, f32), about: Vec2) -> Placement {
+    let (sin, cos) = was.angle.to_radians().sin_cos();
+    let d = about - (was.centre() + was.offset);
+    // the point in the box's own frame (turned back), from its middle
+    let q = Vec2::new(d.x * cos + d.y * sin, -d.x * sin + d.y * cos);
+    let ratio = |to: f32, from: f32| if from.abs() > 1e-6 { to / from } else { 1.0 };
+    let (rx, ry) = (ratio(scale.0, was.scale.0), ratio(scale.1, was.scale.1));
+    let mid = Vec2::new(q.x * (1.0 - rx), q.y * (1.0 - ry));
+    let moved = Vec2::new(mid.x * cos - mid.y * sin, mid.x * sin + mid.y * cos);
+    Placement { scale, offset: was.offset + moved, ..was }
+}
+
+/// `was` turned to `angle` degrees about canvas point `about` (the point stays where it is).
+fn turned_about(was: Placement, angle: f32, about: Vec2) -> Placement {
+    let (sin, cos) = (angle - was.angle).to_radians().sin_cos();
+    let c = was.centre();
+    let d = c + was.offset - about;
+    let at = about + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
+    Placement { angle, offset: at - c, ..was }
+}
+
+/// A turned box's corners `f` carried along as the picture goes from `before` to `after` (a
+/// mirrored box keeps its corners' order round); none when either folds flat.
+fn followed(f: [Vec2; 4], before: &Placement, after: &Placement) -> Option<[Vec2; 4]> {
+    let back = before.projective()?.inverse()?;
+    let on = after.projective()?;
+    let g = f.map(|c| back.apply(c).and_then(|q| on.apply(q)));
+    let [Some(a), Some(b), Some(c), Some(d)] = g else { return None };
+    let cross = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
+    Some(if cross < 0.0 { [b, a, d, c] } else { [a, b, c, d] })
 }
 
 /// The box scaled by handle `i` dragged to `p` with Alt held: about the reference point `about`
@@ -1232,6 +1746,251 @@ mod tests {
         assert!(e.transform_ring().is_none());
         let (_, _, c) = sides(&e);
         assert!(c.iter().zip(q).all(|(p, q)| p.distance(q) < 0.05));
+    }
+
+    #[test]
+    fn typed_angles_scales_and_flips_go_about_the_reference_point() {
+        use crate::panels::{press_button, set_property, transform_item::*};
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        let id = e.layer();
+        let bounds = |e: &Editor| {
+            let b = e.document().layer(id).unwrap().pixels.painted_bounds();
+            [b.x0, b.y0, b.x1, b.y1].map(|v| v as i64)
+        };
+        let near = |a: [i64; 4], b: [i64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 2);
+        let pivot = |e: &Editor| e.screen_to_canvas(e.transform_pivot().unwrap()).unwrap();
+        assert!(e.transform_begin((false, false)));
+        // the box 100..300 x 100..200, the point on its top left: a typed quarter turn goes about it
+        assert!(set_property(&mut e, REFERENCE, 1.0));
+        assert!(set_property(&mut e, ANGLE, 90.0));
+        assert!(near(bounds(&e), [0, 100, 100, 300]), "{:?}", bounds(&e));
+        assert!(pivot(&e).distance(Vec2::new(100.0, 100.0)) < 0.01);
+        // a change Ctrl+Z inside the transform takes back
+        assert!(e.undo() && near(bounds(&e), [100, 100, 300, 200]));
+        // typed 150 % across (the aspect kept): the top left stays
+        assert!(set_property(&mut e, SCALE_W, 150.0));
+        assert!(near(bounds(&e), [100, 100, 400, 250]), "{:?}", bounds(&e));
+        assert!(e.undo());
+        // the point on the bottom's middle: 50 % down only grows up to it
+        e.set_transform_reference(8);
+        e.transform_set(|_, _, keep| *keep = false);
+        assert!(set_property(&mut e, SCALE_H, 50.0));
+        assert!(near(bounds(&e), [100, 150, 300, 200]), "{:?}", bounds(&e));
+        assert!(e.undo());
+        // flipped at the centre of rotation: down about the top's middle, across about the left
+        e.set_transform_reference(5);
+        assert!(press_button(&mut e, BUTTONS, 2));
+        assert!(near(bounds(&e), [100, 0, 300, 100]), "{:?}", bounds(&e));
+        assert!(e.undo());
+        e.set_transform_reference(7);
+        e.transform_flip(false);
+        assert!(near(bounds(&e), [300, 100, 400, 200]), "{:?}", bounds(&e));
+        // the middle (as before): a flip stays where it was
+        assert!(e.undo());
+        e.set_transform_reference(0);
+        e.transform_flip(false);
+        assert!(near(bounds(&e), [100, 100, 300, 200]) && e.transform_state().unwrap().0.scale.0 < 0.0);
+        // corners placed one by one flip about the point too
+        assert!(e.undo());
+        e.set_transform_mode(TransformMode::Free);
+        e.set_transform_reference(1);
+        e.transform_flip(true);
+        assert!(near(bounds(&e), [100, 0, 300, 100]), "{:?}", bounds(&e));
+    }
+
+    #[test]
+    fn with_shift_turning_snaps_the_angle_to_45_degrees_and_moving_keeps_to_eight_ways() {
+        use crate::editor::PenState;
+        let drag = |e: &mut Editor, from: Vec2, to: Vec2, time: f64| {
+            let s = e.to_screen();
+            assert!(e.stroke_begin(s.apply(from), PenState::new(1.0, time)));
+            e.stroke_to(s.apply(to), PenState::new(1.0, time + 0.1));
+            e.stroke_end();
+        };
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        let id = e.layer();
+        let bounds = |e: &Editor| {
+            let b = e.document().layer(id).unwrap().pixels.painted_bounds();
+            [b.x0, b.y0, b.x1, b.y1].map(|v| v as i64)
+        };
+        let angle = |e: &Editor| e.transform_state().unwrap().0.angle;
+        let mid = Vec2::new(200.0, 150.0);
+        let round = |deg: f32| {
+            let (s, c) = deg.to_radians().sin_cos();
+            mid + Vec2::new(c, s) * 140.0
+        };
+        assert!(e.transform_begin((false, false)));
+        // outside the box, turned 50 degrees round the middle: plain 50, with Shift 45
+        drag(&mut e, round(0.0), round(50.0), 1.0);
+        assert!((angle(&e) - 50.0).abs() < 0.05, "{}", angle(&e));
+        assert!(e.undo());
+        e.set_held(true, false);
+        drag(&mut e, round(0.0), round(50.0), 2.0);
+        assert!((angle(&e) - 45.0).abs() < 0.05, "{}", angle(&e));
+        assert!(e.undo());
+        // the box's whole angle snaps, not the turn: 10 typed, then 30 more is 45 (not 55)
+        crate::panels::set_property(&mut e, crate::panels::transform_item::ANGLE, 10.0);
+        drag(&mut e, round(0.0), round(30.0), 3.0);
+        assert!((angle(&e) - 45.0).abs() < 0.05, "{}", angle(&e));
+        // 66 more from there: 111, the nearest step 90
+        drag(&mut e, round(0.0), round(66.0), 4.0);
+        assert!((angle(&e) - 90.0).abs() < 0.05, "{}", angle(&e));
+        assert!(e.undo() && e.undo() && e.undo());
+        assert!(angle(&e).abs() < 0.05);
+        // moving inside the box with Shift: (50, 10) keeps across, (40, 30) a diagonal of 35
+        let was = bounds(&e);
+        drag(&mut e, Vec2::new(230.0, 160.0), Vec2::new(280.0, 170.0), 5.0);
+        assert_eq!(bounds(&e), [was[0] + 50, was[1], was[2] + 50, was[3]]);
+        assert!(e.undo());
+        drag(&mut e, Vec2::new(230.0, 160.0), Vec2::new(270.0, 190.0), 6.0);
+        assert_eq!(bounds(&e), [was[0] + 35, was[1] + 35, was[2] + 35, was[3] + 35]);
+        assert!(e.undo());
+        // (10, 50) keeps down
+        drag(&mut e, Vec2::new(230.0, 160.0), Vec2::new(240.0, 210.0), 7.0);
+        assert_eq!(bounds(&e), [was[0], was[1] + 50, was[2], was[3] + 50]);
+        // the ring's box alike (ours): turned 50 degrees, it stands at 45
+        assert!(e.undo());
+        let ring = e.screen_to_canvas(e.transform_ring().unwrap()).unwrap();
+        let r = ring - mid;
+        let (sn, cs) = 50f32.to_radians().sin_cos();
+        drag(&mut e, ring, mid + Vec2::new(r.x * cs - r.y * sn, r.x * sn + r.y * cs), 8.0);
+        let c = e.transform_frame().unwrap().0;
+        let side = c[1] - c[0];
+        assert!((side.y.atan2(side.x).to_degrees() - 45.0).abs() < 0.05, "{side:?}");
+        e.set_held(false, false);
+        assert_eq!(eight_ways(Vec2::new(-40.0, 30.0)), Vec2::new(-35.0, 35.0));
+        assert_eq!(snap_45(-30.0), 315.0);
+        assert_eq!(snap_45(22.4), 0.0);
+    }
+
+    #[test]
+    fn a_meshs_grid_points_are_chosen_by_tap_and_drag_and_move_together() {
+        use crate::editor::PenState;
+        use crate::panels::{set_property, transform_item::*};
+        let drag = |e: &mut Editor, from: Vec2, to: Vec2, time: f64| {
+            let s = e.to_screen();
+            assert!(e.stroke_begin(s.apply(from), PenState::new(1.0, time)));
+            e.stroke_to(s.apply(to), PenState::new(1.0, time + 0.1));
+            e.stroke_end();
+        };
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        assert!(e.transform_begin_mesh());
+        let pt = |e: &Editor, i: usize| e.transform_mesh().unwrap().points[i];
+        let chosen = |e: &Editor| {
+            e.transform_mesh_chosen()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        let (p0, p1) = (pt(&e, 0), pt(&e, 1));
+        // New selection (as at first): a press takes that point alone and drags it
+        drag(&mut e, p0, p0 + Vec2::new(5.0, 0.0), 1.0);
+        assert_eq!(chosen(&e), vec![0]);
+        assert!(pt(&e, 0).distance(p0 + Vec2::new(5.0, 0.0)) < 0.01 && pt(&e, 1) == p1);
+        // Add to selection: the next press adds its point, and both move together
+        assert!(set_property(&mut e, MESH_TAP, 1.0));
+        drag(&mut e, p1, p1 + Vec2::new(0.0, 10.0), 2.0);
+        assert_eq!(chosen(&e), vec![0, 1]);
+        assert!(pt(&e, 0).distance(p0 + Vec2::new(5.0, 10.0)) < 0.01);
+        assert!(pt(&e, 1).distance(p1 + Vec2::new(0.0, 10.0)) < 0.01);
+        // Ctrl+Z takes the drag back with its choice
+        assert!(e.undo() && chosen(&e) == vec![0]);
+        // Toggle selection: a press on a chosen point lets it go and moves nothing
+        assert!(set_property(&mut e, MESH_TAP, 3.0));
+        let q0 = pt(&e, 0);
+        drag(&mut e, q0, q0 + Vec2::new(20.0, 0.0), 3.0);
+        assert!(chosen(&e).is_empty() && pt(&e, 0) == q0);
+        // Drag mode Select grid points: a rectangle round the top row's middle two points chooses
+        // them as the drag's mode says (New selection)
+        assert!(set_property(&mut e, DRAG_MODE, 2.0));
+        drag(&mut e, Vec2::new(150.0, 90.0), Vec2::new(250.0, 120.0), 4.0);
+        assert_eq!(chosen(&e), vec![1, 2]);
+        assert!(e.transform_mesh_rect().is_none());
+        // Drag segment: the cell pressed moves its four points
+        assert!(set_property(&mut e, DRAG_MODE, 1.0));
+        let before = e.transform_mesh().unwrap().points.clone();
+        drag(&mut e, Vec2::new(200.0, 150.0), Vec2::new(210.0, 150.0), 5.0);
+        let after = &e.transform_mesh().unwrap().points;
+        let moved: Vec<usize> = (0..16).filter(|i| after[*i] != before[*i]).collect();
+        assert_eq!(moved, vec![5, 6, 9, 10]);
+        // the modes stay as chosen
+        assert_eq!(e.mesh_modes(), [3, 0, 1]);
+    }
+
+    #[test]
+    fn puppet_warps_pins_bend_the_drawing_round_the_held_ones() {
+        use crate::editor::PenState;
+        use crate::panels::{set_property, transform_item::*};
+        let drag = |e: &mut Editor, from: (f32, f32), to: (f32, f32), time: f64| {
+            let s = e.to_screen();
+            assert!(e.stroke_begin(s.apply(Vec2::new(from.0, from.1)), PenState::new(1.0, time)));
+            e.stroke_to(s.apply(Vec2::new(to.0, to.1)), PenState::new(1.0, time + 0.1));
+            e.stroke_end();
+        };
+        let mut e = boxed();
+        e.set_viewport(crate::editor::Viewport { width: 400.0, height: 300.0, density: 1.0, insets: [0.0; 4] });
+        let id = e.layer();
+        let ink = |e: &Editor, x: u32, y: u32| e.document().layer(id).unwrap().pixels.pixel(x, y)[3];
+        let pins = |e: &Editor| e.transform_puppet_screen().unwrap().1;
+        let steps = e.history_done();
+        assert!(e.transform_begin_puppet());
+        assert_eq!(e.transform_puppet(), Some((1, super::PUPPET_EXPAND, true, false)));
+        // a tap on the drawing puts a pin there; one at the right dragged 50 down: the drawing
+        // turns down round the first, which holds
+        drag(&mut e, (110.0, 150.0), (110.0, 150.0), 1.0);
+        assert_eq!(pins(&e).len(), 1);
+        drag(&mut e, (290.0, 150.0), (290.0, 200.0), 2.0);
+        assert_eq!(pins(&e).len(), 2);
+        assert!(ink(&e, 110, 150) > 128 && ink(&e, 270, 230) > 128 && ink(&e, 290, 110) < 128);
+        // Ctrl+Z inside takes the drag back
+        assert!(e.undo() && ink(&e, 290, 110) > 128 && ink(&e, 270, 230) == 0);
+        assert!(e.redo());
+        // no second pin where one is: a press there drags that pin
+        drag(&mut e, (110.0, 150.0), (110.0, 150.0), 3.0);
+        assert_eq!(pins(&e).len(), 2);
+        // Click pin: Delete pin; a tap on a pin takes it away
+        assert!(set_property(&mut e, PUPPET_CLICK, 1.0));
+        drag(&mut e, (110.0, 150.0), (110.0, 150.0), 4.0);
+        assert_eq!(pins(&e).len(), 1);
+        assert!(e.undo() && pins(&e).len() == 2);
+        // a drag begun off the mesh chooses the pins inside its rectangle
+        assert!(set_property(&mut e, PUPPET_CLICK, 0.0));
+        drag(&mut e, (5.0, 5.0), (395.0, 295.0), 5.0);
+        assert!(pins(&e).iter().all(|(_, on)| *on));
+        // a higher density: more triangles, the pins kept
+        let sides = e.transform_puppet_screen().unwrap().0.len();
+        assert!(set_property(&mut e, PUPPET_DENSITY, 2.0));
+        assert!(e.transform_puppet_screen().unwrap().0.len() > sides && pins(&e).len() == 2);
+        // kept as one step
+        assert!(e.transform_commit());
+        assert_eq!(e.history_done(), steps + 1);
+        assert_eq!(e.history_names().0.last().map(String::as_str), Some(PUPPET_STEP));
+        assert!(e.undo() && ink(&e, 290, 110) > 128);
+    }
+
+    #[test]
+    fn a_meshs_flips_mirror_its_points_about_its_middle() {
+        let mut e = boxed();
+        assert!(e.transform_begin_mesh());
+        let first = |e: &Editor| e.transform_mesh().unwrap().points[0];
+        if let Some(m) = e.transform.as_mut().and_then(|t| t.mesh.as_mut()) {
+            m.points[0] = Vec2::new(120.0, 110.0);
+        }
+        e.transform_flip(false);
+        // the mesh 100..300 x 100..200: about x = 200
+        assert!(first(&e).distance(Vec2::new(280.0, 110.0)) < 0.01, "{:?}", first(&e));
+        e.transform_flip(true);
+        assert!(first(&e).distance(Vec2::new(280.0, 190.0)) < 0.01, "{:?}", first(&e));
+        assert!(e.undo() && first(&e).distance(Vec2::new(280.0, 110.0)) < 0.01);
+        let px = |e: &Editor| e.document().layer(e.layer()).unwrap().pixels.pixel(110, 150)[3];
+        assert!(e.transform_commit());
+        assert_eq!(px(&e), 255);
     }
 
     #[test]

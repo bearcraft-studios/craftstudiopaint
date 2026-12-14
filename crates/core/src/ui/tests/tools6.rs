@@ -119,7 +119,8 @@ fn tools6_the_canvas_menu_while_transforming_changes_the_mode_and_flips() {
     assert_eq!(r.e.transform_mode(), Some(TransformMode::ScaleRotate));
     right_click(&mut r, m);
     choose(&mut r, "Flip Horizontal...");
-    assert!(r.e.transform_state().is_some_and(|(p, _, _)| p.scale.0 < 0.0));
+    // mirrored: the picture's top left corner now right of its top right
+    assert!(r.e.transform_state().is_some_and(|(p, _, _)| p.corners()[0].x > p.corners()[1].x));
     right_click(&mut r, m);
     choose(&mut r, "OK(F)");
     assert!(!r.e.transforming());

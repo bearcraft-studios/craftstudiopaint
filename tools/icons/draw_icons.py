@@ -1974,6 +1974,15 @@ def mesh():
     return frame(3.5, 3.5, 20.5, 20.5) + rows + cols
 
 
+def puppet_warp():
+    # a bent strip cut in triangles, a pin (a ring) at each end holding it
+    top = [(4.0, 12.5), (9.5, 7.5), (15.0, 6.0), (20.0, 3.5)]
+    bottom = [(4.0, 18.5), (10.5, 13.5), (16.0, 12.0), (20.0, 9.5)]
+    out = [line(top), line(bottom), cap(top[0], bottom[0]), cap(top[3], bottom[3])]
+    out += [cap(bottom[i], top[i + 1]) for i in range(3)] + [cap(top[i], bottom[i]) for i in (1, 2)]
+    return out + [cut([dot((5.0, 19.0), 3.4)]), ring((5.0, 19.0), 2.2), cut([dot((19.0, 9.0), 3.4)]), ring((19.0, 9.0), 2.2)]
+
+
 def new_correction(fn):
     """A New Correction Layer line: its correction's picture smaller at the upper left, a new layer
     (a flat sheet with a plus) at the lower right."""
@@ -2648,6 +2657,8 @@ ICONS = [
     ('MergeSelected', thin(merge_selected)),
     # File > Modifier Key Settings
     ('ModifierKeys', thin(modifier_keys)),
+    # Edit > Transform > Puppet warp
+    ('PuppetWarp', thin(puppet_warp)),
 ]
 
 

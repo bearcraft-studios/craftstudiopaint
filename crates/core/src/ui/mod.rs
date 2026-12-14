@@ -3504,6 +3504,11 @@ impl Ui {
                     self.tell("There is nothing to transform on this layer.".to_owned());
                 }
             }
+            Action::Transform(10) => {
+                if !e.transform_begin_puppet() {
+                    self.tell("There is nothing to transform on this layer.".to_owned());
+                }
+            }
             // the canvas's menu while a transform is under way: its mode lines change the mode
             Action::Transform(k @ (0 | 3..=6 | 8 | 9)) if e.transforming() => {
                 e.set_transform_mode(crate::editor::transforming::TransformMode::of_menu(k).unwrap_or_default());
@@ -3523,13 +3528,7 @@ impl Ui {
                 e.transform_cancel();
             }
             Action::TransformReset => e.transform_set(|p, _, _| *p = Placement::new(p.from)),
-            Action::TransformFlip(down) => e.transform_set(|p, _, _| {
-                if down {
-                    p.scale.1 = -p.scale.1;
-                } else {
-                    p.scale.0 = -p.scale.0;
-                }
-            }),
+            Action::TransformFlip(down) => e.transform_flip(down),
             Action::DialogDiscard => {
                 if let Some(Dialog::SavePrompt { then, .. }) = self.dialog.take() {
                     self.proceed(e, then);

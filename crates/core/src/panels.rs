@@ -19,7 +19,7 @@ use craftstudiopaint_engine::text::TextAlign;
 use craftstudiopaint_engine::transform::{Interp, Placement};
 
 use crate::editor::Editor;
-use crate::editor::transforming::{REFERENCE_NAMES, TransformMode};
+use crate::editor::transforming::{MESH_DRAGS, MESH_PICKS, REFERENCE_NAMES, TransformMode};
 use crate::ui::icons::Icon;
 
 /// The panel's width, interface units (on the screen's right).
@@ -956,13 +956,22 @@ pub fn press_button(e: &mut Editor, id: u32, i: u8) -> bool {
         // the transform's buttons: set back, mirror across or down, keep, call off
         Control::Buttons { .. } if id == transform_item::BUTTONS => {
             match i {
+                // Puppet warp's three: set back, keep, call off
+                0 if e.transform_puppet().is_some() => e.transform_puppet_reset(),
+                1 if e.transform_puppet().is_some() => {
+                    e.transform_commit();
+                }
+                2 if e.transform_puppet().is_some() => {
+                    e.transform_cancel();
+                }
                 0 if e.transform_mesh().is_some() => {
                     let (cols, rows) = e.transform_mesh().map_or((4, 4), |m| (m.cols, m.rows));
                     e.set_mesh_points(cols, rows);
                 }
                 0 => e.transform_set(|p, _, _| *p = Placement::new(p.from)),
-                1 => e.transform_set(|p, _, _| p.scale.0 = -p.scale.0),
-                2 => e.transform_set(|p, _, _| p.scale.1 = -p.scale.1),
+                // at the centre of rotation
+                1 => e.transform_flip(false),
+                2 => e.transform_flip(true),
                 3 => {
                     e.transform_commit();
                 }
@@ -2871,6 +2880,10 @@ pub mod transform_item {
     pub const MESH_TAP: u32 = 9113;
     pub const MESH_DRAG: u32 = 9114;
     pub const DRAG_MODE: u32 = 9115;
+    pub const PUPPET_DENSITY: u32 = 9116;
+    pub const PUPPET_EXPAND: u32 = 9117;
+    pub const PUPPET_SHOW: u32 = 9118;
+    pub const PUPPET_CLICK: u32 = 9119;
 }
 
 /// The transform's rows: its buttons, mode, reference point, the vector and original image
@@ -2880,7 +2893,35 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
     use transform_item::*;
     let Some((p, interp, keep)) = e.transform_state() else { return Vec::new() };
     let names = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    if let Some((density, expand, show, delete)) = e.transform_puppet() {
+        // Puppet warp's rows, in the names' order (their places not measured: ours)
+        use crate::editor::transforming::{PUPPET_CLICKS, PUPPET_EXPAND_MOST};
+        return vec![
+            PropertyRow::new(
+                BUTTONS,
+                "",
+                Control::Buttons { icons: vec![Icon::ResetRotation, Icon::Check, Icon::Close], selected: u32::MAX },
+            ),
+            PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
+            PropertyRow::new(
+                PUPPET_DENSITY,
+                "Mesh density",
+                Control::Choice {
+                    options: names(&craftstudiopaint_engine::puppet::DENSITY_NAMES),
+                    selected: density as u32,
+                },
+            ),
+            PropertyRow::new(PUPPET_EXPAND, "Expansion", slider(0.0, PUPPET_EXPAND_MOST, 1.0, expand, "px")),
+            PropertyRow::new(PUPPET_SHOW, "Show mesh", Control::Toggle { on: show }),
+            PropertyRow::new(
+                PUPPET_CLICK,
+                "Click pin",
+                Control::Choice { options: names(&PUPPET_CLICKS), selected: u32::from(delete) },
+            ),
+        ];
+    }
     if let Some(m) = e.transform_mesh() {
+        let [tap, drag, drag_mode] = e.mesh_modes();
         // Mesh Transformation's rows (measured)
         let smooth = interp != Interp::Nearest;
         return vec![
@@ -2908,27 +2949,23 @@ fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
             PropertyRow::new(KEEP_ORIGINAL, "Keep original image", Control::Toggle { on: false }).greyed(),
             PropertyRow::new(MESH_COLS, "Horizontal grid points", slider(2.0, 30.0, 1.0, m.cols as f32, "")),
             PropertyRow::new(MESH_ROWS, "Vertical grid points", slider(2.0, 30.0, 1.0, m.rows as f32, "")),
+            // the tap's and the drag's selection modes, the drag mode (four buttons each measured:
+            // ours a list)
             PropertyRow::new(
                 MESH_TAP,
                 "Select grid points (tap)",
-                Control::Choice { options: names(&["New"]), selected: 0 },
-            )
-            .greyed(),
+                Control::Choice { options: names(&MESH_PICKS), selected: u32::from(tap) },
+            ),
             PropertyRow::new(
                 MESH_DRAG,
                 "Select grid points (drag)",
-                Control::Choice { options: names(&["New"]), selected: 0 },
-            )
-            .greyed(),
+                Control::Choice { options: names(&MESH_PICKS), selected: u32::from(drag) },
+            ),
             PropertyRow::new(
                 DRAG_MODE,
                 "Drag mode",
-                Control::Choice {
-                    options: names(&["Drag entire area", "Drag segment", "Select grid points"]),
-                    selected: 0,
-                },
-            )
-            .greyed(),
+                Control::Choice { options: names(&MESH_DRAGS), selected: u32::from(drag_mode) },
+            ),
             PropertyRow::new(
                 INTERP,
                 "Interpolation method",
@@ -3007,13 +3044,15 @@ fn grey_if(r: PropertyRow, off: bool) -> PropertyRow {
 fn set_transform(e: &mut Editor, id: u32, value: f32) -> bool {
     use transform_item::*;
     match id {
-        SCALE_W | SCALE_H => e.transform_set(|p, _, keep| {
+        // typed: about the reference point (the centre for rotating and resizing)
+        SCALE_W | SCALE_H => {
+            let Some((p, _, keep)) = e.transform_state() else { return false };
             let v = (value / 100.0).clamp(-10.0, 10.0);
             let (now, other) = if id == SCALE_W { (p.scale.0, p.scale.1) } else { (p.scale.1, p.scale.0) };
-            let follow = if *keep && now.abs() > 1e-6 { other * v / now } else { other };
-            p.scale = if id == SCALE_W { (v, follow) } else { (follow, v) };
-        }),
-        ANGLE => e.transform_set(|p, _, _| p.angle = value.clamp(-360.0, 360.0)),
+            let follow = if keep && now.abs() > 1e-6 { other * v / now } else { other };
+            e.transform_scale_to(if id == SCALE_W { (v, follow) } else { (follow, v) });
+        }
+        ANGLE => e.transform_angle_to(value.clamp(-360.0, 360.0)),
         MODE => {
             let m = TransformMode::ALL.get(value.round().max(0.0) as usize).copied().unwrap_or_default();
             e.set_transform_mode(m);
@@ -3022,6 +3061,18 @@ fn set_transform(e: &mut Editor, id: u32, value: f32) -> bool {
         REFERENCE => e.set_transform_reference(value.round().max(0.0) as usize),
         INTERP if e.transform_mesh().is_some() => {
             e.transform_set(|_, i, _| *i = if value >= 0.5 { Interp::Nearest } else { Interp::Bilinear })
+        }
+        PUPPET_DENSITY => e.set_transform_puppet(Some(value.round().max(0.0) as usize), None, None, None),
+        PUPPET_EXPAND => e.set_transform_puppet(None, Some(value), None, None),
+        PUPPET_SHOW => e.set_transform_puppet(None, None, Some(value >= 0.5), None),
+        PUPPET_CLICK => e.set_transform_puppet(None, None, None, Some(value >= 0.5)),
+        MESH_TAP | MESH_DRAG | DRAG_MODE => {
+            let k = match id {
+                MESH_TAP => 0,
+                MESH_DRAG => 1,
+                _ => 2,
+            };
+            e.set_mesh_mode(k, value.round().clamp(0.0, 3.0) as u8);
         }
         MESH_COLS | MESH_ROWS => {
             let (cols, rows) = e.transform_mesh().map_or((4, 4), |m| (m.cols, m.rows));

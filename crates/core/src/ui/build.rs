@@ -2321,6 +2321,7 @@ const ADDABLE: &[CommandButton] = &[
     button("skew", Icon::Skew, Action::Transform(5)),
     button("perspective", Icon::Perspective, Action::Transform(6)),
     button("meshTransformation", Icon::Mesh, Action::Transform(7)),
+    button("puppetWarp", Icon::PuppetWarp, Action::Transform(10)),
     button("newBrightnessContrast", Icon::NewBrightnessContrast, Action::NewCorrection(AdjustKind::BrightnessContrast)),
     button("newHueSaturation", Icon::NewHueSaturation, Action::NewCorrection(AdjustKind::HueSaturation)),
     button("newPosterize", Icon::NewPosterize, Action::NewCorrection(AdjustKind::Posterize)),
@@ -3269,6 +3270,36 @@ fn mesh_grid(out: &mut Out, d: f32, cols: usize, rows: usize, pts: &[Vec2], canv
     out.unclip();
 }
 
+/// Puppet warp's mesh (thin blue sides) and pins (rings, a chosen one filled; ours: not
+/// measured).
+fn puppet_marks(out: &mut Out, d: f32, sides: &[(Vec2, Vec2)], pins: &[(Vec2, bool)], canvas: R) {
+    out.clip(canvas);
+    for (a, b) in sides {
+        out.line(a.x / d, a.y / d, b.x / d, b.y / d, 0x0097FF, 0.6);
+    }
+    for (p, on) in pins {
+        let r = R::new(p.x / d - 5.0, p.y / d - 5.0, 10.0, 10.0);
+        out.rect(r, if *on { 0x0097FF } else { 0xFFFFFF });
+        out.outline(r, 0x0097FF, 1.5, 5.0);
+    }
+    out.unclip();
+}
+
+/// The mesh's chosen grid points filled with the grid's blue, and Select grid points' rectangle
+/// as it is dragged (ours: not measured).
+fn mesh_chosen(out: &mut Out, d: f32, pts: &[Vec2], chosen: &[bool], rect: Option<(Vec2, Vec2)>, canvas: R) {
+    out.clip(canvas);
+    for (p, _) in pts.iter().zip(chosen).filter(|(_, on)| **on) {
+        out.rect(R::new(p.x / d - 3.0, p.y / d - 3.0, 6.0, 6.0), 0x0097FF);
+    }
+    if let Some((a, b)) = rect {
+        let (x0, y0) = (a.x.min(b.x) / d, a.y.min(b.y) / d);
+        let r = R::new(x0, y0, (a.x - b.x).abs() / d, (a.y - b.y).abs() / d);
+        out.outline(r, 0x0097FF, 1.0, 0.0);
+    }
+    out.unclip();
+}
+
 /// A ruler's colour (measured), and a perspective ruler's eye level's.
 const RULER: u32 = 0xCD9AFF;
 const EYE_LEVEL: u32 = 0x9ACDFF;
@@ -3756,9 +3787,13 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
     if let Some((corners, turn)) = e.transform_frame() {
         let turn = e.transform_mode().is_none_or(|m| m.turns()).then_some(turn);
         let marks = BoxMarks { turn, ring: e.transform_ring(), pivot: e.transform_pivot() };
-        transform_box(out, d, &corners, marks, canvas, th);
+        match e.transform_puppet_screen() {
+            Some((sides, pins)) => puppet_marks(out, d, &sides, &pins, canvas),
+            None => transform_box(out, d, &corners, marks, canvas, th),
+        }
         if let Some((cols, rows, pts)) = e.transform_mesh_screen() {
             mesh_grid(out, d, cols, rows, &pts, canvas);
+            mesh_chosen(out, d, &pts, e.transform_mesh_chosen().unwrap_or(&[]), e.transform_mesh_rect(), canvas);
         }
         return;
     }

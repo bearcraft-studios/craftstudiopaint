@@ -308,6 +308,8 @@ pub struct Editor {
     line_tone_before: Option<Snapshot>,
     /// A transform under way.
     transform: Option<transforming::Transforming>,
+    /// Mesh Transformation's selection modes for a tap and a drag, and its drag mode.
+    mesh_modes: [u8; 3],
     /// A ruler being dragged out; strokes snap to rulers; the symmetry ruler's lines and line
     /// symmetry.
     ruler_drag: Option<rulers::RulerDrag>,
@@ -418,6 +420,7 @@ impl Editor {
             preview: None,
             line_tone_before: None,
             transform: None,
+            mesh_modes: [0; 3],
             ruler_drag: None,
             ruler_making: None,
             ruler_shapes: rulers::RulerShapes::default(),
@@ -498,6 +501,7 @@ impl Editor {
         std::mem::swap(&mut self.viewport, &mut other.viewport);
         std::mem::swap(&mut self.fit_margin, &mut other.fit_margin);
         std::mem::swap(&mut self.held, &mut other.held);
+        std::mem::swap(&mut self.mesh_modes, &mut other.mesh_modes);
         self.strokes = self.strokes.max(other.strokes);
         self.setting_changes = self.setting_changes.wrapping_add(other.setting_changes).wrapping_add(1);
         // shown afresh: past every revision either showed

@@ -30,6 +30,7 @@ pub mod optools;
 pub mod paint;
 pub mod par;
 pub mod pixel_width;
+pub mod puppet;
 pub mod random;
 pub mod raster;
 pub mod rulers;
