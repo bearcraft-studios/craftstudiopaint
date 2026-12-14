@@ -593,7 +593,7 @@ impl Touches {
                 }
                 (1, Phase::Down) => {
                     if let Some(p) = e.screen_to_canvas(at) {
-                        e.pick_layer_at(p);
+                        e.pick_layer_with(p, modkeys::extra(held));
                     }
                 }
                 (_, Phase::Move) if self.operating == Some(ev.id) => e.object_to(at),

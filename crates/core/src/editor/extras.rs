@@ -1,6 +1,7 @@
 //! What the modifier keys' settings make of a press beyond the selections' and the object tool's
 //! Shift and Alt: a drawing sub tool's straight line, the control point tool's processes, a fill's
-//! "refer multiple" switched, the eraser taken for the moment.
+//! "refer multiple" switched, the layer picker's layers added or taken out, the eraser taken for
+//! the moment.
 
 use craftstudiopaint_engine::geom::Vec2;
 
@@ -44,6 +45,26 @@ impl Editor {
     /// Whether a fill looks at the other layers: its setting, switched while the keys say so.
     pub(super) fn refers_multiple(&self, setting: bool) -> bool {
         setting != self.refer_switch
+    }
+
+    /// The layer picker pressed at canvas point `at` with extra `extra` (Modifier Key Settings; as
+    /// shipped Shift is "Toggle selection (add to selection by dragging)", Alt "Deselect"): the
+    /// layer drawn there added to the layers selected (318, Add to selection), added or taken out
+    /// (319, 320) or taken out (321); with no extra, chosen alone. False when nothing changed.
+    /// GUESS: a press works on the one layer under it (the reference's pickers by rectangle and
+    /// lasso, which drag, aren't built).
+    pub fn pick_layer_with(&mut self, at: Vec2, extra: Option<u16>) -> bool {
+        let Some(extra @ 318..=321) = extra else { return self.pick_layer_at(at) };
+        if !at.is_finite() {
+            return false;
+        }
+        let Some(id) = self.document.layer_at(at.x.floor() as i32, at.y.floor() as i32) else { return false };
+        let selected = self.is_selected(id);
+        match extra {
+            318 if selected => false,
+            321 if !selected => false,
+            _ => self.toggle_selected(id),
+        }
     }
 
     /// The eraser taken in hand for the moment (a pen's tail switch, as shipped): the tool in hand
@@ -278,5 +299,58 @@ mod tests {
         e.set_prefs(p);
         t.wheel(&mut e, at, 1.0, false);
         assert!(e.zoom() < z);
+    }
+
+    #[test]
+    fn the_layer_pickers_shift_and_alt_add_and_take_layers_out() {
+        let mut e = editor();
+        let mut t = Touches::default();
+        t.mode = ToolMode::Operation(1);
+        // three layers, a dot on the first two
+        let one = e.layer();
+        let two = e.add_layer();
+        let three = e.add_layer();
+        for (id, at) in [(one, 10), (two, 50)] {
+            if let Some(l) = e.document.layer_mut(id) {
+                l.pixels.set_pixel(at, at, [0, 0, 0, 255]);
+            }
+        }
+        let press = |e: &mut Editor, t: &mut Touches, keys: HeldKeys, at: u32| {
+            t.set_keys(e, keys);
+            let s = e.to_screen().apply(Vec2::new(at as f32 + 0.5, at as f32 + 0.5));
+            t.handle(e, PointerEvent::new(1, Phase::Down, PointerKind::Mouse, s.x, s.y, 1.0, 0.0, 0.0));
+            t.handle(e, PointerEvent::new(1, Phase::Up, PointerKind::Mouse, s.x, s.y, 1.0, 0.0, 0.01));
+        };
+        // a plain press: the layer drawn there alone
+        press(&mut e, &mut t, HeldKeys::default(), 10);
+        assert_eq!(e.selected_layers(), vec![one]);
+        // Shift (its extra "Toggle selection (add to selection by dragging)"): added, then out again
+        press(&mut e, &mut t, keys(true, false), 50);
+        assert_eq!(e.selected_layers(), vec![one, two]);
+        assert_eq!(e.layer(), one, "the chosen layer stays chosen");
+        press(&mut e, &mut t, keys(true, false), 50);
+        assert_eq!(e.selected_layers(), vec![one]);
+        // Alt ("Deselect"): taken out; one not selected stays out, the last one stays
+        press(&mut e, &mut t, keys(true, false), 50);
+        press(&mut e, &mut t, keys(false, true), 10);
+        assert_eq!(e.selected_layers(), vec![two]);
+        press(&mut e, &mut t, keys(false, true), 10);
+        press(&mut e, &mut t, keys(false, true), 50);
+        assert_eq!(e.selected_layers(), vec![two]);
+        assert!(!e.is_selected(three));
+        // Shift set to "Add to selection": a layer selected stays selected
+        let picker = modkeys::kind_in_hand(&e, ToolMode::Operation(1));
+        let mut p = e.prefs().clone();
+        p.modifier_keys.replace(picker, modkeys::SHIFT, &[Process::Aux(318)]);
+        e.set_prefs(p);
+        press(&mut e, &mut t, keys(true, false), 10);
+        press(&mut e, &mut t, keys(true, false), 10);
+        assert_eq!(e.selected_layers(), vec![one, two]);
+        // Shift set to nothing: a plain press
+        let mut p = e.prefs().clone();
+        p.modifier_keys.replace(picker, modkeys::SHIFT, &[Process::Off]);
+        e.set_prefs(p);
+        press(&mut e, &mut t, keys(true, false), 50);
+        assert_eq!(e.selected_layers(), vec![two]);
     }
 }
