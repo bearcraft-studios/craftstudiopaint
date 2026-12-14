@@ -532,7 +532,9 @@ impl Touches {
             return true;
         }
         if self.mode == ToolMode::Correct(crate::editor::correct::PINCH_SUB) {
-            // Pinch vector line: a press grabs a line, the drag pulls it
+            // Pinch vector line: a press grabs a line, the drag pulls it (Shift as the keys give it)
+            let (shift, alt) = modkeys::shift_alt(e, self.mode, self.keys);
+            e.set_held(shift, alt);
             match ev.phase {
                 Phase::Down if self.operating.is_none() => {
                     self.operating = e.pinch_press(at, ev.pressure).then_some(ev.id);

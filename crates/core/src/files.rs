@@ -29,7 +29,7 @@ use craftstudiopaint_engine::stroke::PathPoint;
 use craftstudiopaint_engine::subtool::{BlendMode, BrushSettings};
 use craftstudiopaint_engine::text::TextBox;
 use craftstudiopaint_engine::tools::ToolSet;
-use craftstudiopaint_engine::vector::VectorStroke;
+use craftstudiopaint_engine::vector::{CurveKind, VectorStroke};
 use serde_json::{Value, json};
 
 /// The project file's extension and its first bytes.
@@ -128,6 +128,7 @@ fn stroke_json(set: &ToolSet, s: &VectorStroke) -> Value {
         "sub": rgba(s.sub),
         "zoom": s.zoom,
         "seed": s.seed,
+        "curve": s.curve.code(),
     })
 }
 
@@ -809,6 +810,12 @@ fn stroke_from(set: &ToolSet, v: &Value) -> Option<VectorStroke> {
         sub: colour(v.get("sub"), Rgba::WHITE),
         zoom: f(v, "zoom", 1.0).max(1e-3),
         seed: v.get("seed").and_then(Value::as_u64).unwrap_or(1),
+        // a line kept without its kind (older files) is a pen's
+        curve: v
+            .get("curve")
+            .and_then(Value::as_u64)
+            .and_then(|c| u32::try_from(c).ok())
+            .map_or_else(CurveKind::default, CurveKind::from_code),
     })
 }
 
@@ -2598,6 +2605,19 @@ mod tests {
         let v = lb.iter().find(|l| l.kind == LayerKind::Vector).expect("vector layer");
         let w = la.iter().find(|l| l.kind == LayerKind::Vector).expect("vector layer");
         assert_eq!(v.strokes[0].settings, w.strokes[0].settings);
+        // and their curve kind; a line kept without one (older files) is a pen's
+        assert_eq!(v.strokes[0].curve, w.strokes[0].curve);
+        let mut spline = (*w.strokes[0]).clone();
+        spline.curve = CurveKind::Spline;
+        let json = stroke_json(&ToolSet::defaults(), &spline);
+        assert_eq!(json.get("curve").and_then(Value::as_u64), Some(0x80));
+        let set = ToolSet::defaults();
+        assert_eq!(stroke_from(&set, &json).map(|s| s.curve), Some(CurveKind::Spline));
+        let mut old = json.clone();
+        if let Some(o) = old.as_object_mut() {
+            o.remove("curve");
+        }
+        assert_eq!(stroke_from(&set, &old).map(|s| s.curve), Some(CurveKind::Quadratic));
         // a new layer after reading gets a fresh id
         let mut d = doc;
         let id = d.add_layer();

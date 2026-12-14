@@ -37,6 +37,63 @@ pub struct VectorStroke {
     /// Screen pixels a canvas pixel when it was drawn (for sizes set on the screen).
     pub zoom: f32,
     pub seed: u64,
+    /// The kind of curve its control points are joined by (a pen's stroke: quadratic).
+    pub curve: CurveKind,
+}
+
+/// The kind of curve a line's control points are joined by, kept with each line (stored as the
+/// codes [`CurveKind::code`] gives). The tools make: a pen or brush stroke quadratic; the figure
+/// tools' straight lines, polylines, rectangles and polygons straight pieces, their continuous
+/// curves and ellipses splines, their curves quadratic, their Bézier curves cubic; Outline
+/// Selection and lines traced from pictures splines. Simplify keeps a line's kind (a line of none
+/// becomes a spline).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CurveKind {
+    /// Straight pieces from control point to control point.
+    Polyline,
+    /// Quadratic Bézier pieces.
+    #[default]
+    Quadratic,
+    /// Cubic Bézier pieces.
+    Cubic,
+    /// A spline through the control points.
+    Spline,
+    /// None of these.
+    Plain,
+}
+
+impl CurveKind {
+    /// Its stored code: 0x10 straight pieces, 0x20 quadratic, 0x40 cubic, 0x80 spline, 0 none.
+    pub fn code(self) -> u32 {
+        match self {
+            CurveKind::Polyline => 0x10,
+            CurveKind::Quadratic => 0x20,
+            CurveKind::Cubic => 0x40,
+            CurveKind::Spline => 0x80,
+            CurveKind::Plain => 0,
+        }
+    }
+
+    /// The kind a stored flags word names (its bits 0x40, 0x20, 0x10 and 0x80 looked at in that
+    /// order, as Simplify does; the other bits are not the kind's).
+    pub fn from_code(flags: u32) -> CurveKind {
+        if flags & 0x40 != 0 {
+            CurveKind::Cubic
+        } else if flags & 0x20 != 0 {
+            CurveKind::Quadratic
+        } else if flags & 0x10 != 0 {
+            CurveKind::Polyline
+        } else if flags & 0x80 != 0 {
+            CurveKind::Spline
+        } else {
+            CurveKind::Plain
+        }
+    }
+
+    /// The kind a line of this kind has once simplified: the same, a spline for none.
+    pub fn simplified(self) -> CurveKind {
+        if self == CurveKind::Plain { CurveKind::Spline } else { self }
+    }
 }
 
 impl VectorStroke {
@@ -517,10 +574,11 @@ impl VectorStroke {
 }
 
 /// A Pinch vector line drag on one line: the line as the press left it (any points put in), how
-/// far along it each of its samples was then, the grabbed place and the ends held. Each move of
-/// the pen pulls the line as it is by that move, weighted by where the samples were at the press
-/// and by that move's reach (see [`VectorStroke::pinched`]): a pull made stays when the reach
-/// changes later (the pen's pressure).
+/// far along it each of its samples was then, the grabbed place, the ends held and the grabbed
+/// piece when it moves whole. Each move of the pen pulls the line as it is by that move, weighted
+/// by where the samples were at the press and by that move's reach (see
+/// [`VectorStroke::pinched`]): a pull made stays when the reach changes later (the pen's
+/// pressure).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pinching {
     line: VectorStroke,
@@ -529,60 +587,56 @@ pub struct Pinching {
     total: f32,
     closed: bool,
     hold: (bool, bool),
+    /// The grabbed piece (from, to: pixels along the line at the press) that moves whole with the
+    /// pen: a straight piece grabbed away from its ends.
+    whole: Option<(f32, f32)>,
+    /// A line of straight pieces: its control points (path indices), the pull worked out at them
+    /// and each piece kept straight between.
+    knots: Option<Vec<usize>>,
+}
+
+/// How near (screen pixels) a Pinch grab on a line of straight pieces must come to an end of its
+/// piece to take that control point; grabbed farther in, the piece moves whole.
+pub const PINCH_SNAP: f32 = 6.0;
+/// How far (canvas pixels) past the strength either way Add control points reaches on a spline.
+pub const PINCH_SPLINE_MARGIN: f32 = 6.0;
+
+/// Which ends (start, end) the Pinch tool holds on a line `length` pixels long grabbed `along`
+/// pixels from its start, by its Fix end code: both, neither, or (Fix either end) the start when
+/// the grab is at least half way along, else the end.
+pub fn pinch_holds(fix_end: u8, along: f32, length: f32) -> (bool, bool) {
+    match fix_end {
+        FIX_BOTH_ENDS => (true, true),
+        FIX_EITHER_END => (along >= 0.5 * length, along < 0.5 * length),
+        _ => (false, false),
+    }
 }
 
 impl Pinching {
     /// Grabs `line` at `from` pixels along it, `hold` holding its ends (start, end); with `points`
-    /// (spacing, range) the pieces within the range either way longer than the spacing halved
-    /// until none is, and a path point put at the grabbed place.
+    /// (spacing, range) control points added round the grabbed place first (see
+    /// [`VectorStroke::with_pinch_points`]), and a path point put at the grabbed place.
     pub fn new(line: &VectorStroke, from: f32, points: Option<(f32, f32)>, hold: (bool, bool)) -> Pinching {
+        Pinching::on(line.with_pinch_points(from, points).cut_at(from), from, hold, None)
+    }
+
+    /// A Pinch press grabbing `line` at `from` pixels along it: with `points` (spacing, strength)
+    /// control points are added round the grabbed place first; then the grab snaps by the line's
+    /// kind (see [`VectorStroke::pinch_snap`], `near` canvas pixels the straight pieces' reach);
+    /// the ends Fix end code `fix_end` holds are decided from where it snapped, and a path point
+    /// is put there.
+    pub fn grab(line: &VectorStroke, from: f32, points: Option<(f32, f32)>, near: f32, fix_end: u8) -> Pinching {
+        let added = line.with_pinch_points(from, points);
+        let (at, whole) = added.pinch_snap(from, near);
+        let hold = pinch_holds(fix_end, at, length(&added.path));
+        Pinching::on(added.cut_at(at), at, hold, whole)
+    }
+
+    fn on(line: VectorStroke, from: f32, hold: (bool, bool), whole: Option<(f32, f32)>) -> Pinching {
         let total = length(&line.path);
         let closed = closed_path(&line.path, total);
-        // the pieces along a0..a1 a halving puts points between: while a piece is longer than
-        // `spacing` and lies within lo..hi, its middle, then its halves' (at most `left` points)
-        fn halve(a0: f32, a1: f32, (lo, hi): (f32, f32), spacing: f32, left: &mut usize, cuts: &mut Vec<f32>) {
-            if a1 - a0 <= spacing || a0 >= hi || a1 <= lo || *left == 0 {
-                return;
-            }
-            *left -= 1;
-            let m = 0.5 * (a0 + a1);
-            halve(a0, m, (lo, hi), spacing, left, cuts);
-            cuts.push(m);
-            halve(m, a1, (lo, hi), spacing, left, cuts);
-        }
-        let points = points.filter(|(s, r)| s.is_finite() && *s >= 1e-3 && r.is_finite() && *r > 0.0);
-        let mut left = 100_000usize;
-        let mut path = Vec::with_capacity(line.path.len() + 2);
-        let mut map = Vec::with_capacity(line.path.len());
-        let mut along = 0.0f32;
-        let mut prev: Option<&PathPoint> = None;
-        for p in &line.path {
-            if let Some(a) = prev {
-                let len = a.distance(p);
-                let mut cuts = Vec::new();
-                if from > along + 1e-3 && from < along + len - 1e-3 {
-                    cuts.push(from);
-                }
-                if let Some((spacing, range)) = points {
-                    halve(along, along + len, (from - range, from + range), spacing, &mut left, &mut cuts);
-                }
-                cuts.sort_by(f32::total_cmp);
-                cuts.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
-                path.extend(cuts.into_iter().map(|c| a.lerp(p, (c - along) / len)));
-                along += len;
-            }
-            map.push(path.len());
-            path.push(*p);
-            prev = Some(p);
-        }
-        let remap = |v: &[usize]| -> Vec<usize> { v.iter().filter_map(|i| map.get(*i).copied()).collect() };
-        let line = VectorStroke {
-            pins: remap(line.pins.as_slice()),
-            corners: remap(line.corners.as_slice()),
-            path,
-            ..line.clone()
-        };
-        Pinching { along: lengths(&line.path), line, from, total, closed, hold }
+        let knots = (line.curve == CurveKind::Polyline).then(|| line.controls()).filter(|k| k.len() >= 2);
+        Pinching { along: lengths(&line.path), line, from, total, closed, hold, whole, knots }
     }
 
     /// The line as pinched so far.
@@ -590,15 +644,30 @@ impl Pinching {
         &self.line
     }
 
+    /// Where the line was grabbed (pixels along it) and the piece moving whole, if one does.
+    pub fn grabbed(&self) -> (f32, Option<(f32, f32)>) {
+        (self.from, self.whole)
+    }
+
     /// The share of a pull within `reach` the sample `a` pixels along the line (at the press) takes.
     fn weight(&self, a: f32, reach: f32) -> f32 {
-        let Pinching { from, total, closed, hold, .. } = *self;
+        let Pinching { from, total, closed, hold, whole, .. } = *self;
         let reach = if reach.is_finite() { reach.max(1e-3) } else { 1.0 };
         let reach = if closed { reach.min(total).max(1e-3) } else { reach };
         let share = |t: f32| {
             let t = t.abs();
             if t < reach { (std::f32::consts::FRAC_PI_2 * t / reach).cos().powi(2) } else { 0.0 }
         };
+        // a held end stays, whatever else
+        let held = !closed && ((hold.0 && a <= 1e-3) || (hold.1 && a >= total - 1e-3));
+        // the grabbed piece moving whole: its ends (and the straight piece between) all the way
+        if let Some((w0, w1)) = whole
+            && !held
+            && a >= w0 - 1e-3
+            && a <= w1 + 1e-3
+        {
+            return 1.0;
+        }
         // one side of the pulled place: `t` along it, its end `to_end` away
         let side = |t: f32, to_end: f32, held: bool| {
             if !held || closed || to_end >= reach {
@@ -617,12 +686,219 @@ impl Pinching {
     }
 
     /// Pulls the grabbed place by (`dx`, `dy`), the line round it following by each sample's share
-    /// within `reach`.
+    /// within `reach` (on a line of straight pieces, its control points' shares, the samples
+    /// between going straight from one to the next so that each piece stays straight).
     pub fn pull(&mut self, dx: f32, dy: f32, reach: f32) {
-        let weights: Vec<f32> = self.along.iter().map(|a| self.weight(*a, reach)).collect();
+        let mut weights: Vec<f32> = self.along.iter().map(|a| self.weight(*a, reach)).collect();
+        if let Some(knots) = &self.knots {
+            for w in knots.windows(2) {
+                let [i, j] = w else { continue };
+                let (Some(&ai), Some(&aj), Some(&wi), Some(&wj)) =
+                    (self.along.get(*i), self.along.get(*j), weights.get(*i), weights.get(*j))
+                else {
+                    continue;
+                };
+                for k in i + 1..*j {
+                    let (Some(&ak), Some(slot)) = (self.along.get(k), weights.get_mut(k)) else { continue };
+                    let u = if aj - ai > 1e-6 { (ak - ai) / (aj - ai) } else { 0.0 };
+                    *slot = wi + (wj - wi) * u;
+                }
+            }
+        }
         for (p, w) in self.line.path.iter_mut().zip(weights) {
             p.x += dx * w;
             p.y += dy * w;
+        }
+    }
+}
+
+impl VectorStroke {
+    /// The same line with path points put in at the places `cuts` gives for each piece of its
+    /// path (it is given the piece's ends, pixels along the line; places strictly inside the piece
+    /// count), its control points kept where they were; the points put in made control points
+    /// too when `pin`.
+    fn with_cuts(&self, mut cuts: impl FnMut(f32, f32) -> Vec<f32>, pin: bool) -> VectorStroke {
+        let mut path = Vec::with_capacity(self.path.len() + 2);
+        let mut map = Vec::with_capacity(self.path.len());
+        let mut added = Vec::new();
+        let mut along = 0.0f32;
+        let mut prev: Option<&PathPoint> = None;
+        for p in &self.path {
+            if let Some(a) = prev {
+                let len = a.distance(p);
+                let mut c: Vec<f32> = cuts(along, along + len)
+                    .into_iter()
+                    .filter(|c| *c > along + 1e-3 && *c < along + len - 1e-3)
+                    .collect();
+                c.sort_by(f32::total_cmp);
+                c.dedup_by(|x, y| (*x - *y).abs() < 1e-3);
+                for x in c {
+                    added.push(path.len());
+                    path.push(a.lerp(p, (x - along) / len));
+                }
+                along += len;
+            }
+            map.push(path.len());
+            path.push(*p);
+            prev = Some(p);
+        }
+        let remap = |v: &[usize]| -> Vec<usize> { v.iter().filter_map(|i| map.get(*i).copied()).collect() };
+        let mut pins = remap(self.pins.as_slice());
+        if pin {
+            pins.extend(added);
+            pins.sort_unstable();
+        }
+        VectorStroke { pins, corners: remap(self.corners.as_slice()), path, ..self.clone() }
+    }
+
+    /// The same line with a path point at `at` pixels along it (none put in when one is there).
+    fn cut_at(&self, at: f32) -> VectorStroke {
+        self.with_cuts(|_, _| vec![at], false)
+    }
+
+    /// The control points the Pinch tool's Add control points puts in round the place `from`
+    /// pixels along the line, with `points` (spacing d, strength S) (none: the line as it is), by
+    /// the line's kind: on a spline a point where `from` − S − 6 and `from` + S + 6 fall on it
+    /// ([`PINCH_SPLINE_MARGIN`]), and each piece between them (to the line's end where one falls
+    /// off it) longer than d cut into ⌈length ÷ d⌉ even pieces; on other lines each piece
+    /// reaching into `from` ± S longer than d halved, and its halves again, until none is. Pieces
+    /// are those of the path.
+    pub fn with_pinch_points(&self, from: f32, points: Option<(f32, f32)>) -> VectorStroke {
+        let Some((spacing, range)) = points.filter(|(s, r)| s.is_finite() && *s >= 1e-3 && r.is_finite() && *r > 0.0)
+        else {
+            return self.clone();
+        };
+        // the pieces along a0..a1 a halving puts points between: while a piece is longer than
+        // `spacing` and lies within lo..hi, its middle, then its halves' (at most `left` points)
+        fn halve(a0: f32, a1: f32, (lo, hi): (f32, f32), spacing: f32, left: &mut usize, cuts: &mut Vec<f32>) {
+            if a1 - a0 <= spacing || a0 >= hi || a1 <= lo || *left == 0 {
+                return;
+            }
+            *left -= 1;
+            let m = 0.5 * (a0 + a1);
+            halve(a0, m, (lo, hi), spacing, left, cuts);
+            cuts.push(m);
+            halve(m, a1, (lo, hi), spacing, left, cuts);
+        }
+        let mut left = 100_000usize;
+        if self.curve != CurveKind::Spline {
+            return self.with_cuts(
+                |a0, a1| {
+                    let mut cuts = Vec::new();
+                    halve(a0, a1, (from - range, from + range), spacing, &mut left, &mut cuts);
+                    cuts
+                },
+                true,
+            );
+        }
+        let (lo, hi) = (from - range - PINCH_SPLINE_MARGIN, from + range + PINCH_SPLINE_MARGIN);
+        self.with_cuts(
+            |a0, a1| {
+                // the window's ends where they fall on this piece, then its stretches inside
+                let mut marks = vec![a0];
+                marks.extend([lo, hi].into_iter().filter(|m| *m > a0 && *m < a1));
+                marks.push(a1);
+                let mut cuts: Vec<f32> = marks.iter().copied().filter(|m| *m > a0 && *m < a1).collect();
+                for w in marks.windows(2) {
+                    let [b0, b1] = w else { continue };
+                    if *b0 < lo - 1e-3 || *b1 > hi + 1e-3 {
+                        continue;
+                    }
+                    let n = ((b1 - b0) / spacing).ceil();
+                    if n >= 2.0 && n.is_finite() {
+                        let n = (n as usize).min(left);
+                        left -= n.saturating_sub(1);
+                        cuts.extend((1..n).map(|k| b0 + (b1 - b0) * k as f32 / n as f32));
+                    }
+                }
+                cuts
+            },
+            true,
+        )
+    }
+
+    /// Where a Pinch press `s` pixels along the line takes hold of it, by its kind, on the piece
+    /// between its control points the place lies on (its share t along the piece by length): on
+    /// straight pieces within `near` (canvas pixels) of a piece's end that control point, farther
+    /// in the place itself with the piece moving whole (returned as its span along the line); on
+    /// a spline the nearer control point (t under 0.5: the piece's start); on other lines, t under
+    /// 0.3 the piece's start when it is a corner or the line's first point, t over 0.7 its end
+    /// when that is a corner or the line's last point, else on a quadratic line where the piece's
+    /// one handle lies nearest the piece, on a cubic line where the nearer of its two handles does
+    /// (by t against the mean of theirs), on others the place itself.
+    pub fn pinch_snap(&self, s: f32, near: f32) -> (f32, Option<(f32, f32)>) {
+        let along = lengths(&self.path);
+        let total = along.last().copied().unwrap_or(0.0);
+        let closed = closed_path(&self.path, total);
+        let controls = self.controls();
+        let ca: Vec<f32> = controls.iter().filter_map(|i| along.get(*i).copied()).collect();
+        if ca.len() < 2 || !s.is_finite() {
+            return (s, None);
+        }
+        let k = ca.windows(2).position(|w| w.get(1).is_some_and(|b| s < *b)).unwrap_or(ca.len() - 2);
+        let (Some(&a0), Some(&a1)) = (ca.get(k), ca.get(k + 1)) else { return (s, None) };
+        let len = a1 - a0;
+        if len <= 1e-6 {
+            return (s, None);
+        }
+        let d = (s - a0).clamp(0.0, len);
+        let t = d / len;
+        match self.curve {
+            CurveKind::Polyline => {
+                let near = if near.is_finite() { near.max(0.0) } else { 0.0 };
+                if d < near {
+                    (a0, None)
+                } else if d > len - near {
+                    (a1, None)
+                } else {
+                    (s, Some((a0, a1)))
+                }
+            }
+            CurveKind::Spline => (if t < 0.5 { a0 } else { a1 }, None),
+            kind => {
+                let last = ca.len() - 1;
+                let corner = |j: usize| controls.get(j).is_some_and(|i| self.corners.contains(i));
+                if t < 0.3 && (corner(k) || (k == 0 && !closed)) {
+                    return (a0, None);
+                }
+                if t > 0.7 && (corner(k + 1) || (k + 1 == last && !closed)) {
+                    return (a1, None);
+                }
+                let (Some(&i0), Some(&i1)) = (controls.get(k), controls.get(k + 1)) else { return (s, None) };
+                // where point `q` lies nearest the piece, pixels along the line
+                let project = |q: Vec2| {
+                    let mut best = (f32::INFINITY, s);
+                    for i in i0..i1 {
+                        let (Some(a), Some(b), Some(&ai)) = (self.path.get(i), self.path.get(i + 1), along.get(i))
+                        else {
+                            continue;
+                        };
+                        let (dx, dy) = (b.x - a.x, b.y - a.y);
+                        let l2 = dx * dx + dy * dy;
+                        let u =
+                            if l2 > 1e-12 { (((q.x - a.x) * dx + (q.y - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        let dist = (a.x + dx * u - q.x).hypot(a.y + dy * u - q.y);
+                        if dist < best.0 {
+                            best = (dist, ai + l2.sqrt() * u);
+                        }
+                    }
+                    best.1
+                };
+                let at = |i: usize| self.path.get(i).map_or(Vec2::ZERO, |p| Vec2::new(p.x, p.y));
+                let h1 = self.handles(&controls, k).1;
+                let h2 = self.handles(&controls, k + 1).0;
+                match kind {
+                    // the quadratic nearest the piece's curve: its handle 3/4 of the two handles'
+                    // sum less a quarter of the ends'
+                    CurveKind::Quadratic => (project((h1 * 3.0 + h2 * 3.0 - at(i0) - at(i1)) * 0.25), None),
+                    CurveKind::Cubic => {
+                        let (p1, p2) = (project(h1), project(h2));
+                        let mean = 0.5 * ((p1 - a0) / len + (p2 - a0) / len);
+                        (if t >= mean { p2 } else { p1 }, None)
+                    }
+                    _ => (s, None),
+                }
+            }
         }
     }
 }
@@ -1807,6 +2083,7 @@ impl VectorStroke {
         }
         let mut out = self.clone();
         out.fitted = true;
+        out.curve = self.curve.simplified();
         let last = self.path.len().saturating_sub(1);
         out.pins = keep.iter().copied().filter(|i| *i != 0 && *i != last).collect();
         out.corners = keep.iter().copied().filter(|i| corners.contains(i) && *i != 0 && *i != last).collect();
@@ -2226,6 +2503,7 @@ mod tests {
             sub: Rgba::WHITE,
             zoom: 1.0,
             seed: 1,
+            curve: CurveKind::default(),
         })
     }
 
@@ -2586,6 +2864,132 @@ mod tests {
         assert_eq!((y(15.0, (true, true), 0), y(15.0, (true, true), 5)), (0.0, 10.0));
         // the far side as ever
         assert_eq!((y(15.0, (true, true), 35), y(15.0, (true, true), 55)), (10.0, 0.0));
+    }
+
+    /// A straight 300 px line along x, a sample a pixel apart, of kind `curve`, its control
+    /// points its ends and the samples `pins`.
+    fn kinded(curve: CurveKind, pins: &[usize]) -> VectorStroke {
+        let mut s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
+        s.curve = curve;
+        s.pins = pins.to_vec();
+        s.fitted = true;
+        s
+    }
+
+    #[test]
+    fn lines_keep_their_curve_kind_and_simplify_keeps_it() {
+        // the stored codes, both ways; a pen's stroke is quadratic
+        let all = [CurveKind::Polyline, CurveKind::Quadratic, CurveKind::Cubic, CurveKind::Spline, CurveKind::Plain];
+        assert_eq!(all.map(CurveKind::code), [0x10, 0x20, 0x40, 0x80, 0]);
+        assert!(all.iter().all(|k| CurveKind::from_code(k.code()) == *k));
+        // other bits are not the kind's: an open line of straight pieces, a closed spline
+        assert_eq!(
+            (CurveKind::from_code(0x11), CurveKind::from_code(0x2181)),
+            (CurveKind::Polyline, CurveKind::Spline)
+        );
+        assert_eq!(CurveKind::default(), CurveKind::Quadratic);
+        assert_eq!(stroke((0.0, 0.0), (1.0, 0.0)).curve, CurveKind::Quadratic);
+        // simplified, a line keeps its kind; one of none becomes a spline
+        let wobbly = |curve: CurveKind| {
+            let mut s = polyline(&[(0.0, 0.0), (300.0, 0.0)], 3.0);
+            for (i, p) in s.path.iter_mut().enumerate() {
+                p.y = ((i as f32) * 0.3).sin() * 0.5;
+            }
+            s.curve = curve;
+            s.simplified(10, false, None).expect("simplified").curve
+        };
+        assert_eq!(
+            all.map(wobbly),
+            [CurveKind::Polyline, CurveKind::Quadratic, CurveKind::Cubic, CurveKind::Spline, CurveKind::Spline]
+        );
+    }
+
+    #[test]
+    fn a_pinch_grab_snaps_by_the_lines_kind() {
+        // control points at 0, 100, 200 and 300 px
+        let pins = [100, 200];
+        // straight pieces: within 6 px of a piece's end that end, else the place with the piece
+        // moving whole
+        let s = kinded(CurveKind::Polyline, &pins);
+        assert_eq!(s.pinch_snap(105.0, 6.0), (100.0, None));
+        assert_eq!(s.pinch_snap(195.0, 6.0), (200.0, None));
+        assert_eq!(s.pinch_snap(150.0, 6.0), (150.0, Some((100.0, 200.0))));
+        assert_eq!(s.pinch_snap(106.5, 6.0), (106.5, Some((100.0, 200.0))));
+        // a spline: the nearer control point (half way: the far one)
+        let s = kinded(CurveKind::Spline, &pins);
+        assert_eq!((s.pinch_snap(149.0, 6.0), s.pinch_snap(150.0, 6.0)), ((100.0, None), (200.0, None)));
+        // others: a piece's start under 0.3 when it is a corner or the line's first point, its end
+        // over 0.7 when a corner or the last point
+        let s = kinded(CurveKind::Plain, &pins);
+        assert_eq!((s.pinch_snap(20.0, 6.0), s.pinch_snap(280.0, 6.0)), ((0.0, None), (300.0, None)));
+        assert_eq!((s.pinch_snap(120.0, 6.0), s.pinch_snap(180.0, 6.0)), ((120.0, None), (180.0, None)));
+        let s = VectorStroke { corners: vec![100, 200], ..kinded(CurveKind::Plain, &pins) };
+        assert_eq!((s.pinch_snap(120.0, 6.0), s.pinch_snap(180.0, 6.0)), ((100.0, None), (200.0, None)));
+        // a quadratic line: where the piece's handle lies nearest it (on 100..200, between smooth
+        // points, the two handles 47 px in: the quadratic's handle half way)
+        let s = kinded(CurveKind::Quadratic, &pins);
+        let (at, whole) = s.pinch_snap(170.0, 6.0);
+        assert!((at - 150.0).abs() < 1e-3 && whole.is_none(), "{at}");
+        // a cubic line: the nearer of its two handles' places (on 0..100 they lie at 20 and 53,
+        // their mean share 0.365)
+        let s = kinded(CurveKind::Cubic, &pins);
+        let (a, b) = (s.pinch_snap(32.0, 6.0).0, s.pinch_snap(40.0, 6.0).0);
+        assert!((a - 20.0).abs() < 1e-3 && (b - 53.0).abs() < 1e-3, "{a} {b}");
+    }
+
+    #[test]
+    fn pinch_adds_points_by_the_lines_kind_and_moves_a_straight_piece_whole() {
+        // a two-sample 300 px line grabbed in its middle, strength 40, pieces of 12.65 px at most
+        let two = |curve: CurveKind| {
+            let mut s = kinded(curve, &[]);
+            s.path = vec![s.path[0], s.path[300]];
+            s
+        };
+        let xs = |s: &VectorStroke| s.path.iter().map(|p| (p.x * 1e3).round() / 1e3).collect::<Vec<f32>>();
+        let d = pinch_point_spacing(40.0);
+        // a spline: points 46 px either side of the grab (the strength and 6 px), the 92 px
+        // between cut into 8 even pieces; every point put in is a control point
+        let s = two(CurveKind::Spline).with_pinch_points(150.0, Some((d, 40.0)));
+        let want: Vec<f32> = [0.0, 104.0, 115.5, 127.0, 138.5, 150.0, 161.5, 173.0, 184.5, 196.0, 300.0].to_vec();
+        assert_eq!(xs(&s), want);
+        assert_eq!(s.controls(), (0..=10).collect::<Vec<usize>>());
+        // reaching past an end, the line's end bounds it: from 0 to 86 px in 7 pieces
+        let s = two(CurveKind::Spline).with_pinch_points(40.0, Some((d, 40.0)));
+        assert_eq!(xs(&s).len(), 2 + 7);
+        assert!((s.path[1].x - 86.0 / 7.0).abs() < 1e-3 && (s.path[7].x - 86.0).abs() < 1e-3);
+        // straight pieces and others: halved within the strength (as ever)
+        for k in [CurveKind::Polyline, CurveKind::Quadratic] {
+            let s = two(k).with_pinch_points(150.0, Some((d, 40.0)));
+            assert_eq!(xs(&s)[..4], [0.0, 75.0, 93.75, 103.125]);
+            assert_eq!(s.controls().len(), s.path.len());
+        }
+        // a straight piece grabbed away from its ends moves whole; its line stays straight
+        let s = kinded(CurveKind::Polyline, &[100, 200]);
+        let mut p = Pinching::grab(&s, 150.0, None, 6.0, FREE_BOTH_ENDS);
+        assert_eq!(p.grabbed(), (150.0, Some((100.0, 200.0))));
+        p.pull(0.0, 10.0, 40.0);
+        let y = |i: usize| (p.line().path[i].y * 1e3).round() / 1e3;
+        assert_eq!((y(100), y(150), y(200)), (10.0, 10.0, 10.0));
+        // the pieces beside: straight from the moved end to the next control point (out of reach)
+        assert_eq!((y(0), y(50), y(250), y(300)), (0.0, 5.0, 5.0, 0.0));
+        // grabbed near a control point: that point pulled, the pieces either side straight
+        let mut p = Pinching::grab(&s, 197.0, None, 6.0, FREE_BOTH_ENDS);
+        assert_eq!(p.grabbed(), (200.0, None));
+        p.pull(0.0, 10.0, 40.0);
+        let y = |i: usize| (p.line().path[i].y * 1e3).round() / 1e3;
+        assert_eq!((y(100), y(150), y(200), y(250), y(300)), (0.0, 5.0, 10.0, 5.0, 0.0));
+        // both ends held, a two-point straight line grabbed in its middle does not move
+        let s = kinded(CurveKind::Polyline, &[]);
+        let mut p = Pinching::grab(&s, 150.0, None, 6.0, FIX_BOTH_ENDS);
+        p.pull(0.0, 10.0, 40.0);
+        assert!(p.line().path.iter().all(|q| q.y.abs() < 1e-4));
+        // Fix either end decides from where the grab snapped: grabbed at 152, 5 px past a control
+        // point at 147 (under half way along), it takes that point: the end held, not the start
+        let s = kinded(CurveKind::Polyline, &[147]);
+        let mut p = Pinching::grab(&s, 152.0, None, 6.0, FIX_EITHER_END);
+        assert_eq!(p.grabbed(), (147.0, None));
+        p.pull(0.0, 10.0, 400.0);
+        assert!(p.line().path[0].y > 0.0 && p.line().path[300].y.abs() < 1e-4);
     }
 
     #[test]

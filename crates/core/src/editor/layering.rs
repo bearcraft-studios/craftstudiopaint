@@ -557,6 +557,8 @@ impl Editor {
                     sub: craftstudiopaint_engine::colour::Rgba::WHITE,
                     zoom: 1.0,
                     seed: 0,
+                    // traced lines are splines
+                    curve: craftstudiopaint_engine::vector::CurveKind::Spline,
                 })
             })
             .collect();
@@ -1193,6 +1195,8 @@ mod tests {
         let s = &l.strokes[0];
         assert!(s.path.iter().all(|p| (p.y - 15.0).abs() < 1.5), "{:?}", s.path);
         assert!((9.0..=13.0).contains(&s.settings.size_px()), "{}", s.settings.size_px());
+        // traced lines are splines
+        assert_eq!(s.curve, craftstudiopaint_engine::vector::CurveKind::Spline);
         assert!(l.pixels.pixel(20, 15)[3] == 255 && l.pixels.pixel(20, 30)[3] == 0);
         assert!(e.undo() && e.document().layer(e.layer()).is_some_and(|l| l.kind != LayerKind::Vector));
         // converted to an image material layer: the same picture, placed; its rows scale it

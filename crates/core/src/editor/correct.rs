@@ -157,6 +157,8 @@ pub const PINCH_STEP: &str = "Correct line/Correct line/Pinch vector line";
 /// Connect line joins ends (canvas pixels; none: not connecting) and the state before.
 pub(super) struct PinchDrag {
     targets: Vec<PinchTarget>,
+    /// Where the press was, on the screen (Shift holds the pen to the eight ways from it).
+    press: Vec2,
     last: Vec2,
     strength: f32,
     pressure: bool,
@@ -179,6 +181,39 @@ pub(super) struct PinchTarget {
 /// a move to pull again (the release always pulls).
 pub const PINCH_MOVE: f32 = 1.0;
 
+/// Screen point `to` held to the nearest of the eight ways from `from` (the Pinch tool's pen with
+/// Shift held): its way's angle (0 to 360 degrees, y down) under 22.5 or from 337.5 across, from
+/// 67.5 to 112.5 and 247.5 to 292.5 up or down (keeping that part of the move), else on a
+/// diagonal, half the move's |dx| + |dy| each way.
+pub fn eight_ways(from: Vec2, to: Vec2) -> Vec2 {
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    if !(dx.is_finite() && dy.is_finite()) {
+        return to;
+    }
+    if dx == 0.0 {
+        return Vec2::new(from.x, to.y);
+    }
+    let mut a = (dy / dx).atan().to_degrees();
+    if dx < 0.0 {
+        a += 180.0;
+    } else if a < 0.0 {
+        a += 360.0;
+    }
+    let m = 0.5 * (dx.abs() + dy.abs());
+    let (x, y) = match a {
+        a if a < 22.5 => (dx, 0.0),
+        a if a < 67.5 => (m, m),
+        a if a < 112.5 => (0.0, dy),
+        a if a < 157.5 => (-m, m),
+        a if a < 202.5 => (dx, 0.0),
+        a if a < 247.5 => (-m, -m),
+        a if a < 292.5 => (0.0, dy),
+        a if a < 337.5 => (m, -m),
+        _ => (dx, 0.0),
+    };
+    Vec2::new(from.x + x, from.y + y)
+}
+
 /// A drag with the Simplify or Connect vector line tool: the layer's lines as they were, which of
 /// their path samples the tool has touched so far, and the state before.
 pub(super) struct FixDrag {
@@ -188,17 +223,6 @@ pub(super) struct FixDrag {
     touched: Vec<Vec<bool>>,
     last: Vec2,
     before: Snapshot,
-}
-
-/// Which ends (start, end) the Pinch tool holds on a line `length` pixels long grabbed `along`
-/// pixels from its start: both, neither, or (Fix either end) the start when the grab is at least
-/// half way along, else the end.
-fn pinch_holds(fix_end: u8, along: f32, length: f32) -> (bool, bool) {
-    match fix_end {
-        vector::FIX_BOTH_ENDS => (true, true),
-        vector::FIX_EITHER_END => (along >= 0.5 * length, along < 0.5 * length),
-        _ => (false, false),
-    }
 }
 
 /// The steps the line tools make (the tool, its group and the sub tool, as the control point's).
@@ -367,6 +391,9 @@ pub(super) struct RedrawDrag {
     /// The ruler, guide or special ruler (as it shows on the screen) the pen's points are taken
     /// onto.
     snap: Option<Ruler>,
+    /// Snapping to the grid (none of those took the press, no perspective ruler, the grid shown
+    /// and snapped to): the grid line the pen is on.
+    grid: Option<Option<super::grid::GridOn>>,
     before_last: Vec2,
     last: Vec2,
     steps: u32,
@@ -533,17 +560,21 @@ impl Editor {
         }
         let strength = vector::pinch_strength(u32::from(s.level));
         let points = s.add_points.then_some((vector::pinch_point_spacing(strength), strength));
+        // points added first, then the grab snaps by the line's kind (6 px on the screen), then
+        // the ends held as Fix end says from where it snapped
+        let near = vector::PINCH_SNAP * screen;
         let targets: Vec<PinchTarget> = targets
             .into_iter()
             .map(|(line, original, along, copy)| {
-                let hold = pinch_holds(s.fix_end, along, original.length());
-                PinchTarget { layer, line, pinch: vector::Pinching::new(&original, along, points, hold), copy }
+                let pinch = vector::Pinching::grab(&original, along, points, near, s.fix_end);
+                PinchTarget { layer, line, pinch, copy }
             })
             .collect();
         // Connect line counts only when an end may move
         let join = (s.connect && s.fix_end != vector::FIX_BOTH_ENDS).then_some(REDRAW_JOIN * screen);
         let before = self.snapshot();
-        self.pinch_drag = Some(PinchDrag { targets, last: p, strength, pressure: s.pressure, ruler, join, before });
+        self.pinch_drag =
+            Some(PinchDrag { targets, press: at, last: p, strength, pressure: s.pressure, ruler, join, before });
         true
     }
 
@@ -573,13 +604,15 @@ impl Editor {
         nearest(true).or_else(|| if all { nearest(false) } else { None })
     }
 
-    /// The Pinch tool's drag goes on to screen point `at` with the pen's `pressure`: a move of
-    /// under [`PINCH_MOVE`] canvas pixels both ways from where the pen last pulled is let pass;
+    /// The Pinch tool's drag goes on to screen point `at` with the pen's `pressure` (with Shift
+    /// held, the pen held to the eight ways from the press: see [`eight_ways`]): a move of under
+    /// [`PINCH_MOVE`] canvas pixels both ways from where the pen last pulled is let pass;
     /// otherwise each grabbed line is pulled by the pen's move since then (or the copied pen's),
     /// the pull reaching the strength, times this move's pressure when the level follows it.
     pub fn pinch_to(&mut self, at: Vec2, pressure: f32) {
-        let Some(p) = self.screen_to_canvas(at) else { return };
         let Some(d) = self.pinch_drag.as_ref() else { return };
+        let at = if self.held.0 { eight_ways(d.press, at) } else { at };
+        let Some(p) = self.screen_to_canvas(at) else { return };
         if (p.x - d.last.x).abs() < PINCH_MOVE && (p.y - d.last.y).abs() < PINCH_MOVE {
             return;
         }
@@ -618,6 +651,11 @@ impl Editor {
     /// called off): a last pull there however short the move, then with Connect line each pulled
     /// line's ends joined to its layer's lines drawn alike; one step when it changed a line.
     pub fn pinch_release(&mut self, at: Option<(Vec2, f32)>) {
+        let press = self.pinch_drag.as_ref().map(|d| d.press);
+        let at = at.map(|(a, pressure)| match press {
+            Some(from) if self.held.0 => (eight_ways(from, a), pressure),
+            _ => (a, pressure),
+        });
         if let Some((p, pressure)) = at.and_then(|(a, pressure)| Some((self.screen_to_canvas(a)?, pressure))) {
             self.pinch_pull(p, pressure);
         }
@@ -847,11 +885,17 @@ impl Editor {
         let radius = REDRAW_PICK * screen;
         let Some((layer, line, _, original)) = self.pinch_grab(p, radius, s.all_layers) else { return false };
         // the stroke snaps as a brush stroke does (to a ruler near the press, else a guide, else a
-        // special ruler), from where the press snapped
+        // special ruler; else, with no perspective ruler, to the grid when it is shown and
+        // snapped to), from where the press snapped
         let snap = self.ruler_for(at).or_else(|| self.guide_for(at)).or_else(|| self.special_for(at));
-        let p = match &snap {
-            Some(r) => self.screen_to_canvas(self.onto_ruler(r, at)).unwrap_or(p),
-            None => p,
+        let on_grid = snap.is_none() && self.perspective_for().is_none() && self.snap_grid && self.grid.shown;
+        let (p, grid) = match (&snap, on_grid) {
+            (Some(r), _) => (self.screen_to_canvas(self.onto_ruler(r, at)).unwrap_or(p), None),
+            (None, true) => match self.grid_snap(None, at) {
+                Some((line, _, q)) => (self.screen_to_canvas(q).unwrap_or(p), Some(Some(line))),
+                None => (p, Some(None)),
+            },
+            (None, false) => (p, None),
         };
         let Some(first) = vector::Redrawing::new(original, p) else { return false };
         let mut targets = vec![(layer, line, first, None)];
@@ -872,7 +916,7 @@ impl Editor {
         let join = (s.connect && s.fix_end != vector::FIX_BOTH_ENDS).then_some(REDRAW_JOIN * screen);
         let cap = REDRAW_BLEND * screen;
         self.redraw_drag =
-            Some(RedrawDrag { targets, ruler, snap, before_last: p, last: p, steps: 0, cap, join, before });
+            Some(RedrawDrag { targets, ruler, snap, grid, before_last: p, last: p, steps: 0, cap, join, before });
         true
     }
 
@@ -893,8 +937,17 @@ impl Editor {
     }
 
     /// Screen point `at` of the Redraw drag in canvas pixels, taken onto the ruler, guide or
-    /// special ruler the press snapped to.
-    fn redraw_snapped(&self, at: Vec2) -> Option<Vec2> {
+    /// special ruler the press snapped to, or onto the grid (along its lines, the point after a
+    /// turn at a crossing taken).
+    fn redraw_snapped(&mut self, at: Vec2) -> Option<Vec2> {
+        if let Some(on) = self.redraw_drag.as_ref().and_then(|d| d.grid)
+            && let Some((line, _, q)) = self.grid_snap(on, at)
+        {
+            if let Some(d) = self.redraw_drag.as_mut() {
+                d.grid = Some(Some(line));
+            }
+            return self.screen_to_canvas(q);
+        }
         let at = match self.redraw_drag.as_ref().and_then(|d| d.snap.as_ref()) {
             Some(r) => self.onto_ruler(r, at),
             None => at,
@@ -1399,6 +1452,7 @@ mod tests {
             sub: craftstudiopaint_engine::colour::Rgba::WHITE,
             zoom: 1.0,
             seed: 1,
+            curve: Default::default(),
         }
     }
 
@@ -1539,6 +1593,17 @@ mod tests {
         Arc::new(s)
     }
 
+    /// `line` of no curve kind: a Pinch grab on it stays where it is pressed (away from its ends
+    /// and corners), so the pull's shape shows as it is.
+    fn plain(line: Arc<VectorStroke>) -> Arc<VectorStroke> {
+        Arc::new(VectorStroke { curve: vector::CurveKind::Plain, ..(*line).clone() })
+    }
+
+    /// [`editor_with`] the Pinch tool in hand and `lines` of no curve kind (see [`plain`]).
+    fn pinch_with(lines: Vec<Arc<VectorStroke>>) -> (Editor, LayerId) {
+        editor_with(lines.into_iter().map(plain).collect(), PINCH_SUB)
+    }
+
     /// A 200 × 200 canvas at 100 % with a vector layer holding `lines`, the correct line sub tool
     /// `sub` in hand.
     fn editor_with(lines: Vec<Arc<VectorStroke>>, sub: u8) -> (Editor, LayerId) {
@@ -1676,7 +1741,7 @@ mod tests {
     fn pinch_vector_line_follows_the_symmetry_ruler() {
         // lines along y = 100 and y = 200, a symmetry ruler along y = 150 mirroring across it
         let row = |y: f32| line_along(&(20..=180).map(|x| (x as f32, y)).collect::<Vec<_>>());
-        let (mut e, id) = editor_with(vec![row(100.0), row(200.0)], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![row(100.0), row(200.0)]);
         let ruler = Ruler::Symmetry { a: Vec2::new(0.0, 150.0), b: Vec2::new(200.0, 150.0), lines: 2, mirror: true };
         e.document.layer_mut(id).unwrap().rulers.push(ruler);
         let m = e.to_screen();
@@ -1703,10 +1768,97 @@ mod tests {
     }
 
     #[test]
+    fn pinch_moves_a_straight_piece_whole_snaps_near_its_ends_and_keeps_to_eight_ways_with_shift() {
+        // a line of straight pieces from (20, 100) to (180, 100), its ends its control points
+        let pts: Vec<(f32, f32)> = (20..=180).map(|x| (x as f32, 100.0)).collect();
+        let straight =
+            Arc::new(VectorStroke { curve: vector::CurveKind::Polyline, fitted: true, ..(*line_along(&pts)).clone() });
+        let (mut e, id) = editor_with(vec![straight], PINCH_SUB);
+        e.set_pinch(Pinch { fix_end: vector::FREE_BOTH_ENDS, pressure: false, ..Pinch::DEFAULT });
+        let m = e.to_screen();
+        let y_at =
+            |e: &Editor, x: f32| line(e, id, 0).path.iter().find(|p| (p.x - x).abs() < 1e-3).map_or(f32::NAN, |p| p.y);
+        // grabbed in its middle: the piece (the whole line) moves with the pen
+        assert!(e.pinch_press(m.apply(Vec2::new(100.0, 105.0)), 1.0));
+        e.pinch_to(m.apply(Vec2::new(100.0, 125.0)), 1.0);
+        e.pinch_release(None);
+        assert!(line(&e, id, 0).path.iter().all(|p| (p.y - 120.0).abs() < 1e-3));
+        assert!(e.undo());
+        // grabbed 5 px from its start (under 6 px on the screen): the start pulled, the line
+        // straight from there to its end out of reach
+        assert!(e.pinch_press(m.apply(Vec2::new(25.0, 100.0)), 1.0));
+        e.pinch_to(m.apply(Vec2::new(25.0, 120.0)), 1.0);
+        e.pinch_release(None);
+        let (a, b, c) = (line(&e, id, 0).path[0], y_at(&e, 100.0), line(&e, id, 0).path[160]);
+        assert!(
+            (a.y - 120.0).abs() < 1e-3 && (b - 110.0).abs() < 1e-3 && (c.y - 100.0).abs() < 1e-3,
+            "{a:?} {b} {c:?}"
+        );
+        assert!(e.undo());
+        // at 200 % the 6 px on the screen are 3 on the canvas: grabbed 5 px in, it moves whole
+        e.zoom_to(2.0, m.apply(Vec2::new(25.0, 100.0)));
+        let m2 = e.to_screen();
+        assert!((e.screen_px() - 0.5).abs() < 1e-6);
+        assert!(e.pinch_press(m2.apply(Vec2::new(25.0, 100.0)), 1.0));
+        e.pinch_to(m2.apply(Vec2::new(25.0, 110.0)), 1.0);
+        e.pinch_release(None);
+        assert!(line(&e, id, 0).path.iter().all(|p| (p.y - 110.0).abs() < 1e-3));
+        assert!(e.undo());
+        e.zoom_to(1.0, m2.apply(Vec2::new(25.0, 100.0)));
+        // with Shift held the pen keeps to the eight ways from the press: 10 across and 20 down
+        // (63 degrees) goes down the diagonal, 15 each way
+        let m = e.to_screen();
+        e.set_held(true, false);
+        assert!(e.pinch_press(m.apply(Vec2::new(100.0, 100.0)), 1.0));
+        e.pinch_to(m.apply(Vec2::new(110.0, 120.0)), 1.0);
+        e.pinch_release(Some((m.apply(Vec2::new(110.0, 120.0)), 1.0)));
+        let s = line(&e, id, 0);
+        assert!(s.path.iter().all(|p| (p.y - 115.0).abs() < 1e-3), "{:?}", s.path[80]);
+        assert!((s.path[0].x - 35.0).abs() < 1e-3);
+        e.set_held(false, false);
+        // the eight ways: across, down, and the diagonals at half |dx| + |dy| each way
+        let o = Vec2::new(0.0, 0.0);
+        let way = |x: f32, y: f32| {
+            let p = eight_ways(o, Vec2::new(x, y));
+            (p.x, p.y)
+        };
+        assert_eq!((way(10.0, 4.0), way(-10.0, 4.0), way(0.0, -7.0)), ((10.0, 0.0), (-10.0, 0.0), (0.0, -7.0)));
+        assert_eq!((way(3.0, 10.0), way(-3.0, -10.0)), ((0.0, 10.0), (0.0, -10.0)));
+        assert_eq!((way(10.0, 6.0), way(-10.0, 6.0)), ((8.0, 8.0), (-8.0, 8.0)));
+        assert_eq!((way(-10.0, -6.0), way(10.0, -6.0)), ((-8.0, -8.0), (8.0, -8.0)));
+    }
+
+    #[test]
+    fn pinch_takes_shift_from_the_keys_held() {
+        use crate::touch::{HeldKeys, Phase, PointerEvent, PointerKind, ToolMode, Touches};
+        let pts: Vec<(f32, f32)> = (20..=180).map(|x| (x as f32, 100.0)).collect();
+        let straight =
+            Arc::new(VectorStroke { curve: vector::CurveKind::Polyline, fitted: true, ..(*line_along(&pts)).clone() });
+        let (mut e, id) = editor_with(vec![straight], PINCH_SUB);
+        e.set_pinch(Pinch { fix_end: vector::FREE_BOTH_ENDS, pressure: false, ..Pinch::DEFAULT });
+        let mut t = Touches::default();
+        t.mode = ToolMode::Correct(PINCH_SUB);
+        t.keys = HeldKeys { shift: true, ..HeldKeys::default() };
+        let m = e.to_screen();
+        let ev = |phase: Phase, x: f32, y: f32, time: f64| {
+            let p = m.apply(Vec2::new(x, y));
+            PointerEvent::new(1, phase, PointerKind::Pen, p.x, p.y, 1.0, 0.0, time)
+        };
+        // Shift held: 10 across and 20 down from the press goes down the diagonal, 15 each way
+        t.handle(&mut e, ev(Phase::Down, 100.0, 100.0, 0.0));
+        t.handle(&mut e, ev(Phase::Move, 110.0, 120.0, 0.1));
+        // already as the pen moves, not only where it lifts
+        assert!(line(&e, id, 0).path.iter().all(|p| (p.y - 115.0).abs() < 1e-3));
+        t.handle(&mut e, ev(Phase::Up, 110.0, 120.0, 0.2));
+        let s = line(&e, id, 0);
+        assert!(s.path.iter().all(|p| (p.y - 115.0).abs() < 1e-3) && (s.path[0].x - 35.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn pinch_vector_line_pulls_a_stretch_of_the_line_as_one_step() {
         // a 160 px line along y = 100, a sample a pixel apart, and one on a second vector layer
         let row = |y: f32| line_along(&(20..=180).map(|x| (x as f32, y)).collect::<Vec<_>>());
-        let (mut e, id) = editor_with(vec![row(100.0)], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![row(100.0)]);
         let m = e.to_screen();
         let original = line(&e, id, 0);
         // a press 10 px off the line grabs it (30 px across); dragged 20 px down
@@ -1759,7 +1911,7 @@ mod tests {
         e.set_pinch(Pinch::DEFAULT);
         e.add_vector_layer();
         let other = e.layer();
-        e.document.layer_mut(other).unwrap().strokes = vec![row(50.0)];
+        e.document.layer_mut(other).unwrap().strokes = vec![plain(row(50.0))];
         e.select_layer(id);
         assert!(e.pinch_press(m.apply(Vec2::new(100.0, 50.0)), 1.0));
         e.pinch_to(m.apply(Vec2::new(100.0, 40.0)), 1.0);
@@ -2181,7 +2333,7 @@ mod tests {
     fn pinch_and_redraw_pick_lines_only_where_the_selection_holds_them() {
         use craftstudiopaint_engine::selection::Selection;
         let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
-        let (mut e, id) = editor_with(vec![row], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![row]);
         let m = e.to_screen();
         // selected wholly right of 120 px, half from 110 to 119 px (not enough)
         let cover: Vec<u8> = (0..200 * 200)
@@ -2290,7 +2442,7 @@ mod tests {
     fn pinch_vector_line_holds_the_ends_as_fix_end_says() {
         use crate::panels::{correct_item, set_property};
         let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
-        let (mut e, id) = editor_with(vec![row], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![row]);
         let m = e.to_screen();
         let y =
             |e: &Editor, x: f32| line(e, id, 0).path.iter().find(|p| (p.x - x).abs() < 1e-3).map_or(f32::NAN, |p| p.y);
@@ -2318,7 +2470,7 @@ mod tests {
     #[test]
     fn pinch_vector_line_reaches_canvas_pixels_at_any_zoom() {
         let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
-        let (mut e, id) = editor_with(vec![row], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![row]);
         // at 200 % level 10 still reaches 40 canvas px: 20 px out, half the pull
         e.zoom_to(2.0, Vec2::new(100.0, 100.0));
         let m = e.to_screen();
@@ -2335,7 +2487,7 @@ mod tests {
         // a line along y = 100 and one down x = 100 crossing it; a press 3 px from both grabs both
         let across = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
         let down = line_along(&(20..=180).map(|y| (100.0, y as f32)).collect::<Vec<_>>());
-        let (mut e, id) = editor_with(vec![across.clone(), down], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![across.clone(), down]);
         let m = e.to_screen();
         let steps = e.history_done();
         assert!(e.pinch_press(m.apply(Vec2::new(103.0, 103.0)), 1.0));
@@ -2347,7 +2499,7 @@ mod tests {
         assert!((y - 120.0).abs() < 1e-3 && (b.x, (b.y * 1e3).round() / 1e3) == (100.0, 123.0), "{y} {b:?}");
         assert_eq!(e.history_done(), steps + 1);
         // the chosen layer's line 12 px off wins over another layer's 1 px off
-        let (mut e, id) = editor_with(vec![across], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![across]);
         e.add_vector_layer();
         let other = e.layer();
         e.document.layer_mut(other).unwrap().strokes =
@@ -2365,7 +2517,7 @@ mod tests {
     fn pinch_vector_line_adds_points_by_halving_and_connects_lines_drawn_alike() {
         use crate::panels::{correct_item, correct_rows, set_property};
         // a line of two samples: pieces within 40 px of the grab halved until 12.6 px at most
-        let (mut e, id) = editor_with(vec![line_along(&[(20.0, 100.0), (180.0, 100.0)])], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![line_along(&[(20.0, 100.0), (180.0, 100.0)])]);
         let m = e.to_screen();
         e.set_pinch(Pinch { add_points: true, ..Pinch::DEFAULT });
         assert!(e.pinch_press(m.apply(Vec2::new(100.0, 100.0)), 1.0));
@@ -2376,7 +2528,7 @@ mod tests {
         // Connect line: a pulled line's free end joined to a line drawn alike within 8 px
         let a = line_along(&(20..=150).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
         let b = line_along(&(156..=190).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
-        let (mut e, id) = editor_with(vec![a, b], PINCH_SUB);
+        let (mut e, id) = pinch_with(vec![a, b]);
         let count = |e: &Editor| e.document().layer(id).map_or(0, |l| l.strokes.len());
         let pull = |e: &mut Editor| {
             assert!(e.pinch_press(m.apply(Vec2::new(140.0, 100.0)), 1.0));
@@ -2434,6 +2586,31 @@ mod tests {
         }
         e.redraw_release(Some(m.apply(Vec2::new(140.0, 118.0))));
         assert!((line(&e, id, 0).path[60].y - 118.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn redraw_vector_line_snaps_to_the_grid_when_nothing_else_takes_it() {
+        // a line along y = 100 under the default grid (a line every 25 px), shown and snapped to
+        let row = line_along(&(20..=180).map(|x| (x as f32, 100.0)).collect::<Vec<_>>());
+        let (mut e, id) = editor_with(vec![row.clone()], REDRAW_SUB);
+        e.set_grid_shown(true);
+        e.set_snap_grid(true);
+        let m = e.to_screen();
+        let redraw = |e: &mut Editor| {
+            assert!(e.redraw_press(m.apply(Vec2::new(60.0, 108.0))));
+            for x in (62..=140).step_by(2) {
+                e.redraw_to(m.apply(Vec2::new(x as f32, 108.0)));
+            }
+            e.redraw_release(Some(m.apply(Vec2::new(140.0, 108.0))));
+        };
+        // the pen 8 px under the line: taken onto the grid line it is nearest, the line itself
+        redraw(&mut e);
+        assert!(line(&e, id, 0).path.iter().all(|p| (p.y - 100.0).abs() < 0.01), "{:?}", line(&e, id, 0).path[60]);
+        // the grid not snapped to: along the pen
+        let (mut e, id) = editor_with(vec![row], REDRAW_SUB);
+        e.set_grid_shown(true);
+        redraw(&mut e);
+        assert!((line(&e, id, 0).path[60].y - 108.0).abs() < 0.01, "{:?}", line(&e, id, 0).path[60]);
     }
 
     #[test]

@@ -1097,6 +1097,8 @@ impl Editor {
                 sub,
                 zoom: 1.0,
                 seed: 0,
+                // Outline Selection lays splines
+                curve: craftstudiopaint_engine::vector::CurveKind::Spline,
             }));
         }
         self.document.redraw(id);
@@ -2011,6 +2013,8 @@ mod tests {
         // 2 px out from the edge (the line's middle), closed, a corner at every turn
         assert_eq!(at, vec![(48.0, 18.0), (82.0, 18.0), (82.0, 52.0), (48.0, 52.0), (48.0, 18.0)]);
         assert_eq!((s.settings.size_px(), s.colour.rgb_hex(), s.corners.len()), (4.0, 0xFF0000, 5));
+        // its lines are splines
+        assert_eq!(s.curve, craftstudiopaint_engine::vector::CurveKind::Spline);
         // drawn: the line covers 46..50 above the top, nothing inside the selection
         assert_eq!((l.pixels.pixel(65, 17)[3], l.pixels.pixel(65, 35)[3], l.pixels.pixel(65, 21)[3]), (255, 0, 0));
         // inside: in by half the width; one undo takes it off
@@ -2098,6 +2102,7 @@ mod tests {
             sub: Rgba::BLACK,
             zoom: 1.0,
             seed: 1,
+            curve: Default::default(),
         };
         if let Some(l) = e.document.layer_mut(id) {
             l.strokes = vec![std::sync::Arc::new(line)];

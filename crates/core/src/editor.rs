@@ -167,6 +167,8 @@ struct Stroke {
     grid_on: Option<grid::GridOn>,
     /// Its undo step's name (none: the tool in hand's).
     name: Option<String>,
+    /// The figure it lays (its curve kind and control points), none for a pen's stroke.
+    figure: Option<figures::FigureLine>,
 }
 
 /// A layer property changed by a run of edits that make one undo step together (a slider
@@ -1803,6 +1805,7 @@ impl Editor {
             snap_grid,
             grid_on: None,
             name: None,
+            figure: None,
         });
         self.stroke_to(at, pen);
         true
@@ -1961,7 +1964,7 @@ impl Editor {
             pixels.drop_clear_tiles();
         }
         if stroke.kind == LayerKind::Vector && !stroke.on_mask {
-            self.keep_vector_stroke(stroke.layer, &stroke.engine, end.path);
+            self.keep_vector_stroke(stroke.layer, &stroke.engine, end.path, stroke.figure.as_ref());
         }
         if stroke.before.document != self.document {
             self.step_name = None;
@@ -1990,20 +1993,22 @@ impl Editor {
         }
     }
 
-    /// A stroke on a vector layer ends: kept as a line, or (an eraser) taking lines away as its
-    /// vector eraser says (any other eraser takes away the parts it touched), the layer drawn
-    /// again from its lines.
+    /// A stroke on a vector layer ends: kept as a line (a pen's quadratic; a figure's of its kind,
+    /// its control points the figure's), or (an eraser) taking lines away as its vector eraser
+    /// says (any other eraser takes away the parts it touched), the layer drawn again from its
+    /// lines.
     fn keep_vector_stroke(
         &mut self,
         id: LayerId,
         engine: &StrokeEngine,
         path: Vec<craftstudiopaint_engine::stroke::PathPoint>,
+        figure: Option<&figures::FigureLine>,
     ) {
         let s = engine.settings();
         let erasing = matches!(s.ink.blend, BlendMode::Erase | BlendMode::EraseCompare);
         if !erasing {
             let (colour, sub) = engine.colours();
-            let line = VectorStroke {
+            let mut line = VectorStroke {
                 path,
                 pins: Vec::new(),
                 corners: Vec::new(),
@@ -2013,7 +2018,11 @@ impl Editor {
                 sub,
                 zoom: engine.zoom(),
                 seed: engine.seed(),
+                curve: vector::CurveKind::Quadratic,
             };
+            if let Some(f) = figure {
+                f.shape(&mut line);
+            }
             if let Some(l) = self.document.layer_mut(id) {
                 l.strokes.push(Arc::new(line));
             }

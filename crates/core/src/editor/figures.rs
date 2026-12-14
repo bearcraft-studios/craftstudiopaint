@@ -17,6 +17,7 @@ use craftstudiopaint_engine::paint::StrokePaint;
 use craftstudiopaint_engine::rulers::Ruler;
 use craftstudiopaint_engine::stroke::{Sample, StrokeEngine};
 use craftstudiopaint_engine::subtool::{AntiAliasing, BlendMode, BrushSettings};
+use craftstudiopaint_engine::vector::{CurveKind, VectorStroke};
 
 use super::rulers::{
     CURVE, CURVE_BEZIER, CURVE_POLYLINE, CURVE_SPLINE, FIGURE, FIGURE_ELLIPSE, FIGURE_POLYGON, FIGURE_RECTANGLE,
@@ -79,6 +80,72 @@ impl Default for FigureSettings {
             }
         }
         FigureSettings { subs, curve: CURVE_SPLINE, corners: craftstudiopaint_engine::rulers::DEFAULT_CORNERS }
+    }
+}
+
+/// The line a figure lays on a vector layer: its curve kind, the points it is made through (its
+/// control points; none: found along the line as a pen's are) and whether they are corners.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FigureLine {
+    pub curve: CurveKind,
+    pub points: Vec<Vec2>,
+    pub corners: bool,
+}
+
+impl FigureLine {
+    /// The line figure `ruler` lays: a straight line, a polyline, a rectangle and a polygon
+    /// straight pieces through their corners; a continuous curve a spline through its points; an
+    /// ellipse a spline; a curve (and a continuous curve of quadratic pieces) quadratic through
+    /// its ends and the middles of its neighbouring control points; a Bézier curve cubic through
+    /// its anchors.
+    pub fn of(ruler: &Ruler) -> FigureLine {
+        let (curve, points, corners) = match ruler {
+            Ruler::Line { a, b } => (CurveKind::Polyline, vec![*a, *b], true),
+            Ruler::Polyline { points } => (CurveKind::Polyline, points.clone(), true),
+            Ruler::Polygon { .. } => (CurveKind::Polyline, ruler.path(), true),
+            Ruler::Curve { points } => (CurveKind::Spline, points.clone(), false),
+            Ruler::Ellipse { .. } => (CurveKind::Spline, Vec::new(), false),
+            Ruler::Bezier { anchors } => (CurveKind::Cubic, anchors.iter().map(|a| a.0).collect(), false),
+            Ruler::Quadratic { points } => {
+                let n = points.len();
+                let mut through: Vec<Vec2> = points.first().copied().into_iter().collect();
+                for i in 1..n.saturating_sub(2) {
+                    if let (Some(a), Some(b)) = (points.get(i), points.get(i + 1)) {
+                        through.push((*a + *b) * 0.5);
+                    }
+                }
+                through.extend(points.last().copied().filter(|_| n >= 2));
+                (CurveKind::Quadratic, through, false)
+            }
+            _ => (CurveKind::Quadratic, Vec::new(), false),
+        };
+        FigureLine { curve, points, corners }
+    }
+
+    /// Gives `line` (laid along the figure) its kind and, when the figure has points, those
+    /// points as its control points (the samples of its path at them, in order), corners when
+    /// the figure's are.
+    pub fn shape(&self, line: &mut VectorStroke) {
+        line.curve = self.curve;
+        if self.points.len() < 2 || line.path.len() < 2 {
+            return;
+        }
+        let last = line.path.len() - 1;
+        let mut from = 0usize;
+        let mut at = Vec::with_capacity(self.points.len());
+        for q in &self.points {
+            let d = |i: usize| line.path.get(i).map_or(f32::INFINITY, |p| (p.x - q.x).hypot(p.y - q.y));
+            // the first sample on it from the last found, else the nearest from there on
+            let i = (from..=last)
+                .find(|i| d(*i) <= 1e-2)
+                .unwrap_or_else(|| (from..=last).min_by(|a, b| d(*a).total_cmp(&d(*b))).unwrap_or(from));
+            at.push(i);
+            from = i;
+        }
+        line.pins = at.into_iter().filter(|i| *i != 0 && *i != last).collect();
+        line.pins.dedup();
+        line.corners = if self.corners { line.pins.clone() } else { Vec::new() };
+        line.fitted = true;
     }
 }
 
@@ -160,10 +227,11 @@ impl Editor {
     pub(super) fn figure_lay(&mut self, ruler: Ruler, sub: u8) -> bool {
         self.figure = None;
         if sub == IN_HAND {
-            // a straight line with the sub tool in hand's brush, named as its strokes are
+            // a straight line with the sub tool in hand's brush, named as its strokes are (on a
+            // vector layer a line of one straight piece through its ends)
             let Ruler::Line { a, b } = ruler else { return false };
             let (settings, name) = (self.settings().clone(), self.tool_step_name());
-            return self.lay_line(&[a, b], settings, name);
+            return self.lay_line(&[a, b], settings, name, FigureLine::of(&ruler));
         }
         let Some(s) = self.figure_settings.subs.get(usize::from(sub)).copied() else { return false };
         let mut path = match &ruler {
@@ -181,12 +249,19 @@ impl Editor {
         settings.anti_aliasing = s.anti_aliasing;
         settings.ink.opacity = s.opacity;
         let name = format!("{TOOL}/{GROUP}/{}", FIGURE_SUBS.get(usize::from(sub)).copied().unwrap_or(""));
-        self.lay_line(&path, settings, name)
+        self.lay_line(&path, settings, name, FigureLine::of(&ruler))
     }
 
     /// A stroke laid along `path` (canvas pixels) with `settings` in the main colour on the chosen
-    /// layer (or its mask), as a pen held evenly would lay it: one step named `name`.
-    pub(super) fn lay_line(&mut self, path: &[Vec2], settings: BrushSettings, name: String) -> bool {
+    /// layer (or its mask), as a pen held evenly would lay it: one step named `name`; on a vector
+    /// layer a line shaped as `figure` says.
+    pub(super) fn lay_line(
+        &mut self,
+        path: &[Vec2],
+        settings: BrushSettings,
+        name: String,
+        figure: FigureLine,
+    ) -> bool {
         self.end_stroke();
         if path.len() < 2 {
             return false;
@@ -229,6 +304,7 @@ impl Editor {
             snap_grid: false,
             grid_on: None,
             name: Some(name),
+            figure: Some(figure),
         });
         // the path walked a pixel at a time, as an even hand
         let mut time = 0.0f64;
@@ -345,5 +421,83 @@ mod tests {
         // closed: the side back to the start drawn too
         assert!(l.pixels.pixel(60, 55)[3] > 100, "the closing side");
         assert!(!e.ruler_making());
+        // straight pieces through its three points (closed: back to the first), each a corner
+        let s = &l.strokes[0];
+        assert_eq!(s.curve, CurveKind::Polyline);
+        let at = |i: usize| (s.path[i].x.round(), s.path[i].y.round());
+        let c = s.controls();
+        assert_eq!(
+            c.iter().map(|i| at(*i)).collect::<Vec<_>>(),
+            [(20.0, 20.0), (180.0, 20.0), (100.0, 90.0), (20.0, 20.0)]
+        );
+        assert_eq!(s.corners, c[1..3]);
+    }
+
+    #[test]
+    fn a_straight_line_with_the_sub_tool_in_hand_is_one_straight_piece_on_a_vector_layer() {
+        let mut e = editor();
+        let v = e.add_vector_layer();
+        let ruler = Ruler::Line { a: Vec2::new(20.0, 30.0), b: Vec2::new(150.0, 70.0) };
+        assert!(e.figure_lay(ruler, IN_HAND));
+        let s = e.document().layer(v).unwrap().strokes.last().unwrap().clone();
+        assert!(s.fitted && s.curve == CurveKind::Polyline && s.controls().len() == 2);
+    }
+
+    #[test]
+    fn figures_lay_lines_of_their_kind_through_their_points() {
+        let mut e = editor();
+        let v = e.add_vector_layer();
+        let last = |e: &Editor| e.document().layer(v).unwrap().strokes.last().unwrap().clone();
+        let ends = |s: &VectorStroke| {
+            s.controls().iter().map(|i| (s.path[*i].x.round(), s.path[*i].y.round())).collect::<Vec<_>>()
+        };
+        // a straight line: straight pieces, its two ends its only control points
+        press(&mut e, STRAIGHT, (20.0, 50.0), (180.0, 50.0));
+        let s = last(&e);
+        assert!(s.fitted && s.curve == CurveKind::Polyline);
+        assert_eq!(ends(&s), [(20.0, 50.0), (180.0, 50.0)]);
+        // a rectangle: straight pieces through its four corners, back to the first
+        press(&mut e, RECTANGLE, (40.0, 20.0), (160.0, 80.0));
+        let s = last(&e);
+        assert_eq!(s.curve, CurveKind::Polyline);
+        assert_eq!(s.controls().len(), 5);
+        assert_eq!(s.corners.len(), 3);
+        // a curve: quadratic, through its two ends
+        press(&mut e, BEND, (20.0, 80.0), (180.0, 80.0));
+        let c = e.to_screen().apply(Vec2::new(100.0, 20.0));
+        assert!(e.figure_begin(c, BEND));
+        e.ruler_end();
+        let s = last(&e);
+        assert!(s.fitted && s.curve == CurveKind::Quadratic);
+        assert_eq!(ends(&s), [(20.0, 80.0), (180.0, 80.0)]);
+        // an ellipse: a spline, its control points found along it
+        press(&mut e, ELLIPSE, (40.0, 20.0), (160.0, 80.0));
+        let fix = e.to_screen().apply(Vec2::new(160.0, 80.0));
+        assert!(e.figure_begin(fix, ELLIPSE));
+        e.ruler_end();
+        let s = last(&e);
+        assert!(!s.fitted && s.curve == CurveKind::Spline);
+        // the lines kind by kind (a continuous curve as its curve setting says)
+        let r = |points: &[(f32, f32)]| points.iter().map(|p| Vec2::new(p.0, p.1)).collect::<Vec<_>>();
+        let pts = r(&[(0.0, 0.0), (10.0, 0.0), (20.0, 10.0), (30.0, 0.0)]);
+        assert_eq!(FigureLine::of(&Ruler::Curve { points: pts.clone() }).curve, CurveKind::Spline);
+        assert_eq!(FigureLine::of(&Ruler::Polyline { points: pts.clone() }).curve, CurveKind::Polyline);
+        let b = FigureLine::of(&Ruler::Bezier { anchors: pts.iter().map(|p| (*p, *p)).collect() });
+        assert_eq!((b.curve, b.points.len(), b.corners), (CurveKind::Cubic, 4, false));
+        // quadratic pieces run through the first point, the middles of the control points
+        // between and the last
+        let q = FigureLine::of(&Ruler::Quadratic { points: pts });
+        assert_eq!(q.curve, CurveKind::Quadratic);
+        assert_eq!(q.points, r(&[(0.0, 0.0), (15.0, 5.0), (30.0, 0.0)]));
+        // a pen's stroke is quadratic, its control points found along it
+        let mut e = editor();
+        let v = e.add_vector_layer();
+        let a = e.to_screen().apply(Vec2::new(20.0, 30.0));
+        let b = e.to_screen().apply(Vec2::new(120.0, 40.0));
+        assert!(e.stroke_begin(a, crate::editor::PenState::new(1.0, 0.0)));
+        e.stroke_to(b, crate::editor::PenState::new(1.0, 0.1));
+        e.stroke_end();
+        let l = e.document().layer(v).unwrap();
+        assert!(l.strokes.iter().all(|s| s.curve == CurveKind::Quadratic && !s.fitted) && !l.strokes.is_empty());
     }
 }
