@@ -3,10 +3,14 @@
 //! "refer multiple" switched, the layer picker's layers added or taken out, the eraser taken for
 //! the moment.
 
+use craftstudiopaint_engine::document::LayerKind;
 use craftstudiopaint_engine::geom::Vec2;
+use craftstudiopaint_engine::rulers::Ruler;
+use craftstudiopaint_engine::vector;
 
 use super::Editor;
 use super::figures::IN_HAND;
+use super::object::OBJECT_REACH;
 use super::rulers::LINEAR;
 use crate::modkeys::ToolRef;
 
@@ -185,6 +189,137 @@ impl Editor {
     /// The interlocked drag called off: the layer as it was.
     pub fn interlock_cancel(&mut self) {
         self.transform_cancel();
+    }
+}
+
+/// The canvas menu's lines that work where its press was (the object tool's menus): a line's
+/// control points and the perspective ruler's points and guides, within the object tool's reach.
+impl Editor {
+    /// The chosen vector layer's line under screen point `at` and, if any, its control point
+    /// there.
+    fn menu_line_at(&self, at: Vec2) -> Option<(usize, Option<usize>)> {
+        let p = self.screen_to_canvas(at)?;
+        let screen = OBJECT_REACH * self.viewport.density.max(0.1);
+        let l = self.document.layer(self.layer).filter(|l| l.kind == LayerKind::Vector && l.visible && !l.locked)?;
+        let line = vector::line_at(&l.strokes, p.x, p.y, screen / self.zoom().max(1e-3))?;
+        let s = l.strokes.get(line)?;
+        let m = self.to_screen();
+        let k = s
+            .controls()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(k, c)| s.path.get(c).map(|q| (k, m.apply(Vec2::new(q.x, q.y)).distance(at))))
+            .filter(|(_, d)| *d <= screen)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k);
+        Some((line, k))
+    }
+
+    /// Whether control point process `process` (1 add, 2 delete, 3 switch corner, 6 split line:
+    /// the control point tool's numbers) would change the line under screen point `at`.
+    pub fn menu_point_can(&self, at: Vec2, process: u8) -> bool {
+        let Some((line, k)) = self.menu_line_at(at) else { return false };
+        let Some(s) = self.document.layer(self.layer).and_then(|l| l.strokes.get(line)) else { return false };
+        match process {
+            1 => self.screen_to_canvas(at).is_some_and(|p| s.with_control_added(p.x, p.y).is_some()),
+            2 => k.is_some_and(|k| s.with_control_removed(k).is_some()),
+            3 => k.is_some_and(|k| s.with_corner_switched(k) != **s),
+            6 => k.is_some_and(|k| s.split_at(k).is_some()),
+            _ => false,
+        }
+    }
+
+    /// Control point process `process` done at screen point `at`, as the control point tool's
+    /// press with it does (one step); the lines picked stay on the same lines, a split line's two
+    /// parts both picked.
+    pub fn menu_point(&mut self, at: Vec2, process: u8) -> bool {
+        if !self.menu_point_can(at, process) {
+            return false;
+        }
+        let Some((line, _)) = self.menu_line_at(at) else { return false };
+        let count = |e: &Editor| e.document.layer(e.layer).map_or(0, |l| l.strokes.len());
+        let before = count(self);
+        if !self.point_press_as(at, Some(process)) {
+            return false;
+        }
+        let added = count(self).saturating_sub(before);
+        let layer = self.layer;
+        if let Some(p) = self.picked.as_mut().filter(|p| p.layer == layer) {
+            let had = p.lines.contains(&line);
+            for i in &mut p.lines {
+                if *i > line {
+                    *i += added;
+                }
+            }
+            if had && added > 0 {
+                p.lines.extend((1..=added).map(|k| line + k));
+            }
+            p.point = None;
+        }
+        true
+    }
+
+    /// The chosen layer's perspective ruler's vanishing point and guide under screen point `at`.
+    fn menu_perspective_at(&self, at: Vec2) -> (Option<usize>, Option<usize>) {
+        let reach = OBJECT_REACH * self.viewport.density.max(0.1);
+        let m = self.to_screen();
+        let Some(Ruler::Perspective { points, guides, .. }) = self
+            .document
+            .layer(self.layer)
+            .and_then(|l| l.rulers.iter().find(|r| matches!(r, Ruler::Perspective { .. })))
+        else {
+            return (None, None);
+        };
+        let point = points.iter().position(|q| m.apply(*q).distance(at) <= reach);
+        // on a guide's ray from its vanishing point (a press on the point is the point's)
+        let guide = guides.iter().position(|(k, g)| {
+            let Some(vp) = points.get(usize::from(*k)) else { return false };
+            let (a, b) = (m.apply(*vp), m.apply(*g));
+            let d = b - a;
+            let len2 = d.x * d.x + d.y * d.y;
+            let t = ((at - a).x * d.x + (at - a).y * d.y) / len2.max(1e-6);
+            len2 >= 1e-6 && t >= 0.0 && (a + d * t).distance(at) <= reach
+        });
+        (point, guide.filter(|_| point.is_none()))
+    }
+
+    /// Whether a press at screen point `at` is on the chosen layer's perspective ruler: a
+    /// vanishing point, a guide or one of the object tool's handles for it.
+    pub fn menu_on_perspective(&self, at: Vec2) -> bool {
+        let reach = OBJECT_REACH * self.viewport.density.max(0.1);
+        let near = |q: &Vec2| q.distance(at) <= reach;
+        let h = self.perspective_handles();
+        let (point, guide) = self.menu_perspective_at(at);
+        point.is_some()
+            || guide.is_some()
+            || h.points.iter().any(near)
+            || h.mover.as_ref().is_some_and(near)
+            || h.guides.iter().any(|(c, dots, diamond)| near(c) || dots.iter().any(near) || near(diamond))
+            || h.level.as_ref().is_some_and(|(c, dots)| near(c) || dots.iter().any(near))
+    }
+
+    /// Whether perspective ruler process `process` (1 delete vanishing point, 3 delete guide, 4
+    /// fix vanishing point, 5 infinitize: the ruler tool's numbers) has something under screen
+    /// point `at`.
+    pub fn menu_perspective_can(&self, at: Vec2, process: u8) -> bool {
+        let (point, guide) = self.menu_perspective_at(at);
+        match process {
+            1 | 4 | 5 => point.is_some(),
+            3 => guide.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Perspective ruler process `process` done at screen point `at`, as the ruler tool's press
+    /// with it does (one step "Perspective ruler").
+    pub fn menu_perspective(&mut self, at: Vec2, process: u8) -> bool {
+        if !self.menu_perspective_can(at, process) {
+            return false;
+        }
+        match process {
+            1 | 3 => self.perspective_take_away(at, process == 1),
+            _ => self.perspective_point_switch(at, process == 4),
+        }
     }
 }
 

@@ -404,6 +404,11 @@ pub enum Action {
     ModifierKeysDetailItem(u16),
     ModifierKeysDetailOpen(u16),
     ModifierKeysDetailAnswer(bool),
+    /// The canvas menu's lines that work where its press was: the control point tool's
+    /// processes (1 add, 2 delete, 3 switch corner, 6 split line) and the perspective ruler's (1
+    /// delete vanishing point, 3 delete guide, 4 fix vanishing point, 5 infinitize).
+    CanvasPoint(u8),
+    CanvasPerspective(u8),
     /// Layer › Convert Layer...: its dialog.
     ConvertLayer,
     /// Layer › Layer Settings › Change Layer Name...: its dialog.

@@ -1,13 +1,19 @@
 //! The canvas's own menu: what a press set to "Show Menu" (Modifier Key Settings) opens where it
 //! was made. The lines depend on what the canvas is busy with: as a rule the edit lines, while a
-//! transform is under way its modes and OK / Cancel, and while a mesh is bent only Undo, Redo, OK
-//! and Cancel. Each line does what the menu bar's line of the same name does.
+//! transform is under way its modes and OK / Cancel, while a mesh is bent only Undo, Redo, OK and
+//! Cancel, and with the object tool the lines of what it works on (a vector layer's control
+//! points, a perspective ruler's points and guides, a balloon, a frame border, focus or speed
+//! lines). Each line does what the menu bar's line of the same name does; the control point and
+//! ruler lines work where the menu's press was.
 
 use super::hits::Action;
 use super::menus::Item;
 use crate::commands::Command;
 use crate::editor::Editor;
+use crate::editor::comic_edit::ComicPick;
+use crate::touch::ToolMode;
 use craftstudiopaint_engine::document::LayerKind;
+use craftstudiopaint_engine::geom::Vec2;
 
 /// Which of the canvas's menus a press opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,19 +22,43 @@ pub enum CanvasMenu {
     Plain,
     /// A transform under way (not a mesh).
     Transform,
-    /// Mesh Transformation under way.
+    /// Mesh Transformation or Puppet warp under way (no modes to change to).
     Mesh,
+    /// The object tool on a vector layer: its lines' control points.
+    Lines,
+    /// The object tool on a balloon.
+    Balloon,
+    /// The object tool on a frame folder's border.
+    Frame,
+    /// The object tool on focus or speed lines.
+    Streams,
+    /// The object tool on the chosen layer's perspective ruler.
+    Perspective,
 }
 
 impl CanvasMenu {
-    /// The menu for the editor as it stands.
-    pub fn of(e: &Editor) -> CanvasMenu {
-        if !e.transforming() {
-            CanvasMenu::Plain
-        } else if e.transform_mesh().is_some() {
-            CanvasMenu::Mesh
-        } else {
-            CanvasMenu::Transform
+    /// The menu for the editor as it stands, with tool mode `mode` in hand and the menu's press at
+    /// screen point `at` (screen pixels).
+    pub fn of(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> CanvasMenu {
+        if e.transforming() {
+            return if e.transform_mesh().is_some() || e.transform_puppet().is_some() {
+                CanvasMenu::Mesh
+            } else {
+                CanvasMenu::Transform
+            };
+        }
+        if mode != ToolMode::Operation(0) {
+            return CanvasMenu::Plain;
+        }
+        let vector = e.document().layer(e.layer()).is_some_and(|l| l.kind == LayerKind::Vector);
+        match e.comic_pick() {
+            _ if at.is_some_and(|a| e.menu_on_perspective(a)) => CanvasMenu::Perspective,
+            Some(ComicPick::Balloon { .. }) => CanvasMenu::Balloon,
+            Some(ComicPick::Streams { .. }) => CanvasMenu::Streams,
+            Some(ComicPick::Image { .. }) => CanvasMenu::Plain,
+            None if e.chosen_frame().is_some() => CanvasMenu::Frame,
+            None if e.picked().is_some() || vector => CanvasMenu::Lines,
+            None => CanvasMenu::Plain,
         }
     }
 }
@@ -69,33 +99,66 @@ fn sep() -> Item {
     }
 }
 
-/// The lines of the canvas's menu for the editor as it stands (lit as the menu bar's are).
-pub fn items(e: &Editor) -> Vec<Item> {
+/// The edit lines every menu has after Undo and Redo: Cut, Copy, Paste, Paste to shown position and
+/// Delete (lit as the menu bar's are).
+fn edit_lines(e: &Editor) -> Vec<Item> {
     let layer = e.document().layer(e.layer());
     let paintable = layer.is_some_and(|l| l.paintable());
     let raster = layer.is_some_and(|l| l.kind == LayerKind::Raster);
+    vec![
+        line("Cut", 't', false, Action::Cut, e.selection().is_some() && paintable && raster),
+        line("Copy", 'c', false, Action::Copy, e.can_copy()),
+        line("Paste", 'p', false, Action::Paste, e.can_paste()),
+        line("Paste to shown position", 'w', false, Action::PasteShown, e.can_paste()),
+        line("Delete", 'e', false, Action::Clear, paintable),
+    ]
+}
+
+/// The control point lines (Split line where `split`), each lit when it would change the line
+/// under the menu's press at `at` (none: greyed).
+fn point_lines(e: &Editor, at: Option<Vec2>, split: bool) -> Vec<Item> {
+    let can = |k: u8| at.is_some_and(|a| e.menu_point_can(a, k));
+    let mut v = vec![
+        line("Add control point", 'a', false, Action::CanvasPoint(1), can(1)),
+        line("Delete control point", 'v', false, Action::CanvasPoint(2), can(2)),
+        line("Switch corner", 'o', false, Action::CanvasPoint(3), can(3)),
+    ];
+    if split {
+        v.push(line("Split line", 'd', false, Action::CanvasPoint(6), can(6)));
+    }
+    v
+}
+
+/// The lines of the canvas's menu for the editor as it stands, with tool mode `mode` in hand and
+/// the menu's press at screen point `at` (lit as the menu bar's are).
+pub fn items(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> Vec<Item> {
+    let layer = e.document().layer(e.layer());
+    let paintable = layer.is_some_and(|l| l.paintable());
     let adjustable = e.can_adjust() && !e.transforming();
     let undo = line("Undo", 'u', false, Action::Cmd(Command::Undo), e.can_undo());
     let redo = line("Redo", 'r', false, Action::Cmd(Command::Redo), e.can_redo());
     let ok = line("OK", 'f', false, Action::TransformOk, e.transforming());
     let cancel = line("Cancel", 'c', false, Action::TransformCancel, e.transforming());
-    match CanvasMenu::of(e) {
-        CanvasMenu::Plain => vec![
-            undo,
-            redo,
-            sep(),
-            line("Cut", 't', false, Action::Cut, e.selection().is_some() && paintable && raster),
-            line("Copy", 'c', false, Action::Copy, e.can_copy()),
-            line("Paste", 'p', false, Action::Paste, e.can_paste()),
-            line("Paste to shown position", 'w', false, Action::PasteShown, e.can_paste()),
-            line("Delete", 'e', false, Action::Clear, paintable),
-            line("Fill", 'f', false, Action::Fill, paintable),
-            sep(),
-            line("Scale/Rotate", 's', true, Action::Transform(0), adjustable),
-            line("Free Transform", 'd', true, Action::Transform(3), adjustable),
-            sep(),
-            line("Select All", 'a', false, Action::SelectAll, true),
-        ],
+    // the object tool's lines, then Undo, Redo and the edit lines
+    let head = |mut v: Vec<Item>, undo: Item, redo: Item| -> Vec<Item> {
+        v.extend([sep(), undo, redo, sep()]);
+        v.extend(edit_lines(e));
+        v
+    };
+    match CanvasMenu::of(e, mode, at) {
+        CanvasMenu::Plain => {
+            let mut v = vec![undo, redo, sep()];
+            v.extend(edit_lines(e));
+            v.extend([
+                line("Fill", 'f', false, Action::Fill, paintable),
+                sep(),
+                line("Scale/Rotate", 's', true, Action::Transform(0), adjustable),
+                line("Free Transform", 'd', true, Action::Transform(3), adjustable),
+                sep(),
+                line("Select All", 'a', false, Action::SelectAll, true),
+            ]);
+            v
+        }
         // the transform's modes (Action::Transform's numbers: while one is under way they change
         // its mode) and its flips
         CanvasMenu::Transform => vec![
@@ -118,6 +181,33 @@ pub fn items(e: &Editor) -> Vec<Item> {
             cancel,
         ],
         CanvasMenu::Mesh => vec![undo, redo, sep(), ok, cancel],
+        CanvasMenu::Lines => head(point_lines(e, at, true), undo, redo),
+        // a balloon's and a frame border's points: not editable this way here (greyed)
+        CanvasMenu::Balloon | CanvasMenu::Frame => head(point_lines(e, None, false), undo, redo),
+        CanvasMenu::Streams => {
+            let mut v = head(point_lines(e, None, false), undo, redo);
+            v.extend([sep(), line("Selection from Ruler", 's', false, Action::Nothing, false)]);
+            v
+        }
+        CanvasMenu::Perspective => {
+            let can = |k: u8| at.is_some_and(|a| e.menu_perspective_can(a, k));
+            head(
+                vec![
+                    line("Add vanishing point", 'a', false, Action::Nothing, false),
+                    line("Delete vanishing point", 'v', false, Action::CanvasPerspective(1), can(1)),
+                    line("Add guide", 'g', false, Action::Nothing, false),
+                    line("Delete guide", 'm', false, Action::CanvasPerspective(3), can(3)),
+                    line("Fix vanishing point", 'k', false, Action::CanvasPerspective(4), can(4)),
+                    line("Infinitize", 'l', false, Action::CanvasPerspective(5), can(5)),
+                    line("Enable snapping to vanishing point", 's', false, Action::Nothing, false),
+                    sep(),
+                    line("Fix eye level", 'f', false, Action::Nothing, false),
+                    line("Horizontalize eye level", 'h', false, Action::Nothing, false),
+                ],
+                undo,
+                redo,
+            )
+        }
     }
 }
 

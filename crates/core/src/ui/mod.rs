@@ -406,6 +406,9 @@ pub struct Ui {
     /// The gradient bar's (+) pressed: Flip and Advanced Settings... show under it.
     pub(crate) bar_open: bool,
     pub(crate) menu: Option<OpenMenu>,
+    /// Where the canvas's menu was last opened (screen pixels): its control point and ruler lines
+    /// work there.
+    pub(crate) canvas_at: Option<Vec2>,
     pub(crate) popup: Option<Popup>,
     /// The dialog's list whose list was open last: the tablet's box keeps a white rim (measured)
     /// until another of the dialog's controls is pressed.
@@ -647,6 +650,7 @@ impl Ui {
             bar_y: 0.0,
             bar_open: false,
             menu: None,
+            canvas_at: None,
             popup: None,
             list_focus: None,
             dialog: None,
@@ -1212,6 +1216,7 @@ impl Ui {
             let (x, y) = (at.x / self.density, at.y / self.density);
             if x.is_finite() && y.is_finite() {
                 self.popup = None;
+                self.canvas_at = Some(at);
                 self.menu = Some(OpenMenu::new(CANVAS_MENU, R::new(x, y, 0.0, 0.0)));
                 self.bump();
             }
@@ -3523,6 +3528,17 @@ impl Ui {
             Action::Transform(10) => {
                 if !e.transform_begin_puppet() {
                     self.tell("There is nothing to transform on this layer.".to_owned());
+                }
+            }
+            // the canvas's menu's control point and perspective ruler lines, where it was opened
+            Action::CanvasPoint(k) => {
+                if let Some(at) = self.canvas_at {
+                    e.menu_point(at, k);
+                }
+            }
+            Action::CanvasPerspective(k) => {
+                if let Some(at) = self.canvas_at {
+                    e.menu_perspective(at, k);
                 }
             }
             // the canvas's menu while a transform is under way: its mode lines change the mode

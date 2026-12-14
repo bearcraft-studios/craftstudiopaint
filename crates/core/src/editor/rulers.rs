@@ -586,7 +586,7 @@ impl Editor {
 
     /// The chosen layer's perspective ruler loses the vanishing point (`point`) or the guide
     /// under screen point `at` (a one-point ruler losing its point goes).
-    fn perspective_take_away(&mut self, at: Vec2, point: bool) -> bool {
+    pub(super) fn perspective_take_away(&mut self, at: Vec2, point: bool) -> bool {
         let reach = super::object::OBJECT_REACH * self.viewport.density.max(0.1);
         let m = self.to_screen();
         let Some(r) = self
@@ -621,7 +621,7 @@ impl Editor {
     /// The chosen layer's perspective ruler's vanishing point under screen point `at` fixed in
     /// place or freed again (`fix`), or sent to infinity (its way: see [`Ruler::infinite_way`]);
     /// one step "Perspective ruler".
-    fn perspective_point_switch(&mut self, at: Vec2, fix: bool) -> bool {
+    pub(super) fn perspective_point_switch(&mut self, at: Vec2, fix: bool) -> bool {
         let reach = super::object::OBJECT_REACH * self.viewport.density.max(0.1);
         let m = self.to_screen();
         let Some(r) = self
