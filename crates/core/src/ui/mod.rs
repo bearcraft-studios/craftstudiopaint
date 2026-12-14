@@ -4413,8 +4413,10 @@ impl Ui {
         std::mem::take(&mut self.picture_for_sub_view)
     }
 
+    /// A Color Match picture added (read: its file filter takes PNG, JPEG, TIFF, BMP, Targa and
+    /// WebP pictures).
     pub fn add_match_picture(&mut self, e: &mut Editor, name: &str, bytes: &[u8]) -> bool {
-        let (w, h, rgba) = match crate::imports::picture_rgba(name, bytes) {
+        let (w, h, rgba) = match crate::imports::any_picture_rgba(name, bytes) {
             Ok(p) => p,
             Err(err) => {
                 self.tell(err);
@@ -4596,6 +4598,7 @@ impl Ui {
             preset_page: None,
             watermark_before: None,
             watermark_grab: None,
+            strength_popup: false,
             watermark_image: None,
             no_picture_ask: false,
             colour_before: None,
@@ -4662,6 +4665,7 @@ impl Ui {
             preset_page: None,
             watermark_before: None,
             watermark_grab: None,
+            strength_popup: false,
             watermark_image: None,
             no_picture_ask: false,
             colour_before: None,
@@ -5189,7 +5193,9 @@ impl Ui {
         let (dx, dy) = (x - p.last.0, y - p.last.1);
         let _ = t;
         match p.hit {
-            Hit::Slider(SliderId::Watermark(k)) => self.watermark_drag(k, p.start, (x, y)),
+            Hit::Slider(SliderId::Watermark(k)) if k < export_watermark::OPACITY_BAR => {
+                self.watermark_drag(k, p.start, (x, y), (t.keys.shift, t.keys.alt))
+            }
             Hit::Slider(s) => self.slide(e, s, tx, ty, dx, dy, r),
             Hit::TextHandle(k) => {
                 // the handle follows the pointer on the canvas (screen pixels to canvas pixels)
@@ -5486,8 +5492,12 @@ impl Ui {
                     p.zoom = Some(batch::preview_slider_zoom(tx));
                 }
             }
-            // the watermark page's handles drag by their own way (`watermark_drag`)
-            SliderId::Watermark(_) => {}
+            // the watermark page's sliders (its handles drag by their own way: `watermark_drag`)
+            SliderId::Watermark(k) => {
+                if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() {
+                    export_watermark::slide(x, k, tx);
+                }
+            }
             SliderId::PreviewQuality => {
                 if let Some(Dialog::ExportPreview(p)) = self.dialog.as_mut() {
                     p.set_quality(&batch::quality_at(tx).to_string());
@@ -5604,7 +5614,7 @@ impl Ui {
     /// A slider let go.
     /// A handle `k` of the watermark page's preview dragged from `from` (where it went down) to
     /// `to`, units.
-    fn watermark_drag(&mut self, k: u8, from: (f32, f32), to: (f32, f32)) {
+    fn watermark_drag(&mut self, k: u8, from: (f32, f32), to: (f32, f32), keys: (bool, bool)) {
         let lift = self.dialog_lift();
         let area = self.area;
         let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() else { return };
@@ -5615,7 +5625,7 @@ impl Ui {
         let out = x.out_size();
         let pic = export_watermark::picture_rect(export_watermark::preview_rect(export_watermark::page_rect(r)), out);
         let start = x.watermark_grab.get_or_insert_with(|| x.options.watermark.clone()).clone();
-        export_watermark::drag(&mut x.options.watermark, &start, k, from, to, pic, out);
+        export_watermark::drag(&mut x.options.watermark, &start, k, (from, to), pic, out, keys);
     }
 
     fn drag_done(&mut self, e: &mut Editor) {
@@ -5628,7 +5638,11 @@ impl Ui {
             self.preview_file_size(e);
         }
         match self.dialog.as_mut() {
-            Some(Dialog::ExportSettings(x)) => x.watermark_grab = None,
+            Some(Dialog::ExportSettings(x)) => {
+                // the strength's popup slider closes when let go (as the preview's quality's)
+                x.watermark_grab = None;
+                x.strength_popup = false;
+            }
             Some(Dialog::Adjust(a)) => a.grab = None,
             Some(Dialog::LinesTones(d)) => d.let_go(),
             _ => {}
@@ -5672,6 +5686,11 @@ impl Ui {
             SliderId::DisplayDpi => {
                 if let Some(Dialog::DisplayResolution(d)) = self.dialog.as_mut() {
                     d.dpi = crate::prefs::display_dpi(d.dpi + sign * crate::prefs::DISPLAY_DPI_STEP);
+                }
+            }
+            SliderId::Watermark(k) => {
+                if let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() {
+                    export_watermark::spin(x, k, up);
                 }
             }
             SliderId::LineTone(i) => {

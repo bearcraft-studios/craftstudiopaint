@@ -74,7 +74,9 @@ fn the_watermark_page_previews_it_and_its_handles_move_scale_and_turn_it() {
     assert!((w.position.0 - (0.5 + 30.0 / k / 1600.0)).abs() < 1e-3, "{:?}", w.position);
     assert!((w.position.1 - (0.5 - 15.0 / k / 1200.0)).abs() < 1e-3, "{:?}", w.position);
     assert_eq!(w.scale, (100.0, 100.0));
-    // its corner pulled to twice as far from its middle: twice the size both ways
+    // with Alt (about its middle) its corner pulled to twice as far from its middle: twice the
+    // size both ways
+    r.t.keys.alt = true;
     let centre = (pic.x + w.position.0 * 1600.0 * k, pic.y + w.position.1 * 1200.0 * k);
     let corner = mid(r.rect(Hit::Slider(SliderId::Watermark(wm::CORNER + 2))));
     let out = (centre.0 + (corner.0 - centre.0) * 2.0, centre.1 + (corner.1 - centre.1) * 2.0);
@@ -86,6 +88,7 @@ fn the_watermark_page_previews_it_and_its_handles_move_scale_and_turn_it() {
     r.drag(side, (centre.0 + (side.0 - centre.0) * 1.5, side.1));
     let w = export_settings(&r).options.watermark;
     assert!((w.scale.0 - 300.0).abs() < 2.0 && (w.scale.1 - 200.0).abs() < 1.0, "{:?}", w.scale);
+    r.t.keys.alt = false;
     // dragged round its middle outside the frame: turned a quarter clockwise
     let right = (view.right() - 4.0, centre.1);
     let below = (centre.0, view.bottom() - 4.0);

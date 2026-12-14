@@ -1,7 +1,8 @@
 //! The export settings' Watermark group and its Watermark settings page: a preview of the output
-//! with the watermark on it, moved, scaled and turned by its frame's handles; the picture, its
-//! blend mode and opacity, tiling, the noise pattern and its strength, Reset transformation (the
-//! rows read; their places, the preview's size and the handles' ways ours).
+//! with the watermark on it, moved, scaled and turned by its frame's handles as an image being
+//! transformed is; the picture, its blend mode, its opacity's slider, tiling, the noise pattern and
+//! its strength with a popup slider, Reset transformation (the rows, the controls' kinds and ranges
+//! read; their places and the preview's size ours).
 
 use craftstudiopaint_engine::document::LAYER_MODES;
 
@@ -24,6 +25,8 @@ pub const CANCEL: u8 = 63;
 pub const TILING: u8 = 65;
 pub const RESET: u8 = 66;
 pub const NOISE: u8 = 67;
+/// The strength's popup slider's button.
+pub const STRENGTH_POP: u8 = 64;
 pub const ASK_YES: u8 = 68;
 pub const ASK_NO: u8 = 69;
 /// The page's lists (`ChoiceId::AdjustList`).
@@ -34,14 +37,26 @@ pub const DIRECTION_LIST: u8 = 105;
 pub const OPACITY: u8 = 10;
 pub const STRENGTH: u8 = 15;
 
-/// The preview's handles (`SliderId::Watermark`): inside the frame moves it, the corners scale it
-/// both ways keeping its shape, the sides one way, anywhere else in the preview turns it (ours).
+/// The preview's handles (`SliderId::Watermark`), an image transform's: a press inside the frame
+/// moves it, its corners and sides scale it from the opposite corner or side, anywhere outside it
+/// (its knob too) turns it.
 pub const MOVE: u8 = 0;
 /// Corners 1..=4 (top left, top right, bottom right, bottom left), sides 5..=8 (top, right,
 /// bottom, left).
 pub const CORNER: u8 = 1;
 pub const SIDE: u8 = 5;
 pub const TURN: u8 = 9;
+/// The opacity's slider (a bar with its number) and the strength's popup slider (`SliderId::Watermark`).
+pub const OPACITY_BAR: u8 = 10;
+pub const STRENGTH_BAR: u8 = 11;
+
+/// Each handle's place on the frame, across and down from its middle (corners 1..=4, sides 5..=8).
+const HANDLES: [(f32, f32); 8] =
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
+/// How far out from the frame's top its turning knob stands (units: the canvas transform's).
+pub const KNOB: f32 = crate::editor::transforming::TURN_HANDLE;
+/// The strength's range (read: the field 1 to 100, kept as a hundredth of it).
+pub const STRENGTH_RANGE: (u8, u8) = (1, 100);
 
 /// A watermark button pressed (`k`) with the settings `x`.
 pub fn press(x: &mut ExportSettings, k: u8) {
@@ -60,6 +75,7 @@ pub fn press(x: &mut ExportSettings, k: u8) {
         }
         TILING => x.options.watermark.tiling = !x.options.watermark.tiling,
         RESET => x.options.watermark.reset_transform(out),
+        STRENGTH_POP => x.strength_popup = !x.strength_popup && x.options.noise.on,
         _ => {}
     }
 }
@@ -68,26 +84,54 @@ pub fn press(x: &mut ExportSettings, k: u8) {
 pub fn field(x: &ExportSettings, id: u8) -> Option<String> {
     Some(match id {
         OPACITY => x.options.watermark.opacity.to_string(),
-        STRENGTH => x.options.noise.strength.to_string(),
+        STRENGTH => shown_strength(x.options.noise.strength).to_string(),
         _ => return None,
     })
 }
 
-/// A field typed (ours: opacity and strength whole numbers 0 to 100); whether it was one of the
-/// page's.
+/// A field typed (whole numbers: opacity 0 to 100, its slider's range; strength 1 to 100, read);
+/// whether it was one of the page's.
 pub fn set_field(x: &mut ExportSettings, id: u8, text: &str) -> bool {
     if id != OPACITY && id != STRENGTH {
         return false;
     }
     let t = text.trim().trim_end_matches('%').trim().replace(',', ".");
     let Some(v) = t.parse::<f32>().ok().filter(|v| v.is_finite()) else { return true };
-    let v = v.round().clamp(0.0, 100.0) as u8;
     if id == OPACITY {
-        x.options.watermark.opacity = v;
+        x.options.watermark.opacity = v.round().clamp(0.0, 100.0) as u8;
     } else {
-        x.options.noise.strength = v;
+        let (lo, hi) = STRENGTH_RANGE;
+        x.options.noise.strength = v.round().clamp(f32::from(lo), f32::from(hi)) as u8;
     }
     true
+}
+
+/// The strength as its field shows it: the kept hundredths as a whole percent, never under 1
+/// (read: a first strength of nothing shows as 1).
+pub fn shown_strength(strength: u8) -> u8 {
+    strength.clamp(STRENGTH_RANGE.0, STRENGTH_RANGE.1)
+}
+
+/// One of the page's sliders set at `tx` (0..1 along it): the opacity's bar 0 to 100, the
+/// strength's popup 1 to 100.
+pub fn slide(x: &mut ExportSettings, k: u8, tx: f32) {
+    let t = tx.clamp(0.0, 1.0);
+    match k {
+        OPACITY_BAR => x.options.watermark.opacity = (t * 100.0).round() as u8,
+        STRENGTH_BAR => {
+            let (lo, hi) = STRENGTH_RANGE;
+            x.options.noise.strength = (f32::from(lo) + t * f32::from(hi - lo)).round() as u8;
+        }
+        _ => {}
+    }
+}
+
+/// The opacity's slider's arrows: a percent up or down.
+pub fn spin(x: &mut ExportSettings, k: u8, up: bool) {
+    if k == OPACITY_BAR {
+        let o = &mut x.options.watermark.opacity;
+        *o = if up { o.saturating_add(1).min(100) } else { o.saturating_sub(1) };
+    }
 }
 
 /// Whether `list` is one of the page's.
@@ -167,59 +211,129 @@ pub fn handle_at(f: &[(f32, f32); 4], k: u8) -> (f32, f32) {
     }
 }
 
-/// The watermark dragged by handle `k` from `from` to `to` (units, in the preview), the pointer
-/// having gone down with the watermark as `start`, its picture at `pic` for an output `out`.
-pub fn drag(w: &mut Watermark, start: &Watermark, k: u8, from: (f32, f32), to: (f32, f32), pic: R, out: (u32, u32)) {
-    if start.picture.is_none() {
-        return;
+/// The frame's turning knob: [`KNOB`] units out from its top's middle, square to it.
+pub fn knob(f: &[(f32, f32); 4]) -> (f32, f32) {
+    let [tl, tr, br, _] = *f;
+    let top = ((tl.0 + tr.0) / 2.0, (tl.1 + tr.1) / 2.0);
+    let up = (tr.0 - br.0, tr.1 - br.1);
+    let len = up.0.hypot(up.1).max(1e-3);
+    (top.0 + up.0 * KNOB / len, top.1 + up.1 * KNOB / len)
+}
+
+/// Whether `p` lies inside the frame `f` (its corners in order round).
+pub fn inside(f: &[(f32, f32); 4], p: (f32, f32)) -> bool {
+    let mut sign = 0.0f32;
+    for (a, b) in f.iter().zip(f.iter().cycle().skip(1)) {
+        let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+        if cross.abs() < 1e-6 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
     }
+    true
+}
+
+/// A drag `d` kept to the nearest of eight ways (Shift while moving, as an image transform's):
+/// within 22.5 degrees of across or down that part alone, between them both parts the mean of
+/// their sizes, each keeping its sign.
+fn eight_ways(d: (f32, f32)) -> (f32, f32) {
+    let (ax, ay) = (d.0.abs(), d.1.abs());
+    let t = 22.5f32.to_radians().tan();
+    if ay < ax * t {
+        (d.0, 0.0)
+    } else if ax <= ay * t {
+        (0.0, d.1)
+    } else {
+        let m = (ax + ay) / 2.0;
+        (m.copysign(d.0), m.copysign(d.1))
+    }
+}
+
+/// An angle (degrees) taken round to 0..360 and then to the nearest multiple of 45.
+fn snap_45(a: f32) -> f32 {
+    ((a.rem_euclid(360.0) / 45.0 + 0.5).floor() * 45.0).rem_euclid(360.0)
+}
+
+/// The watermark dragged by handle `k` from `from` to `to` (units, in the preview), the pointer
+/// having gone down with the watermark as `start`, its picture at `pic` for an output `out`, with
+/// Shift and Alt held as `keys`. It works as an image being transformed (read: the watermark's
+/// frame is that manipulator, its drag going through the transform's move, turn and scaling):
+/// - a press on the preview inside the frame moves it, Shift keeping the move to eight ways;
+/// - outside it (its knob too) turns it round its middle by the angle the pointer sweeps, the
+///   angle taken round 0..360, Shift putting the whole angle in 45-degree steps;
+/// - a corner scales both ways and a side its own way, from the opposite corner or side; Shift
+///   keeps the shape (a side then scales the other way too, about the middle), Alt scales about
+///   the middle (ours: the watermark's reference point is its middle). Never turned inside out
+///   nor under 1 % (ours).
+pub fn drag(
+    w: &mut Watermark,
+    start: &Watermark,
+    k: u8,
+    (from, to): ((f32, f32), (f32, f32)),
+    pic: R,
+    out: (u32, u32),
+    keys: (bool, bool),
+) {
+    let Some(p) = start.picture.as_ref() else { return };
+    let (shift, alt) = keys;
     let (ow, oh) = (out.0.max(1) as f32, out.1.max(1) as f32);
     let kx = pic.w / ow;
     // the frame's middle in the preview
     let c = (pic.x + start.position.0 * ow * kx, pic.y + start.position.1 * oh * kx);
     let (s, co) = start.rotation.to_radians().sin_cos();
-    // a point in the picture's own turned frame, from its middle, units
+    // a point in the picture's own turned frame, from its middle, units; and back
     let local = |q: (f32, f32)| {
         let (dx, dy) = (q.0 - c.0, q.1 - c.1);
         (dx * co + dy * s, -dx * s + dy * co)
     };
+    let world = |v: (f32, f32)| (v.0 * co - v.1 * s, v.0 * s + v.1 * co);
+    let share = |d: (f32, f32)| (d.0 / (ow * kx), d.1 / (oh * kx));
+    // the preview itself: inside the frame moves, outside turns
+    let k = match k {
+        MOVE | TURN if inside(&frame(start, pic, out), from) => MOVE,
+        MOVE | TURN => TURN,
+        k => k,
+    };
+    *w = start.clone();
     match k {
         MOVE => {
-            *w = start.clone();
-            w.position =
-                (start.position.0 + (to.0 - from.0) / (ow * kx), start.position.1 + (to.1 - from.1) / (oh * kx));
+            let d = (to.0 - from.0, to.1 - from.1);
+            let (dx, dy) = share(if shift { eight_ways(d) } else { d });
+            w.position = (start.position.0 + dx, start.position.1 + dy);
         }
-        1..=4 => {
-            // the corner's distance from the middle scales both ways alike
-            let (a, b) = (local(from), local(to));
-            let (la, lb) = (a.0.hypot(a.1), b.0.hypot(b.1));
-            if la > 1e-3 {
-                let f = lb / la;
-                *w = start.clone();
-                w.scale = ((start.scale.0 * f).clamp(1.0, 10_000.0), (start.scale.1 * f).clamp(1.0, 10_000.0));
+        CORNER..TURN => {
+            let Some(&(sx, sy)) = HANDLES.get(usize::from(k - CORNER)) else { return };
+            let (hw, hh) = (p.width as f32 * start.scale.0 / 200.0 * kx, p.height as f32 * start.scale.1 / 200.0 * kx);
+            let u = local(to);
+            // the point that stays: the opposite corner or side, or with Alt the middle
+            let a = if alt { (0.0, 0.0) } else { (-sx * hw, -sy * hh) };
+            let ratio = |now: f32, was: f32| if was.abs() > 1e-3 { now / was } else { 1.0 };
+            let mut rx = if sx != 0.0 { ratio(u.0 - a.0, sx * hw - a.0) } else { 1.0 };
+            let mut ry = if sy != 0.0 { ratio(u.1 - a.1, sy * hh - a.1) } else { 1.0 };
+            if shift {
+                let r = match (sx != 0.0, sy != 0.0) {
+                    (true, false) => rx,
+                    (false, true) => ry,
+                    _ if (rx - 1.0).abs() >= (ry - 1.0).abs() => rx,
+                    _ => ry,
+                };
+                (rx, ry) = (r, r);
             }
-        }
-        5..=8 => {
-            // a side scales its own way only, by how far it now stands from the middle
-            let (a, b) = (local(from), local(to));
-            *w = start.clone();
-            let across = k == SIDE + 1 || k == SIDE + 3;
-            let (was, now) = if across { (a.0, b.0) } else { (a.1, b.1) };
-            if was.abs() > 1e-3 {
-                let f = (now / was).max(0.0);
-                if across {
-                    w.scale.0 = (start.scale.0 * f).clamp(1.0, 10_000.0);
-                } else {
-                    w.scale.1 = (start.scale.1 * f).clamp(1.0, 10_000.0);
-                }
-            }
+            let scale = ((start.scale.0 * rx).clamp(1.0, 10_000.0), (start.scale.1 * ry).clamp(1.0, 10_000.0));
+            let (rx, ry) = (scale.0 / start.scale.0.max(1e-3), scale.1 / start.scale.1.max(1e-3));
+            // the middle moves so the point that stays does: by a x (1 - r) along each side
+            let (dx, dy) = share(world((a.0 * (1.0 - rx), a.1 * (1.0 - ry))));
+            w.scale = scale;
+            w.position = (start.position.0 + dx, start.position.1 + dy);
         }
         _ => {
-            // turned by the angle the pointer swept round the middle
             let (a0, a1) = ((from.1 - c.1).atan2(from.0 - c.0), (to.1 - c.1).atan2(to.0 - c.0));
-            *w = start.clone();
-            let turn = (start.rotation + (a1 - a0).to_degrees() + 180.0).rem_euclid(360.0) - 180.0;
-            w.rotation = (turn * 10.0).round() / 10.0;
+            let angle = (start.rotation + (a1 - a0).to_degrees()).rem_euclid(360.0);
+            w.rotation = if shift { snap_45(angle) } else { angle };
         }
     }
 }
@@ -249,22 +363,30 @@ pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Op
         out.rect(pic, 0xFFFFFF);
     }
     if w.picture.is_some() {
+        // drawn as an image transform's frame: its sides, the stem to its knob, round handles
         let f = frame(w, pic, size);
         out.clip(view);
         for (a, c) in f.iter().zip(f.iter().cycle().skip(1)) {
-            out.line(a.0, a.1, c.0, c.1, 0x4A90E2, 1.0);
+            out.line(a.0, a.1, c.0, c.1, 0x0097FF, 1.0);
         }
+        let (top, (kx, ky)) = (handle_at(&f, SIDE), knob(&f));
+        out.line(top.0, top.1, kx, ky, 0x0097FF, 1.0);
         let (x0, y0, x1, y1) = f.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |m, p| {
             (m.0.min(p.0), m.1.min(p.1), m.2.max(p.0), m.3.max(p.1))
         });
+        // the box round it: inside the frame itself moves, the rest of it turns (`drag`)
         out.hit(R::new(x0, y0, x1 - x0, y1 - y0), Hit::Slider(SliderId::Watermark(MOVE)));
         for k in CORNER..TURN {
             let (hx, hy) = handle_at(&f, k);
-            let g = R::new(hx - GRIP / 2.0, hy - GRIP / 2.0, GRIP, GRIP);
-            out.rect(g, 0xFFFFFF);
-            out.outline(g, 0x4A90E2, 1.0, 0.0);
-            out.hit(g.inset(-2.0), Hit::Slider(SliderId::Watermark(k)));
+            out.disc(hx, hy, 5.0, 0xFFFFFF);
+            out.disc(hx, hy, 4.0, 0x52A3D9);
+            out.hit(
+                R::new(hx - GRIP / 2.0 - 2.0, hy - GRIP / 2.0 - 2.0, GRIP + 4.0, GRIP + 4.0),
+                Hit::Slider(SliderId::Watermark(k)),
+            );
         }
+        out.disc(kx, ky, 5.0, 0x87BFE4);
+        out.disc(kx, ky, 4.0, 0xFFFFFF);
         out.unclip();
     }
     let col = b.x + 326.0;
@@ -316,9 +438,22 @@ pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Op
     button(out, R::new(col + 98.0, b.y + 56.0, 112.0, 21.0), "Files", Hit::Act(Action::WatermarkPicture), false);
     label(out, 86.0, "Blending mode:", true);
     dropdown(out, 86.0, w.blend.name(), BLEND_LIST, true);
+    // the opacity: a slider with its number (read: 0 to 100), typed too, and its arrows
     label(out, 112.0, "Opacity:", true);
-    number(out, 112.0, OPACITY, true);
-    out.text(R::new(col + 160.0, b.y + 112.0, 30.0, 20.0), "%", TEXT, th.text_dim, Align::Left);
+    let track = opacity_track(b);
+    out.rect(track, th.track);
+    out.rect(R::new(track.x, track.y, track.w * f32::from(w.opacity.min(100)) / 100.0, track.h), th.icon);
+    out.hit(R::new(track.x, b.y + 112.0, track.w, 20.0), Hit::Slider(SliderId::Watermark(OPACITY_BAR)));
+    let f = R::new(track.right() + 4.0, b.y + 112.0, 30.0, 20.0);
+    if typing != Some(FieldId::Adjust(OPACITY)) {
+        out.text(R::new(f.x, f.y, f.w - 2.0, f.h), field(x, OPACITY).unwrap_or_default(), TEXT, th.text, Align::Right);
+    }
+    out.hit(f, Hit::Field(FieldId::Adjust(OPACITY)));
+    let (up, down) = (R::new(f.right() + 1.0, f.y, 12.0, 10.0), R::new(f.right() + 1.0, f.y + 10.0, 12.0, 10.0));
+    out.icon(up, Icon::ChevronUp, 10.0, th.icon);
+    out.icon(down, Icon::ChevronDown, 10.0, th.icon);
+    out.hit(up, Hit::Spin(SliderId::Watermark(OPACITY_BAR), true));
+    out.hit(down, Hit::Spin(SliderId::Watermark(OPACITY_BAR), false));
     // tiling: its check, then how and which way (live once ticked)
     tick(out, 140.0, w.tiling, "Tiling", TILING);
     let mode = TILE_MODES.iter().find(|m| m.0 == w.mode).map_or("", |m| m.1);
@@ -329,8 +464,14 @@ pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Op
     dropdown(out, 190.0, direction, DIRECTION_LIST, w.tiling);
     // the noise pattern and its strength (live once ticked)
     tick(out, 222.0, x.options.noise.on, "Noise pattern", NOISE);
-    label(out, 246.0, "Strength:", x.options.noise.on);
-    number(out, 246.0, STRENGTH, x.options.noise.on);
+    // the strength: typed, or set on the popup slider its button opens (read: 1 to 100)
+    let noise = x.options.noise.on;
+    label(out, 246.0, "Strength:", noise);
+    number(out, 246.0, STRENGTH, noise);
+    let pop = strength_button(b);
+    out.round(pop, th.field, 2.0);
+    out.icon(pop, Icon::ChevronDown, 14.0, if noise { th.icon } else { th.text_disabled });
+    out.hit(pop, if noise { Hit::Toggle(ToggleId::Export(STRENGTH_POP)) } else { Hit::Block });
     button(
         out,
         R::new(col, b.y + 290.0, 210.0, 21.0),
@@ -341,6 +482,41 @@ pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Op
     let foot = b.bottom() - 33.0;
     button(out, R::new(b.right() - 170.0, foot, 74.0, 21.0), "OK", Hit::Toggle(ToggleId::Export(OK)), true);
     button(out, R::new(b.right() - 86.0, foot, 74.0, 21.0), "Cancel", Hit::Toggle(ToggleId::Export(CANCEL)), false);
+    // the strength's popup slider over the rows while open
+    if x.strength_popup && noise {
+        let panel = strength_popup_rect(b);
+        out.rect_a(R::new(panel.x + 2.0, panel.y + 2.0, panel.w, panel.h), 0x5000_0000, 2.0);
+        out.rect(panel, th.bar);
+        out.outline(panel, th.menu_rim, 1.0, 0.0);
+        let track = strength_track(b);
+        out.rect(R::new(track.x, track.y + track.h / 2.0 - 2.0, track.w, 4.0), th.scroll_track);
+        let (lo, hi) = STRENGTH_RANGE;
+        let t = f32::from(shown_strength(x.options.noise.strength) - lo) / f32::from(hi - lo);
+        out.round(R::new(track.x + track.w * t - 4.0, track.y, 8.0, track.h), th.scroll_thumb, 2.0);
+        out.hit(panel, Hit::Block);
+        out.hit(track, Hit::Slider(SliderId::Watermark(STRENGTH_BAR)));
+    }
+}
+
+/// The opacity's bar on the page `b` (ours).
+pub fn opacity_track(b: R) -> R {
+    R::new(b.x + 326.0 + 98.0, b.y + 112.0 + 7.0, 62.0, 6.0)
+}
+
+/// The strength's popup button beside its field on the page `b` (ours).
+pub fn strength_button(b: R) -> R {
+    R::new(b.x + 326.0 + 156.0, b.y + 246.0, 20.0, 20.0)
+}
+
+/// The strength's popup slider's panel, under its field on the page `b` (ours).
+pub fn strength_popup_rect(b: R) -> R {
+    R::new(b.x + 326.0 + 26.0, b.y + 268.0, 184.0, 30.0)
+}
+
+/// The popup slider's track (1 at its left end, 100 at its right).
+pub fn strength_track(b: R) -> R {
+    let p = strength_popup_rect(b);
+    R::new(p.x + 10.0, p.y + 6.0, p.w - 20.0, p.h - 12.0)
 }
 
 /// The question asked when the export goes ahead with the watermark on and no picture chosen:

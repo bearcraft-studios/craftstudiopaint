@@ -140,7 +140,7 @@ const WATERMARK_FOLDER: &str = "watermark";
 pub(crate) fn export_json(o: &crate::files::ExportOptions) -> Value {
     json!({
         "watermark": o.watermark.json(),
-        "aidisturbance": { "useaidisturbance": o.noise.on, "intensity": o.noise.strength },
+        "aidisturbance": { "useaidisturbance": o.noise.on, "intensity": o.noise.intensity() },
         "uselayereffecttone": o.layer_tone,
         "linetonebyscale": o.tone_by_scale,
     })
@@ -158,7 +158,7 @@ pub(crate) fn export_of(
     }
     if let Some(n) = v.get("aidisturbance") {
         o.noise.on = n.get("useaidisturbance").and_then(Value::as_bool).unwrap_or(false);
-        o.noise.strength = n.get("intensity").and_then(Value::as_u64).map_or(0, |s| s.min(100) as u8);
+        o.noise.strength = n.get("intensity").and_then(Value::as_f64).map_or(0, crate::watermark::Noise::strength_of);
     }
     o.layer_tone = v.get("uselayereffecttone").and_then(Value::as_bool).unwrap_or(o.layer_tone);
     o.tone_by_scale = v.get("linetonebyscale").and_then(Value::as_bool).unwrap_or(o.tone_by_scale);

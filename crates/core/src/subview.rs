@@ -61,9 +61,10 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// A picture from a PNG or JPEG file's bytes.
+    /// A picture from a file's bytes: PNG, JPEG, BMP, Targa, TIFF or WebP (ours: the kinds Color
+    /// Match and the watermark take).
     pub fn read(name: &str, bytes: Vec<u8>) -> Result<Picture, String> {
-        let (width, height, rgba) = crate::imports::picture_rgba(name, &bytes)?;
+        let (width, height, rgba) = crate::imports::any_picture_rgba(name, &bytes)?;
         if width == 0 || height == 0 {
             return Err("The picture is empty.".to_owned());
         }
@@ -603,7 +604,7 @@ mod tests {
         assert_eq!((v.pictures.len(), v.current, v.picture().map(|p| p.name.as_str())), (2, 1, Some("c")));
         assert!(v.clear() && v.clear());
         assert!(v.picture().is_none() && !v.clear());
-        // only PNG and JPEG
+        // not a picture
         assert!(Picture::read("x.txt", b"nothing".to_vec()).is_err());
     }
 

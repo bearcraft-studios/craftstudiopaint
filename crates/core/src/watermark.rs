@@ -149,7 +149,9 @@ impl Watermark {
         (self.rotation, self.scale, self.position) = (0.0, (s, s), (0.5, 0.5));
     }
 
-    /// Reset transformation: placed as it first was in an output `out` (ours: the first place).
+    /// Reset transformation: placed as it first was in an output `out` (read: the place kept when
+    /// the picture was first laid, in the middle at its first scale, unturned; its tiling, opacity
+    /// and blend left as they are).
     pub fn reset_transform(&mut self, out: (u32, u32)) {
         self.place(out);
     }
@@ -364,8 +366,26 @@ fn sample(p: &WatermarkPicture, x: f32, y: f32, tiled: bool) -> [f32; 4] {
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Noise {
     pub on: bool,
-    /// 0..=100 (ours).
+    /// The Strength field's whole percent, 1..=100 once set (read); 0 at first (kept as nothing:
+    /// its field shows 1, ours lays none).
     pub strength: u8,
+}
+
+impl Noise {
+    /// The strength as it is kept: a hundredth of the field's percent (read: `intensity`, a
+    /// fraction).
+    pub fn intensity(&self) -> f64 {
+        f64::from(self.strength.min(100)) / 100.0
+    }
+
+    /// The field's percent of a kept intensity (one over 1 kept as a percent before: taken as it is).
+    pub fn strength_of(intensity: f64) -> u8 {
+        if !intensity.is_finite() || intensity <= 0.0 {
+            return 0;
+        }
+        let percent = if intensity > 1.0 { intensity } else { intensity * 100.0 };
+        percent.round().min(100.0) as u8
+    }
 }
 
 /// The most a channel moves at Strength 100, in 255ths (ours).

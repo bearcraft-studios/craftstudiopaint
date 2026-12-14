@@ -7,6 +7,7 @@ use crate::touch::PointerKind;
 
 mod export1;
 mod export2;
+mod export3;
 mod text1;
 mod tools2;
 mod tools3;

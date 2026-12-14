@@ -806,6 +806,8 @@ pub struct ExportSettings {
     pub watermark_before: Option<(crate::watermark::Watermark, crate::watermark::Noise)>,
     /// The watermark as it was when a handle of its preview went down.
     pub watermark_grab: Option<crate::watermark::Watermark>,
+    /// The noise pattern's strength's popup slider open.
+    pub strength_popup: bool,
     /// The page preview's picture as the frame names it (id, version).
     pub watermark_image: Option<(u64, u64)>,
     /// Asking whether to export without a watermark (it is on with no picture chosen).
