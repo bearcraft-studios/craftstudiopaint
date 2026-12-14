@@ -95,6 +95,7 @@ pub(super) enum Job {
     Gradient {
         from: Vec2,
         to: Vec2,
+        shown: Option<Shown>,
     },
     /// An ellipse gradient whose size the drag set, turned round `centre` by the pointer until a
     /// press without a drag lays it: its radii along the canvas's width and height before the
@@ -105,6 +106,7 @@ pub(super) enum Job {
         base: f32,
         angle: f32,
         press: Option<Vec2>,
+        shown: Option<Shown>,
     },
     /// The lasso fill's shape being drawn, or Enclose and fill's lasso, or the Leftover pen's
     /// stroke (`closed`: which of those two).
@@ -121,6 +123,14 @@ pub(super) enum Job {
     TextSelect {
         anchor: usize,
     },
+}
+
+/// What a gradient being dragged shows on the canvas until it is laid: the raster layer it paints
+/// with that layer's pixels before it, or the gradient layer made to show it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Shown {
+    Painted(LayerId, Raster),
+    Layer(LayerId),
 }
 
 /// A drag shorter than this (screen units) makes a text where it was pressed, not a box.
@@ -213,6 +223,7 @@ impl Editor {
             && matches!(self.job, Some(Job::GradientTurn { .. }))
         {
             self.gradient_turn_to(p);
+            self.gradient_show();
             self.mark_changed();
             return true;
         }
@@ -256,7 +267,7 @@ impl Editor {
                 p.extend(self.hover);
                 Some(Overlay { points: p, closed: false, solid: freehand.then_some(LASSO_LINE) })
             }
-            Job::Gradient { from, to } => Some(Overlay { points: vec![*from, *to], closed: false, solid: None }),
+            Job::Gradient { from, to, .. } => Some(Overlay { points: vec![*from, *to], closed: false, solid: None }),
             Job::GradientTurn { centre, radii, angle, .. } => {
                 let (c, s) = (angle.cos(), angle.sin());
                 let points = (0..64)
@@ -519,7 +530,7 @@ impl Editor {
                 true
             }
             OpSettings::Gradient(_) => {
-                self.job = Some(Job::Gradient { from: p, to: p });
+                self.job = Some(Job::Gradient { from: p, to: p, shown: None });
                 self.mark_changed();
                 true
             }
@@ -629,10 +640,15 @@ impl Editor {
                     points.push(p);
                 }
             }
-            Some(Job::Gradient { to, .. }) | Some(Job::TextBox { to, .. }) => *to = p,
+            Some(Job::Gradient { to, .. }) => {
+                *to = p;
+                self.gradient_show();
+            }
+            Some(Job::TextBox { to, .. }) => *to = p,
             Some(Job::GradientTurn { .. }) => {
                 self.gradient_turn_to(p);
                 self.hover = Some(p);
+                self.gradient_show();
             }
             Some(Job::LassoFill { points, .. }) => {
                 if points.last().is_none_or(|l| l.distance(p) >= 0.5) {
@@ -703,7 +719,7 @@ impl Editor {
             }
             Job::Polyline { .. } => self.job = Some(job),
             // an ellipse's drag sets its two radii; the pointer then turns it until a press
-            Job::Gradient { from, to } if matches!(self.tools.op(), Some(OpSettings::Gradient(g)) if g.form == GradientForm::Ellipse) =>
+            Job::Gradient { from, to, shown } if matches!(self.tools.op(), Some(OpSettings::Gradient(g)) if g.form == GradientForm::Ellipse) =>
             {
                 if from.distance(to) >= 1.0 {
                     let d = to - from;
@@ -713,21 +729,26 @@ impl Editor {
                         base: d.y.atan2(d.x),
                         angle: 0.0,
                         press: None,
+                        shown,
                     });
+                } else {
+                    self.unshow(shown);
                 }
                 self.mark_changed();
             }
-            Job::Gradient { from, to } => {
+            Job::Gradient { from, to, shown } => {
+                self.unshow(shown);
                 self.gradient_between(from, to);
                 self.mark_changed();
             }
             // a drag turned it on; a press lays it
-            Job::GradientTurn { press: Some(q), centre, radii, base, angle } => {
+            Job::GradientTurn { press: Some(q), centre, radii, base, angle, shown } => {
                 let m = self.to_screen();
                 let last = self.hover.unwrap_or(q);
                 if m.apply(q).distance(m.apply(last)) >= TEXT_BOX_DRAG * self.viewport().density {
-                    self.job = Some(Job::GradientTurn { centre, radii, base, angle, press: None });
+                    self.job = Some(Job::GradientTurn { centre, radii, base, angle, press: None, shown });
                 } else {
+                    self.unshow(shown);
                     self.gradient_ellipse(centre, radii, angle);
                 }
                 self.mark_changed();
@@ -900,7 +921,7 @@ impl Editor {
 
     /// A job under way is called off (Esc). True when there was one.
     pub fn cancel_job(&mut self) -> bool {
-        let had = self.job.take().is_some();
+        let had = self.drop_job();
         if had {
             self.mark_changed();
         }
@@ -1298,6 +1319,111 @@ impl Editor {
     }
 
     // ---- gradient ----
+
+    /// The job in hand let go, what a gradient being dragged showed taken back. True when there
+    /// was one.
+    pub(super) fn drop_job(&mut self) -> bool {
+        match self.job.take() {
+            Some(Job::Gradient { shown, .. }) | Some(Job::GradientTurn { shown, .. }) => {
+                self.unshow(shown);
+                true
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// The canvas back as it was before a gradient being dragged showed on it.
+    fn unshow(&mut self, shown: Option<Shown>) {
+        match shown {
+            Some(Shown::Painted(id, original)) => {
+                if let Some(l) = self.document.layer_mut(id) {
+                    l.pixels = original;
+                }
+            }
+            Some(Shown::Layer(id)) => {
+                self.document.remove(id);
+            }
+            None => {}
+        }
+    }
+
+    /// The gradient being dragged (or an ellipse being turned) shown on the canvas as it would be
+    /// laid now: painted on a copy of the chosen raster layer, or on a gradient layer of its own
+    /// above it; nothing until the drag is a pixel long. Not a step of its own.
+    fn gradient_show(&mut self) {
+        let Some(OpSettings::Gradient(g)) = self.tools.op().cloned() else { return };
+        let (main, sub) = (self.colour, self.sub_colour);
+        let grad = match self.job.as_ref() {
+            Some(Job::Gradient { from, to, .. }) if from.distance(*to) >= 1.0 => {
+                Some(if g.form == GradientForm::Ellipse {
+                    let d = *to - *from;
+                    g.ellipse(main, sub, (from.x, from.y), (d.x.abs(), d.y.abs()), 0.0)
+                } else {
+                    let end = if g.snap {
+                        optools::snap_angle((from.x, from.y), (to.x, to.y), g.snap_step)
+                    } else {
+                        (to.x, to.y)
+                    };
+                    g.gradient(main, sub, (from.x, from.y), end)
+                })
+            }
+            Some(Job::Gradient { .. }) => None,
+            Some(Job::GradientTurn { centre, radii, angle, .. }) => {
+                Some(g.ellipse(main, sub, (centre.x, centre.y), *radii, *angle))
+            }
+            _ => return,
+        };
+        let shown = match self.job.as_mut() {
+            Some(Job::Gradient { shown, .. }) | Some(Job::GradientTurn { shown, .. }) => shown.take(),
+            _ => None,
+        };
+        let Some(grad) = grad else { return self.unshow(shown) };
+        let sel = self.selection.as_ref().map(|s| s.selection.clone());
+        let shown = if g.new_layer {
+            let id = match shown {
+                Some(Shown::Layer(id)) if self.document.layer(id).is_some() => id,
+                other => {
+                    self.unshow(other);
+                    let id = self.document.add_gradient(Some(self.layer), main, sub);
+                    if let Some(l) = self.document.layer_mut(id) {
+                        l.opacity = (g.opacity / 100.0).clamp(0.0, 1.0);
+                        l.blend = LayerBlend::Mode(g.blend);
+                        if let (Some(m), Some(s)) = (l.mask.as_mut(), sel.as_ref()) {
+                            m.hidden = hidden_outside(s);
+                        }
+                    }
+                    id
+                }
+            };
+            if let Some(l) = self.document.layer_mut(id) {
+                l.gradient = Some(grad);
+            }
+            Shown::Layer(id)
+        } else {
+            let Some(id) = self.paintable_raster() else { return self.unshow(shown) };
+            let original = match shown {
+                Some(Shown::Painted(was, original)) if was == id => original,
+                other => {
+                    self.unshow(other);
+                    match self.document.layer(id) {
+                        Some(l) => l.pixels.clone(),
+                        None => return,
+                    }
+                }
+            };
+            if let Some(l) = self.document.layer_mut(id) {
+                let keep = l.lock_alpha;
+                l.pixels = original.clone();
+                optools::paint_gradient(&mut l.pixels, &grad, g.opacity / 100.0, g.blend, keep, sel.as_ref());
+            }
+            Shown::Painted(id, original)
+        };
+        if let Some(Job::Gradient { shown: slot, .. }) | Some(Job::GradientTurn { shown: slot, .. }) = self.job.as_mut()
+        {
+            *slot = Some(shown);
+        }
+    }
 
     /// Lays the gradient tool's gradient from `from` to `to` (canvas pixels): on the chosen layer,
     /// or as a new gradient layer.
@@ -2480,10 +2606,11 @@ mod tests {
         if let Some(OpSettings::Gradient(g)) = e.tools_mut().op_mut() {
             g.form = GradientForm::Ellipse;
         }
-        let before = e.document().clone();
-        // the drag sets radii 40 across and 20 down; nothing is laid yet, its outline shows
+        let steps = e.history_done();
+        // the drag sets radii 40 across and 20 down; nothing is laid yet (it shows on the layer),
+        // its outline shows
         drag(&mut e, (100.0, 50.0), (140.0, 70.0));
-        assert_eq!(e.document(), &before);
+        assert_eq!(e.history_done(), steps);
         let o = e.job_overlay().expect("the ellipse's outline");
         assert!(o.closed && o.points.iter().any(|p| p.distance(Vec2::new(140.0, 50.0)) < 0.5));
         // the pointer goes a quarter turn round the centre from where the drag ended
@@ -2495,7 +2622,7 @@ mod tests {
         assert!(e.hover_at(Some(h)));
         // a drag (a finger's way) turns it on without laying it
         drag(&mut e, round(1.0, 40.0), round(quarter, 45.0));
-        assert_eq!(e.document(), &before);
+        assert_eq!(e.history_done(), steps);
         // a press lays it: the 40 px radius now runs down, the 20 px one across
         let q = screen(&e, round(quarter, 45.0));
         assert!(e.stroke_begin(q, PenState::new(1.0, 1.0)));
@@ -2506,6 +2633,48 @@ mod tests {
         assert!(down > 40 && across == 0, "down {down}, across {across}");
         assert!(l.pixels.pixel(100, 50)[3] > 240 && l.pixels.pixel(100, 95)[3] == 0);
         assert!(e.can_undo());
+    }
+
+    #[test]
+    fn a_gradient_shows_while_it_is_dragged_and_goes_if_called_off() {
+        let mut e = editor();
+        let id = e.add_layer();
+        take(&mut e, "Gradient", 0);
+        let (steps, before) = (e.history_done(), e.document().clone());
+        let at = |e: &Editor, p: (f32, f32)| e.to_screen().apply(Vec2::new(p.0, p.1));
+        // pressed and dragged 100 px across: the gradient shows on the layer, no step yet
+        let (a, b) = (at(&e, (0.0, 50.0)), at(&e, (100.0, 50.0)));
+        assert!(e.stroke_begin(a, PenState::new(1.0, 0.0)));
+        e.stroke_to(b, PenState::new(1.0, 0.01));
+        let shown = |e: &Editor| e.document().layer(id).unwrap().pixels.pixel(10, 20)[3];
+        assert!(shown(&e) > 200, "{}", shown(&e));
+        assert_eq!(e.history_done(), steps);
+        // dragged on: it follows (now 20 px long, so past 20 px it is clear)
+        e.stroke_to(at(&e, (20.0, 50.0)), PenState::new(1.0, 0.02));
+        assert_eq!(e.document().layer(id).unwrap().pixels.pixel(60, 20)[3], 0);
+        // called off: the layer as it was
+        assert!(e.cancel_job());
+        assert_eq!(e.document(), &before);
+        assert_eq!(e.history_done(), steps);
+        // laid: what showed, one step
+        drag(&mut e, (0.0, 50.0), (100.0, 50.0));
+        assert!(shown(&e) > 200 && e.history_done() == steps + 1);
+        e.undo();
+        assert_eq!(e.document(), &before);
+        // made as a gradient layer: shown on a layer of its own, gone when called off
+        if let Some(OpSettings::Gradient(g)) = e.tools_mut().op_mut() {
+            g.new_layer = true;
+        }
+        let n = e.document().all().len();
+        assert!(e.stroke_begin(a, PenState::new(1.0, 0.0)));
+        e.stroke_to(b, PenState::new(1.0, 0.01));
+        assert_eq!(e.document().all().len(), n + 1);
+        assert_eq!(e.history_done(), steps);
+        e.cancel_stroke();
+        assert_eq!(e.document().all().len(), n);
+        // laid, one layer and one step
+        drag(&mut e, (0.0, 50.0), (100.0, 50.0));
+        assert_eq!((e.document().all().len(), e.history_done()), (n + 1, steps + 1));
     }
 
     #[test]

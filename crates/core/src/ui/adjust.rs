@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use craftstudiopaint_engine::adjust::{Correction, Curve, Levels};
 use craftstudiopaint_engine::colour::Rgba;
+use craftstudiopaint_engine::curve::Curve as EngineCurve;
 use craftstudiopaint_engine::distort::{Area, Waves};
 use craftstudiopaint_engine::filters::{Direction, Distortion, Filter};
 use craftstudiopaint_engine::gradmap::{self, GradientMap};
@@ -329,6 +330,11 @@ pub const WEDGE: u8 = 10;
 pub const CURVE: u8 = 20;
 /// The gradient map's bar (its nodes dragged, a press between them adding one).
 pub const MAP_BAR: u8 = 30;
+/// Edit gradient's mixing rate curve graph (its points dragged, a press elsewhere adding one).
+pub const MIX_GRAPH: u8 = 31;
+
+/// The most points a mixing rate curve holds (as a tone curve).
+pub const MIX_POINTS: usize = 32;
 
 /// The gradient map's sets of our own gradients: each a name and its gradients' names and colours
 /// (place, `0xRRGGBB`).
@@ -492,6 +498,84 @@ impl AdjustDialog {
                 })
                 .collect();
         self.node = t.g.node;
+        self.map.mix = t.g.mix;
+        self.map.correction = t.g.correction;
+    }
+
+    /// The gradient tool's node worked on, in Edit gradient.
+    fn tool_node(&self) -> Option<&GradientNode> {
+        let t = self.tool.as_deref()?;
+        t.g.nodes.get(t.g.node)
+    }
+
+    /// Whether the node worked on can take a mixing rate curve: the gradient tool's, all but the
+    /// last node (it starts no stretch).
+    pub fn mix_curve_live(&self) -> bool {
+        self.tool.as_deref().is_some_and(|t| t.g.node + 1 < t.g.nodes.len())
+    }
+
+    /// The node worked on's mixing rate curve's points when ticked.
+    pub fn mix_curve(&self) -> Option<&[(f32, f32)]> {
+        self.tool_node().and_then(|n| n.curve.as_ref()).map(|c| c.points())
+    }
+
+    /// Mixing rate curve ticked or unticked on the node worked on: ticked it starts as the
+    /// standard curve.
+    pub fn toggle_mix_curve(&mut self) {
+        if !self.mix_curve_live() {
+            return;
+        }
+        if let Some(t) = self.tool.as_deref_mut()
+            && let Some(n) = t.g.nodes.get_mut(t.g.node)
+        {
+            n.curve = match n.curve {
+                Some(_) => None,
+                None => Some(EngineCurve::new(&craftstudiopaint_engine::fills::MIX_CURVE)),
+            };
+        }
+    }
+
+    /// The node worked on's mixing rate curve pressed or dragged at (`x`, `y`) of its graph
+    /// (0..1, up): a point near the first press taken, else one added there; the point then
+    /// follows, kept between its neighbours, the two ends at their sides.
+    fn mix_curve_drag(&mut self, x: f32, y: f32) {
+        let grab = self.grab;
+        let Some(t) = self.tool.as_deref_mut() else { return };
+        let Some(n) = t.g.nodes.get_mut(t.g.node) else { return };
+        let Some(c) = n.curve.as_ref() else { return };
+        let mut pts = c.points().to_vec();
+        let i = match grab {
+            Some(i) if i < pts.len() => i,
+            Some(_) => return,
+            None => {
+                let near = pts.iter().position(|p| (p.0 - x).abs() < 8.0 / 255.0 && (p.1 - y).abs() < 12.0 / 255.0);
+                match near {
+                    Some(i) => i,
+                    None if pts.len() < MIX_POINTS => {
+                        let at = pts.iter().position(|p| p.0 > x).unwrap_or(pts.len());
+                        pts.insert(at, (x, y));
+                        at
+                    }
+                    None => return,
+                }
+            }
+        };
+        let last = pts.len().saturating_sub(1);
+        let gap = 1.0 / 255.0;
+        let lo = if i == 0 { 0.0 } else { i.checked_sub(1).and_then(|j| pts.get(j)).map_or(0.0, |p| p.0 + gap) };
+        let hi = if i == last { 1.0 } else { pts.get(i + 1).map_or(1.0, |p| p.0 - gap) };
+        if let Some(p) = pts.get_mut(i) {
+            let x = if i == 0 {
+                0.0
+            } else if i == last {
+                1.0
+            } else {
+                x.clamp(lo, hi.max(lo))
+            };
+            *p = (x, y.clamp(0.0, 1.0));
+        }
+        n.curve = Some(EngineCurve::new(&pts));
+        self.grab = Some(i);
     }
 
     /// The dialog opened again on a correction layer's settings (a double press on it).
@@ -670,10 +754,7 @@ impl AdjustDialog {
                 let [r, g, b] = rgb(c);
                 Rgba::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0)
             };
-            t.g.nodes = stops
-                .iter()
-                .map(|(at, c)| GradientNode { at: *at, opacity: 1.0, colour: NodeColour::Own(colour(*c)) })
-                .collect();
+            t.g.nodes = stops.iter().map(|(at, c)| GradientNode::new(*at, 1.0, NodeColour::Own(colour(*c)))).collect();
             t.g.node = 0;
             return self.sync_tool();
         }
@@ -966,6 +1047,9 @@ impl AdjustDialog {
     /// Slider `id` dragged to `t` (0..1 along its track; for the tone curve, `t` and `u` the graph's
     /// across and up, 0..1).
     pub fn slide(&mut self, id: u8, t: f32, u: f32) {
+        if id == MIX_GRAPH {
+            return self.mix_curve_drag(t, u);
+        }
         if id == MAP_BAR
             && let Some(tg) = self.tool.as_deref_mut()
         {
@@ -1034,6 +1118,8 @@ impl AdjustDialog {
     pub fn toggle(&mut self, id: ToggleId) {
         match id {
             ToggleId::AdjustPreview => self.preview = !self.preview,
+            // Edit gradient's one check: the node's mixing rate curve
+            ToggleId::AdjustCheck if self.tool.is_some() => self.toggle_mix_curve(),
             ToggleId::AdjustCheck => self.check = !self.check,
             ToggleId::AdjustRange(r) => self.range = usize::from(r).min(2),
             _ => {}
@@ -1070,6 +1156,9 @@ impl AdjustDialog {
                     0 => self.map.mix = i.min(3) as u8,
                     1 => self.map.correction = i.min(4) as u8,
                     _ => self.options[2] = i.min(MAP_SETS.len() - 1),
+                }
+                if let Some(t) = self.tool.as_deref_mut() {
+                    (t.g.mix, t.g.correction) = (self.map.mix, self.map.correction);
                 }
             } else if matches!(self.kind, AdjustKind::Levels | AdjustKind::ToneCurve) && n == 0 {
                 self.channel = i.min(3);
@@ -1205,7 +1294,8 @@ impl AdjustDialog {
 
     /// The gradient map's dialog (measured, 771 × 711 px at 150 %): the bar with its nodes, the
     /// mixing mode and brightness correction, the node's arrows, flip and delete, its place and
-    /// colour, the set of gradients, the mixing rate curve (greyed: not built).
+    /// colour, the set of gradients, the gradient tool's node's mixing rate curve (the map's
+    /// greyed).
     fn draw_map(&self, out: &mut Out, r: R, th: &Theme, field: Option<FieldId>) {
         let u = |px: f32| px / 1.5;
         let at = |x: f32, y: f32, w: f32, h: f32| R::new(r.x + u(x), r.y + u(y), u(w), u(h));
@@ -1319,19 +1409,61 @@ impl AdjustDialog {
         }
         out.icon(dropper, Icon::ToolEyedropper, 14.0, if own { th.icon } else { th.icon_disabled });
         out.hit(dropper, Hit::Act(Action::MapDropper));
-        // the mixing rate curve: not built (greyed)
+        // the mixing rate curve: the gradient tool's node's (greyed on the last node and for the
+        // map); ticked, its graph shows it on a quarter grid, its points' line blue, the curve
+        // white (measured)
+        let live = self.mix_curve_live();
+        let points = self.mix_curve();
+        let words = if live { th.text } else { th.text_disabled };
         let check = at(395.0, 410.0, 21.0, 21.0);
         out.rect(check, th.field);
         out.outline(check, th.button_rim, 0.7, 0.0);
-        out.text(at(421.0, 402.0, 160.0, 36.0), "Mixing rate curve", TEXT, th.text_disabled, Align::Left);
+        if points.is_some() {
+            out.icon(check, Icon::Check, 13.0, words);
+        }
+        out.text(at(421.0, 402.0, 160.0, 36.0), "Mixing rate curve", TEXT, words, Align::Left);
+        if live {
+            out.hit(R::new(check.x - 2.0, check.y - 3.0, u(190.0), check.h + 6.0), Hit::Toggle(ToggleId::AdjustCheck));
+        }
         let graph = at(483.0, 444.0, 265.0, 220.0);
         out.outline(graph, th.separator, 0.7, 0.0);
+        let on = live && points.is_some();
+        let words = if on { th.text } else { th.text_disabled };
         for (label, x, y) in [("Right color", 396.0, 444.0), ("Output", 425.0, 540.0), ("Left color", 408.0, 640.0)] {
-            out.text(at(x, y, 80.0, 24.0), label, TEXT, th.text_disabled, Align::Left);
+            out.text(at(x, y, 80.0, 24.0), label, TEXT, words, Align::Left);
         }
         for (label, x) in [("Left node", 483.0), ("Position", 582.0), ("Right node", 660.0)] {
-            out.text(at(x, 664.0, 90.0, 24.0), label, TEXT, th.text_disabled, Align::Left);
+            out.text(at(x, 664.0, 90.0, 24.0), label, TEXT, words, Align::Left);
         }
+        let Some(pts) = points.filter(|_| on) else { return };
+        for k in 1..4 {
+            let (x, y) = (graph.x + graph.w * k as f32 / 4.0, graph.y + graph.h * k as f32 / 4.0);
+            out.line(x, graph.y, x, graph.bottom(), th.separator, 0.7);
+            out.line(graph.x, y, graph.right(), y, th.separator, 0.7);
+        }
+        let to = |p: (f32, f32)| (graph.x + p.0 * graph.w, graph.bottom() - p.1 * graph.h);
+        for w in pts.windows(2) {
+            if let [a, b] = w {
+                let (p, q) = (to(*a), to(*b));
+                out.line(p.0, p.1, q.0, q.1, 0x8080FF, 0.7);
+            }
+        }
+        let curve = EngineCurve::new(pts);
+        let steps = 64;
+        for i in 0..steps {
+            let (x0, x1) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
+            let (p, q) = (to((x0, curve.eval(x0))), to((x1, curve.eval(x1))));
+            out.line(p.0, p.1, q.0, q.1, 0xFFFFFF, 1.3);
+        }
+        for (i, p) in pts.iter().enumerate() {
+            let (x, y) = to(*p);
+            let colour = if self.grab == Some(i) { 0xFF8080 } else { 0x9C9CFF };
+            out.rect(R::new(x - 3.0, y - 3.0, 6.0, 6.0), colour);
+        }
+        out.hit(
+            R::new(graph.x - 4.0, graph.y - 4.0, graph.w + 8.0, graph.h + 8.0),
+            Hit::Slider(SliderId::Adjust(MIX_GRAPH)),
+        );
     }
 
     fn draw_levels(&self, out: &mut Out, r: R, th: &Theme) {
@@ -1552,6 +1684,55 @@ pub(super) fn group(out: &mut Out, r: R, title: &str, th: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_gradient_ticks_and_drags_a_nodes_mixing_rate_curve() {
+        let stock = craftstudiopaint_engine::optools::stock_gradients();
+        let take = |name: &str| stock.iter().find(|(n, _)| *n == name).map(|(_, g)| g.clone());
+        // a preset with a stored curve shows it ticked
+        let Some(sky) = take("Blue sky") else { return };
+        let shown = AdjustDialog::for_tool(sky, Rgba::BLACK, Rgba::WHITE);
+        assert_eq!(shown.mix_curve().map(<[(f32, f32)]>::len), Some(4));
+        let Some(g) = take("Rainbow") else { return };
+        let last = g.nodes.len() - 1;
+        let mut d = AdjustDialog::for_tool(g, Rgba::BLACK, Rgba::WHITE);
+        // as the tool shows it: Perceptual, High
+        assert_eq!((d.map.mix, d.map.correction), (1, 3));
+        // the first node: the check live, unticked
+        assert!(d.mix_curve_live() && d.mix_curve().is_none());
+        // ticked: the standard curve (measured: four points, an S)
+        d.toggle(ToggleId::AdjustCheck);
+        assert_eq!(d.mix_curve(), Some(&craftstudiopaint_engine::fills::MIX_CURVE[..]));
+        // a press away from the points adds one, which then follows the pointer
+        d.slide(MIX_GRAPH, 0.5, 0.2);
+        assert_eq!(d.mix_curve().map(<[(f32, f32)]>::len), Some(5));
+        d.slide(MIX_GRAPH, 0.6, 0.3);
+        assert_eq!(d.mix_curve().and_then(|p| p.get(2).copied()), Some((0.6, 0.3)));
+        // kept between its neighbours
+        d.slide(MIX_GRAPH, 0.9, 0.3);
+        assert!(d.mix_curve().and_then(|p| p.get(2)).is_some_and(|p| p.0 < 0.75));
+        d.grab = None;
+        // an end point moves up and down only
+        d.slide(MIX_GRAPH, 0.01, 0.02);
+        d.slide(MIX_GRAPH, 0.2, 0.4);
+        assert_eq!(d.mix_curve().and_then(|p| p.first().copied()), Some((0.0, 0.4)));
+        d.grab = None;
+        // the tool's node takes it, and its gradient moves by it
+        let curve = d.tool.as_ref().and_then(|t| t.g.nodes[0].curve.clone());
+        assert_eq!(curve.map(|c| c.points().len()), Some(5));
+        // the mixing mode chosen goes to the tool
+        d.choose(ChoiceId::AdjustList(0), 0);
+        assert_eq!(d.tool.as_ref().map(|t| t.g.mix), Some(0));
+        // unticked, the standard curve again
+        d.toggle(ToggleId::AdjustCheck);
+        assert!(d.mix_curve().is_none());
+        // the last node starts no stretch: greyed, a press does nothing
+        if let Some(t) = d.tool.as_deref_mut() {
+            t.g.node = last;
+        }
+        d.toggle(ToggleId::AdjustCheck);
+        assert!(!d.mix_curve_live() && d.mix_curve().is_none());
+    }
 
     #[test]
     fn dialogs_start_as_measured_and_keep_their_numbers_in_range() {

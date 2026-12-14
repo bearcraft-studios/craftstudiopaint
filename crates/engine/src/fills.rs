@@ -23,8 +23,11 @@
 //!
 //! Pixels here are premultiplied 0..1.
 
+use std::sync::LazyLock;
+
 use crate::blend::Px;
 use crate::colour::Rgba;
+use crate::curve::Curve;
 
 /// The layer colour effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,15 +97,40 @@ pub enum GradientEdge {
     Nothing,
 }
 
-/// One colour stop of a gradient: where along it (0..1) and its colour (with its opacity).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The mixing rate curve a stop runs to the next one by when it has none of its own: slow away
+/// from each colour, quick between them.
+pub const MIX_CURVE: [(f32, f32); 4] = [(0.0, 0.0), (0.25, 0.1), (0.75, 0.9), (1.0, 1.0)];
+
+static STANDARD_MIX: LazyLock<Curve> = LazyLock::new(|| Curve::new(&MIX_CURVE));
+
+/// How many places [`Gradient::ramp`] works the colours out at.
+pub const RAMP: usize = 256;
+
+/// One colour stop of a gradient: where along it (0..1), its colour (with its opacity) and, when
+/// ticked, its own mixing rate curve: how far the colour has gone towards the next stop's (up) at
+/// each share of the way there (across); without one [`MIX_CURVE`].
+#[derive(Clone, Debug, PartialEq)]
 pub struct GradientStop {
     pub at: f32,
     pub colour: Rgba,
+    pub curve: Option<Curve>,
 }
 
-/// A gradient layer's settings. Its colours mix straight between neighbouring stops (the
-/// perceptual mixing the dialog offers is a placeholder until measured).
+impl GradientStop {
+    /// A stop at `at` in `colour`, on the standard mixing rate curve.
+    pub fn new(at: f32, colour: Rgba) -> GradientStop {
+        GradientStop { at, colour, curve: None }
+    }
+}
+
+/// The mixing modes ([`crate::gradmap::MIX_MODES`]) and the brightness correction a gradient
+/// starts with (Perceptual, High).
+pub const GRADIENT_MIX: u8 = 1;
+pub const GRADIENT_CORRECTION: u8 = 3;
+
+/// A gradient layer's settings. Between neighbouring stops the colour moves by the first one's
+/// mixing rate curve, mixed by the mixing mode; the opacity moves by the curve too, and a clear
+/// stop lends no colour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
     /// In order of where they are.
@@ -114,6 +142,10 @@ pub struct Gradient {
     pub edge: GradientEdge,
     /// An ellipse's radius across its line over the one along it (1 for the other shapes).
     pub thickness: f32,
+    /// How colours mix between stops ([`crate::gradmap::MIX_MODES`]).
+    pub mix: u8,
+    /// The brightness correction Perceptual mixing takes ([`crate::gradmap::CORRECTIONS`]).
+    pub correction: u8,
 }
 
 impl Gradient {
@@ -123,20 +155,57 @@ impl Gradient {
     pub fn new_layer(from: Rgba, to: Rgba, width: u32, height: u32) -> Gradient {
         let x = width as f32 / 2.0;
         Gradient {
-            stops: vec![
-                GradientStop { at: 0.0, colour: from.clamped() },
-                GradientStop { at: 1.0, colour: to.clamped() },
-            ],
+            stops: vec![GradientStop::new(0.0, from.clamped()), GradientStop::new(1.0, to.clamped())],
             start: (x, 0.0),
             end: (x, height as f32),
             shape: GradientShape::Line,
             edge: GradientEdge::Extend,
             thickness: 1.0,
+            mix: GRADIENT_MIX,
+            correction: GRADIENT_CORRECTION,
         }
     }
 
     /// The colour at the centre of pixel (`x`, `y`), premultiplied.
     pub fn at(&self, x: u32, y: u32) -> Px {
+        match self.place(x, y) {
+            Some(t) => {
+                let c = self.colour_at(t);
+                [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+            }
+            None => [0.0; 4],
+        }
+    }
+
+    /// The colours at [`RAMP`] places from its start to its end, premultiplied, for
+    /// [`Gradient::at_on`].
+    pub fn ramp(&self) -> Vec<Px> {
+        (0..RAMP)
+            .map(|i| {
+                let c = self.colour_at(i as f32 / (RAMP - 1) as f32);
+                [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+            })
+            .collect()
+    }
+
+    /// [`Gradient::at`] read off `ramp` (from [`Gradient::ramp`]), between its two places.
+    pub fn at_on(&self, ramp: &[Px], x: u32, y: u32) -> Px {
+        let Some(t) = self.place(x, y) else { return [0.0; 4] };
+        let Some(last) = ramp.len().checked_sub(1) else { return [0.0; 4] };
+        let f = t.clamp(0.0, 1.0) * last as f32;
+        let i = (f.floor() as usize).min(last.saturating_sub(1));
+        let (Some(a), Some(b)) = (ramp.get(i), ramp.get(i + 1).or(ramp.get(i))) else { return [0.0; 4] };
+        let k = (f - i as f32).clamp(0.0, 1.0);
+        let mut out = [0.0; 4];
+        for ((o, x), y) in out.iter_mut().zip(a).zip(b) {
+            *o = x + (y - x) * k;
+        }
+        out
+    }
+
+    /// How far along (0..1, past the ends as the edge says) the centre of pixel (`x`, `y`) is;
+    /// None where nothing shows.
+    fn place(&self, x: u32, y: u32) -> Option<f32> {
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
         let (dx, dy) = (self.end.0 - self.start.0, self.end.1 - self.start.1);
         let len2 = dx * dx + dy * dy;
@@ -156,18 +225,16 @@ impl Gradient {
                 }
             }
         };
-        let t = match self.edge {
+        Some(match self.edge {
             GradientEdge::Extend => t.clamp(0.0, 1.0),
             GradientEdge::Repeat => t.rem_euclid(1.0),
             GradientEdge::Reflect => {
                 let m = t.rem_euclid(2.0);
                 if m > 1.0 { 2.0 - m } else { m }
             }
-            GradientEdge::Nothing if !(0.0..=1.0).contains(&t) => return [0.0; 4],
+            GradientEdge::Nothing if !(0.0..=1.0).contains(&t) => return None,
             GradientEdge::Nothing => t,
-        };
-        let c = self.colour_at(t);
-        [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+        })
     }
 
     /// The colour `t` (0..1) of the way along.
@@ -181,7 +248,9 @@ impl Gradient {
                 && t <= b.at
             {
                 let span = (b.at - a.at).max(1e-6);
-                return mix_weighted(a.colour, b.colour, ((t - a.at) / span).clamp(0.0, 1.0));
+                let u = ((t - a.at) / span).clamp(0.0, 1.0);
+                let k = a.curve.as_ref().unwrap_or(&STANDARD_MIX).eval(u);
+                return mix_stops(a.colour, b.colour, k, self.mix, self.correction);
             }
         }
         last.colour
@@ -199,7 +268,13 @@ impl Gradient {
         for s in &self.stops {
             add(s.at.to_bits());
             add(u32::from_le_bytes(s.colour.premultiplied_bytes()));
+            for p in s.curve.as_ref().map_or(&[][..], |c| c.points()) {
+                add(p.0.to_bits());
+                add(p.1.to_bits());
+            }
+            add(u32::from(s.curve.is_some()));
         }
+        add(u32::from(self.mix) << 8 | u32::from(self.correction));
         for v in [self.start.0, self.start.1, self.end.0, self.end.1, self.thickness] {
             add(v.to_bits());
         }
@@ -814,15 +889,24 @@ impl Expression {
     }
 }
 
-/// `a` to `b` by `t`, the colours weighted by their opacity (a clear end's colour doesn't tint the
-/// way to it; measured).
-fn mix_weighted(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    let alpha = a.a + (b.a - a.a) * t;
-    if alpha <= 1e-6 {
-        return a.lerp(b, t);
-    }
-    let m = |x: f32, y: f32| (x * a.a + (y * b.a - x * a.a) * t) / alpha;
-    Rgba::new(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b), alpha)
+/// `a` to `b`, `k` of the way by their mixing rate curve: the opacity moves by `k`; a clear end
+/// lends no colour (the other end's shows all the way), else the colours mix by mixing mode `mix`
+/// and brightness correction `correction`.
+fn mix_stops(a: Rgba, b: Rgba, k: f32, mix: u8, correction: u8) -> Rgba {
+    let alpha = a.a + (b.a - a.a) * k;
+    let rgb = |c: Rgba| [c.r, c.g, c.b];
+    let [r, g, bl] = if a.a <= 0.0 && b.a <= 0.0 {
+        return Rgba::TRANSPARENT;
+    } else if a.a <= 0.0 {
+        rgb(b)
+    } else if b.a <= 0.0 || k <= 0.0 || rgb(a) == rgb(b) {
+        rgb(a)
+    } else if k >= 1.0 {
+        rgb(b)
+    } else {
+        crate::gradmap::mix_by(mix, correction, rgb(a), rgb(b), k)
+    };
+    Rgba::new(r, g, bl, alpha)
 }
 
 /// Convert to drawing color: every drawn pixel of `target` takes colour `rgb` (`0xRRGGBB`), its
@@ -982,29 +1066,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colours_mix_weighted_by_opacity() {
-        // black to clear white: half way is still black, at half opacity (measured)
-        let stops = vec![
-            GradientStop { at: 0.0, colour: Rgba::BLACK },
-            GradientStop { at: 1.0, colour: Rgba::WHITE.with_alpha(0.0) },
-        ];
-        let g = Gradient {
+    fn gradients_mix_by_their_stops_curves_and_mixing_mode() {
+        let g = |stops: Vec<GradientStop>, mix: u8| Gradient {
             stops,
             start: (0.0, 0.0),
             end: (1.0, 0.0),
             shape: GradientShape::Line,
             edge: GradientEdge::Extend,
             thickness: 1.0,
+            mix,
+            correction: GRADIENT_CORRECTION,
         };
-        let c = g.colour_at(0.5);
+        let level = |c: Rgba| (c.r * 255.0).round() as i32;
+        let black_white = || vec![GradientStop::new(0.0, Rgba::BLACK), GradientStop::new(1.0, Rgba::WHITE)];
+        // Standard: the standard curve's S (64 -> 45, 128 -> 128, 192 -> 211 on the map, measured)
+        let standard = g(black_white(), 0);
+        for (v, want) in [(64, 45), (128, 128), (192, 211)] {
+            let got = level(standard.colour_at(v as f32 / 255.0));
+            assert!((got - want).abs() <= 1, "standard {v}: {got}, want {want}");
+        }
+        // Perceptual, High (what a gradient starts with): as the measured map (128 -> 57)
+        let perceptual = g(black_white(), GRADIENT_MIX);
+        for (v, want) in [(96, 22), (128, 57), (192, 163)] {
+            let got = level(perceptual.colour_at(v as f32 / 255.0));
+            assert!((got - want).abs() <= 1, "perceptual {v}: {got}, want {want}");
+        }
+        // a stop's own curve: flat at 0 holds its colour to the next stop
+        let mut held = black_white();
+        held[0].curve = Some(Curve::new(&[(0.0, 0.0), (1.0, 0.0)]));
+        assert_eq!(level(g(held, 0).colour_at(0.9)), 0);
+        // a straight curve mixes straight
+        let mut straight = black_white();
+        straight[0].curve = Some(Curve::linear());
+        assert_eq!(level(g(straight, 0).colour_at(0.25)), 64);
+        // a clear stop lends no colour, its opacity still moves (black to clear white, measured
+        // half way: black at half opacity)
+        let to_clear = vec![GradientStop::new(0.0, Rgba::BLACK), GradientStop::new(1.0, Rgba::WHITE.with_alpha(0.0))];
+        let c = g(to_clear, GRADIENT_MIX).colour_at(0.5);
         assert!(c.r < 1e-4 && (c.a - 0.5).abs() < 1e-4, "{c:?}");
-        // two opaque colours mix plainly
-        let red_blue = vec![
-            GradientStop { at: 0.0, colour: Rgba::new(1.0, 0.0, 0.0, 1.0) },
-            GradientStop { at: 1.0, colour: Rgba::new(0.0, 0.0, 1.0, 1.0) },
+        // else the colours mix as they are, whatever their opacity
+        let half_red = vec![
+            GradientStop::new(0.0, Rgba::new(1.0, 0.0, 0.0, 0.5)),
+            GradientStop::new(1.0, Rgba::new(0.0, 0.0, 1.0, 1.0)),
         ];
-        let c = Gradient { stops: red_blue, ..g }.colour_at(0.25);
-        assert!((c.r - 0.75).abs() < 1e-4 && (c.b - 0.25).abs() < 1e-4 && c.a == 1.0, "{c:?}");
+        let c = g(half_red, 0).colour_at(0.5);
+        assert!((c.r - 0.5).abs() < 1e-3 && (c.b - 0.5).abs() < 1e-3 && (c.a - 0.75).abs() < 1e-3, "{c:?}");
+        // the ramp reads as the gradient does, and the curve and mode change its key
+        let ramp = standard.ramp();
+        for x in [0u32, 7, 9] {
+            let s = Gradient { end: (10.0, 0.0), ..standard.clone() };
+            let (a, b) = (s.at(x, 0), s.at_on(&ramp, x, 0));
+            assert!((0..4).all(|k| (a[k] - b[k]).abs() < 2e-3), "{x}: {a:?} {b:?}");
+        }
+        assert_ne!(standard.key(), perceptual.key());
     }
 
     fn bytes(p: Px) -> [u8; 4] {
@@ -1044,9 +1158,9 @@ mod tests {
         assert_eq!(g.end, (800.0, 1200.0));
         assert_eq!(bytes(g.at(1500, 0)), [40, 100, 210, 255]);
         assert_eq!(bytes(g.at(10, 1199)), [255, 255, 255, 255]);
-        // straight mixing half way (the measured perceptual mixing is darker: not yet modelled)
+        // half way mixed perceptually, darker than straight (148), as the measured map
         let mid = bytes(g.at(0, 600));
-        assert!((i16::from(mid[0]) - 148).abs() <= 1, "{mid:?}");
+        assert!(mid[0] < 130 && mid[2] > 200 && mid[3] == 255, "{mid:?}");
         // edges: repeat, reflect and nothing past the end; a circle round its start
         let mut e = Gradient { start: (0.0, 0.0), end: (100.0, 0.0), ..g.clone() };
         e.edge = GradientEdge::Repeat;
@@ -1063,7 +1177,7 @@ mod tests {
     #[test]
     fn an_ellipse_gradient_reaches_its_end_on_two_radii_turned_by_its_line() {
         // black to white, round (50, 50): 40 px along a line at 30°, half that across it
-        let stops = vec![GradientStop { at: 0.0, colour: Rgba::BLACK }, GradientStop { at: 1.0, colour: Rgba::WHITE }];
+        let stops = vec![GradientStop::new(0.0, Rgba::BLACK), GradientStop::new(1.0, Rgba::WHITE)];
         let (c, s) = (30f32.to_radians().cos(), 30f32.to_radians().sin());
         let g = Gradient {
             stops,
@@ -1072,6 +1186,8 @@ mod tests {
             shape: GradientShape::Ellipse,
             edge: GradientEdge::Nothing,
             thickness: 0.5,
+            mix: 0,
+            correction: GRADIENT_CORRECTION,
         };
         // the pixel whose centre is at offset (u, v) along and across the line
         let at = |u: f32, v: f32| {

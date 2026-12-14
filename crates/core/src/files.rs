@@ -541,7 +541,13 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
         "expressionKept": l.expression_kept,
         "fill": rgba(l.fill),
         "gradient": l.gradient.as_ref().map(|g| json!({
-            "stops": g.stops.iter().map(|s| json!([s.at, s.colour.r, s.colour.g, s.colour.b, s.colour.a])).collect::<Vec<_>>(),
+            "stops": g.stops.iter().map(|s| match &s.curve {
+                Some(c) => json!([s.at, s.colour.r, s.colour.g, s.colour.b, s.colour.a,
+                    c.points().iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>()]),
+                None => json!([s.at, s.colour.r, s.colour.g, s.colour.b, s.colour.a]),
+            }).collect::<Vec<_>>(),
+            "mix": g.mix,
+            "correction": g.correction,
             "start": [g.start.0, g.start.1],
             "end": [g.end.0, g.end.1],
             "shape": match g.shape {
@@ -1104,9 +1110,22 @@ fn layer_from(
                     .filter_map(|s| {
                         let a = s.as_array()?;
                         let n = |i: usize| a.get(i).and_then(Value::as_f64).map(|x| x as f32);
+                        // a ticked mixing rate curve's points after the colour
+                        let curve = a.get(5).and_then(Value::as_array).map(|pts| {
+                            let pts: Vec<(f32, f32)> = pts
+                                .iter()
+                                .take(32)
+                                .filter_map(|p| {
+                                    let p = p.as_array()?;
+                                    Some((p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32))
+                                })
+                                .collect();
+                            craftstudiopaint_engine::curve::Curve::new(&pts)
+                        });
                         Some(GradientStop {
                             at: n(0)?.clamp(0.0, 1.0),
                             colour: Rgba::new(n(1)?, n(2)?, n(3)?, n(4).unwrap_or(1.0)).clamped(),
+                            curve,
                         })
                     })
                     .collect()
@@ -1134,6 +1153,14 @@ fn layer_from(
                     Some("nothing") => GradientEdge::Nothing,
                     _ => GradientEdge::Extend,
                 },
+                mix: g
+                    .get("mix")
+                    .and_then(Value::as_u64)
+                    .map_or(craftstudiopaint_engine::fills::GRADIENT_MIX, |m| m.min(3) as u8),
+                correction: g
+                    .get("correction")
+                    .and_then(Value::as_u64)
+                    .map_or(craftstudiopaint_engine::fills::GRADIENT_CORRECTION, |c| c.min(4) as u8),
             });
         }
     }

@@ -65,6 +65,45 @@ fn weigh(table: &[f32; 33], u: f32) -> f32 {
     a + (b - a) * ((p - x0) / (x1 - x0)).clamp(0.0, 1.0)
 }
 
+/// Where `table` reaches weight `w`: the share of the way (0..1) it is read at there (the table
+/// only grows).
+fn unweigh(table: &[f32; 33], w: f32) -> f32 {
+    let w = if w.is_finite() { w.clamp(0.0, 1.0) } else { 0.0 };
+    for k in 0..32 {
+        let (a, b) = (table.get(k).copied().unwrap_or(0.0), table.get(k + 1).copied().unwrap_or(1.0));
+        if w <= b {
+            let x0 = (k * 8) as f32;
+            let x1 = if k == 31 { 255.0 } else { x0 + 8.0 };
+            let f = if b > a { ((w - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
+            return (x0 + f * (x1 - x0)) / 255.0;
+        }
+    }
+    1.0
+}
+
+/// Colours `a` and `b` (straight sRGB, 0..1) mixed by mixing mode `mix` (`MIX_MODES`) and, for
+/// Perceptual, brightness correction `correction` (`CORRECTIONS`), `w` (0..1) of the way from `a`
+/// to `b` as a mixing rate curve gives it. The modes mix as the map's do; Perceptual's measured
+/// weights stand for the standard curve's, so `w` is read back to its place on that curve first.
+pub fn mix_by(mix: u8, correction: u8, a: [f32; 3], b: [f32; 3], w: f32) -> [f32; 3] {
+    let w = if w.is_finite() { w.clamp(0.0, 1.0) } else { 0.0 };
+    let lerp = |x: [f32; 3], y: [f32; 3], w: f32| {
+        let [x0, x1, x2] = x;
+        let [y0, y1, y2] = y;
+        [x0 + (y0 - x0) * w, x1 + (y1 - x1) * w, x2 + (y2 - x2) * w]
+    };
+    let out = match mix {
+        0 => lerp(a, b, w),
+        3 => lerp(a.map(to_linear), b.map(to_linear), w).map(to_srgb),
+        1 => {
+            let table = PERCEPTUAL.get(usize::from(correction)).unwrap_or(&STANDARD);
+            from_oklab(lerp(oklab(a), oklab(b), weigh(table, unweigh(&STANDARD, w))))
+        }
+        _ => from_oklab(lerp(oklab(a), oklab(b), w)),
+    };
+    out.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
+}
+
 fn to_linear(v: f32) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }

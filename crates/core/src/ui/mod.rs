@@ -4185,6 +4185,7 @@ impl Ui {
                 {
                     g.nodes.clone_from(&t.g.nodes);
                     g.node = t.g.node;
+                    (g.mix, g.correction) = (t.g.mix, t.g.correction);
                 }
             }
             Dialog::Adjust(a) => {

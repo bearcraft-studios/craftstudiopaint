@@ -419,7 +419,10 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
             vec![[c.r * c.a, c.g * c.a, c.b * c.a, c.a]; TILE_PX]
         }
         LayerKind::Gradient => match &layer.gradient {
-            Some(g) => (0..TILE_PX as u32).map(|i| g.at(tx * TILE + i % TILE, ty * TILE + i / TILE)).collect(),
+            Some(g) => {
+                let ramp = g.ramp();
+                (0..TILE_PX as u32).map(|i| g.at_on(&ramp, tx * TILE + i % TILE, ty * TILE + i / TILE)).collect()
+            }
             None => vec![[0.0; 4]; TILE_PX],
         },
         // worked on what is under it instead (see `correct`)

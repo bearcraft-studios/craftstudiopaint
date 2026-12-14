@@ -2000,7 +2000,7 @@ impl Editor {
             self.stroke_end();
         }
         // a selection or polyline under way is let go (the work goes on elsewhere)
-        if self.job.take().is_some() {
+        if self.drop_job() {
             self.mark_changed();
         }
     }
@@ -2071,7 +2071,7 @@ impl Editor {
         if let Some(stroke) = self.stroke.take() {
             self.restore(stroke.before);
         }
-        if self.job.take().is_some() {
+        if self.drop_job() {
             self.mark_changed();
         }
     }

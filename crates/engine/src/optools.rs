@@ -6,7 +6,8 @@
 
 use crate::blend;
 use crate::colour::Rgba;
-use crate::fills::{Gradient, GradientEdge, GradientShape, GradientStop};
+use crate::curve::Curve;
+use crate::fills::{GRADIENT_CORRECTION, GRADIENT_MIX, Gradient, GradientEdge, GradientShape, GradientStop};
 use crate::flood::{FillSettings, ScaleMode};
 use crate::geom::IRect;
 use crate::raster::Raster;
@@ -272,6 +273,10 @@ pub struct GradientTool {
     pub nodes: Vec<GradientNode>,
     /// The chosen node.
     pub node: usize,
+    /// How colours mix between nodes ([`crate::gradmap::MIX_MODES`]) and Perceptual's brightness
+    /// correction ([`crate::gradmap::CORRECTIONS`]).
+    pub mix: u8,
+    pub correction: u8,
 }
 
 /// Where a gradient node's colour comes from.
@@ -284,18 +289,21 @@ pub enum NodeColour {
 }
 
 /// A node on a gradient sub tool's bar.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GradientNode {
     /// 0..1 along the bar.
     pub at: f32,
     /// 0..1.
     pub opacity: f32,
     pub colour: NodeColour,
+    /// Its mixing rate curve towards the next node when ticked (else the standard one,
+    /// [`crate::fills::MIX_CURVE`]).
+    pub curve: Option<Curve>,
 }
 
 impl GradientNode {
     pub fn new(at: f32, opacity: f32, colour: NodeColour) -> GradientNode {
-        GradientNode { at, opacity, colour }
+        GradientNode { at, opacity, colour, curve: None }
     }
 
     /// Its colour with `main` and `sub` as the drawing colours, its opacity in the alpha.
@@ -350,6 +358,8 @@ pub fn stock_gradients() -> Vec<(&'static str, GradientTool)> {
         blend,
         nodes,
         node: 0,
+        mix: GRADIENT_MIX,
+        correction: GRADIENT_CORRECTION,
     };
     let line = |nodes: &[(u16, u32)]| {
         let nodes = nodes.iter().map(|&(at, rgb)| stock_node(at, rgb)).collect();
@@ -357,7 +367,7 @@ pub fn stock_gradients() -> Vec<(&'static str, GradientTool)> {
     };
     // a colour to white at opacity 0
     let to_clear = |rgb| vec![stock_node(0, rgb), GradientNode::new(1.0, 0.0, NodeColour::Own(Rgba::WHITE))];
-    vec![
+    let mut list = vec![
         (
             "Photosphere",
             tool(
@@ -409,7 +419,44 @@ pub fn stock_gradients() -> Vec<(&'static str, GradientTool)> {
             "Manga gradient",
             tool(GradientForm::Line, EdgeProcess::NoRepeat, BlendMode::Normal, true, to_clear(0x000000)),
         ),
-    ]
+    ];
+    // the stored mixing rate curves, ticked, node by node from the first
+    type Points = &'static [(f32, f32)];
+    let sky: [Points; 3] = [
+        &[(0.0, 0.0), (0.25, 0.1), (0.8384, 0.9044), (1.0, 1.0)],
+        &[(0.0, 0.0), (1.0, 1.0)],
+        &[(0.0, 0.0), (0.197, 0.1176), (0.75, 0.9), (1.0, 1.0)],
+    ];
+    let curves: [(&str, &[Points]); 5] = [
+        ("Photosphere", &[&[(0.0, 0.0), (0.5303, 0.1103), (0.8586, 0.9632), (1.0, 1.0)]]),
+        ("Blue sky", &sky),
+        ("Midday sky", &sky),
+        (
+            "Sunset",
+            &[
+                &[(0.0, 0.0), (0.2525, 0.0515), (0.8535, 0.9118), (1.0, 1.0)],
+                &[(0.0, 0.0), (0.1465, 0.0662), (0.75, 0.9), (1.0, 1.0)],
+                &[(0.0, 0.0), (0.25, 0.1), (1.0, 1.0)],
+                &[(0.0, 0.0), (1.0, 1.0)],
+                &[(0.0, 0.0), (0.75, 0.9), (1.0, 1.0)],
+            ],
+        ),
+        (
+            "Night sky",
+            &[
+                &[(0.0, 0.0), (0.3636, 0.0147), (0.8131, 0.8529), (1.0, 1.0)],
+                &[(0.0, 0.0), (0.2424, 0.1618), (0.6869, 1.0), (1.0, 1.0)],
+            ],
+        ),
+    ];
+    for (name, stored) in curves {
+        if let Some((_, t)) = list.iter_mut().find(|(n, _)| *n == name) {
+            for (node, pts) in t.nodes.iter_mut().zip(stored) {
+                node.curve = Some(Curve::new(pts));
+            }
+        }
+    }
+    list
 }
 
 impl GradientTool {
@@ -463,12 +510,29 @@ impl GradientTool {
         true
     }
 
-    /// The bar turned end for end.
+    /// The bar turned end for end: each stretch's mixing rate curve turned with it, onto the node
+    /// now starting it.
     pub fn flip(&mut self) {
+        let turned: Vec<Option<Curve>> = self
+            .nodes
+            .iter()
+            .map(|n| {
+                n.curve.as_ref().map(|c| {
+                    let pts: Vec<(f32, f32)> = c.points().iter().rev().map(|&(x, y)| (1.0 - x, 1.0 - y)).collect();
+                    Curve::new(&pts)
+                })
+            })
+            .collect();
         for n in &mut self.nodes {
             n.at = 1.0 - n.at;
         }
         self.nodes.reverse();
+        // node i now starts the stretch the node after it started before the turn
+        let count = self.nodes.len();
+        for (i, n) in self.nodes.iter_mut().enumerate() {
+            let before = count - 1 - i;
+            n.curve = before.checked_sub(1).and_then(|j| turned.get(j).cloned()).flatten();
+        }
         self.node = self.nodes.len().saturating_sub(1).saturating_sub(self.node);
     }
 
@@ -476,7 +540,11 @@ impl GradientTool {
     pub fn gradient(&self, main: Rgba, sub: Rgba, start: (f32, f32), end: (f32, f32)) -> Gradient {
         let main = main.clamped();
         let sub = sub.clamped();
-        let stops = self.nodes.iter().map(|n| GradientStop { at: n.at, colour: n.resolve(main, sub) }).collect();
+        let stops = self
+            .nodes
+            .iter()
+            .map(|n| GradientStop { at: n.at, colour: n.resolve(main, sub), curve: n.curve.clone() })
+            .collect();
         let forced = match self.colours {
             GradientColours::Stripe | GradientColours::SubStripe => Some(GradientEdge::Repeat),
             _ => None,
@@ -488,7 +556,7 @@ impl GradientTool {
         };
         let edge =
             if self.edge == EdgeProcess::NoRepeat { forced.unwrap_or(self.edge.edge()) } else { self.edge.edge() };
-        Gradient { stops, start, end, shape, edge, thickness: 1.0 }
+        Gradient { stops, start, end, shape, edge, thickness: 1.0, mix: self.mix, correction: self.correction }
     }
 
     /// The ellipse gradient round `centre` (canvas pixels) with radii `radii` (along the canvas's
@@ -886,6 +954,8 @@ fn gradient(colours: GradientColours) -> OpSettings {
         blend: BlendMode::Normal,
         nodes: preset_nodes(colours),
         node: 0,
+        mix: GRADIENT_MIX,
+        correction: GRADIENT_CORRECTION,
     })
 }
 
@@ -1027,12 +1097,13 @@ pub fn paint_gradient(
 ) -> IRect {
     let (w, h) = (target.width(), target.height());
     let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
+    let ramp = g.ramp();
     let area = selection.map_or(IRect::from_size(w, h), Selection::bounds);
     let mut changed = IRect::EMPTY;
     for y in area.y0.max(0)..area.y1.min(h as i32) {
         for x in area.x0.max(0)..area.x1.min(w as i32) {
             let sel = selection.map_or(1.0, |s| s.amount(x, y));
-            let p = g.at(x as u32, y as u32);
+            let p = g.at_on(&ramp, x as u32, y as u32);
             let a = p[3] * opacity * sel;
             if a <= 0.0 {
                 continue;
@@ -1070,6 +1141,33 @@ pub fn snap_angle(a: (f32, f32), b: (f32, f32), step: f32) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gradient_tool_mixes_perceptually_and_turns_its_curves_with_a_flip() {
+        let Some(OpSettings::Gradient(mut g)) = Some(gradient(GradientColours::MainToSub)) else { return };
+        // as Edit gradient shows it at first (measured): Perceptual, High
+        assert_eq!((g.mix, g.correction), (1, 3));
+        let grad = g.gradient(Rgba::BLACK, Rgba::WHITE, (0.0, 0.0), (255.0, 0.0));
+        assert_eq!((grad.mix, grad.correction), (1, 3));
+        // black to white half way: the measured map's 57
+        let mid = (grad.colour_at(128.0 / 255.0).r * 255.0).round();
+        assert!((mid - 57.0).abs() <= 1.0, "{mid}");
+        // a node's ticked curve goes with its stop
+        let held = Curve::new(&[(0.0, 0.0), (1.0, 0.0)]);
+        g.nodes[0].curve = Some(held.clone());
+        assert_eq!(g.gradient(Rgba::BLACK, Rgba::WHITE, (0.0, 0.0), (1.0, 0.0)).stops[0].curve, Some(held));
+        // flipped, the first stretch's curve starts what is now the second stretch, end for end
+        let n = |at: f32| GradientNode::new(at, 1.0, NodeColour::Main);
+        g.nodes = vec![n(0.0), n(0.5), n(1.0)];
+        g.nodes[0].curve = Some(Curve::new(&[(0.0, 0.0), (0.2, 0.8), (1.0, 1.0)]));
+        g.flip();
+        assert!(g.nodes[0].curve.is_none() && g.nodes[2].curve.is_none());
+        let pts = g.nodes[1].curve.as_ref().map(|c| c.points().to_vec()).unwrap_or_default();
+        let want = [(0.0, 0.0), (0.8, 0.2), (1.0, 1.0)];
+        assert!(
+            pts.len() == 3 && pts.iter().zip(want).all(|(p, w)| (p.0 - w.0).abs() < 1e-5 && (p.1 - w.1).abs() < 1e-5)
+        );
+    }
 
     #[test]
     fn the_tools_hold_the_measured_sub_tools_and_defaults() {
