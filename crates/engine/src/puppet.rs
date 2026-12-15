@@ -2,20 +2,35 @@
 //! expansion), pins on the mesh's points; moving pins bends the mesh as rigidly as it can, each
 //! triangle carrying its pixels by its own straight-line map.
 //!
-//! Known: the mesh is triangles, its density Low / Standard / High, the area widened by a number
-//! of pixels, pins on it (one to a place), a pin's turn (held, or found by the fit), the areas
-//! round the pins drawn in an order of their own, a rigid fit kept from precomputed terms. Ours:
-//! the triangles' size per density, the square cells they come from, the as-rigid-as-possible fit
-//! by alternating rotations and positions, a held turn holding the pin's point and its neighbours,
-//! a triangle's area being its nearest pin's, the bilinear read.
+//! Known: the mesh is triangles over each outline of the drawing (holes inside it counted in),
+//! widened by a number of pixels, the largest triangle a share of the part's area set by the
+//! density (Low / Standard / High), pins on it (one to a place), a pin's turn (held, or found by
+//! the fit), the areas round the pins drawn in an order of their own, a fit by two linear solves
+//! kept from precomputed terms. Ours: the square cells the triangles come from, the widening's
+//! shape, the as-rigid-as-possible fit by alternating rotations and positions, a held turn holding
+//! the pin's point and its neighbours, a triangle's area being its nearest pin's, the bilinear
+//! read.
 
 use std::collections::HashMap;
 
 use crate::geom::Vec2;
 use crate::raster::Raster;
 
-/// The cells' side (px) at Low, Standard and High density (ours).
-pub const DENSITY_STEPS: [f32; 3] = [48.0, 28.0, 16.0];
+/// The largest triangle's share of its part's area at Low, Standard and High density, and the
+/// least that largest area may be, px² (read).
+pub const DENSITY_AREA: [f32; 3] = [0.02, 0.004, 0.002];
+pub const LEAST_AREA: f32 = 5.0;
+/// The most blocks a drawing's shape is worked out on (ours: a larger drawing takes coarser ones).
+const MOST_BLOCKS: f32 = 1_000_000.0;
+
+/// The side (px) of the square cells, two triangles each, over a part of the drawing `area` px²
+/// in size at `density`: each triangle as large as the density lets it be, a share of the part's
+/// area and never under 5 px² (read), so a part gets about as many triangles whatever its size.
+/// The square cells themselves are ours.
+pub fn cell_side(area: f32, density: usize) -> f32 {
+    let share = DENSITY_AREA.get(density).copied().unwrap_or(DENSITY_AREA[1]);
+    (2.0 * (share * area).max(LEAST_AREA)).sqrt()
+}
 /// The densities' names, in the list's order.
 pub const DENSITY_NAMES: [&str; 3] = ["Low", "Standard", "High"];
 
@@ -52,58 +67,152 @@ pub struct PuppetMesh {
 }
 
 impl PuppetMesh {
-    /// The mesh over the drawn pixels of `taken` inside box `from`: square cells of the density's
-    /// side holding a drawn pixel, widened by `expand` px (whole cells), each split in two
+    /// The mesh over the drawn pixels of `taken` inside box `from`: the drawing's shape (holes
+    /// inside its outline counted in, an outline being meshed whole: read), widened by `expand`
+    /// px, each separate part covered by square cells of its own size, each split in two
     /// triangles. Empty when nothing is drawn.
     pub fn over(taken: &Raster, from: [f32; 4], density: usize, expand: f32) -> PuppetMesh {
-        let step = DENSITY_STEPS.get(density).copied().unwrap_or(28.0);
+        let empty = PuppetMesh { rest: Vec::new(), tris: Vec::new(), near: Vec::new() };
         let [x0, y0, x1, y1] = from;
-        let (w, h) = (taken.width() as i32, taken.height() as i32);
-        let (ox, oy) = (x0.floor(), y0.floor());
-        let cols = (((x1 - ox) / step).ceil() as i32).max(1);
-        let rows = (((y1 - oy) / step).ceil() as i32).max(1);
-        // the cells holding a drawn pixel
-        let mut drawn = vec![false; (cols * rows) as usize];
-        for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
-            for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
+        let expand = if expand.is_finite() { expand.max(0.0) } else { 0.0 };
+        let (w, h) = (i64::from(taken.width()), i64::from(taken.height()));
+        let (px0, py0) = ((x0.floor() as i64).max(0), (y0.floor() as i64).max(0));
+        let (px1, py1) = ((x1.ceil() as i64).min(w), (y1.ceil() as i64).min(h));
+        if px0 >= px1 || py0 >= py1 {
+            return empty;
+        }
+        // the shape on blocks of `b` px (one pixel each unless the drawing is large), with room
+        // round it for the expansion; the grid's top left at (ox, oy)
+        let pad = expand.ceil() as i64 + 1;
+        let (span_x, span_y) = (px1 - px0 + 2 * pad, py1 - py0 + 2 * pad);
+        let b = ((span_x as f32 * span_y as f32 / MOST_BLOCKS).sqrt().ceil() as i64).max(1);
+        let (ox, oy) = (px0 - pad, py0 - pad);
+        let mut g = Blocks::new((span_x + b - 1) / b, (span_y + b - 1) / b, false);
+        for y in py0..py1 {
+            for x in px0..px1 {
                 if taken.pixel(x as u32, y as u32)[3] > 0 {
-                    let (cx, cy) = (((x as f32 - ox) / step) as i32, ((y as f32 - oy) / step) as i32);
-                    if let Some(c) = drawn.get_mut((cy * cols + cx) as usize) {
-                        *c = true;
+                    g.set((x - ox) / b, (y - oy) / b, true);
+                }
+            }
+        }
+        if !g.cells.contains(&true) {
+            return empty;
+        }
+        // what the outside can't reach is inside an outline
+        let mut outside = Blocks::new(g.w, g.h, false);
+        let mut todo: Vec<(i64, i64)> = Vec::new();
+        for bx in 0..g.w {
+            todo.extend([(bx, 0), (bx, g.h - 1)]);
+        }
+        for by in 0..g.h {
+            todo.extend([(0, by), (g.w - 1, by)]);
+        }
+        while let Some((bx, by)) = todo.pop() {
+            if g.get(bx, by) != Some(false) || outside.get(bx, by) != Some(false) {
+                continue;
+            }
+            outside.set(bx, by, true);
+            todo.extend([(bx + 1, by), (bx - 1, by), (bx, by + 1), (bx, by - 1)]);
+        }
+        for (s, o) in g.cells.iter_mut().zip(&outside.cells) {
+            *s = !*o;
+        }
+        // widened: the blocks within `expand` px of the shape (a two-pass chamfer distance: ours)
+        if expand > 0.0 {
+            let mut d = Blocks::new(g.w, g.h, f32::INFINITY);
+            for (v, s) in d.cells.iter_mut().zip(&g.cells) {
+                if *s {
+                    *v = 0.0;
+                }
+            }
+            let far = |d: &Blocks<f32>, bx: i64, by: i64| d.get(bx, by).unwrap_or(f32::INFINITY);
+            let diag = std::f32::consts::SQRT_2;
+            for by in 0..g.h {
+                for bx in 0..g.w {
+                    let v = far(&d, bx, by)
+                        .min(far(&d, bx - 1, by) + 1.0)
+                        .min(far(&d, bx, by - 1) + 1.0)
+                        .min(far(&d, bx - 1, by - 1) + diag)
+                        .min(far(&d, bx + 1, by - 1) + diag);
+                    d.set(bx, by, v);
+                }
+            }
+            for by in (0..g.h).rev() {
+                for bx in (0..g.w).rev() {
+                    let v = far(&d, bx, by)
+                        .min(far(&d, bx + 1, by) + 1.0)
+                        .min(far(&d, bx, by + 1) + 1.0)
+                        .min(far(&d, bx + 1, by + 1) + diag)
+                        .min(far(&d, bx - 1, by + 1) + diag);
+                    d.set(bx, by, v);
+                }
+            }
+            let reach = expand / b as f32;
+            for (s, v) in g.cells.iter_mut().zip(&d.cells) {
+                *s = *v <= reach;
+            }
+        }
+        // the separate parts (touching at a corner counts), each meshed on its own (read: each
+        // outline is)
+        let mut seen = Blocks::new(g.w, g.h, false);
+        let mut parts: Vec<Vec<(i64, i64)>> = Vec::new();
+        for by in 0..g.h {
+            for bx in 0..g.w {
+                if g.get(bx, by) != Some(true) || seen.get(bx, by) != Some(false) {
+                    continue;
+                }
+                let mut blocks = Vec::new();
+                let mut todo = vec![(bx, by)];
+                seen.set(bx, by, true);
+                while let Some((cx, cy)) = todo.pop() {
+                    blocks.push((cx, cy));
+                    for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                        let (nx, ny) = (cx + dx, cy + dy);
+                        if g.get(nx, ny) == Some(true) && seen.get(nx, ny) == Some(false) {
+                            seen.set(nx, ny, true);
+                            todo.push((nx, ny));
+                        }
+                    }
+                }
+                parts.push(blocks);
+            }
+        }
+        let mut rest = Vec::new();
+        let mut tris = Vec::new();
+        for blocks in &parts {
+            // the part's cells: as large as its area lets them be, from its top left
+            let side = cell_side((blocks.len() as i64 * b * b) as f32, density);
+            let left = blocks.iter().map(|q| q.0).min().unwrap_or(0) * b + ox;
+            let top = blocks.iter().map(|q| q.1).min().unwrap_or(0) * b + oy;
+            let cell = |v: i64, from: i64| ((v - from) as f32 / side).floor() as i64;
+            let mut kept = std::collections::BTreeSet::new();
+            for (bx, by) in blocks {
+                let (ax, ay) = (bx * b + ox, by * b + oy);
+                for cy in cell(ay, top)..=cell(ay + b, top) {
+                    for cx in cell(ax, left)..=cell(ax + b, left) {
+                        // a cell the block only touches at its far side isn't kept
+                        let (sx, sy) = (left as f32 + cx as f32 * side, top as f32 + cy as f32 * side);
+                        if sx < (ax + b) as f32 && sy < (ay + b) as f32 {
+                            kept.insert((cy, cx));
+                        }
                     }
                 }
             }
-        }
-        // widened by whole cells, past the box when the expansion reaches there
-        let k = (expand.max(0.0) / step).ceil() as i32;
-        let is_drawn = |cx: i32, cy: i32| {
-            (0..cols).contains(&cx) && (0..rows).contains(&cy) && drawn.get((cy * cols + cx) as usize) == Some(&true)
-        };
-        let mut kept = Vec::new();
-        for cy in -k..rows + k {
-            for cx in -k..cols + k {
-                let near = (cy - k..=cy + k).any(|y| (cx - k..=cx + k).any(|x| is_drawn(x, y)));
-                if near {
-                    kept.push((cx, cy));
-                }
+            let mut index: HashMap<(i64, i64), usize> = HashMap::new();
+            let mut point = |gx: i64, gy: i64, rest: &mut Vec<Vec2>| {
+                *index.entry((gx, gy)).or_insert_with(|| {
+                    rest.push(Vec2::new(left as f32 + gx as f32 * side, top as f32 + gy as f32 * side));
+                    rest.len() - 1
+                })
+            };
+            for (cy, cx) in kept {
+                let tl = point(cx, cy, &mut rest);
+                let tr = point(cx + 1, cy, &mut rest);
+                let br = point(cx + 1, cy + 1, &mut rest);
+                let bl = point(cx, cy + 1, &mut rest);
+                tris.push([tl, tr, br]);
+                tris.push([tl, br, bl]);
             }
-        }
-        let mut index: HashMap<(i32, i32), usize> = HashMap::new();
-        let mut rest = Vec::new();
-        let mut at = |gx: i32, gy: i32, rest: &mut Vec<Vec2>| {
-            *index.entry((gx, gy)).or_insert_with(|| {
-                rest.push(Vec2::new(ox + gx as f32 * step, oy + gy as f32 * step));
-                rest.len() - 1
-            })
-        };
-        let mut tris = Vec::new();
-        for (cx, cy) in kept {
-            let tl = at(cx, cy, &mut rest);
-            let tr = at(cx + 1, cy, &mut rest);
-            let br = at(cx + 1, cy + 1, &mut rest);
-            let bl = at(cx, cy + 1, &mut rest);
-            tris.push([tl, tr, br]);
-            tris.push([tl, br, bl]);
         }
         let mut near = vec![Vec::new(); rest.len()];
         for t in &tris {
@@ -258,6 +367,37 @@ impl PuppetMesh {
     }
 }
 
+/// A value per block of a `w` x `h` grid, row by row (none off it).
+struct Blocks<T> {
+    w: i64,
+    h: i64,
+    cells: Vec<T>,
+}
+
+impl<T: Copy> Blocks<T> {
+    fn new(w: i64, h: i64, fill: T) -> Blocks<T> {
+        Blocks { w, h, cells: vec![fill; (w.max(0) * h.max(0)) as usize] }
+    }
+
+    fn get(&self, x: i64, y: i64) -> Option<T> {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return None;
+        }
+        self.cells.get((y * self.w + x) as usize).copied()
+    }
+
+    fn set(&mut self, x: i64, y: i64, v: T) {
+        if x >= 0
+            && y >= 0
+            && x < self.w
+            && y < self.h
+            && let Some(c) = self.cells.get_mut((y * self.w + x) as usize)
+        {
+            *c = v;
+        }
+    }
+}
+
 /// The weights of `p` between triangle `a`, `b`, `c` (none outside it, or for a flat one).
 fn barycentric(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> Option<(f32, f32, f32)> {
     let det = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
@@ -351,26 +491,96 @@ mod tests {
         r
     }
 
+    /// The triangles' areas.
+    fn areas(m: &PuppetMesh) -> Vec<f32> {
+        m.tris
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (m.rest[t[0]], m.rest[t[1]], m.rest[t[2]]);
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .collect()
+    }
+
     #[test]
-    fn the_mesh_covers_the_drawing_and_widens_by_the_expansion() {
+    fn the_triangles_are_the_densitys_share_of_the_drawings_area() {
         let r = bar();
-        let m = PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 2, 0.0);
-        // 16 px cells: 13 across, 2 down, two triangles each
-        assert_eq!(m.tris.len(), 13 * 2 * 2);
+        let from = [50.0, 90.0, 250.0, 110.0];
+        // the bar's 4000 px²: each triangle 0.02 of it at Low, 0.004 at Standard, 0.002 at High
+        for (density, share) in DENSITY_AREA.iter().enumerate() {
+            let m = PuppetMesh::over(&r, from, density, 0.0);
+            let want = share * 4000.0;
+            assert!(areas(&m).iter().all(|a| (a / want - 1.0).abs() < 0.002), "{density} {:?}", areas(&m));
+        }
+        // Low: 12.6 px cells, 16 across and 2 down, over the bar and nothing else
+        let m = PuppetMesh::over(&r, from, 0, 0.0);
+        assert_eq!(m.tris.len(), 16 * 2 * 2);
         assert!(m.covers(&m.rest, Vec2::new(60.0, 100.0)) && m.covers(&m.rest, Vec2::new(249.5, 109.5)));
         assert!(!m.covers(&m.rest, Vec2::new(150.0, 150.0)));
-        // widened by 20 px: two cells more each way at 16 px
-        let wide = PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 2, 20.0);
-        assert!(wide.covers(&wide.rest, Vec2::new(150.0, 125.0)) && wide.tris.len() > m.tris.len());
-        // lower densities, fewer triangles; nothing drawn, no mesh
-        assert!(PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 0, 0.0).tris.len() < m.tris.len());
+        // a bar twice as long and wide: as many triangles, each four times as large
+        let mut big = Raster::new(600, 400);
+        for y in 180..220 {
+            for x in 100..500 {
+                big.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+        }
+        let twice = PuppetMesh::over(&big, [100.0, 180.0, 500.0, 220.0], 0, 0.0);
+        assert_eq!(twice.tris.len(), m.tris.len());
+        assert!(areas(&twice).iter().all(|a| (a / 320.0 - 1.0).abs() < 0.002));
+        // never under 5 px²: a dot at High
+        let mut dot = Raster::new(20, 20);
+        for y in 5..8 {
+            for x in 5..8 {
+                dot.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+        }
+        let d = PuppetMesh::over(&dot, [5.0, 5.0, 8.0, 8.0], 2, 0.0);
+        assert!(!d.tris.is_empty() && areas(&d).iter().all(|a| (a - LEAST_AREA).abs() < 0.01), "{:?}", areas(&d));
+        // nothing drawn, no mesh
         assert!(PuppetMesh::over(&Raster::new(50, 50), [0.0, 0.0, 50.0, 50.0], 1, 0.0).tris.is_empty());
+    }
+
+    #[test]
+    fn an_outline_is_meshed_whole_each_part_on_its_own_and_widened_by_the_expansion() {
+        // a square ring: its hole meshed too
+        let mut ring = Raster::new(150, 150);
+        for y in 20..120 {
+            for x in 20..120 {
+                if !(30..110).contains(&x) || !(30..110).contains(&y) {
+                    ring.set_pixel(x, y, [0, 0, 0, 255]);
+                }
+            }
+        }
+        let m = PuppetMesh::over(&ring, [20.0, 20.0, 120.0, 120.0], 1, 0.0);
+        assert!(m.covers(&m.rest, Vec2::new(70.0, 70.0)));
+        // a 100 px square and a 10 px one apart: each triangle a share of its own part's area
+        // (200 px² and, at least, 5 px² at Low)
+        let mut two = Raster::new(300, 120);
+        for y in 0..100 {
+            for x in 0..100 {
+                two.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+        }
+        for y in 0..10 {
+            for x in 200..210 {
+                two.set_pixel(x, y, [0, 0, 0, 255]);
+            }
+        }
+        let m = PuppetMesh::over(&two, [0.0, 0.0, 210.0, 100.0], 0, 0.0);
+        let (big, small): (Vec<f32>, Vec<f32>) = areas(&m).into_iter().partition(|a| *a > 100.0);
+        assert_eq!(big.len(), 5 * 5 * 2);
+        assert!(big.iter().all(|a| (a - 200.0).abs() < 0.01) && small.iter().all(|a| (a - 5.0).abs() < 0.01));
+        assert!(!m.covers(&m.rest, Vec2::new(150.0, 5.0)));
+        // the bar widened by 20 px: the mesh reaches 15 px under it, not 25
+        let wide = PuppetMesh::over(&bar(), [50.0, 90.0, 250.0, 110.0], 0, 20.0);
+        assert!(wide.covers(&wide.rest, Vec2::new(150.0, 125.0)));
+        assert!(!wide.covers(&wide.rest, Vec2::new(150.0, 160.0)));
     }
 
     #[test]
     fn pins_move_the_mesh_whole_or_bend_it_keeping_its_sides() {
         let r = bar();
-        let m = PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 2, 0.0);
+        let m = PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 0, 0.0);
         let (left, _) = m.nearest(&m.rest, Vec2::new(50.0, 90.0)).unwrap();
         let (right, _) = m.nearest(&m.rest, Vec2::new(250.0, 90.0)).unwrap();
         // none: as it rests; one: the whole mesh goes with it
@@ -411,7 +621,7 @@ mod tests {
     #[test]
     fn a_pins_held_turn_turns_the_mesh_round_it() {
         let r = bar();
-        let m = PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 2, 0.0);
+        let m = PuppetMesh::over(&r, [50.0, 90.0, 250.0, 110.0], 0, 0.0);
         let (left, _) = m.nearest(&m.rest, Vec2::new(50.0, 90.0)).unwrap();
         let (right, _) = m.nearest(&m.rest, Vec2::new(250.0, 90.0)).unwrap();
         // at rest, no turn anywhere

@@ -795,14 +795,14 @@ fn lines(index: usize, e: &Editor, kind: LayoutKind, desktop: bool, files: &File
             sub(
                 "Snap",
                 vec![
-                    off_on("Show guides when snapping", ""),
+                    checked("Show guides when snapping", "", Action::SnapGuides, true, e.snap_switches().guides),
                     sep(),
                     checked("Snap to rulers", "Ctrl+1", Action::SnapRulers, true, e.snap_rulers()),
                     checked("Snap to special rulers", "Ctrl+2", Action::SnapSpecial, true, e.snap_special()),
                     checked("Snap to grid", "Ctrl+3", Action::SnapGrid, true, e.snap_grid()),
                     off("Toggle special ruler snapping", "Ctrl+4"),
                     sep(),
-                    off_on("Snap to canvas edge/inner border", ""),
+                    checked("Snap to canvas edge/inner border", "", Action::SnapCanvas, true, e.snap_switches().canvas),
                 ],
             ),
             sep(),

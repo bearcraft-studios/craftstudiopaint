@@ -2307,6 +2307,8 @@ const ADDABLE: &[CommandButton] = &[
     button("snapRulers", Icon::SnapRulers, Action::SnapRulers),
     button("snapSpecial", Icon::SnapSpecial, Action::SnapSpecial),
     button("snapGrid", Icon::SnapGrid, Action::SnapGrid),
+    button("snapGuides", Icon::SnapGuides, Action::SnapGuides),
+    button("snapCanvas", Icon::SnapCanvas, Action::SnapCanvas),
     button("layerAbove", Icon::LayerAbove, Action::Layer(LayerAction::ChooseAbove)),
     button("layerBelow", Icon::LayerBelow, Action::Layer(LayerAction::ChooseBelow)),
     button("rasterize", Icon::Rasterize, Action::Layer(LayerAction::Rasterize)),
@@ -2688,6 +2690,8 @@ fn command_button(out: &mut Out, ui: &Ui, e: &Editor, t: &Touches, b: &CommandBu
                 Action::SnapRulers => e.snap_rulers(),
                 Action::SnapSpecial => e.snap_special(),
                 Action::SnapGrid => e.snap_grid(),
+                Action::SnapGuides => e.snap_switches().guides,
+                Action::SnapCanvas => e.snap_switches().canvas,
                 Action::Layout(kind) => ui.work.kind == kind,
                 // Window's and View's switches lit while their menu lines are ticked (ours)
                 Action::CommandBar
@@ -4003,6 +4007,16 @@ fn canvas_overlay(out: &mut Out, ui: &Ui, e: &Editor, canvas: R, th: &Theme) {
         if let Some((cols, rows, pts)) = e.transform_mesh_screen() {
             mesh_grid(out, d, cols, rows, &pts, canvas);
             mesh_chosen(out, d, &pts, e.transform_mesh_chosen().unwrap_or(&[]), e.transform_mesh_rect(), canvas);
+        }
+        // the lines the box or a handle has snapped to
+        let guides = e.transform_snap_guides();
+        if !guides.is_empty() {
+            use crate::editor::snapping::{GUIDE_COLOUR, GUIDE_WIDTH};
+            out.clip(canvas);
+            for (a, b) in guides {
+                out.line(a.x / d, a.y / d, b.x / d, b.y / d, GUIDE_COLOUR, GUIDE_WIDTH);
+            }
+            out.unclip();
         }
         return;
     }

@@ -11,6 +11,7 @@ use craftstudiopaint_engine::puppet::{self, PuppetMesh};
 use craftstudiopaint_engine::raster::Raster;
 use craftstudiopaint_engine::transform::{self, Interp, Mesh, Placement};
 
+use super::snapping;
 use super::{Editor, Snapshot};
 
 /// The undo step's name (measured).
@@ -276,6 +277,8 @@ pub(crate) struct Transforming {
     mesh_angle: f32,
     /// Something to tell the user about the last press (shown once, then gone).
     notice: Option<String>,
+    /// The lines the box or handle being dragged has snapped to (canvas pixels).
+    guides: Vec<snapping::Guide>,
 }
 
 /// Where a transform stood: its placement, its mesh and its reference point.
@@ -435,6 +438,7 @@ impl Editor {
             keep_original: false,
             mesh_angle: 0.0,
             notice: None,
+            guides: Vec::new(),
         });
         self.show_transform();
         true
@@ -507,7 +511,7 @@ impl Editor {
         let was = t.stage();
         let (taken, from) = (&t.taken, t.placement.from);
         let Some(pp) = t.puppet.as_mut() else { return };
-        let density = density.map_or(pp.density, |d| d.min(puppet::DENSITY_STEPS.len() - 1));
+        let density = density.map_or(pp.density, |d| d.min(puppet::DENSITY_AREA.len() - 1));
         let expand = expand
             .map_or(pp.expand, |e| if e.is_finite() { e.round().clamp(0.0, PUPPET_EXPAND_MOST) } else { pp.expand });
         if (density, expand) != (pp.density, pp.expand) {
@@ -1008,6 +1012,7 @@ impl Editor {
         let [_, _, _, pin_tap, _] = self.mesh_modes;
         let Some(t) = self.transform.as_mut() else { return };
         t.pressed = Some(t.stage());
+        t.guides.clear();
         let reach = REACH * self.viewport.density.max(0.1) * 1.5;
         let handle_at = |i: usize| {
             let (sx, sy) = HANDLES.get(i).copied().unwrap_or((0.0, 0.0));
@@ -1070,7 +1075,7 @@ impl Editor {
                     _ => {
                         // a pin is there already: a finer mesh might give this place a point
                         // of its own, except at the finest
-                        t.notice = Some(if pp.density + 1 < puppet::DENSITY_STEPS.len() {
+                        t.notice = Some(if pp.density + 1 < puppet::DENSITY_AREA.len() {
                             PIN_THERE.to_owned()
                         } else {
                             PIN_THERE_FINEST.to_owned()
@@ -1167,13 +1172,24 @@ impl Editor {
         }
         let Some(p) = self.screen_to_canvas(at) else { return };
         let shift = self.held.0;
-        // with Shift a move keeps to eight ways on the screen
+        // with Shift a move keeps to eight ways on the screen (and snaps only along a straight
+        // way across or down: GUESS)
+        let mut ways = (true, true);
         let p = match self.transform.as_ref().and_then(|t| t.grab) {
             Some(Grab::Move { from, .. }) if shift => {
                 let a = self.to_screen().apply(from);
-                self.screen_to_canvas(a + eight_ways(at - a)).unwrap_or(p)
+                let d = eight_ways(at - a);
+                ways = (d.y == 0.0, d.x == 0.0);
+                self.screen_to_canvas(a + d).unwrap_or(p)
             }
             _ => p,
+        };
+        // what the box or a handle snaps to, unless Ctrl lets it go (read)
+        let snap = match self.transform.as_ref() {
+            Some(t) if self.snapping_now() && t.mesh.is_none() && t.puppet.is_none() => {
+                Some((self.snap_targets(t.layer), self.snap_reach()))
+            }
+            _ => None,
         };
         let view = self.to_screen();
         let Some(t) = self.transform.as_mut() else { return };
@@ -1199,6 +1215,20 @@ impl Editor {
         let about = t.pivot_point();
         // the turned box as the press found it moves, turns and scales with the picture
         let frame = t.pressed.as_ref().and_then(|s| s.frame);
+        t.guides.clear();
+        // a handle's point goes to the nearest line within reach: through the box's other corners
+        // as the press found them (read: four of its handles; GUESS: the corners), or a target's
+        let p = match (grab, &snap) {
+            (Grab::Handle(i, was, _), Some((targets, reach))) if !mode.free() => {
+                let corners = frame.unwrap_or_else(|| was.corners());
+                let mut targets = targets.clone();
+                targets.points.extend(corners.iter().enumerate().filter(|(k, _)| k * 2 != i).map(|(_, c)| *c));
+                let (d, guides) = snapping::snap_box(&targets, [p.x, p.y, p.x, p.y], *reach, (true, true));
+                t.guides = guides;
+                p + d
+            }
+            _ => p,
+        };
         match grab {
             Grab::MeshPoints(from) => {
                 if let Some(m) = t.mesh.as_mut() {
@@ -1352,8 +1382,47 @@ impl Editor {
             | Grab::Pivot { .. }
             | Grab::Ring { .. } => return,
         };
+        // a moved box: its sides and middle, across and down, go to the nearest lines (read)
+        let next = match (grab, &snap) {
+            (Grab::Move { .. }, Some((targets, reach))) => {
+                let corners = match (frame.and(t.frame), next.quad) {
+                    (Some(f), _) => f,
+                    (None, Some(q)) => q,
+                    (None, None) => next.corners(),
+                };
+                let (d, guides) = snapping::snap_box(targets, snapping::bounds(&corners), *reach, ways);
+                t.guides = guides;
+                t.frame = t.frame.map(|f| f.map(|c| c + d));
+                match next.quad {
+                    Some(q) => Placement { quad: Some(q.map(|c| c + d)), ..next },
+                    None => Placement { offset: next.offset + d, ..next },
+                }
+            }
+            _ => next,
+        };
         t.placement = next;
         self.show_transform();
+    }
+
+    /// The lines snapped to while the box or a handle is dragged, as View › Snap › Show guides
+    /// when snapping shows them (screen pixels, each line's two ends; none when it is off).
+    pub fn transform_snap_guides(&self) -> Vec<(Vec2, Vec2)> {
+        let Some(t) = self.transform.as_ref() else { return Vec::new() };
+        if !self.snapping.guides {
+            return Vec::new();
+        }
+        let s = self.to_screen();
+        t.guides
+            .iter()
+            .map(|g| {
+                let (a, b) = if g.down {
+                    (Vec2::new(g.at, g.from), Vec2::new(g.at, g.to))
+                } else {
+                    (Vec2::new(g.from, g.at), Vec2::new(g.to, g.at))
+                };
+                (s.apply(a), s.apply(b))
+            })
+            .collect()
     }
 
     /// The press lets go.
@@ -1385,6 +1454,7 @@ impl Editor {
                 }
             }
             t.grab = None;
+            t.guides.clear();
             // a drag that moved something is a change Ctrl+Z takes back
             if let Some(was) = t.pressed.take() {
                 t.record(was);
@@ -2392,12 +2462,20 @@ mod tests {
         assert!(set_property(&mut e, PUPPET_DENSITY, 0.0));
         puppet_drag(&mut e, (110.0, 150.0), (110.0, 150.0), 1.0);
         assert_eq!(e.take_notice(), None);
-        // the pin at the mesh point (100, 148) (48 px apart): pressed just past its reach
+        // pressed just past the pin's reach (on a slant, within its own cell), nearer its mesh
+        // point than any other
         let s = e.to_screen();
         let k = s.apply(Vec2::new(1.0, 0.0)).distance(s.apply(Vec2::ZERO));
-        let off = REACH * 1.5 / k + 2.0;
-        assert!(off < 22.0, "{k}");
-        puppet_drag(&mut e, (100.0 + off, 148.0), (100.0 + off, 148.0), 2.0);
+        let off = (REACH * 1.5 / k + 2.0) / std::f32::consts::SQRT_2;
+        let (pin, press) = {
+            let pp = e.transform.as_ref().unwrap().puppet.as_ref().unwrap();
+            let pin = pp.now[pp.pins[0].point];
+            let press = pin + Vec2::new(off, off);
+            assert_eq!(pp.mesh.nearest(&pp.now, press).map(|(i, _)| i), Some(pp.pins[0].point), "{k}");
+            (pin, press)
+        };
+        assert!(press.distance(pin) > REACH * 1.5 / k);
+        puppet_drag(&mut e, (press.x, press.y), (press.x, press.y), 2.0);
         assert_eq!(e.transform_puppet_screen().unwrap().1.len(), 1);
         assert_eq!(e.take_notice().as_deref(), Some(PIN_THERE));
         assert_eq!(e.take_notice(), None);

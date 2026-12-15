@@ -374,11 +374,13 @@ pub enum Icon {
     ChevronsUp,
     ChevronsDown,
     BlurBorder,
+    SnapGuides,
+    SnapCanvas,
 }
 
 impl Icon {
     /// Every icon, in the table's order.
-    pub const ALL: [Icon; 365] = [
+    pub const ALL: [Icon; 367] = [
         Icon::ToolPen,
         Icon::ToolPencil,
         Icon::ToolBrush,
@@ -744,6 +746,8 @@ impl Icon {
         Icon::ChevronsUp,
         Icon::ChevronsDown,
         Icon::BlurBorder,
+        Icon::SnapGuides,
+        Icon::SnapCanvas,
     ];
 }
 
@@ -6124,6 +6128,53 @@ pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
             Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[19.875, 22.500] },
             Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[1.500, 19.875] },
             Prim { kind: Kind::Disc, cut: false, r: 0.500, v: &[22.500, 19.875] },
+        ],
+        Icon::SnapGuides => &[
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[12.000, 8.500, 4.600, 180.000, 360.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.400, 8.500, 7.400, 10.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.600, 8.500, 16.600, 10.000] },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.400,
+                v: &[6.400, 10.400, 8.400, 10.400, 8.400, 12.200, 6.400, 12.200],
+            },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.400,
+                v: &[15.600, 10.400, 17.600, 10.400, 17.600, 12.200, 15.600, 12.200],
+            },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[3.000, 18.000, 5.400, 18.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.000, 18.000, 9.400, 18.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[11.000, 18.000, 13.400, 18.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[15.000, 18.000, 17.400, 18.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[19.000, 18.000, 21.400, 18.000] },
+        ],
+        Icon::SnapCanvas => &[
+            Prim { kind: Kind::Arc, cut: false, r: 0.500, v: &[12.000, 8.500, 4.600, 180.000, 360.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[7.400, 8.500, 7.400, 10.000] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[16.600, 8.500, 16.600, 10.000] },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.400,
+                v: &[6.400, 10.400, 8.400, 10.400, 8.400, 12.200, 6.400, 12.200],
+            },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.400,
+                v: &[15.600, 10.400, 17.600, 10.400, 17.600, 12.200, 15.600, 12.200],
+            },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.000, 14.500, 4.000, 20.500] },
+            Prim { kind: Kind::Cap, cut: false, r: 0.500, v: &[4.000, 20.500, 20.000, 20.500] },
+            Prim {
+                kind: Kind::Poly,
+                cut: false,
+                r: 0.400,
+                v: &[6.900, 15.900, 10.100, 15.900, 10.100, 18.100, 6.900, 18.100],
+            },
         ],
     }
 }

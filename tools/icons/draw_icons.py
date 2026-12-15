@@ -1365,6 +1365,16 @@ def snap_grid():
     return out + [cap((x, 14.5), (x, 21.5)) for x in (6, 12, 18)]
 
 
+def snap_guides():
+    # a magnet over a dashed guide line across
+    return magnet() + [cap((3.0 + 4.0 * k, 18.0), (5.4 + 4.0 * k, 18.0)) for k in range(5)]
+
+
+def snap_canvas():
+    # a magnet over a canvas's corner, a small box set into it
+    return magnet() + [cap((4.0, 14.5), (4.0, 20.5)), cap((4.0, 20.5), (20.0, 20.5)), box(6.5, 15.5, 10.5, 18.5, 0.4)]
+
+
 def layer_above():
     # two layers, the upper solid, and an arrow up beside them (the layer above chosen)
     return [poly(layer_sheet((10, 7.5)), 0.4)] + line(layer_sheet((10, 15.5)), W, True) + [
@@ -2705,6 +2715,8 @@ ICONS = [
     ('ChevronsUp', lambda: chevrons_v(-1)), ('ChevronsDown', lambda: chevrons_v(1)),
     # Select > Blur border
     ('BlurBorder', thin(blur_border)),
+    # View > Snap: Show guides when snapping, Snap to canvas edge/inner border
+    ('SnapGuides', thin(snap_guides)), ('SnapCanvas', thin(snap_canvas)),
 ]
 
 

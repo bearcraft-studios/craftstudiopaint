@@ -2970,7 +2970,8 @@ pub mod transform_item {
 
 /// The transform's rows: its buttons, mode, reference point, the vector option (not built:
 /// greyed), Keep original image, the scale across and down with the aspect kept, the angle, where
-/// it may go (greyed) and how it resamples (measured); a mesh's and Puppet warp's own.
+/// it may go (greyed) and how it resamples (measured); a mesh's and Puppet warp's own. (The
+/// resource also lists Enable snapping after Keep original image; no measured list shows it.)
 fn transform_rows(e: &Editor) -> Vec<PropertyRow> {
     use transform_item::*;
     let Some((p, interp, keep)) = e.transform_state() else { return Vec::new() };

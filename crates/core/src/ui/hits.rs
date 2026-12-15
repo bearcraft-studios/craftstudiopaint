@@ -319,6 +319,9 @@ pub enum Action {
     SnapSpecial,
     /// View › Snap › Snap to grid on or off.
     SnapGrid,
+    /// View › Snap › Show guides when snapping, Snap to canvas edge/inner border.
+    SnapGuides,
+    SnapCanvas,
     /// View › Grid: the document's grid shown or hidden.
     Grid,
     /// View › Ruler Bar shown or hidden.

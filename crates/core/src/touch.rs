@@ -312,6 +312,8 @@ impl Touches {
         // square a shape
         let (shift, alt) = modkeys::shift_alt(e, self.mode, self.keys);
         e.set_held(shift, alt);
+        // Ctrl lets a transform's snapping go for the moment (read)
+        e.set_ctrl(self.keys.ctrl);
         e.set_refer_switch(modkeys::switches_refer(e, self.mode, self.keys));
         match ev.phase {
             Phase::Down

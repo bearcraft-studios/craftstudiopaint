@@ -34,6 +34,7 @@ pub mod liquifying;
 pub mod object;
 mod ops;
 pub mod rulers;
+pub mod snapping;
 pub mod transforming;
 
 pub use adjusting::Change;
@@ -312,6 +313,8 @@ pub struct Editor {
     /// Mesh Transformation's selection modes for a tap and a drag, and its drag mode; Puppet
     /// warp's for a tap and a drag on its pins.
     mesh_modes: [u8; 5],
+    /// The transform's snapping: its Enable snapping, View › Snap's switches it reads, Ctrl held.
+    snapping: snapping::SnapSwitches,
     /// The liquify tool's settings and its drag under way.
     liquify: craftstudiopaint_engine::liquify::Liquify,
     liquify_drag: Option<liquifying::LiquifyDrag>,
@@ -426,6 +429,7 @@ impl Editor {
             line_tone_before: None,
             transform: None,
             mesh_modes: [0; 5],
+            snapping: Default::default(),
             liquify: Default::default(),
             liquify_drag: None,
             ruler_drag: None,
@@ -510,6 +514,7 @@ impl Editor {
         std::mem::swap(&mut self.held, &mut other.held);
         std::mem::swap(&mut self.liquify, &mut other.liquify);
         std::mem::swap(&mut self.mesh_modes, &mut other.mesh_modes);
+        std::mem::swap(&mut self.snapping, &mut other.snapping);
         self.strokes = self.strokes.max(other.strokes);
         self.setting_changes = self.setting_changes.wrapping_add(other.setting_changes).wrapping_add(1);
         // shown afresh: past every revision either showed
