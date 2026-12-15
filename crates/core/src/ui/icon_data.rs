@@ -754,6 +754,7 @@ impl Icon {
 }
 
 /// The shapes of `icon`, in order (a cut takes away from what is drawn before it).
+#[rustfmt::skip]
 pub(super) fn shapes(icon: Icon) -> &'static [Prim] {
     match icon {
         Icon::ToolPen => &[

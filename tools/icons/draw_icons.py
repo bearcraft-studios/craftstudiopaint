@@ -3218,8 +3218,9 @@ def main():
     out += ['}', '', 'impl Icon {', '    /// Every icon, in the table\'s order.', '    pub const ALL: [Icon; %d] = [' % len(ICONS)]
     for name, _ in ICONS:
         out.append(f'        Icon::{name},')
+    # (rustfmt left out: it would reflow only the arms whose lines all fit its width)
     out += ['    ];', '}', '', '/// The shapes of `icon`, in order (a cut takes away from what is drawn before it).',
-            'pub(super) fn shapes(icon: Icon) -> &\'static [Prim] {', '    match icon {']
+            '#[rustfmt::skip]', 'pub(super) fn shapes(icon: Icon) -> &\'static [Prim] {', '    match icon {']
     for name, fn in ICONS:
         prims = flat(fn())
         snake = ''.join('_' + c.lower() if c.isupper() else c for c in name).lstrip('_')

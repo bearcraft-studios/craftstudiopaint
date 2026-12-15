@@ -300,7 +300,9 @@ mod tests {
         }
         let (g0, g1) = (g0 as i32, ((g0 + gap + 359) % 360) as i32);
         let off = |t0: i32, t1: i32| {
-            (t0..t1).map(|t| [1.4, 2.0, 2.6, 3.2, -1.4, -2.0, -2.6, -3.2].iter().filter(|d| inked(t, **d)).count()).sum::<usize>()
+            (t0..t1)
+                .map(|t| [1.4, 2.0, 2.6, 3.2, -1.4, -2.0, -2.6, -3.2].iter().filter(|d| inked(t, **d)).count())
+                .sum::<usize>()
         };
         // angles grow clockwise: an arrow whose head is past the gap's far end came to it anticlockwise
         off(g1 + 1, g1 + 46) > off(g0 - 45, g0)
