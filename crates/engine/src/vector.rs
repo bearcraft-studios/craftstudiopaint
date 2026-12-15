@@ -15,9 +15,11 @@ use crate::geom::Vec2;
 use crate::paint::StrokePaint;
 use crate::raster::Raster;
 use crate::stroke::{Dab, PathPoint, lay_path};
-use crate::subtool::BrushSettings;
+use crate::subtool::{AntiAliasing, BrushSettings};
 
+mod inout;
 mod kept;
+pub use inout::{LineEnds, baked_start_end, kept_with_shares, line_ends, share_at};
 pub use kept::{KEPT_SAMPLE, KeptPoint, kept_path};
 
 /// One stroke of a vector layer.
@@ -141,7 +143,8 @@ impl VectorStroke {
                 .map(|e| (e.x - d.x).hypot(e.y - d.y))
                 .filter(|g| g.is_finite() && *g > 0.05)
                 .unwrap_or(1.0);
-            let Some((way, len)) = corner_spike(&self.path, c, d.radius) else { continue };
+            let reach = edge_reach(d.radius, self.settings.anti_aliasing);
+            let Some((way, len)) = corner_spike(&self.path, c, reach) else { continue };
             let mut s = 0.0f32;
             while s < len {
                 let t = s / len;
@@ -156,6 +159,18 @@ impl VectorStroke {
             }
         }
         dabs.extend(extra);
+    }
+
+    /// How far its outer edge lies from its path for a corner's spike (see [`edge_reach`]) where its
+    /// size takes `input` and the width share is `scale`: a size taking chance reaches 0.3 × (1 −
+    /// its chance's minimum) less.
+    pub(crate) fn spike_reach(&self, input: &crate::dynamics::Input, scale: f32) -> f32 {
+        let e = &self.settings.size_effector;
+        let mut r = self.half_width() * scale * e.factor_without(input, crate::dynamics::RANDOM);
+        if e.uses(crate::dynamics::RANDOM) {
+            r *= 1.0 - SPIKE_CHANCE * (1.0 - e.random_min.clamp(0.0, 1.0));
+        }
+        edge_reach(r, self.settings.anti_aliasing)
     }
 
     /// The same stroke along part of its path (its own control points dropped).
@@ -176,6 +191,17 @@ const SPIKE_PARALLEL: f32 = 0.01;
 pub const SPIKE_TIP_WIDTH: f32 = 0.2;
 /// A spike reaches at most this many times the line's reach (twice both edges' reach together).
 const SPIKE_MOST: f32 = 4.0;
+/// A size taking chance reaches this share of (1 − its minimum) less (see
+/// [`VectorStroke::spike_reach`]).
+const SPIKE_CHANCE: f32 = 0.3;
+
+/// How far a line's outer edge lies from its path where its dab's radius is `radius`, as a corner's
+/// spike takes it: the radius, at least a pixel, less a quarter of the anti-aliasing's blended edge
+/// (no more of it than that). So a thin line's edges lie 0.75 px out with any anti-aliasing.
+pub fn edge_reach(radius: f32, aa: AntiAliasing) -> f32 {
+    let r = if radius.is_finite() { radius.max(1.0) } else { 1.0 };
+    r - 0.25 * aa.edge_width().min(r)
+}
 
 /// The spike that sharpens a corner at sample `c` of `path`, a line reaching `r` either side: the
 /// way from the corner to where the line's two outer edges (its ways in and out, to the nearest
@@ -3544,5 +3570,35 @@ mod tests {
         }
         // the spike stays inside the corner's square: nothing past the meeting point
         assert!(sharp.pixel(86, 43)[3] < 13 && sharp.pixel(84, 40)[3] < 13);
+    }
+
+    #[test]
+    fn a_spikes_edges_lie_a_pixel_out_at_least_less_a_quarter_of_the_anti_aliasing() {
+        use crate::subtool::AntiAliasing as Aa;
+        // the files' sample rectangle: a 0.6 px line's edges 0.75 px out at any anti-aliasing
+        for aa in [Aa::Weak, Aa::Middle, Aa::Strong] {
+            assert_eq!(edge_reach(0.6002, aa), 0.75);
+        }
+        assert_eq!(edge_reach(0.6002, Aa::None), 1.0);
+        // wider: a quarter of its blended edge in (1.5, 2.5, 3.5 px)
+        assert_eq!(
+            (edge_reach(5.0, Aa::Weak), edge_reach(5.0, Aa::Middle), edge_reach(5.0, Aa::Strong)),
+            (4.625, 4.375, 4.125)
+        );
+        assert_eq!(edge_reach(5.0, Aa::None), 5.0);
+        // a kept corner of a thin line: 0.75 √2 out, as the sample's
+        let mut l = polyline(&[(20.0, 50.0), (80.0, 50.0), (80.0, 110.0)], 1.2);
+        l.corners = vec![60];
+        l.pins = vec![60];
+        l.fitted = true;
+        let (pts, _) = l.kept_points(&|p| p.scale);
+        let (_, len) = pts[1].spike.unwrap();
+        assert!((len - 0.75 * std::f32::consts::SQRT_2).abs() < 1e-4, "{len}");
+        // a size taking chance from a minimum of 0: 0.7 of it (past the pixel's floor)
+        let mut s = BrushSettings::round(20.0);
+        s.size_effector = crate::dynamics::Effector::random(0.0);
+        l.settings = Arc::new(s);
+        let input = crate::dynamics::Input::FULL;
+        assert!((l.spike_reach(&input, 1.0) - edge_reach(7.0, Aa::Middle)).abs() < 1e-5);
     }
 }

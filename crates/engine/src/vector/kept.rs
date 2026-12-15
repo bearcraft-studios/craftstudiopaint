@@ -11,7 +11,7 @@
 //! points.
 
 use super::{CurveKind, VectorStroke, closed_path, corner_spike, lengths};
-use crate::dynamics::{Input, RANDOM, speed_of_velocity, velocity_input};
+use crate::dynamics::{Input, speed_of_velocity, velocity_input};
 use crate::geom::Vec2;
 use crate::stroke::PathPoint;
 
@@ -36,6 +36,10 @@ pub struct KeptPoint {
     pub opacity: f32,
     /// A corner's spike (see [`super::corner_spike`]): its way out and its length.
     pub spike: Option<(Vec2, f32)>,
+    /// The share of the line's starting and ending here, 0..1 (1: none; see [`super::inout`]).
+    pub in_out: f32,
+    /// Put in to hold a starting's or an ending's shares (see [`super::kept_with_shares`]).
+    pub added: bool,
 }
 
 /// How far apart (canvas pixels) a kept line's samples lie at most along its pieces.
@@ -58,7 +62,7 @@ fn reined(q: Vec2, c: Vec2, len: f32) -> Vec2 {
 /// The six points a spline's piece from `points[i]` to the next is worked out from: the two
 /// before it, its own two ends, the two after it. A corner (or the open line's end) stands in
 /// for every point past it; neighbours too far off are taken in ([`reined`]).
-fn spline_six(points: &[KeptPoint], i: usize, closed: bool) -> [Vec2; 6] {
+pub(super) fn spline_six(points: &[KeptPoint], i: usize, closed: bool) -> [Vec2; 6] {
     let n = points.len();
     let at = |k: isize| -> Option<&KeptPoint> {
         let k = if closed { k.rem_euclid(n as isize) } else { k };
@@ -122,7 +126,7 @@ fn spline_weights(t: f32) -> [f32; 6] {
 
 /// The place `t` (0..1) along the piece from `p0` to `p1` on a line of kind `kind` (`six`: a
 /// spline's [`spline_six`]).
-fn piece_at(kind: CurveKind, p0: &KeptPoint, p1: &KeptPoint, six: &[Vec2; 6], t: f32) -> Vec2 {
+pub(super) fn piece_at(kind: CurveKind, p0: &KeptPoint, p1: &KeptPoint, six: &[Vec2; 6], t: f32) -> Vec2 {
     let u = 1.0 - t;
     match (kind, p0.handles) {
         (CurveKind::Quadratic, [Some(h), _]) => p0.at * (u * u) + h * (2.0 * t * u) + p1.at * (t * t),
@@ -207,7 +211,7 @@ impl VectorStroke {
         let at = |i: usize| self.path.get(i).map_or(Vec2::ZERO, |p| Vec2::new(p.x, p.y));
         let reach = |p: &PathPoint| {
             let input = Input { pressure: p.pressure, tilt: p.tilt, velocity: velocity_input(p.speed), random: 1.0 };
-            self.half_width() * p.scale * self.settings.size_effector.factor_without(&input, RANDOM)
+            self.spike_reach(&input, p.scale)
         };
         let mut out = Vec::with_capacity(n);
         for k in 0..n {
@@ -245,6 +249,8 @@ impl VectorStroke {
                 width: width(p),
                 opacity: p.opacity,
                 spike: if self.corners.contains(&a) { corner_spike(&self.path, a, reach(p)) } else { None },
+                in_out: 1.0,
+                added: false,
             });
         }
         (out, closed)
@@ -312,6 +318,8 @@ mod tests {
                 width: 1.0,
                 opacity: 1.0,
                 spike: None,
+                in_out: 1.0,
+                added: false,
             })
             .collect()
     }

@@ -809,9 +809,9 @@ fn style_row(n: i64, next: i64, st: &vector::Style, graph: &mut dyn FnMut(&Curve
     let on = || Value::Blob(1u32.to_be_bytes().to_vec());
     let off = || Value::Blob(0u32.to_be_bytes().to_vec());
     let share = |v: f32| (f64::from(v) / 100.0).clamp(0.0, 1.0);
-    let size = Value::Blob(vector::effector_blob(&st.size, graph));
+    let size = Value::Blob(vector::effector_blob_with(&st.size, st.size_in_out, graph));
     let opacity = Value::Blob(vector::effector_blob(&st.opacity, graph));
-    let density = Value::Blob(vector::effector_blob(&st.density, graph));
+    let density = Value::Blob(vector::effector_blob_with(&st.density, st.density_in_out, graph));
     vec![
         int(n),
         int(n),
@@ -1884,9 +1884,10 @@ fn effector_graphs(t: &Rows) -> HashMap<u32, Curve> {
 
 /// The brush styles of a file's `BrushStyle` table by their numbers (`graphs` its effector
 /// graphs): each one's anti-aliasing, hardness, density and the dynamics of its size, opacity and
-/// density, and whether it is plain (those three take only inputs our lines keep, the others'
-/// words name no input, a word alone, and it lays no pattern, texture, spray, watercolour, edge,
-/// second brush, blur or colour change).
+/// density, the minimums its size and density take from the starting and ending, and whether it
+/// is plain (those three take only inputs our lines keep, the opacity no starting and ending, the
+/// others' words name no input, a word alone, and it lays no pattern, texture, spray, watercolour,
+/// edge, second brush, blur or colour change).
 fn brush_styles(t: &Rows, graphs: &HashMap<u32, Curve>) -> HashMap<u32, vector::Style> {
     let mut out = HashMap::new();
     for row in &t.rows {
@@ -1898,11 +1899,14 @@ fn brush_styles(t: &Rows, graphs: &HashMap<u32, Curve>) -> HashMap<u32, vector::
         };
         // the size's, opacity's and density's dynamics, when ours draw them
         let dynamics = |c: &str| match t.get(row, c).and_then(Value::as_bytes) {
-            None => Some(craftstudiopaint_engine::dynamics::Effector::off()),
-            Some(b) => vector::effector_of(b, graphs),
+            None => Some((craftstudiopaint_engine::dynamics::Effector::off(), None)),
+            Some(b) => vector::effector_parts(b, graphs),
         };
         let (size, opacity, density) =
             (dynamics("SizeEffector"), dynamics("OpacityEffector"), dynamics("FlowEffector"));
+        let (size_in_out, density_in_out) = (size.as_ref().and_then(|e| e.1), density.as_ref().and_then(|e| e.1));
+        let (size, opacity, density) =
+            (size.map(|e| e.0), opacity.filter(|e| e.1.is_none()).map(|e| e.0), density.map(|e| e.0));
         let effectors = [
             "IntervalEffector",
             "ThicknessEffector",
@@ -1955,6 +1959,8 @@ fn brush_styles(t: &Rows, graphs: &HashMap<u32, Curve>) -> HashMap<u32, vector::
                 size: off_or(size),
                 opacity: off_or(opacity),
                 density: off_or(density),
+                size_in_out,
+                density_in_out,
                 plain,
             },
         );
@@ -3071,7 +3077,7 @@ mod tests {
                     Value::Int(0),
                     word(&[0]),
                 ],
-                // its size following the starting and ending; its gap the pressure
+                // its size following the starting and ending to a half; its gap the pressure
                 vec![
                     Value::Int(5),
                     word(&[0x101, 0.5f32.to_bits()]),
@@ -3096,7 +3102,11 @@ mod tests {
         let s4 = &styles[&4];
         assert!(s4.plain);
         assert_eq!((s4.size.on, s4.size.pressure_min, &s4.size.pressure_curve), (0x10, 0.2, &bent));
-        assert!(!styles[&5].plain && !styles[&6].plain);
+        // the starting and ending on its size: plain, the minimum kept; a gap taking an input: not
+        let s5 = &styles[&5];
+        assert!(s5.plain && !s5.size.is_on());
+        assert_eq!((s5.size_in_out, s5.density_in_out), (Some(0.5), None));
+        assert!(!styles[&6].plain);
         // a list is whole when every line's style is plain
         let obj = |style: u32| vector::KeptObject {
             flags: 0x11,

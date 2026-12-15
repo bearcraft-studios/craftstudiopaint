@@ -2058,8 +2058,20 @@ impl Editor {
             if let Some(f) = figure {
                 f.shape(&mut line);
             }
+            // its starting and ending fixed as its end makes them (a figure's takes no speed), the
+            // layer then drawn again from its lines (the stroke laid its own as it went)
+            let mut fixed = false;
+            if s.start_end.any_target() {
+                let mut settings = (*line.settings).clone();
+                settings.start_end = vector::baked_start_end(&s.start_end, &line.path, figure.is_none());
+                fixed = settings.start_end != s.start_end;
+                line.settings = Arc::new(settings);
+            }
             if let Some(l) = self.document.layer_mut(id) {
                 l.strokes.push(Arc::new(line));
+            }
+            if fixed {
+                self.document.redraw(id);
             }
             return;
         }
@@ -2670,6 +2682,41 @@ mod tests {
         assert_eq!(pixel(&e, 40, 74)[3], 255);
         assert!(e.undo());
         assert_eq!(e.document().layer(v).unwrap().strokes.len(), 2);
+    }
+
+    #[test]
+    fn a_vector_lines_starting_and_ending_are_fixed_as_it_ends() {
+        use craftstudiopaint_engine::subtool::{InOutKind, target};
+        let mut e = editor();
+        plain(&mut e);
+        let v = e.add_vector_layer();
+        {
+            let se = &mut e.tools_mut().settings_mut().start_end;
+            se.set_target(target::SIZE, true, 0.0);
+            se.kind = InOutKind::Percent;
+            (se.start, se.end, se.by_speed) = (true, true, false);
+            (se.start_percent, se.end_percent) = (20.0, 10.0);
+        }
+        line(&mut e, 50.0);
+        // by speed: no further than one drawn piece (2 px) for each 25 px
+        e.tools_mut().settings_mut().start_end.by_speed = true;
+        line(&mut e, 80.0);
+        let l = e.document().layer(v).unwrap();
+        let length = |k: usize| l.strokes[k].path.windows(2).map(|w| w[0].distance(&w[1])).sum::<f32>();
+        // the percentages of the line as drawn, in pixels, by speed no more
+        let se = &l.strokes[0].settings.start_end;
+        assert_eq!((se.kind, se.start, se.end, se.by_speed), (InOutKind::Length, true, true, false));
+        assert!((se.start_length.pixels() - 0.2 * length(0)).abs() < 1e-3, "{se:?}");
+        assert!((se.end_length.pixels() - 0.1 * length(0)).abs() < 1e-3, "{se:?}");
+        let fast = &l.strokes[1].settings.start_end;
+        assert!(fast.start_length.pixels() <= 2.5 && fast.end_length.pixels() <= 2.5, "{fast:?}");
+        assert!(fast.start_length.pixels() > 0.0 || fast.end_length.pixels() > 0.0, "{fast:?}");
+        // the tool's own settings unchanged
+        assert_eq!(e.tools_mut().settings_mut().start_end.kind, InOutKind::Percent);
+        // its picture is the lines drawn again
+        let l = e.document().layer(v).unwrap();
+        let again = vector::render(&l.strokes, 200, 100);
+        assert_eq!(again.read_rect(again.bounds()), l.pixels.read_rect(l.pixels.bounds()));
     }
 
     #[test]
