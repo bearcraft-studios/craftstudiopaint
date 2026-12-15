@@ -11,6 +11,7 @@ mod export3;
 mod export4;
 mod export5;
 mod export6;
+mod licences;
 mod select2;
 mod select3;
 mod select4;

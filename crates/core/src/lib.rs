@@ -22,6 +22,7 @@ pub mod gpu_start;
 pub mod icc;
 pub mod imports;
 pub mod layers;
+pub mod licences;
 pub mod modkeys;
 pub mod panels;
 pub mod pdf;

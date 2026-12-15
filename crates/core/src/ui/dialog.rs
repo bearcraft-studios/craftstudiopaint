@@ -272,6 +272,8 @@ pub enum Dialog {
     /// A colour correction or filter (drawn and run by `adjust`).
     Adjust(Box<AdjustDialog>),
     About,
+    /// About's Licenses: the notice and every third-party licence the app carries, in full.
+    Licences,
     Message(String),
     /// A sub tool's properties, or the copy about to be made of it.
     ToolProps(ToolProps),
@@ -1918,6 +1920,7 @@ impl Dialog {
             Dialog::BlurBorder(_) => "Blur border",
             Dialog::Adjust(a) => a.title(),
             Dialog::About => "About",
+            Dialog::Licences => "Licenses",
             Dialog::ToolProps(t) if t.duplicate => "Duplicate tool",
             Dialog::ToolProps(t) if t.create => "Create custom tool",
             Dialog::ToolProps(_) => "Tool Properties",
@@ -2027,6 +2030,7 @@ impl Dialog {
             Dialog::BlurBorder(_) => BLUR_SIZE,
             Dialog::Adjust(a) => a.kind.size(),
             Dialog::About | Dialog::Message(_) => (380.0, 150.0),
+            Dialog::Licences => super::licences_dialog::SIZE,
             // measured: 711 × 324, 474 × 174 (delete), 566 × 174 (reset) px at 150 %
             Dialog::ToolProps(_) => (474.0, 216.0),
             Dialog::Confirm { delete: true, .. } => (316.0, 116.0),
@@ -2231,6 +2235,10 @@ impl Dialog {
         }
         if let Dialog::ModifierKeys(m) = self {
             super::modifier_keys::draw(out, r, m, th, None);
+            return;
+        }
+        if let Dialog::Licences = self {
+            super::licences_dialog::draw(out, r, th, None);
             return;
         }
         if let Dialog::ColourGamut(g) = self {
@@ -2899,6 +2907,7 @@ impl Dialog {
             | Dialog::ColourGamut(_)
             | Dialog::LinesTones(_)
             | Dialog::ModifierKeys(_)
+            | Dialog::Licences
             | Dialog::BarSettings(_)
             | Dialog::ColourSets(_)
             | Dialog::NewCanvas(_)
@@ -2919,7 +2928,10 @@ impl Dialog {
                     th.text_dim,
                     Align::Centre,
                 );
-                button(out, foot.centred(88.0, 26.0), "OK", Action::DialogOk, true);
+                // the licences of the icons and the font it carries, in full, a page of their own
+                let mid = foot.x + foot.w / 2.0;
+                button(out, R::new(mid - 94.0, foot.y + 1.0, 88.0, 26.0), "Licenses...", Action::Licences, false);
+                button(out, R::new(mid + 6.0, foot.y + 1.0, 88.0, 26.0), "OK", Action::DialogOk, true);
             }
             Dialog::Message(m) if tablet => {
                 // the tablet's words and default button as its questions' (measured: 200 x 50 px,

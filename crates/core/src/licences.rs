@@ -1,0 +1,122 @@
+//! The licences of what the app carries besides its own code: the project's notice and the full
+//! text of each third-party licence, built into the library itself, so every build (the desktop
+//! app, the Android app's library) has them and About › Licenses shows them.
+
+/// The project's notice (`NOTICE`): its licence and the third-party material and libraries.
+pub const NOTICE: &str = include_str!("../../../NOTICE");
+
+/// A third-party licence the app carries: whose work, what of it the app uses, its licence's name
+/// and full text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Licence {
+    pub name: &'static str,
+    pub used_for: &'static str,
+    pub kind: &'static str,
+    pub text: &'static str,
+}
+
+/// The third-party licences, each set of icons by its own folder's licence
+/// (`assets/icons/third_party/<set>/LICENSE`) and the interface's font by its own.
+pub const THIRD_PARTY: &[Licence] = &[
+    Licence {
+        name: "Lucide",
+        used_for: "interface icons",
+        kind: "ISC (its icons from Feather also MIT)",
+        text: include_str!("../../../assets/icons/third_party/lucide/LICENSE"),
+    },
+    Licence {
+        name: "Tabler Icons",
+        used_for: "interface icons",
+        kind: "MIT",
+        text: include_str!("../../../assets/icons/third_party/tabler/LICENSE"),
+    },
+    Licence {
+        name: "Iconoir",
+        used_for: "interface icons",
+        kind: "MIT",
+        text: include_str!("../../../assets/icons/third_party/iconoir/LICENSE"),
+    },
+    Licence {
+        name: "Inter",
+        used_for: "the interface's and text layers' font",
+        kind: "SIL Open Font License 1.1",
+        text: include_str!("../../../assets/fonts/Inter-OFL.txt"),
+    },
+];
+
+/// What About › Licenses shows, paragraph by paragraph (a paragraph's own line breaks kept as
+/// separate paragraphs; an empty one a gap): the app's licence, the notice, then each third-party
+/// licence under a heading.
+pub fn paragraphs() -> Vec<String> {
+    let app = format!("{} is licensed under the MIT License or the Apache License 2.0.", crate::APP_NAME);
+    let mut out = vec![app, String::new()];
+    out.extend(NOTICE.lines().map(|l| l.trim_end().to_owned()));
+    for l in THIRD_PARTY {
+        out.push(String::new());
+        out.push(format!("{} ({}): {}", l.name, l.used_for, l.kind));
+        out.push(String::new());
+        out.extend(l.text.lines().map(|l| l.trim_end().to_owned()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every vendored icon set (a folder of `assets/icons/third_party`) with its licence's text.
+    fn vendored_sets() -> Vec<(String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons/third_party");
+        let mut sets: Vec<(String, String)> = std::fs::read_dir(&dir)
+            .expect("the vendored icon sets' folder")
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .map(|e| {
+                let text = std::fs::read_to_string(e.path().join("LICENSE")).expect("each set keeps its licence");
+                (e.file_name().to_string_lossy().into_owned(), text)
+            })
+            .collect();
+        sets.sort();
+        sets
+    }
+
+    #[test]
+    fn every_vendored_icon_sets_licence_is_built_in_and_shown_whole() {
+        // the ISC and MIT licences ask for their text in every copy: each set's licence in full in
+        // the library and on About's Licenses page, line by line in its order
+        let sets = vendored_sets();
+        assert!(sets.len() >= 3, "{sets:?}");
+        let shown = paragraphs();
+        for (set, text) in &sets {
+            assert!(THIRD_PARTY.iter().any(|l| l.text == text.as_str()), "{set}'s licence isn't built in");
+            let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+            let at = shown.windows(lines.len()).position(|w| w.iter().map(String::as_str).eq(lines.iter().copied()));
+            assert!(at.is_some(), "{set}'s licence isn't shown whole");
+        }
+        // their names and licences headed, and the notice naming them first
+        for name in ["Lucide", "Tabler Icons", "Iconoir"] {
+            assert!(shown.iter().any(|p| p.starts_with(name) && (p.contains("ISC") || p.contains("MIT"))), "{name}");
+            assert!(NOTICE.contains(name), "{name} in the notice");
+        }
+        assert!(shown.iter().any(|p| p.contains("Copyright (c) 2026 Lucide Icons and Contributors")));
+        assert!(shown.iter().any(|p| p.contains("Paweł Kuna")) && shown.iter().any(|p| p.contains("Luca Burgio")));
+    }
+
+    #[test]
+    fn the_release_bundles_and_the_android_app_carry_the_icon_sets_licence_files() {
+        // beside the built-in texts, each desktop bundle (Windows, Linux, macOS) copies the licence
+        // file of every set in the folder (each as LICENSE-<set>.txt), and the Android app's assets
+        // take the folder
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let release = std::fs::read_to_string(root.join(".github/workflows/release.yml")).expect("release.yml");
+        let copies: Vec<&str> =
+            release.lines().filter(|l| l.contains("assets/icons/third_party") && l.contains("LICENSE-")).collect();
+        assert_eq!(copies.len(), 3, "the bundles copying the icon sets' licences: {copies:?}");
+        assert!(!vendored_sets().is_empty());
+        let gradle = std::fs::read_to_string(root.join("android/app/build.gradle.kts")).expect("build.gradle.kts");
+        assert!(
+            gradle.contains("resolve(\"assets/icons/third_party\")"),
+            "the Android app's assets lack the icon sets' licences"
+        );
+    }
+}

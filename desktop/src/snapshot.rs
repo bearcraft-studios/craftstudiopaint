@@ -7,7 +7,8 @@
 //! quick-mask, lasso-fill, bc, hsl, posterize, levels, curve, balance, binarize, gauss, motion,
 //! radial, line-width, border, mono, transform, gradient-map, points, editing-vector,
 //! curve-ruler, figure-ruler, mask-link, flatten, frames, frame-object, frame-dialog, perspective,
-//! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer,
+//! perspective-dialog, bezier-ruler, polygon-ruler, magnetic, unsharp, tooltip-tool, tooltip-layer, about,
+//! licences (licences-<units> scrolled down),
 //! tooltip-edge, colour-settings-ink-stepper, simple-layer, simple-hsv, simple-rgb, simple-ask; any of them
 //! prefixed `mouse-` (or `mouse` alone) in the mouse sizes, `light-` in the light theme.
 //! Sizes in interface units; the picture is SCALE pixels per unit (1 by default).
@@ -471,6 +472,18 @@ fn stage(session: &Session, scene: &str, screen: (f32, f32)) {
         }
         "prefs" => {
             act(Action::Preferences);
+            return;
+        }
+        // About, and its Licenses page (licences-<units> scrolled down)
+        "about" => {
+            act(Action::About);
+            return;
+        }
+        m if m.starts_with("licences") => {
+            let top = m.trim_start_matches("licences").trim_start_matches('-').parse::<f32>().unwrap_or(0.0);
+            act(Action::About);
+            act(Action::Licences);
+            session.with_ui(|ui, _, _| ui.scroll_to(craftstudiopaint_core::ui::hits::ScrollId::Licences, top));
             return;
         }
         // a Preferences page: prefs-<page> (prefs-1 the tablet's), scrolled down: prefs-<page>-<units>

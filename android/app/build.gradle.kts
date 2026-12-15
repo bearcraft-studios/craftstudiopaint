@@ -188,6 +188,8 @@ androidComponents {
         variant.sources.java?.addGeneratedSourceDirectory(bindgen, UniffiBindgen::outputDir)
         // the interface's font (the core measures its text with the same one), with its licence
         variant.sources.assets?.addStaticSourceDirectory(cargoWorkspaceDir.resolve("assets/fonts").absolutePath)
+        // the open icon sets some interface icons are redrawn from, each folder with its licence
+        variant.sources.assets?.addStaticSourceDirectory(cargoWorkspaceDir.resolve("assets/icons/third_party").absolutePath)
     }
 }
 

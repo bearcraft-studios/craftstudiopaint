@@ -90,6 +90,8 @@ pub enum Action {
     TextListBackspace,
     Preferences,
     About,
+    /// About's Licenses: the notice and the third-party licences in full.
+    Licences,
     /// Help's Share Log: the app's log handed to another app (or saved, on the desktop).
     ShareLog,
     /// The Preferences dialog's page `n` shown.
@@ -535,6 +537,8 @@ pub enum ScrollId {
     /// The text list's grid (a whole row at a time) and its blocks' list.
     TextList,
     TextBlocks,
+    /// About › Licenses' page.
+    Licences,
 }
 
 /// A dropdown that opens a list.

@@ -21,6 +21,7 @@ mod icon_data;
 pub mod icons;
 pub mod images;
 pub mod layout;
+mod licences_dialog;
 pub mod linetone;
 pub mod menus;
 pub(crate) mod modifier_keys;
@@ -3034,6 +3035,7 @@ impl Ui {
                 )
             }
             Action::About => self.dialog = Some(Dialog::about()),
+            Action::Licences => self.dialog = Some(Dialog::Licences),
             Action::ShareLog => self.requests.push(UiRequest::ShareLog),
             Action::Quit => self.quit(e),
             Action::Clear => {
@@ -4338,7 +4340,7 @@ impl Ui {
                 e.adjust_keep(&change);
                 self.adjust_at.insert(a.kind, a.at);
             }
-            Dialog::About | Dialog::Message(_) | Dialog::BarSettings(_) => {}
+            Dialog::About | Dialog::Licences | Dialog::Message(_) | Dialog::BarSettings(_) => {}
             Dialog::ToolProps(t) if t.create => {
                 let kind = match tool_materials::CUSTOM_OUTPUTS.iter().position(|o| *o == t.output) {
                     Some(1) => craftstudiopaint_engine::subtool::ToolKind::Brush,

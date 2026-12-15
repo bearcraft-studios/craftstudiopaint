@@ -373,6 +373,12 @@ pub fn build(ui: &mut Ui, e: &Editor, t: &Touches) -> Out {
                 super::bar_settings::draw(&mut out, ui, e, r, b, th);
                 bar_picks(&mut out, ui, e, b, r, th);
             }
+            // About › Licenses' page scrolls
+            super::Dialog::Licences => {
+                out.hit(ui.area, Hit::Block);
+                let r = d.rect_in(ui.area, ui.dialog_lift());
+                super::licences_dialog::draw(&mut out, r, th, Some(ui));
+            }
             // Modifier Key Settings' rows scroll
             super::Dialog::ModifierKeys(m) => {
                 out.hit(ui.area, Hit::Block);

@@ -5,7 +5,8 @@
 #   craftstudiopaint-test-<date>-<commit>-android-arm64.apk     64-bit ARM tablets (the release build)
 #   craftstudiopaint-test-<date>-<commit>-windows-x64.zip       CraftStudioPaint\craftstudiopaint.exe
 #                                                               with the licences, NOTICE,
-#                                                               ATTRIBUTION.md and Inter-OFL.txt
+#                                                               ATTRIBUTION.md, Inter-OFL.txt and
+#                                                               the icon sets' LICENSE-<set>.txt
 #   craftstudiopaint-test-<date>-<commit>-linux-x86_64.tar.gz   the same for Linux (glibc 2.35 or
 #                                                               newer)
 #   craftstudiopaint-test-<date>-<commit>-macos-arm64.zip       Craft Studio Paint.app for Apple
@@ -181,6 +182,7 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP 'stage/CraftStudioPaint'
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item $exe, LICENSE-MIT, LICENSE-APACHE, NOTICE, ATTRIBUTION.md, assets/fonts/Inter-OFL.txt -Destination $stage
+          Get-ChildItem assets/icons/third_party -Directory | ForEach-Object { Copy-Item (Join-Path $_.FullName 'LICENSE') -Destination (Join-Path $stage "LICENSE-$($_.Name).txt") }
           $zip = Join-Path $PWD "dist/$env:STEM-windows-x64.zip"
           # entries under CraftStudioPaint/, as the zips made by hand have them
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -230,6 +232,7 @@ jobs:
           install -m755 target/release/craftstudiopaint "$stage/craftstudiopaint"
           strip "$stage/craftstudiopaint"
           cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md assets/fonts/Inter-OFL.txt "$stage/"
+          for d in assets/icons/third_party/*/; do cp "${d}LICENSE" "$stage/LICENSE-$(basename "$d").txt"; done
           tar -C "$RUNNER_TEMP/stage" -czf "dist/$STEM-linux-x86_64.tar.gz" CraftStudioPaint
           {
             echo "**$STEM-linux-x86_64.tar.gz** ($(du -h "dist/$STEM-linux-x86_64.tar.gz" | cut -f1))"
@@ -281,6 +284,7 @@ jobs:
           cp target/release/craftstudiopaint "$app/Contents/MacOS/craftstudiopaint"
           strip -x "$app/Contents/MacOS/craftstudiopaint"
           cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md assets/fonts/Inter-OFL.txt "$app/Contents/Resources/"
+          for d in assets/icons/third_party/*/; do cp "${d}LICENSE" "$app/Contents/Resources/LICENSE-$(basename "$d").txt"; done
           cp assets/icons/app/craftstudiopaint.icns "$app/Contents/Resources/"
           cat >"$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
