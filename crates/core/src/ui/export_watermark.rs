@@ -192,7 +192,7 @@ pub fn frame(w: &Watermark, pic: R, out: (u32, u32)) -> [(f32, f32); 4] {
 }
 
 /// A handle's square, units across (read: 9 screen pixels times the display's ratio).
-const SQUARE: f32 = 9.0;
+pub const SQUARE: f32 = 9.0;
 /// How far past its square a handle still takes a press: a mouse or pen every way, a finger away
 /// from the frame (read: 4 and 25; a finger's grip reaches 4 the other ways, the knob's half of 25
 /// every way).
@@ -267,16 +267,21 @@ fn to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 /// frame, 25 more away from the frame and 4 the other ways, the knob's 12.5 every way (read).
 pub fn hit(w: &Watermark, pic: R, out: (u32, u32), p: (f32, f32), finger: bool) -> Option<u8> {
     w.picture.as_ref()?;
-    let f = frame(w, pic, out);
-    if grips(&f, TURN, p, finger) {
+    hit_frame(&frame(w, pic, out), p, finger, true)
+}
+
+/// The tests of [`hit`] on a frame `f` (units; corners top left, top right, bottom right, bottom
+/// left), the knob tried only when `knob`: what the canvas transform asks too.
+pub fn hit_frame(f: &[(f32, f32); 4], p: (f32, f32), finger: bool, knob: bool) -> Option<u8> {
+    if knob && grips(f, TURN, p, finger) {
         return Some(TURN);
     }
-    if let Some(k) = (CORNER..SIDE).chain(SIDES).find(|&k| grips(&f, k, p, finger)) {
+    if let Some(k) = (CORNER..SIDE).chain(SIDES).find(|&k| grips(f, k, p, finger)) {
         return Some(k);
     }
     let near = f.iter().zip(f.iter().cycle().skip(1)).map(|(a, b)| to_segment(p, *a, *b)).fold(f32::MAX, f32::min);
     let on_side = if finger { ON_SIDE_FINGER } else { ON_SIDE };
-    if near <= on_side || inside(&f, p) {
+    if near <= on_side || inside(f, p) {
         return Some(MOVE);
     }
     (near <= TURN_BAND).then_some(TURN)

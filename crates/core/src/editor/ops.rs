@@ -194,6 +194,11 @@ impl Editor {
         self.held = (shift, alt);
     }
 
+    /// Whether the presses from now on are a finger's (else a pen's or a mouse's).
+    pub fn set_finger(&mut self, on: bool) {
+        self.finger = on;
+    }
+
     /// The selection, if anything is selected.
     pub fn selection(&self) -> Option<&Selected> {
         self.selection.as_ref()

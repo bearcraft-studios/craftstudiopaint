@@ -312,6 +312,7 @@ impl Touches {
         // square a shape
         let (shift, alt) = modkeys::shift_alt(e, self.mode, self.keys);
         e.set_held(shift, alt);
+        e.set_finger(false);
         // Ctrl lets a transform's snapping go for the moment (read)
         e.set_ctrl(self.keys.ctrl);
         e.set_refer_switch(modkeys::switches_refer(e, self.mode, self.keys));
@@ -826,6 +827,7 @@ impl Touches {
                 if ev.radius.is_finite() && ev.radius > PALM_RADIUS * density {
                     return None;
                 }
+                e.set_finger(true);
                 self.fingers.retain(|f| f.id != ev.id);
                 self.fingers.push(Finger { id: ev.id, at, from: at });
                 let n = self.fingers.len();

@@ -3,12 +3,14 @@
 //! and down on their own, the box's sides and middle (or the handle's point) go to the nearest
 //! line within reach: lines through the box's other handles, the sides and middles of the canvas
 //! (View › Snap › Snap to canvas edge/inner border) and of other objects in view (Snap to
-//! objects: image materials, vector lines, texts, balloons), the grid's lines (Snap to grid, the
-//! grid shown). A side handle, or a corner with the aspect kept, keeps to its line and goes where
-//! that line meets the nearest of them. A turn snaps the box's angle to a parallel line ruler's
-//! (Snap to special rulers). While snapped, guides show the lines (Show guides when snapping),
-//! each from the moved box to the box it went to, or for a turn the ruler's angle through the
-//! point turned about; the grid shows none.
+//! objects: image materials, vector lines, texts, balloons), the guides (Snap to special rulers),
+//! the grid's lines (Snap to grid, the grid shown). The layer's rulers (Snap to rulers) take the
+//! box's points, or the handle, onto them when nearer than those lines. A side handle, or a corner
+//! with the aspect kept, keeps to its line and goes where that line meets the nearest of them, or
+//! crosses a ruler. A turn snaps the box's angle to a parallel line ruler's (Snap to special
+//! rulers). While snapped, guides show the lines (Show guides when snapping), each from the moved
+//! box to the box it went to, a mark round a ruler's point, or for a turn the ruler's angle
+//! through the point turned about; the guides and the grid show none.
 
 use craftstudiopaint_engine::document::{Layer, LayerId, LayerKind};
 use craftstudiopaint_engine::geom::Vec2;
@@ -28,6 +30,9 @@ pub const GUIDE_WIDTH: f32 = 1.0;
 /// (read: within 5; from 85 to 95).
 pub const TURN_REACH: f32 = 5.0;
 pub const TURN_SQUARE: (f32, f32) = (85.0, 95.0);
+/// How far across the mark round a point a ruler snap went to is, in reaches (read: 15 screen
+/// pixels, the reach 7).
+const MARK: f32 = 15.0 / SNAP_REACH;
 
 /// View › Snap's switches the transform reads, its own Enable snapping (no row shown), and Ctrl held.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,8 +73,14 @@ pub(crate) struct Targets {
     pub points: Vec<Vec2>,
     /// Boxes (x0, y0, x1, y1): their sides and middles both ways.
     pub boxes: Vec<[f32; 4]>,
+    /// Lines down (x values) and across (y values) on their own: the guides (View › Snap › Snap to
+    /// special rulers), showing no guide line when snapped to.
+    pub values: (Vec<f32>, Vec<f32>),
     /// The grid: the step between its lines and the point they start from.
     pub grid: Option<(f32, Vec2)>,
+    /// Rulers (straight, curve and figure) the box's points or a handle go onto (View › Snap ›
+    /// Snap to rulers).
+    pub rulers: Vec<Ruler>,
 }
 
 /// A line found one way: how far to shift, the line, and the stretch the other way of what it
@@ -84,7 +95,8 @@ pub(crate) struct Snapped {
 impl Targets {
     /// The line nearest any of `values` one way (`down`: x values to lines down the canvas),
     /// strictly nearer than `reach`; the first found on a tie, the values in their order and for
-    /// each the points' lines, then the boxes' sides and middles, then the grid (read).
+    /// each the points' lines, then the boxes' sides and middles, then the lines on their own
+    /// (the guides), then the grid (read).
     pub fn nearest(&self, down: bool, values: &[f32], reach: f32) -> Option<Snapped> {
         let mut best = reach;
         let mut found = None;
@@ -105,6 +117,9 @@ impl Targets {
                 for t in [lo, hi, (lo + hi) / 2.0] {
                     take(t, Some((olo, ohi)));
                 }
+            }
+            for &t in if down { &self.values.0 } else { &self.values.1 } {
+                take(t, None);
             }
             if let Some((step, o)) = self.grid
                 && step.is_finite()
@@ -127,9 +142,21 @@ pub(crate) fn bounds(pts: &[Vec2]) -> [f32; 4] {
 
 /// A box (x0, y0, x1, y1) snapped both ways: the shift and the guides (from the box to what it
 /// went to, the box as shifted). `ways` says which ways may snap (across, down).
+/// Then, both ways free, a ruler nearer than what the lines gave takes it (read): the box's nine
+/// points (corners, sides' middles, middle) tried, the nearest point on a ruler to any of them
+/// strictly within the reach, or within the shift the lines found both ways when that is less (a
+/// way with none counting the reach), moves the box there, a mark round the point.
 pub(crate) fn snap_box(t: &Targets, b: [f32; 4], reach: f32, ways: (bool, bool)) -> (Vec2, Vec<Guide>) {
     let x = if ways.0 { t.nearest(true, &[b[0], b[2], (b[0] + b[2]) / 2.0], reach) } else { None };
     let y = if ways.1 { t.nearest(false, &[b[1], b[3], (b[1] + b[3]) / 2.0], reach) } else { None };
+    if ways == (true, true) && !t.rulers.is_empty() {
+        let mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let pts: Vec<Vec2> =
+            [b[0], mid.0, b[2]].into_iter().flat_map(|x| [b[1], mid.1, b[3]].map(|y| Vec2::new(x, y))).collect();
+        if let Some((d, q)) = onto_rulers(&t.rulers, &pts, ruler_reach(x, y, reach)) {
+            return (d, mark(q, reach));
+        }
+    }
     let shift = Vec2::new(x.map_or(0.0, |s| s.shift), y.map_or(0.0, |s| s.shift));
     let mut guides = Vec::new();
     if let Some(Snapped { at, span: Some((lo, hi)), .. }) = x {
@@ -148,16 +175,15 @@ pub(crate) fn snap_box(t: &Targets, b: [f32; 4], reach: f32, ways: (bool, bool))
 /// the guide.
 pub(crate) fn snap_along(t: &Targets, q: Vec2, dir: Vec2, reach: f32) -> (Vec2, Vec<Guide>) {
     // where the line meets the nearest line down the canvas (by x) and across it (by y)
-    let by_x = t
-        .nearest(true, &[q.x], reach)
-        .filter(|_| dir.x.abs() > 1e-6)
-        .map(|s| (s, dir * (s.shift / dir.x)))
-        .filter(|(_, m)| m.y.abs() < reach);
-    let by_y = t
-        .nearest(false, &[q.y], reach)
-        .filter(|_| dir.y.abs() > 1e-6)
-        .map(|s| (s, dir * (s.shift / dir.y)))
-        .filter(|(_, m)| m.x.abs() < reach);
+    let (x, y) = (t.nearest(true, &[q.x], reach), t.nearest(false, &[q.y], reach));
+    // a ruler crossed by the line nearer than those found takes it (read)
+    if let Some((d, c)) = along_rulers(&t.rulers, q, dir, ruler_reach(x, y, reach)) {
+        return (d, mark(c, reach));
+    }
+    let by_x =
+        x.filter(|_| dir.x.abs() > 1e-6).map(|s| (s, dir * (s.shift / dir.x))).filter(|(_, m)| m.y.abs() < reach);
+    let by_y =
+        y.filter(|_| dir.y.abs() > 1e-6).map(|s| (s, dir * (s.shift / dir.y))).filter(|(_, m)| m.x.abs() < reach);
     let (down, (s, m)) = match (by_x, by_y) {
         (Some(a), Some(b)) if a.1.y.abs() < b.1.x.abs() => (true, a),
         (_, Some(b)) => (false, b),
@@ -171,6 +197,76 @@ pub(crate) fn snap_along(t: &Targets, q: Vec2, dir: Vec2, reach: f32) -> (Vec2, 
         None => Vec::new(),
     };
     (m, guides)
+}
+
+/// How near a ruler must be to win over the lines found (read): the reach, or the length of the
+/// shift those found across and down, a way with none counting the reach, when that is less.
+fn ruler_reach(x: Option<Snapped>, y: Option<Snapped>, reach: f32) -> f32 {
+    let way = |s: Option<Snapped>| s.map_or(reach, |s| s.shift.abs());
+    reach.min(way(x).hypot(way(y)))
+}
+
+/// The nearest point on any of `rulers` to any of `pts`, strictly nearer than `best` (read: each
+/// ruler in turn tried with every point, the first found on a tie): the shift to it and the point.
+pub(crate) fn onto_rulers(rulers: &[Ruler], pts: &[Vec2], best: f32) -> Option<(Vec2, Vec2)> {
+    let mut best = best;
+    let mut found = None;
+    for r in rulers {
+        for p in pts {
+            let (q, d) = r.nearest(*p);
+            if d < best {
+                best = d;
+                found = Some((q - *p, q));
+            }
+        }
+    }
+    found
+}
+
+/// Where the line through `q` along `dir` crosses any of `rulers`, the crossing nearest `q` and
+/// strictly nearer than `best` (read): the shift to it and the point.
+pub(crate) fn along_rulers(rulers: &[Ruler], q: Vec2, dir: Vec2, best: f32) -> Option<(Vec2, Vec2)> {
+    let len = dir.length();
+    if len < 1e-9 {
+        return None;
+    }
+    let u = dir * (1.0 / len);
+    // where q + t u meets a + k (b - a): t along the line, k along the piece
+    let meet = |a: Vec2, b: Vec2| {
+        let w = b - a;
+        let den = u.x * w.y - u.y * w.x;
+        let (dx, dy) = (a.x - q.x, a.y - q.y);
+        if den.abs() > 1e-9 { Some(((dx * w.y - dy * w.x) / den, (dx * u.y - dy * u.x) / den)) } else { None }
+    };
+    let mut best = best;
+    let mut found = None;
+    for r in rulers {
+        // a straight ruler's line runs on past its points; the others' pieces end
+        let pieces: Vec<(Vec2, Vec2, bool)> = match r {
+            Ruler::Line { a, b } => vec![(*a, *b, true)],
+            _ => {
+                r.path().windows(2).filter_map(|s| if let [a, b] = s { Some((*a, *b, false)) } else { None }).collect()
+            }
+        };
+        for (a, b, endless) in pieces {
+            let Some((t, k)) = meet(a, b) else { continue };
+            if (endless || (0.0..=1.0).contains(&k)) && t.abs() < best {
+                best = t.abs();
+                found = Some((u * t, q + u * t));
+            }
+        }
+    }
+    found
+}
+
+/// A mark round a point a ruler snap went to (read: 15 screen pixels across, the reach being 7;
+/// GUESS: a cross), as guides.
+fn mark(q: Vec2, reach: f32) -> Vec<Guide> {
+    let h = reach * MARK / 2.0;
+    vec![
+        Guide { down: true, at: q.x, from: q.y - h, to: q.y + h },
+        Guide { down: false, at: q.y, from: q.x - h, to: q.x + h },
+    ]
 }
 
 /// An angle (degrees) taken into −180 (out) .. 180 (in).
@@ -339,6 +435,26 @@ impl Editor {
             let step = self.grid.gap / self.grid.divisions.max(1) as f32;
             let (x, y) = self.grid.start(doc.width, doc.height);
             t.grid = Some((step, Vec2::new(x, y)));
+        }
+        // the guides on the shown layers, each a line down or across on its own (read: the special
+        // rulers' guides with their snapping on; GUESS: every guide, the transformed layer's too)
+        if self.snap_special {
+            let mut shown = Vec::new();
+            shown_layers(&doc.layers, &mut shown);
+            for r in shown.iter().flat_map(|l| l.rulers.iter()) {
+                match r {
+                    Ruler::Guide { at, across: true } => t.values.1.push(at.y),
+                    Ruler::Guide { at, across: false } => t.values.0.push(at.x),
+                    _ => {}
+                }
+            }
+        }
+        // the rulers strokes on the layer follow (read: those that apply to the layer worked on;
+        // GUESS: ours act on their own layer alone)
+        if self.snap_rulers
+            && let Some(l) = doc.layer(own)
+        {
+            t.rulers.extend(l.rulers.iter().filter(|r| r.snaps()).cloned());
         }
         t
     }
@@ -673,12 +789,12 @@ mod tests {
         let g = drag(&mut e, (300.0, 200.0), (395.0, 251.0), 1.0);
         assert_eq!(placed(&e), [100.0, 100.0, 400.0, 250.0]);
         assert!(same(&g, &[line(&e, (400.0, 0.0), (400.0, 300.0))]), "{g:?}");
-        // to (397, 296): the diagonal meets the canvas's bottom 8 px across from where it is: too
-        // far, left as dragged
+        // to (380, 296): the box wider than tall, its across ratio leads (read): the corner at
+        // (380, 240), the canvas's sides too far along the diagonal: left there
         let mut e = boxed();
-        let g = drag(&mut e, (300.0, 200.0), (397.0, 296.0), 1.0);
+        let g = drag(&mut e, (300.0, 200.0), (380.0, 296.0), 1.0);
         assert!(g.is_empty(), "{g:?}");
-        assert_eq!(placed(&e), [100.0, 100.0, 492.0, 296.0]);
+        assert_eq!(placed(&e), [100.0, 100.0, 380.0, 240.0]);
         // the line taken: across before down only when it moves the point less the other way
         let t = Targets { boxes: vec![[0.0, 0.0, 400.0, 300.0]], ..Targets::default() };
         let (d, _) = snap_along(&t, Vec2::new(398.0, 297.0), Vec2::new(2.0, 1.0), 7.0);
@@ -696,6 +812,7 @@ mod tests {
             points: vec![Vec2::new(103.0, 40.0)],
             boxes: vec![[0.0, 0.0, 400.0, 300.0], [96.0, 10.0, 150.0, 20.0]],
             grid: Some((25.0, Vec2::ZERO)),
+            ..Targets::default()
         };
         // 100 is 3 from the point's line, 4 from the box's side, 0 from the grid: the grid's
         let s = t.nearest(true, &[100.0], 7.0).unwrap();
@@ -714,5 +831,90 @@ mod tests {
         // the values in their order on a tie: the first value's line
         let only = Targets { boxes: vec![[0.0, 0.0, 400.0, 300.0]], ..Targets::default() };
         assert_eq!(only.nearest(false, &[2.0, 298.0], 7.0).map(|s| s.at), Some(0.0));
+    }
+
+    #[test]
+    fn the_layers_rulers_take_the_box_and_the_handles_when_nearer_than_the_lines() {
+        // a straight ruler across the canvas at a slant, through (0, 40) and (400, 0): the moved
+        // box's top left corner dragged 3 px under it goes onto it (the nearest of its nine
+        // points), a mark round the point
+        let mut e = boxed();
+        e.set_snap_canvas(false);
+        let id = e.layer();
+        let ruler = Ruler::Line { a: Vec2::new(0.0, 40.0), b: Vec2::new(400.0, 0.0) };
+        e.document.layer_mut(id).unwrap().rulers.push(ruler.clone());
+        // the corner to (50, 38): the ruler at x 50 is at y 35, its nearest point 3 / sqrt 1.01 away
+        let g = drag(&mut e, (150.0, 130.0), (100.0, 68.0), 1.0);
+        let c = e.transform_state().unwrap().0.corners()[0];
+        assert!(ruler.nearest(c).1 < 0.01, "{c:?}");
+        assert_eq!(g.len(), 2, "{g:?}");
+        // Snap to rulers off: where it was dragged
+        let mut e = boxed();
+        e.set_snap_canvas(false);
+        e.document.layer_mut(id).unwrap().rulers.push(ruler.clone());
+        e.set_snap_rulers(false);
+        assert!(drag(&mut e, (150.0, 130.0), (100.0, 68.0), 1.0).is_empty());
+        assert_eq!(placed(&e), [50.0, 38.0, 250.0, 138.0]);
+        // a line nearer both ways wins: the canvas's left side 1 px off and its top 0.5
+        let t = Targets {
+            boxes: vec![[0.0, 0.0, 400.0, 300.0]],
+            rulers: vec![Ruler::Line { a: Vec2::new(-2.0, 0.0), b: Vec2::new(-2.0, 100.0) }],
+            ..Targets::default()
+        };
+        let (d, _) = snap_box(&t, [1.0, 0.5, 51.0, 50.5], 7.0, (true, true));
+        assert_eq!(d, Vec2::new(-1.0, -0.5));
+        // one way found only: the ruler 3 away wins over a side 1 away
+        let (d, g) = snap_box(&t, [1.0, 20.5, 51.0, 70.5], 7.0, (true, true));
+        assert_eq!((d, g.len()), (Vec2::new(-3.0, 0.0), 2));
+        // kept straight by Shift: the lines alone
+        let (d, _) = snap_box(&t, [1.0, 20.5, 51.0, 70.5], 7.0, (true, false));
+        assert_eq!(d, Vec2::new(-1.0, 0.0));
+        // a handle kept to its line goes where the line crosses a ruler: the right handle along
+        // across meets a curve ruler of straight pieces
+        let t = Targets {
+            rulers: vec![Ruler::Polyline { points: vec![Vec2::new(305.0, 100.0), Vec2::new(305.0, 200.0)] }],
+            ..Targets::default()
+        };
+        let (d, g) = snap_along(&t, Vec2::new(301.0, 150.0), Vec2::new(1.0, 0.0), 7.0);
+        assert!((d - Vec2::new(4.0, 0.0)).length() < 1e-4 && g.len() == 2, "{d:?}");
+        // past the piece's end: none
+        let (d, _) = snap_along(&t, Vec2::new(301.0, 250.0), Vec2::new(1.0, 0.0), 7.0);
+        assert_eq!(d, Vec2::ZERO);
+        // a free corner onto the nearest point
+        let (d, _) = snap_box(&t, [301.0, 150.0, 301.0, 150.0], 7.0, (true, true));
+        assert!((d - Vec2::new(4.0, 0.0)).length() < 1e-4, "{d:?}");
+    }
+
+    #[test]
+    fn guides_are_lines_down_and_across_after_the_boxes_and_before_the_grid() {
+        // a guide down at x 52 and one across at y 37
+        let mut e = boxed();
+        e.set_snap_canvas(false);
+        let id = e.layer();
+        let l = e.document.layer_mut(id).unwrap();
+        l.rulers.push(Ruler::Guide { at: Vec2::new(52.0, 0.0), across: false });
+        l.rulers.push(Ruler::Guide { at: Vec2::new(0.0, 37.0), across: true });
+        // the box's left side dragged to 54 and its top to 40: onto them, no guide line shown
+        let g = drag(&mut e, (150.0, 130.0), (104.0, 70.0), 1.0);
+        assert!(g.is_empty(), "{g:?}");
+        assert_eq!(placed(&e), [52.0, 37.0, 252.0, 137.0]);
+        // Snap to special rulers off: where it was dragged
+        let mut e = boxed();
+        e.set_snap_canvas(false);
+        let l = e.document.layer_mut(id).unwrap();
+        l.rulers.push(Ruler::Guide { at: Vec2::new(52.0, 0.0), across: false });
+        e.set_snap_special(false);
+        drag(&mut e, (150.0, 130.0), (104.0, 70.0), 1.0);
+        assert_eq!(placed(&e), [54.0, 40.0, 254.0, 140.0]);
+        // a box's side as near as a guide wins; a guide as near as the grid wins
+        let t = Targets {
+            boxes: vec![[50.0, 0.0, 60.0, 10.0]],
+            values: (vec![48.0, 75.0], vec![]),
+            grid: Some((25.0, Vec2::ZERO)),
+            ..Targets::default()
+        };
+        assert_eq!(t.nearest(true, &[49.0], 7.0).unwrap().at, 50.0);
+        let s = t.nearest(true, &[76.0], 7.0).unwrap();
+        assert_eq!((s.at, s.span), (75.0, None));
     }
 }

@@ -13,6 +13,7 @@ use craftstudiopaint_engine::transform::{self, Interp, Mesh, Placement};
 
 use super::snapping;
 use super::{Editor, Snapshot};
+use crate::ui::export_watermark;
 
 /// The undo step's name (measured).
 pub const STEP: &str = "Scale/Rotate";
@@ -45,9 +46,17 @@ pub const REFERENCE_NAMES: [&str; 10] = [
     "Free position",
 ];
 
-/// How far (screen pixels at 150 %: about 12) a press may land from a handle and still take it;
-/// how far above the box's top the turning handle sits (measured 45 px).
+/// How far (screen pixels at 150 %: about 12) a press may land from the reference point, the ring,
+/// a mesh's or a pin's point and still take it; how far above the box's top the turning handle
+/// sits (measured 45 px).
 const REACH: f32 = 9.0;
+/// How far round the frame's drawn parts (units) the hit test looks at all; a press farther off is
+/// off the frame at once (read: the area last drawn, widened 30 each way).
+const DRAWN_REACH: f32 = 30.0;
+/// The canvas's handle (0 top left, then clockwise) of each of the shared frame test's: its
+/// corners (top left, top right, bottom right, bottom left), then its sides (top, right, bottom,
+/// left).
+const FRAME_HANDLES: [usize; 8] = [0, 2, 4, 6, 1, 3, 5, 7];
 pub const TURN_HANDLE: f32 = 30.0;
 /// How soon (seconds) and how near (interface units) a second press must follow the first to be a
 /// double press, which finishes a transform when the preferences ask (ours: the usual double click
@@ -124,8 +133,9 @@ enum Grab {
     /// The turning handle, or outside the box: turns about the reference point `about` (canvas),
     /// pressed `start` degrees round it.
     Turn { start: f32, was: Placement, about: Vec2 },
-    /// Inside the box: moves it.
-    Move { from: Vec2, was: Placement },
+    /// Inside the box, on a side or (with Alt) off it: moves it, by whole canvas pixels when
+    /// `whole` (pressed inside or on a side without Alt: read).
+    Move { from: Vec2, was: Placement, whole: bool },
     /// The reference point (the "+"): moves it alone (where it was, where it was pressed; canvas).
     Pivot { was: Vec2, from: Vec2 },
     /// The ring under the box: turns the box alone round its middle `mid` (canvas), pressed
@@ -1024,13 +1034,6 @@ impl Editor {
         t.angle_guide = None;
         t.snap_cache = None;
         let reach = REACH * self.viewport.density.max(0.1) * 1.5;
-        let handle_at = |i: usize| {
-            let (sx, sy) = HANDLES.get(i).copied().unwrap_or((0.0, 0.0));
-            let [tl, tr, br, bl] = corners;
-            let top = tl + (tr - tl) * ((sx + 1.0) / 2.0);
-            let bottom = bl + (br - bl) * ((sx + 1.0) / 2.0);
-            top + (bottom - top) * ((sy + 1.0) / 2.0)
-        };
         let was = t.placement;
         let mode = t.mode;
         let about = t.pivot_point();
@@ -1135,10 +1138,13 @@ impl Editor {
             return;
         }
         let turning = Grab::Turn { start: angle_round(about, p), was, about };
+        let alt = self.held.1;
+        let finger = self.finger;
+        let unit = 1.0 / self.viewport.density.max(0.1);
         t.grab = if pivot_screen.distance(at) <= reach {
             // measured: a press on the "+" drags the point alone
             Some(Grab::Pivot { was: about, from: p })
-        } else if mode == TransformMode::Rotate || (mode != TransformMode::Scale && turn.distance(at) <= reach) {
+        } else if mode == TransformMode::Rotate {
             Some(turning)
         } else if ring.is_some_and(|r| r.distance(at) <= reach) {
             // measured: the ring turns the box alone, round its middle
@@ -1146,12 +1152,37 @@ impl Editor {
             let mid = box_point(&c, (0.5, 0.5));
             let was = angle_round(Vec2::ZERO, c[1] - c[0]);
             Some(Grab::Ring { start: angle_round(mid, p), was, mid })
-        } else if let Some(i) = (0..8).find(|i| handle_at(*i).distance(at) <= reach) {
-            Some(Grab::Handle(i, was, p))
-        } else if inside(&corners, at) || mode == TransformMode::Scale {
-            Some(Grab::Move { from: p, was })
         } else {
-            Some(turning)
+            // the frame's own hit test (read), in units: off the parts it draws (widened 30 each
+            // way) nothing is looked at; else the knob, the corners, the sides' handles (each by
+            // its grip, a finger's wider), a side's band or inside (a move), the band outside (a
+            // turn); Scale has no knob and its outside moves (ours)
+            let f = corners.map(|c| (c.x * unit, c.y * unit));
+            let q = (at.x * unit, at.y * unit);
+            let scale = mode == TransformMode::Scale;
+            let drawn =
+                corners.into_iter().chain([Some(pivot_screen), ring, (!scale).then_some(turn)].into_iter().flatten());
+            let far = DRAWN_REACH + export_watermark::SQUARE / 2.0;
+            let near =
+                drawn.map(|c| (c.x * unit, c.y * unit)).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, c| {
+                    [b[0].min(c.0), b[1].min(c.1), b[2].max(c.0), b[3].max(c.1)]
+                });
+            let near = q.0 >= near[0] - far && q.0 <= near[2] + far && q.1 >= near[1] - far && q.1 <= near[3] + far;
+            let kind = if near { export_watermark::hit_frame(&f, q, finger, !scale) } else { None };
+            match kind {
+                Some(k) if (export_watermark::CORNER..export_watermark::TURN).contains(&k) => {
+                    let i = FRAME_HANDLES.get(usize::from(k - export_watermark::CORNER)).copied().unwrap_or(0);
+                    Some(Grab::Handle(i, was, p))
+                }
+                // inside or on a side's band: the object tool's move by whole pixels, with Alt the
+                // frame's own move (read)
+                Some(export_watermark::MOVE) => Some(Grab::Move { from: p, was, whole: !alt }),
+                // the knob and the band outside turn, Alt or not; anywhere else turns without
+                // Alt and moves with it (read)
+                Some(_) if !scale => Some(turning),
+                None if !alt && !scale => Some(turning),
+                _ => Some(Grab::Move { from: p, was, whole: false }),
+            }
         };
     }
 
@@ -1363,17 +1394,22 @@ impl Editor {
             _ => {}
         }
         let next = match grab {
-            Grab::Move { from, was } if frame.is_some() => {
-                t.frame = frame.map(|f| f.map(|c| c + (p - from)));
+            Grab::Move { from, was, whole } => {
+                // by whole pixels: the pointer's canvas place and the press's each rounded, half
+                // away from zero (read)
+                let d = if whole {
+                    Vec2::new(p.x.round() - from.x.round(), p.y.round() - from.y.round())
+                } else {
+                    p - from
+                };
+                if let Some(f) = frame {
+                    t.frame = Some(f.map(|c| c + d));
+                }
                 match was.quad {
-                    Some(q) => Placement { quad: Some(q.map(|c| c + (p - from))), ..was },
-                    None => Placement { offset: was.offset + (p - from), ..was },
+                    Some(q) => Placement { quad: Some(q.map(|c| c + d)), ..was },
+                    None => Placement { offset: was.offset + d, ..was },
                 }
             }
-            Grab::Move { from, was } => match was.quad {
-                Some(q) => Placement { quad: Some(q.map(|c| c + (p - from))), ..was },
-                None => Placement { offset: was.offset + (p - from), ..was },
-            },
             Grab::Turn { start, was, about } => {
                 // turned about the reference point, by the pointer's angle round it (measured);
                 // with Shift the picture's whole angle goes in 45-degree steps (corners placed one
@@ -1746,13 +1782,7 @@ fn scaled_by_handle(was: Placement, i: usize, p: Vec2, keep: bool) -> Placement 
         scale.1 = (u.y - ay) / (2.0 * sy * hh);
     }
     if keep {
-        let (rx, ry) = (scale.0 / was.scale.0, scale.1 / was.scale.1);
-        let r = match (sx != 0.0, sy != 0.0) {
-            (true, false) => rx,
-            (false, true) => ry,
-            _ if (rx.abs() - 1.0).abs() >= (ry.abs() - 1.0).abs() => rx,
-            _ => ry,
-        };
+        let r = kept_ratio((sx, sy), (scale.0 / was.scale.0, scale.1 / was.scale.1), (x1 - x0, y1 - y0));
         scale = (was.scale.0 * r, was.scale.1 * r);
     }
     // the middle sits half way from the kept side (a side not held stays centred)
@@ -1762,6 +1792,18 @@ fn scaled_by_handle(was: Placement, i: usize, p: Vec2, keep: bool) -> Placement 
     );
     let moved = Vec2::new(mid.x * cos - mid.y * sin, mid.x * sin + mid.y * cos);
     Placement { scale, offset: was.offset + moved, ..was }
+}
+
+/// The one ratio a handle at `(sx, sy)` (−1, 0 or 1 across and down) scales both ways by with the
+/// aspect kept, of its ratios across and down `(rx, ry)` (read): a side handle's own; a corner's
+/// across when the box's own width is more than its height (`(w, h)`, unscaled), else down.
+fn kept_ratio((sx, sy): (f32, f32), (rx, ry): (f32, f32), (w, h): (f32, f32)) -> f32 {
+    match (sx != 0.0, sy != 0.0) {
+        (true, false) => rx,
+        (false, true) => ry,
+        _ if w > h => rx,
+        _ => ry,
+    }
 }
 
 /// The drawn pixels' outline in `r` within `from`: each row's first and last drawn pixel's outer
@@ -1807,12 +1849,8 @@ fn scaled_in_frame(
     let mut rx = if sx != 0.0 { ratio(px - ax, sx * hw - ax) } else { 1.0 };
     let mut ry = if sy != 0.0 { ratio(py - ay, sy * hh - ay) } else { 1.0 };
     if keep {
-        let r = match (sx != 0.0, sy != 0.0) {
-            (true, false) => rx,
-            (false, true) => ry,
-            _ if (rx.abs() - 1.0).abs() >= (ry.abs() - 1.0).abs() => rx,
-            _ => ry,
-        };
+        // the box's own sides as they are now stand for the ones it was made with (GUESS)
+        let r = kept_ratio((sx, sy), (rx, ry), (w, h));
         (rx, ry) = (r, r);
     }
     let floor = |r: f32| if r.abs() < 0.01 { 0.01f32.copysign(r) } else { r };
@@ -1877,12 +1915,7 @@ fn scaled_about(was: Placement, i: usize, p: Vec2, keep: bool, about: Vec2) -> P
         if sy != 0.0 { ratio(u.y - q.y, handle.y - q.y) } else { 1.0 },
     );
     if keep {
-        let r = match (sx != 0.0, sy != 0.0) {
-            (true, false) => rx,
-            (false, true) => ry,
-            _ if (rx.abs() - 1.0).abs() >= (ry.abs() - 1.0).abs() => rx,
-            _ => ry,
-        };
+        let r = kept_ratio((sx, sy), (rx, ry), (x1 - x0, y1 - y0));
         (rx, ry) = (r, r);
     }
     let floor = |s: f32| if s.abs() < 0.01 { 0.01f32.copysign(s) } else { s };
@@ -2763,5 +2796,143 @@ mod tests {
         let px = &e.document().layer(e.layer()).unwrap().pixels;
         assert_eq!(px.pixel(110, 150)[3], 0);
         assert_eq!(px.pixel(320, 150)[3], 255);
+    }
+
+    /// What a press at screen point `at` takes, let go at once.
+    fn took(e: &mut Editor, at: Vec2) -> String {
+        e.transform_press(at);
+        let g = e.transform.as_ref().and_then(|t| t.grab);
+        e.transform_release();
+        match g {
+            Some(Grab::Handle(i, ..)) => format!("handle {i}"),
+            Some(Grab::Move { whole: true, .. }) => "move".into(),
+            Some(Grab::Move { whole: false, .. }) => "free move".into(),
+            Some(Grab::Turn { .. }) => "turn".into(),
+            Some(Grab::Pivot { .. }) => "pivot".into(),
+            Some(Grab::Ring { .. }) => "ring".into(),
+            _ => "other".into(),
+        }
+    }
+
+    #[test]
+    fn the_frame_takes_presses_by_its_handles_grips_and_its_sides_bands_and_alt_moves_off_it() {
+        use crate::editor::Viewport;
+        let mut e = boxed();
+        // two screen pixels a unit: grips and bands go by units (read)
+        e.set_viewport(Viewport { width: 800.0, height: 600.0, density: 2.0, insets: [0.0; 4] });
+        assert!(e.transform_begin((false, false)));
+        let (c, knob) = e.transform_frame().unwrap();
+        let (x, y) = (Vec2::new(2.0, 0.0), Vec2::new(0.0, 2.0));
+        // each handle's point takes it (the canvas's order: top left, then clockwise)
+        let mids = [
+            c[0],
+            (c[0] + c[1]) * 0.5,
+            c[1],
+            (c[1] + c[2]) * 0.5,
+            c[2],
+            (c[2] + c[3]) * 0.5,
+            c[3],
+            (c[3] + c[0]) * 0.5,
+        ];
+        for (i, m) in mids.iter().enumerate() {
+            assert_eq!(took(&mut e, *m), format!("handle {i}"));
+        }
+        assert_eq!(took(&mut e, knob), "turn");
+        // a mouse's or a pen's grip: an upright square, 4.5 + 4 units each way from the handle
+        assert_eq!(took(&mut e, c[2] + x * 8.0 + y * 8.0), "handle 4");
+        assert_eq!(took(&mut e, c[2] + x * 12.0), "turn");
+        assert_eq!(took(&mut e, c[2] - x * 12.0 - y * 12.0), "move");
+        // a finger's: 25 more away from the frame, 4 more into it
+        e.set_finger(true);
+        assert_eq!(took(&mut e, c[2] + x * 25.0 + y * 20.0), "handle 4");
+        assert_eq!(took(&mut e, c[2] - x * 12.0 - y * 12.0), "move");
+        e.set_finger(false);
+        // a side away from its handle: within 5 units of it a move, inside too; outside it a turn
+        let side = c[1] + (c[2] - c[1]) * 0.25;
+        assert_eq!(took(&mut e, side + x * 4.0), "move");
+        assert_eq!(took(&mut e, side - x * 10.0), "move");
+        assert_eq!(took(&mut e, side + x * 10.0), "turn");
+        assert_eq!(took(&mut e, side + x * 60.0), "turn");
+        // with Alt inside, on a side's band and off the frame it moves; the band outside and the
+        // knob still turn, a handle is still taken
+        e.set_held(false, true);
+        assert_eq!(took(&mut e, side - x * 10.0), "free move");
+        assert_eq!(took(&mut e, side + x * 4.0), "free move");
+        assert_eq!(took(&mut e, side + x * 10.0), "turn");
+        assert_eq!(took(&mut e, side + x * 60.0), "free move");
+        assert_eq!(took(&mut e, c[0] - x * 300.0), "free move");
+        assert_eq!(took(&mut e, knob), "turn");
+        assert_eq!(took(&mut e, c[2]), "handle 4");
+        // Scale has no knob: off the frame it moves (ours)
+        e.set_held(false, false);
+        e.set_transform_mode(TransformMode::Scale);
+        assert_eq!(took(&mut e, side + x * 60.0), "free move");
+        assert_eq!(took(&mut e, side + x * 4.0), "move");
+        // a turned frame: a mouse's grip stays upright on the screen, a finger's turns with it
+        e.set_transform_mode(TransformMode::ScaleRotate);
+        e.transform_angle_to(45.0);
+        let (c, _) = e.transform_frame().unwrap();
+        let out = (c[2] - c[0]) * (1.0 / (c[2] - c[0]).length());
+        assert_eq!(took(&mut e, c[2] + x * 8.0), "handle 4");
+        assert_eq!(took(&mut e, c[2] + out * 2.0 * 11.5), "turn");
+        e.set_finger(true);
+        assert_eq!(took(&mut e, c[2] + out * 2.0 * 11.5), "handle 4");
+    }
+
+    #[test]
+    fn a_press_inside_moves_by_whole_pixels_and_with_alt_by_the_pointers_way() {
+        use crate::editor::{PenState, Viewport};
+        let mut e = boxed();
+        e.set_viewport(Viewport { width: 800.0, height: 600.0, density: 2.0, insets: [0.0; 4] });
+        assert!(e.transform_begin((false, false)));
+        // no snapping in the way
+        e.set_ctrl(true);
+        let (c, _) = e.transform_frame().unwrap();
+        let from = (c[0] + c[2]) * 0.5 + Vec2::new(60.0, 13.0);
+        let to = from + Vec2::new(11.0, 7.0);
+        let (pa, pb) = (e.screen_to_canvas(from).unwrap(), e.screen_to_canvas(to).unwrap());
+        assert!((pb.x - pa.x).fract().abs() > 0.05 && (pb.y - pa.y).fract().abs() > 0.05);
+        let off = |e: &Editor| e.transform_state().unwrap().0.offset;
+        let drag = |e: &mut Editor, time: f64| {
+            assert!(e.stroke_begin(from, PenState::new(1.0, time)));
+            e.stroke_to(to, PenState::new(1.0, time + 0.1));
+            e.stroke_end();
+        };
+        let was = off(&e);
+        drag(&mut e, 10.0);
+        let d = off(&e) - was;
+        assert_eq!((d.x, d.y), (pb.x.round() - pa.x.round(), pb.y.round() - pa.y.round()));
+        // with Alt the frame's own move: the pointer's way as it is
+        e.set_held(false, true);
+        let was = off(&e);
+        drag(&mut e, 20.0);
+        let d = off(&e) - was;
+        assert!((d.x - (pb.x - pa.x)).abs() < 1e-3 && (d.y - (pb.y - pa.y)).abs() < 1e-3, "{d:?}");
+    }
+
+    #[test]
+    fn a_kept_corner_scales_by_the_ratio_along_the_boxs_longer_side() {
+        // a 200 x 100 box from (100, 100), its bottom right corner dragged 20 px right (1.1 across)
+        // and 50 down (1.5 down): across leads, the box being wider than tall (read)
+        let wide = Placement::new([100.0, 100.0, 300.0, 200.0]);
+        let p = scaled_by_handle(wide, 4, Vec2::new(320.0, 250.0), true);
+        assert!((p.scale.0 - 1.1).abs() < 1e-3 && (p.scale.1 - 1.1).abs() < 1e-3, "{p:?}");
+        // 100 x 200: down leads, though across went farther; a square too
+        let tall = Placement::new([100.0, 100.0, 200.0, 300.0]);
+        let p = scaled_by_handle(tall, 4, Vec2::new(250.0, 320.0), true);
+        assert!((p.scale.0 - 1.1).abs() < 1e-3 && (p.scale.1 - 1.1).abs() < 1e-3, "{p:?}");
+        let square = Placement::new([100.0, 100.0, 200.0, 200.0]);
+        let p = scaled_by_handle(square, 4, Vec2::new(250.0, 210.0), true);
+        assert!((p.scale.0 - 1.1).abs() < 1e-3 && (p.scale.1 - 1.1).abs() < 1e-3, "{p:?}");
+        // about the reference point (Alt) the same
+        let p = scaled_about(wide, 4, Vec2::new(320.0, 250.0), true, Vec2::new(100.0, 100.0));
+        assert!((p.scale.0 - 1.1).abs() < 1e-3 && (p.scale.1 - 1.1).abs() < 1e-3, "{p:?}");
+        // a turned box by its own sides
+        let f = [Vec2::new(100.0, 100.0), Vec2::new(300.0, 100.0), Vec2::new(300.0, 200.0), Vec2::new(100.0, 200.0)];
+        let (g, _) = scaled_in_frame(f, f, 4, Vec2::new(320.0, 250.0), true, None).unwrap();
+        assert!(g[2].distance(Vec2::new(320.0, 210.0)) < 1e-2, "{g:?}");
+        // a side handle keeps its own way
+        let p = scaled_by_handle(wide, 5, Vec2::new(250.0, 250.0), true);
+        assert!((p.scale.0 - 1.5).abs() < 1e-3 && (p.scale.1 - 1.5).abs() < 1e-3, "{p:?}");
     }
 }

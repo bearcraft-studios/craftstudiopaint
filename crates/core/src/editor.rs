@@ -344,6 +344,8 @@ pub struct Editor {
     ruler_mirror: bool,
     /// Shift and Alt held (they add to or take from a selection, square a shape).
     held: (bool, bool),
+    /// Whether the press under way is a finger's (a transform's handles grip it wider).
+    finger: bool,
     /// The keys held switch a fill's "refer multiple" for this press (a modifier key's extra).
     refer_switch: bool,
     /// Where the pointer hovers over the canvas (canvas pixels), for a polyline's next side.
@@ -451,6 +453,7 @@ impl Editor {
             ruler_lines: 2,
             ruler_mirror: true,
             held: (false, false),
+            finger: false,
             refer_switch: false,
             hover: None,
             revision: 1,
