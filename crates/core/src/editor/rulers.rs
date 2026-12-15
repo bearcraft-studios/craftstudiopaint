@@ -580,7 +580,7 @@ impl Editor {
         true
     }
 
-    fn perspective_replace(&mut self, r: Ruler, name: &str) -> bool {
+    pub(super) fn perspective_replace(&mut self, r: Ruler, name: &str) -> bool {
         self.perspective_replace_with(Some(r), name)
     }
 

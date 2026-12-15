@@ -49,6 +49,8 @@ impl CanvasMenu {
         let vector = e.document().layer(e.layer()).is_some_and(|l| l.kind == LayerKind::Vector);
         match e.comic_pick() {
             _ if at.is_some_and(|a| e.menu_on_perspective(a)) => CanvasMenu::Perspective,
+            // the ruler's points or guides picked: the object tool works on the ruler
+            _ if !e.perspective_picked_points().is_empty() => CanvasMenu::Perspective,
             Some(ComicPick::Balloon { .. }) => CanvasMenu::Balloon,
             Some(ComicPick::Streams { .. }) => CanvasMenu::Streams,
             Some(ComicPick::Image { .. }) => CanvasMenu::Plain,
@@ -188,20 +190,32 @@ pub fn items(e: &Editor, mode: ToolMode, at: Option<Vec2>) -> Vec<Item> {
             v.extend([sep(), line("Selection from Ruler", 's', false, Action::Nothing, false)]);
             v
         }
+        // Add vanishing point (an extra point at the press, not built) greyed; Enable snapping and
+        // Fix eye level ticked as they stand
         CanvasMenu::Perspective => {
             let can = |k: u8| at.is_some_and(|a| e.menu_perspective_can(a, k));
+            let tick = |mut i: Item, on: bool| {
+                i.checked = on;
+                i
+            };
             head(
                 vec![
                     line("Add vanishing point", 'a', false, Action::Nothing, false),
                     line("Delete vanishing point", 'v', false, Action::CanvasPerspective(1), can(1)),
-                    line("Add guide", 'g', false, Action::Nothing, false),
+                    line("Add guide", 'g', false, Action::CanvasPerspective(2), can(2)),
                     line("Delete guide", 'm', false, Action::CanvasPerspective(3), can(3)),
                     line("Fix vanishing point", 'k', false, Action::CanvasPerspective(4), can(4)),
                     line("Infinitize", 'l', false, Action::CanvasPerspective(5), can(5)),
-                    line("Enable snapping to vanishing point", 's', false, Action::Nothing, false),
+                    tick(
+                        line("Enable snapping to vanishing point", 's', false, Action::CanvasPerspective(6), can(6)),
+                        e.perspective_snap_state() == Some(true),
+                    ),
                     sep(),
-                    line("Fix eye level", 'f', false, Action::Nothing, false),
-                    line("Horizontalize eye level", 'h', false, Action::Nothing, false),
+                    tick(
+                        line("Fix eye level", 'f', false, Action::CanvasPerspective(7), can(7)),
+                        e.perspective_level_fixed() == Some(true),
+                    ),
+                    line("Horizontalize eye level", 'h', false, Action::CanvasPerspective(8), can(8)),
                 ],
                 undo,
                 redo,

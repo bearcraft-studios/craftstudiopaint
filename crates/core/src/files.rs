@@ -536,6 +536,7 @@ fn layer_json<'a>(set: &ToolSet, l: &'a Layer, blobs: &mut Vec<&'a Raster>) -> V
                     .collect::<Vec<_>>(),
                 "eyeLevelSnap": flags.level,
                 "uprightSnap": flags.upright,
+                "eyeLevelFixed": flags.level_fixed,
             }),
             Ruler::Parallel { a, b } => json!({ "kind": "parallel", "a": [a.x, a.y], "b": [b.x, b.y] }),
             Ruler::ParallelCurve { points, curve } => json!({
@@ -997,6 +998,7 @@ fn layer_from(
                 let mut flags = craftstudiopaint_engine::rulers::PerspectiveFlags {
                     level: b(r, "eyeLevelSnap", true),
                     upright: b(r, "uprightSnap", true),
+                    level_fixed: b(r, "eyeLevelFixed", false),
                     ..Default::default()
                 };
                 let saved = r.get("pointFlags").and_then(Value::as_array).into_iter().flatten();
@@ -2569,6 +2571,19 @@ mod tests {
         doc.layer_mut(id).unwrap().rulers = rulers.clone();
         let (doc, _) = read_project(&project_bytes(&doc, id)).expect("read");
         assert_eq!(doc.layer(id).unwrap().rulers, rulers);
+    }
+
+    #[test]
+    fn tools9_a_fixed_eye_level_reads_back_as_saved() {
+        let e = painted();
+        let id = e.layer();
+        for on in [true, false] {
+            let r = Ruler::perspective(2, 400, 300).with_level_fixed(on);
+            let mut doc = e.document().clone();
+            doc.layer_mut(id).unwrap().rulers = vec![r.clone()];
+            let (doc, _) = read_project(&project_bytes(&doc, id)).expect("read");
+            assert_eq!(doc.layer(id).unwrap().rulers, vec![r]);
+        }
     }
 
     #[test]

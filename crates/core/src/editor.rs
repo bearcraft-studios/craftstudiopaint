@@ -33,6 +33,7 @@ mod layering;
 pub mod liquifying;
 pub mod object;
 mod ops;
+mod perspective;
 pub mod rulers;
 pub mod snapping;
 pub mod transforming;
@@ -231,6 +232,8 @@ pub struct Editor {
     object_drag: Option<object::ObjectDrag>,
     comic_pick: Option<comic_edit::ComicPick>,
     comic_drag: Option<comic_edit::ComicDrag>,
+    /// The perspective ruler's vanishing points and guides the object tool picked.
+    perspective_picks: Option<perspective::PerspectivePicks>,
     object_thickness: bool,
     /// The object tool picks lines for a moment (Ctrl held with another tool), and how a press
     /// on a line changes the lines picked (new, add, remove, toggle).
@@ -381,6 +384,7 @@ impl Editor {
             object_drag: None,
             comic_pick: None,
             comic_drag: None,
+            perspective_picks: None,
             object_thickness: false,
             object_for_now: false,
             object_select: 0,

@@ -373,14 +373,25 @@ impl Editor {
                 return true;
             }
         }
-        // the chosen layer's perspective ruler: a vanishing point, or its eye level, dragged
+        // the chosen layer's perspective ruler: a vanishing point, or its eye level, dragged; a
+        // point or a guide pressed is picked
         if !lines_only && let Some((ruler, grab, was)) = self.perspective_handle_at(at) {
+            match grab {
+                PerspectiveGrab::Point(k) => self.perspective_pick(super::perspective::PerspectivePick::Point(k)),
+                PerspectiveGrab::GuideTurn(g) | PerspectiveGrab::GuideSlide(g) => {
+                    self.perspective_pick(super::perspective::PerspectivePick::Guide(g));
+                }
+                PerspectiveGrab::Level | PerspectiveGrab::Move => {}
+            }
             self.object_drag = Some(ObjectDrag {
                 kind: ObjDrag::Perspective { ruler, grab, from: p, was },
                 originals: Vec::new(),
                 before: self.snapshot(),
             });
             return true;
+        }
+        if !lines_only {
+            self.perspective_unpick();
         }
         // Shift adds the line pressed (measured), as the selection mode's add does
         let mode = if self.held.0 { 1 } else { self.object_select };
@@ -540,8 +551,11 @@ impl Editor {
                         Ruler::Perspective { points, .. } => points.get(k).map_or(p, |q| *q + (p - *from)),
                         _ => p,
                     };
-                    was.with_point_moved(k, to)
+                    // with the eye level fixed a point on it slides along it
+                    was.with_point_moved(k, was.point_drag_to(k, to))
                 }
+                // a fixed eye level stays where it is
+                PerspectiveGrab::Level if was.level_fixed() => was.clone(),
                 PerspectiveGrab::Level => {
                     // square to the eye level
                     let way = was.eye_level().map_or(Vec2::new(1.0, 0.0), |(_, u)| u);

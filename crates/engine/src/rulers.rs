@@ -73,20 +73,26 @@ impl Default for PointFlags {
     }
 }
 
-/// A perspective ruler's switches: each of its (up to three) points', and whether strokes may run
-/// along the eye level (one point) and square to it (one or two points).
+/// A perspective ruler's switches: each of its (up to three) points', whether strokes may run
+/// along the eye level (one point) and square to it (one or two points), and whether its eye
+/// level is fixed (off for a new ruler).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PerspectiveFlags {
     pub points: [PointFlags; 3],
     pub level: bool,
     pub upright: bool,
+    pub level_fixed: bool,
 }
 
 impl Default for PerspectiveFlags {
     fn default() -> PerspectiveFlags {
-        PerspectiveFlags { points: [PointFlags::default(); 3], level: true, upright: true }
+        PerspectiveFlags { points: [PointFlags::default(); 3], level: true, upright: true, level_fixed: false }
     }
 }
+
+/// How near level (degrees) an eye level counts as level for Horizontalize eye level (ours: the
+/// places are single floats, a turned level line comes back a few millionths of a degree off).
+const LEVEL_ENOUGH: f32 = 1e-4;
 
 /// How a special ruler's points make its curve: straight pieces, a spline through them, or
 /// quadratic Bézier pieces (the curve ruler's first three ways).
@@ -625,16 +631,100 @@ impl Ruler {
 
     /// The fixed way vanishing point `k` takes when sent to infinity (radians): its first
     /// guide's way when it has one; otherwise the second point the eye level's way and the third
-    /// that square to it (the first, the eye level's way too).
+    /// that square to it (the first, the eye level's way too); with the eye level fixed a point on
+    /// it takes the eye level's way.
     pub fn infinite_way(&self, k: usize) -> Option<f32> {
         let Ruler::Perspective { points, guides, .. } = self else { return None };
         let vp = *points.get(k)?;
+        let (_, level) = self.eye_level()?;
+        let a = level.y.atan2(level.x);
+        // with the eye level fixed a point on it runs along it, guides or not
+        if self.level_fixed() && k < self.level_points() {
+            return Some(a);
+        }
         if let Some(d) = guides.iter().find(|(i, _)| usize::from(*i) == k).and_then(|(_, g)| unit(*g - vp)) {
             return Some(d.y.atan2(d.x));
         }
-        let (_, level) = self.eye_level()?;
-        let a = level.y.atan2(level.x);
         Some(if k == 2 { a + std::f32::consts::FRAC_PI_2 } else { a })
+    }
+
+    /// How many of a perspective ruler's vanishing points lie on its eye level: the first, and the
+    /// second when it has two or three.
+    pub fn level_points(&self) -> usize {
+        match self {
+            Ruler::Perspective { points, .. } => points.len().min(2),
+            _ => 0,
+        }
+    }
+
+    /// Whether a perspective ruler's eye level is fixed (Fix eye level).
+    pub fn level_fixed(&self) -> bool {
+        matches!(self, Ruler::Perspective { flags, .. } if flags.level_fixed)
+    }
+
+    /// The same perspective ruler with its eye level fixed or freed.
+    pub fn with_level_fixed(&self, on: bool) -> Ruler {
+        let mut out = self.clone();
+        if let Ruler::Perspective { flags, .. } = &mut out {
+            flags.level_fixed = on;
+        }
+        out
+    }
+
+    /// Where a perspective ruler's eye level handle sits: where the upright line crosses the eye
+    /// level, or halfway between the first two points with three.
+    pub fn level_handle(&self) -> Option<Vec2> {
+        let Ruler::Perspective { points, .. } = self else { return None };
+        self.upright().map(|(o, _)| o).or_else(|| match points.as_slice() {
+            [a, b, ..] => Some((*a + *b) * 0.5),
+            _ => None,
+        })
+    }
+
+    /// Where vanishing point `k` goes when dragged to `to`: with the eye level fixed a point on it
+    /// slides along it (`to` taken square onto it), else `to` itself.
+    pub fn point_drag_to(&self, k: usize, to: Vec2) -> Vec2 {
+        let (Ruler::Perspective { points, .. }, Some((_, way))) = (self, self.eye_level()) else { return to };
+        match points.get(k) {
+            Some(p) if self.level_fixed() && k < self.level_points() => {
+                let d = to - *p;
+                *p + way * (d.x * way.x + d.y * way.y)
+            }
+            _ => to,
+        }
+    }
+
+    /// The same perspective ruler turned so its eye level lies level (Horizontalize eye level):
+    /// the points on the eye level turned by the least angle about its handle (either sense of the
+    /// line alike); a point at infinity turns its guides and way with it, another point's guides
+    /// stay where they are; the other points stay. Itself when the eye level is level already.
+    pub fn horizontalized(&self) -> Ruler {
+        let (Some((_, way)), Some(pivot)) = (self.eye_level(), self.level_handle()) else { return self.clone() };
+        let now = way.y.atan2(way.x).to_degrees();
+        let turn = (90.0 - now).rem_euclid(180.0) - 90.0;
+        if turn.abs() < LEVEL_ENOUGH {
+            return self.clone();
+        }
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let spin = |q: Vec2| {
+            let d = q - pivot;
+            pivot + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
+        };
+        let on_level = self.level_points();
+        let mut out = self.clone();
+        let Ruler::Perspective { points, guides, flags } = &mut out else { return out };
+        for (k, p) in points.iter_mut().enumerate().take(on_level) {
+            *p = spin(*p);
+            if let Some(a) = flags.points.get_mut(k).and_then(|f| f.infinite.as_mut()) {
+                *a += turn.to_radians();
+                for (i, g) in guides.iter_mut() {
+                    if usize::from(*i) == k {
+                        *g = spin(*g);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The same perspective ruler with another vanishing point where two guides meet (up to
@@ -1448,5 +1538,63 @@ mod tests {
         let added =
             one.with_vanishing_point((Vec2::ZERO, Vec2::new(10.0, 0.0)), (Vec2::new(20.0, 5.0), Vec2::new(20.0, 10.0)));
         assert_eq!(added.unwrap().point_flags(1).map(|f| f.snap), Some(true));
+    }
+
+    #[test]
+    fn tools9_a_fixed_eye_level_keeps_its_points_on_it() {
+        let r = Ruler::perspective(2, 1600, 1200);
+        assert!(!r.level_fixed(), "off for a new ruler");
+        let to = Vec2::new(100.0, 300.0);
+        // free: a point goes where it is dragged
+        assert_eq!(r.point_drag_to(0, to), to);
+        // fixed: the points on the eye level slide along it
+        let fixed = r.with_level_fixed(true);
+        assert!(fixed.level_fixed());
+        assert!(fixed.point_drag_to(0, to).distance(Vec2::new(100.0, 600.0)) < 1e-3);
+        assert!(fixed.point_drag_to(1, to).distance(Vec2::new(100.0, 600.0)) < 1e-3);
+        // a third point is not on it
+        let three = Ruler::perspective(3, 1600, 1200).with_level_fixed(true);
+        assert_eq!(three.level_points(), 2);
+        assert_eq!(three.point_drag_to(2, to), to);
+        // sent to infinity a point on a fixed eye level runs along it, not along its guide
+        let guide = r.infinite_way(0).unwrap();
+        assert!(guide.abs() > 0.1, "{guide}");
+        assert!(fixed.infinite_way(0).unwrap().abs() < 1e-6);
+        assert!(
+            (three.infinite_way(2).unwrap() - Ruler::perspective(3, 1600, 1200).infinite_way(2).unwrap()).abs() < 1e-6
+        );
+    }
+
+    #[test]
+    fn tools9_horizontalize_turns_the_eye_level_level_about_its_handle() {
+        // a two-point ruler whose eye level runs at about 174 degrees
+        let (p0, p1) = (Vec2::new(1000.0, 600.0), Vec2::new(0.0, 700.0));
+        let r = Ruler::new_perspective(vec![p0, p1], vec![(0, Vec2::new(500.0, 300.0)), (1, Vec2::new(500.0, 900.0))]);
+        let pivot = r.level_handle().unwrap();
+        assert!(pivot.distance(Vec2::new(500.0, 650.0)) < 1e-3);
+        let h = r.horizontalized();
+        let Ruler::Perspective { points, guides, .. } = &h else { panic!() };
+        // level now, turned the least way (under 6 degrees) about the handle
+        assert!((points[0].y - points[1].y).abs() < 1e-3, "{points:?}");
+        assert!((points[0].y - pivot.y).abs() < 1e-3);
+        assert!((points[0].distance(pivot) - p0.distance(pivot)).abs() < 1e-2);
+        assert!(points[0].distance(p0) < 60.0 && points[0].x > pivot.x);
+        // a point's guides stay where they are
+        assert_eq!(guides, &vec![(0, Vec2::new(500.0, 300.0)), (1, Vec2::new(500.0, 900.0))]);
+        // level already: unchanged; a third point stays
+        assert_eq!(h.horizontalized(), h);
+        let three = Ruler::perspective(3, 1600, 1200);
+        assert_eq!(three.horizontalized(), three);
+        let tilted = three.with_point_moved(1, Vec2::new(1600.0, 800.0));
+        let Ruler::Perspective { points: t, .. } = tilted.horizontalized() else { panic!() };
+        assert!((t[0].y - t[1].y).abs() < 1e-3);
+        assert_eq!(t[2], Vec2::new(800.0, -1000.0));
+        // a point at infinity turns its way and its guides with it
+        let inf = r.with_point_flags(0, |f| f.infinite = Some(0.5));
+        let Ruler::Perspective { flags, guides, .. } = inf.horizontalized() else { panic!() };
+        let turn = flags.points[0].infinite.unwrap() - 0.5;
+        assert!(turn.abs() > 0.05 && turn.abs() < 0.11, "{turn}");
+        assert!(guides[0].1.distance(Vec2::new(500.0, 300.0)) > 1.0);
+        assert_eq!(guides[1].1, Vec2::new(500.0, 900.0));
     }
 }

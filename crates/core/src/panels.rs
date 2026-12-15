@@ -2433,7 +2433,11 @@ pub mod operation_item {
     pub const T_MOVE: u32 = 9329;
     pub const T_ALL: u32 = 9330;
     pub const T_CAMERA: u32 = 9331;
-    pub const LAST: u32 = 9331;
+    // a perspective ruler's rows (measured)
+    pub const PERSPECTIVE_SNAP: u32 = 9332;
+    pub const PERSPECTIVE_FIX: u32 = 9333;
+    pub const PERSPECTIVE_FISHEYE: u32 = 9334;
+    pub const LAST: u32 = 9334;
 }
 
 /// The object sub tool's rows (measured): its two folded sections and the selection mode; with a
@@ -2580,6 +2584,17 @@ pub fn operation_rows(e: &Editor, sub: u8) -> Vec<PropertyRow> {
         ]);
         return rows;
     }
+    // the chosen layer's perspective ruler, a point or guide of it picked (measured rows; Fix eye
+    // level live, the Grid's buttons not built)
+    if !e.perspective_picked_points().is_empty() {
+        let fixed = e.perspective_level_fixed() == Some(true);
+        rows.extend([
+            PropertyRow::new(PERSPECTIVE_SNAP, "Snap lines to selected rulers", Control::Toggle { on: true }).greyed(),
+            PropertyRow::new(PERSPECTIVE_FIX, "Fix eye level", Control::Toggle { on: fixed }),
+            PropertyRow::new(PERSPECTIVE_FISHEYE, "Fisheye perspective", Control::Toggle { on: false }).greyed(),
+        ]);
+        return rows;
+    }
     let line = e.picked().and_then(|p| {
         e.document().layer(p.layer).and_then(|l| p.lines.first().and_then(|i| l.strokes.get(*i))).cloned()
     });
@@ -2679,6 +2694,9 @@ fn set_operation(e: &mut Editor, id: u32, value: f32) -> bool {
             true
         }
         operation_item::FRAME_DRAW => e.edit_chosen_frame(|f| f.draw = value >= 0.5),
+        operation_item::PERSPECTIVE_FIX => {
+            e.perspective_level_fixed() == Some(value >= 0.5) || e.perspective_fix_level()
+        }
         operation_item::MAIN_COLOUR if e.chosen_frame().is_some() => {
             let c = e.colour();
             e.edit_chosen_frame(|f| f.colour = c)
