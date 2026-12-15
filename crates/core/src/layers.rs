@@ -161,6 +161,9 @@ fn flags(layer: &Layer) -> String {
     // what the layer is, unless a plain raster layer or a folder
     let mut out: Vec<&str> =
         (!matches!(layer.kind, LayerKind::Raster | LayerKind::Folder)).then(|| layer.kind.name()).into_iter().collect();
+    if layer.selection {
+        out.push("selection");
+    }
     if layer.tone.is_some() {
         out.push("tone");
     }
@@ -172,7 +175,7 @@ fn flags(layer: &Layer) -> String {
         (layer.lock_alpha, "alpha lock"),
         (layer.mask.as_ref().is_some_and(|m| m.enabled), "mask"),
         (layer.mask.as_ref().is_some_and(|m| !m.enabled), "mask off"),
-        (layer.colour.on, "layer colour"),
+        (layer.colour.on && !layer.selection, "layer colour"),
     ] {
         if on {
             out.push(name);

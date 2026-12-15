@@ -1307,12 +1307,13 @@ pub fn read_project(bytes: &[u8]) -> Result<(Document, u64), FileError> {
 
 // ---- exports ----
 
-/// The document flattened as exports show it (draft layers left out), premultiplied RGBA.
+/// The document flattened as exports show it (draft and selection layers left out), premultiplied
+/// RGBA.
 pub(crate) fn flattened(doc: &Document) -> Raster {
     let mut d = doc.clone();
     fn hide_drafts(list: &mut [Layer]) {
         for l in list {
-            if l.draft {
+            if l.draft || l.selection {
                 l.visible = false;
             }
             hide_drafts(&mut l.children);
@@ -1568,7 +1569,8 @@ impl ExportOptions {
 }
 
 /// The document as an export with `o` sees it: draft layers in only when asked, text layers out
-/// when asked, at its output size (and resolution).
+/// when asked, selection layers never (they are kept in `.clip` files alone), at its output size
+/// (and resolution).
 pub fn export_document(doc: &Document, o: &ExportOptions) -> Document {
     let mut d = doc.clone();
     let (w, h) = o.out_size(d.width, d.height, d.dpi);
@@ -1581,7 +1583,7 @@ pub fn export_document(doc: &Document, o: &ExportOptions) -> Document {
     let tone_k = (dpi as f32 / d.dpi.max(1) as f32) / (w as f32 / d.width.max(1) as f32);
     fn hide(list: &mut [Layer], o: &ExportOptions, tone_k: f32) {
         for l in list {
-            if (l.draft && !o.draft) || (l.text.is_some() && !o.text) {
+            if (l.draft && !o.draft) || (l.text.is_some() && !o.text) || l.selection {
                 l.visible = false;
             }
             if !o.layer_tone {
@@ -1914,7 +1916,7 @@ fn layer_picture(doc: &Document, l: &Layer) -> Raster {
                         let c = l.fill;
                         [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
                     }
-                    LayerKind::Gradient => l.gradient.as_ref().map_or([0.0; 4], |g| g.at(x, y)),
+                    LayerKind::Gradient => l.gradient.as_ref().map_or([0.0; 4], |g| g.layer_at(x, y)),
                     _ => l.pixels.pixel(x, y).map(|v| f32::from(v) / 255.0),
                 };
                 if px[3] <= 0.0 {
@@ -2277,7 +2279,7 @@ fn psd_layers(
     big: bool,
 ) {
     for l in list {
-        if l.draft {
+        if l.draft || l.selection {
             continue;
         }
         if l.is_folder() {
@@ -2927,6 +2929,30 @@ mod tests {
         let has = |s: &[u8]| psd.windows(s.len()).any(|w| w == s);
         assert!(has(b"Layer 1") && has(b"</Layer group>") && has(b"Folder 1") && has(b"Paper"));
         assert_eq!(packbits(&[7, 7, 7, 7, 1, 2]), vec![253, 7, 1, 1, 2]);
+    }
+
+    #[test]
+    fn selection_layers_are_left_out_of_pictures_and_psd_files() {
+        // a selection layer is kept in .clip files alone (the manual) and its output attribute marks
+        // it as not output (read): pictures and PSD files leave it out
+        let mut d = Document::new(40, 30, 72);
+        let id = d.add_layer();
+        if let Some(l) = d.layer_mut(id) {
+            l.name = "Selection 1".into();
+            l.selection = true;
+            l.colour.on = true;
+            l.colour.main = crate::editor::SELECTION_LAYER_COLOUR;
+            l.pixels.set_pixel(5, 5, [0, 0, 0, 255]);
+        }
+        let bare = flattened(&Document::new(40, 30, 72)).pixel(5, 5);
+        assert_eq!(flattened(&d).pixel(5, 5), bare);
+        let out = export_document(&d, &ExportOptions::default());
+        assert!(out.layers.iter().filter(|l| l.selection).all(|l| !l.visible));
+        let psd = psd_bytes(&d);
+        assert!(!psd.windows(11).any(|w| w == b"Selection 1"));
+        d.layer_mut(id).unwrap().selection = false;
+        assert_ne!(flattened(&d).pixel(5, 5), bare);
+        assert!(psd_bytes(&d).windows(11).any(|w| w == b"Selection 1"));
     }
 
     #[test]

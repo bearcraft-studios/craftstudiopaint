@@ -10,6 +10,7 @@ mod export2;
 mod export3;
 mod export4;
 mod select2;
+mod select3;
 mod text1;
 mod tools2;
 mod tools3;
@@ -11730,8 +11731,9 @@ fn command_bar_settings_takes_a_bar_button_off_puts_a_line_after_one_and_restore
     r.click(Hit::BarButton(2, 0));
     r.click(Hit::Act(Action::BarDelete));
     assert_eq!(shown(&r).separators.len(), 7);
-    // Restore default layout: the bar as made
+    // Restore default layout: asked first, then the bar as made
     r.click(Hit::Act(Action::BarRestore));
+    r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.prefs().command_bar, None);
     assert_eq!(shown(&r), before);
     // the presses on the bar stop at the dialog's top

@@ -1,8 +1,10 @@
-//! The freeform gradient's Output Settings (its row's button): the output curve in a graph, the
-//! lighter colour's share up and its closeness across (the darker colour's edge at the left, the
-//! lighter's at the right), its points dragged as the mixing rate curves' are; OK gives the sub tool
-//! in hand the curve, Cancel leaves it. The graph's names are the reference's ("Darker line",
-//! "Lighter line"); the dialog's size and layout are ours.
+//! The freeform gradient's Output Settings (its row's button): a popup of the output curve in a
+//! graph, the lighter colour's share up and its closeness across (the darker colour's edge at the
+//! left, the lighter's at the right), its points dragged as the mixing rate curves' are (32 at most),
+//! the sub tool in hand taking the curve as it changes. Read: a view 200 x 180 with no buttons, the
+//! graph's axis names "Darker line" and "Lighter line", a generic curve editor capped at 32 points.
+//! GUESSES: the graph 130 square (a number in its resource), the heading and the places; a press
+//! outside closes it.
 
 use craftstudiopaint_engine::curve::Curve;
 
@@ -11,8 +13,11 @@ use super::hits::{Hit, SliderId};
 use super::layout::TEXT;
 use super::theme::Theme;
 
-/// The dialog's size, units (ours).
-pub const SIZE: (f32, f32) = (330.0, 330.0);
+/// The popup's size, units (read).
+pub const SIZE: (f32, f32) = (200.0, 180.0);
+/// The graph's side and its place in the popup, units (GUESS: 130 is among its resource's numbers).
+pub const GRAPH: f32 = 130.0;
+const GRAPH_AT: (f32, f32) = (35.0, 22.0);
 
 /// The curve being edited and the point being dragged.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,14 +44,25 @@ impl OutputCurve {
     }
 }
 
-/// The graph in the dialog's body `body` (left of its buttons).
-pub fn graph_rect(body: R) -> R {
-    R::new(body.x + 18.0, body.y + 4.0, 190.0, 190.0)
+/// The graph in the popup `r`.
+pub fn graph_rect(r: R) -> R {
+    R::new(r.x + GRAPH_AT.0, r.y + GRAPH_AT.1, GRAPH, GRAPH)
 }
 
-/// Draws the graph, its curve and points, and the axes' names in `body`.
-pub fn draw(out: &mut Out, body: R, c: &OutputCurve, th: &Theme) {
-    let g = graph_rect(body);
+/// Draws the popup `r` over the screen `area`: a press outside closes it.
+pub fn draw_popup(out: &mut Out, area: R, r: R, c: &OutputCurve, th: &Theme) {
+    out.hit(area, Hit::Act(super::hits::Action::DialogCancel));
+    out.rect_a(R::new(r.x + 2.0, r.y + 2.0, r.w, r.h), 0x5000_0000, 2.0);
+    out.rect(r, th.bar);
+    out.outline(r, th.menu_rim, 1.0, 0.0);
+    out.hit(r, Hit::Block);
+    out.text(R::new(r.x + 6.0, r.y + 2.0, r.w - 12.0, 18.0), "Output Settings", TEXT, th.text_dim, Align::Left);
+    draw(out, r, c, th);
+}
+
+/// Draws the graph, its curve and points, and the axes' names in the popup `r`.
+pub fn draw(out: &mut Out, r: R, c: &OutputCurve, th: &Theme) {
+    let g = graph_rect(r);
     out.rect(g, th.list);
     out.outline(g, th.separator, 0.7, 0.0);
     for k in 1..4 {
@@ -73,8 +89,10 @@ pub fn draw(out: &mut Out, body: R, c: &OutputCurve, th: &Theme) {
         let colour = if c.grab == Some(i) { 0xFF8080 } else { 0x9C9CFF };
         out.rect(R::new(x - 3.0, y - 3.0, 6.0, 6.0), colour);
     }
-    out.text(R::new(g.x, g.bottom() + 4.0, g.w / 2.0, 20.0), "Darker line", TEXT, th.text, Align::Left);
-    out.text(R::new(g.x + g.w / 2.0, g.bottom() + 4.0, g.w / 2.0, 20.0), "Lighter line", TEXT, th.text, Align::Right);
+    let names = R::new(g.x - 25.0, g.bottom() + 4.0, g.w / 2.0 + 25.0, 18.0);
+    out.text(names, "Darker line", TEXT, th.text, Align::Left);
+    let names = R::new(g.x + g.w / 2.0, g.bottom() + 4.0, g.w / 2.0 + 25.0, 18.0);
+    out.text(names, "Lighter line", TEXT, th.text, Align::Right);
     out.hit(g, Hit::Slider(SliderId::OutputCurve));
 }
 

@@ -179,7 +179,12 @@ const LAYER_COLUMNS: &[(&str, &str)] = &[
     ("LayerColorTypeWhiteChecked", "INTEGER"),
     ("OutputAttribute", "INTEGER"),
     ("VectorNormalStrokeIndex", "INTEGER"),
+    ("SelectAreaLayerInfo", "INTEGER"),
+    ("SelectAreaQuickMask", "INTEGER"),
 ];
+
+/// A selection layer's type bit (read: set beside the raster bit).
+const SELECTION_TYPE: i64 = 0x200;
 
 /// A layer row's column `name`'s place.
 fn col(name: &str) -> usize {
@@ -671,6 +676,7 @@ impl Writer {
         let masked = l.mask.is_some();
         // a vector layer's type has no raster bit (as the app's files)
         let kind = if folder || lines { 0 } else { 1 } + if masked { 2 } else { 0 };
+        let kind = if l.selection && !folder && !lines { kind | SELECTION_TYPE } else { kind };
         let mut row = self.layer_row(id, &l.name, kind);
         let set = |row: &mut Vec<Value>, c: &str, v: i64| {
             if let Some(slot) = row.get_mut(col(c)) {
@@ -703,6 +709,18 @@ impl Writer {
         set(&mut row, "LayerMasking", if folder { 32 } else { 0 } | i64::from(masked));
         if l.draft {
             set(&mut row, "OutputAttribute", 1);
+        }
+        if l.selection && !folder && !lines {
+            // read: a selection layer's marks, its output attribute 2 and its layer colour; other
+            // layers leave the two selection columns empty
+            set(&mut row, "OutputAttribute", 2);
+            set(&mut row, "SelectAreaLayerInfo", 1);
+            set(&mut row, "SelectAreaQuickMask", 0);
+            let c = l.colour.main;
+            set(&mut row, "DrawColorEnable", 1);
+            set(&mut row, "DrawColorMainRed", channel(c.r));
+            set(&mut row, "DrawColorMainGreen", channel(c.g));
+            set(&mut row, "DrawColorMainBlue", channel(c.b));
         }
         if folder {
             set(&mut row, "LayerFolder", 1);
@@ -974,7 +992,7 @@ fn own_picture(doc: &Document, l: &Layer) -> Raster {
                             let c = l.fill;
                             [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
                         }
-                        _ => l.gradient.as_ref().map_or([0.0; 4], |g| g.at(x, y)),
+                        _ => l.gradient.as_ref().map_or([0.0; 4], |g| g.layer_at(x, y)),
                     };
                     if px[3] > 0.0 {
                         r.set_pixel(x, y, px.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
@@ -1817,6 +1835,8 @@ fn set(t: &Rows, row: &[Value], c: &str) -> bool {
 /// a correction or a 3D model.
 fn plain(t: &Rows, row: &[Value]) -> bool {
     let kind = t.int(row, "LayerType") & !2;
+    // a selection layer's own bit (the paper's type holds the same bit)
+    let kind = if set(t, row, "SelectAreaLayerInfo") { kind & !SELECTION_TYPE } else { kind };
     let folder = t.int(row, "LayerFolder") & 1 == 1;
     let kept_else = [
         "TextLayerString",
@@ -2110,6 +2130,21 @@ pub fn read(bytes: &[u8]) -> Result<(Document, LayerId, bool), String> {
         l.locked = lock & 1 != 0;
         l.lock_alpha = lock & 16 != 0;
         l.draft = t.int(row, "OutputAttribute") & 1 != 0;
+        if !folder && !vector && t.int(row, "SelectAreaLayerInfo") != 0 {
+            // a selection layer: shown in its layer colour (read: #008000 when none is kept)
+            l.selection = true;
+            l.colour.on = true;
+            l.colour.main = if t.int(row, "DrawColorEnable") != 0 {
+                Rgba::new(
+                    read_channel(t.int(row, "DrawColorMainRed")),
+                    read_channel(t.int(row, "DrawColorMainGreen")),
+                    read_channel(t.int(row, "DrawColorMainBlue")),
+                    1.0,
+                )
+            } else {
+                crate::editor::SELECTION_LAYER_COLOUR
+            };
+        }
         if main == ctx.current {
             *ctx.chosen = id;
         }
@@ -2361,6 +2396,39 @@ mod tests {
         assert_eq!(shown(name(grey)), Some(Expression::Grey));
         assert_eq!(shown(name(mono)), Some(off));
         assert_eq!(back.layers.iter().filter(|l| l.expression == Expression::Colour).count(), back.layers.len() - 2);
+    }
+
+    #[test]
+    fn a_selection_layer_keeps_its_marks_in_a_clip_and_comes_back_one() {
+        // read: SelectAreaLayerInfo 1 and SelectAreaQuickMask 0 on a selection layer (other layers
+        // leave them empty), its output attribute 2, the selection bit in its type, its layer colour
+        let mut doc = Document::new(64, 48, 72);
+        let (plain, sel) = (doc.add_layer(), doc.add_layer());
+        if let Some(l) = doc.layer_mut(sel) {
+            l.selection = true;
+            l.colour.on = true;
+            l.colour.main = crate::editor::SELECTION_LAYER_COLOUR;
+            l.opacity = 0.5;
+            l.pixels.set_pixel(10, 10, [0, 0, 0, 255]);
+        }
+        let name = |id: LayerId| doc.layer(id).map(|l| l.name.clone()).unwrap();
+        let bytes = write(&doc, sel);
+        let sqli = u64::from_be_bytes(bytes[48..56].try_into().unwrap()) as usize;
+        let db = sqlite::open(&bytes[sqli + 16..]).unwrap();
+        let t = Rows::of(&db, "Layer");
+        let row = |n: &str| t.rows.iter().find(|r| t.get(r, "LayerName").and_then(Value::as_text) == Some(n)).unwrap();
+        let s = row(&name(sel));
+        assert_eq!((t.int(s, "SelectAreaLayerInfo"), t.int(s, "SelectAreaQuickMask")), (1, 0));
+        assert_eq!((t.int(s, "OutputAttribute"), t.int(s, "LayerType") & 0x200), (2, 0x200));
+        assert_eq!((t.int(s, "DrawColorEnable"), t.int(s, "DrawColorMainGreen")), (1, 0x8080_8080));
+        let p = row(&name(plain));
+        assert_eq!(t.get(p, "SelectAreaLayerInfo"), Some(&Value::Null));
+        // back as a selection layer, in its colour, at its opacity
+        let (back, _, _) = read(&bytes).expect("read");
+        let l = back.layers.iter().find(|l| l.name == name(sel)).expect("the layer");
+        assert!(l.selection && l.colour.on && l.colour.main.rgb_hex() == 0x008000, "{:?}", l.colour);
+        assert_eq!((l.opacity, l.pixels.pixel(10, 10)[3]), (0.5, 255));
+        assert!(!back.layers.iter().find(|l| l.name == name(plain)).unwrap().selection);
     }
 
     #[test]

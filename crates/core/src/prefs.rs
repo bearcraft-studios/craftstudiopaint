@@ -128,6 +128,12 @@ pub struct Prefs {
     pub mask_colour: u32,
     pub mask_opacity: u32,
     pub mask_shown_on_make: bool,
+    /// Layer/Frame › Layer: the opacity (percent) a new selection layer starts at (read: 50 at
+    /// first; 1 to 100).
+    pub selection_opacity: u32,
+    /// Tools › Color: drawing or filling with the clear colour on a layer whose transparent pixels
+    /// are locked paints opaque white instead (read; off as measured).
+    pub transparent_white: bool,
     /// View › Print size: the screen's dots per inch as set in Display resolution settings (none
     /// until it is set there).
     pub display_dpi: Option<f32>,
@@ -165,6 +171,8 @@ impl Default for Prefs {
             mask_colour: 0x00_00FF,
             mask_opacity: 30,
             mask_shown_on_make: false,
+            selection_opacity: 50,
+            transparent_white: false,
             display_dpi: None,
             copy_naming: CopyNaming::Copy,
             ask_delete_layer: true,
@@ -193,6 +201,11 @@ pub fn display_dpi(dpi: f32) -> f32 {
 /// The screen's own dots per inch: its width in pixels over the width in millimetres it reports.
 pub fn screen_dpi(width_px: f32, width_mm: f32) -> Option<f32> {
     (width_px > 0.0 && width_mm > 0.0).then(|| display_dpi(width_px * 25.4 / width_mm))
+}
+
+/// A selection layer's first opacity kept in its range (read: the preference's slider 1 to 100).
+pub fn selection_opacity(percent: u64) -> u32 {
+    percent.clamp(1, 100) as u32
 }
 
 /// The masked area's opacity kept in its range.
@@ -260,6 +273,8 @@ impl Prefs {
             "maskColour": self.mask_colour,
             "maskOpacity": self.mask_opacity,
             "maskShownOnMake": self.mask_shown_on_make,
+            "selectionLayerOpacity": self.selection_opacity,
+            "transparentToWhite": self.transparent_white,
             "displayDpi": self.display_dpi,
             "copyNaming": copy_naming_index(self.copy_naming),
             "askDeleteLayer": self.ask_delete_layer,
@@ -317,6 +332,12 @@ impl Prefs {
         }
         if let Some(n) = m.get("maskOpacity").and_then(Value::as_u64) {
             p.mask_opacity = mask_opacity(n);
+        }
+        if let Some(n) = m.get("selectionLayerOpacity").and_then(Value::as_u64) {
+            p.selection_opacity = selection_opacity(n);
+        }
+        if let Some(on) = m.get("transparentToWhite").and_then(Value::as_bool) {
+            p.transparent_white = on;
         }
         if let Some(d) = m.get("displayDpi").and_then(Value::as_f64) {
             p.display_dpi = Some(display_dpi(d as f32));
@@ -395,6 +416,19 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_layers_opacity_and_the_clear_colour_as_white_are_kept() {
+        // read: 50 at first, its slider 1 to 100; the clear colour as white off as measured
+        let p = Prefs::default();
+        assert_eq!((p.selection_opacity, p.transparent_white), (50, false));
+        let set = Prefs { selection_opacity: 35, transparent_white: true, ..Prefs::default() };
+        let back = Prefs::from_json(&set.to_json());
+        assert_eq!((back.selection_opacity, back.transparent_white), (35, true));
+        let odd = Prefs::from_json(&json!({ "selectionLayerOpacity": 0, "transparentToWhite": 1 }));
+        assert_eq!((odd.selection_opacity, odd.transparent_white), (1, false));
+        assert_eq!(Prefs::from_json(&json!({ "selectionLayerOpacity": 400 })).selection_opacity, 100);
+    }
+
+    #[test]
     fn the_defaults_are_the_measured_ones() {
         let p = Prefs::default();
         assert_eq!(p.rotation_step, 5.0);
@@ -431,6 +465,8 @@ mod tests {
             mask_colour: 0xFF8000,
             mask_opacity: 0,
             mask_shown_on_make: true,
+            selection_opacity: 35,
+            transparent_white: true,
             copy_naming: CopyNaming::Number,
             display_dpi: Some(198.2),
             ask_delete_layer: false,

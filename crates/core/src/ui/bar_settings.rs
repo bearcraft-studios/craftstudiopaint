@@ -167,6 +167,52 @@ impl Bar {
     pub fn layout(self, desktop: bool, p: &crate::prefs::Prefs) -> Vec<Vec<String>> {
         self.groups(desktop, p).iter().map(|g| g.iter().map(|b| b.key.to_owned()).collect()).collect()
     }
+
+    /// The bar's name in Restore default layout's question (read: the question names the bar it
+    /// asks about).
+    pub fn name(self) -> &'static str {
+        match self {
+            Bar::Command => "Command Bar",
+            Bar::Launcher => "Selection Launcher",
+        }
+    }
+}
+
+/// Restore default layout's question about `bar` (read: it asks first and puts the bar back only
+/// on Yes; the buttons added go, the rest go back to their places; the words ours).
+pub fn restore_lines(bar: Bar) -> [String; 2] {
+    [
+        format!("Put the {} back as it was at first?", bar.name()),
+        "Buttons added are taken off and the rest go back to their places.".to_owned(),
+    ]
+}
+
+/// The question's box in dialog `r` (ours: the dialog's colours, centred on it) and its No and Yes
+/// buttons (Yes the default, last).
+pub(crate) fn restore_rects(r: R) -> (R, [R; 2]) {
+    let b = R::new(r.x + (r.w - 400.0) / 2.0, r.y + (r.h - 112.0) / 2.0, 400.0, 112.0);
+    let button = |k: f32| R::new(b.right() - 176.0 + k * 88.0, b.bottom() - 36.0, 80.0, 24.0);
+    (b, [button(0.0), button(1.0)])
+}
+
+/// Draws Restore default layout's question over the dialog `r`; nothing under it takes a press.
+fn draw_restore_ask(out: &mut Out, r: R, bar: Bar, th: &Theme) {
+    out.hit(r, Hit::Block);
+    let (b, buttons) = restore_rects(r);
+    out.rect_a(R::new(b.x + 3.0, b.y + 3.0, b.w, b.h), 0x5000_0000, 2.0);
+    out.rect(b, ASK_BODY);
+    out.outline(b, ASK_RIM, 1.0, 0.0);
+    out.hit(b, Hit::Block);
+    for (k, line) in restore_lines(bar).iter().enumerate() {
+        out.text(R::new(b.x + 16.0, b.y + 14.0 + 22.0 * k as f32, b.w - 32.0, 20.0), line, TEXT, th.text, Align::Left);
+    }
+    for ((label, action, yes), at) in
+        [("No", Action::DialogCancel, false), ("Yes", Action::DialogOk, true)].into_iter().zip(buttons)
+    {
+        out.round(at, if yes { ASK_DEFAULT } else { ASK_BUTTON }, 2.0);
+        out.text(at, label, TEXT, if yes { ASK_DEFAULT_TEXT } else { th.text }, Align::Centre);
+        out.hit(at, Hit::Act(action));
+    }
 }
 
 /// The dialog's state: the list shown, the tree's open lines and the line chosen (each line by its
@@ -182,6 +228,8 @@ pub struct BarSettings {
     pub button: Option<(u8, u8)>,
     /// A tree line being dragged onto the bar (the note says a command can be dragged there).
     pub drag: Option<BarDrag>,
+    /// Restore default layout's question showing (Yes: the bar as made; No: as it is).
+    pub restore_ask: bool,
 }
 
 /// A command dragged from the tree: the key of its button, its words and where the pointer is.
@@ -480,6 +528,9 @@ pub(crate) fn draw(out: &mut Out, ui: &mut Ui, e: &Editor, r: R, d: &BarSettings
     let note = if d.bar == Bar::Launcher { &LAUNCHER_NOTE } else { &NOTE };
     for (k, line) in note.iter().enumerate() {
         out.text(at(137.0, NOTE_TOP + 34.0 * k as f32, 1050.0, 34.0), *line, ts, th.text, Align::Left);
+    }
+    if d.restore_ask {
+        draw_restore_ask(out, r, d.bar, th);
     }
 }
 

@@ -40,7 +40,7 @@ pub mod transforming;
 
 pub use adjusting::Change;
 pub use extras::ToolBack;
-pub use ops::{Outline, Overlay, Selected};
+pub use ops::{Outline, Overlay, SELECTION_LAYER_COLOUR, Selected};
 
 /// The pen's state at a point of a stroke.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1782,8 +1782,12 @@ impl Editor {
         }
         let kind = target.kind;
         let mut settings = self.tools.settings().clone();
+        let erasing = matches!(settings.ink.blend, BlendMode::Erase | BlendMode::EraseCompare);
+        // the clear colour on a layer whose transparent pixels are locked, with the preference on:
+        // drawn in opaque white instead (read for the fills; the brushes read the same setting)
+        let white = self.clear_colour && !erasing && !on_mask && target.lock_alpha && self.prefs.transparent_white;
         // the clear colour in use: the drawing tools erase (on a mask: hide)
-        if self.clear_colour && !matches!(settings.ink.blend, BlendMode::Erase | BlendMode::EraseCompare) {
+        if self.clear_colour && !erasing && !white {
             settings.ink.blend = BlendMode::Erase;
             settings.ink.mixing = ColourMixing::None;
         }
@@ -1795,6 +1799,7 @@ impl Editor {
                 settings.ink.mixing = ColourMixing::None;
                 (&m.hidden, Rgba::BLACK)
             }
+            _ if white => (&target.pixels, Rgba::WHITE),
             _ => (&target.pixels, target.drawing_colour(self.colour)),
         };
         self.strokes = self.strokes.wrapping_add(1);

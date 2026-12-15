@@ -151,10 +151,30 @@ pub enum Pending {
     Recent(u8),
 }
 
-/// The widths a selection may grow or shrink by, pixels.
+/// The widths a selection border may be drawn at, pixels.
 pub const MAX_SELECTION_CHANGE: f32 = 1000.0;
-/// Blur border's widest width, pixels (read: wider works as 500).
-pub const MAX_BLUR: f32 = 500.0;
+/// The widths Expand and Shrink selected area take, whole pixels (read: 1 to 500, the typed
+/// number rounded half away from zero).
+pub const SELECTION_CHANGE: (f32, f32) = (1.0, 500.0);
+/// Blur border's strengths, pixels (read: 1 to 200, two decimals; 1 at first).
+pub const BLUR: (f32, f32) = (1.0, 200.0);
+/// Blur border's window and its controls, units from its corner (read: its resource's client
+/// 335 x 75 at 3 across and 24 down; the label, the number's box, the slider's button, the unit,
+/// OK and Cancel).
+pub const BLUR_SIZE: (f32, f32) = (341.0, 102.0);
+pub const BLUR_LABEL: [f32; 4] = [13.0, 39.0, 85.0, 16.0];
+pub const BLUR_FIELD: [f32; 4] = [108.0, 34.0, 65.0, 25.0];
+pub const BLUR_POPUP: [f32; 4] = [183.0, 34.0, 25.0, 25.0];
+pub const BLUR_UNIT: [f32; 4] = [213.0, 38.0, 30.0, 16.0];
+pub const BLUR_OK: [f32; 4] = [248.0, 34.0, 80.0, 25.0];
+pub const BLUR_CANCEL: [f32; 4] = [248.0, 64.0, 80.0, 25.0];
+
+/// Blur border's strength as its box shows it: two decimals at most (read), no trailing zeros
+/// (ours).
+pub fn blur_text(w: f32) -> String {
+    let t = format!("{:.2}", (w * 100.0).round() / 100.0);
+    t.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
 
 /// The Preferences' settings other than the interface's, as the dialog changes them: the
 /// preferences, the scale list's chosen row (counted from its top, the largest scale) and the scale
@@ -1157,6 +1177,9 @@ impl Dialog {
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_SCALE)) => live.scale_text.clone(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_UNDO_LEVELS)) => live.prefs.undo_levels.to_string(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_MASK_OPACITY)) => live.prefs.mask_opacity.to_string(),
+            (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_SELECTION_OPACITY)) => {
+                live.prefs.selection_opacity.to_string()
+            }
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_TOOL_HOLD_MS)) => live.prefs.tool_hold_ms.to_string(),
             (Dialog::Preferences { live, .. }, FieldId::Pref(PREF_VERTICAL_GUTTER)) => {
                 format!("{:.2}", live.prefs.vertical_gutter)
@@ -1170,7 +1193,7 @@ impl Dialog {
             (Dialog::NewCanvas(n), FieldId::DialogDpi) => n.dpi.to_string(),
             (Dialog::Selection(c), FieldId::DialogAmount) => format!("{}", c.width),
             (Dialog::Outline(o), FieldId::DialogAmount) => format!("{}", o.width),
-            (Dialog::BlurBorder(w), FieldId::DialogAmount) => format!("{w}"),
+            (Dialog::BlurBorder(w), FieldId::DialogAmount) => blur_text(*w),
             (Dialog::ColourGamut(g), FieldId::DialogAmount) => format!("{:.2}", g.margin),
             (Dialog::DisplayResolution(d), FieldId::DialogDpi) => format!("{:.1}", d.dpi),
             (Dialog::LinesTones(d), FieldId::LineTone(i)) => d.field(i),
@@ -1439,6 +1462,13 @@ impl Dialog {
                         live.prefs.mask_opacity = crate::prefs::mask_opacity(n.round().max(0.0) as u64);
                     }
                 }
+                PREF_SELECTION_OPACITY => {
+                    if let Ok(n) = text.trim().trim_end_matches('%').trim().parse::<f64>()
+                        && n.is_finite()
+                    {
+                        live.prefs.selection_opacity = crate::prefs::selection_opacity(n.round().max(0.0) as u64);
+                    }
+                }
                 PREF_TOOL_HOLD_MS => {
                     if let Ok(n) = text.trim().trim_end_matches("ms").trim().parse::<f64>()
                         && n.is_finite()
@@ -1471,15 +1501,16 @@ impl Dialog {
             return;
         }
         if let (Dialog::Selection(c), FieldId::DialogAmount) = (&mut *self, id) {
+            // read: whole pixels, 1 to 500
             if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
-                c.width = v.clamp(1.0, MAX_SELECTION_CHANGE);
+                c.width = v.round().clamp(SELECTION_CHANGE.0, SELECTION_CHANGE.1);
             }
             return;
         }
         if let (Dialog::BlurBorder(w), FieldId::DialogAmount) = (&mut *self, id) {
-            // read: kept fractional, any width over 0, at most 500 working
+            // read: 1 to 200, to hundredths (rounded half away), kept fractional
             if let Some(v) = text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite()) {
-                *w = v.clamp(0.0, MAX_BLUR);
+                *w = (v.clamp(BLUR.0, BLUR.1) * 100.0).round() / 100.0;
             }
             return;
         }
@@ -1545,6 +1576,9 @@ impl Dialog {
             }
             (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_MASK_SHOWN)) => {
                 live.prefs.mask_shown_on_make = !live.prefs.mask_shown_on_make;
+            }
+            (Dialog::Preferences { live, .. }, ToggleId::Pref(PREF_TRANSPARENT_WHITE)) => {
+                live.prefs.transparent_white = !live.prefs.transparent_white;
             }
             (Dialog::Preferences { kind, .. }, ToggleId::TabletLayout) => {
                 *kind = if *kind == LayoutKind::Tablet { LayoutKind::Desktop } else { LayoutKind::Tablet };
@@ -1978,8 +2012,7 @@ impl Dialog {
             // GUESS (not measured): the Expand dialog's width, a row more for each setting
             Dialog::Outline(_) => (420.0, 256.0),
             Dialog::OutputCurve(_) => super::output_curve::SIZE,
-            // GUESS (not measured): the Expand dialog's width, its width row alone
-            Dialog::BlurBorder(_) => (364.0, 96.0),
+            Dialog::BlurBorder(_) => BLUR_SIZE,
             Dialog::Adjust(a) => a.kind.size(),
             Dialog::About | Dialog::Message(_) => (380.0, 150.0),
             // measured: 711 × 324, 474 × 174 (delete), 566 × 174 (reset) px at 150 %
@@ -2178,6 +2211,10 @@ impl Dialog {
             super::linetone::draw(out, r, d, th, field);
             return;
         }
+        if let Dialog::OutputCurve(c) = self {
+            super::output_curve::draw_popup(out, area, r, c, th);
+            return;
+        }
         if let Dialog::ModifierKeys(m) = self {
             super::modifier_keys::draw(out, r, m, th, None);
             return;
@@ -2233,31 +2270,20 @@ impl Dialog {
         let label = |out: &mut Out, r: R, text: &str| out.text(r, text, TEXT, th.text, Align::Right);
         match self {
             Dialog::BlurBorder(w) => {
-                let (buttons, form) = body.split_right(96.0);
-                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
-                button(
-                    out,
-                    R::new(buttons.x + 8.0, buttons.y + 32.0, 80.0, 26.0),
-                    "Cancel",
-                    Action::DialogCancel,
-                    false,
-                );
-                label(out, R::new(form.x, form.y, 116.0, 24.0), "Blur width:");
-                value_box(out, R::new(form.x + 124.0, form.y, 64.0, 24.0), format!("{w}"), FieldId::DialogAmount);
-                out.text(R::new(form.x + 210.0, form.y, 30.0, 24.0), "px", TEXT, th.text, Align::Left);
+                // read: its resource's rectangles (the label's alignment ours)
+                let at = |q: [f32; 4]| R::new(r.x + q[0], r.y + q[1], q[2], q[3]);
+                button(out, at(BLUR_OK), "OK", Action::DialogOk, true);
+                button(out, at(BLUR_CANCEL), "Cancel", Action::DialogCancel, false);
+                label(out, at(BLUR_LABEL), "Strength");
+                value_box(out, at(BLUR_FIELD), blur_text(*w), FieldId::DialogAmount);
+                // the slider's button joined to the box (its popup not built)
+                let pop = at(BLUR_POPUP);
+                out.rect(pop, th.field);
+                out.icon(pop, super::icons::Icon::ChevronRight, 12.0, th.icon_disabled);
+                out.text(at(BLUR_UNIT), "px", TEXT, th.text, Align::Left);
             }
-            Dialog::OutputCurve(c) => {
-                let (buttons, form) = body.split_right(96.0);
-                button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
-                button(
-                    out,
-                    R::new(buttons.x + 8.0, buttons.y + 32.0, 80.0, 26.0),
-                    "Cancel",
-                    Action::DialogCancel,
-                    false,
-                );
-                super::output_curve::draw(out, form, c, th);
-            }
+            // drawn as a popup before the frame (see `draw`)
+            Dialog::OutputCurve(_) => {}
             Dialog::Selection(c) => {
                 let (buttons, form) = body.split_right(96.0);
                 button(out, R::new(buttons.x + 8.0, buttons.y, 80.0, 26.0), "OK", Action::DialogOk, true);
@@ -4121,6 +4147,8 @@ pub const PREF_VERTICAL_GUTTER: u8 = 3;
 pub const PREF_HORIZONTAL_GUTTER: u8 = 4;
 /// The Preferences' masked area's opacity (Layer/Frame › Mask).
 pub const PREF_MASK_OPACITY: u8 = 5;
+/// The Preferences' selection layers' first opacity (Layer/Frame › Layer).
+pub const PREF_SELECTION_OPACITY: u8 = 20;
 /// The page of the Preferences list that holds the performance's settings.
 pub const PERFORMANCE_PAGE: u8 = 5;
 /// The page of the Preferences list that holds the files' settings.
@@ -4147,6 +4175,8 @@ pub const PREF_DOUBLE_PRESS_SHAPE: u8 = 3;
 pub const PREF_TOOL_HOLD: u8 = 4;
 /// The Preferences' temporary tool switch's hold time (Tools).
 pub const PREF_TOOL_HOLD_MS: u8 = 6;
+/// The Preferences' checks: Tools › Color › the clear colour paints white on locked layers.
+pub const PREF_TRANSPARENT_WHITE: u8 = 20;
 
 /// The Preferences dialog where the window is narrower than it (measured on the tablet upright,
 /// 2.5 px a unit: 1326 x 1423 px): the pages' list gives way to a dropdown at its place (375 x 63
@@ -4327,6 +4357,9 @@ pub(super) fn preferences(
         let on = live.prefs.double_press_shape;
         let id = Some(ToggleId::Pref(PREF_DOUBLE_PRESS_SHAPE));
         check(out, 243.0, 883.0 - offset, on, "Finish a shape with a double click or double tap", id);
+        let on = live.prefs.transparent_white;
+        let id = Some(ToggleId::Pref(PREF_TRANSPARENT_WHITE));
+        check(out, 243.0, 975.0 - offset, on, "Don't paint transparent color on layers with locked transparency", id);
     }
     if page == COMMAND_PAGE {
         let on = live.prefs.double_press_finish;
@@ -4355,6 +4388,10 @@ pub(super) fn preferences(
         out.rect(at(474.0, 396.0 - offset, 68.0, 26.0), th.list);
         out.rect(at(475.0, 397.0 - offset, 66.0, 24.0), live.prefs.mask_colour);
         out.hit(well, Hit::Act(Action::PrefMaskColour));
+        // the selection layers' first opacity (measured place; read 1 to 100)
+        let b = at(633.0, 188.0 - offset, 60.0, 37.0);
+        let text = live.prefs.selection_opacity.to_string();
+        pref_box(out, b, text, FieldId::Pref(PREF_SELECTION_OPACITY), field, th);
         label(out, 782.0, 409.0 - offset, "Mask opacity:", true);
         let b = at(798.0, 390.0 - offset, 60.0, 38.0);
         pref_box(out, b, live.prefs.mask_opacity.to_string(), FieldId::Pref(PREF_MASK_OPACITY), field, th);
@@ -5425,7 +5462,8 @@ mod tests {
         d.set_field(FieldId::DialogAmount, "nonsense");
         d.toggle(ToggleId::DialogRound(true));
         d.toggle(ToggleId::DialogEdge);
-        assert_eq!(d, Dialog::Selection(SelectionChange { shrink: true, width: 12.5, round: true, at_edge: false }));
+        // read: whole pixels, rounded half away from zero
+        assert_eq!(d, Dialog::Selection(SelectionChange { shrink: true, width: 13.0, round: true, at_edge: false }));
         d.set_field(FieldId::DialogAmount, "-4");
         assert_eq!(d.field(FieldId::DialogAmount), "1");
     }

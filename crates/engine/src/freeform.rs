@@ -39,6 +39,9 @@ pub struct Freeform<'a> {
     pub graph: &'a Curve,
     /// The drawing colour a replaced edge pixel takes (straight RGB, opaque).
     pub drawing: [u8; 3],
+    /// The preference that paints the clear colour as white on layers whose transparent pixels are
+    /// locked (read: taken only with `keep_alpha`): a clear edge colour used becomes opaque white.
+    pub white: bool,
 }
 
 /// The luma the lighter colour is told by.
@@ -220,15 +223,19 @@ pub fn fill(target: &mut Raster, mask: &[u8], press: (u32, u32), s: &Freeform, k
     order.sort_by(|a, b| count(b).cmp(&count(a)).then(a.cmp(b)));
     let colour = |k: usize| groups.get(k).map_or([0; 4], |g| g.0);
     let Some(&first) = order.first() else { return IRect::EMPTY };
+    // on a locked layer with the preference on, a clear colour is opaque white (read)
+    let white = s.white && keep_alpha;
+    let whiten = |c: [u8; 4]| if white && c[3] == 0 { [255; 4] } else { c };
     let (rw, rh) = (x1 - x0, y1 - y0);
-    let mut out = vec![colour(first); rw * rh];
+    let mut out = vec![whiten(colour(first)); rw * rh];
     if let Some(&second) = order.get(1) {
         let (p, q) = (colour(first), colour(second));
         // A the lighter: the less opaque, else the one of more luma
         let p_lighter = if p[3] != q[3] { p[3] < q[3] } else { luma(p) >= luma(q) };
         let (ia, ib) = if p_lighter { (first, second) } else { (second, first) };
         let (mut a, mut b) = (colour(ia), colour(ib));
-        // a clear one takes the other's colour (only the opacity fades)
+        // a clear one takes the other's colour (only the opacity fades), or is white
+        (a, b) = (whiten(a), whiten(b));
         if a[3] == 0 {
             a = [b[0], b[1], b[2], 0];
         }
@@ -329,7 +336,7 @@ mod tests {
         // below the layer's border, nothing)
         let mask: Vec<u8> = (0..h).flat_map(|_| (0..w).map(|x| u8::from(x > 0 && x < 20) * 255)).collect();
         let line = Curve::linear();
-        let s = Freeform { black: 0, transparent: 0, graph: &line, drawing: [0; 3] };
+        let s = Freeform { black: 0, transparent: 0, graph: &line, drawing: [0; 3], white: false };
         let changed = fill(&mut src, &mask, (10, 4), &s, false);
         assert_eq!(changed, IRect::new(1, 0, 20, 9));
         // halfway: half and half; near the red edge mostly red
@@ -361,7 +368,7 @@ mod tests {
         let line = Curve::linear();
         // black left out, clear left out: red alone, a flat red fill
         let mut a = layer(w, h, paint);
-        let s = Freeform { black: LEAVE_OUT, transparent: LEAVE_OUT, graph: &line, drawing: [0, 255, 0] };
+        let s = Freeform { black: LEAVE_OUT, transparent: LEAVE_OUT, graph: &line, drawing: [0, 255, 0], white: false };
         assert!(!fill(&mut a, &mask, (7, 4), &s, false).is_empty());
         assert_eq!(straight(a.pixel(12, 5)), RED);
         // black included (the most met): black and red, red the lighter
@@ -384,13 +391,13 @@ mod tests {
         // the curve held at 0 (the lighter's share none): the darker colour throughout
         let flat = Curve::new(&[(0.0, 0.0), (1.0, 0.0)]);
         let mut d = layer(w, h, paint);
-        let s = Freeform { black: INCLUDE, transparent: LEAVE_OUT, graph: &flat, drawing: [0, 255, 0] };
+        let s = Freeform { black: INCLUDE, transparent: LEAVE_OUT, graph: &flat, drawing: [0, 255, 0], white: false };
         fill(&mut d, &mask, (7, 4), &s, false);
         assert_eq!(straight(d.pixel(1, 4)), [0, 0, 0, 255]);
         // nothing kept: nothing changes
         let mut e = layer(w, h, |_, _| [0, 0, 0, 255]);
         let before = e.clone();
-        let s = Freeform { black: LEAVE_OUT, transparent: LEAVE_OUT, graph: &line, drawing: [0; 3] };
+        let s = Freeform { black: LEAVE_OUT, transparent: LEAVE_OUT, graph: &line, drawing: [0; 3], white: false };
         assert!(fill(&mut e, &mask, (7, 4), &s, false).is_empty());
         assert_eq!(e, before);
     }
@@ -405,8 +412,36 @@ mod tests {
         });
         let mask: Vec<u8> = (0..h).flat_map(|_| (0..w).map(|x| u8::from(x > 0 && x < 8) * 255)).collect();
         let line = Curve::linear();
-        let s = Freeform { black: 0, transparent: 0, graph: &line, drawing: [0; 3] };
+        let s = Freeform { black: 0, transparent: 0, graph: &line, drawing: [0; 3], white: false };
         fill(&mut src, &mask, (4, 2), &s, true);
         assert_eq!(src.pixel(4, 2)[3], 128);
+    }
+
+    #[test]
+    fn a_clear_edge_is_white_on_a_locked_layer_with_the_preference() {
+        // read: with the layer's transparent pixels locked and the preference on, a clear edge
+        // colour is opaque white; the opacity stays the layer's
+        let (w, h) = (9, 5);
+        let make = || {
+            layer(w, h, |x, _| match x {
+                0 => [0, 0, 0, 0],
+                8 => RED,
+                _ => [10, 20, 30, 200],
+            })
+        };
+        let mask: Vec<u8> = (0..h).flat_map(|_| (0..w).map(|x| u8::from(x > 0 && x < 8) * 255)).collect();
+        let line = Curve::linear();
+        let s = Freeform { black: 0, transparent: INCLUDE, graph: &line, drawing: [0; 3], white: true };
+        let mut on = make();
+        fill(&mut on, &mask, (4, 2), &s, true);
+        let near_clear = straight(on.pixel(1, 2));
+        assert!(near_clear[1] > 200 && near_clear[2] > 200 && near_clear[3] == 200, "{near_clear:?}");
+        // off, or the layer not locked: the clear edge lends the red its colour, nothing white
+        let mut off = make();
+        fill(&mut off, &mask, (4, 2), &Freeform { white: false, ..s }, true);
+        assert!(straight(off.pixel(1, 2))[1] < 5, "{:?}", straight(off.pixel(1, 2)));
+        let mut free = make();
+        fill(&mut free, &mask, (4, 2), &s, false);
+        assert!(straight(free.pixel(1, 2))[1] < 5 && free.pixel(1, 2)[3] < 60, "{:?}", free.pixel(1, 2));
     }
 }

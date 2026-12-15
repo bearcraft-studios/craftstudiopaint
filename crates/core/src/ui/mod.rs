@@ -4003,14 +4003,11 @@ impl Ui {
                 e.set_prefs(bar.keep(e.prefs(), Some(layout)));
                 e.mark_settings_changed();
             }
+            // read: asked first; only Yes puts the bar back (see `dialog_ok`)
             Action::BarRestore => {
                 let Some(Dialog::BarSettings(b)) = self.dialog.as_mut() else { return };
                 b.button = None;
-                let bar = b.bar;
-                if bar.kept(e.prefs()).is_some() {
-                    e.set_prefs(bar.keep(e.prefs(), None));
-                    e.mark_settings_changed();
-                }
+                b.restore_ask = true;
             }
         }
     }
@@ -4037,6 +4034,18 @@ impl Ui {
             && x.watermark_before.is_some()
         {
             export_watermark::press(x, export_watermark::OK);
+            return;
+        }
+        // Restore default layout's Yes: the bar as made, the dialog staying
+        if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut()
+            && b.restore_ask
+        {
+            b.restore_ask = false;
+            let bar = b.bar;
+            if bar.kept(e.prefs()).is_some() {
+                e.set_prefs(bar.keep(e.prefs(), None));
+                e.mark_settings_changed();
+            }
             return;
         }
         // the watermark on with no picture chosen: asked first whether to export without one
@@ -4513,6 +4522,13 @@ impl Ui {
             && x.watermark_before.is_some()
         {
             export_watermark::press(x, export_watermark::CANCEL);
+            return;
+        }
+        // Restore default layout's No: back to the dialog, the bar as it is
+        if let Some(Dialog::BarSettings(b)) = self.dialog.as_mut()
+            && b.restore_ask
+        {
+            b.restore_ask = false;
             return;
         }
         // the no-picture question's No: back to the settings
@@ -5616,9 +5632,16 @@ impl Ui {
                     g.slide(ty);
                 }
             }
+            // the sub tool in hand takes the curve as it changes (read: the popup has no buttons)
             SliderId::OutputCurve => {
                 if let Some(Dialog::OutputCurve(c)) = self.dialog.as_mut() {
                     c.slide(tx.clamp(0.0, 1.0), (1.0 - ty).clamp(0.0, 1.0));
+                    if let Some(craftstudiopaint_engine::optools::OpSettings::Fill(f)) = e.tools_mut().op_mut()
+                        && f.graph != c.curve()
+                    {
+                        f.graph = c.curve();
+                        e.mark_settings_changed();
+                    }
                 }
             }
             SliderId::DisplayDpi => {

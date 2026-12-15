@@ -801,7 +801,15 @@ fn layer_menu(ui: &Ui, e: &Editor) -> Vec<Item> {
         .collect();
     v.push(sep());
     v.push(Item { sub: sizes, ..line("Thumbnail size", None, true, false) });
-    v.push(line("Thumbnail display settings", None, false, false));
+    // read: its submenu's lines, Display transparent area on at first (what they do not built:
+    // greyed; which of the first two is ticked at first not found)
+    let display = vec![
+        line("Show whole canvas", None, false, false),
+        line("Show only layer area", None, false, false),
+        sep(),
+        line("Display transparent area", None, false, true),
+    ];
+    v.push(Item { sub: display, ..line("Thumbnail display settings", None, true, false) });
     v.push(line("Show properties bar", None, false, true));
     v.push(line("Show command bar", None, false, true));
     v.push(line("Set command bar below list", None, false, false));

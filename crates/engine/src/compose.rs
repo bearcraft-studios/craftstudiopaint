@@ -420,7 +420,7 @@ fn content(layer: &Layer, tx: u32, ty: u32, dpi: u32, quick: bool) -> Buf {
         }
         LayerKind::Gradient => match &layer.gradient {
             Some(g) => {
-                let ramp = g.ramp();
+                let ramp = g.layer_ramp();
                 (0..TILE_PX as u32).map(|i| g.at_on(&ramp, tx * TILE + i % TILE, ty * TILE + i / TILE)).collect()
             }
             None => vec![[0.0; 4]; TILE_PX],
@@ -854,6 +854,26 @@ mod tests {
         let t = d.add_text(Some(tone), text);
         assert_eq!(d.layer(t).unwrap().name, "W");
         assert!((0..120).any(|y| (0..120).any(|x| bytes(&d, x, y)[0] < 50)));
+    }
+
+    #[test]
+    fn a_short_gradient_layer_shows_its_few_places() {
+        // read: a gradient layer's colours worked out at its length in places (two at least) and
+        // read between them: one 4 px long goes straight between its four places
+        let mut d = Document::new(64, 64, 72);
+        let one = d.layers[0].id;
+        let grad = d.add_gradient(Some(one), Rgba::BLACK, Rgba::WHITE);
+        let g = d.layer_mut(grad).and_then(|l| l.gradient.as_mut()).expect("a gradient");
+        (g.start, g.end, g.mix) = ((0.0, 0.0), (4.0, 0.0), 0);
+        let g = g.clone();
+        for x in 0..6 {
+            let want = to_bytes(g.at_on(&g.ramp_of(4), x, 0));
+            assert_eq!(bytes(&d, x, 0), want, "{x}");
+        }
+        // an eighth of the way along: 0.375 of the way to the first place's grey, not the curve's
+        let first = g.colour_at(1.0 / 3.0).r;
+        let p = bytes(&d, 0, 7);
+        assert!((f32::from(p[0]) / 255.0 - first * 0.375).abs() < 0.01, "{p:?} {first}");
     }
 
     /// A 128 × 128 document's picture worked out a tile at a time.

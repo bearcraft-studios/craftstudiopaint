@@ -23,7 +23,7 @@
 //!
 //! Pixels here are premultiplied 0..1.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::blend::Px;
 use crate::colour::Rgba;
@@ -103,8 +103,13 @@ pub const MIX_CURVE: [(f32, f32); 4] = [(0.0, 0.0), (0.25, 0.1), (0.75, 0.9), (1
 
 static STANDARD_MIX: LazyLock<Curve> = LazyLock::new(|| Curve::new(&MIX_CURVE));
 
-/// How many places [`Gradient::ramp`] works the colours out at.
-pub const RAMP: usize = 256;
+/// How many gradient layers' tables [`Gradient::layer_ramp`] keeps (the last ones asked for).
+const KEPT_RAMPS: usize = 8;
+
+/// The gradient layers' tables kept, newest first, each with the settings' key it was worked out
+/// for.
+type KeptRamps = Vec<(u64, Arc<Vec<Px>>)>;
+static LAYER_RAMPS: LazyLock<Mutex<KeptRamps>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// One colour stop of a gradient: where along it (0..1), its colour (with its opacity) and, when
 /// ticked, its own mixing rate curve: how far the colour has gone towards the next stop's (up) at
@@ -177,10 +182,28 @@ impl Gradient {
         }
     }
 
-    /// The colours at [`RAMP`] places from its start to its end, premultiplied, for
-    /// [`Gradient::at_on`].
-    pub fn ramp(&self) -> Vec<Px> {
-        self.ramp_of(RAMP)
+    /// A gradient layer's colours at its places ([`Gradient::layer_places`]), premultiplied, for
+    /// [`Gradient::at_on`]: worked out once for each setting and kept (the last few layers'), so
+    /// every tile of a long gradient reads the one table.
+    pub fn layer_ramp(&self) -> Arc<Vec<Px>> {
+        let key = self.key();
+        let mut kept = LAYER_RAMPS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = kept.iter().position(|(k, _)| *k == key) {
+            let found = kept.remove(i);
+            let ramp = found.1.clone();
+            kept.insert(0, found);
+            return ramp;
+        }
+        let ramp = Arc::new(self.ramp_of(self.layer_places()));
+        kept.insert(0, (key, ramp.clone()));
+        kept.truncate(KEPT_RAMPS);
+        ramp
+    }
+
+    /// A gradient layer's colour at the centre of pixel (`x`, `y`), premultiplied, read off its
+    /// table ([`Gradient::layer_ramp`]) as the layer shows it.
+    pub fn layer_at(&self, x: u32, y: u32) -> Px {
+        self.at_on(&self.layer_ramp(), x, y)
     }
 
     /// The colours at `n` places (two at least) from its start to its end, premultiplied.
@@ -205,6 +228,12 @@ impl Gradient {
     /// at least).
     pub fn tool_places(&self) -> usize {
         (self.reach().round() as usize).clamp(5, 1 << 16)
+    }
+
+    /// How many places a gradient layer works its colours out at (read: its length rounded, two at
+    /// least).
+    pub fn layer_places(&self) -> usize {
+        (self.reach().round() as usize).clamp(2, 1 << 16)
     }
 
     /// [`Gradient::at`] read off `ramp` (from [`Gradient::ramp`]), between its two places.
@@ -1109,6 +1138,44 @@ mod tests {
     }
 
     #[test]
+    fn a_gradient_layer_works_its_colours_out_at_its_length_in_places() {
+        // read: a gradient layer's table has as many places as it is long, two at least (the
+        // tool's five at least)
+        let g = |end: (f32, f32)| Gradient {
+            stops: vec![GradientStop::new(0.0, Rgba::BLACK), GradientStop::new(1.0, Rgba::WHITE)],
+            start: (0.0, 0.0),
+            end,
+            shape: GradientShape::Line,
+            edge: GradientEdge::Extend,
+            thickness: 1.0,
+            mix: 0,
+            correction: GRADIENT_CORRECTION,
+        };
+        assert_eq!(g((0.0, 0.0)).layer_places(), 2);
+        assert_eq!(g((1.4, 0.0)).layer_places(), 2);
+        assert_eq!(g((2.6, 0.0)).layer_places(), 3);
+        assert_eq!(g((300.0, 400.0)).layer_places(), 500);
+        // a layer 2 px long has two places: its colours go straight from one end to the other,
+        // not by the stops' S-shaped curve (a quarter of the way: 0.25, the curve's about 0.18)
+        let short = g((2.0, 0.0));
+        assert_eq!(short.layer_ramp().len(), 2);
+        let p = short.layer_at(0, 0);
+        assert!((p[0] - 0.25).abs() < 1e-4, "{p:?}");
+        assert!((short.at(0, 0)[0] - 0.25).abs() > 0.05);
+        // the table is worked out once and kept for each setting; a changed gradient gets its own
+        let long = g((1000.0, 0.0));
+        let (a, b) = (long.layer_ramp(), long.layer_ramp());
+        assert!(Arc::ptr_eq(&a, &b) && a.len() == 1000);
+        let other = Gradient { end: (999.0, 0.0), ..long.clone() };
+        assert_eq!(other.layer_ramp().len(), 999);
+        // a long layer's table reads as the gradient does
+        for x in [0u32, 250, 499, 998] {
+            let (w, r) = (long.at(x, 0), long.layer_at(x, 0));
+            assert!((0..4).all(|k| (w[k] - r[k]).abs() < 2e-3), "{x}: {w:?} {r:?}");
+        }
+    }
+
+    #[test]
     fn gradients_mix_by_their_stops_curves_and_mixing_mode() {
         let g = |stops: Vec<GradientStop>, mix: u8| Gradient {
             stops,
@@ -1155,7 +1222,7 @@ mod tests {
         let c = g(half_red, 0).colour_at(0.5);
         assert!((c.r - 0.5).abs() < 1e-3 && (c.b - 0.5).abs() < 1e-3 && (c.a - 0.75).abs() < 1e-3, "{c:?}");
         // the ramp reads as the gradient does, and the curve and mode change its key
-        let ramp = standard.ramp();
+        let ramp = standard.ramp_of(256);
         for x in [0u32, 7, 9] {
             let s = Gradient { end: (10.0, 0.0), ..standard.clone() };
             let (a, b) = (s.at(x, 0), s.at_on(&ramp, x, 0));

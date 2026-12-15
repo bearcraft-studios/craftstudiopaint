@@ -45,10 +45,14 @@ impl Default for Outline {
     }
 }
 
-/// What a selection layer's selected area shows as (ours: green, the colour its name is known by)
-/// and its opacity (the preferences' selection layer opacity, measured 50).
-pub const SELECTION_LAYER_COLOUR: Rgba = Rgba::new(0.0, 1.0, 0.0, 1.0);
-pub const SELECTION_LAYER_OPACITY: f32 = 0.5;
+/// What a selection layer's selected area shows as: its layer colour, green (read: #008000).
+pub const SELECTION_LAYER_COLOUR: Rgba = Rgba::new(0.0, 128.0 / 255.0, 0.0, 1.0);
+
+/// A new selection layer's opacity from the preference `percent` (read: kept in 256ths, the
+/// percent times 256 over 100 cut to a whole number; 50 % at first).
+pub fn selection_layer_opacity(percent: u32) -> f32 {
+    (percent.min(100) * 256 / 100) as f32 / 256.0
+}
 
 /// A selection with its border and bounds worked out once.
 #[derive(Clone, Debug, PartialEq)]
@@ -403,8 +407,9 @@ impl Editor {
         self.quick_mask.is_some()
     }
 
-    /// Quick Mask on: the selection becomes a layer of its own ("Quick Mask", at 50 %, its layer
-    /// colour red: the selected area shows red), chosen to paint more of it or erase some, and
+    /// Quick Mask on: the selection becomes a layer of its own ("Quick Mask", at the selection
+    /// layers' opacity (read: made as one), 50 % at first, its layer colour red: the selected area
+    /// shows red), chosen to paint more of it or erase some, and
     /// nothing is selected meanwhile; off: the layer's pixels become the selection again and the
     /// layer goes (measured). Each an undo step.
     pub fn toggle_quick_mask(&mut self) -> bool {
@@ -416,10 +421,11 @@ impl Editor {
             None => {
                 let sel = self.selection.take();
                 let prev = self.layer;
+                let opacity = selection_layer_opacity(self.prefs.selection_opacity);
                 let id = self.document.add_above(Some(self.layer), LayerKind::Raster);
                 if let Some(l) = self.document.layer_mut(id) {
                     l.name = "Quick Mask".to_owned();
-                    l.opacity = 0.5;
+                    l.opacity = opacity;
                     l.colour.on = true;
                     l.colour.main = Rgba::new(1.0, 0.0, 0.0, 1.0);
                     if let Some(s) = sel.as_ref() {
@@ -470,8 +476,8 @@ impl Editor {
 
     /// Select › Convert to Selection Layer: the selection kept as a layer of its own above the
     /// chosen one, named "Selection n" (the first number free), its selected area shown in
-    /// [`SELECTION_LAYER_COLOUR`] at [`SELECTION_LAYER_OPACITY`], chosen; the selection stays.
-    /// One step.
+    /// [`SELECTION_LAYER_COLOUR`] at the preferences' selection layer opacity, chosen; the
+    /// selection stays. One step.
     pub fn to_selection_layer(&mut self) -> bool {
         self.end_stroke();
         let Some(sel) = self.selection.clone() else { return false };
@@ -484,13 +490,14 @@ impl Editor {
             walk.extend(l.children.iter());
         }
         let n = (1..).find(|n| !names.contains(&format!("Selection {n}"))).unwrap_or(1);
+        let opacity = selection_layer_opacity(self.prefs.selection_opacity);
         self.add_with(
             |e| {
                 let id = e.document.add_above(Some(e.layer), LayerKind::Raster);
                 if let Some(l) = e.document.layer_mut(id) {
                     l.name = format!("Selection {n}");
                     l.selection = true;
-                    l.opacity = SELECTION_LAYER_OPACITY;
+                    l.opacity = opacity;
                     l.colour.on = true;
                     l.colour.main = SELECTION_LAYER_COLOUR;
                     for y in 0..h {
@@ -935,12 +942,20 @@ impl Editor {
         let steady = steadied(points, usize::from(t.stabilization));
         let shape = Selection::polygon(w, h, &steady, t.anti_aliasing != AntiAliasing::None);
         let before = self.snapshot();
-        let colour = self.colour;
+        let (colour, white) = (self.colour, self.prefs.transparent_white);
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
         let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
-        let changed =
-            lay_cover(self.clear_colour, &mut l.pixels, shape.cover(), colour, t.opacity / 100.0, keep, sel.as_ref());
+        let changed = lay_cover(
+            self.clear_colour,
+            white,
+            &mut l.pixels,
+            shape.cover(),
+            colour,
+            t.opacity / 100.0,
+            keep,
+            sel.as_ref(),
+        );
         if changed.is_empty() {
             return false;
         }
@@ -973,12 +988,12 @@ impl Editor {
         let (kept, _) = flood::closed_areas(&reference, &within, &f.fill_settings());
         let cover: Vec<u8> = kept.iter().map(|k| if *k { 255 } else { 0 }).collect();
         let before = self.snapshot();
-        let colour = self.colour;
+        let (colour, white) = (self.colour, self.prefs.transparent_white);
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
         let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
         let changed =
-            lay_cover(self.clear_colour, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
+            lay_cover(self.clear_colour, white, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
             return false;
         }
@@ -1193,7 +1208,7 @@ impl Editor {
         let clear = self.clear_colour;
         let Some(l) = self.document.layer_mut(id) else { return false };
         let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
-        if lay_cover(clear, &mut l.pixels, &cover, colour, 1.0, keep, None).is_empty() {
+        if lay_cover(clear, false, &mut l.pixels, &cover, colour, 1.0, keep, None).is_empty() {
             return false;
         }
         self.record(before);
@@ -1390,12 +1405,12 @@ impl Editor {
         };
         let Some(cover) = flood::region(&reference, p.x as u32, p.y as u32, &f.fill_settings()) else { return false };
         let before = self.snapshot();
-        let colour = self.colour;
+        let (colour, white) = (self.colour, self.prefs.transparent_white);
         let sel = self.selection.as_ref().map(|s| s.selection.clone());
         let Some(l) = self.document.layer_mut(id) else { return false };
         let (keep, colour) = (l.lock_alpha, l.drawing_colour(colour));
         let changed =
-            lay_cover(self.clear_colour, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
+            lay_cover(self.clear_colour, white, &mut l.pixels, &cover, colour, f.opacity / 100.0, keep, sel.as_ref());
         if changed.is_empty() {
             return false;
         }
@@ -1441,6 +1456,7 @@ impl Editor {
             transparent: f.transparent,
             graph: &f.graph,
             drawing: [(main >> 16) as u8, (main >> 8) as u8, main as u8],
+            white: self.prefs.transparent_white,
         };
         let keep = l.lock_alpha;
         let changed =
@@ -2266,8 +2282,12 @@ fn path_samples(path: &[craftstudiopaint_engine::stroke::PathPoint]) -> Vec<Vec2
     out
 }
 
+/// With the clear colour on a layer whose transparent pixels are locked and the preference that
+/// paints it white (`white`), the cover is laid in opaque white instead (read: the fill tools).
+#[allow(clippy::too_many_arguments)]
 fn lay_cover(
     clear: bool,
+    white: bool,
     pixels: &mut Raster,
     cover: &[u8],
     colour: Rgba,
@@ -2275,7 +2295,9 @@ fn lay_cover(
     keep: bool,
     sel: Option<&Selection>,
 ) -> IRect {
-    if clear {
+    if clear && keep && white {
+        flood::apply_cover(pixels, cover, Rgba::WHITE, opacity, keep, sel)
+    } else if clear {
         flood::clear_cover(pixels, cover, opacity, keep, sel)
     } else {
         flood::apply_cover(pixels, cover, colour, opacity, keep, sel)
@@ -2314,6 +2336,26 @@ mod tests {
 
     fn selected(e: &Editor) -> usize {
         e.selection().map_or(0, |s| s.selection.cover().iter().filter(|v| **v >= 128).count())
+    }
+
+    #[test]
+    fn a_selection_layer_is_the_read_green_at_the_preferences_opacity() {
+        // read: the layer colour #008000; the opacity the preference's percent in 256ths, cut down
+        assert_eq!(SELECTION_LAYER_COLOUR.rgb_hex(), 0x008000);
+        assert_eq!(selection_layer_opacity(50), 0.5);
+        assert_eq!(selection_layer_opacity(33), 84.0 / 256.0);
+        assert_eq!(selection_layer_opacity(100), 1.0);
+        let mut e = editor();
+        take(&mut e, "Selection area", 1);
+        drag(&mut e, (20.0, 20.0), (60.0, 50.0));
+        e.set_prefs(crate::prefs::Prefs { selection_opacity: 33, ..e.prefs().clone() });
+        assert!(e.to_selection_layer());
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!((l.opacity, l.colour.main.rgb_hex()), (84.0 / 256.0, 0x008000));
+        // Quick Mask is made by the same builder: red at the same opacity
+        assert!(e.toggle_quick_mask());
+        let l = e.document().layer(e.layer()).unwrap();
+        assert_eq!((l.name.as_str(), l.opacity, l.colour.main.rgb_hex()), ("Quick Mask", 84.0 / 256.0, 0xFF0000));
     }
 
     #[test]
@@ -2734,6 +2776,43 @@ mod tests {
         e.stroke_begin(at, PenState::new(1.0, 0.0));
         let l = e.document().layer(paint).unwrap();
         assert_eq!((l.pixels.pixel(10, 10)[3], l.pixels.pixel(199, 99)[3]), (255, 255));
+    }
+
+    #[test]
+    fn the_clear_colour_paints_white_on_a_locked_layer_with_the_preference() {
+        // read: with "Don't paint transparent color on layers with locked transparency" on, the
+        // clear colour on a layer whose transparent pixels are locked fills (and draws) opaque white;
+        // off, it takes pixels away, which the lock keeps: nothing changes
+        let mut e = editor();
+        let paint = e.add_layer();
+        if let Some(l) = e.document.layer_mut(paint) {
+            for y in 0..100 {
+                for x in 0..200 {
+                    l.pixels.set_pixel(x, y, [40, 80, 120, 255]);
+                }
+            }
+            l.lock_alpha = true;
+        }
+        e.set_clear_colour(true);
+        take(&mut e, "Fill", 1);
+        let at = e.to_screen().apply(Vec2::new(50.0, 50.0));
+        e.stroke_begin(at, PenState::new(1.0, 0.0));
+        assert_eq!(e.document().layer(paint).unwrap().pixels.pixel(50, 50), [40, 80, 120, 255]);
+        e.set_prefs(crate::prefs::Prefs { transparent_white: true, ..e.prefs().clone() });
+        e.stroke_begin(at, PenState::new(1.0, 0.0));
+        assert_eq!(e.document().layer(paint).unwrap().pixels.pixel(50, 50), [255, 255, 255, 255]);
+        assert!(e.undo());
+        // a pen's stroke too
+        take(&mut e, "Pen", 0);
+        assert!(drag(&mut e, (30.0, 30.0), (90.0, 30.0)));
+        let p = e.document().layer(paint).unwrap().pixels.pixel(60, 30);
+        assert!(p[..3].iter().all(|v| *v > 230) && p[3] == 255, "{p:?}");
+        assert!(e.undo());
+        // the layer not locked: the clear colour takes the pixels away as before
+        e.document.layer_mut(paint).unwrap().lock_alpha = false;
+        take(&mut e, "Fill", 1);
+        e.stroke_begin(at, PenState::new(1.0, 0.0));
+        assert_eq!(e.document().layer(paint).unwrap().pixels.pixel(50, 50)[3], 0);
     }
 
     #[test]

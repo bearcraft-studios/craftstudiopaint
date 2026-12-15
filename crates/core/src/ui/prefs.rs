@@ -229,7 +229,7 @@ pub(super) const TOOLS: &[P] = &[
     P::Drop(633.0, 820.0, 285.0, 38.0, "Preview line & control points"),
     // its check for finishing a shape with a double press is drawn live by the dialog
     P::Group(228.0, 936.0, 948.0, 1003.0, "Color"),
-    P::Check(243.0, 975.0, false, "Don't paint transparent color on layers with locked transparency"),
+    // its check for the clear colour on locked layers is drawn live by the dialog
     P::Group(228.0, 1029.0, 948.0, 1186.0, "Shape assist"),
     P::Check(243.0, 1068.0, true, "Hold still to make shapes"),
     P::Label(692.0, 1113.5, "Long-press time:"),
@@ -380,7 +380,7 @@ pub(super) const LAYER: &[P] = &[
     P::Group(228.0, 71.0, 948.0, 338.0, "Layer"),
     // its copy naming list and its check for new folders in Through are drawn live by the dialog
     P::Label(617.0, 206.5, "Selection layer opacity:"),
-    P::Field(633.0, 188.0, 60.0, 37.0, "50"),
+    // its number drawn live by the dialog
     P::Text(715.0, 206.5, ">"),
     P::Label(617.0, 251.5, "Vector path opacity:"),
     P::Field(633.0, 233.0, 60.0, 37.0, "70"),

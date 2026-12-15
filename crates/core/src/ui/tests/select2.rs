@@ -88,8 +88,9 @@ fn selection_launcher_settings_change_the_launcher_as_command_bar_settings_chang
     assert!(r.find(Hit::Act(Action::BarAdd)).is_none(), "Cut is on the launcher already");
     // the command bar's dialog leaves the launcher alone and the other way round
     assert_eq!(r.e.prefs().command_bar, None);
-    // Restore default layout: the launcher as made
+    // Restore default layout: asked first, then the launcher as made
     r.click(Hit::Act(Action::BarRestore));
+    r.click(Hit::Act(Action::DialogOk));
     assert_eq!(r.e.prefs().selection_launcher, None);
     assert_eq!(launcher_keys(&r)[0].len(), 12);
     // closed: the launcher's buttons run again
@@ -280,15 +281,12 @@ fn output_settings_edits_the_freeform_gradients_curve() {
     // a press in the graph's middle, pulled up: a third point
     let g = r.rect(Hit::Slider(SliderId::OutputCurve));
     r.drag((g.x + g.w / 2.0, g.y + g.h / 2.0), (g.x + g.w / 2.0, g.y + g.h * 0.1));
-    r.click(Hit::Act(Action::DialogOk));
+    // taken as it changes (read: the popup has no buttons); a press outside closes it
     let Some(OpSettings::Fill(f)) = r.e.tools().op() else { panic!("the freeform gradient") };
     assert_eq!(f.graph.points().len(), 3);
     assert!(f.graph.eval(0.5) > 0.65, "{}", f.graph.eval(0.5));
-    // Cancel leaves it
-    r.ui.act(&mut r.e, &mut r.t, Action::OutputCurve);
-    let g = r.rect(Hit::Slider(SliderId::OutputCurve));
-    r.drag((g.x + g.w * 0.8, g.y + g.h * 0.2), (g.x + g.w * 0.8, g.y + g.h * 0.9));
-    r.click(Hit::Act(Action::DialogCancel));
+    r.click_at(r.ui.area.x + 3.0, r.ui.area.bottom() - 3.0);
+    assert!(r.ui.dialog.is_none());
     let Some(OpSettings::Fill(f)) = r.e.tools().op() else { panic!("the freeform gradient") };
     assert_eq!(f.graph.points().len(), 3);
 }

@@ -3598,11 +3598,12 @@ fn layer_list(
                 }
             }
             // measured: a vector, text, balloon, focus or speed lines or image layer's mark beside
-            // its thumbnail
+            // its thumbnail; a selection layer's ours (the reference's not found)
             let mark = layer.and_then(|l| {
                 use craftstudiopaint_engine::comic::StreamKind;
                 use craftstudiopaint_engine::document::LayerKind;
                 match l.kind {
+                    LayerKind::Raster if l.selection => Some(Icon::ToSelectionLayer),
                     LayerKind::Vector => Some(Icon::NewVector),
                     LayerKind::Text => Some(Icon::ToolText),
                     LayerKind::Balloon => Some(Icon::ToolBalloon),
@@ -3618,8 +3619,9 @@ fn layer_list(
                 out.icon(R::new(x + grow + 27.3, rr.y + 4.0, 14.0, 14.0), mark, 12.0, th.icon);
                 x += 16.0;
             }
-            // measured: the layer colour's mark after the thumbnail, the text moved on
-            if layer.is_some_and(|l| l.colour.on) {
+            // measured: the layer colour's mark after the thumbnail, the text moved on (a selection
+            // layer's colour is its kind's: its own mark instead, ours)
+            if layer.is_some_and(|l| l.colour.on && !l.selection) {
                 out.icon(R::new(x + grow + 42.0, rr.y + 7.3, 18.0, 17.3), Icon::LayerColour, 16.0, th.icon);
                 x += 28.7;
             }
