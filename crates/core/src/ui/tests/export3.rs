@@ -59,6 +59,16 @@ fn near(a: (f32, f32), b: (f32, f32), by: f32) -> bool {
     (a.0 - b.0).abs() <= by && (a.1 - b.1).abs() <= by
 }
 
+/// A point 12 units out from the middle of side `side` (`wm::SIDE..`) of the watermark `w`'s frame
+/// in the preview `view`: in the band just outside it that turns it, off the handles' grips.
+fn outside(view: R, w: &crate::watermark::Watermark, side: u8) -> (f32, f32) {
+    let f = wm::frame(w, wm::picture_rect(view, (1600, 1200)), (1600, 1200));
+    let c = centre(view, w);
+    let m = wm::handle_at(&f, side);
+    let len = (m.0 - c.0).hypot(m.1 - c.1);
+    (m.0 + (m.0 - c.0) / len * 12.0, m.1 + (m.1 - c.1) / len * 12.0)
+}
+
 #[test]
 fn the_watermarks_corners_and_sides_scale_it_from_the_opposite_one() {
     let mut r = page();
@@ -111,8 +121,8 @@ fn shift_keeps_the_watermarks_shape_and_its_moves_straight_and_its_angle_in_45_d
     assert!((w.position.0 - (was.0 + 30.0 / k / 1600.0)).abs() < 1e-3, "{:?}", w.position);
     assert!((w.position.1 - was.1).abs() < 1e-6, "{:?}", w.position);
     // turned about 50 degrees round its middle with Shift: the whole angle to 45
+    let from = outside(view, &w, wm::SIDE + 1);
     let centre = centre(view, &w);
-    let from = (view.right() - 3.0, centre.1);
     let d = from.0 - centre.0;
     let a = 50f32.to_radians();
     r.drag(from, (centre.0 + d * a.cos(), centre.1 + d * a.sin()));
@@ -136,23 +146,28 @@ fn alt_scales_the_watermark_about_its_middle() {
 }
 
 #[test]
-fn the_watermark_turns_from_anywhere_outside_its_frame_its_angle_kept_round() {
+fn the_watermark_turns_from_just_outside_its_frame_its_angle_kept_round() {
     let mut r = page();
     let (view, _) = units(&mut r);
     let centre = centre(view, &mark(&r));
     // a quarter turn back (anticlockwise): 270, not -90
-    let right = (view.right() - 4.0, centre.1);
-    let above = (centre.0, view.y + 4.0);
-    r.drag(right, above);
+    let right = outside(view, &mark(&r), wm::SIDE + 1);
+    let d = right.0 - centre.0;
+    r.drag(right, (centre.0, centre.1 - d));
     let w = mark(&r);
     assert!((w.rotation - 270.0).abs() < 0.5, "{}", w.rotation);
-    // turned 45: a press inside the box round it but outside the frame itself turns, not moves
-    r.drag(above, (centre.0 - (centre.1 - above.1), centre.1));
+    // a quarter on (its right side now on top): 180
+    let top = outside(view, &w, wm::SIDE + 1);
+    let d = centre.1 - top.1;
+    r.drag(top, (centre.0 - d, centre.1));
     let w = mark(&r);
     assert!((w.rotation - 180.0).abs() < 0.5, "{}", w.rotation);
     let f = wm::frame(&w, wm::picture_rect(view, (1600, 1200)), (1600, 1200));
+    // turned 45: a press inside the box round it but outside the frame itself turns, not moves
+    let above = outside(view, &w, wm::SIDE + 2);
+    let d = centre.1 - above.1;
     let r45 = |v: f32| (centre.0 + v * 45f32.to_radians().cos(), centre.1 + v * 45f32.to_radians().sin());
-    r.drag(above, r45(centre.1 - above.1));
+    r.drag(above, r45(d));
     let w = mark(&r);
     assert!((w.rotation - 315.0).abs() < 0.5, "{}", w.rotation);
     let f45 = wm::frame(&w, wm::picture_rect(view, (1600, 1200)), (1600, 1200));

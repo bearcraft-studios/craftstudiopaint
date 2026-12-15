@@ -1066,7 +1066,8 @@ impl Session {
         if sub_tool { self.import_sub_tool(name, bytes) } else { self.open_file_at(name, location, bytes) }
     }
 
-    /// A picture (PNG or JPEG) added to Color Match's sources, as `UiRequest::OpenPicture` asked.
+    /// A picture picked as `UiRequest::OpenPicture` or `OpenMatchPicture` asked: the watermark's, the
+    /// Sub View's, or else one of Color Match's sources.
     pub fn add_picture(&self, name: String, bytes: Vec<u8>) -> bool {
         self.with(|st| {
             if st.ui.take_picture_for_watermark() {

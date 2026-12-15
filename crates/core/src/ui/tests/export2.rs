@@ -89,9 +89,10 @@ fn the_watermark_page_previews_it_and_its_handles_move_scale_and_turn_it() {
     let w = export_settings(&r).options.watermark;
     assert!((w.scale.0 - 300.0).abs() < 2.0 && (w.scale.1 - 200.0).abs() < 1.0, "{:?}", w.scale);
     r.t.keys.alt = false;
-    // dragged round its middle outside the frame: turned a quarter clockwise
-    let right = (view.right() - 4.0, centre.1);
-    let below = (centre.0, view.bottom() - 4.0);
+    // dragged round its middle from just outside the frame: turned a quarter clockwise
+    let (rx, ry) = wm::handle_at(&wm::frame(&w, pic, (1600, 1200)), wm::SIDE + 1);
+    let right = (rx + 12.0, ry);
+    let below = (centre.0, centre.1 + (right.0 - centre.0));
     r.drag(right, below);
     let w = export_settings(&r).options.watermark;
     assert!((w.rotation - 90.0).abs() < 1.0, "{}", w.rotation);

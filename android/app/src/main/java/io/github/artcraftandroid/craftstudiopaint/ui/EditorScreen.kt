@@ -203,6 +203,13 @@ fun EditorScreen(vm: CanvasViewModel) {
                 is UiRequest.OpenPicture -> openPicture.launch(
                     arrayOf("image/png", "image/jpeg", "image/bmp", "image/x-tga", "image/tiff", "image/webp"),
                 )
+                // Color Match's sources also take .clip, PSD and PSB documents (flattened in core)
+                is UiRequest.OpenMatchPicture -> openPicture.launch(
+                    arrayOf(
+                        "image/png", "image/jpeg", "image/bmp", "image/x-tga", "image/tiff", "image/webp",
+                        "image/vnd.adobe.photoshop", "application/octet-stream",
+                    ),
+                )
                 is UiRequest.OpenLocation -> openFile(context, vm, r.location.toUri())
                 is UiRequest.ImportSubTool -> importSubTool.launch(arrayOf("*/*"))
                 is UiRequest.ImportColourSet -> importColourSet.launch(arrayOf("*/*"))

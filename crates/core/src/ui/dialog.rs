@@ -810,8 +810,9 @@ pub struct ExportSettings {
     /// Watermark settings open over the settings: the watermark and noise pattern as they were
     /// (Cancel puts them back).
     pub watermark_before: Option<(crate::watermark::Watermark, crate::watermark::Noise)>,
-    /// The watermark as it was when a handle of its preview went down.
-    pub watermark_grab: Option<crate::watermark::Watermark>,
+    /// The watermark as it was when its preview was pressed, and the part of its frame the press
+    /// took (none: nothing).
+    pub watermark_grab: Option<(crate::watermark::Watermark, Option<u8>)>,
     /// The noise pattern's strength's popup slider open.
     pub strength_popup: bool,
     /// The page preview's picture as the frame names it (id, version).

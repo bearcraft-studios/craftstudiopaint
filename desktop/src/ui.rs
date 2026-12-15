@@ -721,10 +721,13 @@ fn requests(session: &Session, state: &mut UiState) {
                     let _ = c.clear();
                 }
             }
-            UiRequest::OpenPicture => {
-                // a Color Match source, the Sub View's or the export watermark's (that one also reads
-                // BMP, Targa, TIFF and WebP)
-                let kinds = ["png", "jpg", "jpeg", "bmp", "tga", "tif", "tiff", "webp"];
+            UiRequest::OpenPicture | UiRequest::OpenMatchPicture => {
+                // the Sub View's or the export watermark's picture, or a Color Match source (that
+                // one also a .clip, PSD or PSB document)
+                let mut kinds = vec!["png", "jpg", "jpeg", "bmp", "tga", "tif", "tiff", "webp"];
+                if matches!(r, UiRequest::OpenMatchPicture) {
+                    kinds.extend(["clip", "psd", "psb"]);
+                }
                 let picked = rfd::FileDialog::new().add_filter("Pictures", &kinds).pick_file();
                 let Some(path) = picked else { continue };
                 match std::fs::read(&path) {

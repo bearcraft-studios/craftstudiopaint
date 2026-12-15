@@ -107,10 +107,12 @@ impl FileKind {
 pub enum UiRequest {
     /// Pick a file to open and hand its bytes to `Session::open_file`.
     Open,
-    /// Pick a picture (PNG or JPEG; BMP, Targa, TIFF and WebP too for the export watermark) and
-    /// hand its bytes to `Session::add_picture` (a Color Match source, the Sub View's or the
-    /// watermark's).
+    /// Pick a picture (PNG, JPEG, BMP, Targa, TIFF or WebP) and hand its bytes to
+    /// `Session::add_picture` (the Sub View's or the watermark's).
     OpenPicture,
+    /// Pick a picture as `OpenPicture` does, or a .clip, PSD or PSB document, for Color Match's
+    /// sources (`Session::add_picture` takes it flattened).
+    OpenMatchPicture,
     /// Write `Session::file_bytes(kind)` to a file: `location` when there is one (the file this
     /// document was last saved to, a Save not asking where), else one the user picks (named
     /// `name` to start with); then tell `Session::saved_at`.
@@ -289,6 +291,8 @@ pub(crate) struct Press {
     under: Option<ScrollId>,
     /// When it went down, seconds.
     at: f64,
+    /// A finger's (a handle's grip is wider for it).
+    finger: bool,
 }
 
 /// Edit › Pick screen color under way: where the pointer is (units), the canvas's colour shown
@@ -1687,6 +1691,7 @@ impl Ui {
                     scrolling: None,
                     under: None,
                     at: self.now,
+                    finger: ev.kind == PointerKind::Touch,
                 });
             }
             self.bump();
@@ -1736,6 +1741,7 @@ impl Ui {
                         scrolling: None,
                         under: None,
                         at,
+                        finger: ev.kind == PointerKind::Touch,
                     });
                     return true;
                 }
@@ -1792,6 +1798,7 @@ impl Ui {
                     scrolling: None,
                     under,
                     at: self.now,
+                    finger: ev.kind == PointerKind::Touch,
                 });
                 if hit == Hit::TextTurn {
                     e.text_turn_begin();
@@ -3075,7 +3082,7 @@ impl Ui {
                 }
                 self.adjust_preview(e);
             }
-            Action::MatchAdd => self.requests.push(UiRequest::OpenPicture),
+            Action::MatchAdd => self.requests.push(UiRequest::OpenMatchPicture),
             Action::WatermarkPicture => {
                 self.picture_for_watermark = true;
                 self.requests.push(UiRequest::OpenPicture);
@@ -4456,9 +4463,11 @@ impl Ui {
     }
 
     /// A Color Match picture added (read: its file filter takes PNG, JPEG, TIFF, BMP, Targa and
-    /// WebP pictures).
+    /// WebP pictures, and .clip, PSD and PSB documents, taken flattened).
     pub fn add_match_picture(&mut self, e: &mut Editor, name: &str, bytes: &[u8]) -> bool {
-        let (w, h, rgba) = match crate::imports::any_picture_rgba(name, bytes) {
+        let read = crate::imports::document_picture_rgba(name, bytes)
+            .unwrap_or_else(|| crate::imports::any_picture_rgba(name, bytes));
+        let (w, h, rgba) = match read {
             Ok(p) => p,
             Err(err) => {
                 self.tell(err);
@@ -5236,7 +5245,7 @@ impl Ui {
         let _ = t;
         match p.hit {
             Hit::Slider(SliderId::Watermark(k)) if k < export_watermark::OPACITY_BAR => {
-                self.watermark_drag(k, p.start, (x, y), (t.keys.shift, t.keys.alt))
+                self.watermark_drag(p.start, (x, y), (t.keys.shift, t.keys.alt), p.finger)
             }
             Hit::Slider(s) => self.slide(e, s, tx, ty, dx, dy, r),
             Hit::TextHandle(k) => {
@@ -5661,7 +5670,9 @@ impl Ui {
     /// A slider let go.
     /// A handle `k` of the watermark page's preview dragged from `from` (where it went down) to
     /// `to`, units.
-    fn watermark_drag(&mut self, k: u8, from: (f32, f32), to: (f32, f32), keys: (bool, bool)) {
+    /// The watermark's preview dragged from `from` to `to`: the part of its frame the press took
+    /// found where it went down (a finger's grip wider), then moved, scaled or turned by it.
+    fn watermark_drag(&mut self, from: (f32, f32), to: (f32, f32), keys: (bool, bool), finger: bool) {
         let lift = self.dialog_lift();
         let area = self.area;
         let Some(Dialog::ExportSettings(x)) = self.dialog.as_mut() else { return };
@@ -5671,8 +5682,17 @@ impl Ui {
         let r = Dialog::ExportSettings(x.clone()).rect_in(area, lift);
         let out = x.out_size();
         let pic = export_watermark::picture_rect(export_watermark::preview_rect(export_watermark::page_rect(r)), out);
-        let start = x.watermark_grab.get_or_insert_with(|| x.options.watermark.clone()).clone();
-        export_watermark::drag(&mut x.options.watermark, &start, k, (from, to), pic, out, keys);
+        let (start, part) = x
+            .watermark_grab
+            .get_or_insert_with(|| {
+                let w = x.options.watermark.clone();
+                let part = export_watermark::hit(&w, pic, out, from, finger);
+                (w, part)
+            })
+            .clone();
+        if let Some(k) = part {
+            export_watermark::drag(&mut x.options.watermark, &start, k, (from, to), pic, out, keys);
+        }
     }
 
     fn drag_done(&mut self, e: &mut Editor) {

@@ -8,6 +8,7 @@ use crate::touch::PointerKind;
 mod export1;
 mod export2;
 mod export3;
+mod export4;
 mod select2;
 mod text1;
 mod tools2;
@@ -2163,7 +2164,7 @@ fn color_match_carries_the_layers_colours_to_the_chosen_source() {
     // the folder button asks the app for a picture; one handed back joins the list, chosen
     r.ui.act(&mut r.e, &mut r.t, Action::Adjust(AdjustKind::ColorMatch));
     r.click(Hit::Act(Action::MatchAdd));
-    assert!(r.ui.take_requests().contains(&UiRequest::OpenPicture));
+    assert!(r.ui.take_requests().contains(&UiRequest::OpenMatchPicture));
     let mut png = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut png, 2, 1);

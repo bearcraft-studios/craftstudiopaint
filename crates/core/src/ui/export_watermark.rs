@@ -38,8 +38,8 @@ pub const OPACITY: u8 = 10;
 pub const STRENGTH: u8 = 15;
 
 /// The preview's handles (`SliderId::Watermark`), an image transform's: a press inside the frame
-/// moves it, its corners and sides scale it from the opposite corner or side, anywhere outside it
-/// (its knob too) turns it.
+/// or on its sides moves it, its corners and sides scale it from the opposite corner or side, its
+/// knob and a band just outside it turn it (which one a press takes: [`hit`]).
 pub const MOVE: u8 = 0;
 /// Corners 1..=4 (top left, top right, bottom right, bottom left), sides 5..=8 (top, right,
 /// bottom, left).
@@ -191,8 +191,16 @@ pub fn frame(w: &Watermark, pic: R, out: (u32, u32)) -> [(f32, f32); 4] {
     w.corners(out).map(|(x, y)| (pic.x + x * k, pic.y + y * k))
 }
 
-/// A handle's grip, units across.
-const GRIP: f32 = 9.0;
+/// A handle's square, units across (read: 9 screen pixels times the display's ratio).
+const SQUARE: f32 = 9.0;
+/// How far past its square a handle still takes a press: a mouse or pen, a finger (read: 4 and 25).
+const GRIP: f32 = 4.0;
+const GRIP_FINGER: f32 = 25.0;
+/// How near a side a press moves the frame (read: 5, a finger 20), and how far outside a side it
+/// still turns it (read: 20).
+const ON_SIDE: f32 = 5.0;
+const ON_SIDE_FINGER: f32 = 20.0;
+const TURN_BAND: f32 = 20.0;
 
 /// The handle `k` (`CORNER..`, `SIDE..`) of a frame `f`: where it is.
 pub fn handle_at(f: &[(f32, f32); 4], k: u8) -> (f32, f32) {
@@ -237,6 +245,48 @@ pub fn inside(f: &[(f32, f32); 4], p: (f32, f32)) -> bool {
     true
 }
 
+/// How far `p` is from the segment `a`..`b`.
+fn to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 1e-9 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+}
+
+/// Which of the frame's parts a press at `p` takes (`finger`: a finger's press), as the image
+/// transform's hit test finds them (read), in its order: the knob, the corners, the sides' handles
+/// (each a 9-unit square turned with the frame, 4 more each way, a finger 25); then within 5 units
+/// of a side (a finger 20) or inside the frame, the move; outside it within 20 units of a side, the
+/// turn; anywhere else nothing (read: the watermark's preview asks without "outside turns").
+pub fn hit(w: &Watermark, pic: R, out: (u32, u32), p: (f32, f32), finger: bool) -> Option<u8> {
+    w.picture.as_ref()?;
+    let f = frame(w, pic, out);
+    let [tl, tr, _, bl] = f;
+    let unit = |a: (f32, f32), b: (f32, f32)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx.hypot(dy);
+        if len > 1e-6 { (dx / len, dy / len) } else { (1.0, 0.0) }
+    };
+    let (across, down) = (unit(tl, tr), unit(tl, bl));
+    let reach = SQUARE / 2.0 + if finger { GRIP_FINGER } else { GRIP };
+    let on = |c: (f32, f32)| {
+        let d = (p.0 - c.0, p.1 - c.1);
+        (d.0 * across.0 + d.1 * across.1).abs() <= reach && (d.0 * down.0 + d.1 * down.1).abs() <= reach
+    };
+    if on(knob(&f)) {
+        return Some(TURN);
+    }
+    if let Some(k) = (CORNER..TURN).find(|&k| on(handle_at(&f, k))) {
+        return Some(k);
+    }
+    let near = f.iter().zip(f.iter().cycle().skip(1)).map(|(a, b)| to_segment(p, *a, *b)).fold(f32::MAX, f32::min);
+    let on_side = if finger { ON_SIDE_FINGER } else { ON_SIDE };
+    if near <= on_side || inside(&f, p) {
+        return Some(MOVE);
+    }
+    (near <= TURN_BAND).then_some(TURN)
+}
+
 /// A drag `d` kept to the nearest of eight ways (Shift while moving, as an image transform's):
 /// within 22.5 degrees of across or down that part alone, between them both parts the mean of
 /// their sizes, each keeping its sign.
@@ -258,13 +308,16 @@ fn snap_45(a: f32) -> f32 {
     ((a.rem_euclid(360.0) / 45.0 + 0.5).floor() * 45.0).rem_euclid(360.0)
 }
 
-/// The watermark dragged by handle `k` from `from` to `to` (units, in the preview), the pointer
-/// having gone down with the watermark as `start`, its picture at `pic` for an output `out`, with
-/// Shift and Alt held as `keys`. It works as an image being transformed (read: the watermark's
-/// frame is that manipulator, its drag going through the transform's move, turn and scaling):
-/// - a press on the preview inside the frame moves it, Shift keeping the move to eight ways;
-/// - outside it (its knob too) turns it round its middle by the angle the pointer sweeps, the
-///   angle taken round 0..360, Shift putting the whole angle in 45-degree steps;
+/// The watermark dragged by its part `k` (as [`hit`] found it) from `from` to `to` (units, in the
+/// preview), the pointer having gone down with the watermark as `start`, its picture at `pic` for
+/// an output `out`, with Shift and Alt held as `keys`. It works as an image being transformed
+/// (read: the watermark's frame is that manipulator, its drag going through the transform's move,
+/// turn and scaling; the preview hands it the keys as Alt bit 0, Shift bit 1, its drag reading
+/// them so):
+/// - the move goes by whole output pixels (read: the pointer's place and the press's each rounded
+///   half away from zero), Shift keeping it to eight ways from the press;
+/// - the turn goes round its middle by the angle the pointer sweeps, the angle taken round
+///   0..360, Shift putting the whole angle in 45-degree steps;
 /// - a corner scales both ways and a side its own way, from the opposite corner or side; Shift
 ///   keeps the shape (a side then scales the other way too, about the middle), Alt scales about
 ///   the middle (ours: the watermark's reference point is its middle). Never turned inside out
@@ -292,17 +345,15 @@ pub fn drag(
     };
     let world = |v: (f32, f32)| (v.0 * co - v.1 * s, v.0 * s + v.1 * co);
     let share = |d: (f32, f32)| (d.0 / (ow * kx), d.1 / (oh * kx));
-    // the preview itself: inside the frame moves, outside turns
-    let k = match k {
-        MOVE | TURN if inside(&frame(start, pic, out), from) => MOVE,
-        MOVE | TURN => TURN,
-        k => k,
-    };
     *w = start.clone();
     match k {
         MOVE => {
             let d = (to.0 - from.0, to.1 - from.1);
-            let (dx, dy) = share(if shift { eight_ways(d) } else { d });
+            let d = if shift { eight_ways(d) } else { d };
+            // whole output pixels: where the pointer is and where it went down, each rounded
+            let px = |x: f32, o: f32| (x - o) / kx;
+            let whole = |a: f32, b: f32, o: f32| (px(a, o).round() - px(b, o).round()) * kx;
+            let (dx, dy) = share((whole(from.0 + d.0, from.0, pic.x), whole(from.1 + d.1, from.1, pic.y)));
             w.position = (start.position.0 + dx, start.position.1 + dy);
         }
         CORNER..TURN => {
@@ -374,16 +425,16 @@ pub fn draw_page(out: &mut Out, r: R, x: &ExportSettings, th: &Theme, typing: Op
         let (x0, y0, x1, y1) = f.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |m, p| {
             (m.0.min(p.0), m.1.min(p.1), m.2.max(p.0), m.3.max(p.1))
         });
-        // the box round it: inside the frame itself moves, the rest of it turns (`drag`)
+        // the box round it and each handle's square as a mouse takes them (the knob is under the
+        // preview's own); which part a press takes is worked out from where it went down (`hit`)
         out.hit(R::new(x0, y0, x1 - x0, y1 - y0), Hit::Slider(SliderId::Watermark(MOVE)));
+        let reach = SQUARE + 2.0 * GRIP;
+        let square = |(hx, hy): (f32, f32)| R::new(hx - reach / 2.0, hy - reach / 2.0, reach, reach);
         for k in CORNER..TURN {
             let (hx, hy) = handle_at(&f, k);
             out.disc(hx, hy, 5.0, 0xFFFFFF);
             out.disc(hx, hy, 4.0, 0x52A3D9);
-            out.hit(
-                R::new(hx - GRIP / 2.0 - 2.0, hy - GRIP / 2.0 - 2.0, GRIP + 4.0, GRIP + 4.0),
-                Hit::Slider(SliderId::Watermark(k)),
-            );
+            out.hit(square((hx, hy)), Hit::Slider(SliderId::Watermark(k)));
         }
         out.disc(kx, ky, 5.0, 0x87BFE4);
         out.disc(kx, ky, 4.0, 0xFFFFFF);
